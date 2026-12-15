@@ -277,6 +277,32 @@ if sys and sys.caps and sys.caps().name == "macos" then
     end
   end
   keymap.add(add)
+
+  -- The macOS text-navigation set, which every Mac text field has and the
+  -- Ctrl-based table above never had: Option moves by word, Command by line
+  -- and document, and the Backspace/Delete forms of each delete the span they
+  -- would have crossed. Without these Option+Left typed nothing and Cmd+Left
+  -- did nothing, in the editor and in the command bar, because both are docviews.
+  keymap.add({
+    ["alt+left"]  = "doc:move-to-previous-word-start",
+    ["alt+right"] = "doc:move-to-next-word-end",
+    ["cmd+left"]  = "doc:move-to-start-of-line",
+    ["cmd+right"] = "doc:move-to-end-of-line",
+    ["cmd+up"]    = "doc:move-to-start-of-doc",
+    ["cmd+down"]  = "doc:move-to-end-of-doc",
+    ["alt+shift+left"]  = "doc:select-to-previous-word-start",
+    ["alt+shift+right"] = "doc:select-to-next-word-end",
+    ["cmd+shift+left"]  = "doc:select-to-start-of-line",
+    ["cmd+shift+right"] = "doc:select-to-end-of-line",
+    ["cmd+shift+up"]    = "doc:select-to-start-of-doc",
+    ["cmd+shift+down"]  = "doc:select-to-end-of-doc",
+    ["alt+backspace"]   = "doc:delete-to-previous-word-start",
+    ["alt+delete"]      = "doc:delete-to-next-word-end",
+    ["cmd+backspace"]   = "doc:delete-to-start-of-line",
+    ["cmd+delete"]      = "doc:delete-to-end-of-line",
+    ["cmd+shift+backspace"] = "doc:delete-to-start-of-line",
+    ["cmd+shift+z"]     = "doc:redo",
+  })
 end
 
 return keymap

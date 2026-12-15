@@ -360,8 +360,39 @@ function AgentView:set_mode(id)
   self.approve_all = false   -- a mode change is an explicit re-decision
   perm.state().approve_all = false
   self:push("system", "mode: " .. found.label .. " -- " .. found.help)
+  self:reconsider_pending()
   core.redraw = true
   return true
+end
+
+-- A mode change has to reach a question that is already on screen. Switching to
+-- Autonomous while an approval is parked used to leave the bar up until it was
+-- clicked, so the switch looked like it had not taken; Chat-only likewise left
+-- a destructive call waiting to be approved. Re-ask the policy for the parked
+-- call and settle it when the new mode has an answer.
+function AgentView:reconsider_pending()
+  local p = self.pending
+  if not p or p.decision ~= nil then return end
+  -- decide, not policy_for: the mode alone would wave through a call that a
+  -- guard (outside the workspace) or a rule still wants a human to see.
+  local verdict = perm.decide(p.name, p.input)
+  if verdict == "allow" then p.decision = "approve"
+  elseif verdict == "deny" then p.decision = "reject" end
+end
+
+-- Mode, "always allow" and per-tool policy live in perm.state() and are shared
+-- by every front end and every agent view. The view keeps a copy for drawing;
+-- this pulls it back in line, so a change made anywhere (another panel, /mode in
+-- the composer, the cTUI) is in force on the next frame rather than the next
+-- time this view happens to be the one that was toggled.
+function AgentView:sync_permissions()
+  local st = perm.state()
+  if self.mode ~= st.mode or self.approve_all ~= st.approve_all then
+    self.mode, self.approve_all = st.mode, st.approve_all
+    self:reconsider_pending()
+    core.redraw = true
+  end
+  self.tool_policy = st.tool_policy
 end
 
 function AgentView:cycle_mode()
@@ -842,6 +873,7 @@ function AgentView:get_target_size(axis)
 end
 
 function AgentView:update()
+  self:sync_permissions()
   if self.docked then
     local dest = self:get_target_size("x") or 0
     self.size.x = dest
@@ -1359,13 +1391,91 @@ function AgentView:on_text_input(text)
   core.redraw = true
 end
 
+-- Word and line motion for the composer. Pure functions over (lines, cy, cx) so
+-- the key table below stays a table; each returns the new (cy, cx). A "word" is
+-- a run of one class (word characters, or punctuation) and bytes >= 0x80 count as
+-- word characters so UTF-8 text is never split mid-codepoint.
+local function char_class(c)
+  if c:match("%s") then return "space" end
+  if c:match("[%w_\128-\255]") then return "word" end
+  return "punct"
+end
+
+local function caret_word_left(lines, cy, cx)
+  local l = lines[cy]
+  if cx <= 1 then
+    if cy > 1 then return cy - 1, #lines[cy - 1] + 1 end
+    return cy, 1
+  end
+  local i = cx - 1
+  while i >= 1 and char_class(l:sub(i, i)) == "space" do i = i - 1 end
+  if i >= 1 then
+    local cls = char_class(l:sub(i, i))
+    while i >= 1 and char_class(l:sub(i, i)) == cls do i = i - 1 end
+  end
+  return cy, grapheme.snap(l, i + 1)
+end
+
+local function caret_word_right(lines, cy, cx)
+  local l = lines[cy]
+  if cx > #l then
+    if cy < #lines then return cy + 1, 1 end
+    return cy, cx
+  end
+  local i = cx
+  while i <= #l and char_class(l:sub(i, i)) == "space" do i = i + 1 end
+  if i <= #l then
+    local cls = char_class(l:sub(i, i))
+    while i <= #l and char_class(l:sub(i, i)) == cls do i = i + 1 end
+  end
+  return cy, grapheme.snap(l, i, true)
+end
+
+local COMPOSER_MOTIONS = {
+  word_left  = caret_word_left,
+  word_right = caret_word_right,
+  line_start = function(lines, cy) return cy, 1 end,
+  line_end   = function(lines, cy) return cy, #lines[cy] + 1 end,
+  doc_start  = function() return 1, 1 end,
+  doc_end    = function(lines) return #lines, #lines[#lines] + 1 end,
+}
+
+-- key -> { motion, extend }. Option moves by word, Command by line/document, and
+-- Ctrl does the same on the other platforms; shift extends a selection.
+local COMPOSER_KEYS = {
+  ["alt+left"]  = { "word_left" },  ["ctrl+left"]  = { "word_left" },
+  ["alt+right"] = { "word_right" }, ["ctrl+right"] = { "word_right" },
+  ["cmd+left"]  = { "line_start" }, ["cmd+right"]  = { "line_end" },
+  ["cmd+up"]    = { "doc_start" },  ["cmd+down"]   = { "doc_end" },
+  ["ctrl+home"] = { "doc_start" },  ["ctrl+end"]   = { "doc_end" },
+  ["alt+shift+left"]  = { "word_left", true },  ["ctrl+shift+left"]  = { "word_left", true },
+  ["alt+shift+right"] = { "word_right", true }, ["ctrl+shift+right"] = { "word_right", true },
+  ["cmd+shift+left"]  = { "line_start", true }, ["cmd+shift+right"]  = { "line_end", true },
+  ["cmd+shift+up"]    = { "doc_start", true },  ["cmd+shift+down"]   = { "doc_end", true },
+  ["ctrl+shift+home"] = { "doc_start", true },  ["ctrl+shift+end"]   = { "doc_end", true },
+}
+
+function AgentView:composer_motion(name, extend)
+  if extend then
+    self.sel_anchor = self.sel_anchor or { cy = self.cy, cx = self.cx }
+  else
+    self.sel_anchor = nil
+  end
+  self.cy, self.cx = COMPOSER_MOTIONS[name](self.lines, self.cy, self.cx)
+  self:clamp_caret()
+  core.redraw = true
+end
+
 function AgentView:on_key_pressed(key)
   -- An outstanding approval owns the keyboard: nothing else can be typed
   -- while a destructive change is waiting on a yes or no.
   if self.pending and self.pending.decision == nil then
-    if key == "a" or key == "y" or key == "return" then self:decide("approve"); return true end
+    -- y/enter approve this call; a approves it and everything after it, which
+    -- is what the prompt's "a always" hint and the Always-allow button promise.
+    -- "a" used to approve once, so the same question came straight back.
+    if key == "y" or key == "return" or key == "keypad enter" then self:decide("approve"); return true end
+    if key == "a" or key == "shift+a" then self:decide("always"); return true end
     if key == "r" or key == "n" or key == "escape" then self:decide("reject"); return true end
-    if key == "shift+a" then self:decide("always"); return true end
     return true
   end
 
@@ -1522,6 +1632,40 @@ function AgentView:on_key_pressed(key)
     end
     self.cx=grapheme.snap(self.lines[self.cy],self.cx)
     complete.refresh(self);core.redraw=true;return true
+
+  elseif COMPOSER_KEYS[key] then
+    self:composer_motion(COMPOSER_KEYS[key][1], COMPOSER_KEYS[key][2])
+    return true
+
+  -- Delete to a boundary: Cmd+Backspace to the start of the line, Cmd+Delete /
+  -- Ctrl+K to its end, Option+Delete to the end of the word. With a selection
+  -- they delete the selection, like every other text field.
+  elseif key == "cmd+backspace" or key == "cmd+delete" or key == "ctrl+k"
+      or key == "alt+delete" or key == "ctrl+delete" then
+    if self.sel_anchor then self:delete_composer_selection(); return true end
+    local l = self.lines[self.cy]
+    if key == "cmd+backspace" then
+      self.lines[self.cy] = l:sub(self.cx)
+      self.cx = 1
+    elseif key == "cmd+delete" or key == "ctrl+k" then
+      if self.cx > #l and self.cy < #self.lines then
+        self.lines[self.cy] = l .. self.lines[self.cy + 1]
+        table.remove(self.lines, self.cy + 1)
+      else
+        self.lines[self.cy] = l:sub(1, self.cx - 1)
+      end
+    else
+      local ncy, ncx = caret_word_right(self.lines, self.cy, self.cx)
+      if ncy ~= self.cy then
+        self.lines[self.cy] = l .. self.lines[self.cy + 1]
+        table.remove(self.lines, self.cy + 1)
+      else
+        self.lines[self.cy] = l:sub(1, self.cx - 1) .. l:sub(ncx)
+      end
+    end
+    complete.refresh(self)
+    core.redraw = true
+    return true
 
   elseif key == "ctrl+backspace" or key == "alt+backspace" then
     -- The tail has to be taken before the caret moves. Reading l:sub(self.cx)
@@ -2207,6 +2351,21 @@ function AgentView:composer_visual_rows(cols)
     while true do
       local head, tail = split(rest, cols)
       if head == "" and tail ~= "" then head=first_char(rest);tail=rest:sub(#head+1) end
+      -- Break at a word boundary, not mid-word. Slices stay contiguous (the
+      -- break goes AFTER the space), which is what byte0 and the caret mapping
+      -- rely on. A word wider than the whole row still hard-splits.
+      if tail ~= "" then
+        if tail:sub(1, 1) == " " then
+          -- The word ended exactly at the edge: let the spaces trail this row.
+          local sp = tail:match("^ +")
+          head, tail = head .. sp, tail:sub(#sp + 1)
+        else
+          local last = head:match(".*() ")
+          if last and last > 1 then
+            head, tail = rest:sub(1, last), rest:sub(last + 1)
+          end
+        end
+      end
       rows[#rows + 1] = { i = i, byte0 = byte0, text = head }
       if tail == "" then break end
       byte0 = byte0 + #head
