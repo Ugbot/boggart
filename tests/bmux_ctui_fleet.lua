@@ -179,6 +179,20 @@ local ok,why=xpcall(function()
   assert(request('GET','/terminals').total==count and request('GET','/terminals/'..result.terminal_id).pid==pid)
   detach()
 
+  -- A runtime launched headless (POST /fleet/launch) onto a host with no
+  -- workspace: Fleet Focus must create the workspace and show it, not crash.
+  local ids={};for _,w in ipairs(layout:view().workspaces)do ids[#ids+1]=w.id end
+  for _,wid in ipairs(ids)do good(function(cb)layout:command('workspace_remove',{workspace_id=wid},cb)end)end
+  assert(#layout:view().workspaces==0)
+  local headless=good(function(cb)fleet:launch({provider='custom',name='Headless',cmd='/bin/sh',
+    args={'-c','printf HEADLESS; IFS= read -r line'},cols=80,rows=24,history=128},cb)end)
+  start();open_fleet();select_agent(headless.agent_id);write('\r')
+  await(function()
+    if child:process_state().exited then error('cTUI exited on Fleet Focus with no workspace\n'..screen())end
+    return screen():find('HEADLESS',1,true)and screen():find('Headless [read-only]',1,true)
+  end,'Fleet Focus on an empty host creates a workspace and shows the runtime')
+  detach()
+
   -- Saved modal actions and prompt composers reject replacement state locally.
   probe=require('bmux.tui').new{socket=socket};probe:start();probe:arrange(80,24)
   await(function()return probe.fleet.client and probe.fleet.client.live end);probe:arrange(80,24)

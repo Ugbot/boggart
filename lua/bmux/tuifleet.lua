@@ -49,18 +49,23 @@ function UI:focus(id,generation)
     self:note('Agent presentation unavailable; refresh the layout');return nil,self.message
   end
   local snapshot=app.client:view()
-  if not snapshot.selected_workspace_id then
-    app:command('workspace_create',{title='Bmux'},function(why)
-      if not why then app:arrange(app.width,app.height);self:focus(id,generation)end
-    end);return true
-  end
   local w,s,pane,view=Views.find(snapshot,r,self.client);local ops={}
   if pane then
     if snapshot.selected_workspace_id~=w.id then ops[#ops+1]={'workspace_select',{workspace_id=w.id}}end
     if w.selected_surface_id~=s.id then ops[#ops+1]={'surface_select',{workspace_id=w.id,surface_id=s.id}}end
     ops[#ops+1]={'pane_focus',{workspace_id=w.id,surface_id=s.id,pane_id=pane,view_id=view}}
   else
-    ops[1]={'view_add',app:where{pane_id=app.scene.focused.remote_id,view={kind='agent',agent_id=id,title=r.name}}}
+    -- An empty host reports selected_workspace_id as json.null, which is truthy;
+    -- test the arranged scene instead, as launch does, so a runtime launched
+    -- headless (POST /fleet/launch) gets a workspace rather than a nil pane.
+    local scene=app.scene
+    if not scene or not scene.surface then
+      app:command('workspace_create',{title='Bmux'},function(why)
+        if why then self:note(why.message)else app:arrange(app.width,app.height);self:focus(id,generation)end
+      end);return true
+    end
+    if not scene.focused then self:note('No pane to show the agent; refresh the layout');return nil,self.message end
+    ops[1]={'view_add',app:where{pane_id=scene.focused.remote_id,view={kind='agent',agent_id=id,title=r.name}}}
   end
   local function send(i)
     if self.closed then return end
