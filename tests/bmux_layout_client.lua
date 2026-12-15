@@ -47,6 +47,16 @@ local ok,err=xpcall(function()
   assert(c.host_id==control.layout.host_id and json.encode(c:view())==before,'host identity is pinned across observation reconnect')
   good(function(cb)c:start(cb)end);control.revoke()
   await(function()return c.status=='disconnected'end);stop()
+  assert(control.start{socket=socket})
+  c=layout();good(function(cb)c:start(cb)end);local old=c.host_id
+  control.stop();await(function()return c.status=='disconnected'end)
+  assert(control.start{socket=socket})
+  why=call(function(cb)c:start(cb)end)
+  assert(why and c.host_id==old and c.status=='disconnected','a passive reconnect never follows a restarted host')
+  good(function(cb)c:rejoin(cb)end)
+  assert(c.host_id==control.layout.host_id and c.host_id~=old and c.status=='live' and not c.rejoining,'explicit rejoin takes the restarted host')
+  why=call(function(cb)c:rejoin(cb)end);assert(why and c.host_id==control.layout.host_id,'rejoin never replaces an active observation')
+  stop()
 
   assert(uv.fs_mkdir(dir..'/home',448))
   daemon=proc.start('exec env HOME='..q(dir..'/home')..' BOGGART_HOME='..q(dir..'/home/.boggart')..' '
@@ -127,5 +137,5 @@ local ok,err=xpcall(function()
 end,debug.traceback)
 stop();if daemon and not daemon.done then daemon:kill('sigkill');daemon:wait()end
 if not ok then error(err)end
-print('bmux_layout_client: native dedicated streams, policy, malformed/epoch rejection, concurrent conflicts, uncertainty, monotonic identity, leased Unicode input and teardown pass')
+print('bmux_layout_client: native dedicated streams, policy, explicit rejoin of a restarted host, malformed/epoch rejection, concurrent conflicts, uncertainty, monotonic identity, leased Unicode input and teardown pass')
 return 0

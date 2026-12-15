@@ -18,11 +18,19 @@ function M.new(opts)
     self.status=c.status;self.dirty=true
     if c.status=='disconnected' or c.uncertain then self.inputs={};self.input_bytes=0;self.prefix=false end
     if c.error then self.message=describe(c.error)end
+    if self.host and c.host_id~=self.host then self:_rejoined()end;self.host=c.host_id
     if c.status=='live'and self.fleet then self.fleet:start(c.host_id)end
   end}
   self.fleet=require('bmux.tuifleet').new(self)
   self.sessions=require('bmux.tuisessions').new(self)
   return self
+end
+-- A restarted server is a new host: its terminals, agents and sessions share
+-- nothing with the old one, so every client pinned to the old host is dropped.
+function App:_rejoined()
+  for _,remote in pairs(self.remotes)do remote:close()end;self.remotes={};self.scroll={};self.scene=nil
+  self.fleet:close();self.fleet=require('bmux.tuifleet').new(self)
+  self.sessions:close();self.sessions=require('bmux.tuisessions').new(self)
 end
 function App:start()self.client:start(function(why)
   if why then self.message=describe(why)else self.fleet:start(self.client.host_id)end;self.dirty=true
@@ -114,7 +122,7 @@ function App:action(key)
   if key=='e'then self.sessions:open();return end
   if key=='f'or key=='a'then self.fleet:open(key=='a'and 'launch'or 'fleet');return end
   if key=='r'then
-    if self.client.watch then self.client:refresh()else self.client:start()end
+    if self.client.watch then self.client:refresh()else self.client:rejoin()end
     if self.client.host_id then self.fleet:start(self.client.host_id)end;self.fleet:refresh()
     for _,r in pairs(self.remotes)do r:reconnect()end;return
   end

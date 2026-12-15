@@ -1360,7 +1360,7 @@ foreach(suite test integration swarm mockwire context_catalog usage_accounting c
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 endforeach()
 
-foreach(suite bmux_tree bmux_layout bmux_checkpoint bmux_rehydrate bmux_journal_native bmux_journal bmux_recovery bmux_recovery_client bmux_session_transfer bmux_session_files bmux_session_restart bmux_layout_server bmux_snapshot bmux_layout_client bmux_ctui bmux_ctui_resize bmux_ctui_sessions bmux_ctui_fleet bmux_server_agents bmux_fleet_client bmux_fleet_source agent_channel_watch control_unix control_perm_mode manualfleet terminal_environment agenthooks providerevents provider_notify actionfocus terminal_registry terminal_server terminal_attachments terminal_watch terminal_observers serve_streams terminal_push terminal_transport terminal_replica terminal_client terminal_input_events terminal_attach_queue)
+foreach(suite bmux_tree bmux_layout bmux_checkpoint bmux_rehydrate bmux_journal_native bmux_journal bmux_recovery bmux_recovery_client bmux_session_transfer bmux_session_files bmux_session_restart bmux_layout_server bmux_snapshot bmux_layout_client bmux_ctui bmux_ctui_rejoin bmux_ctui_resize bmux_ctui_sessions bmux_ctui_fleet bmux_server_agents bmux_fleet_client bmux_fleet_source agent_channel_watch control_unix control_perm_mode manualfleet terminal_environment agenthooks providerevents provider_notify actionfocus terminal_registry terminal_server terminal_attachments terminal_watch terminal_observers serve_streams terminal_push terminal_transport terminal_replica terminal_client terminal_input_events terminal_attach_queue)
   add_test(NAME ${suite}
     COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/${suite}
       $<TARGET_FILE:boggart> --eval tests/${suite}.lua
@@ -1383,7 +1383,7 @@ add_test(NAME control_unix_burst
     $<TARGET_FILE:boggart> --eval tests/control_unix_burst.lua
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(control_unix_burst PROPERTIES TIMEOUT 15)
-set_tests_properties(bmux_ctui bmux_ctui_resize bmux_ctui_sessions bmux_ctui_fleet bmux_session_restart bmux_session_transfer PROPERTIES TIMEOUT 60)
+set_tests_properties(bmux_ctui bmux_ctui_rejoin bmux_ctui_resize bmux_ctui_sessions bmux_ctui_fleet bmux_session_restart bmux_session_transfer PROPERTIES TIMEOUT 60)
 set_tests_properties(bmux_server_agents PROPERTIES TIMEOUT 60)
 
 if(TARGET boggart-studio)

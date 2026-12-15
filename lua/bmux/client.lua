@@ -20,7 +20,10 @@ function Client:_changed()if self.changed then self.changed(self) end end
 function Client:view()return self.snapshot end -- borrowed read-only, like terminal sessions
 function Client:_accept(input,expected)
   local snapshot,why=Snapshot.validate(input);if not snapshot then return nil,why end
-  if self.host_id and snapshot.host_id~=self.host_id then return nil,problem('Layout server changed; join it again explicitly') end
+  if self.host_id and snapshot.host_id~=self.host_id then
+    if not self.rejoining then return nil,problem('Layout server changed; join it again explicitly') end
+    self.host_id,self.revision,self.refs=nil -- explicit join: a fresh host keeps no old identity
+  end
   if expected and snapshot.revision~=expected then return nil,problem('Invalid layout command acknowledgement') end
   local refs=references(snapshot)
   for id,v in pairs(refs)do
@@ -36,6 +39,7 @@ function Client:_accept(input,expected)
   if self.revision and snapshot.revision<self.revision then return true end
   self.host_id,self.revision=snapshot.host_id,snapshot.revision
   self.snapshot,self.refs=snapshot,refs
+  self.rejoining=nil
   return true
 end
 function Client:start(callback)
@@ -46,7 +50,7 @@ function Client:start(callback)
   local request
   request=self.transport:request('GET','/layout/stream',nil,function(why)
     if self.closed or epoch~=self.epoch then return end
-    self.watch=nil;self.status='disconnected';self.error=why or problem('Layout stream ended')
+    self.watch=nil;self.rejoining=nil;self.status='disconnected';self.error=why or problem('Layout stream ended')
     if first then first=false;callback(self.error) end
     self:_changed()
   end,function(event,raw)
@@ -61,6 +65,13 @@ function Client:start(callback)
   end)
   if not request.done then self.watch=request end
   return request
+end
+-- The user's explicit join: the stream's first snapshot may come from a new
+-- (restarted) host, and is then taken as a fresh join. Passive reconnects stay pinned.
+function Client:rejoin(callback)
+  if self.closed or self.watch then (callback or function()end)(problem('Layout observation is already active or closed'));return end
+  self.rejoining=true
+  return self:start(callback)
 end
 function Client:refresh(callback)
   callback=callback or function()end
