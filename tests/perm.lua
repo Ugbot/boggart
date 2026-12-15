@@ -288,5 +288,22 @@ do
   bog.perm_state = saved
 end
 
+-- ---- "always allow" settles the guards that can only ask -------------------
+-- Clicking Always allow used to be answered by the outside-workspace and
+-- repeated-call guards asking again, so the same question kept coming back.
+do
+  local st = { mode = "smart", approve_all = false, tool_policy = {}, rules = {} }
+  local v = perm.decide("write", { path = "/definitely/outside/ws/x.txt" }, st)
+  eq(v, "ask", "outside the workspace asks before always-allow")
+  st.approve_all = true
+  v = perm.decide("write", { path = "/definitely/outside/ws/x.txt" }, st)
+  eq(v, "allow", "always-allow stops the outside-workspace ask")
+  v = perm.decide("write", { path = "/home/u/.env" }, st)
+  eq(v, "deny", "always-allow never softens a credentials deny")
+  local loop = { mode = "smart", approve_all = true, tool_policy = {}, rules = {} }
+  for _ = 1, 5 do v = perm.decide("bash", { command = "ls" }, loop) end
+  eq(v, "allow", "always-allow stops the doom-loop ask")
+end
+
 io.write(string.format("perm: %d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)

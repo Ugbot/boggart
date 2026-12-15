@@ -365,6 +365,11 @@ function M.guard(name, input, st)
   input = input or {}
   if st.guards == false then return nil end
   local subject = M.subject(name, input)
+  -- "Always allow" is the human saying stop asking. A guard that can only ask
+  -- (outside the workspace, the same call again) has nothing left to add once
+  -- they have said that, and honouring it only by re-asking is how a button
+  -- clicked "allow" came straight back. Credentials stay denied regardless.
+  local waived = st.approve_all == true
 
   -- a secret, read or written, is denied unless a rule says otherwise
   if is_path_tool(name) then
@@ -373,7 +378,7 @@ function M.guard(name, input, st)
         return "deny", "that file holds credentials"
       end
     end
-    if M.outside_workspace(subject) then
+    if M.outside_workspace(subject) and not waived then
       return "ask", "outside the workspace"
     end
   end
@@ -386,7 +391,7 @@ function M.guard(name, input, st)
   local last = st.recent[#st.recent]
   if last and last.key == key then
     last.n = last.n + 1
-    if last.n >= M.DOOM_LIMIT then
+    if last.n >= M.DOOM_LIMIT and not waived then
       return "ask", string.format("the same %s call %d times running", name, last.n)
     end
   else
