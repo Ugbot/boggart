@@ -9,6 +9,11 @@ ok(type(sys.view) == "function", "sys.view exists")
 local dir = os.getenv("HOME") .. "/fv-" .. tostring(os.time())
 sys.mkdir_p(dir)
 local function now() return uv.hrtime() / 1e6 end
+-- The fixtures live under $HOME, which is outside the workspace (the source
+-- tree) whenever the build directory is: the read tool's guard then asks, and
+-- with no one to answer, read returns permission_error. The approval is not
+-- what this suite tests, so answer it the way tests/test.lua does.
+require("perm").state().headless = "allow"
 
 -- small-file semantics match tools.lua's old gmatch split
 local small = dir .. "/small.txt"
