@@ -22,10 +22,16 @@ local ok,why=xpcall(function()
     local b={host_id=host.host_id,revision=host.revision,op=op};for k,v in pairs(fields)do b[k]=v end
     local value,e=host:command(b);assert(value,e and e.message);return value
   end
+  -- The PTY's output lands whenever the scheduler runs the child, so writes
+  -- counted from launch measure CPU load, not coalescing. Let the launch settle
+  -- first, then make a burst of changes inside one loop turn.
+  await(function()return journal.last and journal.last:find('HIST',1,true)and not journal.dirty end)
+  local before=journal.writes
   local w=command('workspace_create',{title='Saved 🦊'}).workspaces[1];local s=w.surfaces[1]
   command('view_add',{workspace_id=w.id,surface_id=s.id,pane_id=s.tree.id,view={kind='terminal',terminal_id=record.id,generation=1}})
-  await(function()return journal.writes>0 and journal.last:find('HIST',1,true)end)
-  assert(journal.writes==1,'one-shot changes coalesce before initial SQLite write')
+  assert(journal.writes==before and journal.dirty,'layout changes wait for the debounce, not one write each')
+  await(function()return not journal.dirty end)
+  assert(journal.writes==before+1 and journal.last:find('Saved',1,true),'a burst of changes coalesces into one SQLite write')
   local n=journal.writes;assert(journal:flush()and journal.writes==n,'unchanged checkpoint skips SQLite update')
   local saved=C.decode(store.kv_get(key));assert(saved.terminals[1].launch=='saved','explicit commands never get shell restart permission')
   local pid=record.pid
@@ -56,6 +62,10 @@ local ok,why=xpcall(function()
   assert(not control.terminals:input_events(entry.id,1,{{kind='paste',value='unsafe'}}))
   assert(not control.terminals:resize(entry.id,1,80,24))
   local before=store.kv_get(key);store.kv_set(key,'externally changed checkpoint')
+  -- The restore's own debounced write may already have landed under load, and
+  -- an unchanged checkpoint never reaches SQLite; make a real edit to save.
+  local layout=control.layout
+  assert(layout:command{host_id=layout.host_id,revision=layout.revision,op='workspace_create',title='Unsaved edit'})
   assert(not journal:flush()and journal.blocked and store.kv_get(key)=='externally changed checkpoint')
   control.stop();store.kv_set(key,before)
   -- A corrupt checkpoint is retained, never replaced by a new empty server.

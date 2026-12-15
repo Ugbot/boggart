@@ -9,6 +9,12 @@ local M={}
 local SOCKET_LIMIT=91 -- terminal.client's conservative native sockaddr_un bound
 local STARTUP_LIMIT=10
 local RETRY_MS={40,80,160,320,640,1000}
+-- A daemon binds its socket, then makes it 0600, then listens and answers; any
+-- of those steps can be observed from here, and under CPU load for seconds.
+-- An existing path that is not yet a usable listener is re-probed this long
+-- before it counts as stale (spawn, which recovers it) or foreign (refused).
+-- Spawning at once started a second daemon beside one that was coming up.
+local SETTLE_SECONDS=3
 local states={}
 
 local function fail(message)return nil,{kind='bmux_local',message=message}end
@@ -121,6 +127,12 @@ local function spawn(state)
   schedule(state)
 end
 
+local function settling(state)
+  local now=uv.hrtime()/1e9
+  state.unready_since=state.unready_since or now
+  return now-state.unready_since<SETTLE_SECONDS
+end
+
 local function validate_status(state,value)
   if type(value)~='table'or value.persistent~=true or value.name~=state.paths.session
     or type(value.host_id)~='string'or type(value.blocked)~='boolean' then
@@ -157,7 +169,7 @@ function M.ensure(callback)
     -- Every workspace re-entry revalidates the process. A retained path is not
     -- evidence that the daemon is still serving or that the checkpoint is safe.
     state.finished=false;state.status='checking';state.callbacks={callback}
-    state.deadline=uv.hrtime()/1e9+STARTUP_LIMIT;state.retry_index=1
+    state.deadline=uv.hrtime()/1e9+STARTUP_LIMIT;state.retry_index=1;state.unready_since=nil
   else
     state={paths=paths,status='checking',callbacks={callback},retry_index=1,
       deadline=uv.hrtime()/1e9+STARTUP_LIMIT,finished=false}
@@ -167,23 +179,32 @@ function M.ensure(callback)
   function state:probe()
     if self.finished then return end
     local exists,why=private_socket_path(self.paths.socket)
-    if exists==nil then finish(self,{kind='path',message=why});return end
+    if exists==nil then
+      if settling(self)then schedule(self)else finish(self,{kind='path',message=why})end
+      return
+    end
     if not exists then
+      self.unready_since=nil
       if not self.spawned then spawn(self)
       else schedule(self)end
       return
     end
     local ok,client=pcall(Native.new,{socket=self.paths.socket,timeout_ms=1200})
-    if not ok then finish(self,{kind='path',message=tostring(client)});return end
+    if not ok then
+      if settling(self)then schedule(self)else finish(self,{kind='path',message=tostring(client)})end
+      return
+    end
     self.probe_client=client
     client:request('GET','/layout/session',nil,function(error,value,status)
       if self.probe_client==client then self.probe_client=nil end
       client:close()
       if self.finished then return end
       if error then
-        if error.kind=='transport'and not self.spawned then spawn(self)
+        -- A timeout means a listener accepted and is busy: it is live, so it
+        -- is waited on until the deadline and never given a second daemon.
+        if error.kind=='transport'and not self.spawned and not settling(self)then spawn(self)
+        elseif error.kind=='transport'or error.kind=='timeout'then schedule(self)
         elseif error.kind=='http'and status==503 then schedule(self)
-        elseif error.kind=='transport'then schedule(self)
         else finish(self,error)end
         return
       end
