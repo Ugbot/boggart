@@ -40,6 +40,11 @@ local function text(session)
   for _,r in ipairs(image.screen)do for _,c in ipairs(r.cells)do if c.width>0 then out[#out+1]=c.text end end end
   return table.concat(out)
 end
+local function count(s,line)local n,at=0,1;repeat at=s:find(line,at,true);if at then n=n+1;at=at+#line end until not at;return n end
+local function once(id,generation,line)
+  local view=good(function(cb)admin:attach(id,generation,{tail=128},cb)end);local n=count(text(view),line);view:close()
+  assert(n==1,('%s shown %d times after two restarts'):format(line,n))
+end
 local ok,why=xpcall(function()
   start();first_host=layout.host_id
   local shell=request('POST','/terminals',{cwd=dir..'/start',cols=80,rows=12,history=128})
@@ -105,6 +110,11 @@ local ok,why=xpcall(function()
   local second_pid=p.pid;stop('sigkill')
   await(function()return not uv.kill(second_pid,0)end)
   start(true);assert(request('GET','/layout/session').restored,'dead owner claim is recovered after crash')
+  -- The status line printed under restored text is not history: a second
+  -- restart must not save it and replay it again.
+  tree=layout:view().workspaces[1].surfaces[1].tree;once(tree.a.views[1].terminal_id,1,'[Restored output; process restarted]')
+  await(function()return fleet:find(tree.b.views[2].agent_id)end)
+  local saved=fleet:find(tree.b.views[2].agent_id);once(saved.terminal_id,saved.terminal_generation,'[Saved output; process is inactive]')
   f=assert(io.open(marker,'r'));assert(f:read('a')=='x');f:close();stop()
 end,debug.traceback)
 close_clients();if daemon and not daemon.done then daemon:kill('sigkill');daemon:wait()end

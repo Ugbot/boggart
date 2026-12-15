@@ -100,5 +100,11 @@ assert(C.decode(encoded));assert(C.decode(deepest_encoded),'full supported tree 
 assert(not C.decode(string.rep('{"nested":',34)..'null'..string.rep('}',34)))
 json.decode=decode
 assert(host.host_id=='checkpoint-old-host'and #host.workspaces==2,'codec never mutates the source host')
+-- Restore status lines are dropped from captured history, even wrapped by a narrow pane.
+local Capture=require 'bmux.capture';local terminal=require 'terminal'
+for _,cols in ipairs{80,35,20,7}do
+  local t=terminal.new(cols,6,64);t:feed('keep\r\n'..Capture.inactive..'\r\nafter\r\n'..Capture.restarted..'\r\n')
+  assert(table.concat(Capture.history(t:plain_tail()),'|')=='keep|after','status line resaved at '..cols..' columns')
+end
 print('Bmux checkpoint: copied canonical data, recipes/ownership/refs, Unicode/history budgets, malformed/deep JSON and no execution fields pass ('..calls..' rejection cases)')
 return 0

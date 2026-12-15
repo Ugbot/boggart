@@ -1,6 +1,21 @@
 -- Native text and trusted owner metadata -> one validated checkpoint document.
 local uv=require 'uv';local C=require 'bmux.checkpoint';local M={}
 local ended={exited=true,failed=true,stopped=true}
+-- Restore prints one status line under the saved text. It is not history:
+-- capture drops it, or every restart would save and replay another copy.
+M.inactive,M.restarted='[Saved output; process is inactive]','[Restored output; process restarted]'
+-- A narrow pane wraps it over rows and trims the space a row ends on.
+local status,longest={},0
+for _,line in ipairs{M.inactive,M.restarted}do line=line:gsub(' ','');status[line]=true;longest=math.max(longest,#line)end
+function M.history(lines)
+  local out,i={},1
+  while i<=#lines do
+    local joined,j,last='',i
+    repeat joined=joined..lines[j]:gsub(' ','');if status[joined]then last=j end;j=j+1 until last or j>#lines or #joined>=longest
+    if last then i=last+1 else out[#out+1]=lines[i];i=i+1 end
+  end
+  return out
+end
 local function clean(s,n)
   if type(s)~='string'or not utf8.len(s)then return '?'end
   s=s:gsub('[%z\1-\31\127]',' '):gsub('\194[\128-\159]',' ')
@@ -33,7 +48,7 @@ function M.collect(control,cache)
       t.cwd=entry.cwd;t.cols,t.rows,t.history=entry.cols,entry.rows,entry.history;t.program=clean(entry.cmd,4096)
       if entry.restore_shell and not entry.closed and not p.process_exited and not ended[p.state]then t.launch='shell'end
       local lines=cache[id]or {};local available=2*1024*1024-bytes
-      if entry.term then lines=entry.term:plain_tail(256,math.min(65536,available))end
+      if entry.term then lines=M.history(entry.term:plain_tail(256,math.min(65536,available)))end
       -- Retain newest whole lines when the global budget is shared by many panes.
       local from=#lines+1;local size=0
       for i=#lines,1,-1 do if size+#lines[i]>available then break end;size=size+#lines[i];from=i end

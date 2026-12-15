@@ -1,10 +1,10 @@
 -- Trusted local startup recipes. Imported documents must be demoted beforehand.
-local uv=require 'uv';local Layout=require 'bmux.layout';local Server=require 'bmux.server'
+local uv=require 'uv';local Layout=require 'bmux.layout';local Server=require 'bmux.server';local Capture=require 'bmux.capture'
 local M={}
 local function directory(path)local info=uv.fs_stat(path);return info and info.type=='directory'end
 local function seed(entry,saved)
   if #saved.lines>0 then entry.term:feed(table.concat(saved.lines,'\r\n')..'\r\n')end
-  entry.term:feed(entry.frozen and '[Saved output; process is inactive]\r\n'or '[Restored output; process restarted]\r\n')
+  entry.term:feed((entry.frozen and Capture.inactive or Capture.restarted)..'\r\n')
 end
 function M.apply(control,doc)
   local terminals,agents,owned={},{},{};local registry,fleet=control.terminals,control.fleet

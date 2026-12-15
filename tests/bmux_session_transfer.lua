@@ -148,6 +148,9 @@ local ok,why=xpcall(function()
       if line:find('é 👩‍💻 🇬🇧',1,true)then history=true end
     end end
     assert(history,'Unicode history survives import, daemon restoration and resave')
+    for _,t in ipairs(captured.terminals)do for _,line in ipairs(t.lines)do
+      assert(not line:find('[Saved output; process is inactive]',1,true),'restore status line is not resaved as history')
+    end end
     local tree=layout.workspaces[1].surfaces[1].tree
     assert(tree.a.views[1].terminal_id==tree.a.views[2].terminal_id,'aliases retain one inactive resource')
     assert(tree.divider==.7 and layout.workspaces[1].surfaces[1].zoomed_pane_id==tree.a.id)
