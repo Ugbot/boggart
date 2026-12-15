@@ -136,9 +136,11 @@ function M.with_context(context, fn, ...)
   return table.unpack(result, 2, result.n)
 end
 -- Called by the trusted registry during module initialization/reload.
-function M.bind(owner, resolver, runner, format_result, execution_receipts)
+-- operator=true marks a registry whose calls are an authenticated operator's
+-- own requests (the control plane), never the model's tool calls.
+function M.bind(owner, resolver, runner, format_result, execution_receipts, operator)
   assert(not bindings[owner], "registry generation already bound")
-  bindings[owner]={resolve=resolver,dispatch=runner,format_result=format_result,execution_receipts=execution_receipts}
+  bindings[owner]={resolve=resolver,dispatch=runner,format_result=format_result,execution_receipts=execution_receipts,operator=operator==true}
 end
 -- Trusted host adapter construction only; absent from generated environments.
 function M.adapter(owner, name)
@@ -293,8 +295,21 @@ function M.call(context, name, args, options)
     local global_state=perm.state()
     local has_global=false
     for _,s in ipairs(states) do if s.source==global_state then has_global=true end end
-    if not has_global then states[#states+1]=contexts[M.context({state=global_state})] end
     local binding=bindings[options.registry or require("tools")]
+    if not has_global then
+      local floor=global_state
+      if binding and binding.operator then
+        -- The approval mode and the guards answer "how much should the MODEL
+        -- ask?". An operator request has already been authenticated and has
+        -- nobody to ask, so a persisted manual mode answered 403 to every
+        -- route (chat mode too) and bmux could not connect. Explicit rules
+        -- and tool policy still bind; anything a route starts runs its own
+        -- tools under the full global state.
+        floor={};for k2,v in pairs(global_state) do floor[k2]=v end
+        floor.mode,floor.approve_all,floor.guards="auto",false,false
+      end
+      states[#states+1]=contexts[M.context({state=floor})]
+    end
     local descriptor = binding and binding.resolve(name)
     if not descriptor then return nil, failure('tool_not_found','unknown tool: '..tostring(name)) end
     receipt.version=descriptor.version; receipt.target=descriptor.target; receipt.effect=descriptor.effect

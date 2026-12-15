@@ -86,7 +86,7 @@ invocation.bind(route_registry, function(id)
 end, function(id,a)
   local r=assert(route_by_id[id])
   return table.pack(r.fn(a.req,table.unpack(a.captures)))
-end)
+end,nil,nil,true)
 
 local function dispatch(req)
   for _, r in ipairs(M.routes) do

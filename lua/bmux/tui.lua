@@ -5,12 +5,19 @@ local Remote=require 'terminal.remote'
 local Canvas=require 'bmux.canvas'
 local terminal=require 'terminal'
 local M={};local App={};App.__index=App
+-- A refused connect names its status and the server's reason: a bare "control
+-- request refused" left a 403 from serve indistinguishable from a dead socket.
+local function describe(why)
+  local reason=type(why.response)=='table'and type(why.response.error)=='string'and why.response.error:sub(1,160)
+  if not why.status then return why.message end
+  return why.message..' ('..why.status..(reason and ': '..reason or '')..')'
+end
 function M.new(opts)
   local self=setmetatable({opts=opts,remotes={},scroll={},inputs={},input_bytes=0,dirty=true,status='connecting'},App)
   self.client=Layout.new{socket=opts.socket,token=opts.token,on_change=function(c)
     self.status=c.status;self.dirty=true
     if c.status=='disconnected' or c.uncertain then self.inputs={};self.input_bytes=0;self.prefix=false end
-    if c.error then self.message=c.error.message end
+    if c.error then self.message=describe(c.error)end
     if c.status=='live'and self.fleet then self.fleet:start(c.host_id)end
   end}
   self.fleet=require('bmux.tuifleet').new(self)
@@ -18,7 +25,7 @@ function M.new(opts)
   return self
 end
 function App:start()self.client:start(function(why)
-  if why then self.message=why.message else self.fleet:start(self.client.host_id)end;self.dirty=true
+  if why then self.message=describe(why)else self.fleet:start(self.client.host_id)end;self.dirty=true
 end)end
 function App:arrange(w,h)
   if not self.scene or self.layout_revision~=self.client.revision or w~=self.width or h~=self.height then
