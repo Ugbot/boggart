@@ -227,9 +227,11 @@ top:
 
     case SDL_EVENT_MOUSE_WHEEL:
       lua_pushstring(L, "mousewheel");
-      lua_pushnumber(L,e.wheel.direction==SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y);
+      /* Pass the deltas through as the OS reports them: SDL already folds the user's
+         natural-scrolling preference in, and negating on FLIPPED undid it. */
+      lua_pushnumber(L,e.wheel.y);
       lua_pushnumber(L,px(e.wheel.mouse_x)); lua_pushnumber(L,px(e.wheel.mouse_y));
-      lua_pushnumber(L,e.wheel.direction==SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.x : e.wheel.x); return 5;
+      lua_pushnumber(L,e.wheel.x); return 5;
 
     default:
       goto top;
