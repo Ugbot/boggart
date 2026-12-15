@@ -112,6 +112,22 @@ do
   eq(back.required[1], "x", "serialize array")
 end
 
+-- ---- recall is bounded: best matches whole, the rest by title ----
+do
+  for i = 1, 12 do bog.memory.remember("zq recall " .. i, "zqrecall " .. string.rep("x", 3000)) end
+  ok(type(bog.memory.RECALL_BYTES) == "number", "recall has a byte budget")
+  local out = bog.memory.recall("zqrecall")
+  ok(#out < (bog.memory.RECALL_BYTES or 12000) + 2000, "a broad recall is bounded: " .. #out)
+  ok(out:find("8 more matches", 1, true) ~= nil or out:find("9 more matches", 1, true) ~= nil, "the rest are counted")
+  for i = 1, 12 do
+    ok(out:find("zq recall " .. i, 1, true) ~= nil, "match " .. i .. " is at least named")
+    bog.memory.forget("zq recall " .. i)
+  end
+  bog.memory.remember("zq big", "zqbig " .. string.rep("y", 30000))
+  ok(#bog.memory.recall("zqbig") > 30000, "the best match is always whole")
+  bog.memory.forget("zq big")
+end
+
 -- ---- read (bounded) + write + edit single-match ----
 do
   local p = bog.userdir .. "/sample.txt"
@@ -119,6 +135,10 @@ do
   local r = bog.tools.run("read", { path = p, start_line = 2, max_lines = 2 })
   ok(r:find("continue_offset=4"), "read reports continue_offset")
   ok(r:find("2\tl2") and r:find("3\tl3") and not r:find("4\tl4"), "read bounded slice")
+  local r2 = bog.tools.run("read", { path = p, offset = 4 })
+  ok(r2:find("4\tl4") and not r2:find("1\tl1"), "read takes the continue_offset it reported as offset")
+  local r3 = bog.tools.run("read", { path = p, start_line = 2, offset = 4, max_lines = 1 })
+  ok(r3:find("2\tl2"), "start_line wins over offset")
 
   local e1 = bog.tools.run("edit", { path = p, old = "l3", new = "L3" })
   ok(e1:find("Post%-edit context"), "edit returns post-edit context")

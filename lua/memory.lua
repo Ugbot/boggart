@@ -44,15 +44,28 @@ end
 -- projects exist to stop.
 function M.remember(title, body) return bog.store.mem_put(title, body, here()) end
 
+-- Best matches whole, up to this many bytes; the rest by title, so a broad query
+-- costs a page and not the whole store.
+M.RECALL_BYTES = 12000
+
 function M.recall(query)
   local rows = bog.store.mem_search(query, here())
-  local parts = {}
+  local parts, used, rest = {}, 0, {}
   for _, r in ipairs(rows) do
     local head = "# " .. r.title
     if r.project == nil and not (require("project").is_global()) then
       head = head .. "   (global)"
     end
-    parts[#parts + 1] = head .. "\n" .. (r.body or "")
+    local text = head .. "\n" .. (r.body or "")
+    if #parts == 0 or used + #text <= M.RECALL_BYTES then
+      parts[#parts + 1], used = text, used + #text
+    else
+      rest[#rest + 1] = "- " .. r.title
+    end
+  end
+  if #rest > 0 then
+    parts[#parts + 1] = string.format("%d more matches, by title (recall a title for its text):\n%s",
+      #rest, table.concat(rest, "\n"))
   end
   return table.concat(parts, "\n\n---\n\n")
 end

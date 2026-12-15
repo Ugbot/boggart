@@ -80,6 +80,9 @@ end
 local function tool_read(a)
   local path = a.path
   if type(path) ~= "string" then return M.err(M.ERR.validation, "read requires 'path'") end
+  -- The header calls the next chunk `continue_offset`, so models send `offset`
+  -- back. Ignoring it re-read the first chunk and looked like an answer.
+  local first = tonumber(a.start_line) or tonumber(a.offset) or 1
   -- Size FIRST (BOG-24): a whole-file read of something huge is refused before
   -- a byte is read, and a range of a big file goes through a lazy view
   -- (src/lview.c) that reads only the lines asked for.
@@ -88,7 +91,7 @@ local function tool_read(a)
     local okv, out = pcall(function()
       local v = cached_view(path, size, mtime)
       if not v then return nil end
-      local start = math.max(1, math.floor(tonumber(a.start_line) or 1))
+      local start = math.max(1, math.floor(first))
       local maxl = math.max(1, math.floor(tonumber(a.max_lines) or 120))
       local got = v:lines(start, start + maxl - 1)
       local n, complete = v:count()
@@ -123,7 +126,7 @@ local function tool_read(a)
     return string.format("%s (%d lines)\n%s", path, total, data)
   end
 
-  local start = math.max(1, math.floor(tonumber(a.start_line) or 1))
+  local start = math.max(1, math.floor(first))
   local maxl = math.max(1, math.floor(tonumber(a.max_lines) or 120))
   local last = math.min(total, start + maxl - 1)
   local out = {}
@@ -1683,7 +1686,8 @@ end
 -- Populate the registry (called fresh on every load/reload).
 M.registry = {}
 M.register("read", {
-  description = "Read a file in bounded line chunks. Reports continue_offset for the next chunk.",
+  description = "Read a file in bounded line chunks. Reports continue_offset for the next chunk: "
+    .. "pass it as start_line.",
   input_schema = {
     type = "object",
     properties = {
