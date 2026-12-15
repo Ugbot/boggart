@@ -90,6 +90,15 @@ application.add_thread(function()
     T.request=original;assert(a:retry());await(function()return not a.busy and not a.session.pending end)
     assert(read(input):sub(baseline+1)=='ONCE' and a:status()=='read-only','exact retry does not duplicate effects or reacquire control')
     assert(a:control(false));await(function()return a:can_control() and not a.busy end)
+    -- A refused resize stays visible across frames and lease renewals, and renewal retries it.
+    local resizes=0;T.request=function(opts,cb)if opts.path:match('/resize$')then resizes=resizes+1 end;return original(opts,cb)end
+    a:resize(4096,9);await(function()return not a.busy and a.error and a.error.status==413 end)
+    assert(a:write('X'));await(function()return not a.busy and a.head>a.tail end)
+    local seen,renewed=resizes,a.session.controller.expires
+    await(function()return a.session.controller.expires>renewed+0.5 and resizes>seen and not a.busy end)
+    assert(a.error and a.error.status==413 and a:can_control(),'resize refusal survives frames and renewal')
+    T.request=original
+    a:resize(40,8);await(function()return not a.busy and a.snapshot.cols==40 and not a.error end)
     assert(b:control(true));await(function()return b:can_control() and not b.busy end)
     assert(a:write('REVOKED'));await(function()return not a.busy end)
     assert(not a:can_control() and not a.timer and a.error.status==403)
@@ -115,6 +124,14 @@ application.add_thread(function()
     await(function()return b.client.closed end)
     local status_record=good(function(cb)client:request('GET','/terminals/'..record.id,nil,cb)end)
     assert(status_record.pid==pid and not status_record.closed,'closing attached pane leaves server PTY alive')
+    -- A full 256-row tail on default history must not cap the controller's width.
+    local wide=good(function(cb)client:request('POST','/terminals',{cmd='/bin/sh',
+      args={'-c',"i=0; while [ $i -lt 300 ]; do echo h; i=$((i+1)); done; cat >/dev/null"},cols=80,rows=24},cb)end)
+    local c=Remote.new{socket=socket,token='fixture-token',id=wide.id,generation=wide.generation,tail=256};remotes[#remotes+1]=c
+    await(function()return c:status()=='read-only'end)
+    assert(c:control(false));await(function()return c:can_control() and not c.busy end)
+    c:resize(160,45);await(function()return not c.busy and (c.snapshot.cols==160 or c.error)end)
+    assert(c.snapshot.cols==160 and c.snapshot.rows==45 and not c.error,c.error and c.error.message)
     a:close();await(function()return a.client.closed end)
     print('studio_terminal_remote: actual host, passive image, ordered native events, >64KiB paste, renewal/takeover, uncertainty/retry, rejoin, quota and detach pass')
   end,debug.traceback)

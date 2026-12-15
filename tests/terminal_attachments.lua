@@ -87,6 +87,26 @@ local _,full_cache=cache:attach(held_entry,{generation=1,tail=0})
 assert(full_cache.status==503 and cache.count==1,'aggregate cached frames are bounded without retiring an existing reader')
 assert(cache:detach(held_entry,options(first)) and cache.bytes==0)
 bounded:shutdown();uv.run('nowait')
+-- A controller holding the full 256-row tail on default 2000-row history must
+-- still resize to an ordinary full-width grid; its history window shrinks.
+local wide=require('terminal.registry').new()
+local wrec=assert(wide:open{cmd='/bin/sh',args={'-c','IFS= read -r line'},cols=80,rows=24,history=2000})
+local wentry=wide.entries[wrec.id];local whost=wide.attachments
+wentry.term:feed(('history\r\n'):rep(400))
+local w=json.decode(assert(whost:attach(wentry,{generation=1,tail=256})));assert(#w.scrollback.rows==256)
+local wc=json.decode(assert(whost:control(wentry,options(w))));local cursor=w.cursor
+for i,size in ipairs{{160,45},{240,70}}do
+  local resized,refusal=wide:resize(wrec.id,1,size[1],size[2],credentials(w,wc,i))
+  assert(resized,('controller resize to %dx%d: %s'):format(size[1],size[2],refusal and refusal.message))
+  assert(wentry.cols==size[1] and wentry.rows==size[2])
+  local frame=json.decode(assert(whost:updates(wentry,options(w,cursor))));cursor=frame.cursor
+  assert(frame.kind=='snapshot' and frame.cols==size[1] and #frame.scrollback.rows>0
+    and frame.cols*(frame.rows+#frame.scrollback.rows)<=32768,'history window follows the live grid')
+end
+assert(json.decode(assert(whost:attach(wentry,{generation=1,tail=256}))).cols==240,'wide grid admits a full-tail reader')
+local _,huge=wide:resize(wrec.id,1,4096,9,credentials(w,wc,3))
+assert(huge and huge.status==413 and wentry.cols==240,'a visible screen above the cell bound is still refused')
+wide:shutdown();uv.run('nowait')
 -- GC may close a terminal while result tables allocate. Revision vectors are
 -- copied before those allocations, so no borrowed native row survives them.
 local native=require 'terminal';local finalized=0

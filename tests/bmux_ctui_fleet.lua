@@ -86,12 +86,14 @@ local ok,why=xpcall(function()
     args={'--eval',uv.cwd()..'/tests/fixtures/agent_control_tui.lua'},cols=300,rows=80,history=128},cb)end)
   local id=result.agent_id;observed_id=id
   await(function()return fleet:find(id)and fleet:find(id).capabilities.prompt end)
-  local rejected,attach_error=false
-  admin:attach(result.terminal_id,result.terminal_generation,{tail=256,stream=false},function(e)
-    rejected=true;attach_error=e
+  local attached,attach_error,wide=false
+  admin:attach(result.terminal_id,result.terminal_generation,{tail=256,stream=false},function(e,s)
+    attached=true;attach_error=e;wide=s
   end)
-  await(function()return rejected end)
-  assert(attach_error and attach_error.status==413 and attach_error.response.error=='attachment cell limit exceeded')
+  await(function()return attached end)
+  assert(not attach_error,attach_error and attach_error.message)
+  local wv=wide:view();assert(wv.cols==300 and wv.cols*(wv.rows+#wv.scrollback.rows)<=32768,'a full tail narrows to the cell bound')
+  local detached=false;wide:detach(function()detached=true end);await(function()return detached end)
   local pid,sid=fleet:find(id).pid,fleet:find(id).session_id
   open_fleet();write('\27[B');await(function()return screen():find('> R2 Fixture 🦊',1,true)end)
   write('\r');await(function()return screen():find('Fixture 🦊 [read-only]',1,true)end)

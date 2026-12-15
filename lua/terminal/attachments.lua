@@ -5,6 +5,12 @@ local function fail(status,message)return nil,{status=status,message=message}end
 local function integer(n,low,high)return type(n)=='number' and n%1==0 and n>=low and n<=high end
 local function token(expected,provided)return type(provided)=='string' and #provided<=128 and serve.verify_token(expected,provided)end
 local function array(t)return #t>0 and t or json.array end
+local CELLS=32768
+-- History rows a reader is sent at the live geometry. Reserving the whole
+-- requested tail instead refused any wide controller resize: a 256-row tail
+-- capped a 45-row PTY at 108 columns. Shrinking the window keeps every frame
+-- within CELLS while the visible grid alone decides what fits.
+local function window(entry,tail)return math.max(0,math.min(tail,entry.history,CELLS//entry.cols-entry.rows))end
 function M.new(registry,opts)
   opts=opts or {}
   local host=setmetatable({registry=registry,readers={},count=0,bytes=0,
@@ -37,7 +43,7 @@ function Host:lookup(entry,id,secret)
   return reader
 end
 local function stamp(host,entry,tail)
-  local versions=entry.term:row_versions(tail);local state=entry.term:state();local process=host.registry:status(entry)
+  local versions=entry.term:row_versions(window(entry,tail));local state=entry.term:state();local process=host.registry:status(entry)
   local input=entry.term:input_state()
   return json.encode{versions,state,process,input},versions,state,process,input
 end
@@ -46,7 +52,7 @@ function Host:capture(reader,initial)
   if not entry.term then return fail(409,'terminal grid is closed')end
   local signature,versions,state,process,input=stamp(self,entry,reader.tail)
   if signature==reader.signature then return false end
-  if versions.cols*(versions.rows+#versions.scrollback)>32768 then return fail(413,'attachment cell limit exceeded')end
+  if versions.cols*(versions.rows+#versions.scrollback)>CELLS then return fail(413,'attachment cell limit exceeded')end
   local previous=reader.versions
   local full=not previous or previous.cols~=versions.cols or previous.rows~=versions.rows or reader.alternate~=state.alternate
   local screen,changes={},{}
@@ -78,7 +84,7 @@ function Host:attach(entry,opts)
   if not integer(opts.generation,1,9007199254740991) or opts.generation~=entry.generation or not integer(tail,0,256)then return fail(400,'invalid attachment options')end
   if not entry.term or entry.closed then return fail(409,'terminal grid is closed')end
   if self.count>=self.max_readers then return fail(503,'attachment capacity reached')end
-  if entry.cols*(entry.rows+math.min(tail,entry.history))>32768 then return fail(413,'attachment cell limit exceeded')end
+  if entry.cols*entry.rows>CELLS then return fail(413,'attachment cell limit exceeded')end
   local reader={entry=entry,generation=entry.generation,id=serve.token(12),token=serve.token(24),tail=tail,
     expires=self.clock()+self.ttl,cursor=0,frame=''}
   local controlled=entry.controlled;entry.controlled=true
@@ -134,9 +140,5 @@ function Host:command(entry,credentials,kind,payload,execute)
   owner.expires=self.clock()+self.lease_ttl;reader.expires=self.clock()+self.ttl
   return result
 end
-function Host:resize_allowed(entry,cols,rows)
-  self:expire();local tail=0
-  for _,reader in pairs(self.readers)do if reader.entry==entry then tail=math.max(tail,reader.tail)end end
-  return cols*(rows+math.min(tail,entry.history))<=32768
-end
+function Host:resize_allowed(_,cols,rows)return cols*rows<=CELLS end
 return M

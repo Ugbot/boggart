@@ -31,7 +31,7 @@ function Remote:_renew_later()
 end
 function Remote:_publish(view)
   if self.image then self.image:apply(view) end -- publish native cells before pane state
-  self.snapshot=view;self.error=nil;self:_changed()
+  self.snapshot=view;self.error=self.refused;self:_changed()
 end
 function Remote:_disconnected(why)
   if self.closed then return end
@@ -44,7 +44,7 @@ function Remote:_attach(tail)
     local ticket=self.attach_ticket;self.attach_ticket=nil;ticket:finish()
   end
   self.epoch=self.epoch+1;local epoch=self.epoch
-  self.wants_control=false;self.conflict=false;self.error=nil;self:_stop_renew();self:_clear_queue()
+  self.wants_control=false;self.conflict=false;self.error=nil;self.refused=nil;self:_stop_renew();self:_clear_queue()
   local requested=tail or self.tail_rows
   local function start(ticket)
     self.attach_ticket=ticket
@@ -95,7 +95,7 @@ function Remote:_finish(why)
   if why then
     self.error=why;self:_clear_queue()
     if self.session.pending or not self.session.controller then self.wants_control=false;self:_stop_renew()end
-  else self.error=nil;self:_renew_later()end
+  else self.error=self.refused;self:_renew_later()end
   self:_changed()
   if not why then self:_pump()end
 end
@@ -105,11 +105,18 @@ function Remote:_pump()
   local function done(why)self:_finish(why)end
   if self.desired and (not self.requested or self.desired.cols~=self.requested.cols or self.desired.rows~=self.requested.rows)then
     local size=self.desired;self.requested=size
-    s:resize(size.cols,size.rows,done);return
+    -- A refused size stays on screen until a resize succeeds; frames and
+    -- renewals used to clear it, leaving the PTY silently at its old size.
+    s:resize(size.cols,size.rows,function(why)
+      if not why then self.refused=nil elseif why.status==413 then self.refused=why end;done(why)
+    end);return
   end
   if self.renew_due then
     self.renew_due=false
-    s:control(false,done);return
+    s:control(false,function(why)
+      if not why and self.refused then self.requested=nil end -- retry the refused size each renewal
+      done(why)
+    end);return
   end
   local item=self.queue[self.head]
   if not item then self.busy=false;return end

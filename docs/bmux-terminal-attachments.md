@@ -91,10 +91,11 @@ remains a separate explicit administrative route/capability.
 ## Bounds and implementation
 
 Defaults: 128 readers per host, 32768 cells per attachment image, 256 requested
-tail rows, 4MiB per encoded frame and 32MiB of retained frames. Admission reserves
-space for the requested tail at the configured native history limit, so future
-scrolling cannot silently exceed the cell bound. Controlled resize preserves
-the bound for all active readers. Overlarge frames or exhausted cache capacity
+tail rows, 4MiB per encoded frame and 32MiB of retained frames. The visible grid
+alone must fit the cell bound, at admission and on controlled resize. Each
+frame then carries at most `min(tail, history, floor(32768/cols) - rows)`
+history rows, so a wide grid narrows every reader's history window instead of
+refusing the resize. Overlarge frames or exhausted cache capacity
 return 503 without advancing the cursor or evicting another reader. Initial
 capture failure leaves attachment/control admission unchanged. These are
 logical/cache budgets, not measured RSS guarantees; native input queues and the
