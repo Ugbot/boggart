@@ -1082,6 +1082,30 @@ command.add(nil, {
     end)
   end,
 
+  -- Name the conversation that is open right now. This is what "+" on a project
+  -- row asks straight after it makes the thread, so a thread has a name before
+  -- anything is typed into it; Enter or Esc on an empty answer leaves it
+  -- untitled and the first message names it as before. The row is created now
+  -- (bog.ensure_session) rather than on the first turn, otherwise the new name
+  -- would have nowhere to show in the sidebar until then.
+  ["agent:name-session"] = function()
+    local s = bog.session
+    if not s then return end
+    prompt("Name this thread (enter to skip):", function(title)
+      title = (title or ""):gsub("^%s+", ""):gsub("%s+$", "")
+      if title == "" then return end
+      s.title = title
+      local active = bog.active_session and bog.active_session()
+      if active then active.title = title end
+      local id = bog.ensure_session and bog.ensure_session()
+      if id and bog.store and bog.store.sess_save then
+        bog.store.sess_save(id, title, s.model, s.messages or {})
+      end
+      if studio.sidebar then studio.sidebar:refresh(true) end
+      core.redraw = true
+    end, s.title or "")
+  end,
+
   ["agent:rename-session"] = function()
     session_picker("Rename session:", function(id)
       -- The active conversation's live copy, or the stored one for any other:

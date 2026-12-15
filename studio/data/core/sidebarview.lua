@@ -477,6 +477,8 @@ function SidebarView:draw()
         add(r, { id = "pnew" .. g.name, action = function()
           proj_mod.switch(g.name)
           command.perform("agent:new-session")
+          -- Name it now, while the thread is empty and you know what it is for.
+          command.perform("agent:name-session")
         end })
       else
         common.draw_text(font, style.dim, count, "left",
