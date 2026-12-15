@@ -84,6 +84,10 @@ function Session:_stream(callback)
     assert(event=='message','unexpected terminal stream event')
     local frame,why=replica.decode(raw);if not frame then error(why.message,0)end
     local changed,failure=self.replica:apply(frame);if changed==nil then error(failure.message,0)end
+    -- A frame stamped at or after our lease that says we do not hold it means
+    -- another reader took over. Older frames may predate our own acquisition.
+    local lease,owned=self.replica.view.lease,self.controller
+    if changed and lease and owned and owned.serial and not lease.held and lease.serial>=owned.serial then self.controller=nil end
     self.status='live';self.error=nil
     if first then first=false;notify(callback,nil,self)end
     if changed and not self.closed then notify(self.on_update,self.replica.view)end
@@ -160,7 +164,8 @@ function Session:control(takeover,callback)
         why=problem('protocol','invalid controller response')
       else
         if not self.controller or self.controller.token~=result.control_token then self.sequence=0 end
-        self.controller={token=result.control_token,seconds=result.lease_seconds,expires=clock()+result.lease_seconds}
+        self.controller={token=result.control_token,seconds=result.lease_seconds,expires=clock()+result.lease_seconds,
+          serial=type(result.lease_serial)=='number' and result.lease_serial%1==0 and result.lease_serial or nil}
       end
     end
     if why then self.controller=nil end

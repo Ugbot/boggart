@@ -31,6 +31,10 @@ function Remote:_renew_later()
 end
 function Remote:_publish(view)
   if self.image then self.image:apply(view) end -- publish native cells before pane state
+  local s=self.session
+  if self.wants_control and not self.busy and s and not s.controller then -- lease taken by another reader
+    self.wants_control=false;self.refused=nil;self:_stop_renew();self:_clear_queue()
+  end
   self.snapshot=view;self.error=self.refused;self:_changed()
 end
 function Remote:_disconnected(why)

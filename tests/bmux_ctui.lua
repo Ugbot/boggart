@@ -53,6 +53,18 @@ local ok,why=xpcall(function()
   prefix('c');await(function()return screen():find('control request refused',1,true)end,'control conflict stays read-only')
   assert(screen():find('[read-only]',1,true))
   prefix('!');await(function()return screen():find('[controlling]',1,true)end,'explicit takeover')
+  -- BMUX-111: the losing client hears about a takeover on its update stream.
+  -- The bound sits well under the ~6s lease renewal that used to reveal it.
+  local function soon(check,label)
+    local deadline=uv.hrtime()+3e9
+    repeat uv.run('nowait');if check()then return end;uv.sleep(1)until uv.hrtime()>deadline
+    error(label..'\n'..image())
+  end
+  soon(function()return competitor.controller==nil end,'previous controller learns it lost the lease')
+  good(function(cb)competitor:control(true,cb)end)
+  soon(function()return screen():find('[read-only]',1,true)and not screen():find('[controlling]',1,true)end,'cTUI header drops [controlling] on takeover')
+  prefix('!');await(function()return screen():find('[controlling]',1,true)end,'explicit takeover back')
+  soon(function()return competitor.controller==nil end,'second takeover reaches the other client too')
   child:write('AFTER_JOIN🦊\r')
   await(function()return screen():find('ECHO:AFTER_JOIN🦊',1,true)end,'semantic input reaches same server PTY')
   child:write('\27[200~SPLIT_PASTE\27[20')

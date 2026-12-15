@@ -100,8 +100,9 @@ application.add_thread(function()
     T.request=original
     a:resize(40,8);await(function()return not a.busy and a.snapshot.cols==40 and not a.error end)
     assert(b:control(true));await(function()return b:can_control() and not b.busy end)
-    assert(a:write('REVOKED'));await(function()return not a.busy end)
-    assert(not a:can_control() and not a.timer and a.error.status==403)
+    -- BMUX-111: the takeover frame revokes the old pane before it tries to write.
+    await(function()return not a:can_control() and not a.timer and not a.busy end)
+    assert(not a:write('REVOKED') and a:status()=='read-only')
     assert(b:view_only());await(function()return b:status()=='read-only' and not b.busy end);assert(not b.timer)
     local old_reader=b.session.attachment_id
     b.session.stream:cancel();await(function()return b:status()=='disconnected'end)

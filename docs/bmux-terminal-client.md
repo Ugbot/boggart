@@ -59,6 +59,8 @@ objects require explicit close; a live stream intentionally retains its handles.
   writer lease. `true` permits taking it from another viewer. Streaming alone
   never renews writer authority. Renew explicitly before the lease expires or
   use accepted commands, which renew the server lease and local deadline.
+  Streaming does revoke it: a frame saying another reader took over clears
+  `session.controller` at once, so headers stop showing control.
 - `session:input(text, callback)` and `:resize(cols, rows, callback)` require an
   acquired live controller and serialize commands. Each lease has a sequence;
   an uncertain response keeps the **exact encoded pending command** and blocks

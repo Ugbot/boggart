@@ -71,7 +71,13 @@ readers detach or expire. A viewer must explicitly acquire control.
 The control route returns `control_token` and `lease_seconds` (default 10).
 Renewal of an existing live controller requires its current control token.
 Another reader receives 409 unless it explicitly sends `takeover=true`;
-takeover and expiry replace the token and revoke the previous writer. A valid
+takeover and expiry replace the token and revoke the previous writer. Each new
+lease bumps a per-terminal serial, returned as `lease_serial`. Frames carry
+`lease={serial,held}` and a change in `held` is a frame of its own, so the
+previous controller learns of a takeover on its update stream immediately
+rather than at its next renewal. A client drops its controller when a frame at
+or after its own `lease_serial` says `held=false`; older frames may predate its
+acquisition and are ignored. A valid
 updates request carrying the current control token renews the lease. Without
 that token it is only reader activity. Capability policy can grant attach/update
 routes without granting controller/input/resize routes; read-only attachment

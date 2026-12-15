@@ -101,6 +101,7 @@ function Replica:validate(frame)
   out.process=process(frame.process,self.id,self.generation,cols,rows)
   if frame.input_state~=nil then out.input_state=input_state(frame.input_state)
   else need(self.view.input_state==nil,'input mode state missing')end
+  if frame.lease~=nil then object(frame.lease);out.lease={serial=number(frame.lease.serial,0,MAX),held=boolean(frame.lease.held)}end
   need(out.scrollback.total<=out.process.history,'history exceeds capacity')
   return out,true
 end

@@ -54,6 +54,7 @@ local resize=assert(registry:resize(rec.id,1,30,6,credentials(b,cb,1)));local re
 assert(json.encode(resize)==json.encode(registry:resize(rec.id,1,30,6,credentials(b,cb,1))) and term:process_revision()==revision,'resize retry does not repeat its side effect')
 assert(not registry:resize(rec.id,1,31,6,credentials(b,cb,1)),'same sequence cannot name another command')
 local resized=json.decode(assert(host:updates(entry,options(a,3))));assert(resized.kind=='snapshot' and resized.cols==30)
+assert(cb.lease_serial>ca.lease_serial and resized.lease.serial==cb.lease_serial and resized.lease.held==false,'frames tell the old controller it lost the lease')
 local accepted=assert(registry:write(rec.id,1,'once\n',credentials(b,cb,2)))
 assert(json.encode(accepted)==json.encode(registry:write(rec.id,1,'once\n',credentials(b,cb,2))))
 assert(registry:write(rec.id,1,'twice\n',credentials(b,cb,3)))

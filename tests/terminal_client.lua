@@ -79,8 +79,13 @@ local ok,failure=xpcall(function()
   await(function()return admitted==capacity end)
   good(function(cb)a:control(false,cb)end)
   e=call(function(cb)b:control(false,cb)end);assert(e and e.status==409)
+  local old_token=a.controller.token
   good(function(cb)b:control(true,cb)end)
-  e=call(function(cb)a:input('OLD_OWNER\n',cb)end);assert(e and e.status==403)
+  -- BMUX-111: the takeover reaches the old owner on its stream; the daemon still refuses its token.
+  await(function()return a.controller==nil end)
+  e=call(function(cb)a:input('OLD_OWNER\n',cb)end);assert(e and e.kind=='state')
+  e=call(function(cb)client:request('POST','/terminals/'..record.id..'/input',{generation=1,attachment_id=a.attachment_id,
+    attachment_token=a.attachment_token,control_token=old_token,command_seq=99,text='OLD_OWNER\n'},cb)end);assert(e and e.status==403)
   -- Discard a successful native input response, then retry identical bytes.
   local original=T.request;local lost=false;local sent={}
   T.request=function(opts,callback)

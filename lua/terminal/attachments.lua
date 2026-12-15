@@ -51,7 +51,11 @@ function Host:capture(reader,initial)
   local entry=reader.entry
   if not entry.term then return fail(409,'terminal grid is closed')end
   local signature,versions,state,process,input=stamp(self,entry,reader.tail)
-  if signature==reader.signature then return false end
+  -- Whether this reader holds the lease is part of what it has seen, so a
+  -- takeover reaches the previous controller now, not at its next renewal.
+  local owner=entry.controller;local lease={serial=entry.lease_serial or 0,held=owner~=nil and owner.reader==reader.id}
+  local seen=signature..(lease.held and '+' or '-')
+  if seen==reader.signature then return false end
   if versions.cols*(versions.rows+#versions.scrollback)>CELLS then return fail(413,'attachment cell limit exceeded')end
   local previous=reader.versions
   local full=not previous or previous.cols~=versions.cols or previous.rows~=versions.rows or reader.alternate~=state.alternate
@@ -69,13 +73,13 @@ function Host:capture(reader,initial)
   if stamp(self,entry,reader.tail)~=signature then return fail(409,'terminal changed during capture; retry')end
   local frame={v=1,id=entry.id,generation=entry.generation,attachment_id=reader.id,
     after=reader.cursor,cursor=reader.cursor+1,kind=full and 'snapshot' or 'delta',
-    cols=versions.cols,rows=versions.rows,state=state,process=process,input_state=input,scrollback=history}
+    cols=versions.cols,rows=versions.rows,state=state,process=process,input_state=input,scrollback=history,lease=lease}
   if full then frame.screen=array(screen)else frame.changes=array(changes)end
   if initial then frame.attachment_token=reader.token;frame.reader_seconds=self.ttl end
   local encoded=json.encode(frame)
   if #encoded>self.max_frame or self.bytes+#encoded-#reader.frame>self.max_bytes then return fail(503,'attachment frame capacity reached')end
   self.bytes=self.bytes+#encoded-#reader.frame
-  reader.frame=encoded;reader.cursor=frame.cursor;reader.signature=signature;reader.versions=versions;reader.alternate=state.alternate
+  reader.frame=encoded;reader.cursor=frame.cursor;reader.signature=seen;reader.versions=versions;reader.alternate=state.alternate
   return encoded
 end
 function Host:attach(entry,opts)
@@ -116,10 +120,14 @@ function Host:control(entry,opts)
   if owner and owner.expires>now and owner.reader==reader.id then
     if not token(owner.token,opts.control_token)then return fail(403,'controller token required to renew')end
     owner.expires=now+self.lease_ttl
-  else owner={reader=reader.id,token=serve.token(24),expires=now+self.lease_ttl,sequence=0};entry.controller=owner end
+  else
+    entry.lease_serial=(entry.lease_serial or 0)+1
+    owner={reader=reader.id,token=serve.token(24),expires=now+self.lease_ttl,sequence=0};entry.controller=owner
+    if self.streams then self.streams:changed(entry)end
+  end
   reader.expires=now+self.ttl
   return json.encode{v=1,id=entry.id,generation=entry.generation,attachment_id=reader.id,
-    control_token=owner.token,lease_seconds=self.lease_ttl}
+    control_token=owner.token,lease_seconds=self.lease_ttl,lease_serial=entry.lease_serial}
 end
 function Host:detach(entry,opts)
   local reader,why=self:lookup(entry,opts.attachment_id,opts.attachment_token);if not reader then return nil,why end
