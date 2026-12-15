@@ -155,5 +155,29 @@ ok(oc.messages[1].role == "system" and oc.messages[1].content:sub(1, #head) == h
    and ok2.messages[1].content:sub(1, #head) == head,
    "openai system string: coordinator and child share the head as a prefix")
 
+-- ---- the memory index is frozen per session (prefix-cache stability) -------
+local function memblock(blocks)
+  for _, b in ipairs(blocks) do
+    if b.text:find("^# Memory") then return b.text end
+  end
+end
+local saved_index = bog.memory.index_text
+local index = "- first: one"
+bog.memory.index_text = function() return index end
+local msess = { messages = {} }
+local first = memblock(prompt.agent_system({ session = msess }))
+index = "- first: one\n- second: two"
+ok(memblock(prompt.agent_system({ session = msess })) == first,
+   "a memory saved mid-session does not change the system prompt")
+ok(memblock(prompt.agent_system({ session = { messages = {} } })):find("second"),
+   "a new session sees it")
+local proj = require("project")
+local saved_current = proj.current
+proj.current = function() return "some-other-project" end
+ok(memblock(prompt.agent_system({ session = msess })):find("second"),
+   "a project switch rebuilds the index")
+proj.current = saved_current
+bog.memory.index_text = saved_index
+
 io.write(string.format("prompt: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end

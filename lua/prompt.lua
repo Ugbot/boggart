@@ -324,8 +324,10 @@ nothing cannot be mistaken for success:
 --                turns: the swarm preamble, sys_override, the tool-profile note,
 --                skills. Carries a second breakpoint when present.
 --   3. turn   -- what can change while a session runs: the project frame and
---                instructions, the memory index, the working directory. Never
---                inside a cached block.
+--                instructions, the working directory. Never inside a cached
+--                block. The memory index sits here too but is frozen per
+--                session and project (see below), so a mid-session `remember`
+--                does not move the bytes a local prefix cache has seen.
 --
 -- Nothing in the head may vary between calls of a session: no timestamps,
 -- counters or live status. tests/prompt.lua holds this.
@@ -369,8 +371,23 @@ function M.agent_system(rec)
   if frame then blocks[#blocks + 1] = { type = "text", text = frame } end
   local proj = M.project_instructions()
   if proj then blocks[#blocks + 1] = { type = "text", text = proj } end
+  -- Frozen per session. A `remember` mid-session used to change this block, and
+  -- every token after it -- the tool schemas a local server renders after the
+  -- system prompt, the whole conversation -- had to be re-read: 6k tokens and
+  -- 33s on a llama.cpp prefix cache. The tool result already tells the model
+  -- what it saved; the index catches up on the next session.
+  -- Keyed by project: memory is project-scoped, so a /project switch rebuilds it.
+  local sess = rec.session or bog.session
+  local okp, projmod = pcall(require, "project")
+  local pkey = okp and projmod.current and projmod.current() or ""
+  local cached = sess and sess._memory_index
+  local index = cached and cached.project == pkey and cached.text
+  if not index then
+    index = bog.memory.index_text()
+    if sess then sess._memory_index = { project = pkey, text = index } end
+  end
   blocks[#blocks + 1] = { type = "text",
-    text = "# Memory (durable, from earlier sessions)\n" .. bog.memory.index_text() }
+    text = "# Memory (durable, from earlier sessions)\n" .. index }
   blocks[#blocks + 1] = { type = "text", text = M.place() }
   return blocks
 end
