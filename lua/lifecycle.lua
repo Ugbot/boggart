@@ -185,9 +185,19 @@ function M.doctor()
   local overlay = data .. "/lua"
   kv("path", data)
   kv("chosen by", data == p.data and p.source or "bog.userdir, set at run time")
-  local kind = sys.stat(data)
+  local kind, _, _, dmode = sys.stat(data)
   if kind == "dir" then
     kv("exists", "yes")
+    -- bmux recovery refuses a data directory with any group/other bit, and
+    -- a BOGGART_HOME made by a plain mkdir is 0755: say so here, not as a 503
+    -- in the middle of a recovery. Not on Windows, where the mode is decorative.
+    if dmode and package.config:sub(1, 1) ~= "\\" then
+      kv("mode", string.format("%04o", dmode))
+      if (dmode & 0x3F) ~= 0 then
+        warn(data .. string.format(" is mode %04o.", dmode) .. " bmux session recovery " ..
+          "needs a private data directory; run `chmod 700 " .. data .. "`.")
+      end
+    end
     local probe = data .. "/.write-probe-" .. tostring(sys.pid())
     local f = io.open(probe, "wb")
     if f then

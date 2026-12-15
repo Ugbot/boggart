@@ -227,6 +227,20 @@ do
   ok(text:find("free of", 1, true) ~= nil, "...and disk space")
   ok(type(good) == "boolean", "doctor returns a verdict the caller can branch on")
 
+  -- bmux recovery refuses a data directory with group/other bits, so
+  -- a BOGGART_HOME made by a plain mkdir (0755) only failed at recovery time,
+  -- as a 503. doctor names the mode and the command that fixes it.
+  if package.config:sub(1, 1) ~= "\\" then
+    sys.chmod(dir, 0x1ED) -- 0755
+    local open = lifecycle.doctor()
+    ok(open:find("mode         0755", 1, true) ~= nil, "doctor reports the data directory's mode")
+    ok(open:find("chmod 700 " .. dir, 1, true) ~= nil, "...and the command that makes it private")
+    sys.chmod(dir, 0x1C0) -- 0700
+    local closed = lifecycle.doctor()
+    ok(closed:find("mode         0700", 1, true) ~= nil, "a private data directory reports 0700")
+    ok(closed:find("chmod 700", 1, true) == nil, "...and no fix")
+  end
+
   -- Overlay shadowing is called out by name.
   sys.mkdir_p(dir .. "/lua")
   bog.util.write_file(dir .. "/lua/store.lua", "return {}")

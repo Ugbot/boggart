@@ -21,6 +21,14 @@ local ok,why=xpcall(function()
     assert(os.execute('mkfifo '..dir..'/fifo'));assert(not Files.read(dir..'/fifo'),'FIFO import cannot block the UI')
     assert(uv.fs_unlink(dir..'/link'));assert(uv.fs_unlink(dir..'/fifo'))
   end
+  if package.config:sub(1,1)~='\\'then
+    -- The refusal names the directory, its mode and the fix.
+    assert(uv.fs_chmod(dir,493));local canonical=assert(uv.fs_realpath(dir))
+    local location,e=Files.recovery_location(dir,'probe')
+    assert(not location and e.message:find(canonical,1,true)and e.message:find('0755',1,true)
+      and e.message:find('chmod 700 '..canonical,1,true),e and e.message)
+    assert(uv.fs_chmod(dir,448));assert(Files.recovery_location(dir,'probe'),'a 0700 root is accepted')
+  end
 end,debug.traceback)
 for _,p in ipairs{path,dir..'/bad',dir..'/big'}do uv.fs_unlink(p)end
 assert(uv.fs_rmdir(dir));assert(ok,why)

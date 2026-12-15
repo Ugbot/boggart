@@ -32,6 +32,13 @@ key and an existing empty value both produce an empty raw file; `present` in the
 sidecar distinguishes them. Files are 0600 inside an owned private directory.
 Both files, their directory and its parent are synced before SQLite replacement.
 
+`BOGGART_HOME` itself must be owned by you and carry no group or other
+permission bits. Boggart creates it 0700, but one made by hand with `mkdir` is
+usually 0755, and then the preview refuses with HTTP 503 naming the directory,
+its mode and the fix, `chmod 700 BOGGART_HOME`. `boggart doctor` reports the
+data directory's mode and gives the same command. The check is not relaxed: a
+recovery archive holds raw terminal output.
+
 The preview identifies the path before confirmation. Preserve this directory
 when backing up Boggart's state. An archive can be copied and repaired in an
 editor, then imported through the existing inactive-file workflow. Raw recovery

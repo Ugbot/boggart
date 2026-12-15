@@ -62,7 +62,14 @@ function M.recovery_location(root,id)
   if not valid(root)or type(id)~='string'or not id:match('^[%w_-]+$')or #id>128 then return problem('invalid recovery location')end
   local canonical,why=uv.fs_realpath(root)
   if not canonical then return problem(why)end
-  if not private(uv.fs_lstat(canonical))then return problem('recovery root must be an owned private directory')end
+  local info=uv.fs_lstat(canonical)
+  if not private(info)then
+    -- A BOGGART_HOME made by a plain mkdir is 0755. Name the directory,
+    -- what is wrong with it and the fix; the check itself stays strict.
+    if not info or info.type~='directory'then return problem('recovery root is not a directory: '..canonical)end
+    if info.uid~=uv.getuid()then return problem('recovery root is not owned by this user: '..canonical)end
+    return problem(('recovery root is mode %04o and must be private (0700); run `chmod 700 %s`'):format(info.mode&4095,canonical))
+  end
   local path=canonical..'/bmux-recovery/'..id..'.checkpoint'
   if not valid(path..'.json')then return problem('recovery path exceeds its limit')end
   return path
