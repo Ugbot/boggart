@@ -302,7 +302,9 @@ end
 -- FAILURE -- not a silent "done". Returns delivered, verified, reason.
 --   * A budget/round stop is always a failure.
 --   * Verify runs TRUSTED (direct bog.tools.run, not the model or the allow-set)
---     and a checker "fails" if its output contains a Tool error or "ISSUE"/"FAIL".
+--     and is judged by its exit code or verdict (verify_cmd.judge): a leading
+--     [exit=N], a leading Tool error, a VERDICT line, or a structured
+--     { ok, reason } -- never by a "FAIL" substring in the log.
 -- ---- structured returns ----------------------------------------------------
 --
 -- A sub-agent that answers in prose is a sub-agent whose coordinator has to
@@ -389,10 +391,22 @@ local function check_exit_contract(rec, stop)
     if not next(vargs) and rec.deliverables and rec.deliverables[1] then
       vargs = { path = rec.deliverables[1] }
     end
-    local out = tostring(select(1, bog.tools.run(vtool, vargs)) or "")
-    if out:find("Tool error", 1, true) or out:find("VERDICT: ISSUE", 1, true)
-       or out:upper():find("FAIL", 1, true) then
-      return true, false, "verify failed: " .. out:sub(1, 140)
+    -- The raw value, not the legacy string: a checker may answer with a
+    -- structured verdict ({ ok = false, reason = ... }), which a string
+    -- rendering would turn into "table: 0x..". Pass/fail is the checker's own
+    -- exit code or verdict (verify_cmd.judge), never a word in its log --
+    -- ctest's "0 tests failed" is a pass.
+    local value, err = require("invoke").call(nil, vtool, vargs, { registry = bog.tools })
+    local out = value
+    if err then
+      out = (err.message or ""):find("^Tool error:") and err.message
+        or ("Tool error: [" .. tostring(err.code) .. "] " .. tostring(err.message))
+    elseif type(out) ~= "table" then
+      out = tostring(out or "")
+    end
+    local passed, why = require("verify_cmd").judge(out)
+    if not passed then
+      return true, false, "verify failed: " .. (why or tostring(out):sub(1, 200))
     end
     return true, true, nil
   end

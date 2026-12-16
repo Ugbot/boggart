@@ -149,12 +149,63 @@ ck(plain_rec and (not plain_rec.allow or next(plain_rec.allow) == nil),
 ck(narrow_rec and narrow_rec.allow and narrow_rec.allow.sql and narrow_rec.allow.send
   and not narrow_rec.allow.read, "narrow child's allow set is data + comms only")
 
+-- 5. The exit contract's verify judges by exit code or a structured verdict,
+--    never by a "FAIL" substring (BRAIN-44). A stub verify tool returns canned
+--    output; each case spawns one child with verify = that tool and records the
+--    child's exit (verified, reason) and how many attempts the verify ran.
+local verify_out, verify_calls, exits = nil, {}, {}
+bog.tools.register("stub_verify", {
+  description = "test verifier: returns canned output",
+  input_schema = { type = "object", properties = {} },
+  run = function()
+    verify_calls[#verify_calls + 1] = true
+    return verify_out
+  end,
+})
+local real_exit = bog.telemetry and bog.telemetry.agent_exit
+bog.telemetry = bog.telemetry or {}
+bog.telemetry.agent_exit = function(ids, e) exits[ids.agent_id] = e end
+local function verify_case(out)
+  verify_out, verify_calls = out, {}
+  local id = real_spawn({ task = "verify case", verify = "stub_verify" })
+  bog.sched.run()
+  local e = exits[id] or {}
+  return e.verified, e.reason, #verify_calls
+end
+local cases = {
+  { "[exit=0]\n100% tests passed, 0 tests failed out of 271", true },
+  { "[exit=8]\nThe following tests FAILED:\n\t 12 - swarm (Failed)", false, "exit=8" },
+  { "[exit=0]\nlog line mentioning Tool error", true },
+  { "VERDICT: ISSUE missing null check", false, "VERDICT: ISSUE" },
+  { "VERDICT: OK", true },
+  { "Tool error: [validation_error] x", false, "validation_error" },
+  { { ok = false, reason = "x marks the spot" }, false, "x marks the spot" },
+  { { ok = true }, true },
+}
+for _, c in ipairs(cases) do
+  local out, want, must = c[1], c[2], c[3]
+  local label = type(out) == "table" and ("{ok=" .. tostring(out.ok) .. "}") or ("'" .. out:gsub("\n", "\\n") .. "'")
+  local verified, reason, attempts = verify_case(out)
+  ck(verified == want, "verify " .. label .. " -> verified=" .. tostring(want)
+    .. " (got " .. tostring(verified) .. ", reason " .. tostring(reason) .. ")")
+  if want then
+    ck(attempts == 1, "verify " .. label .. " passes on the first attempt (ran " .. attempts .. ")")
+  else
+    ck(type(reason) == "string" and reason:find("^verify failed"),
+      "verify " .. label .. " reason starts 'verify failed' (got " .. tostring(reason) .. ")")
+    ck(type(reason) == "string" and reason:find(must, 1, true),
+      "verify " .. label .. " reason names '" .. must .. "' (got " .. tostring(reason) .. ")")
+  end
+end
+bog.telemetry.agent_exit = real_exit
+bog.tools.registry.stub_verify = nil
+
 bog.thread.agent_opts = real_opts
 bog.thread.spawn = real_spawn
 bog.approve = real_approve
 
 if fails == 0 then
-  io.write("ok  spawntools: plain children get the full registry; skills still narrow\n")
+  io.write("ok  spawntools: plain children get the full registry; skills still narrow; verify judges by exit code\n")
 else
   io.write(string.format("FAILED: %d assertion(s)\n", fails)); os.exit(1)
 end

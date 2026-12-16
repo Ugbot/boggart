@@ -109,7 +109,7 @@ ok(last_cmd and last_cmd:find("cd ", 1, true) == 1 and last_cmd:find(cmb, 1, tru
 -- ---- judge ---------------------------------------------------------------------
 ok(vcmd.judge("[exit=0]\nall good") == true, "judge: exit 0 passes")
 ok(vcmd.judge("[exit=2]\nbad") == false, "judge: exit 2 fails")
-ok(vcmd.judge("[exit=0 TIMED OUT]") == true, "judge: exit prefix with suffix parsed")
+ok(vcmd.judge("[exit=0 TIMED OUT]") == false, "judge: exit prefix with suffix parsed; TIMED OUT fails")
 ok(vcmd.judge("[exit=124 TIMED OUT]") == false, "judge: timeout code fails")
 ok(vcmd.judge("Tool error: no such tool") == false, "judge: Tool error fails")
 ok(vcmd.judge("looked at it\nVERDICT: OK\n") == true, "judge: VERDICT: OK passes")
