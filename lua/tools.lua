@@ -297,7 +297,14 @@ if not source_state then
   source_state={limits=setmetatable({}, {__mode="k"}),failures=setmetatable({}, {__mode="k"})}
   rawset(string_mt,"__boggart_source_state",source_state)
 end
+-- resources[co] marks a native failure that was a size or allocation bound,
+-- so bounded_call can report it as resource_limit without trusting the text.
+source_state.resources=source_state.resources or setmetatable({}, {__mode="k"})
 local restricted_limits,native_failure=source_state.limits,source_state.failures
+local native_resource=source_state.resources
+-- The last failure protected_source_kb raised, with whether it was a
+-- resource bound. Set by the host only, never by generated code.
+local last_source_failure
 local SAFE_COROUTINE = {}
 for k, v in pairs(coroutine) do SAFE_COROUTINE[k] = v end
 SAFE_COROUTINE.create = function(fn)
@@ -370,7 +377,11 @@ local function operate_coroutine(operation,co,...)
       local result=table.pack(sys.memresume(limit,thread,...))
       if native_failure[thread] or sys.memfailed(limit) then
         local why=native_failure[thread] or "allocation budget exhausted in child"
-        if restricted_limits[coroutine.running()] then native_failure[coroutine.running()]=why end
+        local parent=coroutine.running()
+        if restricted_limits[parent] then
+          native_failure[parent]=why
+          if native_resource[thread] or not native_failure[thread] then native_resource[parent]=true end
+        end
         return false,"restricted native call: "..why
       end
       return table.unpack(result,1,result.n)
@@ -416,10 +427,17 @@ end
 -- Restricted native computation is an admission contract, not a native-call
 -- timeout. Only bounded primitives are exposed. Shared string-method lookup
 -- uses the same guards as env.string, including tail calls and aliases.
-local function native_refuse(why)
-  if restricted_limits[coroutine.running()] then native_failure[coroutine.running()]=why end
+local function native_refuse(why,resource)
+  local co=coroutine.running()
+  if restricted_limits[co] then
+    native_failure[co]=why
+    if resource then native_resource[co]=true end
+  end
   error("restricted native call: "..why,0)
 end
+-- A size bound (rep output, pattern input, table range, ...): reported as
+-- resource_limit rather than runtime_error.
+local function native_limit(why) native_refuse(why,true) end
 function M.check_restricted()
   local co=coroutine.running()
   local why=native_failure[co]
@@ -431,7 +449,7 @@ function M.restricted_data(value,seen,budget,depth)
   budget=budget or {nodes=0,bytes=0};depth=depth or 0
   budget.nodes=budget.nodes+1
   if type(value)=="string" then budget.bytes=budget.bytes+#value end
-  if budget.nodes>100000 or budget.bytes>M.LIMITS.result_bytes or depth>64 then native_refuse("source data size/depth bound exceeded") end
+  if budget.nodes>100000 or budget.bytes>M.LIMITS.result_bytes or depth>64 then native_limit("source data size/depth bound exceeded") end
   local kind=type(value)
   if kind=="nil" or kind=="boolean" or kind=="string" or kind=="number" then return value end
   if kind~="table" or getmetatable(value)~=nil then native_refuse("only plain data may leave restricted source") end
@@ -446,14 +464,14 @@ function M.restricted_arguments(value)
   if restricted_limits[coroutine.running()] then M.restricted_data(value) end
 end
 local function string_bound(s)
-  if type(s)=="string" and #s>16*1024*1024 then native_refuse("string input exceeds 16 MiB") end
+  if type(s)=="string" and #s>16*1024*1024 then native_limit("string input exceeds 16 MiB") end
 end
 local raw_strings=clone(string)
 local function pattern_bound(subject,pattern)
   -- Fixed-width Lua patterns have no backtracking amplification. Repetitions,
   -- balanced matching and backreferences require an isolated/host capability.
   if type(subject)~="string" or type(pattern)~="string" then native_refuse("pattern strings required") end
-  if #subject>65536 or #pattern>256 then native_refuse("pattern input bound exceeded") end
+  if #subject>65536 or #pattern>256 then native_limit("pattern input bound exceeded") end
   local i,inclass=1,false
   while i<=#pattern do
     local c=raw_strings.sub(pattern,i,i)
@@ -481,9 +499,9 @@ for name,fn in pairs(raw_strings) do
         local n=tonumber(a[2])
         local size=type(a[1])=="string" and #a[1] or 0
         local sep=type(a[3])=="string" and #a[3] or 0
-        if not n or n~=n or n>16*1024*1024/math.max(1,size+sep) then native_refuse("rep output bound exceeded") end
+        if not n or n~=n or n>16*1024*1024/math.max(1,size+sep) then native_limit("rep output bound exceeded") end
       elseif name=="format" then
-        if type(a[1])~="string" or #a[1]>4096 or a.n>128 then native_refuse("format bound exceeded") end
+        if type(a[1])~="string" or #a[1]>4096 or a.n>128 then native_limit("format bound exceeded") end
         for spec in raw_strings.gmatch(a[1],"%%[-+ #0]*%d*%.?%d*([%a])") do
           if spec=="p" then native_refuse("identity formatting is not admitted") end
         end
@@ -508,6 +526,7 @@ debug.getmetatable("").__index=function(_,name)
     local source=caller and caller.source or ""
     if not caller or caller.what=="C" or raw_strings.sub(source,1,6)=="@tool:"
         or source=="@lua" or raw_strings.sub(source,1,9)=="@handler:"
+        or raw_strings.sub(source,1,7)=="@tests:"
         or raw_strings.sub(source,1,10)=="@workflow:" then
       return safe_strings[name]
     end
@@ -520,20 +539,20 @@ local function bounded_tables()
     local fn=table[name]
     out[name]=function(t,...)
       M.check_restricted()
-      if type(t)=="table" and (#t>65536 or rawlen(t)>65536) then native_refuse("table input bound exceeded") end
+      if type(t)=="table" and (#t>65536 or rawlen(t)>65536) then native_limit("table input bound exceeded") end
       local a=table.pack(...)
-      if name=="move" and type(a[1])=="number" and type(a[2])=="number" and a[2]-a[1]>65536 then native_refuse("table.move range exceeded") end
+      if name=="move" and type(a[1])=="number" and type(a[2])=="number" and a[2]-a[1]>65536 then native_limit("table.move range exceeded") end
       if (name=="unpack" or name=="concat") then
         local first=name=="concat" and a[2] or a[1]
         local last=name=="concat" and a[3] or a[2]
-        if type(last)=="number" and last-(tonumber(first) or 1)>65536 then native_refuse("table range exceeded") end
+        if type(last)=="number" and last-(tonumber(first) or 1)>65536 then native_limit("table range exceeded") end
       end
       if name=="sort" and a[1]==nil then
         -- Force a Lua comparison safepoint; native default string sorting can
         -- repeatedly scan long common prefixes without an instruction hook.
         return fn(t,function(left,right)
           M.check_restricted()
-          if type(left)=="string" and #left>4096 or type(right)=="string" and #right>4096 then native_refuse("sort string bound exceeded") end
+          if type(left)=="string" and #left>4096 or type(right)=="string" and #right>4096 then native_limit("sort string bound exceeded") end
           return left<right
         end)
       end
@@ -598,7 +617,7 @@ local function tool_env()
   local raw_date=SAFE_OS.date
   env.os.date=function(fmt,...)
     M.check_restricted()
-    if type(fmt)=="string" and #fmt>4096 then native_refuse("date format bound exceeded") end
+    if type(fmt)=="string" and #fmt>4096 then native_limit("date format bound exceeded") end
     return raw_date(fmt,...)
   end
   for name,fn in pairs(utf8) do
@@ -615,6 +634,17 @@ local function tool_env()
   return env
 end
 M.tool_env = tool_env
+
+-- The bounded string/table/math libraries generated tools get, for other
+-- restricted environments (the testrun manifest). math.random and
+-- math.randomseed are refused: they mutate shared state and make a result
+-- depend on more than its source.
+function M.bounded_libs()
+  local m = clone(math)
+  m.randomseed=function() native_refuse("shared random seed mutation") end
+  m.random=function() native_refuse("shared random state mutation") end
+  return { string=clone(safe_strings), table=bounded_tables(), math=m }
+end
 
 -- Build a tool def from parts. The body is a Lua chunk that receives `args`
 -- and must `return` a string.
@@ -1489,13 +1519,13 @@ M.with_count_hook = with_count_hook
 -- A protected native resume bounds allocations before commitment. Host work
 -- outside this resume is uncapped. A yielded budget keeps its absolute ceiling
 -- and sticky failure, but cannot poison the event loop allocator.
-function M.restrict_coroutine(co)
-  restricted_limits[co]=sys.memlimit(M.LIMITS.memory_kb*1024,restricted_limits[coroutine.running()])
+function M.restrict_coroutine(co,memory_kb)
+  restricted_limits[co]=sys.memlimit((memory_kb or M.LIMITS.memory_kb)*1024,restricted_limits[coroutine.running()])
 end
-local function protected_source(fn,...)
+local function protected_source_kb(memory_kb,fn,...)
   if not sys.memlimit or not sys.memresume or not sys.memcapable or not sys.memcapable() then error("restricted allocator unavailable",0) end
   local co=SAFE_COROUTINE.create(fn)
-  M.restrict_coroutine(co)
+  M.restrict_coroutine(co,memory_kb)
   local closer <close> = setmetatable({}, {__close=function()
     if coroutine.status(co)~="dead" then pcall(SAFE_COROUTINE.close,co) end
   end})
@@ -1505,44 +1535,82 @@ local function protected_source(fn,...)
     if native_failure[co] then results=table.pack(false,"restricted native call: "..native_failure[co]) end
     if not results[1] then
       local why=results[2]
+      local limit=restricted_limits[co]
+      local resource=native_failure[co] and native_resource[co]
+        or (not native_failure[co] and limit and sys.memfailed(limit))
       pcall(SAFE_COROUTINE.close,co)
+      last_source_failure={why=why,resource=resource and true or false}
       error(why,0)
     end
     if coroutine.status(co)=="dead" then return table.unpack(results,2,results.n) end
     args=table.pack(coroutine.yield(table.unpack(results,2,results.n)))
   end
 end
+local function protected_source(fn,...) return protected_source_kb(nil,fn,...) end
 M.protected_source=protected_source
 
--- Run a generated body under the instruction/memory budget.
-local function run_bounded(d, args)
+-- Run fn(...) under an instruction and memory budget: the count hook and the
+-- protected native resume that generated tool bodies run under, shared with
+-- anything else that runs untrusted Lua (the testrun manifest loader).
+-- `limits` = { instructions=, memory_kb=, check_every=, wall_ms= }; the
+-- first three default to M.LIMITS. wall_ms (no default) is a wall-clock
+-- deadline checked at the same cadence: the instruction count does not see
+-- time spent inside one C call (a string.find over 16 MiB is a handful of
+-- instructions), so a caller that never yields can bound its time too. A body
+-- that yields (proc.run) should not set it, since the wait would count.
+-- Returns true, ... on success, or false, message, kind with kind one of
+-- M.ERR.timeout (instruction budget or deadline), M.ERR.resource (memory, or a
+-- native size bound) or M.ERR.runtime (the function raised). The kind comes
+-- from where the failure happened, never from the error's text.
+function M.bounded_call(fn, limits, ...)
+  limits = limits or {}
+  local max_ins = limits.instructions or M.LIMITS.instructions
+  local max_kb = limits.memory_kb or M.LIMITS.memory_kb
+  local step = limits.check_every or M.LIMITS.check_every
+  local wall_ms = limits.wall_ms
   local ticks, tripped, tripped_kind = 0, nil, M.ERR.timeout
   local mem0 = used_kb()
-  local step = M.LIMITS.check_every
+  local clock = wall_ms and require("uv").hrtime
+  local deadline = wall_ms and clock() + wall_ms * 1e6
 
   local function guard()
     M.check_restricted()
     ticks = ticks + step
-    if ticks > M.LIMITS.instructions then
-      tripped = string.format("exceeded the instruction budget (%d)", M.LIMITS.instructions)
+    if ticks > max_ins then
+      tripped = string.format("exceeded the instruction budget (%d)", max_ins)
       error(LIMIT_SENTINEL, 0)
     end
-    if used_kb() - mem0 > M.LIMITS.memory_kb then
+    if deadline and clock() > deadline then
+      tripped = string.format("ran longer than its %d ms deadline", wall_ms)
+      error(LIMIT_SENTINEL, 0)
+    end
+    if used_kb() - mem0 > max_kb then
       tripped_kind = M.ERR.resource
-      tripped = string.format("allocated more than %d MB", M.LIMITS.memory_kb // 1024)
+      tripped = string.format("allocated more than %d MB", max_kb // 1024)
       error(LIMIT_SENTINEL, 0)
     end
   end
 
   -- pcall is yieldable in 5.4, so a body that yields through proc.run still
   -- reaches the scheduler; the hook is per-coroutine and survives the yield.
-  local ok, res = with_count_hook(guard, step, protected_source, d.run, args)
+  last_source_failure = nil
+  local packed = table.pack(with_count_hook(guard, step, protected_source_kb, max_kb, fn, ...))
+  local failure = last_source_failure
+  last_source_failure = nil
 
-  if tripped then return M.err(tripped_kind, "%s and was stopped", tripped) end
-  if not ok then
-    local kind=tostring(res):find("allocation budget",1,true) and M.ERR.resource or M.ERR.runtime
-    return M.err(kind, tostring(res))
+  if tripped then return false, tripped .. " and was stopped", tripped_kind end
+  if not packed[1] then
+    local why = packed[2]
+    local kind = (failure and failure.resource and rawequal(failure.why, why)) and M.ERR.resource or M.ERR.runtime
+    return false, tostring(why), kind
   end
+  return true, table.unpack(packed, 2, packed.n)
+end
+
+-- Run a generated body under the instruction/memory budget.
+local function run_bounded(d, args)
+  local ok, res, kind = M.bounded_call(d.run, nil, args)
+  if not ok then return M.err(kind, res) end
   -- Primitive strings have no deferred callbacks. Keep their established
   -- spill/result_too_large path, with a finite pre-serialization ceiling.
   if type(res)=="string" then
@@ -1768,7 +1836,7 @@ local function tool_lua(a)
   local env = tool_env()
   local function append_output(value)
     output_bytes=output_bytes+#value
-    if output_bytes>M.LIMITS.result_bytes then native_refuse("printed output bound exceeded") end
+    if output_bytes>M.LIMITS.result_bytes then native_limit("printed output bound exceeded") end
     out[#out+1]=value
   end
   env.print = function(...)

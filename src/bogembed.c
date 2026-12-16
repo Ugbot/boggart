@@ -95,6 +95,12 @@ static int embedded_searcher(lua_State *S) {
   for (char *p = path; *p; p++) if (*p == '.') *p = '/';
   size_t len = 0;
   const char *src = boggart_embedded_get(path, &len);
+  /* A package directory: require("testrun") finds lua/testrun/init.lua, as
+   * the path searcher's ?/init.lua does for an overlay. */
+  if (!src && strlen(path) + sizeof("/init") <= sizeof(path)) {
+    strcat(path, "/init");
+    src = boggart_embedded_get(path, &len);
+  }
   if (!src) {
     lua_pushfstring(S, "\n\tno embedded module '%s'", name);
     return 1;

@@ -7,7 +7,10 @@
 -- our baked-in modules (strict, json, ...) before anything else runs. The
 -- userdir overlay is prepended to package.path a bit later, once bog exists.
 table.insert(package.searchers, function(name)
-  local src = boggart.embedded((name:gsub("%.", "/")))
+  local path = name:gsub("%.", "/")
+  -- A package directory: require("testrun") finds lua/testrun/init.lua, as
+  -- the path searcher's ?/init.lua does for an overlay.
+  local src = boggart.embedded(path) or boggart.embedded(path .. "/init")
   if not src then return "\n\tno embedded module '" .. name .. "'" end
   local chunk, err = load(src, "@embedded:" .. name)
   if not chunk then error(err) end

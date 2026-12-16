@@ -9,7 +9,9 @@ Built so far:
 - the spawn primitive's table form (`proc.start{argv, cwd, env, timeout_s}`);
 - the child environment (`lua/testrun/env.lua`) and the shared secret-name patterns (`lua/secretish.lua`);
 - `verify_cmd.run` running with that environment.
-- registration, labels and the skip code for Boggart's own Lua suites (`cmake/TestRegistration.cmake`).
+- registration, labels and the skip code for Boggart's own Lua suites (`cmake/TestRegistration.cmake`);
+- the manifest, `boggart.tests.lua`: loading it as data and planning it (`lua/testrun/{init,load,dsl,plan}.lua`).
+  Nothing runs a plan yet.
 
 ## Spawn: `proc.start`
 
@@ -152,6 +154,118 @@ Live probes, each skipping with 77 when its precondition is missing:
 `tests/test_registration.lua` checks all of this: it reads the build tree with `ctest --show-only=json-v1`, and it
 configures a scratch project that includes the same module to show that an unlisted file fails configure and that
 exit 77 is reported Skipped.
+
+## Manifest: `boggart.tests.lua`
+
+A project declares how it is built and tested in `boggart.tests.lua` at its root, committed and reviewed like code.
+It sits at the root, not under `.boggart/`: Boggart's `.gitignore` ignores every `.boggart/` directory (the runtime
+store), and git cannot re-include a file under an ignored directory. The root file follows the `premake5.lua` and
+`xmake.lua` convention.
+
+```lua
+project "invoice-svc" {
+  env_allow = { "CARGO_HOME", "RUSTUP_HOME" },
+  protect   = { "tests/**", "conftest.py" },
+}
+
+build "debug" {
+  cmd = { "cargo", "build", "--locked", "--tests" },
+  inputs = { "src/**", "Cargo.lock" },
+  size = "medium",
+}
+
+suite "unit" {
+  adapter = "nextest", needs = { "debug" }, args = { "--profile", "ci" },
+  size = "medium", labels = { "quick", "gate" }, min_tests = 1, retries = 2,
+}
+suite "guard" { adapter = "exit", cmd = { "make", "lint-violation-fixture" }, expect = "fail", labels = { "gate" } }
+
+when { "os:macos" } { suite "unit" { env = { DYLD_FALLBACK_LIBRARY_PATH = "${run.home}/lib" } } }
+when { "tier:asan" } { build "debug" { env = { RUSTFLAGS = "-Zsanitizer=address" } }, timeout_mult = 3 }
+
+profile "quick" { labels = { "quick" }, retries = 0 }
+profile "gate"  { labels = { "gate" }, flaky = "inconclusive", no_tests = "fail" }
+```
+
+```lua
+local testrun = require("testrun")
+local m, err, kind = testrun.load("/path/to/project")     -- reads boggart.tests.lua
+local p, perr = testrun.plan(m, { profile = "gate" })      -- also host = {os=}, cell = {os=, tier=}
+```
+
+### Loading is data only
+
+The manifest is compiled as text (binary chunks are refused) with the chunk name `@tests:<root>`, in an environment
+that holds only:
+
+- the verbs `project`, `build`, `suite`, `when` and `profile`;
+- bounded copies of `string`, `table` and `math`, the same ones generated tools get. `math.random` is refused, so a
+  manifest gives the same plan on every load, and string patterns may not use repetition (`*`, `+`, `-`, `?`);
+- `host`, read-only: `os` (`macos`, `linux`, `windows`), `shell_kind`, `path_sep`, from `sys.caps()`;
+- `ipairs`, `pairs`, `select`, `type`, `tostring`, `tonumber`, `error`, `assert`, `rawequal`, `rawlen`.
+
+The plan must be the same in every process, and Lua seeds its string hash per process, so table order is not stable
+from one run to the next. `pairs` therefore walks keys in sorted order (numbers, then strings, then booleans) and
+refuses a table, function or other reference key, whose only identity is an address. `next` is not available, and
+`tostring` refuses a table or function for the same reason.
+
+Any other global (`io`, `os`, `require`, `load`, `dofile`, `pcall`, ...) is an error naming it, and so is assigning
+a global (use `local`). The chunk runs under `tools.bounded_call`, the instruction and memory budget generated tool
+bodies run under, with the manifest's own limits (`testrun.LIMITS`): 20 million instructions, 64 MB of allocation,
+10 seconds of wall time, 1 MiB of source. The deadline covers what the instruction count cannot see: time spent
+inside one C call, such as `string.find` over a 16 MiB string. An infinite loop or an overrun deadline fails with kind
+`timeout`; an allocation storm or a native size bound (`("x"):rep(20e6)`) with kind `resource`. The kind comes from
+the limit that stopped the chunk, so `error("allocation budget ...")` in a manifest is still `runtime`.
+
+`testrun.load(root)` reads `<root>/boggart.tests.lua` only when it is a regular file. A symlink is followed only when
+it resolves inside the root.
+
+The verbs only record declarations. Loading runs nothing and reads nothing, so listing a manifest is safe on any
+checkout.
+
+| Verb | Fields |
+|---|---|
+| `project "<name>" {...}` | `env_allow` (variable names), `protect` (globs) |
+| `build "<name>" {...}` | `cmd`, `inputs`, `outputs`, `size`, `env`, `timeout_s` |
+| `suite "<name>" {...}` | `adapter`, `cmd`, `args`, `needs` (build names), `files`, `size`, `labels`, `min_tests`, `retries`, `locks`, `network` (`none`, `localhost`, `any`), `expect` (`pass`, `fail`), `env`, `timeout_s` |
+| `profile "<name>" {...}` | `labels`, `retries`, `select` (`all`, `affected`), `flaky` (`inconclusive`, `fail`), `no_tests` (`fail`, `inconclusive`), `require_trust` (`parsed`, `exit_only`, `shell`, `inferred`), `shuffle`, `sandbox` (`none`, `best`, `required`), `timeout_mult` |
+| `when { "<key>:<value>", ... } { decls..., setting = v }` | conditions `os:` and `tier:`, `!` to negate; setting `timeout_mult` |
+
+`size` is `small`, `medium`, `large` or `enormous`. An unknown field, a wrong type, a name declared twice or a verb
+left without its body (`suite "x"` alone) is a load error.
+
+**Commands.** A list is an argv and runs the program directly. A string runs under `sh -c` and the plan stamps it
+`trust = "shell"`, because what it does depends on a shell's parsing.
+
+**Tokens.** Strings in `cmd`, `args`, `env` values, `files`, `inputs` and `outputs` may use a fixed set of tokens:
+`${root}`, `${run.home}`, `${run.tmp}`, `${run.out}`, `${cell.os}`, `${cell.tier}` and `$TEST_REPORT`. Any other
+`${...}` is a load error, including a shell-style `${HOME}`: in a shell command write `$HOME`. `%{...}` means
+nothing and stays as written; no Lua is ever evaluated from a string. The plan keeps tokens as written;
+`testrun.expand(s, vars)` substitutes them by plain text.
+
+**`when`** marks the declarations in its body as conditional. It holds no state, so nothing declared after the block
+is affected. Nested `when` blocks need all their conditions. In a plan, a conditional declaration whose conditions
+hold is merged over the declaration of the same kind and name (`env` merges by key, other fields are replaced), or
+stands alone if there is none.
+
+### The plan
+
+`testrun.plan(m, opts)` returns plain data:
+
+| Field | Meaning |
+|---|---|
+| `schema` | `1` |
+| `builds`, `suites` | in declaration order; each with `name`, its fields, and `argv` and `trust` from `cmd` |
+| `profile` | the selected profile, when `opts.profile` was given |
+| `settings` | `when` settings that apply (`timeout_mult`) |
+| `host`, `cell` | what the plan was resolved for; `cell.os` defaults to the host's |
+| `manifest_digest` | sha256 of the manifest source |
+| `plan_digest` | sha256 of `testrun.encode(plan)` without this field |
+
+A profile selects the suites carrying any of its labels and only the builds they need. A suite with no `adapter`,
+an `exit` suite with no `cmd`, a build with no `cmd`, a `needs` naming a build that is not declared for this host
+and cell, and an unknown profile are plan errors. The same manifest planned for the same host, cell and profile
+gives a byte-identical `testrun.encode` and the same digests.
 
 ## Limits
 
