@@ -3,6 +3,12 @@
 -- CODE: the same tests that were green before must be green after, so "I did not
 -- change behavior" is proven by verify, not asserted by the model.
 local vcmd = require("verify_cmd")
+
+-- The project dir to check: the invocation's `dir` arg, else the cwd.
+local function dir_of(ctx)
+  local a = ctx and ctx.args
+  return type(a) == "table" and type(a.dir) == "string" and a.dir or nil
+end
 return {
   description = "Simplify code without changing behavior: remove duplication, "
     .. "dead code, and needless abstraction. Use to pay down complexity on a "
@@ -12,12 +18,12 @@ return {
   tools = { "bash", "read", "write", "edit", "git_diff" },
 
   -- Load the repo conventions so the simplification respects them. Pure reads.
-  before = function()
+  before = function(ctx)
     local found = {}
     for _, name in ipairs({ "CLAUDE.md", "AGENTS.md", "CODING_STANDARDS.md" }) do
       if sys.stat and sys.stat(name) == "file" then found[#found + 1] = name end
     end
-    return { set = { conventions = found, test_cmd = vcmd.detect_test() } }
+    return { set = { conventions = found, test_cmd = vcmd.detect_test(dir_of(ctx)) } }
   end,
 
   instructions = function(ctx)
@@ -41,7 +47,7 @@ Conventions to respect: ]] .. conv .. [[.
   end,
 
   -- Behavior preserved = the tests still pass. Arg-free code check.
-  verify = function()
-    return vcmd.green(nil)
+  verify = function(_, ctx)
+    return vcmd.green(nil, { dir = dir_of(ctx) })
   end,
 }

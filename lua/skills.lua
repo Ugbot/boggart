@@ -786,6 +786,11 @@ function M.as_callable(name)
       verify = function(ctx, res)
         local ok = sk.verify(res, ctx)
         if ok == true then return true end
+        -- verify_cmd.green's "nothing to run" is not a pass and not a red run:
+        -- say so in words, so the caller supplies a command instead of looping.
+        if type(ok) == "table" and ok.unverified then
+          return "skill '" .. name .. "': unverified: no test command found; pass one explicitly"
+        end
         return "skill '" .. name .. "': " ..
           (type(ok) == "string" and ok or tostring(ok))
       end,

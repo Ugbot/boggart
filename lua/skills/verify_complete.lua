@@ -3,6 +3,12 @@
 -- command evidence. The check runs as CODE (lua/verify_cmd.lua), so proving a
 -- claim costs zero model turns and a false "it passes" cannot slip through.
 local vcmd = require("verify_cmd")
+
+-- The project dir to check: the invocation's `dir` arg, else the cwd.
+local function dir_of(ctx)
+  local a = ctx and ctx.args
+  return type(a) == "table" and type(a.dir) == "string" and a.dir or nil
+end
 return {
   description = "Gate before claiming work complete, fixed, or passing. Runs the "
     .. "project's verification command and confirms the output. Use before any "
@@ -13,8 +19,8 @@ return {
 
   -- Detect the command that proves the claim, so the model starts already
   -- knowing what to run. Pure read; degrades to a nudge when none is found.
-  before = function()
-    local cmd = vcmd.detect_test()
+  before = function(ctx)
+    local cmd = vcmd.detect_test(dir_of(ctx))
     return { set = { verify_cmd = cmd } }
   end,
 
@@ -44,9 +50,10 @@ The verify step below re-runs the command in code and blocks a false claim.
 ]]
   end,
 
-  -- The gate itself, as code: green or the failure output. Arg-free, over the
-  -- whole tree, so it runs cleanly in finally.
-  verify = function()
-    return vcmd.green()
+  -- The gate itself, as code: green, the failure output, or { unverified }
+  -- when no test command exists (never a silent pass). Over the whole tree of
+  -- the args' `dir` (default: the cwd), so it runs cleanly in finally.
+  verify = function(_, ctx)
+    return vcmd.green(nil, { dir = dir_of(ctx) })
   end,
 }

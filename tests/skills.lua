@@ -223,6 +223,30 @@ do
   package.loaded["skills.__lifecycle"] = nil
 end
 
+-- BRAIN-45: the completion gate on a dir with no test command must not pass,
+-- and must say why in words (not a stringified table).
+do
+  local empty = bog.userdir .. "/verify_empty"
+  sys.mkdir_p(empty)
+  local saved_C, ran = bog.C, 0
+  bog.C = function() return function() ran = ran + 1; return "[exit=0] ok" end end
+  local node = skills.as_callable("verify_complete")
+  local result = node:result({ dir = empty })
+  bog.C = saved_C
+  ok(result.status == "failed", "verify_complete on an empty dir does not succeed")
+  local msg = tostring(result.error or "")
+  ok(msg:find("unverified", 1, true) ~= nil, "verify_complete message says unverified: " .. msg)
+  ok(msg:find("table: 0x", 1, true) == nil, "verify_complete message is not a stringified table")
+  ok(ran == 0, "verify_complete runs nothing when nothing was detected")
+end
+
+-- BRAIN-45: tdd uses the shared detector, not its own copy.
+do
+  local f = assert(io.open("lua/skills/tdd.lua")); local src = f:read("a"); f:close()
+  ok(not src:find('exists("Cargo.toml")', 1, true), "tdd has no detector of its own")
+  ok(src:find("detect_test", 1, true) ~= nil, "tdd calls verify_cmd.detect_test")
+end
+
 -- ---- invocation (model vs user) --------------------------------------------
 ok(skills.validate({ instructions = "i", invocation = "model" }) == nil, "invocation=model ok")
 ok(skills.validate({ instructions = "i", invocation = "user" }) == nil, "invocation=user ok")

@@ -8,33 +8,23 @@ return {
   tools = { "read", "write", "edit", "bash", "list", "choose" },
 
   -- before: pin the repo root and DETECT the test command that exists here by
-  -- stat'ing project files (no command is run -- running the suite is the action
-  -- the model takes in STEP 3). Threads the detected command into the turn so the
-  -- model does not spend a turn figuring out how this project tests. Guarded so it
-  -- degrades to {} without git present.
+  -- stat'ing project files via verify_cmd.detect_test (no command is run --
+  -- running the suite is the action the model takes in STEP 3). Threads the
+  -- detected command into the turn so the model does not spend a turn figuring
+  -- out how this project tests. Guarded so it degrades to {} without git present.
   before = function()
     local function sh(cmd)
       local ok, out = pcall(function() return bog.C("bash")({ command = cmd }) end)
       if ok and type(out) == "string" then return out end
       return nil
     end
-    local function exists(p) return sys.stat and sys.stat(p) == "file" end
     local set = {}
     local root = sh("git rev-parse --show-toplevel 2>/dev/null")
     if root then root = root:gsub("%s+$", "") end
     if root and root ~= "" and not root:find("^Tool error:") then set.root = root end
-    -- Detect the test runner from the manifest that is present, most specific first.
-    if exists("CMakeLists.txt") or sys.stat and sys.stat("build") == "dir" then
-      set.test_cmd = "ctest --test-dir build --output-on-failure (or cmake --build build --target test)"
-    elseif exists("package.json") then
-      set.test_cmd = "npm test"
-    elseif exists("Cargo.toml") then
-      set.test_cmd = "cargo test"
-    elseif exists("Makefile") or exists("makefile") then
-      set.test_cmd = "make test"
-    elseif exists("pyproject.toml") or exists("setup.py") or sys.stat and sys.stat("tests") == "dir" then
-      set.test_cmd = "pytest"
-    end
+    -- The test runner comes from the shared detector (lua/verify_cmd.lua), so
+    -- tdd, verify_complete and simplify agree on what "the tests" are.
+    set.test_cmd = require("verify_cmd").detect_test()
     return { set = set }
   end,
 
