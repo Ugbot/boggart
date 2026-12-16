@@ -341,23 +341,121 @@ M.SECRETS = { "**/.env", "**/.env.*", "**/id_rsa", "**/id_ed25519",
 
 local function is_path_tool(name) return M.PATH_TOOLS[name] == true end
 
--- Is `path` outside the workspace? Answered textually: an absolute path that is
--- not under cwd, or a relative one that climbs out of it.
+-- Fold a path to absolute normal form: relative paths are joined to `base`,
+-- '.', '..' and '//' collapse, and there is no trailing '/'. Purely textual;
+-- '..' above the root stays at the root. Not a boundary check on its own: a
+-- '..' after a symlink climbs from the link's target, which only resolve()
+-- below can see, so outside_workspace uses this only when uv is missing.
+local function normalise(p, base)
+  if p:sub(1, 1) ~= "/" then p = (base or "/") .. "/" .. p end
+  local out = {}
+  for seg in p:gmatch("[^/]+") do
+    if seg == ".." then
+      if #out > 0 then out[#out] = nil end
+    elseif seg ~= "." then
+      out[#out + 1] = seg
+    end
+  end
+  return "/" .. table.concat(out, "/")
+end
+M.normalise = normalise
+
+-- Resolve an absolute path the way the kernel would open it, including paths
+-- that do not exist yet. Components are walked left to right: each existing
+-- one is lstat'd and a symlink is replaced by its target (absolute targets
+-- restart at '/'), so a '..' that follows a link climbs from the link's
+-- TARGET, not from its spelling. Folding '..' textually first would turn
+-- repo/link/../secret into repo/secret while the kernel opens
+-- <target's parent>/secret (BMUX-122). Once a component is missing, nothing
+-- below it can be a link, so the rest folds textually until a '..' climbs
+-- back to an existing prefix, where lstat resumes. Returns nil on a symlink
+-- loop or an unreadable link; callers treat nil as outside. Synchronous
+-- (uv.fs_* without a callback); without uv it falls back to normalise().
+local MAX_LINKS = 40
+local function resolve(p, uv)
+  if not uv or not uv.fs_lstat or not uv.fs_readlink then return normalise(p) end
+  local todo = {}
+  local function push(path)          -- todo is a stack: next component on top
+    local segs = {}
+    for seg in path:gmatch("[^/]+") do segs[#segs + 1] = seg end
+    for i = #segs, 1, -1 do todo[#todo + 1] = segs[i] end
+  end
+  push(p)
+  local out, missing, links = {}, 0, 0  -- missing: trailing components known absent
+  while #todo > 0 do
+    local seg = table.remove(todo)
+    if seg == ".." then
+      if #out > 0 then
+        out[#out] = nil
+        if missing > 0 then missing = missing - 1 end
+      end
+    elseif seg ~= "." then
+      out[#out + 1] = seg
+      if missing > 0 then
+        missing = missing + 1
+      else
+        local cur = "/" .. table.concat(out, "/")
+        local st = uv.fs_lstat(cur)
+        if not st then
+          missing = 1
+        elseif st.type == "link" then
+          links = links + 1
+          if links > MAX_LINKS then return nil end
+          local target = uv.fs_readlink(cur)
+          if type(target) ~= "string" or target == "" then return nil end
+          out[#out] = nil
+          if target:sub(1, 1) == "/" then out = {} end
+          push(target)
+        end
+      end
+    end
+  end
+  return "/" .. table.concat(out, "/")
+end
+M.resolve = resolve
+
+local function under(p, root)
+  if root == "/" then return true end
+  return p == root or p:sub(1, #root + 1) == root .. "/"
+end
+
+-- Is `path` outside the workspace? Inside means: cwd itself, a path under
+-- cwd .. "/", or a path under one of the current project's roots (a task
+-- worktree registered beside the repo is a root). Every side is resolved by
+-- resolve() -- symlinks followed component by component, '..' applied to the
+-- resolved prefix -- so "/x/repo-other" is not inside "/x/repo", and neither
+-- a symlink inside cwd that points away nor "link/../x" climbing from its
+-- target can reach outside cwd and every root unnoticed.
+local function join(p, base)
+  if p:sub(1, 1) == "/" then return p end
+  return (base or "/") .. "/" .. p
+end
+
 function M.outside_workspace(path)
   if type(path) ~= "string" or path == "" then return false end
   path = expand_home(path)
+  local okuv, uv = pcall(require, "uv")
+  if not okuv or type(uv) ~= "table" then uv = nil end
   local cwd = (sys and sys.cwd and sys.cwd()) or "."
-  if path:sub(1, 1) == "/" then
-    return path:sub(1, #cwd) ~= cwd
+  if cwd:sub(1, 1) ~= "/" then cwd = join(cwd, (uv and uv.cwd and uv.cwd()) or "/") end
+  local rcwd = resolve(cwd, uv) or normalise(cwd)
+  local full = resolve(join(path, cwd), uv)
+  if not full then return true end              -- a link loop: never inside
+  if under(full, rcwd) then return false end
+  -- project roots: optional (absent or storeless in some modes)
+  local okp, proj = pcall(require, "project")
+  if okp and type(proj) == "table" and type(proj.roots) == "function" then
+    local okr, roots = pcall(proj.roots)
+    if okr and type(roots) == "table" then
+      for _, r in ipairs(roots) do
+        if type(r) == "string" and r ~= "" then
+          local cr = resolve(join(expand_home(r), cwd), uv)
+          if cr and under(full, cr) then return false end
+        end
+      end
+    end
   end
-  -- count how far a relative path climbs
-  local depth = 0
-  for seg in path:gmatch("[^/]+") do
-    if seg == ".." then depth = depth - 1
-    elseif seg ~= "." then depth = depth + 1 end
-    if depth < 0 then return true end
-  end
-  return false
+  return true
 end
 
 function M.guard(name, input, st)

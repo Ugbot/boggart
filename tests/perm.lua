@@ -73,6 +73,98 @@ ok(perm.outside_workspace("../../etc/passwd"), "a relative path that climbs out 
 ok(not perm.outside_workspace("src/a.lua"), "an in-tree relative path is inside")
 ok(not perm.outside_workspace("./a/../b.lua"), "climbing back inside is still inside")
 
+-- ---- the workspace boundary (BMUX-122) ------------------------------------
+-- Inside means "is cwd, or under cwd/", never "starts with the same letters",
+-- after '..' is folded and symlinks are resolved; and a project root (a task
+-- worktree registered beside the repo) counts as inside too.
+do
+  local real_cwd = sys.cwd
+  local saved_project = package.loaded.project
+  local roots = {}
+  package.loaded.project = { roots = function() return roots end }
+  sys.cwd = function() return "/x/repo" end
+
+  ok(perm.outside_workspace("/x/repo-other/secret"), "a sibling sharing the prefix is outside")
+  ok(not perm.outside_workspace("/x/repo"), "cwd itself is inside")
+  ok(not perm.outside_workspace("/x/repo/src/a.lua"), "a file under cwd is inside")
+  ok(not perm.outside_workspace("/x/repo/"), "cwd with a trailing slash is inside")
+  ok(perm.outside_workspace("/x/repo/../repo-other/a"), "'..' out of cwd into a sibling is outside")
+  ok(not perm.outside_workspace("/x/repo/a/../b"), "'..' that stays under cwd is inside")
+  ok(not perm.outside_workspace("/x/repo//src/./a.lua"), "'//' and '.' are folded")
+  ok(perm.outside_workspace("../repo-other/a"), "a relative climb into a sibling is outside")
+
+  roots = { "/x/repo", "/x/repo-wtA" }
+  ok(not perm.outside_workspace("/x/repo-wtA/src/f.c"), "a project root (worktree) counts as inside")
+  ok(not perm.outside_workspace("/x/repo-wtA"), "the root itself is inside")
+  ok(perm.outside_workspace("/x/repo-wtAB/f"), "a root's prefix-sibling is still outside")
+  ok(perm.outside_workspace("/x/repo-other/secret"), "unrelated siblings stay outside with roots set")
+
+  -- a project module that is absent or broken must not make everything inside
+  package.loaded.project = { roots = function() error("no store in this mode") end }
+  ok(perm.outside_workspace("/x/repo-wtA/src/f.c"), "a failing project module adds no roots")
+  ok(not perm.outside_workspace("/x/repo/src/a.lua"), "and cwd still works")
+
+  -- real directories: symlinks resolve, and macOS /tmp -> /private/tmp is
+  -- canonicalised on both sides
+  roots = {}
+  package.loaded.project = { roots = function() return roots end }
+  local uv = require("uv")
+  local base = (sys.tmpdir() or "/tmp"):gsub("/+$", "") .. "/perm-bmux122-" .. tostring(sys.pid and sys.pid() or os.time()) .. "-" .. tostring(os.time())
+  local repo, outer, wt = base .. "/repo", base .. "/outer", base .. "/repo-wt"
+  for _, d in ipairs({ base, repo, outer, wt, repo .. "/src" }) do uv.fs_mkdir(d, 448) end
+  uv.fs_symlink(outer, repo .. "/escape")
+  uv.fs_symlink(wt, repo .. "/towt")
+  uv.fs_symlink(base .. "/nowhere", repo .. "/dangling")
+  sys.cwd = function() return repo end
+
+  ok(not perm.outside_workspace(repo .. "/src/a.lua"), "real dir: a new file under cwd is inside")
+  ok(not perm.outside_workspace("src/a.lua"), "real dir: a relative in-tree path is inside")
+  ok(perm.outside_workspace(repo .. "/escape/x"), "real dir: a symlink inside cwd pointing outside is outside")
+  ok(perm.outside_workspace("escape/x"), "real dir: the same symlink by a relative path is outside")
+  ok(perm.outside_workspace(repo .. "/dangling"), "real dir: a dangling symlink to outside is outside")
+  ok(perm.outside_workspace(repo .. "/towt/f.c"), "real dir: a symlink to a non-root dir is outside")
+  roots = { repo, wt }
+  ok(not perm.outside_workspace(repo .. "/towt/f.c"), "real dir: a symlink whose target is under a root is inside")
+  local realrepo = uv.fs_realpath(repo)
+  ok(not perm.outside_workspace(realrepo .. "/src/a.lua"), "real dir: the canonical spelling of cwd is inside")
+
+  -- '..' after a symlink climbs from the link's TARGET, as the kernel does, not
+  -- from the link's spelling: folding '..' first turns repo/deep/../secret
+  -- into repo/secret, while the kernel opens outer/secret.
+  roots = {}
+  uv.fs_mkdir(outer .. "/deep", 448)
+  uv.fs_symlink(outer .. "/deep", repo .. "/deep")
+  uv.fs_symlink("deep", repo .. "/hop")                -- relative link to a link
+  uv.fs_symlink("../outer/deep", repo .. "/rel")       -- relative link climbing out
+  uv.fs_symlink(repo .. "/src", repo .. "/insrc")      -- a link that stays inside
+  uv.fs_symlink("loop", repo .. "/loop")               -- a link to itself
+  ok(perm.outside_workspace(repo .. "/deep/../secret"), "symlink escape: link/../x climbs from the target")
+  ok(perm.outside_workspace("deep/../secret"), "symlink escape: the same by a relative path")
+  ok(perm.outside_workspace("./deep/./../secret"), "symlink escape: '.' does not hide it")
+  ok(perm.outside_workspace(repo .. "/hop/../secret"), "symlink escape: through a chain of links")
+  ok(perm.outside_workspace(repo .. "/rel/../secret"), "symlink escape: through a relative link")
+  ok(perm.outside_workspace(repo .. "/src/../deep/../secret"), "symlink escape: after an in-tree '..'")
+  ok(perm.outside_workspace(repo .. "/nothere/../deep/../secret"), "symlink escape: after a missing dir and '..'")
+  ok(perm.outside_workspace(repo .. "/deep/../deep/../secret"), "symlink escape: repeated hops")
+  ok(not perm.outside_workspace(repo .. "/deep/../../repo/src/a.lua"), "a climb that lands back in cwd is inside")
+  ok(not perm.outside_workspace(repo .. "/insrc/../a.lua"), "an in-tree link's '..' stays inside")
+  ok(perm.outside_workspace(repo .. "/loop/x"), "a symlink loop is treated as outside")
+  -- the workspace side resolves the same way: cwd spelled through a link
+  uv.fs_symlink(repo, base .. "/alias")
+  sys.cwd = function() return base .. "/alias" end
+  ok(not perm.outside_workspace("src/a.lua"), "cwd via a link: in-tree is inside")
+  ok(perm.outside_workspace("deep/../secret"), "cwd via a link: the escape is still outside")
+  ok(perm.outside_workspace("../outer/x"), "cwd via a link: '..' climbs from the real cwd")
+  sys.cwd = function() return repo end
+  -- a root reached through a link and '..' resolves the same way
+  roots = { repo, repo .. "/deep/.." }
+  ok(not perm.outside_workspace(outer .. "/secret"), "a root spelled link/.. resolves to the link target's parent")
+  roots = {}
+
+  sys.cwd = real_cwd
+  package.loaded.project = saved_project
+end
+
 -- doom loop: the same call three times running
 local st3 = { mode = "auto", tool_policy = {} }
 eq((perm.guard("bash", { command = "make" }, st3)), nil, "first identical call is fine")

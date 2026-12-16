@@ -153,6 +153,12 @@ local roots = proj.add_root("nightjar", dir)
 ok(roots and #roots == 1, "a root can be added")
 ok(proj.owns(dir .. "/chapter.md", "nightjar"), "the project owns paths under its root")
 ok(not proj.owns("/somewhere/else", "nightjar"), "and not paths outside it")
+-- BMUX-122: boundaries are path segments, and '..' is folded before comparing
+ok(not proj.owns(dir .. "-other/x", "nightjar"), "a prefix-sibling of a root is not owned")
+ok(not proj.owns(dir .. "/../root-a-other/x", "nightjar"), "'..' out of a root is not owned")
+ok(proj.owns(dir .. "/sub/../chapter.md", "nightjar"), "'..' that stays in a root is owned")
+eq(proj.abspath("/a//b/./c/../d/"), "/a/b/d", "abspath folds '//', '.', '..' and a trailing '/'")
+eq(proj.abspath("/"), "/", "abspath keeps the root")
 ok(select(1, proj.add_root("nightjar", "/definitely/not/here")) == nil,
    "a root that is not a directory is refused")
 

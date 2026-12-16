@@ -100,12 +100,28 @@ end
 -- roots
 -- ---------------------------------------------------------------------------
 
+-- Absolute, normalised: relative paths join cwd, and '.', '..', '//' and a
+-- trailing '/' fold away, so "/x/repo/../repo-other" is never mistaken for a
+-- path under "/x/repo" by the prefix checks below (BMUX-122). Textual only:
+-- it does not follow symlinks, so it is not a permission boundary; the
+-- workspace guard (perm.outside_workspace) resolves through the filesystem.
 function M.abspath(p)
   if type(p) ~= "string" or p == "" then return nil end
-  if p:sub(1, 1) == "/" then return (p:gsub("/+$", "")) end
-  local cwd = sys.cwd() or "."
-  if p == "." then return cwd end
-  return ((cwd .. "/" .. p):gsub("/+$", ""))
+  if p:sub(1, 1) ~= "/" then
+    local cwd = sys.cwd() or "."
+    if p == "." then return cwd end
+    p = cwd .. "/" .. p
+    if cwd:sub(1, 1) ~= "/" then return (p:gsub("/+$", "")) end
+  end
+  local out = {}
+  for seg in p:gmatch("[^/]+") do
+    if seg == ".." then
+      if #out > 0 then out[#out] = nil end
+    elseif seg ~= "." then
+      out[#out + 1] = seg
+    end
+  end
+  return "/" .. table.concat(out, "/")
 end
 
 function M.roots(name)
