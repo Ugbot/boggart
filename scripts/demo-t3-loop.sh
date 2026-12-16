@@ -38,11 +38,12 @@ while [ -e "$dir" ]; do n=$((n + 1)); dir=/tmp/gd-demo-$n; done
 mkdir -m 700 "$dir" || exit 2
 
 stop_all() {
-  # The stand-in server and serve both carry the demo directory in their argv.
-  pkill -TERM -f "$dir" 2>/dev/null
+  # The stand-in server and serve both carry a path under the demo directory in
+  # their argv. Match "$dir/" so /tmp/gd-demo-12 never matches gd-demo-120's.
+  pkill -TERM -f "$dir/" 2>/dev/null
   i=0
-  while pgrep -f "$dir" >/dev/null 2>&1 && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
-  pkill -KILL -f "$dir" 2>/dev/null
+  while pgrep -f "$dir/" >/dev/null 2>&1 && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+  pkill -KILL -f "$dir/" 2>/dev/null
   return 0
 }
 cleanup() {
@@ -67,9 +68,9 @@ status=$?
 # The test stops what it started; anything still here is a leak (the trap
 # still kills it).
 sleep 0.2
-if pgrep -f "$dir" >/dev/null 2>&1; then
+if pgrep -f "$dir/" >/dev/null 2>&1; then
   echo "demo-t3-loop: processes outlived the demo:" >&2
-  pgrep -fl "$dir" >&2
+  pgrep -fl "$dir/" >&2
   [ $status -eq 0 ] && status=1
 fi
 [ $status -eq 0 ] && echo "demo-t3-loop: ok, no processes left"

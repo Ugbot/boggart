@@ -601,7 +601,17 @@ function M.ask_diff(rec)
   for i, row in ipairs(d.hunk) do
     if i > ASK_HUNK_ROWS then break end
     local text = tostring(row[2] or "")
-    if #text > ASK_HUNK_COL then text = text:sub(1, ASK_HUNK_COL) end
+    if #text > ASK_HUNK_COL then
+      -- Cut on a character boundary: never leave half a UTF-8 sequence in
+      -- the JSON/SSE body. Back off while the next byte is a continuation.
+      local cut = ASK_HUNK_COL
+      while cut > 0 do
+        local b = text:byte(cut + 1)
+        if not b or b < 0x80 or b > 0xBF then break end
+        cut = cut - 1
+      end
+      text = text:sub(1, cut)
+    end
     rows[#rows + 1] = { tostring(row[1] or " "), text }
   end
   return { path = rec.path, added = d.added, removed = d.removed, hunk = rows,

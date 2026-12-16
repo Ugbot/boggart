@@ -483,6 +483,10 @@ do
   local bd = perm.ask_diff(perm.request("write", { path = tmp, content = table.concat(big, "\n") }))
   ok(bd and #bd.hunk == 40 and bd.truncated == true, "a big hunk is cut to 40 rows and says so")
   ok(bd and #bd.hunk[1][2] == 400, "a long line is cut to 400 bytes")
+  -- 399 ASCII bytes then a 3-byte character: the cut must not split it.
+  local mb = perm.ask_diff(perm.request("write", { path = tmp, content = string.rep("y", 399) .. string.rep("\226\130\172", 10) }))
+  local row = mb and mb.hunk[1][2]
+  ok(row and #row == 399 and utf8.len(row) == 399, "a long row is cut on a UTF-8 character boundary")
   eq(perm.ask_diff(perm.request("bash", { command = "ls" })), nil, "a bash ask has no diff")
   local id = perm.track(rec, { session = "s-ask" })
   local listed
