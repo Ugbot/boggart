@@ -124,7 +124,8 @@ end
 -- Execute `cmd` under the shell with a hermetic environment. No permission
 -- check: M.run is the admitted entry point. Returns the bash-style
 -- "[exit=N]\n<output>" string and info. opts.allow / opts.set / opts.secret_ok
--- go to testrun.env.build; opts.cwd overrides the working directory.
+-- go to testrun.env.build; opts.cwd overrides the working directory;
+-- opts.on_start(h) gets the process handle once it is running.
 function M.exec(cmd, timeout_sec, opts)
   opts = opts or {}
   local tenv = require("testrun.env")
@@ -132,7 +133,8 @@ function M.exec(cmd, timeout_sec, opts)
   if not run then return "[exit=127]\ncannot create a run dir: " .. tostring(err), nil end
   local env, report = tenv.build({ run = run, allow = opts.allow, set = opts.set, secret_ok = opts.secret_ok })
   local okp, r = pcall(require("proc").run,
-    { cmd = cmd, cwd = opts.cwd or workdir(), env = env, timeout_s = timeout_sec or M.TIMEOUT })
+    { cmd = cmd, cwd = opts.cwd or workdir(), env = env, timeout_s = timeout_sec or M.TIMEOUT,
+      on_start = opts.on_start })
   local removed, rm_err = tenv.rmrun(run.dir)
   local info = { run_dir = run.dir, dropped = report.dropped, secret_ok = report.secret_ok }
   -- A run dir that could not be removed is reported, never dropped silently.

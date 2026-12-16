@@ -13,6 +13,9 @@
 --   job:wait()                -- yields (scheduler) or drives the loop until it exits
 --   local res = runjob.finish(job, { verify = { cmd = "make test" }, commit = "pass" })
 --   -- or all three:  runjob.run(o)
+--   -- o.deadline_ms = runjob.now_ms() + ms bounds the job end to end: the
+--   -- agent turn, then verify (given only the time left); a job cancelled or
+--   -- past its deadline is never committed.
 --
 -- What a job is:
 --
@@ -38,8 +41,12 @@
 --
 -- Repos: resolve_repo(spec, policy) admits a local path only when its real
 -- path is inside one of policy.roots, and a URL only when it starts with one
--- of policy.urls; a URL is cloned once into $BOGGART_HOME/repos and fetched on
--- later jobs. Nothing else is accepted.
+-- of policy.urls and its path has no dot segment, empty segment, '%', '?',
+-- '#' or backslash (a prefix check alone lets "<prefix>/../other" or
+-- "<prefix>/%2e%2e/other" reach outside it; git and curl resolve those). A
+-- file:// URL must also stay inside the prefix after symlinks are resolved. A
+-- URL is cloned once into $BOGGART_HOME/repos and fetched on later jobs.
+-- Nothing else is accepted.
 --
 -- The child process: child_main(spec_path) is the runner's body. A setup
 -- module named in the spec (spec.setup.module) is required in the child and
@@ -60,6 +67,10 @@ M.EVENT_MARK = "\30runjob "          -- prefix of a progress line on the child's
 M.TEXT_FLUSH_MS = 250
 M.TEXT_FLUSH_BYTES = 2048
 M.DEFAULT_PERM_BASE = { mode = "smart", headless = "deny" }
+M.BRANCH_TRIES = 50                  -- <branch>-2 .. -50 under branch_fallback
+
+-- A monotonic clock in milliseconds, for o.deadline_ms.
+function M.now_ms() return uv.hrtime() / 1e6 end
 
 local function home() return bog.userdir or "." end
 
@@ -117,6 +128,36 @@ local function inside(path, root)
   return path:sub(1, #r) == r
 end
 
+-- The path part of a clone URL: after scheme://authority, or after the ':'
+-- of an scp-like user@host:path.
+local function url_path(s)
+  local rest = s:match("^%a[%w+.-]*://[^/]*(.*)$")
+  if rest then return rest end
+  return s:match("^[%w._-]+@[%w._-]+:(.*)$")
+end
+
+-- nil when the URL path is plain, else why it is refused. Every '.' or '..'
+-- segment, raw or percent-encoded, is refused, and so is any '%' at all:
+-- no decoding is attempted, so nothing encoded can slip through.
+function M.url_path_problem(s)
+  local path = url_path(s)
+  if not path then return "not a URL" end
+  if path:find("%", 1, true) then return "percent-encoding in the path" end
+  if path:find("[?#\\]") then return "'?', '#' or '\\' in the path" end
+  local body = path:gsub("^/", ""):gsub("/$", "")
+  if body == "" then return nil end
+  for seg in (body .. "/"):gmatch("([^/]*)/") do
+    if seg == "" then return "empty path segment" end
+    if seg == "." or seg == ".." then return "dot segment in the path" end
+  end
+  return nil
+end
+
+local function file_url_path(s)
+  local p = s:match("^[Ff][Ii][Ll][Ee]://[^/]*(/.*)$")
+  return p
+end
+
 local function list_of(v)
   if type(v) == "string" then return { v } end
   if type(v) ~= "table" or v == json.array then return {} end
@@ -165,14 +206,25 @@ function M.resolve_repo(spec, policy)
   if spec:sub(1, 1) == "-" or spec:find("[%c]") then return nil, "repo is not a path or URL: " .. spec end
   if M.is_url(spec) then
     if spec:find("%s") or spec:match("^ext::") then return nil, "repo URL refused: " .. spec end
-    local allowed = false
+    local why = M.url_path_problem(spec)
+    if why then return nil, "repo URL refused (" .. why .. "): " .. spec end
+    local allowed
     for _, p in ipairs(list_of(policy.urls)) do
       if spec == p or (spec:sub(1, #p) == p and (p:sub(-1) == "/" or p:sub(-1) == ":")) then
-        allowed = true
+        allowed = p
         break
       end
     end
     if not allowed then return nil, "repo URL not in the allowed list: " .. spec end
+    -- a symlink under a file:// prefix must not lead out of it
+    local fpath, fprefix = file_url_path(spec), file_url_path(allowed)
+    if fpath and fprefix then
+      local real, rroot = uv.fs_realpath(fpath), uv.fs_realpath(fprefix)
+      if not real then return nil, "repo does not exist: " .. spec end
+      if not (rroot and inside(real, rroot)) then
+        return nil, "repo URL not in the allowed list (resolves outside it): " .. spec
+      end
+    end
     local path = M.clone_path(spec, policy)
     if sys.stat(path .. "/.git") or sys.stat(path .. "/HEAD") then
       local ok, err = git_proc({ "-C", path, "fetch", "--quiet", "--prune", "origin" })
@@ -232,6 +284,8 @@ end
 --   o.repo      a path resolve_repo returned (required)
 --   o.prompt    the task (required)
 --   o.base      rev to branch from (default "HEAD"); o.branch, o.title
+--   o.branch_fallback  when o.branch exists already (a retry of a run that
+--               kept its branch), use <branch>-2, -3, ... instead of failing
 --   o.agent     { model, skills, effort, budget, agent, perms, perm_base }, or
 --               fn(thread_row) -> that table | nil, why
 --   o.setup     { module = name, ... } run in the child (see the header)
@@ -245,25 +299,35 @@ function M.start(o)
   if type(o.repo) ~= "string" or o.repo == "" then return nil, "runjob: repo is required" end
   local ts = require("threadstore")
   local title = o.title or o.prompt:gsub("%s+", " "):sub(1, 48)
-  local row, werr = ts.create_worktree{ repo = o.repo, base = o.base or "HEAD", branch = o.branch,
-                                        title = title, model = type(o.agent) == "table" and o.agent.model or nil }
+  local wt = { repo = o.repo, base = o.base or "HEAD", branch = o.branch,
+               title = title, model = type(o.agent) == "table" and o.agent.model or nil }
+  local row, werr = ts.create_worktree(wt)
+  if not row and o.branch and o.branch_fallback then
+    for n = 2, M.BRANCH_TRIES do
+      if not tostring(werr):find("^branch exists") then break end
+      wt.branch = o.branch .. "-" .. n
+      row, werr = ts.create_worktree(wt)
+      if row then break end
+    end
+  end
   if not row then return nil, "runjob: " .. tostring(werr) end
+  -- o.agent may be a function of the new thread row (a profile that names
+  -- the worktree, such as "write under W only"). A refusal takes the thread
+  -- back, so nothing is left behind and the branch name stays free.
+  local src = o.agent
+  if type(src) == "function" then
+    local oka, a, aerr = pcall(src, row)
+    if not oka or type(a) ~= "table" then
+      pcall(ts.discard, row.id)
+      return nil, "runjob: agent settings: " .. tostring(oka and aerr or a)
+    end
+    src = a
+  end
   local meta = row.meta or {}
   meta.runjob = { task_id = o.task_id, started = os.time() }
   ts.set(row.id, { state = "running", meta = meta })
   local dir = rundir(row.id)
   sys.mkdir_p(dir)
-  -- o.agent may be a function of the new thread row (a profile that names
-  -- the worktree, such as "write under W only").
-  local src = o.agent
-  if type(src) == "function" then
-    local oka, a, aerr = pcall(src, row)
-    if not oka or type(a) ~= "table" then
-      ts.set(row.id, { state = "idle" })
-      return nil, "runjob: agent settings: " .. tostring(oka and aerr or a)
-    end
-    src = a
-  end
   local agent = {}
   for k, v in pairs(src or {}) do agent[k] = v end
   if type(agent.perm_base) ~= "table" then agent.perm_base = M.DEFAULT_PERM_BASE end
@@ -296,7 +360,7 @@ function M.start(o)
   if not handle then
     pcall(uv.close, stdout); pcall(uv.close, stderr)
     if job.log then job.log:close(); job.log = nil end
-    ts.set(row.id, { state = "idle" })
+    pcall(ts.discard, row.id)
     return nil, "runjob: cannot start the agent process: " .. tostring(pid)
   end
   job.handle, job.pid = handle, pid
@@ -338,9 +402,15 @@ end
 function Job:finished() return self.exited == true and self.eofs >= 2 end
 
 -- Stop the agent: TERM to its process group (the child kills its own tool
--- processes on TERM), KILL after GRACE_MS for anything left.
+-- processes on TERM), KILL after GRACE_MS for anything left. After the agent
+-- has exited the job is still marked aborted: a running verify is killed and
+-- finish neither verifies nor commits.
 function Job:cancel(reason)
-  if self.exited then return false end
+  self.aborted = self.aborted or tostring(reason or "cancelled")
+  if self.exited then
+    if self.verify_proc then pcall(self.verify_proc.kill, self.verify_proc) end
+    return false
+  end
   self.cancelled = self.cancelled or tostring(reason or "cancelled")
   local caps = sys.caps()
   if self.pid then pcall(sys.kill_tree, self.pid, caps.SIGTERM) end
@@ -397,8 +467,10 @@ end
 
 -- ---- verify -----------------------------------------------------------------
 
--- verify(cwd, v) -> { verdict = PASS|FAIL|UNVERIFIED, cmd?, exit?, timed_out?, tail? }
-function M.verify(cwd, v)
+-- verify(cwd, v, opts) -> { verdict = PASS|FAIL|UNVERIFIED, cmd?, exit?, timed_out?, tail? }
+-- opts.max_s caps the command's timeout; opts.on_start(h) sees its process.
+function M.verify(cwd, v, opts)
+  opts = opts or {}
   if v == json.null then v = nil end
   local cmd, timeout = nil, M.VERIFY_TIMEOUT
   if type(v) == "string" then cmd = v
@@ -409,7 +481,8 @@ function M.verify(cwd, v)
   if type(cmd) ~= "string" or cmd == "" then
     return { verdict = "UNVERIFIED", reason = "no verify command given" }
   end
-  local out, info = require("verify_cmd").exec(cmd, timeout, { cwd = cwd })
+  if opts.max_s and opts.max_s < timeout then timeout = math.max(opts.max_s, 0.1) end
+  local out, info = require("verify_cmd").exec(cmd, timeout, { cwd = cwd, on_start = opts.on_start })
   local code = info and info.code
   if code == nil then code = tonumber(tostring(out):match("^%[exit=(%-?%d+)")) end
   local body = tostring(out or ""):gsub("^%[exit=[^%]]*%]%s*\n?", "")
@@ -493,7 +566,11 @@ function M.commit(t, o)
   local lines = { subject, "" }
   if o.body and o.body ~= "" then lines[#lines + 1] = o.body; lines[#lines + 1] = "" end
   lines[#lines + 1] = "Boggart-Thread: " .. id
-  if o.task_id then lines[#lines + 1] = "Boggart-Task: " .. tostring(o.task_id) end
+  if o.task_id then
+    -- one trailer line, whatever the caller's id holds
+    local tid = tostring(o.task_id):gsub("%c", "")
+    lines[#lines + 1] = "Boggart-Task: " .. tid
+  end
   local args = { "-c", "commit.gpgsign=false" }
   if not has_identity(cwd) then
     args[#args + 1] = "-c"; args[#args + 1] = "user.name=" .. (o.author_name or "boggart")
@@ -511,6 +588,9 @@ end
 
 -- finish(job, o) -> result. o.verify, o.commit ("pass"|"always"|"never"),
 -- o.max_patch, o.child (the child result from job:wait, else waited here).
+-- o.deadline_ms (on the now_ms clock) bounds the whole job: verify gets only
+-- the time left, and a job past it, or cancelled (job.aborted), is neither
+-- verified nor committed; res.aborted then names why.
 function M.finish(job, o)
   o = o or {}
   local ts = require("threadstore")
@@ -528,8 +608,22 @@ function M.finish(job, o)
     commit_sha = json.null, commits = json.array,
   }
   if res.transcript.session_id then pcall(ts.set, row.id, { session_id = res.transcript.session_id }) end
-  if agent_ok then
-    res.verify = M.verify(row.cwd, o.verify)
+  local function left_s() return o.deadline_ms and (o.deadline_ms - M.now_ms()) / 1000 or nil end
+  local function stop_now()
+    if job.aborted then return job.aborted end
+    local l = left_s()
+    if l and l <= 0 then job.aborted = "timeout"; return job.aborted end
+  end
+  if agent_ok and stop_now() then
+    res.verify = { verdict = "FAIL", reason = "aborted before verify: " .. tostring(job.aborted) }
+  elseif agent_ok then
+    local max_s = left_s()
+    res.verify = M.verify(row.cwd, o.verify, { max_s = max_s,
+      on_start = function(h) job.verify_proc = h end })
+    job.verify_proc = nil
+    stop_now()
+    if job.aborted and res.verify.verdict == "PASS" then res.verify.verdict = "FAIL" end
+    if job.aborted then res.verify.reason = "aborted during verify: " .. tostring(job.aborted) end
   else
     res.verify = { verdict = "FAIL", reason = "the agent did not finish: " .. tostring(res.why) }
   end
@@ -543,7 +637,7 @@ function M.finish(job, o)
   end
   local policy = o.commit or "pass"
   local want = policy == "always" or (policy == "pass" and res.verdict == "PASS")
-  if want and col and col.diff_stat.files > 0 then
+  if want and col and col.diff_stat.files > 0 and not stop_now() then
     local sha, err = M.commit(row, { task_id = job.spec.task_id, message = o.message or ("boggart: " .. (row.title or "")),
                                      author_name = o.author_name, author_email = o.author_email })
     if sha then res.commit_sha = sha else res.commit_error = err end
@@ -553,24 +647,47 @@ function M.finish(job, o)
   local review = require("review")
   local shas = review.commits_for_thread(row.id, row.cwd)
   if #shas > 0 then res.commits = shas end
-  res.ok = agent_ok and res.verdict == "PASS"
+  res.aborted = job.aborted
+  res.ok = agent_ok and res.verdict == "PASS" and not job.aborted
   pcall(ts.set, row.id, { state = res.ok and "done" or "idle" })
   return res
 end
 
 -- run(o) -> result | nil, why. start + wait + finish; o.on_job(job) sees the
--- job first (to wire a cancel). A cancelled job returns nil, reason, partial.
+-- job first (to wire a cancel). A cancelled job (during the agent turn or
+-- verify, or past o.deadline_ms) returns nil, reason, partial; it made no
+-- commit.
 function M.run(o)
   local job, err = M.start(o)
   if not job then return nil, err end
   if o.on_job then pcall(o.on_job, job) end
+  local deadline_timer
+  if o.deadline_ms then
+    deadline_timer = uv.new_timer()
+    deadline_timer:start(math.max(1, math.floor(o.deadline_ms - M.now_ms())), 0, function()
+      job:cancel("timeout")
+    end)
+  end
+  local function stop_timer()
+    if deadline_timer and not uv.is_closing(deadline_timer) then
+      pcall(deadline_timer.stop, deadline_timer); pcall(uv.close, deadline_timer)
+    end
+  end
   local child, why = job:wait()
   if job.cancelled then
+    stop_timer()
     pcall(require("threadstore").set, job.thread_id, { state = "idle" })
     return nil, job.cancelled, { thread_id = job.thread_id, branch = job.thread.branch, worktree = job.worktree }
   end
-  return M.finish(job, { child = child or false, child_why = why, verify = o.verify, commit = o.commit,
-                         max_patch = o.max_patch, repo_url = o.repo_url, message = o.message })
+  local res = M.finish(job, { child = child or false, child_why = why, verify = o.verify, commit = o.commit,
+                              max_patch = o.max_patch, repo_url = o.repo_url, message = o.message,
+                              deadline_ms = o.deadline_ms })
+  stop_timer()
+  if job.aborted then
+    return nil, job.aborted, { thread_id = job.thread_id, branch = res.branch, worktree = job.worktree,
+                               result = res }
+  end
+  return res
 end
 
 -- ---- the child's body --------------------------------------------------------

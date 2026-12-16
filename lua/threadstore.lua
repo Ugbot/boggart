@@ -320,6 +320,18 @@ local function gitrun(dir, args)
   return out, code
 end
 
+-- Undo what create_worktree made: the worktree, its branch, the turn-0 ref
+-- and the thread row.
+local function undo_worktree(repo, path, branch, id)
+  pcall(git.worktree_remove, repo, path)
+  pcall(gitrun, repo, { "worktree", "prune" })
+  pcall(gitrun, repo, { "branch", "-D", branch })
+  pcall(gitrun, repo, { "update-ref", "-d", "refs/boggart/" .. id .. "/turn-0" })
+  pcall(function() db():run("DELETE FROM threads WHERE id=?", { id }) end)
+  local okp, proj = pcall(require, "project")
+  if okp and type(proj) == "table" and proj.detach_root then pcall(proj.detach_root, path) end
+end
+
 -- create_worktree{repo, title?, base='HEAD', branch?, path?, model?, provider?,
 -- session_id?, parent_thread?} -> row, warning|nil | nil, why
 function M.create_worktree(o)
@@ -364,12 +376,7 @@ function M.create_worktree(o)
   local okp, proj = pcall(require, "project")
   if not (okp and type(proj) == "table") then proj = nil end
   local function rollback(why)
-    pcall(git.worktree_remove, o.repo, path)
-    pcall(gitrun, o.repo, { "worktree", "prune" })
-    pcall(gitrun, o.repo, { "branch", "-D", branch })
-    pcall(gitrun, o.repo, { "update-ref", "-d", ref })
-    pcall(function() db():run("DELETE FROM threads WHERE id=?", { id }) end)
-    if proj and proj.detach_root then pcall(proj.detach_root, path) end
+    undo_worktree(o.repo, path, branch, id)
     return nil, why
   end
 
@@ -389,6 +396,23 @@ function M.create_worktree(o)
     pcall(bog.events.emit, "thread:warning", { id = id, warning = warn })
   end
   return M.get(id), warn
+end
+
+-- discard(id) -> true | nil, why: take back a managed thread that never did
+-- any work (an embedder refused it right after create_worktree): its
+-- worktree, branch, turn-0 ref and row are removed, so the branch name is free
+-- again. Only a managed thread with no commits past its base is discarded.
+function M.discard(id)
+  local row = M.get(id)
+  if not row then return nil, "no thread " .. tostring(id) end
+  if not row.managed then return nil, "not a managed thread: " .. tostring(id) end
+  if type(_G.git) ~= "table" then return nil, "git capability unavailable" end
+  local head, hcode = gitrun(row.cwd, { "rev-parse", "--verify", "--quiet", "HEAD" })
+  if hcode == 0 and row.base_sha and head ~= row.base_sha then
+    return nil, "thread has commits past its base: " .. tostring(id)
+  end
+  undo_worktree(row.repo, row.cwd, row.branch, row.id)
+  return true
 end
 
 -- The managed thread(s) whose checkout is `path`, under any spelling of it,

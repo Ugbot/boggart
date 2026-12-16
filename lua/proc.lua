@@ -347,9 +347,11 @@ end
 
 -- Convenience: run to completion. Takes either form of M.start. Under the
 -- cooperative scheduler this yields between polls so every other agent keeps
--- running; off a coroutine it blocks on the loop.
+-- running; off a coroutine it blocks on the loop. In the table form,
+-- on_start = fn(h) sees the handle first (so a caller can kill it).
 function M.run(cmd, timeout_sec)
   local h = M.start(cmd, timeout_sec)
+  if type(cmd) == "table" and type(cmd.on_start) == "function" then pcall(cmd.on_start, h) end
   if coroutine.isyieldable() then
     while h:poll() == "running" do
       -- "proc" tells lua/sched.lua this actor is waiting on a child rather

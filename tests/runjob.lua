@@ -4,7 +4,8 @@
 -- messages_server.py) playing a script:
 --
 --   * resolve_repo admits allowed roots and URL prefixes only (realpath, so a
---     ../ escape is caught); a URL is cloned once into $BOGGART_HOME/repos
+--     ../ escape is caught; a URL with a dot segment, '%' or a symlink out of
+--     its prefix is refused); a URL is cloned once into $BOGGART_HOME/repos
 --   * a job writes in its own worktree on a boggart/ branch; the source
 --     checkout stays clean; verify judges by exit code; PASS commits with the
 --     Boggart-Thread trailer; FAIL keeps the patch and does not commit; no
@@ -13,6 +14,9 @@
 --     byte-identical
 --   * cancel stops the agent child and the tool process it started
 --   * two jobs on one repo get two worktrees
+--   * a kept branch gets a -2 suffix under branch_fallback; a cancel or a
+--     deadline during verify kills it and commits nothing; an agent-settings
+--     refusal leaves no worktree or branch
 --
 -- Needs BOGGART_TEST_BIN (CMake sets it), git and python3; exits 77 without.
 local json = require("json")
@@ -89,6 +93,46 @@ ok(u1 and u1.url == url and u1.path:find(bog.userdir .. "/repos/proj-", 1, true)
 ok(u1 and u1.base_default == "origin/HEAD", "a clone branches from origin/HEAD")
 local u2 = runjob.resolve_repo(url, policy)
 ok(u2 and u1 and u2.path == u1.path, "a second job on the URL reuses the clone")
+
+-- dot segments, percent-encoding and symlinks cannot reach outside a URL prefix
+assert(sys.mkdir_p(root .. "/secret"))
+assert(select(2, sh("git clone -q --bare " .. q(repo) .. " " .. q(root .. "/secret/repo.git"))) == 0)
+assert(select(2, sh("ln -s " .. q(root .. "/secret/repo.git") .. " " .. q(root .. "/bare/link.git"))) == 0)
+local function clones()
+  local n = 0
+  local h = uv.fs_scandir(bog.userdir .. "/repos")
+  while h do
+    local name = uv.fs_scandir_next(h)
+    if not name then break end
+    n = n + 1
+  end
+  return n
+end
+local before = clones()
+local B = "file://" .. root .. "/bare/"
+for _, bad in ipairs({
+  B .. "../secret/repo.git", B .. "%2e%2e/secret/repo.git", B .. "%2E%2E/secret/repo.git",
+  B .. ".%2e/secret/repo.git", B .. "%2e./secret/repo.git", B .. "./proj.git", B .. "x/../../secret/repo.git",
+  B .. "/../secret/repo.git", B .. "proj.git/..", B .. "..", B .. "proj%2egit", B .. "proj.git?x=../..",
+  B .. "proj.git#/../..", B .. "..\\secret\\repo.git", B .. "link.git",
+}) do
+  local r, e = runjob.resolve_repo(bad, policy)
+  ok(r == nil and (tostring(e):find("refused", 1, true) or tostring(e):find("not in the allowed list", 1, true)),
+     "refused: " .. bad .. " (" .. tostring(e) .. ")")
+end
+eq(clones(), before, "nothing outside the prefix was cloned")
+local hp = { urls = { "https://git.example.invalid/Org/", "git@git.example.invalid:Org/" } }
+for _, bad in ipairs({
+  "https://git.example.invalid/Org/../other/x.git", "https://git.example.invalid/Org/%2E%2e/other/x.git",
+  "https://git.example.invalid/Org/./x.git", "git@git.example.invalid:Org/../x.git",
+  "git@git.example.invalid:Org/%2e%2e/x.git", "git@git.example.invalid:Org//x.git",
+}) do
+  local r, e = runjob.resolve_repo(bad, hp)
+  ok(r == nil and tostring(e):find("refused", 1, true), "refused: " .. bad .. " (" .. tostring(e) .. ")")
+end
+eq(runjob.url_path_problem("https://git.example.invalid/Org/x.git"), nil, "a plain https path is fine")
+eq(runjob.url_path_problem("git@git.example.invalid:Org/x.y.git"), nil, "a plain scp path is fine")
+eq(runjob.url_path_problem("https://git.example.invalid/Org/.hidden/x.git"), nil, "a dot-file name is not a dot segment")
 
 -- ---- the stand-in model -------------------------------------------------------
 local counter = 0
@@ -266,10 +310,70 @@ do
   s1.stop(); s2.stop()
 end
 
+-- ---- a retry when the branch is kept, and one trailer line per task id -----------
+do
+  sh(G .. "branch boggart/te-K1")
+  local srv = server({ { text = "ok" } })
+  local j0, e0 = runjob.start(job_opts(srv, { branch = "boggart/te-K1" }))
+  ok(j0 == nil and tostring(e0):find("branch exists", 1, true), "an existing branch is refused by default")
+  local srv2 = server(two_writes("k"))
+  local res, err = runjob.run(job_opts(srv2, { branch = "boggart/te-K1", branch_fallback = true, verify = "true",
+                                              task_id = "k1\nForged-By: x\r" }))
+  srv.stop(); srv2.stop()
+  eq(res and res.branch, "boggart/te-K1-2", "branch_fallback takes the next free name (" .. tostring(err) .. ")")
+  local msg = res and res.commit_sha and sh("git -C " .. q(res.worktree) .. " log -1 --format=%B " .. res.commit_sha) or ""
+  ok(msg:find("Boggart-Task: k1Forged-By: x", 1, true), "control characters are stripped from the task id")
+  ok(not msg:find("\nForged-By:", 1, true), "no forged trailer line: " .. msg)
+end
+
+-- ---- a cancel during verify: verify killed, nothing committed -----------------------
+do
+  local srv = server(two_writes("v"))
+  local tick = uv.new_timer()
+  local t0
+  local res, why, partial = runjob.run(job_opts(srv, { verify = { cmd = "sleep 20; true", timeout_s = 60 },
+    on_job = function(job)
+      tick:start(50, 50, function()
+        if job.verify_proc then t0 = uv.now(); tick:stop(); job:cancel("cancelled during verify") end
+      end)
+    end }))
+  srv.stop()
+  if not tick:is_closing() then tick:close() end
+  ok(t0 ~= nil, "verify started")
+  ok(res == nil and why == "cancelled during verify", "a cancel during verify ends the job: " .. tostring(why))
+  ok(t0 and uv.now() - t0 < 5000, "the verify command was killed (" .. tostring(t0 and uv.now() - t0) .. " ms)")
+  local r = partial and partial.result or {}
+  eq(r.commit_sha, json.null, "no commit after a cancel during verify")
+  eq(r.verdict, "FAIL", "the verdict is not PASS")
+  local head = partial and sh("git -C " .. q(partial.worktree) .. " rev-parse HEAD")
+  eq(head, r.base_sha, "the branch has no new commit")
+end
+
+-- ---- a deadline bounds verify ------------------------------------------------------
+do
+  local srv = server(two_writes("d"))
+  local c0 = uv.now()
+  local res, why, partial = runjob.run(job_opts(srv, { verify = { cmd = "sleep 30; true", timeout_s = 900 },
+                                                     deadline_ms = runjob.now_ms() + 4000 }))
+  srv.stop()
+  ok(res == nil and why == "timeout", "past the deadline the job is a timeout: " .. tostring(why))
+  ok(uv.now() - c0 < 9000, "verify was capped at the time left (" .. (uv.now() - c0) .. " ms)")
+  eq(partial and partial.result and partial.result.commit_sha, json.null, "and nothing was committed")
+end
+
 -- ---- refused up front --------------------------------------------------------------
 do
-  local j0, e0 = runjob.start({ repo = repo, prompt = "x", agent = function() return nil, "no profile" end })
+  local wt0 = sh(G .. "worktree list --porcelain | grep -c '^worktree '")
+  local j0, e0 = runjob.start({ repo = repo, prompt = "x", branch = "boggart/te-refused",
+                                agent = function() return nil, "no profile" end })
   ok(j0 == nil and tostring(e0):find("no profile", 1, true), "an agent function's refusal stops the job")
+  eq(sh(G .. "worktree list --porcelain | grep -c '^worktree '"), wt0, "and leaves no worktree behind")
+  ok(select(2, sh(G .. "rev-parse --verify --quiet refs/heads/boggart/te-refused")) ~= 0, "nor the branch")
+  local srv = server({ { text = "ok" } })
+  local j1 = runjob.start(job_opts(srv, { branch = "boggart/te-refused" }))
+  ok(j1 ~= nil, "the branch name is free for the next run")
+  if j1 then j1:wait() end
+  srv.stop()
   local j, e = runjob.start({ repo = repo })
   ok(j == nil and tostring(e):find("prompt", 1, true), "a job needs a prompt")
   local j2, e2 = runjob.start({ repo = outside, prompt = "x" })
