@@ -589,6 +589,24 @@ local function events_mod()
   local ok, ev = pcall(require, "events")
   return ok and ev or nil
 end
+-- What a remote client needs to judge a write or edit without the file: the
+-- path and the hunk perm.request computed, bounded so one ask stays small.
+-- {path, added, removed, hunk = {{kind, text}, ...}, truncated}; nil for any
+-- other tool, or when no diff was computed.
+local ASK_HUNK_ROWS, ASK_HUNK_COL = 40, 400
+function M.ask_diff(rec)
+  local d = rec and rec.diff
+  if type(d) ~= "table" or type(d.hunk) ~= "table" or d.unchanged then return nil end
+  local rows = {}
+  for i, row in ipairs(d.hunk) do
+    if i > ASK_HUNK_ROWS then break end
+    local text = tostring(row[2] or "")
+    if #text > ASK_HUNK_COL then text = text:sub(1, ASK_HUNK_COL) end
+    rows[#rows + 1] = { tostring(row[1] or " "), text }
+  end
+  return { path = rec.path, added = d.added, removed = d.removed, hunk = rows,
+           truncated = #d.hunk > ASK_HUNK_ROWS }
+end
 function M.track(rec, opts)
   opts = opts or {}
   ask_serial = ask_serial + 1
@@ -602,7 +620,7 @@ function M.track(rec, opts)
     for k, v in pairs(rec.input or {}) do input[k] = v end
     ev.emit("permission:ask", { session = rec.session, request_id = rec.request_id,
       tool = rec.name or rec.tool, summary = rec.summary, input = input,
-      why = rec.why, agent_id = rec.agent_id })
+      why = rec.why, agent_id = rec.agent_id, diff = M.ask_diff(rec) })
   end
   return rec.request_id
 end
@@ -646,7 +664,7 @@ function M.pending_list()
   for id, rec in pairs(M.pending) do
     if rec.decision == nil then
       out[#out + 1] = { request_id = id, session = rec.session, tool = rec.name or rec.tool,
-        summary = rec.summary, why = rec.why, agent_id = rec.agent_id }
+        summary = rec.summary, why = rec.why, agent_id = rec.agent_id, diff = M.ask_diff(rec) }
     end
   end
   table.sort(out, function(a, b) return a.request_id < b.request_id end)

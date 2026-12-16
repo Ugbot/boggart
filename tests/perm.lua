@@ -466,5 +466,30 @@ do
   package.loaded.ship = real_ship
 end
 
+-- A parked write or edit carries its path and hunk, so a client that cannot
+-- read the file (an HTTP console, Fleet) can judge it (BMUX-154 / BMUX-157).
+do
+  local tmp = (os.getenv("HOME") or "/tmp") .. string.format("/perm-ask-%d-%d.txt", os.time(), math.random(1, 1e9))
+  local rec = perm.request("write", { path = tmp, content = "hi\nthere\n" })
+  local d = perm.ask_diff(rec)
+  ok(d ~= nil, "a write ask carries a diff")
+  eq(d and d.path, tmp, "the ask diff names the path")
+  eq(d and d.added, 2, "the ask diff counts added lines")
+  eq(d and d.hunk[1] and d.hunk[1][1], "+", "the hunk's first row is an addition")
+  eq(d and d.hunk[1] and d.hunk[1][2], "hi", "the hunk carries the new text")
+  eq(d and d.truncated, false, "a small hunk is whole")
+  local big = {}
+  for i = 1, 100 do big[i] = string.rep("x", 1000) end
+  local bd = perm.ask_diff(perm.request("write", { path = tmp, content = table.concat(big, "\n") }))
+  ok(bd and #bd.hunk == 40 and bd.truncated == true, "a big hunk is cut to 40 rows and says so")
+  ok(bd and #bd.hunk[1][2] == 400, "a long line is cut to 400 bytes")
+  eq(perm.ask_diff(perm.request("bash", { command = "ls" })), nil, "a bash ask has no diff")
+  local id = perm.track(rec, { session = "s-ask" })
+  local listed
+  for _, p in ipairs(perm.pending_list()) do if p.request_id == id then listed = p end end
+  eq(listed and listed.diff and listed.diff.hunk[1][2], "hi", "pending_list carries the ask diff")
+  rec.decision = "reject"; perm.settle(rec)
+end
+
 io.write(string.format("perm: %d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)

@@ -140,7 +140,7 @@ M.EVENTS = {
   ["tool:after"]       = "{ session, name, error, bytes }  error = the tool returned a 'Tool error:' result",
   ["tool:result"]      = "{ session, invocation_id, name, ok, preview, bytes, truncated }  preview <= 2KB of the result (or error)",
   ["tool:refused"]     = "{ session, name, reason }  a permission gate refused the call; it never ran",
-  ["permission:ask"]   = "{ session, request_id, tool, summary, input, why, agent_id }  a gated call is parked on an approval",
+  ["permission:ask"]   = "{ session, request_id, tool, summary, input, why, agent_id, diff? }  a gated call is parked on an approval",
   ["permission:resolved"] = "{ session, request_id, decision }  decision = approve | reject | expired",
   ["context:compacted"] = "{ session, before, after, mode, outline_bytes }  chars before/after; mode = summary|graph",
   ["graph:compacted"]  = "{ session, compaction, steps, spans, records, outline_bytes, outline_lines, dropped }  graph memory collapsed a stretch",

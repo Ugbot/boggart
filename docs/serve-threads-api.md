@@ -215,7 +215,12 @@ and shows up as the thread's `active_turn`. Its asks resolve headlessly, as a
 
 ### Approvals
 
-An ask is `{request_id, session, tool, summary, why?, agent_id?}`. The decision
+An ask is `{request_id, session, tool, summary, why?, agent_id?, diff?}`. A
+write or edit ask carries `diff: {path, added, removed, hunk, truncated}`, the
+change it would make: `hunk` is a list of `[kind, text]` rows (`kind` is `+`,
+`-` or a space for context), at most 40 rows of at most 400 bytes each, with
+`truncated: true` when rows were cut. The `permission:ask` event carries the
+same `diff`. The decision
 `approve` (or `allow`) runs the call. `deny` (or `reject`) refuses it. An ask
 that belongs to another thread, or that has already been answered, gets `404`.
 Asks live in memory: a restart drops them along with the turn that parked
