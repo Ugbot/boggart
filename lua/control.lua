@@ -264,7 +264,7 @@ M.route("GET", "/agents", function()
   return ok({ agents = out })
 end, "the live fleet roster")
 
--- Cancelling a queued job. The serve loop (lua/boot.lua) asks cancel_requested
+-- Cancelling a queued job. The serve loop (lua/serveloop.lua) asks cancel_requested
 -- before it starts a job (a cancelled job is dropped, and still answered with
 -- serve:done {cancelled=true}) and while its turn runs (the turn's actor is
 -- killed and its transcript repaired). M.running_job is the job whose turn is

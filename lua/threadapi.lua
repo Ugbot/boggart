@@ -11,7 +11,7 @@
 --   threadstore the row (survives a restart), archive and remove states
 --   perm        parked approvals (perm.pending / perm.resolve)
 --   control     the turn queue: a thread prompt is an ordinary queued serve
---               job that names its thread; the serve loop (lua/boot.lua) runs
+--               job that names its thread; the serve loop (lua/serveloop.lua) runs
 --               it in the thread's session and worktree
 --
 -- What this module keeps itself is in memory and rebuilt on start: the turn
@@ -177,6 +177,11 @@ local SKIP = { ["thread:commit"] = true, ["thread:push"] = true }  -- re-sent as
 local function thread_of(name, data)
   if type(data) ~= "table" then return nil end
   if SKIP[name] or name:find("^serve:") or name:find("^swarm:") then return nil end
+  -- an HTTP request to a control route runs as an invocation named
+  -- control:<METHOD>:<pattern>, under whichever session is active; while a
+  -- thread's turn runs that is the thread's, but the request is a client's,
+  -- not the thread's work (BMUX-190: `thread prompt` showed its own GETs)
+  if name:find("^tool:") and type(data.name) == "string" and data.name:find("^control:") then return nil end
   if type(data.thread_id) == "string" then return data.thread_id end
   if name == "thread:updated" and type(data.thread) == "table" then
     local th = data.thread

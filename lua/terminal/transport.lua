@@ -94,9 +94,17 @@ local function guarded(op,fn,...)
 end
 function M.request(opts,callback)
   assert(type(callback)=='function','request callback required')
-  assert(type(opts.socket)=='string' and opts.socket:sub(1,1)=='/' and #opts.socket<=91 and not opts.socket:find('%z'),'invalid UDS path')
-  assert(opts.method=='GET' or opts.method=='POST','unsupported control method')
-  assert(type(opts.path)=='string' and #opts.path<=4096 and opts.path:match('^/[%w_/%-?=&]*$'),'invalid control path')
+  -- A private UDS, or (opts.tcp={host,port}) a loopback-or-literal IP and
+  -- port for a TCP serve that carries a bearer token (lua/threadcli.lua).
+  local tcp=opts.tcp
+  if tcp then
+    assert(type(tcp)=='table' and type(tcp.host)=='string' and (tcp.host:match('^%d+%.%d+%.%d+%.%d+$') or tcp.host:match('^[%x:]+$'))
+      and math.type(tcp.port)=='integer' and tcp.port>0 and tcp.port<65536,'invalid TCP address')
+  else
+    assert(type(opts.socket)=='string' and opts.socket:sub(1,1)=='/' and #opts.socket<=91 and not opts.socket:find('%z'),'invalid UDS path')
+  end
+  assert(opts.method=='GET' or opts.method=='POST' or opts.method=='PATCH' or opts.method=='DELETE','unsupported control method')
+  assert(type(opts.path)=='string' and #opts.path<=4096 and opts.path:match('^/[%w_/%-?=&%%%.~]*$'),'invalid control path')
   assert(opts.body==nil or type(opts.body)=='string' and #opts.body<=M.MAX_BODY,'invalid request body')
   assert(opts.token==nil or type(opts.token)=='string' and #opts.token>0 and #opts.token<=4096 and not opts.token:find('[%z\1-\32\127]'),'invalid bearer token')
   local timeout=opts.timeout_ms or 5000
@@ -105,7 +113,7 @@ function M.request(opts,callback)
     local op=setmetatable({callback=callback},Operation)
     op:finish({kind='closed',message='control transport shutting down'});return op
   end
-  local op=setmetatable({pipe=uv.new_pipe(false),timer=uv.new_timer(),callback=callback},Operation)
+  local op=setmetatable({pipe=tcp and uv.new_tcp() or uv.new_pipe(false),timer=uv.new_timer(),callback=callback},Operation)
   active[op]=true
   op.parser=M.parser(opts.stream,function(event,data)
     if op.done then return end
@@ -114,7 +122,7 @@ function M.request(opts,callback)
   end,function(status,body)op:finish(nil,body,status)end,opts.on_headers)
   op.timer:start(timeout,0,function()op:finish({kind='timeout',message='control request deadline exceeded'})end)
   guarded(op,function()
-    op.pipe:connect(opts.socket,function(why)
+    local function connected(why)
       if op.done then return end
       if why then op:finish({kind='transport',message='control socket connect failed'});return end
       guarded(op,function()
@@ -131,14 +139,16 @@ function M.request(opts,callback)
           else guarded(op,op.parser.eof,op.parser)end
         end))
         local body=opts.body or ''
-        local request=opts.method..' '..opts.path..' HTTP/1.1\r\nHost: localhost\r\n'
+        local host=tcp and ((tcp.host:find(':',1,true) and '['..tcp.host..']' or tcp.host)..':'..tcp.port) or 'localhost'
+        local request=opts.method..' '..opts.path..' HTTP/1.1\r\nHost: '..host..'\r\n'
           ..(opts.token and 'Authorization: Bearer '..opts.token..'\r\n' or '')
           ..'Content-Type: application/json\r\nContent-Length: '..#body..'\r\n\r\n'..body
         assert(op.pipe:write(request,function(error)
           if error then op:finish({kind='transport',message='control socket write failed'})end
         end))
       end)
-    end)
+    end
+    if tcp then op.pipe:connect(tcp.host,tcp.port,connected) else op.pipe:connect(opts.socket,connected) end
   end)
   return op
 end
