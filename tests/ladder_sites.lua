@@ -90,7 +90,10 @@ end
 -- ---- coding.verify ------------------------------------------------------------
 local vcmd = require("verify_cmd")
 local out_text
-bog.C = function() return function() return out_text end end
+-- verify_cmd.run admits like the bash tool, then runs through vcmd.exec:
+-- let admission through headless and stub the executor.
+require("uv").os_setenv("BOGGART_HEADLESS_POLICY", "allow")
+vcmd.exec = function() return out_text, {} end
 reset()
 out_text = "[exit=1]\nFAILED test_x"
 do

@@ -1491,6 +1491,7 @@ list(APPEND BOGGART_LUA_SUITES ghostty_bitmap)
 list(APPEND BOGGART_LUA_SUITES verify_cmd)
 list(APPEND BOGGART_LUA_SUITES perm_base)
 list(APPEND BOGGART_LUA_SUITES threads_store)
+list(APPEND BOGGART_LUA_SUITES testrun_env)
 foreach(suite IN LISTS BOGGART_LUA_SUITES)
   set(_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/${suite})
   if(WIN32)
@@ -1504,6 +1505,9 @@ foreach(suite IN LISTS BOGGART_LUA_SUITES)
       $<TARGET_FILE:boggart> --eval tests/${suite}.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 endforeach()
+
+# testrun_env runs env/pwd/sh and exits 77 on Windows (BTEST-2).
+set_tests_properties(testrun_env PROPERTIES SKIP_RETURN_CODE 77)
 
 # gitws: lgit against a real throwaway repo (BMUX-129). Its own TMPDIR, so the
 # "no temp index left behind" count is not disturbed by suites running in

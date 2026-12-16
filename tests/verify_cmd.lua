@@ -3,8 +3,10 @@
 -- no detectable test command returned true, so verify_complete and simplify
 -- passed on any directory that simply had no tests.
 --
--- Fully offline: detection runs against throwaway temp dirs, and the bash tool
--- is stubbed (bog.C) so no command ever executes.
+-- Fully offline: detection runs against throwaway temp dirs, and the executor
+-- (verify_cmd.exec, which runs a command hermetically after the bash-tool
+-- admission in verify_cmd.run) is stubbed so no command ever executes. The real
+-- executor is covered by tests/testrun_env.lua.
 -- Run: boggart --eval tests/verify_cmd.lua
 local vcmd = require("verify_cmd")
 
@@ -26,14 +28,14 @@ local function touch(path)
   local f = assert(io.open(path, "w")); f:write("x\n"); f:close()
 end
 
--- Stub the bash tool: record the command, answer with out_text.
-local saved_C = bog.C
+-- Admission is the bash tool's; let it through headless for this test.
+require("uv").os_setenv("BOGGART_HEADLESS_POLICY", "allow")
+-- Stub the executor: record the command, answer with out_text.
+local saved_exec = vcmd.exec
 local out_text, last_cmd, last_args, bash_calls = "[exit=0] ok", nil, nil, 0
-bog.C = function(name)
-  if name ~= "bash" then return saved_C and saved_C(name) end
-  return function(a)
-    bash_calls = bash_calls + 1; last_cmd = a.command; last_args = a; return out_text
-  end
+vcmd.exec = function(cmd, timeout_sec)
+  bash_calls = bash_calls + 1; last_cmd = cmd; last_args = { command = cmd, timeout_sec = timeout_sec }
+  return out_text, { run_dir = "stub" }
 end
 
 -- ---- detection -----------------------------------------------------------------
@@ -121,7 +123,7 @@ do
   ok(okv == false and type(why) == "string" and why:find("leak", 1, true), "judge: reason names the issue")
 end
 
-bog.C = saved_C
+vcmd.exec = saved_exec
 sys.rmtree(root)
 
 io.write(string.format("verify_cmd: %d passed, %d failed\n", passed, failed))

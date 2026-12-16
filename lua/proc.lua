@@ -11,7 +11,9 @@
 -- rather than C, this is also overlay-mutable like the rest of the harness --
 -- the agent can rewrite how its own shell tool behaves.
 --
---   local h = proc.start(cmd, timeout_sec)
+--   local h = proc.start(cmd, timeout_sec)      -- shell, inherited env
+--   local h = proc.start{ argv = {...} | cmd = "...", cwd = dir,
+--                         env = { NAME = value }, timeout_s = n }
 --   h:poll()    -> "running" | "done"      (never blocks)
 --   h:wait()    -> result                  (blocks; drives the loop itself)
 --   h:result()  -> { out=, code=, timed_out=, truncated= }
@@ -101,11 +103,60 @@ local function on_read(self)
   end
 end
 
--- Start `cmd` under the platform shell. The command goes to the shell as a
--- single argument, which is what lets us sidestep Win32 argv quoting entirely:
--- cmd.exe does the parsing, exactly as /bin/sh does.
-function M.start(cmd, timeout_sec)
+-- The table form's env map as libuv wants it: a sorted "NAME=value" list.
+-- Names are checked here because a stray '=' would silently redefine another
+-- variable in the child.
+local function env_list(env)
+  local names = {}
+  for name, v in pairs(env) do
+    if type(name) ~= "string" or name == "" or name:find("[=%z]") then
+      error("proc.start: invalid env name " .. string.format("%q", tostring(name)), 3)
+    end
+    if type(v) ~= "string" and type(v) ~= "number" then
+      error("proc.start: env value for " .. name .. " must be a string", 3)
+    end
+    names[#names + 1] = name
+  end
+  table.sort(names)
+  local list = {}
+  for i, name in ipairs(names) do list[i] = name .. "=" .. tostring(env[name]) end
+  return list
+end
+
+-- Normalise both call forms to (exe, args, cwd, env_list|nil, timeout).
+--   proc.start(cmd, timeout_sec): `cmd` under the platform shell, the parent's
+--     whole environment inherited. Every caller before BTEST-2 uses this form.
+--   proc.start{ argv=, cmd=, cwd=, env=, timeout_s= }: argv runs the program
+--     directly (PATH lookup in the child's env); cmd runs under the shell. When
+--     `env` is given it is the child's EXACT environment -- nothing inherited --
+--     which is how test and verification runs keep the parent's credentials
+--     out of the child (lua/testrun/env.lua builds it). Omit env to inherit.
+local function spec_of(a, b)
   local exe, flag = sys.shell()
+  if type(a) ~= "table" then
+    return exe, { flag, a }, nil, nil, b
+  end
+  local args
+  if type(a.argv) == "table" and a.argv[1] then
+    exe, args = tostring(a.argv[1]), {}
+    for i = 2, #a.argv do args[#args + 1] = tostring(a.argv[i]) end
+  elseif type(a.cmd) == "string" then
+    args = { flag, a.cmd }
+  else
+    error("proc.start: spec needs argv (a non-empty list) or cmd (a string)", 3)
+  end
+  if a.cwd ~= nil and type(a.cwd) ~= "string" then error("proc.start: cwd must be a string", 3) end
+  local env = (a.env ~= nil) and env_list(a.env) or nil
+  return exe, args, a.cwd, env, a.timeout_s
+end
+
+-- Start a child: `cmd` under the platform shell (the positional form), or the
+-- table form above. A shell command goes to the shell as a single argument,
+-- which is what lets us sidestep Win32 argv quoting entirely: cmd.exe does the
+-- parsing, exactly as /bin/sh does.
+function M.start(cmd, timeout_sec)
+  local exe, args, cwd, env
+  exe, args, cwd, env, timeout_sec = spec_of(cmd, timeout_sec)
   local self = setmetatable({
     chunks = {}, nbytes = 0, done = false, code = nil,
     timed_out = false, truncated = false, killed = false, cleaned = false,
@@ -115,7 +166,9 @@ function M.start(cmd, timeout_sec)
   self.stderr = uv.new_pipe(false)
 
   local handle, pid = uv.spawn(exe, {
-    args = { flag, cmd },
+    args = args,
+    cwd = cwd,
+    env = env,
     stdio = { nil, self.stdout, self.stderr },
     -- Ask for our own process group where the platform has them, so a timeout
     -- can take the whole tree down rather than orphaning grandchildren.
@@ -175,9 +228,9 @@ function M.sleep(sec)
   pcall(uv.close, t)
 end
 
--- Convenience: run to completion. Under the cooperative scheduler this yields
--- between polls so every other agent keeps running; off a coroutine it blocks
--- on the loop.
+-- Convenience: run to completion. Takes either form of M.start. Under the
+-- cooperative scheduler this yields between polls so every other agent keeps
+-- running; off a coroutine it blocks on the loop.
 function M.run(cmd, timeout_sec)
   local h = M.start(cmd, timeout_sec)
   if coroutine.isyieldable() then

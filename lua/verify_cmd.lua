@@ -70,16 +70,85 @@ function M.detect_build(dir)
   return nil
 end
 
--- Run `cmd` through the bash tool, with and read its `[exit=N]` prefix (lua/tools.lua
--- tool_bash). Returns ok(boolean), full_output(string). Missing bash -> false.
--- timeout_sec defaults to 900: a whole suite routinely outlives bash's 120 s.
-function M.run(cmd, timeout_sec)
-  if not (bog and bog.C) then return false, "no bash tool available" end
-  local out = bog.C("bash")({ command = cmd, timeout_sec = timeout_sec or M.TIMEOUT })
-  if type(out) ~= "string" then return false, tostring(out) end
-  if out:find("^Tool error:") then return false, out end
+-- Run `cmd` hermetically and read its exit code. Returns ok(boolean),
+-- output(string), info(table|nil).
+--
+-- The command is admitted exactly as a `bash` tool call would be (permission
+-- rules, headless policy, approvals, evidence) and then executed by M.exec
+-- instead of the bash tool, so the child gets an exact, allow-listed
+-- environment and a private HOME/TMPDIR/XDG under a per-run directory that is
+-- removed afterwards (BTEST-2, lua/testrun/env.lua). The parent's credentials
+-- never reach a verification run.
+-- The output keeps the bash tool's `[exit=N]` header, so M.judge and every
+-- caller that reads it are unchanged. timeout_sec defaults to 900: a whole
+-- suite routinely outlives bash's 120 s. info = { run_dir=, dropped=,
+-- code=, timed_out=, cleanup_error= } when the command ran; cleanup_error is
+-- set only when the run dir could not be removed.
+-- Because invoke is given a runner, only the runner's own bounds apply: a
+-- policy that puts limit or quota obligations (other than calls) on bash
+-- fails closed here with unsupported_limit, where the bash tool would
+-- enforce them itself.
+function M.run(cmd, timeout_sec, opts)
+  opts = opts or {}
+  timeout_sec = timeout_sec or M.TIMEOUT
+  local okt, tools = pcall(require, "tools")
+  if not okt or not tools.registry or not tools.registry.bash then
+    return false, "no bash tool available"
+  end
+  local info
+  local out = require("invoke").string(nil, "bash", { command = cmd, timeout_sec = timeout_sec }, {
+    registry = tools,
+    runner = function()
+      local text
+      text, info = M.exec(cmd, timeout_sec, opts)
+      return text
+    end,
+  })
+  if type(out) ~= "string" then return false, tostring(out), info end
+  if out:find("^Tool error:") then return false, out, info end
   local code = out:match("^%[exit=(%-?%d+)")
-  return code == "0", out
+  return code == "0", out, info
+end
+
+-- Where a verification command runs: the named project's root (as the bash
+-- tool does), else the process cwd.
+local function workdir()
+  local okt, tools = pcall(require, "tools")
+  if okt and tools.project_root then
+    local okr, root = pcall(tools.project_root)
+    if okr and root and root ~= "" and sys.stat(root) == "dir" then return root end
+  end
+  return sys.cwd and sys.cwd() or nil
+end
+
+-- Execute `cmd` under the shell with a hermetic environment. No permission
+-- check: M.run is the admitted entry point. Returns the bash-style
+-- "[exit=N]\n<output>" string and info. opts.allow / opts.set / opts.secret_ok
+-- go to testrun.env.build; opts.cwd overrides the working directory.
+function M.exec(cmd, timeout_sec, opts)
+  opts = opts or {}
+  local tenv = require("testrun.env")
+  local run, err = tenv.mkrun(opts.base)
+  if not run then return "[exit=127]\ncannot create a run dir: " .. tostring(err), nil end
+  local env, report = tenv.build({ run = run, allow = opts.allow, set = opts.set, secret_ok = opts.secret_ok })
+  local okp, r = pcall(require("proc").run,
+    { cmd = cmd, cwd = opts.cwd or workdir(), env = env, timeout_s = timeout_sec or M.TIMEOUT })
+  local removed, rm_err = tenv.rmrun(run.dir)
+  local info = { run_dir = run.dir, dropped = report.dropped, secret_ok = report.secret_ok }
+  -- A run dir that could not be removed is reported, never dropped silently.
+  local note = ""
+  if not removed then
+    info.cleanup_error = rm_err
+    note = "\n[testrun] run dir not removed: " .. run.dir .. ": " .. tostring(rm_err)
+  end
+  if not okp then return "[exit=127]\n" .. tostring(r) .. note, info end
+  info.code, info.timed_out = r.code, r.timed_out
+  local out = r.out or ""
+  local okc, util = pcall(require, "util")
+  local shaped = (okc and util.shape_result) and util.shape_result(out, { max_bytes = 6000, head_lines = 100 }) or out
+  local status = string.format("[exit=%d%s]", r.code, r.timed_out and " TIMED OUT" or "")
+  if shaped == "" then return status .. " (no output)" .. note, info end
+  return status .. "\n" .. shaped .. note, info
 end
 
 local function shquote(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end

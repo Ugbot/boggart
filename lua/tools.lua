@@ -273,13 +273,12 @@ end
 -- application capability boundary, not an OS sandbox. See docs/invocation.md.
 -- Environment lookup excludes common credential variable names; shell access
 -- is separately admitted through the sys.exec/bash permission alias.
-local SECRETISH = { "KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "AUTH" }
+-- The secret-name patterns are defined once, in lua/secretish.lua, and shared
+-- with the test runner's environment builder (lua/testrun/env.lua).
+local secretish = require("secretish")
 local function safe_getenv(name)
   if type(name) ~= "string" or #name>4096 then return nil end
-  local up = name:upper()
-  for _, pat in ipairs(SECRETISH) do
-    if up:find(pat, 1, true) then return nil end
-  end
+  if secretish.is_secret(name) then return nil end
   return os.getenv(name)
 end
 
