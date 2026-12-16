@@ -23,6 +23,7 @@ function M.new(opts)
   end}
   self.fleet=require('bmux.tuifleet').new(self)
   self.sessions=require('bmux.tuisessions').new(self)
+  self.threads=require('bmux.tuithreads').new(self)
   return self
 end
 -- A restarted server is a new host: its terminals, agents and sessions share
@@ -31,6 +32,8 @@ function App:_rejoined()
   for _,remote in pairs(self.remotes)do remote:close()end;self.remotes={};self.scroll={};self.scene=nil
   self.fleet:close();self.fleet=require('bmux.tuifleet').new(self)
   self.sessions:close();self.sessions=require('bmux.tuisessions').new(self)
+  local open=self.threads.mode;self.threads:close();self.threads=require('bmux.tuithreads').new(self)
+  if open then self.threads:open()end
 end
 function App:start()self.client:start(function(why)
   if why then self.message=describe(why)else self.fleet:start(self.client.host_id)end;self.dirty=true
@@ -120,6 +123,7 @@ function App:action(key)
   if key=='q'then self.done=true;return end
   if key=='?'then self.help=not self.help;return end
   if key=='e'then self.sessions:open();return end
+  if key=='T'then self.threads:open();return end
   if key=='f'or key=='a'then self.fleet:open(key=='a'and 'launch'or 'fleet');return end
   if key=='r'then
     if self.client.watch then self.client:refresh()else self.client:rejoin()end
@@ -165,6 +169,7 @@ end
 function App:_input(e)
   self.dirty=true
   if self.sessions.mode then self.sessions:input(e);return end
+  if self.threads.mode then self.threads:input(e);return end
   if self.fleet.mode then self.fleet:input(e);return end
   local remote,v=self:active()
   if self.help and e.type~='key'then return end
@@ -224,13 +229,14 @@ function App:draw(canvas)
   local w,h=canvas.size();self:arrange(w,h)
   local remote=self:active();local message=remote and remote.error and remote.error.message
   Canvas.draw(canvas,self.scene,self.remotes,{status=self.status,message=message or self.message,prefix=self.prefix,
-    help=self.help,scroll=self.scroll,overlay=self.sessions.mode and self.sessions or self.fleet.mode and self.fleet or nil})
+    help=self.help,scroll=self.scroll,overlay=self.sessions.mode and self.sessions or self.threads.mode and self.threads or self.fleet.mode and self.fleet or nil})
   self.dirty=false
 end
 function App:close()
   if self.closed then return end;self.closed=true
   self.fleet:close()
   self.sessions:close()
+  self.threads:close()
   for _,remote in pairs(self.remotes)do remote:close()end;self.remotes={};self.client:close()
 end
 function M.run(opts)

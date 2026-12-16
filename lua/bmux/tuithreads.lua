@@ -1,0 +1,480 @@
+-- Threads home for native Bmux (BMUX-149, BMUX-43, BMUX-192, BMUX-158,
+-- BTEAM-54): a thread sidebar, the selected thread's live turn pane, a diff
+-- panel, approvals answered inline, and commit / push / pull request with a
+-- confirmation. Every action is one threads/1 route on the server
+-- (bmux.threadclient); rows and lines come from bmux.threadview, which Studio
+-- can paint as well. Keys are listed in docs/bmux-ctui.md.
+local Client = require 'bmux.threadclient'
+local View = require 'bmux.threadview'
+local Input = require 'tui.input'
+local M = {}; local UI = {}; UI.__index = UI
+
+M.LOG_MAX = 2000               -- events kept per thread in this client
+local COLORS = { text = 'e1e1e6', prompt = '93ddfa', meta = '6b6b72', tool = 'b4b4be', error = 'ff6b6b',
+  ask = 'ffa94d', git = '8ce99a', add = '8ce99a', del = 'ff8787', hunk = '74c0fc', file = 'ffd43b',
+  note = '6b6b72', ctx = 'c8c8d0' }
+
+local function label(tc, x, y, text, width, fg, bg, attrs)
+  if width > 0 then tc.puts(x, y, sys.cell_take(text, width), fg or 'e1e1e6', bg, attrs) end
+end
+
+function M.new(app) return setmetatable({ app = app, index = 1, logs = {}, diffs = {}, asks = {},
+  scroll = {}, pane = 'turn', threads = {}, rows = {} }, UI) end
+
+function UI:note(text) self.message = text; self.app.dirty = true end
+function UI:dirty() self.app.dirty = true end
+local function problem_text(why) return (why and (why.message or why.kind)) or 'request failed' end
+
+function UI:start()
+  if self.client or self.closed then return end
+  local opts = self.app.opts
+  local okc, client = pcall(Client.new, { socket = opts.socket, token = opts.token })
+  if not okc then self:note('Threads unavailable: ' .. tostring(client)); return end
+  self.client = client
+  self:watch()
+  self:refresh()
+end
+
+function UI:watch()
+  if not self.client or self.client.feed then return end
+  self.client:watch {
+    on_event = function(e) self:event(e) end,
+    on_reset = function() self.logs = {}; self.diffs = {}; self:refresh() end,
+    on_status = function(status, why)
+      self.feed_status = status
+      if status == 'disconnected' and not self.closed then self:note('Thread feed ended (' .. problem_text(why) .. '); R reconnects') end
+      self:dirty()
+    end,
+  }
+end
+
+function UI:open()
+  self.mode = 'threads'; self.editor = nil; self.confirm = nil; self.message = nil
+  self.app.prefix = false; self.app.help = false
+  self:start(); self:watch(); self:refresh(); self:dirty()
+end
+
+-- ---- state from the server --------------------------------------------------------
+function UI:refresh()
+  if not self.client then return end
+  if self.listing then self.again = true; return end
+  self.listing = true
+  self.client:list(function(why, value)
+    self.listing = false
+    if self.closed then return end
+    if why then self:note('Threads: ' .. problem_text(why))
+    else
+      self.threads = type(value) == 'table' and type(value.threads) == 'table' and value.threads or {}
+      self.rows = View.rows(self.threads)
+      local row = self:selected()
+      if row and row.pending > 0 then self:load_asks(row.id) elseif row then self.asks[row.id] = nil end
+    end
+    if self.again then self.again = false; self:refresh() end
+    self:dirty()
+  end)
+end
+
+function UI:load_asks(id)
+  self.client:approvals(id, function(why, value)
+    if self.closed or why then return end
+    self.asks[id] = type(value) == 'table' and type(value.approvals) == 'table' and value.approvals or {}
+    self:dirty()
+  end)
+end
+
+function UI:load_diff(id)
+  if not id or not self.client then return end
+  local d = self.diffs[id] or {}; self.diffs[id] = d
+  if d.loading then d.again = true; return end
+  d.loading = true
+  self.client:diff(id, function(why, value)
+    d.loading = false
+    if self.closed then return end
+    if why then d.error = problem_text(why); d.lines = { { text = 'Diff unavailable: ' .. d.error, kind = 'error' } }; d.index = { files = {}, list = {} }
+    else d.error = nil; d.data = value; d.lines, d.index = View.diff_lines(value) end
+    if d.again then d.again = false; self:load_diff(id) end
+    self:dirty()
+  end)
+end
+
+local REFRESH = { ['permission:ask'] = true, ['permission:resolved'] = true, ['tool:result'] = true,
+  ['file:write'] = true, ['file:edit'] = true }
+function UI:event(e)
+  local id = type(e) == 'table' and e.thread_id
+  if type(id) ~= 'string' then return end
+  local log = self.logs[id] or {}; self.logs[id] = log
+  log[#log + 1] = e
+  if #log > M.LOG_MAX then table.remove(log, 1) end
+  local name = tostring(e.event or '')
+  if name:find('^thread:') or REFRESH[name] then self:refresh() end
+  if self.diffs[id] and (name == 'thread:turn_end' or name == 'thread:committed' or name == 'file:write'
+    or name == 'file:edit' or name == 'thread:updated') then
+    if self.pane == 'diff' and self.selected_id == id then self:load_diff(id) else self.diffs[id].stale = true end
+  end
+  local d = type(e.data) == 'table' and e.data or {}
+  local r = type(d.result) == 'table' and d.result or {}
+  if name == 'thread:committed' then self:note('Committed ' .. tostring(r.sha or ''):sub(1, 12) .. ' on ' .. tostring(r.branch or ''))
+  elseif name == 'thread:pushed' then self:note('Pushed ' .. tostring(r.branch or '') .. ' to ' .. tostring(r.remote or ''))
+  elseif name == 'thread:pr_opened' then self:note('Pull request ' .. tostring(r.url or ''))
+  elseif name == 'thread:op_failed' then self:note(tostring(d.kind or 'op') .. ' failed: ' .. tostring(d.error or d.code or ''))
+  elseif name == 'thread:approval_expired' then self:note('Approval expired: ' .. tostring(d.reason or ''))
+  end
+  self:dirty()
+end
+
+-- ---- selection ----------------------------------------------------------------------
+function UI:selected()
+  local rows = self.rows
+  for i, row in ipairs(rows) do if row.id == self.selected_id then self.index = i; return row end end
+  self.index = math.max(1, math.min(self.index, #rows)); local row = rows[self.index]
+  self.selected_id = row and row.id; return row
+end
+function UI:move(delta)
+  local n = #self.rows
+  if n == 0 then return end
+  self.index = (self:selected() and self.index or 1) + delta
+  self.index = (self.index - 1) % n + 1
+  self.selected_id = self.rows[self.index].id
+  local row = self.rows[self.index]
+  if row.pending > 0 then self:load_asks(row.id) end
+  if self.pane == 'diff' then self:show_diff() end
+end
+function UI:show_diff()
+  local row = self:selected(); if not row then return end
+  self.pane = 'diff'
+  local d = self.diffs[row.id]
+  if not d or d.stale or not d.lines then if d then d.stale = nil end; self:load_diff(row.id) end
+end
+
+-- ---- editors and confirmations --------------------------------------------------------
+function UI:edit(title, submit, initial)
+  local input = Input.new { completion = false }
+  if initial and initial ~= '' then input:_set(initial) end
+  self.editor = { title = title, input = input, submit = submit }; self.confirm = nil; self:dirty()
+end
+function UI:ask_confirm(text, run) self.confirm = { text = text .. ' (y confirms, Escape cancels)', run = run }; self:dirty() end
+
+-- ---- actions ---------------------------------------------------------------------------
+local function accepted(self, what)
+  return function(why, value)
+    if self.closed then return end
+    if why then self:note(what .. ' refused: ' .. problem_text(why))
+    else
+      local op = type(value) == 'table' and type(value.op) == 'table' and value.op.id
+      self:note(what .. ' started' .. (op and (' (' .. op .. ')') or ''))
+    end
+    self:refresh()
+  end
+end
+
+function UI:new_thread()
+  local sel = self:selected()
+  self:edit('New thread: title', function(title)
+    if not title:find('%S') then self:note('A thread needs a title'); return end
+    self:edit('New thread: repository (absolute path)', function(repo)
+      self:edit('New thread: base (blank: HEAD of the repository)', function(base)
+        local fields = { title = title, repo = repo }
+        if base:find('%S') then fields.base = base:match('^%s*(.-)%s*$') end
+        self.editor = nil; self:note('Opening thread ' .. title .. '...')
+        self.client:create(fields, function(why, value)
+          if self.closed then return end
+          if why then self:note('New thread refused: ' .. problem_text(why)); return end
+          local t = type(value) == 'table' and value.thread or {}
+          self.last_repo = repo
+          self.selected_id = t.id; self.pane = 'turn'
+          self:note('Thread ' .. tostring(t.title) .. ' on ' .. tostring(t.branch) .. (value.warning and ('; ' .. tostring(value.warning)) or ''))
+          self:refresh()
+        end)
+      end)
+    end, self.last_repo or (sel and sel.repo) or '')
+  end)
+end
+
+function UI:prompt(row)
+  self:edit('Prompt ' .. row.title, function(text)
+    if not text:find('%S') then return end
+    self.editor = nil
+    self.client:prompt(row.id, text, function(why)
+      if self.closed then return end
+      if why then self:note('Prompt refused: ' .. problem_text(why)); return end
+      local log = self.logs[row.id] or {}; self.logs[row.id] = log
+      log[#log + 1] = { event = 'local:prompt', data = { text = text } }
+      self.pane = 'turn'; self.scroll[row.id .. ':turn'] = nil
+      self:note('Turn queued in ' .. row.title); self:refresh()
+    end)
+  end)
+end
+
+function UI:decide(row, decision)
+  local asks = self.asks[row.id]
+  local ask = asks and asks[1]
+  if not ask then
+    if row.pending > 0 then self:load_asks(row.id); self:note('Loading the approval request; press again') else self:note('No pending approval') end
+    return
+  end
+  self.client:decide(row.id, ask.request_id, decision, function(why)
+    if self.closed then return end
+    if why then self:note('Approval refused: ' .. problem_text(why))
+    else self:note((decision == 'approve' and 'Approved ' or 'Denied ') .. tostring(ask.tool or '') .. ' ' .. tostring(ask.summary or '')) end
+    self.asks[row.id] = nil; self:refresh()
+  end)
+end
+
+function UI:commit(row)
+  self:edit('Commit message for ' .. row.branch, function(message)
+    if not message:find('%S') then self:note('A commit needs a message'); return end
+    self.editor = nil
+    local files = row.dirty and 'every uncommitted change' or 'the worktree'
+    self:ask_confirm('Commit ' .. files .. ' on ' .. row.branch .. '?', function()
+      self.confirm = nil
+      self.client:commit(row.id, message, accepted(self, 'Commit'))
+    end)
+  end)
+end
+
+function UI:push(row)
+  self:ask_confirm('Push ' .. row.branch .. ' to origin?', function()
+    self.confirm = nil
+    self.client:push(row.id, accepted(self, 'Push'))
+  end)
+end
+
+function UI:pull_request(row)
+  self:edit('Pull request title (blank: first commit subject)', function(title)
+    self.editor = nil
+    self:ask_confirm('Push ' .. row.branch .. ' and open a pull request?', function()
+      self.confirm = nil
+      local fields = {}
+      if title:find('%S') then fields.title = title end
+      self.client:pr(row.id, fields, accepted(self, 'Pull request'))
+    end)
+  end)
+end
+
+function UI:remove(row)
+  self:ask_confirm('Remove thread ' .. row.title .. ' (worktree removed, branch kept)?', function()
+    self.confirm = nil
+    self.client:remove(row.id, false, function(why)
+      if self.closed then return end
+      if why and why.code == 'dirty' then
+        self:edit('Uncommitted changes in ' .. row.title .. ': type yes to discard them', function(text)
+          self.editor = nil
+          if text ~= 'yes' then self:note('Kept ' .. row.title); return end
+          self.client:remove(row.id, true, function(e2)
+            if self.closed then return end
+            self:note(e2 and ('Remove refused: ' .. problem_text(e2)) or ('Removed ' .. row.title)); self:refresh()
+          end)
+        end)
+        return
+      end
+      self:note(why and ('Remove refused: ' .. problem_text(why)) or ('Removed ' .. row.title)); self:refresh()
+    end)
+  end)
+end
+
+function UI:actions(row)
+  local out = { { key = 'n', text = 'New thread', run = function() self:new_thread() end },
+    { key = 'R', text = 'Refresh', run = function()
+      if self.client then self.client:close() end
+      self.client = nil; self.logs = {}; self.diffs = {}; self.asks = {}; self:start()
+    end } }
+  if not row then return out end
+  local function add(key, text, run) out[#out + 1] = { key = key, text = text, run = run } end
+  add('p', 'Prompt', function() self:prompt(row) end)
+  if row.turn then add('i', 'Cancel turn', function() self.client:cancel(row.id, accepted(self, 'Cancel')) end) end
+  if row.pending > 0 then
+    add('a', 'Approve', function() self:decide(row, 'approve') end)
+    add('r', 'Deny', function() self:decide(row, 'deny') end)
+  end
+  add('Tab', self.pane == 'diff' and 'Turn' or 'Diff', function()
+    if self.pane == 'diff' then self.pane = 'turn' else self:show_diff() end
+  end)
+  add('c', 'Commit', function() self:commit(row) end)
+  add('P', 'Push', function() self:push(row) end)
+  add('o', 'Pull request', function() self:pull_request(row) end)
+  add('x', 'Remove', function() self:remove(row) end)
+  return out
+end
+
+-- ---- input -------------------------------------------------------------------------------
+function UI:scroll_by(row, delta)
+  if not row then return end
+  local key = row.id .. ':' .. self.pane
+  self.scroll[key] = math.max(0, (self.scroll[key] or 0) + delta)
+end
+
+function UI:input(e)
+  if e.type == 'resize' then return end
+  if self.editor then
+    if e.type == 'key' and (e.key == 'esc' or e.key == 'ctrl' and e.char == 'c') then self.editor = nil; return end
+    if e.type ~= 'key' and e.type ~= 'paste' then return end
+    if e.type == 'key' and e.key == 'enter' and not (e.shift or e.alt or e.ctrl) then
+      local ed = self.editor; ed.submit(ed.input.line)
+      if self.editor == ed then self.editor = nil end
+      return
+    end
+    local box = self.editor.input
+    if #(e.text or e.char or '') + #box.line > 16384 then self:note('Input exceeds 16384 bytes'); return end
+    if e.key == 'tab' or e.key == 'ctrl' and (e.char == 'g' or e.char == 'r') then return end
+    if e.type == 'paste' then box:paste(e.text) else box:key(e) end
+    return
+  end
+  if self.confirm then
+    if e.type == 'key' and e.char == 'y' then self.confirm.run()
+    elseif e.type == 'key' and (e.key == 'esc' or e.char == 'n' or e.char == 'q') then self.confirm = nil; self:note('Cancelled') end
+    return
+  end
+  if e.type == 'mouse' then
+    if e.button & 64 ~= 0 then self:scroll_by(self:selected(), e.button & 1 == 0 and -3 or 3); return end
+    if e.button & 3 ~= 0 then return end
+    for _, hit in ipairs(self.hits or {}) do
+      if e.mx >= hit.x and e.mx < hit.x + hit.w and e.my == hit.y then hit.run(); return end
+    end
+    return
+  end
+  if e.type ~= 'key' then return end
+  local row = self:selected()
+  if e.key == 'esc' or e.char == 'q' then
+    if self.narrow and self.narrow_pane then self.narrow_pane = nil else self.mode = nil end
+    return
+  end
+  if e.key == 'up' or e.char == 'k' then self:move(-1); return end
+  if e.key == 'down' or e.char == 'j' then self:move(1); return end
+  if e.key == 'pageup' or e.char == 'K' then self:scroll_by(row, self.pane == 'diff' and -10 or 10); return end
+  if e.key == 'pagedown' or e.char == 'J' then self:scroll_by(row, self.pane == 'diff' and 10 or -10); return end
+  if e.key == 'enter' then if row then self.pane = 'turn'; self.scroll[row.id .. ':turn'] = nil; self.narrow_pane = true end; return end
+  if e.key == 'tab' then
+    if self.pane == 'diff' then self.pane = 'turn' else self:show_diff() end; return
+  end
+  if e.char == 'd' then self:show_diff(); if row then self:load_diff(row.id) end; return end
+  if self.pane == 'diff' and row and (e.char == '[' or e.char == ']') then
+    local d = self.diffs[row.id]; local starts = d and d.index and d.index.files or {}
+    local cur = (self.scroll[row.id .. ':diff'] or 0) + 1; local target
+    if e.char == ']' then for _, s in ipairs(starts) do if s > cur then target = s; break end end
+    else for i = #starts, 1, -1 do if starts[i] < cur then target = starts[i]; break end end end
+    if target then self.scroll[row.id .. ':diff'] = target - 1 end
+    return
+  end
+  if self.pane == 'diff' and row and e.char == '/' then
+    self:edit('Find in diff', function(text)
+      self.editor = nil
+      local d = self.diffs[row.id]
+      local at = d and d.lines and View.find(d.lines, text, (self.scroll[row.id .. ':diff'] or 0) + 1)
+      if at then self.scroll[row.id .. ':diff'] = at - 1; self.find = text else self:note('Not found: ' .. text) end
+    end, self.find)
+    return
+  end
+  for _, item in ipairs(self:actions(row)) do
+    if item.key == (e.key == 'tab' and 'Tab' or e.char) then item.run(); return end
+  end
+end
+
+-- ---- drawing --------------------------------------------------------------------------
+function UI:draw_editor(tc, w, h)
+  label(tc, 0, 1, self.editor.title, w, nil, nil, { bold = true })
+  local lines, cy, cx = self.editor.input:visual(w)
+  local from = math.max(1, cy - (h - 5)); local y = 2
+  for i = from, math.min(#lines, from + h - 5) do
+    local text = {}; for _, run in ipairs(lines[i]) do text[#text + 1] = run.text end
+    local body = table.concat(text); label(tc, 0, y, body, w)
+    if i == cy and cx < w then
+      local tail = body:sub(#sys.cell_take(body, cx) + 1)
+      local cluster = tail:sub(1, require('grapheme').next(tail, 1) - 1)
+      tc.puts(cx, y, cluster ~= '' and cluster or ' ', nil, nil, { reverse = true })
+    end
+    y = y + 1
+  end
+  if h > 4 then label(tc, 0, h - 2, 'Enter submits | Escape cancels', w, COLORS.meta) end
+end
+
+function UI:pane_lines(row)
+  if not row then return {} end
+  if self.pane == 'diff' then
+    local d = self.diffs[row.id]
+    if not d or not d.lines then return { { text = d and d.loading and 'Loading diff...' or 'Press d to load the diff', kind = 'note' } } end
+    return d.lines
+  end
+  local lines = View.turn_lines(self.logs[row.id])
+  if #lines == 0 then lines = { { text = 'No turn yet. Press p to prompt this thread.', kind = 'note' } } end
+  return lines
+end
+
+function UI:draw(tc, w, h)
+  self.hits = {}; tc.clear()
+  if w < 1 or h < 1 then return end
+  local status = self.client and (self.feed_status or self.client.status) or 'connecting'
+  label(tc, 0, 0, ' Bmux | Threads | ' .. status .. ' | ' .. #self.rows .. ' thread' .. (#self.rows == 1 and '' or 's'), w, '93ddfa', nil, { bold = true })
+  if h < 5 then label(tc, 0, h - 1, 'Escape closes', w); return end
+  local row = self:selected()
+  label(tc, 0, h - 1, self.confirm and self.confirm.text or self.message
+    or 'j/k select | Enter turn | Tab diff | p prompt | a/r approve/deny | c commit | P push | o PR | n new | q close', w, COLORS.ask)
+  if self.editor then self:draw_editor(tc, w, h); return end
+  -- actions line
+  local x, ay = 0, h - 2
+  for _, item in ipairs(self:actions(row)) do
+    local text = item.key .. ' ' .. item.text .. '  '; local width = sys.cell_width(text)
+    if x + width > w then break end
+    label(tc, x, ay, text, width, '93ddfa'); self.hits[#self.hits + 1] = { x = x, y = ay, w = width, run = item.run }
+    x = x + width
+  end
+  local body_top, body_bottom = 1, h - 3
+  -- the approval bar
+  if row and row.pending > 0 then
+    local ask = self.asks[row.id] and self.asks[row.id][1]
+    local text = '! ' .. row.pending .. ' approval' .. (row.pending == 1 and '' or 's') .. ': '
+      .. (ask and (tostring(ask.tool or '?') .. ' ' .. tostring(ask.summary or '')) or 'loading...') .. '  a approve  r deny'
+    label(tc, 0, body_bottom, string.rep(' ', w), w, nil, '3b2a14')
+    label(tc, 0, body_bottom, text, w, COLORS.ask, '3b2a14', { bold = true })
+    body_bottom = body_bottom - 1
+  end
+  -- narrow: the list alone, or (after Enter) the pane alone
+  local narrow = w < 60; self.narrow = narrow
+  local sw = narrow and (self.narrow_pane and 0 or w) or math.max(22, math.min(44, math.floor(w * 0.34)))
+  if sw > 0 then
+    local per = 2; local capacity = math.max(1, math.floor((body_bottom - body_top + 1) / per))
+    local first = math.max(1, (self.index or 1) - capacity + 1)
+    if #self.rows == 0 then label(tc, 0, body_top, 'No threads. n opens one.', sw, COLORS.meta) end
+    for i = first, math.min(#self.rows, first + capacity - 1) do
+      local r = self.rows[i]; local y = body_top + (i - first) * per; local sel = r == row
+      local text = (sel and '>' or ' ') .. View.row_text(r, sw - 2)
+      label(tc, 0, y, text, sw - 1, sel and '93ddfa' or 'e1e1e6', sel and '1c2b36' or nil, sel and { bold = true } or nil)
+      if y + 1 <= body_bottom then label(tc, 0, y + 1, View.detail_text(r, sw - 1), sw - 1, COLORS.meta) end
+      local index = i
+      self.hits[#self.hits + 1] = { x = 0, y = y, w = sw, run = function() self.index = index; self.selected_id = self.rows[index].id end }
+    end
+    if narrow then return end
+    for y = body_top, body_bottom do label(tc, sw - 1, y, '|', 1, '3a3a44') end
+  end
+  -- the pane
+  local px, pw = sw, w - sw
+  if sw == 0 then px, pw = -1, w + 1 end
+  if not row then label(tc, px + 1, body_top, 'Select or open a thread.', pw - 1, COLORS.meta); return end
+  local tabs = (self.pane == 'turn' and '[turn]  diff' or ' turn  [diff]') .. '   ' .. row.title .. '  ' .. row.branch
+  label(tc, px + 1, body_top, tabs, pw - 1, '93ddfa', nil, { bold = true })
+  local lines = self:pane_lines(row)
+  local top, height = body_top + 1, body_bottom - body_top
+  local key = row.id .. ':' .. self.pane
+  local first
+  if self.pane == 'turn' then
+    -- the turn pane follows the tail; scroll counts lines back from the end
+    local back = math.min(self.scroll[key] or 0, math.max(0, #lines - height))
+    self.scroll[key] = back
+    first = math.max(1, #lines - height + 1 - back)
+  else
+    local off = math.min(self.scroll[key] or 0, math.max(0, #lines - 1))
+    self.scroll[key] = off
+    first = off + 1
+  end
+  for i = first, math.min(#lines, first + height - 1) do
+    local l = lines[i]
+    label(tc, px + 1, top + i - first, l.text, pw - 1, COLORS[l.kind] or COLORS.text)
+  end
+end
+
+function UI:close()
+  if self.closed then return end
+  self.closed = true
+  if self.client then self.client:close() end
+end
+
+return M

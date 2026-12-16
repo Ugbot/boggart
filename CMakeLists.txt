@@ -1682,6 +1682,14 @@ if(NOT WIN32)
       $<TARGET_FILE:boggart> --eval tests/bmux_threads_client.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(bmux_threads_client PROPERTIES TIMEOUT 90)
+  # the Threads home in the bmux cTUI, driven through tmux send-keys and
+  # capture-pane: thread, prompt (stand-in model), approve, diff, commit, push
+  # to a bare origin, PR against a fake gh. Skips (77) without tmux.
+  add_test(NAME bmux_threads_tmux
+    COMMAND ${CMAKE_COMMAND} -E env ${_tops_env}
+      sh tests/bmux_threads_tmux.sh $<TARGET_FILE:boggart>
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(bmux_threads_tmux PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
 endif()
 
 # bmux and terminal-server suites: tests/<name>.lua, run with

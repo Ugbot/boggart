@@ -16,6 +16,7 @@ Press **Ctrl-B**, release it, then a command:
 
 | Key | Action |
 | --- | --- |
+| `T` | Open Threads: sidebar, turn, diff, approvals, commit/push/PR |
 | `f` | Open server Fleet |
 | `a` | Launch a server agent |
 | `e` | Sessions: status, checkpoint files, saved-session inspection |
@@ -100,6 +101,48 @@ release their readers and input leases; reopening starts read-only on the same
 process/session. Studio and terminal Bmux can observe and control the same agent
 through this shared server. See [Studio agents](bmux-studio-agents.md) and
 [verification](benchmarks/2026-10-16-ctui-fleet-verification.md).
+
+## Threads
+
+**Ctrl-B T** opens Threads, the home for the thread loop: each thread is a
+worktree on its own branch, served by `boggart serve` through the
+[/threads API](serve-threads-api.md). The left column lists the active
+threads, pinned first, then by activity. Each row shows a state mark (`*`
+running, `.` draft), the title and badges: the turn (`queued`/`running`), a
+commit/push/PR in flight, `!N` pending approvals, `+A -R` the branch's diff
+against its base, `*` uncommitted changes and `#N` its newest pull request.
+The second line is the branch and state. The right pane shows the selected
+thread's live turn (prompts, streamed text, tool calls, approvals, git
+results) or its diff panel (file list with A/M/D status, untracked files
+included, then every hunk). An approval bar appears above the actions while
+the thread has a parked ask.
+
+| Threads key | Action |
+| --- | --- |
+| Up/Down or `j`/`k` | Select a thread (the sidebar) |
+| Enter | Show the selected thread's turn pane (narrow windows: open the pane) |
+| `n` | New thread: title, repository (absolute path), base (blank: HEAD) |
+| `p` | Prompt the thread; its asks park for you to answer |
+| `a` / `r` | Approve / deny the oldest parked ask |
+| `i` | Cancel the thread's queued or running turn |
+| Tab / `d` | Switch between turn and diff; `d` reloads the diff |
+| PageUp/PageDown or `K`/`J` | Scroll the pane |
+| `[` / `]` | Diff: previous / next file |
+| `/` | Diff: find text, jump to the next match (wraps) |
+| `c` | Commit everything: message, then `y` to confirm |
+| `P` | Push the branch to origin, `y` to confirm (never the default branch) |
+| `o` | Push and open a pull request with `gh` (blank title: first commit subject), `y` to confirm |
+| `x` | Remove the thread (worktree removed, branch kept); a dirty worktree asks you to type `yes` |
+| `R` | Reconnect the thread feed and refetch the list |
+| Escape / `q` | Close Threads (narrow: back to the list first) |
+
+The confirmation is the person's yes: commit, push and PR go out with
+`confirm: true`, and perm still decides (a deny is shown, never retried).
+The pull request runs `gh` on the server host, through `proc` with a timeout,
+as an argv; its URL is stored on the thread and shown in the row. Nothing is
+polled: the client follows `GET /threads/events` and refetches the list when
+a thread event arrives. Views are built by `bmux.threadview`, a pure view
+model meant to be shared with Studio.
 
 ## Ownership and limits
 
