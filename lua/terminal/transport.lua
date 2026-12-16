@@ -103,8 +103,12 @@ function M.request(opts,callback)
   else
     assert(type(opts.socket)=='string' and opts.socket:sub(1,1)=='/' and #opts.socket<=91 and not opts.socket:find('%z'),'invalid UDS path')
   end
+  -- The threads/1 routes use PATCH and DELETE, and their paths carry ask ids
+  -- (perm:3), file paths (src/x.txt) and percent escapes. The request line is
+  -- built by concatenation, so nothing that could end it (space, CR, LF, NUL,
+  -- '#') is ever allowed.
   assert(opts.method=='GET' or opts.method=='POST' or opts.method=='PATCH' or opts.method=='DELETE','unsupported control method')
-  assert(type(opts.path)=='string' and #opts.path<=4096 and opts.path:match('^/[%w_/%-?=&:%%%.~]*$'),'invalid control path')
+  assert(type(opts.path)=='string' and #opts.path<=4096 and opts.path:match('^/[%w_/%-?=&.~:%%+,@]*$'),'invalid control path')
   assert(opts.body==nil or type(opts.body)=='string' and #opts.body<=M.MAX_BODY,'invalid request body')
   assert(opts.token==nil or type(opts.token)=='string' and #opts.token>0 and #opts.token<=4096 and not opts.token:find('[%z\1-\32\127]'),'invalid bearer token')
   local timeout=opts.timeout_ms or 5000

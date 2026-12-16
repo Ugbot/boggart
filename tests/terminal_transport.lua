@@ -41,6 +41,16 @@ local op=T.request({socket=socket,path='/idle',method='GET',timeout_ms=15},funct
 await(function()return op.done end);assert(calls==1 and op.pipe:is_closing() and op.timer:is_closing())
 local cancel=T.request({socket=socket,path='/idle',method='GET'},function(why)assert(why.kind=='cancelled');calls=calls+1 end)
 cancel:cancel();cancel:cancel();uv.run('nowait');assert(calls==2)
+-- threads/1 paths and methods are accepted; anything that could end the
+-- request line is not (BMUX-154).
+for _,case in ipairs{{'POST','/threads/t_ab/approvals/perm:3'},{'GET','/threads/t_ab/files/src/x.txt'},
+    {'GET','/threads/t_ab/files/a%20b.txt?max_bytes=10'},{'DELETE','/threads/t_ab?discard=1'},{'PATCH','/threads/t_ab'}}do
+  local good=T.request({socket=socket,path=case[2],method=case[1]},function(why)assert(why.kind=='cancelled')end)
+  good:cancel();uv.run('nowait');assert(good.done,case[1]..' '..case[2]..' accepted')
+end
+for _,case in ipairs{{'GET','/a b'},{'GET','/a\r\nX: y'},{'GET','/a#frag'},{'GET','/a\0'},{'PUT','/threads'},{'GET','relative'}}do
+  assert(not pcall(T.request,{socket=socket,path=case[2],method=case[1]},function()end),case[1]..' '..case[2]..' refused')
+end
 local replacement
 local pending=T.request({socket=socket,path='/idle',method='GET'},function(why)
   assert(why.kind=='closed');calls=calls+1
