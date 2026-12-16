@@ -1,0 +1,361 @@
+-- ship.lua -- the core ship verbs: commit and push, argv-only.
+--
+-- One place every surface calls to ship work: the REPL's /commit and /push
+-- (lua/gitcmd.lua), the model's `commit` and `push` tools (lua/tools.lua), and
+-- later the serve routes a remote surface drives. Every git call is an argv
+-- child on the event loop (lua/proc.lua): no shell, so a commit message or a
+-- branch name is data, never a command; and never the C git.run, which waits
+-- on a private loop with no timeout. Under the cooperative scheduler a git
+-- call yields "proc" while it runs, so a push to a slow or silent remote does
+-- not freeze every other agent, and each call has a timeout after which the
+-- child's process group is killed (TIMEOUT_S for local git, NET_TIMEOUT_S for
+-- push and ls-remote; a caller may pass timeout_s for the network ones).
+--
+-- Policy lives here, not in the callers:
+--   - a commit needs a branch: a detached HEAD is refused, so work is never
+--     committed somewhere nobody can find it;
+--   - an empty commit is refused with nil, "nothing to commit";
+--   - an agent (agent_id or thread_id set) may not push to the remote's
+--     default branch unless the caller says allow_default. A human at the
+--     REPL does; a model tool never can. The destination is resolved from
+--     the refspec first (see ship.push), so "refs/heads/main", "HEAD:main"
+--     or "+main" do not get around it;
+--   - plan=true returns the exact argv that would run, and runs nothing
+--     that changes the repository.
+--
+-- Permission is the CALLER's business. These functions never ask: the model
+-- tools are gated by perm (perm.GATED.commit/push), and a human-started call
+-- is the human's own action.
+--
+-- Both verbs return a result table, or nil and a reason.
+local M = {}
+
+M.TIMEOUT_S = 60       -- local git: add, commit, rev-parse, status
+M.NET_TIMEOUT_S = 120  -- git push and ls-remote (the old /push used 120 too)
+
+-- The argv runner, a seam for tests: run(dir, {args...}, timeout_s) ->
+-- output, exit_code (output is stdout and stderr merged), or nil, reason when
+-- git timed out (and was killed) or could not start. proc.run yields between
+-- polls under a coroutine and blocks on the loop off one; either way the
+-- timeout bounds it.
+function M.run_git(dir, args, timeout_s)
+  local argv = { "git" }
+  for _, v in ipairs(args) do argv[#argv + 1] = v end
+  local timeout = tonumber(timeout_s) or M.TIMEOUT_S
+  local okp, r = pcall(require("proc").run, { argv = argv, cwd = dir, timeout_s = timeout })
+  if not okp then return nil, "git could not start: " .. tostring(r) end
+  if r.timed_out then
+    return nil, string.format("git %s timed out after %gs (killed)", tostring(args[1]), timeout)
+  end
+  if r.code == -1 and (r.out or "") == "" then return nil, "git could not start" end
+  return r.out or "", r.code
+end
+
+local function trim(s) return (tostring(s or ""):gsub("%s+$", "")) end
+
+-- -> trimmed output, exit code; or nil, -1, reason when git did not finish.
+local function g(dir, args, timeout_s)
+  local out, code = M.run_git(dir, args, timeout_s)
+  if out == nil then return nil, -1, code end
+  return trim(out), code
+end
+
+-- The timeout a network call gets: the caller's, else NET_TIMEOUT_S.
+local function net_timeout(o)
+  local t = tonumber(o and o.timeout_s)
+  if t and t > 0 then return t end
+  return M.NET_TIMEOUT_S
+end
+
+local function argv_of(args)
+  local a = { "git" }
+  for _, v in ipairs(args) do a[#a + 1] = v end
+  return a
+end
+
+-- A ref or remote name that git would read as an option is refused outright.
+local function bad_name(s)
+  return type(s) ~= "string" or s == "" or s:sub(1, 1) == "-" or s:find("[%z\1-\31\127]")
+end
+
+local function current_branch(cwd)
+  local out, code = g(cwd, { "symbolic-ref", "-q", "--short", "HEAD" })
+  if code ~= 0 or not out or out == "" then return nil end
+  return out
+end
+
+local DETACHED = "detached HEAD: create a branch first"
+
+-- Paths from `git status --porcelain -z` / `diff-tree -z`: NUL-separated. A
+-- rename in status output carries a second (source) path, which is skipped.
+local function status_files(cwd, paths)
+  local args = { "status", "--porcelain=v1", "-z", "--untracked-files=all", "--" }
+  for _, p in ipairs(paths) do args[#args + 1] = p end
+  local out, code = M.run_git(cwd, args)
+  if out == nil or code ~= 0 then return nil, trim(out or code) end
+  local files, skip = {}, false
+  for entry in tostring(out):gmatch("([^%z]+)") do
+    if skip then skip = false
+    else
+      local xy, path = entry:sub(1, 2), entry:sub(4)
+      if path ~= "" then files[#files + 1] = path end
+      if xy:find("[RC]") then skip = true end
+    end
+  end
+  return files
+end
+
+local function commit_files(cwd)
+  local out, code = M.run_git(cwd, { "diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "--root", "HEAD" })
+  local files = {}
+  if out and code == 0 then
+    for p in tostring(out):gmatch("([^%z]+)") do files[#files + 1] = p end
+  end
+  return files
+end
+
+-- ship.commit{cwd, message, paths?, trailers?, thread_id?, agent_id?,
+--             session_id?, plan?, timeout_s?} -> {sha, files, branch} | plan | nil, reason
+-- Stages `paths` (default: everything under cwd) with `git add -A -- <paths>`,
+-- then `git commit -m <message>`. `trailers` is a list of "Key: value" strings
+-- passed as --trailer (the attribution hook: agent/thread/session trailers are
+-- filled in by the caller that knows them).
+function M.commit(o)
+  o = o or {}
+  local cwd = o.cwd or "."
+  local message = o.message
+  if type(message) ~= "string" or message:match("^%s*$") then
+    return nil, "a commit needs a message"
+  end
+  local paths = {}
+  if type(o.paths) == "table" then
+    for _, p in ipairs(o.paths) do
+      if type(p) ~= "string" or p == "" then return nil, "paths must be non-empty strings" end
+      paths[#paths + 1] = p
+    end
+  elseif o.paths ~= nil then
+    return nil, "paths must be a list"
+  end
+  if #paths == 0 then paths = { "." } end
+
+  local _, inside = g(cwd, { "rev-parse", "--is-inside-work-tree" })
+  if inside ~= 0 then return nil, "not a git repository: " .. tostring(cwd) end
+  local branch = current_branch(cwd)
+  if not branch then return nil, DETACHED end
+
+  local add = { "add", "-A", "--" }
+  for _, p in ipairs(paths) do add[#add + 1] = p end
+  local commit = { "commit", "-m", message }
+  for _, t in ipairs(type(o.trailers) == "table" and o.trailers or {}) do
+    if type(t) == "string" and t ~= "" then
+      commit[#commit + 1] = "--trailer"; commit[#commit + 1] = t
+    end
+  end
+
+  if o.plan then
+    local files, err = status_files(cwd, paths)
+    if not files then return nil, err end
+    return { action = "commit", cwd = cwd, branch = branch, files = files,
+             argv = { argv_of(add), argv_of(commit) } }
+  end
+
+  local out, code, why = g(cwd, add)
+  if code ~= 0 then return nil, "git add failed: " .. tostring(out or why) end
+  -- Anything staged? (exit 0 = no difference = nothing to commit; works on an
+  -- unborn branch too, where HEAD does not exist yet.)
+  local _, quiet = g(cwd, { "diff", "--cached", "--quiet" })
+  if quiet == 0 then return nil, "nothing to commit" end
+  -- hooks run here, so this one gets the longer timeout
+  out, code, why = g(cwd, commit, net_timeout(o))
+  if out == nil then return nil, "git commit failed: " .. tostring(why) end
+  if code ~= 0 then return nil, out ~= "" and out or "git commit failed" end
+  local sha = g(cwd, { "rev-parse", "HEAD" })
+  return { sha = sha, files = commit_files(cwd), branch = branch, output = out }
+end
+
+-- ---- push: the destination is resolved, never compared as typed -----------
+--
+-- `branch` is what a caller (or a model) typed, so it may be any of the forms
+-- git accepts on the command line: "main", "refs/heads/main", "HEAD:main",
+-- "+main", "work:refs/heads/main", ":main" (a delete), "heads/main". Comparing
+-- that string with "main" is not a guard. Instead ship.push:
+--
+--   1. parses it as a refspec: an optional leading "+" (force) is refused, a
+--      "src:dst" pair is split, an empty source (a delete) is refused, and a
+--      glob is refused;
+--   2. resolves the source to a full local branch ref (refs/heads/<name>),
+--      through `git rev-parse --symbolic-full-name` for HEAD, @ and qualified
+--      forms; anything that is not a local branch is refused;
+--   3. fully qualifies the destination (refs/heads/<name>) and checks it with
+--      `git check-ref-format`; a destination outside refs/heads/ is refused;
+--   4. compares that destination ref with the remote's default branch: the
+--      locally known refs/remotes/<remote>/HEAD, what the remote itself
+--      reports (`git ls-remote --symref <remote> HEAD`), and always main and
+--      master. The comparison ignores case, since a case-insensitive remote
+--      filesystem stores refs/heads/Main and refs/heads/main in one file;
+--   5. pushes exactly `refs/heads/<src>:refs/heads/<dst>`, so git does no DWIM
+--      of its own on what reaches the remote.
+
+local function lower(s) return tostring(s or ""):lower() end
+
+-- The branch names an agent may not push: a set keyed by lower-cased short
+-- name, plus a human-readable list for the refusal.
+function M.default_branches(cwd, remote, timeout_s)
+  local set, names = {}, {}
+  local function add(name)
+    if name and name ~= "" and not set[lower(name)] then
+      set[lower(name)] = true; names[#names + 1] = name
+    end
+  end
+  local esc = remote:gsub("%p", "%%%0")
+  local out, code = g(cwd, { "symbolic-ref", "-q", "refs/remotes/" .. remote .. "/HEAD" })
+  if code == 0 and out then add(out:match("^refs/remotes/" .. esc .. "/(.+)$")) end
+  -- What the remote says its HEAD is. Best effort: a remote that refuses or
+  -- cannot be reached leaves the local view and main/master, which still
+  -- guard. One that takes the connection and never answers is bounded by the
+  -- timeout, and then the answer is unknown: nil, reason (the caller refuses).
+  local why
+  out, code, why = g(cwd, { "ls-remote", "--symref", "--", remote, "HEAD" }, timeout_s or M.NET_TIMEOUT_S)
+  if out == nil and tostring(why):find("timed out", 1, true) then
+    return nil, string.format("remote %s did not answer (%s)", remote, why)
+  end
+  if code == 0 and out then
+    for line in (out .. "\n"):gmatch("([^\n]*)\n") do
+      add(line:match("^ref:%s*refs/heads/(%S+)%s+HEAD$"))
+    end
+  end
+  add("main"); add("master")
+  return set, names
+end
+
+-- Is `dst` (a full refs/heads/ ref or a short name) a default branch?
+-- -> is_default, the names; or nil, reason when the remote did not answer.
+function M.is_default_branch(cwd, remote, dst, timeout_s)
+  local short = tostring(dst or ""):gsub("^refs/heads/", "")
+  local set, names = M.default_branches(cwd, remote, timeout_s)
+  if not set then return nil, names end
+  return set[lower(short)] == true, table.concat(names, ", ")
+end
+
+-- The source side of a refspec -> "refs/heads/<name>" or nil, reason.
+local function resolve_src(cwd, src)
+  if src:sub(1, 5) ~= "refs/" and src ~= "HEAD" and src ~= "@" then
+    -- a plain name means the local branch of that name, even when a tag of
+    -- the same name exists (git's own DWIM would pick the tag)
+    local _, code = g(cwd, { "check-ref-format", "refs/heads/" .. src })
+    if code == 0 then
+      local _, have = g(cwd, { "rev-parse", "--verify", "-q", "refs/heads/" .. src .. "^{commit}" })
+      if have == 0 then return "refs/heads/" .. src end
+    end
+  end
+  local full, code = g(cwd, { "rev-parse", "--verify", "-q", "--symbolic-full-name", src })
+  if code ~= 0 or not full or full == "" then
+    if src == "HEAD" or src == "@" then return nil, DETACHED end
+    return nil, "no such local branch: " .. src
+  end
+  if full == "HEAD" then return nil, DETACHED end
+  if full:sub(1, 11) ~= "refs/heads/" or full == "refs/heads/" then
+    return nil, "not a local branch: " .. src .. " (" .. full .. ")"
+  end
+  return full
+end
+
+-- Parse what the caller typed into a resolved {src, dst} pair of full refs.
+function M.resolve_refspec(cwd, spec)
+  if bad_name(spec) then return nil, "refusing branch name: " .. tostring(spec) end
+  if spec:sub(1, 1) == "+" then return nil, "refusing a force push: " .. spec end
+  if spec:find("[%*%s]") then return nil, "refusing branch name: " .. spec end
+  local src, dst = spec, nil
+  local colon = spec:find(":", 1, true)
+  if colon then
+    src, dst = spec:sub(1, colon - 1), spec:sub(colon + 1)
+    if src == "" then return nil, "refusing to delete a remote branch: " .. spec end
+    if dst == "" or dst:find(":", 1, true) then return nil, "refusing branch name: " .. spec end
+    if dst:sub(1, 1) == "-" or dst:sub(1, 1) == "+" then return nil, "refusing branch name: " .. spec end
+  end
+  local full_src, err = resolve_src(cwd, src)
+  if not full_src then return nil, err end
+  local full_dst
+  if dst == nil then
+    full_dst = full_src
+  elseif dst:sub(1, 5) == "refs/" then
+    if dst:sub(1, 11) ~= "refs/heads/" then
+      return nil, "refusing to push outside refs/heads/: " .. dst
+    end
+    full_dst = dst
+  else
+    full_dst = "refs/heads/" .. dst
+  end
+  local _, ok = g(cwd, { "check-ref-format", full_dst })
+  if ok ~= 0 or full_dst == "refs/heads/" then return nil, "refusing branch name: " .. tostring(dst) end
+  -- HEAD and @ name "the current commit" to git; a remote branch called that
+  -- shadows them for everyone who fetches it. No path component may be
+  -- either (HEAD compared without case, as the default-branch guard is).
+  for comp in full_dst:sub(12):gmatch("[^/]+") do
+    if comp == "@" or comp:upper() == "HEAD" then
+      return nil, "refusing branch name: " .. tostring(dst or full_dst:sub(12))
+    end
+  end
+  return { src = full_src, dst = full_dst,
+           branch = full_src:sub(12), dest = full_dst:sub(12) }
+end
+
+-- ship.push{cwd, remote='origin', branch=<current>, set_upstream=true,
+--           allow_default?, agent_id?, thread_id?, plan?, timeout_s?}
+--   -> {remote, branch, dest, refspec, pushed_sha} | plan | nil, reason
+-- `branch` may be a name or a refspec ("src:dst"); see the notes above.
+function M.push(o)
+  o = o or {}
+  local cwd = o.cwd or "."
+  local remote = o.remote or "origin"
+  if bad_name(remote) or remote:find("[:%s]") then
+    return nil, "refusing remote name: " .. tostring(remote)
+  end
+  local spec = o.branch
+  if spec == nil then
+    if not current_branch(cwd) then return nil, DETACHED end
+    spec = "HEAD"
+  end
+  if type(spec) ~= "string" then return nil, "refusing branch name: " .. tostring(spec) end
+
+  local _, has_remote = g(cwd, { "remote", "get-url", remote })
+  if has_remote ~= 0 then return nil, "no such remote: " .. remote end
+
+  local ref, rerr = M.resolve_refspec(cwd, spec)
+  if not ref then return nil, rerr end
+
+  if (o.agent_id or o.thread_id) and not o.allow_default then
+    local is_default, which = M.is_default_branch(cwd, remote, ref.dst, net_timeout(o))
+    if is_default == nil then
+      return nil, "refusing to push: " .. tostring(which) .. "; its default branch is unknown"
+    end
+    if is_default then
+      return nil, string.format("refusing to push %s to %s: it is a default branch of %s (%s); "
+        .. "push a work branch, or have a human push it", ref.branch, ref.dest, remote, which)
+    end
+  end
+
+  local sha, code = g(cwd, { "rev-parse", "--verify", "-q", ref.src .. "^{commit}" })
+  if code ~= 0 then return nil, "no such local branch: " .. ref.branch end
+
+  local refspec = ref.src .. ":" .. ref.dst
+  local args = { "push" }
+  if o.set_upstream ~= false then args[#args + 1] = "-u" end
+  args[#args + 1] = "--"
+  args[#args + 1] = remote
+  args[#args + 1] = refspec
+
+  if o.plan then
+    return { action = "push", cwd = cwd, remote = remote, branch = ref.branch, dest = ref.dest,
+             refspec = refspec, sha = sha, argv = argv_of(args) }
+  end
+
+  local out, why
+  out, code, why = g(cwd, args, net_timeout(o))
+  if out == nil then return nil, "git push failed: " .. tostring(why) end
+  if code ~= 0 then return nil, out ~= "" and out or "git push failed" end
+  return { remote = remote, branch = ref.branch, dest = ref.dest, refspec = refspec,
+           pushed_sha = sha, output = out }
+end
+
+return M

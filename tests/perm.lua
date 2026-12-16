@@ -397,5 +397,62 @@ do
   eq(v, "allow", "always-allow stops the doom-loop ask")
 end
 
+-- ---- the ship verbs: gated as model tools, never asked when a human calls them --
+do
+  ok(perm.GATED.commit and perm.GATED.push, "commit and push are gated tools")
+  eq(perm.policy_for("commit", { mode = "smart", tool_policy = {} }), "ask", "smart asks before a model commit")
+  eq(perm.policy_for("push", { mode = "smart", tool_policy = {} }), "ask", "smart asks before a model push")
+  ok(require("tools").registry.commit and require("tools").registry.push,
+     "commit and push are registered model tools")
+
+  -- A model tool call in smart mode goes through the approval wrap and asks.
+  local asked = 0
+  local run = perm.wrap_run(require("tools").run, { mode = "smart", approve_all = false, tool_policy = {} },
+    { on_ask = function(rec) asked = asked + 1; rec.decision = "reject" end })
+  local out = run("commit", { message = "x" })
+  ok(asked == 1 and tostring(out):find("permission_error"), "the model's commit tool asks in smart mode")
+
+  -- A human-started ship.commit is not a tool call: no approval record at all.
+  local repo = (os.getenv("HOME") or "/tmp") .. string.format("/perm-ship-%d-%d", os.time(), math.random(1, 1e9))
+  sys.exec("mkdir -p '" .. repo .. "' && cd '" .. repo .. "' && git init -q"
+    .. " && git config user.name t && git config user.email t@t.invalid && git config commit.gpgsign false"
+    .. " && echo hi > a.txt", 30)
+  local real_request, requests = perm.request, 0
+  perm.request = function(...) requests = requests + 1; return real_request(...) end
+  local before = #perm.pending_list()
+  local c, err = require("ship").commit{ cwd = repo, message = "direct" }
+  perm.request = real_request
+  ok(c and c.sha, "a direct ship.commit commits (" .. tostring(err) .. ")")
+  eq(requests, 0, "a direct ship.commit never builds a permission request")
+  eq(#perm.pending_list(), before, "a direct ship.commit leaves no pending approval")
+
+  -- The model's commit/push run in a workspace directory: a cwd outside the
+  -- workspace gets the same guard a path tool's path does, in every mode.
+  eq(perm.subject("push", { cwd = "/usr" }), "/usr", "the ship tools' subject is their cwd")
+  eq(perm.subject("commit", { message = "m" }), ".", "no cwd means the working directory")
+  local auto = { mode = "auto", approve_all = false, tool_policy = {}, rules = {} }
+  for _, tool in ipairs({ "commit", "push" }) do
+    local v, why = perm.decide(tool, { cwd = "/usr", message = "m" }, auto)
+    eq(v, "ask", tool .. " with a cwd outside the workspace asks even in auto")
+    eq(why, "outside the workspace", tool .. " says why")
+    v = perm.decide(tool, { cwd = "../../../../../../../../usr", message = "m" }, auto)
+    eq(v, "ask", tool .. ": a cwd climbing out with .. is outside too")
+    v = perm.decide(tool, { message = "m" }, auto)
+    eq(v, "allow", tool .. " in the workspace runs in auto")
+  end
+  -- and the tool itself hands that cwd to ship, defaulting to the project root
+  local seen
+  local real_ship = package.loaded.ship
+  package.loaded.ship = { push = function(o) seen = o; return { remote = "origin" } end,
+                          commit = function(o) seen = o; return { sha = "x" } end }
+  require("tools").registry.push.run({ remote = "origin" })
+  local root = require("tools").project_root()
+  ok(seen and (seen.cwd == root or seen.cwd == "."), "push defaults its cwd to the project root (" .. tostring(seen and seen.cwd) .. ")")
+  require("tools").registry.commit.run({ message = "m", cwd = "sub" })
+  eq(seen and seen.cwd, "sub", "commit passes the given cwd through")
+  ok(seen and seen.agent_id ~= nil, "a model commit is an agent call")
+  package.loaded.ship = real_ship
+end
+
 io.write(string.format("perm: %d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)

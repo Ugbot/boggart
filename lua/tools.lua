@@ -1812,6 +1812,80 @@ M.register("bash", {
     return tool_bash(a)
   end,
 })
+
+-- The ship verbs as model tools (lua/ship.lua): argv-only git, gated by perm
+-- (perm.GATED.commit/push). A model call is always an agent call, so push
+-- never gets allow_default: the remote's default branch is for a human.
+local function ship_agent_id()
+  local aid = bog and bog.sched and bog.sched.current and bog.sched.current()
+  return aid and tostring(aid) or "model"
+end
+local function ship_opt(p)
+  if p == nil or p == json.null then return nil end
+  return p
+end
+-- Where a model commit or push runs: the given cwd, else the project root
+-- (the same anchor `bash` starts in). A cwd outside the workspace is the
+-- perm guard's business, as it is for read/write/edit: perm.subject names the
+-- cwd for these tools and perm.guard asks before one outside cwd and every
+-- project root.
+local function ship_cwd(a)
+  local cwd = ship_opt(a.cwd)
+  if type(cwd) == "string" and cwd ~= "" then return cwd end
+  local okr, root = pcall(M.project_root)
+  if okr and type(root) == "string" and root ~= "" and sys.stat(root) == "dir" then return root end
+  return "."
+end
+M.register("commit", {
+  description = "Commit work on the current branch: stages `paths` (default: everything) with "
+    .. "`git add -A` and commits with `message`. Refuses a detached HEAD and an empty commit. "
+    .. "plan=true returns the exact git argv and the files without running anything.",
+  effect = "write",
+  input_schema = {
+    type = "object",
+    properties = {
+      message = { type = "string", description = "the commit message" },
+      paths = { type = "array", items = { type = "string" }, description = "limit staging to these paths" },
+      cwd = { type = "string", description = "repository directory inside the workspace (default: the project root)" },
+      plan = { type = "boolean", description = "dry run: return the plan, change nothing" },
+    },
+    required = { "message" },
+  },
+  run = function(a)
+    a = type(a) == "table" and a or {}
+    local r, err = require("ship").commit({ cwd = ship_cwd(a), message = a.message,
+      paths = ship_opt(a.paths), plan = a.plan == true, agent_id = ship_agent_id() })
+    if not r then return M.err(M.ERR.runtime, "commit: %s", tostring(err)) end
+    if a.plan == true then return json.encode(r) end
+    return json.encode({ sha = r.sha, branch = r.branch, files = r.files })
+  end,
+})
+M.register("push", {
+  description = "Push a branch (default: the current one) to a remote (default: origin) and set "
+    .. "its upstream. `branch` may be a name or src:dst. Agents may not push to the remote's "
+    .. "default branch (main/master or the remote HEAD, however it is spelled), force-push or "
+    .. "delete a remote branch: work on a branch. "
+    .. "plan=true returns the exact git argv without pushing.",
+  effect = "write",
+  input_schema = {
+    type = "object",
+    properties = {
+      remote = { type = "string" },
+      branch = { type = "string" },
+      cwd = { type = "string", description = "repository directory inside the workspace (default: the project root)" },
+      plan = { type = "boolean", description = "dry run: return the plan, push nothing" },
+    },
+  },
+  run = function(a)
+    a = type(a) == "table" and a or {}
+    local r, err = require("ship").push({ cwd = ship_cwd(a), remote = ship_opt(a.remote), branch = ship_opt(a.branch),
+      plan = a.plan == true, agent_id = ship_agent_id() })
+    if not r then return M.err(M.ERR.runtime, "push: %s", tostring(err)) end
+    if a.plan == true then return json.encode(r) end
+    return json.encode({ remote = r.remote, branch = r.branch, dest = r.dest, pushed_sha = r.pushed_sha })
+  end,
+})
+
 M.register("list", {
   description = "List a directory (directories are suffixed with /).",
   input_schema = {

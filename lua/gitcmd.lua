@@ -10,8 +10,9 @@
 --   nil                 -- not a git command handled here
 local M = {}
 
-local function shq(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
 local function trim(s) return (tostring(s or ""):gsub("%s+$", "")) end
+-- resolved per call so a test (or a reload) can swap the module
+local function ship() return require("ship") end
 
 function M.run(name, arg)
   arg = trim(arg)
@@ -48,15 +49,40 @@ function M.run(name, arg)
         .. "concise, conventional commit message you write from the diff. "
         .. "Then show `git log --oneline -1`." }
     end
-    local r = sys.exec("git add -A && git commit -m " .. shq(arg), 60)
-    if r.code == 0 then return { text = trim(r.out) } end
-    return { run = "This git commit failed:\n\n" .. trim(r.out)
+    -- argv-only through ship (lua/ship.lua): the message is data, never
+    -- shell. A human typed this, so it is not gated and not an agent push.
+    local r, err = ship().commit({ cwd = ".", message = arg })
+    if r then
+      local n = #(r.files or {})
+      return { text = string.format("[%s %s] %s\n %d file%s changed", tostring(r.branch or "?"),
+        tostring(r.sha or ""):sub(1, 7), arg, n, n == 1 and "" or "s") }
+    end
+    return { run = "This git commit failed:\n\n" .. trim(err)
       .. "\n\nResolve it and commit the staged changes with this message: " .. arg }
 
   elseif name == "push" then
-    local r = sys.exec("git push " .. arg, 120)
-    if r.code == 0 then return { text = "pushed.\n" .. trim(r.out) } end
-    return { run = "git push failed:\n\n" .. trim(r.out)
+    -- /push [remote [branch]]: split on whitespace, argv-only. Anything a
+    -- shell would interpret, or an option, is refused rather than guessed at.
+    if arg:find("[;&|<>$`\\\"'(){}*?!#~%[%]\n]") then
+      return { text = "push: refusing shell metacharacters in arguments; use /push [remote [branch]]" }
+    end
+    local words = {}
+    for w in arg:gmatch("%S+") do words[#words + 1] = w end
+    if #words > 2 then
+      return { text = "push: refusing extra arguments; use /push [remote [branch]]" }
+    end
+    for _, w in ipairs(words) do
+      if w:sub(1, 1) == "-" then
+        return { text = "push: refusing option " .. w .. "; use /push [remote [branch]]" }
+      end
+    end
+    -- the human at the REPL may push the default branch
+    local r, err = ship().push({ cwd = ".", remote = words[1], branch = words[2], allow_default = true })
+    if r then
+      return { text = string.format("pushed %s to %s/%s (%s).\n%s", r.branch, r.remote, r.dest or r.branch,
+        tostring(r.pushed_sha or ""):sub(1, 7), trim(r.output)) }
+    end
+    return { run = "git push failed:\n\n" .. trim(err)
       .. "\n\nDiagnose and resolve it -- set the upstream, pull --rebase if the "
       .. "remote moved, or tell me exactly what to do." }
 

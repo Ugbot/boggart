@@ -8,7 +8,7 @@ local M = {}
 
 -- Tools that change the world. Read, list and the model's own helpers are not
 -- worth interrupting for under "smart".
-M.GATED = { write = true, edit = true, bash = true }
+M.GATED = { write = true, edit = true, bash = true, commit = true, push = true }
 
 M.MODES = {
   { id = "auto",   label = "Autonomous",      help = "tools run without asking" },
@@ -116,6 +116,11 @@ end
 function M.summarise(name, input)
   input = input or {}
   if name == "bash" then return tostring(input.command or "") end
+  -- the ship tools act on a repository: their subject is where they run
+  if M.CWD_TOOLS[name] then
+    local cwd = input.cwd
+    return (type(cwd) == "string" and cwd ~= "") and cwd or "."
+  end
   if name == "write" or name == "edit" then return tostring(input.path or "(no path)") end
   local h = input.command or input.path or input.query or input.name or input.title
   return h and tostring(h) or ""
@@ -255,6 +260,9 @@ end
 -- wrong for "sudo *", which must match "sudo rmdir /tmp/x". So segmentation is
 -- a property of the subject, not of the pattern.
 M.PATH_TOOLS = { read = true, write = true, edit = true, list = true }
+-- Tools that run in a directory the model names (`cwd`): the workspace guard
+-- applies to that directory as it does to a path tool's path.
+M.CWD_TOOLS = { commit = true, push = true }
 
 function M.glob(pattern, subject, segmented)
   if pattern == nil or subject == nil then return false end
@@ -293,6 +301,11 @@ end
 function M.subject(name, input)
   input = input or {}
   if name == "bash" then return tostring(input.command or "") end
+  -- the ship tools act on a repository: their subject is where they run
+  if M.CWD_TOOLS[name] then
+    local cwd = input.cwd
+    return (type(cwd) == "string" and cwd ~= "") and cwd or "."
+  end
   local path = input.path or input.file or input.filename
   if path then return tostring(path) end
   local one = input.name or input.query or input.url or input.pattern or input.title
@@ -479,6 +492,9 @@ function M.guard(name, input, st)
     if M.outside_workspace(subject) and not waived then
       return "ask", "outside the workspace"
     end
+  end
+  if M.CWD_TOOLS[name] and M.outside_workspace(subject) and not waived then
+    return "ask", "outside the workspace"
   end
 
   -- the same call, over and over: the model is stuck, and running it again is

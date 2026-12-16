@@ -25,27 +25,54 @@ local function script(out, code) scripted = { out = out, code = code } end
 script("## main\n M foo.lua", 0)
 eq(gitcmd.run("status").text, "## main\n M foo.lua", "status returns git output as text")
 
+-- commit and push go through lua/ship.lua (argv-only git). Stub it so the
+-- slash-command decision logic is tested on its own; tests/ship.lua covers git.
+local real_ship = package.loaded.ship
+local calls = {}
+local ship_result, ship_err = nil, nil
+package.loaded.ship = {
+  commit = function(o) calls[#calls + 1] = { "commit", o }; return ship_result, ship_err end,
+  push = function(o) calls[#calls + 1] = { "push", o }; return ship_result, ship_err end,
+}
+local function ship_script(r, e) ship_result, ship_err = r, e; calls = {} end
+
 -- commit WITH a message: success -> text; failure -> model fallback
-script("[main abc123] tidy up\n 1 file changed", 0)
+ship_script({ sha = "abc1234def", files = { "a.lua" }, branch = "main" })
 local c = gitcmd.run("commit", "tidy up")
-ok(c.text and c.text:find("tidy up"), "commit with message + success -> text")
-ok(last_cmd:find("git add %-A") and last_cmd:find("commit %-m"), "commit stages all then commits")
-script("nothing to commit, working tree clean", 1)
+ok(c.text and c.text:find("tidy up") and c.text:find("abc1234"), "commit with message + success -> text")
+ok(calls[1] and calls[1][1] == "commit" and calls[1][2].message == "tidy up", "commit calls ship.commit")
+ok(calls[1] and calls[1][2].agent_id == nil, "the REPL commit is human-started")
+ship_script(nil, "nothing to commit")
 local cf = gitcmd.run("commit", "tidy up")
-ok(cf.run and cf.run:find("failed") and cf.run:find("tidy up"),
+ok(cf.run and cf.run:find("failed") and cf.run:find("tidy up") and cf.run:find("nothing to commit"),
    "commit failure -> { run } with the error and the intended message")
 
 -- commit with NO message: straight to the model to write one
+ship_script(nil, nil)
 local cn = gitcmd.run("commit", "")
 ok(cn.run and cn.run:find("commit message"), "commit without a message asks the model to write one")
+eq(#calls, 0, "no ship call without a message")
 
 -- push: success -> text; failure -> model fallback
-script("Everything up-to-date", 0)
+ship_script({ remote = "origin", branch = "main", pushed_sha = "abc1234def" })
 ok(gitcmd.run("push").text:find("pushed"), "push success -> text")
-script("! [rejected] main -> main (fetch first)", 1)
+ok(calls[1] and calls[1][1] == "push" and calls[1][2].allow_default == true,
+   "the REPL push may push the default branch")
+ship_script({ remote = "up", branch = "feat", pushed_sha = "abc1234def" })
+gitcmd.run("push", "  up   feat ")
+ok(calls[1] and calls[1][2].remote == "up" and calls[1][2].branch == "feat", "push args split on whitespace")
+ship_script(nil, "! [rejected] main -> main (fetch first)")
 local pf = gitcmd.run("push")
 ok(pf.run and pf.run:find("rejected") and pf.run:find("upstream"),
    "push failure -> { run } handing the rejection to the agent")
+ship_script({ remote = "origin", branch = "main", pushed_sha = "x" })
+for _, bad in ipairs({ "origin; touch x", "origin $(id)", "origin `id`", "a|b", "a && b", "a > f", "--force" }) do
+  local r = gitcmd.run("push", bad)
+  ok(r and r.text and r.text:find("refus") and not r.run, "push refuses: " .. bad)
+end
+eq(#calls, 0, "a refused push never reached ship")
+
+package.loaded.ship = real_ship
 
 -- sync failure -> model fallback
 script("CONFLICT (content): Merge conflict in x", 1)
