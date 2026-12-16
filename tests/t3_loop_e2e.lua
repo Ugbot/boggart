@@ -6,9 +6,10 @@
 -- pieces compose, because the failures so far have sat in the seams.
 --
 --   1. repo     temp repo with one commit and a bare remote
---   2. thread   a thread row (threadstore.create, BMUX-137) for a worktree on
---               a boggart/* branch; threadstore.create_worktree makes the
---               worktree itself once it exists                   (BMUX-138)
+--   2. thread   threadstore.create_worktree{repo, title, base}: a managed
+--               worktree on a boggart/* branch and its row     (BMUX-138);
+--               a build with only the row (BMUX-137) records an unmanaged
+--               thread over a plain git worktree instead
 --   3. fleet    Fleet launch {worktree}                         (BMUX-142)
 --   4. turn     one turn whose cwd is the thread's worktree, against the
 --               scripted stand-in Messages API: the write lands there only
@@ -49,7 +50,7 @@ local function have(cmd)
 end
 if not (bin and bin ~= "" and posix and have("python3") and have("git")) then
   io.write("t3_loop_e2e: skipped (needs BOGGART_TEST_BIN, git, python3, a POSIX shell)\n")
-  return 0
+  os.exit(77)
 end
 
 -- ---- the tickets each unbuilt step waits on --------------------------------
@@ -278,6 +279,13 @@ out{ id = t and t.id, cwd = t and t.cwd, branch = t and t.branch, managed = t an
 ]], REPO))
     check_thread_row(r, true)
     S.id, S.cwd, S.branch = r.id, r.cwd, r.branch
+    eq(r.state, "draft", "a new managed thread is a draft")
+    ck(type(r.cwd) == "string" and r.cwd:find(uv.fs_realpath(BHOME) or BHOME, 1, true) == 1,
+       "the managed worktree lives under BOGGART_HOME, outside the repo (" .. tostring(r.cwd) .. ")")
+    if r.id then
+      local _, rc = git(REPO, "rev-parse --verify --quiet refs/boggart/" .. r.id .. "/turn-0")
+      eq(rc, 0, "turn-0 checkpoint ref refs/boggart/" .. r.id .. "/turn-0")
+    end
   elseif HAS.thread then
     -- The row alone: an unmanaged thread recorded over a worktree made here.
     skip("thread: managed worktree", "BMUX-138")
