@@ -423,22 +423,27 @@ local function canonical(path, create)
     return assert(uv.fs_realpath(parent), "canonical parent unavailable") .. "/" .. base
   end
   -- `write` creates missing parent directories, so for it resolve the nearest
-  -- ancestor that exists and append the missing components. None of them may
-  -- be '.' or '..': a component that does not exist is not a link, so the
-  -- result is the real target. Every other effect keeps the strict rule.
-  local head,tail=path:gsub("/+$",""),{}
-  if head=="" then head=path end
-  while true do
-    local up,name=head:match("^(.*)/([^/]+)$")
-    if not up then up,name=".",head end
-    assert(name~=".." and name~="." and name~="", "invalid path")
-    table.insert(tail,1,name)
-    if up=="" then up="/" end
-    local real=uv.fs_realpath(up)
-    if real then return (real=="/" and "" or real) .. "/" .. table.concat(tail,"/") end
-    assert(up~="." and up~="/", "canonical parent unavailable")
-    head=up
+  -- ancestor that exists and append the missing components. The path is split
+  -- on runs of '/' so a doubled slash cannot fold a '..' into one "component";
+  -- no missing component may be '.' or '..': a component that does not exist
+  -- is not a link, so the result is the real target. Every other effect keeps
+  -- the strict rule.
+  local absolute=path:sub(1,1)=="/"
+  local comps={}
+  for c in path:gmatch("[^/]+") do comps[#comps+1]=c end
+  assert(#comps>0, "invalid path")
+  for i=#comps-1,0,-1 do
+    local prefix=table.concat(comps,"/",1,i)
+    if absolute then prefix="/"..prefix elseif prefix=="" then prefix="." end
+    local real=uv.fs_realpath(prefix)
+    if real then
+      for k=i+1,#comps do
+        assert(comps[k]~=".." and comps[k]~=".", "invalid path")
+      end
+      return (real=="/" and "" or real) .. "/" .. table.concat(comps,"/",i+1)
+    end
   end
+  error("canonical parent unavailable")
 end
 local function clone(t)
   local out = {}; for k,v in pairs(t) do out[k]=v end; return out

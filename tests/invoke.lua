@@ -416,6 +416,28 @@ do
   local r=invoke.string(admit,'write',{path=nested,content='nested\n'})
   check(not denied(r) and require('util').read_file(nested)=='nested\n','write creates missing parents ('..tostring(r)..')')
   check(denied(invoke.string(admit,'write',{path=base..'/missing/../x.txt',content='x'})),'.. through a missing directory is refused')
+  -- A doubled slash after a missing directory must not hide a '..' inside one
+  -- "component" (review of BMUX-154: 'm/../..//esc.txt' passed the prefix
+  -- allowlist and landed in the parent of the allowed root).
+  local real=assert(require('uv').fs_realpath(base))
+  local parent_of=real:match('^(.*)/[^/]+$')
+  local escapes={base..'/m/../..//esc1.txt',base..'/n/../..//esc4.txt',base..'/p/..//q/../../esc5.txt',
+    base..'//m//..//..//esc6.txt',base..'/m/./x.txt'}
+  for _,p in ipairs(escapes) do
+    local r2=invoke.string(admit,'write',{path=p,content='x'})
+    check(denied(r2),'refused: '..p..' ('..tostring(r2)..')')
+  end
+  for _,n in ipairs({'esc1.txt','esc4.txt','esc5.txt','esc6.txt'}) do
+    check(sys.stat(parent_of..'/'..n)==nil,'nothing written outside the root: '..n)
+  end
+  check(sys.stat(base..'/m')==nil and sys.stat(base..'/n')==nil and sys.stat(base..'/p')==nil,'no directory made for a refused write')
+  -- The relative form, from inside the allowed root.
+  local cwd=require('uv').cwd(); assert(require('uv').chdir(real))
+  local rr=invoke.string(admit,'write',{path='m/../..//esc2.txt',content='x'})
+  local ok_rel=invoke.string(admit,'write',{path='c//d/rel.txt',content='rel\n'})
+  assert(require('uv').chdir(cwd))
+  check(denied(rr) and sys.stat(parent_of..'/esc2.txt')==nil,'relative doubled-slash .. refused ('..tostring(rr)..')')
+  check(not denied(ok_rel) and require('util').read_file(real..'/c/d/rel.txt')=='rel\n','doubled slash in a plain new path still writes ('..tostring(ok_rel)..')')
   live_state.headless=saved_headless
   check(sys.stat(base..'/x.txt')==nil,'and nothing was written')
 end
