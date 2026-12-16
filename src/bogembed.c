@@ -16,6 +16,7 @@
 #include "lauxlib.h"
 
 #include "embedded.h"
+#include "bogversion.h"
 #include "vendor/luv/luv.h"
 
 int luaopen_boggart_http(lua_State *L);
@@ -169,6 +170,7 @@ int boggart_boot(lua_State *L, const char *mode, const char *version) {
 
   lua_newtable(L);
   lua_pushstring(L, version);             lua_setfield(L, -2, "version");
+  bog_version_push_build(L);
   lua_pushcfunction(L, l_embedded);       lua_setfield(L, -2, "embedded");
   lua_pushcfunction(L, l_embedded_names); lua_setfield(L, -2, "embedded_names");
   lua_pushstring(L, mode);                lua_setfield(L, -2, "mode");

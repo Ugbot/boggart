@@ -166,6 +166,16 @@ function M.doctor()
 
   line("boggart " .. tostring(bog.version) .. " doctor")
 
+  -- build identity (BMUX-169): which core commit this binary was built from
+  local b = boggart and boggart.build
+  if type(b) == "table" then
+    head("build")
+    kv("version", b.version or bog.version)
+    kv("core", b.core or "(unknown: built outside a git checkout)")
+    kv("dirty", b.dirty and "yes (tracked files differed from the commit)" or "no")
+    kv("schema", b.schema_version)
+  end
+
   -- data directory ----------------------------------------------------------
   local p, perr = M.paths()
   head("data directory")

@@ -219,6 +219,40 @@ registered by default; `python3 tests/extra_tests_hook_test.py --build-dir
 build` reconfigures a built tree with them, checks registration, the skip and
 the Lua path, and clears the hooks again.
 
+## Build identity
+
+`boggart --version` names the build, not just the release: `boggart
+0.2.0+9a0304b` (or `+9a0304b-dirty` when tracked files differed from the
+commit). `boggart --version --json` prints one object:
+
+```json
+{"version":"0.2.0+9a0304b","base":"0.2.0","core":"9a0304b...","dirty":false,"schema_version":2}
+```
+
+`core` is the full commit (null when the build does not know it) and
+`schema_version` is the store schema the binary reads and writes
+(`lua/store.lua`). `boggart-studio --version` prints exactly the same. Inside
+the harness the same data is `boggart.build` (`version`, `base`, `suffix`,
+`core`, `dirty`, `schema_version`); `GET /health` carries it as `build` and
+`boggart doctor` prints it under "build".
+
+The values are fixed when CMake configures (`cmake/BuildIdentity.cmake`
+writes `boggart-build.h` in the build directory). By default they come from
+git, and only when the source directory is the top of its own work tree; a
+commit or checkout re-runs the configure, the dirty flag is as fresh as the last
+configure. A build from an exported tree (a tarball, or a packager that
+assembles the core with other parts) passes them in:
+
+```sh
+cmake -B build -G Ninja \
+  -DBOGGART_BUILD_COMMIT=<core sha> -DBOGGART_BUILD_DIRTY=OFF \
+  -DBOGGART_VERSION_SUFFIX=+<parts>
+```
+
+`BOGGART_VERSION_SUFFIX` replaces the default `+<commit7>[-dirty]` suffix;
+`BOGGART_BUILD_COMMIT` still fills `core`. The `version_parity` suite checks
+that every surface agrees.
+
 ## Where to go next
 
 - Authoring templates and the sandbox contract: docs/skills-and-tools.md

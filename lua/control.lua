@@ -115,6 +115,7 @@ M.route("GET", "/health", function()
   return ok({
     ok = true,
     version = boggart.version,
+    build = boggart.build,
     mode = bog.mode,
     model = bog.cfg and bog.cfg.model,
     session = bog.session and bog.session.id,

@@ -19,6 +19,10 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "" FORCE)
 endif()
 
+# Build identity: the core commit, dirty flag and store schema behind
+# `boggart --version` (generated boggart-build.h; BMUX-169).
+include(cmake/BuildIdentity.cmake)
+
 # ---- MSVC global settings --------------------------------------------------
 # Must come before add_subdirectory()/FetchContent so the vendored trees
 # inherit them. `MSVC` is also true for clang-cl, which is what we want here:
@@ -1040,6 +1044,19 @@ add_test(NAME effort_plumbing COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRE
 set_tests_properties(effort_plumbing PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
 add_test(NAME no_color COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/no_color BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/no_color BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/no_color.lua)
 set_tests_properties(no_color PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 180)
+# version_parity (BMUX-169): --version, --version --json, boggart.build,
+# /health and doctor agree; the Studio prints what the CLI prints.
+set(_version_parity_env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/version_parity
+    BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/version_parity BOGGART_TEST_BIN=$<TARGET_FILE:boggart>)
+if(TARGET boggart-studio)
+  list(APPEND _version_parity_env BOGGART_STUDIO_BIN=$<TARGET_FILE:boggart-studio>)
+endif()
+if(BOGGART_VERSION_SUFFIX STREQUAL "" AND BOGGART_BUILD_COMMIT STREQUAL "")
+  list(APPEND _version_parity_env BOGGART_EXPECT_DEFAULT_SUFFIX=1)
+endif()
+add_test(NAME version_parity COMMAND ${CMAKE_COMMAND} -E env ${_version_parity_env}
+  $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/version_parity.lua)
+set_tests_properties(version_parity PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 60)
 add_test(NAME help COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/help BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/help BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/help.lua)
 set_tests_properties(help PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME run_turn_session COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/run_turn_session BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/run_turn_session $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_turn_session.lua)

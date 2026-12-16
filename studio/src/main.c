@@ -8,6 +8,7 @@
 #include "renderer.h"
 #include "assets.h"
 #include "version.h" /* BOGGART_VERSION, shared with the CLI so they can't drift */
+#include "bogversion.h" /* --version, printed exactly as the CLI prints it */
 #include "bogcrash.h"   /* src/bogcrash.c: the crash handler */
 #include "bpty.h"
 
@@ -129,6 +130,8 @@ static void init_window_icon(void) {
 
 int main(int argc, char **argv) {
   bpty_reexec(argc,argv);
+  /* Before SDL: --version must answer without a window server (BMUX-169). */
+  if (bog_version_flag(argc, argv)) return 0;
   const char *startup_env = getenv("BOGGART_STUDIO_STARTUP_TRACE");
   trace_startup = startup_env && strcmp(startup_env, "1") == 0;
   startup_mark("main_enter");

@@ -23,6 +23,7 @@
 #include "embedded.h"
 
 #include "version.h"
+#include "bogversion.h"
 
 int luaopen_boggart_http(lua_State *L);
 void boggart_http_shutdown(lua_State *L); /* src/lhttp.c: close raw uv handles before lua_close */
@@ -249,6 +250,7 @@ static void register_boggart(lua_State *L, int argc, char **argv) {
   /* the boggart table */
   lua_newtable(L);
   lua_pushstring(L, BOGGART_VERSION);      lua_setfield(L, -2, "version");
+  bog_version_push_build(L);
   lua_pushcfunction(L, l_embedded);        lua_setfield(L, -2, "embedded");
   lua_pushcfunction(L, l_embedded_names);  lua_setfield(L, -2, "embedded_names");
   configure(L, argc, argv);
@@ -267,12 +269,9 @@ static int msghandler(lua_State *L) {
  * directory at all -- which is exactly when someone is running them. They
  * therefore touch no disk and never reach boot.lua. */
 static int early_exit_flags(int argc, char **argv) {
+  if (bog_version_flag(argc, argv)) return 1; /* src/bogversion.h */
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--") == 0) break;
-    if (strcmp(argv[i], "--version") == 0 || strcmp(argv[i], "-V") == 0) {
-      printf("boggart %s\n", BOGGART_VERSION);
-      return 1;
-    }
     if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
       printf(
         "boggart %s -- a self-modifying coding agent\n\n"
