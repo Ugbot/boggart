@@ -155,7 +155,7 @@ end
 
 -- ship.commit{cwd, message, paths?, trailers?, thread_id?, agent_id?,
 --             session_id?, model?, coauthor?, plan?, timeout_s?}
---   -> {sha, files, branch, trailers} | plan | nil, reason
+--   -> {sha, files, branch, trailers, thread_id} | plan | nil, reason
 -- Stages `paths` (default: everything under cwd) with `git add -A -- <paths>`,
 -- then `git commit -m <message>`.
 --
@@ -163,16 +163,57 @@ end
 --   Co-Authored-By: Boggart (<model>) <noreply@boggart.invalid>
 --     (model = o.model or the active session's; setting commit.coauthor
 --      overrides the identity, '' or o.coauthor=false leaves it out)
---   Boggart-Thread: <thread_id>    when thread_id is set
+--   Boggart-Thread: <thread_id>    when thread_id is set, or resolved (below)
 --   Boggart-Agent: <agent_id>      when agent_id is set
 --   Boggart-Session: <session_id>  when session_id is set
 -- followed by any extra single-line "Key: value" strings in `trailers`.
 -- Author and committer are never touched: they stay the repository's identity.
 -- A git that rejects --trailer (older than 2.32) gets the same lines as a
 -- trailer block appended to the message instead (result.trailer_fallback).
+--
+-- The thread is resolved here when the caller does not name one, so no
+-- surface has to know it (BTEAM-53): see resolve_thread. thread_id=false
+-- turns the lookup off.
 local function unknown_trailer_flag(out)
   out = tostring(out or "")
   return out:find("unknown option", 1, true) ~= nil and out:find("trailer", 1, true) ~= nil
+end
+
+-- The thread a commit belongs to when the caller did not say which (BTEAM-53),
+-- from the thread records (lua/threadstore.lua):
+--   1. the newest live managed thread whose worktree is this checkout (the
+--      repository top level of cwd, canonical): any commit made in a thread's
+--      worktree, by a model tool, /commit or a serve route, is that thread's;
+--   2. else the thread of session_id (threadstore.by_session), when this
+--      checkout is that thread's worktree or its source repository: a thread's
+--      session committing in the thread's repo. The same session committing in
+--      an unrelated repository claims no thread.
+-- A removed thread is never named. With no open store (bog.db) nothing is
+-- looked up, so ship opens no database as a side effect; a lookup that fails
+-- leaves the trailer off rather than failing the commit.
+function M.resolve_thread(cwd, session_id)
+  if not (bog and bog.db) then return nil end
+  local okts, ts = pcall(require, "threadstore")
+  if not (okts and type(ts) == "table") then return nil end
+  local top, code = g(cwd, { "rev-parse", "--show-toplevel" })
+  if code ~= 0 or not top or top == "" then return nil end
+  local canon = (ts.canon and ts.canon(top)) or top
+  local okc, rows = pcall(ts.by_cwd, canon)
+  if okc and type(rows) == "table" then
+    for i = #rows, 1, -1 do
+      local r = rows[i]
+      if r.managed and r.state ~= "removed" then return r.id end
+    end
+  end
+  local sid = math.tointeger(tonumber(session_id))
+  if sid then
+    local oks, row = pcall(ts.by_session, sid)
+    if oks and type(row) == "table" and row.state ~= "removed"
+      and (row.cwd == canon or row.repo == canon) then
+      return row.id
+    end
+  end
+  return nil
 end
 
 function M.commit(o)
@@ -201,9 +242,21 @@ function M.commit(o)
   local add = { "add", "-A", "--" }
   for _, p in ipairs(paths) do add[#add + 1] = p end
   local trailers = require("trailers")
-  local lines = trailers.for_commit(o)
+  local trace = {}
+  for k, v in pairs(o) do trace[k] = v end
+  if o.thread_id == false then
+    trace.thread_id = nil
+  elseif o.thread_id == nil then
+    trace.thread_id = M.resolve_thread(cwd, o.session_id)
+  end
+  local lines = trailers.for_commit(trace)
+  local seen = {}
+  for _, l in ipairs(lines) do seen[l] = true end
   for _, t in ipairs(type(o.trailers) == "table" and o.trailers or {}) do
-    if type(t) == "string" and t ~= "" and not t:find("[%c]") then lines[#lines + 1] = t end
+    if type(t) == "string" and t ~= "" and not t:find("[%c]") and not seen[t] then
+      seen[t] = true
+      lines[#lines + 1] = t
+    end
   end
   local commit = { "commit", "-m", message }
   for _, a in ipairs(trailers.argv(lines)) do commit[#commit + 1] = a end
@@ -212,7 +265,8 @@ function M.commit(o)
     local files, err = status_files(cwd, paths)
     if not files then return nil, err end
     return { action = "commit", cwd = cwd, branch = branch, files = files,
-             trailers = lines, argv = { argv_of(add), argv_of(commit) } }
+             trailers = lines, thread_id = trace.thread_id,
+             argv = { argv_of(add), argv_of(commit) } }
   end
 
   local out, code, why = g(cwd, add)
@@ -233,7 +287,7 @@ function M.commit(o)
   if code ~= 0 then return nil, out ~= "" and out or "git commit failed" end
   local sha = g(cwd, { "rev-parse", "HEAD" })
   return { sha = sha, files = commit_files(cwd), branch = branch, output = out,
-           trailers = lines, trailer_fallback = fallback or nil }
+           trailers = lines, thread_id = trace.thread_id, trailer_fallback = fallback or nil }
 end
 
 -- ---- push: the destination is resolved, never compared as typed -----------

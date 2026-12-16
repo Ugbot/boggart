@@ -1865,7 +1865,7 @@ M.register("commit", {
       paths = ship_opt(a.paths), plan = a.plan == true, agent_id = aid, session_id = sid })
     if not r then return M.err(M.ERR.runtime, "commit: %s", tostring(err)) end
     if a.plan == true then return json.encode(r) end
-    return json.encode({ sha = r.sha, branch = r.branch, files = r.files })
+    return json.encode({ sha = r.sha, branch = r.branch, files = r.files, thread = r.thread_id })
   end,
 })
 M.register("push", {

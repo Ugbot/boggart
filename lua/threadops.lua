@@ -456,7 +456,7 @@ function M.commit(id, message, opts)
   if not okg then return nil, gcode, gwhy end
   return run_verb(row.id, "commit", opts, function()
     local r, err = require("ship").commit{ cwd = row.cwd, message = message:gsub("%s+$", ""),
-      trailers = { "Boggart-Thread: " .. row.id }, thread_id = row.id }
+      thread_id = row.id }
     if not r then
       err = tostring(err)
       return nil, err == "nothing to commit" and "conflict" or "internal", err

@@ -189,6 +189,101 @@ local result_ok, err = xpcall(function()
   ok(not has_root(real .. "/wtb2"), "removing through the alias drops the canonical root")
   eq(row2 and ts.get(row2.id).state, "removed", "... and marks its thread removed")
 
+  -- ---- BTEAM-53: a commit in a thread's worktree carries Boggart-Thread ----
+  -- Nobody passes thread_id here: the real worktree tool makes the thread and
+  -- the real commit tool (and the REPL's /commit) commit, and ship resolves
+  -- the thread from the checkout (threadstore.by_cwd) or from the session
+  -- (threadstore.by_session).
+  do
+    local commit_tool = require("tools").registry.commit
+    local review = require("review")
+    local real_active, real_sched = bog.active_session, bog.sched
+    local function no_session() bog.active_session = function() return nil end end
+    bog.sched = setmetatable({ current = function() return nil end }, { __index = real_sched })
+    no_session()
+    local function put(dir, name)
+      local fh = assert(io.open(dir .. "/" .. name, "w")); fh:write(name, "\n"); fh:close()
+    end
+    local function trailer_lines(dir, key)
+      local out = sh("git -C " .. q(dir) .. " log -1 " .. q("--format=%(trailers:key=" .. key .. ",valueonly)"))
+      local vals = {}
+      for l in (out .. "\n"):gmatch("([^\n]*)\n") do if l ~= "" then vals[#vals + 1] = l end end
+      return vals
+    end
+
+    local cout = tool.run{ op = "add", path = alias .. "/wtc1", branch = "c1" }
+    ok(cout:find("worktree added", 1, true) ~= nil, "trailer worktree added: " .. cout)
+    local crow = ts.by_cwd(real .. "/wtc1")[1]
+    ok(crow ~= nil and crow.managed, "the worktree tool made a managed thread")
+    crow = crow or {}
+
+    -- the model's commit tool, given the alias spelling of the worktree
+    put(real .. "/wtc1", "c1.txt")
+    local r1 = commit_tool.run{ message = "feat: c1", cwd = alias .. "/wtc1" }
+    ok(r1:find('"sha"', 1, true) ~= nil, "commit tool commits in the worktree: " .. r1)
+    local th1 = trailer_lines(real .. "/wtc1", "Boggart-Thread")
+    eq(#th1, 1, "exactly one Boggart-Thread trailer on a commit tool commit")
+    eq(th1[1], crow.id, "the commit tool's commit names the worktree's thread")
+    local found = review.commits_for_thread({ id = crow.id, cwd = crow.cwd })
+    eq(found and #found, 1, "review.commits_for_thread finds it")
+
+    -- from a subdirectory of the worktree
+    sys.mkdir_p(real .. "/wtc1/sub")
+    put(real .. "/wtc1/sub", "s.txt")
+    commit_tool.run{ message = "feat: sub", cwd = real .. "/wtc1/sub" }
+    eq(trailer_lines(real .. "/wtc1", "Boggart-Thread")[1], crow.id,
+       "a commit from a subdirectory of the worktree names the thread")
+
+    -- the REPL's /commit inside the worktree (a human commit, same trailer)
+    assert(uv.chdir(real .. "/wtc1"))
+    put(real .. "/wtc1", "h.txt")
+    local hr = require("gitcmd").run("commit", "chore: by hand")
+    assert(uv.chdir(repo))
+    ok(hr and hr.text and hr.text:find("1 file", 1, true) ~= nil, "/commit in the worktree: " .. tostring(hr and (hr.text or hr.error)))
+    eq(trailer_lines(real .. "/wtc1", "Boggart-Thread")[1], crow.id, "/commit in the worktree names the thread")
+
+    -- the source checkout belongs to no managed thread: no Boggart-Thread
+    put(repo, "main1.txt")
+    commit_tool.run{ message = "feat: main", cwd = repo }
+    eq(#trailer_lines(repo, "Boggart-Thread"), 0, "a commit in the source checkout, no session: no Boggart-Thread")
+
+    -- the thread's session, committing in the thread's repo: named by session
+    assert(ts.set(crow.id, { session_id = 4242 }))
+    bog.active_session = function() return { id = 4242 } end
+    put(repo, "main2.txt")
+    commit_tool.run{ message = "feat: by the thread's session", cwd = repo }
+    eq(trailer_lines(repo, "Boggart-Thread")[1], crow.id, "the thread's session commit names its thread")
+    eq(trailer_lines(repo, "Boggart-Session")[1], "4242", "... and carries Boggart-Session")
+
+    -- the same session in an unrelated repository: no thread claimed
+    local other = real .. "/other"
+    assert(sys.mkdir_p(other))
+    sh("git -C " .. q(other) .. " init -q && git -C " .. q(other) .. " config user.name t && git -C "
+      .. q(other) .. " config user.email t@example.invalid && git -C " .. q(other) .. " config commit.gpgsign false")
+    sh("git -C " .. q(other) .. " symbolic-ref HEAD refs/heads/work")
+    put(other, "o.txt")
+    local ro = commit_tool.run{ message = "feat: elsewhere", cwd = other }
+    ok(ro:find('"sha"', 1, true) ~= nil, "commit in an unrelated repo works: " .. ro)
+    eq(#trailer_lines(other, "Boggart-Thread"), 0, "a session commit in an unrelated repo names no thread")
+
+    -- an explicit thread_id (threadops) is not doubled by the resolution
+    put(real .. "/wtc1", "x.txt")
+    no_session()
+    require("ship").commit{ cwd = real .. "/wtc1", message = "feat: explicit", thread_id = crow.id }
+    eq(#trailer_lines(real .. "/wtc1", "Boggart-Thread"), 1, "an explicit thread_id gives one trailer")
+
+    -- a removed thread is no longer claimed by its session
+    assert(ts.set(crow.id, { state = "removed" }))
+    bog.active_session = function() return { id = 4242 } end
+    put(repo, "main3.txt")
+    commit_tool.run{ message = "feat: after removal", cwd = repo }
+    eq(#trailer_lines(repo, "Boggart-Thread"), 0, "a removed thread's session names no thread")
+    assert(ts.set(crow.id, { state = "draft" }))
+
+    bog.active_session, bog.sched = real_active, real_sched
+    tool.run{ op = "remove", path = real .. "/wtc1" }
+  end
+
   -- a detached worktree is no thread but still a root, with the same identity
   local out3 = tool.run{ op = "add", path = alias .. "/wtd", detach = true }
   ok(out3:find("detached", 1, true) ~= nil, "detached add: " .. out3)
