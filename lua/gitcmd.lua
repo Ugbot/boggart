@@ -20,8 +20,25 @@ function M.run(name, arg)
     return { text = trim(sys.exec("git status --short --branch", 30).out) }
 
   elseif name == "diff" then
-    local o = trim(sys.exec("git --no-pager diff " .. arg, 30).out)
-    return { text = o ~= "" and o or "(no unstaged changes)" }
+    -- Through the C `git.diff` (argv, no shell): the working tree INCLUDING
+    -- untracked files versus a ref. The arg is never spliced into a command:
+    -- bare = HEAD, one word not starting with '-' = a ref, anything else is
+    -- refused (full git-diff argv parsing is a later step).
+    local ref = "HEAD"
+    if arg ~= "" then
+      if arg:find("%s") or arg:sub(1, 1) == "-" then
+        return { text = "usage: /diff [ref]  -- one ref (default HEAD); "
+          .. "git-diff options are not supported here" }
+      end
+      ref = arg
+    end
+    if type(_G.git) ~= "table" or type(_G.git.diff) ~= "function" then
+      return { text = "git capability unavailable" }
+    end
+    local o, err = git.diff(".", ref)
+    if o == nil then return { text = trim(err) } end
+    o = trim(o)
+    return { text = o ~= "" and o or ("(no changes against " .. ref .. ")") }
 
   elseif name == "commit" then
     if arg == "" then

@@ -19,6 +19,7 @@
  * until a git op is actually used and there is no interaction with the agent's
  * own uv loop.
  */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -266,7 +267,13 @@ static void path_join(char *dst, size_t cap, const char *dir, const char *rel) {
 
 static void snap_cleanup(const char *idx, const char *tmpdir) {
   uv_fs_t req;
-  if (idx[0]) { uv_fs_unlink(NULL, &req, idx, NULL); uv_fs_req_cleanup(&req); }
+  if (idx[0]) {
+    char lock[1300];
+    uv_fs_unlink(NULL, &req, idx, NULL); uv_fs_req_cleanup(&req);
+    /* a git child killed mid-add leaves index.lock, which would block rmdir */
+    snprintf(lock, sizeof lock, "%s.lock", idx);
+    uv_fs_unlink(NULL, &req, lock, NULL); uv_fs_req_cleanup(&req);
+  }
   if (tmpdir[0]) { uv_fs_rmdir(NULL, &req, tmpdir, NULL); uv_fs_req_cleanup(&req); }
 }
 
@@ -421,12 +428,153 @@ static int l_restore(lua_State *L) {
   return 1;
 }
 
-/* git.diff(dir, sha_or_ref?) -> text | nil, err  (working tree vs ref/HEAD) */
-static int l_diff(lua_State *L) {
+/* The base side of a diff: `ref` as given, except that an unborn HEAD (a repo
+ * with no commits yet) diffs against the empty tree instead of failing. */
+static void diff_base(const char *dir, const char *ref, char *base, size_t len) {
+  snprintf(base, len, "%s", ref);
+  if (strcmp(ref, "HEAD") != 0) return;
+  char *a[] = { "git", "rev-parse", "--verify", "-q", "HEAD^{commit}", NULL };
+  gbuf out; long code = -1; memset(&out, 0, sizeof out);
+  int r = git_exec(dir, a, NULL, &out, &code);
+  free(out.data);
+  if (r == 0 && code == 0) return;
+  char *e[] = { "git", "hash-object", "-t", "tree", "/dev/null", NULL };
+  memset(&out, 0, sizeof out);
+  if (git_exec(dir, e, NULL, &out, &code) == 0 && code == 0 && out.data) {
+    chomp(&out);
+    snprintf(base, len, "%s", out.data);
+  } else {
+    /* sha1 repos: the well-known empty tree */
+    snprintf(base, len, "4b825dc642cb6eb9a060e54bf8d69288fbee4904");
+  }
+  free(out.data);
+}
+
+enum { DIFF_PATCH, DIFF_NAME_STATUS, DIFF_NUMSTAT };
+
+/* Shared body of git.diff / git.diff_stat: (dir, ref?, paths?) at stack 1..3.
+ * Two-tree diff: <ref> versus a snapshot tree of the working tree, so new
+ * (untracked) files show as added and a checkpoint that captured untracked
+ * files does not report them as deleted. Leaves (text, code) or (nil, err) on
+ * the stack; for DIFF_NUMSTAT leaves the raw -z output for the caller. */
+static int diff_common(lua_State *L, int mode, gbuf *raw) {
   const char *dir = repo_dir(L, 1);
-  const char *src = luaL_optstring(L, 2, "HEAD");
-  char *argv[] = { "git", "--no-pager", "diff", (char *)src, NULL };
-  return run_and_push(L, dir, argv, NULL);
+  const char *ref = luaL_optstring(L, 2, "HEAD");
+  if (ref[0] == '\0') ref = "HEAD";
+  if (ref[0] == '-') {
+    lua_pushnil(L);
+    lua_pushfstring(L, "diff: '%s' is not a ref", ref);
+    return 2;
+  }
+  int npaths = 0;
+  if (lua_istable(L, 3)) npaths = (int)luaL_len(L, 3);
+  else if (!lua_isnoneornil(L, 3)) luaL_checktype(L, 3, LUA_TTABLE);
+
+  char tree[80], errmsg[1024];
+  if (snapshot_tree(dir, tree, errmsg, sizeof errmsg) != 0) {
+    lua_pushnil(L); lua_pushstring(L, errmsg); return 2;
+  }
+  char base[256];
+  diff_base(dir, ref, base, sizeof base);
+
+  char **argv = (char **)calloc((size_t)npaths + 12, sizeof(char *));
+  int n = 0;
+  argv[n++] = "git"; argv[n++] = "--no-pager"; argv[n++] = "diff";
+  argv[n++] = "--no-ext-diff"; argv[n++] = "--no-renames";
+  if (mode == DIFF_NAME_STATUS) argv[n++] = "--name-status";
+  if (mode == DIFF_NUMSTAT) { argv[n++] = "--numstat"; argv[n++] = "-z"; }
+  argv[n++] = base; argv[n++] = tree;
+  if (npaths > 0) {
+    argv[n++] = "--";
+    for (int i = 1; i <= npaths; i++) {
+      lua_geti(L, 3, i);
+      argv[n++] = (char *)luaL_checkstring(L, -1);  /* kept alive by the table */
+      lua_pop(L, 1);
+    }
+  }
+  argv[n] = NULL;
+
+  if (mode == DIFF_NUMSTAT) {
+    long code = -1;
+    memset(raw, 0, sizeof *raw);
+    int r = git_exec(dir, argv, NULL, raw, &code);
+    free(argv);
+    if (r != 0 || code != 0) {
+      lua_pushnil(L);
+      lua_pushfstring(L, "diff failed: %s", raw->data ? raw->data : "");
+      free(raw->data); raw->data = NULL;
+      return 2;
+    }
+    return 0;
+  }
+  int nres = run_and_push(L, dir, argv, NULL);
+  free(argv);
+  /* A bad ref is an error, not a diff: run_and_push returns (text, code). */
+  if (nres == 2 && lua_isinteger(L, -1) && lua_tointeger(L, -1) != 0) {
+    const char *msg = lua_tostring(L, -2);
+    lua_pushnil(L);
+    lua_pushfstring(L, "diff failed: %s", msg ? msg : "");
+    return 2;
+  }
+  return nres;
+}
+
+/* git.diff(dir, ref?, paths?) -> text, 0 | nil, err
+ * The working tree (INCLUDING untracked files) versus ref (default HEAD; an
+ * unborn HEAD is the empty tree). Never writes the user's index. paths is an
+ * optional list of pathspecs. */
+static int l_diff(lua_State *L) {
+  return diff_common(L, DIFF_PATCH, NULL);
+}
+
+/* git.diff_stat(dir, ref?, opts?) -> text | {files, added, removed} | nil, err
+ * Default: `--name-status` lines ("M\ta.txt", "A\tnew.txt", ...).
+ * opts.numstat = true: a table { files = { {path, added, removed, binary} },
+ * added = total, removed = total }. opts.paths narrows like git.diff's paths. */
+static int l_diff_stat(lua_State *L) {
+  int numstat = 0;
+  lua_settop(L, 3);
+  if (lua_istable(L, 3)) {
+    lua_getfield(L, 3, "numstat");
+    numstat = lua_toboolean(L, -1);
+    lua_pop(L, 1);
+    lua_getfield(L, 3, "paths");
+    lua_replace(L, 3);            /* paths (or nil) takes the opts slot */
+  }
+  if (!numstat) return diff_common(L, DIFF_NAME_STATUS, NULL);
+
+  gbuf raw;
+  int nres = diff_common(L, DIFF_NUMSTAT, &raw);
+  if (nres) return nres;
+  lua_newtable(L);                /* result */
+  lua_newtable(L);                /* files */
+  lua_Integer tadd = 0, trem = 0;
+  int nf = 0;
+  /* -z records: "<added>\t<removed>\t<path>\0" (no renames: --no-renames) */
+  size_t i = 0;
+  while (raw.data && i < raw.len) {
+    const char *rec = raw.data + i;
+    size_t rl = strlen(rec);
+    i += rl + 1;
+    const char *t1 = strchr(rec, '\t');
+    const char *t2 = t1 ? strchr(t1 + 1, '\t') : NULL;
+    if (!t1 || !t2) continue;
+    int binary = rec[0] == '-';
+    lua_Integer a = binary ? 0 : (lua_Integer)strtoll(rec, NULL, 10);
+    lua_Integer d = binary ? 0 : (lua_Integer)strtoll(t1 + 1, NULL, 10);
+    lua_createtable(L, 0, 4);
+    lua_pushstring(L, t2 + 1); lua_setfield(L, -2, "path");
+    lua_pushinteger(L, a); lua_setfield(L, -2, "added");
+    lua_pushinteger(L, d); lua_setfield(L, -2, "removed");
+    lua_pushboolean(L, binary); lua_setfield(L, -2, "binary");
+    lua_rawseti(L, -2, ++nf);
+    tadd += a; trem += d;
+  }
+  free(raw.data);
+  lua_setfield(L, -2, "files");
+  lua_pushinteger(L, tadd); lua_setfield(L, -2, "added");
+  lua_pushinteger(L, trem); lua_setfield(L, -2, "removed");
+  return 1;
 }
 
 /* git.worktree_add(dir, path, ref?) -> true | nil, err */
@@ -476,6 +624,7 @@ static const luaL_Reg git_lib[] = {
   { "snapshot",        l_snapshot },
   { "restore",         l_restore },
   { "diff",            l_diff },
+  { "diff_stat",       l_diff_stat },
   { "worktree_add",    l_worktree_add },
   { "worktree_remove", l_worktree_remove },
   { "worktree_list",   l_worktree_list },

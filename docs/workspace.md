@@ -60,7 +60,7 @@ because git *is the safety net* (checkpoints, undo), and a safety net the agent
 can rewrite is not one. So the operations and their policy are fixed below that
 line:
 
-- `git.checkpoint`, `git.snapshot`, `git.restore`, `git.diff`,
+- `git.checkpoint`, `git.snapshot`, `git.restore`, `git.diff`, `git.diff_stat`,
   `git.worktree_add/remove/list`, `git.is_repo`, `git.current_branch`, and a
   `git.run` escape hatch. `git.snapshot(dir)` returns the working tree (tracked
   and untracked, minus ignored) as a tree sha and writes no ref; checkpoint is
@@ -69,6 +69,14 @@ line:
   checkout's own index (`git rev-parse --git-path index`, so linked worktrees
   work and the stat cache is reused) and is removed on every exit path.
   `tests/gitws.lua` runs all of this against a real repo and worktree.
+- `git.diff(dir, ref?, paths?)` is a two-tree diff: `ref` (default HEAD; an
+  unborn HEAD is the empty tree) against the same snapshot tree of the working
+  tree. Untracked files show as new, a checkpoint that captured untracked
+  files does not report them as deleted, and the user's index is never
+  written. `git.diff_stat(dir, ref?, opts?)` gives the
+  `--name-status` lines, or with `{numstat = true}` a table
+  `{ files = { {path, added, removed, binary} }, added, removed }`. Refs that
+  start with `-` are refused.
 - Policy in C: checkpoints only ever write hidden refs under `refs/boggart/`,
   never HEAD/branches/index; a checkpoint goes through a throwaway index so
   untracked files are captured (`git stash create` drops them, §4); worktrees are
