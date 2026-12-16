@@ -1600,6 +1600,18 @@ add_test(NAME thread_worktree
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(thread_worktree PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 
+# runjob: a headless coding job on a managed thread -- worktree, agent child
+# against a stand-in model, verify, collect, commit, cancel (lua/runjob.lua).
+set(_rj_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/runjob)
+set(_rj_tmp ${CMAKE_CURRENT_BINARY_DIR}/testtmp/runjob)
+file(MAKE_DIRECTORY ${_rj_home} ${_rj_tmp})
+add_test(NAME runjob
+  COMMAND ${CMAKE_COMMAND} -E env HOME=${_rj_home} TMPDIR=${_rj_tmp} GIT_CONFIG_NOSYSTEM=1
+    BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+    $<TARGET_FILE:boggart> --eval tests/runjob.lua
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(runjob PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+
 # bmux and terminal-server suites: tests/<name>.lua, run with
 # BOGGART_HOME=testhome/<name> and a 20s default timeout. One name per line.
 set(BOGGART_BMUX_SUITES)

@@ -1,0 +1,280 @@
+-- runjob.lua -- a headless coding job on a managed thread (lua/runjob.lua).
+--
+-- Real binary, real git, a stand-in Messages API (tests/fixtures/http/
+-- messages_server.py) playing a script:
+--
+--   * resolve_repo admits allowed roots and URL prefixes only (realpath, so a
+--     ../ escape is caught); a URL is cloned once into $BOGGART_HOME/repos
+--   * a job writes in its own worktree on a boggart/ branch; the source
+--     checkout stays clean; verify judges by exit code; PASS commits with the
+--     Boggart-Thread trailer; FAIL keeps the patch and does not commit; no
+--     verify command is UNVERIFIED
+--   * a patch over max_patch comes back as patch_ref, readable in chunks
+--     byte-identical
+--   * cancel stops the agent child and the tool process it started
+--   * two jobs on one repo get two worktrees
+--
+-- Needs BOGGART_TEST_BIN (CMake sets it), git and python3; exits 77 without.
+local json = require("json")
+local uv = require("uv")
+
+local passed, failed = 0, 0
+local function ok(c, name) if c then passed = passed + 1 else failed = failed + 1; io.write("FAIL: ", name, "\n") end end
+local function eq(a, b, name)
+  ok(a == b, string.format("%s (got %s, want %s)", name, tostring(a), tostring(b)))
+end
+local function q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+local function sh(cmd)
+  local p = io.popen(cmd .. " 2>&1; echo \"::$?\"")
+  local out = p:read("a"); p:close()
+  local body, code = out:match("^(.-)::(%d+)%s*$")
+  return ((body or out):gsub("%s+$", "")), tonumber(code)
+end
+local function read_file(p) local f = io.open(p, "rb"); if not f then return nil end local s = f:read("a"); f:close(); return s end
+local function write_file(p, s) local f = assert(io.open(p, "wb")); f:write(s); f:close() end
+
+local bin = os.getenv("BOGGART_TEST_BIN")
+if not (bin and bin ~= "" and package.config:sub(1, 1) == "/") then
+  io.write("runjob: skipped (needs BOGGART_TEST_BIN and a POSIX system)\n"); os.exit(77)
+end
+if select(2, sh("git --version")) ~= 0 or select(2, sh("python3 -c 1")) ~= 0 then
+  io.write("runjob: skipped (needs git and python3)\n"); os.exit(77)
+end
+
+local cwd = uv.cwd()
+local tmp = os.tmpname(); os.remove(tmp)
+assert(sys.mkdir_p(tmp .. "_rj"))
+local root = assert(uv.fs_realpath(tmp .. "_rj"))
+bog.userdir = root .. "/home"
+assert(sys.mkdir_p(bog.userdir))
+if bog.db then bog.db:close() end
+bog.db = nil
+bog.store.open()
+
+local runjob = require("runjob")
+local review = require("review")
+
+-- a one-commit repo under root/repos
+local allowed = root .. "/repos"
+local repo = allowed .. "/proj"
+assert(sys.mkdir_p(repo))
+local G = "git -C " .. q(repo) .. " "
+assert(select(2, sh(G .. "init -q -b main")) == 0)
+sh(G .. "config user.name t"); sh(G .. "config user.email t@example.invalid"); sh(G .. "config commit.gpgsign false")
+write_file(repo .. "/README", "hello\n")
+assert(select(2, sh(G .. "add README && " .. G .. "commit -q -m init")) == 0)
+local outside = root .. "/elsewhere"
+assert(sys.mkdir_p(outside))
+
+-- ---- resolve_repo -----------------------------------------------------------
+local policy = { roots = { allowed }, urls = { "file://" .. root .. "/bare/" } }
+local r1 = runjob.resolve_repo(repo, policy)
+ok(r1 and r1.path == repo and r1.base_default == "HEAD", "an allowed local repo resolves to its real path")
+local r2, e2 = runjob.resolve_repo(outside, policy)
+ok(r2 == nil and tostring(e2):find("not in the allowed roots", 1, true), "a repo outside the roots is refused")
+local r3, e3 = runjob.resolve_repo(allowed .. "/../elsewhere", policy)
+ok(r3 == nil and tostring(e3):find("not in the allowed roots", 1, true), "a ../ escape is refused (" .. tostring(e3) .. ")")
+local r4, e4 = runjob.resolve_repo("relative/path", policy)
+ok(r4 == nil and tostring(e4):find("absolute", 1, true), "a relative path is refused")
+local r5, e5 = runjob.resolve_repo("https://example.invalid/x.git", policy)
+ok(r5 == nil and tostring(e5):find("not in the allowed list", 1, true), "a URL outside the allow-list is refused")
+local r6 = runjob.resolve_repo("--upload-pack=x", policy)
+ok(r6 == nil, "an option-looking repo is refused")
+-- a URL: cloned once, fetched after
+assert(select(2, sh("git clone -q --bare " .. q(repo) .. " " .. q(root .. "/bare/proj.git"))) == 0)
+local url = "file://" .. root .. "/bare/proj.git"
+local u1, ue1 = runjob.resolve_repo(url, policy)
+ok(u1 and u1.url == url and u1.path:find(bog.userdir .. "/repos/proj-", 1, true) == 1,
+   "an allowed URL is cloned under BOGGART_HOME/repos (" .. tostring(u1 and u1.path or ue1) .. ")")
+ok(u1 and u1.base_default == "origin/HEAD", "a clone branches from origin/HEAD")
+local u2 = runjob.resolve_repo(url, policy)
+ok(u2 and u1 and u2.path == u1.path, "a second job on the URL reuses the clone")
+
+-- ---- the stand-in model -------------------------------------------------------
+local counter = 0
+local function server(script)
+  counter = counter + 1
+  local dir = root .. "/srv" .. counter
+  sys.mkdir_p(dir)
+  write_file(dir .. "/script.json", json.encode(script))
+  local p = io.popen(string.format("python3 %q %q 120 %q", cwd .. "/tests/fixtures/http/messages_server.py",
+    dir .. "/requests.jsonl", dir .. "/script.json"), "r")
+  local port = tonumber(p:read("l"))
+  local s = { port = port, p = p }
+  function s.stop()
+    pcall(http.request, { url = "http://127.0.0.1:" .. tostring(port) .. "/quit", method = "GET", timeout = 5 })
+    p:close()
+  end
+  s.env = { ANTHROPIC_API_KEY = "test-key", ANTHROPIC_BASE_URL = "http://127.0.0.1:" .. tostring(port) }
+  return s
+end
+local MODEL = "claude-test-local"
+local WRITER = { mode = "smart", headless = "deny",
+                 rules = { write = { ["*"] = "allow" }, edit = { ["*"] = "allow" }, bash = { ["*"] = "allow" } } }
+local function job_opts(srv, extra)
+  local o = { repo = repo, base = "HEAD", prompt = "make the change", task_id = "task-1", env = srv.env, bin = bin,
+              agent = { model = MODEL, perm_base = WRITER } }
+  for k, v in pairs(extra or {}) do o[k] = v end
+  return o
+end
+local function status_clean() return (sh(G .. "status --porcelain")) == "" end
+
+local function two_writes(tag)
+  return {
+    { tool_use = { id = "w1" .. tag, name = "write", input = { path = "new.txt", content = "new file " .. tag .. "\n" } } },
+    { tool_use = { id = "w2" .. tag, name = "write", input = { path = "README", content = "hello\nedited " .. tag .. "\n" } } },
+    { text = "done" } }
+end
+
+-- ---- PASS: worktree, branch, verify, commit -----------------------------------
+ok(status_clean(), "source repo clean before")
+do
+  local srv = server(two_writes("a"))
+  local events = {}
+  local res, err = runjob.run(job_opts(srv, { verify = { cmd = "true" }, on_event = function(ev) events[#events + 1] = ev.kind end }))
+  srv.stop()
+  ok(res ~= nil, "the job ran (" .. tostring(err) .. ")")
+  res = res or {}
+  ok(type(res.thread_id) == "string" and res.thread_id:match("^t_"), "result names the thread")
+  ok(type(res.branch) == "string" and res.branch:find("^boggart/"), "on a boggart/ branch: " .. tostring(res.branch))
+  ok(res.worktree and res.worktree ~= repo and res.worktree:find(bog.userdir .. "/worktrees/", 1, true) == 1,
+     "the worktree is under BOGGART_HOME/worktrees")
+  eq(res.verdict, "PASS", "verify true is PASS")
+  eq(res.ok, true, "ok on PASS (why: " .. tostring(res.why) .. ")")
+  eq(res.verify and res.verify.exit, 0, "verify exit 0 recorded")
+  eq(res.diff_stat and res.diff_stat.files, 2, "two files changed")
+  ok(type(res.patch) == "string" and res.patch:find("+++ b/new.txt", 1, true), "the patch has the new file")
+  ok(type(res.commit_sha) == "string" and #res.commit_sha >= 40, "a commit on PASS")
+  local msg = res.commit_sha and sh("git -C " .. q(res.worktree) .. " log -1 --format=%B " .. res.commit_sha) or ""
+  ok(msg:find("Boggart-Thread: " .. tostring(res.thread_id), 1, true), "the commit carries Boggart-Thread")
+  ok(msg:find("Boggart-Task: task-1", 1, true), "and Boggart-Task")
+  eq(res.head, res.commit_sha, "head is the commit")
+  ok(type(res.commits) == "table" and res.commits[1] == res.commit_sha, "commits lists it")
+  ok(res.base_sha and #res.base_sha >= 40, "base_sha recorded")
+  ok(res.transcript and math.type(res.transcript.session_id) == "integer", "transcript ref is a session id")
+  eq(read_file(repo .. "/new.txt"), nil, "the file is not in the source checkout")
+  eq(read_file(res.worktree .. "/new.txt"), "new file a\n", "the file is in the worktree")
+  ok(status_clean(), "source repo clean after")
+  local kinds = table.concat(events, ",")
+  ok(kinds:find("start", 1, true) == 1 and kinds:find("tool_call", 1, true) and kinds:find("end", 1, true),
+     "progress events start..tool_call..end: " .. kinds)
+  local row = require("threadstore").get(res.thread_id)
+  ok(row and row.managed and row.state == "done" and row.session_id == res.transcript.session_id,
+     "the thread row is managed, done, and names the session")
+end
+
+-- ---- FAIL keeps the patch, no commit ------------------------------------------
+do
+  local srv = server(two_writes("b"))
+  local res = runjob.run(job_opts(srv, { verify = { cmd = "false" } })) or {}
+  srv.stop()
+  eq(res.verdict, "FAIL", "verify false is FAIL")
+  eq(res.verify and res.verify.exit, 1, "exit 1 recorded")
+  eq(res.ok, false, "not ok")
+  eq(res.commit_sha, json.null, "no commit on FAIL")
+  ok(type(res.patch) == "string" and res.patch:find("+++ b/new.txt", 1, true), "the patch is still returned")
+end
+
+-- ---- UNVERIFIED, and pwd is the worktree ---------------------------------------
+do
+  local srv = server({ { text = "nothing to do" } })
+  local res = runjob.run(job_opts(srv, {})) or {}
+  srv.stop()
+  eq(res.verdict, "UNVERIFIED", "no verify command is UNVERIFIED")
+  eq(res.ok, false, "UNVERIFIED is not ok")
+  local srv2 = server({ { text = "ok" } })
+  local res2 = runjob.run(job_opts(srv2, { verify = "pwd" })) or {}
+  srv2.stop()
+  ok(res2.verify and tostring(res2.verify.tail):find(res2.worktree or "?", 1, true),
+     "verify runs in the worktree: " .. tostring(res2.verify and res2.verify.tail))
+  eq(res2.diff_stat and res2.diff_stat.files, 0, "no change, no files")
+  eq(res2.commit_sha, json.null, "nothing to commit on an empty change")
+end
+
+-- ---- a big patch comes back by reference --------------------------------------
+do
+  local big = string.rep("0123456789abcdef", 400) .. "\n"
+  local srv = server({ { tool_use = { id = "wb", name = "write", input = { path = "big.txt", content = big } } },
+                       { text = "done" } })
+  local res = runjob.run(job_opts(srv, { verify = "true", commit = "never", max_patch = 512 })) or {}
+  srv.stop()
+  ok(res.patch == nil and res.patch_truncated == true and type(res.patch_ref) == "table", "an oversized patch is a patch_ref")
+  local ref = res.patch_ref or {}
+  local parts, off = {}, 0
+  for _ = 1, 100 do
+    local chunk = runjob.read_artifact(res.thread_id, ref.name, off, 1000)
+    if not chunk then break end
+    parts[#parts + 1] = chunk.data
+    off = off + #chunk.data
+    if chunk.eof then break end
+  end
+  local whole = table.concat(parts)
+  eq(#whole, ref.bytes, "chunks add up to the advertised size")
+  eq(require("hash_c").sha256(whole), ref.sha256, "and to the advertised sha256")
+  local fresh = review.thread({ cwd = res.worktree, base = res.base_sha }, { max_bytes = 1e7 })
+  eq(whole, fresh and fresh.patch, "byte-identical to the worktree's diff")
+  eq(res.commit_sha, json.null, "commit=never does not commit")
+  ok(runjob.read_artifact(res.thread_id, "../../etc/passwd") == nil, "only known artifact names are served")
+end
+
+-- ---- cancel stops the child and its tool process -------------------------------
+do
+  local marker = root .. "/long-" .. tostring(math.random(1e9)) .. ".sh"
+  write_file(marker, "#!/bin/sh\nsleep 30\n")
+  sh("chmod +x " .. q(marker))
+  local srv = server({ { tool_use = { id = "b1", name = "bash", input = { command = marker } } }, { text = "never" } })
+  local saw_tool = false
+  local job = assert(runjob.start(job_opts(srv, { on_event = function(ev) if ev.kind == "tool_call" then saw_tool = true end end })))
+  local t0 = uv.now()
+  while not saw_tool and uv.now() - t0 < 15000 do uv.run("once") end
+  ok(saw_tool, "the agent reached the bash call")
+  -- give the tool a moment to start its process
+  local until_ = uv.now() + 500
+  while uv.now() < until_ do uv.run("nowait"); uv.sleep(20) end
+  ok(select(2, sh("pgrep -f " .. q(marker))) == 0, "the tool process is running")
+  local c0 = uv.now()
+  job:cancel("cancelled by test")
+  local res, why = job:wait()
+  ok(res == nil and why == "cancelled by test", "a cancelled job reports the reason")
+  ok(uv.now() - c0 < 4000, "cancel lands within the grace window (" .. (uv.now() - c0) .. " ms)")
+  local gone = false
+  for _ = 1, 30 do
+    if select(2, sh("pgrep -f " .. q(marker))) ~= 0 then gone = true; break end
+    uv.sleep(100)
+  end
+  ok(gone, "the tool's process is gone too")
+  ok(select(2, sh("kill -0 " .. tostring(job.pid))) ~= 0, "the agent child is gone")
+  srv.stop()
+end
+
+-- ---- two jobs, two worktrees -----------------------------------------------------
+do
+  local s1, s2 = server(two_writes("c")), server(two_writes("d"))
+  local j1 = assert(runjob.start(job_opts(s1, {})))
+  local seen_cwd
+  local j2 = assert(runjob.start(job_opts(s2, { agent = function(row)
+    seen_cwd = row.cwd
+    return { model = MODEL, perm_base = { mode = "smart", headless = "deny",
+             rules = { write = { [row.cwd .. "/**"] = "allow", ["*"] = "deny" } } } }
+  end })))
+  eq(seen_cwd, j2.worktree, "agent settings can be a function of the new thread")
+  ok(j1.worktree ~= j2.worktree and j1.thread.branch ~= j2.thread.branch, "concurrent jobs get distinct worktrees and branches")
+  local c1 = j1:wait(); local c2 = j2:wait()
+  ok(c1 and c1.ok and c2 and c2.ok, "both agents finished")
+  eq(read_file(j1.worktree .. "/new.txt"), "new file c\n", "job 1 wrote its own worktree")
+  eq(read_file(j2.worktree .. "/new.txt"), "new file d\n", "job 2 wrote its own worktree")
+  s1.stop(); s2.stop()
+end
+
+-- ---- refused up front --------------------------------------------------------------
+do
+  local j0, e0 = runjob.start({ repo = repo, prompt = "x", agent = function() return nil, "no profile" end })
+  ok(j0 == nil and tostring(e0):find("no profile", 1, true), "an agent function's refusal stops the job")
+  local j, e = runjob.start({ repo = repo })
+  ok(j == nil and tostring(e):find("prompt", 1, true), "a job needs a prompt")
+  local j2, e2 = runjob.start({ repo = outside, prompt = "x" })
+  ok(j2 == nil and tostring(e2):find("not a git repository", 1, true), "a non-repo is refused: " .. tostring(e2))
+end
+
+io.write(string.format("runjob: %d passed, %d failed\n", passed, failed))
+if failed > 0 then os.exit(1) end

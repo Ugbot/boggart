@@ -20,6 +20,7 @@
 --   h:result()  -> { out=, code=, timed_out=, truncated=,
 --                    out_path=, out_bytes= }   (the last two when spooled)
 --   h:kill()
+--   proc.kill_all(sig)  -- every child this process started and has not reaped
 --
 -- stdin is always /dev/null (NUL on Windows). On timeout the process group gets
 -- TERM, then KILL once grace_s (default 1) has passed with any member left; a
@@ -60,9 +61,24 @@ function Proc:kill(sig)
   if not ok then pcall(uv.process_kill, self.handle, sig or "sigterm") end
 end
 
+-- The children this process started and has not cleaned up yet. Each runs in
+-- its own process group, so a signal to ours never reaches them; a process
+-- that is being stopped (lua/runjob.lua's agent child on TERM) takes them down
+-- through kill_all. Weak keys: a handle dropped without cleanup is collected.
+M.live = setmetatable({}, { __mode = "k" })
+
+function M.kill_all(sig)
+  local n = 0
+  for h in pairs(M.live) do
+    if not h.done then h:kill(sig); n = n + 1 end
+  end
+  return n
+end
+
 function Proc:_cleanup()
   if self.cleaned then return end
   self.cleaned = true
+  M.live[self] = nil
   for _, h in ipairs({ self.stdout, self.stderr, self.timer, self.hard, self.handle }) do
     if h and not uv.is_closing(h) then pcall(uv.close, h) end
   end
@@ -273,6 +289,7 @@ function M.start(cmd, timeout_sec)
   end
 
   self.handle, self.pid = handle, pid
+  M.live[self] = true
   -- stderr folds into the same buffer, as sys.exec did: the model wants the
   -- diagnostics interleaved with the output, not separated.
   uv.read_start(self.stdout, on_read(self))
