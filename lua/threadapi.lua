@@ -85,6 +85,7 @@ local op_seq = 0
 local dirty = {}              -- thread id -> {dirty, files, at}
 local dirty_job = {}          -- thread id -> true while a refresh runs
 local dirty_seq = 0
+local diffsum = {}            -- thread id -> {files, added, removed, base_sha, merge_base, at}
 local last_activity = {}      -- thread id -> unix seconds of its newest event
 local sid_cache = {}          -- tostring(sid) -> thread id | false
 local running_job             -- id of the serve job whose turn is running
@@ -109,9 +110,12 @@ local function op_view(o)
 end
 
 -- ---- the event log -------------------------------------------------------------
+-- dropped: the newest seq trimmed off this list, so replay can tell "events
+-- were lost" from "this list starts later than the global seq" (a thread's
+-- log begins at its first event, not at 1).
 local function ring_push(list, item, cap)
   list[#list + 1] = item
-  if #list > cap then table.remove(list, 1) end
+  if #list > cap then list.dropped = table.remove(list, 1).seq end
 end
 
 local function broadcast(channel, name, payload)
@@ -139,14 +143,14 @@ local function record(tid, name, data)
   broadcast("threads", name, enc)
 end
 
--- Events since `since` from a log, as one JSON text. gap is true when the
--- oldest kept event is newer than since+1 (the client missed some for good).
+-- Events since `since` from a log, as one JSON text. gap is true when an
+-- event newer than since was trimmed from this log (the client missed some
+-- for good), or the reply was cut at max_bytes.
 local function replay(list, since, max_bytes)
   list = list or {}
   since = math.max(0, math.tointeger(tonumber(since) or 0) or 0)
   local parts, bytes = {}, 0
-  local first_kept = list[1] and list[1].seq or (seq + 1)
-  local gap = since > 0 and first_kept > since + 1
+  local gap = list.dropped ~= nil and since < list.dropped
   local start = #list + 1
   for i = #list, 1, -1 do
     if list[i].seq <= since then break end
@@ -188,24 +192,71 @@ local function thread_of(name, data)
   return nil
 end
 
--- ---- dirty: `git status` in a proc child, off the request ----------------------
+-- ---- dirty and diff: git in proc children, off the request -------------------
+-- Two cached facts per thread, refreshed after each turn and op, on open, on
+-- a read, and for every thread when serve starts:
+--   dirty  uncommitted changes against HEAD (`git status`)
+--   diff   the branch's change against base_sha, the way GET /threads/:id/diff
+--          counts it: the working tree, untracked files included, against
+--          merge-base(base_sha, HEAD), so it survives a commit (BMUX-144).
+--          Staged into a throwaway index so the thread's own index is untouched.
+local function shq(v) return "'" .. tostring(v):gsub("'", "'\\''") .. "'" end
+local function diff_script(base)
+  return table.concat({
+    "set -e",
+    "mb=$(git merge-base " .. shq(base) .. " HEAD)",
+    "idx=$(mktemp \"${TMPDIR:-/tmp}/boggart-idx.XXXXXX\")",
+    "trap 'rm -f \"$idx\"' EXIT",
+    "real=$(git rev-parse --git-path index)",
+    "if [ -f \"$real\" ]; then cp \"$real\" \"$idx\"; else rm -f \"$idx\"; GIT_INDEX_FILE=\"$idx\" git read-tree HEAD; fi",
+    "GIT_INDEX_FILE=\"$idx\" git add -A",
+    "printf '%s\\n' \"$mb\"",
+    "GIT_INDEX_FILE=\"$idx\" git -c core.quotepath=off diff --cached --numstat -z --no-renames \"$mb\"",
+  }, "\n")
+end
+local function parse_diff_summary(out)
+  local mb, rest = (out or ""):match("^(%x+)\n(.*)$")
+  if not mb then return nil end
+  local files, added, removed = 0, 0, 0
+  for rec in rest:gmatch("[^%z]+") do
+    local a, r = rec:match("^([%d%-]+)\t([%d%-]+)\t")
+    if a then
+      files = files + 1
+      added = added + (tonumber(a) or 0)
+      removed = removed + (tonumber(r) or 0)
+    end
+  end
+  return { files = files, added = added, removed = removed, merge_base = mb }
+end
+M.parse_diff_summary = parse_diff_summary
+
 local function refresh_dirty(id)
   if dirty_job[id] then dirty_job[id] = "again"; return end
   local row = TS().get(id)
   if not row or not row.cwd or row.state == "removed" or sys.stat(row.cwd) ~= "dir" then
-    dirty[id] = nil
+    dirty[id], diffsum[id] = nil, nil
     return
   end
   local sched = (bog and bog.sched) or require("sched")
+  local proc = require("proc")
   dirty_job[id] = true
   dirty_seq = dirty_seq + 1
   sched.add("threadapi:dirty:" .. id .. ":" .. dirty_seq, coroutine.create(function()
-    local okr, r = pcall(require("proc").run, { argv = { "git", "-C", row.cwd, "status",
+    local okr, r = pcall(proc.run, { argv = { "git", "-C", row.cwd, "status",
       "--porcelain", "-z", "--untracked-files=all" }, timeout_s = 30 })
     if okr and type(r) == "table" and r.code == 0 then
       local n = 0
       for _ in (r.out or ""):gmatch("[^%z]+") do n = n + 1 end
       dirty[id] = { dirty = n > 0, files = n, at = os.time() }
+    end
+    local base = row.base_sha or row.base or "HEAD"
+    local okd, d = pcall(proc.run, { cmd = diff_script(base), cwd = row.cwd, timeout_s = 60 })
+    if okd and type(d) == "table" and d.code == 0 then
+      local sum = parse_diff_summary(d.out)
+      if sum then
+        sum.base_sha, sum.at = base, os.time()
+        diffsum[id] = sum
+      end
     end
     local again = dirty_job[id] == "again"
     dirty_job[id] = nil
@@ -235,6 +286,9 @@ local function view(row)
   local d = dirty[row.id]
   if d then p.dirty, p.dirty_files, p.dirty_at = d.dirty, d.files, d.at
   else p.dirty = json.null end
+  local ds = diffsum[row.id]
+  p.diff = ds and { files = ds.files, added = ds.added, removed = ds.removed,
+    base_sha = ds.base_sha, merge_base = ds.merge_base, at = ds.at } or json.null
   p.active_turn = turn_view(active[row.id]) or json.null
   p.pending_approvals = #pending_for(row.session_id)
   p.op = op_view(op_of[row.id]) or json.null
@@ -321,9 +375,13 @@ local function start_op(row, kind, fn)
     return err(409, "turn_active", "a turn is " .. active[row.id].state .. " in this thread")
   end
   if op_of[row.id] then return err(409, "busy", "a " .. op_of[row.id].kind .. " is running for this thread") end
-  op_seq = op_seq + 1
-  local o = { id = "op_" .. op_seq, kind = kind, thread_id = row.id, state = "running", started_at = os.time() }
+  -- the id is taken once the op has started: a refusal (428, 403...) uses none
+  local o = { kind = kind, thread_id = row.id, state = "running", started_at = os.time() }
+  local function take_id()
+    if not o.id then op_seq = op_seq + 1; o.id = "op_" .. op_seq end
+  end
   local started, code, why = fn(function(res, c, w)
+    take_id()
     o.ended_at = os.time()
     if op_of[row.id] == o then op_of[row.id] = nil end
     if res then
@@ -338,7 +396,9 @@ local function start_op(row, kind, fn)
     refresh_dirty(row.id)
   end)
   if not started then return op_err(code, why) end
-  ops[o.id], op_of[row.id] = o, o
+  take_id()
+  ops[o.id] = o
+  if o.state == "running" then op_of[row.id] = o end
   if o.state == "running" then
     record(row.id, "thread:op_started", { thread_id = row.id, op = op_view(o) })
   end
@@ -396,7 +456,7 @@ local function routes(C)
       return a.id > b.id
     end)
     for _, t in ipairs(out) do
-      if t.dirty == json.null then refresh_dirty(t.id) end
+      if t.dirty == json.null or t.diff == json.null then refresh_dirty(t.id) end
     end
     return ok({ api = M.API, threads = arr(out) })
   end, "list threads: ?view=active|all|archived|settled|removed&repo=&state=&limit=")
@@ -422,6 +482,11 @@ local function routes(C)
     if not row then return op_err(code, why) end
     local warning = code
     local full = TS().get(row.id)
+    -- a fresh worktree is its base: nothing changed yet (the refresh below
+    -- confirms it off the loop)
+    dirty[row.id] = { dirty = false, files = 0, at = os.time() }
+    diffsum[row.id] = { files = 0, added = 0, removed = 0, base_sha = full.base_sha or full.base,
+      merge_base = full.base_sha, at = os.time() }
     bog.events.emit("thread:created", { thread_id = row.id, thread = view(full) })
     refresh_dirty(row.id)
     local text = b.prompt
@@ -513,7 +578,7 @@ local function routes(C)
     end
     pcall(TS().release, row.id, require("uv").os_getpid())
     local new = TS().set(row.id, { state = "removed" }) or row
-    dirty[row.id] = nil
+    dirty[row.id], diffsum[row.id] = nil, nil
     bog.events.emit("thread:removed", { thread_id = row.id, branch_kept = row.branch })
     bog.events.emit("thread:updated", { thread = T().public(new) })
     return ok({ api = M.API, thread = view(new) })
@@ -682,11 +747,20 @@ local handles = {}
 function M.start()
   M.stop()
   active, turns_by_job, finished, ops, op_of, dirty, dirty_job = {}, {}, {}, {}, {}, {}, {}
+  diffsum = {}
   last_activity, sid_cache, logs, global_log, seq, running_job = {}, {}, {}, {}, 0, nil
   epoch = (serve and serve.token and serve.token(6)) or tostring(os.time())
   local okl, rows = pcall(TS().list, { state = "running" })
   if okl then
     for _, r in ipairs(rows) do pcall(TS().set, r.id, { state = "idle" }) end
+  end
+  -- dirty and diff for every live thread, so the first list after a start
+  -- has them as soon as git answers
+  local oka, all = pcall(TS().list, {})
+  if oka then
+    for _, r in ipairs(all) do
+      if r.state ~= "removed" then refresh_dirty(r.id) end
+    end
   end
   local ev = bog.events
   handles[#handles + 1] = ev.on("serve:running", on_running, { desc = "threadapi: turn start", source = "threadapi.lua" })

@@ -79,6 +79,8 @@ dot segment gets `400`, never a file or another route.
   "dirty": true,
   "dirty_files": 1,
   "dirty_at": 1797446591,
+  "diff": {"files": 1, "added": 1, "removed": 0, "base_sha": "8e2da907…",
+           "merge_base": "8e2da907…", "at": 1797446591},
   "active_turn": null,
   "pending_approvals": 0,
   "op": null,
@@ -93,7 +95,18 @@ dot segment gets `400`, never a file or another route.
 - `dirty` is `null` until it is first known. It comes from a `git status` run
   in a background `proc` child, never on the request, and is refreshed after
   each open, turn, commit, push and GET of the thread. `dirty_at` says when it
-  was measured.
+  was measured. It counts uncommitted changes only, so it drops to `false`
+  after a commit.
+- `diff` summarises the branch's change against `base_sha`, counted the way
+  `GET /threads/:id/diff` counts it: the working tree, untracked files
+  included, against the merge-base of `base_sha` and HEAD. Committed work
+  still counts, so after a commit `dirty` is `false` while `diff.files` stays
+  the same. It is computed in a background `proc` child (a throwaway index, so
+  the thread's own index is untouched), refreshed with `dirty`, and for every
+  live thread when serve starts. A thread just opened has
+  `{files: 0, added: 0, removed: 0}` at once. `diff` is `null` only after a
+  serve start until git answers for that thread; `diff.at` says when it was
+  measured.
 - `active_turn` is a turn object (see below) or `null`. `op` is the commit or
   push in flight, or `null`.
 - `pending_approvals` counts the asks parked in this thread's session.
@@ -165,14 +178,31 @@ refuses them with `409 busy`.
 `approvals` is `park` (the default) or `headless`. With `park`, a gated tool
 call (perm `ask`) parks as an approval ask, shown in `GET .../approvals` and
 in the thread's events as `permission:ask`, and waits until it is answered
-through `POST .../approvals/:request_id` or the turn is cancelled. With
+through `POST .../approvals/:request_id`, the turn is cancelled, or the ask
+expires. With
 `headless`, asks resolve through `perm.headless_decision`
 (`BOGGART_HEADLESS_POLICY`), the same as other serve jobs.
+
+Turns run one at a time, so a parked ask is bounded: otherwise one unanswered
+ask would hold every other thread's turns, webhooks and workflow jobs. An ask
+expires after `BOGGART_SERVE_PARK_TIMEOUT` seconds (default 600), or after
+`BOGGART_SERVE_PARK_CONTENDED` seconds (default 60) once other work is waiting
+in the queue, both counted from when the ask was made. An expired ask counts
+as a reject: the tool call is refused, the turn goes on, and the thread's log
+carries `permission:resolved` with `decision: "expired"` and a `reason`
+(`timeout`, or `timeout: other work is queued`) plus
+`thread:approval_expired {thread_id, request_id, reason}`. Stopping the daemon
+(SIGTERM, POST /shutdown) cancels a parked turn instead of waiting on it.
 
 Cancel works on the thread's active turn. A queued turn is dropped before it
 starts. A running turn's actor is killed, any asks it parked are rejected, its
 transcript is repaired and saved, and the turn ends `cancelled`. `POST
 /cancel` (not thread-scoped) now cancels whichever turn is running.
+
+`POST /prompt {sid}` whose session belongs to a thread is that thread's prompt:
+it goes through the same checks (`409 turn_active`, `409 busy`, `409 conflict`)
+and shows up as the thread's `active_turn`. Its asks resolve headlessly, as a
+`sid` job's always did, unless the body says `"approvals": "park"`.
 
 ### Approvals
 
@@ -218,6 +248,8 @@ the route answers `202 {op}` and the result arrives as:
   running|done|failed, started_at, ended_at?, result?, error?, code?}`. A
   commit's `result` is `{sha, branch, files, message}`, a push's is `{remote,
   branch, sha}`.
+- Op ids are taken only once an op has started, so a refusal (`428`, `403`)
+  uses none.
 - the event `thread:committed` or `thread:pushed` (`{thread_id, op, result}`),
   or `thread:op_failed` (`{thread_id, op, kind, code, error}`).
 
@@ -266,7 +298,7 @@ row, or by the session the thread owns:
   `tool:refused`, plus `file:write` and `file:edit` while the thread's turn is
   running
 - approvals: `permission:ask`, `permission:resolved`,
-  `thread:approval_decided`
+  `thread:approval_decided`, `thread:approval_expired`
 - git: `thread:op_started`, `thread:committed`, `thread:pushed`,
   `thread:op_failed`
 
@@ -285,8 +317,11 @@ message` with
 ```
 
 After that, live events follow as `event: <name>` frames whose data is the
-event object. `gap: true` means some events after N are no longer kept, or did
-not fit in the 4 MiB first frame, so the client should refetch state.
+event object. `gap: true` means an event newer than N was trimmed from this
+log (the per-thread or all-threads ring), or the replay did not fit in the
+4 MiB first frame, so the client should refetch state. A thread's log starts
+at its first event: an N older than that, for example a `last_seq` taken from
+the all-threads feed before the thread existed, is not a gap.
 Live events are numbered after the replay's `last_seq`, so a client that skips
 events with `seq <= last_seq` gets no duplicates. The `events/log` routes
 return the same replay as plain JSON, for polling clients and tests.
@@ -297,19 +332,21 @@ Thread rows, sessions and worktrees live in the store and on disk, so after a
 restart `GET /threads` lists the same threads with their titles, pinned,
 settled and archived state, history, diff, branch and base. Rows a previous
 process left in `running` are reset to `idle`. Turns, ops, approval asks, the
-dirty cache and the event logs are in memory: they start empty under a new
+dirty and diff caches and the event logs are in memory: they start empty under a new
 `epoch`.
 
 ## Limits in threads/1
 
 - One working directory per process: turns run one at a time across all
-  threads. Sub-agents started inside a turn keep running if that turn is
-  cancelled, and a cancelled turn's in-flight model request is abandoned, not
-  aborted.
+  threads. Sub-agents started inside a turn, and `proc` children its tools
+  started, keep running if that turn is cancelled, and can still write into
+  the worktree for a moment; a cancelled turn's in-flight model request is
+  abandoned, not aborted.
 - Opening a thread, removing one and reading a diff use the `git` C capability
   (`lgit`), which runs git synchronously. These are bounded, local operations,
   but they do hold the loop while they run, until async lgit lands. Commit,
-  push and the dirty check never hold it.
+  push, the dirty check and the diff summary never hold it. DELETE runs its
+  own synchronous `git status` before removing a worktree.
 - Approval asks and turn history do not survive a restart (BSWARM-43 covers
   durable approvals).
 - No route reverts a turn or resumes an interrupted one yet (BMUX-145), and

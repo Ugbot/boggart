@@ -13,8 +13,9 @@
 -- {thread} accepted, the token banner and token file (BMUX-175), and a serve
 -- restart after which the threads, their history and their diff are back.
 --
--- Needs BOGGART_TEST_BIN (set by CMake), git, python3, curl and a POSIX shell;
--- skips (77) without them.
+-- Needs BOGGART_TEST_BIN (set by CMake), git, python3, curl and a POSIX shell.
+-- Skips (77) only off POSIX or when run outside CMake; on a POSIX host a missing
+-- tool is a failure, so CI without python3 or curl cannot pass silently.
 local json = require("json")
 
 local fails = 0
@@ -28,9 +29,15 @@ local function has(cmd)
   local p = io.popen("command -v " .. cmd .. " 2>/dev/null"); if not p then return false end
   local s = p:read("l"); p:close(); return s ~= nil and s ~= ""
 end
-if not (bin and bin ~= "" and posix and has("python3") and has("curl") and has("git")) then
-  io.write("serve_threads_api: skipped (needs BOGGART_TEST_BIN, git, python3, curl, a POSIX shell)\n")
+if not (bin and bin ~= "" and posix) then
+  io.write("serve_threads_api: skipped (needs BOGGART_TEST_BIN and a POSIX shell)\n")
   os.exit(77)
+end
+for _, tool in ipairs({ "python3", "curl", "git" }) do
+  if not has(tool) then
+    io.write("FAIL serve_threads_api: " .. tool .. " is required and was not found on PATH\n")
+    os.exit(1)
+  end
 end
 
 local function q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
@@ -170,6 +177,7 @@ local result_ok, err = xpcall(function()
   ck(tostring(A.branch):find("^boggart/alpha%-work%-"), "A is on a new boggart/ branch (" .. tostring(A.branch) .. ")")
   eq(A.base, "main", "A's base")
   ck(type(A.cwd) == "string" and sys.stat(A.cwd) == "dir" and A.cwd ~= repo, "A has its own worktree")
+  ck(type(A.diff) == "table" and A.diff.files == 0 and A.diff.added == 0, "a new thread's diff summary is there at once, empty")
   s, b = http("POST", "/threads", { repo = repo, task = "bravo task" })
   eq(s, 201, "open B from a task")
   local B = type(b) == "table" and b.thread or {}
@@ -234,6 +242,19 @@ local result_ok, err = xpcall(function()
     ck((la.last_activity or 0) > 0, "list carries last activity")
     eq(la.turns, 1, "one turn checkpointed")
   end
+  -- BMUX-144: the diff summary against base_sha
+  local ld = wait_for(function()
+    local st, bb = http("GET", "/threads")
+    if st ~= 200 then return nil end
+    for _, x in ipairs(bb.threads) do
+      if x.id == A.id and type(x.diff) == "table" and x.diff.files == 1 then return x end
+    end
+  end, 100)
+  ck(ld ~= nil, "GET /threads shows diff.files=1 for A")
+  if ld then
+    eq(ld.diff.added, 1, "diff.added"); eq(ld.diff.removed, 0, "diff.removed")
+    eq(ld.diff.base_sha, A.base_sha, "diff is against base_sha")
+  end
 
   -- ---- diff -------------------------------------------------------------------------
   s, b = http("GET", "/threads/" .. A.id .. "/diff")
@@ -291,6 +312,7 @@ local result_ok, err = xpcall(function()
   s, b = http("POST", "/threads/" .. A.id .. "/commit", { message = "add hello", confirm = true })
   eq(s, 202, "commit accepted")
   local op = type(b) == "table" and b.op or {}
+  eq(op.id, "op_1", "the refused commit used no op id")
   local done = wait_for(function()
     local st, bb = http("GET", "/threads/" .. A.id .. "/ops/" .. tostring(op.id))
     return st == 200 and bb.op.state ~= "running" and bb.op
@@ -298,6 +320,11 @@ local result_ok, err = xpcall(function()
   eq(done and done.state, "done", "commit finished [" .. oneline(done and done.error) .. "]")
   local body = sh("git -C " .. q(A.cwd) .. " log -1 --format=%B")
   ck(body:find("add hello", 1, true) and body:find("Boggart-Thread: " .. A.id, 1, true), "the commit carries the trailer")
+  local committed = wait_for(function()
+    local x = thread(A.id)
+    return x and x.dirty == false and type(x.diff) == "table" and x.diff.files == 1 and x
+  end, 100)
+  ck(committed ~= nil, "after the commit A is clean but its diff against base still has 1 file")
   s, b = http("POST", "/threads/" .. A.id .. "/push", { confirm = true })
   eq(s, 202, "push accepted")
   op = type(b) == "table" and b.op or {}
@@ -327,6 +354,13 @@ local result_ok, err = xpcall(function()
     "B's turn is running")
   eq((http("POST", "/threads/" .. B.id .. "/prompt", { text = "again" })), 409, "concurrent prompt to B -> 409")
   eq((http("POST", "/prompt", { text = "again", thread = B.id })), 409, "POST /prompt {thread} obeys the same rule")
+  local bsid = (thread(B.id) or {}).sid
+  ck(bsid ~= nil, "B has a session while its turn runs")
+  s, b = http("POST", "/prompt", { text = "again", sid = bsid })
+  eq(s, 409, "POST /prompt {sid} of a thread's session goes through the thread's door")
+  eq(type(b) == "table" and b.code, "turn_active", "with code turn_active")
+  s, b = http("GET", "/threads/" .. B.id .. "/events/log?since=1")
+  eq(type(b) == "table" and b.gap, false, "a since older than the thread's first event is not a gap")
   eq((http("POST", "/threads/" .. B.id .. "/commit", { message = "x", confirm = true })), 409, "commit during a turn -> 409")
   eq((http("POST", "/threads/" .. A.id .. "/cancel", {})), 409, "cancel with no active turn -> 409")
   s, b = http("POST", "/threads/" .. B.id .. "/cancel", { turn = turnB.id })
@@ -396,6 +430,12 @@ local result_ok, err = xpcall(function()
   ck(hist:find("create hello.txt", 1, true) and hist:find("made hello", 1, true), "A's history survives")
   s, b = http("GET", "/threads/" .. A.id .. "/diff?format=stat")
   ck(s == 200 and b.files[1] and b.files[1].path == "hello.txt", "A's diff survives (committed, still against base)")
+  ck(wait_for(function()
+    local st, bb = http("GET", "/threads")
+    for _, x in ipairs(st == 200 and bb.threads or {}) do
+      if x.id == A.id and type(x.diff) == "table" and x.diff.files == 1 then return true end
+    end
+  end, 100), "after a restart the list has A's diff summary again")
   s, b = http("POST", "/threads/" .. A.id .. "/prompt", { text = "after restart please" })
   eq(s, 202, "A takes a prompt after the restart")
   ck(idle(A.id) ~= nil, "and finishes it")

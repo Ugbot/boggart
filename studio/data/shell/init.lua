@@ -467,7 +467,7 @@ command.add(nil, {
     local control = require "control"
     if not control.server then core.log("service: off"); return end
     core.log("service: %s  %d event client(s)%s", control.url(),
-      control.server:clients(), control.token and "  [token set]" or "")
+      control.server:clients(), control.client_token and control.client_token() ~= nil and "  [token set]" or "")
   end,
   ["service:copy-url"] = function()
     local control = require "control"

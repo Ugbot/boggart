@@ -334,6 +334,17 @@ M.route("POST", "/prompt", function(req)
   if sid ~= nil and type(sid) ~= "string" and math.type(sid) ~= "integer" then
     return err(400, "`sid` must be a session id")
   end
+  if sid ~= nil then
+    -- a session that belongs to a thread is that thread: its turn goes through
+    -- the same door (one active turn, no turn while a commit or push runs).
+    -- A sid job always resolved asks headlessly; it still does unless the
+    -- caller asks to park them.
+    local okb, row = pcall(require("threadstore").by_session, tonumber(sid) or sid)
+    if okb and row then
+      return require("threadapi").prompt_thread(row, text,
+        { source = "http", approvals = body.approvals or "headless" })
+    end
+  end
   return ok({ accepted = true, id = M.enqueue_prompt(text, "http", { sid = sid }) })
 end, "queue a prompt as a turn (async; watch /events for the result); `sid` picks the session, `thread` a thread")
 
@@ -563,7 +574,7 @@ end
 
 -- Trusted host-only retrieval; never exposed by routes or event payloads.
 function M.client_token() return client_token end
-function M.token_file() return token_file end
+function M.credential_file() return token_file end
 
 function M.url()
   if not M.server then return nil end

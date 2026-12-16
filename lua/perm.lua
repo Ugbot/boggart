@@ -595,6 +595,7 @@ function M.track(rec, opts)
   local ev = events_mod()
   rec.request_id = rec.request_id or ("perm:" .. ask_serial)
   rec.session = rec.session or opts.session or (ev and ev.session_id())
+  rec.asked_at = rec.asked_at or M.clock()
   M.pending[rec.request_id] = rec
   if ev and ev.any("permission:ask") then
     local input = {}
@@ -612,8 +613,22 @@ function M.settle(rec)
   local ev = events_mod()
   if ev then
     ev.emit("permission:resolved", { session = rec.session, request_id = rec.request_id,
-      decision = rec.decision })
+      decision = rec.decision, reason = rec.reason })
   end
+end
+-- Seconds on a monotonic clock; asked_at and every park deadline use it.
+function M.clock()
+  local okuv, uv = pcall(require, "uv")
+  if okuv and type(uv) == "table" and uv.hrtime then return uv.hrtime() / 1e9 end
+  return os.time()
+end
+-- Give up on a parked ask nobody answered: it counts as a reject. The waiter
+-- settles it, so permission:resolved still goes out (decision "expired" and
+-- the reason). Returns false when someone already decided it.
+function M.expire(rec, reason)
+  if not rec or rec.decision ~= nil then return false end
+  rec.decision, rec.reason = "expired", reason or "timeout"
+  return true
 end
 -- Resolve a parked approval from anywhere (a remote client). decision is
 -- approve | reject | expired (expired counts as reject).

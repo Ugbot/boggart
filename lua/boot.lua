@@ -1679,7 +1679,7 @@ elseif bog.mode == "serve" then
   local tok = control.client_token()
   if tok and not boggart.socket then
     io.write("token: " .. tok .. "\n")
-    if control.token_file() then io.write("token file: " .. control.token_file() .. "\n") end
+    if control.credential_file() then io.write("token file: " .. control.credential_file() .. "\n") end
     io.write("console: " .. url .. "/console/#token=" .. tok .. "\n")
   elseif boggart.socket then
     io.write("socket: " .. tostring(boggart.socket) .. "\n")
@@ -1732,6 +1732,21 @@ elseif bog.mode == "serve" then
   -- agent, and because it never returns, sched.run keeps the loop turning, so
   -- the C listener keeps accepting while a turn is in flight.
   local proc = require "proc"
+  -- A parked ask is bounded (BMUX-144 review): the queue is serial, so a turn
+  -- waiting on an approval nobody gives would hold every other thread's turns,
+  -- webhooks and workflow jobs behind it for ever. An ask expires (counts as a
+  -- reject, permission:resolved says decision "expired") after
+  -- BOGGART_SERVE_PARK_TIMEOUT seconds (default 600), or after
+  -- BOGGART_SERVE_PARK_CONTENDED seconds (default 60) once other work is
+  -- waiting in the queue; both measured from when the ask was made.
+  local function seconds(name, default)
+    local v = tonumber(os.getenv(name) or "")
+    if v and v > 0 then return v end
+    return default
+  end
+  local park_timeout = seconds("BOGGART_SERVE_PARK_TIMEOUT", 600)
+  local park_contended = math.min(park_timeout, seconds("BOGGART_SERVE_PARK_CONTENDED", 60))
+  local perm = require "perm"
   local co = coroutine.create(function()
     while not stop do
       local job = table.remove(queue, 1)
@@ -1784,10 +1799,10 @@ elseif bog.mode == "serve" then
             local hooks = {}
             if job.approvals == "park" then
               -- parked: perm.track announces permission:ask; the decision
-              -- arrives through perm.resolve
-              hooks.on_ask = function() end
+              -- arrives through perm.resolve, or the park deadline below
+              hooks.on_ask = function(rec) rec.serve_job = job.id end
             end
-            local opts = require("perm").turn_opts({}, hooks)
+            local opts = perm.turn_opts({}, hooks)
             if opts.checkpoint == nil then
               opts.checkpoint = function() pcall(bog.save_session) end
             end
@@ -1799,11 +1814,37 @@ elseif bog.mode == "serve" then
           turn.done = true
         end))
         local cancelled = false
+        -- Which parked asks are this turn's: the queue is serial, so every ask
+        -- made since the turn started (its sub-agents' too) belongs to it.
+        local turn_t0 = perm.clock()
+        local function owned(rec)
+          if rec.decision ~= nil then return false end
+          if rec.serve_job ~= nil then return rec.serve_job == job.id end
+          if S and rec.session ~= nil and tostring(rec.session) == tostring(S.id) then return true end
+          return (rec.asked_at or 0) >= turn_t0
+        end
         while not turn.done do
-          if control.cancel_requested(job.id) then
+          if stop or control.cancel_requested(job.id) then
+            -- a cancel, or the daemon stopping (SIGTERM, POST /shutdown):
+            -- a turn parked on an ask must not keep the process alive
             cancelled = true
             pcall(bog.sched.kill, turn_actor)
             break
+          end
+          local now, contended = perm.clock(), #queue > 0
+          local limit = contended and park_contended or park_timeout
+          for rid, rec in pairs(perm.pending) do
+            if owned(rec) and now - (rec.asked_at or now) >= limit then
+              local reason = contended and "timeout: other work is queued" or "timeout"
+              if perm.expire(rec, reason) then
+                bog.events.emit("serve:ask_expired", { id = job.id, thread_id = job.thread_id,
+                  request_id = rid, reason = reason, waited_s = math.floor(now - (rec.asked_at or now)) })
+                if job.thread_id then
+                  bog.events.emit("thread:approval_expired", { thread_id = job.thread_id,
+                    request_id = rid, reason = reason })
+                end
+              end
+            end
           end
           proc.sleep(0.05)
         end
@@ -1811,10 +1852,9 @@ elseif bog.mode == "serve" then
         control.running_job = nil
         if cancelled then
           -- Asks the dropped turn parked can never be answered now.
-          local perm = require("perm")
           for _, rec in pairs(perm.pending) do
-            if rec.decision == nil and S and rec.session ~= nil and tostring(rec.session) == tostring(S.id) then
-              rec.decision = "reject"
+            if owned(rec) then
+              rec.decision, rec.reason = "reject", stop and "stopping" or "cancelled"
               pcall(perm.settle, rec)
             end
           end
