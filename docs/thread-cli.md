@@ -20,8 +20,8 @@ serve, and picks the serve in this order:
 2. `--url http://HOST:PORT`, or `BOGGART_SERVE_URL`: a serve on TCP. The token
    comes from `--token`, then `BOGGART_SERVE_TOKEN`, then the token file that
    serve writes for a generated token (`$BOGGART_HOME/serve/<port>.token`).
-   The token file records the host the serve is bound to, and its token is
-   sent only to the listener that wrote it: a loopback `HOST` (`127.x.x.x`,
+   The serve records the host it is bound to beside the token file
+   (`<port>.host`), and the token is sent only to the listener that wrote it: a loopback `HOST` (`127.x.x.x`,
    `::1`, `localhost`) that is the same host (or the matching loopback of a
    `0.0.0.0` / `::` bind) on the same port. It is never sent to a
    non-loopback host, and not to `[::1]:PORT` for a serve bound to
@@ -30,7 +30,7 @@ serve, and picks the serve in this order:
    the request goes out unauthenticated and a guarded serve answers `401`.
 3. A running serve found by its token file. A serve that generated its own
    token keeps it in `$BOGGART_HOME/serve/<port>.token` while it runs. The CLI
-   tries each one, newest first, on the loopback host recorded in the file,
+   tries each one, newest first, on the loopback host recorded in `<port>.host`,
    and uses the first that answers `GET /health`. A serve bound to a
    non-loopback address is not found this way.
 4. Otherwise, **in-process**. The CLI starts the serve core in its own process:

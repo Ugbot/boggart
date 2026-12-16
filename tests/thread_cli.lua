@@ -274,8 +274,8 @@ local result_ok, err = xpcall(function()
   eq((cli("list --url http://127.0.0.1:1")), 6, "an unreachable --url -> 6")
   -- BMUX-228: the token file names the host it was written for, and its
   -- token goes only to that listener (host AND port), never elsewhere.
-  local tf = read_file(root .. "/bh/serve/" .. tostring(port) .. ".token") or ""
-  ck(tf:find("\nhost 127.0.0.1\n", 1, true), "the token file records the bound host [" .. oneline(tf:gsub("^%S+", "<token>")) .. "]")
+  local hf = read_file(root .. "/bh/serve/" .. tostring(port) .. ".host") or ""
+  eq(hf, "127.0.0.1\n", "<port>.host beside the token file records the bound host")
   rc, out = cli("list --url http://localhost:" .. tostring(port))
   ck(rc == 0 and out:find(B.id, 1, true), "--url http://localhost:PORT is the same listener and gets the token")
   -- a listener on [::1] at the serve's port is another listener: no token
@@ -329,6 +329,7 @@ for _ in range(2):  # GET /health, then GET /threads
   ck(not tc.token_file_matches("example.com", nil), "token file: never to a name")
   eq((cli("list --local --socket /tmp/x")), 2, "--local with --socket -> 2")
   stop_serve()
+  eq(sys.stat(root .. "/bh/serve/" .. tostring(port) .. ".host"), nil, "the host file is removed on stop")
 end, debug.traceback)
 
 stop_serve()

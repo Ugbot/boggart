@@ -27,6 +27,7 @@ M.server = nil
 M.routes = {}
 local client_token
 local token_file               -- $BOGGART_HOME/serve/<port>.token while serving (BMUX-175)
+local host_file                -- $BOGGART_HOME/serve/<port>.host: the bound host (BMUX-228)
 
 -- ---------------------------------------------------------------------------
 -- helpers
@@ -531,8 +532,9 @@ function M.start(opts)
   -- A generated TCP token is the only key to this listener: write it where a
   -- local client can read it (0600 in a 0700 directory) and remove it on stop.
   -- A token the caller supplied is theirs to keep, and a unix socket needs none.
-  -- The second line records the host it is bound to, so a client attaches the
-  -- token only to the listener that wrote it (host AND port, BMUX-228).
+  -- Beside it, <port>.host records the host it is bound to, so a client
+  -- attaches the token only to the listener that wrote it (host AND port,
+  -- BMUX-228). The token file stays the bare token: scripts read it as is.
   if token and not opts.token and not os.getenv("BOGGART_SERVE_TOKEN") and not opts.socket and bog.userdir then
     local dir = bog.userdir .. "/serve"
     pcall(sys.mkdir_p, dir)
@@ -542,8 +544,16 @@ function M.start(opts)
     local f = io.open(path, "w")
     if f then
       pcall(sys.chmod, path, 384)         -- 0600, before the token is written
-      f:write(token, "\n", "host ", tostring(host), "\n"); f:close()
+      f:write(token, "\n"); f:close()
       token_file = path
+      local hpath = dir .. "/" .. tostring(srv:port()) .. ".host"
+      os.remove(hpath)
+      local hf = io.open(hpath, "w")
+      if hf then
+        pcall(sys.chmod, hpath, 384)
+        hf:write(tostring(host), "\n"); hf:close()
+        host_file = hpath
+      end
     end
   end
   local url = opts.socket and 'http://localhost' or string.format("http://%s:%d", host, srv:port())
@@ -557,6 +567,7 @@ function M.stop()
   remove_bridge()
   pcall(require("threadapi").stop)
   if token_file then os.remove(token_file); token_file = nil end
+  if host_file then os.remove(host_file); host_file = nil end
   if M.journal then M.journal:close();M.journal=nil end
   deferred.revoke(client_binding)
   if M.fleet then M.fleet:close();M.fleet=nil end

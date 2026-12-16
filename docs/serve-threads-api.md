@@ -30,8 +30,10 @@ breaking change gets a new version string, documented here.
   needs `Authorization: Bearer <token>`. A missing or wrong token gets `401`.
   When serve generates the token itself (no `--token`, no
   `BOGGART_SERVE_TOKEN`), it prints the token, writes it to
-  `$BOGGART_HOME/serve/<port>.token` (file 0600, directory 0700) and removes
-  the file on stop. On a unix socket the socket's directory permissions are the
+  `$BOGGART_HOME/serve/<port>.token` (file 0600, directory 0700), with the
+  host it is bound to in `<port>.host` beside it, and removes both on stop.
+  `boggart thread` sends that token only to the same loopback host and port
+  (docs/thread-cli.md). On a unix socket the socket's directory permissions are the
   auth.
 - Requests and responses are JSON (`content-type: application/json`). A body
   that is not a JSON object gets `400`.

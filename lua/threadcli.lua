@@ -145,15 +145,19 @@ local function interactive()
 end
 
 -- ---- the connection --------------------------------------------------------------
--- The token file a serve writes for its generated token: line 1 the token,
--- line 2 "host <bound host>" (older serves wrote only line 1).
-local function read_token_file(path)
+-- The token file a serve writes for its generated token (<port>.token, the
+-- bare token) and the host it is bound to (<port>.host beside it; nil for a
+-- serve that predates it).
+local function first_word(path)
   local f = io.open(path, "r")
   if not f then return nil end
-  local tok = (f:read("l") or ""):match("^%s*(%S+)%s*$")
-  local host = (f:read("l") or ""):match("^host%s+(%S+)%s*$")
-  f:close()
-  return tok, host
+  local s = f:read("l"); f:close()
+  return s and s:match("^%s*(%S+)%s*$")
+end
+local function read_token_file(path)
+  local tok = first_word(path)
+  if not tok then return nil end
+  return tok, first_word((path:gsub("%.token$", ".host")))
 end
 
 local function is_loopback(h)
