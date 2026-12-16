@@ -60,8 +60,15 @@ because git *is the safety net* (checkpoints, undo), and a safety net the agent
 can rewrite is not one. So the operations and their policy are fixed below that
 line:
 
-- `git.checkpoint`, `git.restore`, `git.diff`, `git.worktree_add/remove/list`,
-  `git.is_repo`, `git.current_branch`, and a `git.run` escape hatch.
+- `git.checkpoint`, `git.snapshot`, `git.restore`, `git.diff`,
+  `git.worktree_add/remove/list`, `git.is_repo`, `git.current_branch`, and a
+  `git.run` escape hatch. `git.snapshot(dir)` returns the working tree (tracked
+  and untracked, minus ignored) as a tree sha and writes no ref; checkpoint is
+  snapshot plus `commit-tree` and `update-ref`.
+- The throwaway index lives in a private `mkdtemp` directory, is seeded from the
+  checkout's own index (`git rev-parse --git-path index`, so linked worktrees
+  work and the stat cache is reused) and is removed on every exit path.
+  `tests/gitws.lua` runs all of this against a real repo and worktree.
 - Policy in C: checkpoints only ever write hidden refs under `refs/boggart/`,
   never HEAD/branches/index; a checkpoint goes through a throwaway index so
   untracked files are captured (`git stash create` drops them, §4); worktrees are

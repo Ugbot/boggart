@@ -101,16 +101,21 @@ static int git_exec(const char *cwd, char *const *argv, const char *extra_env,
   proc.data = &run;
 
   /* Build the child environment: inherit ours, optionally add one entry. NULL
-   * env means "inherit" in libuv, so we only build a vector when overriding. */
+   * env means "inherit" in libuv, so we only build a vector when overriding.
+   * An inherited entry with the same name is dropped, so the override is the
+   * only one the child sees (getenv would otherwise pick whichever is first). */
   char **child_env = NULL;
   if (extra_env) {
     extern char **environ;
-    size_t n = 0;
+    const char *eq = strchr(extra_env, '=');
+    size_t keylen = eq ? (size_t)(eq - extra_env) + 1 : strlen(extra_env);
+    size_t n = 0, k = 0;
     while (environ[n]) n++;
     child_env = (char **)malloc((n + 2) * sizeof(char *));
-    for (size_t i = 0; i < n; i++) child_env[i] = environ[i];
-    child_env[n] = (char *)extra_env;
-    child_env[n + 1] = NULL;
+    for (size_t i = 0; i < n; i++)
+      if (strncmp(environ[i], extra_env, keylen) != 0) child_env[k++] = environ[i];
+    child_env[k] = (char *)extra_env;
+    child_env[k + 1] = NULL;
   }
 
   memset(&opts, 0, sizeof opts);
@@ -231,6 +236,124 @@ static int l_current_branch(lua_State *L) {
   return 1;
 }
 
+/* ---- snapshot_tree: the working tree as a tree object ----------------------
+ *
+ * Stage the whole working tree (tracked + untracked, honouring .gitignore) into
+ * a throwaway index and write a tree from it, without touching the user's own
+ * index. Shared by git.checkpoint and git.snapshot.
+ *
+ *   - The throwaway index lives in a private mkdtemp directory under the OS temp
+ *     dir, as <dir>/index. A directory rather than mkstemp: git refuses a
+ *     0-byte index ("index file smaller than expected"), so the file must be
+ *     absent or a real index, never an empty placeholder.
+ *   - It is seeded with a copy of the real index (found with `git rev-parse
+ *     --git-path index`, which is right for linked worktrees too), so git reuses
+ *     the stat cache instead of rehashing every tracked file. No real index
+ *     (fresh repo) -> start absent. If the seeded add fails (say, a split index
+ *     the copy cannot stand alone from) it retries once from an absent index.
+ *   - The index and the directory are removed on every path out.
+ *
+ * Returns 0 and fills tree (40 hex) on success; -1 and a message in err. */
+
+/* cwd-relative git output (".git/index") made absolute against the directory
+ * the command ran in. */
+static void path_join(char *dst, size_t cap, const char *dir, const char *rel) {
+  int absolute = rel[0] == '/' || rel[0] == '\\' ||
+                 (rel[0] && rel[1] == ':' && (rel[2] == '/' || rel[2] == '\\'));
+  if (absolute) snprintf(dst, cap, "%s", rel);
+  else snprintf(dst, cap, "%s/%s", dir, rel);
+}
+
+static void snap_cleanup(const char *idx, const char *tmpdir) {
+  uv_fs_t req;
+  if (idx[0]) { uv_fs_unlink(NULL, &req, idx, NULL); uv_fs_req_cleanup(&req); }
+  if (tmpdir[0]) { uv_fs_rmdir(NULL, &req, tmpdir, NULL); uv_fs_req_cleanup(&req); }
+}
+
+static int snapshot_tree(const char *dir, char tree[80], char *err, size_t errlen) {
+  char base[1024];
+  size_t baselen = sizeof base;
+  char tmpdir[1100] = "", idx[1200] = "", envidx[1300], realidx[2048] = "";
+  gbuf out; long code = -1;
+  uv_fs_t req;
+  int rc, seeded;
+
+  tree[0] = '\0';
+  if (errlen) err[0] = '\0';
+
+  /* (a) a private directory for the throwaway index */
+  if (uv_os_tmpdir(base, &baselen) != 0) snprintf(base, sizeof base, "/tmp");
+  { char tmpl[1100];
+    snprintf(tmpl, sizeof tmpl, "%s/bog-snap-XXXXXX", base);
+    rc = uv_fs_mkdtemp(NULL, &req, tmpl, NULL);
+    if (rc < 0) {
+      uv_fs_req_cleanup(&req);
+      snprintf(err, errlen, "could not create a temp index dir in %s: %s", base, uv_strerror(rc));
+      return -1;
+    }
+    snprintf(tmpdir, sizeof tmpdir, "%s", req.path);
+    uv_fs_req_cleanup(&req); }
+  snprintf(idx, sizeof idx, "%s/index", tmpdir);
+  snprintf(envidx, sizeof envidx, "GIT_INDEX_FILE=%s", idx);
+
+  /* (b) seed from the real index, wherever this checkout keeps it */
+  { char *a[] = { "git", "rev-parse", "--git-path", "index", NULL };
+    memset(&out, 0, sizeof out);
+    if (git_exec(dir, a, NULL, &out, &code) != 0 || code != 0) {
+      chomp(&out);
+      snprintf(err, errlen, "not a git work tree: %s", out.data ? out.data : "");
+      free(out.data); snap_cleanup(idx, tmpdir); return -1; }
+    chomp(&out);
+    path_join(realidx, sizeof realidx, dir, out.data ? out.data : "");
+    free(out.data); }
+  rc = uv_fs_copyfile(NULL, &req, realidx, idx, 0, NULL);
+  uv_fs_req_cleanup(&req);
+  seeded = (rc == 0);
+
+  /* (c) stage everything, then write the tree */
+  for (;;) {
+    char *a[] = { "git", "add", "-A", NULL };
+    memset(&out, 0, sizeof out);
+    if (git_exec(dir, a, envidx, &out, &code) == 0 && code == 0) { free(out.data); break; }
+    if (seeded) {  /* retry once from an absent index */
+      free(out.data);
+      uv_fs_unlink(NULL, &req, idx, NULL); uv_fs_req_cleanup(&req);
+      seeded = 0;
+      continue;
+    }
+    chomp(&out);
+    snprintf(err, errlen, "stage failed: %s", out.data ? out.data : "");
+    free(out.data); snap_cleanup(idx, tmpdir); return -1;
+  }
+  { char *a[] = { "git", "write-tree", NULL };
+    memset(&out, 0, sizeof out);
+    if (git_exec(dir, a, envidx, &out, &code) != 0 || code != 0) {
+      chomp(&out);
+      snprintf(err, errlen, "write-tree failed: %s", out.data ? out.data : "");
+      free(out.data); snap_cleanup(idx, tmpdir); return -1; }
+    chomp(&out);
+    snprintf(tree, 80, "%s", out.data ? out.data : "");
+    free(out.data); }
+
+  /* (d) nothing left behind */
+  snap_cleanup(idx, tmpdir);
+  if (!tree[0]) { snprintf(err, errlen, "write-tree returned no tree"); return -1; }
+  return 0;
+}
+
+/* git.snapshot(dir) -> tree | nil, err
+ * The working tree (tracked + untracked, minus ignored) as a tree object: no
+ * ref written, the user's index untouched. */
+static int l_snapshot(lua_State *L) {
+  const char *dir = repo_dir(L, 1);
+  char tree[80], err[1024];
+  if (snapshot_tree(dir, tree, err, sizeof err) != 0) {
+    lua_pushnil(L); lua_pushstring(L, err); return 2;
+  }
+  lua_pushstring(L, tree);
+  return 1;
+}
+
 /* git.checkpoint(dir, refname) -> sha | nil, err
  * Snapshot the whole working tree (INCLUDING untracked files) to a hidden ref
  * under refs/boggart/, touching nothing else. Done through a throwaway index so
@@ -241,32 +364,13 @@ static int l_checkpoint(lua_State *L) {
   if (strncmp(refname, "refs/boggart/", 13) != 0)
     return luaL_error(L, "checkpoint ref must live under refs/boggart/");
 
-  /* A temp index path beside the repo's own, via GIT_INDEX_FILE. */
-  char idxpath[512];
-  const char *tmp = getenv("TMPDIR");
-  snprintf(idxpath, sizeof idxpath, "GIT_INDEX_FILE=%s/bog-idx-%d",
-           tmp && *tmp ? tmp : "/tmp", (int)uv_os_getpid());
-
   gbuf out; long code = -1; memset(&out, 0, sizeof out);
 
-  /* 1. stage everything into the throwaway index */
-  { char *a[] = { "git", "add", "-A", NULL };
-    memset(&out, 0, sizeof out);
-    if (git_exec(dir, a, idxpath, &out, &code) != 0 || code != 0) {
-      lua_pushnil(L); lua_pushfstring(L, "checkpoint stage failed: %s", out.data ? out.data : "");
-      free(out.data); return 2; }
-    free(out.data); }
-
-  /* 2. write a tree object from that index */
-  char tree[80];
-  { char *a[] = { "git", "write-tree", NULL };
-    memset(&out, 0, sizeof out);
-    if (git_exec(dir, a, idxpath, &out, &code) != 0 || code != 0) {
-      lua_pushnil(L); lua_pushfstring(L, "checkpoint write-tree failed: %s", out.data ? out.data : "");
-      free(out.data); return 2; }
-    chomp(&out);
-    snprintf(tree, sizeof tree, "%s", out.data ? out.data : "");
-    free(out.data); }
+  /* 1-2. the working tree as a tree object, via a throwaway index */
+  char tree[80], err[1024];
+  if (snapshot_tree(dir, tree, err, sizeof err) != 0) {
+    lua_pushnil(L); lua_pushfstring(L, "checkpoint %s", err); return 2;
+  }
 
   /* 3. commit that tree with HEAD as parent (best-effort parent) */
   char head[80] = "";
@@ -369,6 +473,7 @@ static const luaL_Reg git_lib[] = {
   { "is_repo",         l_is_repo },
   { "current_branch",  l_current_branch },
   { "checkpoint",      l_checkpoint },
+  { "snapshot",        l_snapshot },
   { "restore",         l_restore },
   { "diff",            l_diff },
   { "worktree_add",    l_worktree_add },

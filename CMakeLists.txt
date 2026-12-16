@@ -1498,6 +1498,26 @@ foreach(suite IN LISTS BOGGART_LUA_SUITES)
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 endforeach()
 
+# gitws: lgit against a real throwaway repo (BMUX-129). Its own TMPDIR, so the
+# "no temp index left behind" count is not disturbed by suites running in
+# parallel, with git discovery capped there (the build tree sits inside a repo);
+# skips (77) when git is not on PATH.
+set(_gitws_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/gitws)
+set(_gitws_tmp ${CMAKE_CURRENT_BINARY_DIR}/testtmp/gitws)
+file(MAKE_DIRECTORY ${_gitws_home} ${_gitws_tmp})
+if(WIN32)
+  set(_gitws_env HOME=${_gitws_home} USERPROFILE=${_gitws_home}
+                 LOCALAPPDATA=${_gitws_home}/AppData/Local TMP=${_gitws_tmp} TEMP=${_gitws_tmp})
+else()
+  set(_gitws_env HOME=${_gitws_home} TMPDIR=${_gitws_tmp})
+endif()
+add_test(NAME gitws
+  COMMAND ${CMAKE_COMMAND} -E env ${_gitws_env} GIT_CONFIG_NOSYSTEM=1
+    GIT_CEILING_DIRECTORIES=${_gitws_tmp}
+    $<TARGET_FILE:boggart> --eval tests/gitws.lua
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(gitws PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+
 # bmux and terminal-server suites: tests/<name>.lua, run with
 # BOGGART_HOME=testhome/<name> and a 20s default timeout. One name per line.
 set(BOGGART_BMUX_SUITES)
