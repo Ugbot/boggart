@@ -1667,6 +1667,14 @@ if(NOT WIN32)
       $<TARGET_FILE:boggart> --eval tests/serve_threads_liveness.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(serve_threads_liveness PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+  # `boggart thread` (BMUX-190): the CLI in-process, over a socket serve and
+  # over a TCP serve found by its token file, with its exit codes
+  add_test(NAME thread_cli
+    COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
+      BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+      $<TARGET_FILE:boggart> --eval tests/thread_cli.lua
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(thread_cli PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
 endif()
 
 # bmux and terminal-server suites: tests/<name>.lua, run with

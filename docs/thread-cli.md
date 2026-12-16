@@ -1,0 +1,143 @@
+# `boggart thread`: the thread loop from a shell
+
+`boggart thread` drives the thread loop from a terminal or a script. You open a
+thread on its own worktree and branch, run turns in it, answer its approval
+asks, read its diff, commit, push, archive and remove it. It is a client of the
+`/threads` contract (`threads/1`, [serve-threads-api.md](serve-threads-api.md)),
+the same contract bmux, Fleet, Studio and the web console use. A thread opened
+here shows up in those clients, and the reverse is also true.
+
+Implementation: `lua/threadcli.lua`. Tests: `tests/thread_cli.lua` (ctest
+`thread_cli`).
+
+## Where it runs
+
+The CLI never calls the thread modules directly. It sends HTTP requests to a
+serve, and picks the serve in this order:
+
+1. `--socket PATH`, or `BOGGART_SERVE_SOCKET`: a serve on a private unix
+   socket (`boggart serve --socket PATH`).
+2. `--url http://HOST:PORT`, or `BOGGART_SERVE_URL`: a serve on TCP. The token
+   comes from `--token`, then `BOGGART_SERVE_TOKEN`, then the token file that
+   serve writes for a generated token (`$BOGGART_HOME/serve/<port>.token`).
+3. A running serve found by its token file. A serve that generated its own
+   token keeps it in `$BOGGART_HOME/serve/<port>.token` while it runs. The CLI
+   tries each one, newest first, and uses the first that answers `GET /health`.
+4. Otherwise, **in-process**. The CLI starts the serve core in its own process:
+   the same routes (`lua/threadapi.lua`), the same job loop
+   (`lua/serveloop.lua`, which `boggart serve` also runs) and the same parked-ask
+   limits. It listens on a private unix socket in a fresh 0700 directory
+   (under `$BOGGART_HOME/run/`, or the temp directory when that path is too long
+   for a socket). The CLI then talks to that socket like any other client, and
+   removes the socket and directory when it exits.
+
+`--local` forces in-process mode even when a serve is running. A configured
+serve (1 or 2) that does not answer is an error (exit 6). The CLI does not fall
+back to in-process mode, because it would then work on a different process's
+state from the one you named.
+
+In-process mode lasts only as long as the command. A turn runs to its end
+before the command returns, so `--detach` needs a running serve. A first read
+waits up to five seconds for git to fill the dirty and diff caches, so `show`
+and `list` do not print `?`.
+
+## Commands
+
+| command | route(s) | notes |
+|---|---|---|
+| `list` | `GET /threads` | `--view active\|all\|archived\|settled\|removed`, `--repo`, `--state`, `--limit`. `*` marks an active turn, `?` a pending ask |
+| `new` / `open [title]` | `POST /threads` | `--repo PATH` (default `.`), `--project NAME`, `--title`, `--base`, `--branch`, `--model`. Prints the id. `--prompt TEXT` also runs the first turn |
+| `show <id>` | `GET /threads/:id` | with recent turns |
+| `prompt <id> [text\|-]` | `POST /threads/:id/prompt` + `GET /threads/:id/events` | streams the turn until it ends. The text comes from the arguments, or from stdin with `-` or a pipe |
+| `cancel <id>` | `POST /threads/:id/cancel` | |
+| `diff <id>` | `GET /threads/:id/diff` | `--stat`, `--file PATH` (`/files/<path>`), `--turn N` (`/turns/:n/diff`), `--max-bytes N` |
+| `approvals <id>` | `GET /threads/:id/approvals` | |
+| `approve <id> [request]`, `deny <id> [request]` | `POST /threads/:id/approvals/:rid` | without a request id, acts on the only pending ask |
+| `commit <id> -m MESSAGE` | `POST /threads/:id/commit` + `GET .../ops/:op` | waits for the op. `--yes` sends `confirm: true` |
+| `push <id> [--remote R]` | `POST /threads/:id/push` + `GET .../ops/:op` | waits for the op. `--yes` as for commit |
+| `history <id>` | `GET /threads/:id/history` | `--limit`, `--before` |
+| `events <id>` | `GET /threads/:id/events/log` | `--since SEQ` |
+| `archive <id>`, `unarchive <id>` | `PATCH /threads/:id` | |
+| `remove <id>` (`rm`) | `DELETE /threads/:id` | `--discard` throws away uncommitted changes. The branch is kept |
+| `pr <id>` | none | `threads/1` has no pull-request route. Push the branch and open the PR from your forge. PRs belong to the Fleet lane (exit 2, code `unsupported`) |
+
+`boggart threads` is an alias for `boggart thread`. Every word after the verb
+belongs to it. `boggart thread --help` prints the verb's help, not the global
+help.
+
+### A turn
+
+`prompt` reads the thread's event log position first and opens the thread's
+event stream from that position before it queues the turn, so it misses no
+events. Turn text goes to stdout. Tool calls, refusals, approval asks and
+expiries go to stderr. If the stream drops, the CLI polls the thread until the
+turn ends.
+
+Approvals: `--approvals park|headless`. Against a running serve the default is
+`park`. In-process, the default is `park` when stdin and stderr are both a
+terminal, and `headless` otherwise (`perm.headless_decision`,
+`BOGGART_HEADLESS_POLICY`), because in that case nobody else could answer the
+ask. When a turn parks an ask:
+- on a terminal, the CLI shows the ask and reads `y`/`N`. Anything else denies.
+- off a terminal, it prints the request id and keeps waiting. Another client,
+  for example `boggart thread approve <id>` from a second shell, answers it, or
+  the ask expires (`BOGGART_SERVE_PARK_TIMEOUT` and
+  `BOGGART_SERVE_PARK_CONTENDED`, see the API doc). An expired ask counts as a
+  reject.
+
+Ctrl-C during a turn sends `POST /threads/:id/cancel`, waits for the turn to
+end as `cancelled`, and exits 130.
+
+### Commit and push
+
+perm asks about the git commands a commit or push amounts to. When it answers
+`ask`, the route returns `428 confirm_required`. On a terminal the CLI shows
+the command and asks `confirm? [y/N]`, then resends with `confirm: true`.
+Otherwise it exits 4 and tells you to run the command again with `--yes`.
+`--yes` means a person has already said yes. The default-branch guard can still
+refuse (403, exit 4).
+
+## `--json`
+
+Every command takes `--json`:
+- A one-shot command writes exactly one JSON object: the serve's response body,
+  byte for byte, so an empty array stays `[]`. On a refusal it writes
+  `{"error", "code", "status"}`.
+- `prompt` (and `new --prompt`) writes one JSON object per line. The first is
+  `{"type": "accepted", "thread_id", "turn"}`. Each event envelope follows as
+  the stream delivers it (`{seq, epoch, at, event, thread_id, data}`). The last
+  line is `{"type": "result", "turn"}`.
+- `commit` and `push` write `{"api", "op"}` with the finished op.
+
+Human-readable messages go to stderr, so stdout carries only the JSON.
+
+## Exit codes
+
+| code | meaning |
+|---|---|
+| 0 | done: the turn ended `done`, the op succeeded, the read worked |
+| 1 | failed: the turn failed or was cancelled by someone else, the op failed, a 5xx, an internal error |
+| 2 | usage: bad arguments, `400 bad_request`, `413 too_large`, `pr` |
+| 3 | not found: `404` (thread, ask, op) |
+| 4 | refused: `401` (wrong token), `403 forbidden` (perm or the default-branch guard), `428 confirm_required` without `--yes` |
+| 5 | conflict: `409` `turn_active`, `busy`, `conflict` (archived, removed, nothing to commit), `dirty`, `no_active_turn` |
+| 6 | unreachable: the configured serve did not answer |
+| 130 | interrupted: Ctrl-C cancelled the turn |
+
+A commit or push that fails after it started (`thread:op_failed`) exits with
+the code its op `code` maps to: `conflict` gives 5, `forbidden` gives 4, and
+anything else gives 1.
+
+## Examples
+
+```sh
+id=$(boggart thread new --title "fix the parser")
+boggart thread prompt "$id" "make the tokenizer reject a NUL byte, with a test"
+boggart thread diff "$id" --stat
+boggart thread commit "$id" -m "tokenizer: reject NUL" --yes
+boggart thread push "$id" --yes
+
+# scripted, against a running serve
+boggart thread --json list | jq -r '.threads[] | select(.pending_approvals > 0) | .id'
+echo "summarise the change" | boggart thread --json prompt "$id" - | jq -c 'select(.type == "result")'
+```

@@ -1487,7 +1487,8 @@ bog.first_run = (bog.store.state and bog.store.state.first_run) or false
 -- emits only the model's answer on stdout.
 if bog.store.state and bog.store.state.first_run
    and bog.mode ~= "eval" and bog.mode ~= "embedded"
-   and bog.mode ~= "tracker" and bog.mode ~= "story" and bog.mode ~= "models" and bog.mode ~= "bmux" then
+   and bog.mode ~= "tracker" and bog.mode ~= "story" and bog.mode ~= "models" and bog.mode ~= "bmux"
+   and bog.mode ~= "thread" then
   io.stderr:write(bog.lifecycle.welcome(), "\n")
 end
 
@@ -1717,6 +1718,12 @@ elseif bog.mode == "serve" then
   triggers.stop()
   control.stop()
   return 0
+
+elseif bog.mode == "thread" then
+  -- `boggart thread ...` (lua/threadcli.lua, docs/thread-cli.md): a client of
+  -- the /threads contract, on a running serve or on the same serve core run
+  -- in this process. Its exit codes are the verb's exit contract.
+  return require("threadcli").main(boggart.args or {})
 
 elseif bog.mode == "tracker" then
   -- `boggart tracker ...` (lua/tracker_cli.lua): exit 1 on an error, so a CI

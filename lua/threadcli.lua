@@ -1,0 +1,933 @@
+-- threadcli.lua -- `boggart thread ...`: the thread loop from a shell (BMUX-190).
+--
+-- A client of the /threads contract (docs/serve-threads-api.md, threads/1)
+-- and nothing else. It never calls threadops, threadstore or perm itself, so
+-- the CLI cannot drift from what bmux, Studio and a web console see:
+--
+--   * when a serve is configured (--socket, --url, BOGGART_SERVE_SOCKET,
+--     BOGGART_SERVE_URL) or one is found running (a live token file under
+--     $BOGGART_HOME/serve/), the CLI talks to it over HTTP;
+--   * otherwise it runs the same serve core in this process: control.start on
+--     a private unix socket in a 0700 directory, the serve job loop
+--     (lua/serveloop.lua), and this client talking to that socket. One code
+--     path for the logic either way: the routes in lua/threadapi.lua.
+--
+-- docs/thread-cli.md is the user-facing reference, including the exit codes.
+local json = require("json")
+local uv = require("uv")
+local transport = require("terminal.transport")
+
+local M = {}
+
+-- ---- exit codes (docs/thread-cli.md) ---------------------------------------
+M.EXIT = {
+  ok = 0,           -- done; a turn that finished, an op that succeeded
+  failed = 1,       -- the turn failed or was cancelled, the op failed, a 5xx
+  usage = 2,        -- bad arguments, 400 bad_request, 413 too_large
+  not_found = 3,    -- 404: no such thread, ask, op
+  refused = 4,      -- 401, 403 forbidden, 428 confirm_required (no --yes)
+  conflict = 5,     -- 409: turn_active, busy, conflict, dirty, no_active_turn
+  unreachable = 6,  -- the configured serve did not answer
+  interrupted = 130,-- Ctrl-C during a turn: the turn was cancelled
+}
+
+function M.exit_for(status)
+  if status == 400 or status == 413 then return M.EXIT.usage
+  elseif status == 404 then return M.EXIT.not_found
+  elseif status == 401 or status == 403 or status == 428 then return M.EXIT.refused
+  elseif status == 409 then return M.EXIT.conflict end
+  return M.EXIT.failed
+end
+
+M.USAGE = [[
+usage: boggart thread [options] <command> [args]
+
+commands:
+  list                      threads (--view active|all|archived|settled|removed,
+                            --repo PATH, --state S, --limit N)
+  new | open                open a thread on its own worktree and branch
+                            (--repo PATH (default: .), --project NAME, --title T,
+                            --base REF, --branch NAME, --model ID, --prompt TEXT)
+  show <id>                 one thread, with its recent turns
+  prompt <id> [text|-]      run a turn and stream it until it ends
+                            (text from the arguments, or stdin with - or a pipe)
+  cancel <id>               cancel the thread's active turn
+  diff <id>                 the change against the thread's base
+                            (--stat, --file PATH, --turn N, --max-bytes N)
+  approvals <id>            pending approval asks
+  approve <id> [request]    approve an ask (the only pending one by default)
+  deny <id> [request]       deny an ask
+  commit <id> -m MESSAGE    commit the worktree (Boggart-Thread trailer)
+  push <id> [--remote R]    push the thread's branch (never the default branch)
+  history <id>              the transcript (--limit N, --before INDEX)
+  events <id>               the thread's event log (--since SEQ)
+  archive <id>              archive (unarchive <id> brings it back)
+  remove <id> [--discard]   remove the worktree, keep the branch
+  pr <id>                   not in threads/1 yet (see docs/thread-cli.md)
+
+options:
+  --json                    machine-readable output (one JSON object; prompt
+                            writes one JSON event per line)
+  --socket PATH             talk to the serve on this private unix socket
+  --url http://HOST:PORT    talk to the serve on TCP (token: --token,
+                            BOGGART_SERVE_TOKEN, or its token file)
+  --token TOKEN             bearer token for --url
+  --local                   run in this process even if a serve is running
+  --approvals park|headless how a turn's gated tool calls are answered
+  --yes                     a person has said yes: commit/push skip the 428 ask
+  --detach                  prompt/commit/push: return once accepted (needs a
+                            running serve)
+
+exit codes: 0 ok, 1 failed, 2 usage, 3 not found, 4 refused (403/428/401),
+            5 conflict (409), 6 serve unreachable, 130 interrupted
+]]
+
+-- ---- argument parsing ----------------------------------------------------------
+local VALUE = { view = true, repo = true, state = true, limit = true, project = true,
+  title = true, base = true, branch = true, model = true, prompt = true, file = true,
+  turn = true, ["max-bytes"] = true, message = true, m = true, remote = true,
+  before = true, since = true, socket = true, url = true, token = true, approvals = true }
+local FLAG = { json = true, stat = true, ["local"] = true, yes = true, y = true,
+  detach = true, discard = true, help = true, h = true }
+
+function M.parse(args)
+  local o, pos = {}, {}
+  local i = 1
+  while i <= #args do
+    local a = args[i]
+    if a == "--" then
+      for j = i + 1, #args do pos[#pos + 1] = args[j] end
+      break
+    end
+    local name, inline = a:match("^%-%-?([%w%-]+)=(.*)$")
+    if not name then name = a:match("^%-%-([%w%-]+)$") or a:match("^%-(%a)$") end
+    if name and (VALUE[name] or FLAG[name]) then
+      if VALUE[name] then
+        local v = inline
+        if v == nil then
+          i = i + 1
+          v = args[i]
+          if v == nil then return nil, "--" .. name .. " needs a value" end
+        end
+        o[name] = v
+      else
+        if inline ~= nil then return nil, "--" .. name .. " takes no value" end
+        o[name] = true
+      end
+    elseif a ~= "-" and a:sub(1, 1) == "-" then
+      return nil, "unknown option " .. a
+    else
+      pos[#pos + 1] = a
+    end
+    i = i + 1
+  end
+  o.message = o.message or o.m
+  o.yes = o.yes or o.y
+  o.help = o.help or o.h
+  return o, pos
+end
+
+-- ---- output --------------------------------------------------------------------
+local function out(s) io.stdout:write(s); io.stdout:flush() end
+-- The text each decoded body came from: --json writes what serve sent, byte
+-- for byte, so an empty array stays [] (json.lua decodes it as a plain table).
+local RAW = setmetatable({}, { __mode = "k" })
+local function errw(s) io.stderr:write(s); io.stderr:flush() end
+local function isnull(v) return v == nil or v == json.null end
+local function interactive()
+  local okg, k0 = pcall(uv.guess_handle, 0)
+  local okg2, k2 = pcall(uv.guess_handle, 2)
+  return okg and okg2 and k0 == "tty" and k2 == "tty"
+end
+
+-- ---- the connection --------------------------------------------------------------
+local function read_line(path)
+  local f = io.open(path, "r")
+  if not f then return nil end
+  local s = f:read("l")
+  f:close()
+  return s and s:match("^%s*(%S+)%s*$")
+end
+
+local function parse_url(u)
+  local host, port = u:match("^http://%[([%x:]+)%]:(%d+)/?$")
+  if not host then host, port = u:match("^http://([%w%.%-]+):(%d+)/?$") end
+  if not host then return nil end
+  if host == "localhost" then host = "127.0.0.1" end
+  port = math.tointeger(tonumber(port))
+  if not port or port < 1 or port > 65535 then return nil end
+  return host, port
+end
+
+-- Await a callback inside the scheduler: `start(cb)` begins the work and
+-- returns a handle; the actor parks on "proc" so the loop sleeps in uv.run
+-- until a handle fires.
+local function await(start)
+  local done, res = false, nil
+  local handle = start(function(...) res = table.pack(...); done = true end)
+  while not done do coroutine.yield("proc", handle) end
+  return table.unpack(res, 1, res.n)
+end
+
+local function sleep(s) require("proc").sleep(s) end
+
+local Conn = {}
+Conn.__index = Conn
+
+-- call(method, path, body?, timeout_ms?) -> status, decoded body | nil, transport error
+function Conn:call(method, path, body, timeout_ms)
+  local okr, why, raw, status = pcall(await, function(cb)
+    return transport.request({ socket = self.socket, tcp = self.tcp, token = self.token,
+      method = method, path = path, body = body ~= nil and json.encode(body) or nil,
+      timeout_ms = timeout_ms or 60000 }, cb)
+  end)
+  if not okr then return nil, { kind = "request", message = tostring(why) } end
+  if why then return nil, why end
+  local okj, dec = pcall(json.decode, raw or "")
+  if not okj or type(dec) ~= "table" then
+    dec = { error = tostring(raw or ""):gsub("%s+$", ""), code = "http_" .. tostring(status) }
+  else
+    RAW[dec] = raw
+  end
+  return status, dec
+end
+
+-- stream(path, on_event) -> op. on_event(name, decoded) for every SSE frame;
+-- on_close(why) once it ends.
+function Conn:stream(path, on_event, on_close)
+  local okr, op = pcall(transport.request, { socket = self.socket, tcp = self.tcp, token = self.token,
+    method = "GET", path = path, stream = true, timeout_ms = 15000,
+    on_event = function(name, raw)
+      local okj, dec = pcall(json.decode, raw)
+      if okj and type(dec) == "table" then RAW[dec] = raw; on_event(name, dec) end
+    end }, function(why, raw, status)
+      on_close(why or { kind = "http", status = status, message = tostring(raw or "stream ended") })
+    end)
+  if not okr then on_close({ kind = "request", message = tostring(op) }); return nil end
+  return op
+end
+
+local function new_conn(t) return setmetatable(t, Conn) end
+
+-- Which serve to talk to: explicit flags, then the environment, then a running
+-- serve found by its token file. nil means run in-process.
+local function find_serve(o)
+  if o["local"] then
+    if o.socket or o.url then return nil, "--local cannot be combined with --socket or --url" end
+    return nil
+  end
+  local socket = o.socket or os.getenv("BOGGART_SERVE_SOCKET")
+  if socket and socket ~= "" then
+    if socket:sub(1, 1) ~= "/" then socket = uv.cwd() .. "/" .. socket end
+    if #socket > 91 then return nil, "socket path too long (91 bytes at most): " .. socket end
+    return new_conn({ socket = socket, where = socket, explicit = true })
+  end
+  local url = o.url or os.getenv("BOGGART_SERVE_URL")
+  local token = o.token or os.getenv("BOGGART_SERVE_TOKEN")
+  if token == "" then token = nil end
+  if url and url ~= "" then
+    local host, port = parse_url(url)
+    if not host then return nil, "--url must look like http://127.0.0.1:PORT" end
+    if not token and bog.userdir then token = read_line(bog.userdir .. "/serve/" .. port .. ".token") end
+    return new_conn({ tcp = { host = host, port = port }, token = token, where = url, explicit = true })
+  end
+  -- a serve started with a generated token keeps it in serve/<port>.token
+  -- while it runs: try each, newest first, and take the first that answers
+  if not bog.userdir then return nil end
+  local dir = bog.userdir .. "/serve"
+  local found = {}
+  local h = uv.fs_scandir(dir)
+  while h do
+    local name = uv.fs_scandir_next(h)
+    if not name then break end
+    local port = name:match("^(%d+)%.token$")
+    if port then
+      local st = uv.fs_stat(dir .. "/" .. name)
+      found[#found + 1] = { port = math.tointeger(tonumber(port)), mtime = st and st.mtime and st.mtime.sec or 0 }
+    end
+  end
+  table.sort(found, function(a, b) return a.mtime > b.mtime end)
+  for _, f in ipairs(found) do
+    local tok = read_line(dir .. "/" .. f.port .. ".token")
+    if tok and f.port then
+      local c = new_conn({ tcp = { host = "127.0.0.1", port = f.port }, token = tok,
+        where = "http://127.0.0.1:" .. f.port })
+      local status = c:call("GET", "/health", nil, 1500)
+      if status == 200 then return c end
+    end
+  end
+  return nil
+end
+
+-- ---- in-process serve ----------------------------------------------------------
+local function private_dir()
+  local pid = uv.os_getpid()
+  local tag = string.format("%d-%06x", pid, math.random(0, 0xffffff))
+  local candidates = {}
+  if bog.userdir then candidates[#candidates + 1] = bog.userdir .. "/run/cli-" .. tag end
+  candidates[#candidates + 1] = (os.getenv("TMPDIR") or "/tmp"):gsub("/+$", "") .. "/bgt-" .. tag
+  candidates[#candidates + 1] = "/tmp/bgt-" .. tag
+  for _, dir in ipairs(candidates) do
+    if #dir + 2 <= 91 then
+      local parent = dir:match("^(.*)/[^/]+$")
+      if parent and parent ~= "" then pcall(sys.mkdir_p, parent) end
+      if uv.fs_mkdir(dir, 448) then
+        pcall(sys.chmod, dir, 448)
+        return dir
+      end
+    end
+  end
+  return nil, "no private directory for the in-process socket"
+end
+
+local function start_local(o)
+  local dir, why = private_dir()
+  if not dir then return nil, why end
+  local control = require("control")
+  -- the CLI renders tool calls from the thread's events; the REPL's own
+  -- "» tool" line on stdout would land in the middle of --json output
+  bog.log_tool = function() end
+  bog.activate_agents()
+  bog.new_session()
+  local sock = dir .. "/s"
+  local srv, url = control.start({ socket = sock })
+  if not srv then
+    pcall(uv.fs_rmdir, dir)
+    return nil, "could not start the in-process serve: " .. tostring(url)
+  end
+  local loop = require("serveloop").start({ control = control, actor = "serve:cli" })
+  local conn = new_conn({ socket = sock, where = "in-process", in_process = true })
+  conn.close = function()
+    loop:stop()
+    -- let the loop actor see the stop and cancel a parked turn
+    for _ = 1, 100 do
+      if loop:done() then break end
+      sleep(0.02)
+    end
+    control.stop()
+    os.remove(sock .. ".lock")
+    os.remove(sock)
+    pcall(uv.fs_rmdir, dir)
+  end
+  return conn
+end
+
+-- ---- commands --------------------------------------------------------------------
+local C = {}
+
+local function esc(s)
+  return (tostring(s):gsub("[^%w%-_%.~]", function(ch) return string.format("%%%02X", ch:byte()) end))
+end
+
+local function qs(t)
+  local parts = {}
+  for _, k in ipairs(t) do
+    local v = t[k]
+    if v ~= nil then parts[#parts + 1] = k .. "=" .. esc(v) end
+  end
+  return #parts > 0 and ("?" .. table.concat(parts, "&")) or ""
+end
+
+-- Report an API refusal and return its exit code.
+local function refusal(ctx, status, body)
+  body = type(body) == "table" and body or {}
+  if ctx.o.json then
+    out(json.encode({ error = body.error or "request failed", code = body.code, status = status }) .. "\n")
+  else
+    errw("boggart thread: " .. tostring(body.error or ("HTTP " .. tostring(status)))
+      .. (body.code and (" (" .. body.code .. ")") or "") .. "\n")
+  end
+  return M.exit_for(status)
+end
+
+local function unreachable(ctx, why)
+  local msg = "cannot reach serve at " .. tostring(ctx.conn.where) .. ": " .. tostring(why and why.message or why)
+  if ctx.o.json then out(json.encode({ error = msg, code = "unreachable" }) .. "\n")
+  else errw("boggart thread: " .. msg .. "\n") end
+  return M.EXIT.unreachable
+end
+
+-- api(ctx, method, path, body, want) -> body | nil, exit code. want is the
+-- success status (or a set of them).
+local function api(ctx, method, path, body, want)
+  local status, dec = ctx.conn:call(method, path, body)
+  if not status then return nil, unreachable(ctx, dec) end
+  local okst = want == nil and (status >= 200 and status < 300)
+    or (type(want) == "table" and want[status]) or status == want
+  if not okst then return nil, refusal(ctx, status, dec), status, dec end
+  return dec, nil, status
+end
+
+local function emit_json(body)
+  local raw = RAW[body]
+  if raw then out(raw:gsub("%s+$", "") .. "\n") else out(json.encode(body) .. "\n") end
+end
+
+local function need_id(ctx, pos)
+  local id = pos[1]
+  if not id then
+    errw("boggart thread " .. ctx.cmd .. ": a thread id is required\n")
+    return nil
+  end
+  return id
+end
+
+local function diff_text(d)
+  if isnull(d) or type(d) ~= "table" then return "?" end
+  return string.format("%d file%s +%d -%d", d.files or 0, (d.files == 1) and "" or "s", d.added or 0, d.removed or 0)
+end
+
+local function ago(t)
+  t = tonumber(t)
+  if not t then return "-" end
+  local s = os.time() - t
+  if s < 60 then return s .. "s" elseif s < 3600 then return math.floor(s / 60) .. "m"
+  elseif s < 86400 then return math.floor(s / 3600) .. "h" end
+  return math.floor(s / 86400) .. "d"
+end
+
+-- An in-process serve has just started, so its dirty and diff caches are
+-- empty (null) until git answers; a one-shot read waits briefly for them
+-- instead of always printing "?". A long-running serve answers from cache.
+local function settled_get(ctx, path, field)
+  local body, code = api(ctx, "GET", path, nil, 200)
+  if not body or not ctx.conn.in_process then return body, code end
+  for _ = 1, 50 do
+    local list = field == "threads" and body.threads or { body.thread }
+    local waiting = false
+    for _, t in ipairs(list or {}) do
+      if type(t) == "table" and (t.diff == json.null or t.dirty == json.null)
+        and t.state ~= "removed" then waiting = true end
+    end
+    if not waiting then break end
+    sleep(0.1)
+    local b2, c2 = api(ctx, "GET", path, nil, 200)
+    if not b2 then return b2, c2 end
+    body = b2
+  end
+  return body
+end
+
+function C.list(ctx, pos)
+  local o = ctx.o
+  local q = { "view", "repo", "state", "limit", view = o.view, repo = o.repo, state = o.state, limit = o.limit }
+  local body, code = settled_get(ctx, "/threads" .. qs(q), "threads")
+  if not body then return code end
+  if o.json then emit_json(body); return 0 end
+  local rows = body.threads or {}
+  if #rows == 0 then out("no threads\n"); return 0 end
+  for _, t in ipairs(rows) do
+    local flag = (not isnull(t.active_turn)) and "*" or ((t.pending_approvals or 0) > 0 and "?" or " ")
+    out(string.format("%s %-22s %-8s %-20s %4s  %-28s %s\n", flag, t.id, t.state,
+      diff_text(t.diff), ago(t.last_activity), tostring(t.branch or "-"), tostring(t.title or "")))
+  end
+  return 0
+end
+
+local function show_thread(t)
+  local lines = {
+    { "id", t.id }, { "title", t.title }, { "state", t.state }, { "repo", t.repo },
+    { "worktree", t.cwd }, { "branch", t.branch }, { "base", tostring(t.base or "-") .. " "
+      .. tostring(isnull(t.base_sha) and "" or (t.base_sha or ""):sub(1, 12)) },
+    { "session", isnull(t.sid) and "-" or t.sid }, { "turns", t.turns },
+    { "diff", diff_text(t.diff) },
+    { "dirty", isnull(t.dirty) and "?" or (t.dirty and ("yes, " .. tostring(t.dirty_files) .. " file(s)") or "no") },
+    { "active turn", isnull(t.active_turn) and "-" or (t.active_turn.id .. " " .. t.active_turn.state) },
+    { "approvals", t.pending_approvals or 0 },
+    { "op", isnull(t.op) and "-" or (t.op.kind .. " " .. t.op.state) },
+  }
+  for _, l in ipairs(lines) do out(string.format("%-12s %s\n", l[1], tostring(l[2] == nil and "-" or l[2]))) end
+  if type(t.recent_turns) == "table" and #t.recent_turns > 0 then
+    out("recent turns:\n")
+    for _, r in ipairs(t.recent_turns) do
+      out(string.format("  %s %s%s\n", r.id, r.state, isnull(r.error) and "" or (": " .. tostring(r.error):sub(1, 200))))
+    end
+  end
+end
+
+function C.show(ctx, pos)
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local body, code = settled_get(ctx, "/threads/" .. esc(id), "thread")
+  if not body then return code end
+  if ctx.o.json then emit_json(body) else show_thread(body.thread) end
+  return 0
+end
+
+-- ---- turns -------------------------------------------------------------------------
+local function prompt_text(ctx, pos, first)
+  local parts = {}
+  for i = first, #pos do parts[#parts + 1] = pos[i] end
+  local text = table.concat(parts, " ")
+  local piped = not interactive() and uv.guess_handle(0) ~= "tty"
+  if text == "-" or (text == "" and piped) then text = io.read("a") or "" end
+  return text
+end
+
+local function answer_ask(ctx, id, ask)
+  errw(string.format("\napproval: %s %s\n", tostring(ask.tool or "?"), tostring(ask.summary or "")))
+  if not isnull(ask.why) and ask.why then errw("  why: " .. tostring(ask.why) .. "\n") end
+  errw("approve? [y/N] ")
+  local line = io.read("l") or ""
+  local decision = line:match("^%s*[yY]") and "approve" or "deny"
+  local status, dec = ctx.conn:call("POST", "/threads/" .. esc(id) .. "/approvals/" .. esc(ask.request_id),
+    { decision = decision })
+  if status ~= 200 then
+    errw("  could not answer: " .. tostring(type(dec) == "table" and (dec.error or dec.message) or status) .. "\n")
+  end
+end
+
+-- Follow one turn on the thread's event stream until it ends. Returns the
+-- turn object as the API last described it.
+local function follow_turn(ctx, id, start_turn)
+  local o = ctx.o
+  -- 1. where the log is now, so the stream replays nothing older
+  local log, code = api(ctx, "GET", "/threads/" .. esc(id) .. "/events/log?since=9007199254740991", nil, 200)
+  if not log then return nil, code end
+  local pending, closed, ready = {}, nil, false
+  local stream = ctx.conn:stream("/threads/" .. esc(id) .. "/events?since=" .. tostring(log.last_seq or 0),
+    function(name, ev)
+      if name == "message" and ev.type == "replay" then
+        ready = true
+        for _, e in ipairs(ev.events or {}) do pending[#pending + 1] = e end
+      else
+        pending[#pending + 1] = ev
+      end
+    end, function(why) closed = why or true end)
+  local function wait_until(pred)
+    while not pred() do coroutine.yield("proc", stream) end
+  end
+  if stream then wait_until(function() return ready or closed end) end
+  -- 2. the turn itself
+  local turn, accepted, status, dec = nil, nil, nil, nil
+  turn, accepted, status, dec = start_turn()
+  if not turn then
+    if stream then stream:cancel() end
+    return nil, accepted
+  end
+  if o.json then emit_json({ type = "accepted", thread_id = id, turn = turn }) end
+  local tid = turn.id
+  local result, interrupted, cancel_sent = nil, false, false
+  local sigint = uv.new_signal()
+  pcall(function() sigint:start("sigint", function() interrupted = true end) end)
+  local text_open = false
+  local function handle(ev)
+    local name, d = ev.event, type(ev.data) == "table" and ev.data or {}
+    if o.json then emit_json(ev) end
+    if name == "thread:turn_end" and type(d.turn) == "table" and d.turn.id == tid then
+      result = d.turn
+      return
+    end
+    if o.json then
+      if name == "permission:ask" and o.ask_interactive then answer_ask(ctx, id, d) end
+      return
+    end
+    if name == "turn:text" and type(d.text) == "string" then
+      out(d.text); text_open = true
+    elseif name == "tool:before" then
+      if text_open then out("\n"); text_open = false end
+      errw("[tool] " .. tostring(d.name or "?") .. "\n")
+    elseif name == "tool:refused" then
+      errw("[refused] " .. tostring(d.name or "?") .. ": " .. tostring(d.reason or ""):sub(1, 200) .. "\n")
+    elseif name == "turn:error" then
+      errw("[error] " .. tostring(d.message or "") .. "\n")
+    elseif name == "permission:ask" then
+      if text_open then out("\n"); text_open = false end
+      if o.ask_interactive then answer_ask(ctx, id, d)
+      else
+        errw(string.format("[approval needed] %s %s\n  answer with: boggart thread approve %s %s  (or deny)\n",
+          tostring(d.tool or "?"), tostring(d.summary or ""), id, tostring(d.request_id)))
+      end
+    elseif name == "permission:resolved" and d.decision == "expired" then
+      errw("[approval expired] " .. tostring(d.request_id) .. ": " .. tostring(d.reason or "") .. "\n")
+    elseif name == "thread:turn_cancel_requested" then
+      errw("[cancel requested]\n")
+    end
+  end
+  -- 3. events until our turn ends; polling if the stream drops
+  while not result do
+    if interrupted and not cancel_sent then
+      cancel_sent = true
+      errw("\ncancelling the turn...\n")
+      ctx.conn:call("POST", "/threads/" .. esc(id) .. "/cancel", { turn = tid })
+    end
+    if #pending > 0 then
+      local batch = pending; pending = {}
+      for _, ev in ipairs(batch) do if not result then handle(ev) end end
+    elseif closed or not stream then
+      -- the stream ended: ask the thread directly
+      local st, b = ctx.conn:call("GET", "/threads/" .. esc(id))
+      if st == 200 and type(b.thread) == "table" then
+        local at = b.thread.active_turn
+        if isnull(at) or at.id ~= tid then
+          for _, r in ipairs(b.thread.recent_turns or {}) do if r.id == tid then result = r end end
+          result = result or { id = tid, state = "unknown" }
+        end
+      elseif not st then
+        result = { id = tid, state = "unknown", error = "serve went away" }
+      end
+      if not result then sleep(0.3) end
+    else
+      coroutine.yield("proc", stream)
+    end
+  end
+  if stream then stream:cancel() end
+  pcall(function() sigint:stop(); sigint:close() end)
+  if text_open then out("\n") end
+  return result, nil, interrupted
+end
+
+local function turn_exit(ctx, turn, interrupted)
+  if ctx.o.json then emit_json({ type = "result", turn = turn })
+  else
+    if turn.state ~= "done" then
+      errw("turn " .. tostring(turn.id) .. " " .. tostring(turn.state)
+        .. (isnull(turn.error) and "" or (": " .. tostring(turn.error))) .. "\n")
+    end
+  end
+  if interrupted then return M.EXIT.interrupted end
+  return turn.state == "done" and M.EXIT.ok or M.EXIT.failed
+end
+
+local function approvals_mode(ctx)
+  local a = ctx.o.approvals
+  if a and a ~= "park" and a ~= "headless" then return nil end
+  if a then return a end
+  -- nobody else can answer an in-process ask unless a person is here
+  if ctx.conn.in_process and not interactive() then return "headless" end
+  return "park"
+end
+
+local function run_prompt(ctx, id, text)
+  local o = ctx.o
+  local mode = approvals_mode(ctx)
+  if not mode then errw("boggart thread: --approvals must be park or headless\n"); return M.EXIT.usage end
+  o.ask_interactive = mode == "park" and interactive()
+  if o.detach then
+    if ctx.conn.in_process then
+      errw("boggart thread: --detach needs a running serve (the turn would end with this process)\n")
+      return M.EXIT.usage
+    end
+    local body, code = api(ctx, "POST", "/threads/" .. esc(id) .. "/prompt", { text = text, approvals = mode }, 202)
+    if not body then return code end
+    if o.json then emit_json(body) else out(body.id .. "\n") end
+    return 0
+  end
+  local turn, code, interrupted = follow_turn(ctx, id, function()
+    local body, c = api(ctx, "POST", "/threads/" .. esc(id) .. "/prompt", { text = text, approvals = mode }, 202)
+    if not body then return nil, c end
+    return body.turn
+  end)
+  if not turn then return code end
+  return turn_exit(ctx, turn, interrupted)
+end
+
+function C.prompt(ctx, pos)
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local text = prompt_text(ctx, pos, 2)
+  if not text:find("%S") then errw("boggart thread prompt: no prompt text\n"); return M.EXIT.usage end
+  return run_prompt(ctx, id, text)
+end
+
+function C.new(ctx, pos)
+  local o = ctx.o
+  local b = { title = o.title or pos[1], base = o.base, branch = o.branch, model = o.model }
+  if o.project then b.project = o.project
+  else
+    local repo = o.repo or "."
+    if repo:sub(1, 1) ~= "/" then repo = (uv.cwd() .. "/" .. repo):gsub("/%.$", "") end
+    b.repo = repo
+  end
+  local body, code = api(ctx, "POST", "/threads", b, 201)
+  if not body then return code end
+  local t = body.thread
+  if o.prompt and o.prompt:find("%S") then
+    if o.json then emit_json(body) else
+      out(t.id .. "\n")
+      if body.warning then errw("warning: " .. tostring(body.warning) .. "\n") end
+    end
+    return run_prompt(ctx, t.id, o.prompt)
+  end
+  if o.json then emit_json(body) else
+    out(t.id .. "\n")
+    errw(string.format("opened %s on %s in %s\n", t.id, tostring(t.branch), tostring(t.cwd)))
+    if body.warning then errw("warning: " .. tostring(body.warning) .. "\n") end
+  end
+  return 0
+end
+C.open = C.new
+
+function C.cancel(ctx, pos)
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local body, code = api(ctx, "POST", "/threads/" .. esc(id) .. "/cancel", {}, 202)
+  if not body then return code end
+  if ctx.o.json then emit_json(body) else out("cancel requested for " .. tostring(body.turn and body.turn.id) .. "\n") end
+  return 0
+end
+
+-- ---- diff, approvals, history, events ---------------------------------------------------
+function C.diff(ctx, pos)
+  local o = ctx.o
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local path
+  local q = { "format", "max_bytes", format = o.stat and "stat" or nil, max_bytes = o["max-bytes"] }
+  if o.file then
+    path = "/threads/" .. esc(id) .. "/files/" .. o.file:gsub("[^/]+", esc) .. qs({ "max_bytes", max_bytes = o["max-bytes"] })
+  elseif o.turn then
+    path = "/threads/" .. esc(id) .. "/turns/" .. esc(o.turn) .. "/diff" .. qs(q)
+  else
+    path = "/threads/" .. esc(id) .. "/diff" .. qs(q)
+  end
+  local body, code = api(ctx, "GET", path, nil, 200)
+  if not body then return code end
+  if o.json then emit_json(body); return 0 end
+  if not o.file then
+    for _, f in ipairs(body.files or {}) do
+      out(string.format("%s %5s %5s  %s%s\n", tostring(f.status or "?"), f.binary and "-" or ("+" .. tostring(f.added or 0)),
+        f.binary and "-" or ("-" .. tostring(f.removed or 0)), tostring(f.path),
+        isnull(f.old_path) and "" or (" (from " .. tostring(f.old_path) .. ")")))
+    end
+    out(string.format("%d file(s), +%d -%d\n", #(body.files or {}), body.added or 0, body.removed or 0))
+  end
+  if type(body.patch) == "string" and body.patch ~= "" then
+    if not o.file then out("\n") end
+    out(body.patch)
+    if body.patch:sub(-1) ~= "\n" then out("\n") end
+  end
+  if body.truncated == true then errw("(patch truncated; raise --max-bytes)\n") end
+  return 0
+end
+
+function C.approvals(ctx, pos)
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local body, code = api(ctx, "GET", "/threads/" .. esc(id) .. "/approvals", nil, 200)
+  if not body then return code end
+  if ctx.o.json then emit_json(body); return 0 end
+  if #(body.approvals or {}) == 0 then out("no pending approvals\n"); return 0 end
+  for _, a in ipairs(body.approvals) do
+    out(string.format("%s  %s  %s\n", tostring(a.request_id), tostring(a.tool), tostring(a.summary or "")))
+  end
+  return 0
+end
+
+local function decide(ctx, pos, decision)
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local rid = pos[2]
+  if not rid then
+    local body, code = api(ctx, "GET", "/threads/" .. esc(id) .. "/approvals", nil, 200)
+    if not body then return code end
+    local list = body.approvals or {}
+    if #list ~= 1 then
+      local msg = #list == 0 and "no pending approvals" or (#list .. " pending approvals: name one")
+      if ctx.o.json then emit_json({ error = msg, code = #list == 0 and "not_found" or "bad_request" })
+      else errw("boggart thread " .. ctx.cmd .. ": " .. msg .. "\n") end
+      return #list == 0 and M.EXIT.not_found or M.EXIT.usage
+    end
+    rid = list[1].request_id
+  end
+  local body, code = api(ctx, "POST", "/threads/" .. esc(id) .. "/approvals/" .. esc(rid), { decision = decision }, 200)
+  if not body then return code end
+  if ctx.o.json then emit_json(body) else out(tostring(body.request_id) .. " " .. tostring(body.decision) .. "\n") end
+  return 0
+end
+function C.approve(ctx, pos) return decide(ctx, pos, "approve") end
+function C.deny(ctx, pos) return decide(ctx, pos, "deny") end
+
+function C.history(ctx, pos)
+  local o = ctx.o
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local body, code = api(ctx, "GET", "/threads/" .. esc(id) .. "/history"
+    .. qs({ "before", "limit", before = o.before, limit = o.limit }), nil, 200)
+  if not body then return code end
+  if o.json then emit_json(body); return 0 end
+  for _, it in ipairs(body.items or {}) do
+    if it.kind == "user" then out("> " .. tostring(it.text) .. "\n")
+    elseif it.kind == "text" then out(tostring(it.text) .. "\n")
+    elseif it.kind == "tool" then out("[tool " .. tostring(it.name) .. "]\n")
+    elseif it.kind == "tool_result" then
+      out("[" .. (it.ok and "ok" or "error") .. "] " .. tostring(it.preview or ""):sub(1, 200):gsub("\n", " ") .. "\n")
+    end
+  end
+  return 0
+end
+
+function C.events(ctx, pos)
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local body, code = api(ctx, "GET", "/threads/" .. esc(id) .. "/events/log"
+    .. qs({ "since", since = ctx.o.since }), nil, 200)
+  if not body then return code end
+  if ctx.o.json then emit_json(body); return 0 end
+  for _, e in ipairs(body.events or {}) do
+    out(string.format("%6d %s %s\n", e.seq or 0, tostring(e.event), json.encode(e.data or {}):sub(1, 160)))
+  end
+  if body.gap == true then errw("(gap: older events were trimmed)\n") end
+  return 0
+end
+
+-- ---- commit, push --------------------------------------------------------------------------
+local function confirm_prompt(msg)
+  errw(msg .. "\nconfirm? [y/N] ")
+  local line = io.read("l") or ""
+  return line:match("^%s*[yY]") ~= nil
+end
+
+local function run_op(ctx, id, kind, body)
+  local o = ctx.o
+  body.confirm = o.yes and true or nil
+  local path = "/threads/" .. esc(id) .. "/" .. kind
+  local status, dec = ctx.conn:call("POST", path, body)
+  if not status then return unreachable(ctx, dec) end
+  if status == 428 and not o.yes and interactive() and not o.json then
+    if confirm_prompt(tostring(dec.error or (kind .. " needs confirmation"))) then
+      body.confirm = true
+      status, dec = ctx.conn:call("POST", path, body)
+      if not status then return unreachable(ctx, dec) end
+    end
+  end
+  if status ~= 202 then
+    if status == 428 and not o.json then
+      errw("boggart thread: " .. tostring(dec.error) .. "\n  run again with --yes once a person has said yes\n")
+      return M.EXIT.refused
+    end
+    return refusal(ctx, status, dec)
+  end
+  local op = dec.op
+  if o.detach then
+    if ctx.conn.in_process then
+      errw("boggart thread: --detach needs a running serve; waiting for the " .. kind .. " instead\n")
+    else
+      if o.json then emit_json(dec) else out(tostring(op.id) .. "\n") end
+      return 0
+    end
+  end
+  while op.state == "running" do
+    sleep(0.2)
+    local b, code = api(ctx, "GET", "/threads/" .. esc(id) .. "/ops/" .. esc(op.id), nil, 200)
+    if not b then return code end
+    op = b.op
+  end
+  if o.json then emit_json({ api = dec.api, op = op })
+  elseif op.state == "done" then
+    local r = type(op.result) == "table" and op.result or {}
+    if kind == "commit" then
+      local n = type(r.files) == "table" and #r.files or tonumber(r.files) or 0
+      out(string.format("committed %s on %s (%d file%s)\n", tostring(r.sha or "?"):sub(1, 12), tostring(r.branch),
+        n, n == 1 and "" or "s"))
+    else
+      out(string.format("pushed %s to %s (%s)\n", tostring(r.branch), tostring(r.remote), tostring(r.sha or "?"):sub(1, 12)))
+    end
+  else
+    errw("boggart thread: " .. kind .. " failed: " .. tostring(op.error) .. (isnull(op.code) and "" or (" (" .. tostring(op.code) .. ")")) .. "\n")
+  end
+  if op.state == "done" then return 0 end
+  local codes = { forbidden = M.EXIT.refused, confirm_required = M.EXIT.refused, conflict = M.EXIT.conflict,
+    busy = M.EXIT.conflict, not_found = M.EXIT.not_found, bad_request = M.EXIT.usage }
+  return codes[op.code] or M.EXIT.failed
+end
+
+function C.commit(ctx, pos)
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local msg = ctx.o.message
+  if not msg and pos[2] then msg = table.concat(pos, " ", 2) end
+  if not msg or not msg:find("%S") then errw("boggart thread commit: -m MESSAGE is required\n"); return M.EXIT.usage end
+  return run_op(ctx, id, "commit", { message = msg })
+end
+
+function C.push(ctx, pos)
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  return run_op(ctx, id, "push", { remote = ctx.o.remote })
+end
+
+-- ---- metadata, removal ------------------------------------------------------------------------
+local function patch(ctx, pos, fields, verb)
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local body, code = api(ctx, "PATCH", "/threads/" .. esc(id), fields, 200)
+  if not body then return code end
+  if ctx.o.json then emit_json(body) else out(body.thread.id .. " " .. verb .. "\n") end
+  return 0
+end
+function C.archive(ctx, pos) return patch(ctx, pos, { archived = true }, "archived") end
+function C.unarchive(ctx, pos) return patch(ctx, pos, { archived = false }, "unarchived") end
+
+function C.remove(ctx, pos)
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local body, code = api(ctx, "DELETE", "/threads/" .. esc(id) .. (ctx.o.discard and "?discard=1" or ""), nil, 200)
+  if not body then return code end
+  if ctx.o.json then emit_json(body)
+  else out(body.thread.id .. " removed (branch " .. tostring(body.thread.branch) .. " kept)\n") end
+  return 0
+end
+C.rm = C.remove
+
+function C.pr(ctx, pos)
+  local msg = "threads/1 has no pull-request route yet; push the branch (boggart thread push) "
+    .. "and open the PR from your forge. PRs belong to the Fleet lane."
+  if ctx.o.json then emit_json({ error = msg, code = "unsupported" }) else errw("boggart thread pr: " .. msg .. "\n") end
+  return M.EXIT.usage
+end
+
+-- ---- entry ------------------------------------------------------------------------------------
+-- main(args) -> exit code. Runs as a scheduler actor so HTTP and the
+-- in-process serve share the one uv loop.
+function M.main(args)
+  local o, pos = M.parse(args or {})
+  if not o then
+    errw("boggart thread: " .. tostring(pos) .. "\n" .. M.USAGE)
+    return M.EXIT.usage
+  end
+  local cmd = table.remove(pos, 1)
+  if o.help or cmd == nil or cmd == "help" then
+    (cmd == nil and not o.help and errw or out)(M.USAGE)
+    return (cmd == nil and not o.help) and M.EXIT.usage or 0
+  end
+  local fn = C[cmd]
+  if not fn then
+    errw("boggart thread: unknown command " .. cmd .. "\n" .. M.USAGE)
+    return M.EXIT.usage
+  end
+  if cmd == "pr" then return fn({ o = o, cmd = cmd }, pos) end
+  local code = M.EXIT.failed
+  bog.sched = bog.sched or require("sched")
+  local co = coroutine.create(function()
+    local ok, e = xpcall(function()
+      local conn, why = find_serve(o)
+      if not conn and why then
+        errw("boggart thread: " .. why .. "\n")
+        code = M.EXIT.usage
+        return
+      end
+      if conn and conn.explicit then
+        local status, h = conn:call("GET", "/health", nil, 3000)
+        if not status then
+          code = unreachable({ o = o, conn = conn }, h)
+          return
+        elseif status == 401 then
+          code = refusal({ o = o, conn = conn }, 401, { error = "the serve refused the token", code = "unauthorized" })
+          return
+        end
+      end
+      if not conn then
+        local c2, w2 = start_local(o)
+        if not c2 then
+          errw("boggart thread: " .. tostring(w2) .. "\n")
+          code = M.EXIT.failed
+          return
+        end
+        conn = c2
+      end
+      local ctx = { o = o, cmd = cmd, conn = conn }
+      local okc, r = xpcall(fn, debug.traceback, ctx, pos)
+      if conn.close then conn.close() end
+      if not okc then error(r, 0) end
+      code = r or 0
+    end, debug.traceback)
+    if not ok then
+      errw("boggart thread: " .. tostring(e) .. "\n")
+      code = M.EXIT.failed
+    end
+  end)
+  bog.sched.add("thread:cli", co)
+  bog.sched.run({ should_stop = function() return bog.sched.by_id["thread:cli"] == nil end })
+  return code
+end
+
+return M

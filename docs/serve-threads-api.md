@@ -9,8 +9,12 @@ all see the same threads and the same behaviour.
 Implementation: `lua/threadapi.lua` (routes), over `lua/threadops.lua` (the
 verbs), `lua/threadstore.lua` (the rows), `lua/perm.lua` (approvals and the
 commit/push gate), `lua/ship.lua` (git commit and push in `proc` children) and
-the serve loop in `lua/boot.lua`. Tests: `tests/serve_threads_api.lua` (ctest
+the serve job loop in `lua/serveloop.lua`. Tests: `tests/serve_threads_api.lua` (ctest
 `serve_threads_api`) drives every route over real HTTP.
+
+The `boggart thread` CLI ([thread-cli.md](thread-cli.md)) is a client of this
+contract. It talks to a running serve, or runs the same serve core in its own
+process.
 
 ## Versioning
 
@@ -285,7 +289,10 @@ on every serve start, and seq restarts from 1. A client that sees a new epoch
 starts over from `since=0` and refetches the thread list.
 
 These bus events are attributed to a thread, by `thread_id`, by the thread
-row, or by the session the thread owns:
+row, or by the session the thread owns. A client's own HTTP request runs as an
+invocation named `control:<METHOD>:<route>`. Its `tool:*` events are not the
+thread's work and stay out of the thread's log, even while the thread's turn
+is running.
 
 - lifecycle: `thread:created`, `thread:updated` (`{thread}`, the row's public
   fields), `thread:archived`, `thread:unarchived`, `thread:removed`,

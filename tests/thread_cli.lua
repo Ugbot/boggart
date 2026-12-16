@@ -1,0 +1,268 @@
+-- tests/thread_cli.lua -- `boggart thread` (BMUX-190, docs/thread-cli.md),
+-- driven as a user would: the built binary, an isolated HOME and
+-- BOGGART_HOME, a scratch repository with a local bare origin and the
+-- stand-in Messages API (tests/fixtures/http/messages_server.py).
+--
+-- Three ways to reach the thread loop, one contract:
+--   1. in-process (no serve running): the CLI starts the serve core itself
+--   2. a serve on a private unix socket (--socket / BOGGART_SERVE_SOCKET)
+--   3. a serve on TCP, found through its token file with no flags at all
+-- Checked: usage and exit codes, --json bodies passed through as serve sent
+-- them, open with an immediate diff summary, a streamed turn, a parked ask
+-- answered by a second CLI call, 409 turn_active, cancel, diff/stat/file,
+-- commit (428 without --yes, the Boggart-Thread trailer), push to the bare
+-- origin, diff surviving the commit, archive, remove, pr unsupported, a
+-- wrong token (4) and an unreachable serve (6).
+--
+-- Needs BOGGART_TEST_BIN (set by CMake), git, python3, curl and a POSIX shell.
+local json = require("json")
+
+local fails, checks = 0, 0
+local function ck(ok, msg)
+  checks = checks + 1
+  if not ok then fails = fails + 1; io.write("  FAIL: ", msg, "\n") end
+  return ok
+end
+local function eq(a, b, msg) return ck(a == b, string.format("%s (got %s, want %s)", msg, tostring(a), tostring(b))) end
+local function oneline(s) return (tostring(s or ""):gsub("\n", " | "):sub(1, 600)) end
+
+local bin = os.getenv("BOGGART_TEST_BIN")
+local posix = package.config:sub(1, 1) == "/"
+local function has(cmd)
+  local p = io.popen("command -v " .. cmd .. " 2>/dev/null"); if not p then return false end
+  local s = p:read("l"); p:close(); return s ~= nil and s ~= ""
+end
+if not (bin and bin ~= "" and posix) then
+  io.write("thread_cli: skipped (needs BOGGART_TEST_BIN and a POSIX shell)\n")
+  os.exit(77)
+end
+for _, tool in ipairs({ "python3", "curl", "git" }) do
+  if not has(tool) then
+    io.write("FAIL thread_cli: " .. tool .. " is required and was not found on PATH\n")
+    os.exit(1)
+  end
+end
+
+local function q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+local function write_file(path, s) local f = assert(io.open(path, "w")); f:write(s); f:close() end
+local function read_file(path)
+  local f = io.open(path, "r"); if not f then return nil end
+  local s = f:read("a"); f:close(); return s
+end
+local function sh(cmd) local p = io.popen(cmd .. " 2>&1"); local s = p:read("a"); p:close(); return s end
+local function sleep(s) os.execute("sleep " .. s) end
+
+local cwd = (io.popen("pwd"):read("l"))
+local root = string.format("/tmp/gd-tcli-%d", math.random(1, 1e8))
+sys.mkdir_p(root .. "/home"); sys.mkdir_p(root .. "/bh"); sys.mkdir_p(root .. "/s")
+os.execute(string.format("chmod 700 %q %q %q %q", root, root .. "/home", root .. "/bh", root .. "/s"))
+local env = string.format("env -u BOGGART_SERVE_TOKEN -u BOGGART_SERVE_SOCKET -u BOGGART_SERVE_URL "
+  .. "HOME=%q BOGGART_HOME=%q GIT_CONFIG_NOSYSTEM=1 "
+  .. "GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t "
+  .. "GIT_COMMITTER_EMAIL=t@example.invalid ANTHROPIC_API_KEY=test-key",
+  root .. "/home", root .. "/bh")
+
+local origin, repo = root .. "/origin.git", root .. "/repo"
+sh("git init -q --bare -b main " .. q(origin))
+sh("git init -q -b main " .. q(repo))
+local G = "git -C " .. q(repo) .. " -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "
+write_file(repo .. "/a.txt", "one\n")
+sh(G .. "add -A"); sh(G .. "commit -q -m init")
+sh(G .. "remote add origin " .. q(origin)); sh(G .. "push -q -u origin main"); sh(G .. "remote set-head origin main")
+
+write_file(root .. "/script.json", json.encode({
+  -- 1. in-process: headless, the write is allowed by BOGGART_HEADLESS_POLICY=allow
+  { tool_use = { id = "toolu_a1", name = "write", input = { path = "hello.txt", content = "hi\n" } } },
+  { text = "made hello" },
+  -- 2. socket serve: the write parks and a second CLI call approves it
+  { tool_use = { id = "toolu_b1", name = "write", input = { path = "b.txt", content = "bee\n" } } },
+  { text = "made bee" },
+  { hang = true },                -- a turn left running, for 409 turn_active and cancel
+}))
+local srv = io.popen(string.format("python3 %q %q 170 %q",
+  cwd .. "/tests/fixtures/http/messages_server.py", root .. "/requests.jsonl", root .. "/script.json"), "r")
+local mport = tonumber(srv:read("l"))
+ck(mport ~= nil, "stand-in server started")
+env = env .. string.format(" ANTHROPIC_BASE_URL=http://127.0.0.1:%d", mport or 0)
+
+-- cli(args, extra env) -> rc, stdout, stderr. Always run from the repo.
+local runs = 0
+local function cli(args, extra)
+  runs = runs + 1
+  local o, e = root .. "/cli" .. runs .. ".out", root .. "/cli" .. runs .. ".err"
+  local rc = select(3, os.execute(string.format("cd %q && %s %s %q thread %s >%q 2>%q </dev/null",
+    repo, env, extra or "", bin, args, o, e)))
+  return rc, read_file(o) or "", read_file(e) or ""
+end
+local function cli_json(args, extra)
+  local rc, out, err = cli("--json " .. args, extra)
+  local okj, dec = pcall(json.decode, out)
+  return rc, okj and dec or nil, out, err
+end
+local function wait_for(pred, tries)
+  for _ = 1, tries or 100 do
+    local v = pred()
+    if v then return v end
+    sleep(0.1)
+  end
+  return nil
+end
+
+local pid
+local function stop_serve()
+  if not pid then return end
+  os.execute(string.format("kill -TERM %d 2>/dev/null", pid))
+  local waited = 0
+  while waited < 80 and os.execute(string.format("kill -0 %d 2>/dev/null", pid)) do sleep(0.1); waited = waited + 1 end
+  os.execute(string.format("kill -KILL %d 2>/dev/null", pid))
+  pid = nil
+end
+local function start_serve(args, log, ready)
+  local p = io.popen(string.format("(cd %q && exec %s BOGGART_HEADLESS_POLICY=deny %q serve %s --model claude-test-local >>%q 2>&1 </dev/null) & echo $!",
+    root, env, bin, args, log), "r")
+  pid = tonumber(p:read("l")); p:close()
+  return wait_for(function() return (read_file(log) or ""):match(ready) end, 200)
+end
+
+local result_ok, err = xpcall(function()
+  local rc, out, e, j
+  local LOCAL = "BOGGART_HEADLESS_POLICY=allow"
+
+  -- ---- usage and help -----------------------------------------------------------
+  rc, out, e = cli("")
+  eq(rc, 2, "no command -> exit 2"); ck(e:find("usage: boggart thread", 1, true), "no command prints usage")
+  rc, out = cli("--help")
+  eq(rc, 0, "--help -> 0"); ck(out:find("exit codes:", 1, true), "--help documents the exit codes")
+  eq((cli("frobnicate")), 2, "unknown command -> 2")
+  eq((cli("list --bogus")), 2, "unknown option -> 2")
+  eq((cli("show")), 2, "a missing id -> 2")
+  ck(sh(string.format("%s %q --help", env, bin)):find("boggart thread <command>", 1, true),
+    "boggart --help lists the thread verb")
+
+  -- ---- 1. in-process ----------------------------------------------------------------
+  rc, j, out = cli_json("list", LOCAL)
+  eq(rc, 0, "in-process list")
+  ck(out:find('"threads":[]', 1, true), "--json keeps an empty array as [] [" .. oneline(out) .. "]")
+  eq((cli("show t_nosuchthread", LOCAL)), 3, "no such thread -> 3")
+  eq((cli("show ../etc", LOCAL)), 2, "an invalid id -> 2")
+  rc, j, out, e = cli_json("new --title alpha", LOCAL)
+  eq(rc, 0, "in-process new [" .. oneline(e) .. "]")
+  local A = j and j.thread or {}
+  ck(type(A.id) == "string" and A.id:match("^t_"), "new returns the thread")
+  ck(type(A.diff) == "table" and A.diff.files == 0 and A.diff.added == 0, "a new thread has a zero diff at once")
+  ck(A.repo == repo or A.repo == "/private" .. repo, "the repo defaults to the cwd [" .. tostring(A.repo) .. "]")
+  rc, out, e = cli("prompt " .. A.id .. " write hello please", LOCAL)
+  eq(rc, 0, "in-process prompt [" .. oneline(e) .. "]")
+  ck(out:find("made hello", 1, true), "the turn's text streams to stdout [" .. oneline(out) .. "]")
+  ck(e:find("[tool] write", 1, true), "the tool call is shown on stderr")
+  ck(not out:find("»", 1, true), "no REPL tool line in the CLI's stdout")
+  ck(read_file(A.cwd .. "/hello.txt") == "hi\n", "the agent wrote in the thread's worktree")
+  ck(read_file(repo .. "/hello.txt") == nil, "and not in the source checkout")
+  rc, j = cli_json("show " .. A.id, LOCAL)
+  ck(rc == 0 and j and type(j.thread.diff) == "table" and j.thread.diff.files == 1,
+    "show waits for the in-process diff summary [" .. oneline(j and json.encode(j.thread.diff)) .. "]")
+  rc, j = cli_json("diff --stat " .. A.id, LOCAL)
+  ck(rc == 0 and j and j.files[1] and j.files[1].path == "hello.txt" and j.patch == nil, "diff --stat")
+  rc, out = cli("diff " .. A.id, LOCAL)
+  ck(rc == 0 and out:find("+hi", 1, true), "diff prints the patch")
+  rc, out = cli("diff " .. A.id .. " --file hello.txt", LOCAL)
+  ck(rc == 0 and out:find("+hi", 1, true), "diff --file")
+  rc, out = cli("history " .. A.id, LOCAL)
+  ck(rc == 0 and out:find("> write hello please", 1, true) and out:find("made hello", 1, true), "history")
+  eq((cli("prompt " .. A.id .. " x --detach", LOCAL)), 2, "--detach needs a serve -> 2")
+  rc, out, e = cli("commit " .. A.id .. " -m 'add hello'", LOCAL)
+  eq(rc, 4, "commit without --yes is refused with 428 -> 4 [" .. oneline(e) .. "]")
+  ck(e:find("--yes", 1, true), "and says how to confirm")
+  rc, j, out, e = cli_json("commit " .. A.id .. " -m 'add hello' --yes", LOCAL)
+  ck(rc == 0 and j and j.op and j.op.state == "done", "commit --yes [" .. oneline(out .. e) .. "]")
+  local msg = sh("git -C " .. q(A.cwd) .. " log -1 --format=%B")
+  ck(msg:find("Boggart-Thread: " .. A.id, 1, true), "the commit carries the trailer")
+  rc, j = cli_json("show " .. A.id, LOCAL)
+  ck(rc == 0 and j and j.thread.dirty == false and j.thread.diff.files == 1, "after the commit: clean, diff still 1 file")
+  eq((cli("commit " .. A.id .. " -m again --yes", LOCAL)), 5, "nothing to commit -> 5")
+  rc, j, out, e = cli_json("push " .. A.id .. " --yes", LOCAL)
+  ck(rc == 0 and j and j.op.state == "done", "push --yes [" .. oneline(out .. e) .. "]")
+  ck(sh("git -C " .. q(origin) .. " branch --list " .. q(A.branch)):find(A.branch, 1, true), "the branch reached origin")
+  rc, j = cli_json("pr " .. A.id, LOCAL)
+  ck(rc == 2 and j and j.code == "unsupported", "pr is unsupported in threads/1 -> 2")
+  eq((cli("archive " .. A.id, LOCAL)), 0, "archive")
+  eq((cli("prompt " .. A.id .. " hi", LOCAL)), 5, "prompting an archived thread -> 5")
+  rc, out = cli("list --view archived", LOCAL)
+  ck(rc == 0 and out:find(A.id, 1, true), "list --view archived")
+  eq((cli("unarchive " .. A.id, LOCAL)), 0, "unarchive")
+  rc, j = cli_json("remove " .. A.id, LOCAL)
+  ck(rc == 0 and j and j.thread.state == "removed", "remove")
+  eq(sys.stat(A.cwd), nil, "the worktree is gone")
+  ck(sh("git -C " .. q(repo) .. " branch --list " .. q(A.branch)):find(A.branch, 1, true), "the branch is kept")
+  eq(sh("ls -A " .. q(root .. "/bh/run") .. " 2>/dev/null"):gsub("%s+", ""), "", "no in-process socket left behind")
+
+  -- ---- 2. a serve on a private unix socket ----------------------------------------------
+  local sock = root .. "/s/sock"
+  ck(start_serve("--socket " .. q(sock), root .. "/serve1.log", "socket: "), "socket serve up")
+  local S = "BOGGART_SERVE_SOCKET=" .. q(sock)
+  rc, j, out, e = cli_json("new --title bravo", S)
+  eq(rc, 0, "new over the socket [" .. oneline(e) .. "]")
+  local B = j and j.thread or {}
+  -- the turn parks its write; a second CLI call answers it
+  local bg = io.popen(string.format("cd %q && %s %s %q thread --json prompt %s 'write bee' >%q 2>%q </dev/null; echo $? >%q",
+    repo, env, S, bin, B.id, root .. "/bg.out", root .. "/bg.err", root .. "/bg.rc"), "r")
+  local asks = wait_for(function()
+    local r2, j2 = cli_json("approvals " .. B.id, S)
+    return r2 == 0 and j2 and #(j2.approvals or {}) == 1 and j2.approvals
+  end, 150)
+  ck(asks, "the write parked as an approval ask")
+  if asks then
+    rc, out = cli("approve " .. B.id, S)
+    ck(rc == 0 and out:find(asks[1].request_id .. " approve", 1, true), "approve the only pending ask")
+  end
+  bg:read("a"); bg:close()
+  eq((read_file(root .. "/bg.rc") or ""):gsub("%s+", ""), "0", "the streamed prompt exits 0 [" .. oneline(read_file(root .. "/bg.err")) .. "]")
+  local lines, last = 0, nil
+  for line in (read_file(root .. "/bg.out") or ""):gmatch("[^\n]+") do
+    local okj, d = pcall(json.decode, line)
+    ck(okj, "every --json prompt line is JSON")
+    lines = lines + 1; last = okj and d or last
+  end
+  ck(lines > 3 and last and last.type == "result" and last.turn.state == "done", "the last line is the turn result")
+  ck((read_file(root .. "/bg.out") or ""):find('"event":"permission:ask"', 1, true), "the ask is in the event lines")
+  ck(not (read_file(root .. "/bg.out") or ""):find("control:GET", 1, true), "the CLI's own requests are not thread events")
+  ck(read_file(B.cwd .. "/b.txt") == "bee\n", "the approved write happened")
+  -- one active turn per thread
+  rc, out = cli("prompt " .. B.id .. " hang now --detach", S)
+  eq(rc, 0, "--detach returns once accepted")
+  ck(wait_for(function() local r2, j2 = cli_json("show " .. B.id, S); return r2 == 0 and j2.thread.active_turn ~= json.null end),
+    "the detached turn is active")
+  eq((cli("prompt " .. B.id .. " another", S)), 5, "a second prompt -> 409 -> 5")
+  rc, j = cli_json("cancel " .. B.id, S)
+  ck(rc == 0 and j and j.accepted == true, "cancel")
+  ck(wait_for(function() local r2, j2 = cli_json("show " .. B.id, S); return r2 == 0 and j2.thread.active_turn == json.null end, 150),
+    "the cancelled turn ends")
+  eq((cli("cancel " .. B.id, S)), 5, "nothing to cancel -> 5")
+  stop_serve()
+  eq((cli("list", S)), 6, "a configured socket nobody serves -> 6")
+
+  -- ---- 3. a TCP serve found by its token file ----------------------------------------------
+  local log2 = root .. "/serve2.log"
+  ck(start_serve("--port 0", log2, "token file: "), "TCP serve up")
+  local port = (read_file(log2) or ""):match("serving on http://127%.0%.0%.1:(%d+)")
+  rc, out = cli("list")
+  ck(rc == 0 and out:find(B.id, 1, true), "no flags: the CLI finds the running serve [" .. oneline(out) .. "]")
+  eq((cli("list --url http://127.0.0.1:" .. tostring(port) .. " --token wrong")), 4, "a wrong token -> 4")
+  rc, out = cli("list --url http://127.0.0.1:" .. tostring(port))
+  ck(rc == 0 and out:find(B.id, 1, true), "--url reads the token file")
+  eq((cli("list --url http://127.0.0.1:1")), 6, "an unreachable --url -> 6")
+  eq((cli("list --local --socket /tmp/x")), 2, "--local with --socket -> 2")
+  stop_serve()
+end, debug.traceback)
+
+stop_serve()
+os.execute(string.format("curl -s --max-time 5 http://127.0.0.1:%d/quit >/dev/null 2>&1", mport or 0))
+srv:close()
+if not result_ok then fails = fails + 1; io.write("  FAIL: error: ", tostring(err), "\n") end
+
+if fails == 0 then
+  io.write(string.format("ok  thread_cli: %d checks: boggart thread in-process, over a socket and over TCP\n", checks))
+  os.exit(0)
+end
+io.write(string.format("FAIL thread_cli: %d check(s) failed (logs in %s)\n", fails, root))
+os.exit(1)

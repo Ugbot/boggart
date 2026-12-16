@@ -125,6 +125,13 @@ static void configure(lua_State *L, int argc, char **argv) {
     else if (strcmp(argv[i], "tracker") == 0) { mode = "tracker"; consumed = ++i; }
     /* `boggart story ...` -- the story layer (lua/story/cli.lua, the story module). */
     else if (strcmp(argv[i], "story") == 0) { mode = "story"; consumed = ++i; }
+    /* `boggart thread ...` -- the thread loop from a shell (lua/threadcli.lua,
+     * BMUX-190). Every word after it is the verb's: its --socket, --token,
+     * --model and -p mean what docs/thread-cli.md says, not what they mean to
+     * a REPL run, so the flag loop below does not see them. */
+    else if (strcmp(argv[i], "thread") == 0 || strcmp(argv[i], "threads") == 0) {
+      mode = "thread"; consumed = ++i; i = argc;
+    }
   }
   for (; i < argc; i++) {
     const char *a = argv[i];
@@ -282,6 +289,9 @@ static int early_exit_flags(int argc, char **argv) {
         "  boggart --headless         read the prompt from stdin\n"
         "  boggart swarm \"<task>\"     swarm mode (coordinator; --tui adds a dashboard)\n"
         "  boggart serve              run as a service: control plane + webhooks\n"
+        "  boggart thread <command>   threads on their own worktrees: list, new,\n"
+        "                             prompt, diff, approve, commit, push, ...\n"
+        "                             (boggart thread --help)\n"
         "  boggart bmux --socket PATH  attach the Bmux terminal workspace\n"
         "  boggart ctl [args]         native BMUX shell control (`ctl --help`)\n"
         "  boggart models [cmd]       the model catalog: list, import, export, refresh\n"
@@ -348,7 +358,9 @@ static int early_exit_flags(int argc, char **argv) {
 int main(int argc, char **argv) {
   bpty_reexec(argc,argv);
   if(argc>1 && !strcmp(argv[1],"ctl"))return boggart_ctl_main(argc-2,argv+2);
-  if (early_exit_flags(argc, argv)) return 0;
+  /* `boggart thread --help` is the verb's own help (lua/threadcli.lua). */
+  int thread_verb = argc > 1 && (!strcmp(argv[1], "thread") || !strcmp(argv[1], "threads"));
+  if (!thread_verb && early_exit_flags(argc, argv)) return 0;
   /* First: a crash anywhere after this point gets a report with the C and Lua
    * stacks in <data dir>/crashes (src/bogcrash.c, BOG-9). */
   bog_crash_install();
