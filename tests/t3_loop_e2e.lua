@@ -1,29 +1,33 @@
 -- tests/t3_loop_e2e.lua -- the whole thread loop, end to end, in one test (BMUX-154).
 --
 -- The loop a person runs from one surface: open a thread on its own branch and
--- worktree, let an agent work in it, see what it changed, commit, push, open a
--- PR, remove the thread. Each piece has its own tests; this one proves the
--- pieces compose, because the failures so far have sat in the seams.
+-- worktree, let an agent work in it, approve its write after reading the hunk,
+-- see what it changed, commit, push, open a PR, remove the thread. Each piece
+-- has its own tests; this one proves the pieces compose, because the failures
+-- so far have sat in the seams. Every step goes through the threads/1 API on
+-- `boggart serve` over a private unix socket (docs/serve-threads-api.md), the
+-- contract every surface shares.
 --
 --   1. repo     temp repo with one commit and a bare remote
---   2. thread   threadstore.create_worktree{repo, title, base}: a managed
---               worktree on a boggart/* branch and its row     (BMUX-138);
---               a build with only the row (BMUX-137) records an unmanaged
---               thread over a plain git worktree instead
+--   2. thread   POST /threads {repo, title, base}: a managed worktree under
+--               BOGGART_HOME on a boggart/* branch, turn-0 checkpoint
 --   3. fleet    Fleet launch {worktree}                         (BMUX-142)
---   4. turn     one turn whose cwd is the thread's worktree, against the
---               scripted stand-in Messages API: the write lands there only
---   5. approve  the approval request carries the '+' hunk        (BMUX-157)
---   6. review   review.thread lists src/x.txt status A
---   7. commit   ship.commit{thread_id} carries a Boggart-Thread trailer
---   8. push     ship.push to the bare remote: the remote branch is the sha
---   9. restart  serve start/stop/start keeps the session; the thread row and
---               its review files survive a re-open of the store
---  10. routes   POST/GET /threads                                (BMUX-144/145)
---  11. pr       PR against a stubbed host                        (BTEAM-54)
---  12. remove   threadstore.remove                               (BMUX-139)
+--   4. turn     POST /threads/<id>/prompt {approvals: park}: one turn in the
+--               worktree against the scripted stand-in Messages API
+--   5. approve  the parked write ask carries the '+' hunk; approve it over
+--               HTTP; the write lands in the worktree only
+--   6. review   GET /threads/<id>/diff lists src/x.txt status A
+--   7. commit   POST /threads/<id>/commit: 428 without confirm, then an op
+--               whose commit carries the Boggart-Thread trailer
+--   8. push     POST /threads/<id>/push: the bare remote has the branch at
+--               that sha; the thread's event log has the whole story
+--   9. restart  serve stop/start: GET /threads/<id> has the same id, branch,
+--               session and diff.files, and the transcript is still there
+--  10. pr       PR against a stubbed host                        (BTEAM-54)
+--  11. remove   DELETE /threads/<id>: 409 dirty while the worktree has
+--               uncommitted changes, then removed; the branch is kept
 --
--- A step whose module or route is not in this build prints
+-- A step whose route is not in this build prints
 --   SKIP <step>: blocked by <KEY title>
 -- and the run goes on; every step that can run is asserted. When a blocking
 -- ticket lands, its step is filled in here (the harness grows one step per
@@ -55,18 +59,12 @@ end
 
 -- ---- the tickets each unbuilt step waits on --------------------------------
 local BLOCKED = {
-  ["BMUX-137"] = "Thread record in the store: threads table, lua/threadstore.lua, stable ids, owner lease",
-  ["BMUX-138"] = "Managed worktree on a real branch: threadstore.create makes the worktree, branch and thread row",
   ["BMUX-142"] = "Fleet launch takes worktree, model and thread_id; Fleet rows carry thread, branch and model",
   ["BMUX-157"] = "Fleet approval requests carry the hunk, not just 'B.txt +1 -0'",
-  ["BTEAM-50"] = "lua/review.lua: one thread-review model (stat + patch vs base and per turn) for every surface",
   ["BTEAM-52"] = "Core ship verbs: lua/ship.lua commit/push with argv-only git and a dry-run plan",
-  ["BTEAM-53"] = "Agent commits carry Co-Authored-By and Boggart-Thread / Boggart-Agent / Boggart-Session trailers",
-  ["BMUX-136"] = "Persist serve and console turns: checkpoint each serve turn, title it, and never prune it",
   ["BMUX-144"] = "/threads read routes: GET /threads and GET /threads/:id with diff stats",
   ["BMUX-145"] = "/threads write routes: create, prompt, revert, resume, delete; POST /prompt can target a thread",
   ["BTEAM-54"] = "/pr command, Fleet 'pr' action and POST /threads/<id>/pr: push the branch and open a PR from one call",
-  ["BMUX-139"] = "Safe thread removal: refuse while live or dirty, checkpoint first, never force by default",
 }
 
 local fails, asserted, skipped = 0, 0, 0
@@ -105,8 +103,7 @@ local BHOME = HOME .. "/.boggart"
 local REPO = ROOT .. "/repo"
 local BARE = ROOT .. "/remote.git"
 local SOCK = ROOT .. "/s.sock"
-local SNIP = ROOT .. "/snip"
-for _, d in ipairs({ HOME, BHOME, REPO, SNIP }) do sys.mkdir_p(d); uv.fs_chmod(d, 448) end
+for _, d in ipairs({ HOME, BHOME, REPO }) do sys.mkdir_p(d); uv.fs_chmod(d, 448) end
 local FIXTURE = uv.cwd() .. "/tests/fixtures/http/messages_server.py"
 -- Not in the catalog on purpose: a catalogued model carries its provider's
 -- real endpoint, and this test must never leave the machine.
@@ -136,43 +133,6 @@ local function env(extra)
     .. " GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 ANTHROPIC_API_KEY=test-key"
     .. " ANTHROPIC_BASE_URL=http://127.0.0.1:" .. tostring(server.port) .. " " .. (extra or "")
 end
-
--- One Lua snippet run by the binary under the private BOGGART_HOME, in `cwd`.
--- The snippet reports through out{...}; the result is its decoded table.
-local snippets = 0
-local PRELUDE = [[
-local json = require("json")
-local function out(t) io.write("RESULT ", json.encode(t), "\n") end
-local function mod(name) local ok, m = pcall(require, name); return ok and type(m) == "table" and m or nil end
-]]
-local function snip(name, cwd, code)
-  snippets = snippets + 1
-  local file = string.format("%s/%02d-%s.lua", SNIP, snippets, name)
-  write_file(file, PRELUDE .. code .. "\nreturn 0\n")
-  local out, code_ = sh("cd " .. q(cwd) .. " && " .. env() .. " " .. q(bin) .. " --eval " .. q(file) .. " </dev/null")
-  local line = out:match("RESULT ([^\n]*)")
-  local ok, t = pcall(json.decode, line or "")
-  if not (ok and type(t) == "table") then
-    ck(false, name .. " snippet reported nothing (exit " .. tostring(code_) .. "): " .. oneline(out))
-    return {}
-  end
-  return t
-end
-
--- What this build has. A single require in this process is enough: the
--- snippets run the same binary.
-local function module(name) local ok, m = pcall(require, name); return ok and type(m) == "table" and m or nil end
-local threadstore, review, ship = module("threadstore"), module("review"), module("ship")
-local HAS = {
-  -- BMUX-137: the thread row. BMUX-138: the managed worktree behind it.
-  thread = threadstore and threadstore.create and threadstore.get and threadstore.set and true or false,
-  managed = threadstore and threadstore.create_worktree and true or false,
-  review = review and review.thread and true or false,
-  commit = ship and ship.commit and true or false,
-  push = ship and ship.push and true or false,
-  pr = ship and ship.pr and true or false,
-  remove = threadstore and threadstore.remove and true or false,
-}
 
 -- ---- processes we own: the fixture server and serve -----------------------
 local fixture_pipe
@@ -233,7 +193,44 @@ local function serve_stop(s)
 end
 
 -- ---- the loop ---------------------------------------------------------------
-local S = {}   -- what earlier steps learnt: id, cwd, branch, session, sha, files
+local S = {}   -- what earlier steps learnt: id, cwd, branch, sid, sha, files
+local api      -- the running serve: { request = fn(method, path, body) }
+
+-- exact: the route pattern itself; otherwise any route under that prefix
+local function routes_have(path, exact)
+  local v = api.request("GET", "/routes")
+  for _, r in ipairs(v and v.routes or {}) do
+    if r.path == path or (not exact and tostring(r.path):find(path, 1, true) == 1) then return true end
+  end
+  return false
+end
+-- One call: status, body. An error body is decoded too (why.response).
+local function call(method, path, body)
+  local v, why, status = api.request(method, path, body)
+  if why then return status or 0, why.response or { error = why.message } end
+  return status or 200, v or {}
+end
+local function get_thread()
+  local st, b = call("GET", "/threads/" .. S.id)
+  return st == 200 and b.thread or nil
+end
+local function wait_turn(label)
+  local t
+  await(function()
+    t = get_thread()
+    return t and (t.active_turn == nil or t.active_turn == json.null) and (t.pending_approvals or 0) == 0
+  end, label, 30)
+  return t
+end
+local function wait_op(op, label)
+  local o
+  await(function()
+    local st, b = call("GET", "/threads/" .. S.id .. "/ops/" .. tostring(op))
+    o = st == 200 and b.op or nil
+    return o and o.state ~= "running"
+  end, label, 60)
+  return o
+end
 
 local function step_repo()
   current = "repo"
@@ -241,72 +238,45 @@ local function step_repo()
   write_file(REPO .. "/README.md", "e2e\n")
   git(REPO, "config user.name 'E2E Person'")
   git(REPO, "config user.email e2e@example.invalid")
-  local _, c2 = git(REPO, "-c user.name=E2E -c user.email=e2e@example.invalid add README.md")
-  local _, c3 = git(REPO, "-c user.name=E2E -c user.email=e2e@example.invalid commit -q -m init")
+  git(REPO, "config commit.gpgsign false")
+  local _, c2 = git(REPO, "add README.md")
+  local _, c3 = git(REPO, "commit -q -m init")
   local _, c4 = sh(GITENV .. "git init -q --bare " .. q(BARE))
   local _, c5 = git(REPO, "remote add origin " .. q(BARE))
-  ck(c1 == 0 and c2 == 0 and c3 == 0 and c4 == 0 and c5 == 0, "temp repo, first commit and bare remote")
+  local _, c6 = git(REPO, "push -q origin main")
+  ck(c1 == 0 and c2 == 0 and c3 == 0 and c4 == 0 and c5 == 0 and c6 == 0,
+     "temp repo, first commit and bare remote")
   S.base = git(REPO, "rev-parse HEAD")
   ck(S.base:match("^%x+$") ~= nil, "repo has a HEAD sha (" .. S.base .. ")")
   pass("repo", "temp repo with one commit and a bare remote")
 end
 
-local function plain_worktree()
-  S.cwd, S.branch = ROOT .. "/wt", "boggart/e2e-plain"
-  local _, code = git(REPO, "worktree add -q -b " .. S.branch .. " " .. q(S.cwd) .. " HEAD")
-  eq(code, 0, "plain git worktree on " .. S.branch)
-  S.cwd = uv.fs_realpath(S.cwd) or S.cwd
-end
-
-local function check_thread_row(r, managed)
-  ck(type(r.id) == "string" and r.id:match("^t_[a-z2-7]+$") ~= nil,
-     "thread id t_<base32> (" .. tostring(r.id) .. ", " .. tostring(r.err) .. ")")
-  ck(type(r.branch) == "string" and r.branch:match("^boggart/") ~= nil, "thread branch boggart/* (" .. tostring(r.branch) .. ")")
-  ck(type(r.cwd) == "string" and uv.fs_stat(r.cwd) ~= nil, "thread worktree exists (" .. tostring(r.cwd) .. ")")
-  eq(r.managed, managed, "thread row managed flag")
-  if not managed then eq(r.state, "idle", "thread row state") end
-end
-
 local function step_thread()
   current = "thread"
-  if HAS.managed then
-    local r = snip("thread_create_worktree", REPO, string.format([[
-local ts = mod("threadstore")
-local t, e = ts.create_worktree{ repo = %q, title = "e2e", base = "main" }
-if type(t) ~= "table" and t ~= nil then t = ts.get(t) end
-out{ id = t and t.id, cwd = t and t.cwd, branch = t and t.branch, managed = t and t.managed,
-     state = t and t.state, err = e and tostring(e) or json.null }
-]], REPO))
-    check_thread_row(r, true)
-    S.id, S.cwd, S.branch = r.id, r.cwd, r.branch
-    eq(r.state, "draft", "a new managed thread is a draft")
-    ck(type(r.cwd) == "string" and r.cwd:find(uv.fs_realpath(BHOME) or BHOME, 1, true) == 1,
-       "the managed worktree lives under BOGGART_HOME, outside the repo (" .. tostring(r.cwd) .. ")")
-    if r.id then
-      local _, rc = git(REPO, "rev-parse --verify --quiet refs/boggart/" .. r.id .. "/turn-0")
-      eq(rc, 0, "turn-0 checkpoint ref refs/boggart/" .. r.id .. "/turn-0")
-    end
-  elseif HAS.thread then
-    -- The row alone: an unmanaged thread recorded over a worktree made here.
-    skip("thread: managed worktree", "BMUX-138")
-    plain_worktree()
-    local r = snip("thread_create", REPO, string.format([[
-local ts = mod("threadstore")
-local t, e = ts.create{ repo = %q, cwd = %q, branch = %q, base = "main", base_sha = %q,
-                        title = "e2e", state = "idle", managed = false }
-out{ id = t and t.id, cwd = t and t.cwd, branch = t and t.branch, managed = t and t.managed,
-     state = t and t.state, err = e and tostring(e) or json.null }
-]], REPO, S.cwd, S.branch, S.base))
-    check_thread_row(r, false)
-    S.id = r.id
-  else
-    skip("thread", "BMUX-137", "BMUX-138")
-  end
-  if not S.cwd then plain_worktree() end
-  S.cwd = uv.fs_realpath(S.cwd) or S.cwd
+  local st, b = call("POST", "/threads", { repo = REPO, title = "e2e", base = "main" })
+  eq(st, 201, "POST /threads opens a thread [" .. oneline(json.encode(b)) .. "]")
+  local t = b.thread or {}
+  ck(type(t.id) == "string" and t.id:match("^t_[a-z2-7]+$") ~= nil, "thread id t_<base32> (" .. tostring(t.id) .. ")")
+  ck(type(t.branch) == "string" and t.branch:match("^boggart/") ~= nil, "thread branch boggart/* (" .. tostring(t.branch) .. ")")
+  eq(t.managed, true, "the thread has a managed worktree")
+  eq(t.base_sha, S.base, "the thread records its base sha")
+  eq(b.api, "threads/1", "the body names the contract")
+  S.id, S.branch = t.id, t.branch
+  S.cwd = t.cwd and (uv.fs_realpath(t.cwd) or t.cwd)
+  ck(S.cwd ~= nil and uv.fs_stat(S.cwd) ~= nil, "the worktree exists (" .. tostring(S.cwd) .. ")")
+  local bhome = uv.fs_realpath(BHOME) or BHOME
+  ck(S.cwd ~= nil and S.cwd:find(bhome, 1, true) == 1,
+     "the managed worktree lives under BOGGART_HOME, outside the repo (" .. tostring(S.cwd) .. ")")
+  if not S.cwd then error("no worktree") end
   eq(git(S.cwd, "rev-parse --abbrev-ref HEAD"), S.branch, "the worktree is on the thread's branch")
   eq(git(S.cwd, "rev-parse HEAD"), S.base, "the branch starts at the base sha")
-  pass("thread", tostring(S.id or "no row") .. " on " .. tostring(S.branch) .. " in " .. S.cwd)
+  local _, rc = git(REPO, "rev-parse --verify --quiet refs/boggart/" .. S.id .. "/turn-0")
+  eq(rc, 0, "turn-0 checkpoint ref refs/boggart/" .. S.id .. "/turn-0")
+  local lst, list = call("GET", "/threads")
+  local listed
+  for _, row in ipairs(list.threads or {}) do if row.id == S.id then listed = row end end
+  ck(lst == 200 and listed ~= nil, "GET /threads lists the new thread")
+  pass("thread", S.id .. " on " .. S.branch .. " in " .. S.cwd)
 end
 
 local function step_fleet()
@@ -316,195 +286,170 @@ end
 
 local function step_turn()
   current = "turn"
-  local out, code = sh("cd " .. q(S.cwd) .. " && " .. env("BOGGART_HEADLESS_POLICY=allow") .. " " .. q(bin)
-    .. " -p " .. q("create src/x.txt") .. " --model " .. MODEL .. " </dev/null")
-  eq(code, 0, "the turn exits 0 [" .. oneline(out) .. "]")
-  eq(read_file(S.cwd .. "/src/x.txt"), "hi\n", "the agent's write landed in the worktree")
-  eq(read_file(REPO .. "/src/x.txt"), nil, "and not in the source checkout")
-  eq(#fixture_requests(), 2, "the tool result went back to the model")
-  local r = snip("newest_session", S.cwd, [[
-local rows = bog.db:query("SELECT id, title, messages FROM sessions ORDER BY id DESC LIMIT 1")
-local row = rows[1]
-local n = 0
-if row and row.messages then local ok, m = pcall(json.decode, row.messages); n = ok and #m or 0 end
-out{ id = row and row.id, messages = n }
-]])
-  ck(r.id ~= nil, "the turn's session is in the store")
-  ck((r.messages or 0) >= 4, "the session holds task, tool call, result and reply (" .. tostring(r.messages) .. ")")
-  S.session = r.id
-  if HAS.thread and S.id then
-    local b = snip("thread_bind", S.cwd, string.format([[
-local ts = mod("threadstore")
-ts.set(%q, { session_id = %s })
-local t = ts.get(%q)
-out{ session_id = t and t.session_id }
-]], S.id, tostring(S.session), S.id))
-    eq(tonumber(b.session_id), tonumber(S.session), "the session is bound to the thread")
-  end
-  pass("turn", "scripted write of src/x.txt in " .. S.cwd .. " (session " .. tostring(S.session) .. ")")
+  local st, b = call("POST", "/threads/" .. S.id .. "/prompt", { text = "create src/x.txt", approvals = "park" })
+  eq(st, 202, "the prompt is accepted [" .. oneline(json.encode(b)) .. "]")
+  eq(b.thread_id, S.id, "the turn names its thread")
+  S.turn = b.turn and b.turn.id or b.id
+  local st2 = call("POST", "/threads/" .. S.id .. "/prompt", { text = "again" })
+  eq(st2, 409, "a second prompt while the turn is active is refused")
+  pass("turn", "turn " .. tostring(S.turn) .. " queued in " .. S.id)
 end
 
 local function step_approve()
   current = "approve"
-  skip("approval hunk", "BMUX-157")
-end
-
-local function review_files(name)
-  local r = snip(name, S.cwd, string.format([[
-local ts, review = mod("threadstore"), mod("review")
-local t = %s
-if ts and %q ~= "" then t = ts.get(%q) or t end
-local v = review.thread(t, {}) or {}
-local files = {}
-for _, f in ipairs(v.files or {}) do
-  files[#files + 1] = { path = f.path or f.file or f.name, status = f.status }
-end
-table.sort(files, function(a, b) return tostring(a.path) < tostring(b.path) end)
-out{ files = files, head_sha = v.head_sha, branch = v.branch }
-]], string.format("{ id = %q, cwd = %q, branch = %q, base = %q, base_sha = %q }",
-      S.id or "", S.cwd, S.branch, S.base, S.base), S.id or "", S.id or ""))
-  return r.files or {}
-end
-local function file_status(files, path)
-  for _, f in ipairs(files) do if f.path == path then return f.status end end
+  local ask
+  await(function()
+    local st, b = call("GET", "/threads/" .. S.id .. "/approvals")
+    ask = st == 200 and b.approvals and b.approvals[1] or nil
+    return ask ~= nil
+  end, "the write parks as an approval ask", 30)
+  eq(ask.tool, "write", "the parked ask is the write")
+  ck(tostring(ask.summary):find("src/x.txt", 1, true) ~= nil, "the ask summary names the file (" .. tostring(ask.summary) .. ")")
+  local d = ask.diff
+  if d then
+    ck(tostring(d.path):find("src/x.txt", 1, true) ~= nil, "the ask diff names the file (" .. tostring(d.path) .. ")")
+    eq(d.added, 1, "the ask diff counts one added line")
+    local row = d.hunk and d.hunk[1]
+    eq(row and row[1], "+", "the hunk's row is an addition")
+    eq(row and row[2], "hi", "the hunk carries the line the agent will write")
+  else
+    skip("approval hunk", "BMUX-157")
+  end
+  eq(read_file(S.cwd .. "/src/x.txt"), nil, "nothing is written before the approval")
+  local t = get_thread()
+  eq(t and t.pending_approvals, 1, "the thread counts one pending approval")
+  local st, ab = call("POST", "/threads/" .. S.id .. "/approvals/" .. ask.request_id, { decision = "approve" })
+  eq(st, 200, "approve the write over HTTP [" .. oneline(json.encode(ab)) .. "]")
+  t = wait_turn("the turn ends after the approval")
+  local last = t.recent_turns and t.recent_turns[#t.recent_turns]
+  eq(last and last.state, "done", "the turn finished")
+  eq(read_file(S.cwd .. "/src/x.txt"), "hi\n", "the agent's write landed in the worktree")
+  eq(read_file(REPO .. "/src/x.txt"), nil, "and not in the source checkout")
+  eq(#fixture_requests(), 2, "the tool result went back to the model")
+  ck(t.sid ~= nil, "the thread is bound to its session (" .. tostring(t.sid) .. ")")
+  S.sid = t.sid
+  pass("approve", "write approved with its hunk; session " .. tostring(S.sid))
 end
 
 local function step_review()
   current = "review"
-  if not HAS.review then return skip("review", "BTEAM-50") end
-  S.files = review_files("review")
-  eq(file_status(S.files, "src/x.txt"), "A", "review.thread lists src/x.txt as added")
-  pass("review", json.encode(S.files))
+  local st, v = call("GET", "/threads/" .. S.id .. "/diff")
+  eq(st, 200, "GET /threads/<id>/diff")
+  local files = {}
+  for _, f in ipairs(v.files or {}) do files[#files + 1] = { path = f.path, status = f.status } end
+  table.sort(files, function(a, b) return tostring(a.path) < tostring(b.path) end)
+  eq(#files, 1, "one file changed")
+  eq(files[1] and files[1].path, "src/x.txt", "the diff lists src/x.txt")
+  eq(files[1] and files[1].status, "A", "as added")
+  ck(tostring(v.patch):find("+hi", 1, true) ~= nil, "the patch carries the added line")
+  local fst, fv = call("GET", "/threads/" .. S.id .. "/files/src/x.txt")
+  ck(fst == 200 and tostring(fv.patch):find("+hi", 1, true) ~= nil, "the per-file diff carries the added line")
+  S.files = files
+  pass("review", json.encode(files))
 end
 
 local function step_commit()
   current = "commit"
-  if not HAS.commit then return skip("commit", "BTEAM-52", "BTEAM-53") end
-  S.thread_ref = S.id or "t_e2eplain"
-  local r = snip("commit", S.cwd, string.format([[
-local ship = mod("ship")
--- The trailer is passed as BTEAM-52 takes it; BTEAM-53 fills it from thread_id
--- and git does not repeat an identical trailer.
-local res, e = ship.commit{ cwd = %q, message = "feat: x", paths = { "src/x.txt" },
-                            trailers = { "Boggart-Thread: " .. %q },
-                            thread_id = %q, session_id = %s }
-local sha = type(res) == "table" and (res.sha or res.head_sha) or res
-out{ sha = sha, err = e and tostring(e) or json.null }
-]], S.cwd, S.thread_ref, S.thread_ref, tostring(S.session or "nil")))
+  local st = call("POST", "/threads/" .. S.id .. "/commit", { message = "feat: x" })
+  eq(st, 428, "a commit without confirm asks first")
+  local st2, b = call("POST", "/threads/" .. S.id .. "/commit", { message = "feat: x", confirm = true })
+  eq(st2, 202, "a confirmed commit is accepted [" .. oneline(json.encode(b)) .. "]")
+  local op = b.op and (b.op.id or b.op) or nil
+  local o = op and wait_op(op, "the commit op ends") or {}
+  eq(o.state, "done", "the commit op is done (" .. tostring(o.error) .. ")")
   local head = git(S.cwd, "rev-parse HEAD")
-  ck(r.sha ~= nil, "ship.commit returned a sha (" .. tostring(r.err) .. ")")
-  eq(r.sha, head, "the commit is the worktree HEAD")
+  eq(o.result and o.result.sha, head, "the commit is the worktree HEAD")
   local msg = git(S.cwd, "log -1 --format=%B")
   ck(msg:find("feat: x", 1, true) ~= nil, "commit message kept")
-  ck(msg:find("Boggart-Thread: " .. S.thread_ref, 1, true) ~= nil, "Boggart-Thread trailer [" .. oneline(msg) .. "]")
+  ck(msg:find("Boggart-Thread: " .. S.id, 1, true) ~= nil, "Boggart-Thread trailer [" .. oneline(msg) .. "]")
   eq(git(REPO, "rev-parse main"), S.base, "the source branch did not move")
   S.sha = head
-  pass("commit", head .. " with Boggart-Thread: " .. S.thread_ref)
+  pass("commit", head .. " with Boggart-Thread: " .. S.id)
 end
 
 local function step_push()
   current = "push"
-  if not HAS.push then return skip("push", "BTEAM-52") end
   if not S.sha then return skip("push (nothing committed)", "BTEAM-52") end
-  local r = snip("push", S.cwd, string.format([[
-local ship = mod("ship")
-local res, e = ship.push{ cwd = %q, thread_id = %q }
-local sha = type(res) == "table" and (res.pushed_sha or res.sha) or res
-out{ sha = sha, err = e and tostring(e) or json.null }
-]], S.cwd, S.thread_ref))
-  ck(r.sha ~= nil, "ship.push returned the pushed sha (" .. tostring(r.err) .. ")")
-  eq(r.sha, S.sha, "ship.push pushed the commit")
+  local st, b = call("POST", "/threads/" .. S.id .. "/push", { confirm = true })
+  eq(st, 202, "a confirmed push is accepted [" .. oneline(json.encode(b)) .. "]")
+  local op = b.op and (b.op.id or b.op) or nil
+  local o = op and wait_op(op, "the push op ends") or {}
+  eq(o.state, "done", "the push op is done (" .. tostring(o.error) .. ")")
+  eq(o.result and o.result.branch, S.branch, "the push names the thread branch")
   local remote_sha = sh(GITENV .. "git --git-dir=" .. q(BARE) .. " rev-parse refs/heads/" .. S.branch)
   eq((remote_sha:gsub("%s+$", "")), S.sha, "the bare remote has the thread branch at that sha")
+  local main_sha = sh(GITENV .. "git --git-dir=" .. q(BARE) .. " rev-parse refs/heads/main")
+  eq((main_sha:gsub("%s+$", "")), S.base, "the remote main did not move")
+  -- The thread's own log tells the story a client renders.
+  local _, log = call("GET", "/threads/" .. S.id .. "/events/log?since=0")
+  local seen = {}
+  for _, e in ipairs(log.events or {}) do
+    seen[e.event] = true
+    if e.event == "permission:ask" then S.ask_event_diff = e.data and e.data.diff end
+  end
+  for _, name in ipairs({ "thread:created", "thread:turn_queued", "thread:turn_start", "permission:ask",
+                          "permission:resolved", "tool:before", "thread:turn_end", "thread:committed",
+                          "thread:pushed" }) do
+    ck(seen[name], "the thread's event log has " .. name)
+  end
+  ck(S.ask_event_diff and S.ask_event_diff.hunk ~= nil, "the permission:ask event carries the hunk")
   pass("push", S.branch .. " -> " .. BARE)
-end
-
-local function session_listed(view, id)
-  for _, s in ipairs(view and view.sessions or {}) do if tonumber(s.id) == tonumber(id) then return s end end
-end
-local function routes_have(api, path)
-  local v = api.request("GET", "/routes")
-  for _, r in ipairs(v and v.routes or {}) do if r.path == path or r.path:find(path, 1, true) == 1 then return true end end
-  return false
 end
 
 local function step_restart()
   current = "restart"
-  if #SOCK >= 90 then return ck(false, "socket path too long: " .. SOCK) end
-  local before
-  if S.id and HAS.thread then
-    before = snip("thread_before", S.cwd, string.format([[
-local t = mod("threadstore").get(%q)
-out{ id = t and t.id, branch = t and t.branch, cwd = t and t.cwd }
-]], S.id))
-  end
-  local api = serve_start(S.cwd)
-  ck(session_listed(api.request("GET", "/sessions?limit=50"), S.session) ~= nil, "serve lists the turn's session")
-  S.threads_routes = routes_have(api, "/threads")
+  local before = get_thread() or {}
   serve_stop(api)
-  api = serve_start(S.cwd)
-  ck(session_listed(api.request("GET", "/sessions?limit=50"), S.session) ~= nil,
-     "after a serve restart the session is still there (not pruned)")
-  if S.threads_routes and S.id then
-    current = "routes"
-    local v, why = api.request("GET", "/threads/" .. S.id)
-    eq(v and v.id, S.id, "GET /threads/<id> after restart: same id (" .. tostring(why and why.message) .. ")")
-    eq(v and v.branch, S.branch, "GET /threads/<id> after restart: same branch")
-    if S.files then
-      local diff = v and v.diff or {}
-      eq(tonumber(diff.files or (type(diff.files) == "table" and #diff.files)), #S.files,
-         "GET /threads/<id> after restart: same diff files")
-    end
-    current = "restart"
-  end
-  serve_stop(api)
-  if before then
-    local after = snip("thread_after", S.cwd, string.format([[
-local t = mod("threadstore").get(%q)
-out{ id = t and t.id, branch = t and t.branch, cwd = t and t.cwd }
-]], S.id))
-    eq(after.id, before.id, "re-opened store: same thread id")
-    eq(after.branch, before.branch, "re-opened store: same branch")
-    eq(after.cwd, before.cwd, "re-opened store: same worktree")
-  end
-  if HAS.review and S.files then
-    eq(json.encode(review_files("review_after")), json.encode(S.files), "re-opened store: same review files")
-  end
-  pass("restart", "serve stop/start kept session " .. tostring(S.session)
-    .. (before and (" and thread " .. S.id) or ""))
-end
-
-local function step_routes()
-  current = "routes"
-  if not S.threads_routes then return skip("/threads routes", "BMUX-144", "BMUX-145") end
-  -- GET /threads/<id> is asserted inside the restart step; POST /threads
-  -- (create + prompt in one call) joins here once BMUX-145 is wired in.
-  skip("POST /threads create+prompt", "BMUX-145")
+  api = serve_start(REPO)
+  local t
+  -- diff is null after a start until git answers for the thread
+  await(function()
+    t = get_thread(); return t and type(t.diff) == "table" and t.diff ~= json.null and t.diff.files ~= nil
+  end, "the thread's diff after restart", 30)
+  eq(t.id, S.id, "GET /threads/<id> after restart: same id")
+  eq(t.branch, S.branch, "GET /threads/<id> after restart: same branch")
+  eq(t.cwd, before.cwd, "GET /threads/<id> after restart: same worktree")
+  eq(tostring(t.sid), tostring(S.sid), "GET /threads/<id> after restart: same session")
+  eq(t.diff.files, #S.files, "GET /threads/<id> after restart: same diff.files")
+  eq(t.state, "idle", "the thread is idle after restart")
+  local st, h = call("GET", "/threads/" .. S.id .. "/history")
+  ck(st == 200 and (h.total or 0) >= 4, "the transcript survived the restart (" .. tostring(h.total) .. " items)")
+  local _, v = call("GET", "/threads/" .. S.id .. "/diff?format=stat")
+  eq(#(v.files or {}), #S.files, "GET /threads/<id>/diff after restart: same files")
+  pass("restart", "serve stop/start kept thread " .. S.id .. " and session " .. tostring(S.sid))
 end
 
 local function step_pr()
   current = "pr"
-  if not HAS.pr then return skip("pr (stub host)", "BTEAM-54") end
-  skip("pr (stub host): ship.pr is in this build; wire the stubbed-transport step", "BTEAM-54")
+  if routes_have("/threads/([^/]+)/pr", true) then
+    return skip("pr (stub host): POST /threads/<id>/pr is in this build; wire the stubbed-host step", "BTEAM-54")
+  end
+  skip("pr (stub host)", "BTEAM-54")
 end
 
 local function step_remove()
   current = "remove"
-  if not (HAS.remove and S.id) then return skip("remove", "BMUX-139") end
-  local r = snip("remove", REPO, string.format([[
-local ts = mod("threadstore")
-local ok, e = ts.remove(%q, {})
-local t = ts.get(%q)
-out{ ok = ok and true or false, err = e and tostring(e) or json.null, state = t and t.state }
-]], S.id, S.id))
-  ck(r.ok, "threadstore.remove of a clean, idle thread (" .. tostring(r.err) .. ")")
-  eq(r.state, "removed", "thread state is removed; the row is kept")
+  write_file(S.cwd .. "/scratch.txt", "uncommitted\n")
+  local st, b = call("DELETE", "/threads/" .. S.id)
+  eq(st, 409, "DELETE refuses a dirty worktree")
+  eq(b.code, "dirty", "with code dirty")
+  ck(uv.fs_stat(S.cwd .. "/scratch.txt") ~= nil, "and leaves the uncommitted file alone")
+  os.remove(S.cwd .. "/scratch.txt")
+  local st2, b2 = call("DELETE", "/threads/" .. S.id)
+  eq(st2, 200, "DELETE of a clean thread [" .. oneline(json.encode(b2)) .. "]")
+  eq(b2.thread and b2.thread.state, "removed", "the thread is removed; the row is kept")
   ck(uv.fs_stat(S.cwd) == nil, "the managed worktree is gone")
+  local _, rc = git(REPO, "rev-parse --verify --quiet refs/heads/" .. S.branch)
+  eq(rc, 0, "the branch is kept")
+  local _, list = call("GET", "/threads")
+  local listed = false
+  for _, row in ipairs(list.threads or {}) do if row.id == S.id then listed = true end end
+  eq(listed, false, "the default list leaves the removed thread out")
   pass("remove", S.id)
 end
 
 local function cleanup()
-  serve_stop(nil)
+  serve_stop(api)
   fixture_stop()
 end
 
@@ -514,6 +459,14 @@ local ok, why = xpcall(function()
     { tool_use = { id = "t1", name = "write", input = { path = "src/x.txt", content = "hi\n" } } },
     { text = "done" },
   }), "stand-in Messages API started")
+  api = serve_start(REPO)
+  if not routes_have("/threads") then
+    for _, st in ipairs({ "thread", "turn", "approve", "review", "commit", "push", "restart", "remove" }) do
+      skip(st, "BMUX-144", "BMUX-145")
+    end
+    step_fleet(); step_pr()
+    return
+  end
   step_thread()
   step_fleet()
   step_turn()
@@ -522,7 +475,6 @@ local ok, why = xpcall(function()
   step_commit()
   step_push()
   step_restart()
-  step_routes()
   step_pr()
   step_remove()
 end, debug.traceback)

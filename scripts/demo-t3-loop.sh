@@ -4,11 +4,14 @@
 #   scripts/demo-t3-loop.sh [path/to/boggart]
 #
 # Default binary: ~/.local/opt/boggart/current/bin/boggart. Runs the steps of
-# tests/t3_loop_e2e.lua (temp repo + bare remote, thread worktree, one scripted
-# turn against tests/fixtures/http/messages_server.py, review, commit, push,
-# serve restart, ...) with that binary, printing one line per step: 'ok',
-# 'SKIP <step>: blocked by <ticket>' for a step this build cannot do yet, or
-# FAIL. No model is called: the stand-in server plays a fixed script.
+# tests/t3_loop_e2e.lua with that binary, all through the threads/1 API of
+# `boggart serve` on a unix socket: temp repo + bare remote, POST /threads
+# (managed worktree), one scripted turn against
+# tests/fixtures/http/messages_server.py, the parked write approved after
+# reading its hunk, diff, commit, push, a serve restart, removal. It prints one
+# line per step: 'ok', 'SKIP <step>: blocked by <ticket>' for a step this build
+# cannot do yet (a release without /threads skips the thread steps), or FAIL.
+# No model is called: the stand-in server plays a fixed script.
 #
 # Everything lives in a private /tmp/gd-demo-N (mode 0700): HOME, BOGGART_HOME,
 # the repo, the remote and the serve socket. On exit the stand-in server and
