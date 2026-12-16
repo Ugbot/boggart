@@ -189,6 +189,11 @@ local DECIDED = { allow = 'Approved ', deny = 'Denied ', always = 'Always allowe
 function UI:decide_item(decision)
   local item = self.inbox[self.inbox_index]
   if not item then self:note('No pending approval'); return end
+  if type(item.decisions) == 'table' and #item.decisions > 0 then
+    local offered = false
+    for _, d in ipairs(item.decisions) do if d == decision then offered = true end end
+    if not offered then self:note('This approval takes: ' .. table.concat(item.decisions, ', ')); return end
+  end
   self.client:decide_inbox(item.id, decision, function(why)
     if self.closed then return end
     if why then self:note('Approval refused: ' .. problem_text(why))
@@ -209,9 +214,21 @@ function UI:inbox_input(e)
   if e.key == 'esc' or e.char == 'q' then self.inbox_open = false; self:dirty(); return end
   if e.key == 'up' or e.char == 'k' then self.inbox_index = math.max(1, self.inbox_index - 1); return end
   if e.key == 'down' or e.char == 'j' then self.inbox_index = math.min(math.max(1, #self.inbox), self.inbox_index + 1); return end
+  -- 'always' allows the tool for the rest of the serve process, in every
+  -- thread, so it takes a second A on the same item to confirm
+  local armed = self.always_armed
+  self.always_armed = nil
   if e.char == 'a' then self:decide_item('allow'); return end
   if e.char == 'r' then self:decide_item('deny'); return end
-  if e.char == 'A' then self:decide_item('always'); return end
+  if e.char == 'A' then
+    local item = self.inbox[self.inbox_index]
+    if item and armed == item.id then self:decide_item('always'); return end
+    if item then
+      self.always_armed = item.id
+      self:note('Press A again to allow every ' .. tostring(item.tool or '?') .. ' call in every thread of this serve')
+    end
+    return
+  end
   if e.char == 'R' then self:load_inbox(); return end
   if e.key == 'enter' then
     local item = self.inbox[self.inbox_index]
@@ -223,7 +240,7 @@ end
 
 function UI:draw_inbox(tc, w, h)
   label(tc, 0, 0, ' Bmux | Inbox | ' .. #self.inbox .. ' pending', w, '93ddfa', nil, { bold = true })
-  label(tc, 0, h - 1, self.message or 'j/k select | a approve | r deny | A always | Enter thread | R refresh | q back', w, COLORS.ask)
+  label(tc, 0, h - 1, self.message or 'j/k select | a approve | r deny | A A always | Enter thread | R refresh | q back', w, COLORS.ask)
   if #self.inbox == 0 then label(tc, 0, 2, 'Nothing needs you.', w, COLORS.meta); return end
   local listh = math.max(1, math.min(#self.inbox, math.floor((h - 3) / 2)))
   local first = math.max(1, self.inbox_index - listh + 1)
