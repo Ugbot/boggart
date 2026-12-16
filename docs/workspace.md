@@ -81,6 +81,20 @@ line:
   never HEAD/branches/index; a checkpoint goes through a throwaway index so
   untracked files are captured (`git stash create` drops them, §4); worktrees are
   ours to add and remove.
+- `lua/threadstore.lua` `create_worktree{repo, title?, base?, branch?, path?}`
+  makes a **managed thread**: a worktree (default
+  `$BOGGART_HOME/worktrees/<repo>-<hash8>/<id>`) on a new branch
+  `boggart/<slug>-<shortid>`, a `threads` row (managed, draft), a turn-0
+  checkpoint at `refs/boggart/<id>/turn-0` and a root of the current project,
+  all or nothing: a failure once the worktree exists removes the worktree, the
+  branch, the ref and the row. A base that does not resolve is refused before
+  anything is made, and a dirty source checkout is a warning (its changes are
+  not carried). The `worktree` tool's `op=add` goes through it unless
+  `detach=true`; `op=remove` marks the thread removed and drops the root.
+- Paths have one identity: repo, cwd and project roots are stored canonical
+  (`project.canon`: absolute, symlinks resolved, a missing tail kept as
+  written) and compared that way, so a worktree made as `/tmp/x` is removed as
+  `/private/tmp/x`, or through any symlink, and the bookkeeping still matches.
 - Implemented with **`uv_spawn`** (libuv is already linked — no new dependency,
   keeps the single tiny binary) running the system `git`, synchronously on a
   private short-lived loop, rather than vendoring **libgit2** (a heavy dep that

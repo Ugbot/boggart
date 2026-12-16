@@ -134,11 +134,12 @@ function M.get(id)
   return decode(db():query("SELECT " .. COLUMNS .. " FROM threads WHERE id=?", { id })[1])
 end
 
--- create(fields) -> row | nil, err. state defaults to draft.
-function M.create(fields)
+-- Insert a row under `id` (a fresh one when nil).
+local function insert(fields, id)
   fields = fields or {}
   local cols, marks, vals = { "id", "created", "updated" }, { "?", "?", "?" }, {}
-  local id, t = M.new_id(), os.time()
+  local t = os.time()
+  id = id or M.new_id()
   vals[1], vals[2], vals[3] = id, t, t
   local state = fields.state or "draft"
   for name in pairs(fields) do
@@ -158,6 +159,9 @@ function M.create(fields)
   if not r then return nil, err end
   return M.get(id)
 end
+
+-- create(fields) -> row | nil, err. state defaults to draft.
+function M.create(fields) return insert(fields) end
 
 -- set(id, fields) -> row | nil, err. Only the fields given change; a nil value
 -- leaves its column alone, so clear a text column with an empty string.
@@ -271,6 +275,130 @@ function M.release(id, pid)
     { os.time(), id, pid, hostname() })
   if not r then return nil, err end
   return r.changes > 0 or nil, r.changes > 0 and nil or "not the lease holder"
+end
+
+-- ---- managed threads: a worktree on a real branch ---------------------------
+-- A MANAGED thread owns its checkout. create_worktree makes a git worktree on
+-- a new branch, writes the row (managed, draft), takes a turn-0 checkpoint at
+-- refs/boggart/<id>/turn-0 and makes the worktree a root of the current
+-- project -- all or nothing: a failure once the worktree exists removes it,
+-- its branch, the ref and the row again. The model's `worktree op=add`
+-- (lua/gittools.lua) goes through here, so every branch worktree boggart makes
+-- is a row.
+--
+-- Paths are kept in one form: project.canon (absolute, symlinks resolved).
+-- repo and cwd are stored canonical, the project root is attached in the same
+-- form, and mark_removed canonicalizes what it is given, so a caller can tear
+-- down with whichever spelling of the path it holds.
+
+local function canon(p)
+  local okp, proj = pcall(require, "project")
+  if okp and type(proj) == "table" and proj.canon then return proj.canon(p) end
+  return p
+end
+M.canon = canon
+
+function M.slug(title)
+  local s = tostring(title or ""):lower():gsub("[^%w]+", "-"):gsub("^%-+", ""):gsub("%-+$", "")
+  if #s > 40 then s = s:sub(1, 40):gsub("%-+$", "") end
+  return s ~= "" and s or "thread"
+end
+
+-- $BOGGART_HOME/worktrees/<repo basename>-<8 hex of the canonical repo>/<id>:
+-- outside the user's repo, one directory per source repo.
+function M.default_path(repo, id)
+  local name = repo:match("([^/]+)$") or "repo"
+  local okh, h = pcall(require, "hash_c")
+  local hash = (okh and type(h) == "table" and h.sha256 and h.sha256(repo):sub(1, 8))
+    or string.format("%08x", #repo)
+  return (bog.userdir or ".") .. "/worktrees/" .. name .. "-" .. hash .. "/" .. id
+end
+
+local function gitrun(dir, args)
+  local out, code = git.run(dir, args)
+  if type(out) == "string" then out = out:gsub("%s+$", "") end
+  return out, code
+end
+
+-- create_worktree{repo, title?, base='HEAD', branch?, path?, model?, provider?,
+-- session_id?, parent_thread?} -> row, warning|nil | nil, why
+function M.create_worktree(o)
+  o = o or {}
+  if type(_G.git) ~= "table" or type(git.worktree_add) ~= "function" then
+    return nil, "git capability unavailable"
+  end
+  if type(o.repo) ~= "string" or o.repo == "" then return nil, "create_worktree needs a repo" end
+
+  local top, tcode = gitrun(o.repo, { "rev-parse", "--show-toplevel" })
+  if tcode ~= 0 or not top or top == "" then return nil, "not a git repository: " .. o.repo end
+  local repo = canon(top)
+
+  local base = o.base or "HEAD"
+  local sha, scode = gitrun(o.repo, { "rev-parse", "--verify", "--quiet", base .. "^{commit}" })
+  if scode ~= 0 or type(sha) ~= "string" or not sha:match("^%x+$") then
+    return nil, "base does not resolve: " .. tostring(base)
+  end
+
+  local id = M.new_id()
+  local title = (type(o.title) == "string" and o.title ~= "") and o.title or "thread"
+  local branch = o.branch or ("boggart/" .. M.slug(title) .. "-" .. id:sub(-6))
+
+  local warn
+  local dirty, dcode = gitrun(o.repo, { "status", "--porcelain" })
+  if dcode == 0 and type(dirty) == "string" and dirty ~= "" then
+    warn = "source checkout " .. repo .. " has uncommitted changes; they are not carried into the worktree"
+  end
+
+  local path = canon(o.path or M.default_path(repo, id))
+  if sys.stat(path) then return nil, "path exists: " .. path end
+  local parent = path:match("^(.*)/[^/]+$")
+  if parent and parent ~= "" and not sys.stat(parent) then sys.mkdir_p(parent) end
+
+  -- The C capability refuses a malformed or existing branch before git
+  -- touches the filesystem ("invalid branch name:" / "branch exists:").
+  local added, aerr = git.worktree_add(o.repo, path, sha, branch)
+  if not added then return nil, tostring(aerr) end
+  path = canon(path)
+
+  local ref = "refs/boggart/" .. id .. "/turn-0"
+  local okp, proj = pcall(require, "project")
+  if not (okp and type(proj) == "table") then proj = nil end
+  local function rollback(why)
+    pcall(git.worktree_remove, o.repo, path)
+    pcall(gitrun, o.repo, { "worktree", "prune" })
+    pcall(gitrun, o.repo, { "branch", "-D", branch })
+    pcall(gitrun, o.repo, { "update-ref", "-d", ref })
+    pcall(function() db():run("DELETE FROM threads WHERE id=?", { id }) end)
+    if proj and proj.detach_root then pcall(proj.detach_root, path) end
+    return nil, why
+  end
+
+  local row, ierr = insert({
+    title = title, repo = repo, cwd = path, branch = branch, base = base, base_sha = sha,
+    model = o.model, provider = o.provider, session_id = o.session_id,
+    parent_thread = o.parent_thread, managed = true, state = "draft",
+  }, id)
+  if not row then return rollback("thread row: " .. tostring(ierr)) end
+
+  local okc, cp, cerr = pcall(git.checkpoint, path, ref)
+  if not okc then return rollback("turn-0 checkpoint: " .. tostring(cp)) end
+  if not cp then return rollback("turn-0 checkpoint: " .. tostring(cerr)) end
+
+  if proj and proj.attach_root then pcall(proj.attach_root, path) end
+  if warn and bog.events and bog.events.emit then
+    pcall(bog.events.emit, "thread:warning", { id = id, warning = warn })
+  end
+  return M.get(id), warn
+end
+
+-- The managed thread(s) whose checkout is `path`, under any spelling of it,
+-- are marked removed (their worktree was torn down). Returns how many.
+function M.mark_removed(path)
+  if type(path) ~= "string" or path == "" then return 0 end
+  local c = canon(path)
+  local r = db():run("UPDATE threads SET state='removed', updated=? WHERE managed=1 AND cwd=? "
+    .. "AND state<>'removed'", { os.time(), c })
+  return r and r.changes or 0
 end
 
 return M

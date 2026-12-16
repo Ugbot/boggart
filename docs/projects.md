@@ -99,6 +99,11 @@ to write English.
 A project's roots are where it works: `code_index`/`code_search` cover them,
 `@file` completes within them, `bash` starts in the first one.
 
+Roots are stored canonical (absolute, symlinks resolved; `project.canon`) and
+every comparison canonicalizes both sides, so `/tmp/x` and `/private/tmp/x`, or
+a directory reached through a symlink, are one root whichever spelling adds,
+owns or removes it.
+
 **Enforcement reuses what exists** rather than inventing a second mechanism:
 `perm.lua`'s `external_directory` guard already asks before touching anything
 outside the workspace. Projects supply *what the workspace is*; the permission

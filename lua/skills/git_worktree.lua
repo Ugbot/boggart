@@ -15,7 +15,8 @@ change is risky and you want a clean undo.
 Isolation (worktrees), via the `worktree` tool:
 - Give each concurrent sub-agent its OWN worktree: `worktree op=add path=<dir>`
   makes a separate checkout that cannot collide with the main tree or another
-  agent's. Have the child work only inside its worktree.
+  agent's. It is recorded as a managed thread (a row, a turn-0 checkpoint, a
+  project root). Have the child work only inside its worktree.
 - Each worktree is on its own NEW task branch (`branch=<name>`, default
   `boggart/<dir name>`), so the child's commits land on that branch and can be
   pushed or turned into a PR as they are; the user's branches do not move. A

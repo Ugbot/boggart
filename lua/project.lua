@@ -76,7 +76,7 @@ function M.create(name, roots, label)
   if M.get(name) then return nil, "'" .. name .. "' already exists" end
   local abs = {}
   for _, r in ipairs(roots or {}) do
-    local full = M.abspath(r)
+    local full = M.canon(r)
     if full then abs[#abs + 1] = full end
   end
   bog.store.project_put(name, { label = label, roots = abs })
@@ -124,6 +124,37 @@ function M.abspath(p)
   return "/" .. table.concat(out, "/")
 end
 
+-- The one form a root is stored and compared in: absolute, with symlinks
+-- resolved. Every root write (create, add_root) stores it and every read
+-- (remove_root, owns, for_directory) compares in it, so /tmp/x and
+-- /private/tmp/x, or a repo reached through a symlinked directory, are the
+-- same root whichever spelling a caller passes. A path that does not exist
+-- (a worktree already torn down, a file about to be written) resolves its
+-- nearest existing ancestor and keeps the rest as written.
+function M.canon(p)
+  local full = M.abspath(p)
+  if not full then return nil end
+  local okuv, uv = pcall(require, "uv")
+  if not (okuv and type(uv) == "table" and uv.fs_realpath) then return full end
+  local head, tail = full, ""
+  while true do
+    local r = uv.fs_realpath(head)
+    if r then
+      if r == "/" and tail ~= "" then return tail end
+      return r .. tail
+    end
+    local parent, base = head:match("^(.*)/([^/]+)$")
+    if not parent or base == ".." or base == "." then return full end
+    tail = "/" .. base .. tail
+    if parent == "" then return full end
+    head = parent
+  end
+end
+
+local function under(full, root)
+  return full == root or full:sub(1, #root + 1) == (root .. "/")
+end
+
 function M.roots(name)
   local p = M.get(name or M.current())
   return (p and p.roots) or {}
@@ -134,10 +165,10 @@ function M.add_root(name, dir)
   if name == M.GLOBAL then return nil, "global has no roots" end
   local p = M.get(name)
   if not p then return nil, "no project called '" .. tostring(name) .. "'" end
-  local full = M.abspath(dir)
+  local full = M.canon(dir)
   if not full then return nil, "not a path: " .. tostring(dir) end
   if sys.stat(full) ~= "dir" then return nil, full .. " is not a directory" end
-  for _, r in ipairs(p.roots) do if r == full then return p.roots end end
+  for _, r in ipairs(p.roots) do if M.canon(r) == full then return p.roots end end
   p.roots[#p.roots + 1] = full
   bog.store.project_put(name, { roots = p.roots })
   bog.events.emit("project:roots", { name = name, roots = p.roots })
@@ -148,20 +179,41 @@ function M.remove_root(name, dir)
   name = name or M.current()
   local p = M.get(name)
   if not p then return nil, "no project called '" .. tostring(name) .. "'" end
-  local full = M.abspath(dir)
+  local full = M.canon(dir)
   local out = {}
-  for _, r in ipairs(p.roots) do if r ~= full then out[#out + 1] = r end end
+  -- Stored roots are canonicalized too, so a root written before roots were
+  -- canonical (or under another spelling) still matches.
+  for _, r in ipairs(p.roots) do if M.canon(r) ~= full then out[#out + 1] = r end end
   bog.store.project_put(name, { roots = out })
   return out
+end
+
+-- A worktree boggart made is another directory this project works in, so it
+-- joins the current project's roots, and leaves them when it is torn down.
+-- One pair for every maker (the model's `worktree` tool and managed threads in
+-- lua/threadstore.lua) so the two cannot drift. Both go through add_root and
+-- remove_root, which store and compare canonical paths, so the spelling the
+-- caller tears down with need not be the one it was made with. In `global`
+-- there are no roots and both are no-ops. attach_root returns the project name
+-- when it attached.
+function M.attach_root(dir)
+  if M.is_global() then return nil end
+  if M.add_root(nil, dir) then return M.current() end
+  return nil
+end
+
+function M.detach_root(dir)
+  if M.is_global() then return nil end
+  return M.remove_root(nil, dir)
 end
 
 -- Is `path` inside any of this project's roots? Used for the working boundary
 -- and for adoption below.
 function M.owns(path, name)
-  local full = M.abspath(path)
+  local full = M.canon(path)
   if not full then return false end
   for _, r in ipairs(M.roots(name)) do
-    if full == r or full:sub(1, #r + 1) == (r .. "/") then return true end
+    if under(full, M.canon(r) or r) then return true end
   end
   return false
 end
@@ -172,12 +224,12 @@ end
 -- is no right answer, and guessing would put work in the wrong place silently.
 -- Ambiguity returns nil and the caller stays where it is.
 function M.for_directory(dir)
-  local full = M.abspath(dir or (sys.cwd() or "."))
+  local full = M.canon(dir or (sys.cwd() or "."))
   local hits = {}
   for _, p in ipairs(M.list()) do
     if p.name ~= M.GLOBAL then
       for _, r in ipairs(p.roots or {}) do
-        if full == r or full:sub(1, #r + 1) == (r .. "/") then
+        if under(full, M.canon(r) or r) then
           hits[#hits + 1] = p.name
           break
         end

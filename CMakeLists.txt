@@ -1525,6 +1525,24 @@ add_test(NAME gitws
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(gitws PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 
+# thread_worktree: managed threads (worktree + branch + row + turn-0 + project
+# root) against a real throwaway repo (BMUX-138). Same isolation as gitws.
+set(_twt_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/thread_worktree)
+set(_twt_tmp ${CMAKE_CURRENT_BINARY_DIR}/testtmp/thread_worktree)
+file(MAKE_DIRECTORY ${_twt_home} ${_twt_tmp})
+if(WIN32)
+  set(_twt_env HOME=${_twt_home} USERPROFILE=${_twt_home}
+               LOCALAPPDATA=${_twt_home}/AppData/Local TMP=${_twt_tmp} TEMP=${_twt_tmp})
+else()
+  set(_twt_env HOME=${_twt_home} TMPDIR=${_twt_tmp})
+endif()
+add_test(NAME thread_worktree
+  COMMAND ${CMAKE_COMMAND} -E env ${_twt_env} GIT_CONFIG_NOSYSTEM=1
+    GIT_CEILING_DIRECTORIES=${_twt_tmp}
+    $<TARGET_FILE:boggart> --eval tests/thread_worktree.lua
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(thread_worktree PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+
 # bmux and terminal-server suites: tests/<name>.lua, run with
 # BOGGART_HOME=testhome/<name> and a 20s default timeout. One name per line.
 set(BOGGART_BMUX_SUITES)

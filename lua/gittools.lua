@@ -110,37 +110,59 @@ M.tools = {
         if a.detach and a.branch then
           return "Tool error: [validation_error] give 'branch' or detach=true, not both"
         end
-        local branch = nil
-        if not a.detach then branch = a.branch or task_branch(a.path) end
-        local ok, err = git.worktree_add(repo(), a.path, a.ref or "HEAD", branch)
-        if not ok then
-          err = tostring(err)
-          -- the C capability's policy refusals are the caller's to fix
-          if err:find("^invalid branch name:") or err:find("^branch exists:") then
-            return "Tool error: [validation_error] " .. err
-          end
-          return "Tool error: [host_capability_error] " .. err
-        end
-        -- A worktree is another directory this project works in, so it joins
-        -- the project's roots. That is what "the worktrees are managed there"
-        -- means concretely: one project holding several checkouts, which is
-        -- also where per-agent worktree isolation draws from.
-        local note = ""
         local okp, proj = pcall(require, "project")
-        if okp and not proj.is_global() then
-          local roots = proj.add_root(nil, a.path)
-          if roots then note = "  (now a root of project '" .. proj.current() .. "')" end
+        if not (okp and type(proj) == "table") then proj = nil end
+        local function root_note(path)
+          if proj and proj.is_global and not proj.is_global() and proj.owns
+            and proj.owns(path) then
+            return "  (now a root of project '" .. proj.current() .. "')"
+          end
+          return ""
         end
-        if branch then return "worktree added at " .. a.path .. " on branch " .. branch .. note end
-        return "worktree added at " .. a.path .. " (detached at " .. (a.ref or "HEAD") .. ")" .. note
+        if not a.detach then
+          -- A branch worktree is a managed thread: a new branch, a thread row,
+          -- a turn-0 checkpoint and a project root, made (or rolled back)
+          -- together by threadstore, which also stores the path canonical.
+          local name = a.path:gsub("/+$", ""):match("([^/]+)$") or a.path
+          local branch = a.branch or task_branch(a.path)
+          local t, err = require("threadstore").create_worktree{
+            repo = repo(), path = a.path, base = a.ref or "HEAD", branch = branch, title = name,
+          }
+          if not t then
+            err = tostring(err)
+            -- policy refusals are the caller's to fix
+            if err:find("^invalid branch name:") or err:find("^branch exists:")
+              or err:find("^base does not resolve:") or err:find("^path exists:") then
+              return "Tool error: [validation_error] " .. err
+            end
+            return "Tool error: [host_capability_error] " .. err
+          end
+          local note = root_note(t.cwd)
+          if err then note = note .. "\nwarning: " .. tostring(err) end
+          return "worktree added at " .. a.path .. " on branch " .. t.branch
+            .. " (thread " .. t.id .. ")" .. note
+        end
+        local ok, err = git.worktree_add(repo(), a.path, a.ref or "HEAD", nil)
+        if not ok then return "Tool error: [host_capability_error] " .. tostring(err) end
+        -- A detached checkout is no thread, but it is still a directory this
+        -- project works in, so it joins the project's roots the same way.
+        if proj and proj.attach_root then pcall(proj.attach_root, a.path) end
+        return "worktree added at " .. a.path .. " (detached at " .. (a.ref or "HEAD") .. ")"
+          .. root_note(a.path)
       elseif a.op == "remove" then
         if type(a.path) ~= "string" then return "Tool error: [validation_error] remove needs 'path'" end
+        -- Resolve the path while it still exists: roots and thread rows are
+        -- stored canonical (project.canon), so /tmp/x and /private/tmp/x, or
+        -- a path through a symlink, all name the same worktree.
+        local okp, proj = pcall(require, "project")
+        if not (okp and type(proj) == "table") then proj = nil end
+        local path = (proj and proj.canon and proj.canon(a.path)) or a.path
         local ok, err = git.worktree_remove(repo(), a.path)
         if not ok then return "Tool error: [host_capability_error] " .. tostring(err) end
-        -- ...and stops being one when it is torn down, so a project's roots
+        -- ...and stops being a root when it is torn down, so a project's roots
         -- never point at a directory that is no longer there.
-        local okp, proj = pcall(require, "project")
-        if okp and not proj.is_global() then pcall(proj.remove_root, nil, a.path) end
+        if proj and proj.detach_root then pcall(proj.detach_root, path) end
+        pcall(function() require("threadstore").mark_removed(path) end)
         return "worktree removed at " .. a.path
       end
       return "Tool error: [validation_error] op must be add | remove | list"
