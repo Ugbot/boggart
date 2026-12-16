@@ -79,8 +79,71 @@ static void on_git_exit(uv_process_t *proc, int64_t status, int term_signal) {
   uv_close((uv_handle_t *)proc, NULL);
 }
 
+/* Variables that redirect git to another repository, index or object store.
+ * Inherited copies are never passed to a git child (BMUX-130). */
+static const char *const git_scrub_vars[] = {
+  "GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", NULL
+};
+
+/* Environment names compare case-insensitively on Windows. */
+static int env_name_eq(const char *a, const char *b, size_t n) {
+#ifdef _WIN32
+  return _strnicmp(a, b, n) == 0;
+#else
+  return strncmp(a, b, n) == 0;
+#endif
+}
+
+static int git_env_scrubbed(const char *name) {
+  size_t n = strlen(name);
+  for (int i = 0; git_scrub_vars[i]; i++)
+    if (strlen(git_scrub_vars[i]) == n && env_name_eq(name, git_scrub_vars[i], n)) return 1;
+  return 0;
+}
+
+static void free_env(char **env) {
+  if (!env) return;
+  for (char **e = env; *e; e++) free(*e);
+  free(env);
+}
+
+/* Build the child environment: ours, minus the variables that point git at
+ * some other repository, plus the optional override. A boggart started from a
+ * git hook, or from a shell that exported GIT_INDEX_FILE, would otherwise hand
+ * those to every child and git would read (and write) the wrong index or repo.
+ * The override is the only way one of them reaches the child, and it replaces
+ * any inherited entry of the same name (getenv would otherwise pick whichever
+ * comes first). Returns NULL on failure: the caller must not fall back to
+ * inheriting, which would drop both the scrub and the override. */
+static char **git_child_env(const char *extra_env) {
+  uv_env_item_t *items = NULL;
+  int nitems = 0;
+  if (uv_os_environ(&items, &nitems) != 0) return NULL;
+  const char *eq = extra_env ? strchr(extra_env, '=') : NULL;
+  size_t xlen = extra_env ? (eq ? (size_t)(eq - extra_env) : strlen(extra_env)) : 0;
+  size_t k = 0;
+  char **env = (char **)calloc((size_t)nitems + 2, sizeof(char *));
+  for (int i = 0; env && i < nitems; i++) {
+    const char *name = items[i].name;
+    if (git_env_scrubbed(name)) continue;
+    if (extra_env && strlen(name) == xlen && env_name_eq(name, extra_env, xlen)) continue;
+    size_t nl = strlen(name), vl = strlen(items[i].value);
+    char *e = (char *)malloc(nl + vl + 2);
+    if (!e) { free_env(env); env = NULL; break; }
+    memcpy(e, name, nl);
+    e[nl] = '=';
+    memcpy(e + nl + 1, items[i].value, vl + 1);
+    env[k++] = e;
+  }
+  if (env && extra_env && !(env[k++] = strdup(extra_env))) { free_env(env); env = NULL; }
+  uv_os_free_environ(items, nitems);
+  return env;
+}
+
 /* Run `git <argv...>` in cwd, with an optional single extra environment entry
- * (used for GIT_INDEX_FILE). argv is NULL-terminated and does NOT include the
+ * (used for GIT_INDEX_FILE; it is the only way a repo-redirecting variable
+ * reaches the child, see git_scrub_vars). argv is NULL-terminated and does NOT include the
  * leading "git". On success returns 0 and fills out and code; on spawn failure
  * returns the uv error and leaves a message in out. */
 static int git_exec(const char *cwd, char *const *argv, const char *extra_env,
@@ -94,30 +157,19 @@ static int git_exec(const char *cwd, char *const *argv, const char *extra_env,
   int r;
 
   memset(&run, 0, sizeof run);
+  char **child_env = git_child_env(extra_env);
+  if (!child_env) {
+    static const char msg[] = "could not build the git child environment";
+    gbuf_append(&run.out, msg, sizeof msg - 1);
+    *out = run.out;
+    return UV_ENOMEM;
+  }
   uv_loop_init(&loop);
   uv_pipe_init(&loop, &outpipe, 0);
   uv_pipe_init(&loop, &errpipe, 0);
   outpipe.data = &run;
   errpipe.data = &run;
   proc.data = &run;
-
-  /* Build the child environment: inherit ours, optionally add one entry. NULL
-   * env means "inherit" in libuv, so we only build a vector when overriding.
-   * An inherited entry with the same name is dropped, so the override is the
-   * only one the child sees (getenv would otherwise pick whichever is first). */
-  char **child_env = NULL;
-  if (extra_env) {
-    extern char **environ;
-    const char *eq = strchr(extra_env, '=');
-    size_t keylen = eq ? (size_t)(eq - extra_env) + 1 : strlen(extra_env);
-    size_t n = 0, k = 0;
-    while (environ[n]) n++;
-    child_env = (char **)malloc((n + 2) * sizeof(char *));
-    for (size_t i = 0; i < n; i++)
-      if (strncmp(environ[i], extra_env, keylen) != 0) child_env[k++] = environ[i];
-    child_env[k] = (char *)extra_env;
-    child_env[k + 1] = NULL;
-  }
 
   memset(&opts, 0, sizeof opts);
   opts.file = "git";
@@ -140,7 +192,7 @@ static int git_exec(const char *cwd, char *const *argv, const char *extra_env,
     uv_close((uv_handle_t *)&errpipe, NULL);
     uv_run(&loop, UV_RUN_DEFAULT);
     uv_loop_close(&loop);
-    free(child_env);
+    free_env(child_env);
     *out = run.out;
     return r;
   }
@@ -150,7 +202,7 @@ static int git_exec(const char *cwd, char *const *argv, const char *extra_env,
   uv_read_start((uv_stream_t *)&errpipe, on_alloc, on_read);
   uv_run(&loop, UV_RUN_DEFAULT);
   uv_loop_close(&loop);
-  free(child_env);
+  free_env(child_env);
 
   *out = run.out;
   *code = run.exit_status;

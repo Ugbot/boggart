@@ -488,5 +488,75 @@ do
   -- the fixture is left under TMPDIR (rm is not ours to run here); it is small.
 end
 
+-- ==== inherited repo-redirecting env (BMUX-130 #6179) ==========================
+-- boggart started from a git hook (or a shell with GIT_INDEX_FILE exported)
+-- inherits GIT_INDEX_FILE / GIT_DIR / GIT_WORK_TREE / ... . lgit must not pass
+-- those to its git children: they would read and write some other repo's
+-- index. Only an override lgit sets itself (the throwaway snapshot index)
+-- reaches the child.
+do
+  local eroot = assert(uv.fs_mkdtemp((sys.tmpdir() or "/tmp") .. "/bog-gitenv-XXXXXX"))
+  local R = join(eroot, "r")
+  local other = join(eroot, "other")
+  assert(sys.mkdir_p(R)); assert(sys.mkdir_p(other))
+  g(R, { "init", "-q" })
+  write(join(R, "base.txt"), "base\n")
+  g(R, { "add", "base.txt" }); g(R, { "commit", "-q", "-m", "base" })
+  write(join(R, "a.txt"), "a\n")
+  g(R, { "add", "a.txt" })
+  g(other, { "init", "-q" })
+
+  local bogus_index = join(eroot, "bogus-index")
+  local vars = {
+    GIT_INDEX_FILE = bogus_index,
+    GIT_DIR = join(other, ".git"),
+    GIT_WORK_TREE = other,
+    GIT_OBJECT_DIRECTORY = join(eroot, "no-objects"),
+    GIT_ALTERNATE_OBJECT_DIRECTORIES = join(eroot, "no-alt"),
+    GIT_COMMON_DIR = join(eroot, "no-common"),
+    GIT_NAMESPACE = "bogus-ns",
+  }
+  local function set_all(t)
+    for k, v in pairs(t) do assert(uv.os_setenv(k, v), "setenv " .. k) end
+  end
+  local function unset_all(t)
+    for k in pairs(t) do uv.os_unsetenv(k) end
+  end
+
+  -- one variable at a time, then all together
+  local function check(label)
+    local out, code = git.run(R, { "status", "--porcelain" })
+    eq(code, 0, label .. ": status exits 0 (" .. tostring(out) .. ")")
+    has(out, "A  a.txt", label .. ": status reads the repo's own index")
+    ok(not (out or ""):find("?? a.txt", 1, true), label .. ": a.txt is not reported untracked")
+    ok(not exists(bogus_index), label .. ": the inherited GIT_INDEX_FILE is not created")
+    eq(git.is_repo(R), true, label .. ": is_repo still true")
+  end
+  for k, v in pairs(vars) do
+    set_all({ [k] = v })
+    check(k)
+    unset_all({ [k] = v })
+  end
+  set_all(vars)
+  check("all vars")
+
+  -- snapshot sets its own GIT_INDEX_FILE: that override still wins, and the
+  -- user's real index is untouched.
+  if has_snapshot then
+    local tree, err = git.snapshot(R)
+    ok(tree and #tree == 40, "snapshot under a hostile env succeeds (" .. tostring(err) .. ")")
+    local files = tree and tree_files(R, tree) or {}
+    ok(files["a.txt"] and files["base.txt"], "snapshot under a hostile env captures the repo's files")
+    ok(not exists(bogus_index), "snapshot does not write the inherited GIT_INDEX_FILE")
+    local out = git.run(R, { "status", "--porcelain" })
+    has(out, "A  a.txt", "index unchanged after snapshot under a hostile env")
+  end
+  unset_all(vars)
+  -- the parent's own environment is left as it was set (scrub is child-only)
+  set_all({ GIT_NAMESPACE = "kept" })
+  eq(uv.os_getenv("GIT_NAMESPACE"), "kept", "scrubbing does not alter the parent env")
+  unset_all({ GIT_NAMESPACE = true })
+end
+
 io.write(string.format("gitws: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end
