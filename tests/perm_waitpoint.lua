@@ -34,8 +34,9 @@ eq(row.tool,'write','waitpoint tool');eq(row.thread_id,'t_bbbb','waitpoint threa
 eq(row.input_hash,approvals.input_hash('write',{path='wp.txt',content='hello\n'}),'waitpoint input_hash')
 eq(row.deadline,rec.deadline,'waitpoint deadline')
 ck(type(row.diff)=='table','waitpoint keeps the hunk')
--- a restart: memory is gone, the store is not
-perm.pending={}
+-- a restart: memory is gone, the store is not, and the process has a new
+-- identity (the same pid under a new tag is a different, later process)
+perm.pending={};perm.retag()
 approvals.recover()
 local listed
 for _,it in ipairs(approvals.list())do if it.id==id then listed=it end end
@@ -55,7 +56,7 @@ eq(code,'stale_request','deciding it again is stale')
 rec=perm.request('write',{path='wp2.txt',content='two\n'})
 rec.thread_id,rec.durable,rec.deadline='t_bbbb',true,os.time()+600
 local id2=perm.track(rec)
-perm.pending={};approvals.recover()
+perm.pending={};perm.retag();approvals.recover()
 res=approvals.decide(id2,'allow')
 eq(res and res.outcome,'queued','approving an orphan queues its replay')
 eq(#replays,1,'one replay queued')
@@ -101,6 +102,121 @@ put{v=1,request_id='perm:old.4',tool='write',input=input,input_hash=approvals.in
 approvals.recover()
 eq(store.kv_get('approval:perm:old.4'),nil,'a waitpoint past its deadline expires')
 eq(count('thread:approval_expired',function(d)return d.request_id=='perm:old.4'end),1,'and says so on its thread')
+
+-- 5 ---------------------------------------------------------------------------
+-- Several serves share one home's kv store. A row is only an orphan when its
+-- owner is gone; every state change is a compare-and-set on the row as read.
+local uv=require 'uv'
+local host=uv.os_gethostname()
+local live_pid=uv.os_getppid and uv.os_getppid() or 1
+local p=io.popen('sh -c "echo \\$\\$"');local dead_pid=tonumber(p:read('l'));p:close()
+ck(approvals.owner_alive({tag='zz',pid=live_pid,host=host}),'a live pid on this host is a live owner')
+ck(not approvals.owner_alive({tag='zz',pid=dead_pid,host=host}),'a dead pid is not')
+ck(not approvals.owner_alive({tag='old',pid=uv.os_getpid(),host=host}),'this pid under an older tag is a dead process')
+ck(approvals.owner_alive(approvals.owner()),'this process is alive')
+ck(not approvals.owner_alive(nil),'a row with no owner has none alive')
+ck(approvals.owner_alive({tag='zz',pid=1,host='elsewhere.invalid'},{state='pending',deadline=os.time()+600}),
+  'another host is trusted until the deadline')
+ck(not approvals.owner_alive({tag='zz',pid=live_pid,host=host},{state='pending',deadline=os.time()-approvals.OWNER_GRACE_S-5}),
+  'a pending row well past its deadline is dead whoever holds its pid')
+-- tool input is part of the row, so a live owner's ask must stay its own
+local function live_row(rid,owner,extra)
+  local r={v=1,request_id=rid,tool='write',input=input,input_hash=approvals.input_hash('write',input),
+    thread_id='t_bbbb',created=os.time(),deadline=os.time()+600,state='pending',owner=owner}
+  for k,v in pairs(extra or {})do r[k]=v end
+  put(r);return r
+end
+replays,events={},{}
+live_row('perm:live.1',{tag='other',pid=live_pid,host=host})
+approvals.recover()
+local seen=false
+for _,it in ipairs(approvals.list())do if it.id=='perm:live.1' then seen=true end end
+ck(not seen,'an ask parked by a live serve is not listed as an orphan by another')
+res,code=approvals.decide('perm:live.1','deny')
+eq(code,'stale_request','denying a live serve\'s ask from another serve is refused')
+res,code=approvals.decide('perm:live.1','allow')
+eq(code,'stale_request','and so is allowing it')
+ck(store.kv_get('approval:perm:live.1')~=nil,'its row is untouched')
+eq(#replays,0,'nothing replayed')
+eq(count('thread:approval_decided',function(d)return d.request_id=='perm:live.1' end),0,'no denial written')
+-- the owner dies: on the next look the ask is an orphan
+put{v=1,request_id='perm:live.1',tool='write',input=input,input_hash=approvals.input_hash('write',input),
+  thread_id='t_bbbb',created=os.time(),deadline=os.time()+600,state='pending',owner={tag='other',pid=dead_pid,host=host}}
+seen=false
+for _,it in ipairs(approvals.list())do if it.id=='perm:live.1' then seen=it end end
+ck(seen and seen.orphaned==true,'once its owner is gone it is listed, without a restart of this process')
+-- the owner settles it first (another serve answered it): a stale copy is not reused
+store.kv_del('approval:perm:live.1')
+res,code=approvals.decide('perm:live.1','allow')
+eq(code,'stale_request','an orphan settled elsewhere is stale, read from the store not from memory')
+eq(#replays,0,'and is not replayed')
+seen=false
+for _,it in ipairs(approvals.list())do if it.id=='perm:live.1' then seen=true end end
+ck(not seen,'and no longer listed')
+-- compare-and-set: two deciders on one orphan, one wins
+live_row('perm:race.1',{tag='gone',pid=dead_pid,host=host})
+local snap=approvals.waitpoints.get('perm:race.1')
+res=approvals.decide('perm:race.1','allow')
+eq(res and res.outcome,'queued','the first decider claims it')
+ck(not approvals.waitpoints.cas('perm:race.1',snap._raw,nil),'a second process holding the old row cannot delete it')
+res,code=approvals.decide('perm:race.1','deny')
+eq(code,'stale_request','nor deny it after the claim')
+eq(#replays,1,'one replay')
+local claim=approvals.waitpoints.get('perm:race.1')
+eq(claim and claim.state,'applying','the claim is applying')
+ck(claim and claim.owner and claim.owner.pid==uv.os_getpid(),'owned by the claimer')
+approvals.recover()
+ck(store.kv_get('approval:perm:race.1')~=nil,'a live claimer\'s applying row survives another recover')
+-- the replay could not start (the thread was leased elsewhere): pending again, not lost
+approvals.replayed(replays[1],false,'conflict','conflict: thread t_bbbb is leased by pid 1')
+local back=approvals.waitpoints.get('perm:race.1')
+eq(back and back.state,'pending','a replay that never started puts the ask back')
+eq(back and back.owner and back.owner.pid,dead_pid,'owned by whoever parked it')
+eq(count('thread:approval_deferred',function(d)return d.request_id=='perm:race.1' end),1,'and says so on the thread')
+eq(count('thread:approval_applied',function(d)return d.request_id=='perm:race.1' end),0,'nothing claims it was applied')
+seen=false
+for _,it in ipairs(approvals.list())do if it.id=='perm:race.1' then seen=true end end
+ck(seen,'it is listed again')
+res=approvals.decide('perm:race.1','deny')
+eq(res and res.outcome,'denied','and can still be answered')
+-- an applying row whose owner died: failed once, even with two recovers
+live_row('perm:cut.1',{tag='gone',pid=dead_pid,host=host},{state='applying',decision='approve'})
+approvals.recover();approvals.recover()
+eq(count('thread:approval_applied',function(d)return d.request_id=='perm:cut.1' and d.ok==false end),1,
+  'a dead claimer\'s row is failed exactly once')
+-- a non-thread orphan offers deny only
+live_row('perm:nothread.1',{tag='gone',pid=dead_pid,host=host},{thread_id=json.null})
+for _,it in ipairs(approvals.list())do
+  if it.id=='perm:nothread.1' then eq(table.concat(it.decisions,','),'deny','a non-thread orphan can only be denied')end
+end
+res,code=approvals.decide('perm:nothread.1','allow')
+eq(code,'unsupported_decision','allow is refused for it')
+ck(store.kv_get('approval:perm:nothread.1')~=nil,'and its row stays')
+eq((approvals.decide('perm:nothread.1','deny')or{}).outcome,'denied','deny works')
+
+-- 6 ---------------------------------------------------------------------------
+-- A process with no serve loop records the decision; the next serve applies it.
+replays={}
+live_row('perm:later.1',{tag='gone',pid=dead_pid,host=host})
+live_row('perm:later.2',{tag='gone',pid=dead_pid,host=host})
+approvals.set_replayer(nil)
+res=approvals.decide('perm:later.1','allow')
+eq(res and res.outcome,'decided','without a serve loop an allow is recorded')
+res=approvals.decide('perm:later.2','deny')
+eq(res and res.outcome,'decided','and so is a deny')
+eq(json.decode(store.kv_get('approval:perm:later.1')).state,'decided','the row says decided')
+res,code=approvals.decide('perm:later.1','deny')
+eq(code,'stale_request','a decided row is not decided again')
+eq(#replays,0,'nothing ran yet')
+approvals.set_replayer(function(row)replays[#replays+1]=row;return 'replay-'..#replays end)
+approvals.recover()
+eq(#replays,1,'the next serve applies the recorded allow')
+eq(replays[1]and replays[1].request_id,'perm:later.1','that one')
+eq(store.kv_get('approval:perm:later.2'),nil,'and the recorded deny')
+eq(count('thread:approval_decided',function(d)return d.request_id=='perm:later.2' and d.decision=='reject' end),1,'writing it to the thread')
+approvals.recover()
+eq(#replays,1,'once')
+approvals.replayed(replays[1],true,'ok')
 
 -- a stopping process keeps its waitpoints
 rec=perm.request('write',{path='keep.txt',content='k\n'})

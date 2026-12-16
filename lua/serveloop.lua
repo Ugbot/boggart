@@ -22,11 +22,16 @@
 -- turning, so the C listener keeps accepting while a turn is in flight.
 local M = {}
 
+-- A wait is always finite: a non-number, zero, negative, NaN or inf falls back
+-- to the default or is clamped to SECONDS_MAX (a week), so a deadline can
+-- always be computed and stored (json.encode refuses inf).
+local SECONDS_MAX = 7 * 24 * 3600
 local function seconds(name, default)
   local v = tonumber(os.getenv(name) or "")
-  if v and v > 0 then return v end
+  if v and v == v and v > 0 then return math.min(v, SECONDS_MAX) end
   return default
 end
+M.seconds = seconds
 
 -- start(opts) -> handle. opts.control: the control module (required).
 -- opts.triggers: the triggers module, for workflow occasions (serve mode);
@@ -50,6 +55,9 @@ function M.start(opts)
   end
   subs[#subs + 1] = bog.events.on("serve:shutdown", function() h.stopping = true end,
     { desc = "serve: stop the service", source = "serveloop.lua" })
+  -- Now that jobs are heard: apply what was decided while no serve was up
+  -- (approvals.lua queues those as replay jobs).
+  pcall(function() require("approvals").recover() end)
   function h:stop() self.stopping = true end
   function h:done() return self.ended end
 
@@ -71,6 +79,10 @@ function M.start(opts)
       if job and control.cancel_requested(job.id) then
         -- cancelled while it waited: never started, still answered
         control.forget_job(job.id)
+        if job.replay then
+          -- an approved waitpoint that never ran is pending again, not lost
+          pcall(require("approvals").replayed, job.replay, false, "cancelled", "cancelled before it started")
+        end
         bog.events.emit("serve:done", { id = job.id, ok = false, cancelled = true,
                                         text = "", result = "cancelled before it started" })
       elseif job then
@@ -198,9 +210,11 @@ function M.start(opts)
         -- is done.
         if job.replay then
           pcall(require("threadops").end_turn)
-          if not cancelled then
-            pcall(require("approvals").replayed, job.replay, turn.okr == true, turn.res)
-          end
+          -- Cancelled while it ran: its outcome is unknown, so it is reported
+          -- failed and never run again (a cut-off replay is not retried).
+          pcall(require("approvals").replayed, job.replay, (not cancelled) and turn.okr == true,
+            cancelled and "cancelled while applying: outcome unknown" or turn.res,
+            (not cancelled) and job.replay_not_started or nil)
         elseif not job.workflow_job then
           pcall(bog.save_session)
           pcall(require("threadops").end_turn)
@@ -257,7 +271,12 @@ end
 function M.replay(job)
   local row = job.replay
   local okb, bcode, bwhy = require("threadops").begin_turn(nil, { thread = row.thread_id })
-  if not okb then error(tostring(bcode) .. ": " .. tostring(bwhy), 0) end
+  if not okb then
+    -- nothing ran (the thread is leased by another live process, say): the
+    -- ask goes back to pending rather than being lost (approvals.replayed)
+    job.replay_not_started = tostring(bcode) .. ": " .. tostring(bwhy)
+    error(job.replay_not_started, 0)
+  end
   local perm = require "perm"
   local approvals = require "approvals"
   local run = perm.wrap_run(bog.tools.run, perm.state(), {

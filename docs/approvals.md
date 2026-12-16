@@ -26,13 +26,18 @@ and an ask parked before a restart take allow or deny.
 - `source: "serve"`: an ask parked by this serve process, from a thread turn,
   a plain serve job (`POST /prompt`), or anything else that parked through
   perm. `id` is its `request_id`. `always` also sets the tool to allow for the
-  rest of this process (it is not persisted).
+  rest of this process, across every thread it serves (it is not persisted).
+  One `always` on a `bash` ask lets every later `bash` call of that serve run
+  unasked, so clients should confirm it before sending it.
 - `source: "fleet"`: a Fleet agent (`fleet.lua` roster, bmux-launched agents
   included) waiting for approval. The decision goes to the agent's own
   `approve` capability; `thread_id` is set when the agent's session belongs to
   a thread.
-- `source: "waitpoint"`, `orphaned: true`: an ask an earlier serve process
-  parked and did not live to hear answered (BSWARM-43, below).
+- `source: "waitpoint"`, `orphaned: true`: an ask a serve process parked and
+  did not live to hear answered (BSWARM-43, below). An orphan with no
+  `thread_id` (a plain serve job's ask) has nowhere to run any more, so its
+  `decisions` are `["deny"]` and `allow` is refused with
+  `400 unsupported_decision`.
 
 `diff` is the write or edit hunk (`{path, added, removed, hunk, truncated}`),
 the same shape as on `permission:ask`. `created` and `deadline` are unix
@@ -45,7 +50,8 @@ once per item, and `approval:resolved {id, decision, reason, outcome,
 thread_id?}` once per item, whether it was answered, expired, cancelled or
 answered elsewhere (an agent's own pane). Thread asks also appear on the
 thread's own log (`permission:ask`, `thread:approval_decided`,
-`thread:approval_expired`, `thread:approval_applied`).
+`thread:approval_expired`, `thread:approval_applied`,
+`thread:approval_deferred`).
 
 ## Headless policy
 
@@ -55,7 +61,9 @@ not a `park` thread turn resolves asks through the headless policy (unset:
 deny). The park deadlines apply: an ask expires after
 `BOGGART_SERVE_PARK_TIMEOUT` seconds (default 600), or
 `BOGGART_SERVE_PARK_CONTENDED` (default 60) once other work is queued, and an
-expired ask counts as a deny. Outside serve there is no inbox: `-p` and
+expired ask counts as a deny. A timeout that is not a positive finite number
+falls back to the default, and one above a week is clamped to a week, so every
+deadline can be computed and stored. Outside serve there is no inbox: `-p` and
 `--headless` refuse those calls and exit 3 with `refused` on stderr.
 
 ## Waitpoints: asks survive a restart
@@ -63,18 +71,53 @@ expired ask counts as a deny. Outside serve there is no inbox: `-p` and
 Every serve ask is written to the store (`kv` key `approval:<id>`) before it
 is announced, and deleted when it settles. When serve stops (SIGTERM,
 `POST /shutdown`) with asks parked, their rows stay; the next serve lists them
-as orphans. The turn that parked one ended with the old process, so:
+as orphans.
+
+The row holds the call's full tool input (up to 256 KiB) in plain text in
+`$BOGGART_HOME/boggart.db`: the same trust level as the transcripts kept
+there, and the reason the home directory is 0700.
+
+Several serves can run on one `BOGGART_HOME` at once (each on its own port,
+with its own token file), and they share one store. So every row names its
+owner, `{tag, pid, host}`: the process that parked it, or later the one
+applying it. A row whose owner is alive belongs to that process: no other
+serve lists it, and `POST /approvals/:id` on another serve returns
+`409 stale_request` ("belongs to a live serve"). A row becomes an orphan only
+once its owner is gone: its pid no longer runs on this host, or this host's
+pid now carries a different process tag (a restart that got the same pid). An
+owner on another host cannot be probed and is trusted until the row's
+deadline. A pending row more than 60 s past its deadline is treated as
+ownerless whoever holds its pid, since a live owner expires its own asks at
+the deadline; this frees rows whose pid was reused. A running serve re-reads
+the rows every second, so an ask whose owner dies is listed without a
+restart, and one another serve settled drops out.
+
+Every change of state after the park is a compare-and-set on the row exactly
+as it was read from the store at decision time, never on a copy held in
+memory: `pending -> applying` (claimed by this serve), `pending -> decided`,
+`decided -> applying`, or delete. When two serves answer one orphan, one wins
+and the other gets `409 stale_request`, and the call runs once.
+
+The turn that parked an orphan ended with its process, so:
 
 - approving it queues a replay job that runs that exact call once, in the
   thread's worktree, through the ordinary gate (a guard that denies still
   denies). The stored input is checked against its `input_hash` first; a row
   that does not match, or whose input was too large to keep (256 KiB), fails
-  cleanly and nothing runs. The row is marked `applying` before the job is
-  queued, so a crash mid-replay is reported as outcome unknown on the next
-  start and never run twice. The thread's log gets `thread:approval_applied`.
+  cleanly and nothing runs. The row is claimed (`applying`, owned by this
+  serve) before the job is queued, so a replay whose serve dies mid-run is
+  reported as outcome unknown by the next serve to see it and never run twice;
+  a replay cancelled while it ran is reported the same way. The thread's log
+  gets `thread:approval_applied`. A replay that never started (the thread is
+  leased by another live process, or the job was cancelled while queued) puts
+  the row back to pending, owned by whoever parked it, and logs
+  `thread:approval_deferred`: the ask is listed again rather than lost.
 - denying it deletes the row and writes the denial to the thread's log.
-- a row marked `decided` (answered while no serve was up) is applied on the
-  next start, once.
+- a process with no serve loop (a script, or a TUI or Studio surface that
+  calls `approvals.decide` against the store) cannot run the call, so it
+  records the answer: the row becomes `decided` (`outcome: "decided"`), and
+  the next serve to start, or the next sweep of one already running, applies
+  it once (an allow is replayed, a deny is written to the thread's log).
 - it keeps the deadline it was parked with: past it, it expires (every wait
   has a deadline).
 

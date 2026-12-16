@@ -18,11 +18,15 @@
 --   fleet      a Fleet agent waiting_for_approval with a request (fleet.lua
 --              roster rows, bmux-launched agents included); answered through
 --              the agent's own approve capability
---   waitpoint  an ask a previous serve process parked and did not live to
---              hear answered (orphaned = true). Its turn ended with that
---              process; approving it runs the parked call once in the thread's
---              worktree, as a queued serve job, and reports the outcome on the
---              thread's log. Denying it writes the denial. Nothing is dropped
+--   waitpoint  an ask a serve process parked and did not live to hear
+--              answered (orphaned = true): its owner process is gone. An ask
+--              parked by another serve that is still running on the same
+--              home is not listed here; it is that serve's to answer. The
+--              turn ended with its process; approving it runs the parked call
+--              once in the thread's worktree, as a queued serve job, and
+--              reports the outcome on the thread's log. Denying it writes the
+--              denial. A process with no serve loop records the decision
+--              ("decided") and the next serve applies it. Nothing is dropped
 --              silently, and every waitpoint keeps the deadline it was parked
 --              with ("every wait has a deadline": past it, it expires).
 --
@@ -71,10 +75,78 @@ function M.input_hash(name, input) return hash(tostring(name) .. "\0" .. canon(i
 -- One kv row per durable ask, written before the ask is announced and deleted
 -- when it settles. A stopping serve leaves its rows (perm.settle skips them
 -- when rec.keep_waitpoint is set) so the next process lists them again.
+--
+-- The kv store is one per BOGGART_HOME, and several serves may run on one
+-- home at once. So every row names its owner {tag, pid, host}: the process
+-- that parked it, or the one applying it. A row whose owner is alive belongs
+-- to that process and no other serve lists, answers or replays it. Only a row
+-- whose owner is gone is an orphan. Every change of state after the park is a
+-- compare-and-set on the row exactly as it was read (pending -> applying,
+-- pending -> decided, decided -> applying, any -> deleted), so of two
+-- processes racing on one row exactly one wins and the other gets
+-- stale_request.
 local wp = {}
 M.waitpoints = wp
 
+M.OWNER_GRACE_S = 60          -- a pending row this long past its deadline is dead
+
 local function wp_key(id) return M.PREFIX .. id end
+
+local function uvmod() local ok, uv = pcall(require, "uv"); return ok and uv or nil end
+local function hostname()
+  local uv = uvmod()
+  local ok, h = pcall(function() return uv.os_gethostname() end)
+  return ok and type(h) == "string" and h or "localhost"
+end
+local function my_pid()
+  local uv = uvmod()
+  local ok, p = pcall(function() return uv.os_getpid() end)
+  return ok and p or nil
+end
+local function pid_alive(pid)
+  pid = math.tointeger(tonumber(pid))
+  if not pid or pid < 1 then return false end
+  local uv = uvmod()
+  if not (uv and uv.kill) then return true end
+  local ok, err = uv.kill(pid, 0)
+  -- EPERM: the process exists and belongs to someone else
+  return ok ~= nil or not tostring(err):find("ESRCH", 1, true)
+end
+
+-- This process as a waitpoint owner.
+function M.owner() return { tag = perm().process_tag(), pid = my_pid(), host = hostname() } end
+
+-- owner_alive(owner, row?) -> boolean. Absent owner (a row from before owners
+-- were stored): gone. This process under an older tag (a restart that got the
+-- same pid): gone. Another pid on this host: probed. Another host cannot be
+-- probed: alive until the row's deadline. A pending row more than
+-- OWNER_GRACE_S past its deadline is gone whoever owns it: a live owner
+-- expires its own asks at the deadline, so this only frees rows whose pid was
+-- reused by an unrelated process.
+function M.owner_alive(o, row)
+  if type(o) ~= "table" or o.pid == nil then return false end
+  if row and (row.state or "pending") == "pending" and tonumber(row.deadline)
+      and os.time() > row.deadline + M.OWNER_GRACE_S then
+    return false
+  end
+  if o.host ~= hostname() then return true end
+  if o.pid == my_pid() then return o.tag == perm().process_tag() end
+  return pid_alive(o.pid)
+end
+
+-- A stored null reads as absent.
+local function denull(row)
+  for k, v in pairs(row) do if v == json.null then row[k] = nil end end
+  return row
+end
+
+-- A copy of a row for writing back: no _raw, `patch` applied (false deletes).
+local function revise(row, patch)
+  local out = {}
+  for k, v in pairs(row) do if k ~= "_raw" then out[k] = v end end
+  for k, v in pairs(patch or {}) do if v == false then out[k] = nil else out[k] = v end end
+  return out
+end
 
 function wp.encode(rec)
   local input = rec.input or {}
@@ -86,14 +158,14 @@ function wp.encode(rec)
     summary = rec.summary, why = rec.why, diff = perm().ask_diff(rec),
     thread_id = rec.thread_id, session = rec.session, job = rec.serve_job,
     agent_id = rec.agent_id, created = rec.created or os.time(),
-    deadline = rec.deadline, state = "pending",
+    deadline = rec.deadline, state = "pending", owner = M.owner(),
   }
 end
 
 function wp.put(row)
   local s = store()
   if not (s and s.kv_set) then return nil, "store not open" end
-  return s.kv_set(wp_key(row.request_id), json.encode(row))
+  return s.kv_set(wp_key(row.request_id), json.encode(revise(row)))
 end
 
 function wp.park(rec)
@@ -101,18 +173,38 @@ function wp.park(rec)
   return wp.put(wp.encode(rec))
 end
 
+-- The owner settling its own ask (perm.settle): no other process touches a
+-- row whose owner is alive, so a plain delete is enough here.
 function wp.settle(rec)
   local s = store()
   if s and s.kv_del and rec.request_id then pcall(s.kv_del, wp_key(rec.request_id)) end
 end
 
+-- get(id) -> row (row._raw is the stored text, for a later cas) | nil
 function wp.get(id)
   local s = store()
   if not (s and s.kv_get) then return nil end
-  local raw = s.kv_get(wp_key(id))
-  if type(raw) ~= "string" then return nil end
+  local okg, raw = pcall(s.kv_get, wp_key(id))
+  if not okg or type(raw) ~= "string" then return nil end
   local okj, row = pcall(json.decode, raw)
-  return okj and type(row) == "table" and row or nil
+  if not (okj and type(row) == "table") then return nil end
+  row._raw = raw
+  return denull(row)
+end
+
+-- cas(id, expected_raw, row|nil) -> ok, new_raw. Replaces (or, with nil,
+-- deletes) the row only if it is still exactly expected_raw.
+function wp.cas(id, expected, row)
+  local s = store()
+  if not (s and s.kv_compare_set) or type(expected) ~= "string" then return false end
+  local value
+  if row ~= nil then
+    local okj, enc = pcall(json.encode, revise(row))
+    if not okj then return false end
+    value = enc
+  end
+  local okc, matched = pcall(s.kv_compare_set, wp_key(id), expected, value)
+  return okc and matched == true, value
 end
 
 function wp.del(id)
@@ -129,7 +221,10 @@ function wp.list()
   for _, r in ipairs(rows) do
     if type(r.key) == "string" and r.key:sub(1, #M.PREFIX) == M.PREFIX then
       local okj, row = pcall(json.decode, r.value or "")
-      if okj and type(row) == "table" and row.request_id then out[#out + 1] = row end
+      if okj and type(row) == "table" and row.request_id then
+        row._raw = r.value
+        out[#out + 1] = denull(row)
+      end
     end
   end
   return out
@@ -181,7 +276,8 @@ local function fleet_items()
   return out
 end
 
-local orphans = {}            -- request id -> waitpoint row (from an earlier process)
+local orphans = {}            -- request id -> waitpoint row whose owner is gone
+local refresh_orphans
 
 local function serve_item(p)
   local rec = perm().pending[p.request_id] or {}
@@ -201,8 +297,24 @@ local function orphan_item(row)
     thread_id = nn(row.thread_id), agent_id = nn(row.agent_id), job = nn(row.job),
     tool = row.tool, summary = row.summary, diff = nn(row.diff), why = nn(row.why),
     created = nn(row.created), deadline = nn(row.deadline), state = row.state or "pending",
-    decisions = { "allow", "deny" },
+    -- a non-thread ask has nowhere to run once its turn is gone
+    decisions = row.thread_id and { "allow", "deny" } or { "deny" },
   }
+end
+
+-- Rebuild the orphan view from the store: pending rows not parked in this
+-- process whose owner is gone. A row another serve settled or claimed drops
+-- out; a row whose owner died since the last look comes in.
+refresh_orphans = function()
+  local fresh = {}
+  for _, row in ipairs(wp.list()) do
+    if (row.state or "pending") == "pending" and not perm().pending[row.request_id]
+        and not M.owner_alive(row.owner, row) then
+      fresh[row.request_id] = row
+    end
+  end
+  orphans = fresh
+  return fresh
 end
 
 -- list(filter?) -> items, oldest first. filter.thread_id narrows.
@@ -210,6 +322,7 @@ function M.list(filter)
   filter = filter or {}
   local out = {}
   for _, p in ipairs(perm().pending_list()) do out[#out + 1] = serve_item(p) end
+  refresh_orphans()
   for _, row in pairs(orphans) do
     if not perm().pending[row.request_id] then out[#out + 1] = orphan_item(row) end
   end
@@ -222,6 +335,9 @@ function M.list(filter)
   table.sort(out, function(a, b)
     local ca, cb = tonumber(a.created) or 0, tonumber(b.created) or 0
     if ca ~= cb then return ca < cb end
+    -- same second: an orphan was parked by an earlier process, so it is older
+    local oa, ob = a.orphaned == true, b.orphaned == true
+    if oa ~= ob then return oa end
     return tostring(a.id) < tostring(b.id)
   end)
   return out
@@ -247,49 +363,85 @@ end
 -- turn, in the thread's worktree. Set by install(); nil outside serve.
 local enqueue_replay
 
+-- End an orphan: delete its row if it is still exactly as read, then say so.
+-- Returns false (and says nothing) when another process changed it first.
 local function finish_orphan(row, decision, reason, outcome)
   orphans[row.request_id] = nil
-  wp.del(row.request_id)
+  if not wp.cas(row.request_id, row._raw, nil) then return false end
   if row.thread_id then
     emit(decision == "expired" and "thread:approval_expired" or "thread:approval_decided",
       { thread_id = row.thread_id, request_id = row.request_id, decision = decision,
         reason = reason, orphaned = true })
   end
   announce_resolved(row.request_id, decision, reason, outcome, row.thread_id)
+  return true
 end
 
--- Run an orphan's parked call once. The row is marked "applying" before the
--- job is queued, so a crash in between can never run it twice: a row found in
--- that state is failed on the next start, not retried.
+-- Why an approved orphan cannot run, or nil.
+local function unrunnable(row)
+  if type(row.input) ~= "table" then return "the parked call was too large to keep" end
+  if M.input_hash(row.tool, row.input) ~= row.input_hash then return "the parked call does not match its hash" end
+  if not row.thread_id then return "the parked call has no thread to run in" end
+end
+
+-- Record a decision in a process that cannot apply it (no serve loop: a TUI,
+-- Studio, a script): the row becomes "decided" and the next serve to start,
+-- or the next sweep of a running one, applies it (M.recover).
+local function decide_later(row, decision)
+  local id = row.request_id
+  local nrow = revise(row, { state = "decided", decision = decision,
+    decided_by = M.owner(), decided_at = os.time() })
+  if not wp.cas(id, row._raw, nrow) then orphans[id] = nil; return nil end
+  orphans[id] = nil
+  announce_resolved(id, decision, "decided while no serve could apply it", "decided", row.thread_id)
+  return true
+end
+
+-- Run an orphan's parked call once. The row is claimed (compare-and-set to
+-- "applying", owned by this process) before the job is queued, so neither a
+-- crash in between nor a second serve can run it twice: a claimed row whose
+-- owner is gone is failed on the next recover, never retried.
+-- -> job | nil, "failed"|"stale"|"unavailable"
 local function apply_orphan(row)
-  if type(row.input) ~= "table" then
-    finish_orphan(row, "approve", "the parked call was too large to keep", "failed")
+  local id = row.request_id
+  local bad = unrunnable(row)
+  if bad then
+    if not finish_orphan(row, "approve", bad, "failed") then return nil, "stale" end
     return nil, "failed"
   end
-  if M.input_hash(row.tool, row.input) ~= row.input_hash then
-    finish_orphan(row, "approve", "the parked call does not match its hash", "failed")
-    return nil, "failed"
-  end
-  if not row.thread_id then
-    finish_orphan(row, "approve", "the parked call has no thread to run in", "failed")
-    return nil, "failed"
-  end
-  if not enqueue_replay then
-    return nil, "unavailable"
-  end
-  row.state, row.decision = "applying", "approve"
-  wp.put(row)
-  local job = enqueue_replay(row)
-  orphans[row.request_id] = nil
-  announce_resolved(row.request_id, "approve", "approved after a restart", "queued", row.thread_id)
+  if not enqueue_replay then return nil, "unavailable" end
+  local claim = revise(row, { state = "applying", decision = "approve", owner = M.owner(),
+    parked_by = row.parked_by or row.owner or false, claimed_at = os.time() })
+  local won, raw = wp.cas(id, row._raw, claim)
+  orphans[id] = nil
+  if not won then return nil, "stale" end
+  claim._raw = raw
+  local job = enqueue_replay(claim)
+  announce_resolved(id, "approve", "approved after a restart", "queued", row.thread_id)
   return job
 end
 
--- Called by the serve loop when a replay job ends (ok, result text).
-function M.replayed(row, okr, result)
-  wp.del(row.request_id)
+-- Called by the serve loop when a replay job ends (ok, result text,
+-- not_started). not_started (a reason) means nothing ran -- the thread was
+-- leased by another live process, or the job was cancelled before it began --
+-- so the ask goes back to pending, owned by whoever parked it, and is listed
+-- again. Otherwise the claim is removed (only if it is still ours) and the
+-- outcome is written to the thread.
+function M.replayed(row, okr, result, not_started)
+  local id = row.request_id
+  if not_started then
+    local back = revise(row, { state = "pending", decision = false, owner = row.parked_by or false,
+      parked_by = false, claimed_at = false })
+    wp.cas(id, row._raw, back)
+    if row.thread_id then
+      emit("thread:approval_deferred", { thread_id = row.thread_id, request_id = id, tool = row.tool,
+        reason = tostring(not_started):sub(1, 400) })
+    end
+    return
+  end
+  wp.cas(id, row._raw, nil)
   if row.thread_id then
-    emit("thread:approval_applied", { thread_id = row.thread_id, request_id = row.request_id,
+    emit("thread:approval_applied", { thread_id = row.thread_id, request_id = id,
       tool = row.tool, ok = okr == true, result = tostring(result or ""):sub(1, 4000) })
   end
 end
@@ -318,19 +470,43 @@ function M.decide(id, decision)
     end
     return { id = id, source = "serve", decision = d, outcome = "resolved" }
   end
-  local row = orphans[id]
+  -- A waitpoint: always the row as it is in the store now, never a copy read
+  -- earlier, since another serve on this home may have settled or claimed it.
+  local row = type(id) == "string" and id:sub(1, 6) ~= "fleet:" and wp.get(id) or nil
   if row then
+    local state = row.state or "pending"
+    if state ~= "pending" then
+      orphans[id] = nil
+      return nil, "stale_request", "approval " .. id .. " is already " .. tostring(state)
+    end
+    if M.owner_alive(row.owner, row) then
+      local o = row.owner or {}
+      return nil, "stale_request", string.format(
+        "approval %s belongs to a live serve (pid %s); answer it there", id, tostring(o.pid))
+    end
     if d == "always" then return nil, "unsupported_decision", "an orphaned ask takes allow or deny" end
+    if d == "allow" and not row.thread_id then
+      return nil, "unsupported_decision", "this ask has no thread to run in; it can only be denied"
+    end
+    if not enqueue_replay then
+      if not decide_later(row, d == "deny" and "reject" or "approve") then
+        return nil, "stale_request", "approval " .. id .. " changed while it was being decided"
+      end
+      return { id = id, source = "waitpoint", decision = d, outcome = "decided" }
+    end
     if d == "deny" then
-      finish_orphan(row, "reject", "denied after a restart", "denied")
+      if not finish_orphan(row, "reject", "denied after a restart", "denied") then
+        return nil, "stale_request", "approval " .. id .. " changed while it was being decided"
+      end
       return { id = id, source = "waitpoint", decision = d, outcome = "denied" }
     end
     local job, why = apply_orphan(row)
-    if not job and why == "unavailable" then
-      return nil, "unsupported", "this process cannot run the parked call"
+    if why == "stale" then
+      return nil, "stale_request", "approval " .. id .. " changed while it was being decided"
     end
     return { id = id, source = "waitpoint", decision = d, outcome = job and "queued" or "failed", job = job }
   end
+  orphans[id] = nil
   local f = fleet_items()[id]
   if f then
     if d == "always" then return nil, "unsupported_decision", "a Fleet agent takes allow or deny" end
@@ -356,7 +532,8 @@ function M.poll()
   for id, it in pairs(last_ids) do
     if not now[id] and announced[id] then
       -- gone without a decision we saw (an agent answered in its own pane,
-      -- a turn was cancelled): still resolved exactly once
+      -- a turn was cancelled, another serve settled it): still resolved
+      -- exactly once
       announce_resolved(id, json.null, "no longer pending", "gone",
         it.thread_id ~= json.null and it.thread_id or nil)
     end
@@ -364,7 +541,8 @@ function M.poll()
   last_ids = now
 end
 
--- Expire orphaned waitpoints past their deadline.
+-- Expire orphaned waitpoints past their deadline (each one by whichever
+-- process wins the delete).
 local function sweep()
   local t = os.time()
   for _, row in pairs(orphans) do
@@ -375,36 +553,50 @@ local function sweep()
 end
 M.sweep = sweep
 
--- Load what an earlier process left: pending rows become orphans; a row a
--- replay was applying when the process died is failed (its outcome is
+-- recover(): what other processes left in the store, run at start and on
+-- every sweep tick (an owner can die while this serve runs). Rows owned by a
+-- live process are left alone. Of the rest: a pending row is an orphan; a
+-- row a replay was applying when its owner died is failed (its outcome is
 -- unknown, and running it again could run it twice); a row decided while no
--- serve was up is applied now.
-function M.recover()
-  orphans = {}
+-- serve could apply it is applied now. Each by compare-and-set, so when two
+-- serves recover the same row, one acts and the other skips it.
+-- opts.defer: leave decided rows for a later call (control.start runs before
+-- the serve loop listens for jobs; serveloop.start recovers again once it
+-- does, so a replay queued here would be lost).
+function M.recover(opts)
+  local defer = type(opts) == "table" and opts.defer
   for _, row in ipairs(wp.list()) do
-    if not perm().pending[row.request_id] then
-      if row.state == "applying" then
-        wp.del(row.request_id)
-        if row.thread_id then
-          emit("thread:approval_applied", { thread_id = row.thread_id, request_id = row.request_id,
+    local id = row.request_id
+    local state = row.state or "pending"
+    if not perm().pending[id] then
+      if state == "applying" then
+        if not M.owner_alive(row.owner) and wp.cas(id, row._raw, nil) and row.thread_id then
+          emit("thread:approval_applied", { thread_id = row.thread_id, request_id = id,
             tool = row.tool, ok = false, result = "outcome unknown: the process stopped while applying it" })
         end
-      elseif row.state == "decided" then
-        orphans[row.request_id] = row
-        announced[row.request_id] = true
-        if row.decision == "approve" then apply_orphan(row)
-        else finish_orphan(row, "reject", "denied while serve was down", "denied") end
-      else
-        orphans[row.request_id] = row
+      elseif state == "decided" and enqueue_replay and not defer then
+        announced[id] = true
+        if row.decision == "approve" then
+          if unrunnable(row) then
+            finish_orphan(row, "approve", unrunnable(row), "failed")
+          else
+            apply_orphan(row)
+          end
+        else
+          finish_orphan(row, "reject", "denied while no serve was up", "denied")
+        end
       end
     end
   end
+  refresh_orphans()
   sweep()
   return orphans
 end
 
 -- Test access.
 function M.orphans() return orphans end
+-- Tests only: the replay hook (nil: this process has no serve loop).
+function M.set_replayer(fn) enqueue_replay = fn end
 
 -- ---- serve wiring --------------------------------------------------------------
 local handles, timer = {}, nil
@@ -414,7 +606,7 @@ function M.start(opts)
   opts = opts or {}
   enqueue_replay = opts.enqueue_replay or enqueue_replay
   announced, last_ids = {}, {}
-  M.recover()
+  M.recover({ defer = true })
   local ev = bog.events
   handles[#handles + 1] = ev.on("permission:ask", function() M.poll() end,
     { desc = "approvals: a new parked ask", source = "approvals.lua" })
@@ -434,7 +626,7 @@ function M.start(opts)
   if okuv and uv.new_timer then
     timer = uv.new_timer()
     timer:start(M.SWEEP_S * 1000, M.SWEEP_S * 1000, function()
-      pcall(sweep); pcall(M.poll)
+      pcall(M.recover); pcall(M.poll)
     end)
     if timer.unref then timer:unref() end
   end

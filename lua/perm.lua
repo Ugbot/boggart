@@ -647,6 +647,10 @@ local function tag()
   end
   return ask_tag
 end
+-- The tag names this process as the owner of its waitpoints (approvals.lua).
+function M.process_tag() return tag() end
+-- Tests only: take a fresh tag, which is what a restart does to the identity.
+function M.retag() ask_tag = nil end
 local function events_mod()
   local ok, ev = pcall(require, "events")
   return ok and ev or nil

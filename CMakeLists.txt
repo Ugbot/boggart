@@ -1684,6 +1684,15 @@ if(NOT WIN32)
       $<TARGET_FILE:boggart> --eval tests/headless_inbox.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(headless_inbox PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+  # several serves on one BOGGART_HOME: a live serve's parked ask is its own,
+  # an orphan answered by two serves runs once (compare-and-set), a decision
+  # recorded with no serve up is applied by the next (BSWARM-43, BMUX-163)
+  add_test(NAME serve_two_inbox
+    COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
+      BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+      $<TARGET_FILE:boggart> --eval tests/serve_two_inbox.lua
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(serve_two_inbox PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
   # serve ignores the persisted interactive mode; POST /permissions stays in
   # the process (BSWARM-29)
   add_test(NAME serve_perm_mode

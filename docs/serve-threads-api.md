@@ -241,7 +241,11 @@ ended with the old process; approving it runs the parked call once in the
 thread's worktree, queued like a turn, and the thread's log gets
 `thread:approval_applied {request_id, ok, result}` (the answer is
 `outcome: "queued"`). Denying it writes the denial. It keeps the deadline it
-was parked with and expires past it.
+was parked with and expires past it. When several serves share one
+`BOGGART_HOME`, an ask belongs to the serve that parked it while that serve
+runs: another serve does not list it and answers `409 stale_request` to a
+decision on it. Of two serves answering an orphan, one wins and the other
+gets `409 stale_request` ([approvals.md](approvals.md)).
 
 ### Diff
 
