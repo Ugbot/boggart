@@ -6,12 +6,14 @@ describes only what is built.
 
 Built so far:
 
-- the spawn primitive's table form (`proc.start{argv, cwd, env, timeout_s}`);
+- the spawn primitive's table form (`proc.start{argv, cwd, env, timeout_s, grace_s, out_path, out_cap}`);
 - the child environment (`lua/testrun/env.lua`) and the shared secret-name patterns (`lua/secretish.lua`);
 - `verify_cmd.run` running with that environment.
 - registration, labels and the skip code for Boggart's own Lua suites (`cmake/TestRegistration.cmake`);
-- the manifest, `boggart.tests.lua`: loading it as data and planning it (`lua/testrun/{init,load,dsl,plan}.lua`).
-  Nothing runs a plan yet.
+- the manifest, `boggart.tests.lua`: loading it as data and planning it (`lua/testrun/{init,load,dsl,plan}.lua`);
+- running a plan hermetically (`lua/testrun/sched.lua`): per-step run dirs, the test environment, size-class
+  timeouts, TERM then KILL on the process group, spooled output, named locks and the disk floor. Steps get raw
+  statuses; adapters that parse test reports and the verdict come later.
 
 ## Spawn: `proc.start`
 
@@ -27,17 +29,26 @@ local h = proc.start{
   cwd = "/path/to/project",                    -- default: the parent's cwd
   env = { PATH = "...", HOME = "..." },        -- the child's EXACT environment
   timeout_s = 900,
+  grace_s = 1,                                 -- TERM -> KILL grace (default 1)
+  out_path = "/path/to/test.log",              -- spool output to this file instead of memory
+  out_cap = 16 * 1024 * 1024,                  -- bytes kept in the file (default 16 MiB)
 }
-local r = h:wait()   -- { out=, code=, timed_out=, truncated= }
+local r = h:wait()   -- { out=, code=, timed_out=, truncated=, out_path=, out_bytes= }
 ```
 
 - `argv` runs the program directly. The program is looked up on the `PATH` in `env`. `cmd` runs under
   `sh -c` (or `cmd /c` on Windows).
 - With `env` given, the child gets exactly those variables and nothing from the parent. Without `env`, the child
   inherits, like the positional form. Names may not contain `=` or NUL.
-- Both forms start the child in its own process group. On timeout the group gets SIGTERM, then SIGKILL one second
-  later. Output from stdout and stderr is merged and capped at 16 MiB. A program that cannot be started gives
-  code 127.
+- Both forms start the child in its own process group, with stdin on `/dev/null`. On timeout the group gets
+  SIGTERM; once `grace_s` has passed with any member of the group still alive, the group gets SIGKILL. A timed-out
+  handle is not done until the group is gone or has been sent SIGKILL, so a descendant that ignores SIGTERM cannot
+  outlive the run.
+- Without `out_path`, stdout and stderr are merged in memory and capped at 16 MiB; past the cap the child is
+  killed. With `out_path` they are merged into that file: the first `out_cap` bytes are written, then one line
+  `[testrun] output truncated at N bytes; the rest was dropped`, and the rest is read and counted (`out_bytes`)
+  but not kept. The child is not killed for its output and the Lua heap does not grow with it.
+- A program that cannot be started gives code 127.
 - `proc.run` takes either form and runs to completion. Under the scheduler it yields between polls.
 
 ## Child environment: `testrun.env`
@@ -135,11 +146,13 @@ Every registered Lua suite gets:
 | `LABELS` | `quick;gate` by default: hermetic, no network, no keys, fast |
 |  | `gate` for slow suites (`bench_control_unix`, `proc`, `stream_timeouts`) |
 |  | `live` for probes that need a network, a key or an installed program; these are in neither `quick` nor `gate` |
+|  | `slow` for suites that take minutes (`testrun_exec_slow`, about two); in neither `quick` nor `gate` |
 
 ```sh
 ctest --test-dir build -L quick      # hermetic Lua suites
 ctest --test-dir build -L gate       # quick plus the slow ones
 ctest --test-dir build -N -L live    # list the live probes
+ctest --test-dir build -L slow       # the minutes-long suites
 ```
 
 A label that matches nothing makes ctest exit 0 with no tests run. A gate must check that tests ran, not only
@@ -267,10 +280,96 @@ an `exit` suite with no `cmd`, a build with no `cmd`, a `needs` naming a build t
 and cell, and an unknown profile are plan errors. The same manifest planned for the same host, cell and profile
 gives a byte-identical `testrun.encode` and the same digests.
 
+## Running a plan: `testrun.run`
+
+```lua
+local res = testrun.run(p, {
+  jobs = 4,             -- suites at once (default 1)
+  mode = "loop",        -- "loop" (TERM->KILL grace 1 s) or "gate" (10 s)
+  base = dir,           -- default <store>/testrun
+  seed = 1234,          -- TEST_RANDOM_SEED (default random, recorded in res.seed)
+  timeout_mult = 2,     -- multiplies the size classes
+  disk_floor = 2 ^ 31,  -- bytes that must be free under base (default 2 GiB)
+  out_cap = 2 ^ 24,     -- bytes of output kept per step (default 16 MiB)
+})
+```
+
+1. **Disk floor.** Free space under `base` is checked before anything else. Below the floor, `res.status` is
+   `infra` with a reason naming the disk, every step is `not_run`, and no run dir is created.
+2. **Builds** run one at a time, in declaration order.
+3. **Suites** run in declaration order, up to `jobs` at once. A suite starts only when every name in its `locks`
+   is free: a lock is held by one suite at a time, so two suites with `locks = { "port:5432" }` never overlap. A
+   suite whose `needs` names a build that did not pass is `not_run`, and its reason names the build.
+
+Each step runs in its own directory, `<base>/<run_id>/<cell>/<suite>` (builds: `<cell>/+build/<name>`), with the
+cell `os` or `os-tier` and `:` in a name written as `~`:
+
+| Path | Holds |
+|---|---|
+| `home/`, `tmp/`, `xdg/{config,cache,data,state}/` | the step's `HOME`, `TMPDIR`, `XDG_*`; removed when the step ends |
+| `out/` | `TEST_UNDECLARED_OUTPUTS_DIR`, `${run.out}`; kept |
+| `report/` | `TEST_REPORT` (`report/junit.xml`) and `TEST_PREMATURE_EXIT_FILE` (`report/premature_exit`); kept |
+| `test.log` | stdout and stderr, merged and capped; kept |
+
+The environment is the one `testrun.env.build` gives (above), with the adapter's extra names and the project's
+`env_allow` passed through under the same refusals, the step's `env` (tokens expanded), and:
+
+| Variable | Value |
+|---|---|
+| `TEST_REPORT`, `XML_OUTPUT_FILE` | `<step>/report/junit.xml` |
+| `TEST_RANDOM_SEED` | the run's seed |
+| `TEST_PREMATURE_EXIT_FILE` | `<step>/report/premature_exit` |
+| `TEST_UNDECLARED_OUTPUTS_DIR` | `<step>/out` |
+| `SOURCE_DATE_EPOCH` | `opts.source_date_epoch`, default `315532800` (1980-01-01) |
+| `BOGGART_RUN_MARKER` | `<run_id>/<cell>/<suite>`, the only `BOGGART_*` name a step sees |
+
+A step's `env` cannot set the run-dir paths or these variables; such names are listed in `env_dropped` with
+reason `reserved`. It may set `TZ` and `LANG`.
+
+The step runs `cmd` (an `exit` suite, a build), followed by `args`, in the project root, with stdin on
+`/dev/null`. A suite with no `cmd` needs an adapter that can produce one; until the parsing adapters exist, such a
+suite is `error` with a reason naming its adapter.
+
+**Timeouts.** A step's timeout is its `timeout_s`, or else its size class, times every multiplier that applies
+(the `when` settings, the profile and `opts.timeout_mult`):
+
+| `size` | Seconds |
+|---|---|
+| `small` | 60 |
+| `medium` (the default) | 300 |
+| `large` | 900 |
+| `enormous` | 3600 |
+
+On timeout the step's process group gets SIGTERM, then SIGKILL after the grace (1 s in loop mode, 10 s in gate
+mode). A step that times out is `timeout`, never `pass`. When any step ends, a process still left in its group
+(a backgrounded child, a daemon) is killed and `group_killed` is set.
+
+**Results.** `res` holds `run_id`, `dir`, `cell`, `mode`, `jobs`, `seed`, `disk_floor`, `disk_free`, `status`
+(`ok` or `infra`), `reason`, `ms`, and `builds` and `suites` in declaration order. Each step has `name`, `kind`,
+`status`, `reason`, `dir`, `log`, `argv`, `trust`, `timeout_s`, `code`, `timed_out`, `pgid`, `group_killed`, `ms`,
+`out_bytes`, `out_truncated`, `env_dropped`, `premature_exit`, `marker` and, when removal failed,
+`cleanup_error`. Step statuses are raw facts:
+
+| Status | Meaning |
+|---|---|
+| `pass` | exited 0 |
+| `skip` | exited 77 |
+| `fail` | exited with any other code |
+| `timeout` | killed at its timeout |
+| `error` | could not start, or had no command to run |
+| `not_run` | the disk floor, or a build it needs did not pass |
+
+What they add up to (pass, fail, inconclusive, infra) is decided by the verdict rules, which are not built yet.
+A `pass` here says only that the process exited 0.
+
+Under a coroutine `testrun.run` yields `"proc"`, so `lua/sched.lua` keeps other agents running; off one it drives
+the uv loop itself.
+
 ## Limits
 
 This is not a sandbox. A child can still read any file the user can, reach the network, and start processes that
-leave its process group. A child started in the background (`cmd &`) keeps running after `verify_cmd.run` returns
+leave its process group (`setsid`, a double fork); `testrun.run` kills what is left in the group, but nothing yet
+finds a process that left it. A child started in the background (`cmd &`) keeps running after `verify_cmd.run` returns
 and its run dir is removed. The environment keeps credentials held in environment variables out of the child, and
 the private HOME keeps the child's dotfiles away from the user's own. Files on disk that hold credentials are not
 protected yet.

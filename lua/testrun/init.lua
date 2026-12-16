@@ -1,16 +1,19 @@
 -- testrun -- Boggart's build and test runner (docs/testrun.md).
 --
--- Built so far: the child environment (testrun.env) and the manifest:
+-- Built so far: the child environment (testrun.env), the manifest and running
+-- a plan hermetically (testrun.sched):
 --
 --   local testrun = require("testrun")
 --   local m, err, kind = testrun.load("/repo")        -- /repo/boggart.tests.lua
 --   local p, perr = testrun.plan(m, { profile = "quick" })
 --   for _, s in ipairs(p.suites) do ... end           -- ordered, with argv/trust
+--   local res = testrun.run(p, { jobs = 4 })          -- per-step status, logs, dirs
 --
 -- Loading runs the manifest as data only: see testrun.dsl and testrun.load.
 local load = require("testrun.load")
 local dsl = require("testrun.dsl")
 local plan = require("testrun.plan")
+local sched = require("testrun.sched")
 
 local M = {}
 
@@ -25,6 +28,14 @@ function M.load_source(src, opts) return load.source(src, opts) end
 
 -- Resolve a loaded manifest for a host, cell and profile.
 function M.plan(m, opts) return plan.make(m, opts) end
+
+-- Run a plan: builds, then suites, each in its own run dir with an environment
+-- built from scratch, a size-class timeout and spooled output (testrun.sched).
+function M.run(p, opts) return sched.run(p, opts) end
+
+-- Size classes in seconds, and the timeout a step gets under a multiplier.
+M.SIZES = sched.SIZES
+M.timeout_for = sched.timeout_for
 
 -- Canonical encoding of a plan (what plan_digest hashes).
 M.encode = plan.encode

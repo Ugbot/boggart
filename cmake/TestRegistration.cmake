@@ -12,17 +12,18 @@
 #       counts as registered when this configure did not add it.
 #
 #   boggart_finish_lua_suites(TESTS_DIR <dir> [HELPERS <file>]
-#                             [LIVE <name>...] [GATE <name>...])
+#                             [LIVE <name>...] [GATE <name>...] [SLOW <name>...])
 #       Call once, after every suite is added. For each <dir>/<name>.lua:
 #         - listed in HELPERS (one file name per line, '#' starts a comment):
 #           a helper, and it must not also be a registered test;
 #         - a registered test called <name>: gets SKIP_RETURN_CODE 77 and
 #           LABELS "live" (LIVE: needs a network, a key or an installed
-#           program; never in quick or gate), "gate" (GATE: correct but slow)
+#           program; never in quick or gate), "gate" (GATE: correct but slow),
+#           "slow" (SLOW: minutes of wall time; never in quick or gate)
 #           or "quick;gate" (everything else: hermetic and fast);
 #         - declared with boggart_declare_lua_suites: accepted;
 #         - otherwise: unregistered, and configure fails.
-#       A HELPERS, LIVE, GATE or declared name with no file fails too, so the
+#       A HELPERS, LIVE, GATE, SLOW or declared name with no file fails too, so the
 #       lists cannot rot.
 
 function(boggart_declare_lua_suites)
@@ -30,7 +31,7 @@ function(boggart_declare_lua_suites)
 endfunction()
 
 function(boggart_finish_lua_suites)
-  cmake_parse_arguments(PARSE_ARGV 0 _bf "" "TESTS_DIR;HELPERS" "LIVE;GATE")
+  cmake_parse_arguments(PARSE_ARGV 0 _bf "" "TESTS_DIR;HELPERS" "LIVE;GATE;SLOW")
   if(NOT _bf_TESTS_DIR)
     message(FATAL_ERROR "boggart_finish_lua_suites: TESTS_DIR is required")
   endif()
@@ -58,7 +59,7 @@ function(boggart_finish_lua_suites)
       list(APPEND _problems "  ${_h}: listed in ${_bf_HELPERS} but there is no such file")
     endif()
   endforeach()
-  foreach(_kind LIVE GATE)
+  foreach(_kind LIVE GATE SLOW)
     foreach(_n IN LISTS _bf_${_kind})
       if(NOT EXISTS "${_dir}/${_n}.lua")
         list(APPEND _problems "  ${_n}: named ${_kind} but ${_n}.lua does not exist")
@@ -83,6 +84,8 @@ function(boggart_finish_lua_suites)
         set(_labels live)
       elseif(_name IN_LIST _bf_GATE)
         set(_labels gate)
+      elseif(_name IN_LIST _bf_SLOW)
+        set(_labels slow)
       else()
         set(_labels quick gate)
       endif()

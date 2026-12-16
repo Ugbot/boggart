@@ -13,11 +13,21 @@
 --
 --   local h = proc.start(cmd, timeout_sec)      -- shell, inherited env
 --   local h = proc.start{ argv = {...} | cmd = "...", cwd = dir,
---                         env = { NAME = value }, timeout_s = n }
+--                         env = { NAME = value }, timeout_s = n, grace_s = n,
+--                         out_path = file, out_cap = bytes }
 --   h:poll()    -> "running" | "done"      (never blocks)
 --   h:wait()    -> result                  (blocks; drives the loop itself)
---   h:result()  -> { out=, code=, timed_out=, truncated= }
+--   h:result()  -> { out=, code=, timed_out=, truncated=,
+--                    out_path=, out_bytes= }   (the last two when spooled)
 --   h:kill()
+--
+-- stdin is always /dev/null (NUL on Windows). On timeout the process group gets
+-- TERM, then KILL once grace_s (default 1) has passed with any member left; a
+-- timed-out handle is not "done" until the group is gone or has been sent KILL.
+-- With out_path, output goes to that file instead of memory: the first out_cap
+-- bytes (default MAX_OUTPUT) are written, then one marker line, and the rest is
+-- read and counted but dropped, so the child is never blocked or killed for
+-- talking too much and the Lua heap does not grow with its output.
 local uv = require("uv")
 
 -- Platform facts come from the C core, never from sniffing package.config or a
@@ -53,41 +63,91 @@ end
 function Proc:_cleanup()
   if self.cleaned then return end
   self.cleaned = true
-  for _, h in ipairs({ self.stdout, self.stderr, self.timer, self.handle }) do
+  for _, h in ipairs({ self.stdout, self.stderr, self.timer, self.hard, self.handle }) do
     if h and not uv.is_closing(h) then pcall(uv.close, h) end
   end
+  if self.out_file then pcall(self.out_file.close, self.out_file); self.out_file = nil end
+end
+
+-- How long a spooled child's pipes may stay open after it exits. Output already
+-- in the pipe arrives within a loop turn or two; a pipe still open after this
+-- is held by a descendant, which the caller deals with (testrun kills the group).
+M.DRAIN_MS = 250
+
+-- Finished: exited, the timeout's KILL step settled, and (spooled) the output
+-- drained or the drain window passed.
+function Proc:_finished()
+  if not self.done then return false end
+  if self.timed_out and not self.hard_done then return false end
+  if self.out_cap and self.eofs < 2 then
+    self.exit_at = self.exit_at or uv.now()
+    if uv.now() - self.exit_at < M.DRAIN_MS then return false end
+  end
+  return true
 end
 
 -- Has the child finished? Never blocks. One non-blocking turn of the loop is
 -- enough to deliver whatever is ready.
 function Proc:poll()
-  if not self.done then uv.run("nowait") end
-  return self.done and "done" or "running"
+  if not self:_finished() then uv.run("nowait") end
+  return self:_finished() and "done" or "running"
 end
 
 function Proc:result()
-  return {
+  local r = {
     out = table.concat(self.chunks),
     code = self.code or -1,
     timed_out = self.timed_out or false,
     truncated = self.truncated or false,
   }
+  if self.out_cap then
+    r.out_path, r.out_bytes = self.out_path, self.nbytes
+  end
+  return r
 end
 
 -- Blocking wait, for callers not running under the scheduler (the REPL,
 -- one-shot, headless). Still uses the loop rather than a busy spin: "once"
 -- blocks until *something* happens, so an idle child costs no CPU.
 function Proc:wait()
-  while not self.done do uv.run("once") end
+  while not self:_finished() do
+    -- "once" would block with nothing to wake it while only the drain window
+    -- is left, so take that last stretch in short sleeps.
+    if self.done and (not self.timed_out or self.hard_done) then uv.sleep(10); uv.run("nowait")
+    else uv.run("once") end
+  end
   self:_cleanup()
   uv.run("nowait") -- let the close callbacks retire
   return self:result()
 end
 
+-- The marker that ends a spooled log cut at its cap.
+function M.truncation_marker(cap)
+  return string.format("\n[testrun] output truncated at %d bytes; the rest was dropped\n", cap)
+end
+
+-- Spooled output: write up to the cap, then the marker once, then count only.
+local function spool(self, chunk)
+  self.nbytes = self.nbytes + #chunk
+  if self.truncated or not self.out_file then return end
+  local room = self.out_cap - self.spooled
+  if #chunk > room then
+    if room > 0 then self.out_file:write(chunk:sub(1, room)) end
+    self.spooled = self.out_cap
+    self.truncated = true
+    self.out_file:write(M.truncation_marker(self.out_cap))
+    self.out_file:flush()
+    return
+  end
+  self.out_file:write(chunk)
+  self.spooled = self.spooled + #chunk
+end
+
 local function on_read(self)
   return function(err, chunk)
-    if err then self.read_err = err; return end
-    if not chunk then return end -- EOF
+    if err then self.read_err = err; self.eofs = self.eofs + 1; return end
+    if not chunk then self.eofs = self.eofs + 1; return end -- EOF
+    if self.out_cap then spool(self, chunk); return end
     if self.nbytes >= M.MAX_OUTPUT then
       if not self.truncated then self.truncated = true; self:kill("sigkill") end
       return
@@ -146,8 +206,9 @@ local function spec_of(a, b)
     error("proc.start: spec needs argv (a non-empty list) or cmd (a string)", 3)
   end
   if a.cwd ~= nil and type(a.cwd) ~= "string" then error("proc.start: cwd must be a string", 3) end
+  if a.out_path ~= nil and type(a.out_path) ~= "string" then error("proc.start: out_path must be a string", 3) end
   local env = (a.env ~= nil) and env_list(a.env) or nil
-  return exe, args, a.cwd, env, a.timeout_s
+  return exe, args, a.cwd, env, a.timeout_s, a
 end
 
 -- Start a child: `cmd` under the platform shell (the positional form), or the
@@ -155,12 +216,26 @@ end
 -- which is what lets us sidestep Win32 argv quoting entirely: cmd.exe does the
 -- parsing, exactly as /bin/sh does.
 function M.start(cmd, timeout_sec)
-  local exe, args, cwd, env
-  exe, args, cwd, env, timeout_sec = spec_of(cmd, timeout_sec)
+  local exe, args, cwd, env, spec
+  exe, args, cwd, env, timeout_sec, spec = spec_of(cmd, timeout_sec)
+  spec = spec or {}
   local self = setmetatable({
-    chunks = {}, nbytes = 0, done = false, code = nil,
+    chunks = {}, nbytes = 0, done = false, code = nil, eofs = 0, spooled = 0,
     timed_out = false, truncated = false, killed = false, cleaned = false,
+    grace_s = tonumber(spec.grace_s) or 1,
   }, Proc)
+
+  if spec.out_path then
+    self.out_path = spec.out_path
+    self.out_cap = math.max(0, math.floor(tonumber(spec.out_cap) or M.MAX_OUTPUT))
+    local f, ferr = io.open(spec.out_path, "wb")
+    if not f then
+      self.done, self.hard_done, self.eofs, self.code = true, true, 2, 127
+      self.spawn_error = "cannot open output file: " .. tostring(ferr)
+      return self
+    end
+    self.out_file = f
+  end
 
   self.stdout = uv.new_pipe(false)
   self.stderr = uv.new_pipe(false)
@@ -183,7 +258,15 @@ function M.start(cmd, timeout_sec)
   if not handle then
     self.done = true
     self.code = 127
-    self.chunks[1] = "failed to spawn: " .. tostring(pid)
+    self.eofs = 2
+    self.spawn_error = "failed to spawn: " .. tostring(pid)
+    if self.out_file then
+      self.out_file:write(self.spawn_error, "\n")
+      self.out_file:close()
+      self.out_file = nil
+    else
+      self.chunks[1] = self.spawn_error
+    end
     pcall(uv.close, self.stdout)
     pcall(uv.close, self.stderr)
     return self
@@ -201,11 +284,24 @@ function M.start(cmd, timeout_sec)
       if self.done then return end
       self.timed_out = true
       self:kill("sigterm")
-      -- Give it a moment to die politely, then insist.
-      local hard = uv.new_timer()
-      uv.timer_start(hard, 1000, 0, function()
-        if not self.done then self:kill("sigkill") end
-        pcall(uv.close, hard)
+      -- Give the group grace_s to die politely, then KILL whatever is left of
+      -- it -- the direct child exiting is not enough, a descendant that ignores
+      -- TERM keeps the group alive. Checked every 100 ms so a group that goes
+      -- quietly does not cost the whole grace.
+      local t0 = uv.now()
+      self.hard = uv.new_timer()
+      uv.timer_start(self.hard, 100, 100, function()
+        local alive = self.pid and caps.process_groups and sys.kill_tree(self.pid, 0)
+        if not caps.process_groups then alive = not self.done end
+        if alive and uv.now() - t0 >= self.grace_s * 1000 then
+          if self.pid then pcall(sys.kill_tree, self.pid, caps.SIGKILL) end
+          pcall(uv.process_kill, self.handle, "sigkill")
+          alive = false
+        end
+        if not alive then
+          self.hard_done = true
+          pcall(uv.timer_stop, self.hard)
+        end
       end)
     end)
   end

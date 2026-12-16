@@ -3,7 +3,7 @@
 --
 -- Two halves:
 --   1. this build tree: `ctest --show-only=json-v1` must list the once-orphaned
---      suites, give every Lua suite exactly one label set from quick/gate/live
+--      suites, give every Lua suite exactly one label set from quick/gate/live/slow
 --      and SKIP_RETURN_CODE 77, and keep live probes out of `-L quick`;
 --   2. a scratch CMake project that includes cmake/TestRegistration.cmake:
 --      an unlisted tests/dummy_unregistered.lua fails configure and the message
@@ -75,7 +75,7 @@ for line in (read("tests/HELPERS.txt") or ""):gmatch("[^\n]+") do
 end
 ok(next(helpers) ~= nil, "tests/HELPERS.txt exists and names at least one helper")
 
-local allowed = { quick = true, gate = true, live = true }
+local allowed = { quick = true, gate = true, live = true, slow = true }
 local lua_suites, live = 0, {}
 local dir = assert(uv.fs_scandir("tests"))
 while true do
@@ -91,8 +91,9 @@ while true do
     for _, l in ipairs(labels) do
       if not allowed[l] then good = false end
       if l == "live" then live[#live + 1] = stem; if #labels ~= 1 then good = false end end
+      if l == "slow" and #labels ~= 1 then good = false end
     end
-    ok(good, stem .. " has LABELS from quick|gate|live (live alone)", "got " .. table.concat(labels, ","))
+    ok(good, stem .. " has LABELS from quick|gate|live|slow (live, slow alone)", "got " .. table.concat(labels, ","))
   end
   if helpers[entry] then
     ok(tests[stem] == nil, entry .. " is a helper and not also a registered suite")

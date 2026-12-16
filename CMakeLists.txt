@@ -1498,6 +1498,8 @@ list(APPEND BOGGART_LUA_SUITES perm_base)
 list(APPEND BOGGART_LUA_SUITES threads_store)
 list(APPEND BOGGART_LUA_SUITES testrun_env)
 list(APPEND BOGGART_LUA_SUITES testrun_manifest)
+list(APPEND BOGGART_LUA_SUITES testrun_exec)
+list(APPEND BOGGART_LUA_SUITES testrun_exec_slow)
 list(APPEND BOGGART_LUA_SUITES swarmbench)
 list(APPEND BOGGART_LUA_SUITES bench_control_unix)
 list(APPEND BOGGART_LUA_SUITES ctxgraph_fresh)
@@ -1868,4 +1870,7 @@ boggart_finish_lua_suites(
   TESTS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/tests
   HELPERS ${CMAKE_CURRENT_SOURCE_DIR}/tests/HELPERS.txt
   LIVE provider_claude_loader
-  GATE bench_control_unix proc stream_timeouts)
+  GATE bench_control_unix proc stream_timeouts
+  SLOW testrun_exec_slow)
+# testrun_exec_slow waits out a real 60 s timeout and a 125 s suite (BTEST-5).
+set_tests_properties(testrun_exec_slow PROPERTIES TIMEOUT 400)
