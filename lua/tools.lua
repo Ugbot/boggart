@@ -411,7 +411,7 @@ end
 -- This is an application boundary; trusted installed Lua/native code is privileged.
 local primitive_runners = { ["sys.read"]=util.read_file, ["sys.write"]=util.write_file }
 local primitive_effects={read="read",write="write",listdir="read",stat="read",glob="read",cwd="pure",home="pure",tmpdir="pure",pid="pure",re_find="pure",re_gsub="pure",width="pure",wtake="pure"}
-local function canonical(path)
+local function canonical(path, create)
   assert(type(path)=="string", "path required")
   local uv=require("uv")
   local resolved=uv.fs_realpath(path)
@@ -419,7 +419,26 @@ local function canonical(path)
   local parent,base=path:match("^(.*)/([^/]+)$")
   parent=parent or "."; base=base or path
   assert(base~=".." and base~="." and base~="", "invalid path")
-  return assert(uv.fs_realpath(parent), "canonical parent unavailable") .. "/" .. base
+  if not create then
+    return assert(uv.fs_realpath(parent), "canonical parent unavailable") .. "/" .. base
+  end
+  -- `write` creates missing parent directories, so for it resolve the nearest
+  -- ancestor that exists and append the missing components. None of them may
+  -- be '.' or '..': a component that does not exist is not a link, so the
+  -- result is the real target. Every other effect keeps the strict rule.
+  local head,tail=path:gsub("/+$",""),{}
+  if head=="" then head=path end
+  while true do
+    local up,name=head:match("^(.*)/([^/]+)$")
+    if not up then up,name=".",head end
+    assert(name~=".." and name~="." and name~="", "invalid path")
+    table.insert(tail,1,name)
+    if up=="" then up="/" end
+    local real=uv.fs_realpath(up)
+    if real then return (real=="/" and "" or real) .. "/" .. table.concat(tail,"/") end
+    assert(up~="." and up~="/", "canonical parent unavailable")
+    head=up
+  end
 end
 local function clone(t)
   local out = {}; for k,v in pairs(t) do out[k]=v end; return out
@@ -1726,13 +1745,13 @@ local function descriptor(name)
   local d=M.registry[name]; if not d then return nil end
   return {_entry=d,_runner=d.run,_body=d.body,_resources=d.resources,id=name,version=d.version or "1",effect=d.effect or effects[name] or (d.body and "pure" or "unknown"),
     legacy_args=(name=="read" or name=="write" or name=="edit" or name=="list") and function(a)
-      local ok,path=pcall(canonical,a.path or ".")
+      local ok,path=pcall(canonical,a.path or ".",name=="write")
       if not ok then return nil,"cannot resolve capability path: "..tostring(path) end
       local copy=clone(a);copy.path=path;return copy
     end or nil,
     resources=d.resources or function(a)
       if name=="bash" then return {} end
-      return {path=canonical(a.path)}
+      return {path=canonical(a.path,name=="write")}
     end}
 end
 require("invoke").bind(M,descriptor,function(name,args)

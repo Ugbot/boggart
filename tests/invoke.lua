@@ -336,15 +336,29 @@ check(missing_error and missing_error.code=='host_capability_error' and not miss
   'initial missing canonical parent is a pre-dispatch capability error')
 local path_state=require('perm').state();local path_headless=path_state.headless
 path_state.headless='allow' -- explicitly admit the live-recheck fixture
+-- read keeps the strict rule (write may create missing parents, BMUX-154).
 local vanishing=dir..'/vanishing';assert(sys.mkdir_p(vanishing))
 local removed=events.on('tool:authorize',function(_,event)
- if event.name=='write' then assert(uv.fs_rmdir(vanishing)) end
+ if event.name=='read' then assert(uv.fs_rmdir(vanishing)) end
 end)
-local _,vanished_error,vanished_receipt=invoke.call(pathctx,'write',{path=vanishing..'/child',content='escaped'})
+local _,vanished_error,vanished_receipt=invoke.call(pathctx,'read',{path=vanishing..'/child'})
 events.off(removed);path_state.headless=path_headless
 check(vanished_error and vanished_error.code=='host_capability_error' and not vanished_receipt.dispatched,
   'live missing canonical parent refuses before dispatch without raw-path fallback')
-check(not sys.stat(vanishing..'/child'),'missing canonical parent produced no write')
+check(not sys.stat(vanishing),'missing canonical parent produced no effect')
+-- write resolves a missing parent through its nearest real ancestor, so a
+-- parent swapped for a link out of the allowlist during authorization is
+-- still caught by the live recheck.
+local swapped=dir..'/swapped';assert(sys.mkdir_p(swapped))
+path_state.headless='allow'
+local swap=events.on('tool:authorize',function(_,event)
+ if event.name=='write' then assert(uv.fs_rmdir(swapped));assert(uv.fs_symlink(outside,swapped)) end
+end)
+local _,swapped_error,swapped_receipt=invoke.call(pathctx,'write',{path=swapped..'/deeper/child',content='escaped'})
+events.off(swap);path_state.headless=path_headless
+check(swapped_error and not swapped_receipt.dispatched,'write through a parent swapped for a link is refused before dispatch')
+check(not sys.stat(outside..'/deeper'),'and nothing was created outside')
+assert(uv.fs_unlink(swapped))
 assert(uv.fs_unlink(link));sys.rmtree(dir);sys.rmtree(outside)
 print("invoke BRAIN-16: "..passed.." checks passed")
 
@@ -384,5 +398,25 @@ do
   check(seen[1].decision=='deny' and seen[1].error=='permission_error','a policy refusal is a deny')
   check(seen[2].decision=='allow' and seen[2].error~=nil and seen[2].error~='permission_error',
     'an allowed call that fails is an allow, with its error code')
+end
+-- A write into directories that do not exist yet is admitted against the path
+-- it will really have (the write tool makes the parents); a '..' through a
+-- missing directory still cannot be resolved (BMUX-154: the e2e loop's
+-- scripted write of src/x.txt in a fresh worktree was refused here).
+do
+  local base=bog.userdir..'/canonical-'..tostring(os.time())
+  local nested=base..'/a/b/new.txt'
+  assert(sys.mkdir_p(base))
+  local basepolicy=assert(require('policy').compile{{id='bmux154-create',revision=1,
+    capabilities={allow={'write'}},
+    resources={path={evaluator='prefix',allow={assert(require('uv').fs_realpath(base))..'/'}}}}})
+  local admit=invoke.context({state={mode='auto',guards=false,headless='allow'},policy=basepolicy})
+  local live_state=require('perm').state();local saved_headless=live_state.headless
+  live_state.headless='allow' -- admit the fixture, as the live-recheck one above does
+  local r=invoke.string(admit,'write',{path=nested,content='nested\n'})
+  check(not denied(r) and require('util').read_file(nested)=='nested\n','write creates missing parents ('..tostring(r)..')')
+  check(denied(invoke.string(admit,'write',{path=base..'/missing/../x.txt',content='x'})),'.. through a missing directory is refused')
+  live_state.headless=saved_headless
+  check(sys.stat(base..'/x.txt')==nil,'and nothing was written')
 end
 print('invoke BRAIN-35: '..passed..' checks passed')
