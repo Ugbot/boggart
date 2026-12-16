@@ -280,6 +280,10 @@ function M.start(cmd, timeout_sec)
 
   if timeout_sec and timeout_sec > 0 then
     self.timer = uv.new_timer()
+    -- libuv timers count from the loop's cached clock, which is only refreshed
+    -- once per loop iteration; under load it can lag wall time, and the
+    -- timeout would fire early by that lag. Refresh it before arming.
+    uv.update_time()
     uv.timer_start(self.timer, math.floor(timeout_sec * 1000), 0, function()
       if self.done then return end
       self.timed_out = true
