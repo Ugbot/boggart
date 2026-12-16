@@ -6,7 +6,9 @@
 -- pieces compose, because the failures so far have sat in the seams.
 --
 --   1. repo     temp repo with one commit and a bare remote
---   2. thread   threadstore.create_worktree{repo, title}: branch boggart/*
+--   2. thread   a thread row (threadstore.create, BMUX-137) for a worktree on
+--               a boggart/* branch; threadstore.create_worktree makes the
+--               worktree itself once it exists                   (BMUX-138)
 --   3. fleet    Fleet launch {worktree}                         (BMUX-142)
 --   4. turn     one turn whose cwd is the thread's worktree, against the
 --               scripted stand-in Messages API: the write lands there only
@@ -161,8 +163,9 @@ end
 local function module(name) local ok, m = pcall(require, name); return ok and type(m) == "table" and m or nil end
 local threadstore, review, ship = module("threadstore"), module("review"), module("ship")
 local HAS = {
-  thread = threadstore and (threadstore.create_worktree or threadstore.create) and threadstore.get
-           and threadstore.set and true or false,
+  -- BMUX-137: the thread row. BMUX-138: the managed worktree behind it.
+  thread = threadstore and threadstore.create and threadstore.get and threadstore.set and true or false,
+  managed = threadstore and threadstore.create_worktree and true or false,
   review = review and review.thread and true or false,
   commit = ship and ship.commit and true or false,
   push = ship and ship.push and true or false,
@@ -247,36 +250,55 @@ local function step_repo()
   pass("repo", "temp repo with one commit and a bare remote")
 end
 
+local function plain_worktree()
+  S.cwd, S.branch = ROOT .. "/wt", "boggart/e2e-plain"
+  local _, code = git(REPO, "worktree add -q -b " .. S.branch .. " " .. q(S.cwd) .. " HEAD")
+  eq(code, 0, "plain git worktree on " .. S.branch)
+  S.cwd = uv.fs_realpath(S.cwd) or S.cwd
+end
+
+local function check_thread_row(r, managed)
+  ck(type(r.id) == "string" and r.id:match("^t_[a-z2-7]+$") ~= nil,
+     "thread id t_<base32> (" .. tostring(r.id) .. ", " .. tostring(r.err) .. ")")
+  ck(type(r.branch) == "string" and r.branch:match("^boggart/") ~= nil, "thread branch boggart/* (" .. tostring(r.branch) .. ")")
+  ck(type(r.cwd) == "string" and uv.fs_stat(r.cwd) ~= nil, "thread worktree exists (" .. tostring(r.cwd) .. ")")
+  eq(r.managed, managed, "thread row managed flag")
+  if not managed then eq(r.state, "idle", "thread row state") end
+end
+
 local function step_thread()
   current = "thread"
-  if HAS.thread then
+  if HAS.managed then
+    local r = snip("thread_create_worktree", REPO, string.format([[
+local ts = mod("threadstore")
+local t, e = ts.create_worktree{ repo = %q, title = "e2e", base = "main" }
+if type(t) ~= "table" and t ~= nil then t = ts.get(t) end
+out{ id = t and t.id, cwd = t and t.cwd, branch = t and t.branch, managed = t and t.managed,
+     state = t and t.state, err = e and tostring(e) or json.null }
+]], REPO))
+    check_thread_row(r, true)
+    S.id, S.cwd, S.branch = r.id, r.cwd, r.branch
+  elseif HAS.thread then
+    -- The row alone: an unmanaged thread recorded over a worktree made here.
+    skip("thread: managed worktree", "BMUX-138")
+    plain_worktree()
     local r = snip("thread_create", REPO, string.format([[
 local ts = mod("threadstore")
-local create = ts.create_worktree or ts.create
-local t, e = create{ repo = %q, title = "e2e", base = "HEAD" }
-if type(t) ~= "table" and t ~= nil then t = ts.get(t) end
-out{ id = t and t.id, cwd = t and t.cwd, branch = t and t.branch, base_sha = t and t.base_sha,
-     err = e and tostring(e) or json.null }
-]], REPO))
-    ck(type(r.id) == "string" and r.id:match("^t_[a-z2-7]+$") ~= nil, "thread id t_<base32> (" .. tostring(r.id) .. ", " .. tostring(r.err) .. ")")
-    ck(type(r.branch) == "string" and r.branch:match("^boggart/") ~= nil, "thread branch boggart/* (" .. tostring(r.branch) .. ")")
-    ck(type(r.cwd) == "string" and uv.fs_stat(r.cwd) ~= nil, "thread worktree exists (" .. tostring(r.cwd) .. ")")
-    S.id, S.cwd, S.branch = r.id, r.cwd, r.branch
-    if S.cwd then
-      eq(git(S.cwd, "rev-parse --abbrev-ref HEAD"), S.branch, "the worktree is on the thread's branch")
-      eq(git(S.cwd, "rev-parse HEAD"), S.base, "the branch starts at the base sha")
-    end
-    pass("thread", "threadstore made " .. tostring(S.id) .. " on " .. tostring(S.branch))
+local t, e = ts.create{ repo = %q, cwd = %q, branch = %q, base = "main", base_sha = %q,
+                        title = "e2e", state = "idle", managed = false }
+out{ id = t and t.id, cwd = t and t.cwd, branch = t and t.branch, managed = t and t.managed,
+     state = t and t.state, err = e and tostring(e) or json.null }
+]], REPO, S.cwd, S.branch, S.base))
+    check_thread_row(r, false)
+    S.id = r.id
   else
     skip("thread", "BMUX-137", "BMUX-138")
   end
-  if not S.cwd then
-    -- The rest of the loop still runs, in a plain worktree on a boggart/ branch.
-    S.cwd, S.branch = ROOT .. "/wt", "boggart/e2e-plain"
-    local _, code = git(REPO, "worktree add -q -b " .. S.branch .. " " .. q(S.cwd) .. " HEAD")
-    eq(code, 0, "plain git worktree for the rest of the loop")
-  end
+  if not S.cwd then plain_worktree() end
   S.cwd = uv.fs_realpath(S.cwd) or S.cwd
+  eq(git(S.cwd, "rev-parse --abbrev-ref HEAD"), S.branch, "the worktree is on the thread's branch")
+  eq(git(S.cwd, "rev-parse HEAD"), S.base, "the branch starts at the base sha")
+  pass("thread", tostring(S.id or "no row") .. " on " .. tostring(S.branch) .. " in " .. S.cwd)
 end
 
 local function step_fleet()
@@ -353,11 +375,14 @@ local function step_commit()
   S.thread_ref = S.id or "t_e2eplain"
   local r = snip("commit", S.cwd, string.format([[
 local ship = mod("ship")
+-- The trailer is passed as BTEAM-52 takes it; BTEAM-53 fills it from thread_id
+-- and git does not repeat an identical trailer.
 local res, e = ship.commit{ cwd = %q, message = "feat: x", paths = { "src/x.txt" },
+                            trailers = { "Boggart-Thread: " .. %q },
                             thread_id = %q, session_id = %s }
 local sha = type(res) == "table" and (res.sha or res.head_sha) or res
 out{ sha = sha, err = e and tostring(e) or json.null }
-]], S.cwd, S.thread_ref, tostring(S.session or "nil")))
+]], S.cwd, S.thread_ref, S.thread_ref, tostring(S.session or "nil")))
   local head = git(S.cwd, "rev-parse HEAD")
   ck(r.sha ~= nil, "ship.commit returned a sha (" .. tostring(r.err) .. ")")
   eq(r.sha, head, "the commit is the worktree HEAD")
