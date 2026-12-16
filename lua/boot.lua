@@ -1093,9 +1093,20 @@ end
 -- non-zero on it, so a script can tell a failed run from a finished one.
 local last_turn_failed = false
 
+-- A session with no title takes one from its first prompt: whitespace
+-- collapsed, the first 60 characters. Shared by the REPL/headless driver and
+-- the serve queue so a conversation is named the same whichever door it came in.
+function bog.title_session(S, text)
+  S = S or bog.active_session()
+  if type(text) == "string" and text ~= "" and (not S.title or S.title == "") then
+    S.title = text:gsub("%s+", " "):sub(1, 60)
+  end
+  return S.title
+end
+
 local function run_one_turn(text)
   local S = bog.active_session()
-  if text and (not S.title or S.title == "") then S.title = text:gsub("%s+", " "):sub(1, 60) end
+  bog.title_session(S, text)
   -- The runtime, stood up once: the turn runs as a scheduler coroutine that can
   -- spawn a fleet of more, and the whole tree drains on the same uv loop.
   bog.activate_agents()
@@ -1731,12 +1742,24 @@ elseif bog.mode == "serve" then
             if not handle then error(why) end
             return handle:snapshot()
           end
+          -- Keep the turn the way the REPL keeps one (BMUX-136): titled from
+          -- the first prompt, checkpointed as it runs, saved again below
+          -- whatever happens. Without this the row stayed empty and the next
+          -- start pruned it, so every HTTP, trigger and console turn was lost.
+          local S = bog.active_session()
+          bog.title_session(S, job.text)
+          local opts = require("perm").turn_opts({}, {})
+          if opts.checkpoint == nil then
+            opts.checkpoint = function() pcall(bog.save_session) end
+          end
           return require("trigger_authority").execute(job,function()
-            return bog.api.run_on(bog.active_session(), job.text,
-              function(chunk) out[#out + 1] = chunk end,
-              require("perm").turn_opts({}, {}))
+            return bog.api.run_on(S, job.text,
+              function(chunk) out[#out + 1] = chunk end, opts)
           end)
         end)
+        -- Success or error: whatever the transcript holds now (at least the
+        -- user's message) is stored before anyone is told the turn is done.
+        if not job.workflow_job then pcall(bog.save_session) end
         bog.events.emit("serve:done", { id = job.id, ok = okr,
                                         text = table.concat(out),
                                         result = okr and res or tostring(res) })

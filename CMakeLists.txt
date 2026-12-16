@@ -1020,6 +1020,10 @@ add_test(NAME runflags COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURR
 set_tests_properties(runflags PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
 add_test(NAME headless COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/headless BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/headless.lua)
 set_tests_properties(headless PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
+# BMUX-136: a turn that arrives over `boggart serve` is checkpointed, titled
+# and kept across restarts (real binary on a unix socket, stand-in model API).
+add_test(NAME serve_persist COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/serve_persist BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/serve_persist.lua)
+set_tests_properties(serve_persist PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
 # Graph memory: these two run the binary again (the export helper, a headless
 # run that must stop on an uninstalled memory backend), so they get its path.
 foreach(suite ctxgraph_export ctxgraph_memory)
