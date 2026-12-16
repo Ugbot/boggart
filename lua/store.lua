@@ -61,6 +61,29 @@ CREATE TABLE IF NOT EXISTS sessions (
   spec TEXT                  -- JSON agent spec {agent=name, skills=[...]}
 );
 
+-- The thread record (lua/threadstore.lua): one row per piece of work, tying
+-- it to its session, its checkout and the process that owns it. Not the swarm
+-- "threads" above, which are session rows. id is 't_' + 16 base32 digits whose
+-- string order is creation order. lease_until is wall-clock milliseconds;
+-- created/updated are seconds like every other table. meta is a JSON object
+-- for overlays. Additive: an older boggart never reads this table.
+CREATE TABLE IF NOT EXISTS threads (
+  id TEXT PRIMARY KEY,
+  title TEXT,
+  session_id INTEGER,           -- sessions.id holding the conversation
+  repo TEXT, cwd TEXT, branch TEXT, base TEXT, base_sha TEXT,
+  model TEXT, provider TEXT,
+  state TEXT NOT NULL DEFAULT 'draft', -- draft|running|idle|waiting|done|archived|removed
+  managed INTEGER NOT NULL DEFAULT 0,  -- 1 = boggart made the worktree/branch
+  parent_thread TEXT,
+  owner_pid INTEGER, owner_host TEXT, lease_until INTEGER,
+  created INTEGER, updated INTEGER,
+  meta TEXT
+);
+CREATE INDEX IF NOT EXISTS threads_session ON threads(session_id);
+CREATE INDEX IF NOT EXISTS threads_cwd ON threads(cwd);
+CREATE INDEX IF NOT EXISTS threads_state ON threads(state);
+
 -- The swarm message journal. Rows are written by the C bus (src/lswarm.c);
 -- Lua reads them for /journal views and resume.
 -- Provenance and usage for model-defined tools (paper §17, §24).
@@ -1108,12 +1131,15 @@ end
 -- The guards are what keep it safe. A row is only junk if it has no messages,
 -- no title, no parent (so it is not an agent's thread) and is not marked
 -- running (so it is not an agent mid-flight). Anything a person or an agent put
--- a single word into is left alone.
+-- a single word into is left alone. Nor does it take a session a thread record
+-- points at: a thread made before its first turn owns an empty session on
+-- purpose, and deleting it would leave the thread pointing at nothing.
 function M.prune_empty_sessions()
   if not bog.db then return 0 end
   local sql = "FROM sessions WHERE (messages IS NULL OR messages = '[]') "
     .. "AND (title IS NULL OR title = '') AND parent_id IS NULL "
-    .. "AND (status IS NULL OR status <> 'running')"
+    .. "AND (status IS NULL OR status <> 'running') "
+    .. "AND id NOT IN (SELECT session_id FROM threads WHERE session_id IS NOT NULL)"
   local rows = bog.db:query("SELECT id " .. sql)
   if #rows == 0 then return 0 end
   for _, r in ipairs(rows) do
