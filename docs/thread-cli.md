@@ -20,9 +20,19 @@ serve, and picks the serve in this order:
 2. `--url http://HOST:PORT`, or `BOGGART_SERVE_URL`: a serve on TCP. The token
    comes from `--token`, then `BOGGART_SERVE_TOKEN`, then the token file that
    serve writes for a generated token (`$BOGGART_HOME/serve/<port>.token`).
+   The token file records the host the serve is bound to, and its token is
+   sent only to the listener that wrote it: a loopback `HOST` (`127.x.x.x`,
+   `::1`, `localhost`) that is the same host (or the matching loopback of a
+   `0.0.0.0` / `::` bind) on the same port. It is never sent to a
+   non-loopback host, and not to `[::1]:PORT` for a serve bound to
+   `127.0.0.1` (another process may hold that port). For any other host give
+   the token explicitly with `--token` or `BOGGART_SERVE_TOKEN`; without one
+   the request goes out unauthenticated and a guarded serve answers `401`.
 3. A running serve found by its token file. A serve that generated its own
    token keeps it in `$BOGGART_HOME/serve/<port>.token` while it runs. The CLI
-   tries each one, newest first, and uses the first that answers `GET /health`.
+   tries each one, newest first, on the loopback host recorded in the file,
+   and uses the first that answers `GET /health`. A serve bound to a
+   non-loopback address is not found this way.
 4. Otherwise, **in-process**. The CLI starts the serve core in its own process:
    the same routes (`lua/threadapi.lua`), the same job loop
    (`lua/serveloop.lua`, which `boggart serve` also runs) and the same parked-ask
@@ -53,13 +63,13 @@ and `list` do not print `?`.
 | `diff <id>` | `GET /threads/:id/diff` | `--stat`, `--file PATH` (`/files/<path>`), `--turn N` (`/turns/:n/diff`), `--max-bytes N` |
 | `approvals <id>` | `GET /threads/:id/approvals` | |
 | `approve <id> [request]`, `deny <id> [request]` | `POST /threads/:id/approvals/:rid` | without a request id, acts on the only pending ask |
-| `commit <id> -m MESSAGE` | `POST /threads/:id/commit` + `GET .../ops/:op` | waits for the op. `--yes` sends `confirm: true` |
+| `commit <id> -m MESSAGE` | `POST /threads/:id/commit` + `GET .../ops/:op` | waits for the op (at most `BOGGART_THREAD_OP_WAIT` seconds, default 900). `--yes` sends `confirm: true` |
 | `push <id> [--remote R]` | `POST /threads/:id/push` + `GET .../ops/:op` | waits for the op. `--yes` as for commit |
 | `history <id>` | `GET /threads/:id/history` | `--limit`, `--before` |
 | `events <id>` | `GET /threads/:id/events/log` | `--since SEQ` |
 | `archive <id>`, `unarchive <id>` | `PATCH /threads/:id` | |
 | `remove <id>` (`rm`) | `DELETE /threads/:id` | `--discard` throws away uncommitted changes. The branch is kept |
-| `pr <id>` | none | `threads/1` has no pull-request route. Push the branch and open the PR from your forge. PRs belong to the Fleet lane (exit 2, code `unsupported`) |
+| `pr <id>` | `POST /threads/:id/pr` + `GET .../ops/:op` | pushes the branch and runs `gh pr create` in the serve (`BOGGART_GH` names another binary). `--title T`, `--body B` (`--body -` reads it from stdin), `--base REF`, `--remote R`; the serve's defaults otherwise. Waits for the op and prints the URL. `--yes` as for commit |
 
 `boggart threads` is an alias for `boggart thread`. Every word after the verb
 belongs to it. `boggart thread --help` prints the verb's help, not the global
@@ -88,14 +98,18 @@ ask. When a turn parks an ask:
 Ctrl-C during a turn sends `POST /threads/:id/cancel`, waits for the turn to
 end as `cancelled`, and exits 130.
 
-### Commit and push
+### Commit, push and pr
 
-perm asks about the git commands a commit or push amounts to. When it answers
+perm asks about the git commands a commit, push or pr amounts to (for `pr`:
+the push plus `gh pr create --head <branch> --base <base>`). When it answers
 `ask`, the route returns `428 confirm_required`. On a terminal the CLI shows
 the command and asks `confirm? [y/N]`, then resends with `confirm: true`.
 Otherwise it exits 4 and tells you to run the command again with `--yes`.
 `--yes` means a person has already said yes. The default-branch guard can still
-refuse (403, exit 4).
+refuse (403, exit 4). A worktree that was moved off the thread's branch (onto
+`main` by hand, say) is refused first by the live-branch check as `409
+conflict` (exit 5), not by the guard. `pr` on a branch with no commits since
+its base is `409 conflict` too ("nothing to propose").
 
 ## `--json`
 
@@ -107,7 +121,8 @@ Every command takes `--json`:
   `{"type": "accepted", "thread_id", "turn"}`. Each event envelope follows as
   the stream delivers it (`{seq, epoch, at, event, thread_id, data}`). The last
   line is `{"type": "result", "turn"}`.
-- `commit` and `push` write `{"api", "op"}` with the finished op.
+- `commit`, `push` and `pr` write `{"api", "op"}` with the finished op; for
+  `pr`, `op.result` is `{url, number, head, base, sha, title}`.
 
 Human-readable messages go to stderr, so stdout carries only the JSON.
 
@@ -116,15 +131,15 @@ Human-readable messages go to stderr, so stdout carries only the JSON.
 | code | meaning |
 |---|---|
 | 0 | done: the turn ended `done`, the op succeeded, the read worked |
-| 1 | failed: the turn failed or was cancelled by someone else, the op failed, a 5xx, an internal error |
-| 2 | usage: bad arguments, `400 bad_request`, `413 too_large`, `pr` |
+| 1 | failed: the turn failed or was cancelled by someone else, the op failed (gh failed), the op did not end within `BOGGART_THREAD_OP_WAIT`, a 5xx, an internal error |
+| 2 | usage: bad arguments, `400 bad_request`, `413 too_large` |
 | 3 | not found: `404` (thread, ask, op) |
 | 4 | refused: `401` (wrong token), `403 forbidden` (perm or the default-branch guard), `428 confirm_required` without `--yes` |
 | 5 | conflict: `409` `turn_active`, `busy`, `conflict` (archived, removed, nothing to commit), `dirty`, `no_active_turn` |
 | 6 | unreachable: the configured serve did not answer |
 | 130 | interrupted: Ctrl-C cancelled the turn |
 
-A commit or push that fails after it started (`thread:op_failed`) exits with
+A commit, push or pr that fails after it started (`thread:op_failed`) exits with
 the code its op `code` maps to: `conflict` gives 5, `forbidden` gives 4, and
 anything else gives 1.
 

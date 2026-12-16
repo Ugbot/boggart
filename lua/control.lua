@@ -531,6 +531,8 @@ function M.start(opts)
   -- A generated TCP token is the only key to this listener: write it where a
   -- local client can read it (0600 in a 0700 directory) and remove it on stop.
   -- A token the caller supplied is theirs to keep, and a unix socket needs none.
+  -- The second line records the host it is bound to, so a client attaches the
+  -- token only to the listener that wrote it (host AND port, BMUX-228).
   if token and not opts.token and not os.getenv("BOGGART_SERVE_TOKEN") and not opts.socket and bog.userdir then
     local dir = bog.userdir .. "/serve"
     pcall(sys.mkdir_p, dir)
@@ -540,7 +542,7 @@ function M.start(opts)
     local f = io.open(path, "w")
     if f then
       pcall(sys.chmod, path, 384)         -- 0600, before the token is written
-      f:write(token, "\n"); f:close()
+      f:write(token, "\n", "host ", tostring(host), "\n"); f:close()
       token_file = path
     end
   end

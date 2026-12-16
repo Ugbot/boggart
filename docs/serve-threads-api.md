@@ -253,6 +253,12 @@ Both go through `threadops`, which means:
 - The default-branch guard applies: a thread never commits onto, or pushes,
   the remote's default branch, `main`, `master` or its own base branch. A
   refusal returns `403`.
+- The live-branch check runs first: a worktree that is no longer on the
+  thread's own branch (moved onto `main` by hand, say, or left on a detached
+  HEAD) is refused with `409 conflict` ("the worktree is on main, not the
+  thread's branch ..."), before the guard is consulted. So a push from a
+  worktree moved onto the default branch answers `409`, not `403`; `403` is
+  for a thread whose own branch is a guarded one.
 - The work runs as `ship` in `proc` children on a background scheduler actor,
   so the loop keeps serving. A push is killed after 120 s.
 

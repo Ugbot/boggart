@@ -63,19 +63,22 @@ commands:
   events <id>               the thread's event log (--since SEQ)
   archive <id>              archive (unarchive <id> brings it back)
   remove <id> [--discard]   remove the worktree, keep the branch
-  pr <id>                   not in threads/1 yet (see docs/thread-cli.md)
+  pr <id>                   push the branch and open a pull request with gh
+                            (--title T, --body B|- (stdin), --base REF,
+                            --remote R; --yes as for commit)
 
 options:
   --json                    machine-readable output (one JSON object; prompt
                             writes one JSON event per line)
   --socket PATH             talk to the serve on this private unix socket
   --url http://HOST:PORT    talk to the serve on TCP (token: --token,
-                            BOGGART_SERVE_TOKEN, or its token file)
+                            BOGGART_SERVE_TOKEN, or the token file of the
+                            local serve on that loopback host and port)
   --token TOKEN             bearer token for --url
   --local                   run in this process even if a serve is running
   --approvals park|headless how a turn's gated tool calls are answered
-  --yes                     a person has said yes: commit/push skip the 428 ask
-  --detach                  prompt/commit/push: return once accepted (needs a
+  --yes                     a person has said yes: commit/push/pr skip the 428 ask
+  --detach                  prompt/commit/push/pr: return once accepted (needs a
                             running serve)
 
 exit codes: 0 ok, 1 failed, 2 usage, 3 not found, 4 refused (403/428/401),
@@ -86,7 +89,8 @@ exit codes: 0 ok, 1 failed, 2 usage, 3 not found, 4 refused (403/428/401),
 local VALUE = { view = true, repo = true, state = true, limit = true, project = true,
   title = true, base = true, branch = true, model = true, prompt = true, file = true,
   turn = true, ["max-bytes"] = true, message = true, m = true, remote = true,
-  before = true, since = true, socket = true, url = true, token = true, approvals = true }
+  before = true, since = true, socket = true, url = true, token = true, approvals = true,
+  body = true }
 local FLAG = { json = true, stat = true, ["local"] = true, yes = true, y = true,
   detach = true, discard = true, help = true, h = true }
 
@@ -141,12 +145,46 @@ local function interactive()
 end
 
 -- ---- the connection --------------------------------------------------------------
-local function read_line(path)
+-- The token file a serve writes for its generated token: line 1 the token,
+-- line 2 "host <bound host>" (older serves wrote only line 1).
+local function read_token_file(path)
   local f = io.open(path, "r")
   if not f then return nil end
-  local s = f:read("l")
+  local tok = (f:read("l") or ""):match("^%s*(%S+)%s*$")
+  local host = (f:read("l") or ""):match("^host%s+(%S+)%s*$")
   f:close()
-  return s and s:match("^%s*(%S+)%s*$")
+  return tok, host
+end
+
+local function is_loopback(h)
+  return h == "::1" or (type(h) == "string" and h:match("^127%.%d+%.%d+%.%d+$") ~= nil)
+end
+M.is_loopback = is_loopback
+
+-- May the local serve's token file (written by a serve bound to `bound`, nil
+-- for an older file) be sent to `host` (from --url, on the same port)? Only to
+-- a loopback host that is the listener that wrote it: the same host, or the
+-- matching loopback for a wildcard bind; an old file without a host only to
+-- 127.0.0.1, the default bind. Never to a non-loopback host: a token for one
+-- of those must be given explicitly (--token, BOGGART_SERVE_TOKEN) (BMUX-228).
+function M.token_file_matches(host, bound)
+  if not is_loopback(host) then return false end
+  if bound == nil then return host == "127.0.0.1" end
+  if bound == "localhost" then bound = "127.0.0.1" end
+  if bound == host then return true end
+  if bound == "0.0.0.0" then return host:match("^127%.") ~= nil end
+  if bound == "::" then return true end
+  return false
+end
+
+-- Where a client on this machine reaches a serve bound to `bound`: the bound
+-- loopback itself, 127.0.0.1 for an IPv4 wildcard, ::1 for an IPv6 one; nil
+-- for a serve bound to a non-loopback address (not auto-discovered).
+local function local_host_for(bound)
+  if bound == nil or bound == "localhost" or bound == "0.0.0.0" then return "127.0.0.1" end
+  if bound == "::" then return "::1" end
+  if is_loopback(bound) then return bound end
+  return nil
 end
 
 local function parse_url(u)
@@ -228,7 +266,10 @@ local function find_serve(o)
   if url and url ~= "" then
     local host, port = parse_url(url)
     if not host then return nil, "--url must look like http://127.0.0.1:PORT" end
-    if not token and bog.userdir then token = read_line(bog.userdir .. "/serve/" .. port .. ".token") end
+    if not token and bog.userdir then
+      local tok, bound = read_token_file(bog.userdir .. "/serve/" .. port .. ".token")
+      if tok and M.token_file_matches(host, bound) then token = tok end
+    end
     return new_conn({ tcp = { host = host, port = port }, token = token, where = url, explicit = true })
   end
   -- a serve started with a generated token keeps it in serve/<port>.token
@@ -248,10 +289,11 @@ local function find_serve(o)
   end
   table.sort(found, function(a, b) return a.mtime > b.mtime end)
   for _, f in ipairs(found) do
-    local tok = read_line(dir .. "/" .. f.port .. ".token")
-    if tok and f.port then
-      local c = new_conn({ tcp = { host = "127.0.0.1", port = f.port }, token = tok,
-        where = "http://127.0.0.1:" .. f.port })
+    local tok, bound = read_token_file(dir .. "/" .. f.port .. ".token")
+    local lhost = local_host_for(bound)
+    if tok and f.port and lhost then
+      local c = new_conn({ tcp = { host = lhost, port = f.port }, token = tok,
+        where = (lhost:find(":", 1, true) and "http://[" .. lhost .. "]:" or "http://" .. lhost .. ":") .. f.port })
       local status = c:call("GET", "/health", nil, 1500)
       if status == 200 then return c end
     end
@@ -770,6 +812,8 @@ local function confirm_prompt(msg)
   return line:match("^%s*[yY]") ~= nil
 end
 
+M.OP_WAIT = 900   -- seconds the CLI waits for a commit, push or pr op to end
+
 local function run_op(ctx, id, kind, body)
   local o = ctx.o
   body.confirm = o.yes and true or nil
@@ -791,6 +835,10 @@ local function run_op(ctx, id, kind, body)
     return refusal(ctx, status, dec)
   end
   local op = dec.op
+  -- every wait has a deadline: an op the serve never finishes does not hang
+  -- the CLI (the op keeps running in the serve; `show` reports it later)
+  local wait_s = tonumber(os.getenv("BOGGART_THREAD_OP_WAIT")) or M.OP_WAIT
+  local deadline = os.time() + wait_s
   if o.detach then
     if ctx.conn.in_process then
       errw("boggart thread: --detach needs a running serve; waiting for the " .. kind .. " instead\n")
@@ -800,6 +848,12 @@ local function run_op(ctx, id, kind, body)
     end
   end
   while op.state == "running" do
+    if os.time() >= deadline then
+      local msg = string.format("the %s (%s) did not finish within %ds; it is still running in the serve",
+        kind, tostring(op.id), wait_s)
+      if o.json then emit_json({ error = msg, code = "timeout", op = op }) else errw("boggart thread: " .. msg .. "\n") end
+      return M.EXIT.failed
+    end
     sleep(0.2)
     local b, code = api(ctx, "GET", "/threads/" .. esc(id) .. "/ops/" .. esc(op.id), nil, 200)
     if not b then return code end
@@ -808,7 +862,9 @@ local function run_op(ctx, id, kind, body)
   if o.json then emit_json({ api = dec.api, op = op })
   elseif op.state == "done" then
     local r = type(op.result) == "table" and op.result or {}
-    if kind == "commit" then
+    if kind == "pr" then
+      out(string.format("opened %s (%s -> %s)\n", tostring(r.url), tostring(r.head), tostring(r.base)))
+    elseif kind == "commit" then
       local n = type(r.files) == "table" and #r.files or tonumber(r.files) or 0
       out(string.format("committed %s on %s (%d file%s)\n", tostring(r.sha or "?"):sub(1, 12), tostring(r.branch),
         n, n == 1 and "" or "s"))
@@ -858,11 +914,14 @@ function C.remove(ctx, pos)
 end
 C.rm = C.remove
 
+-- pr: POST /threads/:id/pr, which pushes the branch and runs `gh pr create`
+-- in the serve; confirm semantics as commit and push (428 -> --yes).
 function C.pr(ctx, pos)
-  local msg = "threads/1 has no pull-request route yet; push the branch (boggart thread push) "
-    .. "and open the PR from your forge. PRs belong to the Fleet lane."
-  if ctx.o.json then emit_json({ error = msg, code = "unsupported" }) else errw("boggart thread pr: " .. msg .. "\n") end
-  return M.EXIT.usage
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local o = ctx.o
+  local body = o.body
+  if body == "-" then body = io.read("a") or "" end
+  return run_op(ctx, id, "pr", { title = o.title, body = body, base = o.base, remote = o.remote })
 end
 
 -- ---- entry ------------------------------------------------------------------------------------
@@ -884,7 +943,6 @@ function M.main(args)
     errw("boggart thread: unknown command " .. cmd .. "\n" .. M.USAGE)
     return M.EXIT.usage
   end
-  if cmd == "pr" then return fn({ o = o, cmd = cmd }, pos) end
   local code = M.EXIT.failed
   bog.sched = bog.sched or require("sched")
   local co = coroutine.create(function()

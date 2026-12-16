@@ -23,7 +23,10 @@
 --               that sha; the thread's event log has the whole story
 --   9. restart  serve stop/start: GET /threads/<id> has the same id, branch,
 --               session and diff.files, and the transcript is still there
---  10. pr       PR against a stubbed host                        (BTEAM-54)
+--  10. pr       POST /threads/<id>/pr against a stubbed host (a fake gh named
+--               by BOGGART_GH): 428 without confirm, then an op whose
+--               result carries the URL; gh saw --head <branch> --base main;
+--               the link is on the thread's prs (BTEAM-54, BMUX-233)
 --  11. remove   DELETE /threads/<id>: 409 dirty while the worktree has
 --               uncommitted changes, then removed; the branch is kept
 --
@@ -127,9 +130,16 @@ local function git(dir, args)
   return (out:gsub("%s+$", "")), code
 end
 
+-- The stubbed PR host: a fake gh that records its argv (one per line) and
+-- prints a pull request URL, as `gh pr create` does.
+local GH, GH_ARGV = ROOT .. "/gh.sh", ROOT .. "/gh.argv"
+local PR_URL = "https://github.com/e2e/repo/pull/42"
+write_file(GH, "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. q(GH_ARGV) .. "\necho " .. PR_URL .. "\n")
+assert(uv.fs_chmod(GH, 448))
+
 local server = { port = 0 }
 local function env(extra)
-  return "env HOME=" .. q(HOME) .. " BOGGART_HOME=" .. q(BHOME)
+  return "env HOME=" .. q(HOME) .. " BOGGART_HOME=" .. q(BHOME) .. " BOGGART_GH=" .. q(GH)
     .. " GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 ANTHROPIC_API_KEY=test-key"
     .. " ANTHROPIC_BASE_URL=http://127.0.0.1:" .. tostring(server.port) .. " " .. (extra or "")
 end
@@ -421,10 +431,34 @@ end
 
 local function step_pr()
   current = "pr"
-  if routes_have("/threads/([^/]+)/pr", true) then
-    return skip("pr (stub host): POST /threads/<id>/pr is in this build; wire the stubbed-host step", "BTEAM-54")
-  end
-  skip("pr (stub host)", "BTEAM-54")
+  if not routes_have("/threads/([^/]+)/pr", true) then return skip("pr (stub host)", "BTEAM-54") end
+  if not S.sha then return skip("pr (nothing pushed)", "BTEAM-52") end
+  local st = call("POST", "/threads/" .. S.id .. "/pr", { title = "feat: x" })
+  eq(st, 428, "a pull request without confirm asks first")
+  eq(read_file(GH_ARGV), nil, "and gh did not run")
+  local st2, b = call("POST", "/threads/" .. S.id .. "/pr", { title = "feat: x", confirm = true })
+  eq(st2, 202, "a confirmed pull request is accepted [" .. oneline(json.encode(b)) .. "]")
+  local op = b.op and (b.op.id or b.op) or nil
+  local o = op and wait_op(op, "the pr op ends") or {}
+  eq(o.state, "done", "the pr op is done (" .. tostring(o.error) .. ")")
+  local r = type(o.result) == "table" and o.result or {}
+  eq(r.url, PR_URL, "the op result carries the PR URL")
+  eq(r.number, 42, "and its number")
+  eq(r.head, S.branch, "the head is the thread branch")
+  eq(r.base, "main", "the base is the remote's default branch")
+  local argv = {}
+  for line in (read_file(GH_ARGV) or ""):gmatch("[^\n]*") do argv[#argv + 1] = line end
+  eq(table.concat(argv, " ", 1, math.min(#argv, 8)),
+    "pr create --head " .. S.branch .. " --base main --title feat: x", "gh saw pr create --head/--base/--title")
+  ck((read_file(GH_ARGV) or ""):find("Boggart-Thread: " .. S.id, 1, true) ~= nil, "the default body names the thread")
+  local t = get_thread() or {}
+  local prs = type(t.prs) == "table" and t.prs or {}
+  eq(prs[#prs] and prs[#prs].url, PR_URL, "the link is on the thread's prs")
+  local _, log = call("GET", "/threads/" .. S.id .. "/events/log?since=0")
+  local opened = false
+  for _, e in ipairs(log.events or {}) do if e.event == "thread:pr_opened" then opened = true end end
+  ck(opened, "the thread's event log has thread:pr_opened")
+  pass("pr", PR_URL .. " from " .. S.branch)
 end
 
 local function step_remove()

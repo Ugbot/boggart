@@ -11,8 +11,10 @@
 -- them, open with an immediate diff summary, a streamed turn, a parked ask
 -- answered by a second CLI call, 409 turn_active, cancel, diff/stat/file,
 -- commit (428 without --yes, the Boggart-Thread trailer), push to the bare
--- origin, diff surviving the commit, archive, remove, pr unsupported, a
--- wrong token (4) and an unreachable serve (6).
+-- origin, diff surviving the commit, pr against a fake gh (428 without
+-- --yes, the URL printed and stored on the thread, gh's argv), archive,
+-- remove, a wrong token (4), an unreachable serve (6), and the serve token
+-- never sent to a listener on another host (BMUX-228).
 --
 -- Needs BOGGART_TEST_BIN (set by CMake), git, python3, curl and a POSIX shell.
 local json = require("json")
@@ -183,8 +185,27 @@ local result_ok, err = xpcall(function()
   rc, j, out, e = cli_json("push " .. A.id .. " --yes", LOCAL)
   ck(rc == 0 and j and j.op.state == "done", "push --yes [" .. oneline(out .. e) .. "]")
   ck(sh("git -C " .. q(origin) .. " branch --list " .. q(A.branch)):find(A.branch, 1, true), "the branch reached origin")
-  rc, j = cli_json("pr " .. A.id, LOCAL)
-  ck(rc == 2 and j and j.code == "unsupported", "pr is unsupported in threads/1 -> 2")
+  -- pr: POST /threads/:id/pr against a fake gh (BMUX-233)
+  local gh, gh_argv = root .. "/gh.sh", root .. "/gh.argv"
+  write_file(gh, "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. q(gh_argv) .. "\necho https://github.com/e2e/repo/pull/42\n")
+  os.execute("chmod 700 " .. q(gh))
+  local GH = LOCAL .. " BOGGART_GH=" .. q(gh)
+  rc, out, e = cli("pr " .. A.id .. " --title 'add hello'", GH)
+  eq(rc, 4, "pr without --yes is refused with 428 -> 4 [" .. oneline(e) .. "]")
+  ck(e:find("--yes", 1, true), "and says how to confirm")
+  eq(read_file(gh_argv), nil, "gh did not run before the confirmation")
+  rc, out, e = cli("pr " .. A.id .. " --title 'add hello' --body - --yes", GH .. " sh -c 'echo the body | exec \"$0\" \"$@\"'")
+  eq(rc, 0, "pr --yes [" .. oneline(out .. e) .. "]")
+  ck(out:find("opened https://github.com/e2e/repo/pull/42", 1, true), "pr prints the URL [" .. oneline(out) .. "]")
+  local argv = read_file(gh_argv) or ""
+  ck(argv:find("pr\ncreate\n--head\n" .. A.branch .. "\n--base\nmain\n--title\nadd hello\n--body\nthe body\n", 1, true),
+    "gh saw pr create --head/--base/--title/--body (body from stdin) [" .. oneline(argv) .. "]")
+  rc, j = cli_json("show " .. A.id, LOCAL)
+  ck(rc == 0 and j and j.thread.prs and j.thread.prs[1] and j.thread.prs[1].url == "https://github.com/e2e/repo/pull/42",
+    "the PR link is stored on the thread")
+  rc, j, out = cli_json("pr " .. A.id .. " --yes", GH)
+  ck(rc == 0 and j and j.op and j.op.state == "done" and j.op.result.url == "https://github.com/e2e/repo/pull/42",
+    "pr --json gives {api, op} with op.result.url [" .. oneline(out) .. "]")
   eq((cli("archive " .. A.id, LOCAL)), 0, "archive")
   eq((cli("prompt " .. A.id .. " hi", LOCAL)), 5, "prompting an archived thread -> 5")
   rc, out = cli("list --view archived", LOCAL)
@@ -251,6 +272,61 @@ local result_ok, err = xpcall(function()
   rc, out = cli("list --url http://127.0.0.1:" .. tostring(port))
   ck(rc == 0 and out:find(B.id, 1, true), "--url reads the token file")
   eq((cli("list --url http://127.0.0.1:1")), 6, "an unreachable --url -> 6")
+  -- BMUX-228: the token file names the host it was written for, and its
+  -- token goes only to that listener (host AND port), never elsewhere.
+  local tf = read_file(root .. "/bh/serve/" .. tostring(port) .. ".token") or ""
+  ck(tf:find("\nhost 127.0.0.1\n", 1, true), "the token file records the bound host [" .. oneline(tf:gsub("^%S+", "<token>")) .. "]")
+  rc, out = cli("list --url http://localhost:" .. tostring(port))
+  ck(rc == 0 and out:find(B.id, 1, true), "--url http://localhost:PORT is the same listener and gets the token")
+  -- a listener on [::1] at the serve's port is another listener: no token
+  local hdrs = root .. "/v6.headers"
+  local v6 = io.popen(string.format("python3 -c %s %d %q 2>&1", q([[
+import socket, sys
+s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+try:
+    s.bind(("::1", int(sys.argv[1]))); s.listen(1)
+except OSError as e:
+    print("nobind", e, flush=True); sys.exit(0)
+print("ready", flush=True)
+s.settimeout(20)
+for _ in range(2):  # GET /health, then GET /threads
+    try:
+        c, _ = s.accept()
+    except OSError:
+        break
+    s.settimeout(3)
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = c.recv(4096)
+        if not chunk: break
+        data += chunk
+    open(sys.argv[2], "ab").write(data)
+    body = b'{"ok":true,"api":"threads/1","threads":[]}'
+    c.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(body) + body)
+    c.close()
+]]), tonumber(port) or 0, hdrs), "r")
+  local first = v6:read("l") or ""
+  if first == "ready" then
+    rc = cli("list --url http://[::1]:" .. tostring(port))
+    v6:read("a"); v6:close()
+    local h = read_file(hdrs) or ""
+    ck(h:find("GET /health", 1, true) and h:find("GET /threads", 1, true), "the [::1] listener got the requests [" .. oneline(h) .. "]")
+    eq(rc, 0, "the CLI talked to the [::1] listener")
+    ck(not h:lower():find("authorization", 1, true), "and no Authorization header: the local token stays home")
+  else
+    v6:close()
+    io.write("  note: [::1] listener unavailable (" .. first .. "); host-alias check skipped\n")
+  end
+  local tc = require("threadcli")
+  ck(tc.token_file_matches("127.0.0.1", "127.0.0.1"), "token file: same loopback host")
+  ck(tc.token_file_matches("127.0.0.1", nil), "token file: an old file goes to 127.0.0.1 only")
+  ck(not tc.token_file_matches("::1", nil), "token file: an old file never goes to ::1")
+  ck(not tc.token_file_matches("::1", "127.0.0.1"), "token file: ::1 is not the 127.0.0.1 listener")
+  ck(tc.token_file_matches("127.0.0.1", "0.0.0.0"), "token file: a wildcard bind is reached on loopback")
+  ck(not tc.token_file_matches("192.168.1.20", "0.0.0.0"), "token file: never to a non-loopback host")
+  ck(not tc.token_file_matches("10.0.0.5", "10.0.0.5"), "token file: not even the non-loopback host it is bound to")
+  ck(not tc.token_file_matches("example.com", nil), "token file: never to a name")
   eq((cli("list --local --socket /tmp/x")), 2, "--local with --socket -> 2")
   stop_serve()
 end, debug.traceback)
