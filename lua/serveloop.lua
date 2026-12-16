@@ -97,6 +97,7 @@ function M.start(opts)
         local turn_actor = "serve:turn:" .. tostring(job.id)
         bog.sched.add(turn_actor, coroutine.create(function()
           turn.okr, turn.res = bog.try(function()
+            if job.replay then return M.replay(job) end
             if job.workflow_job then
               local handle, why = assert(triggers and triggers.workflows, "this process runs no workflows"):execute(job.workflow_job)
               if not handle then error(why) end
@@ -115,10 +116,17 @@ function M.start(opts)
             S = bog.active_session()
             bog.title_session(S, job.text)
             local hooks = {}
-            if job.approvals == "park" then
-              -- parked: perm.track announces permission:ask; the decision
-              -- arrives through perm.resolve, or the park deadline below
-              hooks.on_ask = function(rec) rec.serve_job = job.id end
+            if job.approvals == "park" or perm.headless_policy() == "inbox" then
+              -- parked: perm.track writes the ask's waitpoint and announces
+              -- permission:ask (and so approval:new in the inbox); the
+              -- decision arrives through perm.resolve, or the park deadline
+              -- below. BOGGART_HEADLESS_POLICY=inbox parks every job's asks
+              -- this way, not only a thread turn's (BMUX-165).
+              hooks.before_track = function(rec)
+                rec.serve_job, rec.thread_id, rec.durable = job.id, job.thread_id, true
+                rec.deadline = os.time() + math.ceil(park_timeout)
+              end
+              hooks.on_ask = function() end
             end
             local opts = perm.turn_opts({}, hooks)
             if opts.checkpoint == nil then
@@ -146,10 +154,14 @@ function M.start(opts)
             -- a cancel, or the daemon stopping (SIGTERM, POST /shutdown):
             -- a turn parked on an ask must not keep the process alive
             cancelled = true
-            pcall(bog.sched.kill, turn_actor)
+            M.kill_turn(turn_actor)
             break
           end
-          local now, contended = perm.clock(), #queue > 0
+          local waiting = 0
+          for _, q in ipairs(queue) do
+            if not control.cancel_requested(q.id) then waiting = waiting + 1 end
+          end
+          local now, contended = perm.clock(), waiting > 0
           local limit = contended and park_contended or park_timeout
           for rid, rec in pairs(perm.pending) do
             if owned(rec) and now - (rec.asked_at or now) >= limit then
@@ -170,9 +182,12 @@ function M.start(opts)
         control.running_job = nil
         if cancelled then
           -- Asks the dropped turn parked can never be answered now.
+          -- Stopping is not an answer: a durable ask keeps its waitpoint and
+          -- the next serve lists it again (BSWARM-43). A cancel is final.
           for _, rec in pairs(perm.pending) do
             if owned(rec) then
               rec.decision, rec.reason = "reject", h.stopping and "stopping" or "cancelled"
+              if h.stopping then rec.keep_waitpoint = true end
               pcall(perm.settle, rec)
             end
           end
@@ -181,7 +196,12 @@ function M.start(opts)
         -- Success, error or cancel: whatever the transcript holds now (at
         -- least the user's message) is stored before anyone is told the turn
         -- is done.
-        if not job.workflow_job then
+        if job.replay then
+          pcall(require("threadops").end_turn)
+          if not cancelled then
+            pcall(require("approvals").replayed, job.replay, turn.okr == true, turn.res)
+          end
+        elseif not job.workflow_job then
           pcall(bog.save_session)
           pcall(require("threadops").end_turn)
         end
@@ -203,6 +223,53 @@ function M.start(opts)
   end)
   bog.sched.add(opts.actor or "serve", co)
   return h
+end
+
+-- Cancel or stop (BMUX-229): drop the turn's actor AND everything it started
+-- -- the sub-agents it spawned (and theirs), and every child process any of
+-- them has running (a bash tool call, a build) -- so nothing keeps writing
+-- into the worktree after the turn is reported cancelled, and no late ask is
+-- attributed to the next job. Returns how many actors and processes went.
+function M.kill_turn(turn_actor)
+  local sched = bog.sched or require("sched")
+  local ids = { turn_actor }
+  if sched.descendants then
+    for _, id in ipairs(sched.descendants(turn_actor)) do ids[#ids + 1] = id end
+  end
+  local owners = {}
+  for _, id in ipairs(ids) do owners[id] = true end
+  local procs = 0
+  local okp, proc = pcall(require, "proc")
+  if okp and proc.kill_owned then procs = proc.kill_owned(owners) end
+  local actors = 0
+  -- children first, so none is resumed between its parent's kill and its own
+  for i = #ids, 1, -1 do
+    local okk, gone = pcall(sched.kill, ids[i])
+    if okk and gone then actors = actors + 1 end
+  end
+  return actors, procs
+end
+
+-- Run an approved call that a previous serve process parked (approvals.lua):
+-- once, in its thread's worktree, through the ordinary gate. The human has
+-- approved exactly this call, so its own ask is answered yes; a guard that
+-- denies (a credentials file) still denies, and any other ask is refused.
+function M.replay(job)
+  local row = job.replay
+  local okb, bcode, bwhy = require("threadops").begin_turn(nil, { thread = row.thread_id })
+  if not okb then error(tostring(bcode) .. ": " .. tostring(bwhy), 0) end
+  local perm = require "perm"
+  local approvals = require "approvals"
+  local run = perm.wrap_run(bog.tools.run, perm.state(), {
+    on_ask = function(rec)
+      local same = (rec.name or rec.tool) == row.tool
+        and approvals.input_hash(rec.name or rec.tool, rec.input) == row.input_hash
+      rec.decision = same and "approve" or "reject"
+    end,
+  })
+  local result = run(row.tool, row.input)
+  if type(result) == "string" and result:find("^Tool error:") then error(result, 0) end
+  return result
 end
 
 return M

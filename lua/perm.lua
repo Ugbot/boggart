@@ -40,6 +40,31 @@ local function stored_mode()
   return nil
 end
 
+-- Runs with nobody at a terminal (serve, -p, --headless, a worker, the
+-- in-process thread CLI, a swarm without its dashboard) do NOT take the
+-- persisted interactive mode (BSWARM-29). That mode is what Ben last picked in
+-- the TUI or the studio; inheriting it made every trigger, Task Engine run and
+-- serve job as permissive as his last interactive choice ("auto" allowed
+-- everything). They use --perm / BOGGART_PERM_MODE (default smart) instead,
+-- say once when the persisted mode differs, and a mode change made over the
+-- wire (POST /permissions) stays in that process.
+M.PERM_ENV = "BOGGART_PERM_MODE"
+local NONINTERACTIVE = { serve = true, oneshot = true, headless = true, worker = true, thread = true }
+function M.noninteractive()
+  if type(bog) ~= "table" then return false end
+  if bog.perm_noninteractive ~= nil then return bog.perm_noninteractive == true end
+  local mode = bog.mode
+  if NONINTERACTIVE[mode] then return true end
+  if mode == "swarm" then return not (type(boggart) == "table" and boggart.tui) end
+  return false
+end
+
+local function env_mode()
+  local v = os.getenv(M.PERM_ENV)
+  if v and BY_ID[v] then return v end
+  return nil
+end
+
 function M.state()
   if type(bog) ~= "table" then
     return { mode = "smart", approve_all = false, tool_policy = {} }
@@ -52,11 +77,25 @@ function M.state()
   -- Hydrate once, and only when the store can answer: state() is reachable
   -- before the store opens, and a miss then must not pin "smart" forever.
   if not st.hydrated then
-    local store = bog.store
-    if store and store.kv_get and (not store.is_open or store.is_open()) then
-      st.hydrated = true
-      local m = stored_mode()
-      if m then st.mode = m end
+    if M.noninteractive() then
+      st.hydrated, st.process_local = true, true
+      st.mode = env_mode() or "smart"
+      local store = bog.store
+      if store and store.kv_get and (not store.is_open or store.is_open()) then
+        local m = stored_mode()
+        if m and m ~= st.mode and not M.ignored_noted then
+          M.ignored_noted = true
+          io.stderr:write(string.format("boggart: persisted mode %s ignored (non-interactive run uses %s; set %s)\n",
+            m, st.mode, M.PERM_ENV))
+        end
+      end
+    else
+      local store = bog.store
+      if store and store.kv_get and (not store.is_open or store.is_open()) then
+        st.hydrated = true
+        local m = stored_mode()
+        if m then st.mode = m end
+      end
     end
   end
   return st
@@ -79,8 +118,9 @@ function M.set_mode(id)
   if BY_ID[id or ""] then
     st.mode = m.id
     st.approve_all = false
+    -- a non-interactive process keeps its mode to itself (BSWARM-29)
     local store = bog and bog.store
-    if store and store.kv_set then pcall(store.kv_set, M.MODE_KEY, m.id) end
+    if store and store.kv_set and not st.process_local then pcall(store.kv_set, M.MODE_KEY, m.id) end
   end
   return m, BY_ID[id or ""] ~= nil
 end
@@ -103,12 +143,23 @@ end
 -- Resolve an already-required approval without a human. An explicit profile
 -- is required even when an ordinary mode would allow: guards can still ask.
 -- Queue is a refusal/pending signal, not an approval or a durable queue.
+-- "inbox" (BMUX-165) means: park the ask in the approval inbox and wait for a
+-- human. Only serve has an inbox (its loop installs an approver for every job
+-- under that policy, lua/serveloop.lua), so reaching this point with "inbox"
+-- means nobody can answer: the call is refused and the refusal noted, so -p
+-- and --headless can exit 3 ("refused") rather than pretend they ran it.
+function M.headless_policy(st)
+  local hd = st and st.headless
+  if hd == nil then hd = os.getenv("BOGGART_HEADLESS_POLICY") end
+  return hd
+end
+M.refused = {}
 function M.headless_decision(name, st)
   st = st or M.state()
   if M.policy_for(name, st) == "deny" then return "deny" end
-  local hd = st.headless
-  if hd == nil then hd = os.getenv("BOGGART_HEADLESS_POLICY") end
+  local hd = M.headless_policy(st)
   if hd == "allow" or hd == "queue" then return hd end
+  if hd == "inbox" then M.refused[#M.refused + 1] = name end
   return "deny" -- missing, malformed and unknown profiles fail closed
 end
 
@@ -585,6 +636,17 @@ end
 -- first wins; the waiter announces the outcome (permission:resolved).
 M.pending = {}
 local ask_serial = 0
+-- Request ids carry a per-process tag: an ask persisted as a waitpoint by one
+-- serve process must never share an id with an ask the next one makes.
+local ask_tag
+local function tag()
+  if not ask_tag then
+    local okt, t = pcall(function() return serve and serve.token and serve.token(3) end)
+    ask_tag = (okt and type(t) == "string" and t ~= "") and t
+      or string.format("%x", (os.time() * 1000 + math.random(0, 999)) % 0xffffff)
+  end
+  return ask_tag
+end
 local function events_mod()
   local ok, ev = pcall(require, "events")
   return ok and ev or nil
@@ -621,10 +683,14 @@ function M.track(rec, opts)
   opts = opts or {}
   ask_serial = ask_serial + 1
   local ev = events_mod()
-  rec.request_id = rec.request_id or ("perm:" .. ask_serial)
+  rec.request_id = rec.request_id or ("perm:" .. tag() .. "-" .. ask_serial)
   rec.session = rec.session or opts.session or (ev and ev.session_id())
   rec.asked_at = rec.asked_at or M.clock()
+  rec.created = rec.created or os.time()
   M.pending[rec.request_id] = rec
+  -- A durable ask (a serve job's, BSWARM-43) is written as a waitpoint before
+  -- anyone is told about it, so a restart cannot lose it.
+  if rec.durable and M.waitpoints then pcall(M.waitpoints.park, rec) end
   if ev and ev.any("permission:ask") then
     local input = {}
     for k, v in pairs(rec.input or {}) do input[k] = v end
@@ -638,6 +704,11 @@ end
 function M.settle(rec)
   if not rec or not rec.request_id or M.pending[rec.request_id] ~= rec then return end
   M.pending[rec.request_id] = nil
+  -- The waitpoint goes with the ask, except when the process is stopping:
+  -- then the ask outlives it and the next serve lists it again (BSWARM-43).
+  if rec.durable and M.waitpoints and not rec.keep_waitpoint then
+    pcall(M.waitpoints.settle, rec)
+  end
   local ev = events_mod()
   if ev then
     ev.emit("permission:resolved", { session = rec.session, request_id = rec.request_id,
@@ -674,7 +745,8 @@ function M.pending_list()
   for id, rec in pairs(M.pending) do
     if rec.decision == nil then
       out[#out + 1] = { request_id = id, session = rec.session, tool = rec.name or rec.tool,
-        summary = rec.summary, why = rec.why, agent_id = rec.agent_id, diff = M.ask_diff(rec) }
+        summary = rec.summary, why = rec.why, agent_id = rec.agent_id, diff = M.ask_diff(rec),
+        created = rec.created, thread_id = rec.thread_id, job = rec.serve_job }
     end
   end
   table.sort(out, function(a, b) return a.request_id < b.request_id end)
@@ -688,6 +760,9 @@ function M.wrap_run(run, st, hooks)
     if not hooks.on_ask then return false end
     local rec=M.request(name,input) or {tool=name,input=input}
     rec.why=why
+    -- before_track tags the record (its job, thread, durability, deadline)
+    -- before perm.track announces it and writes its waitpoint
+    if hooks.before_track then hooks.before_track(rec) end
     M.track(rec)
     local asked,ask_error=pcall(hooks.on_ask,rec)
     if not asked then

@@ -143,6 +143,18 @@ function Proc:wait()
   return self:result()
 end
 
+-- Kill every live child started by one of the actors in `owners` (a set of
+-- actor ids), process group and all. Returns how many were signalled.
+function M.kill_owned(owners)
+  local n = 0
+  for h in pairs(M.live) do
+    if not h.done and h.owner ~= nil and owners[h.owner] then
+      h:kill("sigkill"); n = n + 1
+    end
+  end
+  return n
+end
+
 -- Kill every live child whose tag starts with `prefix`, process group and all.
 -- Returns how many were signalled. Their waiters see them finish as killed.
 function M.kill_tagged(prefix)
@@ -317,6 +329,9 @@ function M.start(cmd, timeout_sec)
 
   self.handle, self.pid = handle, pid
   M.live[self] = true
+  -- which actor started it, so cancelling a turn can stop its processes
+  local sched = package.loaded["sched"]
+  self.owner = sched and sched.current and sched.current() or nil
   if type(spec.tag) == "string" and spec.tag ~= "" then tagged[self] = spec.tag end
   -- stderr folds into the same buffer, as sys.exec did: the model wants the
   -- diagnostics interleaved with the output, not separated.

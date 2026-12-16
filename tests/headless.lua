@@ -155,6 +155,33 @@ for _, mode in ipairs({ { "headless", headless }, { "-p", oneshot } }) do
   sc.stop()
 end
 
+-- ---- the persisted interactive mode does not reach an unattended run (BSWARM-29) --
+-- config.perm.mode=auto is what the TUI saved; a --headless run must not take
+-- it (auto would run every gated call). BOGGART_PERM_MODE is the knob.
+do
+  local BASH = { { tool_use = { id = "toolu_m1", name = "bash", input = { command = "touch MARK" } } },
+                 { text = "tried" } }
+  local sc = scenario(BASH)
+  local setp = sc.dir .. "/set_auto.lua"
+  write_file(setp, "require('perm').set_mode('auto'); io.write(tostring(bog.store.kv_get('config.perm.mode')), '\\n'); return 0\n")
+  local pp = io.popen(string.format("cd %q && env BOGGART_HOME=%q %q --eval %q 2>&1", sc.work, sc.home, bin, setp), "r")
+  local set = pp:read("a"); pp:close()
+  ck(set:find("auto", 1, true), "the home's persisted mode is auto [" .. oneline(set) .. "]")
+  local out, code = headless(sc, "", "touch the mark")
+  eq(code, 0, "persisted auto: the run finishes [" .. oneline(out) .. "]")
+  eq(sys.stat(sc.work .. "/MARK"), nil, "persisted auto: the gated bash call did not run")
+  local res = tool_result(sc.requests()[2], "toolu_m1")
+  ck(res ~= nil and res:find("permission_error", 1, true) ~= nil,
+     "persisted auto: the model's tool result is the permission refusal (" .. oneline(res) .. ")")
+  ck(out:find("persisted mode auto ignored", 1, true) ~= nil, "persisted auto: it says so on stderr")
+  sc.stop()
+  sc = scenario(BASH)
+  out, code = headless(sc, "BOGGART_PERM_MODE=auto", "touch the mark")
+  eq(code, 0, "BOGGART_PERM_MODE=auto: the run finishes [" .. oneline(out) .. "]")
+  eq(sys.stat(sc.work .. "/MARK"), "file", "BOGGART_PERM_MODE=auto: the bash call ran")
+  sc.stop()
+end
+
 -- ---- a killed turn leaves its transcript ------------------------------------------
 do
   -- The model calls bash, then never answers the next request. The run is

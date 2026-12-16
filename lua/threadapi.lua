@@ -283,16 +283,21 @@ end
 M.refresh_dirty = refresh_dirty
 
 -- ---- the thread as clients see it ----------------------------------------------
-local function pending_for(sid)
+-- A thread's pending approvals are its slice of the one inbox
+-- (lua/approvals.lua): its serve turn's asks, a Fleet agent working in its
+-- session, and asks parked before a restart. request_id stays for clients of
+-- threads/1; id is the inbox id (the same value for a serve ask).
+local function pending_for(row)
   local out = {}
-  if sid == nil then return out end
-  local okp, perm = pcall(require, "perm")
-  if not okp then return out end
-  for _, p in ipairs(perm.pending_list()) do
-    if p.session ~= nil and tostring(p.session) == tostring(sid) then out[#out + 1] = p end
+  local oka, approvals = pcall(require, "approvals")
+  if not oka then return out end
+  for _, it in ipairs(approvals.list({ thread_id = row.id })) do
+    it.request_id = it.id
+    out[#out + 1] = it
   end
   return out
 end
+M.thread_of_session = thread_for_session
 
 local function view(row)
   local p = T().public(row)
@@ -307,7 +312,7 @@ local function view(row)
   p.diff = ds and { files = ds.files, added = ds.added, removed = ds.removed,
     base_sha = ds.base_sha, merge_base = ds.merge_base, at = ds.at } or json.null
   p.active_turn = turn_view(active[row.id]) or json.null
-  p.pending_approvals = #pending_for(row.session_id)
+  p.pending_approvals = #pending_for(row)
   p.op = op_view(op_of[row.id]) or json.null
   p.prs = arr(T().prs(row))
   p.last_activity = math.max(tonumber(row.updated) or 0, last_activity[row.id] or 0)
@@ -731,7 +736,7 @@ local function routes(C)
   R("GET", "/threads/([^/]+)/approvals", function(req, raw)
     local row, e1, e2, e3 = load(raw)
     if not row then return e1, e2, e3 end
-    return ok({ api = M.API, thread_id = row.id, approvals = arr(pending_for(row.session_id)) })
+    return ok({ api = M.API, thread_id = row.id, approvals = arr(pending_for(row)) })
   end, "the thread's pending approval asks")
 
   R("POST", "/threads/([^/]+)/approvals/([^/]+)", function(req, raw, rid)
@@ -740,17 +745,21 @@ local function routes(C)
     rid = unescape(rid)
     local b = body_table(req)
     if not b then return err(400, "bad_request", "body must be a JSON object") end
-    local decision = ({ approve = "approve", allow = "approve", deny = "reject", reject = "reject" })[b.decision or ""]
-    if not decision then return err(400, "bad_request", "`decision` must be approve or deny") end
+    local decision = ({ approve = "approve", allow = "approve", deny = "reject", reject = "reject",
+      always = "always" })[b.decision or ""]
+    if not decision then return err(400, "bad_request", "`decision` must be approve, deny or always") end
     local found
-    for _, p in ipairs(pending_for(row.session_id)) do
-      if p.request_id == rid then found = p end
+    for _, p in ipairs(pending_for(row)) do
+      if p.id == rid then found = p end
     end
     if not found then return err(404, "not_found", "no pending ask " .. rid .. " in thread " .. row.id) end
-    local done, why = require("perm").resolve(rid, decision)
-    if not done then return err(409, "conflict", tostring(why)) end
-    record(row.id, "thread:approval_decided", { thread_id = row.id, request_id = rid, decision = decision })
-    return ok({ api = M.API, request_id = rid, decision = decision })
+    local res, code, why = require("approvals").decide(rid, decision == "approve" and "allow"
+      or decision == "reject" and "deny" or "always")
+    if not res then
+      return err(code == "stale_request" and 409 or code == "unsupported" and 501 or 400,
+        code == "stale_request" and "conflict" or code, tostring(why))
+    end
+    return ok({ api = M.API, request_id = rid, decision = decision, outcome = res.outcome, job = res.job })
   end, "answer a pending ask: {decision: approve|deny}")
 
   R("POST", "/threads/([^/]+)/commit", function(req, raw)

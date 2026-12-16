@@ -1673,6 +1673,25 @@ if(NOT WIN32)
       $<TARGET_FILE:boggart> --eval tests/serve_threads_liveness.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(serve_threads_liveness PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+  # one approval inbox over real HTTP: BOGGART_HEADLESS_POLICY=inbox parks a
+  # serve job's and a thread turn's gated calls in GET /approvals, /events
+  # carries approval:new/resolved, a parked ask survives a serve restart and
+  # approving it creates the file, asks expire, -p exits 3 (BMUX-163/165,
+  # BSWARM-43)
+  add_test(NAME headless_inbox
+    COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
+      BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+      $<TARGET_FILE:boggart> --eval tests/headless_inbox.lua
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(headless_inbox PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+  # serve ignores the persisted interactive mode; POST /permissions stays in
+  # the process (BSWARM-29)
+  add_test(NAME serve_perm_mode
+    COMMAND ${CMAKE_COMMAND} -E env ${_tops_env}
+      BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+      $<TARGET_FILE:boggart> --eval tests/serve_perm_mode.lua
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(serve_perm_mode PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
   # `boggart thread` (BMUX-190): the CLI in-process, over a socket serve and
   # over a TCP serve found by its token file, with its exit codes
   add_test(NAME thread_cli
@@ -1728,6 +1747,9 @@ list(APPEND BOGGART_BMUX_SUITES bmux_fleet_source)
 list(APPEND BOGGART_BMUX_SUITES agent_channel_watch)
 list(APPEND BOGGART_BMUX_SUITES control_unix)
 list(APPEND BOGGART_BMUX_SUITES control_perm_mode)
+list(APPEND BOGGART_BMUX_SUITES approvals_inbox)
+list(APPEND BOGGART_BMUX_SUITES perm_waitpoint)
+list(APPEND BOGGART_BMUX_SUITES serve_kill_turn)
 list(APPEND BOGGART_BMUX_SUITES manualfleet)
 list(APPEND BOGGART_BMUX_SUITES terminal_environment)
 list(APPEND BOGGART_BMUX_SUITES agenthooks)

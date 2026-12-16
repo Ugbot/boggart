@@ -313,6 +313,16 @@ function M.enqueue_prompt(text, source, opts)
   return id
 end
 
+-- enqueue_replay(row): queue the replay of an approved waitpoint (an ask a
+-- previous serve process parked, lua/approvals.lua). It runs in turn, in the
+-- thread's worktree, like any other job.
+function M.enqueue_replay(row)
+  local id = "replay-" .. tostring(os.time()) .. "-" .. tostring(math.random(1e6))
+  bog.events.emit("serve:prompt", deferred.attach({ id = id, text = "", source = "approvals",
+    thread_id = row.thread_id, replay = row }, client_binding))
+  return id
+end
+
 M.route("POST", "/prompt", function(req)
   local body = body_table(req)
   local text = body.text or body.prompt
@@ -439,6 +449,7 @@ end,"cancel a queued or executing workflow occurrence")
 
 -- ---- threads: the shared thread contract (docs/serve-threads-api.md) ------
 require("threadapi").install(M)
+require("approvals").install(M)
 
 -- ---- the event stream -----------------------------------------------------
 
@@ -529,6 +540,7 @@ function M.start(opts)
   M.cancelled, M.running_job = {}, nil
   require("threadapi").start()
   install_bridge()
+  require("approvals").start()
   -- A generated TCP token is the only key to this listener: write it where a
   -- local client can read it (0600 in a 0700 directory) and remove it on stop.
   -- A token the caller supplied is theirs to keep, and a unix socket needs none.
@@ -566,6 +578,7 @@ function M.stop()
   M.stopping=true
   remove_bridge()
   pcall(require("threadapi").stop)
+  pcall(require("approvals").stop)
   if token_file then os.remove(token_file); token_file = nil end
   if host_file then os.remove(host_file); host_file = nil end
   if M.journal then M.journal:close();M.journal=nil end

@@ -37,8 +37,10 @@ end
 -- served for a remote controller). It runs like any other; front ends that
 -- wait for "the turn's actors" count with M.count_foreground().
 function M.add(id, co, opts)
+  -- parent: the actor that was running when this one was added (nil from
+  -- outside any actor), so a cancel can find everything a turn started
   local a = { id = id, co = co, status = "runnable", req = nil,
-              background = opts and opts.background or nil }
+              background = opts and opts.background or nil, parent = current_id }
   M.actors[#M.actors + 1] = a
   M.by_id[id] = a
   events.emit("swarm:actor_started", { id = id })
@@ -136,6 +138,23 @@ function M.kill(id)
   if not a then return false end
   remove(a, "killed")
   return true
+end
+
+-- Every live actor started, directly or through its children, by `id`.
+function M.descendants(id)
+  local out, seen, frontier = {}, { [id] = true }, { id }
+  while #frontier > 0 do
+    local nxt = {}
+    for _, a in ipairs(M.actors) do
+      if a.parent ~= nil and seen[a.parent] and not seen[a.id] then
+        seen[a.id] = true
+        out[#out + 1] = a.id
+        nxt[#nxt + 1] = a.id
+      end
+    end
+    frontier = nxt
+  end
+  return out
 end
 
 -- Resume every actor that can move *right now*: a runnable one, a recv-blocked

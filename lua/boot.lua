@@ -1854,16 +1854,24 @@ elseif bog.mode == "eval" then
   local rc = chunk()
   return type(rc) == "number" and rc or 0
 
-elseif bog.mode == "headless" then
+elseif bog.mode == "headless" or bog.mode == "oneshot" then
   bog.new_session()
-  local input = io.read("*a") or ""
-  input = input:gsub("%s+$", "")
-  if input ~= "" then run_one_turn(input) end
-  return last_turn_failed and 1 or 0
-
-elseif bog.mode == "oneshot" then
-  bog.new_session()
-  run_one_turn(boggart.prompt or "")
+  if bog.mode == "headless" then
+    local input = io.read("*a") or ""
+    input = input:gsub("%s+$", "")
+    if input ~= "" then run_one_turn(input) end
+  else
+    run_one_turn(boggart.prompt or "")
+  end
+  -- BOGGART_HEADLESS_POLICY=inbox parks asks in serve's approval inbox; a run
+  -- outside serve has no inbox, so its gated calls were refused. Say so and
+  -- exit 3 rather than report a run that did not do what was asked (BMUX-165).
+  local perm = require("perm")
+  if perm.headless_policy() == "inbox" and #perm.refused > 0 then
+    io.stderr:write("boggart: refused: " .. table.concat(perm.refused, ", ")
+      .. " needed approval and only `boggart serve` has an approval inbox\n")
+    return 3
+  end
   return last_turn_failed and 1 or 0
 
 else

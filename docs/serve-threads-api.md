@@ -227,10 +227,21 @@ change it would make: `hunk` is a list of `[kind, text]` rows (`kind` is `+`,
 `-` or a space for context), at most 40 rows of at most 400 bytes each, with
 `truncated: true` when rows were cut. The `permission:ask` event carries the
 same `diff`. The decision
-`approve` (or `allow`) runs the call. `deny` (or `reject`) refuses it. An ask
-that belongs to another thread, or that has already been answered, gets `404`.
-Asks live in memory: a restart drops them along with the turn that parked
-them.
+`approve` (or `allow`) runs the call. `deny` (or `reject`) refuses it.
+`always` approves it and stops asking for that tool in this serve process. An
+ask that belongs to another thread, or that has already been answered, gets
+`404`.
+
+A thread's asks are its slice of the one approval inbox (`GET /approvals`,
+[approvals.md](approvals.md)), so every ask also has the inbox fields (`id`,
+equal to `request_id`, `source`, `thread_id`, `created`, `deadline`, ...).
+Asks are waitpoints in the store: an ask parked when serve stopped is listed
+again after a restart (`source: "waitpoint"`, `orphaned: true`). Its turn
+ended with the old process; approving it runs the parked call once in the
+thread's worktree, queued like a turn, and the thread's log gets
+`thread:approval_applied {request_id, ok, result}` (the answer is
+`outcome: "queued"`). Denying it writes the denial. It keeps the deadline it
+was parked with and expires past it.
 
 ### Diff
 
@@ -388,24 +399,26 @@ Thread rows, sessions and worktrees live in the store and on disk, so after a
 restart `GET /threads` lists the same threads with their titles, pinned,
 settled and archived state, history, diff, branch and base. Rows a previous
 process left in `running` are reset to `idle`. `recent_turns` comes back from
-the summaries stored on each row. Active turns, ops, approval asks, the dirty
-and diff caches and the event logs are in memory: they start empty under a
-new `epoch`. A client that attaches after a restart reads a thread's
-transcript from `history`; the live feed only carries what happens next.
+the summaries stored on each row. Pending approval asks are waitpoints in the
+store and are listed again (see Approvals). Active turns, ops, the dirty and
+diff caches and the event logs are in memory: they start empty under a new
+`epoch`. A client that attaches after a restart reads a thread's transcript
+from `history`; the live feed only carries what happens next.
 
 ## Limits in threads/1
 
 - One working directory per process: turns run one at a time across all
-  threads. Sub-agents started inside a turn, and `proc` children its tools
-  started, keep running if that turn is cancelled, and can still write into
-  the worktree for a moment; a cancelled turn's in-flight model request is
-  abandoned, not aborted.
+  threads. Cancelling a turn (or stopping serve) stops the sub-agents it
+  started and every `proc` child they have running (BMUX-229); a cancelled
+  turn's in-flight model request is abandoned, not aborted.
 - Opening a thread, removing one and reading a diff use the `git` C capability
   (`lgit`), which runs git synchronously. These are bounded, local operations,
   but they do hold the loop while they run, until async lgit lands. Commit,
   push, the dirty check and the diff summary never hold it. DELETE runs its
   own synchronous `git status` before removing a worktree.
-- Approval asks do not survive a restart (BSWARM-43 covers durable
-  approvals); of the turns, only their summaries and the transcript do.
+- An interrupted turn is not resumed after a restart: its summary and the
+  transcript come back, and its parked ask is listed again; approving it
+  applies that one call, but the model does not continue the turn until the
+  thread is prompted again.
 - No route reverts a turn or resumes an interrupted one yet (BMUX-145), and
   `POST /prompt` does not take `session: "new"` (BMUX-177).
