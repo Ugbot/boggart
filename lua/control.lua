@@ -264,9 +264,15 @@ M.route("GET", "/agents", function()
   return ok({ agents = out })
 end, "the live fleet roster")
 
-M.route("POST", "/cancel", function()
+-- Cancel the running turn and fleet: POST /cancel, and any other surface.
+function M.cancel()
   if bog.sched and bog.sched.cancel_all then pcall(bog.sched.cancel_all) end
   bog.cancel = true
+  return true
+end
+
+M.route("POST", "/cancel", function()
+  M.cancel()
   return ok({ cancelled = true })
 end, "cancel the running turn / fleet")
 
@@ -276,16 +282,33 @@ end, "cancel the running turn / fleet")
 -- bus rather than run inline: the handler is called from a uv callback, and a
 -- model turn takes minutes -- blocking the loop inside it would stall the very
 -- event stream the caller is watching.
+--
+-- enqueue_prompt is the one way in, shared by POST /prompt and any other
+-- surface. opts.sid names the session the turn runs in: the serve loop binds
+-- it when the job reaches the front of the queue (lua/threadops.lua), so a
+-- prompt queued for one session never runs in whichever session is active by
+-- then. Without a sid the turn runs in the active session, as before.
+function M.enqueue_prompt(text, source, opts)
+  opts = opts or {}
+  local id = tostring(os.time()) .. "-" .. tostring(math.random(1e6))
+  local sid = opts.sid ~= nil and tostring(opts.sid) or nil
+  bog.events.emit("serve:prompt", deferred.attach({ id = id, text = text, source = source or "http",
+    sid = sid }, client_binding))
+  return id
+end
+
 M.route("POST", "/prompt", function(req)
   local body = body_table(req)
   local text = body.text or body.prompt
   if type(text) ~= "string" or text == "" then
     return err(400, "a prompt needs a `text` field")
   end
-  local id = tostring(os.time()) .. "-" .. tostring(math.random(1e6))
-  bog.events.emit("serve:prompt", deferred.attach({ id = id, text = text, source = "http" },client_binding))
-  return ok({ accepted = true, id = id })
-end, "queue a prompt as a turn (async; watch /events for the result)")
+  local sid = body.sid
+  if sid ~= nil and type(sid) ~= "string" and math.type(sid) ~= "integer" then
+    return err(400, "`sid` must be a session id")
+  end
+  return ok({ accepted = true, id = M.enqueue_prompt(text, "http", { sid = sid }) })
+end, "queue a prompt as a turn (async; watch /events for the result); `sid` picks the session")
 
 -- ---- webhooks: the inbound trigger ----------------------------------------
 --

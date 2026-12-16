@@ -1749,6 +1749,12 @@ elseif bog.mode == "serve" then
           -- the first prompt, checkpointed as it runs, saved again below
           -- whatever happens. Without this the row stayed empty and the next
           -- start pruned it, so every HTTP, trigger and console turn was lost.
+          --
+          -- A job that names its session (job.sid) runs in it: threadops binds
+          -- that session, and its thread's worktree when it has one, before the
+          -- turn starts, and refuses other binds until end_turn.
+          local okb, bcode, bwhy = require("threadops").begin_turn(job.sid)
+          if not okb then error(tostring(bcode) .. ": " .. tostring(bwhy), 0) end
           local S = bog.active_session()
           bog.title_session(S, job.text)
           local opts = require("perm").turn_opts({}, {})
@@ -1762,7 +1768,10 @@ elseif bog.mode == "serve" then
         end)
         -- Success or error: whatever the transcript holds now (at least the
         -- user's message) is stored before anyone is told the turn is done.
-        if not job.workflow_job then pcall(bog.save_session) end
+        if not job.workflow_job then
+          pcall(bog.save_session)
+          pcall(require("threadops").end_turn)
+        end
         bog.events.emit("serve:done", { id = job.id, ok = okr,
                                         text = table.concat(out),
                                         result = okr and res or tostring(res) })

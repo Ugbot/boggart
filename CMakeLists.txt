@@ -1612,6 +1612,25 @@ add_test(NAME runjob
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(runjob PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
 
+# threadops: the thread loop (open, bind, diff, commit/push through perm with the
+# default-branch guard, history, a job's session bound at turn start) against a
+# real throwaway repo and a bare origin. Same isolation as thread_worktree.
+set(_tops_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/threadops)
+set(_tops_tmp ${CMAKE_CURRENT_BINARY_DIR}/testtmp/threadops)
+file(MAKE_DIRECTORY ${_tops_home} ${_tops_tmp})
+if(WIN32)
+  set(_tops_env HOME=${_tops_home} USERPROFILE=${_tops_home}
+                LOCALAPPDATA=${_tops_home}/AppData/Local TMP=${_tops_tmp} TEMP=${_tops_tmp})
+else()
+  set(_tops_env HOME=${_tops_home} TMPDIR=${_tops_tmp})
+endif()
+add_test(NAME threadops
+  COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
+    GIT_CEILING_DIRECTORIES=${_tops_tmp}
+    $<TARGET_FILE:boggart> --eval tests/threadops.lua
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(threadops PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+
 # bmux and terminal-server suites: tests/<name>.lua, run with
 # BOGGART_HOME=testhome/<name> and a 20s default timeout. One name per line.
 set(BOGGART_BMUX_SUITES)
