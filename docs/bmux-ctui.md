@@ -128,6 +128,7 @@ ask.
 | `n` | New thread: title, repository (absolute path), base (blank: HEAD) |
 | `p` | Prompt the thread; its asks park for you to answer |
 | `a` / `r` | Approve / deny the oldest parked ask |
+| `I` | Open the approval inbox: every pending ask across threads, serve jobs and Fleet agents |
 | `i` | Cancel the thread's queued or running turn |
 | Tab / `d` | Switch between turn and diff; `d` reloads the diff |
 | PageUp/PageDown or `K`/`J` | Scroll the pane |
@@ -147,6 +148,21 @@ as an argv; its URL is stored on the thread and shown in the row. Nothing is
 polled: the client follows `GET /threads/events` and refetches the list when
 a thread event arrives. Views are built by `bmux.threadview`, a pure view
 model meant to be shared with Studio.
+
+**The inbox** (`I`, BMUX-164) lists every pending approval the server holds
+(`GET /approvals`, see [approvals.md](approvals.md)), oldest first: serve
+turns, plain serve jobs, Fleet agents, and asks parked before a serve restart
+(marked "parked before a restart"). The selected row shows its hunk.
+
+| Inbox key | Action |
+| --- | --- |
+| Up/Down or `j`/`k` | Select an ask |
+| `a` | Approve it |
+| `r` | Deny it |
+| `A` | Approve it and stop asking for that tool in this serve process |
+| Enter | Jump to the ask's thread |
+| `R` | Refetch the inbox |
+| Escape / `q` | Back to Threads |
 
 ## Ownership and limits
 

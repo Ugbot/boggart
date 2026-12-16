@@ -60,11 +60,20 @@ end
 function Client:approvals(id, callback) if need(id, callback) then return self:request('GET', '/threads/' .. id .. '/approvals', nil, callback) end end
 function Client:decide(id, request_id, decision, callback)
   if not need(id, callback) then return end
-  if type(request_id) ~= 'string' or #request_id > 128 or not request_id:match('^[%w_%-:]+$') then
+  if type(request_id) ~= 'string' or #request_id > 128 or not request_id:match('^[%w_%-:%.]+$') then
     callback({ kind = 'request', message = 'invalid approval request id' }); return
   end
   local rid = request_id:gsub(':', '%%3A')
   return self:request('POST', '/threads/' .. id .. '/approvals/' .. rid, { decision = decision }, callback)
+end
+-- The one approval inbox (BMUX-163): every pending ask across threads, serve
+-- jobs and Fleet agents. decision is allow | deny | always.
+function Client:inbox(callback) return self:request('GET', '/approvals', nil, callback) end
+function Client:decide_inbox(item_id, decision, callback)
+  if type(item_id) ~= 'string' or #item_id > 128 or not item_id:match('^[%w_%-:%.]+$') then
+    callback({ kind = 'request', message = 'invalid approval id' }); return
+  end
+  return self:request('POST', '/approvals/' .. item_id:gsub(':', '%%3A'), { decision = decision }, callback)
 end
 function Client:commit(id, message, callback)
   if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/commit', { message = message, confirm = true }, callback) end

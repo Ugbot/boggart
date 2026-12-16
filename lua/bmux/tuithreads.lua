@@ -19,7 +19,7 @@ local function label(tc, x, y, text, width, fg, bg, attrs)
 end
 
 function M.new(app) return setmetatable({ app = app, index = 1, logs = {}, diffs = {}, asks = {}, histories = {},
-  scroll = {}, pane = 'turn', threads = {}, rows = {} }, UI) end
+  scroll = {}, pane = 'turn', threads = {}, rows = {}, inbox = {}, inbox_index = 1 }, UI) end
 
 function UI:note(text) self.message = text; self.app.dirty = true end
 function UI:dirty() self.app.dirty = true end
@@ -141,6 +141,7 @@ function UI:event(e)
   if #log > M.LOG_MAX then table.remove(log, 1) end
   local name = tostring(e.event or '')
   if name:find('^thread:') or REFRESH[name] then self:refresh() end
+  if self.inbox_open and (name:find('^approval:') or REFRESH[name] or name:find('^thread:approval')) then self:load_inbox() end
   if self.diffs[id] and (name == 'thread:turn_end' or name == 'thread:committed' or name == 'file:write'
     or name == 'file:edit' or name == 'thread:updated') then
     if self.pane == 'diff' and self.selected_id == id then self:load_diff(id) else self.diffs[id].stale = true end
@@ -154,6 +155,99 @@ function UI:event(e)
   elseif name == 'thread:approval_expired' then self:note('Approval expired: ' .. tostring(d.reason or ''))
   end
   self:dirty()
+end
+
+-- ---- the approval inbox (BMUX-164) ------------------------------------------------
+-- Every pending approval across threads, serve jobs and Fleet agents, one row
+-- each, with the selected one's hunk. a approves, r denies, A approves and
+-- stops asking for that tool, Enter jumps to the item's thread. It is a client
+-- of GET /approvals and POST /approvals/:id; the thread feed and its own
+-- refresh after each decision keep it current.
+function UI:load_inbox()
+  if not self.client then return end
+  if self.inbox_loading then self.inbox_again = true; return end
+  self.inbox_loading = true
+  self.client:inbox(function(why, value)
+    self.inbox_loading = false
+    if self.closed then return end
+    if why then self:note('Inbox: ' .. problem_text(why))
+    else
+      self.inbox = type(value) == 'table' and type(value.approvals) == 'table' and value.approvals or {}
+      self.inbox_index = math.max(1, math.min(self.inbox_index, #self.inbox))
+    end
+    if self.inbox_again then self.inbox_again = false; self:load_inbox() end
+    self:dirty()
+  end)
+end
+
+function UI:open_inbox()
+  self.inbox_open = true; self.message = nil
+  self:start(); self:load_inbox(); self:dirty()
+end
+
+local DECIDED = { allow = 'Approved ', deny = 'Denied ', always = 'Always allowed ' }
+function UI:decide_item(decision)
+  local item = self.inbox[self.inbox_index]
+  if not item then self:note('No pending approval'); return end
+  self.client:decide_inbox(item.id, decision, function(why)
+    if self.closed then return end
+    if why then self:note('Approval refused: ' .. problem_text(why))
+    else self:note(DECIDED[decision] .. tostring(item.tool or '') .. ' ' .. tostring(item.summary or '')) end
+    self:load_inbox(); self:refresh()
+  end)
+end
+
+local function inbox_who(item)
+  local tid = type(item.thread_id) == 'string' and item.thread_id or nil
+  if tid then return tid end
+  if type(item.agent_id) == 'string' then return item.agent or item.agent_id end
+  return item.source or ''
+end
+
+function UI:inbox_input(e)
+  if e.type ~= 'key' then return end
+  if e.key == 'esc' or e.char == 'q' then self.inbox_open = false; self:dirty(); return end
+  if e.key == 'up' or e.char == 'k' then self.inbox_index = math.max(1, self.inbox_index - 1); return end
+  if e.key == 'down' or e.char == 'j' then self.inbox_index = math.min(math.max(1, #self.inbox), self.inbox_index + 1); return end
+  if e.char == 'a' then self:decide_item('allow'); return end
+  if e.char == 'r' then self:decide_item('deny'); return end
+  if e.char == 'A' then self:decide_item('always'); return end
+  if e.char == 'R' then self:load_inbox(); return end
+  if e.key == 'enter' then
+    local item = self.inbox[self.inbox_index]
+    if item and type(item.thread_id) == 'string' then
+      self.selected_id = item.thread_id; self.pane = 'turn'; self.inbox_open = false
+    else self:note('That approval belongs to no thread') end
+  end
+end
+
+function UI:draw_inbox(tc, w, h)
+  label(tc, 0, 0, ' Bmux | Inbox | ' .. #self.inbox .. ' pending', w, '93ddfa', nil, { bold = true })
+  label(tc, 0, h - 1, self.message or 'j/k select | a approve | r deny | A always | Enter thread | R refresh | q back', w, COLORS.ask)
+  if #self.inbox == 0 then label(tc, 0, 2, 'Nothing needs you.', w, COLORS.meta); return end
+  local listh = math.max(1, math.min(#self.inbox, math.floor((h - 3) / 2)))
+  local first = math.max(1, self.inbox_index - listh + 1)
+  for i = first, math.min(#self.inbox, first + listh - 1) do
+    local item, y = self.inbox[i], 1 + i - first
+    local sel = i == self.inbox_index
+    local text = (sel and '>' or ' ') .. '[' .. tostring(item.source or '?') .. '] ' .. tostring(item.tool or '?')
+      .. ' ' .. tostring(item.summary or '') .. '  ' .. inbox_who(item) .. (item.orphaned and '  (parked before a restart)' or '')
+    label(tc, 0, y, text, w, sel and '93ddfa' or COLORS.ask, sel and '1c2b36' or nil, sel and { bold = true } or nil)
+  end
+  local item = self.inbox[self.inbox_index]
+  local y = 2 + listh
+  label(tc, 0, y, string.rep('-', w), w, '3a3a44'); y = y + 1
+  if type(item.why) == 'string' then label(tc, 0, y, 'why: ' .. item.why, w, COLORS.meta); y = y + 1 end
+  local diff = type(item.diff) == 'table' and item.diff or nil
+  if diff and type(diff.path) == 'string' then label(tc, 0, y, diff.path, w, COLORS.file); y = y + 1 end
+  for _, row in ipairs(diff and type(diff.hunk) == 'table' and diff.hunk or {}) do
+    if y >= h - 1 then break end
+    local kind = tostring(row[1] or ' ')
+    label(tc, 0, y, (kind == ' ' and '  ' or kind .. ' ') .. tostring(row[2] or ''), w,
+      kind == '+' and COLORS.add or kind == '-' and COLORS.del or COLORS.ctx)
+    y = y + 1
+  end
+  if not diff then label(tc, 0, y, tostring(item.summary or ''), w, COLORS.tool) end
 end
 
 -- ---- selection ----------------------------------------------------------------------
@@ -312,6 +406,7 @@ function UI:actions(row)
       if self.client then self.client:close() end
       self.client = nil; self.logs = {}; self.diffs = {}; self.asks = {}; self:start()
     end } }
+  out[#out + 1] = { key = 'I', text = 'Inbox', run = function() self:open_inbox() end }
   if not row then return out end
   local function add(key, text, run) out[#out + 1] = { key = key, text = text, run = run } end
   add('p', 'Prompt', function() self:prompt(row) end)
@@ -353,6 +448,7 @@ function UI:input(e)
     if e.type == 'paste' then box:paste(e.text) else box:key(e) end
     return
   end
+  if self.inbox_open then return self:inbox_input(e) end
   if self.confirm then
     if e.type == 'key' and e.char == 'y' then self.confirm.run()
     elseif e.type == 'key' and (e.key == 'esc' or e.char == 'n' or e.char == 'q') then self.confirm = nil; self:note('Cancelled') end
@@ -454,8 +550,9 @@ function UI:draw(tc, w, h)
   if h < 5 then label(tc, 0, h - 1, 'Escape closes', w); return end
   local row = self:selected()
   label(tc, 0, h - 1, self.confirm and self.confirm.text or self.message
-    or 'j/k select | Enter turn | Tab diff | p prompt | a/r approve/deny | c commit | P push | o PR | n new | q close', w, COLORS.ask)
+    or 'j/k select | Enter turn | Tab diff | p prompt | a/r approve/deny | I inbox | c commit | P push | o PR | n new | q close', w, COLORS.ask)
   if self.editor then self:draw_editor(tc, w, h); return end
+  if self.inbox_open then tc.clear(); self:draw_inbox(tc, w, h); return end
   -- actions line
   local x, ay = 0, h - 2
   for _, item in ipairs(self:actions(row)) do
