@@ -1,6 +1,10 @@
 -- Opt-in compatibility probe: actual Claude Setup hooks, no model turn.
 local uv=require 'uv';local proc=require 'proc';local json=require 'json'
-local claude=assert(os.getenv('BMUX_CLAUDE_PROBE'),'set BMUX_CLAUDE_PROBE to the installed Claude executable')
+-- Label live (BTEST-3): skips with 77 unless BMUX_CLAUDE_PROBE names the executable.
+local claude=os.getenv('BMUX_CLAUDE_PROBE')
+if not claude or claude=='' then
+  print('provider_claude_loader: skipped (set BMUX_CLAUDE_PROBE to the installed Claude executable)');os.exit(77)
+end
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end
 local root=assert(uv.fs_mkdtemp('/tmp/bmux-claude-loader-XXXXXX'))
 assert(uv.fs_mkdir(root..'/home',448));assert(uv.fs_mkdir(root..'/project',448))

@@ -1006,6 +1006,10 @@ endif()
 # rule itself under test -- it still resolves %LOCALAPPDATA%, that just now
 # points somewhere disposable.
 enable_testing()
+# Every tests/*.lua is a registered suite or listed in tests/HELPERS.txt, and the
+# Lua suites get LABELS and SKIP_RETURN_CODE 77: boggart_finish_lua_suites at
+# the end of this file (BTEST-3, docs/testrun.md).
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/TestRegistration.cmake)
 add_test(NAME cell_partition COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/cell_partition $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/cell_partition.lua)
 set_tests_properties(cell_partition PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME fleet COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/fleet $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/fleet.lua)
@@ -1284,6 +1288,7 @@ add_custom_target(termbench
   COMMENT "Measuring terminal parse throughput and stream fragmentation"
   USES_TERMINAL)
 
+boggart_declare_lua_suites(termbench_pty termbench_measure)   # UNIX only
 if(UNIX)
   add_executable(termbench_pty tools/termbench/pty_fixture.c)
   set_target_properties(termbench_pty PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES)
@@ -1492,6 +1497,10 @@ list(APPEND BOGGART_LUA_SUITES verify_cmd)
 list(APPEND BOGGART_LUA_SUITES perm_base)
 list(APPEND BOGGART_LUA_SUITES threads_store)
 list(APPEND BOGGART_LUA_SUITES testrun_env)
+list(APPEND BOGGART_LUA_SUITES swarmbench)
+list(APPEND BOGGART_LUA_SUITES bench_control_unix)
+list(APPEND BOGGART_LUA_SUITES ctxgraph_fresh)
+list(APPEND BOGGART_LUA_SUITES provider_claude_loader)
 foreach(suite IN LISTS BOGGART_LUA_SUITES)
   set(_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/${suite})
   if(WIN32)
@@ -1505,6 +1514,26 @@ foreach(suite IN LISTS BOGGART_LUA_SUITES)
       $<TARGET_FILE:boggart> --eval tests/${suite}.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 endforeach()
+
+# test_registration: every tests/*.lua is a suite or a listed helper, and the
+# Lua suites carry LABELS and SKIP_RETURN_CODE 77 (BTEST-3). It reads this build
+# tree with ctest --show-only and configures a scratch project in testtmp/.
+set(_treg_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/test_registration)
+set(_treg_tmp ${CMAKE_CURRENT_BINARY_DIR}/testtmp/test_registration)
+file(MAKE_DIRECTORY ${_treg_home} ${_treg_tmp})
+if(WIN32)
+  set(_treg_env HOME=${_treg_home} USERPROFILE=${_treg_home} LOCALAPPDATA=${_treg_home}/AppData/Local)
+else()
+  set(_treg_env HOME=${_treg_home})
+endif()
+add_test(NAME test_registration
+  COMMAND ${CMAKE_COMMAND} -E env ${_treg_env}
+    CMAKE_COMMAND=${CMAKE_COMMAND} CTEST_COMMAND=${CMAKE_CTEST_COMMAND}
+    BOGGART_BUILD_DIR=${CMAKE_CURRENT_BINARY_DIR} BOGGART_TEST_TMP=${_treg_tmp}
+    BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+    $<TARGET_FILE:boggart> --eval tests/test_registration.lua
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(test_registration PROPERTIES TIMEOUT 180)
 
 # testrun_env runs env/pwd/sh and exits 77 on Windows (BTEST-2).
 set_tests_properties(testrun_env PROPERTIES SKIP_RETURN_CODE 77)
@@ -1620,6 +1649,12 @@ set_tests_properties(control_unix_burst PROPERTIES TIMEOUT 15)
 set_tests_properties(bmux_ctui bmux_ctui_rejoin bmux_ctui_resize bmux_ctui_sessions bmux_ctui_fleet bmux_session_restart bmux_session_transfer PROPERTIES TIMEOUT 60)
 set_tests_properties(bmux_server_agents PROPERTIES TIMEOUT 60)
 
+set(_pane_suites studio_terminal_image studio_terminal_remote studio_terminal_attached studio_terminal_native studio_terminal_shutdown studio_terminal_render studio_terminal_clusters studio_grid_text studio_agent_clusters studio_color_emoji studio_grapheme_edit studio_composer_motion studio_bmux studio_bmux_tree studio_bmux_layout studio_bmux_sessions studio_server_agents studio_fleet_agents studio_agent_control studio_fleet_workers studio_manual_agents studio_agent_hooks studio_provider_events studio_fleet_keyboard)
+set(_pane_suites_tail studio_chooser studio_present_probe studio_transport_shutdown studio_project_scan)
+# Studio suites exist only when boggart-studio builds; some need UNIX, vim or
+# htop/less/tmux too. Declared so the registration check accepts them anyway.
+boggart_declare_lua_suites(${_pane_suites} ${_pane_suites_tail} studio_terminal_vim
+  terminal_process_studio studio_terminal_apps studio_bmux_autostart)
 if(TARGET boggart-studio)
   if(UNIX)
     set(_latency_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/studio_termbench_latency)
@@ -1642,11 +1677,10 @@ if(TARGET boggart-studio)
       $<TARGET_FILE:boggart-studio> .
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(terminal_process_studio PROPERTIES TIMEOUT 30)
-  set(_pane_suites studio_terminal_image studio_terminal_remote studio_terminal_attached studio_terminal_native studio_terminal_shutdown studio_terminal_render studio_terminal_clusters studio_grid_text studio_agent_clusters studio_color_emoji studio_grapheme_edit studio_composer_motion studio_bmux studio_bmux_tree studio_bmux_layout studio_bmux_sessions studio_server_agents studio_fleet_agents studio_agent_control studio_fleet_workers studio_manual_agents studio_agent_hooks studio_provider_events studio_fleet_keyboard)
   if(UNIX AND EXISTS /usr/bin/vim)
     list(APPEND _pane_suites studio_terminal_vim)
   endif()
-  list(APPEND _pane_suites studio_chooser studio_present_probe studio_transport_shutdown studio_project_scan)
+  list(APPEND _pane_suites ${_pane_suites_tail})
   foreach(_pane_suite IN LISTS _pane_suites)
     set(_pane_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/${_pane_suite})
     set(_pane_shell_env)
@@ -1822,3 +1856,15 @@ foreach(_extra_dir IN LISTS BOGGART_EXTRA_TESTS)
 endforeach()
 unset(BOGGART_EXTRA_TEST_DIR)
 unset(BOGGART_EXTRA_SUITE_NAMES)
+
+# ---- Lua test registration (BTEST-3) ----------------------------------------
+# Fails configure when a tests/*.lua is neither registered nor listed in
+# tests/HELPERS.txt, and labels every Lua suite: quick;gate by default, gate
+# alone for slow ones, live for probes that need a network, a key or an
+# installed program (`ctest -L quick` stays hermetic). Exit 77 = Skipped.
+# Never run a bare `ctest -L <label>` as a gate: no match exits 0.
+boggart_finish_lua_suites(
+  TESTS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/tests
+  HELPERS ${CMAKE_CURRENT_SOURCE_DIR}/tests/HELPERS.txt
+  LIVE provider_claude_loader
+  GATE bench_control_unix proc stream_timeouts)

@@ -1,0 +1,6 @@
+# tests/*.lua files that are not suites: fixtures and shared helpers that suites
+# load with dofile. One file name per line; '#' starts a comment. Configure
+# fails on a tests/*.lua that is neither registered nor listed here, and on an
+# entry here whose file is gone (cmake/TestRegistration.cmake, BTEST-3).
+ctxgraph_fakebackend.lua
+ctxgraph_fixture.lua

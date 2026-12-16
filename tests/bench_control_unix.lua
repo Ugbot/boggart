@@ -1,4 +1,6 @@
 -- Diagnostic only; no timing assertion. Run with the native CLI --eval.
+-- Registered with label gate (BTEST-3): it checks 1100 health round trips.
+if package.config:sub(1,1)=='\\' then print('bench_control_unix: skipped (Unix sockets under /tmp)');os.exit(77)end
 local uv=require 'uv';local json=require 'json';local control=require 'control'
 local dir=assert(uv.fs_mkdtemp('/tmp/bmux-rtt-XXXXXX'));local path=dir..'/control.sock'
 local registrar=os.getenv('BMUX_BENCH_REGISTRAR')=='1'

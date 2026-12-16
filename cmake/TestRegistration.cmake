@@ -1,0 +1,105 @@
+# TestRegistration.cmake -- every Lua file in the tests directory is either a
+# registered ctest suite or a named helper, and every Lua suite carries LABELS
+# and SKIP_RETURN_CODE 77 (BTEST-3, docs/testrun.md "Registering Lua suites").
+#
+# A test file that nothing runs is a test that cannot fail. This check makes
+# configure fail on one, naming the file, so it is registered or listed as a
+# helper in the same change that adds it.
+#
+#   boggart_declare_lua_suites(<name>...)
+#       Names of Lua suites that are registered only on some hosts or builds
+#       (Studio present, UNIX only, a program installed). A declared name
+#       counts as registered when this configure did not add it.
+#
+#   boggart_finish_lua_suites(TESTS_DIR <dir> [HELPERS <file>]
+#                             [LIVE <name>...] [GATE <name>...])
+#       Call once, after every suite is added. For each <dir>/<name>.lua:
+#         - listed in HELPERS (one file name per line, '#' starts a comment):
+#           a helper, and it must not also be a registered test;
+#         - a registered test called <name>: gets SKIP_RETURN_CODE 77 and
+#           LABELS "live" (LIVE: needs a network, a key or an installed
+#           program; never in quick or gate), "gate" (GATE: correct but slow)
+#           or "quick;gate" (everything else: hermetic and fast);
+#         - declared with boggart_declare_lua_suites: accepted;
+#         - otherwise: unregistered, and configure fails.
+#       A HELPERS, LIVE, GATE or declared name with no file fails too, so the
+#       lists cannot rot.
+
+function(boggart_declare_lua_suites)
+  set_property(GLOBAL APPEND PROPERTY BOGGART_DECLARED_LUA_SUITES ${ARGN})
+endfunction()
+
+function(boggart_finish_lua_suites)
+  cmake_parse_arguments(PARSE_ARGV 0 _bf "" "TESTS_DIR;HELPERS" "LIVE;GATE")
+  if(NOT _bf_TESTS_DIR)
+    message(FATAL_ERROR "boggart_finish_lua_suites: TESTS_DIR is required")
+  endif()
+  set(_dir "${_bf_TESTS_DIR}")
+  file(GLOB _files LIST_DIRECTORIES false CONFIGURE_DEPENDS RELATIVE "${_dir}" "${_dir}/*.lua")
+  list(SORT _files)
+
+  set(_helpers)
+  if(_bf_HELPERS AND EXISTS "${_bf_HELPERS}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_bf_HELPERS}")
+    file(STRINGS "${_bf_HELPERS}" _lines)
+    foreach(_line IN LISTS _lines)
+      string(REGEX REPLACE "#.*$" "" _line "${_line}")
+      string(STRIP "${_line}" _line)
+      if(NOT _line STREQUAL "")
+        list(APPEND _helpers "${_line}")
+      endif()
+    endforeach()
+  endif()
+  get_property(_declared GLOBAL PROPERTY BOGGART_DECLARED_LUA_SUITES)
+
+  set(_problems)
+  foreach(_h IN LISTS _helpers)
+    if(NOT EXISTS "${_dir}/${_h}")
+      list(APPEND _problems "  ${_h}: listed in ${_bf_HELPERS} but there is no such file")
+    endif()
+  endforeach()
+  foreach(_kind LIVE GATE)
+    foreach(_n IN LISTS _bf_${_kind})
+      if(NOT EXISTS "${_dir}/${_n}.lua")
+        list(APPEND _problems "  ${_n}: named ${_kind} but ${_n}.lua does not exist")
+      endif()
+    endforeach()
+  endforeach()
+  foreach(_n IN LISTS _declared)
+    if(NOT EXISTS "${_dir}/${_n}.lua")
+      list(APPEND _problems "  ${_n}: declared with boggart_declare_lua_suites but ${_n}.lua does not exist")
+    endif()
+  endforeach()
+
+  set(_unregistered)
+  foreach(_file IN LISTS _files)
+    string(REGEX REPLACE "\\.lua$" "" _name "${_file}")
+    if(_file IN_LIST _helpers)
+      if(TEST "${_name}")
+        list(APPEND _problems "  ${_file}: listed as a helper but also registered as test ${_name}")
+      endif()
+    elseif(TEST "${_name}")
+      if(_name IN_LIST _bf_LIVE)
+        set(_labels live)
+      elseif(_name IN_LIST _bf_GATE)
+        set(_labels gate)
+      else()
+        set(_labels quick gate)
+      endif()
+      set_tests_properties("${_name}" PROPERTIES SKIP_RETURN_CODE 77 LABELS "${_labels}")
+    elseif(NOT _name IN_LIST _declared)
+      list(APPEND _unregistered "${_file}")
+    endif()
+  endforeach()
+
+  foreach(_file IN LISTS _unregistered)
+    list(APPEND _problems "  ${_file}: not registered as a test and not listed in ${_bf_HELPERS}")
+  endforeach()
+  if(_problems)
+    list(JOIN _problems "\n" _text)
+    message(FATAL_ERROR "Lua test registration (${_dir}):\n${_text}\n"
+      "Register each suite with add_test (one name per line in BOGGART_LUA_SUITES is the usual way), "
+      "or list a file that is not a suite (a fixture, a shared helper) in the helpers file. "
+      "See docs/testrun.md, \"Registering Lua suites\".")
+  endif()
+endfunction()

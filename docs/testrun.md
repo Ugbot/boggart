@@ -9,6 +9,7 @@ Built so far:
 - the spawn primitive's table form (`proc.start{argv, cwd, env, timeout_s}`);
 - the child environment (`lua/testrun/env.lua`) and the shared secret-name patterns (`lua/secretish.lua`);
 - `verify_cmd.run` running with that environment.
+- registration, labels and the skip code for Boggart's own Lua suites (`cmake/TestRegistration.cmake`).
 
 ## Spawn: `proc.start`
 
@@ -107,6 +108,50 @@ Admission runs through `invoke` with `verify_cmd` as the runner, so only the bou
 A policy that puts `limit` or `quota` obligations (other than `calls`) on `bash` is refused with
 `unsupported_limit` and nothing runs. The bash tool would enforce those itself; `verify_cmd.run` fails closed
 instead of running unbounded.
+
+## Registering Lua suites
+
+Boggart's own tests are `tests/*.lua` files run by ctest as `boggart --eval tests/<name>.lua`. A file that nothing
+runs is a test that cannot fail, so configure checks that every one is accounted for
+(`cmake/TestRegistration.cmake`, called at the end of `CMakeLists.txt`):
+
+- a **suite** is registered as a ctest test with the file's name, usually one `list(APPEND BOGGART_LUA_SUITES <name>)`
+  line;
+- a **helper** (a fixture or shared code that suites load with `dofile`) is listed by file name in
+  `tests/HELPERS.txt`, one per line, `#` for comments;
+- a suite registered only on some hosts (Studio built, UNIX only, a program installed) is declared with
+  `boggart_declare_lua_suites(<name>...)` next to its registration, so configure on other hosts still passes.
+
+Configure fails, naming each file, when a `tests/*.lua` is none of these, when `tests/HELPERS.txt` lists a file
+that does not exist or that is also registered, or when a declared or labelled name has no file.
+
+Every registered Lua suite gets:
+
+| Property | Value |
+|---|---|
+| `SKIP_RETURN_CODE` | `77`: a suite that exits 77 (`os.exit(77)` or `return 77`) is reported Skipped, never Passed or Failed |
+| `LABELS` | `quick;gate` by default: hermetic, no network, no keys, fast |
+|  | `gate` for slow suites (`bench_control_unix`, `proc`, `stream_timeouts`) |
+|  | `live` for probes that need a network, a key or an installed program; these are in neither `quick` nor `gate` |
+
+```sh
+ctest --test-dir build -L quick      # hermetic Lua suites
+ctest --test-dir build -L gate       # quick plus the slow ones
+ctest --test-dir build -N -L live    # list the live probes
+```
+
+A label that matches nothing makes ctest exit 0 with no tests run. A gate must check that tests ran, not only
+the exit code.
+
+Live probes, each skipping with 77 when its precondition is missing:
+
+| Suite | Needs |
+|---|---|
+| `provider_claude_loader` | `BMUX_CLAUDE_PROBE` set to an installed Claude executable; runs its `Setup` hooks, no model turn |
+
+`tests/test_registration.lua` checks all of this: it reads the build tree with `ctest --show-only=json-v1`, and it
+configures a scratch project that includes the same module to show that an unlisted file fails configure and that
+exit 77 is reported Skipped.
 
 ## Limits
 
