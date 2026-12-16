@@ -411,11 +411,41 @@ end
 -- This is an application boundary; trusted installed Lua/native code is privileged.
 local primitive_runners = { ["sys.read"]=util.read_file, ["sys.write"]=util.write_file }
 local primitive_effects={read="read",write="write",listdir="read",stat="read",glob="read",cwd="pure",home="pure",tmpdir="pure",pid="pure",re_find="pure",re_gsub="pure",width="pure",wtake="pure"}
+-- A path realpath cannot resolve may still name a symlink: a dangling link
+-- (its target missing) is lstat-able, and opening it for write creates the
+-- TARGET, wherever that is (BRAIN-46). Walk the prefixes left to right; at the
+-- first one that does not exist nothing below it can be a link, so stop. A
+-- link whose realpath fails is resolved the way the kernel would open it
+-- (perm.resolve_path follows each link component by component), so the gate sees
+-- the target, not the spelling, and refuses one outside the allowed root.
+local function through_dangling_link(path, uv)
+  local absolute=path:sub(1,1)=="/" and path or (uv.cwd().."/"..path)
+  local prefix=""
+  for comp in absolute:gmatch("[^/]+") do
+    prefix=prefix.."/"..comp
+    local st=uv.fs_lstat(prefix)
+    if not st then return nil end
+    if st.type=="link" and not uv.fs_realpath(prefix) then
+      local resolved=require("perm").resolve_path(absolute, uv)
+      return assert(resolved, "unresolvable symlink: "..prefix)
+    end
+  end
+  return nil
+end
 local function canonical(path, create)
   assert(type(path)=="string", "path required")
   local uv=require("uv")
   local resolved=uv.fs_realpath(path)
   if resolved then return resolved end
+  local through=through_dangling_link(path, uv)
+  if through then
+    -- the resolved target must itself be reachable by the effect's rule: its
+    -- parent exists (or, for write, an ancestor does) and is not another link
+    -- realpath cannot follow, so re-run on the target (bounded by perm's
+    -- 40-link cap inside resolve).
+    if through==path then error("unresolvable symlink: "..path) end
+    return canonical(through, create)
+  end
   local parent,base=path:match("^(.*)/([^/]+)$")
   parent=parent or "."; base=base or path
   assert(base~=".." and base~="." and base~="", "invalid path")

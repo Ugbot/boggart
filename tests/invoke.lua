@@ -359,6 +359,33 @@ events.off(swap);path_state.headless=path_headless
 check(swapped_error and not swapped_receipt.dispatched,'write through a parent swapped for a link is refused before dispatch')
 check(not sys.stat(outside..'/deeper'),'and nothing was created outside')
 assert(uv.fs_unlink(swapped))
+-- BRAIN-46: a dangling symlink as the leaf (its target missing) is not
+-- resolvable by realpath, yet opening it for write creates the target. The
+-- gate must see the target: outside the root it is refused for write, edit
+-- and the raw sys.write primitive, and nothing is created; a dangling link
+-- whose target is inside the root still works and writes the target.
+local wpolicy=assert(require("policy").compile{{id="brain46-path",revision=1,
+  capabilities={allow={"read","write","edit","sys.write"}},
+  resources={path={evaluator="prefix",allow={assert(uv.fs_realpath(dir)).."/"}}}}})
+local wctx=invoke.context({state={mode="auto",guards=false,headless="allow"},policy=wpolicy})
+path_state.headless='allow' -- the admitted inside case needs the live headless answer too
+local dangleaf=dir..'/dangleaf';assert(uv.fs_symlink(outside..'/dang.txt',dangleaf))
+local relleaf=dir..'/relleaf';assert(uv.fs_symlink('../brain16-outside/rel.txt',relleaf))
+local dangdir=dir..'/dangdir';assert(uv.fs_symlink(outside..'/newdir',dangdir))
+check(denied(invoke.string(wctx,'write',{path=dangleaf,content='escaped'})),'write through a dangling leaf link to outside is refused')
+check(not sys.stat(outside..'/dang.txt'),'and the outside target was not created')
+check(denied(invoke.string(wctx,'write',{path=relleaf,content='escaped'})),'a relative dangling leaf link to outside is refused')
+check(not sys.stat(outside..'/rel.txt'),'and its target was not created')
+check(denied(invoke.string(wctx,'edit',{path=dangleaf,old_string='a',new_string='b'})),'edit through a dangling leaf link to outside is refused')
+check(denied(invoke.string(wctx,'sys.write',{values=table.pack(dangleaf,'escaped')})),'sys.write through a dangling leaf link to outside is refused')
+check(not sys.stat(outside..'/dang.txt'),'still nothing outside after edit and sys.write')
+check(denied(invoke.string(wctx,'write',{path=dangdir..'/f.txt',content='escaped'})),'write under a dangling directory link to outside is refused')
+check(not sys.stat(outside..'/newdir'),'and the outside directory was not created')
+local inleaf=dir..'/inleaf';assert(uv.fs_symlink(dir..'/target.txt',inleaf))
+check(not denied(invoke.string(wctx,'write',{path=inleaf,content='inside'})),'a dangling leaf link to inside the root is admitted')
+check(require('util').read_file(dir..'/target.txt')=='inside','and the write landed on its target')
+path_state.headless=path_headless
+for _,l in ipairs({dangleaf,relleaf,dangdir,inleaf}) do assert(uv.fs_unlink(l)) end
 assert(uv.fs_unlink(link));sys.rmtree(dir);sys.rmtree(outside)
 print("invoke BRAIN-16: "..passed.." checks passed")
 

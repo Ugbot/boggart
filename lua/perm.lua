@@ -425,7 +425,7 @@ local function resolve(p, uv)
   end
   return "/" .. table.concat(out, "/")
 end
-M.resolve = resolve
+M.resolve_path = resolve  -- (M.resolve, below, answers an approval ask)
 
 local function under(p, root)
   if root == "/" then return true end
