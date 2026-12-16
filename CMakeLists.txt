@@ -1612,6 +1612,18 @@ add_test(NAME runjob
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(runjob PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
 
+# runjob idempotency: a repeated idempotency_key / task_id is replayed or
+# joined, never run twice (the e2e "e2e-1" case); retention (BBONE-29).
+set(_rji_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/runjob_idempotent)
+set(_rji_tmp ${CMAKE_CURRENT_BINARY_DIR}/testtmp/runjob_idempotent)
+file(MAKE_DIRECTORY ${_rji_home} ${_rji_tmp})
+add_test(NAME runjob_idempotent
+  COMMAND ${CMAKE_COMMAND} -E env HOME=${_rji_home} TMPDIR=${_rji_tmp} GIT_CONFIG_NOSYSTEM=1
+    BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+    $<TARGET_FILE:boggart> --eval tests/runjob_idempotent.lua
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(runjob_idempotent PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+
 # threadops: the thread loop (open, bind, diff, commit/push through perm with the
 # default-branch guard, history, a job's session bound at turn start) against a
 # real throwaway repo and a bare origin. Same isolation as thread_worktree.

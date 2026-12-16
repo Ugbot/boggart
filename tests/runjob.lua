@@ -155,8 +155,12 @@ end
 local MODEL = "claude-test-local"
 local WRITER = { mode = "smart", headless = "deny",
                  rules = { write = { ["*"] = "allow" }, edit = { ["*"] = "allow" }, bash = { ["*"] = "allow" } } }
+-- every job its own task id (task-1, task-2, ...): runjob.run replays a
+-- repeated one (tests/runjob_idempotent.lua)
+local tasks = 0
 local function job_opts(srv, extra)
-  local o = { repo = repo, base = "HEAD", prompt = "make the change", task_id = "task-1", env = srv.env, bin = bin,
+  tasks = tasks + 1
+  local o = { repo = repo, base = "HEAD", prompt = "make the change", task_id = "task-" .. tasks, env = srv.env, bin = bin,
               agent = { model = MODEL, perm_base = WRITER } }
   for k, v in pairs(extra or {}) do o[k] = v end
   return o

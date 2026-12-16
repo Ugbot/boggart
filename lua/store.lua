@@ -84,6 +84,24 @@ CREATE INDEX IF NOT EXISTS threads_session ON threads(session_id);
 CREATE INDEX IF NOT EXISTS threads_cwd ON threads(cwd);
 CREATE INDEX IF NOT EXISTS threads_state ON threads(state);
 
+-- runjob's idempotency keys (lua/runjob.lua run): one row per key (the
+-- caller's idempotency_key, else its task_id). state is running while the
+-- first run holds the key (owner_pid/owner_host name it) and done once its
+-- result (JSON) is recorded; a repeat of the key is joined or replayed, never
+-- run twice. fingerprint ties the key to the request it was first used for.
+-- Rows live for runjob.DEDUP_TTL_S and at most runjob.DEDUP_MAX are kept.
+-- Additive, like threads.
+CREATE TABLE IF NOT EXISTS runjob_keys (
+  key TEXT PRIMARY KEY,
+  state TEXT NOT NULL,              -- running|done
+  fingerprint TEXT,
+  thread_id TEXT,
+  owner_pid INTEGER, owner_host TEXT,
+  result TEXT,
+  created INTEGER, updated INTEGER
+);
+CREATE INDEX IF NOT EXISTS runjob_keys_updated ON runjob_keys(updated);
+
 -- The swarm message journal. Rows are written by the C bus (src/lswarm.c);
 -- Lua reads them for /journal views and resume.
 -- Provenance and usage for model-defined tools (paper §17, §24).

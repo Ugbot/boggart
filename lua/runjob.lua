@@ -39,6 +39,18 @@
 --   5. COMMIT on PASS (commit = "pass", the default; "always"; "never") with
 --      Boggart-Thread and Boggart-Task trailers, on the thread's own branch.
 --
+-- Idempotency (run only): o.idempotency_key, else o.task_id, names the job.
+-- A repeat of a key whose first run finished returns that run's recorded
+-- result (same thread, branch, commits) with dedup = "replayed", and starts
+-- no agent. A repeat while the first run is still going -- in this process
+-- or in another one on this host -- waits for it and returns its result with
+-- dedup = "joined". A key's first run that ends without a result (refused at
+-- start, cancelled, past its deadline) releases the key, so a retry runs
+-- fresh; so does a key held by a process that has died. Reusing a key for a
+-- different request (repo, base or prompt) is refused. Keys and results are
+-- rows in the store's runjob_keys table, kept for DEDUP_TTL_S and at most
+-- DEDUP_MAX of them; o.dedup = false skips all of this.
+--
 -- Repos: resolve_repo(spec, policy) admits a local path only when its real
 -- path is inside one of policy.roots, and a URL only when it starts with one
 -- of policy.urls and its path has no dot segment, empty segment, '%', '?',
@@ -68,6 +80,10 @@ M.TEXT_FLUSH_MS = 250
 M.TEXT_FLUSH_BYTES = 2048
 M.DEFAULT_PERM_BASE = { mode = "smart", headless = "deny" }
 M.BRANCH_TRIES = 50                  -- <branch>-2 .. -50 under branch_fallback
+M.DEDUP_TTL_S = 24 * 3600            -- how long a key and its result are kept
+M.DEDUP_MAX = 2000                   -- at most this many finished keys
+M.DEDUP_KEY_MAX = 512                -- longest key accepted
+M.DEDUP_POLL_MS = 100                -- how often a joiner looks at the key
 
 -- A monotonic clock in milliseconds, for o.deadline_ms.
 function M.now_ms() return uv.hrtime() / 1e6 end
@@ -653,11 +669,201 @@ function M.finish(job, o)
   return res
 end
 
+-- ---- idempotency keys -------------------------------------------------------
+-- See the header. A key's row is claimed with one INSERT OR IGNORE, so of two
+-- runs racing for a fresh key exactly one starts; a stale owner's row is taken
+-- over with an UPDATE conditional on the owner it read, so two takers cannot
+-- both win either.
+
+local function kdb()
+  if not bog.db then bog.store.open() end
+  return bog.db
+end
+
+local function hostname()
+  local ok, h = pcall(uv.os_gethostname)
+  return ok and h or "localhost"
+end
+
+local function my_pid()
+  local ok, p = pcall(uv.os_getpid)
+  return ok and p or 0
+end
+
+-- dedup_key(o) -> key | nil (no key), or nil, why for a key that is refused.
+function M.dedup_key(o)
+  if o.dedup == false then return nil end
+  local k = o.idempotency_key
+  if k == nil or k == json.null or k == "" then k = o.task_id end
+  if k == nil or k == json.null or k == "" then return nil end
+  if type(k) == "number" then k = tostring(math.tointeger(k) or k) end
+  if type(k) ~= "string" then return nil, "runjob: idempotency key must be a string" end
+  if #k > M.DEDUP_KEY_MAX then return nil, "runjob: idempotency key longer than " .. M.DEDUP_KEY_MAX .. " bytes" end
+  return k
+end
+
+-- What a key was first used for: the repo, the base and the prompt. Nothing
+-- that differs between two deliveries of one job (task_id, callbacks, env).
+local function fingerprint(o)
+  local s = table.concat({ tostring(o.repo or ""), tostring(o.base or "HEAD"), tostring(o.prompt or "") }, "\0")
+  return sha256(s) or s
+end
+
+local function prune()
+  local now = os.time()
+  local db = kdb()
+  db:run("DELETE FROM runjob_keys WHERE updated < ?", { now - M.DEDUP_TTL_S })
+  db:run("DELETE FROM runjob_keys WHERE state='done' AND key IN (SELECT key FROM runjob_keys "
+    .. "WHERE state='done' ORDER BY updated DESC, key LIMIT -1 OFFSET ?)", { M.DEDUP_MAX })
+end
+
+local function key_row(key)
+  return kdb():query("SELECT key,state,fingerprint,thread_id,owner_pid,owner_host,result,created,updated "
+    .. "FROM runjob_keys WHERE key=?", { key })[1]
+end
+M.key_row = key_row
+
+-- Is the run holding a key still alive? On this host: its pid runs. On
+-- another host it cannot be probed; it is trusted until the row expires.
+-- A key this process holds is alive while the coroutine running it is: one
+-- the scheduler dropped is collected out of this weak table.
+local held = setmetatable({}, { __mode = "v" })
+
+local function owner_alive(row)
+  if row.owner_host == hostname() and row.owner_pid == my_pid() then
+    local co = held[row.key]
+    return co ~= nil and coroutine.status(co) ~= "dead"
+  end
+  if row.owner_host == hostname() then return require("threadstore").pid_alive(row.owner_pid) end
+  return (row.updated or 0) >= os.time() - M.DEDUP_TTL_S
+end
+
+local function decode_result(row)
+  local okd, res = pcall(json.decode, row.result or "")
+  if okd and type(res) == "table" then return res end
+end
+
+-- claim(key, fp) -> "mine" | "done", row | "wait", row | nil, why
+local function claim(key, fp)
+  prune()
+  local now, pid, host = os.time(), my_pid(), hostname()
+  local db = kdb()
+  local r, err = db:run("INSERT OR IGNORE INTO runjob_keys(key,state,fingerprint,owner_pid,owner_host,created,updated) "
+    .. "VALUES(?,?,?,?,?,?,?)", { key, "running", fp, pid, host, now, now })
+  if not r then return nil, "runjob: idempotency store: " .. tostring(err) end
+  if r.changes == 1 then return "mine" end
+  local row = key_row(key)
+  if not row then return claim(key, fp) end            -- released in between
+  if row.fingerprint and row.fingerprint ~= fp then
+    return nil, "runjob: idempotency key " .. key .. " was first used for a different request"
+  end
+  if row.state == "done" then
+    if decode_result(row) then return "done", row end
+    db:run("DELETE FROM runjob_keys WHERE key=? AND state='done'", { key })  -- unreadable: run again
+    return claim(key, fp)
+  end
+  if owner_alive(row) then return "wait", row end
+  -- the holder died: take the key over
+  local u = db:run("UPDATE runjob_keys SET owner_pid=?, owner_host=?, thread_id=NULL, updated=? "
+    .. "WHERE key=? AND state='running' AND COALESCE(owner_pid,-1)=? AND COALESCE(owner_host,'')=?",
+    { pid, host, now, key, row.owner_pid or -1, row.owner_host or "" })
+  if u and u.changes == 1 then return "mine" end
+  return claim(key, fp)
+end
+
+local function mine_clause() return "key=? AND state='running' AND owner_pid=? AND owner_host=?" end
+
+local function key_thread(key, thread_id)
+  kdb():run("UPDATE runjob_keys SET thread_id=?, updated=? WHERE " .. mine_clause(),
+    { thread_id, os.time(), key, my_pid(), hostname() })
+end
+
+local function key_done(key, res)
+  local okj, s = pcall(json.encode, res)
+  if not okj then return M.release_key(key) end
+  kdb():run("UPDATE runjob_keys SET state='done', result=?, thread_id=?, updated=? WHERE " .. mine_clause(),
+    { s, type(res.thread_id) == "string" and res.thread_id or "", os.time(), key, my_pid(), hostname() })
+end
+
+-- release_key(key): give up a key this process holds (its run ended without
+-- a result), so the next run of the key starts fresh.
+function M.release_key(key)
+  kdb():run("DELETE FROM runjob_keys WHERE " .. mine_clause(), { key, my_pid(), hostname() })
+end
+
+-- Wait one poll interval. Under the scheduler this parks the coroutine as a
+-- "proc" waiter with a timer armed, so the loop wakes for it; off a coroutine
+-- it runs the loop until the timer fires (other jobs' handles progress too).
+local function pause_ms(ms)
+  local fired = false
+  local t = uv.new_timer()
+  t:start(ms, 0, function() fired = true end)
+  while not fired do
+    if coroutine.isyieldable() then coroutine.yield("proc", t) else uv.run("once") end
+  end
+  if not uv.is_closing(t) then uv.close(t) end
+end
+
+-- join(key, fp, o) -> "done", row | "mine" | nil, why
+local function join(key, fp, o)
+  while true do
+    if o.deadline_ms and M.now_ms() >= o.deadline_ms then
+      return nil, "timeout"
+    end
+    pause_ms(M.DEDUP_POLL_MS)
+    local st, row = claim(key, fp)
+    if st ~= "wait" then return st, row end
+  end
+end
+
+local function replay(row, how)
+  local res = decode_result(row)
+  res.dedup = how
+  res.idempotency_key = row.key
+  return res
+end
+
+local run_once
+
 -- run(o) -> result | nil, why. start + wait + finish; o.on_job(job) sees the
 -- job first (to wire a cancel). A cancelled job (during the agent turn or
 -- verify, or past o.deadline_ms) returns nil, reason, partial; it made no
--- commit.
+-- commit. A repeated idempotency key is replayed or joined (see the header).
 function M.run(o)
+  local key, kerr = M.dedup_key(o)
+  if kerr then return nil, kerr end
+  if not key then return run_once(o) end
+  local fp = fingerprint(o)
+  local st, row = claim(key, fp)
+  if st == nil then return nil, row end
+  local how = "replayed"
+  if st == "wait" then
+    how = "joined"
+    st, row = join(key, fp, o)
+    if st == nil then return nil, row end
+  end
+  if st == "done" then return replay(row, how) end
+  -- this run holds the key
+  held[key] = coroutine.running()
+  local o2 = {}
+  for k, v in pairs(o) do o2[k] = v end
+  o2.on_job = function(job)
+    pcall(key_thread, key, job.thread_id)
+    if o.on_job then return o.on_job(job) end
+  end
+  local okr, res, why, partial = pcall(run_once, o2)
+  held[key] = nil
+  if not okr then pcall(M.release_key, key); error(res, 0) end
+  if res then
+    res.idempotency_key = key
+    pcall(key_done, key, res)
+  else
+    pcall(M.release_key, key)
+  end
+  return res, why, partial
+end
+
+run_once = function(o)
   local job, err = M.start(o)
   if not job then return nil, err end
   if o.on_job then pcall(o.on_job, job) end
