@@ -347,7 +347,10 @@ function M.call(context, name, args, options)
     end
     local approver
     for _,s in ipairs(states) do
-      if s.approve then approver=s.approve end
+      -- States run root to leaf. A base context (an agent's own perm_base) is
+      -- never routed to an interactive approver, so it drops any approver an
+      -- enclosing invocation set; its own headless policy answers asks.
+      if s.base then approver=nil elseif s.approve then approver=s.approve end
       if s.blocked then return nil,failure("permission_error","enclosing invocation failed") end
       if s.invalid then return nil, failure('permission_error',s.invalid) end
       if s.allow and not require('tools').allowed(s.allow,name) then

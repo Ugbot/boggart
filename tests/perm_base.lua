@@ -251,6 +251,27 @@ do
   ck(not denied(write(rec, ok_path)) and exists(ok_path), "...and may write inside its rules")
 end
 
+-- ---- nested: a profile agent created inside another agent's call context ---
+-- The enclosing (non-based) context carries the human approver; the profile
+-- agent's own headless="deny" must still answer its asks (docs/policy.md).
+do
+  set_global("smart", false)
+  local invoke = require("invoke")
+  local plain = agent{}
+  local inner
+  invoke.with_context(plain.opts.invocation_context, function()
+    inner = agent{ perm_base = { mode = "smart", headless = "deny" } }
+  end)
+  local asked = 0
+  local prev = bog.approve
+  bog.approve = function() asked = asked + 1; return true end
+  local out = write(inner, W .. "/nested.txt")
+  bog.approve = prev
+  ck(denied(out) and not exists(W .. "/nested.txt"),
+    "nested perm_base{smart,deny} agent is refused even with an ancestor approver (got " .. tostring(out) .. ")")
+  ck(asked == 0, "the ancestor's approver was not consulted (calls=" .. asked .. ")")
+end
+
 bog.approve = real_approve
 set_global("smart", false)
 if bog.db then bog.db:close() end
