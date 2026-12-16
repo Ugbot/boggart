@@ -154,11 +154,27 @@ local function commit_files(cwd)
 end
 
 -- ship.commit{cwd, message, paths?, trailers?, thread_id?, agent_id?,
---             session_id?, plan?, timeout_s?} -> {sha, files, branch} | plan | nil, reason
+--             session_id?, model?, coauthor?, plan?, timeout_s?}
+--   -> {sha, files, branch, trailers} | plan | nil, reason
 -- Stages `paths` (default: everything under cwd) with `git add -A -- <paths>`,
--- then `git commit -m <message>`. `trailers` is a list of "Key: value" strings
--- passed as --trailer (the attribution hook: agent/thread/session trailers are
--- filled in by the caller that knows them).
+-- then `git commit -m <message>`.
+--
+-- Traceability (lua/trailers.lua): every commit gets --trailer entries
+--   Co-Authored-By: Boggart (<model>) <noreply@boggart.invalid>
+--     (model = o.model or the active session's; setting commit.coauthor
+--      overrides the identity, '' or o.coauthor=false leaves it out)
+--   Boggart-Thread: <thread_id>    when thread_id is set
+--   Boggart-Agent: <agent_id>      when agent_id is set
+--   Boggart-Session: <session_id>  when session_id is set
+-- followed by any extra single-line "Key: value" strings in `trailers`.
+-- Author and committer are never touched: they stay the repository's identity.
+-- A git that rejects --trailer (older than 2.32) gets the same lines as a
+-- trailer block appended to the message instead (result.trailer_fallback).
+local function unknown_trailer_flag(out)
+  out = tostring(out or "")
+  return out:find("unknown option", 1, true) ~= nil and out:find("trailer", 1, true) ~= nil
+end
+
 function M.commit(o)
   o = o or {}
   local cwd = o.cwd or "."
@@ -184,18 +200,19 @@ function M.commit(o)
 
   local add = { "add", "-A", "--" }
   for _, p in ipairs(paths) do add[#add + 1] = p end
-  local commit = { "commit", "-m", message }
+  local trailers = require("trailers")
+  local lines = trailers.for_commit(o)
   for _, t in ipairs(type(o.trailers) == "table" and o.trailers or {}) do
-    if type(t) == "string" and t ~= "" then
-      commit[#commit + 1] = "--trailer"; commit[#commit + 1] = t
-    end
+    if type(t) == "string" and t ~= "" and not t:find("[%c]") then lines[#lines + 1] = t end
   end
+  local commit = { "commit", "-m", message }
+  for _, a in ipairs(trailers.argv(lines)) do commit[#commit + 1] = a end
 
   if o.plan then
     local files, err = status_files(cwd, paths)
     if not files then return nil, err end
     return { action = "commit", cwd = cwd, branch = branch, files = files,
-             argv = { argv_of(add), argv_of(commit) } }
+             trailers = lines, argv = { argv_of(add), argv_of(commit) } }
   end
 
   local out, code, why = g(cwd, add)
@@ -206,10 +223,17 @@ function M.commit(o)
   if quiet == 0 then return nil, "nothing to commit" end
   -- hooks run here, so this one gets the longer timeout
   out, code, why = g(cwd, commit, net_timeout(o))
+  local fallback = false
+  if out ~= nil and code ~= 0 and #lines > 0 and unknown_trailer_flag(out) then
+    -- git < 2.32: no --trailer. Same lines, as a block at the message's end.
+    fallback = true
+    out, code, why = g(cwd, { "commit", "-m", trailers.append_block(message, lines) }, net_timeout(o))
+  end
   if out == nil then return nil, "git commit failed: " .. tostring(why) end
   if code ~= 0 then return nil, out ~= "" and out or "git commit failed" end
   local sha = g(cwd, { "rev-parse", "HEAD" })
-  return { sha = sha, files = commit_files(cwd), branch = branch, output = out }
+  return { sha = sha, files = commit_files(cwd), branch = branch, output = out,
+           trailers = lines, trailer_fallback = fallback or nil }
 end
 
 -- ---- push: the destination is resolved, never compared as typed -----------

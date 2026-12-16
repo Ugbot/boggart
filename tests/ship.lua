@@ -278,5 +278,121 @@ local tplan = ship.commit{ cwd = repo, message = "x", trailers = { "Agent: a1" }
 local targv = tplan and table.concat(tplan.argv[#tplan.argv], " ") or ""
 ok(targv:find("--trailer Agent: a1", 1, true), "trailers become --trailer argv: " .. targv)
 
+-- ---- traceability trailers (BTEAM-53) ---------------------------------------
+-- Every ship.commit carries Co-Authored-By (the model) plus Boggart-Thread /
+-- Boggart-Agent / Boggart-Session; author and committer stay the repo's own.
+-- These exact keys are read back by review.commits_for_thread and by external
+-- consumers. The settings store is stubbed in memory (kv config.commit.coauthor).
+local trailers = require("trailers")
+local review = require("review")
+local kv = {}
+local real_kv_get = bog.store and bog.store.kv_get
+bog.store = bog.store or {}
+bog.store.kv_get = function(k) return kv[k] end
+
+local function lines_of(text)
+  local set = {}
+  for l in (tostring(text) .. "\n"):gmatch("([^\n]*)\n") do set[l] = true end
+  return set
+end
+local trepo = base .. "/trace"
+sh("mkdir -p " .. shq(trepo) .. " && cd " .. shq(trepo) .. " && git init -q && git symbolic-ref HEAD refs/heads/work"
+  .. " && git config user.name 'Repo Human' && git config user.email human@example.invalid"
+  .. " && git config commit.gpgsign false")
+local function put(name) local h = io.open(trepo .. "/" .. name, "w"); h:write(name, "\n"); h:close() end
+local function last_trailers() return (g(trepo, { "log", "-1", "--format=%(trailers)" })) end
+
+-- the pure builder
+local tl = trailers.for_commit{ model = "m-1", thread_id = "t-9", agent_id = "a-2", session_id = 7 }
+eq(tl[1], "Co-Authored-By: Boggart (m-1) <noreply@boggart.invalid>", "co-author first, naming the model")
+local tset = lines_of(table.concat(tl, "\n"))
+ok(tset["Boggart-Thread: t-9"] and tset["Boggart-Agent: a-2"] and tset["Boggart-Session: 7"],
+   "thread, agent and session trailers built")
+ok(not table.concat(trailers.for_commit{ model = "m", thread_id = "x\nForged: y" }, "|"):find("\n"),
+   "a newline in an id cannot forge a second trailer")
+eq(trailers.append_block("feat: y\n", { "Boggart-Thread: t-2" }), "feat: y\n\nBoggart-Thread: t-2",
+   "fallback block follows a blank line")
+
+-- acceptance 1: thread + session + a Co-Authored-By line
+put("a.txt")
+local t1, t1err = ship.commit{ cwd = trepo, message = "feat: x", thread_id = "t-1", session_id = 4 }
+ok(t1, "traced commit succeeds (" .. tostring(t1err) .. ")")
+local tr1 = lines_of(last_trailers())
+ok(tr1["Boggart-Thread: t-1"], "trailers carry Boggart-Thread: t-1")
+ok(tr1["Boggart-Session: 4"], "trailers carry Boggart-Session: 4")
+local co_line = last_trailers():match("Co%-Authored%-By: Boggart %([^)]+%) <noreply@boggart%.invalid>")
+ok(co_line, "trailers carry a Co-Authored-By line: " .. last_trailers())
+ok(not last_trailers():find("Boggart-Agent", 1, true), "no Boggart-Agent without agent_id")
+local sha_t1 = t1 and t1.sha
+
+-- acceptance 4: author and committer are the repo identity
+eq((g(trepo, { "log", "-1", "--format=%an" })), (g(trepo, { "config", "user.name" })), "author == git config user.name")
+eq((g(trepo, { "log", "-1", "--format=%cn|%ae|%ce" })), "Repo Human|human@example.invalid|human@example.invalid",
+   "committer and emails unchanged")
+
+-- model: explicit, else the active session's
+put("m.txt")
+ship.commit{ cwd = trepo, message = "feat: m", model = "test-model" }
+ok(lines_of(last_trailers())["Co-Authored-By: Boggart (test-model) <noreply@boggart.invalid>"],
+   "opts.model names the co-author")
+local saved_active = bog.active_session
+bog.active_session = function() return { model = "session-model" } end
+eq(trailers.for_commit{}[1], "Co-Authored-By: Boggart (session-model) <noreply@boggart.invalid>",
+   "model defaults to the active session's")
+bog.active_session = saved_active
+
+-- acceptance 2: agent without thread
+put("b.txt")
+local t2, t2err = ship.commit{ cwd = trepo, message = "fix: y", agent_id = "fa-3" }
+ok(t2, "agent commit succeeds (" .. tostring(t2err) .. ")")
+ok(lines_of(last_trailers())["Boggart-Agent: fa-3"], "agent commit carries Boggart-Agent: fa-3")
+ok(not last_trailers():find("Boggart-Thread", 1, true), "and no Boggart-Thread line")
+
+-- acceptance 3: commit.coauthor = '' drops only the co-author
+kv["config.commit.coauthor"] = ""
+put("c.txt")
+local t3, t3err = ship.commit{ cwd = trepo, message = "chore: z", thread_id = "t-3", session_id = 5 }
+ok(t3, "commit with the co-author disabled succeeds (" .. tostring(t3err) .. ")")
+ok(not last_trailers():lower():find("co-authored-by", 1, true), "commit.coauthor='' -> no Co-Authored-By")
+local tr3 = lines_of(last_trailers())
+ok(tr3["Boggart-Thread: t-3"] and tr3["Boggart-Session: 5"], "Boggart-* trailers remain")
+kv["config.commit.coauthor"] = "Bot {model} <bot@example.invalid>"
+eq(trailers.for_commit{ model = "mm" }[1], "Co-Authored-By: Bot mm <bot@example.invalid>",
+   "commit.coauthor is a template over {model}")
+kv["config.commit.coauthor"] = nil
+eq(#trailers.for_commit{ model = "mm", coauthor = false }, 0, "coauthor=false leaves nothing without ids")
+
+-- plan shows the trailers as --trailer argv
+put("p.txt")
+local tp2 = ship.commit{ cwd = trepo, message = "x", thread_id = "t-p", plan = true }
+local pargv = tp2 and table.concat(tp2.argv[#tp2.argv], " ") or ""
+ok(pargv:find("--trailer Boggart-Thread: t-p", 1, true), "plan argv carries the thread trailer: " .. pargv)
+
+-- a git without --trailer: the same lines become a trailer block
+local real_run = ship.run_git
+local saw_flag = false
+ship.run_git = function(dir, args, timeout_s)
+  for _, a in ipairs(args) do
+    if a == "--trailer" then saw_flag = true; return "error: unknown option `trailer'", 129 end
+  end
+  return real_run(dir, args, timeout_s)
+end
+local t4, t4err = ship.commit{ cwd = trepo, message = "feat: old git", thread_id = "t-4", model = "test-model" }
+ship.run_git = real_run
+ok(saw_flag and t4 and t4.trailer_fallback, "falls back when --trailer is rejected (" .. tostring(t4err) .. ")")
+local tr4 = lines_of(last_trailers())
+ok(tr4["Boggart-Thread: t-4"] and tr4["Co-Authored-By: Boggart (test-model) <noreply@boggart.invalid>"],
+   "fallback lines parse as git trailers")
+eq((g(trepo, { "log", "-1", "--format=%s" })), "feat: old git", "fallback keeps the subject")
+
+-- acceptance 5: review.commits_for_thread finds the commit again
+local found = review.commits_for_thread("t-1", trepo)
+eq(#found, 1, "exactly one commit for t-1")
+eq(found[1], sha_t1, "commits_for_thread('t-1') returns that commit's sha")
+eq(#review.commits_for_thread("t-", trepo), 0, "the thread match is exact, not a prefix")
+eq(review.commits_for_thread("t-4", trepo)[1], t4 and t4.sha, "a fallback commit is found too")
+
+bog.store.kv_get = real_kv_get
+
 io.write(string.format("ship: %d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)

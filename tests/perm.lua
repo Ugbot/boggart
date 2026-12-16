@@ -450,7 +450,19 @@ do
   ok(seen and (seen.cwd == root or seen.cwd == "."), "push defaults its cwd to the project root (" .. tostring(seen and seen.cwd) .. ")")
   require("tools").registry.commit.run({ message = "m", cwd = "sub" })
   eq(seen and seen.cwd, "sub", "commit passes the given cwd through")
-  ok(seen and seen.agent_id ~= nil, "a model commit is an agent call")
+  -- BTEAM-53: a model commit names the running scheduler agent and the
+  -- session in its trailers (Boggart-Agent / Boggart-Session), and never a
+  -- placeholder agent id when no scheduler agent is running.
+  local real_sched, real_active = bog.sched, bog.active_session
+  bog.sched = setmetatable({ current = function() return "a7" end }, { __index = real_sched })
+  bog.active_session = function() return { id = 9 } end
+  require("tools").registry.commit.run({ message = "m", cwd = "sub" })
+  eq(seen and seen.agent_id, "a7", "a model commit carries the running agent id")
+  eq(seen and seen.session_id, 9, "and the active session id")
+  bog.sched = setmetatable({ current = function() return nil end }, { __index = real_sched })
+  require("tools").registry.commit.run({ message = "m", cwd = "sub" })
+  eq(seen and seen.agent_id, nil, "no running agent: no placeholder agent id on a commit")
+  bog.sched, bog.active_session = real_sched, real_active
   package.loaded.ship = real_ship
 end
 

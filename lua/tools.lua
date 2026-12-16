@@ -1820,6 +1820,13 @@ local function ship_agent_id()
   local aid = bog and bog.sched and bog.sched.current and bog.sched.current()
   return aid and tostring(aid) or "model"
 end
+-- What a commit's traceability trailers name (lua/trailers.lua): the running
+-- agent when there is one (no placeholder id), and the session the turn runs on.
+local function ship_trace()
+  local aid = bog and bog.sched and bog.sched.current and bog.sched.current()
+  local s = bog and bog.active_session and bog.active_session()
+  return aid and tostring(aid) or nil, s and s.id or nil
+end
 local function ship_opt(p)
   if p == nil or p == json.null then return nil end
   return p
@@ -1853,8 +1860,9 @@ M.register("commit", {
   },
   run = function(a)
     a = type(a) == "table" and a or {}
+    local aid, sid = ship_trace()
     local r, err = require("ship").commit({ cwd = ship_cwd(a), message = a.message,
-      paths = ship_opt(a.paths), plan = a.plan == true, agent_id = ship_agent_id() })
+      paths = ship_opt(a.paths), plan = a.plan == true, agent_id = aid, session_id = sid })
     if not r then return M.err(M.ERR.runtime, "commit: %s", tostring(err)) end
     if a.plan == true then return json.encode(r) end
     return json.encode({ sha = r.sha, branch = r.branch, files = r.files })

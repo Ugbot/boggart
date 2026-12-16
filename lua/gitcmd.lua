@@ -51,7 +51,9 @@ function M.run(name, arg)
     end
     -- argv-only through ship (lua/ship.lua): the message is data, never
     -- shell. A human typed this, so it is not gated and not an agent push.
-    local r, err = ship().commit({ cwd = ".", message = arg })
+    -- The session id rides along as a Boggart-Session trailer (lua/trailers.lua).
+    local s = bog and bog.active_session and bog.active_session()
+    local r, err = ship().commit({ cwd = ".", message = arg, session_id = s and s.id or nil })
     if r then
       local n = #(r.files or {})
       return { text = string.format("[%s %s] %s\n %d file%s changed", tostring(r.branch or "?"),
