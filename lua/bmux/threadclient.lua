@@ -1,0 +1,127 @@
+-- threads/1 client over the native private-UDS transport (BMUX-149, BMUX-158).
+-- One thin call per route of docs/serve-threads-api.md, plus the all-threads
+-- event feed with ?since= replay. Thread work stays on the server: this only
+-- asks for it. Callbacks are callback(problem|nil, value, status), where a
+-- problem is {message, code?, status?, kind}.
+local Native = require 'terminal.client'
+local M = {}; local Client = {}; Client.__index = Client
+
+local function valid_id(id) return type(id) == 'string' and #id <= 40 and id:match('^t_[2-7a-z]+$') ~= nil end
+M.valid_id = valid_id
+
+function M.new(opts)
+  return setmetatable({ transport = Native.new { socket = opts.socket, token = opts.token, timeout_ms = opts.timeout_ms or 15000 },
+    since = 0, epoch = nil, status = 'new' }, Client)
+end
+
+-- The server's {error, code} replaces the transport's generic refusal text.
+local function wrap(callback)
+  return function(why, value, status)
+    if why then
+      local r = type(why.response) == 'table' and why.response or nil
+      if r and type(r.error) == 'string' then why.message = r.error:sub(1, 1024) end
+      if r and type(r.code) == 'string' then why.code = r.code end
+      why.status = why.status or status
+    end
+    callback(why, value, status)
+  end
+end
+
+function Client:request(method, path, body, callback)
+  callback = callback or function() end
+  if self.closed then callback({ kind = 'closed', message = 'thread client closed' }); return end
+  return self.transport:request(method, path, body, wrap(callback))
+end
+
+local function need(id, callback)
+  if valid_id(id) then return true end
+  callback({ kind = 'request', message = 'invalid thread id' }); return false
+end
+
+function Client:list(callback, view) return self:request('GET', '/threads?view=' .. (view or 'active'), nil, callback) end
+function Client:get(id, callback) if need(id, callback) then return self:request('GET', '/threads/' .. id, nil, callback) end end
+function Client:create(fields, callback) return self:request('POST', '/threads', fields, callback) end
+function Client:prompt(id, text, callback, approvals)
+  if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/prompt', { text = text, approvals = approvals or 'park' }, callback) end
+end
+function Client:cancel(id, callback) if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/cancel', {}, callback) end end
+function Client:diff(id, callback, max_bytes)
+  if need(id, callback) then
+    return self:request('GET', '/threads/' .. id .. '/diff?format=patch&max_bytes=' .. math.tointeger(max_bytes or 262144), nil, callback)
+  end
+end
+function Client:approvals(id, callback) if need(id, callback) then return self:request('GET', '/threads/' .. id .. '/approvals', nil, callback) end end
+function Client:decide(id, request_id, decision, callback)
+  if not need(id, callback) then return end
+  if type(request_id) ~= 'string' or #request_id > 128 or not request_id:match('^[%w_%-:]+$') then
+    callback({ kind = 'request', message = 'invalid approval request id' }); return
+  end
+  local rid = request_id:gsub(':', '%%3A')
+  return self:request('POST', '/threads/' .. id .. '/approvals/' .. rid, { decision = decision }, callback)
+end
+function Client:commit(id, message, callback)
+  if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/commit', { message = message, confirm = true }, callback) end
+end
+function Client:push(id, callback)
+  if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/push', { confirm = true }, callback) end
+end
+function Client:pr(id, fields, callback)
+  if not need(id, callback) then return end
+  local body = { confirm = true }
+  for k, v in pairs(fields or {}) do body[k] = v end
+  return self:request('POST', '/threads/' .. id .. '/pr', body, callback)
+end
+function Client:op(id, op, callback)
+  if need(id, callback) then return self:request('GET', '/threads/' .. id .. '/ops/' .. tostring(op):gsub('[^%w_]', ''), nil, callback) end
+end
+function Client:remove(id, discard, callback)
+  if need(id, callback) then return self:request('DELETE', '/threads/' .. id .. (discard and '?discard=1' or ''), nil, callback) end
+end
+
+-- watch(on_event, on_status): the all-threads SSE feed. on_event(envelope)
+-- for every event newer than what was seen; on_reset() when the server's
+-- epoch changed or the replay had a gap (refetch state). Reconnect is
+-- explicit (watch again); nothing is replayed twice.
+function Client:watch(handlers)
+  if self.closed or self.feed then return end
+  self.status = 'connecting'
+  local json = require 'json'
+  local feed
+  feed = self.transport:request('GET', '/threads/events?since=' .. math.tointeger(self.since), nil, function(why)
+    if self.feed == feed then self.feed = nil end
+    self.status = 'disconnected'; self.error = why
+    if handlers.on_status then handlers.on_status(self.status, why) end
+  end, function(event, raw)
+    local okj, v = pcall(json.decode, raw)
+    if not okj or type(v) ~= 'table' then return end
+    if v.type == 'replay' then
+      local reset = (self.epoch and self.epoch ~= v.epoch) or v.gap == true
+      if self.epoch ~= v.epoch then self.since = 0 end
+      self.epoch = v.epoch
+      self.status = 'live'
+      if handlers.on_status then handlers.on_status(self.status) end
+      if reset and handlers.on_reset then handlers.on_reset() end
+      for _, e in ipairs(type(v.events) == 'table' and v.events or {}) do
+        if type(e) == 'table' and type(e.seq) == 'number' and e.seq > self.since then
+          self.since = e.seq; handlers.on_event(e)
+        end
+      end
+      if type(v.last_seq) == 'number' and v.last_seq > self.since then self.since = v.last_seq end
+      return
+    end
+    if type(v.seq) == 'number' and v.seq <= self.since then return end
+    if type(v.seq) == 'number' then self.since = v.seq end
+    handlers.on_event(v)
+  end)
+  if not feed.done then self.feed = feed end
+  return feed
+end
+
+function Client:close()
+  if self.closed then return end
+  self.closed = true
+  if self.feed then self.feed:cancel(); self.feed = nil end
+  self.transport:close()
+end
+
+return M

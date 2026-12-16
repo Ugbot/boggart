@@ -1,0 +1,212 @@
+-- Thread view model for every surface that lists threads (BMUX-43, BMUX-149,
+-- BMUX-192). Pure functions over the threads/1 JSON (docs/serve-threads-api.md):
+-- no terminal, no transport, no clock. The bmux cTUI paints these rows and
+-- lines; Studio can paint the same ones, so the two cannot drift.
+--
+--   rows(threads)              sidebar rows with their badges
+--   row_text(row, width)       one sidebar line, never wider than width cells
+--   parse_patch(patch)         files with their hunks, from a unified diff
+--   diff_lines(diff)           the diff panel: file list, then every hunk
+--   turn_lines(log)            the live turn pane from thread events
+local M = {}
+
+local function cells(s) return sys.cell_width(s) end
+local function take(s, w) if w <= 0 then return "" end return sys.cell_take(s, w) end
+local function str(v) return type(v) == "string" and v or nil end
+local function num(v) return type(v) == "number" and v or nil end
+-- Control bytes never reach the canvas from server text.
+local function clean(s) return (tostring(s or ""):gsub("[%z\1-\8\11-\31\127]", "?")) end
+
+M.GLYPH = { draft = ".", running = "*", idle = " ", waiting = "?", done = "=", archived = "a", removed = "x" }
+
+-- rows(threads) -> {{id, title, state, branch, glyph, badges = {...}, ...}}
+-- Badges, in order: running turn, pending approvals, diff stat, dirty, PR.
+function M.rows(threads)
+  local out = {}
+  for _, t in ipairs(type(threads) == "table" and threads or {}) do
+    if type(t) == "table" and str(t.id) then
+      local turn = type(t.active_turn) == "table" and t.active_turn or nil
+      local diff = type(t.diff) == "table" and t.diff or nil
+      local prs = type(t.prs) == "table" and t.prs or {}
+      local pr = prs[#prs]
+      local row = {
+        id = t.id, title = clean(str(t.title) or t.id), state = str(t.state) or "?",
+        branch = clean(str(t.branch) or ""), repo = str(t.repo), cwd = str(t.cwd), sid = t.sid,
+        pinned = t.pinned == true, dirty = t.dirty == true, dirty_known = type(t.dirty) == "boolean",
+        pending = math.tointeger(num(t.pending_approvals) or 0) or 0,
+        turn = turn and str(turn.state) or nil,
+        op = type(t.op) == "table" and str(t.op.kind) or nil,
+        files = diff and math.tointeger(num(diff.files)), added = diff and math.tointeger(num(diff.added)),
+        removed = diff and math.tointeger(num(diff.removed)),
+        pr = type(pr) == "table" and { number = math.tointeger(num(pr.number)), url = str(pr.url), state = str(pr.state) } or nil,
+        prs = #prs,
+      }
+      local state = row.turn == "running" and "running" or row.turn == "queued" and "queued" or row.state
+      row.glyph = M.GLYPH[state] or (state == "queued" and "~") or " "
+      local b = {}
+      if row.turn then b[#b + 1] = row.turn end
+      if row.op then b[#b + 1] = row.op .. "..." end
+      if row.pending > 0 then b[#b + 1] = "!" .. row.pending end
+      if row.files then b[#b + 1] = "+" .. (row.added or 0) .. " -" .. (row.removed or 0) end
+      if row.dirty then b[#b + 1] = "*" end
+      if row.pr and row.pr.number then b[#b + 1] = "#" .. row.pr.number end
+      row.badges = b
+      out[#out + 1] = row
+    end
+  end
+  return out
+end
+
+-- row_text(row, width) -> text. The title gives way first; the badges stay
+-- while they fit, so a narrow sidebar still shows approvals and the diff.
+function M.row_text(row, width)
+  if width <= 0 then return "" end
+  local badges = table.concat(row.badges or {}, " ")
+  local head = row.glyph .. (row.pinned and "^" or " ")
+  local room = width - cells(head)
+  if room <= 0 then return take(head, width) end
+  local tail = badges ~= "" and (" " .. badges) or ""
+  if cells(tail) > room - 4 then tail = take(tail, math.max(0, room - 4)) end
+  local title = take(row.title, room - cells(tail))
+  return head .. title .. string.rep(" ", math.max(0, room - cells(title) - cells(tail))) .. tail
+end
+
+-- detail_text(row, width): the second line, branch and state.
+function M.detail_text(row, width)
+  local s = "  " .. row.branch .. "  " .. row.state .. (row.pr and row.pr.url and ("  " .. row.pr.url) or "")
+  return take(s, width)
+end
+
+-- parse_patch(patch) -> {{path, header = {...}, hunks = {{header, lines}}}}
+function M.parse_patch(patch)
+  local files, file, hunk = {}, nil, nil
+  for line in (tostring(patch or "") .. "\n"):gmatch("(.-)\r?\n") do
+    local a, b = line:match("^diff %-%-git a/(.-) b/(.+)$")
+    if a then
+      file = { path = b, old_path = a ~= b and a or nil, header = { line }, hunks = {} }
+      files[#files + 1] = file; hunk = nil
+    elseif file and line:match("^@@ ") then
+      hunk = { header = line, lines = {} }
+      file.hunks[#file.hunks + 1] = hunk
+    elseif hunk then
+      hunk.lines[#hunk.lines + 1] = line
+    elseif file then
+      file.header[#file.header + 1] = line
+    end
+  end
+  -- a trailing empty context line is the split's artefact, not the patch's
+  for _, f in ipairs(files) do
+    local h = f.hunks[#f.hunks]
+    if h and h.lines[#h.lines] == "" then h.lines[#h.lines] = nil end
+  end
+  return files
+end
+
+-- diff_lines(diff) -> lines, index
+-- diff is a GET /threads/:id/diff body. lines are {text, kind, file} with
+-- kind file|meta|hunk|add|del|ctx|note; index.files[i] is the first line of
+-- file i's hunks, so [ and ] can jump between files.
+function M.diff_lines(diff)
+  local lines, index = {}, { files = {}, list = {} }
+  local function add(text, kind, file) lines[#lines + 1] = { text = clean(text), kind = kind, file = file } end
+  if type(diff) ~= "table" then add("No diff loaded.", "note"); return lines, index end
+  local files = type(diff.files) == "table" and diff.files or {}
+  add(string.format("%d file%s  +%d -%d  against %s", #files, #files == 1 and "" or "s",
+    math.tointeger(num(diff.added) or 0) or 0, math.tointeger(num(diff.removed) or 0) or 0,
+    tostring(str(diff.merge_base) or "?"):sub(1, 12)), "meta")
+  for i, f in ipairs(files) do
+    index.list[i] = #lines + 1
+    add(string.format("  %s %s%s  +%s -%s", str(f.status) or "?", str(f.path) or "?",
+      f.old_path and (" (from " .. f.old_path .. ")") or "", tostring(f.added or 0), tostring(f.removed or 0)), "file", i)
+  end
+  if #files == 0 then add("  no changes against the base", "note") end
+  local parsed = M.parse_patch(diff.patch)
+  local order = {}
+  for i, f in ipairs(files) do order[str(f.path) or ""] = i end
+  for _, pf in ipairs(parsed) do
+    local fi = order[pf.path]
+    add("", "ctx")
+    index.files[#index.files + 1] = #lines + 1
+    add("== " .. pf.path, "file", fi)
+    if #pf.hunks == 0 then add("  (binary or mode change)", "note", fi) end
+    for _, h in ipairs(pf.hunks) do
+      add(h.header, "hunk", fi)
+      for _, l in ipairs(h.lines) do
+        local c = l:sub(1, 1)
+        add(l, c == "+" and "add" or c == "-" and "del" or c == "\\" and "note" or "ctx", fi)
+      end
+    end
+  end
+  if diff.truncated then add("... patch truncated (max_bytes)", "note") end
+  return lines, index
+end
+
+-- find(lines, text, from) -> index of the next line containing text, wrapping
+function M.find(lines, text, from)
+  if type(text) ~= "string" or text == "" or #lines == 0 then return nil end
+  from = from or 0
+  for k = 1, #lines do
+    local i = (from + k - 1) % #lines + 1
+    if lines[i].text:find(text, 1, true) then return i end
+  end
+  return nil
+end
+
+-- turn_lines(log) -> {{text, kind}}
+-- log is a list of event envelopes ({event, data}) plus local entries
+-- ({event = "local:prompt", data = {text}}), oldest first. Streamed text is
+-- joined into paragraphs and split on newlines.
+local function summary(input)
+  if type(input) ~= "table" then return "" end
+  local v = input.path or input.file_path or input.command or input.pattern or input.url
+  return v and clean(tostring(v)):sub(1, 200) or ""
+end
+function M.turn_lines(log)
+  local out, para = {}, nil
+  local function push(text, kind)
+    para = nil
+    for piece in (clean(text) .. "\n"):gmatch("(.-)\n") do out[#out + 1] = { text = piece, kind = kind } end
+  end
+  for _, e in ipairs(type(log) == "table" and log or {}) do
+    local name, d = e.event, type(e.data) == "table" and e.data or {}
+    if name == "turn:text" and type(d.text) == "string" then
+      local text = d.text:gsub("[%z\1-\8\11-\31\127]", "?")
+      if not para then para = { text = "", kind = "text" }; out[#out + 1] = para end
+      local first, rest = text:match("^([^\n]*)\n?(.*)$")
+      para.text = para.text .. first
+      if text:find("\n") then
+        for piece in (rest .. "\n"):gmatch("(.-)\n") do para = { text = piece, kind = "text" }; out[#out + 1] = para end
+      end
+    elseif name == "local:prompt" then push("> " .. tostring(d.text or ""), "prompt")
+    elseif name == "thread:turn_queued" then push("-- turn queued", "meta")
+    elseif name == "thread:turn_start" then push("-- turn started", "meta")
+    elseif name == "thread:turn_end" then
+      local t = type(d.turn) == "table" and d.turn or {}
+      push("-- turn " .. tostring(t.state or "ended") .. (t.error and (": " .. tostring(t.error)) or ""), "meta")
+    elseif name == "tool:before" then push("  tool " .. tostring(d.name or "?") .. " " .. summary(d.input), "tool")
+    elseif name == "tool:result" then
+      push("    " .. (d.ok == false and "error " or "ok ") .. tostring(d.preview or ""):gsub("\n", " "):sub(1, 160), d.ok == false and "error" or "tool")
+    elseif name == "tool:refused" then push("    refused: " .. tostring(d.reason or ""):gsub("\n", " "):sub(1, 160), "error")
+    elseif name == "permission:ask" then
+      push("! approval needed: " .. tostring(d.tool or "?") .. " " .. tostring(d.summary or summary(d.input)) .. "  (a approve, r deny)", "ask")
+    elseif name == "permission:resolved" then
+      push("  approval " .. tostring(d.decision or "?") .. (d.reason and (" (" .. tostring(d.reason) .. ")") or ""), "meta")
+    elseif name == "thread:approval_expired" then push("  approval expired: " .. tostring(d.reason or ""), "error")
+    elseif name == "thread:committed" then
+      local r = type(d.result) == "table" and d.result or {}
+      push("-- committed " .. tostring(r.sha or ""):sub(1, 12) .. " on " .. tostring(r.branch or ""), "git")
+    elseif name == "thread:pushed" then
+      local r = type(d.result) == "table" and d.result or {}
+      push("-- pushed " .. tostring(r.branch or "") .. " to " .. tostring(r.remote or ""), "git")
+    elseif name == "thread:pr_opened" then
+      local r = type(d.result) == "table" and d.result or {}
+      push("-- pull request " .. tostring(r.url or ""), "git")
+    elseif name == "thread:op_failed" then
+      push("-- " .. tostring(d.kind or "op") .. " failed: " .. tostring(d.error or d.code or ""), "error")
+    elseif name == "turn:error" then push("  error: " .. tostring(d.error or d.message or ""), "error")
+    end
+  end
+  return out
+end
+
+return M

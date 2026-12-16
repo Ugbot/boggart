@@ -173,7 +173,7 @@ local function thread_for_session(sid)
 end
 
 -- Which thread an event on the bus belongs to, or nil.
-local SKIP = { ["thread:commit"] = true, ["thread:push"] = true }  -- re-sent as committed/pushed
+local SKIP = { ["thread:commit"] = true, ["thread:push"] = true, ["thread:pr"] = true }  -- re-sent as committed/pushed/pr_opened
 local function thread_of(name, data)
   if type(data) ~= "table" then return nil end
   if SKIP[name] or name:find("^serve:") or name:find("^swarm:") then return nil end
@@ -246,6 +246,9 @@ local function refresh_dirty(id)
   local proc = require("proc")
   dirty_job[id] = true
   dirty_seq = dirty_seq + 1
+  local od, os_ = dirty[id], diffsum[id]
+  local before_key = (od and tostring(od.dirty) .. ":" .. od.files or "-") .. "|"
+    .. (os_ and (os_.files .. ":" .. os_.added .. ":" .. os_.removed) or "-")
   sched.add("threadapi:dirty:" .. id .. ":" .. dirty_seq, coroutine.create(function()
     local okr, r = pcall(proc.run, { argv = { "git", "-C", row.cwd, "status",
       "--porcelain", "-z", "--untracked-files=all" }, timeout_s = 30 })
@@ -262,6 +265,14 @@ local function refresh_dirty(id)
         sum.base_sha, sum.at = base, os.time()
         diffsum[id] = sum
       end
+    end
+    -- a changed answer is news: clients holding the row refetch it
+    local nd, ns = dirty[id], diffsum[id]
+    local now_key = (nd and tostring(nd.dirty) .. ":" .. nd.files or "-") .. "|"
+      .. (ns and (ns.files .. ":" .. ns.added .. ":" .. ns.removed) or "-")
+    if now_key ~= before_key then
+      local cur = TS().get(id)
+      if cur then bog.events.emit("thread:updated", { thread = T().public(cur) }) end
     end
     local again = dirty_job[id] == "again"
     dirty_job[id] = nil
@@ -297,6 +308,7 @@ local function view(row)
   p.active_turn = turn_view(active[row.id]) or json.null
   p.pending_approvals = #pending_for(row.session_id)
   p.op = op_view(op_of[row.id]) or json.null
+  p.prs = arr(T().prs(row))
   p.last_activity = math.max(tonumber(row.updated) or 0, last_activity[row.id] or 0)
   return p
 end
@@ -391,7 +403,7 @@ local function start_op(row, kind, fn)
     if op_of[row.id] == o then op_of[row.id] = nil end
     if res then
       o.state, o.result = "done", res
-      local ev = kind == "commit" and "thread:committed" or "thread:pushed"
+      local ev = ({ commit = "thread:committed", push = "thread:pushed", pr = "thread:pr_opened" })[kind]
       bog.events.emit(ev, { thread_id = row.id, op = o.id, result = res })
     else
       o.state, o.code, o.error = "failed", c or "internal", tostring(w or c)
@@ -733,6 +745,20 @@ local function routes(C)
       return T().push(row.id, { remote = b.remote, confirmed = b.confirm == true, on_done = on_done })
     end)
   end, "push the thread's branch (never the default branch): {remote?, confirm?} -> 202 {op}")
+
+  R("POST", "/threads/([^/]+)/pr", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    for _, k in ipairs({ "title", "body", "base", "remote" }) do
+      if b[k] ~= nil and type(b[k]) ~= "string" then return err(400, "bad_request", "`" .. k .. "` must be a string") end
+    end
+    return start_op(row, "pr", function(on_done)
+      return T().pr(row.id, { title = b.title, body = b.body, base = b.base, remote = b.remote,
+        confirmed = b.confirm == true, on_done = on_done })
+    end)
+  end, "push the thread's branch and open a pull request with gh: {title?, body?, base?, remote?, confirm?} -> 202 {op}")
 
   R("GET", "/threads/([^/]+)/ops/([%w_]+)", function(req, raw, oid)
     local row, e1, e2, e3 = load(raw)

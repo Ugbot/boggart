@@ -88,6 +88,7 @@ dot segment gets `400`, never a file or another route.
   "active_turn": null,
   "pending_approvals": 0,
   "op": null,
+  "prs": [],
   "last_activity": 1797446591
 }
 ```
@@ -114,6 +115,9 @@ dot segment gets `400`, never a file or another route.
 - `active_turn` is a turn object (see below) or `null`. `op` is the commit or
   push in flight, or `null`.
 - `pending_approvals` counts the asks parked in this thread's session.
+- `prs` lists the pull requests opened from the thread, oldest first, as
+  `{number, url, state, head, base, at}` (stored on the row, so it survives a
+  restart). `state` is what Boggart last knew (`open` when it opened it).
 - `last_activity` is the newer of the row's `updated` and the thread's newest
   event.
 - `GET /threads/:id` adds `recent_turns`, the last 20 finished turns in this
@@ -146,6 +150,7 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | POST | `/threads/:id/approvals/:request_id` | `{decision: "approve"\|"deny"}` | 200 `{api, request_id, decision}` |
 | POST | `/threads/:id/commit` | `{message, confirm?}` | 202 `{accepted, op}` |
 | POST | `/threads/:id/push` | `{remote?, confirm?}` | 202 `{accepted, op}` |
+| POST | `/threads/:id/pr` | `{title?, body?, base?, remote?, confirm?}` | 202 `{accepted, op}` |
 | GET | `/threads/:id/ops/:op` | | 200 `{api, op}` |
 | POST | `/prompt` | `{text, thread}` | same as `POST /threads/:id/prompt` |
 
@@ -254,11 +259,34 @@ the route answers `202 {op}` and the result arrives as:
   branch, sha}`.
 - Op ids are taken only once an op has started, so a refusal (`428`, `403`)
   uses none.
-- the event `thread:committed` or `thread:pushed` (`{thread_id, op, result}`),
-  or `thread:op_failed` (`{thread_id, op, kind, code, error}`).
+- the event `thread:committed`, `thread:pushed` or `thread:pr_opened`
+  (`{thread_id, op, result}`), or `thread:op_failed` (`{thread_id, op, kind,
+  code, error}`).
 
 Every commit carries the trailer `Boggart-Thread: <id>`. A push is never
 forced and sets the upstream.
+
+### Pull requests
+
+`POST /threads/:id/pr` pushes the thread's branch (exactly as `push` does)
+and then opens a pull request from it with the `gh` CLI (`BOGGART_GH` names
+another binary; tests use a fake). gh owns GitHub auth: its keyring login or
+`GH_TOKEN`. It runs as a `proc` child with an argv, never a shell, stdin
+closed, the push environment (no prompts) and a 60 s timeout:
+`gh pr create --head <branch> --base <base> --title <title> --body <body>`.
+
+- The head is the thread's branch, and the default-branch guard applies: a
+  thread on the default branch, `main`, `master` or its own base gets `403`.
+- `base` defaults to the remote's default branch. Head and base must differ.
+- There must be commits since `base_sha`, else `409 conflict` ("nothing to
+  propose").
+- `title` defaults to the subject of the first commit since `base_sha`;
+  `body` to the thread's title, the diff stat and `Boggart-Thread: <id>`.
+- perm is asked about `git push -u <remote> <branch>`, `git push <remote>
+  <branch>` and `gh pr create --head <branch> --base <base>`, with the same
+  `403` / `428` answers as push.
+- The op's `result` is `{url, number, head, base, sha, title}`. The link is
+  added to the thread's `prs` and the thread emits `thread:pr_opened`.
 
 ### Metadata and removal
 
@@ -307,7 +335,11 @@ is running.
 - approvals: `permission:ask`, `permission:resolved`,
   `thread:approval_decided`, `thread:approval_expired`
 - git: `thread:op_started`, `thread:committed`, `thread:pushed`,
-  `thread:op_failed`
+  `thread:pr_opened`, `thread:op_failed`
+
+`thread:updated` is also sent when a background refresh changes the thread's
+`dirty` or `diff` answer, so a client holding the list refetches it instead
+of polling.
 
 The `thread:*` events that carry `thread_id` are also sent on the global
 `GET /events` stream, which mirrors the whole bus, so an existing `/events`

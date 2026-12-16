@@ -15,6 +15,8 @@
 --   threadops.diff(id, opts)      review.thread against the thread's base sha
 --   threadops.commit(id, message, opts)   git add -A + commit, Boggart-Thread trailer
 --   threadops.push(id, opts)              push the thread's branch, never the default
+--   threadops.pr(id, opts)                push, then open a pull request with gh;
+--                                         the link is kept on the row (meta.prs)
 --     (both through lua/ship.lua; opts.on_done runs them as a background actor
 --     and answers later, the form for anything on the serve loop)
 --   threadops.history(sid, opts)  a stored transcript as flat, JSON-able items
@@ -397,7 +399,7 @@ function M.shutdown()
   local sched = (bog and bog.sched) or require("sched")
   local n = 0
   for id, job in pairs(inflight) do
-    if job.kind == "push" then
+    if job.kind == "push" or job.kind == "pr" then
       inflight[id] = nil
       if job.actor then pcall(sched.kill, job.actor) end
       n = n + 1
@@ -509,6 +511,129 @@ function M.push(id, opts)
     emit("thread:push", { id = row.id, remote = remote, branch = branch, sha = r.pushed_sha })
     changed(ts().get(row.id))
     return { remote = remote, branch = branch, sha = r.pushed_sha }
+  end)
+end
+
+-- ---- pull requests (BTEAM-54, BMUX-198) ----------------------------------------
+-- pr(id, {title?, body?, base?, remote='origin', confirmed, on_done})
+--   -> {url, number, head, base, sha, title} | nil, code, why
+-- Pushes the thread's branch (as push does, never the default branch) and
+-- opens a pull request from it with the gh CLI. gh owns GitHub auth (keyring,
+-- GH_TOKEN, Enterprise hosts); it runs as a proc child with an argv (no
+-- shell), stdin closed, and a timeout. The PR is recorded on the thread row
+-- (meta.prs, newest last), so every surface lists it. The head is never the
+-- default branch or the thread's base, and there must be commits to propose.
+M.PR_TIMEOUT = 60             -- seconds before an unfinished gh is killed
+M.PRS_KEPT = 20               -- PR links kept per thread
+function M.gh_bin() return os.getenv("BOGGART_GH") or "gh" end
+
+-- The PR links on a row, oldest first (a copy).
+function M.prs(row)
+  local meta = type(row) == "table" and type(row.meta) == "table" and row.meta or {}
+  local out = {}
+  for _, p in ipairs(type(meta.prs) == "table" and meta.prs or {}) do
+    if type(p) == "table" and type(p.url) == "string" then
+      out[#out + 1] = { number = math.tointeger(p.number), url = p.url, state = p.state or "open",
+        head = p.head, base = p.base, at = p.at }
+    end
+  end
+  return out
+end
+
+-- Record a PR link on the thread, replacing one with the same url.
+function M.link_pr(id, link)
+  local row = ts().get(id)
+  if not row then return nil, "not_found", "no thread " .. tostring(id) end
+  local meta = type(row.meta) == "table" and row.meta or {}
+  local list = {}
+  for _, p in ipairs(type(meta.prs) == "table" and meta.prs or {}) do
+    if type(p) == "table" and p.url ~= link.url then list[#list + 1] = p end
+  end
+  list[#list + 1] = link
+  while #list > M.PRS_KEPT do table.remove(list, 1) end
+  meta.prs = list
+  local new, why = ts().set(id, { meta = meta })
+  if not new then return nil, "internal", tostring(why) end
+  return changed(new)
+end
+
+local function pr_base(row, remote, base)
+  if base ~= nil then
+    if type(base) ~= "string" or base == "" or #base > 200 or base:find("[%s%z~^:?*%[\\]") or base:sub(1, 1) == "-" then
+      return nil, "bad_request", "base must be a branch name"
+    end
+    return base
+  end
+  local def = M.default_branch(row.cwd, remote)
+  if def then return def end
+  if row.base and row.base ~= "HEAD" then return row.base end
+  return nil, "bad_request", "no base branch: pass `base`"
+end
+
+function M.pr(id, opts)
+  opts = opts or {}
+  local remote = opts.remote or "origin"
+  if type(remote) ~= "string" or not remote:match("^[%w][%w._-]*$") or #remote > 128 then
+    return nil, "bad_request", "remote must be a remote name"
+  end
+  for _, k in ipairs({ "title", "body" }) do
+    if opts[k] ~= nil and type(opts[k]) ~= "string" then return nil, "bad_request", k .. " must be a string" end
+  end
+  if opts.title and #opts.title > 256 then return nil, "bad_request", "title too long" end
+  if opts.body and #opts.body > 65536 then return nil, "bad_request", "body too long" end
+  local row, code, why = usable(id, true)
+  if not row then return nil, code, why end
+  if inflight[row.id] then return nil, "busy", busy_why(row.id) end
+  local branch, bcode, bwhy = live_branch(row)
+  if not branch then return nil, bcode, bwhy end
+  local g = guarded(row, branch, remote)
+  if g then return nil, "forbidden", "a thread never opens a pull request from " .. g end
+  if not git_out(row.cwd, { "remote", "get-url", remote }) then
+    return nil, "not_found", "no remote " .. remote
+  end
+  local base, becode, bewhy = pr_base(row, remote, opts.base)
+  if not base then return nil, becode, bewhy end
+  if base == branch then return nil, "forbidden", "the head and base of a pull request must differ" end
+  -- what there is to propose: commits on the branch since it left the base
+  local since = row.base_sha or base
+  local count = git_out(row.cwd, { "rev-list", "--count", since .. "..HEAD" })
+  if not count or (tonumber(count) or 0) < 1 then
+    return nil, "conflict", "nothing to propose: " .. branch .. " has no commits since " .. tostring(since):sub(1, 12)
+  end
+  local title = opts.title
+  if not title or not title:find("%S") then
+    title = git_out(row.cwd, { "log", "--reverse", "--format=%s", since .. "..HEAD" })
+    title = title and title:match("^[^\n]+") or row.title or branch
+  end
+  local body = opts.body
+  if not body or not body:find("%S") then
+    local stat = git_out(row.cwd, { "diff", "--stat", since .. "..HEAD" }) or ""
+    body = (row.title and (row.title .. "\n\n") or "") .. (stat ~= "" and ("```\n" .. stat .. "\n```\n\n") or "")
+      .. "Boggart-Thread: " .. row.id
+  end
+  local gh = M.gh_bin()
+  local okg, gcode, gwhy = gate({ "git push -u " .. remote .. " " .. branch,
+    "git push " .. remote .. " " .. branch,
+    "gh pr create --head " .. branch .. " --base " .. base }, opts.confirmed)
+  if not okg then return nil, gcode, gwhy end
+  return run_verb(row.id, "pr", opts, function()
+    local p, perr = require("ship").push{ cwd = row.cwd, remote = remote, branch = branch,
+      thread_id = row.id, timeout_s = M.PUSH_TIMEOUT, tag = "threadops:push:" .. row.id }
+    if not p then return nil, "internal", "git push: " .. tostring(perr) end
+    local okp, r = pcall(require("proc").run, { argv = { gh, "pr", "create", "--head", branch,
+      "--base", base, "--title", title, "--body", body }, cwd = row.cwd,
+      env = require("ship").net_env(row.cwd), timeout_s = M.PR_TIMEOUT, tag = "threadops:push:" .. row.id })
+    if not okp then return nil, "internal", "gh could not start: " .. tostring(r) end
+    if r.timed_out then return nil, "internal", "gh pr create timed out after " .. M.PR_TIMEOUT .. "s (killed)" end
+    local out = tostring(r.out or ""):gsub("%s+$", "")
+    if r.code ~= 0 then return nil, "internal", "gh pr create failed: " .. (out ~= "" and out:sub(1, 2000) or ("exit " .. tostring(r.code))) end
+    local url = out:match("(https?://%S+/pull/%d+)")
+    if not url then return nil, "internal", "gh pr create printed no pull request URL: " .. out:sub(1, 500) end
+    local link = { number = math.tointeger(tonumber(url:match("/pull/(%d+)$"))), url = url, state = "open",
+      head = branch, base = base, at = os.time() }
+    M.link_pr(row.id, link)
+    emit("thread:pr", { id = row.id, url = url, number = link.number })
+    return { url = url, number = link.number, head = branch, base = base, sha = p.pushed_sha, title = title }
   end)
 end
 

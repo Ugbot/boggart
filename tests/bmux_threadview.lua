@@ -1,0 +1,105 @@
+-- bmux.threadview: the thread sidebar rows, diff panel lines and turn pane
+-- lines every surface paints (BMUX-43, BMUX-149, BMUX-192). Pure: no server.
+local View = require 'bmux.threadview'
+local json = require 'json'
+local fails = 0
+local function ck(ok, msg) if not ok then fails = fails + 1; io.write('  FAIL: ', msg, '\n') end; return ok end
+local function eq(a, b, msg) return ck(a == b, string.format('%s (got %s, want %s)', msg, tostring(a), tostring(b))) end
+
+-- rows: badges from the threads/1 object
+local threads = {
+  { id = 't_aaaa', title = 'demo', state = 'idle', branch = 'boggart/demo-aaaa', dirty = true,
+    diff = { files = 2, added = 5, removed = 1 }, pending_approvals = 1, active_turn = json.null,
+    op = json.null, prs = { { number = 7, url = 'https://github.com/o/r/pull/7', state = 'open' } }, pinned = true },
+  { id = 't_bbbb', title = 'a much longer thread title that will not fit in a narrow sidebar at all',
+    state = 'idle', branch = 'boggart/long-bbbb', dirty = json.null, diff = json.null,
+    pending_approvals = 0, active_turn = { id = 3, state = 'running' }, op = json.null, prs = {} },
+  { id = 't_cccc', title = 'esc\27[31mape', state = 'draft', branch = 'x', pending_approvals = 0 },
+  { title = 'no id' },
+}
+local rows = View.rows(threads)
+eq(#rows, 3, 'rows skip entries without an id')
+local a, b, c = rows[1], rows[2], rows[3]
+eq(table.concat(a.badges, ' '), '!1 +5 -1 * #7', 'badges: approvals, diff stat, dirty, PR')
+eq(a.pr.url, 'https://github.com/o/r/pull/7', 'latest PR link kept')
+eq(a.pending, 1, 'pending count')
+eq(b.badges[1], 'running', 'a running turn leads the badges')
+eq(b.glyph, '*', 'running glyph')
+eq(b.dirty_known, false, 'dirty null is unknown, not clean')
+ck(not c.title:find('\27', 1, true), 'control bytes are stripped from titles')
+
+-- row_text: width-invariant, and the badges outlive the title
+for _, r in ipairs(rows) do
+  for w = 0, 90 do
+    local s = View.row_text(r, w)
+    ck(sys.cell_width(s) <= w, 'row_text fits width ' .. w .. ' for ' .. r.id .. ': ' .. s)
+    if w >= 4 then eq(sys.cell_width(s), w, 'row_text pads to width ' .. w .. ' for ' .. r.id) end
+    ck(sys.cell_width(View.detail_text(r, w)) <= w, 'detail_text fits width ' .. w)
+  end
+end
+ck(View.row_text(a, 30):find('!1 +5 -1 * #7', 1, true), 'a 30-cell row keeps every badge: ' .. View.row_text(a, 30))
+ck(View.row_text(b, 24):find('running', 1, true), 'a long title gives way to the badge')
+ck(View.row_text(a, 30):sub(1, 2) == ' ^', 'pinned marker')
+
+-- the diff panel: file list, hunks, untracked file, find, file starts
+local diff = {
+  api = 'threads/1', added = 4, removed = 1, merge_base = '8e2da907aaaabbbbcccc',
+  files = { { path = 'a.txt', status = 'M', added = 1, removed = 1 },
+            { path = 'new.txt', status = 'A', added = 3, removed = 0 } },
+  patch = table.concat({
+    'diff --git a/a.txt b/a.txt', 'index 5626abf..f719efd 100644', '--- a/a.txt', '+++ b/a.txt',
+    '@@ -1 +1 @@', '-one', '+two',
+    'diff --git a/new.txt b/new.txt', 'new file mode 100644', 'index 0000000..2a02d41', '--- /dev/null', '+++ b/new.txt',
+    '@@ -0,0 +1,3 @@', '+x', '+y', '+needle here', '' }, '\n'),
+  truncated = false,
+}
+local files = View.parse_patch(diff.patch)
+eq(#files, 2, 'two files parsed')
+eq(files[2].path, 'new.txt', 'untracked file parsed')
+eq(#files[2].hunks[1].lines, 3, 'hunk lines without the trailing split artefact')
+local lines, index = View.diff_lines(diff)
+ck(lines[1].text:find('2 files  +4 -1  against 8e2da907aaaa', 1, true), 'summary line: ' .. lines[1].text)
+eq(lines[index.list[2]].text, '  A new.txt  +3 -0', 'file list shows the untracked file as A')
+eq(#index.files, 2, 'two file starts for [ and ]')
+eq(lines[index.files[2]].text, '== new.txt', 'file header line')
+local kinds = {}
+for _, l in ipairs(lines) do kinds[l.kind] = (kinds[l.kind] or 0) + 1 end
+eq(kinds.add, 4, 'added lines'); eq(kinds.del, 1, 'removed lines'); eq(kinds.hunk, 2, 'hunk headers')
+local at = View.find(lines, 'needle', 1)
+ck(at and lines[at].text == '+needle here', 'find jumps to the matching hunk line')
+eq(View.find(lines, 'needle', at), at, 'find wraps around')
+eq(View.find(lines, 'absent', 1), nil, 'find misses cleanly')
+local empty = View.diff_lines({ files = {}, added = 0, removed = 0, merge_base = 'abc', patch = '' })
+ck(empty[2].text:find('no changes', 1, true), 'an empty diff says so')
+eq(View.diff_lines(nil)[1].kind, 'note', 'no diff loaded')
+
+-- the turn pane: streamed text joined, tools, approvals, git events
+local log = {
+  { event = 'local:prompt', data = { text = 'write hello' } },
+  { event = 'thread:turn_start', data = {} },
+  { event = 'turn:text', data = { text = 'Writ' } },
+  { event = 'turn:text', data = { text = 'ing now\nsecond' } },
+  { event = 'tool:before', data = { name = 'write', input = { path = 'hello.txt' } } },
+  { event = 'permission:ask', data = { tool = 'write', summary = 'hello.txt', request_id = 'perm:1' } },
+  { event = 'permission:resolved', data = { decision = 'expired', reason = 'timeout' } },
+  { event = 'tool:result', data = { ok = true, preview = 'wrote 3 bytes' } },
+  { event = 'thread:turn_end', data = { turn = { state = 'done' } } },
+  { event = 'thread:committed', data = { result = { sha = 'abcdef1234567890', branch = 'boggart/demo' } } },
+  { event = 'thread:pr_opened', data = { result = { url = 'https://github.com/o/r/pull/7' } } },
+  { event = 'thread:op_failed', data = { kind = 'push', error = 'rejected' } },
+}
+local tl = View.turn_lines(log)
+local text = {}
+for _, l in ipairs(tl) do text[#text + 1] = l.text end
+local joined = table.concat(text, '\n')
+ck(joined:find('> write hello', 1, true), 'local prompt shown')
+ck(joined:find('\nWriting now\nsecond\n', 1, true), 'streamed text joined and split on newlines: ' .. joined)
+ck(joined:find('tool write hello.txt', 1, true), 'tool call shown')
+ck(joined:find('approval needed: write hello.txt', 1, true), 'approval ask shown')
+ck(joined:find('approval expired (timeout)', 1, true), 'expired decision with reason')
+ck(joined:find('committed abcdef123456 on boggart/demo', 1, true), 'commit shown')
+ck(joined:find('pull request https://github.com/o/r/pull/7', 1, true), 'PR shown')
+ck(joined:find('push failed: rejected', 1, true), 'failed op shown')
+
+if fails > 0 then io.write('bmux_threadview: ', fails, ' failure(s)\n'); os.exit(1) end
+io.write('bmux_threadview: ok\n')

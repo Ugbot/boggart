@@ -1675,6 +1675,13 @@ if(NOT WIN32)
       $<TARGET_FILE:boggart> --eval tests/thread_cli.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(thread_cli PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+  # the bmux thread client over serve --socket: diff, commit, PR through a
+  # fake gh, protected-branch refusal, remove with discard (BMUX-158, BTEAM-54)
+  add_test(NAME bmux_threads_client
+    COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
+      $<TARGET_FILE:boggart> --eval tests/bmux_threads_client.lua
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(bmux_threads_client PROPERTIES TIMEOUT 90)
 endif()
 
 # bmux and terminal-server suites: tests/<name>.lua, run with
@@ -1700,6 +1707,7 @@ list(APPEND BOGGART_BMUX_SUITES bmux_ctui_rejoin)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctui_resize)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctui_sessions)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctui_fleet)
+list(APPEND BOGGART_BMUX_SUITES bmux_threadview)
 list(APPEND BOGGART_BMUX_SUITES bmux_server_agents)
 list(APPEND BOGGART_BMUX_SUITES bmux_fleet_client)
 list(APPEND BOGGART_BMUX_SUITES bmux_fleet_source)
