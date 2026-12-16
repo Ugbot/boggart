@@ -348,7 +348,8 @@ end
 -- (uncommitted work included, the old HEAD as parent) is checkpointed to
 -- refs/boggart/<id>/pre-revert-<k>, so a revert can itself be undone. Turns
 -- after n are forgotten: their refs and rows go, and the next turn is n+1.
--- Refused while a turn runs in this thread.
+-- Refused (busy) while the row is running -- a turn here or elsewhere, or a
+-- run job -- and (leased) while another live process holds the thread's lease.
 function M.revert(id, n, opts)
   opts = opts or {}
   local row, code, why = get(id)
@@ -356,8 +357,23 @@ function M.revert(id, n, opts)
   n = math.tointeger(n)
   if not n or n < 0 then return nil, "bad_request", "turn must be an integer >= 0" end
   if busy and current == row.id then return nil, "busy", "a turn is running in this thread" end
-  if row.state == "running" and ts().lease_live(row.id) and current ~= row.id then
-    return nil, "busy", "a turn is running in this thread in another process"
+  -- A running row means something is working in the worktree right now: a
+  -- turn here or in another process, or a run job's child, which marks the
+  -- row running without taking a lease. Resetting under it would delete its
+  -- work, so the state alone refuses, whatever the lease says. (A row left
+  -- running by a process that died is set idle again when serve starts.)
+  if row.state == "running" then
+    return nil, "busy", "thread " .. row.id .. " is running (a turn or a run job is working in "
+      .. "its worktree); revert once it has finished"
+  end
+  -- Another live process holding the lease keeps the whole conversation in
+  -- memory; its next save would bring back the messages cut here. bind()
+  -- refuses this case too. Force does not override it: stop that process.
+  local holder = ts().lease_other(row.id, pid())
+  if holder then
+    return nil, "leased", string.format("thread %s is leased by pid %s on %s; stop that process "
+      .. "(or let its lease expire) before reverting", row.id, tostring(holder.owner_pid),
+      tostring(holder.owner_host))
   end
   if row.state == "removed" or row.state == "archived" then
     return nil, "conflict", "thread " .. row.id .. " is " .. row.state

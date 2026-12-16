@@ -240,6 +240,16 @@ function M.lease_live(id)
   return live(row)
 end
 
+-- lease_other(id, pid) -> {owner_pid, owner_host, lease_until} | nil. The live
+-- lease on the thread when a process other than `pid` on this host holds it.
+function M.lease_other(id, pid)
+  if type(id) ~= "string" then return nil end
+  local row = db():query("SELECT owner_pid,owner_host,lease_until FROM threads WHERE id=?", { id })[1]
+  if not live(row) then return nil end
+  if row.owner_pid == math.tointeger(pid) and row.owner_host == hostname() then return nil end
+  return row
+end
+
 -- lease(id, pid, ttl_s) -> row | nil, err. Takes or renews the lease. Refused
 -- while another process holds a live one. The update is conditional on the
 -- owner columns read, so two takers racing for an expired lease cannot both win.

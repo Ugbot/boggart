@@ -199,6 +199,38 @@ local result_ok, err = xpcall(function()
 
   -- ---- restart --------------------------------------------------------------------
   stop_serve()
+  -- While serve is down, another process takes the thread the way a run job
+  -- does: the row running, its lease held by a live pid (1 always runs).
+  -- serve's start must leave such a row running, and revert must refuse it.
+  local function store_eval(code)
+    local f = root .. "/eval.lua"
+    write_file(f, "local ts = require('threadstore')\nbog.store.open()\n" .. code
+      .. "\nio.write('eval-ok\\n')\n")
+    return sh(string.format("cd %q && %s %q --eval %q", root, env, bin, f))
+  end
+  local ev = store_eval(string.format("ts.set(%q, { state = 'running' })\n"
+    .. "bog.db:run('UPDATE threads SET owner_pid=1, owner_host=?, lease_until=? WHERE id=?', "
+    .. "{ require('uv').os_gethostname(), (os.time() + 600) * 1000, %q })", id, id))
+  ck(ev:find("eval-ok", 1, true), "marked the thread running under another live process [" .. oneline(ev) .. "]")
+  if not start_serve() then return end
+  eq(type(thread(id)) == "table" and thread(id).state, "running", "serve's start leaves a row another live process drives running")
+  s, b = http("POST", "/threads/" .. id .. "/revert", { turn = 1, force = true })
+  eq(s, 409, "revert of a thread another process runs -> 409, even with force")
+  eq(type(b) == "table" and b.code, "busy", "with code busy [" .. oneline(type(b) == "table" and b.error) .. "]")
+  eq(read_file(A.cwd .. "/n3.txt"), "third\n", "and nothing moved")
+  stop_serve()
+  -- idle, still leased by that process: refused as leased
+  ev = store_eval(string.format("ts.set(%q, { state = 'idle' })", id))
+  ck(ev:find("eval-ok", 1, true), "set the thread idle [" .. oneline(ev) .. "]")
+  if not start_serve() then return end
+  s, b = http("POST", "/threads/" .. id .. "/revert", { turn = 1, force = true })
+  eq(s, 409, "revert of a thread another live process holds -> 409")
+  eq(type(b) == "table" and b.code, "leased", "with code leased")
+  eq(read_file(A.cwd .. "/n3.txt"), "third\n", "and nothing moved")
+  stop_serve()
+  ev = store_eval(string.format("bog.db:run('UPDATE threads SET owner_pid=NULL, owner_host=NULL, "
+    .. "lease_until=NULL WHERE id=?', { %q })", id))
+  ck(ev:find("eval-ok", 1, true), "that process let go [" .. oneline(ev) .. "]")
   if not start_serve() then return end
   s, b = http("GET", "/threads/" .. id .. "/turns")
   eq(s == 200 and #b.turns, 5, "turns 0..4 survive the restart")

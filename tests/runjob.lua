@@ -179,8 +179,23 @@ ok(status_clean(), "source repo clean before")
 do
   local srv = server(two_writes("a"))
   local events = {}
-  local res, err = runjob.run(job_opts(srv, { verify = { cmd = "true" }, on_event = function(ev) events[#events + 1] = ev.kind end }))
+  local during   -- the thread row's lease and state while the child works
+  local res, err = runjob.run(job_opts(srv, { verify = { cmd = "true" }, on_event = function(ev)
+    events[#events + 1] = ev.kind
+    if ev.kind == "start" and not during and ev.thread_id then
+      local r = require("threadstore").get(ev.thread_id)
+      during = r and { state = r.state, pid = r.owner_pid, live = require("threadstore").lease_live(r.id) }
+    end
+  end }))
   srv.stop()
+  ok(during ~= nil, "saw the thread row while the child ran")
+  if during then
+    eq(during.state, "running", "the row is running while the child works")
+    eq(during.pid, uv.os_getpid(), "the parent holds the thread's lease while the child works")
+    eq(during.live, true, "and the lease is live")
+  end
+  local after = res and require("threadstore").get(res.thread_id)
+  eq(after and after.owner_pid, nil, "finish releases the lease")
   ok(res ~= nil, "the job ran (" .. tostring(err) .. ")")
   res = res or {}
   ok(type(res.thread_id) == "string" and res.thread_id:match("^t_"), "result names the thread")
@@ -284,6 +299,8 @@ do
   job:cancel("cancelled by test")
   local res, why = job:wait()
   ok(res == nil and why == "cancelled by test", "a cancelled job reports the reason")
+  local crow = require("threadstore").get(job.thread_id)
+  eq(crow and crow.owner_pid, nil, "a cancelled job releases the lease")
   ok(uv.now() - c0 < 4000, "cancel lands within the grace window (" .. (uv.now() - c0) .. " ms)")
   local gone = false
   for _ = 1, 30 do

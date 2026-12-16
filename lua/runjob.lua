@@ -75,6 +75,7 @@ M.TAIL = 4096                        -- bytes of verify output kept
 M.GRACE_MS = 1500                    -- TERM -> KILL for a cancelled child
 M.VERIFY_TIMEOUT = 900
 M.LOG_CAP = 1024 * 1024
+M.LEASE_TTL = 6 * 3600               -- seconds the parent holds the thread's lease (freed on finish or death)
 M.EVENT_MARK = "\30runjob "          -- prefix of a progress line on the child's stdout
 M.TEXT_FLUSH_MS = 250
 M.TEXT_FLUSH_BYTES = 2048
@@ -342,6 +343,12 @@ function M.start(o)
   local meta = row.meta or {}
   meta.runjob = { task_id = o.task_id, started = os.time() }
   ts.set(row.id, { state = "running", meta = meta })
+  -- This process drives the thread until finish: hold its lease, so another
+  -- process (a serve, a bmux, the CLI) neither binds it nor reverts its
+  -- worktree under the child, and a serve start does not mistake the running
+  -- row for one a dead process left behind. The lease frees itself when this
+  -- process dies (threadstore probes the pid).
+  pcall(ts.lease, row.id, select(2, pcall(uv.os_getpid)), M.LEASE_TTL)
   local dir = rundir(row.id)
   sys.mkdir_p(dir)
   local agent = {}
@@ -466,6 +473,8 @@ function Job:wait()
   local raw = read_file(self.spec.result_path)
   local okd, res = pcall(json.decode, raw or "")
   if self.cancelled then
+    -- the child is gone and nothing will finish this job: let the thread go
+    pcall(require("threadstore").release, self.thread_id, select(2, pcall(uv.os_getpid)))
     return nil, self.cancelled, res
   end
   if not (okd and type(res) == "table") then
@@ -666,6 +675,7 @@ function M.finish(job, o)
   res.aborted = job.aborted
   res.ok = agent_ok and res.verdict == "PASS" and not job.aborted
   pcall(ts.set, row.id, { state = res.ok and "done" or "idle" })
+  pcall(ts.release, row.id, select(2, pcall(uv.os_getpid)))
   return res
 end
 

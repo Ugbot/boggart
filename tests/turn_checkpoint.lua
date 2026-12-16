@@ -5,7 +5,9 @@
 --     (sha, head, msg_count), turn 0 at open; a no-op turn reuses the previous
 --     sha; a non-git directory checkpoints nothing and raises nothing
 --   * turn diffs are exact across three turns (each lists only its own files)
---   * revert is refused while the thread's turn runs, refused when it would
+--   * revert is refused while the thread's turn runs, while the row is running
+--     with no lease (a run job's child), while another live process holds the
+--     lease, refused when it would
 --     drop unpushed commits unless forced, and restores files AND conversation
 --     to turn N together, keeping a pre-revert ref to undo it
 --   * the next turn after a revert is N+1, and the rows survive a store
@@ -118,7 +120,15 @@ local result_ok, err = xpcall(function()
   assert(T.bind(t.id))
   turn(t.id, "one", function() write(W .. "/n1.txt", "first\n") end)
   turn(t.id, "two", function() write(W .. "/a.txt", "one\ntwo\n"); write(W .. "/n2.txt", "second\n") end)
-  turn(t.id, "three", nil)   -- changes nothing
+  -- turn three changes nothing: capture what end_turn's checkpoint returned, so
+  -- the reuse is asserted, not inferred from two commits that would hash the
+  -- same anyway when made within the same second
+  local real_cp, cps = T.checkpoint_turn, {}
+  T.checkpoint_turn = function(row) local r, w = real_cp(row); cps[#cps + 1] = r or false; return r, w end
+  turn(t.id, "three", nil)
+  T.checkpoint_turn = real_cp
+  eq(#cps, 1, "turn three took one checkpoint")
+  eq(cps[1] and cps[1].reused, true, "a no-op turn reports the checkpoint as reused")
 
   rows = ts.turns(t.id)
   eq(#rows, 4, "turn rows 0..3")
@@ -159,6 +169,41 @@ local result_ok, err = xpcall(function()
   eq(code, "busy", "as busy")
   T.end_turn()                      -- turn 4, a no-op
   eq(#ts.turns(t.id), 5, "the refused revert changed nothing; turn 4 recorded")
+
+  -- ---- refused while a run job's child works in the worktree ----------------------
+  -- runjob.start marks the row running and takes no lease; the state alone
+  -- must refuse, or reset/clean would run under the child.
+  local msgs_before = #bog.active_session().messages
+  ts.set(t.id, { state = "running" })
+  write(W .. "/agent_wip.txt", "a running agent is writing this\n")
+  local ra, ca, wa = T.revert(t.id, 0, { force = true })
+  eq(ra, nil, "revert refused while the row is running with no lease")
+  eq(ca, "busy", "as busy: " .. tostring(wa))
+  eq(read(W .. "/agent_wip.txt"), "a running agent is writing this\n", "the agent's work is untouched")
+  eq(read(W .. "/n1.txt"), "first\n", "no file moved")
+  eq(#ts.turns(t.id), 5, "no turn row dropped")
+  eq(#bog.active_session().messages, msgs_before, "the conversation is not cut")
+  eq(ts.get(t.id).state, "running", "the state is left as it was")
+  ts.set(t.id, { state = "idle" })
+  os.remove(W .. "/agent_wip.txt")
+
+  -- ---- refused while another live process holds the lease ---------------------------
+  -- That process keeps the whole conversation in memory and would save the cut
+  -- messages back; pid 1 always runs on this host.
+  local host = uv.os_gethostname()
+  bog.db:run("UPDATE threads SET owner_pid=?, owner_host=?, lease_until=? WHERE id=?",
+    { 1, host, (os.time() + 600) * 1000, t.id })
+  ok(ts.lease_live(t.id), "the other process's lease is live")
+  local rb, cb, wb = T.revert(t.id, 0, { force = true })
+  eq(rb, nil, "revert refused while another live process holds the lease")
+  eq(cb, "leased", "as leased: " .. tostring(wb))
+  ok(tostring(wb):find("pid 1", 1, true) ~= nil, "naming the holder")
+  eq(read(W .. "/n1.txt"), "first\n", "no file moved")
+  eq(#ts.turns(t.id), 5, "no turn row dropped")
+  eq(#bog.active_session().messages, msgs_before, "the conversation is not cut")
+  -- once that lease has expired it no longer stands in the way
+  bog.db:run("UPDATE threads SET lease_until=? WHERE id=?", { (os.time() - 5) * 1000, t.id })
+  eq(ts.lease_other(t.id, uv.os_getpid()), nil, "an expired lease is no obstacle")
 
   -- ---- a commit, then the unpushed refusal ---------------------------------------
   turn(t.id, "five", function()

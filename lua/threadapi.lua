@@ -50,6 +50,7 @@ end
 local STATUS = { bad_request = 400, not_found = 404, busy = 409, conflict = 409,
   forbidden = 403, confirm_required = 428, unsupported = 501, internal = 500 }
 STATUS.unpushed = 409
+STATUS.leased = 409
 local function op_err(code, why)
   return err(STATUS[code] or 500, code or "internal", tostring(why or code))
 end
@@ -760,7 +761,7 @@ local function routes(C)
     refresh_dirty(row.id)
     local cur = TS().get(row.id)
     return ok({ api = M.API, revert = res, thread = cur and view(cur) or nil })
-  end, "files and conversation back to turn N together: {turn, force?}; 409 while a turn runs or when unpushed commits would be dropped")
+  end, "files and conversation back to turn N together: {turn, force?}; 409 while a turn or run job runs, while another process holds the thread's lease, or when unpushed commits would be dropped")
 
   R("POST", "/threads/([^/]+)/resume", function(req, raw)
     local row, e1, e2, e3 = load(raw)
@@ -881,13 +882,19 @@ function M.start()
   epoch = (serve and serve.token and serve.token(6)) or tostring(os.time())
   local okl, rows = pcall(TS().list, { state = "running" })
   if okl then
+    -- a row another live process still drives (a run job's parent holds
+    -- its lease) is running for real; only orphans go back to idle
+    local okp, me = pcall(require("uv").os_getpid)
     for _, r in ipairs(rows) do
-      pcall(TS().set, r.id, { state = "idle" })
-      -- the previous process stopped during this thread's turn: say so in its
-      -- turn list rather than leave the turn before it as the last state
-      finished[r.id] = stored_turns(r)
-      remember({ id = "interrupted_" .. os.time(), thread_id = r.id, state = "failed", ok = false,
-        ended_at = os.time(), error = "the serve stopped during this turn" })
+      local okh, holder = pcall(TS().lease_other, r.id, okp and me or nil)
+      if not (okh and holder) then
+        pcall(TS().set, r.id, { state = "idle" })
+        -- the previous process stopped during this thread's turn: say so in
+        -- its turn list rather than leave the turn before it as the last state
+        finished[r.id] = stored_turns(r)
+        remember({ id = "interrupted_" .. os.time(), thread_id = r.id, state = "failed", ok = false,
+          ended_at = os.time(), error = "the serve stopped during this turn" })
+      end
     end
   end
   -- dirty and diff for every live thread, so the first list after a start

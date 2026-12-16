@@ -47,7 +47,8 @@ breaking change gets a new version string, documented here.
 | 404 | `not_found` | no such thread, turn, ask, operation, repo or project |
 | 409 | `turn_active` | the thread already has a queued or running turn |
 | 409 | `no_active_turn` | cancel with nothing to cancel |
-| 409 | `busy` | a commit or push is already running for the thread |
+| 409 | `busy` | a commit or push is already running for the thread; for revert, the thread's row is `running` (a turn here or elsewhere, or a run job) |
+| 409 | `leased` | revert of a thread whose lease another live process holds |
 | 409 | `conflict` | the thread is archived or removed, its worktree is gone, nothing to commit |
 | 409 | `dirty` | DELETE on a worktree with uncommitted changes (no `?discard=1`) |
 | 413 | `too_large` | a prompt over 256 KiB |
@@ -350,7 +351,14 @@ The response's `revert` names it as `safety_ref`/`safety_sha`, with `turn`,
 (the worktree now matches the checkpoint's tree).
 
 Revert refuses with `409 turn_active` while a turn is queued or running in the
-thread, and with `409 busy` while an op runs. When resetting the branch would
+thread, and with `409 busy` while an op runs or while the thread's row is
+`running` for any reason: a turn in another process, or a run job, whose
+child works in the worktree and marks the row running (the run job's parent
+also holds the thread's lease until it finishes). `force` does not override
+this. While another live process holds the thread's lease, even with the
+thread idle, revert refuses with `409 leased`: that process keeps the whole
+conversation in memory, and its next save would bring the cut messages back.
+Stop it, or let its lease expire, first. When resetting the branch would
 drop commits that are on no remote-tracking branch, it refuses with
 `409 unpushed_commits` (`commits` lists them) unless `force: true`. Revert
 never waits for a turn to finish: every wait has a deadline, and this one's
@@ -446,12 +454,14 @@ Thread rows, sessions and worktrees live in the store and on disk, so after a
 restart `GET /threads` lists the same threads with their titles, pinned,
 settled and archived state, history, diff, branch, base and per-turn
 checkpoints (so turn diffs and revert work across a restart). Rows a previous
-process left in `running` are reset to `idle`. `recent_turns` comes back from
-the summaries stored on each row. Pending approval asks are waitpoints in the
-store and are listed again (see Approvals). Active turns, ops, the dirty and
-diff caches and the event logs are in memory: they start empty under a new
-`epoch`. A client that attaches after a restart reads a thread's transcript
-from `history`; the live feed only carries what happens next.
+process left in `running` are reset to `idle`, unless another live process
+still holds the thread's lease (a run job's parent), in which case the row
+stays `running`. `recent_turns` comes back from the summaries stored on each
+row. Pending approval asks are waitpoints in the store and are listed again
+(see Approvals). Active turns, ops, the dirty and diff caches and the event
+logs are in memory: they start empty under a new `epoch`. A client that
+attaches after a restart reads a thread's transcript from `history`; the live
+feed only carries what happens next.
 
 ## Limits in threads/1
 
