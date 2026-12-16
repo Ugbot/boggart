@@ -150,6 +150,75 @@ that need it. That is the whole design: capabilities are values in one small
 language, the model is `eval`, and boggart gets better as more of the language
 is compiled.
 
+## Test suites: core lists and extra directories
+
+A core Lua suite is `tests/<name>.lua`, run by ctest as
+`boggart --eval tests/<name>.lua` from the source directory with its own
+`HOME` under `<build>/testhome/<name>`. CMakeLists.txt keeps the names in two
+lists, one name per line, so branches that add suites append a line each and
+do not conflict:
+
+- `BOGGART_LUA_SUITES`: `list(APPEND BOGGART_LUA_SUITES <name>)`, run with
+  `HOME=testhome/<name>` (plus `USERPROFILE`/`LOCALAPPDATA` on Windows).
+- `BOGGART_BMUX_SUITES`: bmux and terminal-server suites, run with
+  `BOGGART_HOME=testhome/<name>` and a 20 second default timeout.
+
+Per-suite timeouts stay as `set_tests_properties` lines after the loops.
+
+### Extra test directories
+
+A build that layers its own code over the core (an overlay, a distribution, a
+downstream fork) registers its suites without editing CMakeLists.txt:
+
+```sh
+cmake -S . -B build \
+  -DBOGGART_EXTRA_TESTS="/path/to/suites;/path/to/more-suites" \
+  -DBOGGART_EXTRA_LUA_PATH="/path/to/lua"
+ctest --test-dir build -R my_suite
+```
+
+- **`BOGGART_EXTRA_TESTS`** (cache, `;`-separated directories, empty by
+  default; relative paths resolve against the core source directory). Every
+  `<dir>/*.lua` becomes a suite named after the file, run exactly like a core
+  suite: `boggart --eval <absolute path>`, working directory = the core source
+  directory, `HOME=<build>/testhome/<name>`. A name that clashes with an
+  existing test, or a missing directory, stops the configure.
+- **`<dir>/suites.cmake`** (optional) picks the suites when a directory also
+  holds helpers that are not tests. It is included before registration and
+  appends names (file name without `.lua`) to `BOGGART_EXTRA_SUITE_NAMES`;
+  when it exists, only those names register:
+
+  ```cmake
+  list(APPEND BOGGART_EXTRA_SUITE_NAMES my_suite my_other_suite)
+  ```
+
+- **`<dir>/tests.cmake`** (optional) is included after the directory's suites
+  are registered, for test properties:
+
+  ```cmake
+  set_tests_properties(my_suite PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+  set_tests_properties(my_gpu_suite PROPERTIES SKIP_RETURN_CODE 77)
+  ```
+
+  A suite that cannot run on this machine exits 77 (`os.exit(77)`) and, with
+  `SKIP_RETURN_CODE 77`, ctest reports it Skipped rather than failed.
+
+  Both files see the directory as `BOGGART_EXTRA_TEST_DIR`.
+- **`BOGGART_EXTRA_LUA_PATH`** (cache, `;`-separated directories). The extra
+  suites (not the core ones) get `LUA_PATH` and `LUA_PATH_5_5` set to
+  `<dir>/?.lua;<dir>/?/init.lua;...;;`, so `require` finds those modules ahead
+  of the embedded ones; the trailing `;;` keeps Lua's default path. boggart
+  honours the standard Lua variables: the core does not set `LUA_NOENV`, and
+  `lua/boot.lua` only prepends the user overlay (`~/.boggart/lua`) to the path
+  the interpreter built from them.
+
+Fixtures for the hook live in `tests/fixtures/extra_tests` (a passing probe
+plus a `lib/` module for the Lua path) and `tests/fixtures/extra_tests_skip`
+(a suite that exits 77, with `suites.cmake` and `tests.cmake`). They are not
+registered by default; `python3 tests/extra_tests_hook_test.py --build-dir
+build` reconfigures a built tree with them, checks registration, the skip and
+the Lua path, and clears the hooks again.
+
 ## Where to go next
 
 - Authoring templates and the sandbox contract: docs/skills-and-tools.md
