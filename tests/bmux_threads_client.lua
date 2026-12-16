@@ -62,7 +62,9 @@ local ok, err = xpcall(function()
     .. ' BOGGART_GH=' .. q(dir .. '/gh') .. ' GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid'
     .. ' GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid ' .. q(uv.exepath()) .. ' serve --socket ' .. q(socket)
     .. ' > ' .. q(dir .. '/serve.log') .. ' 2>&1', 120)
-  await(function() local i = uv.fs_lstat(socket); return i and i.type == 'socket' end, 'socket')
+  -- serve binds the socket, then makes it private; the client refuses one
+  -- that is not private yet, so wait for the mode too
+  await(function() local i = uv.fs_lstat(socket); return i and i.type == 'socket' and i.mode & 63 == 0 end, 'socket')
   client = Client.new { socket = socket }
 
   -- events arrive on the feed
