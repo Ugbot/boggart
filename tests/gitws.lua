@@ -342,5 +342,151 @@ end
 eq(snapcount(), snap0, "no bog-snap-* temp dirs left behind")
 
 sys.rmtree(droot)
+-- ==== worktrees as task workspaces (BMUX-133) ===================================
+-- A worktree an agent works in must be ON A BRANCH, or its commits belong to
+-- nothing and commit/push/PR need git surgery. git.worktree_add takes an
+-- optional branch and creates it with -b (never -B: an existing branch is an
+-- error, not something to reset), and the model-facing `worktree` tool defaults
+-- to a 'boggart/<name>' task branch unless asked to detach. Runs last: it wraps
+-- the git global and stubs the project module.
+do
+  local function q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+  local function sh(cmd)
+    local p = io.popen(cmd .. " 2>&1")
+    local out = p:read("a"); p:close()
+    return (out:gsub("%s+$", ""))
+  end
+  local function exists(path)
+    local f = io.open(path, "r")
+    if f then f:close(); return true end
+    return sh("test -e " .. q(path) .. " && echo yes || echo no") == "yes"
+  end
+
+  if type(_G.git) ~= "table" or type(git.worktree_add) ~= "function" then
+    io.write("gitws: git capability missing\n"); os.exit(1)
+  end
+
+  -- a throwaway repository with one commit on 'main'
+  local base = os.tmpname()
+  os.remove(base)
+  local repo = base .. "_gitws_repo"
+  local GIT = "git -c user.name=t -c user.email=t@example.invalid "
+  sh("mkdir -p " .. q(repo))
+  sh(GIT .. "-C " .. q(repo) .. " init -q -b main")
+  sh("printf 'one\\n' > " .. q(repo .. "/a.txt"))
+  sh(GIT .. "-C " .. q(repo) .. " add a.txt")
+  sh(GIT .. "-C " .. q(repo) .. " commit -q -m init")
+  local main_sha = sh("git -C " .. q(repo) .. " rev-parse refs/heads/main")
+  ok(#main_sha == 40 or #main_sha == 64, "fixture repo has a commit on main")
+
+  -- 1. the C capability: a branch argument creates that branch with -b
+  local wt = base .. "_gitws_wt"
+  local r1, e1 = git.worktree_add(repo, wt, "HEAD", "task/a")
+  ok(r1, "worktree_add with a branch succeeds (" .. tostring(e1) .. ")")
+  eq(sh("git -C " .. q(wt) .. " rev-parse --abbrev-ref HEAD"), "task/a",
+     "the new worktree is on branch task/a")
+  ok(sh("git -C " .. q(repo) .. " worktree list"):find("[task/a]", 1, true),
+     "git worktree list shows [task/a]")
+
+  -- 1b. without a branch the capability keeps its old detached behaviour
+  local wtd = base .. "_gitws_wtd"
+  ok(git.worktree_add(repo, wtd, "HEAD"), "worktree_add without a branch still works")
+  eq(sh("git -C " .. q(wtd) .. " rev-parse --abbrev-ref HEAD"), "HEAD",
+     "without a branch the worktree is detached")
+
+  -- 1c. an existing branch is refused, never reset
+  local exist_wt = base .. "_gitws_exist"
+  local r1c, e1c = git.worktree_add(repo, exist_wt, "HEAD", "main")
+  ok(r1c == nil and tostring(e1c):find("branch exists: main", 1, true),
+     "an existing branch is refused with 'branch exists' (" .. tostring(e1c) .. ")")
+  ok(not exists(exist_wt), "a refused branch creates no directory")
+
+  -- 5. a commit in the worktree advances task/a and leaves main alone
+  sh("printf 'two\\n' > " .. q(wt .. "/b.txt"))
+  sh(GIT .. "-C " .. q(wt) .. " add b.txt")
+  sh(GIT .. "-C " .. q(wt) .. " commit -q -m work")
+  local task_sha = sh("git -C " .. q(repo) .. " rev-parse refs/heads/task/a")
+  ok(task_sha ~= main_sha and task_sha == sh("git -C " .. q(wt) .. " rev-parse HEAD"),
+     "a commit in the worktree advances refs/heads/task/a")
+  eq(sh("git -C " .. q(repo) .. " rev-parse refs/heads/main"), main_sha,
+     "the main checkout's branch sha is unchanged")
+  eq(sh("git -C " .. q(repo) .. " rev-parse --abbrev-ref HEAD"), "main",
+     "the main checkout stays on main")
+
+  -- ---- the model-facing `worktree` tool ------------------------------------
+  -- gittools works in "." (the project directory); point it at the fixture by
+  -- wrapping the git global so "." means the fixture repository, and keep the
+  -- project-root bookkeeping out of this test's way.
+  local real_git = _G.git
+  _G.git = setmetatable({}, { __index = function(_, k)
+    local f = real_git[k]
+    if type(f) ~= "function" then return f end
+    return function(dir, ...) if dir == "." then dir = repo end; return f(dir, ...) end
+  end })
+  package.loaded.project = { is_global = function() return true end }
+  package.loaded.gittools = nil
+  local gittools = require("gittools")
+  local tool = gittools.tools.worktree
+
+  ok(tool.input_schema.properties.branch and tool.input_schema.properties.branch.type == "string",
+     "the worktree schema has a 'branch' string")
+  ok(tool.input_schema.properties.detach and tool.input_schema.properties.detach.type == "boolean",
+     "the worktree schema has a 'detach' boolean")
+
+  -- 2. no branch given -> boggart/<basename>
+  local wt2 = base .. "_gitws_wt2"
+  local name2 = wt2:match("([^/]+)$")
+  local out2 = tool.run({ op = "add", path = wt2 })
+  eq(sh("git -C " .. q(wt2) .. " rev-parse --abbrev-ref HEAD"), "boggart/" .. name2,
+     "a default task branch boggart/<basename> is created")
+  ok(out2:find("worktree added at " .. wt2 .. " on branch boggart/" .. name2, 1, true),
+     "the reply names the branch (" .. out2 .. ")")
+
+  -- explicit branch through the tool
+  local wt4 = base .. "_gitws_wt4"
+  local out4 = tool.run({ op = "add", path = wt4, branch = "task/b" })
+  ok(out4:find("on branch task/b", 1, true), "an explicit branch is used (" .. out4 .. ")")
+
+  -- 3. an existing branch -> validation error naming it; its sha is unchanged
+  local before = sh("git -C " .. q(repo) .. " rev-parse refs/heads/task/a")
+  local wt5 = base .. "_gitws_wt5"
+  local out3 = tool.run({ op = "add", path = wt5, branch = "task/a", ref = "main" })
+  ok(out3:find("Tool error: [validation_error]", 1, true) and out3:find("task/a", 1, true),
+     "an existing branch is a validation error naming it (" .. out3 .. ")")
+  eq(sh("git -C " .. q(repo) .. " rev-parse refs/heads/task/a"), before,
+     "the existing branch's sha is unchanged")
+  ok(not exists(wt5), "a refused existing branch creates no directory")
+
+  -- 4. detach=true -> detached HEAD
+  local wt3 = base .. "_gitws_wt3"
+  local out5 = tool.run({ op = "add", path = wt3, detach = true })
+  ok(out5:find("worktree added at " .. wt3, 1, true), "detach add succeeds (" .. out5 .. ")")
+  ok(sh("git -C " .. q(repo) .. " worktree list"):find(wt3:match("([^/]+)$") .. "%s+%x+ %(detached HEAD%)"),
+     "detach=true gives (detached HEAD)")
+
+  -- 6. a malformed branch name -> validation error and no directory
+  local wt6 = base .. "_gitws_wt6"
+  local out6 = tool.run({ op = "add", path = wt6, branch = "bad..name" })
+  ok(out6:find("Tool error: [validation_error]", 1, true) and out6:find("bad..name", 1, true),
+     "a malformed branch name is a validation error (" .. out6 .. ")")
+  ok(not exists(wt6), "a malformed branch name creates no directory")
+  local out7 = tool.run({ op = "add", path = wt6, branch = "-x" })
+  ok(out7:find("Tool error: [validation_error]", 1, true), "a branch starting with '-' is refused")
+  ok(not exists(wt6), "a dash branch creates no directory")
+  local out8 = tool.run({ op = "add", path = wt6, branch = "x", detach = true })
+  ok(out8:find("Tool error: [validation_error]", 1, true), "branch and detach together are refused")
+
+  -- remove still works, and branches survive the worktree
+  for _, p in ipairs({ wt2, wt3, wt4 }) do
+    ok(tool.run({ op = "remove", path = p }):find("worktree removed", 1, true), "remove " .. p)
+  end
+  ok(sh("git -C " .. q(repo) .. " show-ref --verify refs/heads/boggart/" .. name2):find(" refs/heads/"),
+     "a task branch outlives its worktree")
+
+  _G.git = real_git
+  for _, p in ipairs({ wt, wtd }) do git.worktree_remove(repo, p) end
+  -- the fixture is left under TMPDIR (rm is not ours to run here); it is small.
+end
+
 io.write(string.format("gitws: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end

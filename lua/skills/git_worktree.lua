@@ -16,9 +16,15 @@ Isolation (worktrees), via the `worktree` tool:
 - Give each concurrent sub-agent its OWN worktree: `worktree op=add path=<dir>`
   makes a separate checkout that cannot collide with the main tree or another
   agent's. Have the child work only inside its worktree.
+- Each worktree is on its own NEW task branch (`branch=<name>`, default
+  `boggart/<dir name>`), so the child's commits land on that branch and can be
+  pushed or turned into a PR as they are; the user's branches do not move. A
+  branch that already exists is refused, never reset: pick another name. Use
+  `detach=true` only for a read-only look where no commits will be made.
 - ALWAYS tear one down when the child is done or has failed: `worktree op=remove
   path=<dir>`. A leaked worktree is a mess for the user. If you added it, you
-  remove it -- including on error.
+  remove it -- including on error. Removing the worktree keeps its branch, so
+  committed work survives the teardown.
 - `worktree op=list` shows what is checked out where.
 - When agents must share ONE tree instead, coordinate with the claim/release
   tools (the shared edit blackboard) so two agents do not write one file at once.
@@ -33,7 +39,7 @@ Checkpoints (undo), via the `checkpoint` / `restore` / `git_diff` tools:
   never clutter the user's history.
 
 Keep the user's own git workflow intact: do not commit to their branches, move
-HEAD, or force-push as part of this skill. Checkpoints and worktrees are yours to
+HEAD, or force-push as part of this skill; commit on the worktree's task branch. Checkpoints and worktrees are yours to
 manage; the user's commits are theirs.
 ]],
   tools = {

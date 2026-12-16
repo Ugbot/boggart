@@ -21,6 +21,16 @@ local function sanitize(label)
   return (label:gsub("[^%w_%-%.]", "_"))
 end
 
+-- The default branch for a worktree at `path`: boggart/<its directory name>,
+-- made ref-safe (no leading dots, no "..", no ".lock" suffix). git still has
+-- the last word through check-ref-format in the C capability.
+local function task_branch(path)
+  local name = sanitize(tostring(path):gsub("/+$", ""):match("([^/]*)$"))
+  name = name:gsub("%.%.+", "_"):gsub("^%.+", ""):gsub("%.lock$", "_lock"):gsub("%.$", "_")
+  if name == "" then name = tostring(os.time()) end
+  return "boggart/" .. name
+end
+
 M.tools = {
   checkpoint = {
     description = "Snapshot the whole working tree (including new files) to a hidden "
@@ -69,13 +79,22 @@ M.tools = {
 
   worktree = {
     description = "Isolate parallel work: op=add makes a separate checkout at 'path' "
-      .. "(from 'ref', default HEAD) that cannot collide with other agents; op=remove "
-      .. "tears one down (always remove what you add); op=list shows current worktrees.",
+      .. "(from 'ref', default HEAD) that cannot collide with other agents, on a NEW "
+      .. "task branch ('branch', default boggart/<directory name>) so its commits can "
+      .. "be pushed and reviewed as they are; an existing branch is refused, never "
+      .. "reset. detach=true creates no branch (a plain checkout of ref, detached at "
+      .. "HEAD by default) for read-only looks. "
+      .. "op=remove tears one down (always remove what you add; the branch stays); "
+      .. "op=list shows current worktrees.",
     input_schema = { type = "object",
       properties = {
         op = { type = "string", description = "add | remove | list" },
         path = { type = "string" },
-        ref = { type = "string" },
+        ref = { type = "string", description = "start point (default HEAD)" },
+        branch = { type = "string",
+          description = "add: the new branch to create (default boggart/<basename of path>)" },
+        detach = { type = "boolean",
+          description = "add: create no branch; a plain checkout of ref (detached for HEAD or a sha)" },
       }, required = { "op" } },
     run = function(a)
       if not have_git() then return "Tool error: [host_capability_error] git capability unavailable" end
@@ -85,8 +104,23 @@ M.tools = {
         return out ~= "" and out or "(no worktrees)"
       elseif a.op == "add" then
         if type(a.path) ~= "string" then return "Tool error: [validation_error] add needs 'path'" end
-        local ok, err = git.worktree_add(repo(), a.path, a.ref or "HEAD")
-        if not ok then return "Tool error: [host_capability_error] " .. tostring(err) end
+        if a.branch ~= nil and type(a.branch) ~= "string" then
+          return "Tool error: [validation_error] 'branch' must be a string"
+        end
+        if a.detach and a.branch then
+          return "Tool error: [validation_error] give 'branch' or detach=true, not both"
+        end
+        local branch = nil
+        if not a.detach then branch = a.branch or task_branch(a.path) end
+        local ok, err = git.worktree_add(repo(), a.path, a.ref or "HEAD", branch)
+        if not ok then
+          err = tostring(err)
+          -- the C capability's policy refusals are the caller's to fix
+          if err:find("^invalid branch name:") or err:find("^branch exists:") then
+            return "Tool error: [validation_error] " .. err
+          end
+          return "Tool error: [host_capability_error] " .. err
+        end
         -- A worktree is another directory this project works in, so it joins
         -- the project's roots. That is what "the worktrees are managed there"
         -- means concretely: one project holding several checkouts, which is
@@ -97,7 +131,8 @@ M.tools = {
           local roots = proj.add_root(nil, a.path)
           if roots then note = "  (now a root of project '" .. proj.current() .. "')" end
         end
-        return "worktree added at " .. a.path .. note
+        if branch then return "worktree added at " .. a.path .. " on branch " .. branch .. note end
+        return "worktree added at " .. a.path .. " (detached at " .. (a.ref or "HEAD") .. ")" .. note
       elseif a.op == "remove" then
         if type(a.path) ~= "string" then return "Tool error: [validation_error] remove needs 'path'" end
         local ok, err = git.worktree_remove(repo(), a.path)

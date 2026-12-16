@@ -577,12 +577,47 @@ static int l_diff_stat(lua_State *L) {
   return 1;
 }
 
-/* git.worktree_add(dir, path, ref?) -> true | nil, err */
+/* Exit code of one git invocation, or -1 if git could not be run. */
+static long git_status(const char *dir, char *const *argv) {
+  gbuf out; long code = -1; memset(&out, 0, sizeof out);
+  int r = git_exec(dir, argv, NULL, &out, &code);
+  free(out.data);
+  return r == 0 ? code : -1;
+}
+
+/* git.worktree_add(dir, path, ref?, branch?) -> true | nil, err
+ * With a branch, the worktree is created ON a new branch (`-b`) starting at
+ * ref, so work done there is committable and pushable as is. Policy: the name
+ * must be a valid branch name, and an existing branch is refused -- never -B,
+ * which would silently reset someone's work. Both checks run before git
+ * touches the filesystem, so a refusal leaves no directory behind. Without a
+ * branch it is plain `git worktree add <path> <ref>` (the old behaviour:
+ * detached unless ref names a branch that is free to check out). The refusal
+ * messages start "invalid branch name:" and "branch exists:" so callers can
+ * tell a bad request from a git failure. */
 static int l_worktree_add(lua_State *L) {
   const char *dir = repo_dir(L, 1);
   const char *path = luaL_checkstring(L, 2);
   const char *ref = luaL_optstring(L, 3, "HEAD");
-  char *argv[] = { "git", "worktree", "add", (char *)path, (char *)ref, NULL };
+  const char *branch = luaL_optstring(L, 4, NULL);
+  if (branch) {
+    char *chk[] = { "git", "check-ref-format", "--branch", (char *)branch, NULL };
+    if (branch[0] == '\0' || branch[0] == '-' || git_status(dir, chk) != 0) {
+      lua_pushnil(L); lua_pushfstring(L, "invalid branch name: %s", branch); return 2;
+    }
+    size_t rl = strlen(branch) + sizeof "refs/heads/";
+    char *refname = (char *)malloc(rl);
+    snprintf(refname, rl, "refs/heads/%s", branch);
+    char *show[] = { "git", "show-ref", "--verify", "--quiet", refname, NULL };
+    long exists = git_status(dir, show);
+    free(refname);
+    if (exists == 0) {
+      lua_pushnil(L); lua_pushfstring(L, "branch exists: %s", branch); return 2;
+    }
+  }
+  char *argv_b[] = { "git", "worktree", "add", "-b", (char *)branch, (char *)path, (char *)ref, NULL };
+  char *argv_d[] = { "git", "worktree", "add", (char *)path, (char *)ref, NULL };
+  char **argv = branch ? argv_b : argv_d;
   gbuf out; long code = -1; memset(&out, 0, sizeof out);
   if (git_exec(dir, argv, NULL, &out, &code) != 0 || code != 0) {
     lua_pushnil(L); lua_pushfstring(L, "worktree add failed: %s", out.data ? out.data : "");
