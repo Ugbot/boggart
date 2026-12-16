@@ -176,6 +176,151 @@ local result_ok, err = xpcall(function()
   eq(sh("git -C " .. q(bare) .. " rev-parse refs/heads/" .. t.branch), p.sha, "the remote has the branch at the commit")
   eq(sh("git -C " .. q(bare) .. " log -1 --format=%s main"), "init", "the remote's main is untouched")
 
+  -- ---- every command a compound op runs is asked --------------------------------
+  do local f = assert(io.open(t.cwd .. "/d.txt", "w")); f:write("d\n"); f:close() end
+  perm.rules = { bash = { ["git add*"] = "deny" } }
+  local _, adcode = T.commit(t.id, "Add d", { confirmed = true })
+  eq(adcode, "forbidden", "a deny on git add refuses the commit (it stages with add -A)")
+  perm.rules = { bash = { ["git push origin*"] = "deny" } }
+  local _, podcode = T.push(t.id, { confirmed = true })
+  eq(podcode, "forbidden", "a deny written as `git push origin*` refuses the push")
+  perm.rules = {}
+  os.remove(t.cwd .. "/d.txt")
+
+  -- ---- push never holds the loop, never prompts, and is killed on a timeout ------
+  -- A remote that accepts the connection and never says a word: the real ssh
+  -- connects to a listener in this process and waits for a banner that never
+  -- comes, the way a wedged host behaves.
+  if package.config:sub(1, 1) == "/" and select(2, sh("command -v ssh")) == 0 then
+    local ship, sched = require("ship"), require("sched")
+    local server = uv.new_tcp()
+    assert(uv.tcp_bind(server, "127.0.0.1", 0))
+    local held = {}
+    assert(uv.listen(server, 16, function()
+      local c = uv.new_tcp(); uv.accept(server, c); held[#held + 1] = c
+    end))
+    local port = uv.tcp_getsockname(server).port
+    local tag = "hang-" .. tostring(math.random(1, 1e9))
+    local old_ssh = os.getenv("GIT_SSH_COMMAND")
+    uv.os_unsetenv("GIT_SSH_COMMAND")
+    sh("git -C " .. q(t.cwd) .. " remote add slow ssh://git@127.0.0.1:" .. port .. "/" .. tag .. ".git")
+
+    local env = ship.net_env(t.cwd)
+    eq(env.GIT_TERMINAL_PROMPT, "0", "push env: no terminal credential prompt")
+    ok((env.GIT_SSH_COMMAND or ""):find("BatchMode=yes", 1, true) ~= nil, "push env: ssh in BatchMode")
+    ok((env.GIT_SSH_COMMAND or ""):find("ConnectTimeout=", 1, true) ~= nil, "push env: ssh connect timeout")
+    uv.os_setenv("GIT_DIR", "/nonexistent")
+    eq(ship.net_env(t.cwd).GIT_DIR, nil, "push env: a repo-redirecting variable is dropped")
+    uv.os_unsetenv("GIT_DIR")
+    uv.os_setenv("GIT_SSH_COMMAND", "ssh -i mykey")
+    eq(ship.net_env(t.cwd).GIT_SSH_COMMAND, "ssh -i mykey", "push env: the user's own ssh command is kept")
+    uv.os_unsetenv("GIT_SSH_COMMAND")
+
+    local function alive() return select(2, sh("pgrep -f " .. q(tag))) == 0 end
+    -- Turn the loop and the scheduler the way serve does.
+    local function drive(limit_ms, until_fn)
+      uv.update_time()
+      local t0 = uv.now()
+      while not until_fn() and uv.now() - t0 < limit_ms do
+        if sched.count() > 0 then sched.step(true) else uv.run("once") end
+        uv.update_time()
+      end
+      return uv.now() - t0
+    end
+
+    local saved_timeout = T.PUSH_TIMEOUT
+    T.PUSH_TIMEOUT = 2
+    -- The loop is measured by the longest gap between ticks of a 20 ms timer:
+    -- a push on the caller's stack would make one gap as long as the push.
+    local ticks, last_tick, max_gap = 0, uv.now(), 0
+    local ticker = uv.new_timer()
+    uv.timer_start(ticker, 20, 20, function()
+      uv.update_time()
+      local now = uv.now()
+      ticks = ticks + 1
+      if now - last_tick > max_gap then max_gap = now - last_tick end
+      last_tick = now
+    end)
+
+    -- inside a loop callback the waiting form would deadlock: refused
+    local cb_code, cb_why
+    local once = uv.new_timer()
+    uv.timer_start(once, 0, 0, function()
+      local _, c2, w2 = T.push(t.id, { remote = "slow", confirmed = true }); cb_code, cb_why = c2, w2
+    end)
+    drive(2000, function() return cb_code ~= nil end)
+    uv.close(once)
+    eq(cb_code, "internal", "the waiting form is refused inside a loop callback")
+    ok(tostring(cb_why):find("on_done", 1, true) ~= nil, "and says to pass on_done (" .. tostring(cb_why) .. ")")
+
+    local got
+    uv.update_time()
+    local t0 = uv.now()
+    local pend = T.push(t.id, { remote = "slow", confirmed = true,
+      on_done = function(r, c, w) got = { r = r, c = c, w = w } end })
+    uv.update_time()
+    ok(uv.now() - t0 < 1000, "push with on_done returns at once")
+    eq(pend and pend.pending, true, "push with on_done is pending")
+    ok(T.pushing(t.id), "the push is in flight")
+    local _, bcode2 = T.push(t.id, { remote = "slow", confirmed = true, on_done = function() end })
+    eq(bcode2, "busy", "a second push of the same thread is refused while one runs")
+    local _, bcode3 = T.commit(t.id, "meanwhile", { confirmed = true, on_done = function() end })
+    eq(bcode3, "busy", "so is a commit")
+    last_tick, max_gap = uv.now(), 0
+    local took = drive(15000, function() return got ~= nil end)
+    ok(got ~= nil, "on_done ran")
+    got = got or {}
+    eq(got.c, "internal", "a hung remote fails the push")
+    ok(tostring(got.w):find("timed out", 1, true) ~= nil, "and says it timed out (" .. tostring(got.w) .. ")")
+    -- ls-remote (ship's default-branch question) and the push each get the timeout
+    ok(took < 9000, "the push was killed near its timeout (" .. took .. " ms)")
+    ok(ticks >= 5 and max_gap < 1000, string.format(
+      "the loop kept turning while the push hung (%d ticks, longest gap %d ms of %d)", ticks, max_gap, took))
+    ok(not T.pushing(t.id), "nothing in flight after it")
+    drive(1500, function() return not alive() end)
+    ok(not alive(), "the hung ssh is dead after the timeout")
+
+    -- shutdown kills a push in flight
+    T.PUSH_TIMEOUT = 60
+    got = nil
+    assert(T.push(t.id, { remote = "slow", confirmed = true,
+      on_done = function(r, c, w) got = { r = r, c = c, w = w } end }))
+    local seen_ssh = false
+    drive(8000, function() seen_ssh = alive(); return seen_ssh end)
+    ok(seen_ssh, "the push's ssh is running")
+    ok(T.shutdown() >= 1, "shutdown signals the push")
+    drive(5000, function() return got ~= nil and not alive() end)
+    ok(got and got.c == "internal", "on_done hears the push was stopped")
+    ok(not alive(), "shutdown killed the push's ssh")
+
+    -- the waiting form (no on_done, main thread) is bounded by the same timeout
+    T.PUSH_TIMEOUT = 2
+    uv.update_time()
+    local w0 = uv.now()
+    local _, scode, swhy = T.push(t.id, { remote = "slow", confirmed = true })
+    uv.update_time()
+    eq(scode, "internal", "the waiting form fails on a hung remote too")
+    ok(uv.now() - w0 < 9000 and tostring(swhy):find("timed out", 1, true) ~= nil,
+      "and returns after the timeout (" .. tostring(swhy) .. ")")
+
+    -- commit through on_done (the console's form)
+    do local f = assert(io.open(t.cwd .. "/e.txt", "w")); f:write("e\n"); f:close() end
+    local cgot
+    local cp = T.commit(t.id, "Add e", { confirmed = true, on_done = function(r, c, w) cgot = { r = r, c = c, w = w } end })
+    eq(cp and cp.pending, true, "commit with on_done is pending")
+    drive(10000, function() return cgot ~= nil end)
+    ok(cgot and cgot.r and #cgot.r.sha >= 40, "and lands (" .. tostring(cgot and cgot.w) .. ")")
+    ok(sh("git -C " .. q(t.cwd) .. " log -1 --format=%B"):find("Boggart-Thread: " .. t.id, 1, true) ~= nil,
+      "with the thread trailer")
+
+    T.PUSH_TIMEOUT = saved_timeout
+    uv.timer_stop(ticker); uv.close(ticker)
+    sh("git -C " .. q(t.cwd) .. " remote remove slow")
+    for _, c in ipairs(held) do pcall(uv.close, c) end
+    uv.close(server)
+    if old_ssh then uv.os_setenv("GIT_SSH_COMMAND", old_ssh) end
+  end
+
   -- ---- history ----------------------------------------------------------------
   local hs = bog.store.sess_create("hist", "m", nil)
   bog.store.sess_save(hs, "hist", "m", {

@@ -38,11 +38,16 @@ M.NET_TIMEOUT_S = 120  -- git push and ls-remote (the old /push used 120 too)
 -- git timed out (and was killed) or could not start. proc.run yields between
 -- polls under a coroutine and blocks on the loop off one; either way the
 -- timeout bounds it.
-function M.run_git(dir, args, timeout_s)
+--
+-- net (push, ls-remote) adds the network child's environment and an optional
+-- tag: net = { tag = "..." }. See M.net_env.
+function M.run_git(dir, args, timeout_s, net)
   local argv = { "git" }
   for _, v in ipairs(args) do argv[#argv + 1] = v end
   local timeout = tonumber(timeout_s) or M.TIMEOUT_S
-  local okp, r = pcall(require("proc").run, { argv = argv, cwd = dir, timeout_s = timeout })
+  local spec = { argv = argv, cwd = dir, timeout_s = timeout }
+  if net then spec.env, spec.tag = M.net_env(dir), net.tag end
+  local okp, r = pcall(require("proc").run, spec)
   if not okp then return nil, "git could not start: " .. tostring(r) end
   if r.timed_out then
     return nil, string.format("git %s timed out after %gs (killed)", tostring(args[1]), timeout)
@@ -53,9 +58,43 @@ end
 
 local function trim(s) return (tostring(s or ""):gsub("%s+$", "")) end
 
+-- Variables that point git at another repository or index; a child inherits
+-- them from a hook or a shell and would act on the wrong repo (as lgit.c
+-- scrubs them for git.run, BMUX-130).
+M.REDIRECT_VARS = { "GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE" }
+M.SSH_CONNECT_TIMEOUT_S = 15
+
+-- The environment a network git child gets: ours, minus the redirecting
+-- variables, and unable to prompt. proc already starts it in its own session
+-- with stdin closed, so there is no terminal to ask on; on top of that git
+-- may not prompt for HTTPS credentials (GIT_TERMINAL_PROMPT=0) and ssh runs in
+-- BatchMode with a connect timeout, unless the user chose an ssh command
+-- (GIT_SSH_COMMAND, GIT_SSH or core.sshCommand), which is then left alone.
+function M.net_env(dir)
+  local env = {}
+  local okuv, t = pcall(require("uv").os_environ)
+  if okuv and type(t) == "table" then
+    for k, v in pairs(t) do
+      if type(k) == "string" and k ~= "" and not k:find("[=%z]") then env[k] = tostring(v) end
+    end
+  end
+  for _, k in ipairs(M.REDIRECT_VARS) do env[k] = nil end
+  env.GIT_TERMINAL_PROMPT = "0"
+  local chosen = (env.GIT_SSH_COMMAND or "") ~= "" or (env.GIT_SSH or "") ~= ""
+  if not chosen and dir then
+    local out, code = M.run_git(dir, { "config", "--get", "core.sshCommand" })
+    chosen = code == 0 and trim(out) ~= ""
+  end
+  if not chosen then
+    env.GIT_SSH_COMMAND = "ssh -o BatchMode=yes -o ConnectTimeout=" .. tostring(math.floor(M.SSH_CONNECT_TIMEOUT_S))
+  end
+  return env
+end
+
 -- -> trimmed output, exit code; or nil, -1, reason when git did not finish.
-local function g(dir, args, timeout_s)
-  local out, code = M.run_git(dir, args, timeout_s)
+local function g(dir, args, timeout_s, net)
+  local out, code = M.run_git(dir, args, timeout_s, net)
   if out == nil then return nil, -1, code end
   return trim(out), code
 end
@@ -200,7 +239,7 @@ local function lower(s) return tostring(s or ""):lower() end
 
 -- The branch names an agent may not push: a set keyed by lower-cased short
 -- name, plus a human-readable list for the refusal.
-function M.default_branches(cwd, remote, timeout_s)
+function M.default_branches(cwd, remote, timeout_s, net)
   local set, names = {}, {}
   local function add(name)
     if name and name ~= "" and not set[lower(name)] then
@@ -215,7 +254,7 @@ function M.default_branches(cwd, remote, timeout_s)
   -- guard. One that takes the connection and never answers is bounded by the
   -- timeout, and then the answer is unknown: nil, reason (the caller refuses).
   local why
-  out, code, why = g(cwd, { "ls-remote", "--symref", "--", remote, "HEAD" }, timeout_s or M.NET_TIMEOUT_S)
+  out, code, why = g(cwd, { "ls-remote", "--symref", "--", remote, "HEAD" }, timeout_s or M.NET_TIMEOUT_S, net or {})
   if out == nil and tostring(why):find("timed out", 1, true) then
     return nil, string.format("remote %s did not answer (%s)", remote, why)
   end
@@ -230,9 +269,9 @@ end
 
 -- Is `dst` (a full refs/heads/ ref or a short name) a default branch?
 -- -> is_default, the names; or nil, reason when the remote did not answer.
-function M.is_default_branch(cwd, remote, dst, timeout_s)
+function M.is_default_branch(cwd, remote, dst, timeout_s, net)
   local short = tostring(dst or ""):gsub("^refs/heads/", "")
-  local set, names = M.default_branches(cwd, remote, timeout_s)
+  local set, names = M.default_branches(cwd, remote, timeout_s, net)
   if not set then return nil, names end
   return set[lower(short)] == true, table.concat(names, ", ")
 end
@@ -301,7 +340,9 @@ function M.resolve_refspec(cwd, spec)
 end
 
 -- ship.push{cwd, remote='origin', branch=<current>, set_upstream=true,
---           allow_default?, agent_id?, thread_id?, plan?, timeout_s?}
+--           allow_default?, agent_id?, thread_id?, plan?, timeout_s?, tag?}
+-- The network children (ls-remote, push) run with M.net_env and carry `tag`
+-- (proc.kill_tagged), so an owner can stop a push it started.
 --   -> {remote, branch, dest, refspec, pushed_sha} | plan | nil, reason
 -- `branch` may be a name or a refspec ("src:dst"); see the notes above.
 function M.push(o)
@@ -325,7 +366,7 @@ function M.push(o)
   if not ref then return nil, rerr end
 
   if (o.agent_id or o.thread_id) and not o.allow_default then
-    local is_default, which = M.is_default_branch(cwd, remote, ref.dst, net_timeout(o))
+    local is_default, which = M.is_default_branch(cwd, remote, ref.dst, net_timeout(o), { tag = o.tag })
     if is_default == nil then
       return nil, "refusing to push: " .. tostring(which) .. "; its default branch is unknown"
     end
@@ -351,7 +392,7 @@ function M.push(o)
   end
 
   local out, why
-  out, code, why = g(cwd, args, net_timeout(o))
+  out, code, why = g(cwd, args, net_timeout(o), { tag = o.tag })
   if out == nil then return nil, "git push failed: " .. tostring(why) end
   if code ~= 0 then return nil, out ~= "" and out or "git push failed" end
   return { remote = remote, branch = ref.branch, dest = ref.dest, refspec = refspec,

@@ -1630,6 +1630,16 @@ add_test(NAME threadops
     $<TARGET_FILE:boggart> --eval tests/threadops.lua
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(threadops PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+# BMUX-185 over the real daemon: a queued prompt runs in the session it names,
+# inside that session's thread worktree (serve on a unix socket, stand-in API).
+if(NOT WIN32)
+  add_test(NAME serve_threads
+    COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
+      BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+      $<TARGET_FILE:boggart> --eval tests/serve_threads.lua
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(serve_threads PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+endif()
 
 # bmux and terminal-server suites: tests/<name>.lua, run with
 # BOGGART_HOME=testhome/<name> and a 20s default timeout. One name per line.

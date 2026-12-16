@@ -1779,6 +1779,9 @@ elseif bog.mode == "serve" then
         proc.sleep(0.1)   -- yields a uv timer: the loop turns, the port answers
       end
     end
+    -- Stopping: a thread push still talking to its remote dies with the
+    -- daemon instead of outliving it in its own process group.
+    pcall(require("threadops").shutdown)
   end)
   bog.sched.add("serve", co)
   bog.sched.run()

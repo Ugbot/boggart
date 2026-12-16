@@ -15,6 +15,8 @@
 --   threadops.diff(id, opts)      review.thread against the thread's base sha
 --   threadops.commit(id, message, opts)   git add -A + commit, Boggart-Thread trailer
 --   threadops.push(id, opts)              push the thread's branch, never the default
+--     (both through lua/ship.lua; opts.on_done runs them as a background actor
+--     and answers later, the form for anything on the serve loop)
 --   threadops.history(sid, opts)  a stored transcript as flat, JSON-able items
 --   threadops.list(filter)        rows with their session id, newest first
 --
@@ -22,6 +24,14 @@
 -- a time, so the directory belongs to the turn in flight: bind refuses while a
 -- turn runs (busy), and the serve loop binds each job's session before its turn
 -- starts (begin_turn/end_turn). Agents a turn spawns run inside that turn.
+-- Known limits of one directory per process: a job that names no session (an
+-- HTTP /prompt without sid, a trigger, a webhook) runs in whatever session and
+-- directory were bound last, which may be a thread's worktree; and a
+-- background agent left running from an earlier turn sees the directory move
+-- when the next turn binds another thread. Sources that must not run in a
+-- thread pass a thread-less session's sid. The lease is renewed on bind and at
+-- each turn start, so a thread bound but idle past LEASE_TTL can be taken by
+-- another process.
 --
 -- Commit and push are decided by perm.lua, the one enforcement point: they are
 -- asked as the bash commands they amount to, so a rule such as
@@ -317,14 +327,20 @@ local function decide(command)
   return perm.decide("bash", { command = command }, st)
 end
 
-local function gate(command, confirmed)
-  local verdict, why = decide(command)
-  if verdict == "deny" then
-    return nil, "forbidden", "permission denied: " .. command .. (why and (" (" .. why .. ")") or "")
+-- gate(command | {commands...}, confirmed): every command is decided; any deny
+-- refuses, any ask needs confirmed. A compound op lists each command it runs,
+-- so a rule written against any one of them holds.
+local function gate(commands, confirmed)
+  if type(commands) == "string" then commands = { commands } end
+  local asked
+  for _, command in ipairs(commands) do
+    local verdict, why = decide(command)
+    if verdict == "deny" then
+      return nil, "forbidden", "permission denied: " .. command .. (why and (" (" .. why .. ")") or "")
+    end
+    if verdict == "ask" and not asked then asked = command .. (why and (" (" .. why .. ")") or "") end
   end
-  if verdict == "ask" and not confirmed then
-    return nil, "confirm_required", "confirm to run: " .. command .. (why and (" (" .. why .. ")") or "")
-  end
+  if asked and not confirmed then return nil, "confirm_required", "confirm to run: " .. asked end
   return true
 end
 
@@ -346,7 +362,76 @@ local function usable(id, needs_idle)
   return row
 end
 
--- commit(id, message, {confirmed}) -> {sha, branch, files, message} | nil, code, why
+-- ---- running the ship verbs ----------------------------------------------------
+-- Commit and push run through lua/ship.lua, whose git calls are proc.lua
+-- children: under a coroutine they yield "proc" while git runs, off one they
+-- block on the loop, and every call has a timeout that kills the child's
+-- process group. A push talks to the network, so on the serve loop it must
+-- never run on the caller's stack: with opts.on_done the verb is started as a
+-- background scheduler actor and on_done(result | nil, code, why) runs when it
+-- is finished; the call itself returns {pending=true}. A refusal found before
+-- git starts (validation, perm, the guard) is returned directly either way,
+-- and on_done is not called. Without on_done the verb runs in place: right
+-- under a coroutine (it yields) and on the main thread of a script; inside a
+-- loop callback it would deadlock the loop, so it is refused there.
+M.PUSH_TIMEOUT = 120          -- seconds before an unfinished push is killed
+local inflight = {}           -- thread id -> {kind, actor, on_done} while a verb runs
+local seq = 0
+
+function M.pushing(id) return inflight[id] ~= nil and inflight[id].kind == "push" end
+function M.inflight(id) return inflight[id] and inflight[id].kind end
+
+local function busy_why(id) return "a " .. inflight[id].kind .. " is already running for this thread" end
+
+-- Stop every push still in flight (serve calls this on its way out): the
+-- actor is dropped, so the push goes no further, its git and ssh children are
+-- killed with their process groups (they would otherwise outlive the daemon),
+-- and on_done hears it was stopped. Returns how many were stopped.
+function M.shutdown()
+  local sched = (bog and bog.sched) or require("sched")
+  local n = 0
+  for id, job in pairs(inflight) do
+    if job.kind == "push" then
+      inflight[id] = nil
+      if job.actor then pcall(sched.kill, job.actor) end
+      n = n + 1
+      if job.on_done then pcall(job.on_done, nil, "internal", "git push: stopped, the host is shutting down") end
+    end
+  end
+  require("proc").kill_tagged("threadops:push:")
+  return n
+end
+
+local function run_verb(id, kind, opts, work)
+  if inflight[id] then return nil, "busy", busy_why(id) end
+  if opts.on_done ~= nil then
+    if type(opts.on_done) ~= "function" then return nil, "bad_request", "on_done must be a function" end
+    local sched = (bog and bog.sched) or require("sched")
+    seq = seq + 1
+    local job = { kind = kind, actor = "threadops:" .. kind .. ":" .. id .. ":" .. seq, on_done = opts.on_done }
+    inflight[id] = job
+    sched.add(job.actor, coroutine.create(function()
+      local okw, r, c, w = pcall(work)
+      if inflight[id] ~= job then return end     -- stopped meanwhile: already answered
+      inflight[id] = nil
+      if not okw then r, c, w = nil, "internal", tostring(r) end
+      local okc, cerr = pcall(job.on_done, r, c, w)
+      if not okc and bog.log then bog.log("threadops: " .. kind .. " on_done failed: " .. tostring(cerr)) end
+    end), { background = true })
+    return { pending = true }
+  end
+  if not coroutine.isyieldable() and uv.loop_mode() ~= nil then
+    return nil, "internal", "threadops." .. kind .. " inside a loop callback needs opts.on_done"
+  end
+  local job = { kind = kind }
+  inflight[id] = job
+  local okw, r, c, w = pcall(work)
+  if inflight[id] == job then inflight[id] = nil end
+  if not okw then return nil, "internal", tostring(r) end
+  return r, c, w
+end
+
+-- commit(id, message, {confirmed, on_done}) -> {sha, branch, files, message} | nil, code, why
 -- Stages everything in the worktree (untracked included) and commits it with a
 -- `Boggart-Thread: <id>` trailer, which review.commits_for_thread finds.
 function M.commit(id, message, opts)
@@ -359,27 +444,28 @@ function M.commit(id, message, opts)
   if not branch then return nil, bcode, bwhy end
   local g = guarded(row, branch)
   if g then return nil, "forbidden", "a thread never commits onto " .. g end
-  local okg, gcode, gwhy = gate("git commit -m <message>  # thread " .. row.id .. " on " .. branch, opts.confirmed)
+  -- Asked as each command it runs, so a rule on either holds.
+  local okg, gcode, gwhy = gate({ "git add -A",
+    "git commit -m <message>  # thread " .. row.id .. " on " .. branch }, opts.confirmed)
   if not okg then return nil, gcode, gwhy end
-
-  local _, aerr = git_out(row.cwd, { "add", "-A" })
-  if aerr then return nil, "internal", "git add: " .. aerr end
-  local staged = git_out(row.cwd, { "diff", "--cached", "--name-only", "-z" })
-  if not staged or staged == "" then return nil, "conflict", "nothing to commit" end
-  local files = {}
-  for f in (staged .. "\0"):gmatch("([^%z]+)%z") do files[#files + 1] = f end
-  local body = message:gsub("%s+$", "") .. "\n\nBoggart-Thread: " .. row.id .. "\n"
-  local _, cerr = git_out(row.cwd, { "commit", "-q", "-m", body })
-  if cerr then return nil, "internal", "git commit: " .. cerr end
-  local sha = git_out(row.cwd, { "rev-parse", "HEAD" })
-  emit("thread:commit", { id = row.id, sha = sha, branch = branch, files = #files })
-  changed(ts().get(row.id))
-  return { sha = sha, branch = branch, files = files, message = message }
+  return run_verb(row.id, "commit", opts, function()
+    local r, err = require("ship").commit{ cwd = row.cwd, message = message:gsub("%s+$", ""),
+      trailers = { "Boggart-Thread: " .. row.id }, thread_id = row.id }
+    if not r then
+      err = tostring(err)
+      return nil, err == "nothing to commit" and "conflict" or "internal", err
+    end
+    emit("thread:commit", { id = row.id, sha = r.sha, branch = r.branch, files = #(r.files or {}) })
+    changed(ts().get(row.id))
+    return { sha = r.sha, branch = r.branch, files = r.files or {}, message = message }
+  end)
 end
 
--- push(id, {remote='origin', confirmed}) -> {remote, branch, sha} | nil, code, why
+-- push(id, {remote='origin', confirmed, on_done}) -> {remote, branch, sha} | nil, code, why
 -- Pushes the thread's branch to the same name on the remote and sets the
--- upstream. Never forced, never to the default branch.
+-- upstream. Never forced, never to the default branch (this module's guard,
+-- then ship's, which also asks the remote for its HEAD). The push cannot
+-- prompt (ship.net_env) and is killed after PUSH_TIMEOUT seconds.
 function M.push(id, opts)
   opts = opts or {}
   local remote = opts.remote or "origin"
@@ -388,6 +474,7 @@ function M.push(id, opts)
   end
   local row, code, why = usable(id, true)
   if not row then return nil, code, why end
+  if inflight[row.id] then return nil, "busy", busy_why(row.id) end
   local branch, bcode, bwhy = live_branch(row)
   if not branch then return nil, bcode, bwhy end
   local g = guarded(row, branch, remote)
@@ -395,22 +482,28 @@ function M.push(id, opts)
   if not git_out(row.cwd, { "remote", "get-url", remote }) then
     return nil, "not_found", "no remote " .. remote
   end
-  local okg, gcode, gwhy = gate("git push -u " .. remote .. " " .. branch, opts.confirmed)
+  -- Asked in both spellings a rule may be written in: `git push -u origin x`
+  -- and `git push origin x`. Either one denied refuses.
+  local okg, gcode, gwhy = gate({ "git push -u " .. remote .. " " .. branch,
+                                  "git push " .. remote .. " " .. branch }, opts.confirmed)
   if not okg then return nil, gcode, gwhy end
-  -- No terminal to answer a credential prompt: fail instead of hanging.
-  local prev = os.getenv("GIT_TERMINAL_PROMPT")
-  pcall(uv.os_setenv, "GIT_TERMINAL_PROMPT", "0")
-  local _, perr = git_out(row.cwd, { "push", "--porcelain", "-u", remote,
-    "refs/heads/" .. branch .. ":refs/heads/" .. branch })
-  if prev then pcall(uv.os_setenv, "GIT_TERMINAL_PROMPT", prev) else pcall(uv.os_unsetenv, "GIT_TERMINAL_PROMPT") end
-  if perr then
-    local c = perr:find("rejected", 1, true) and "conflict" or "internal"
-    return nil, c, "git push: " .. perr
-  end
-  local sha = git_out(row.cwd, { "rev-parse", "HEAD" })
-  emit("thread:push", { id = row.id, remote = remote, branch = branch, sha = sha })
-  changed(ts().get(row.id))
-  return { remote = remote, branch = branch, sha = sha }
+  return run_verb(row.id, "push", opts, function()
+    local r, err = require("ship").push{ cwd = row.cwd, remote = remote, branch = branch,
+      thread_id = row.id, timeout_s = M.PUSH_TIMEOUT, tag = "threadops:push:" .. row.id }
+    if not r then
+      err = tostring(err)
+      -- A remote that did not answer in time is a failure, not a policy
+      -- refusal, even when ship reports it as one (its default branch is
+      -- unknown, so it will not push past it).
+      local c = ((err:find("timed out", 1, true) or err:find("did not answer", 1, true)) and "internal")
+        or (err:find("rejected", 1, true) and "conflict")
+        or (err:find("^refusing") and "forbidden") or "internal"
+      return nil, c, "git push: " .. err
+    end
+    emit("thread:push", { id = row.id, remote = remote, branch = branch, sha = r.pushed_sha })
+    changed(ts().get(row.id))
+    return { remote = remote, branch = branch, sha = r.pushed_sha }
+  end)
 end
 
 -- ---- history -----------------------------------------------------------------

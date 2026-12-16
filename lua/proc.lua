@@ -14,7 +14,7 @@
 --   local h = proc.start(cmd, timeout_sec)      -- shell, inherited env
 --   local h = proc.start{ argv = {...} | cmd = "...", cwd = dir,
 --                         env = { NAME = value }, timeout_s = n, grace_s = n,
---                         out_path = file, out_cap = bytes }
+--                         out_path = file, out_cap = bytes, tag = "owner:..." }
 --   h:poll()    -> "running" | "done"      (never blocks)
 --   h:wait()    -> result                  (blocks; drives the loop itself)
 --   h:result()  -> { out=, code=, timed_out=, truncated=,
@@ -29,6 +29,7 @@
 -- bytes (default MAX_OUTPUT) are written, then one marker line, and the rest is
 -- read and counted but dropped, so the child is never blocked or killed for
 -- talking too much and the Lua heap does not grow with its output.
+-- With tag, the live child is listed for proc.kill_tagged/count_tagged.
 local uv = require("uv")
 
 -- Platform facts come from the C core, never from sniffing package.config or a
@@ -39,6 +40,10 @@ local caps = sys.caps()
 local M = {}
 
 M.MAX_OUTPUT = 16 * 1024 * 1024 -- match the old sys.exec cap
+
+-- Live children started with spec.tag, so their owner can find and stop them
+-- without holding the handle (a caller several layers down started them).
+local tagged = {}    -- handle -> tag
 
 local Proc = {}
 Proc.__index = Proc
@@ -79,6 +84,7 @@ function Proc:_cleanup()
   if self.cleaned then return end
   self.cleaned = true
   M.live[self] = nil
+  tagged[self] = nil
   for _, h in ipairs({ self.stdout, self.stderr, self.timer, self.hard, self.handle }) do
     if h and not uv.is_closing(h) then pcall(uv.close, h) end
   end
@@ -135,6 +141,27 @@ function Proc:wait()
   self:_cleanup()
   uv.run("nowait") -- let the close callbacks retire
   return self:result()
+end
+
+-- Kill every live child whose tag starts with `prefix`, process group and all.
+-- Returns how many were signalled. Their waiters see them finish as killed.
+function M.kill_tagged(prefix)
+  local n = 0
+  for h, tag in pairs(tagged) do
+    if tag:sub(1, #prefix) == prefix and not h.done then
+      h:kill("sigkill"); n = n + 1
+    end
+  end
+  return n
+end
+
+-- How many live children carry a tag starting with `prefix`.
+function M.count_tagged(prefix)
+  local n = 0
+  for h, tag in pairs(tagged) do
+    if tag:sub(1, #prefix) == prefix and not h.done then n = n + 1 end
+  end
+  return n
 end
 
 -- The marker that ends a spooled log cut at its cap.
@@ -290,6 +317,7 @@ function M.start(cmd, timeout_sec)
 
   self.handle, self.pid = handle, pid
   M.live[self] = true
+  if type(spec.tag) == "string" and spec.tag ~= "" then tagged[self] = spec.tag end
   -- stderr folds into the same buffer, as sys.exec did: the model wants the
   -- diagnostics interleaved with the output, not separated.
   uv.read_start(self.stdout, on_read(self))
