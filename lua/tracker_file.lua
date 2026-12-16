@@ -240,30 +240,73 @@ local function attr(tag, name)
   return v and unxml(v) or nil
 end
 
--- testcases -> { {classname, name, file, result = "pass"|"fail"|nil(skipped)} }
+-- The end of the tag that starts at `s` (the index of its '>'), skipping '>'
+-- inside quoted attribute values, or nil when the tag never closes.
+local function tag_end(xml, s)
+  local i = s + 1
+  while true do
+    local j = xml:find("[>\"']", i)
+    if not j then return nil end
+    local c = xml:sub(j, j)
+    if c == ">" then return j end
+    local k = xml:find(c, j + 1, true)
+    if not k then return nil end
+    i = k + 1
+  end
+end
+
+-- testcases -> { {classname, name, file, result = "pass"|"fail"|nil(skipped),
+--                 time, status, failure, error, skipped, skip_type, skip_message,
+--                 reruns} }
+-- result is what criteria use. The rest is detail testrun's adapters read:
+-- time and status are the raw attributes, failure/error/skipped say which
+-- child elements the testcase has, and reruns counts rerun/flaky entries
+-- (<rerunFailure>, <rerunError>, <flakyFailure>, <flakyError>).
 function M.parse_junit(xml)
   local cases = {}
   local pos = 1
   while true do
-    local s, e, tag, selfclose = xml:find("<testcase(%s[^>]-)(/?)>", pos)
+    local s = xml:find("<testcase[%s/>]", pos)
     if not s then break end
+    local e = tag_end(xml, s)
+    if not e then break end
+    local tag = xml:sub(s + 9, e - 1)
+    local selfclose = tag:sub(-1) == "/"
+    if selfclose then tag = tag:sub(1, -2) end
     local body = ""
-    if selfclose ~= "/" then
+    if not selfclose then
       local ce = xml:find("</testcase>", e + 1, true)
       body = xml:sub(e + 1, (ce or #xml + 1) - 1)
       pos = (ce or e) + 1
     else
       pos = e + 1
     end
+    local c = {
+      classname = attr(" " .. tag, "classname") or "", name = attr(" " .. tag, "name") or "",
+      file = attr(" " .. tag, "file") or "", time = tonumber(attr(" " .. tag, "time") or ""),
+      status = attr(" " .. tag, "status"),
+      failure = body:find("<failure[%s/>]") ~= nil, error = body:find("<error[%s/>]") ~= nil,
+      reruns = 0,
+    }
+    local ss = body:find("<skipped[%s/>]")
+    if ss then
+      c.skipped = true
+      local se = tag_end(body, ss)
+      local stag = " " .. body:sub(ss + 8, (se or #body + 1) - 1)
+      c.skip_type, c.skip_message = attr(stag, "type"), attr(stag, "message")
+    end
+    for _ in body:gmatch("<rerunFailure[%s/>]") do c.reruns = c.reruns + 1 end
+    for _ in body:gmatch("<rerunError[%s/>]") do c.reruns = c.reruns + 1 end
+    for _ in body:gmatch("<flakyFailure[%s/>]") do c.reruns = c.reruns + 1 end
+    for _ in body:gmatch("<flakyError[%s/>]") do c.reruns = c.reruns + 1 end
     local result = "pass"
-    if body:find("<failure", 1, true) or body:find("<error", 1, true) then result = "fail"
-    elseif body:find("<skipped", 1, true) then result = nil end
+    if c.failure or c.error then result = "fail"
+    elseif c.skipped then result = nil end
     -- ctest writes status="fail"/"notrun" on the testcase itself
-    local status = attr(" " .. tag, "status")
-    if status == "fail" or status == "failed" then result = "fail"
-    elseif status == "notrun" or status == "disabled" then result = nil end
-    cases[#cases + 1] = { classname = attr(" " .. tag, "classname") or "", name = attr(" " .. tag, "name") or "",
-                          file = attr(" " .. tag, "file") or "", result = result }
+    if c.status == "fail" or c.status == "failed" then result = "fail"
+    elseif c.status == "notrun" or c.status == "disabled" then result = nil end
+    c.result = result
+    cases[#cases + 1] = c
   end
   return cases
 end

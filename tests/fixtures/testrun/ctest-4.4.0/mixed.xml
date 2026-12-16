@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="(empty)"
+	tests="5"
+	failures="1"
+	disabled="1"
+	skipped="2"
+	hostname=""
+	time="0"
+	timestamp="2026-12-16T11:55:35"
+	>
+	<testcase name="passes" classname="passes" time="0.00267292" status="run">
+		<properties/>
+		<system-out></system-out>
+	</testcase>
+	<testcase name="fails" classname="fails" time="0.00244387" status="fail">
+		<failure message="Failed"/>
+		<properties/>
+		<system-out>boom
+</system-out>
+	</testcase>
+	<testcase name="skips" classname="skips" time="0.00245588" status="notrun">
+		<skipped message="SKIP_RETURN_CODE=77"/>
+		<properties/>
+		<system-out></system-out>
+	</testcase>
+	<testcase name="disabled_one" classname="disabled_one" time="0" status="disabled">
+		<properties/>
+		<system-out>Disabled</system-out>
+	</testcase>
+	<testcase name="needs_file" classname="needs_file" time="0" status="notrun">
+		<skipped message="Required Files Missing"/>
+		<properties/>
+		<system-out>Unable to find required file: /nonexistent/w2-fixture-file</system-out>
+	</testcase>
+</testsuite>

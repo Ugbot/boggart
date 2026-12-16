@@ -18,8 +18,13 @@
 -- killed, and home, tmp and xdg are removed; out, report and the log stay.
 --
 -- Step statuses are raw execution facts: pass (exit 0), skip (77), fail (other
--- exit), timeout, error (could not start, no runnable command) and not_run.
--- Deciding what they mean for the run is the verdict's job, not this file's.
+-- exit), timeout, error (could not start, no runnable command), infra (the
+-- adapter's tool cannot do the job, e.g. ctest older than 3.21) and not_run.
+-- A suite that ran to an exit code is then read by its adapter
+-- (testrun.adapters): the step gets trust, per-test records and counts, and a
+-- report the adapter cannot believe turns pass/fail into error, an empty one
+-- into no_tests. Deciding what the rest means for the run is the verdict's
+-- job, not this file's.
 --
 -- Under a coroutine the runner yields "proc" (lua/sched.lua keeps turning the
 -- loop for it); off one it drives the uv loop itself.
@@ -27,6 +32,7 @@ local uv = require("uv")
 local proc = require("proc")
 local tenv = require("testrun.env")
 local dsl = require("testrun.dsl")
+local adapters = require("testrun.adapters")
 
 local caps = sys.caps()
 
@@ -48,12 +54,11 @@ M.OUT_CAP = proc.MAX_OUTPUT
 -- zip file can hold, which reproducible-build tools commonly use.
 M.SOURCE_DATE_EPOCH = 315532800
 
--- Adapters that can produce a command for a suite with no `cmd`, and the extra
--- parent variables their tools need. "exit" runs the suite's cmd as written.
--- Parsing adapters (ctest, pytest, ...) register here.
-M.adapters = {
-  exit = { env_allow = {} },
-}
+-- The adapter registry (testrun/adapters/init.lua): name -> adapter.
+M.adapters = adapters.registry
+
+-- Seconds a probe (`ctest --version`) may take.
+M.PROBE_TIMEOUT = 30
 
 -- Names the run dir and the test contract own. A suite's `env` cannot set them.
 M.RESERVED = {
@@ -134,19 +139,53 @@ local function expand_all(list, vars)
   return out
 end
 
--- The argv for a step, or nil, reason.
-local function argv_for(kind, step, vars)
+-- The argv for a step, or nil, reason. A suite's command comes from its
+-- adapter, which forces machine output and may return a downgrade note
+-- ({ trust, reasons }) as a third value; a build runs its cmd as written.
+local function argv_for(kind, step, vars, report, env)
+  if kind == "suite" then
+    local ad = M.adapters[step.adapter]
+    if ad then return ad.argv(step, { vars = vars, report = report, env = env }) end
+    return nil, string.format("adapter '%s' is not available yet", tostring(step.adapter))
+  end
   if step.argv then
     local argv = expand_all(step.argv, vars)
     for _, a in ipairs(expand_all(step.args, vars)) do argv[#argv + 1] = a end
     return argv
   end
-  if kind == "suite" then
-    local ad = M.adapters[step.adapter]
-    if ad and ad.argv then return ad.argv(step, vars) end
-    return nil, string.format("adapter '%s' is not available yet and the suite has no cmd", tostring(step.adapter))
-  end
   return nil, "build has no cmd"
+end
+
+-- Read a whole file, or nil when there is none. Larger than `cap` is an error.
+local function slurp(path, cap)
+  local kind, _, size = sys.stat(path)
+  if kind ~= "file" then return nil end
+  if size and size > cap then return nil, string.format("%s is %d bytes, over the %d byte limit", path, size, cap) end
+  local f, err = io.open(path, "rb")
+  if not f then return nil, tostring(err) end
+  local s = f:read(cap + 1)
+  f:close()
+  if s and #s > cap then return nil, string.format("%s is over the %d byte limit", path, cap) end
+  return s or ""
+end
+
+-- Run an adapter's probe once per run per (adapter, program), with the
+-- step's environment. Returns true or nil, reason.
+local function probe(ctx, ad, argv, env)
+  if not ad.probe then return true end
+  local key = ad.name .. "\0" .. tostring(argv[1])
+  local cached = ctx.probes[key]
+  if cached == nil then
+    local okp, why = ad.probe(argv, {
+      run = function(pargv)
+        return proc.run{ argv = pargv, cwd = ctx.plan.root, env = env, timeout_s = M.PROBE_TIMEOUT, grace_s = 1 }
+      end,
+    })
+    cached = okp and true or (why or "probe failed")
+    ctx.probes[key] = cached
+  end
+  if cached == true then return true end
+  return nil, cached
 end
 
 local function start_step(ctx, kind, step, parent)
@@ -165,6 +204,8 @@ local function start_step(ctx, kind, step, parent)
   }
 
   local set, reserved = {}, {}
+  local ad = kind == "suite" and M.adapters[step.adapter] or nil
+  for k, v in pairs(ad and ad.env or {}) do set[k] = v end
   for k, v in pairs(step.env or {}) do
     if M.RESERVED[k] then reserved[#reserved + 1] = k else set[k] = dsl.expand(tostring(v), vars) end
   end
@@ -177,7 +218,6 @@ local function start_step(ctx, kind, step, parent)
   set.BOGGART_RUN_MARKER = r.marker
 
   local allow = {}
-  local ad = kind == "suite" and M.adapters[step.adapter] or nil
   for _, n in ipairs(ad and ad.env_allow or {}) do allow[#allow + 1] = n end
   for _, n in ipairs(ctx.plan.project and ctx.plan.project.env_allow or {}) do allow[#allow + 1] = n end
   local env, report_env = tenv.build{ run = run, allow = allow, set = set, parent = ctx.parent_env }
@@ -186,12 +226,27 @@ local function start_step(ctx, kind, step, parent)
   for _, k in ipairs(reserved) do r.env_dropped[#r.env_dropped + 1] = { name = k, reason = "reserved" } end
 
   r.timeout_s = M.timeout_for(step, ctx.mult)
-  local argv, aerr = argv_for(kind, step, vars)
+  local argv, aerr, note = argv_for(kind, step, vars, report, env)
   r.argv, r.trust = argv, step.trust
+  if argv and note then
+    r.argv_trust = note.trust
+    r.trust = adapters.weakest(r.trust, note.trust)
+    r.trust_reasons = note.reasons
+  end
   r.run = run
-  if not argv then
-    r.status, r.reason = "error", aerr
+  -- A step that never starts leaves no private dirs behind either.
+  local function unstarted(status, reason)
+    r.status, r.reason = status, reason
+    if not ctx.keep_dirs then
+      for _, p in ipairs({ run.home, run.tmp, run.dir .. "/xdg" }) do pcall(tenv.rmrun, p) end
+    end
+    r.run = nil
     return nil
+  end
+  if not argv then return unstarted("error", aerr) end
+  if ad then
+    local okp, why = probe(ctx, ad, argv, env)
+    if not okp then return unstarted("infra", ad.name .. ": " .. tostring(why)) end
   end
   r.started = now_ms()
   r.status = "running"
@@ -230,6 +285,7 @@ local function finish_step(ctx, kind, step, h)
     r.status = "fail"
   end
   r.premature_exit = sys.stat(r.run.report .. "/premature_exit") ~= nil
+  if kind == "suite" then M.read_results(r, step, res) end
   if not ctx.keep_dirs then
     for _, p in ipairs({ r.run.home, r.run.tmp, r.run.dir .. "/xdg" }) do
       local ok, err = tenv.rmrun(p)
@@ -237,6 +293,42 @@ local function finish_step(ctx, kind, step, h)
     end
   end
   r.run = nil
+end
+
+-- Let the suite's adapter read what the step left behind: its report (junit)
+-- or its output (log), or just the exit code. Sets r.trust, r.tests, r.counts
+-- and r.parse = { status, reason }; a report the adapter cannot believe makes
+-- the step error, and one with nothing in it no_tests.
+function M.read_results(r, step, res)
+  local ad = M.adapters[step.adapter]
+  if not ad then return end
+  if not (r.status == "pass" or r.status == "fail" or (r.status == "skip" and not ad.report)) then return end
+  local text, rerr
+  if ad.report == "junit" then
+    text, rerr = slurp(r.run.report .. "/junit.xml", require("testrun.junit").MAX_BYTES)
+  elseif ad.report == "log" then
+    text, rerr = slurp(r.log, (r.out_bytes or 0) + M.OUT_CAP + 4096)
+  end
+  local parsed
+  if rerr then
+    parsed = { status = "error", reason = "report: " .. rerr, trust = "exit_only", tests = {},
+               counts = { pass = 0, fail = 0, skip = 0, error = 0 } }
+  else
+    local okp, p = pcall(ad.parse, text, r.code, step, { truncated = res and res.truncated })
+    if not okp then
+      p = { status = "error", reason = ad.name .. " parser: " .. tostring(p), trust = "exit_only", tests = {},
+            counts = { pass = 0, fail = 0, skip = 0, error = 0 } }
+    end
+    parsed = p
+  end
+  r.trust = adapters.weakest(adapters.weakest(parsed.trust, step.trust), r.argv_trust)
+  r.tests, r.counts = parsed.tests, parsed.counts
+  r.parse = { status = parsed.status, reason = parsed.reason }
+  if parsed.status == "error" then
+    r.status, r.reason = "error", parsed.reason
+  elseif parsed.status == "no_tests" then
+    r.status, r.reason = "no_tests", parsed.reason
+  end
 end
 
 -- ---- the loop -------------------------------------------------------------------
@@ -321,6 +413,9 @@ end
 -- result = { schema, run_id, dir, cell, mode, jobs, seed, disk_floor, status
 --            ("ok" | "infra"), reason, builds = {...}, suites = {...}, ms }
 -- Each step: name, kind, status, reason, dir, log, argv, trust, timeout_s, code,
+-- tests, counts, parse (suites whose adapter read a result), trust_reasons
+-- (why the adapter lowered the suite's trust: an argument or variable it
+-- cannot vouch for),
 -- timed_out, pgid, group_killed, ms, out_bytes, out_truncated, env_dropped,
 -- premature_exit, marker, cleanup_error.
 function M.run(plan, opts)
@@ -342,7 +437,7 @@ function M.run(plan, opts)
     out_cap = opts.out_cap or M.OUT_CAP,
     source_date_epoch = opts.source_date_epoch or M.SOURCE_DATE_EPOCH,
     keep_dirs = opts.keep_dirs, parent_env = opts.parent_env,
-    results = { build = {}, suite = {} }, live = {},
+    results = { build = {}, suite = {} }, live = {}, probes = {},
   }
   local res = {
     schema = M.SCHEMA, run_id = ctx.run_id, cell = ctx.cell, mode = mode,

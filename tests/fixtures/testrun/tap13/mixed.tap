@@ -1,0 +1,12 @@
+TAP version 13
+1..6
+ok 1 - adds
+not ok 2 - subtracts
+  ---
+  message: 'expected 1, got 2'
+  severity: fail
+  ...
+ok 3 - network # SKIP no network here
+not ok 4 - unicode # TODO not done yet
+ok 5 - parses # todo bonus pass
+ok 6

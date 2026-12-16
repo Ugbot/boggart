@@ -1501,6 +1501,9 @@ list(APPEND BOGGART_LUA_SUITES testrun_env)
 list(APPEND BOGGART_LUA_SUITES testrun_manifest)
 list(APPEND BOGGART_LUA_SUITES testrun_exec)
 list(APPEND BOGGART_LUA_SUITES testrun_exec_slow)
+list(APPEND BOGGART_LUA_SUITES testrun_adapters)
+list(APPEND BOGGART_LUA_SUITES testrun_adapter_ctest)
+list(APPEND BOGGART_LUA_SUITES testrun_adapter_pytest)
 list(APPEND BOGGART_LUA_SUITES swarmbench)
 list(APPEND BOGGART_LUA_SUITES bench_control_unix)
 list(APPEND BOGGART_LUA_SUITES ctxgraph_fresh)
@@ -1870,8 +1873,25 @@ unset(BOGGART_EXTRA_SUITE_NAMES)
 boggart_finish_lua_suites(
   TESTS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/tests
   HELPERS ${CMAKE_CURRENT_SOURCE_DIR}/tests/HELPERS.txt
-  LIVE provider_claude_loader
+  LIVE provider_claude_loader testrun_adapter_pytest
   GATE bench_control_unix proc stream_timeouts
   SLOW testrun_exec_slow)
 # testrun_exec_slow waits out a real 60 s timeout and a 125 s suite (BTEST-5).
 set_tests_properties(testrun_exec_slow PROPERTIES TIMEOUT 400)
+# The ctest adapter runs this build's own cmake and ctest on fixture projects;
+# the pytest one exits 77 when pytest is not installed (BTEST-6).
+set_tests_properties(testrun_adapter_ctest PROPERTIES
+  ENVIRONMENT "BOGGART_TEST_CTEST=${CMAKE_CTEST_COMMAND};BOGGART_TEST_CMAKE=${CMAKE_COMMAND}" TIMEOUT 300)
+find_program(BOGGART_TEST_PYTHON3 NAMES python3)
+set(_pytest_path "")
+if(BOGGART_TEST_PYTHON3)
+  execute_process(
+    COMMAND ${BOGGART_TEST_PYTHON3} -c "import os, pytest; print(os.path.dirname(os.path.dirname(pytest.__file__)))"
+    OUTPUT_VARIABLE _pytest_path OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE _pytest_rc)
+  if(NOT _pytest_rc EQUAL 0)
+    set(_pytest_path "")
+  endif()
+  set_tests_properties(testrun_adapter_pytest PROPERTIES
+    ENVIRONMENT "BOGGART_TEST_PYTHON=${BOGGART_TEST_PYTHON3};BOGGART_TEST_PYTEST_PATH=${_pytest_path}")
+endif()
+set_tests_properties(testrun_adapter_pytest PROPERTIES TIMEOUT 300)

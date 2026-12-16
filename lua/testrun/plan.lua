@@ -9,13 +9,15 @@
 --    declaration of its own. `when` settings (timeout_mult) go to p.settings.
 -- 3. A profile, when given, selects the suites carrying any of its labels and
 --    the builds those suites need.
--- 4. Checks: every suite has an adapter, an `exit` suite has a cmd, every
+-- 4. Checks: every suite has an adapter, an `exit` or `tap` suite has a cmd, every
 --    `needs` names a build. A failure is a plan error naming what is wrong.
 --
 -- The plan is plain data in declaration order. p.manifest_digest is the
 -- sha256 of the manifest source; p.plan_digest is the sha256 of the plan's
 -- canonical encoding (M.encode), so the same manifest on the same host and
 -- cell gives byte-identical plans.
+local adapters = require("testrun.adapters")
+
 local M = {}
 
 M.SCHEMA = 1
@@ -170,8 +172,9 @@ function M.make(m, opts)
   end
   for _, s in ipairs(suites) do
     if not s.adapter then return nil, string.format("plan: suite '%s' has no adapter", s.name) end
-    if s.adapter == "exit" and not s.argv then
-      return nil, string.format("plan: suite '%s' uses adapter 'exit' and has no cmd", s.name)
+    local ad = adapters.get(s.adapter)
+    if ad and ad.needs_cmd and not s.argv then
+      return nil, string.format("plan: suite '%s' uses adapter '%s' and has no cmd", s.name, s.adapter)
     end
     for _, n in ipairs(s.needs or {}) do
       if not build_names[n] then

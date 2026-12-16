@@ -13,7 +13,9 @@ Built so far:
 - the manifest, `boggart.tests.lua`: loading it as data and planning it (`lua/testrun/{init,load,dsl,plan}.lua`);
 - running a plan hermetically (`lua/testrun/sched.lua`): per-step run dirs, the test environment, size-class
   timeouts, TERM then KILL on the process group, spooled output, named locks and the disk floor. Steps get raw
-  statuses; adapters that parse test reports and the verdict come later.
+  statuses;
+- adapters, wave 1 (`lua/testrun/adapters/{exit,ctest,pytest,tap}.lua`, `lua/testrun/junit.lua`): forced
+  machine output, per-test records and trust levels. The verdict comes later.
 
 ## Spawn: `proc.start`
 
@@ -276,7 +278,7 @@ stands alone if there is none.
 | `plan_digest` | sha256 of `testrun.encode(plan)` without this field |
 
 A profile selects the suites carrying any of its labels and only the builds they need. A suite with no `adapter`,
-an `exit` suite with no `cmd`, a build with no `cmd`, a `needs` naming a build that is not declared for this host
+an `exit` or `tap` suite with no `cmd`, a build with no `cmd`, a `needs` naming a build that is not declared for this host
 and cell, and an unknown profile are plan errors. The same manifest planned for the same host, cell and profile
 gives a byte-identical `testrun.encode` and the same digests.
 
@@ -326,9 +328,9 @@ The environment is the one `testrun.env.build` gives (above), with the adapter's
 A step's `env` cannot set the run-dir paths or these variables; such names are listed in `env_dropped` with
 reason `reserved`. It may set `TZ` and `LANG`.
 
-The step runs `cmd` (an `exit` suite, a build), followed by `args`, in the project root, with stdin on
-`/dev/null`. A suite with no `cmd` needs an adapter that can produce one; until the parsing adapters exist, such a
-suite is `error` with a reason naming its adapter.
+A build runs `cmd` followed by `args`; a suite runs the command its adapter builds (see Adapters), in the project
+root, with stdin on `/dev/null`. A suite naming an adapter that is not built yet is `error` with a reason naming
+it.
 
 **Timeouts.** A step's timeout is its `timeout_s`, or else its size class, times every multiplier that applies
 (the `when` settings, the profile and `opts.timeout_mult`):
@@ -348,7 +350,8 @@ mode). A step that times out is `timeout`, never `pass`. When any step ends, a p
 (`ok` or `infra`), `reason`, `ms`, and `builds` and `suites` in declaration order. Each step has `name`, `kind`,
 `status`, `reason`, `dir`, `log`, `argv`, `trust`, `timeout_s`, `code`, `timed_out`, `pgid`, `group_killed`, `ms`,
 `out_bytes`, `out_truncated`, `env_dropped`, `premature_exit`, `marker` and, when removal failed,
-`cleanup_error`. Step statuses are raw facts:
+`cleanup_error`. A suite its adapter read also has `tests`, `counts` and `parse` (see Adapters). Step statuses
+are raw facts:
 
 | Status | Meaning |
 |---|---|
@@ -356,7 +359,9 @@ mode). A step that times out is `timeout`, never `pass`. When any step ends, a p
 | `skip` | exited 77 |
 | `fail` | exited with any other code |
 | `timeout` | killed at its timeout |
-| `error` | could not start, or had no command to run |
+| `error` | could not start, had no command to run, or its adapter could not believe its report |
+| `no_tests` | its adapter read a report with nothing in it |
+| `infra` | its adapter's tool cannot do the job here (ctest older than 3.21) |
 | `not_run` | the disk floor, or a build it needs did not pass |
 
 What they add up to (pass, fail, inconclusive, infra) is decided by the verdict rules, which are not built yet.
@@ -364,6 +369,100 @@ A `pass` here says only that the process exited 0.
 
 Under a coroutine `testrun.run` yields `"proc"`, so `lua/sched.lua` keeps other agents running; off one it drives
 the uv loop itself.
+
+## Adapters
+
+A suite's `adapter` says how its tool is run and how its result is read (`lua/testrun/adapters/`). Each adapter
+has `argv(suite, ctx)`, which builds the command and forces machine-readable output, and
+`parse(report, code, suite)`, which turns the report and exit code into per-test records
+`{ id, status, ms, message }` with `status` one of `pass`, `fail`, `skip`, `error`.
+
+| Adapter | Command | Reads | Trust |
+|---|---|---|---|
+| `exit` | `cmd` + `args` as written | the exit code: 0 pass, 77 skip, else fail; one record named after the suite | `exit_only` |
+| `ctest` | `cmd` (default `ctest`) `--no-tests=error --output-junit $TEST_REPORT` + `args` | the JUnit report | `parsed` |
+| `pytest` | `cmd` (default `python3 -m pytest`) `-p no:cacheprovider -p no:rerunfailures -p no:flaky --junitxml=$TEST_REPORT` + `args` | the JUnit report | `parsed` |
+| `tap` | `cmd` + `args` as written | the TAP stream in the step's output | `parsed` |
+
+**Trust.** Every suite result is stamped with the weakest trust that applies, strongest first: `parsed` (per-test
+records from a machine report), `exit_only` (the exit code and nothing else), `shell` (the command was a string
+run by `sh -c`), `inferred` (Boggart guessed the manifest). A parsing adapter that finds no report stamps
+`exit_only`. The flags are forced after the suite's `cmd` and before its `args`, so a parsing adapter's `cmd` must
+be an argv list; a shell string is an error.
+
+**Owning the command line.** At trust `parsed` the adapter owns the whole command line, because a report cannot
+show what ran before it: ctest's JUnit report has one testcase per test even when `--repeat until-pass` ran a
+flake three times, and a CTest test preset (`--preset`) whose `execution.repeat` does the same leaves no trace in
+the report either. So every arg in the suite's `args`, and in its `cmd` after the program (a `cmd` arg is named by
+its argv position, the program being 1), falls into one of three groups:
+
+- *Refused*: the arg would undo a forced flag, rerun tests behind the runner's back, or pull options in from
+  somewhere the runner cannot see. The suite does not start and the step is `error`, naming the arg. For ctest:
+  `--output-junit`, `--no-tests`, `--repeat`, `--repeat-until-fail`, `--rerun-failed`, `--preset`/`--test-preset`,
+  `--list-presets`, `-S`/`-SP` scripts, dashboard modes (`-D`, `-M`, `-T`, `--dashboard`, `--extra-submit`),
+  `-F`, `--build-and-test`, and `@file` response files. For pytest: `--junitxml`/`--junit-xml`, `--reruns`,
+  `--reruns-delay`, `--only-rerun`, `--force-flaky`, `--max-runs`, `--lf`/`--last-failed`, `--ff`/`--failed-first`,
+  `--nf`/`--new-first`, `--sw`/`--stepwise`, `--cache-clear`, `-p` loading `rerunfailures`, `flaky` or
+  `cacheprovider`, and `@file` argument files. An option that takes a value and has none at the end of `cmd` is
+  refused too, since it would swallow the first forced flag.
+- *Understood* (ctest): selection (`-R`, `-E`, `-L`, `-LE`, `-U`, `-I`, `-C`, `--test-dir` and their long
+  forms, also as `--long=value`), parallelism (`-j`/`--parallel`, `-jN`), `--timeout`, `--test-load`,
+  `--resource-spec-file`, `--schedule-random`, verbosity (`-V`, `-VV`, `-Q`, `--progress`, `--max-width`,
+  `--no-label-summary`, `--no-subproject-summary`). None changes how often a test runs or what the report says.
+  A value that starts with `-` is read as an arg in its own right, so `-R --repeat` cannot hide `--repeat`.
+- *Anything else* ctest might accept (`--output-on-failure`, `-N`, `--stop-on-failure`, fixture options, an
+  attached form such as `-Rfoo`, a stray word) is not vouched for: the suite runs, but its trust drops to
+  `exit_only` and the step's `trust_reasons` name the arg. A profile that requires `parsed` then cannot count it.
+
+Trust also drops to `exit_only`, with a reason, when a ctest suite's program is not `ctest` (a wrapper script or
+`env ctest` can do anything), when the child environment carries a `CTEST_*` variable (ctest reads several as
+option defaults), and when a pytest suite's environment sets `PYTEST_ADDOPTS` or `PYTEST_PLUGINS`. Retries belong
+to the runner, which can see a flake.
+
+Not covered: a project's own `CTestCustom.cmake` can drop tests from the selection (the collected-count ratchet in
+the verdict catches the drop), and a pytest plugin that retries silently without writing rerun entries and is not
+one of the blocked names would go unseen; the report check (a test twice, or rerun entries) is the second line.
+
+**Reading a report.** A suite that exited (pass or fail) is read by its adapter; the step gets `trust`, `trust_reasons`, `tests`,
+`counts = { pass, fail, skip, error }` and `parse = { status, reason }`. `parse.status` is `ok`, `no_tests` or
+`error`, and the last two replace the step's status: an adapter that cannot believe its report makes the suite
+`error`, and one that read a report with nothing in it makes it `no_tests`. Neither is ever a pass. How an `ok`
+report and the exit code combine (exit 0 with a failed test, and so on) is the verdict's job.
+
+JUnit reports (`lua/testrun/junit.lua`) are accepted only when well formed: one `<testsuites>` or `<testsuite>`
+root, every tag closed and properly nested, quoted attribute values, no DOCTYPE (nothing is expanded), no bare
+`<` in text, at most 64 MiB. A truncated file, a crash message or an empty file is `error`. The testcases are
+read by `tracker_file.parse_junit`, the reader the tracker uses for criteria results; the two must agree on the
+number of testcases. A report naming the same test twice, or holding `<rerunFailure>`, `<rerunError>`,
+`<flakyFailure>` or `<flakyError>` entries, is `error`: one attempt per test is the contract.
+
+- **ctest.** Needs CMake 3.21 for `--output-junit`. The adapter runs `<ctest> --version` once per run, with the
+  suite's environment; an older ctest makes its suites `infra` with both versions named. Per test, from the
+  `status` ctest writes: `run` is pass (fail with a `<failure>`), `fail` is fail, `disabled` is skip, and
+  `notrun` is skip when ctest's own reason is `SKIP_RETURN_CODE=...` or `SKIP_REGULAR_EXPRESSION_MATCHED`, and
+  otherwise `error` (Not Run: required files missing, a failed fixture, no executable). Any other status is
+  `error`. A report with no testcases is `no_tests`. The id is the test name.
+- **pytest.** The `-p no:` flags come after the project's `addopts`, so a `pytest.ini` that loads
+  `rerunfailures` still gets one attempt per test. Exit 2 (interrupted), 3 (internal error) and 4 (usage error)
+  are `error` whatever the report says; exit 5 with an empty report is `no_tests`. Per test: `<failure>` fail,
+  `<error>` (setup, teardown, collection) error, `<skipped>` skip (an xfail is a skip with `xfail = true`), else
+  pass. The id is `classname::name`. The adapter passes `VIRTUAL_ENV`, `CONDA_PREFIX`, `PYENV_ROOT` and
+  `PYENV_VERSION` through and sets `PYTHONDONTWRITEBYTECODE=1` (a suite's `env` can override it). The private
+  HOME hides a user site-packages; a project that installs pytest there names it in the suite's `PYTHONPATH`.
+- **tap.** TAP 12/13: an optional `TAP version 13`, one plan `1..N` before the first or after the last test,
+  `ok`/`not ok` lines with optional numbers, descriptions and `# SKIP`/`# TODO` directives, and `Bail out!`.
+  Indented lines (YAML diagnostics, subtests) and other lines are ignored. `ok` pass, `not ok` fail, `# SKIP`
+  skip, `not ok # TODO` skip and `ok # TODO` pass (both with `todo = true`). No plan, two plans, a plan in the
+  middle, a repeated or out-of-range number, a count that differs from the plan, `Bail out!` and truncated output
+  are `error`; `1..0` is `no_tests`. The id is the description, or the number when there is none.
+  The stream is the step's `test.log`, which holds stderr merged with stdout, so a TAP-shaped line a test prints
+  to stderr is read as a record. A TAP producer must keep other output on stderr free of lines starting `ok`,
+  `not ok`, `1..` or `Bail out!`; reading stdout alone needs separate streams from `proc` and is not done yet.
+
+Adapters register with `require("testrun.adapters").register(a)`; the plan reads the registry to require a `cmd`
+for `exit` and `tap`, and `testrun.run` to find each suite's adapter. Recorded reports for each tool version live in `tests/fixtures/testrun/<tool>-<version>/`, and a new
+tool version gets a new directory rather than an edit. The trust-level idea comes from LuaRocks' build types
+(builtin vs command); no code is shared.
 
 ## Limits
 
