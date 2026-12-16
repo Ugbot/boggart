@@ -88,7 +88,7 @@ function M.context(options, parent)
     policy, invalid = require('policy').compile(options.policy_scopes or st.policy_scopes)
   end
   contexts[handle] = {parent=parent or M.current(), state=legacy, policy=policy,
-    source=st, follow=options.follow, invalid=invalid, ledger=options.ledger or st.ledger, approve=options.approve,
+    source=st, follow=options.follow, base=options.base==true, invalid=invalid, ledger=options.ledger or st.ledger, approve=options.approve,
     allow=copy(options.allow), estimate=options.estimate, actual=options.actual}
   return handle
 end
@@ -296,9 +296,23 @@ function M.call(context, name, args, options)
     local has_global=false
     for _,s in ipairs(states) do if s.source==global_state then has_global=true end end
     local binding=bindings[options.registry or require("tools")]
+    -- A context built from an agent's own base permission state (thread
+    -- new_agent perm_base) is that agent's authority. The global state is
+    -- still a floor, but only its explicit restrictions (rules, tool_policy)
+    -- bind: its mode, "always allow" and guards are the human session's answer
+    -- to "how much should the model ask?", and the profile answers that for
+    -- this agent. Neither widens: every state in the chain is decided and the
+    -- strictest verdict wins. An ask raised by the floor is resolved by the
+    -- profile's own headless policy.
+    local base_state
+    for _,s in ipairs(states) do if s.base then base_state=s.state end end
     if not has_global then
       local floor=global_state
-      if binding and binding.operator then
+      if base_state then
+        floor={};for k2,v in pairs(global_state) do floor[k2]=v end
+        floor.mode,floor.approve_all,floor.guards="auto",false,false
+        floor.headless=base_state.headless or "deny"
+      elseif binding and binding.operator then
         -- The approval mode and the guards answer "how much should the MODEL
         -- ask?". An operator request has already been authenticated and has
         -- nobody to ask, so a persisted manual mode answered 403 to every

@@ -40,6 +40,32 @@ function M.at_capacity()
   return cap >= 0 and M.live >= cap
 end
 
+-- A per-agent base permission state (new_agent{ perm_base = ... }): the keys an
+-- agent's own profile may set. Everything else is per-session bookkeeping.
+M.PERM_BASE_KEYS = { "mode", "rules", "headless", "tool_policy", "guards" }
+
+local function deep_copy(t)
+  if type(t) ~= "table" then return t end
+  local r = {}
+  for k, v in pairs(t) do r[k] = deep_copy(v) end
+  return r
+end
+
+-- Build the permission state for a perm_base. It starts from the perm
+-- DEFAULTS, never from the shared global state, so an embedder's profile is
+-- hermetic: a human's "auto" or "always allow" elsewhere in the process cannot
+-- widen it, and nothing it does changes what other agents run under. Asks are
+-- resolved by its own headless policy, which fails closed when absent.
+function M.perm_base_state(base)
+  local st = { mode = "smart", approve_all = false, tool_policy = {}, rules = {},
+               headless = "deny" }
+  for _, k in ipairs(M.PERM_BASE_KEYS) do
+    if base[k] ~= nil then st[k] = deep_copy(base[k]) end
+  end
+  st.approve_all = false
+  return st
+end
+
 -- The tool/prompt policy an agent runs under. Shared by the lone agent and every
 -- swarm actor: they run the identical turn loop on the identical (async) transport
 -- -- the only per-agent difference is which tools/skills it may use, which is data.
@@ -49,21 +75,35 @@ end
 function M.agent_opts(rec)
   local invoke=require("invoke")
   local st={}
-  for k,v in pairs(require("perm").state()) do st[k]=v end
-  st.agent_rules=rec.perms
-  -- The session's own agent follows the live permission state (invoke.context
-  -- `follow`): a grant made mid-turn applies at once. Spawned agents keep the
-  -- snapshot they were created with.
-  local follow = rec.root and function()
-    local cur={}
-    for k,v in pairs(require("perm").state()) do cur[k]=v end
-    cur.agent_rules=rec.perms
-    return cur
-  end or nil
-  local context=invoke.context({state=st, follow=follow,
+  local follow, approve, parent = nil, nil, rec.invocation_context
+  if rec.perm_base then
+    -- A profile agent: its own base state, no `follow` path (later global
+    -- grants never reach it), and no interactive approver (it is unattended;
+    -- its headless policy answers asks). A child-supplied profile under an
+    -- inherited one is one more restriction in the chain: it narrows only.
+    st = M.perm_base_state(rec.perm_base)
+    st.agent_rules = rec.perms
+    if rec.perm_narrow then
+      parent = invoke.context({ state = M.perm_base_state(rec.perm_narrow), base = true }, parent)
+    end
+  else
+    for k,v in pairs(require("perm").state()) do st[k]=v end
+    st.agent_rules=rec.perms
+    -- The session's own agent follows the live permission state (invoke.context
+    -- `follow`): a grant made mid-turn applies at once. Spawned agents keep the
+    -- snapshot they were created with.
+    follow = rec.root and function()
+      local cur={}
+      for k,v in pairs(require("perm").state()) do cur[k]=v end
+      cur.agent_rules=rec.perms
+      return cur
+    end or nil
+    approve = bog.approve and function(name,input) return bog.approve(name,input,rec.id)==true end or nil
+  end
+  local context=invoke.context({state=st, follow=follow, base=rec.perm_base ~= nil,
     allow=rec.allow and next(rec.allow) and rec.allow or nil,
-    approve=bog.approve and function(name,input) return bog.approve(name,input,rec.id)==true end or nil},
-    rec.invocation_context)
+    approve=approve},
+    parent)
   return {
     invocation_context=context,
     -- Telemetry lineage: the whole fan-out shares run_id so KPIs group; run_on
@@ -146,6 +186,9 @@ function M.session_agent(sess, skills, text)
   local rec = {
     id = sess.id, skills = skills, allow = allow, instructions = instructions,
     may_spawn = not M.at_capacity(), session = sess, routed = routed ~= nil, root = true,
+    -- An embedder may pin the session's agent to a profile of its own (see
+    -- new_agent's perm_base); it then stops following the live global state.
+    perm_base = type(sess.perm_base) == "table" and deep_copy(sess.perm_base) or nil,
   }
   rec.opts = M.agent_opts(rec)
   sess.agent = rec
@@ -247,6 +290,22 @@ function M.new_agent(p)
   local parent = (prec and prec.session) or bog.session
   local inherited = bog.api.inherit_limits(parent, model,
     { max_tokens = p.max_tokens, context_limit = p.context_limit })
+  -- The base permission state. A child of a profile agent inherits the
+  -- parent's profile; a profile supplied for that child as well may only
+  -- narrow it, so it becomes an extra restriction rather than a replacement.
+  local perm_base, perm_narrow
+  if prec and prec.perm_base then
+    perm_base = deep_copy(prec.perm_base)
+    if prec.perm_narrow then perm_narrow = deep_copy(prec.perm_narrow) end
+    if type(p.perm_base) == "table" then
+      if perm_narrow then
+        error("perm_base: this agent's profile is already narrowed; spawn without perm_base", 0)
+      end
+      perm_narrow = deep_copy(p.perm_base)
+    end
+  elseif type(p.perm_base) == "table" then
+    perm_base = deep_copy(p.perm_base)
+  end
 
   local rec = {
     invocation_context = require("invoke").current(),
@@ -264,6 +323,10 @@ function M.new_agent(p)
     -- A permission profile for this child alone (perm.lua rule tables). May
     -- only narrow what the run permits; see agent_opts.run_tool.
     perms = p.perms,
+    -- A base permission state for this agent alone, in place of the shared
+    -- global one (see agent_opts / perm_base_state). Set by the host that
+    -- creates the agent, never by the model: the spawn tool does not pass it.
+    perm_base = perm_base, perm_narrow = perm_narrow,
     session = { id = id, model = model, route = route,
                 messages = resumed_messages or {},
                 context_limit = inherited.context_limit,

@@ -127,6 +127,33 @@ approvals still require an approver. A mode such as `auto` does not silently
 resolve an ask raised by another guard. Synthetic context intersections are
 neutral; the real inherited/global scopes enforce the restrictions.
 
+### Per-agent base permission state
+
+A host that creates an agent can give it a permission state of its own instead
+of the shared global one, so it can run one agent unattended under a fixed
+profile without changing what other agents and sessions run under:
+
+```lua
+bog.thread.new_agent{ task = "...", perm_base = {
+  mode = "smart", headless = "deny",
+  rules = { write = { ["/work/tree/**"] = "allow", ["*"] = "deny" } },
+} }
+```
+
+`perm_base` takes `mode`, `rules`, `headless`, `tool_policy` and `guards`.
+Missing keys take the permission defaults (`smart`, no rules, no tool policy,
+`headless="deny"`), never the global state, and `approve_all` is always false.
+The agent does not follow later global changes and is not routed to the
+interactive approver: its own `headless` policy answers asks. The global state
+remains a floor, but only its explicit restrictions bind (global rules and
+`tool_policy`); its mode, "always allow" and guards do not apply to the agent,
+so a global `auto` cannot widen it and a global `smart` or `chat` does not
+decide for it. Every state in the chain is decided and the strictest verdict
+wins. A sub-agent spawned by such an agent inherits its `perm_base`. A
+`perm_base` given for that sub-agent as well is added as one more restriction,
+so it can only narrow. The `spawn` tool does not accept `perm_base`: only the
+host sets it. A session's own agent takes `sess.perm_base` the same way.
+
 Filesystem admission resolves existing paths or the existing parent of a new
 file using native realpath, including symlinks, and rechecks after authorization
 callbacks. Shell capabilities report no path resource: a path allowlist cannot
