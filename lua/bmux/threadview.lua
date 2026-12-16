@@ -209,4 +209,38 @@ function M.turn_lines(log)
   return out
 end
 
+-- history_lines(history, turns) -> {{text, kind}}
+-- A thread's stored transcript (GET /threads/:id/history: items, newest last)
+-- in the turn pane's line kinds, for a thread with no live turn in this
+-- client: after a restart of serve or bmux the live feed starts empty
+-- (BMUX-234). `turns` (recent_turns from GET /threads/:id) adds the last
+-- turn's state at the end.
+function M.history_lines(h, turns)
+  local out = {}
+  local function push(text, kind)
+    for piece in (clean(text) .. "\n"):gmatch("(.-)\n") do out[#out + 1] = { text = piece, kind = kind } end
+  end
+  h = type(h) == "table" and h or {}
+  local items = type(h.items) == "table" and h.items or {}
+  if #items == 0 then return out end
+  if h.more and num(h.first) and h.first > 1 then
+    push("-- " .. math.tointeger(h.first - 1) .. " earlier message" .. (h.first == 2 and "" or "s") .. " not shown", "meta")
+  end
+  for _, it in ipairs(items) do
+    local k = it.kind
+    if k == "user" then push("> " .. tostring(it.text or ""), "prompt")
+    elseif k == "text" then push(tostring(it.text or ""), "text")
+    elseif k == "tool" then push("  tool " .. tostring(it.name or "?") .. " " .. summary(it.input), "tool")
+    elseif k == "tool_result" then
+      push("    " .. (it.ok == false and "error " or "ok ") .. tostring(it.preview or ""):gsub("\n", " "):sub(1, 160),
+        it.ok == false and "error" or "tool")
+    end
+  end
+  local last = type(turns) == "table" and turns[#turns]
+  if type(last) == "table" and last.state then
+    push("-- turn " .. tostring(last.state) .. (str(last.error) and (": " .. last.error) or ""), "meta")
+  end
+  return out
+end
+
 return M

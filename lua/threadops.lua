@@ -265,7 +265,12 @@ function M.end_turn()
     local okc, sha = pcall(git.checkpoint, row.cwd, "refs/boggart/" .. row.id .. "/turn-" .. n)
     if okc and sha then meta.turns = n end
   end
-  changed(ts().set(row.id, { state = "idle", meta = meta }))
+  -- the checkpoint ran git: re-read meta so a field written meanwhile (the
+  -- turn summaries threadapi stores, a PR link) is not overwritten
+  local fresh = ts().get(row.id)
+  local m2 = fresh and type(fresh.meta) == "table" and fresh.meta or meta
+  m2.turns = meta.turns
+  changed(ts().set(row.id, { state = "idle", meta = m2 }))
 end
 
 -- diff(id, {path?, max_bytes?, stat_only?}) -> review result | nil, code, why

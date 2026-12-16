@@ -50,6 +50,13 @@ function Client:diff(id, callback, max_bytes)
     return self:request('GET', '/threads/' .. id .. '/diff?format=patch&max_bytes=' .. math.tointeger(max_bytes or 262144), nil, callback)
   end
 end
+-- The transcript, newest last: the last `limit` messages (before `before`).
+function Client:history(id, callback, limit, before)
+  if not need(id, callback) then return end
+  local q = '?limit=' .. math.tointeger(limit or 200)
+  if before then q = q .. '&before=' .. math.tointeger(before) end
+  return self:request('GET', '/threads/' .. id .. '/history' .. q, nil, callback)
+end
 function Client:approvals(id, callback) if need(id, callback) then return self:request('GET', '/threads/' .. id .. '/approvals', nil, callback) end end
 function Client:decide(id, request_id, decision, callback)
   if not need(id, callback) then return end

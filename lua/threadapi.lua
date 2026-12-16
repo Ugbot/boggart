@@ -26,6 +26,7 @@ M.API = "threads/1"
 M.LOG_PER_THREAD = 1000       -- events kept per thread for replay
 M.LOG_GLOBAL = 4000           -- events kept on the all-threads feed
 M.TURNS_KEPT = 20             -- finished turns remembered per thread
+M.TURNS_STORED = 10           -- of those, kept on the thread row (meta.recent_turns)
 M.DIFF_MAX = 1024 * 1024      -- largest patch a client may ask for
 M.TEXT_MAX = 256 * 1024       -- largest prompt accepted
 M.REPLAY_MAX = 4 * 1024 * 1024 -- bytes of replay sent in a stream's first frame
@@ -322,9 +323,37 @@ local function load(raw)
 end
 
 -- ---- turns ------------------------------------------------------------------------
+-- Finished turns live in `finished` for the views, and the newest
+-- TURNS_STORED summaries are written to the thread row (meta.recent_turns)
+-- so a restarted serve rebuilds them and every client still shows the last
+-- turn's state (BMUX-234). The read-modify-write does not yield.
+local function store_turns(tid)
+  local okg, row = pcall(TS().get, tid)
+  if not okg or not row then return end
+  local meta = type(row.meta) == "table" and row.meta or {}
+  local src, list = finished[tid] or {}, {}
+  for i = math.max(1, #src - M.TURNS_STORED + 1), #src do list[#list + 1] = turn_view(src[i]) end
+  meta.recent_turns = list
+  pcall(TS().set, tid, { meta = meta })
+end
+
 local function remember(t)
   finished[t.thread_id] = finished[t.thread_id] or {}
   ring_push(finished[t.thread_id], t, M.TURNS_KEPT)
+  store_turns(t.thread_id)
+end
+
+-- The stored summaries of a row, as turn records (oldest first).
+local function stored_turns(row)
+  local meta = type(row.meta) == "table" and row.meta or {}
+  local out = {}
+  for _, t in ipairs(type(meta.recent_turns) == "table" and meta.recent_turns or {}) do
+    if type(t) == "table" and t.id ~= nil and type(t.state) == "string" then
+      out[#out + 1] = { id = t.id, thread_id = row.id, state = t.state, queued_at = t.queued_at,
+        started_at = t.started_at, ended_at = t.ended_at, ok = t.ok, error = t.error }
+    end
+  end
+  return out
 end
 
 -- prompt_thread(row, text, opts) -> status, body, headers. The one way a turn
@@ -783,13 +812,24 @@ function M.start()
   epoch = (serve and serve.token and serve.token(6)) or tostring(os.time())
   local okl, rows = pcall(TS().list, { state = "running" })
   if okl then
-    for _, r in ipairs(rows) do pcall(TS().set, r.id, { state = "idle" }) end
+    for _, r in ipairs(rows) do
+      pcall(TS().set, r.id, { state = "idle" })
+      -- the previous process stopped during this thread's turn: say so in its
+      -- turn list rather than leave the turn before it as the last state
+      finished[r.id] = stored_turns(r)
+      remember({ id = "interrupted_" .. os.time(), thread_id = r.id, state = "failed", ok = false,
+        ended_at = os.time(), error = "the serve stopped during this turn" })
+    end
   end
   -- dirty and diff for every live thread, so the first list after a start
   -- has them as soon as git answers
   local oka, all = pcall(TS().list, {})
   if oka then
     for _, r in ipairs(all) do
+      if not finished[r.id] then
+        local st = stored_turns(r)
+        if #st > 0 then finished[r.id] = st end
+      end
       if r.state ~= "removed" then refresh_dirty(r.id) end
     end
   end

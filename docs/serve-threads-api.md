@@ -120,8 +120,12 @@ dot segment gets `400`, never a file or another route.
   restart). `state` is what Boggart last knew (`open` when it opened it).
 - `last_activity` is the newer of the row's `updated` and the thread's newest
   event.
-- `GET /threads/:id` adds `recent_turns`, the last 20 finished turns in this
-  process, oldest first.
+- `GET /threads/:id` adds `recent_turns`, the last 20 finished turns, oldest
+  first. The newest 10 summaries are also stored on the row
+  (`meta.recent_turns`), so after a restart `recent_turns` is rebuilt from
+  them; a thread the previous process stopped in mid-turn gets a `failed`
+  turn whose error says so. The transcript itself is
+  `GET /threads/:id/history`.
 
 A turn object is `{id, thread_id, state, queued_at, started_at?, ended_at?, ok?,
 error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
@@ -381,9 +385,11 @@ return the same replay as plain JSON, for polling clients and tests.
 Thread rows, sessions and worktrees live in the store and on disk, so after a
 restart `GET /threads` lists the same threads with their titles, pinned,
 settled and archived state, history, diff, branch and base. Rows a previous
-process left in `running` are reset to `idle`. Turns, ops, approval asks, the
-dirty and diff caches and the event logs are in memory: they start empty under a new
-`epoch`.
+process left in `running` are reset to `idle`. `recent_turns` comes back from
+the summaries stored on each row. Active turns, ops, approval asks, the dirty
+and diff caches and the event logs are in memory: they start empty under a
+new `epoch`. A client that attaches after a restart reads a thread's
+transcript from `history`; the live feed only carries what happens next.
 
 ## Limits in threads/1
 
@@ -397,7 +403,7 @@ dirty and diff caches and the event logs are in memory: they start empty under a
   but they do hold the loop while they run, until async lgit lands. Commit,
   push, the dirty check and the diff summary never hold it. DELETE runs its
   own synchronous `git status` before removing a worktree.
-- Approval asks and turn history do not survive a restart (BSWARM-43 covers
-  durable approvals).
+- Approval asks do not survive a restart (BSWARM-43 covers durable
+  approvals); of the turns, only their summaries and the transcript do.
 - No route reverts a turn or resumes an interrupted one yet (BMUX-145), and
   `POST /prompt` does not take `session: "new"` (BMUX-177).

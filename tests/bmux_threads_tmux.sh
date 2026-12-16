@@ -5,7 +5,9 @@
 # thread, p prompts it (the stand-in model writes hello.txt), the parked
 # approval is answered with a, Tab shows the diff with the new file, c commits
 # (confirmed with y), P pushes to a bare origin, o opens a pull request against
-# a fake gh on PATH, and the sidebar then shows #7.
+# a fake gh on PATH, and the sidebar then shows #7. Then serve and bmux are
+# both restarted, and Enter on the thread shows its transcript (the prompt and
+# the reply) and the last turn's state, read back from the store (BMUX-234).
 #
 # usage: tests/bmux_threads_tmux.sh <boggart binary>   (run from the source root)
 # Exits 77 when tmux, git or python3 is missing. Everything it starts runs
@@ -72,16 +74,21 @@ n=0; while [ ! -s "$ROOT/model.port" ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n+1
 MPORT=$(head -1 "$ROOT/model.port")
 [ -n "$MPORT" ] || fail "stand-in model did not start"
 
-( cd "$ROOT" && exec env -u BOGGART_SERVE_TOKEN HOME="$ROOT/home" BOGGART_HOME="$ROOT/home/.boggart" PATH="$ROOT/bin:$PATH" \
-    BOGGART_HEADLESS_POLICY=deny ANTHROPIC_API_KEY=test-key ANTHROPIC_BASE_URL="http://127.0.0.1:$MPORT" \
-    "$BIN" serve --socket "$SOCK" --model claude-test-local > "$ROOT/serve.log" 2>&1 < /dev/null ) &
-SERVE_PID=$!
-n=0; while [ ! -S "$SOCK" ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n+1)); done
-[ -S "$SOCK" ] || fail "serve socket did not appear"
-
-tmux -L "$TMUX_L" -f /dev/null new-session -d -s t3 -x 150 -y 42 \
-  "env HOME=$ROOT/home BOGGART_HOME=$ROOT/home/.boggart $BIN bmux --socket $SOCK"
-wait_for "Bmux |"
+start_serve() {
+  ( cd "$ROOT" && exec env -u BOGGART_SERVE_TOKEN HOME="$ROOT/home" BOGGART_HOME="$ROOT/home/.boggart" PATH="$ROOT/bin:$PATH" \
+      BOGGART_HEADLESS_POLICY=deny ANTHROPIC_API_KEY=test-key ANTHROPIC_BASE_URL="http://127.0.0.1:$MPORT" \
+      "$BIN" serve --socket "$SOCK" --model claude-test-local >> "$ROOT/serve.log" 2>&1 < /dev/null ) &
+  SERVE_PID=$!
+  n=0; while [ ! -S "$SOCK" ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n+1)); done
+  [ -S "$SOCK" ] || fail "serve socket did not appear"
+}
+start_bmux() {
+  tmux -L "$TMUX_L" -f /dev/null new-session -d -s t3 -x 150 -y 42 \
+    "env HOME=$ROOT/home BOGGART_HOME=$ROOT/home/.boggart $BIN bmux --socket $SOCK"
+  wait_for "Bmux |"
+}
+start_serve
+start_bmux
 keys C-b T
 wait_for "Bmux | Threads | live"
 wait_for "No threads. n opens one."
@@ -136,6 +143,27 @@ wait_for "#7"
 grep -qx -- "--head" "$ROOT/gh.argv" && grep -qx -- "$BR" "$ROOT/gh.argv" && grep -qx main "$ROOT/gh.argv" \
   || fail "gh argv: $(tr '\n' ' ' < "$ROOT/gh.argv")"
 grep -qx "feat: hello" "$ROOT/gh.argv" || fail "PR title is not the first commit subject"
+[ -n "${T3_SHOW:-}" ] && screen
+
+# restart serve and bmux: the thread, its transcript and its last turn come
+# back from the store (BMUX-234); the live feed of the new serve is empty
+tmux -L "$TMUX_L" kill-server >/dev/null 2>&1
+kill -TERM "$SERVE_PID" >/dev/null 2>&1
+n=0; while kill -0 "$SERVE_PID" 2>/dev/null && [ $n -lt 100 ]; do sleep 0.1; n=$((n+1)); done
+kill -0 "$SERVE_PID" 2>/dev/null && fail "serve did not stop on SIGTERM"
+SERVE_PID=""
+start_serve
+start_bmux
+keys C-b T
+wait_for "Bmux | Threads | live"
+wait_for "boggart/demo-"
+wait_for "#7"
+keys Enter
+wait_for "> write hello"
+wait_for "made hello"
+wait_for "tool write hello.txt"
+wait_for "turn done"
+screen | grep -qF "No turn yet" && fail "the turn pane says No turn yet after a restart"
 [ -n "${T3_SHOW:-}" ] && screen
 
 # remove: a dirty worktree needs a typed yes; anything else keeps it

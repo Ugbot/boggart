@@ -18,7 +18,7 @@ local function label(tc, x, y, text, width, fg, bg, attrs)
   if width > 0 then tc.puts(x, y, sys.cell_take(text, width), fg or 'e1e1e6', bg, attrs) end
 end
 
-function M.new(app) return setmetatable({ app = app, index = 1, logs = {}, diffs = {}, asks = {},
+function M.new(app) return setmetatable({ app = app, index = 1, logs = {}, diffs = {}, asks = {}, histories = {},
   scroll = {}, pane = 'turn', threads = {}, rows = {} }, UI) end
 
 function UI:note(text) self.message = text; self.app.dirty = true end
@@ -39,7 +39,7 @@ function UI:watch()
   if not self.client or self.client.feed then return end
   self.client:watch {
     on_event = function(e) self:event(e) end,
-    on_reset = function() self.logs = {}; self.diffs = {}; self:refresh() end,
+    on_reset = function() self.logs = {}; self.diffs = {}; self.histories = {}; self:refresh() end,
     on_status = function(status, why)
       self.feed_status = status
       if status == 'disconnected' and not self.closed then self:note('Thread feed ended (' .. problem_text(why) .. '); R reconnects') end
@@ -95,6 +95,40 @@ function UI:load_diff(id)
     if d.again then d.again = false; self:load_diff(id) end
     self:dirty()
   end)
+end
+
+-- The stored transcript of a thread this client has seen no turn of (after a
+-- serve or bmux restart the live feed starts empty, BMUX-234): history plus
+-- the thread's recent_turns for the last turn's state. Loaded once per thread
+-- and feed epoch; live events then append below it.
+M.HISTORY_LIMIT = 200
+function UI:load_history(id)
+  if not id or not self.client then return end
+  local hs = self.histories[id]
+  if hs then return end
+  hs = { loading = true }; self.histories[id] = hs
+  local pending = 2
+  local function done()
+    pending = pending - 1
+    if pending > 0 or self.closed then return end
+    hs.loading = false
+    hs.lines = View.history_lines(hs.history, hs.turns)
+    self:dirty()
+  end
+  self.client:history(id, function(why, value)
+    if why then hs.error = problem_text(why) else hs.history = value end
+    done()
+  end, M.HISTORY_LIMIT)
+  self.client:get(id, function(why, value)
+    if not why and type(value) == 'table' and type(value.thread) == 'table' then hs.turns = value.thread.recent_turns end
+    done()
+  end)
+end
+
+local TURN_EVENTS = { ['local:prompt'] = true, ['thread:turn_queued'] = true, ['thread:turn_start'] = true, ['turn:text'] = true }
+local function saw_turn(log)
+  for _, e in ipairs(log or {}) do if TURN_EVENTS[e.event] then return true end end
+  return false
 end
 
 local REFRESH = { ['permission:ask'] = true, ['permission:resolved'] = true, ['tool:result'] = true,
@@ -394,7 +428,20 @@ function UI:pane_lines(row)
     if not d or not d.lines then return { { text = d and d.loading and 'Loading diff...' or 'Press d to load the diff', kind = 'note' } } end
     return d.lines
   end
-  local lines = View.turn_lines(self.logs[row.id])
+  local log = self.logs[row.id]
+  local lines = View.turn_lines(log)
+  local hs = self.histories[row.id]
+  if not hs and not saw_turn(log) then self:load_history(row.id); hs = self.histories[row.id] end
+  if hs then
+    if hs.loading then
+      if #lines == 0 then return { { text = 'Loading transcript...', kind = 'note' } } end
+    elseif hs.lines and #hs.lines > 0 then
+      local all = {}
+      for _, l in ipairs(hs.lines) do all[#all + 1] = l end
+      for _, l in ipairs(lines) do all[#all + 1] = l end
+      lines = all
+    end
+  end
   if #lines == 0 then lines = { { text = 'No turn yet. Press p to prompt this thread.', kind = 'note' } } end
   return lines
 end

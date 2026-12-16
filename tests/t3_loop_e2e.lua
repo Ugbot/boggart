@@ -422,6 +422,11 @@ local function step_restart()
   eq(tostring(t.sid), tostring(S.sid), "GET /threads/<id> after restart: same session")
   eq(t.diff.files, #S.files, "GET /threads/<id> after restart: same diff.files")
   eq(t.state, "idle", "the thread is idle after restart")
+  -- the last turn's state is rebuilt from the row (BMUX-234)
+  local rt = type(t.recent_turns) == "table" and t.recent_turns or {}
+  local last = rt[#rt]
+  eq(last and last.state, "done", "recent_turns after restart ends with the finished turn")
+  eq(last and tostring(last.id), tostring(S.turn), "and it is the same turn")
   local st, h = call("GET", "/threads/" .. S.id .. "/history")
   ck(st == 200 and (h.total or 0) >= 4, "the transcript survived the restart (" .. tostring(h.total) .. " items)")
   local _, v = call("GET", "/threads/" .. S.id .. "/diff?format=stat")

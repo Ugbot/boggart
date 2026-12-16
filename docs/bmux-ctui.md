@@ -114,8 +114,12 @@ against its base, `*` uncommitted changes and `#N` its newest pull request.
 The second line is the branch and state. The right pane shows the selected
 thread's live turn (prompts, streamed text, tool calls, approvals, git
 results) or its diff panel (file list with A/M/D status, untracked files
-included, then every hunk). An approval bar appears above the actions while
-the thread has a parked ask.
+included, then every hunk). A thread this client has seen no turn of (after
+a restart of serve or bmux, whose live feed starts empty) shows its stored
+transcript from `GET /threads/:id/history` (the last 200 messages, newest
+last) and the last turn's state from `recent_turns`; live events follow below
+it. An approval bar appears above the actions while the thread has a parked
+ask.
 
 | Threads key | Action |
 | --- | --- |
