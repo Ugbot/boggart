@@ -1639,6 +1639,15 @@ if(NOT WIN32)
       $<TARGET_FILE:boggart> --eval tests/serve_threads.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(serve_threads PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+  # The /threads contract (docs/serve-threads-api.md) over real HTTP: every
+  # route, auth, traversal, one active turn, approvals, cancel, commit and push
+  # to a bare origin, the protected-branch refusal, and a serve restart.
+  add_test(NAME serve_threads_api
+    COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
+      BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+      $<TARGET_FILE:boggart> --eval tests/serve_threads_api.lua
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(serve_threads_api PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
 endif()
 
 # bmux and terminal-server suites: tests/<name>.lua, run with

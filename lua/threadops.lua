@@ -231,8 +231,14 @@ end
 -- The serve loop brackets each queued turn with these. begin_turn binds the
 -- job's session (when it names one) and marks the thread running; end_turn
 -- takes the turn's checkpoint (refs/boggart/<id>/turn-N) and marks it idle.
-function M.begin_turn(sid)
-  if sid ~= nil then
+function M.begin_turn(sid, opts)
+  opts = opts or {}
+  if opts.thread ~= nil then
+    -- a job from the /threads API names its thread: bind it (its session is
+    -- started here on its first turn)
+    local r, code, why = M.bind(opts.thread, { from_turn = true })
+    if r == nil then return nil, code, why end
+  elseif sid ~= nil then
     local r, code, why = M.bind_session(sid, { from_turn = true })
     if r == nil then return nil, code, why end
   end

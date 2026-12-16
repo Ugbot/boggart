@@ -1,0 +1,714 @@
+-- threadapi.lua -- the /threads routes on `boggart serve`: one HTTP contract
+-- for the thread loop that every client (the CLI, bmux and Fleet, Studio, a
+-- web console) shares. docs/serve-threads-api.md is the contract, versioned as
+-- threads/1; this file is its implementation and must match it.
+--
+-- Nothing here does thread work itself. Every mutation goes through the module
+-- that owns it, so a surface cannot drift from the core:
+--
+--   threadops   open, bind, diff, commit and push (through ship and perm, the
+--               default-branch guard, the Boggart-Thread trailer), history
+--   threadstore the row (survives a restart), archive and remove states
+--   perm        parked approvals (perm.pending / perm.resolve)
+--   control     the turn queue: a thread prompt is an ordinary queued serve
+--               job that names its thread; the serve loop (lua/boot.lua) runs
+--               it in the thread's session and worktree
+--
+-- What this module keeps itself is in memory and rebuilt on start: the turn
+-- table (one active turn per thread), commit/push operations in flight, a
+-- per-thread event log with sequence numbers (so a client can reconnect with
+-- ?since= and miss nothing), and a cached dirty flag refreshed off the loop by
+-- a proc child (`git status`), never on a request's stack.
+local json = require("json")
+local M = {}
+
+M.API = "threads/1"
+M.LOG_PER_THREAD = 1000       -- events kept per thread for replay
+M.LOG_GLOBAL = 4000           -- events kept on the all-threads feed
+M.TURNS_KEPT = 20             -- finished turns remembered per thread
+M.DIFF_MAX = 1024 * 1024      -- largest patch a client may ask for
+M.TEXT_MAX = 256 * 1024       -- largest prompt accepted
+M.REPLAY_MAX = 4 * 1024 * 1024 -- bytes of replay sent in a stream's first frame
+
+local control                 -- set by install()
+local function T() return require("threadops") end
+local function TS() return require("threadstore") end
+
+-- ---- responses ---------------------------------------------------------------
+local function ok(body, status)
+  return status or 200, json.encode(body), { content_type = "application/json" }
+end
+
+-- Every error has the same shape: {error = message, code = machine code}.
+local function err(status, code, message, extra)
+  local b = { error = message, code = code }
+  for k, v in pairs(extra or {}) do b[k] = v end
+  return status, json.encode(b), { content_type = "application/json" }
+end
+
+local STATUS = { bad_request = 400, not_found = 404, busy = 409, conflict = 409,
+  forbidden = 403, confirm_required = 428, unsupported = 501, internal = 500 }
+local function op_err(code, why)
+  return err(STATUS[code] or 500, code or "internal", tostring(why or code))
+end
+
+local function arr(t) return (t == nil or #t == 0) and json.array or t end
+
+local function body_table(req)
+  if not req.body or req.body == "" then return {} end
+  local okj, t = pcall(json.decode, req.body)
+  if okj and type(t) == "table" then return t end
+  return nil
+end
+
+local function unescape(s)
+  return (tostring(s):gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+end
+
+-- A thread id is exactly what threadstore mints: t_ and base32 digits. Anything
+-- else (an encoded slash, a dot segment, a NUL) is refused before a lookup.
+local function valid_id(raw)
+  local id = unescape(raw)
+  if #id <= 40 and id:match("^t_[2-7a-z]+$") then return id end
+  return nil
+end
+
+local function query(req) return control.parse_query(req.query) end
+
+-- ---- state (in memory; rebuilt on start) ---------------------------------------
+local active = {}             -- thread id -> turn (queued or running)
+local turns_by_job = {}       -- job id -> turn
+local finished = {}           -- thread id -> recent finished turns, newest last
+local ops = {}                -- op id -> op
+local op_of = {}              -- thread id -> op in flight
+local op_seq = 0
+local dirty = {}              -- thread id -> {dirty, files, at}
+local dirty_job = {}          -- thread id -> true while a refresh runs
+local dirty_seq = 0
+local last_activity = {}      -- thread id -> unix seconds of its newest event
+local sid_cache = {}          -- tostring(sid) -> thread id | false
+local running_job             -- id of the serve job whose turn is running
+
+local seq = 0
+local epoch = tostring(os.time())
+local logs = {}               -- thread id -> {encoded envelopes...} with .first seq
+local global_log = {}
+
+local function turn_view(t)
+  if not t then return nil end
+  return { id = t.id, thread_id = t.thread_id, state = t.state, queued_at = t.queued_at,
+    started_at = t.started_at, ended_at = t.ended_at, ok = t.ok, error = t.error,
+    cancel_requested = t.cancel_requested or nil }
+end
+
+local function op_view(o)
+  if not o then return nil end
+  return { id = o.id, kind = o.kind, thread_id = o.thread_id, state = o.state,
+    started_at = o.started_at, ended_at = o.ended_at, result = o.result,
+    error = o.error, code = o.code }
+end
+
+-- ---- the event log -------------------------------------------------------------
+local function ring_push(list, item, cap)
+  list[#list + 1] = item
+  if #list > cap then table.remove(list, 1) end
+end
+
+local function broadcast(channel, name, payload)
+  local srv = control and control.server
+  if srv then pcall(function() srv:broadcast(name, payload, channel) end) end
+end
+
+-- record(thread id, event name, data): number it, keep it, push it to the
+-- thread's stream and the all-threads stream.
+local function record(tid, name, data)
+  seq = seq + 1
+  local now = os.time()
+  local okj, enc = pcall(json.encode, { seq = seq, epoch = epoch, at = now, event = name,
+    thread_id = tid, data = type(data) == "table" and data or { value = tostring(data) } })
+  if not okj then
+    enc = json.encode({ seq = seq, epoch = epoch, at = now, event = name, thread_id = tid,
+      data = { unencodable = true } })
+  end
+  local item = { seq = seq, enc = enc }
+  logs[tid] = logs[tid] or {}
+  ring_push(logs[tid], item, M.LOG_PER_THREAD)
+  ring_push(global_log, item, M.LOG_GLOBAL)
+  last_activity[tid] = now
+  broadcast("thread:" .. tid, name, enc)
+  broadcast("threads", name, enc)
+end
+
+-- Events since `since` from a log, as one JSON text. gap is true when the
+-- oldest kept event is newer than since+1 (the client missed some for good).
+local function replay(list, since, max_bytes)
+  list = list or {}
+  since = math.max(0, math.tointeger(tonumber(since) or 0) or 0)
+  local parts, bytes = {}, 0
+  local first_kept = list[1] and list[1].seq or (seq + 1)
+  local gap = since > 0 and first_kept > since + 1
+  local start = #list + 1
+  for i = #list, 1, -1 do
+    if list[i].seq <= since then break end
+    bytes = bytes + #list[i].enc + 1
+    if max_bytes and bytes > max_bytes then gap = true; break end
+    start = i
+  end
+  for i = start, #list do parts[#parts + 1] = list[i].enc end
+  return "[" .. table.concat(parts, ",") .. "]", gap
+end
+
+local function thread_for_session(sid)
+  if sid == nil then return nil end
+  local k = tostring(sid)
+  local c = sid_cache[k]
+  if c ~= nil then return c or nil end
+  local okr, row = pcall(TS().by_session, tonumber(sid) or sid)
+  sid_cache[k] = (okr and row and row.id) or false
+  return sid_cache[k] or nil
+end
+
+-- Which thread an event on the bus belongs to, or nil.
+local SKIP = { ["thread:commit"] = true, ["thread:push"] = true }  -- re-sent as committed/pushed
+local function thread_of(name, data)
+  if type(data) ~= "table" then return nil end
+  if SKIP[name] or name:find("^serve:") or name:find("^swarm:") then return nil end
+  if type(data.thread_id) == "string" then return data.thread_id end
+  if name == "thread:updated" and type(data.thread) == "table" then
+    local th = data.thread
+    if th.sid then sid_cache[tostring(th.sid)] = th.id end
+    return th.id
+  end
+  if name:find("^thread:") and type(data.id) == "string" then return data.id end
+  if data.session ~= nil then return thread_for_session(data.session) end
+  if (name == "file:write" or name == "file:edit") and running_job then
+    local t = turns_by_job[running_job]
+    return t and t.thread_id
+  end
+  return nil
+end
+
+-- ---- dirty: `git status` in a proc child, off the request ----------------------
+local function refresh_dirty(id)
+  if dirty_job[id] then dirty_job[id] = "again"; return end
+  local row = TS().get(id)
+  if not row or not row.cwd or row.state == "removed" or sys.stat(row.cwd) ~= "dir" then
+    dirty[id] = nil
+    return
+  end
+  local sched = (bog and bog.sched) or require("sched")
+  dirty_job[id] = true
+  dirty_seq = dirty_seq + 1
+  sched.add("threadapi:dirty:" .. id .. ":" .. dirty_seq, coroutine.create(function()
+    local okr, r = pcall(require("proc").run, { argv = { "git", "-C", row.cwd, "status",
+      "--porcelain", "-z", "--untracked-files=all" }, timeout_s = 30 })
+    if okr and type(r) == "table" and r.code == 0 then
+      local n = 0
+      for _ in (r.out or ""):gmatch("[^%z]+") do n = n + 1 end
+      dirty[id] = { dirty = n > 0, files = n, at = os.time() }
+    end
+    local again = dirty_job[id] == "again"
+    dirty_job[id] = nil
+    if again then refresh_dirty(id) end
+  end), { background = true })
+end
+M.refresh_dirty = refresh_dirty
+
+-- ---- the thread as clients see it ----------------------------------------------
+local function pending_for(sid)
+  local out = {}
+  if sid == nil then return out end
+  local okp, perm = pcall(require, "perm")
+  if not okp then return out end
+  for _, p in ipairs(perm.pending_list()) do
+    if p.session ~= nil and tostring(p.session) == tostring(sid) then out[#out + 1] = p end
+  end
+  return out
+end
+
+local function view(row)
+  local p = T().public(row)
+  local meta = type(row.meta) == "table" and row.meta or {}
+  p.pinned = meta.pinned == true
+  p.settled = meta.settled == true
+  p.turns = math.tointeger(meta.turns) or 0
+  local d = dirty[row.id]
+  if d then p.dirty, p.dirty_files, p.dirty_at = d.dirty, d.files, d.at
+  else p.dirty = json.null end
+  p.active_turn = turn_view(active[row.id]) or json.null
+  p.pending_approvals = #pending_for(row.session_id)
+  p.op = op_view(op_of[row.id]) or json.null
+  p.last_activity = math.max(tonumber(row.updated) or 0, last_activity[row.id] or 0)
+  return p
+end
+
+local function load(raw)
+  local id = valid_id(raw)
+  if not id then return nil, err(400, "bad_request", "invalid thread id") end
+  local row = TS().get(id)
+  if not row then return nil, err(404, "not_found", "no thread " .. id) end
+  return row
+end
+
+-- ---- turns ------------------------------------------------------------------------
+local function remember(t)
+  finished[t.thread_id] = finished[t.thread_id] or {}
+  ring_push(finished[t.thread_id], t, M.TURNS_KEPT)
+end
+
+-- prompt_thread(row, text, opts) -> status, body, headers. The one way a turn
+-- reaches a thread, shared by POST /threads/:id/prompt and POST /prompt {thread}.
+function M.prompt_thread(row, text, opts)
+  opts = opts or {}
+  if type(text) ~= "string" or not text:find("%S") then
+    return err(400, "bad_request", "a prompt needs a non-empty `text`")
+  end
+  if #text > M.TEXT_MAX then return err(413, "too_large", "prompt too large") end
+  if row.state == "archived" or row.state == "removed" then
+    return err(409, "conflict", "thread " .. row.id .. " is " .. row.state)
+  end
+  if active[row.id] then
+    return err(409, "turn_active", "thread " .. row.id .. " already has a turn " .. active[row.id].state,
+      { turn = turn_view(active[row.id]) })
+  end
+  if op_of[row.id] then
+    return err(409, "busy", "a " .. op_of[row.id].kind .. " is running for this thread")
+  end
+  if row.cwd and sys.stat(row.cwd) ~= "dir" then
+    return err(409, "conflict", "the thread's worktree is gone: " .. row.cwd)
+  end
+  local approvals = opts.approvals or "park"
+  if approvals ~= "park" and approvals ~= "headless" then
+    return err(400, "bad_request", "`approvals` must be park or headless")
+  end
+  local jid = control.enqueue_prompt(text, opts.source or "threads",
+    { thread_id = row.id, approvals = approvals })
+  local t = { id = jid, thread_id = row.id, state = "queued", queued_at = os.time() }
+  active[row.id], turns_by_job[jid] = t, t
+  record(row.id, "thread:turn_queued", { thread_id = row.id, turn = turn_view(t) })
+  return ok({ accepted = true, id = jid, turn = turn_view(t), thread_id = row.id }, 202)
+end
+
+local function on_running(_, ev)
+  if type(ev) ~= "table" then return end
+  running_job = ev.id
+  local t = turns_by_job[ev.id]
+  if not t then return end
+  t.state, t.started_at = "running", os.time()
+  bog.events.emit("thread:turn_start", { thread_id = t.thread_id, turn = turn_view(t) })
+end
+
+local function on_done(_, ev)
+  if type(ev) ~= "table" then return end
+  if running_job == ev.id then running_job = nil end
+  local t = turns_by_job[ev.id]
+  if not t then return end
+  turns_by_job[ev.id] = nil
+  if active[t.thread_id] == t then active[t.thread_id] = nil end
+  t.ended_at = os.time()
+  if ev.cancelled or t.cancel_requested then t.state, t.ok = "cancelled", false
+  elseif ev.ok then t.state, t.ok = "done", true
+  else t.state, t.ok, t.error = "failed", false, tostring(ev.result or "failed"):sub(1, 2000) end
+  remember(t)
+  bog.events.emit("thread:turn_end", { thread_id = t.thread_id, turn = turn_view(t),
+    text = type(ev.text) == "string" and ev.text:sub(1, 16384) or nil })
+  refresh_dirty(t.thread_id)
+end
+
+-- ---- operations (commit, push): started here, finished by threadops ----------
+local function start_op(row, kind, fn)
+  if active[row.id] then
+    return err(409, "turn_active", "a turn is " .. active[row.id].state .. " in this thread")
+  end
+  if op_of[row.id] then return err(409, "busy", "a " .. op_of[row.id].kind .. " is running for this thread") end
+  op_seq = op_seq + 1
+  local o = { id = "op_" .. op_seq, kind = kind, thread_id = row.id, state = "running", started_at = os.time() }
+  local started, code, why = fn(function(res, c, w)
+    o.ended_at = os.time()
+    if op_of[row.id] == o then op_of[row.id] = nil end
+    if res then
+      o.state, o.result = "done", res
+      local ev = kind == "commit" and "thread:committed" or "thread:pushed"
+      bog.events.emit(ev, { thread_id = row.id, op = o.id, result = res })
+    else
+      o.state, o.code, o.error = "failed", c or "internal", tostring(w or c)
+      bog.events.emit("thread:op_failed", { thread_id = row.id, op = o.id, kind = kind,
+        code = o.code, error = o.error })
+    end
+    refresh_dirty(row.id)
+  end)
+  if not started then return op_err(code, why) end
+  ops[o.id], op_of[row.id] = o, o
+  if o.state == "running" then
+    record(row.id, "thread:op_started", { thread_id = row.id, op = op_view(o) })
+  end
+  return ok({ accepted = true, op = op_view(o) }, 202)
+end
+
+-- ---- routes --------------------------------------------------------------------
+local function routes(C)
+  local R = C.route
+
+  -- the all-threads feed: registered before /threads/<id> so "events" is not
+  -- taken for an id
+  R("GET", "/threads/events", function(req)
+    local q = query(req)
+    local body, gap = replay(global_log, q.since, M.REPLAY_MAX)
+    return "stream", "threads", '{"type":"replay","api":"' .. M.API .. '","epoch":"' .. epoch
+      .. '","last_seq":' .. seq .. ',"gap":' .. tostring(gap) .. ',"events":' .. body .. '}'
+  end, "SSE: every thread's events; ?since=<seq> replays what was missed first")
+
+  R("GET", "/threads/events/log", function(req)
+    local q = query(req)
+    local body, gap = replay(global_log, q.since, M.REPLAY_MAX)
+    return 200, '{"api":"' .. M.API .. '","epoch":"' .. epoch .. '","last_seq":' .. seq
+      .. ',"gap":' .. tostring(gap) .. ',"events":' .. body .. '}', { content_type = "application/json" }
+  end, "every thread's events since ?since=<seq>, as JSON")
+
+  R("GET", "/threads", function(req)
+    local q = query(req)
+    local v = q.view or "active"
+    if v ~= "active" and v ~= "all" and v ~= "archived" and v ~= "settled" and v ~= "removed" then
+      return err(400, "bad_request", "view must be active, all, archived, settled or removed")
+    end
+    local filter = { repo = q.repo }
+    if v == "archived" or v == "removed" then filter.state = v end
+    if q.state and q.state ~= "" then filter.state = q.state end
+    local okl, rows = pcall(TS().list, filter)
+    if not okl then return err(400, "bad_request", tostring(rows)) end
+    local limit = math.tointeger(tonumber(q.limit)) or 200
+    local out = {}
+    for i = #rows, 1, -1 do
+      local r = rows[i]
+      local meta = type(r.meta) == "table" and r.meta or {}
+      local keep
+      if filter.state then keep = true
+      elseif v == "all" then keep = r.state ~= "removed"
+      elseif v == "settled" then keep = meta.settled == true and r.state ~= "removed"
+      else keep = r.state ~= "removed" and r.state ~= "archived" and meta.settled ~= true end
+      if keep then out[#out + 1] = view(r) end
+      if #out >= limit then break end
+    end
+    -- pinned first, then newest activity
+    table.sort(out, function(a, b)
+      if a.pinned ~= b.pinned then return a.pinned end
+      if a.last_activity ~= b.last_activity then return a.last_activity > b.last_activity end
+      return a.id > b.id
+    end)
+    for _, t in ipairs(out) do
+      if t.dirty == json.null then refresh_dirty(t.id) end
+    end
+    return ok({ api = M.API, threads = arr(out) })
+  end, "list threads: ?view=active|all|archived|settled|removed&repo=&state=&limit=")
+
+  R("POST", "/threads", function(req)
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    local repo = b.repo
+    if repo == nil and b.project ~= nil then
+      if type(b.project) ~= "string" then return err(400, "bad_request", "`project` must be a name") end
+      local p = require("project").get(b.project)
+      if not p then return err(404, "not_found", "no project " .. b.project) end
+      repo = type(p.roots) == "table" and p.roots[1]
+      if not repo then return err(400, "bad_request", "project " .. b.project .. " has no roots") end
+    end
+    if type(repo) ~= "string" or repo == "" then return err(400, "bad_request", "`repo` (a path) or `project` required") end
+    if repo:sub(1, 1) ~= "/" then return err(400, "bad_request", "`repo` must be an absolute path") end
+    for _, k in ipairs({ "title", "task", "base", "branch", "model", "prompt" }) do
+      if b[k] ~= nil and type(b[k]) ~= "string" then return err(400, "bad_request", "`" .. k .. "` must be a string") end
+    end
+    local title = b.title or (b.task and b.task:sub(1, 80)) or nil
+    local row, code, why = T().open({ repo = repo, title = title, base = b.base, branch = b.branch, model = b.model })
+    if not row then return op_err(code, why) end
+    local warning = code
+    local full = TS().get(row.id)
+    bog.events.emit("thread:created", { thread_id = row.id, thread = view(full) })
+    refresh_dirty(row.id)
+    local text = b.prompt
+    local res = { api = M.API, thread = view(full), warning = warning }
+    if type(text) == "string" and text:find("%S") then
+      local st, body = M.prompt_thread(full, text, { approvals = b.approvals })
+      local okj, decoded = pcall(json.decode, body)
+      if st == 202 and okj then res.turn = decoded.turn
+      else res.turn_error = okj and decoded or { error = body } end
+      res.thread = view(TS().get(row.id))
+    end
+    return ok(res, 201)
+  end, "open a thread: {repo|project, title|task, base?, branch?, model?, prompt?} -> managed worktree on a new branch")
+
+  R("GET", "/threads/([^/]+)", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    refresh_dirty(row.id)
+    local th = view(row)
+    th.recent_turns = arr((function()
+      local out = {}
+      for _, t in ipairs(finished[row.id] or {}) do out[#out + 1] = turn_view(t) end
+      return out
+    end)())
+    return ok({ api = M.API, thread = th })
+  end, "one thread")
+
+  R("PATCH", "/threads/([^/]+)", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    local known = { title = "string", pinned = "boolean", settled = "boolean", archived = "boolean" }
+    for k, v in pairs(b) do
+      if not known[k] then return err(400, "bad_request", "unsupported field `" .. tostring(k) .. "`") end
+      if type(v) ~= known[k] then return err(400, "bad_request", "`" .. k .. "` must be a " .. known[k]) end
+    end
+    if b.title and (not b.title:find("%S") or #b.title > 200) then
+      return err(400, "bad_request", "`title` must be 1..200 characters")
+    end
+    if row.state == "removed" then return err(409, "conflict", "thread " .. row.id .. " is removed") end
+    local fields = {}
+    local meta = type(row.meta) == "table" and row.meta or {}
+    if b.title then fields.title = b.title end
+    if b.pinned ~= nil then meta.pinned = b.pinned or nil; fields.meta = meta end
+    if b.settled ~= nil then meta.settled = b.settled or nil; fields.meta = meta end
+    local archived_change
+    if b.archived == true and row.state ~= "archived" then
+      if active[row.id] then return err(409, "turn_active", "a turn is " .. active[row.id].state .. " in this thread") end
+      if op_of[row.id] then return err(409, "busy", "a " .. op_of[row.id].kind .. " is running for this thread") end
+      if T().current() == row.id then
+        local u, c, w = T().unbind()
+        if not u then return op_err(c, w) end
+      end
+      fields.state, archived_change = "archived", "thread:archived"
+    elseif b.archived == false and row.state == "archived" then
+      fields.state, archived_change = "idle", "thread:unarchived"
+    end
+    local new, why = TS().set(row.id, fields)
+    if not new then return err(500, "internal", tostring(why)) end
+    if archived_change then bog.events.emit(archived_change, { thread_id = row.id }) end
+    bog.events.emit("thread:updated", { thread = T().public(new) })
+    return ok({ api = M.API, thread = view(new) })
+  end, "rename, pin, settle, archive/unarchive: {title?, pinned?, settled?, archived?}")
+
+  R("DELETE", "/threads/([^/]+)", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local q = query(req)
+    if row.state == "removed" then return ok({ api = M.API, thread = view(row) }) end
+    if active[row.id] then return err(409, "turn_active", "a turn is " .. active[row.id].state .. " in this thread") end
+    if op_of[row.id] then return err(409, "busy", "a " .. op_of[row.id].kind .. " is running for this thread") end
+    local discard = q.discard == "1" or q.discard == "true"
+    if row.managed and row.cwd and sys.stat(row.cwd) == "dir" then
+      local out, code = git.run(row.cwd, { "status", "--porcelain", "--untracked-files=all" })
+      if out == nil or code ~= 0 then return err(500, "internal", "git status failed: " .. tostring(out or code)) end
+      if out:find("%S") and not discard then
+        return err(409, "dirty", "the thread has uncommitted changes; DELETE ?discard=1 to throw them away")
+      end
+      if T().current() == row.id then
+        local u, c, w = T().unbind()
+        if not u then return op_err(c, w) end
+      end
+      local okr, rerr = git.worktree_remove(row.repo, row.cwd)
+      if not okr then return err(500, "internal", "worktree remove failed: " .. tostring(rerr)) end
+      pcall(git.run, row.repo, { "worktree", "prune" })
+    elseif T().current() == row.id then
+      pcall(T().unbind)
+    end
+    pcall(TS().release, row.id, require("uv").os_getpid())
+    local new = TS().set(row.id, { state = "removed" }) or row
+    dirty[row.id] = nil
+    bog.events.emit("thread:removed", { thread_id = row.id, branch_kept = row.branch })
+    bog.events.emit("thread:updated", { thread = T().public(new) })
+    return ok({ api = M.API, thread = view(new) })
+  end, "remove a thread's worktree (the branch is kept); 409 when dirty unless ?discard=1")
+
+  R("POST", "/threads/([^/]+)/prompt", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    return M.prompt_thread(row, b.text or b.prompt, { approvals = b.approvals })
+  end, "run a turn in the thread's worktree: {text, approvals?=park|headless} -> 202 {turn}; 409 while one is active")
+
+  R("POST", "/threads/([^/]+)/cancel", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local b = body_table(req) or {}
+    local t = active[row.id]
+    if not t then return err(409, "no_active_turn", "thread " .. row.id .. " has no active turn") end
+    if b.turn ~= nil and b.turn ~= t.id then return err(404, "not_found", "turn " .. tostring(b.turn) .. " is not active") end
+    t.cancel_requested = true
+    control.cancel_job(t.id)
+    record(row.id, "thread:turn_cancel_requested", { thread_id = row.id, turn = turn_view(t) })
+    return ok({ accepted = true, turn = turn_view(t) }, 202)
+  end, "cancel the thread's active turn (queued or running): {turn?}")
+
+  R("GET", "/threads/([^/]+)/events", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local q = query(req)
+    local body, gap = replay(logs[row.id], q.since, M.REPLAY_MAX)
+    return "stream", "thread:" .. row.id, '{"type":"replay","api":"' .. M.API .. '","thread_id":"' .. row.id
+      .. '","epoch":"' .. epoch .. '","last_seq":' .. seq .. ',"gap":' .. tostring(gap) .. ',"events":' .. body .. '}'
+  end, "SSE: this thread's events (turn text, tool calls, approvals, git ops); ?since=<seq> replays first")
+
+  R("GET", "/threads/([^/]+)/events/log", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local q = query(req)
+    local body, gap = replay(logs[row.id], q.since, M.REPLAY_MAX)
+    return 200, '{"api":"' .. M.API .. '","thread_id":"' .. row.id .. '","epoch":"' .. epoch .. '","last_seq":'
+      .. seq .. ',"gap":' .. tostring(gap) .. ',"events":' .. body .. '}', { content_type = "application/json" }
+  end, "this thread's events since ?since=<seq>, as JSON")
+
+  R("GET", "/threads/([^/]+)/history", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    if row.session_id == nil then
+      return ok({ api = M.API, thread_id = row.id, items = json.array, first = 1, last = 0, total = 0, more = false })
+    end
+    local q = query(req)
+    local h, code, why = T().history(row.session_id, { before = q.before, limit = q.limit })
+    if not h then return op_err(code, why) end
+    h.items, h.api, h.thread_id = arr(h.items), M.API, row.id
+    return ok(h)
+  end, "the thread's transcript: ?before=<message index>&limit=")
+
+  local function diff_opts(req)
+    local q = query(req)
+    local mb = math.tointeger(tonumber(q.max_bytes)) or nil
+    if mb then mb = math.max(1024, math.min(mb, M.DIFF_MAX)) end
+    return { stat_only = q.format == "stat", max_bytes = mb }
+  end
+
+  R("GET", "/threads/([^/]+)/diff", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local res, code, why = T().diff(row.id, diff_opts(req))
+    if not res then return op_err(code, why) end
+    res.files, res.api = arr(res.files), M.API
+    return ok(res)
+  end, "the worktree (untracked included) against the thread's base: ?format=stat|patch&max_bytes=")
+
+  R("GET", "/threads/([^/]+)/turns/(%d+)/diff", function(req, raw, n)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    n = math.tointeger(tonumber(n))
+    if not n or n < 1 then return err(400, "bad_request", "turn must be an integer >= 1") end
+    if not row.cwd or sys.stat(row.cwd) ~= "dir" then return err(409, "conflict", "the thread has no worktree") end
+    local o = diff_opts(req)
+    local res = require("review").turn({ cwd = row.cwd, id = row.id, base = row.base_sha }, n,
+      { max_bytes = o.max_bytes, stat_only = o.stat_only })
+    if not res.available then return err(404, "not_found", tostring(res.why)) end
+    res.files, res.api = arr(res.files), M.API
+    return ok(res)
+  end, "one turn's change: checkpoint turn-(n-1) .. turn-n")
+
+  R("GET", "/threads/([^/]+)/files/(.+)", function(req, raw, path)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    path = unescape(path)
+    if path:find("%z") or path:sub(1, 1) == "/" or path:match("^%a:") then
+      return err(400, "bad_request", "path must be relative to the worktree")
+    end
+    for seg in path:gmatch("[^/\\]+") do
+      if seg == ".." then return err(400, "bad_request", "path may not contain a '..' segment") end
+    end
+    local res, code, why = T().diff(row.id, { path = path, max_bytes = diff_opts(req).max_bytes })
+    if not res then return op_err(code, why) end
+    res.api = M.API
+    return ok(res)
+  end, "one file's patch against the thread's base")
+
+  R("GET", "/threads/([^/]+)/approvals", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    return ok({ api = M.API, thread_id = row.id, approvals = arr(pending_for(row.session_id)) })
+  end, "the thread's pending approval asks")
+
+  R("POST", "/threads/([^/]+)/approvals/([^/]+)", function(req, raw, rid)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    rid = unescape(rid)
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    local decision = ({ approve = "approve", allow = "approve", deny = "reject", reject = "reject" })[b.decision or ""]
+    if not decision then return err(400, "bad_request", "`decision` must be approve or deny") end
+    local found
+    for _, p in ipairs(pending_for(row.session_id)) do
+      if p.request_id == rid then found = p end
+    end
+    if not found then return err(404, "not_found", "no pending ask " .. rid .. " in thread " .. row.id) end
+    local done, why = require("perm").resolve(rid, decision)
+    if not done then return err(409, "conflict", tostring(why)) end
+    record(row.id, "thread:approval_decided", { thread_id = row.id, request_id = rid, decision = decision })
+    return ok({ api = M.API, request_id = rid, decision = decision })
+  end, "answer a pending ask: {decision: approve|deny}")
+
+  R("POST", "/threads/([^/]+)/commit", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    if type(b.message) ~= "string" then return err(400, "bad_request", "a commit needs a `message`") end
+    return start_op(row, "commit", function(on_done)
+      return T().commit(row.id, b.message, { confirmed = b.confirm == true, on_done = on_done })
+    end)
+  end, "commit everything in the worktree with a Boggart-Thread trailer: {message, confirm?} -> 202 {op}")
+
+  R("POST", "/threads/([^/]+)/push", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    if b.remote ~= nil and type(b.remote) ~= "string" then return err(400, "bad_request", "`remote` must be a name") end
+    return start_op(row, "push", function(on_done)
+      return T().push(row.id, { remote = b.remote, confirmed = b.confirm == true, on_done = on_done })
+    end)
+  end, "push the thread's branch (never the default branch): {remote?, confirm?} -> 202 {op}")
+
+  R("GET", "/threads/([^/]+)/ops/([%w_]+)", function(req, raw, oid)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local o = ops[oid]
+    if not o or o.thread_id ~= row.id then return err(404, "not_found", "no operation " .. oid) end
+    return ok({ api = M.API, op = op_view(o) })
+  end, "a commit or push operation's state and result")
+end
+
+-- ---- lifecycle -------------------------------------------------------------------
+local handles = {}
+
+-- Called by control.start: reset the in-memory tables (a fresh epoch, so a
+-- client holding an old seq knows to start over) and recover rows a previous
+-- process left mid-turn.
+function M.start()
+  M.stop()
+  active, turns_by_job, finished, ops, op_of, dirty, dirty_job = {}, {}, {}, {}, {}, {}, {}
+  last_activity, sid_cache, logs, global_log, seq, running_job = {}, {}, {}, {}, 0, nil
+  epoch = (serve and serve.token and serve.token(6)) or tostring(os.time())
+  local okl, rows = pcall(TS().list, { state = "running" })
+  if okl then
+    for _, r in ipairs(rows) do pcall(TS().set, r.id, { state = "idle" }) end
+  end
+  local ev = bog.events
+  handles[#handles + 1] = ev.on("serve:running", on_running, { desc = "threadapi: turn start", source = "threadapi.lua" })
+  handles[#handles + 1] = ev.on("serve:done", on_done, { desc = "threadapi: turn end", source = "threadapi.lua" })
+  handles[#handles + 1] = ev.on("*", function(name, data)
+    local tid = thread_of(name, data)
+    if tid then record(tid, name, data) end
+  end, { desc = "threadapi: per-thread event log", source = "threadapi.lua" })
+end
+
+function M.stop()
+  for _, h in ipairs(handles) do pcall(bog.events.off, h) end
+  handles = {}
+end
+
+-- Test and embedder access to what the routes see.
+function M.active(id) return turn_view(active[id]) end
+function M.epoch() return epoch end
+
+function M.install(C)
+  control = C
+  routes(C)
+end
+
+return M

@@ -1,0 +1,316 @@
+# The /threads API (threads/1)
+
+`boggart serve` exposes one HTTP contract for the thread loop: open a thread on
+its own worktree and branch, run turns in it, answer its approval asks, read its
+diff and transcript, commit, push, archive and remove it. The CLI, bmux and
+Fleet, Studio and any web console are meant to share this contract, so they
+all see the same threads and the same behaviour.
+
+Implementation: `lua/threadapi.lua` (routes), over `lua/threadops.lua` (the
+verbs), `lua/threadstore.lua` (the rows), `lua/perm.lua` (approvals and the
+commit/push gate), `lua/ship.lua` (git commit and push in `proc` children) and
+the serve loop in `lua/boot.lua`. Tests: `tests/serve_threads_api.lua` (ctest
+`serve_threads_api`) drives every route over real HTTP.
+
+## Versioning
+
+The contract is `threads/1`. Every JSON body the API returns carries
+`"api": "threads/1"`, except error bodies and the 202 answers from
+prompt/cancel/commit/push. Within `threads/1`, fields and routes can be added
+but none are removed or renamed, and no existing field changes meaning. A
+breaking change gets a new version string, documented here.
+
+## Transport and auth
+
+- Same listener and auth as every other control route. On TCP each request
+  needs `Authorization: Bearer <token>`. A missing or wrong token gets `401`.
+  When serve generates the token itself (no `--token`, no
+  `BOGGART_SERVE_TOKEN`), it prints the token, writes it to
+  `$BOGGART_HOME/serve/<port>.token` (file 0600, directory 0700) and removes
+  the file on stop. On a unix socket the socket's directory permissions are the
+  auth.
+- Requests and responses are JSON (`content-type: application/json`). A body
+  that is not a JSON object gets `400`.
+- Errors always look like `{"error": "<message>", "code": "<code>"}`:
+
+| status | code | meaning |
+|---|---|---|
+| 400 | `bad_request` | malformed input: invalid thread id, bad field, relative repo, traversal |
+| 401 | (plain text) | no or wrong token |
+| 403 | `forbidden` | perm denied it, or the default-branch guard refused it |
+| 404 | `not_found` | no such thread, turn, ask, operation, repo or project |
+| 409 | `turn_active` | the thread already has a queued or running turn |
+| 409 | `no_active_turn` | cancel with nothing to cancel |
+| 409 | `busy` | a commit or push is already running for the thread |
+| 409 | `conflict` | the thread is archived or removed, its worktree is gone, nothing to commit |
+| 409 | `dirty` | DELETE on a worktree with uncommitted changes (no `?discard=1`) |
+| 413 | `too_large` | a prompt over 256 KiB |
+| 428 | `confirm_required` | perm says ask: resend with `"confirm": true` once a person has said yes |
+| 500 | `internal` | git or the store failed |
+
+### Thread ids
+
+A thread id is what threadstore mints: `t_` followed by lowercase base32
+(`^t_[2-7a-z]+$`, at most 40 characters). The id in a path is percent-decoded,
+then checked against that pattern before any lookup, so an encoded slash or a
+dot segment gets `400`, never a file or another route.
+
+## The thread object
+
+```json
+{
+  "id": "t_2alc2emamaaykpm2",
+  "title": "alpha work",
+  "state": "idle",
+  "repo": "/abs/source/repo",
+  "cwd": "/abs/$BOGGART_HOME/worktrees/repo-016d29aa/t_2alc2emamaaykpm2",
+  "branch": "boggart/alpha-work-aykpm2",
+  "base": "main",
+  "base_sha": "8e2da907…",
+  "model": null,
+  "managed": true,
+  "sid": "3",
+  "created": 1797446584,
+  "updated": 1797446590,
+  "current": true,
+  "pinned": false,
+  "settled": false,
+  "turns": 1,
+  "dirty": true,
+  "dirty_files": 1,
+  "dirty_at": 1797446591,
+  "active_turn": null,
+  "pending_approvals": 0,
+  "op": null,
+  "last_activity": 1797446591
+}
+```
+
+- `state` is one of `draft`, `running`, `idle`, `waiting`, `done`, `archived`
+  or `removed` (threadstore).
+- `sid` is the session that holds the transcript. It is absent until the first
+  turn.
+- `dirty` is `null` until it is first known. It comes from a `git status` run
+  in a background `proc` child, never on the request, and is refreshed after
+  each open, turn, commit, push and GET of the thread. `dirty_at` says when it
+  was measured.
+- `active_turn` is a turn object (see below) or `null`. `op` is the commit or
+  push in flight, or `null`.
+- `pending_approvals` counts the asks parked in this thread's session.
+- `last_activity` is the newer of the row's `updated` and the thread's newest
+  event.
+- `GET /threads/:id` adds `recent_turns`, the last 20 finished turns in this
+  process, oldest first.
+
+A turn object is `{id, thread_id, state, queued_at, started_at?, ended_at?, ok?,
+error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
+`failed` or `cancelled`. A turn's id is the serve job id.
+
+## Routes
+
+| method | path | body / query | success |
+|---|---|---|---|
+| GET | `/threads` | `?view=active\|all\|archived\|settled\|removed&repo=&state=&limit=` | 200 `{api, threads:[thread]}` |
+| POST | `/threads` | `{repo\|project, title?, task?, base?, branch?, model?, prompt?, approvals?}` | 201 `{api, thread, warning?, turn?, turn_error?}` |
+| GET | `/threads/:id` | | 200 `{api, thread}` |
+| PATCH | `/threads/:id` | `{title?, pinned?, settled?, archived?}` | 200 `{api, thread}` |
+| DELETE | `/threads/:id` | `?discard=1` | 200 `{api, thread}` (state `removed`) |
+| POST | `/threads/:id/prompt` | `{text, approvals?}` | 202 `{accepted, id, turn, thread_id}` |
+| POST | `/threads/:id/cancel` | `{turn?}` | 202 `{accepted, turn}` |
+| GET | `/threads/:id/events` | `?since=<seq>` | SSE stream |
+| GET | `/threads/:id/events/log` | `?since=<seq>` | 200 `{api, thread_id, epoch, last_seq, gap, events}` |
+| GET | `/threads/events` | `?since=<seq>` | SSE stream, every thread |
+| GET | `/threads/events/log` | `?since=<seq>` | 200 `{api, epoch, last_seq, gap, events}` |
+| GET | `/threads/:id/history` | `?before=<index>&limit=` | 200 `{api, thread_id, sid, items, first, last, total, more, title}` |
+| GET | `/threads/:id/diff` | `?format=stat\|patch&max_bytes=` | 200 review result |
+| GET | `/threads/:id/turns/:n/diff` | `?format=stat&max_bytes=` | 200 review turn result |
+| GET | `/threads/:id/files/<path>` | `?max_bytes=` | 200 `{api, path, patch, truncated, thread_id}` |
+| GET | `/threads/:id/approvals` | | 200 `{api, thread_id, approvals:[ask]}` |
+| POST | `/threads/:id/approvals/:request_id` | `{decision: "approve"\|"deny"}` | 200 `{api, request_id, decision}` |
+| POST | `/threads/:id/commit` | `{message, confirm?}` | 202 `{accepted, op}` |
+| POST | `/threads/:id/push` | `{remote?, confirm?}` | 202 `{accepted, op}` |
+| GET | `/threads/:id/ops/:op` | | 200 `{api, op}` |
+| POST | `/prompt` | `{text, thread}` | same as `POST /threads/:id/prompt` |
+
+### Listing
+
+`view=active` (the default) leaves out removed, archived and settled threads.
+`all` leaves out only removed threads. `archived` and `removed` filter on that
+state, `settled` on the settled flag. `state=` filters on one exact state and
+overrides `view`. Pinned threads come first, then the rest by `last_activity`,
+newest first.
+
+### Opening
+
+`repo` is an absolute path inside a git repository. Instead of `repo` you can
+pass `project`: the name of a project, whose first root is used. The thread
+gets a managed worktree under `$BOGGART_HOME/worktrees/` on a new branch,
+`boggart/<slug>-<id suffix>` unless `branch` names one, forked from `base`
+(default `HEAD` of the source repo). The commit it forks from is recorded as
+`base_sha`. `title` defaults to `task` (first 80 characters), then to
+`"thread"`. `prompt` also queues the first turn: its result is returned as
+`turn`, and a refused prompt as `turn_error`. `warning` says when the source
+checkout had uncommitted changes, which the new worktree does not carry over.
+
+### Turns
+
+A prompt is queued on the serve loop and runs in the thread: threadops binds
+the thread's session (starting one on the first turn) and enters its worktree
+before the turn starts. The serve loop runs one turn at a time across all
+threads, and each thread has at most one active (queued or running) turn: a
+second prompt gets `409 turn_active`. Archived or removed threads refuse
+prompts with `409 conflict`, and a thread with a commit or push in flight
+refuses them with `409 busy`.
+
+`approvals` is `park` (the default) or `headless`. With `park`, a gated tool
+call (perm `ask`) parks as an approval ask, shown in `GET .../approvals` and
+in the thread's events as `permission:ask`, and waits until it is answered
+through `POST .../approvals/:request_id` or the turn is cancelled. With
+`headless`, asks resolve through `perm.headless_decision`
+(`BOGGART_HEADLESS_POLICY`), the same as other serve jobs.
+
+Cancel works on the thread's active turn. A queued turn is dropped before it
+starts. A running turn's actor is killed, any asks it parked are rejected, its
+transcript is repaired and saved, and the turn ends `cancelled`. `POST
+/cancel` (not thread-scoped) now cancels whichever turn is running.
+
+### Approvals
+
+An ask is `{request_id, session, tool, summary, why?, agent_id?}`. The decision
+`approve` (or `allow`) runs the call. `deny` (or `reject`) refuses it. An ask
+that belongs to another thread, or that has already been answered, gets `404`.
+Asks live in memory: a restart drops them along with the turn that parked
+them.
+
+### Diff
+
+These routes are the review model (`lua/review.lua`):
+- The thread diff compares the working tree, untracked files included, with
+  the merge-base of `base_sha` and HEAD. Committed and uncommitted work both
+  count.
+- The response holds `files: [{path, old_path?, status: A|M|D|R|C|T, added,
+  removed, binary}]`, the totals `added` and `removed`, `merge_base`,
+  `head_sha` and `branch`, plus `patch` and `truncated` unless
+  `format=stat`.
+- `max_bytes` caps the patch. It defaults to 256 KiB and is clamped to
+  1 KiB to 1 MiB.
+- `turns/:n/diff` compares the checkpoints `refs/boggart/<id>/turn-(n-1)` and
+  `turn-n`. A turn with no checkpoint gets `404`.
+- `files/<path>` takes a path relative to the worktree. An absolute path or a
+  `..` segment, encoded or not, gets `400`.
+
+### Commit and push
+
+Both go through `threadops`, which means:
+- perm is asked about the bash commands each one amounts to (`git add -A`,
+  `git commit …`, `git push -u <remote> <branch>`, `git push <remote>
+  <branch>`). A deny returns `403`. An ask returns `428` until the body
+  carries `"confirm": true`.
+- The default-branch guard applies: a thread never commits onto, or pushes,
+  the remote's default branch, `main`, `master` or its own base branch. A
+  refusal returns `403`.
+- The work runs as `ship` in `proc` children on a background scheduler actor,
+  so the loop keeps serving. A push is killed after 120 s.
+
+A refusal found before git starts comes back on the request itself. Otherwise
+the route answers `202 {op}` and the result arrives as:
+- `GET /threads/:id/ops/:op`, which returns `{id, kind, thread_id, state:
+  running|done|failed, started_at, ended_at?, result?, error?, code?}`. A
+  commit's `result` is `{sha, branch, files, message}`, a push's is `{remote,
+  branch, sha}`.
+- the event `thread:committed` or `thread:pushed` (`{thread_id, op, result}`),
+  or `thread:op_failed` (`{thread_id, op, kind, code, error}`).
+
+Every commit carries the trailer `Boggart-Thread: <id>`. A push is never
+forced and sets the upstream.
+
+### Metadata and removal
+
+PATCH accepts exactly `title` (1 to 200 characters), `pinned`, `settled` and
+`archived`. Any other field gets `400`. `pinned` and `settled` are stored in
+the row's `meta`. `archived: true` moves the thread to state `archived`: it is
+refused while a turn or op is active, and if this process holds the thread
+bound, it is unbound. `archived: false` returns it to `idle`.
+
+DELETE refuses while a turn or op is active. On a managed thread with a
+worktree, it checks for uncommitted changes and refuses with `409 dirty`
+unless `?discard=1`. It then removes the worktree, keeps the branch (it may
+have been pushed and may hold commits) and marks the row `removed`. Deleting
+an already removed thread returns it unchanged.
+
+## Events
+
+Each thread keeps an in-memory event log of up to 1000 events, and the
+all-threads feed keeps up to 4000. An event is:
+
+```json
+{"seq": 42, "epoch": "a1b2c3…", "at": 1797446590, "event": "tool:before",
+ "thread_id": "t_…", "data": { … }}
+```
+
+`seq` increases across all threads within one serve process. `epoch` changes
+on every serve start, and seq restarts from 1. A client that sees a new epoch
+starts over from `since=0` and refetches the thread list.
+
+These bus events are attributed to a thread, by `thread_id`, by the thread
+row, or by the session the thread owns:
+
+- lifecycle: `thread:created`, `thread:updated` (`{thread}`, the row's public
+  fields), `thread:archived`, `thread:unarchived`, `thread:removed`,
+  `thread:warning`
+- turns: `thread:turn_queued`, `thread:turn_start`, `thread:turn_end`
+  (`{thread_id, turn, text?}`), `thread:turn_cancel_requested`, and from the
+  turn itself `turn:start`, `turn:text`, `turn:thinking`, `turn:end`,
+  `turn:error`
+- tools: `tool:before`, `tool:authorize`, `tool:after`, `tool:result`,
+  `tool:refused`, plus `file:write` and `file:edit` while the thread's turn is
+  running
+- approvals: `permission:ask`, `permission:resolved`,
+  `thread:approval_decided`
+- git: `thread:op_started`, `thread:committed`, `thread:pushed`,
+  `thread:op_failed`
+
+The `thread:*` events that carry `thread_id` are also sent on the global
+`GET /events` stream, which mirrors the whole bus, so an existing `/events`
+client sees thread lifecycle without changes. Only the `/threads` feeds
+support replay.
+
+**Replay.** `GET /threads/:id/events?since=N` (and `GET
+/threads/events?since=N`) opens an SSE stream. Its first frame is `event:
+message` with
+
+```json
+{"type": "replay", "api": "threads/1", "thread_id": "t_…", "epoch": "…",
+ "last_seq": 57, "gap": false, "events": [ …every kept event with seq > N, in order… ]}
+```
+
+After that, live events follow as `event: <name>` frames whose data is the
+event object. `gap: true` means some events after N are no longer kept, or did
+not fit in the 4 MiB first frame, so the client should refetch state.
+Live events are numbered after the replay's `last_seq`, so a client that skips
+events with `seq <= last_seq` gets no duplicates. The `events/log` routes
+return the same replay as plain JSON, for polling clients and tests.
+
+## Restart
+
+Thread rows, sessions and worktrees live in the store and on disk, so after a
+restart `GET /threads` lists the same threads with their titles, pinned,
+settled and archived state, history, diff, branch and base. Rows a previous
+process left in `running` are reset to `idle`. Turns, ops, approval asks, the
+dirty cache and the event logs are in memory: they start empty under a new
+`epoch`.
+
+## Limits in threads/1
+
+- One working directory per process: turns run one at a time across all
+  threads. Sub-agents started inside a turn keep running if that turn is
+  cancelled, and a cancelled turn's in-flight model request is abandoned, not
+  aborted.
+- Opening a thread, removing one and reading a diff use the `git` C capability
+  (`lgit`), which runs git synchronously. These are bounded, local operations,
+  but they do hold the loop while they run, until async lgit lands. Commit,
+  push and the dirty check never hold it.
+- Approval asks and turn history do not survive a restart (BSWARM-43 covers
+  durable approvals).
+- No route reverts a turn or resumes an interrupted one yet (BMUX-145), and
+  `POST /prompt` does not take `session: "new"` (BMUX-177).

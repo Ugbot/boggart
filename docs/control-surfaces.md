@@ -164,7 +164,8 @@ Plus the two rules that must not be Lua:
 | `GET /sessions` | recent sessions |
 | `GET,POST /permissions` | read or set the mode **and the rule table**, over the wire |
 | `GET /agents`, `POST /cancel` | the live fleet; stop it |
-| `POST /prompt` | queue a turn (async — watch `/events`) |
+| `POST /prompt` | queue a turn (async — watch `/events`); `thread` runs it in a thread |
+| `/threads…` | the thread loop every client shares: open, prompt, approve, cancel, diff, commit, push, archive, remove; contract in [serve-threads-api.md](serve-threads-api.md) (threads/1) |
 | `POST /hooks/<name>` | **an outside event becomes `hook:<name>`** |
 | `GET,POST,DELETE /triggers…` | schedules and event bindings |
 | `GET /events` | SSE: every event on the bus, live |

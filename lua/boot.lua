@@ -1673,7 +1673,17 @@ elseif bog.mode == "serve" then
     return 1
   end
   io.write("boggart " .. boggart.version .. " serving on " .. url .. "\n")
-  if control.token then io.write("token: " .. control.token .. "\n") end
+  -- BMUX-175: the generated token is the key to a TCP listener; print it and
+  -- where it is kept, and a console URL that carries it in the fragment (a
+  -- fragment never reaches the server or its logs).
+  local tok = control.client_token()
+  if tok and not boggart.socket then
+    io.write("token: " .. tok .. "\n")
+    if control.token_file() then io.write("token file: " .. control.token_file() .. "\n") end
+    io.write("console: " .. url .. "/console/#token=" .. tok .. "\n")
+  elseif boggart.socket then
+    io.write("socket: " .. tostring(boggart.socket) .. "\n")
+  end
   io.write("routes: " .. url .. "/routes   events: " .. url .. "/events\n")
   if control.journal then
     local status=control.journal:status()
@@ -1725,54 +1735,102 @@ elseif bog.mode == "serve" then
   local co = coroutine.create(function()
     while not stop do
       local job = table.remove(queue, 1)
-      if job then
+      if job and control.cancel_requested(job.id) then
+        -- cancelled while it waited: never started, still answered
+        control.forget_job(job.id)
+        bog.events.emit("serve:done", { id = job.id, ok = false, cancelled = true,
+                                        text = "", result = "cancelled before it started" })
+      elseif job then
         bog.events.emit("serve:running", { id = job.id, text = job.text,
-                                           source = job.source })
+                                           source = job.source, thread_id = job.thread_id })
+        control.running_job = job.id
         -- api.run_on, not run_one_turn: the REPL's driver stands up and drains
         -- the scheduler itself, and doing that from inside an actor re-enters
         -- the very coroutine being resumed. Here the scheduler is already
-        -- running and this IS an actor, so the turn is just a call that yields
-        -- -- the same thing swarmmode's coordinator does.
+        -- running, so the turn is just a call that yields -- the same thing
+        -- swarmmode's coordinator does. It runs as its own actor so that a
+        -- cancel (POST /cancel, POST /threads/<id>/cancel) can drop it; this
+        -- loop waits for it and keeps the queue serial.
         --
-        -- No approver is attached (there is no terminal to ask), so gated tools
-        -- resolve through perm.headless_decision: one governed, auditable point
-        -- rather than an unattended bypass. Set BOGGART_HEADLESS_POLICY=deny to
+        -- No terminal is attached. A job from the /threads API parks gated
+        -- calls as approval asks a client answers over HTTP (perm.pending,
+        -- POST /threads/<id>/approvals/<rid>); every other job resolves them
+        -- through perm.headless_decision: one governed, auditable point rather
+        -- than an unattended bypass. Set BOGGART_HEADLESS_POLICY=deny to
         -- withhold them from inbound work entirely.
         local out = {}
-        local okr, res = bog.try(function()
-          if job.workflow_job then
-            local handle, why = assert(triggers.workflows):execute(job.workflow_job)
-            if not handle then error(why) end
-            return handle:snapshot()
-          end
-          -- Keep the turn the way the REPL keeps one (BMUX-136): titled from
-          -- the first prompt, checkpointed as it runs, saved again below
-          -- whatever happens. Without this the row stayed empty and the next
-          -- start pruned it, so every HTTP, trigger and console turn was lost.
-          --
-          -- A job that names its session (job.sid) runs in it: threadops binds
-          -- that session, and its thread's worktree when it has one, before the
-          -- turn starts, and refuses other binds until end_turn.
-          local okb, bcode, bwhy = require("threadops").begin_turn(job.sid)
-          if not okb then error(tostring(bcode) .. ": " .. tostring(bwhy), 0) end
-          local S = bog.active_session()
-          bog.title_session(S, job.text)
-          local opts = require("perm").turn_opts({}, {})
-          if opts.checkpoint == nil then
-            opts.checkpoint = function() pcall(bog.save_session) end
-          end
-          return require("trigger_authority").execute(job,function()
-            return bog.api.run_on(S, job.text,
-              function(chunk) out[#out + 1] = chunk end, opts)
+        local turn = { done = false }
+        local S
+        local turn_actor = "serve:turn:" .. tostring(job.id)
+        bog.sched.add(turn_actor, coroutine.create(function()
+          turn.okr, turn.res = bog.try(function()
+            if job.workflow_job then
+              local handle, why = assert(triggers.workflows):execute(job.workflow_job)
+              if not handle then error(why) end
+              return handle:snapshot()
+            end
+            -- Keep the turn the way the REPL keeps one (BMUX-136): titled from
+            -- the first prompt, checkpointed as it runs, saved again below
+            -- whatever happens. Without this the row stayed empty and the next
+            -- start pruned it, so every HTTP, trigger and console turn was lost.
+            --
+            -- A job that names its thread or session runs in it: threadops
+            -- binds that session, and its thread's worktree when it has one,
+            -- before the turn starts, and refuses other binds until end_turn.
+            local okb, bcode, bwhy = require("threadops").begin_turn(job.sid, { thread = job.thread_id })
+            if not okb then error(tostring(bcode) .. ": " .. tostring(bwhy), 0) end
+            S = bog.active_session()
+            bog.title_session(S, job.text)
+            local hooks = {}
+            if job.approvals == "park" then
+              -- parked: perm.track announces permission:ask; the decision
+              -- arrives through perm.resolve
+              hooks.on_ask = function() end
+            end
+            local opts = require("perm").turn_opts({}, hooks)
+            if opts.checkpoint == nil then
+              opts.checkpoint = function() pcall(bog.save_session) end
+            end
+            return require("trigger_authority").execute(job,function()
+              return bog.api.run_on(S, job.text,
+                function(chunk) out[#out + 1] = chunk end, opts)
+            end)
           end)
-        end)
-        -- Success or error: whatever the transcript holds now (at least the
-        -- user's message) is stored before anyone is told the turn is done.
+          turn.done = true
+        end))
+        local cancelled = false
+        while not turn.done do
+          if control.cancel_requested(job.id) then
+            cancelled = true
+            pcall(bog.sched.kill, turn_actor)
+            break
+          end
+          proc.sleep(0.05)
+        end
+        control.forget_job(job.id)
+        control.running_job = nil
+        if cancelled then
+          -- Asks the dropped turn parked can never be answered now.
+          local perm = require("perm")
+          for _, rec in pairs(perm.pending) do
+            if rec.decision == nil and S and rec.session ~= nil and tostring(rec.session) == tostring(S.id) then
+              rec.decision = "reject"
+              pcall(perm.settle, rec)
+            end
+          end
+          if S then pcall(bog.api.repair_history, S) end
+        end
+        -- Success, error or cancel: whatever the transcript holds now (at
+        -- least the user's message) is stored before anyone is told the turn
+        -- is done.
         if not job.workflow_job then
           pcall(bog.save_session)
           pcall(require("threadops").end_turn)
         end
-        bog.events.emit("serve:done", { id = job.id, ok = okr,
+        local okr, res = turn.okr, turn.res
+        if cancelled then okr, res = false, "cancelled" end
+        bog.events.emit("serve:done", { id = job.id, ok = okr == true, cancelled = cancelled or nil,
+                                        thread_id = job.thread_id,
                                         text = table.concat(out),
                                         result = okr and res or tostring(res) })
       else

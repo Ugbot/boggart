@@ -26,7 +26,7 @@ local json = require "json"
 M.server = nil
 M.routes = {}
 local client_token
-M.token = nil
+local token_file               -- $BOGGART_HOME/serve/<port>.token while serving (BMUX-175)
 
 -- ---------------------------------------------------------------------------
 -- helpers
@@ -264,9 +264,24 @@ M.route("GET", "/agents", function()
   return ok({ agents = out })
 end, "the live fleet roster")
 
--- Cancel the running turn and fleet: POST /cancel, and any other surface.
+-- Cancelling a queued job. The serve loop (lua/boot.lua) asks cancel_requested
+-- before it starts a job (a cancelled job is dropped, and still answered with
+-- serve:done {cancelled=true}) and while its turn runs (the turn's actor is
+-- killed and its transcript repaired). M.running_job is the job whose turn is
+-- in flight, set by the serve loop.
+M.cancelled = {}
+M.running_job = nil
+function M.cancel_job(id)
+  if id == nil then return false end
+  M.cancelled[tostring(id)] = true
+  return true
+end
+function M.cancel_requested(id) return id ~= nil and M.cancelled[tostring(id)] == true end
+function M.forget_job(id) if id ~= nil then M.cancelled[tostring(id)] = nil end end
+
+-- Cancel the running turn: POST /cancel, and any other surface.
 function M.cancel()
-  if bog.sched and bog.sched.cancel_all then pcall(bog.sched.cancel_all) end
+  if M.running_job then M.cancel_job(M.running_job) end
   bog.cancel = true
   return true
 end
@@ -293,7 +308,7 @@ function M.enqueue_prompt(text, source, opts)
   local id = tostring(os.time()) .. "-" .. tostring(math.random(1e6))
   local sid = opts.sid ~= nil and tostring(opts.sid) or nil
   bog.events.emit("serve:prompt", deferred.attach({ id = id, text = text, source = source or "http",
-    sid = sid }, client_binding))
+    sid = sid, thread_id = opts.thread_id, approvals = opts.approvals }, client_binding))
   return id
 end
 
@@ -303,12 +318,24 @@ M.route("POST", "/prompt", function(req)
   if type(text) ~= "string" or text == "" then
     return err(400, "a prompt needs a `text` field")
   end
+  -- A turn never runs in a directory the caller names: threads own their
+  -- worktrees (BMUX-145). Refused rather than silently dropped.
+  if body.cwd ~= nil then return err(400, "unsupported field `cwd`: open a thread (POST /threads)") end
+  if body.thread ~= nil then
+    if body.sid ~= nil then return err(400, "`thread` and `sid` are exclusive") end
+    if type(body.thread) ~= "string" then return err(400, "`thread` must be a thread id") end
+    local id = body.thread
+    if not id:match("^t_[2-7a-z]+$") or #id > 40 then return err(400, "invalid thread id") end
+    local row = require("threadstore").get(id)
+    if not row then return err(404, "no thread " .. id) end
+    return require("threadapi").prompt_thread(row, text, { source = "http", approvals = body.approvals })
+  end
   local sid = body.sid
   if sid ~= nil and type(sid) ~= "string" and math.type(sid) ~= "integer" then
     return err(400, "`sid` must be a session id")
   end
   return ok({ accepted = true, id = M.enqueue_prompt(text, "http", { sid = sid }) })
-end, "queue a prompt as a turn (async; watch /events for the result); `sid` picks the session")
+end, "queue a prompt as a turn (async; watch /events for the result); `sid` picks the session, `thread` a thread")
 
 -- ---- webhooks: the inbound trigger ----------------------------------------
 --
@@ -398,6 +425,9 @@ M.route("POST", "/workflows/([%w_%-%.]+)/cancel", function(req,name)
   return ok({cancel_requested=true})
 end,"cancel a queued or executing workflow occurrence")
 
+-- ---- threads: the shared thread contract (docs/serve-threads-api.md) ------
+require("threadapi").install(M)
+
 -- ---- the event stream -----------------------------------------------------
 
 M.route("GET", "/events", function()
@@ -484,7 +514,25 @@ function M.start(opts)
   M.fleet=require('bmux.agents').new(terminals,srv,M.layout.host_id,{executable=opts.agent_executable,max_clients=opts.agent_clients})
   if opts.session then M.journal=require('bmux.journal').new(M,opts.session)end
   M.starting=false
+  M.cancelled, M.running_job = {}, nil
+  require("threadapi").start()
   install_bridge()
+  -- A generated TCP token is the only key to this listener: write it where a
+  -- local client can read it (0600 in a 0700 directory) and remove it on stop.
+  -- A token the caller supplied is theirs to keep, and a unix socket needs none.
+  if token and not opts.token and not os.getenv("BOGGART_SERVE_TOKEN") and not opts.socket and bog.userdir then
+    local dir = bog.userdir .. "/serve"
+    pcall(sys.mkdir_p, dir)
+    pcall(sys.chmod, dir, 448)            -- 0700
+    local path = dir .. "/" .. tostring(srv:port()) .. ".token"
+    os.remove(path)
+    local f = io.open(path, "w")
+    if f then
+      pcall(sys.chmod, path, 384)         -- 0600, before the token is written
+      f:write(token, "\n"); f:close()
+      token_file = path
+    end
+  end
   local url = opts.socket and 'http://localhost' or string.format("http://%s:%d", host, srv:port())
   bog.events.emit("serve:started", { url = url, authenticated=token~=nil })
   return srv, url
@@ -494,6 +542,8 @@ function M.stop()
   if not M.server then return false end
   M.stopping=true
   remove_bridge()
+  pcall(require("threadapi").stop)
+  if token_file then os.remove(token_file); token_file = nil end
   if M.journal then M.journal:close();M.journal=nil end
   deferred.revoke(client_binding)
   if M.fleet then M.fleet:close();M.fleet=nil end
@@ -513,6 +563,7 @@ end
 
 -- Trusted host-only retrieval; never exposed by routes or event payloads.
 function M.client_token() return client_token end
+function M.token_file() return token_file end
 
 function M.url()
   if not M.server then return nil end
