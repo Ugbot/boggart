@@ -101,5 +101,20 @@ ck(joined:find('committed abcdef123456 on boggart/demo', 1, true), 'commit shown
 ck(joined:find('pull request https://github.com/o/r/pull/7', 1, true), 'PR shown')
 ck(joined:find('push failed: rejected', 1, true), 'failed op shown')
 
+-- the turn list (BMUX-140) and a revert in the turn pane (BMUX-145)
+local tlist = View.turn_list_lines({
+  { n = 0, sha = '0123456789abcdef', messages = 0 },
+  { n = 1, sha = 'fedcba9876543210', messages = 4 },
+  { n = 2, sha = 'aaaaaaaaaaaaaaaa', messages = 8 },
+}, 2)
+eq(#tlist, 4, 'turn list: a header and three turns')
+ck(tlist[2].text:find('start', 1, true), 'turn 0 is the start')
+ck(tlist[3].text:find('^>%s+1%s+fedcba987654'), 'the cursor marks turn 1: ' .. tlist[3].text)
+eq(tlist[3].n, 1, 'lines carry their turn number')
+ck(tlist[4].text:find('current', 1, true), 'the newest turn is current')
+eq(View.turn_list_lines({}, 1)[1].kind, 'note', 'no turns: a note')
+local rv = View.turn_lines({ { event = 'thread:reverted', data = { turn = 1, messages = 4 } } })
+eq(rv[1] and rv[1].text, '-- reverted to turn 1 (4 messages kept)', 'a revert shows in the turn pane')
+
 if fails > 0 then io.write('bmux_threadview: ', fails, ' failure(s)\n'); os.exit(1) end
 io.write('bmux_threadview: ok\n')

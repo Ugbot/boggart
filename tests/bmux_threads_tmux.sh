@@ -8,6 +8,9 @@
 # a fake gh on PATH, and the sidebar then shows #7. Then serve and bmux are
 # both restarted, and Enter on the thread shows its transcript (the prompt and
 # the reply) and the last turn's state, read back from the store (BMUX-234).
+# A second turn writes second.txt and commits it locally; t opens the turn
+# list, [ picks turn 1, R reverts (y, then a typed yes for the unpushed
+# commit) and second.txt is gone.
 #
 # usage: tests/bmux_threads_tmux.sh <boggart binary>   (run from the source root)
 # Exits 77 when tmux, git or python3 is missing. Everything it starts runs
@@ -66,7 +69,9 @@ chmod 755 "$ROOT/bin/gh"
 # the stand-in model: one write, then text
 cat > "$ROOT/script.json" <<'EOF'
 [{"tool_use": {"id": "toolu_w1", "name": "write", "input": {"path": "hello.txt", "content": "hi\n"}}},
- {"text": "made hello"}]
+ {"text": "made hello"},
+ {"tool_use": {"id": "toolu_w2", "name": "write", "input": {"path": "second.txt", "content": "two\n"}}},
+ {"text": "made second"}]
 EOF
 python3 "$SRC/tests/fixtures/http/messages_server.py" "$ROOT/requests.jsonl" 120 "$ROOT/script.json" > "$ROOT/model.port" &
 MODEL_PID=$!
@@ -166,9 +171,34 @@ wait_for "turn done"
 screen | grep -qF "No turn yet" && fail "the turn pane says No turn yet after a restart"
 [ -n "${T3_SHOW:-}" ] && screen
 
-# remove: a dirty worktree needs a typed yes; anything else keeps it
 WT=$(ls -d "$ROOT"/home/.boggart/worktrees/*/t_* 2>/dev/null | head -1)
 [ -d "$WT" ] || fail "no thread worktree under BOGGART_HOME"
+
+# turn list and revert (BMUX-140, BMUX-145): a second turn, a local commit,
+# then back to turn 1 from the turn list
+keys Enter; wait_for "[turn]"
+keys p; wait_for "Prompt demo"
+text "write second"; keys Enter
+wait_for "approval: write" 30
+keys a
+wait_for "made second" 30
+[ -f "$WT/second.txt" ] || fail "the second turn did not write second.txt"
+git -C "$WT" add -A && git -C "$WT" -c commit.gpgsign=false commit -q -m "local only" || fail "local commit"
+keys t; wait_for "[turns]"
+wait_for "current"
+wait_for "R Revert"
+keys "["
+keys R; wait_for "to turn 1? Files and conversation after it are dropped (y confirms"
+keys y; wait_for "unpushed commit would be dropped: type yes" 15
+text "yes"; keys Enter
+wait_for "Reverted demo to turn 1" 30
+[ ! -f "$WT/second.txt" ] || fail "revert left second.txt"
+[ "$(cat "$WT/hello.txt")" = "hi" ] || fail "revert lost turn 1's hello.txt"
+git -C "$WT" rev-parse --verify -q "refs/boggart/$(basename "$WT")/turn-2" >/dev/null && fail "turn-2 ref survived the revert"
+[ -n "${T3_SHOW:-}" ] && screen
+keys Tab; wait_for "[turn]"
+
+# remove: a dirty worktree needs a typed yes; anything else keeps it
 echo scratch > "$WT/scratch.txt"
 keys x; wait_for "(worktree removed, branch kept)? (y confirms"
 keys y; wait_for "type yes to discard them"

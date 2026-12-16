@@ -8,6 +8,7 @@
 --   parse_patch(patch)         files with their hunks, from a unified diff
 --   diff_lines(diff)           the diff panel: file list, then every hunk
 --   turn_lines(log)            the live turn pane from thread events
+--   turn_list_lines(turns, i)  the turn list (checkpoints) with a cursor
 local M = {}
 
 local function cells(s) return sys.cell_width(s) end
@@ -204,6 +205,8 @@ function M.turn_lines(log)
     elseif name == "thread:op_failed" then
       push("-- " .. tostring(d.kind or "op") .. " failed: " .. tostring(d.error or d.code or ""), "error")
     elseif name == "turn:error" then push("  error: " .. tostring(d.error or d.message or ""), "error")
+    elseif name == "thread:reverted" then
+      push("-- reverted to turn " .. tostring(d.turn or "?") .. " (" .. tostring(d.messages or 0) .. " messages kept)", "git")
     end
   end
   return out
@@ -239,6 +242,24 @@ function M.history_lines(h, turns)
   local last = type(turns) == "table" and turns[#turns]
   if type(last) == "table" and last.state then
     push("-- turn " .. tostring(last.state) .. (str(last.error) and (": " .. last.error) or ""), "meta")
+  end
+  return out
+end
+
+-- turn_list_lines(turns, cursor) -> {{text, kind, n}}
+-- turns is a GET /threads/:id/turns list (turn 0 first). The cursor row is
+-- marked; the newest turn is the current state.
+function M.turn_list_lines(turns, cursor)
+  local out = {}
+  turns = type(turns) == "table" and turns or {}
+  if #turns == 0 then return { { text = "No checkpoints yet.", kind = "note" } } end
+  out[1] = { text = "turn  checkpoint    messages   ([ ] select, R revert)", kind = "meta" }
+  for i, t in ipairs(turns) do
+    local n = math.tointeger(num(t.n)) or (i - 1)
+    local text = string.format("%s %3d  %-12s  %5d  %s", i == cursor and ">" or " ", n,
+      clean(str(t.sha) or "?"):sub(1, 12), math.tointeger(num(t.messages) or 0) or 0,
+      n == 0 and "start" or (i == #turns and "current" or ""))
+    out[#out + 1] = { text = text, kind = i == cursor and "file" or "ctx", n = n }
   end
   return out
 end

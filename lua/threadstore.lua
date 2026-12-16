@@ -327,6 +327,7 @@ local function undo_worktree(repo, path, branch, id)
   pcall(gitrun, repo, { "worktree", "prune" })
   pcall(gitrun, repo, { "branch", "-D", branch })
   pcall(gitrun, repo, { "update-ref", "-d", "refs/boggart/" .. id .. "/turn-0" })
+  pcall(function() db():run("DELETE FROM thread_turns WHERE thread_id=?", { id }) end)
   pcall(function() db():run("DELETE FROM threads WHERE id=?", { id }) end)
   local okp, proj = pcall(require, "project")
   if okp and type(proj) == "table" and proj.detach_root then pcall(proj.detach_root, path) end
@@ -390,6 +391,9 @@ function M.create_worktree(o)
   local okc, cp, cerr = pcall(git.checkpoint, path, ref)
   if not okc then return rollback("turn-0 checkpoint: " .. tostring(cp)) end
   if not cp then return rollback("turn-0 checkpoint: " .. tostring(cerr)) end
+  local okt, terr = M.turn_record(id, 0, { sha = cp, ref = ref, head = sha, msg_count = 0,
+    session_id = o.session_id })
+  if not okt then return rollback("turn-0 record: " .. tostring(terr)) end
 
   if proj and proj.attach_root then pcall(proj.attach_root, path) end
   if warn and bog.events and bog.events.emit then
@@ -413,6 +417,60 @@ function M.discard(id)
   end
   undo_worktree(row.repo, row.cwd, row.branch, row.id)
   return true
+end
+
+-- ---- turns: one checkpoint and transcript anchor per finished turn (BMUX-140)
+-- n counts from 0 (the thread's start). Rows are written by threadops.end_turn
+-- and cut back by threadops.revert; refs/boggart/<id>/turn-<n> names the same
+-- commit as sha.
+
+local TURN_COLS = "thread_id,n,sha,ref,head,msg_count,session_id,created"
+
+-- turn_record(id, n, {sha, ref?, head?, msg_count?, session_id?}) -> true | nil, err
+-- Replaces any row already at (id, n).
+function M.turn_record(id, n, f)
+  f = f or {}
+  n = math.tointeger(n)
+  if type(id) ~= "string" or not n or n < 0 then return nil, "turn_record needs a thread id and n >= 0" end
+  if type(f.sha) ~= "string" or not f.sha:match("^%x+$") then return nil, "turn_record needs a sha" end
+  local r, err = db():run("INSERT OR REPLACE INTO thread_turns(" .. TURN_COLS .. ") VALUES(?,?,?,?,?,?,?,?)",
+    { id, n, f.sha, f.ref or "", f.head or "", math.tointeger(f.msg_count) or 0,
+      math.tointeger(f.session_id) or -1, os.time() })
+  if not r then return nil, err end
+  return true
+end
+
+local function turn_row(r)
+  if not r then return nil end
+  if r.session_id == -1 then r.session_id = nil end
+  if r.head == "" then r.head = nil end
+  if r.ref == "" then r.ref = nil end
+  return r
+end
+
+-- turns(id) -> rows oldest first
+function M.turns(id)
+  local rows = db():query("SELECT " .. TURN_COLS .. " FROM thread_turns WHERE thread_id=? ORDER BY n", { id })
+  for i, r in ipairs(rows) do rows[i] = turn_row(r) end
+  return rows
+end
+
+-- turn(id, n) -> row | nil
+function M.turn(id, n)
+  return turn_row(db():query("SELECT " .. TURN_COLS .. " FROM thread_turns WHERE thread_id=? AND n=?",
+    { id, math.tointeger(n) or -1 })[1])
+end
+
+-- last_turn(id) -> row | nil: the newest turn recorded
+function M.last_turn(id)
+  return turn_row(db():query("SELECT " .. TURN_COLS
+    .. " FROM thread_turns WHERE thread_id=? ORDER BY n DESC LIMIT 1", { id })[1])
+end
+
+-- turns_truncate(id, n) -> rows removed: drops every turn after n.
+function M.turns_truncate(id, n)
+  local r = db():run("DELETE FROM thread_turns WHERE thread_id=? AND n>?", { id, math.tointeger(n) or 0 })
+  return r and r.changes or 0
 end
 
 -- The managed thread(s) whose checkout is `path`, under any spelling of it,

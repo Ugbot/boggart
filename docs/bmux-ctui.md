@@ -130,15 +130,18 @@ ask.
 | `a` / `r` | Approve / deny the oldest parked ask |
 | `I` | Open the approval inbox: every pending ask across threads, serve jobs and Fleet agents |
 | `i` | Cancel the thread's queued or running turn |
-| Tab / `d` | Switch between turn and diff; `d` reloads the diff |
+| Tab / `d` | Cycle turn, diff and turns; `d` reloads the diff |
+| `t` | Turns: the thread's per-turn checkpoints, newest selected |
 | PageUp/PageDown or `K`/`J` | Scroll the pane |
 | `[` / `]` | Diff: previous / next file |
 | `/` | Diff: find text, jump to the next match (wraps) |
+| `[` / `]` | Turns: select an earlier / later turn |
+| `R` | Turns: revert files and conversation to the selected turn, `y` to confirm; unpushed commits in the way ask you to type `yes` |
 | `c` | Commit everything: message, then `y` to confirm |
 | `P` | Push the branch to origin, `y` to confirm (never the default branch) |
 | `o` | Push and open a pull request with `gh` (blank title: first commit subject), `y` to confirm |
 | `x` | Remove the thread (worktree removed, branch kept); a dirty worktree asks you to type `yes` |
-| `R` | Reconnect the thread feed and refetch the list |
+| `R` | Outside the turn list: reconnect the thread feed and refetch the list |
 | Escape / `q` | Close Threads (narrow: back to the list first) |
 
 The confirmation is the person's yes: commit, push and PR go out with

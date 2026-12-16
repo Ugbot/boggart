@@ -59,6 +59,12 @@ commands:
   deny <id> [request]       deny an ask
   commit <id> -m MESSAGE    commit the worktree (Boggart-Thread trailer)
   push <id> [--remote R]    push the thread's branch (never the default branch)
+  turns <id>                the per-turn checkpoints (turn 0 is the start)
+  revert <id> --turn N      files and conversation back to the end of turn N
+                            (--force drops unpushed commits; asks first on a
+                            terminal unless --yes)
+  resume <id>               pick the thread back up (unarchive, resume its
+                            session, enter its worktree)
   history <id>              the transcript (--limit N, --before INDEX)
   events <id>               the thread's event log (--since SEQ)
   archive <id>              archive (unarchive <id> brings it back)
@@ -92,7 +98,7 @@ local VALUE = { view = true, repo = true, state = true, limit = true, project = 
   before = true, since = true, socket = true, url = true, token = true, approvals = true,
   body = true }
 local FLAG = { json = true, stat = true, ["local"] = true, yes = true, y = true,
-  detach = true, discard = true, help = true, h = true }
+  detach = true, discard = true, help = true, h = true, force = true }
 
 function M.parse(args)
   local o, pos = {}, {}
@@ -817,6 +823,59 @@ local function confirm_prompt(msg)
 end
 
 M.OP_WAIT = 900   -- seconds the CLI waits for a commit, push or pr op to end
+
+-- ---- turns, revert, resume (BMUX-140, BMUX-145) ------------------------------------------
+function C.turns(ctx, pos)
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local body, code = api(ctx, "GET", "/threads/" .. esc(id) .. "/turns", nil, 200)
+  if not body then return code end
+  if ctx.o.json then emit_json(body); return 0 end
+  for _, t in ipairs(body.turns or {}) do
+    out(string.format("%4d  %s  %4d msg  %s\n", t.n or 0, tostring(t.sha or "?"):sub(1, 12),
+      t.messages or 0, t.n == 0 and "start" or ago(t.created) .. " ago"))
+  end
+  return 0
+end
+
+function C.revert(ctx, pos)
+  local o = ctx.o
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local n = math.tointeger(tonumber(o.turn or pos[2] or ""))
+  if not n or n < 0 then errw("boggart thread revert: --turn N (an integer >= 0) is required\n"); return M.EXIT.usage end
+  if not o.yes and not o.json and interactive() then
+    if not confirm_prompt(string.format("revert %s to the end of turn %d: later files and messages are dropped "
+      .. "(a pre-revert ref keeps them)", id, n)) then
+      errw("not reverted\n"); return M.EXIT.refused
+    end
+  end
+  local body, code, status, dec = api(ctx, "POST", "/threads/" .. esc(id) .. "/revert",
+    { turn = n, force = o.force and true or nil }, 200)
+  if not body then
+    if status == 409 and type(dec) == "table" and dec.code == "unpushed_commits" and not o.json then
+      errw("  push them first (boggart thread push), or run again with --force\n")
+    end
+    return code
+  end
+  if o.json then emit_json(body); return 0 end
+  local r = body.revert or {}
+  out(string.format("reverted %s to turn %d (%s): %d message%s kept, %d later turn%s dropped%s\n", id,
+    r.turn or n, tostring(r.sha or "?"):sub(1, 12), r.messages or 0, r.messages == 1 and "" or "s",
+    r.removed_turns or 0, r.removed_turns == 1 and "" or "s",
+    (type(r.dropped_commits) == "table" and #r.dropped_commits > 0)
+      and (", " .. #r.dropped_commits .. " commit(s) dropped") or ""))
+  if r.safety_ref then errw("the state before the revert is kept at " .. tostring(r.safety_ref) .. "\n") end
+  return 0
+end
+
+function C.resume(ctx, pos)
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local body, code = api(ctx, "POST", "/threads/" .. esc(id) .. "/resume", {}, 200)
+  if not body then return code end
+  if ctx.o.json then emit_json(body); return 0 end
+  out(string.format("resumed %s (session %s, %d turn%s)\n", id, tostring(body.sid or "-"),
+    math.max(0, #(body.turns or {}) - 1), #(body.turns or {}) == 2 and "" or "s"))
+  return 0
+end
 
 local function run_op(ctx, id, kind, body)
   local o = ctx.o

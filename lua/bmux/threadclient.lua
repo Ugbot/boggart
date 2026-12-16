@@ -90,6 +90,13 @@ end
 function Client:op(id, op, callback)
   if need(id, callback) then return self:request('GET', '/threads/' .. id .. '/ops/' .. tostring(op):gsub('[^%w_]', ''), nil, callback) end
 end
+function Client:turns(id, callback) if need(id, callback) then return self:request('GET', '/threads/' .. id .. '/turns', nil, callback) end end
+function Client:revert(id, turn, force, callback)
+  if not need(id, callback) then return end
+  if math.type(turn) ~= 'integer' or turn < 0 then callback({ kind = 'request', message = 'invalid turn' }); return end
+  return self:request('POST', '/threads/' .. id .. '/revert', { turn = turn, force = force and true or nil }, callback)
+end
+function Client:resume(id, callback) if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/resume', {}, callback) end end
 function Client:remove(id, discard, callback)
   if need(id, callback) then return self:request('DELETE', '/threads/' .. id .. (discard and '?discard=1' or ''), nil, callback) end
 end

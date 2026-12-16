@@ -19,6 +19,9 @@
 --                                         the link is kept on the row (meta.prs)
 --     (both through lua/ship.lua; opts.on_done runs them as a background actor
 --     and answers later, the form for anything on the serve loop)
+--   threadops.turns(id)           the per-turn checkpoints (BMUX-140), turn 0 first
+--   threadops.revert(id, n, opts) files and conversation back to turn n (BMUX-145)
+--   threadops.resume(id)          unarchive if needed, then bind
 --   threadops.history(sid, opts)  a stored transcript as flat, JSON-able items
 --   threadops.list(filter)        rows with their session id, newest first
 --
@@ -43,7 +46,7 @@
 -- never commits onto, or pushes to, the repository's default branch.
 --
 -- Every return is a value, or nil, code, message. Codes: bad_request,
--- not_found, busy, forbidden, confirm_required, conflict, internal.
+-- not_found, busy, forbidden, confirm_required, conflict, unpushed, internal.
 local json = require("json")
 local uv = require("uv")
 local M = {}
@@ -260,17 +263,207 @@ function M.end_turn()
   local row = ts().get(current)
   if not row then current = nil; return end
   local meta = type(row.meta) == "table" and row.meta or {}
-  local n = (math.tointeger(meta.turns) or 0) + 1
-  if row.cwd and type(_G.git) == "table" and git.checkpoint then
-    local okc, sha = pcall(git.checkpoint, row.cwd, "refs/boggart/" .. row.id .. "/turn-" .. n)
-    if okc and sha then meta.turns = n end
-  end
+  local cp = M.checkpoint_turn(row)
+  if cp then meta.turns = cp.n end
   -- the checkpoint ran git: re-read meta so a field written meanwhile (the
   -- turn summaries threadapi stores, a PR link) is not overwritten
   local fresh = ts().get(row.id)
   local m2 = fresh and type(fresh.meta) == "table" and fresh.meta or meta
   m2.turns = meta.turns
   changed(ts().set(row.id, { state = "idle", meta = m2 }))
+end
+
+-- ---- per-turn checkpoints (BMUX-140) ------------------------------------------
+-- At every turn end the thread's worktree is checkpointed to
+-- refs/boggart/<id>/turn-<n> and a thread_turns row records the commit, the
+-- branch HEAD it was taken on and the transcript anchor (how many messages the
+-- session held). A turn that changed nothing reuses the previous turn's commit,
+-- so its turn diff is empty, not a new commit with the same tree.
+
+local function git1(cwd, args)
+  local out, code = git.run(cwd, args)
+  if out == nil or code ~= 0 then return nil, tostring(out ~= nil and out ~= "" and out or code) end
+  return (out:gsub("%s+$", ""))
+end
+
+-- How many messages the thread's session holds: the live session when it is
+-- the thread's (the serve loop saved it just before end_turn), else the store.
+local function message_count(row)
+  local sid = row.session_id
+  if sid == nil then return 0 end
+  local S = bog.active_session and bog.active_session()
+  if S and S.id ~= nil and tostring(S.id) == tostring(sid) then return #(S.messages or {}) end
+  local okl, s = pcall(bog.store.sess_load, sid)
+  return (okl and s and #(s.messages or {})) or 0
+end
+
+-- checkpoint_turn(row) -> {n, sha, reused} | nil, why. Never raises.
+function M.checkpoint_turn(row)
+  if not (row and row.cwd and type(_G.git) == "table" and git.checkpoint) then return nil, "no git" end
+  if sys.stat(row.cwd) ~= "dir" then return nil, "no worktree" end
+  if not git1(row.cwd, { "rev-parse", "--is-inside-work-tree" }) then return nil, "not a git work tree" end
+  local last = ts().last_turn(row.id)
+  local meta = type(row.meta) == "table" and row.meta or {}
+  local n = last and (last.n + 1) or ((math.tointeger(meta.turns) or 0) + 1)
+  local ref = "refs/boggart/" .. row.id .. "/turn-" .. n
+  local head = git1(row.cwd, { "rev-parse", "--verify", "-q", "HEAD" })
+  local sha, reused
+  if last and head and last.head == head then
+    local tree = git.snapshot(row.cwd)
+    local last_tree = git1(row.cwd, { "rev-parse", "--verify", "-q", last.sha .. "^{tree}" })
+    if tree and last_tree and tree == last_tree then
+      if git1(row.cwd, { "update-ref", ref, last.sha }) then sha, reused = last.sha, true end
+    end
+  end
+  if not sha then
+    local okc, cp, cerr = pcall(git.checkpoint, row.cwd, ref)
+    if not okc or not cp then return nil, tostring(okc and cerr or cp) end
+    sha = cp
+  end
+  local okr, rerr = ts().turn_record(row.id, n, { sha = sha, ref = ref, head = head,
+    msg_count = message_count(row), session_id = row.session_id })
+  if not okr then return nil, rerr end
+  emit("thread:checkpoint", { thread_id = row.id, turn = n, sha = sha, reused = reused or nil })
+  return { n = n, sha = sha, reused = reused }
+end
+
+local function turn_public(r)
+  return { n = r.n, sha = r.sha, ref = r.ref, head = r.head, messages = r.msg_count, created = r.created }
+end
+
+-- turns(id) -> {turn...} oldest first (n = 0 is the thread's start) | nil, code, why
+function M.turns(id)
+  local row, code, why = get(id)
+  if not row then return nil, code, why end
+  local out = {}
+  for _, r in ipairs(ts().turns(row.id)) do out[#out + 1] = turn_public(r) end
+  return out
+end
+
+-- revert(id, n, {force?}) -> result | nil, code, why[, extra]
+-- Restores the worktree to turn n's checkpoint and cuts the conversation back
+-- to that turn's anchor, together. The branch is reset to the HEAD the turn
+-- ended on; commits made since that are on no remote are refused
+-- (code unpushed) unless opts.force. Before anything moves, the current state
+-- (uncommitted work included, the old HEAD as parent) is checkpointed to
+-- refs/boggart/<id>/pre-revert-<k>, so a revert can itself be undone. Turns
+-- after n are forgotten: their refs and rows go, and the next turn is n+1.
+-- Refused while a turn runs in this thread.
+function M.revert(id, n, opts)
+  opts = opts or {}
+  local row, code, why = get(id)
+  if not row then return nil, code, why end
+  n = math.tointeger(n)
+  if not n or n < 0 then return nil, "bad_request", "turn must be an integer >= 0" end
+  if busy and current == row.id then return nil, "busy", "a turn is running in this thread" end
+  if row.state == "running" and ts().lease_live(row.id) and current ~= row.id then
+    return nil, "busy", "a turn is running in this thread in another process"
+  end
+  if row.state == "removed" or row.state == "archived" then
+    return nil, "conflict", "thread " .. row.id .. " is " .. row.state
+  end
+  if not row.cwd or sys.stat(row.cwd) ~= "dir" then return nil, "conflict", "the thread has no worktree" end
+  local turn = ts().turn(row.id, n)
+  if not turn then return nil, "not_found", "thread " .. row.id .. " has no recorded turn " .. n end
+  local cwd = row.cwd
+  local target = turn.head or git1(cwd, { "rev-parse", "--verify", "-q", turn.sha .. "^" })
+  if not target then return nil, "conflict", "turn " .. n .. " has no recorded HEAD" end
+  local head = git1(cwd, { "rev-parse", "--verify", "-q", "HEAD" })
+  local dropped, unpushed = {}, {}
+  if head and head ~= target then
+    local d = git1(cwd, { "rev-list", target .. ".." .. head }) or ""
+    for sha in d:gmatch("%x+") do dropped[#dropped + 1] = sha end
+    local u = git1(cwd, { "rev-list", head, "--not", target, "--remotes" }) or ""
+    for sha in u:gmatch("%x+") do unpushed[#unpushed + 1] = sha end
+  end
+  if #unpushed > 0 and not opts.force then
+    return nil, "unpushed", string.format("reverting to turn %d would drop %d unpushed commit%s; "
+      .. "push them first or force", n, #unpushed, #unpushed == 1 and "" or "s"), { commits = unpushed }
+  end
+
+  -- the way back: everything as it is now
+  local k = 1
+  while git1(cwd, { "rev-parse", "--verify", "-q", "refs/boggart/" .. row.id .. "/pre-revert-" .. k }) do k = k + 1 end
+  local safety_ref = "refs/boggart/" .. row.id .. "/pre-revert-" .. k
+  local okc, safety, serr = pcall(git.checkpoint, cwd, safety_ref)
+  if not okc or not safety then
+    return nil, "internal", "could not checkpoint the current state: " .. tostring(okc and serr or safety)
+  end
+
+  -- files: the branch back to the turn's HEAD, untracked files cleared, then
+  -- the checkpoint's tree written over the worktree (the index stays at HEAD,
+  -- so files that were untracked at the turn are untracked again)
+  local steps = {
+    { "reset", "-q", "--hard", target },
+    { "clean", "-fdq" },
+    { "restore", "--source=" .. turn.sha, "--worktree", "--", "." },
+  }
+  for _, a in ipairs(steps) do
+    local okg, gerr = git1(cwd, a)
+    if not okg then
+      return nil, "internal", "revert failed at git " .. a[1] .. ": " .. tostring(gerr)
+        .. " (the previous state is at " .. safety_ref .. ")"
+    end
+  end
+  local tree = git.snapshot(cwd)
+  local want = git1(cwd, { "rev-parse", "--verify", "-q", turn.sha .. "^{tree}" })
+  local exact = tree ~= nil and tree == want
+
+  -- conversation: cut back to the anchor, in the store and in memory
+  local kept = turn.msg_count or 0
+  local sid = row.session_id
+  if sid ~= nil then
+    local function cut(list)
+      local outl = {}
+      for i = 1, math.min(kept, #(list or {})) do outl[i] = list[i] end
+      return outl
+    end
+    local S = bog.active_session and bog.active_session()
+    local live = S and S.id ~= nil and tostring(S.id) == tostring(sid)
+    local okl, stored = pcall(bog.store.sess_load, sid)
+    local msgs = cut(live and S.messages or (okl and stored and stored.messages) or {})
+    if live then
+      S.messages = msgs
+      if bog.session and bog.session ~= S and tostring(bog.session.id) == tostring(sid) then bog.session.messages = msgs end
+    end
+    if okl and stored then
+      pcall(bog.store.sess_save, sid, (live and S.title) or stored.title, (live and S.model) or stored.model, msgs)
+    end
+  end
+
+  -- turns after n are gone
+  local last = ts().last_turn(row.id)
+  local removed = 0
+  for m = n + 1, (last and last.n or n) do
+    pcall(git1, cwd, { "update-ref", "-d", "refs/boggart/" .. row.id .. "/turn-" .. m })
+    removed = removed + 1
+  end
+  ts().turns_truncate(row.id, n)
+  local meta = type(row.meta) == "table" and row.meta or {}
+  meta.turns = n
+  local new = ts().set(row.id, { state = "idle", meta = meta }) or row
+  local res = { thread_id = row.id, turn = n, sha = turn.sha, head = target, messages = kept,
+    dropped_commits = dropped, removed_turns = removed, safety_ref = safety_ref, safety_sha = safety,
+    exact = exact }
+  emit("thread:reverted", res)
+  changed(new)
+  return res
+end
+
+-- resume(id) -> public row, session id | nil, code, why
+-- Pick a thread back up (after a restart, or from the archive): an archived
+-- thread is unarchived, then bound -- its session resumed, its worktree
+-- entered, its lease taken -- so the next prompt continues where it stopped.
+function M.resume(id)
+  if busy then return nil, "busy", "a turn is running" end
+  local row, code, why = get(id)
+  if not row then return nil, code, why end
+  if row.state == "removed" then return nil, "conflict", "thread " .. row.id .. " is removed" end
+  if row.state == "archived" then
+    row = ts().set(row.id, { state = "idle" }) or row
+    emit("thread:unarchived", { thread_id = row.id })
+  end
+  return M.bind(row.id)
 end
 
 -- diff(id, {path?, max_bytes?, stat_only?}) -> review result | nil, code, why

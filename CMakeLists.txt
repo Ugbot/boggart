@@ -1648,6 +1648,14 @@ add_test(NAME threadops
     $<TARGET_FILE:boggart> --eval tests/threadops.lua
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(threadops PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+# BMUX-140/BMUX-145: per-turn checkpoints (refs + thread_turns rows), exact
+# turn diffs, revert of files and conversation together, and a store reopen.
+add_test(NAME turn_checkpoint
+  COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
+    GIT_CEILING_DIRECTORIES=${_tops_tmp}
+    $<TARGET_FILE:boggart> --eval tests/turn_checkpoint.lua
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(turn_checkpoint PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 # BMUX-185 over the real daemon: a queued prompt runs in the session it names,
 # inside that session's thread worktree (serve on a unix socket, stand-in API).
 if(NOT WIN32)
@@ -1666,6 +1674,14 @@ if(NOT WIN32)
       $<TARGET_FILE:boggart> --eval tests/serve_threads_api.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(serve_threads_api PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+  # BMUX-140/BMUX-145 over HTTP: turns, exact turn diffs, revert refused while
+  # a turn runs, a restart, revert of files and history together, resume
+  add_test(NAME serve_threads_revert
+    COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
+      BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+      $<TARGET_FILE:boggart> --eval tests/serve_threads_revert.lua
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(serve_threads_revert PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
   # a parked approval is bounded and never holds the serial serve queue
   add_test(NAME serve_threads_liveness
     COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1

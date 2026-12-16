@@ -13,8 +13,9 @@
 -- commit (428 without --yes, the Boggart-Thread trailer), push to the bare
 -- origin, diff surviving the commit, pr against a fake gh (428 without
 -- --yes, the URL printed and stored on the thread, gh's argv), archive,
--- remove, a wrong token (4), an unreachable serve (6), and the serve token
--- never sent to a listener on another host (BMUX-228).
+-- remove, a wrong token (4), an unreachable serve (6), the serve token
+-- never sent to a listener on another host (BMUX-228); turns, revert and
+-- resume (BMUX-140, BMUX-145).
 --
 -- Needs BOGGART_TEST_BIN (set by CMake), git, python3, curl and a POSIX shell.
 local json = require("json")
@@ -328,6 +329,24 @@ for _ in range(2):  # GET /health, then GET /threads
   ck(not tc.token_file_matches("10.0.0.5", "10.0.0.5"), "token file: not even the non-loopback host it is bound to")
   ck(not tc.token_file_matches("example.com", nil), "token file: never to a name")
   eq((cli("list --local --socket /tmp/x")), 2, "--local with --socket -> 2")
+  -- turns, revert, resume (BMUX-140, BMUX-145): B has turn 1 (b.txt) and
+  -- turn 2 (cancelled, no change)
+  rc, j = cli_json("turns " .. B.id)
+  ck(rc == 0 and j and #(j.turns or {}) == 3 and j.turns[1].n == 0, "turns lists 0..2 [" .. oneline(j and json.encode(j)) .. "]")
+  rc, out = cli("turns " .. B.id)
+  ck(rc == 0 and out:find("start", 1, true), "turns in text")
+  eq((cli("revert " .. B.id)), 2, "revert without --turn -> 2")
+  eq((cli("revert " .. B.id .. " --turn 9")), 3, "revert to an unknown turn -> 3")
+  rc, out, e = cli("revert " .. B.id .. " --turn 0")
+  ck(rc == 0 and out:find("reverted " .. B.id .. " to turn 0", 1, true), "revert --turn 0 [" .. oneline(out .. e) .. "]")
+  ck(e:find("pre-revert", 1, true), "it names the pre-revert ref")
+  eq(read_file(B.cwd .. "/b.txt"), nil, "the turn's file is gone")
+  rc, out = cli("history " .. B.id)
+  ck(rc == 0 and not out:find("write bee", 1, true), "and so is its conversation [" .. oneline(out) .. "]")
+  rc, j = cli_json("turns " .. B.id)
+  ck(rc == 0 and j and #(j.turns or {}) == 1, "only turn 0 is left")
+  rc, out = cli("resume " .. B.id)
+  ck(rc == 0 and out:find("resumed " .. B.id, 1, true), "resume [" .. oneline(out) .. "]")
   stop_serve()
   eq(sys.stat(root .. "/bh/serve/" .. tostring(port) .. ".host"), nil, "the host file is removed on stop")
 end, debug.traceback)

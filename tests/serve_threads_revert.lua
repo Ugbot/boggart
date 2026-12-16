@@ -1,0 +1,261 @@
+-- tests/serve_threads_revert.lua -- per-turn checkpoints and revert over the
+-- /threads API (BMUX-140, BMUX-145, BTEAM-51): `boggart serve` on TCP, a
+-- scratch repository with a bare origin, the stand-in Messages API.
+--
+-- Three write turns, then: GET /threads/:id/turns lists turns 0..3 with
+-- growing message anchors; each turns/:n/diff is exactly that turn's file;
+-- POST /threads/:id/revert is refused (409 turn_active) while a turn runs; a
+-- serve restart keeps the turns; revert {turn: 1} restores the files and the
+-- history together; the next turn is turn 2; resume binds the thread again.
+--
+-- Needs BOGGART_TEST_BIN (set by CMake), git, python3, curl and a POSIX shell.
+local json = require("json")
+
+local fails = 0
+local function ck(ok, msg) if not ok then fails = fails + 1; io.write("  FAIL: ", msg, "\n") end; return ok end
+local function eq(a, b, msg) return ck(a == b, string.format("%s (got %s, want %s)", msg, tostring(a), tostring(b))) end
+local function oneline(s) return (tostring(s or ""):gsub("\n", " | "):sub(1, 600)) end
+
+local bin = os.getenv("BOGGART_TEST_BIN")
+local posix = package.config:sub(1, 1) == "/"
+local function has(cmd)
+  local p = io.popen("command -v " .. cmd .. " 2>/dev/null"); if not p then return false end
+  local s = p:read("l"); p:close(); return s ~= nil and s ~= ""
+end
+if not (bin and bin ~= "" and posix) then
+  io.write("serve_threads_revert: skipped (needs BOGGART_TEST_BIN and a POSIX shell)\n")
+  os.exit(77)
+end
+for _, tool in ipairs({ "python3", "curl", "git" }) do
+  if not has(tool) then
+    io.write("FAIL serve_threads_revert: " .. tool .. " is required and was not found on PATH\n")
+    os.exit(1)
+  end
+end
+
+local function q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+local function write_file(path, s) local f = assert(io.open(path, "w")); f:write(s); f:close() end
+local function read_file(path)
+  local f = io.open(path, "r"); if not f then return nil end
+  local s = f:read("a"); f:close(); return s
+end
+local function sh(cmd) local p = io.popen(cmd .. " 2>&1"); local s = p:read("a"); p:close(); return s end
+local function sleep(s) os.execute("sleep " .. s) end
+
+local cwd = (io.popen("pwd"):read("l"))
+local root = string.format("/tmp/t15-rv-%d", math.random(1, 1e8))
+sys.mkdir_p(root .. "/home"); sys.mkdir_p(root .. "/bh")
+os.execute(string.format("chmod 700 %q %q %q", root, root .. "/home", root .. "/bh"))
+local out, reqlog = root .. "/serve.log", root .. "/requests.jsonl"
+local env = string.format("env -u BOGGART_SERVE_TOKEN HOME=%q BOGGART_HOME=%q GIT_CONFIG_NOSYSTEM=1 "
+  .. "GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t "
+  .. "GIT_COMMITTER_EMAIL=t@example.invalid BOGGART_HEADLESS_POLICY=deny ANTHROPIC_API_KEY=test-key",
+  root .. "/home", root .. "/bh")
+
+-- the repository and its bare origin
+local origin, repo = root .. "/origin.git", root .. "/repo"
+sh("git init -q --bare -b main " .. q(origin))
+sh("git init -q -b main " .. q(repo))
+local G = "git -C " .. q(repo) .. " -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "
+write_file(repo .. "/a.txt", "one\n")
+sh(G .. "add -A"); sh(G .. "commit -q -m init")
+sh(G .. "remote add origin " .. q(origin)); sh(G .. "push -q -u origin main"); sh(G .. "remote set-head origin main")
+
+-- what the stand-in model says, one entry per request, in order
+write_file(root .. "/script.json", json.encode({
+  { tool_use = { id = "toolu_1", name = "write", input = { path = "n1.txt", content = "first\n" } } },
+  { text = "made n1" },
+  { tool_use = { id = "toolu_2", name = "write", input = { path = "n2.txt", content = "second\n" } } },
+  { text = "made n2" },
+  { tool_use = { id = "toolu_3", name = "write", input = { path = "n3.txt", content = "third\n" } } },
+  { text = "made n3" },
+  { hang = true },                 -- turn 4: revert is refused while it runs
+  { text = "after revert" },       -- the turn after the revert
+}))
+local srv = io.popen(string.format("python3 %q %q 150 %q",
+  cwd .. "/tests/fixtures/http/messages_server.py", reqlog, root .. "/script.json"), "r")
+local mport = tonumber(srv:read("l"))
+ck(mport ~= nil, "stand-in server started")
+env = env .. string.format(" ANTHROPIC_BASE_URL=http://127.0.0.1:%d", mport or 0)
+
+local pid, base, token
+local function stop_serve()
+  if not pid then return end
+  os.execute(string.format("kill -TERM %d 2>/dev/null", pid))
+  local waited = 0
+  while waited < 80 and os.execute(string.format("kill -0 %d 2>/dev/null", pid)) do sleep(0.1); waited = waited + 1 end
+  os.execute(string.format("kill -KILL %d 2>/dev/null", pid))
+  pid = nil
+end
+
+local starts = 0
+local function start_serve()
+  starts = starts + 1
+  out = root .. "/serve" .. starts .. ".log"
+  local p = io.popen(string.format("(cd %q && exec %s %q serve --port 0 --model claude-test-local >>%q 2>&1 </dev/null) & echo $!",
+    root, env, bin, out), "r")
+  pid = tonumber(p:read("l")); p:close()
+  local waited = 0
+  base, token = nil, nil
+  while waited < 200 do
+    local log = read_file(out) or ""
+    base = log:match("serving on (http://127%.0%.0%.1:%d+)")
+    token = log:match("\ntoken: (%x+)") or log:match("^token: (%x+)")
+    if base and token then break end
+    sleep(0.1); waited = waited + 1
+  end
+  return ck(base and token, "serve came up with a token banner [" .. oneline(read_file(out)) .. "]")
+end
+
+-- http(method, path, body?, opts?) -> status, decoded body (or raw text)
+local function http(method, path, body, o)
+  o = o or {}
+  local auth = o.token == false and "" or ("-H " .. q("Authorization: Bearer " .. (o.token or token)))
+  local data = body ~= nil and ("-H 'content-type: application/json' --data-binary " .. q(type(body) == "string" and body or json.encode(body))) or ""
+  local raw = sh(string.format("curl -s %s --max-time 10 -X %s %s %s -w '\\n%%{http_code}' %s",
+    o.as_is and "--path-as-is" or "", method, auth, data, q(base .. path)))
+  local text, code = raw:match("^(.*)\n(%d%d%d)$")
+  local okj, dec = pcall(json.decode, text or "")
+  return tonumber(code), okj and dec or text, text
+end
+
+local function wait_for(pred, tries)
+  for _ = 1, tries or 200 do
+    local v = pred()
+    if v then return v end
+    sleep(0.1)
+  end
+  return nil
+end
+
+local function thread(id) local s, b = http("GET", "/threads/" .. id); return s == 200 and b.thread or nil end
+local function idle(id) return wait_for(function() local t = thread(id); return t and t.active_turn == json.null and t end, 300) end
+
+local function approve_all(id, turns_wanted)
+  -- answer each parked write as it comes, until the thread is idle
+  for _ = 1, 600 do
+    local t = thread(id)
+    if t and t.active_turn == json.null then return t end
+    local st, bb = http("GET", "/threads/" .. id .. "/approvals")
+    if st == 200 and bb.approvals[1] then
+      http("POST", "/threads/" .. id .. "/approvals/" .. bb.approvals[1].request_id, { decision = "approve" })
+    end
+    sleep(0.1)
+  end
+end
+
+local function files_of(d)
+  local o = {}
+  for _, f in ipairs(type(d) == "table" and d.files or {}) do o[#o + 1] = tostring(f.status) .. " " .. tostring(f.path) end
+  table.sort(o)
+  return table.concat(o, ",")
+end
+
+local result_ok, err = xpcall(function()
+  if not start_serve() then return end
+  local s, b = http("POST", "/threads", { repo = repo, title = "revert me", base = "main" })
+  eq(s, 201, "open the thread")
+  local A = type(b) == "table" and b.thread or {}
+  local id = A.id
+
+  s, b = http("GET", "/threads/" .. id .. "/turns")
+  ck(s == 200 and #b.turns == 1 and b.turns[1].n == 0 and b.turns[1].messages == 0, "a new thread lists turn 0")
+
+  for i, text in ipairs({ "make n1", "make n2", "make n3" }) do
+    s = http("POST", "/threads/" .. id .. "/prompt", { text = text })
+    eq(s, 202, "prompt " .. i .. " accepted")
+    ck(approve_all(id) ~= nil, "turn " .. i .. " ends [" .. oneline(read_file(out)) .. "]")
+  end
+  eq(read_file(A.cwd .. "/n3.txt"), "third\n", "the third write landed")
+
+  s, b = http("GET", "/threads/" .. id .. "/turns")
+  local turns = type(b) == "table" and b.turns or {}
+  eq(#turns, 4, "turns 0..3 listed")
+  for n = 1, 3 do
+    ck(turns[n + 1] and turns[n + 1].n == n and turns[n + 1].messages > turns[n].messages,
+      "turn " .. n .. " has a growing message anchor")
+  end
+  for n = 1, 3 do
+    s, b = http("GET", "/threads/" .. id .. "/turns/" .. n .. "/diff")
+    eq(s == 200 and files_of(b), "A n" .. n .. ".txt", "turn " .. n .. " diff is exactly its own file")
+    eq(type(b) == "table" and b.to, turns[n + 1] and turns[n + 1].sha, "turn " .. n .. " diff ends at its recorded checkpoint")
+  end
+  eq((http("GET", "/threads/" .. id .. "/turns/9/diff")), 404, "a turn that does not exist -> 404")
+
+  -- ---- refused while a turn runs ------------------------------------------------
+  s = http("POST", "/threads/" .. id .. "/prompt", { text = "hang here" })
+  eq(s, 202, "turn 4 accepted")
+  ck(wait_for(function() local t = thread(id); return t and type(t.active_turn) == "table" and t.active_turn.state == "running" end, 200),
+    "turn 4 is running")
+  s, b = http("POST", "/threads/" .. id .. "/revert", { turn = 1 })
+  eq(s, 409, "revert while a turn runs -> 409")
+  eq(type(b) == "table" and b.code, "turn_active", "with code turn_active")
+  eq(read_file(A.cwd .. "/n3.txt"), "third\n", "and nothing moved")
+  http("POST", "/threads/" .. id .. "/cancel", {})
+  ck(idle(id) ~= nil, "turn 4 cancelled")
+
+  eq((http("POST", "/threads/" .. id .. "/revert", { turn = "x" })), 400, "a non-integer turn -> 400")
+  eq((http("POST", "/threads/" .. id .. "/revert", { turn = 42 })), 404, "an unknown turn -> 404")
+
+  -- ---- restart --------------------------------------------------------------------
+  stop_serve()
+  if not start_serve() then return end
+  s, b = http("GET", "/threads/" .. id .. "/turns")
+  eq(s == 200 and #b.turns, 5, "turns 0..4 survive the restart")
+  s, b = http("GET", "/threads/" .. id .. "/turns/2/diff")
+  eq(s == 200 and files_of(b), "A n2.txt", "turn 2 diff after the restart")
+
+  -- ---- revert to turn 1 -----------------------------------------------------------------
+  s, b = http("POST", "/threads/" .. id .. "/revert", { turn = 1 })
+  eq(s, 200, "revert to turn 1 [" .. oneline(type(b) == "table" and json.encode(b) or b) .. "]")
+  local rv = type(b) == "table" and b.revert or {}
+  eq(rv.turn, 1, "reverted to turn 1")
+  eq(rv.exact, true, "the worktree matches turn 1 exactly")
+  eq(rv.messages, turns[2] and turns[2].messages, "the conversation is cut to turn 1's anchor")
+  eq(read_file(A.cwd .. "/n1.txt"), "first\n", "turn 1's file stays")
+  eq(read_file(A.cwd .. "/n2.txt"), nil, "turn 2's file is gone")
+  eq(read_file(A.cwd .. "/n3.txt"), nil, "turn 3's file is gone")
+  s, b = http("GET", "/threads/" .. id .. "/history")
+  local hist = json.encode(type(b) == "table" and b.items or {})
+  ck(hist:find("make n1", 1, true) and hist:find("made n1", 1, true), "turn 1 stays in the history")
+  ck(not hist:find("make n2", 1, true) and not hist:find("hang here", 1, true), "later turns are gone from the history")
+  s, b = http("GET", "/threads/" .. id .. "/turns")
+  eq(s == 200 and #b.turns, 2, "turns 0..1 remain")
+  eq((http("GET", "/threads/" .. id .. "/turns/2/diff")), 404, "turn 2's diff is gone")
+  s, b = http("GET", "/threads/" .. id)
+  eq(type(b) == "table" and b.thread and b.thread.turns, 1, "the thread counts one turn")
+
+  -- ---- the next turn is turn 2 ------------------------------------------------------------
+  s = http("POST", "/threads/" .. id .. "/prompt", { text = "and now" })
+  eq(s, 202, "a prompt after the revert")
+  ck(idle(id) ~= nil, "finishes")
+  s, b = http("GET", "/threads/" .. id .. "/turns")
+  local last = type(b) == "table" and b.turns and b.turns[#b.turns] or {}
+  eq(last.n, 2, "it is turn 2")
+  s, b = http("GET", "/threads/" .. id .. "/history")
+  hist = json.encode(type(b) == "table" and b.items or {})
+  ck(hist:find("made n1", 1, true) and hist:find("after revert", 1, true) and not hist:find("make n2", 1, true),
+    "the history continues from turn 1")
+
+  -- ---- resume ---------------------------------------------------------------------------------
+  s, b = http("POST", "/threads/" .. id .. "/resume", {})
+  eq(s, 200, "resume")
+  ck(type(b) == "table" and b.sid ~= nil and #b.turns == 3, "resume returns the session and turns")
+  local need = { "GET /threads/([^/]+)/turns", "POST /threads/([^/]+)/revert", "POST /threads/([^/]+)/resume" }
+  s, b = http("GET", "/routes")
+  local have = {}
+  for _, r in ipairs(type(b) == "table" and b.routes or {}) do have[r.method .. " " .. r.path] = true end
+  for _, n in ipairs(need) do ck(have[n], "/routes lists " .. n) end
+end, debug.traceback)
+
+stop_serve()
+os.execute(string.format("curl -s --max-time 5 http://127.0.0.1:%d/quit >/dev/null 2>&1", mport or 0))
+srv:close()
+if not result_ok then fails = fails + 1; io.write("  FAIL: error: ", tostring(err), "\n") end
+
+if fails == 0 then
+  io.write("ok  serve_threads_revert: per-turn checkpoints, turn diffs and revert over HTTP\n")
+  os.exit(0)
+end
+io.write(string.format("FAIL serve_threads_revert: %d check(s) failed (logs in %s)\n", fails, root))
+os.exit(1)

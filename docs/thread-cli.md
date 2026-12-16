@@ -65,6 +65,9 @@ and `list` do not print `?`.
 | `approve <id> [request]`, `deny <id> [request]` | `POST /threads/:id/approvals/:rid` | without a request id, acts on the only pending ask |
 | `commit <id> -m MESSAGE` | `POST /threads/:id/commit` + `GET .../ops/:op` | waits for the op (at most `BOGGART_THREAD_OP_WAIT` seconds, default 900). `--yes` sends `confirm: true` |
 | `push <id> [--remote R]` | `POST /threads/:id/push` + `GET .../ops/:op` | waits for the op. `--yes` as for commit |
+| `turns <id>` | `GET /threads/:id/turns` | the per-turn checkpoints: turn, checkpoint sha, message anchor. Turn 0 is the thread's start |
+| `revert <id> --turn N` | `POST /threads/:id/revert` | files and conversation back to the end of turn N together. Asks first on a terminal unless `--yes`. Unpushed commits in the way refuse it (exit 5) unless `--force`. The state before the revert is kept at the `pre-revert` ref it prints |
+| `resume <id>` | `POST /threads/:id/resume` | unarchive if archived, resume the session, enter the worktree |
 | `history <id>` | `GET /threads/:id/history` | `--limit`, `--before` |
 | `events <id>` | `GET /threads/:id/events/log` | `--since SEQ` |
 | `archive <id>`, `unarchive <id>` | `PATCH /threads/:id` | |

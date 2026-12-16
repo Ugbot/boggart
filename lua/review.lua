@@ -220,6 +220,8 @@ end
 --                             from, to, files, added, removed, patch, truncated}
 --                          | {available=false, why}
 -- Diffs the checkpoints refs/boggart/<id>/turn-(n-1) and turn-n. Never raises.
+-- opts.from_sha / opts.to_sha name the two checkpoint commits directly (the
+-- thread_turns rows, BMUX-140); the refs are the fallback.
 function M.turn(t, n, opts)
   opts = opts or {}
   if type(t) ~= "table" then return { available = false, why = "thread must be a table" } end
@@ -228,6 +230,13 @@ function M.turn(t, n, opts)
   local cwd = t.cwd or "."
   local from, from_ref = turn_ref(cwd, t.id, n - 1)
   local to, to_ref = turn_ref(cwd, t.id, n)
+  local function commit_of(sha)
+    if type(sha) ~= "string" or not sha:match("^%x+$") then return nil end
+    return run(cwd, { "rev-parse", "--verify", "-q", sha .. "^{commit}" })
+  end
+  local fs, tsha = commit_of(opts.from_sha), commit_of(opts.to_sha)
+  if fs then from = fs:gsub("%s+$", "") end
+  if tsha then to = tsha:gsub("%s+$", "") end
   if not to then return { available = false, why = "no checkpoint " .. to_ref } end
   if not from then return { available = false, why = "no checkpoint " .. from_ref } end
   local files, added, removed = stat_between(cwd, from, to)

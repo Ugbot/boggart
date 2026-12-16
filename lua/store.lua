@@ -84,6 +84,25 @@ CREATE INDEX IF NOT EXISTS threads_session ON threads(session_id);
 CREATE INDEX IF NOT EXISTS threads_cwd ON threads(cwd);
 CREATE INDEX IF NOT EXISTS threads_state ON threads(state);
 
+-- One row per finished turn of a thread (BMUX-140): the checkpoint commit
+-- (sha, at refs/boggart/<thread>/turn-<n>), the branch HEAD it was taken on
+-- (head), and the transcript anchor (msg_count: how many messages the
+-- thread's session held when the turn ended). Turn 0 is the thread's start.
+-- Revert (BMUX-145) restores files from sha, resets the branch to head and
+-- cuts the conversation back to msg_count, then drops the later rows.
+-- Additive, like threads.
+CREATE TABLE IF NOT EXISTS thread_turns (
+  thread_id TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  sha TEXT NOT NULL,
+  ref TEXT,
+  head TEXT,
+  msg_count INTEGER NOT NULL DEFAULT 0,
+  session_id INTEGER,
+  created INTEGER,
+  PRIMARY KEY (thread_id, n)
+);
+
 -- runjob's idempotency keys (lua/runjob.lua run): one row per key (the
 -- caller's idempotency_key, else its task_id). state is running while the
 -- first run holds the key (owner_pid/owner_host name it) and done once its

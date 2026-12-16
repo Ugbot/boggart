@@ -1,7 +1,8 @@
 -- Threads home for native Bmux (BMUX-149, BMUX-43, BMUX-192, BMUX-158,
 -- BTEAM-54): a thread sidebar, the selected thread's live turn pane, a diff
--- panel, approvals answered inline, and commit / push / pull request with a
--- confirmation. Every action is one threads/1 route on the server
+-- panel, approvals answered inline, commit / push / pull request with a
+-- confirmation, and a turn list (the per-turn checkpoints) with revert
+-- (BMUX-140, BMUX-145). Every action is one threads/1 route on the server
 -- (bmux.threadclient); rows and lines come from bmux.threadview, which Studio
 -- can paint as well. Keys are listed in docs/bmux-ctui.md.
 local Client = require 'bmux.threadclient'
@@ -19,7 +20,7 @@ local function label(tc, x, y, text, width, fg, bg, attrs)
 end
 
 function M.new(app) return setmetatable({ app = app, index = 1, logs = {}, diffs = {}, asks = {}, histories = {},
-  scroll = {}, pane = 'turn', threads = {}, rows = {}, inbox = {}, inbox_index = 1 }, UI) end
+  scroll = {}, pane = 'turn', threads = {}, rows = {}, inbox = {}, inbox_index = 1, turns = {} }, UI) end
 
 function UI:note(text) self.message = text; self.app.dirty = true end
 function UI:dirty() self.app.dirty = true end
@@ -131,6 +132,40 @@ local function saw_turn(log)
   return false
 end
 
+-- the turn list: GET /threads/:id/turns; the cursor starts on the newest turn
+function UI:load_turns(id)
+  if not id or not self.client then return end
+  local t = self.turns[id] or {}; self.turns[id] = t
+  if t.loading then t.again = true; return end
+  t.loading = true
+  self.client:turns(id, function(why, value)
+    t.loading = false
+    if self.closed then return end
+    if why then t.error = problem_text(why); t.list = nil
+    else
+      t.error = nil
+      t.list = type(value) == 'table' and type(value.turns) == 'table' and value.turns or {}
+      if not t.cursor or t.cursor > #t.list or t.follow then t.cursor = #t.list; t.follow = true end
+    end
+    if t.again then t.again = false; self:load_turns(id) end
+    self:dirty()
+  end)
+end
+
+function UI:show_turns()
+  local row = self:selected(); if not row then return end
+  self.pane = 'turns'
+  local t = self.turns[row.id]
+  if not t or t.stale or not t.list then if t then t.stale = nil end; self:load_turns(row.id) end
+end
+
+function UI:move_turn(row, delta)
+  local t = row and self.turns[row.id]
+  if not t or not t.list or #t.list == 0 then return end
+  t.cursor = math.max(1, math.min(#t.list, (t.cursor or #t.list) + delta))
+  t.follow = t.cursor == #t.list
+end
+
 local REFRESH = { ['permission:ask'] = true, ['permission:resolved'] = true, ['tool:result'] = true,
   ['file:write'] = true, ['file:edit'] = true }
 function UI:event(e)
@@ -146,6 +181,13 @@ function UI:event(e)
     or name == 'file:edit' or name == 'thread:updated') then
     if self.pane == 'diff' and self.selected_id == id then self:load_diff(id) else self.diffs[id].stale = true end
   end
+  if self.turns[id] and (name == 'thread:checkpoint' or name == 'thread:reverted') then
+    if self.pane == 'turns' and self.selected_id == id then self:load_turns(id) else self.turns[id].stale = true end
+  end
+  if name == 'thread:reverted' and self.diffs[id] then self.diffs[id].stale = true end
+  -- a revert cut the transcript back: drop the live turns and reload the
+  -- stored history, keeping only the revert marker
+  if name == 'thread:reverted' then self.logs[id] = { e }; self.histories[id] = nil end
   local d = type(e.data) == 'table' and e.data or {}
   local r = type(d.result) == 'table' and d.result or {}
   if name == 'thread:committed' then self:note('Committed ' .. tostring(r.sha or ''):sub(1, 12) .. ' on ' .. tostring(r.branch or ''))
@@ -282,7 +324,7 @@ function UI:move(delta)
   self.selected_id = self.rows[self.index].id
   local row = self.rows[self.index]
   if row.pending > 0 then self:load_asks(row.id) end
-  if self.pane == 'diff' then self:show_diff() end
+  if self.pane == 'diff' then self:show_diff() elseif self.pane == 'turns' then self:show_turns() end
 end
 function UI:show_diff()
   local row = self:selected(); if not row then return end
@@ -396,6 +438,47 @@ function UI:pull_request(row)
   end)
 end
 
+-- revert(row): the turn under the cursor, after a confirmation. Unpushed
+-- commits in the way are named, and dropping them takes a typed yes.
+function UI:revert(row)
+  local t = self.turns[row.id]
+  local turn = t and t.list and t.list[t.cursor or #t.list]
+  if not turn then self:load_turns(row.id); self:note('Loading turns; press R again'); return end
+  local n = math.tointeger(turn.n)
+  if not n then return end
+  local function done(why, value)
+    if self.closed then return end
+    if why and why.code == 'unpushed_commits' then
+      local r = type(why.response) == 'table' and why.response or {}
+      local count = type(r.commits) == 'table' and #r.commits or 0
+      self:edit(count .. ' unpushed commit' .. (count == 1 and '' or 's') .. ' would be dropped: type yes to revert anyway', function(text)
+        self.editor = nil
+        if text ~= 'yes' then self:note('Not reverted'); return end
+        self.client:revert(row.id, n, true, function(e2, v2)
+          if self.closed then return end
+          if e2 then self:note('Revert refused: ' .. problem_text(e2)) else self:reverted(row, v2) end
+        end)
+      end)
+      return
+    end
+    if why then self:note('Revert refused: ' .. problem_text(why)) else self:reverted(row, value) end
+  end
+  self:ask_confirm('Revert ' .. row.title .. ' to turn ' .. n .. '? Files and conversation after it are dropped', function()
+    self.confirm = nil
+    self.client:revert(row.id, n, false, done)
+  end)
+end
+
+function UI:reverted(row, value)
+  local r = type(value) == 'table' and type(value.revert) == 'table' and value.revert or {}
+  self:note('Reverted ' .. row.title .. ' to turn ' .. tostring(r.turn) .. ' (' .. tostring(r.messages or 0)
+    .. ' messages kept; previous state at ' .. tostring(r.safety_ref or '?') .. ')')
+  local t = self.turns[row.id]; if t then t.follow = true end
+  self:load_turns(row.id)
+  if self.diffs[row.id] then self.diffs[row.id].stale = true end
+  self:refresh()
+end
+
 function UI:remove(row)
   self:ask_confirm('Remove thread ' .. row.title .. ' (worktree removed, branch kept)?', function()
     self.confirm = nil
@@ -432,14 +515,21 @@ function UI:actions(row)
     add('a', 'Approve', function() self:decide(row, 'approve') end)
     add('r', 'Deny', function() self:decide(row, 'deny') end)
   end
-  add('Tab', self.pane == 'diff' and 'Turn' or 'Diff', function()
-    if self.pane == 'diff' then self.pane = 'turn' else self:show_diff() end
-  end)
+  add('Tab', self.pane == 'turn' and 'Diff' or self.pane == 'diff' and 'Turns' or 'Turn', function() self:next_pane() end)
+  if self.pane == 'turns' then
+    out[2] = { key = 'R', text = 'Revert', run = function() self:revert(row) end }
+  end
   add('c', 'Commit', function() self:commit(row) end)
   add('P', 'Push', function() self:push(row) end)
   add('o', 'Pull request', function() self:pull_request(row) end)
   add('x', 'Remove', function() self:remove(row) end)
   return out
+end
+
+function UI:next_pane()
+  if self.pane == 'turn' then self:show_diff()
+  elseif self.pane == 'diff' then self:show_turns()
+  else self.pane = 'turn' end
 end
 
 -- ---- input -------------------------------------------------------------------------------
@@ -490,9 +580,9 @@ function UI:input(e)
   if e.key == 'pageup' or e.char == 'K' then self:scroll_by(row, self.pane == 'diff' and -10 or 10); return end
   if e.key == 'pagedown' or e.char == 'J' then self:scroll_by(row, self.pane == 'diff' and 10 or -10); return end
   if e.key == 'enter' then if row then self.pane = 'turn'; self.scroll[row.id .. ':turn'] = nil; self.narrow_pane = true end; return end
-  if e.key == 'tab' then
-    if self.pane == 'diff' then self.pane = 'turn' else self:show_diff() end; return
-  end
+  if e.key == 'tab' then self:next_pane(); return end
+  if e.char == 't' then self:show_turns(); if row then self:load_turns(row.id) end; return end
+  if self.pane == 'turns' and row and (e.char == '[' or e.char == ']') then self:move_turn(row, e.char == ']' and 1 or -1); return end
   if e.char == 'd' then self:show_diff(); if row then self:load_diff(row.id) end; return end
   if self.pane == 'diff' and row and (e.char == '[' or e.char == ']') then
     local d = self.diffs[row.id]; local starts = d and d.index and d.index.files or {}
@@ -541,6 +631,13 @@ function UI:pane_lines(row)
     if not d or not d.lines then return { { text = d and d.loading and 'Loading diff...' or 'Press d to load the diff', kind = 'note' } } end
     return d.lines
   end
+  if self.pane == 'turns' then
+    local t = self.turns[row.id]
+    if not t or not t.list then
+      return { { text = t and t.error and ('Turns unavailable: ' .. t.error) or (t and t.loading and 'Loading turns...' or 'Press t to load the turns'), kind = t and t.error and 'error' or 'note' } }
+    end
+    return View.turn_list_lines(t.list, t.cursor)
+  end
   local log = self.logs[row.id]
   local lines = View.turn_lines(log)
   local hs = self.histories[row.id]
@@ -567,7 +664,8 @@ function UI:draw(tc, w, h)
   if h < 5 then label(tc, 0, h - 1, 'Escape closes', w); return end
   local row = self:selected()
   label(tc, 0, h - 1, self.confirm and self.confirm.text or self.message
-    or 'j/k select | Enter turn | Tab diff | p prompt | a/r approve/deny | I inbox | c commit | P push | o PR | n new | q close', w, COLORS.ask)
+    or (self.pane == 'turns' and '[ ] pick a turn | R revert to it | Tab turn | j/k thread | q close'
+    or 'j/k select | Enter turn | Tab diff | t turns | p prompt | a/r approve/deny | I inbox | c commit | P push | o PR | n new | q close'), w, COLORS.ask)
   if self.editor then self:draw_editor(tc, w, h); return end
   if self.inbox_open then tc.clear(); self:draw_inbox(tc, w, h); return end
   -- actions line
@@ -610,7 +708,8 @@ function UI:draw(tc, w, h)
   local px, pw = sw, w - sw
   if sw == 0 then px, pw = -1, w + 1 end
   if not row then label(tc, px + 1, body_top, 'Select or open a thread.', pw - 1, COLORS.meta); return end
-  local tabs = (self.pane == 'turn' and '[turn]  diff' or ' turn  [diff]') .. '   ' .. row.title .. '  ' .. row.branch
+  local tabs = (self.pane == 'turn' and '[turn]  diff   turns' or self.pane == 'diff' and ' turn  [diff]  turns'
+    or ' turn   diff  [turns]') .. '   ' .. row.title .. '  ' .. row.branch
   label(tc, px + 1, body_top, tabs, pw - 1, '93ddfa', nil, { bold = true })
   local lines = self:pane_lines(row)
   local top, height = body_top + 1, body_bottom - body_top
@@ -625,6 +724,13 @@ function UI:draw(tc, w, h)
     local off = math.min(self.scroll[key] or 0, math.max(0, #lines - 1))
     self.scroll[key] = off
     first = off + 1
+    -- the turn list keeps its cursor on screen (line 1 is the header)
+    local t = self.pane == 'turns' and self.turns[row.id]
+    if t and t.list and t.cursor and height > 0 then
+      local at = t.cursor + 1
+      if at < first then first = at elseif at > first + height - 1 then first = at - height + 1 end
+      self.scroll[key] = first - 1
+    end
   end
   for i = first, math.min(#lines, first + height - 1) do
     local l = lines[i]

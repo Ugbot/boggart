@@ -49,6 +49,7 @@ end
 
 local STATUS = { bad_request = 400, not_found = 404, busy = 409, conflict = 409,
   forbidden = 403, confirm_required = 428, unsupported = 501, internal = 500 }
+STATUS.unpushed = 409
 local function op_err(code, why)
   return err(STATUS[code] or 500, code or "internal", tostring(why or code))
 end
@@ -710,12 +711,71 @@ local function routes(C)
     if not n or n < 1 then return err(400, "bad_request", "turn must be an integer >= 1") end
     if not row.cwd or sys.stat(row.cwd) ~= "dir" then return err(409, "conflict", "the thread has no worktree") end
     local o = diff_opts(req)
+    -- the recorded checkpoints (BMUX-140) when the thread has them; a thread
+    -- from before thread_turns falls back to its refs
+    local from, to = TS().turn(row.id, n - 1), TS().turn(row.id, n)
+    local last = TS().last_turn(row.id)
+    if last and not to then return err(404, "not_found", "thread " .. row.id .. " has no turn " .. n) end
     local res = require("review").turn({ cwd = row.cwd, id = row.id, base = row.base_sha }, n,
-      { max_bytes = o.max_bytes, stat_only = o.stat_only })
+      { max_bytes = o.max_bytes, stat_only = o.stat_only,
+        from_sha = from and from.sha, to_sha = to and to.sha })
     if not res.available then return err(404, "not_found", tostring(res.why)) end
     res.files, res.api = arr(res.files), M.API
+    res.messages = to and to.msg_count or nil
     return ok(res)
   end, "one turn's change: checkpoint turn-(n-1) .. turn-n")
+
+  R("GET", "/threads/([^/]+)/turns", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local list, code, why = T().turns(row.id)
+    if not list then return op_err(code, why) end
+    return ok({ api = M.API, thread_id = row.id, turns = arr(list) })
+  end, "the thread's per-turn checkpoints, turn 0 (its start) first: {n, sha, head, messages, created}")
+
+  R("POST", "/threads/([^/]+)/revert", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    local n = math.tointeger(b.turn)
+    if not n or n < 0 then return err(400, "bad_request", "`turn` must be an integer >= 0") end
+    if b.force ~= nil and type(b.force) ~= "boolean" then return err(400, "bad_request", "`force` must be a boolean") end
+    if active[row.id] then
+      return err(409, "turn_active", "a turn is " .. active[row.id].state .. " in this thread",
+        { turn = turn_view(active[row.id]) })
+    end
+    if op_of[row.id] then return err(409, "busy", "a " .. op_of[row.id].kind .. " is running for this thread") end
+    local res, code, why, extra = T().revert(row.id, n, { force = b.force == true })
+    if not res then
+      if code == "unpushed" then
+        return err(409, "unpushed_commits", tostring(why), { commits = arr(extra and extra.commits) })
+      end
+      return op_err(code, why)
+    end
+    res.dropped_commits = arr(res.dropped_commits)
+    -- the finished-turn list belongs to the turns that are gone
+    finished[row.id] = nil
+    diffsum[row.id] = nil
+    refresh_dirty(row.id)
+    local cur = TS().get(row.id)
+    return ok({ api = M.API, revert = res, thread = cur and view(cur) or nil })
+  end, "files and conversation back to turn N together: {turn, force?}; 409 while a turn runs or when unpushed commits would be dropped")
+
+  R("POST", "/threads/([^/]+)/resume", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    if active[row.id] then
+      return err(409, "turn_active", "a turn is " .. active[row.id].state .. " in this thread",
+        { turn = turn_view(active[row.id]) })
+    end
+    local pub, sid_or_code, why = T().resume(row.id)
+    if not pub then return op_err(sid_or_code, why) end
+    refresh_dirty(row.id)
+    local cur = TS().get(row.id)
+    local turns = T().turns(row.id)
+    return ok({ api = M.API, thread = cur and view(cur) or pub, sid = sid_or_code, turns = arr(turns) })
+  end, "pick a thread back up: unarchive if archived, resume its session, enter its worktree")
 
   R("GET", "/threads/([^/]+)/files/(.+)", function(req, raw, path)
     local row, e1, e2, e3 = load(raw)

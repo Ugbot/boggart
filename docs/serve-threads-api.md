@@ -150,7 +150,10 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | GET | `/threads/events/log` | `?since=<seq>` | 200 `{api, epoch, last_seq, gap, events}` |
 | GET | `/threads/:id/history` | `?before=<index>&limit=` | 200 `{api, thread_id, sid, items, first, last, total, more, title}` |
 | GET | `/threads/:id/diff` | `?format=stat\|patch&max_bytes=` | 200 review result |
+| GET | `/threads/:id/turns` | | 200 `{api, thread_id, turns:[{n, sha, ref, head, messages, created}]}` |
 | GET | `/threads/:id/turns/:n/diff` | `?format=stat&max_bytes=` | 200 review turn result |
+| POST | `/threads/:id/revert` | `{turn, force?}` | 200 `{api, revert, thread}` |
+| POST | `/threads/:id/resume` | | 200 `{api, thread, sid, turns}` |
 | GET | `/threads/:id/files/<path>` | `?max_bytes=` | 200 `{api, path, patch, truncated, thread_id}` |
 | GET | `/threads/:id/approvals` | | 200 `{api, thread_id, approvals:[ask]}` |
 | POST | `/threads/:id/approvals/:request_id` | `{decision: "approve"\|"deny"}` | 200 `{api, request_id, decision}` |
@@ -259,8 +262,10 @@ These routes are the review model (`lua/review.lua`):
   `format=stat`.
 - `max_bytes` caps the patch. It defaults to 256 KiB and is clamped to
   1 KiB to 1 MiB.
-- `turns/:n/diff` compares the checkpoints `refs/boggart/<id>/turn-(n-1)` and
-  `turn-n`. A turn with no checkpoint gets `404`.
+- `turns/:n/diff` compares the checkpoints of turn n-1 and turn n, as
+  recorded in the thread's turn list (below), which are also the refs
+  `refs/boggart/<id>/turn-(n-1)` and `turn-n`. A turn with no checkpoint gets
+  `404`. A turn that changed nothing has an empty diff.
 - `files/<path>` takes a path relative to the worktree. An absolute path or a
   `..` segment, encoded or not, gets `400`.
 
@@ -320,6 +325,42 @@ closed, the push environment (no prompts) and a 60 s timeout:
 - The op's `result` is `{url, number, head, base, sha, title}`. The link is
   added to the thread's `prs` and the thread emits `thread:pr_opened`.
 
+### Turns, revert and resume
+
+Every finished turn is checkpointed (BMUX-140). The checkpoint is a commit of
+the whole worktree, untracked files included, at `refs/boggart/<id>/turn-<n>`.
+Turn 0 is the thread's start. The store keeps one row per turn: `sha` (the
+checkpoint), `head` (the branch HEAD the turn ended on) and `messages` (how
+many messages the thread's conversation held when the turn ended). A turn that
+changed nothing reuses the previous turn's commit. `GET /threads/:id/turns`
+lists the rows, turn 0 first. They survive a restart.
+
+`POST /threads/:id/revert {turn: N}` restores the files and the conversation
+to the end of turn N, both at once:
+- the branch is reset to turn N's `head`, untracked files are cleared, and
+  turn N's checkpoint is written over the worktree (the index stays at HEAD,
+  so files that were untracked then are untracked again);
+- the conversation is cut back to turn N's `messages`;
+- the refs and rows of later turns are dropped, so the next turn is N+1.
+
+Before anything moves, the current state (uncommitted work included, with
+the old HEAD as parent) is checkpointed to `refs/boggart/<id>/pre-revert-<k>`.
+The response's `revert` names it as `safety_ref`/`safety_sha`, with `turn`,
+`sha`, `head`, `messages`, `dropped_commits`, `removed_turns` and `exact`
+(the worktree now matches the checkpoint's tree).
+
+Revert refuses with `409 turn_active` while a turn is queued or running in the
+thread, and with `409 busy` while an op runs. When resetting the branch would
+drop commits that are on no remote-tracking branch, it refuses with
+`409 unpushed_commits` (`commits` lists them) unless `force: true`. Revert
+never waits for a turn to finish: every wait has a deadline, and this one's
+is zero.
+
+`POST /threads/:id/resume` picks a thread back up after a restart or from the
+archive: an archived thread is unarchived, then its session is resumed, its
+worktree entered and its lease taken, as before its first turn. It refuses
+while a turn runs (`409`), and on a removed thread.
+
 ### Metadata and removal
 
 PATCH accepts exactly `title` (1 to 200 characters), `pinned`, `settled` and
@@ -368,6 +409,8 @@ is running.
   `thread:approval_decided`, `thread:approval_expired`
 - git: `thread:op_started`, `thread:committed`, `thread:pushed`,
   `thread:pr_opened`, `thread:op_failed`
+- checkpoints: `thread:checkpoint` (`{thread_id, turn, sha, reused?}`) at each
+  turn end, `thread:reverted` (the revert result) after a revert
 
 `thread:updated` is also sent when a background refresh changes the thread's
 `dirty` or `diff` answer, so a client holding the list refetches it instead
@@ -401,7 +444,8 @@ return the same replay as plain JSON, for polling clients and tests.
 
 Thread rows, sessions and worktrees live in the store and on disk, so after a
 restart `GET /threads` lists the same threads with their titles, pinned,
-settled and archived state, history, diff, branch and base. Rows a previous
+settled and archived state, history, diff, branch, base and per-turn
+checkpoints (so turn diffs and revert work across a restart). Rows a previous
 process left in `running` are reset to `idle`. `recent_turns` comes back from
 the summaries stored on each row. Pending approval asks are waitpoints in the
 store and are listed again (see Approvals). Active turns, ops, the dirty and
@@ -423,6 +467,8 @@ from `history`; the live feed only carries what happens next.
 - An interrupted turn is not resumed after a restart: its summary and the
   transcript come back, and its parked ask is listed again; approving it
   applies that one call, but the model does not continue the turn until the
-  thread is prompted again.
-- No route reverts a turn or resumes an interrupted one yet (BMUX-145), and
-  `POST /prompt` does not take `session: "new"` (BMUX-177).
+  thread is prompted again (or `POST /threads/:id/resume` binds it again).
+- `POST /prompt` does not take `session: "new"` (BMUX-177).
+- The transcript anchor is a message count. Resuming a session drops empty
+  turns from the transcript (lua/transcript.lua), so an anchor recorded before
+  such a drop can keep a message or two more than the turn ended with.
