@@ -1768,6 +1768,10 @@ elseif bog.mode == "serve" then
   -- process exits. A second signal exits at once.
   local shutdown_signals, drain = {}, nil
   local function hard_exit()
+    -- a second signal skips the drain deadline, so it kills the children the
+    -- deadline would have (a bash child in its own process group would
+    -- otherwise outlive the serve)
+    pcall(function() require("proc").kill_all("sigkill") end)
     pcall(bog.save_session)
     pcall(control.stop)
     os.exit(1)

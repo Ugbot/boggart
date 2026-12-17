@@ -280,6 +280,10 @@ do
   ck(mc("PATCH", "/threads/t_1", { mode = "auto" }), "PATCH /threads/:id {mode} does")
   ck(not mc("PATCH", "/threads/t_1", { title = "x" }), "PATCH /threads/:id {title} does not")
   ck(not mc("POST", "/threads/t_1/prompt", { text = "x", mode = "auto" }), "a prompt does not")
+  ck(mc("POST", "/approvals/a_1", { decision = "always" }), "an 'always' approval answer adds a lasting rule (BMUX-217)")
+  ck(mc("POST", "/threads/t_1/approvals/a_1", { decision = "always" }), "...through a thread's approval route too")
+  ck(not mc("POST", "/approvals/a_1", { decision = "allow" }), "allow answers one call: not refused")
+  ck(not mc("POST", "/threads/t_1/approvals/a_1", { decision = "deny" }), "deny is not refused")
 end
 
 uv.chdir(home_cwd)

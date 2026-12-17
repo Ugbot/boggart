@@ -13,6 +13,8 @@
 --      within 25 s, the thread is interrupted (shutdown), and after a restart
 --      the approval is listed again and the thread is not resumed past it
 --      (#6177); approving it runs the write once and resumes the turn.
+--   C. a second signal during the drain exits at once and still kills the
+--      turn's bash child (it would outlive the serve otherwise).
 local json = require("json")
 local F = dofile("tests/serve_fixture.lua")("serve_drain")
 local q = F.q
@@ -60,6 +62,9 @@ local function body()
     { match = "write B", replies = {
       { tool_use = { id = "toolu_b", name = "write", input = { path = wfile, content = "approved\n" } } },
       { text = "B continued after the approval" } } },
+    { match = "slow C", replies = {
+      { tool_use = { id = "toolu_c", name = "bash", input = { command = "echo c >> " .. count .. ".c; sleep 45.0719" } } },
+      { text = "C" } } },
   }, default = { { text = "done" } } })
   F.env = F.env .. " BOGGART_PERM_MODE=auto BOGGART_SERVE_DRAIN_GRACE=3 BOGGART_SERVE_PARK_TIMEOUT=600"
   if not F.start_serve() then return end
@@ -161,6 +166,29 @@ local function body()
     F.ck(resumed and not resumed:find("parked for approval", 1, true),
       "B's turn resumed with the write's real result")
   end
+
+  -- C: a second signal while draining exits at once, children killed
+  s, b = F.http("POST", "/threads", { repo = F.repo, title = "C" })
+  local C = type(b) == "table" and b.thread and b.thread.id
+  F.ck(C, "open C")
+  if not C then return end
+  F.eq((F.http("POST", "/threads/" .. C .. "/prompt", { text = "slow C" })), 202, "prompt C")
+  F.ck(F.wait_for(function() return (F.read(count .. ".c") or ""):find("c") end, 600), "C's bash child started")
+  pid = F.pid
+  os.execute(string.format("kill -TERM %d 2>/dev/null", pid))
+  F.sleep(0.3)
+  t0 = require("uv").hrtime()
+  os.execute(string.format("kill -TERM %d 2>/dev/null", pid))
+  waited = 0
+  while waited < 400 and alive(pid) do F.sleep(0.05); waited = waited + 1 end
+  secs = (require("uv").hrtime() - t0) / 1e9
+  F.ck(not alive(pid), "the second signal ended the serve")
+  if alive(pid) then os.execute(string.format("kill -KILL %d", pid)) end
+  F.pid = nil
+  F.ck(secs < 2.5, string.format("before the 3 s grace ran out (%.1f s)", secs))
+  left = F.sh("pgrep -f 'sleep 45.0719' 2>/dev/null")
+  F.ck(not left:find("%d"), "C's child process is gone after a second signal [" .. F.oneline(left) .. "]")
+  F.sh("pkill -f 'sleep 45.0719' 2>/dev/null")
 end
 
 F.finish(xpcall(body, debug.traceback))

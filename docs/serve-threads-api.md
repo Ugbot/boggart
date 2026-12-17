@@ -42,13 +42,15 @@ breaking change gets a new version string, documented here.
   and the code as its bearer, and gets `{token, id, scope}` back; the code is
   then gone (a second use is `401`) and it expires after `--ttl` seconds
   (default 600). A `read` token may only `GET`/`HEAD` (anything else is
-  `403`); a `write` token may also write but not change a permission mode
+  `403`); a `write` token may also write, and allow or deny a parked
+  approval, but not change a permission mode or answer an approval `always`
   (`403`, like any scoped client); a pairing code opens nothing but
   `POST /pair`. `boggart serve tokens [list] [--json]` lists ids and scopes,
   never a secret, and `boggart serve tokens rm <id>` revokes one: its next
   request is `401`, other tokens keep working. Tokens are kept in
   `$BOGGART_HOME/serve/tokens.json` (0600) as SHA-256 hashes, compared in
-  constant time, read again on every scoped request, and never logged. They
+  constant time, re-read whenever the file changes, and never logged or
+  recorded (the `/pair` answer is kept out of the invocation record). They
   work on any listener of that home that has a token of its own.
 - While a serve drains (SIGTERM or SIGINT, BSWARM-55) every write answers
   `503 {"error": "draining"}` except cancels, approval and question answers;
@@ -538,8 +540,9 @@ mark. Otherwise a cloned or untrusted repository could raise its own
 threads above the serve, and a prompt injection in it would run commands
 unasked. A client the serve gives scoped capabilities gets `403` for every
 request that sets a mode: `POST /permissions`, `POST /threads/:id/mode`,
-`POST /threads/:id/plan`, and `POST /threads` or `PATCH /threads/:id` with a
-`mode` (`control.mode_changing`). Plan accept and reject are allowed: they
+`POST /threads/:id/plan`, `POST /threads` or `PATCH /threads/:id` with a
+`mode`, and an approval answered `always`, which adds a lasting rule
+(`control.mode_changing`). Plan accept and reject are allowed: they
 only return a thread to the mode it had.
 
 A thread's own mode, set by a client, is the mode authority for its turns and for

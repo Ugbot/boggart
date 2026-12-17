@@ -15,14 +15,17 @@
 --   boggart serve tokens rm <id>         revoked: that token's next request is a 401
 --
 -- Scopes: "read" may only GET/HEAD; "write" may also POST but may not change a
--- permission mode (the scoped-client rule in control.lua). A pairing code may
--- only redeem itself.
+-- permission mode or answer an approval "always" (a lasting rule); it may
+-- allow or deny the one call (the scoped-client rule, control.mode_changing).
+-- A pairing code may only redeem itself.
 --
 -- Storage: $BOGGART_HOME/serve/tokens.json, 0600 in a 0700 directory, holding
 -- SHA-256 hashes only. A secret is shown once, when it is made, and never
--- written anywhere. The serve re-reads the file on every scoped request (it is
--- small), so a revocation made by another process takes effect at once. Hashes
--- are compared in constant time (serve.verify_token, C).
+-- written anywhere (a route that mints one answers past the invocation record,
+-- control.route{sensitive}). The serve checks the file on every scoped request
+-- and re-reads it whenever it changed, so a revocation made by another process
+-- takes effect at once. Hashes are compared in constant time
+-- (serve.verify_token, C).
 local M = {}
 
 local json = require "json"
@@ -158,6 +161,30 @@ function M.pair(scope, ttl, label)
   return code, public(r)
 end
 
+-- The verifier's view of the store, kept while the file is unchanged: a flood
+-- of wrong bearers then costs a stat and a hash each, not a read and a JSON
+-- decode. Every save renames a new file over the store, so its inode changes
+-- with each write; mtime and size cover an edit in place. A revocation made by
+-- another process is still seen on the next request.
+local cache = { key = nil, list = nil }
+local function stamp(p)
+  local okc, uv = pcall(require, "uv")
+  local st = okc and uv.fs_stat and uv.fs_stat(p)
+  if not st then return nil end
+  local mt = st.mtime or {}
+  return table.concat({ tostring(st.ino), tostring(st.size), tostring(mt.sec), tostring(mt.nsec) }, ":")
+end
+local function load_cached()
+  local p = M.path()
+  if not p then return {} end
+  local key = stamp(p)
+  if not key then cache.key, cache.list = nil, nil; return M.load() end
+  if cache.key == key and cache.path == p then return cache.list end
+  local list = M.load()
+  cache.key, cache.list, cache.path = key, list, p
+  return list
+end
+
 -- verify(bearer) -> id, scope | nil. Called by the C listener for any bearer
 -- that is not the listener's own token. Every record is compared (no early
 -- exit on a match), and an expired pairing code is not accepted.
@@ -166,7 +193,7 @@ function M.verify(bearer)
   local h = sha256(bearer)
   local hit
   local now = os.time()
-  for _, r in ipairs(M.load()) do
+  for _, r in ipairs(load_cached()) do
     if ct_equal(r.hash, h) and not hit then hit = r end
   end
   if not hit then return nil end

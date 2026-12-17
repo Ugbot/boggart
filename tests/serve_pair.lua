@@ -85,6 +85,12 @@ local function body()
   F.eq(s, 201, "the write token can open a thread")
   s = http_as(wtok, "POST", "/permissions", { mode = "auto" })
   F.eq(s, 403, "the write token cannot change the permission mode")
+  s = http_as(wtok, "POST", "/approvals/ap_nope", { decision = "always" })
+  F.eq(s, 403, "the write token cannot answer an approval 'always' (a lasting rule)")
+  s = http_as(wtok, "POST", "/threads/th_nope/approvals/ap_nope", { decision = "always" })
+  F.eq(s, 403, "nor through a thread's approval route")
+  s = http_as(wtok, "POST", "/approvals/ap_nope", { decision = "allow" })
+  F.ck(s ~= 403 and s ~= 401, "the write token may answer allow/deny (" .. tostring(s) .. ")")
 
   -- list: ids and scopes, never a secret
   out, code = serve_cmd("tokens list --json")
@@ -124,6 +130,17 @@ local function body()
     F.ck(not store:find(sec, 1, true), "secret " .. i .. " is not in tokens.json")
     F.ck(not (F.read(F.out) or ""):find(sec, 1, true), "secret " .. i .. " is not in the serve log")
     F.ck(not listing:find(sec, 1, true), "secret " .. i .. " is not in the listing")
+  end
+  -- ...nor anywhere else under BOGGART_HOME: the durable store (boggart.db and
+  -- its -wal, where every recorded invocation lands), sessions, logs. A route
+  -- answers through a recorded invocation; the token it mints must not be in
+  -- that record.
+  local db = F.root .. "/bh/boggart.db"
+  F.ck(F.sh("ls " .. q(db) .. " 2>/dev/null"):find("boggart.db", 1, true) ~= nil,
+    "the serve keeps a durable store (boggart.db) to check")
+  for i, sec in ipairs(secrets) do
+    local hits = F.sh("grep -rlaF -D skip -- " .. q(sec) .. " " .. q(F.root .. "/bh") .. " 2>/dev/null")
+    F.eq(hits:gsub("%s+$", ""), "", "secret " .. i .. " is in no file under BOGGART_HOME (boggart.db, -wal)")
   end
 
   -- a usage error is exit 2

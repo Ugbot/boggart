@@ -71,9 +71,15 @@ end
 --
 -- route(method, pattern, fn). The pattern is a Lua pattern anchored at both
 -- ends, so captures work: "/agents/([%w_-]+)/cancel".
-function M.route(method, pattern, fn, desc)
-  M.routes[#M.routes + 1] =
-    { method = method:upper(), pattern = "^" .. pattern .. "$", fn = fn, desc = desc }
+-- opts.sensitive: the route's response carries a secret shown once (a token
+-- POST /pair mints, BMUX-217). Every route answers through a recorded
+-- invocation (invoke.lua), and the terminal record keeps the result; a body
+-- already encoded as JSON hides its keys from evidence's key-based redaction.
+-- So a sensitive route's response is handed to the client past the record:
+-- the record holds only the status and a "withheld" marker.
+function M.route(method, pattern, fn, desc, opts)
+  M.routes[#M.routes + 1] = { method = method:upper(), pattern = "^" .. pattern .. "$", fn = fn,
+    desc = desc, sensitive = type(opts) == "table" and opts.sensitive == true or nil }
   return M
 end
 
@@ -82,12 +88,20 @@ local route_registry = {}
 local route_by_id = {}
 local client_context, scoped_client, client_binding
 local deferred=require("trigger_authority")
+-- A sensitive route's real response, kept out of the invocation record (see
+-- M.route). invoke copies its arguments, so the runner cannot key it by the
+-- request; dispatch opens a slot for the one synchronous call it makes and
+-- reads it back (saved and restored, should a route ever dispatch inside one).
+local withheld
 invocation.bind(route_registry, function(id)
   local r=route_by_id[id]
   return r and {id=id,version="1",effect=r.method=="GET" and "read" or "write"}
 end, function(id,a)
   local r=assert(route_by_id[id])
-  return table.pack(r.fn(a.req,table.unpack(a.captures)))
+  local res=table.pack(r.fn(a.req,table.unpack(a.captures)))
+  if not r.sensitive then return res end
+  if withheld then withheld.res=res end
+  return table.pack(res[1],'{"withheld":"sensitive response"}',{content_type="application/json"})
 end,nil,nil,true)
 
 -- Does this request change a permission mode? POST /permissions, and the
@@ -103,6 +117,12 @@ function M.mode_changing(req)
   -- a process-wide deletion policy (BMUX-258), not a per-thread action
   if path == "/threads/auto_cleanup" then return true end
   if path:match("^/threads/[^/]+/mode$") or path:match("^/threads/[^/]+/plan$") then return true end
+  -- "always" on an approval adds a lasting permission rule (BMUX-217): a
+  -- scoped client may allow or deny the one call, not widen what is allowed.
+  if method == "POST" and (path:match("^/approvals/[^/]+$") or path:match("^/threads/[^/]+/approvals/[^/]+$")) then
+    local d = body_table(req).decision
+    return type(d) == "string" and d:lower() == "always"
+  end
   if (method == "POST" and path == "/threads") or (method == "PATCH" and path:match("^/threads/[^/]+$")) then
     local b = body_table(req)
     return b.mode ~= nil
@@ -144,8 +164,14 @@ local function dispatch(req)
         end
         local id="control:"..r.method..":"..r.pattern:sub(2,-2)
         route_by_id[id]=r
-        local result,why=invocation.call(client_context,id,{req=req,captures=caps},{registry=route_registry})
+        local outer, slot = withheld, {}
+        withheld = slot
+        local okc,result,why=pcall(invocation.call,client_context,id,{req=req,captures=caps},{registry=route_registry})
+        withheld = outer
+        if not okc then error(result, 0) end
+        local held=slot.res
         if why then return err(why.code=="permission_error" and 403 or 500,why.message) end
+        if held then result=held end
         return table.unpack(result,1,result.n)
       end
     end
@@ -431,7 +457,8 @@ M.route("POST", "/pair", function(req)
   bog.events.emit("serve:paired", { id = rec.id, scope = rec.scope, paired_from = rec.paired_from,
     remote = req.remote })
   return ok({ token = tok, id = rec.id, scope = rec.scope }, 201)
-end, "redeem a one-time pairing code (as the bearer) for a scoped token: {label?} -> {token, id, scope}")
+end, "redeem a one-time pairing code (as the bearer) for a scoped token: {label?} -> {token, id, scope}",
+  { sensitive = true })
 
 -- ---- webhooks: the inbound trigger ----------------------------------------
 --
