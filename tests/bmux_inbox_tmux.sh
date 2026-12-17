@@ -110,6 +110,35 @@ wait_for "(parked before a restart)"
 wait_for "[serve] write"
 wait_for "+ alpha survived"
 [ -n "${T3_SHOW:-}" ] && screen
+# BMUX-236: 'always' takes A then A again as the very next key on the same
+# row. Navigating away and back, or leaving and reopening the inbox, disarms
+# it, so a later single A only arms again and decides nothing.
+keys j
+wait_for "+ bravo line"
+keys A
+wait_for "Press A again"
+keys k; keys j; keys A
+sleep 1
+screen | grep -qF "Always allowed" && fail "A after j/k applied 'always' without a fresh confirm"
+[ "$(pending)" = "2" ] || fail "A after j/k decided an approval"
+keys q
+wait_for "Bmux | Threads | live"
+keys I
+wait_for "Bmux | Inbox | 2 pending"
+keys j
+wait_for "+ bravo line"
+keys A
+wait_for "Press A again"
+keys q
+wait_for "Bmux | Threads | live"
+keys I
+wait_for "Bmux | Inbox | 2 pending"
+keys A
+sleep 1
+screen | grep -qF "Always allowed" && fail "A after leaving the inbox applied 'always'"
+[ "$(pending)" = "2" ] || fail "A after leaving the inbox decided an approval"
+keys k
+wait_for "+ alpha survived"
 keys a
 wait_for "Approved write"
 wait_for "Bmux | Inbox | 1 pending"

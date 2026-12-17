@@ -223,7 +223,7 @@ function UI:load_inbox()
 end
 
 function UI:open_inbox()
-  self.inbox_open = true; self.message = nil
+  self.inbox_open = true; self.message = nil; self.always_armed = nil
   self:start(); self:load_inbox(); self:dirty()
 end
 
@@ -253,13 +253,15 @@ end
 
 function UI:inbox_input(e)
   if e.type ~= 'key' then return end
+  -- 'always' allows the tool for the rest of the serve process, in every
+  -- thread, so it takes a second A on the same item, as the very next key,
+  -- to confirm. Any other key disarms it first, navigation and leaving the
+  -- inbox included (BMUX-236).
+  local armed = self.always_armed
+  self.always_armed = nil
   if e.key == 'esc' or e.char == 'q' then self.inbox_open = false; self:dirty(); return end
   if e.key == 'up' or e.char == 'k' then self.inbox_index = math.max(1, self.inbox_index - 1); return end
   if e.key == 'down' or e.char == 'j' then self.inbox_index = math.min(math.max(1, #self.inbox), self.inbox_index + 1); return end
-  -- 'always' allows the tool for the rest of the serve process, in every
-  -- thread, so it takes a second A on the same item to confirm
-  local armed = self.always_armed
-  self.always_armed = nil
   if e.char == 'a' then self:decide_item('allow'); return end
   if e.char == 'r' then self:decide_item('deny'); return end
   if e.char == 'A' then
@@ -267,7 +269,8 @@ function UI:inbox_input(e)
     if item and armed == item.id then self:decide_item('always'); return end
     if item then
       self.always_armed = item.id
-      self:note('Press A again to allow every ' .. tostring(item.tool or '?') .. ' call in every thread of this serve')
+      self:note('Press A again to allow every ' .. tostring(item.tool or '?')
+        .. ' call inside the workspace, in every thread of this serve')
     end
     return
   end
