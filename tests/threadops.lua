@@ -187,6 +187,13 @@ local result_ok, err = xpcall(function()
   local _, podcode = T.push(t.id, { confirmed = true })
   eq(podcode, "forbidden", "a deny written as `git push origin*` refuses the push")
   perm.rules = {}
+  -- BMUX-238: the pr confirm names both steps the yes covers
+  st.mode = "smart"
+  local _, prcode, prwhy = T.pr(t.id, { base = "main" })
+  eq(prcode, "confirm_required", "pr asks in smart mode")
+  ok(tostring(prwhy):find("git push -u origin " .. t.branch, 1, true)
+    and tostring(prwhy):find("pr create --head " .. t.branch, 1, true),
+    "the pr confirm names the push and the gh pr create step [" .. tostring(prwhy) .. "]")
   os.remove(t.cwd .. "/d.txt")
 
   -- ---- push never holds the loop, never prompts, and is killed on a timeout ------

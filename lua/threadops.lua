@@ -552,17 +552,24 @@ end
 -- gate(command | {commands...}, confirmed): every command is decided; any deny
 -- refuses, any ask needs confirmed. A compound op lists each command it runs,
 -- so a rule written against any one of them holds.
-local function gate(commands, confirmed)
+-- shown, optional: what a confirm names, one entry per step the yes covers
+-- (the pr verb checks two spellings of its push, but the person confirms one
+-- push and one `gh pr create`, BMUX-238). Without it, every asked command.
+local function gate(commands, confirmed, shown)
   if type(commands) == "string" then commands = { commands } end
-  local asked
+  local asked, why1 = {}, nil
   for _, command in ipairs(commands) do
     local verdict, why = decide(command)
     if verdict == "deny" then
       return nil, "forbidden", "permission denied: " .. command .. (why and (" (" .. why .. ")") or "")
     end
-    if verdict == "ask" and not asked then asked = command .. (why and (" (" .. why .. ")") or "") end
+    if verdict == "ask" then asked[#asked + 1] = command; why1 = why1 or why end
   end
-  if asked and not confirmed then return nil, "confirm_required", "confirm to run: " .. asked end
+  if #asked > 0 and not confirmed then
+    local list = shown or asked
+    return nil, "confirm_required", "confirm to run: " .. table.concat(list, ", then ")
+      .. (why1 and (" (" .. why1 .. ")") or "")
+  end
   return true
 end
 
@@ -828,7 +835,8 @@ function M.pr(id, opts)
   local gh = M.gh_bin()
   local okg, gcode, gwhy = gate({ "git push -u " .. remote .. " " .. branch,
     "git push " .. remote .. " " .. branch,
-    "gh pr create --head " .. branch .. " --base " .. base }, opts.confirmed)
+    "gh pr create --head " .. branch .. " --base " .. base }, opts.confirmed,
+    { "git push -u " .. remote .. " " .. branch, gh .. " pr create --head " .. branch .. " --base " .. base })
   if not okg then return nil, gcode, gwhy end
   return run_verb(row.id, "pr", opts, function()
     local p, perr = require("ship").push{ cwd = row.cwd, remote = remote, branch = branch,
