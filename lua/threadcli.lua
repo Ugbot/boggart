@@ -342,6 +342,9 @@ function Conn:stream(path, on_event, on_close)
 end
 
 local function new_conn(t) return setmetatable(t, Conn) end
+-- `boggart connect` (lua/connect.lua, BTEAM-21) is a client of the same serve
+-- over the same transport; it shares the connection and the token rules.
+M.new_conn, M.parse_url, M.read_token_file = new_conn, parse_url, read_token_file
 
 -- Which serve to talk to: explicit flags, then the environment, then a running
 -- serve found by its token file. nil means run in-process.

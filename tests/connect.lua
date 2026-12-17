@@ -1,0 +1,95 @@
+-- tests/connect.lua -- `boggart connect <url|socket> <verb>` (BTEAM-21).
+--
+--   * over a socket: prompt prints the stand-in model's reply, sessions lists
+--     the session, --output-format json prints one result object (#6060)
+--   * over TCP with no --token: the serve's token file is enough; a wrong
+--     token exits 1 with "unauthorized" (#6061)
+--   * model set, then a turn: the transcript shows the model; a hook delivered
+--     through connect shows on `connect events` (#6062)
+local json = require("json")
+local F = dofile("tests/serve_fixture.lua")("connect")
+local ck, eq, q = F.ck, F.eq, F.q
+
+local function body()
+  F.start_model({ { text = "hello there" }, { text = "second answer" }, { text = "third answer" } })
+  local root = F.root
+  -- a client env: the same home (token files), no serve variables
+  local function connect(args)
+    return F.shc(string.format("cd %q && %s %q connect %s </dev/null", root, F.env, F.bin, args))
+  end
+  local function connect_out(args)
+    return F.shout(string.format("cd %q && %s %q connect %s </dev/null", root, F.env, F.bin, args))
+  end
+
+  -- #6060: a socket serve
+  local sock = root .. "/s.sock"
+  local slog = root .. "/sserve.log"
+  local p = io.popen(string.format("(cd %q && exec %s %q serve --socket %q --model claude-test-local >>%q 2>&1 </dev/null) & echo $!",
+    root, F.env:gsub("BOGGART_HOME=%S+", "BOGGART_HOME=" .. root .. "/bh2"), F.bin, sock, slog), "r")
+  local spid = tonumber(p:read("l")); p:close()
+  F.wait_for(function() return sys.stat(sock) end, 200)
+  ck(sys.stat(sock) ~= nil, "socket serve came up [" .. F.oneline(F.read(slog)) .. "]")
+  local ok_all = xpcall(function()
+    local out, code = connect_out(q(sock) .. " prompt hi --timeout 120")
+    eq(code, 0, "connect sock prompt exits 0 [" .. F.oneline(out) .. "]")
+    ck(out:find("hello there", 1, true) ~= nil, "prompt prints the scripted reply")
+    out, code = connect_out(q(sock) .. " --output-format json sessions")
+    eq(code, 0, "sessions exits 0")
+    local okj, s = pcall(json.decode, out)
+    ck(okj and type(s) == "table" and type(s.sessions) == "table" and #s.sessions >= 1,
+       "sessions lists the session [" .. F.oneline(out) .. "]")
+    out, code = connect_out(q(sock) .. " --output-format json prompt again --timeout 120")
+    eq(code, 0, "json prompt exits 0")
+    local n = 0
+    for _ in out:gmatch("[^\n]+") do n = n + 1 end
+    eq(n, 1, "json prompt: one line [" .. F.oneline(out) .. "]")
+    local okr, r = pcall(json.decode, out)
+    ck(okr and type(r) == "table" and r.type == "result" and r.ok == true and r.answer == "second answer",
+       "json prompt: a result object with the answer")
+  end, debug.traceback)
+  ck(ok_all, "socket section ran")
+  os.execute(string.format("kill -TERM %d 2>/dev/null; sleep 1; kill -KILL %d 2>/dev/null", spid, spid))
+
+  -- #6061: TCP, the token from the token file only
+  ck(F.start_serve(), "TCP serve started")
+  local out, code = connect_out(q(F.base) .. " --output-format json health")
+  eq(code, 0, "TCP health with only the token file [" .. F.oneline(out) .. "]")
+  local o2, c2 = connect(q(F.base) .. " --token wrongtoken health")
+  eq(c2, 1, "a wrong token exits 1")
+  ck(o2:find("unauthorized", 1, true) ~= nil, "a wrong token says unauthorized [" .. F.oneline(o2) .. "]")
+  ck(not o2:find(F.token, 1, true), "the real token is never printed")
+  local o3, c3 = connect("http://127.0.0.1:1 health")
+  eq(c3, 1, "an unreachable serve exits 1 [" .. F.oneline(o3) .. "]")
+  local _, c4 = connect(q(F.base) .. " frobnicate")
+  eq(c4, 2, "an unknown verb exits 2")
+
+  -- #6062: model set, then a turn, then the transcript shows it
+  out, code = connect_out(q(F.base) .. " model claude-test-other")
+  eq(code, 0, "model set exits 0 [" .. F.oneline(out) .. "]")
+  out = connect_out(q(F.base) .. " model")
+  ck(out:find("claude-test-other", 1, true) ~= nil, "model reads back [" .. F.oneline(out) .. "]")
+  out, code = connect_out(q(F.base) .. " --output-format json prompt third --timeout 120")
+  eq(code, 0, "TCP prompt after model set [" .. F.oneline(out) .. "]")
+  local so = connect_out(q(F.base) .. " --output-format json sessions")
+  local okj, s = pcall(json.decode, so)
+  local sid = okj and type(s) == "table" and s.sessions and s.sessions[1] and s.sessions[1].id
+  ck(sid ~= nil, "a session to read [" .. F.oneline(so) .. "]")
+  out, code = connect_out(q(F.base) .. " --output-format json transcript " .. tostring(sid))
+  eq(code, 0, "transcript exits 0 [" .. F.oneline(out) .. "]")
+  local okt, t = pcall(json.decode, out)
+  eq(okt and type(t) == "table" and t.model, "claude-test-other", "the transcript shows the model")
+  ck(okt and type(t) == "table" and type(t.messages) == "table" and #t.messages >= 2, "the transcript has messages")
+  -- the hook, seen on the event stream
+  local evf = root .. "/events.out"
+  local ep = io.popen(string.format("(cd %q && exec %s %q connect %s events --count 50 --timeout 15 >%q 2>&1 </dev/null) & echo $!",
+    root, F.env, F.bin, q(F.base), evf), "r")
+  local epid = tonumber(ep:read("l")); ep:close()
+  F.sleep(1.5)
+  out, code = connect_out(q(F.base) .. " hook ping '{\"n\":1}'")
+  eq(code, 0, "hook ping delivered [" .. F.oneline(out) .. "]")
+  local seen = F.wait_for(function() return (F.read(evf) or ""):find("hook:ping", 1, true) end, 100)
+  ck(seen, "hook:ping is on connect events [" .. F.oneline(F.read(evf)) .. "]")
+  os.execute(string.format("kill -TERM %d 2>/dev/null", epid or 0))
+end
+
+F.finish(xpcall(body, debug.traceback))

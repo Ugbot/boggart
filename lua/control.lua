@@ -283,6 +283,23 @@ M.route("GET", "/models", function()
   })
 end, "the catalog: current destination, roles, providers (keyed or not), models")
 
+M.route("GET", "/model", function()
+  local S = bog.active_session()
+  return ok({ model = S and S.model or json.null })
+end, "the model this serve's turns use")
+
+-- The serve's model for new turns (BTEAM-21: `boggart connect URL model ID`).
+-- The same as /model in the REPL: the active session and new agents take it.
+M.route("POST", "/model", function(req)
+  local body = body_table(req)
+  local m = body.model
+  if type(m) ~= "string" or m == "" or #m > 200 or m:find("[%c%s]") then
+    return err(400, "a model needs a `model` field (an id, no spaces)")
+  end
+  bog.set_model(m)
+  return ok({ model = bog.active_session().model })
+end, "set the model for this serve's turns: {model}")
+
 M.route("POST", "/models/refresh", function(req)
   local body = body_table(req)
   local catalog = require "catalog"

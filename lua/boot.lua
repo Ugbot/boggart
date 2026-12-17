@@ -1556,7 +1556,7 @@ bog.first_run = (bog.store.state and bog.store.state.first_run) or false
 if bog.store.state and bog.store.state.first_run
    and bog.mode ~= "eval" and bog.mode ~= "embedded"
    and bog.mode ~= "tracker" and bog.mode ~= "story" and bog.mode ~= "models" and bog.mode ~= "bmux"
-   and bog.mode ~= "thread" and bog.mode ~= "mcp" then
+   and bog.mode ~= "thread" and bog.mode ~= "mcp" and bog.mode ~= "connect" then
   io.stderr:write(bog.lifecycle.welcome(), "\n")
 end
 
@@ -1603,7 +1603,8 @@ end
 -- first present, from a core thread that yields between servers.
 -- `boggart mcp` skips them too: an MCP server should answer its first probe
 -- quickly, and re-exporting someone else's servers is not what it is for.
-if bog.mode ~= "eval" and bog.mode ~= "embedded" and bog.mode ~= "bmux" and bog.mode ~= "mcp" then
+if bog.mode ~= "eval" and bog.mode ~= "embedded" and bog.mode ~= "bmux" and bog.mode ~= "mcp"
+   and bog.mode ~= "connect" then
   bog.try(bog.mcphost.load)
   -- Best-effort: if a local LLM Station is installed, expose its deterministic
   -- code-intelligence tools over MCP. Dormant (a no-op) when it is not.
@@ -1823,6 +1824,10 @@ elseif bog.mode == "mcp" then
   -- `boggart mcp` (lua/mcpserve.lua, BTEAM-57): newline-delimited JSON-RPC on
   -- stdin/stdout until stdin closes. Exit 2 on a usage error.
   return require("mcpserve").stdio_main(boggart.args or {})
+
+elseif bog.mode == "connect" then
+  -- `boggart connect <url|socket> <verb>` (lua/connect.lua, BTEAM-21)
+  return require("connect").main(boggart.args or {})
 
 elseif bog.mode == "thread" then
   -- `boggart thread ...` (lua/threadcli.lua, docs/thread-cli.md): a client of

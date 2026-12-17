@@ -101,3 +101,28 @@ The serve loop cannot wait for a whole turn inside a request, so there
 `boggart_run` queues the turn (as `POST /prompt` does) and answers
 `{accepted, job_id}`; follow it with `boggart_sessions` and
 `boggart_transcript`. `boggart_approve` answers the serve's approval inbox.
+
+## 4. `boggart connect <url|socket> <verb>` (BTEAM-21)
+
+A client of a running serve, for scripts and for one boggart driving another:
+
+```sh
+boggart connect http://127.0.0.1:PORT health
+boggart connect /path/to/serve.sock prompt "fix the test"
+boggart connect http://127.0.0.1:PORT --output-format json prompt - < task.txt
+```
+
+Verbs: `health`, `sessions [--limit N]`, `transcript <session id>`,
+`prompt <text|-> [--sid N] [--timeout S]` (queues the turn with POST
+/prompt and waits on /events for its `serve:done`), `model [ID]` (GET or
+POST /model), `events [--count N] [--timeout S]` (one JSON line per event),
+`hook <name> [json]`.
+
+The token comes from `--token`, `BOGGART_SERVE_TOKEN`, or, for a loopback
+URL, the token file the serve on that port wrote under `$BOGGART_HOME/serve`
+(only when that listener wrote it, as for `boggart thread`). A socket needs
+none. `--output-format json` prints one object per verb; `prompt` prints the
+result-object shape of section 1 (fields the serve does not report, such as
+usage and diff, are null or empty). Exit codes: 0 ok, 1 failed (including
+`unauthorized` and an unreachable serve), 2 usage. Every request has a
+deadline; `prompt` waits `--timeout` seconds (default 600).
