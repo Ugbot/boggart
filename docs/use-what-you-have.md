@@ -83,6 +83,13 @@ in `<repo>/.boggart/project.json`. The server stays connected for the process;
 a turn whose workspace (a thread's worktree, else the current directory) is in
 that project is not offered its tools, and a call to one is refused.
 
+In Studio, the Library's MCP section lists every server with its state
+(connected, down, needs-approval, denied, or "not loaded" for one switched off
+here that this process never loaded) and its detail has **Disable in this
+project** / **Enable in this project**, which writes that entry (other keys are
+kept; a file holding an empty list is refused rather than rewritten, since the
+JSON codec would turn `[]` into `{}`).
+
 ## Skills
 
 Claude Code skills are offered as boggart skills, read from

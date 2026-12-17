@@ -54,8 +54,9 @@ local EXPLAIN = {
     .. "it lands here.",
   mcp =
     "MCP servers are external tool servers the agent connects to; each contributes "
-    .. "its tools as mcp__<server>__<tool>. Declare them in "
-    .. "~/.boggart/lua/mcp_servers.lua -- none are connected until you add one.",
+    .. "its tools as mcp__<server>__<tool>. They come from ~/.boggart/lua/mcp_servers.lua, "
+    .. "your Claude Code config, and a repository's .mcp.json once approved. Each row shows "
+    .. "its state; switch one off or on for this project here.",
 }
 
 -- How long a snapshot is trusted. The data behind this view is SQLite queries
@@ -185,16 +186,64 @@ local function memory_entries(query)
   return out
 end
 
+-- Every MCP server this process knows (bog.mcphost.servers: configured,
+-- imported, a repository's .mcp.json, added at runtime) with its state, and
+-- whether this project's .boggart/project.json switches it off (BMUX-224).
+-- A server switched off here that this process never loaded is still listed,
+-- so it can be switched back on. Never an env or header value.
 local function mcp_entries()
   if not (bog and bog.mcphost) then return {} end
-  local ok, servers = pcall(bog.mcphost.list)
-  if not ok then return {} end
-  local out = {}
-  for _, s in ipairs(servers) do
-    out[#out + 1] = { key = s.server, server = s.server, tools = s.tools or {},
-                      sub = table.concat(s.tools or {}, " ") }
+  local okc, C = pcall(require, "mcpconfig")
+  local root = okc and C.root_of(C.cwd()) or nil
+  local off = {}
+  if okc and root then
+    local okd, set = pcall(C.project_disabled, root)
+    if okd and type(set) == "table" then off = set end
   end
+  local servers
+  if bog.mcphost.servers then
+    local ok, v = pcall(bog.mcphost.servers)
+    if ok then servers = v end
+  end
+  if not servers then
+    -- an older host: connected servers only
+    servers = {}
+    local ok, v = pcall(bog.mcphost.list)
+    for _, s in ipairs(ok and v or {}) do servers[#servers + 1] = { name = s.server, state = "connected" } end
+  end
+  local out, seen = {}, {}
+  for _, s in ipairs(servers) do
+    local name = tostring(s.name or "?")
+    local tools = (bog.mcphost.tools and bog.mcphost.tools[name]) or {}
+    seen[name] = true
+    out[#out + 1] = { key = name, server = name, tools = tools, state = tostring(s.state or "?"),
+      source = s.source and tostring(s.source) or nil, where = s.where and tostring(s.where) or nil,
+      reason = s.reason and tostring(s.reason) or nil, off = off[name] == true, root = root,
+      sub = tostring(s.state or "") .. " " .. table.concat(tools, " ") }
+  end
+  for name in pairs(off) do
+    if not seen[name] then
+      out[#out + 1] = { key = name, server = name, tools = {}, state = "not loaded", off = true, root = root, sub = "" }
+    end
+  end
+  table.sort(out, function(a, b) return a.key < b.key end)
   return out
+end
+
+-- Switch a server off or on for this project (.boggart/project.json): a
+-- turn here then neither sees nor calls its tools (lua/thread.lua).
+function LibraryView:toggle_mcp(e)
+  local okc, C = pcall(require, "mcpconfig")
+  if not (okc and e and e.root) then return end
+  local ok, why = C.set_project_enabled(e.root, e.server, e.off)
+  if ok then
+    self.notice = { text = string.format("%s '%s' in this project (%s/.boggart/project.json)",
+      e.off and "switched on" or "switched off", e.server, short_path(e.root)) }
+  else
+    self.notice = { text = tostring(why), bad = true }
+  end
+  self.last_refresh = 0
+  self:refresh()
 end
 
 -- ---------------------------------------------------------------------------
@@ -622,11 +671,19 @@ end
 
 function LibraryView:mcp_detail(e, cols, head, body)
   field(head, cols, "server", e.server, style.accent)
-  field(head, cols, "tools", tostring(#e.tools))
+  local state = e.state
+  if e.state == "connected" then state = state .. " (" .. #e.tools .. " tools)" end
+  field(head, cols, "state", state, (e.state == "connected") and style.good or style.warn)
+  field(head, cols, "here", e.off and "switched off in this project" or "on in this project",
+    e.off and style.warn or style.dim)
+  if e.source then field(head, cols, "source", e.source) end
+  if e.where then field(head, cols, "runs", e.where, style.dim) end
+  if e.reason then field(head, cols, "reason", e.reason, style.dim) end
   blank(head)
-  wrap(head, "Declared in ~/.boggart/lua/mcp_servers.lua and registered as "
-    .. "ordinary tools, so skills can grant the whole server with mcp__"
-    .. e.server .. "__*.", style.dim, cols)
+  wrap(head, "Its tools register as mcp__" .. e.server .. "__<tool>, so skills can grant the "
+    .. "whole server with mcp__" .. e.server .. "__*. Switching it off for this project "
+    .. "writes mcp.servers in .boggart/project.json; turns here then neither see nor call it.",
+    style.dim, cols)
 
   local reg = (bog and bog.tools and bog.tools.registry) or {}
   blank(body)
@@ -830,7 +887,7 @@ function LibraryView:draw()
       elseif self.section == "skills" then
         tag = (e.origin == "built-in") and "" or e.origin
       elseif self.section == "mcp" then
-        tag = tostring(#e.tools)
+        tag = e.off and "off here" or (e.state == "connected" and tostring(#e.tools) or e.state)
       end
 
       local label = e.key
@@ -945,6 +1002,20 @@ function LibraryView:draw()
       end
     end
     dy = dy + vpad
+  end
+
+  -- An MCP server: switch it off or on for this project (BMUX-224).
+  if e and self.section == "mcp" and e.root then
+    dy = dy + vpad
+    if visible(dy) then
+      for _, hit in ipairs(widgets.row(font, {
+        { label = e.off and "Enable in this project" or "Disable in this project",
+          tone = (not e.off) and style.warn or nil, id = "mcp-toggle" },
+      }, dx, dy, self.mouse)) do
+        add(hit, "mcp-toggle", function() self:toggle_mcp(e) end)
+      end
+    end
+    dy = dy + bh + vpad
   end
 
   dy = draw_rows(body, dy)

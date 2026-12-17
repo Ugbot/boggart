@@ -324,9 +324,54 @@ function M.project_disabled(root)
   return out
 end
 
+-- set_project_enabled(root, name, enabled) -> true | nil, why (BMUX-224):
+-- switch a server off (enabled=false) or back on for one project in its
+-- .boggart/project.json, keeping every other key. Switching on removes the
+-- entry's `enabled` (and an entry, `servers` or `mcp` left empty). A file
+-- that does not parse, or holds an empty list (which this JSON codec would
+-- rewrite as {}), is refused rather than rewritten. Written to a temporary
+-- file and renamed over, so a reader never sees half a file.
+function M.set_project_enabled(root, name, enabled)
+  if type(root) ~= "string" or root == "" then return nil, "no project root" end
+  local n = M.sanitize_name(name)
+  if not n then return nil, "invalid server name" end
+  local dir = root .. "/.boggart"
+  local path = dir .. "/project.json"
+  local text = read_file(path)
+  local doc = {}
+  if text then
+    local ok, v = pcall(json.decode, text)
+    if not ok or type(v) ~= "table" then return nil, path .. " is not a JSON object; edit it by hand" end
+    if text:find("%[%s*%]") then return nil, path .. " holds an empty list; edit mcp.servers by hand" end
+    doc = v
+  end
+  if type(doc.mcp) ~= "table" then doc.mcp = nil end
+  local m = doc.mcp or {}
+  local servers = type(m.servers) == "table" and m.servers or {}
+  -- the entry under the name the file uses, if any
+  local key = n
+  for k in pairs(servers) do if type(k) == "string" and M.sanitize_name(k) == n then key = k end end
+  local entry = type(servers[key]) == "table" and servers[key] or {}
+  if enabled then entry.enabled = nil else entry.enabled = false end
+  servers[key] = next(entry) ~= nil and entry or nil
+  m.servers = next(servers) ~= nil and servers or nil
+  doc.mcp = next(m) ~= nil and m or nil
+  if not text and enabled then return true end
+  if sys and sys.mkdir_p and not sys.mkdir_p(dir) then return nil, "cannot create " .. dir end
+  local tmp = path .. ".tmp"
+  local f, why = io.open(tmp, "wb")
+  if not f then return nil, "cannot write " .. tmp .. ": " .. tostring(why) end
+  f:write(json.encode(doc), "\n"); f:close()
+  local ok, err = os.rename(tmp, path)
+  if not ok then os.remove(tmp); return nil, "cannot replace " .. path .. ": " .. tostring(err) end
+  M.forget_disabled(root)
+  return true
+end
+
 -- Cached per root for the life of a turn's lookups: project.json is small but
 -- tools() is called on every model request.
 local disabled_cache = {}
+function M.forget_disabled(root) disabled_cache[root] = nil end
 function M.disabled_for(dir)
   local root = M.root_of(dir)
   if not root then return {} end
