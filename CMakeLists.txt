@@ -1801,8 +1801,10 @@ if(NOT WIN32)
   # serve_drain: SIGTERM drains (503 draining, interrupted/shutdown, parked
   # approvals kept, resume_on_start) within 25 s (BSWARM-55);
   # serve_pair: one-time pairing links, scoped and revocable tokens (BMUX-217)
+  # mcp_serve: `boggart mcp` over stdio (allow-list, both eras, pure stdout,
+  # boggart_run/sessions/transcript) and serve's bearer-gated /mcp (BTEAM-57/58)
   foreach(_tfs thread_from_pr thread_from_issue thread_from_ticket serve_thread_children spawn_worktree
-          thread_resume serve_drain serve_pair)
+          thread_resume serve_drain serve_pair mcp_serve)
     add_test(NAME ${_tfs}
       COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
         BOGGART_TEST_BIN=$<TARGET_FILE:boggart>

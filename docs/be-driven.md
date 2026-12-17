@@ -1,0 +1,103 @@
+# Driving boggart from another program
+
+Three ways another agent, a CI job or a script can use boggart as a sub-agent.
+All three keep stdout for the protocol (everything else goes to stderr), never
+prompt anybody, and report every refused tool call.
+
+## 1. `boggart -p ... --output-format json|stream-json` (BTEAM-56)
+
+```sh
+boggart -p "fix the failing test" --output-format json
+echo "task" | boggart --headless --output-format stream-json
+```
+
+`--output-format` (or `BOGGART_OUTPUT_FORMAT`; the flag wins) is `text` (the
+default, for people), `json` or `stream-json`. Anything else exits 2.
+
+`json` prints one line, the result object:
+
+| field | meaning |
+|---|---|
+| `type` | `"result"` |
+| `ok` | the turn ran to its end without an error |
+| `answer` | the assistant's text for the turn |
+| `verdict` | `done`, `refused` (a gated call was refused), `error` or `cancelled` |
+| `stop` | the model's last stop reason, or null |
+| `usage` | `{input, output, cached}` tokens for this turn |
+| `session_id` | the stored session (`boggart --resume <id>`) |
+| `thread_id` | the `/threads` thread, or null |
+| `cwd` | where the turn ran |
+| `diff.files` | paths the turn wrote or edited, plus what `git status` reports changed |
+| `refused` | `[{tool, reason}]`, every gated call refused for want of an approver |
+| `tool_calls` | how many tool calls the turn made |
+| `error` | the error, or null |
+| `duration_ms` | wall time |
+| `exit_code` | what the process exits with |
+
+Fields are added over time, never renamed or removed.
+
+`stream-json` prints NDJSON as the turn runs: `system` (subtype `init`:
+session, cwd, model, version, tools) first, then `text_delta`, `tool_call`,
+`tool_result` (bounded preview) and `approval_refused` lines, and the
+`result` object last.
+
+Exit codes: 0 ok, 1 failed, 2 bad flags, 3 refused under
+`BOGGART_HEADLESS_POLICY=inbox` (only `boggart serve` has an inbox).
+
+Gated tools (write, edit, bash, commit, push, integrate) follow
+`BOGGART_PERM_MODE` and `BOGGART_HEADLESS_POLICY` exactly as a text run does.
+With neither set they are refused; the model is told, and the refusal is in
+`refused[]`.
+
+## 2. `boggart mcp`: a stdio MCP server (BTEAM-57, BTEAM-58)
+
+```sh
+claude mcp add boggart -- boggart mcp
+claude mcp add boggart-agent -- boggart mcp --allow boggart_run
+```
+
+`boggart mcp [--protocol auto|legacy|modern] [--allow name[,name]] [--timeout S]`
+serves newline-delimited JSON-RPC on stdin/stdout until stdin closes. Before
+this, `boggart mcp` was a one-shot prompt with the text "mcp".
+
+- **Both protocol generations.** `auto` answers `server/discover` (the
+  stateless 2026-07-28 revision: `_meta` on every request, `resultType` on
+  every result) and `initialize` (2025-11-25 and earlier). `legacy` refuses
+  `server/discover` so a client falls back to the handshake; `modern` refuses
+  `initialize` and names the versions it speaks.
+- **An allow-list, never more.** By default: `read`, `list`, `code_search`,
+  `code_index`, `symbol_search`, `find_references` (when present) and the
+  read-only agent tools `boggart_sessions`, `boggart_transcript`,
+  `boggart_diff`. `--allow` (repeatable, `*` wildcards) or the kv key
+  `config.mcp_serve.allow` (a comma list) adds names. Each tool carries
+  `readOnlyHint` / `destructiveHint`.
+- **The headless permission rules still apply.** A listed tool runs through
+  the gate with nobody to ask, so `--allow bash` lists bash and, with no
+  `BOGGART_HEADLESS_POLICY`, every call is refused with an `isError` result
+  that says so.
+- **Deadlines.** Each `tools/call` has `--timeout` seconds (default 300);
+  `boggart_run` takes `timeout_s`.
+- Your `mcp_servers.lua` servers are not connected or re-exported.
+
+Agent tools:
+
+| tool | default | what |
+|---|---|---|
+| `boggart_run` | opt-in | run a turn; `structuredContent` is the result object above; `notifications/progress` (when the call carries a `progressToken`) as it starts, calls tools and meets refusals |
+| `boggart_sessions` | listed | recent sessions |
+| `boggart_transcript` | listed | a session's messages, flattened and bounded |
+| `boggart_diff` | listed | `git status` and the patch of the working tree, or of a thread's worktree |
+| `boggart_approve` | opt-in | answer a pending approval (serve only) |
+
+## 3. `POST /mcp` on `boggart serve` (BTEAM-58)
+
+The same dispatcher over Streamable HTTP: one JSON-RPC message per POST,
+answered as `application/json` (202 for a notification). It sits behind the
+serve's bearer token like every other route (401 without it). `GET /mcp` is
+405: the server sends no stream of its own. The allow-list is the default plus
+`BOGGART_MCP_ALLOW` and `config.mcp_serve.allow`.
+
+The serve loop cannot wait for a whole turn inside a request, so there
+`boggart_run` queues the turn (as `POST /prompt` does) and answers
+`{accepted, job_id}`; follow it with `boggart_sessions` and
+`boggart_transcript`. `boggart_approve` answers the serve's approval inbox.

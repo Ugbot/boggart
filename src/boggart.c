@@ -139,6 +139,10 @@ static void configure(lua_State *L, int argc, char **argv) {
     /* `boggart config ...` -- the thread defaults by layer (lua/threadconfig.lua,
      * BMUX-215): list, get, explain, set, unset. Its --repo is the verb's. */
     else if (strcmp(argv[i], "config") == 0) { mode = "config"; consumed = ++i; i = argc; }
+    /* `boggart mcp ...` -- boggart as a stdio MCP server (lua/mcpserve.lua,
+     * BTEAM-57). Its --protocol/--allow/--timeout are the verb's. Before this,
+     * `boggart mcp` was a one-shot prompt reading "mcp". */
+    else if (strcmp(argv[i], "mcp") == 0) { mode = "mcp"; consumed = ++i; i = argc; }
     else if (strcmp(argv[i], "thread") == 0 || strcmp(argv[i], "threads") == 0) {
       mode = "thread"; consumed = ++i; i = argc;
     }
@@ -307,6 +311,8 @@ static int early_exit_flags(int argc, char **argv) {
         "  boggart thread <command>   threads on their own worktrees: list, new,\n"
         "                             prompt, diff, approve, commit, push, ...\n"
         "                             (boggart thread --help)\n"
+        "  boggart mcp [--allow t,..]  serve allow-listed tools over MCP on stdio\n"
+        "                             (boggart mcp --help)\n"
         "  boggart bmux --socket PATH  attach the Bmux terminal workspace\n"
         "  boggart ctl [args]         native BMUX shell control (`ctl --help`)\n"
         "  boggart models [cmd]       the model catalog: list, import, export, refresh\n"
@@ -385,7 +391,8 @@ int main(int argc, char **argv) {
   bpty_reexec(argc,argv);
   if(argc>1 && !strcmp(argv[1],"ctl"))return boggart_ctl_main(argc-2,argv+2);
   /* `boggart thread --help` is the verb's own help (lua/threadcli.lua). */
-  int thread_verb = argc > 1 && (!strcmp(argv[1], "thread") || !strcmp(argv[1], "threads"));
+  int thread_verb = argc > 1 && (!strcmp(argv[1], "thread") || !strcmp(argv[1], "threads")
+                                 || !strcmp(argv[1], "mcp"));
   if (!thread_verb && early_exit_flags(argc, argv)) return 0;
   /* First: a crash anywhere after this point gets a report with the C and Lua
    * stacks in <data dir>/crashes (src/bogcrash.c, BOG-9). */

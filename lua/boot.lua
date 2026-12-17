@@ -1487,6 +1487,9 @@ declare{ json = require("json"), gold = require("gold") }
 -- so even a run whose store will not open owes a json caller one result
 -- object; a format nobody knows is a usage error (exit 2) before any request.
 local output_format = "text"
+-- `boggart mcp` (lua/mcpserve.lua): stdout is JSON-RPC from the first byte.
+-- Anything start-up prints goes to stderr; the server writes on io.stdout.
+if bog.mode == "mcp" then io.output(io.stderr) end
 if bog.mode == "headless" or bog.mode == "oneshot" then
   local fmt, ferr = require("turnevents").check_format(boggart.output_format, os.getenv)
   if not fmt then
@@ -1553,7 +1556,7 @@ bog.first_run = (bog.store.state and bog.store.state.first_run) or false
 if bog.store.state and bog.store.state.first_run
    and bog.mode ~= "eval" and bog.mode ~= "embedded"
    and bog.mode ~= "tracker" and bog.mode ~= "story" and bog.mode ~= "models" and bog.mode ~= "bmux"
-   and bog.mode ~= "thread" then
+   and bog.mode ~= "thread" and bog.mode ~= "mcp" then
   io.stderr:write(bog.lifecycle.welcome(), "\n")
 end
 
@@ -1598,7 +1601,9 @@ end
 -- skips it here too: connect/handshake block the thread, and the window
 -- stays hidden until boot returns. Studio starts the same load after the
 -- first present, from a core thread that yields between servers.
-if bog.mode ~= "eval" and bog.mode ~= "embedded" and bog.mode ~= "bmux" then
+-- `boggart mcp` skips them too: an MCP server should answer its first probe
+-- quickly, and re-exporting someone else's servers is not what it is for.
+if bog.mode ~= "eval" and bog.mode ~= "embedded" and bog.mode ~= "bmux" and bog.mode ~= "mcp" then
   bog.try(bog.mcphost.load)
   -- Best-effort: if a local LLM Station is installed, expose its deterministic
   -- code-intelligence tools over MCP. Dormant (a no-op) when it is not.
@@ -1813,6 +1818,11 @@ elseif bog.mode == "serve" then
   control.stop()
   control.draining = nil
   return 0
+
+elseif bog.mode == "mcp" then
+  -- `boggart mcp` (lua/mcpserve.lua, BTEAM-57): newline-delimited JSON-RPC on
+  -- stdin/stdout until stdin closes. Exit 2 on a usage error.
+  return require("mcpserve").stdio_main(boggart.args or {})
 
 elseif bog.mode == "thread" then
   -- `boggart thread ...` (lua/threadcli.lua, docs/thread-cli.md): a client of

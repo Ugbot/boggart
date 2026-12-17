@@ -83,7 +83,7 @@ end
 -- say once when the persisted mode differs, and a mode change made over the
 -- wire (POST /permissions) stays in that process.
 M.PERM_ENV = "BOGGART_PERM_MODE"
-local NONINTERACTIVE = { serve = true, oneshot = true, headless = true, worker = true, thread = true }
+local NONINTERACTIVE = { serve = true, oneshot = true, headless = true, worker = true, thread = true, mcp = true }
 function M.noninteractive()
   if type(bog) ~= "table" then return false end
   if bog.perm_noninteractive ~= nil then return bog.perm_noninteractive == true end

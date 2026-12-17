@@ -552,6 +552,34 @@ end,"cancel a queued or executing workflow occurrence")
 require("threadapi").install(M)
 require("approvals").install(M)
 
+-- ---- MCP over Streamable HTTP (lua/mcpserve.lua, BTEAM-58) ----------------
+--
+-- The same dispatcher as `boggart mcp`, one JSON-RPC message per POST, behind
+-- this server's bearer token like every other route (dispatch above answers
+-- 401 first). The allow-list is the read-only default plus
+-- BOGGART_MCP_ALLOW and config.mcp_serve.allow; gated tools follow the
+-- headless rules of this serve process. boggart_run queues a turn here
+-- (the loop cannot wait for one) and boggart_approve answers the inbox.
+local mcp_ctx
+local function mcp_context()
+  if not mcp_ctx then
+    local env_allow = os.getenv("BOGGART_MCP_ALLOW")
+    mcp_ctx = require("mcpserve").context({ transport = "http",
+      allow = (env_allow and env_allow ~= "") and { env_allow } or {} })
+  end
+  return mcp_ctx
+end
+
+M.route("POST", "/mcp", function(req)
+  local r = require("mcpserve").handle_line(req.body or "", mcp_context(), nil)
+  if r == nil then return 202, "", { content_type = "application/json" } end
+  return 200, json.encode(r), { content_type = "application/json" }
+end, "MCP (Streamable HTTP): one JSON-RPC message per POST; the allow-listed tools and boggart_*")
+
+M.route("GET", "/mcp", function()
+  return err(405, "this MCP endpoint sends no server-initiated stream; POST JSON-RPC to /mcp")
+end, "MCP: no server-initiated stream (405, as the transport allows)")
+
 -- ---- the event stream -----------------------------------------------------
 
 M.route("GET", "/events", function()
