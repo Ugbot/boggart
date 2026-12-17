@@ -774,7 +774,9 @@ if(BOGGART_BUILD_APP AND SDL3_FOUND)
   include(FetchContent)
   include(cmake/EmojiDependencies.cmake)
   FetchContent_Declare(freetype
+    # savannah first, SourceForge if it is down; URL_HASH pins the content
     URL https://download.savannah.gnu.org/releases/freetype/freetype-${BOGGART_FREETYPE_VERSION}.tar.gz
+        https://downloads.sourceforge.net/project/freetype/freetype2/${BOGGART_FREETYPE_VERSION}/freetype-${BOGGART_FREETYPE_VERSION}.tar.gz
     URL_HASH SHA256=${BOGGART_FREETYPE_SHA256}
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
   FetchContent_MakeAvailable(freetype)
