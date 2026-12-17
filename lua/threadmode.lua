@@ -35,6 +35,30 @@ M.PLAN_MAX = 64 * 1024        -- bytes of plan text kept on the row
 M.EXECUTE_PREFIX = "Carry out this plan, which I have accepted:\n\n"
 
 M.live = {}                   -- thread id -> its permission state (hooks_for)
+-- thread id -> {tool = "allow"}: the "always" answers given for that thread's
+-- asks in this process (BMUX-246). They widen that thread only, never the
+-- process and never another thread, and end with the process (or when the
+-- thread's mode changes). A thread's state reads its tool policy from here.
+M.grants = {}
+
+-- grants_for(id) -> the thread's grant table (made on first use).
+function M.grants_for(id)
+  id = tostring(id)
+  local g = M.grants[id]
+  if not g then g = {}; M.grants[id] = g end
+  return g
+end
+
+-- grant(id, tool): an "always" answered for one of the thread's asks.
+function M.grant(id, tool)
+  if id == nil or type(tool) ~= "string" or tool == "" then return false end
+  M.grants_for(id)[tool] = "allow"
+  local st = M.live[tostring(id)]
+  if st and st.tool_policy ~= M.grants[tostring(id)] and not st.follows_process then
+    st.tool_policy[tool] = "allow"
+  end
+  return true
+end
 
 local function perm() return require("perm") end
 local function TS() return require("threadstore") end
@@ -98,9 +122,12 @@ end
 -- A turn running now sees a new mode at its next call; "always" grants end
 -- with the mode they were given in.
 function M.sync_live(id, mode)
+  M.grants[tostring(id)] = nil
   local st = M.live[id]
   if not st then return end
-  if mode then st.mode, st.tool_policy, st.approve_all = mode, {}, false
+  if mode then
+    st.mode, st.approve_all, st.follows_process = mode, false, nil
+    st.tool_policy = M.grants_for(id)
   else
     -- back to the process: the running turn continues at the process mode,
     -- not looser than it
@@ -229,21 +256,65 @@ end
 -- owns_mode, so the process state and the rest of the chain still decide
 -- every call and it can only narrow them. Parked jobs answer a
 -- profile sub-agent's asks with deny (nobody can be asked for it).
+--
+-- Every thread turn runs under a state of its own, whose workspace is the
+-- thread's worktree (BMUX-244) and whose tool policy is the thread's grants
+-- (BMUX-246). A thread with no mode of its own gets one that follows the
+-- process: at every admission it takes the process's mode, "always allow"
+-- and rules, and the process's tool policy under the thread's own grants, so
+-- it behaves as the process does except that an "always" answered for it
+-- stays with it.
+function M.follow_state(row)
+  local P = perm()
+  local id = tostring(row.id)
+  local st = M.live[id]
+  if not (st and st.follows_process) then
+    st = P.thread_state(P.state().mode or "smart", { thread_id = row.id, workspace = row.cwd })
+    st.follows_process = true
+    M.live[id] = st
+  end
+  st.workspace = row.cwd
+  local function refresh()
+    -- the thread was given a mode of its own while this turn ran: that state
+    -- is now the thread's own (sync_live), and the process no longer leads it
+    if not st.follows_process then return st end
+    local g = P.state()
+    st.mode = g.mode or "smart"
+    st.approve_all = g.approve_all == true
+    st.rules = g.rules
+    local policy = {}
+    for k, v in pairs(g.tool_policy or {}) do policy[k] = v end
+    -- the process's deny stays a deny; the thread's grants add allows
+    for k, v in pairs(M.grants_for(id)) do
+      if policy[k] ~= "deny" then policy[k] = v end
+    end
+    st.tool_policy = policy
+    return st
+  end
+  refresh()
+  return st, refresh
+end
+
 function M.hooks_for(job)
   if type(job) ~= "table" or type(job.thread_id) ~= "string" then return {} end
   local okg, row = pcall(TS().get, job.thread_id)
   if not okg or not row then return {} end
   local mode = M.get(row)
-  if not mode then M.live[row.id] = nil; return {} end
+  if not mode then
+    local st, refresh = M.follow_state(row)
+    st.headless = job.approvals == "park" and "deny" or nil
+    return { state = st, owns_mode = true, follow = refresh }
+  end
   job.thread_mode = mode
   -- one state per thread for the life of the process, so an "always" given in
   -- one turn holds for the thread's next (never across a restart, and never
   -- for another thread)
   local st = M.live[row.id]
-  if not st or st.mode ~= mode then
-    st = perm().thread_state(mode, { thread_id = row.id })
+  if not st or st.mode ~= mode or st.follows_process then
+    st = perm().thread_state(mode, { thread_id = row.id, tool_policy = M.grants_for(row.id) })
     M.live[row.id] = st
   end
+  st.workspace = row.cwd
   st.headless = job.approvals == "park" and "deny" or nil
   return { state = st, owns_mode = M.source(row) ~= "project" }
 end

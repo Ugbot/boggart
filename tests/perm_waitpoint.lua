@@ -42,8 +42,14 @@ local listed
 for _,it in ipairs(approvals.list())do if it.id==id then listed=it end end
 ck(listed and listed.orphaned==true and listed.source=='waitpoint','after clearing memory the ask is still listed, as an orphan')
 eq(#approvals.list({thread_id='t_bbbb'}),1,'listed under its thread')
-local res,code=approvals.decide(id,'always')
-eq(code,'unsupported_decision','an orphan takes allow or deny only')
+-- an orphan with no thread has nowhere to hold an "always" (BMUX-246)
+local lone=perm.request('write',{path='lone.txt',content='x\n'})
+lone.serve_job,lone.durable,lone.deadline='job-0',true,os.time()+600
+local lone_id=perm.track(lone)
+perm.pending={};perm.retag();approvals.recover()
+local res,code=approvals.decide(lone_id,'always')
+eq(code,'unsupported_decision','a thread-less orphan takes deny only, not always')
+approvals.decide(lone_id,'deny')
 res=approvals.decide(id,'deny')
 eq(res and res.outcome,'denied','deny resolves the orphan')
 eq(store.kv_get('approval:'..id),nil,'and removes its waitpoint')
@@ -66,6 +72,21 @@ eq(row.state,'applying','the row is marked applying before it runs')
 approvals.replayed(replays[1],true,'ok')
 eq(store.kv_get('approval:'..id2),nil,'the row goes once the replay ends')
 eq(count('thread:approval_applied',function(d)return d.request_id==id2 and d.ok==true end),1,'the outcome is on the thread')
+
+-- "always" on an orphan with a thread (BMUX-246): its replay is queued like
+-- an allow, and the grant is on that thread only, never the process
+rec=perm.request('bash',{command='true'})
+rec.thread_id,rec.durable,rec.deadline='t_cccc',true,os.time()+600
+local id3=perm.track(rec)
+perm.pending={};perm.retag();approvals.recover()
+local before=perm.state().tool_policy and perm.state().tool_policy.bash
+res=approvals.decide(id3,'always')
+eq(res and res.outcome,'queued','always on an orphan with a thread queues its replay')
+eq(replays[#replays]and replays[#replays].request_id,id3,'for that ask')
+eq(require('threadmode').grants_for('t_cccc').bash,'allow','the grant is on its thread')
+eq(require('threadmode').grants_for('t_bbbb').bash,nil,'not on another thread')
+eq(perm.state().tool_policy and perm.state().tool_policy.bash,before,'and the process tool_policy is unchanged')
+approvals.replayed(replays[#replays],true,'ok')
 
 -- 2 ---------------------------------------------------------------------------
 local function put(r)store.kv_set('approval:'..r.request_id,json.encode(r))end

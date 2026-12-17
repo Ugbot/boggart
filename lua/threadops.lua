@@ -74,6 +74,14 @@ end
 function M.home() return home end
 function M.set_home(dir) home = dir end
 function M.current() return current end
+-- The bound thread's worktree, or nil: where its turn's commands run and the
+-- workspace its permission guard judges against (BMUX-244).
+function M.current_cwd()
+  if not current then return nil end
+  local ok, row = pcall(function() return ts().get(current) end)
+  if ok and type(row) == "table" and type(row.cwd) == "string" and row.cwd ~= "" then return row.cwd end
+  return nil
+end
 function M.busy() return busy end
 
 -- The row as surfaces show it. Owner columns stay out (host names are not a

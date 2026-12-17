@@ -1520,6 +1520,10 @@ list(APPEND BOGGART_LUA_SUITES ghostty_bitmap)
 list(APPEND BOGGART_LUA_SUITES verify_cmd)
 list(APPEND BOGGART_LUA_SUITES perm_base)
 list(APPEND BOGGART_LUA_SUITES perm_thread_mode)
+# BMUX-243..247: bash always stays in the workspace, a thread's workspace is its
+# worktree, choose run actions are gated, always widens one thread, an approved
+# write re-resolves its target
+list(APPEND BOGGART_LUA_SUITES perm_holes)
 list(APPEND BOGGART_LUA_SUITES threads_store)
 list(APPEND BOGGART_LUA_SUITES testrun_env)
 list(APPEND BOGGART_LUA_SUITES testrun_manifest)
@@ -1762,6 +1766,16 @@ if(NOT WIN32)
       $<TARGET_FILE:boggart> --eval tests/serve_inbox_security.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(serve_inbox_security PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 240)
+  # the permission holes of slice 2 over HTTP: a thread's bash runs in its
+  # worktree, bash "always" stays inside the workspace, "always" widens one
+  # thread (also across a restart), an approved write re-resolves its target
+  # (BMUX-243, BMUX-244, BMUX-246, BMUX-247)
+  add_test(NAME serve_perm_holes
+    COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
+      BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+      $<TARGET_FILE:boggart> --eval tests/serve_perm_holes.lua
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(serve_perm_holes PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 240)
   # serve ignores the persisted interactive mode; POST /permissions stays in
   # the process (BSWARM-29)
   add_test(NAME serve_perm_mode

@@ -470,13 +470,21 @@ function M.decide(id, decision)
     -- (invoke tolerates a tool_policy that only widened while the call
     -- waited, BMUX-240) and covers this tool's later calls inside the
     -- workspace; outside it they still ask (perm.decide).
-    if d == "always" then
-      -- the state the ask came from: a thread's own (BMUX-194) or the process's
-      local st = type(rec.perm_state) == "table" and rec.perm_state or P.state()
-      st.tool_policy = st.tool_policy or {}
-      st.tool_policy[rec.name or rec.tool] = "allow"
-    end
     local tid = rec.thread_id or thread_of_session(rec.session)
+    if d == "always" then
+      -- An ask from a thread (its turn, a sub-agent of it, a resumed turn)
+      -- widens that thread only (BMUX-246), never the process: other
+      -- threads keep asking. Any other ask widens the state it came from.
+      local st = type(rec.perm_state) == "table" and rec.perm_state or nil
+      local thread = tid or (st and st.thread_id)
+      if thread then
+        require("threadmode").grant(thread, rec.name or rec.tool)
+      else
+        st = st or P.state()
+        st.tool_policy = st.tool_policy or {}
+        st.tool_policy[rec.name or rec.tool] = "allow"
+      end
+    end
     if tid then
       emit("thread:approval_decided", { thread_id = tid, request_id = id,
         decision = d == "deny" and "reject" or "approve" })
@@ -497,11 +505,21 @@ function M.decide(id, decision)
       return nil, "stale_request", string.format(
         "approval %s belongs to a live serve (pid %s); answer it there", id, tostring(o.pid))
     end
-    if d == "always" then return nil, "unsupported_decision", "an orphaned ask takes allow or deny" end
-    if d == "allow" and not row.thread_id then
+    -- "always" on an ask parked before a restart is an allow for that call
+    -- plus a grant on its thread in this process (BMUX-246); an ask with no
+    -- thread has nowhere to hold one
+    if d == "always" and not row.thread_id then
+      return nil, "unsupported_decision", "an orphaned ask with no thread takes allow or deny"
+    end
+    if d ~= "deny" and not row.thread_id then
       return nil, "unsupported_decision", "this ask has no thread to run in; it can only be denied"
     end
     if not enqueue_replay then
+      -- a process with no serve loop cannot hold the grant for the serve
+      -- that will run the thread
+      if d == "always" then
+        return nil, "unsupported_decision", "always is answered on the serve that runs the thread; this process takes allow or deny"
+      end
       if not decide_later(row, d == "deny" and "reject" or "approve") then
         return nil, "stale_request", "approval " .. id .. " changed while it was being decided"
       end
@@ -517,6 +535,7 @@ function M.decide(id, decision)
     if why == "stale" then
       return nil, "stale_request", "approval " .. id .. " changed while it was being decided"
     end
+    if job and d == "always" then require("threadmode").grant(row.thread_id, row.tool) end
     return { id = id, source = "waitpoint", decision = d, outcome = job and "queued" or "failed", job = job }
   end
   orphans[id] = nil

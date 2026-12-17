@@ -13,8 +13,9 @@ it to one thread. An idle serve answers `{"approvals":[]}`.
 one (`approve` and `reject` are accepted too). The answer is
 `{id, source, decision, outcome}`. An id that is no longer pending (answered,
 expired, cancelled, or never seen) is `409 {"code":"stale_request"}`. `always`
-is refused (`400 unsupported_decision`) where it means nothing: a Fleet agent
-and an ask parked before a restart take allow or deny.
+is refused (`400 unsupported_decision`) where it means nothing: a Fleet agent,
+an ask parked before a restart that has no thread, and an orphan answered from
+a process with no serve loop take allow or deny.
 
 ## Items
 
@@ -25,15 +26,16 @@ and an ask parked before a restart take allow or deny.
 
 - `source: "serve"`: an ask parked by this serve process, from a thread turn,
   a plain serve job (`POST /prompt`), or anything else that parked through
-  perm. `id` is its `request_id`. `always` runs the call it answers and also
-  sets the tool to allow for the rest of this process, across every thread it
-  serves (it is not persisted). One `always` on a `bash` ask lets every later
-  `bash` call of that serve run unasked, so clients should confirm it before
-  sending it. `always` never widens the workspace: a write, edit or ship verb
-  outside it (a `../` path, a link whose target is outside) still asks,
-  whatever `always` grants are held; only a path rule in `permissions.lua` can
-  allow one. The ask's `summary` and `diff.target` name where such a write
-  lands.
+  perm. `id` is its `request_id`. `always` runs the call it answers and stops
+  asking for that tool, inside the workspace, in the place the ask came from
+  (see "What `always` covers", below). It is not persisted.
+- An approved write or edit runs only where its ask said it lands (BMUX-247):
+  the ask keeps the resolved target, and when the approved call runs the path
+  is resolved again. If a link or a path component was repointed while the
+  ask waited, the call is refused with `permission_error` naming the old and
+  new target, nothing is written to either, and `permission:target_changed
+  {request_id, tool, was, now, thread_id}` goes out. An ask parked before a
+  restart is checked the same way when it is replayed.
 - `source: "fleet"`: a Fleet agent (`fleet.lua` roster, bmux-launched agents
   included) waiting for approval. The decision goes to the agent's own
   `approve` capability; `thread_id` is set when the agent's session belongs to
@@ -43,6 +45,54 @@ and an ask parked before a restart take allow or deny.
   `thread_id` (a plain serve job's ask) has nowhere to run any more, so its
   `decisions` are `["deny"]` and `allow` is refused with
   `400 unsupported_decision`.
+
+### What `always` covers
+
+`always` is "stop asking about this tool here". It is never a grant to reach
+outside the workspace, and it never widens anything but the place the ask
+came from:
+
+- **Scope.** An ask from a thread (its turn, a sub-agent the turn spawned, the
+  turn resumed after a restart) widens that thread only, for as long as this
+  serve process runs or until the thread's mode changes (BMUX-246). Other
+  threads keep asking, and the process's `tool_policy` (`GET /permissions`)
+  does not change. That holds for an ask parked before a restart and answered
+  `always` after it too: the replay runs that call, and the grant is held for
+  the thread by the serve that ran it. An ask with no thread (a plain
+  `POST /prompt` job) widens the serve process, as before.
+- **Writes, edits and ship verbs.** A path outside the workspace (a `../`
+  path, an absolute path, a link whose target is outside) still asks,
+  whatever `always` grants are held. Only a path rule in `permissions.lua`
+  can allow one. The ask's `summary` and `diff.target` name where such a
+  write lands.
+- **bash** (BMUX-243). There is no sandbox around a command, so what `always`
+  covers is judged on the command's text. Under an `always` for `bash` a
+  command runs unasked only when every word in it resolves inside the
+  workspace: relative names, paths below the workspace, absolute paths inside
+  it, and the devices `/dev/null`, `/dev/stdout`, `/dev/stderr`, `/dev/stdin`,
+  `/dev/tty`, `/dev/fd/N`. It still asks when the command:
+  - names a path outside the workspace: an absolute path, `~`, a `../` climb
+    past the workspace, or a name that is a link pointing out (`echo x >
+    ../../outside/f`, `cp a /etc/x`, `cat ~/.profile`, `cd link-out`), in
+    any position, quotes included;
+  - changes directory to a place the text does not name (a bare `cd`,
+    `cd -`, `pushd`/`popd` without an argument);
+  - holds an expansion that could hide a path: `$VAR`, `${...}`, `$(...)`,
+    or backticks.
+
+  For a thread turn the workspace is the thread's worktree; for any other
+  job it is the serve's directory, the project's roots and the directory
+  `bash` starts in. This is a check on what the command names, not a jail: a
+  program the command starts (a build, a script) can still open what it
+  likes. That is why a command needs an `always` for every new tool it
+  reaches for, and why `auto` mode, which never asks, is a separate choice.
+  A `bash` rule in `permissions.lua` (`["git *"] = "allow"`) names its
+  commands and is applied as written.
+
+The workspace the guards judge against (BMUX-244): a thread turn's workspace
+is its worktree, and only that. A relative path resolves from it, a thread's
+`bash` starts in it, and the serve's own checkout and the project's other
+roots are outside it.
 
 `diff` is the write or edit hunk (`{path, added, removed, hunk, truncated}`),
 the same shape as on `permission:ask`. `created` and `deadline` are unix

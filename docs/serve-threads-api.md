@@ -263,9 +263,13 @@ workspace really lands, links followed): `hunk` is a list of `[kind, text]` rows
 `truncated: true` when rows were cut. The `permission:ask` event carries the
 same `diff`. The decision
 `approve` (or `allow`) runs the call. `deny` (or `reject`) refuses it.
-`always` approves it and stops asking for that tool inside the workspace in
-this serve process (outside it, a write still asks, see
-[approvals.md](approvals.md)). An
+`always` approves it and stops asking for that tool inside the workspace, for
+this thread only, until the serve stops or the thread's mode changes (outside
+the workspace a write still asks, and so does a `bash` command that names a
+path outside it or hides one behind an expansion; see "What `always` covers"
+in [approvals.md](approvals.md)). A thread turn's tools work in the thread's
+worktree: `bash` starts there, relative paths resolve from it, and it is the
+workspace its guards judge against. An
 ask that belongs to another thread, or that has already been answered, gets
 `404`.
 
@@ -321,7 +325,9 @@ whatever it is given (a profile in `auto`, an `always`) it can never run
 above it. The serve's explicit rules, tool policy and a client's scopes still
 bind a thread; only the serve's mode does not decide for it, except `chat`,
 which still refuses tools. `always` on a thread's ask applies to that thread
-until the serve stops or its mode changes. `perm.lua` decides all of this;
+until the serve stops or its mode changes, and so does `always` on a thread
+that follows the serve's mode (no mode of its own): it never widens the serve
+process or another thread. `perm.lua` decides all of this;
 the thread only stores the mode (`meta.perm_mode`). `thread:mode {thread_id,
 mode, effective, previous, why?}` reports a change.
 
@@ -349,7 +355,13 @@ thread's log and `GET /threads/:id/questions` lists it. `POST
 `question` names. The turn carries on with the answer, which is in the
 thread's history as the tool's result; `question:answered` is sent. A
 parked question never runs an option's `run` action (that would bypass the
-permission gate); the model is told what was picked. Every wait has a
+permission gate); the model is told what was picked. A `choose` call whose
+options carry `run` is itself judged as the calls those options would make
+(BMUX-245): a `run.tool` as that tool, a `run.cmd` slash command or
+`run.lua` as `bash`. So it asks first under `smart`, and `chat` and `plan`
+refuse it; a `choose` with only `prompt` options is a plain question and
+runs in every mode but `chat`. The same gate holds in the cTUI, Studio and
+the REPL, where a picked option's action does run. Every wait has a
 deadline: a question expires at `BOGGART_SERVE_QUESTION_TIMEOUT` seconds
 (default: the park timeout, 600), or at `BOGGART_SERVE_PARK_CONTENDED` once
 other work is queued, with `question:expired`, and the model is told nobody

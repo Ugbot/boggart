@@ -321,6 +321,15 @@ function M.replay(job)
     on_ask = function(rec)
       local same = (rec.name or rec.tool) == row.tool
         and approvals.input_hash(rec.name or rec.tool, rec.input) == row.input_hash
+      -- the approval named where the write lands (diff.target, outside the
+      -- workspace); a target that moved since the park is not what was
+      -- approved (BMUX-247)
+      local was = type(row.diff) == "table" and type(row.diff.target) == "string" and row.diff.target or nil
+      if same and was and rec.resolved ~= was then
+        same = false
+        rec.reason = "the write's target changed since it was approved: it was " .. was
+          .. ", it is now " .. tostring(rec.resolved)
+      end
       rec.decision = same and "approve" or "reject"
     end,
   })

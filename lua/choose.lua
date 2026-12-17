@@ -458,6 +458,9 @@ M.def = {
   -- serve turn does not ask for approval before it may ask its question
   -- (BMUX-197). A parked (serve) question never runs an option's `run`
   -- action; only a local chooser in the person's own session does.
+  -- A menu whose options carry `run` is not only a question: perm.decide
+  -- judges the call as the strictest of the calls those options would make
+  -- (BMUX-245), so in smart it asks first, and chat and plan refuse it.
   effect = "read",
   run = M.run,
 }

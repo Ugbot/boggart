@@ -479,16 +479,19 @@ function M.call(context, name, args, options)
     if veto == 'deny' or type(veto)=='table' and veto.deny then
       return nil,failure('permission_error',type(veto)=='table' and veto.reason or 'authorization hook refused call')
     end
-    local approved, interactive_approved
+    local approved, interactive_approved, refusal
     if #asks>0 then
-      if approver then approved=approver(name,copy(args),asks[1].why)==true;interactive_approved=approved
+      if approver then
+        local verdict,reason=approver(name,copy(args),asks[1].why)
+        approved=verdict==true;interactive_approved=approved
+        if not approved and type(reason)=="string" then refusal=reason end
       else
         approved=true
         for _,ask in ipairs(asks) do
           if ask.mandatory or perm.headless_decision(ask.name or name,ask.state)~='allow' then approved=false end
         end
       end
-      if not approved then return nil,failure('permission_error','approval required or rejected') end
+      if not approved then return nil,failure('permission_error',refusal or 'approval required or rejected') end
     end
     -- Approval/authorization callbacks may yield. Recheck live restrictions
     -- and extract resources again at the actual effect boundary, without a

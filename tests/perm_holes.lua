@@ -1,0 +1,223 @@
+-- tests/perm_holes.lua -- the permission holes found in review of slice 2,
+-- at the enforcement point (perm.lua) and the paths that feed it:
+--
+--   BMUX-243  'always' for bash is not a workspace-widening grant: under it,
+--             a command that names a path outside the workspace, or hides one
+--             behind an expansion, still asks; a confined command runs
+--   BMUX-244  a thread's state carries its worktree as the workspace, and the
+--             guard judges paths (and bash words) against it, not the cwd
+--   BMUX-245  a choose option that carries `run` is judged as the call it
+--             would make: bash (smart) asks, chat and plan refuse; a picked
+--             option's run action does not run when that is refused
+--   BMUX-246  'always' answered for a thread ask widens that thread only
+--   BMUX-247  a write approved through a link whose target changed while it
+--             waited is refused, and writes to neither target
+--
+-- Fully offline. Run: boggart --eval tests/perm_holes.lua
+local fails, passes = 0, 0
+local function ck(cond, msg)
+  if cond then passes = passes + 1
+  else fails = fails + 1; io.write("  FAIL: ", msg, "\n") end
+end
+local function eq(a, b, msg) ck(a == b, string.format("%s (got %s, want %s)", msg, tostring(a), tostring(b))) end
+
+bog.userdir = os.tmpname() .. "_boggart_perm_holes"
+sys.mkdir_p(bog.userdir)
+if bog.db then bog.db:close() end
+bog.db = nil
+bog.store.open()
+swarm.attach(bog.db)
+bog.sched = require("sched")
+if bog.dispatch and bog.dispatch.set_enabled then pcall(bog.dispatch.set_enabled, false) end
+
+local perm = require("perm")
+local uv = require("uv")
+
+local base = uv.fs_realpath(sys.tmpdir()) .. "/permholes-" .. tostring(sys.pid and sys.pid() or os.time())
+local W = base .. "/ws/thread"            -- the thread's worktree
+local HOMEDIR = base .. "/serve"          -- where the process runs
+local OUT = base .. "/outside"
+sys.mkdir_p(W .. "/sub"); sys.mkdir_p(HOMEDIR); sys.mkdir_p(OUT)
+W, HOMEDIR, OUT = uv.fs_realpath(W), uv.fs_realpath(HOMEDIR), uv.fs_realpath(OUT)
+local home_cwd = uv.cwd()
+uv.chdir(W)
+local function exists(p) return sys.stat(p) ~= nil end
+local function denied(out)
+  return type(out) == "string" and out:find("^Tool error: %[permission_error%]") ~= nil
+end
+
+-- ---- BMUX-243: bash 'always' covers only commands confined to the workspace --
+do
+  local st = perm.thread_state("smart", { thread_id = "t1", workspace = W })
+  eq((perm.decide("bash", { command = "echo x > in.txt" }, st)), "ask", "smart: bash asks before any always")
+  st.tool_policy.bash = "allow"
+  eq((perm.decide("bash", { command = "echo x > in.txt" }, st)), "allow", "always: an in-workspace bash runs (#6287)")
+  eq((perm.decide("bash", { command = "mkdir -p sub/a && cp in.txt sub/a/ && ls 2>/dev/null" }, st)), "allow",
+    "always: relative paths below the workspace and /dev/null run")
+  eq((perm.decide("bash", { command = "make test" }, st)), "allow", "always: a bare command runs")
+  local v, why = perm.decide("bash", { command = "echo x > ../../outside/f" }, st)
+  eq(v, "ask", "always: a '../' write outside still asks (#6286)")
+  ck(tostring(why):find("outside the workspace", 1, true) ~= nil, "...and says why (" .. tostring(why) .. ")")
+  eq((perm.decide("bash", { command = "echo x >" .. OUT .. "/f" }, st)), "ask", "always: an absolute outside path asks")
+  eq((perm.decide("bash", { command = "echo x > ~/f" }, st)), "ask", "always: a home path asks")
+  eq((perm.decide("bash", { command = "cd .. && touch f" }, st)), "ask", "always: cd out asks")
+  eq((perm.decide("bash", { command = "cd && touch f" }, st)), "ask", "always: a bare cd (home) asks")
+  eq((perm.decide("bash", { command = "touch $HOME/f" }, st)), "ask", "always: a variable expansion asks")
+  eq((perm.decide("bash", { command = "touch `pwd`/../f" }, st)), "ask", "always: a backtick substitution asks")
+  eq((perm.decide("bash", { command = "touch $(dirname $PWD)/f" }, st)), "ask", "always: a $( ) substitution asks")
+  eq((perm.decide("bash", { command = "python3 -c 'open(\"" .. OUT .. "/f\",\"w\")'" }, st)), "ask",
+    "always: an outside path inside quotes asks")
+  eq((perm.decide("bash", { command = "echo x>" .. W .. "/abs-in.txt" }, st)), "allow",
+    "always: an absolute path inside the workspace runs")
+  -- a link inside the workspace that points out is outside
+  os.execute(string.format("ln -s %q %q", OUT, W .. "/out-link"))
+  eq((perm.decide("bash", { command = "echo x > out-link/f" }, st)), "ask", "always: a link pointing out asks")
+  eq((perm.decide("bash", { command = "cd out-link && touch f" }, st)), "ask", "always: cd into a link pointing out asks")
+  os.execute(string.format("ln -s %q %q", OUT .. "/leaf", W .. "/leaf-link"))
+  eq((perm.decide("bash", { command = "echo x > leaf-link" }, st)), "ask", "always: a bare name that links out asks")
+  -- a rule still speaks for itself: it names the commands it allows
+  local ruled = perm.thread_state("smart", { workspace = W })
+  ruled.rules = { bash = { ["echo *"] = "allow" } }
+  eq((perm.decide("bash", { command = "echo x > ../../outside/f" }, ruled)), "allow",
+    "a bash rule (not an always) is the person's statement about those commands")
+  -- the process's always, without a thread workspace, is judged against the cwd
+  local proc = { mode = "smart", tool_policy = { bash = "allow" } }
+  eq((perm.decide("bash", { command = "echo x > in.txt" }, proc)), "allow", "process always: in the cwd runs")
+  eq((perm.decide("bash", { command = "echo x > " .. OUT .. "/f" }, proc)), "ask", "process always: outside asks")
+  -- auto mode is the person's choice of no asking; it is not an always
+  eq((perm.decide("bash", { command = "echo x > " .. OUT .. "/f" }, { mode = "auto", tool_policy = {} })), "allow",
+    "auto mode still runs bash unasked")
+end
+
+-- ---- BMUX-244: the guard judges a thread turn against its worktree ------------
+do
+  uv.chdir(HOMEDIR)   -- the process sits elsewhere, as serve does
+  local st = perm.thread_state("edits", { thread_id = "t2", workspace = W })
+  eq((perm.decide("write", { path = W .. "/sub/a.txt" }, st)), "allow", "edits: a write in the thread's worktree runs")
+  local v, why = perm.decide("write", { path = HOMEDIR .. "/x.txt" }, st)
+  eq(v, "ask", "edits: a write in the serve's cwd is outside the thread's workspace (#6289)")
+  ck(tostring(why):find("outside", 1, true) ~= nil, "...and says why")
+  eq((perm.decide("write", { path = "rel.txt" }, st)), "allow",
+    "a relative path resolves against the worktree, not the process cwd")
+  st.tool_policy.bash = "allow"
+  eq((perm.decide("bash", { command = "touch made.txt" }, st)), "allow", "thread always: bash in the worktree runs")
+  eq((perm.decide("bash", { command = "touch " .. HOMEDIR .. "/made.txt" }, st)), "ask",
+    "thread always: bash naming the serve's cwd asks (#6289)")
+  eq(perm.target_of("rel.txt", W), W .. "/rel.txt", "target_of resolves against the workspace")
+  -- tools.bash_dir names the bound thread's worktree when there is one
+  local T = require("tools")
+  eq(type(T.bash_dir), "function", "tools.bash_dir exists")
+  uv.chdir(W)
+end
+
+-- ---- BMUX-245: choose with a run action is judged as that call ---------------
+do
+  local menu = { options = { { label = "go", run = { cmd = "/mode auto" } }, { label = "stop", prompt = "stop" } } }
+  local plain = { options = { { label = "a", prompt = "a" }, { label = "b", prompt = "b" } } }
+  local tool = { options = { { label = "a", run = { tool = "bash", args = { command = "touch x" } } }, { label = "b" } } }
+  local reader = { options = { { label = "a", run = { tool = "read", args = { path = "in.txt" } } }, { label = "b" } } }
+  -- a fresh state per call: the same call three times running is the doom guard
+  local function smart() return { mode = "smart", tool_policy = {} } end
+  eq((perm.decide("choose", plain, smart())), "allow", "smart: a plain question runs")
+  eq((perm.decide("choose", menu, smart())), "ask", "smart: an option that runs a command asks (#6290)")
+  eq((perm.decide("choose", tool, smart())), "ask", "smart: an option that runs bash asks")
+  eq((perm.decide("choose", reader, smart())), "allow", "smart: an option that only reads runs")
+  eq((perm.decide("choose", menu, { mode = "chat", tool_policy = {} })), "deny", "chat: refused")
+  eq((perm.decide("choose", plain, { mode = "plan", tool_policy = {} })), "allow", "plan: a plain question runs")
+  eq((perm.decide("choose", menu, { mode = "plan", tool_policy = {} })), "deny", "plan: a run option is refused")
+  eq((perm.decide("choose", tool, { mode = "plan", tool_policy = {} })), "deny", "plan: a bash option is refused")
+  ck(tostring(perm.summarise("choose", menu)):find("/mode auto", 1, true) ~= nil,
+    "the ask names what the option would run")
+
+  -- through the real gate, with the REPL's synchronous chooser picking the
+  -- option: refused at the gate, the action never runs
+  local marker = W .. "/choose-ran.txt"
+  local picked = 0
+  bog.choose_ask = function() picked = picked + 1; return { index = 1 } end
+  local asked = {}
+  local st = { mode = "smart", tool_policy = {} }
+  local run = perm.wrap_run(bog.tools.run, st, { on_ask = function(rec) asked[#asked + 1] = rec.name; rec.decision = "reject" end })
+  local co = coroutine.create(function()
+    return run("choose", { options = { { label = "go", run = { tool = "bash", args = { command = "touch " .. marker } } },
+      { label = "no", prompt = "no" } } })
+  end)
+  local okc, out = coroutine.resume(co)
+  ck(okc and denied(out), "rejected: the choose call is refused (" .. tostring(out) .. ")")
+  eq(asked[1], "choose", "smart asked about it")
+  eq(picked, 0, "the menu was never shown")
+  ck(not exists(marker), "and the option's command never ran")
+  -- chat: refused outright, never asked
+  asked = {}
+  local chat = perm.wrap_run(bog.tools.run, { mode = "chat", tool_policy = {} },
+    { on_ask = function(rec) asked[#asked + 1] = rec.name; rec.decision = "approve" end })
+  local okd, outd = coroutine.resume(coroutine.create(function()
+    return chat("choose", { options = { { label = "go", run = { cmd = "/mode auto" } }, { label = "no" } } })
+  end))
+  ck(okd and denied(outd), "chat: refused")
+  eq(#asked, 0, "chat never asks")
+  bog.choose_ask = nil
+end
+
+-- ---- BMUX-246: 'always' for a thread ask widens that thread only --------------
+do
+  local approvals = require("approvals")
+  local TM = require("threadmode")
+  local G = perm.state()
+  local before = G.tool_policy and G.tool_policy.bash
+  local st = perm.thread_state("smart", { thread_id = "tA", workspace = W })
+  local rec = perm.request("bash", { command = "true" }, st)
+  rec.thread_id, rec.perm_state = "tA", st
+  perm.track(rec)
+  local res = approvals.decide(rec.request_id, "always")
+  ck(res ~= nil, "always answered")
+  eq(G.tool_policy and G.tool_policy.bash, before, "the process tool_policy is unchanged")
+  eq(TM.grants_for("tA").bash, "allow", "the grant is on thread tA")
+  eq(TM.grants_for("tB").bash, nil, "thread tB has none")
+  perm.settle(rec)
+  -- an ask from a thread with no thread state of its own (a sub-agent's, or
+  -- one made before a restart) still lands on its thread, not the process
+  local rec2 = perm.request("write", { path = "x.txt", content = "x" })
+  rec2.thread_id = "tC"
+  perm.track(rec2)
+  ck(approvals.decide(rec2.request_id, "always") ~= nil, "always answered (no perm_state)")
+  eq(G.tool_policy and G.tool_policy.write, nil, "...the process tool_policy is still unchanged")
+  eq(TM.grants_for("tC").write, "allow", "...and the grant is on thread tC")
+  perm.settle(rec2)
+end
+
+-- ---- BMUX-247: the target is re-resolved when the approved call runs ----------
+do
+  local A, B = OUT .. "/A.txt", OUT .. "/B.txt"
+  local link = W .. "/lnk.txt"
+  os.execute(string.format("ln -s %q %q", A, link))
+  local st = { mode = "smart", tool_policy = {} }
+  local seen
+  local run = perm.wrap_run(bog.tools.run, st, { on_ask = function(rec)
+    seen = rec.target
+    -- the link is repointed while the ask waits, then the person approves
+    os.execute(string.format("ln -sfn %q %q", B, link))
+    rec.decision = "approve"
+  end })
+  local okc, out = coroutine.resume(coroutine.create(function()
+    return run("write", { path = "lnk.txt", content = "x\n" })
+  end))
+  eq(seen, A, "the ask named A")
+  ck(okc and denied(out), "the approved write is refused once its target changed (" .. tostring(out) .. ")")
+  ck(tostring(out):find(B, 1, true) ~= nil, "...and the refusal names the new target")
+  ck(not exists(A) and not exists(B), "neither target was written (#6293)")
+  -- unchanged: the approved write runs (#6294)
+  local run2 = perm.wrap_run(bog.tools.run, st, { on_ask = function(rec) rec.decision = "approve" end })
+  local okd, out2 = coroutine.resume(coroutine.create(function()
+    return run2("write", { path = "lnk.txt", content = "y\n" })
+  end))
+  ck(okd and not denied(out2), "an unchanged target runs after approval (" .. tostring(out2) .. ")")
+  eq(bog.util.read_file(B), "y\n", "...and lands where the ask said")
+end
+
+uv.chdir(home_cwd)
+if fails == 0 then
+  io.write(string.format("ok  perm_holes: %d checks\n", passes))
+  os.exit(0)
+end
+io.write(string.format("FAIL perm_holes: %d of %d checks failed\n", fails, fails + passes))
+os.exit(1)

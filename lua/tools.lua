@@ -224,6 +224,19 @@ local function tool_edit(a)
     a.path, note, ctx_from, ctx_to, #ulines, table.concat(ctx, "\n"))
 end
 
+-- Where a bash call starts: the bound thread's worktree when a thread turn is
+-- running (threadops binds it), else the project root.
+function M.bash_dir()
+  local tops = package.loaded.threadops
+  if type(tops) == "table" and type(tops.current_cwd) == "function" then
+    local okc, wt = pcall(tops.current_cwd)
+    if okc and type(wt) == "string" and wt ~= "" then return wt end
+  end
+  local okr, root = pcall(M.project_root)
+  if okr and type(root) == "string" and root ~= "" then return root end
+  return nil
+end
+
 local function tool_bash(a)
   if type(a.command) ~= "string" then return M.err(M.ERR.validation, "bash requires 'command'") end
   local timeout = tonumber(a.timeout_sec) or 120
@@ -236,9 +249,12 @@ local function tool_bash(a)
   -- doing rather than wherever the shell happened to be launched -- which is
   -- what makes switching projects mean anything for commands. `cd` inside the
   -- command still wins, as it always did.
+  --
+  -- A thread's turn runs in the thread's worktree (BMUX-244), never in the
+  -- project's first root, which is the serve's own checkout.
   local cmd = a.command
-  local okr, root = pcall(M.project_root)
-  if okr and root and root ~= "" and sys.stat(root) == "dir" and root ~= sys.cwd() then
+  local root = M.bash_dir()
+  if root and root ~= "" and sys.stat(root) == "dir" and root ~= sys.cwd() then
     cmd = "cd " .. string.format("%q", root) .. " && " .. cmd
   end
   local r = require("proc").run(cmd, timeout)

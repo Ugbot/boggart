@@ -212,6 +212,12 @@ function M.summarise(name, input)
     local cwd = input.cwd
     return (type(cwd) == "string" and cwd ~= "") and cwd or "."
   end
+  -- a menu whose options run something: say what they run (BMUX-245)
+  if name == "choose" then
+    local runs = {}
+    for _, c in ipairs(M.choose_calls(input)) do runs[#runs + 1] = c[1] .. ": " .. M.summarise(c[1], c[2]) end
+    if #runs > 0 then return "a menu whose options run " .. table.concat(runs, "; ") end
+  end
   if name == "write" or name == "edit" then return tostring(input.path or "(no path)") end
   local h = input.command or input.path or input.query or input.name or input.title
   return h and tostring(h) or ""
@@ -234,12 +240,16 @@ end
 
 -- Build the record the UI shows and the coroutine waits on. For write/edit
 -- this includes a diff of what would happen, so the user can read it first.
-function M.request(name, input)
+function M.request(name, input, st)
   local rec = { name = name, input = input or {}, decision = nil,
                 summary = M.summarise(name, input) }
+  local ws = type(st) == "table" and st.workspace or nil
   if name == "write" or name == "edit" then
     local path = input and input.path
     rec.path = path
+    -- Where the write lands now, kept with the ask: the approved call is
+    -- checked against it when it runs (BMUX-247, M.target_changed).
+    rec.resolved = type(path) == "string" and M.target_of(path, ws) or nil
     local diff = load_differ()
     if diff then
       local old = (path and bog and bog.util and bog.util.read_file and bog.util.read_file(path)) or ""
@@ -260,13 +270,27 @@ function M.request(name, input)
     -- Where the write lands, when that is outside the workspace (BMUX-238): a
     -- dangling link's name or a '../' spelling says nothing about it, and the
     -- human answering the ask must see the real place.
-    local target = type(path) == "string" and M.outside_workspace(path) and M.target_of(path) or nil
+    local target = type(path) == "string" and M.outside_workspace(path, ws) and rec.resolved or nil
     if target and target ~= path then
       rec.target = target
       rec.summary = tostring(rec.summary or "") .. " -> " .. target
     end
   end
   return rec
+end
+
+-- target_changed(rec, st?) -> the place the asked write would land NOW, when
+-- that differs from where it landed when the ask was raised (a link or a
+-- path component repointed while the ask waited, BMUX-247); nil when it is
+-- the same, or the ask was not a write.
+function M.target_changed(rec, st)
+  if type(rec) ~= "table" or rec.resolved == nil then return nil end
+  local path = type(rec.input) == "table" and rec.input.path or rec.path
+  if type(path) ~= "string" then return nil end
+  local ws = (type(st) == "table" and st.workspace) or rec.workspace
+  local now = M.target_of(path, ws)
+  if now ~= rec.resolved then return now or "(unresolvable: a link loop)" end
+  return nil
 end
 
 -- Styled run-lines for the approval bar (Contract B).
@@ -543,29 +567,44 @@ local function join(p, base)
   return (base or "/") .. "/" .. p
 end
 
--- target_of(path) -> the absolute path a write to `path` would open (links
--- followed, '..' climbed from where they lead), or nil on a link loop.
-function M.target_of(path)
-  if type(path) ~= "string" or path == "" then return nil end
-  path = expand_home(path)
-  local okuv, uv = pcall(require, "uv")
-  if not okuv or type(uv) ~= "table" then uv = nil end
-  local cwd = (sys and sys.cwd and sys.cwd()) or "."
+-- The directory relative paths resolve against: the workspace a state names
+-- (a thread's worktree, BMUX-244), else the process's cwd.
+local function base_dir(ws, uv)
+  local cwd = (type(ws) == "string" and ws ~= "" and ws) or (sys and sys.cwd and sys.cwd()) or "."
   if cwd:sub(1, 1) ~= "/" then cwd = join(cwd, (uv and uv.cwd and uv.cwd()) or "/") end
-  return resolve(join(path, cwd), uv)
+  return cwd
+end
+local function uv_mod()
+  local okuv, uv = pcall(require, "uv")
+  if not okuv or type(uv) ~= "table" then return nil end
+  return uv
 end
 
-function M.outside_workspace(path)
+-- target_of(path, ws?) -> the absolute path a write to `path` would open
+-- (links followed, '..' climbed from where they lead), or nil on a link loop.
+-- A relative path is taken from ws (a thread's worktree) when given.
+function M.target_of(path, ws)
+  if type(path) ~= "string" or path == "" then return nil end
+  path = expand_home(path)
+  local uv = uv_mod()
+  return resolve(join(path, base_dir(ws, uv)), uv)
+end
+
+-- outside_workspace(path, ws?) -> true when `path` lands outside the
+-- workspace. ws, when given, IS the workspace (a thread's worktree): a
+-- relative path is taken from it and only what is under it is inside -- not
+-- the process's cwd, not the project's other roots (BMUX-244). Without ws the
+-- workspace is the cwd plus the current project's roots.
+function M.outside_workspace(path, ws)
   if type(path) ~= "string" or path == "" then return false end
   path = expand_home(path)
-  local okuv, uv = pcall(require, "uv")
-  if not okuv or type(uv) ~= "table" then uv = nil end
-  local cwd = (sys and sys.cwd and sys.cwd()) or "."
-  if cwd:sub(1, 1) ~= "/" then cwd = join(cwd, (uv and uv.cwd and uv.cwd()) or "/") end
+  local uv = uv_mod()
+  local cwd = base_dir(ws, uv)
   local rcwd = resolve(cwd, uv) or normalise(cwd)
   local full = resolve(join(path, cwd), uv)
   if not full then return true end              -- a link loop: never inside
   if under(full, rcwd) then return false end
+  if type(ws) == "string" and ws ~= "" then return true end
   -- project roots: optional (absent or storeless in some modes)
   local okp, proj = pcall(require, "project")
   if okp and type(proj) == "table" and type(proj.roots) == "function" then
@@ -580,6 +619,71 @@ function M.outside_workspace(path)
     end
   end
   return true
+end
+
+-- ---- what a bash command reaches (BMUX-243) --------------------------------
+--
+-- An "always" for bash is the person saying "stop asking about commands in
+-- this workspace". It is never a grant to write anywhere else, and Boggart
+-- has no jail to hold a command inside the workspace, so the boundary is
+-- checked on the command's text: under an "always" a command still asks
+-- when any word in it names a path outside the workspace (absolute, '~',
+-- '../', or a name that is a link pointing out), when it changes directory out
+-- or to somewhere the text does not say (a bare `cd`, `cd -`), or when it
+-- holds an expansion that could hide a path ($VAR, ${...}, $(...),
+-- backticks), since the text alone cannot say where that lands. A command
+-- with none of those (`make test`, `echo x > out.txt`, `git status`) runs
+-- under the always. This is a check on what the command names, not a
+-- sandbox: a program it starts can still open what it likes, which is the
+-- reason a narrow "always" is the most bash ever gets without a rule.
+M.BASH_DEVICES = { ["/dev/null"] = true, ["/dev/stdout"] = true, ["/dev/stderr"] = true,
+                   ["/dev/stdin"] = true, ["/dev/tty"] = true }
+
+-- The directory a bash call starts in: the state's workspace (a thread's
+-- worktree), else where tools.bash starts it.
+local function bash_base(st)
+  if type(st) == "table" and type(st.workspace) == "string" and st.workspace ~= "" then return st.workspace end
+  local T = package.loaded.tools
+  if type(T) == "table" and type(T.bash_dir) == "function" then
+    local ok, d = pcall(T.bash_dir)
+    if ok and type(d) == "string" and d ~= "" then return d end
+  end
+  return nil
+end
+
+-- bash_reach(command, st) -> nil when every path the command names is inside
+-- the workspace, else the word that is not (or why it cannot be judged).
+function M.bash_reach(command, st)
+  if type(command) ~= "string" then return "no command" end
+  if command:find("`", 1, true) then return "a backtick substitution" end
+  if command:find("%$[%w_{(@*#?!$-]") then return "a shell expansion ($...)" end
+  -- a cd with nowhere named goes home (or back): not a place the text names
+  local padded = " " .. command:gsub("[;&|()\n]", " ; ") .. " ; "
+  if padded:find("[%s;]cd%s+;") or padded:find("[%s;]pushd%s+;") or padded:find("[%s;]popd[%s;]")
+      or padded:find("[%s;]cd%s+%-%s") then
+    return "a cd to a directory the command does not name"
+  end
+  local words = command:gsub("[;&|<>()'\"=,]", " ")
+  local start = bash_base(st)
+  for w in words:gmatch("%S+") do
+    local word = w
+    -- an option glued to its value: -o/x, -I../inc
+    if word:sub(1, 1) == "-" then word = word:match("^%-+%a*(.*)$") or "" end
+    -- every word is judged as a path: a bare name can be a link that points
+    -- out (`echo x > link`, `cd link`); a word that is not a path resolves
+    -- under the workspace and costs one lstat
+    if word ~= "" and not M.BASH_DEVICES[word] and not word:find("^/dev/fd/%d+$") then
+      local abs = word
+      if abs:sub(1, 1) ~= "/" and abs:sub(1, 1) ~= "~" and start then abs = start .. "/" .. abs end
+      local ws = st and st.workspace
+      -- without a thread's worktree the workspace is the cwd and the
+      -- project's roots, plus the directory bash starts in
+      if M.outside_workspace(abs, ws) and (ws or not start or M.outside_workspace(abs, start)) then
+        return word
+      end
+    end
+  end
+  return nil
 end
 
 function M.guard(name, input, st)
@@ -600,11 +704,11 @@ function M.guard(name, input, st)
         return "deny", "that file holds credentials"
       end
     end
-    if M.outside_workspace(subject) and not waived then
+    if M.outside_workspace(subject, st.workspace) and not waived then
       return "ask", "outside the workspace", "boundary"
     end
   end
-  if M.CWD_TOOLS[name] and M.outside_workspace(subject) and not waived then
+  if M.CWD_TOOLS[name] and M.outside_workspace(subject, st.workspace) and not waived then
     return "ask", "outside the workspace", "boundary"
   end
 
@@ -655,6 +759,24 @@ function M.decide(name, input, st)
   if guard and (not verdict or guard == "deny" or (kind == "boundary" and rule == nil)) then
     verdict = stricter(verdict, guard)
   end
+  -- The same holds for bash (BMUX-243): its "always" covers commands that
+  -- stay in the workspace. One that names a path outside it, or hides one
+  -- behind an expansion, still asks. A bash rule names its commands, so a
+  -- rule's allow speaks for itself.
+  if name == "bash" and explicit == "allow" and rule == nil and verdict == "allow" then
+    local reach = M.bash_reach(input and input.command, st)
+    if reach then
+      verdict, why = "ask", "outside the workspace: " .. tostring(reach)
+        .. " (an always for bash covers commands inside the workspace)"
+    end
+  end
+  -- A choose option that carries `run` makes that call when it is picked
+  -- (BMUX-245): the question is judged as the strictest of those calls. A
+  -- tool run is judged as that tool; a slash command or Lua as bash.
+  if name == "choose" and verdict ~= "deny" then
+    local rv, rwhy = M.choose_runs(input, st)
+    if rv and RANK[rv] > (RANK[verdict or "allow"] or 1) then verdict, why = rv, rwhy end
+  end
   if not verdict then
     verdict = M.policy_for(name, st)
     why = nil
@@ -676,6 +798,48 @@ function M.decide(name, input, st)
     if #decision.reasons > 0 then why = table.concat(decision.reasons, "; ") end
   end
   return verdict, why
+end
+
+-- The calls a choose menu's options would make, as {name, input} pairs.
+local function choose_calls(input)
+  local calls = {}
+  local opts = type(input) == "table" and input.options
+  if type(opts) ~= "table" then return calls end
+  for _, o in ipairs(opts) do
+    local r = type(o) == "table" and o.run
+    if type(r) == "table" then
+      if type(r.tool) == "string" and r.tool ~= "choose" then
+        calls[#calls + 1] = { r.tool, type(r.args) == "table" and r.args or {} }
+      elseif type(r.cmd) == "string" then
+        calls[#calls + 1] = { "bash", { command = r.cmd } }
+      elseif type(r.lua) == "string" then
+        calls[#calls + 1] = { "bash", { command = "lua: " .. r.lua:sub(1, 200) } }
+      else
+        calls[#calls + 1] = { "bash", { command = "(unknown run action)" } }
+      end
+    end
+  end
+  return calls
+end
+M.choose_calls = choose_calls
+
+-- choose_runs(input, st) -> the strictest verdict (and why) over the calls a
+-- choose menu's options would make, or nil when no option runs anything.
+function M.choose_runs(input, st)
+  local worst, why
+  for _, c in ipairs(choose_calls(input)) do
+    -- judged without touching the doom guard's history: these calls are not
+    -- being made now, and the menu's own call was already counted
+    local saved = st.recent
+    st.recent = nil
+    local v, w = M.decide(c[1], c[2], st)
+    st.recent = saved
+    if v == "deny" then w = "an option would run " .. c[1] .. ": " .. tostring(w or "refused") end
+    if v ~= "allow" and (not worst or RANK[v] > RANK[worst]) then
+      worst, why = v, w or ("an option runs " .. c[1] .. ": " .. M.summarise(c[1], c[2]))
+    end
+  end
+  return worst, why
 end
 
 -- Load a rules table from the overlay (`<data dir>/lua/permissions.lua`) if the
@@ -836,8 +1000,8 @@ end
 function M.thread_state(mode, opts)
   opts = opts or {}
   if not M.valid_mode(mode, true) then mode = "smart" end
-  return { mode = mode, approve_all = false, tool_policy = {}, headless = opts.headless,
-           thread_id = opts.thread_id }
+  return { mode = mode, approve_all = false, tool_policy = opts.tool_policy or {}, headless = opts.headless,
+           thread_id = opts.thread_id, workspace = opts.workspace }
 end
 
 -- The system text a plan turn adds (BMUX-195): the turn may only read, and
@@ -852,9 +1016,25 @@ the person accepts the plan, and then a new turn carries it out.]]
 function M.wrap_run(run, st, hooks)
   hooks=hooks or {}; st=st or M.state()
   local invoke=require("invoke")
+  -- An approved write runs only where the ask said it lands (BMUX-247): a
+  -- target that changed while the ask waited refuses the call, naming the
+  -- new place, and writes to neither.
+  local function landed(rec)
+    if rec.decision~="approve" then return false end
+    local moved=M.target_changed(rec,st)
+    if moved then
+      rec.target_moved=moved
+      local ev=events_mod()
+      if ev then pcall(ev.emit,"permission:target_changed",{request_id=rec.request_id,
+        tool=rec.name,was=rec.resolved,now=moved,thread_id=rec.thread_id}) end
+      return false,"the write's target changed while the ask waited: it was "..tostring(rec.resolved)
+        ..", it is now "..tostring(moved).."; nothing was written"
+    end
+    return true
+  end
   local function approve(name,input,why)
     if not hooks.on_ask then return false end
-    local rec=M.request(name,input) or {tool=name,input=input}
+    local rec=M.request(name,input,st) or {tool=name,input=input}
     rec.why=why
     -- "always" on this ask widens the state the ask came from (a thread's
     -- own state), not the process's (approvals.decide)
@@ -868,7 +1048,7 @@ function M.wrap_run(run, st, hooks)
       local asked,ask_error=pcall(hooks.on_ask,rec)
       if not asked then error(ask_error,0) end
       if hooks.on_done then hooks.on_done(rec) end
-      return rec.decision=="approve"
+      return landed(rec)
     end
     if hooks.before_track then hooks.before_track(rec) end
     M.track(rec)
@@ -880,13 +1060,15 @@ function M.wrap_run(run, st, hooks)
     while rec.decision==nil do coroutine.yield("approve") end
     M.settle(rec)
     if hooks.on_done then hooks.on_done(rec) end
-    return rec.decision=="approve"
+    return landed(rec)
   end
+  -- a thread's own state is re-read at each admission, so "always" and a
+  -- mode change made while its turn runs apply to the next call; hooks.follow
+  -- (threadmode) refreshes a state that follows the process's mode first
+  local follow=hooks.follow
+  if not follow and hooks.owns_mode==true then follow=function() return st end end
   local context=invoke.context({state=st,approve=hooks.on_ask and approve or nil,
-    owns_mode=hooks.owns_mode==true,
-    -- a thread's own state is re-read at each admission, so "always" and a
-    -- mode change made while its turn runs apply to the next call
-    follow=hooks.owns_mode==true and function() return st end or nil},hooks.context)
+    owns_mode=hooks.owns_mode==true,follow=follow},hooks.context)
   return function(name,input)
     local options
     if run and run~=require("tools").run then options={runner=run} end
