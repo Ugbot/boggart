@@ -69,7 +69,7 @@ defs.spawn = {
       fork = { type = "boolean", description = "start the child from a copy of your conversation (your system prompt, tools, model, effort, limits and permission profile) instead of a blank one; it gets `task` as its next message. Default false. Cannot be combined with `agent` or `skills` (they would change the prompt), and a forked child cannot fork again." },
       worktree = { type = "boolean", description = "give the child its own git worktree and branch, cut from your thread's HEAD (only inside a thread's turn): it edits there, never in your checkout, and what it changed is committed on its branch when it finishes (the result names the branch and the diff stat). Use it for children that edit in parallel." },
       name = { type = "string", description = "a short name for the child, shown on its thread and on its approvals" },
-      backend = { type = "string", enum = { "boggart", "claude", "codex" }, description = "who runs the child: boggart (default, a Boggart agent), claude (Claude Code headless) or codex (codex exec). A foreign agent runs in the child's worktree (or your thread's checkout), read-only unless your mode and its perms allow edits, never with permission bypass; deliverables, verify, budget and timeout_s hold it to the same exit contract. Not with fork, agent or skills." },
+      backend = { type = "string", enum = { "boggart", "claude", "codex" }, description = "who runs the child: boggart (default, a Boggart agent), claude (Claude Code headless) or codex (codex exec). A foreign agent runs in the child's worktree (or your thread's checkout) with its own tools, outside the per-call approval Boggart's tools get. It is read-only (claude plan, codex -s read-only) when your mode is below smart or perms make it read-only (perms={edit={[\"*\"]=\"deny\"},bash={[\"*\"]=\"deny\"}}); otherwise it can edit and run commands in its directory, and below auto mode the spawn itself waits for a person's approval first. perms never grant it anything, and no permission-bypass flag is ever used. deliverables, verify, budget and timeout_s hold it to the same exit contract. Not with fork, agent or skills." },
       timeout_s = { type = "number", description = "a foreign backend's deadline in seconds (default 1800): past it the agent is killed and reported failed" },
       budget_usd = { type = "number", description = "backend claude: the most it may spend (--max-budget-usd)" },
     },
@@ -97,7 +97,7 @@ defs.spawn = {
       local okm, mode = pcall(function()
         return require("invoke").owned_mode() or require("perm").state().mode
       end)
-      local pol, why = FA.policy(okm and mode or "smart", M.edit_capable(a), a.perms)
+      local pol, why = FA.policy(okm and mode or "smart", M.edit_capable(a))
       if not pol then return "Tool error: [validation_error] " .. why end
       local okd, dir = pcall(function() return require("tools").bash_dir() end)
       foreign = { backend = a.backend, policy = pol, cwd = okd and dir or nil, model = a.model,
@@ -185,14 +185,7 @@ function M.edit_capable(a)
       return false
     end
   end
-  local perms = type(a.perms) == "table" and a.perms or nil
-  if perms then
-    local function denies_all(t) return type(t) == "table" and (t["*"] == "deny" or t["**"] == "deny") end
-    local function denies(v) return v == "deny" or denies_all(v) end
-    if denies(perms.edit) and denies(perms.write) and denies(perms.bash) then return false end
-    if denies(perms.edit) and perms.write == nil and denies(perms.bash) then return false end
-  end
-  return true
+  return require("foreignagent").perms_can_edit(a.perms)
 end
 
 defs.await = {

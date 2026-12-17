@@ -19,7 +19,7 @@ local SIGINT=2
 local function policy(mode)
   local edit=mode=='edit'
   return {read_only=not edit,claude_mode=edit and 'acceptEdits' or 'plan',
-    sandbox=edit and 'workspace-write' or 'read-only',allowed_tools={}}
+    sandbox=edit and 'workspace-write' or 'read-only'}
 end
 
 -- new{provider, cwd, mode?, cmd?, registry, rec, changed?} -> adapter (not started)

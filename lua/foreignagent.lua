@@ -8,6 +8,11 @@
 --     `acceptEdits`; Codex in the `read-only` or `workspace-write` sandbox.
 --     argv() refuses to return an argv carrying a bypass flag, so a later edit
 --     to the mapping cannot slip one through.
+--   * never a per-tool allow (--allowedTools): the model's `perms` can make a
+--     child read-only, never widen what it may do; argv() refuses one too.
+--   * an edit-capable child asks first: below auto mode, perm.decide parks an
+--     approval for the spawn itself (perm.foreign_spawn) before it starts, and
+--     a run that may not edit or run commands cannot start one at all.
 --   * Claude loads no MCP servers but an empty generated config
 --     (--strict-mcp-config), so the user's servers never reach a child.
 --   * every run has a deadline (timeout_s, default BOGGART_FOREIGN_TIMEOUT or
@@ -47,31 +52,46 @@ function M.exe(backend)
   return backend
 end
 
--- policy(mode, edit_capable, perms) -> { read_only, claude_mode, sandbox,
--- allowed_tools } | nil, why
--- mode is the mode the spawning turn runs at. A foreign agent cannot park an
--- ask in Boggart's inbox, so the spawn call (gated as a write) is the one
--- approval, and the child is read-only unless both the turn's mode lets
--- edits run after an approval (smart and above) and its own profile can
--- edit. chat mode has no tools, so it cannot start an agent that has some.
+-- RANK of the modes, lowest first.
 local RANK = { chat = 0, plan = 1, manual = 2, smart = 3, edits = 4, auto = 5 }
-function M.policy(mode, edit_capable, perms)
+M.RANK = RANK
+
+-- perms_can_edit(perms) -> false when a spawn's perms deny edits, writes and
+-- commands alike (a read-only child), else true. tools_swarm.edit_capable
+-- uses the same test for a Boggart child.
+function M.perms_can_edit(perms)
+  if type(perms) ~= "table" then return true end
+  local function denies_all(t) return type(t) == "table" and (t["*"] == "deny" or t["**"] == "deny") end
+  local function denies(v) return v == "deny" or denies_all(v) end
+  if denies(perms.edit) and denies(perms.write) and denies(perms.bash) then return false end
+  if denies(perms.edit) and perms.write == nil and denies(perms.bash) then return false end
+  return true
+end
+
+-- can_edit(mode, perms): would a foreign child spawned at this mode with
+-- these perms get acceptEdits / workspace-write? Only at smart and above, and
+-- only when its perms do not make it read-only. perm.decide asks a person
+-- before such a spawn (below auto), so this is the question it asks about.
+function M.can_edit(mode, perms)
+  local r = RANK[mode or "smart"] or RANK.smart
+  return r >= RANK.smart and M.perms_can_edit(perms)
+end
+
+-- policy(mode, edit_capable) -> { read_only, claude_mode, sandbox } | nil, why
+-- mode is the mode the spawning turn runs at. A foreign agent runs its own
+-- tools and cannot park an ask in Boggart's inbox, so it is never handed a
+-- per-tool allow: no --allowedTools is built, and a spawn's `perms` only ever
+-- make the child read-only, never grant it anything. An edit-capable child
+-- (smart and above, perms not read-only) is asked about as a whole before it
+-- starts: perm.decide gives the spawn its own approval below auto mode
+-- (perm.foreign_spawn). chat mode has no tools, so it cannot start an agent
+-- that has some.
+function M.policy(mode, edit_capable)
   local r = RANK[mode or "smart"] or RANK.smart
   if r == 0 then return nil, "chat mode runs no tools; a foreign agent cannot be started" end
   local read_only = (r < RANK.smart) or not edit_capable
-  local allowed = {}
-  if not read_only and type(perms) == "table" and type(perms.bash) == "table" then
-    local keys = {}
-    for pat, v in pairs(perms.bash) do
-      if v == "allow" and type(pat) == "string" and pat ~= "" and not pat:find("[%c()]") then
-        keys[#keys + 1] = pat
-      end
-    end
-    table.sort(keys)
-    for _, pat in ipairs(keys) do allowed[#allowed + 1] = "Bash(" .. pat .. ")" end
-  end
   return { read_only = read_only, claude_mode = read_only and "plan" or "acceptEdits",
-    sandbox = read_only and "read-only" or "workspace-write", allowed_tools = allowed }
+    sandbox = read_only and "read-only" or "workspace-write" }
 end
 
 -- Arguments no argv may carry, whatever built it.
@@ -79,6 +99,8 @@ local function bypass(arg)
   local a = tostring(arg)
   return a:find("dangerously", 1, true) ~= nil or a:find("bypassPermissions", 1, true) ~= nil
     or a:find("danger-full-access", 1, true) ~= nil or a == "--yolo"
+    -- a per-tool allow list is a grant too: never built (policy), refused here
+    or a == "--allowedTools" or a == "--allowed-tools"
 end
 M.is_bypass = bypass
 
@@ -93,10 +115,6 @@ function M.argv(backend, o)
     argv = { M.exe("claude"), "--print", "--output-format", "stream-json", "--verbose",
       "--strict-mcp-config", "--mcp-config", o.mcp_config,
       "--permission-mode", pol.claude_mode or "plan" }
-    if pol.allowed_tools and #pol.allowed_tools > 0 then
-      argv[#argv + 1] = "--allowedTools"
-      for _, t in ipairs(pol.allowed_tools) do argv[#argv + 1] = t end
-    end
     if o.model then argv[#argv + 1] = "--model"; argv[#argv + 1] = o.model end
     if o.budget_usd then argv[#argv + 1] = "--max-budget-usd"; argv[#argv + 1] = string.format("%g", o.budget_usd) end
     if o.resume then argv[#argv + 1] = "--resume"; argv[#argv + 1] = o.resume end

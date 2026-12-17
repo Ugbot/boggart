@@ -538,5 +538,51 @@ do
   rec.decision = "reject"; perm.settle(rec)
 end
 
+-- A foreign agent (spawn backend=claude|codex) runs its own edits and
+-- commands where no per-call ask reaches them (BSWARM-14/38): a spawn that
+-- would give it edits asks a person first below auto mode, and is denied
+-- when the run itself may not edit or run commands. perms never widen.
+do
+  local wide = { task = "x", backend = "claude", perms = { bash = { ["*"] = "allow" } } }
+  local ro = { task = "x", backend = "codex", perms = { edit = { ["*"] = "deny" }, bash = { ["*"] = "deny" } } }
+  for _, mode in ipairs({ "smart", "edits" }) do
+    eq((perm.decide("spawn", wide, { mode = mode })), "ask", mode .. ": an edit-capable foreign spawn asks")
+    eq((perm.decide("spawn", { task = "x", backend = "codex" }, { mode = mode })), "ask",
+      mode .. ": a codex spawn with no perms asks")
+    eq((perm.decide("spawn", ro, { mode = mode })), "allow", mode .. ": a read-only foreign spawn reads, as reads do")
+    eq((perm.decide("spawn", { task = "x" }, { mode = mode })), "allow", mode .. ": a Boggart spawn is unchanged")
+    eq((perm.decide("spawn", { task = "x", backend = "boggart" }, { mode = mode })), "allow",
+      mode .. ": backend=boggart is unchanged")
+  end
+  eq((perm.decide("spawn", wide, { mode = "auto" })), "allow", "auto: no ask")
+  eq((perm.decide("spawn", wide, { mode = "smart", approve_all = true })), "allow", "approve_all: no ask")
+  eq((perm.decide("spawn", wide, { mode = "manual" })), "ask", "manual: asks, as it does for every tool")
+  eq((perm.decide("spawn", wide, { mode = "smart", tool_policy = { spawn = "allow" } })), "allow",
+    "the human's always for spawn covers the next one")
+  eq((perm.decide("spawn", wide, { mode = "smart", tool_policy = { bash = "allow", write = "allow" } })), "ask",
+    "an always for bash or write does not")
+  eq((perm.decide("spawn", wide, { mode = "smart", rules = { spawn = { ["*"] = "allow" } } })), "ask",
+    "a rule allowing spawn does not skip the ask")
+  local v, why = perm.decide("spawn", wide, { mode = "auto", agent_rules = { bash = { ["*"] = "deny" } } })
+  eq(v, "deny", "an agent narrowed off bash cannot start an edit-capable foreign child")
+  ok(why and why:find("read-only", 1, true), "the denial says how to spawn it read-only")
+  eq((perm.decide("spawn", ro, { mode = "auto", agent_rules = { bash = { ["*"] = "deny" } } })), "allow",
+    "but it can start a read-only one")
+  eq((perm.decide("spawn", wide, { mode = "auto", tool_policy = { write = "deny" } })), "deny",
+    "a run denied writes cannot start an edit-capable foreign child")
+  eq((perm.decide("spawn", wide, { mode = "plan" })), "deny", "plan mode spawns nothing")
+  local s = perm.summarise("spawn", { backend = "claude", name = "cw", worktree = true, task = "CW WRITE" })
+  eq(s, "claude agent cw (own worktree): CW WRITE", "the ask names the foreign agent and its task")
+  local FA = require "foreignagent"
+  local pol = FA.policy("auto", true, { bash = { ["*"] = "allow" } })
+  local argv = FA.argv("claude", { prompt = "p", cwd = "/tmp", policy = pol, mcp_config = "/x" })
+  for _, a in ipairs(argv) do
+    ok(a ~= "--allowedTools" and not a:find("^Bash%("), "perms never become a Claude allow (" .. a .. ")")
+  end
+  local bad, berr = FA.argv("claude", { prompt = "p", cwd = "/tmp", mcp_config = "/x",
+    policy = { claude_mode = "--allowedTools" } })
+  ok(bad == nil and berr and berr:find("refused", 1, true), "argv refuses an allow list by construction")
+end
+
 io.write(string.format("perm: %d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)

@@ -12,7 +12,9 @@
 --   * a missing deliverable fails the child after one resumed retry
 --   * the deadline and the output-token budget kill the stub's process group
 --   * an unknown backend is refused with the exact tool error
---   * the pure policy: chat refuses, plan/manual are read-only
+--   * the pure policy: chat refuses, plan/manual are read-only, no allow list
+-- (smart mode, where an edit-capable foreign spawn asks first, is
+-- tests/spawn_foreign_ask.lua; this one runs the thread in auto)
 local json = require("json")
 local F = dofile("tests/serve_fixture.lua")("spawn_foreign")
 local ck, eq = F.ck, F.eq
@@ -29,8 +31,11 @@ do
   eq(FA.policy("manual", true).sandbox, "read-only", "manual mode -> codex read-only")
   eq(FA.policy("auto", false).claude_mode, "plan", "a read-only child -> plan")
   eq(FA.policy("smart", true).claude_mode, "acceptEdits", "an approved edit-capable child -> acceptEdits")
-  local pa = FA.policy("auto", true, { bash = { ["git *"] = "allow", ["*"] = "deny" } })
-  eq(table.concat(pa.allowed_tools, ","), "Bash(git *)", "bash allow rules become --allowedTools")
+  local pa = FA.policy("auto", true)
+  eq(pa.allowed_tools, nil, "no per-tool allow list is ever built")
+  ck(not FA.can_edit("auto", { edit = { ["*"] = "deny" }, bash = { ["*"] = "deny" } }), "deny-all perms -> read-only")
+  ck(FA.can_edit("smart", { bash = { ["*"] = "allow" } }) and not FA.can_edit("manual", nil),
+    "can_edit: smart and above, perms not read-only")
   ck(FA.is_bypass("--dangerously-skip-permissions") and FA.is_bypass("bypassPermissions")
     and FA.is_bypass("--dangerously-bypass-approvals-and-sandbox") and FA.is_bypass("danger-full-access"),
     "bypass flags are recognised")

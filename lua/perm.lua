@@ -232,6 +232,14 @@ function M.summarise(name, input)
     if #runs > 0 then return "a menu whose options run " .. table.concat(runs, "; ") end
   end
   if name == "write" or name == "edit" then return tostring(input.path or "(no path)") end
+  -- a foreign agent: who runs it, with what reach, on what task
+  if name == "spawn" and type(input.backend) == "string" and input.backend ~= "boggart" then
+    local task = tostring(input.task or "")
+    if #task > 200 then task = task:sub(1, 200) .. "..." end
+    return string.format("%s agent%s%s: %s", input.backend,
+      type(input.name) == "string" and (" " .. input.name) or "",
+      input.worktree == true and " (own worktree)" or "", task)
+  end
   local h = input.command or input.path or input.query or input.name or input.title
   return h and tostring(h) or ""
 end
@@ -1314,6 +1322,13 @@ function M.decide(name, input, st)
     local rv, rwhy = M.choose_runs(input, st)
     if rv and RANK[rv] > (RANK[verdict or "allow"] or 1) then verdict, why = rv, rwhy end
   end
+  -- A foreign agent (spawn backend=claude|codex) runs its own edits and
+  -- commands where no per-call ask reaches them (BSWARM-14/38): the spawn is
+  -- judged as everything that child could do.
+  if name == "spawn" and verdict ~= "deny" then
+    local fv, fwhy = M.foreign_spawn(input, st)
+    if fv and RANK[fv] > (RANK[verdict or "allow"] or 1) then verdict, why = fv, fwhy end
+  end
   if not verdict then
     verdict = M.policy_for(name, st)
     why = nil
@@ -1335,6 +1350,46 @@ function M.decide(name, input, st)
     if #decision.reasons > 0 then why = table.concat(decision.reasons, "; ") end
   end
   return verdict, why
+end
+
+-- foreign_spawn(input, st) -> nil | verdict, why for a spawn whose backend is
+-- a foreign agent (lua/foreignagent.lua). A read-only child (below smart
+-- mode, or perms that deny edits and commands) only reads, as reads do, and
+-- adds nothing. An edit-capable child gets acceptEdits / workspace-write and
+-- runs its own edits and commands with no per-call ask, so:
+--   * when this run may not edit, write or run commands at all (plan/chat,
+--     a tool_policy deny, an agent's narrowed rules), the spawn is denied: a
+--     child can never do more than its parent;
+--   * otherwise, below auto mode, the spawn asks a person first. Only auto
+--     mode, approve_all or the human's own "always" for spawn (tool_policy)
+--     skip that ask; a rule allowing spawn does not, nor does an "always"
+--     given for bash or write.
+function M.foreign_spawn(input, st)
+  if type(input) ~= "table" then return nil end
+  local FA = require("foreignagent")
+  local backend = input.backend
+  if not (type(backend) == "string" and FA.FOREIGN[backend]) then return nil end
+  if not FA.can_edit(st.mode, input.perms) then return nil end
+  local ws = type(st.workspace) == "string" and st.workspace or (sys and sys.cwd and sys.cwd()) or "."
+  local probes = {
+    { "write", { path = ws .. "/.boggart-foreign-agent" } },
+    { "edit", { path = ws .. "/.boggart-foreign-agent" } },
+    { "bash", { command = "(" .. backend .. " agent)" } },
+  }
+  for _, p in ipairs(probes) do
+    local n, inp = p[1], p[2]
+    local v = M.policy_for(n, st)
+    local ar = st.agent_rules and M.rule_for(n, inp, st.agent_rules)
+    if v == "deny" or ar == "deny" then
+      return "deny", string.format("a %s agent that can edit would do more than this run may (%s is denied); "
+        .. "spawn it read-only: perms={edit={[\"*\"]=\"deny\"},bash={[\"*\"]=\"deny\"}}", backend, n)
+    end
+  end
+  if st.mode == "auto" or st.approve_all or (st.tool_policy and st.tool_policy.spawn == "allow") then
+    return nil
+  end
+  return "ask", string.format("a %s agent that can edit and run commands in its directory, "
+    .. "outside the per-call approval Boggart's own tools get", backend)
 end
 
 -- The calls a choose menu's options would make, as {name, input} pairs.
