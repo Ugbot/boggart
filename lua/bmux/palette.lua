@@ -16,6 +16,7 @@ local M = {}
 -- Every Ctrl-B action: its name, its default key and what it does.
 M.ACTIONS = {
   { id = 'threads', key = 'T', text = 'Threads: sidebar, turn, diff, approvals, commit/push/PR' },
+  { id = 'tracker', key = 'K', text = 'Tracker: projects, tickets, criteria (read-only)' },
   { id = 'fleet', key = 'f', text = 'Fleet: focus, prompt, interrupt, approvals' },
   { id = 'agent', key = 'a', text = 'Launch a server agent' },
   { id = 'sessions', key = 'e', text = 'Sessions: status, export/import, saved sessions' },

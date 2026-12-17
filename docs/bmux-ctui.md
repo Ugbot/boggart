@@ -18,6 +18,7 @@ Press **Ctrl-B**, release it, then a command:
 | --- | --- |
 | `T` | Open Threads: sidebar, turn, diff, approvals, commit/push/PR |
 | `f` | Open server Fleet |
+| `K` | Open the tracker pane (read-only): projects, tickets, one ticket with its criteria |
 | `a` | Launch a server agent |
 | `e` | Sessions: status, checkpoint files, saved-session inspection |
 | `t` | New server terminal; initializes an empty host |

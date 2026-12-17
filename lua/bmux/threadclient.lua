@@ -58,6 +58,23 @@ function Client:tasks(filter, callback)
   end
   return self:request('GET', '/tracker/tasks?' .. table.concat(parts, '&') .. '&limit=200', nil, callback)
 end
+-- the tracker pane (BMUX-166, read-only): projects, a project's tickets in
+-- any status, and one ticket with its criteria
+function Client:tracker_projects(callback) return self:request('GET', '/tracker/projects', nil, callback) end
+function Client:tracker_tasks(project, status, callback)
+  local parts = { 'limit=200' }
+  if type(project) == 'string' and project ~= '' then parts[#parts + 1] = 'project=' .. qesc(project) end
+  if type(status) == 'string' and status ~= '' then
+    if status == 'open' then parts[#parts + 1] = 'open=1' else parts[#parts + 1] = 'status=' .. qesc(status) end
+  end
+  return self:request('GET', '/tracker/tasks?' .. table.concat(parts, '&'), nil, callback)
+end
+function Client:tracker_task(key, callback)
+  if type(key) ~= 'string' or not key:match('^[%w]+%-%d+$') or #key > 64 then
+    callback({ kind = 'request', message = 'invalid ticket key' }); return
+  end
+  return self:request('GET', '/tracker/tasks/' .. key, nil, callback)
+end
 function Client:open_op(op, callback)
   if type(op) ~= 'string' or not op:match('^[%w_]+$') then callback({ kind = 'request', message = 'invalid op id' }); return end
   return self:request('GET', '/threads/open/' .. op, nil, callback)

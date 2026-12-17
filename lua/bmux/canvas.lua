@@ -109,7 +109,8 @@ function M.draw(tc,scene,remotes,state)
   if state.help then
     local lines={'Bmux commands (Ctrl-B first)',
       'T Threads: sidebar, turn, diff, approve, commit/push/pull request',
-      'f Fleet: focus/prompt/interrupt/approval/Stop   a new server agent',
+      'f Fleet: focus/prompt/interrupt/approval/Stop/diff/commit/push   a new server agent',
+      'K Tracker: projects, tickets, a ticket with its criteria (read-only)',
       'e Sessions: status, export/import checkpoint files, inspect saved sessions',
       't new terminal   % split right   " split down   x close tab reference',
       'n/p next/previous pane   h/j/k/l directional focus   [/] previous/next tab',

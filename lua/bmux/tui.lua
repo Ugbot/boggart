@@ -24,6 +24,7 @@ function M.new(opts)
   self.fleet=require('bmux.tuifleet').new(self)
   self.sessions=require('bmux.tuisessions').new(self)
   self.threads=require('bmux.tuithreads').new(self)
+  self.tracker=require('bmux.tuitracker').new(self)
   -- editable keybindings (BMUX-53): BOGGART_HOME/bmux/keys.json
   self:reload_keys(false)
   return self
@@ -66,6 +67,7 @@ function App:_rejoined()
   self.sessions:close();self.sessions=require('bmux.tuisessions').new(self)
   local open=self.threads.mode;self.threads:close();self.threads=require('bmux.tuithreads').new(self)
   if open then self.threads:open()end
+  self.tracker:close();self.tracker=require('bmux.tuitracker').new(self)
 end
 function App:start()self.client:start(function(why)
   if why then self.message=describe(why)else self.fleet:start(self.client.host_id)end;self.dirty=true
@@ -191,6 +193,7 @@ function App:_default_action(key)
   if key=='?'then self.help=not self.help;return end
   if key=='e'then self.sessions:open();return end
   if key=='T'then self.threads:open();return end
+  if key=='K'then self.tracker:open();return end
   if key=='/'then self:find_start();return end
   if key=='f'or key=='a'then self.fleet:open(key=='a'and 'launch'or 'fleet');return end
   if key=='r'then
@@ -339,6 +342,7 @@ function App:_input(e)
   if self.palette and self.palette.mode then self.palette:input(e);return end
   if self.sessions.mode then self.sessions:input(e);return end
   if self.threads.mode then self.threads:input(e);return end
+  if self.tracker.mode then self.tracker:input(e);return end
   if self.fleet.mode then self.fleet:input(e);return end
   if self.finder then self:find_input(e);return end
   local remote,v=self:active()
@@ -402,7 +406,7 @@ function App:draw(canvas)
   if fr and fr.snapshot then f.match=Find.revalidate(fr.snapshot,f.match);f.lost=f.match==nil end
   local remote=self:active();local message=remote and remote.error and remote.error.message
   Canvas.draw(canvas,self.scene,self.remotes,{status=self.status,message=message or self.message,prefix=self.prefix,
-    help=self.help,scroll=self.scroll,find=self.finder,overlay=self.palette and self.palette.mode and self.palette or self.sessions.mode and self.sessions or self.threads.mode and self.threads or self.fleet.mode and self.fleet or nil})
+    help=self.help,scroll=self.scroll,find=self.finder,overlay=self.palette and self.palette.mode and self.palette or self.sessions.mode and self.sessions or self.threads.mode and self.threads or self.tracker.mode and self.tracker or self.fleet.mode and self.fleet or nil})
   self.dirty=false
 end
 function App:close()
@@ -410,6 +414,7 @@ function App:close()
   self.fleet:close()
   self.sessions:close()
   self.threads:close()
+  self.tracker:close()
   for _,remote in pairs(self.remotes)do remote:close()end;self.remotes={};self.client:close()
 end
 function M.run(opts)

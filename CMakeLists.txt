@@ -2021,6 +2021,8 @@ list(APPEND BOGGART_BMUX_SUITES bmux_ctui_rejoin)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctui_resize)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctui_sessions)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctui_fleet)
+# bmux_ctui_tracker: Ctrl-B K, the read-only tracker pane over GET /tracker (BMUX-166)
+list(APPEND BOGGART_BMUX_SUITES bmux_ctui_tracker)
 list(APPEND BOGGART_BMUX_SUITES bmux_threadview)
 list(APPEND BOGGART_BMUX_SUITES bmux_server_agents)
 list(APPEND BOGGART_BMUX_SUITES bmux_server_ctl)
@@ -2077,7 +2079,7 @@ add_test(NAME control_unix_burst
     $<TARGET_FILE:boggart> --eval tests/control_unix_burst.lua
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(control_unix_burst PROPERTIES TIMEOUT 15)
-set_tests_properties(bmux_ctui bmux_ctui_history bmux_palette bmux_ctui_rejoin bmux_ctui_resize bmux_ctui_sessions bmux_ctui_fleet bmux_session_restart bmux_session_transfer PROPERTIES TIMEOUT 60)
+set_tests_properties(bmux_ctui bmux_ctui_history bmux_palette bmux_ctui_rejoin bmux_ctui_resize bmux_ctui_sessions bmux_ctui_fleet bmux_ctui_tracker bmux_session_restart bmux_session_transfer PROPERTIES TIMEOUT 60)
 set_tests_properties(bmux_server_agents PROPERTIES TIMEOUT 60)
 # BMUX-182: structured Fleet rows for foreign Claude Code / Codex (stand-in
 # CLIs, the test's own HOME): prompt, interrupt, approve refused 409.
