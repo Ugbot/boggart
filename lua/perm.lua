@@ -781,28 +781,34 @@ local GLOB_MAX = 512
 
 -- bash_reach(command, st) -> nil when every path the command names is inside
 -- the workspace, else the word that is not (or why it cannot be judged).
+--
+-- The readers below share a context cx: cx.root is the directory bash starts
+-- in, cx.bases every directory the command could be in when it reaches a word
+-- (the start, and after a named cd each place a cd could take it; see
+-- M.bash_reach), and cx.cds the cd targets read so far. A relative word is
+-- judged from every base.
 local reach_text
-local function reach_path(word, st, start)
+local function reach_path(word, st, start, root)
   if word == "" or M.BASH_DEVICES[word] or word:find("^/dev/fd/%d+$") then return nil end
   local abs = word
   if abs:sub(1, 1) ~= "/" and abs:sub(1, 1) ~= "~" and start then abs = start .. "/" .. abs end
   local ws = st and st.workspace
   -- without a thread's worktree the workspace is the cwd and the project's
   -- roots, plus the directory bash starts in
-  if M.outside_workspace(abs, ws) and (ws or not start or M.outside_workspace(abs, start)) then
+  if M.outside_workspace(abs, ws) and (ws or not root or M.outside_workspace(abs, root)) then
     return word
   end
   return nil
 end
 
--- glob_pattern(leaf, mask) -> a Lua pattern matching the names sh would
--- match with this glob, or nil when it cannot say (then everything counts)
-local function glob_pattern(leaf, mk)
-  local out, p, n = { "^" }, 1, #leaf
+-- glob_tokens(leaf, mask) -> the glob as a list of { star = true } and
+-- { cls = a Lua pattern item for one character }, or nil when it cannot say
+local function glob_tokens(leaf, mk)
+  local out, p, n = {}, 1, #leaf
   while p <= n do
     local c, u = leaf:sub(p, p), mk:sub(p, p) == "u"
-    if u and c == "*" then out[#out + 1] = ".*"; p = p + 1
-    elseif u and c == "?" then out[#out + 1] = "."; p = p + 1
+    if u and c == "*" then out[#out + 1] = { star = true }; p = p + 1
+    elseif u and c == "?" then out[#out + 1] = { cls = "." }; p = p + 1
     elseif u and c == "[" then
       local q, set = p + 1, { "[" }
       if leaf:sub(q, q) == "!" or leaf:sub(q, q) == "^" then set[#set + 1] = "^"; q = q + 1 end
@@ -816,20 +822,55 @@ local function glob_pattern(leaf, mk)
       end
       if q > n then return nil end      -- no closing ']': sh takes '[' literally; be safe
       set[#set + 1] = "]"
-      out[#out + 1] = table.concat(set); p = q + 1
+      out[#out + 1] = { cls = table.concat(set) }; p = q + 1
     else
-      out[#out + 1] = c:find("%w") and c or ("%" .. c); p = p + 1
+      out[#out + 1] = { cls = c:find("%w") and c or ("%" .. c) }; p = p + 1
     end
   end
+  for _, t in ipairs(out) do
+    if t.cls and not pcall(string.find, "", t.cls) then return nil end
+  end
+  return out
+end
+
+-- glob_pattern(leaf, mask) -> a Lua pattern matching the names sh would
+-- match with this glob, or nil when it cannot say (then everything counts)
+local function glob_pattern(leaf, mk)
+  local toks = glob_tokens(leaf, mk)
+  if not toks then return nil end
+  local out = { "^" }
+  for _, t in ipairs(toks) do out[#out + 1] = t.star and ".*" or t.cls end
   out[#out + 1] = "$"
   local pat = table.concat(out)
   if not pcall(string.find, "", pat) then return nil end
   return pat
 end
 
+-- glob_matches(tokens, s, prefix) -> can the glob match s (prefix: match some
+-- name that starts with s)?
+local function glob_matches(toks, s, prefix)
+  local memo = {}
+  local function m(ti, si)
+    local key = ti * 65536 + si
+    if memo[key] ~= nil then return memo[key] end
+    local r
+    if si > #s then
+      r = true
+      if not prefix then
+        for k = ti, #toks do if not toks[k].star then r = false; break end end
+      end
+    elseif ti > #toks then r = false
+    elseif toks[ti].star then r = m(ti + 1, si) or m(ti, si + 1)
+    else r = s:sub(si, si):find("^" .. toks[ti].cls .. "$") ~= nil and m(ti + 1, si + 1) end
+    memo[key] = r
+    return r
+  end
+  return m(1, 1)
+end
+
 -- one piece of a word (the word, or a part of it split at '=' or ','), with
 -- its quoting mask: tilde, globs, then the path itself
-local function reach_part(v, mk, st, start)
+local function reach_part(v, mk, st, start, root)
   if v == "" then return nil end
   if v:sub(1, 1) == "-" then          -- an option glued to its value: -o/x, -I../inc
     local rest = v:match("^%-+%a*(.*)$") or ""
@@ -844,7 +885,7 @@ local function reach_part(v, mk, st, start)
     if mk:sub(p, p) == "u" and v:sub(p, p):find("[*?%[]") then globbed = true; break end
   end
   if globbed and (v == "[" or v == "[[") then globbed = false end
-  if not globbed then return reach_path(v, st, start) end
+  if not globbed then return reach_path(v, st, start, root) end
   -- a glob: allowed only in the last name, and only when nothing it could
   -- match in that directory is outside (a link pointing out, or '..')
   local slash = v:match("^.*()/")
@@ -858,7 +899,7 @@ local function reach_part(v, mk, st, start)
     dir, leaf = v:sub(1, slash - 1), v:sub(slash + 1)
     if dir == "" then dir = "/" end
   end
-  local bad = reach_path(dir, st, start)
+  local bad = reach_path(dir, st, start, root)
   if bad then return v end
   local absdir = dir
   if absdir:sub(1, 1) == "~" then absdir = expand_home(absdir)
@@ -876,12 +917,21 @@ local function reach_part(v, mk, st, start)
   end
   if leaf:sub(1, 1) == "." or not pat then cands[#cands + 1] = ".." end
   for _, nm in ipairs(cands) do
-    if reach_path(dir .. "/" .. nm, st, start) then return v .. " (matches " .. nm .. ")" end
+    if reach_path(dir .. "/" .. nm, st, start, root) then return v .. " (matches " .. nm .. ")" end
   end
   return nil
 end
 
-local function reach_word(tok, st, start, depth)
+-- a word judged from every directory the command could be in by then
+local function reach_bases(v, mk, st, cx)
+  for _, b in ipairs(cx.bases) do
+    local r = reach_part(v, mk, st, b or nil, cx.root)
+    if r then return r end
+  end
+  return nil
+end
+
+local function reach_word(tok, st, cx, depth)
   local v, mk = tok.w, tok.m
   if v == "" then return nil end
   -- a brace expansion makes words the text does not spell: an unquoted
@@ -903,15 +953,15 @@ local function reach_word(tok, st, start, depth)
   -- quoted text that is itself a command (sh -c '...', eval "...", a pipe
   -- into sh) is read as one too
   if mk:find("q", 1, true) and v:find("[%s;&|<>()'\"\\`{}*?%[~#$]") then
-    local r = reach_text(v, st, depth + 1, true)
+    local r = reach_text(v, st, depth + 1, true, cx)
     if r then return r end
   end
-  local r = reach_part(v, mk, st, start)
+  local r = reach_bases(v, mk, st, cx)
   if r then return r end
   if v:find("[=,]") then
     local p = 1
     for piece, e in v:gmatch("([^=,]*)()") do
-      local r2 = reach_part(piece, mk:sub(p, e - 1), st, start)
+      local r2 = reach_bases(piece, mk:sub(p, e - 1), st, cx)
       if r2 then return r2 end
       p = e + 1
     end
@@ -931,9 +981,63 @@ local CD_WORDS = { cd = true, pushd = true, popd = true }
 -- value: its last '='-separated piece (`alias x=cd` runs `cd` as `x`)
 local function cmd_name(w) return w:match("([^=]*)$") or w end
 
-reach_text = function(command, st, depth, nested)
+local function has_glob(w, mk)
+  for p = 1, #w do
+    if mk:sub(p, p) == "u" and w:sub(p, p):find("[*?%[]") then return true end
+  end
+  return false
+end
+
+-- The names a glob must never be able to become: the words the checks below
+-- find by name. sh expands a glob against the directory when the command
+-- runs, and a file of that name can be made between the check and the run
+-- (the write tool can make one), so a glob that could match one of these asks
+-- whatever the directory holds now: `c?`, `c[d]`, `c*`, `ev?l`, `comman?`.
+--
+-- The words that take NAME=value arguments and set them for what follows: in
+-- a command that holds one (anywhere, as with cd), a glob that could match a
+-- name starting `CDPATH=` asks too (`export *.txt` and a file named
+-- `CDPATH=..:a.txt`).
+local ASSIGNERS = { export = true, declare = true, typeset = true, readonly = true, ["local"] = true,
+                    env = true }
+local GLOB_NAMES = { "cd", "pushd", "popd", "source", ".", "alias", "eval", "CDPATH", "cdable_vars" }
+for k in pairs(CMD_KEEP) do GLOB_NAMES[#GLOB_NAMES + 1] = k end
+for k in pairs(ASSIGNERS) do GLOB_NAMES[#GLOB_NAMES + 1] = k end
+table.sort(GLOB_NAMES)
+local GLOB_PREFIXES = { "CDPATH=" }
+
+-- glob_name(word, mask, assigns) -> the checked name a glob in this word could
+-- expand to (the word, or a piece of it between '='), or nil. assigns: the
+-- command holds an ASSIGNERS word, so CDPATH=... counts as well.
+local function glob_name(w, mk, assigns)
+  if w == "[" or w == "[[" or not has_glob(w, mk) then return nil end
+  local pieces = { { w, mk } }
+  if w:find("=", 1, true) then
+    local p = 1
+    for piece, e in w:gmatch("([^=]*)()") do
+      pieces[#pieces + 1] = { piece, mk:sub(p, e - 1) }
+      p = e + 1
+    end
+  end
+  for i, pc in ipairs(pieces) do
+    if has_glob(pc[1], pc[2]) then
+      local toks = glob_tokens(pc[1], pc[2])
+      if not toks then return "a name the check cannot read" end
+      for _, nm in ipairs(GLOB_NAMES) do
+        if glob_matches(toks, nm, false) then return nm end
+      end
+      if i == 1 and assigns then
+        for _, pre in ipairs(GLOB_PREFIXES) do
+          if glob_matches(toks, pre, true) then return pre .. "..." end
+        end
+      end
+    end
+  end
+  return nil
+end
+
+reach_text = function(command, st, depth, nested, cx)
   if depth > 6 then return "a command nested too deeply to read" end
-  local start = bash_base(st)
   -- nested text that does not read as a command still asks; an unclosed
   -- quote in it is read to the end (see sh_lex)
   if nested and command:find("%$['\"]") then return "$'...' or $\"...\" quoting in quoted text" end
@@ -943,6 +1047,10 @@ reach_text = function(command, st, depth, nested)
     return bodies
   end
   local cdpath = os.getenv("CDPATH")
+  local assigns = false
+  for _, t in ipairs(toks) do
+    if t.w and ASSIGNERS[cmd_name(t.w)] then assigns = true; break end
+  end
   local at_cmd, after_prefix = true, false
   for k, t in ipairs(toks) do
     if t.op then
@@ -955,6 +1063,8 @@ reach_text = function(command, st, depth, nested)
       if w:find("CDPATH", 1, true) or w:find("cdable_vars", 1, true) then
         return "a change to how cd finds directories (" .. w .. ")"
       end
+      local gname = glob_name(w, t.m, assigns)
+      if gname then return "a glob that can expand to " .. gname .. " (" .. w .. ")" end
       -- an alias changes what later words run; a sourced script runs in this
       -- shell, so it can change directory for the rest of the command
       if name == "alias" then return "an alias, which changes what later words run" end
@@ -971,9 +1081,16 @@ reach_text = function(command, st, depth, nested)
           if a.op then break end
           local c1 = a.w:sub(1, 1)
           if a.w == "-" or (name ~= "cd" and c1 == "+") then named = false; break end
-          if c1 ~= "-" then named = true; break end
+          if c1 ~= "-" then named = a; break end
         end
-        if name == "popd" or not named then return "a cd to a directory the command does not name" end
+        -- an empty target is unspecified in POSIX (some shells go home)
+        if name == "popd" or not named or named.w == "" then
+          return "a cd to a directory the command does not name"
+        end
+        -- a glob target goes wherever it matches when the command runs
+        if has_glob(named.w, named.m) then return "a cd to a glob (" .. named.w .. ")" end
+        -- every later word is judged from where this goes, too (M.bash_reach)
+        cx.cds[#cx.cds + 1] = named.w
       end
       -- eval joins its words and runs them as a command: read them as one
       if name == "eval" then
@@ -982,7 +1099,7 @@ reach_text = function(command, st, depth, nested)
           if toks[j].op then break end
           parts[#parts + 1] = toks[j].w
         end
-        local r = reach_text(table.concat(parts, " "), st, depth + 1, true)
+        local r = reach_text(table.concat(parts, " "), st, depth + 1, true, cx)
         if r then return r end
       end
       -- an assignment, a keyword or a prefix (and the prefix's options) leaves
@@ -993,14 +1110,14 @@ reach_text = function(command, st, depth, nested)
         elseif w:find("^[%w_]+=") then -- an assignment
         else at_cmd = false; after_prefix = false end
       end
-      local r = reach_word(t, st, start, depth)
+      local r = reach_word(t, st, cx, depth)
       if r then return r end
     end
   end
   -- a here-doc's body is input to the command, and a shell reads input as a
   -- command (`sh <<EOF`): it is read the same way
   for _, b in ipairs(bodies) do
-    local r = reach_text(b, st, depth + 1, true)
+    local r = reach_text(b, st, depth + 1, true, cx)
     if r then return r end
   end
   return nil
@@ -1010,7 +1127,42 @@ function M.bash_reach(command, st)
   if type(command) ~= "string" then return "no command" end
   if command:find("`", 1, true) then return "a backtick substitution" end
   if command:find("%$[%w_{(@*#?!$-]") then return "a shell expansion ($...)" end
-  return reach_text(command, st, 0, false)
+  local root = bash_base(st)
+  local cx = { root = root, bases = { root or false }, cds = {} }
+  local r = reach_text(command, st, 0, false, cx)
+  if r or #cx.cds == 0 then return r end
+  -- A named cd moves every word after it: `cd sub && touch link/x` opens
+  -- sub/link/x, and sub/link can point out. Loops, functions and traps run
+  -- text out of the order it is written in, and a cd in an `if` may or may
+  -- not run, so the command is read again with every word judged from every
+  -- directory its cds could reach, in any order: the start, each target taken
+  -- from the start, and each target taken from one of those that is a
+  -- directory now, until nothing new turns up. A target that lands outside
+  -- is itself a word judged from each of those, so it asks.
+  local uv = uv_mod()
+  local bases, seen = {}, {}
+  local function add(p)
+    local key = resolve(p, uv) or p
+    if seen[key] then return end
+    seen[key] = true
+    bases[#bases + 1] = p
+  end
+  add(root or base_dir(st and st.workspace, uv))
+  local i = 1
+  while i <= #bases do
+    for _, tgt in ipairs(cx.cds) do
+      local nb = join(expand_home(tgt), bases[i])
+      local keep = i == 1
+      if not keep and uv and uv.fs_stat then
+        local s = uv.fs_stat(nb)
+        keep = type(s) == "table" and s.type == "directory"
+      end
+      if keep then add(nb) end
+      if #bases > 32 then return "more places for the command's cds to reach than can be judged" end
+    end
+    i = i + 1
+  end
+  return reach_text(command, st, 0, false, { root = root, bases = bases, cds = {} })
 end
 
 function M.guard(name, input, st)

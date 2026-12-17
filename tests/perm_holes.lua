@@ -93,6 +93,11 @@ do
   -- must ask, and, run for real under sh after an ask, nothing may land
   -- outside before the ask is answered (it never is here).
   os.execute(string.format("ln -s %q %q", OUT, W .. "/ou-link2"))
+  -- round 3 fixtures: a committed link one directory down, and a file named
+  -- cd (the write tool can make one) that a glob in command position matches
+  sys.mkdir_p(W .. "/lsub/inner")
+  os.execute(string.format("ln -s %q %q", OUT, W .. "/lsub/link"))
+  do local f = io.open(W .. "/cd", "w"); f:write(""); f:close() end
   local tricks = {
     { "echo x > \\.\\./\\.\\./outside/bs", "backslash-escaped climb" },
     { "echo z > \\" .. OUT .. "/bs2", "backslash before an absolute path" },
@@ -146,6 +151,36 @@ do
     { "sh -c 'echo $\"x\" > f'", "nested $\"...\" quoting" },
     { "cat <<EOF\r\nEOF\r\ncd\ntouch crdoc\n'", "a CR in a here-doc delimiter (review case)" },
     { "cat <<EOF\r\nEOF\r\ncd\ntouch crdoc2", "a CR in a here-doc delimiter" },
+    -- round 3: a glob that can expand to cd (a file named cd sits in the
+    -- worktree, and one could be made between the check and the run)
+    { "c? ; touch globcd", "a ? glob that matches cd" },
+    { "c[d]; touch globcd2", "a [..] glob that matches cd" },
+    { "c* && touch globcd3", "a * glob that matches cd" },
+    { "eval 'c?'; touch globcd4", "eval of a glob that matches cd" },
+    { "ev?l 'cd ..'; touch f", "a glob that matches eval" },
+    { "comman? . ./env.sh", "a glob that matches a prefix" },
+    { "so?rce env.sh", "a glob that matches source" },
+    { "pu?hd lsub/link", "a glob that matches pushd" },
+    { "read CDPAT? < in.txt; cd x", "a glob that matches CDPATH" },
+    { "export CDPAT?=" .. OUT .. "; cd x", "a glob that matches CDPATH=" },
+    { "export CDPATH* ; cd x", "a glob that can match CDPATH=..." },
+    { "shopt -s cdable_va*", "a glob that matches cdable_vars" },
+    { "export *.txt; cd x", "a glob that can match CDPATH=..:a.txt under export" },
+    { "env *.txt sh -c 'cd x'", "a glob that can match CDPATH=... under env" },
+    { "expor? *.txt", "a glob that matches export" },
+    { "?? ; touch f", "a bare ?? glob (matches cd)" },
+    -- round 3: a word after a cd is judged from where the cd went too
+    { "cd lsub && echo x > link/viacd", "a link reached after a cd" },
+    { "cd lsub; touch link/viacd2", "a link reached after a cd (;)" },
+    { "cd lsub && cd link", "a cd into a link after a cd" },
+    { "pushd lsub && touch link/viapushd", "a link reached after a pushd" },
+    { "for i in 1 2; do touch link/loop; cd lsub; done", "a link reached in a loop's next turn" },
+    { "f() { touch link/fn; }; cd lsub; f", "a link reached by a function run after a cd" },
+    { "eval 'cd lsub'; touch link/viaeval", "a link reached after an eval'd cd" },
+    { "cd lsub && sh -c 'touch link/viash'", "a link reached by nested text after a cd" },
+    { "cd ls?b && touch link/viaglobcd", "a cd to a glob" },
+    { "cd " .. W .. "/lsub && touch link/abscd", "a link reached after an absolute cd" },
+    { "cd ''; touch emptycd", "a cd to an empty name" },
   }
   for _, c in ipairs(tricks) do
     local v, why = perm.decide("bash", { command = c[1] }, st)
@@ -162,6 +197,8 @@ do
     "eval echo hi > ev.txt", "eval 'cd sub && touch f'", "command -p ls sub", "time -p make",
     "pushd sub && touch f", "git commit -m 'fix the cd into sub' -q", "printf 'a\\r\\n' > crlf.txt",
     "echo \"it's\" > a.txt", "sh -c \"echo it's fine > a.txt\"",
+    "cd lsub && touch f", "cd lsub && cd inner && touch g",
+    "ls lsub/inner/*", "touch *.txt", "echo 'x?' > q.txt", "ls lsub/inner",
   }
   for _, c in ipairs(fine) do
     local v, why = perm.decide("bash", { command = c }, st)
@@ -184,6 +221,8 @@ do
     { "command -p cd; touch cmdp", "cmdp" }, { "time -p cd; touch timecd", "timecd" },
     { "sh -c \"cd\ntouch loosecd\necho it's\"", "loosecd" },
     { "cat <<EOF\r\nEOF\r\ncd\ntouch crdoc2", "crdoc2" },
+    { "c? ; touch globcd", "globcd" }, { "c[d]; touch globcd2", "globcd2" },
+    { "c* && touch globcd3", "globcd3" }, { "eval 'c?'; touch globcd4", "globcd4" },
   }
   for _, c in ipairs(live) do
     eq((perm.decide("bash", { command = c[1] }, st)), "ask", "always: round-2 case asks [" .. c[1] .. "]")
@@ -191,6 +230,15 @@ do
     os.execute("cd " .. string.format("%q", W) .. " && HOME=" .. string.format("%q", FH) ..
       " /bin/sh " .. string.format("%q", base .. "/live.sh") .. " >/dev/null 2>&1")
     ck(exists(FH .. "/" .. c[2]), "sh really writes to $HOME for [" .. c[1] .. "] (the case is live)")
+  end
+  -- the round-3 link cases: under sh each writes through lsub/link to OUT
+  for _, c in ipairs({ { "cd lsub && echo x > link/viacd", "viacd" }, { "cd lsub; touch link/viacd2", "viacd2" },
+                       { "eval 'cd lsub'; touch link/viaeval", "viaeval" },
+                       { "f() { touch link/fn; }; cd lsub; f", "fn" } }) do
+    eq((perm.decide("bash", { command = c[1] }, st)), "ask", "always: round-3 case asks [" .. c[1] .. "]")
+    local f = io.open(base .. "/live.sh", "w"); f:write(c[1], "\n"); f:close()
+    os.execute("cd " .. string.format("%q", W) .. " && /bin/sh " .. string.format("%q", base .. "/live.sh") .. " >/dev/null 2>&1")
+    ck(exists(OUT .. "/" .. c[2]), "sh really writes outside for [" .. c[1] .. "] (the case is live)")
   end
 end
 

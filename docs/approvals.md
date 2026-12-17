@@ -80,9 +80,24 @@ came from:
     `command -p cd`, `time -p cd`), as an argument (`xargs cd`), quoted
     (`eval "cd"`), or as an alias body (`alias x=cd`). A bare `cd`, `cd -`,
     `cd --`, `pushd +N`, `pushd`/`popd` without an argument and every `popd`
-    ask. A named target is checked like any other word, so it must be inside
-    the workspace. Even `echo cd` asks: the check does not try to tell
-    command position apart;
+    ask, and so does `cd ''` and a target with a glob in it (`cd s*`). A
+    named target is checked like any other word, so it must be inside the
+    workspace. Even `echo cd` asks: the check does not try to tell command
+    position apart;
+  - names a relative path that leads out from where a `cd` or `pushd` in the
+    command could have gone. After a named `cd`, every word is judged from
+    the start and from every directory the command's `cd`s could reach, in
+    any order (loops, functions and traps run text out of the order it is
+    written in): `cd sub && touch link/x` asks when `sub/link` points out,
+    and so does `cd sub && cd link`;
+  - holds a glob that could expand to one of the words checked by name:
+    `cd`, `pushd`, `popd`, `source`, `.`, `alias`, `eval`, `CDPATH`,
+    `cdable_vars`, a prefix such as `command`, `time` or `exec`, or one of
+    `export`, `declare`, `typeset`, `readonly`, `local`, `env` (`c?`,
+    `c[d]`, `c*`, `ev?l`, `??`, `*`). This asks whatever the directory holds
+    now, because a file of that name can be made between the check and the
+    run. In a command that holds one of those last six words, a glob that
+    could match a name starting `CDPATH=` asks too (`export *.txt`);
   - changes what a later word means: an `alias`, `source` or `.` (a script
     run in this shell), or anything that mentions `CDPATH` or `cdable_vars`;
   - holds an expansion that could hide a path: `$VAR`, `${...}`, `$(...)`,
