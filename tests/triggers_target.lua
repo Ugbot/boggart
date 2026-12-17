@@ -43,8 +43,8 @@ ok(not pcall(T.add, "bad4", { every = 60 }, "x", { target = "t_abc" }), "a targe
 -- ---- a targeted trigger goes through the thread API ----
 local delivered = {}
 local real_deliver = T.deliver
-T.deliver = function(t, ctx)
-  delivered[#delivered + 1] = { target = t.target, text = t.run, name = t.name }
+T.deliver = function(t, ctx, decorate)
+  delivered[#delivered + 1] = { target = t.target, text = t.run, name = t.name, decorate = decorate }
   return { thread_id = t.target.thread or "t_new", created = t.target.new_thread ~= nil }
 end
 local queued = {}
@@ -55,6 +55,7 @@ eq(T.fire("into"), true, "a thread-targeted trigger fires")
 eq(#delivered, 1, "it was delivered through the thread API")
 eq(delivered[1].target.thread, "t_aaaa", "to its thread")
 eq(#queued, 0, "and nothing went to the plain serve queue")
+eq(delivered[1].decorate, nil, "a trigger with no authority binding passes no envelope")
 eq(T.list["into"].last_thread, "t_aaaa", "the thread is remembered on the trigger")
 
 T.add("fresh", { every = 3600 }, "triage new issues", { target = { new_thread = { repo = "/src/r", title = "triage" } } })

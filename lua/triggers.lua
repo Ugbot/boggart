@@ -198,8 +198,13 @@ function M.fire(name, ctx)
     -- runs a turn directly -- a timer callback is not a place to spend minutes.
     local A=require("trigger_authority")
     if t.target then
-      -- into a thread (BMUX-214): the thread API queues the turn there
-      local okd, res, code, why = pcall(M.deliver, t, ctx)
+      -- into a thread (BMUX-214): the thread API queues the turn there,
+      -- carrying the trigger's authority the way a plain job does
+      local env = {}
+      if t.authority_binding then A.attach(env,t.authority_binding,t.restrictions) end
+      A.propagate(ctx or {},env)
+      local decorate = A.bound(env) and function(job) A.propagate(env, job) end or nil
+      local okd, res, code, why = pcall(M.deliver, t, ctx, decorate)
       if not okd or not res then
         t.last_error = okd and (tostring(code) .. ": " .. tostring(why)) or tostring(res)
         bog.events.emit("trigger:error", { name = name, error = t.last_error })
@@ -228,10 +233,10 @@ end
 -- deliver(t, ctx) -> {thread_id, created?} | nil, code, why: a targeted
 -- trigger's prompt through the thread API (lua/threadapi.lua trigger_prompt).
 -- Replaceable in tests.
-function M.deliver(t, ctx)
+function M.deliver(t, ctx, decorate)
   local okt, TA = pcall(require, "threadapi")
   if not okt then return nil, "unavailable", tostring(TA) end
-  return TA.trigger_prompt(t.target, t.run, "trigger:" .. t.name)
+  return TA.trigger_prompt(t.target, t.run, "trigger:" .. t.name, decorate)
 end
 
 -- session_for(t) -> sid | nil, why: the trigger's thread-less session, made

@@ -412,9 +412,12 @@ function M.enqueue_prompt(text, source, opts)
   opts = opts or {}
   local id = tostring(os.time()) .. "-" .. tostring(math.random(1e6))
   local sid = opts.sid ~= nil and tostring(opts.sid) or nil
-  bog.events.emit("serve:prompt", deferred.attach({ id = id, text = text, source = source or "http",
+  local ev = deferred.attach({ id = id, text = text, source = source or "http",
     sid = sid, thread_id = opts.thread_id, approvals = opts.approvals,
-    resume = opts.resume == true or nil, interrupted = opts.interrupted == true or nil }, client_binding))
+    resume = opts.resume == true or nil, interrupted = opts.interrupted == true or nil }, client_binding)
+  -- a trigger's authority envelope rides on the job it queues (BMUX-214)
+  if opts.decorate then opts.decorate(ev) end
+  bog.events.emit("serve:prompt", ev)
   return id
 end
 

@@ -461,7 +461,7 @@ function M.prompt_thread(row, text, opts)
     return err(400, "bad_request", "`approvals` must be park or headless")
   end
   local jid = control.enqueue_prompt(text, opts.source or "threads",
-    { thread_id = row.id, approvals = approvals })
+    { thread_id = row.id, approvals = approvals, decorate = opts.decorate })
   local t = { id = jid, thread_id = row.id, state = "queued", queued_at = os.time() }
   active[row.id], turns_by_job[jid] = t, t
   record(row.id, "thread:turn_queued", { thread_id = row.id, turn = turn_view(t) })
@@ -669,7 +669,10 @@ M.steer = steer
 --   target = {new_thread = {repo, title?, base?, model?}}  a fresh thread per
 --                                     firing, prompted like POST /threads
 -- Asks park in the inbox like any thread turn's, with the park deadline.
-function M.trigger_prompt(target, text, source)
+-- decorate(job event), when given, carries the trigger's authority envelope
+-- onto the queued job; such a prompt is not held as a follow-up (a follow-up
+-- is queued later without it), so a busy thread refuses it (turn_active).
+function M.trigger_prompt(target, text, source, decorate)
   if not control then return nil, "unavailable", "the thread API is not serving" end
   if type(text) ~= "string" or not text:find("%S") then return nil, "bad_request", "no prompt" end
   if type(target) ~= "table" then return nil, "bad_request", "no target" end
@@ -677,11 +680,14 @@ function M.trigger_prompt(target, text, source)
     local row = TS().get(target.thread)
     if not row then return nil, "not_found", "no thread " .. tostring(target.thread) end
     if active[row.id] and not K().is_child(row) then
+      if decorate then
+        return nil, "turn_active", "thread " .. row.id .. " is running a turn; a bound trigger does not queue"
+      end
       local it = fu_push(row.id, text, "park")
       if not it then return nil, "queue_full", "thread " .. row.id .. " already holds " .. M.QUEUE_MAX .. " follow-ups" end
       return { thread_id = row.id, item = fu_view(it) }
     end
-    local st, body = M.prompt_thread(row, text, { source = source, approvals = "park" })
+    local st, body = M.prompt_thread(row, text, { source = source, approvals = "park", decorate = decorate })
     local okj, dec = pcall(json.decode, body)
     if st ~= 202 then
       return nil, okj and type(dec) == "table" and dec.code or "conflict", okj and type(dec) == "table" and dec.error or body
@@ -697,7 +703,7 @@ function M.trigger_prompt(target, text, source)
   local row, code, why = T().open({ repo = nt.repo, title = title, base = nt.base, model = nt.model,
     provider = nt.provider })
   if not row then return nil, code, why end
-  local res = M._opened(row, code, { prompt = text, approvals = "park" })
+  local res = M._opened(row, code, { prompt = text, approvals = "park", decorate = decorate })
   return { thread_id = row.id, created = true, turn = res and res.turn, turn_error = res and res.turn_error }
 end
 
@@ -1214,7 +1220,7 @@ local function routes(C)
             -- the first prompt waits for the bootstrap, then runs (unless setup failed)
             if has_text and r then
               local cur = TS().get(full.id)
-              if cur then M.prompt_thread(cur, text, { approvals = b.approvals }) end
+              if cur then M.prompt_thread(cur, text, { approvals = b.approvals, decorate = b.decorate }) end
             end
           end })
       end)
@@ -1225,7 +1231,7 @@ local function routes(C)
       end
     end
     if has_text then
-      local st, body = M.prompt_thread(full, text, { approvals = b.approvals })
+      local st, body = M.prompt_thread(full, text, { approvals = b.approvals, decorate = b.decorate })
       local okj, decoded = pcall(json.decode, body)
       if st == 202 and okj then res.turn = decoded.turn
       else res.turn_error = okj and decoded or { error = body } end
