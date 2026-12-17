@@ -39,9 +39,12 @@ local function sh(cmd) local p = io.popen(cmd .. " 2>&1"); local s = p:read("a")
 local function sleep(s) os.execute("sleep " .. s) end
 
 local cwd = (io.popen("pwd"):read("l"))
-local root = string.format("/tmp/gd-tclm-%d", math.random(1, 1e8))
+-- the scratch root under TMPDIR, and every process this test starts, are
+-- gone at the end, pass, fail or killed (BMUX-256)
+local SG = dofile("tests/scratch_guard.lua")("tclm")
+local root = SG.root
 sys.mkdir_p(root .. "/home"); sys.mkdir_p(root .. "/bh")
-os.execute(string.format("chmod 700 %q %q %q", root, root .. "/home", root .. "/bh"))
+os.execute(string.format("chmod 700 %q %q", root .. "/home", root .. "/bh"))
 local env = string.format("env -u BOGGART_SERVE_TOKEN -u BOGGART_SERVE_SOCKET -u BOGGART_SERVE_URL "
   .. "-u BOGGART_HEADLESS_POLICY HOME=%q BOGGART_HOME=%q GIT_CONFIG_NOSYSTEM=1 "
   .. "GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t "
@@ -89,17 +92,14 @@ local pid
 local log = root .. "/serve.log"
 local function stop_serve()
   if not pid then return end
-  os.execute(string.format("kill -TERM %d 2>/dev/null", pid))
-  local waited = 0
-  while waited < 80 and os.execute(string.format("kill -0 %d 2>/dev/null", pid)) do sleep(0.1); waited = waited + 1 end
-  os.execute(string.format("kill -KILL %d 2>/dev/null", pid))
+  SG.stop(pid)
   pid = nil
 end
 
 local result_ok, err = xpcall(function()
   local p = io.popen(string.format("(cd %q && exec %s %q serve --port 0 --model claude-test-local >>%q 2>&1 </dev/null) & echo $!",
     root, env, bin, log), "r")
-  pid = tonumber(p:read("l")); p:close()
+  pid = SG.track(p:read("l")); p:close()
   ck(wait_for(function() return (read_file(log) or ""):match("token file: ") end, 200), "serve up [" .. oneline(read_file(log)) .. "]")
 
   local rc, out, e = cli("new --title modes --mode bogus")
@@ -138,8 +138,9 @@ local result_ok, err = xpcall(function()
 
   -- a question answered by a second CLI call
   local bo, be, brc = root .. "/bg.out", root .. "/bg.err", root .. "/bg.rc"
-  os.execute(string.format("(cd %q && %s %q thread prompt %s ask me >%q 2>%q </dev/null; echo $? >%q) &",
-    repo, env, bin, id, bo, be, brc))
+  local bgp = io.popen(string.format("(cd %q && %s %q thread prompt %s ask me >%q 2>%q </dev/null; echo $? >%q) "
+    .. ">/dev/null 2>&1 & echo $!", repo, env, bin, id, bo, be, brc), "r")
+  SG.track(bgp:read("l")); bgp:close()
   local listed = wait_for(function()
     local _, o2 = cli("questions " .. id)
     return o2:find("Which colour?", 1, true) and o2
@@ -159,9 +160,15 @@ stop_serve()
 os.execute(string.format("curl -s --max-time 5 http://127.0.0.1:%d/quit >/dev/null 2>&1", mport or 0))
 srv:close()
 if not result_ok then fails = fails + 1; io.write("  FAIL: error: ", tostring(err), "\n") end
+if fails > 0 then
+  -- the root goes with the test: show the serve's log before it does
+  local slog = read_file(root .. "/serve.log") or ""
+  io.write("---- serve log (tail)\n", slog:sub(-4000), "\n")
+end
+for _, problem in ipairs(SG.finish()) do fails = fails + 1; io.write("  FAIL: left behind: ", problem, "\n") end
 if fails == 0 then
   io.write("ok  thread_cli_modes: mode, plan, accept, questions and answer from the CLI\n")
   os.exit(0)
 end
-io.write(string.format("FAIL thread_cli_modes: %d check(s) failed (logs in %s)\n", fails, root))
+io.write(string.format("FAIL thread_cli_modes: %d check(s) failed\n", fails))
 os.exit(1)
