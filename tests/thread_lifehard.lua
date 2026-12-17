@@ -308,8 +308,10 @@ local result_ok, result_err = xpcall(function()
   io.write(string.format("thread_lifehard: gc with slow git took %d ms; %d loop ticks, longest gap %d ms\n",
     g_ms, ticks, max_gap))
   -- with the C git.run the whole pass is one gap; off the loop the longest
-  -- gap is one scheduler turn
-  ok(ticks >= 20 and max_gap < 1000 and max_gap * 3 < g_ms, string.format(
+  -- gap is one scheduler turn. The bound is relative to the pass: on a loaded
+  -- machine (load 200+) one turn can exceed a second, while a blocking pass
+  -- would still be a single gap about as long as g_ms (BMUX-280)
+  ok(ticks >= 20 and max_gap * 3 < g_ms, string.format(
     "the loop kept turning meanwhile: %d ticks, longest gap %d ms of %d ms", ticks, max_gap, g_ms))
 
   -- ---- BMUX-237/258: nothing starts in a thread while gc removes it -------------------
