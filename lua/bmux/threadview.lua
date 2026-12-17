@@ -44,6 +44,11 @@ function M.rows(threads)
         removed = diff and math.tointeger(num(diff.removed)),
         pr = type(pr) == "table" and { number = math.tointeger(num(pr.number)), url = str(pr.url), state = str(pr.state) } or nil,
         prs = #prs,
+        -- BMUX-194/195/197: the thread's own mode (nil: the serve's), the mode
+        -- its turns run in, its plan's state, its open questions
+        mode = str(t.perm_mode), effective_mode = str(t.effective_mode),
+        plan = type(t.plan) == "table" and str(t.plan.state) or nil,
+        questions = math.tointeger(num(t.pending_questions) or 0) or 0,
       }
       local state = row.turn == "running" and "running" or row.turn == "queued" and "queued" or row.state
       row.glyph = M.GLYPH[state] or (state == "queued" and "~") or " "
@@ -51,6 +56,8 @@ function M.rows(threads)
       if row.turn then b[#b + 1] = row.turn end
       if row.op then b[#b + 1] = row.op .. "..." end
       if row.pending > 0 then b[#b + 1] = "!" .. row.pending end
+      if row.questions > 0 then b[#b + 1] = "?" .. row.questions end
+      if row.plan == "proposed" then b[#b + 1] = "plan" end
       if row.files then b[#b + 1] = "+" .. (row.added or 0) .. " -" .. (row.removed or 0) end
       if row.dirty then b[#b + 1] = "*" end
       if row.pr and row.pr.number then b[#b + 1] = "#" .. row.pr.number end
@@ -75,9 +82,12 @@ function M.row_text(row, width)
   return head .. title .. string.rep(" ", math.max(0, room - cells(title) - cells(tail))) .. tail
 end
 
--- detail_text(row, width): the second line, branch and state.
+-- detail_text(row, width): the second line, branch, state and mode (the
+-- serve's mode in parentheses when the thread has none of its own).
 function M.detail_text(row, width)
-  local s = "  " .. row.branch .. "  " .. row.state .. (row.pr and row.pr.url and ("  " .. row.pr.url) or "")
+  local mode = row.mode or (row.effective_mode and ("(" .. row.effective_mode .. ")"))
+  local s = "  " .. row.branch .. "  " .. row.state .. (mode and ("  " .. mode) or "")
+    .. (row.pr and row.pr.url and ("  " .. row.pr.url) or "")
   return take(s, width)
 end
 
@@ -223,6 +233,23 @@ function M.turn_lines(log)
     elseif name == "permission:resolved" then
       push("  approval " .. tostring(d.decision or "?") .. (d.reason and (" (" .. tostring(d.reason) .. ")") or ""), "meta")
     elseif name == "thread:approval_expired" then push("  approval expired: " .. tostring(d.reason or ""), "error")
+    elseif name == "question:asked" then
+      push("? " .. tostring(d.prompt or "question") .. "  (? answers)", "ask")
+      for _, o in ipairs(type(d.options) == "table" and d.options or {}) do
+        push("    " .. tostring(o.key or "?") .. ") " .. tostring(o.label or ""), "ask")
+      end
+    elseif name == "question:answered" then
+      local a = type(d.answer) == "table" and (tostring(d.answer.key) .. ") " .. tostring(d.answer.label))
+        or (str(d.text) and ("\"" .. d.text .. "\"")) or "dismissed"
+      push("  answered: " .. a, "meta")
+    elseif name == "question:expired" then push("  question expired: " .. tostring(d.reason or ""), "error")
+    elseif name == "thread:mode" then
+      push("-- mode " .. tostring(str(d.mode) or ("serve " .. tostring(d.effective or "?")))
+        .. (str(d.why) and (" (" .. d.why .. ")") or ""), "meta")
+    elseif name == "thread:plan" then
+      if d.state == "proposed" then
+        push("-- plan proposed  (y accepts, N rejects)", "git")
+      else push("-- plan " .. tostring(d.state or "?"), "meta") end
     elseif name == "thread:committed" then
       local r = type(d.result) == "table" and d.result or {}
       push("-- committed " .. tostring(r.sha or ""):sub(1, 12) .. " on " .. tostring(r.branch or ""), "git")

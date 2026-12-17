@@ -92,6 +92,27 @@ function Client:decide_inbox(item_id, decision, callback)
   end
   return self:request('POST', '/approvals/' .. item_id:gsub(':', '%%3A'), { decision = decision }, callback)
 end
+-- BMUX-194/195/197: mode, plan, questions.
+function Client:mode(id, mode, callback)
+  if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/mode', { mode = mode }, callback) end
+end
+function Client:plan(id, text, callback)
+  if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/plan', { text = text, approvals = 'park' }, callback) end
+end
+function Client:get_plan(id, callback) if need(id, callback) then return self:request('GET', '/threads/' .. id .. '/plan', nil, callback) end end
+function Client:decide_plan(id, accept, callback)
+  if need(id, callback) then
+    return self:request('POST', '/threads/' .. id .. '/plan/' .. (accept and 'accept' or 'reject'), { approvals = 'park' }, callback)
+  end
+end
+function Client:questions(id, callback) if need(id, callback) then return self:request('GET', '/threads/' .. id .. '/questions', nil, callback) end end
+function Client:answer(id, question_id, answer, callback)
+  if not need(id, callback) then return end
+  if type(question_id) ~= 'string' or #question_id > 128 or not question_id:match('^[%w_%-:%.]+$') then
+    callback({ kind = 'request', message = 'invalid question id' }); return
+  end
+  return self:request('POST', '/threads/' .. id .. '/questions/' .. question_id:gsub(':', '%%3A'), answer, callback)
+end
 function Client:commit(id, message, callback)
   if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/commit', { message = message, confirm = true }, callback) end
 end

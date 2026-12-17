@@ -1792,6 +1792,13 @@ if(NOT WIN32)
       sh tests/bmux_threads_tmux.sh $<TARGET_FILE:boggart>
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(bmux_threads_tmux PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+  # modes, plan and questions in the bmux threads home through tmux
+  # (BMUX-194, BMUX-195, BMUX-197)
+  add_test(NAME bmux_thread_modes_tmux
+    COMMAND ${CMAKE_COMMAND} -E env ${_tops_env}
+      sh tests/bmux_thread_modes_tmux.sh $<TARGET_FILE:boggart>
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(bmux_thread_modes_tmux PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
   # the approval inbox in the bmux cTUI through tmux: two pending asks from two
   # threads (one parked before a serve restart), a approves, r denies (BMUX-164)
   add_test(NAME bmux_inbox_tmux

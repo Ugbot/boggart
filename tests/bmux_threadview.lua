@@ -134,6 +134,36 @@ local path, hunk, hat = View.hunk_at(tl, at)
 eq(path, 't1.txt', 'the match is in t1.txt')
 eq(hunk, '@@ -0,0 +1 @@', 'in its hunk')
 eq(hat, at - 1, 'whose header is the line above')
+-- BMUX-194/195/197: mode, plan and questions on the row and in the turn pane
+local mrows = View.rows({
+  { id = 't_aa', title = 'm', state = 'idle', branch = 'b', perm_mode = 'edits', effective_mode = 'edits',
+    plan = { state = 'proposed' }, pending_questions = 1 },
+  { id = 't_bb', title = 'n', state = 'idle', branch = 'c', perm_mode = json.null, effective_mode = 'smart',
+    plan = json.null, pending_questions = 0 },
+})
+eq(table.concat(mrows[1].badges, ' '), '?1 plan', 'badges: an open question and a proposed plan')
+ck(View.detail_text(mrows[1], 60):find('idle  edits', 1, true), 'detail shows the thread mode: ' .. View.detail_text(mrows[1], 60))
+ck(View.detail_text(mrows[2], 60):find('idle  (smart)', 1, true), 'detail shows the serve mode in parentheses')
+eq(mrows[2].mode, nil, 'a null mode is no mode')
+local ql = View.turn_lines({
+  { event = 'question:asked', data = { prompt = 'Which?', options = { { key = 'a', label = 'red' }, { key = 'b', label = 'blue' } } } },
+  { event = 'question:answered', data = { answer = { key = 'b', label = 'blue' } } },
+  { event = 'question:expired', data = { reason = 'timeout' } },
+  { event = 'thread:mode', data = { mode = 'plan', why = 'plan turn' } },
+  { event = 'thread:plan', data = { state = 'proposed' } },
+  { event = 'thread:plan', data = { state = 'accepted' } },
+})
+local qt = {}
+for _, l in ipairs(ql) do qt[#qt + 1] = l.text end
+local qs = table.concat(qt, '\n')
+ck(qs:find('? Which?  (? answers)', 1, true) and qs:find('    b) blue', 1, true), 'a question and its options: ' .. qs)
+ck(qs:find('answered: b) blue', 1, true), 'the answer')
+ck(qs:find('question expired: timeout', 1, true), 'an expiry')
+ck(qs:find('-- mode plan (plan turn)', 1, true), 'a mode change')
+ck(qs:find('plan proposed  (y accepts, N rejects)', 1, true) and qs:find('-- plan accepted', 1, true), 'plan states')
+eq(require('bmux.tuithreads').answer_body('B').key, 'b', 'a lone letter answers with that option')
+eq(require('bmux.tuithreads').answer_body('green please').text, 'green please', 'words answer as text')
+ck(require('bmux.tuithreads').answer_body('  ').cancel, 'an empty answer dismisses')
 
 if fails > 0 then io.write('bmux_threadview: ', fails, ' failure(s)\n'); os.exit(1) end
 io.write('bmux_threadview: ok\n')

@@ -2,7 +2,9 @@
 -- BTEAM-54): a thread sidebar, the selected thread's live turn pane, a diff
 -- panel, approvals answered inline, commit / push / pull request with a
 -- confirmation, and a turn list (the per-turn checkpoints) with revert
--- (BMUX-140, BMUX-145). Every action is one threads/1 route on the server
+-- (BMUX-140, BMUX-145), the thread's permission mode, plan mode with accept
+-- and reject, and the agent's questions answered inline (BMUX-194, BMUX-195,
+-- BMUX-197). Every action is one threads/1 route on the server
 -- (bmux.threadclient); rows and lines come from bmux.threadview, which Studio
 -- can paint as well. Keys are listed in docs/bmux-ctui.md.
 local Client = require 'bmux.threadclient'
@@ -293,7 +295,8 @@ function UI:move_turn(row, delta)
 end
 
 local REFRESH = { ['permission:ask'] = true, ['permission:resolved'] = true, ['tool:result'] = true,
-  ['file:write'] = true, ['file:edit'] = true }
+  ['file:write'] = true, ['file:edit'] = true, ['question:asked'] = true, ['question:answered'] = true,
+  ['question:expired'] = true, ['question:resolved'] = true }
 function UI:event(e)
   local id = type(e) == 'table' and e.thread_id
   if type(id) ~= 'string' then return end
@@ -563,6 +566,81 @@ function UI:decide(row, decision)
   end)
 end
 
+-- ---- mode, plan, questions (BMUX-194, BMUX-195, BMUX-197) ------------------------
+local MODES = 'auto, edits, smart, manual, chat, plan, process'
+function UI:set_mode(row)
+  self:edit('Mode for ' .. row.title .. ' (' .. MODES .. ')', function(text)
+    local mode = text:match('^%s*(%S+)%s*$')
+    self.editor = nil
+    if not mode then return end
+    self.client:mode(row.id, mode, function(why, value)
+      if self.closed then return end
+      if why then self:note('Mode refused: ' .. problem_text(why)); return end
+      local m = type(value) == 'table' and value.mode
+      self:note('Mode ' .. (type(m) == 'string' and m or ('serve ' .. tostring(value and value.effective))))
+      self:refresh()
+    end)
+  end, row.mode or 'process')
+end
+
+function UI:plan(row)
+  self:edit('Plan in ' .. row.title .. ' (a read-only turn that ends in a plan)', function(text)
+    if not text:find('%S') then return end
+    self.editor = nil
+    self.client:plan(row.id, text, function(why)
+      if self.closed then return end
+      if why then self:note('Plan refused: ' .. problem_text(why)); return end
+      local log = self.logs[row.id] or {}; self.logs[row.id] = log
+      log[#log + 1] = { event = 'local:prompt', data = { text = '[plan] ' .. text } }
+      self.pane = 'turn'; self.scroll[row.id .. ':turn'] = nil
+      self:note('Plan turn queued in ' .. row.title); self:refresh()
+    end)
+  end)
+end
+
+function UI:decide_plan(row, accept)
+  self.client:decide_plan(row.id, accept, function(why, value)
+    if self.closed then return end
+    if why then self:note((accept and 'Accept' or 'Reject') .. ' refused: ' .. problem_text(why)); return end
+    local m = type(value) == 'table' and value.mode
+    self:note((accept and 'Plan accepted; running it in ' or 'Plan rejected; back to ')
+      .. (type(m) == 'string' and m or ('serve ' .. tostring(value and value.effective))))
+    self.pane = 'turn'; self:refresh()
+  end)
+end
+
+local function answer_body(text)
+  text = tostring(text or ''):match('^%s*(.-)%s*$')
+  if text == '' then return { cancel = true } end
+  if #text == 1 and text:match('^%w$') then return { key = text:lower() } end
+  return { text = text }
+end
+M.answer_body = answer_body
+
+function UI:answer(row)
+  self.client:questions(row.id, function(why, value)
+    if self.closed then return end
+    if why then self:note('Questions: ' .. problem_text(why)); return end
+    local qn = type(value) == 'table' and type(value.questions) == 'table' and value.questions[1]
+    if not qn then self:note('No open question'); self:refresh(); return end
+    local opts = {}
+    for _, o in ipairs(type(qn.options) == 'table' and qn.options or {}) do
+      opts[#opts + 1] = tostring(o.key) .. ') ' .. tostring(o.label)
+    end
+    self:edit('? ' .. tostring(qn.prompt or '') .. '   ' .. table.concat(opts, '  ')
+      .. (qn.allow_input and '   (a letter, or your own words)' or ''), function(text)
+      self.editor = nil
+      self.client:answer(row.id, qn.id, answer_body(text), function(e2, v2)
+        if self.closed then return end
+        if e2 then self:note('Answer refused: ' .. problem_text(e2)); return end
+        local a = type(v2) == 'table' and type(v2.answer) == 'table' and (v2.answer.key .. ') ' .. tostring(v2.answer.label))
+          or (type(v2) == 'table' and v2.text) or 'dismissed'
+        self:note('Answered: ' .. tostring(a)); self:refresh()
+      end)
+    end)
+  end)
+end
+
 function UI:commit(row)
   self:edit('Commit message for ' .. row.branch, function(message)
     if not message:find('%S') then self:note('A commit needs a message'); return end
@@ -710,6 +788,13 @@ function UI:actions(row)
     add('a', 'Approve', function() self:decide(row, 'approve') end)
     add('r', 'Deny', function() self:decide(row, 'deny') end)
   end
+  if row.questions and row.questions > 0 then add('?', 'Answer', function() self:answer(row) end) end
+  if row.plan == 'proposed' and not row.turn then
+    add('y', 'Accept plan', function() self:decide_plan(row, true) end)
+    add('N', 'Reject plan', function() self:decide_plan(row, false) end)
+  end
+  add('m', 'Mode', function() self:set_mode(row) end)
+  add('L', 'Plan', function() self:plan(row) end)
   add('Tab', self.pane == 'turn' and 'Diff' or self.pane == 'diff' and 'Turns' or 'Turn', function() self:next_pane() end)
   if self.pane == 'turns' then
     out[2] = { key = 'R', text = 'Revert', run = function() self:revert(row) end }
@@ -718,7 +803,8 @@ function UI:actions(row)
   add('P', 'Push', function() self:push(row) end)
   add('o', 'Pull request', function() self:pull_request(row) end)
   add('x', 'Remove', function() self:remove(row) end)
-  add('L', 'Clean up landed', function() self:cleanup(row) end)
+  -- X, not L: L is Plan (BMUX-195)
+  add('X', 'Clean up landed', function() self:cleanup(row) end)
   return out
 end
 
@@ -874,7 +960,7 @@ function UI:draw(tc, w, h)
   label(tc, 0, h - 1, self.confirm and self.confirm.text or self.message
     or (self.pane == 'turns' and '[ ] pick a turn | Enter/d its diff | R revert to it | Tab turn | j/k thread | q close'
     or self.pane == 'diff' and 'm mode (' .. self.dmode .. ') | < > step turn/commit | [ ] file | / find | Tab turns | j/k thread | q close'
-    or 'j/k select | Enter turn | Tab diff | t turns | p prompt | a/r approve/deny | I inbox | c commit | P push | o PR | n new | q close'), w, COLORS.ask)
+    or 'j/k select | Enter turn | Tab diff | t turns | p prompt | L plan | m mode | a/r approve/deny | ? answer | I inbox | c commit | P push | o PR | X clean up | n new | q close'), w, COLORS.ask)
   if self.editor then self:draw_editor(tc, w, h); return end
   if self.inbox_open then tc.clear(); self:draw_inbox(tc, w, h); return end
   -- actions line
@@ -893,6 +979,13 @@ function UI:draw(tc, w, h)
       .. (ask and (tostring(ask.tool or '?') .. ' ' .. tostring(ask.summary or '')) or 'loading...') .. '  a approve  r deny'
     label(tc, 0, body_bottom, string.rep(' ', w), w, nil, '3b2a14')
     label(tc, 0, body_bottom, text, w, COLORS.ask, '3b2a14', { bold = true })
+    body_bottom = body_bottom - 1
+  end
+  -- the question bar (BMUX-197)
+  if row and row.questions and row.questions > 0 then
+    local text = '? ' .. row.questions .. ' question' .. (row.questions == 1 and '' or 's') .. ' from the agent  ? answer'
+    label(tc, 0, body_bottom, string.rep(' ', w), w, nil, '14283b')
+    label(tc, 0, body_bottom, text, w, COLORS.prompt, '14283b', { bold = true })
     body_bottom = body_bottom - 1
   end
   -- narrow: the list alone, or (after Enter) the pane alone

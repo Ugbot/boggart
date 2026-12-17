@@ -135,6 +135,10 @@ ask.
 | `n` | New thread: title, repository (absolute path), base (blank: HEAD) |
 | `p` | Prompt the thread; its asks park for you to answer |
 | `a` / `r` | Approve / deny the oldest parked ask |
+| `m` | Set the thread's permission mode (`auto`, `edits`, `smart`, `manual`, `chat`, `plan`, `process`); the sidebar shows it, in parentheses when it is the serve's |
+| `L` | Plan: a read-only turn that ends in a plan (the row shows `plan`) |
+| `y` / `N` | Accept the proposed plan (back to the earlier mode; a turn carries it out) / reject it |
+| `?` | Answer the agent's open question: a letter picks an option, words answer in your own words |
 | `I` | Open the approval inbox: every pending ask across threads, serve jobs and Fleet agents |
 | `i` | Cancel the thread's queued or running turn |
 | Tab / `d` | Cycle turn, diff and turns; `d` reloads the diff |
@@ -151,6 +155,8 @@ ask.
 | `P` | Push the branch to origin, `y` to confirm (never the default branch) |
 | `o` | Push and open a pull request with `gh` (blank title: first commit subject), `y` to confirm |
 | `x` | Remove the thread (worktree removed, branch kept); a dirty worktree asks you to type `yes` |
+| `X` | Clean up the thread if it has landed (worktree and branch removed, refs kept at `refs/boggart/archive/<id>`), `y` to confirm; an unlanded thread is refused |
+| `G` | GC: clean up every landed thread and old job worktree, `y` to confirm |
 | `R` | Outside the turn list: reconnect the thread feed and refetch the list |
 | Escape / `q` | Close Threads (narrow: back to the list first) |
 
