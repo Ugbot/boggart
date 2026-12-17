@@ -1,0 +1,301 @@
+-- threadkids.lua -- child threads: what a thread turn spawns (BMUX-206, BMUX-148).
+--
+-- A sub-agent spawned while a thread's turn runs is a thread of its own: a
+-- row in threadstore with parent_thread set to the spawning thread (or, for a
+-- grandchild, to its parent agent's child thread), its session_id the agent's
+-- conversation, and meta.child saying who it is and how it ended. Every
+-- surface lists it from the parent (GET /threads/:id/children) and its events,
+-- history and approvals go to it by its own id.
+--
+-- spawn{worktree = true} gives the child a managed worktree and branch of its
+-- own, cut from the parent's HEAD (BMUX-148). The child's file tools and bash
+-- then work in that root (thread.agent_opts), its permission state's
+-- workspace is that root, and the parent thread's workspace is widened by
+-- that root alone, so the parent's guard does not ask about a child writing
+-- in its own tree. When the child finishes its changes are committed on its
+-- branch; a child that changed nothing gives its worktree and branch back.
+--
+-- Lifetime. A child lives inside its parent's turn: when the turn ends,
+-- is cancelled or the serve stops, every child still running is stopped
+-- (serveloop.kill_turn) and its row says so. A child never outlives the work
+-- that asked for it, so no worktree is left without a row and no process
+-- without an owner. A row whose agent is not alive in this process (a serve
+-- that died mid-turn) reads as "interrupted".
+local M = {}
+
+M.by_agent = {}       -- agent id -> kid {agent_id, thread_id, parent_thread, name, workdir}
+M.by_thread = {}      -- child thread id -> kid
+
+local function TS() return require("threadstore") end
+local function emit(name, data)
+  if bog and bog.events and bog.events.emit then pcall(bog.events.emit, name, data) end
+end
+local function log(s) if bog and bog.log then pcall(bog.log, s) end end
+
+-- The first line of a task, short enough for a title.
+local function headline(s)
+  s = tostring(s or ""):match("^%s*([^\n]*)") or ""
+  if #s > 60 then s = s:sub(1, 57) .. "..." end
+  return s
+end
+
+-- The thread a spawn from `parent_agent` belongs under: that agent's own child
+-- thread when it is a child, else the thread the running turn is bound to.
+function M.parent_thread_for(parent_agent)
+  local k = parent_agent ~= nil and M.by_agent[parent_agent]
+  if k then return k.thread_id end
+  local tops = package.loaded.threadops
+  if type(tops) == "table" and type(tops.current) == "function" then
+    local ok, id = pcall(tops.current)
+    if ok and type(id) == "string" and id ~= "" then return id end
+  end
+  return nil
+end
+
+local function git1(dir, args)
+  local okg, out, code = pcall(function()
+    return require("ship").git_any(dir, args)
+  end)
+  if not okg then return nil end
+  if code ~= 0 or type(out) ~= "string" then return nil end
+  return (out:gsub("%s+$", ""))
+end
+
+-- prepare(p) -> kid | nil (no thread: not a child thread) | nil, why
+-- Called by thread.spawn before the agent exists. p.worktree asks for a tree
+-- of its own; that needs a parent thread with a repository.
+function M.prepare(p)
+  p = p or {}
+  local parent = M.parent_thread_for(p.parent_id)
+  if not parent then
+    if p.worktree then return nil, "worktree = true needs a thread: spawn it from a thread's turn" end
+    return nil
+  end
+  local okg, prow = pcall(TS().get, parent)
+  if not okg or not prow then
+    if p.worktree then return nil, "the parent thread " .. tostring(parent) .. " is gone" end
+    return nil
+  end
+  local name = (type(p.name) == "string" and p.name ~= "" and p.name) or p.agent or "agent"
+  local title = name .. ": " .. headline(p.task)
+  local meta = { child = { name = name, agent = p.agent, task = tostring(p.task or ""):sub(1, 2000),
+    parent_agent = p.parent_id ~= nil and tostring(p.parent_id) or nil, started = os.time(),
+    outcome = "running", worktree = p.worktree == true or nil } }
+  local row, why
+  if p.worktree then
+    local src = prow.cwd or prow.repo
+    if not (prow.repo and src and sys.stat(src) == "dir") then
+      return nil, "worktree = true needs the parent thread's repository; " .. tostring(parent) .. " has none"
+    end
+    -- the parent's HEAD: its committed work, not its uncommitted edits
+    local head = git1(src, { "rev-parse", "--verify", "-q", "HEAD" })
+    if not head then return nil, "the parent thread's checkout has no HEAD" end
+    meta.child.base_note = "cut from the parent's HEAD; its uncommitted changes are not in the child's tree"
+    row, why = TS().create_worktree{ repo = prow.repo, title = title, base = head,
+      parent_thread = parent, model = p.model }
+    if not row then return nil, "child worktree: " .. tostring(why) end
+    local merged = type(row.meta) == "table" and row.meta or {}
+    for k, v in pairs(meta) do merged[k] = v end
+    row = TS().set(row.id, { state = "running", meta = merged }) or row
+  else
+    row, why = TS().create{ title = title, parent_thread = parent, state = "running",
+      repo = prow.repo, model = p.model, managed = false, meta = meta }
+    if not row then
+      log("threadkids: child row not created: " .. tostring(why))
+      return nil
+    end
+  end
+  local kid = { thread_id = row.id, parent_thread = parent, name = name,
+    workdir = p.worktree and row.cwd or nil, branch = p.worktree and row.branch or nil,
+    base_sha = row.base_sha }
+  M.by_thread[row.id] = kid
+  return kid
+end
+
+-- The child thread for an agent id, or nil.
+function M.of_agent(id) return id ~= nil and M.by_agent[id] or nil end
+
+-- started(kid, rec): the agent exists; tie the row to its conversation.
+function M.started(kid, rec)
+  if not (kid and rec) then return end
+  kid.agent_id = rec.id
+  M.by_agent[rec.id] = kid
+  rec.child_thread = kid.thread_id
+  local row = TS().get(kid.thread_id)
+  local meta = row and type(row.meta) == "table" and row.meta or {}
+  meta.child = meta.child or {}
+  meta.child.agent_id = rec.id
+  local sid = math.tointeger(rec.id)
+  pcall(TS().set, kid.thread_id, { session_id = sid, meta = meta })
+  row = TS().get(kid.thread_id)
+  emit("thread:child_started", { thread_id = kid.parent_thread, child = M.view(row) })
+  emit("thread:updated", { thread = require("threadops").public(row) })
+end
+
+-- A prepared child whose agent never started (spawn refused it): its row and
+-- any worktree go, so nothing is left behind.
+function M.abandon(kid, why)
+  if not kid then return end
+  M.by_thread[kid.thread_id] = nil
+  if kid.workdir then
+    pcall(TS().discard, kid.thread_id)
+  else
+    local row = TS().get(kid.thread_id)
+    local meta = row and type(row.meta) == "table" and row.meta or {}
+    meta.child = meta.child or {}
+    meta.child.outcome, meta.child.error, meta.child.ended = "failed", tostring(why or "not started"), os.time()
+    pcall(TS().set, kid.thread_id, { state = "done", meta = meta })
+  end
+end
+
+-- Commit what a worktree child changed on its branch; a child that changed
+-- nothing gives its worktree and branch back. -> info table
+local function settle_tree(kid, row, outcome)
+  local info = {}
+  if not (kid.workdir and sys.stat(kid.workdir) == "dir") then return info end
+  local n = TS().dirty_files(kid.workdir) or 0
+  if n > 0 and outcome == "ok" then
+    local r, err = require("ship").commit{ cwd = kid.workdir, thread_id = kid.thread_id,
+      message = row.title .. "\n\nWork of a child thread of " .. tostring(kid.parent_thread)
+        .. " (agent " .. tostring(kid.agent_id) .. ")." }
+    if r then info.commit = r.sha else info.commit_error = tostring(err) end
+  elseif n > 0 then
+    -- stopped part way: the edits stay in the tree, uncommitted, for a person
+    -- to look at (the row keeps the worktree; DELETE /threads/:id removes it)
+    info.uncommitted = n
+  end
+  local base = kid.base_sha or row.base_sha
+  if base then
+    local stat = git1(kid.workdir, { "diff", "--shortstat", base })
+    info.diff_stat = stat ~= "" and stat or nil
+    local count = tonumber(git1(kid.workdir, { "rev-list", "--count", base .. "..HEAD" }) or "")
+    info.commits = count
+  end
+  if (info.commits or 0) == 0 and not info.uncommitted then
+    -- nothing to keep: hand the tree and the branch back
+    local okr, gone = pcall(TS().remove, kid.thread_id, { delete_branch = true, force = true, state = "done" })
+    info.released = okr and gone ~= nil or nil
+  end
+  return info
+end
+
+-- finished(agent_id, outcome, why) -> info | nil. outcome: ok | failed |
+-- cancelled | stopped. Called once per child, from thread._run (ok/failed)
+-- or the actor-stopped handler (cancelled/stopped).
+function M.finished(agent_id, outcome, why)
+  local kid = M.by_agent[agent_id]
+  if not kid or kid.ended then return nil end
+  kid.ended = true
+  M.by_agent[agent_id] = nil
+  M.by_thread[kid.thread_id] = nil
+  M.release_root(kid)
+  local row = TS().get(kid.thread_id)
+  if not row then return nil end
+  local okt, info = pcall(settle_tree, kid, row, outcome)
+  if not okt then
+    log("threadkids: settling child " .. kid.thread_id .. " failed: " .. tostring(info))
+    info = {}
+  end
+  row = TS().get(kid.thread_id) or row
+  local meta = type(row.meta) == "table" and row.meta or {}
+  meta.child = meta.child or {}
+  meta.child.outcome, meta.child.ended = outcome, os.time()
+  meta.child.error = why and tostring(why):sub(1, 2000) or nil
+  for k, v in pairs(info) do meta.child[k] = v end
+  local state = row.state
+  if state == "running" then state = (kid.workdir and info.uncommitted) and "idle" or "done" end
+  pcall(TS().set, kid.thread_id, { state = state, meta = meta })
+  row = TS().get(kid.thread_id) or row
+  emit("thread:child_ended", { thread_id = kid.parent_thread, child = M.view(row) })
+  emit("thread:updated", { thread = require("threadops").public(row) })
+  info.thread_id, info.branch = kid.thread_id, kid.branch
+  return info
+end
+
+-- ---- the workspace of a worktree child (BMUX-148) --------------------------
+-- The parent thread's guard judges every call its children make (its state
+-- is in their chain). A child's own tree is registered under the parent's
+-- worktree, so a write there is inside the parent's workspace too; nothing
+-- else is.
+function M.claim_root(kid)
+  if not (kid and kid.workdir) then return end
+  local prow = TS().get(kid.parent_thread)
+  local pws = prow and prow.cwd
+  if not pws then
+    local tops = package.loaded.threadops
+    pws = tops and tops.current_cwd and tops.current_cwd()
+  end
+  if not pws then return end
+  kid.parent_ws = pws
+  require("perm").add_child_root(pws, kid.workdir)
+end
+function M.release_root(kid)
+  if kid and kid.parent_ws and kid.workdir then
+    pcall(require("perm").remove_child_root, kid.parent_ws, kid.workdir)
+  end
+end
+
+-- ---- views -------------------------------------------------------------------
+-- The child as a client sees it. state is the row's; a running row whose
+-- agent is not alive here reads "interrupted".
+function M.view(row)
+  if type(row) ~= "table" then return nil end
+  local meta = type(row.meta) == "table" and row.meta or {}
+  local c = type(meta.child) == "table" and meta.child or {}
+  local live = M.by_thread[row.id] ~= nil and M.by_thread[row.id].agent_id ~= nil
+  local state = row.state
+  if state == "running" and not live then state = "interrupted" end
+  return { id = row.id, title = row.title, state = state, parent_thread = row.parent_thread,
+    name = c.name, agent = c.agent, agent_id = c.agent_id, task = c.task, outcome = c.outcome,
+    error = c.error, live = live, worktree = row.managed == true or nil, cwd = row.cwd,
+    branch = row.managed and row.branch or nil, commit = c.commit, commits = c.commits,
+    diff_stat = c.diff_stat, uncommitted = c.uncommitted, started = c.started, ended = c.ended,
+    sid = row.session_id ~= nil and tostring(row.session_id) or nil }
+end
+
+-- children(thread_id) -> views, oldest first
+function M.children(tid)
+  local out = {}
+  for _, r in ipairs(TS().list({ parent_thread = tid })) do
+    if type(r.meta) == "table" and type(r.meta.child) == "table" then out[#out + 1] = M.view(r) end
+  end
+  return out
+end
+
+-- Is this row a child thread (made by a spawn)?
+function M.is_child(row)
+  return type(row) == "table" and row.parent_thread ~= nil and type(row.meta) == "table"
+    and type(row.meta.child) == "table"
+end
+
+-- The child whose actor is running now (an ask from it is labelled with its
+-- name, BMUX-206).
+function M.current()
+  local sched = bog and bog.sched
+  local id = sched and sched.current and sched.current()
+  return id ~= nil and M.by_agent[id] or nil
+end
+
+-- Stop one child (POST /threads/<child>/cancel): its actor and everything it
+-- started. -> true | nil, why
+function M.cancel(tid)
+  local kid = M.by_thread[tid]
+  if not (kid and kid.agent_id) then return nil, "the child thread is not running here" end
+  -- the parent may be in await: it gets a failed result now, not at its
+  -- deadline (thread.kill does the same for an operator's kill)
+  local th = package.loaded.thread
+  local rec = th and th.live_recs and th.live_recs[kid.agent_id]
+  if rec and (rec.mailbox or rec.parent_id) ~= nil and rawget(_G, "swarm") and swarm.send then
+    pcall(swarm.send, kid.agent_id, rec.mailbox or rec.parent_id, require("json").encode{
+      kind = "result", from = kid.agent_id, agent = rec.spec_name or "agent", ok = false,
+      text = "(child thread " .. tid .. " cancelled)" })
+  end
+  local ok, err = pcall(require("serveloop").kill_turn, kid.agent_id)
+  if not ok then return nil, tostring(err) end
+  -- the actor-stopped handler records it; make sure, in case the handler is
+  -- not installed (a host that never spawned through thread.spawn)
+  M.finished(kid.agent_id, "cancelled", "cancelled")
+  return true
+end
+
+return M

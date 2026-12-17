@@ -27,6 +27,22 @@ local function clamp(s)
     .. s:sub(#s - tail + 1)
 end
 
+-- The caller's mailbox. A spawned agent's actor id is its numeric agent id,
+-- which is its mailbox. A serve turn runs as the actor "serve:turn:<job>"
+-- (serveloop): a string, which swarm mailboxes do not take, so before this
+-- every await in a thread's turn failed with "number expected, got string"
+-- and every child's result went nowhere. Its mailbox is its session's id --
+-- the id its children's rows already name as their parent.
+-- -> mailbox id, true when the actor itself is that id (it can yield "recv")
+function M.mailbox()
+  local id = bog.sched.current()
+  if type(id) == "number" then return id, true end
+  local okS, S = pcall(function() return bog.active_session and bog.active_session() end)
+  local sid = okS and type(S) == "table" and math.tointeger(S.id) or nil
+  if sid then return sid, false end
+  return id, true
+end
+
 local defs = {}
 
 defs.spawn = {
@@ -51,6 +67,8 @@ defs.spawn = {
       perms = { type = "object", description = "a permission profile for this child alone: {bash={[\"git *\"]=\"allow\",[\"*\"]=\"deny\"}, edit={[\"src/**\"]=\"allow\"}}. It can only NARROW what this run already permits, never widen it -- use it to make a reviewer read-only." },
       budget = { type = "integer", description = "output-token budget for this child. Exceeding it stops the child and reports failure, so a runaway worker cannot spend the whole run." },
       fork = { type = "boolean", description = "start the child from a copy of your conversation (your system prompt, tools, model, effort, limits and permission profile) instead of a blank one; it gets `task` as its next message. Default false. Cannot be combined with `agent` or `skills` (they would change the prompt), and a forked child cannot fork again." },
+      worktree = { type = "boolean", description = "give the child its own git worktree and branch, cut from your thread's HEAD (only inside a thread's turn): it edits there, never in your checkout, and what it changed is committed on its branch when it finishes (the result names the branch and the diff stat). Use it for children that edit in parallel." },
+      name = { type = "string", description = "a short name for the child, shown on its thread and on its approvals" },
     },
     required = { "task" },
   },
@@ -82,26 +100,90 @@ defs.spawn = {
           .. "Spawn without fork, or do this work yourself."
       end
     end
-    local id = bog.thread.spawn{
+    local worktree = a.worktree
+    if worktree == nil and M.worktree_default() and M.edit_capable(a) then
+      -- swarm worktree default: only a child that can edit gets a tree; a
+      -- reader shares the parent's checkout
+      local kids = require("threadkids")
+      worktree = kids.parent_thread_for(bog.sched.current()) ~= nil or nil
+    end
+    local okc, id = pcall(bog.thread.spawn, {
       task = a.task, agent = a.agent, model = a.model, skills = a.skills,
       deliverables = a.deliverables, verify = a.verify, effort = a.effort,
       schema = a.schema, budget = a.budget, perms = a.perms, fork = fork or nil,
-      parent_id = bog.sched.current(),
-    }
+      parent_id = bog.sched.current(), mailbox = (M.mailbox()), worktree = worktree == true or nil,
+      name = type(a.name) == "string" and a.name or nil,
+    })
+    if not okc then return "Tool error: [validation_error] " .. tostring(id) end
+    local kid = require("threadkids").of_agent(id)
+    if kid then
+      return json.encode{ spawned = id, thread = kid.thread_id, branch = kid.branch, worktree = kid.workdir }
+    end
     return json.encode{ spawned = id }
   end,
 }
 
+-- Every wait has a deadline (ben-2026-11-25-1): await gives up after
+-- timeout_s (default BOGGART_AWAIT_TIMEOUT, 1800 s; at most a day) and says
+-- which agents have not reported. They keep running; awaiting them again
+-- waits again.
+M.AWAIT_DEFAULT = 1800
+M.AWAIT_MAX = 24 * 3600
+function M.await_timeout(v)
+  local n = tonumber(v)
+  if not (n and n == n and n > 0) then
+    n = tonumber(os.getenv("BOGGART_AWAIT_TIMEOUT") or "")
+    if not (n and n == n and n > 0) then n = M.AWAIT_DEFAULT end
+  end
+  return math.min(n, M.AWAIT_MAX)
+end
+
+-- spawn's worktree default (BOGGART_SPAWN_WORKTREE=1): edit-capable children
+-- of a thread turn get their own worktree unless the call says otherwise.
+function M.worktree_default()
+  local v = os.getenv("BOGGART_SPAWN_WORKTREE")
+  return v == "1" or v == "true" or v == "on"
+end
+
+-- Can a child spawned with these arguments change files? Its skills' tool
+-- set (none named: the whole registry) holds write, edit or bash, and its
+-- permission profile does not deny every edit.
+function M.edit_capable(a)
+  local skills = a.skills
+  if a.agent and bog.agents and bog.agents.load then
+    local spec = bog.agents.load(a.agent) or {}
+    skills = skills or spec.skills
+  end
+  if type(skills) == "table" and #skills > 0 and bog.skills and bog.skills.resolve then
+    local ok, _, allow = pcall(bog.skills.resolve, skills)
+    if ok and type(allow) == "table" and next(allow) ~= nil
+        and not (allow.write or allow.edit or allow.bash) then
+      return false
+    end
+  end
+  local perms = type(a.perms) == "table" and a.perms or nil
+  if perms then
+    local function denies_all(t) return type(t) == "table" and (t["*"] == "deny" or t["**"] == "deny") end
+    local function denies(v) return v == "deny" or denies_all(v) end
+    if denies(perms.edit) and denies(perms.write) and denies(perms.bash) then return false end
+    if denies(perms.edit) and perms.write == nil and denies(perms.bash) then return false end
+  end
+  return true
+end
+
 defs.await = {
   description = "Wait for spawned sub-agents to finish and return their results. Pass the ids "
-    .. "returned by spawn. Blocks (cooperatively) until every id has reported.",
+    .. "returned by spawn. Blocks (cooperatively) until every id has reported, or until "
+    .. "timeout_s (default 1800) passes: then it returns what has arrived and names the "
+    .. "agents still running.",
   input_schema = {
     type = "object",
-    properties = { ids = { type = "array" } },
+    properties = { ids = { type = "array" },
+      timeout_s = { type = "number", description = "give up after this many seconds (default 1800)" } },
     required = { "ids" },
   },
   run = function(a)
-    local self = bog.sched.current()
+    local self, own = M.mailbox()
     local pending, count = {}, 0
     for _, id in ipairs(a.ids or {}) do
       local n = tonumber(id)
@@ -109,6 +191,23 @@ defs.await = {
     end
     if count == 0 then return "Tool error: await requires a non-empty 'ids' array" end
     local results = {}
+    local limit = M.await_timeout(a.timeout_s)
+    local deadline = os.time() + limit
+    -- a recv-blocked actor runs only when mail arrives: at the deadline a
+    -- tick to itself wakes it
+    local uv = require("uv")
+    local timer = own and uv.new_timer and uv.new_timer() or nil
+    if timer then
+      uv.timer_start(timer, math.floor(limit * 1000) + 50, 0, function()
+        pcall(swarm.send, self, self, json.encode{ kind = "await_tick" })
+        pcall(uv.close, timer)
+      end)
+      -- unref'd: the deadline never keeps a loop alive on its own (a driver
+      -- sleeping in uv.run("once") still returns at once when nothing else is
+      -- pending); in a serve the listener keeps the loop turning and it fires
+      if uv.unref then pcall(uv.unref, timer) end
+    end
+    local timed_out = false
     while next(pending) do
       while true do
         local payload, jid = swarm.recv(self)
@@ -118,13 +217,21 @@ defs.await = {
           results[#results + 1] = m
           pending[m.from] = nil
           swarm.mark_processed(jid)
+        elseif ok and type(m) == "table" and m.kind == "await_tick" then
+          if jid then swarm.mark_processed(jid) end
         else
           stash_push(self, payload) -- keep unrelated messages for `inbox`
           if jid then swarm.mark_processed(jid) end
         end
       end
-      if next(pending) then coroutine.yield("recv") end
+      if next(pending) and os.time() >= deadline then timed_out = true; break end
+      if next(pending) then
+        -- an actor whose id is not its mailbox (a serve turn) cannot be woken
+        -- by mail: it looks again every tenth of a second
+        if own then coroutine.yield("recv") else require("proc").sleep(0.1) end
+      end
     end
+    if timer then pcall(uv.timer_stop, timer); pcall(uv.close, timer) end
     -- Computed verdict, prepended so the coordinator's own context carries the
     -- hard count -- a model reading "2 of 14 succeeded" cannot as easily narrate
     -- the fan-out as a success. (Today m.ok means the child did not crash; once
@@ -137,9 +244,25 @@ defs.await = {
       "VERDICT (computed, not self-reported): %d of %d agents succeeded, %d failed. "
       .. "Report this honestly; do not call a partial fan-out a success.",
       n_ok, #results, n_failed) }
+    if timed_out then
+      local still = {}
+      for id in pairs(pending) do still[#still + 1] = tostring(id) end
+      table.sort(still)
+      out[1] = out[1] .. string.format("\nDEADLINE: %d agent(s) did not report within %gs: %s. "
+        .. "They are still running; await them again or carry on without them.",
+        #still, limit, table.concat(still, ", "))
+    end
     for _, m in ipairs(results) do
-      out[#out + 1] = string.format("### agent %d (%s)%s\n%s",
-        m.from, m.agent or "agent", m.ok and "" or " [error]", clamp(m.text))
+      -- the child thread, on its own line: the header keeps its shape
+      -- ("### agent N (name)[ [error]]"), which ctxgraph reads back
+      local where = ""
+      if m.thread then
+        where = string.format("(child thread %s%s%s)\n", m.thread,
+          m.branch and (", branch " .. m.branch) or "",
+          m.diff_stat and (": " .. m.diff_stat) or (m.branch and ": no changes" or ""))
+      end
+      out[#out + 1] = string.format("### agent %d (%s)%s\n%s%s",
+        m.from, m.agent or "agent", m.ok and "" or " [error]", where, clamp(m.text))
     end
     return table.concat(out, "\n\n")
   end,
@@ -155,7 +278,8 @@ defs.send = {
   run = function(a)
     local to = tonumber(a.to)
     if not to then return "Tool error: send requires numeric 'to'" end
-    swarm.send(bog.sched.current(), to, json.encode{ kind = "msg", from = bog.sched.current(), text = a.message or "" })
+    local me = M.mailbox()
+    swarm.send(me, to, json.encode{ kind = "msg", from = me, text = a.message or "" })
     return "sent to " .. to
   end,
 }
@@ -169,8 +293,9 @@ defs.publish = {
   },
   run = function(a)
     if type(a.topic) ~= "string" then return "Tool error: publish requires 'topic'" end
-    local n = swarm.publish(bog.sched.current(), a.topic,
-      json.encode{ kind = "msg", from = bog.sched.current(), topic = a.topic, text = a.message or "" })
+    local me = M.mailbox()
+    local n = swarm.publish(me, a.topic,
+      json.encode{ kind = "msg", from = me, topic = a.topic, text = a.message or "" })
     return string.format("published to %d subscriber(s)", n)
   end,
 }
@@ -184,7 +309,7 @@ defs.subscribe = {
   },
   run = function(a)
     if type(a.topic) ~= "string" then return "Tool error: subscribe requires 'topic'" end
-    swarm.subscribe(bog.sched.current(), a.topic)
+    swarm.subscribe((M.mailbox()), a.topic)
     return "subscribed to " .. a.topic
   end,
 }
@@ -194,7 +319,7 @@ defs.inbox = {
     .. "to your subscribed topics.",
   input_schema = { type = "object", properties = {} },
   run = function(a)
-    local self = bog.sched.current()
+    local self = M.mailbox()
     local msgs = {}
     for _, payload in ipairs(stash_take(self)) do msgs[#msgs + 1] = payload end
     while true do
@@ -231,8 +356,21 @@ defs.threads = {
   end,
 }
 
+-- What each tool does to the world, for the invocation policy: a tool with
+-- no declared effect is "unknown", and a serve turn's live policy asks a
+-- person before every such call -- so a thread's turn could not spawn,
+-- await or message at all without an approval per call. spawn and the
+-- messaging tools change state (an agent, a child thread, a mailbox); the
+-- child's own tool calls are gated one by one as ever. await, inbox and
+-- threads only read.
+M.EFFECTS = { spawn = "write", send = "write", publish = "write", subscribe = "write",
+  await = "read", inbox = "read", threads = "read" }
+
 function M.register()
-  for name, def in pairs(defs) do bog.tools.register(name, def) end
+  for name, def in pairs(defs) do
+    if def.effect == nil then def.effect = M.EFFECTS[name] end
+    bog.tools.register(name, def)
+  end
 end
 
 M.defs = defs

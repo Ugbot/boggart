@@ -61,8 +61,16 @@ commands:
   show <id>                 one thread, with its recent turns
   prompt <id> [text|-]      run a turn and stream it until it ends
                             (text from the arguments, or stdin with - or a pipe;
-                            --seed sends the thread's issue or ticket seed first)
-  cancel <id>               cancel the thread's active turn
+                            --seed sends the thread's issue or ticket seed first;
+                            --queue holds it for the next turn and --steer folds
+                            it into the running turn, when one is active)
+  queue <id> [drop|send|edit QID] [text]
+                            the follow-ups queued for the thread's next turns;
+                            drop removes one, send steers it into the running
+                            turn now, edit replaces its text
+  children <id>             the child threads the thread's turns spawned
+  cancel <id>               cancel the thread's active turn (on a child
+                            thread: stop that child)
   diff <id>                 the change against the thread's base
                             (--stat, --file PATH, --turn N, --max-bytes N)
   mode <id> [MODE]          show the thread's permission mode, or set it:
@@ -176,7 +184,7 @@ local FLAG = { json = true, stat = true, ["local"] = true, yes = true, y = true,
   detach = true, discard = true, help = true, h = true, force = true, ["delete-branch"] = true,
   ["dry-run"] = true, orphans = true, fetch = true, setup = true, ["trust-setup"] = true, trust = true,
   retry = true, send = true, ["files-only"] = true, cached = true, cleanup = true, run = true, seed = true,
-  apply = true, keep = true }
+  apply = true, keep = true, queue = true, steer = true }
 
 function M.parse(args)
   local o, pos = {}, {}
@@ -831,6 +839,19 @@ local function run_prompt(ctx, id, text, seed)
   local mode = approvals_mode(ctx)
   if not mode then errw("boggart thread: --approvals must be park or headless\n"); return M.EXIT.usage end
   o.ask_interactive = mode == "park" and interactive()
+  if o.queue or o.steer then
+    -- a follow-up (BMUX-196): queued or steered while a turn is active; with
+    -- no active turn the serve starts it as a turn, which is not followed here
+    if o.queue and o.steer then errw("boggart thread prompt: --queue or --steer, not both\n"); return M.EXIT.usage end
+    local body, code = api(ctx, "POST", "/threads/" .. esc(id) .. "/prompt", { text = text, approvals = mode,
+      seed = seed, delivery = o.steer and "steer" or "queue" }, 202)
+    if not body then return code end
+    if o.json then emit_json(body)
+    elseif body.delivery == "steer" then out("steered into the running turn\n")
+    elseif body.delivery == "queue" then out("queued " .. tostring(body.item and body.item.id) .. "\n")
+    else out("started turn " .. tostring(body.id) .. "\n") end
+    return 0
+  end
   if o.detach then
     if ctx.conn.in_process then
       errw("boggart thread: --detach needs a running serve (the turn would end with this process)\n")
@@ -1024,11 +1045,57 @@ end
 C.open = C.new
 C.start = C.new
 
+-- ---- follow-ups and child threads (BMUX-196, BMUX-206) --------------------------
+function C.queue(ctx, pos)
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local verb, qid = pos[2], pos[3]
+  local base = "/threads/" .. esc(id) .. "/queue"
+  local body, code
+  if verb == nil or verb == "list" then
+    body, code = api(ctx, "GET", base, nil, 200)
+    if not body then return code end
+    if ctx.o.json then emit_json(body); return 0 end
+    if #(body.items or {}) == 0 then out("(nothing queued)\n") end
+    for _, it in ipairs(body.items or {}) do
+      out(string.format("%s\t%s\n", tostring(it.id), (tostring(it.text):gsub("%s+", " "):sub(1, 100))))
+    end
+    return 0
+  end
+  if not qid then errw("boggart thread queue: " .. tostring(verb) .. " needs a queued id\n"); return M.EXIT.usage end
+  if verb == "drop" or verb == "delete" then
+    body, code = api(ctx, "DELETE", base .. "/" .. esc(qid), nil, 200)
+  elseif verb == "send" or verb == "send-now" then
+    body, code = api(ctx, "POST", base .. "/" .. esc(qid) .. "/send-now", {}, 202)
+  elseif verb == "edit" then
+    local text = prompt_text(ctx, pos, 4)
+    if not text:find("%S") then errw("boggart thread queue edit: no text\n"); return M.EXIT.usage end
+    body, code = api(ctx, "PATCH", base .. "/" .. esc(qid), { text = text }, 200)
+  else
+    errw("boggart thread queue: unknown verb " .. tostring(verb) .. " (drop, send, edit)\n"); return M.EXIT.usage
+  end
+  if not body then return code end
+  if ctx.o.json then emit_json(body) else out(verb .. " " .. qid .. ": ok\n") end
+  return 0
+end
+
+function C.children(ctx, pos)
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local body, code = api(ctx, "GET", "/threads/" .. esc(id) .. "/children", nil, 200)
+  if not body then return code end
+  if ctx.o.json then emit_json(body); return 0 end
+  if #(body.children or {}) == 0 then out("(no child threads)\n") end
+  for _, c in ipairs(body.children or {}) do
+    out(string.format("%s\t%s\t%s\t%s%s\n", tostring(c.id), tostring(c.state), tostring(c.name),
+      tostring(c.outcome), c.branch and ("\t" .. c.branch .. (c.diff_stat and (" " .. c.diff_stat) or "")) or ""))
+  end
+  return 0
+end
+
 function C.cancel(ctx, pos)
   local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
   local body, code = api(ctx, "POST", "/threads/" .. esc(id) .. "/cancel", {}, 202)
   if not body then return code end
-  if ctx.o.json then emit_json(body) else out("cancel requested for " .. tostring(body.turn and body.turn.id) .. "\n") end
+  if ctx.o.json then emit_json(body) else out("cancel requested for " .. tostring(body.turn and body.turn.id or body.thread_id) .. "\n") end
   return 0
 end
 

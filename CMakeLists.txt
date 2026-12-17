@@ -1792,7 +1792,11 @@ if(NOT WIN32)
   # branch, linked; a push updates it), from a GitHub issue (seeded prompt,
   # Fixes #N) and from a tracker ticket (branch <key>-<slug>, criteria in the
   # first prompt, task_key on the row); fake gh, bare origin, stand-in model
-  foreach(_tfs thread_from_pr thread_from_issue thread_from_ticket)
+  # thread_from_*: threads from a PR, an issue, a ticket (BMUX-200/202/167);
+  # serve_thread_children: child threads, the stop cascade, labelled child
+  # asks, the await deadline, queued and steered follow-ups (BMUX-206/196);
+  # spawn_worktree: spawn{worktree=true} children on their own branches (BMUX-148)
+  foreach(_tfs thread_from_pr thread_from_issue thread_from_ticket serve_thread_children spawn_worktree)
     add_test(NAME ${_tfs}
       COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
         BOGGART_TEST_BIN=$<TARGET_FILE:boggart>

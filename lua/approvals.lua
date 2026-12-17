@@ -158,6 +158,7 @@ function wp.encode(rec)
     summary = rec.summary, why = rec.why, diff = perm().ask_diff(rec),
     thread_id = rec.thread_id, session = rec.session, job = rec.serve_job,
     agent_id = rec.agent_id, created = rec.created or os.time(),
+    agent = rec.agent_name, child_thread_id = rec.child_thread,
     deadline = rec.deadline, state = "pending", owner = M.owner(),
   }
 end
@@ -285,6 +286,8 @@ local function serve_item(p)
     id = p.request_id, source = "serve",
     thread_id = nn(rec.thread_id or thread_of_session(p.session)),
     agent_id = nn(rec.agent_id or (rec.serve_job and "serve") or nil),
+    -- a child thread's ask (BMUX-206): the child's name and thread
+    agent = nn(rec.agent_name), child_thread_id = nn(rec.child_thread),
     job = nn(rec.serve_job), tool = p.tool, summary = p.summary, diff = nn(p.diff), why = nn(p.why),
     created = nn(rec.created), deadline = nn(rec.deadline), state = "pending",
     decisions = { "allow", "deny", "always" },
@@ -295,6 +298,7 @@ local function orphan_item(row)
   return {
     id = row.request_id, source = "waitpoint", orphaned = true,
     thread_id = nn(row.thread_id), agent_id = nn(row.agent_id), job = nn(row.job),
+    agent = nn(row.agent), child_thread_id = nn(row.child_thread_id),
     tool = row.tool, summary = row.summary, diff = nn(row.diff), why = nn(row.why),
     created = nn(row.created), deadline = nn(row.deadline), state = row.state or "pending",
     -- a non-thread ask has nowhere to run once its turn is gone
@@ -329,7 +333,10 @@ function M.list(filter)
   for _, f in pairs(fleet_items()) do out[#out + 1] = f.item end
   if filter.thread_id then
     local keep = {}
-    for _, it in ipairs(out) do if it.thread_id == filter.thread_id then keep[#keep + 1] = it end end
+    -- a child thread's asks are its own and its parent's (BMUX-206)
+    for _, it in ipairs(out) do
+      if it.thread_id == filter.thread_id or it.child_thread_id == filter.thread_id then keep[#keep + 1] = it end
+    end
     out = keep
   end
   table.sort(out, function(a, b)

@@ -153,7 +153,10 @@ end
 
 -- The agent id a spawn's result names ({"spawned":N}, lua/tools_swarm.lua).
 function M.spawned_id(result)
-  return tonumber(tostring(result or ""):match('^%s*{%s*"spawned"%s*:%s*(%d+)%s*}'))
+  -- {"spawned": N}, or with the child thread's fields beside it (BMUX-206)
+  local text = tostring(result or "")
+  if not text:match("^%s*{") or not text:match("}%s*$") then return nil end
+  return tonumber(text:match('"spawned"%s*:%s*(%d+)'))
 end
 
 -- The children's answers in an await's result: after the verdict, one

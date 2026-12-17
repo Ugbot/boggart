@@ -141,6 +141,12 @@ function M.start(opts)
               hooks.before_track = function(rec)
                 rec.serve_job, rec.thread_id, rec.durable = job.id, job.thread_id, true
                 rec.deadline = os.time() + math.ceil(park_timeout)
+                -- an ask from a child thread is labelled with the child
+                -- (BMUX-206): its name in the inbox, its own thread id
+                local kid = require("threadkids").current()
+                if kid then
+                  rec.agent_id, rec.agent_name, rec.child_thread = kid.agent_id, kid.name, kid.thread_id
+                end
               end
               hooks.on_ask = function() end
             end
@@ -209,6 +215,10 @@ function M.start(opts)
           end
           proc.sleep(0.05)
         end
+        -- The turn is over: a child it spawned and never awaited is stopped
+        -- with it (BMUX-206). It could report to nobody, and it would go on
+        -- writing while the next job binds another thread's checkout.
+        if not cancelled then M.stop_children(turn_actor, "the parent's turn ended") end
         control.forget_job(job.id)
         control.running_job = nil
         Q.unbind()
@@ -247,8 +257,15 @@ function M.start(opts)
         end
         local okr, res = turn.okr, turn.res
         if cancelled then okr, res = false, "cancelled" end
+        -- steering that came after the turn's last request never reached the
+        -- model: it is handed back (threadapi queues it next, BMUX-196)
+        -- rather than riding silently into some later turn
+        local steer_left
+        if S and type(S.inbox) == "table" and #S.inbox > 0 then
+          steer_left, S.inbox = S.inbox, {}
+        end
         bog.events.emit("serve:done", { id = job.id, ok = okr == true, cancelled = cancelled or nil,
-                                        thread_id = job.thread_id,
+                                        thread_id = job.thread_id, steer_left = steer_left,
                                         text = table.concat(out),
                                         result = okr and res or tostring(res) })
       else
@@ -300,6 +317,26 @@ function M.kill_turn(turn_actor)
     if okk and gone then actors = actors + 1 end
   end
   return actors, procs
+end
+
+-- stop_children(actor, why) -> n: every spawned agent still running under
+-- `actor` (a finished or cancelled turn) is stopped, with what it started.
+-- Only agents: anything else the turn added (a background op) is left alone.
+-- A child thread's row says "stopped" with why.
+function M.stop_children(actor, why)
+  local sched = bog.sched or require("sched")
+  local th = package.loaded.thread
+  if not (sched.descendants and th and th.live_recs) then return 0 end
+  local kids = require("threadkids")
+  local n = 0
+  for _, id in ipairs(sched.descendants(actor)) do
+    if th.live_recs[id] and sched.alive(id) then
+      pcall(kids.finished, id, "stopped", why)
+      M.kill_turn(id)
+      n = n + 1
+    end
+  end
+  return n
 end
 
 -- Run an approved call that a previous serve process parked (approvals.lua):

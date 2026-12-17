@@ -34,10 +34,12 @@ M.COMMENT_MAX = 8192          -- bytes in one review comment (BMUX-211)
 M.COMMENTS_MAX = 100          -- pending review comments per thread
 M.REPLAY_MAX = 4 * 1024 * 1024 -- bytes of replay sent in a stream's first frame
 M.AUTO_CLEANUP_INTERVAL_S = 300 -- how often the serve looks for landed threads (auto cleanup on)
+M.QUEUE_MAX = 20              -- follow-ups held per thread while a turn runs (BMUX-196)
 
 local control                 -- set by install()
 local function T() return require("threadops") end
 local function TS() return require("threadstore") end
+local function K() return require("threadkids") end
 local function TM() return require("threadmode") end
 local function Q() return require("questions") end
 local function P() return require("threadpr") end
@@ -114,6 +116,8 @@ local diffsum = {}            -- thread id -> {files, added, removed, base_sha, 
 local last_activity = {}      -- thread id -> unix seconds of its newest event
 local sid_cache = {}          -- tostring(sid) -> thread id | false
 local running_job             -- id of the serve job whose turn is running
+local followups = {}          -- thread id -> queued follow-ups, oldest first (BMUX-196)
+local fu_seq = 0
 
 local seq = 0
 local epoch = tostring(os.time())
@@ -354,6 +358,14 @@ local function view(row)
   local plan = TM().plan(row)
   p.plan = plan and { state = plan.state, turn = plan.turn, created = plan.created } or json.null
   p.pending_questions = #Q().list({ thread_id = row.id })
+  -- a child thread says whose it is and how it ended (BMUX-206)
+  if K().is_child(row) then
+    local c = K().view(row)
+    p.child = { name = c.name, agent_id = c.agent_id, outcome = c.outcome, live = c.live,
+      error = c.error, diff_stat = c.diff_stat, commit = c.commit }
+    p.state = c.state
+  end
+  p.queued = #(followups[row.id] or {})
   p.last_activity = math.max(tonumber(row.updated) or 0, last_activity[row.id] or 0)
   -- the thread's own server terminals (BMUX-203)
   p.terminals = arr(TT().list(row.id))
@@ -413,6 +425,10 @@ function M.prompt_thread(row, text, opts)
   if row.state == "archived" or row.state == "removed" or row.state == "landed" then
     return err(409, "conflict", "thread " .. row.id .. " is " .. row.state)
   end
+  if K().is_child(row) then
+    return err(409, "child_thread", "thread " .. row.id .. " is a child of " .. tostring(row.parent_thread)
+      .. "; its parent's turn drives it")
+  end
   if active[row.id] then
     return err(409, "turn_active", "thread " .. row.id .. " already has a turn " .. active[row.id].state,
       { turn = turn_view(active[row.id]) })
@@ -456,6 +472,85 @@ function M.resume_thread(tid)
   return jid
 end
 
+-- ---- follow-ups: queue or steer while a turn runs (BMUX-196) ----------------
+-- queue: held here and sent as the thread's next turn when this one ends
+-- (done or failed; a cancelled turn leaves the queue for the person to send
+-- or drop). steer: appended to the running turn's session inbox, which
+-- api.run_on folds into its next model request. A steer that arrives after
+-- the turn's last request comes back in serve:done (steer_left) and goes to
+-- the front of the queue, so it is never lost and never rides into a turn
+-- silently. Held in memory: a serve restart drops the queue (the thread's
+-- event log says what was queued).
+local function fu_view(it)
+  return { id = it.id, text = it.text, queued_at = it.queued_at, approvals = it.approvals,
+    from_steer = it.from_steer or nil }
+end
+local function fu_list(tid)
+  local out = {}
+  for _, it in ipairs(followups[tid] or {}) do out[#out + 1] = fu_view(it) end
+  return out
+end
+local function fu_push(tid, text, approvals, front, from_steer)
+  local list = followups[tid] or {}
+  if #list >= M.QUEUE_MAX then return nil end
+  fu_seq = fu_seq + 1
+  local it = { id = "q_" .. fu_seq, text = text, queued_at = os.time(), approvals = approvals,
+    from_steer = from_steer }
+  if front then table.insert(list, 1, it) else list[#list + 1] = it end
+  followups[tid] = list
+  record(tid, "thread:followup_queued", { thread_id = tid, item = fu_view(it), queue = #list })
+  return it
+end
+local function fu_take(tid, qid)
+  local list = followups[tid]
+  if not list then return nil end
+  for i, it in ipairs(list) do
+    if it.id == qid then
+      table.remove(list, i)
+      if #list == 0 then followups[tid] = nil end
+      return it
+    end
+  end
+  return nil
+end
+
+-- steer(row, text) -> true | nil, code, why: into the running turn
+local function steer(row, text)
+  local t = active[row.id]
+  if not (t and t.state == "running" and running_job == t.id) then
+    return nil, "no_running_turn", "thread " .. row.id .. " has no running turn"
+  end
+  if T().current() ~= row.id then return nil, "no_running_turn", "the running turn is not bound to " .. row.id end
+  local okS, S = pcall(function() return bog.active_session and bog.active_session() end)
+  if not (okS and type(S) == "table") then return nil, "no_running_turn", "the turn has no session" end
+  S.inbox = S.inbox or {}
+  S.inbox[#S.inbox + 1] = text
+  t.steered = (t.steered or 0) + 1
+  record(row.id, "thread:steered", { thread_id = row.id, turn = turn_view(t), text = text:sub(1, 2000) })
+  return true
+end
+M.steer = steer
+
+-- The next queued follow-up becomes the thread's next turn.
+local function fu_drain(tid)
+  local list = followups[tid]
+  if not (list and list[1]) or active[tid] or op_of[tid] then return end
+  local row = TS().get(tid)
+  if not row then followups[tid] = nil; return end
+  local it = table.remove(list, 1)
+  if #list == 0 then followups[tid] = nil end
+  local status, body = M.prompt_thread(row, it.text, { approvals = it.approvals, source = "followup" })
+  if status ~= 202 then
+    -- could not start (archived, worktree gone): the item stays first
+    followups[tid] = followups[tid] or {}
+    table.insert(followups[tid], 1, it)
+    record(tid, "thread:followup_blocked", { thread_id = tid, item = fu_view(it),
+      reason = type(body) == "string" and body:sub(1, 500) or nil })
+    return
+  end
+  record(tid, "thread:followup_sent", { thread_id = tid, item = fu_view(it) })
+end
+
 local function on_running(_, ev)
   if type(ev) ~= "table" then return end
   running_job = ev.id
@@ -480,6 +575,14 @@ local function on_done(_, ev)
   bog.events.emit("thread:turn_end", { thread_id = t.thread_id, turn = turn_view(t),
     text = type(ev.text) == "string" and ev.text:sub(1, 16384) or nil })
   refresh_dirty(t.thread_id)
+  -- steering the model never saw goes first in the queue (BMUX-196)
+  if type(ev.steer_left) == "table" then
+    for i = #ev.steer_left, 1, -1 do
+      local txt = ev.steer_left[i]
+      if type(txt) == "string" and txt ~= "" then fu_push(t.thread_id, txt, "park", true, true) end
+    end
+  end
+  if t.state ~= "cancelled" then fu_drain(t.thread_id) end
 end
 
 -- bound_here(id, row) -> bool: the thread this serve is bound to (its
@@ -815,6 +918,11 @@ local function routes(C)
       return err(400, "bad_request", "view must be active, all, archived, settled or removed")
     end
     local filter = { repo = q.repo }
+    -- child threads (BMUX-206) are listed under their parent: ?parent=<id>
+    -- lists one thread's children, ?children=1 lists them with the rest
+    local parent = q.parent ~= "" and q.parent or nil
+    if parent then filter.parent_thread = parent end
+    local with_kids = parent ~= nil or q.children == "1" or q.children == "true"
     if v == "removed" then filter.state = v end
     if q.state and q.state ~= "" then filter.state = q.state end
     local okl, rows = pcall(TS().list, filter)
@@ -825,7 +933,8 @@ local function routes(C)
       local r = rows[i]
       local meta = type(r.meta) == "table" and r.meta or {}
       local keep
-      if filter.state then keep = true
+      if not with_kids and K().is_child(r) then keep = false
+      elseif filter.state then keep = true
       elseif v == "archived" then keep = r.state == "archived" or r.state == "landed"
       elseif v == "all" then keep = r.state ~= "removed"
       elseif v == "settled" then keep = meta.settled == true and r.state ~= "removed"
@@ -1228,14 +1337,123 @@ local function routes(C)
       if text ~= nil and type(text) ~= "string" then return err(400, "bad_request", "`text` must be a string") end
       text = meta.seed_prompt .. ((text and text:find("%S")) and ("\n\n" .. text) or "")
     end
+    local delivery = b.delivery
+    if delivery ~= nil and delivery ~= "queue" and delivery ~= "steer" then
+      return err(400, "bad_request", "`delivery` must be queue or steer")
+    end
+    if delivery and active[row.id] then
+      -- a follow-up while a turn is active (BMUX-196)
+      if type(text) ~= "string" or not text:find("%S") then
+        return err(400, "bad_request", "a prompt needs a non-empty `text`")
+      end
+      if #text > M.TEXT_MAX then return err(413, "too_large", "prompt too large") end
+      if K().is_child(row) then
+        return err(409, "child_thread", "thread " .. row.id .. " is a child; its parent's turn drives it")
+      end
+      local approvals = b.approvals or "park"
+      if approvals ~= "park" and approvals ~= "headless" then
+        return err(400, "bad_request", "`approvals` must be park or headless")
+      end
+      if delivery == "steer" then
+        local okS = steer(row, text)
+        if okS then
+          return ok({ accepted = true, delivery = "steer", thread_id = row.id, turn = turn_view(active[row.id]) }, 202)
+        end
+        -- the turn is still queued: nothing to steer yet, so it waits its turn
+      end
+      local it = fu_push(row.id, text, approvals)
+      if not it then return err(429, "queue_full", "thread " .. row.id .. " already holds " .. M.QUEUE_MAX .. " follow-ups") end
+      return ok({ accepted = true, delivery = "queue", thread_id = row.id, item = fu_view(it),
+        queue = arr(fu_list(row.id)) }, 202)
+    end
     return M.prompt_thread(row, text, { approvals = b.approvals })
-  end, "run a turn in the thread's worktree: {text, approvals?=park|headless, seed?} -> 202 {turn}; 409 while one "
-    .. "is active; seed: true sends the thread's seed prompt (issue or ticket) with text after it")
+  end, "run a turn in the thread's worktree: {text, approvals?=park|headless, seed?, delivery?=queue|steer} -> 202 "
+    .. "{turn}; 409 while one is active unless delivery is given: queue holds it for the next turn, steer folds "
+    .. "it into the running turn's next request (queued if the turn has not started); seed: true sends the "
+    .. "thread's seed prompt (issue or ticket) with text after it")
+
+  -- ---- follow-ups (BMUX-196) ----
+  R("GET", "/threads/([^/]+)/queue", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    return ok({ api = M.API, thread_id = row.id, items = arr(fu_list(row.id)),
+      turn = turn_view(active[row.id]) or json.null })
+  end, "the follow-ups queued for the thread's next turns, oldest first")
+
+  R("DELETE", "/threads/([^/]+)/queue/([%w_]+)", function(req, raw, qid)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local it = fu_take(row.id, qid)
+    if not it then return err(404, "not_found", "no queued follow-up " .. qid .. " in thread " .. row.id) end
+    record(row.id, "thread:followup_removed", { thread_id = row.id, item = fu_view(it) })
+    return ok({ api = M.API, removed = fu_view(it), items = arr(fu_list(row.id)) })
+  end, "drop a queued follow-up")
+
+  R("PATCH", "/threads/([^/]+)/queue/([%w_]+)", function(req, raw, qid)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local b = body_table(req)
+    if not b or type(b.text) ~= "string" or not b.text:find("%S") then
+      return err(400, "bad_request", "a follow-up needs a non-empty `text`")
+    end
+    if #b.text > M.TEXT_MAX then return err(413, "too_large", "prompt too large") end
+    for _, it in ipairs(followups[row.id] or {}) do
+      if it.id == qid then
+        it.text = b.text
+        record(row.id, "thread:followup_edited", { thread_id = row.id, item = fu_view(it) })
+        return ok({ api = M.API, item = fu_view(it) })
+      end
+    end
+    return err(404, "not_found", "no queued follow-up " .. qid .. " in thread " .. row.id)
+  end, "edit a queued follow-up's text: {text}")
+
+  R("POST", "/threads/([^/]+)/queue/([%w_]+)/send%-now", function(req, raw, qid)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local found
+    for _, it in ipairs(followups[row.id] or {}) do if it.id == qid then found = it end end
+    if not found then return err(404, "not_found", "no queued follow-up " .. qid .. " in thread " .. row.id) end
+    if not active[row.id] then
+      -- nothing running: it starts the next turn now
+      fu_take(row.id, qid)
+      local status, body, headers = M.prompt_thread(row, found.text, { approvals = found.approvals, source = "followup" })
+      if status ~= 202 then
+        followups[row.id] = followups[row.id] or {}
+        table.insert(followups[row.id], 1, found)
+        return status, body, headers
+      end
+      record(row.id, "thread:followup_sent", { thread_id = row.id, item = fu_view(found) })
+      return status, body, headers
+    end
+    local okS, code, why = steer(row, found.text)
+    if not okS then return err(409, code, why) end
+    fu_take(row.id, qid)
+    record(row.id, "thread:followup_sent", { thread_id = row.id, item = fu_view(found), steered = true })
+    return ok({ accepted = true, delivery = "steer", thread_id = row.id, item = fu_view(found),
+      turn = turn_view(active[row.id]) }, 202)
+  end, "send a queued follow-up now: steered into the running turn, or the next turn when none is active")
+
+  -- ---- child threads (BMUX-206) ----
+  R("GET", "/threads/([^/]+)/children", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local kids = K().children(row.id)
+    local running = 0
+    for _, c in ipairs(kids) do if c.live then running = running + 1 end end
+    return ok({ api = M.API, thread_id = row.id, children = arr(kids), running = running })
+  end, "the child threads a turn of this thread spawned, with their state (running, done, idle, interrupted), "
+    .. "outcome, branch and diff stat")
 
   R("POST", "/threads/([^/]+)/cancel", function(req, raw)
     local row, e1, e2, e3 = load(raw)
     if not row then return e1, e2, e3 end
     local b = body_table(req) or {}
+    if K().is_child(row) then
+      -- a child thread: stop its agent and what it started (BMUX-206)
+      local okc, why = K().cancel(row.id)
+      if not okc then return err(409, "no_active_turn", tostring(why)) end
+      return ok({ accepted = true, thread_id = row.id, child = K().view(TS().get(row.id)) }, 202)
+    end
     local t = active[row.id]
     if not t then return err(409, "no_active_turn", "thread " .. row.id .. " has no active turn") end
     if b.turn ~= nil and b.turn ~= t.id then return err(404, "not_found", "turn " .. tostring(b.turn) .. " is not active") end

@@ -13,12 +13,25 @@
 #   {"status": 400, "message": "..."}                 an error reply: that HTTP
 #                                                     status, an Anthropic-shaped
 #                                                     error body
+#   {"await_spawned": {"id": "...", "timeout_s": 2}}  a call to the `await` tool
+#                                                     with ids = every agent id a
+#                                                     spawn result in this request
+#                                                     named ("spawned": N)
+#   {"wait": 1.5, ...}                                any entry: sleep that many
+#                                                     seconds before answering
 # Once the script runs out (or with no script) every POST gets the text "done".
 #
 # A POST to .../chat/completions (the OpenAI wire) is answered in that wire's
 # stream shape: a text entry as content deltas, a tool_use as one tool call.
 # The path of every POST is appended to argv[1] + ".paths", one per line, so a
 # test can tell which wire each captured request came over.
+#
+# The script may instead be an object {"routes": [{"match": "...", "replies":
+# [...]}, ...], "default": [...]}: a request goes to the first route whose
+# match appears in its FIRST user message (a sub-agent's task, a turn's first
+# prompt), and each route plays its own replies in order. Concurrent
+# conversations (a parent and the children it spawned) then each get their
+# own script whatever order their requests arrive in.
 #
 # A GET /quit stops it; any other GET (a /props probe) is a 404. Exits on its
 # own after argv[2] seconds in case the test died before asking.
@@ -109,7 +122,33 @@ class H(http.server.BaseHTTPRequestHandler):
                 f.write(self.path + "\n")
             i = STATE["n"]
             STATE["n"] = i + 1
-        step = SCRIPT[i] if i < len(SCRIPT) else None
+        step = None
+        if isinstance(SCRIPT, dict):
+            first = ""
+            try:
+                msgs = json.loads(body).get("messages") or []
+                for m in msgs:
+                    if m.get("role") == "user":
+                        c = m.get("content")
+                        if isinstance(c, list):
+                            c = " ".join(b.get("text", "") for b in c if isinstance(b, dict))
+                        first = str(c)
+                        break
+            except Exception:
+                pass
+            key, replies = "default", SCRIPT.get("default") or []
+            for r in SCRIPT.get("routes") or []:
+                if r.get("match") and r["match"] in first:
+                    key, replies = r["match"], r.get("replies") or []
+                    break
+            with LOCK:
+                k = STATE.setdefault("route:" + key, 0)
+                STATE["route:" + key] = k + 1
+            step = replies[k] if k < len(replies) else None
+        else:
+            step = SCRIPT[i] if i < len(SCRIPT) else None
+        if step and step.get("wait"):
+            time.sleep(float(step["wait"]))
         if step and step.get("hang"):
             STOP.wait(LIFE)
             return
@@ -124,6 +163,15 @@ class H(http.server.BaseHTTPRequestHandler):
             self.wfile.write(err)
             self.wfile.flush()
             return
+        if step and "await_spawned" in step:
+            import re
+            ids = []
+            for m in re.findall(rb'spawned\\?"\s*:\s*(\d+)', body):
+                if int(m) not in ids:
+                    ids.append(int(m))
+            a = dict(step["await_spawned"] or {})
+            step = dict(step, tool_use={"id": a.pop("id", "toolu_await"), "name": "await",
+                                        "input": dict(a, ids=ids)})
         if self.path.rstrip("/").endswith("chat/completions"):
             reply = openai_reply(step)
         elif step and "tool_use" in step:

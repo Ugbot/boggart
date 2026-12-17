@@ -66,6 +66,34 @@ function M.perm_base_state(base)
   return st
 end
 
+-- in_workdir(dir, name, input) -> input with the paths a tool takes made
+-- absolute under `dir`: a path tool's `path` (list defaults to the root), a
+-- git tool's `cwd` (defaults to the root). bash starts in the agent's root
+-- through tools.bash_dir. A child working in a worktree of its own (BMUX-148)
+-- reads and writes there, never in the process's directory; the permission
+-- guard then judges the absolute path it will really open.
+function M.in_workdir(dir, name, input)
+  if type(input) ~= "table" or type(dir) ~= "string" or dir == "" then return input end
+  local P = require("perm")
+  local function abs(p)
+    if type(p) ~= "string" or p == "" then return dir end
+    if p:sub(1, 1) == "/" or p:sub(1, 1) == "~" then return p end
+    if p == "." then return dir end
+    return dir .. "/" .. p:gsub("^%./", "")
+  end
+  local out
+  local function set(k, v)
+    if not out then out = {}; for a, b in pairs(input) do out[a] = b end end
+    out[k] = v
+  end
+  if P.PATH_TOOLS[name] then
+    if input.path ~= nil or name == "list" then set("path", abs(input.path)) end
+  elseif P.CWD_TOOLS[name] then
+    set("cwd", abs(input.cwd))
+  end
+  return out or input
+end
+
 -- The tool/prompt policy an agent runs under. Shared by the lone agent and every
 -- swarm actor: they run the identical turn loop on the identical (async) transport
 -- -- the only per-agent difference is which tools/skills it may use, which is data.
@@ -83,12 +111,14 @@ function M.agent_opts(rec)
     -- inherited one is one more restriction in the chain: it narrows only.
     st = M.perm_base_state(rec.perm_base)
     st.agent_rules = rec.perms
+    if rec.workdir then st.workspace = rec.workdir end
     if rec.perm_narrow then
       parent = invoke.context({ state = M.perm_base_state(rec.perm_narrow), base = true }, parent)
     end
   else
     for k,v in pairs(require("perm").state()) do st[k]=v end
     st.agent_rules=rec.perms
+    if rec.workdir then st.workspace = rec.workdir end
     -- Spawned inside a thread turn that owns its mode (BMUX-194): the agent
     -- runs at the thread's mode, not the process's. The thread's context is
     -- in its chain as well, so nothing it is given can run above that.
@@ -122,6 +152,7 @@ function M.agent_opts(rec)
       return bog.tools.schemas_for(rec.allow)
     end,
     run_tool = function(name, input)
+      if rec.workdir then input = M.in_workdir(rec.workdir, name, input) end
       return invoke.string(context,name,input)
     end,
     on_tool = bog.log_tool,
@@ -341,6 +372,12 @@ function M.new_agent(p)
     -- global one (see agent_opts / perm_base_state). Set by the host that
     -- creates the agent, never by the model: the spawn tool does not pass it.
     perm_base = perm_base, perm_narrow = perm_narrow,
+    -- A child with a worktree of its own (spawn{worktree = true}, BMUX-148):
+    -- its file tools, bash and permission workspace are this directory.
+    workdir = p.workdir,
+    -- where this agent's result goes: its parent's mailbox, when the parent's
+    -- actor id is not one (a serve turn, tools_swarm.mailbox)
+    mailbox = p.mailbox,
     session = { id = id, model = model, route = route,
                 messages = resumed_messages or {},
                 context_limit = inherited.context_limit,
@@ -532,6 +569,12 @@ function M._run(rec, task)
       { delivered = delivered, verified = verified, reason = why, stop = stop })
   end
   bog.store.thread_save(rec.id, { messages = rec.session.messages, status = status })
+  -- a child thread's row (BMUX-206): how it ended, and for a worktree child
+  -- its commit, branch and diff stat (BMUX-148)
+  local okk, kinfo = pcall(function() return require("threadkids").finished(rec.id, ok and "ok" or "failed", why) end)
+  if not okk then
+    bog.log("child thread not settled: " .. tostring(kinfo)); kinfo = nil
+  end
   if rec.parent_id then
     -- Graph memory: the parent's thread record for this child gets the answer
     -- here, whether the parent reads it through await, through inbox, or never.
@@ -540,11 +583,14 @@ function M._run(rec, task)
       local okg, gerr = pcall(require("ctxgraph").record_return, prec.session, rec.id, ok, text)
       if not okg then bog.log("graph memory: child answer not recorded: " .. tostring(gerr)) end
     end
-    swarm.send(rec.id, rec.parent_id, bog.json.encode{
+    swarm.send(rec.id, rec.mailbox or rec.parent_id, bog.json.encode{
       kind = "result", from = rec.id, agent = rec.spec_name or "agent", ok = ok, text = text,
       -- the parsed object when the child was spawned with a schema, so the
       -- coordinator branches on a value instead of re-reading prose
       result = rec.result,
+      -- the child thread, its branch and what it changed, when it has one
+      thread = kinfo and kinfo.thread_id or nil, branch = kinfo and kinfo.branch or nil,
+      commit = kinfo and kinfo.commit or nil, diff_stat = kinfo and kinfo.diff_stat or nil,
     })
   end
   rec.final_status,rec.final_error=status,why
@@ -609,10 +655,29 @@ function M.spawn(p)
       if not rec or not rec.spawned then return end
       M.live_recs[ev.id]=nil;M.live=math.max(0,M.live-1)
       pcall(bog.store.thread_set_status,ev.id,ev.reason=='killed' and 'killed' or 'error')
+      -- a child thread's row says it was stopped (BMUX-206); a clean end
+      -- already went through _run
+      pcall(function() require("threadkids").finished(ev.id,
+        ev.reason=='killed' and 'cancelled' or 'failed', ev.detail or ev.reason) end)
     end)
   end
-  local rec = M.new_agent(p)
+  -- Spawned in a thread's turn: the child is a thread of its own, with its
+  -- own worktree when asked (BMUX-206, BMUX-148). Prepared before the agent
+  -- so a refused worktree refuses the spawn.
+  local kids = require("threadkids")
+  local kid, kwhy = kids.prepare(p)
+  if not kid and kwhy then error(kwhy, 0) end
+  if kid and kid.workdir then p.workdir = kid.workdir end
+  local okn, rec = pcall(M.new_agent, p)
+  if not okn then
+    kids.abandon(kid, rec)
+    error(rec, 0)
+  end
   rec.spawned=true
+  if kid then
+    kids.started(kid, rec)
+    kids.claim_root(kid)
+  end
   local task = p.task or ""
   if rec.forked_from then task = require("fork").directive(p.parent_id, task) end
   if p.schema then

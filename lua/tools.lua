@@ -227,6 +227,11 @@ end
 -- Where a bash call starts: the bound thread's worktree when a thread turn is
 -- running (threadops binds it), else the project root.
 function M.bash_dir()
+  -- a child agent with a worktree of its own runs there (BMUX-148)
+  local sched = bog and bog.sched
+  local aid = sched and sched.current and sched.current()
+  local rec = aid ~= nil and bog.thread and bog.thread.live_recs and bog.thread.live_recs[aid]
+  if rec and type(rec.workdir) == "string" and rec.workdir ~= "" then return rec.workdir end
   local tops = package.loaded.threadops
   if type(tops) == "table" and type(tops.current_cwd) == "function" then
     local okc, wt = pcall(tops.current_cwd)

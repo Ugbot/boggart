@@ -610,6 +610,32 @@ end
 -- relative path is taken from it and only what is under it is inside -- not
 -- the process's cwd, not the project's other roots (BMUX-244). Without ws the
 -- workspace is the cwd plus the current project's roots.
+-- Child worktrees by parent workspace (both resolved): add_child_root(parent
+-- worktree, child worktree) puts the child's tree inside the parent's
+-- workspace -- and inside the cwd's, when the cwd is the parent's worktree --
+-- while the child runs; remove_child_root takes it out again.
+-- threadkids registers exactly the trees it made for a spawn, nothing else.
+M.child_roots = {}
+function M.add_child_root(ws, root)
+  local uv = uv_mod()
+  local k = resolve(base_dir(ws, uv), uv)
+  local r = resolve(join(root, "/"), uv)
+  if not (k and r) then return false end
+  M.child_roots[k] = M.child_roots[k] or {}
+  M.child_roots[k][r] = true
+  return true
+end
+function M.remove_child_root(ws, root)
+  local uv = uv_mod()
+  local k = resolve(base_dir(ws, uv), uv)
+  local r = resolve(join(root, "/"), uv)
+  local set = k and M.child_roots[k]
+  if set and r then
+    set[r] = nil
+    if next(set) == nil then M.child_roots[k] = nil end
+  end
+end
+
 function M.outside_workspace(path, ws)
   if type(path) ~= "string" or path == "" then return false end
   path = expand_home(path)
@@ -619,6 +645,14 @@ function M.outside_workspace(path, ws)
   local full = resolve(join(path, cwd), uv)
   if not full then return true end              -- a link loop: never inside
   if under(full, rcwd) then return false end
+  -- the worktrees of this thread's children (BMUX-148): a child's call is
+  -- judged by every state in its chain -- its parent thread's (ws is the
+  -- parent's worktree) and the ones with no workspace of their own, which
+  -- judge against the process's cwd, the parent's worktree while its turn
+  -- runs -- and its own tree is inside each of them
+  for root in pairs(M.child_roots[rcwd] or {}) do
+    if under(full, root) then return false end
+  end
   if type(ws) == "string" and ws ~= "" then return true end
   -- project roots: optional (absent or storeless in some modes)
   local okp, proj = pcall(require, "project")

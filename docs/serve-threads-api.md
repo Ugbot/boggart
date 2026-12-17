@@ -192,8 +192,13 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | GET | `/threads/gc/:op` | | 200 `{api, op}` (the gc report in `op.result`) |
 | GET | `/threads/auto_cleanup` | | 200 `{api, on, interval_s, env?, last}` |
 | POST | `/threads/auto_cleanup` | `{on}` | 200 `{api, on, interval_s, env?}` (403 for a scoped client) |
-| POST | `/threads/:id/prompt` | `{text, approvals?, seed?}` | 202 `{accepted, id, turn, thread_id}` |
-| POST | `/threads/:id/cancel` | `{turn?}` | 202 `{accepted, turn}` |
+| POST | `/threads/:id/prompt` | `{text, approvals?, seed?, delivery?}` | 202 `{accepted, id, turn, thread_id}`; with `delivery` while a turn is active 202 `{accepted, delivery, thread_id, item?, queue?, turn?}` |
+| GET | `/threads/:id/queue` | | 200 `{api, thread_id, items, turn}` |
+| PATCH | `/threads/:id/queue/:qid` | `{text}` | 200 `{api, item}` |
+| DELETE | `/threads/:id/queue/:qid` | | 200 `{api, removed, items}` |
+| POST | `/threads/:id/queue/:qid/send-now` | | 202 (steered into the running turn, or started as the next turn) |
+| POST | `/threads/:id/cancel` | `{turn?}` | 202 `{accepted, turn}`; on a child thread 202 `{accepted, thread_id, child}` |
+| GET | `/threads/:id/children` | | 200 `{api, thread_id, children, running}` |
 | GET | `/threads/:id/events` | `?since=<seq>` | SSE stream |
 | GET | `/threads/:id/events/log` | `?since=<seq>` | 200 `{api, thread_id, epoch, last_seq, gap, events}` |
 | GET | `/threads/events` | `?since=<seq>` | SSE stream, every thread |
@@ -378,6 +383,77 @@ transcript is repaired and saved, and the turn ends `cancelled`. `POST
 it goes through the same checks (`409 turn_active`, `409 busy`, `409 conflict`)
 and shows up as the thread's `active_turn`. Its asks resolve headlessly, as a
 `sid` job's always did, unless the body says `"approvals": "park"`.
+
+### Follow-ups: queue or steer (BMUX-196)
+
+While a turn is active, `POST /threads/:id/prompt` with `delivery` does not
+answer `409 turn_active`:
+
+- `delivery: "steer"` appends the text to the running turn's session inbox;
+  the turn folds it into its next model request, after the pending tool
+  results. If the turn is still queued (nothing to steer yet) the text is
+  queued instead and the reply says `delivery: "queue"`.
+- `delivery: "queue"` holds the text (`{id, text, queued_at, approvals}`, at
+  most 20 per thread, `429 queue_full` past that). When the turn ends `done` or
+  `failed`, the oldest queued follow-up is sent as the thread's next turn; a
+  `cancelled` turn leaves the queue alone, for the person to send or drop.
+
+A steer that arrives after the turn's last request never reaches the model in
+that turn: it is handed back when the turn ends and put first in the queue
+(`from_steer: true`), so it runs next rather than riding silently into a later
+turn. `GET /threads/:id/queue` lists the queue, `PATCH .../queue/:qid` edits a
+queued text, `DELETE .../queue/:qid` drops one and `POST
+.../queue/:qid/send-now` steers it into the running turn (or starts it as the
+next turn when nothing is active). Without `delivery` the old contract holds.
+The queue lives in the serve's memory: a restart drops it, and the thread's
+log keeps `thread:followup_queued`, `thread:followup_sent`,
+`thread:followup_removed`, `thread:followup_edited`, `thread:followup_blocked`
+and `thread:steered`. The thread object carries `queued`, the queue's length.
+
+### Child threads (BMUX-206, BMUX-148)
+
+A sub-agent a thread's turn spawns (the `spawn` tool) is a thread of its own:
+a row with `parent_thread` set to the spawning thread (a grandchild's parent is
+its parent agent's child thread), its `sid` the agent's conversation, and a
+`child` object `{name, agent_id, outcome, live, error?, diff_stat?, commit?}`
+on the thread object. `GET /threads/:id/children` lists them oldest first,
+each `{id, title, state, parent_thread, name, agent, agent_id, task, outcome,
+error, live, worktree, cwd, branch, commit, commits, diff_stat, uncommitted,
+started, ended, sid}`; `state` is `running` while the agent runs, `done` when it
+ended, `idle` for a worktree child stopped with uncommitted edits, and
+`interrupted` for a row whose agent is not alive in this serve (it died
+mid-turn). `outcome` is `ok`, `failed`, `cancelled` (its parent's turn, or the
+child itself, was cancelled) or `stopped` (the parent's turn ended without
+awaiting it). Children stay out of `GET /threads` unless the query has
+`?parent=<id>` (that thread's children) or `?children=1`.
+
+A child lives inside its parent's turn. Cancelling the parent's turn cancels
+every child it started, with their processes; a turn that ends stops the
+children it never awaited. `POST /threads/<child>/cancel` stops one child and
+tells its parent's `await` at once. A child is not prompted directly (`409
+child_thread`); its events, history and approvals are under its own id. A
+child's ask is the parent turn's ask (it parks, is bounded and expires the
+same way) and carries `agent` (the child's name), `agent_id` and
+`child_thread_id`; it is listed under the parent thread and under the child.
+The `await` tool has a deadline too: `timeout_s` (default
+`BOGGART_AWAIT_TIMEOUT`, 1800 s, at most a day), after which it returns what
+arrived and names the agents still running.
+
+`spawn{worktree = true}` gives the child a managed worktree and branch of its
+own, cut from the parent's HEAD (the parent's uncommitted edits are not in
+it). The child's file tools resolve relative paths in its tree, bash starts
+there, its permission workspace is its tree, and the parent thread's workspace
+takes in exactly that tree while the child runs, so a write there does not ask
+as "outside the workspace". When the child succeeds its changes are committed
+on its branch (with the `Boggart-Thread` trailer of the child); the spawn
+result names `thread` and `branch`, and `await` reports the branch and diff
+stat. A child that changed nothing gives its worktree and branch back. With
+`BOGGART_SPAWN_WORKTREE=1`, every edit-capable child of a thread turn (its
+skills allow write, edit or bash and its permission profile does not deny all
+of them) gets a worktree unless the call says `worktree = false`.
+
+Events on the parent's log: `thread:child_started` and `thread:child_ended`,
+`{thread_id, child}`.
 
 ### Approvals
 
