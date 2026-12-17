@@ -24,6 +24,10 @@
 local json = require("json")
 local F = dofile("tests/serve_fixture.lua")("serve_drain")
 local q = F.q
+-- the bash child's marker is unique per run: pgrep/pkill on a fixed one see
+-- (and kill) the children of other serve_drain runs on the same machine
+local RUN = math.floor(require("uv").hrtime() / 1000) % 1000000
+local SLEEP, SLEEP_C, SLEEP_D = string.format("45.1%06d", RUN), string.format("45.2%06d", RUN), string.format("45.3%06d", RUN)
 
 local function alive(pid) return pid and os.execute(string.format("kill -0 %d 2>/dev/null", pid)) end
 
@@ -63,17 +67,17 @@ local function body()
   local wfile = "drained.txt"
   F.start_model({ routes = {
     { match = "slow A", replies = {
-      { tool_use = { id = "toolu_a", name = "bash", input = { command = "echo run >> " .. count .. "; sleep 45.0718" } } },
+      { tool_use = { id = "toolu_a", name = "bash", input = { command = "echo run >> " .. count .. "; sleep " .. SLEEP } } },
       { text = "A continued after the drain" } } },
     { match = "write B", replies = {
       { tool_use = { id = "toolu_b", name = "write", input = { path = wfile, content = "approved\n" } } },
       { text = "B continued after the approval" } } },
     { match = "slow D", replies = {
-      { tool_use = { id = "toolu_d", name = "bash", input = { command = "echo d >> " .. count .. ".d; sleep 45.0720" } } },
+      { tool_use = { id = "toolu_d", name = "bash", input = { command = "echo d >> " .. count .. ".d; sleep " .. SLEEP_D } } },
       { text = "D continued" }, { text = "D followed" } } },
     { match = "queued D2", replies = { { text = "D2 ran" } } },
     { match = "slow C", replies = {
-      { tool_use = { id = "toolu_c", name = "bash", input = { command = "echo c >> " .. count .. ".c; sleep 45.0719" } } },
+      { tool_use = { id = "toolu_c", name = "bash", input = { command = "echo c >> " .. count .. ".c; sleep " .. SLEEP_C } } },
       { text = "C" } } },
   }, default = { { text = "done" } } })
   F.env = F.env .. " BOGGART_PERM_MODE=auto BOGGART_SERVE_DRAIN_GRACE=3 BOGGART_SERVE_PARK_TIMEOUT=600"
@@ -104,9 +108,9 @@ local function body()
   if alive(pid) then os.execute(string.format("kill -KILL %d", pid)) end
   F.pid = nil
   F.ck(secs < 25, string.format("it exited within 25 s (%.1f s)", secs))
-  local left = F.sh("pgrep -f 'sleep 45.0718' 2>/dev/null")
+  local left = F.sh("pgrep -f 'sleep " .. SLEEP .. "' 2>/dev/null")
   F.ck(not left:find("%d"), "the turn's child process is gone [" .. F.oneline(left) .. "]")
-  F.sh("pkill -f 'sleep 45.0718' 2>/dev/null")
+  F.sh("pkill -f 'sleep " .. SLEEP .. "' 2>/dev/null")
   local meta = stored(A)
   F.eq(type(meta.interrupted) == "table" and meta.interrupted.reason, "shutdown", "A is marked interrupted, reason shutdown")
   local rt = type(meta.recent_turns) == "table" and meta.recent_turns[#meta.recent_turns] or {}
@@ -191,7 +195,7 @@ local function body()
   F.eq((F.http("POST", "/threads/" .. D2 .. "/prompt", { text = "queued D2 behind D" })), 202, "prompt D2 (queued behind D)")
   secs = term_and_time()
   F.ck(secs and secs < 25, string.format("D's serve drained within 25 s (%s)", tostring(secs)))
-  F.sh("pkill -f 'sleep 45.0720' 2>/dev/null")
+  F.sh("pkill -f 'sleep " .. SLEEP_D .. "' 2>/dev/null")
   meta = stored(D)
   F.ck(type(meta.queued) == "table" and meta.queued[1] and meta.queued[1].text == "follow D after the restart",
     "D's follow-up is kept on its row [" .. F.oneline(json.encode(meta.queued)) .. "]")
@@ -241,9 +245,9 @@ local function body()
   if alive(pid) then os.execute(string.format("kill -KILL %d", pid)) end
   F.pid = nil
   F.ck(secs < 2.5, string.format("before the 3 s grace ran out (%.1f s)", secs))
-  left = F.sh("pgrep -f 'sleep 45.0719' 2>/dev/null")
+  left = F.sh("pgrep -f 'sleep " .. SLEEP_C .. "' 2>/dev/null")
   F.ck(not left:find("%d"), "C's child process is gone after a second signal [" .. F.oneline(left) .. "]")
-  F.sh("pkill -f 'sleep 45.0719' 2>/dev/null")
+  F.sh("pkill -f 'sleep " .. SLEEP_C .. "' 2>/dev/null")
 end
 
 F.finish(xpcall(body, debug.traceback))
