@@ -28,6 +28,10 @@ local function record(r)
   -- adapter, not a terminal; its provider session is the provider's string id
   if r.structured~=nil then need(r.structured==true,'invalid structured flag');out.structured=true end
   if r.provider_session~=nil then out.provider_session=text(r.provider_session,256)end
+  -- the one roster (BMUX-161): source, thread and the parent's thread
+  if r.source~=nil then out.source=text(r.source,64)end
+  if r.thread_id~=nil then out.thread_id=text(r.thread_id,256)end
+  if r.parent_id~=nil then out.parent_id=text(r.parent_id,256)end
   if r.terminal_id~=nil or r.terminal_generation~=nil then
     out.terminal_id=host(r.terminal_id);need(int(r.terminal_generation),'invalid terminal generation');out.terminal_generation=r.terminal_generation
   end

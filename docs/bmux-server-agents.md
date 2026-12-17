@@ -22,6 +22,8 @@ and runtime control are separate grants:
 | `GET /fleet/stream` | `control:GET:/fleet/stream` | Initial and changed snapshots on a dedicated native channel |
 | `POST /fleet/launch` | `control:POST:/fleet/launch` | One native process registration/launch receipt |
 | `POST /fleet/commands` | `control:POST:/fleet/commands` | Generation-checked action receipt |
+| `POST /fleet/ops` | `control:POST:/fleet/ops` | 202 `{accepted, op}`: diff, commit or push in the agent's cwd |
+| `GET /fleet/ops/:id` | `control:GET:/fleet/ops/([%w_]+)` | The operation's state and result |
 
 Query parameters are rejected. The existing scheduler `/agents` route remains
 compatible. Snapshots carry `v=1`, the layout host's `host_id`, a monotonic
@@ -38,6 +40,54 @@ secrets are excluded. Labels are bounded valid UTF-8 with display controls
 removed. A snapshot exceeding 1024 rows or the 4 MiB encoding budget is refused;
 existing native connection/backpressure limits still apply. Changes coalesce
 through an unreferenced async handle; there is no Fleet polling timer.
+
+## One roster (BMUX-161)
+
+`GET /fleet` lists every local agent, not only the processes the server
+launched. `lua/roster.lua` adds registry sources beside the Fleet records:
+
+- `serve`: one row for the serve session (`serve:<host_id>`), `running` while a
+  serve job runs, with that job's thread as its `thread_id`;
+- `swarm`: the scheduler's actors (sub-agents spawned in a turn, `swarm:<actor
+  id>`), skipping background work (git, cleanup) and the serve's own loop and
+  turn actors. A child of a serve turn has the serve row as `parent`;
+- any source registered with `roster.register{name, list, subscribe?}`, the
+  hook a fabric uses for rows from other hosts.
+
+Every row carries `source` (`fleet`, `serve`, `swarm` or the registered name),
+`thread_id` (the threadstore thread the agent works in, from its session; a
+session that is not a thread is `session:<id>`, so a journal-restored relaunch
+of the same session keeps it under a new agent id) and, for a child,
+`parent_id`: the parent's thread id (a child thread's `parent_thread`). The
+server's own records come first, then the sources' rows. Source rows advertise
+no capabilities. `GET /agents` lists the swarm rows under the same ids
+(`fleet_id`), with `thread_id` and `parent_id`.
+
+## Diff, commit and push (BMUX-158)
+
+`POST /fleet/ops {agent_id, generation, action, ...}` runs a git verb in the
+agent's own `cwd` (`lua/fleetops.lua`), so it works for Boggart panes and for
+claude/codex rows alike. Only the server's own Fleet records qualify; roster
+source rows have no cwd here. The server never chooses a checkout: a person's
+checkout is touched only when it is where the agent works.
+
+| action | fields | result |
+| --- | --- | --- |
+| `diff` | `mode?` = `uncommitted` (default) \| `branch`, `format?` | files (path, status, added, removed), patch |
+| `commit` | `message`, `confirm?` | sha, branch, files, trailers |
+| `push` | `remote?` = origin, `confirm?` | remote, branch, sha |
+
+Every git call is a proc child with a deadline on a background actor; the
+route answers 202 and the result is read from `GET /fleet/ops/:id`. Commit and
+push are refused with 409 "agent busy" while the agent is starting, running or
+waiting on an approval or an answer, and while another commit or push for it
+runs. They pass the same perm gate as a thread's commit and push: a deny
+refuses, an ask fails the op with code `confirm_required` until the person
+confirms (`confirm: true`); no approval is parked and no model is called. A
+commit stages everything in the cwd and carries `Boggart-Agent: <agent id>`
+(and `Boggart-Session` when the row has a session). A push never goes to
+main, master or the remote's default branch. A scoped serve token (BMUX-217)
+may diff but gets 403 for commit and push.
 
 ## Launch and control
 

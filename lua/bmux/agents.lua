@@ -38,6 +38,13 @@ function Host:_record(rec)
     if Shape.integer(rec[k],k=='exit_status'and -1 or 0)then out[k]=rec[k]end
   end
   if type(rec.parent)=='string'or type(rec.parent)=='number'then out.parent=rec.parent end
+  -- the one roster (BMUX-161, lua/roster.lua): which source the row is from,
+  -- the thread it works in (stable across a relaunch of the same session) and
+  -- its parent's thread
+  out.source=safe(rec.source,64)or 'fleet'
+  local okt,tid=pcall(require('roster').record_thread,rec)
+  if okt and type(tid)=='string'then out.thread_id=safe(tid,256)end
+  if type(rec.parent_id)=='string'then out.parent_id=safe(rec.parent_id,256)end
   local owner=self:_session(rec)
   if type(rec.provider_session)=='string'then out.provider_session=safe(rec.provider_session,256)end
   if owner and owner.structured then
@@ -62,9 +69,20 @@ function Host:_record(rec)
 end
 function Host:encoded()
   if self.closed then return fail(503,'Fleet host is closed')end
+  -- roster sources (serve, swarm, registered) are read fresh on every ask;
+  -- the revision moves only when what they list changes
+  if next(self.registry.sources)then self.dirty=true end
   if self.dirty then
     local agents={}
+    -- the server's own agents first, then the roster sources' rows (serve,
+    -- swarm, registered: BMUX-161), so a row's place in the list does not
+    -- move when a sub-agent starts or ends
+    local own,sourced={},{}
     for _,rec in ipairs(self.registry:records())do
+      if self.registry.agents[rec.id]==rec then own[#own+1]=rec else sourced[#sourced+1]=rec end
+    end
+    for _,rec in ipairs(sourced)do own[#own+1]=rec end
+    for _,rec in ipairs(own)do
       -- Imported client presentation must never be reflected back as another
       -- server-owned agent (especially when a client joins its own host).
       if not rec.fleet_remote then

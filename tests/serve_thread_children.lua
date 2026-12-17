@@ -95,6 +95,23 @@ F.finish(xpcall(function()
     return b and b.state == "running" and b.live and kids
   end, 200)
   ck(running ~= nil, "bravo is listed as running while it works")
+  -- the Fleet roster (BMUX-161): the serve row runs the parent's turn and
+  -- bravo is a swarm row under it, its thread the child thread and its
+  -- parent_id the parent thread; GET /agents lists the same id
+  local bravo = running and by_name(running, "bravo")
+  local fs, fl = F.http("GET", "/fleet")
+  local serve_row, swarm_row
+  for _, r in ipairs(fs == 200 and fl.agents or {}) do
+    if r.source == "serve" then serve_row = r end
+    if r.source == "swarm" and bravo and r.thread_id == bravo.id then swarm_row = r end
+  end
+  ck(serve_row and serve_row.state == "running" and serve_row.thread_id == P.id,
+    "GET /fleet: the serve row runs the parent's thread [" .. F.oneline(json.encode(fl)) .. "]")
+  ck(swarm_row and swarm_row.parent_id == P.id, "GET /fleet: bravo is a swarm row whose parent_id is the parent thread")
+  local as, al = F.http("GET", "/agents")
+  local same = false
+  for _, r in ipairs(as == 200 and al.agents or {}) do if swarm_row and r.fleet_id == swarm_row.id then same = true end end
+  ck(same, "GET /agents lists bravo under the same swarm id")
   ck(idle(P.id) ~= nil, "the parent's turn ends")
   local kids, body = children(P.id)
   eq(#kids, 2, "two child threads")

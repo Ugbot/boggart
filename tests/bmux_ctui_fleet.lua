@@ -195,6 +195,30 @@ local ok,why=xpcall(function()
   end,'Fleet Focus on an empty host creates a workspace and shows the runtime')
   detach()
 
+  -- Fleet diff and commit run by the server in the agent's cwd (BMUX-158):
+  -- d opens a diff view of the agent's uncommitted work, c commits it with
+  -- a Boggart-Agent trailer after the person confirms; no model is asked.
+  local repo=dir..'/repo'
+  local function sh(cmd)local p=io.popen(cmd..' 2>&1');local out=p:read('a');p:close();return out end
+  local G='git -C '..q(repo)..' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false '
+  sh('git init -q -b main '..q(repo));sh(G..'config user.name t');sh(G..'config user.email t@example.invalid')
+  local f=assert(io.open(repo..'/a.txt','w'));f:write('one\n');f:close()
+  sh(G..'add -A');sh(G..'commit -q -m init')
+  f=assert(io.open(repo..'/c.txt','w'));f:write('C\n');f:close()
+  local worker_agent=good(function(cb)fleet:launch({provider='custom',name='Gitwork',cmd='/bin/sh',
+    args={'-c','IFS= read -r line'},cwd=repo,cols=80,rows=24,history=0},cb)end)
+  start();open_fleet();select_agent(worker_agent.agent_id)
+  await(function()return screen():find('d Diff',1,true)and screen():find('c Commit',1,true)end,'Fleet offers diff and commit')
+  write('d');await(function()return screen():find('Bmux | Fleet diff',1,true)and screen():find('A c.txt',1,true)end,'d opens a diff view')
+  write('q');await(function()return screen():find('Bmux | Fleet | live',1,true)end)
+  write('c');await(function()return screen():find('Commit message for Gitwork',1,true)end)
+  paste('feat: C');write('\r');await(function()return screen():find('y confirms',1,true)end)
+  write('y');await(function()return screen():find('Committed ',1,true)end,'the commit is reported')
+  assert(sh(G..'log -1 --format=%s'):match('^feat: C'),'the agent cwd has the commit')
+  assert(sh(G..'log -1 --format=%B'):find('Boggart-Agent: '..worker_agent.agent_id,1,true),'with Boggart-Agent')
+  esc();await(function()return not screen():find('Bmux | Fleet',1,true)end)
+  detach()
+
   -- Saved modal actions and prompt composers reject replacement state locally.
   probe=require('bmux.tui').new{socket=socket};probe:start();probe:arrange(80,24)
   await(function()return probe.fleet.client and probe.fleet.client.live end);probe:arrange(80,24)

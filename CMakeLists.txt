@@ -1495,6 +1495,9 @@ list(APPEND BOGGART_LUA_SUITES workflow_novel)
 list(APPEND BOGGART_LUA_SUITES workflow_triggers)
 list(APPEND BOGGART_LUA_SUITES searchroute)
 list(APPEND BOGGART_LUA_SUITES tracker)
+# fleet_roster: one GET /fleet over Fleet processes, the serve session and the
+# scheduler's actors, with thread ids and parents; registered sources (BMUX-161)
+list(APPEND BOGGART_LUA_SUITES fleet_roster)
 list(APPEND BOGGART_LUA_SUITES story)
 list(APPEND BOGGART_LUA_SUITES story_model)
 list(APPEND BOGGART_LUA_SUITES story_geo)
@@ -1842,9 +1845,14 @@ if(NOT WIN32)
   # usage_route: GET /usage and /usage over a seeded store and a live turn (BMUX-212)
   # thread_tool_output: a thread bash call streams tool:output and reports its exit code (BMUX-223)
   # thread_commands: project commands through the trust gate and perm, in a worktree terminal (BMUX-53)
+  # tracker_routes: GET /tracker/projects, /tracker/tasks?project&status and
+  # /tracker/tasks/:key with its criteria, read-only (BMUX-166)
+  # fleet_actions: Fleet diff, commit (Boggart-Agent trailer, perm gate, no
+  # model call) and push run by the server in the agent's cwd; busy and
+  # scoped-token refusals (BMUX-158)
   foreach(_tfs thread_from_pr thread_from_issue thread_from_ticket serve_thread_children spawn_worktree
           thread_resume serve_drain serve_pair mcp_serve connect thread_move service_cli spawn_foreign_backend
-          spawn_foreign_ask usage_route thread_tool_output thread_commands)
+          spawn_foreign_ask usage_route thread_tool_output thread_commands tracker_routes fleet_actions)
     add_test(NAME ${_tfs}
       COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
         BOGGART_TEST_BIN=$<TARGET_FILE:boggart>

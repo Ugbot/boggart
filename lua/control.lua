@@ -358,19 +358,27 @@ end, "switch the current project")
 
 -- ---- the fleet ------------------------------------------------------------
 
+-- The scheduler's agents: the swarm rows of the Fleet roster (GET /fleet,
+-- lua/roster.lua, BMUX-161), under the same ids. Each row: id (the actor id),
+-- fleet_id (its GET /fleet row), thread_id, parent_id (the parent's thread).
 M.route("GET", "/agents", function()
   local out = {}
-  for id, a in pairs((bog.sched and bog.sched.actors) or {}) do
+  local by = {}
+  for _, a in ipairs((bog.sched and bog.sched.actors) or {}) do by["swarm:" .. tostring(a.id)] = a end
+  local rows = {}
+  local reg = M.fleet and M.fleet.registry
+  local okr, recs = pcall(function() return reg and reg.sources.swarm and reg.sources.swarm() or {} end)
+  if okr then rows = recs end
+  for _, r in ipairs(rows) do
+    local a = by[r.id] or {}
     out[#out + 1] = {
-      id = id,
-      name = a.name or a.spec,
-      state = a.state,
-      skills = a.skills,
-      turns = a.turns,
+      id = a.id, fleet_id = r.id, name = a.name or a.spec or r.name,
+      state = r.state, thread_id = r.thread_id, parent_id = r.parent_id,
+      skills = a.skills, turns = a.turns,
     }
   end
   return ok({ agents = out })
-end, "the live fleet roster")
+end, "the live fleet roster: the scheduler's agents, as GET /fleet's swarm rows")
 
 -- Cancelling a queued job. The serve loop (lua/serveloop.lua) asks cancel_requested
 -- before it starts a job (a cancelled job is dropped, and still answered with
@@ -749,6 +757,8 @@ function M.start(opts)
   M.server, client_token = srv, token
   require('terminal.push').new(terminals,srv)
   M.fleet=require('bmux.agents').new(terminals,srv,M.layout.host_id,{executable=opts.agent_executable,max_clients=opts.agent_clients})
+  -- the serve session and the scheduler's actors on the same roster (BMUX-161)
+  require('roster').install(M,M.fleet.registry)
   if opts.session then M.journal=require('bmux.journal').new(M,opts.session)end
   M.starting=false
   M.cancelled, M.running_job = {}, nil
@@ -803,12 +813,13 @@ function M.stop()
   M.stopping=true
   remove_bridge()
   pcall(require("threadapi").stop)
+  pcall(require("fleetops").shutdown)
   pcall(require("approvals").stop)
   if token_file then os.remove(token_file); token_file = nil end
   if host_file then os.remove(host_file); host_file = nil end
   if M.journal then M.journal:close();M.journal=nil end
   deferred.revoke(client_binding)
-  if M.fleet then M.fleet:close();M.fleet=nil end
+  if M.fleet then pcall(require('roster').uninstall,M.fleet.registry);M.fleet:close();M.fleet=nil end
   if M.panes then M.panes:close();M.panes=nil end
   if M.terminals then M.terminals:shutdown();M.terminals=nil end
   M.layout=nil

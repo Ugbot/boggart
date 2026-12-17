@@ -1,5 +1,5 @@
 -- Shared Fleet observer/command policy over the existing native UDS client.
-local Native=require 'terminal.client';local Snapshot=require 'bmux.fleetsnapshot'
+local uv=require 'uv';local Native=require 'terminal.client';local Snapshot=require 'bmux.fleetsnapshot'
 local Shape=require 'bmux.agentcommands';local Decode=require('terminal.replica').decode;local json=require 'json'
 local M={};local Client={};Client.__index=Client
 local function problem(message,kind)return {kind=kind or 'state',message=message}end
@@ -121,6 +121,54 @@ function Client:command(id,generation,action,payload,callback)
   end
   if action=='prompt'and fields.input_revision==nil then fields.input_revision=record.input_revision end
   return self:_mutate('commands',fields,callback)
+end
+-- Fleet diff, commit and push (BMUX-158): the server runs them in the
+-- agent's cwd (lua/fleetops.lua). These are not sequence-checked commands:
+-- each is one POST /fleet/ops, then GET /fleet/ops/:id until it ends or the
+-- deadline passes. callback(problem|nil, op) with op.result on success.
+M.OP_POLL_MS=200;M.OP_DEADLINE_MS=180000
+local git_actions={diff=true,commit=true,push=true}
+function Client:git_op(id,generation,action,fields,callback)
+  callback=callback or function()end
+  if self.closed then callback(problem('Fleet client closed'));return end
+  if not git_actions[action]then callback(problem('unknown Fleet git action'));return end
+  local record=self:find(id)
+  if not record or record.generation~=generation then callback(problem('Agent action expired or unavailable'));return end
+  local body={agent_id=id,generation=generation,action=action}
+  for k,v in pairs(fields or {})do
+    if k=='agent_id'or k=='generation'or k=='action'then callback(problem('Reserved agent action field'));return end
+    body[k]=v
+  end
+  local deadline=uv.hrtime()+M.OP_DEADLINE_MS*1e6
+  local function poll(op_id)
+    if self.closed then return end
+    self.transport:request('GET','/fleet/ops/'..op_id,nil,function(why,value)
+      if self.closed then return end
+      if why then
+        if why.response and label(why.response.error,1024)then why.message=why.response.error end
+        callback(why);return
+      end
+      local op=type(value)=='table'and value.op
+      if type(op)~='table'then callback(problem('Invalid Fleet operation','protocol'));return end
+      if op.state~='running'then
+        if op.state=='done'then callback(nil,op)
+        else local p=problem(label(op.error,4096)and op.error or 'Fleet '..action..' failed');p.code=op.code;p.op=op;callback(p)end
+        return
+      end
+      if uv.hrtime()>deadline then callback(problem('Fleet '..action..' did not finish in time'));return end
+      local t=uv.new_timer();t:start(M.OP_POLL_MS,0,function()t:close();poll(op_id)end)
+    end)
+  end
+  return self.transport:request('POST','/fleet/ops',body,function(why,value)
+    if self.closed then return end
+    if why then
+      if why.response and label(why.response.error,1024)then why.message=why.response.error end
+      callback(why);return
+    end
+    local op=type(value)=='table'and value.op
+    if type(op)~='table'or type(op.id)~='string'or not op.id:match('^[%w_]+$')then callback(problem('Invalid Fleet operation','protocol'));return end
+    poll(op.id)
+  end)
 end
 function Client:retry(callback)
   callback=callback or function()end

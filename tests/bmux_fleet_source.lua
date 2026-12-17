@@ -29,10 +29,12 @@ local ok,why=xpcall(function()
   good(function(cb)client:refresh(cb)end)
   assert(source:find(launched.agent_id)==row and registry.owners[launched.agent_id]==owner,'updates retain presentation identity and original execution owner')
   local wire=assert(control.fleet:snapshot())
-  assert(#wire.agents==#registry.order,'client-only view rows cannot be reflected back through the server')
+  -- the serve session's own roster row (BMUX-161) is not a registry record
+  local function own(rows)local n=0;for _,r in ipairs(rows)do if r.source==nil or r.source=='fleet'then n=n+1 end end;return n end
+  assert(own(wire.agents)==#registry.order,'client-only view rows cannot be reflected back through the server')
   for _,r in ipairs(wire.agents)do assert(not tostring(r.id):match('^remote:'))end
   for _=1,20 do uv.run('nowait')end
-  assert(#source.rows==#registry.order,'joining the same host does not create recursive aliases')
+  assert(own(source.rows)==#registry.order,'joining the same host does not create recursive aliases')
   assert(registry:control(row.id,1,'stop'))
   await(function()return source:find(launched.agent_id).state=='stopped'end)
   assert(not row.capabilities.stop and control.terminals:get(launched.terminal_id).closed)

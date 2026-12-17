@@ -5,10 +5,10 @@ local function response(value,why,status)
 end
 function M.install(control)
   local function route(method,path,fn,description)
-    control.route(method,path,function(req)
+    control.route(method,path,function(req,...)
       if not control.fleet then return response(nil,{status=503,message='Fleet host unavailable'})end
       if req.query and req.query~=''then return response(nil,{status=400,message='Fleet query parameters unsupported'})end
-      return fn(control.fleet,req)
+      return fn(control.fleet,req,...)
     end,description)
   end
   route('GET','/fleet',function(host)
@@ -28,5 +28,23 @@ function M.install(control)
       return response(host:submit(name,body))
     end,name=='launch'and 'launch a single server-owned native agent with literal argv' or 'route a sequence-checked action to the exact live agent runtime')
   end
+  -- Fleet diff, commit and push (BMUX-158, lua/fleetops.lua): run by the
+  -- server against the agent's own cwd, off the loop; the op is polled. A
+  -- scoped serve token (BMUX-217) may diff but never commit or push.
+  route('POST','/fleet/ops',function(host,req)
+    local text=req.body or ''
+    if #text>65536 or not text:match('^%s*{')then return response(nil,{status=400,message='bounded Fleet action object required'})end
+    local parsed,body=pcall(json.decode,text)
+    if not parsed then return response(nil,{status=400,message='invalid Fleet action JSON'})end
+    local op,status,message=require('fleetops').start(host.registry,body,{scoped=req.scope~=nil})
+    if not op then return response(nil,{status=status,message=message})end
+    host:_changed()
+    return response({accepted=true,op=require('fleetops').view(op)},nil,202)
+  end,'diff, commit or push in a Fleet agent\'s working directory: {agent_id, generation, action=diff|commit|push, message?, remote?, mode?, confirm?} -> 202 {op}')
+  route('GET','/fleet/ops/([%w_]+)',function(host,req,id)
+    local op=require('fleetops').get(id)
+    if not op then return response(nil,{status=404,message='unknown Fleet operation'})end
+    return response({op=require('fleetops').view(op)})
+  end,'a Fleet diff, commit or push operation: its state and result')
 end
 return M

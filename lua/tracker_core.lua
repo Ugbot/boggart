@@ -925,6 +925,69 @@ function M.thread_task(key)
     issue = link and { number = math.tointeger(link.number), url = link.url, repo = link.repo } or nil }
 end
 
+-- ---- structured reads for the serve's /tracker routes (BMUX-166) --------------------------
+-- These return plain tables (not the tool's markdown), from the native store,
+-- read-only. The station backend has its own server; a serve reads its own
+-- store whichever backend the `tracker` tool routes to.
+
+-- projects() -> {{key, name, description, close_policy, next_key, counts = {status = n}, open}...}
+function M.projects()
+  local okd, why = M.ensure_schema()
+  if not okd then return nil, why end
+  local out = {}
+  for _, p in ipairs(q("SELECT * FROM trk_projects ORDER BY key")) do
+    local counts, open = {}, 0
+    for _, r in ipairs(q("SELECT status, count(*) AS n FROM trk_tasks WHERE project = ? GROUP BY status", { p.key })) do
+      local n = math.tointeger(r.n) or 0
+      counts[r.status] = n
+      if not M.CLOSED[r.status] then open = open + n end
+    end
+    out[#out + 1] = { key = p.key, name = p.name, description = p.description or "",
+      close_policy = p.close_policy, next_key = p.key .. "-" .. tostring(math.tointeger(p.next_seq) or p.next_seq),
+      counts = counts, open = open }
+  end
+  return out
+end
+
+-- task_detail(key) -> {key, project, kind, status, priority, depth, title,
+-- description, parent, created, updated, closed, criteria = {{id, text,
+-- test_ref, last_result, last_run_at}...}, children = {{key, kind, status,
+-- title}...}, depends_on = {key...}, tags = {...}, commits = {{hash, repo,
+-- message}...}, issue = {number, url, repo, state}?} | nil, why
+function M.task_detail(key)
+  local okd, why = M.ensure_schema()
+  if not okd then return nil, why end
+  local t = task_row(key)
+  if not t then return nil, "no ticket " .. tostring(key) end
+  local parent = t.parent_id and task_by_id(t.parent_id)
+  local crit = {}
+  for _, c in ipairs(q("SELECT * FROM trk_criteria WHERE task_id = ? ORDER BY id", { t.id })) do
+    crit[#crit + 1] = { id = math.tointeger(c.id), text = c.text, test_ref = c.test_ref or "",
+      last_result = c.last_result or "", last_run_at = math.tointeger(c.last_run_at) }
+  end
+  local kids = {}
+  for _, c in ipairs(q("SELECT key, kind, status, title FROM trk_tasks WHERE parent_id = ? ORDER BY sort_order", { t.id })) do
+    kids[#kids + 1] = { key = c.key, kind = c.kind, status = c.status, title = c.title }
+  end
+  local deps = {}
+  for _, d in ipairs(q("SELECT x.key FROM trk_deps d JOIN trk_tasks x ON x.id = d.depends_on WHERE d.task_id = ? ORDER BY x.key", { t.id })) do
+    deps[#deps + 1] = d.key
+  end
+  local tags = {}
+  for _, g in ipairs(q("SELECT tag FROM trk_tags WHERE task_id = ? ORDER BY tag", { t.id })) do tags[#tags + 1] = g.tag end
+  local commits = {}
+  for _, c in ipairs(q("SELECT * FROM trk_commits WHERE task_id = ? ORDER BY linked_at DESC LIMIT 20", { t.id })) do
+    commits[#commits + 1] = { hash = c.commit_hash, repo = c.repo, message = c.message or "" }
+  end
+  local link = issue_link(t)
+  return { key = t.key, project = t.project, kind = t.kind, status = t.status,
+    priority = math.tointeger(t.priority), depth = math.tointeger(t.depth), title = t.title,
+    description = t.description or "", parent = parent and parent.key or nil,
+    created = math.tointeger(t.created), updated = math.tointeger(t.updated), closed = math.tointeger(t.closed_ts),
+    criteria = crit, children = kids, depends_on = deps, tags = tags, commits = commits,
+    issue = link and { number = math.tointeger(link.number), url = link.url, repo = link.repo, state = link.state } or nil }
+end
+
 local function render_tree(project, parent_id, depth, out, budget)
   local rows = parent_id and q("SELECT * FROM trk_tasks WHERE parent_id = ? ORDER BY sort_order", { parent_id })
     or q("SELECT * FROM trk_tasks WHERE project = ? AND parent_id IS NULL ORDER BY sort_order", { project })

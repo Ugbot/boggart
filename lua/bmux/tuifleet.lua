@@ -173,7 +173,73 @@ function UI:actions(row)
       end}
     end
   end
+  -- diff, commit and push in the agent's own cwd, run by the server
+  -- (BMUX-158): only for the server's own agents (not a roster row from the
+  -- serve session, the scheduler or another host)
+  if row.cwd and (row.source==nil or row.source=='fleet')then
+    out[#out+1]={key='d',text='Diff',run=function()if valid()then self:git_diff(row)end end}
+    out[#out+1]={key='c',text='Commit',run=function()if valid()then self:git_commit(row)end end}
+    out[#out+1]={key='P',text='Push',run=function()if valid()then self:git_push(row)end end}
+  end
   return out
+end
+local function op_problem(why)
+  return (why and why.message or 'request failed')..(why and why.code and (' ('..why.code..')')or '')
+end
+function UI:git_diff(row)
+  self:note('Diff of '..row.name..'...')
+  self.client:git_op(row.remote_id,row.generation,'diff',{mode='uncommitted'},function(why,op)
+    if self.closed then return end
+    if why then self:note('Diff failed: '..op_problem(why));return end
+    local r=op.result or {};local lines={}
+    for _,f in ipairs(type(r.files)=='table'and r.files or {})do
+      lines[#lines+1]={text=tostring(f.status or 'M')..' '..tostring(f.path or '?')..'  +'..tostring(f.added or 0)..' -'..tostring(f.removed or 0),color='ffd43b'}
+    end
+    if #lines==0 then lines[1]={text='No uncommitted changes in '..tostring(row.cwd),color='6b6b72'}end
+    lines[#lines+1]={text='',color='e1e1e6'}
+    for line in (type(r.patch)=='string'and r.patch or ''):gmatch('([^\n]*)\n?')do
+      if #lines>5000 then break end
+      local c=line:sub(1,1)
+      lines[#lines+1]={text=line,color=line:sub(1,2)=='@@'and '74c0fc'or c=='+'and '8ce99a'or c=='-'and 'ff8787'or 'c8c8d0'}
+    end
+    self.diff={title=row.name..' | '..tostring(r.branch or '?')..' | uncommitted',lines=lines,top=1}
+    self.mode='diff';self.message=nil;self.app.message=nil;self.app.dirty=true
+  end)
+end
+function UI:git_commit(row)
+  self:edit('Commit message for '..row.name..' ('..tostring(row.cwd)..')',function(message)
+    if not message:find('%S')then self:note('A commit needs a message');return end
+    self.editor=nil
+    self.confirm={text='Commit every change in '..tostring(row.cwd)..'? (y confirms, Escape cancels)',run=function()
+      self.confirm=nil;self:note('Committing...')
+      self.client:git_op(row.remote_id,row.generation,'commit',{message=message,confirm=true},function(why,op)
+        if self.closed then return end
+        if why then self:note('Commit refused: '..op_problem(why));return end
+        local r=op.result or {}
+        self:note('Committed '..tostring(r.sha or ''):sub(1,8)..' on '..tostring(r.branch or '?')..' ('..#(r.files or {})..' files)')
+      end)
+    end}
+  end)
+end
+function UI:git_push(row)
+  self.confirm={text='Push '..row.name..'\'s branch from '..tostring(row.cwd)..' to origin? (y confirms, Escape cancels)',run=function()
+    self.confirm=nil;self:note('Pushing...')
+    self.client:git_op(row.remote_id,row.generation,'push',{confirm=true},function(why,op)
+      if self.closed then return end
+      if why then self:note('Push refused: '..op_problem(why));return end
+      local r=op.result or {}
+      self:note('Pushed '..tostring(r.branch or '?')..' to '..tostring(r.remote or 'origin'))
+    end)
+  end}
+end
+function UI:diff_input(e)
+  local d=self.diff;if not d then self.mode='fleet';return end
+  local page=math.max(1,(self.height or 24)-3)
+  if e.key=='esc'or e.char=='q'then self.diff=nil;self.mode='fleet';return end
+  if e.key=='up'or e.char=='k'then d.top=math.max(1,d.top-1)
+  elseif e.key=='down'or e.char=='j'then d.top=math.min(math.max(1,#d.lines-page+1),d.top+1)
+  elseif e.key=='pageup'then d.top=math.max(1,d.top-page)
+  elseif e.key=='pagedown'or e.char==' 'then d.top=math.min(math.max(1,#d.lines-page+1),d.top+page)end
 end
 function UI:input(e)
   if e.type=='resize'then return end
@@ -191,6 +257,9 @@ function UI:input(e)
     if e.type=='paste'then box:paste(e.text)else box:key(e)end
     if #box.line>16384 then box:_set(previous);box.cursor=cursor;self:note('Input exceeds 16384 bytes')end
     return
+  end
+  if self.mode=='diff'and not self.confirm then
+    if e.type=='key'then self:diff_input(e)end;return
   end
   if e.type=='key'and(e.key=='esc'or e.char=='q')then
     if self.confirm then self.confirm=nil else self.mode=nil end;return
@@ -225,7 +294,7 @@ end
 function UI:draw(tc,w,h)
   self.hits={};tc.clear()
   if w<1 or h<1 then return end
-  label(tc,0,0,' Bmux | '..(self.mode=='launch'and 'New server agent'or 'Fleet')..' | '..(self.client and self.client.status or 'connecting'),w,true)
+  label(tc,0,0,' Bmux | '..(self.mode=='launch'and 'New server agent'or self.mode=='diff'and 'Fleet diff'or 'Fleet')..' | '..(self.client and self.client.status or 'connecting'),w,true)
   if h<4 then label(tc,0,h-1,'Escape closes',w);return end
   label(tc,0,h-1,self.confirm and self.confirm.text or self.message
     or self.client and self.client.pending and 'u Retry pending command | Escape close'
@@ -245,6 +314,19 @@ function UI:draw(tc,w,h)
       y=y+1
     end
     if h>4 then label(tc,0,h-2,'Enter sends | Ctrl-J newline | Escape cancels',w)end;return
+  end
+  if self.mode=='diff'and self.diff then
+    self.height=h
+    label(tc,0,1,self.diff.title,w,true)
+    local y=2
+    for i=self.diff.top,#self.diff.lines do
+      if y>=h-1 then break end
+      local l=self.diff.lines[i]
+      if w>0 then tc.puts(0,y,sys.cell_take(l.text,w),l.color)end
+      y=y+1
+    end
+    label(tc,0,h-1,self.message or ('j/k scroll | Space page | q back | '..self.diff.top..'/'..#self.diff.lines),w,true)
+    return
   end
   if self.mode=='launch'then
     local capacity=h-3;local first=math.max(1,self.index-capacity+1)

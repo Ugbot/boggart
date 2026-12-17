@@ -74,6 +74,9 @@ provider's published capabilities:
 | `i` | Interrupt the current turn |
 | `a` / `r` | Approve / reject the exact observed request |
 | `x`, then `y` | Stop the process or cancel the selected worker |
+| `d` | Diff the agent's uncommitted work in its cwd (j/k scroll, `q` back) |
+| `c` | Commit everything in the agent's cwd: a message, then `y` (Boggart-Agent trailer) |
+| `P` | Push the agent's branch to origin after `y` (never main or the default branch) |
 | `n` | Open the server launcher |
 | `R` | Refresh/reconnect Fleet observation |
 | `u` | Explicitly retry the exact pending agent command |
