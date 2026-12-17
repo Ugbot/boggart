@@ -29,6 +29,13 @@ function M.new(opts)
   registry.attachments=require('terminal.attachments').new(registry,opts.attachments)
   return registry
 end
+-- Trusted host hook (BMUX-179): env(entry) returns NAME=value strings added
+-- to every non-control terminal this registry opens; names lists every name it
+-- may set, so a client-supplied env cannot pre-empt or forge one.
+function Registry:pane_context(context)
+  assert(context==nil or type(context)=='table' and type(context.env)=='function' and type(context.names)=='table','invalid pane context')
+  self.context=context
+end
 function Registry:watch(key,callback)
   assert(type(key)=='string'and #key>0 and #key<=64,'invalid terminal lifecycle observer')
   assert(callback==nil or type(callback)=='function','invalid terminal lifecycle callback')
@@ -139,6 +146,12 @@ function Registry:open(opts,bootstrap)
     local name=value:match('^([A-Za-z_][A-Za-z_0-9]*)=')
     if not name or #name>128 or names[name]then return failure(400,'invalid terminal environment')end;names[name]=true
   end
+  -- Names the host's pane context owns (BMUX-179): a client cannot forge them.
+  local context=not(bootstrap and bootstrap.control) and self.context or nil
+  if context then
+    for _,name in ipairs(context.names)do if names[name]then return failure(400,'terminal environment name is reserved')end end
+    if #env+#context.names>64 then return failure(400,'invalid terminal environment')end
+  end
   local cost=cols*(rows+history)
   if not self:reserve(cost)then return failure(503,'terminal registry capacity reached')end
   self.serial=self.serial+1
@@ -146,6 +159,15 @@ function Registry:open(opts,bootstrap)
     cols=cols,rows=rows,history=history,cost=cost,state='starting',
     restore_shell=opts.cmd==nil and #args==0 and #env==0 and not(bootstrap and bootstrap.control)}
   self.entries[entry.id]=entry;self.order[#self.order+1]=entry.id;self.used=self.used+cost
+  if context then
+    -- The values are secrets for the child only: never stored on the entry,
+    -- never returned by status(), never logged.
+    local ok,extra=pcall(context.env,entry)
+    if ok and type(extra)=='table'then
+      local copy={};for i=1,#env do copy[i]=env[i]end
+      for _,value in ipairs(extra)do copy[#copy+1]=value end;env=copy
+    end
+  end
   local called,term,why=pcall(terminal.open,{cmd=cmd,cwd=cwd,args=args,env=env,cols=cols,rows=rows,history=history,
     control=bootstrap and bootstrap.control or false})
   if called and term then entry.term=term

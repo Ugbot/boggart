@@ -42,6 +42,10 @@ function Host:_record(rec)
   if owner and owner.entry then
     out.terminal_id=owner.entry.id;out.terminal_generation=owner.entry.generation
     for _,action in ipairs{'stop','prompt','interrupt','approve'}do out.capabilities[action]=rec.capabilities[action]==true end
+  elseif rec.manual and type(rec.terminal_id)=='string' and Shape.integer(rec.terminal_generation,1) and not rec.retired then
+    -- a wrapped agent in a server pane (BMUX-179): clients focus its terminal;
+    -- no control capability comes with it
+    out.terminal_id=rec.terminal_id;out.terminal_generation=rec.terminal_generation
   end
   if type(rec.request)=='table'then
     out.request={id=safe(rec.request.id,128),kind='approval',name=safe(rec.request.name,256),summary=safe(rec.request.summary,2048)}

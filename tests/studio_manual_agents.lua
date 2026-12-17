@@ -1,6 +1,95 @@
 local application=require 'core'
+-- bmux_server=true variant (BMUX-179, ctest studio_manual_agents_server): the
+-- same wrapper inside a pane owned by `boggart serve`, seen from Studio joined
+-- to that server. The pane context comes from the server, not from Studio.
+local function server_variant()
+  local core=require 'core';local shell=require 'shell';local ws=require 'shell.workspaces.bmux'
+  local uv=require 'uv';local proc=require 'proc';local json=require 'json';local Native=require 'terminal.client'
+  local config=require 'core.config';local launcher=require 'core.agentlauncher'
+  local function q(s)return "'"..s:gsub("'","'\\''").."'"end
+  local function tick()core.redraw=true;coroutine.yield(0)end
+  local daemon,admin,dir,term
+  local function await(check,label)
+    local deadline=system.get_time()+20
+    repeat tick();if check()then return end until system.get_time()>deadline
+    error((label or 'server manual agent deadline')..'; daemon='..(daemon and daemon:result().out or 'none'))
+  end
+  local function request(method,path,body)
+    local done,why,value=false;admin:request(method,path,body,function(e,v)done=true;why=e;value=v end)
+    await(function()return done end,method..' '..path);return why,value
+  end
+  local function screen(id)
+    local why,page=request('GET','/terminals/'..id..'/screen');assert(not why,why and why.message)
+    local out={};for _,row in ipairs(page.screen)do for _,cell in ipairs(row.cells)do out[#out+1]=cell.text end;out[#out+1]='\n'end
+    return table.concat(out)
+  end
+  local function read(path)local f=io.open(path);if not f then return end;local t=f:read('*a');f:close();return t end
+  local function pane_call(sock,body)
+    local file=dir..'/body.json';local f=assert(io.open(file,'w'));f:write(json.encode(body));f:close()
+    local r=proc.run('curl -sS --max-time 5 --unix-socket '..q(sock)..' -X POST --data-binary @'..q(file)
+      ..' -o /dev/null -w %{http_code} http://localhost/bmux/agents/list',8)
+    os.remove(file);return tonumber(r.out)
+  end
+  local ok,why=xpcall(function()
+    core.project_dir=system.absolute_path('.')
+    dir=assert(uv.fs_mkdtemp('/tmp/bmux-manual-srv-XXXXXX'));local socket=dir..'/sock'
+    assert(uv.fs_mkdir(dir..'/home',448));assert(uv.fs_mkdir(dir..'/work',448))
+    daemon=proc.start('exec env HOME='..q(dir..'/home')..' BOGGART_HOME='..q(dir..'/home/.boggart')
+      ..' SHELL=/bin/sh '..q(launcher.boggart_command())..' serve --socket '..q(socket),90)
+    await(function()local info=uv.fs_lstat(socket);return info and info.type=='socket'end,'daemon socket')
+    admin=Native.new{socket=socket,timeout_ms=5000}
+    config.bmux_server={socket=socket}
+    shell.switch('edit');shell.switch('bmux')
+    local joined
+    await(function()joined=ws.session;return joined and joined.agents.client and joined.agents.client.live end,'Studio joins the server')
+    local e,t=request('POST','/terminals',{cmd='/bin/sh',cwd=dir..'/work',env={'PS1=$ '},cols=160,rows=30,history=0})
+    assert(not e,e and e.message);term=t
+    local function send(text)local w=request('POST','/terminals/'..term.id..'/input',{generation=1,text=text});assert(not w,w and w.message)end
+    local exe=launcher.boggart_command()
+    send('B='..q(exe)..'\n')
+    send('BOGGART_HOME=/dev/null "$B" ctl health >/dev/null; echo HEALTH=$?\n')
+    await(function()return screen(term.id):find('HEALTH=0',1,true)end,'ctl health in the server pane')
+    send('"$B" ctl agents >/dev/null; echo EXIT=$?\n')
+    await(function()return screen(term.id):find('EXIT=0',1,true)end,'ctl agents in the server pane')
+    send('printf %s "$BOGGART_PANE_ID $BOGGART_PANE_TOKEN $BOGGART_SOCKET" > ctx; echo SAVED=$?\n')
+    await(function()return screen(term.id):find('SAVED=0',1,true)end)
+    local pane,token,pane_socket=read(dir..'/work/ctx'):match('^(%S+) (%S+) (%S+)$')
+    assert(pane and token and pane_socket~=socket,'the server gave the pane its own context')
+    local label='Typed foreign agent'
+    local script='printf "<%s>\\n" "$1"; IFS= read -r input; printf "INPUT:%s\\n" "$input"; exit 7'
+    send('"$B" ctl run --provider foreign --name '..q(label)..' -- /bin/sh -c '..q(script)..' -- '..q('$HOME $(literal) 🦊')..'\n')
+    local row
+    await(function()
+      for _,r in ipairs(joined.agents.source.rows)do if r.name==label then row=r end end
+      return row and row.state=='alive'
+    end,'Studio sees the wrapped agent of a server pane')
+    assert(row.pid and row.pid>0 and row.provider=='foreign' and row.capabilities.focus and not row.capabilities.stop,
+      'a server pane agent is focusable by its terminal and has no kill authority')
+    await(function()return screen(term.id):find('<$HOME $(literal) 🦊>',1,true)end,'literal argv')
+    send('literal input\n')
+    await(function()return row.state=='failed' and row.exit_status==7 end,'exit status reported')
+    await(function()return screen(term.id):find('INPUT:literal input',1,true)end)
+    assert(pane_call(pane_socket,{pane=pane,pane_token=token})==200)
+    assert(not request('POST','/terminals/'..term.id..'/close',{generation=1}));term=nil
+    assert(pane_call(pane_socket,{pane=pane,pane_token=token})==403,'a closed server pane token is refused')
+    await(function()
+      local live=joined.agents.source:find(row.remote_id)
+      return not live or not live.capabilities.focus
+    end,'closed pane agent loses focus')
+    assert(uv.kill(daemon.pid,'sigterm'));local result=daemon:wait();assert(result.code==0,result.out)
+    assert(not uv.fs_stat(pane_socket),'serve stop removes the pane socket')
+    print('studio_manual_agents (bmux_server=true): server pane context, ctl health/agents/run, Studio Fleet row, literal argv/stdin, exit, token retirement pass')
+  end,debug.traceback)
+  if admin then admin:close()end
+  if not ok then
+    if daemon then daemon:kill('sigkill');daemon:wait()end
+    error(why)
+  end
+  os.remove(dir..'/work/ctx');uv.fs_rmdir(dir..'/work')
+end
 application.add_thread(function()
 local ok,err=xpcall(function()
+  if os.getenv('BMUX_MANUAL_SERVER')=='1' then return server_variant() end
   local core=require 'core';local shell=require 'shell';local ws=require 'shell.workspaces.bmux'
   require('core.config').bmux_server=false -- this fixture tests local native wrappers
   local registry=require('fleet').default;local uv=require 'uv';local command=require 'core.command'

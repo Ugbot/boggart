@@ -174,3 +174,26 @@ The opt-in `tests/provider_claude_loader.lua` checks the installed provider's re
 plugin loader using an isolated home and `--init-only`, without a model turn.
 See [provider event verification](benchmarks/2026-10-15-provider-events-verification.md)
 for exact commands, outcomes, official sources and remaining adapter work.
+
+## In a server pane (BMUX-179)
+
+A terminal owned by `boggart serve` (bmux panes, `POST /terminals`, a thread's
+terminal) gets the same pane context as a Studio pane: `BOGGART_SOCKET` (a
+private `0600` socket in a `0700` directory under `$BOGGART_HOME`, or `/tmp`
+when that path is too long), `BOGGART_PANE_ID` and `BOGGART_PANE_TOKEN`. So
+`boggart ctl agents` and `boggart ctl run ...` work inside it, and the wrapped
+agent shows in the server's Fleet. The pane also gets the serve's own address
+(`BOGGART_SERVE_SOCKET` for a socket serve, `BOGGART_SERVE_URL` for TCP; the
+token stays in `$BOGGART_HOME/serve/<port>.token`, which `boggart thread`
+already reads), so `boggart thread ...` in the pane talks to the serve that
+owns it. An outer pane's `BOGGART_AGENT_ID`/`BOGGART_AGENT_EVENT_TOKEN` are
+cleared.
+
+A client cannot set these names: a `POST /terminals` whose `env` names one of
+them is `400`. The token is in the child's environment only, never in a route
+response, an event or a log. Closing the terminal, or its shell exiting,
+retires the pane: its token is refused (`403`) and its wrapped agents are
+retired as in Studio. A server pane has no local view to raise, so its agents
+carry no Fleet focus action; clients focus the terminal by id. Automatic
+provider wrappers (the PATH shims) are a Studio feature and are not installed
+in server panes; use `boggart ctl run` explicitly.

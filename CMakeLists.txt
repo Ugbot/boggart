@@ -1907,6 +1907,7 @@ list(APPEND BOGGART_BMUX_SUITES bmux_ctui_sessions)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctui_fleet)
 list(APPEND BOGGART_BMUX_SUITES bmux_threadview)
 list(APPEND BOGGART_BMUX_SUITES bmux_server_agents)
+list(APPEND BOGGART_BMUX_SUITES bmux_server_ctl)
 list(APPEND BOGGART_BMUX_SUITES bmux_fleet_client)
 list(APPEND BOGGART_BMUX_SUITES bmux_fleet_source)
 list(APPEND BOGGART_BMUX_SUITES agent_channel_watch)
@@ -1958,6 +1959,7 @@ add_test(NAME control_unix_burst
 set_tests_properties(control_unix_burst PROPERTIES TIMEOUT 15)
 set_tests_properties(bmux_ctui bmux_ctui_rejoin bmux_ctui_resize bmux_ctui_sessions bmux_ctui_fleet bmux_session_restart bmux_session_transfer PROPERTIES TIMEOUT 60)
 set_tests_properties(bmux_server_agents PROPERTIES TIMEOUT 60)
+set_tests_properties(bmux_server_ctl PROPERTIES TIMEOUT 90)
 
 set(_pane_suites studio_terminal_image studio_terminal_remote studio_terminal_attached studio_terminal_native studio_terminal_shutdown studio_terminal_render studio_terminal_clusters studio_grid_text studio_agent_clusters studio_color_emoji studio_grapheme_edit studio_composer_motion studio_bmux studio_bmux_tree studio_bmux_layout studio_bmux_sessions studio_server_agents studio_fleet_agents studio_agent_control studio_fleet_workers studio_manual_agents studio_agent_hooks studio_provider_events studio_fleet_keyboard)
 set(_pane_suites_tail studio_chooser studio_present_probe studio_transport_shutdown studio_project_scan)
@@ -2023,6 +2025,16 @@ if(TARGET boggart-studio)
     endif()
   endforeach()
   if(UNIX)
+    # studio_manual_agents with bmux_server=true (BMUX-179): the wrapper in a
+    # pane owned by `boggart serve`, Studio joined to that server.
+    set(_manual_server_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/studio_manual_agents_server)
+    add_test(NAME studio_manual_agents_server
+      COMMAND ${CMAKE_COMMAND} -E env HOME=${_manual_server_home} BOGGART_HOME=${_manual_server_home}/.boggart
+        SHELL=/bin/sh SDL_VIDEODRIVER=dummy BMUX_MANUAL_SERVER=1
+        BOGGART_STUDIO_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/tests/studio_manual_agents.lua
+        $<TARGET_FILE:boggart-studio> .
+      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    set_tests_properties(studio_manual_agents_server PROPERTIES TIMEOUT 90)
     # Optional real-application compatibility gate. Keep ordinary builds
     # independent of these packages, but exercise their actual PTYs when the
     # TUI programs are installed on a developer or CI host.

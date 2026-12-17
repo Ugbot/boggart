@@ -14,7 +14,10 @@ function M.new(opts)
 end
 function Service:pane(opts)
   local count=0;for _ in pairs(self.panes)do count=count+1 end;assert(count<512,'pane registration capacity reached')
-  local pane={id='pane:'..self.token(12),token=self.token(24),focus=assert(opts.focus),alive=assert(opts.alive),cwd=opts.cwd}
+  -- focus is optional: a server-owned pane (lua/bmux/panes.lua) has no local
+  -- view to raise, so its agents carry no focus capability; clients focus by terminal.
+  assert(opts.focus==nil or type(opts.focus)=='function','invalid pane focus')
+  local pane={id='pane:'..self.token(12),token=self.token(24),focus=opts.focus,alive=assert(opts.alive),cwd=opts.cwd,terminal=opts.terminal}
   self.panes[pane.id]=pane;return pane
 end
 function Service:observe(rec,pane)
@@ -74,6 +77,8 @@ function Service:handle(req)
     if not created then return answer(503,{error='Fleet capacity reached'})end
     if self.panes[pane.id]~=pane then self.registry:retire(rec.id,rec.generation,'unreachable');return answer(403,{error='pane is closed'})end
     rec.manual=true;rec.pane_id=pane.id
+    -- a server pane names its terminal, so a client can focus the pane by id
+    if pane.terminal then rec.terminal_id=pane.terminal.id;rec.terminal_generation=pane.terminal.generation end
     local entry=self:observe(rec,pane);entry.managed=false;entry.lease=self.token(24)
     self.registry:bind(rec.id,rec.generation,{focus=pane.focus,evictable_history=true})
     self.registry:update(rec.id,rec.generation,{state='starting',activity='starting wrapped process'})

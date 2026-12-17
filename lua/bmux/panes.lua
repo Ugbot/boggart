@@ -1,0 +1,88 @@
+-- Pane context for server-owned terminals (BMUX-179).
+--
+-- Studio gives each local pane a private control socket and a pane token
+-- (studio/data/core/manualagents.lua) so `boggart ctl agents|run` inside it can
+-- register wrapped agents with the Fleet. A serve terminal had neither, so
+-- `ctl` failed in every bmux server pane. This host gives serve the same door:
+--
+--   * one private Unix socket (0600 in a 0700 directory) served by the
+--     manual-agent routes, verified by pane id + constant-time pane token;
+--   * every non-control terminal the registry opens is registered as a pane and
+--     gets BOGGART_SOCKET / BOGGART_PANE_ID / BOGGART_PANE_TOKEN, plus the
+--     serve address (BOGGART_SERVE_SOCKET or BOGGART_SERVE_URL) so `boggart
+--     thread` in the pane finds the server that owns it;
+--   * closing or losing the terminal retires the pane: its token is dropped and
+--     its wrapped agents are retired as the Studio host does.
+--
+-- Tokens live only in this table and the child's environment. They are never
+-- put on the terminal entry, in a route response, an event or a log line.
+local uv=require 'uv'
+local M={};local Host={};Host.__index=Host
+local NAMES={'BOGGART_SOCKET','BOGGART_PANE_ID','BOGGART_PANE_TOKEN','BOGGART_AGENT_ID',
+  'BOGGART_AGENT_EVENT_TOKEN','BOGGART_AGENT_PROVIDER','BOGGART_SERVE_SOCKET','BOGGART_SERVE_URL'}
+M.names=NAMES
+
+local function directory()
+  local home=bog and bog.userdir
+  local template=home and home..'/bmux-pane-XXXXXX'
+  -- sun_path is 104 bytes on macOS: keep '<dir>/pane.sock' well inside it.
+  if not template or #template>80 then template='/tmp/boggart-pane-XXXXXX'end
+  return uv.fs_mkdtemp(template)
+end
+
+-- new{terminals=, registry=, serve_socket=, serve_url=} -> host | nil, why
+function M.new(opts)
+  local terminals=assert(opts.terminals,'pane host needs a terminal registry')
+  local dir,why=directory();if not dir then return nil,why end
+  uv.fs_chmod(dir,448)
+  local self=setmetatable({terminals=terminals,directory=dir,socket=dir..'/pane.sock',by_entry={},
+    serve_socket=opts.serve_socket,serve_url=opts.serve_url},Host)
+  self.service=require('manualfleet').new{registry=opts.registry or require('fleet').default,
+    clock=function()return uv.hrtime()/1e9 end,changed=opts.changed}
+  local server,failure=serve.listen{socket=self.socket,body_limit=32768,
+    handler=function(req)return self.service:handle(req)end}
+  if not server then uv.fs_rmdir(dir);return nil,failure end
+  self.server=server
+  terminals:pane_context{names=NAMES,env=function(entry)return self:_open(entry)end}
+  terminals:watch('bmux-panes',function(entry,event)
+    if event=='released' or event=='opened' and entry.state=='failed' then self:retire(entry)end
+  end)
+  -- One sweep for every pane: wrapper heartbeats and dead shells. No per-pane timer.
+  self.timer=uv.new_timer()
+  self.timer:start(1000,1000,function()if self.server then pcall(self.service.expire,self.service)end end)
+  self.timer:unref()
+  return self
+end
+
+function Host:_open(entry)
+  local terminals=self.terminals
+  local pane=self.service:pane{cwd=entry.cwd,terminal={id=entry.id,generation=entry.generation},alive=function()
+    if entry.closed or terminals.entries[entry.id]~=entry or not entry.term then return false end
+    return not terminals:status(entry).process_exited
+  end}
+  self.by_entry[entry]=pane.id
+  local env={'BOGGART_SOCKET='..self.socket,'BOGGART_PANE_ID='..pane.id,'BOGGART_PANE_TOKEN='..pane.token,
+    -- An outer pane's agent identity must not leak into this one; empty is "unset" to bctl.
+    'BOGGART_AGENT_ID=','BOGGART_AGENT_EVENT_TOKEN=','BOGGART_AGENT_PROVIDER='}
+  if self.serve_socket then env[#env+1]='BOGGART_SERVE_SOCKET='..self.serve_socket
+  elseif self.serve_url then env[#env+1]='BOGGART_SERVE_URL='..self.serve_url end
+  return env
+end
+
+function Host:pane_of(entry)return self.by_entry[entry]end
+
+function Host:retire(entry)
+  local id=self.by_entry[entry];if not id then return end
+  self.by_entry[entry]=nil;self.service:revoke(id)
+end
+
+function Host:close()
+  if not self.server then return end
+  self.terminals:pane_context(nil);self.terminals:watch('bmux-panes',nil)
+  for entry in pairs(self.by_entry)do self:retire(entry)end
+  if self.timer then self.timer:stop();self.timer:close();self.timer=nil end
+  self.server:stop();self.server=nil
+  os.remove(self.socket);uv.fs_rmdir(self.directory)
+end
+
+return M

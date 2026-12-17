@@ -22,6 +22,7 @@
 local M = {}
 
 local json = require "json"
+local function uv_cwd() return require("uv").cwd() end
 
 M.server = nil
 M.routes = {}
@@ -590,6 +591,17 @@ function M.start(opts)
     end
   end
   local url = opts.socket and 'http://localhost' or string.format("http://%s:%d", host, srv:port())
+  -- Pane context for server terminals (BMUX-179): `boggart ctl` and
+  -- `boggart thread` work inside a serve pane. Optional: a host that cannot
+  -- make its private socket still serves terminals, just without ctl.
+  if opts.panes ~= false then
+    local sock = opts.socket
+    if sock and sock:sub(1,1) ~= "/" then sock = uv_cwd() .. "/" .. sock end
+    local panes, perr = require('bmux.panes').new{terminals=terminals,
+      serve_socket=sock, serve_url=not sock and url or nil}
+    M.panes = panes
+    if not panes then bog.events.emit("serve:panes_unavailable", { error = tostring(perr) }) end
+  end
   bog.events.emit("serve:started", { url = url, authenticated=token~=nil })
   return srv, url
 end
@@ -605,6 +617,7 @@ function M.stop()
   if M.journal then M.journal:close();M.journal=nil end
   deferred.revoke(client_binding)
   if M.fleet then M.fleet:close();M.fleet=nil end
+  if M.panes then M.panes:close();M.panes=nil end
   if M.terminals then M.terminals:shutdown();M.terminals=nil end
   M.layout=nil
   M.server:stop()
