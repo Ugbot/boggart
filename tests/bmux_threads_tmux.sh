@@ -8,8 +8,9 @@
 # a fake gh on PATH, and the sidebar then shows #7. Then serve and bmux are
 # both restarted, and Enter on the thread shows its transcript (the prompt and
 # the reply) and the last turn's state, read back from the store (BMUX-234).
-# A second turn writes second.txt and commits it locally; t opens the turn
-# list, [ picks turn 1, R reverts (y, then a typed yes for the unpushed
+# A second turn writes second.txt and commits it locally; the diff panel's
+# modes are walked (branch, uncommitted, turn 2 and turn 1, the two commits,
+# find, a turn opened from the turn list); t opens the turn list, [ picks turn 1, R reverts (y, then a typed yes for the unpushed
 # commit) and second.txt is gone.
 #
 # usage: tests/bmux_threads_tmux.sh <boggart binary>   (run from the source root)
@@ -121,7 +122,7 @@ wait_for "turn done" 30
 
 # the diff panel lists the new file and its hunk
 keys Tab
-wait_for "[diff]"
+wait_for "[diff:branch]"
 wait_for "A hello.txt"
 wait_for "+hi"
 wait_for "+1 -0"
@@ -184,7 +185,49 @@ keys a
 wait_for "made second" 30
 [ -f "$WT/second.txt" ] || fail "the second turn did not write second.txt"
 git -C "$WT" add -A && git -C "$WT" -c commit.gpgsign=false commit -q -m "local only" || fail "local commit"
+
+# the diff panel's modes (BMUX-192): branch, uncommitted, turn (exact per
+# turn, from the checkpoints), commits (one at a time), find, and a turn
+# opened from the turn list
+echo u > "$WT/u.txt"
+keys d; wait_for "[diff:branch]"
+wait_for "A second.txt"; wait_for "A u.txt"; wait_for "A hello.txt"
+keys m; wait_for "[diff:uncommitted]"
+wait_for "uncommitted, against HEAD"
+wait_for "A u.txt"
+[ -n "${T3_SHOW:-}" ] && screen
+screen | grep -qF "second.txt" && fail "uncommitted mode lists a committed file"
+keys m; wait_for "[diff:turn]"
+wait_for "turn 2: 1 file"
+wait_for "A second.txt"
+[ -n "${T3_SHOW:-}" ] && screen
+screen | grep -qF "hello.txt" && fail "turn 2's diff lists turn 1's file"
+keys "<"; wait_for "turn 1: 1 file"
+wait_for "A hello.txt"
+screen | grep -qF "second.txt" && fail "turn 1's diff lists turn 2's file"
+keys ">"; wait_for "turn 2: 1 file"
+keys m; wait_for "[diff:commits]"
+wait_for "local only: 1 file"
+wait_for "[2 of 2, < older > newer]"
+wait_for "A second.txt"
+keys "<"; wait_for "feat: hello: 1 file"
+wait_for "[1 of 2, < older > newer]"
+[ -n "${T3_SHOW:-}" ] && screen
+wait_for "A hello.txt"
+keys "/"; wait_for "Find in diff"
+text "+hi"; keys Enter
+wait_for "Found in hello.txt  @@"
+[ -n "${T3_SHOW:-}" ] && screen
+keys m; wait_for "[diff:branch]"
+rm_u() { git -C "$WT" clean -fq -- u.txt; }
+rm_u
 keys t; wait_for "[turns]"
+wait_for "current"
+keys "["; keys Enter
+wait_for "[diff:turn]"
+wait_for "turn 1: 1 file"
+keys t; wait_for "[turns]"
+keys "]"
 wait_for "current"
 wait_for "R Revert"
 keys "["

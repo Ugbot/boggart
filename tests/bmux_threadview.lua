@@ -116,5 +116,24 @@ eq(View.turn_list_lines({}, 1)[1].kind, 'note', 'no turns: a note')
 local rv = View.turn_lines({ { event = 'thread:reverted', data = { turn = 1, messages = 4 } } })
 eq(rv[1] and rv[1].text, '-- reverted to turn 1 (4 messages kept)', 'a revert shows in the turn pane')
 
+-- the diff panel's modes (BMUX-192): each body says what it compares
+local patch = 'diff --git a/t1.txt b/t1.txt\nnew file mode 100644\n--- /dev/null\n+++ b/t1.txt\n@@ -0,0 +1 @@\n+one\n'
+local tl = View.diff_lines({ turn = 2, from = string.rep('a', 40), to = string.rep('b', 40), added = 1, removed = 0,
+  files = { { path = 't1.txt', status = 'A', added = 1, removed = 0 } }, patch = patch })
+ck(tl[1].text:find('^turn 2: 1 file  %+1 %-0  checkpoint aaaaaaaaaaaa%.%.bbbbbbbbbbbb'), 'turn mode heading: ' .. tl[1].text)
+local cl = View.diff_lines({ mode = 'commit', sha = string.rep('c', 40), subject = 'feat: x', files = {}, added = 0, removed = 0 })
+ck(cl[1].text:find('^commit cccccccccccc feat: x: 0 files'), 'commit mode heading: ' .. cl[1].text)
+eq(cl[2].text, '  this commit changed no files', 'an empty commit says so')
+local ul = View.diff_lines({ mode = 'uncommitted', head_sha = string.rep('d', 40), files = {}, added = 0, removed = 0 })
+ck(ul[1].text:find('uncommitted, against HEAD dddddddddddd', 1, true), 'uncommitted heading: ' .. ul[1].text)
+eq(ul[2].text, '  nothing uncommitted', 'nothing uncommitted says so')
+eq(View.diff_lines({ turn = 3, files = {} })[2].text, '  this turn changed nothing', 'a no-op turn says so')
+-- find names the file and hunk of a match, and where the hunk starts
+local at = View.find(tl, '+one', 0)
+local path, hunk, hat = View.hunk_at(tl, at)
+eq(path, 't1.txt', 'the match is in t1.txt')
+eq(hunk, '@@ -0,0 +1 @@', 'in its hunk')
+eq(hat, at - 1, 'whose header is the line above')
+
 if fails > 0 then io.write('bmux_threadview: ', fails, ' failure(s)\n'); os.exit(1) end
 io.write('bmux_threadview: ok\n')

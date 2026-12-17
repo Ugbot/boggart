@@ -143,6 +143,11 @@ local result_ok, err = xpcall(function()
   eq(rows[4].msg_count, 6, "turn 3 anchor: 6 messages")
   ok(rows[2].sha ~= rows[3].sha, "a turn with changes gets its own checkpoint")
   eq(rows[4].sha, rows[3].sha, "a no-op turn reuses the previous checkpoint")
+  -- #5634, as decided (BMUX-140): the no-op turn gets its row AND its turn-3
+  -- ref, both naming turn 2's commit; no new commit is made. The ref is what
+  -- review.turn and revert fall back to, so every recorded turn has one.
+  eq((git.run(W, { "rev-parse", "refs/boggart/" .. t.id .. "/turn-3" }):gsub("%s+$", "")), rows[3].sha,
+    "the no-op turn's ref names turn 2's commit")
   eq(ts.get(t.id).meta.turns, 3, "meta.turns follows")
 
   -- ---- turn diffs are exact ------------------------------------------------------
@@ -274,6 +279,33 @@ local result_ok, err = xpcall(function()
   eq(nf, "not_found", "an unknown turn is not_found")
   local _, br = T.revert(t.id, -1)
   eq(br, "bad_request", "a negative turn is bad_request")
+
+  -- ---- a finished thread stays done; pre-revert refs are pruned (BMUX-237) -----------
+  ts.set(t.id, { state = "done" })
+  assert(T.revert(t.id, 0))
+  eq(ts.get(t.id).state, "done", "a revert leaves a done thread done")
+  ts.set(t.id, { state = "idle" })
+  for _ = 1, T.PRE_REVERT_KEEP + 2 do assert(T.revert(t.id, 0)) end
+  local refs = sh("git -C " .. q(W) .. " for-each-ref --format='%(refname)' refs/boggart/" .. t.id .. "/")
+  local ks = {}
+  for k in refs:gmatch("pre%-revert%-(%d+)") do ks[#ks + 1] = tonumber(k) end
+  table.sort(ks)
+  eq(#ks, T.PRE_REVERT_KEEP, "only the newest pre-revert refs are kept")
+  eq(ks[#ks], T.PRE_REVERT_KEEP + 5, "the newest is the last revert's")
+  -- a git step failing partway puts the files back (here: restore from a
+  -- checkpoint that is gone)
+  write(W .. "/keep.txt", "mine\n")
+  local t0 = ts.turn(t.id, 0)
+  bog.db:run("UPDATE thread_turns SET sha=? WHERE thread_id=? AND n=0", { string.rep("1", 40), t.id })
+  local rf, cf, wf = T.revert(t.id, 0)
+  eq(rf, nil, "a revert whose restore fails is refused")
+  eq(cf, "internal", "as internal")
+  ok(tostring(wf):find("put back", 1, true) ~= nil, "saying the files were put back: " .. tostring(wf))
+  eq(read(W .. "/keep.txt"), "mine\n", "the uncommitted file is back")
+  bog.db:run("UPDATE thread_turns SET sha=? WHERE thread_id=? AND n=0", { t0.sha, t.id })
+  -- removing the thread's refs (DELETE, undo_worktree) takes every hidden ref
+  ok(T.drop_refs(W, t.id) >= T.PRE_REVERT_KEEP + 1, "drop_refs removes turn and pre-revert refs")
+  eq((sh("git -C " .. q(W) .. " for-each-ref refs/boggart/" .. t.id .. "/")), "", "none left")
 
   -- ---- resume -------------------------------------------------------------------------
   ts.set(t.id, { state = "archived" })

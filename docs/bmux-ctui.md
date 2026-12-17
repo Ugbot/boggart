@@ -114,7 +114,14 @@ against its base, `*` uncommitted changes and `#N` its newest pull request.
 The second line is the branch and state. The right pane shows the selected
 thread's live turn (prompts, streamed text, tool calls, approvals, git
 results) or its diff panel (file list with A/M/D status, untracked files
-included, then every hunk). A thread this client has seen no turn of (after
+included, then every hunk). The diff panel has four modes, `m` cycles them
+and the pane's tab names the one shown: `branch` (the worktree against the
+thread's base: committed and uncommitted work), `uncommitted` (the worktree
+against HEAD), `turn` (one turn's change between its checkpoints, exactly
+what that turn did; the newest turn unless one was opened from the turn
+list) and `commits` (one of the thread's own commits against its parent,
+newest first). In `turn` and `commits` mode `<` and `>` step to the
+earlier or later turn or commit. A thread this client has seen no turn of (after
 a restart of serve or bmux, whose live feed starts empty) shows its stored
 transcript from `GET /threads/:id/history` (the last 200 messages, newest
 last) and the last turn's state from `recent_turns`; live events follow below
@@ -134,9 +141,12 @@ ask.
 | `t` | Turns: the thread's per-turn checkpoints, newest selected |
 | PageUp/PageDown or `K`/`J` | Scroll the pane |
 | `[` / `]` | Diff: previous / next file |
-| `/` | Diff: find text, jump to the next match (wraps) |
+| `m` | Diff: next mode (branch, uncommitted, turn, commits) |
+| `<` / `>` (or `,` / `.`) | Diff, turn and commits modes: the earlier / later turn or commit |
+| `/` | Diff: find text, jump to the next match (wraps) and name its file and hunk; `/` Enter finds the next |
 | `[` / `]` | Turns: select an earlier / later turn |
-| `R` | Turns: revert files and conversation to the selected turn, `y` to confirm; unpushed commits in the way ask you to type `yes` |
+| Enter / `d` | Turns: open the selected turn's diff (turn mode) |
+| `R` | Turns: revert files and conversation to the selected turn, `y` to confirm; unpushed commits in the way ask you to type `yes`. The revert runs on the server; the status line says when it is done |
 | `c` | Commit everything: message, then `y` to confirm |
 | `P` | Push the branch to origin, `y` to confirm (never the default branch) |
 | `o` | Push and open a pull request with `gh` (blank title: first commit subject), `y` to confirm |

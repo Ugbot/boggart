@@ -1699,6 +1699,15 @@ if(NOT WIN32)
       $<TARGET_FILE:boggart> --eval tests/serve_threads_revert.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(serve_threads_revert PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+  # BMUX-145/BMUX-140/BMUX-192/BMUX-237 over HTTP: create with a prompt, two
+  # parallel threads, POST /prompt {cwd|thread}, a spawned child adds no
+  # checkpoint row, the diff modes, DELETE dirty/discard dropping hidden refs
+  add_test(NAME threads_routes_write
+    COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
+      BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+      $<TARGET_FILE:boggart> --eval tests/threads_routes_write.lua
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(threads_routes_write PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
   # a parked approval is bounded and never holds the serial serve queue
   add_test(NAME serve_threads_liveness
     COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1

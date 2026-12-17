@@ -340,16 +340,125 @@ function M.turns(id)
   return out
 end
 
--- revert(id, n, {force?}) -> result | nil, code, why[, extra]
+-- ---- revert (BMUX-145, BMUX-237) --------------------------------------------------
+-- The checks are store reads plus four read-only git calls; the work that
+-- moves files (the safety checkpoint, reset, clean, restore, the exact check)
+-- runs as proc children through ship.run_git, each with a deadline, and under
+-- opts.on_done it runs on a background actor, so the serve loop keeps serving
+-- (every wait has a deadline: ben-2026-11-25-1).
+M.REVERT_GIT_TIMEOUT_S = 120  -- per git command of a revert
+M.PRE_REVERT_KEEP = 5         -- pre-revert-<k> refs kept per thread; older ones are pruned
+
+local run_verb                -- defined with commit and push below
+
+local function rgit(cwd, args, env)
+  local ship = require("ship")
+  if not env then
+    local out, code = ship.run_git(cwd, args, M.REVERT_GIT_TIMEOUT_S)
+    if out == nil then return nil, code end
+    if code ~= 0 then return nil, (out ~= "" and out or ("git exited " .. tostring(code))) end
+    return (out:gsub("%s+$", ""))
+  end
+  local argv = { "git" }
+  for _, v in ipairs(args) do argv[#argv + 1] = v end
+  local okp, r = pcall(require("proc").run, { argv = argv, cwd = cwd, env = env, timeout_s = M.REVERT_GIT_TIMEOUT_S })
+  if not okp then return nil, "git could not start: " .. tostring(r) end
+  if r.timed_out then return nil, "git " .. tostring(args[1]) .. " timed out (killed)" end
+  if r.code ~= 0 then return nil, (r.out ~= "" and r.out or ("git exited " .. tostring(r.code))) end
+  return ((r.out or ""):gsub("%s+$", ""))
+end
+
+-- The worktree (tracked and untracked, minus ignored) as a tree object,
+-- through a throwaway index next to the worktree's own; nothing else touched.
+local snap_seq = 0
+local function snapshot_async(cwd)
+  local gitpath, gerr = rgit(cwd, { "rev-parse", "--git-path", "boggart-snap" })
+  if not gitpath then return nil, gerr end
+  if gitpath:sub(1, 1) ~= "/" and not gitpath:match("^%a:[/\\]") then gitpath = cwd .. "/" .. gitpath end
+  snap_seq = snap_seq + 1
+  local idx = gitpath .. "-" .. tostring(uv.os_getpid()) .. "-" .. snap_seq
+  os.remove(idx)
+  local env = {}
+  local okuv, t = pcall(uv.os_environ)
+  if okuv and type(t) == "table" then
+    for k, v in pairs(t) do
+      if type(k) == "string" and k ~= "" and not k:find("[=%z]") then env[k] = tostring(v) end
+    end
+  end
+  for _, k in ipairs(require("ship").REDIRECT_VARS) do env[k] = nil end
+  env.GIT_INDEX_FILE = idx
+  local tree, why
+  local head = rgit(cwd, { "rev-parse", "--verify", "-q", "HEAD" })
+  local okr, rerr = true, nil
+  if head then okr, rerr = rgit(cwd, { "read-tree", head }, env) end
+  if not okr then why = rerr
+  else
+    local oka, aerr = rgit(cwd, { "add", "-A", "--", "." }, env)
+    if not oka then why = aerr else tree, why = rgit(cwd, { "write-tree" }, env) end
+  end
+  os.remove(idx); os.remove(idx .. ".lock")
+  if not tree or not tree:match("^%x+$") then return nil, "snapshot failed: " .. tostring(why) end
+  return tree
+end
+
+-- checkpoint_async(cwd, ref) -> commit sha | nil, why: git.checkpoint's work
+-- (the worktree as a commit with HEAD as parent, at ref) as proc children.
+local function checkpoint_async(cwd, ref)
+  local tree, why = snapshot_async(cwd)
+  if not tree then return nil, why end
+  local head = rgit(cwd, { "rev-parse", "--verify", "-q", "HEAD" })
+  local args = { "commit-tree", tree, "-m", "boggart checkpoint" }
+  if head then args[#args + 1] = "-p"; args[#args + 1] = head end
+  local sha, cerr = rgit(cwd, args)
+  if not sha then return nil, "commit-tree failed: " .. tostring(cerr) end
+  local okr, uerr = rgit(cwd, { "update-ref", ref, sha })
+  if not okr then return nil, "update-ref failed: " .. tostring(uerr) end
+  return sha
+end
+
+-- prune_pre_revert(cwd, id, keep): drop all but the newest `keep` pre-revert refs
+function M.prune_pre_revert(cwd, id, keep)
+  keep = math.tointeger(keep) or M.PRE_REVERT_KEEP
+  local out = git1(cwd, { "for-each-ref", "--format=%(refname)", "refs/boggart/" .. id .. "/" }) or ""
+  local ks = {}
+  for ref in out:gmatch("[^\n]+") do
+    local k = tonumber(ref:match("/pre%-revert%-(%d+)$"))
+    if k then ks[#ks + 1] = k end
+  end
+  table.sort(ks)
+  local dropped = 0
+  for i = 1, #ks - keep do
+    if git1(cwd, { "update-ref", "-d", "refs/boggart/" .. id .. "/pre-revert-" .. ks[i] }) then dropped = dropped + 1 end
+  end
+  return dropped
+end
+
+-- drop_refs(repo, id): every refs/boggart/<id>/ ref (turns, pre-revert), for a
+-- thread that is removed
+function M.drop_refs(repo, id)
+  if type(id) ~= "string" or not id:match("^[%w][%w._-]*$") then return 0 end
+  local out = git1(repo, { "for-each-ref", "--format=%(refname)", "refs/boggart/" .. id .. "/" }) or ""
+  local n = 0
+  for ref in out:gmatch("[^\n]+") do
+    if git1(repo, { "update-ref", "-d", ref }) then n = n + 1 end
+  end
+  return n
+end
+
+-- revert(id, n, {force?, on_done?}) -> result | {pending=true} | nil, code, why[, extra]
 -- Restores the worktree to turn n's checkpoint and cuts the conversation back
 -- to that turn's anchor, together. The branch is reset to the HEAD the turn
 -- ended on; commits made since that are on no remote are refused
 -- (code unpushed) unless opts.force. Before anything moves, the current state
 -- (uncommitted work included, the old HEAD as parent) is checkpointed to
--- refs/boggart/<id>/pre-revert-<k>, so a revert can itself be undone. Turns
--- after n are forgotten: their refs and rows go, and the next turn is n+1.
--- Refused (busy) while the row is running -- a turn here or elsewhere, or a
--- run job -- and (leased) while another live process holds the thread's lease.
+-- refs/boggart/<id>/pre-revert-<k>, so a revert can itself be undone; only the
+-- newest PRE_REVERT_KEEP of those are kept. Turns after n are forgotten: their
+-- refs and rows go, and the next turn is n+1. A git step failing partway puts
+-- the files back from the safety checkpoint (and says so). The thread's lease
+-- is held while it works. Refused (busy) while the row is running -- a turn
+-- here or elsewhere, or a run job -- and (leased) while another live process
+-- holds the thread's lease. With opts.on_done the work runs on a background
+-- actor and on_done(result | nil, code, why) hears the end.
 function M.revert(id, n, opts)
   opts = opts or {}
   local row, code, why = get(id)
@@ -396,74 +505,114 @@ function M.revert(id, n, opts)
     return nil, "unpushed", string.format("reverting to turn %d would drop %d unpushed commit%s; "
       .. "push them first or force", n, #unpushed, #unpushed == 1 and "" or "s"), { commits = unpushed }
   end
-
-  -- the way back: everything as it is now
-  local k = 1
-  while git1(cwd, { "rev-parse", "--verify", "-q", "refs/boggart/" .. row.id .. "/pre-revert-" .. k }) do k = k + 1 end
-  local safety_ref = "refs/boggart/" .. row.id .. "/pre-revert-" .. k
-  local okc, safety, serr = pcall(git.checkpoint, cwd, safety_ref)
-  if not okc or not safety then
-    return nil, "internal", "could not checkpoint the current state: " .. tostring(okc and serr or safety)
+  -- the lease: no other process binds the thread while its files move
+  local took_lease = false
+  if not (current == row.id) then
+    local l, lerr = ts().lease(row.id, pid(), M.REVERT_GIT_TIMEOUT_S * 8)
+    if not l then return nil, "leased", tostring(lerr) end
+    took_lease = true
   end
+  local function work()
+    -- the way back: everything as it is now
+    -- the next k after the highest one there: pruning frees low numbers, and
+    -- the newest revert must keep the highest
+    local k = 0
+    local have = git1(cwd, { "for-each-ref", "--format=%(refname)", "refs/boggart/" .. row.id .. "/" }) or ""
+    for n2 in have:gmatch("/pre%-revert%-(%d+)") do k = math.max(k, tonumber(n2)) end
+    k = k + 1
+    local safety_ref = "refs/boggart/" .. row.id .. "/pre-revert-" .. k
+    local safety, serr = checkpoint_async(cwd, safety_ref)
+    if not safety then
+      return nil, "internal", "could not checkpoint the current state: " .. tostring(serr)
+    end
 
-  -- files: the branch back to the turn's HEAD, untracked files cleared, then
-  -- the checkpoint's tree written over the worktree (the index stays at HEAD,
-  -- so files that were untracked at the turn are untracked again)
-  local steps = {
-    { "reset", "-q", "--hard", target },
-    { "clean", "-fdq" },
-    { "restore", "--source=" .. turn.sha, "--worktree", "--", "." },
-  }
-  for _, a in ipairs(steps) do
-    local okg, gerr = git1(cwd, a)
-    if not okg then
-      return nil, "internal", "revert failed at git " .. a[1] .. ": " .. tostring(gerr)
-        .. " (the previous state is at " .. safety_ref .. ")"
+    -- files: the branch back to the turn's HEAD, untracked files cleared, then
+    -- the checkpoint's tree written over the worktree (the index stays at HEAD,
+    -- so files that were untracked at the turn are untracked again)
+    local steps = {
+      { "reset", "-q", "--hard", target },
+      { "clean", "-fdq" },
+      { "restore", "--source=" .. turn.sha, "--worktree", "--", "." },
+    }
+    for i, a in ipairs(steps) do
+      local okg, gerr = rgit(cwd, a)
+      if not okg then
+        -- put the files back as they were (HEAD, untracked files, the rest)
+        local back = true
+        if i > 1 or head then
+          back = (head == nil or rgit(cwd, { "reset", "-q", "--hard", head }) ~= nil)
+            and rgit(cwd, { "clean", "-fdq" }) ~= nil
+            and rgit(cwd, { "restore", "--source=" .. safety, "--worktree", "--", "." }) ~= nil
+        end
+        return nil, "internal", "revert failed at git " .. a[1] .. ": " .. tostring(gerr)
+          .. (back and "; the files were put back as they were" or "; restoring the files failed too")
+          .. " (the previous state is at " .. safety_ref .. ")"
+      end
     end
-  end
-  local tree = git.snapshot(cwd)
-  local want = git1(cwd, { "rev-parse", "--verify", "-q", turn.sha .. "^{tree}" })
-  local exact = tree ~= nil and tree == want
+    local tree = snapshot_async(cwd)
+    local want = git1(cwd, { "rev-parse", "--verify", "-q", turn.sha .. "^{tree}" })
+    local exact = tree ~= nil and tree == want
 
-  -- conversation: cut back to the anchor, in the store and in memory
-  local kept = turn.msg_count or 0
-  local sid = row.session_id
-  if sid ~= nil then
-    local function cut(list)
-      local outl = {}
-      for i = 1, math.min(kept, #(list or {})) do outl[i] = list[i] end
-      return outl
+    -- conversation: cut back to the anchor, in the store and in memory
+    local kept = turn.msg_count or 0
+    local sid = row.session_id
+    if sid ~= nil then
+      local function cut(list)
+        local outl = {}
+        for i = 1, math.min(kept, #(list or {})) do outl[i] = list[i] end
+        return outl
+      end
+      local S = bog.active_session and bog.active_session()
+      local live = S and S.id ~= nil and tostring(S.id) == tostring(sid)
+      local okl, stored = pcall(bog.store.sess_load, sid)
+      local msgs = cut(live and S.messages or (okl and stored and stored.messages) or {})
+      if live then
+        S.messages = msgs
+        if bog.session and bog.session ~= S and tostring(bog.session.id) == tostring(sid) then bog.session.messages = msgs end
+      end
+      if okl and stored then
+        pcall(bog.store.sess_save, sid, (live and S.title) or stored.title, (live and S.model) or stored.model, msgs)
+      end
     end
-    local S = bog.active_session and bog.active_session()
-    local live = S and S.id ~= nil and tostring(S.id) == tostring(sid)
-    local okl, stored = pcall(bog.store.sess_load, sid)
-    local msgs = cut(live and S.messages or (okl and stored and stored.messages) or {})
-    if live then
-      S.messages = msgs
-      if bog.session and bog.session ~= S and tostring(bog.session.id) == tostring(sid) then bog.session.messages = msgs end
-    end
-    if okl and stored then
-      pcall(bog.store.sess_save, sid, (live and S.title) or stored.title, (live and S.model) or stored.model, msgs)
-    end
-  end
 
-  -- turns after n are gone
-  local last = ts().last_turn(row.id)
-  local removed = 0
-  for m = n + 1, (last and last.n or n) do
-    pcall(git1, cwd, { "update-ref", "-d", "refs/boggart/" .. row.id .. "/turn-" .. m })
-    removed = removed + 1
+    -- turns after n are gone
+    local last = ts().last_turn(row.id)
+    local removed = 0
+    for m = n + 1, (last and last.n or n) do
+      pcall(git1, cwd, { "update-ref", "-d", "refs/boggart/" .. row.id .. "/turn-" .. m })
+      removed = removed + 1
+    end
+    ts().turns_truncate(row.id, n)
+    local pruned = M.prune_pre_revert(cwd, row.id, M.PRE_REVERT_KEEP)
+    -- meta re-read: the git work yielded, and a field written meanwhile (a PR
+    -- link, settled, a title) must not be overwritten
+    local fresh = ts().get(row.id) or row
+    local meta = type(fresh.meta) == "table" and fresh.meta or {}
+    meta.turns = n
+    -- a finished thread stays done; anything else is idle again
+    local state = (fresh.state == "done" or fresh.state == "archived") and fresh.state or "idle"
+    local new = ts().set(row.id, { state = state, meta = meta }) or fresh
+    local res = { thread_id = row.id, turn = n, sha = turn.sha, head = target, messages = kept,
+      dropped_commits = dropped, removed_turns = removed, safety_ref = safety_ref, safety_sha = safety,
+      exact = exact, pruned_refs = pruned }
+    emit("thread:reverted", res)
+    changed(new)
+    return res
   end
-  ts().turns_truncate(row.id, n)
-  local meta = type(row.meta) == "table" and row.meta or {}
-  meta.turns = n
-  local new = ts().set(row.id, { state = "idle", meta = meta }) or row
-  local res = { thread_id = row.id, turn = n, sha = turn.sha, head = target, messages = kept,
-    dropped_commits = dropped, removed_turns = removed, safety_ref = safety_ref, safety_sha = safety,
-    exact = exact }
-  emit("thread:reverted", res)
-  changed(new)
-  return res
+  local function release()
+    if took_lease and current ~= row.id then pcall(ts().release, row.id, pid()) end
+  end
+  if opts.on_done ~= nil then
+    local on_done = opts.on_done
+    local r, c, w = run_verb(row.id, "revert", { on_done = function(res, c2, w2)
+      release(); return on_done(res, c2, w2)
+    end }, work)
+    if not r then release() end
+    return r, c, w
+  end
+  local r, c, w = run_verb(row.id, "revert", {}, work)
+  release()
+  return r, c, w
 end
 
 -- resume(id) -> public row, session id | nil, code, why
@@ -482,7 +631,9 @@ function M.resume(id)
   return M.bind(row.id)
 end
 
--- diff(id, {path?, max_bytes?, stat_only?}) -> review result | nil, code, why
+-- diff(id, {path?, mode?, commit?, limit?, max_bytes?, stat_only?}) -> review result | nil, code, why
+-- mode: branch (default: the worktree against the merge-base), uncommitted
+-- (against HEAD) or commits (the list); commit = one of the thread's commits.
 -- Against base_sha, the commit the thread forked from: `base` may be a name
 -- such as HEAD that means something else inside the worktree.
 function M.diff(id, opts)
@@ -492,14 +643,22 @@ function M.diff(id, opts)
   if not row.cwd or sys.stat(row.cwd) ~= "dir" then return nil, "conflict", "the thread has no worktree" end
   local review = require("review")
   local t = { cwd = row.cwd, base = row.base_sha or row.base or "HEAD", id = row.id }
-  local res, err
+  local res, err, code2
+  local o = { max_bytes = opts.max_bytes, stat_only = opts.stat_only }
   if opts.path then
     res, err = review.file(t, opts.path, { max_bytes = opts.max_bytes })
+  elseif opts.commit then
+    res, err, code2 = review.commit(t, opts.commit, o)
+  elseif opts.mode == "uncommitted" then
+    res, err = review.uncommitted(t, o)
+  elseif opts.mode == "commits" then
+    res, err = review.commits(t, { limit = opts.limit })
   else
-    res, err = review.thread(t, { max_bytes = opts.max_bytes, stat_only = opts.stat_only })
+    res, err = review.thread(t, o)
   end
-  if not res then return nil, "internal", tostring(err) end
+  if not res then return nil, code2 or "internal", tostring(err) end
   res.thread_id = row.id
+  res.mode = opts.commit and "commit" or opts.path and "file" or opts.mode or "branch"
   return res
 end
 
@@ -631,7 +790,7 @@ function M.shutdown()
   return n
 end
 
-local function run_verb(id, kind, opts, work)
+run_verb = function(id, kind, opts, work)
   if inflight[id] then return nil, "busy", busy_why(id) end
   if opts.on_done ~= nil then
     if type(opts.on_done) ~= "function" then return nil, "bad_request", "on_done must be a function" end

@@ -387,6 +387,17 @@ function M.start(o)
     return nil, "runjob: cannot start the agent process: " .. tostring(pid)
   end
   job.handle, job.pid = handle, pid
+  -- the child is detached: if this parent dies, its lease frees itself while
+  -- the child may still write in the worktree. Record the child, so a serve
+  -- start probes it before treating the running row as orphaned (BMUX-237).
+  do
+    local cur = ts.get(row.id)
+    local m = cur and type(cur.meta) == "table" and cur.meta or meta
+    m.runjob = type(m.runjob) == "table" and m.runjob or {}
+    local okh, host = pcall(uv.os_gethostname)
+    m.runjob.child_pid, m.runjob.child_host = math.tointeger(pid), okh and host or nil
+    pcall(ts.set, row.id, { meta = m })
+  end
   job.eofs = 0
   local buf = ""
   local function logw(s)

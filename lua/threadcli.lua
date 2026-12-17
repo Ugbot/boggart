@@ -903,42 +903,6 @@ function C.turns(ctx, pos)
   return 0
 end
 
-function C.revert(ctx, pos)
-  local o = ctx.o
-  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
-  local n = math.tointeger(tonumber(o.turn or pos[2] or ""))
-  if not n or n < 0 then errw("boggart thread revert: --turn N (an integer >= 0) is required\n"); return M.EXIT.usage end
-  if not o.yes then
-    -- dropping later turns needs a person's yes: asked on a terminal, given
-    -- as --yes otherwise; a pipe or a script never reverts by default
-    if o.json or not interactive() then
-      return refusal(ctx, 428, { error = "revert drops the later turns' files and messages: run again with --yes",
-        code = "confirm_required" })
-    end
-    if not confirm_prompt(string.format("revert %s to the end of turn %d: later files and messages are dropped "
-      .. "(a pre-revert ref keeps them)", id, n)) then
-      errw("not reverted\n"); return M.EXIT.refused
-    end
-  end
-  local body, code, status, dec = api(ctx, "POST", "/threads/" .. esc(id) .. "/revert",
-    { turn = n, force = o.force and true or nil }, 200)
-  if not body then
-    if status == 409 and type(dec) == "table" and dec.code == "unpushed_commits" and not o.json then
-      errw("  push them first (boggart thread push), or run again with --force\n")
-    end
-    return code
-  end
-  if o.json then emit_json(body); return 0 end
-  local r = body.revert or {}
-  out(string.format("reverted %s to turn %d (%s): %d message%s kept, %d later turn%s dropped%s\n", id,
-    r.turn or n, tostring(r.sha or "?"):sub(1, 12), r.messages or 0, r.messages == 1 and "" or "s",
-    r.removed_turns or 0, r.removed_turns == 1 and "" or "s",
-    (type(r.dropped_commits) == "table" and #r.dropped_commits > 0)
-      and (", " .. #r.dropped_commits .. " commit(s) dropped") or ""))
-  if r.safety_ref then errw("the state before the revert is kept at " .. tostring(r.safety_ref) .. "\n") end
-  return 0
-end
-
 function C.resume(ctx, pos)
   local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
   local body, code = api(ctx, "POST", "/threads/" .. esc(id) .. "/resume", {}, 200)
@@ -951,7 +915,7 @@ end
 
 local function run_op(ctx, id, kind, body)
   local o = ctx.o
-  body.confirm = o.yes and true or nil
+  body.confirm = body.confirm or (o.yes and true or nil)
   local path = "/threads/" .. esc(id) .. "/" .. kind
   local status, dec = ctx.conn:call("POST", path, body)
   if not status then return unreachable(ctx, dec) end
@@ -963,6 +927,11 @@ local function run_op(ctx, id, kind, body)
     end
   end
   if status ~= 202 then
+    if kind == "revert" and status == 409 and type(dec) == "table" and dec.code == "unpushed_commits" and not o.json then
+      refusal(ctx, status, dec)
+      errw("  push them first (boggart thread push), or run again with --force\n")
+      return M.exit_for(status)
+    end
     if status == 428 and not o.json then
       errw("boggart thread: " .. tostring(dec.error) .. "\n  run again with --yes once a person has said yes\n")
       return M.EXIT.refused
@@ -1003,6 +972,13 @@ local function run_op(ctx, id, kind, body)
       local n = type(r.files) == "table" and #r.files or tonumber(r.files) or 0
       out(string.format("committed %s on %s (%d file%s)\n", tostring(r.sha or "?"):sub(1, 12), tostring(r.branch),
         n, n == 1 and "" or "s"))
+    elseif kind == "revert" then
+      out(string.format("reverted %s to turn %d (%s): %d message%s kept, %d later turn%s dropped%s\n", id,
+        r.turn or body.turn, tostring(r.sha or "?"):sub(1, 12), r.messages or 0, r.messages == 1 and "" or "s",
+        r.removed_turns or 0, r.removed_turns == 1 and "" or "s",
+        (type(r.dropped_commits) == "table" and #r.dropped_commits > 0)
+          and (", " .. #r.dropped_commits .. " commit(s) dropped") or ""))
+      if r.safety_ref then errw("the state before the revert is kept at " .. tostring(r.safety_ref) .. "\n") end
     else
       out(string.format("pushed %s to %s (%s)\n", tostring(r.branch), tostring(r.remote), tostring(r.sha or "?"):sub(1, 12)))
     end
@@ -1013,6 +989,29 @@ local function run_op(ctx, id, kind, body)
   local codes = { forbidden = M.EXIT.refused, confirm_required = M.EXIT.refused, conflict = M.EXIT.conflict,
     busy = M.EXIT.conflict, not_found = M.EXIT.not_found, bad_request = M.EXIT.usage }
   return codes[op.code] or M.EXIT.failed
+end
+
+function C.revert(ctx, pos)
+  local o = ctx.o
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local n = math.tointeger(tonumber(o.turn or pos[2] or ""))
+  if not n or n < 0 then errw("boggart thread revert: --turn N (an integer >= 0) is required\n"); return M.EXIT.usage end
+  if not o.yes then
+    -- dropping later turns needs a person's yes: asked on a terminal, given
+    -- as --yes otherwise; a pipe, a script or an agent driving the CLI
+    -- through a shell never reverts by default (BMUX-242, BMUX-237)
+    if o.json or not interactive() then
+      return refusal(ctx, 428, { error = "revert drops the later turns' files and messages: run again with --yes",
+        code = "confirm_required" })
+    end
+    if not confirm_prompt(string.format("revert %s to the end of turn %d: later files and messages are dropped "
+      .. "(a pre-revert ref keeps them)", id, n)) then
+      errw("not reverted\n"); return M.EXIT.refused
+    end
+  end
+  -- the server asks for a person's yes too (428 without confirm); it was
+  -- given above. The revert runs as an op in the serve; run_op waits for it.
+  return run_op(ctx, id, "revert", { turn = n, force = o.force and true or nil, confirm = true })
 end
 
 function C.commit(ctx, pos)

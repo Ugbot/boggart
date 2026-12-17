@@ -19,8 +19,15 @@ local function label(tc, x, y, text, width, fg, bg, attrs)
   if width > 0 then tc.puts(x, y, sys.cell_take(text, width), fg or 'e1e1e6', bg, attrs) end
 end
 
+-- The diff panel's modes (BMUX-192): branch (the worktree against the base),
+-- uncommitted (against HEAD), turn (one turn's checkpoints) and commits (one
+-- of the thread's commits at a time). m cycles them; < and > step the turn or
+-- the commit.
+M.DIFF_MODES = { 'branch', 'uncommitted', 'turn', 'commits' }
+
 function M.new(app) return setmetatable({ app = app, index = 1, logs = {}, diffs = {}, asks = {}, histories = {},
-  scroll = {}, pane = 'turn', threads = {}, rows = {}, inbox = {}, inbox_index = 1, turns = {} }, UI) end
+  scroll = {}, pane = 'turn', threads = {}, rows = {}, inbox = {}, inbox_index = 1, turns = {},
+  dmode = 'branch', turn_pick = {}, commit_lists = {} }, UI) end
 
 function UI:note(text) self.message = text; self.app.dirty = true end
 function UI:dirty() self.app.dirty = true end
@@ -83,19 +90,128 @@ function UI:load_asks(id)
   end)
 end
 
+-- the subject of the diff panel for thread id in the current mode:
+-- key, subject | nil, what has to load (or is missing) first
+function UI:diff_subject(id)
+  local mode = self.dmode
+  if mode == 'turn' then
+    local t = self.turns[id]
+    if not t or not t.list then return nil, 'turns' end
+    local n = self.turn_pick[id]
+    if not n then local last = t.list[#t.list]; n = last and math.tointeger(last.n) end
+    if not n or n < 1 then return nil, 'no_turn' end
+    return 'turn:' .. n, n
+  elseif mode == 'commits' then
+    local c = self.commit_lists[id]
+    if not c or not c.list then return nil, 'commits' end
+    local item = c.list[c.cursor or 1]
+    if not item then return nil, 'no_commit' end
+    return 'commit:' .. item.sha, item.sha
+  end
+  return mode
+end
+
+function UI:load_commits(id, after)
+  if not id or not self.client then return end
+  local c = self.commit_lists[id] or {}; self.commit_lists[id] = c
+  if after then c.after = after end
+  if c.loading then return end
+  c.loading = true
+  self.client:commits(id, function(why, value)
+    c.loading = false
+    if self.closed then return end
+    if why then c.error = problem_text(why); c.list = nil
+    else
+      c.error = nil
+      local was = c.list and c.cursor and c.list[c.cursor] and c.list[c.cursor].sha
+      c.list = type(value) == 'table' and type(value.commits) == 'table' and value.commits or {}
+      c.cursor = 1
+      for i, item in ipairs(c.list) do if item.sha == was then c.cursor = i end end
+    end
+    local f = c.after; c.after = nil
+    if f then f() end
+    self:dirty()
+  end)
+end
+
+local function note_lines(d, text, kind)
+  d.lines = { { text = text, kind = kind or 'note' } }; d.index = { files = {}, list = {} }; d.key = nil
+end
+
 function UI:load_diff(id)
   if not id or not self.client then return end
   local d = self.diffs[id] or {}; self.diffs[id] = d
   if d.loading then d.again = true; return end
+  local key, subject = self:diff_subject(id)
+  if not key then
+    local function again() if self.pane == 'diff' and self.selected_id == id then self:load_diff(id) end end
+    if subject == 'turns' then
+      local t = self.turns[id]
+      if t and t.error then note_lines(d, 'Turns unavailable: ' .. t.error, 'error')
+      else note_lines(d, 'Loading turns...'); self:load_turns(id, again) end
+    elseif subject == 'commits' then
+      local c = self.commit_lists[id]
+      if c and c.error then note_lines(d, 'Commits unavailable: ' .. c.error, 'error'); self.commit_lists[id] = nil
+      else note_lines(d, 'Loading commits...'); self:load_commits(id, again) end
+    elseif subject == 'no_turn' then note_lines(d, 'No finished turn yet: turn 0 is the start of the thread.')
+    else note_lines(d, 'No commits on this thread yet.') end
+    self:dirty(); return
+  end
   d.loading = true
-  self.client:diff(id, function(why, value)
+  local function done(why, value)
     d.loading = false
     if self.closed then return end
+    d.key = key
     if why then d.error = problem_text(why); d.lines = { { text = 'Diff unavailable: ' .. d.error, kind = 'error' } }; d.index = { files = {}, list = {} }
-    else d.error = nil; d.data = value; d.lines, d.index = View.diff_lines(value) end
+    else
+      d.error = nil; d.data = value; d.lines, d.index = View.diff_lines(value)
+      -- where the commit sits among the thread's commits (newest is 1)
+      local c = self.dmode == 'commits' and self.commit_lists[id]
+      if c and c.list and d.lines[1] then
+        d.lines[1].text = d.lines[1].text .. string.format('  [%d of %d, < older > newer]', #c.list - (c.cursor or 1) + 1, #c.list)
+      end
+    end
     if d.again then d.again = false; self:load_diff(id) end
     self:dirty()
-  end)
+  end
+  if self.dmode == 'turn' then self.client:turn_diff(id, subject, done)
+  elseif self.dmode == 'commits' then self.client:commit_diff(id, subject, done)
+  else self.client:diff(id, done, nil, self.dmode) end
+end
+
+-- set_diff_mode(mode): the diff panel in mode (one of M.DIFF_MODES)
+function UI:set_diff_mode(mode)
+  self.dmode = mode
+  local row = self:selected()
+  self.pane = 'diff'
+  if row then self.scroll[row.id .. ':diff'] = 0; self:load_diff(row.id) end
+  self:note('Diff: ' .. mode .. (mode == 'turn' and ' (< > step turns)' or mode == 'commits' and ' (< > step commits)' or ''))
+end
+
+function UI:cycle_diff_mode()
+  local at = 1
+  for i, m in ipairs(M.DIFF_MODES) do if m == self.dmode then at = i end end
+  self:set_diff_mode(M.DIFF_MODES[at % #M.DIFF_MODES + 1])
+end
+
+-- diff_step(row, delta): the next (>) or previous (<) turn or commit
+function UI:diff_step(row, delta)
+  if self.dmode == 'turn' then
+    local t = self.turns[row.id]
+    if not t or not t.list or #t.list < 2 then return end
+    local hi = math.tointeger(t.list[#t.list].n)
+    local cur = self.turn_pick[row.id] or hi
+    local n = math.max(math.tointeger(t.list[2].n), math.min(hi, cur + delta))
+    self.turn_pick[row.id] = n < hi and n or nil
+    for i, item in ipairs(t.list) do if item.n == n then t.cursor = i; t.follow = n == hi end end
+  elseif self.dmode == 'commits' then
+    local c = self.commit_lists[row.id]
+    if not c or not c.list or #c.list == 0 then return end
+    -- the list is newest first: > moves to a newer commit
+    c.cursor = math.max(1, math.min(#c.list, (c.cursor or 1) - delta))
+  else return end
+  self.scroll[row.id .. ':diff'] = 0
+  self:load_diff(row.id)
 end
 
 -- The stored transcript of a thread this client has seen no turn of (after a
@@ -133,9 +249,10 @@ local function saw_turn(log)
 end
 
 -- the turn list: GET /threads/:id/turns; the cursor starts on the newest turn
-function UI:load_turns(id)
+function UI:load_turns(id, after)
   if not id or not self.client then return end
   local t = self.turns[id] or {}; self.turns[id] = t
+  if after then t.after = after end
   if t.loading then t.again = true; return end
   t.loading = true
   self.client:turns(id, function(why, value)
@@ -146,8 +263,17 @@ function UI:load_turns(id)
       t.error = nil
       t.list = type(value) == 'table' and type(value.turns) == 'table' and value.turns or {}
       if not t.cursor or t.cursor > #t.list or t.follow then t.cursor = #t.list; t.follow = true end
+      -- a picked turn that a revert removed falls back to the newest
+      local pick = self.turn_pick[id]
+      if pick then
+        local seen = false
+        for _, item in ipairs(t.list) do if item.n == pick then seen = true end end
+        if not seen then self.turn_pick[id] = nil end
+      end
     end
-    if t.again then t.again = false; self:load_turns(id) end
+    if t.again then t.again = false; self:load_turns(id); return end
+    local f = t.after; t.after = nil
+    if f then f() end
     self:dirty()
   end)
 end
@@ -177,8 +303,14 @@ function UI:event(e)
   local name = tostring(e.event or '')
   if name:find('^thread:') or REFRESH[name] then self:refresh() end
   if self.inbox_open and (name:find('^approval:') or REFRESH[name] or name:find('^thread:approval')) then self:load_inbox() end
+  if name == 'thread:committed' or name == 'thread:reverted' then self.commit_lists[id] = nil end
+  if (name == 'thread:checkpoint' or name == 'thread:reverted') and self.turns[id] and self.dmode == 'turn'
+    and self.pane == 'diff' and self.selected_id == id then
+    -- the turn panel follows the newest turn: its list must be read again first
+    self.turns[id].list = nil
+  end
   if self.diffs[id] and (name == 'thread:turn_end' or name == 'thread:committed' or name == 'file:write'
-    or name == 'file:edit' or name == 'thread:updated') then
+    or name == 'file:edit' or name == 'thread:updated' or name == 'thread:checkpoint') then
     if self.pane == 'diff' and self.selected_id == id then self:load_diff(id) else self.diffs[id].stale = true end
   end
   if self.turns[id] and (name == 'thread:checkpoint' or name == 'thread:reverted') then
@@ -199,6 +331,7 @@ function UI:event(e)
   elseif name == 'thread:setup_done' then self:note('Bootstrap done' .. (type(r.setup) == 'table' and (': setup ' .. tostring(r.setup.state)) or ''))
   elseif name == 'thread:setup_failed' then self:note('Setup failed; see ' .. tostring(type(r.setup) == 'table' and r.setup.log or 'setup.log'))
   elseif name == 'thread:approval_expired' then self:note('Approval expired: ' .. tostring(d.reason or ''))
+  elseif name == 'thread:reverted' then self:revert_done(id, d)
   end
   self:dirty()
 end
@@ -337,7 +470,23 @@ function UI:show_diff()
   local row = self:selected(); if not row then return end
   self.pane = 'diff'
   local d = self.diffs[row.id]
-  if not d or d.stale or not d.lines then if d then d.stale = nil end; self:load_diff(row.id) end
+  local t = self.turns[row.id]
+  if self.dmode == 'turn' and t and t.stale then t.stale = nil; t.list = nil end
+  if not d or d.stale or not d.lines or d.key ~= self:diff_subject(row.id) then
+    if d then d.stale = nil end; self:load_diff(row.id)
+  end
+end
+
+-- open_turn_diff(row): the turn under the turns pane's cursor, in turn mode
+function UI:open_turn_diff(row)
+  local t = self.turns[row.id]
+  local turn = t and t.list and t.list[t.cursor or #t.list]
+  if not turn then return end
+  local n = math.tointeger(turn.n)
+  if n == 0 then self:note('Turn 0 is the start of the thread; pick turn 1 or later'); return end
+  local last = t.list[#t.list]
+  self.turn_pick[row.id] = (last and last.n ~= n) and n or nil
+  self:set_diff_mode('turn')
 end
 
 -- ---- editors and confirmations --------------------------------------------------------
@@ -476,14 +625,22 @@ function UI:revert(row)
   end)
 end
 
+-- the revert runs as an op on the server (BMUX-237); thread:reverted says
+-- when it is done (see UI:event), thread:op_failed when it failed
 function UI:reverted(row, value)
-  local r = type(value) == 'table' and type(value.revert) == 'table' and value.revert or {}
-  self:note('Reverted ' .. row.title .. ' to turn ' .. tostring(r.turn) .. ' (' .. tostring(r.messages or 0)
-    .. ' messages kept; previous state at ' .. tostring(r.safety_ref or '?') .. ')')
-  local t = self.turns[row.id]; if t then t.follow = true end
-  self:load_turns(row.id)
-  if self.diffs[row.id] then self.diffs[row.id].stale = true end
+  local op = type(value) == 'table' and type(value.op) == 'table' and value.op.id
+  self:note('Reverting ' .. row.title .. (op and (' (' .. op .. ')') or '') .. '...')
   self:refresh()
+end
+
+function UI:revert_done(id, r)
+  local row
+  for _, x in ipairs(self.rows) do if x.id == id then row = x end end
+  self:note('Reverted ' .. (row and row.title or id) .. ' to turn ' .. tostring(r.turn) .. ' (' .. tostring(r.messages or 0)
+    .. ' messages kept; previous state at ' .. tostring(r.safety_ref or '?') .. ')')
+  local t = self.turns[id]; if t then t.follow = true end
+  if self.pane == 'turns' and self.selected_id == id then self:load_turns(id) elseif t then t.stale = true end
+  if self.diffs[id] then self.diffs[id].stale = true end
 end
 
 function UI:remove(row)
@@ -618,7 +775,12 @@ function UI:input(e)
   if e.key == 'down' or e.char == 'j' then self:move(1); return end
   if e.key == 'pageup' or e.char == 'K' then self:scroll_by(row, self.pane == 'diff' and -10 or 10); return end
   if e.key == 'pagedown' or e.char == 'J' then self:scroll_by(row, self.pane == 'diff' and 10 or -10); return end
+  if self.pane == 'turns' and row and (e.key == 'enter' or e.char == 'd') then self:open_turn_diff(row); return end
   if e.key == 'enter' then if row then self.pane = 'turn'; self.scroll[row.id .. ':turn'] = nil; self.narrow_pane = true end; return end
+  if self.pane == 'diff' and e.char == 'm' then self:cycle_diff_mode(); return end
+  if self.pane == 'diff' and row and (e.char == '<' or e.char == '>' or e.char == ',' or e.char == '.') then
+    self:diff_step(row, (e.char == '>' or e.char == '.') and 1 or -1); return
+  end
   if e.key == 'tab' then self:next_pane(); return end
   if e.char == 't' then self:show_turns(); if row then self:load_turns(row.id) end; return end
   if self.pane == 'turns' and row and (e.char == '[' or e.char == ']') then self:move_turn(row, e.char == ']' and 1 or -1); return end
@@ -636,7 +798,14 @@ function UI:input(e)
       self.editor = nil
       local d = self.diffs[row.id]
       local at = d and d.lines and View.find(d.lines, text, (self.scroll[row.id .. ':diff'] or 0) + 1)
-      if at then self.scroll[row.id .. ':diff'] = at - 1; self.find = text else self:note('Not found: ' .. text) end
+      self.find = text
+      if at then
+        local path, hunk, hat = View.hunk_at(d.lines, at)
+        -- the hunk's header on top when the match is near it, so the match
+        -- is read in its hunk
+        self.scroll[row.id .. ':diff'] = ((hat and at - hat <= 8) and hat or at) - 1
+        self:note('Found in ' .. (path or 'the file list') .. (hunk and ('  ' .. hunk) or '') .. '  (/ Enter: next)')
+      else self:note('Not found: ' .. text) end
     end, self.find)
     return
   end
@@ -703,7 +872,8 @@ function UI:draw(tc, w, h)
   if h < 5 then label(tc, 0, h - 1, 'Escape closes', w); return end
   local row = self:selected()
   label(tc, 0, h - 1, self.confirm and self.confirm.text or self.message
-    or (self.pane == 'turns' and '[ ] pick a turn | R revert to it | Tab turn | j/k thread | q close'
+    or (self.pane == 'turns' and '[ ] pick a turn | Enter/d its diff | R revert to it | Tab turn | j/k thread | q close'
+    or self.pane == 'diff' and 'm mode (' .. self.dmode .. ') | < > step turn/commit | [ ] file | / find | Tab turns | j/k thread | q close'
     or 'j/k select | Enter turn | Tab diff | t turns | p prompt | a/r approve/deny | I inbox | c commit | P push | o PR | n new | q close'), w, COLORS.ask)
   if self.editor then self:draw_editor(tc, w, h); return end
   if self.inbox_open then tc.clear(); self:draw_inbox(tc, w, h); return end
@@ -747,7 +917,7 @@ function UI:draw(tc, w, h)
   local px, pw = sw, w - sw
   if sw == 0 then px, pw = -1, w + 1 end
   if not row then label(tc, px + 1, body_top, 'Select or open a thread.', pw - 1, COLORS.meta); return end
-  local tabs = (self.pane == 'turn' and '[turn]  diff   turns' or self.pane == 'diff' and ' turn  [diff]  turns'
+  local tabs = (self.pane == 'turn' and '[turn]  diff   turns' or self.pane == 'diff' and (' turn  [diff:' .. self.dmode .. ']  turns')
     or ' turn   diff  [turns]') .. '   ' .. row.title .. '  ' .. row.branch
   label(tc, px + 1, body_top, tabs, pw - 1, '93ddfa', nil, { bold = true })
   local lines = self:pane_lines(row)

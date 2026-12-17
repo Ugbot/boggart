@@ -459,11 +459,18 @@ local function start_op(row, kind, fn)
     if op_of[row.id] == o then op_of[row.id] = nil end
     if res then
       o.state, o.result = "done", res
+      -- a revert announces itself (thread:reverted, from threadops)
       local ev = ({ commit = "thread:committed", push = "thread:pushed", pr = "thread:pr_opened",
         setup = "thread:setup_done", cleanup = "thread:cleaned" })[kind]
-      bog.events.emit(ev, { thread_id = row.id, op = o.id, result = res })
+      if ev then bog.events.emit(ev, { thread_id = row.id, op = o.id, result = res }) end
+      if kind == "revert" then
+        if type(res.dropped_commits) == "table" then res.dropped_commits = arr(res.dropped_commits) end
+        -- the finished-turn list belongs to the turns that are gone
+        finished[row.id], diffsum[row.id] = nil, nil
+      end
     else
       o.state, o.code, o.error = "failed", c or "internal", tostring(w or c)
+      if o.code == "unpushed" then o.code = "unpushed_commits" end
       bog.events.emit("thread:op_failed", { thread_id = row.id, op = o.id, kind = kind,
         code = o.code, error = o.error })
     end
@@ -683,6 +690,15 @@ local function routes(C)
     elseif b.archived == false and row.state == "archived" then
       fields.state, archived_change = "idle", "thread:unarchived"
     end
+    -- unbind may have yielded (it saves the session): read meta again so a
+    -- field written meanwhile is not overwritten, then apply this request's
+    if fields.meta or archived_change then
+      local fresh = TS().get(row.id)
+      local m2 = fresh and type(fresh.meta) == "table" and fresh.meta or {}
+      if b.pinned ~= nil then m2.pinned = b.pinned or nil end
+      if b.settled ~= nil then m2.settled = b.settled or nil end
+      if fields.meta then fields.meta = m2 end
+    end
     local new, why = TS().set(row.id, fields)
     if not new then return err(500, "internal", tostring(why)) end
     if archived_change then bog.events.emit(archived_change, { thread_id = row.id }) end
@@ -717,6 +733,8 @@ local function routes(C)
       return err(status, code == "outside" and "forbidden" or code, tostring(why), code == "outside" and { reason = "outside" } or nil)
     end
     local report = type(code) == "table" and code or {}
+    -- the hidden turn refs go with the worktree; the branch stays
+    if row.managed and row.repo then pcall(T().drop_refs, row.repo, row.id) end
     dirty[row.id], diffsum[row.id] = nil, nil
     bog.events.emit("thread:removed", { thread_id = row.id,
       branch_kept = (not report.branch_deleted) and row.branch or nil,
@@ -784,17 +802,43 @@ local function routes(C)
     local q = query(req)
     local mb = math.tointeger(tonumber(q.max_bytes)) or nil
     if mb then mb = math.max(1024, math.min(mb, M.DIFF_MAX)) end
-    return { stat_only = q.format == "stat", max_bytes = mb }
+    return { stat_only = q.format == "stat", max_bytes = mb, mode = q.mode }
   end
 
   R("GET", "/threads/([^/]+)/diff", function(req, raw)
     local row, e1, e2, e3 = load(raw)
     if not row then return e1, e2, e3 end
-    local res, code, why = T().diff(row.id, diff_opts(req))
+    local o = diff_opts(req)
+    if o.mode ~= nil and o.mode ~= "branch" and o.mode ~= "uncommitted" then
+      return err(400, "bad_request", "mode must be branch or uncommitted")
+    end
+    local res, code, why = T().diff(row.id, o)
     if not res then return op_err(code, why) end
     res.files, res.api = arr(res.files), M.API
     return ok(res)
-  end, "the worktree (untracked included) against the thread's base: ?format=stat|patch&max_bytes=")
+  end, "the worktree (untracked included) against the thread's base, or ?mode=uncommitted against HEAD: ?mode=branch|uncommitted&format=stat|patch&max_bytes=")
+
+  R("GET", "/threads/([^/]+)/commits", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local q = query(req)
+    local res, code, why = T().diff(row.id, { mode = "commits", limit = math.tointeger(tonumber(q.limit)) })
+    if not res then return op_err(code, why) end
+    res.commits, res.api = arr(res.commits), M.API
+    return ok(res)
+  end, "the thread's own commits (merge-base..HEAD), newest first: {commits:[{sha, subject, author, at}], more}")
+
+  R("GET", "/threads/([^/]+)/commits/(%x+)/diff", function(req, raw, sha)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    if #sha < 4 or #sha > 64 then return err(400, "bad_request", "commit must be 4..64 hex digits") end
+    local o = diff_opts(req)
+    o.commit, o.mode = sha, nil
+    local res, code, why = T().diff(row.id, o)
+    if not res then return op_err(code, why) end
+    res.files, res.api = arr(res.files), M.API
+    return ok(res)
+  end, "one of the thread's commits against its parent: ?format=stat|patch&max_bytes=")
 
   R("GET", "/threads/([^/]+)/turns/(%d+)/diff", function(req, raw, n)
     local row, e1, e2, e3 = load(raw)
@@ -838,21 +882,24 @@ local function routes(C)
         { turn = turn_view(active[row.id]) })
     end
     if op_of[row.id] then return err(409, "busy", "a " .. op_of[row.id].kind .. " is running for this thread") end
-    local res, code, why, extra = T().revert(row.id, n, { force = b.force == true })
-    if not res then
-      if code == "unpushed" then
-        return err(409, "unpushed_commits", tostring(why), { commits = arr(extra and extra.commits) })
-      end
-      return op_err(code, why)
+    -- it throws away files (uncommitted and untracked ones too) and messages:
+    -- like commit and push, it needs a person's yes (BMUX-237)
+    if b.confirm ~= true then
+      return err(428, "confirm_required", "revert " .. row.id .. " to the end of turn " .. n
+        .. ": later files (uncommitted and untracked ones too) and messages are dropped; "
+        .. "a pre-revert ref keeps them. Send confirm: true")
     end
-    res.dropped_commits = arr(res.dropped_commits)
-    -- the finished-turn list belongs to the turns that are gone
-    finished[row.id] = nil
-    diffsum[row.id] = nil
-    refresh_dirty(row.id)
-    local cur = TS().get(row.id)
-    return ok({ api = M.API, revert = res, thread = cur and view(cur) or nil })
-  end, "files and conversation back to turn N together: {turn, force?}; 409 while a turn or run job runs, while another process holds the thread's lease, or when unpushed commits would be dropped")
+    local unpushed
+    local resp = { start_op(row, "revert", function(on_done)
+      local r, code, why, extra = T().revert(row.id, n, { force = b.force == true, on_done = on_done })
+      if not r and code == "unpushed" then unpushed = { why = why, commits = extra and extra.commits } end
+      return r, code, why
+    end) }
+    if unpushed then
+      return err(409, "unpushed_commits", tostring(unpushed.why), { commits = arr(unpushed.commits) })
+    end
+    return table.unpack(resp)
+  end, "files and conversation back to turn N together: {turn, confirm, force?} -> 202 {op}; 428 without confirm; 409 while a turn or run job runs, while another process holds the thread's lease, or when unpushed commits would be dropped")
 
   R("POST", "/threads/([^/]+)/resume", function(req, raw)
     local row, e1, e2, e3 = load(raw)
@@ -1033,7 +1080,13 @@ function M.start()
     local okp, me = pcall(require("uv").os_getpid)
     for _, r in ipairs(rows) do
       local okh, holder = pcall(TS().lease_other, r.id, okp and me or nil)
-      if not (okh and holder) then
+      -- a run job's detached child outlives a parent that died: while it
+      -- runs on this host the row is not an orphan (BMUX-237)
+      local rj = type(r.meta) == "table" and type(r.meta.runjob) == "table" and r.meta.runjob or nil
+      local okhost, host = pcall(require("uv").os_gethostname)
+      local child_alive = rj and math.tointeger(rj.child_pid) and okhost and rj.child_host == host
+        and TS().pid_alive(rj.child_pid)
+      if not (okh and holder) and not child_alive then
         pcall(TS().set, r.id, { state = "idle" })
         -- the previous process stopped during this thread's turn: say so in
         -- its turn list rather than leave the turn before it as the last state

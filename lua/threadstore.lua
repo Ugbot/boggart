@@ -337,6 +337,9 @@ local function undo_worktree(repo, path, branch, id)
   pcall(git.worktree_remove, repo, path)
   pcall(gitrun, repo, { "worktree", "prune" })
   pcall(gitrun, repo, { "branch", "-D", branch })
+  -- every hidden ref of the thread (turn-N, pre-revert-K), not only turn-0
+  local refs = gitrun(repo, { "for-each-ref", "--format=%(refname)", "refs/boggart/" .. id .. "/" })
+  for ref in tostring(refs or ""):gmatch("[^\n]+") do pcall(gitrun, repo, { "update-ref", "-d", ref }) end
   pcall(gitrun, repo, { "update-ref", "-d", "refs/boggart/" .. id .. "/turn-0" })
   pcall(function() db():run("DELETE FROM thread_turns WHERE thread_id=?", { id }) end)
   pcall(function() db():run("DELETE FROM threads WHERE id=?", { id }) end)

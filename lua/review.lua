@@ -7,6 +7,9 @@
 --   review.thread(t, opts)          the whole thread vs the merge-base with t.base
 --   review.turn(t, n, opts)         one turn: refs/boggart/<id>/turn-(n-1) .. turn-n
 --   review.file(t, path, opts)      one file's patch vs the merge-base
+--   review.uncommitted(t, opts)     the working tree against HEAD
+--   review.commits(t, opts)         the thread's commits, merge-base..HEAD
+--   review.commit(t, sha, opts)     one of those commits against its parent
 --   review.commits_for_thread(id)   commits carrying a `Boggart-Thread: <id>` trailer
 --
 -- t = { cwd = <worktree dir>, base = <branch or rev>, id = <thread id, optional> }
@@ -201,6 +204,91 @@ function M.thread(t, opts)
   }
   local r, err = with_patch(res, cwd, mb, tree, opts)
   if not r then return nil, "review: " .. tostring(err) end
+  return r
+end
+
+-- review.uncommitted(t, opts) -> {thread_id, cwd, head_sha, branch, files,
+--                                 added, removed, patch, truncated} | nil, err
+-- What is not committed yet: HEAD against the working tree, untracked files
+-- included (the same snapshot as review.thread, so the two agree).
+function M.uncommitted(t, opts)
+  opts = opts or {}
+  local cwd, err = check_thread(t)
+  if not cwd then return nil, err end
+  local head, e1 = run(cwd, { "rev-parse", "--verify", "-q", "HEAD" })
+  if not head then return nil, "review: no HEAD: " .. tostring(e1) end
+  head = head:gsub("%s+$", "")
+  local tree, e2 = git.snapshot(cwd)
+  if not tree then return nil, "review: " .. tostring(e2) end
+  local files, added, removed = stat_between(cwd, head, tree)
+  if not files then return nil, "review: " .. tostring(added) end
+  local res = { thread_id = t.id, cwd = cwd, base = "HEAD", head_sha = head, branch = git.current_branch(cwd),
+    files = files, added = added, removed = removed }
+  local r, perr = with_patch(res, cwd, head, tree, opts)
+  if not r then return nil, "review: " .. tostring(perr) end
+  return r
+end
+
+M.COMMITS_MAX = 200
+
+-- review.commits(t, opts) -> {merge_base, head_sha, commits = {{sha, subject,
+--                             author, at}...} newest first, more} | nil, err
+-- The thread's own commits: merge-base(base, HEAD)..HEAD, at most opts.limit
+-- (default and cap COMMITS_MAX).
+function M.commits(t, opts)
+  opts = opts or {}
+  local cwd, err = check_thread(t)
+  if not cwd then return nil, err end
+  local base, eb = resolve_rev(cwd, t.base, "base")
+  if not base then return nil, "review: " .. eb end
+  local mb, e1 = run(cwd, { "merge-base", base, "HEAD" })
+  if not mb then return nil, "review: no merge-base of " .. t.base .. " and HEAD: " .. tostring(e1) end
+  mb = mb:gsub("%s+$", "")
+  local head = (run(cwd, { "rev-parse", "--verify", "-q", "HEAD" }) or ""):gsub("%s+$", "")
+  local limit = math.max(1, math.min(math.tointeger(opts.limit) or M.COMMITS_MAX, M.COMMITS_MAX))
+  local out, e2 = run(cwd, { "log", "--no-color", "--format=%H%x1f%s%x1f%an%x1f%at%x1e",
+    "--max-count=" .. (limit + 1), "--end-of-options", mb .. ".." .. head, "--" })
+  if not out then return nil, "review: git log failed: " .. tostring(e2) end
+  local list = {}
+  for sha, subject, author, at in out:gmatch("%s*(%x+)\31(.-)\31(.-)\31(%d*)\30") do
+    list[#list + 1] = { sha = sha, subject = subject, author = author, at = tonumber(at) }
+  end
+  local more = #list > limit
+  if more then list[#list] = nil end
+  return { thread_id = t.id, merge_base = mb, head_sha = head, commits = list, more = more }
+end
+
+-- review.commit(t, rev, opts) -> {thread_id, sha, parent, subject, files,
+--                                 added, removed, patch, truncated} | nil, err
+-- One of the thread's commits against its first parent. A commit that is not
+-- the thread's own (not in merge-base..HEAD) is refused, so this never reads
+-- arbitrary history.
+function M.commit(t, rev, opts)
+  opts = opts or {}
+  local cwd, err = check_thread(t)
+  if not cwd then return nil, err end
+  local sha, why = resolve_rev(cwd, rev, "commit")
+  if not sha then return nil, "review: " .. why end
+  local base, eb = resolve_rev(cwd, t.base, "base")
+  if not base then return nil, "review: " .. eb end
+  local mb = run(cwd, { "merge-base", base, "HEAD" })
+  mb = mb and mb:gsub("%s+$", "")
+  local function ancestor(a, b)
+    local _, code = git.run(cwd, { "merge-base", "--is-ancestor", a, b })
+    return code == 0
+  end
+  if not mb or sha == mb or not ancestor(sha, "HEAD") or ancestor(sha, mb) then
+    return nil, "review: " .. rev .. " is not one of the thread's commits", "not_found"
+  end
+  local parent = run(cwd, { "rev-parse", "--verify", "-q", sha .. "^1" })
+  parent = parent and parent:gsub("%s+$", "") or "4b825dc642cb6eb9a060e54bf8d69288fbee4904" -- the empty tree
+  local subject = (run(cwd, { "log", "-1", "--format=%s", sha }) or ""):gsub("%s+$", "")
+  local files, added, removed = stat_between(cwd, parent, sha)
+  if not files then return nil, "review: " .. tostring(added) end
+  local res = { thread_id = t.id, sha = sha, parent = parent, subject = subject,
+    files = files, added = added, removed = removed }
+  local r, perr = with_patch(res, cwd, parent, sha, opts)
+  if not r then return nil, "review: " .. tostring(perr) end
   return r
 end
 

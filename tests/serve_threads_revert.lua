@@ -195,7 +195,7 @@ local result_ok, err = xpcall(function()
   ck(idle(id) ~= nil, "turn 4 cancelled")
 
   eq((http("POST", "/threads/" .. id .. "/revert", { turn = "x" })), 400, "a non-integer turn -> 400")
-  eq((http("POST", "/threads/" .. id .. "/revert", { turn = 42 })), 404, "an unknown turn -> 404")
+  eq((http("POST", "/threads/" .. id .. "/revert", { turn = 42, confirm = true })), 404, "an unknown turn -> 404")
 
   -- ---- restart --------------------------------------------------------------------
   stop_serve()
@@ -214,7 +214,7 @@ local result_ok, err = xpcall(function()
   ck(ev:find("eval-ok", 1, true), "marked the thread running under another live process [" .. oneline(ev) .. "]")
   if not start_serve() then return end
   eq(type(thread(id)) == "table" and thread(id).state, "running", "serve's start leaves a row another live process drives running")
-  s, b = http("POST", "/threads/" .. id .. "/revert", { turn = 1, force = true })
+  s, b = http("POST", "/threads/" .. id .. "/revert", { turn = 1, force = true, confirm = true })
   eq(s, 409, "revert of a thread another process runs -> 409, even with force")
   eq(type(b) == "table" and b.code, "busy", "with code busy [" .. oneline(type(b) == "table" and b.error) .. "]")
   eq(read_file(A.cwd .. "/n3.txt"), "third\n", "and nothing moved")
@@ -223,13 +223,26 @@ local result_ok, err = xpcall(function()
   ev = store_eval(string.format("ts.set(%q, { state = 'idle' })", id))
   ck(ev:find("eval-ok", 1, true), "set the thread idle [" .. oneline(ev) .. "]")
   if not start_serve() then return end
-  s, b = http("POST", "/threads/" .. id .. "/revert", { turn = 1, force = true })
+  s, b = http("POST", "/threads/" .. id .. "/revert", { turn = 1, force = true, confirm = true })
   eq(s, 409, "revert of a thread another live process holds -> 409")
   eq(type(b) == "table" and b.code, "leased", "with code leased")
   eq(read_file(A.cwd .. "/n3.txt"), "third\n", "and nothing moved")
   stop_serve()
+  -- a run job whose parent died while its detached child still runs: no
+  -- lease, but the recorded child (pid 1 always runs) keeps the row running
+  -- (BMUX-237)
   ev = store_eval(string.format("bog.db:run('UPDATE threads SET owner_pid=NULL, owner_host=NULL, "
-    .. "lease_until=NULL WHERE id=?', { %q })", id))
+    .. "lease_until=NULL WHERE id=?', { %q })\n"
+    .. "local r = ts.get(%q); local m = r.meta or {}; m.runjob = { child_pid = 1, child_host = require('uv').os_gethostname() }\n"
+    .. "ts.set(%q, { state = 'running', meta = m })", id, id, id))
+  ck(ev:find("eval-ok", 1, true), "a run job's orphaned child is recorded [" .. oneline(ev) .. "]")
+  if not start_serve() then return end
+  eq(type(thread(id)) == "table" and thread(id).state, "running", "serve's start leaves a row whose run-job child still runs running")
+  s, b = http("POST", "/threads/" .. id .. "/revert", { turn = 1, confirm = true })
+  eq(s, 409, "and revert refuses it")
+  stop_serve()
+  ev = store_eval(string.format("local r = ts.get(%q); local m = r.meta or {}; m.runjob = nil\n"
+    .. "ts.set(%q, { state = 'idle', meta = m })", id, id))
   ck(ev:find("eval-ok", 1, true), "that process let go [" .. oneline(ev) .. "]")
   if not start_serve() then return end
   s, b = http("GET", "/threads/" .. id .. "/turns")
@@ -238,9 +251,22 @@ local result_ok, err = xpcall(function()
   eq(s == 200 and files_of(b), "A n2.txt", "turn 2 diff after the restart")
 
   -- ---- revert to turn 1 -----------------------------------------------------------------
+  -- without a person's yes it moves nothing (BMUX-237)
   s, b = http("POST", "/threads/" .. id .. "/revert", { turn = 1 })
-  eq(s, 200, "revert to turn 1 [" .. oneline(type(b) == "table" and json.encode(b) or b) .. "]")
-  local rv = type(b) == "table" and b.revert or {}
+  eq(s, 428, "revert without confirm -> 428")
+  eq(type(b) == "table" and b.code, "confirm_required", "with code confirm_required")
+  eq(read_file(A.cwd .. "/n3.txt"), "third\n", "and nothing moved")
+  -- the revert runs as an op: 202 {op}, then the result on GET ops/:op
+  s, b = http("POST", "/threads/" .. id .. "/revert", { turn = 1, confirm = true })
+  eq(s, 202, "revert to turn 1 starts an op [" .. oneline(type(b) == "table" and json.encode(b) or b) .. "]")
+  local op = type(b) == "table" and type(b.op) == "table" and b.op or {}
+  eq(op.kind, "revert", "the op is a revert")
+  local done = wait_for(function()
+    local st, ob = http("GET", "/threads/" .. id .. "/ops/" .. tostring(op.id))
+    return st == 200 and ob.op.state ~= "running" and ob.op
+  end, 300) or {}
+  eq(done.state, "done", "the revert op finished [" .. oneline(json.encode(done)) .. "]")
+  local rv = type(done.result) == "table" and done.result or {}
   eq(rv.turn, 1, "reverted to turn 1")
   eq(rv.exact, true, "the worktree matches turn 1 exactly")
   eq(rv.messages, turns[2] and turns[2].messages, "the conversation is cut to turn 1's anchor")

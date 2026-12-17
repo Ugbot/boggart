@@ -7,6 +7,8 @@
 --   row_text(row, width)       one sidebar line, never wider than width cells
 --   parse_patch(patch)         files with their hunks, from a unified diff
 --   diff_lines(diff)           the diff panel: file list, then every hunk
+--                              (branch, uncommitted, turn or commit diffs)
+--   hunk_at(lines, i)          the hunk (file, header) a diff line belongs to
 --   turn_lines(log)            the live turn pane from thread events
 --   turn_list_lines(turns, i)  the turn list (checkpoints) with a cursor
 local M = {}
@@ -113,15 +115,30 @@ function M.diff_lines(diff)
   local function add(text, kind, file) lines[#lines + 1] = { text = clean(text), kind = kind, file = file } end
   if type(diff) ~= "table" then add("No diff loaded.", "note"); return lines, index end
   local files = type(diff.files) == "table" and diff.files or {}
-  add(string.format("%d file%s  +%d -%d  against %s", #files, #files == 1 and "" or "s",
-    math.tointeger(num(diff.added) or 0) or 0, math.tointeger(num(diff.removed) or 0) or 0,
-    tostring(str(diff.merge_base) or "?"):sub(1, 12)), "meta")
+  local stat = string.format("%d file%s  +%d -%d", #files, #files == 1 and "" or "s",
+    math.tointeger(num(diff.added) or 0) or 0, math.tointeger(num(diff.removed) or 0) or 0)
+  local what, none
+  if num(diff.turn) then
+    what = string.format("turn %d: %s  checkpoint %s..%s", math.tointeger(diff.turn) or 0, stat,
+      tostring(str(diff.from) or "?"):sub(1, 12), tostring(str(diff.to) or "?"):sub(1, 12))
+    none = "  this turn changed nothing"
+  elseif str(diff.sha) and diff.mode == "commit" then
+    what = string.format("commit %s %s: %s", diff.sha:sub(1, 12), str(diff.subject) or "", stat)
+    none = "  this commit changed no files"
+  elseif diff.mode == "uncommitted" then
+    what = stat .. "  uncommitted, against HEAD " .. tostring(str(diff.head_sha) or "?"):sub(1, 12)
+    none = "  nothing uncommitted"
+  else
+    what = stat .. "  against " .. tostring(str(diff.merge_base) or "?"):sub(1, 12)
+    none = "  no changes against the base"
+  end
+  add(what, "meta")
   for i, f in ipairs(files) do
     index.list[i] = #lines + 1
     add(string.format("  %s %s%s  +%s -%s", str(f.status) or "?", str(f.path) or "?",
       f.old_path and (" (from " .. f.old_path .. ")") or "", tostring(f.added or 0), tostring(f.removed or 0)), "file", i)
   end
-  if #files == 0 then add("  no changes against the base", "note") end
+  if #files == 0 then add(none, "note") end
   local parsed = M.parse_patch(diff.patch)
   local order = {}
   for i, f in ipairs(files) do order[str(f.path) or ""] = i end
@@ -141,6 +158,18 @@ function M.diff_lines(diff)
   end
   if diff.truncated then add("... patch truncated (max_bytes)", "note") end
   return lines, index
+end
+
+-- hunk_at(lines, i) -> file path, hunk header, header line index (or nil)
+-- of the diff line i
+function M.hunk_at(lines, i)
+  local header, path, at
+  for k = math.min(i, #lines), 1, -1 do
+    local l = lines[k]
+    if not header and l.kind == "hunk" then header, at = l.text, k end
+    if l.kind == "file" and l.text:sub(1, 3) == "== " then path = l.text:sub(4); break end
+  end
+  return path, header, at
 end
 
 -- find(lines, text, from) -> index of the next line containing text, wrapping

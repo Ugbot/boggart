@@ -45,10 +45,27 @@ function Client:prompt(id, text, callback, approvals)
   if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/prompt', { text = text, approvals = approvals or 'park' }, callback) end
 end
 function Client:cancel(id, callback) if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/cancel', {}, callback) end end
-function Client:diff(id, callback, max_bytes)
-  if need(id, callback) then
-    return self:request('GET', '/threads/' .. id .. '/diff?format=patch&max_bytes=' .. math.tointeger(max_bytes or 262144), nil, callback)
-  end
+-- mode: branch (default: the worktree against the base) | uncommitted (against HEAD)
+function Client:diff(id, callback, max_bytes, mode)
+  if not need(id, callback) then return end
+  if mode ~= nil and mode ~= 'branch' and mode ~= 'uncommitted' then callback({ kind = 'request', message = 'invalid diff mode' }); return end
+  return self:request('GET', '/threads/' .. id .. '/diff?format=patch&max_bytes=' .. math.tointeger(max_bytes or 262144)
+    .. (mode and ('&mode=' .. mode) or ''), nil, callback)
+end
+-- one turn's change: checkpoint turn-(n-1) .. turn-n (BMUX-140)
+function Client:turn_diff(id, n, callback, max_bytes)
+  if not need(id, callback) then return end
+  if math.type(n) ~= 'integer' or n < 1 then callback({ kind = 'request', message = 'invalid turn' }); return end
+  return self:request('GET', '/threads/' .. id .. '/turns/' .. n .. '/diff?format=patch&max_bytes='
+    .. math.tointeger(max_bytes or 262144), nil, callback)
+end
+-- the thread's own commits, newest first, and one commit's change
+function Client:commits(id, callback) if need(id, callback) then return self:request('GET', '/threads/' .. id .. '/commits', nil, callback) end end
+function Client:commit_diff(id, sha, callback, max_bytes)
+  if not need(id, callback) then return end
+  if type(sha) ~= 'string' or not sha:match('^%x+$') or #sha < 4 or #sha > 64 then callback({ kind = 'request', message = 'invalid commit' }); return end
+  return self:request('GET', '/threads/' .. id .. '/commits/' .. sha .. '/diff?format=patch&max_bytes='
+    .. math.tointeger(max_bytes or 262144), nil, callback)
 end
 -- The transcript, newest last: the last `limit` messages (before `before`).
 function Client:history(id, callback, limit, before)
@@ -94,7 +111,8 @@ function Client:turns(id, callback) if need(id, callback) then return self:reque
 function Client:revert(id, turn, force, callback)
   if not need(id, callback) then return end
   if math.type(turn) ~= 'integer' or turn < 0 then callback({ kind = 'request', message = 'invalid turn' }); return end
-  return self:request('POST', '/threads/' .. id .. '/revert', { turn = turn, force = force and true or nil }, callback)
+  -- bmux asked the person first (y); the revert runs as an op (202 {op})
+  return self:request('POST', '/threads/' .. id .. '/revert', { turn = turn, force = force and true or nil, confirm = true }, callback)
 end
 function Client:resume(id, callback) if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/resume', {}, callback) end end
 -- remove(id, discard, callback, force): force also drops commits no remote has

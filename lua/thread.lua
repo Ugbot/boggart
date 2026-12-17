@@ -276,8 +276,17 @@ function M.new_agent(p)
     end
   end
   if not id then
+    -- The parent row is the spawning agent's session. A spawn from a turn
+    -- that is not an agent actor (a serve turn runs as "serve:turn:<job>")
+    -- has the active session as its parent: there is no row named after the
+    -- actor, and asking for one failed every spawn from a serve turn.
+    local db_parent = p.parent_id
+    if math.type(db_parent) ~= "integer" then
+      local S = (bog.active_session and bog.active_session()) or bog.session
+      db_parent = S and math.tointeger(S.id) or nil
+    end
     id = bog.store.thread_create{
-      parent_id = p.parent_id, title = p.title or p.agent or "agent",
+      parent_id = db_parent, title = p.title or p.agent or "agent",
       model = model, status = "running",
       spec = { agent = p.agent, skills = skills },
     }

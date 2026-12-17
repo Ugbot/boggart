@@ -158,10 +158,12 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | GET | `/threads/events` | `?since=<seq>` | SSE stream, every thread |
 | GET | `/threads/events/log` | `?since=<seq>` | 200 `{api, epoch, last_seq, gap, events}` |
 | GET | `/threads/:id/history` | `?before=<index>&limit=` | 200 `{api, thread_id, sid, items, first, last, total, more, title}` |
-| GET | `/threads/:id/diff` | `?format=stat\|patch&max_bytes=` | 200 review result |
+| GET | `/threads/:id/diff` | `?mode=branch\|uncommitted&format=stat\|patch&max_bytes=` | 200 review result |
+| GET | `/threads/:id/commits` | `?limit=` | 200 `{api, thread_id, merge_base, head_sha, commits:[{sha, subject, author, at}], more}` |
+| GET | `/threads/:id/commits/:sha/diff` | `?format=stat&max_bytes=` | 200 review commit result |
 | GET | `/threads/:id/turns` | | 200 `{api, thread_id, turns:[{n, sha, ref, head, messages, created}]}` |
 | GET | `/threads/:id/turns/:n/diff` | `?format=stat&max_bytes=` | 200 review turn result |
-| POST | `/threads/:id/revert` | `{turn, force?}` | 200 `{api, revert, thread}` |
+| POST | `/threads/:id/revert` | `{turn, confirm, force?}` | 202 `{accepted, op}` (kind `revert`) |
 | POST | `/threads/:id/resume` | | 200 `{api, thread, sid, turns}` |
 | GET | `/threads/:id/files/<path>` | `?max_bytes=` | 200 `{api, path, patch, truncated, thread_id}` |
 | GET | `/threads/:id/approvals` | | 200 `{api, thread_id, approvals:[ask]}` |
@@ -279,6 +281,15 @@ These routes are the review model (`lua/review.lua`):
   recorded in the thread's turn list (below), which are also the refs
   `refs/boggart/<id>/turn-(n-1)` and `turn-n`. A turn with no checkpoint gets
   `404`. A turn that changed nothing has an empty diff.
+- `?mode=uncommitted` compares the working tree (untracked files included)
+  with HEAD instead: only what is not committed yet. `mode` is `branch`
+  (the default) or `uncommitted`; anything else gets `400`. The body names
+  its `mode`.
+- `GET /threads/:id/commits` lists the thread's own commits,
+  `merge-base..HEAD`, newest first, at most 200 (`more` says there were
+  more). `commits/:sha/diff` is one of them against its first parent, with
+  `sha`, `parent` and `subject`; a commit that is not the thread's own (the
+  base, or anything outside `merge-base..HEAD`) gets `404`.
 - `files/<path>` takes a path relative to the worktree. An absolute path or a
   `..` segment, encoded or not, gets `400`.
 
@@ -348,8 +359,15 @@ many messages the thread's conversation held when the turn ended). A turn that
 changed nothing reuses the previous turn's commit. `GET /threads/:id/turns`
 lists the rows, turn 0 first. They survive a restart.
 
-`POST /threads/:id/revert {turn: N}` restores the files and the conversation
-to the end of turn N, both at once:
+`POST /threads/:id/revert {turn: N, confirm: true}` restores the files and the
+conversation to the end of turn N, both at once. It drops files, uncommitted
+and untracked ones included, and messages, so like commit and push it needs a
+person's yes: without `"confirm": true` it answers `428 confirm_required` and
+moves nothing. The checks below answer on the request itself; the work then
+runs as an op (`202 {op}`, kind `revert`): its git commands run as child
+processes off the serve loop, each with a deadline (120 s), and the thread's
+lease is held while they run. The op's `result` is the revert (below), and
+`thread:reverted` carries it too; a failure is `thread:op_failed`.
 - the branch is reset to turn N's `head`, untracked files are cleared, and
   turn N's checkpoint is written over the worktree (the index stays at HEAD,
   so files that were untracked then are untracked again);
@@ -358,9 +376,14 @@ to the end of turn N, both at once:
 
 Before anything moves, the current state (uncommitted work included, with
 the old HEAD as parent) is checkpointed to `refs/boggart/<id>/pre-revert-<k>`.
-The response's `revert` names it as `safety_ref`/`safety_sha`, with `turn`,
-`sha`, `head`, `messages`, `dropped_commits`, `removed_turns` and `exact`
-(the worktree now matches the checkpoint's tree).
+The result names it as `safety_ref`/`safety_sha`, with `turn`,
+`sha`, `head`, `messages`, `dropped_commits`, `removed_turns`, `exact`
+(the worktree now matches the checkpoint's tree) and `pruned_refs`. Only the
+newest 5 `pre-revert-<k>` refs of a thread are kept; older ones are pruned
+after each revert. A git step failing partway puts the files back from the
+safety checkpoint and the op fails saying so; the conversation and the turn
+rows are untouched then. A revert leaves a `done` thread `done`; any other
+state becomes `idle`.
 
 Revert refuses with `409 turn_active` while a turn is queued or running in the
 thread, and with `409 busy` while an op runs or while the thread's row is
@@ -403,7 +426,8 @@ still `git show refs/boggart/<id>/final:<path>`. The checkpoint follows
 the repo ignores) are not in it and are deleted with the worktree without a
 refusal. It then removes the worktree,
 keeps the branch unless `?delete_branch=1` (`git branch -d`; `-D` when forced
-or when every commit is on a remote) and marks the row `removed`. Deleting an
+or when every commit is on a remote), drops the thread's hidden
+`refs/boggart/<id>/turn-<n>` refs and marks the row `removed`. Deleting an
 already removed thread returns it unchanged.
 
 ### After landing, gc (BMUX-151)
@@ -564,8 +588,9 @@ restart `GET /threads` lists the same threads with their titles, pinned,
 settled and archived state, history, diff, branch, base and per-turn
 checkpoints (so turn diffs and revert work across a restart). Rows a previous
 process left in `running` are reset to `idle`, unless another live process
-still holds the thread's lease (a run job's parent), in which case the row
-stays `running`. `recent_turns` comes back from the summaries stored on each
+still holds the thread's lease (a run job's parent), or the run job's agent
+child (recorded as `meta.runjob.child_pid` on this host) still runs after its
+parent died; then the row stays `running`. `recent_turns` comes back from the summaries stored on each
 row. Pending approval asks are waitpoints in the store and are listed again
 (see Approvals). Active turns, ops, the dirty and diff caches and the event
 logs are in memory: they start empty under a new `epoch`. A client that
