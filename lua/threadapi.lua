@@ -822,16 +822,20 @@ M.bound_here = bound_here
 -- prompt, resume and op on the thread answers 409 busy until release() runs.
 -- The check and the take happen with no yield between them; the removal that
 -- follows yields on every git call, and a turn queued then would have its
--- worktree removed under it (BMUX-237, BMUX-258).
-local function claim(id, kind)
+-- worktree removed under it (BMUX-237, BMUX-258). The claim itself is the
+-- second result: start_op takes over a thread held by it (sopts.held).
+-- A guard hold (guard = true) takes no op id: the op it becomes takes one,
+-- and a refusal uses none, as before.
+local function claim(id, kind, guard)
   if active[id] or op_of[id] then return nil end
-  op_seq = op_seq + 1
-  local o = { id = "op_" .. op_seq, kind = kind or "cleanup", thread_id = id, state = "running",
+  local oid
+  if guard then oid = "guard_" .. tostring(kind) else op_seq = op_seq + 1; oid = "op_" .. op_seq end
+  local o = { id = oid, kind = kind or "cleanup", thread_id = id, state = "running",
     started_at = os.time() }
   op_of[id] = o
   return function()
     if op_of[id] == o then op_of[id] = nil end
-  end
+  end, o
 end
 M.claim = claim
 
@@ -840,7 +844,9 @@ local function start_op(row, kind, fn, sopts)
   if active[row.id] and not (sopts and sopts.allow_active) then
     return err(409, "turn_active", "a turn is " .. active[row.id].state .. " in this thread")
   end
-  if op_of[row.id] then return err(409, "busy", "a " .. op_of[row.id].kind .. " is running for this thread") end
+  if op_of[row.id] and not (sopts and sopts.held and op_of[row.id] == sopts.held) then
+    return err(409, "busy", "a " .. op_of[row.id].kind .. " is running for this thread")
+  end
   -- the id is taken once the op has started: a refusal (428, 403...) uses none
   local o = { kind = kind, thread_id = row.id, state = "running", started_at = os.time() }
   local function take_id()
@@ -1078,7 +1084,10 @@ local function offloop(req, name, fn)
   local limit = M.ROUTE_DEADLINE_S
   uv.timer_start(timer, math.max(1, math.floor(limit * 1000)), 0, function()
     stop_timer()
-    pcall(reply.send, reply, err(504, "timeout", name .. " did not finish within " .. limit .. "s"))
+    -- the work goes on and may still finish: the body names the route's op
+    -- so a client can look before it retries a write (POST /threads, DELETE)
+    pcall(reply.send, reply, err(504, "timeout", name .. " did not finish within " .. limit .. "s; it may still complete",
+      { route = name, may_complete = true }))
   end)
   sched.add("threadapi:route:" .. name .. ":" .. route_seq, coroutine.create(function()
     local res = table.pack(pcall(require("ship").offloop, fn))
@@ -1092,6 +1101,32 @@ local function offloop(req, name, fn)
   return "defer"
 end
 M.offloop_route = offloop
+
+-- held_offloop(req, row, kind, fn) -> the route's answer: an op route whose
+-- guards read git (commit, push, pr, revert). The thread is claimed on the
+-- loop, before anything yields, so a prompt, a DELETE or another op sent
+-- while the guards run off the loop answers 409 busy, as when the guards ran
+-- on the loop. fn(held) runs off the loop and passes held to start_op
+-- (sopts.held), which turns the claim into the op; a refusal, an error or a
+-- deadline releases it once fn returns (BMUX-237).
+local function held_offloop(req, row, kind, fn)
+  if active[row.id] then
+    return err(409, "turn_active", "a turn is " .. active[row.id].state .. " in this thread",
+      { turn = turn_view(active[row.id]) })
+  end
+  local release, held = claim(row.id, kind, true)
+  if not release then
+    return err(409, "busy", "a " .. op_of[row.id].kind .. " is running for this thread")
+  end
+  local okc, a, b2, c3 = pcall(offloop, req, kind, function()
+    local r = table.pack(pcall(fn, held))
+    release()
+    if not r[1] then error(r[2], 0) end
+    return table.unpack(r, 2, r.n)
+  end)
+  if not okc then release(); error(a, 0) end
+  return a, b2, c3
+end
 
 local function routes(C)
   local R = C.route
@@ -2072,13 +2107,13 @@ local function routes(C)
         .. "a pre-revert ref keeps them. Send confirm: true")
     end
     -- the checks read git (HEAD, unpushed commits): off the loop (BMUX-237)
-    return offloop(req, "revert", function()
+    return held_offloop(req, row, "revert", function(held)
       local unpushed
       local resp = { start_op(row, "revert", function(on_done)
         local r, code, why, extra = T().revert(row.id, n, { force = b.force == true, files_only = b.files_only == true, on_done = on_done })
         if not r and code == "unpushed" then unpushed = { why = why, commits = extra and extra.commits } end
         return r, code, why
-      end) }
+      end, { held = held }) }
       if unpushed then
         return err(409, "unpushed_commits", tostring(unpushed.why), { commits = arr(unpushed.commits) })
       end
@@ -2639,10 +2674,10 @@ local function routes(C)
     if type(b.message) ~= "string" then return err(400, "bad_request", "a commit needs a `message`") end
     if b.repo ~= nil and type(b.repo) ~= "string" then return err(400, "bad_request", "`repo` must be a name") end
     -- the guards read git (branch, default branch): off the loop (BMUX-237)
-    return offloop(req, "commit", function()
+    return held_offloop(req, row, "commit", function(held)
       return start_op(row, "commit", function(on_done)
         return T().commit(row.id, b.message, { confirmed = b.confirm == true, on_done = on_done, repo = b.repo })
-      end)
+      end, { held = held })
     end)
   end, "commit everything in the worktree with a Boggart-Thread trailer: {message, confirm?, repo?} -> 202 {op}; "
     .. "a multi-repo thread commits `repo`, or every repository with changes (result.repos, partial when one failed)")
@@ -2654,10 +2689,10 @@ local function routes(C)
     if not b then return err(400, "bad_request", "body must be a JSON object") end
     if b.remote ~= nil and type(b.remote) ~= "string" then return err(400, "bad_request", "`remote` must be a name") end
     -- the guards read git (branch, default branch): off the loop (BMUX-237)
-    return offloop(req, "push", function()
+    return held_offloop(req, row, "push", function(held)
       return start_op(row, "push", function(on_done)
         return T().push(row.id, { remote = b.remote, confirmed = b.confirm == true, on_done = on_done })
-      end)
+      end, { held = held })
     end)
   end, "push the thread's branch (never the default branch): {remote?, confirm?} -> 202 {op}")
 
@@ -2670,11 +2705,11 @@ local function routes(C)
       if b[k] ~= nil and type(b[k]) ~= "string" then return err(400, "bad_request", "`" .. k .. "` must be a string") end
     end
     -- the guards read git (branch, default branch): off the loop (BMUX-237)
-    return offloop(req, "pr", function()
+    return held_offloop(req, row, "pr", function(held)
       return start_op(row, "pr", function(on_done)
         return T().pr(row.id, { title = b.title, body = b.body, base = b.base, remote = b.remote,
           confirmed = b.confirm == true, on_done = on_done })
-      end)
+      end, { held = held })
     end)
   end, "push the thread's branch and open a pull request with gh: {title?, body?, base?, remote?, confirm?} -> 202 {op}")
 

@@ -259,7 +259,21 @@ local result_ok, result_err = xpcall(function()
   ok(type(b) == "table" and type(b.repos) == "table" and b.repos[1] and b.repos[1].worktree_removed == true,
     "... and reports the second repository's worktree removed")
   eq(sys.stat(pt.repos[2].cwd), nil, "... it is gone")
-  assert(ts.remove(pt2.id, { force = true, discard = true }))
+  ok(F.branch_exists(GB, pt.branch), "... lib's branch with commits is kept (no ?delete_branch)")
+  -- a repository the thread never committed in leaves no branch behind
+  local rm2, rep2 = ts.remove(pt2.id, { discard = true })
+  ok(rm2 ~= nil, "a clean multi-repo thread is removed (" .. tostring(rep2) .. ")")
+  ok(not F.branch_exists(GB, pt2.branch), "... and lib's branch, with no commits past its base, goes with it")
+  local lr = type(rep2) == "table" and type(rep2.repos) == "table" and rep2.repos[1] or {}
+  eq(lr.branch_deleted, true, "... reported as deleted")
+  -- ?delete_branch is honoured for the other repositories too
+  s, b = request("POST", "/threads", { project = "mr", repos = "project", title = "third", base = "main" })
+  local pt3 = type(b) == "table" and b.thread or {}
+  F.commit_in({ cwd = pt3.repos[2].cwd }, "p3.txt", "p3\n", "work in lib")
+  s, b = request("DELETE", "/threads/" .. tostring(pt3.id) .. "?discard=1&force=1&delete_branch=1")
+  eq(s, 200, "DELETE ?force=1&delete_branch=1 removes it")
+  ok(not F.branch_exists(GB, pt3.branch), "... and deletes lib's branch with its commits too")
+  ok(type(b) == "table" and b.repos and b.repos[1] and b.repos[1].branch_deleted == true, "... reported")
   assert(ts.remove(one.id, { force = true, discard = true }))
 end, debug.traceback)
 

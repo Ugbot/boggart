@@ -9,7 +9,10 @@
 --     keeps ticking
 --   * none of them calls the synchronous C git capability from the handler
 --     (BOGGART_GIT_PROBE)
---   * past BOGGART_ROUTE_TIMEOUT_S the answer is 504 {code = "timeout"}
+--   * an op route (revert, commit) holds the thread while its guards run off
+--     the loop: a prompt, a DELETE or another op meanwhile is 409 busy, and a
+--     refused op releases the hold
+--   * past BOGGART_ROUTE_TIMEOUT_S the answer is 504 {code = "timeout", route}
 -- An in-process serve on a unix socket; curl runs as a child the loop
 -- watches, so the test can drive the loop and the scheduler while it waits.
 -- Skips (77) when git or curl is missing; POSIX only.
@@ -44,9 +47,10 @@ local function drive(limit_ms, until_fn)
   return until_fn()
 end
 
--- request(method, path, body) -> status, decoded body: curl as a child
--- process; the loop and the scheduler are driven while it runs
-local function request(method, path, body, limit_ms)
+-- start_request(method, path, body) -> wait(limit_ms) -> status, decoded
+-- body: curl as a child process; wait drives the loop and the scheduler
+-- until it answers. request() starts one and waits for it.
+local function start_request(method, path, body)
   local out = F.real .. "/curl-" .. tostring(uv.hrtime()) .. ".out"
   local args = { "-sS", "--max-time", "60", "--unix-socket", sock, "-X", method, "-o", out,
     "-w", "%{http_code}" }
@@ -63,13 +67,18 @@ local function request(method, path, body, limit_ms)
   assert(h, "curl did not start")
   children[#children + 1] = h
   uv.read_start(pipe, function(_, data) if data then code_text = code_text .. data end end)
-  drive(limit_ms or 60000, function() return done end)
-  pcall(uv.read_stop, pipe); pcall(uv.close, pipe)
-  drive(200, function() return false end)
-  local text = F.read(out) or ""
-  os.remove(out)
-  local okj, dec = pcall(json.decode, text)
-  return tonumber(code_text), okj and dec or text
+  return function(limit_ms)
+    drive(limit_ms or 60000, function() return done end)
+    pcall(uv.read_stop, pipe); pcall(uv.close, pipe)
+    drive(200, function() return false end)
+    local text = F.read(out) or ""
+    os.remove(out)
+    local okj, dec = pcall(json.decode, text)
+    return tonumber(code_text), okj and dec or text
+  end, function() return done end
+end
+local function request(method, path, body, limit_ms)
+  return (start_request(method, path, body))(limit_ms)
 end
 
 -- timed(fn) -> fn's results, elapsed ms, ticks, longest gap: a 20 ms timer on
@@ -206,6 +215,59 @@ local result_ok, result_err = xpcall(function()
   eq(op and op.state, "done", "... the revert op finishes (" .. tostring(op and op.error) .. ")")
   eq((probe_lines("POST /threads/([^/]+)/revert")), 0, "... no synchronous git in the handler ["
     .. select(2, probe_lines("POST /threads/([^/]+)/revert")) .. "]")
+
+  -- ---- the thread is held while the guards run off the loop (BMUX-237) -------------
+  -- An op route claims the thread before its guards yield: a prompt, a DELETE
+  -- or another op sent meanwhile is 409 busy, as when the guards ran on the
+  -- loop, and the op admitted afterwards is the only one.
+  uv.os_setenv("SLOWGIT_S", "0")
+  write(row.cwd .. "/a.txt", "turn-a\n")
+  local nturn = assert(T.checkpoint_turn(ts.get(id)))
+  write(row.cwd .. "/a.txt", "turn-b\n")
+  assert(T.checkpoint_turn(ts.get(id)))
+  local function busy(st, bb) return st == 409 and type(bb) == "table" and bb.code == "busy" end
+  local function body_text(bb) return type(bb) == "table" and json.encode(bb):sub(1, 200) or tostring(bb) end
+  for _, rc in ipairs({
+    { "revert", "/revert", { turn = type(nturn) == "number" and nturn or 1, confirm = true, force = true, files_only = true } },
+    { "commit", "/commit", { message = "held", confirm = true } },
+  }) do
+    if rc[1] == "commit" then write(row.cwd .. "/held.txt", "to commit\n") end
+    uv.os_setenv("SLOWGIT_S", "3.0")
+    local wait_op_req, op_done = start_request("POST", "/threads/" .. id .. rc[2], rc[3])
+    drive(150, op_done)
+    ok(not op_done(), rc[1] .. ": its guards are still running when the others arrive")
+    -- git stays slow: the refusals below read no git, so they answer at once
+    local ps, pb = request("POST", "/threads/" .. id .. "/prompt", { text = "sneak in" })
+    ok(busy(ps, pb), "... a prompt meanwhile is 409 busy (" .. tostring(ps) .. " " .. body_text(pb) .. ")")
+    ok(not op_done(), "... answered while the " .. rc[1] .. "'s guards still ran")
+    local ds, db = request("DELETE", "/threads/" .. id .. "?force=1&discard=1")
+    ok(busy(ds, db), "... a DELETE meanwhile is 409 busy (" .. tostring(ds) .. " " .. body_text(db) .. ")")
+    local cs, cb = request("POST", "/threads/" .. id .. "/push", { confirm = true })
+    ok(busy(cs, cb), "... another op meanwhile is 409 busy (" .. tostring(cs) .. " " .. body_text(cb) .. ")")
+    -- (on a loaded machine the guards may finish by now; the op that
+    -- started then holds the thread, so these stay 409 busy either way)
+    io.write("thread_offloop: ", rc[1], " guards still running after the three refusals: ",
+      tostring(not op_done()), "\n")
+    uv.os_setenv("SLOWGIT_S", "0")
+    local rs, rb = wait_op_req(30000)
+    ok(rs == 202 or rs == 409, "... the " .. rc[1] .. " answers once its guards finish (" .. tostring(rs) .. " " .. body_text(rb) .. ")")
+    if rs == 202 then
+      local o2 = wait_op(id, rb.op.id)
+      ok(o2 and o2.state ~= "running", "... and its op ends (" .. tostring(o2 and o2.state) .. ")")
+    end
+    local gs, gb = request("GET", "/threads/" .. id)
+    eq(gs, 200, "... the thread reads")
+    ok(type(gb) == "table" and gb.thread and (gb.thread.op == nil or gb.thread.op == json.null),
+      "... and nothing holds it afterwards (" .. body_text(gb and gb.thread and gb.thread.op) .. ")")
+    ok(ts.get(id) and ts.get(id).state ~= "removed", "... the thread was not removed under it")
+  end
+  -- a refused op releases the hold: the next op is admitted
+  s, b = request("POST", "/threads/" .. id .. "/revert", { turn = 999, confirm = true, force = true, files_only = true })
+  ok(s ~= 202 and not busy(s, b), "a revert to a turn that never was is refused, not busy (" .. tostring(s) .. ")")
+  s, b = request("POST", "/threads/" .. id .. "/commit", { message = "after refusal", confirm = true })
+  ok(s == 202, "... and the hold is gone: a commit is admitted (" .. tostring(s) .. " " .. body_text(b) .. ")")
+  if s == 202 then wait_op(id, b.op.id) end
+
   local D = assert(ts.create_worktree{ repo = repo, title = "to delete", base = "main" })
   write(D.cwd .. "/scratch.txt", "x\n")
   s, b = request("DELETE", "/threads/" .. D.id)
@@ -226,6 +288,7 @@ local result_ok, result_err = xpcall(function()
   s, b = request("GET", "/threads/" .. id .. "/diff")
   eq(s, 504, "past the deadline the answer is 504")
   eq(type(b) == "table" and b.code, "timeout", "... code timeout")
+  eq(type(b) == "table" and b.route, "diff", "... naming the route's op, which may still complete")
   api.ROUTE_DEADLINE_S = saved
   uv.os_setenv("SLOWGIT_S", "0")
   -- the late work's answer goes nowhere and breaks nothing: the next request is fine

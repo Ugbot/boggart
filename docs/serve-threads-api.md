@@ -341,8 +341,12 @@ steps failed (put back as it was, `internal`) is skipped and named, with a
 the revert as they do in the first. Removal (DELETE, gc, cleanup) judges
 every repository: uncommitted changes, or commits on no remote in another
 repository, keep the thread unless discarded or forced; each worktree gets a
-`final` checkpoint and goes, its branch is kept (the landing judged is the
-first repository's). Pushing, PRs and forks act on the first repository.
+`final` checkpoint and goes. Another repository's branch goes when the
+thread never committed there (its tip is still `base_sha`; compare-and-delete)
+or when `?delete_branch=1` asks (by the first repository's rule: `-D` when
+forced or fully pushed, else `-d`); otherwise it is kept, since the landing
+judged is the first repository's. Each is reported in `repos[]` with
+`branch_deleted` (and `branch_kept` when it stays). Pushing, PRs and forks act on the first repository.
 
 ### Attaching to a directory (BTEAM-59)
 
@@ -1004,13 +1008,21 @@ are kept.
 no longer run it on the serve loop: `GET /threads/:id/diff`, `commits`,
 `commits/:sha/diff`, `turns/:n/diff`, `files/:path`, `POST /threads` (the
 worktree, its checkpoint and the bootstrap copy) and the guards of `POST
-/threads/:id/commit`, `push` and `pr`. Each runs on a background actor where
+/threads/:id/commit`, `push`, `pr` and `revert`, and `DELETE /threads/:id`. Each runs on a background actor where
 every git call is a child process with a deadline that yields, and answers
 through a deferred reply (the handler keeps the request's reply handle and
 returns `"defer"`, src/lserve.c). Status and body are unchanged; only the
 answer comes later. The whole answer has a deadline as well:
 `BOGGART_ROUTE_TIMEOUT_S` (default 120 s), after which the client gets `504
-{code: "timeout"}` (the work may still finish; its events still go out).
+{code: "timeout", route, may_complete: true}`. The work is not cancelled: it
+may still finish, and its events still go out. A write route can therefore
+take effect after its 504, so a client should look before it retries one:
+after `POST /threads` list `GET /threads` for the title (a blind retry can
+make a second thread), after `DELETE` read the thread's state. An op route
+(commit, push, pr, revert) holds the thread from the moment it is accepted
+for checking: a prompt, a `DELETE` or another op sent while its guards run
+answers `409 busy`, as when the guards ran on the loop, and the hold passes
+to the op once it starts or is released when the guards refuse it.
 `BOGGART_GIT_PROBE=<file>` makes a serve append every call to the synchronous
 C git capability to the file as `<route>\tgit.<fn>` (`-` outside a route), so
 a test can check which routes still hold the loop.

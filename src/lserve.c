@@ -673,7 +673,11 @@ static void on_read(uv_stream_t *stream, ssize_t nread, const uv_buf_t *buf) {
     return;
   }
   if (st == 0) { req_free(&r); return; }              /* need more bytes */
-  /* one request per connection: drop what was consumed and stop reading */
+  /* one request per connection: drop what was consumed and stop reading.
+   * Reading stays stopped while a deferred reply is pending, so a client
+   * that hangs up then is not noticed: reply:pending() stays true until the
+   * work answers or the route's deadline (BOGGART_ROUTE_TIMEOUT_S) passes,
+   * and the write to the closed socket then fails and closes the conn. */
   uv_read_stop(stream);
   c->len = 0;
   if (c->buf) c->buf[0] = 0;

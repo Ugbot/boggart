@@ -931,6 +931,7 @@ function M.remove(id, opts)
         return nil, "unpushed", string.format("%s in %s has %d commit%s on no remote; push it or force",
           tostring(e.branch), e.name, u, u == 1 and "" or "s")
       end
+      e.unpushed = u
       extras[#extras + 1] = e
     end
   end
@@ -992,8 +993,28 @@ function M.remove(id, opts)
     if okp and type(proj) == "table" and proj.detach_root then pcall(proj.detach_root, row.cwd) end
   end
   if opts.dry_run then return row, { would = "remove" } end
-  -- the other repositories: the same safety net, then the worktree; their
-  -- branches are kept (only the first repository's landing was judged)
+  -- the other repositories: the same safety net, then the worktree. A
+  -- branch the thread never committed to (its tip is still base_sha) goes
+  -- (compare-and-delete, so a commit made meanwhile keeps it); one with
+  -- commits stays unless ?delete_branch says otherwise, by the primary's
+  -- rule: -D when forced or when every commit is on a remote, else -d.
+  local function drop_extra_branch(e, er)
+    if not (e.branch and e.branch ~= "" and e.repo and sys.stat(e.repo)) then return end
+    local def = default_branch(e.repo)
+    if e.branch == def or e.branch == "main" or e.branch == "master" then return end
+    local ref = "refs/heads/" .. e.branch
+    local tip, tc = gitrun(e.repo, { "rev-parse", "--verify", "--quiet", ref })
+    if tc ~= 0 or type(tip) ~= "string" or tip == "" then return end
+    if type(e.base_sha) == "string" and e.base_sha:match("^%x+$") and tip == e.base_sha then
+      local _, c = gitrun(e.repo, { "update-ref", "-d", ref, e.base_sha })
+      er.branch_deleted = c == 0
+    elseif opts.delete_branch then
+      local flag = (opts.force or e.unpushed == 0) and "-D" or "-d"
+      local _, c = gitrun(e.repo, { "branch", flag, "--", e.branch })
+      er.branch_deleted = c == 0
+    end
+    if not er.branch_deleted then er.branch_kept = true end
+  end
   if #extras > 0 then
     report.repos = {}
     local okp, proj = pcall(require, "project")
@@ -1009,6 +1030,8 @@ function M.remove(id, opts)
           er.worktree_removed = true
           if okp and type(proj) == "table" and proj.detach_root then pcall(proj.detach_root, e.cwd) end
           pcall(gitrun, e.repo, { "worktree", "prune" })
+          er.branch_deleted = false
+          pcall(drop_extra_branch, e, er)
         else
           er.error = tostring(rerr)
         end
