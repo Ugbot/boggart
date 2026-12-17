@@ -25,7 +25,9 @@ local function eq(a, b, name)
 end
 local function q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
 local function sh(cmd)
-  local p = io.popen(cmd .. " 2>&1; echo \"::$?\"")
+  -- grouped, so a caller's own 2>/dev/null wins over the merge (a build that
+  -- logs on stderr must not reach a --json parse)
+  local p = io.popen("{ " .. cmd .. "; } 2>&1; echo \"::$?\"")
   local out = p:read("a"); p:close()
   local body, code = out:match("^(.-)::(%d+)%s*$")
   return ((body or out):gsub("%s+$", "")), tonumber(code)
