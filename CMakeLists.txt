@@ -481,7 +481,7 @@ if(BOGGART_VOICE)
   set(VOICE_DEFS BOGGART_VOICE=1)
 endif()
 
-# ---- ZeroMQ: libzmq (default ON) -------------------------------------------
+# ---- ZeroMQ: libzmq (default OFF) ------------------------------------------
 # src/lzmq.c is the Lua `zmq` module (DEALER/ROUTER/REQ on the uv loop) that
 # the LLM Station client and any ZMQ-speaking extension run on. Opt-in on the
 # BOGGART_VOICE doctrine: a normal build and CI never fetch libzmq. With
