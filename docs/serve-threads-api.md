@@ -1140,6 +1140,47 @@ new worktree's tree equals the checkpoint's). The op fails `compacted` when
 the conversation was compacted since turn n, `not_found` for a turn never
 recorded. `thread:forked` is emitted on the new thread.
 
+### Move a thread to another serve (BMUX-225)
+
+Three calls, and the work is never in only one place until the target has
+confirmed an equal copy (lua/threadmove.lua):
+
+- `POST /threads/:id/move {}` on the source -> `202 {op}`; the op's result is
+  `{dir, sha256, manifest}`. It writes a bundle directory under the serve's
+  home, `moves/<id>-<ms>/` (0700, files 0600): `branch.bundle` (a `git bundle`
+  of the branch's commits past the merge base, absent when there are none),
+  `uncommitted.patch` (the worktree against HEAD, untracked files included,
+  `--binary --full-index`), `transcript.json`, `thread.json` (title, model,
+  provider, base and the meta a person set: mode, PR links, comments) and
+  `manifest.json`, which lists every file with its sha256 and size; the
+  manifest's own sha256 is the bundle's identity. No token, key or
+  environment goes in. The thread is not changed and stays usable. Refused
+  (409) while a turn, an op, an approval, a question or a queued follow-up is
+  on it, for a child thread, and for an unmanaged one.
+- `POST /threads/import {bundle, sha256, repo, title?, branch?}` on the
+  target -> `202 {op}`, then `GET /threads/open/:op`. Every file is checked
+  against the manifest (`hash_mismatch` otherwise); `repo` must be a clone that
+  already has the merge base and the base (`conflict`: fetch its origin
+  first). The commits are fetched, a managed thread is made on the same branch
+  (or `branch`) at the same HEAD, the uncommitted edits are applied to its
+  worktree (unstaged) and the transcript becomes its session. Its thread diff
+  (the worktree against merge-base(base_sha, HEAD), as `GET /diff` shows it)
+  must hash the same as the source's, or the import is undone
+  (`diff_mismatch`). Turn 0 is the moved state; earlier turn checkpoints are
+  not carried. The result has `diff_sha256`.
+- `POST /threads/:id/move/confirm {sha256, diff_sha256, to: {thread_id, url?}}`
+  on the source -> `202 {op}`. Only when `sha256` is the thread's newest export,
+  `diff_sha256` equals the exported diff, and the thread's HEAD, diff and
+  conversation are still what was exported (`changed` otherwise: move it
+  again) is the thread set to state `moved`, with `meta.moved = {to, sha256,
+  diff_sha256, at}`; the bundle directory is then removed. A moved thread
+  answers `409 moved` to a prompt, a resume and an archive change, and is
+  listed under `?view=archived`. Its worktree and branch are left as they were.
+
+The bundle is a directory of plain files so that something else can carry it
+between machines later; the import only needs a path it can read and the
+manifest hash.
+
 ### Thread defaults (BMUX-215)
 
 What a new thread opens with comes in layers, the later winning: the

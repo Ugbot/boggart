@@ -28,7 +28,7 @@ end
 function M.clean_text(s) return (clean(type(s) == "string" and s or ""):gsub("\n", " ")) end
 
 M.GLYPH = { draft = ".", running = "*", idle = " ", waiting = "?", done = "=", archived = "a", removed = "x",
-  landed = "L", setup_failed = "!" }
+  landed = "L", setup_failed = "!", moved = ">" }
 
 -- pr_of(status, link) -> {number, url, state, review, mergeable, checks =
 -- {state, failed, pending, passed, total}} | nil. The serve's last read of the

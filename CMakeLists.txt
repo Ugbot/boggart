@@ -1804,8 +1804,10 @@ if(NOT WIN32)
   # mcp_serve: `boggart mcp` over stdio (allow-list, both eras, pure stdout,
   # boggart_run/sessions/transcript) and serve's bearer-gated /mcp (BTEAM-57/58)
   # connect: `boggart connect` over a socket and TCP (BTEAM-21)
+  # thread_move: a thread moved between two serves with two homes, commits,
+  # edits and transcript in a hashed bundle; the source marked moved (BMUX-225)
   foreach(_tfs thread_from_pr thread_from_issue thread_from_ticket serve_thread_children spawn_worktree
-          thread_resume serve_drain serve_pair mcp_serve connect)
+          thread_resume serve_drain serve_pair mcp_serve connect thread_move)
     add_test(NAME ${_tfs}
       COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
         BOGGART_TEST_BIN=$<TARGET_FILE:boggart>

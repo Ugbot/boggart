@@ -84,6 +84,16 @@ commands:
                             worktree (that turn's files) and branch, the
                             transcript up to there (--title T, --branch NAME);
                             the source is not touched
+  move <id> --to-url URL --to-repo PATH
+                            move the thread to another serve (another home or
+                            machine): its unpushed commits, uncommitted edits
+                            and transcript go in a hashed bundle; the target
+                            makes the thread in its clone PATH and must show the
+                            same diff before this one is marked moved (it then
+                            refuses prompts). --to-token T, --to-token-file F
+                            or BOGGART_MOVE_TO_TOKEN for the target's token
+                            (--to-socket PATH instead of --to-url); --branch,
+                            --title rename it there. Prints the new thread id
   plan <id> [text|-]        run a read-only plan turn and print the plan; with
                             no text, print the thread's newest plan
   accept <id>               accept the proposed plan: back to the earlier mode,
@@ -179,7 +189,8 @@ local VALUE = { view = true, repo = true, state = true, limit = true, project = 
   before = true, since = true, socket = true, url = true, token = true, approvals = true,
   body = true, ["older-than"] = true, mode = true, question = true, hunk = true, to = true,
   line = true, side = true, method = true, sha = true, pr = true, issue = true, task = true,
-  provider = true }
+  provider = true, ["to-url"] = true, ["to-token"] = true, ["to-token-file"] = true, ["to-repo"] = true,
+  ["to-socket"] = true }
 local FLAG = { json = true, stat = true, ["local"] = true, yes = true, y = true,
   detach = true, discard = true, help = true, h = true, force = true, ["delete-branch"] = true,
   ["dry-run"] = true, orphans = true, fetch = true, setup = true, ["trust-setup"] = true, trust = true,
@@ -1240,6 +1251,105 @@ function C.fork(ctx, pos)
   out(tostring(t.id) .. "\n")
   errw(string.format("forked %s at turn %s on %s in %s (%s message(s)%s)\n", id, tostring(n), tostring(t.branch),
     tostring(t.cwd), tostring(r.messages), r.exact == false and "; the files differ from the checkpoint" or ""))
+  return 0
+end
+
+-- move (BMUX-225): export here, import on the target, confirm here. The
+-- source is marked moved only after the target reports a diff equal to the
+-- exported one; a failure at any step leaves it as it was.
+local function target_conn(ctx)
+  local o = ctx.o
+  if o["to-socket"] then
+    local sock = o["to-socket"]
+    if sock:sub(1, 1) ~= "/" then sock = uv.cwd() .. "/" .. sock end
+    return new_conn({ socket = sock, where = sock })
+  end
+  local url = o["to-url"]
+  if not url then return nil, "--to-url URL (or --to-socket PATH) names the target serve" end
+  local host, port = parse_url(url)
+  if not host then return nil, "--to-url must look like http://127.0.0.1:PORT" end
+  local token = o["to-token"] or os.getenv("BOGGART_MOVE_TO_TOKEN")
+  if (not token or token == "") and o["to-token-file"] then token = first_word(o["to-token-file"]) end
+  if not token or token == "" then
+    return nil, "the target's token is needed: --to-token, --to-token-file or BOGGART_MOVE_TO_TOKEN"
+  end
+  return new_conn({ tcp = { host = host, port = port }, token = token, where = url })
+end
+
+local function op_failed(ctx, what, op)
+  if ctx.o.json then emit_json({ step = what, op = op }) else
+    errw("boggart thread move: " .. what .. ": " .. tostring(op.error)
+      .. (isnull(op.code) and "" or (" (" .. tostring(op.code) .. ")")) .. "\n")
+  end
+  local codes = { conflict = M.EXIT.conflict, moved = M.EXIT.conflict, changed = M.EXIT.conflict,
+    diff_mismatch = M.EXIT.conflict, not_found = M.EXIT.not_found, bad_request = M.EXIT.usage }
+  return codes[op.code] or M.EXIT.failed
+end
+
+function C.move(ctx, pos)
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local repo = ctx.o["to-repo"]
+  if not repo or repo:sub(1, 1) ~= "/" then
+    errw("boggart thread move: --to-repo must be the absolute path of the target's clone\n")
+    return M.EXIT.usage
+  end
+  local tconn, why = target_conn(ctx)
+  if not tconn then errw("boggart thread move: " .. tostring(why) .. "\n"); return M.EXIT.usage end
+  local tctx = { o = ctx.o, cmd = ctx.cmd, conn = tconn }
+  local st = tconn:call("GET", "/health", nil, 3000)
+  if not st then return unreachable(tctx, "no answer") end
+  if st == 401 then return refusal(tctx, 401, { error = "the target serve refused the token", code = "unauthorized" }) end
+
+  -- 1. export on the source
+  local dec, c1 = api(ctx, "POST", "/threads/" .. esc(id) .. "/move", {}, 202)
+  if not dec then return c1 end
+  local op, c2 = wait_op(ctx, dec.op, function(x) return "/threads/" .. esc(id) .. "/ops/" .. esc(x.id) end, "export")
+  if not op then return c2 end
+  if op.state ~= "done" then return op_failed(ctx, "export", op) end
+  local ex = op.result or {}
+  if not ctx.o.json then errw("exported " .. id .. " to " .. tostring(ex.dir) .. " (sha256 " .. tostring(ex.sha256):sub(1, 12) .. ")\n") end
+
+  -- 2. import on the target
+  local idec, c3 = api(tctx, "POST", "/threads/import", { bundle = ex.dir, sha256 = ex.sha256, repo = repo,
+    title = ctx.o.title, branch = ctx.o.branch }, 202)
+  if not idec then
+    errw("boggart thread move: the target did not import it; " .. id .. " is unchanged here\n")
+    return c3
+  end
+  local iop, c4 = wait_op(tctx, idec.op, function(x) return "/threads/open/" .. esc(x.id) end, "import")
+  if not iop then return c4 end
+  if iop.state ~= "done" then
+    local code = op_failed(ctx, "import on the target", iop)
+    errw("boggart thread move: " .. id .. " is unchanged here\n")
+    return code
+  end
+  local ir = iop.result or {}
+  local nt = type(ir.thread) == "table" and ir.thread or {}
+
+  -- 3. confirm on the source
+  local cdec, c5 = api(ctx, "POST", "/threads/" .. esc(id) .. "/move/confirm", { sha256 = ex.sha256,
+    diff_sha256 = ir.diff_sha256, to = { thread_id = nt.id, url = ctx.o["to-url"] or ctx.o["to-socket"] } }, 202)
+  if not cdec then
+    errw("boggart thread move: the target holds " .. tostring(nt.id) .. " but " .. id
+      .. " was not marked moved; both are usable\n")
+    return c5
+  end
+  local cop, c6 = wait_op(ctx, cdec.op, function(x) return "/threads/" .. esc(id) .. "/ops/" .. esc(x.id) end, "confirm")
+  if not cop then return c6 end
+  if cop.state ~= "done" then
+    local code = op_failed(ctx, "confirm", cop)
+    errw("boggart thread move: the target holds " .. tostring(nt.id) .. " but " .. id
+      .. " was not marked moved; both are usable\n")
+    return code
+  end
+  if ctx.o.json then
+    emit_json({ moved = true, from = id, thread = nt, sha256 = ex.sha256, diff_sha256 = ir.diff_sha256 })
+    return 0
+  end
+  out(tostring(nt.id) .. "\n")
+  errw(string.format("moved %s to %s as %s on %s (%s commit(s), %s message(s)); %s now refuses prompts\n",
+    id, tostring(ctx.o["to-url"] or ctx.o["to-socket"]), tostring(nt.id), tostring(nt.branch),
+    tostring(ir.commits), tostring(ir.messages), id))
   return 0
 end
 

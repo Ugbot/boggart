@@ -284,7 +284,7 @@ function M.switch(id, o)
   local TS = require("threadstore")
   local row = TS.get(id)
   if not row then return nil, "not_found", "no thread " .. tostring(id) end
-  if row.state == "removed" or row.state == "archived" or row.state == "landed" then
+  if row.state == "removed" or row.state == "archived" or row.state == "landed" or row.state == "moved" then
     return nil, "conflict", "thread " .. row.id .. " is " .. row.state
   end
   local model, provider = o.model, o.provider

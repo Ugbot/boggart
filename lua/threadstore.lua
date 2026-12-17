@@ -23,7 +23,7 @@ local uv = require("uv")
 local M = {}
 
 M.STATES = { "draft", "running", "idle", "waiting", "done", "archived", "removed", "landed",
-  "setup_failed" }
+  "setup_failed", "moved" }
 local VALID_STATE = {}
 for _, s in ipairs(M.STATES) do VALID_STATE[s] = true end
 
@@ -381,6 +381,8 @@ local function undo_worktree(repo, path, branch, id)
   local okp, proj = pcall(require, "project")
   if okp and type(proj) == "table" and proj.detach_root then pcall(proj.detach_root, path) end
 end
+
+M.undo_worktree = undo_worktree
 
 -- create_worktree{repo, title?, base='HEAD', branch?, branch_prefix?, path?, model?,
 -- provider?, session_id?, parent_thread?} -> row, warning|nil | nil, why

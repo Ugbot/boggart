@@ -70,6 +70,11 @@ STATUS.changes_requested = 409
 STATUS.gh_failed = 502
 STATUS.timeout = 504
 STATUS.unavailable = 503
+-- moving a thread to another serve (BMUX-225)
+STATUS.moved = 409
+STATUS.changed = 409
+STATUS.diff_mismatch = 409
+STATUS.hash_mismatch = 422
 local function op_err(code, why)
   return err(STATUS[code] or 500, code or "internal", tostring(why or code))
 end
@@ -428,6 +433,11 @@ function M.prompt_thread(row, text, opts)
     return err(400, "bad_request", "a prompt needs a non-empty `text`")
   end
   if #text > M.TEXT_MAX then return err(413, "too_large", "prompt too large") end
+  if row.state == "moved" then
+    local mv = type(row.meta) == "table" and type(row.meta.moved) == "table" and row.meta.moved or {}
+    return err(409, "moved", "thread " .. row.id .. " was moved to another serve; continue it there",
+      { moved_to = mv.to })
+  end
   if row.state == "archived" or row.state == "removed" or row.state == "landed" then
     return err(409, "conflict", "thread " .. row.id .. " is " .. row.state)
   end
@@ -473,6 +483,7 @@ function M.resume_thread(tid, opts)
   local row = TS().get(tid)
   if not row then return nil, "not_found" end
   if row.state == "archived" or row.state == "removed" then return nil, "conflict" end
+  if row.state == "moved" then return nil, "moved" end
   if active[tid] then return nil, "turn_active" end
   -- a cleanup holding the thread (claim above) is removing its worktree
   if op_of[tid] then return nil, "busy" end
@@ -498,7 +509,7 @@ function M.interrupted()
   if not okl then return out end
   for _, r in ipairs(rows) do
     if type(r.meta) == "table" and type(r.meta.interrupted) == "table"
-        and r.state ~= "removed" and r.state ~= "archived" then
+        and r.state ~= "removed" and r.state ~= "archived" and r.state ~= "moved" then
       out[#out + 1] = r
     end
   end
@@ -881,7 +892,7 @@ local function pr_rows()
   local okl, rows = pcall(TS().list, {})
   local out = {}
   for _, r in ipairs(okl and rows or {}) do
-    if r.state ~= "removed" and r.state ~= "landed" and #T().prs(r) > 0 then out[#out + 1] = r end
+    if r.state ~= "removed" and r.state ~= "landed" and r.state ~= "moved" and #T().prs(r) > 0 then out[#out + 1] = r end
   end
   return out
 end
@@ -1022,10 +1033,11 @@ local function routes(C)
       local keep
       if not with_kids and K().is_child(r) then keep = false
       elseif filter.state then keep = true
-      elseif v == "archived" then keep = r.state == "archived" or r.state == "landed"
+      elseif v == "archived" then keep = r.state == "archived" or r.state == "landed" or r.state == "moved"
       elseif v == "all" then keep = r.state ~= "removed"
       elseif v == "settled" then keep = meta.settled == true and r.state ~= "removed"
-      else keep = r.state ~= "removed" and r.state ~= "archived" and r.state ~= "landed" and meta.settled ~= true end
+      else keep = r.state ~= "removed" and r.state ~= "archived" and r.state ~= "landed" and r.state ~= "moved"
+        and meta.settled ~= true end
       if keep then out[#out + 1] = view(r) end
       if #out >= limit then break end
     end
@@ -1189,7 +1201,9 @@ local function routes(C)
 
   R("GET", "/threads/open/([%w_]+)", function(req, oid)
     local o = open_ops[oid]
-    if not o or (o.kind ~= "open" and o.kind ~= "fork") then return err(404, "not_found", "no open operation " .. oid) end
+    if not o or (o.kind ~= "open" and o.kind ~= "fork" and o.kind ~= "import") then
+      return err(404, "not_found", "no open operation " .. oid)
+    end
     return ok({ api = M.API, op = op_view(o) })
   end, "a POST /threads {pr|issue} or POST /threads/:id/fork operation: its state, and on success the thread it opened")
 
@@ -1340,6 +1354,9 @@ local function routes(C)
       return err(400, "bad_request", "`title` must be 1..200 characters")
     end
     if row.state == "removed" then return err(409, "conflict", "thread " .. row.id .. " is removed") end
+    if row.state == "moved" and b.archived ~= nil then
+      return err(409, "moved", "thread " .. row.id .. " was moved to another serve; it stays moved")
+    end
     if b.mode ~= nil then
       local okm, mcode, mwhy = TM().set(row.id, b.mode)
       if not okm then return op_err(mcode, mwhy) end
@@ -1868,6 +1885,9 @@ local function routes(C)
   R("POST", "/threads/([^/]+)/resume", function(req, raw)
     local row, e1, e2, e3 = load(raw)
     if not row then return e1, e2, e3 end
+    if row.state == "moved" then
+      return err(409, "moved", "thread " .. row.id .. " was moved to another serve; continue it there")
+    end
     if active[row.id] then
       return err(409, "turn_active", "a turn is " .. active[row.id].state .. " in this thread",
         { turn = turn_view(active[row.id]) })
@@ -2021,6 +2041,101 @@ local function routes(C)
   end, "fork the thread at the end of turn N: {turn, title?, branch?} -> 202 {op}; GET /threads/open/<op> for the "
     .. "new thread (parent_thread = this one, its worktree the turn's checkpoint, its transcript cut there). "
     .. "The source is not touched. The op fails compacted when the conversation was compacted since turn N")
+
+  -- ---- move a thread to another serve (BMUX-225; lua/threadmove.lua) ----
+  -- export here, import there, confirm here: the source is marked moved only
+  -- once the target holds an equal copy, and stays usable until then
+  R("POST", "/threads/import", function(req)
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    for _, k in ipairs({ "bundle", "sha256", "repo" }) do
+      if type(b[k]) ~= "string" or b[k] == "" then return err(400, "bad_request", "`" .. k .. "` must be a string") end
+    end
+    for _, k in ipairs({ "title", "branch" }) do
+      if b[k] ~= nil and type(b[k]) ~= "string" then return err(400, "bad_request", "`" .. k .. "` must be a string") end
+    end
+    if b.bundle:sub(1, 1) ~= "/" or b.repo:sub(1, 1) ~= "/" then
+      return err(400, "bad_request", "`bundle` and `repo` must be absolute paths")
+    end
+    local key = "import\0" .. b.sha256
+    if opening[key] then
+      return err(409, "busy", "that bundle is already being imported", { op = op_view(opening[key]) })
+    end
+    op_seq = op_seq + 1
+    local o = { id = "op_" .. op_seq, kind = "import", state = "running", started_at = os.time() }
+    open_ops[o.id], opening[key] = o, o
+    open_order[#open_order + 1] = o.id
+    while #open_order > 50 do open_ops[table.remove(open_order, 1)] = nil end
+    require("threadlife").async(function()
+      return require("threadmove").import({ bundle = b.bundle, sha256 = b.sha256, repo = b.repo,
+        title = b.title, branch = b.branch })
+    end, function(pub, c, w)
+      opening[key] = nil
+      o.ended_at = os.time()
+      if pub then
+        o.state = "done"
+        local full = TS().get(pub.id)
+        o.result = { thread = full and view(full) or pub, diff_sha256 = c and c.diff_sha256, from = c and c.from,
+          head = c and c.head, commits = c and c.commits, messages = c and c.messages, warning = c and c.warning }
+        o.thread_id = pub.id
+        refresh_dirty(pub.id)
+        bog.events.emit("thread:updated", { thread = T().public(full or pub) })
+      else
+        o.state, o.code, o.error = "failed", c or "internal", tostring(w or c)
+      end
+    end, "import")
+    return ok({ accepted = true, op = op_view(o) }, 202)
+  end, "import a thread moved from another serve: {bundle (absolute path of the move bundle), sha256 (its "
+    .. "manifest hash), repo (this machine's clone), title?, branch?} -> 202 {op}; GET /threads/open/<op> for "
+    .. "the new thread and its diff_sha256. Verified by hash; undone unless its diff equals the source's")
+
+  local function movable(row)
+    if active[row.id] then return err(409, "turn_active", "a turn is " .. active[row.id].state .. " in this thread") end
+    if #pending_for(row) > 0 then return err(409, "conflict", "the thread waits on an approval; answer it first") end
+    if #Q().list({ thread_id = row.id }) > 0 then return err(409, "conflict", "the thread has an open question; answer it first") end
+    if #(followups[row.id] or {}) > 0 then return err(409, "conflict", "the thread has queued follow-ups; send or drop them first") end
+    if row.state == "moved" then return err(409, "moved", "thread " .. row.id .. " was already moved") end
+    return nil
+  end
+
+  R("POST", "/threads/([^/]+)/move", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    if not body_table(req) then return err(400, "bad_request", "body must be a JSON object") end
+    local s1, s2, s3 = movable(row)
+    if s1 then return s1, s2, s3 end
+    return start_op(row, "move_export", function(on_done)
+      return require("threadlife").async(function() return require("threadmove").export(row.id) end,
+        on_done, "move_export")
+    end)
+  end, "export the thread for a move to another serve -> 202 {op}; the op's result is {dir, sha256, manifest}: "
+    .. "a bundle under this serve's home (git bundle of the branch, a patch of the uncommitted edits, the "
+    .. "transcript, hashed in manifest.json). The thread is not changed and stays usable")
+
+  R("POST", "/threads/([^/]+)/move/confirm", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    if type(b.sha256) ~= "string" or type(b.diff_sha256) ~= "string" then
+      return err(400, "bad_request", "`sha256` and `diff_sha256` must be strings")
+    end
+    if type(b.to) ~= "table" or type(b.to.thread_id) ~= "string" then
+      return err(400, "bad_request", "`to` must be {thread_id, url?}")
+    end
+    local s1, s2, s3 = movable(row)
+    if s1 then return s1, s2, s3 end
+    return start_op(row, "move_confirm", function(on_done)
+      return require("threadlife").async(function()
+        local new, c, w = require("threadmove").confirm(row.id, { sha256 = b.sha256, diff_sha256 = b.diff_sha256,
+          to = { thread_id = b.to.thread_id, url = type(b.to.url) == "string" and b.to.url or nil } })
+        if not new then return nil, c, w end
+        return { thread = view(new), moved = new.meta and new.meta.moved }
+      end, on_done, "move_confirm")
+    end)
+  end, "after the target imported the bundle: {sha256, diff_sha256 (the target's), to: {thread_id, url?}} -> "
+    .. "202 {op}. Marks the thread moved (it refuses prompts from then on) only while its diff, HEAD and "
+    .. "conversation are still the exported ones and the target's diff equals them")
 
   R("GET", "/threads/([^/]+)/mode", function(req, raw)
     local row, e1, e2, e3 = load(raw)
