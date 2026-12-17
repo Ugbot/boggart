@@ -492,6 +492,17 @@ M.SECRETS = { "**/.env", "**/.env.*", "**/id_rsa", "**/id_ed25519",
 
 local function is_path_tool(name) return M.PATH_TOOLS[name] == true end
 
+-- is_credential(path) -> true when a path names a file the credential guard
+-- protects (M.SECRETS). Front ends use it too: a file it names is never read
+-- to show anyone (acp's diff, for one).
+function M.is_credential(path)
+  if type(path) ~= "string" or path == "" then return false end
+  for _, pat in ipairs(M.SECRETS) do
+    if M.glob(pat, path, true) then return true end
+  end
+  return false
+end
+
 -- Fold a path to absolute normal form: relative paths are joined to `base`,
 -- '.', '..' and '//' collapse, and there is no trailing '/'. Purely textual;
 -- '..' above the root stays at the root. Not a boundary check on its own: a
@@ -1227,10 +1238,8 @@ function M.guard(name, input, st)
 
   -- a secret, read or written, is denied unless a rule says otherwise
   if is_path_tool(name) then
-    for _, pat in ipairs(M.SECRETS) do
-      if M.glob(pat, subject, true) then
-        return "deny", "that file holds credentials"
-      end
+    if M.is_credential(subject) then
+      return "deny", "that file holds credentials"
     end
     if M.outside_workspace(subject, st.workspace) and not waived then
       return "ask", "outside the workspace", "boundary"

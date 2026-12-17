@@ -43,10 +43,10 @@ the in-process serve core that `boggart thread` uses.
 | `initialize` | Answers `protocolVersion: 1`. A client that asks for 2 (t3code does) gets 1, as the spec's negotiation rule requires. Advertises `loadSession`, `sessionCapabilities.list`, and `embeddedContext` prompts. |
 | `session/new {cwd}` | `POST /threads/attach {cwd}`: an unmanaged thread working in `cwd`. The session id is the thread id (`t_…`). |
 | `session/prompt` | `POST /threads/:id/prompt {approvals: "park"}`. This is a turn on the serve loop, in the thread's session and directory. |
-| `session/update` | Mapped from the thread's events (`GET /threads/:id/events`): `turn:text` becomes `agent_message_chunk`, `turn:thinking` becomes `agent_thought_chunk`, `tool:before` becomes `tool_call` (with `kind`, `locations`, `rawInput`, and the change as a `diff` for write and edit), and `tool:result` and `tool:refused` become `tool_call_update`. |
+| `session/update` | Mapped from the thread's events (`GET /threads/:id/events`): `turn:text` becomes `agent_message_chunk`, `turn:thinking` becomes `agent_thought_chunk`, `tool:before` becomes `tool_call` (with `kind`, `locations`, `rawInput`, and the change as a `diff` for write and edit; see [What a diff shows](#what-a-diff-shows)), and `tool:result` and `tool:refused` become `tool_call_update`. |
 | `session/request_permission` | A gated call parks as an approval ask, and the client's choice is posted to `POST /threads/:id/approvals/:rid`. `allow_once` approves the call. `allow_always` is the thread's `always`, which covers this tool inside the workspace for this thread. `reject_once` denies the call. `reject_always` denies this call, and the adapter then denies that tool's later asks in this session without asking. A `cancelled` outcome, or any outcome the adapter does not recognise, is a deny. |
 | `session/cancel` | `POST /threads/:id/cancel`. The prompt answers `stopReason: "cancelled"` once the turn has ended, or 1.5 s after the cancel, whichever comes first. |
-| `session/load {sessionId, cwd}` | Replays the thread's transcript (`GET /threads/:id/history`) as `user_message_chunk`, `agent_message_chunk`, `agent_thought_chunk`, `tool_call` and `tool_call_update`, then answers. `cwd` must be the thread's directory. |
+| `session/load {sessionId, cwd}` | Replays the thread's transcript (`GET /threads/:id/history`) as `user_message_chunk`, `agent_message_chunk`, `agent_thought_chunk`, `tool_call` and `tool_call_update`, then answers. `cwd` must be the thread's directory. Any thread with that directory loads, including one bmux or `boggart thread` made (a worktree thread, whose directory is its worktree): the client then drives that thread, as `session/list` offers it. A replayed `tool_call` carries no diff. |
 | `session/list {cwd?, cursor?}` | Lists the active threads that have a directory, filtered by `cwd`, 50 per page. |
 | `models` on `session/new` and `session/load` | `{currentModelId, availableModels}`: the thread's model first, then presets, then the catalog (at most 100). This is the shape t3code reads. The same list also goes out as a `model` config option. |
 | `session/set_model {modelId}` and `session/set_config_option {configId: "model", value}` | `POST /threads/:id/model`. |
@@ -82,6 +82,22 @@ request is withdrawn (`$/cancel_request`) and counts as a deny when its ask
 expires. That happens after `BOGGART_SERVE_PARK_TIMEOUT` seconds (default
 600), or after `BOGGART_SERVE_PARK_CONTENDED` seconds (default 60) once other
 work is queued. Every wait has a deadline.
+
+## What a diff shows
+
+A write's `tool_call` goes out when the call is about to run, before the
+permission guards have judged it, and a permission request goes to a client
+that has approved nothing yet. So the old text of the file is read only when
+the file is the session's own: its real path (links followed, as the guard
+resolves a write's target) is under the session's `cwd`, it is not a file the
+credential guard protects (`.env`, `.ssh/`, `id_rsa` and the rest of
+`perm.SECRETS`), and it is a regular file of at most 256 KB. Then the call
+carries an ACP `diff` with `oldText`; a file that does not exist yet gets
+`oldText: null`. Any other write (outside `cwd`, through a link that leads
+out, a credential, a file too big) is never opened: the call carries the new
+text as plain content, marked as not showing the current content, and not a
+`diff`, which would claim a new file. An edit's diff is the model's own
+`old`/`new` strings.
 
 ## stdout
 

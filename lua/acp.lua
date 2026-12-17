@@ -297,17 +297,55 @@ local function read_bounded(path)
   return s or ""
 end
 
+-- old_text(path, cwd) -> state, text. What a write's diff may show of the file
+-- it replaces. The tool_call goes out before perm has judged the call (and an
+-- ask goes to a client that has not approved anything yet), so the file is
+-- read only when it is the session's own: its real path (links followed, as
+-- perm resolves a write's target) is under the session's real cwd, it is not
+-- a file the credential guard protects, and it is a regular file. Anything
+-- else is never opened. state: "file" (text is the old content), "new" (no
+-- such file inside cwd), or "hidden" (not shown: outside cwd, a credential,
+-- not a regular file, too big, or unreadable).
+function M.old_text(path, cwd)
+  local okp, perm = pcall(require, "perm")
+  if not okp or type(perm) ~= "table" or type(cwd) ~= "string" or cwd == "" then return "hidden" end
+  if perm.is_credential(path) then return "hidden" end
+  local target = perm.target_of(path, cwd)
+  local root = perm.resolve_path(cwd, uv)
+  if not target or not root or root == "/" then return "hidden" end
+  if target ~= root and target:sub(1, #root + 1) ~= root .. "/" then return "hidden" end
+  if perm.is_credential(target) then return "hidden" end
+  local st = uv.fs_stat(target)
+  if not st then return "new" end
+  if st.type ~= "file" then return "hidden" end
+  local text = read_bounded(target)
+  if not text then return "hidden" end
+  return "file", text
+end
+
 -- tool_call fields for a call about to run: kind, title, locations, rawInput
--- and, for a write or an edit, the change as an ACP diff.
-function M.tool_fields(name, input, cwd)
+-- and, for a write or an edit, the change as an ACP diff. opts.no_read leaves
+-- the file alone (a replay shows no content).
+function M.tool_fields(name, input, cwd, opts)
   input = type(input) == "table" and input or {}
+  opts = opts or {}
   local f = { title = M.tool_title(name, input, cwd), kind = M.tool_kind(name),
     rawInput = next(input) ~= nil and input or nil }
   if type(input.path) == "string" and (name == "read" or name == "write" or name == "edit" or name == "list") then
     local p = abs_in(cwd, input.path)
     f.locations = { { path = p } }
-    if name == "write" and type(input.content) == "string" then
-      f.content = { { type = "diff", path = p, oldText = read_bounded(p) or json.null, newText = input.content } }
+    if name == "write" and type(input.content) == "string" and not opts.no_read then
+      local state, old = M.old_text(input.path, cwd)
+      if state == "hidden" then
+        -- no diff: an ACP diff with no oldText says "a new file", which this
+        -- may not be; the new text alone is the model's own
+        local t = input.content
+        if #t > M.TOOL_TEXT_MAX then t = t:sub(1, M.TOOL_TEXT_MAX) .. "\n[...]" end
+        f.content = { { type = "content", content = { type = "text",
+          text = "write " .. p .. " (its current content is not shown):\n" .. t } } }
+      else
+        f.content = { { type = "diff", path = p, oldText = old or json.null, newText = input.content } }
+      end
     elseif name == "edit" and type(input.old) == "string" and type(input.new) == "string" then
       f.content = { { type = "diff", path = p, oldText = input.old, newText = input.new } }
     end
@@ -583,13 +621,20 @@ local function prompt(s, params)
               if age >= M.APPROVAL_POLL_S then ask_client(s, p, a) end
             end
           end
-          if closed or not stream then
-            local st2, b2 = api("GET", "/threads/" .. esc(tid))
-            if st2 == 200 and type(b2.thread) == "table" then
-              local at = b2.thread.active_turn
-              if isnull(at) or at.id ~= turn.id then
+          -- the thread row says whether the turn is still running. With the
+          -- stream gone it is the only word; with the stream open the end
+          -- may still be on its way down it, so the row is believed only
+          -- when it still says so a poll later (a stream that stays open
+          -- but never carries this turn's end cannot hold the prompt)
+          local st2, b2 = api("GET", "/threads/" .. esc(tid))
+          if st2 == 200 and type(b2.thread) == "table" then
+            local at = b2.thread.active_turn
+            if isnull(at) or at.id ~= turn.id then
+              if closed or not stream or (p.row_ended_at and now - p.row_ended_at >= M.APPROVAL_POLL_S) then
                 for _, r in ipairs(b2.thread.recent_turns or {}) do if r.id == turn.id then result = r end end
                 result = result or { id = turn.id, state = "failed", error = "the turn's end was not seen" }
+              else
+                p.row_ended_at = p.row_ended_at or now
               end
             end
           end
@@ -686,7 +731,7 @@ local function replay(s, th)
       elseif it.kind == "tool" then
         local id = "call_" .. tostring(it.id)
         open[tostring(it.id)] = id
-        local f = M.tool_fields(it.name, it.input, s.cwd)
+        local f = M.tool_fields(it.name, it.input, s.cwd, { no_read = true })
         update(s, { sessionUpdate = "tool_call", toolCallId = id, title = f.title, kind = f.kind,
           status = "pending", rawInput = f.rawInput, locations = f.locations })
       elseif it.kind == "tool_result" then

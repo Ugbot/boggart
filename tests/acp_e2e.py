@@ -13,7 +13,13 @@
 #   #6050 a write asks session/request_permission; reject_once leaves no
 #         file, allow_once creates it; a cancel during a drip reply answers
 #         `cancelled` within 2 s, and the session takes a prompt after it;
-#         every stdout line is a JSON-RPC 2.0 message
+#         every stdout line is a JSON-RPC 2.0 message, even with an overlay
+#         that prints to fd 1 (Lua print, io.write and a child process) as
+#         acp loads
+#   leak: a write's diff never carries a file the session may not show: a
+#         credential write the guard refuses, a write outside cwd and a write
+#         through a link that leads out put none of the old text on stdout;
+#         a file inside cwd shows its old text
 #   #6051 session/load (a new process) replays the turns in order; session/
 #         list returns the sessions with cwd and title, filtered by cwd
 #   #6052 session/new carries models.currentModelId and availableModels;
@@ -57,8 +63,34 @@ def mkrepo(path):
     sh(["git", "-C", path, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
         "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"])
 
-REPO_A, REPO_B, PLAIN = ROOT + "/repoa", ROOT + "/repob", ROOT + "/plain"
-mkrepo(REPO_A); mkrepo(REPO_B); os.makedirs(PLAIN)
+REPO_A, REPO_B, REPO_C, PLAIN = ROOT + "/repoa", ROOT + "/repob", ROOT + "/repoc", ROOT + "/plain"
+mkrepo(REPO_A); mkrepo(REPO_B); mkrepo(REPO_C); os.makedirs(PLAIN)
+
+# files a write's diff must not show: a credential, a file outside the
+# session's cwd and one reached through a link inside cwd that leads out
+SECRET, OUTSIDE, LINKED = HOME + "/.ssh/id_rsa", ROOT + "/outside.txt", ROOT + "/linked.txt"
+os.makedirs(HOME + "/.ssh", mode=0o700)
+for path, text in ((SECRET, "SUPERSECRETKEY\n"), (OUTSIDE, "OUTSIDE_ORIG\n"), (LINKED, "LINKED_ORIG\n"),
+                   (REPO_C + "/keep.txt", "KEEP_ORIG\n")):
+    with open(path, "w") as f:
+        f.write(text)
+os.symlink(LINKED, REPO_C + "/link.txt")
+
+# an overlay acp.lua that writes to fd 1 every way it can as it loads, then
+# hands over to the real module: `boggart acp` must keep all of it off the
+# protocol stream (src/boggart.c moves stdout aside before any Lua runs)
+os.makedirs(BH + "/lua")
+with open(BH + "/lua/acp.lua", "w") as f:
+    f.write("""print("ACP_E2E_STRAY_PRINT")
+io.write("ACP_E2E_STRAY_WRITE\\n"); io.stdout:flush()
+os.execute("echo ACP_E2E_STRAY_CHILD")
+local saved = package.path
+package.path = saved:gsub("^[^;]*;[^;]*;", "")   -- past the overlay entries
+local ok, m = pcall(require, "acp")
+package.path = saved
+if not ok then error(m, 0) end
+return m
+""")
 REAL = lambda p: os.path.realpath(p)
 
 SCRIPT = [
@@ -71,6 +103,11 @@ SCRIPT = [
     {"text": "wrote bee"},
     {"drip": {"parts": ["one ", "two ", "three ", "four ", "five ", "six ", "seven ", "eight "], "gap": 0.6}},
     {"text": "back after cancel"},
+    {"tool_use": {"id": "toolu_s1", "name": "write", "input": {"path": SECRET, "content": "pwn\n"}}},       # C
+    {"tool_use": {"id": "toolu_o1", "name": "write", "input": {"path": OUTSIDE, "content": "out\n"}}},
+    {"tool_use": {"id": "toolu_l1", "name": "write", "input": {"path": "link.txt", "content": "via link\n"}}},
+    {"tool_use": {"id": "toolu_k1", "name": "write", "input": {"path": "keep.txt", "content": "new keep\n"}}},
+    {"text": "probe done"},
     {"text": "fixture simple ok"},                                                    # the t3code fixture
 ]
 with open(ROOT + "/script.json", "w") as f:
@@ -302,7 +339,41 @@ try:
     ss = (r.get("result") or {}).get("sessions") or []
     ck([s["sessionId"] for s in ss] == [sid_b], "session/list {cwd} filters to that cwd: %s" % ss)
 
+    # leak: no diff shows a file the session may not show
+    r, _ = a.request("session/new", {"cwd": REPO_C, "mcpServers": []})
+    sid_c = (r.get("result") or {}).get("sessionId")
+    a.next(timeout=30)   # its available_commands_update
+    a.permission_asks = []
+    a.on_permission = allow("reject_once")
+    r, notes = prompt(a, sid_c, "probe the diffs")
+    ck((r.get("result") or {}).get("stopReason") == "end_turn", "the probe turn ends end_turn: %s" % r)
+    out = "\n".join(a.lines)
+    for word in ("SUPERSECRETKEY", "OUTSIDE_ORIG", "LINKED_ORIG"):
+        ck(word not in out, "no diff put %s on stdout" % word)
+    ck(open(SECRET).read() == "SUPERSECRETKEY\n" and open(OUTSIDE).read() == "OUTSIDE_ORIG\n"
+       and open(LINKED).read() == "LINKED_ORIG\n" and open(REPO_C + "/keep.txt").read() == "KEEP_ORIG\n",
+       "every probed write was refused")
+    asked = [os.path.basename(pa["toolCall"]["locations"][0]["path"]) for pa in a.permission_asks]
+    ck(asked == ["outside.txt", "link.txt", "keep.txt"], "the credential write asked nobody, the rest asked: %s" % asked)
+    calls = {u["toolCallId"]: u for u in updates(notes, "tool_call")}
+    def content_of(path_end):
+        for u in calls.values():
+            if (u.get("locations") or [{}])[0].get("path", "").endswith(path_end):
+                return (u.get("content") or [{}])[0]
+        return {}
+    keep = content_of("/keep.txt")
+    ck(keep.get("type") == "diff" and keep.get("oldText") == "KEEP_ORIG\n" and keep.get("newText") == "new keep\n",
+       "a file inside cwd shows its old text in the diff: %s" % keep)
+    for end in ("/.ssh/id_rsa", "/outside.txt", "/link.txt"):
+        c = content_of(end)
+        ck(c.get("type") == "content" and "not shown" in c.get("content", {}).get("text", ""),
+           "%s is shown without its old text, not as a new-file diff: %s" % (end, c))
+    if len(a.permission_asks) == 3:
+        kc = (a.permission_asks[2]["toolCall"].get("content") or [{}])[0]
+        ck(kc.get("oldText") == "KEEP_ORIG\n", "the ask for a file inside cwd shows its old text")
+
     ck(not a.bad, "stdout carried only JSON-RPC 2.0 (%s)" % a.bad[:3])
+    ck(any("ACP_E2E_STRAY_PRINT" in l for l in open(ROOT + "/p1.err")), "the overlay's stray print went to stderr")
     ck(a.close() == 0, "the agent exits 0 when stdin closes")
 
     # ---- process 2: #6051 load and replay, #6052 set_model / set_config_option ---------
