@@ -54,6 +54,9 @@ breaking change gets a new version string, documented here.
 | 409 | `unpushed` | DELETE on a branch with commits no remote, default branch or base has (no `?force=1`) |
 | 409 | `in_use` | DELETE while another live process holds the thread's lease (a job or another serve) |
 | 403 | `forbidden` (`reason: outside`) | DELETE of a worktree outside `$BOGGART_HOME/worktrees` |
+| 409 | `head_moved` | a merge whose reviewed sha is not the PR's head on GitHub |
+| 409 | `not_mergeable` | a merge of a PR that conflicts, is a draft, or GitHub has not called mergeable |
+| 409 | `checks_failed` / `checks_pending` / `changes_requested` | a merge refused by the PR's checks or review (`force` merges anyway) |
 | 413 | `too_large` | a prompt over 256 KiB |
 | 428 | `confirm_required` | perm says ask: resend with `"confirm": true` once a person has said yes |
 | 500 | `internal` | git or the store failed |
@@ -128,6 +131,10 @@ dot segment gets `400`, never a file or another route.
 - `prs` lists the pull requests opened from the thread, oldest first, as
   `{number, url, state, head, base, at}` (stored on the row, so it survives a
   restart). `state` is what Boggart last knew (`open` when it opened it).
+- `pr` is the newest PR as gh last reported it, or `null`: `{number, url,
+  state, draft, review, mergeable, head_sha, at, checks: {state, total,
+  passed, failed, pending}}`. `pr_watch` is true when a failing check is sent
+  to the agent. See [After the pull request](#after-the-pull-request).
 - `last_activity` is the newer of the row's `updated` and the thread's newest
   event.
 - `perm_mode` is the thread's own permission mode, or `null` when it follows
@@ -188,6 +195,11 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | POST | `/threads/:id/commit` | `{message, confirm?}` | 202 `{accepted, op}` |
 | POST | `/threads/:id/push` | `{remote?, confirm?}` | 202 `{accepted, op}` |
 | POST | `/threads/:id/pr` | `{title?, body?, base?, remote?, confirm?}` | 202 `{accepted, op}` |
+| GET | `/threads/:id/pr` | `?refresh=1` | 200 `{api, thread_id, pr, prs, watch, poll}` |
+| POST | `/threads/:id/pr/refresh` | | 202 `{accepted, op}`; the op's result is `{pr}` |
+| POST | `/threads/:id/pr/watch` | `{on}` | 200 `{api, thread_id, watch}` |
+| POST | `/threads/:id/pr/fix` | `{checks?}` | 202 `{accepted, op}`; the op's result names the turn |
+| POST | `/threads/:id/merge` | `{method?, confirm?, force?, sha?, cleanup?}` | 202 `{accepted, op}` |
 | GET | `/threads/:id/ops/:op` | | 200 `{api, op}` |
 | GET | `/threads/:id/mode` | | 200 `{api, thread_id, mode, effective, source, project_default, project_requested, modes}` |
 | POST | `/threads/:id/mode` | `{mode}` | 200 `{api, thread_id, mode, effective}` |
@@ -461,6 +473,79 @@ closed, the push environment (no prompts) and a 60 s timeout:
   `403` / `428` answers as push.
 - The op's `result` is `{url, number, head, base, sha, title}`. The link is
   added to the thread's `prs` and the thread emits `thread:pr_opened`.
+
+### After the pull request
+
+(BMUX-46, BMUX-199, BMUX-201.) Every gh call below is a `proc` child with an
+argv, stdin closed, the push environment and a deadline (30 s; 120 s for a
+merge), run in a background actor: no request and no tick of the serve loop
+waits on GitHub. No token is ever an argument; gh output that reaches a
+response, an event or a prompt is redacted (GitHub token prefixes, bearer
+and basic headers, URL credentials, `*TOKEN*=`, `*SECRET*=`, `*PASSWORD*=`).
+
+**Status.** One `gh pr view <url|branch> --json
+number,url,state,isDraft,reviewDecision,mergeable,mergeStateStatus,headRefName,headRefOid,baseRefName,statusCheckRollup`
+gives the PR and its checks. `GET /threads/:id/pr` answers from the row
+(`meta.pr_status`, so it survives a restart):
+
+```json
+{"api": "threads/1", "thread_id": "t_…", "watch": false,
+ "pr": {"number": 7, "url": "https://github.com/o/r/pull/7", "state": "open",
+        "draft": false, "review": "approved", "mergeable": "mergeable",
+        "merge_state": "clean", "head": "boggart/…", "head_sha": "…", "base": "main",
+        "checks": [{"name": "lint", "state": "fail", "conclusion": "FAILURE",
+                    "url": "https://github.com/o/r/actions/runs/11/job/112", "workflow": "ci"}],
+        "summary": {"state": "failure", "total": 2, "passed": 1, "failed": 1,
+                    "pending": 0, "skipped": 0, "failing": ["lint"]}, "at": 1797446590},
+ "prs": [ … ], "poll": {"state": "polling", "interval": 60, "next_at": …, "last_change": …}}
+```
+
+A check is `pass`, `fail`, `pending` or `skipped` (check runs and commit
+statuses alike); `summary.state` is `failure` if any failed, else `pending`
+if any run, else `success`, or `none`. `POST /threads/:id/pr/refresh` reads it
+now (a thread with no link looks for a PR on its branch and links it).
+
+**The poll.** `boggart serve` polls every thread with a PR link that is not
+removed or landed: at most one gh call in flight per PR and 30 per minute in
+all, a 30 s first interval that doubles while nothing changes (capped at
+120 s while checks run, 10 min otherwise) and resets on a change. A merged or
+closed PR is no longer polled; one that has not changed for 24 h expires
+(every wait has a deadline). A change sends `thread:pr_status` (`{thread_id,
+pr, failing, was}`) and `thread:updated`; a merge sends `thread:pr_merged`
+once and hands the thread to the landed lifecycle (the auto cleanup, when it
+is on). `?refresh=1`, a new PR and a watch turned on poll at once.
+`BOGGART_PR_POLL=0` turns the poll off; `BOGGART_PR_POLL_TICK_S` and
+`BOGGART_PR_POLL_MIN_S` set the tick and the first interval. A CLI command's
+in-process serve does not poll.
+
+**Failing checks to the agent.** `POST /threads/:id/pr/fix {checks?}` reads
+the failing checks (all, or those named; at most 3), takes the tail of each
+one's failed-step log (`gh run view --job <id> --log-failed`, 60 lines /
+4 KiB, redacted, escape sequences stripped) and queues a turn whose prompt
+names each check and carries its excerpt. The op's result is `{checks, turn,
+id, number, sha}`. With the watch on (`POST /threads/:id/pr/watch {on:
+true}`) the poll does the same by itself when it sees a failure, once per set
+of failing checks at a head, and only when the thread has no turn or op; it
+sends `thread:pr_fix_sent` with `auto: true`. The agent is told not to push.
+
+**Merge.** `POST /threads/:id/merge {method: "squash"|"merge"|"rebase",
+confirm?, force?, sha?, cleanup?}`. perm is asked about `gh pr merge <number>
+--<method>` before anything runs: a deny is `403`, an ask without `confirm`
+is `428`. The op then reads the PR and refuses (the op fails with that code):
+
+- `conflict` when it is merged or closed already, `not_mergeable` when GitHub
+  says it conflicts (force does not help);
+- unless `force`: `checks_failed`, `checks_pending`, `changes_requested`,
+  `not_mergeable` for a draft or a mergeability GitHub has not settled;
+- `head_moved` when the PR's head on GitHub is not the reviewed commit:
+  `sha` when given (a prefix is enough), else the worktree's `HEAD`.
+
+It then runs `gh pr merge <url> --<method> --match-head-commit <head>`, so a
+push that lands after the read refuses too (`head_moved`). The result is
+`{merged, queued?, number, url, method, sha, status}`; `thread:merged` and,
+when GitHub reports it merged, `thread:pr_merged` follow. With `cleanup:
+true` the landed cleanup of `POST /threads/:id/cleanup` runs next (its
+refusals land in `result.cleanup`, the merge stands).
 
 ### Turns, revert and resume
 
@@ -779,6 +864,8 @@ is running.
   `question:answered`, `question:expired`, `question:resolved`
 - git: `thread:op_started`, `thread:committed`, `thread:pushed`,
   `thread:pr_opened`, `thread:op_failed`
+- the PR: `thread:pr_status`, `thread:pr_merged`, `thread:merged`,
+  `thread:pr_watch`, `thread:pr_fix_sent`
 - checkpoints: `thread:checkpoint` (`{thread_id, turn, sha, reused?}`) at each
   turn end, `thread:reverted` (the revert result) after a revert
 

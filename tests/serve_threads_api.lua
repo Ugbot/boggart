@@ -160,7 +160,8 @@ local result_ok, err = xpcall(function()
     "GET /threads/([^/]+)/approvals", "POST /threads/([^/]+)/approvals/([^/]+)",
     "POST /threads/([^/]+)/commit", "POST /threads/([^/]+)/push", "GET /threads/events",
     "POST /threads/gc", "GET /threads/gc/([%w_]+)", "POST /threads/([^/]+)/cleanup",
-    "POST /threads/([^/]+)/setup" }
+    "POST /threads/([^/]+)/setup", "GET /threads/([^/]+)/pr", "POST /threads/([^/]+)/pr/refresh",
+    "POST /threads/([^/]+)/pr/watch", "POST /threads/([^/]+)/pr/fix", "POST /threads/([^/]+)/merge" }
   local have = {}
   for _, r in ipairs(type(b) == "table" and b.routes or {}) do have[r.method .. " " .. r.path] = true end
   for _, n in ipairs(need) do ck(have[n], "/routes lists " .. n) end

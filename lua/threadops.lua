@@ -1193,6 +1193,8 @@ local function gate(commands, confirmed, shown)
   end
   return true
 end
+-- the same gate for a verb that runs elsewhere (the merge, BMUX-201)
+M.gate = gate
 
 local function live_branch(row)
   local branch = git.current_branch(row.cwd)

@@ -113,6 +113,16 @@ commands:
   pr <id>                   push the branch and open a pull request with gh
                             (--title T, --body B|- (stdin), --base REF,
                             --remote R; --yes as for commit)
+  pr status <id>            the PR's state, review, mergeability and checks,
+                            read through gh now (--cached: the last read)
+  pr checks <id>            each CI check; exits 1 when one fails
+  pr watch <id> on|off      send a failing check to the agent as a turn
+  pr fix <id> [CHECK...]    send the failing checks (with the tail of their
+                            logs) to the agent now, streamed
+  merge <id>                merge the PR with gh (--method squash|merge|rebase,
+                            --yes as for commit, --force past failing or
+                            pending checks, --sha the reviewed commit,
+                            --cleanup: remove the worktree and branch after)
 
 options:
   --json                    machine-readable output (one JSON object; prompt
@@ -139,11 +149,11 @@ local VALUE = { view = true, repo = true, state = true, limit = true, project = 
   turn = true, ["max-bytes"] = true, message = true, m = true, remote = true,
   before = true, since = true, socket = true, url = true, token = true, approvals = true,
   body = true, ["older-than"] = true, mode = true, question = true, hunk = true, to = true,
-  line = true, side = true }
+  line = true, side = true, method = true, sha = true }
 local FLAG = { json = true, stat = true, ["local"] = true, yes = true, y = true,
   detach = true, discard = true, help = true, h = true, force = true, ["delete-branch"] = true,
   ["dry-run"] = true, orphans = true, fetch = true, setup = true, ["trust-setup"] = true, trust = true,
-  retry = true, send = true, ["files-only"] = true }
+  retry = true, send = true, ["files-only"] = true, cached = true, cleanup = true }
 
 function M.parse(args)
   local o, pos = {}, {}
@@ -1244,6 +1254,13 @@ local function run_op(ctx, id, kind, body)
     local r = type(op.result) == "table" and op.result or {}
     if kind == "pr" then
       out(string.format("opened %s (%s -> %s)\n", tostring(r.url), tostring(r.head), tostring(r.base)))
+    elseif kind == "merge" then
+      out(string.format("%s #%s (%s, %s)\n", r.merged and "merged" or "queued", tostring(r.number),
+        tostring(r.method), tostring(r.sha or "?"):sub(1, 12)))
+      local cl = type(r.cleanup) == "table" and r.cleanup or nil
+      if cl and cl.error then errw("cleanup refused: " .. tostring(cl.error) .. "\n")
+      elseif cl then out(string.format("cleaned up %s (worktree removed, branch %s)\n", id,
+        cl.branch_deleted and "deleted" or "kept")) end
     elseif kind == "commit" then
       local n = type(r.files) == "table" and #r.files or tonumber(r.files) or 0
       out(string.format("committed %s on %s (%d file%s)\n", tostring(r.sha or "?"):sub(1, 12), tostring(r.branch),
@@ -1274,11 +1291,16 @@ local function run_op(ctx, id, kind, body)
       errw("  edits no turn made would be dropped; run again with --force (a pre-revert ref keeps them)\n")
     elseif kind == "revert" and op.code == "compacted" then
       errw("  run again with --files-only to restore the files and keep the conversation\n")
+    elseif kind == "merge" and (op.code == "checks_failed" or op.code == "checks_pending"
+        or op.code == "changes_requested") then
+      errw("  run again with --force to merge anyway\n")
     end
   end
   if op.state == "done" then return 0 end
   local codes = { forbidden = M.EXIT.refused, confirm_required = M.EXIT.refused, conflict = M.EXIT.conflict,
-    tree_changed = M.EXIT.conflict, compacted = M.EXIT.conflict,
+    tree_changed = M.EXIT.conflict, compacted = M.EXIT.conflict, head_moved = M.EXIT.conflict,
+    not_mergeable = M.EXIT.conflict, checks_failed = M.EXIT.conflict, checks_pending = M.EXIT.conflict,
+    changes_requested = M.EXIT.conflict,
     busy = M.EXIT.conflict, not_found = M.EXIT.not_found, bad_request = M.EXIT.usage }
   return codes[op.code] or M.EXIT.failed
 end
@@ -1462,12 +1484,145 @@ end
 
 -- pr: POST /threads/:id/pr, which pushes the branch and runs `gh pr create`
 -- in the serve; confirm semantics as commit and push (428 -> --yes).
+-- pr status|checks|watch|fix (BMUX-46, BMUX-199): the PR after it is opened.
+local PR_SUB = { status = true, checks = true, watch = true, fix = true, open = true }
+
+local function check_line(c)
+  return string.format("%-8s %s%s", tostring(c.state), tostring(c.name), c.url and ("  " .. tostring(c.url)) or "")
+end
+
+local function pr_summary(st)
+  local s = type(st.summary) == "table" and st.summary or {}
+  return string.format("checks: %d passed, %d failed, %d pending%s (%s)", s.passed or 0, s.failed or 0,
+    s.pending or 0, (s.skipped or 0) > 0 and (", " .. s.skipped .. " skipped") or "", tostring(s.state or "none"))
+end
+
+-- read the PR: through gh now (an op in the serve), or the last read (--cached)
+local function pr_read(ctx, id)
+  if not ctx.o.cached then
+    local op, code = post_and_wait(ctx, "/threads/" .. esc(id) .. "/pr/refresh", {},
+      function(x) return "/threads/" .. esc(id) .. "/ops/" .. esc(x.id) end, "pr status")
+    if not op then return nil, code end
+    if op.state ~= "done" then
+      if ctx.o.json then emit_json({ op = op })
+      else errw("boggart thread: pr status failed: " .. tostring(op.error) .. "\n") end
+      return nil, op.code == "not_found" and M.EXIT.not_found or M.EXIT.failed
+    end
+  end
+  local body, code = api(ctx, "GET", "/threads/" .. esc(id) .. "/pr", nil, 200)
+  if not body then return nil, code end
+  if isnull(body.pr) then
+    if ctx.o.json then emit_json(body) else errw("boggart thread: " .. id .. " has no pull request read yet\n") end
+    return nil, M.EXIT.not_found, body
+  end
+  return body
+end
+
+local function pr_status(ctx, id)
+  local body, code = pr_read(ctx, id)
+  if not body then return code end
+  if ctx.o.json then emit_json(body); return 0 end
+  local st = body.pr
+  out(string.format("#%s %s%s  %s\n", tostring(st.number), tostring(st.state), st.draft and " (draft)" or "",
+    tostring(st.url)))
+  out(string.format("review: %s  mergeable: %s%s  head: %s\n", tostring(st.review), tostring(st.mergeable),
+    isnull(st.merge_state) and "" or (" (" .. tostring(st.merge_state) .. ")"), tostring(st.head_sha or "?"):sub(1, 12)))
+  out(pr_summary(st) .. "\n")
+  for _, c in ipairs(type(st.checks) == "table" and st.checks or {}) do
+    if c.state == "fail" then out("  " .. check_line(c) .. "\n") end
+  end
+  out("watch: " .. (body.watch and "on (a failing check goes to the agent)" or "off") .. "\n")
+  return 0
+end
+
+local function pr_checks(ctx, id)
+  local body, code = pr_read(ctx, id)
+  if not body then return code end
+  local st = body.pr
+  if ctx.o.json then emit_json({ api = body.api, thread_id = id, checks = st.checks, summary = st.summary })
+  else
+    for _, c in ipairs(type(st.checks) == "table" and st.checks or {}) do out(check_line(c) .. "\n") end
+    out(pr_summary(st) .. "\n")
+  end
+  local s = type(st.summary) == "table" and st.summary or {}
+  return (s.failed or 0) > 0 and M.EXIT.failed or 0
+end
+
+local function pr_watch(ctx, id, v)
+  if v ~= "on" and v ~= "off" then errw("boggart thread pr watch: on or off\n"); return M.EXIT.usage end
+  local body, code = api(ctx, "POST", "/threads/" .. esc(id) .. "/pr/watch", { on = v == "on" }, 200)
+  if not body then return code end
+  if ctx.o.json then emit_json(body) else out(id .. ": pr watch " .. v .. "\n") end
+  return 0
+end
+
+local function pr_fix(ctx, id, names)
+  local b = { checks = #names > 0 and names or nil }
+  local failed
+  local function start()
+    local op, code = post_and_wait(ctx, "/threads/" .. esc(id) .. "/pr/fix", b,
+      function(x) return "/threads/" .. esc(id) .. "/ops/" .. esc(x.id) end, "pr fix")
+    if not op then return nil, code end
+    if op.state ~= "done" then
+      failed = op
+      return nil, (op.code == "conflict" or op.code == "busy" or op.code == "turn_active") and M.EXIT.conflict
+        or op.code == "not_found" and M.EXIT.not_found or M.EXIT.failed
+    end
+    local r = type(op.result) == "table" and op.result or {}
+    if not ctx.o.json then
+      out("sent " .. table.concat(type(r.checks) == "table" and r.checks or {}, ", ") .. " to the agent\n")
+    end
+    return r.turn
+  end
+  if ctx.o.detach then
+    local turn, code = start()
+    if not turn then
+      if failed then errw("boggart thread: pr fix failed: " .. tostring(failed.error) .. "\n") end
+      return code
+    end
+    if ctx.o.json then emit_json({ turn = turn }) end
+    return 0
+  end
+  -- the turn the fix queued, streamed as `prompt` streams one; the stream is
+  -- open before the fix is sent, so nothing of the turn is missed
+  local turn, code, interrupted = follow_turn(ctx, id, start)
+  if not turn then
+    if failed then
+      if ctx.o.json then emit_json({ op = failed })
+      else errw("boggart thread: pr fix failed: " .. tostring(failed.error) .. "\n") end
+    end
+    return code
+  end
+  return turn_exit(ctx, turn, interrupted)
+end
+
 function C.pr(ctx, pos)
-  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
   local o = ctx.o
+  local sub = pos[1]
+  if sub and PR_SUB[sub] then
+    table.remove(pos, 1)
+    local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+    if sub == "status" then return pr_status(ctx, id)
+    elseif sub == "checks" then return pr_checks(ctx, id)
+    elseif sub == "watch" then return pr_watch(ctx, id, pos[2])
+    elseif sub == "fix" then return pr_fix(ctx, id, { table.unpack(pos, 2) }) end
+  end
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
   local body = o.body
   if body == "-" then body = io.read("a") or "" end
   return run_op(ctx, id, "pr", { title = o.title, body = body, base = o.base, remote = o.remote })
+end
+
+-- merge: POST /threads/:id/merge (BMUX-201); confirm as commit (428 -> --yes)
+function C.merge(ctx, pos)
+  local o = ctx.o
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local method = o.method or "squash"
+  if method ~= "squash" and method ~= "merge" and method ~= "rebase" then
+    errw("boggart thread merge: --method is squash, merge or rebase\n"); return M.EXIT.usage
+  end
+  return run_op(ctx, id, "merge", { method = method, force = o.force or nil, sha = o.sha,
+    cleanup = o.cleanup or nil })
 end
 
 -- ---- entry ------------------------------------------------------------------------------------

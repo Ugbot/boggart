@@ -40,6 +40,7 @@ local function T() return require("threadops") end
 local function TS() return require("threadstore") end
 local function TM() return require("threadmode") end
 local function Q() return require("questions") end
+local function P() return require("threadpr") end
 
 -- ---- responses ---------------------------------------------------------------
 local function ok(body, status)
@@ -58,6 +59,14 @@ local STATUS = { bad_request = 400, not_found = 404, busy = 409, conflict = 409,
 STATUS.unpushed = 409
 STATUS.leased = 409
 STATUS.head_moved = 409
+-- a thread's PR (BMUX-46/199/201)
+STATUS.not_mergeable = 409
+STATUS.checks_failed = 409
+STATUS.checks_pending = 409
+STATUS.changes_requested = 409
+STATUS.gh_failed = 502
+STATUS.timeout = 504
+STATUS.unavailable = 503
 local function op_err(code, why)
   return err(STATUS[code] or 500, code or "internal", tostring(why or code))
 end
@@ -326,6 +335,10 @@ local function view(row)
   p.pending_approvals = #pending_for(row)
   p.op = op_view(op_of[row.id]) or json.null
   p.prs = arr(T().prs(row))
+  -- the PR's last known state and checks (BMUX-46), and whether a failing
+  -- check is sent to the agent (BMUX-199)
+  p.pr = P().brief(P().saved(row)) or json.null
+  p.pr_watch = meta.pr_watch == true
   -- the thread's own permission mode (null: it follows the serve's), the mode
   -- its turns run in, its plan's state and its open questions (BMUX-194/195/197)
   p.perm_mode = TM().get(row) or json.null
@@ -395,7 +408,7 @@ function M.prompt_thread(row, text, opts)
     return err(409, "turn_active", "thread " .. row.id .. " already has a turn " .. active[row.id].state,
       { turn = turn_view(active[row.id]) })
   end
-  if op_of[row.id] then
+  if op_of[row.id] and not (opts.from_op and op_of[row.id] == opts.from_op) then
     return err(409, "busy", "a " .. op_of[row.id].kind .. " is running for this thread")
   end
   if row.cwd and sys.stat(row.cwd) ~= "dir" then
@@ -512,7 +525,8 @@ local function start_op(row, kind, fn, sopts)
       o.state, o.result = "done", res
       -- a revert announces itself (thread:reverted, from threadops)
       local ev = ({ commit = "thread:committed", push = "thread:pushed", pr = "thread:pr_opened",
-        setup = "thread:setup_done", cleanup = "thread:cleaned" })[kind]
+        setup = "thread:setup_done", cleanup = "thread:cleaned", merge = "thread:merged",
+        pr_fix = "thread:pr_fix_sent" })[kind]
       if ev then bog.events.emit(ev, { thread_id = row.id, op = o.id, result = res }) end
       if kind == "revert" then
         if type(res.dropped_commits) == "table" then res.dropped_commits = arr(res.dropped_commits) end
@@ -526,7 +540,7 @@ local function start_op(row, kind, fn, sopts)
         code = o.code, error = o.error })
     end
     refresh_dirty(row.id)
-  end)
+  end, o)
   if not started then return op_err(code, why) end
   take_id()
   ops[o.id] = o
@@ -536,6 +550,177 @@ local function start_op(row, kind, fn, sopts)
   end
   return ok({ accepted = true, op = op_view(o) }, 202)
 end
+
+-- cleanup_work(row, body) -> result | nil, code, why: the landed cleanup of
+-- POST /threads/:id/cleanup, and of a merge with cleanup (BMUX-201). Runs in
+-- an actor (threadlife.async).
+local function cleanup_work(row, b)
+  local life = require("threadlife")
+  local opts = { gh = b.gh, fetch = b.fetch == true, discard = b.discard == true,
+    dry_run = b.dry_run == true, pid = require("uv").os_getpid() }
+  -- landed? (a dry run changes nothing); only then is the thread unbound
+  local new, rep, why, l = life.cleanup(row.id, { gh = opts.gh, fetch = opts.fetch, dry_run = true,
+    pid = opts.pid })
+  if new and not opts.dry_run then
+    if T().current() == row.id then
+      local u, c, w = T().unbind()
+      if not u then return nil, c, w end
+    end
+    opts.landed_result = type(rep) == "table" and rep.landed or l
+    new, rep, why = life.cleanup(row.id, opts)
+  end
+  if not new then
+    local code = ({ not_landed = "conflict", dirty = "conflict", in_use = "busy", unpushed = "conflict",
+      outside = "forbidden", head_moved = "head_moved" })[rep] or rep
+    return nil, code, why
+  end
+  dirty[row.id], diffsum[row.id] = nil, nil
+  bog.events.emit("thread:updated", { thread = T().public(new) })
+  return { state = new.state, landed = rep.landed, checkpoint = rep.checkpoint,
+    branch_deleted = rep.branch_deleted, refs_collapsed = rep.refs_collapsed, dry_run = b.dry_run == true }
+end
+
+-- ---- the thread's PR: status, the poll, failing checks to the agent --------------
+-- (BMUX-46, BMUX-199). The status lives on the row (meta.pr_status, through
+-- threadpr.save); this module adds the poll's schedule (in memory, rebuilt on
+-- start) and the events: thread:pr_status on a change, thread:pr_merged once,
+-- thread:pr_fix_sent when a failure went to the agent.
+M.PR_POLL_TICK_S = 5           -- how often the poll looks for a PR that is due
+local poller, pr_timer          -- threadpr.Poller and its timer, while this serve polls
+local pr_fixing = {}            -- thread id -> true while a fix's logs are read
+
+-- a status as a response carries it: lists stay lists when empty
+local function pr_out(st)
+  if type(st) ~= "table" then return json.null end
+  local o = {}
+  for k, v in pairs(st) do o[k] = v end
+  o.checks = arr(st.checks)
+  if type(st.summary) == "table" then
+    local s = {}
+    for k, v in pairs(st.summary) do s[k] = v end
+    s.failing = arr(st.summary.failing)
+    o.summary = s
+  end
+  return o
+end
+M.pr_out = pr_out
+
+local function pr_event(name, id, data)
+  data.thread_id = id
+  bog.events.emit(name, data)
+end
+
+local send_fix
+
+-- apply_status(id, status, prev?): kept on the row; a change is announced; a
+-- merge hands the thread to the landed lifecycle (the auto cleanup, when on);
+-- with the watch on, a new failure at this head goes to the agent.
+local function apply_status(id, st, prev)
+  local row = TS().get(id)
+  if not row or type(st) ~= "table" then return end
+  if prev == nil then prev = P().saved(row) end
+  local changed = P().fingerprint(prev) ~= P().fingerprint(st)
+  local new = P().save(id, st) or row
+  if changed then
+    pr_event("thread:pr_status", id, { pr = P().brief(st), failing = arr(st.summary and st.summary.failing),
+      was = type(prev) == "table" and prev.state or json.null })
+    bog.events.emit("thread:updated", { thread = T().public(new) })
+    if st.state == "merged" and not (type(prev) == "table" and prev.state == "merged") then
+      pr_event("thread:pr_merged", id, { number = st.number, url = st.url, sha = st.head_sha or json.null })
+      pcall(M.auto_tick)
+    end
+  end
+  if st.state == "open" and P().watching(new) then
+    local sig = P().fail_sig(st)
+    local meta = type(new.meta) == "table" and new.meta or {}
+    if sig and meta.pr_fixed ~= sig and not active[id] and not op_of[id] and not pr_fixing[id] then
+      send_fix(new, st, nil, nil, nil)
+    end
+  end
+end
+M.apply_pr_status = apply_status
+
+-- send_fix(row, status|nil, check names|nil, on_done|nil, op|nil): read the
+-- failing checks' logs (off the loop), then queue a turn that hands them to the
+-- agent. With on_done it is an op's work (POST /threads/:id/pr/fix);
+-- without, the watch's own (the event says auto).
+send_fix = function(row, st, names, on_done, op)
+  pr_fixing[row.id] = true
+  require("threadlife").async(function()
+    local s = st
+    if not s then
+      local c, w
+      s, c, w = P().status(row)
+      if not s then return nil, c, w end
+    end
+    return { status = s, logs = P().failed_logs(row, s, names) }
+  end, function(res, c, w)
+    pr_fixing[row.id] = nil
+    local function fail(code, why) if on_done then on_done(nil, code, why) end end
+    if not res then return fail(c, w) end
+    if not st then apply_status(row.id, res.status) end
+    if #res.logs == 0 then return fail("conflict", "no failing check to send") end
+    local cur = TS().get(row.id) or row
+    local status, body = M.prompt_thread(cur, P().fix_prompt(res.status, res.logs),
+      { source = "pr_watch", from_op = op })
+    local okj, dec = pcall(json.decode, body or "")
+    dec = okj and type(dec) == "table" and dec or {}
+    if status ~= 202 then return fail(dec.code or "conflict", dec.error or ("the turn was not queued: " .. tostring(status))) end
+    local meta = type(cur.meta) == "table" and cur.meta or {}
+    meta.pr_fixed = P().fail_sig(res.status)
+    pcall(TS().set, row.id, { meta = meta })
+    local sent = {}
+    for _, l in ipairs(res.logs) do sent[#sent + 1] = l.name end
+    local result = { checks = sent, turn = dec.turn, id = dec.id, number = res.status.number,
+      sha = res.status.head_sha }
+    if on_done then on_done(result)
+    else pr_event("thread:pr_fix_sent", row.id, { result = result, auto = true }) end
+  end, "pr_fix")
+  return { pending = true }
+end
+
+local function pr_poll_on()
+  local v = os.getenv("BOGGART_PR_POLL")
+  return not (v == "0" or v == "off" or v == "false" or v == "no")
+end
+
+local function pr_rows()
+  local okl, rows = pcall(TS().list, {})
+  local out = {}
+  for _, r in ipairs(okl and rows or {}) do
+    if r.state ~= "removed" and r.state ~= "landed" and #T().prs(r) > 0 then out[#out + 1] = r end
+  end
+  return out
+end
+
+local function stop_pr_poll()
+  if pr_timer then
+    local uv = require("uv")
+    pcall(uv.timer_stop, pr_timer)
+    if not uv.is_closing(pr_timer) then pcall(uv.close, pr_timer) end
+    pr_timer = nil
+  end
+  poller = nil
+end
+
+local function start_pr_poll()
+  stop_pr_poll()
+  local tick = tonumber(os.getenv("BOGGART_PR_POLL_TICK_S") or "") or M.PR_POLL_TICK_S
+  local p = P()
+  p.POLL_MIN_S = tonumber(os.getenv("BOGGART_PR_POLL_MIN_S") or "") or p.POLL_MIN_S
+  poller = p.Poller.new({
+    list = pr_rows,
+    spawn = function(work, done) require("threadlife").async(work, done, "pr_poll") end,
+    on_status = function(id, st, prev) apply_status(id, st, prev) end,
+  })
+  local ms = math.floor(tick * 1000)
+  if ms <= 0 then return end
+  local uv = require("uv")
+  pr_timer = uv.new_timer()
+  -- closed by M.stop, so it never outlives the serve
+  uv.timer_start(pr_timer, 0, ms, function() pcall(function() poller:tick() end) end)
+end
+M.pr_poller = function() return poller end
 
 -- ---- routes --------------------------------------------------------------------
 local function routes(C)
@@ -1412,6 +1597,100 @@ local function routes(C)
     end)
   end, "push the thread's branch and open a pull request with gh: {title?, body?, base?, remote?, confirm?} -> 202 {op}")
 
+  -- ---- the PR after it is opened (BMUX-46, BMUX-199, BMUX-201) ----
+  R("GET", "/threads/([^/]+)/pr", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local q = query(req)
+    if (q.refresh == "1" or q.refresh == "true") and poller then
+      poller:wake(row.id)
+      pcall(function() poller:tick() end)
+    end
+    return ok({ api = M.API, thread_id = row.id, pr = pr_out(P().saved(row)), prs = arr(T().prs(row)),
+      watch = P().watching(row), poll = poller and poller:view(row.id) or json.null })
+  end, "the thread's pull request as last read: {pr: {number, url, state, draft, review, mergeable, head_sha, "
+    .. "checks[{name, state: pass|fail|pending|skipped, url}], summary}, prs, watch, poll}; ?refresh=1 polls it now")
+
+  R("POST", "/threads/([^/]+)/pr/refresh", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    return start_op(row, "pr_status", function(on_done)
+      return require("threadlife").async(function() return P().status(row) end, function(st, c, w)
+        if not st then return on_done(nil, c, w) end
+        apply_status(row.id, st)
+        if poller then poller:observe(row.id, st) end
+        on_done({ pr = pr_out(st) })
+      end, "pr_status")
+    end, { allow_active = true })
+  end, "read the thread's pull request and its checks through gh now (its linked PR, else one on its branch) -> 202 {op}")
+
+  R("POST", "/threads/([^/]+)/pr/watch", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local b = body_table(req)
+    if not b or type(b.on) ~= "boolean" then return err(400, "bad_request", "body must be {on: true|false}") end
+    local new, code, why = P().set_watch(row.id, b.on)
+    if not new then return op_err(code, why) end
+    if b.on and poller and #T().prs(new) > 0 then poller:wake(row.id) end
+    pr_event("thread:pr_watch", row.id, { on = b.on })
+    return ok({ api = M.API, thread_id = row.id, watch = b.on })
+  end, "send a failing check to the agent as a follow-up turn, once per failure at a head: {on}")
+
+  R("POST", "/threads/([^/]+)/pr/fix", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    if b.checks ~= nil then
+      if type(b.checks) ~= "table" then return err(400, "bad_request", "`checks` must be a list of names") end
+      for _, n in ipairs(b.checks) do
+        if type(n) ~= "string" then return err(400, "bad_request", "`checks` must be a list of names") end
+      end
+    end
+    if #T().prs(row) == 0 then return err(404, "not_found", "the thread has no pull request") end
+    if pr_fixing[row.id] then return err(409, "busy", "failing checks are already being sent") end
+    return start_op(row, "pr_fix", function(on_done, o)
+      return send_fix(row, nil, b.checks, on_done, o)
+    end)
+  end, "send the failing checks (all, or `checks` by name) with the tail of their logs to the agent as a turn: "
+    .. "{checks?} -> 202 {op}; the op's result names the turn")
+
+  R("POST", "/threads/([^/]+)/merge", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    local method = b.method or "squash"
+    if type(method) ~= "string" or not P().METHODS[method] then
+      return err(400, "bad_request", "`method` must be squash, merge or rebase")
+    end
+    if b.sha ~= nil and (type(b.sha) ~= "string" or not b.sha:match("^%x%x%x%x%x%x%x+$") or #b.sha > 64) then
+      return err(400, "bad_request", "`sha` must be a commit id")
+    end
+    local prs = T().prs(row)
+    local st = P().saved(row)
+    local number = (st and st.number) or (#prs > 0 and prs[#prs].number) or nil
+    if not number then return err(404, "not_found", "the thread has no pull request (open one first)") end
+    -- the merge is decided by perm as the command it amounts to (BMUX-201)
+    local okg, gcode, gwhy = T().gate({ P().merge_command(number, method) }, b.confirm == true)
+    if not okg then return op_err(gcode, gwhy) end
+    return start_op(row, "merge", function(on_done)
+      return require("threadlife").async(function()
+        local res, c, w, full = P().merge(row, { method = method, force = b.force == true, sha = b.sha })
+        if full then apply_status(row.id, full) end
+        if poller and full then poller:observe(row.id, full) end
+        if not res then return nil, c, w end
+        if b.cleanup == true and res.merged then
+          local cr, cc, cw = cleanup_work(TS().get(row.id) or row, { gh = true })
+          res.cleanup = cr or { error = tostring(cw), code = cc }
+        end
+        return res
+      end, on_done, "merge")
+    end)
+  end, "merge the thread's pull request with gh: {method: squash|merge|rebase, confirm?, force?, sha?, cleanup?} "
+    .. "-> 202 {op}; refused when the PR head is not the reviewed sha (head_moved), conflicts (not_mergeable), "
+    .. "or, unless force, checks fail or pend, changes were requested or it is a draft; cleanup runs the landed cleanup")
+
   R("POST", "/threads/([^/]+)/setup", function(req, raw)
     local row, e1, e2, e3 = load(raw)
     if not row then return e1, e2, e3 end
@@ -1437,31 +1716,7 @@ local function routes(C)
     if not b then return err(400, "bad_request", "body must be a JSON object") end
     if active[row.id] then return err(409, "turn_active", "a turn is " .. active[row.id].state .. " in this thread") end
     return start_op(row, "cleanup", function(on_done)
-      return require("threadlife").async(function()
-        local life = require("threadlife")
-        local opts = { gh = b.gh, fetch = b.fetch == true, discard = b.discard == true,
-          dry_run = b.dry_run == true, pid = require("uv").os_getpid() }
-        -- landed? (a dry run changes nothing); only then is the thread unbound
-        local new, rep, why, l = life.cleanup(row.id, { gh = opts.gh, fetch = opts.fetch, dry_run = true,
-          pid = opts.pid })
-        if new and not opts.dry_run then
-          if T().current() == row.id then
-            local u, c, w = T().unbind()
-            if not u then return nil, c, w end
-          end
-          opts.landed_result = type(rep) == "table" and rep.landed or l
-          new, rep, why = life.cleanup(row.id, opts)
-        end
-        if not new then
-          local code = ({ not_landed = "conflict", dirty = "conflict", in_use = "busy", unpushed = "conflict",
-            outside = "forbidden", head_moved = "head_moved" })[rep] or rep
-          return nil, code, why
-        end
-        dirty[row.id], diffsum[row.id] = nil, nil
-        bog.events.emit("thread:updated", { thread = T().public(new) })
-        return { state = new.state, landed = rep.landed, checkpoint = rep.checkpoint,
-          branch_deleted = rep.branch_deleted, refs_collapsed = rep.refs_collapsed, dry_run = b.dry_run == true }
-      end, on_done, "cleanup")
+      return require("threadlife").async(function() return cleanup_work(row, b) end, on_done, "cleanup")
     end)
   end, "after landing: archive the thread, remove its worktree, delete its branch, collapse its refs "
     .. "(only once its commits are in the default branch or its PR merged): {gh?, fetch?, discard?, dry_run?} -> 202 {op}")
@@ -1619,6 +1874,11 @@ function M.start(opts)
   -- the timer belongs to `boggart serve`; the in-process serve of a `boggart
   -- thread` command (threadcli) passes auto_cleanup = false
   if opts.auto_cleanup ~= false then M.start_auto_cleanup() end
+  -- the PR poll likewise (BMUX-46); BOGGART_PR_POLL=0 turns it off
+  if opts.auto_cleanup ~= false and pr_poll_on() then start_pr_poll() end
+  handles[#handles + 1] = ev.on("thread:pr_opened", function(_, d)
+    if poller and type(d) == "table" and type(d.thread_id) == "string" then poller:wake(d.thread_id) end
+  end, { desc = "threadapi: poll a new PR", source = "threadapi.lua" })
   handles[#handles + 1] = ev.on("serve:running", on_running, { desc = "threadapi: turn start", source = "threadapi.lua" })
   handles[#handles + 1] = ev.on("serve:done", on_done, { desc = "threadapi: turn end", source = "threadapi.lua" })
   handles[#handles + 1] = ev.on("*", function(name, data)
@@ -1631,6 +1891,8 @@ function M.stop()
   for _, h in ipairs(handles) do pcall(bog.events.off, h) end
   handles = {}
   M.stop_auto_cleanup()
+  stop_pr_poll()
+  pr_fixing = {}
 end
 
 -- Test and embedder access to what the routes see.

@@ -1618,8 +1618,10 @@ set_tests_properties(thread_worktree PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 # with a bare origin (tests/thread_fixture.lua). thread_lifehard: the slice 2
 # review follow-ups (BMUX-248..258): head moved, bound, revert lease, pre-revert
 # archive, gh env, run-job child identity, plan accept, auto cleanup.
+# thread_pr: a PR's status, checks, poll, failing-check prompt and merge guards
+# against a fake gh (BMUX-46, BMUX-199, BMUX-201).
 if(NOT WIN32)
-  foreach(_tlc thread_remove thread_landed thread_bootstrap thread_lifehard)
+  foreach(_tlc thread_remove thread_landed thread_bootstrap thread_lifehard thread_pr)
     set(_tlc_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/${_tlc})
     set(_tlc_tmp ${CMAKE_CURRENT_BINARY_DIR}/testtmp/${_tlc})
     file(MAKE_DIRECTORY ${_tlc_home} ${_tlc_tmp})
@@ -1750,6 +1752,14 @@ if(NOT WIN32)
       $<TARGET_FILE:boggart> --eval tests/threads_routes_write.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(threads_routes_write PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+  # BMUX-46/199/201 over HTTP: the PR poll, a slow gh, watch and fix, the CLI's
+  # pr status/checks/merge, merge guards, merge then cleanup (fake gh)
+  add_test(NAME thread_pr_routes
+    COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
+      BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+      $<TARGET_FILE:boggart> --eval tests/thread_pr_routes.lua
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(thread_pr_routes PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 240)
   # a parked approval is bounded and never holds the serial serve queue
   add_test(NAME serve_threads_liveness
     COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
