@@ -268,6 +268,37 @@ function Registry:screen(id,first,count)
   return {id=id,generation=entry.generation,cols=entry.cols,rows=entry.rows,first=first,
     screen=rows,state=entry.term:state(),process=self:status(entry)}
 end
+-- Search the whole retained history and the screen, past any attachment's
+-- tail (BMUX-27): lines count from the oldest history row. Read-only.
+function Registry:find_text(id,generation,needle,from,direction,limit)
+  local entry,why=self:find(id,generation);if not entry then return nil,why end
+  if not entry.term then return failure(409,'terminal grid is closed')end
+  if type(needle)~='string' or #needle<1 or #needle>256 or needle:find('[%z\1-\31\127]')then return failure(400,'invalid find text')end
+  direction=direction or -1;limit=limit or 16
+  if not(direction==-1 or direction==1) or not integer(limit,1,64) or (from~=nil and not integer(from,0,9007199254740991))then
+    return failure(400,'invalid find request')
+  end
+  local _,_,history=entry.term:geometry()
+  local total=(history or 0)+entry.rows
+  if from and from>total+1 then from=total+1 end
+  local ok,result=pcall(entry.term.find,entry.term,needle,from,direction,limit)
+  if not ok then return failure(400,tostring(result):sub(1,200))end
+  return {id=id,generation=entry.generation,total=result.total,history=result.history,
+    direction=direction,matches=result.matches}
+end
+-- Clear a terminal's scrollback (the screen stays), as ED 3 would. A
+-- controlled terminal takes it from its controller only, like input.
+function Registry:clear_history(id,generation,credentials)
+  local entry,why=self:find(id,generation);if not entry then return nil,why end
+  if entry.frozen then return failure(409,'saved terminal has no running process')end
+  if not integer(generation,1,9007199254740991)then return failure(400,'invalid terminal generation')end
+  return self.attachments:command(entry,credentials,'clear',{},function()
+    if not entry.term then return failure(409,'terminal is closed')end
+    entry.term:clear_history()
+    local _,_,history=entry.term:geometry()
+    return {id=id,generation=generation,history=history or 0}
+  end)
+end
 function Registry:close(id,generation)
   local entry,why=self:find(id,generation);if not entry then return nil,why end
   if not integer(generation,1,9007199254740991)then return failure(400,'invalid terminal generation')end

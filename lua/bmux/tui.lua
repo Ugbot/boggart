@@ -163,6 +163,13 @@ function App:action(key)
   if key=='W'then self:command('workspace_create',{title='Workspace'});return end
   if not pane then return end
   if key=='c'or key=='!'then if remote then remote:control(key=='!')end
+  elseif key=='C'then
+    -- clear the pane's scrollback on the server (BMUX-27); needs control
+    if remote and remote.clear_history then
+      remote:clear_history(function(why)
+        self.message=why and why.message or 'Scrollback cleared';self.scroll[v.id]=0;self.dirty=true
+      end)
+    end
   elseif key=='v'then if remote then remote:view_only()end
   elseif key=='u'then if remote then remote:retry()end
   elseif key=='z'then self:command('pane_zoom',self:where{pane_id=pane.remote_id})
@@ -206,12 +213,64 @@ function App:find_start()
   if not remote or not remote.snapshot then self.message='Find needs an attached terminal pane';return end
   self.finder={view=v.id,text=self.finder_last or '',editing=true}
 end
+-- A match older than the attached tail is found on the server (BMUX-27): the
+-- client holds only the tail, so it is shown in the find line with its line
+-- number instead of scrolled to. n keeps going older on the server; N comes
+-- back towards the tail.
+function App:find_remote(remote,from,direction,fallback)
+  local f=self.finder;local ask={}
+  f.asking=ask
+  remote:find_history(f.text,from,direction,function(why,result)
+    -- a later edit or a closed finder drops this answer
+    if self.finder~=f or f.asking~=ask then return end
+    f.asking=nil;self.dirty=true
+    local hit=not why and type(result)=='table' and type(result.matches)=='table' and result.matches[1]
+    local first=remote.snapshot and remote.snapshot.scrollback.first or 1
+    if hit and type(hit.line)=='number' and hit.line<first then
+      f.match=nil;f.remote={line=hit.line,total=result.total,text=Find.clean(hit.text)}
+    else
+      if why then self.message='Find past the tail failed: '..tostring(why.message)end
+      fallback()
+    end
+  end)
+end
 function App:find_step(direction)
   local f=self.finder;local remote=self.remotes[f.view]
   if not remote or not remote.snapshot then self.finder=nil;return end
+  if f.asking then return end
+  if f.remote then f.remote.note=nil end
+  local first=remote.snapshot.scrollback.first or 1
+  local function scroll_to(match)
+    local rows=1
+    for _,p in ipairs(self.scene and self.scene.leaves or {})do if p.view and p.view.id==f.view then rows=math.max(1,p.h-1)end end
+    self.scroll[f.view]=Find.offset_for(remote.snapshot,match.line,rows)
+  end
+  if f.remote then
+    -- stepping from a match past the tail
+    local at=f.remote.line
+    if direction==-1 then
+      -- nothing older on the server: wrap to the newest attached match, or
+      -- keep this one when there is none
+      self:find_remote(remote,at,-1,function()
+        local m=Find.search(remote.snapshot,f.text,nil,-1)
+        if m then f.remote=nil;f.match=m;scroll_to(m)else f.remote.note='no older match'end
+      end)
+    else
+      self:find_remote(remote,at,1,function()
+        f.remote=nil;f.match=Find.search(remote.snapshot,f.text,0,1);if f.match then scroll_to(f.match)end
+      end)
+    end
+    return
+  end
   -- step from where the match is NOW (BMUX-289): rows move as output arrives
   local from=f.match and Find.revalidate(remote.snapshot,f.match);f.lost=nil
   local match=Find.search(remote.snapshot,f.text,from and from.line,direction)
+  -- going up past the oldest attached row: the server holds older history
+  local wrapped=match and from and match.line>=from.line
+  if direction==-1 and first>1 and (match==nil or wrapped) and remote.find_history then
+    self:find_remote(remote,first,-1,function()f.remote=nil;f.match=match;if match then scroll_to(match)end end)
+    return
+  end
   f.match=match
   if match then
     local rows=1
@@ -226,7 +285,7 @@ function App:find_input(e)
     if e.key=='esc'then self.finder=nil
     elseif e.key=='enter'then
       if f.text==''then self.finder=nil;return end
-      f.editing=false;f.match=nil;self.finder_last=f.text;self:find_step(-1)
+      f.editing=false;f.match=nil;f.remote=nil;self.finder_last=f.text;self:find_step(-1)
     elseif e.key=='backspace'then f.text=f.text:gsub('[%z\1-\127\194-\244][\128-\191]*$','')
     elseif e.key=='char'and e.char and #f.text+#e.char<=200 and not e.char:find('[%z\1-\31\127]')then f.text=f.text..e.char end
     return
@@ -234,7 +293,7 @@ function App:find_input(e)
   if e.key=='esc'or e.char=='q'then self.finder=nil
   elseif e.char=='n'then self:find_step(-1)
   elseif e.char=='N'then self:find_step(1)
-  elseif e.char=='/'then f.editing=true end
+  elseif e.char=='/'then f.editing=true;f.remote=nil;f.match=nil;f.asking=nil end
 end
 function App:_input(e)
   self.dirty=true

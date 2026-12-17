@@ -101,6 +101,8 @@ function M.draw(tc,scene,remotes,state)
   if h>2 and state.find then
     local f=state.find
     label(tc,0,h-1,f.editing and ('Find: '..f.text..'_  (Enter search, Escape cancel)')
+      or f.asking and ('Find: '..f.text..'  (searching the server history...)')
+      or f.remote and ('Find: '..f.text..'  line '..f.remote.line..'/'..f.remote.total..' (before the attached tail): '..f.remote.text..(f.remote.note and '  ('..f.remote.note..')' or ''))
       or ('Find: '..f.text..(f.match and '' or f.lost and '  (the match left the history)' or '  (not found)')..'  n older  N newer  / edit  Escape done'),w,'ffd43b')
   elseif h>2 then label(tc,0,h-1,state.prefix and 'Ctrl-B: T threads  f Fleet  a agent  e sessions  t terminal  % / " split  n/p pane  c control  ! takeover  z zoom  q detach  ? help'
     or 'Ctrl-B commands | T threads | f Fleet | a agent | e sessions | c control | t terminal | ? help | q detach',w,'6b6b72')end
@@ -114,7 +116,8 @@ function M.draw(tc,scene,remotes,state)
       'z zoom   = balance   w/s next workspace/surface   W/S create workspace/surface',
       'c take control   ! explicit takeover   v read-only   r refresh/reconnect',
       'u retry uncertain terminal command   PageUp/PageDown local history',
-      '/ find in the pane\'s history: Enter searches, n older, N newer, / edits, Escape ends',
+      '/ find in the pane\'s history (older than the tail: on the server): Enter, n older, N newer, / edit, Escape',
+      'C clear the pane\'s scrollback (needs control)',
       'q detach (server terminals keep running)   Ctrl-B Ctrl-B sends Ctrl-B',
       'Mouse click focuses pane; wheel reports to controlled app or scrolls history.',
       'Press Escape or Ctrl-B ? to close help'}

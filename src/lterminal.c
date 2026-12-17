@@ -525,6 +525,81 @@ static int l_plain_tail(lua_State *L) {
   }
   lua_remove(L,-2);return 1;
 }
+/* One row as plain text, the way plain_tail renders it: hidden cells as
+ * spaces, controls as U+FFFD, trailing blanks trimmed. Returns the length. */
+static size_t plain_row(bterm *t,const lpage_screen *s,const lpage_row *row,char *line,size_t limit) {
+  size_t used=0,last=0;
+  for(size_t x=0;x<row->columns;x++) {
+    const lpage_cell *cell=&row->cells[x];if(!cell->width)continue;
+    lgrapheme_value g=lpage_grapheme(s,cell);char cluster[LG_LIMIT*4];size_t n=0;
+    bool hidden=(bterm_style(t,cell->style)->attrs&LP_INVISIBLE)!=0;
+    if(hidden){for(size_t i=0;i<cell->width;i++)cluster[n++]=' ';}
+    else for(size_t i=0;i<g.length;i++) {
+      uint32_t cp=g.codepoints[i];if(cp<32 || (cp>=127 && cp<=159))cp=0xfffd;
+      n+=utf8(cp,cluster+n);
+    }
+    if(n>limit-used)break;
+    memcpy(line+used,cluster,n);used+=n;
+    if(!(n==1 && cluster[0]==' ') && !hidden)last=used;
+  }
+  return last;
+}
+static bool ascii_ifind(const char *hay,size_t n,const char *needle,size_t m) {
+  if(!m || m>n)return m==0;
+  for(size_t i=0;i+m<=n;i++) {
+    size_t j=0;
+    while(j<m) {
+      unsigned char a=(unsigned char)hay[i+j],b=(unsigned char)needle[j];
+      if(a>='A' && a<='Z')a=(unsigned char)(a+32);
+      if(b>='A' && b<='Z')b=(unsigned char)(b+32);
+      if(a!=b)break;j++;
+    }
+    if(j==m)return true;
+  }
+  return false;
+}
+/* find(needle, from, direction, limit) -> {total, history, matches={{line, text}}}
+ * over the WHOLE retained history and the screen, not an attachment's tail
+ * (BMUX-27). Lines count from the oldest history row (1) to the last screen
+ * row (total). The scan starts next to `from` (exclusive; default: past the
+ * newest row going up, before the oldest going down) and does not wrap.
+ * Plain, ASCII case-insensitive text; a match never spans rows. */
+static int l_find(lua_State *L) {
+  size_t m;const char *needle=luaL_checklstring(L,2,&m);
+  luaL_argcheck(L,m>0 && m<=256,2,"needle must be 1..256 bytes");
+  lua_Integer direction=luaL_optinteger(L,4,-1),limit=luaL_optinteger(L,5,16);
+  luaL_argcheck(L,direction==-1 || direction==1,4,"direction must be -1 or 1");
+  luaL_argcheck(L,limit>=1 && limit<=64,5,"limit must be in 1..64");
+  bterm *t=check(L)->term;const lpage_screen *s=bterm_screen(t);
+  size_t history=lpage_history_count(s),total=history+lpage_rows(s);
+  lua_Integer from=luaL_optinteger(L,3,direction<0 ? (lua_Integer)total+1 : 0);
+  luaL_argcheck(L,from>=0 && from<=(lua_Integer)total+1,3,"from out of range");
+  /* copy each match's text before any Lua allocation: the core is borrowed */
+  typedef struct { size_t line,length; char text[1024]; } hit;
+  hit *hits=lua_newuserdatauv(L,sizeof(hit)*(size_t)limit,0);size_t found=0;
+  s=bterm_screen(t);history=lpage_history_count(s);total=history+lpage_rows(s);
+  if(from>(lua_Integer)total+1)from=(lua_Integer)total+1;
+  for(lua_Integer at=from+direction;at>=1 && at<=(lua_Integer)total && found<(size_t)limit;at+=direction) {
+    size_t i=(size_t)at-1;
+    const lpage_row *row=i<history ? lpage_history(s,i) : lpage_visible(s,i-history);
+    char line[32768];size_t n=plain_row(t,s,row,line,sizeof line);
+    if(!ascii_ifind(line,n,needle,m))continue;
+    hit *h=&hits[found++];h->line=(size_t)at;h->length=n<sizeof h->text ? n : sizeof h->text;
+    memcpy(h->text,line,h->length);
+    /* never cut a UTF-8 sequence in half */
+    while(h->length>0 && h->length<n && ((unsigned char)h->text[h->length]&0xC0)==0x80)h->length--;
+  }
+  lua_createtable(L,0,3);integer(L,"total",(lua_Integer)total);integer(L,"history",(lua_Integer)history);
+  lua_createtable(L,(int)found,0);
+  for(size_t k=0;k<found;k++) {
+    lua_createtable(L,0,2);integer(L,"line",(lua_Integer)hits[k].line);
+    lua_pushlstring(L,hits[k].text,hits[k].length);lua_setfield(L,-2,"text");lua_rawseti(L,-2,(lua_Integer)k+1);
+  }
+  lua_setfield(L,-2,"matches");lua_remove(L,-2);return 1;
+}
+static int l_clear_history(lua_State *L) {
+  terminal *t=check(L);bterm_clear_history(t->term);watch_schedule(t->watch);return 0;
+}
 /* Non-consuming generations for independent attached readers. Copy every
  * borrowed row before constructing Lua tables (which may run finalizers). */
 static int l_row_versions(lua_State *L) {
@@ -670,7 +745,7 @@ static int l_source(lua_State *L) {
 }
 int luaopen_boggart_terminal(lua_State *L) {
   const luaL_Reg methods[] = { {"feed", l_feed}, {"finish", l_finish}, {"reset", l_reset}, {"resize", l_resize}, {"state", l_state},
-    {"row", l_row}, {"plain_tail",l_plain_tail}, {"row_versions",l_row_versions}, {"snapshot", l_snapshot}, {"damage", l_damage}, {"ack_damage", l_ack},
+    {"row", l_row}, {"plain_tail",l_plain_tail}, {"find",l_find}, {"clear_history",l_clear_history}, {"row_versions",l_row_versions}, {"snapshot", l_snapshot}, {"damage", l_damage}, {"ack_damage", l_ack},
     {"replies", l_replies}, {"events", l_events}, {"clipboard_policy", l_clipboard_policy},
     {"write",l_write}, {"process_state",l_process_state}, {"working_directory",l_working_directory}, {"foreground_group",l_foreground_group}, {"channel",l_channel},
     {"geometry",l_geometry}, {"process_revision",l_process_revision},

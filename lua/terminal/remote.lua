@@ -7,6 +7,9 @@ local MAX_ITEMS,MAX_BYTES=8192,32*1024*1024
 local key_fields={key=true,action=true,modifiers=true,consumed_modifiers=true,right_modifiers=true,
   unshifted=true,base_layout=true,composing=true,option_as_alt=true,text=true,macos=true}
 local function clock()return uv.hrtime()/1e9 end
+local function serve_escape(text)
+  return (tostring(text):gsub('[^%w%-%._~]',function(c)return string.format('%%%02X',c:byte())end))
+end
 local function issue(message)return {kind='state',message=message}end
 function Remote:_changed()self.revision=self.revision+1;if self.changed then self.changed()end end
 function Remote:_clear_queue()self.queue={};self.head=1;self.tail=0;self.queued_bytes=0 end
@@ -128,9 +131,10 @@ function Remote:_pump()
   repeat
     self.queue[self.head]=nil;self.head=self.head+1;self.queued_bytes=self.queued_bytes-item.bytes
     if item.raw then s:input(item.raw,done);return end
+    if item.clear then s:clear(function(why)done(why);item.clear(why)end);return end
     events[#events+1]=item.event;estimate=estimate+item.estimate
     item=self.queue[self.head]
-  until not item or item.raw or #events==64 or estimate+item.estimate>65536
+  until not item or item.raw or item.clear or #events==64 or estimate+item.estimate>65536
   s:events(events,done)
 end
 function Remote:_enqueue(items,bytes)
@@ -188,6 +192,23 @@ function Remote:control(takeover)
     if not why then self.requested=nil end
     self:_finish(why)
   end);return true
+end
+-- Clear the terminal's scrollback on the server (BMUX-27). Needs control,
+-- like input; done(why) runs once the server answered.
+function Remote:clear_history(done)
+  done=done or function()end
+  if self.closed or not self.session or not self:can_control()then done({message='Clearing history needs input control: Ctrl-B c'});return false end
+  -- in order with typed input, after any resize or renewal in flight
+  if not self:_enqueue({{clear=done,bytes=0,estimate=0}},0)then done({message='Terminal input queue is full'});return false end
+  return true
+end
+-- Find in the server's whole history, past the attached tail (BMUX-27).
+-- done(why, {total, history, matches={{line, text}}})
+function Remote:find_history(needle,from,direction,done)
+  local path='/terminals/'..self.id..'/find?q='..serve_escape(needle)..'&dir='..(direction==1 and 'down' or 'up')
+    ..'&limit=1&generation='..math.tointeger(self.generation)
+  if from then path=path..'&from='..math.tointeger(from)end
+  return self.client:request('GET',path,nil,function(why,value)done(why,value)end)
 end
 function Remote:retry()
   local s=self.session

@@ -2000,6 +2000,8 @@ list(APPEND BOGGART_BMUX_SUITES bmux_layout_server)
 list(APPEND BOGGART_BMUX_SUITES bmux_snapshot)
 list(APPEND BOGGART_BMUX_SUITES bmux_layout_client)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctui)
+# bmux_ctui_history: find past the attached tail and clear scrollback in the real cTUI (BMUX-27)
+list(APPEND BOGGART_BMUX_SUITES bmux_ctui_history)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctui_rejoin)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctui_resize)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctui_sessions)
@@ -2024,6 +2026,8 @@ list(APPEND BOGGART_BMUX_SUITES provider_notify)
 list(APPEND BOGGART_BMUX_SUITES actionfocus)
 list(APPEND BOGGART_BMUX_SUITES terminal_registry)
 list(APPEND BOGGART_BMUX_SUITES terminal_server)
+# terminal_history: find past the attached tail and clear scrollback (BMUX-27)
+list(APPEND BOGGART_BMUX_SUITES terminal_history)
 list(APPEND BOGGART_BMUX_SUITES terminal_attachments)
 list(APPEND BOGGART_BMUX_SUITES terminal_watch)
 list(APPEND BOGGART_BMUX_SUITES terminal_observers)
@@ -2042,6 +2046,7 @@ foreach(suite IN LISTS BOGGART_BMUX_SUITES)
   set_tests_properties(${suite} PROPERTIES TIMEOUT 20)
 endforeach()
 set_tests_properties(terminal_server PROPERTIES TIMEOUT 45)
+set_tests_properties(terminal_history PROPERTIES TIMEOUT 60)
 add_test(NAME terminal_transport_shutdown
   COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/terminal_transport_shutdown
     $<TARGET_FILE:boggart> --eval tests/terminal_transport_shutdown.lua
@@ -2057,7 +2062,7 @@ add_test(NAME control_unix_burst
     $<TARGET_FILE:boggart> --eval tests/control_unix_burst.lua
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(control_unix_burst PROPERTIES TIMEOUT 15)
-set_tests_properties(bmux_ctui bmux_ctui_rejoin bmux_ctui_resize bmux_ctui_sessions bmux_ctui_fleet bmux_session_restart bmux_session_transfer PROPERTIES TIMEOUT 60)
+set_tests_properties(bmux_ctui bmux_ctui_history bmux_ctui_rejoin bmux_ctui_resize bmux_ctui_sessions bmux_ctui_fleet bmux_session_restart bmux_session_transfer PROPERTIES TIMEOUT 60)
 set_tests_properties(bmux_server_agents PROPERTIES TIMEOUT 60)
 # BMUX-182: structured Fleet rows for foreign Claude Code / Codex (stand-in
 # CLIs, the test's own HOME): prompt, interrupt, approve refused 409.

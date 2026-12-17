@@ -281,6 +281,9 @@ bool bterm_feed(bterm *t, const uint8_t *bytes, size_t length) {
   lvt_feed(&t->parser, bytes, length, event, t); return !t->failed;
 }
 bool bterm_finish(bterm *t) { if (t->failed) return false; lvt_finish(&t->parser, event, t); return !t->failed; }
+void bterm_clear_history(bterm *t) {
+  if (t->buffers[0].screen) lpage_clear_history(t->buffers[0].screen);
+}
 bool bterm_reset(bterm *t) {
   free(t->notifications); t->notifications = NULL;
   t->failed = false; bt_set_pen(t, (lpage_style){0, 0, 0, 0});

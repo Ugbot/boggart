@@ -79,6 +79,11 @@ function M.revalidate(snapshot, match)
   return nil
 end
 
+-- server-sent row text for the find line: no control bytes reach the terminal
+function M.clean(text)
+  return (tostring(text or ''):gsub('[%z\1-\31\127]', '?'):sub(1, 400))
+end
+
 -- the scroll offset (rows back from the live screen, as tui.lua keeps it)
 -- that shows `line` near the top third of a pane `visible` rows high
 function M.offset_for(snapshot, line, visible)

@@ -218,6 +218,10 @@ function Session:events(events,callback)
   if not valid then callback(problem('request',message));return end
   return self:_command('input',{events=events},callback)
 end
+-- clear the terminal's scrollback through the registry (BMUX-27)
+function Session:clear(callback)
+  return self:_command('clear',{},callback)
+end
 function Session:retry(callback)
   assert(type(callback)=='function','retry callback required')
   if self.closed or not self.pending or self.command_request then callback(problem('state','no retryable command'));return end

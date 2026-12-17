@@ -86,6 +86,8 @@ void bterm_destroy(bterm *terminal);
 bool bterm_feed(bterm *terminal, const uint8_t *bytes, size_t length);
 bool bterm_finish(bterm *terminal);
 bool bterm_reset(bterm *terminal);
+/* Drop the primary screen's history (as ED 3 does), keeping the screen. */
+void bterm_clear_history(bterm *terminal);
 /* Resize both allocated screens, reflowing primary when autowrap is enabled.
  * Dimensions are in 1..4096; same geometry is a no-op. Allocation/validation
  * failure preserves both screens and all state, and does not poison feed.

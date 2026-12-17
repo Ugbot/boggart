@@ -35,7 +35,8 @@ Press **Ctrl-B**, release it, then a command:
 | `r` | Refresh or reconnect observations |
 | `u` | Retry the exact uncertain terminal command |
 | `?` | Help; Escape closes help |
-| `/` | Find in the focused pane's history (BMUX-27): type, Enter searches newest first; then `n` older, `N` newer, `/` edits, Escape ends. Matches are reversed and underlined; keys go to the finder, not the application, until it ends. It searches the history this client holds (the attached tail and the screen) |
+| `/` | Find in the focused pane's history (BMUX-27): type, Enter searches newest first; then `n` older, `N` newer, `/` edits, Escape ends. Matches are reversed and underlined; keys go to the finder, not the application, until it ends. It searches the history this client holds (the attached tail and the screen) first; going older than the tail asks the server (`GET /terminals/:id/find`) and shows that match's line number and text in the find line, since the client cannot scroll to rows it does not hold. Before each step the match is re-validated against the current rows, so output that moved it never makes `n`/`N` step from a shifted row (BMUX-289) |
+| `C` | Clear the focused terminal's scrollback on the server (`POST /terminals/:id/clear`); needs input control (`c`) |
 | `q` | Detach; server terminals keep running |
 | Ctrl-B | Send a literal Ctrl-B to the controlled application |
 

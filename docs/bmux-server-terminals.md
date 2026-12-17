@@ -33,6 +33,8 @@ existing bearer-token rules; terminal routes do not bypass them.
 | GET | `/terminals?offset=0&limit=64` | Metadata page, total and next offset |
 | GET | `/terminals/:id` | Native process outcome, geometry and lifecycle |
 | GET | `/terminals/:id/screen?first=1&count=24` | Non-destructive visible cell rows, cursor/modes and process status |
+| GET | `/terminals/:id/find?q=TEXT&dir=up\|down&from=LINE&limit=1..64&generation=N` | Find plain text (ASCII case-insensitive, never across rows) in the whole retained history and the screen, past any attachment's tail (BMUX-27). Lines count from the oldest history row; the scan starts next to `from` (exclusive) and does not wrap. Answers `{total, history, matches:[{line, text}]}` with control bytes replaced |
+| POST | `/terminals/:id/clear` | Clear the scrollback, keeping the screen, as ED 3 does (BMUX-27). Body `{generation}`; a controlled terminal takes it only from its controller (the same credentials and `command_seq` as `input`) |
 | POST | `/terminals/:id/input` | `{generation, text}` → accepted byte count |
 | POST | `/terminals/:id/resize` | `{generation, cols, rows}` → current metadata |
 | POST | `/terminals/:id/close` | `{generation}` → closed lifecycle record |

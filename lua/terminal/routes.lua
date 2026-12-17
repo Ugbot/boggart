@@ -38,6 +38,26 @@ function M.install(control)
     local q,why=query(control,req,{first=true,count=true});if not q then return response(nil,why)end
     return response(registry:screen(id,q.first,q.count))
   end,'non-destructive bounded visible cell-grid page')
+  -- find past the attached tail (BMUX-27): ?q=<text>&from=<line>&dir=up|down&limit=&generation=
+  route('GET','/terminals/([%w_-]+)/find',function(registry,req,id)
+    local q=control.parse_query(req.query)
+    for key in pairs(q)do
+      if not({q=true,from=true,dir=true,limit=true,generation=true})[key]then return response(nil,{status=400,message='invalid terminal query'})end
+    end
+    for _,key in ipairs{'from','limit','generation'}do
+      if q[key]~=nil then
+        if not q[key]:match('^%d+$')then return response(nil,{status=400,message='invalid terminal query'})end
+        q[key]=tonumber(q[key])
+      end
+    end
+    if q.dir~=nil and q.dir~='up' and q.dir~='down' then return response(nil,{status=400,message='dir must be up or down'})end
+    return response(registry:find_text(id,q.generation,q.q,q.from,q.dir=='down' and 1 or -1,q.limit))
+  end,'find text in the whole retained history and screen (lines from the oldest history row), past any attachment tail')
+  route('POST','/terminals/([%w_-]+)/clear',function(registry,req,id)
+    local body,why=object(req,{generation=true,attachment_id=true,attachment_token=true,control_token=true,command_seq=true})
+    if not body then return response(nil,why)end
+    return response(registry:clear_history(id,body.generation,body))
+  end,'clear a terminal\'s scrollback (the screen stays); a controlled terminal takes it from its controller')
   for _,verb in ipairs{'input','resize','close'}do
     local allowed=verb=='input' and {generation=true,text=true,events=true,attachment_id=true,attachment_token=true,control_token=true,command_seq=true}
       or verb=='resize' and {generation=true,cols=true,rows=true,attachment_id=true,attachment_token=true,control_token=true,command_seq=true} or {generation=true}
