@@ -14,7 +14,18 @@ application.add_thread(function()
   F.run(function()
     local json = require 'json'
     local t = F.ok('POST', '/threads', { title = 'tl', repo = F.repo }).thread
-    F.turn(t.id, 'turn one'); F.turn(t.id, 'turn two'); F.turn(t.id, 'turn three')
+    -- BMUX-223 #6270 (Studio half): the window title says Needs approval while
+    -- the thread's write waits on a person, and is plain once the turn ends
+    local core = require 'core'
+    require('core.threadsview').open(t.id)
+    local function title() return core.window_title or '' end
+    F.ok('POST', '/threads/' .. t.id .. '/prompt', { text = 'turn one', approvals = 'park' })
+    F.await(function() return title():find('^Needs approval') end, '#6270: Needs approval in the window title: ' .. title(), 30)
+    local ap = F.await(function() local a = F.ok('GET', '/threads/' .. t.id .. '/approvals').approvals; return a and a[1] end, 'the parked ask')
+    F.request('POST', '/threads/' .. t.id .. '/approvals/' .. ap.request_id:gsub(':', '%%3A'), { decision = 'approve' })
+    F.await(function() local x = F.thread(t.id); return x.active_turn == nil or x.active_turn == json.null end, 'turn one ends', 60)
+    F.await(function() return not title():find('^Needs approval') and not title():find('^Working') end, 'a plain title once the turn ends: ' .. title(), 30)
+    F.turn(t.id, 'turn two'); F.turn(t.id, 'turn three')
     assert(F.read(t.cwd .. '/t.txt') == 'three\n', 'three turns ran')
 
     local tv = require('core.threadsview').open(t.id)

@@ -67,6 +67,7 @@ AgentView.MODES = perm.MODES
 
 function AgentView:new()
   AgentView.super.new(self)
+  require("core.titlestatus").track(self)
   self.scrollable = true
   self.entries = {}
   self.busy = false
@@ -2695,8 +2696,7 @@ end
 function AgentView:announce_pending(rec)
   local summary = ask_summary(rec)
   self.announced = true
-  core.title_prefix = "[approve?] "
-  core.redraw = true
+  core.redraw = true -- the title says "Needs approval" (core/titlestatus.lua)
   if core.status_view and core.status_view.show_message then
     local visible = core.root_view and core.root_view.root_node
       and core.root_view.root_node:get_node_for_view(self)
@@ -2714,7 +2714,6 @@ end
 function AgentView:clear_announce()
   if not self.announced then return end
   self.announced = nil
-  core.title_prefix = nil
   core.redraw = true
 end
 

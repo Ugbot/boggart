@@ -1037,9 +1037,11 @@ function core.step()
   -- update window title
   local name = core.active_view:get_name()
   local title = (name ~= "---") and (name .. " - boggart") or "boggart studio"
-  -- A turn parked on a person (an approval) marks the title, so it reads from
-  -- the dock, the app switcher and a window behind others (agentview.lua).
-  if core.title_prefix then title = core.title_prefix .. title end
+  -- A turn or thread waiting on a person, or running, marks the title so it
+  -- reads from the dock, the app switcher and a window behind others
+  -- (BMUX-223: "Needs approval" / "Working", core/titlestatus.lua).
+  local okts, ts = pcall(require, "core.titlestatus")
+  if okts then title = ts.title(title, ts.current()) end
   if title ~= core.window_title then
     system.set_window_title(title)
     core.window_title = title
