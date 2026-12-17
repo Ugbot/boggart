@@ -75,6 +75,35 @@ function M.replay(run_id)
   return msgs
 end
 
+-- for_resume(run_id, blob) -> messages, source, why. What a resume starts
+-- from (BSWARM-41). The stored transcript (the sessions.messages blob,
+-- checkpointed through the turn) is the default. A run whose entry log is
+-- AHEAD of the blob (more messages: the blob's last checkpoint was lost) is
+-- resumed from the log. A log the strict reducer refuses is not trusted: the
+-- resume falls back to the blob and says so on one logged line, rather than
+-- failing or quietly mixing the two. A run with no log uses the blob.
+function M.for_resume(run_id, blob)
+  blob = type(blob) == "table" and blob or {}
+  -- one indexed probe, not a load: most sessions have no entry log
+  local okq, hit = pcall(function()
+    return bog.db:query("SELECT 1 AS x FROM records WHERE run_id=? AND kind='entry' LIMIT 1", { run_id })
+  end)
+  if not (okq and type(hit) == "table" and hit[1]) then return blob, "blob" end
+  local msgs, why = M.replay(run_id)
+  if not msgs then
+    if tostring(why):find("corrupt", 1, true) then
+      local line = "session " .. tostring(run_id) .. ": the session log is corrupt (" .. tostring(why)
+        .. "); resuming from the stored transcript"
+      if bog.log then pcall(bog.log, line) end
+      if bog.events then bog.events.emit("session:log_fallback", { session = run_id, why = tostring(why) }) end
+      return blob, "blob", line
+    end
+    return blob, "blob"
+  end
+  if #msgs > #blob then return msgs, "log" end
+  return blob, "blob"
+end
+
 -- Fork: copy a run's entries under new_run_id (a new lane). The two lanes then
 -- diverge as each appends its own entries. Returns the number copied, or nil,err
 -- if the source log is corrupt (a fork of a broken log would inherit the break).

@@ -50,16 +50,26 @@ end
 
 -- Sessions as completion items: the id is what /resume takes, the title is what
 -- makes it recognisable, so the id is the completion and the title is the help.
+-- An interrupted session comes first (BSWARM-41): its thread was cut off by a
+-- shutdown or crash, or its transcript still holds a tool call that was
+-- running when the process stopped.
 local function session_items()
-  local out = {}
+  local out, rest = {}, {}
   local rows = safe(function() return bog.store.sess_list(20) end) or {}
+  local cut = safe(function() return bog.store.sess_interrupted(rows) end) or {}
   for _, s in ipairs(rows) do
-    out[#out + 1] = { text = tostring(s.id),
-      display = tostring(s.id) .. "  " .. (s.title or "(untitled)"),
-      help = safe(function() return os.date("%Y-%m-%d %H:%M", s.updated) end) }
+    local why = cut[s.id]
+    local item = { text = tostring(s.id),
+      display = tostring(s.id) .. "  " .. (s.title or "(untitled)") .. (why and "  [interrupted]" or ""),
+      help = safe(function()
+        return os.date("%Y-%m-%d %H:%M", s.updated) .. (why and (" interrupted (" .. why .. ")") or "")
+      end) }
+    if why then out[#out + 1] = item else rest[#rest + 1] = item end
   end
+  for _, it in ipairs(rest) do out[#out + 1] = it end
   return out
 end
+M.session_items = session_items
 
 -- Skills as slash completions. Names collide with commands are skipped so /help
 -- and /model stay commands; everything else is offered as /<skill>.

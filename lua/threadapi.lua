@@ -128,6 +128,7 @@ local function turn_view(t)
   if not t then return nil end
   return { id = t.id, thread_id = t.thread_id, state = t.state, queued_at = t.queued_at,
     started_at = t.started_at, ended_at = t.ended_at, ok = t.ok, error = t.error,
+    reason = t.reason, resumed = t.resumed or nil,
     cancel_requested = t.cancel_requested or nil }
 end
 
@@ -366,6 +367,10 @@ local function view(row)
     p.state = c.state
   end
   p.queued = #(followups[row.id] or {})
+  -- the last turn was cut off by a shutdown or a crash (BSWARM-41/55):
+  -- POST /threads/:id/resume continues it
+  local intr = type(meta.interrupted) == "table" and meta.interrupted or nil
+  p.interrupted = intr and { reason = intr.reason, at = intr.at, turn = intr.turn } or json.null
   p.last_activity = math.max(tonumber(row.updated) or 0, last_activity[row.id] or 0)
   -- the thread's own server terminals (BMUX-203)
   p.terminals = arr(TT().list(row.id))
@@ -408,7 +413,8 @@ local function stored_turns(row)
   for _, t in ipairs(type(meta.recent_turns) == "table" and meta.recent_turns or {}) do
     if type(t) == "table" and t.id ~= nil and type(t.state) == "string" then
       out[#out + 1] = { id = t.id, thread_id = row.id, state = t.state, queued_at = t.queued_at,
-        started_at = t.started_at, ended_at = t.ended_at, ok = t.ok, error = t.error }
+        started_at = t.started_at, ended_at = t.ended_at, ok = t.ok, error = t.error,
+        reason = type(t.reason) == "string" and t.reason or nil }
     end
   end
   return out
@@ -456,7 +462,14 @@ end
 -- approved and its call ran, once that call's result has replaced the
 -- "[interrupted]" answer in the transcript. The model then sees the result
 -- and goes on, as it would have after a live approval. Asks it makes park.
-function M.resume_thread(tid)
+--
+-- With opts.interrupted (BSWARM-41): continue a turn a shutdown or a crash
+-- cut off. Before the model is asked again, every tool call the transcript
+-- leaves unanswered is answered by case (serveloop: api.repair_interrupted):
+-- a call parked as an approval waits for it, a call that was running is
+-- "outcome unknown", anything else "not executed". Nothing is re-run.
+function M.resume_thread(tid, opts)
+  opts = opts or {}
   local row = TS().get(tid)
   if not row then return nil, "not_found" end
   if row.state == "archived" or row.state == "removed" then return nil, "conflict" end
@@ -464,12 +477,56 @@ function M.resume_thread(tid)
   -- a cleanup holding the thread (claim above) is removing its worktree
   if op_of[tid] then return nil, "busy" end
   if not control then return nil, "unavailable" end
-  local jid = control.enqueue_prompt("(continued after an approval)", "approvals",
-    { thread_id = tid, approvals = "park", resume = true })
+  if control.draining then return nil, "draining" end
+  if opts.interrupted then
+    if K().is_child(row) then return nil, "child_thread" end
+    if row.cwd and sys.stat(row.cwd) ~= "dir" then return nil, "conflict" end
+  end
+  local jid = control.enqueue_prompt(opts.interrupted and "(continued after an interruption)"
+      or "(continued after an approval)", opts.interrupted and "resume" or "approvals",
+    { thread_id = tid, approvals = "park", resume = true, interrupted = opts.interrupted and true or nil })
   local t = { id = jid, thread_id = tid, state = "queued", queued_at = os.time(), resumed = true }
   active[tid], turns_by_job[jid] = t, t
   record(tid, "thread:turn_queued", { thread_id = tid, turn = turn_view(t), resumed = true })
   return jid
+end
+
+-- interrupted() -> rows whose last turn was cut off, newest first.
+function M.interrupted()
+  local out = {}
+  local okl, rows = pcall(TS().list, {})
+  if not okl then return out end
+  for _, r in ipairs(rows) do
+    if type(r.meta) == "table" and type(r.meta.interrupted) == "table"
+        and r.state ~= "removed" and r.state ~= "archived" then
+      out[#out + 1] = r
+    end
+  end
+  table.sort(out, function(a, b)
+    return (tonumber(a.meta.interrupted.at) or 0) > (tonumber(b.meta.interrupted.at) or 0)
+  end)
+  return out
+end
+
+-- resume_interrupted{reason=} -> {queued = {tid...}, skipped = {tid = why}}:
+-- the serve's resume_on_start (BSWARM-55). Each thread a drain cut off
+-- (reason "shutdown", the default) gets its continuation queued under the
+-- same thread id; one waiting on an approval is left for the approval.
+function M.resume_interrupted(opts)
+  opts = opts or {}
+  local want = opts.reason or "shutdown"
+  local res = { queued = {}, skipped = {} }
+  for _, r in ipairs(M.interrupted()) do
+    if want == "*" or r.meta.interrupted.reason == want then
+      if #pending_for(r) > 0 then
+        res.skipped[r.id] = "approval"
+      else
+        local jid, code = M.resume_thread(r.id, { interrupted = true })
+        if jid then res.queued[#res.queued + 1] = r.id else res.skipped[r.id] = code end
+      end
+    end
+  end
+  return res
 end
 
 -- ---- follow-ups: queue or steer while a turn runs (BMUX-196) ----------------
@@ -551,12 +608,31 @@ local function fu_drain(tid)
   record(tid, "thread:followup_sent", { thread_id = tid, item = fu_view(it) })
 end
 
+-- set_interrupted(tid, reason|nil, turn_id): the thread's last turn was cut
+-- off (BSWARM-41/55) -- "shutdown" by a drain, "crash" when the serve died
+-- under it -- or, with nil, a new turn has started and the mark goes.
+-- The read-modify-write does not yield.
+local function set_interrupted(tid, reason, turn_id)
+  local okg, row = pcall(TS().get, tid)
+  if not okg or not row then return end
+  local meta = type(row.meta) == "table" and row.meta or {}
+  if reason == nil then
+    if meta.interrupted == nil then return end
+    meta.interrupted = nil
+  else
+    meta.interrupted = { reason = reason, at = os.time(), turn = turn_id }
+  end
+  pcall(TS().set, tid, { meta = meta })
+end
+M.set_interrupted = set_interrupted
+
 local function on_running(_, ev)
   if type(ev) ~= "table" then return end
   running_job = ev.id
   local t = turns_by_job[ev.id]
   if not t then return end
   t.state, t.started_at = "running", os.time()
+  set_interrupted(t.thread_id, nil)
   bog.events.emit("thread:turn_start", { thread_id = t.thread_id, turn = turn_view(t) })
 end
 
@@ -568,7 +644,12 @@ local function on_done(_, ev)
   turns_by_job[ev.id] = nil
   if active[t.thread_id] == t then active[t.thread_id] = nil end
   t.ended_at = os.time()
-  if ev.cancelled or t.cancel_requested then t.state, t.ok = "cancelled", false
+  if ev.cancelled and ev.interrupted then
+    -- the serve is draining (BSWARM-55): not a cancel anyone asked for; the
+    -- thread is marked so resume (or resume_on_start) continues it
+    t.state, t.ok, t.reason = "interrupted", false, tostring(ev.interrupted)
+    set_interrupted(t.thread_id, t.reason, t.id)
+  elseif ev.cancelled or t.cancel_requested then t.state, t.ok = "cancelled", false
   elseif ev.ok then t.state, t.ok = "done", true
   else t.state, t.ok, t.error = "failed", false, tostring(ev.result or "failed"):sub(1, 2000) end
   remember(t)
@@ -840,6 +921,12 @@ local function routes(C)
 
   -- the all-threads feed: registered before /threads/<id> so "events" is not
   -- taken for an id
+  R("GET", "/threads/interrupted", function()
+    local out = {}
+    for _, r in ipairs(M.interrupted()) do out[#out + 1] = view(r) end
+    return ok({ api = M.API, threads = arr(out) })
+  end, "threads whose last turn a shutdown or crash cut off, newest first")
+
   R("GET", "/threads/events", function(req)
     local q = query(req)
     local body, gap = replay(global_log, q.since, M.REPLAY_MAX)
@@ -1767,10 +1854,27 @@ local function routes(C)
     local pub, sid_or_code, why = T().resume(row.id)
     if not pub then return op_err(sid_or_code, why) end
     refresh_dirty(row.id)
+    -- A turn a shutdown or a crash cut off is continued (BSWARM-41), unless
+    -- the caller says {continue: false}, or the thread waits on an approval
+    -- (approving it runs the call and resumes the turn, BMUX-241).
+    local b = body_table(req)
+    local cont, waiting
+    local intr = type(row.meta) == "table" and type(row.meta.interrupted) == "table"
+    if intr and b["continue"] ~= false then
+      if #pending_for(row) > 0 then
+        waiting = "approval"
+      else
+        local jid, code = M.resume_thread(row.id, { interrupted = true })
+        if jid then cont = turn_view(active[row.id])
+        else waiting = code end
+      end
+    end
     local cur = TS().get(row.id)
     local turns = T().turns(row.id)
-    return ok({ api = M.API, thread = cur and view(cur) or pub, sid = sid_or_code, turns = arr(turns) })
-  end, "pick a thread back up: unarchive if archived, resume its session, enter its worktree")
+    return ok({ api = M.API, thread = cur and view(cur) or pub, sid = sid_or_code, turns = arr(turns),
+      turn = cont or json.null, continued = cont ~= nil, waiting = waiting })
+  end, "pick a thread back up: unarchive if archived, resume its session, enter its worktree; a turn "
+    .. "cut off by a shutdown or crash is continued -> {turn, continued} ({continue: false} only binds)")
 
   R("GET", "/threads/([^/]+)/files/(.+)", function(req, raw, path)
     local row, e1, e2, e3 = load(raw)
@@ -2358,8 +2462,12 @@ function M.start(opts)
         -- the previous process stopped during this thread's turn: say so in
         -- its turn list rather than leave the turn before it as the last state
         finished[r.id] = stored_turns(r)
-        remember({ id = "interrupted_" .. os.time(), thread_id = r.id, state = "failed", ok = false,
+        -- a drain marks its threads itself (reason "shutdown"); a row still
+        -- running here was cut off by a crash (BSWARM-41)
+        local tid_ = "interrupted_" .. os.time()
+        remember({ id = tid_, thread_id = r.id, state = "interrupted", ok = false, reason = "crash",
           ended_at = os.time(), error = "the serve stopped during this turn" })
+        set_interrupted(r.id, "crash", tid_)
       end
     end
   end

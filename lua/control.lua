@@ -117,6 +117,28 @@ local function dispatch(req)
       if caps[1] ~= nil then
         if caps[1] == req.path then caps = {} end
         if not req.authenticated then return err(401,"authentication required") end
+        -- A scoped token (BMUX-217, lua/servetokens.lua): read may only look,
+        -- a pairing code may only redeem itself, and neither it nor a write
+        -- token may change a permission mode.
+        local scope = req.scope
+        if scope ~= nil then
+          if scope == "pair" then
+            if not (req.method == "POST" and req.path == "/pair") then
+              return err(403, "a pairing code can only be redeemed (POST /pair)")
+            end
+          elseif scope == "read" then
+            if req.method ~= "GET" and req.method ~= "HEAD" then
+              return err(403, "this token is read-only")
+            end
+          elseif scope ~= "write" or M.mode_changing(req) then
+            return err(403, "scoped authority-changing control is unsupported")
+          end
+        end
+        -- Draining (BSWARM-55): nothing new starts. Looking, cancelling,
+        -- answering what already waits and shutting down still work.
+        if M.draining and req.method ~= "GET" and req.method ~= "HEAD" and not M.drain_allowed(req) then
+          return 503, json.encode({ error = "draining", draining = true }), { content_type = "application/json" }
+        end
         if scoped_client and M.mode_changing(req) then
           return err(403,"scoped authority-changing control is unsupported")
         end
@@ -129,6 +151,18 @@ local function dispatch(req)
     end
   end
   return err(404, "no route for " .. req.method .. " " .. req.path)
+end
+
+-- What a draining serve still accepts (BSWARM-55): cancels, approval and
+-- question answers (they settle what is parked, they start nothing new), and
+-- the shutdown itself. Every other write answers 503 "draining".
+function M.drain_allowed(req)
+  local p = req.path or ""
+  if p == "/shutdown" or p == "/cancel" then return true end
+  if p:match("^/threads/[^/]+/cancel$") then return true end
+  if p:match("^/threads/[^/]+/approvals/[^/]+$") or p:match("^/approvals/[^/]+$") then return true end
+  if p:match("^/threads/[^/]+/questions/[^/]+$") or p:match("^/questions/[^/]+$") then return true end
+  return false
 end
 
 -- ---- introspection --------------------------------------------------------
@@ -331,7 +365,7 @@ function M.enqueue_prompt(text, source, opts)
   local sid = opts.sid ~= nil and tostring(opts.sid) or nil
   bog.events.emit("serve:prompt", deferred.attach({ id = id, text = text, source = source or "http",
     sid = sid, thread_id = opts.thread_id, approvals = opts.approvals,
-    resume = opts.resume == true or nil }, client_binding))
+    resume = opts.resume == true or nil, interrupted = opts.interrupted == true or nil }, client_binding))
   return id
 end
 
@@ -380,6 +414,24 @@ M.route("POST", "/prompt", function(req)
   end
   return ok({ accepted = true, id = M.enqueue_prompt(text, "http", { sid = sid }) })
 end, "queue a prompt as a turn (async; watch /events for the result); `sid` picks the session, `thread` a thread")
+
+-- ---- pairing: redeem a one-time code for a scoped token (BMUX-217) --------
+--
+-- `boggart serve pair` prints a link carrying a one-time code. The client
+-- sends that code as its bearer to POST /pair, once: it answers a scoped token
+-- (shown this once) and the code is gone. Any other bearer gets 400.
+M.route("POST", "/pair", function(req)
+  if req.scope ~= "pair" or not req.token_id then
+    return err(400, "POST /pair takes a pairing code as the bearer (boggart serve pair)")
+  end
+  local body = body_table(req)
+  local label = type(body.label) == "string" and body.label:sub(1, 80) or nil
+  local tok, rec = require("servetokens").redeem(req.token_id, label)
+  if not tok then return err(410, tostring(rec)) end
+  bog.events.emit("serve:paired", { id = rec.id, scope = rec.scope, paired_from = rec.paired_from,
+    remote = req.remote })
+  return ok({ token = tok, id = rec.id, scope = rec.scope }, 201)
+end, "redeem a one-time pairing code (as the bearer) for a scoped token: {label?} -> {token, id, scope}")
 
 -- ---- webhooks: the inbound trigger ----------------------------------------
 --
@@ -541,6 +593,14 @@ function M.start(opts)
   M.starting=true
   local srv, why = serve.listen{
     host = host, port = port, socket=opts.socket, token = token, profile=opts.profile,
+    -- scoped, revocable tokens and pairing codes (BMUX-217): only on a
+    -- listener that has a token of its own; their hashes live in
+    -- $BOGGART_HOME/serve/tokens.json
+    verify = token and opts.scoped_tokens ~= false and function(bearer)
+      local okv, id, scope = pcall(require("servetokens").verify, bearer)
+      if okv and id then return id, scope end
+      return nil
+    end or nil,
     handler = function(req)
       if M.starting or M.stopping then return 503,json.encode{error='server session is starting or stopping'},{content_type='application/json'}end
       local okd, a, b, c = pcall(dispatch, req)

@@ -113,7 +113,14 @@ static void configure(lua_State *L, int argc, char **argv) {
      * src/lserve.c for why the socket is C and lua/control.lua for the routes).
      * The port/host/token are read in Lua from flags or the environment; C only
      * needs to know which mode this is. */
-    else if (strcmp(argv[i], "serve") == 0) { mode = "serve"; i++; }
+    else if (strcmp(argv[i], "serve") == 0) {
+      /* `boggart serve pair|tokens ...` -- pairing links and scoped serve
+       * tokens (lua/servetokens.lua, BMUX-217): a command, not a listener;
+       * the words after it are Lua's. */
+      if (i + 1 < argc && (strcmp(argv[i + 1], "pair") == 0 || strcmp(argv[i + 1], "tokens") == 0)) {
+        mode = "servetokens"; consumed = ++i; i = argc;
+      } else { mode = "serve"; i++; }
+    }
     else if (strcmp(argv[i], "bmux") == 0) { mode = "bmux"; i++; }
     /* `boggart models [list|import|export|refresh] [arg]` -- the model catalog.
      * Everything after the subcommand is handed to Lua verbatim in

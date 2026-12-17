@@ -262,6 +262,12 @@ end
 function bog.resume_session(id)
   local s = bog.store.sess_load(id)
   if not s then return false end
+  -- the session log when it is ahead of the blob; a corrupt log falls back
+  -- to the blob with a logged line (BSWARM-41, sessionlog.for_resume)
+  if bog.sessionlog and bog.sessionlog.for_resume then
+    local okr, msgs = pcall(bog.sessionlog.for_resume, s.id, s.messages)
+    if okr and type(msgs) == "table" then s.messages = msgs end
+  end
   -- Same session, same model: keep the model's own unsigned reasoning so the
   -- next request can send it back (lua/transcript.lua, keep_unsigned).
   s.messages = require("transcript").reload(s.messages, { keep_unsigned = true })
@@ -1747,20 +1753,45 @@ elseif bog.mode == "serve" then
   -- The job loop (lua/serveloop.lua): inbound prompts and workflow occasions
   -- run one at a time, in arrival order, as a scheduler actor. The in-process
   -- `boggart thread` CLI runs the same loop.
-  local loop = require("serveloop").start{ control = control, triggers = triggers }
-  local shutdown_signals={}
+  -- resume_on_start (BSWARM-55): continue the threads the last drain cut
+  -- off. BOGGART_SERVE_RESUME_ON_START=1 (a service unit sets it).
+  local ros = os.getenv("BOGGART_SERVE_RESUME_ON_START")
+  local resume_on_start = ros == "1" or ros == "true"
+  local serveloop = require("serveloop")
+  local loop = serveloop.start{ control = control, triggers = triggers, resume_on_start = resume_on_start }
+  if loop.resumed and #loop.resumed.queued > 0 then
+    io.write("resumed on start: " .. table.concat(loop.resumed.queued, ", ") .. "\n"); io.flush()
+  end
+  -- SIGTERM/SIGINT drain (BSWARM-55): nothing new starts, the running turn
+  -- is checkpointed and marked interrupted, parked approvals stay parked for
+  -- the next serve; past the drain deadline the stragglers are killed and the
+  -- process exits. A second signal exits at once.
+  local shutdown_signals, drain = {}, nil
+  local function hard_exit()
+    pcall(bog.save_session)
+    pcall(control.stop)
+    os.exit(1)
+  end
   if sys.caps().process_groups then
     local uv=require 'uv'
     for _,name in ipairs{'sigint','sigterm'}do
-      local signal=uv.new_signal();signal:start(name,function()loop:stop()end)
+      local signal=uv.new_signal();signal:start(name,function()
+        if drain then return hard_exit() end
+        io.stderr:write("boggart serve: draining (" .. name .. ")\n")
+        drain = serveloop.drain(loop, control, { reason = "shutdown",
+          on_drain = function() triggers.stop() end, on_timeout = hard_exit })
+        if not drain then loop:stop("shutdown") end
+      end)
       shutdown_signals[#shutdown_signals+1]=signal
     end
   end
   bog.sched.run()
 
+  if drain then drain:cancel() end
   for _,signal in ipairs(shutdown_signals)do signal:stop();signal:close()end
   triggers.stop()
   control.stop()
+  control.draining = nil
   return 0
 
 elseif bog.mode == "thread" then
@@ -1775,6 +1806,15 @@ elseif bog.mode == "tracker" then
   local out, code = require("tracker_cli").run(boggart.args or {})
   io.write(out or "", "\n")
   io.stdout:flush()
+  os.exit(code or 0)
+elseif bog.mode == "servetokens" then
+  -- `boggart serve pair` / `boggart serve tokens [list | rm ID]`
+  -- (lua/servetokens.lua, BMUX-217). Exit 1 on an error, 2 on a usage error.
+  local okc, out, code = pcall(function() return require("servetokens").cli(boggart.args or {}) end)
+  if not okc then out, code = "serve: " .. tostring(out), 1 end
+  local w = (code or 0) == 0 and io.stdout or io.stderr
+  w:write(out or "", "\n")
+  w:flush()
   os.exit(code or 0)
 elseif bog.mode == "config" then
   -- `boggart config ...` (lua/threadconfig.lua, BMUX-215): the defaults a new

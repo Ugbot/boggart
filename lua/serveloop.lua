@@ -58,7 +58,18 @@ function M.start(opts)
   -- Now that jobs are heard: apply what was decided while no serve was up
   -- (approvals.lua queues those as replay jobs).
   pcall(function() require("approvals").recover() end)
-  function h:stop() self.stopping = true end
+  -- serve.resume_on_start (BSWARM-55): threads a drain cut off are continued
+  -- under the same thread ids, now that their jobs are heard.
+  if opts.resume_on_start then
+    local okr, res = pcall(function() return require("threadapi").resume_interrupted({ reason = "shutdown" }) end)
+    h.resumed = okr and res or nil
+    if okr and res and #res.queued > 0 then
+      bog.events.emit("serve:resumed_on_start", { threads = res.queued })
+    end
+  end
+  -- stop(reason): with "shutdown" (a drain, BSWARM-55) the running turn is
+  -- marked interrupted for its thread, not cancelled.
+  function h:stop(reason) self.stopping = true; self.stop_reason = reason end
   function h:done() return self.ended end
 
   local triggers = opts.triggers
@@ -75,6 +86,8 @@ function M.start(opts)
   local perm = require "perm"
   local co = coroutine.create(function()
     while not h.stopping do
+      -- draining (BSWARM-55): no job starts; between jobs the loop ends
+      if h.draining then h.stopping = true; break end
       local job = table.remove(queue, 1)
       if job and control.cancel_requested(job.id) then
         -- cancelled while it waited: never started, still answered
@@ -86,6 +99,11 @@ function M.start(opts)
         bog.events.emit("serve:done", { id = job.id, ok = false, cancelled = true,
                                         text = "", result = "cancelled before it started" })
       elseif job then
+        -- read before serve:running: the thread's interrupted mark goes when
+        -- its next turn starts (threadapi)
+        if not job.workflow_job and not job.replay then
+          job.interrupted = job.interrupted or M.thread_interrupted(job.thread_id) or nil
+        end
         bog.events.emit("serve:running", { id = job.id, text = job.text,
                                            source = job.source, thread_id = job.thread_id })
         control.running_job = job.id
@@ -129,6 +147,13 @@ function M.start(opts)
             -- a resume (BMUX-241) has no prompt: the transcript ends in the
             -- tool result of a call approved after a restart
             if not job.resume then bog.title_session(S, job.text) end
+            -- continuing a turn a shutdown or crash cut off (BSWARM-41):
+            -- every unanswered call is answered by case first, so the
+            -- resume runs nothing again
+            -- (a new prompt to such a thread gets the same answers)
+            if job.interrupted then
+              M.repair_interrupted(S, job.thread_id)
+            end
             -- A thread with its own mode runs under it (BMUX-194, lua/threadmode.lua);
             -- any other job keeps the process state.
             local hooks = require("threadmode").hooks_for(job)
@@ -234,7 +259,12 @@ function M.start(opts)
               pcall(perm.settle, rec)
             end
           end
-          if S then pcall(bog.api.repair_history, S) end
+          -- Stopping (a drain): every call the turn left unanswered is
+          -- answered by case now, while it is known which were running
+          -- (BSWARM-41); a parked one keeps its waitpoint. A cancel heals
+          -- the history as before.
+          if S and h.stopping then pcall(M.repair_interrupted, S, job.thread_id)
+          elseif S then pcall(bog.api.repair_history, S) end
         end
         -- Success, error or cancel: whatever the transcript holds now (at
         -- least the user's message) is stored before anyone is told the turn
@@ -265,6 +295,7 @@ function M.start(opts)
           steer_left, S.inbox = S.inbox, {}
         end
         bog.events.emit("serve:done", { id = job.id, ok = okr == true, cancelled = cancelled or nil,
+                                        interrupted = (cancelled and h.stopping and h.stop_reason) or nil,
                                         thread_id = job.thread_id, steer_left = steer_left,
                                         text = table.concat(out),
                                         result = okr and res or tostring(res) })
@@ -284,6 +315,14 @@ function M.start(opts)
         pcall(require("approvals").replayed, job.replay, false, nil, "stopping")
       end
     end
+    -- Any other job still queued never started: it is answered (its thread's
+    -- turn list says so) rather than dropped without a word (BSWARM-55).
+    for _, job in ipairs(queue) do
+      pcall(control.forget_job, job.id)
+      bog.events.emit("serve:done", { id = job.id, ok = false, cancelled = true,
+        thread_id = job.thread_id, text = "", result = "the serve stopped before this turn started" })
+    end
+    for i = #queue, 1, -1 do queue[i] = nil end
     -- Stopping: a thread push still talking to its remote dies with the
     -- daemon instead of outliving it in its own process group.
     pcall(require("threadops").shutdown)
@@ -292,6 +331,62 @@ function M.start(opts)
   end)
   bog.sched.add(opts.actor or "serve", co)
   return h
+end
+
+-- drain(h, control, opts) -> handle (BSWARM-55): a graceful stop, for
+-- SIGTERM/SIGINT or an update. Nothing new starts (control.draining: every
+-- write route but cancels, answers and /shutdown is 503 "draining"); the
+-- running turn is stopped with what it started, its unanswered calls are
+-- answered by case (a parked approval keeps its waitpoint and is listed again
+-- by the next serve), its thread is marked interrupted with reason
+-- "shutdown", and the session is saved. If the loop has not ended by the
+-- deadline (BOGGART_SERVE_DRAIN_TIMEOUT, default 20 s: every wait has one),
+-- every child process still running is killed and opts.on_timeout runs (boot:
+-- exit). opts.on_drain runs first (boot: stop the triggers).
+function M.drain(h, control, opts)
+  opts = opts or {}
+  if control.draining then return nil, "already draining" end
+  control.draining = true
+  local timeout = seconds("BOGGART_SERVE_DRAIN_TIMEOUT", 20)
+  bog.events.emit("serve:draining", { reason = opts.reason or "shutdown", deadline = os.time() + math.ceil(timeout),
+    running = control.running_job, queued = #h.queue })
+  if opts.on_drain then pcall(opts.on_drain) end
+  local uv = require "uv"
+  local reason = opts.reason or "shutdown"
+  h.draining, h.stop_reason = true, reason
+  -- A running turn may get a grace period to finish on its own
+  -- (BOGGART_SERVE_DRAIN_GRACE seconds, default 0, kept under the deadline);
+  -- with none, or past it, it is stopped. No new job starts either way.
+  local grace = math.min(tonumber(os.getenv("BOGGART_SERVE_DRAIN_GRACE") or "") or 0, timeout / 2)
+  if grace ~= grace or grace < 0 then grace = 0 end
+  local d = { timer = nil, fired = false }
+  if grace > 0 and control.running_job then
+    local g = uv.new_timer()
+    d.grace = g
+    g:start(math.floor(grace * 1000), 0, function()
+      pcall(uv.close, g)
+      if not h.ended then h:stop(reason) end
+    end)
+  else
+    h:stop(reason)
+  end
+  local t = uv.new_timer()
+  d.timer = t
+  t:start(math.floor(timeout * 1000), 0, function()
+    d.fired = true
+    pcall(uv.close, t)
+    if h.ended then return end
+    local okp, proc = pcall(require, "proc")
+    local killed = okp and proc.kill_all and proc.kill_all("sigkill") or 0
+    bog.events.emit("serve:drain_timeout", { killed = killed, waited_s = timeout })
+    if opts.on_timeout then opts.on_timeout() end
+  end)
+  function d:cancel()
+    for _, t2 in ipairs({ self.timer, self.grace }) do
+      if t2 and not uv.is_closing(t2) then pcall(uv.timer_stop, t2); pcall(uv.close, t2) end
+    end
+  end
+  return d
 end
 
 -- Cancel or stop (BMUX-229): drop the turn's actor AND everything it started
@@ -337,6 +432,31 @@ function M.stop_children(actor, why)
     end
   end
   return n
+end
+
+-- thread_interrupted(tid) -> bool: the thread's last turn was cut off
+-- (threadapi marks it; the next turn to start clears it).
+function M.thread_interrupted(tid)
+  if tid == nil then return false end
+  local ok, row = pcall(function() return require("threadstore").get(tid) end)
+  return ok and type(row) == "table" and type(row.meta) == "table" and type(row.meta.interrupted) == "table"
+end
+
+-- repair_interrupted(S, thread_id) -> changed, counts: api.repair_interrupted
+-- with the approval inbox as the judge of which calls are parked.
+function M.repair_interrupted(S, thread_id)
+  local approvals = require "approvals"
+  local changed, counts = bog.api.repair_interrupted(S, {
+    waitpoint = function(name, input)
+      return approvals.waiting_for(name, input, { thread_id = thread_id, session = S and S.id })
+    end,
+  })
+  if changed then pcall(bog.save_session) end
+  if changed and bog.events then
+    bog.events.emit("serve:repaired", { thread_id = thread_id, session = S and S.id,
+      parked = counts.parked, unknown = counts.unknown, not_run = counts.not_run })
+  end
+  return changed, counts
 end
 
 -- Run an approved call that a previous serve process parked (approvals.lua):
@@ -404,7 +524,8 @@ function M.answer_interrupted(sess, row, result)
   end
   for _, b in ipairs(last.content) do
     local u = b.type == "tool_result" and uses[b.tool_use_id]
-    local interrupted = b.pending or (b.is_error and b.content == "[interrupted]")
+    local interrupted = b.pending or (b.is_error and type(b.content) == "string"
+      and b.content:sub(1, 13) == "[interrupted]")
     if u and interrupted and u.name == row.tool
         and approvals.input_hash(u.name, u.input or {}) == row.input_hash then
       b.content, b.is_error, b.pending = tostring(result or ""), nil, nil

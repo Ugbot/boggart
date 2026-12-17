@@ -36,7 +36,12 @@
  * so routing must not be in here. A control plane whose endpoints were compiled
  * in would be a different project's design.
  *
- *   serve.listen{ host=, port=, token=, handler=function(req) ... end } -> srv
+ *   serve.listen{ host=, port=, token=, handler=function(req) ... end,
+ *                 verify=function(bearer) -> id, scope end } -> srv
+ *     verify (optional) is asked only when a bearer is not the listener's own
+ *     token: it answers the id and scope of a scoped, revocable token
+ *     (lua/servetokens.lua, BMUX-217), which reach the handler as req.token_id
+ *     and req.scope; anything else is a 401 here, before any route.
  *   srv:port()                  the bound port (0 asks the OS to choose)
  *   srv:broadcast(event, data)  push one SSE frame to every attached stream
  *   srv:clients()               how many streams are attached
@@ -95,6 +100,7 @@ struct Server {
   union { uv_tcp_t tcp; uv_pipe_t pipe; } io;
   lua_State *L;
   int        handler_ref;
+  int        verify_ref; /* Lua fn(bearer) -> id, scope for scoped tokens (BMUX-217) */
   char      *token;      /* NULL = no auth (loopback only) */
   size_t     token_len;
   char       host[128];
@@ -470,6 +476,7 @@ static void push_request(lua_State *L, Conn *c, Req *r) {
 static void handle_request(Conn *c, Req *r) {
   Server *s = c->srv;
   lua_State *L = s->L;
+  char scoped_id[65]={0}, scoped_scope[17]={0};
 
   /* Compare the actual authority against this listener's bound host/port.
    * A browser Origin, when supplied, must be exactly this HTTP origin. */
@@ -506,8 +513,28 @@ static void handle_request(Conn *c, Req *r) {
 
     }
     if (!bearer || !ct_equal(bearer, strlen(bearer), s->token, s->token_len)) {
-      respond(c, 401, "text/plain; charset=utf-8", "unauthorized\n", 13, NULL);
-      return;
+      /* Not the listener's own token: a scoped, revocable token (BMUX-217)
+       * is checked by the Lua verifier, which holds only their hashes and
+       * compares those in constant time. The bearer goes to that one function
+       * and nowhere else; a verifier error is a plain 401, never echoed. */
+      int scoped_ok=0;
+      size_t blen=bearer ? strlen(bearer) : 0;
+      if (bearer && s->verify_ref!=LUA_NOREF && blen>0 && blen<=256) {
+        int vtop=lua_gettop(L);
+        lua_rawgeti(L,LUA_REGISTRYINDEX,s->verify_ref);
+        lua_pushlstring(L,bearer,blen);
+        if (lua_pcall(L,1,2,0)==LUA_OK && lua_type(L,-2)==LUA_TSTRING && lua_type(L,-1)==LUA_TSTRING) {
+          size_t il=0,sl=0;const char *id=lua_tolstring(L,-2,&il),*sc=lua_tolstring(L,-1,&sl);
+          if (il>0 && il<sizeof scoped_id && sl>0 && sl<sizeof scoped_scope) {
+            memcpy(scoped_id,id,il+1);memcpy(scoped_scope,sc,sl+1);scoped_ok=1;
+          }
+        }
+        lua_settop(L,vtop);
+      }
+      if (!scoped_ok) {
+        respond(c, 401, "text/plain; charset=utf-8", "unauthorized\n", 13, NULL);
+        return;
+      }
     }
   }
 
@@ -519,6 +546,10 @@ static void handle_request(Conn *c, Req *r) {
     return;
   }
   push_request(L, c, r);
+  if (scoped_id[0]) {
+    lua_pushstring(L, scoped_id);    lua_setfield(L, -2, "token_id");
+    lua_pushstring(L, scoped_scope); lua_setfield(L, -2, "scope");
+  }
   if (lua_pcall(L, 1, 3, 0) != LUA_OK) {
     const char *err = lua_tostring(L, -1);
     char msg[512];
@@ -756,6 +787,9 @@ static int l_listen(lua_State *L) {
     return luaL_error(L, "serve.listen: handler must be a function");
   }
   int handler_index=lua_gettop(L);
+  lua_getfield(L, 1, "verify");
+  if (!lua_isnil(L,-1) && !lua_isfunction(L,-1)) return luaL_error(L,"serve.listen: verify must be a function");
+  int verify_index=lua_isfunction(L,-1) ? lua_gettop(L) : 0;
 
   /* the loop, materialised the same way every other module does it */
   lua_getglobal(L, "require");
@@ -774,10 +808,12 @@ static int l_listen(lua_State *L) {
   luaL_setmetatable(L,SERVER_MT);
   Server *s=calloc(1,sizeof *s);if(!s)return luaL_error(L,"server allocation failed");
   owner->native=s;s->lock_fd=-1;lua_rawgeti(L,LUA_REGISTRYINDEX,LUA_RIDX_MAINTHREAD);s->L=lua_tothread(L,-1);lua_pop(L,1);
-  s->handler_ref=LUA_NOREF;s->loop=loop;s->body_limit=(size_t)body_limit;
+  s->handler_ref=LUA_NOREF;s->verify_ref=LUA_NOREF;s->loop=loop;s->body_limit=(size_t)body_limit;
   s->unix_socket=pathbuf[0]!=0;memcpy(s->socket_path,pathbuf,strlen(pathbuf)+1);
   s->next=servers;servers=s;
   lua_pushvalue(L,handler_index);s->handler_ref=luaL_ref(L,LUA_REGISTRYINDEX);
+  s->verify_ref=LUA_NOREF;
+  if(verify_index){lua_pushvalue(L,verify_index);s->verify_ref=luaL_ref(L,LUA_REGISTRYINDEX);}
   lua_pushboolean(L,1);lua_rawsetp(L,LUA_REGISTRYINDEX,&server_started);
   snprintf(s->host,sizeof(s->host),"%s",hostbuf);
   if (tokbuf[0]) {
@@ -870,6 +906,7 @@ static void stop_server(Server *s,lua_State *L) {
   unlock_socket(s);
   if(s->initialized && !uv_is_closing((uv_handle_t *)server_stream(s)))uv_close((uv_handle_t *)server_stream(s),on_server_closed);
   if(s->handler_ref!=LUA_NOREF){luaL_unref(L,LUA_REGISTRYINDEX,s->handler_ref);s->handler_ref=LUA_NOREF;}
+  if(s->verify_ref!=LUA_NOREF){luaL_unref(L,LUA_REGISTRYINDEX,s->verify_ref);s->verify_ref=LUA_NOREF;}
   free(s->token);s->token=NULL;
 }
 

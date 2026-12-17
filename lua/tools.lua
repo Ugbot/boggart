@@ -1819,6 +1819,13 @@ require("invoke").bind(M,descriptor,function(name,args)
 end,format_result)
 function M.run(name,input) return require("invoke").string(nil,name,input,{registry=M}) end
 M.call=M.run
+-- effect_of(name) -> "read" | "pure" | "write" | "unknown": the registered
+-- effect of a tool, from trusted registration only (never its arguments).
+-- An unknown tool is "unknown", which callers treat as an effect.
+function M.effect_of(name)
+  local ok,d=pcall(descriptor,name)
+  return ok and d and d.effect or "unknown"
+end
 -- Explicit host adaptation stays scoped to this tools generation. Loading a
 -- candidate module never publishes capabilities into the live registry.
 function M.capability(name,version,metadata)

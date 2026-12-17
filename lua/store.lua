@@ -1111,6 +1111,32 @@ function M.sess_load(id)
   return s
 end
 
+-- sess_interrupted(rows) -> {[id] = reason}: which of these sessions were cut
+-- off (BSWARM-41): their thread is marked interrupted (reason "shutdown" or
+-- "crash"), or their transcript holds a tool call checkpointed as running
+-- ("running"). One query each, by id; no transcript is decoded.
+function M.sess_interrupted(rows)
+  local out, ids = {}, {}
+  for _, r in ipairs(rows or {}) do if r.id ~= nil then ids[#ids + 1] = r.id end end
+  if #ids == 0 then return out end
+  local marks = table.concat((function() local t = {} for i = 1, #ids do t[i] = "?" end return t end)(), ",")
+  local okp, pend = pcall(function()
+    return bog.db:query("SELECT id FROM sessions WHERE id IN (" .. marks
+      .. ") AND messages LIKE '%\"pending\":true%'", ids)
+  end)
+  for _, r in ipairs(okp and pend or {}) do out[r.id] = "running" end
+  local okt, th = pcall(function()
+    return bog.db:query("SELECT session_id, meta FROM threads WHERE session_id IN (" .. marks
+      .. ") AND meta LIKE '%\"interrupted\"%'", ids)
+  end)
+  for _, r in ipairs(okt and th or {}) do
+    local okj, m = pcall(json.decode, r.meta or "")
+    local i = okj and type(m) == "table" and type(m.interrupted) == "table" and m.interrupted
+    if i then out[r.session_id] = tostring(i.reason or "interrupted") end
+  end
+  return out
+end
+
 -- Recent chats for a project: its own, then global's underneath -- the same
 -- own-first rule memory follows, so the recents list matches what the agent
 -- can actually see.

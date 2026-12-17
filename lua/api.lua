@@ -2352,6 +2352,106 @@ function M.repair_history(sess)
   return changed
 end
 
+-- ---- resuming an interrupted turn, by case (BSWARM-41) ----------------------
+-- A turn a shutdown or a crash cut off leaves tool calls without a real
+-- answer: a `pending` intent block (the call had started) or no block at all
+-- (it never started). Before the model is asked again each one is answered
+-- for what it is, and none is run again:
+--
+--   parked     the call waits as an approval (a durable waitpoint): it runs
+--              once if approved (approvals.lua replays it and puts the real
+--              result here, serveloop.answer_interrupted)
+--   unknown    it had started and its tool has an effect (write, bash, an
+--              unknown tool): it may have half happened
+--   not run    it never started, or it was a read: nothing happened
+--
+-- Every text starts "[interrupted]", the marker the rest of the core knows.
+M.INTERRUPTED = {
+  parked = "[interrupted] parked for approval %s: it runs once if approved; do not repeat it",
+  unknown = "[interrupted] outcome unknown: this call was running when the turn was cut off "
+    .. "and may have partly happened; check its effect before repeating it",
+  not_run = "[interrupted] not executed",
+}
+
+local function effect_of(name)
+  local tools = bog and bog.tools
+  if tools and tools.effect_of then
+    local ok, e = pcall(tools.effect_of, name)
+    if ok and type(e) == "string" then return e end
+  end
+  return "unknown"
+end
+
+-- repair_interrupted(sess, opts) -> changed, counts{parked, unknown, not_run}
+-- opts.waitpoint(name, input) -> approval id | nil: the call is parked.
+function M.repair_interrupted(sess, opts)
+  opts = opts or {}
+  local msgs = sess and sess.messages
+  local counts = { parked = 0, unknown = 0, not_run = 0 }
+  if type(msgs) ~= "table" then return false, counts end
+  local changed = false
+  local function answer(use, started)
+    local wp
+    if opts.waitpoint and use.name then
+      local okw, id = pcall(opts.waitpoint, use.name, use.input or {})
+      if okw then wp = id end
+    end
+    if type(wp) == "string" or type(wp) == "number" then
+      counts.parked = counts.parked + 1
+      return M.INTERRUPTED.parked:format(tostring(wp))
+    end
+    local e = effect_of(use.name)
+    if started and e ~= "read" and e ~= "pure" then
+      counts.unknown = counts.unknown + 1
+      return M.INTERRUPTED.unknown
+    end
+    counts.not_run = counts.not_run + 1
+    return M.INTERRUPTED.not_run
+  end
+  local i = 1
+  while i <= #msgs do
+    local m = msgs[i]
+    if m.role == "assistant" and type(m.content) == "table" then
+      local uses = {}
+      for _, b in ipairs(m.content) do
+        if b.type == "tool_use" and b.id ~= nil then uses[#uses + 1] = b end
+      end
+      if #uses > 0 then
+        local nxt = msgs[i + 1]
+        if not (nxt and nxt.role == "user") then
+          nxt = { role = "user", content = {} }
+          table.insert(msgs, i + 1, nxt)
+        elseif type(nxt.content) ~= "table" then
+          local text = nxt.content
+          nxt.content = {}
+          if type(text) == "string" and text ~= "" then nxt.content[1] = { type = "text", text = text } end
+        end
+        local by_id = {}
+        for _, b in ipairs(nxt.content) do
+          if b.type == "tool_result" and b.tool_use_id ~= nil then by_id[b.tool_use_id] = b end
+        end
+        local missing = {}
+        for _, u in ipairs(uses) do
+          local r = by_id[u.id]
+          if r and r.pending then
+            r.content, r.is_error, r.pending = answer(u, true), true, nil
+            changed = true
+          elseif not r then
+            missing[#missing + 1] = { type = "tool_result", tool_use_id = u.id,
+              content = answer(u, false), is_error = true }
+          end
+        end
+        -- results go before any text in the message, in call order
+        for k = #missing, 1, -1 do table.insert(nxt.content, 1, missing[k]) end
+        if #missing > 0 then changed = true end
+      end
+    end
+    i = i + 1
+  end
+  if M.repair_history(sess) then changed = true end
+  return changed, counts
+end
+
 -- Append a user turn, merging into a trailing user message rather than creating
 -- two user messages in a row (which the API rejects). Used for the opening
 -- prompt and for mid-turn injected input alike, so both keep role alternation.

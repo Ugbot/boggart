@@ -1,0 +1,166 @@
+-- serve_drain.lua -- a graceful serve drain on SIGTERM (BSWARM-55) over the
+-- real daemon (TCP, stand-in model, process mode auto):
+--
+--   A. a thread's turn is running a bash child (it counts its runs, then
+--      sleeps); SIGTERM with BOGGART_SERVE_DRAIN_GRACE=3. While it drains,
+--      POST /prompt and POST /threads/<id>/prompt answer 503 "draining" and
+--      GET still answers (#6178). The serve exits within 25 s, the child is
+--      gone, the turn is stored "interrupted" with reason "shutdown" and the
+--      transcript answers the call "outcome unknown" (#6177). A restart with
+--      BOGGART_SERVE_RESUME_ON_START=1 continues that thread under the same
+--      id, without running the call again (#6178).
+--   B. a thread in mode smart parks an approval for a write; SIGTERM exits
+--      within 25 s, the thread is interrupted (shutdown), and after a restart
+--      the approval is listed again and the thread is not resumed past it
+--      (#6177); approving it runs the write once and resumes the turn.
+local json = require("json")
+local F = dofile("tests/serve_fixture.lua")("serve_drain")
+local q = F.q
+
+local function alive(pid) return pid and os.execute(string.format("kill -0 %d 2>/dev/null", pid)) end
+
+-- SIGTERM, then the seconds until the process is gone (nil past 40 s)
+local function term_and_time()
+  local pid = F.pid
+  local t0 = require("uv").hrtime()
+  os.execute(string.format("kill -TERM %d 2>/dev/null", pid))
+  local waited = 0
+  while waited < 400 and alive(pid) do F.sleep(0.1); waited = waited + 1 end
+  local secs = (require("uv").hrtime() - t0) / 1e9
+  if alive(pid) then os.execute(string.format("kill -KILL %d 2>/dev/null", pid)); F.pid = nil; return nil end
+  F.pid = nil
+  return secs
+end
+
+local function restart(extra)
+  os.rename(F.out, F.out .. "." .. tostring(os.time()) .. math.random(1000))
+  local env = F.env
+  if extra then F.env = F.env .. " " .. extra end
+  local okc = F.start_serve()
+  F.env = env
+  return okc
+end
+
+local function stored(tid)
+  local out = F.eval(string.format([[
+local r = require("threadstore").get(%q)
+io.write("ROW", require("json").encode(r and r.meta or {}), "\n")]], tid))
+  local j = out:match("ROW(%b{})")
+  local okj, meta = pcall(json.decode, j or "")
+  return okj and meta or {}
+end
+
+local function body()
+  local count = F.root .. "/count.txt"
+  local wfile = "drained.txt"
+  F.start_model({ routes = {
+    { match = "slow A", replies = {
+      { tool_use = { id = "toolu_a", name = "bash", input = { command = "echo run >> " .. count .. "; sleep 45.0718" } } },
+      { text = "A continued after the drain" } } },
+    { match = "write B", replies = {
+      { tool_use = { id = "toolu_b", name = "write", input = { path = wfile, content = "approved\n" } } },
+      { text = "B continued after the approval" } } },
+  }, default = { { text = "done" } } })
+  F.env = F.env .. " BOGGART_PERM_MODE=auto BOGGART_SERVE_DRAIN_GRACE=3 BOGGART_SERVE_PARK_TIMEOUT=600"
+  if not F.start_serve() then return end
+
+  -- A: a running bash child
+  local s, b = F.http("POST", "/threads", { repo = F.repo, title = "A" })
+  F.eq(s, 201, "open A")
+  local A = type(b) == "table" and b.thread and b.thread.id
+  if not A then return end
+  F.eq((F.http("POST", "/threads/" .. A .. "/prompt", { text = "slow A" })), 202, "prompt A")
+  F.ck(F.wait_for(function() return (F.read(count) or ""):find("run") end, 600), "A's bash child started")
+  local pid = F.pid
+  local t0 = require("uv").hrtime()
+  os.execute(string.format("kill -TERM %d 2>/dev/null", pid))
+  F.sleep(0.4)
+  s, b = F.http("POST", "/prompt", { text = "late" })
+  F.eq(s, 503, "POST /prompt while draining -> 503")
+  F.eq(type(b) == "table" and b.error, "draining", "the error says draining")
+  s = F.http("POST", "/threads/" .. A .. "/prompt", { text = "late too" })
+  F.eq(s, 503, "a thread prompt while draining -> 503")
+  s = F.http("GET", "/threads")
+  F.eq(s, 200, "GET still answers while draining")
+  local waited = 0
+  while waited < 400 and alive(pid) do F.sleep(0.1); waited = waited + 1 end
+  local secs = (require("uv").hrtime() - t0) / 1e9
+  F.ck(not alive(pid), "the serve exited")
+  if alive(pid) then os.execute(string.format("kill -KILL %d", pid)) end
+  F.pid = nil
+  F.ck(secs < 25, string.format("it exited within 25 s (%.1f s)", secs))
+  local left = F.sh("pgrep -f 'sleep 45.0718' 2>/dev/null")
+  F.ck(not left:find("%d"), "the turn's child process is gone [" .. F.oneline(left) .. "]")
+  F.sh("pkill -f 'sleep 45.0718' 2>/dev/null")
+  local meta = stored(A)
+  F.eq(type(meta.interrupted) == "table" and meta.interrupted.reason, "shutdown", "A is marked interrupted, reason shutdown")
+  local rt = type(meta.recent_turns) == "table" and meta.recent_turns[#meta.recent_turns] or {}
+  F.eq(rt.state, "interrupted", "A's turn is stored interrupted")
+  F.eq(rt.reason, "shutdown", "with reason shutdown")
+  F.ck(F.read(F.out):find("draining", 1, true), "the serve said it was draining")
+
+  -- resume_on_start: same thread id, continued, the call not run again
+  local nreq = select(2, (F.read(F.reqlog) or ""):gsub("\n", ""))
+  if not restart("BOGGART_SERVE_RESUME_ON_START=1") then return end
+  F.ck((F.read(F.out) or ""):find("resumed on start: " .. A, 1, true), "the serve resumed A on start")
+  local fin = F.wait_for(function()
+    local s2, b2 = F.http("GET", "/threads/" .. A)
+    local t2 = type(b2) == "table" and (b2.thread or b2) or {}
+    return s2 == 200 and t2.active_turn == json.null and t2.interrupted == json.null and t2
+  end, 600)
+  F.ck(fin, "A's continuation ran to the end under the same id")
+  local lines = {}
+  for l in (F.read(F.reqlog) or ""):gmatch("[^\n]+") do lines[#lines + 1] = l end
+  F.ck(#lines > nreq, "the continuation asked the model")
+  local last = lines[#lines] or ""
+  F.ck(last:find("outcome unknown", 1, true) and last:find("toolu_a", 1, true),
+    "A's cut-off call reached the model as 'outcome unknown'")
+  F.eq(select(2, (F.read(count) or ""):gsub("run", "")), 1, "A's call was not run again")
+
+  -- B: a parked approval survives the drain
+  s, b = F.http("POST", "/threads", { repo = F.repo, title = "B", mode = "smart" })
+  F.eq(s, 201, "open B in mode smart")
+  local B = type(b) == "table" and b.thread and b.thread.id
+  if not B then return end
+  F.eq((F.http("POST", "/threads/" .. B .. "/prompt", { text = "write B" })), 202, "prompt B")
+  local item = F.wait_for(function()
+    local s2, b2 = F.http("GET", "/approvals")
+    for _, it in ipairs(type(b2) == "table" and b2.approvals or b2.items or {}) do
+      if it.thread_id == B then return it end
+    end
+  end, 600)
+  F.ck(item, "B parked an approval")
+  secs = term_and_time()
+  F.ck(secs and secs < 25, string.format("with a parked approval it exited within 25 s (%s)", tostring(secs)))
+  meta = stored(B)
+  F.eq(type(meta.interrupted) == "table" and meta.interrupted.reason, "shutdown", "B is marked interrupted, reason shutdown")
+  if not restart("BOGGART_SERVE_RESUME_ON_START=1") then return end
+  local again = F.wait_for(function()
+    local s2, b2 = F.http("GET", "/approvals")
+    for _, it in ipairs(type(b2) == "table" and (b2.approvals or b2.items) or {}) do
+      if it.thread_id == B then return it end
+    end
+  end, 100)
+  F.ck(again, "the approval is listed after the restart")
+  s, b = F.http("GET", "/threads/" .. B)
+  local tb = type(b) == "table" and (b.thread or b) or {}
+  F.ck(type(tb.interrupted) == "table" and tb.active_turn == json.null,
+    "B is not resumed past its approval [" .. F.oneline(json.encode(tb.interrupted)) .. "]")
+  if again then
+    s, b = F.http("POST", "/approvals/" .. again.id, { decision = "allow" })
+    F.ck(s == 200 or s == 202, "approve it (" .. tostring(s) .. " " .. F.oneline(json.encode(b)) .. ")")
+    local wt = tb.cwd and (tb.cwd .. "/" .. wfile)
+    F.ck(F.wait_for(function() return wt and F.read(wt) == "approved\n" end, 600), "the approved write ran")
+    local resumed = F.wait_for(function()
+      local hit
+      for l in (F.read(F.reqlog) or ""):gmatch("[^\n]+") do
+        if l:find("toolu_b", 1, true) and l:find('"tool_result"', 1, true) then hit = l end
+      end
+      return hit
+    end, 600)
+    F.ck(resumed and not resumed:find("parked for approval", 1, true),
+      "B's turn resumed with the write's real result")
+  end
+end
+
+F.finish(xpcall(body, debug.traceback))

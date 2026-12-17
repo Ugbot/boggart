@@ -633,6 +633,23 @@ function M.recover(opts)
 end
 
 -- Test access.
+-- waiting_for(name, input, ctx) -> request id | nil: the call is parked as a
+-- pending waitpoint (any owner) for ctx.thread_id or ctx.session. Used when an
+-- interrupted turn is repaired (BSWARM-41): such a call is left for its
+-- approval, never answered "outcome unknown" and never run twice.
+function M.waiting_for(name, input, ctx)
+  ctx = ctx or {}
+  local h = M.input_hash(name, input or {})
+  for _, row in ipairs(wp.list()) do
+    if (row.state or "pending") == "pending" and row.tool == name and row.input_hash == h then
+      local same = (ctx.thread_id ~= nil and row.thread_id == ctx.thread_id)
+        or (ctx.session ~= nil and row.session ~= nil and tostring(row.session) == tostring(ctx.session))
+      if same then return row.request_id end
+    end
+  end
+  return nil
+end
+
 function M.orphans() return orphans end
 -- Tests only: the replay hook (nil: this process has no serve loop).
 function M.set_replayer(fn) enqueue_replay = fn end

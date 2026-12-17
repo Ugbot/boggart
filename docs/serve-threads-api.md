@@ -35,6 +35,24 @@ breaking change gets a new version string, documented here.
   `boggart thread` sends that token only to the same loopback host and port
   (docs/thread-cli.md). On a unix socket the socket's directory permissions are the
   auth.
+- Scoped, revocable tokens (BMUX-217). `boggart serve pair [--scope read|write]
+  [--ttl S] [--label T] [--url U]` prints a one-time link,
+  `http://host:port/#pair=<code>` (the code is in the fragment, which never
+  reaches a server or its logs). A client redeems it once with `POST /pair`
+  and the code as its bearer, and gets `{token, id, scope}` back; the code is
+  then gone (a second use is `401`) and it expires after `--ttl` seconds
+  (default 600). A `read` token may only `GET`/`HEAD` (anything else is
+  `403`); a `write` token may also write but not change a permission mode
+  (`403`, like any scoped client); a pairing code opens nothing but
+  `POST /pair`. `boggart serve tokens [list] [--json]` lists ids and scopes,
+  never a secret, and `boggart serve tokens rm <id>` revokes one: its next
+  request is `401`, other tokens keep working. Tokens are kept in
+  `$BOGGART_HOME/serve/tokens.json` (0600) as SHA-256 hashes, compared in
+  constant time, read again on every scoped request, and never logged. They
+  work on any listener of that home that has a token of its own.
+- While a serve drains (SIGTERM or SIGINT, BSWARM-55) every write answers
+  `503 {"error": "draining"}` except cancels, approval and question answers;
+  `GET` still answers.
 - Requests and responses are JSON (`content-type: application/json`). A body
   that is not a JSON object gets `400`.
 - Errors always look like `{"error": "<message>", "code": "<code>"}`:
@@ -170,7 +188,8 @@ dot segment gets `400`, never a file or another route.
 
 A turn object is `{id, thread_id, state, queued_at, started_at?, ended_at?, ok?,
 error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
-`failed` or `cancelled`. A turn's id is the serve job id.
+`failed`, `cancelled` or `interrupted` (cut off by a drain or a crash, with
+`reason` `shutdown` or `crash`; BSWARM-41/55). A turn's id is the serve job id.
 
 ## Routes
 
@@ -216,7 +235,9 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | POST | `/threads/:id/comments` | `{path, line, side?, text}` | 201 `{api, comment, pending}` |
 | DELETE | `/threads/:id/comments/:cid` | | 200 `{api, deleted, pending}` |
 | POST | `/threads/:id/comments/send` | `{text?, approvals?}` | 202 `{accepted, id, turn, thread_id, sent}` |
-| POST | `/threads/:id/resume` | | 200 `{api, thread, sid, turns}` |
+| POST | `/threads/:id/resume` | `{continue?}` | 200 `{api, thread, sid, turns, turn, continued, waiting?}` |
+| GET | `/threads/interrupted` | | 200 `{api, threads}`: threads a shutdown or crash cut off, newest first |
+| POST | `/pair` | `{label?}` (bearer: a pairing code) | 201 `{token, id, scope}` |
 | GET | `/threads/:id/files/<path>` | `?max_bytes=` | 200 `{api, path, patch, truncated, thread_id}` |
 | GET | `/threads/:id/approvals` | | 200 `{api, thread_id, approvals:[ask]}` |
 | POST | `/threads/:id/approvals/:request_id` | `{decision: "approve"\|"deny"}` | 200 `{api, request_id, decision}` |
@@ -859,6 +880,23 @@ the same answer as an op (kind `diff`): every git step runs as a child process
 with a deadline on a background actor, so other requests are served while it
 runs. It is allowed during a turn. The newest 20 diff results are kept.
 
+A turn a shutdown or a crash cut off (BSWARM-41) leaves the thread with
+`interrupted: {reason, at, turn}` (`reason` is `shutdown` after a drain,
+`crash` when a serve found the row still running at start) and the turn in
+`recent_turns` with state `interrupted` and that `reason`. `POST
+/threads/:id/resume` on such a thread also continues the turn (`continued:
+true`, `turn`), unless the body says `{"continue": false}` or the thread waits
+on an approval (`waiting: "approval"`: approving it runs the call and resumes
+the turn). Before the model is asked again every tool call the transcript left
+unanswered is answered by case, and none is run again: a call parked as an
+approval is "parked for approval <id>", a call that was running and has an
+effect (write, edit, bash, an unknown tool) is "outcome unknown: ... check its
+effect before repeating it", a read or a call that never started is "not
+executed". A new prompt to an interrupted thread gets the same answers. A
+session whose entry log is ahead of its stored transcript is resumed from the
+log; a log the strict reducer refuses falls back to the stored transcript with
+one logged line. The REPL's `/resume` lists interrupted sessions first.
+
 `POST /threads/:id/resume` picks a thread back up after a restart or from the
 archive: an archived thread is unarchived, then its session is resumed, its
 worktree entered and its lease taken, as before its first turn. It refuses
@@ -1194,6 +1232,21 @@ row. Pending approval asks are waitpoints in the store and are listed again
 logs are in memory: they start empty under a new `epoch`. A client that
 attaches after a restart reads a thread's transcript from `history`; the live
 feed only carries what happens next.
+
+### Drain (BSWARM-55)
+
+SIGTERM or SIGINT drains the serve instead of dropping it: `serve:draining`
+goes out, nothing new starts (writes are `503 draining`, the triggers stop),
+the running turn gets `BOGGART_SERVE_DRAIN_GRACE` seconds (default 0) to end
+on its own and is then stopped with every sub-agent and child process it
+started. Its unanswered calls are answered by case (above), a parked approval
+keeps its waitpoint and is listed again by the next serve, the session is
+saved and the thread is marked interrupted with reason `shutdown`. A queued
+turn that never started ends `cancelled`. The process exits when that is done;
+past `BOGGART_SERVE_DRAIN_TIMEOUT` seconds (default 20) it kills any child
+process still running and exits anyway. A second signal exits at once.
+With `BOGGART_SERVE_RESUME_ON_START=1` the next serve continues each thread a drain cut off, under the same thread
+id, except one waiting on an approval.
 
 ## Limits in threads/1
 
