@@ -218,5 +218,19 @@ do
     and all:find('PR #7 merged', 1, true), 'turn pane: PR status, fix sent and merged lines: ' .. all)
 end
 
+-- a thread from a ticket (BMUX-167) or an issue (BMUX-202): the key and the
+-- issue number lead its badges
+do
+  local tr = View.rows({ { id = 't_dddd', title = 'Fix the login flow', state = 'draft', branch = 't-1-fix-the-login-flow',
+    pending_approvals = 0, task_key = 'T-1', issue = { number = 12, url = 'https://github.com/o/r/issues/12' } },
+    { id = 't_eeee', title = 'x', state = 'draft', branch = 'y', pending_approvals = 0, task_key = 'T-\27[2J9' } })
+  eq(tr[1].task_key, 'T-1', 'task_key on the row')
+  eq(tr[1].issue, 12, 'issue number on the row')
+  eq(table.concat(tr[1].badges, ' '), 'T-1 #12', 'badges: ticket key, then its issue')
+  ck(View.row_text(tr[1], 40):find('T-1 #12', 1, true), 'the row shows the ticket: ' .. View.row_text(tr[1], 40))
+  ck(not tr[2].task_key:find('\27', 1, true), 'control bytes are stripped from a task key')
+  eq(View.clean_text('a\nb\27c'), 'a b?c', 'clean_text: one line, no control bytes')
+end
+
 if fails > 0 then io.write('bmux_threadview: ', fails, ' failure(s)\n'); os.exit(1) end
 io.write('bmux_threadview: ok\n')

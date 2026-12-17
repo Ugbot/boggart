@@ -19,6 +19,9 @@ local function str(v) return type(v) == "string" and v or nil end
 local function num(v) return type(v) == "number" and v or nil end
 -- Control bytes never reach the canvas from server text.
 local function clean(s) return (tostring(s or ""):gsub("[%z\1-\8\11-\31\127]", "?")) end
+-- text from the server (a ticket title, a key) made safe to paint: one line,
+-- no control bytes (BMUX-167)
+function M.clean_text(s) return (clean(type(s) == "string" and s or ""):gsub("\n", " ")) end
 
 M.GLYPH = { draft = ".", running = "*", idle = " ", waiting = "?", done = "=", archived = "a", removed = "x",
   landed = "L", setup_failed = "!" }
@@ -98,10 +101,15 @@ function M.rows(threads)
         mode = str(t.perm_mode), effective_mode = str(t.effective_mode),
         plan = type(t.plan) == "table" and str(t.plan.state) or nil,
         questions = math.tointeger(num(t.pending_questions) or 0) or 0,
+        -- the ticket the thread started from (BMUX-167), its issue (BMUX-202)
+        task_key = str(t.task_key) and clean(t.task_key):sub(1, 32) or nil,
+        issue = type(t.issue) == "table" and math.tointeger(num(t.issue.number)) or nil,
       }
       local state = row.turn == "running" and "running" or row.turn == "queued" and "queued" or row.state
       row.glyph = M.GLYPH[state] or (state == "queued" and "~") or " "
       local b = {}
+      if row.task_key then b[#b + 1] = row.task_key end
+      if row.issue then b[#b + 1] = "#" .. row.issue end
       if row.turn then b[#b + 1] = row.turn end
       if row.op then b[#b + 1] = row.op .. "..." end
       if row.pending > 0 then b[#b + 1] = "!" .. row.pending end

@@ -140,6 +140,7 @@ ask.
 | `y` / `N` | Accept the proposed plan (back to the earlier mode; a turn carries it out) / reject it |
 | `?` | Answer the agent's open question: a letter picks an option, words answer in your own words |
 | `I` | Open the approval inbox: every pending ask across threads, serve jobs and Fleet agents |
+| `T` | Start a thread from a tracker ticket: pick one of the open tickets (`/` filters by title), give the repository, and the thread opens on `<key>-<slug>` with the ticket as its seed (Enter opens it, `s` opens it and sends the ticket as the first turn). The row shows the key |
 | `i` | Cancel the thread's queued or running turn |
 | Tab / `d` | Cycle turn, diff and turns; `d` reloads the diff |
 | `t` | Turns: the thread's per-turn checkpoints, newest selected |

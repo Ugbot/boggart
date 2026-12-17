@@ -41,6 +41,21 @@ end
 function Client:list(callback, view) return self:request('GET', '/threads?view=' .. (view or 'active'), nil, callback) end
 function Client:get(id, callback) if need(id, callback) then return self:request('GET', '/threads/' .. id, nil, callback) end end
 function Client:create(fields, callback) return self:request('POST', '/threads', fields, callback) end
+-- the tracker's tickets for the ticket picker (BMUX-167, read-only); a POST
+-- /threads {pr|issue} answers with an op, read at GET /threads/open/<op>
+local function qesc(s) return (tostring(s):gsub('[^%w%-%._~]', function(c) return string.format('%%%02X', c:byte()) end)) end
+function Client:tasks(filter, callback)
+  local parts = { 'open=1' }
+  if type(filter) == 'table' then
+    if type(filter.q) == 'string' and filter.q ~= '' then parts[#parts + 1] = 'q=' .. qesc(filter.q) end
+    if type(filter.project) == 'string' and filter.project ~= '' then parts[#parts + 1] = 'project=' .. qesc(filter.project) end
+  end
+  return self:request('GET', '/tracker/tasks?' .. table.concat(parts, '&') .. '&limit=200', nil, callback)
+end
+function Client:open_op(op, callback)
+  if type(op) ~= 'string' or not op:match('^[%w_]+$') then callback({ kind = 'request', message = 'invalid op id' }); return end
+  return self:request('GET', '/threads/open/' .. op, nil, callback)
+end
 function Client:prompt(id, text, callback, approvals)
   if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/prompt', { text = text, approvals = approvals or 'park' }, callback) end
 end

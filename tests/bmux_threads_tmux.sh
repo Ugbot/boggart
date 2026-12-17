@@ -11,7 +11,8 @@
 # A second turn writes second.txt and commits it locally; the diff panel's
 # modes are walked (branch, uncommitted, turn 2 and turn 1, the two commits,
 # find, a turn opened from the turn list); t opens the turn list, [ picks turn 1, R reverts (y, then a typed yes for the unpushed
-# commit) and second.txt is gone.
+# commit) and second.txt is gone. Last, T opens the ticket picker and a
+# thread starts from tracker ticket T-1 on t-1-<slug> (BMUX-167).
 #
 # usage: tests/bmux_threads_tmux.sh <boggart binary>   (run from the source root)
 # Exits 77 when tmux, git or python3 is missing. Everything it starts runs
@@ -184,6 +185,10 @@ wait_for "approval: write" 30
 keys a
 wait_for "made second" 30
 [ -f "$WT/second.txt" ] || fail "the second turn did not write second.txt"
+# the reply shows before the turn ends: wait for turn 2's checkpoint, or the
+# files written below land in it and "turn 2: 1 file" never shows
+n=0; until git -C "$WT" rev-parse -q --verify "refs/boggart/$(basename "$WT")/turn-2" >/dev/null || [ $n -ge 200 ]; do
+  sleep 0.1; n=$((n+1)); done
 git -C "$WT" add -A && git -C "$WT" -c commit.gpgsign=false commit -q -m "local only" || fail "local commit"
 
 # the diff panel's modes (BMUX-192): branch, uncommitted, turn (exact per
@@ -262,6 +267,34 @@ git -C "$ROOT/repo" rev-parse --verify -q "refs/heads/$BR" >/dev/null || fail "r
 TID=$(basename "$WT")
 [ "$(git -C "$ROOT/repo" show "refs/boggart/$TID/final:scratch.txt")" = scratch ] \
   || fail "the final checkpoint does not hold the discarded file"
+
+# a thread from a ticket (BMUX-167): T lists the tracker's open tickets, /
+# filters them, Enter asks for the repository (empty here: bmux restarted and
+# the last thread is gone) and opens the thread on t-1-<slug>; the row
+# carries the key
+cat > "$ROOT/seed.lua" <<'LUA'
+if not bog.db then bog.store.open() end
+local tc = require("tracker_core")
+assert(not tostring(tc.native{ noun = "project", action = "create", key = "T", name = "Test" }):find("^Error"))
+assert(not tostring(tc.native{ noun = "task", action = "create", project = "T", title = "Fix the login flow" }):find("^Error"))
+assert(not tostring(tc.native{ noun = "criteria", action = "add", key = "T-1", text = "login opens the form" }):find("^Error"))
+assert(not tostring(tc.native{ noun = "task", action = "create", project = "T", title = "Other ticket" }):find("^Error"))
+LUA
+( cd "$ROOT" && env HOME="$ROOT/home" BOGGART_HOME="$ROOT/home/.boggart" "$BIN" --eval "$ROOT/seed.lua" < /dev/null ) \
+  >> "$ROOT/seed.log" 2>&1 || fail "could not seed the tracker: $(cat "$ROOT/seed.log")"
+keys T; wait_for "Start a thread from a ticket"
+wait_for "T-1        open        Fix the login flow"
+wait_for "T-2        open        Other ticket"
+keys "/"; wait_for "Tickets: title contains"
+text "login"; keys Enter
+wait_for "/login"
+screen | grep -qF "Other ticket" && fail "the ticket filter kept a ticket that does not match"
+keys Enter; wait_for "Thread for T-1: repository"
+text "$ROOT/repo"; keys Enter
+wait_for "t-1-fix-the-login-flow" 30
+wait_for "T-1 +0 -0" 30
+git -C "$ROOT/repo" rev-parse --verify -q refs/heads/t-1-fix-the-login-flow >/dev/null || fail "no t-1 branch"
+[ -n "${T3_SHOW:-}" ] && screen
 
 # close Threads, detach
 keys q; wait_for "Ctrl-B commands"

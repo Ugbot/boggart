@@ -555,6 +555,94 @@ function UI:new_thread()
   end)
 end
 
+-- ---- start a thread from a ticket (BMUX-167) -----------------------------------------
+-- T lists the tracker's open tickets (GET /tracker/tasks, read-only); j/k
+-- pick, / filters by title, Enter asks for the repository and opens the
+-- thread with POST /threads {task_key, repo}: its branch is <key>-<slug> and
+-- its first prompt the ticket (sent with p, or s here to send it at once).
+function UI:load_tickets()
+  if not self.client then return end
+  local pk = self.picker
+  pk.loading = true
+  self.client:tasks({ q = pk.filter }, function(why, value)
+    if self.closed or self.picker ~= pk then return end
+    pk.loading = false
+    if why then pk.error = problem_text(why); pk.tasks = {}
+    else
+      pk.error = nil
+      pk.tasks = type(value) == 'table' and type(value.tasks) == 'table' and value.tasks or {}
+      pk.index = math.max(1, math.min(pk.index, #pk.tasks))
+    end
+    self:dirty()
+  end)
+end
+
+function UI:ticket_picker()
+  self:start()
+  self.picker = { tasks = {}, index = 1, filter = '' }
+  self.message = nil
+  self:load_tickets(); self:dirty()
+end
+
+function UI:thread_from_ticket(task, run)
+  local sel = self:selected()
+  self:edit('Thread for ' .. tostring(task.key) .. ': repository (absolute path)', function(repo)
+    if not repo:find('%S') then self:note('A thread needs a repository'); return end
+    repo = repo:match('^%s*(.-)%s*$')
+    self.editor = nil; self.picker = nil
+    self:note('Opening a thread for ' .. tostring(task.key) .. '...')
+    self.client:create({ task_key = task.key, repo = repo, run = run or nil }, function(why, value)
+      if self.closed then return end
+      if why then self:note('Thread for ' .. tostring(task.key) .. ' refused: ' .. problem_text(why)); return end
+      local t = type(value) == 'table' and value.thread or {}
+      self.last_repo = repo
+      self.selected_id = t.id; self.pane = 'turn'
+      self:note('Thread ' .. tostring(t.title) .. ' on ' .. tostring(t.branch)
+        .. (run and '; the ticket went as the first prompt' or '; p sends a prompt')
+        .. (value.warning and ('; ' .. tostring(value.warning)) or ''))
+      self:refresh()
+    end)
+  end, self.last_repo or (sel and sel.repo) or '')
+end
+
+function UI:picker_input(e)
+  if e.type ~= 'key' then return end
+  local pk = self.picker
+  if e.key == 'esc' or e.char == 'q' then self.picker = nil; self:dirty(); return end
+  if e.key == 'up' or e.char == 'k' then pk.index = math.max(1, pk.index - 1); return end
+  if e.key == 'down' or e.char == 'j' then pk.index = math.min(math.max(1, #pk.tasks), pk.index + 1); return end
+  if e.char == 'R' then self:load_tickets(); return end
+  if e.char == '/' then
+    self:edit('Tickets: title contains (blank: all open)', function(text)
+      self.editor = nil
+      pk.filter = text:match('^%s*(.-)%s*$'); pk.index = 1
+      self:load_tickets()
+    end, pk.filter)
+    return
+  end
+  local task = pk.tasks[pk.index]
+  if (e.key == 'enter' or e.char == 's') and task then self:thread_from_ticket(task, e.char == 's') end
+end
+
+function UI:draw_picker(tc, w, h)
+  local pk = self.picker
+  label(tc, 0, 0, ' Bmux | Start a thread from a ticket' .. (pk.filter ~= '' and (' | /' .. pk.filter) or ''),
+    w, '93ddfa', nil, { bold = true })
+  label(tc, 0, h - 1, self.message or 'j/k select | Enter open | s open and send the ticket | / filter | R reload | q back', w, COLORS.ask)
+  if pk.loading then label(tc, 0, 2, 'Loading tickets...', w, COLORS.meta); return end
+  if pk.error then label(tc, 0, 2, 'Tickets unavailable: ' .. pk.error, w, COLORS.error); return end
+  if #pk.tasks == 0 then label(tc, 0, 2, 'No open tickets' .. (pk.filter ~= '' and ' match' or '') .. '.', w, COLORS.meta); return end
+  local listh = math.max(1, h - 3)
+  local first = math.max(1, pk.index - listh + 1)
+  for i = first, math.min(#pk.tasks, first + listh - 1) do
+    local t, y = pk.tasks[i], 1 + i - first
+    local sel = i == pk.index
+    local text = (sel and '>' or ' ') .. string.format('%-10s %-11s %s', View.clean_text(t.key), View.clean_text(t.status),
+      View.clean_text(t.title))
+    label(tc, 0, y, text, w, sel and '93ddfa' or COLORS.text, sel and '1c2b36' or nil, sel and { bold = true } or nil)
+  end
+end
+
 function UI:prompt(row)
   self:edit('Prompt ' .. row.title, function(text)
     if not text:find('%S') then return end
@@ -903,6 +991,7 @@ function UI:actions(row)
     end },
     { key = 'G', text = 'GC', run = function() self:gc() end } }
   out[#out + 1] = { key = 'I', text = 'Inbox', run = function() self:open_inbox() end }
+  out[#out + 1] = { key = 'T', text = 'From ticket', run = function() self:ticket_picker() end }
   if not row then return out end
   local function add(key, text, run) out[#out + 1] = { key = key, text = text, run = run } end
   add('p', 'Prompt', function() self:prompt(row) end)
@@ -974,6 +1063,7 @@ function UI:input(e)
     return
   end
   if self.inbox_open then return self:inbox_input(e) end
+  if self.picker then return self:picker_input(e) end
   if self.confirm then
     if e.type == 'key' and e.char == 'y' then self.confirm.run()
     elseif e.type == 'key' and (e.key == 'esc' or e.char == 'n' or e.char == 'q') then self.confirm = nil; self:note('Cancelled') end
@@ -1111,6 +1201,7 @@ function UI:draw(tc, w, h)
     or 'j/k select | Enter turn | Tab diff | t turns | p prompt | L plan | m mode | a/r approve/deny | ? answer | I inbox | c commit | P push | o PR | X clean up | n new | q close'), w, COLORS.ask)
   if self.editor then self:draw_editor(tc, w, h); return end
   if self.inbox_open then tc.clear(); self:draw_inbox(tc, w, h); return end
+  if self.picker then tc.clear(); self:draw_picker(tc, w, h); return end
   -- actions line
   local x, ay = 0, h - 2
   for _, item in ipairs(self:actions(row)) do
