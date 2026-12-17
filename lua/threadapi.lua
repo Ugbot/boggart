@@ -30,6 +30,7 @@ M.TURNS_STORED = 10           -- of those, kept on the thread row (meta.recent_t
 M.DIFF_MAX = 1024 * 1024      -- largest patch a client may ask for
 M.TEXT_MAX = 256 * 1024       -- largest prompt accepted
 M.REPLAY_MAX = 4 * 1024 * 1024 -- bytes of replay sent in a stream's first frame
+M.AUTO_CLEANUP_INTERVAL_S = 300 -- how often the serve looks for landed threads (auto cleanup on)
 
 local control                 -- set by install()
 local function T() return require("threadops") end
@@ -53,6 +54,7 @@ local STATUS = { bad_request = 400, not_found = 404, busy = 409, conflict = 409,
   forbidden = 403, confirm_required = 428, unsupported = 501, internal = 500 }
 STATUS.unpushed = 409
 STATUS.leased = 409
+STATUS.head_moved = 409
 local function op_err(code, why)
   return err(STATUS[code] or 500, code or "internal", tostring(why or code))
 end
@@ -452,6 +454,20 @@ local function on_done(_, ev)
   refresh_dirty(t.thread_id)
 end
 
+-- bound_here(id, row) -> bool: the thread this serve is bound to (its
+-- current thread, or the worktree its process sits in). gc and the auto
+-- cleanup never remove it under the serve (BMUX-249).
+local function bound_here(id, row)
+  if T().current() == id then return true end
+  local okc, cwd = pcall(require("uv").cwd)
+  if okc and type(cwd) == "string" and row and type(row.cwd) == "string" then
+    local c, w = TS().canon(cwd), TS().canon(row.cwd)
+    if c == w or c:sub(1, #w + 1) == w .. "/" then return true end
+  end
+  return false
+end
+M.bound_here = bound_here
+
 -- ---- operations (commit, push): started here, finished by threadops ----------
 local function start_op(row, kind, fn)
   if active[row.id] then
@@ -524,6 +540,7 @@ local function routes(C)
       return err(400, "bad_request", "`older_than_days` must be a number >= 0")
     end
     if gc_running then return err(409, "busy", "a gc is already running", { op = op_view(gc_running) }) end
+    if M.auto_busy() then return err(409, "busy", "an auto cleanup pass is running; try again shortly") end
     op_seq = op_seq + 1
     local o = { id = "op_" .. op_seq, kind = "gc", state = "running", started_at = os.time() }
     gc_ops[o.id], gc_running = o, o
@@ -531,7 +548,8 @@ local function routes(C)
       return require("threadlife").gc({ older_than_days = b.older_than_days, dry_run = b.dry_run == true,
         gh = b.gh, fetch = b.fetch == true, discard = b.discard == true, orphans = b.orphans == true,
         -- a thread this serve is driving holds our own lease: skip it by name
-        busy = function(id) return active[id] ~= nil or op_of[id] ~= nil end })
+        busy = function(id) return active[id] ~= nil or op_of[id] ~= nil end,
+        bound = bound_here })
     end, function(res, c, w)
       o.ended_at = os.time()
       if gc_running == o then gc_running = nil end
@@ -549,6 +567,20 @@ local function routes(C)
     return ok({ accepted = true, op = op_view(o) }, 202)
   end, "clean up landed threads and old job worktrees: {older_than_days?=7, dry_run?, gh?, fetch?, "
     .. "discard?, orphans?} -> 202 {op}; GET /threads/gc/<op> for the report")
+
+  -- auto cleanup on landing (BMUX-258): read or switch it
+  R("GET", "/threads/auto_cleanup", function()
+    return ok({ api = M.API, on = M.auto_cleanup_on(), interval_s = M.auto_interval(),
+      env = os.getenv("BOGGART_THREADS_AUTO_CLEANUP") ~= nil or nil, last = op_view(M.last_auto) })
+  end, "whether landed threads are cleaned up automatically, and the last pass")
+  R("POST", "/threads/auto_cleanup", function(req)
+    local b = body_table(req)
+    if not b or type(b.on) ~= "boolean" then return err(400, "bad_request", "body must be {on: true|false}") end
+    M.set_auto_cleanup(b.on)
+    return ok({ api = M.API, on = M.auto_cleanup_on(), interval_s = M.auto_interval(),
+      env = os.getenv("BOGGART_THREADS_AUTO_CLEANUP") ~= nil or nil })
+  end, "switch the auto cleanup of landed threads: {on} (stored as config.threads.auto_cleanup; "
+    .. "BOGGART_THREADS_AUTO_CLEANUP overrides it)")
 
   R("GET", "/threads/gc/([%w_]+)", function(req, oid)
     local o = gc_ops[oid]
@@ -1065,17 +1097,28 @@ local function routes(C)
       end
       if op_of[row.id] then return err(409, "busy", "a " .. op_of[row.id].kind .. " is running for this thread") end
     end
+    local snap = accept and TM().plan_snapshot(row) or nil
     local new, p_or_code, why = TM().decide_plan(row.id, accept)
     if not new then return op_err(p_or_code, why) end
     local res = { api = M.API, thread_id = row.id, plan = { state = p_or_code.state, turn = p_or_code.turn },
       mode = TM().get(new) or json.null, effective = TM().effective(new) }
     if not accept then return ok(res) end
     local b = body_table(req) or {}
-    local st, body = M.prompt_thread(new, TM().execute_prompt(p_or_code), { approvals = b.approvals })
+    local st, body, hdrs = M.prompt_thread(new, TM().execute_prompt(p_or_code), { approvals = b.approvals })
+    if st ~= 202 then
+      -- the execute turn was not queued: the plan is not consumed (BMUX-255).
+      -- It is proposed again, the thread back in plan mode, and the client
+      -- hears the refusal, so a later accept can run it.
+      local back, uerr = TM().undo_decide(row.id, snap)
+      if not back then
+        return err(500, "internal", "the plan's turn was not queued and the plan could not be restored: "
+          .. tostring(uerr))
+      end
+      return st, body, hdrs
+    end
     local okj, decoded = pcall(json.decode, body)
-    if st == 202 and okj then res.turn, res.id = decoded.turn, decoded.id
-    else res.turn_error = okj and decoded or { error = body } end
-    return ok(res, st == 202 and 202 or 200)
+    if okj then res.turn, res.id = decoded.turn, decoded.id end
+    return ok(res, 202)
   end
 
   R("POST", "/threads/([^/]+)/plan/accept", function(req, raw) return decide_plan(req, raw, true) end,
@@ -1225,7 +1268,7 @@ local function routes(C)
         end
         if not new then
           local code = ({ not_landed = "conflict", dirty = "conflict", in_use = "busy", unpushed = "conflict",
-            outside = "forbidden" })[rep] or rep
+            outside = "forbidden", head_moved = "head_moved" })[rep] or rep
           return nil, code, why
         end
         dirty[row.id], diffsum[row.id] = nil, nil
@@ -1249,6 +1292,91 @@ end
 -- ---- lifecycle -------------------------------------------------------------------
 local handles = {}
 
+-- ---- auto cleanup on landing (BMUX-258) -----------------------------------------
+-- threads.auto_cleanup, off by default. When on, the serve looks every
+-- AUTO_CLEANUP_INTERVAL_S for threads that have landed (merged into
+-- origin/<default> after a fetch, cherry-picked, or a PR gh reports merged)
+-- and cleans each one up through threadlife.cleanup: the same path and the
+-- same refusals as POST /threads/:id/cleanup and gc. A dirty, busy (a turn or
+-- an op here, another process's lease) or bound thread is kept, and a head
+-- that moved after it was judged keeps it too (head_moved). Nothing else that
+-- gc does happens here: no job worktrees, no ref collapsing, no orphans.
+-- Venus ruling ben-2026-10-24-18: worktrees live exactly as long as their packet.
+-- On: kv `config.threads.auto_cleanup` = on, or BOGGART_THREADS_AUTO_CLEANUP=1
+-- (the environment wins when set). Read at every tick, so it can be switched
+-- without a restart. BOGGART_THREADS_AUTO_CLEANUP_INTERVAL_S sets the period.
+local auto_timer, auto_running = nil, nil
+local function onoff(v)
+  if v == nil then return nil end
+  v = tostring(v):lower()
+  if v == "on" or v == "1" or v == "true" or v == "yes" then return true end
+  if v == "off" or v == "0" or v == "false" or v == "no" or v == "" then return false end
+  return nil
+end
+function M.auto_cleanup_on()
+  local e = onoff(os.getenv("BOGGART_THREADS_AUTO_CLEANUP"))
+  if e ~= nil then return e end
+  local okk, v = pcall(function() return bog.store.kv_get("config.threads.auto_cleanup") end)
+  return okk and onoff(v) == true or false
+end
+function M.set_auto_cleanup(on)
+  bog.store.kv_set("config.threads.auto_cleanup", on and "on" or "off")
+  return on and true or false
+end
+
+-- auto_tick() -> true when a pass started. One pass at a time, never while a
+-- gc runs.
+function M.auto_tick()
+  if auto_running or gc_running or not M.auto_cleanup_on() then return false end
+  local o = { kind = "auto_cleanup", state = "running", started_at = os.time() }
+  auto_running = o
+  require("threadlife").async(function()
+    return require("threadlife").gc({ landed_only = true, fetch = true, pid = require("uv").os_getpid(),
+      busy = function(id) return active[id] ~= nil or op_of[id] ~= nil end, bound = bound_here })
+  end, function(res, c, w)
+    o.ended_at = os.time()
+    if auto_running == o then auto_running = nil end
+    if res then o.state, o.result = "done", res
+    else o.state, o.code, o.error = "failed", c or "internal", tostring(w or c) end
+    M.last_auto = o
+    for _, t in ipairs(res and res.cleaned or {}) do
+      dirty[t.id], diffsum[t.id] = nil, nil
+      local row = TS().get(t.id)
+      if row then
+        bog.events.emit("thread:cleaned", { thread_id = t.id, auto = true, how = t.how })
+        bog.events.emit("thread:updated", { thread = T().public(row) })
+      end
+    end
+  end, "auto_cleanup")
+  return true
+end
+
+function M.auto_busy() return auto_running ~= nil end
+
+function M.auto_interval()
+  local secs = tonumber(os.getenv("BOGGART_THREADS_AUTO_CLEANUP_INTERVAL_S") or "") or M.AUTO_CLEANUP_INTERVAL_S
+  return tonumber(secs) or 0
+end
+
+function M.start_auto_cleanup()
+  M.stop_auto_cleanup()
+  local ms = math.floor(M.auto_interval() * 1000)
+  if ms <= 0 then return end
+  local uv = require("uv")
+  auto_timer = uv.new_timer()
+  -- closed by M.stop (control.stop), so it never outlives the serve
+  uv.timer_start(auto_timer, ms, ms, function() pcall(M.auto_tick) end)
+end
+
+function M.stop_auto_cleanup()
+  if auto_timer then
+    local uv = require("uv")
+    pcall(uv.timer_stop, auto_timer)
+    if not uv.is_closing(auto_timer) then pcall(uv.close, auto_timer) end
+    auto_timer = nil
+  end
+end
+
 -- Called by control.start: reset the in-memory tables (a fresh epoch, so a
 -- client holding an old seq knows to start over) and recover rows a previous
 -- process left mid-turn.
@@ -1268,11 +1396,13 @@ function M.start()
       local okh, holder = pcall(TS().lease_other, r.id, okp and me or nil)
       -- a run job's detached child outlives a parent that died: while it
       -- runs on this host the row is not an orphan (BMUX-237)
+      -- (the same process: its start time must match, so a reused pid
+      -- does not keep a finished job's row running, BMUX-253)
       local rj = type(r.meta) == "table" and type(r.meta.runjob) == "table" and r.meta.runjob or nil
-      local okhost, host = pcall(require("uv").os_gethostname)
-      local child_alive = rj and math.tointeger(rj.child_pid) and okhost and rj.child_host == host
-        and TS().pid_alive(rj.child_pid)
+      local okc, child_alive = pcall(require("runjob").child_running, rj)
+      child_alive = okc and child_alive
       if not (okh and holder) and not child_alive then
+        if rj and rj.child_pid ~= nil then pcall(require("runjob").clear_child, r.id) end
         pcall(TS().set, r.id, { state = "idle" })
         -- the previous process stopped during this thread's turn: say so in
         -- its turn list rather than leave the turn before it as the last state
@@ -1295,6 +1425,7 @@ function M.start()
     end
   end
   local ev = bog.events
+  M.start_auto_cleanup()
   handles[#handles + 1] = ev.on("serve:running", on_running, { desc = "threadapi: turn start", source = "threadapi.lua" })
   handles[#handles + 1] = ev.on("serve:done", on_done, { desc = "threadapi: turn end", source = "threadapi.lua" })
   handles[#handles + 1] = ev.on("*", function(name, data)
@@ -1306,6 +1437,7 @@ end
 function M.stop()
   for _, h in ipairs(handles) do pcall(bog.events.off, h) end
   handles = {}
+  M.stop_auto_cleanup()
 end
 
 -- Test and embedder access to what the routes see.

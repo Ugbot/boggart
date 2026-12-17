@@ -67,8 +67,11 @@ local function emit(name, data)
   if bog.events and bog.events.emit then pcall(bog.events.emit, name, data) end
 end
 
+-- every git call here goes through ship.git_any: gc, cleanup and the auto
+-- cleanup run through M.async (ship.offloop), where that is a proc child
+-- with a deadline that yields, so the serve loop keeps serving (BMUX-237)
 local function gitrun(dir, args)
-  local out, code = git.run(dir, args)
+  local out, code = require("ship").git_any(dir, args)
   if type(out) == "string" then out = out:gsub("%s+$", "") end
   return out, code
 end
@@ -132,8 +135,10 @@ function M.landed(row, opts)
   if opts.gh == true or (opts.gh ~= false and #prs > 0) then
     local gh = require("threadops").gh_bin()
     local target = (#prs > 0 and prs[#prs].url) or row.branch
+    -- the scrubbed environment: a serve started with GIT_DIR/GIT_WORK_TREE
+    -- set must not make gh read another repository's remote (BMUX-252)
     local okr, r = pcall(run, { argv = { gh, "pr", "view", target, "--json", "state,mergedAt,url,headRefOid" },
-      cwd = repo, timeout_s = M.GH_TIMEOUT })
+      cwd = repo, timeout_s = M.GH_TIMEOUT, env = require("ship").git_env() })
     if okr and type(r) == "table" and r.code == 0 then
       local okj, v = pcall(json.decode, r.out or "")
       if okj and type(v) == "table" then
@@ -175,7 +180,10 @@ end
 -- cleanup(id, opts) -> row, report | nil, code, why
 -- A landed thread: final checkpoint, worktree removed, branch deleted, per-turn
 -- refs collapsed to refs/boggart/archive/<id>, state `landed`. A thread that
--- has not landed is refused ("not_landed") -- nothing about it changes.
+-- has not landed is refused ("not_landed") -- nothing about it changes. The
+-- removal is pinned to the head landed() judged (expect_head, BMUX-248): a
+-- commit made after that, while landed() waited on gh or a fetch, refuses
+-- with head_moved and keeps the worktree and the branch.
 function M.cleanup(id, opts)
   opts = opts or {}
   local row = TS().get(id)
@@ -183,7 +191,7 @@ function M.cleanup(id, opts)
   local l = opts.landed_result or M.landed(row, opts)
   if not l.landed then return nil, "not_landed", "thread " .. id .. " has not landed: " .. tostring(l.why), l end
   local ropts = { landed = true, delete_branch = true, collapse_refs = true, state = "landed",
-    discard = opts.discard, pid = opts.pid }
+    discard = opts.discard, pid = opts.pid, expect_head = l.head }
   if opts.dry_run then
     -- the same refusals as the real run (in_use, dirty, outside), nothing changed
     ropts.dry_run = true
@@ -246,8 +254,12 @@ local function orphans(live_cwds)
   return out
 end
 
--- gc{older_than_days=7, dry_run, gh, fetch, discard, orphans, busy} -> report
+-- gc{older_than_days=7, dry_run, gh, fetch, discard, orphans, busy, bound,
+--    landed_only} -> report
 -- Every managed thread that is not removed:
+--   bound to this process (bound(id,row)
+--   is true: the serve's current thread
+--   or its cwd, BMUX-249)                kept, reason "bound"
 --   in use (live lease of another
 --   process, or busy(id) is true)        kept
 --   landed                               cleanup (above)
@@ -262,18 +274,28 @@ end
 -- collapsed to refs/boggart/archive/<id>. Each repo seen gets `git worktree
 -- prune`. Orphan directories (no thread row, no live git registration) are
 -- reported; with orphans=true they are deleted. dry_run changes nothing.
+-- landed_only (the auto cleanup, BMUX-258) cleans landed threads and does
+-- nothing else: no job worktrees, no ref collapsing, no prune, no orphans.
 -- The report carries disk use of $BOGGART_HOME/worktrees before and after (KiB).
 function M.gc(opts)
   opts = opts or {}
   local days = tonumber(opts.older_than_days) or M.GC_OLDER_THAN_DAYS
   local cutoff = os.time() - math.floor(days * 86400)
   local dry = opts.dry_run == true
+  local only = opts.landed_only == true
   local root = TS().worktrees_root()
   local rep = { dry_run = dry, older_than_days = days, cleaned = {}, removed = {}, kept = {},
-    refs_collapsed = 0, pruned = {}, orphans = {}, orphans_removed = {} }
-  rep.disk_before_kb = du_kb(root)
+    refs_collapsed = 0, pruned = {}, orphans = {}, orphans_removed = {}, landed_only = only or nil }
+  if not only then rep.disk_before_kb = du_kb(root) end
   local repos, live_cwds = {}, {}
   local me = opts.pid or uv.os_getpid()
+  -- fetch each repository once per pass, not once per thread
+  local fetched = {}
+  local function judge(row)
+    local o = setmetatable({ fetch = opts.fetch and not fetched[row.repo] or false }, { __index = opts })
+    if opts.fetch and row.repo then fetched[row.repo] = true end
+    return M.landed(row, o)
+  end
   for _, row in ipairs(TS().list({})) do
     if row.managed and row.repo then repos[row.repo] = true end
     local gone = row.state == "removed" or row.state == "landed"
@@ -281,50 +303,65 @@ function M.gc(opts)
     if row.state == "removed" and row.managed and row.branch and row.repo and sys.stat(row.repo)
         and sha_of(row.repo, "refs/heads/" .. row.branch) then
       -- removed earlier with its branch kept; once that branch lands it goes too
-      local l = M.landed(row, opts)
+      local l = judge(row)
       local new = l.landed and M.cleanup(row.id, { dry_run = dry, pid = me, landed_result = l })
       if new then
         rep.cleaned[#rep.cleaned + 1] = { id = row.id, branch = row.branch, how = l.how }
-      elseif (tonumber(row.updated) or 0) <= cutoff and not dry then
+      elseif (tonumber(row.updated) or 0) <= cutoff and not dry and not only then
         local okc, n = pcall(TS().collapse_refs, row.repo, row.id)
         if okc then rep.refs_collapsed = rep.refs_collapsed + (n or 0) end
       end
     elseif gone then
-      if (tonumber(row.updated) or 0) <= cutoff and row.repo and sys.stat(row.repo) and not dry then
+      if (tonumber(row.updated) or 0) <= cutoff and row.repo and sys.stat(row.repo) and not dry and not only then
         local okc, n = pcall(TS().collapse_refs, row.repo, row.id)
         if okc then rep.refs_collapsed = rep.refs_collapsed + (n or 0) end
       end
     elseif row.managed then
-      local function keep(why) rep.kept[#rep.kept + 1] = { id = row.id, branch = row.branch, why = why } end
-      if TS().lease_live(row.id) and not (row.owner_pid == me) then
+      local function keep(why, reason)
+        rep.kept[#rep.kept + 1] = { id = row.id, branch = row.branch, why = why, reason = reason }
+      end
+      local function bound()
+        return opts.bound ~= nil and opts.bound(row.id, row) == true
+      end
+      if bound() then
+        keep("bound: this process is working in it", "bound")
+      elseif TS().lease_live(row.id) and not (row.owner_pid == me) then
         keep("in use")
       elseif opts.busy and opts.busy(row.id) then
         keep("in use: a turn or op is running in this serve")
       else
-        local l = M.landed(row, opts)
+        local l = judge(row)
         -- landed() can yield (gh, fetch): a turn may have started meanwhile
         local fresh = TS().get(row.id) or row
         local now_busy = (opts.busy and opts.busy(row.id))
           or (TS().lease_live(row.id) and not (fresh.owner_pid == me))
-        if now_busy then
+        if bound() then
+          keep("bound: this process is working in it", "bound")
+        elseif now_busy then
           keep("in use: became busy while gc was checking it")
         elseif l.landed then
           local new, r, why = M.cleanup(row.id, { dry_run = dry, discard = opts.discard, pid = me,
             landed_result = l })
           if new then rep.cleaned[#rep.cleaned + 1] = { id = row.id, branch = row.branch, how = l.how }
-          else keep(tostring(r) .. ": " .. tostring(why)) end
+          else keep(tostring(r) .. ": " .. tostring(why), r) end
+        elseif opts.landed_only then
+          keep(l.why or "not landed")
         elseif type(row.meta) == "table" and type(row.meta.runjob) == "table"
             and (tonumber(row.updated) or 0) <= cutoff and row.state ~= "running" then
           local empty = row.base_sha and sha_of(row.repo, "refs/heads/" .. tostring(row.branch)) == row.base_sha
           local new, r, why = TS().remove(row.id, { dry_run = dry, delete_branch = empty, collapse_refs = true,
             discard = opts.discard, pid = me })
           if new then rep.removed[#rep.removed + 1] = { id = row.id, branch = row.branch, branch_deleted = empty == true }
-          else keep(tostring(r) .. ": " .. tostring(why)) end
+          else keep(tostring(r) .. ": " .. tostring(why), r) end
         else
           keep(l.why or "not landed")
         end
       end
     end
+  end
+  if only then
+    emit("threads:auto_cleanup", { cleaned = #rep.cleaned, kept = #rep.kept })
+    return rep
   end
   for repo in pairs(repos) do
     if sys.stat(repo) then
@@ -618,7 +655,7 @@ end
 function M.async(fn, on_done, name)
   local sched = (bog and bog.sched) or require("sched")
   sched.add("threadlife:" .. (name or "op") .. ":" .. tostring(uv.hrtime()), coroutine.create(function()
-    local okw, r, c, w = pcall(fn)
+    local okw, r, c, w = pcall(require("ship").offloop, fn)
     if not okw then r, c, w = nil, "internal", tostring(r) end
     pcall(on_done, r, c, w)
   end), { background = true })

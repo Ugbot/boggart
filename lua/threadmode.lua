@@ -244,6 +244,39 @@ function M.decide_plan(id, accept)
   return new, p
 end
 
+-- The meta fields decide_plan changes, copied, so an accept whose execute
+-- turn could not be queued can be undone (BMUX-255).
+M.PLAN_FIELDS = { "plan", "perm_mode", "perm_mode_source", "plan_prev", "plan_prev_source" }
+function M.plan_snapshot(row)
+  local meta = meta_of(row)
+  local json = require("json")
+  local snap = {}
+  for _, k in ipairs(M.PLAN_FIELDS) do
+    local v = meta[k]
+    if type(v) == "table" then v = json.decode(json.encode(v)) end
+    snap[k] = v
+  end
+  return snap
+end
+
+-- undo_decide(id, snap) -> row | nil, why. Puts the plan fields back as they
+-- were before decide_plan (the plan proposed again, the thread in plan mode)
+-- and the live turn state with them. The rest of meta is read fresh.
+function M.undo_decide(id, snap)
+  local row = TS().get(id)
+  if not row then return nil, "no thread " .. tostring(id) end
+  local before = M.get(row)
+  local meta = meta_of(row)
+  for _, k in ipairs(M.PLAN_FIELDS) do meta[k] = snap[k] end
+  local new, why = TS().set(id, { meta = meta })
+  if not new then return nil, tostring(why) end
+  if M.get(new) ~= before then M.sync_live(id, meta.perm_mode) end
+  local p = M.plan(new)
+  bog.events.emit("thread:plan", { thread_id = id, turn = p and p.turn, state = p and p.state })
+  if M.get(new) ~= before then emit(new, before, "plan accept undone: its turn was not queued") end
+  return new
+end
+
 function M.execute_prompt(p)
   return M.EXECUTE_PREFIX .. tostring(p and p.text or "")
 end

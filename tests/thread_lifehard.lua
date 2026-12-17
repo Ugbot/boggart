@@ -1,0 +1,375 @@
+-- thread_lifehard.lua -- the thread lifecycle's hard edges (slice 2 review
+-- follow-ups), against real throwaway repos with a bare origin, an
+-- in-process serve on a unix socket and a fake gh:
+--   BMUX-248  a commit made after landed() judged a thread and before the
+--             removal: cleanup and gc refuse (head_moved), worktree and
+--             branch kept at the new commit; remove{expect_head} refuses
+--   BMUX-249  POST /threads/gc keeps the thread the serve is bound to
+--             (reason "bound") even when it has landed
+--   BMUX-255  plan/accept whose execute turn cannot be queued answers an
+--             error, the plan stays proposed and the mode unchanged; a later
+--             accept succeeds
+--   BMUX-252  with GIT_DIR / GIT_WORK_TREE pointing at another repo, gh (pr
+--             create, pr view) runs without either and for the thread's branch
+--   BMUX-250  a revert whose git steps are slow keeps the thread's lease live
+--             the whole time; another process is refused all along
+--   BMUX-251  a pre-revert ref that is the only copy of unpushed work is
+--             archived, not lost, when pruned; redundant ones are just pruned;
+--             collapse_refs keeps it reachable from refs/boggart/archive/<id>
+--   BMUX-253  a run job's child_pid that now names an unrelated process (pid
+--             reuse) does not keep the row running at serve start; clear_child
+--   BMUX-258  threads.auto_cleanup off: nothing cleaned; on: a landed thread is
+--             cleaned without gc, a dirty or bound one kept
+-- Skips (77) when git is not on PATH; needs curl and a POSIX system.
+local uv = require("uv")
+if package.config:sub(1, 1) ~= "/" then io.write("thread_lifehard: POSIX only, skipping\n"); os.exit(77) end
+local F = dofile("tests/thread_fixture.lua")("thread_lifehard")
+local ok, eq, sh, q, write = F.ok, F.eq, F.sh, F.q, F.write
+if not F.have("curl") then io.write("thread_lifehard: curl not on PATH, skipping\n"); os.exit(77) end
+local ts = require("threadstore")
+local life = require("threadlife")
+local T = require("threadops")
+local TM = require("threadmode")
+local json = require("json")
+local proc = require("proc")
+local sched = (bog and bog.sched) or require("sched")
+
+-- a unix socket path must stay short: a private dir under /tmp, removed at
+-- the end (pass or fail) together with anything this test started
+local sdir = assert(uv.fs_mkdtemp("/tmp/bog-lh-XXXXXX"))
+local sock = sdir .. "/s"
+local started = {}       -- pids this test started
+local control_up = false
+local function teardown()
+  if control_up then pcall(function() require("control").stop() end); pcall(uv.run, "nowait") end
+  for _, pid in ipairs(started) do pcall(uv.kill, pid, "sigkill") end
+  sh("rm -rf " .. q(sdir))
+end
+
+local function drive(limit_ms, until_fn)
+  uv.update_time()
+  local t0 = uv.now()
+  while not until_fn() and uv.now() - t0 < limit_ms do
+    if sched.count() > 0 then sched.step(true) else uv.run("once") end
+    uv.update_time()
+  end
+  return until_fn()
+end
+local function pause(ms)
+  uv.update_time()
+  local t0 = uv.now()
+  drive(ms, function() return uv.now() - t0 >= ms end)
+end
+
+local function http(method, path, body)
+  local data = body ~= nil and (" -H 'content-type: application/json' --data-binary "
+    .. q(type(body) == "string" and body or json.encode(body))) or ""
+  local r = proc.run("curl -sS --max-time 10 --unix-socket " .. q(sock) .. " -X " .. method .. data
+    .. " -w '\\n%{http_code}' " .. q("http://localhost" .. path), 15)
+  local text, code = tostring(r.out or ""):match("^(.*)\n(%d%d%d)%s*$")
+  local okj, dec = pcall(json.decode, text or "")
+  return tonumber(code), okj and dec or text
+end
+
+local function head_of(G, branch) return (sh(G .. "rev-parse --verify --quiet refs/heads/" .. q(branch))) end
+local function kept_entry(rep, id)
+  for _, k in ipairs(rep and rep.kept or {}) do if k.id == id then return k end end
+  return nil
+end
+
+local result_ok, result_err = xpcall(function()
+  local repo, G = F.new_repo("lh")
+  local function push_main() return sh(G .. "push -q origin main") end
+  -- landed(T): its branch pushed, fast-forwarded into main, main pushed
+  local function land(t, file)
+    F.commit_in(t, file, file .. "\n", "work " .. file)
+    sh("git -C " .. q(t.cwd) .. " push -q origin " .. q(t.branch))
+    sh(G .. "merge -q --ff-only " .. q(t.branch)); push_main()
+  end
+
+  -- ---- BMUX-248: head moved between landed() and remove() -----------------------
+  local A = assert(ts.create_worktree{ repo = repo, title = "moved after judging" })
+  land(A, "a1.txt")
+  local la = life.landed(ts.get(A.id))
+  eq(la.landed, true, "A has landed")
+  F.commit_in(A, "a2.txt", "a2\n", "A follow-up, made while landed() waited")
+  local a_new = head_of(G, A.branch)
+  local ca, ccode = life.cleanup(A.id, { landed_result = la })
+  eq(ca, nil, "cleanup with a stale landed judgement is refused")
+  eq(ccode, "head_moved", "... code head_moved")
+  eq(sys.stat(A.cwd), "dir", "... A's worktree is kept")
+  eq(head_of(G, A.branch), a_new, "... and its branch still holds the new commit")
+  local r0, rcode = ts.remove(A.id, { landed = true, delete_branch = true, expect_head = la.head })
+  eq(r0, nil, "remove with expect_head refuses a moved branch")
+  eq(rcode, "head_moved", "... code head_moved")
+  eq(sys.stat(A.cwd), "dir", "... nothing removed")
+
+  -- gc: the commit lands between gc's landed() and its cleanup
+  local B = assert(ts.create_worktree{ repo = repo, title = "moved during gc", base = "main" })
+  land(B, "b1.txt")
+  local real_landed, moved = life.landed, false
+  life.landed = function(row, o)
+    local r = real_landed(row, o)
+    if row.id == B.id and r.landed and not moved then
+      moved = true
+      F.commit_in(B, "b2.txt", "b2\n", "B follow-up during gc")
+    end
+    return r
+  end
+  local grep_ = life.gc({})
+  life.landed = real_landed
+  ok(moved, "the gc pass judged B landed")
+  local kb = kept_entry(grep_, B.id)
+  ok(kb ~= nil and kb.reason == "head_moved", "gc keeps B with reason head_moved ("
+    .. tostring(kb and kb.why) .. ")")
+  eq(sys.stat(B.cwd), "dir", "... B's worktree is kept")
+  eq(head_of(G, B.branch), (sh("git -C " .. q(B.cwd) .. " rev-parse HEAD")), "... and its branch is at the new commit")
+
+  -- ---- an in-process serve ---------------------------------------------------------
+  local api = require("threadapi")
+  api.AUTO_CLEANUP_INTERVAL_S = 0.2
+  local control = require("control")
+  assert(control.start{ socket = sock })
+  control_up = true
+
+  -- ---- BMUX-249: gc keeps the serve's bound thread ---------------------------------
+  local C = assert(ts.create_worktree{ repo = repo, title = "bound and landed", base = "main" })
+  land(C, "c1.txt")
+  eq(real_landed(ts.get(C.id)).landed, true, "C has landed")
+  assert(T.bind(C.id))
+  eq(T.current(), C.id, "the serve is bound to C")
+  local s, b = http("POST", "/threads/gc", {})
+  eq(s, 202, "POST /threads/gc is accepted")
+  local op = type(b) == "table" and b.op and b.op.id
+  local rep
+  drive(20000, function()
+    local s2, b2 = http("GET", "/threads/gc/" .. tostring(op))
+    if s2 == 200 and type(b2) == "table" and b2.op and b2.op.state ~= "running" then rep = b2.op.result; return true end
+    return false
+  end)
+  ok(rep ~= nil, "the gc op finished")
+  local kc = kept_entry(rep, C.id)
+  ok(kc ~= nil and kc.reason == "bound", "gc keeps the bound thread C with reason bound ("
+    .. tostring(kc and kc.why) .. ")")
+  eq(sys.stat(C.cwd), "dir", "... C's worktree remains")
+  ok(F.branch_exists(G, C.branch), "... and its branch")
+  eq(ts.get(C.id).state ~= "landed", true, "... and C is not marked landed")
+  assert(T.unbind())
+
+  -- ---- BMUX-255: plan accept that cannot queue ---------------------------------------
+  local P = assert(ts.create_worktree{ repo = repo, title = "plan", base = "main" })
+  assert(TM.set(P.id, "edits"))
+  assert(TM.set(P.id, "plan"))
+  assert(TM.store_plan(P.id, "PLAN: do it", "job_x"))
+  local away = P.cwd .. ".away"
+  assert(os.rename(P.cwd, away))
+  s, b = http("POST", "/threads/" .. P.id .. "/plan/accept", {})
+  ok(s ~= 200 and s ~= 202 and s >= 400, "accept whose turn cannot be queued answers an error (" .. tostring(s) .. ")")
+  local prow = ts.get(P.id)
+  eq(TM.plan(prow) and TM.plan(prow).state, "proposed", "... the plan stays proposed")
+  eq(TM.get(prow), "plan", "... and the thread is still in plan mode")
+  local s_plan, b_plan = http("GET", "/threads/" .. P.id .. "/plan")
+  eq(s_plan == 200 and type(b_plan) == "table" and (b_plan.plan or b_plan).state, "proposed",
+    "GET /plan says proposed")
+  assert(os.rename(away, P.cwd))
+  s, b = http("POST", "/threads/" .. P.id .. "/plan/accept", {})
+  eq(s, 202, "a later accept succeeds")
+  prow = ts.get(P.id)
+  eq(TM.plan(prow) and TM.plan(prow).state, "accepted", "... and consumes the plan")
+  eq(TM.get(prow), "edits", "... and puts the thread back in edits")
+
+  -- ---- BMUX-252: gh never sees GIT_DIR / GIT_WORK_TREE --------------------------------
+  local other = F.new_repo("other")
+  local ghlog = F.real .. "/gh.env"
+  local fakegh = F.real .. "/gh"
+  write(fakegh, "#!/bin/sh\n"
+    .. "{ echo \"ARGS $*\"; echo \"GIT_DIR=${GIT_DIR-unset}\"; echo \"GIT_WORK_TREE=${GIT_WORK_TREE-unset}\"; "
+    .. "echo \"PWD=$(pwd -P)\"; } >> " .. q(ghlog) .. "\n"
+    .. "case \"$2\" in\n"
+    .. "  create) echo https://example.invalid/o/r/pull/41 ;;\n"
+    .. "  view) echo '{\"state\":\"OPEN\",\"url\":\"https://example.invalid/o/r/pull/41\"}' ;;\n"
+    .. "esac\n")
+  sh("chmod +x " .. q(fakegh))
+  uv.os_setenv("BOGGART_GH", fakegh)
+  local R = assert(ts.create_worktree{ repo = repo, title = "pr env", base = "main" })
+  F.commit_in(R, "r1.txt", "r1\n", "R work")
+  uv.os_setenv("GIT_DIR", other .. "/.git")
+  uv.os_setenv("GIT_WORK_TREE", other)
+  local pr, pcode, pwhy = T.pr(R.id, { confirmed = true })
+  local lr = life.landed(ts.get(R.id), { gh = true })
+  uv.os_unsetenv("GIT_DIR"); uv.os_unsetenv("GIT_WORK_TREE")
+  ok(pr ~= nil, "thread pr opened the PR (" .. tostring(pcode) .. " " .. tostring(pwhy) .. ")")
+  eq(pr and pr.head, R.branch, "... for the thread's branch")
+  eq(lr.pr_state, "OPEN", "landed() asked gh pr view")
+  local log = F.read(ghlog) or ""
+  ok(log:find("ARGS pr create --head " .. R.branch, 1, true) ~= nil, "gh pr create got the thread's branch")
+  ok(log:find("ARGS pr view", 1, true) ~= nil, "gh pr view ran")
+  ok(not log:find("GIT_DIR=/", 1, true), "GIT_DIR is unset for every gh call [" .. log:gsub("\n", " | ") .. "]")
+  ok(not log:find("GIT_WORK_TREE=/", 1, true), "GIT_WORK_TREE is unset for every gh call")
+
+  -- ---- BMUX-250: the revert lease outlives slow steps ----------------------------------
+  local V = assert(ts.create_worktree{ repo = repo, title = "slow revert", base = "main" })
+  write(V.cwd .. "/v.txt", "uncommitted\n")
+  local realgit = (sh("command -v git"))
+  local bindir = F.real .. "/slowbin"
+  sys.mkdir_p(bindir)
+  write(bindir .. "/git", "#!/bin/sh\nsleep \"${SLOWGIT_S:-0.4}\"\nexec " .. q(realgit) .. " \"$@\"\n")
+  sh("chmod +x " .. q(bindir .. "/git"))
+  local oldpath = os.getenv("PATH")
+  local saved_t, saved_s = T.REVERT_GIT_TIMEOUT_S, T.REVERT_LEASE_SLACK_S
+  T.REVERT_GIT_TIMEOUT_S, T.REVERT_LEASE_SLACK_S = 1, 1   -- a lease per step of 2 s
+  -- another live process on this host that would like the thread
+  local sleeper_h, sleeper = uv.spawn("sleep", { args = { "60" } }, function() end)
+  if sleeper then started[#started + 1] = sleeper end
+  uv.os_setenv("PATH", bindir .. ":" .. oldpath)
+  local done, refused_all, live_all, polls = nil, true, true, 0
+  uv.update_time()
+  local t0 = uv.now()
+  local pend = T.revert(V.id, 0, { force = true, on_done = function(r, c, w) done = { r = r, c = c, w = w } end })
+  eq(pend and pend.pending, true, "revert with on_done is pending")
+  drive(60000, function()
+    if done then return true end
+    polls = polls + 1
+    if not ts.lease_live(V.id) then live_all = false end
+    local took = ts.lease(V.id, sleeper, 30)
+    if took then refused_all = false; ts.release(V.id, sleeper) end
+    pause(50)
+    return done ~= nil
+  end)
+  uv.update_time()
+  local took_ms = uv.now() - t0
+  uv.os_setenv("PATH", oldpath)
+  T.REVERT_GIT_TIMEOUT_S, T.REVERT_LEASE_SLACK_S = saved_t, saved_s
+  if sleeper_h then pcall(uv.process_kill, sleeper_h, "sigkill") end
+  ok(done and done.r ~= nil, "the slow revert finished (" .. tostring(done and done.c) .. " " .. tostring(done and done.w) .. ")")
+  ok(took_ms > 2500, "it ran longer than one step's lease (" .. took_ms .. " ms)")
+  ok(polls > 5, "the lease was probed while it ran (" .. polls .. " probes)")
+  ok(live_all, "the thread's lease stayed live for the whole revert")
+  ok(refused_all, "another process trying to take the thread mid-revert was refused every time")
+  eq(sys.stat(V.cwd .. "/v.txt"), nil, "the revert removed the uncommitted file")
+
+  -- ---- BMUX-251: pruning never drops the only copy -------------------------------------
+  local W = assert(ts.create_worktree{ repo = repo, title = "many reverts", base = "main" })
+  F.commit_in(W, "w1.txt", "only here\n", "W unpushed work")
+  local wsha = (sh("git -C " .. q(W.cwd) .. " rev-parse HEAD"))
+  local r1, c1, w1 = T.revert(W.id, 0, { force = true })
+  ok(r1 ~= nil, "revert 1 drops the unpushed commit (" .. tostring(c1) .. " " .. tostring(w1) .. ")")
+  local first_ref = r1 and r1.safety_ref
+  local second_sha
+  for i = 2, 7 do
+    local ri = T.revert(W.id, 0, { force = true })
+    ok(ri ~= nil, "revert " .. i)
+    if i == 2 and ri then second_sha = ri.safety_sha end
+  end
+  local prefs = sh(G .. "for-each-ref --format='%(refname)' refs/boggart/" .. W.id .. "/")
+  local npre = 0
+  for _ in prefs:gmatch("/pre%-revert%-%d+") do npre = npre + 1 end
+  eq(npre, 5, "pre-revert refs are pruned to the newest 5")
+  ok(not prefs:find(first_ref, 1, true), "the oldest one's own ref is gone")
+  local aref = "refs/boggart/" .. W.id .. "/pre-revert-archive"
+  eq(select(2, sh(G .. "merge-base --is-ancestor " .. wsha .. " " .. aref)), 0,
+    "the unpushed commit is reachable from " .. aref)
+  eq((sh(G .. "show " .. wsha .. ":w1.txt")), "only here", "and git show returns it")
+  ok(second_sha ~= nil and select(2, sh(G .. "merge-base --is-ancestor " .. second_sha .. " " .. aref)) ~= 0,
+    "a pre-revert ref whose content is elsewhere is pruned, not archived")
+  -- removal and gc's collapse keep it too
+  local n = ts.collapse_refs(repo, W.id)
+  ok(n > 0, "collapse_refs dropped the per-thread refs")
+  eq(select(2, sh(G .. "merge-base --is-ancestor " .. wsha .. " refs/boggart/archive/" .. W.id)), 0,
+    "after collapse_refs the unpushed commit is reachable from refs/boggart/archive/<id>")
+
+  -- ---- BMUX-237 item 3: gc's git runs off the serve loop ------------------------------
+  -- every git call of a gc pass is a proc child with a deadline that yields:
+  -- with each one slowed down, a 20 ms timer on the loop keeps ticking
+  uv.os_setenv("SLOWGIT_S", "0.1")
+  uv.os_setenv("PATH", bindir .. ":" .. oldpath)
+  local gdone
+  local ticks, last_tick, max_gap = 0, uv.now(), 0
+  local ticker = uv.new_timer()
+  uv.timer_start(ticker, 20, 20, function()
+    uv.update_time()
+    local now = uv.now()
+    if now - last_tick > max_gap then max_gap = now - last_tick end
+    last_tick, ticks = now, ticks + 1
+  end)
+  uv.update_time()
+  local g0 = uv.now()
+  life.async(function() return life.gc({ dry_run = true }) end, function(r) gdone = r or false end, "lh-gc")
+  drive(120000, function() return gdone ~= nil end)
+  uv.update_time()
+  local g_ms = uv.now() - g0
+  uv.timer_stop(ticker); uv.close(ticker)
+  uv.os_setenv("PATH", oldpath); uv.os_unsetenv("SLOWGIT_S")
+  ok(type(gdone) == "table", "the gc pass finished")
+  ok(g_ms > 1000, "with slow git it took a while (" .. g_ms .. " ms)")
+  io.write(string.format("thread_lifehard: gc with slow git took %d ms; %d loop ticks, longest gap %d ms\n",
+    g_ms, ticks, max_gap))
+  -- with the C git.run the whole pass is one gap; off the loop the longest
+  -- gap is one scheduler turn
+  ok(ticks >= 20 and max_gap < 1000 and max_gap * 3 < g_ms, string.format(
+    "the loop kept turning meanwhile: %d ticks, longest gap %d ms of %d ms", ticks, max_gap, g_ms))
+
+  -- ---- BMUX-253: a reused pid does not keep a job's row running ---------------------
+  local okh, host = pcall(uv.os_gethostname)
+  local h2, other_pid = uv.spawn("sleep", { args = { "60" } }, function() end)
+  assert(other_pid, "spawned a stand-in unrelated process")
+  started[#started + 1] = other_pid
+  local function job_row(title, started_tok)
+    local t = assert(ts.create_worktree{ repo = repo, title = title, base = "main" })
+    local m = type(t.meta) == "table" and t.meta or {}
+    m.runjob = { task = "x", child_pid = other_pid, child_host = okh and host or nil, child_started = started_tok }
+    ts.set(t.id, { state = "running", meta = m })
+    return t
+  end
+  local reused = job_row("reused pid", "lstart:Mon Jan  1 00:00:00 2001")
+  local same = job_row("same child", ts.pid_started(other_pid))
+  ok(ts.pid_started(other_pid) ~= nil, "pid_started reads a live process's start time")
+  pcall(api.stop)
+  api.start()
+  local rr = ts.get(reused.id)
+  eq(rr.state, "idle", "a row whose child pid now names another process is recovered at start")
+  eq(type(rr.meta.runjob) == "table" and rr.meta.runjob.child_pid, nil, "... and its child_pid is cleared")
+  eq(ts.get(same.id).state, "running", "a row whose child is the same live process stays running")
+  ok(require("runjob").clear_child(same.id, other_pid), "clear_child forgets an exited child")
+  eq(ts.get(same.id).meta.runjob.child_pid, nil, "... child_pid is gone from the row")
+  if h2 then pcall(uv.process_kill, h2, "sigkill") end
+  ts.set(same.id, { state = "idle" })
+
+  -- ---- BMUX-258: auto cleanup on landing ------------------------------------------------
+  local L1 = assert(ts.create_worktree{ repo = repo, title = "lands", base = "main" })
+  land(L1, "l1.txt")
+  assert(git.checkpoint(L1.cwd, "refs/boggart/" .. L1.id .. "/turn-1"))
+  local L2 = assert(ts.create_worktree{ repo = repo, title = "lands dirty", base = "main" })
+  land(L2, "l2.txt")
+  write(L2.cwd .. "/scratch.txt", "not committed\n")
+  local L3 = assert(ts.create_worktree{ repo = repo, title = "lands bound", base = "main" })
+  land(L3, "l3.txt")
+  eq(api.auto_cleanup_on(), false, "auto cleanup is off by default")
+  pause(1000)   -- five timer periods
+  eq(sys.stat(L1.cwd), "dir", "with auto cleanup off, a landed thread is not cleaned")
+  s, b = http("POST", "/threads/auto_cleanup", { on = true })
+  eq(s, 200, "POST /threads/auto_cleanup {on:true}")
+  eq(type(b) == "table" and b.on, true, "... it is on")
+  assert(T.bind(L3.id))
+  local cleaned = drive(30000, function() return ts.get(L1.id).state == "landed" end)
+  ok(cleaned, "with auto cleanup on, the landed thread is cleaned without gc")
+  pause(600)    -- let a pass that was running finish
+  eq(sys.stat(L1.cwd), nil, "... its worktree is gone")
+  ok(not F.branch_exists(G, L1.branch), "... its branch is gone")
+  eq((sh(G .. "for-each-ref --format='%(refname)' refs/boggart/" .. L1.id .. "/")), "", "... its per-turn refs are gone")
+  eq(select(2, sh(G .. "rev-parse --verify --quiet refs/boggart/archive/" .. L1.id)), 0, "... the archive ref exists")
+  eq(sys.stat(L2.cwd), "dir", "a dirty landed thread is kept")
+  eq(F.read(L2.cwd .. "/scratch.txt"), "not committed\n", "... with its uncommitted file")
+  eq(sys.stat(L3.cwd), "dir", "the bound landed thread is kept")
+  local la2 = api.last_auto
+  ok(la2 and la2.result and kept_entry(la2.result, L3.id) and kept_entry(la2.result, L3.id).reason == "bound",
+    "... reported as kept, reason bound")
+  ok(la2 and la2.result and kept_entry(la2.result, L2.id) ~= nil, "... and the dirty one as kept")
+  s, b = http("POST", "/threads/auto_cleanup", { on = false })
+  eq(type(b) == "table" and b.on, false, "auto cleanup switched off again")
+  assert(T.unbind())
+  uv.os_unsetenv("BOGGART_GH")
+end, debug.traceback)
+
+teardown()
+F.finish(result_ok, result_err)

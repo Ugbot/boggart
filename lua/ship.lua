@@ -58,6 +58,44 @@ function M.run_git(dir, args, timeout_s, net)
   return r.out or "", r.code
 end
 
+-- git_any(dir, args, timeout_s) -> out, code: the shape of the C git.run
+-- (output, exit code). Inside an actor that asked for it (offloop: gc,
+-- cleanup, the auto cleanup, a revert) the call is a proc child through
+-- run_git, so it yields while git runs and is killed at its deadline, and the
+-- serve loop keeps serving (every wait has a deadline: ben-2026-11-25-1,
+-- BMUX-237). Anywhere else it is the C git.run, as before: a route handler
+-- in a loop callback cannot yield, and code on a turn's coroutine relies on
+-- running without a yield in between (end_turn's checkpoint, bind).
+-- A git that did not finish comes back as (reason, -1).
+local offloop = setmetatable({}, { __mode = "k" })
+
+-- offloop(fn, ...) -> fn's results. Runs fn with git_any off the loop for
+-- the current coroutine (and nested calls in it).
+function M.offloop(fn, ...)
+  local co, main = coroutine.running()
+  if main or not coroutine.isyieldable() then return fn(...) end
+  local was = offloop[co]
+  offloop[co] = true
+  local res = table.pack(pcall(fn, ...))
+  offloop[co] = was
+  if not res[1] then error(res[2], 0) end
+  return table.unpack(res, 2, res.n)
+end
+
+function M.is_offloop()
+  local co, main = coroutine.running()
+  return not main and offloop[co] == true and coroutine.isyieldable()
+end
+
+function M.git_any(dir, args, timeout_s)
+  if M.is_offloop() then
+    local out, code = M.run_git(dir, args, timeout_s)
+    if out == nil then return tostring(code or "git did not finish"), -1 end
+    return out, code
+  end
+  return git.run(dir, args)
+end
+
 local function trim(s) return (tostring(s or ""):gsub("%s+$", "")) end
 
 -- Variables that point git at another repository or index; a child inherits

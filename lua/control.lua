@@ -99,6 +99,8 @@ function M.mode_changing(req)
   local method, path = req.method, req.path or ""
   if method == "GET" or method == "HEAD" then return false end
   if path == "/permissions" then return true end
+  -- a process-wide deletion policy (BMUX-258), not a per-thread action
+  if path == "/threads/auto_cleanup" then return true end
   if path:match("^/threads/[^/]+/mode$") or path:match("^/threads/[^/]+/plan$") then return true end
   if (method == "POST" and path == "/threads") or (method == "PATCH" and path:match("^/threads/[^/]+$")) then
     local b = body_table(req)

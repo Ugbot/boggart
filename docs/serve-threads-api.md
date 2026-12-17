@@ -156,10 +156,12 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | GET | `/threads/:id` | | 200 `{api, thread}` |
 | PATCH | `/threads/:id` | `{title?, pinned?, settled?, archived?, mode?}` | 200 `{api, thread}` |
 | DELETE | `/threads/:id` | `?discard=1&force=1&delete_branch=1` | 200 `{api, thread, checkpoint, branch_deleted}` (state `removed`) |
-| POST | `/threads/:id/cleanup` | `{gh?, fetch?, discard?, dry_run?}` | 202 `{accepted, op}`; the op fails `conflict` unless the thread landed |
+| POST | `/threads/:id/cleanup` | `{gh?, fetch?, discard?, dry_run?}` | 202 `{accepted, op}`; the op fails `conflict` unless the thread landed, `head_moved` if its branch moved after it was judged |
 | POST | `/threads/:id/setup` | `{confirm?, trust?, retry?}` | 202 `{accepted, op}`; 428 for an untrusted setup command |
 | POST | `/threads/gc` | `{older_than_days?, dry_run?, gh?, fetch?, discard?, orphans?}` | 202 `{accepted, op}` |
 | GET | `/threads/gc/:op` | | 200 `{api, op}` (the gc report in `op.result`) |
+| GET | `/threads/auto_cleanup` | | 200 `{api, on, interval_s, env?, last}` |
+| POST | `/threads/auto_cleanup` | `{on}` | 200 `{api, on, interval_s, env?}` (403 for a scoped client) |
 | POST | `/threads/:id/prompt` | `{text, approvals?}` | 202 `{accepted, id, turn, thread_id}` |
 | POST | `/threads/:id/cancel` | `{turn?}` | 202 `{accepted, turn}` |
 | GET | `/threads/:id/events` | `?since=<seq>` | SSE stream |
@@ -341,7 +343,9 @@ truncated?}`, at most 64 KiB) and `thread:plan {state: "proposed"}` is sent.
 `POST /threads/:id/plan/accept` marks it accepted, puts the thread back in
 the mode it had before (or none), and queues a turn whose prompt carries the
 plan (`409 turn_active` while a turn runs, `409 conflict` without a proposed
-plan). `plan/reject` drops it and restores the mode the same way. A plan
+plan). When that turn cannot be queued (the worktree is gone, the queue
+refuses it) the accept answers the refusal, the plan stays `proposed` and
+the thread stays in plan mode, so a later accept can run it (BMUX-255). `plan/reject` drops it and restores the mode the same way. A plan
 turn that cannot be queued (a bad body, a full queue) leaves the thread in
 the mode it had.
 
@@ -481,9 +485,17 @@ Before anything moves, the current state (uncommitted work included, with
 the old HEAD as parent) is checkpointed to `refs/boggart/<id>/pre-revert-<k>`.
 The result names it as `safety_ref`/`safety_sha`, with `turn`,
 `sha`, `head`, `messages`, `dropped_commits`, `removed_turns`, `exact`
-(the worktree now matches the checkpoint's tree) and `pruned_refs`. Only the
-newest 5 `pre-revert-<k>` refs of a thread are kept; older ones are pruned
-after each revert. A git step failing partway puts the files back from the
+(the worktree now matches the checkpoint's tree), `pruned_refs` and
+`archived_refs`. Only the newest 5 `pre-revert-<k>` refs of a thread are
+kept; older ones are pruned after each revert (BMUX-251). A pruned one whose
+content is found nowhere else (its parent's commits on no branch, remote,
+tag or kept ref, or its files in no kept checkpoint) is first folded into
+`refs/boggart/<id>/pre-revert-archive`, a commit whose parents are the
+previous archive and that checkpoint, so it stays reachable; gc's collapse
+into `refs/boggart/archive/<id>` keeps the pre-revert refs and that archive
+reachable too. The thread's lease is renewed before every git step of a
+revert (each bounded by 120 s), so another process cannot take the thread
+while files move (BMUX-250). A git step failing partway puts the files back from the
 safety checkpoint and the op fails saying so; the conversation and the turn
 rows are untouched then. A revert leaves a `done` thread `done`; any other
 state becomes `idle`.
@@ -565,8 +577,27 @@ An unlanded thread is never cleaned up. Directories under
 `$BOGGART_HOME/worktrees` that no thread claims are listed in `orphans` and
 deleted only with `orphans: true` (never one git still has registered).
 `dry_run: true` changes nothing. The report has `cleaned`, `removed`, `kept`
-(with why), `refs_collapsed`, `pruned`, `orphans` and `disk_before_kb` /
-`disk_after_kb` for `$BOGGART_HOME/worktrees`.
+(with `why` and, for a refusal, `reason`), `refs_collapsed`, `pruned`,
+`orphans` and `disk_before_kb` / `disk_after_kb` for `$BOGGART_HOME/worktrees`.
+
+Two guards hold for gc and cleanup alike. The thread the serve is bound to
+(its current thread, or the worktree its process sits in) is never removed
+by gc: it is kept with `reason: "bound"` (BMUX-249). And the removal is
+pinned to the branch head `landed()` judged: a commit made after that (while
+gh or a fetch was being asked) refuses with `head_moved` and keeps the
+worktree and the branch (BMUX-248).
+
+**Auto cleanup on landing (BMUX-258).** Off by default. With
+`threads.auto_cleanup` on (`POST /threads/auto_cleanup {on: true}`, stored as
+the kv `config.threads.auto_cleanup`; `BOGGART_THREADS_AUTO_CLEANUP=1|0`
+overrides it), the serve looks every 300 s
+(`BOGGART_THREADS_AUTO_CLEANUP_INTERVAL_S`) for threads that have landed
+(fetching each repository once per pass) and cleans each one up through the
+same path as `POST /threads/:id/cleanup`, with the same refusals: a dirty,
+busy, bound or moved thread is kept. It does nothing else gc does (no job
+worktrees, no ref collapsing, no orphans). `GET /threads/auto_cleanup` shows
+the setting and the last pass's report; a cleaned thread sends
+`thread:cleaned {auto: true}`.
 
 ### Worktree bootstrap (BMUX-152)
 

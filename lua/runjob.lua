@@ -379,6 +379,8 @@ function M.start(o)
   }, function(code, signal)
     job.code = (signal and signal ~= 0) and (128 + signal) or code
     job.exited = true
+    -- the child is gone: its pid may be reused by anything now (BMUX-253)
+    pcall(M.clear_child, row.id, job.pid)
   end)
   if not handle then
     pcall(uv.close, stdout); pcall(uv.close, stderr)
@@ -396,6 +398,8 @@ function M.start(o)
     m.runjob = type(m.runjob) == "table" and m.runjob or {}
     local okh, host = pcall(uv.os_gethostname)
     m.runjob.child_pid, m.runjob.child_host = math.tointeger(pid), okh and host or nil
+    -- the identity a serve start checks, not only that the pid exists
+    m.runjob.child_started = ts.pid_started(pid)
     pcall(ts.set, row.id, { meta = m })
   end
   job.eofs = 0
@@ -434,6 +438,36 @@ function M.start(o)
 end
 
 function Job:finished() return self.exited == true and self.eofs >= 2 end
+
+-- clear_child(thread_id, pid): forget a run job's child once it has exited,
+-- only when the row still names that pid (a newer job may have replaced it).
+function M.clear_child(thread_id, pid)
+  local ts = require("threadstore")
+  local row = ts.get(thread_id)
+  local m = row and type(row.meta) == "table" and row.meta or nil
+  local rj = m and type(m.runjob) == "table" and m.runjob or nil
+  if not rj or rj.child_pid == nil then return false end
+  if pid ~= nil and math.tointeger(rj.child_pid) ~= math.tointeger(pid) then return false end
+  rj.child_pid, rj.child_host, rj.child_started = nil, nil, nil
+  ts.set(thread_id, { meta = m })
+  return true
+end
+
+-- child_running(rj) -> bool: the run job's recorded child is the same live
+-- process on this host. A pid that exists but started at another time is a
+-- reused pid, not the child (BMUX-253). A row recorded before the start time
+-- was kept (no child_started) is judged by the pid alone, as before.
+function M.child_running(rj)
+  if type(rj) ~= "table" then return false end
+  local cpid = math.tointeger(rj.child_pid)
+  if not cpid then return false end
+  local okh, host = pcall(uv.os_gethostname)
+  if not okh or rj.child_host ~= host then return false end
+  local ts = require("threadstore")
+  if not ts.pid_alive(cpid) then return false end
+  if rj.child_started == nil then return true end
+  return ts.pid_started(cpid) == rj.child_started
+end
 
 -- Stop the agent: TERM to its process group (the child kills its own tool
 -- processes on TERM), KILL after GRACE_MS for anything left. After the agent

@@ -1613,9 +1613,11 @@ set_tests_properties(thread_worktree PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 
 # thread_remove (BMUX-139), thread_landed (BMUX-151), thread_bootstrap
 # (BMUX-152): the ends of a managed thread's life, against throwaway repos
-# with a bare origin (tests/thread_fixture.lua).
+# with a bare origin (tests/thread_fixture.lua). thread_lifehard: the slice 2
+# review follow-ups (BMUX-248..258): head moved, bound, revert lease, pre-revert
+# archive, gh env, run-job child identity, plan accept, auto cleanup.
 if(NOT WIN32)
-  foreach(_tlc thread_remove thread_landed thread_bootstrap)
+  foreach(_tlc thread_remove thread_landed thread_bootstrap thread_lifehard)
     set(_tlc_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/${_tlc})
     set(_tlc_tmp ${CMAKE_CURRENT_BINARY_DIR}/testtmp/${_tlc})
     file(MAKE_DIRECTORY ${_tlc_home} ${_tlc_tmp})

@@ -326,6 +326,14 @@ do
   ok(j1.worktree ~= j2.worktree and j1.thread.branch ~= j2.thread.branch, "concurrent jobs get distinct worktrees and branches")
   local c1 = j1:wait(); local c2 = j2:wait()
   ok(c1 and c1.ok and c2 and c2.ok, "both agents finished")
+  -- BMUX-253: a child that has exited is forgotten, so a reused pid can
+  -- never keep the row running
+  for _, j in ipairs({ j1, j2 }) do
+    local r = require("threadstore").get(j.thread_id)
+    local rj = r and type(r.meta) == "table" and r.meta.runjob or {}
+    eq(rj.child_pid, nil, "a finished job's row no longer records its child's pid")
+    eq(rj.child_started, nil, "... nor its start time")
+  end
   eq(read_file(j1.worktree .. "/new.txt"), "new file c\n", "job 1 wrote its own worktree")
   eq(read_file(j2.worktree .. "/new.txt"), "new file d\n", "job 2 wrote its own worktree")
   s1.stop(); s2.stop()

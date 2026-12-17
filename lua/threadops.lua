@@ -306,8 +306,24 @@ end
 -- session held). A turn that changed nothing reuses the previous turn's commit,
 -- so its turn diff is empty, not a new commit with the same tree.
 
+-- The lease a revert holds is renewed before every git step (BMUX-250): a
+-- revert is a dozen or more steps, each bounded by REVERT_GIT_TIMEOUT_S, so
+-- no fixed lease covers the worst case. Each renewal runs to one step's
+-- deadline plus slack, so the lease stays live for as long as the revert
+-- works and expires soon after a revert that died. Keyed by the coroutine
+-- (two threads can revert at once, each on its own actor); "main" when the
+-- revert runs on the caller's stack.
+local keepalive = {}
+local function keep_lease()
+  local f = keepalive[coroutine.running() or "main"]
+  if f then f() end
+end
+
+-- git through ship.git_any: off the loop with a deadline inside an offloop
+-- actor (a revert under on_done), the C git.run elsewhere (BMUX-237)
 local function git1(cwd, args)
-  local out, code = git.run(cwd, args)
+  keep_lease()
+  local out, code = require("ship").git_any(cwd, args)
   if out == nil or code ~= 0 then return nil, tostring(out ~= nil and out ~= "" and out or code) end
   return (out:gsub("%s+$", ""))
 end
@@ -373,6 +389,7 @@ end
 -- opts.on_done it runs on a background actor, so the serve loop keeps serving
 -- (every wait has a deadline: ben-2026-11-25-1).
 M.REVERT_GIT_TIMEOUT_S = 120  -- per git command of a revert
+M.REVERT_LEASE_SLACK_S = 60   -- lease time past one git step's deadline
 M.PRE_REVERT_KEEP = 5         -- pre-revert-<k> refs kept per thread; older ones are pruned
 
 local run_verb                -- defined with commit and push below
@@ -381,6 +398,7 @@ local run_verb                -- defined with commit and push below
 -- GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, ...), or a serve started with one of
 -- them set would reset and clean another directory (BMUX-237, BMUX-130)
 local function rgit(cwd, args, env)
+  keep_lease()
   local argv = { "git" }
   for _, v in ipairs(args) do argv[#argv + 1] = v end
   env = env or require("ship").git_env()
@@ -420,6 +438,9 @@ end
 -- checkpoint_async(cwd, ref) -> commit sha | nil, why: git.checkpoint's work
 -- (the worktree as a commit with HEAD as parent, at ref) as proc children.
 local function checkpoint_async(cwd, ref)
+  if type(ref) ~= "string" or ref:sub(1, 13) ~= "refs/boggart/" then
+    return nil, "checkpoint ref must live under refs/boggart/"
+  end
   local tree, why = snapshot_async(cwd)
   if not tree then return nil, why end
   local head = rgit(cwd, { "rev-parse", "--verify", "-q", "HEAD" })
@@ -432,21 +453,93 @@ local function checkpoint_async(cwd, ref)
   return sha
 end
 
--- prune_pre_revert(cwd, id, keep): drop all but the newest `keep` pre-revert refs
+-- checkpoint_any(cwd, ref) -> sha | nil, why: the worktree checkpointed at
+-- ref, as proc children with deadlines under an actor, the C git.checkpoint
+-- elsewhere (threadstore.remove's final checkpoint uses this, BMUX-237).
+function M.checkpoint_any(cwd, ref)
+  if require("ship").is_offloop() then return checkpoint_async(cwd, ref) end
+  return git.checkpoint(cwd, ref)
+end
+
+-- A pre-revert checkpoint holds two things: its parent (the HEAD the revert
+-- moved away from, with any commits only it had) and its tree (the files,
+-- uncommitted ones included). It is safe to drop only when both are found
+-- elsewhere (BMUX-251): every commit behind its parent is on a branch, a
+-- remote-tracking ref, a tag, or a ref this pruning keeps, and its tree is
+-- its parent's tree or the tree of a kept ref. `others` are the refs kept.
+local function pre_revert_redundant(cwd, sha, others)
+  local args = { "rev-list", "--count", sha .. "^@", "--not", "--branches", "--remotes", "--tags" }
+  for _, r in ipairs(others) do args[#args + 1] = r end
+  local n = git1(cwd, args)
+  if n == nil or tonumber(n) ~= 0 then return false end
+  local tree = git1(cwd, { "rev-parse", "--verify", "-q", sha .. "^{tree}" })
+  if not tree then return false end
+  local ptree = git1(cwd, { "rev-parse", "--verify", "-q", sha .. "^^{tree}" })
+  if ptree == tree then return true end
+  if #others > 0 then
+    local largs = { "log", "--no-walk", "--format=%T" }
+    for _, r in ipairs(others) do largs[#largs + 1] = r end
+    local trees = git1(cwd, largs) or ""
+    for t in trees:gmatch("%x+") do if t == tree then return true end end
+  end
+  return false
+end
+
+-- Fold a checkpoint into refs/boggart/<id>/pre-revert-archive: one commit
+-- whose parents are the previous archive and the checkpoint, so the
+-- checkpoint (and its parent's commits) stay reachable after its own ref
+-- goes. -> true | nil, why
+local function archive_pre_revert(cwd, id, sha)
+  local aref = "refs/boggart/" .. id .. "/pre-revert-archive"
+  local prev = git1(cwd, { "rev-parse", "--verify", "-q", aref })
+  local tree = git1(cwd, { "rev-parse", "--verify", "-q", sha .. "^{tree}" })
+  if not tree then return nil, "no tree for " .. sha end
+  local args = { "commit-tree", tree }
+  if prev then args[#args + 1] = "-p"; args[#args + 1] = prev end
+  args[#args + 1] = "-p"; args[#args + 1] = sha
+  args[#args + 1] = "-m"; args[#args + 1] = "boggart pre-revert archive " .. id
+  local c, cerr = git1(cwd, args)
+  if not c or not c:match("^%x+$") then return nil, cerr end
+  local uargs = { "update-ref", aref, c }
+  if prev then uargs[#uargs + 1] = prev end
+  local okc, uerr = git1(cwd, uargs)
+  if okc == nil then return nil, uerr end
+  return true
+end
+
+-- prune_pre_revert(cwd, id, keep) -> dropped, archived: all but the newest
+-- `keep` pre-revert refs go. One whose content is found nowhere else is
+-- folded into refs/boggart/<id>/pre-revert-archive first; one that cannot be
+-- archived stays.
 function M.prune_pre_revert(cwd, id, keep)
   keep = math.tointeger(keep) or M.PRE_REVERT_KEEP
-  local out = git1(cwd, { "for-each-ref", "--format=%(refname)", "refs/boggart/" .. id .. "/" }) or ""
-  local ks = {}
-  for ref in out:gmatch("[^\n]+") do
+  local out = git1(cwd, { "for-each-ref", "--format=%(refname) %(objectname)", "refs/boggart/" .. id .. "/" }) or ""
+  local ks, sha_of, others = {}, {}, {}
+  for ref, sha in out:gmatch("(%S+) (%x+)") do
     local k = tonumber(ref:match("/pre%-revert%-(%d+)$"))
-    if k then ks[#ks + 1] = k end
+    if k then ks[#ks + 1] = k; sha_of[k] = sha
+    else others[#others + 1] = ref end
   end
   table.sort(ks)
-  local dropped = 0
+  if #ks <= keep then return 0, 0 end
+  for i = #ks - keep + 1, #ks do others[#others + 1] = "refs/boggart/" .. id .. "/pre-revert-" .. ks[i] end
+  local dropped, archived = 0, 0
   for i = 1, #ks - keep do
-    if git1(cwd, { "update-ref", "-d", "refs/boggart/" .. id .. "/pre-revert-" .. ks[i] }) then dropped = dropped + 1 end
+    local ref = "refs/boggart/" .. id .. "/pre-revert-" .. ks[i]
+    local okd = true
+    if not pre_revert_redundant(cwd, sha_of[ks[i]], others) then
+      okd = archive_pre_revert(cwd, id, sha_of[ks[i]]) ~= nil
+      if okd then
+        archived = archived + 1
+        local aref = "refs/boggart/" .. id .. "/pre-revert-archive"
+        local seen = false
+        for _, r in ipairs(others) do if r == aref then seen = true end end
+        if not seen then others[#others + 1] = aref end
+      end
+    end
+    if okd and git1(cwd, { "update-ref", "-d", ref, sha_of[ks[i]] }) then dropped = dropped + 1 end
   end
-  return dropped
+  return dropped, archived
 end
 
 -- drop_refs(repo, id, {keep_pre_revert?}): the refs/boggart/<id>/ refs of a
@@ -462,7 +555,8 @@ function M.drop_refs(repo, id, opts)
   local out = git1(repo, { "for-each-ref", "--format=%(refname)", "refs/boggart/" .. id .. "/" }) or ""
   local n = 0
   for ref in out:gmatch("[^\n]+") do
-    if not (keep and ref:match("/pre%-revert%-%d+$")) and not (keep_final and ref:match("/final$")) then
+    local saved = ref:match("/pre%-revert%-%d+$") or ref:match("/pre%-revert%-archive$")
+    if not (keep and saved) and not (keep_final and ref:match("/final$")) then
       if git1(repo, { "update-ref", "-d", ref }) then n = n + 1 end
     end
   end
@@ -531,12 +625,16 @@ function M.revert(id, n, opts)
   end
   -- the lease: no other process binds the thread while its files move
   local took_lease = false
+  local function step_ttl() return M.REVERT_GIT_TIMEOUT_S + M.REVERT_LEASE_SLACK_S end
   if not (current == row.id) then
-    local l, lerr = ts().lease(row.id, pid(), M.REVERT_GIT_TIMEOUT_S * 8)
+    local l, lerr = ts().lease(row.id, pid(), step_ttl())
     if not l then return nil, "leased", tostring(lerr) end
     took_lease = true
   end
-  local function work()
+  local function renew()
+    if took_lease and current ~= row.id then pcall(ts().lease, row.id, pid(), step_ttl()) end
+  end
+  local function work_steps()
     -- the way back: everything as it is now
     -- the next k after the highest one there: pruning frees low numbers, and
     -- the newest revert must keep the highest
@@ -607,7 +705,7 @@ function M.revert(id, n, opts)
       removed = removed + 1
     end
     ts().turns_truncate(row.id, n)
-    local pruned = M.prune_pre_revert(cwd, row.id, M.PRE_REVERT_KEEP)
+    local pruned, archived_refs = M.prune_pre_revert(cwd, row.id, M.PRE_REVERT_KEEP)
     -- meta re-read: the git work yielded, and a field written meanwhile (a PR
     -- link, settled, a title) must not be overwritten
     local fresh = ts().get(row.id) or row
@@ -618,10 +716,19 @@ function M.revert(id, n, opts)
     local new = ts().set(row.id, { state = state, meta = meta }) or fresh
     local res = { thread_id = row.id, turn = n, sha = turn.sha, head = target, messages = kept,
       dropped_commits = dropped, removed_turns = removed, safety_ref = safety_ref, safety_sha = safety,
-      exact = exact, pruned_refs = pruned }
+      exact = exact, pruned_refs = pruned, archived_refs = archived_refs }
     emit("thread:reverted", res)
     changed(new)
     return res
+  end
+  local function work()
+    local key = coroutine.running() or "main"
+    keepalive[key] = renew
+    -- under on_done this is its own actor: its git goes off the loop too
+    local okw, r, c, w, x = pcall(require("ship").offloop, work_steps)
+    keepalive[key] = nil
+    if not okw then error(r, 0) end
+    return r, c, w, x
   end
   local function release()
     if took_lease and current ~= row.id then pcall(ts().release, row.id, pid()) end
@@ -688,7 +795,7 @@ end
 
 -- ---- commit and push ---------------------------------------------------------
 local function git_out(cwd, args)
-  local out, code = git.run(cwd, args)
+  local out, code = require("ship").git_any(cwd, args)   -- off the loop inside an offloop actor
   if out == nil then return nil, tostring(code) end
   if code ~= 0 then return nil, (out ~= "" and out or ("git exited " .. tostring(code))) end
   return (out:gsub("%s+$", ""))

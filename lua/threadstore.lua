@@ -228,6 +228,36 @@ function M.pid_alive(pid)
   return ok ~= nil or not tostring(err):find("ESRCH", 1, true)
 end
 
+-- pid_started(pid) -> string | nil: when the process started, as an opaque
+-- token that a later process reusing the same pid does not share (BMUX-253).
+-- Linux: the start time in clock ticks from /proc/<pid>/stat (field 22);
+-- elsewhere `ps -o lstart=` under the C locale (second resolution).
+function M.pid_started(pid)
+  pid = math.tointeger(pid)
+  if not pid or pid < 1 then return nil end
+  local f = io.open("/proc/" .. pid .. "/stat", "rb")
+  if f then
+    local s = f:read("a") or ""
+    f:close()
+    -- the command name (field 2) may hold spaces and parens: split after the last ')'
+    local rest = s:match("^.*%)%s+(.*)$")
+    if rest then
+      local i = 2   -- rest starts at field 3
+      for tok in rest:gmatch("%S+") do
+        i = i + 1
+        if i == 22 then return "ticks:" .. tok end
+      end
+    end
+    return nil
+  end
+  local p = io.popen("LC_ALL=C ps -o lstart= -p " .. pid .. " 2>/dev/null")
+  if not p then return nil end
+  local out = (p:read("a") or ""):gsub("^%s+", ""):gsub("%s+$", "")
+  p:close()
+  if out == "" then return nil end
+  return "lstart:" .. out
+end
+
 local function live(row)
   if not row or not row.lease_until or not row.owner_pid then return false end
   if row.lease_until <= now_ms() then return false end
@@ -325,8 +355,10 @@ function M.default_path(repo, id)
   return (bog.userdir or ".") .. "/worktrees/" .. name .. "-" .. hash .. "/" .. id
 end
 
+-- git through ship.git_any: a deadline-bound proc child inside an offloop
+-- actor (gc, cleanup, auto cleanup), the C git.run elsewhere (BMUX-237)
 local function gitrun(dir, args)
-  local out, code = git.run(dir, args)
+  local out, code = require("ship").git_any(dir, args)
   if type(out) == "string" then out = out:gsub("%s+$", "") end
   return out, code
 end
@@ -531,7 +563,15 @@ end
 -- branch landed (opts.landed).
 --
 -- opts: discard, force, delete_branch, landed, state, pid (the caller's own
--- pid: its own lease does not count as "in use").
+-- pid: its own lease does not count as "in use"), expect_head.
+--
+-- expect_head (BMUX-248): the branch head the caller judged (landed() returns
+-- it). A caller that decided "landed" and then removes with landed=true
+-- skips the unpushed check and may delete the branch with -D; a commit made
+-- in the worktree between the two would be on no branch afterwards. With
+-- expect_head the branch head is read again before anything is deleted, and
+-- once more before the branch goes: a different head refuses (head_moved)
+-- and nothing more is touched.
 function M.worktrees_root()
   return canon((bog.userdir or ".") .. "/worktrees")
 end
@@ -592,16 +632,70 @@ function M.collapse_refs(repo, id, keep_sha)
     "refs/boggart/" .. id .. "/" })
   if code ~= 0 or type(out) ~= "string" then return 0 end
   local refs, final, newest, newest_n = {}, nil, nil, -1
+  local saved = {}   -- pre-revert-<k> and pre-revert-archive: what a revert dropped
   for name, sha in out:gmatch("(%S+) (%x+)") do
     refs[#refs + 1] = name
     if name:match("/final$") then final = sha end
     local n = tonumber(name:match("/turn%-(%d+)$") or "")
     if n and n > newest_n then newest, newest_n = sha, n end
+    if name:match("/pre%-revert%-%d+$") or name:match("/pre%-revert%-archive$") then saved[#saved + 1] = sha end
   end
-  local keep = final or newest or keep_sha
-  if keep then gitrun(repo, { "update-ref", "refs/boggart/archive/" .. id, keep }) end
+  -- an archive from an earlier collapse is not overwritten away
+  local prev = gitrun(repo, { "rev-parse", "--verify", "--quiet", "refs/boggart/archive/" .. id })
+  if #refs > 0 and type(prev) == "string" and prev:match("^%x+$") then saved[#saved + 1] = prev end
+  local keep = final or newest or keep_sha or saved[1]
+  -- A pre-revert ref may be the only copy of unpushed commits or files a
+  -- revert dropped (BMUX-251): the archive ref then is a commit whose
+  -- parents are the kept checkpoint and every one of them, so all of it
+  -- stays reachable (and out of git gc) from refs/boggart/archive/<id>.
+  if keep and #saved > 0 then
+    local tree = gitrun(repo, { "rev-parse", "--verify", "--quiet", keep .. "^{tree}" })
+    if type(tree) == "string" and tree:match("^%x+$") then
+      local args = { "commit-tree", tree, "-p", keep }
+      local seen = { [keep] = true }
+      for _, sha in ipairs(saved) do
+        if not seen[sha] then seen[sha] = true; args[#args + 1] = "-p"; args[#args + 1] = sha end
+      end
+      args[#args + 1] = "-m"; args[#args + 1] = "boggart archive " .. id
+      local c, cc = gitrun(repo, args)
+      if cc == 0 and type(c) == "string" and c:match("^%x+$") then keep = c
+      else return 0 end   -- could not keep them reachable: delete nothing
+    else
+      return 0
+    end
+  end
+  if keep then
+    local _, uc = gitrun(repo, { "update-ref", "refs/boggart/archive/" .. id, keep })
+    if uc ~= 0 then return 0 end
+  end
   for _, name in ipairs(refs) do gitrun(repo, { "update-ref", "-d", name }) end
   return #refs
+end
+
+-- The sha refs/heads/<branch> points at in repo, or nil.
+local function branch_head(repo, branch)
+  if not (repo and branch and branch ~= "") then return nil end
+  local out, code = gitrun(repo, { "rev-parse", "--verify", "--quiet", "refs/heads/" .. branch .. "^{commit}" })
+  if code == 0 and type(out) == "string" and out:match("^%x+$") then return out end
+  return nil
+end
+M.branch_head = branch_head
+
+-- checkpoint the whole tree at ref: off the loop under an actor
+-- (threadops.checkpoint_any), the C git.checkpoint elsewhere
+local function checkpoint(dir, ref)
+  local okt, tops = pcall(require, "threadops")
+  if okt and type(tops) == "table" and tops.checkpoint_any then return tops.checkpoint_any(dir, ref) end
+  return git.checkpoint(dir, ref)
+end
+
+local function worktree_remove(repo, path)
+  if require("ship").is_offloop() then
+    local out, code = gitrun(repo, { "worktree", "remove", "--force", path })
+    if code == 0 then return true end
+    return nil, "worktree remove failed: " .. tostring(out)
+  end
+  return git.worktree_remove(repo, path)
 end
 
 function M.remove(id, opts)
@@ -620,6 +714,17 @@ function M.remove(id, opts)
     return nil, "in_use", string.format("thread %s is in use by pid %s on %s", row.id,
       tostring(lrow.owner_pid), tostring(lrow.owner_host))
   end
+  local function moved()
+    if not opts.expect_head then return nil end
+    local cur = branch_head(row.repo, row.branch)
+    if cur ~= opts.expect_head then
+      return string.format("%s moved from %s to %s since it was judged; nothing removed, check again",
+        tostring(row.branch), tostring(opts.expect_head):sub(1, 12), tostring(cur or "nothing"):sub(1, 12))
+    end
+    return nil
+  end
+  local mv = moved()
+  if mv then return nil, "head_moved", mv end
   local has_tree = row.managed and row.cwd and sys.stat(row.cwd) == "dir"
   local report = { checkpoint = nil, branch_deleted = false, worktree_removed = false }
   local pushed = false   -- every commit on the branch is on a remote or in the default branch
@@ -644,13 +749,16 @@ function M.remove(id, opts)
       end
     end
     if opts.dry_run then return row, { would = "remove" } end
+    -- the status and unpushed checks may have yielded: judge the head again
+    mv = moved()
+    if mv then return nil, "head_moved", mv end
     -- the safety net first: everything in the tree, untracked files included
-    local okc, cp, cerr = pcall(git.checkpoint, row.cwd, "refs/boggart/" .. row.id .. "/final")
+    local okc, cp, cerr = pcall(checkpoint, row.cwd, "refs/boggart/" .. row.id .. "/final")
     if not okc or not cp then
       return nil, "internal", "final checkpoint failed: " .. tostring(okc and cerr or cp)
     end
     report.checkpoint = "refs/boggart/" .. row.id .. "/final"
-    local okr, rerr = git.worktree_remove(row.repo, row.cwd)
+    local okr, rerr = worktree_remove(row.repo, row.cwd)
     if not okr then return nil, "internal", "worktree remove failed: " .. tostring(rerr) end
     report.worktree_removed = true
     local okp, proj = pcall(require, "project")
@@ -665,8 +773,15 @@ function M.remove(id, opts)
       -- a branch whose commits are all on a remote (checked above) or that
       -- landed is safe to drop without that, and force says so explicitly
       local flag = (opts.force or opts.landed or pushed) and "-D" or "-d"
-      local _, bcode = gitrun(row.repo, { "branch", flag, "--", row.branch })
-      report.branch_deleted = bcode == 0
+      -- the worktree is gone, but the branch can still move in the source
+      -- checkout: a head that is not the one judged keeps the branch
+      local mv2 = moved()
+      if mv2 then
+        report.branch_kept = mv2
+      else
+        local _, bcode = gitrun(row.repo, { "branch", flag, "--", row.branch })
+        report.branch_deleted = bcode == 0
+      end
     end
   end
   if opts.collapse_refs and row.repo then
