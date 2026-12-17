@@ -53,6 +53,12 @@ application.add_thread(function()
       return F.await(function() for _, h in ipairs(tv.hits) do if pred(h.item) then return h end end end, label)
     end
     local function button(label) F.click_rect(hit(function(i) return i.label == label end, label)) end
+    local function ops_idle(label)
+      F.await(function()
+        for _, r in pairs(tv.ops) do if r.state == 'running' then return false end end
+        return true
+      end, label)
+    end
     local function line_index(pat, nth)
       local n = 0
       for i, l in ipairs(tv.diffs[t.id].lines) do
@@ -113,10 +119,14 @@ application.add_thread(function()
     assert(F.git(t.cwd, 'log -1 --format=%s') ~= 'feat: x', 'nothing committed before Yes')
     button('Yes')
     F.await(function() return F.git(t.cwd, 'log -1 --format=%s') == 'feat: x' end, 'committed')
+    -- the commit lands in git before its op is marked done; the serve answers
+    -- 409 busy to the next op on this thread until then
+    ops_idle('commit op finished')
     assert(F.git(t.cwd, 'log -1 --format=%B'):find('Boggart-Thread: ' .. t.id, 1, true), 'the commit carries the thread trailer')
 
     button('Push'); button('Yes')
     F.await(function() return F.git(F.origin, 'rev-parse --verify -q refs/heads/' .. t.branch) ~= '' end, 'pushed')
+    ops_idle('push op finished')
     button('Open PR')
     F.enter('Studio PR', 'Pull request title')
     button('Yes')
