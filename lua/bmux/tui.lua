@@ -152,6 +152,7 @@ function App:action(key)
   if key=='?'then self.help=not self.help;return end
   if key=='e'then self.sessions:open();return end
   if key=='T'then self.threads:open();return end
+  if key=='/'then self:find_start();return end
   if key=='f'or key=='a'then self.fleet:open(key=='a'and 'launch'or 'fleet');return end
   if key=='r'then
     if self.client.watch then self.client:refresh()else self.client:rejoin()end
@@ -194,11 +195,51 @@ function M.key(event)
   end
   return {key=aliases[event.key]or event.key,action='press',modifiers=mods,option_as_alt='all'}
 end
+-- Find in the focused pane's history (BMUX-27): Ctrl-B / opens a one-line
+-- prompt; Enter searches the replicated scrollback and screen (newest first),
+-- n steps to older matches, N to newer, / edits, Escape ends. Keys go to the
+-- finder, never to the application, until it ends. Pure lookups are in
+-- bmux.scrollfind; nothing here asks the server.
+local Find=require 'bmux.scrollfind'
+function App:find_start()
+  local remote,v=self:active()
+  if not remote or not remote.snapshot then self.message='Find needs an attached terminal pane';return end
+  self.finder={view=v.id,text=self.finder_last or '',editing=true}
+end
+function App:find_step(direction)
+  local f=self.finder;local remote=self.remotes[f.view]
+  if not remote or not remote.snapshot then self.finder=nil;return end
+  local match=Find.search(remote.snapshot,f.text,f.match and f.match.line,direction)
+  f.match=match
+  if match then
+    local rows=1
+    for _,p in ipairs(self.scene and self.scene.leaves or {})do if p.view and p.view.id==f.view then rows=math.max(1,p.h-1)end end
+    self.scroll[f.view]=Find.offset_for(remote.snapshot,match.line,rows)
+  end
+end
+function App:find_input(e)
+  local f=self.finder
+  if e.type~='key'then return end
+  if f.editing then
+    if e.key=='esc'then self.finder=nil
+    elseif e.key=='enter'then
+      if f.text==''then self.finder=nil;return end
+      f.editing=false;f.match=nil;self.finder_last=f.text;self:find_step(-1)
+    elseif e.key=='backspace'then f.text=f.text:gsub('[%z\1-\127\194-\244][\128-\191]*$','')
+    elseif e.key=='char'and e.char and #f.text+#e.char<=200 and not e.char:find('[%z\1-\31\127]')then f.text=f.text..e.char end
+    return
+  end
+  if e.key=='esc'or e.char=='q'then self.finder=nil
+  elseif e.char=='n'then self:find_step(-1)
+  elseif e.char=='N'then self:find_step(1)
+  elseif e.char=='/'then f.editing=true end
+end
 function App:_input(e)
   self.dirty=true
   if self.sessions.mode then self.sessions:input(e);return end
   if self.threads.mode then self.threads:input(e);return end
   if self.fleet.mode then self.fleet:input(e);return end
+  if self.finder then self:find_input(e);return end
   local remote,v=self:active()
   if self.help and e.type~='key'then return end
   if e.type=='resize'then return end
@@ -257,7 +298,7 @@ function App:draw(canvas)
   local w,h=canvas.size();self:arrange(w,h)
   local remote=self:active();local message=remote and remote.error and remote.error.message
   Canvas.draw(canvas,self.scene,self.remotes,{status=self.status,message=message or self.message,prefix=self.prefix,
-    help=self.help,scroll=self.scroll,overlay=self.sessions.mode and self.sessions or self.threads.mode and self.threads or self.fleet.mode and self.fleet or nil})
+    help=self.help,scroll=self.scroll,find=self.finder,overlay=self.sessions.mode and self.sessions or self.threads.mode and self.threads or self.fleet.mode and self.fleet or nil})
   self.dirty=false
 end
 function App:close()

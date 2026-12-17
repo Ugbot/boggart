@@ -49,13 +49,14 @@ local function label(tc,x,y,text,width,fg,bg,attr)
   if width<=0 then return end
   tc.puts(x,y,sys.cell_take(text,width),fg,bg,attrs[attr or 0])
 end
-local function cell(tc,x,y,c,width,cursor,reverse)
+local function cell(tc,x,y,c,width,cursor,reverse,mark)
   local style=c.style;local attr=0
   if style.attrs&terminal.BOLD~=0 then attr=attr|1 end
   if style.attrs&terminal.FAINT~=0 then attr=attr|2 end
   if style.attrs&terminal.UNDERLINE_MASK~=0 then attr=attr|4 end
   if (style.attrs&terminal.INVERSE~=0)~=reverse then attr=attr|8 end
   if cursor then attr=attr~8 end
+  if mark then attr=(attr~8)|4 end -- a find match (BMUX-27): reversed and underlined
   if c.width==2 and width<2 then tc.set(x,y,32,color(style.fg),color(style.bg),attrs[attr]);return end
   if style.attrs&terminal.INVISIBLE~=0 then
     for i=0,c.width-1 do tc.set(x+i,y,32,color(style.fg),color(style.bg),attrs[attr])end
@@ -78,6 +79,7 @@ function M.draw(tc,scene,remotes,state)
       local snapshot=remote and remote.snapshot
       if snapshot then
         local offset=state.scroll[v.id]or 0;local history=snapshot.scrollback.rows;local count=#history
+        local found=state.find and state.find.view==v.id and state.find.match
         offset=math.min(offset,count)
         for y=1,math.min(p.h-1,snapshot.rows)do
           local index=count+y-offset
@@ -87,7 +89,8 @@ function M.draw(tc,scene,remotes,state)
             if c and c.width>0 then
               local cursor=focused and offset==0 and snapshot.state.row==y and snapshot.state.col>=x
                 and snapshot.state.col<x+c.width and snapshot.state.modes&4~=0
-              cell(tc,p.x+x-1,p.y+y,c,p.w-x+1,cursor,snapshot.state.modes&512~=0)
+              local mark=found and found.line==index and x>=found.first and x<=found.last
+              cell(tc,p.x+x-1,p.y+y,c,p.w-x+1,cursor,snapshot.state.modes&512~=0,mark)
             end
           end end
         end
@@ -95,7 +98,11 @@ function M.draw(tc,scene,remotes,state)
     end
   end
   if h>1 then label(tc,0,h-2,state.message or '',w,'ffa94d')end
-  if h>2 then label(tc,0,h-1,state.prefix and 'Ctrl-B: T threads  f Fleet  a agent  e sessions  t terminal  % / " split  n/p pane  c control  ! takeover  z zoom  q detach  ? help'
+  if h>2 and state.find then
+    local f=state.find
+    label(tc,0,h-1,f.editing and ('Find: '..f.text..'_  (Enter search, Escape cancel)')
+      or ('Find: '..f.text..(f.match and '' or '  (not found)')..'  n older  N newer  / edit  Escape done'),w,'ffd43b')
+  elseif h>2 then label(tc,0,h-1,state.prefix and 'Ctrl-B: T threads  f Fleet  a agent  e sessions  t terminal  % / " split  n/p pane  c control  ! takeover  z zoom  q detach  ? help'
     or 'Ctrl-B commands | T threads | f Fleet | a agent | e sessions | c control | t terminal | ? help | q detach',w,'6b6b72')end
   if state.help then
     local lines={'Bmux commands (Ctrl-B first)',
@@ -107,6 +114,7 @@ function M.draw(tc,scene,remotes,state)
       'z zoom   = balance   w/s next workspace/surface   W/S create workspace/surface',
       'c take control   ! explicit takeover   v read-only   r refresh/reconnect',
       'u retry uncertain terminal command   PageUp/PageDown local history',
+      '/ find in the pane\'s history: Enter searches, n older, N newer, / edits, Escape ends',
       'q detach (server terminals keep running)   Ctrl-B Ctrl-B sends Ctrl-B',
       'Mouse click focuses pane; wheel reports to controlled app or scrolls history.',
       'Press Escape or Ctrl-B ? to close help'}

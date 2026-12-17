@@ -35,6 +35,7 @@ Press **Ctrl-B**, release it, then a command:
 | `r` | Refresh or reconnect observations |
 | `u` | Retry the exact uncertain terminal command |
 | `?` | Help; Escape closes help |
+| `/` | Find in the focused pane's history (BMUX-27): type, Enter searches newest first; then `n` older, `N` newer, `/` edits, Escape ends. Matches are reversed and underlined; keys go to the finder, not the application, until it ends. It searches the history this client holds (the attached tail and the screen) |
 | `q` | Detach; server terminals keep running |
 | Ctrl-B | Send a literal Ctrl-B to the controlled application |
 
