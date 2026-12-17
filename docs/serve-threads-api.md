@@ -448,8 +448,9 @@ turn. `GET /threads/:id/queue` lists the queue, `PATCH .../queue/:qid` edits a
 queued text, `DELETE .../queue/:qid` drops one and `POST
 .../queue/:qid/send-now` steers it into the running turn (or starts it as the
 next turn when nothing is active). Without `delivery` the old contract holds.
-The queue lives in the serve's memory: a restart drops it, and the thread's
-log keeps `thread:followup_queued`, `thread:followup_sent`,
+The queue is kept on the thread row (`meta.queued`), so it survives a drain
+and a restart (BSWARM-63); nothing is sent from it while the serve drains. The
+thread's log keeps `thread:followup_queued`, `thread:followup_sent`,
 `thread:followup_removed`, `thread:followup_edited`, `thread:followup_blocked`
 and `thread:steered`. The thread object carries `queued`, the queue's length.
 
@@ -1305,8 +1306,11 @@ the running turn gets `BOGGART_SERVE_DRAIN_GRACE` seconds (default 0) to end
 on its own and is then stopped with every sub-agent and child process it
 started. Its unanswered calls are answered by case (above), a parked approval
 keeps its waitpoint and is listed again by the next serve, the session is
-saved and the thread is marked interrupted with reason `shutdown`. A queued
-turn that never started ends `cancelled`. The process exits when that is done;
+saved and the thread is marked interrupted with reason `shutdown`. A thread's
+turn that was queued and never started ends `interrupted` too: its prompt goes
+back to the front of the thread's stored queue and the mark says `unstarted`,
+so a resume (or resume on start) sends that prompt as the next turn rather
+than a continuation (BSWARM-63). Other queued jobs end `cancelled`. The process exits when that is done;
 past `BOGGART_SERVE_DRAIN_TIMEOUT` seconds (default 20) it kills any child
 process still running and exits anyway. A second signal exits at once.
 With `BOGGART_SERVE_RESUME_ON_START=1` the next serve continues each thread a drain cut off, under the same thread

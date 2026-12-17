@@ -122,6 +122,7 @@ local last_activity = {}      -- thread id -> unix seconds of its newest event
 local sid_cache = {}          -- tostring(sid) -> thread id | false
 local running_job             -- id of the serve job whose turn is running
 local followups = {}          -- thread id -> queued follow-ups, oldest first (BMUX-196)
+local fu_drain                -- defined with the queue below; resume_thread sends from it
 local fu_seq = 0
 
 local seq = 0
@@ -492,6 +493,14 @@ function M.resume_thread(tid, opts)
   if opts.interrupted then
     if K().is_child(row) then return nil, "child_thread" end
     if row.cwd and sys.stat(row.cwd) ~= "dir" then return nil, "conflict" end
+    -- the cut-off turn never started (BSWARM-63): nothing to continue; its
+    -- prompt, first in the queue, is the next turn
+    local intr = type(row.meta) == "table" and row.meta.interrupted or nil
+    if type(intr) == "table" and intr.unstarted and followups[tid] and followups[tid][1] then
+      local jid = fu_drain(tid)
+      if jid then return jid end
+      return nil, "conflict"
+    end
   end
   local jid = control.enqueue_prompt(opts.interrupted and "(continued after an interruption)"
       or "(continued after an approval)", opts.interrupted and "resume" or "approvals",
@@ -547,8 +556,8 @@ end
 -- api.run_on folds into its next model request. A steer that arrives after
 -- the turn's last request comes back in serve:done (steer_left) and goes to
 -- the front of the queue, so it is never lost and never rides into a turn
--- silently. Held in memory: a serve restart drops the queue (the thread's
--- event log says what was queued).
+-- silently. The queue is written through to the thread row (fu_save), so a
+-- drain or a restart keeps it (BSWARM-63).
 local function fu_view(it)
   return { id = it.id, text = it.text, queued_at = it.queued_at, approvals = it.approvals,
     from_steer = it.from_steer or nil }
@@ -558,14 +567,67 @@ local function fu_list(tid)
   for _, it in ipairs(followups[tid] or {}) do out[#out + 1] = fu_view(it) end
   return out
 end
-local function fu_push(tid, text, approvals, front, from_steer)
+-- The queue is kept on the thread row too (meta.queued), so a restart or a
+-- drain does not lose a prompt nobody has run yet (BSWARM-63). Every change
+-- to followups[tid] is written through fu_save; M.start reads them back.
+-- The read-modify-write does not yield.
+local function fu_save(tid)
+  local okg, row = pcall(TS().get, tid)
+  if not okg or not row then return end
+  local meta = type(row.meta) == "table" and row.meta or {}
+  local list = {}
+  for _, it in ipairs(followups[tid] or {}) do
+    list[#list + 1] = { id = it.id, text = it.text, queued_at = it.queued_at, approvals = it.approvals,
+      from_steer = it.from_steer or nil }
+  end
+  if #list == 0 then
+    if meta.queued == nil then return end
+    meta.queued = nil
+  else
+    meta.queued = list
+  end
+  pcall(TS().set, tid, { meta = meta })
+end
+M.fu_save = fu_save
+
+-- fu_restore(): the queues the rows hold, after a start
+local function fu_restore()
+  followups, fu_seq = {}, 0
+  local okl, rows = pcall(TS().list, {})
+  if not okl then return end
+  for _, r in ipairs(rows) do
+    local q = type(r.meta) == "table" and r.meta.queued or nil
+    if type(q) == "table" and r.state ~= "removed" then
+      local list = {}
+      for _, it in ipairs(q) do
+        if type(it) == "table" and type(it.text) == "string" and it.text ~= "" then
+          local n = math.tointeger(tonumber(tostring(it.id or ""):match("^q_(%d+)$") or ""))
+          if n and n > fu_seq then fu_seq = n end
+          list[#list + 1] = { id = type(it.id) == "string" and it.id or nil, text = it.text,
+            queued_at = tonumber(it.queued_at) or os.time(),
+            approvals = (it.approvals == "headless") and "headless" or "park", from_steer = it.from_steer == true or nil }
+        end
+      end
+      if #list > 0 then followups[r.id] = list end
+    end
+  end
+  for _, list in pairs(followups) do
+    for _, it in ipairs(list) do
+      if not it.id then fu_seq = fu_seq + 1; it.id = "q_" .. fu_seq end
+    end
+  end
+end
+
+-- force: past QUEUE_MAX (a drained turn's prompt is never dropped for room)
+local function fu_push(tid, text, approvals, front, from_steer, force)
   local list = followups[tid] or {}
-  if #list >= M.QUEUE_MAX then return nil end
+  if #list >= M.QUEUE_MAX and not force then return nil end
   fu_seq = fu_seq + 1
   local it = { id = "q_" .. fu_seq, text = text, queued_at = os.time(), approvals = approvals,
     from_steer = from_steer }
   if front then table.insert(list, 1, it) else list[#list + 1] = it end
   followups[tid] = list
+  fu_save(tid)
   record(tid, "thread:followup_queued", { thread_id = tid, item = fu_view(it), queue = #list })
   return it
 end
@@ -576,6 +638,7 @@ local function fu_take(tid, qid)
     if it.id == qid then
       table.remove(list, i)
       if #list == 0 then followups[tid] = nil end
+      fu_save(tid)
       return it
     end
   end
@@ -599,10 +662,12 @@ local function steer(row, text)
 end
 M.steer = steer
 
--- The next queued follow-up becomes the thread's next turn.
-local function fu_drain(tid)
+-- The next queued follow-up becomes the thread's next turn -> its job id.
+-- Nothing starts while the serve drains: the queue waits for the next serve.
+fu_drain = function(tid)
   local list = followups[tid]
   if not (list and list[1]) or active[tid] or op_of[tid] then return end
+  if control and control.draining then return end
   local row = TS().get(tid)
   if not row then followups[tid] = nil; return end
   local it = table.remove(list, 1)
@@ -616,14 +681,16 @@ local function fu_drain(tid)
       reason = type(body) == "string" and body:sub(1, 500) or nil })
     return
   end
+  fu_save(tid)
   record(tid, "thread:followup_sent", { thread_id = tid, item = fu_view(it) })
+  return active[tid] and active[tid].id
 end
 
 -- set_interrupted(tid, reason|nil, turn_id): the thread's last turn was cut
 -- off (BSWARM-41/55) -- "shutdown" by a drain, "crash" when the serve died
 -- under it -- or, with nil, a new turn has started and the mark goes.
 -- The read-modify-write does not yield.
-local function set_interrupted(tid, reason, turn_id)
+local function set_interrupted(tid, reason, turn_id, extra)
   local okg, row = pcall(TS().get, tid)
   if not okg or not row then return end
   local meta = type(row.meta) == "table" and row.meta or {}
@@ -631,7 +698,10 @@ local function set_interrupted(tid, reason, turn_id)
     if meta.interrupted == nil then return end
     meta.interrupted = nil
   else
-    meta.interrupted = { reason = reason, at = os.time(), turn = turn_id }
+    -- unstarted: the cut-off turn never began; its prompt is first in the
+    -- thread's queue (BSWARM-63)
+    meta.interrupted = { reason = reason, at = os.time(), turn = turn_id,
+      unstarted = extra and extra.unstarted or nil }
   end
   pcall(TS().set, tid, { meta = meta })
 end
@@ -655,7 +725,16 @@ local function on_done(_, ev)
   turns_by_job[ev.id] = nil
   if active[t.thread_id] == t then active[t.thread_id] = nil end
   t.ended_at = os.time()
-  if ev.cancelled and ev.interrupted then
+  if ev.cancelled and ev.interrupted and ev.unstarted then
+    -- the serve drained before this turn started (BSWARM-63): its prompt goes
+    -- back to the front of the thread's (stored) queue, and the thread is
+    -- marked so resume (or resume_on_start) sends it as the next turn. A
+    -- continuation (resume) that never started leaves the thread resumable.
+    t.state, t.ok, t.reason = "interrupted", false, tostring(ev.interrupted)
+    local kept = not ev.resume and type(ev.prompt) == "string" and ev.prompt ~= ""
+      and fu_push(t.thread_id, ev.prompt, ev.approvals == "headless" and "headless" or "park", true, nil, true)
+    set_interrupted(t.thread_id, t.reason, t.id, kept and { unstarted = true } or nil)
+  elseif ev.cancelled and ev.interrupted then
     -- the serve is draining (BSWARM-55): not a cancel anyone asked for; the
     -- thread is marked so resume (or resume_on_start) continues it
     t.state, t.ok, t.reason = "interrupted", false, tostring(ev.interrupted)
@@ -674,7 +753,7 @@ local function on_done(_, ev)
       if type(txt) == "string" and txt ~= "" then fu_push(t.thread_id, txt, "park", true, true) end
     end
   end
-  if t.state ~= "cancelled" then fu_drain(t.thread_id) end
+  if t.state ~= "cancelled" and t.state ~= "interrupted" then fu_drain(t.thread_id) end
 end
 
 -- bound_here(id, row) -> bool: the thread this serve is bound to (its
@@ -1525,6 +1604,7 @@ local function routes(C)
     for _, it in ipairs(followups[row.id] or {}) do
       if it.id == qid then
         it.text = b.text
+        fu_save(row.id)
         record(row.id, "thread:followup_edited", { thread_id = row.id, item = fu_view(it) })
         return ok({ api = M.API, item = fu_view(it) })
       end
@@ -1545,6 +1625,7 @@ local function routes(C)
       if status ~= 202 then
         followups[row.id] = followups[row.id] or {}
         table.insert(followups[row.id], 1, found)
+        fu_save(row.id)
         return status, body, headers
       end
       record(row.id, "thread:followup_sent", { thread_id = row.id, item = fu_view(found) })
@@ -2578,6 +2659,8 @@ function M.start(opts)
   diffsum = {}
   last_activity, sid_cache, logs, global_log, seq, running_job = {}, {}, {}, {}, 0, nil
   epoch = (serve and serve.token and serve.token(6)) or tostring(os.time())
+  -- queued follow-ups the rows kept across the restart (BSWARM-63)
+  fu_restore()
   local okl, rows = pcall(TS().list, { state = "running" })
   if okl then
     -- a row another live process still drives (a run job's parent holds

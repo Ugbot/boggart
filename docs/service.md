@@ -17,7 +17,8 @@ boggart service uninstall [--name NAME] [--purge-token] [--dry-run]
 - The unit runs `boggart serve --host H --port P` with a fixed home
   (`BOGGART_HOME`, default the current one) and a fixed token kept in
   `<home>/serve/service.token` (0600, directory 0700), passed as
-  `BOGGART_SERVE_TOKEN_FILE`. The token is created once and never written into
+  `BOGGART_SERVE_TOKEN_FILE`, and with `BOGGART_SERVE_RESUME_ON_START=1`, so
+  a restart continues the threads its drain cut off. The token is created once and never written into
   the unit, a command line or the output. While it runs, the serve also writes
   the usual `<home>/serve/<port>.token`, so `boggart thread` with the same
   `BOGGART_HOME` finds it; from elsewhere use

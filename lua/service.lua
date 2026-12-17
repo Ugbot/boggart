@@ -153,7 +153,8 @@ local function plist(s)
   local args = { s.bin, "serve", "--host", s.host, "--port", tostring(s.port) }
   local a = {}
   for i, v in ipairs(args) do a[i] = "    <string>" .. xml(v) .. "</string>" end
-  local env = { { "BOGGART_HOME", s.home }, { "BOGGART_SERVE_TOKEN_FILE", s.token_file }, { "PATH", s.path_env } }
+  local env = { { "BOGGART_HOME", s.home }, { "BOGGART_SERVE_TOKEN_FILE", s.token_file },
+    { "BOGGART_SERVE_RESUME_ON_START", "1" }, { "PATH", s.path_env } }
   local e = {}
   for _, kv in ipairs(env) do
     e[#e + 1] = "    <key>" .. xml(kv[1]) .. "</key>\n    <string>" .. xml(kv[2]) .. "</string>"
@@ -214,6 +215,8 @@ local function unitfile(s)
     "ExecStart=" .. table.concat({ sdq(s.bin), "serve", "--host", sdq(s.host), "--port", tostring(s.port) }, " "),
     "Environment=" .. sdq("BOGGART_HOME=" .. s.home),
     "Environment=" .. sdq("BOGGART_SERVE_TOKEN_FILE=" .. s.token_file),
+    -- a restart continues the threads its drain cut off (BSWARM-55)
+    "Environment=" .. sdq("BOGGART_SERVE_RESUME_ON_START=1"),
     "Environment=" .. sdq("PATH=" .. s.path_env),
     -- WorkingDirectory takes the path as is (no quoting); % is still a specifier
     "WorkingDirectory=" .. s.home:gsub("%%", "%%%%"),
