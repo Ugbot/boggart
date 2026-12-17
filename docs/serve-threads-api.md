@@ -203,6 +203,7 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | POST | `/threads` | `{repo\|project, pr\|issue, title?, model?, mode?, prompt?, run?, approvals?, remote?}` | 202 `{accepted, op}` (kind `open`) |
 | GET | `/threads/open/:op` | | 200 `{api, op}`; on success `op.result` is the 201 body above and `op.thread_id` the thread |
 | POST | `/threads/attach` | `{cwd, title?, model?, source?}` | 201 `{api, thread}` (unmanaged: no worktree or branch of its own) |
+| GET | `/usage` | `?range=24h\|7d\|30d` | 200 `{range, since, until, estimate, note, truncated, totals, by_provider, by_model, by_thread}` (BMUX-212) |
 | GET | `/tracker/tasks` | `?project=&status=&kind=&tag=&q=&open=1&limit=&offset=` | 200 `{api, tasks:[{key, project, kind, status, priority, title, parent}]}` |
 | POST | `/integrate` | `{repo, base, branches?, threads?, strategy?, keep?, approve?, confirm?}` | 202 `{accepted, op}` (kind `integrate` or `integrate_apply`) |
 | GET | `/integrate/:op` | | 200 `{api, op}` (the report in `op.result`) |
@@ -1267,6 +1268,34 @@ a prefix with `..`) are ignored.
 layer that set it, each layer's value, and for `perm_mode` what the
 repository asked for and what capped it. `boggart config list` shows every
 key.
+
+### Usage and estimated cost (BMUX-212)
+
+`GET /usage?range=24h|7d|30d` (default `24h`) folds the telemetry `span:turn`
+records (one per model call) of that window into input, output, cache-read and
+cache-write tokens and an estimated cost:
+
+```json
+{ "range": "7d", "since": 1797000000, "until": 1797604800, "estimate": true,
+  "note": "estimated_cost_usd is an estimate from list prices per model, not a bill",
+  "truncated": false,
+  "totals": { "calls": 4, "input_tokens": 3410, "output_tokens": 351,
+              "cache_read_tokens": 500, "cache_write_tokens": 100,
+              "estimated_cost_usd": 0.0217, "unreported_calls": 1, "local_calls": 1 },
+  "by_provider": [{ "provider": "anthropic", "calls": 2, "input_tokens": 1010, ... }],
+  "by_model": [{ "provider": "anthropic", "model": "claude-opus-5-5", ... }],
+  "by_thread": [{ "thread_id": "t_...", "title": "...", ... }] }
+```
+
+Costs use the same per-model price table as `/cost` (`api.PRICING`, USD per
+million tokens; cache reads at 0.1x and writes at 1.25x the input rate): they
+are estimates, not a bill. A call to a local endpoint costs 0 and counts under
+`local_calls`; a call whose endpoint reported no usage counts as 0 tokens under
+`unreported_calls`; records written before the provider was recorded group as
+`unknown`. A call belongs to a thread when it was made under the thread's
+session (its current one or one a recorded turn used). Each list is sorted by
+cost, then tokens. The `/usage [24h|7d|30d]` command in the REPL and the cTUI
+prints the same totals from the same fold. Any other query field is 400.
 
 ## Events
 

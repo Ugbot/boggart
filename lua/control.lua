@@ -585,6 +585,8 @@ end,"cancel a queued or executing workflow occurrence")
 -- ---- threads: the shared thread contract (docs/serve-threads-api.md) ------
 require("threadapi").install(M)
 require("approvals").install(M)
+-- token usage and estimated cost (BMUX-212, lua/usage.lua)
+require("usage").install(M)
 
 -- ---- MCP over Streamable HTTP (lua/mcpserve.lua, BTEAM-58) ----------------
 --

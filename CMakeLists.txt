@@ -1836,9 +1836,10 @@ if(NOT WIN32)
   # permission mapping, deliverables, deadline and budget kills (BSWARM-14/38)
   # spawn_foreign_ask: in smart mode an edit-capable foreign spawn parks an
   # approval first; deny runs nothing, allow runs it with no allow list
+  # usage_route: GET /usage and /usage over a seeded store and a live turn (BMUX-212)
   foreach(_tfs thread_from_pr thread_from_issue thread_from_ticket serve_thread_children spawn_worktree
           thread_resume serve_drain serve_pair mcp_serve connect thread_move service_cli spawn_foreign_backend
-          spawn_foreign_ask)
+          spawn_foreign_ask usage_route)
     add_test(NAME ${_tfs}
       COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
         BOGGART_TEST_BIN=$<TARGET_FILE:boggart>

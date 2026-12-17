@@ -27,6 +27,7 @@ M.KEYS = {
   { "/clear",       "new conversation" },
   { "/compact",     "summarise context" },
   { "/cost",        "token spend" },
+  { "/usage",       "tokens and est. cost, 24h/7d/30d" },
   { "/copy",        "copy last reply" },
   { "/mode",        "approval mode" },
   { "/vim",         "toggle the modal composer" },

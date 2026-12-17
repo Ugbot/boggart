@@ -1423,6 +1423,19 @@ end
 -- endpoint reported no usage, and usage_reported=false says so. `cut` keeps a
 -- reply that hit the reply limit visible even when the stop is tool_use.
 -- `extra` adds fields (compaction=true for a summary call).
+-- The provider a call went to, for usage grouping (BMUX-212): the route's own
+-- provider, "local" for a loopback endpoint, else the configured provider.
+local function call_provider(route)
+  if type(route) == "table" then
+    if type(route.provider) == "string" and route.provider ~= "" then return route.provider end
+    local host = type(route.url) == "string" and route.url:match("^%a[%w+.-]*://%[?([^/:%]]+)")
+    if host == "127.0.0.1" or host == "localhost" or host == "::1" then return "local" end
+  end
+  local ok, p = pcall(function() return auth.provider and auth.provider() end)
+  return (ok and type(p) == "string" and p ~= "") and p or "anthropic"
+end
+M._call_provider = call_provider
+
 local function record_call(tel, tctx, model, msg, stop, ttfb_ms, extra)
   if not tel then return end
   local tc, think_c, text_c = 0, 0, 0
@@ -2210,7 +2223,7 @@ function M.compact(sess, opts)
     local tel = bog.telemetry
     record_call(tel, { run_id = opts.run_id or sess.id, agent_id = sess.id,
                        parent_id = opts.parent_id or sess.parent_id },
-                model, msg, stop, nil, { compaction = true })
+                model, msg, stop, nil, { compaction = true, provider = call_provider(route) })
     add_usage(sess, msg, stop)
     msg.usage, msg.cut = nil, nil
     summary = msg_text(msg)
@@ -2910,7 +2923,7 @@ function M.run_on(sess, user_text, on_text, opts)
     -- One turn span: model / TTFB / tokens / tool-calls / think-vs-output.
     -- Emitted before usage is scrubbed off msg, counted from the blocks the
     -- model produced this round.
-    record_call(tel, tctx, sess.model, msg, stop, ttfb_ms)
+    record_call(tel, tctx, sess.model, msg, stop, ttfb_ms, { provider = call_provider(route) })
     -- Live progress counters the watchdog reads: turns taken vs tool rounds run.
     sess._turns = (sess._turns or 0) + 1
     -- Account before the message joins the transcript: `usage` and `cut` are

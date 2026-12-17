@@ -1074,6 +1074,12 @@ local function handle_command(line)
     io.write(string.format("context %s / %s tokens (%d%%) -- %s\n",
       tostring(used or "?"), tostring(limit or "?"),
       math.floor((frac or 0) * 100 + 0.5), money))
+  elseif cmd == "usage" then
+    -- the same fold GET /usage answers with (BMUX-212, lua/usage.lua)
+    local U = require("usage")
+    local range = rest:match("^(%S+)")
+    local s, why = U.summary({ range = range })
+    io.write(s and U.render(s) or ("usage: " .. tostring(why)), "\n")
   elseif cmd == "copy" then
     local text = require("take").last_assistant()
     if text == "" then io.write("nothing to copy.\n")
