@@ -45,7 +45,9 @@ usage: boggart thread [options] <command> [args]
 commands:
   list                      threads (--view active|all|archived|settled|removed,
                             where all is every thread but removed ones;
-                            --repo PATH, --state S, --limit N)
+                            --repo PATH, --state S, --limit N, --q QUERY:
+                            title, branch, PR number and message text;
+                            "a phrase" matches exactly, every term must match)
   new | open | start        open a thread on its own worktree and branch
                             (--repo PATH (default: .), --project NAME, --title T,
                             --base REF, --branch NAME, --model ID, --provider P,
@@ -63,7 +65,9 @@ commands:
                             (text from the arguments, or stdin with - or a pipe;
                             --seed sends the thread's issue or ticket seed first;
                             --queue holds it for the next turn and --steer folds
-                            it into the running turn, when one is active)
+                            it into the running turn, when one is active;
+                            --attach PATH[,PATH] sends files, stored under the
+                            thread; @thread:<id> and #N are references)
   queue <id> [drop|send|edit QID] [text]
                             the follow-ups queued for the thread's next turns;
                             drop removes one, send steers it into the running
@@ -190,7 +194,7 @@ local VALUE = { view = true, repo = true, state = true, limit = true, project = 
   body = true, ["older-than"] = true, mode = true, question = true, hunk = true, to = true,
   line = true, side = true, method = true, sha = true, pr = true, issue = true, task = true,
   provider = true, ["to-url"] = true, ["to-token"] = true, ["to-token-file"] = true, ["to-repo"] = true,
-  ["to-socket"] = true }
+  ["to-socket"] = true, q = true, attach = true }
 local FLAG = { json = true, stat = true, ["local"] = true, yes = true, y = true,
   detach = true, discard = true, help = true, h = true, force = true, ["delete-branch"] = true,
   ["dry-run"] = true, orphans = true, fetch = true, setup = true, ["trust-setup"] = true, trust = true,
@@ -571,7 +575,8 @@ end
 
 function C.list(ctx, pos)
   local o = ctx.o
-  local q = { "view", "repo", "state", "limit", view = o.view, repo = o.repo, state = o.state, limit = o.limit }
+  local q = { "view", "repo", "state", "limit", "q", view = o.view, repo = o.repo, state = o.state, limit = o.limit,
+    q = o.q }
   local body, code = settled_get(ctx, "/threads" .. qs(q), "threads")
   if not body then return code end
   if o.json then emit_json(body); return 0 end
@@ -851,17 +856,35 @@ local function approvals_mode(ctx)
   return "park"
 end
 
+-- --attach PATH[,PATH...] (BMUX-219): files sent with the prompt, stored
+-- under the thread by the serve; text as content, anything else as base64
+local function read_attachments(spec)
+  if spec == nil then return nil end
+  local out = {}
+  for path in tostring(spec):gmatch("[^,]+") do
+    local f = io.open(path, "rb")
+    if not f then return nil, "cannot read " .. path end
+    local data = f:read("a"); f:close()
+    local name = path:match("([^/]+)$") or path
+    if not data:find("%z") and utf8.len(data) then out[#out + 1] = { name = name, content = data }
+    else out[#out + 1] = { name = name, content_base64 = require("b64").encode(data) } end
+  end
+  return out
+end
+
 local function run_prompt(ctx, id, text, seed)
   local o = ctx.o
   local mode = approvals_mode(ctx)
   if not mode then errw("boggart thread: --approvals must be park or headless\n"); return M.EXIT.usage end
+  local atts, awhy = read_attachments(o.attach)
+  if o.attach and not atts then errw("boggart thread prompt: " .. tostring(awhy) .. "\n"); return M.EXIT.usage end
   o.ask_interactive = mode == "park" and interactive()
   if o.queue or o.steer then
     -- a follow-up (BMUX-196): queued or steered while a turn is active; with
     -- no active turn the serve starts it as a turn, which is not followed here
     if o.queue and o.steer then errw("boggart thread prompt: --queue or --steer, not both\n"); return M.EXIT.usage end
     local body, code = api(ctx, "POST", "/threads/" .. esc(id) .. "/prompt", { text = text, approvals = mode,
-      seed = seed, delivery = o.steer and "steer" or "queue" }, 202)
+      seed = seed, delivery = o.steer and "steer" or "queue", attachments = atts }, 202)
     if not body then return code end
     if o.json then emit_json(body)
     elseif body.delivery == "steer" then out("steered into the running turn\n")
@@ -875,14 +898,14 @@ local function run_prompt(ctx, id, text, seed)
       return M.EXIT.usage
     end
     local body, code = api(ctx, "POST", "/threads/" .. esc(id) .. "/prompt", { text = text, approvals = mode,
-      seed = seed }, 202)
+      seed = seed, attachments = atts }, 202)
     if not body then return code end
     if o.json then emit_json(body) else out(body.id .. "\n") end
     return 0
   end
   local turn, code, interrupted = follow_turn(ctx, id, function()
     local body, c = api(ctx, "POST", "/threads/" .. esc(id) .. "/prompt", { text = text, approvals = mode,
-      seed = seed }, 202)
+      seed = seed, attachments = atts }, 202)
     if not body then return nil, c end
     return body.turn
   end)

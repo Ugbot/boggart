@@ -17,6 +17,17 @@
 --   when = { on = "hook:push" }          -- an event, including any webhook
 --   run  = "a prompt to run"             -- or a function(ctx)
 --
+-- and, for a prompt, where it runs (BMUX-214):
+--   target = { thread = "t_..." }        -- posted into that thread (queued
+--                                        -- behind a running turn)
+--   target = { new_thread = { repo = "/abs/repo", title?, base?, model? } }
+--                                        -- a fresh thread per firing
+--   no target                            -- a thread-less session of the
+--                                        -- trigger's own (made on first fire,
+--                                        -- kept as t.sid), in the serve's home
+--                                        -- directory: never whichever thread
+--                                        -- was bound last
+--
 -- Firing publishes `trigger:fired` and then does the work. In `boggart serve`
 -- that means a queued turn; anywhere else a handler can pick it up. The trigger
 -- does not care which -- it names the occasion, not the consumer.
@@ -36,7 +47,8 @@ local function serialise()
   for name, t in pairs(M.list) do
     -- a function body cannot be persisted; those live only for this process
     if type(t.run) == "string" then
-      out[#out + 1] = { name = name, when = t.when, run = t.run, enabled = t.enabled, authority_binding=t.authority_binding, restrictions=t.restrictions }
+      out[#out + 1] = { name = name, when = t.when, run = t.run, enabled = t.enabled, authority_binding=t.authority_binding, restrictions=t.restrictions,
+        target = t.target, sid = t.sid }
     end
   end
   return out
@@ -59,7 +71,8 @@ function M.load()
   local n = 0
   for _, t in ipairs(list) do
     if type(t) == "table" and t.name then
-      M.add(t.name, t.when, t.run, { enabled = t.enabled ~= false, quiet = true, authority_binding=t.authority_binding, restrictions=t.restrictions })
+      M.add(t.name, t.when, t.run, { enabled = t.enabled ~= false, quiet = true, authority_binding=t.authority_binding, restrictions=t.restrictions,
+        target = t.target, sid = t.sid })
       n = n + 1
     end
   end
@@ -70,17 +83,46 @@ end
 -- the table
 -- ---------------------------------------------------------------------------
 
--- add(name, when, run, opts) -> trigger
+-- check_target(target) -> target | nil, why
+function M.check_target(target)
+  if target == nil then return nil end
+  if type(target) ~= "table" then return nil, "`target` must be a table" end
+  if target.thread ~= nil then
+    if target.new_thread ~= nil then return nil, "`target` names one of thread or new_thread" end
+    if type(target.thread) ~= "string" or not target.thread:match("^t_[2-7a-z]+$") or #target.thread > 40 then
+      return nil, "target.thread must be a thread id"
+    end
+    return { thread = target.thread }
+  end
+  local nt = target.new_thread
+  if type(nt) ~= "table" then return nil, "`target` needs thread or new_thread" end
+  if type(nt.repo) ~= "string" or nt.repo:sub(1, 1) ~= "/" then
+    return nil, "target.new_thread.repo must be an absolute path"
+  end
+  local out = { repo = nt.repo }
+  for _, k in ipairs({ "title", "base", "model", "provider" }) do
+    if nt[k] ~= nil then
+      if type(nt[k]) ~= "string" then return nil, "target.new_thread." .. k .. " must be a string" end
+      out[k] = nt[k]
+    end
+  end
+  return { new_thread = out }
+end
+
+-- add(name, when, run, opts) -> trigger. opts.target: see the header.
 function M.add(name, when, run, opts)
   opts = opts or {}
   if type(name) ~= "string" or name == "" then error("triggers.add: a trigger needs a name", 2) end
   if type(when) ~= "table" then error("triggers.add: `when` must be a table", 2) end
+  local target, twhy = M.check_target(opts.target)
+  if opts.target ~= nil and not target then error("triggers.add: " .. tostring(twhy), 2) end
   M.remove(name, true)   -- replacing is the common case; do not stack handlers
   local t = {
     name = name, when = when, run = run,
     authority_binding=opts.authority_binding, restrictions=opts.restrictions,
     enabled = opts.enabled ~= false,
     fired = 0, last = nil, next_at = nil,
+    target = target, sid = opts.sid,
   }
   if when.every then
     t.next_at = os.time() + math.max(1, math.floor(tonumber(when.every) or 60))
@@ -155,12 +197,60 @@ function M.fire(name, ctx)
     -- The same door a webhook or a human uses: queue a prompt. Nothing here
     -- runs a turn directly -- a timer callback is not a place to spend minutes.
     local A=require("trigger_authority")
-    local event={ id = "trigger-" .. name .. "-" .. tostring(t.fired), text=t.run, source="trigger:"..name }
+    if t.target then
+      -- into a thread (BMUX-214): the thread API queues the turn there
+      local okd, res, code, why = pcall(M.deliver, t, ctx)
+      if not okd or not res then
+        t.last_error = okd and (tostring(code) .. ": " .. tostring(why)) or tostring(res)
+        bog.events.emit("trigger:error", { name = name, error = t.last_error })
+        return false
+      end
+      t.last_thread = res.thread_id
+      bog.events.emit("trigger:delivered", { name = name, thread_id = res.thread_id, created = res.created })
+      return true
+    end
+    -- no target: the trigger's own thread-less session, never the thread
+    -- bound last (BMUX-214)
+    local sid, swhy = M.session_for(t)
+    if not sid then
+      t.last_error = "trigger_no_session: " .. tostring(swhy)
+      bog.events.emit("trigger:error", { name = name, error = t.last_error })
+      return false
+    end
+    local event={ id = "trigger-" .. name .. "-" .. tostring(t.fired), text=t.run, source="trigger:"..name, sid = sid }
     if t.authority_binding then A.attach(event,t.authority_binding,t.restrictions) end
     A.propagate(ctx or {},event)
     bog.events.emit("serve:prompt",event)
   end
   return true
+end
+
+-- deliver(t, ctx) -> {thread_id, created?} | nil, code, why: a targeted
+-- trigger's prompt through the thread API (lua/threadapi.lua trigger_prompt).
+-- Replaceable in tests.
+function M.deliver(t, ctx)
+  local okt, TA = pcall(require, "threadapi")
+  if not okt then return nil, "unavailable", tostring(TA) end
+  return TA.trigger_prompt(t.target, t.run, "trigger:" .. t.name)
+end
+
+-- session_for(t) -> sid | nil, why: the trigger's thread-less session, made
+-- on its first firing and kept (t.sid, persisted). A session that became a
+-- thread's, or went away, is replaced.
+function M.session_for(t)
+  local store = bog and bog.store
+  if not (store and store.sess_create and bog.db) then return nil, "no session store" end
+  if t.sid ~= nil then
+    local row = bog.db:query("SELECT id FROM sessions WHERE id=?", { t.sid })[1]
+    local okts, TS = pcall(require, "threadstore")
+    local owned = okts and TS.by_session(t.sid)
+    if row and not owned then return t.sid end
+  end
+  local okc, sid = pcall(store.sess_create, "trigger: " .. t.name)
+  if not okc or not sid then return nil, tostring(sid) end
+  t.sid = sid
+  M.save()
+  return sid
 end
 
 -- One pass over the clock-driven triggers. Exposed (rather than hidden in the
@@ -213,6 +303,7 @@ function M.status()
     out[#out + 1] = {
       name = name, when = t.when, enabled = t.enabled, fired = t.fired,
       last = t.last, next_at = t.next_at, error=t.last_error,
+      target = t.target, sid = t.sid, last_thread = t.last_thread,
       available=not t.authority_binding or require("trigger_authority").available(t.authority_binding),
       run = type(t.run) == "string" and t.run or "<function>",
     }

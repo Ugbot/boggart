@@ -662,6 +662,45 @@ local function steer(row, text)
 end
 M.steer = steer
 
+-- trigger_prompt(target, text, source) -> {thread_id, turn?|item?, created?} | nil, code, why
+-- A trigger's prompt into a thread (BMUX-214, lua/triggers.lua):
+--   target = {thread = <id>}         that thread's next turn (queued behind a
+--                                     running turn as a follow-up)
+--   target = {new_thread = {repo, title?, base?, model?}}  a fresh thread per
+--                                     firing, prompted like POST /threads
+-- Asks park in the inbox like any thread turn's, with the park deadline.
+function M.trigger_prompt(target, text, source)
+  if not control then return nil, "unavailable", "the thread API is not serving" end
+  if type(text) ~= "string" or not text:find("%S") then return nil, "bad_request", "no prompt" end
+  if type(target) ~= "table" then return nil, "bad_request", "no target" end
+  if target.thread ~= nil then
+    local row = TS().get(target.thread)
+    if not row then return nil, "not_found", "no thread " .. tostring(target.thread) end
+    if active[row.id] and not K().is_child(row) then
+      local it = fu_push(row.id, text, "park")
+      if not it then return nil, "queue_full", "thread " .. row.id .. " already holds " .. M.QUEUE_MAX .. " follow-ups" end
+      return { thread_id = row.id, item = fu_view(it) }
+    end
+    local st, body = M.prompt_thread(row, text, { source = source, approvals = "park" })
+    local okj, dec = pcall(json.decode, body)
+    if st ~= 202 then
+      return nil, okj and type(dec) == "table" and dec.code or "conflict", okj and type(dec) == "table" and dec.error or body
+    end
+    return { thread_id = row.id, turn = okj and dec.turn or nil }
+  end
+  local nt = target.new_thread
+  if type(nt) ~= "table" or type(nt.repo) ~= "string" or nt.repo:sub(1, 1) ~= "/" then
+    return nil, "bad_request", "new_thread needs an absolute `repo`"
+  end
+  if not M._opened then return nil, "unavailable", "the thread API is not serving" end
+  local title = type(nt.title) == "string" and nt.title or (tostring(source or "trigger") .. " " .. os.date("%Y-%m-%d %H:%M"))
+  local row, code, why = T().open({ repo = nt.repo, title = title, base = nt.base, model = nt.model,
+    provider = nt.provider })
+  if not row then return nil, code, why end
+  local res = M._opened(row, code, { prompt = text, approvals = "park" })
+  return { thread_id = row.id, created = true, turn = res and res.turn, turn_error = res and res.turn_error }
+end
+
 -- The next queued follow-up becomes the thread's next turn -> its job id.
 -- Nothing starts while the serve drains: the queue waits for the next serve.
 fu_drain = function(tid)
@@ -1104,13 +1143,21 @@ local function routes(C)
     if q.state and q.state ~= "" then filter.state = q.state end
     local okl, rows = pcall(TS().list, filter)
     if not okl then return err(400, "bad_request", tostring(rows)) end
+    -- search (BMUX-210): title, branch, linked PR number and message text
+    local hits
+    if q.q and q.q:find("%S") then
+      local why
+      hits, why = require("threadsearch").ids(rows, q.q)
+      if not hits then return err(400, "bad_request", why) end
+    end
     local limit = math.tointeger(tonumber(q.limit)) or 200
     local out = {}
     for i = #rows, 1, -1 do
       local r = rows[i]
       local meta = type(r.meta) == "table" and r.meta or {}
       local keep
-      if not with_kids and K().is_child(r) then keep = false
+      if hits and not hits[r.id] then keep = false
+      elseif not with_kids and K().is_child(r) then keep = false
       elseif filter.state then keep = true
       elseif v == "archived" then keep = r.state == "archived" or r.state == "landed" or r.state == "moved"
       elseif v == "all" then keep = r.state ~= "removed"
@@ -1130,7 +1177,8 @@ local function routes(C)
       if t.dirty == json.null or t.diff == json.null then refresh_dirty(t.id) end
     end
     return ok({ api = M.API, threads = arr(out) })
-  end, "list threads: ?view=active|all|archived|settled|removed&repo=&state=&limit=")
+  end, "list threads: ?view=active|all|archived|settled|removed&repo=&state=&limit=&q= (q searches title, "
+    .. "branch, linked PR number and message text; \"a phrase\" matches exactly, every term must match)")
 
   -- what happens once a thread exists, for every way of opening one: its
   -- view, thread:created, the bootstrap, and the first prompt
@@ -1185,6 +1233,7 @@ local function routes(C)
     end
     return res
   end
+  M._opened = opened
 
   -- attach (BTEAM-59): a thread in a directory the client owns, with no
   -- worktree of its own; registered before /threads/<id>
@@ -1545,6 +1594,28 @@ local function routes(C)
     if delivery ~= nil and delivery ~= "queue" and delivery ~= "steer" then
       return err(400, "bad_request", "`delivery` must be queue or steer")
     end
+    -- @thread:<id> references name threads this serve holds (BMUX-220);
+    -- refused here, before anything is stored or queued
+    if type(text) == "string" then
+      local okr, rcode, rwhy = require("threadrefs").check(text, row.id)
+      if not okr then return err(rcode == "not_found" and 404 or 400, rcode, rwhy) end
+    end
+    -- files on the prompt (BMUX-219): stored under the thread, named to the model
+    local stored
+    if b.attachments ~= nil then
+      if type(text) ~= "string" then return err(400, "bad_request", "a prompt needs a non-empty `text`") end
+      local A = require("threadattach")
+      local items, st, code, why = A.check(b.attachments)
+      if not items then return err(st, code, why) end
+      if #items > 0 then
+        if not text:find("%S") then text = "See the attached files." end
+        local saved, swhy = A.store(row.id, items)
+        if not saved then return err(500, "internal", swhy) end
+        stored = saved
+        text = A.text(text, saved, M.TEXT_MAX - #text)
+        record(row.id, "thread:attachments", { thread_id = row.id, attachments = A.views(saved) })
+      end
+    end
     if delivery and active[row.id] then
       -- a follow-up while a turn is active (BMUX-196)
       if type(text) ~= "string" or not text:find("%S") then
@@ -1570,8 +1641,17 @@ local function routes(C)
       return ok({ accepted = true, delivery = "queue", thread_id = row.id, item = fu_view(it),
         queue = arr(fu_list(row.id)) }, 202)
     end
-    return M.prompt_thread(row, text, { approvals = b.approvals })
-  end, "run a turn in the thread's worktree: {text, approvals?=park|headless, seed?, delivery?=queue|steer} -> 202 "
+    local st2, body2, h2 = M.prompt_thread(row, text, { approvals = b.approvals })
+    if stored and st2 == 202 and type(body2) == "string" then
+      local okd, dec = pcall(json.decode, body2)
+      if okd and type(dec) == "table" then
+        dec.attachments = require("threadattach").views(stored)
+        body2 = json.encode(dec)
+      end
+    end
+    return st2, body2, h2
+  end, "run a turn in the thread's worktree: {text, approvals?=park|headless, seed?, delivery?=queue|steer, "
+    .. "attachments?=[{name, content|content_base64}]} -> 202 "
     .. "{turn}; 409 while one is active unless delivery is given: queue holds it for the next turn, steer folds "
     .. "it into the running turn's next request (queued if the turn has not started); seed: true sends the "
     .. "thread's seed prompt (issue or ticket) with text after it")

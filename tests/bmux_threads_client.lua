@@ -116,6 +116,11 @@ local ok, err = xpcall(function()
   eq(row and row.prs[1] and row.prs[1].number, 7, 'list row carries the PR number')
   local rows = require('bmux.threadview').rows(list.threads)
   ck(table.concat(rows[1].badges, ' '):find('#7', 1, true), 'sidebar badge #7')
+  -- the Threads home's / filter is the route's ?q= (BMUX-210 #6244)
+  local hit = good(function(cb) client:list(cb, 'all', '#7') end, 'list q=#7')
+  eq(#hit.threads == 1 and hit.threads[1].id, t.id, 'the filter finds the thread by its PR number')
+  hit = good(function(cb) client:list(cb, 'all', 'no such words at all') end, 'list q=none')
+  eq(#hit.threads, 0, 'a filter nothing matches lists nothing')
   await(function() for _, e in ipairs(events) do if e.event == 'thread:pr_opened' and e.thread_id == t.id then return true end end end,
     'thread:pr_opened on the feed')
 

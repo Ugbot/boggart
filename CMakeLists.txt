@@ -1527,9 +1527,13 @@ list(APPEND BOGGART_LUA_SUITES perm_thread_mode)
 # write re-resolves its target
 list(APPEND BOGGART_LUA_SUITES perm_holes)
 list(APPEND BOGGART_LUA_SUITES threads_store)
+# BMUX-210: thread search over title, branch, PR number and message text (FTS5)
+list(APPEND BOGGART_LUA_SUITES threads_search)
 # BBENCH-29: images on the anthropic, openai and responses wires; read returns
 # an image block; a provider without images gets a placeholder; over 5 MB refused
 list(APPEND BOGGART_LUA_SUITES wire_images)
+# BMUX-214: triggers target a thread, a new thread per firing, or a thread-less session
+list(APPEND BOGGART_LUA_SUITES triggers_target)
 list(APPEND BOGGART_LUA_SUITES testrun_env)
 list(APPEND BOGGART_LUA_SUITES testrun_manifest)
 list(APPEND BOGGART_LUA_SUITES testrun_exec)
@@ -1785,6 +1789,15 @@ if(NOT WIN32)
   # BMUX-145/BMUX-140/BMUX-192/BMUX-237 over HTTP: create with a prompt, two
   # parallel threads, POST /prompt {cwd|thread}, a spawned child adds no
   # checkpoint row, the diff modes, DELETE dirty/discard dropping hidden refs
+  # BMUX-210/214/219/220, BBENCH-29 over HTTP: GET /threads?q= and thread list
+  # --q agree, prompt attachments stored under the thread, @thread and #N
+  # references (fake gh), an image attachment on the wire, a trigger into a thread
+  add_test(NAME threads_breadth
+    COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
+      BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+      $<TARGET_FILE:boggart> --eval tests/threads_breadth.lua
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(threads_breadth PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
   add_test(NAME threads_routes_write
     COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
       BOGGART_TEST_BIN=$<TARGET_FILE:boggart>

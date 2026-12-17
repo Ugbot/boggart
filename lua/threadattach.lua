@@ -1,0 +1,159 @@
+-- threadattach.lua -- files attached to a thread prompt (BMUX-219).
+--
+-- POST /threads/:id/prompt takes
+--
+--   attachments = { {name, content}            -- text
+--                 | {name, content_base64} }   -- any bytes
+--
+-- Each file is stored under the thread's own directory,
+-- $BOGGART_HOME/threads/<id>/attachments/ (0700), never in its worktree, so
+-- an attachment is not part of the thread's diff and cannot overwrite a file
+-- of the repository. The name is reduced to a safe basename and prefixed
+-- with a stamp, so nothing a client sends can name a path outside that
+-- directory or replace an earlier attachment.
+--
+-- The model receives every file's path, and the content of a text file
+-- inline (up to INLINE_MAX bytes each and INLINE_TOTAL for the prompt; the
+-- rest is read from the path). An image (png, jpeg, gif, webp) goes on the
+-- prompt's user message as an image block (BBENCH-29), and `read` of its
+-- path returns it again.
+local M = {}
+
+M.FILES_MAX = 8                 -- attachments on one prompt
+M.FILE_MAX = 1024 * 1024        -- bytes in one attachment
+M.TOTAL_MAX = 4 * 1024 * 1024   -- bytes of attachments on one prompt
+M.INLINE_MAX = 64 * 1024        -- bytes of one text file put into the prompt
+M.INLINE_TOTAL = 128 * 1024     -- bytes of text put into one prompt
+M.NAME_MAX = 80
+
+local function valid_id(id) return type(id) == "string" and #id <= 40 and id:match("^t_[2-7a-z]+$") ~= nil end
+
+function M.dir(id)
+  if not valid_id(id) then return nil end
+  return (bog.userdir or ".") .. "/threads/" .. id .. "/attachments"
+end
+
+-- a basename made of [A-Za-z0-9._-], no leading dot, at most NAME_MAX bytes
+function M.safe_name(name)
+  local s = tostring(name or ""):match("([^/\\]*)$") or ""
+  s = s:gsub("[^%w%._%-]", "_"):gsub("^[%._]+", "")
+  if #s > M.NAME_MAX then
+    local ext = s:match("(%.[%w]+)$") or ""
+    if #ext > 12 then ext = "" end
+    s = s:sub(1, M.NAME_MAX - #ext) .. ext
+  end
+  return s ~= "" and s or "attachment"
+end
+
+-- the image type of some bytes, from their magic number
+function M.image_type(data) return require("images").media_type(data) end
+
+local function is_text(data) return not data:find("%z") and utf8.len(data) ~= nil end
+
+-- check(list) -> {{name, data}} | nil, status, code, why
+function M.check(list)
+  if type(list) ~= "table" or (next(list) ~= nil and #list == 0) then
+    return nil, 400, "bad_request", "`attachments` must be a list"
+  end
+  if #list > M.FILES_MAX then
+    return nil, 413, "too_large", "at most " .. M.FILES_MAX .. " attachments on one prompt"
+  end
+  local out, total = {}, 0
+  for i, a in ipairs(list) do
+    if type(a) ~= "table" then return nil, 400, "bad_request", "attachment " .. i .. " must be an object" end
+    if a.name ~= nil and type(a.name) ~= "string" then
+      return nil, 400, "bad_request", "attachment " .. i .. ": `name` must be a string"
+    end
+    local data
+    if type(a.content) == "string" and a.content_base64 == nil then
+      data = a.content
+    elseif type(a.content_base64) == "string" and a.content == nil then
+      -- refuse before decoding something far over the cap
+      if #a.content_base64 > (M.FILE_MAX * 4) // 3 + 8 then
+        return nil, 413, "too_large", "attachment " .. i .. " is over " .. M.FILE_MAX .. " bytes"
+      end
+      local why
+      data, why = require("b64").decode(a.content_base64)
+      if not data then return nil, 400, "bad_request", "attachment " .. i .. ": " .. tostring(why) end
+    else
+      return nil, 400, "bad_request", "attachment " .. i .. " needs one of `content` (text) or `content_base64`"
+    end
+    if #data > M.FILE_MAX then
+      return nil, 413, "too_large", "attachment " .. i .. " is over " .. M.FILE_MAX .. " bytes"
+    end
+    total = total + #data
+    if total > M.TOTAL_MAX then
+      return nil, 413, "too_large", "attachments over " .. M.TOTAL_MAX .. " bytes on one prompt"
+    end
+    out[#out + 1] = { name = M.safe_name(a.name or ("attachment-" .. i)), data = data }
+  end
+  return out
+end
+
+local seq = 0
+-- store(id, items) -> {{name, path, bytes, kind = text|image|binary, data}} | nil, why
+function M.store(id, items)
+  local dir = M.dir(id)
+  if not dir then return nil, "invalid thread id" end
+  if not sys.mkdir_p(dir) then return nil, "cannot create " .. dir end
+  pcall(os.execute, "chmod 700 '" .. ((bog.userdir or ".") .. "/threads/" .. id):gsub("'", "'\\''") .. "' '"
+    .. dir:gsub("'", "'\\''") .. "' 2>/dev/null")
+  local out = {}
+  for _, it in ipairs(items) do
+    seq = seq + 1
+    local fname = string.format("%d-%d-%s", os.time(), seq, it.name)
+    local path = dir .. "/" .. fname
+    local f, why = io.open(path, "wb")
+    if not f then return nil, "cannot write " .. path .. ": " .. tostring(why) end
+    f:write(it.data); f:close()
+    local kind = M.image_type(it.data) and "image" or (is_text(it.data) and "text" or "binary")
+    out[#out + 1] = { name = it.name, path = path, bytes = #it.data, kind = kind,
+      media_type = M.image_type(it.data), data = it.data }
+  end
+  return out
+end
+
+-- text(prompt, stored, room?) -> the prompt with the attachments after it;
+-- room caps the inline text (what the prompt may still grow by)
+function M.text(prompt, stored, room)
+  if type(stored) ~= "table" or #stored == 0 then return prompt end
+  local parts = { prompt or "", "", "[Attached files: stored with this thread, outside its worktree]" }
+  local budget = math.min(M.INLINE_TOTAL, math.max(0, (room or M.INLINE_TOTAL) - 1024 * #stored))
+  for _, a in ipairs(stored) do
+    local head = string.format("- %s (%d bytes) at %s", a.name, a.bytes, a.path)
+    if a.kind == "image" then
+      -- under 5 MB it rides on this message as an image block (BBENCH-29)
+      local I = require("images")
+      local sha, mt = I.put(a.data)
+      parts[#parts + 1] = head .. ": an image (" .. a.media_type .. ")"
+        .. (sha and ("\n" .. I.marker(sha, mt, a.bytes)) or "; read it to see it")
+    elseif a.kind == "binary" then
+      parts[#parts + 1] = head .. ": binary data"
+    else
+      local n = math.min(#a.data, M.INLINE_MAX, budget)
+      if n <= 0 then
+        parts[#parts + 1] = head .. ": text; read it from the path"
+      else
+        local body = a.data:sub(1, n)
+        -- never cut a character in two
+        while #body > 0 and utf8.len(body) == nil do body = body:sub(1, -2) end
+        budget = budget - #body
+        parts[#parts + 1] = head .. (#body < #a.data and (": text, the first " .. #body .. " bytes (read the path for the rest):")
+          or ": text:")
+        parts[#parts + 1] = "<attachment name=\"" .. a.name .. "\">\n" .. body .. "\n</attachment>"
+      end
+    end
+  end
+  return table.concat(parts, "\n")
+end
+
+-- views for a reply: no data
+function M.views(stored)
+  local out = {}
+  for _, a in ipairs(stored or {}) do
+    out[#out + 1] = { name = a.name, path = a.path, bytes = a.bytes, kind = a.kind, media_type = a.media_type }
+  end
+  return out
+end
+
+return M

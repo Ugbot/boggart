@@ -516,11 +516,19 @@ M.route("POST", "/triggers", function(req)
     return err(400, "a trigger needs a `when`: {every=n} | {at=\"09:00\"} | {on=\"hook:x\"}")
   end
   local T = require "triggers"
+  -- where the prompt runs (BMUX-214): {thread=id} | {new_thread={repo,...}};
+  -- none runs it in the trigger's own thread-less session
+  if body.target ~= nil then
+    local tg, why = T.check_target(body.target)
+    if not tg then return err(400, why) end
+    if tg.thread and not require("threadstore").get(tg.thread) then return err(404, "no thread " .. tg.thread) end
+  end
   local t = T.add(body.name, body.when, body.run, { enabled = body.enabled ~= false,
-    authority_binding=client_binding, restrictions=deferred.capture(client_binding) })
+    authority_binding=client_binding, restrictions=deferred.capture(client_binding), target = body.target })
   return ok({ trigger = { name = t.name, when = t.when, enabled = t.enabled,
-                          next_at = t.next_at } }, 201)
-end, "create or replace a trigger")
+                          next_at = t.next_at, target = t.target } }, 201)
+end, "create or replace a trigger: {name, when, run, enabled?, target?={thread=id}|{new_thread={repo, title?, "
+  .. "base?, model?}}}; no target runs in the trigger's own thread-less session")
 
 M.route("POST", "/triggers/([%w_%-%.]+)/fire", function(req, name)
   local T = require "triggers"

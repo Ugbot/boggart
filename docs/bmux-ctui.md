@@ -134,7 +134,8 @@ ask.
 | Up/Down or `j`/`k` | Select a thread (the sidebar) |
 | Enter | Show the selected thread's turn pane (narrow windows: open the pane) |
 | `n` | New thread: title, repository (absolute path), base (blank: HEAD) |
-| `p` | Prompt the thread; its asks park for you to answer |
+| `/` | Filter the thread list: title, branch, `#PR`, message text; `"a phrase"` matches exactly; blank clears. The server answers (`GET /threads?q=`), so `boggart thread list --q` lists the same threads |
+| `p` | Prompt the thread; its asks park for you to answer. Up in the empty composer recalls the previous prompt; a paste over 32 KiB becomes an attachment (shown as a chip in the title) instead of inline text; `@thread:<id>` and `#42` in the text are references (docs/serve-threads-api.md) |
 | `a` / `r` | Approve / deny the oldest parked ask |
 | `m` | Set the thread's permission mode (`auto`, `edits`, `smart`, `manual`, `chat`, `plan`, `process`); the sidebar shows it, in parentheses when it is the serve's |
 | `L` | Plan: a read-only turn that ends in a plan (the row shows `plan`) |

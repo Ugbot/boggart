@@ -13,6 +13,10 @@ local Input = require 'tui.input'
 local M = {}; local UI = {}; UI.__index = UI
 
 M.LOG_MAX = 2000               -- events kept per thread in this client
+M.INPUT_MAX = 16384            -- bytes typed into a dialog
+M.PROMPT_INLINE_MAX = 32768    -- a paste over this in the prompt composer becomes an attachment (BMUX-219)
+M.ATTACH_MAX = 1024 * 1024     -- bytes in one pasted attachment
+M.HISTORY_MAX = 100            -- prompts Up recalls in the composer (BMUX-220)
 local COLORS = { text = 'e1e1e6', prompt = '93ddfa', meta = '6b6b72', tool = 'b4b4be', error = 'ff6b6b',
   ask = 'ffa94d', git = '8ce99a', add = '8ce99a', del = 'ff8787', hunk = '74c0fc', file = 'ffd43b',
   note = '6b6b72', ctx = 'c8c8d0' }
@@ -29,7 +33,7 @@ M.DIFF_MODES = { 'branch', 'uncommitted', 'turn', 'commits' }
 
 function M.new(app) return setmetatable({ app = app, index = 1, logs = {}, diffs = {}, asks = {}, histories = {},
   scroll = {}, pane = 'turn', threads = {}, rows = {}, inbox = {}, inbox_index = 1, turns = {},
-  dmode = 'branch', turn_pick = {}, commit_lists = {} }, UI) end
+  dmode = 'branch', turn_pick = {}, commit_lists = {}, prompt_history = {}, filter = nil }, UI) end
 
 function UI:note(text) self.message = text; self.app.dirty = true end
 function UI:dirty() self.app.dirty = true end
@@ -69,6 +73,7 @@ function UI:refresh()
   if not self.client then return end
   if self.listing then self.again = true; return end
   self.listing = true
+  local filter = self.filter
   self.client:list(function(why, value)
     self.listing = false
     if self.closed then return end
@@ -81,7 +86,19 @@ function UI:refresh()
     end
     if self.again then self.again = false; self:refresh() end
     self:dirty()
-  end)
+  end, nil, filter)
+end
+
+-- / in the list: search threads by title, branch, PR number and message
+-- text (BMUX-210); the server answers, so the CLI's --q finds the same ids
+function UI:set_filter()
+  self:edit('Filter threads (title, branch, #PR, message text; "a phrase" exact; blank clears)', function(text)
+    self.editor = nil
+    text = tostring(text or ''):match('^%s*(.-)%s*$')
+    self.filter = text ~= '' and text or nil
+    self.index = 1; self.selected_id = nil
+    self:note(self.filter and ('Filter: ' .. self.filter) or 'Filter cleared'); self:refresh()
+  end, self.filter)
 end
 
 function UI:load_asks(id)
@@ -512,10 +529,15 @@ function UI:open_turn_diff(row)
 end
 
 -- ---- editors and confirmations --------------------------------------------------------
-function UI:edit(title, submit, initial)
-  local input = Input.new { completion = false }
+-- opts.history: lines Up recalls in an empty box; opts.attachments: a list a
+-- paste over PROMPT_INLINE_MAX joins as a file instead of inline text
+function UI:edit(title, submit, initial, opts)
+  opts = opts or {}
+  local input = Input.new { completion = false, history = opts.history }
   if initial and initial ~= '' then input:_set(initial) end
-  self.editor = { title = title, input = input, submit = submit }; self.confirm = nil; self:dirty()
+  self.editor = { title = title, input = input, submit = submit, attachments = opts.attachments,
+    max = opts.max or M.INPUT_MAX }
+  self.confirm = nil; self:dirty()
 end
 function UI:ask_confirm(text, run) self.confirm = { text = text .. ' (y confirms, Escape cancels)', run = run }; self:dirty() end
 
@@ -643,19 +665,31 @@ function UI:draw_picker(tc, w, h)
   end
 end
 
+function UI:remember_prompt(text)
+  local h = self.prompt_history
+  if h[#h] ~= text then h[#h + 1] = text end
+  while #h > M.HISTORY_MAX do table.remove(h, 1) end
+end
+
 function UI:prompt(row)
+  local attachments = {}
   self:edit('Prompt ' .. row.title, function(text)
-    if not text:find('%S') then return end
+    if not text:find('%S') then
+      if #attachments == 0 then return end
+      text = 'See the attached paste.'
+    end
     self.editor = nil
+    self:remember_prompt(text)
     self.client:prompt(row.id, text, function(why)
       if self.closed then return end
       if why then self:note('Prompt refused: ' .. problem_text(why)); return end
       local log = self.logs[row.id] or {}; self.logs[row.id] = log
       log[#log + 1] = { event = 'local:prompt', data = { text = text } }
       self.pane = 'turn'; self.scroll[row.id .. ':turn'] = nil
-      self:note('Turn queued in ' .. row.title); self:refresh()
-    end)
-  end)
+      self:note('Turn queued in ' .. row.title .. (#attachments > 0 and (' with ' .. #attachments .. ' attachment'
+        .. (#attachments == 1 and '' or 's')) or '')); self:refresh()
+    end, nil, attachments)
+  end, nil, { history = self.prompt_history, attachments = attachments, max = M.PROMPT_INLINE_MAX })
 end
 
 function UI:decide(row, decision)
@@ -1086,7 +1120,16 @@ function UI:input(e)
       return
     end
     local box = self.editor.input
-    if #(e.text or e.char or '') + #box.line > 16384 then self:note('Input exceeds 16384 bytes'); return end
+    local ed = self.editor
+    if e.type == 'paste' and ed.attachments and #(e.text or '') > M.PROMPT_INLINE_MAX then
+      -- a large paste is a file on the thread, not composer text (BMUX-219)
+      if #e.text > M.ATTACH_MAX then self:note('Paste exceeds ' .. M.ATTACH_MAX .. ' bytes'); return end
+      local n = #ed.attachments + 1
+      ed.attachments[n] = { name = 'paste-' .. n .. '.txt', content = e.text }
+      self:note('Paste attached as paste-' .. n .. '.txt (' .. math.ceil(#e.text / 1024) .. ' KiB)')
+      return
+    end
+    if #(e.text or e.char or '') + #box.line > ed.max then self:note('Input exceeds ' .. ed.max .. ' bytes'); return end
     if e.key == 'tab' or e.key == 'ctrl' and (e.char == 'g' or e.char == 'r') then return end
     if e.type == 'paste' then box:paste(e.text) else box:key(e) end
     return
@@ -1146,6 +1189,7 @@ function UI:input(e)
     if lines[k] then self.scroll[row.id .. ':diff'] = k - 1 end
     return
   end
+  if self.pane ~= 'diff' and e.char == '/' then self:set_filter(); return end
   if self.pane == 'diff' and row and e.char == '/' then
     self:edit('Find in diff', function(text)
       self.editor = nil
@@ -1169,7 +1213,11 @@ end
 
 -- ---- drawing --------------------------------------------------------------------------
 function UI:draw_editor(tc, w, h)
-  label(tc, 0, 1, self.editor.title, w, nil, nil, { bold = true })
+  local title = self.editor.title
+  for _, a in ipairs(self.editor.attachments or {}) do
+    title = title .. '  [' .. a.name .. ' ' .. math.ceil(#a.content / 1024) .. ' KiB]'
+  end
+  label(tc, 0, 1, title, w, nil, nil, { bold = true })
   local lines, cy, cx = self.editor.input:visual(w)
   local from = math.max(1, cy - (h - 5)); local y = 2
   for i = from, math.min(#lines, from + h - 5) do
@@ -1221,13 +1269,14 @@ function UI:draw(tc, w, h)
   self.hits = {}; tc.clear()
   if w < 1 or h < 1 then return end
   local status = self.client and (self.feed_status or self.client.status) or 'connecting'
-  label(tc, 0, 0, ' Bmux | Threads | ' .. status .. ' | ' .. #self.rows .. ' thread' .. (#self.rows == 1 and '' or 's'), w, '93ddfa', nil, { bold = true })
+  label(tc, 0, 0, ' Bmux | Threads | ' .. status .. ' | ' .. #self.rows .. ' thread' .. (#self.rows == 1 and '' or 's')
+    .. (self.filter and (' | /' .. self.filter) or ''), w, '93ddfa', nil, { bold = true })
   if h < 5 then label(tc, 0, h - 1, 'Escape closes', w); return end
   local row = self:selected()
   label(tc, 0, h - 1, self.confirm and self.confirm.text or self.message
     or (self.pane == 'turns' and '[ ] pick a turn | Enter/d its diff | R revert to it | Tab turn | j/k thread | q close'
     or self.pane == 'diff' and 'm mode (' .. self.dmode .. ') | < > step turn/commit | [ ] file | / find | Tab turns | j/k thread | q close'
-    or 'j/k select | Enter turn | Tab diff | t turns | p prompt | L plan | m mode | a/r approve/deny | ? answer | I inbox | c commit | P push | o PR | X clean up | n new | q close'), w, COLORS.ask)
+    or 'j/k select | / filter | Enter turn | Tab diff | t turns | p prompt | L plan | m mode | a/r approve/deny | ? answer | I inbox | c commit | P push | o PR | X clean up | n new | q close'), w, COLORS.ask)
   if self.editor then self:draw_editor(tc, w, h); return end
   if self.inbox_open then tc.clear(); self:draw_inbox(tc, w, h); return end
   if self.picker then tc.clear(); self:draw_picker(tc, w, h); return end
@@ -1262,7 +1311,7 @@ function UI:draw(tc, w, h)
   if sw > 0 then
     local per = 2; local capacity = math.max(1, math.floor((body_bottom - body_top + 1) / per))
     local first = math.max(1, (self.index or 1) - capacity + 1)
-    if #self.rows == 0 then label(tc, 0, body_top, 'No threads. n opens one.', sw, COLORS.meta) end
+    if #self.rows == 0 then label(tc, 0, body_top, self.filter and 'No thread matches the filter (/ changes it).' or 'No threads. n opens one.', sw, COLORS.meta) end
     for i = first, math.min(#self.rows, first + capacity - 1) do
       local r = self.rows[i]; local y = body_top + (i - first) * per; local sel = r == row
       local text = (sel and '>' or ' ') .. View.row_text(r, sw - 2)

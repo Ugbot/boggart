@@ -198,7 +198,7 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 
 | method | path | body / query | success |
 |---|---|---|---|
-| GET | `/threads` | `?view=active\|all\|archived\|settled\|removed&repo=&state=&limit=` | 200 `{api, threads:[thread]}` |
+| GET | `/threads` | `?view=active\|all\|archived\|settled\|removed&repo=&state=&limit=&q=` | 200 `{api, threads:[thread]}` |
 | POST | `/threads` | `{repo\|project, title?, task?, base?, branch?, model?, mode?, prompt?, run?, approvals?, setup?, trust_setup?, task_key?}` | 201 `{api, thread, warning?, seed?, turn?, turn_error?, setup?, turn_deferred?}` |
 | POST | `/threads` | `{repo\|project, pr\|issue, title?, model?, mode?, prompt?, run?, approvals?, remote?}` | 202 `{accepted, op}` (kind `open`) |
 | GET | `/threads/open/:op` | | 200 `{api, op}`; on success `op.result` is the 201 body above and `op.thread_id` the thread |
@@ -215,7 +215,7 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | GET | `/threads/gc/:op` | | 200 `{api, op}` (the gc report in `op.result`) |
 | GET | `/threads/auto_cleanup` | | 200 `{api, on, interval_s, env?, last}` |
 | POST | `/threads/auto_cleanup` | `{on}` | 200 `{api, on, interval_s, env?}` (403 for a scoped client) |
-| POST | `/threads/:id/prompt` | `{text, approvals?, seed?, delivery?}` | 202 `{accepted, id, turn, thread_id}`; with `delivery` while a turn is active 202 `{accepted, delivery, thread_id, item?, queue?, turn?}` |
+| POST | `/threads/:id/prompt` | `{text, approvals?, seed?, delivery?, attachments?}` | 202 `{accepted, id, turn, thread_id}`; with `delivery` while a turn is active 202 `{accepted, delivery, thread_id, item?, queue?, turn?}` |
 | GET | `/threads/:id/queue` | | 200 `{api, thread_id, items, turn}` |
 | PATCH | `/threads/:id/queue/:qid` | `{text}` | 200 `{api, item}` |
 | DELETE | `/threads/:id/queue/:qid` | | 200 `{api, removed, items}` |
@@ -277,6 +277,17 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 state, `settled` on the settled flag. `state=` filters on one exact state and
 overrides `view`. Pinned threads come first, then the rest by `last_activity`,
 newest first.
+
+`q=` searches (BMUX-210, lua/threadsearch.lua). The query is split into terms:
+a `"double-quoted phrase"` is one term, any other run of non-space characters
+another. A thread is listed when every term matches its title or its branch
+(case-insensitive substring), a pull request linked to it (`42` or `#42`), or
+the text of its conversation through the store's FTS5 index (a phrase matches
+its words adjacent and in order; a bare word also matches as a prefix). Each
+term reaches FTS5 as one quoted string bound as a parameter, so nothing typed
+is an FTS operator or SQL. Over 512 bytes or 16 terms is 400. `boggart thread
+list --q` and the Threads home's `/` filter send the same `q`, so all three
+list the same ids.
 
 ### Opening
 
@@ -426,6 +437,42 @@ transcript is repaired and saved, and the turn ends `cancelled`. `POST
 it goes through the same checks (`409 turn_active`, `409 busy`, `409 conflict`)
 and shows up as the thread's `active_turn`. Its asks resolve headlessly, as a
 `sid` job's always did, unless the body says `"approvals": "park"`.
+
+### Attachments (BMUX-219)
+
+`POST /threads/:id/prompt` takes `attachments: [{name, content}` (text) `|
+{name, content_base64}]`. Each file is stored under the thread's own directory,
+`$BOGGART_HOME/threads/<id>/attachments/` (0700), never in its worktree; the
+name is reduced to a safe basename and prefixed with a stamp. The model gets
+every file's path, the content of a text file inline (up to 64 KiB each, 128
+KiB per prompt; the rest is read from the path), and an image (png, jpeg, gif,
+webp) as an image block on the user message (BBENCH-29). At most 8 files, 1 MiB
+each, 4 MiB per prompt (413 beyond). The 202 reply lists `attachments: [{name,
+path, bytes, kind}]`, and `thread:attachments` is recorded on the thread.
+
+### References in a prompt (BMUX-220)
+
+- `@thread:<id>` names another thread of this serve. Unknown or removed is
+  404 before anything is queued; at most 4 per prompt. When the turn starts,
+  a read-only copy of that thread's transcript is written to
+  `$BOGGART_HOME/threads/<self>/refs/<id>.txt`, and the prompt gains a
+  `[References]` section with that path and the last few messages. The model
+  only ever sees the threads the person named; a caller who may prompt here
+  may already read every thread here (`GET /threads/:id`), so a reference
+  widens nothing.
+- `#42` is expanded, when the turn starts, to the pull request's title, state
+  and URL through `gh pr view 42` in the thread's worktree (at most 3 per
+  prompt); a number gh does not know is left as typed.
+
+### Triggers into threads (BMUX-214)
+
+`POST /triggers {name, when, run, target?}`: `target: {thread: <id>}` posts each
+firing's prompt into that thread (a follow-up when a turn is running),
+`target: {new_thread: {repo, title?, base?, model?}}` opens a fresh thread per
+firing and prompts it. Without a target the prompt runs in the trigger's own
+thread-less session (made on the first firing, kept in `GET /triggers` as
+`sid`), in the serve's home directory: never in whichever thread was bound
+last. Asks from a trigger's thread turn park in the inbox like any other.
 
 ### Follow-ups: queue or steer (BMUX-196)
 

@@ -38,12 +38,18 @@ local function need(id, callback)
   callback({ kind = 'request', message = 'invalid thread id' }); return false
 end
 
-function Client:list(callback, view) return self:request('GET', '/threads?view=' .. (view or 'active'), nil, callback) end
+-- q searches title, branch, linked PR number and message text (BMUX-210)
+local qesc
+function Client:list(callback, view, q)
+  local path = '/threads?view=' .. (view or 'active')
+  if type(q) == 'string' and q:find('%S') then path = path .. '&q=' .. qesc(q) end
+  return self:request('GET', path, nil, callback)
+end
 function Client:get(id, callback) if need(id, callback) then return self:request('GET', '/threads/' .. id, nil, callback) end end
 function Client:create(fields, callback) return self:request('POST', '/threads', fields, callback) end
 -- the tracker's tickets for the ticket picker (BMUX-167, read-only); a POST
 -- /threads {pr|issue} answers with an op, read at GET /threads/open/<op>
-local function qesc(s) return (tostring(s):gsub('[^%w%-%._~]', function(c) return string.format('%%%02X', c:byte()) end)) end
+function qesc(s) return (tostring(s):gsub('[^%w%-%._~]', function(c) return string.format('%%%02X', c:byte()) end)) end
 function Client:tasks(filter, callback)
   local parts = { 'open=1' }
   if type(filter) == 'table' then
@@ -56,8 +62,12 @@ function Client:open_op(op, callback)
   if type(op) ~= 'string' or not op:match('^[%w_]+$') then callback({ kind = 'request', message = 'invalid op id' }); return end
   return self:request('GET', '/threads/open/' .. op, nil, callback)
 end
-function Client:prompt(id, text, callback, approvals)
-  if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/prompt', { text = text, approvals = approvals or 'park' }, callback) end
+-- attachments: {{name, content}} stored under the thread (BMUX-219)
+function Client:prompt(id, text, callback, approvals, attachments)
+  if not need(id, callback) then return end
+  local body = { text = text, approvals = approvals or 'park' }
+  if type(attachments) == 'table' and #attachments > 0 then body.attachments = attachments end
+  return self:request('POST', '/threads/' .. id .. '/prompt', body, callback)
 end
 -- a server terminal in the thread's worktree (BMUX-203)
 function Client:terminal(id, callback, cols, rows)

@@ -147,6 +147,11 @@ function M.start(opts)
             -- a resume (BMUX-241) has no prompt: the transcript ends in the
             -- tool result of a call approved after a restart
             if not job.resume then bog.title_session(S, job.text) end
+            -- @thread:<id> and #N in the prompt (BMUX-220): expanded here, in
+            -- the turn's actor, so gh yields instead of holding the loop
+            if not job.resume and type(job.text) == "string" and job.text:find("[@#]") then
+              job.text = require("threadrefs").expand(job.text, job.thread_id)
+            end
             -- continuing a turn a shutdown or crash cut off (BSWARM-41):
             -- every unanswered call is answered by case first, so the
             -- resume runs nothing again
