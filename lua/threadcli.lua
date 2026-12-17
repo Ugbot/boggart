@@ -49,13 +49,25 @@ commands:
   new | open                open a thread on its own worktree and branch
                             (--repo PATH (default: .), --project NAME, --title T,
                             --base REF, --branch NAME, --model ID, --prompt TEXT,
-                            --setup: run the repo's setup command, --trust-setup)
+                            --setup: run the repo's setup command, --trust-setup,
+                            --mode MODE)
   show <id>                 one thread, with its recent turns
   prompt <id> [text|-]      run a turn and stream it until it ends
                             (text from the arguments, or stdin with - or a pipe)
   cancel <id>               cancel the thread's active turn
   diff <id>                 the change against the thread's base
                             (--stat, --file PATH, --turn N, --max-bytes N)
+  mode <id> [MODE]          show the thread's permission mode, or set it:
+                            auto, edits, smart, manual, chat, plan, or
+                            process (follow the serve's mode)
+  plan <id> [text|-]        run a read-only plan turn and print the plan; with
+                            no text, print the thread's newest plan
+  accept <id>               accept the proposed plan: back to the earlier mode,
+                            and a turn carries the plan out (streamed)
+  reject <id>               drop the proposed plan, back to the earlier mode
+  questions <id>            the agent's open questions
+  answer <id> KEY|TEXT      answer the open question with an option key or
+                            your own words (--question ID names one)
   approvals <id>            pending approval asks
   approve <id> [request]    approve an ask (the only pending one by default)
   deny <id> [request]       deny an ask
@@ -112,7 +124,7 @@ local VALUE = { view = true, repo = true, state = true, limit = true, project = 
   title = true, base = true, branch = true, model = true, prompt = true, file = true,
   turn = true, ["max-bytes"] = true, message = true, m = true, remote = true,
   before = true, since = true, socket = true, url = true, token = true, approvals = true,
-  body = true, ["older-than"] = true }
+  body = true, ["older-than"] = true, mode = true, question = true }
 local FLAG = { json = true, stat = true, ["local"] = true, yes = true, y = true,
   detach = true, discard = true, help = true, h = true, force = true, ["delete-branch"] = true,
   ["dry-run"] = true, orphans = true, fetch = true, setup = true, ["trust-setup"] = true, trust = true,
@@ -512,7 +524,10 @@ local function show_thread(t)
     { "diff", diff_text(t.diff) },
     { "dirty", isnull(t.dirty) and "?" or (t.dirty and ("yes, " .. tostring(t.dirty_files) .. " file(s)") or "no") },
     { "active turn", isnull(t.active_turn) and "-" or (t.active_turn.id .. " " .. t.active_turn.state) },
+    { "mode", isnull(t.perm_mode) and ("(serve) " .. tostring(t.effective_mode or "?")) or t.perm_mode },
+    { "plan", (isnull(t.plan) or type(t.plan) ~= "table") and "-" or tostring(t.plan.state) },
     { "approvals", t.pending_approvals or 0 },
+    { "questions", t.pending_questions or 0 },
     { "op", isnull(t.op) and "-" or (t.op.kind .. " " .. t.op.state) },
   }
   for _, l in ipairs(lines) do out(string.format("%-12s %s\n", l[1], tostring(l[2] == nil and "-" or l[2]))) end
@@ -550,6 +565,32 @@ local function answer_ask(ctx, id, ask)
   local decision = line:match("^%s*[yY]") and "approve" or "deny"
   local status, dec = ctx.conn:call("POST", "/threads/" .. esc(id) .. "/approvals/" .. esc(ask.request_id),
     { decision = decision })
+  if status ~= 200 then
+    errw("  could not answer: " .. tostring(type(dec) == "table" and (dec.error or dec.message) or status) .. "\n")
+  end
+end
+
+-- Show an agent question (BMUX-197); on a terminal, read the answer.
+local function question_text(d)
+  local lines = { "question: " .. tostring(d.prompt or "?") }
+  for _, o in ipairs(type(d.options) == "table" and d.options or {}) do
+    lines[#lines + 1] = string.format("  %s) %s", tostring(o.key), tostring(o.label))
+  end
+  return table.concat(lines, "\n") .. "\n"
+end
+
+local function answer_body(text)
+  text = tostring(text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+  if text == "" then return { cancel = true } end
+  if #text == 1 and text:match("^%w$") then return { key = text:lower() } end
+  return { text = text }
+end
+
+local function answer_question(ctx, id, d)
+  errw("\n" .. question_text(d))
+  errw(d.allow_input and "answer (a letter, or your own words; empty dismisses): " or "answer (a letter): ")
+  local line = io.read("l") or ""
+  local status, dec = ctx.conn:call("POST", "/threads/" .. esc(id) .. "/questions/" .. esc(d.id), answer_body(line))
   if status ~= 200 then
     errw("  could not answer: " .. tostring(type(dec) == "table" and (dec.error or dec.message) or status) .. "\n")
   end
@@ -598,6 +639,7 @@ local function follow_turn(ctx, id, start_turn)
     end
     if o.json then
       if name == "permission:ask" and o.ask_interactive then answer_ask(ctx, id, d) end
+      if name == "question:asked" and o.ask_interactive then answer_question(ctx, id, d) end
       return
     end
     if name == "turn:text" and type(d.text) == "string" then
@@ -616,6 +658,16 @@ local function follow_turn(ctx, id, start_turn)
         errw(string.format("[approval needed] %s %s\n  answer with: boggart thread approve %s %s  (or deny)\n",
           tostring(d.tool or "?"), tostring(d.summary or ""), id, tostring(d.request_id)))
       end
+    elseif name == "question:asked" then
+      if text_open then out("\n"); text_open = false end
+      if o.ask_interactive then answer_question(ctx, id, d)
+      else
+        errw("[question] " .. question_text(d) .. "  answer with: boggart thread answer " .. id .. " <key|text>\n")
+      end
+    elseif name == "question:expired" then
+      errw("[question expired] " .. tostring(d.id) .. ": " .. tostring(d.reason or "") .. "\n")
+    elseif name == "thread:mode" then
+      errw("[mode] " .. tostring(isnull(d.mode) and ("serve " .. tostring(d.effective)) or d.mode) .. "\n")
     elseif name == "permission:resolved" and d.decision == "expired" then
       errw("[approval expired] " .. tostring(d.request_id) .. ": " .. tostring(d.reason or "") .. "\n")
     elseif name == "thread:turn_cancel_requested" then
@@ -730,7 +782,7 @@ end
 
 function C.new(ctx, pos)
   local o = ctx.o
-  local b = { title = o.title or pos[1], base = o.base, branch = o.branch, model = o.model }
+  local b = { title = o.title or pos[1], base = o.base, branch = o.branch, model = o.model, mode = o.mode }
   if o.project then b.project = o.project
   else
     local repo = o.repo or "."
@@ -850,6 +902,119 @@ local function decide(ctx, pos, decision)
 end
 function C.approve(ctx, pos) return decide(ctx, pos, "approve") end
 function C.deny(ctx, pos) return decide(ctx, pos, "deny") end
+
+-- ---- mode, plan, questions (BMUX-194, BMUX-195, BMUX-197) -----------------------------------
+function C.mode(ctx, pos)
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local want = pos[2] or ctx.o.mode
+  local body, code
+  if want then
+    body, code = api(ctx, "POST", "/threads/" .. esc(id) .. "/mode", { mode = want }, 200)
+  else
+    body, code = api(ctx, "GET", "/threads/" .. esc(id) .. "/mode", nil, 200)
+  end
+  if not body then return code end
+  if ctx.o.json then emit_json(body); return 0 end
+  if isnull(body.mode) then out("serve (" .. tostring(body.effective) .. ")\n")
+  else out(tostring(body.mode) .. "\n") end
+  return 0
+end
+
+local function print_plan(ctx, id)
+  local body, code = api(ctx, "GET", "/threads/" .. esc(id) .. "/plan", nil, 200)
+  if not body then return code end
+  if ctx.o.json then emit_json(body); return 0 end
+  local p = body.plan or {}
+  errw(string.format("plan (%s, turn %s):\n", tostring(p.state), tostring(p.turn)))
+  out(tostring(p.text or "") .. "\n")
+  if p.state == "proposed" then
+    errw("accept with: boggart thread accept " .. id .. "   (or: boggart thread reject " .. id .. ")\n")
+  end
+  return 0
+end
+
+function C.plan(ctx, pos)
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local text = prompt_text(ctx, pos, 2)
+  if not text:find("%S") then return print_plan(ctx, id) end
+  local o = ctx.o
+  local mode = approvals_mode(ctx)
+  if not mode then errw("boggart thread: --approvals must be park or headless\n"); return M.EXIT.usage end
+  o.ask_interactive = mode == "park" and interactive()
+  local turn, code, interrupted = follow_turn(ctx, id, function()
+    local body, c = api(ctx, "POST", "/threads/" .. esc(id) .. "/plan", { text = text, approvals = mode }, 202)
+    if not body then return nil, c end
+    return body.turn
+  end)
+  if not turn then return code end
+  if turn.state == "done" and not interrupted then
+    local pc = print_plan(ctx, id)
+    if pc ~= 0 then return pc end
+    if o.json then emit_json({ type = "result", turn = turn }) end
+    return 0
+  end
+  return turn_exit(ctx, turn, interrupted)
+end
+
+function C.accept(ctx, pos)
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local o = ctx.o
+  local mode = approvals_mode(ctx)
+  if not mode then errw("boggart thread: --approvals must be park or headless\n"); return M.EXIT.usage end
+  o.ask_interactive = mode == "park" and interactive()
+  if o.detach and not ctx.conn.in_process then
+    local body, code = api(ctx, "POST", "/threads/" .. esc(id) .. "/plan/accept", { approvals = mode }, 202)
+    if not body then return code end
+    if o.json then emit_json(body) else out(tostring(body.id) .. "\n") end
+    return 0
+  end
+  local turn, code, interrupted = follow_turn(ctx, id, function()
+    local body, c = api(ctx, "POST", "/threads/" .. esc(id) .. "/plan/accept", { approvals = mode }, 202)
+    if not body then return nil, c end
+    if not o.json then errw("plan accepted; mode " .. tostring(isnull(body.mode) and "serve" or body.mode) .. "\n") end
+    return body.turn
+  end)
+  if not turn then return code end
+  return turn_exit(ctx, turn, interrupted)
+end
+
+function C.reject(ctx, pos)
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local body, code = api(ctx, "POST", "/threads/" .. esc(id) .. "/plan/reject", {}, 200)
+  if not body then return code end
+  if ctx.o.json then emit_json(body) else
+    out("plan rejected; mode " .. tostring(isnull(body.mode) and ("serve " .. tostring(body.effective)) or body.mode) .. "\n")
+  end
+  return 0
+end
+
+function C.questions(ctx, pos)
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local body, code = api(ctx, "GET", "/threads/" .. esc(id) .. "/questions", nil, 200)
+  if not body then return code end
+  if ctx.o.json then emit_json(body); return 0 end
+  if #(body.questions or {}) == 0 then out("no open questions\n"); return 0 end
+  for _, qn in ipairs(body.questions) do out(tostring(qn.id) .. "  " .. question_text(qn)) end
+  return 0
+end
+
+function C.answer(ctx, pos)
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local parts = {}
+  for i = 2, #pos do parts[#parts + 1] = pos[i] end
+  local text = table.concat(parts, " ")
+  if not text:find("%S") then errw("boggart thread answer: an option key or an answer is required\n"); return M.EXIT.usage end
+  local b = answer_body(text)
+  b.question = ctx.o.question
+  local body, code = api(ctx, "POST", "/threads/" .. esc(id) .. "/answer", b, 200)
+  if not body then return code end
+  if ctx.o.json then emit_json(body) else
+    local a = type(body.answer) == "table" and (body.answer.key .. ") " .. tostring(body.answer.label))
+      or body.text or "dismissed"
+    out(tostring(body.id) .. " answered: " .. tostring(a) .. "\n")
+  end
+  return 0
+end
 
 function C.history(ctx, pos)
   local o = ctx.o

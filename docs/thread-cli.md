@@ -61,6 +61,12 @@ and `list` do not print `?`.
 | `prompt <id> [text\|-]` | `POST /threads/:id/prompt` + `GET /threads/:id/events` | streams the turn until it ends. The text comes from the arguments, or from stdin with `-` or a pipe |
 | `cancel <id>` | `POST /threads/:id/cancel` | |
 | `diff <id>` | `GET /threads/:id/diff` | `--stat`, `--file PATH` (`/files/<path>`), `--turn N` (`/turns/:n/diff`), `--max-bytes N` |
+| `mode <id> [MODE]` | `GET`/`POST /threads/:id/mode` | shows the thread's mode (`serve (smart)` when it follows the serve), or sets it: `auto`, `edits`, `smart`, `manual`, `chat`, `plan`, or `process` to follow the serve. `new --mode MODE` opens a thread in one |
+| `plan <id> [text\|-]` | `POST /threads/:id/plan` + events, then `GET /threads/:id/plan` | runs a read-only plan turn, streams it, and prints the plan (stdout) and how to accept it (stderr). With no text, prints the newest plan |
+| `accept <id>` | `POST /threads/:id/plan/accept` + events | accepts the proposed plan, says the mode it went back to, and streams the turn that carries it out |
+| `reject <id>` | `POST /threads/:id/plan/reject` | drops the proposed plan; exit 5 when there is none |
+| `questions <id>` | `GET /threads/:id/questions` | the agent's open questions with their options |
+| `answer <id> KEY\|TEXT` | `POST /threads/:id/answer` | a lone letter picks that option, anything longer answers in your own words. `--question ID` names the question when there are several. Exit 3 when none is open |
 | `approvals <id>` | `GET /threads/:id/approvals` | |
 | `approve <id> [request]`, `deny <id> [request]` | `POST /threads/:id/approvals/:rid` | without a request id, acts on the only pending ask |
 | `commit <id> -m MESSAGE` | `POST /threads/:id/commit` + `GET .../ops/:op` | waits for the op (at most `BOGGART_THREAD_OP_WAIT` seconds, default 900). `--yes` sends `confirm: true` |
@@ -100,6 +106,11 @@ ask. When a turn parks an ask:
   the ask expires (`BOGGART_SERVE_PARK_TIMEOUT` and
   `BOGGART_SERVE_PARK_CONTENDED`, see the API doc). An expired ask counts as a
   reject.
+
+A question the agent asks (`choose`) is shown the same way: on a terminal the
+CLI lists the options and reads a letter or your own words (empty dismisses
+it); off a terminal it prints `boggart thread answer <id> <key|text>` and
+keeps waiting until another client answers or the question expires.
 
 Ctrl-C during a turn sends `POST /threads/:id/cancel`, waits for the turn to
 end as `cancelled`, and exits 130.
