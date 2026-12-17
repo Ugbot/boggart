@@ -3,7 +3,9 @@
 -- in-process serve on a unix socket and a fake gh:
 --   BMUX-248  a commit made after landed() judged a thread and before the
 --             removal: cleanup and gc refuse (head_moved), worktree and
---             branch kept at the new commit; remove{expect_head} refuses
+--             branch kept at the new commit; remove{expect_head} refuses;
+--             a move at the very delete keeps the branch (compare-and-
+--             delete), and a branch checked out elsewhere is never deleted
 --   BMUX-249  POST /threads/gc keeps the thread the serve is bound to
 --             (reason "bound") even when it has landed
 --   BMUX-255  plan/accept whose execute turn cannot be queued answers an
@@ -19,7 +21,8 @@
 --   BMUX-253  a run job's child_pid that now names an unrelated process (pid
 --             reuse) does not keep the row running at serve start; clear_child
 --   BMUX-258  threads.auto_cleanup off: nothing cleaned; on: a landed thread is
---             cleaned without gc, a dirty or bound one kept
+--             cleaned without gc; a dirty, bound, unpushed, leased-elsewhere
+--             or busy one kept (#6311)
 --   BMUX-237  gc and the auto pass hold the thread while they remove it: a
 --             prompt or resume sent mid-removal is refused 409 busy, another
 --             process cannot take its lease, the cleanup finishes
@@ -127,6 +130,57 @@ local result_ok, result_err = xpcall(function()
     .. tostring(kb and kb.why) .. ")")
   eq(sys.stat(B.cwd), "dir", "... B's worktree is kept")
   eq(head_of(G, B.branch), (sh("git -C " .. q(B.cwd) .. " rev-parse HEAD")), "... and its branch is at the new commit")
+
+  -- the last window: the branch moves after remove's final head check, right
+  -- before the delete (the worktree is gone by then, so the commit comes from
+  -- elsewhere). Compare-and-delete keeps the branch at the late commit; a
+  -- plain `git branch -D` lost it from every branch.
+  local D = assert(ts.create_worktree{ repo = repo, title = "moved at the delete", base = "main" })
+  land(D, "d1.txt")
+  local ld = life.landed(ts.get(D.id))
+  eq(ld.landed, true, "D has landed")
+  local d_late
+  ts.hooks.before_branch_delete = function(r, br, head)
+    if br ~= D.branch or d_late then return end
+    local tree = sh("git -C " .. q(r) .. " rev-parse " .. head .. "^{tree}")
+    d_late = sh("git -C " .. q(r) .. " commit-tree " .. tree .. " -p " .. head .. " -m late")
+    sh("git -C " .. q(r) .. " update-ref refs/heads/" .. br .. " " .. d_late)
+  end
+  local cd, crep = life.cleanup(D.id, { landed_result = ld })
+  ts.hooks.before_branch_delete = nil
+  ok(d_late ~= nil and d_late:match("^%x+$") ~= nil, "a late commit was made at the delete")
+  ok(cd ~= nil, "D's cleanup ran (its worktree went before the branch moved)")
+  eq(type(crep) == "table" and crep.branch_deleted, false, "... the moved branch is not deleted")
+  ok(type(crep) == "table" and type(crep.branch_kept) == "string", "... and the report says why ("
+    .. tostring(type(crep) == "table" and crep.branch_kept) .. ")")
+  eq(head_of(G, D.branch), d_late, "... the branch still holds the late commit")
+
+  -- a person checks the branch out in a worktree of their own at that moment:
+  -- the branch is never deleted from under a checkout (update-ref -d alone
+  -- would have)
+  local E = assert(ts.create_worktree{ repo = repo, title = "checked out at the delete", base = "main" })
+  land(E, "e1.txt")
+  local le = life.landed(ts.get(E.id))
+  local own = F.real .. "/lh-own-" .. E.id
+  ts.hooks.before_branch_delete = function(r, br)
+    if br == E.branch and not sys.stat(own) then sh("git -C " .. q(r) .. " worktree add -q " .. q(own) .. " " .. q(br)) end
+  end
+  local ce, cerep = life.cleanup(E.id, { landed_result = le })
+  ts.hooks.before_branch_delete = nil
+  ok(ce ~= nil, "E's cleanup ran")
+  eq(type(cerep) == "table" and cerep.branch_deleted, false, "... a branch checked out elsewhere is kept")
+  eq(head_of(G, E.branch), le.head, "... at the judged head")
+  eq((sh("git -C " .. q(own) .. " symbolic-ref HEAD")), "refs/heads/" .. E.branch, "... the person's checkout is intact")
+  sh(G .. "worktree remove --force " .. q(own))
+
+  -- nothing in the way: compare-and-delete deletes the judged branch
+  local H = assert(ts.create_worktree{ repo = repo, title = "plain landed", base = "main" })
+  land(H, "h1.txt")
+  sh(G .. "config branch." .. H.branch .. ".remote origin")
+  local ch, chrep = life.cleanup(H.id, { landed_result = life.landed(ts.get(H.id)) })
+  ok(ch ~= nil and type(chrep) == "table" and chrep.branch_deleted == true, "a landed branch nobody moved is deleted")
+  ok(not F.branch_exists(G, H.branch), "... it is gone")
+  eq(select(2, sh(G .. "config --get branch." .. H.branch .. ".remote")), 1, "... with its config section")
 
   -- ---- an in-process serve ---------------------------------------------------------
   local api = require("threadapi")
@@ -443,6 +497,18 @@ local result_ok, result_err = xpcall(function()
   write(L2.cwd .. "/scratch.txt", "not committed\n")
   local L3 = assert(ts.create_worktree{ repo = repo, title = "lands bound", base = "main" })
   land(L3, "l3.txt")
+  -- #6311: unpushed, leased by another process, busy in this serve
+  local L4 = assert(ts.create_worktree{ repo = repo, title = "lands, then a local commit", base = "main" })
+  land(L4, "l4.txt")
+  F.commit_in(L4, "l4b.txt", "after landing\n", "L4 follow-up, never pushed")
+  local l4_head = head_of(G, L4.branch)
+  local L5 = assert(ts.create_worktree{ repo = repo, title = "lands, leased elsewhere", base = "main" })
+  land(L5, "l5.txt")
+  local l5_holder = uv.os_getppid and uv.os_getppid() or 1   -- a live process that is not this one
+  assert(ts.lease(L5.id, l5_holder, 600))
+  local L6 = assert(ts.create_worktree{ repo = repo, title = "lands, busy here", base = "main" })
+  land(L6, "l6.txt")
+  local free6 = assert(api.claim(L6.id, "test"))
   eq(api.auto_cleanup_on(), false, "auto cleanup is off by default")
   pause(1000)   -- five timer periods
   eq(sys.stat(L1.cwd), "dir", "with auto cleanup off, a landed thread is not cleaned")
@@ -468,6 +534,18 @@ local result_ok, result_err = xpcall(function()
   ok(la2 and la2.result and kept_entry(la2.result, L3.id) and kept_entry(la2.result, L3.id).reason == "bound",
     "... reported as kept, reason bound")
   ok(la2 and la2.result and kept_entry(la2.result, L2.id) ~= nil, "... and the dirty one as kept")
+  eq(sys.stat(L4.cwd), "dir", "a landed thread with an unpushed commit after it is kept")
+  eq(head_of(G, L4.branch), l4_head, "... its branch still holds the unpushed commit")
+  ok(la2 and la2.result and kept_entry(la2.result, L4.id) ~= nil, "... reported as kept ("
+    .. tostring(la2 and la2.result and kept_entry(la2.result, L4.id) and kept_entry(la2.result, L4.id).why) .. ")")
+  eq(sys.stat(L5.cwd), "dir", "a landed thread another live process holds is kept")
+  ok(F.branch_exists(G, L5.branch), "... with its branch")
+  ok(la2 and la2.result and kept_entry(la2.result, L5.id) ~= nil, "... reported as kept")
+  eq(sys.stat(L6.cwd), "dir", "a landed thread busy in this serve is kept")
+  ok(F.branch_exists(G, L6.branch), "... with its branch")
+  ok(la2 and la2.result and kept_entry(la2.result, L6.id) ~= nil, "... reported as kept")
+  free6()
+  ts.release(L5.id, l5_holder)
   s, b = http("POST", "/threads/auto_cleanup", { on = false })
   eq(type(b) == "table" and b.on, false, "auto cleanup switched off again")
   assert(T.unbind())

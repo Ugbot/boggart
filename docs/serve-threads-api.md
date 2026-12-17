@@ -1061,7 +1061,11 @@ Two guards hold for gc and cleanup alike. The thread the serve is bound to
 by gc: it is kept with `reason: "bound"` (BMUX-249). And the removal is
 pinned to the branch head `landed()` judged: a commit made after that (while
 gh or a fetch was being asked) refuses with `head_moved` and keeps the
-worktree and the branch (BMUX-248).
+worktree and the branch (BMUX-248). The branch itself goes by
+compare-and-delete (`git update-ref -d refs/heads/<b> <judged head>`), so a
+commit that reaches it even after the last check keeps it (the report says
+`branch_kept`), and a branch checked out in another worktree is never
+deleted.
 
 **Auto cleanup on landing (BMUX-258).** Off by default. With
 `threads.auto_cleanup` on (`POST /threads/auto_cleanup {on: true}`, stored as

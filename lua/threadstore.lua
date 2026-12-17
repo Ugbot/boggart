@@ -581,7 +581,9 @@ end
 -- in the worktree between the two would be on no branch afterwards. With
 -- expect_head the branch head is read again before anything is deleted, and
 -- once more before the branch goes: a different head refuses (head_moved)
--- and nothing more is touched.
+-- and nothing more is touched. The branch itself is then deleted by
+-- compare-and-delete against expect_head (delete_judged_branch), so a commit
+-- made after that last read keeps the branch too.
 function M.worktrees_root()
   return canon((bog.userdir or ".") .. "/worktrees")
 end
@@ -699,6 +701,54 @@ local function checkpoint(dir, ref)
   return git.checkpoint(dir, ref)
 end
 
+-- Where refs/heads/<branch> is checked out, among repo's worktrees (the
+-- main checkout included), or nil.
+local function checked_out_at(repo, branch)
+  local out, code = gitrun(repo, { "worktree", "list", "--porcelain" })
+  if code ~= 0 or type(out) ~= "string" then return nil, "git worktree list failed" end
+  local path
+  for line in out:gmatch("[^\n]+") do
+    local p = line:match("^worktree (.+)$")
+    if p then path = p end
+    if line == "branch refs/heads/" .. branch then return path or "?" end
+  end
+  return nil
+end
+
+-- test seam (BMUX-248): hooks.before_branch_delete(repo, branch, head) runs
+-- in remove() after the last head check, right before the branch is deleted
+M.hooks = {}
+
+-- delete_judged_branch(repo, branch, head) -> true | nil, why
+-- Compare-and-delete (BMUX-248): the branch goes only if it still points at
+-- the head that was judged. `git branch -D` deletes whatever the branch holds
+-- by then, so a commit made between the last check and the delete was lost
+-- from every branch; `git update-ref -d <ref> <old>` refuses a branch that
+-- moved, atomically. update-ref alone would also delete a branch checked out
+-- in another worktree (a person's own checkout), which `git branch` refuses:
+-- so that is checked first, and checked again after the delete; a checkout
+-- that appeared in between gets its branch back at the judged head (nothing
+-- was committed on it, or the delete would have been refused).
+function M.delete_judged_branch(repo, branch, head)
+  local ref = "refs/heads/" .. branch
+  local at, lerr = checked_out_at(repo, branch)
+  if lerr then return nil, lerr end
+  if at then return nil, branch .. " is checked out at " .. at .. "; kept" end
+  local out, code = gitrun(repo, { "update-ref", "-d", ref, head })
+  if code ~= 0 then
+    return nil, string.format("%s moved from %s since it was judged; kept (%s)", branch,
+      tostring(head):sub(1, 12), tostring(out or ""):gsub("%s+$", ""):sub(1, 200))
+  end
+  local again = checked_out_at(repo, branch)
+  if again then
+    pcall(gitrun, repo, { "update-ref", ref, head, "" })
+    return nil, branch .. " was checked out at " .. again .. " while it was deleted; restored and kept"
+  end
+  -- what `git branch -D` also drops: the branch's config section
+  pcall(gitrun, repo, { "config", "--remove-section", "branch." .. branch })
+  return true
+end
+
 local function worktree_remove(repo, path)
   if require("ship").is_offloop() then
     local out, code = gitrun(repo, { "worktree", "remove", "--force", path })
@@ -804,8 +854,16 @@ function M.remove(id, opts)
       -- the worktree is gone, but the branch can still move in the source
       -- checkout: a head that is not the one judged keeps the branch
       local mv2 = moved()
+      if not mv2 and M.hooks.before_branch_delete then
+        M.hooks.before_branch_delete(row.repo, row.branch, opts.expect_head)
+      end
       if mv2 then
         report.branch_kept = mv2
+      elseif opts.expect_head and flag == "-D" then
+        -- judged: delete only the head that was judged (compare-and-delete)
+        local okd, why = M.delete_judged_branch(row.repo, row.branch, opts.expect_head)
+        report.branch_deleted = okd == true
+        if not okd then report.branch_kept = why end
       else
         local _, bcode = gitrun(row.repo, { "branch", flag, "--", row.branch })
         report.branch_deleted = bcode == 0
