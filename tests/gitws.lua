@@ -558,5 +558,26 @@ do
   unset_all({ GIT_NAMESPACE = true })
 end
 
+-- ---- every synchronous git call has a deadline (BMUX-237 item 3) ------------
+-- git.run blocks its caller (often the serve loop); a git that hangs -- here an
+-- alias whose shell child sleeps and keeps the capture pipes open -- is killed
+-- at BOGGART_GIT_TIMEOUT_S and the call returns 124 with the reason.
+if SEP == "/" then
+  local uv = require("uv")
+  uv.os_setenv("BOGGART_GIT_TIMEOUT_S", "0.5")
+  local t0 = uv.hrtime()
+  local out, code = git.run(".", { "-c", "alias.boghang=!sleep 6", "boghang" })
+  local secs = (uv.hrtime() - t0) / 1e9
+  ok(secs < 4, string.format("a hung git returns at its deadline (%.2f s)", secs))
+  eq(code, 124, "... with exit code 124")
+  ok(type(out) == "string" and out:find("deadline", 1, true) ~= nil, "... and says why (" .. tostring(out) .. ")")
+  local v, vc = git.run(".", { "--version" })
+  eq(vc, 0, "a git that finishes in time is unaffected by the deadline (" .. tostring(v) .. ")")
+  uv.os_setenv("BOGGART_GIT_TIMEOUT_S", "0")
+  local v2, vc2 = git.run(".", { "--version" })
+  eq(vc2, 0, "BOGGART_GIT_TIMEOUT_S=0 turns the deadline off (" .. tostring(v2) .. ")")
+  uv.os_unsetenv("BOGGART_GIT_TIMEOUT_S")
+end
+
 io.write(string.format("gitws: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end

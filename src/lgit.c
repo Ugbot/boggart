@@ -22,6 +22,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
+#include <stdint.h>
 
 #include "uv.h"
 #include "lua.h"
@@ -53,6 +55,11 @@ typedef struct {
   gbuf out;         /* stdout and stderr, merged in arrival order */
   long exit_status; /* git's exit code */
   int  open_pipes;  /* how many capture pipes are still open */
+  int  timed_out;   /* the deadline fired and the child was killed */
+  int  exited;      /* the exit callback ran */
+  uv_process_t *proc;
+  uv_pipe_t *pipes[2];
+  uv_timer_t *timer;
 } gitrun;
 
 static void on_alloc(uv_handle_t *h, size_t suggested, uv_buf_t *buf) {
@@ -75,8 +82,52 @@ static void on_read(uv_stream_t *s, ssize_t nread, const uv_buf_t *buf) {
 static void on_git_exit(uv_process_t *proc, int64_t status, int term_signal) {
   gitrun *r = (gitrun *)proc->data;
   (void)term_signal;
-  r->exit_status = (long)status;
+  r->exit_status = r->timed_out ? 124 : (long)status;
+  r->exited = 1;
   uv_close((uv_handle_t *)proc, NULL);
+  if (r->timer && !uv_is_closing((uv_handle_t *)r->timer)) {
+    uv_timer_stop(r->timer);
+    uv_close((uv_handle_t *)r->timer, NULL);
+  }
+}
+
+/* Every wait has a deadline (ruling ben-2026-11-25-1, BMUX-237 item 3): a
+ * synchronous git call runs on the caller's thread -- often the serve loop --
+ * so one that hangs (a stuck lock, a slow filesystem, a hook waiting on
+ * something) must not hang the process. BOGGART_GIT_TIMEOUT_S, default
+ * GIT_SYNC_TIMEOUT_S; 0 or less turns the deadline off. On expiry the child is
+ * killed, the capture pipes are closed (a grandchild such as a hook may still
+ * hold them), and the call returns exit code 124 with the reason in the output. */
+#define GIT_SYNC_TIMEOUT_S 300
+static uint64_t git_timeout_ms(void) {
+  const char *e = getenv("BOGGART_GIT_TIMEOUT_S");
+  double s = GIT_SYNC_TIMEOUT_S;
+  if (e && *e) {
+    char *end = NULL;
+    double v = strtod(e, &end);
+    if (end != e) s = v;
+  }
+  if (!(s > 0)) return 0;
+  if (s > 86400.0) s = 86400.0;
+  return (uint64_t)(s * 1000.0);
+}
+
+static void on_git_deadline(uv_timer_t *t) {
+  gitrun *r = (gitrun *)t->data;
+  uv_close((uv_handle_t *)t, NULL);
+  if (r->exited) return;
+  r->timed_out = 1;
+  static const char msg[] = "\nboggart: git did not finish before its deadline (BOGGART_GIT_TIMEOUT_S); killed";
+  gbuf_append(&r->out, msg, sizeof msg - 1);
+  uv_process_kill(r->proc, SIGKILL);
+  for (int i = 0; i < 2; i++) {
+    uv_pipe_t *p = r->pipes[i];
+    if (p && !uv_is_closing((uv_handle_t *)p)) {
+      uv_read_stop((uv_stream_t *)p);
+      uv_close((uv_handle_t *)p, NULL);
+      r->open_pipes--;
+    }
+  }
 }
 
 /* Variables that redirect git to another repository, index or object store.
@@ -198,6 +249,17 @@ static int git_exec(const char *cwd, char *const *argv, const char *extra_env,
   }
 
   run.open_pipes = 2;
+  run.proc = &proc;
+  run.pipes[0] = &outpipe;
+  run.pipes[1] = &errpipe;
+  uv_timer_t timer;
+  uint64_t deadline = git_timeout_ms();
+  if (deadline > 0) {
+    uv_timer_init(&loop, &timer);
+    timer.data = &run;
+    run.timer = &timer;
+    uv_timer_start(&timer, on_git_deadline, deadline, 0);
+  }
   uv_read_start((uv_stream_t *)&outpipe, on_alloc, on_read);
   uv_read_start((uv_stream_t *)&errpipe, on_alloc, on_read);
   uv_run(&loop, UV_RUN_DEFAULT);

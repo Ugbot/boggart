@@ -1067,6 +1067,10 @@ commit that reaches it even after the last check keeps it (the report says
 `branch_kept`), and a branch checked out in another worktree is never
 deleted.
 
+Every synchronous git call (`git.run` and the C helpers built on it) has a
+deadline: `BOGGART_GIT_TIMEOUT_S`, default 300 s, `0` turns it off. A git that
+does not finish in time is killed and the call returns exit code 124.
+
 **Auto cleanup on landing (BMUX-258).** Off by default. With
 `threads.auto_cleanup` on (`POST /threads/auto_cleanup {on: true}`, stored as
 the kv `config.threads.auto_cleanup`; `BOGGART_THREADS_AUTO_CLEANUP=1|0`
