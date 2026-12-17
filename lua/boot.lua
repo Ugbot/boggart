@@ -1556,7 +1556,8 @@ bog.first_run = (bog.store.state and bog.store.state.first_run) or false
 if bog.store.state and bog.store.state.first_run
    and bog.mode ~= "eval" and bog.mode ~= "embedded"
    and bog.mode ~= "tracker" and bog.mode ~= "story" and bog.mode ~= "models" and bog.mode ~= "bmux"
-   and bog.mode ~= "thread" and bog.mode ~= "mcp" and bog.mode ~= "connect" and bog.mode ~= "acp" then
+   and bog.mode ~= "thread" and bog.mode ~= "mcp" and bog.mode ~= "connect" and bog.mode ~= "acp"
+   and bog.mode ~= "servetokens" then
   io.stderr:write(bog.lifecycle.welcome(), "\n")
 end
 
@@ -1603,8 +1604,11 @@ end
 -- first present, from a core thread that yields between servers.
 -- `boggart mcp` skips them too: an MCP server should answer its first probe
 -- quickly, and re-exporting someone else's servers is not what it is for.
+-- `boggart serve pair|tokens` (servetokens) is a one-shot command on the
+-- token store: it starts no servers, and their start-up lines would land in
+-- its output.
 if bog.mode ~= "eval" and bog.mode ~= "embedded" and bog.mode ~= "bmux" and bog.mode ~= "mcp"
-   and bog.mode ~= "connect" then
+   and bog.mode ~= "connect" and bog.mode ~= "servetokens" then
   bog.try(bog.mcphost.load)
   -- Best-effort: if a local LLM Station is installed, expose its deterministic
   -- code-intelligence tools over MCP. Dormant (a no-op) when it is not.

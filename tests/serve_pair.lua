@@ -92,9 +92,22 @@ local function body()
   s = http_as(wtok, "POST", "/approvals/ap_nope", { decision = "allow" })
   F.ck(s ~= 403 and s ~= 401, "the write token may answer allow/deny (" .. tostring(s) .. ")")
 
+  -- `serve pair|tokens` is a command, not a session: it connects none of the
+  -- user's MCP servers (nor station or gestalt), whose start-up lines would
+  -- also land in its output. An mcp_servers overlay written now, after the
+  -- serve started, leaves a marker if anything loads it.
+  local marker = F.root .. "/bh/mcp_servers_loaded"
+  sys.mkdir_p(F.root .. "/bh/lua")
+  local fh = io.open(F.root .. "/bh/lua/mcp_servers.lua", "w")
+  fh:write(string.format("local f = io.open(%q, 'w'); if f then f:close() end\n", marker),
+    "io.stderr:write('mcp_servers overlay loaded\\n')\nreturn {}\n")
+  fh:close()
+
   -- list: ids and scopes, never a secret
   out, code = serve_cmd("tokens list --json")
   F.eq(code, 0, "serve tokens list exits 0")
+  local mf = io.open(marker, "r"); if mf then mf:close() end
+  F.ck(mf == nil, "serve tokens list loads no MCP servers")
   local okl, lst = pcall(json.decode, out)
   local n = okl and type(lst) == "table" and type(lst.tokens) == "table" and #lst.tokens or 0
   F.eq(n, 2, "two tokens listed (the redeemed codes are gone)")
