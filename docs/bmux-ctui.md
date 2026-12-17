@@ -142,6 +142,7 @@ ask.
 | `I` | Open the approval inbox: every pending ask across threads, serve jobs and Fleet agents |
 | `T` | Start a thread from a tracker ticket: pick one of the open tickets (`/` filters by title), give the repository, and the thread opens on `<key>-<slug>` with the ticket as its seed (Enter opens it, `s` opens it and sends the ticket as the first turn). The row shows the key |
 | `i` | Cancel the thread's queued or running turn |
+| `s` | The thread's terminal: focus the pane showing it, show it in a split, or open a new server terminal in the thread's worktree (the row shows `>_` while it has one). Threads closes so the pane is in view |
 | Tab / `d` | Cycle turn, diff and turns; `d` reloads the diff |
 | `t` | Turns: the thread's per-turn checkpoints, newest selected |
 | PageUp/PageDown or `K`/`J` | Scroll the pane |

@@ -235,5 +235,25 @@ do
   eq(View.clean_text('caf\xC3\xA9'), 'caf\xC3\xA9', 'clean_text: ordinary UTF-8 survives')
 end
 
+-- a thread's terminals (BMUX-203): only well-formed, open ones reach the row
+do
+  local list = View.terminals_of({
+    { id = 'term-abc-1', generation = 1, state = 'alive', busy = true },
+    { id = 'term-abc-2', generation = 1, state = 'alive', closed = true },
+    { id = 'term-abc-3', generation = 1, state = 'exited' },
+    { id = 'term-\27[2J', generation = 1, state = 'alive' },
+    { id = 'term-abc-4', generation = 'x', state = 'alive' },
+    { id = 'term-abc-5', generation = 2, state = 'alive' },
+  })
+  eq(#list, 2, 'terminals_of keeps the open terminals with a well-formed id')
+  eq(list[1] and list[1].id, 'term-abc-1', 'terminals_of: the first')
+  eq(list[1] and list[1].busy, true, 'terminals_of: busy carried')
+  eq(list[2] and list[2].generation, 2, 'terminals_of: generation carried')
+  local trow = View.rows({ { id = 't_term', title = 'with shell', state = 'idle', branch = 'b', pending_approvals = 0,
+    active_turn = json.null, op = json.null, prs = {}, terminals = { { id = 'term-x-1', generation = 1, state = 'alive' } } } })[1]
+  eq(#trow.terminals, 1, 'a row carries its terminal')
+  ck(table.concat(trow.badges, ' '):find('>_', 1, true) ~= nil, 'a row with a terminal shows >_')
+end
+
 if fails > 0 then io.write('bmux_threadview: ', fails, ' failure(s)\n'); os.exit(1) end
 io.write('bmux_threadview: ok\n')

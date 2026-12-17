@@ -147,6 +147,10 @@ dot segment gets `400`, never a file or another route.
   `effective_mode` is the mode its turns run in. `plan` is the newest plan's
   `{state, turn, created}` or `null`. `pending_questions` counts the agent's
   open questions. See [Modes, plans and questions](#modes-plans-and-questions).
+- `terminals` lists the thread's server terminals still held by this serve
+  (BMUX-203): `{id, generation, state, closed, pid, cols, rows, cwd, busy}`.
+  `busy` is true while something other than the shell owns the terminal's
+  foreground. See [A terminal per thread](#a-terminal-per-thread-bmux-203).
 - `GET /threads/:id` adds `seed`: the first prompt of an issue or ticket
   thread, or `null`. It also adds `recent_turns`, the last 20 finished turns, oldest
   first. The newest 10 summaries are also stored on the row
@@ -803,6 +807,28 @@ too unless `?discard=1`. The `final` checkpoint is always kept. Deleting an
 already removed thread returns it unchanged; with `?discard=1` it also drops
 any pre-revert refs left (the `final` checkpoint stays until gc collapses the
 thread's refs into `refs/boggart/archive/<id>`).
+
+### A terminal per thread (BMUX-203)
+
+`POST /threads/:id/terminals {cols?, rows?}` opens a server terminal (the same
+registry as `POST /terminals`) whose shell starts in the thread's worktree,
+and answers `201 {thread_id, terminal}` with the terminal's status. The cwd is
+not the client's to choose (any other field is `400`): it is the row's `cwd`
+resolved to its real path, and for a managed thread it must lie under
+`$BOGGART_HOME/worktrees`, as for DELETE (`403` otherwise; `409` when the
+worktree is gone). An archived, landed or removed thread gets `409`, and a
+thread holds at most 4 live terminals. The shell has `BOGGART_THREAD_ID` and
+the server pane context (`boggart ctl`, `boggart thread`; see
+docs/bmux-manual-agents.md). Attach, type and read the screen through
+`/terminals/:id/...` like any server terminal. `GET /threads/:id/terminals`
+lists them; the thread object carries the same list as `terminals`.
+
+When the thread ends (archived through PATCH, landed and cleaned up, removed),
+its idle terminals are closed; a terminal whose foreground is a running
+command is kept and listed, so nothing the person started is killed. PATCH
+`{archived: true}` answers with `terminals_closed` and `terminals_kept`.
+Terminals and their thread binding live in the serve process: a restart ends
+both.
 
 ### After landing, gc (BMUX-151)
 

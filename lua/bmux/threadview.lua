@@ -80,6 +80,18 @@ end
 
 -- rows(threads) -> {{id, title, state, branch, glyph, badges = {...}, ...}}
 -- Badges, in order: running turn, pending approvals, diff stat, dirty, PR.
+-- The open terminals a thread row lists, newest last: {id, generation, busy}.
+function M.terminals_of(list)
+  local out = {}
+  for _, t in ipairs(type(list) == "table" and list or {}) do
+    if type(t) == "table" and type(t.id) == "string" and #t.id <= 80 and t.id:match("^term%-[%w_-]+$")
+      and math.tointeger(num(t.generation)) and t.closed ~= true and (t.state == nil or t.state == "alive") then
+      out[#out + 1] = { id = t.id, generation = math.tointeger(num(t.generation)), busy = t.busy == true }
+    end
+  end
+  return out
+end
+
 function M.rows(threads)
   local out = {}
   for _, t in ipairs(type(threads) == "table" and threads or {}) do
@@ -108,6 +120,9 @@ function M.rows(threads)
         -- the ticket the thread started from (BMUX-167), its issue (BMUX-202)
         task_key = str(t.task_key) and clean(t.task_key):sub(1, 32) or nil,
         issue = type(t.issue) == "table" and math.tointeger(num(t.issue.number)) or nil,
+        -- its open server terminals (BMUX-203): only well-formed ids, so a
+        -- hostile server cannot smuggle control bytes into the layout
+        terminals = M.terminals_of(t.terminals),
       }
       local state = row.turn == "running" and "running" or row.turn == "queued" and "queued" or row.state
       row.glyph = M.GLYPH[state] or (state == "queued" and "~") or " "
@@ -121,6 +136,7 @@ function M.rows(threads)
       if row.plan == "proposed" then b[#b + 1] = "plan" end
       if row.files then b[#b + 1] = "+" .. (row.added or 0) .. " -" .. (row.removed or 0) end
       if row.dirty then b[#b + 1] = "*" end
+      if #row.terminals > 0 then b[#b + 1] = ">_" .. (#row.terminals > 1 and #row.terminals or "") end
       if row.pr and row.pr.number then b[#b + 1] = M.pr_badge(row.pr) end
       row.badges = b
       out[#out + 1] = row

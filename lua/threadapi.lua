@@ -41,6 +41,7 @@ local function TS() return require("threadstore") end
 local function TM() return require("threadmode") end
 local function Q() return require("questions") end
 local function P() return require("threadpr") end
+local function TT() return require("threadterm") end
 
 -- ---- responses ---------------------------------------------------------------
 local function ok(body, status)
@@ -351,6 +352,8 @@ local function view(row)
   p.plan = plan and { state = plan.state, turn = plan.turn, created = plan.created } or json.null
   p.pending_questions = #Q().list({ thread_id = row.id })
   p.last_activity = math.max(tonumber(row.updated) or 0, last_activity[row.id] or 0)
+  -- the thread's own server terminals (BMUX-203)
+  p.terminals = arr(TT().list(row.id))
   return p
 end
 
@@ -1081,6 +1084,28 @@ local function routes(C)
     return ok({ api = M.API, thread = th })
   end, "one thread (with `seed`, the first prompt of an issue or ticket thread)")
 
+  -- a terminal per thread (BMUX-203): a server terminal whose shell starts in
+  -- the thread's worktree (lua/threadterm.lua); attach to it by id as to any
+  -- server terminal (/terminals/:id/...)
+  R("POST", "/threads/([^/]+)/terminals", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    for k in pairs(b) do
+      if k ~= "cols" and k ~= "rows" then return err(400, "bad_request", "unsupported field `" .. tostring(k) .. "`") end
+    end
+    local st, code, why = TT().open(row, b)
+    if not st then return op_err(code, why) end
+    return ok({ api = M.API, thread_id = row.id, terminal = st }, 201)
+  end, "open a server terminal in the thread's worktree: {cols?, rows?}")
+
+  R("GET", "/threads/([^/]+)/terminals", function(_, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    return ok({ api = M.API, thread_id = row.id, terminals = arr(TT().list(row.id)) })
+  end, "the thread's server terminals")
+
   R("PATCH", "/threads/([^/]+)", function(req, raw)
     local row, e1, e2, e3 = load(raw)
     if not row then return e1, e2, e3 end
@@ -1128,9 +1153,12 @@ local function routes(C)
     end
     local new, why = TS().set(row.id, fields)
     if not new then return err(500, "internal", tostring(why)) end
+    -- archiving closes the thread's idle terminals; a busy one stays (BMUX-203)
+    local terms = archived_change == "thread:archived" and TT().ended(row.id) or nil
     if archived_change then bog.events.emit(archived_change, { thread_id = row.id }) end
     bog.events.emit("thread:updated", { thread = T().public(new) })
-    return ok({ api = M.API, thread = view(new) })
+    return ok({ api = M.API, thread = view(new),
+      terminals_closed = terms and arr(terms.closed) or nil, terminals_kept = terms and arr(terms.kept) or nil })
   end, "rename, pin, settle, archive/unarchive, set the mode: {title?, pinned?, settled?, archived?, mode?}")
 
   R("DELETE", "/threads/([^/]+)", function(req, raw)
@@ -2059,6 +2087,12 @@ function M.start(opts)
   handles[#handles + 1] = ev.on("*", function(name, data)
     local tid = thread_of(name, data)
     if tid then record(tid, name, data) end
+    -- a thread that ended by any path (archive, land cleanup, removal) closes
+    -- its idle terminals (BMUX-203); only threads holding one are looked up
+    if tid and name:find("^thread:") and name ~= "thread:terminals_closed" and TT().has(tid) then
+      local okr, row = pcall(TS().get, tid)
+      if okr and row and TT().ENDED[row.state] then pcall(TT().ended, tid) end
+    end
   end, { desc = "threadapi: per-thread event log", source = "threadapi.lua" })
 end
 

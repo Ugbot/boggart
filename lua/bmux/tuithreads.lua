@@ -983,6 +983,34 @@ function UI:discard(row)
   end)
 end
 
+-- s on a thread row: its terminal pane (BMUX-203). An open terminal of the
+-- thread is focused (or shown, if no pane has it); otherwise the server opens
+-- one in the thread's worktree. The thread home closes so the pane is seen.
+function UI:terminal(row)
+  local app = self.app
+  if not app.show_terminal then self:note('Terminal panes need the bmux layout'); return end
+  local function show(rec)
+    self.mode = nil
+    app:show_terminal(rec, function(why)
+      if why then app.message = 'Terminal ' .. rec.id .. ': ' .. problem_text(why) end
+      app.dirty = true
+    end)
+  end
+  local list = row.terminals or {}
+  if #list > 0 then show(list[#list]); return end
+  if not self.client then return end
+  self:note('Opening a terminal in ' .. row.title .. '...')
+  self.client:terminal(row.id, function(why, value)
+    if self.closed then return end
+    if why then self:note('Terminal refused: ' .. problem_text(why)); return end
+    local t = type(value) == 'table' and value.terminal or nil
+    local rec = t and View.terminals_of({ t })[1]
+    if not rec then self:note('Terminal: the server answered without a terminal'); return end
+    self:refresh()
+    show(rec)
+  end)
+end
+
 function UI:actions(row)
   local out = { { key = 'n', text = 'New thread', run = function() self:new_thread() end },
     { key = 'R', text = 'Refresh', run = function()
@@ -1005,6 +1033,7 @@ function UI:actions(row)
     add('y', 'Accept plan', function() self:decide_plan(row, true) end)
     add('N', 'Reject plan', function() self:decide_plan(row, false) end)
   end
+  add('s', #(row.terminals or {}) > 0 and 'Terminal' or 'New terminal', function() self:terminal(row) end)
   add('m', 'Mode', function() self:set_mode(row) end)
   add('L', 'Plan', function() self:plan(row) end)
   add('Tab', self.pane == 'turn' and 'Diff' or self.pane == 'diff' and 'Turns' or 'Turn', function() self:next_pane() end)

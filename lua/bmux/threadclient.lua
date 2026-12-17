@@ -59,6 +59,10 @@ end
 function Client:prompt(id, text, callback, approvals)
   if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/prompt', { text = text, approvals = approvals or 'park' }, callback) end
 end
+-- a server terminal in the thread's worktree (BMUX-203)
+function Client:terminal(id, callback, cols, rows)
+  if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/terminals', { cols = cols, rows = rows }, callback) end
+end
 function Client:cancel(id, callback) if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/cancel', {}, callback) end end
 -- mode: branch (default: the worktree against the base) | uncommitted (against HEAD)
 function Client:diff(id, callback, max_bytes, mode)

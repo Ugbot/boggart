@@ -117,6 +117,34 @@ function App:new_terminal(direction)
     end)
   end)
 end
+-- Focus the pane that shows server terminal `record` ({id, generation}), or
+-- split the focused pane to show it (BMUX-203: a thread's terminal). The
+-- current surface is searched; a terminal shown elsewhere gets a view here.
+function App:show_terminal(record,done)
+  done=done or function()end
+  if self.closed then return end
+  if self.client.status~='live' then done({message='server not connected'});return end
+  local scene=self.scene
+  if scene and scene.root then
+    for _,leaf in ipairs(scene.root:get_leaves())do
+      for _,item in ipairs(leaf.views or {})do
+        if item.kind=='terminal' and item.terminal_id==record.id then self:focus(leaf,item);done();return end
+      end
+    end
+  end
+  if not scene or not scene.surface then
+    self:command('workspace_create',{title='Workspace'},function(why)
+      if why then done(why);return end
+      self:arrange(self.width or 80,self.height or 24);self:show_terminal(record,done)
+    end);return
+  end
+  local target=self:where{pane_id=scene.focused.remote_id}
+  target.view={kind='terminal',terminal_id=record.id,generation=record.generation}
+  -- an empty pane takes the view; otherwise the terminal opens beside the focus
+  local empty=#(scene.focused.views or {})==0
+  if not empty then target.direction='right'end
+  self:command(empty and 'view_add' or 'pane_split',target,function(why)done(why)end)
+end
 function App:action(key)
   self.message=nil
   local scene=self.scene;local pane=scene and scene.focused;local remote,v=self:active()

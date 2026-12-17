@@ -1621,9 +1621,10 @@ set_tests_properties(thread_worktree PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 # thread_pr: a PR's status, checks, poll, failing-check prompt and merge guards
 # against a fake gh (BMUX-46, BMUX-199, BMUX-201). integrate: thread branches
 # merged in a scratch worktree, conflicts reported per branch, the guarded
-# apply (BSWARM-22).
+# apply (BSWARM-22). thread_terminal: a server terminal per thread in its
+# worktree, listed on the thread, closed when the thread ends (BMUX-203).
 if(NOT WIN32)
-  foreach(_tlc thread_remove thread_landed thread_bootstrap thread_lifehard thread_pr integrate)
+  foreach(_tlc thread_remove thread_landed thread_bootstrap thread_lifehard thread_pr integrate thread_terminal)
     set(_tlc_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/${_tlc})
     set(_tlc_tmp ${CMAKE_CURRENT_BINARY_DIR}/testtmp/${_tlc})
     file(MAKE_DIRECTORY ${_tlc_home} ${_tlc_tmp})

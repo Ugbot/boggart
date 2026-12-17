@@ -12,17 +12,18 @@
 # modes are walked (branch, uncommitted, turn 2 and turn 1, the two commits,
 # find, a turn opened from the turn list); t opens the turn list, [ picks turn 1, R reverts (y, then a typed yes for the unpushed
 # commit) and second.txt is gone. Last, T opens the ticket picker and a
-# thread starts from tracker ticket T-1 on t-1-<slug> (BMUX-167).
+# thread starts from tracker ticket T-1 on t-1-<slug> (BMUX-167), and s on
+# its row opens its terminal in the worktree, then focuses it (BMUX-203).
 #
 # usage: tests/bmux_threads_tmux.sh <boggart binary>   (run from the source root)
-# Exits 77 when tmux, git or python3 is missing. Everything it starts runs
+# Exits 77 when tmux, git, python3 or curl is missing. Everything it starts runs
 # under its own tmux -L socket and a private /tmp/t3-tm.* root, and is stopped
 # on exit.
 set -u
 BIN=${1:-${BOGGART_TEST_BIN:-}}
 [ -n "$BIN" ] && [ -x "$BIN" ] || { echo "bmux_threads_tmux: no boggart binary"; exit 77; }
 case "$BIN" in /*) ;; *) BIN="$(pwd)/$BIN" ;; esac
-for t in tmux git python3; do command -v "$t" >/dev/null 2>&1 || { echo "bmux_threads_tmux: skipped ($t missing)"; exit 77; }; done
+for t in tmux git python3 curl; do command -v "$t" >/dev/null 2>&1 || { echo "bmux_threads_tmux: skipped ($t missing)"; exit 77; }; done
 SRC=$(pwd)
 ROOT=$(mktemp -d /tmp/t3-tm.XXXXXX) || exit 1
 chmod 700 "$ROOT"
@@ -295,6 +296,20 @@ wait_for "t-1-fix-the-login-flow" 30
 wait_for "T-1 +0 -0" 30
 git -C "$ROOT/repo" rev-parse --verify -q refs/heads/t-1-fix-the-login-flow >/dev/null || fail "no t-1 branch"
 [ -n "${T3_SHOW:-}" ] && screen
+
+# s on the thread row: its terminal (BMUX-203), a server terminal whose shell
+# starts in the thread's worktree; a second s focuses it rather than opening
+# another
+keys s; wait_for "[read-only]" 20
+keys C-b c; wait_for "[controlling]"
+text 'echo "WT:$(git branch --show-current) PANE:${BOGGART_PANE_ID:+yes}"'; keys Enter
+wait_for "WT:t-1-fix-the-login-flow PANE:yes"
+keys C-b T; wait_for "Bmux | Threads | live"
+wait_for "s Terminal"
+keys s; wait_for "WT:t-1-fix-the-login-flow PANE:yes"
+nterm=$(curl -s --unix-socket "$SOCK" "http://localhost/threads?view=all" | grep -o '"id":"term-' | wc -l | tr -d ' ')
+[ "$nterm" = 1 ] || fail "s twice left $nterm terminals on the thread"
+keys C-b T; wait_for "Bmux | Threads | live"
 
 # close Threads, detach
 keys q; wait_for "Ctrl-B commands"
