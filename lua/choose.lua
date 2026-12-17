@@ -335,6 +335,11 @@ end
 
 -- Park until the user decides (mid-turn tool path).
 local function wait_for_decision(rec)
+  -- A serve turn (BMUX-197) parks the question for any client of the serve
+  -- (lua/questions.lua) until it is answered, expires or the turn ends. First:
+  -- a local chooser in the same process cannot see a serve job's question.
+  local okq, Q = pcall(require, "questions")
+  if okq and Q.available() then return Q.park(rec, M.park_timeout()) end
   if bog.choice_ui and coroutine.isyieldable and coroutine.isyieldable() then
     bog.choice = rec
     pcall(events.emit, "ui:choice", rec)
@@ -351,6 +356,15 @@ local function wait_for_decision(rec)
     return true
   end
   return false
+end
+
+-- How long a parked serve question waits: BOGGART_SERVE_QUESTION_TIMEOUT,
+-- else the approval park timeout, else 600 s. The serve loop expires it
+-- sooner once other work is queued, as it does for approvals.
+function M.park_timeout()
+  local okl, SL = pcall(require, "serveloop")
+  local seconds = okl and SL.seconds or function(_, d) return d end
+  return seconds("BOGGART_SERVE_QUESTION_TIMEOUT", seconds("BOGGART_SERVE_PARK_TIMEOUT", 600))
 end
 
 -- present_after_turn(rec, on_decide) -- async UI after a turn completes.
@@ -384,12 +398,22 @@ function M.run(a)
   end
 
   local d = rec.decision or {}
+  if d.expired then
+    return "Nobody answered the question in time (" .. tostring(d.reason or "timeout")
+      .. "). Carry on without it if you can, or end the turn and say what you need."
+  end
   if d.cancel then return "The user dismissed the menu without choosing." end
   if type(d.text) == "string" and d.text ~= "" then
     return "The user typed instead of picking a listed option: " .. d.text
   end
   local o = rec.options[d.index]
   if not o then return "No choice was made." end
+  -- A parked question is answered remotely: its option's `run` action is not
+  -- executed here, where it would bypass the permission gate.
+  if rec.parked and type(o.run) == "table" then
+    return "[you chose " .. o.key .. ") " .. o.label .. "]\n(answered remotely: the option's action"
+      .. " was not run; do it with your own tools if it is still wanted)"
+  end
   return resolve(o)
 end
 
@@ -430,6 +454,11 @@ M.def = {
     },
     required = { "options" },
   },
+  -- Asking reads the person; it changes nothing. Declared so a policy-bound
+  -- serve turn does not ask for approval before it may ask its question
+  -- (BMUX-197). A parked (serve) question never runs an option's `run`
+  -- action; only a local chooser in the person's own session does.
+  effect = "read",
   run = M.run,
 }
 

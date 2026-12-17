@@ -1,0 +1,189 @@
+-- threadmode.lua -- a thread's permission mode and its plan (BMUX-194,
+-- BMUX-195). Storage and lifecycle only: what a mode permits is decided in
+-- perm.lua and nowhere else (perm.policy_for / perm.decide), and a turn takes
+-- its state from perm.thread_state.
+--
+-- On the thread row (meta, so no schema change):
+--   meta.perm_mode  the thread's mode: auto | edits | smart | manual | chat |
+--                   plan. Absent: the thread follows the serve process's mode
+--                   (--perm / BOGGART_PERM_MODE, POST /permissions), which is
+--                   how every thread behaved before modes were per thread.
+--   meta.plan_prev  the mode to go back to when a plan is accepted or dropped
+--                   (false: there was none, so the thread follows the process)
+--   meta.plan       the newest plan: {text, turn, state = proposed | accepted
+--                   | rejected | superseded, created, decided}
+--
+-- A new thread starts in the mode it is opened with, else the `perm_mode` of
+-- its repository's .boggart/project.json, else none (the process mode).
+local M = {}
+
+M.PLAN_MAX = 64 * 1024        -- bytes of plan text kept on the row
+M.EXECUTE_PREFIX = "Carry out this plan, which I have accepted:\n\n"
+
+M.live = {}                   -- thread id -> its permission state (hooks_for)
+
+local function perm() return require("perm") end
+local function TS() return require("threadstore") end
+
+local function meta_of(row)
+  return type(row) == "table" and type(row.meta) == "table" and row.meta or {}
+end
+
+-- The thread's own mode, or nil when it follows the process.
+function M.get(row)
+  local m = meta_of(row).perm_mode
+  if perm().valid_mode(m, true) then return m end
+  return nil
+end
+
+-- The mode its turns run in: its own, else the process's.
+function M.effective(row)
+  return M.get(row) or perm().state().mode or "smart"
+end
+
+-- The project default: `perm_mode` in <repo>/.boggart/project.json. A plan
+-- default makes no sense (every turn would be read-only) and is ignored.
+function M.project_default(repo)
+  if type(repo) ~= "string" or repo == "" then return nil end
+  local path = repo .. "/" .. require("project").MANIFEST
+  local okr, data = pcall(function() return bog.util.read_file(path) end)
+  if not okr or type(data) ~= "string" then return nil end
+  local okj, doc = pcall(require("json").decode, data)
+  if not okj or type(doc) ~= "table" then return nil end
+  local m = doc.perm_mode
+  if perm().valid_mode(m, false) then return m end
+  return nil
+end
+
+local function emit(row, previous, why)
+  local m = M.get(row)
+  bog.events.emit("thread:mode", { thread_id = row.id, mode = m or require("json").null,
+    effective = M.effective(row), previous = previous or require("json").null, why = why })
+end
+
+-- A turn running now sees a new mode at its next call; "always" grants end
+-- with the mode they were given in.
+function M.sync_live(id, mode)
+  local st = M.live[id]
+  if not st then return end
+  if mode then st.mode, st.tool_policy, st.approve_all = mode, {}, false
+  else M.live[id] = nil; st.mode, st.tool_policy = "smart", {} end
+end
+
+-- set(id, mode, opts) -> row | nil, code, why. mode nil or "process" clears
+-- the thread's own mode. Entering plan remembers the mode to go back to.
+-- opts.why is carried on the thread:mode event; opts.quiet skips it.
+function M.set(id, mode, opts)
+  opts = opts or {}
+  local row = TS().get(id)
+  if not row then return nil, "not_found", "no thread " .. tostring(id) end
+  if mode == "process" then mode = nil end
+  if mode ~= nil and not perm().valid_mode(mode, true) then
+    return nil, "bad_request", "unknown mode " .. tostring(mode)
+      .. " (auto, edits, smart, manual, chat, plan or process)"
+  end
+  local meta = meta_of(row)
+  local prev = M.get(row)
+  if mode == "plan" and prev ~= "plan" then meta.plan_prev = prev or false end
+  if mode ~= "plan" then meta.plan_prev = nil end
+  meta.perm_mode = mode
+  local new, why = TS().set(id, { meta = meta })
+  if not new then return nil, "internal", tostring(why) end
+  M.sync_live(id, mode)
+  if not opts.quiet then emit(new, prev, opts.why) end
+  return new
+end
+
+-- The mode a plan returns to: what the thread was in before plan, or the
+-- process mode when it had none of its own.
+local function back_from_plan(row)
+  local p = meta_of(row).plan_prev
+  if perm().valid_mode(p, false) then return p end
+  return nil
+end
+
+function M.plan(row)
+  local p = meta_of(row).plan
+  return type(p) == "table" and p or nil
+end
+
+-- store_plan(id, text, turn) -> row. Called when a plan-mode turn ends: the
+-- turn's last message is the plan. A proposed plan the thread already had is
+-- superseded.
+function M.store_plan(id, text, turn)
+  local row = TS().get(id)
+  if not row then return nil end
+  text = tostring(text or "")
+  local truncated = #text > M.PLAN_MAX
+  if truncated then text = text:sub(1, M.PLAN_MAX) end
+  local meta = meta_of(row)
+  meta.plan = { text = text, turn = turn, state = "proposed", created = os.time(),
+    truncated = truncated or nil }
+  local new = TS().set(id, { meta = meta })
+  bog.events.emit("thread:plan", { thread_id = id, turn = turn, state = "proposed",
+    text = text:sub(1, 16384), truncated = truncated or nil })
+  return new
+end
+
+-- decide_plan(id, accept) -> row, plan | nil, code, why. Accepting or
+-- rejecting both leave plan mode for the mode it came from. Accepting returns
+-- the prompt the execute turn runs with; the caller queues it.
+function M.decide_plan(id, accept)
+  local row = TS().get(id)
+  if not row then return nil, "not_found", "no thread " .. tostring(id) end
+  local p = M.plan(row)
+  if not p or p.state ~= "proposed" then
+    return nil, "conflict", "thread " .. id .. " has no proposed plan"
+  end
+  local meta = meta_of(row)
+  p.state, p.decided = accept and "accepted" or "rejected", os.time()
+  meta.plan = p
+  local prev = M.get(row)
+  if prev == "plan" then
+    meta.perm_mode = back_from_plan(row)
+    meta.plan_prev = nil
+  end
+  local new, why = TS().set(id, { meta = meta })
+  if not new then return nil, "internal", tostring(why) end
+  if prev == "plan" then M.sync_live(id, meta.perm_mode) end
+  bog.events.emit("thread:plan", { thread_id = id, turn = p.turn, state = p.state })
+  if prev == "plan" then emit(new, prev, accept and "plan accepted" or "plan rejected") end
+  return new, p
+end
+
+function M.execute_prompt(p)
+  return M.EXECUTE_PREFIX .. tostring(p and p.text or "")
+end
+
+-- ---- the turn side (lua/serveloop.lua) -------------------------------------
+-- hooks_for(job) -> hooks for perm.turn_opts. A job for a thread with its own
+-- mode runs under perm.thread_state(mode) as the mode authority (owns_mode);
+-- any other job gets {} and runs exactly as before. Parked jobs answer a
+-- profile sub-agent's asks with deny (nobody can be asked for it).
+function M.hooks_for(job)
+  if type(job) ~= "table" or type(job.thread_id) ~= "string" then return {} end
+  local okg, row = pcall(TS().get, job.thread_id)
+  if not okg or not row then return {} end
+  local mode = M.get(row)
+  if not mode then M.live[row.id] = nil; return {} end
+  job.thread_mode = mode
+  -- one state per thread for the life of the process, so an "always" given in
+  -- one turn holds for the thread's next (never across a restart, and never
+  -- for another thread)
+  local st = M.live[row.id]
+  if not st or st.mode ~= mode then
+    st = perm().thread_state(mode, { thread_id = row.id })
+    M.live[row.id] = st
+  end
+  st.headless = job.approvals == "park" and "deny" or nil
+  return { state = st, owns_mode = true }
+end
+
+-- After a plan-mode turn: store what it ended with as the thread's plan.
+function M.after_turn(job, ok, session)
+  if not job or job.thread_mode ~= "plan" or not ok then return end
+  local text = require("choose").last_assistant_text(session)
+  if text then M.store_plan(job.thread_id, text, job.id) end
+end
+
+return M

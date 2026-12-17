@@ -1519,6 +1519,7 @@ list(APPEND BOGGART_LUA_SUITES ghostty_page_growth)
 list(APPEND BOGGART_LUA_SUITES ghostty_bitmap)
 list(APPEND BOGGART_LUA_SUITES verify_cmd)
 list(APPEND BOGGART_LUA_SUITES perm_base)
+list(APPEND BOGGART_LUA_SUITES perm_thread_mode)
 list(APPEND BOGGART_LUA_SUITES threads_store)
 list(APPEND BOGGART_LUA_SUITES testrun_env)
 list(APPEND BOGGART_LUA_SUITES testrun_manifest)
@@ -1691,6 +1692,14 @@ if(NOT WIN32)
       $<TARGET_FILE:boggart> --eval tests/serve_threads_api.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(serve_threads_api PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+  # BMUX-194/195/197 over HTTP: a mode per thread (accept-edits, the project
+  # default), plan mode and its accept, the agent's parked questions
+  add_test(NAME serve_thread_modes
+    COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
+      BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+      $<TARGET_FILE:boggart> --eval tests/serve_thread_modes.lua
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(serve_thread_modes PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
   # BMUX-140/BMUX-145 over HTTP: turns, exact turn diffs, revert refused while
   # a turn runs, a restart, revert of files and history together, resume
   add_test(NAME serve_threads_revert

@@ -129,7 +129,9 @@ function M.start(opts)
             -- a resume (BMUX-241) has no prompt: the transcript ends in the
             -- tool result of a call approved after a restart
             if not job.resume then bog.title_session(S, job.text) end
-            local hooks = {}
+            -- A thread with its own mode runs under it (BMUX-194, lua/threadmode.lua);
+            -- any other job keeps the process state.
+            local hooks = require("threadmode").hooks_for(job)
             if job.approvals == "park" or perm.headless_policy() == "inbox" then
               -- parked: perm.track writes the ask's waitpoint and announces
               -- permission:ask (and so approval:new in the inbox); the
@@ -154,6 +156,9 @@ function M.start(opts)
           turn.done = true
         end))
         local cancelled = false
+        -- The turn's `choose` questions park for any client (BMUX-197).
+        local Q = require "questions"
+        Q.bind(job)
         -- Which parked asks are this turn's: the queue is serial, so every ask
         -- made since the turn started (its sub-agents' too) belongs to it.
         local turn_t0 = perm.clock()
@@ -177,6 +182,15 @@ function M.start(opts)
           end
           local now, contended = perm.clock(), waiting > 0
           local limit = contended and park_contended or park_timeout
+          -- a question waits until its deadline, or the contended bound
+          -- once other work is queued, like an approval ask
+          for _, qrec in pairs(Q.pending) do
+            local late = os.time() >= (qrec.deadline or 0)
+              or (contended and now - (qrec.asked_at or now) >= park_contended)
+            if qrec.job == job.id and qrec.decision == nil and late then
+              Q.expire(qrec, contended and "timeout: other work is queued" or "timeout")
+            end
+          end
           for rid, rec in pairs(perm.pending) do
             if owned(rec) and now - (rec.asked_at or now) >= limit then
               local reason = contended and "timeout: other work is queued" or "timeout"
@@ -194,6 +208,8 @@ function M.start(opts)
         end
         control.forget_job(job.id)
         control.running_job = nil
+        Q.unbind()
+        Q.drop(job.id, h.stopping and "stopping" or "cancelled")
         if cancelled then
           -- Asks the dropped turn parked can never be answered now.
           -- Stopping is not an answer: a durable ask keeps its waitpoint and
@@ -221,6 +237,8 @@ function M.start(opts)
             cancelled and "cancelled while applying: outcome unknown" or turn.res,
             (not cancelled) and job.replay_not_started or nil, { resumed = resumed == true })
         elseif not job.workflow_job then
+          -- a plan turn's last message is the thread's plan (BMUX-195)
+          if not cancelled then pcall(require("threadmode").after_turn, job, turn.okr == true, S) end
           pcall(bog.save_session)
           pcall(require("threadops").end_turn)
         end

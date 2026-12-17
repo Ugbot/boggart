@@ -89,6 +89,11 @@ function M.agent_opts(rec)
   else
     for k,v in pairs(require("perm").state()) do st[k]=v end
     st.agent_rules=rec.perms
+    -- Spawned inside a thread turn that owns its mode (BMUX-194): the agent
+    -- runs at the thread's mode, not the process's. The thread's context is
+    -- in its chain as well, so nothing it is given can run above that.
+    local owned = invoke.owned_mode(parent)
+    if owned then st.mode = owned; st.approve_all = false end
     -- The session's own agent follows the live permission state (invoke.context
     -- `follow`): a grant made mid-turn applies at once. Spawned agents keep the
     -- snapshot they were created with.

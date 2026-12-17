@@ -34,6 +34,8 @@ M.REPLAY_MAX = 4 * 1024 * 1024 -- bytes of replay sent in a stream's first frame
 local control                 -- set by install()
 local function T() return require("threadops") end
 local function TS() return require("threadstore") end
+local function TM() return require("threadmode") end
+local function Q() return require("questions") end
 
 -- ---- responses ---------------------------------------------------------------
 local function ok(body, status)
@@ -318,6 +320,13 @@ local function view(row)
   p.pending_approvals = #pending_for(row)
   p.op = op_view(op_of[row.id]) or json.null
   p.prs = arr(T().prs(row))
+  -- the thread's own permission mode (null: it follows the serve's), the mode
+  -- its turns run in, its plan's state and its open questions (BMUX-194/195/197)
+  p.perm_mode = TM().get(row) or json.null
+  p.effective_mode = TM().effective(row)
+  local plan = TM().plan(row)
+  p.plan = plan and { state = plan.state, turn = plan.turn, created = plan.created } or json.null
+  p.pending_questions = #Q().list({ thread_id = row.id })
   p.last_activity = math.max(tonumber(row.updated) or 0, last_activity[row.id] or 0)
   return p
 end
@@ -596,11 +605,15 @@ local function routes(C)
     end
     if type(repo) ~= "string" or repo == "" then return err(400, "bad_request", "`repo` (a path) or `project` required") end
     if repo:sub(1, 1) ~= "/" then return err(400, "bad_request", "`repo` must be an absolute path") end
-    for _, k in ipairs({ "title", "task", "base", "branch", "model", "prompt" }) do
+    for _, k in ipairs({ "title", "task", "base", "branch", "model", "prompt", "mode" }) do
       if b[k] ~= nil and type(b[k]) ~= "string" then return err(400, "bad_request", "`" .. k .. "` must be a string") end
     end
+    if b.mode ~= nil and not require("perm").valid_mode(b.mode, true) then
+      return err(400, "bad_request", "unknown mode " .. b.mode .. " (auto, edits, smart, manual, chat or plan)")
+    end
     local title = b.title or (b.task and b.task:sub(1, 80)) or nil
-    local row, code, why = T().open({ repo = repo, title = title, base = b.base, branch = b.branch, model = b.model })
+    local row, code, why = T().open({ repo = repo, title = title, base = b.base, branch = b.branch, model = b.model,
+      perm_mode = b.mode })
     if not row then return op_err(code, why) end
     local warning = code
     local full = TS().get(row.id)
@@ -643,7 +656,7 @@ local function routes(C)
       res.thread = view(TS().get(row.id))
     end
     return ok(res, 201)
-  end, "open a thread: {repo|project, title|task, base?, branch?, model?, prompt?, setup?, trust_setup?} -> managed "
+  end, "open a thread: {repo|project, title|task, base?, branch?, model?, mode?, prompt?, setup?, trust_setup?} -> managed "
     .. "worktree on a new branch; a repo bootstrap runs as its first op (`setup` in the reply)")
 
   R("GET", "/threads/([^/]+)", function(req, raw)
@@ -664,7 +677,7 @@ local function routes(C)
     if not row then return e1, e2, e3 end
     local b = body_table(req)
     if not b then return err(400, "bad_request", "body must be a JSON object") end
-    local known = { title = "string", pinned = "boolean", settled = "boolean", archived = "boolean" }
+    local known = { title = "string", pinned = "boolean", settled = "boolean", archived = "boolean", mode = "string" }
     for k, v in pairs(b) do
       if not known[k] then return err(400, "bad_request", "unsupported field `" .. tostring(k) .. "`") end
       if type(v) ~= known[k] then return err(400, "bad_request", "`" .. k .. "` must be a " .. known[k]) end
@@ -673,6 +686,11 @@ local function routes(C)
       return err(400, "bad_request", "`title` must be 1..200 characters")
     end
     if row.state == "removed" then return err(409, "conflict", "thread " .. row.id .. " is removed") end
+    if b.mode ~= nil then
+      local okm, mcode, mwhy = TM().set(row.id, b.mode)
+      if not okm then return op_err(mcode, mwhy) end
+      row = okm
+    end
     local fields = {}
     local meta = type(row.meta) == "table" and row.meta or {}
     if b.title then fields.title = b.title end
@@ -704,7 +722,7 @@ local function routes(C)
     if archived_change then bog.events.emit(archived_change, { thread_id = row.id }) end
     bog.events.emit("thread:updated", { thread = T().public(new) })
     return ok({ api = M.API, thread = view(new) })
-  end, "rename, pin, settle, archive/unarchive: {title?, pinned?, settled?, archived?}")
+  end, "rename, pin, settle, archive/unarchive, set the mode: {title?, pinned?, settled?, archived?, mode?}")
 
   R("DELETE", "/threads/([^/]+)", function(req, raw)
     local row, e1, e2, e3 = load(raw)
@@ -971,6 +989,156 @@ local function routes(C)
     end
     return ok({ api = M.API, request_id = rid, decision = decision, outcome = res.outcome, job = res.job })
   end, "answer a pending ask: {decision: approve|deny}")
+
+  -- ---- permission mode, plan, questions (BMUX-194, BMUX-195, BMUX-197) ----
+  R("GET", "/threads/([^/]+)/mode", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local modes = {}
+    for _, m in ipairs(require("perm").MODES) do modes[#modes + 1] = { id = m.id, label = m.label, help = m.help } end
+    local P = require("perm").PLAN
+    modes[#modes + 1] = { id = P.id, label = P.label, help = P.help }
+    return ok({ api = M.API, thread_id = row.id, mode = TM().get(row) or json.null,
+      effective = TM().effective(row), project_default = TM().project_default(row.repo) or json.null,
+      modes = modes })
+  end, "the thread's permission mode (null: it follows the serve), the mode its turns run in, and the modes")
+
+  R("POST", "/threads/([^/]+)/mode", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    if type(b.mode) ~= "string" then return err(400, "bad_request", "`mode` must be a mode name or \"process\"") end
+    if row.state == "removed" then return err(409, "conflict", "thread " .. row.id .. " is removed") end
+    local new, code, why = TM().set(row.id, b.mode)
+    if not new then return op_err(code, why) end
+    return ok({ api = M.API, thread_id = row.id, mode = TM().get(new) or json.null, effective = TM().effective(new) })
+  end, "set the thread's permission mode: {mode: auto|edits|smart|manual|chat|plan|process}; a running turn sees it at its next tool call")
+
+  R("GET", "/threads/([^/]+)/plan", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local p = TM().plan(row)
+    if not p then return err(404, "not_found", "thread " .. row.id .. " has no plan") end
+    return ok({ api = M.API, thread_id = row.id, plan = p, mode = TM().get(row) or json.null })
+  end, "the thread's newest plan: {text, turn, state: proposed|accepted|rejected, created, decided}")
+
+  R("POST", "/threads/([^/]+)/plan", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    local text = b.text or b.prompt
+    if type(text) ~= "string" or not text:find("%S") then
+      return err(400, "bad_request", "a plan turn needs a non-empty `text`")
+    end
+    if active[row.id] then
+      return err(409, "turn_active", "thread " .. row.id .. " already has a turn " .. active[row.id].state,
+        { turn = turn_view(active[row.id]) })
+    end
+    if op_of[row.id] then return err(409, "busy", "a " .. op_of[row.id].kind .. " is running for this thread") end
+    if row.state == "archived" or row.state == "removed" then
+      return err(409, "conflict", "thread " .. row.id .. " is " .. row.state)
+    end
+    if TM().get(row) ~= "plan" then
+      local new, code, why = TM().set(row.id, "plan", { why = "plan turn" })
+      if not new then return op_err(code, why) end
+      row = new
+    end
+    return M.prompt_thread(row, text, { approvals = b.approvals })
+  end, "run a read-only plan turn: the thread enters plan mode and the turn's last message becomes its plan: {text} -> 202 {turn}")
+
+  local function decide_plan(req, raw, accept)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    if accept then
+      if active[row.id] then
+        return err(409, "turn_active", "thread " .. row.id .. " already has a turn " .. active[row.id].state,
+          { turn = turn_view(active[row.id]) })
+      end
+      if op_of[row.id] then return err(409, "busy", "a " .. op_of[row.id].kind .. " is running for this thread") end
+    end
+    local new, p_or_code, why = TM().decide_plan(row.id, accept)
+    if not new then return op_err(p_or_code, why) end
+    local res = { api = M.API, thread_id = row.id, plan = { state = p_or_code.state, turn = p_or_code.turn },
+      mode = TM().get(new) or json.null, effective = TM().effective(new) }
+    if not accept then return ok(res) end
+    local b = body_table(req) or {}
+    local st, body = M.prompt_thread(new, TM().execute_prompt(p_or_code), { approvals = b.approvals })
+    local okj, decoded = pcall(json.decode, body)
+    if st == 202 and okj then res.turn, res.id = decoded.turn, decoded.id
+    else res.turn_error = okj and decoded or { error = body } end
+    return ok(res, st == 202 and 202 or 200)
+  end
+
+  R("POST", "/threads/([^/]+)/plan/accept", function(req, raw) return decide_plan(req, raw, true) end,
+    "accept the proposed plan: the thread returns to the mode it had before plan and runs a turn carrying the plan -> 202 {turn}")
+  R("POST", "/threads/([^/]+)/plan/reject", function(req, raw) return decide_plan(req, raw, false) end,
+    "drop the proposed plan: the thread returns to the mode it had before plan")
+
+  R("GET", "/threads/([^/]+)/questions", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    return ok({ api = M.API, thread_id = row.id, questions = arr(Q().list({ thread_id = row.id })) })
+  end, "the thread's open agent questions (choose): {id, prompt, options[{key,label}], allow_input, deadline}")
+
+  local function answer(row, qid, b)
+    if qid == nil then
+      local list = Q().list({ thread_id = row.id })
+      if #list ~= 1 then
+        return err(#list == 0 and 404 or 400, #list == 0 and "not_found" or "bad_request",
+          #list == 0 and ("no open question in thread " .. row.id) or (#list .. " open questions: name one"))
+      end
+      qid = list[1].id
+    end
+    local rec = Q().pending[qid]
+    if not rec or rec.thread_id ~= row.id then
+      return err(404, "not_found", "no open question " .. tostring(qid) .. " in thread " .. row.id)
+    end
+    local res, code, why = Q().answer(qid, b)
+    if not res then
+      return err(code == "stale_request" and 409 or code == "too_large" and 413 or 400,
+        code == "stale_request" and "conflict" or code, tostring(why))
+    end
+    res.api = M.API
+    return ok(res)
+  end
+
+  R("POST", "/threads/([^/]+)/questions/([^/]+)", function(req, raw, qid)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    return answer(row, unescape(qid), b)
+  end, "answer an open question: {key|index|text|cancel}")
+
+  R("POST", "/threads/([^/]+)/answer", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    if b.question ~= nil and type(b.question) ~= "string" then return err(400, "bad_request", "`question` must be an id") end
+    return answer(row, b.question, b)
+  end, "answer the thread's open question (the only one unless `question` names it): {question?, key|index|text|cancel}")
+
+  -- every open question, a serve job's that names no thread included
+  R("GET", "/questions", function()
+    return ok({ api = M.API, questions = arr(Q().list()) })
+  end, "every open agent question (choose) on this serve, threads' and other serve jobs'")
+
+  R("POST", "/questions/([^/]+)", function(req, qid)
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    qid = unescape(qid)
+    if not Q().pending[qid] then return err(404, "not_found", "no open question " .. qid) end
+    local res, code, why = Q().answer(qid, b)
+    if not res then
+      return err(code == "stale_request" and 409 or code == "too_large" and 413 or 400,
+        code == "stale_request" and "conflict" or code, tostring(why))
+    end
+    res.api = M.API
+    return ok(res)
+  end, "answer any open question: {key|index|text|cancel}")
 
   R("POST", "/threads/([^/]+)/commit", function(req, raw)
     local row, e1, e2, e3 = load(raw)

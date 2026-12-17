@@ -471,7 +471,8 @@ function M.decide(id, decision)
     -- waited, BMUX-240) and covers this tool's later calls inside the
     -- workspace; outside it they still ask (perm.decide).
     if d == "always" then
-      local st = P.state()
+      -- the state the ask came from: a thread's own (BMUX-194) or the process's
+      local st = type(rec.perm_state) == "table" and rec.perm_state or P.state()
       st.tool_policy = st.tool_policy or {}
       st.tool_policy[rec.name or rec.tool] = "allow"
     end

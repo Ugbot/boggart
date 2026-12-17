@@ -95,6 +95,10 @@ dot segment gets `400`, never a file or another route.
   "pending_approvals": 0,
   "op": null,
   "prs": [],
+  "perm_mode": "edits",
+  "effective_mode": "edits",
+  "plan": null,
+  "pending_questions": 0,
   "last_activity": 1797446591
 }
 ```
@@ -126,6 +130,11 @@ dot segment gets `400`, never a file or another route.
   restart). `state` is what Boggart last knew (`open` when it opened it).
 - `last_activity` is the newer of the row's `updated` and the thread's newest
   event.
+- `perm_mode` is the thread's own permission mode, or `null` when it follows
+  the serve's (`--perm`, `BOGGART_PERM_MODE`, `POST /permissions`).
+  `effective_mode` is the mode its turns run in. `plan` is the newest plan's
+  `{state, turn, created}` or `null`. `pending_questions` counts the agent's
+  open questions. See [Modes, plans and questions](#modes-plans-and-questions).
 - `GET /threads/:id` adds `recent_turns`, the last 20 finished turns, oldest
   first. The newest 10 summaries are also stored on the row
   (`meta.recent_turns`), so after a restart `recent_turns` is rebuilt from
@@ -143,9 +152,9 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | method | path | body / query | success |
 |---|---|---|---|
 | GET | `/threads` | `?view=active\|all\|archived\|settled\|removed&repo=&state=&limit=` | 200 `{api, threads:[thread]}` |
-| POST | `/threads` | `{repo\|project, title?, task?, base?, branch?, model?, prompt?, approvals?, setup?, trust_setup?}` | 201 `{api, thread, warning?, turn?, turn_error?, setup?, turn_deferred?}` |
+| POST | `/threads` | `{repo\|project, title?, task?, base?, branch?, model?, mode?, prompt?, approvals?, setup?, trust_setup?}` | 201 `{api, thread, warning?, turn?, turn_error?, setup?, turn_deferred?}` |
 | GET | `/threads/:id` | | 200 `{api, thread}` |
-| PATCH | `/threads/:id` | `{title?, pinned?, settled?, archived?}` | 200 `{api, thread}` |
+| PATCH | `/threads/:id` | `{title?, pinned?, settled?, archived?, mode?}` | 200 `{api, thread}` |
 | DELETE | `/threads/:id` | `?discard=1&force=1&delete_branch=1` | 200 `{api, thread, checkpoint, branch_deleted}` (state `removed`) |
 | POST | `/threads/:id/cleanup` | `{gh?, fetch?, discard?, dry_run?}` | 202 `{accepted, op}`; the op fails `conflict` unless the thread landed |
 | POST | `/threads/:id/setup` | `{confirm?, trust?, retry?}` | 202 `{accepted, op}`; 428 for an untrusted setup command |
@@ -172,6 +181,17 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | POST | `/threads/:id/push` | `{remote?, confirm?}` | 202 `{accepted, op}` |
 | POST | `/threads/:id/pr` | `{title?, body?, base?, remote?, confirm?}` | 202 `{accepted, op}` |
 | GET | `/threads/:id/ops/:op` | | 200 `{api, op}` |
+| GET | `/threads/:id/mode` | | 200 `{api, thread_id, mode, effective, project_default, modes}` |
+| POST | `/threads/:id/mode` | `{mode}` | 200 `{api, thread_id, mode, effective}` |
+| POST | `/threads/:id/plan` | `{text, approvals?}` | 202 `{accepted, id, turn, thread_id}` |
+| GET | `/threads/:id/plan` | | 200 `{api, thread_id, plan, mode}` |
+| POST | `/threads/:id/plan/accept` | `{approvals?}` | 202 `{api, thread_id, plan, mode, effective, id, turn}` |
+| POST | `/threads/:id/plan/reject` | | 200 `{api, thread_id, plan, mode, effective}` |
+| GET | `/threads/:id/questions` | | 200 `{api, thread_id, questions:[question]}` |
+| POST | `/threads/:id/questions/:qid` | `{key\|index\|text\|cancel}` | 200 `{api, id, thread_id, answer?, text?, cancelled?}` |
+| POST | `/threads/:id/answer` | `{question?, key\|index\|text\|cancel}` | as above |
+| GET | `/questions` | | 200 `{api, questions}`: every open question, a serve job's with no thread too |
+| POST | `/questions/:qid` | `{key\|index\|text\|cancel}` | as above |
 | POST | `/prompt` | `{text, thread}` | same as `POST /threads/:id/prompt` |
 
 ### Listing
@@ -264,6 +284,57 @@ was parked with and expires past it. When several serves share one
 runs: another serve does not list it and answers `409 stale_request` to a
 decision on it. Of two serves answering an orphan, one wins and the other
 gets `409 stale_request` ([approvals.md](approvals.md)).
+
+### Modes, plans and questions
+
+**Modes (BMUX-194).** A thread may have its own permission mode: `auto`,
+`edits`, `smart`, `manual`, `chat` or `plan`. `edits` (accept edits) lets
+`write` and `edit` run inside the workspace without asking; a path outside
+it still asks, a credentials file is still refused, and `bash`, `commit` and
+`push` still ask. A thread with no mode of its own (`perm_mode: null`)
+follows the serve's mode, as every thread did before. A new thread starts in
+the `mode` it is opened with, else the `perm_mode` of its repository's
+`.boggart/project.json` (`plan` and unknown values are ignored there), else
+none. `POST /threads/:id/mode {mode}` sets it (`process` clears it) and
+`PATCH {mode}` does the same; a running turn sees the change at its next
+tool call. The thread's mode is the mode authority for its turns and for
+every sub-agent a turn spawns: a sub-agent runs at the thread's mode, and
+whatever it is given (a profile in `auto`, an `always`) it can never run
+above it. The serve's explicit rules, tool policy and a client's scopes still
+bind a thread; only the serve's mode does not decide for it, except `chat`,
+which still refuses tools. `always` on a thread's ask applies to that thread
+until the serve stops or its mode changes. `perm.lua` decides all of this;
+the thread only stores the mode (`meta.perm_mode`). `thread:mode {thread_id,
+mode, effective, previous, why?}` reports a change.
+
+**Plan mode (BMUX-195).** `POST /threads/:id/plan {text}` puts the thread in
+`plan` (remembering its mode) and runs a turn that may only read: it is
+offered `read`, `list`, the code search tools, `choose` and `tools`, the
+system prompt says it is planning, and anything else it calls is refused.
+When the turn ends, its last message is stored as the thread's plan
+(`GET /threads/:id/plan`: `{text, turn, state, created, decided?,
+truncated?}`, at most 64 KiB) and `thread:plan {state: "proposed"}` is sent.
+`POST /threads/:id/plan/accept` marks it accepted, puts the thread back in
+the mode it had before (or none), and queues a turn whose prompt carries the
+plan (`409 turn_active` while a turn runs, `409 conflict` without a proposed
+plan). `plan/reject` drops it and restores the mode the same way.
+
+**Questions (BMUX-197).** When a serve turn's agent calls `choose`, the
+question is parked for any client: `question:asked {id, thread_id, job,
+prompt, options:[{key, label}], allow_input, created, deadline}` goes on the
+thread's log and `GET /threads/:id/questions` lists it. `POST
+/threads/:id/questions/:qid` answers it with `{key}` (an option's letter),
+`{index}`, `{text}` (own words, when `allow_input`) or `{cancel: true}`; `POST
+/threads/:id/answer` answers the thread's only open question, or the one
+`question` names. The turn carries on with the answer, which is in the
+thread's history as the tool's result; `question:answered` is sent. A
+parked question never runs an option's `run` action (that would bypass the
+permission gate); the model is told what was picked. Every wait has a
+deadline: a question expires at `BOGGART_SERVE_QUESTION_TIMEOUT` seconds
+(default: the park timeout, 600), or at `BOGGART_SERVE_PARK_CONTENDED` once
+other work is queued, with `question:expired`, and the model is told nobody
+answered. A cancelled or stopped turn's questions end with
+`question:resolved`. An answer to a question that is not open gets `404`.
 
 ### Diff
 
@@ -553,6 +624,8 @@ is running.
   running
 - approvals: `permission:ask`, `permission:resolved`,
   `thread:approval_decided`, `thread:approval_expired`
+- modes, plans, questions: `thread:mode`, `thread:plan`, `question:asked`,
+  `question:answered`, `question:expired`, `question:resolved`
 - git: `thread:op_started`, `thread:committed`, `thread:pushed`,
   `thread:pr_opened`, `thread:op_failed`
 - checkpoints: `thread:checkpoint` (`{thread_id, turn, sha, reused?}`) at each

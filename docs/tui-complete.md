@@ -24,7 +24,7 @@ is the floor, and how Codex / Goose compare on the same surfaces, lives in
 - [x] **Studio parity** — AgentView uses the same `bog.complete` / slash-command
       / `perm` / `take` engines as the cTUI. The old single-primary-node studio
       layout is marked LEGACY (`BOGGART_STUDIO_LEGACY=1`); the shell is the default.
-- [x] **Permission bar + Shift-Tab modes** (`auto` / `smart` / `manual` / `chat`).
+- [x] **Permission bar + Shift-Tab modes** (`auto` / `edits` / `smart` / `manual` / `chat`).
       Shared `perm.lua` state; TUI gates `run_tool` and draws the approval bar.
       `/mode` works on every surface.
 - [x] **Chrome** — `?` help overlay, footer shows the mode, Esc interrupts a

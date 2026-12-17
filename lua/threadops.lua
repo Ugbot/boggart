@@ -85,6 +85,7 @@ function M.public(row)
     branch = row.branch, base = row.base, base_sha = row.base_sha, model = row.model,
     managed = row.managed == true or row.managed == 1, parent_thread = row.parent_thread,
     sid = row.session_id ~= nil and tostring(row.session_id) or nil,
+    perm_mode = type(row.meta) == "table" and row.meta.perm_mode or nil,
     created = row.created, updated = row.updated,
     current = row.id == current or nil,
   }
@@ -116,13 +117,21 @@ function M.list(filter)
   return out
 end
 
--- open{repo, title?, base?, branch?, model?} -> public row, warning | nil, code, why
--- A managed thread: worktree + branch + row + turn-0 checkpoint, all or nothing
--- (threadstore.create_worktree). It is not bound; bind it to run turns in it.
+-- open{repo, title?, base?, branch?, model?, perm_mode?} -> public row, warning
+-- | nil, code, why. A managed thread: worktree + branch + row + turn-0
+-- checkpoint, all or nothing (threadstore.create_worktree). It is not bound;
+-- bind it to run turns in it. Its permission mode is perm_mode, else the
+-- repository's .boggart/project.json `perm_mode`, else none: it follows the
+-- process (lua/threadmode.lua, BMUX-194).
 function M.open(o)
   o = o or {}
   if type(o.repo) ~= "string" or o.repo == "" then return nil, "bad_request", "repo required" end
   if sys.stat(o.repo) ~= "dir" then return nil, "not_found", "no directory " .. o.repo end
+  local TM = require("threadmode")
+  if o.perm_mode ~= nil and not require("perm").valid_mode(o.perm_mode, true) then
+    return nil, "bad_request", "unknown mode " .. tostring(o.perm_mode)
+  end
+  local mode = o.perm_mode or TM.project_default(o.repo)
   local row, warn = ts().create_worktree{ repo = o.repo, title = o.title, base = o.base,
     branch = o.branch, model = o.model }
   if not row then
@@ -132,6 +141,7 @@ function M.open(o)
       or (warn:find("^branch exists:") or warn:find("^path exists:")) and "conflict" or "internal"
     return nil, code, warn
   end
+  if mode then row = TM.set(row.id, mode, { quiet = true }) or row end
   changed(row)
   return M.public(row), warn
 end

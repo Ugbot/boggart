@@ -208,7 +208,7 @@ is not installed stops a headless run with exit 2 (the REPL stays on
 Bmux's [terminal client](docs/bmux-ctui.md) and Studio **Join layout** share a
 server's panes and PTYs. Press Ctrl-B then `?` for terminal workspace controls.
 
-The studio's composer shares the cTUI's engines: **Tab** completes `/` commands and skills and `@` file mentions (typing `@` opens a filterable file menu), a leading `/command` runs the same handler the REPL uses (`/help`, `/tdd`, `/clear`, `/mode`, …), **`!command`** runs a shell command, and **Shift-Tab** cycles the shared permission modes (auto / smart / manual / chat). Both surfaces persist composer history to the same file.
+The studio's composer shares the cTUI's engines: **Tab** completes `/` commands and skills and `@` file mentions (typing `@` opens a filterable file menu), a leading `/command` runs the same handler the REPL uses (`/help`, `/tdd`, `/clear`, `/mode`, …), **`!command`** runs a shell command, and **Shift-Tab** cycles the shared permission modes (auto / edits / smart / manual / chat). Both surfaces persist composer history to the same file.
 
 The studio's code editor has an optional **neovim-style modal layer** (modes,
 motions, operators, text objects, `:` ex-commands, search, dot-repeat,
@@ -252,7 +252,7 @@ and `/react` run turns toward a goal until it is met or a turn budget is spent
 (`/until <shell-check> :: <task>` stops when the command exits 0; `/react` is
 the same loop with Thought → Act → Observe prompts). `/model` shows the running model and
 whether it is local or remote; `/model <id>` switches. `/mode` sets the shared
-approval policy (auto / smart / manual / chat). `!command` in the TUI or studio
+approval policy (auto / edits / smart / manual / chat). `!command` in the TUI or studio
 composer runs a shell command without a model turn.
 Swarm commands: `/help /threads /journal [n] /agents /model <id> /quit`.
 

@@ -1,7 +1,9 @@
 -- perm.lua -- permission modes and approval records for every front end.
 --
--- Four useful points, the same ones the studio settled on: never ask, always
--- ask, ask about writes/edits/commands, and do not use tools at all. The TUI
+-- Five useful points, the ones the studio settled on plus accept-edits
+-- (BMUX-194): never ask; let edits in the workspace run and ask about
+-- commands; ask about writes/edits/commands; always ask; do not use tools at
+-- all. A thread can also be in plan mode (read-only; see M.PLAN). The TUI
 -- and the studio both call policy_for so a mode means the same thing on both
 -- surfaces. Shift-Tab cycles; y/n/always resolve a parked ask.
 local M = {}
@@ -12,6 +14,7 @@ M.GATED = { write = true, edit = true, bash = true, commit = true, push = true }
 
 M.MODES = {
   { id = "auto",   label = "Autonomous",      help = "tools run without asking" },
+  { id = "edits",  label = "Accept edits",    help = "edits in the workspace run; ask before commands" },
   { id = "smart",  label = "Smart approval",  help = "ask before writes, edits and commands" },
   { id = "manual", label = "Manual approval", help = "ask before every tool" },
   { id = "chat",   label = "Chat only",       help = "no tools at all" },
@@ -19,6 +22,37 @@ M.MODES = {
 
 local BY_ID = {}
 for i, m in ipairs(M.MODES) do BY_ID[m.id] = i end
+local SMART = BY_ID.smart
+
+-- A thread can also be in plan mode (BMUX-195): a read-only turn that ends in
+-- a plan stored on the thread. It is a thread's mode, never the process's, so
+-- it is not in the Shift-Tab cycle and set_mode refuses it.
+M.PLAN = { id = "plan", label = "Plan", help = "read-only: investigate and propose a plan" }
+-- The tools a plan turn may call: they read, search or ask. Everything else,
+-- a tool added later included, is denied in plan mode (an allow-list, so a new
+-- writing tool cannot slip through).
+M.PLAN_TOOLS = { read = true, list = true, code_index = true, code_search = true,
+  symbol_search = true, find_references = true, choose = true, tools = true,
+  gestalt_schema = true }
+
+-- How much a mode lets run without a person, least first. A thread's sub-agents
+-- run at most at the thread's mode (cap_mode), never above it (BMUX-194).
+M.MODE_RANK = { chat = 0, plan = 1, manual = 2, smart = 3, edits = 4, auto = 5 }
+
+-- valid_mode(id, thread): is id a mode? thread=true also accepts plan.
+function M.valid_mode(id, thread)
+  if type(id) ~= "string" then return false end
+  if BY_ID[id] then return true end
+  return thread == true and id == "plan"
+end
+
+-- The less permissive of two modes; nil when neither is a mode.
+function M.cap_mode(a, b)
+  local ra, rb = M.MODE_RANK[a or ""], M.MODE_RANK[b or ""]
+  if not ra then return rb and b or nil end
+  if not rb then return a end
+  return ra <= rb and a or b
+end
 
 -- Shared live state so /mode, Shift-Tab and policy_for agree across the TUI
 -- and the studio. Front ends may keep a local copy; set_mode is the writer.
@@ -102,12 +136,13 @@ function M.state()
 end
 
 function M.mode_at(id)
+  if id == "plan" then return M.PLAN end
   local i = BY_ID[id or ""]
-  return i and M.MODES[i] or M.MODES[2] -- smart
+  return i and M.MODES[i] or M.MODES[SMART]
 end
 
 function M.cycle(id)
-  local i = BY_ID[id or ""] or 2
+  local i = BY_ID[id or ""] or SMART
   local n = M.MODES[(i % #M.MODES) + 1]
   return n.id, n
 end
@@ -131,12 +166,17 @@ function M.policy_for(name, st)
   st = st or M.state()
   local mode = st.mode or "smart"
   if mode == "chat" then return "deny" end
+  -- plan mode reads; not even an explicit allow widens it
+  if mode == "plan" then return M.PLAN_TOOLS[name] and "allow" or "deny" end
   local explicit = st.tool_policy and st.tool_policy[name]
   if explicit then
     return (explicit == "allow" or explicit == "ask") and explicit or "deny"
   end
   if mode == "auto" or st.approve_all then return "allow" end
   if mode == "manual" then return "ask" end
+  -- accept edits: write and edit run (the workspace guard in decide still asks
+  -- about a path outside it); commands, commit and push still ask
+  if mode == "edits" and (name == "write" or name == "edit") then return "allow" end
   return M.GATED[name] and "ask" or "allow"
 end
 
@@ -592,6 +632,9 @@ end
 function M.decide(name, input, st)
   st = st or M.state()
   if st.mode == "chat" then return "deny", "chat mode does not permit tools" end
+  if st.mode == "plan" and not M.PLAN_TOOLS[name] then
+    return "deny", "plan mode is read-only: put the change in your plan instead"
+  end
   local explicit = st.tool_policy and st.tool_policy[name]
   if explicit and explicit ~= "allow" and explicit ~= "ask" and explicit ~= "deny" then
     return "deny", "invalid tool policy"
@@ -783,6 +826,29 @@ function M.pending_list()
   return out
 end
 
+-- A thread's own permission state (BMUX-194): the mode stored on the thread,
+-- in place of the process's. It starts from the defaults, never from the
+-- shared state, so another thread's "always allow" or the process mode cannot
+-- widen it. Rules (M.rules) and the guards apply as everywhere. A turn passes
+-- it to turn_opts with hooks.owns_mode, which makes it the mode authority for
+-- the turn and everything the turn spawns: the process state then binds only
+-- through its explicit rules and tool policy (invoke.lua, "owns_mode").
+function M.thread_state(mode, opts)
+  opts = opts or {}
+  if not M.valid_mode(mode, true) then mode = "smart" end
+  return { mode = mode, approve_all = false, tool_policy = {}, headless = opts.headless,
+           thread_id = opts.thread_id }
+end
+
+-- The system text a plan turn adds (BMUX-195): the turn may only read, and
+-- its last message is the plan stored on the thread.
+M.PLAN_SYSTEM = [[
+PLAN MODE. This turn is read-only: you may read, list and search, and nothing
+else (writes, edits and commands are refused). Investigate what the request
+needs, then end with a concrete, numbered plan of the changes you would make:
+the files, what changes in each, and how to verify it. Do not ask to start;
+the person accepts the plan, and then a new turn carries it out.]]
+
 function M.wrap_run(run, st, hooks)
   hooks=hooks or {}; st=st or M.state()
   local invoke=require("invoke")
@@ -790,6 +856,9 @@ function M.wrap_run(run, st, hooks)
     if not hooks.on_ask then return false end
     local rec=M.request(name,input) or {tool=name,input=input}
     rec.why=why
+    -- "always" on this ask widens the state the ask came from (a thread's
+    -- own state), not the process's (approvals.decide)
+    if st ~= M.state() then rec.perm_state = st end
     -- before_track tags the record (its job, thread, durability, deadline)
     -- before perm.track announces it and writes its waitpoint
     -- untracked: the caller answers the ask synchronously (a replay of a
@@ -813,7 +882,11 @@ function M.wrap_run(run, st, hooks)
     if hooks.on_done then hooks.on_done(rec) end
     return rec.decision=="approve"
   end
-  local context=invoke.context({state=st,approve=hooks.on_ask and approve or nil},hooks.context)
+  local context=invoke.context({state=st,approve=hooks.on_ask and approve or nil,
+    owns_mode=hooks.owns_mode==true,
+    -- a thread's own state is re-read at each admission, so "always" and a
+    -- mode change made while its turn runs apply to the next call
+    follow=hooks.owns_mode==true and function() return st end or nil},hooks.context)
   return function(name,input)
     local options
     if run and run~=require("tools").run then options={runner=run} end
@@ -830,14 +903,36 @@ end
 -- wins on any key already set (studio's custom run_tool, a coordinator's
 -- tools/system). Chat mode withholds schemas unless extra.tools is already
 -- a function -- denying a tool the model can still see invites retries.
+--
+-- hooks.state (a thread's own state, M.thread_state) stands in for extra.state
+-- so a caller that builds hooks can carry it; plan mode offers only the plan
+-- tools and adds PLAN_SYSTEM to the system prompt.
 function M.turn_opts(extra, hooks)
   extra = extra or {}
-  local st = extra.state or M.state()
+  local st = extra.state or (hooks and hooks.state) or M.state()
   if extra.run_tool == nil then
     extra.run_tool = M.wrap_run(bog.tools.run, st, hooks)
   end
   if st.mode == "chat" and extra.tools == nil then
     extra.tools = function() return {} end
+  end
+  if st.mode == "plan" then
+    if extra.tools == nil then
+      extra.tools = function() return bog.tools.schemas_for(M.PLAN_TOOLS) end
+    end
+    if extra.system == nil then
+      extra.system = function()
+        local sys_text = bog.prompt.system()
+        if type(sys_text) == "string" then return sys_text .. "\n\n" .. M.PLAN_SYSTEM end
+        if type(sys_text) == "table" then  -- system blocks (prompt caching)
+          local blocks = {}
+          for i, b in ipairs(sys_text) do blocks[i] = b end
+          blocks[#blocks + 1] = { type = "text", text = M.PLAN_SYSTEM }
+          return blocks
+        end
+        return sys_text
+      end
+    end
   end
   return extra
 end

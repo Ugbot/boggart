@@ -88,9 +88,26 @@ function M.context(options, parent)
     policy, invalid = require('policy').compile(options.policy_scopes or st.policy_scopes)
   end
   contexts[handle] = {parent=parent or M.current(), state=legacy, policy=policy,
-    source=st, follow=options.follow, base=options.base==true, invalid=invalid, ledger=options.ledger or st.ledger, approve=options.approve,
+    source=st, follow=options.follow, base=options.base==true, owns_mode=options.owns_mode==true, invalid=invalid, ledger=options.ledger or st.ledger, approve=options.approve,
     allow=copy(options.allow), estimate=options.estimate, actual=options.actual}
   return handle
+end
+-- The mode of the nearest enclosing context that owns its mode (a thread
+-- turn's state, perm.thread_state, BMUX-194), or nil. A sub-agent spawned in
+-- that turn takes it as its own mode (thread.agent_opts), so it runs at the
+-- thread's mode; the owning context stays in its chain either way, so it can
+-- never run above it.
+function M.owned_mode(handle)
+  local seen = {}
+  local function find(h)
+    if h == nil or seen[h] then return nil end
+    seen[h] = true
+    local c = contexts[h]
+    if not c then return nil end
+    if c.owns_mode and c.state then return c.state.mode end
+    return find(c.parent) or find(c.extra)
+  end
+  return find(handle or M.current())
 end
 -- Trusted host callback only. The initial floor remains an ancestor forever;
 -- current authority is resolved again for every admission (including providers).
@@ -338,8 +355,39 @@ function M.call(context, name, args, options)
     -- this agent. Neither widens: every state in the chain is decided and the
     -- strictest verdict wins. An ask raised by the floor is resolved by the
     -- profile's own headless policy.
+    -- A thread turn's own state (owns_mode, perm.thread_state) is the mode
+    -- authority for that turn in the same way: the process's mode does not
+    -- decide for it, its explicit rules and tool policy still bind. Unlike a
+    -- profile, it keeps its interactive approver (the thread's parked asks).
     local base_state
-    for _,s in ipairs(states) do if s.base then base_state=s.state end end
+    for _,s in ipairs(states) do if s.base or s.owns_mode then base_state=s.state end end
+    -- The states OUTSIDE a thread's own (not derived from it: the client
+    -- binding, the restriction floor captured when its job was queued) keep
+    -- their rules, tool policy, guards and policy scopes, but not their mode
+    -- or "always allow": the thread's mode answers that for its turn. States
+    -- derived from it (a sub-agent, a profile: the owner is among their
+    -- ancestors) keep everything: they only narrow. Chat stays chat.
+    local owners
+    for _,s in ipairs(states) do if s.owns_mode then owners=owners or {};owners[s]=true end end
+    local inside_memo={}
+    local function inside(s)
+      if owners[s] then return true end
+      if inside_memo[s]~=nil then return inside_memo[s] end
+      inside_memo[s]=false
+      local r=false
+      for _,h in ipairs({s.parent or false,s.extra or false}) do
+        local c=h and contexts[h]
+        if c and inside(c) then r=true;break end
+      end
+      inside_memo[s]=r
+      return r
+    end
+    local function mode_state(s,st)
+      if not owners or type(st)~='table' or inside(s) then return st end
+      local c={};for k2,v in pairs(st) do c[k2]=v end
+      c.mode,c.approve_all=(c.mode=="chat" and "chat" or "auto"),false
+      return c
+    end
     if not has_global then
       local floor=global_state
       if base_state then
@@ -394,11 +442,11 @@ function M.call(context, name, args, options)
       local legacy_args,path_error=args,nil
       if descriptor.legacy_args then legacy_args,path_error=descriptor.legacy_args(args) end
       if legacy_args==nil then return nil,failure("host_capability_error",path_error or "capability path unavailable") end
-      local verdict, why = perm.decide(legacy_name,legacy_args,s.state)
+      local verdict, why = perm.decide(legacy_name,legacy_args,mode_state(s,s.state))
       -- Live host revocations narrow a pinned snapshot; later grants never widen it.
       if s.source then
         local live={}; for a,b in pairs(s.source) do if a~="policy" and a~="policy_scopes" then live[a]=b end end
-        local latest,reason=perm.decide(legacy_name,legacy_args,live)
+        local latest,reason=perm.decide(legacy_name,legacy_args,mode_state(s,live))
         verdict=perm.stricter(verdict,latest); why=reason or why
         if s.source.policy or s.source.policy_scopes then
           local current=s.source.policy or require("policy").compile(s.source.policy_scopes)
@@ -411,7 +459,7 @@ function M.call(context, name, args, options)
         end
       end
       if verdict == 'deny' then return nil, failure('permission_error',why or 'permission denied') end
-      if verdict == 'ask' then asks[#asks+1]={state=s.state,why=why,name=legacy_name} end
+      if verdict == 'ask' then asks[#asks+1]={state=mode_state(s,s.state),why=why,name=legacy_name} end
       if s.policy then
         local estimate = copy(adapter_estimate)
         if s.estimate then for metric,amount in pairs(s.estimate(name,args)) do estimate[metric]=math.max(estimate[metric] or 0,amount) end end
@@ -457,6 +505,7 @@ function M.call(context, name, args, options)
         for a,b in pairs(s.source) do
           if a~="policy" and a~="policy_scopes" and a~="recent" then live[a]=b end
         end
+        live=mode_state(s,live)
         local legacy_name=descriptor.legacy_name or name
         local legacy_args,path_error=args,nil
         if descriptor.legacy_args then legacy_args,path_error=descriptor.legacy_args(args) end
