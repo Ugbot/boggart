@@ -159,6 +159,12 @@ function M.explain(key, repo)
     return res
   end
   if p ~= nil then res.value, res.layer = p, "project"
+  elseif u ~= nil and key == "thread.perm_mode" then
+    -- the user's default only narrows too: capped at the process mode (BMUX-284)
+    local perm = require("perm")
+    local v = perm.cap_mode(u, perm.state().mode or "smart")
+    res.value, res.layer, res.requested = v, "user", u
+    if v ~= u then res.capped_by = "process" end
   elseif u ~= nil then res.value, res.layer = u, "user"
   elseif d ~= nil then res.value, res.layer = d, "default" end
   return res

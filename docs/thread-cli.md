@@ -139,8 +139,10 @@ its base is `409 conflict` too ("nothing to propose").
 `boggart config` reads and sets the defaults a new thread opens with
 (`thread.model`, `thread.perm_mode`, `thread.branch_prefix`, `thread.setup`,
 `thread.handoff_tokens`), layered default < user < project
-(`.boggart/project.json` `"thread": {...}`); a project's `perm_mode` only
-narrows. It works on the store directly; no serve is needed.
+(`.boggart/project.json` `"thread": {...}`). Both the user's and a project's
+`perm_mode` only narrow: each is capped at the mode of the process that opens
+the thread, so a stored `auto` never widens a serve's threads (`config explain`
+shows `capped_by`). It works on the store directly; no serve is needed.
 
 ```
 boggart config list [--repo PATH]

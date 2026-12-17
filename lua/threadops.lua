@@ -254,9 +254,17 @@ function M.open(o)
     mode = TM.project_default(o.repo)
     source = mode and "project" or nil
   end
-  -- no client mode and none from the repository: the user's default, a
-  -- person's own choice like a client's
-  if mode == nil then mode = C.user("thread.perm_mode") end
+  -- no client mode and none from the repository: the user's default, capped
+  -- at the process mode. It is stored config, and a serve, trigger or Task
+  -- Engine run does not take a persisted mode (BSWARM-29), so it may narrow a
+  -- thread but never widen one past the process (BMUX-284)
+  if mode == nil then
+    local u = C.user("thread.perm_mode")
+    if u ~= nil then
+      local P = require("perm")
+      mode = P.cap_mode(u, P.state().mode or "smart")
+    end
+  end
   local row, warn = ts().create_worktree(spec)
   if not row then
     warn = tostring(warn)
