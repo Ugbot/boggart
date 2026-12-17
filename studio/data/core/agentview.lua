@@ -416,17 +416,82 @@ end
 -- Running a turn
 -- ---------------------------------------------------------------------------
 
-function AgentView:submit(text)
+-- ---------------------------------------------------------------------------
+-- Pasted attachments (BMUX-219, the Studio half of #6262)
+-- ---------------------------------------------------------------------------
+-- A paste over PASTE_INLINE_MAX bytes is held as a chip in the composer, not
+-- spliced into it: unreadable as text, and a composer of 40 KB lays out
+-- slowly. On send it is written under $BOGGART_HOME/attachments/studio
+-- (0700, a stamped safe name, never the project) and the prompt carries its
+-- path and its text, as a thread prompt's attachments do (lua/threadattach).
+AgentView.PASTE_INLINE_MAX = 32768
+
+local function kib(n) return math.max(1, math.ceil(n / 1024)) .. " KiB" end
+
+function AgentView:attach_paste(text)
+  local A = require("threadattach")
+  self.attachments = self.attachments or {}
+  if #text > A.FILE_MAX then
+    self:push("error", "paste of " .. kib(#text) .. " is over the " .. kib(A.FILE_MAX) .. " attachment limit; not attached")
+  elseif #self.attachments >= A.FILES_MAX then
+    self:push("error", "at most " .. A.FILES_MAX .. " attachments on one prompt")
+  else
+    self.paste_seq = (self.paste_seq or 0) + 1
+    local name = "paste-" .. self.paste_seq .. ".txt"
+    self.attachments[#self.attachments + 1] = { name = name, data = text }
+    if core.status_view and core.status_view.show_message then
+      core.status_view:show_message("i", style.dim, "paste attached as " .. name .. " (" .. kib(#text) .. ")")
+    end
+  end
+  core.redraw = true
+end
+
+function AgentView:remove_attachment(i)
+  if self.attachments and self.attachments[i] then table.remove(self.attachments, i) end
+  core.redraw = true
+end
+
+-- the chips: one per attachment, clicking removes it
+function AgentView:attachment_items()
+  local out = {}
+  for i, a in ipairs(self.attachments or {}) do
+    out[#out + 1] = { label = a.name .. " " .. kib(#a.data) .. " \u{00D7}", attachment = i,
+      action = function() self:remove_attachment(i) end }
+  end
+  return out
+end
+
+-- prompt_with_attachments(text) -> the prompt carrying them, the transcript
+-- line | nil, why. Stores the files; the chips clear once stored.
+function AgentView:prompt_with_attachments(text)
+  local list = self.attachments or {}
+  if #list == 0 then return text, text end
+  local A = require("threadattach")
+  local items = {}
+  for _, a in ipairs(list) do items[#items + 1] = { name = A.safe_name(a.name), data = a.data } end
+  local stored, why = A.store_at((bog and bog.userdir or ".") .. "/attachments/studio", items,
+    (bog and bog.userdir or ".") .. "/attachments")
+  if not stored then return nil, why end
+  self.attachments = {}
+  local names = {}
+  for _, a in ipairs(stored) do names[#names + 1] = a.name .. " (" .. kib(a.bytes) .. ")" end
+  return A.text(text, stored, nil, "[Attached files: pasted into the composer, stored outside the project]"),
+    text .. "\n[attached: " .. table.concat(names, ", ") .. "]"
+end
+
+-- submit(text, shown?): shown is what the transcript and history keep when
+-- the prompt carries attachments
+function AgentView:submit(text, shown)
   if self.busy or text == "" then return end
   if not bog or not bog.api then
     self:push("error", "the agent harness is not available in this build")
     return
   end
   self:_sync_history()
-  self.history[#self.history + 1] = text
+  self.history[#self.history + 1] = shown or text
   self.hpos = 0
   self:_save_history()
-  self:push("user", text)
+  self:push("user", shown or text)
   self.busy, self.status = true, "thinking"
   self.busy_since = system.get_time()
   self.tool_running = nil
@@ -627,6 +692,7 @@ function AgentView:send()
   end
   if self.busy then return end
   local t = self:input_text():gsub("^%s+", ""):gsub("%s+$", "")
+  if t == "" and #(self.attachments or {}) > 0 then t = "See the attached paste." end
   if t == "" then return end
   self:set_input("")
   self.sel_anchor = nil
@@ -651,7 +717,12 @@ function AgentView:send()
       self:push("error", "no such file: " .. n.path)
     end
   end
-  self:submit(p.text)
+  local full, shown = self:prompt_with_attachments(p.text)
+  if not full then
+    self:push("error", "could not store the attachments: " .. tostring(shown))
+    return
+  end
+  self:submit(full, shown)
 end
 
 -- Put `text` in the composer and send it, so recipes, automations and the
@@ -1525,6 +1596,11 @@ function AgentView:on_key_pressed(key)
 
   elseif key == "ctrl+v" or key == "cmd+v" then
     local text = system.get_clipboard()
+    if text and #text > AgentView.PASTE_INLINE_MAX then
+      -- a large paste joins as a file attachment chip, not composer text (BMUX-219)
+      self:attach_paste(text)
+      return true
+    end
     if text and text ~= "" then
       self:delete_composer_selection()
       -- Paste is multi-line more often than not -- a stack trace, a diff, a
@@ -2589,12 +2665,13 @@ function AgentView:toolbar_items()
 end
 
 function AgentView:composer_items()
-  local items = {
+  local items = self:attachment_items()
+  for _, it in ipairs({
     { label = "@ file",   command = "agent:attach-file" },
     { label = self:mode_label(), command = "agent:set-mode",
       tone = (self.mode == "auto") and (style.warn or style.accent) or nil },
     { label = self:model(), command = "agent:set-model", dim = true },
-  }
+  }) do items[#items + 1] = it end
   -- The mic appears only when this binary was built with voice; otherwise the
   -- affordance would toggle nothing. Recording state reads red.
   if voice and voice.built and voice.built() then

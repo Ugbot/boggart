@@ -95,9 +95,17 @@ local seq = 0
 function M.store(id, items)
   local dir = M.dir(id)
   if not dir then return nil, "invalid thread id" end
+  return M.store_at(dir, items, (bog.userdir or ".") .. "/threads/" .. id)
+end
+
+-- store_at(dir, items, parent?) -> as store: the files under `dir` (and
+-- `parent`, when given) made 0700. The Studio composer keeps its pasted
+-- attachments this way (BMUX-219).
+function M.store_at(dir, items, parent)
   if not sys.mkdir_p(dir) then return nil, "cannot create " .. dir end
-  pcall(os.execute, "chmod 700 '" .. ((bog.userdir or ".") .. "/threads/" .. id):gsub("'", "'\\''") .. "' '"
-    .. dir:gsub("'", "'\\''") .. "' 2>/dev/null")
+  -- a syscall, not a shell: Studio stores from its frame
+  if parent then pcall(sys.chmod, parent, 448) end
+  pcall(sys.chmod, dir, 448)
   local out = {}
   for _, it in ipairs(items) do
     seq = seq + 1
@@ -113,11 +121,11 @@ function M.store(id, items)
   return out
 end
 
--- text(prompt, stored, room?) -> the prompt with the attachments after it;
--- room caps the inline text (what the prompt may still grow by)
-function M.text(prompt, stored, room)
+-- text(prompt, stored, room?, heading?) -> the prompt with the attachments
+-- after it; room caps the inline text (what the prompt may still grow by)
+function M.text(prompt, stored, room, heading)
   if type(stored) ~= "table" or #stored == 0 then return prompt end
-  local parts = { prompt or "", "", "[Attached files: stored with this thread, outside its worktree]" }
+  local parts = { prompt or "", "", heading or "[Attached files: stored with this thread, outside its worktree]" }
   local budget = math.min(M.INLINE_TOTAL, math.max(0, (room or M.INLINE_TOTAL) - 1024 * #stored))
   for _, a in ipairs(stored) do
     local head = string.format("- %s (%d bytes) at %s", a.name, a.bytes, a.path)
