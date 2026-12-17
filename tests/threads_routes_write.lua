@@ -265,11 +265,16 @@ local result_ok, err = xpcall(function()
   eq(s, 409, "DELETE of a dirty thread -> 409")
   eq(type(b) == "table" and b.code, "dirty", "with code dirty")
   ck(git(repo, "for-each-ref refs/boggart/" .. A.id .. "/") ~= "", "A has hidden refs before removal")
+  -- 'add a' is on no remote: BMUX-139's removal refuses that without ?force=1
   s, b = http("DELETE", "/threads/" .. A.id .. "?discard=1")
-  eq(s, 200, "DELETE ?discard=1")
+  eq(s, 409, "DELETE ?discard=1 with an unpushed commit -> 409")
+  eq(type(b) == "table" and b.code, "unpushed", "with code unpushed")
+  s, b = http("DELETE", "/threads/" .. A.id .. "?discard=1&force=1")
+  eq(s, 200, "DELETE ?discard=1&force=1")
   eq(type(b) == "table" and b.thread and b.thread.state, "removed", "the thread is removed")
   eq(sys.stat(A.cwd), nil, "its worktree is gone")
-  eq(git(repo, "for-each-ref refs/boggart/" .. A.id .. "/"), "", "its turn and pre-revert refs are gone (BMUX-237)")
+  eq(git(repo, "for-each-ref --format='%(refname)' refs/boggart/" .. A.id .. "/"), "refs/boggart/" .. A.id .. "/final",
+    "its turn and pre-revert refs are gone (BMUX-237); the removal's final checkpoint stays (BMUX-139)")
   ck(git(repo, "rev-parse --verify -q refs/heads/" .. tostring(ta.branch)) ~= "", "its branch is kept")
 end, debug.traceback)
 
