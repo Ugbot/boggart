@@ -348,6 +348,9 @@ local function view(row)
   p.perm_mode = TM().get(row) or json.null
   p.perm_mode_source = TM().source(row) or json.null
   p.effective_mode = TM().effective(row)
+  -- the model its turns run on: its own, else the serve's (BMUX-204)
+  local okm, em = pcall(function() return require("threadmodel").effective(row) end)
+  p.effective_model = okm and em or json.null
   local plan = TM().plan(row)
   p.plan = plan and { state = plan.state, turn = plan.turn, created = plan.created } or json.null
   p.pending_questions = #Q().list({ thread_id = row.id })
@@ -909,7 +912,7 @@ local function routes(C)
     end
     if type(repo) ~= "string" or repo == "" then return err(400, "bad_request", "`repo` (a path) or `project` required") end
     if repo:sub(1, 1) ~= "/" then return err(400, "bad_request", "`repo` must be an absolute path") end
-    for _, k in ipairs({ "title", "task", "base", "branch", "model", "prompt", "mode", "task_key", "remote" }) do
+    for _, k in ipairs({ "title", "task", "base", "branch", "model", "provider", "prompt", "mode", "task_key", "remote" }) do
       if b[k] ~= nil and type(b[k]) ~= "string" then return err(400, "bad_request", "`" .. k .. "` must be a string") end
     end
     for _, k in ipairs({ "pr", "issue" }) do
@@ -926,7 +929,7 @@ local function routes(C)
       return err(400, "bad_request", "a pull request thread takes the PR's head and base; drop `base` and `branch`")
     end
     local title = b.title or (b.task and b.task:sub(1, 80)) or nil
-    local spec = { repo = repo, title = title, base = b.base, branch = b.branch, model = b.model,
+    local spec = { repo = repo, title = title, base = b.base, branch = b.branch, model = b.model, provider = b.provider,
       perm_mode = b.mode, pr = b.pr and math.tointeger(b.pr), issue = b.issue and math.tointeger(b.issue),
       task_key = b.task_key, remote = b.remote }
     if spec.pr or spec.issue then
@@ -961,7 +964,7 @@ local function routes(C)
     local row, code, why = T().open(spec)
     if not row then return op_err(code, why) end
     return ok(opened(row, code, b), 201)
-  end, "open a thread: {repo|project, title|task, base?, branch?, model?, mode?, prompt?, run?, setup?, trust_setup?} "
+  end, "open a thread: {repo|project, title|task, base?, branch?, model?, provider?, mode?, prompt?, run?, setup?, trust_setup?} "
     .. "-> 201, a managed worktree on a new branch; a repo bootstrap runs as its first op (`setup` in the reply). "
     .. "{task_key} starts from a tracker ticket (branch <key>-<slug>, `seed` the first prompt; it runs with "
     .. "prompt or run). {pr: N} works on an open pull request's head branch, {issue: N} on a GitHub issue: "
@@ -969,9 +972,9 @@ local function routes(C)
 
   R("GET", "/threads/open/([%w_]+)", function(req, oid)
     local o = open_ops[oid]
-    if not o or o.kind ~= "open" then return err(404, "not_found", "no open operation " .. oid) end
+    if not o or (o.kind ~= "open" and o.kind ~= "fork") then return err(404, "not_found", "no open operation " .. oid) end
     return ok({ api = M.API, op = op_view(o) })
-  end, "a POST /threads {pr|issue} operation: its state, and on success the thread it opened")
+  end, "a POST /threads {pr|issue} or POST /threads/:id/fork operation: its state, and on success the thread it opened")
 
   -- ---- integrate (BSWARM-22): thread branches merged in a scratch worktree ----
   R("POST", "/integrate", function(req)
@@ -1597,6 +1600,85 @@ local function routes(C)
   end, "answer a pending ask: {decision: approve|deny}")
 
   -- ---- permission mode, plan, questions (BMUX-194, BMUX-195, BMUX-197) ----
+  -- ---- model (BMUX-204) and fork (BMUX-205) ------------------------------------------
+  local function TMod() return require("threadmodel") end
+
+  R("GET", "/threads/([^/]+)/model", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local d = TMod().describe(row)
+    return ok({ api = M.API, thread_id = row.id, model = d.model or json.null, provider = d.provider or json.null,
+      effective = d.effective or json.null, follows_serve = d.follows_serve, route = d.route,
+      handoff = d.handoff or json.null, serve_model = TMod().process_model() or json.null })
+  end, "the thread's model (null: it follows the serve's), the model and wire its turns use, and the "
+    .. "handoff summary of its last switch")
+
+  R("POST", "/threads/([^/]+)/model", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    if type(b.model) ~= "string" then return err(400, "bad_request", "`model` must be a string (\"serve\" follows the serve)") end
+    if active[row.id] then
+      return err(409, "turn_active", "a turn is " .. active[row.id].state .. " in this thread; switch once it ends",
+        { turn = turn_view(active[row.id]) })
+    end
+    if op_of[row.id] then return err(409, "busy", "a " .. op_of[row.id].kind .. " is running for this thread") end
+    local new, info, why = TMod().switch(row.id, { model = b.model, provider = b.provider })
+    if not new then return op_err(info, why) end
+    bog.events.emit("thread:updated", { thread = T().public(new) })
+    local d = TMod().describe(new)
+    return ok({ api = M.API, thread_id = new.id, model = d.model or json.null, provider = d.provider or json.null,
+      effective = d.effective or json.null, follows_serve = d.follows_serve, route = d.route,
+      changed = info.changed, from = info.from or json.null, to = info.to or json.null,
+      from_wire = info.from_wire, to_wire = info.to_wire, handoff = d.handoff or json.null })
+  end, "switch the thread's model: {model, provider?} (model \"serve\" follows the serve); the next turn runs on "
+    .. "it, and when the conversation has messages its requests carry a handoff summary (capped at "
+    .. "thread.handoff_tokens) in place of the messages before the switch; the history keeps them all. "
+    .. "409 while a turn runs")
+
+  R("POST", "/threads/([^/]+)/fork", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    local n = math.tointeger(b.turn)
+    if not n or n < 0 then return err(400, "bad_request", "`turn` must be an integer >= 0") end
+    for _, k in ipairs({ "title", "branch" }) do
+      if b[k] ~= nil and type(b[k]) ~= "string" then return err(400, "bad_request", "`" .. k .. "` must be a string") end
+    end
+    if not TS().turn(row.id, n) then return err(404, "not_found", "thread " .. row.id .. " has no recorded turn " .. n) end
+    local key = row.id .. "\0fork:" .. n
+    if opening[key] then
+      return err(409, "busy", "that fork is already being made", { op = op_view(opening[key]) })
+    end
+    op_seq = op_seq + 1
+    local o = { id = "op_" .. op_seq, kind = "fork", state = "running", started_at = os.time(), thread_id = row.id }
+    open_ops[o.id], opening[key] = o, o
+    open_order[#open_order + 1] = o.id
+    while #open_order > 50 do open_ops[table.remove(open_order, 1)] = nil end
+    -- git runs as deadline-bound proc children in an actor, never on this stack
+    require("threadlife").async(function()
+      return T().fork(row.id, n, { title = b.title, branch = b.branch })
+    end, function(pub, c, w)
+      opening[key] = nil
+      o.ended_at = os.time()
+      if pub then
+        o.state = "done"
+        local full = TS().get(pub.id)
+        o.result = { thread = full and view(full) or pub, from = c and c.from, turn = c and c.turn,
+          sha = c and c.sha, messages = c and c.messages, exact = c and c.exact, warning = c and c.warning }
+        o.fork_id = pub.id
+        refresh_dirty(pub.id)
+      else
+        o.state, o.code, o.error = "failed", c or "internal", tostring(w or c)
+      end
+    end, "fork")
+    return ok({ accepted = true, op = op_view(o) }, 202)
+  end, "fork the thread at the end of turn N: {turn, title?, branch?} -> 202 {op}; GET /threads/open/<op> for the "
+    .. "new thread (parent_thread = this one, its worktree the turn's checkpoint, its transcript cut there). "
+    .. "The source is not touched. The op fails compacted when the conversation was compacted since turn N")
+
   R("GET", "/threads/([^/]+)/mode", function(req, raw)
     local row, e1, e2, e3 = load(raw)
     if not row then return e1, e2, e3 end
@@ -1900,8 +1982,8 @@ local function routes(C)
     if not b then return err(400, "bad_request", "body must be a JSON object") end
     local life = require("threadlife")
     local cfg = life.config(row.repo)
-    if not cfg then return err(404, "not_found", "the repo's .boggart/project.json has no worktree block") end
-    if type(cfg.setup) == "string" and not b.confirm and not life.trusted(row.repo, cfg.setup) then
+    if not cfg then return err(404, "not_found", "no setup: the repo's .boggart/project.json has no worktree block or thread.setup") end
+    if type(cfg.setup) == "string" and not b.confirm and not life.setup_trusted(row.repo, cfg) then
       return err(428, "confirm_required", "run the repo's setup command in the worktree? " .. cfg.setup,
         { cmd = cfg.setup })
     end
@@ -2029,6 +2111,8 @@ end
 function M.start(opts)
   opts = opts or {}
   M.stop()
+  -- the serve's own model, before any thread's turn sets one (BMUX-204)
+  pcall(function() require("threadmodel").install() end)
   active, turns_by_job, finished, ops, op_of, dirty, dirty_job = {}, {}, {}, {}, {}, {}, {}
   diff_ops = {}
   gc_ops, gc_running = {}, nil

@@ -65,6 +65,8 @@ and `list` do not print `?`.
 | `cancel <id>` | `POST /threads/:id/cancel` | |
 | `diff <id>` | `GET /threads/:id/diff` | `--stat`, `--file PATH` (`/files/<path>`), `--turn N` (`/turns/:n/diff`), `--max-bytes N` |
 | `mode <id> [MODE]` | `GET`/`POST /threads/:id/mode` | shows the thread's mode (`serve (smart)` when it follows the serve), or sets it: `auto`, `edits`, `smart`, `manual`, `chat`, `plan`, or `process` to follow the serve. `new --mode MODE` opens a thread in one |
+| `model <id> [MODEL]` | `GET`/`POST /threads/:id/model` | shows the thread's model and its wire (`serve (...)` when it follows the serve), or switches it: a model id, a preset, `provider/model`, `--provider P`, or `serve` to follow the serve. With earlier messages the next turn sends a handoff summary of them (capped by `thread.handoff_tokens`); `history` still shows them all (BMUX-204) |
+| `fork <id> --turn N` | `POST /threads/:id/fork`, then `GET /threads/open/:op` | a new thread from the end of turn N: its own worktree with that turn's files, its own branch (`--branch NAME`), the transcript up to there, the source's model and mode (`--title T`). Prints the new id; the source is not touched (BMUX-205) |
 | `plan <id> [text\|-]` | `POST /threads/:id/plan` + events, then `GET /threads/:id/plan` | runs a read-only plan turn, streams it, and prints the plan (stdout) and how to accept it (stderr). With no text, prints the newest plan |
 | `accept <id>` | `POST /threads/:id/plan/accept` + events | accepts the proposed plan, says the mode it went back to, and streams the turn that carries it out |
 | `reject <id>` | `POST /threads/:id/plan/reject` | drops the proposed plan; exit 5 when there is none |
@@ -131,6 +133,25 @@ refuse (403, exit 4). A worktree that was moved off the thread's branch (onto
 `main` by hand, say) is refused first by the live-branch check as `409
 conflict` (exit 5), not by the guard. `pr` on a branch with no commits since
 its base is `409 conflict` too ("nothing to propose").
+
+## `boggart config`: thread defaults
+
+`boggart config` reads and sets the defaults a new thread opens with
+(`thread.model`, `thread.perm_mode`, `thread.branch_prefix`, `thread.setup`,
+`thread.handoff_tokens`), layered default < user < project
+(`.boggart/project.json` `"thread": {...}`); a project's `perm_mode` only
+narrows. It works on the store directly; no serve is needed.
+
+```
+boggart config list [--repo PATH]
+boggart config explain thread.model [--repo PATH] [--json]
+boggart config set thread.model claude-sonnet-5
+boggart config unset thread.model
+```
+
+`explain` prints the value, the layer that set it (`default`, `user` or
+`project`) and every layer's value; exit 2 for an unknown key. See
+[Thread defaults](serve-threads-api.md#thread-defaults-bmux-215).
 
 ## `--json`
 

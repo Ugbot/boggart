@@ -148,6 +148,9 @@ function M.start(opts)
             if opts.checkpoint == nil then
               opts.checkpoint = function() pcall(bog.save_session) end
             end
+            -- the thread's own model, else the serve's, and a switch's
+            -- handoff view (BMUX-204, lua/threadmodel.lua)
+            require("threadmodel").turn_opts(job, S, opts)
             return require("trigger_authority").execute(job,function()
               return bog.api.run_on(S, (not job.resume) and job.text or nil,
                 function(chunk) out[#out + 1] = chunk end, opts)

@@ -15,6 +15,11 @@
 #                                                     error body
 # Once the script runs out (or with no script) every POST gets the text "done".
 #
+# A POST to .../chat/completions (the OpenAI wire) is answered in that wire's
+# stream shape: a text entry as content deltas, a tool_use as one tool call.
+# The path of every POST is appended to argv[1] + ".paths", one per line, so a
+# test can tell which wire each captured request came over.
+#
 # A GET /quit stops it; any other GET (a /props probe) is a 404. Exits on its
 # own after argv[2] seconds in case the test died before asking.
 import http.server, socketserver, sys, threading, json, time
@@ -66,6 +71,25 @@ def tool_reply(call):
 
 REPLY = text_reply("done")
 
+def osse(data):
+    return ("data: %s\n\n" % json.dumps(data)).encode()
+
+def openai_reply(step):
+    out = []
+    if step and "tool_use" in step:
+        call = step["tool_use"]
+        out.append(osse({"choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [{
+            "index": 0, "id": call["id"], "type": "function", "function": {
+                "name": call["name"], "arguments": json.dumps(call.get("input", {}))}}]}}]}))
+        out.append(osse({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}))
+    else:
+        text = step["text"] if step and "text" in step else "done"
+        out.append(osse({"choices": [{"index": 0, "delta": {"role": "assistant", "content": text}}]}))
+        out.append(osse({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                         "usage": {"prompt_tokens": 100, "completion_tokens": 1}}))
+    out.append(b"data: [DONE]\n\n")
+    return b"".join(out)
+
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self):
@@ -81,6 +105,8 @@ class H(http.server.BaseHTTPRequestHandler):
         with LOCK:
             with open(OUT, "ab") as f:
                 f.write(body.replace(b"\n", b" ") + b"\n")
+            with open(OUT + ".paths", "a") as f:
+                f.write(self.path + "\n")
             i = STATE["n"]
             STATE["n"] = i + 1
         step = SCRIPT[i] if i < len(SCRIPT) else None
@@ -98,7 +124,9 @@ class H(http.server.BaseHTTPRequestHandler):
             self.wfile.write(err)
             self.wfile.flush()
             return
-        if step and "tool_use" in step:
+        if self.path.rstrip("/").endswith("chat/completions"):
+            reply = openai_reply(step)
+        elif step and "tool_use" in step:
             reply = tool_reply(step["tool_use"])
         elif step and "text" in step:
             reply = text_reply(step["text"])

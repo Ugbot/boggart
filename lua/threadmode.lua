@@ -84,27 +84,28 @@ function M.effective(row)
   return m
 end
 
--- What the repository asks for: `perm_mode` in <repo>/.boggart/project.json,
--- uncapped. A plan default makes no sense (every turn would be read-only) and
--- is ignored.
+-- What the repository asks for: `thread.perm_mode` (or the older top-level
+-- `perm_mode`) in <repo>/.boggart/project.json, uncapped (BMUX-215,
+-- lua/threadconfig.lua). A plan default makes no sense (every turn would be
+-- read-only) and is ignored.
 function M.project_requested(repo)
   if type(repo) ~= "string" or repo == "" then return nil end
-  local path = repo .. "/" .. require("project").MANIFEST
-  local okr, data = pcall(function() return bog.util.read_file(path) end)
-  if not okr or type(data) ~= "string" then return nil end
-  local okj, doc = pcall(require("json").decode, data)
-  if not okj or type(doc) ~= "table" then return nil end
-  local m = doc.perm_mode
-  if perm().valid_mode(m, false) then return m end
+  local okc, m = pcall(function() return (require("threadconfig").project("thread.perm_mode", repo)) end)
+  if okc and perm().valid_mode(m, false) then return m end
   return nil
 end
 
 -- The project default a new thread opens in: what the repository asks for,
 -- capped at the process mode (perm.cap_mode), so it is never looser.
+-- With a user default (`boggart config set thread.perm_mode`) the cap is the
+-- lower of the two: a repository never opens a thread above either.
 function M.project_default(repo)
   local m = M.project_requested(repo)
   if not m then return nil end
-  return perm().cap_mode(m, perm().state().mode or "smart")
+  local okc, user = pcall(function() return require("threadconfig").user("thread.perm_mode") end)
+  local cap = perm().state().mode or "smart"
+  if okc and user then cap = perm().cap_mode(user, cap) end
+  return perm().cap_mode(m, cap)
 end
 
 -- "project" when the thread's mode came from its repository, else nil.

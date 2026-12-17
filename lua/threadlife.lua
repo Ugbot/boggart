@@ -410,18 +410,35 @@ function M.gc(opts)
 end
 
 -- ---- bootstrap ---------------------------------------------------------------
+-- config(repo) -> the bootstrap settings | nil: the source checkout's
+-- project.json "worktree" object, with the setup command resolved by layer
+-- (lua/threadconfig.lua, BMUX-215): the project's thread.setup (else
+-- worktree.setup), else the user's thread.setup. A setup from the user is
+-- the user's own (setup_source = "user") and needs no trust; one from the
+-- repository runs only once trusted.
 function M.config(repo)
   if type(repo) ~= "string" then return nil end
-  local data = bog.util and bog.util.read_file and bog.util.read_file(repo .. "/.boggart/project.json")
-  if not data then
-    local f = io.open(repo .. "/.boggart/project.json", "rb")
-    if not f then return nil end
-    data = f:read("a"); f:close()
+  local C = require("threadconfig")
+  local doc = C.manifest(repo)
+  local cfg = {}
+  if doc and type(doc.worktree) == "table" then
+    for k, v in pairs(doc.worktree) do cfg[k] = v end
   end
-  local ok, doc = pcall(json.decode, data)
-  if not ok or type(doc) ~= "table" or type(doc.worktree) ~= "table" then return nil end
-  return doc.worktree
+  local setup, layer = C.resolve("thread.setup", repo)
+  if layer == "project" or layer == "user" then
+    cfg.setup, cfg.setup_source = setup, layer
+  else
+    cfg.setup = nil
+  end
+  if next(cfg) == nil then return nil end
+  return cfg
 end
+
+local function setup_trusted(repo, cfg)
+  if cfg.setup_source == "user" then return true end
+  return M.trusted(repo, cfg.setup)
+end
+M.setup_trusted = setup_trusted
 
 local function safe_rel(rel)
   if type(rel) ~= "string" or rel == "" or rel:sub(1, 1) == "/" or rel:find("\\", 1, true) then return nil end
@@ -540,7 +557,7 @@ function M.prepare(row)
   end
   if type(cfg.setup) == "string" then b.pending = true end
   if type(cfg.setup) == "string" then
-    b.setup = { state = M.trusted(row.repo, cfg.setup) and "trusted" or "untrusted", cmd = cfg.setup }
+    b.setup = { state = setup_trusted(row.repo, cfg) and "trusted" or "untrusted", cmd = cfg.setup }
   end
   return b
 end
@@ -611,7 +628,7 @@ function M.run_bootstrap(id, opts)
   local meta = type(row.meta) == "table" and row.meta or {}
   local b = type(meta.bootstrap) == "table" and meta.bootstrap or {}
   local want_setup = type(cfg.setup) == "string" and cfg.setup:find("%S") ~= nil
-  local trusted = want_setup and (opts.confirmed or M.trusted(row.repo, cfg.setup))
+  local trusted = want_setup and (opts.confirmed or setup_trusted(row.repo, cfg))
   if want_setup and opts.trust and opts.confirmed then M.trust(row.repo, cfg.setup) end
   local function work()
     local res = {}

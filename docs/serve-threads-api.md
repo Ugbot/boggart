@@ -81,6 +81,9 @@ dot segment gets `400`, never a file or another route.
   "base": "main",
   "base_sha": "8e2da907…",
   "model": null,
+  "provider": null,
+  "effective_model": "claude-opus-5-5",
+  "parent_thread": null,
   "managed": true,
   "sid": "3",
   "created": 1797446584,
@@ -151,6 +154,11 @@ dot segment gets `400`, never a file or another route.
   (BMUX-203): `{id, generation, state, closed, pid, cols, rows, cwd, busy}`.
   `busy` is true while something other than the shell owns the terminal's
   foreground. See [A terminal per thread](#a-terminal-per-thread-bmux-203).
+- `model` and `provider` are the thread's own model (a model id, a preset
+  name, or provider/model), or `null` when it follows the serve's.
+  `effective_model` is what its turns run on. `parent_thread` and
+  `forked_from: {thread, turn}` name the thread a fork was made from. See
+  [Models and fork](#models-and-fork-bmux-204-bmux-205).
 - `GET /threads/:id` adds `seed`: the first prompt of an issue or ticket
   thread, or `null`. It also adds `recent_turns`, the last 20 finished turns, oldest
   first. The newest 10 summaries are also stored on the row
@@ -227,6 +235,9 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | POST | `/threads/:id/answer` | `{question?, key\|index\|text\|cancel}` | as above |
 | GET | `/questions` | | 200 `{api, questions}`: every open question, a serve job's with no thread too |
 | POST | `/questions/:qid` | `{key\|index\|text\|cancel}` | as above |
+| GET | `/threads/:id/model` | | 200 `{api, thread_id, model, provider, effective, follows_serve, route:{model, wire, host, name}, handoff, serve_model}` |
+| POST | `/threads/:id/model` | `{model, provider?}` (`model: "serve"` follows the serve) | 200 the GET body plus `{changed, from, to, from_wire, to_wire}`; 409 while a turn runs |
+| POST | `/threads/:id/fork` | `{turn, title?, branch?}` | 202 `{accepted, op}` (kind `fork`); `GET /threads/open/:op` for the new thread |
 | POST | `/prompt` | `{text, thread}` | same as `POST /threads/:id/prompt` |
 
 ### Listing
@@ -944,6 +955,84 @@ compiles served from the cache), but `cmake` configure (84-115 s: dependency
 downloads and sub-project configures) is not cached, so a whole bootstrap
 went from about 165 s to 130-157 s. ccache does not shorten configure or the
 ncurses autotools build.
+
+### Models and fork (BMUX-204, BMUX-205)
+
+**A model per thread.** `POST /threads {model}` gives a thread its own model;
+without one it takes the repository's or the user's default (see
+[Thread defaults](#thread-defaults-bmux-215)), else it follows the serve's
+model (`--model`, `/model`). The model is set from the row at every turn, on
+the turn's session and on the request: one serve runs any number of threads,
+each on its own model and wire, and a thread never inherits the model the
+previous thread's turn ran on. A model spec is what `/model` and `spawn` take:
+a model id on the configured endpoint, a preset (its URL, wire and model), a
+catalog model, or `provider/model`.
+
+**Switching.** `POST /threads/:id/model {model, provider?}` switches it (409
+while a turn runs; `provider` must be a preset or a catalog provider). The
+transcript is always Anthropic blocks and the wire adapters translate it at
+the request boundary, so nothing in the conversation changes. When the thread
+already has messages, the switch writes a **handoff summary** of them
+(`handoff` in the reply: `{from, to, from_wire, to_wire, at, tokens, cap,
+summary}`): from then on each request sends the summary, as the first block
+of the first message after the switch, in place of the `at` messages before
+it, followed by every message since. The summary is built from the transcript
+without a model call: the opening request, then the newest messages that fit,
+each clipped, never more than `thread.handoff_tokens` (default 2000;
+characters / 4). It keeps the first request on the new model small whatever
+the old one's window was, and leaves out what another provider could not
+replay (signed reasoning, its tool ids). `GET /threads/:id/history` still
+returns every message; the summary is never written into the transcript. A
+revert to before the switch, or a compaction, ends the summary's use.
+`thread:model` is emitted with `{from, to, from_wire, to_wire, handoff}`.
+
+**Fork.** `POST /threads/:id/fork {turn: n}` makes a new managed thread from
+the end of turn n: its own worktree on its own branch, made at the turn's
+HEAD with the turn's checkpoint (`refs/boggart/<id>/turn-n`) written over the
+files, so committed, uncommitted, untracked and deleted files are as they
+were at that turn (the index stays at HEAD, as after a revert); its own
+session with a copy of the transcript cut at the turn's anchor; the source's
+model and mode. `parent_thread` is the source, `meta.forked_from` is
+`{thread, turn, sha}`, and the fork's turn 0 is the fork point (a revert to
+0 goes back there). The source is only read: no git command runs in its
+worktree, its branch, refs and session are not written, and the two share no
+ref (each has its own branch and `refs/boggart/<id>/`). The work runs in an
+actor; the reply is an op of kind `fork`, and `GET /threads/open/:op` gives
+`{thread, from, turn, sha, messages, exact}` when it is done (`exact`: the
+new worktree's tree equals the checkpoint's). The op fails `compacted` when
+the conversation was compacted since turn n, `not_found` for a turn never
+recorded. `thread:forked` is emitted on the new thread.
+
+### Thread defaults (BMUX-215)
+
+What a new thread opens with comes in layers, the later winning: the
+built-in default, the user's (`boggart config set KEY VALUE`, stored as
+`config.KEY`), and the repository's `.boggart/project.json`:
+
+```json
+{ "thread": { "model": "claude-sonnet-5", "perm_mode": "edits",
+              "branch_prefix": "team/", "setup": "make bootstrap",
+              "handoff_tokens": 1500 } }
+```
+
+`thread.model` is the model of a thread opened without one; `branch_prefix`
+(default `boggart/`) starts its branch name; `setup` is the bootstrap command
+(an older `worktree.setup` still counts, and the other `worktree` keys are
+unchanged); `handoff_tokens` caps a model switch's summary. A client's own
+`model`, `mode` or `branch` beats every layer.
+
+`perm_mode` from a repository only narrows: it is capped at the serve's mode
+and at the user's default, and the thread keeps `perm_mode_source: "project"`,
+so its turns stay capped (an older top-level `perm_mode` reads the same). A
+user's default mode is a person's choice and applies as the thread's own. A
+repository's `setup` runs only once a person says yes (as before); a user's
+own `setup` runs without asking. Values that are not valid (an unknown mode,
+a prefix with `..`) are ignored.
+
+`boggart config explain KEY [--repo PATH] [--json]` prints the value, the
+layer that set it, each layer's value, and for `perm_mode` what the
+repository asked for and what capped it. `boggart config list` shows every
+key.
 
 ## Events
 

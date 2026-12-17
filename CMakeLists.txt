@@ -1687,6 +1687,22 @@ add_test(NAME turn_revert
     $<TARGET_FILE:boggart> --eval tests/turn_revert.lua
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(turn_revert PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+# BMUX-205: fork a thread at turn N -- a new thread whose worktree is that
+# turn's checkpoint and whose transcript is cut there; the source untouched
+add_test(NAME thread_fork
+  COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
+    GIT_CEILING_DIRECTORIES=${_tops_tmp}
+    $<TARGET_FILE:boggart> --eval tests/thread_fork.lua
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(thread_fork PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+# BMUX-215: .boggart/project.json thread defaults over the user's, the
+# perm_mode that only narrows, and `boggart config explain`
+add_test(NAME project_settings
+  COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
+    GIT_CEILING_DIRECTORIES=${_tops_tmp} BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+    $<TARGET_FILE:boggart> --eval tests/project_settings.lua
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(project_settings PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 # BMUX-140/BMUX-145: per-turn checkpoints (refs + thread_turns rows), exact
 # turn diffs, revert of files and conversation together, and a store reopen.
 add_test(NAME turn_checkpoint
@@ -1729,6 +1745,15 @@ if(NOT WIN32)
       $<TARGET_FILE:boggart> --eval tests/serve_thread_project_mode.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(serve_thread_project_mode PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+  # BMUX-204/205 over HTTP: a model per thread on one serve (a stand-in API
+  # records each request's model and wire), a switch to another wire with a
+  # capped handoff summary and the full history kept, fork over HTTP and the CLI
+  add_test(NAME serve_thread_model
+    COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
+      BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+      $<TARGET_FILE:boggart> --eval tests/serve_thread_model.lua
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(serve_thread_model PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 240)
   # BMUX-140/BMUX-145 over HTTP: turns, exact turn diffs, revert refused while
   # a turn runs, a restart, revert of files and history together, resume
   add_test(NAME serve_threads_revert

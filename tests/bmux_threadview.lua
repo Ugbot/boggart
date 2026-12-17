@@ -145,6 +145,17 @@ eq(table.concat(mrows[1].badges, ' '), '?1 plan', 'badges: an open question and 
 ck(View.detail_text(mrows[1], 60):find('idle  edits', 1, true), 'detail shows the thread mode: ' .. View.detail_text(mrows[1], 60))
 ck(View.detail_text(mrows[2], 60):find('idle  (smart)', 1, true), 'detail shows the serve mode in parentheses')
 eq(mrows[2].mode, nil, 'a null mode is no mode')
+-- BMUX-204: the row shows the thread's model, or the serve's in parentheses
+local orows = View.rows({
+  { id = 't_cc', title = 'o', state = 'idle', branch = 'b', perm_mode = 'edits', effective_mode = 'edits',
+    model = 'gpt-test', provider = 'oai', effective_model = 'oai/gpt-test' },
+  { id = 't_dd', title = 'p', state = 'idle', branch = 'c', perm_mode = json.null, effective_mode = 'smart',
+    model = json.null, provider = json.null, effective_model = 'claude-serve' },
+})
+eq(orows[1].model, 'oai/gpt-test', 'the row carries the thread model with its provider')
+ck(View.detail_text(orows[1], 80):find('edits  oai/gpt-test', 1, true), 'detail shows the thread model: ' .. View.detail_text(orows[1], 80))
+ck(View.detail_text(orows[2], 80):find('(smart)  (claude-serve)', 1, true), 'detail shows the serve model in parentheses: ' .. View.detail_text(orows[2], 80))
+eq(orows[2].model, nil, 'a null model is no model')
 local ql = View.turn_lines({
   { event = 'question:asked', data = { prompt = 'Which?', options = { { key = 'a', label = 'red' }, { key = 'b', label = 'blue' } } } },
   { event = 'question:answered', data = { answer = { key = 'b', label = 'blue' } } },

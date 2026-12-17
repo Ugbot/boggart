@@ -382,8 +382,8 @@ local function undo_worktree(repo, path, branch, id)
   if okp and type(proj) == "table" and proj.detach_root then pcall(proj.detach_root, path) end
 end
 
--- create_worktree{repo, title?, base='HEAD', branch?, path?, model?, provider?,
--- session_id?, parent_thread?} -> row, warning|nil | nil, why
+-- create_worktree{repo, title?, base='HEAD', branch?, branch_prefix?, path?, model?,
+-- provider?, session_id?, parent_thread?} -> row, warning|nil | nil, why
 function M.create_worktree(o)
   o = o or {}
   if type(_G.git) ~= "table" or type(git.worktree_add) ~= "function" then
@@ -403,7 +403,9 @@ function M.create_worktree(o)
 
   local id = M.new_id()
   local title = (type(o.title) == "string" and o.title ~= "") and o.title or "thread"
-  local branch = o.branch or ("boggart/" .. M.slug(title) .. "-" .. id:sub(-6))
+  -- branch_prefix: thread.branch_prefix (lua/threadconfig.lua, BMUX-215)
+  local prefix = type(o.branch_prefix) == "string" and o.branch_prefix or "boggart/"
+  local branch = o.branch or (prefix .. M.slug(title) .. "-" .. id:sub(-6))
 
   local warn
   local dirty, dcode = gitrun(o.repo, { "--no-optional-locks", "status", "--porcelain" })

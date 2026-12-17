@@ -1776,6 +1776,16 @@ elseif bog.mode == "tracker" then
   io.write(out or "", "\n")
   io.stdout:flush()
   os.exit(code or 0)
+elseif bog.mode == "config" then
+  -- `boggart config ...` (lua/threadconfig.lua, BMUX-215): the defaults a new
+  -- thread opens with and the layer that set each one. Exit 1 on an error,
+  -- 2 on a usage error.
+  local okc, out, code = pcall(function() return require("threadconfig").cli(boggart.args or {}) end)
+  if not okc then out, code = "config: " .. tostring(out), 1 end
+  local w = (code or 0) == 0 and io.stdout or io.stderr
+  w:write(out or "", "\n")
+  w:flush()
+  os.exit(code or 0)
 elseif bog.mode == "story" then
   -- `boggart story ...` (lua/story/cli.lua): exit 1 on an error.
   local okc, out, code = pcall(function() return require("story").cli(boggart.args or {}) end)

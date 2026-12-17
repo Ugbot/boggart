@@ -91,8 +91,12 @@ function M.public(row)
   if type(row) ~= "table" then return nil end
   return {
     id = row.id, title = row.title, state = row.state, repo = row.repo, cwd = row.cwd,
-    branch = row.branch, base = row.base, base_sha = row.base_sha, model = row.model,
-    managed = row.managed == true or row.managed == 1, parent_thread = row.parent_thread,
+    branch = row.branch, base = row.base, base_sha = row.base_sha,
+    model = (row.model ~= "" and row.model) or nil, provider = (row.provider ~= "" and row.provider) or nil,
+    managed = row.managed == true or row.managed == 1,
+    parent_thread = (row.parent_thread ~= "" and row.parent_thread) or nil,
+    forked_from = type(row.meta) == "table" and type(row.meta.forked_from) == "table"
+      and { thread = row.meta.forked_from.thread, turn = row.meta.forked_from.turn } or nil,
     sid = row.session_id ~= nil and tostring(row.session_id) or nil,
     perm_mode = type(row.meta) == "table" and row.meta.perm_mode or nil,
     perm_mode_source = type(row.meta) == "table" and row.meta.perm_mode ~= nil
@@ -167,8 +171,17 @@ function M.open(o)
   if (o.pr ~= nil or o.issue ~= nil) and not coroutine.isyieldable() and uv.loop_mode() ~= nil then
     return nil, "internal", "threadops.open from a pull request or issue runs gh: call it from an actor"
   end
+  if o.provider ~= nil and o.provider ~= "" and not require("threadmodel").known_provider(o.provider) then
+    return nil, "bad_request", "unknown provider " .. tostring(o.provider) .. " (a preset or a catalog provider)"
+  end
   local S = require("threadsource")
-  local spec = { repo = o.repo, title = o.title, base = o.base, branch = o.branch, model = o.model }
+  -- the defaults a new thread opens with, by layer: the repository's
+  -- project.json over the user's settings over the built-in (BMUX-215)
+  local C = require("threadconfig")
+  local model = o.model
+  if model == nil or model == "" then model = C.resolve("thread.model", o.repo) end
+  local spec = { repo = o.repo, title = o.title, base = o.base, branch = o.branch, model = model,
+    provider = o.provider, branch_prefix = C.resolve("thread.branch_prefix", o.repo) }
   local meta, after = {}, nil
   if o.pr ~= nil then
     if o.base ~= nil or o.branch ~= nil then
@@ -241,6 +254,9 @@ function M.open(o)
     mode = TM.project_default(o.repo)
     source = mode and "project" or nil
   end
+  -- no client mode and none from the repository: the user's default, a
+  -- person's own choice like a client's
+  if mode == nil then mode = C.user("thread.perm_mode") end
   local row, warn = ts().create_worktree(spec)
   if not row then
     warn = tostring(warn)
@@ -311,7 +327,10 @@ function M.bind(id, opts)
   if not (sid and resume(sid)) then
     bog.new_session()
     local S = bog.active_session()
-    if row.model and row.model ~= "" then S.model = row.model end
+    -- the thread's model, else the serve's: never the model the previous
+    -- thread left on the process session (BMUX-204)
+    local okm, eff = pcall(function() return require("threadmodel").effective(row) end)
+    if okm and eff then S.model = eff end
     S.title = row.title
     sid = bog.ensure_session(S)
     if not sid then
@@ -907,6 +926,139 @@ function M.revert(id, n, opts)
   local r, c, w = run_verb(row.id, "revert", {}, work)
   release()
   return r, c, w
+end
+
+-- ---- fork (BMUX-205) -----------------------------------------------------------------
+-- fork(id, n, {title?, branch?}) -> public row, info | nil, code, why
+-- A new managed thread that starts where thread `id` stood at the end of turn
+-- n: its own worktree and branch, made at the turn's HEAD, with the turn's
+-- checkpoint written over the files (tracked, untracked, uncommitted: the
+-- index stays at HEAD, so what was uncommitted is uncommitted again), and its
+-- own session holding a copy of the transcript cut at the turn's anchor.
+-- parent_thread names the source; meta.forked_from {thread, turn, sha}.
+-- The fork's turn-0 is the fork point, so reverting it to 0 goes back there.
+--
+-- The source is only read: no git command runs in its worktree, its branch
+-- and refs are not written, its session is not saved. The fork shares no
+-- mutable ref with it (refs/boggart/<fork id>/..., its own branch); the
+-- commits both point at are immutable objects.
+-- Refused (compacted) when the transcript was compacted since turn n: the
+-- anchor then no longer counts the messages it did.
+M.FORK_TITLE_MAX = 200
+function M.fork(id, n, opts)
+  opts = opts or {}
+  local row, code, why = get(id)
+  if not row then return nil, code, why end
+  n = math.tointeger(n)
+  if not n or n < 0 then return nil, "bad_request", "turn must be an integer >= 0" end
+  if not row.managed or type(row.repo) ~= "string" or row.repo == "" then
+    return nil, "conflict", "only a managed thread (its own worktree and branch) can be forked"
+  end
+  if sys.stat(row.repo) ~= "dir" then return nil, "conflict", "the thread's repository is gone: " .. row.repo end
+  if opts.title ~= nil and (type(opts.title) ~= "string" or not opts.title:find("%S")
+    or #opts.title > M.FORK_TITLE_MAX) then
+    return nil, "bad_request", "title must be 1.." .. M.FORK_TITLE_MAX .. " characters"
+  end
+  local turn = ts().turn(row.id, n)
+  if not turn then return nil, "not_found", "thread " .. row.id .. " has no recorded turn " .. n end
+  local repo = row.repo
+  if not git1(repo, { "cat-file", "-e", turn.sha .. "^{commit}" }) then
+    return nil, "conflict", "turn " .. n .. "'s checkpoint " .. turn.sha .. " is gone"
+  end
+  local base = turn.head
+  if not base then
+    base = git1(repo, { "rev-parse", "--verify", "-q", turn.sha .. "^" })
+    if not base then return nil, "conflict", "turn " .. n .. " has no recorded HEAD" end
+  end
+
+  -- the transcript up to the turn's anchor, copied (never the live tables)
+  local kept = math.tointeger(turn.msg_count) or 0
+  local msgs = session_messages(row)
+  if kept > 0 then
+    local compacted = #msgs < kept
+    if not compacted and turn.msg_hash then compacted = msg_digest(msgs, kept) ~= turn.msg_hash end
+    if compacted then
+      return nil, "compacted", "the conversation was compacted since turn " .. n
+        .. "; its messages up to that turn no longer exist as they were"
+    end
+  end
+  local cut = {}
+  for i = 1, kept do cut[i] = msgs[i] end
+  local okc, copy = pcall(function() return json.decode(json.encode(cut)) end)
+  if not okc or type(copy) ~= "table" then return nil, "internal", "the transcript could not be copied" end
+
+  local title = opts.title or (string.format("%s (fork @ turn %d)", tostring(row.title or row.id), n)):sub(1, M.FORK_TITLE_MAX)
+  local prefix = require("threadconfig").resolve("thread.branch_prefix", repo)
+  local new, warn = ts().create_worktree({ repo = repo, title = title, base = base, branch = opts.branch,
+    branch_prefix = prefix, model = row.model, provider = row.provider, parent_thread = row.id })
+  if not new then
+    warn = tostring(warn)
+    local c = (warn:find("^invalid branch name:") or warn:find("^base does not resolve:")) and "bad_request"
+      or (warn:find("^branch exists:") or warn:find("^path exists:")) and "conflict" or "internal"
+    return nil, c, warn
+  end
+  local function undo(c, w)
+    pcall(ts().discard, new.id)
+    return nil, c, w
+  end
+
+  -- files: the checkpoint's tree over the new worktree; the index stays at
+  -- HEAD (as revert leaves it), so files untracked at the turn are untracked
+  local cwd = new.cwd
+  local okr, rerr = git1(cwd, { "restore", "--source=" .. turn.sha, "--worktree", "--", "." })
+  if not okr then return undo("internal", "fork: restoring turn " .. n .. "'s files failed: " .. tostring(rerr)) end
+  local tree
+  if require("ship").is_offloop() then tree = snapshot_async(cwd)
+  else local okt, t = pcall(git.snapshot, cwd); tree = okt and t or nil end
+  local want = git1(cwd, { "rev-parse", "--verify", "-q", turn.sha .. "^{tree}" })
+  local exact = tree ~= nil and tree == want
+
+  -- the fork's turn-0 is the fork point (create_worktree took it before the
+  -- files moved)
+  local ref0 = "refs/boggart/" .. new.id .. "/turn-0"
+  if not git1(repo, { "update-ref", ref0, turn.sha }) then
+    return undo("internal", "fork: could not point " .. ref0 .. " at the checkpoint")
+  end
+
+  -- the transcript: a session of its own
+  local okl, src = pcall(bog.store.sess_load, row.session_id)
+  local project = okl and type(src) == "table" and src.project or nil
+  local model = require("threadmodel").effective(new)
+  local sid
+  if kept > 0 or row.session_id ~= nil then
+    local oks, s2 = pcall(bog.store.sess_create, title, model, project)
+    if not oks or not s2 then return undo("internal", "fork: the session could not be created") end
+    sid = s2
+    local okv = pcall(bog.store.sess_save, sid, title, model, copy)
+    if not okv then return undo("internal", "fork: the transcript could not be saved") end
+  end
+  local okt, terr = ts().turn_record(new.id, 0, { sha = turn.sha, ref = ref0, head = base, msg_count = kept,
+    session_id = sid, msg_hash = kept > 0 and msg_digest(copy, kept) or nil })
+  if not okt then return undo("internal", "fork: turn-0 record: " .. tostring(terr)) end
+
+  local cur = ts().get(new.id) or new
+  local m = type(cur.meta) == "table" and cur.meta or {}
+  local smeta = type(row.meta) == "table" and row.meta or {}
+  m.forked_from = { thread = row.id, turn = n, sha = turn.sha }
+  -- the source's mode goes with it, with its source: a repository's mode
+  -- stays one that only narrows
+  if smeta.perm_mode ~= nil then
+    m.perm_mode, m.perm_mode_source = smeta.perm_mode, smeta.perm_mode_source
+  end
+  -- a model switch before the fork point keeps its handoff view
+  if type(smeta.handoff) == "table" and (math.tointeger(smeta.handoff.at) or 0) <= kept then
+    local okh, h = pcall(function() return json.decode(json.encode(smeta.handoff)) end)
+    if okh then m.handoff = h end
+  end
+  m.turns = 0
+  local fields = { meta = m, state = "idle" }
+  if sid then fields.session_id = sid end
+  local final = ts().set(new.id, fields) or cur
+  local info = { from = row.id, turn = n, sha = turn.sha, head = base, messages = kept, exact = exact,
+    warning = warn }
+  emit("thread:forked", { thread_id = final.id, from = row.id, turn = n, sha = turn.sha, exact = exact })
+  changed(final)
+  return M.public(final), info
 end
 
 -- ---- reject a file or a hunk (BMUX-160) --------------------------------------------

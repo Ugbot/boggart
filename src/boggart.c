@@ -129,6 +129,9 @@ static void configure(lua_State *L, int argc, char **argv) {
      * BMUX-190). Every word after it is the verb's: its --socket, --token,
      * --model and -p mean what docs/thread-cli.md says, not what they mean to
      * a REPL run, so the flag loop below does not see them. */
+    /* `boggart config ...` -- the thread defaults by layer (lua/threadconfig.lua,
+     * BMUX-215): list, get, explain, set, unset. Its --repo is the verb's. */
+    else if (strcmp(argv[i], "config") == 0) { mode = "config"; consumed = ++i; i = argc; }
     else if (strcmp(argv[i], "thread") == 0 || strcmp(argv[i], "threads") == 0) {
       mode = "thread"; consumed = ++i; i = argc;
     }
@@ -297,6 +300,7 @@ static int early_exit_flags(int argc, char **argv) {
         "  boggart models [cmd]       the model catalog: list, import, export, refresh\n"
         "  boggart tracker [args]     the built-in tracker (for scripts and CI; `tracker help`)\n"
         "  boggart story [args]       the story layer: books, chapters, style checks (`story help`)\n"
+        "  boggart config [cmd]       thread defaults by layer: list, explain KEY, set, unset\n"
         "  boggart doctor             check the install and say what is wrong\n"
         "  boggart init               copy the built-in Lua into the data dir to edit\n"
         "  boggart --reset [file]     drop overlay Lua (all, or one module)\n\n"

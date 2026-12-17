@@ -48,7 +48,8 @@ commands:
                             --repo PATH, --state S, --limit N)
   new | open | start        open a thread on its own worktree and branch
                             (--repo PATH (default: .), --project NAME, --title T,
-                            --base REF, --branch NAME, --model ID, --prompt TEXT,
+                            --base REF, --branch NAME, --model ID, --provider P,
+                            --prompt TEXT,
                             --setup: run the repo's setup command, --trust-setup,
                             --mode MODE); start it from a source with one of
                             --pr N (an open PR: its head branch, linked; a push
@@ -67,6 +68,14 @@ commands:
   mode <id> [MODE]          show the thread's permission mode, or set it:
                             auto, edits, smart, manual, chat, plan, or
                             process (follow the serve's mode)
+  model <id> [MODEL]        show the thread's model, or switch it (a model id,
+                            a preset, provider/model; --provider P; serve
+                            follows the serve's model); the next turn runs on
+                            it with a handoff summary of what came before
+  fork <id> --turn N        a new thread from the end of turn N: its own
+                            worktree (that turn's files) and branch, the
+                            transcript up to there (--title T, --branch NAME);
+                            the source is not touched
   plan <id> [text|-]        run a read-only plan turn and print the plan; with
                             no text, print the thread's newest plan
   accept <id>               accept the proposed plan: back to the earlier mode,
@@ -161,7 +170,8 @@ local VALUE = { view = true, repo = true, state = true, limit = true, project = 
   turn = true, ["max-bytes"] = true, message = true, m = true, remote = true,
   before = true, since = true, socket = true, url = true, token = true, approvals = true,
   body = true, ["older-than"] = true, mode = true, question = true, hunk = true, to = true,
-  line = true, side = true, method = true, sha = true, pr = true, issue = true, task = true }
+  line = true, side = true, method = true, sha = true, pr = true, issue = true, task = true,
+  provider = true }
 local FLAG = { json = true, stat = true, ["local"] = true, yes = true, y = true,
   detach = true, discard = true, help = true, h = true, force = true, ["delete-branch"] = true,
   ["dry-run"] = true, orphans = true, fetch = true, setup = true, ["trust-setup"] = true, trust = true,
@@ -564,12 +574,20 @@ local function show_thread(t)
     { "dirty", isnull(t.dirty) and "?" or (t.dirty and ("yes, " .. tostring(t.dirty_files) .. " file(s)") or "no") },
     { "active turn", isnull(t.active_turn) and "-" or (t.active_turn.id .. " " .. t.active_turn.state) },
     { "mode", isnull(t.perm_mode) and ("(serve) " .. tostring(t.effective_mode or "?")) or t.perm_mode },
+    { "model", isnull(t.model) and ("(serve) " .. tostring(isnull(t.effective_model) and "?" or t.effective_model))
+      or (isnull(t.provider) and t.model or (tostring(t.provider) .. "/" .. tostring(t.model))) },
+    { "forked from", type(t.forked_from) == "table" and (tostring(t.forked_from.thread) .. " @ turn "
+      .. tostring(t.forked_from.turn)) or nil },
     { "plan", (isnull(t.plan) or type(t.plan) ~= "table") and "-" or tostring(t.plan.state) },
     { "approvals", t.pending_approvals or 0 },
     { "questions", t.pending_questions or 0 },
     { "op", isnull(t.op) and "-" or (t.op.kind .. " " .. t.op.state) },
   }
-  for _, l in ipairs(lines) do out(string.format("%-12s %s\n", l[1], tostring(l[2] == nil and "-" or l[2]))) end
+  for _, l in ipairs(lines) do
+    if l[1] ~= "forked from" or l[2] ~= nil then
+      out(string.format("%-12s %s\n", l[1], tostring(l[2] == nil and "-" or l[2])))
+    end
+  end
   if type(t.recent_turns) == "table" and #t.recent_turns > 0 then
     out("recent turns:\n")
     for _, r in ipairs(t.recent_turns) do
@@ -922,7 +940,8 @@ end
 
 function C.new(ctx, pos)
   local o = ctx.o
-  local b = { title = o.title or pos[1], base = o.base, branch = o.branch, model = o.model, mode = o.mode }
+  local b = { title = o.title or pos[1], base = o.base, branch = o.branch, model = o.model, provider = o.provider,
+    mode = o.mode }
   for _, k in ipairs({ "pr", "issue" }) do
     if o[k] then
       local n = math.tointeger(tonumber((tostring(o[k]):gsub("^#", ""))))
@@ -1095,6 +1114,59 @@ function C.mode(ctx, pos)
   if ctx.o.json then emit_json(body); return 0 end
   if isnull(body.mode) then out("serve (" .. tostring(body.effective) .. ")\n")
   else out(tostring(body.mode) .. "\n") end
+  return 0
+end
+
+-- model (BMUX-204): show or switch the thread's model
+function C.model(ctx, pos)
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local want = pos[2] or ctx.o.model
+  local body, code
+  if want then
+    body, code = api(ctx, "POST", "/threads/" .. esc(id) .. "/model", { model = want, provider = ctx.o.provider }, 200)
+  else
+    body, code = api(ctx, "GET", "/threads/" .. esc(id) .. "/model", nil, 200)
+  end
+  if not body then return code end
+  if ctx.o.json then emit_json(body); return 0 end
+  local r = type(body.route) == "table" and body.route or {}
+  local where = (not isnull(r.wire) and r.wire or "?") .. (isnull(r.host) and "" or (" @ " .. tostring(r.host)))
+  if body.follows_serve then out("serve (" .. tostring(body.effective) .. ", " .. where .. ")\n")
+  else out(tostring(body.effective) .. " (" .. where .. ")\n") end
+  local h = body.handoff
+  if want and body.changed and type(h) == "table" then
+    errw(string.format("switched from %s; the next request carries a %s-token handoff summary of %s message(s) "
+      .. "(cap %s); the history keeps them all\n", tostring(body.from), tostring(h.tokens), tostring(h.at), tostring(h.cap)))
+  elseif want and body.changed == false then
+    errw("unchanged\n")
+  end
+  return 0
+end
+
+-- fork (BMUX-205): a new thread from the end of turn N
+function C.fork(ctx, pos)
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local n = math.tointeger(tonumber(ctx.o.turn or pos[2] or ""))
+  if not n or n < 0 then errw("boggart thread fork: --turn N is required (N >= 0)\n"); return M.EXIT.usage end
+  local dec, c1 = api(ctx, "POST", "/threads/" .. esc(id) .. "/fork", { turn = n, title = ctx.o.title,
+    branch = ctx.o.branch }, 202)
+  if not dec then return c1 end
+  local op, c2 = wait_op(ctx, dec.op, function(x) return "/threads/open/" .. esc(x.id) end, "fork")
+  if not op then return c2 end
+  if op.state ~= "done" then
+    if ctx.o.json then emit_json({ op = op }) else
+      errw("boggart thread: " .. tostring(op.error) .. (isnull(op.code) and "" or (" (" .. tostring(op.code) .. ")")) .. "\n")
+    end
+    local codes = { forbidden = M.EXIT.refused, conflict = M.EXIT.conflict, compacted = M.EXIT.conflict,
+      not_found = M.EXIT.not_found, bad_request = M.EXIT.usage }
+    return codes[op.code] or M.EXIT.failed
+  end
+  local r = op.result or {}
+  if ctx.o.json then emit_json(r); return 0 end
+  local t = r.thread or {}
+  out(tostring(t.id) .. "\n")
+  errw(string.format("forked %s at turn %s on %s in %s (%s message(s)%s)\n", id, tostring(n), tostring(t.branch),
+    tostring(t.cwd), tostring(r.messages), r.exact == false and "; the files differ from the checkpoint" or ""))
   return 0
 end
 

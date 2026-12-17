@@ -1903,6 +1903,21 @@ local function shrink_tool_results(sess, fits)
   return n
 end
 
+-- The messages a request sends: the session's transcript, or what
+-- opts.messages_view makes of it (a thread that switched model sends a
+-- handoff summary in place of the messages before the switch, BMUX-204,
+-- lua/threadmodel.lua). The transcript itself is never changed by a view;
+-- a view that fails or returns nothing sends the transcript.
+local function request_messages(sess, opts)
+  local v = opts and opts.messages_view
+  if type(v) == "function" then
+    local ok, list = pcall(v, sess.messages)
+    if ok and type(list) == "table" then return list end
+  end
+  return sess.messages
+end
+M._request_messages = request_messages
+
 -- Make the request `body` fit the session's context window before it is
 -- sent, or refuse to send it. A request over the window is one the endpoint
 -- must refuse (HTTP 400), and the turn dies there with nothing learned; a
@@ -1936,11 +1951,11 @@ local function fit_window(sess, route, body, opts)
       compact_err = tostring(err)
       bog.log("compaction failed: " .. compact_err)
     end
-    body.messages = sess.messages
+    body.messages = request_messages(sess, opts)
     if fits() then return end
   end
   local n = shrink_tool_results(sess, fits)
-  body.messages = sess.messages
+  body.messages = request_messages(sess, opts)
   if n > 0 then
     bog.log(string.format("shrank %d tool result(s) to their head to fit the context window", n))
   end
@@ -2045,7 +2060,14 @@ function M.maybe_compact(sess, opts)
   -- loop impossible even when the kept tail alone is over the threshold (a
   -- tiny window, or a session whose compact_ratio says compact at once).
   if sess._compacted_n and #sess.messages <= sess._compacted_n then return false end
-  local used, how = M.context_used(sess)
+  local used, how
+  if opts and type(opts.messages_view) == "function" then
+    -- a handoff view (BMUX-204) sends less than the transcript, and the last
+    -- measurement may be the old model's full request: count what is sent
+    used, how = window.tokens_of(request_messages(sess, opts)), "estimated (handoff view)"
+  else
+    used, how = M.context_used(sess)
+  end
   local limit = M.context_limit(sess)
   if used < M.compact_threshold(sess) then return false end
   bog.log(string.format("context %d/%d tokens (%s) -- compacting", used, limit, how))
@@ -2670,7 +2692,7 @@ function M.run_on(sess, user_text, on_text, opts)
       -- set below, once the tools are known: the clamp needs the whole prompt
       max_tokens = nil,
       system = system(),
-      messages = sess.messages,
+      messages = request_messages(sess, opts),
       stream = true,
       -- Reasoning effort, when the user set one (/effort). Reasoning models
       -- (deepseek, gpt-oss, o-series) read it; others ignore it -- except the
