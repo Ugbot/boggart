@@ -180,17 +180,51 @@ local function chain(context)
   add(M.current()); add(context)
   return out
 end
+-- The tool_policy maps are kept apart from the rest of the signature: an
+-- entry that only WIDENED while a call waited on its approval (the "always" a
+-- human gave in answer to that very ask, BMUX-240) does not change what this
+-- call was admitted under, so it must not fail the call it answers with
+-- policy_changed. Anything else that changed, and any tool_policy entry that
+-- narrowed or went away, still does.
 local function admission_signature(states)
-  local result={}
+  local result,tools={},{}
   for _,s in ipairs(states) do
     local source=s.source or {}
-    result[#result+1]={state=copy(s.state),allow=copy(s.allow),invalid=s.invalid,blocked=s.blocked,
+    local state=copy(s.state)
+    local pinned=type(state)=="table" and state.tool_policy or nil
+    if type(state)=="table" then state.tool_policy=nil end
+    result[#result+1]={state=state,allow=copy(s.allow),invalid=s.invalid,blocked=s.blocked,
       policy=s.policy and require('policy').describe(s.policy),ledger=s.ledger,
       current_policy=source.policy and require('policy').describe(source.policy),
       current_scopes=copy(source.policy_scopes),current_mode=source.mode,
-      current_rules=copy(source.rules),current_tools=copy(source.tool_policy)}
+      current_rules=copy(source.rules)}
+    tools[#tools+1]={pinned=copy(pinned),current=copy(source.tool_policy)}
   end
-  return result
+  return {states=result,tools=tools}
+end
+local TOOL_RANK={allow=1,ask=2,deny=3}
+local function tools_narrowed(before,after)
+  if before~=nil and type(before)~="table" or after~=nil and type(after)~="table" then return before~=after end
+  before,after=before or {},after or {}
+  for k,v in pairs(before) do
+    local w=after[k]
+    if w==nil or not TOOL_RANK[v] or not TOOL_RANK[w] or TOOL_RANK[w]>TOOL_RANK[v] then
+      if w~=v then return true end
+    end
+  end
+  for k,w in pairs(after) do
+    if before[k]==nil and w~="allow" then return true end
+  end
+  return false
+end
+local function admission_same(a,b)
+  if not same(a.states,b.states) or #a.tools~=#b.tools then return false end
+  for i,t in ipairs(a.tools) do
+    if tools_narrowed(t.pinned,b.tools[i].pinned) or tools_narrowed(t.current,b.tools[i].current) then
+      return false
+    end
+  end
+  return true
 end
 -- Persist restrictions, never executable authority. Unsupported accounting closures
 -- cannot be reconstructed honestly and make durable opt-in fail closed.
@@ -411,7 +445,7 @@ function M.call(context, name, args, options)
     -- Approval/authorization callbacks may yield. Recheck live restrictions
     -- and extract resources again at the actual effect boundary, without a
     -- second event or approval prompt.
-    if live_signature and not same(live_signature,admission_signature(chain(joined))) then
+    if live_signature and not admission_same(live_signature,admission_signature(chain(joined))) then
       return nil,failure("policy_changed","live authority changed during admission")
     end
     if perm.state()~=global_state then

@@ -126,7 +126,9 @@ function M.start(opts)
             local okb, bcode, bwhy = require("threadops").begin_turn(job.sid, { thread = job.thread_id })
             if not okb then error(tostring(bcode) .. ": " .. tostring(bwhy), 0) end
             S = bog.active_session()
-            bog.title_session(S, job.text)
+            -- a resume (BMUX-241) has no prompt: the transcript ends in the
+            -- tool result of a call approved after a restart
+            if not job.resume then bog.title_session(S, job.text) end
             local hooks = {}
             if job.approvals == "park" or perm.headless_policy() == "inbox" then
               -- parked: perm.track writes the ask's waitpoint and announces
@@ -145,7 +147,7 @@ function M.start(opts)
               opts.checkpoint = function() pcall(bog.save_session) end
             end
             return require("trigger_authority").execute(job,function()
-              return bog.api.run_on(S, job.text,
+              return bog.api.run_on(S, (not job.resume) and job.text or nil,
                 function(chunk) out[#out + 1] = chunk end, opts)
             end)
           end)
@@ -212,9 +214,12 @@ function M.start(opts)
           pcall(require("threadops").end_turn)
           -- Cancelled while it ran: its outcome is unknown, so it is reported
           -- failed and never run again (a cut-off replay is not retried).
-          pcall(require("approvals").replayed, job.replay, (not cancelled) and turn.okr == true,
+          local applied = (not cancelled) and turn.okr == true
+          local resumed = applied and job.resume_after == true
+            and require("threadapi").resume_thread(job.replay.thread_id) ~= nil
+          pcall(require("approvals").replayed, job.replay, applied,
             cancelled and "cancelled while applying: outcome unknown" or turn.res,
-            (not cancelled) and job.replay_not_started or nil)
+            (not cancelled) and job.replay_not_started or nil, { resumed = resumed == true })
         elseif not job.workflow_job then
           pcall(bog.save_session)
           pcall(require("threadops").end_turn)
@@ -227,6 +232,18 @@ function M.start(opts)
                                         result = okr and res or tostring(res) })
       else
         proc.sleep(0.1)   -- yields a uv timer: the loop turns, the port answers
+      end
+    end
+    -- Stopping with approved waitpoints still queued (behind another
+    -- thread's parked turn, say): nothing of theirs ran, so each goes back
+    -- to pending for the next serve, rather than staying "applying" under a
+    -- dead owner and being failed as "outcome unknown" (BMUX-235).
+    for i = #queue, 1, -1 do
+      local job = queue[i]
+      if job and job.replay then
+        table.remove(queue, i)
+        pcall(control.forget_job, job.id)
+        pcall(require("approvals").replayed, job.replay, false, nil, "stopping")
       end
     end
     -- Stopping: a thread push still talking to its remote dies with the
@@ -280,6 +297,9 @@ function M.replay(job)
   local perm = require "perm"
   local approvals = require "approvals"
   local run = perm.wrap_run(bog.tools.run, perm.state(), {
+    -- answered here and now: never parked, listed or announced, so the
+    -- inbox shows no approval:new/resolved pair for it (BMUX-235)
+    untracked = true,
     on_ask = function(rec)
       local same = (rec.name or rec.tool) == row.tool
         and approvals.input_hash(rec.name or rec.tool, rec.input) == row.input_hash
@@ -288,7 +308,43 @@ function M.replay(job)
   })
   local result = run(row.tool, row.input)
   if type(result) == "string" and result:find("^Tool error:") then error(result, 0) end
+  -- The turn that parked this call ended at the restart, its tool_use
+  -- answered "[interrupted]". Put the real result there and have the turn
+  -- resumed (BMUX-241), so the model sees what it did.
+  local okS, S = pcall(function() return bog.active_session and bog.active_session() end)
+  if okS and S and M.answer_interrupted(S, row, result) then
+    pcall(bog.save_session)
+    job.resume_after = true
+  end
   return result
+end
+
+-- answer_interrupted(sess, row, result) -> true when the transcript ENDS in
+-- the tool round that holds the parked call (row.tool, input matching
+-- row.input_hash) and its result was "[interrupted]" or still pending: that
+-- result becomes `result`. Anything else (the thread has moved on, the call
+-- is not there) leaves the transcript alone and returns false.
+function M.answer_interrupted(sess, row, result)
+  local msgs = type(sess) == "table" and sess.messages
+  if type(msgs) ~= "table" or #msgs < 2 then return false end
+  local last, prev = msgs[#msgs], msgs[#msgs - 1]
+  if last.role ~= "user" or type(last.content) ~= "table" then return false end
+  if prev.role ~= "assistant" or type(prev.content) ~= "table" then return false end
+  local approvals = require "approvals"
+  local uses = {}
+  for _, b in ipairs(prev.content) do
+    if b.type == "tool_use" and b.id ~= nil then uses[b.id] = b end
+  end
+  for _, b in ipairs(last.content) do
+    local u = b.type == "tool_result" and uses[b.tool_use_id]
+    local interrupted = b.pending or (b.is_error and b.content == "[interrupted]")
+    if u and interrupted and u.name == row.tool
+        and approvals.input_hash(u.name, u.input or {}) == row.input_hash then
+      b.content, b.is_error, b.pending = tostring(result or ""), nil, nil
+      return true
+    end
+  end
+  return false
 end
 
 return M

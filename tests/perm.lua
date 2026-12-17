@@ -148,6 +148,27 @@ do
   ok(perm.outside_workspace(repo .. "/deep/../deep/../secret"), "symlink escape: repeated hops")
   ok(not perm.outside_workspace(repo .. "/deep/../../repo/src/a.lua"), "a climb that lands back in cwd is inside")
   ok(not perm.outside_workspace(repo .. "/insrc/../a.lua"), "an in-tree link's '..' stays inside")
+
+  -- BMUX-240: the inbox's "always" for write (tool_policy.write = allow) covers
+  -- writes inside the workspace and never widens the boundary: a dangling
+  -- leaf link to outside and a '../' climb still ask; a path rule still can.
+  local always = { mode = "smart", approve_all = false, tool_policy = { write = "allow", edit = "allow" }, rules = {} }
+  eq((perm.decide("write", { path = "src/new.txt" }, always)), "allow", "always: an in-workspace write runs")
+  local av, awhy = perm.decide("write", { path = "dangling" }, always)
+  eq(av, "ask", "always: a write through a dangling link to outside still asks")
+  ok(awhy and awhy:find("outside the workspace", 1, true), "always: and says outside the workspace")
+  eq((perm.decide("write", { path = "../outer/abs.txt" }, always)), "ask", "always: a '../' write to outside still asks")
+  eq((perm.decide("edit", { path = base .. "/outer/x" }, always)), "ask", "always: an absolute edit outside still asks")
+  eq((perm.decide("write", { path = outer .. "/abs.txt" },
+    { mode = "smart", tool_policy = { write = "allow" }, rules = { write = { [outer .. "/**"] = "allow" } } })),
+    "allow", "a path rule (not an always) can still allow a named outside path")
+  eq((perm.decide("write", { path = "../outer/abs.txt" }, { mode = "smart", tool_policy = { write = "deny" }, rules = {} })),
+    "deny", "a tool_policy deny still denies outside")
+  -- BMUX-238: the ask names where a write outside the workspace lands
+  local lrec = perm.request("write", { path = "dangling", content = "x\n" })
+  ok(lrec.target and lrec.target:sub(-8) == "/nowhere", "a dangling link's ask carries its resolved target [" .. tostring(lrec.target) .. "]")
+  ok(tostring(lrec.summary):find("-> " .. lrec.target, 1, true), "and its summary shows it")
+  eq(perm.request("write", { path = "src/in.txt", content = "x\n" }).target, nil, "an in-workspace write has no target line")
   ok(perm.outside_workspace(repo .. "/loop/x"), "a symlink loop is treated as outside")
   -- the workspace side resolves the same way: cwd spelled through a link
   uv.fs_symlink(repo, base .. "/alias")

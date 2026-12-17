@@ -62,6 +62,7 @@ write_file(root .. "/script.json", json.encode({
   { tool_use = { id = "toolu_x", name = "write", input = { path = "x.txt", content = "DENIED CONTENT\n" } } },
   { text = "x denied" },
   { tool_use = { id = "toolu_y", name = "write", input = { path = "y.txt", content = "y once\n" } } },
+  { text = "y resumed" },   -- the replayed call's turn resumes with its result (BMUX-241)
   { tool_use = { id = "toolu_z", name = "write", input = { path = "z.txt", content = "z later\n" } } },
   { text = "spare" }, { text = "spare" },
 }))
@@ -210,6 +211,7 @@ local result_ok, err = xpcall(function()
   eq(find(winner, y.id), nil, "nor the winner")
 
   -- ---- 3: decided while no serve was up ------------------------------------------
+  ck(idle(winner, T.id), "the resumed turn ends")
   stop(loser)        -- the winner holds the thread's lease; prompt there
   eq(http(winner, "POST", "/threads/" .. T.id .. "/prompt", { text = "write z" }), 202, "prompt the thread again")
   local z = one_pending(winner, function(it) return it.thread_id == T.id end)

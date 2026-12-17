@@ -217,6 +217,14 @@ function M.request(name, input)
       rec.diff = diff.compute(old, new)
       rec.summary = diff.summary and diff.summary(rec.diff, path or "(no path)") or rec.summary
     end
+    -- Where the write lands, when that is outside the workspace (BMUX-238): a
+    -- dangling link's name or a '../' spelling says nothing about it, and the
+    -- human answering the ask must see the real place.
+    local target = type(path) == "string" and M.outside_workspace(path) and M.target_of(path) or nil
+    if target and target ~= path then
+      rec.target = target
+      rec.summary = tostring(rec.summary or "") .. " -> " .. target
+    end
   end
   return rec
 end
@@ -495,6 +503,18 @@ local function join(p, base)
   return (base or "/") .. "/" .. p
 end
 
+-- target_of(path) -> the absolute path a write to `path` would open (links
+-- followed, '..' climbed from where they lead), or nil on a link loop.
+function M.target_of(path)
+  if type(path) ~= "string" or path == "" then return nil end
+  path = expand_home(path)
+  local okuv, uv = pcall(require, "uv")
+  if not okuv or type(uv) ~= "table" then uv = nil end
+  local cwd = (sys and sys.cwd and sys.cwd()) or "."
+  if cwd:sub(1, 1) ~= "/" then cwd = join(cwd, (uv and uv.cwd and uv.cwd()) or "/") end
+  return resolve(join(path, cwd), uv)
+end
+
 function M.outside_workspace(path)
   if type(path) ~= "string" or path == "" then return false end
   path = expand_home(path)
@@ -541,11 +561,11 @@ function M.guard(name, input, st)
       end
     end
     if M.outside_workspace(subject) and not waived then
-      return "ask", "outside the workspace"
+      return "ask", "outside the workspace", "boundary"
     end
   end
   if M.CWD_TOOLS[name] and M.outside_workspace(subject) and not waived then
-    return "ask", "outside the workspace"
+    return "ask", "outside the workspace", "boundary"
   end
 
   -- the same call, over and over: the model is stuck, and running it again is
@@ -578,12 +598,18 @@ function M.decide(name, input, st)
   end
 
   local rule = M.rule_for(name, input, st.rules or M.rules)
-  local guard, why = M.guard(name, input, st)
+  local guard, why, kind = M.guard(name, input, st)
   -- A rule is an explicit statement about THIS call and outranks a guard's
   -- default -- except that a rule can never soften a deny into an allow when
   -- the guard found credentials, which is the one case worth being rude about.
+  --
+  -- A tool_policy "allow" is the per-tool "always" a human gave in answer to
+  -- one ask (the inbox's always, BMUX-240). It covers that tool inside the
+  -- workspace and never widens the boundary: a write outside it (a '../'
+  -- path, a link whose target is outside) still asks, whatever "always"
+  -- grants are held. Only a rule, which names paths, can allow one.
   local verdict = stricter(rule, explicit)
-  if guard and (not verdict or guard == "deny") then
+  if guard and (not verdict or guard == "deny" or (kind == "boundary" and rule == nil)) then
     verdict = stricter(verdict, guard)
   end
   if not verdict then
@@ -680,7 +706,7 @@ function M.ask_diff(rec)
     end
     rows[#rows + 1] = { tostring(row[1] or " "), text }
   end
-  return { path = rec.path, added = d.added, removed = d.removed, hunk = rows,
+  return { path = rec.path, target = rec.target, added = d.added, removed = d.removed, hunk = rows,
            truncated = #d.hunk > ASK_HUNK_ROWS }
 end
 function M.track(rec, opts)
@@ -766,6 +792,15 @@ function M.wrap_run(run, st, hooks)
     rec.why=why
     -- before_track tags the record (its job, thread, durability, deadline)
     -- before perm.track announces it and writes its waitpoint
+    -- untracked: the caller answers the ask synchronously (a replay of a
+    -- call a human already approved), so it is never parked, listed or
+    -- announced on the bus
+    if hooks.untracked then
+      local asked,ask_error=pcall(hooks.on_ask,rec)
+      if not asked then error(ask_error,0) end
+      if hooks.on_done then hooks.on_done(rec) end
+      return rec.decision=="approve"
+    end
     if hooks.before_track then hooks.before_track(rec) end
     M.track(rec)
     local asked,ask_error=pcall(hooks.on_ask,rec)

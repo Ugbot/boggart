@@ -126,8 +126,9 @@ dot segment gets `400`, never a file or another route.
 - `GET /threads/:id` adds `recent_turns`, the last 20 finished turns, oldest
   first. The newest 10 summaries are also stored on the row
   (`meta.recent_turns`), so after a restart `recent_turns` is rebuilt from
-  them; a thread the previous process stopped in mid-turn gets a `failed`
-  turn whose error says so. The transcript itself is
+  them; a thread whose previous process crashed in mid-turn gets a `failed`
+  turn whose error says so (a clean stop, SIGTERM or `POST /shutdown`,
+  records the turn `cancelled`). The transcript itself is
   `GET /threads/:id/history`.
 
 A turn object is `{id, thread_id, state, queued_at, started_at?, ended_at?, ok?,
@@ -226,13 +227,16 @@ and shows up as the thread's `active_turn`. Its asks resolve headlessly, as a
 ### Approvals
 
 An ask is `{request_id, session, tool, summary, why?, agent_id?, diff?}`. A
-write or edit ask carries `diff: {path, added, removed, hunk, truncated}`, the
-change it would make: `hunk` is a list of `[kind, text]` rows (`kind` is `+`,
+write or edit ask carries `diff: {path, target?, added, removed, hunk,
+truncated}`, the change it would make (`target` is where a write outside the
+workspace really lands, links followed): `hunk` is a list of `[kind, text]` rows (`kind` is `+`,
 `-` or a space for context), at most 40 rows of at most 400 bytes each, with
 `truncated: true` when rows were cut. The `permission:ask` event carries the
 same `diff`. The decision
 `approve` (or `allow`) runs the call. `deny` (or `reject`) refuses it.
-`always` approves it and stops asking for that tool in this serve process. An
+`always` approves it and stops asking for that tool inside the workspace in
+this serve process (outside it, a write still asks, see
+[approvals.md](approvals.md)). An
 ask that belongs to another thread, or that has already been answered, gets
 `404`.
 
@@ -243,8 +247,9 @@ Asks are waitpoints in the store: an ask parked when serve stopped is listed
 again after a restart (`source: "waitpoint"`, `orphaned: true`). Its turn
 ended with the old process; approving it runs the parked call once in the
 thread's worktree, queued like a turn, and the thread's log gets
-`thread:approval_applied {request_id, ok, result}` (the answer is
-`outcome: "queued"`). Denying it writes the denial. It keeps the deadline it
+`thread:approval_applied {request_id, ok, result, resumed}` (the answer is
+`outcome: "queued"`). When the transcript still ends in that call's round,
+its turn is resumed with the result (`resumed: true`, a new queued turn). Denying it writes the denial. It keeps the deadline it
 was parked with and expires past it. When several serves share one
 `BOGGART_HOME`, an ask belongs to the serve that parked it while that serve
 runs: another serve does not list it and answers `409 stale_request` to a

@@ -25,10 +25,15 @@ and an ask parked before a restart take allow or deny.
 
 - `source: "serve"`: an ask parked by this serve process, from a thread turn,
   a plain serve job (`POST /prompt`), or anything else that parked through
-  perm. `id` is its `request_id`. `always` also sets the tool to allow for the
-  rest of this process, across every thread it serves (it is not persisted).
-  One `always` on a `bash` ask lets every later `bash` call of that serve run
-  unasked, so clients should confirm it before sending it.
+  perm. `id` is its `request_id`. `always` runs the call it answers and also
+  sets the tool to allow for the rest of this process, across every thread it
+  serves (it is not persisted). One `always` on a `bash` ask lets every later
+  `bash` call of that serve run unasked, so clients should confirm it before
+  sending it. `always` never widens the workspace: a write, edit or ship verb
+  outside it (a `../` path, a link whose target is outside) still asks,
+  whatever `always` grants are held; only a path rule in `permissions.lua` can
+  allow one. The ask's `summary` and `diff.target` name where such a write
+  lands.
 - `source: "fleet"`: a Fleet agent (`fleet.lua` roster, bmux-launched agents
   included) waiting for approval. The decision goes to the agent's own
   `approve` capability; `thread_id` is set when the agent's session belongs to
@@ -108,10 +113,17 @@ The turn that parked an orphan ended with its process, so:
   serve) before the job is queued, so a replay whose serve dies mid-run is
   reported as outcome unknown by the next serve to see it and never run twice;
   a replay cancelled while it ran is reported the same way. The thread's log
-  gets `thread:approval_applied`. A replay that never started (the thread is
-  leased by another live process, or the job was cancelled while queued) puts
-  the row back to pending, owned by whoever parked it, and logs
-  `thread:approval_deferred`: the ask is listed again rather than lost.
+  gets `thread:approval_applied {request_id, ok, result, resumed, note?}`.
+  When the thread's transcript still ends in the round that made the call
+  (its result was recorded `[interrupted]` at the restart), the real result
+  takes that place and the turn is queued again with no new prompt
+  (`resumed: true`), so the model sees what it did and goes on, as after a
+  live approval. Otherwise `note` says the turn ended at the restart and
+  needs a new prompt. A replay that never started (the thread is leased by
+  another live process, the job was cancelled while queued, or serve stopped
+  with it still queued) puts the row back to pending, owned by whoever
+  parked it, and logs `thread:approval_deferred`: the ask is listed again
+  rather than lost.
 - denying it deletes the row and writes the denial to the thread's log.
 - a process with no serve loop (a script, or a TUI or Studio surface that
   calls `approvals.decide` against the store) cannot run the call, so it

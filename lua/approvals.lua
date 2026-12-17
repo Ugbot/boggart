@@ -427,7 +427,7 @@ end
 -- so the ask goes back to pending, owned by whoever parked it, and is listed
 -- again. Otherwise the claim is removed (only if it is still ours) and the
 -- outcome is written to the thread.
-function M.replayed(row, okr, result, not_started)
+function M.replayed(row, okr, result, not_started, extra)
   local id = row.request_id
   if not_started then
     local back = revise(row, { state = "pending", decision = false, owner = row.parked_by or false,
@@ -441,8 +441,15 @@ function M.replayed(row, okr, result, not_started)
   end
   wp.cas(id, row._raw, nil)
   if row.thread_id then
+    -- resumed: the turn the restart cut off was queued again with this
+    -- result in its transcript (BMUX-241); otherwise the result is only
+    -- here, and the note says the turn needs a new prompt
+    local resumed = type(extra) == "table" and extra.resumed == true
     emit("thread:approval_applied", { thread_id = row.thread_id, request_id = id,
-      tool = row.tool, ok = okr == true, result = tostring(result or ""):sub(1, 4000) })
+      tool = row.tool, ok = okr == true, result = tostring(result or ""):sub(1, 4000),
+      resumed = resumed,
+      note = (okr == true and not resumed)
+        and "the turn that asked ended at the restart; send a new prompt to continue" or nil })
   end
 end
 
@@ -456,13 +463,18 @@ function M.decide(id, decision)
   local rec = P.pending[id]
   if rec then
     if rec.decision ~= nil then return nil, "stale_request", "approval " .. id .. " was already decided" end
+    local okr, why = P.resolve(id, d == "deny" and "reject" or "approve")
+    if not okr then return nil, "stale_request", tostring(why) end
+    -- The grant follows a successful resolve, never precedes it (BMUX-235):
+    -- an ask that went stale meanwhile grants nothing. It answers this call
+    -- (invoke tolerates a tool_policy that only widened while the call
+    -- waited, BMUX-240) and covers this tool's later calls inside the
+    -- workspace; outside it they still ask (perm.decide).
     if d == "always" then
       local st = P.state()
       st.tool_policy = st.tool_policy or {}
       st.tool_policy[rec.name or rec.tool] = "allow"
     end
-    local okr, why = P.resolve(id, d == "deny" and "reject" or "approve")
-    if not okr then return nil, "stale_request", tostring(why) end
     local tid = rec.thread_id or thread_of_session(rec.session)
     if tid then
       emit("thread:approval_decided", { thread_id = tid, request_id = id,

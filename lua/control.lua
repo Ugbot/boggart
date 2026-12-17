@@ -309,7 +309,8 @@ function M.enqueue_prompt(text, source, opts)
   local id = tostring(os.time()) .. "-" .. tostring(math.random(1e6))
   local sid = opts.sid ~= nil and tostring(opts.sid) or nil
   bog.events.emit("serve:prompt", deferred.attach({ id = id, text = text, source = source or "http",
-    sid = sid, thread_id = opts.thread_id, approvals = opts.approvals }, client_binding))
+    sid = sid, thread_id = opts.thread_id, approvals = opts.approvals,
+    resume = opts.resume == true or nil }, client_binding))
   return id
 end
 

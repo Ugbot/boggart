@@ -66,6 +66,7 @@ write_file(root .. "/script.json", json.encode({
   { tool_use = { id = "toolu_a", name = "write", input = { path = "denied.txt", content = "a\n" } } },
   { text = "a denied" },
   { tool_use = { id = "toolu_b", name = "write", input = { path = "b.txt", content = "b survives\n" } } },
+  { text = "b resumed" },   -- the replayed call's turn resumes with its result (BMUX-241)
   { tool_use = { id = "toolu_c", name = "write", input = { path = "c.txt", content = "c\n" } } },
   { text = "c gave up" },
   { tool_use = { id = "toolu_d", name = "write", input = { path = "d.txt", content = "d\n" } } },

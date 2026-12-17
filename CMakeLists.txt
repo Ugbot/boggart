@@ -1709,6 +1709,16 @@ if(NOT WIN32)
       $<TARGET_FILE:boggart> --eval tests/serve_two_inbox.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(serve_two_inbox PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+  # the inbox's security and resume edges: "always" for write never widens
+  # the workspace (a dangling link or '../' write still asks), an ask approved
+  # after a restart resumes its turn, a queued replay survives a stop
+  # (BMUX-240, BMUX-241, BMUX-235, BMUX-238)
+  add_test(NAME serve_inbox_security
+    COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
+      BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+      $<TARGET_FILE:boggart> --eval tests/serve_inbox_security.lua
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(serve_inbox_security PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 240)
   # serve ignores the persisted interactive mode; POST /permissions stays in
   # the process (BSWARM-29)
   add_test(NAME serve_perm_mode

@@ -396,6 +396,25 @@ function M.prompt_thread(row, text, opts)
   return ok({ accepted = true, id = jid, turn = turn_view(t), thread_id = row.id }, 202)
 end
 
+-- resume_thread(tid) -> job id | nil, code. Continue a thread's turn with no
+-- new prompt (BMUX-241): queued after an ask parked before a restart was
+-- approved and its call ran, once that call's result has replaced the
+-- "[interrupted]" answer in the transcript. The model then sees the result
+-- and goes on, as it would have after a live approval. Asks it makes park.
+function M.resume_thread(tid)
+  local row = TS().get(tid)
+  if not row then return nil, "not_found" end
+  if row.state == "archived" or row.state == "removed" then return nil, "conflict" end
+  if active[tid] then return nil, "turn_active" end
+  if not control then return nil, "unavailable" end
+  local jid = control.enqueue_prompt("(continued after an approval)", "approvals",
+    { thread_id = tid, approvals = "park", resume = true })
+  local t = { id = jid, thread_id = tid, state = "queued", queued_at = os.time(), resumed = true }
+  active[tid], turns_by_job[jid] = t, t
+  record(tid, "thread:turn_queued", { thread_id = tid, turn = turn_view(t), resumed = true })
+  return jid
+end
+
 local function on_running(_, ev)
   if type(ev) ~= "table" then return end
   running_job = ev.id
