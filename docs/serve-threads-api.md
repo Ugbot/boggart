@@ -426,9 +426,14 @@ still `git show refs/boggart/<id>/final:<path>`. The checkpoint follows
 the repo ignores) are not in it and are deleted with the worktree without a
 refusal. It then removes the worktree,
 keeps the branch unless `?delete_branch=1` (`git branch -d`; `-D` when forced
-or when every commit is on a remote), drops the thread's hidden
-`refs/boggart/<id>/turn-<n>` refs and marks the row `removed`. Deleting an
-already removed thread returns it unchanged.
+or when every commit is on a remote), drops the thread's
+`refs/boggart/<id>/turn-<n>` refs and marks the row `removed`. The
+`refs/boggart/<id>/pre-revert-<k>` refs hold what a revert dropped (unpushed
+commits, uncommitted files) and are the only way back to it, so they are kept
+too unless `?discard=1`. The `final` checkpoint is always kept. Deleting an
+already removed thread returns it unchanged; with `?discard=1` it also drops
+any pre-revert refs left (the `final` checkpoint stays until gc collapses the
+thread's refs into `refs/boggart/archive/<id>`).
 
 ### After landing, gc (BMUX-151)
 

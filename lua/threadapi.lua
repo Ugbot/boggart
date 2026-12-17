@@ -255,14 +255,14 @@ local function refresh_dirty(id)
     .. (os_ and (os_.files .. ":" .. os_.added .. ":" .. os_.removed) or "-")
   sched.add("threadapi:dirty:" .. id .. ":" .. dirty_seq, coroutine.create(function()
     local okr, r = pcall(proc.run, { argv = { "git", "--no-optional-locks", "-C", row.cwd, "status",
-      "--porcelain", "-z", "--untracked-files=all" }, timeout_s = 30 })
+      "--porcelain", "-z", "--untracked-files=all" }, timeout_s = 30, env = require("ship").git_env() })
     if okr and type(r) == "table" and r.code == 0 then
       local n = 0
       for _ in (r.out or ""):gmatch("[^%z]+") do n = n + 1 end
       dirty[id] = { dirty = n > 0, files = n, at = os.time() }
     end
     local base = row.base_sha or row.base or "HEAD"
-    local okd, d = pcall(proc.run, { cmd = diff_script(base), cwd = row.cwd, timeout_s = 60 })
+    local okd, d = pcall(proc.run, { cmd = diff_script(base), cwd = row.cwd, timeout_s = 60, env = require("ship").git_env() })
     if okd and type(d) == "table" and d.code == 0 then
       local sum = parse_diff_summary(d.out)
       if sum then
@@ -710,11 +710,17 @@ local function routes(C)
     local row, e1, e2, e3 = load(raw)
     if not row then return e1, e2, e3 end
     local q = query(req)
-    if row.state == "removed" then return ok({ api = M.API, thread = view(row) }) end
+    local discard = q.discard == "1" or q.discard == "true"
+    if row.state == "removed" then
+      -- a removed thread may still hold pre-revert refs; ?discard=1 drops
+      -- them. The final checkpoint stays (gc collapses it into the archive ref)
+      if discard and row.managed and row.repo then pcall(T().drop_refs, row.repo, row.id, { keep_final = true }) end
+      return ok({ api = M.API, thread = view(row) })
+    end
     if active[row.id] then return err(409, "turn_active", "a turn is " .. active[row.id].state .. " in this thread") end
     if op_of[row.id] then return err(409, "busy", "a " .. op_of[row.id].kind .. " is running for this thread") end
     local function flag(v) return v == "1" or v == "true" end
-    local opts = { discard = flag(q.discard), force = flag(q.force), delete_branch = flag(q.delete_branch),
+    local opts = { discard = discard, force = flag(q.force), delete_branch = flag(q.delete_branch),
       pid = require("uv").os_getpid() }
     -- the refusals first (a dry run deletes nothing), so a refused DELETE
     -- leaves the thread bound as it was
@@ -733,8 +739,12 @@ local function routes(C)
       return err(status, code == "outside" and "forbidden" or code, tostring(why), code == "outside" and { reason = "outside" } or nil)
     end
     local report = type(code) == "table" and code or {}
-    -- the hidden turn refs go with the worktree; the branch stays
-    if row.managed and row.repo then pcall(T().drop_refs, row.repo, row.id) end
+    -- the turn-N refs go with the worktree; the pre-revert-K refs (what a
+    -- revert dropped) stay unless ?discard=1; the final checkpoint (BMUX-139)
+    -- always stays; the branch stays unless ?delete_branch=1
+    if row.managed and row.repo then
+      pcall(T().drop_refs, row.repo, row.id, { keep_pre_revert = not discard, keep_final = true })
+    end
     dirty[row.id], diffsum[row.id] = nil, nil
     bog.events.emit("thread:removed", { thread_id = row.id,
       branch_kept = (not report.branch_deleted) and row.branch or nil,
@@ -742,9 +752,10 @@ local function routes(C)
     bog.events.emit("thread:updated", { thread = T().public(new) })
     return ok({ api = M.API, thread = view(new), checkpoint = report.checkpoint or json.null,
       branch_deleted = report.branch_deleted == true })
-  end, "remove a thread's worktree after a final checkpoint (refs/boggart/<id>/final); the branch is kept "
-    .. "unless ?delete_branch=1. 409 dirty unless ?discard=1, 409 unpushed unless ?force=1, 409 in_use while "
-    .. "another process drives it, 403 when the worktree is outside $BOGGART_HOME/worktrees")
+  end, "remove a thread's worktree after a final checkpoint (refs/boggart/<id>/final, always kept); the branch is "
+    .. "kept unless ?delete_branch=1, the pre-revert refs unless ?discard=1. 409 dirty unless ?discard=1, 409 "
+    .. "unpushed unless ?force=1, 409 in_use while another process drives it, 403 when the worktree is outside "
+    .. "$BOGGART_HOME/worktrees")
 
   R("POST", "/threads/([^/]+)/prompt", function(req, raw)
     local row, e1, e2, e3 = load(raw)

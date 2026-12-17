@@ -89,11 +89,12 @@ local function stop_serve()
 end
 
 local starts = 0
+local serve_extra = ""   -- extra environment for the next serve start
 local function start_serve()
   starts = starts + 1
   out = root .. "/serve" .. starts .. ".log"
-  local p = io.popen(string.format("(cd %q && exec %s %q serve --port 0 --model claude-test-local >>%q 2>&1 </dev/null) & echo $!",
-    root, env, bin, out), "r")
+  local p = io.popen(string.format("(cd %q && exec %s %s %q serve --port 0 --model claude-test-local >>%q 2>&1 </dev/null) & echo $!",
+    root, env, serve_extra, bin, out), "r")
   pid = tonumber(p:read("l")); p:close()
   local waited = 0
   base, token = nil, nil
@@ -244,6 +245,20 @@ local result_ok, err = xpcall(function()
   ev = store_eval(string.format("local r = ts.get(%q); local m = r.meta or {}; m.runjob = nil\n"
     .. "ts.set(%q, { state = 'idle', meta = m })", id, id))
   ck(ev:find("eval-ok", 1, true), "that process let go [" .. oneline(ev) .. "]")
+  -- From here the serve runs with GIT_WORK_TREE pointing at an unrelated
+  -- directory, as when it is started from a git hook or a shell that set it.
+  -- No git step of a revert may act on it: an inherited GIT_WORK_TREE made
+  -- reset --hard and clean -fd run there (BMUX-237, BMUX-130). GIT_DIR is
+  -- covered in tests/threadops.lua.
+  local victim = root .. "/victim"
+  sh("git init -q -b main " .. q(victim))
+  write_file(victim .. "/tracked.txt", "victim\n")
+  sh("git -C " .. q(victim) .. " -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false add -A")
+  sh("git -C " .. q(victim) .. " -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m v")
+  write_file(victim .. "/keep.txt", "precious\n")
+  write_file(victim .. "/tracked.txt", "victim, edited\n")
+  local victim_head = sh("git -C " .. q(victim) .. " rev-parse HEAD")
+  serve_extra = string.format("GIT_WORK_TREE=%q", victim)
   if not start_serve() then return end
   s, b = http("GET", "/threads/" .. id .. "/turns")
   eq(s == 200 and #b.turns, 5, "turns 0..4 survive the restart")
@@ -273,6 +288,15 @@ local result_ok, err = xpcall(function()
   eq(read_file(A.cwd .. "/n1.txt"), "first\n", "turn 1's file stays")
   eq(read_file(A.cwd .. "/n2.txt"), nil, "turn 2's file is gone")
   eq(read_file(A.cwd .. "/n3.txt"), nil, "turn 3's file is gone")
+  -- the serve's GIT_DIR / GIT_WORK_TREE were not followed
+  eq(read_file(victim .. "/keep.txt"), "precious\n", "the other repository's untracked file is kept")
+  eq(read_file(victim .. "/tracked.txt"), "victim, edited\n", "its uncommitted edit is kept")
+  eq(read_file(victim .. "/a.txt"), nil, "the thread's files were not written there")
+  eq(read_file(victim .. "/n1.txt"), nil, "nor turn 1's file")
+  eq(sh("git -C " .. q(victim) .. " rev-parse HEAD"), victim_head, "its HEAD did not move")
+  eq(sh("git -C " .. q(victim) .. " for-each-ref refs/boggart/"), "", "no boggart ref was written there")
+  ck(sh("git -C " .. q(A.cwd) .. " for-each-ref refs/boggart/" .. id .. "/pre-revert-1") ~= "",
+    "the pre-revert ref is in the thread's repository")
   s, b = http("GET", "/threads/" .. id .. "/history")
   local hist = json.encode(type(b) == "table" and b.items or {})
   ck(hist:find("make n1", 1, true) and hist:find("made n1", 1, true), "turn 1 stays in the history")
@@ -304,6 +328,24 @@ local result_ok, err = xpcall(function()
   local have = {}
   for _, r in ipairs(type(b) == "table" and b.routes or {}) do have[r.method .. " " .. r.path] = true end
   for _, n in ipairs(need) do ck(have[n], "/routes lists " .. n) end
+
+  -- ---- DELETE keeps what a revert dropped unless ?discard=1 --------------------------------
+  local GA = "git -C " .. q(A.cwd) .. " -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "
+  sh(GA .. "add -A"); sh(GA .. "commit -q -m 'keep n1'")
+  local refs = function() return sh("git -C " .. q(repo) .. " for-each-ref --format='%(refname)' refs/boggart/" .. id .. "/") end
+  ck(refs():find("/turn%-1\n") and refs():find("/pre%-revert%-1\n"), "turn and pre-revert refs before DELETE [" .. oneline(refs()) .. "]")
+  -- 'keep n1' is on no remote: BMUX-139's removal refuses that without ?force=1
+  s, b = http("DELETE", "/threads/" .. id)
+  eq(s, 409, "DELETE with an unpushed commit is refused [" .. oneline(type(b) == "table" and json.encode(b) or b) .. "]")
+  s, b = http("DELETE", "/threads/" .. id .. "?force=1")
+  eq(s, 200, "DELETE ?force=1 of a clean thread [" .. oneline(type(b) == "table" and json.encode(b) or b) .. "]")
+  eq(type(b) == "table" and b.thread and b.thread.state, "removed", "the thread is removed")
+  ck(not refs():find("/turn%-"), "its turn refs are gone [" .. oneline(refs()) .. "]")
+  ck(refs():find("/pre%-revert%-1\n"), "its pre-revert ref is kept: what the revert dropped stays reachable")
+  s, b = http("DELETE", "/threads/" .. id .. "?discard=1")
+  eq(s, 200, "DELETE ?discard=1 of the removed thread")
+  ck(not refs():find("/pre%-revert%-"), "drops the pre-revert refs left [" .. oneline(refs()) .. "]")
+  eq(refs(), "refs/boggart/" .. id .. "/final\n", "and keeps only the final checkpoint of the removal (BMUX-139)")
 end, debug.traceback)
 
 stop_serve()

@@ -387,6 +387,13 @@ for _ in range(4):
   ck(rc == 4 and e:find("--yes", 1, true), "revert with no terminal and no --yes -> 4 [" .. oneline(out .. e) .. "]")
   rc, j = cli_json("turns " .. B.id)
   ck(rc == 0 and j and #(j.turns or {}) == 3, "and nothing was reverted")
+  -- off a terminal (stdin is not a TTY here) revert needs --yes, as commit
+  -- and push do: an agent calling the CLI cannot drop work by itself (BMUX-237)
+  local b_before = read_file(B.cwd .. "/b.txt")
+  rc, out, e = cli("revert " .. B.id .. " --turn 0 --force")
+  eq(rc, 4, "revert without --yes off a terminal is refused with 428 -> 4 [" .. oneline(out .. e) .. "]")
+  ck(e:find("--yes", 1, true), "and says how to confirm")
+  ck(b_before ~= nil and read_file(B.cwd .. "/b.txt") == b_before, "and nothing moved")
   rc, out, e = cli("revert " .. B.id .. " --turn 0 --yes")
   ck(rc == 0 and out:find("reverted " .. B.id .. " to turn 0", 1, true), "revert --turn 0 --yes [" .. oneline(out .. e) .. "]")
   ck(e:find("pre-revert", 1, true), "it names the pre-revert ref")

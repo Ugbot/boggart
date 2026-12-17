@@ -45,7 +45,9 @@ function M.run_git(dir, args, timeout_s, net)
   local argv = { "git" }
   for _, v in ipairs(args) do argv[#argv + 1] = v end
   local timeout = tonumber(timeout_s) or M.TIMEOUT_S
-  local spec = { argv = argv, cwd = dir, timeout_s = timeout }
+  -- never the serve's GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE: a child that
+  -- inherits them acts on another repository (BMUX-130, BMUX-237)
+  local spec = { argv = argv, cwd = dir, timeout_s = timeout, env = M.git_env() }
   if net then spec.env, spec.tag = M.net_env(dir), net.tag end
   local okp, r = pcall(require("proc").run, spec)
   if not okp then return nil, "git could not start: " .. tostring(r) end
@@ -65,13 +67,9 @@ M.REDIRECT_VARS = { "GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE", "GIT_OBJECT_DI
   "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE" }
 M.SSH_CONNECT_TIMEOUT_S = 15
 
--- The environment a network git child gets: ours, minus the redirecting
--- variables, and unable to prompt. proc already starts it in its own session
--- with stdin closed, so there is no terminal to ask on; on top of that git
--- may not prompt for HTTPS credentials (GIT_TERMINAL_PROMPT=0) and ssh runs in
--- BatchMode with a connect timeout, unless the user chose an ssh command
--- (GIT_SSH_COMMAND, GIT_SSH or core.sshCommand), which is then left alone.
-function M.net_env(dir)
+-- The environment every local git child gets: ours, minus the redirecting
+-- variables. proc.run with an env passes exactly this, nothing inherited.
+function M.git_env()
   local env = {}
   local okuv, t = pcall(require("uv").os_environ)
   if okuv and type(t) == "table" then
@@ -80,6 +78,17 @@ function M.net_env(dir)
     end
   end
   for _, k in ipairs(M.REDIRECT_VARS) do env[k] = nil end
+  return env
+end
+
+-- The environment a network git child gets: ours, minus the redirecting
+-- variables, and unable to prompt. proc already starts it in its own session
+-- with stdin closed, so there is no terminal to ask on; on top of that git
+-- may not prompt for HTTPS credentials (GIT_TERMINAL_PROMPT=0) and ssh runs in
+-- BatchMode with a connect timeout, unless the user chose an ssh command
+-- (GIT_SSH_COMMAND, GIT_SSH or core.sshCommand), which is then left alone.
+function M.net_env(dir)
+  local env = M.git_env()
   env.GIT_TERMINAL_PROMPT = "0"
   local chosen = (env.GIT_SSH_COMMAND or "") ~= "" or (env.GIT_SSH or "") ~= ""
   if not chosen and dir then

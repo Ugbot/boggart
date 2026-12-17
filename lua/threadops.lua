@@ -351,20 +351,17 @@ M.PRE_REVERT_KEEP = 5         -- pre-revert-<k> refs kept per thread; older ones
 
 local run_verb                -- defined with commit and push below
 
+-- every revert git step gets a scrubbed environment (ship.git_env: no
+-- GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, ...), or a serve started with one of
+-- them set would reset and clean another directory (BMUX-237, BMUX-130)
 local function rgit(cwd, args, env)
-  local ship = require("ship")
-  if not env then
-    local out, code = ship.run_git(cwd, args, M.REVERT_GIT_TIMEOUT_S)
-    if out == nil then return nil, code end
-    if code ~= 0 then return nil, (out ~= "" and out or ("git exited " .. tostring(code))) end
-    return (out:gsub("%s+$", ""))
-  end
   local argv = { "git" }
   for _, v in ipairs(args) do argv[#argv + 1] = v end
+  env = env or require("ship").git_env()
   local okp, r = pcall(require("proc").run, { argv = argv, cwd = cwd, env = env, timeout_s = M.REVERT_GIT_TIMEOUT_S })
   if not okp then return nil, "git could not start: " .. tostring(r) end
   if r.timed_out then return nil, "git " .. tostring(args[1]) .. " timed out (killed)" end
-  if r.code ~= 0 then return nil, (r.out ~= "" and r.out or ("git exited " .. tostring(r.code))) end
+  if r.code ~= 0 then return nil, ((r.out or "") ~= "" and r.out or ("git exited " .. tostring(r.code))) end
   return ((r.out or ""):gsub("%s+$", ""))
 end
 
@@ -378,14 +375,7 @@ local function snapshot_async(cwd)
   snap_seq = snap_seq + 1
   local idx = gitpath .. "-" .. tostring(uv.os_getpid()) .. "-" .. snap_seq
   os.remove(idx)
-  local env = {}
-  local okuv, t = pcall(uv.os_environ)
-  if okuv and type(t) == "table" then
-    for k, v in pairs(t) do
-      if type(k) == "string" and k ~= "" and not k:find("[=%z]") then env[k] = tostring(v) end
-    end
-  end
-  for _, k in ipairs(require("ship").REDIRECT_VARS) do env[k] = nil end
+  local env = require("ship").git_env()
   env.GIT_INDEX_FILE = idx
   local tree, why
   local head = rgit(cwd, { "rev-parse", "--verify", "-q", "HEAD" })
@@ -433,14 +423,22 @@ function M.prune_pre_revert(cwd, id, keep)
   return dropped
 end
 
--- drop_refs(repo, id): every refs/boggart/<id>/ ref (turns, pre-revert), for a
--- thread that is removed
-function M.drop_refs(repo, id)
+-- drop_refs(repo, id, {keep_pre_revert?}): the refs/boggart/<id>/ refs of a
+-- thread that is removed. The turn-N refs always go. The pre-revert-<k> refs
+-- are the only way back to what a revert dropped (unpushed commits,
+-- uncommitted files), so with keep_pre_revert they stay; only an explicit
+-- discard drops them. keep_final keeps refs/boggart/<id>/final, the removal's
+-- checkpoint (BMUX-139); gc collapses it into refs/boggart/archive/<id>.
+function M.drop_refs(repo, id, opts)
   if type(id) ~= "string" or not id:match("^[%w][%w._-]*$") then return 0 end
+  local keep = type(opts) == "table" and opts.keep_pre_revert
+  local keep_final = type(opts) == "table" and opts.keep_final
   local out = git1(repo, { "for-each-ref", "--format=%(refname)", "refs/boggart/" .. id .. "/" }) or ""
   local n = 0
   for ref in out:gmatch("[^\n]+") do
-    if git1(repo, { "update-ref", "-d", ref }) then n = n + 1 end
+    if not (keep and ref:match("/pre%-revert%-%d+$")) and not (keep_final and ref:match("/final$")) then
+      if git1(repo, { "update-ref", "-d", ref }) then n = n + 1 end
+    end
   end
   return n
 end

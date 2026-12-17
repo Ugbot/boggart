@@ -64,7 +64,7 @@ commands:
   turns <id>                the per-turn checkpoints (turn 0 is the start)
   revert <id> --turn N      files and conversation back to the end of turn N
                             (--force drops unpushed commits; asks first on a
-                            terminal; with no terminal it needs --yes)
+                            terminal; off a terminal it needs --yes)
   resume <id>               pick the thread back up (unarchive, resume its
                             session, enter its worktree)
   history <id>              the transcript (--limit N, --before INDEX)
@@ -98,7 +98,8 @@ options:
   --token TOKEN             bearer token for --url
   --local                   run in this process even if a serve is running
   --approvals park|headless how a turn's gated tool calls are answered
-  --yes                     a person has said yes: commit/push/pr skip the 428 ask
+  --yes                     a person has said yes: commit/push/pr/revert skip the
+                            428 ask
   --detach                  prompt/commit/push/pr: return once accepted (needs a
                             running serve)
 
