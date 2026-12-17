@@ -22,7 +22,7 @@ local json = require("json")
 local uv = require("uv")
 local M = {}
 
-M.STATES = { "draft", "running", "idle", "waiting", "done", "archived", "removed" }
+M.STATES = { "draft", "running", "idle", "waiting", "done", "archived", "removed", "landed" }
 local VALID_STATE = {}
 for _, s in ipairs(M.STATES) do VALID_STATE[s] = true end
 

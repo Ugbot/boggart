@@ -75,6 +75,11 @@ commands:
                             it, when dirty (--discard throws
                             away uncommitted changes), or with commits on no
                             remote (--force)
+  cleanup <id>              after landing: remove worktree and branch, keep one
+                            archive ref (--dry-run, --fetch, --discard)
+  gc                        clean up landed threads and job worktrees idle for
+                            --older-than DAYS (default 7); --dry-run, --fetch,
+                            --orphans (delete unclaimed dirs under worktrees/)
   pr <id>                   push the branch and open a pull request with gh
                             (--title T, --body B|- (stdin), --base REF,
                             --remote R; --yes as for commit)
@@ -102,9 +107,10 @@ local VALUE = { view = true, repo = true, state = true, limit = true, project = 
   title = true, base = true, branch = true, model = true, prompt = true, file = true,
   turn = true, ["max-bytes"] = true, message = true, m = true, remote = true,
   before = true, since = true, socket = true, url = true, token = true, approvals = true,
-  body = true }
+  body = true, ["older-than"] = true }
 local FLAG = { json = true, stat = true, ["local"] = true, yes = true, y = true,
-  detach = true, discard = true, help = true, h = true, force = true, ["delete-branch"] = true }
+  detach = true, discard = true, help = true, h = true, force = true, ["delete-branch"] = true,
+  ["dry-run"] = true, orphans = true, fetch = true }
 
 function M.parse(args)
   local o, pos = {}, {}
@@ -695,6 +701,27 @@ function C.prompt(ctx, pos)
   return run_prompt(ctx, id, text)
 end
 
+-- wait_op: poll an op at `oppath(op)` until it ends. The wait has a deadline
+-- (BOGGART_THREAD_OP_WAIT, as for commit and push): an op that does not end
+-- in time keeps running in the serve and the CLI exits 1 saying so.
+local function wait_op(ctx, op, oppath, what)
+  local wait_s = tonumber(os.getenv("BOGGART_THREAD_OP_WAIT")) or M.OP_WAIT
+  local deadline = os.time() + wait_s
+  while op.state == "running" do
+    if os.time() >= deadline then
+      local msg = string.format("the %s (%s) did not finish within %ds; it is still running in the serve",
+        what, tostring(op.id), wait_s)
+      if ctx.o.json then emit_json({ error = msg, code = "timeout", op = op }) else errw("boggart thread: " .. msg .. "\n") end
+      return nil, M.EXIT.failed
+    end
+    sleep(0.3)
+    local b, c2 = api(ctx, "GET", oppath(op), nil, 200)
+    if not b then return nil, c2 end
+    op = b.op
+  end
+  return op
+end
+
 function C.new(ctx, pos)
   local o = ctx.o
   local b = { title = o.title or pos[1], base = o.base, branch = o.branch, model = o.model }
@@ -1005,6 +1032,63 @@ function C.remove(ctx, pos)
   return 0
 end
 C.rm = C.remove
+
+-- POST, then wait for the op at `oppath(op)` (wait_op above).
+local function post_and_wait(ctx, path, body, oppath, what)
+  local dec, code, status, refused = api(ctx, "POST", path, body, 202)
+  if not dec then return nil, code, refused end
+  return wait_op(ctx, dec.op, oppath, what or "operation")
+end
+
+function C.cleanup(ctx, pos)
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local o = ctx.o
+  local op, code = post_and_wait(ctx, "/threads/" .. esc(id) .. "/cleanup",
+    { dry_run = o["dry-run"] or nil, fetch = o.fetch or nil, discard = o.discard or nil },
+    function(x) return "/threads/" .. esc(id) .. "/ops/" .. esc(x.id) end, "cleanup")
+  if not op then return code end
+  if o.json then emit_json({ op = op })
+  elseif op.state == "done" then
+    local r = type(op.result) == "table" and op.result or {}
+    local l = type(r.landed) == "table" and r.landed or {}
+    out(string.format("%s %s (landed: %s into %s)\n", id, r.dry_run and "would be cleaned up" or "cleaned up",
+      tostring(l.how), tostring(l.into)))
+  else
+    errw("boggart thread: cleanup refused: " .. tostring(op.error) .. "\n")
+  end
+  if op.state == "done" then return 0 end
+  return (op.code == "conflict" or op.code == "busy") and M.EXIT.conflict
+    or op.code == "forbidden" and M.EXIT.refused or M.EXIT.failed
+end
+
+function C.gc(ctx, pos)
+  local o = ctx.o
+  local days
+  if o["older-than"] then
+    days = tonumber((tostring(o["older-than"]):gsub("d$", "")))
+    if not days or days < 0 then errw("boggart thread gc: --older-than takes days (7 or 7d)\n"); return M.EXIT.usage end
+  end
+  local op, code = post_and_wait(ctx, "/threads/gc", { older_than_days = days, dry_run = o["dry-run"] or nil,
+    fetch = o.fetch or nil, discard = o.discard or nil, orphans = o.orphans or nil },
+    function(x) return "/threads/gc/" .. esc(x.id) end, "gc")
+  if not op then return code end
+  if o.json then emit_json({ op = op }); return op.state == "done" and 0 or M.EXIT.failed end
+  if op.state ~= "done" then errw("boggart thread: gc failed: " .. tostring(op.error) .. "\n"); return M.EXIT.failed end
+  local r = op.result
+  local verb = r.dry_run and "would clean" or "cleaned"
+  for _, t in ipairs(r.cleaned or {}) do out(string.format("%s %s %s (landed: %s)\n", verb, t.id, tostring(t.branch), tostring(t.how))) end
+  for _, t in ipairs(r.removed or {}) do
+    out(string.format("%s %s %s (old job worktree%s)\n", r.dry_run and "would remove" or "removed", t.id,
+      tostring(t.branch), t.branch_deleted and ", empty branch deleted" or ", branch kept"))
+  end
+  for _, t in ipairs(r.kept or {}) do out(string.format("kept %s %s: %s\n", t.id, tostring(t.branch), tostring(t.why))) end
+  for _, d in ipairs(r.orphans or {}) do
+    out(string.format("orphan %s (%s KiB%s)\n", d.path, tostring(d.kb), d.registered and ", registered with git" or ""))
+  end
+  out(string.format("worktrees: %s KiB before, %s KiB after; refs collapsed: %d\n", tostring(r.disk_before_kb),
+    tostring(r.disk_after_kb), r.refs_collapsed or 0))
+  return 0
+end
 
 -- pr: POST /threads/:id/pr, which pushes the branch and runs `gh pr create`
 -- in the serve; confirm semantics as commit and push (428 -> --yes).

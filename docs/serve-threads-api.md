@@ -147,6 +147,9 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | GET | `/threads/:id` | | 200 `{api, thread}` |
 | PATCH | `/threads/:id` | `{title?, pinned?, settled?, archived?}` | 200 `{api, thread}` |
 | DELETE | `/threads/:id` | `?discard=1&force=1&delete_branch=1` | 200 `{api, thread, checkpoint, branch_deleted}` (state `removed`) |
+| POST | `/threads/:id/cleanup` | `{gh?, fetch?, discard?, dry_run?}` | 202 `{accepted, op}`; the op fails `conflict` unless the thread landed |
+| POST | `/threads/gc` | `{older_than_days?, dry_run?, gh?, fetch?, discard?, orphans?}` | 202 `{accepted, op}` |
+| GET | `/threads/gc/:op` | | 200 `{api, op}` (the gc report in `op.result`) |
 | POST | `/threads/:id/prompt` | `{text, approvals?}` | 202 `{accepted, id, turn, thread_id}` |
 | POST | `/threads/:id/cancel` | `{turn?}` | 202 `{accepted, turn}` |
 | GET | `/threads/:id/events` | `?since=<seq>` | SSE stream |
@@ -401,6 +404,33 @@ refusal. It then removes the worktree,
 keeps the branch unless `?delete_branch=1` (`git branch -d`; `-D` when forced
 or when every commit is on a remote) and marks the row `removed`. Deleting an
 already removed thread returns it unchanged.
+
+### After landing, gc (BMUX-151)
+
+A thread has **landed** when its branch has commits past its base and all of
+them are in the default branch: the head is an ancestor of `origin/<default>`
+or `<default>` (`merged`), `git cherry` finds every patch upstream (`picked`:
+a rebase or cherry-pick), or `gh pr view` reports its pull request `MERGED`
+(`pr`: the only way to see a squash merge; asked when the thread has a PR link
+or with `gh: true`). `POST /threads/:id/cleanup` then removes the worktree
+after the final checkpoint, deletes the branch, collapses
+`refs/boggart/<id>/*` into one `refs/boggart/archive/<id>` and sets state
+`landed` (listed under `view=archived`); the row keeps
+`meta.landed {how, into, head, pr, at}`. A thread that has not landed is
+refused and unchanged.
+
+`POST /threads/gc` runs the same over every thread: landed threads are cleaned
+up, a removed thread whose kept branch has since landed loses the branch, a
+job's thread (`meta.runjob`) idle for `older_than_days` (default 7) has its
+worktree removed (refused and kept while dirty or holding unpushed commits;
+its branch goes only when it has no commits), removed threads older than that
+have their per-turn refs collapsed, and every repo gets `git worktree prune`.
+An unlanded thread is never cleaned up. Directories under
+`$BOGGART_HOME/worktrees` that no thread claims are listed in `orphans` and
+deleted only with `orphans: true` (never one git still has registered).
+`dry_run: true` changes nothing. The report has `cleaned`, `removed`, `kept`
+(with why), `refs_collapsed`, `pruned`, `orphans` and `disk_before_kb` /
+`disk_after_kb` for `$BOGGART_HOME/worktrees`.
 
 ## Events
 

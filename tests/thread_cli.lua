@@ -223,6 +223,16 @@ local result_ok, err = xpcall(function()
   ck(rc == 0 and out:find("--view removed", 1, true), "list --view all with no live thread points at --view removed [" .. oneline(out) .. "]")
   eq(sys.stat(A.cwd), nil, "the worktree is gone")
   ck(sh("git -C " .. q(repo) .. " branch --list " .. q(A.branch)):find(A.branch, 1, true), "the branch is kept")
+  -- BMUX-151 from the CLI: not landed -> 5; gc --dry-run reports; once merged,
+  -- cleanup deletes the kept branch of the removed thread
+  rc, out, e = cli("cleanup " .. A.id, LOCAL)
+  eq(rc, 5, "cleanup of an unmerged thread -> 5 [" .. oneline(e) .. "]")
+  rc, out, e = cli("gc --dry-run --older-than 0d", LOCAL)
+  ck(rc == 0 and out:find("worktrees: ", 1, true) and out:find("KiB before", 1, true), "gc --dry-run [" .. oneline(out .. e) .. "]")
+  sh("git -C " .. q(repo) .. " merge -q --ff-only " .. q(A.branch))
+  rc, out, e = cli("gc --older-than 0", LOCAL)
+  ck(rc == 0 and out:find("cleaned " .. A.id, 1, true), "gc cleans the removed thread once its branch landed [" .. oneline(out .. e) .. "]")
+  ck(not sh("git -C " .. q(repo) .. " branch --list " .. q(A.branch)):find("%S"), "... and deletes the branch")
   eq(sh("ls -A " .. q(root .. "/bh/run") .. " 2>/dev/null"):gsub("%s+", ""), "", "no in-process socket left behind")
 
   -- ---- 2. a serve on a private unix socket ----------------------------------------------

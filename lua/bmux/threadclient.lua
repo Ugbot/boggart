@@ -106,6 +106,13 @@ function Client:remove(id, discard, callback, force)
   if force then q[#q + 1] = 'force=1' end
   return self:request('DELETE', '/threads/' .. id .. (#q > 0 and ('?' .. table.concat(q, '&')) or ''), nil, callback)
 end
+function Client:cleanup(id, callback)
+  if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/cleanup', {}, callback) end
+end
+function Client:gc(fields, callback) return self:request('POST', '/threads/gc', fields or {}, callback) end
+function Client:gc_op(op, callback)
+  return self:request('GET', '/threads/gc/' .. tostring(op):gsub('[^%w_]', ''), nil, callback)
+end
 
 -- watch(on_event, on_status): the all-threads SSE feed. on_event(envelope)
 -- for every event newer than what was seen; on_reset() when the server's

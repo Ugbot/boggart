@@ -194,6 +194,8 @@ function UI:event(e)
   elseif name == 'thread:pushed' then self:note('Pushed ' .. tostring(r.branch or '') .. ' to ' .. tostring(r.remote or ''))
   elseif name == 'thread:pr_opened' then self:note('Pull request ' .. tostring(r.url or ''))
   elseif name == 'thread:op_failed' then self:note(tostring(d.kind or 'op') .. ' failed: ' .. tostring(d.error or d.code or ''))
+  elseif name == 'thread:cleaned' then self:note('Cleaned up landed thread (' .. tostring(r.landed and r.landed.how or '') .. ')')
+  elseif name == 'thread:landed' then self:note('Landed: ' .. tostring(d.branch or '') .. ' (' .. tostring(d.how or '') .. ')')
   elseif name == 'thread:approval_expired' then self:note('Approval expired: ' .. tostring(d.reason or ''))
   end
   self:dirty()
@@ -513,12 +515,33 @@ function UI:remove(row)
   end)
 end
 
+function UI:cleanup(row)
+  self:ask_confirm('Clean up ' .. row.title .. ' if it has landed (worktree and branch removed)?', function()
+    self.confirm = nil
+    self.client:cleanup(row.id, accepted(self, 'Clean up'))
+  end)
+end
+
+function UI:gc()
+  self:ask_confirm('Clean up every landed thread and old job worktree?', function()
+    self.confirm = nil
+    self.client:gc({}, function(why, value)
+      if self.closed then return end
+      if why then self:note('GC refused: ' .. problem_text(why)); return end
+      local op = type(value) == 'table' and type(value.op) == 'table' and value.op.id
+      self:note('GC started' .. (op and (' (' .. op .. ')') or ''))
+      self.gc_op = op
+    end)
+  end)
+end
+
 function UI:actions(row)
   local out = { { key = 'n', text = 'New thread', run = function() self:new_thread() end },
     { key = 'R', text = 'Refresh', run = function()
       if self.client then self.client:close() end
       self.client = nil; self.logs = {}; self.diffs = {}; self.asks = {}; self:start()
-    end } }
+    end },
+    { key = 'G', text = 'GC', run = function() self:gc() end } }
   out[#out + 1] = { key = 'I', text = 'Inbox', run = function() self:open_inbox() end }
   if not row then return out end
   local function add(key, text, run) out[#out + 1] = { key = key, text = text, run = run } end
@@ -536,6 +559,7 @@ function UI:actions(row)
   add('P', 'Push', function() self:push(row) end)
   add('o', 'Pull request', function() self:pull_request(row) end)
   add('x', 'Remove', function() self:remove(row) end)
+  add('L', 'Clean up landed', function() self:cleanup(row) end)
   return out
 end
 

@@ -18,7 +18,8 @@ local function num(v) return type(v) == "number" and v or nil end
 -- Control bytes never reach the canvas from server text.
 local function clean(s) return (tostring(s or ""):gsub("[%z\1-\8\11-\31\127]", "?")) end
 
-M.GLYPH = { draft = ".", running = "*", idle = " ", waiting = "?", done = "=", archived = "a", removed = "x" }
+M.GLYPH = { draft = ".", running = "*", idle = " ", waiting = "?", done = "=", archived = "a", removed = "x",
+  landed = "L" }
 
 -- rows(threads) -> {{id, title, state, branch, glyph, badges = {...}, ...}}
 -- Badges, in order: running turn, pending approvals, diff stat, dirty, PR.

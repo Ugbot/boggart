@@ -158,7 +158,8 @@ local result_ok, err = xpcall(function()
     "GET /threads/([^/]+)/events", "GET /threads/([^/]+)/history", "GET /threads/([^/]+)/diff",
     "GET /threads/([^/]+)/turns/(%d+)/diff", "GET /threads/([^/]+)/files/(.+)",
     "GET /threads/([^/]+)/approvals", "POST /threads/([^/]+)/approvals/([^/]+)",
-    "POST /threads/([^/]+)/commit", "POST /threads/([^/]+)/push", "GET /threads/events" }
+    "POST /threads/([^/]+)/commit", "POST /threads/([^/]+)/push", "GET /threads/events",
+    "POST /threads/gc", "GET /threads/gc/([%w_]+)", "POST /threads/([^/]+)/cleanup" }
   local have = {}
   for _, r in ipairs(type(b) == "table" and b.routes or {}) do have[r.method .. " " .. r.path] = true end
   for _, n in ipairs(need) do ck(have[n], "/routes lists " .. n) end
@@ -412,7 +413,7 @@ local result_ok, err = xpcall(function()
   s, b = http("GET", "/threads?view=removed")
   ck(s == 200 and #b.threads == 1, "view=removed")
 
-  -- ---- BMUX-139: unpushed commits, final checkpoint ----------------------------------------
+  -- ---- BMUX-139: unpushed commits; BMUX-151: cleanup after landing, gc ---------------------
   local function op_wait(path)
     local st, ob
     ck(wait_for(function()
@@ -433,6 +434,34 @@ local result_ok, err = xpcall(function()
   eq(type(b) == "table" and b.checkpoint, "refs/boggart/" .. D.id .. "/final", "... after a final checkpoint")
   eq(sh(G .. "log -1 --format=%s refs/boggart/" .. D.id .. "/final^"):gsub("%s+$", ""), "delta", "the dropped commit is under the checkpoint")
 
+  s, b = http("POST", "/threads", { repo = repo, title = "echo work", base = "main" })
+  local E = type(b) == "table" and b.thread or {}
+  local EG = "git -C " .. q(E.cwd or "/nonexistent") .. " -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "
+  write_file(E.cwd .. "/e.txt", "e\n"); sh(EG .. "add -A"); sh(EG .. "commit -q -m echo")
+  s, b = http("POST", "/threads/" .. E.id .. "/cleanup", {})
+  eq(s, 202, "cleanup is an op")
+  local eop = op_wait("/threads/" .. E.id .. "/ops/" .. tostring(type(b) == "table" and b.op and b.op.id))
+  ck(eop.state == "failed" and eop.code == "conflict", "an unlanded thread's cleanup fails with conflict: " .. oneline(eop.error))
+  eq(sys.stat(E.cwd), "dir", "... and changes nothing")
+  sh(G .. "merge -q --ff-only " .. q(E.branch)); sh(G .. "push -q origin main")
+  s, b = http("POST", "/threads/" .. E.id .. "/cleanup", {})
+  eop = op_wait("/threads/" .. E.id .. "/ops/" .. tostring(type(b) == "table" and b.op and b.op.id))
+  ck(eop.state == "done" and eop.result.state == "landed", "once merged, cleanup lands it: " .. oneline(json.encode(eop)))
+  eq(sys.stat(E.cwd), nil, "E's worktree is gone")
+  ck(not sh(G .. "branch --list " .. q(E.branch)):find("%S"), "E's branch is gone")
+  eq(sh(G .. "for-each-ref refs/boggart/" .. E.id .. "/"):gsub("%s+$", ""), "", "E's per-turn refs are gone")
+  ck(sh(G .. "rev-parse --verify -q refs/boggart/archive/" .. E.id):find("%x"), "E's archive ref exists")
+  s, b = http("GET", "/threads?view=archived")
+  local arch = {}
+  for _, x in ipairs(type(b) == "table" and b.threads or {}) do arch[x.id] = x.state end
+  eq(arch[E.id], "landed", "view=archived lists the landed thread")
+
+  s, b = http("POST", "/threads/gc", { older_than_days = 0, dry_run = true })
+  eq(s, 202, "gc is an op")
+  local gop = op_wait("/threads/gc/" .. tostring(type(b) == "table" and b.op and b.op.id))
+  ck(gop.state == "done" and gop.result.dry_run == true and type(gop.result.disk_before_kb) == "number",
+    "gc --dry-run reports, with disk use: " .. oneline(json.encode(gop.result)))
+  eq((http("POST", "/threads/gc", { older_than_days = -1 })), 400, "a negative age -> 400")
 
   -- ---- restart ------------------------------------------------------------------------------
   local old_epoch = (select(2, http("GET", "/threads/events/log")) or {}).epoch

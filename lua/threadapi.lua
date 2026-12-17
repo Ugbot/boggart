@@ -85,6 +85,7 @@ local finished = {}           -- thread id -> recent finished turns, newest last
 local ops = {}                -- op id -> op
 local op_of = {}              -- thread id -> op in flight
 local op_seq = 0
+local gc_ops, gc_running = {}, nil   -- gc operations (not per thread)
 local dirty = {}              -- thread id -> {dirty, files, at}
 local dirty_job = {}          -- thread id -> true while a refresh runs
 local dirty_seq = 0
@@ -371,7 +372,7 @@ function M.prompt_thread(row, text, opts)
     return err(400, "bad_request", "a prompt needs a non-empty `text`")
   end
   if #text > M.TEXT_MAX then return err(413, "too_large", "prompt too large") end
-  if row.state == "archived" or row.state == "removed" then
+  if row.state == "archived" or row.state == "removed" or row.state == "landed" then
     return err(409, "conflict", "thread " .. row.id .. " is " .. row.state)
   end
   if active[row.id] then
@@ -458,7 +459,8 @@ local function start_op(row, kind, fn)
     if op_of[row.id] == o then op_of[row.id] = nil end
     if res then
       o.state, o.result = "done", res
-      local ev = ({ commit = "thread:committed", push = "thread:pushed", pr = "thread:pr_opened" })[kind]
+      local ev = ({ commit = "thread:committed", push = "thread:pushed", pr = "thread:pr_opened",
+        cleanup = "thread:cleaned" })[kind]
       bog.events.emit(ev, { thread_id = row.id, op = o.id, result = res })
     else
       o.state, o.code, o.error = "failed", c or "internal", tostring(w or c)
@@ -497,6 +499,46 @@ local function routes(C)
       .. ',"gap":' .. tostring(gap) .. ',"events":' .. body .. '}', { content_type = "application/json" }
   end, "every thread's events since ?since=<seq>, as JSON")
 
+  -- gc: registered before /threads/<id> so "gc" is not taken for an id
+  R("POST", "/threads/gc", function(req)
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    if b.older_than_days ~= nil and (type(b.older_than_days) ~= "number" or b.older_than_days < 0) then
+      return err(400, "bad_request", "`older_than_days` must be a number >= 0")
+    end
+    if gc_running then return err(409, "busy", "a gc is already running", { op = op_view(gc_running) }) end
+    op_seq = op_seq + 1
+    local o = { id = "op_" .. op_seq, kind = "gc", state = "running", started_at = os.time() }
+    gc_ops[o.id], gc_running = o, o
+    require("threadlife").async(function()
+      return require("threadlife").gc({ older_than_days = b.older_than_days, dry_run = b.dry_run == true,
+        gh = b.gh, fetch = b.fetch == true, discard = b.discard == true, orphans = b.orphans == true,
+        -- a thread this serve is driving holds our own lease: skip it by name
+        busy = function(id) return active[id] ~= nil or op_of[id] ~= nil end })
+    end, function(res, c, w)
+      o.ended_at = os.time()
+      if gc_running == o then gc_running = nil end
+      if res then o.state, o.result = "done", res
+      else o.state, o.code, o.error = "failed", c or "internal", tostring(w or c) end
+      for _, t in ipairs(res and res.cleaned or {}) do
+        local row = TS().get(t.id)
+        if row then bog.events.emit("thread:updated", { thread = T().public(row) }) end
+      end
+      for _, t in ipairs(res and res.removed or {}) do
+        local row = TS().get(t.id)
+        if row then bog.events.emit("thread:updated", { thread = T().public(row) }) end
+      end
+    end, "gc")
+    return ok({ accepted = true, op = op_view(o) }, 202)
+  end, "clean up landed threads and old job worktrees: {older_than_days?=7, dry_run?, gh?, fetch?, "
+    .. "discard?, orphans?} -> 202 {op}; GET /threads/gc/<op> for the report")
+
+  R("GET", "/threads/gc/([%w_]+)", function(req, oid)
+    local o = gc_ops[oid]
+    if not o then return err(404, "not_found", "no gc operation " .. oid) end
+    return ok({ api = M.API, op = op_view(o) })
+  end, "a gc operation's state and report")
+
   R("GET", "/threads", function(req)
     local q = query(req)
     local v = q.view or "active"
@@ -504,7 +546,7 @@ local function routes(C)
       return err(400, "bad_request", "view must be active, all, archived, settled or removed")
     end
     local filter = { repo = q.repo }
-    if v == "archived" or v == "removed" then filter.state = v end
+    if v == "removed" then filter.state = v end
     if q.state and q.state ~= "" then filter.state = q.state end
     local okl, rows = pcall(TS().list, filter)
     if not okl then return err(400, "bad_request", tostring(rows)) end
@@ -515,9 +557,10 @@ local function routes(C)
       local meta = type(r.meta) == "table" and r.meta or {}
       local keep
       if filter.state then keep = true
+      elseif v == "archived" then keep = r.state == "archived" or r.state == "landed"
       elseif v == "all" then keep = r.state ~= "removed"
       elseif v == "settled" then keep = meta.settled == true and r.state ~= "removed"
-      else keep = r.state ~= "removed" and r.state ~= "archived" and meta.settled ~= true end
+      else keep = r.state ~= "removed" and r.state ~= "archived" and r.state ~= "landed" and meta.settled ~= true end
       if keep then out[#out + 1] = view(r) end
       if #out >= limit then break end
     end
@@ -884,6 +927,42 @@ local function routes(C)
     end)
   end, "push the thread's branch and open a pull request with gh: {title?, body?, base?, remote?, confirm?} -> 202 {op}")
 
+  R("POST", "/threads/([^/]+)/cleanup", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    if active[row.id] then return err(409, "turn_active", "a turn is " .. active[row.id].state .. " in this thread") end
+    return start_op(row, "cleanup", function(on_done)
+      return require("threadlife").async(function()
+        local life = require("threadlife")
+        local opts = { gh = b.gh, fetch = b.fetch == true, discard = b.discard == true,
+          dry_run = b.dry_run == true, pid = require("uv").os_getpid() }
+        -- landed? (a dry run changes nothing); only then is the thread unbound
+        local new, rep, why, l = life.cleanup(row.id, { gh = opts.gh, fetch = opts.fetch, dry_run = true,
+          pid = opts.pid })
+        if new and not opts.dry_run then
+          if T().current() == row.id then
+            local u, c, w = T().unbind()
+            if not u then return nil, c, w end
+          end
+          opts.landed_result = type(rep) == "table" and rep.landed or l
+          new, rep, why = life.cleanup(row.id, opts)
+        end
+        if not new then
+          local code = ({ not_landed = "conflict", dirty = "conflict", in_use = "busy", unpushed = "conflict",
+            outside = "forbidden" })[rep] or rep
+          return nil, code, why
+        end
+        dirty[row.id], diffsum[row.id] = nil, nil
+        bog.events.emit("thread:updated", { thread = T().public(new) })
+        return { state = new.state, landed = rep.landed, checkpoint = rep.checkpoint,
+          branch_deleted = rep.branch_deleted, refs_collapsed = rep.refs_collapsed, dry_run = b.dry_run == true }
+      end, on_done, "cleanup")
+    end)
+  end, "after landing: archive the thread, remove its worktree, delete its branch, collapse its refs "
+    .. "(only once its commits are in the default branch or its PR merged): {gh?, fetch?, discard?, dry_run?} -> 202 {op}")
+
   R("GET", "/threads/([^/]+)/ops/([%w_]+)", function(req, raw, oid)
     local row, e1, e2, e3 = load(raw)
     if not row then return e1, e2, e3 end
@@ -902,6 +981,7 @@ local handles = {}
 function M.start()
   M.stop()
   active, turns_by_job, finished, ops, op_of, dirty, dirty_job = {}, {}, {}, {}, {}, {}, {}
+  gc_ops, gc_running = {}, nil
   diffsum = {}
   last_activity, sid_cache, logs, global_log, seq, running_job = {}, {}, {}, {}, 0, nil
   epoch = (serve and serve.token and serve.token(6)) or tostring(os.time())
