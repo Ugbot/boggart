@@ -1527,6 +1527,9 @@ list(APPEND BOGGART_LUA_SUITES perm_thread_mode)
 # write re-resolves its target
 list(APPEND BOGGART_LUA_SUITES perm_holes)
 list(APPEND BOGGART_LUA_SUITES threads_store)
+# BBENCH-29: images on the anthropic, openai and responses wires; read returns
+# an image block; a provider without images gets a placeholder; over 5 MB refused
+list(APPEND BOGGART_LUA_SUITES wire_images)
 list(APPEND BOGGART_LUA_SUITES testrun_env)
 list(APPEND BOGGART_LUA_SUITES testrun_manifest)
 list(APPEND BOGGART_LUA_SUITES testrun_exec)

@@ -147,6 +147,7 @@ M.commands = {
   { name = "ladder",   help = "tier ladder sites: /ladder [on|off [site]] | /ladder threshold|sample <site> <0..1>" },
   { name = "fork",     help = "branch the active session into a new one seeded with its transcript" },
   { name = "turns",    help = "this thread's turns: n, checkpoint sha, messages" },
+  { name = "image",    help = "send an image (png, jpeg, gif, webp; up to 5 MB) with a prompt: /image <path> [prompt]" },
   { name = "revert",   help = "files and conversation back to a turn: /revert [N] [force] [files]" },
   { name = "until",    help = "run turns until a goal is met, or the budget is spent" },
   { name = "react",    help = "ReAct loop: Thought → Act → Observe until the goal is met" },

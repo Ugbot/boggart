@@ -13,6 +13,7 @@ local json = require("json")
 local events = require("events")
 local util = require("util")
 local window = require("window")
+local images = require("images")
 local M = {}
 
 local cached_headers = nil
@@ -657,9 +658,14 @@ local function to_openai_body(body, opts)
       msgs[#msgs + 1] = { role = m.role, content = m.content }
     else
       local textparts, tool_calls, tool_results = {}, {}, {}
+      -- images (BBENCH-29): the message's own, and those a tool returned,
+      -- which a tool message cannot carry and so follow as a user message
+      local imageparts, tool_images = {}, {}
       for _, b in ipairs(m.content or {}) do
         if b.type == "text" then
           textparts[#textparts + 1] = b.text or ""
+        elseif b.type == "image" then
+          imageparts[#imageparts + 1] = { type = "image_url", image_url = { url = images.data_url(b) } }
         elseif b.type == "tool_use" then
           tool_calls[#tool_calls + 1] = {
             id = b.id, type = "function",
@@ -671,6 +677,9 @@ local function to_openai_body(body, opts)
           tool_results[#tool_results + 1] = {
             role = "tool", tool_call_id = b.tool_use_id, content = text_of(b.content),
           }
+          for _, img in ipairs(images.images_in(b.content)) do
+            tool_images[#tool_images + 1] = { type = "image_url", image_url = { url = images.data_url(img) } }
+          end
         end
         -- `thinking` blocks ride on the assistant message itself (below).
       end
@@ -690,8 +699,15 @@ local function to_openai_body(body, opts)
         -- A user turn's tool_results answer the previous assistant's tool_calls,
         -- so they must come first, then any actual user text.
         for _, tr in ipairs(tool_results) do msgs[#msgs + 1] = tr end
+        if #tool_images > 0 then
+          table.insert(tool_images, 1, { type = "text", text = "The image(s) the tool call(s) above returned:" })
+          msgs[#msgs + 1] = { role = "user", content = tool_images }
+        end
         local t = table.concat(textparts)
-        if t ~= "" then msgs[#msgs + 1] = { role = "user", content = t } end
+        if #imageparts > 0 then
+          if t ~= "" then table.insert(imageparts, 1, { type = "text", text = t }) end
+          msgs[#msgs + 1] = { role = "user", content = imageparts }
+        elseif t ~= "" then msgs[#msgs + 1] = { role = "user", content = t } end
       end
     end
   end
@@ -950,15 +966,21 @@ local function to_responses_body(body)
       input[#input + 1] = { role = m.role, content = m.content }
     else
       local textparts, calls, outputs = {}, {}, {}
+      local imageparts, tool_images = {}, {}
       for _, b in ipairs(m.content or {}) do
         if b.type == "text" then
           textparts[#textparts + 1] = b.text or ""
+        elseif b.type == "image" then
+          imageparts[#imageparts + 1] = { type = "input_image", image_url = images.data_url(b) }
         elseif b.type == "tool_use" then
           calls[#calls + 1] = { type = "function_call", call_id = b.id,
             name = b.name, arguments = json.encode(b.input or {}) }
         elseif b.type == "tool_result" then
           outputs[#outputs + 1] = { type = "function_call_output",
             call_id = b.tool_use_id, output = text_of(b.content) }
+          for _, img in ipairs(images.images_in(b.content)) do
+            tool_images[#tool_images + 1] = { type = "input_image", image_url = images.data_url(img) }
+          end
         end
         -- `thinking` blocks are dropped: no assistant-reasoning input item.
         -- (A Responses reasoning item needs the server's own encrypted
@@ -969,9 +991,16 @@ local function to_responses_body(body)
       -- then (next turn) their outputs. Cross-turn order is preserved by walking
       -- messages in order, so a call always precedes its output.
       local t = table.concat(textparts)
-      if t ~= "" then input[#input + 1] = { role = m.role, content = t } end
+      if #imageparts > 0 and m.role == "user" then
+        if t ~= "" then table.insert(imageparts, 1, { type = "input_text", text = t }) end
+        input[#input + 1] = { role = "user", content = imageparts }
+      elseif t ~= "" then input[#input + 1] = { role = m.role, content = t } end
       for _, c in ipairs(calls) do input[#input + 1] = c end
       for _, o in ipairs(outputs) do input[#input + 1] = o end
+      if #tool_images > 0 then
+        table.insert(tool_images, 1, { type = "input_text", text = "The image(s) the tool call(s) above returned:" })
+        input[#input + 1] = { role = "user", content = tool_images }
+      end
     end
   end
 
@@ -1372,6 +1401,14 @@ M.stream_async = stream_async
 -- the route: its reasoning_echo = false withholds the OpenAI wire's reasoning
 -- fields (tests/openai_reasoning.lua).
 function M._body_for_wire(w, body, rt)
+  -- a provider without images gets a placeholder for each (BBENCH-29); the
+  -- transcript keeps them
+  if not images.takes_images(w, body.model, rt) then
+    local nb = {}
+    for k, v in pairs(body) do nb[k] = v end
+    nb.messages = images.strip(body.messages)
+    body = nb
+  end
   return (w == "responses" and to_responses_body(body))
     or (w == "openai" and to_openai_body(body, { reasoning_echo = rt and rt.reasoning_echo }))
     or to_anthropic_body(body)
@@ -1597,8 +1634,9 @@ M.CACHE_WRITE_RATIO = 1.25
 --
 -- What they ignore rather than reject: anthropic-version and anthropic-beta
 -- headers, top_k, cache_control, and image content. boggart sends the version
--- header (ignored, harmless), no top_k, no cache_control and no images, so
--- nothing in the request is silently dropped. `thinking` blocks work; the
+-- header (ignored, harmless), no top_k and no cache_control, and to a
+-- DeepSeek model each image as a text placeholder (lua/images.lua
+-- takes_images), so nothing in the request is silently dropped. `thinking` blocks work; the
 -- budget_tokens field inside them does not.
 -- The built-in defaults. What actually gets used lives in the store, seeded
 -- from this on first run -- see M.providers() below.
@@ -2457,6 +2495,21 @@ end
 -- prompt and for mid-turn injected input alike, so both keep role alternation.
 local function append_user(sess, text)
   text = util.to_valid_utf8(text)
+  -- a prompt naming a stored image (an attachment, /image) carries it as an
+  -- image block (BBENCH-29)
+  local content = images.resolve(text)
+  if type(content) == "table" then
+    local last = sess.messages[#sess.messages]
+    if last and last.role == "user" then
+      if type(last.content) == "string" then
+        last.content = last.content ~= "" and { { type = "text", text = last.content } } or {}
+      elseif type(last.content) ~= "table" then last.content = {} end
+      for _, b in ipairs(content) do last.content[#last.content + 1] = b end
+    else
+      sess.messages[#sess.messages + 1] = { role = "user", content = content }
+    end
+    return
+  end
   local last = sess.messages[#sess.messages]
   if last and last.role == "user" then
     if type(last.content) == "string" then
@@ -2508,12 +2561,15 @@ local function run_tool_round(sess, msg, idx, run_tool, on_tool, checkpoint)
       local content = ok and res or ("Tool error: " .. tostring(res))
       if type(content) ~= "string" then content = tostring(content) end
       content = util.to_valid_utf8(content)
+      -- an image a tool returned (read of a png: lua/images.lua) becomes an
+      -- image block next to the text (BBENCH-29)
+      local resolved = images.resolve_result(content)
       if events.any("tool:refused")
           and content:find("^Tool error: %[permission_error%]") then
         events.emit("tool:refused", { session = sess.id, name = b.name, reason = content })
       end
       -- result checkpoint: finalise the marker in place
-      block.content = content
+      block.content = resolved
       block.is_error = (content:sub(1, 11) == "Tool error:") or nil
       block.pending = nil
       checkpoint()

@@ -924,6 +924,16 @@ local function handle_command(line)
     io.write(bog.ladder.command(rest), "\n")
   elseif cmd == "harden" then
     io.write(bog.harden.command(rest), "\n")
+  elseif cmd == "image" then
+    -- /image <path> [prompt]: send an image with the prompt (BBENCH-29). The
+    -- bytes go to the image store; the turn's user message carries the image
+    -- block (a model without images gets a placeholder on its wire).
+    local path, text = rest:match("^(%S+)%s*(.*)$")
+    if not path then io.write("usage: /image <path> [prompt]\n"); return false end
+    local marker, mt, n = require("images").load_file(path)
+    if not marker then io.write("image: " .. tostring(n) .. "\n"); return false end
+    io.write(string.format("attached %s (%s, %d bytes)\n", path, mt, n))
+    return { run = (text ~= "" and text or "Look at this image.") .. "\n" .. marker }
   elseif cmd == "turns" or cmd == "revert" then
     -- The turns of the thread this conversation belongs to, and revert
     -- (BMUX-141): files and conversation back to the end of a turn together,

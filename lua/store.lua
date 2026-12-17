@@ -322,6 +322,9 @@ local function collect_text(v, out, budget)
     out[#out + 1] = v
     budget[1] = budget[1] - #v
   elseif t == "table" then
+    -- an image block's base64 is not text: indexing it would spend the
+    -- budget on noise and push the messages after it out (BBENCH-29)
+    if v.type == "image" then return end
     -- In a stable order (the array part, then the other keys sorted), so the
     -- indexed text is the same whether built from a fresh table or one decoded
     -- from the row -- pairs() order differs between the two.

@@ -1836,20 +1836,37 @@ end
 
 -- Populate the registry (called fresh on every load/reload).
 M.registry = {}
+-- read of a png, jpeg, gif or webp returns the image itself (BBENCH-29): its
+-- bytes go to the image store and the result names them with a marker line
+-- that the agent loop turns into an image block (lua/images.lua). Over 5 MB
+-- is refused before a byte is read.
+local function tool_read_any(a)
+  local path = type(a) == "table" and a.path or nil
+  if type(path) == "string" and require("images").is_image_path(path) and sys.stat(path) == "file" then
+    local I = require("images")
+    local marker, mt_or_code, bytes_or_why = I.load_file(path)
+    if marker then
+      return string.format("%s: %s image, %d bytes\n%s", path, mt_or_code, bytes_or_why, marker)
+    end
+    if mt_or_code == "too_large" then return M.err(M.ERR.too_large, bytes_or_why) end
+    -- not really an image (a text file named .png): read it as text
+  end
+  return tool_read(a)
+end
 M.register("read", {
   description = "Read a file in bounded line chunks. Reports continue_offset for the next chunk: "
     .. "pass it as start_line.",
   input_schema = {
     type = "object",
     properties = {
-      path = { type = "string" },
+      path = { type = "string", description = "the file; a png, jpeg, gif or webp (up to 5 MB) is returned as the image" },
       start_line = { type = "integer", description = "1-based first line (default 1)" },
       max_lines = { type = "integer", description = "max lines to return (default 120)" },
       whole = { type = "boolean", description = "read the entire file" },
     },
     required = { "path" },
   },
-  run = tool_read,
+  run = tool_read_any,
 })
 M.register("write", {
   description = "Write (create/overwrite) a file with the given content. Creates parent dirs.",
