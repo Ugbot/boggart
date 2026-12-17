@@ -859,6 +859,7 @@ local function start_op(row, kind, fn, sopts)
       if ev then bog.events.emit(ev, { thread_id = row.id, op = o.id, result = res }) end
       if kind == "revert" then
         if type(res.dropped_commits) == "table" then res.dropped_commits = arr(res.dropped_commits) end
+        if type(res.skipped) == "table" then res.skipped = arr(res.skipped) end
         -- the finished-turn list belongs to the turns that are gone
         finished[row.id], diffsum[row.id] = nil, nil
       end
@@ -1052,6 +1053,46 @@ end
 M.pr_poller = function() return poller end
 
 -- ---- routes --------------------------------------------------------------------
+-- ---- route handlers off the loop (BMUX-237) ------------------------------------
+-- A handler whose answer needs git runs that work on a background actor
+-- under ship.offloop, so every git call is a proc child with a deadline that
+-- yields, and the serve loop keeps serving meanwhile. The HTTP contract is
+-- unchanged: the client gets the same status and body, only later (src/lserve.c
+-- "defer"). The whole answer has a deadline too (every wait has a deadline,
+-- ben-2026-11-25-1): past ROUTE_DEADLINE_S it is 504 {code = "timeout"}.
+-- Without a reply handle (an in-process caller) fn runs in place.
+M.ROUTE_DEADLINE_S = tonumber(os.getenv("BOGGART_ROUTE_TIMEOUT_S") or "") or 120
+local route_seq = 0
+local function offloop(req, name, fn)
+  local reply = type(req) == "table" and req.reply or nil
+  local sched = (bog and bog.sched) or require("sched")
+  if type(reply) ~= "userdata" or not (sched and sched.add) then
+    return require("ship").offloop(fn)
+  end
+  local uv = require("uv")
+  route_seq = route_seq + 1
+  local timer = uv.new_timer()
+  local function stop_timer()
+    if timer then pcall(uv.timer_stop, timer); pcall(uv.close, timer); timer = nil end
+  end
+  local limit = M.ROUTE_DEADLINE_S
+  uv.timer_start(timer, math.max(1, math.floor(limit * 1000)), 0, function()
+    stop_timer()
+    pcall(reply.send, reply, err(504, "timeout", name .. " did not finish within " .. limit .. "s"))
+  end)
+  sched.add("threadapi:route:" .. name .. ":" .. route_seq, coroutine.create(function()
+    local res = table.pack(pcall(require("ship").offloop, fn))
+    stop_timer()
+    if not res[1] then
+      pcall(reply.send, reply, err(500, "internal", tostring(res[2])))
+    else
+      pcall(reply.send, reply, table.unpack(res, 2, res.n))
+    end
+  end), { background = true })
+  return "defer"
+end
+M.offloop_route = offloop
+
 local function routes(C)
   local R = C.route
 
@@ -1293,7 +1334,27 @@ local function routes(C)
       return err(400, "bad_request", "a pull request thread takes the PR's head and base; drop `base` and `branch`")
     end
     local title = b.title or (b.task and b.task:sub(1, 80)) or nil
+    -- more repositories for one thread (BMUX-221): a list of absolute paths
+    -- (or {repo, base?}), or "project": every other git root of `project`
+    local repos = b.repos
+    if repos == "project" then
+      if type(b.project) ~= "string" then return err(400, "bad_request", "`repos: \"project\"` needs `project`") end
+    elseif repos ~= nil then
+      if type(repos) ~= "table" then return err(400, "bad_request", "`repos` must be a list of paths or \"project\"") end
+      if #repos > 16 then return err(400, "bad_request", "at most 16 more repositories") end
+      for i, e in ipairs(repos) do
+        local pth = type(e) == "table" and (e.repo or e.path) or e
+        if type(pth) ~= "string" or pth:sub(1, 1) ~= "/" then
+          return err(400, "bad_request", "repos[" .. i .. "] must be an absolute path")
+        end
+        if type(e) == "table" and e.base ~= nil and type(e.base) ~= "string" then
+          return err(400, "bad_request", "repos[" .. i .. "].base must be a string")
+        end
+      end
+      if #repos == 0 then repos = nil end
+    end
     local spec = { repo = repo, title = title, base = b.base, branch = b.branch, model = b.model, provider = b.provider,
+      repos = repos, project = b.project,
       perm_mode = b.mode, pr = b.pr and math.tointeger(b.pr), issue = b.issue and math.tointeger(b.issue),
       task_key = b.task_key, remote = b.remote }
     if spec.pr or spec.issue then
@@ -1325,9 +1386,13 @@ local function routes(C)
       end, "open")
       return ok({ accepted = true, op = op_view(o) }, 202)
     end
-    local row, code, why = T().open(spec)
-    if not row then return op_err(code, why) end
-    return ok(opened(row, code, b), 201)
+    -- worktree add, the checkpoint and the bootstrap copy are git: off the
+    -- loop, the same 201 (BMUX-237)
+    return offloop(req, "open", function()
+      local row, code, why = T().open(spec)
+      if not row then return op_err(code, why) end
+      return ok(opened(row, code, b), 201)
+    end)
   end, "open a thread: {repo|project, title|task, base?, branch?, model?, provider?, mode?, prompt?, run?, setup?, trust_setup?} "
     .. "-> 201, a managed worktree on a new branch; a repo bootstrap runs as its first op (`setup` in the reply). "
     .. "{task_key} starts from a tracker ticket (branch <key>-<slug>, `seed` the first prompt; it runs with "
@@ -1603,36 +1668,52 @@ local function routes(C)
     local function flag(v) return v == "1" or v == "true" end
     local opts = { discard = discard, force = flag(q.force), delete_branch = flag(q.delete_branch),
       pid = require("uv").os_getpid() }
-    -- the refusals first (a dry run deletes nothing), so a refused DELETE
-    -- leaves the thread bound as it was
-    local probe, pcode, pwhy = TS().remove(row.id, { discard = opts.discard, force = opts.force,
-      delete_branch = opts.delete_branch, pid = opts.pid, dry_run = true })
-    local new, code, why = probe, pcode, pwhy
-    if probe then
-      if T().current() == row.id then
-        local u, c, w = T().unbind()
-        if not u then return op_err(c, w) end
-      end
-      new, code, why = TS().remove(row.id, opts)
-    end
-    if not new then
-      local status = ({ dirty = 409, unpushed = 409, in_use = 409, outside = 403, not_found = 404 })[code] or 500
-      return err(status, code == "outside" and "forbidden" or code, tostring(why), code == "outside" and { reason = "outside" } or nil)
-    end
-    local report = type(code) == "table" and code or {}
-    -- the turn-N refs go with the worktree; the pre-revert-K refs (what a
-    -- revert dropped) stay unless ?discard=1; the final checkpoint (BMUX-139)
-    -- always stays; the branch stays unless ?delete_branch=1
-    if row.managed and row.repo then
-      pcall(T().drop_refs, row.repo, row.id, { keep_pre_revert = not discard, keep_final = true })
-    end
-    dirty[row.id], diffsum[row.id] = nil, nil
-    bog.events.emit("thread:removed", { thread_id = row.id,
-      branch_kept = (not report.branch_deleted) and row.branch or nil,
-      branch_deleted = report.branch_deleted and row.branch or nil, checkpoint = report.checkpoint })
-    bog.events.emit("thread:updated", { thread = T().public(new) })
-    return ok({ api = M.API, thread = view(new), checkpoint = report.checkpoint or json.null,
-      branch_deleted = report.branch_deleted == true })
+    -- the checks and the removal are git: off the loop, holding the thread
+    -- (a prompt or another op meanwhile is 409 busy), same answers (BMUX-237)
+    local release = claim(row.id, "remove")
+    if not release then return err(409, "busy", "thread " .. row.id .. " is busy") end
+    return offloop(req, "remove", function()
+      local okr, a1, a2, a3 = pcall(function()
+        -- the refusals first (a dry run deletes nothing), so a refused DELETE
+        -- leaves the thread bound as it was
+        local probe, pcode, pwhy = TS().remove(row.id, { discard = opts.discard, force = opts.force,
+          delete_branch = opts.delete_branch, pid = opts.pid, dry_run = true })
+        local new, code, why = probe, pcode, pwhy
+        if probe then
+          if T().current() == row.id then
+            local u, c, w = T().unbind()
+            if not u then return op_err(c, w) end
+          end
+          new, code, why = TS().remove(row.id, opts)
+        end
+        if not new then
+          local status = ({ dirty = 409, unpushed = 409, in_use = 409, outside = 403, not_found = 404 })[code] or 500
+          return err(status, code == "outside" and "forbidden" or code, tostring(why), code == "outside" and { reason = "outside" } or nil)
+        end
+        local report = type(code) == "table" and code or {}
+        -- the turn-N refs go with the worktree; the pre-revert-K refs (what a
+        -- revert dropped) stay unless ?discard=1; the final checkpoint (BMUX-139)
+        -- always stays; the branch stays unless ?delete_branch=1
+        if row.managed and row.repo then
+          pcall(T().drop_refs, row.repo, row.id, { keep_pre_revert = not discard, keep_final = true })
+          for _, e in ipairs(TS().repos(row)) do
+            if not e.primary and e.repo then
+              pcall(T().drop_refs, e.repo, row.id, { keep_pre_revert = not discard, keep_final = true })
+            end
+          end
+        end
+        dirty[row.id], diffsum[row.id] = nil, nil
+        bog.events.emit("thread:removed", { thread_id = row.id,
+          branch_kept = (not report.branch_deleted) and row.branch or nil,
+          branch_deleted = report.branch_deleted and row.branch or nil, checkpoint = report.checkpoint })
+        bog.events.emit("thread:updated", { thread = T().public(new) })
+        return ok({ api = M.API, thread = view(new), checkpoint = report.checkpoint or json.null,
+          branch_deleted = report.branch_deleted == true, repos = report.repos })
+      end)
+      release()
+      if not okr then error(a1, 0) end
+      return a1, a2, a3
+    end)
   end, "remove a thread's worktree after a final checkpoint (refs/boggart/<id>/final, always kept); the branch is "
     .. "kept unless ?delete_branch=1, the pre-revert refs unless ?discard=1. 409 dirty unless ?discard=1, 409 "
     .. "unpushed unless ?force=1, 409 in_use while another process drives it, 403 when the worktree is outside "
@@ -1848,20 +1929,22 @@ local function routes(C)
     local q = query(req)
     local mb = math.tointeger(tonumber(q.max_bytes)) or nil
     if mb then mb = math.max(1024, math.min(mb, M.DIFF_MAX)) end
-    return { stat_only = q.format == "stat", max_bytes = mb, mode = q.mode }
+    return { stat_only = q.format == "stat", max_bytes = mb, mode = q.mode, repo = q.repo }
   end
 
   R("GET", "/threads/([^/]+)/diff", function(req, raw)
-    local row, e1, e2, e3 = load(raw)
-    if not row then return e1, e2, e3 end
-    local o = diff_opts(req)
-    if o.mode ~= nil and o.mode ~= "branch" and o.mode ~= "uncommitted" then
-      return err(400, "bad_request", "mode must be branch or uncommitted")
-    end
-    local res, code, why = T().diff(row.id, o)
-    if not res then return op_err(code, why) end
-    res.files, res.api = arr(res.files), M.API
-    return ok(res)
+    return offloop(req, "diff", function()
+      local row, e1, e2, e3 = load(raw)
+      if not row then return e1, e2, e3 end
+      local o = diff_opts(req)
+      if o.mode ~= nil and o.mode ~= "branch" and o.mode ~= "uncommitted" then
+        return err(400, "bad_request", "mode must be branch or uncommitted")
+      end
+      local res, code, why = T().diff(row.id, o)
+      if not res then return op_err(code, why) end
+      res.files, res.api = arr(res.files), M.API
+      return ok(res)
+    end)
   end, "the worktree (untracked included) against the thread's base, or ?mode=uncommitted against HEAD: ?mode=branch|uncommitted&format=stat|patch&max_bytes=")
 
   -- The same diff without holding the loop: git runs as proc children on a
@@ -1876,7 +1959,10 @@ local function routes(C)
     if b.format ~= nil and b.format ~= "stat" and b.format ~= "patch" then
       return err(400, "bad_request", "format must be stat or patch")
     end
-    if not row.cwd or sys.stat(row.cwd) ~= "dir" then return err(409, "conflict", "the thread has no worktree") end
+    if b.repo ~= nil and type(b.repo) ~= "string" then return err(400, "bad_request", "`repo` must be a name") end
+    local entry = TS().repo_entry(row, b.repo)
+    if not entry then return err(404, "not_found", "thread " .. row.id .. " has no repository " .. tostring(b.repo)) end
+    if not entry.cwd or sys.stat(entry.cwd) ~= "dir" then return err(409, "conflict", "the thread has no worktree") end
     local mb = math.tointeger(tonumber(b.max_bytes))
     if mb then mb = math.max(1024, math.min(mb, M.DIFF_MAX)) end
     op_seq = op_seq + 1
@@ -1884,8 +1970,9 @@ local function routes(C)
     ops[o.id] = o
     diff_ops[#diff_ops + 1] = o.id
     while #diff_ops > M.DIFF_OPS_KEPT do ops[table.remove(diff_ops, 1)] = nil end
-    local t = { cwd = row.cwd, base = row.base_sha or row.base or "HEAD", id = row.id }
+    local t = { cwd = entry.cwd, base = entry.base_sha or entry.base or "HEAD", id = row.id }
     local o2 = { stat_only = b.format == "stat", max_bytes = mb }
+    local multi = TS().multi_repo(row)
     require("gitdiff").start(function()
       if mode == "uncommitted" then return require("gitdiff").uncommitted(t, o2) end
       return require("gitdiff").thread(t, o2)
@@ -1893,6 +1980,7 @@ local function routes(C)
       o.ended_at = os.time()
       if res then
         res.files, res.api, res.mode = arr(res.files), M.API, mode
+        if multi then res.repo = entry.name end
         o.state, o.result = "done", res
       else
         o.state, o.code, o.error = "failed", "internal", tostring(why)
@@ -1903,46 +1991,52 @@ local function routes(C)
     .. "GET /threads/:id/ops/:op has the result")
 
   R("GET", "/threads/([^/]+)/commits", function(req, raw)
-    local row, e1, e2, e3 = load(raw)
-    if not row then return e1, e2, e3 end
-    local q = query(req)
-    local res, code, why = T().diff(row.id, { mode = "commits", limit = math.tointeger(tonumber(q.limit)) })
-    if not res then return op_err(code, why) end
-    res.commits, res.api = arr(res.commits), M.API
-    return ok(res)
+    return offloop(req, "commits", function()
+      local row, e1, e2, e3 = load(raw)
+      if not row then return e1, e2, e3 end
+      local q = query(req)
+      local res, code, why = T().diff(row.id, { mode = "commits", limit = math.tointeger(tonumber(q.limit)), repo = q.repo })
+      if not res then return op_err(code, why) end
+      res.commits, res.api = arr(res.commits), M.API
+      return ok(res)
+    end)
   end, "the thread's own commits (merge-base..HEAD), newest first: {commits:[{sha, subject, author, at}], more}")
 
   R("GET", "/threads/([^/]+)/commits/(%x+)/diff", function(req, raw, sha)
-    local row, e1, e2, e3 = load(raw)
-    if not row then return e1, e2, e3 end
-    if #sha < 4 or #sha > 64 then return err(400, "bad_request", "commit must be 4..64 hex digits") end
-    local o = diff_opts(req)
-    o.commit, o.mode = sha, nil
-    local res, code, why = T().diff(row.id, o)
-    if not res then return op_err(code, why) end
-    res.files, res.api = arr(res.files), M.API
-    return ok(res)
+    return offloop(req, "commit_diff", function()
+      local row, e1, e2, e3 = load(raw)
+      if not row then return e1, e2, e3 end
+      if #sha < 4 or #sha > 64 then return err(400, "bad_request", "commit must be 4..64 hex digits") end
+      local o = diff_opts(req)
+      o.commit, o.mode = sha, nil
+      local res, code, why = T().diff(row.id, o)
+      if not res then return op_err(code, why) end
+      res.files, res.api = arr(res.files), M.API
+      return ok(res)
+    end)
   end, "one of the thread's commits against its parent: ?format=stat|patch&max_bytes=")
 
   R("GET", "/threads/([^/]+)/turns/(%d+)/diff", function(req, raw, n)
-    local row, e1, e2, e3 = load(raw)
-    if not row then return e1, e2, e3 end
-    n = math.tointeger(tonumber(n))
-    if not n or n < 1 then return err(400, "bad_request", "turn must be an integer >= 1") end
-    if not row.cwd or sys.stat(row.cwd) ~= "dir" then return err(409, "conflict", "the thread has no worktree") end
-    local o = diff_opts(req)
-    -- the recorded checkpoints (BMUX-140) when the thread has them; a thread
-    -- from before thread_turns falls back to its refs
-    local from, to = TS().turn(row.id, n - 1), TS().turn(row.id, n)
-    local last = TS().last_turn(row.id)
-    if last and not to then return err(404, "not_found", "thread " .. row.id .. " has no turn " .. n) end
-    local res = require("review").turn({ cwd = row.cwd, id = row.id, base = row.base_sha }, n,
-      { max_bytes = o.max_bytes, stat_only = o.stat_only,
-        from_sha = from and from.sha, to_sha = to and to.sha })
-    if not res.available then return err(404, "not_found", tostring(res.why)) end
-    res.files, res.api = arr(res.files), M.API
-    res.messages = to and to.msg_count or nil
-    return ok(res)
+    return offloop(req, "turn_diff", function()
+      local row, e1, e2, e3 = load(raw)
+      if not row then return e1, e2, e3 end
+      n = math.tointeger(tonumber(n))
+      if not n or n < 1 then return err(400, "bad_request", "turn must be an integer >= 1") end
+      if not row.cwd or sys.stat(row.cwd) ~= "dir" then return err(409, "conflict", "the thread has no worktree") end
+      local o = diff_opts(req)
+      -- the recorded checkpoints (BMUX-140) when the thread has them; a thread
+      -- from before thread_turns falls back to its refs
+      local from, to = TS().turn(row.id, n - 1), TS().turn(row.id, n)
+      local last = TS().last_turn(row.id)
+      if last and not to then return err(404, "not_found", "thread " .. row.id .. " has no turn " .. n) end
+      local res = require("review").turn({ cwd = row.cwd, id = row.id, base = row.base_sha }, n,
+        { max_bytes = o.max_bytes, stat_only = o.stat_only,
+          from_sha = from and from.sha, to_sha = to and to.sha })
+      if not res.available then return err(404, "not_found", tostring(res.why)) end
+      res.files, res.api = arr(res.files), M.API
+      res.messages = to and to.msg_count or nil
+      return ok(res)
+    end)
   end, "one turn's change: checkpoint turn-(n-1) .. turn-n")
 
   R("GET", "/threads/([^/]+)/turns", function(req, raw)
@@ -1977,16 +2071,19 @@ local function routes(C)
         .. ": later files (uncommitted and untracked ones too) and messages are dropped; "
         .. "a pre-revert ref keeps them. Send confirm: true")
     end
-    local unpushed
-    local resp = { start_op(row, "revert", function(on_done)
-      local r, code, why, extra = T().revert(row.id, n, { force = b.force == true, files_only = b.files_only == true, on_done = on_done })
-      if not r and code == "unpushed" then unpushed = { why = why, commits = extra and extra.commits } end
-      return r, code, why
-    end) }
-    if unpushed then
-      return err(409, "unpushed_commits", tostring(unpushed.why), { commits = arr(unpushed.commits) })
-    end
-    return table.unpack(resp)
+    -- the checks read git (HEAD, unpushed commits): off the loop (BMUX-237)
+    return offloop(req, "revert", function()
+      local unpushed
+      local resp = { start_op(row, "revert", function(on_done)
+        local r, code, why, extra = T().revert(row.id, n, { force = b.force == true, files_only = b.files_only == true, on_done = on_done })
+        if not r and code == "unpushed" then unpushed = { why = why, commits = extra and extra.commits } end
+        return r, code, why
+      end) }
+      if unpushed then
+        return err(409, "unpushed_commits", tostring(unpushed.why), { commits = arr(unpushed.commits) })
+      end
+      return table.unpack(resp)
+    end)
   end, "files and conversation back to turn N together: {turn, confirm, force?, files_only?} -> 202 {op}; 428 without confirm; 409 while a turn or run job runs, while another process holds the thread's lease, or when unpushed commits would be dropped; the op fails tree_changed (edits no turn made; force) or compacted (files_only)")
 
   -- ---- review comments (BMUX-211) ---------------------------------------------------
@@ -2146,19 +2243,22 @@ local function routes(C)
     .. "cut off by a shutdown or crash is continued -> {turn, continued} ({continue: false} only binds)")
 
   R("GET", "/threads/([^/]+)/files/(.+)", function(req, raw, path)
-    local row, e1, e2, e3 = load(raw)
-    if not row then return e1, e2, e3 end
-    path = unescape(path)
-    if path:find("%z") or path:sub(1, 1) == "/" or path:match("^%a:") then
-      return err(400, "bad_request", "path must be relative to the worktree")
-    end
-    for seg in path:gmatch("[^/\\]+") do
-      if seg == ".." then return err(400, "bad_request", "path may not contain a '..' segment") end
-    end
-    local res, code, why = T().diff(row.id, { path = path, max_bytes = diff_opts(req).max_bytes })
-    if not res then return op_err(code, why) end
-    res.api = M.API
-    return ok(res)
+    return offloop(req, "file", function()
+      local row, e1, e2, e3 = load(raw)
+      if not row then return e1, e2, e3 end
+      path = unescape(path)
+      if path:find("%z") or path:sub(1, 1) == "/" or path:match("^%a:") then
+        return err(400, "bad_request", "path must be relative to the worktree")
+      end
+      for seg in path:gmatch("[^/\\]+") do
+        if seg == ".." then return err(400, "bad_request", "path may not contain a '..' segment") end
+      end
+      local o = diff_opts(req)
+      local res, code, why = T().diff(row.id, { path = path, max_bytes = o.max_bytes, repo = o.repo })
+      if not res then return op_err(code, why) end
+      res.api = M.API
+      return ok(res)
+    end)
   end, "one file's patch against the thread's base")
 
   R("GET", "/threads/([^/]+)/approvals", function(req, raw)
@@ -2537,10 +2637,15 @@ local function routes(C)
     local b = body_table(req)
     if not b then return err(400, "bad_request", "body must be a JSON object") end
     if type(b.message) ~= "string" then return err(400, "bad_request", "a commit needs a `message`") end
-    return start_op(row, "commit", function(on_done)
-      return T().commit(row.id, b.message, { confirmed = b.confirm == true, on_done = on_done })
+    if b.repo ~= nil and type(b.repo) ~= "string" then return err(400, "bad_request", "`repo` must be a name") end
+    -- the guards read git (branch, default branch): off the loop (BMUX-237)
+    return offloop(req, "commit", function()
+      return start_op(row, "commit", function(on_done)
+        return T().commit(row.id, b.message, { confirmed = b.confirm == true, on_done = on_done, repo = b.repo })
+      end)
     end)
-  end, "commit everything in the worktree with a Boggart-Thread trailer: {message, confirm?} -> 202 {op}")
+  end, "commit everything in the worktree with a Boggart-Thread trailer: {message, confirm?, repo?} -> 202 {op}; "
+    .. "a multi-repo thread commits `repo`, or every repository with changes (result.repos, partial when one failed)")
 
   R("POST", "/threads/([^/]+)/push", function(req, raw)
     local row, e1, e2, e3 = load(raw)
@@ -2548,8 +2653,11 @@ local function routes(C)
     local b = body_table(req)
     if not b then return err(400, "bad_request", "body must be a JSON object") end
     if b.remote ~= nil and type(b.remote) ~= "string" then return err(400, "bad_request", "`remote` must be a name") end
-    return start_op(row, "push", function(on_done)
-      return T().push(row.id, { remote = b.remote, confirmed = b.confirm == true, on_done = on_done })
+    -- the guards read git (branch, default branch): off the loop (BMUX-237)
+    return offloop(req, "push", function()
+      return start_op(row, "push", function(on_done)
+        return T().push(row.id, { remote = b.remote, confirmed = b.confirm == true, on_done = on_done })
+      end)
     end)
   end, "push the thread's branch (never the default branch): {remote?, confirm?} -> 202 {op}")
 
@@ -2561,9 +2669,12 @@ local function routes(C)
     for _, k in ipairs({ "title", "body", "base", "remote" }) do
       if b[k] ~= nil and type(b[k]) ~= "string" then return err(400, "bad_request", "`" .. k .. "` must be a string") end
     end
-    return start_op(row, "pr", function(on_done)
-      return T().pr(row.id, { title = b.title, body = b.body, base = b.base, remote = b.remote,
-        confirmed = b.confirm == true, on_done = on_done })
+    -- the guards read git (branch, default branch): off the loop (BMUX-237)
+    return offloop(req, "pr", function()
+      return start_op(row, "pr", function(on_done)
+        return T().pr(row.id, { title = b.title, body = b.body, base = b.base, remote = b.remote,
+          confirmed = b.confirm == true, on_done = on_done })
+      end)
     end)
   end, "push the thread's branch and open a pull request with gh: {title?, body?, base?, remote?, confirm?} -> 202 {op}")
 

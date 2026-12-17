@@ -25,9 +25,10 @@
 -- Empty lists are plain {} (lua/json.lua encodes those as {}).
 --
 -- Every git call goes through the `git` C capability (src/lgit.c) as an argv
--- list -- never a shell string. NOTE: lgit runs git synchronously on its own
--- private loop, so a caller on the serve loop blocks for the duration of the
--- git calls. Acceptable for now; async lgit is a separate, deferred change.
+-- list -- never a shell string. lgit runs git synchronously on its own private
+-- loop; inside an offloop actor (ship.offloop: the serve's thread routes run
+-- there, BMUX-237) each call is a proc child with a deadline instead, so the
+-- serve loop keeps serving while git works.
 local M = {}
 
 M.DEFAULT_MAX_BYTES = 262144
@@ -39,7 +40,7 @@ local function run(cwd, args)
   local argv = { "--no-pager", "--literal-pathspecs", "-c", "core.quotepath=false",
                  "-c", "diff.noprefix=false", "-c", "diff.mnemonicprefix=false" }
   for _, a in ipairs(args) do argv[#argv + 1] = a end
-  local out, code = git.run(cwd, argv)
+  local out, code = require("ship").git_any(cwd, argv)
   if out == nil then return nil, code end
   if code ~= 0 then return nil, (out ~= "" and out or ("git exited " .. tostring(code))) end
   return out
@@ -184,7 +185,7 @@ local function sides(t)
   if not base then return nil, "review: " .. eb end
   local mb, e1 = run(cwd, { "merge-base", base, "HEAD" })
   if not mb then return nil, "review: no merge-base of " .. t.base .. " and HEAD: " .. tostring(e1) end
-  local tree, e2 = git.snapshot(cwd)
+  local tree, e2 = require("ship").snapshot_any(cwd)
   if not tree then return nil, "review: " .. tostring(e2) end
   return cwd, mb, tree
 end
@@ -202,7 +203,7 @@ function M.thread(t, opts)
   if not files then return nil, "review: " .. tostring(added) end
   local res = {
     thread_id = t.id, cwd = cwd, base = t.base, merge_base = mb, head_sha = head,
-    branch = git.current_branch(cwd), files = files, added = added, removed = removed,
+    branch = require("ship").current_branch_any(cwd), files = files, added = added, removed = removed,
   }
   local r, err = with_patch(res, cwd, mb, tree, opts)
   if not r then return nil, "review: " .. tostring(err) end
@@ -220,11 +221,11 @@ function M.uncommitted(t, opts)
   local head, e1 = run(cwd, { "rev-parse", "--verify", "-q", "HEAD" })
   if not head then return nil, "review: no HEAD: " .. tostring(e1) end
   head = head:gsub("%s+$", "")
-  local tree, e2 = git.snapshot(cwd)
+  local tree, e2 = require("ship").snapshot_any(cwd)
   if not tree then return nil, "review: " .. tostring(e2) end
   local files, added, removed = stat_between(cwd, head, tree)
   if not files then return nil, "review: " .. tostring(added) end
-  local res = { thread_id = t.id, cwd = cwd, base = "HEAD", head_sha = head, branch = git.current_branch(cwd),
+  local res = { thread_id = t.id, cwd = cwd, base = "HEAD", head_sha = head, branch = require("ship").current_branch_any(cwd),
     files = files, added = added, removed = removed }
   local r, perr = with_patch(res, cwd, head, tree, opts)
   if not r then return nil, "review: " .. tostring(perr) end
@@ -276,7 +277,7 @@ function M.commit(t, rev, opts)
   local mb = run(cwd, { "merge-base", base, "HEAD" })
   mb = mb and mb:gsub("%s+$", "")
   local function ancestor(a, b)
-    local _, code = git.run(cwd, { "merge-base", "--is-ancestor", a, b })
+    local _, code = require("ship").git_any(cwd, { "merge-base", "--is-ancestor", a, b })
     return code == 0
   end
   if not mb or sha == mb or not ancestor(sha, "HEAD") or ancestor(sha, mb) then

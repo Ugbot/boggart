@@ -51,6 +51,18 @@
  * The handler is called as handler(req) and returns either
  *   status:number, body:string, headers:table   -- an ordinary response
  * or the string "stream"                        -- keep it open as SSE
+ * or the string "defer"                         -- answer later (below)
+ *
+ * Deferred replies (BMUX-237): req.reply is this request's reply handle. A
+ * handler that cannot answer without waiting (git, gh) keeps the handle,
+ * starts the work off the loop and returns "defer"; the connection stays open
+ * until the work calls
+ *   reply:send(status, body, headers) -> true | false (already answered or
+ *                                        the client is gone)
+ *   reply:pending()                   -> true while an answer can still go out
+ * A handle that is dropped without an answer is answered 500 when it is
+ * collected, so a client never waits on a reply nobody holds. The deadline
+ * (a 504 when the work runs long) is the Lua caller's: lua/threadapi.lua.
  */
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
@@ -83,6 +95,7 @@ extern uv_loop_t *luv_loop(lua_State *L);
 
 typedef struct Conn Conn;
 typedef struct Server Server;
+typedef struct Reply Reply;
 
 struct Conn {
   union { uv_tcp_t tcp; uv_pipe_t pipe; } io;
@@ -94,7 +107,18 @@ struct Conn {
   int        closing;
   Conn      *next;       /* server's connection list */
   size_t queued_bytes;
+  Reply     *reply;      /* this request's reply handle until it is answered */
 };
+
+/* A request's reply handle (req.reply). state: 0 inside the handler,
+ * 1 deferred (the handler returned "defer"), 2 answered or abandoned. */
+#define REPLY_MT "boggart.serve.reply"
+struct Reply { Conn *c; int state; };
+static void reply_detach(Reply *rp) {
+  if (!rp) return;
+  if (rp->c && rp->c->reply == rp) rp->c->reply = NULL;
+  rp->c = NULL; rp->state = 2;
+}
 
 struct Server {
   union { uv_tcp_t tcp; uv_pipe_t pipe; } io;
@@ -223,6 +247,7 @@ static void on_conn_closed(uv_handle_t *h) {
 static void conn_close(Conn *c) {
   if (c->closing) return;
   c->closing = 1;
+  if (c->reply) reply_detach(c->reply);
   uv_read_stop(conn_stream(c));
   if (!uv_is_closing((uv_handle_t *)conn_stream(c))) {
     uv_close((uv_handle_t *)conn_stream(c), on_conn_closed);
@@ -271,6 +296,7 @@ static void respond(Conn *c, int status, const char *ctype,
                      : status == 404 ? "Not Found"
                      : status == 413 ? "Payload Too Large"
                      : status == 500 ? "Internal Server Error"
+                     : status == 504 ? "Gateway Timeout"
                      : "OK";
   size_t cap = 512 + (extra ? strlen(extra) : 0) + blen;
   char *out = malloc(cap);
@@ -539,18 +565,28 @@ static void handle_request(Conn *c, Req *r) {
   }
 
   int top = lua_gettop(L);
+  /* the reply handle, anchored on the stack below the call until it returns */
+  Reply *rp = (Reply *)lua_newuserdatauv(L, sizeof(Reply), 0);
+  rp->c = c; rp->state = 0;
+  luaL_setmetatable(L, REPLY_MT);
+  c->reply = rp;
   lua_rawgeti(L, LUA_REGISTRYINDEX, s->handler_ref);
   if (!lua_isfunction(L, -1)) {
+    reply_detach(rp);
     lua_settop(L, top);
     respond(c, 500, "text/plain; charset=utf-8", "no handler\n", 11, NULL);
     return;
   }
   push_request(L, c, r);
+  lua_pushvalue(L, top + 1); lua_setfield(L, -2, "reply");
   if (scoped_id[0]) {
     lua_pushstring(L, scoped_id);    lua_setfield(L, -2, "token_id");
     lua_pushstring(L, scoped_scope); lua_setfield(L, -2, "scope");
   }
   if (lua_pcall(L, 1, 3, 0) != LUA_OK) {
+    int answered = rp->state == 2;
+    reply_detach(rp);
+    if (answered) { lua_settop(L, top); return; }
     const char *err = lua_tostring(L, -1);
     char msg[512];
     int n = snprintf(msg, sizeof(msg), "handler error: %s\n", err ? err : "?");
@@ -560,6 +596,15 @@ static void handle_request(Conn *c, Req *r) {
     return;
   }
 
+  /* answered already (reply:send inside the handler): nothing more to write */
+  if (rp->state == 2) { reply_detach(rp); lua_settop(L, top); return; }
+  /* handler -> "defer": the reply handle answers later */
+  if (lua_type(L, -3) == LUA_TSTRING && strcmp(lua_tostring(L, -3), "defer") == 0) {
+    rp->state = 1;
+    lua_settop(L, top);
+    return;
+  }
+  reply_detach(rp);
   /* handler -> "stream", or (status, body, headers) */
   if (lua_type(L, -3) == LUA_TSTRING && strcmp(lua_tostring(L, -3), "stream") == 0) {
     size_t channel_length=0,initial_length=0;
@@ -963,6 +1008,47 @@ static int l_token(lua_State *L) {
   return 1;
 }
 
+/* reply:send(status, body, headers) -> true | false */
+static int l_reply_send(lua_State *L) {
+  Reply *rp = (Reply *)luaL_checkudata(L, 1, REPLY_MT);
+  int status = (int)luaL_checkinteger(L, 2);
+  size_t blen = 0;
+  const char *body = luaL_optlstring(L, 3, "", &blen);
+  char ctype[128] = "application/json";
+  if (lua_istable(L, 4)) {
+    lua_getfield(L, 4, "content_type");
+    if (lua_type(L, -1) == LUA_TSTRING) snprintf(ctype, sizeof ctype, "%s", lua_tostring(L, -1));
+    lua_pop(L, 1);
+  }
+  Conn *c = rp->c;
+  if (rp->state == 2 || !c || c->closing) { reply_detach(rp); lua_pushboolean(L, 0); return 1; }
+  reply_detach(rp);
+  if (status < 100 || status > 599) status = 500;
+  respond(c, status, ctype, body, blen, NULL);
+  lua_pushboolean(L, 1);
+  return 1;
+}
+static int l_reply_pending(lua_State *L) {
+  Reply *rp = (Reply *)luaL_checkudata(L, 1, REPLY_MT);
+  lua_pushboolean(L, rp->state != 2 && rp->c && !rp->c->closing);
+  return 1;
+}
+/* a handle dropped unanswered: answer 500 rather than leave the client hanging */
+static int l_reply_gc(lua_State *L) {
+  Reply *rp = (Reply *)luaL_testudata(L, 1, REPLY_MT);
+  if (!rp) return 0;
+  Conn *c = rp->c;
+  int open = rp->state != 2 && c && !c->closing;
+  reply_detach(rp);
+  if (open) respond(c, 500, "application/json", "{\"error\":\"no reply\"}", 20, NULL);
+  return 0;
+}
+static const luaL_Reg reply_methods[] = {
+  { "send",    l_reply_send },
+  { "pending", l_reply_pending },
+  { NULL, NULL }
+};
+
 static const luaL_Reg server_methods[] = {
   { "port",      l_port },
   { "socket",    l_socket },
@@ -987,6 +1073,14 @@ int luaopen_boggart_serve(lua_State *L) {
   lua_setfield(L, -2, "__index");
   luaL_setfuncs(L, server_methods, 0);
   lua_pushcfunction(L, l_gc);
+  lua_setfield(L, -2, "__gc");
+  lua_pop(L, 1);
+
+  luaL_newmetatable(L, REPLY_MT);
+  lua_pushvalue(L, -1);
+  lua_setfield(L, -2, "__index");
+  luaL_setfuncs(L, reply_methods, 0);
+  lua_pushcfunction(L, l_reply_gc);
   lua_setfield(L, -2, "__gc");
   lua_pop(L, 1);
 

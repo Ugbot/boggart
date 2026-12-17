@@ -1636,8 +1636,13 @@ set_tests_properties(thread_worktree PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 # merged in a scratch worktree, conflicts reported per branch, the guarded
 # apply (BSWARM-22). thread_terminal: a server terminal per thread in its
 # worktree, listed on the thread, closed when the thread ends (BMUX-203).
+# thread_offloop: the thread routes that need git answer from a background
+# actor (a deferred reply) while the loop keeps turning, with a deadline
+# (BMUX-237). thread_multirepo: one thread, a worktree in each of several
+# repositories; diff, commit, revert and removal per repository (BMUX-221).
 if(NOT WIN32)
-  foreach(_tlc thread_remove thread_landed thread_bootstrap thread_lifehard thread_pr integrate thread_terminal)
+  foreach(_tlc thread_remove thread_landed thread_bootstrap thread_lifehard thread_pr integrate thread_terminal
+      thread_offloop thread_multirepo)
     set(_tlc_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/${_tlc})
     set(_tlc_tmp ${CMAKE_CURRENT_BINARY_DIR}/testtmp/${_tlc})
     file(MAKE_DIRECTORY ${_tlc_home} ${_tlc_tmp})

@@ -173,7 +173,10 @@ local function dispatch(req)
         route_by_id[id]=r
         local outer, slot = withheld, {}
         withheld = slot
+        local route_was = M.in_route
+        M.in_route = r.method .. " " .. r.pattern:sub(2, -2)
         local okc,result,why=pcall(invocation.call,client_context,id,{req=req,captures=caps},{registry=route_registry})
+        M.in_route = route_was
         withheld = outer
         if not okc then error(result, 0) end
         local held=slot.res
@@ -184,6 +187,29 @@ local function dispatch(req)
     end
   end
   return err(404, "no route for " .. req.method .. " " .. req.path)
+end
+
+-- The synchronous-git probe (BMUX-237): the C `git` capability runs git on
+-- its own private loop, so a call to it from a route handler holds the whole
+-- serve loop until git answers. With BOGGART_GIT_PROBE=<file> every such call
+-- is appended to the file as "<route>\tgit.<fn>" (and calls made outside a
+-- route as "-\tgit.<fn>"), so a test can assert that a route keeps its git
+-- off the loop. Off by default; installed once per process.
+local probe_installed = false
+function M.install_git_probe(path)
+  path = path or os.getenv("BOGGART_GIT_PROBE")
+  if probe_installed or not path or path == "" or type(_G.git) ~= "table" then return false end
+  probe_installed = true
+  for name, fn in pairs(_G.git) do
+    if type(fn) == "function" then
+      _G.git[name] = function(...)
+        local f = io.open(path, "a")
+        if f then f:write((M.in_route or "-"), "\tgit.", name, "\n"); f:close() end
+        return fn(...)
+      end
+    end
+  end
+  return true
 end
 
 -- What a draining serve still accepts (BSWARM-55): cancels, approval and
@@ -762,6 +788,7 @@ function M.start(opts)
   if opts.session then M.journal=require('bmux.journal').new(M,opts.session)end
   M.starting=false
   M.cancelled, M.running_job = {}, nil
+  M.install_git_probe()
   require("threadapi").start({ auto_cleanup = opts.auto_cleanup })
   install_bridge()
   require("approvals").start()

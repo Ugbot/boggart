@@ -369,7 +369,7 @@ end
 -- Undo what create_worktree made: the worktree, its branch, the turn-0 ref
 -- and the thread row.
 local function undo_worktree(repo, path, branch, id)
-  pcall(git.worktree_remove, repo, path)
+  pcall(require("ship").worktree_remove_any, repo, path)
   pcall(gitrun, repo, { "worktree", "prune" })
   pcall(gitrun, repo, { "branch", "-D", branch })
   -- every hidden ref of the thread (turn-N, pre-revert-K), not only turn-0
@@ -384,8 +384,86 @@ end
 
 M.undo_worktree = undo_worktree
 
+-- ---- multi-repo threads (BMUX-221) -------------------------------------------
+-- A thread may work in several repositories at once: one worktree on the
+-- thread's branch in each. The first repository is the thread's own columns
+-- (repo, cwd, branch, base, base_sha), exactly as for a single-repo thread, so
+-- every old row and every caller that reads those columns is unchanged. The
+-- others are meta.repos, a list of {name, repo, cwd, branch, base, base_sha};
+-- each worktree is a project root (BPROJ-4), and each takes the per-turn
+-- checkpoints at the same refs/boggart/<id>/turn-N name in its own repository.
+--
+-- repos(row) -> {{name, repo, cwd, branch, base, base_sha, primary?}...}: the
+-- primary first. A name is the repository's directory name, made unique.
+function M.repos(row)
+  if type(row) ~= "table" then return {} end
+  local function base_name(p) return tostring(p or ""):match("([^/]+)/*$") or "repo" end
+  local list = { { name = base_name(row.repo), repo = row.repo, cwd = row.cwd, branch = row.branch,
+    base = row.base, base_sha = row.base_sha, primary = true } }
+  local meta = type(row.meta) == "table" and row.meta or {}
+  for _, e in ipairs(type(meta.repos) == "table" and meta.repos or {}) do
+    if type(e) == "table" and type(e.cwd) == "string" then
+      list[#list + 1] = { name = e.name or base_name(e.repo), repo = e.repo, cwd = e.cwd,
+        branch = e.branch or row.branch, base = e.base, base_sha = e.base_sha }
+    end
+  end
+  return list
+end
+
+-- repo_entry(row, name) -> entry | nil: nil or "" names the primary
+function M.repo_entry(row, name)
+  local list = M.repos(row)
+  if name == nil or name == "" then return list[1] end
+  for _, e in ipairs(list) do if e.name == name then return e end end
+  return nil
+end
+
+function M.multi_repo(row)
+  return type(row) == "table" and type(row.meta) == "table" and type(row.meta.repos) == "table"
+    and #row.meta.repos > 0
+end
+
+-- unique_name(taken, repo) -> a name not in taken (the directory name, then -2, -3...)
+local function unique_name(taken, repo)
+  local name = tostring(repo):match("([^/]+)/*$") or "repo"
+  local cand, k = name, 1
+  while taken[cand] do k = k + 1; cand = name .. "-" .. k end
+  taken[cand] = true
+  return cand
+end
+
+-- add_extra(id, spec, branch, taken) -> entry | nil, why: one more worktree for
+-- thread id, on branch, with its turn-0 checkpoint. spec = {repo, base?}.
+local function add_extra(id, spec, branch, taken)
+  local top, tcode = gitrun(spec.repo, { "rev-parse", "--show-toplevel" })
+  if tcode ~= 0 or not top or top == "" then return nil, "not a git repository: " .. tostring(spec.repo) end
+  local repo = canon(top)
+  local base = spec.base or "HEAD"
+  local sha, scode = gitrun(repo, { "rev-parse", "--verify", "--quiet", base .. "^{commit}" })
+  if scode ~= 0 or type(sha) ~= "string" or not sha:match("^%x+$") then
+    return nil, "base does not resolve in " .. repo .. ": " .. tostring(base)
+  end
+  local path = canon(M.default_path(repo, id))
+  if sys.stat(path) then return nil, "path exists: " .. path end
+  local parent = path:match("^(.*)/[^/]+$")
+  if parent and parent ~= "" and not sys.stat(parent) then sys.mkdir_p(parent) end
+  local added, aerr = require("ship").worktree_add_any(repo, path, sha, branch)
+  if not added then return nil, tostring(aerr) .. " (in " .. repo .. ")" end
+  path = canon(path)
+  local entry = { name = unique_name(taken, repo), repo = repo, cwd = path, branch = branch,
+    base = base, base_sha = sha }
+  local okc, cp, cerr = pcall(require("ship").checkpoint_any, path, "refs/boggart/" .. id .. "/turn-0")
+  if not okc or not cp then
+    undo_worktree(repo, path, branch, id)
+    return nil, "turn-0 checkpoint in " .. repo .. ": " .. tostring(okc and cerr or cp)
+  end
+  return entry
+end
+
 -- create_worktree{repo, title?, base='HEAD', branch?, branch_prefix?, path?, model?,
--- provider?, session_id?, parent_thread?} -> row, warning|nil | nil, why
+-- provider?, session_id?, parent_thread?, repos?} -> row, warning|nil | nil, why
+-- repos: more repositories for a multi-repo thread (BMUX-221), each a path or
+-- {repo, base?}; all or nothing with the first.
 function M.create_worktree(o)
   o = o or {}
   if type(_G.git) ~= "table" or type(git.worktree_add) ~= "function" then
@@ -401,6 +479,22 @@ function M.create_worktree(o)
   local sha, scode = gitrun(o.repo, { "rev-parse", "--verify", "--quiet", base .. "^{commit}" })
   if scode ~= 0 or type(sha) ~= "string" or not sha:match("^%x+$") then
     return nil, "base does not resolve: " .. tostring(base)
+  end
+
+  local extras = {}
+  for i, e in ipairs(type(o.repos) == "table" and o.repos or {}) do
+    local spec = type(e) == "string" and { repo = e } or (type(e) == "table" and { repo = e.repo or e.path, base = e.base })
+    if not spec or type(spec.repo) ~= "string" or spec.repo == "" then
+      return nil, "repos[" .. i .. "] must be a path or {repo, base?}"
+    end
+    local etop = gitrun(spec.repo, { "rev-parse", "--show-toplevel" })
+    if type(etop) ~= "string" or etop == "" then return nil, "not a git repository: " .. spec.repo end
+    if canon(etop) == repo then return nil, "repos[" .. i .. "] is the thread's own repository" end
+    for _, x in ipairs(extras) do
+      if x.top == canon(etop) then return nil, "repos[" .. i .. "] is named twice" end
+    end
+    spec.top = canon(etop)
+    extras[#extras + 1] = spec
   end
 
   local id = M.new_id()
@@ -422,7 +516,7 @@ function M.create_worktree(o)
 
   -- The C capability refuses a malformed or existing branch before git
   -- touches the filesystem ("invalid branch name:" / "branch exists:").
-  local added, aerr = git.worktree_add(o.repo, path, sha, branch)
+  local added, aerr = require("ship").worktree_add_any(o.repo, path, sha, branch)
   if not added then return nil, tostring(aerr) end
   path = canon(path)
 
@@ -441,12 +535,36 @@ function M.create_worktree(o)
   }, id)
   if not row then return rollback("thread row: " .. tostring(ierr)) end
 
-  local okc, cp, cerr = pcall(git.checkpoint, path, ref)
+  local okc, cp, cerr = pcall(require("ship").checkpoint_any, path, ref)
   if not okc then return rollback("turn-0 checkpoint: " .. tostring(cp)) end
   if not cp then return rollback("turn-0 checkpoint: " .. tostring(cerr)) end
   local okt, terr = M.turn_record(id, 0, { sha = cp, ref = ref, head = sha, msg_count = 0,
     session_id = o.session_id })
   if not okt then return rollback("turn-0 record: " .. tostring(terr)) end
+
+  -- the other repositories (BMUX-221): a worktree on the same branch in each;
+  -- one that fails takes back the ones made before it and the thread
+  if #extras > 0 then
+    local taken = { [(repo:match("([^/]+)/*$") or "repo")] = true }
+    local made = {}
+    for _, spec in ipairs(extras) do
+      local entry, eerr = add_extra(id, spec, branch, taken)
+      if not entry then
+        for _, m in ipairs(made) do undo_worktree(m.repo, m.cwd, m.branch, id) end
+        return rollback(eerr)
+      end
+      made[#made + 1] = entry
+    end
+    local cur = M.get(id)
+    local meta = cur and type(cur.meta) == "table" and cur.meta or {}
+    meta.repos = made
+    local okm = M.set(id, { meta = meta })
+    if not okm then
+      for _, m in ipairs(made) do undo_worktree(m.repo, m.cwd, m.branch, id) end
+      return rollback("thread row: could not record its repositories")
+    end
+    if proj and proj.attach_root then for _, m in ipairs(made) do pcall(proj.attach_root, m.cwd) end end
+  end
 
   if proj and proj.attach_root then pcall(proj.attach_root, path) end
   -- bootstrap, the synchronous part (BMUX-152): ignored files the source
@@ -481,6 +599,10 @@ function M.discard(id)
   local head, hcode = gitrun(row.cwd, { "rev-parse", "--verify", "--quiet", "HEAD" })
   if hcode == 0 and row.base_sha and head ~= row.base_sha then
     return nil, "thread has commits past its base: " .. tostring(id)
+  end
+  -- a multi-repo thread's other worktrees go too (BMUX-221)
+  for _, e in ipairs(M.repos(row)) do
+    if not e.primary and e.repo and e.cwd then undo_worktree(e.repo, e.cwd, e.branch, row.id) end
   end
   undo_worktree(row.repo, row.cwd, row.branch, row.id)
   return true
@@ -788,6 +910,33 @@ function M.remove(id, opts)
   end
   local mv = moved()
   if mv then return nil, "head_moved", mv end
+  -- a multi-repo thread's other worktrees (BMUX-221): each is judged on its
+  -- own, before anything goes. Landed speaks for the first repository only,
+  -- so commits on no remote in another one keep the thread unless forced.
+  local extras = {}
+  for _, e in ipairs(M.repos(row)) do
+    if not e.primary and e.cwd and sys.stat(e.cwd) == "dir" then
+      if not M.inside_worktrees(e.cwd) then
+        return nil, "outside", "the worktree " .. e.cwd .. " (" .. e.name .. ") is not under " .. M.worktrees_root()
+      end
+      local n, derr = M.dirty_files(e.cwd)
+      if not n then return nil, "internal", "git status failed in " .. e.name .. ": " .. tostring(derr) end
+      if n > 0 and not (opts.discard or opts.force) then
+        return nil, "dirty", string.format("%s has %d uncommitted change%s; discard to throw %s away",
+          e.name, n, n == 1 and "" or "s", n == 1 and "it" or "them")
+      end
+      local u, uerr = M.unpushed(e)
+      if u == nil then return nil, "internal", "git rev-list failed in " .. e.name .. ": " .. tostring(uerr) end
+      if u > 0 and not opts.force then
+        return nil, "unpushed", string.format("%s in %s has %d commit%s on no remote; push it or force",
+          tostring(e.branch), e.name, u, u == 1 and "" or "s")
+      end
+      extras[#extras + 1] = e
+    end
+  end
+  if opts.dry_run and #extras > 0 and not (row.managed and row.cwd and sys.stat(row.cwd) == "dir") then
+    return row, { would = "remove" }
+  end
   local has_tree = row.managed and row.cwd and sys.stat(row.cwd) == "dir"
   local report = { checkpoint = nil, branch_deleted = false, worktree_removed = false }
   local pushed = false   -- every commit on the branch is on a remote or in the default branch
@@ -843,6 +992,30 @@ function M.remove(id, opts)
     if okp and type(proj) == "table" and proj.detach_root then pcall(proj.detach_root, row.cwd) end
   end
   if opts.dry_run then return row, { would = "remove" } end
+  -- the other repositories: the same safety net, then the worktree; their
+  -- branches are kept (only the first repository's landing was judged)
+  if #extras > 0 then
+    report.repos = {}
+    local okp, proj = pcall(require, "project")
+    for _, e in ipairs(extras) do
+      local er = { name = e.name, worktree_removed = false }
+      local okc, cp, cerr = pcall(checkpoint, e.cwd, "refs/boggart/" .. row.id .. "/final")
+      if not okc or not cp then
+        er.error = "final checkpoint failed: " .. tostring(okc and cerr or cp)
+      else
+        er.checkpoint = "refs/boggart/" .. row.id .. "/final"
+        local okr, rerr = worktree_remove(e.repo, e.cwd)
+        if okr then
+          er.worktree_removed = true
+          if okp and type(proj) == "table" and proj.detach_root then pcall(proj.detach_root, e.cwd) end
+          pcall(gitrun, e.repo, { "worktree", "prune" })
+        else
+          er.error = tostring(rerr)
+        end
+      end
+      report.repos[#report.repos + 1] = er
+    end
+  end
   if row.repo and sys.stat(row.repo) then pcall(gitrun, row.repo, { "worktree", "prune" }) end
   if opts.delete_branch and row.managed and row.branch and row.branch ~= "" and row.repo then
     local def = default_branch(row.repo)

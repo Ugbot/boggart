@@ -106,7 +106,20 @@ function M.public(row)
       and { number = row.meta.issue.number, url = row.meta.issue.url } or nil,
     created = row.created, updated = row.updated,
     current = row.id == current or nil,
+    repos = M.public_repos(row),
   }
+end
+
+-- the repositories of a multi-repo thread (BMUX-221), primary first; nil for
+-- a single-repo thread, whose row is unchanged
+function M.public_repos(row)
+  if not ts().multi_repo(row) then return nil end
+  local out = {}
+  for _, e in ipairs(ts().repos(row)) do
+    out[#out + 1] = { name = e.name, repo = e.repo, cwd = e.cwd, branch = e.branch, base = e.base,
+      base_sha = e.base_sha, primary = e.primary or nil }
+  end
+  return out
 end
 
 local function changed(row)
@@ -180,8 +193,16 @@ function M.open(o)
   local C = require("threadconfig")
   local model = o.model
   if model == nil or model == "" then model = C.resolve("thread.model", o.repo) end
+  if o.repos == "project" then
+    local list, pw = M.project_repos(o.project, o.repo)
+    if not list then return nil, "bad_request", pw end
+    o.repos = #list > 0 and list or nil
+  end
   local spec = { repo = o.repo, title = o.title, base = o.base, branch = o.branch, model = model,
-    provider = o.provider, branch_prefix = C.resolve("thread.branch_prefix", o.repo) }
+    provider = o.provider, branch_prefix = C.resolve("thread.branch_prefix", o.repo), repos = o.repos }
+  if o.repos ~= nil and (o.pr ~= nil or o.issue ~= nil) then
+    return nil, "bad_request", "a thread from a pull request or an issue works in one repository; drop repos"
+  end
   local meta, after = {}, nil
   if o.pr ~= nil then
     if o.base ~= nil or o.branch ~= nil then
@@ -269,7 +290,7 @@ function M.open(o)
   if not row then
     warn = tostring(warn)
     local code = (warn:find("^invalid branch name:") or warn:find("^base does not resolve:")
-      or warn:find("^not a git repository:")) and "bad_request"
+      or warn:find("^not a git repository:") or warn:find("^repos%[")) and "bad_request"
       or (warn:find("^branch exists:") or warn:find("^path exists:")) and "conflict" or "internal"
     return nil, code, warn
   end
@@ -286,6 +307,33 @@ function M.open(o)
   if mode then row = TM.set(row.id, mode, { quiet = true, source = source }) or row end
   changed(row)
   return M.public(row), warn
+end
+
+-- project_repos(name, primary) -> {path...} | nil, why: the git repositories
+-- among a project's roots other than primary (BMUX-221), for a thread that
+-- works in all of them. A root that is a linked worktree (a thread's own
+-- worktree registers as a root, BPROJ-4) or lies under the worktrees
+-- directory is not a repository of the project and is left out; so is a root
+-- that is not the top of a git checkout.
+function M.project_repos(name, primary)
+  if type(name) ~= "string" then return nil, "repos \"project\" needs a project" end
+  local p = require("project").get(name)
+  if not p then return nil, "no project " .. name end
+  local seen, out = {}, {}
+  local ptop = primary and git_out(primary, { "rev-parse", "--show-toplevel" })
+  if ptop then seen[ts().canon(ptop)] = true end
+  for _, root in ipairs(type(p.roots) == "table" and p.roots or {}) do
+    if type(root) == "string" and sys.stat(root) == "dir" and not ts().inside_worktrees(root) then
+      local top = git_out(root, { "rev-parse", "--show-toplevel" })
+      local gd = git_out(root, { "rev-parse", "--absolute-git-dir" })
+      local cd = git_out(root, { "rev-parse", "--path-format=absolute", "--git-common-dir" })
+      if top and gd and cd and ts().canon(gd) == ts().canon(cd) then
+        local c = ts().canon(top)
+        if not seen[c] then seen[c] = true; out[#out + 1] = c end
+      end
+    end
+  end
+  return out
 end
 
 -- attach{cwd, title?, model?, source?} -> public row | nil, code, why
@@ -577,6 +625,17 @@ function M.checkpoint_turn(row, opts)
   end
   local okr, rerr = ts().turn_record(row.id, n, rec)
   if not okr then return nil, rerr end
+  -- a multi-repo thread checkpoints every repository at the same ref name
+  -- (BMUX-221); one that fails is left without turn n, and a revert to n
+  -- reports it as skipped
+  for _, e in ipairs(ts().repos(row)) do
+    if not e.primary and e.cwd and sys.stat(e.cwd) == "dir" then
+      local okx, xsha, xerr = pcall(require("ship").checkpoint_any, e.cwd, ref)
+      if (not okx or not xsha) and bog.log then
+        bog.log("threadops: turn " .. n .. " checkpoint in " .. e.name .. " failed: " .. tostring(okx and xerr or xsha))
+      end
+    end
+  end
   emit("thread:checkpoint", { thread_id = row.id, turn = n, sha = sha, reused = reused or nil,
     foreign = opts.foreign })
   return { n = n, sha = sha, reused = reused }
@@ -877,6 +936,41 @@ function M.revert(id, n, opts)
     return nil, "unpushed", string.format("reverting to turn %d would drop %d unpushed commit%s; "
       .. "push them first or force", n, #unpushed, #unpushed == 1 and "" or "s"), { commits = unpushed }
   end
+  -- the other repositories of a multi-repo thread (BMUX-221): each goes back
+  -- to its own turn-n checkpoint. One without that checkpoint or without a
+  -- worktree is skipped and named in the result; unpushed commits in any of
+  -- them refuse the whole revert, as in the first.
+  local multi = ts().multi_repo(row)
+  local others, skipped = {}, {}
+  local tref = "refs/boggart/" .. row.id .. "/turn-" .. n
+  for _, e in ipairs(multi and ts().repos(row) or {}) do
+    if not e.primary then
+      if not e.cwd or sys.stat(e.cwd) ~= "dir" then
+        skipped[#skipped + 1] = { name = e.name, code = "no_worktree", why = "no worktree" }
+      else
+        local xsha = git1(e.cwd, { "rev-parse", "--verify", "-q", tref })
+        local xtarget = xsha and git1(e.cwd, { "rev-parse", "--verify", "-q", xsha .. "^" })
+        if not xsha or not xtarget then
+          skipped[#skipped + 1] = { name = e.name, code = "no_checkpoint",
+            why = "no checkpoint for turn " .. n .. " in " .. e.name }
+        else
+          local xhead = git1(e.cwd, { "rev-parse", "--verify", "-q", "HEAD" })
+          if xhead and xhead ~= xtarget then
+            local u = git1(e.cwd, { "rev-list", xhead, "--not", xtarget, "--remotes" }) or ""
+            local xu = {}
+            for sha in u:gmatch("%x+") do xu[#xu + 1] = sha end
+            if #xu > 0 and not opts.force then
+              return nil, "unpushed", string.format("reverting to turn %d would drop %d unpushed commit%s in %s; "
+                .. "push them first or force", n, #xu, #xu == 1 and "" or "s", e.name), { commits = xu }
+            end
+            local d = git1(e.cwd, { "rev-list", xtarget .. ".." .. xhead }) or ""
+            for sha in d:gmatch("%x+") do dropped[#dropped + 1] = sha end
+          end
+          others[#others + 1] = { e = e, sha = xsha, target = xtarget, head = xhead }
+        end
+      end
+    end
+  end
   -- the lease: no other process binds the thread while its files move
   local took_lease = false
   local function step_ttl() return M.REVERT_GIT_TIMEOUT_S + M.REVERT_LEASE_SLACK_S end
@@ -900,6 +994,15 @@ function M.revert(id, n, opts)
         if now_tree and last_tree and now_tree ~= last_tree then
           return nil, "tree_changed", string.format("the tree changed since turn %d (edits no turn made); "
             .. "force reverts anyway, and the pre-revert ref keeps them", last.n)
+        end
+        for _, x in ipairs(others) do
+          local xtree = require("gitdiff").snapshot(x.e.cwd)
+          local xlast = rgit(x.e.cwd, { "rev-parse", "--verify", "-q",
+            "refs/boggart/" .. row.id .. "/turn-" .. last.n .. "^{tree}" })
+          if xtree and xlast and xtree ~= xlast then
+            return nil, "tree_changed", string.format("%s changed since turn %d (edits no turn made); "
+              .. "force reverts anyway, and the pre-revert ref keeps them", x.e.name, last.n)
+          end
         end
       end
     end
@@ -957,6 +1060,42 @@ function M.revert(id, n, opts)
     local want = git1(cwd, { "rev-parse", "--verify", "-q", turn.sha .. "^{tree}" })
     local exact = tree ~= nil and tree == want
 
+    -- the other repositories, each the same way; one that fails is put back
+    -- and reported as skipped, the others still go back
+    local repos_done = {}
+    for _, x in ipairs(others) do
+      local xc = x.e.cwd
+      local xk = 0
+      local xhave = git1(xc, { "for-each-ref", "--format=%(refname)", "refs/boggart/" .. row.id .. "/" }) or ""
+      for n2 in xhave:gmatch("/pre%-revert%-(%d+)") do xk = math.max(xk, tonumber(n2)) end
+      local xref = "refs/boggart/" .. row.id .. "/pre-revert-" .. (xk + 1)
+      local xsafe, xserr = checkpoint_async(xc, xref)
+      if not xsafe then
+        skipped[#skipped + 1] = { name = x.e.name, code = "internal",
+          why = "could not checkpoint the current state: " .. tostring(xserr) }
+      else
+        local failed
+        for _, a in ipairs({ { "reset", "-q", "--hard", x.target }, { "clean", "-fdq" },
+            { "restore", "--source=" .. x.sha, "--worktree", "--", "." } }) do
+          local okg, gerr = rgit(xc, a)
+          if not okg then failed = "git " .. a[1] .. ": " .. tostring(gerr); break end
+        end
+        if failed then
+          local back = (x.head == nil or rgit(xc, { "reset", "-q", "--hard", x.head }) ~= nil)
+            and rgit(xc, { "clean", "-fdq" }) ~= nil
+            and rgit(xc, { "restore", "--source=" .. xsafe, "--worktree", "--", "." }) ~= nil
+          skipped[#skipped + 1] = { name = x.e.name, code = "internal", safety_ref = xref,
+            why = "revert failed at " .. failed .. (back and "; its files were put back as they were"
+              or "; restoring its files failed too") }
+        else
+          local xtree = snapshot_async(xc)
+          local xwant = git1(xc, { "rev-parse", "--verify", "-q", x.sha .. "^{tree}" })
+          repos_done[#repos_done + 1] = { name = x.e.name, sha = x.sha, head = x.target, safety_ref = xref,
+            safety_sha = xsafe, exact = xtree ~= nil and xtree == xwant }
+        end
+      end
+    end
+
     -- conversation: cut back to the anchor, in the store and in memory
     local kept = turn.msg_count or 0
     local sid = row.session_id
@@ -985,8 +1124,12 @@ function M.revert(id, n, opts)
     local removed = 0
     for m = n + 1, (last and last.n or n) do
       pcall(git1, cwd, { "update-ref", "-d", "refs/boggart/" .. row.id .. "/turn-" .. m })
+      for _, x in ipairs(others) do
+        pcall(git1, x.e.cwd, { "update-ref", "-d", "refs/boggart/" .. row.id .. "/turn-" .. m })
+      end
       removed = removed + 1
     end
+    for _, x in ipairs(others) do pcall(M.prune_pre_revert, x.e.cwd, row.id, M.PRE_REVERT_KEEP) end
     ts().turns_truncate(row.id, n)
     local pruned, archived_refs = M.prune_pre_revert(cwd, row.id, M.PRE_REVERT_KEEP)
     -- meta re-read: the git work yielded, and a field written meanwhile (a PR
@@ -1001,6 +1144,18 @@ function M.revert(id, n, opts)
       dropped_commits = dropped, removed_turns = removed, safety_ref = safety_ref, safety_sha = safety,
       exact = exact, pruned_refs = pruned, archived_refs = archived_refs,
       files_only = opts.files_only and true or nil }
+    if multi then
+      local first = ts().repos(row)[1]
+      table.insert(repos_done, 1, { name = first.name, sha = turn.sha, head = target, safety_ref = safety_ref,
+        safety_sha = safety, exact = exact })
+      res.repos, res.skipped = repos_done, skipped
+      if #skipped > 0 then
+        local names = {}
+        for _, k in ipairs(skipped) do names[#names + 1] = k.name .. " (" .. k.why .. ")" end
+        res.warning = "not reverted: " .. table.concat(names, ", ")
+        emit("thread:warning", { id = row.id, warning = res.warning })
+      end
+    end
     emit("thread:reverted", res)
     changed(new)
     return res
@@ -1460,7 +1615,10 @@ function M.diff(id, opts)
   if not row then return nil, code, why end
   if not row.cwd or sys.stat(row.cwd) ~= "dir" then return nil, "conflict", "the thread has no worktree" end
   local review = require("review")
-  local t = { cwd = row.cwd, base = row.base_sha or row.base or "HEAD", id = row.id }
+  local entry = ts().repo_entry(row, opts.repo)
+  if not entry then return nil, "not_found", "thread " .. row.id .. " has no repository " .. tostring(opts.repo) end
+  if not entry.cwd or sys.stat(entry.cwd) ~= "dir" then return nil, "conflict", "no worktree for " .. entry.name end
+  local t = { cwd = entry.cwd, base = entry.base_sha or entry.base or "HEAD", id = row.id }
   local res, err, code2
   local o = { max_bytes = opts.max_bytes, stat_only = opts.stat_only }
   if opts.path then
@@ -1477,6 +1635,11 @@ function M.diff(id, opts)
   if not res then return nil, code2 or "internal", tostring(err) end
   res.thread_id = row.id
   res.mode = opts.commit and "commit" or opts.path and "file" or opts.mode or "branch"
+  if ts().multi_repo(row) then
+    res.repo = entry.name
+    res.repos = {}
+    for _, e in ipairs(ts().repos(row)) do res.repos[#res.repos + 1] = e.name end
+  end
   return res
 end
 
@@ -1553,7 +1716,7 @@ end
 M.gate = gate
 
 local function live_branch(row)
-  local branch = git.current_branch(row.cwd)
+  local branch = require("ship").current_branch_any(row.cwd)
   if not branch then return nil, "conflict", "the worktree is not on a branch (detached HEAD)" end
   if row.branch and branch ~= row.branch then
     return nil, "conflict", "the worktree is on " .. branch .. ", not the thread's branch " .. row.branch
@@ -1648,6 +1811,10 @@ function M.commit(id, message, opts)
   if #message > 16384 then return nil, "bad_request", "commit message too long" end
   local row, code, why = usable(id, true)
   if not row then return nil, code, why end
+  if ts().multi_repo(row) then return M.commit_repos(row, message, opts) end
+  if opts.repo ~= nil and ts().repo_entry(row, opts.repo) == nil then
+    return nil, "not_found", "thread " .. row.id .. " has no repository " .. tostring(opts.repo)
+  end
   local branch, bcode, bwhy = live_branch(row)
   if not branch then return nil, bcode, bwhy end
   local g = guarded(row, branch)
@@ -1666,6 +1833,75 @@ function M.commit(id, message, opts)
     emit("thread:commit", { id = row.id, sha = r.sha, branch = r.branch, files = #(r.files or {}) })
     changed(ts().get(row.id))
     return { sha = r.sha, branch = r.branch, files = r.files or {}, message = message }
+  end)
+end
+
+-- commit_repos(row, message, opts) -> result | nil, code, why: commit in a
+-- multi-repo thread (BMUX-221). opts.repo names one repository; without it
+-- every repository with changes is committed, one after another. Every
+-- repository's guards (on the thread's branch, never the default or base
+-- branch) are checked before the first commit, so a refusal commits nothing.
+-- A commit that fails after another succeeded is not hidden: the result says
+-- partial = true, names what was committed and what was not (`committed`,
+-- `failed`, `warning`), and thread:warning carries the same sentence.
+function M.commit_repos(row, message, opts)
+  local targets
+  if opts.repo ~= nil then
+    local e = ts().repo_entry(row, opts.repo)
+    if not e then return nil, "not_found", "thread " .. row.id .. " has no repository " .. tostring(opts.repo) end
+    targets = { e }
+  else
+    targets = ts().repos(row)
+  end
+  local checked = {}
+  for _, e in ipairs(targets) do
+    if not e.cwd or sys.stat(e.cwd) ~= "dir" then return nil, "conflict", "no worktree for " .. e.name end
+    local erow = { id = row.id, cwd = e.cwd, branch = e.branch, base = e.base }
+    local branch, bcode, bwhy = live_branch(erow)
+    if not branch then return nil, bcode, e.name .. ": " .. tostring(bwhy) end
+    local g = guarded(erow, branch)
+    if g then return nil, "forbidden", "a thread never commits onto " .. g .. " (" .. e.name .. ")" end
+    checked[#checked + 1] = { e = e, branch = branch }
+  end
+  local okg, gcode, gwhy = gate({ "git add -A",
+    "git commit -m <message>  # thread " .. row.id .. " on " .. checked[1].branch }, opts.confirmed)
+  if not okg then return nil, gcode, gwhy end
+  return run_verb(row.id, "commit", opts, function()
+    local repos, committed, failed, files = {}, {}, {}, {}
+    local first
+    for _, c in ipairs(checked) do
+      local r, err = require("ship").commit{ cwd = c.e.cwd, message = message:gsub("%s+$", ""), thread_id = row.id }
+      if r then
+        first = first or r
+        committed[#committed + 1] = c.e.name
+        repos[#repos + 1] = { name = c.e.name, sha = r.sha, branch = r.branch, files = r.files or {} }
+        for _, f in ipairs(r.files or {}) do files[#files + 1] = c.e.name .. "/" .. tostring(f) end
+        emit("thread:commit", { id = row.id, repo = c.e.name, sha = r.sha, branch = r.branch, files = #(r.files or {}) })
+      elseif tostring(err) == "nothing to commit" then
+        repos[#repos + 1] = { name = c.e.name, nothing = true }
+      else
+        failed[#failed + 1] = { name = c.e.name, error = tostring(err) }
+        repos[#repos + 1] = { name = c.e.name, error = tostring(err) }
+      end
+    end
+    changed(ts().get(row.id))
+    if #committed == 0 then
+      if #failed == 0 then return nil, "conflict", "nothing to commit" end
+      local parts = {}
+      for _, f in ipairs(failed) do parts[#parts + 1] = f.name .. ": " .. f.error end
+      return nil, "internal", "commit failed: " .. table.concat(parts, "; ")
+    end
+    local res = { sha = first.sha, branch = first.branch, files = files, message = message, repos = repos,
+      committed = committed }
+    if #failed > 0 then
+      local names = {}
+      for _, f in ipairs(failed) do names[#names + 1] = f.name .. " (" .. f.error:gsub("%s+$", "") .. ")" end
+      res.partial, res.failed = true, failed
+      res.warning = "committed in " .. table.concat(committed, ", ") .. "; NOT committed in "
+        .. table.concat(names, ", ")
+      emit("thread:warning", { id = row.id, warning = res.warning })
+    end
+    return res
   end)
 end
 

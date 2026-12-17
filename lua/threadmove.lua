@@ -196,6 +196,10 @@ function M.export(id)
   if require("threadkids").is_child(row) then
     return nil, "conflict", "thread " .. id .. " is a child thread; move its parent's work instead"
   end
+  -- a bundle carries one repository: moving would leave the others behind
+  if TS().multi_repo(row) then
+    return nil, "conflict", "thread " .. id .. " works in several repositories; it cannot be moved (BMUX-221)"
+  end
   if type(row.cwd) ~= "string" or sys.stat(row.cwd) ~= "dir" then
     return nil, "conflict", "the thread has no worktree"
   end

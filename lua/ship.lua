@@ -91,12 +91,80 @@ function M.git_any(dir, args, timeout_s)
   if M.is_offloop() then
     local out, code = M.run_git(dir, args, timeout_s)
     if out == nil then return tostring(code or "git did not finish"), -1 end
-    return out, code
+    -- the C git.run's shape exactly: trailing newlines dropped
+    return (out:gsub("[\r\n]+$", "")), code
   end
   return git.run(dir, args)
 end
 
 local function trim(s) return (tostring(s or ""):gsub("%s+$", "")) end
+
+-- The C git capability's compound calls, the same way: proc children with a
+-- deadline inside an offloop actor, the C call anywhere else (BMUX-237).
+-- snapshot_any(dir) -> tree | nil, why (the worktree, untracked included, as
+-- a tree; neither the index nor a ref touched)
+function M.snapshot_any(dir)
+  if M.is_offloop() then return require("gitdiff").snapshot(dir) end
+  return git.snapshot(dir)
+end
+
+-- current_branch_any(dir) -> name | nil (detached or not a repository)
+function M.current_branch_any(dir)
+  if M.is_offloop() then
+    local out, code = M.run_git(dir, { "branch", "--show-current" })
+    out = out and trim(out)
+    if code ~= 0 or not out or out == "" then return nil end
+    return out
+  end
+  return git.current_branch(dir)
+end
+
+-- worktree_add_any(dir, path, ref, branch?) -> true | nil, why: git.worktree_add's
+-- policy (a valid, new branch; refused before git touches the filesystem, with
+-- the same "invalid branch name:" / "branch exists:" messages)
+function M.worktree_add_any(dir, path, ref, branch)
+  if not M.is_offloop() then return git.worktree_add(dir, path, ref, branch) end
+  ref = ref or "HEAD"
+  if branch then
+    local _, c1 = M.run_git(dir, { "check-ref-format", "--branch", branch })
+    if branch == "" or branch:sub(1, 1) == "-" or c1 ~= 0 then return nil, "invalid branch name: " .. branch end
+    local _, c2 = M.run_git(dir, { "show-ref", "--verify", "--quiet", "refs/heads/" .. branch })
+    if c2 == 0 then return nil, "branch exists: " .. branch end
+  end
+  local args = branch and { "worktree", "add", "-b", branch, path, ref } or { "worktree", "add", path, ref }
+  local out, code = M.run_git(dir, args)
+  if out == nil or code ~= 0 then return nil, "worktree add failed: " .. tostring(out or code) end
+  return true
+end
+
+-- worktree_remove_any(dir, path) -> true | nil, why (forced, as git.worktree_remove)
+function M.worktree_remove_any(dir, path)
+  if not M.is_offloop() then return git.worktree_remove(dir, path) end
+  local out, code = M.run_git(dir, { "worktree", "remove", "--force", path })
+  if out == nil or code ~= 0 then return nil, "worktree remove failed: " .. tostring(out or code) end
+  return true
+end
+
+-- checkpoint_any(dir, ref) -> commit sha | nil, why: git.checkpoint (the
+-- worktree, untracked included, as a commit on HEAD at a refs/boggart/ ref)
+function M.checkpoint_any(dir, ref)
+  if not M.is_offloop() then return git.checkpoint(dir, ref) end
+  if type(ref) ~= "string" or ref:sub(1, 13) ~= "refs/boggart/" then
+    return nil, "checkpoint ref must live under refs/boggart/"
+  end
+  local tree, why = M.snapshot_any(dir)
+  if not tree then return nil, "checkpoint " .. tostring(why) end
+  local head, hc = M.run_git(dir, { "rev-parse", "--verify", "-q", "HEAD" })
+  head = hc == 0 and head and trim(head) or nil
+  local args = { "commit-tree", tree, "-m", "boggart checkpoint" }
+  if head and head ~= "" then args[#args + 1] = "-p"; args[#args + 1] = head end
+  local sha, sc = M.run_git(dir, args)
+  if sha == nil or sc ~= 0 then return nil, "checkpoint commit-tree failed: " .. tostring(sha or sc) end
+  sha = trim(sha)
+  local out, uc = M.run_git(dir, { "update-ref", ref, sha })
+  if out == nil or uc ~= 0 then return nil, "checkpoint update-ref failed: " .. tostring(out or uc) end
+  return sha
+end
 
 -- Variables that point git at another repository or index; a child inherits
 -- them from a hook or a shell and would act on the wrong repo (as lgit.c

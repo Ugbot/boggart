@@ -306,6 +306,44 @@ gets a managed worktree under `$BOGGART_HOME/worktrees/` on a new branch,
 `turn`, and a refused prompt as `turn_error`. `warning` says when the source
 checkout had uncommitted changes, which the new worktree does not carry over.
 
+**Several repositories (BMUX-221).** `repos` opens one thread across more
+repositories: a list of absolute paths (or `{repo, base?}`; at most 16), or
+`"project"` with `project`, which takes every other git root of that project
+(a root that is a linked worktree, such as a thread's own, is left out). Each
+repository gets a worktree on the thread's branch, its own `turn-0`
+checkpoint, and joins the current project's roots; one that fails (not a
+repository, a base that does not resolve, the branch exists there) refuses
+the whole thread and leaves nothing behind. The first repository is the
+thread's own `repo`, `cwd`, `branch`, `base` and `base_sha`, as for any
+thread; the thread object of a multi-repo thread also has `repos: [{name,
+repo, cwd, branch, base, base_sha, primary?}]`, the first one primary. A
+repository's `name` is its directory name (`-2`, `-3` when two share one).
+A single-repo thread has no `repos` field and nothing about it changes.
+
+Per repository: `GET /threads/:id/diff?repo=<name>` (also `commits`,
+`commits/:sha/diff`, `files/:path` and `POST /threads/:id/diff {repo}`)
+answers for that repository, with `repo` and the list of names `repos` in the
+body; without `repo` it is the first repository, as before. `POST
+/threads/:id/commit {message, repo?}` commits that repository, or without
+`repo` every repository with changes, one after the other: every
+repository's guards are checked before the first commit, the result lists
+`repos: [{name, sha, branch, files} | {name, nothing} | {name, error}]` and
+`committed`, and a commit that fails after another succeeded is not hidden:
+`partial: true`, `failed`, and a `warning` ("committed in app; NOT committed
+in lib (...)") that also goes out as `thread:warning`. Each turn is
+checkpointed in every repository at the same `refs/boggart/<id>/turn-N`
+name. A revert takes every repository back to its own turn-N checkpoint (one
+pre-revert ref in each) and answers `repos: [{name, sha, head, safety_ref,
+exact}]` and `skipped: [{name, code, why}]`: a repository without that turn's
+checkpoint (`no_checkpoint`), without a worktree (`no_worktree`), or whose
+steps failed (put back as it was, `internal`) is skipped and named, with a
+`warning`. Unpushed commits or edits no turn made in any repository refuse
+the revert as they do in the first. Removal (DELETE, gc, cleanup) judges
+every repository: uncommitted changes, or commits on no remote in another
+repository, keep the thread unless discarded or forced; each worktree gets a
+`final` checkpoint and goes, its branch is kept (the landing judged is the
+first repository's). Pushing, PRs and forks act on the first repository.
+
 ### Attaching to a directory (BTEAM-59)
 
 `POST /threads/attach {cwd}` makes an unmanaged thread (`managed: false`) that
@@ -956,11 +994,26 @@ diff panel, use them.
 
 ### The diff off the loop (BMUX-130)
 
-`GET /threads/:id/diff` runs git through `lgit`, which holds the serve loop
-while git works. `POST /threads/:id/diff {mode?, format?, max_bytes?}` gives
-the same answer as an op (kind `diff`): every git step runs as a child process
-with a deadline on a background actor, so other requests are served while it
-runs. It is allowed during a turn. The newest 20 diff results are kept.
+`POST /threads/:id/diff {mode?, format?, max_bytes?, repo?}` gives the answer
+of `GET /threads/:id/diff` as an op (kind `diff`): every git step runs as a
+child process with a deadline on a background actor, so other requests are
+served while it runs. It is allowed during a turn. The newest 20 diff results
+are kept.
+
+**Route handlers off the loop (BMUX-237).** The routes whose answer needs git
+no longer run it on the serve loop: `GET /threads/:id/diff`, `commits`,
+`commits/:sha/diff`, `turns/:n/diff`, `files/:path`, `POST /threads` (the
+worktree, its checkpoint and the bootstrap copy) and the guards of `POST
+/threads/:id/commit`, `push` and `pr`. Each runs on a background actor where
+every git call is a child process with a deadline that yields, and answers
+through a deferred reply (the handler keeps the request's reply handle and
+returns `"defer"`, src/lserve.c). Status and body are unchanged; only the
+answer comes later. The whole answer has a deadline as well:
+`BOGGART_ROUTE_TIMEOUT_S` (default 120 s), after which the client gets `504
+{code: "timeout"}` (the work may still finish; its events still go out).
+`BOGGART_GIT_PROBE=<file>` makes a serve append every call to the synchronous
+C git capability to the file as `<route>\tgit.<fn>` (`-` outside a route), so
+a test can check which routes still hold the loop.
 
 A turn a shutdown or a crash cut off (BSWARM-41) leaves the thread with
 `interrupted: {reason, at, turn}` (`reason` is `shutdown` after a drain,
