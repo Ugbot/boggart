@@ -181,6 +181,11 @@ static void configure(lua_State *L, int argc, char **argv) {
       lua_pushstring(L, argv[i + 1]);
       lua_rawset(L, -3);
       i++;
+    } else if (strcmp(a, "--output-format") == 0 && i + 1 < argc) {
+      /* text | json | stream-json for -p / --headless (BTEAM-56). C passes
+       * the word on; lua/turnevents.lua decides whether it is one. */
+      lua_pushstring(L, argv[++i]);
+      lua_setfield(L, -2, "output_format");
     } else if (strcmp(a, "--tui") == 0) {
       tui = 1;
     } else if (strcmp(a, "--") == 0) {
@@ -315,6 +320,9 @@ static int early_exit_flags(int argc, char **argv) {
         "While a turn's fleet runs: Ctrl-C cancels, p pauses/resumes, k kills the newest.\n\n"
         "options:\n"
         "  -p, --prompt <text>        one-shot prompt\n"
+        "      --output-format <f>    -p/--headless output: text (default) | json (one\n"
+        "                             result object) | stream-json (NDJSON events);\n"
+        "                             stdout carries only that, the rest goes to stderr\n"
         "      --model <id>           model for this run\n"
         "      --effort <level>       reasoning effort: minimal|low|medium|high|xhigh|max\n"
         "      --context-window <n>   context window in tokens (compaction, reply room)\n"
@@ -361,6 +369,7 @@ static int early_exit_flags(int argc, char **argv) {
         "  BOGGART_MAX_AGENTS         fan-out cap (default 16)\n"
         "  BOGGART_AUTO_DISPATCH      1: route matching requests to a specialist\n"
         " output and data\n"
+        "  BOGGART_OUTPUT_FORMAT      as --output-format\n"
         "  NO_COLOR                   set: no colour (none when not a terminal)\n"
         "  BOGGART_TRACE              1 or a pattern: tail the bus to stderr\n"
         "  BOGGART_HOME               data directory (store, credentials, overlay Lua)\n"

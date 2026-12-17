@@ -242,6 +242,122 @@ do
   ck(has_result, "the stored transcript holds the tool result")
 end
 
+-- ---- --output-format json | stream-json (BTEAM-56) ---------------------------------
+-- stdout is the contract and nothing else: stderr is read separately and the
+-- stdout bytes must parse whole.
+local function structured(sc, envs, args, stdin)
+  local errf = sc.dir .. "/stderr." .. tostring(os.time()) .. "." .. tostring(math.random(1, 1e6))
+  local p = io.popen(string.format(
+    "cd %q && %s %s %q %s --model %s 2>%q; echo \"EXIT=$?\"",
+    sc.work, stdin and string.format("printf %%s %q |", stdin) or "</dev/null",
+    sc.env(envs), bin, args, MODEL, errf), "r")
+  local out = p:read("a"); p:close()
+  local code = tonumber(out:match("EXIT=(%d+)%s*$"))
+  out = out:gsub("EXIT=%d+%s*$", "")
+  return out, code, read_file(errf) or ""
+end
+local function lines_of(s)
+  local t = {}
+  for l in s:gmatch("[^\n]+") do t[#t + 1] = l end
+  return t
+end
+
+do -- #6039: json, a write then a reply
+  local sc = scenario(WRITE)
+  local out, code, err = structured(sc, "BOGGART_HEADLESS_POLICY=allow",
+    "-p " .. string.format("%q", "write the file") .. " --output-format json")
+  eq(code, 0, "json: exits 0 [" .. oneline(err) .. "]")
+  local ls = lines_of(out)
+  eq(#ls, 1, "json: stdout is one line [" .. oneline(out) .. "]")
+  local okj, r = pcall(json.decode, ls[1] or "")
+  ck(okj and type(r) == "table", "json: the line parses")
+  r = okj and type(r) == "table" and r or {}
+  eq(r.type, "result", "json: type result")
+  eq(r.ok, true, "json: ok")
+  eq(r.answer, "wrote it", "json: answer is the reply")
+  eq(r.verdict, "done", "json: verdict done")
+  eq(r.exit_code, 0, "json: exit_code in the object")
+  ck(type(r.session_id) == "number", "json: a session id (" .. tostring(r.session_id) .. ")")
+  local files = type(r.diff) == "table" and r.diff.files or {}
+  local has = false
+  for _, f in ipairs(type(files) == "table" and files or {}) do
+    if tostring(f):find("out.txt", 1, true) then has = true end
+  end
+  ck(has, "json: diff.files names out.txt (" .. oneline(json.encode(r.diff)) .. ")")
+  ck(type(r.refused) == "table" and #r.refused == 0, "json: nothing refused")
+  ck(type(r.usage) == "table" and (r.usage.input or 0) > 0, "json: usage counted")
+  ck(not out:find("»", 1, true), "json: no tool marker on stdout")
+  -- the session exists in the store
+  local probe = sc.dir .. "/probe_json.lua"
+  write_file(probe, string.format([[
+    bog.store.open()
+    local s = bog.store.sess_load(%d)
+    io.write(s and #(s.messages or {}) > 0 and "SESSION_OK" or "SESSION_MISSING", "\n")
+    return 0
+  ]], tonumber(r.session_id) or -1))
+  local pp = io.popen(string.format("cd %q && env BOGGART_HOME=%q %q --eval %q 2>&1",
+    sc.work, sc.home, bin, probe), "r")
+  local raw = pp:read("a"); pp:close()
+  ck(raw:find("SESSION_OK", 1, true), "json: the session is stored [" .. oneline(raw) .. "]")
+  sc.stop()
+end
+
+do -- #6040: stream-json, a write that runs and a bash that is refused
+  local sc = scenario({
+    { tool_use = { id = "toolu_s1", name = "write", input = { path = "a.txt", content = "a\n" } } },
+    { tool_use = { id = "toolu_s2", name = "bash", input = { command = "touch NOPE" } } },
+    { text = "finished" } })
+  local out, code, err = structured(sc, "BOGGART_PERM_MODE=edits",
+    "--headless --output-format stream-json", "do the work")
+  eq(code, 0, "stream-json: exits 0 [" .. oneline(err) .. "]")
+  local ls = lines_of(out)
+  local objs, bad = {}, 0
+  for _, l in ipairs(ls) do
+    local okj, o = pcall(json.decode, l)
+    if okj and type(o) == "table" then objs[#objs + 1] = o else bad = bad + 1 end
+  end
+  eq(bad, 0, "stream-json: every line parses [" .. oneline(out) .. "]")
+  eq(objs[1] and objs[1].type, "system", "stream-json: first line is system")
+  eq(objs[#objs] and objs[#objs].type, "result", "stream-json: last line is result")
+  local writes, refusals = 0, 0
+  for _, o in ipairs(objs) do
+    if o.type == "tool_call" and o.name == "write" then writes = writes + 1 end
+    if o.type == "approval_refused" then refusals = refusals + 1 end
+  end
+  eq(writes, 1, "stream-json: one tool_call write")
+  eq(refusals, 1, "stream-json: one approval_refused line")
+  local r = objs[#objs] or {}
+  ck(type(r.refused) == "table" and r.refused[1] and r.refused[1].tool == "bash",
+     "stream-json: refused[1].tool is bash (" .. oneline(json.encode(r.refused)) .. ")")
+  eq(r.verdict, "refused", "stream-json: verdict refused")
+  eq(r.answer, "finished", "stream-json: answer")
+  eq(read_file(sc.work .. "/a.txt"), "a\n", "stream-json: the allowed write ran")
+  eq(sys.stat(sc.work .. "/NOPE"), nil, "stream-json: the refused bash did not run")
+  sc.stop()
+end
+
+do -- #6041: a fresh BOGGART_HOME still gives one clean object; a bad format exits 2
+  local sc = scenario({ { text = "hello" } })
+  ck(sys.stat(sc.home) == nil, "fresh: BOGGART_HOME does not exist yet")
+  local out, code, err = structured(sc, "", "-p hi --output-format json")
+  eq(code, 0, "fresh home json: exits 0 [" .. oneline(err) .. "]")
+  local ls = lines_of(out)
+  eq(#ls, 1, "fresh home json: one line on stdout [" .. oneline(out) .. "]")
+  local okj, r = pcall(json.decode, ls[1] or "")
+  ck(okj and type(r) == "table" and r.type == "result" and r.answer == "hello",
+     "fresh home json: a clean result object")
+  out, code, err = structured(sc, "", "-p hi --output-format xml")
+  eq(code, 2, "--output-format xml exits 2")
+  eq(out, "", "--output-format xml: nothing on stdout")
+  ck(err:find("output-format", 1, true) ~= nil, "--output-format xml: says why on stderr")
+  out, code = structured(sc, "BOGGART_OUTPUT_FORMAT=json", "-p hi")
+  local okj2, r2 = pcall(json.decode, (lines_of(out)[1] or ""))
+  ck(okj2 and type(r2) == "table" and r2.type == "result", "BOGGART_OUTPUT_FORMAT=json gives the object")
+  out, code = structured(sc, "BOGGART_OUTPUT_FORMAT=json", "-p hi --output-format text")
+  ck(not out:find('"type"', 1, true), "the flag beats BOGGART_OUTPUT_FORMAT")
+  sc.stop()
+end
+
 if fails == 0 then
   io.write("ok  headless: unattended runs gate tools by BOGGART_HEADLESS_POLICY; a killed turn keeps its transcript\n")
 else

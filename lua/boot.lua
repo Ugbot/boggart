@@ -1482,9 +1482,23 @@ if bog.mode == "reset" then return do_reset() end
 -- (before strict.enable) is the worker/embedded-equivalent point; here it must
 -- come first so tool loading sees it.
 declare{ json = require("json"), gold = require("gold") }
+-- --output-format / BOGGART_OUTPUT_FORMAT (lua/turnevents.lua, BTEAM-56): text
+-- for people, json or stream-json for programs. Read before anything can fail,
+-- so even a run whose store will not open owes a json caller one result
+-- object; a format nobody knows is a usage error (exit 2) before any request.
+local output_format = "text"
+if bog.mode == "headless" or bog.mode == "oneshot" then
+  local fmt, ferr = require("turnevents").check_format(boggart.output_format, os.getenv)
+  if not fmt then
+    io.stderr:write("boggart: ", ferr, "\n")
+    return 2
+  end
+  output_format = fmt
+end
 local ok, err = bog.try(wire)
 if not ok then
   io.stderr:write("boggart: failed to load harness:\n", err, "\n")
+  require("turnevents").early_failure(output_format, "failed to load harness", 1)
   return 1
 end
 
@@ -1519,6 +1533,7 @@ if not sok then
   else
     io.stderr:write("boggart: failed to open local store:\n", tostring(serr), "\n")
   end
+  require("turnevents").early_failure(output_format, "failed to open local store: " .. tostring(serr), 1)
   return 1
 end
 
@@ -1681,6 +1696,7 @@ if bog.mode == "headless" or bog.mode == "oneshot" or bog.mode == "swarm" or bog
   local okf, err = require("runflags").setup(bog.session, boggart, os.getenv)
   if not okf then
     io.stderr:write("boggart: ", tostring(err), "\n")
+    require("turnevents").early_failure(output_format, err, 2)
     return 2
   end
 end
@@ -1951,6 +1967,13 @@ elseif bog.mode == "eval" then
   local chunk = assert(loadfile(boggart.eval_file))
   local rc = chunk()
   return type(rc) == "number" and rc or 0
+
+elseif (bog.mode == "headless" or bog.mode == "oneshot") and output_format ~= "text" then
+  -- json / stream-json: stdout is the contract and nothing else (BTEAM-56).
+  bog.new_session()
+  local text = boggart.prompt
+  if bog.mode == "headless" then text = (io.read("*a") or ""):gsub("%s+$", "") end
+  return require("turnevents").headless_main(output_format, text)
 
 elseif bog.mode == "headless" or bog.mode == "oneshot" then
   bog.new_session()
