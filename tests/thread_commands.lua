@@ -88,6 +88,13 @@ local result_ok, err = xpcall(function()
   for _, c in ipairs(b.commands or {}) do if c.name == "secret" then ck(c.trusted == false, "a denied command was not trusted") end end
   ck(not F.read(t.cwd .. "/leak.txt"), "the denied command did not run")
 
+  -- trust is per name: the same text under another name is not trusted
+  manifest({ { name = "hello", run = "echo changed > ran.txt" }, { name = "twin", run = "echo changed > ran.txt" } })
+  s = F.http("POST", base .. "/run", { name = "hello", trust = true, confirm = true })
+  eq(s, 201, "the changed hello, trusted again")
+  s, b = F.http("POST", base .. "/run", { name = "twin", confirm = true })
+  eq(s, 409, "a twin with the same text is its own trust decision")
+
   -- plan mode runs nothing
   s = F.http("POST", "/threads/" .. t.id .. "/mode", { mode = "plan" })
   eq(s, 200, "thread to plan mode")

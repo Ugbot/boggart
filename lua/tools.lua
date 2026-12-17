@@ -248,14 +248,18 @@ end
 -- output the model sees. Control bytes are the reader's to strip.
 M.OUTPUT_STREAM_MAX = 64 * 1024
 M.OUTPUT_STREAM_MS = 150
+-- past this many events a call, output goes out only in 4 KB batches, so a
+-- slow drip cannot crowd a thread's replay log (threadapi keeps 1000 events)
+M.OUTPUT_STREAM_EVENTS = 64
 function M.bash_spec(cmd, timeout)
   if not events.any("tool:output") then return cmd, function() end end
   local uv = require("uv")
   local sid = events.session_id()
-  local pending, sent, last, capped = {}, 0, 0, false
+  local pending, sent, last, capped, count, held = {}, 0, 0, false, 0, 0
   local function flush()
     if #pending == 0 then return end
-    local text = table.concat(pending); pending = {}
+    local text = table.concat(pending); pending = {}; held = 0
+    count = count + 1
     pcall(events.emit, "tool:output", { session = sid, name = "bash", text = text })
     last = uv.now()
   end
@@ -267,9 +271,11 @@ function M.bash_spec(cmd, timeout)
       capped = true
     end
     sent = sent + #chunk
-    pending[#pending + 1] = chunk
+    pending[#pending + 1] = chunk; held = held + #chunk
     if capped then pending[#pending + 1] = "\n[live output capped; the result has the rest]\n" end
-    if capped or uv.now() - last >= M.OUTPUT_STREAM_MS then flush() end
+    local due = uv.now() - last >= M.OUTPUT_STREAM_MS
+    if count >= M.OUTPUT_STREAM_EVENTS then due = held >= 4096 end
+    if capped or due then flush() end
   end
   -- the caller flushes what is still pending when the command ends, so it
   -- goes out before tool:result

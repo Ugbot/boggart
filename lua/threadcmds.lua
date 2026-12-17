@@ -26,7 +26,8 @@ local function canon(repo)
   local ok, ts = pcall(require, "threadstore")
   return ok and ts.canon and ts.canon(repo) or repo
 end
-local function trust_key(repo, name) return "threads.command_trust:" .. canon(repo) .. "\0" .. name end
+-- a name never holds a newline (see commands), so the key is unambiguous
+local function trust_key(repo, name) return "threads.command_trust:" .. canon(repo) .. "\n" .. name end
 
 -- commands(repo) -> {{name, run}}, problems
 function M.commands(repo)

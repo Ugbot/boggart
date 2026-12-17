@@ -804,6 +804,19 @@ do
 end
 
 -- ==========================================================================
+-- tool:output: a real bash call streams its output to a watcher (BMUX-223)
+-- ==========================================================================
+do
+  reset()
+  local texts = {}
+  events.on("tool:output", function(_, d) texts[#texts + 1] = d.text end)
+  local out = bog.tools.run("bash", { command = "printf 'streamed-out\\n'; exit 4" })
+  ok(tostring(out):find("^%[exit=4%]"), "the bash result keeps its [exit=N] head")
+  ok(table.concat(texts):find("streamed-out", 1, true), "tool:output carried the command's output")
+  ok(seen["tool:output"], "tool:output was emitted")
+end
+
+-- ==========================================================================
 -- Coverage: everything events.EVENTS documents was emitted for real above
 -- ==========================================================================
 do
@@ -816,7 +829,7 @@ do
   end
   ok(#missing == 0, "every documented event is emitted by a real code path"
     .. (#missing > 0 and (" -- never saw: " .. table.concat(missing, ", ")) or ""))
-  eq(#names, 28, "the documented event list is the one this suite drove")
+  eq(#names, 29, "the documented event list is the one this suite drove")
 end
 
 -- ---- the fabric bridge (events -> src/lbus.c `bus`) ------------------------
