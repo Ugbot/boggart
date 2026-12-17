@@ -24,6 +24,10 @@ local function record(r)
     if r[k]~=nil then need(int(r[k],k=='exit_status'and -1 or 0),'invalid Fleet number');out[k]=r[k]end
   end
   if r.parent~=nil then out.parent=identity(r.parent);need(out.parent~=out.id,'self-parented Fleet record')end
+  -- a structured foreign agent (BMUX-182) executes through the server's
+  -- adapter, not a terminal; its provider session is the provider's string id
+  if r.structured~=nil then need(r.structured==true,'invalid structured flag');out.structured=true end
+  if r.provider_session~=nil then out.provider_session=text(r.provider_session,256)end
   if r.terminal_id~=nil or r.terminal_generation~=nil then
     out.terminal_id=host(r.terminal_id);need(int(r.terminal_generation),'invalid terminal generation');out.terminal_generation=r.terminal_generation
   end
@@ -31,7 +35,7 @@ local function record(r)
   for _,k in ipairs(caps)do
     need(r.capabilities[k]==nil or type(r.capabilities[k])=='boolean','invalid Fleet capability')
     out.capabilities[k]=r.capabilities[k]==true
-    need(not out.capabilities[k]or out.terminal_id,'capability has no execution reference')
+    need(not out.capabilities[k]or out.terminal_id or out.structured,'capability has no execution reference')
   end
   if r.request~=nil then
     local v=object(r.request);need(v.kind=='approval','unsupported Fleet request')

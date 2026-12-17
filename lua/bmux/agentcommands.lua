@@ -6,7 +6,7 @@ local function label(s,n)return text(s,n)and not s:find('[\1-\31\127]')end
 local function object(t)return type(t)=='table'and getmetatable(t)==nil end
 local function only(t,keys)for k in pairs(t)do if not keys[k]then return false end end;return true end
 local envelope={host_id=true,client_id=true,command_seq=true}
-local launch={provider=true,name=true,cmd=true,args=true,cwd=true,cols=true,rows=true,history=true,resume_id=true}
+local launch={provider=true,name=true,cmd=true,args=true,cwd=true,cols=true,rows=true,history=true,resume_id=true,structured=true,mode=true}
 local actions={prompt={text=true,input_revision=true},interrupt={},approve={request_id=true,decision=true},stop={}}
 for k in pairs(envelope)do launch[k]=true end
 function M.validate(route,b)
@@ -16,6 +16,15 @@ function M.validate(route,b)
       or b.cmd~=nil and not text(b.cmd,4096)or b.cwd~=nil and not text(b.cwd,4096)
       or b.resume_id~=nil and not (M.integer(b.resume_id)or label(b.resume_id,128))then return nil,'invalid agent launch options'end
     if b.resume_id~=nil and (b.provider~='boggart'or b.args~=nil)then return nil,'resume requires a Boggart default profile'end
+    -- a structured foreign agent (BMUX-182): claude or codex through its JSON
+    -- interface, no terminal and no literal argv
+    if b.structured~=nil or b.mode~=nil then
+      if b.structured~=true then return nil,'structured must be true'end
+      if b.provider~='claude'and b.provider~='codex'then return nil,'structured agents are claude or codex'end
+      if b.args~=nil or b.resume_id~=nil then return nil,'a structured agent takes no literal arguments'end
+      if b.mode~=nil and b.mode~='read-only'and b.mode~='edit'then return nil,'mode must be read-only or edit'end
+      return true
+    end
     for _,k in ipairs{'cols','rows','history'}do
       if b[k]~=nil and not (M.integer(b[k],k=='history'and 0 or 1)and b[k]<=(k=='history'and 100000 or 4096))then return nil,'invalid agent geometry'end
     end

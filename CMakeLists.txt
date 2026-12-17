@@ -2039,6 +2039,17 @@ add_test(NAME control_unix_burst
 set_tests_properties(control_unix_burst PROPERTIES TIMEOUT 15)
 set_tests_properties(bmux_ctui bmux_ctui_rejoin bmux_ctui_resize bmux_ctui_sessions bmux_ctui_fleet bmux_session_restart bmux_session_transfer PROPERTIES TIMEOUT 60)
 set_tests_properties(bmux_server_agents PROPERTIES TIMEOUT 60)
+# BMUX-182: structured Fleet rows for foreign Claude Code / Codex (stand-in
+# CLIs, the test's own HOME): prompt, interrupt, approve refused 409.
+if(NOT WIN32)
+  add_test(NAME bmux_fleet_foreign_structured
+    COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/bmux_fleet_foreign_structured
+      BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/bmux_fleet_foreign_structured/.boggart
+      FOREIGN_STUB_LOG=${CMAKE_CURRENT_BINARY_DIR}/testhome/bmux_fleet_foreign_structured.stub.jsonl
+      $<TARGET_FILE:boggart> --eval tests/bmux_fleet_foreign_structured.lua
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(bmux_fleet_foreign_structured PROPERTIES TIMEOUT 90)
+endif()
 set_tests_properties(bmux_server_ctl PROPERTIES TIMEOUT 90)
 
 set(_pane_suites studio_terminal_image studio_terminal_remote studio_terminal_attached studio_terminal_native studio_terminal_shutdown studio_terminal_render studio_terminal_clusters studio_grid_text studio_agent_clusters studio_color_emoji studio_grapheme_edit studio_composer_motion studio_bmux studio_bmux_tree studio_bmux_layout studio_bmux_sessions studio_server_agents studio_fleet_agents studio_agent_control studio_fleet_workers studio_manual_agents studio_agent_hooks studio_provider_events studio_fleet_keyboard)

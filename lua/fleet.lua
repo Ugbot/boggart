@@ -92,7 +92,7 @@ function Registry:update(id, generation, fields)
   local rec=self.agents[id]
   if not rec or rec.generation~=generation then return nil,"stale agent runtime" end
   if fields.state then assert(states[fields.state], "invalid agent state") end
-  for _,key in ipairs{"state","pid","exit_status","term_signal","bytes","activity","error","session_id","model","input_revision","draft_bytes","request","control_result","parent_session_id","attention","reported_event","reported_at"} do
+  for _,key in ipairs{"state","pid","exit_status","term_signal","bytes","activity","error","session_id","model","input_revision","draft_bytes","request","control_result","parent_session_id","attention","reported_event","reported_at","provider_session"} do
     if fields[key]~=nil then rec[key]=fields[key] end
   end
   if fields.attention==true and fields.reported_at and fields.reported_at==rec.attention_seen then rec.attention=false end

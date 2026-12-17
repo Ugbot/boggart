@@ -39,7 +39,12 @@ function Host:_record(rec)
   end
   if type(rec.parent)=='string'or type(rec.parent)=='number'then out.parent=rec.parent end
   local owner=self:_session(rec)
-  if owner and owner.entry then
+  if type(rec.provider_session)=='string'then out.provider_session=safe(rec.provider_session,256)end
+  if owner and owner.structured then
+    out.structured=true
+    for _,action in ipairs{'stop','prompt','interrupt','approve'}do out.capabilities[action]=rec.capabilities[action]==true end
+    if not Shape.integer(out.input_revision,0)then out.capabilities.prompt=false end
+  elseif owner and owner.entry then
     out.terminal_id=owner.entry.id;out.terminal_generation=owner.entry.generation
     for _,action in ipairs{'stop','prompt','interrupt','approve'}do out.capabilities[action]=rec.capabilities[action]==true end
   elseif rec.manual and type(rec.terminal_id)=='string' and Shape.integer(rec.terminal_generation,1) and not rec.retired then
@@ -98,6 +103,7 @@ function Host:_release_observation(s)
 end
 function Host:_prune()
   for id,s in pairs(self.sessions)do if self.registry.agents[id]~=s.rec then
+    if s.structured and not s.structured.closed then s.structured:stop()end
     self:_release_observation(s);if s.workers then s.workers:close('owning Fleet row retired',true)end;self.sessions[id]=nil
   end end
 end
@@ -134,8 +140,33 @@ function Host:_refresh(s)
   end
   self:_changed()
 end
+-- A structured foreign agent (BMUX-182): no terminal; lua/bmux/structured.lua
+-- owns the process and its JSON stream.
+function Host:_launch_structured(b)
+  local cwd=b.cwd or uv.cwd()
+  local info=uv.fs_stat(cwd)
+  if not info or info.type~='directory'then return fail(400,'agent working directory does not exist')end
+  local registered,rec=pcall(self.registry.register,self.registry,{provider=b.provider,name=b.name or b.provider,cwd=cwd})
+  if not registered then return fail(503,'Fleet capacity reached')end
+  local adapter=require('bmux.structured').new{provider=b.provider,cwd=cwd,mode=b.mode,cmd=b.cmd,
+    registry=self.registry,rec=rec,changed=function()self:_changed()end}
+  local s={rec=rec,structured=adapter};self.sessions[rec.id]=s
+  self.registry:bind(rec.id,rec.generation,{evictable_history=true,
+    stop=function()return adapter:stop()end,
+    prompt=function(r,payload)return adapter:prompt(r,payload)end,
+    interrupt=function()return adapter:interrupt()end,
+    approve=function()return adapter:approve()end})
+  local ok,why=adapter:start()
+  if not ok then
+    adapter.closed=true;self.registry:retire(rec.id,rec.generation,'failed',why)
+    return fail(502,tostring(why))
+  end
+  self:_changed()
+  return {agent_id=rec.id,generation=rec.generation,structured=true}
+end
 function Host:_launch(b)
   self:_prune()
+  if b.structured then return self:_launch_structured(b)end
   if b.resume_id then for _,s in pairs(self.sessions)do
     if s.entry and not s.entry.frozen and s.rec.provider=='boggart'and tostring(s.rec.session_id)==tostring(b.resume_id)and not ended[s.rec.state]and not s.entry.closed then
       return {agent_id=s.rec.id,generation=s.rec.generation,terminal_id=s.entry.id,terminal_generation=s.entry.generation,reused=true}
@@ -177,8 +208,9 @@ function Host:_command(b)
   local rec=self.registry.agents[b.agent_id]
   if not rec then return fail(404,'unknown Fleet agent')end
   if rec.generation~=b.generation then return fail(409,'stale agent runtime')end
-  local s=self:_session(rec);if not s or not s.entry then return fail(403,'agent execution is not owned by this server')end
-  self:_refresh(s)
+  local s=self:_session(rec);if not s or not (s.entry or s.structured) then return fail(403,'agent execution is not owned by this server')end
+  if s.structured and b.action=='approve'then return fail(409,'unsupported by provider')end
+  if s.entry then self:_refresh(s)end
   if b.action=='prompt'and rec.input_revision~=b.input_revision then return fail(409,'agent input revision changed')end
   if b.action=='approve'and (type(rec.request)~='table'or rec.request.id~=b.request_id)then return fail(409,'approval request changed')end
   local accepted,id=self.registry:control(rec.id,b.generation,b.action,{text=b.text,input_revision=b.input_revision,request_id=b.request_id,decision=b.decision})
@@ -211,6 +243,7 @@ function Host:close()
   self.registry:watch(self.channel,nil);self.async:close();self.server:close_streams(self.channel)
   for _,s in pairs(self.sessions)do
     self:_release_observation(s)
+    if s.structured and not s.structured.closed then s.structured:stop()end
     if s.workers then s.workers:close('server stopped',true)end
     if self.registry.agents[s.rec.id]==s.rec then self.registry:retire(s.rec.id,s.rec.generation,ended[s.rec.state]and s.rec.state or 'stopped')end
   end
