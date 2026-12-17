@@ -25,7 +25,9 @@ if not bin or bin == "" then
   os.exit(77)
 end
 local function run(exe, args)
-  local p = assert(io.popen(string.format("%q %s 2>&1", exe, args), "r"))
+  -- stdin from /dev/null: '-- --version' is a prompt, and a prompt reads
+  -- stdin, so an inherited open pipe (a gate run in the background) hangs it
+  local p = assert(io.popen(string.format("%q %s </dev/null 2>&1", exe, args), "r"))
   local out = p:read("a"); p:close()
   return out
 end
