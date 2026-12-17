@@ -101,6 +101,7 @@ local function bypass(arg)
     or a:find("danger-full-access", 1, true) ~= nil or a == "--yolo"
     -- a per-tool allow list is a grant too: never built (policy), refused here
     or a == "--allowedTools" or a == "--allowed-tools"
+    or a:find("^%-%-allowedTools=") ~= nil or a:find("^%-%-allowed%-tools=") ~= nil
 end
 M.is_bypass = bypass
 

@@ -1380,7 +1380,10 @@ function M.foreign_spawn(input, st)
     local n, inp = p[1], p[2]
     local v = M.policy_for(n, st)
     local ar = st.agent_rules and M.rule_for(n, inp, st.agent_rules)
-    if v == "deny" or ar == "deny" then
+    -- the person's own rules too: a user rule denying bash or write must
+    -- deny the child as it denies the parent, in every mode
+    local ur = M.rule_for(n, inp, st.rules or M.rules)
+    if v == "deny" or ar == "deny" or ur == "deny" then
       return "deny", string.format("a %s agent that can edit would do more than this run may (%s is denied); "
         .. "spawn it read-only: perms={edit={[\"*\"]=\"deny\"},bash={[\"*\"]=\"deny\"}}", backend, n)
     end

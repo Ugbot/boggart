@@ -571,6 +571,21 @@ do
   eq((perm.decide("spawn", wide, { mode = "auto", tool_policy = { write = "deny" } })), "deny",
     "a run denied writes cannot start an edit-capable foreign child")
   eq((perm.decide("spawn", wide, { mode = "plan" })), "deny", "plan mode spawns nothing")
+  -- the person's own rules bind a foreign child as they bind the parent
+  for _, mode in ipairs({ "auto", "edits", "smart" }) do
+    for _, r in ipairs({ { bash = { ["*"] = "deny" } }, { write = { ["*"] = "deny" } } }) do
+      local name = next(r)
+      local cv = perm.decide("spawn", { task = "x", backend = "codex" }, { mode = mode, rules = r })
+      eq(cv, "deny", mode .. ": a user rule denying " .. name .. " denies an edit-capable codex child")
+      eq((perm.decide("spawn", wide, { mode = mode, rules = r })), "deny",
+        mode .. ": and an edit-capable claude child")
+    end
+    eq((perm.decide("spawn", ro, { mode = mode, rules = { bash = { ["*"] = "deny" } } })), "allow",
+      mode .. ": a read-only child is still allowed under that rule")
+  end
+  local FA0 = require "foreignagent"
+  ok(FA0.is_bypass("--allowedTools=Bash(*)") and FA0.is_bypass("--allowed-tools=Edit"),
+    "the --allowedTools=... form is a bypass too")
   local s = perm.summarise("spawn", { backend = "claude", name = "cw", worktree = true, task = "CW WRITE" })
   eq(s, "claude agent cw (own worktree): CW WRITE", "the ask names the foreign agent and its task")
   local FA = require "foreignagent"
