@@ -212,8 +212,15 @@ local result_ok, err = xpcall(function()
   rc, out = cli("list --view archived", LOCAL)
   ck(rc == 0 and out:find(A.id, 1, true), "list --view archived")
   eq((cli("unarchive " .. A.id, LOCAL)), 0, "unarchive")
-  rc, j = cli_json("remove " .. A.id, LOCAL)
+  -- BMUX-242: a dirty thread's remove names the CLI's flag, not the HTTP query
+  write_file(A.cwd .. "/scratch.txt", "dirty\n")
+  rc, out, e = cli("remove " .. A.id, LOCAL)
+  ck(rc == 5 and e:find("--discard", 1, true) and not e:find("?discard=1", 1, true),
+    "remove of a dirty thread says --discard [" .. oneline(e) .. "]")
+  rc, j = cli_json("remove " .. A.id .. " --discard", LOCAL)
   ck(rc == 0 and j and j.thread.state == "removed", "remove")
+  rc, out = cli("list --view all", LOCAL)
+  ck(rc == 0 and out:find("--view removed", 1, true), "list --view all with no live thread points at --view removed [" .. oneline(out) .. "]")
   eq(sys.stat(A.cwd), nil, "the worktree is gone")
   ck(sh("git -C " .. q(repo) .. " branch --list " .. q(A.branch)):find(A.branch, 1, true), "the branch is kept")
   eq(sh("ls -A " .. q(root .. "/bh/run") .. " 2>/dev/null"):gsub("%s+", ""), "", "no in-process socket left behind")
@@ -328,6 +335,34 @@ for _ in range(2):  # GET /health, then GET /threads
   ck(not tc.token_file_matches("192.168.1.20", "0.0.0.0"), "token file: never to a non-loopback host")
   ck(not tc.token_file_matches("10.0.0.5", "10.0.0.5"), "token file: not even the non-loopback host it is bound to")
   ck(not tc.token_file_matches("example.com", nil), "token file: never to a name")
+  -- BMUX-242: a server that answers 401 with no Content-Length (not a serve:
+  -- a proxy, another service) is reported as refused (4), not unreachable (6)
+  do
+    write_file(root .. "/u401.py", [[
+import socket, sys
+s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(4)
+print(s.getsockname()[1], flush=True)
+s.settimeout(30)
+for _ in range(4):
+    try:
+        c, _ = s.accept()
+    except Exception:
+        break
+    c.settimeout(5)
+    try:
+        c.recv(65536)
+        c.sendall(b"HTTP/1.1 401 Unauthorized\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nno entry")
+    except Exception:
+        pass
+    c.close()
+]])
+    local u = io.popen("python3 " .. q(root .. "/u401.py"), "r")
+    local uport = tonumber(u:read("l"))
+    rc, out, e = cli("--url http://127.0.0.1:" .. tostring(uport) .. " --token wrong list")
+    ck(rc == 4 and e:find("unauthorized", 1, true) and not e:find("invalid response length", 1, true),
+      "a 401 with no Content-Length -> 4, unauthorized [" .. oneline(e) .. "]")
+    pcall(function() u:close() end)
+  end
   eq((cli("list --local --socket /tmp/x")), 2, "--local with --socket -> 2")
   -- turns, revert, resume (BMUX-140, BMUX-145): B has turn 1 (b.txt) and
   -- turn 2 (cancelled, no change)
@@ -336,9 +371,14 @@ for _ in range(2):  # GET /health, then GET /threads
   rc, out = cli("turns " .. B.id)
   ck(rc == 0 and out:find("start", 1, true), "turns in text")
   eq((cli("revert " .. B.id)), 2, "revert without --turn -> 2")
-  eq((cli("revert " .. B.id .. " --turn 9")), 3, "revert to an unknown turn -> 3")
+  eq((cli("revert " .. B.id .. " --turn 9 --yes")), 3, "revert to an unknown turn -> 3")
+  -- BMUX-242: no terminal and no --yes: refused (4), nothing reverted
   rc, out, e = cli("revert " .. B.id .. " --turn 0")
-  ck(rc == 0 and out:find("reverted " .. B.id .. " to turn 0", 1, true), "revert --turn 0 [" .. oneline(out .. e) .. "]")
+  ck(rc == 4 and e:find("--yes", 1, true), "revert with no terminal and no --yes -> 4 [" .. oneline(out .. e) .. "]")
+  rc, j = cli_json("turns " .. B.id)
+  ck(rc == 0 and j and #(j.turns or {}) == 3, "and nothing was reverted")
+  rc, out, e = cli("revert " .. B.id .. " --turn 0 --yes")
+  ck(rc == 0 and out:find("reverted " .. B.id .. " to turn 0", 1, true), "revert --turn 0 --yes [" .. oneline(out .. e) .. "]")
   ck(e:find("pre-revert", 1, true), "it names the pre-revert ref")
   eq(read_file(B.cwd .. "/b.txt"), nil, "the turn's file is gone")
   rc, out = cli("history " .. B.id)

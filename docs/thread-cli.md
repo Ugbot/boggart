@@ -55,7 +55,7 @@ and `list` do not print `?`.
 
 | command | route(s) | notes |
 |---|---|---|
-| `list` | `GET /threads` | `--view active\|all\|archived\|settled\|removed`, `--repo`, `--state`, `--limit`. `*` marks an active turn, `?` a pending ask |
+| `list` | `GET /threads` | `--view active\|all\|archived\|settled\|removed` (`all` is every thread but removed ones), `--repo`, `--state`, `--limit`. `*` marks an active turn, `?` a pending ask |
 | `new` / `open [title]` | `POST /threads` | `--repo PATH` (default `.`), `--project NAME`, `--title`, `--base`, `--branch`, `--model`. Prints the id. `--prompt TEXT` also runs the first turn |
 | `show <id>` | `GET /threads/:id` | with recent turns |
 | `prompt <id> [text\|-]` | `POST /threads/:id/prompt` + `GET /threads/:id/events` | streams the turn until it ends. The text comes from the arguments, or from stdin with `-` or a pipe |
@@ -66,7 +66,7 @@ and `list` do not print `?`.
 | `commit <id> -m MESSAGE` | `POST /threads/:id/commit` + `GET .../ops/:op` | waits for the op (at most `BOGGART_THREAD_OP_WAIT` seconds, default 900). `--yes` sends `confirm: true` |
 | `push <id> [--remote R]` | `POST /threads/:id/push` + `GET .../ops/:op` | waits for the op. `--yes` as for commit |
 | `turns <id>` | `GET /threads/:id/turns` | the per-turn checkpoints: turn, checkpoint sha, message anchor. Turn 0 is the thread's start |
-| `revert <id> --turn N` | `POST /threads/:id/revert` | files and conversation back to the end of turn N together. Asks first on a terminal unless `--yes`. Unpushed commits in the way refuse it (exit 5) unless `--force`. A thread that is running (a turn or a run job) or leased by another live process refuses it (exit 5) whatever `--force` says. The state before the revert is kept at the `pre-revert` ref it prints |
+| `revert <id> --turn N` | `POST /threads/:id/revert` | files and conversation back to the end of turn N together. Asks first on a terminal unless `--yes`; with no terminal (a pipe, a script, `--json`) it needs `--yes` and is refused (exit 4) without it. Unpushed commits in the way refuse it (exit 5) unless `--force`. A thread that is running (a turn or a run job) or leased by another live process refuses it (exit 5) whatever `--force` says. The state before the revert is kept at the `pre-revert` ref it prints |
 | `resume <id>` | `POST /threads/:id/resume` | unarchive if archived, resume the session, enter the worktree |
 | `history <id>` | `GET /threads/:id/history` | `--limit`, `--before` |
 | `events <id>` | `GET /threads/:id/events/log` | `--since SEQ` |

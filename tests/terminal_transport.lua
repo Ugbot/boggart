@@ -8,6 +8,16 @@ for _,streaming in ipairs{false,true}do
   local refusal=T.parser(streaming,nil,function(status,body)assert(status==401 and body=='Denied')end)
   refusal:feed('HTTP/1.1 401 Unauthorized\r\nContent-Type: text/plain\r\nContent-Length: 6\r\n\r\nDenied');refusal:eof()
 end
+-- BMUX-242: an error status with no Content-Length (another server's 401)
+-- runs to the close and is reported by its status, not as a framing error
+for _,streaming in ipairs{false,true}do
+  local got
+  local bare=T.parser(streaming,nil,function(status,body)got={status,body}end)
+  bare:feed('HTTP/1.1 401 Unauthorized\r\nContent-Type: text/plain\r\n\r\nno ');bare:feed('entry')
+  assert(got==nil,'a close-delimited body is not complete before the close')
+  bare:eof()
+  assert(got and got[1]==401 and got[2]=='no entry','a 401 without Content-Length reports 401')
+end
 local events={};local stream=T.parser(true,function(event,body)events[#events+1]={event,body}end,function()error('stream completed')end)
 local bytes='HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n: hello\r\n\r\nevent: message\r\ndata: first\r\ndata: second\r\n\r\ndata: tail\n\n'
 for c in bytes:gmatch('.')do stream:feed(c)end

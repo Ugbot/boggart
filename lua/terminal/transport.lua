@@ -28,6 +28,11 @@ function Parser:feed(chunk)
     self.streaming=self.stream and self.status==200
     if self.streaming then
       if length or not content:match('^text/event%-stream[; ]*$')then fail('invalid SSE response')end
+    elseif not length and (self.status<200 or self.status>=300) then
+      -- An error status with no Content-Length (a proxy's or another
+      -- server's 401, say): the body runs to the close. Its status is the
+      -- answer, so report it rather than a framing error (BMUX-242).
+      self.to_eof=true
     else
       if not length or not length:match('^%d+$') or #length>10 then fail('invalid response length')end
       self.length=tonumber(length);if self.length>M.MAX_BODY then fail('response body too large')end
@@ -35,6 +40,10 @@ function Parser:feed(chunk)
     end
     self.headers=headers
     if self.ready then self.ready(self.status,headers)end
+  end
+  if self.to_eof then
+    if #self.buffer>M.MAX_BODY then fail('response body too large')end
+    return
   end
   if not self.streaming then
     if #self.buffer>self.length then fail('bytes after response body')end
@@ -63,6 +72,9 @@ function Parser:feed(chunk)
   if #self.buffer+self.event_bytes>M.MAX_BODY+4096 then fail('SSE event too large')end
 end
 function Parser:eof()
+  if not self.done and self.to_eof then
+    self.done=true;self.complete(self.status,self.buffer);self.buffer='';return
+  end
   if not self.done then fail(self.streaming and 'stream disconnected' or 'truncated HTTP response')end
 end
 local function close(handle)

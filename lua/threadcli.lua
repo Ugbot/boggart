@@ -44,6 +44,7 @@ usage: boggart thread [options] <command> [args]
 
 commands:
   list                      threads (--view active|all|archived|settled|removed,
+                            where all is every thread but removed ones;
                             --repo PATH, --state S, --limit N)
   new | open                open a thread on its own worktree and branch
                             (--repo PATH (default: .), --project NAME, --title T,
@@ -62,13 +63,14 @@ commands:
   turns <id>                the per-turn checkpoints (turn 0 is the start)
   revert <id> --turn N      files and conversation back to the end of turn N
                             (--force drops unpushed commits; asks first on a
-                            terminal unless --yes)
+                            terminal; with no terminal it needs --yes)
   resume <id>               pick the thread back up (unarchive, resume its
                             session, enter its worktree)
   history <id>              the transcript (--limit N, --before INDEX)
   events <id>               the thread's event log (--since SEQ)
   archive <id>              archive (unarchive <id> brings it back)
-  remove <id> [--discard]   remove the worktree, keep the branch
+  remove <id> [--discard]   remove the worktree, keep the branch (--discard
+                            throws away uncommitted changes)
   pr <id>                   push the branch and open a pull request with gh
                             (--title T, --body B|- (stdin), --base REF,
                             --remote R; --yes as for commit)
@@ -383,6 +385,11 @@ end
 -- Report an API refusal and return its exit code.
 local function refusal(ctx, status, body)
   body = type(body) == "table" and body or {}
+  -- the API's hint names its query string; the CLI's spelling is a flag
+  if ctx.cmd == "remove" and body.code == "dirty" then
+    body = { error = "the thread has uncommitted changes; run again with --discard to throw them away",
+      code = body.code }
+  end
   if ctx.o.json then
     out(json.encode({ error = body.error or "request failed", code = body.code, status = status }) .. "\n")
   else
@@ -467,7 +474,11 @@ function C.list(ctx, pos)
   if not body then return code end
   if o.json then emit_json(body); return 0 end
   local rows = body.threads or {}
-  if #rows == 0 then out("no threads\n"); return 0 end
+  if #rows == 0 then
+    out((o.view == nil or o.view == "active" or o.view == "all")
+      and "no threads (removed ones: --view removed)\n" or "no threads\n")
+    return 0
+  end
   for _, t in ipairs(rows) do
     local flag = (not isnull(t.active_turn)) and "*" or ((t.pending_approvals or 0) > 0 and "?" or " ")
     out(string.format("%s %-22s %-8s %-20s %4s  %-28s %s\n", flag, t.id, t.state,
@@ -842,7 +853,13 @@ function C.revert(ctx, pos)
   local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
   local n = math.tointeger(tonumber(o.turn or pos[2] or ""))
   if not n or n < 0 then errw("boggart thread revert: --turn N (an integer >= 0) is required\n"); return M.EXIT.usage end
-  if not o.yes and not o.json and interactive() then
+  if not o.yes then
+    -- dropping later turns needs a person's yes: asked on a terminal, given
+    -- as --yes otherwise; a pipe or a script never reverts by default
+    if o.json or not interactive() then
+      return refusal(ctx, 428, { error = "revert drops the later turns' files and messages: run again with --yes",
+        code = "confirm_required" })
+    end
     if not confirm_prompt(string.format("revert %s to the end of turn %d: later files and messages are dropped "
       .. "(a pre-revert ref keeps them)", id, n)) then
       errw("not reverted\n"); return M.EXIT.refused
