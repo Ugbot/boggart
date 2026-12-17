@@ -167,6 +167,8 @@ local function resolve_rev(cwd, rev, what)
   return sha
 end
 M.resolve_rev = resolve_rev
+-- shared with lua/gitdiff.lua (the same answers through proc children)
+M.parse_name_status, M.parse_numstat, M.cut = parse_name_status, parse_numstat, cut
 
 local function check_thread(t)
   if type(t) ~= "table" then return nil, "review: thread must be a table {cwd, base, id?}" end

@@ -174,6 +174,7 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | GET | `/threads/:id/commits/:sha/diff` | `?format=stat&max_bytes=` | 200 review commit result |
 | GET | `/threads/:id/turns` | | 200 `{api, thread_id, turns:[{n, sha, ref, head, messages, created}]}` |
 | GET | `/threads/:id/turns/:n/diff` | `?format=stat&max_bytes=` | 200 review turn result |
+| POST | `/threads/:id/diff` | `{mode?, format?, max_bytes?}` | 202 `{accepted, op}` (kind `diff`): the GET diff computed off the loop, in `op.result` |
 | POST | `/threads/:id/revert` | `{turn, confirm, force?}` | 202 `{accepted, op}` (kind `revert`) |
 | POST | `/threads/:id/resume` | | 200 `{api, thread, sid, turns}` |
 | GET | `/threads/:id/files/<path>` | `?max_bytes=` | 200 `{api, path, patch, truncated, thread_id}` |
@@ -513,6 +514,14 @@ drop commits that are on no remote-tracking branch, it refuses with
 `409 unpushed_commits` (`commits` lists them) unless `force: true`. Revert
 never waits for a turn to finish: every wait has a deadline, and this one's
 is zero.
+
+### The diff off the loop (BMUX-130)
+
+`GET /threads/:id/diff` runs git through `lgit`, which holds the serve loop
+while git works. `POST /threads/:id/diff {mode?, format?, max_bytes?}` gives
+the same answer as an op (kind `diff`): every git step runs as a child process
+with a deadline on a background actor, so other requests are served while it
+runs. It is allowed during a turn. The newest 20 diff results are kept.
 
 `POST /threads/:id/resume` picks a thread back up after a restart or from the
 archive: an archived thread is unarchived, then its session is resumed, its

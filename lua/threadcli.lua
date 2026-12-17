@@ -540,11 +540,52 @@ local function show_thread(t)
   end
 end
 
+-- The thread's turns from what is durable: its per-turn checkpoints
+-- (GET /threads/:id/turns) and, for each, the prompt that opened it from the
+-- transcript (GET /threads/:id/history). Used when the serve has no turn
+-- summaries for the thread (BMUX-242): a thread whose turns ran before
+-- summaries were stored, or whose summaries were lost, still lists them.
+M.SHOW_TURNS = 10
+local function durable_turns(ctx, id)
+  local tb = api(ctx, "GET", "/threads/" .. esc(id) .. "/turns", nil, 200)
+  local turns = {}
+  for _, t in ipairs(type(tb) == "table" and type(tb.turns) == "table" and tb.turns or {}) do
+    if math.tointeger(t.n) and t.n >= 1 then turns[#turns + 1] = t end
+  end
+  if #turns == 0 then return {} end
+  local hb = api(ctx, "GET", "/threads/" .. esc(id) .. "/history?limit=1000", nil, 200)
+  local items = type(hb) == "table" and type(hb.items) == "table" and hb.items or {}
+  local lines, prev = {}, 0
+  local all = type(tb.turns) == "table" and tb.turns or {}
+  for _, t in ipairs(all) do
+    if t.n == 0 then prev = math.tointeger(t.messages) or 0 end
+  end
+  for _, t in ipairs(turns) do
+    local upto = math.tointeger(t.messages) or prev
+    local prompt
+    for _, it in ipairs(items) do
+      local ix = math.tointeger(it.index)
+      if it.kind == "user" and ix and ix > prev and ix <= upto then prompt = it.text; break end
+    end
+    lines[#lines + 1] = string.format("  turn %d %s%s", t.n, tostring(isnull(t.sha) and "" or (t.sha or "")):sub(1, 7),
+      prompt and ("  > " .. tostring(prompt):gsub("%s+", " "):sub(1, 120)) or "")
+    prev = upto
+  end
+  while #lines > M.SHOW_TURNS do table.remove(lines, 1) end
+  return lines
+end
+
 function C.show(ctx, pos)
   local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
   local body, code = settled_get(ctx, "/threads/" .. esc(id), "thread")
   if not body then return code end
-  if ctx.o.json then emit_json(body) else show_thread(body.thread) end
+  if ctx.o.json then emit_json(body); return 0 end
+  show_thread(body.thread)
+  local t = body.thread
+  if not (type(t.recent_turns) == "table" and #t.recent_turns > 0) and (math.tointeger(t.turns) or 0) > 0 then
+    local lines = durable_turns(ctx, t.id or id)
+    if #lines > 0 then out("turns:\n" .. table.concat(lines, "\n") .. "\n") end
+  end
   return 0
 end
 

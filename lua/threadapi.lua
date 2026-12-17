@@ -28,6 +28,7 @@ M.LOG_GLOBAL = 4000           -- events kept on the all-threads feed
 M.TURNS_KEPT = 20             -- finished turns remembered per thread
 M.TURNS_STORED = 10           -- of those, kept on the thread row (meta.recent_turns)
 M.DIFF_MAX = 1024 * 1024      -- largest patch a client may ask for
+M.DIFF_OPS_KEPT = 20          -- finished POST /threads/:id/diff results kept
 M.TEXT_MAX = 256 * 1024       -- largest prompt accepted
 M.REPLAY_MAX = 4 * 1024 * 1024 -- bytes of replay sent in a stream's first frame
 M.AUTO_CLEANUP_INTERVAL_S = 300 -- how often the serve looks for landed threads (auto cleanup on)
@@ -89,6 +90,7 @@ local finished = {}           -- thread id -> recent finished turns, newest last
 local ops = {}                -- op id -> op
 local op_of = {}              -- thread id -> op in flight
 local op_seq = 0
+local diff_ops = {}          -- ids of diff ops, oldest first (capped at DIFF_OPS_KEPT)
 local gc_ops, gc_running = {}, nil   -- gc operations (not per thread)
 local dirty = {}              -- thread id -> {dirty, files, at}
 local dirty_job = {}          -- thread id -> true while a refresh runs
@@ -902,6 +904,44 @@ local function routes(C)
     return ok(res)
   end, "the worktree (untracked included) against the thread's base, or ?mode=uncommitted against HEAD: ?mode=branch|uncommitted&format=stat|patch&max_bytes=")
 
+  -- The same diff without holding the loop: git runs as proc children on a
+  -- background actor (lua/gitdiff.lua), and the answer is the op's result.
+  -- Allowed during a turn (a diff moves nothing). BMUX-130 #5598.
+  R("POST", "/threads/([^/]+)/diff", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local b = body_table(req) or {}
+    local mode = b.mode or "branch"
+    if mode ~= "branch" and mode ~= "uncommitted" then return err(400, "bad_request", "mode must be branch or uncommitted") end
+    if b.format ~= nil and b.format ~= "stat" and b.format ~= "patch" then
+      return err(400, "bad_request", "format must be stat or patch")
+    end
+    if not row.cwd or sys.stat(row.cwd) ~= "dir" then return err(409, "conflict", "the thread has no worktree") end
+    local mb = math.tointeger(tonumber(b.max_bytes))
+    if mb then mb = math.max(1024, math.min(mb, M.DIFF_MAX)) end
+    op_seq = op_seq + 1
+    local o = { id = "op_" .. op_seq, kind = "diff", thread_id = row.id, state = "running", started_at = os.time() }
+    ops[o.id] = o
+    diff_ops[#diff_ops + 1] = o.id
+    while #diff_ops > M.DIFF_OPS_KEPT do ops[table.remove(diff_ops, 1)] = nil end
+    local t = { cwd = row.cwd, base = row.base_sha or row.base or "HEAD", id = row.id }
+    local o2 = { stat_only = b.format == "stat", max_bytes = mb }
+    require("gitdiff").start(function()
+      if mode == "uncommitted" then return require("gitdiff").uncommitted(t, o2) end
+      return require("gitdiff").thread(t, o2)
+    end, function(res, why)
+      o.ended_at = os.time()
+      if res then
+        res.files, res.api, res.mode = arr(res.files), M.API, mode
+        o.state, o.result = "done", res
+      else
+        o.state, o.code, o.error = "failed", "internal", tostring(why)
+      end
+    end, "thread:" .. row.id)
+    return ok({ accepted = true, op = op_view(o) }, 202)
+  end, "the diff of GET /threads/:id/diff computed off the loop: {mode?, format?, max_bytes?} -> 202 {op}; "
+    .. "GET /threads/:id/ops/:op has the result")
+
   R("GET", "/threads/([^/]+)/commits", function(req, raw)
     local row, e1, e2, e3 = load(raw)
     if not row then return e1, e2, e3 end
@@ -1409,6 +1449,7 @@ function M.start(opts)
   opts = opts or {}
   M.stop()
   active, turns_by_job, finished, ops, op_of, dirty, dirty_job = {}, {}, {}, {}, {}, {}, {}
+  diff_ops = {}
   gc_ops, gc_running = {}, nil
   diffsum = {}
   last_activity, sid_cache, logs, global_log, seq, running_job = {}, {}, {}, {}, 0, nil
