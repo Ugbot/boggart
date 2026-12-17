@@ -15,8 +15,10 @@
 --   picked   `git cherry` finds every commit's patch upstream (a rebase or a
 --            cherry-pick landed it)
 --   pr       gh reports its pull request MERGED (a squash merge is only
---            visible this way); asked only when the thread has a PR link or
---            the caller passes gh=true
+--            visible this way) AND the branch head is the PR's merged head
+--            (headRefOid) or an ancestor of it; a commit made after the PR's
+--            head is never counted as landed. Asked only when the thread has
+--            a PR link or the caller passes gh=true
 -- A branch with no commits past its base never counts as landed.
 --
 -- ---- bootstrap -------------------------------------------------------------
@@ -130,14 +132,35 @@ function M.landed(row, opts)
   if opts.gh == true or (opts.gh ~= false and #prs > 0) then
     local gh = require("threadops").gh_bin()
     local target = (#prs > 0 and prs[#prs].url) or row.branch
-    local okr, r = pcall(run, { argv = { gh, "pr", "view", target, "--json", "state,mergedAt,url" },
+    local okr, r = pcall(run, { argv = { gh, "pr", "view", target, "--json", "state,mergedAt,url,headRefOid" },
       cwd = repo, timeout_s = M.GH_TIMEOUT })
     if okr and type(r) == "table" and r.code == 0 then
       local okj, v = pcall(json.decode, r.out or "")
       if okj and type(v) == "table" then
         res.pr_state = v.state
         if v.state == "MERGED" then
-          res.landed, res.how, res.into, res.pr = true, "pr", v.url, v.url
+          -- MERGED says the PR's head went in, not this branch: commits made
+          -- after the PR's head (or never pushed to it) are on no remote and
+          -- not in the default branch. Landed only when the branch head IS
+          -- the merged head or an ancestor of it; anything else would let
+          -- cleanup delete unpushed work.
+          local oid = type(v.headRefOid) == "string" and v.headRefOid:match("^%x+$") and v.headRefOid or nil
+          local contained = false
+          if oid then
+            if oid == head then contained = true
+            else
+              local _, c = gitrun(repo, { "merge-base", "--is-ancestor", head, oid })
+              contained = c == 0
+            end
+          end
+          if contained then
+            res.landed, res.how, res.into, res.pr = true, "pr", v.url, v.url
+            res.pr_head = oid
+            return res
+          end
+          res.pr, res.pr_head = v.url, oid
+          res.why = oid and ("its PR merged at " .. oid:sub(1, 12) .. " but the branch has commits past it")
+            or "gh did not report the merged PR's head commit"
           return res
         end
       end
@@ -279,7 +302,13 @@ function M.gc(opts)
         keep("in use: a turn or op is running in this serve")
       else
         local l = M.landed(row, opts)
-        if l.landed then
+        -- landed() can yield (gh, fetch): a turn may have started meanwhile
+        local fresh = TS().get(row.id) or row
+        local now_busy = (opts.busy and opts.busy(row.id))
+          or (TS().lease_live(row.id) and not (fresh.owner_pid == me))
+        if now_busy then
+          keep("in use: became busy while gc was checking it")
+        elseif l.landed then
           local new, r, why = M.cleanup(row.id, { dry_run = dry, discard = opts.discard, pid = me,
             landed_result = l })
           if new then rep.cleaned[#rep.cleaned + 1] = { id = row.id, branch = row.branch, how = l.how }

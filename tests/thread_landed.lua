@@ -1,7 +1,10 @@
 -- thread_landed.lua -- after a thread lands (BMUX-151), against real
 -- throwaway repos with a bare origin and a fake gh:
 --   landed   merged, cherry-picked and PR-merged (squash) branches are
---            landed; an unmerged one or one with no commits is not
+--            landed; an unmerged one or one with no commits is not; a PR
+--            reported MERGED counts only when the branch head is the PR's
+--            head (headRefOid) or an ancestor of it, so a commit made after
+--            the merge keeps the thread (worktree and branch) through gc
 --   cleanup  removes worktree, branch and per-turn refs, keeps
 --            refs/boggart/archive/<id>, state landed; refused when not landed
 --   gc       never touches an unlanded thread; --dry-run changes nothing;
@@ -14,6 +17,7 @@ local F = dofile("tests/thread_fixture.lua")("thread_landed")
 local ok, eq, sh, q, write = F.ok, F.eq, F.sh, F.q, F.write
 local ts = require("threadstore")
 local life = require("threadlife")
+local json = require("json")
 
 local function refs_of(G, id)
   return sh(G .. "for-each-ref --format='%(refname)' refs/boggart/" .. id .. "/")
@@ -40,12 +44,43 @@ F.finish(xpcall(function()
   F.commit_in(C, "c1.txt", "c1\n", "C one"); F.commit_in(C, "c2.txt", "c2\n", "C two")
   sh("git -C " .. q(C.cwd) .. " push -q origin " .. q(C.branch))
   sh(LG .. "merge -q --squash " .. q(C.branch)); sh(LG .. "commit -q -m 'C squashed'"); push_main()
+  -- fake gh: `gh pr view <url> --json ...` answers from prs/<number>.json
+  local prdir = F.real .. "/prs"
+  assert(sys.mkdir_p(prdir))
   local fakegh = F.real .. "/gh"
-  write(fakegh, "#!/bin/sh\necho '{\"state\":\"MERGED\",\"mergedAt\":\"2026-12-16T00:00:00Z\",\"url\":\"https://example.invalid/o/r/pull/7\"}'\n")
+  write(fakegh, "#!/bin/sh\ncat " .. q(prdir) .. "/\"${3##*/}\".json\n")
   sh("chmod +x " .. q(fakegh))
   uv.os_setenv("BOGGART_GH", fakegh)
-  require("threadops").link_pr(C.id, { number = 7, url = "https://example.invalid/o/r/pull/7", state = "open",
-    head = C.branch, base = "main", at = os.time() })
+  local function merged_pr(T, n, oid)
+    local url = "https://example.invalid/o/r/pull/" .. n
+    write(prdir .. "/" .. n .. ".json", json.encode({ state = "MERGED", mergedAt = "2026-12-16T00:00:00Z",
+      url = url, headRefOid = oid }))
+    require("threadops").link_pr(T.id, { number = n, url = url, state = "open", head = T.branch, base = "main",
+      at = os.time() })
+  end
+  merged_pr(C, 7, sh("git -C " .. q(C.cwd) .. " rev-parse HEAD"))
+  -- P: PR squash-merged, then one more local commit, never pushed. gh says
+  -- MERGED, but the branch head is past the PR's head: not landed, and gc
+  -- must not delete the worktree or the branch (review of BMUX-151)
+  local P = assert(ts.create_worktree{ repo = lrepo, title = "work after merge", base = "main" })
+  F.commit_in(P, "p1.txt", "p1\n", "P one")
+  sh("git -C " .. q(P.cwd) .. " push -q origin " .. q(P.branch))
+  local p_pr_head = sh("git -C " .. q(P.cwd) .. " rev-parse HEAD")
+  sh(LG .. "merge -q --squash " .. q(P.branch)); sh(LG .. "commit -q -m 'P squashed'"); push_main()
+  merged_pr(P, 8, p_pr_head)
+  F.commit_in(P, "p2.txt", "p2\n", "P follow-up, unpushed")
+  local p_after = sh("git -C " .. q(P.cwd) .. " rev-parse HEAD")
+  -- Q: gh says MERGED but gives no head commit: not landed
+  local Q = assert(ts.create_worktree{ repo = lrepo, title = "no head oid", base = "main" })
+  F.commit_in(Q, "q1.txt", "q1\n", "Q one")
+  merged_pr(Q, 9, nil)
+  -- R: the merged PR's head is a descendant of the branch head (a commit
+  -- pushed to the PR from elsewhere): every local commit went in, landed
+  local R = assert(ts.create_worktree{ repo = lrepo, title = "pr ahead", base = "main" })
+  F.commit_in(R, "r1.txt", "r1\n", "R one")
+  local r_head = sh("git -C " .. q(R.cwd) .. " rev-parse HEAD")
+  local r_pr_head = sh(LG .. "commit-tree " .. r_head .. "^{tree} -p " .. r_head .. " -m 'pushed from elsewhere'")
+  merged_pr(R, 10, r_pr_head)
   -- D: unmerged, with commits; E: a job's empty, clean worktree; F: a job's dirty worktree
   local D = assert(ts.create_worktree{ repo = lrepo, title = "unmerged", base = "main" })
   F.commit_in(D, "d1.txt", "d1\n", "D work")
@@ -62,6 +97,16 @@ F.finish(xpcall(function()
   local lb = life.landed(ts.get(B.id)); eq(lb.landed and lb.how, "picked", "B (cherry-picked) is landed: picked")
   local lc = life.landed(ts.get(C.id)); eq(lc.landed and lc.how, "pr", "C (squash-merged, PR MERGED per gh) is landed: pr")
   local lc2 = life.landed(ts.get(C.id), { gh = false }); eq(lc2.landed, false, "... and without gh a squash merge is not detected")
+  local lp = life.landed(ts.get(P.id))
+  eq(lp.landed, false, "P (PR merged, then a commit past the PR's head) is not landed")
+  ok(tostring(lp.why):find("past it") ~= nil, "... and says why: " .. tostring(lp.why))
+  ok((ts.unpushed(ts.get(P.id)) or 0) >= 1, "... P really holds an unpushed commit")
+  local lq = life.landed(ts.get(Q.id))
+  eq(lq.landed, false, "Q (MERGED without a head commit from gh) is not landed")
+  local lr = life.landed(ts.get(R.id))
+  eq(lr.landed and lr.how, "pr", "R (branch head an ancestor of the merged PR's head) is landed: pr")
+  local cpn, cpcode = life.cleanup(P.id)
+  eq(cpn, nil, "cleanup of P is refused"); eq(cpcode, "not_landed", "... code not_landed")
   local ld = life.landed(ts.get(D.id)); eq(ld.landed, false, "D (unmerged) is not landed")
   local le = life.landed(ts.get(E.id)); eq(le.landed, false, "E (no commits past base) is not landed")
 
@@ -74,7 +119,10 @@ F.finish(xpcall(function()
   local before = snapshot()
   local dry = life.gc({ older_than_days = 0, dry_run = true })
   eq(snapshot(), before, "gc --dry-run changes nothing")
-  eq(#dry.cleaned, 3, "... and reports the three landed threads it would clean")
+  eq(#dry.cleaned, 4, "... and reports the four landed threads it would clean (A, B, C, R)")
+  for _, c in ipairs(dry.cleaned) do
+    ok(c.id ~= P.id and c.id ~= Q.id, "gc --dry-run would not clean P or Q (" .. tostring(c.id) .. ")")
+  end
   eq(#dry.removed, 1, "... and the one old clean job worktree")
 
   -- one landed thread through cleanup directly
@@ -101,6 +149,12 @@ F.finish(xpcall(function()
   for _, c in ipairs(rep_gc.cleaned) do cleaned[c.id] = c.how end
   eq(cleaned[B.id], "picked", "gc cleans B")
   eq(cleaned[C.id], "pr", "gc cleans C")
+  eq(cleaned[R.id], "pr", "gc cleans R")
+  eq(cleaned[P.id], nil, "gc does not clean P")
+  eq(sys.stat(P.cwd), "dir", "... P's worktree survives gc")
+  eq(sh("git -C " .. q(lrepo) .. " rev-parse refs/heads/" .. P.branch), p_after,
+    "... and its branch still holds the unpushed commit")
+  eq(sys.stat(Q.cwd), "dir", "gc does not clean Q")
   eq(sys.stat(D.cwd), "dir", "gc never cleans the unmerged D")
   ok(F.branch_exists(LG, D.branch), "... nor deletes its branch")
   eq(sys.stat(E.cwd), nil, "gc removes the old clean job worktree E")

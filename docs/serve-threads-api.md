@@ -413,7 +413,10 @@ them are in the default branch: the head is an ancestor of `origin/<default>`
 or `<default>` (`merged`), `git cherry` finds every patch upstream (`picked`:
 a rebase or cherry-pick), or `gh pr view` reports its pull request `MERGED`
 (`pr`: the only way to see a squash merge; asked when the thread has a PR link
-or with `gh: true`). `POST /threads/:id/cleanup` then removes the worktree
+or with `gh: true`). `MERGED` only counts when the branch head is the PR's
+merged head (`headRefOid`) or an ancestor of it: a commit made after the PR's
+head was merged is on no remote and not in the default branch, so that thread
+has not landed and gc keeps its worktree and branch (the report says why). `POST /threads/:id/cleanup` then removes the worktree
 after the final checkpoint, deletes the branch, collapses
 `refs/boggart/<id>/*` into one `refs/boggart/archive/<id>` and sets state
 `landed` (listed under `view=archived`); the row keeps
