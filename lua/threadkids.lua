@@ -80,7 +80,8 @@ function M.prepare(p)
   local title = name .. ": " .. headline(p.task)
   local meta = { child = { name = name, agent = p.agent, task = tostring(p.task or ""):sub(1, 2000),
     parent_agent = p.parent_id ~= nil and tostring(p.parent_id) or nil, started = os.time(),
-    outcome = "running", worktree = p.worktree == true or nil } }
+    outcome = "running", worktree = p.worktree == true or nil,
+    backend = type(p.foreign) == "table" and p.foreign.backend or nil } }
   local row, why
   if p.worktree then
     local src = prow.cwd or prow.repo
@@ -250,6 +251,7 @@ function M.view(row)
     error = c.error, live = live, worktree = row.managed == true or nil, cwd = row.cwd,
     branch = row.managed and row.branch or nil, commit = c.commit, commits = c.commits,
     diff_stat = c.diff_stat, uncommitted = c.uncommitted, started = c.started, ended = c.ended,
+    backend = c.backend,
     sid = row.session_id ~= nil and tostring(row.session_id) or nil }
 end
 

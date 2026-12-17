@@ -69,6 +69,9 @@ defs.spawn = {
       fork = { type = "boolean", description = "start the child from a copy of your conversation (your system prompt, tools, model, effort, limits and permission profile) instead of a blank one; it gets `task` as its next message. Default false. Cannot be combined with `agent` or `skills` (they would change the prompt), and a forked child cannot fork again." },
       worktree = { type = "boolean", description = "give the child its own git worktree and branch, cut from your thread's HEAD (only inside a thread's turn): it edits there, never in your checkout, and what it changed is committed on its branch when it finishes (the result names the branch and the diff stat). Use it for children that edit in parallel." },
       name = { type = "string", description = "a short name for the child, shown on its thread and on its approvals" },
+      backend = { type = "string", enum = { "boggart", "claude", "codex" }, description = "who runs the child: boggart (default, a Boggart agent), claude (Claude Code headless) or codex (codex exec). A foreign agent runs in the child's worktree (or your thread's checkout), read-only unless your mode and its perms allow edits, never with permission bypass; deliverables, verify, budget and timeout_s hold it to the same exit contract. Not with fork, agent or skills." },
+      timeout_s = { type = "number", description = "a foreign backend's deadline in seconds (default 1800): past it the agent is killed and reported failed" },
+      budget_usd = { type = "number", description = "backend claude: the most it may spend (--max-budget-usd)" },
     },
     required = { "task" },
   },
@@ -81,6 +84,24 @@ defs.spawn = {
       return string.format(
         "Tool error: [validation_error] agent cap reached (%d): cannot spawn more agents. "
         .. "Do this work yourself.", bog.thread.max_agents)
+    end
+    local FA = require("foreignagent")
+    local berr = FA.check_backend(a.backend)
+    if berr then return berr end
+    local foreign
+    if a.backend and FA.FOREIGN[a.backend] then
+      if a.fork == true or a.agent ~= nil or a.skills ~= nil then
+        return "Tool error: [validation_error] backend " .. a.backend .. " cannot be combined with "
+          .. "`fork`, `agent` or `skills`: they shape a Boggart agent"
+      end
+      local okm, mode = pcall(function()
+        return require("invoke").owned_mode() or require("perm").state().mode
+      end)
+      local pol, why = FA.policy(okm and mode or "smart", M.edit_capable(a), a.perms)
+      if not pol then return "Tool error: [validation_error] " .. why end
+      local okd, dir = pcall(function() return require("tools").bash_dir() end)
+      foreign = { backend = a.backend, policy = pol, cwd = okd and dir or nil, model = a.model,
+        timeout_s = FA.timeout(a.timeout_s), budget_usd = tonumber(a.budget_usd) }
     end
     local fork = a.fork == true
     if fork then
@@ -108,7 +129,8 @@ defs.spawn = {
       worktree = kids.parent_thread_for(bog.sched.current()) ~= nil or nil
     end
     local okc, id = pcall(bog.thread.spawn, {
-      task = a.task, agent = a.agent, model = a.model, skills = a.skills,
+      task = a.task, agent = a.agent, model = (not foreign) and a.model or nil, skills = a.skills,
+      foreign = foreign,
       deliverables = a.deliverables, verify = a.verify, effort = a.effort,
       schema = a.schema, budget = a.budget, perms = a.perms, fork = fork or nil,
       parent_id = bog.sched.current(), mailbox = (M.mailbox()), worktree = worktree == true or nil,
@@ -116,10 +138,12 @@ defs.spawn = {
     })
     if not okc then return "Tool error: [validation_error] " .. tostring(id) end
     local kid = require("threadkids").of_agent(id)
+    local fmode = foreign and (foreign.backend == "claude" and foreign.policy.claude_mode or foreign.policy.sandbox) or nil
     if kid then
-      return json.encode{ spawned = id, thread = kid.thread_id, branch = kid.branch, worktree = kid.workdir }
+      return json.encode{ spawned = id, thread = kid.thread_id, branch = kid.branch, worktree = kid.workdir,
+        backend = foreign and foreign.backend or nil, permission = fmode }
     end
-    return json.encode{ spawned = id }
+    return json.encode{ spawned = id, backend = foreign and foreign.backend or nil, permission = fmode }
   end,
 }
 
@@ -261,8 +285,15 @@ defs.await = {
           m.branch and (", branch " .. m.branch) or "",
           m.diff_stat and (": " .. m.diff_stat) or (m.branch and ": no changes" or ""))
       end
+      if m.backend then
+        local u = type(m.usage) == "table" and m.usage or {}
+        where = where .. string.format("(backend %s%s, worktree %s; usage: %d in, %d out%s)\n", m.backend,
+          m.session_id and (", session " .. tostring(m.session_id)) or "", tostring(m.workdir or "?"),
+          math.floor(tonumber(u.input) or 0), math.floor(tonumber(u.output) or 0),
+          tonumber(u.cost_usd) and string.format(", $%.4f", u.cost_usd) or "")
+      end
       out[#out + 1] = string.format("### agent %d (%s)%s\n%s%s",
-        m.from, m.agent or "agent", m.ok and "" or " [error]", where, clamp(m.text))
+        m.from, m.backend or m.agent or "agent", m.ok and "" or " [error]", where, clamp(m.text))
     end
     return table.concat(out, "\n\n")
   end,

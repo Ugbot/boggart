@@ -416,6 +416,9 @@ function M.new_agent(p)
     -- where this agent's result goes: its parent's mailbox, when the parent's
     -- actor id is not one (a serve turn, tools_swarm.mailbox)
     mailbox = p.mailbox,
+    -- a foreign coding agent's CLI runs this child instead of the turn loop
+    -- (spawn{backend = "claude"|"codex"}, lua/foreignagent.lua)
+    foreign = type(p.foreign) == "table" and p.foreign or nil,
     session = { id = id, model = model, route = route,
                 messages = resumed_messages or {},
                 context_limit = inherited.context_limit,
@@ -440,7 +443,11 @@ end
 
 -- Is a declared deliverable actually present? A path must exist as a non-empty
 -- file. (Globs are future work; Phase 1 takes exact paths.)
-local function deliverable_present(pat)
+local function deliverable_present(pat, dir)
+  -- a relative path is the agent's own directory's (its worktree)
+  if type(pat) == "string" and type(dir) == "string" and dir ~= "" and pat:sub(1, 1) ~= "/" then
+    pat = dir .. "/" .. pat:gsub("^%./", "")
+  end
   if sys.stat(pat) ~= "file" then return false end
   local st = sys.stat -- (stat only says "file"; emptiness check is best-effort)
   local f = io and io.open and io.open(pat, "r")
@@ -524,6 +531,8 @@ local function check_exit_contract(rec, stop)
   if stop == "max_rounds" or stop == "token_budget" then
     return false, false, "stopped by budget: " .. stop
   end
+  if stop == "timeout" then return false, false, "stopped at its deadline: timeout" end
+  if stop == "error" then return false, false, "the agent reported an error" end
   if rec.schema then
     local value = extract_json(rec.answer_text or "")
     local miss = schema_miss(rec.schema, value)
@@ -532,7 +541,7 @@ local function check_exit_contract(rec, stop)
   end
   if rec.deliverables then
     for _, pat in ipairs(rec.deliverables) do
-      if not deliverable_present(pat) then
+      if not deliverable_present(pat, rec.workdir or (rec.foreign and rec.foreign.cwd)) then
         return false, nil, "missing deliverable: " .. tostring(pat)
       end
     end
@@ -574,11 +583,17 @@ function M._run(rec, task)
   local text, ok, delivered, verified, why, stop = "", false, true, nil, nil, nil
   for attempt = 1, max_attempts do
     local buf = {}
-    local ran, _msg, _stop = pcall(bog.api.run_on, rec.session, task,
-      function(s)
-        buf[#buf + 1] = s
-        if rec.on_text then pcall(rec.on_text, s) end -- a remote caller's progress stream
-      end, rec.opts)
+    local ran, _msg, _stop
+    if rec.foreign then
+      ran, _msg, _stop = pcall(require("foreignagent").run, rec, task)
+      if ran then buf[1] = _msg end
+    else
+      ran, _msg, _stop = pcall(bog.api.run_on, rec.session, task,
+        function(s)
+          buf[#buf + 1] = s
+          if rec.on_text then pcall(rec.on_text, s) end -- a remote caller's progress stream
+        end, rec.opts)
+    end
     stop = _stop
     text = table.concat(buf)
     if not ran then
@@ -589,6 +604,8 @@ function M._run(rec, task)
     delivered, verified, why = check_exit_contract(rec, stop)
     ok = delivered and (verified ~= false)
     if ok or attempt >= max_attempts then break end
+    -- a foreign agent killed at its budget or deadline is not run again
+    if rec.foreign and (stop == "token_budget" or stop == "timeout") then break end
     -- Bounded retry: feed the failure back and resume the same session.
     bog.log(string.format("agent %d failed exit contract (%s); retry %d/%d",
       rec.id, why or "?", attempt + 1, max_attempts))
@@ -629,6 +646,12 @@ function M._run(rec, task)
       -- the child thread, its branch and what it changed, when it has one
       thread = kinfo and kinfo.thread_id or nil, branch = kinfo and kinfo.branch or nil,
       commit = kinfo and kinfo.commit or nil, diff_stat = kinfo and kinfo.diff_stat or nil,
+      -- a foreign agent (BSWARM-14/38): which, its provider session, what it
+      -- spent and where it worked
+      backend = rec.foreign and rec.foreign.backend or nil,
+      session_id = rec.foreign and rec.foreign.session_id or nil,
+      usage = rec.foreign and rec.foreign.usage or nil,
+      workdir = rec.foreign and (rec.workdir or rec.foreign.cwd) or nil,
     })
   end
   rec.final_status,rec.final_error=status,why
@@ -647,6 +670,7 @@ end
 -- still sends a result. A whole-turn cancel kills the parent too, so it does
 -- not either. This is only for targeted single-agent kills.)
 function M.kill(id)
+  pcall(function() require("foreignagent").kill(id) end)
   local parent
   for _, r in ipairs(bog.store.thread_list(true)) do
     if r.id == id then parent = r.parent_id; break end
@@ -691,6 +715,8 @@ function M.spawn(p)
     M.lifecycle_sub=require('events').on('swarm:actor_stopped',function(_,ev)
       local rec=M.live_recs[ev.id]
       if not rec or not rec.spawned then return end
+      -- a foreign agent's process group goes with its actor
+      if rec.foreign then pcall(function() require("foreignagent").kill(ev.id) end) end
       M.live_recs[ev.id]=nil;M.live=math.max(0,M.live-1)
       pcall(bog.store.thread_set_status,ev.id,ev.reason=='killed' and 'killed' or 'error')
       -- a child thread's row says it was stopped (BMUX-206); a clean end
@@ -713,6 +739,7 @@ function M.spawn(p)
   end
   rec.spawned=true
   if kid then
+    rec.parent_thread = kid.parent_thread
     kids.started(kid, rec)
     kids.claim_root(kid)
   end

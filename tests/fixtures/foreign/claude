@@ -1,0 +1,3 @@
+#!/bin/sh
+# stand-in claude CLI for tests/spawn_foreign_backend.lua (see stub.py)
+exec python3 "$(dirname "$0")/stub.py" claude "$@"
