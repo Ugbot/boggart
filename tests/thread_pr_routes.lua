@@ -54,6 +54,13 @@ local function shc(cmd)
   local body, code = s:match("^(.-)::(%d+)%s*$")
   return body or s, tonumber(code)
 end
+-- stdout only: anything logged on stderr (a connected extension's banner)
+-- must not reach a JSON parse
+local function shout(cmd)
+  local p = io.popen(cmd .. " 2>/dev/null; echo \"::$?\""); local s = p:read("a"); p:close()
+  local body, code = s:match("^(.-)::(%d+)%s*$")
+  return body or s, tonumber(code)
+end
 local function sleep(s) os.execute("sleep " .. s) end
 
 local cwd = (io.popen("pwd"):read("l"))
@@ -220,7 +227,7 @@ local result_ok, err = xpcall(function()
   local o2, c2 = shc(cli .. "pr checks " .. A.id)
   eq(c2, 1, "thread pr checks exits 1 when a check fails")
   ck(o2:find("fail%s+lint") and o2:find("pass%s+build"), "pr checks lists each check: " .. oneline(o2))
-  local o3, c3 = shc(cli .. "--json pr status --cached " .. A.id)
+  local o3, c3 = shout(cli .. "--json pr status --cached " .. A.id)
   eq(c3, 0, "pr status --cached --json")
   local okj, j3 = pcall(json.decode, o3)
   eq(okj and type(j3) == "table" and type(j3.pr) == "table" and j3.pr.number, 7, "--json carries the status")
