@@ -323,6 +323,7 @@ local function view(row)
   -- the thread's own permission mode (null: it follows the serve's), the mode
   -- its turns run in, its plan's state and its open questions (BMUX-194/195/197)
   p.perm_mode = TM().get(row) or json.null
+  p.perm_mode_source = TM().source(row) or json.null
   p.effective_mode = TM().effective(row)
   local plan = TM().plan(row)
   p.plan = plan and { state = plan.state, turn = plan.turn, created = plan.created } or json.null
@@ -999,7 +1000,9 @@ local function routes(C)
     local P = require("perm").PLAN
     modes[#modes + 1] = { id = P.id, label = P.label, help = P.help }
     return ok({ api = M.API, thread_id = row.id, mode = TM().get(row) or json.null,
-      effective = TM().effective(row), project_default = TM().project_default(row.repo) or json.null,
+      effective = TM().effective(row), source = TM().source(row) or json.null,
+      project_default = TM().project_default(row.repo) or json.null,
+      project_requested = TM().project_requested(row.repo) or json.null,
       modes = modes })
   end, "the thread's permission mode (null: it follows the serve), the mode its turns run in, and the modes")
 
@@ -1040,12 +1043,16 @@ local function routes(C)
     if row.state == "archived" or row.state == "removed" then
       return err(409, "conflict", "thread " .. row.id .. " is " .. row.state)
     end
+    local entered = false
     if TM().get(row) ~= "plan" then
       local new, code, why = TM().set(row.id, "plan", { why = "plan turn" })
       if not new then return op_err(code, why) end
-      row = new
+      row, entered = new, true
     end
-    return M.prompt_thread(row, text, { approvals = b.approvals })
+    local st, body, hdrs = M.prompt_thread(row, text, { approvals = b.approvals })
+    -- the turn was not queued (queue full, ...): do not leave the thread in plan
+    if st ~= 202 and entered then TM().leave_plan(row.id, "plan turn not queued") end
+    return st, body, hdrs
   end, "run a read-only plan turn: the thread enters plan mode and the turn's last message becomes its plan: {text} -> 202 {turn}")
 
   local function decide_plan(req, raw, accept)

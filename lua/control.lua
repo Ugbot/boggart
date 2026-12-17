@@ -89,6 +89,24 @@ end, function(id,a)
   return table.pack(r.fn(a.req,table.unpack(a.captures)))
 end,nil,nil,true)
 
+-- Does this request change a permission mode? POST /permissions, and the
+-- thread routes that set a thread's own mode (BMUX-194): a thread's mode is
+-- the mode authority for its turns (invoke.lua owns_mode), so for a scoped
+-- client they are authority-changing control just as /permissions is. Plan
+-- mode is entered through /threads/:id/plan; accept and reject only return a
+-- thread to the mode it had, and are not refused.
+function M.mode_changing(req)
+  local method, path = req.method, req.path or ""
+  if method == "GET" or method == "HEAD" then return false end
+  if path == "/permissions" then return true end
+  if path:match("^/threads/[^/]+/mode$") or path:match("^/threads/[^/]+/plan$") then return true end
+  if (method == "POST" and path == "/threads") or (method == "PATCH" and path:match("^/threads/[^/]+$")) then
+    local b = body_table(req)
+    return b.mode ~= nil
+  end
+  return false
+end
+
 local function dispatch(req)
   for _, r in ipairs(M.routes) do
     if r.method == req.method then
@@ -96,7 +114,7 @@ local function dispatch(req)
       if caps[1] ~= nil then
         if caps[1] == req.path then caps = {} end
         if not req.authenticated then return err(401,"authentication required") end
-        if scoped_client and req.path=="/permissions" and req.method~="GET" then
+        if scoped_client and M.mode_changing(req) then
           return err(403,"scoped authority-changing control is unsupported")
         end
         local id="control:"..r.method..":"..r.pattern:sub(2,-2)

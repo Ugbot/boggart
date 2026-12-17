@@ -11,7 +11,9 @@
 --   * a sub-agent spawned in a 'smart' thread turn runs at smart even when
 --     the process is in auto, and a profile agent asking for auto cannot go
 --     above the thread either
---   * the project default read from .boggart/project.json
+--   * the project default read from .boggart/project.json, capped at the
+--     process mode (a repository can narrow its threads, never widen them)
+--   * the routes a scoped client may not call (control.mode_changing)
 --
 -- Fully offline. Run: boggart --eval tests/perm_thread_mode.lua
 local fails, passes = 0, 0
@@ -203,20 +205,81 @@ do
 end
 
 -- ---- 5. the project default -------------------------------------------
+-- A mode from the repository's project.json is repository content: it is
+-- capped at the process mode when a thread opens, a row carrying it is never
+-- looser than the process (effective), and its turns do not own their mode
+-- (hooks_for), so it can narrow a thread and never widen one.
 do
   local TM = require("threadmode")
+  local G = perm.state()
+  local saved_mode = G.mode
   local repo = W .. "/repo"
   sys.mkdir_p(repo .. "/.boggart")
+  G.mode = "auto"
   eq(TM.project_default(repo), nil, "no manifest: no default")
   local f = assert(io.open(repo .. "/.boggart/project.json", "w"))
   f:write('{"name":"x","perm_mode":"edits"}'); f:close()
-  eq(TM.project_default(repo), "edits", "perm_mode from .boggart/project.json")
+  eq(TM.project_default(repo), "edits", "perm_mode from .boggart/project.json (auto process)")
+  G.mode = "smart"
+  eq(TM.project_default(repo), "smart", "an edits default under a smart process is capped at smart")
+  eq(TM.project_requested(repo), "edits", "...while what the repository asked for is still readable")
+  f = assert(io.open(repo .. "/.boggart/project.json", "w"))
+  f:write('{"perm_mode":"auto"}'); f:close()
+  eq(TM.project_default(repo), "smart", "an auto default never raises a thread above a smart process")
+  G.mode = "chat"
+  eq(TM.project_default(repo), "chat", "...nor above chat")
+  G.mode = "smart"
+  f = assert(io.open(repo .. "/.boggart/project.json", "w"))
+  f:write('{"perm_mode":"manual"}'); f:close()
+  eq(TM.project_default(repo), "manual", "a stricter default narrows")
   f = assert(io.open(repo .. "/.boggart/project.json", "w"))
   f:write('{"perm_mode":"plan"}'); f:close()
   eq(TM.project_default(repo), nil, "a plan default is ignored")
   f = assert(io.open(repo .. "/.boggart/project.json", "w"))
   f:write('{"perm_mode":"yolo"}'); f:close()
   eq(TM.project_default(repo), nil, "an unknown mode is ignored")
+
+  -- a row whose mode came from the repository (say it was opened while the
+  -- process was in auto, and the process is now smart) runs no looser than
+  -- the process; a client's mode is the thread's own
+  local from_repo = { id = "t_x", meta = { perm_mode = "auto", perm_mode_source = "project" } }
+  local from_client = { id = "t_y", meta = { perm_mode = "auto" } }
+  eq(TM.source(from_repo), "project", "source: project")
+  eq(TM.source(from_client), nil, "source: a client's mode has none")
+  eq(TM.effective(from_repo), "smart", "a repository's auto under a smart process is smart")
+  eq(TM.effective(from_client), "auto", "a client's auto is the thread's own")
+  eq(TM.effective({ meta = { perm_mode = "manual", perm_mode_source = "project" } }), "manual",
+    "a repository's stricter mode still narrows")
+
+  -- clearing a thread's mode while its turn runs leaves the turn at the
+  -- process mode, not at smart
+  G.mode = "manual"
+  local st = perm.thread_state("auto", { thread_id = "t_live" })
+  st.approve_all = true
+  TM.live.t_live = st
+  TM.sync_live("t_live", nil)
+  eq(st.mode, "manual", "sync_live(nil) puts a running turn at the process mode")
+  eq(st.approve_all, false, "...and drops its always-allow")
+  eq(TM.live.t_live, nil, "...and forgets the thread's state")
+  G.mode = saved_mode
+end
+
+-- ---- 6. scoped clients may not change a mode ----------------------------
+do
+  local C = require("control")
+  local function mc(method, path, body)
+    return C.mode_changing({ method = method, path = path, body = body and require("json").encode(body) or nil })
+  end
+  ck(mc("POST", "/permissions", { mode = "auto" }), "POST /permissions changes a mode")
+  ck(not mc("GET", "/permissions"), "GET /permissions does not")
+  ck(mc("POST", "/threads/t_1/mode", { mode = "auto" }), "POST /threads/:id/mode does")
+  ck(mc("POST", "/threads/t_1/plan", { text = "x" }), "POST /threads/:id/plan does")
+  ck(not mc("POST", "/threads/t_1/plan/accept"), "plan accept returns to a mode a person set: not refused")
+  ck(mc("POST", "/threads", { repo = "/r", mode = "auto" }), "POST /threads {mode} does")
+  ck(not mc("POST", "/threads", { repo = "/r" }), "POST /threads without a mode does not")
+  ck(mc("PATCH", "/threads/t_1", { mode = "auto" }), "PATCH /threads/:id {mode} does")
+  ck(not mc("PATCH", "/threads/t_1", { title = "x" }), "PATCH /threads/:id {title} does not")
+  ck(not mc("POST", "/threads/t_1/prompt", { text = "x", mode = "auto" }), "a prompt does not")
 end
 
 uv.chdir(home_cwd)

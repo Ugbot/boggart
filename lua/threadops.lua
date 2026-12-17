@@ -86,6 +86,8 @@ function M.public(row)
     managed = row.managed == true or row.managed == 1, parent_thread = row.parent_thread,
     sid = row.session_id ~= nil and tostring(row.session_id) or nil,
     perm_mode = type(row.meta) == "table" and row.meta.perm_mode or nil,
+    perm_mode_source = type(row.meta) == "table" and row.meta.perm_mode ~= nil
+      and row.meta.perm_mode_source or nil,
     created = row.created, updated = row.updated,
     current = row.id == current or nil,
   }
@@ -131,7 +133,13 @@ function M.open(o)
   if o.perm_mode ~= nil and not require("perm").valid_mode(o.perm_mode, true) then
     return nil, "bad_request", "unknown mode " .. tostring(o.perm_mode)
   end
-  local mode = o.perm_mode or TM.project_default(o.repo)
+  -- a mode from project.json is capped at the process mode and marked, so it
+  -- only ever narrows (threadmode.project_default, hooks_for)
+  local mode, source = o.perm_mode, nil
+  if mode == nil then
+    mode = TM.project_default(o.repo)
+    source = mode and "project" or nil
+  end
   local row, warn = ts().create_worktree{ repo = o.repo, title = o.title, base = o.base,
     branch = o.branch, model = o.model }
   if not row then
@@ -141,7 +149,7 @@ function M.open(o)
       or (warn:find("^branch exists:") or warn:find("^path exists:")) and "conflict" or "internal"
     return nil, code, warn
   end
-  if mode then row = TM.set(row.id, mode, { quiet = true }) or row end
+  if mode then row = TM.set(row.id, mode, { quiet = true, source = source }) or row end
   changed(row)
   return M.public(row), warn
 end

@@ -8,13 +8,27 @@
 --                   plan. Absent: the thread follows the serve process's mode
 --                   (--perm / BOGGART_PERM_MODE, POST /permissions), which is
 --                   how every thread behaved before modes were per thread.
+--   meta.perm_mode_source  "project" when perm_mode came from the repository's
+--                   .boggart/project.json rather than from a client (see
+--                   project_default: such a mode can only narrow)
 --   meta.plan_prev  the mode to go back to when a plan is accepted or dropped
 --                   (false: there was none, so the thread follows the process)
+--   meta.plan_prev_source  perm_mode_source of plan_prev
 --   meta.plan       the newest plan: {text, turn, state = proposed | accepted
 --                   | rejected | superseded, created, decided}
 --
 -- A new thread starts in the mode it is opened with, else the `perm_mode` of
 -- its repository's .boggart/project.json, else none (the process mode).
+--
+-- A mode from project.json is repository content, not a person's choice: a
+-- cloned or untrusted repository must not raise its own threads above the
+-- serve's mode (a prompt injection in it would then run commands unasked).
+-- So it is capped at the process mode when the thread opens, and its turns
+-- never own their mode (hooks_for): the process state and every other state
+-- in the chain still decide, and the strictest verdict wins. It can narrow a
+-- thread, never widen one. A mode set by an authenticated client (POST
+-- /threads {mode}, POST /threads/:id/mode, PATCH) replaces it and is the
+-- thread's mode authority as before.
 local M = {}
 
 M.PLAN_MAX = 64 * 1024        -- bytes of plan text kept on the row
@@ -36,14 +50,20 @@ function M.get(row)
   return nil
 end
 
--- The mode its turns run in: its own, else the process's.
+-- The mode its turns run in: its own, else the process's. A mode from the
+-- repository is never looser than the process's (it only narrows).
 function M.effective(row)
-  return M.get(row) or perm().state().mode or "smart"
+  local pm = perm().state().mode or "smart"
+  local m = M.get(row)
+  if not m then return pm end
+  if meta_of(row).perm_mode_source == "project" then return perm().cap_mode(m, pm) end
+  return m
 end
 
--- The project default: `perm_mode` in <repo>/.boggart/project.json. A plan
--- default makes no sense (every turn would be read-only) and is ignored.
-function M.project_default(repo)
+-- What the repository asks for: `perm_mode` in <repo>/.boggart/project.json,
+-- uncapped. A plan default makes no sense (every turn would be read-only) and
+-- is ignored.
+function M.project_requested(repo)
   if type(repo) ~= "string" or repo == "" then return nil end
   local path = repo .. "/" .. require("project").MANIFEST
   local okr, data = pcall(function() return bog.util.read_file(path) end)
@@ -53,6 +73,20 @@ function M.project_default(repo)
   local m = doc.perm_mode
   if perm().valid_mode(m, false) then return m end
   return nil
+end
+
+-- The project default a new thread opens in: what the repository asks for,
+-- capped at the process mode (perm.cap_mode), so it is never looser.
+function M.project_default(repo)
+  local m = M.project_requested(repo)
+  if not m then return nil end
+  return perm().cap_mode(m, perm().state().mode or "smart")
+end
+
+-- "project" when the thread's mode came from its repository, else nil.
+function M.source(row)
+  if M.get(row) == nil then return nil end
+  return meta_of(row).perm_mode_source == "project" and "project" or nil
 end
 
 local function emit(row, previous, why)
@@ -67,12 +101,19 @@ function M.sync_live(id, mode)
   local st = M.live[id]
   if not st then return end
   if mode then st.mode, st.tool_policy, st.approve_all = mode, {}, false
-  else M.live[id] = nil; st.mode, st.tool_policy = "smart", {} end
+  else
+    -- back to the process: the running turn continues at the process mode,
+    -- not looser than it
+    M.live[id] = nil
+    st.mode, st.tool_policy, st.approve_all = perm().state().mode or "smart", {}, false
+  end
 end
 
 -- set(id, mode, opts) -> row | nil, code, why. mode nil or "process" clears
 -- the thread's own mode. Entering plan remembers the mode to go back to.
 -- opts.why is carried on the thread:mode event; opts.quiet skips it.
+-- opts.source = "project" marks a mode taken from the repository (open
+-- only); any other set is a client's and clears that mark.
 function M.set(id, mode, opts)
   opts = opts or {}
   local row = TS().get(id)
@@ -84,9 +125,13 @@ function M.set(id, mode, opts)
   end
   local meta = meta_of(row)
   local prev = M.get(row)
-  if mode == "plan" and prev ~= "plan" then meta.plan_prev = prev or false end
-  if mode ~= "plan" then meta.plan_prev = nil end
+  if mode == "plan" and prev ~= "plan" then
+    meta.plan_prev = prev or false
+    meta.plan_prev_source = prev and meta.perm_mode_source or nil
+  end
+  if mode ~= "plan" then meta.plan_prev, meta.plan_prev_source = nil, nil end
   meta.perm_mode = mode
+  meta.perm_mode_source = (mode ~= nil and opts.source == "project") and "project" or nil
   local new, why = TS().set(id, { meta = meta })
   if not new then return nil, "internal", tostring(why) end
   M.sync_live(id, mode)
@@ -100,6 +145,25 @@ local function back_from_plan(row)
   local p = meta_of(row).plan_prev
   if perm().valid_mode(p, false) then return p end
   return nil
+end
+
+-- leave_plan(id, why) -> row. Puts a thread in plan mode back in the mode
+-- it had before (its repository mark included); a thread not in plan is left
+-- alone. Used when a plan turn could not be queued, so a failed POST
+-- /threads/:id/plan does not leave the thread stuck in plan.
+function M.leave_plan(id, why)
+  local row = TS().get(id)
+  if not row or M.get(row) ~= "plan" then return row end
+  local meta = meta_of(row)
+  meta.perm_mode = back_from_plan(row)
+  meta.perm_mode_source = meta.perm_mode ~= nil and meta.plan_prev_source == "project"
+    and "project" or nil
+  meta.plan_prev, meta.plan_prev_source = nil, nil
+  local new = TS().set(id, { meta = meta })
+  if not new then return row end
+  M.sync_live(id, meta.perm_mode)
+  emit(new, "plan", why)
+  return new
 end
 
 function M.plan(row)
@@ -141,7 +205,9 @@ function M.decide_plan(id, accept)
   local prev = M.get(row)
   if prev == "plan" then
     meta.perm_mode = back_from_plan(row)
-    meta.plan_prev = nil
+    meta.perm_mode_source = meta.perm_mode ~= nil and meta.plan_prev_source == "project"
+      and "project" or nil
+    meta.plan_prev, meta.plan_prev_source = nil, nil
   end
   local new, why = TS().set(id, { meta = meta })
   if not new then return nil, "internal", tostring(why) end
@@ -158,7 +224,10 @@ end
 -- ---- the turn side (lua/serveloop.lua) -------------------------------------
 -- hooks_for(job) -> hooks for perm.turn_opts. A job for a thread with its own
 -- mode runs under perm.thread_state(mode) as the mode authority (owns_mode);
--- any other job gets {} and runs exactly as before. Parked jobs answer a
+-- any other job gets {} and runs exactly as before. A mode from the
+-- repository (source "project") is not an authority: its state runs without
+-- owns_mode, so the process state and the rest of the chain still decide
+-- every call and it can only narrow them. Parked jobs answer a
 -- profile sub-agent's asks with deny (nobody can be asked for it).
 function M.hooks_for(job)
   if type(job) ~= "table" or type(job.thread_id) ~= "string" then return {} end
@@ -176,7 +245,7 @@ function M.hooks_for(job)
     M.live[row.id] = st
   end
   st.headless = job.approvals == "park" and "deny" or nil
-  return { state = st, owns_mode = true }
+  return { state = st, owns_mode = M.source(row) ~= "project" }
 end
 
 -- After a plan-mode turn: store what it ended with as the thread's plan.

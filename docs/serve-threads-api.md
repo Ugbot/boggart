@@ -181,7 +181,7 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | POST | `/threads/:id/push` | `{remote?, confirm?}` | 202 `{accepted, op}` |
 | POST | `/threads/:id/pr` | `{title?, body?, base?, remote?, confirm?}` | 202 `{accepted, op}` |
 | GET | `/threads/:id/ops/:op` | | 200 `{api, op}` |
-| GET | `/threads/:id/mode` | | 200 `{api, thread_id, mode, effective, project_default, modes}` |
+| GET | `/threads/:id/mode` | | 200 `{api, thread_id, mode, effective, source, project_default, project_requested, modes}` |
 | POST | `/threads/:id/mode` | `{mode}` | 200 `{api, thread_id, mode, effective}` |
 | POST | `/threads/:id/plan` | `{text, approvals?}` | 202 `{accepted, id, turn, thread_id}` |
 | GET | `/threads/:id/plan` | | 200 `{api, thread_id, plan, mode}` |
@@ -295,9 +295,27 @@ it still asks, a credentials file is still refused, and `bash`, `commit` and
 follows the serve's mode, as every thread did before. A new thread starts in
 the `mode` it is opened with, else the `perm_mode` of its repository's
 `.boggart/project.json` (`plan` and unknown values are ignored there), else
-none. `POST /threads/:id/mode {mode}` sets it (`process` clears it) and
-`PATCH {mode}` does the same; a running turn sees the change at its next
-tool call. The thread's mode is the mode authority for its turns and for
+none. `POST /threads/:id/mode {mode}` sets it (`process` clears it, and a
+running turn then continues at the serve's mode) and `PATCH {mode}` does the
+same; a running turn sees the change at its next tool call.
+
+A `perm_mode` from `project.json` is repository content, not a person's
+choice, so it can only narrow. It is capped at the serve's mode when the
+thread opens (a repository asking for `auto` under a `smart` serve gets
+`smart`; `project_requested` shows what it asked for, `project_default` what
+it gets), the thread is marked `perm_mode_source: "project"` (`source` on
+`GET /mode`), its `effective_mode` is never looser than the serve's, and its
+turns do not own their mode: the serve's state still decides every call and
+the strictest answer wins. A mode a client sets replaces it and clears the
+mark. Otherwise a cloned or untrusted repository could raise its own
+threads above the serve, and a prompt injection in it would run commands
+unasked. A client the serve gives scoped capabilities gets `403` for every
+request that sets a mode: `POST /permissions`, `POST /threads/:id/mode`,
+`POST /threads/:id/plan`, and `POST /threads` or `PATCH /threads/:id` with a
+`mode` (`control.mode_changing`). Plan accept and reject are allowed: they
+only return a thread to the mode it had.
+
+A thread's own mode, set by a client, is the mode authority for its turns and for
 every sub-agent a turn spawns: a sub-agent runs at the thread's mode, and
 whatever it is given (a profile in `auto`, an `always`) it can never run
 above it. The serve's explicit rules, tool policy and a client's scopes still
@@ -317,7 +335,9 @@ truncated?}`, at most 64 KiB) and `thread:plan {state: "proposed"}` is sent.
 `POST /threads/:id/plan/accept` marks it accepted, puts the thread back in
 the mode it had before (or none), and queues a turn whose prompt carries the
 plan (`409 turn_active` while a turn runs, `409 conflict` without a proposed
-plan). `plan/reject` drops it and restores the mode the same way.
+plan). `plan/reject` drops it and restores the mode the same way. A plan
+turn that cannot be queued (a bad body, a full queue) leaves the thread in
+the mode it had.
 
 **Questions (BMUX-197).** When a serve turn's agent calls `choose`, the
 question is parked for any client: `question:asked {id, thread_id, job,
