@@ -10,7 +10,7 @@ local function alive(pane)local ok,running=pcall(pane.alive);return ok and runni
 local function answer(code,value)return code,json.encode(value),{content_type='application/json'}end
 function M.new(opts)
   return setmetatable({registry=assert(opts.registry),clock=assert(opts.clock),token=serve.token,
-    verify=serve.verify_token,panes={},entries={},ttl=opts.ttl or 4,changed=opts.changed},Service)
+    verify=serve.verify_token,panes={},entries={},ttl=opts.ttl or 4,changed=opts.changed,on_stop=opts.on_stop},Service)
 end
 function Service:pane(opts)
   local count=0;for _ in pairs(self.panes)do count=count+1 end;assert(count<512,'pane registration capacity reached')
@@ -92,7 +92,15 @@ function Service:handle(req)
     if not applied then return answer(409,{error=why})end
     self.registry:update(entry.rec.id,entry.rec.generation,entry.events.status)
     if self.changed then self.changed()end
-    return answer(200,{ok=true})
+    -- the end of a turn in a thread's terminal is that thread's checkpoint
+    -- (BMUX-153); an observation still grants nothing else
+    local turn
+    if body.event.hook_event_name=='Stop' and pane.terminal and pane.terminal.id~=nil then
+      local stop=self.on_stop or function(...)return require('threadterm').provider_stop(...)end
+      local okc,r=pcall(stop,pane.terminal.id,entry.rec.provider,body.event.session_id)
+      if okc and type(r)=='table' and r.n then turn=r.n end
+    end
+    return answer(200,{ok=true,turn=turn})
   end
   if not entry or entry.finished or not entry.lease or entry.pane~=pane.id or not label(body.lease,128) or not self.verify(entry.lease,body.lease) then return answer(403,{error='invalid registration lease'})end
   if body.pid~=nil and not integer(body.pid,0,2147483647)then return answer(400,{error='invalid process metadata'})end

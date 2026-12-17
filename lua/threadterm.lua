@@ -142,4 +142,24 @@ end
 function M.has(tid) return bound[tid] ~= nil end
 function M.reset() bound = {} end
 
+
+-- The thread a terminal was opened for, or nil.
+function M.thread_of(terminal_id)
+  if terminal_id == nil then return nil end
+  for tid, ids in pairs(bound) do
+    for _, id in ipairs(ids) do if id == terminal_id then return tid end end
+  end
+  return nil
+end
+M._bound = bound -- tests
+
+-- A foreign agent in one of a thread's terminals reported the end of a turn
+-- (its Stop hook through `ctl notify`): checkpoint it as the thread's next
+-- turn (BMUX-153). -> result | nil, code, why
+function M.provider_stop(terminal_id, provider, session_id)
+  local tid = M.thread_of(terminal_id)
+  if not tid then return nil, "not_found", "the terminal belongs to no thread" end
+  return require("threadops").foreign_stop(tid, provider, session_id)
+end
+
 return M

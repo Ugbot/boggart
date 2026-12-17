@@ -539,8 +539,13 @@ local function msg_digest(msgs, n)
 end
 M._msg_digest = msg_digest
 
--- checkpoint_turn(row) -> {n, sha, reused} | nil, why. Never raises.
-function M.checkpoint_turn(row)
+-- checkpoint_turn(row[, opts]) -> {n, sha, reused} | nil, why. Never raises.
+-- opts.foreign (a provider name): the turn was a foreign agent's (Claude
+-- Code, Codex) in the thread's worktree, reported by its Stop hook
+-- (BMUX-153). Boggart holds none of its conversation, so the turn records no
+-- message count, session or digest: a revert to it moves files only.
+function M.checkpoint_turn(row, opts)
+  opts = opts or {}
   if not (row and row.cwd and type(_G.git) == "table" and git.checkpoint) then return nil, "no git" end
   if sys.stat(row.cwd) ~= "dir" then return nil, "no worktree" end
   if not git1(row.cwd, { "rev-parse", "--is-inside-work-tree" }) then return nil, "not a git work tree" end
@@ -562,16 +567,57 @@ function M.checkpoint_turn(row)
     if not okc or not cp then return nil, tostring(okc and cerr or cp) end
     sha = cp
   end
-  local msgs = session_messages(row)
-  local okr, rerr = ts().turn_record(row.id, n, { sha = sha, ref = ref, head = head,
-    msg_count = #msgs, session_id = row.session_id, msg_hash = msg_digest(msgs, #msgs) })
+  local rec
+  if opts.foreign then
+    rec = { sha = sha, ref = ref, head = head, foreign = true }
+  else
+    local msgs = session_messages(row)
+    rec = { sha = sha, ref = ref, head = head,
+      msg_count = #msgs, session_id = row.session_id, msg_hash = msg_digest(msgs, #msgs) }
+  end
+  local okr, rerr = ts().turn_record(row.id, n, rec)
   if not okr then return nil, rerr end
-  emit("thread:checkpoint", { thread_id = row.id, turn = n, sha = sha, reused = reused or nil })
+  emit("thread:checkpoint", { thread_id = row.id, turn = n, sha = sha, reused = reused or nil,
+    foreign = opts.foreign })
   return { n = n, sha = sha, reused = reused }
 end
 
+-- foreign_agent(row) -> the provider whose turns this thread records, or nil
+function M.foreign_agent(row)
+  local meta = row and type(row.meta) == "table" and row.meta or {}
+  return type(meta.foreign_agent) == "string" and meta.foreign_agent or nil
+end
+
+-- foreign_stop(id, provider[, session_id]) -> {n, sha, reused} | nil, code, why
+-- A foreign agent working in the thread's worktree ended a turn (its
+-- provider's Stop hook, reported through `ctl notify`): checkpoint it as the
+-- thread's next turn, the same refs and rows a Boggart turn gets, so the
+-- timeline, the turn diff and a files-only revert work for it (BMUX-153).
+-- The thread is marked as driven by that provider.
+M.FOREIGN_PROVIDERS = { claude = true, codex = true }
+function M.foreign_stop(id, provider, session_id)
+  if not M.FOREIGN_PROVIDERS[provider] then return nil, "bad_request", "unsupported provider " .. tostring(provider) end
+  local row, code, why = get(id)
+  if not row then return nil, code, why end
+  if row.state == "removed" or row.state == "archived" then
+    return nil, "conflict", "thread " .. row.id .. " is " .. row.state
+  end
+  -- a Boggart turn in flight here owns the next checkpoint
+  if busy and current == row.id then return nil, "busy", "a turn is running in this thread" end
+  local meta = type(row.meta) == "table" and row.meta or {}
+  if meta.foreign_agent ~= provider or (session_id and meta.foreign_session ~= session_id) then
+    meta.foreign_agent = provider
+    if type(session_id) == "string" and #session_id <= 128 then meta.foreign_session = session_id end
+    row = ts().set(row.id, { meta = meta }) or row
+  end
+  local r, cwhy = M.checkpoint_turn(row, { foreign = provider })
+  if not r then return nil, "conflict", tostring(cwhy) end
+  return r
+end
+
 local function turn_public(r)
-  return { n = r.n, sha = r.sha, ref = r.ref, head = r.head, messages = r.msg_count, created = r.created }
+  return { n = r.n, sha = r.sha, ref = r.ref, head = r.head, messages = r.msg_count, created = r.created,
+    foreign = r.foreign }
 end
 
 -- turns(id) -> {turn...} oldest first (n = 0 is the thread's start) | nil, code, why
@@ -810,6 +856,10 @@ function M.revert(id, n, opts)
     return nil, "conflict", "thread " .. row.id .. " is " .. row.state
   end
   if not row.cwd or sys.stat(row.cwd) ~= "dir" then return nil, "conflict", "the thread has no worktree" end
+  -- a foreign agent's conversation is not Boggart's to cut (BMUX-153)
+  if M.foreign_agent(row) and not opts.files_only then
+    return nil, "conflict", "files_only required (foreign agent)"
+  end
   local turn = ts().turn(row.id, n)
   if not turn then return nil, "not_found", "thread " .. row.id .. " has no recorded turn " .. n end
   local cwd = row.cwd

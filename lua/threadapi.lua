@@ -1823,6 +1823,9 @@ local function routes(C)
         { turn = turn_view(active[row.id]) })
     end
     if op_of[row.id] then return err(409, "busy", "a " .. op_of[row.id].kind .. " is running for this thread") end
+    if b.files_only ~= true and T().foreign_agent(row) then
+      return err(409, "files_only_required", "files_only required (foreign agent)")
+    end
     -- it throws away files (uncommitted and untracked ones too) and messages:
     -- like commit and push, it needs a person's yes (BMUX-237)
     if b.confirm ~= true then
