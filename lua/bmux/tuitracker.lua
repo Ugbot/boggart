@@ -103,7 +103,8 @@ function UI:task_lines(w)
   add(clean(t.key) .. '  ' .. clean(t.kind) .. '  ' .. clean(t.status) .. '  P' .. clean(t.priority), STATUS_COLOR[t.status] or COLORS.title)
   wrap(clean(t.title), COLORS.text)
   if type(t.parent) == 'string' then add('parent ' .. clean(t.parent), COLORS.meta) end
-  if type(t.issue) == 'table' then add('issue #' .. clean(t.issue.number) .. ' ' .. clean(t.issue.url), COLORS.meta) end
+  -- a JSON null decodes to a sentinel table: only a real issue has a number
+  if type(t.issue) == 'table' and t.issue.number ~= nil then add('issue #' .. clean(t.issue.number) .. ' ' .. clean(t.issue.url), COLORS.meta) end
   if type(t.tags) == 'table' and #t.tags > 0 then
     local tags = {}; for _, g in ipairs(t.tags) do tags[#tags + 1] = clean(g) end
     add('tags ' .. table.concat(tags, ', '), COLORS.meta)

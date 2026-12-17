@@ -135,8 +135,13 @@ local function run_commit(rec, b)
     b.confirm == true)
   if not okg then return nil, gcode, gwhy end
   local trailers = {}
-  local r, err = require("ship").commit{ cwd = top, message = (b.message:gsub("%s+$", "")), agent_id = rec.id,
+  -- the Boggart co-author line names a Boggart model; a claude, codex or
+  -- custom agent's commit does not get one
+  local boggart = rec.provider == "boggart"
+  local spec = { cwd = top, message = (b.message:gsub("%s+$", "")), agent_id = rec.id,
     session_id = rec.session_id, trailers = trailers }
+  if boggart then spec.model = rec.model else spec.coauthor = false end
+  local r, err = require("ship").commit(spec)
   if not r then
     err = tostring(err)
     return nil, err == "nothing to commit" and "conflict" or "internal", err
@@ -198,7 +203,8 @@ function M.start(registry, b, opts)
   keep(o)
   if b.action ~= "diff" then inflight[rec.id] = o end
   -- a copy of what the verb needs: the row may change while git runs
-  local snap = { id = rec.id, cwd = rec.cwd, session_id = rec.session_id }
+  local snap = { id = rec.id, cwd = rec.cwd, session_id = rec.session_id, provider = rec.provider,
+    model = type(rec.model) == "string" and rec.model or nil }
   local body = {}
   for k, v in pairs(b) do body[k] = v end
   local sched = (bog and bog.sched) or require("sched")

@@ -103,7 +103,7 @@ local ok, err = xpcall(function()
   ui.selected_id = tid
   key('p')
   ck(ui.editor and ui.editor.delivery == 'queue', 'p during a turn opens a follow-up in queue mode')
-  ck(ui.editor and ui.editor.title:find('Follow-up for', 1, true), 'titled as a follow-up')
+  ck(ui.editor and ui.editor.title:find('Prompt fu', 1, true), 'the composer names the thread')
   special('tab'); eq(ui.editor and ui.editor.delivery, 'steer', 'Tab switches to steer')
   special('tab'); eq(ui.editor and ui.editor.delivery, 'queue', 'and back to queue')
   ui:draw(tc, 100, 30)

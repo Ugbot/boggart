@@ -756,9 +756,11 @@ end
 function UI:prompt(row)
   local attachments = {}
   -- while a turn is running or queued the prompt is a follow-up: queued for
-  -- the next turn, or steered into the running one (BMUX-196)
+  -- the next turn, or steered into the running one (BMUX-196). The row may
+  -- be a moment behind the server; a follow-up sent after the turn ended
+  -- simply starts the next turn.
   local follow = row.turn ~= nil
-  self:edit((follow and 'Follow-up for ' or 'Prompt ') .. row.title, function(text)
+  self:edit('Prompt ' .. row.title, function(text)
     if not text:find('%S') then
       if #attachments == 0 then return end
       text = 'See the attached paste.'
@@ -1149,7 +1151,7 @@ function UI:actions(row)
   out[#out + 1] = { key = 'T', text = 'From ticket', run = function() self:ticket_picker() end }
   if not row then return out end
   local function add(key, text, run) out[#out + 1] = { key = key, text = text, run = run } end
-  add('p', row.turn and 'Follow-up' or 'Prompt', function() self:prompt(row) end)
+  add('p', 'Prompt', function() self:prompt(row) end)
   if row.turn or (row.queued or 0) > 0 then
     add('Q', 'Queue' .. ((row.queued or 0) > 0 and (' (' .. row.queued .. ')') or ''), function() self:open_queue(row) end)
   end

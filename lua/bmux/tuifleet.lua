@@ -325,6 +325,7 @@ function UI:draw(tc,w,h)
       if w>0 then tc.puts(0,y,sys.cell_take(l.text,w),l.color)end
       y=y+1
     end
+    label(tc,0,h-1,string.rep(' ',w),w)
     label(tc,0,h-1,self.message or ('j/k scroll | Space page | q back | '..self.diff.top..'/'..#self.diff.lines),w,true)
     return
   end
