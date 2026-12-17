@@ -1095,6 +1095,83 @@ function UI:actions(row)
   return out
 end
 
+-- a project command (BMUX-53): the server runs it in a terminal in the
+-- worktree, but only once a person trusted its exact text (shown here first)
+-- and perm allowed it; a 428 asks for this person's confirm
+function UI:run_command(row, c, flags)
+  flags = flags or {}
+  if not self.client then return end
+  local name, run = View.clean_text(c.name), View.clean_text(c.run)
+  self:note('Running ' .. name .. '...')
+  self.client:request('POST', '/threads/' .. row.id .. '/commands/run',
+    { name = c.name, trust = flags.trust or nil, confirm = flags.confirm or nil }, function(why, value)
+    if self.closed then return end
+    if why and why.code == 'untrusted' then
+      self:ask_confirm('Trust the repository\'s command ' .. name .. ': ' .. run, function()
+        self:run_command(row, c, { trust = true, confirm = flags.confirm })
+      end); return
+    end
+    if why and why.code == 'confirm_required' then
+      self:ask_confirm(View.clean_text(why.message), function()
+        self:run_command(row, c, { trust = flags.trust, confirm = true })
+      end); return
+    end
+    if why then self:note(name .. ' refused: ' .. View.clean_text(problem_text(why))); return end
+    local t = type(value) == 'table' and value.terminal or nil
+    local rec = t and View.terminals_of({ t })[1]
+    if not rec then self:note(name .. ': the server answered without a terminal'); return end
+    self:refresh()
+    self.mode = nil
+    self.app:show_terminal(rec, function(e2)
+      if e2 then self.app.message = name .. ': ' .. problem_text(e2) end
+      self.app.dirty = true
+    end)
+  end)
+end
+
+function UI:palette(row)
+  if row and self.client and not self.palette_loading then
+    -- the repository's commands join the list once the server named them
+    self.palette_loading = true
+    self.client:request('GET', '/threads/' .. row.id .. '/commands', nil, function(why, value)
+      self.palette_loading = nil
+      if self.closed then return end
+      local cmds = (not why and type(value) == 'table' and type(value.commands) == 'table') and value.commands or {}
+      self:palette_with(row, cmds, why and ('Project commands unavailable: ' .. problem_text(why)) or nil)
+    end)
+    return
+  end
+  self:palette_with(row, {})
+end
+
+function UI:palette_with(row, cmds, problem)
+  local items = {}
+  for _, c in ipairs(cmds) do
+    if type(c) == 'table' and type(c.name) == 'string' and type(c.run) == 'string' then
+      local cmd = c
+      items[#items + 1] = { label = 'Run ' .. View.clean_text(c.name) .. ': ' .. View.clean_text(c.run)
+        .. (c.trusted and '' or '  (untrusted: asks first)'), run = function() self:run_command(row, cmd) end }
+    end
+  end
+  for _, it in ipairs(self:actions(row)) do
+    local item = it
+    items[#items + 1] = { label = item.text, key = item.key, run = function() item.run() end }
+  end
+  local function key(k, label, fn) items[#items + 1] = { label = label, key = k, run = fn } end
+  if row then
+    key('Enter', 'Open the turn pane', function() self.pane = 'turn'; self.narrow_pane = true end)
+    key('d', 'Diff pane', function() self:show_diff(); self:load_diff(row.id) end)
+    key('t', 'Turns (checkpoints)', function() self:show_turns(); self:load_turns(row.id) end)
+    key('v', 'Tool calls: cycle show all / hide successful / hide tool calls', function() self:cycle_tool_filter() end)
+    key(']', 'Select the next tool call', function() self:select_tool(row, 1) end)
+    key('[', 'Select the previous tool call', function() self:select_tool(row, -1) end)
+    key('e', 'Expand or collapse the selected tool call', function() self:toggle_tool(row) end)
+  end
+  key('q', 'Close Threads', function() self.mode = nil end)
+  self.app:open_palette('Threads actions', items)
+  if problem then self:note(problem) end
+end
+
 function UI:next_pane()
   if self.pane == 'turn' then self:show_diff()
   elseif self.pane == 'diff' then self:show_turns()
@@ -1165,6 +1242,8 @@ function UI:input(e)
     self:diff_step(row, (e.char == '>' or e.char == '.') and 1 or -1); return
   end
   if e.key == 'tab' then self:next_pane(); return end
+  -- every Threads action by name (BMUX-53)
+  if e.char == ':' and self.app.open_palette then self:palette(row); return end
   if self.pane == 'turn' and e.char == 'v' then self:cycle_tool_filter(); return end
   if self.pane == 'turn' and row and (e.char == '[' or e.char == ']') then self:select_tool(row, e.char == ']' and 1 or -1); return end
   if self.pane == 'turn' and row and e.char == 'e' then self:toggle_tool(row); return end

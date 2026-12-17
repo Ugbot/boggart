@@ -100,8 +100,11 @@ function M.open(row, opts)
   end
   local cols, rows = int(opts.cols, 2, 1000, 120), int(opts.rows, 2, 500, 32)
   if not cols or not rows then return nil, "bad_request", "cols and rows must be integers (2..1000, 2..500)" end
-  local st, err = reg:open({ cwd = cwd, cols = cols, rows = rows, history = 2000,
-    env = { "BOGGART_THREAD_ID=" .. row.id } })
+  -- a project command (BMUX-53, lua/threadcmds.lua) runs as `sh -c`; the
+  -- caller has already been through the trust gate and perm
+  local spec = { cwd = cwd, cols = cols, rows = rows, history = 2000, env = { "BOGGART_THREAD_ID=" .. row.id } }
+  if type(opts.command) == "string" then spec.cmd, spec.args = "/bin/sh", { "-c", opts.command } end
+  local st, err = reg:open(spec)
   if not st then return nil, "unavailable", err and err.message or "terminal open failed" end
   if st.state == "failed" then return nil, "unavailable", tostring(st.error or "terminal failed to start") end
   bound[row.id] = bound[row.id] or {}

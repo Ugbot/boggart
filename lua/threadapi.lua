@@ -60,6 +60,7 @@ end
 local STATUS = { bad_request = 400, not_found = 404, busy = 409, conflict = 409,
   forbidden = 403, confirm_required = 428, unsupported = 501, internal = 500 }
 STATUS.unpushed = 409
+STATUS.untrusted = 409
 STATUS.leased = 409
 STATUS.head_moved = 409
 -- a thread's PR (BMUX-46/199/201)
@@ -1467,6 +1468,36 @@ local function routes(C)
     if not st then return op_err(code, why) end
     return ok({ api = M.API, thread_id = row.id, terminal = st }, 201)
   end, "open a server terminal in the thread's worktree: {cols?, rows?}")
+
+  -- project commands (BMUX-53, lua/threadcmds.lua): repository content, run
+  -- only through the trust gate and perm, in a terminal in the worktree
+  R("GET", "/threads/([^/]+)/commands", function(_, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local l = require("threadcmds").list(row)
+    return ok({ api = M.API, thread_id = row.id, commands = arr(l.commands), problems = arr(l.problems) })
+  end, "the repository's project commands (.boggart/project.json commands): [{name, run, trusted}]")
+
+  R("POST", "/threads/([^/]+)/commands/run", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    for k in pairs(b) do
+      if k ~= "name" and k ~= "trust" and k ~= "confirm" and k ~= "cols" and k ~= "rows" then
+        return err(400, "bad_request", "unsupported field `" .. tostring(k):sub(1, 40) .. "`")
+      end
+    end
+    if type(b.name) ~= "string" then return err(400, "bad_request", "`name` required") end
+    if (b.trust ~= nil and type(b.trust) ~= "boolean") or (b.confirm ~= nil and type(b.confirm) ~= "boolean") then
+      return err(400, "bad_request", "`trust` and `confirm` are booleans")
+    end
+    local res, code, why, extra = require("threadcmds").run(row, b.name, b)
+    if not res then return err(STATUS[code] or 500, code or "internal", tostring(why or code), extra) end
+    return ok({ api = M.API, thread_id = row.id, terminal = res.terminal, command = res.command }, 201)
+  end, "run a project command in a terminal in the worktree: {name, trust?, confirm?, cols?, rows?}; "
+    .. "409 untrusted until a person trusts its exact text (trust: true), 428 when perm asks (confirm: true), "
+    .. "403 when perm denies or the thread is in chat or plan mode")
 
   R("GET", "/threads/([^/]+)/terminals", function(_, raw)
     local row, e1, e2, e3 = load(raw)

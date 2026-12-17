@@ -127,6 +127,9 @@ function M.mode_changing(req)
   -- command run now and on every later start: a lasting widening, like
   -- "always". Deny only narrows; reconnect only reaches what is approved.
   if method == "POST" and path:match("^/mcp/servers/[^/]+/approve$") then return true end
+  -- Trusting a repository's project command (BMUX-53) lets that text run
+  -- again without asking: the same lasting widening.
+  if method == "POST" and path:match("^/threads/[^/]+/commands/run$") then return body_table(req).trust == true end
   if (method == "POST" and path == "/threads") or (method == "PATCH" and path:match("^/threads/[^/]+$")) then
     local b = body_table(req)
     return b.mode ~= nil

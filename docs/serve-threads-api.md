@@ -203,6 +203,8 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | POST | `/threads` | `{repo\|project, pr\|issue, title?, model?, mode?, prompt?, run?, approvals?, remote?}` | 202 `{accepted, op}` (kind `open`) |
 | GET | `/threads/open/:op` | | 200 `{api, op}`; on success `op.result` is the 201 body above and `op.thread_id` the thread |
 | POST | `/threads/attach` | `{cwd, title?, model?, source?}` | 201 `{api, thread}` (unmanaged: no worktree or branch of its own) |
+| GET | `/threads/:id/commands` | | 200 `{api, thread_id, commands:[{name, run, trusted}], problems}` (BMUX-53) |
+| POST | `/threads/:id/commands/run` | `{name, trust?, confirm?, cols?, rows?}` | 201 `{api, thread_id, terminal, command}`; 409 `untrusted`, 428 `confirm_required`, 403 (BMUX-53) |
 | GET | `/usage` | `?range=24h\|7d\|30d` | 200 `{range, since, until, estimate, note, truncated, totals, by_provider, by_model, by_thread}` (BMUX-212) |
 | GET | `/tracker/tasks` | `?project=&status=&kind=&tag=&q=&open=1&limit=&offset=` | 200 `{api, tasks:[{key, project, kind, status, priority, title, parent}]}` |
 | POST | `/integrate` | `{repo, base, branches?, threads?, strategy?, keep?, approve?, confirm?}` | 202 `{accepted, op}` (kind `integrate` or `integrate_apply`) |
@@ -1268,6 +1270,34 @@ a prefix with `..`) are ignored.
 layer that set it, each layer's value, and for `perm_mode` what the
 repository asked for and what capped it. `boggart config list` shows every
 key.
+
+### Project commands (BMUX-53)
+
+A repository may declare commands in `.boggart/project.json`:
+
+```json
+{ "commands": [ { "name": "test", "run": "make test" }, { "name": "dev", "run": "npm run dev" } ] }
+```
+
+`GET /threads/:id/commands` lists them from the thread's source checkout (not
+its worktree, which the agent edits) as `[{name, run, trusted}]`, with
+`problems` naming malformed entries (a name is letters, digits, space and
+`. _ : / -`; at most 50 commands). `POST /threads/:id/commands/run {name,
+trust?, confirm?, cols?, rows?}` runs one as `sh -c` in a new server terminal
+in the thread's worktree (201 `{terminal, command}`). Commands are repository
+content, so:
+
+- an untrusted command answers 409 `untrusted` with the exact `command` text;
+  a client shows that text to a person and sends `trust: true`. Trust is kept
+  per repository, name and exact text: a changed command is untrusted again.
+  A scoped token may not send `trust: true`.
+- the command then goes through perm as a bash command: a deny is 403
+  `forbidden` (and leaves no trust behind), an ask is 428 `confirm_required`
+  until `confirm: true`.
+- a thread in chat or plan mode runs none (403).
+
+In bmux, `:` in Threads lists them ("Run <name>: <command>") with the other
+Threads actions; an untrusted one asks to trust its text first.
 
 ### Usage and estimated cost (BMUX-212)
 

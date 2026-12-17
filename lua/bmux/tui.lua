@@ -24,7 +24,39 @@ function M.new(opts)
   self.fleet=require('bmux.tuifleet').new(self)
   self.sessions=require('bmux.tuisessions').new(self)
   self.threads=require('bmux.tuithreads').new(self)
+  -- editable keybindings (BMUX-53): BOGGART_HOME/bmux/keys.json
+  self:reload_keys(false)
   return self
+end
+local Palette=require 'bmux.palette'
+-- Re-read the keys file when it changed (or always, `force`). A file that
+-- does not parse keeps the bindings in use; problems are shown, not fatal.
+function App:reload_keys(force)
+  local map,problems,stamp=Palette.load(self.opts.keys_path,self.keymap)
+  if not force and self.keymap and stamp==self.key_stamp then return end
+  self.keymap,self.key_stamp=map,stamp
+  if #problems>0 then self.message='Keybindings: '..table.concat(problems,'; ')
+  elseif force then self.message='Config reloaded' end
+  self.dirty=true
+end
+function App:run_action(id)
+  if id=='reload_config' then self:reload_keys(true);return end
+  local a=Palette.BY_ID[id]
+  if a and a.key then self:_default_action(a.key)end
+end
+-- Ctrl-B : (or : in Threads): every action by name, filtered as typed
+function App:open_palette(title,items)
+  self.palette=Palette.new(title,items,function()self.palette=nil;self.dirty=true end);self.dirty=true
+end
+function App:palette_open()
+  self:reload_keys(false)
+  local message=self.message
+  local items={}
+  for _,a in ipairs(Palette.ACTIONS)do
+    local id=a.id
+    items[#items+1]={label=a.text..'  ('..id..')',key=Palette.key_of(self.keymap,id),run=function()self:run_action(id)end}
+  end
+  self:open_palette('Command palette',items);self.message=message
 end
 -- A restarted server is a new host: its terminals, agents and sessions share
 -- nothing with the old one, so every client pinned to the old host is dropped.
@@ -145,7 +177,14 @@ function App:show_terminal(record,done)
   if not empty then target.direction='right'end
   self:command(empty and 'view_add' or 'pane_split',target,function(why)done(why)end)
 end
+-- a Ctrl-B key: through the keybindings to an action (BMUX-53)
 function App:action(key)
+  if key==':'then self.message=nil;self:palette_open();return end
+  local id=self.keymap and self.keymap[key]
+  if id==nil then self.message=nil;return end
+  self:run_action(id)
+end
+function App:_default_action(key)
   self.message=nil
   local scene=self.scene;local pane=scene and scene.focused;local remote,v=self:active()
   if key=='q'then self.done=true;return end
@@ -297,6 +336,7 @@ function App:find_input(e)
 end
 function App:_input(e)
   self.dirty=true
+  if self.palette and self.palette.mode then self.palette:input(e);return end
   if self.sessions.mode then self.sessions:input(e);return end
   if self.threads.mode then self.threads:input(e);return end
   if self.fleet.mode then self.fleet:input(e);return end
@@ -362,7 +402,7 @@ function App:draw(canvas)
   if fr and fr.snapshot then f.match=Find.revalidate(fr.snapshot,f.match);f.lost=f.match==nil end
   local remote=self:active();local message=remote and remote.error and remote.error.message
   Canvas.draw(canvas,self.scene,self.remotes,{status=self.status,message=message or self.message,prefix=self.prefix,
-    help=self.help,scroll=self.scroll,find=self.finder,overlay=self.sessions.mode and self.sessions or self.threads.mode and self.threads or self.fleet.mode and self.fleet or nil})
+    help=self.help,scroll=self.scroll,find=self.finder,overlay=self.palette and self.palette.mode and self.palette or self.sessions.mode and self.sessions or self.threads.mode and self.threads or self.fleet.mode and self.fleet or nil})
   self.dirty=false
 end
 function App:close()

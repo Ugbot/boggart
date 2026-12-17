@@ -35,6 +35,7 @@ Press **Ctrl-B**, release it, then a command:
 | `r` | Refresh or reconnect observations |
 | `u` | Retry the exact uncertain terminal command |
 | `?` | Help; Escape closes help |
+| `:` | Command palette (BMUX-53): every Ctrl-B action by name and key; type to filter (case-insensitive subsequence), Up/Down select, Enter runs it as its key would, Escape closes. "Reload config" re-reads the keybindings. In Threads, `:` lists the Threads actions and the repository's project commands |
 | `/` | Find in the focused pane's history (BMUX-27): type, Enter searches newest first; then `n` older, `N` newer, `/` edits, Escape ends. Matches are reversed and underlined; keys go to the finder, not the application, until it ends. It searches the history this client holds (the attached tail and the screen) first; going older than the tail asks the server (`GET /terminals/:id/find`) and shows that match's line number and text in the find line, since the client cannot scroll to rows it does not hold. Before each step the match is re-validated against the current rows, so output that moved it never makes `n`/`N` step from a shifted row (BMUX-289) |
 | `C` | Clear the focused terminal's scrollback on the server (`POST /terminals/:id/clear`); needs input control (`c`) |
 | `q` | Detach; server terminals keep running |
@@ -103,6 +104,17 @@ release their readers and input leases; reopening starts read-only on the same
 process/session. Studio and terminal Bmux can observe and control the same agent
 through this shared server. See [Studio agents](bmux-studio-agents.md) and
 [verification](benchmarks/2026-10-16-ctui-fleet-verification.md).
+
+## Keybindings (BMUX-53)
+
+`BOGGART_HOME/bmux/keys.json` rebinds Ctrl-B keys to action names (the names
+the palette shows in parentheses): `{"g": "threads", "?": "none"}`. An action
+moves to its new key (the old key stops running it); `"none"` unbinds a key.
+An unknown action, a key that is not one printable character, or `:` (the
+palette is always reachable) is refused with a message naming it, and that
+entry keeps its default. A file that does not parse keeps the bindings in use.
+Opening the palette re-reads a changed file, and the palette's "Reload config"
+re-reads it on demand: no restart.
 
 ## Threads
 

@@ -1841,9 +1841,10 @@ if(NOT WIN32)
   # approval first; deny runs nothing, allow runs it with no allow list
   # usage_route: GET /usage and /usage over a seeded store and a live turn (BMUX-212)
   # thread_tool_output: a thread bash call streams tool:output and reports its exit code (BMUX-223)
+  # thread_commands: project commands through the trust gate and perm, in a worktree terminal (BMUX-53)
   foreach(_tfs thread_from_pr thread_from_issue thread_from_ticket serve_thread_children spawn_worktree
           thread_resume serve_drain serve_pair mcp_serve connect thread_move service_cli spawn_foreign_backend
-          spawn_foreign_ask usage_route thread_tool_output)
+          spawn_foreign_ask usage_route thread_tool_output thread_commands)
     add_test(NAME ${_tfs}
       COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
         BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
@@ -2006,6 +2007,8 @@ list(APPEND BOGGART_BMUX_SUITES bmux_layout_client)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctui)
 # bmux_ctui_history: find past the attached tail and clear scrollback in the real cTUI (BMUX-27)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctui_history)
+# bmux_palette: command palette, keys.json rebinding and live reload (BMUX-53)
+list(APPEND BOGGART_BMUX_SUITES bmux_palette)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctui_rejoin)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctui_resize)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctui_sessions)
@@ -2066,7 +2069,7 @@ add_test(NAME control_unix_burst
     $<TARGET_FILE:boggart> --eval tests/control_unix_burst.lua
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(control_unix_burst PROPERTIES TIMEOUT 15)
-set_tests_properties(bmux_ctui bmux_ctui_history bmux_ctui_rejoin bmux_ctui_resize bmux_ctui_sessions bmux_ctui_fleet bmux_session_restart bmux_session_transfer PROPERTIES TIMEOUT 60)
+set_tests_properties(bmux_ctui bmux_ctui_history bmux_palette bmux_ctui_rejoin bmux_ctui_resize bmux_ctui_sessions bmux_ctui_fleet bmux_session_restart bmux_session_transfer PROPERTIES TIMEOUT 60)
 set_tests_properties(bmux_server_agents PROPERTIES TIMEOUT 60)
 # BMUX-182: structured Fleet rows for foreign Claude Code / Codex (stand-in
 # CLIs, the test's own HOME): prompt, interrupt, approve refused 409.

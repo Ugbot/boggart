@@ -104,7 +104,7 @@ function M.draw(tc,scene,remotes,state)
       or f.asking and ('Find: '..f.text..'  (searching the server history...)')
       or f.remote and ('Find: '..f.text..'  line '..f.remote.line..'/'..f.remote.total..' (before the attached tail): '..f.remote.text..(f.remote.note and '  ('..f.remote.note..')' or ''))
       or ('Find: '..f.text..(f.match and '' or f.lost and '  (the match left the history)' or '  (not found)')..'  n older  N newer  / edit  Escape done'),w,'ffd43b')
-  elseif h>2 then label(tc,0,h-1,state.prefix and 'Ctrl-B: T threads  f Fleet  a agent  e sessions  t terminal  % / " split  n/p pane  c control  ! takeover  z zoom  q detach  ? help'
+  elseif h>2 then label(tc,0,h-1,state.prefix and 'Ctrl-B: : palette  T threads  f Fleet  a agent  e sessions  t terminal  % / " split  n/p pane  c control  ! takeover  z zoom  q detach  ? help'
     or 'Ctrl-B commands | T threads | f Fleet | a agent | e sessions | c control | t terminal | ? help | q detach',w,'6b6b72')end
   if state.help then
     local lines={'Bmux commands (Ctrl-B first)',
@@ -118,6 +118,7 @@ function M.draw(tc,scene,remotes,state)
       'u retry uncertain terminal command   PageUp/PageDown local history',
       '/ find in the pane\'s history (older than the tail: on the server): Enter, n older, N newer, / edit, Escape',
       'C clear the pane\'s scrollback (needs control)',
+      ': command palette: every action by name   keys.json in BOGGART_HOME/bmux rebinds keys',
       'q detach (server terminals keep running)   Ctrl-B Ctrl-B sends Ctrl-B',
       'Mouse click focuses pane; wheel reports to controlled app or scrolls history.',
       'Press Escape or Ctrl-B ? to close help'}
