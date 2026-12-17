@@ -195,6 +195,7 @@ function App:_default_action(key)
   if key=='T'then self.threads:open();return end
   if key=='K'then self.tracker:open();return end
   if key=='/'then self:find_start();return end
+  if key=='{'or key=='}'then self:prompt_jump(key=='{'and -1 or 1);return end
   if key=='f'or key=='a'then self.fleet:open(key=='a'and 'launch'or 'fleet');return end
   if key=='r'then
     if self.client.watch then self.client:refresh()else self.client:rejoin()end
@@ -319,6 +320,46 @@ function App:find_step(direction)
     for _,p in ipairs(self.scene and self.scene.leaves or {})do if p.view and p.view.id==f.view then rows=math.max(1,p.h-1)end end
     self.scroll[f.view]=Find.offset_for(remote.snapshot,match.line,rows)
   end
+end
+-- Jump between shell prompts (BMUX-27): Ctrl-B { to the previous prompt, }
+-- to the next, by the OSC 133 marks the server keeps on its grid rows and
+-- sends with each replicated row. Steps from the last prompt jumped to while
+-- its row is still where it was, else from the top of the pane. Past the
+-- oldest attached row the server's history is asked, and its answer is shown
+-- with its line number, like find. Down past the newest prompt goes live.
+function App:prompt_jump(direction)
+  local remote,v=self:active()
+  if not remote or not remote.snapshot then self.message='Prompt jumps need an attached terminal pane';return end
+  local snap=remote.snapshot;local id=v.id
+  self.prompt_at=self.prompt_at or {}
+  local rows=1
+  for _,p in ipairs(self.scene and self.scene.leaves or {})do if p.view and p.view.id==id then rows=math.max(1,p.h-1)end end
+  local at=self.prompt_at[id]
+  if at then at=Find.revalidate(snap,at)end
+  local from=at and at.line or Find.top_line(snap,self.scroll[id]or 0)
+  local m=Find.prompt(snap,from,direction)
+  if m then
+    self.prompt_at[id]=m;self.scroll[id]=Find.offset_for(snap,m.line,rows)
+    self.message='Prompt: '..Find.clean(m.shown);return
+  end
+  local first=snap.scrollback and snap.scrollback.first or 1
+  if direction==-1 and first>1 and remote.find_prompt then
+    local ask={};self.prompt_ask=ask
+    remote:find_prompt(first,-1,function(why,result)
+      if self.prompt_ask~=ask then return end
+      self.prompt_ask=nil;self.dirty=true
+      local hit=not why and type(result)=='table' and type(result.matches)=='table' and result.matches[1]
+      if hit and type(hit.line)=='number' then
+        self.message='Prompt at line '..math.tointeger(hit.line)..'/'..tostring(math.tointeger(result.total) or '?')
+          ..' (before the attached tail): '..Find.clean(hit.text)
+      else
+        self.message=why and ('Prompt search failed: '..Find.clean(why.message)) or 'No older prompt'
+      end
+    end)
+    return
+  end
+  if direction==1 then self.prompt_at[id]=nil;self.scroll[id]=0;self.message='Back to the live screen';return end
+  self.message='No older prompt'..((at or (self.scroll[id]or 0)>0) and '' or ' (the shell marks prompts with OSC 133)')
 end
 function App:find_input(e)
   local f=self.finder

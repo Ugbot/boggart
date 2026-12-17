@@ -153,7 +153,7 @@ static snapshot_image *snapshot_copy(lua_State *L,bool single,size_t index,bool 
   image->count=(image->rows+image->history)*image->columns;
   char *wrapped=(char *)(image->cells+image->count), *bytes=wrapped+image->rows+image->history;
   for (size_t y=0;y<image->rows+image->history;y++) {
-    const lpage_row *r=snapshot_source(s,single,index,history,y); wrapped[y]=r->wrapped;
+    const lpage_row *r=snapshot_source(s,single,index,history,y); wrapped[y]=(char)((r->wrapped?1:0)|(r->mark<<1)); /* bit 0 wrapped, bits 1-2 the OSC 133 mark */
     for (size_t x=0;x<image->columns;x++) {
       const lpage_cell *c=&r->cells[x]; snapshot_cell *out=&image->cells[y*image->columns+x];
       *out=(snapshot_cell){0}; out->codepoint=lpage_codepoint(s,c);
@@ -175,7 +175,11 @@ static snapshot_image *snapshot_copy(lua_State *L,bool single,size_t index,bool 
 }
 static void row(lua_State *L,const snapshot_image *image,size_t y) {
   const char *wrapped=(const char *)(image->cells+image->count), *bytes=(const char *)image;
-  lua_createtable(L,0,2); boolean(L,"wrapped",wrapped[y]);
+  lua_createtable(L,0,3); boolean(L,"wrapped",wrapped[y]&1);
+  /* BMUX-27: the row's OSC 133 mark, carried in the wire snapshot's row */
+  int mark=(wrapped[y]>>1)&3;
+  if (mark==LP_MARK_PROMPT) { lua_pushliteral(L,"prompt"); lua_setfield(L,-2,"mark"); }
+  else if (mark==LP_MARK_OUTPUT) { lua_pushliteral(L,"output"); lua_setfield(L,-2,"mark"); }
   lua_createtable(L,(int)image->columns,0);
   for (size_t x=0;x<image->columns;x++) {
     const snapshot_cell *c=&image->cells[y*image->columns+x];
@@ -597,6 +601,31 @@ static int l_find(lua_State *L) {
   }
   lua_setfield(L,-2,"matches");lua_remove(L,-2);return 1;
 }
+/* prompts(from, direction, limit) -> {total, history, lines={...}}: the rows
+ * an OSC 133 prompt mark starts (BMUX-27), numbered like find (1 = the oldest
+ * history row), scanning next to `from` (exclusive) without wrapping. */
+static int l_prompts(lua_State *L) {
+  lua_Integer direction=luaL_optinteger(L,3,-1),limit=luaL_optinteger(L,4,1);
+  luaL_argcheck(L,direction==-1 || direction==1,3,"direction must be -1 or 1");
+  luaL_argcheck(L,limit>=1 && limit<=256,4,"limit must be in 1..256");
+  check(L);
+  lua_Integer *lines=lua_newuserdatauv(L,sizeof(lua_Integer)*(size_t)limit,0);size_t found=0;
+  /* the allocation may run finalizers: borrow the core only after it */
+  const lpage_screen *s=bterm_screen(check(L)->term);
+  size_t history=lpage_history_count(s),total=history+lpage_rows(s);
+  lua_Integer from=luaL_optinteger(L,2,direction<0 ? (lua_Integer)total+1 : 0);
+  luaL_argcheck(L,from>=0,2,"from out of range");
+  if(from>(lua_Integer)total+1)from=(lua_Integer)total+1;
+  for(lua_Integer at=from+direction;at>=1 && at<=(lua_Integer)total && found<(size_t)limit;at+=direction) {
+    size_t i=(size_t)at-1;
+    const lpage_row *row=i<history ? lpage_history(s,i) : lpage_visible(s,i-history);
+    if(row && row->mark==LP_MARK_PROMPT)lines[found++]=at;
+  }
+  lua_createtable(L,0,3);integer(L,"total",(lua_Integer)total);integer(L,"history",(lua_Integer)history);
+  lua_createtable(L,(int)found,0);
+  for(size_t k=0;k<found;k++){lua_pushinteger(L,lines[k]);lua_rawseti(L,-2,(lua_Integer)k+1);}
+  lua_setfield(L,-2,"lines");lua_remove(L,-2);return 1;
+}
 static int l_clear_history(lua_State *L) {
   terminal *t=check(L);bterm_clear_history(t->term);watch_schedule(t->watch);return 0;
 }
@@ -745,7 +774,7 @@ static int l_source(lua_State *L) {
 }
 int luaopen_boggart_terminal(lua_State *L) {
   const luaL_Reg methods[] = { {"feed", l_feed}, {"finish", l_finish}, {"reset", l_reset}, {"resize", l_resize}, {"state", l_state},
-    {"row", l_row}, {"plain_tail",l_plain_tail}, {"find",l_find}, {"clear_history",l_clear_history}, {"row_versions",l_row_versions}, {"snapshot", l_snapshot}, {"damage", l_damage}, {"ack_damage", l_ack},
+    {"row", l_row}, {"plain_tail",l_plain_tail}, {"find",l_find}, {"prompts",l_prompts}, {"clear_history",l_clear_history}, {"row_versions",l_row_versions}, {"snapshot", l_snapshot}, {"damage", l_damage}, {"ack_damage", l_ack},
     {"replies", l_replies}, {"events", l_events}, {"clipboard_policy", l_clipboard_policy},
     {"write",l_write}, {"process_state",l_process_state}, {"working_directory",l_working_directory}, {"foreground_group",l_foreground_group}, {"channel",l_channel},
     {"geometry",l_geometry}, {"process_revision",l_process_revision},

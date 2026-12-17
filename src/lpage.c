@@ -133,7 +133,7 @@ void lpage_release_cell(lpage_screen *s, lpage_cell cell) {
 }
 static void blank_row(lpage_screen *s,row *r) {
   for (size_t x=0;x<r->owner->columns;x++) r->cells[x]=(lpage_cell){0,0,0,1,0,0};
-  r->view.columns=s->columns; r->view.wrapped=false; row_changed(r); r->kept=false;
+  r->view.columns=s->columns; r->view.wrapped=false; r->view.mark=LP_MARK_NONE; row_changed(r); r->kept=false;
 }
 static row *new_row_capacity(lpage_screen *s,size_t capacity) {
   page **available=&s->available;
@@ -715,7 +715,7 @@ static bool scroll_one(lpage_screen *s, size_t top, size_t bottom, bool up, bool
     if (allocated) free_row(s, blank);
     return false;
   }
-  blank->view.wrapped = false;
+  blank->view.wrapped = false; blank->view.mark = LP_MARK_NONE;
   if (up && history && s->history_limit) {
     if (!group_append(s)) return false;
     if (s->history_count == s->history_limit) {
@@ -775,6 +775,12 @@ void lpage_wrap(lpage_screen *s, size_t y, bool wrapped) {
   if (y < s->rows) {
     row *r = at(s, y); r->view.wrapped = wrapped; row_changed(r);
     if (!wrapped) r->cells[s->columns - 1].flags &= (uint8_t)~LP_CELL_WIDE_HEAD;
+  }
+}
+void lpage_mark(lpage_screen *s, size_t y, uint8_t mark) {
+  if (y < s->rows && mark <= LP_MARK_OUTPUT) {
+    row *r = at(s, y);
+    if (r->view.mark != mark) { r->view.mark = mark; row_changed(r); }
   }
 }
 bool lpage_dirty(const lpage_screen *s, size_t y) { return y < s->rows && (s->damage_all || at(s, y)->dirty); }

@@ -1167,6 +1167,9 @@ add_test(NAME page_storage COMMAND page_storage_test)
 add_executable(page_resize_test tests/c/page_resize.c)
 target_link_libraries(page_resize_test PRIVATE boggart_vt)
 add_test(NAME page_resize COMMAND page_resize_test)
+add_executable(page_marks_test tests/c/page_marks.c)
+target_link_libraries(page_marks_test PRIVATE boggart_vt)
+add_test(NAME page_marks COMMAND page_marks_test)
 add_executable(termgrid_test tests/c/termgrid.c)
 target_include_directories(termgrid_test PRIVATE studio/src)
 target_link_libraries(termgrid_test PRIVATE boggart_vt)
@@ -2035,6 +2038,8 @@ list(APPEND BOGGART_BMUX_SUITES bmux_threadview)
 list(APPEND BOGGART_BMUX_SUITES bmux_server_agents)
 list(APPEND BOGGART_BMUX_SUITES bmux_server_ctl)
 list(APPEND BOGGART_BMUX_SUITES bmux_scrollfind)
+# bmux_prompt_marks: OSC 133 row marks in the grid, the wire row and Ctrl-B { } jumps (BMUX-27)
+list(APPEND BOGGART_BMUX_SUITES bmux_prompt_marks)
 list(APPEND BOGGART_BMUX_SUITES bmux_fleet_client)
 list(APPEND BOGGART_BMUX_SUITES bmux_fleet_source)
 list(APPEND BOGGART_BMUX_SUITES agent_channel_watch)
@@ -2073,6 +2078,7 @@ endforeach()
 set_tests_properties(terminal_server PROPERTIES TIMEOUT 45)
 set_tests_properties(terminal_history PROPERTIES TIMEOUT 60)
 set_tests_properties(bmux_thread_followups PROPERTIES TIMEOUT 120)
+set_tests_properties(bmux_prompt_marks PROPERTIES TIMEOUT 60)
 add_test(NAME terminal_transport_shutdown
   COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/terminal_transport_shutdown
     $<TARGET_FILE:boggart> --eval tests/terminal_transport_shutdown.lua
@@ -2103,7 +2109,7 @@ if(NOT WIN32)
 endif()
 set_tests_properties(bmux_server_ctl PROPERTIES TIMEOUT 90)
 
-set(_pane_suites studio_terminal_image studio_terminal_remote studio_terminal_attached studio_terminal_native studio_terminal_shutdown studio_terminal_render studio_terminal_clusters studio_grid_text studio_agent_clusters studio_color_emoji studio_grapheme_edit studio_composer_motion studio_bmux studio_bmux_tree studio_bmux_layout studio_bmux_sessions studio_server_agents studio_fleet_agents studio_agent_control studio_fleet_workers studio_manual_agents studio_agent_hooks studio_provider_events studio_fleet_keyboard)
+set(_pane_suites studio_terminal_image studio_terminal_prompts studio_terminal_remote studio_terminal_attached studio_terminal_native studio_terminal_shutdown studio_terminal_render studio_terminal_clusters studio_grid_text studio_agent_clusters studio_color_emoji studio_grapheme_edit studio_composer_motion studio_bmux studio_bmux_tree studio_bmux_layout studio_bmux_sessions studio_server_agents studio_fleet_agents studio_agent_control studio_fleet_workers studio_manual_agents studio_agent_hooks studio_provider_events studio_fleet_keyboard)
 set(_pane_suites_tail studio_chooser studio_present_probe studio_transport_shutdown studio_project_scan)
 # Studio suites exist only when boggart-studio builds; some need UNIX, vim or
 # htop/less/tmux too. Declared so the registration check accepts them anyway.
@@ -2266,7 +2272,7 @@ endif()
 # Sanitizers on boggart's own code and the C tests (BOG-10); the vendored
 # interpreter and JSON lib too, so a misuse inside them is attributed.
 boggart_apply_sanitizer(boggart boggart-studio auth_threads_test assert_trap_test crash_handler_test
-                        termctl_smoke lua_vendor cjson_vendor luv_lua boggart_vt boggart_pty pty_transport_test studio_uvbridge_test termgrid_test termcache_test renderer_fonts_test renderer_clusters_test renderer_atlas_test freetype png_static zlibstatic vt_parser_test page_storage_test page_resize_test page_layout_test bitmap_test idmap_test idmap_scalar_test resize_failure_test
+                        termctl_smoke lua_vendor cjson_vendor luv_lua boggart_vt boggart_pty pty_transport_test studio_uvbridge_test termgrid_test termcache_test renderer_fonts_test renderer_clusters_test renderer_atlas_test freetype png_static zlibstatic vt_parser_test page_storage_test page_resize_test page_marks_test page_layout_test bitmap_test idmap_test idmap_scalar_test resize_failure_test
                         terminal_dispatch_test osc_commands_test terminal_events_test terminal_links_test mouse_encode_test terminal_mouse_test key_encode_test terminal_key_test paste_encode_test terminal_input_test boggart_unicode unicode_test wide_cells_test grapheme_cells_test terminal_unicode_test terminal_text_width_test)
 
 # Extra test directories (docs/extending.md, "Extra test directories").

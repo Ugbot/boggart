@@ -73,6 +73,7 @@ static lpage_screen *crop(const lpage_screen *s,size_t columns,size_t rows,
     }
     if (!next_row_capacity(&out,capacity)) goto fail;
     lpage_wrap(dst,out.y,rebuild ? false : row->wrapped);
+    lpage_mark(dst,out.y,row->mark);
     size_t n=columns<row->columns ? columns : row->columns;
     for (size_t x=0;x<n;x++) {
       lpage_cell c=row->cells[x];
@@ -117,6 +118,11 @@ static void map_pin(pin dest[3],const pin source[3],size_t row,size_t x,const ou
   for (unsigned i=0;i<3;i++) if (source[i].valid && source[i].y==row && source[i].x==x)
     dest[i]=(pin){column,out->count-1,true};
 }
+/* A prompt mark outranks an output mark when two source rows land on one. */
+static void carry_mark(lpage_screen *dst,size_t y,uint8_t mark) {
+  const lpage_row *r=lpage_visible(dst,y);
+  if (mark && r && (r->mark==LP_MARK_NONE || mark==LP_MARK_PROMPT)) lpage_mark(dst,y,mark);
+}
 static void forward(size_t *x,bool *pending,size_t columns) {
   if (*x==columns-1) *pending=true; else (*x)++;
 }
@@ -141,17 +147,20 @@ static lpage_screen *reflow(const lpage_screen *s,size_t columns,pin pins[3],
       if (source[i].x>last) source[i].x=last;
     }
     for (unsigned i=0;i<3;i++) if (source[i].valid && source[i].y==y && len<=source[i].x) len=source[i].x+1;
-    if (!len) { if (!continuation) breaks++; continue; }
+    /* An empty marked line (a prompt not drawn yet) still takes its row. */
+    if (!len && (continuation || !row->mark)) { if (!continuation) breaks++; continue; }
     while (breaks) {
       if (!next_row(&out)) goto fail;
       x=0; pending=false; breaks--;
     }
+    if (!len) { carry_mark(dst,out.y,row->mark); breaks++; continue; }
     for (size_t sx=0;sx<len;) {
       if (pending) {
         lpage_wrap(dst,out.y,true);
         if (!next_row(&out)) goto fail;
         x=0; pending=false;
       }
+      if (!sx) carry_mark(dst,out.y,row->mark);
       lpage_cell c=row->cells[sx];
       map_pin(mapped,source,y,sx,&out,x);
       if (c.flags&LP_CELL_WIDE_HEAD) { sx++; continue; }

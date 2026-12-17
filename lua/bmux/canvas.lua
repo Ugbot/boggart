@@ -118,6 +118,7 @@ function M.draw(tc,scene,remotes,state)
       'c take control   ! explicit takeover   v read-only   r refresh/reconnect',
       'u retry uncertain terminal command   PageUp/PageDown local history',
       '/ find in the pane\'s history (older than the tail: on the server): Enter, n older, N newer, / edit, Escape',
+      '{/} previous/next shell prompt (OSC 133 marks; older than the tail: on the server)',
       'C clear the pane\'s scrollback (needs control)',
       ': command palette: every action by name   keys.json in BOGGART_HOME/bmux rebinds keys',
       'q detach (server terminals keep running)   Ctrl-B Ctrl-B sends Ctrl-B',

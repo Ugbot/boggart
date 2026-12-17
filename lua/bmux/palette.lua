@@ -21,6 +21,8 @@ M.ACTIONS = {
   { id = 'agent', key = 'a', text = 'Launch a server agent' },
   { id = 'sessions', key = 'e', text = 'Sessions: status, export/import, saved sessions' },
   { id = 'find', key = '/', text = "Find in the pane's history" },
+  { id = 'prompt_prev', key = '{', text = 'Jump to the previous shell prompt (OSC 133 marks)' },
+  { id = 'prompt_next', key = '}', text = 'Jump to the next shell prompt (OSC 133 marks)' },
   { id = 'clear_history', key = 'C', text = "Clear the pane's scrollback (needs control)" },
   { id = 'terminal', key = 't', text = 'New server terminal' },
   { id = 'split_right', key = '%', text = 'Split right with a new terminal' },

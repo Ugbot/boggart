@@ -29,7 +29,10 @@ local function row(r,cols)
     need((out.hyperlink==0)==(out.link==nil),'invalid hyperlink')
     cells[x]=out
   end
-  return {wrapped=boolean(r.wrapped),cells=cells}
+  local out={wrapped=boolean(r.wrapped),cells=cells}
+  -- the row's OSC 133 mark (BMUX-27): prompt or output, absent for none
+  if r.mark~=nil then need(r.mark=='prompt' or r.mark=='output','invalid row mark');out.mark=r.mark end
+  return out
 end
 local function state(s,cols,rows)
   object(s);local out={row=number(s.row,1,rows),col=number(s.col,1,cols),top=number(s.top,1,rows),bottom=number(s.bottom,1,rows),

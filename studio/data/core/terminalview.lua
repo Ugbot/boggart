@@ -233,6 +233,30 @@ function TerminalView:on_mouse_wheel(amount,x,y,horizontal)
   if vertical==0 and lateral==0 then return end
   if not reported then TerminalView.super.on_mouse_wheel(self,amount) end
 end
+-- Jump between shell prompts (BMUX-27): the rows an OSC 133 prompt mark
+-- starts, kept on the C grid (a local pane) or carried in the replicated row
+-- (a remote pane: its attached tail). Steps from the last prompt jumped to
+-- while the view has not moved since, else from the top visible line; the
+-- prompt lands on the top line. Down past the newest prompt goes live.
+-- One bounded C scan (local) or a walk of rows already held (remote): no I/O.
+function TerminalView:jump_prompt(direction)
+  local t=self.terminal
+  if self.dead or not t or not t.prompts or not self.state then return false end
+  local lh=self.lh
+  local from=self.prompt_line
+  if not from or self.prompt_scroll~=self.scroll.to.y then from=math.floor(self.scroll.to.y/lh+0.5)+1 end
+  local ok,found=pcall(t.prompts,t,from,direction,1)
+  local line=ok and type(found)=='table' and found.lines and found.lines[1]
+  if line then
+    local max=math.max(0,self:get_scrollable_size()-self.size.y)
+    self.scroll.to.y=math.max(0,math.min(max,(line-1)*lh))
+    self.prompt_line,self.prompt_scroll=line,self.scroll.to.y
+  elseif direction==1 then
+    self.prompt_line=nil;self:scroll_to_bottom()
+  end
+  core.redraw=true
+  return line~=nil
+end
 function TerminalView:resolve_colors(cell)
   local pen=cell.style; local bold=(pen.attrs&terminal.BOLD)~=0
   local fg=color(pen.fg,bold) or (bold and PALETTE[15] or style.text); local bg=color(pen.bg,false)
@@ -269,4 +293,12 @@ function TerminalView:draw()
   core.pop_clip_rect();core.pop_clip_rect(); self:draw_scrollbar()
   if self.spawn_error then common.draw_text(style.font,style.error,self.spawn_error,'left',self.position.x+style.padding.x,self.position.y+style.padding.y,self.size.x,self.font:get_height()) end
 end
+local command=require 'core.command'
+command.add(TerminalView,{
+  ['terminal:previous-prompt']=function()core.active_view:jump_prompt(-1)end,
+  ['terminal:next-prompt']=function()core.active_view:jump_prompt(1)end,
+})
+-- cmd+ chords reach commands before the raw-key pane (keymap.lua), so these
+-- never get typed into the shell.
+keymap.add{['cmd+up']='terminal:previous-prompt',['cmd+down']='terminal:next-prompt'}
 return TerminalView

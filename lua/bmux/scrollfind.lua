@@ -79,6 +79,34 @@ function M.revalidate(snapshot, match)
   return nil
 end
 
+-- prompt(snapshot, from, direction) -> {line, text, shown} | nil (BMUX-27, prompt
+-- jumps): the next row an OSC 133 prompt mark starts (the replica row's
+-- mark == 'prompt'), next to line `from` (exclusive; nil: past the newest
+-- going up, before the oldest going down). No wrap: the ends are the ends.
+function M.prompt(snapshot, from, direction)
+  direction = direction == 1 and 1 or -1
+  local lines = M.lines(snapshot)
+  local n = #lines
+  local at = (from or (direction == -1 and n + 1 or 0)) + direction
+  while at >= 1 and at <= n do
+    local row = lines[at]
+    if type(row) == 'table' and row.mark == 'prompt' then
+      local text = M.row_text(row)
+      -- text is the row as revalidate compares it; shown drops the padding
+      return { line = at, text = text, shown = (text:gsub('%s+$', '')) }
+    end
+    at = at + direction
+  end
+  return nil
+end
+
+-- top_line(snapshot, offset) -> the line at the top of a pane scrolled
+-- `offset` rows back from the live screen (the inverse of offset_for)
+function M.top_line(snapshot, offset)
+  local _, count = M.lines(snapshot)
+  return math.max(1, count + 1 - (offset or 0))
+end
+
 -- server-sent row text for the find line: no control bytes reach the terminal
 function M.clean(text)
   return (tostring(text or ''):gsub('[%z\1-\31\127]', '?'):sub(1, 400))

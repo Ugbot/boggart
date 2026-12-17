@@ -19,8 +19,17 @@ typedef struct {
   uint8_t width, flags;
   uint16_t reserved;
 } lpage_cell;
+/* OSC 133 semantic prompt marks, one per row (BMUX-27). A row's mark rides
+ * with the row through history push, height transfer and reflow; a mark on a
+ * wrapped line belongs to its first row. Erasing cells keeps it (a line editor
+ * redrawing its prompt erases the line without re-marking it); a recycled row
+ * starts with none. */
+#define LP_MARK_NONE 0
+#define LP_MARK_PROMPT 1 /* a prompt starts on this row: 133;A, N or P */
+#define LP_MARK_OUTPUT 2 /* command output starts on this row: 133;C */
 typedef struct {
   const lpage_cell *cells; size_t columns; bool wrapped;
+  uint8_t mark; /* LP_MARK_* */
   /* Content generation is independent of consumable damage flags. Multiple
    * renderers may acknowledge damage without invalidating another's cache. */
   uint64_t revision;
@@ -79,6 +88,9 @@ size_t lpage_history_count(const lpage_screen *screen);
 const lpage_row *lpage_history(const lpage_screen *screen, size_t index);
 void lpage_clear_history(lpage_screen *screen);
 void lpage_wrap(lpage_screen *screen, size_t row, bool wrapped);
+/* Set a visible row's semantic mark (LP_MARK_*); out-of-range rows and marks
+ * are ignored. Changing it bumps the row's revision so replicas resend it. */
+void lpage_mark(lpage_screen *screen, size_t row, uint8_t mark);
 bool lpage_dirty(const lpage_screen *screen, size_t row);
 void lpage_damage_all(lpage_screen *screen);
 void lpage_ack_damage(lpage_screen *screen);

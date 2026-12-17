@@ -80,6 +80,33 @@ static void notify(bterm *t, bosc_command *c) {
     n->used = false;
   }
 }
+/* OSC 133 marks the cursor's row (BMUX-27): a prompt start (A, N, or P that
+ * is not a continuation k=c / secondary k=s prompt) and the start of command
+ * output (C, unless the row already starts a prompt). Other marks only emit. */
+static bool option_is(bosc_slice options, const char *key, const char *value) {
+  size_t k = strlen(key), v = strlen(value), i = 0;
+  while (i < options.length) {
+    size_t j = i; while (j < options.length && options.data[j] != ';') j++;
+    if (j - i == k + 1 + v && !memcmp(options.data + i, key, k) && options.data[i + k] == '='
+        && !memcmp(options.data + i + k + 1, value, v)) return true;
+    i = j + 1;
+  }
+  return false;
+}
+static void shell_mark(bterm *t, const bosc_command *c) {
+  bt_buffer *b = bt_active(t); uint8_t mark = LP_MARK_NONE;
+  switch (c->value.shell.mark) {
+    case 'A': case 'N': mark = LP_MARK_PROMPT; break;
+    case 'P':
+      if (!option_is(c->value.shell.options, "k", "c") && !option_is(c->value.shell.options, "k", "s")) mark = LP_MARK_PROMPT;
+      break;
+    case 'C': mark = LP_MARK_OUTPUT; break;
+    default: return;
+  }
+  const lpage_row *row = lpage_visible(b->screen, b->cursor.y);
+  if (!row || (mark == LP_MARK_OUTPUT && row->mark == LP_MARK_PROMPT)) return;
+  lpage_mark(b->screen, b->cursor.y, mark);
+}
 void bt_osc(bterm *t, const lvt_event *event) {
   uint8_t scratch[BOSC_MAX_PAYLOAD]; bosc_command c;
   if (!bosc_parse(event->data, event->length, event->final == 7, scratch, &c)) return;
@@ -88,6 +115,7 @@ void bt_osc(bterm *t, const lvt_event *event) {
       c.value.link.id.length, c.value.link.uri.length });
     if (t->failed) return;
   }
+  if (c.type == BOSC_SHELL) shell_mark(t, &c);
   if (c.type == BOSC_CLIPBOARD && !(c.value.clipboard.query ? t->clipboard_read : t->clipboard_write)) return;
   if (c.type == BOSC_NOTIFY && c.code == 99) notify(t, &c); else bt_emit(t, &c);
 }

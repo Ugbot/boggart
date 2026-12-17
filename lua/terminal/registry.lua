@@ -286,6 +286,30 @@ function Registry:find_text(id,generation,needle,from,direction,limit)
   return {id=id,generation=entry.generation,total=result.total,history=result.history,
     direction=direction,matches=result.matches}
 end
+-- The rows an OSC 133 prompt mark starts (BMUX-27), past any attachment's
+-- tail, numbered like find_text; each match carries its row's plain text.
+function Registry:find_prompts(id,generation,from,direction,limit)
+  local entry,why=self:find(id,generation);if not entry then return nil,why end
+  if not entry.term then return failure(409,'terminal grid is closed')end
+  direction=direction or -1;limit=limit or 1
+  if not(direction==-1 or direction==1) or not integer(limit,1,64) or (from~=nil and not integer(from,0,9007199254740991))then
+    return failure(400,'invalid find request')
+  end
+  local ok,result=pcall(entry.term.prompts,entry.term,from,direction,limit)
+  if not ok then return failure(400,tostring(result):sub(1,200))end
+  local matches={}
+  for _,line in ipairs(result.lines)do
+    local okr,row=pcall(function()
+      if line<=result.history then return entry.term:row(line,true)end
+      return entry.term:row(line-result.history)
+    end)
+    local parts={}
+    for _,c in ipairs(okr and row and row.cells or {})do if c.width~=0 then parts[#parts+1]=c.text~='' and c.text or ' 'end end
+    matches[#matches+1]={line=line,text=(table.concat(parts):gsub('%s+$',''))}
+  end
+  return {id=id,generation=entry.generation,total=result.total,history=result.history,
+    direction=direction,mark='prompt',matches=matches}
+end
 -- Clear a terminal's scrollback (the screen stays), as ED 3 would. A
 -- controlled terminal takes it from its controller only, like input.
 function Registry:clear_history(id,generation,credentials)

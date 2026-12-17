@@ -38,11 +38,11 @@ function M.install(control)
     local q,why=query(control,req,{first=true,count=true});if not q then return response(nil,why)end
     return response(registry:screen(id,q.first,q.count))
   end,'non-destructive bounded visible cell-grid page')
-  -- find past the attached tail (BMUX-27): ?q=<text>&from=<line>&dir=up|down&limit=&generation=
+  -- find past the attached tail (BMUX-27): ?q=<text>|mark=prompt&from=<line>&dir=up|down&limit=&generation=
   route('GET','/terminals/([%w_-]+)/find',function(registry,req,id)
     local q=control.parse_query(req.query)
     for key in pairs(q)do
-      if not({q=true,from=true,dir=true,limit=true,generation=true})[key]then return response(nil,{status=400,message='invalid terminal query'})end
+      if not({q=true,mark=true,from=true,dir=true,limit=true,generation=true})[key]then return response(nil,{status=400,message='invalid terminal query'})end
     end
     for _,key in ipairs{'from','limit','generation'}do
       if q[key]~=nil then
@@ -51,8 +51,13 @@ function M.install(control)
       end
     end
     if q.dir~=nil and q.dir~='up' and q.dir~='down' then return response(nil,{status=400,message='dir must be up or down'})end
+    -- mark=prompt (no q): the rows an OSC 133 prompt starts on (BMUX-27)
+    if q.mark~=nil then
+      if q.mark~='prompt' or q.q~=nil then return response(nil,{status=400,message='mark must be prompt, without q'})end
+      return response(registry:find_prompts(id,q.generation,q.from,q.dir=='down' and 1 or -1,q.limit))
+    end
     return response(registry:find_text(id,q.generation,q.q,q.from,q.dir=='down' and 1 or -1,q.limit))
-  end,'find text in the whole retained history and screen (lines from the oldest history row), past any attachment tail')
+  end,'find text (q) or OSC 133 prompt rows (mark=prompt) in the whole retained history and screen (lines from the oldest history row), past any attachment tail')
   route('POST','/terminals/([%w_-]+)/clear',function(registry,req,id)
     local body,why=object(req,{generation=true,attachment_id=true,attachment_token=true,control_token=true,command_seq=true})
     if not body then return response(nil,why)end

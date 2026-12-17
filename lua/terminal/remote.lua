@@ -210,6 +210,33 @@ function Remote:find_history(needle,from,direction,done)
   if from then path=path..'&from='..math.tointeger(from)end
   return self.client:request('GET',path,nil,function(why,value)done(why,value)end)
 end
+-- The server's prompt rows past the attached tail (BMUX-27): OSC 133 marks.
+-- done(why, {total, history, matches={{line, text}}})
+function Remote:find_prompt(from,direction,done)
+  local path='/terminals/'..self.id..'/find?mark=prompt&dir='..(direction==1 and 'down' or 'up')
+    ..'&limit=1&generation='..math.tointeger(self.generation)
+  if from then path=path..'&from='..math.tointeger(from)end
+  return self.client:request('GET',path,nil,function(why,value)done(why,value)end)
+end
+-- prompts(from, direction, limit) -> {total, history, lines}: the attached
+-- rows (scrollback tail, then screen) an OSC 133 prompt starts, numbered
+-- from the first attached row, like the local terminal's prompts().
+function Remote:prompts(from,direction,limit)
+  direction=direction==1 and 1 or -1;limit=limit or 1
+  local s=self.snapshot;local rows={}
+  if s then
+    for _,r in ipairs(s.scrollback and s.scrollback.rows or {})do rows[#rows+1]=r end
+    for _,r in ipairs(s.screen or {})do rows[#rows+1]=r end
+  end
+  local total=#rows;local lines={}
+  local at=from or (direction<0 and total+1 or 0)
+  at=math.max(0,math.min(total+1,at))+direction
+  while at>=1 and at<=total and #lines<limit do
+    if rows[at].mark=='prompt'then lines[#lines+1]=at end
+    at=at+direction
+  end
+  return {total=total,history=s and s.scrollback and #s.scrollback.rows or 0,lines=lines}
+end
 function Remote:retry()
   local s=self.session
   if self.closed or self.busy or not s or not s.pending then return false end
