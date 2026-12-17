@@ -14,7 +14,8 @@ the serve job loop in `lua/serveloop.lua`. Tests: `tests/serve_threads_api.lua` 
 
 The `boggart thread` CLI ([thread-cli.md](thread-cli.md)) is a client of this
 contract. It talks to a running serve, or runs the same serve core in its own
-process.
+process. `boggart acp` ([acp.md](acp.md)), the Agent Client Protocol agent, is
+another: each ACP session is a thread attached to the session's directory.
 
 ## Versioning
 
@@ -201,6 +202,7 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | POST | `/threads` | `{repo\|project, title?, task?, base?, branch?, model?, mode?, prompt?, run?, approvals?, setup?, trust_setup?, task_key?}` | 201 `{api, thread, warning?, seed?, turn?, turn_error?, setup?, turn_deferred?}` |
 | POST | `/threads` | `{repo\|project, pr\|issue, title?, model?, mode?, prompt?, run?, approvals?, remote?}` | 202 `{accepted, op}` (kind `open`) |
 | GET | `/threads/open/:op` | | 200 `{api, op}`; on success `op.result` is the 201 body above and `op.thread_id` the thread |
+| POST | `/threads/attach` | `{cwd, title?, model?, source?}` | 201 `{api, thread}` (unmanaged: no worktree or branch of its own) |
 | GET | `/tracker/tasks` | `?project=&status=&kind=&tag=&q=&open=1&limit=&offset=` | 200 `{api, tasks:[{key, project, kind, status, priority, title, parent}]}` |
 | POST | `/integrate` | `{repo, base, branches?, threads?, strategy?, keep?, approve?, confirm?}` | 202 `{accepted, op}` (kind `integrate` or `integrate_apply`) |
 | GET | `/integrate/:op` | | 200 `{api, op}` (the report in `op.result`) |
@@ -287,6 +289,24 @@ gets a managed worktree under `$BOGGART_HOME/worktrees/` on a new branch,
 `"thread"`. `prompt` also queues the first turn: its result is returned as
 `turn`, and a refused prompt as `turn_error`. `warning` says when the source
 checkout had uncommitted changes, which the new worktree does not carry over.
+
+### Attaching to a directory (BTEAM-59)
+
+`POST /threads/attach {cwd}` makes an unmanaged thread (`managed: false`) that
+works in `cwd` itself: no worktree, no branch, nothing created on disk. It is
+for a client that owns the checkout, such as an ACP client (`boggart acp`,
+[acp.md](acp.md)) that has made its own worktree. `cwd` must be an absolute
+path to an existing directory; it is stored resolved (links followed) and
+`/` is refused (a workspace of `/` would put every path inside it). Its
+turns run like any thread's: bound to its session, their tools in `cwd`, and
+`cwd` the workspace the permission guards judge against. In a git checkout
+`repo` is the checkout's top level, `base` its branch and `base_sha` HEAD at
+attach, so `diff` and the per-turn checkpoints (`refs/boggart/<id>/turn-N`,
+written into that repository) cover what the thread's turns changed. A
+`.boggart/project.json` `perm_mode` applies as it does on open. `source` is a
+short word kept on the row (`meta.source`; the ACP agent sends `acp`).
+Removing an attached thread never touches `cwd`, and gc and cleanup leave it
+alone (they act on managed threads only).
 
 ### Starting from a PR, an issue or a ticket
 

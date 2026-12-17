@@ -288,6 +288,50 @@ function M.open(o)
   return M.public(row), warn
 end
 
+-- attach{cwd, title?, model?, source?} -> public row | nil, code, why
+-- An unmanaged thread that works in a directory someone else owns: no
+-- worktree and no branch of its own (an ACP client such as t3code has already
+-- made the worktree, and Zed hands over the project it has open). Its turns
+-- run through the same serve loop, session binding and permission state as
+-- any thread's, with `cwd` as the workspace its guards judge against
+-- (lua/threadmode.lua). `cwd` must be an absolute path to an existing
+-- directory; it is stored resolved (links followed), and the filesystem root
+-- is refused, since a workspace of / would put every path inside it. In a git
+-- checkout base_sha is HEAD as it was at attach, so the thread's diff and its
+-- per-turn checkpoints cover what its turns changed.
+function M.attach(o)
+  o = o or {}
+  local cwd = o.cwd
+  if type(cwd) ~= "string" or cwd == "" then return nil, "bad_request", "cwd required" end
+  if cwd:sub(1, 1) ~= "/" then return nil, "bad_request", "cwd must be an absolute path" end
+  if #cwd > 4096 or cwd:find("%z") then return nil, "bad_request", "invalid cwd" end
+  if sys.stat(cwd) ~= "dir" then return nil, "not_found", "no directory " .. cwd end
+  local real = uv.fs_realpath(cwd)
+  if type(real) ~= "string" or real == "" then return nil, "not_found", "cannot resolve " .. cwd end
+  if real == "/" then return nil, "forbidden", "the filesystem root cannot be a thread's workspace" end
+  if o.model ~= nil and (type(o.model) ~= "string" or #o.model > 200) then
+    return nil, "bad_request", "model must be a string"
+  end
+  local fields = { title = (type(o.title) == "string" and o.title ~= "") and o.title:sub(1, 200) or "thread",
+    cwd = real, managed = false, state = "idle", model = o.model,
+    meta = { source = type(o.source) == "string" and o.source or nil } }
+  if git_out(real, { "rev-parse", "--is-inside-work-tree" }) == "true" then
+    fields.repo = git_out(real, { "rev-parse", "--show-toplevel" })
+    local head = git_out(real, { "rev-parse", "--verify", "-q", "HEAD" })
+    if head and head:match("^%x+$") then fields.base_sha = head end
+    local br = git_out(real, { "symbolic-ref", "--short", "-q", "HEAD" })
+    if br and br ~= "" then fields.base = br end
+  end
+  local row, why = ts().create(fields)
+  if not row then return nil, "internal", tostring(why) end
+  -- a mode from project.json narrows, exactly as for an opened thread
+  local TM = require("threadmode")
+  local mode = fields.repo and TM.project_default(fields.repo) or nil
+  if mode then row = TM.set(row.id, mode, { quiet = true, source = "project" }) or row end
+  changed(row)
+  return M.public(row)
+end
+
 local function chdir(dir)
   if not dir or dir == "" then return true end
   if uv.cwd() == dir then return true end

@@ -1,0 +1,14 @@
+{"step":"comment","text":"The ACP calls t3code makes for one thread, in its order (BTEAM-60). Written from the ACP v1 schema (agentclientprotocol/agent-client-protocol schema/v1) and t3code's providers-acp.md and AcpSessionRuntime: initialize asks protocolVersion 2 and takes 1; session/new {cwd, mcpServers} and reads models; the legacy session/set_model; a prompt wrapped in t3code's instructions; session/list for import. Placeholders: <workspace> the session's cwd, <workspace_real> it resolved, <sid> the captured session id, <any> any value, <nonempty> a non-empty array."}
+{"step":"send","frame":{"id":1,"method":"initialize","params":{"protocolVersion":2,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"t3code","version":"0.0.0"}}}}
+{"step":"expect","frame":{"id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{}}},"agentInfo":{"name":"boggart"}}}}
+{"step":"send","frame":{"id":2,"method":"session/new","params":{"cwd":"<workspace>","mcpServers":[]}}}
+{"step":"expect","frame":{"id":2,"result":{"sessionId":"<capture:sid>","models":{"currentModelId":"<any>","availableModels":"<nonempty>"},"configOptions":"<nonempty>"}}}
+{"step":"expect","frame":{"method":"session/update","params":{"sessionId":"<sid>","update":{"sessionUpdate":"available_commands_update","availableCommands":"<nonempty>"}}}}
+{"step":"send","frame":{"id":3,"method":"session/set_model","params":{"sessionId":"<sid>","modelId":"claude-t3-picked"}}}
+{"step":"expect","frame":{"id":3,"result":{}}}
+{"step":"send","frame":{"id":4,"method":"session/prompt","params":{"sessionId":"<sid>","prompt":[{"type":"text","text":"<t3_code_instructions>\nYou are running inside T3 Code.\n</t3_code_instructions>\n\n<user_request>\nRespond with the following text: fixture simple ok\n</user_request>"}]}}}
+{"step":"expect","frame":{"method":"session/update","params":{"sessionId":"<sid>","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"fixture simple ok"}}}}}
+{"step":"expect","frame":{"id":4,"result":{"stopReason":"end_turn"}}}
+{"step":"send","frame":{"method":"session/cancel","params":{"sessionId":"<sid>"}}}
+{"step":"send","frame":{"id":5,"method":"session/list","params":{"cwd":"<workspace>"}}}
+{"step":"expect","frame":{"id":5,"result":{"sessions":[{"sessionId":"<sid>","cwd":"<workspace_real>"}]}}}

@@ -19,6 +19,9 @@
 #                                                     named ("spawned": N)
 #   {"wait": 1.5, ...}                                any entry: sleep that many
 #                                                     seconds before answering
+#   {"drip": {"parts": ["a", "b"], "gap": 0.5}}       a text reply streamed one
+#                                                     delta per part, gap seconds
+#                                                     apart (a cancel lands mid-reply)
 # Once the script runs out (or with no script) every POST gets the text "done".
 #
 # A POST to .../chat/completions (the OpenAI wire) is answered in that wire's
@@ -172,6 +175,35 @@ class H(http.server.BaseHTTPRequestHandler):
             a = dict(step["await_spawned"] or {})
             step = dict(step, tool_use={"id": a.pop("id", "toolu_await"), "name": "await",
                                         "input": dict(a, ids=ids)})
+        if step and "drip" in step and not self.path.rstrip("/").endswith("chat/completions"):
+            d = step["drip"] or {}
+            parts, gap = d.get("parts") or ["drip"], float(d.get("gap", 0.5))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            try:
+                self.wfile.write(sse("message_start", {"type": "message_start", "message": {
+                    "id": "msg_test", "type": "message", "role": "assistant", "content": [],
+                    "usage": {"input_tokens": 100, "output_tokens": 0}}}))
+                self.wfile.write(sse("content_block_start", {"type": "content_block_start", "index": 0,
+                                                             "content_block": {"type": "text", "text": ""}}))
+                self.wfile.flush()
+                for part in parts:
+                    if STOP.wait(gap):
+                        return
+                    self.wfile.write(sse("content_block_delta", {"type": "content_block_delta", "index": 0,
+                                                                 "delta": {"type": "text_delta", "text": part}}))
+                    self.wfile.flush()
+                self.wfile.write(sse("content_block_stop", {"type": "content_block_stop", "index": 0}))
+                self.wfile.write(sse("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn"},
+                                                       "usage": {"output_tokens": len(parts)}}))
+                self.wfile.write(sse("message_stop", {"type": "message_stop"}))
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            self.close_connection = True
+            return
         if self.path.rstrip("/").endswith("chat/completions"):
             reply = openai_reply(step)
         elif step and "tool_use" in step:

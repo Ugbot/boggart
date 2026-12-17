@@ -11,6 +11,10 @@
 #include <string.h>
 #ifndef _WIN32
 #include <signal.h>
+#include <fcntl.h>
+#include <unistd.h>
+#else
+#include <io.h>
 #endif
 
 #include "lua.h"
@@ -92,6 +96,28 @@ static void push_argv(lua_State *L, int argc, char **argv, int from) {
   }
 }
 
+/* `boggart acp` (lua/acp.lua): stdout carries JSON-RPC and nothing else. main
+ * moves the real stdout to a private descriptor before any Lua runs and
+ * points fd 1 at stderr, so a stray print -- from Lua, a C library, a banner --
+ * lands on stderr instead of corrupting the protocol stream. The descriptor
+ * is handed to Lua as boggart.acp_fd. -1 when not in acp mode. */
+static int acp_out_fd = -1;
+
+static void acp_isolate_stdout(void) {
+  fflush(stdout);
+#ifdef _WIN32
+  acp_out_fd = _dup(1);
+  if (acp_out_fd >= 0) _dup2(2, 1);
+#else
+  acp_out_fd = dup(1);
+  if (acp_out_fd >= 0) {
+    /* a tool's child process must not hold the protocol stream open */
+    (void)fcntl(acp_out_fd, F_SETFD, FD_CLOEXEC);
+    dup2(2, 1);
+  }
+#endif
+}
+
 /* Parse argv into fields on the boggart table (already on top of stack). */
 static void configure(lua_State *L, int argc, char **argv) {
   const char *mode = "repl";
@@ -149,6 +175,9 @@ static void configure(lua_State *L, int argc, char **argv) {
     else if (strcmp(argv[i], "thread") == 0 || strcmp(argv[i], "threads") == 0) {
       mode = "thread"; consumed = ++i; i = argc;
     }
+    /* `boggart acp` -- an Agent Client Protocol agent on stdio (lua/acp.lua,
+     * BTEAM-59). Its words are its own, like thread's. */
+    else if (strcmp(argv[i], "acp") == 0) { mode = "acp"; consumed = ++i; i = argc; }
   }
   for (; i < argc; i++) {
     const char *a = argv[i];
@@ -212,6 +241,7 @@ static void configure(lua_State *L, int argc, char **argv) {
   if (model)        { lua_pushstring(L, model);        lua_setfield(L, -2, "model"); }
   lua_pushboolean(L, resume);        lua_setfield(L, -2, "resume");
   lua_pushboolean(L, tui);           lua_setfield(L, -2, "tui");
+  if (acp_out_fd >= 0) { lua_pushinteger(L, acp_out_fd); lua_setfield(L, -2, "acp_fd"); }
   if (resume_id)    { lua_pushstring(L, resume_id);    lua_setfield(L, -2, "resume_id"); }
   push_argv(L, argc, argv, consumed);  lua_setfield(L, -2, "args");
 }
@@ -324,6 +354,7 @@ static int early_exit_flags(int argc, char **argv) {
         "  boggart tracker [args]     the built-in tracker (for scripts and CI; `tracker help`)\n"
         "  boggart story [args]       the story layer: books, chapters, style checks (`story help`)\n"
         "  boggart config [cmd]       thread defaults by layer: list, explain KEY, set, unset\n"
+        "  boggart acp                an Agent Client Protocol agent on stdio (Zed, t3code)\n"
         "  boggart doctor             check the install and say what is wrong\n"
         "  boggart init               copy the built-in Lua into the data dir to edit\n"
         "  boggart --reset [file]     drop overlay Lua (all, or one module)\n\n"
@@ -397,8 +428,10 @@ int main(int argc, char **argv) {
   if(argc>1 && !strcmp(argv[1],"ctl"))return boggart_ctl_main(argc-2,argv+2);
   /* `boggart thread --help` is the verb's own help (lua/threadcli.lua). */
   int thread_verb = argc > 1 && (!strcmp(argv[1], "thread") || !strcmp(argv[1], "threads")
-                                 || !strcmp(argv[1], "mcp") || !strcmp(argv[1], "connect"));
+                                 || !strcmp(argv[1], "mcp") || !strcmp(argv[1], "connect")
+                                 || !strcmp(argv[1], "acp"));
   if (!thread_verb && early_exit_flags(argc, argv)) return 0;
+  if (argc > 1 && !strcmp(argv[1], "acp")) acp_isolate_stdout();
   /* First: a crash anywhere after this point gets a report with the C and Lua
    * stacks in <data dir>/crashes (src/bogcrash.c, BOG-9). */
   bog_crash_install();

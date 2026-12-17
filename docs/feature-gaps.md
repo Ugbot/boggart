@@ -55,7 +55,7 @@ What the field converged on, in rough order of how often it appeared:
 | **Sub-agents with scoped permissions + worktree isolation** | Qwen, Devin, OpenCode, Grok Build | swarm ✅, scoping ◐, worktrees ◐ |
 | **Background / scheduled / triggered agents** | Qwen (background, channels), Devin (automations: cron/RRULE, webhook, Jira, Linear, Slack) | ❌ |
 | **A client/server control plane** (HTTP + SSE + OpenAPI + generated SDK) | OpenCode, dsh (web-first) | ❌ |
-| **ACP** (Agent Client Protocol) as the editor-interop standard | 25+ agents, JetBrains/Zed/Neovim, dsh ships an `acp` profile | ❌ |
+| **ACP** (Agent Client Protocol) as the editor-interop standard | 25+ agents, JetBrains/Zed/Neovim, dsh ships an `acp` profile | ✅ `boggart acp` (docs/acp.md) |
 | **Skills as a first-class artifact, plus a loop that writes them** | Qwen `/learn`, Claude Code, OpenCode | ✅ skills, ◐ the loop |
 | **Explicit cost/token budgets per goal or session** | Qwen goal budgets, Devin ACUs | ◐ turn budgets |
 | **Structured output from a session** | Devin (output schemas), dsh (session-log invariant) | ❌ |
@@ -181,7 +181,7 @@ honest proxy for cost: Lua is a session, C is a project.
 | ~~5~~ | ~~Structured returns + budgets~~ — **shipped** (`spawn{schema=…, budget=…}`, enforced by the exit contract) | Devin, Qwen | Lua | done |
 | 6 | **Parity filler pack**: `web_search`/`web_fetch`, `/export`, cheap-model compaction, mid-turn steering, worktree-by-default fan-out | everyone | Lua | S each |
 | ~~7~~ | ~~Control server~~ — **shipped** (`src/lserve.c` + `lua/control.lua`, HTTP + SSE, `boggart serve`) | OpenCode, dsh, Devin | C + Lua | done |
-| 8 | **ACP endpoint** — JSON-RPC over stdio; inherits JetBrains/Zed/Neovim/25+ clients | dsh, 25+ agents | Lua over C stdio | M |
+| ~~8~~ | ~~ACP endpoint~~ — **shipped** (`boggart acp`, lua/acp.lua, docs/acp.md: sessions are threads) | dsh, 25+ agents | Lua over C stdio | done |
 | 9 | **MCP serve** — expose boggart's tools to other agents | Qwen, dsh, OpenCode | C (`lmcp.c` has the machinery) | M |
 | ~~10~~ | ~~Triggers + daemon~~ — **shipped** (`lua/triggers.lua`: interval/clock/event + webhooks through the C listener) | Qwen channels, Devin automations | C + Lua | done |
 | 11 | **Subprocess jail** — Landlock/seccomp/Seatbelt around `sys.exec` and MCP stdio | Codex, dsh, Devin | C | L |

@@ -1095,6 +1095,27 @@ local function routes(C)
     return res
   end
 
+  -- attach (BTEAM-59): a thread in a directory the client owns, with no
+  -- worktree of its own; registered before /threads/<id>
+  R("POST", "/threads/attach", function(req)
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    for _, k in ipairs({ "cwd", "title", "model", "source" }) do
+      if b[k] ~= nil and type(b[k]) ~= "string" then return err(400, "bad_request", "`" .. k .. "` must be a string") end
+    end
+    if b.source ~= nil and not b.source:match("^[%w_.-]+$") then
+      return err(400, "bad_request", "`source` must be a short word")
+    end
+    local row, code, why = T().attach({ cwd = b.cwd, title = b.title, model = b.model,
+      source = b.source and b.source:sub(1, 40) or nil })
+    if not row then return op_err(code, why) end
+    local full = TS().get(row.id)
+    bog.events.emit("thread:created", { thread_id = row.id, thread = view(full) })
+    refresh_dirty(row.id)
+    return ok({ api = M.API, thread = view(full) }, 201)
+  end, "attach a thread to a directory: {cwd, title?, model?, source?} -> 201 {thread}; unmanaged "
+    .. "(no worktree or branch of its own), its turns' workspace is cwd")
+
   R("POST", "/threads", function(req)
     local b = body_table(req)
     if not b then return err(400, "bad_request", "body must be a JSON object") end

@@ -1,0 +1,105 @@
+# `boggart acp`: Boggart as an Agent Client Protocol agent
+
+`boggart acp` runs Boggart as an [Agent Client Protocol](https://agentclientprotocol.com)
+agent: JSON-RPC 2.0 over stdin and stdout, one message per line, protocol
+version 1. ACP clients such as Zed and t3code start it as a child process and
+drive it. (BTEAM-59, BTEAM-60; lua/acp.lua.)
+
+```
+boggart acp [--model ID]
+```
+
+`--model` sets the model that sessions use when they have not chosen one. The
+default is the one `boggart` would use.
+
+## Setting it up in a client
+
+**Zed** (`settings.json`):
+
+```json
+{
+  "agent_servers": {
+    "Boggart": { "command": "boggart", "args": ["acp"] }
+  }
+}
+```
+
+**t3code**: Settings, Providers, Show more, Local ACP command. Set the
+executable to `boggart`, add one argument row `acp`, and pick a display name
+(t3code `docs/user/providers-acp.md`).
+
+The process needs whatever a normal `boggart` run needs: a model key in the
+environment or stored with `/auth`, and its `BOGGART_HOME`.
+
+## How it maps onto Boggart
+
+No second agent loop is involved. Each ACP session is a **thread**, and the
+adapter drives it through the same `/threads` contract
+([serve-threads-api.md](serve-threads-api.md)). That contract is served by
+the in-process serve core that `boggart thread` uses.
+
+| ACP | Boggart |
+|---|---|
+| `initialize` | Answers `protocolVersion: 1`. A client that asks for 2 (t3code does) gets 1, as the spec's negotiation rule requires. Advertises `loadSession`, `sessionCapabilities.list`, and `embeddedContext` prompts. |
+| `session/new {cwd}` | `POST /threads/attach {cwd}`: an unmanaged thread working in `cwd`. The session id is the thread id (`t_…`). |
+| `session/prompt` | `POST /threads/:id/prompt {approvals: "park"}`. This is a turn on the serve loop, in the thread's session and directory. |
+| `session/update` | Mapped from the thread's events (`GET /threads/:id/events`): `turn:text` becomes `agent_message_chunk`, `turn:thinking` becomes `agent_thought_chunk`, `tool:before` becomes `tool_call` (with `kind`, `locations`, `rawInput`, and the change as a `diff` for write and edit), and `tool:result` and `tool:refused` become `tool_call_update`. |
+| `session/request_permission` | A gated call parks as an approval ask, and the client's choice is posted to `POST /threads/:id/approvals/:rid`. `allow_once` approves the call. `allow_always` is the thread's `always`, which covers this tool inside the workspace for this thread. `reject_once` denies the call. `reject_always` denies this call, and the adapter then denies that tool's later asks in this session without asking. A `cancelled` outcome, or any outcome the adapter does not recognise, is a deny. |
+| `session/cancel` | `POST /threads/:id/cancel`. The prompt answers `stopReason: "cancelled"` once the turn has ended, or 1.5 s after the cancel, whichever comes first. |
+| `session/load {sessionId, cwd}` | Replays the thread's transcript (`GET /threads/:id/history`) as `user_message_chunk`, `agent_message_chunk`, `agent_thought_chunk`, `tool_call` and `tool_call_update`, then answers. `cwd` must be the thread's directory. |
+| `session/list {cwd?, cursor?}` | Lists the active threads that have a directory, filtered by `cwd`, 50 per page. |
+| `models` on `session/new` and `session/load` | `{currentModelId, availableModels}`: the thread's model first, then presets, then the catalog (at most 100). This is the shape t3code reads. The same list also goes out as a `model` config option. |
+| `session/set_model {modelId}` and `session/set_config_option {configId: "model", value}` | `POST /threads/:id/model`. |
+| `modes`, `session/set_mode` | The permission modes `smart`, `edits`, `manual`, `auto`, `plan` and `chat` (`POST /threads/:id/mode`). |
+| `available_commands_update` | Sent after `session/new` and `session/load`: `/mode`, `/model` and `/diff`. The adapter handles these itself. They work as the whole prompt, or as t3code's `<user_request>`. |
+
+Because sessions are threads, they show up in `boggart thread list` and in
+bmux, and `boggart thread diff <id>` shows what a session changed.
+
+## The working directory and permissions
+
+ACP says a session's `cwd` must be an absolute path. That path is the
+session's root: relative paths resolve from it, whatever directory the agent
+was started in. The `cwd` is the thread's workspace:
+
+- The session's tools work in it: `bash` starts there and relative paths
+  resolve from it.
+- It is the workspace that the permission guards judge against. A write
+  outside it asks even under `always`. A credentials file is refused.
+- A `.boggart/project.json` `perm_mode` in the repository narrows the
+  session's mode.
+
+`cwd` is stored with symlinks resolved. Refused values: a relative path, a
+missing directory, and `/`.
+
+In a git checkout, each turn's end writes a checkpoint ref
+`refs/boggart/<thread>/turn-N` into that repository, as it does for every
+thread. That ref is what thread revert and the per-turn diffs use.
+
+Turns run one at a time across all sessions, as the serve loop does. A
+second session's prompt waits behind the first. An unanswered permission
+request is withdrawn (`$/cancel_request`) and counts as a deny when its ask
+expires. That happens after `BOGGART_SERVE_PARK_TIMEOUT` seconds (default
+600), or after `BOGGART_SERVE_PARK_CONTENDED` seconds (default 60) once other
+work is queued. Every wait has a deadline.
+
+## stdout
+
+stdout carries JSON-RPC messages and nothing else. Before any Lua runs, the
+C entry point moves the real stdout to a private descriptor that child
+processes do not inherit, and points fd 1 at stderr. A stray print therefore
+cannot corrupt the stream. Logs go to stderr. When stdin closes, the agent
+cancels what is running and exits 0.
+
+## Not supported
+
+- **`mcpServers` on `session/new` and `session/load`.** They are accepted and
+  ignored, with a line on stderr. Use Boggart's own MCP configuration.
+  `mcpCapabilities` advertises neither `http` nor `sse`.
+- **Image and audio prompts.** `promptCapabilities.image` and `audio` are
+  false, and such a block is refused as invalid params.
+- **Client file system and terminal methods** (`fs/*`, `terminal/*`). The
+  agent works on disk itself.
+- **Questions from the `choose` tool.** ACP v1 has no way to put them to the
+  person. The question is shown as text and cancelled, so the turn goes on.
+- **`session/resume`, `session/fork`, `session/delete`.** Not offered.

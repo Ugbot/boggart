@@ -1883,6 +1883,15 @@ if(NOT WIN32)
       $<TARGET_FILE:boggart> --eval tests/thread_cli_modes.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(thread_cli_modes PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+  # `boggart acp` (BTEAM-59/60): an ACP client on a pipe -- initialize, two
+  # sessions in two cwds, permission asks, a cancel, session/load replay,
+  # session/list, models, and the t3code-order fixture
+  add_test(NAME acp
+    COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
+      BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+      python3 tests/acp_e2e.py
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(acp PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
   # the bmux thread client over serve --socket: diff, commit, PR through a
   # fake gh, protected-branch refusal, remove with discard (BMUX-158, BTEAM-54)
   add_test(NAME bmux_threads_client

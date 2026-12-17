@@ -453,6 +453,9 @@ local function start_local(o)
   end
   return conn
 end
+-- `boggart acp` (lua/acp.lua) runs its sessions on this same in-process serve
+-- core: one contract, one turn loop, one approval path.
+M.start_local = start_local
 
 -- ---- commands --------------------------------------------------------------------
 local C = {}
