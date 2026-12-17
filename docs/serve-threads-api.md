@@ -226,7 +226,7 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | GET | `/threads/:id/events/log` | `?since=<seq>` | 200 `{api, thread_id, epoch, last_seq, gap, events}` |
 | GET | `/threads/events` | `?since=<seq>` | SSE stream, every thread |
 | GET | `/threads/events/log` | `?since=<seq>` | 200 `{api, epoch, last_seq, gap, events}` |
-| GET | `/threads/:id/history` | `?before=<index>&limit=` | 200 `{api, thread_id, sid, items, first, last, total, more, title}` |
+| GET | `/threads/:id/history` | `?before=<index>&limit=` | 200 `{api, thread_id, sid, items, first, last, total, more, title, seq, epoch}`; `seq` is the event seq the history is as of, so a client drops from it a turn whose `thread:turn_start` it already holds with `seq <= seq` (BMUX-238) |
 | GET | `/threads/:id/diff` | `?mode=branch\|uncommitted&format=stat\|patch&max_bytes=` | 200 review result |
 | GET | `/threads/:id/commits` | `?limit=` | 200 `{api, thread_id, merge_base, head_sha, commits:[{sha, subject, author, at}], more}` |
 | GET | `/threads/:id/commits/:sha/diff` | `?format=stat&max_bytes=` | 200 review commit result |

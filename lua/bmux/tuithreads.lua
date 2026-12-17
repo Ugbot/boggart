@@ -248,7 +248,6 @@ function UI:load_history(id)
     pending = pending - 1
     if pending > 0 or self.closed then return end
     hs.loading = false
-    hs.lines = View.history_lines(hs.history, hs.turns)
     self:dirty()
   end
   self.client:history(id, function(why, value)
@@ -1254,7 +1253,16 @@ function UI:pane_lines(row)
   if hs then
     if hs.loading then
       if #lines == 0 then return { { text = 'Loading transcript...', kind = 'note' } } end
-    elseif hs.lines and #hs.lines > 0 then
+    else
+      -- cut what the live log shows too (BMUX-238 (4)); computed again when
+      -- the log grows, since a turn_start may arrive after the history did
+      if hs.lines_for ~= #(log or {}) or not hs.lines then
+        local h, trimmed = View.history_trim(hs.history, log)
+        hs.lines = View.history_lines(h, not trimmed and hs.turns or nil)
+        hs.lines_for = #(log or {})
+      end
+    end
+    if hs and not hs.loading and hs.lines and #hs.lines > 0 then
       local all = {}
       for _, l in ipairs(hs.lines) do all[#all + 1] = l end
       for _, l in ipairs(lines) do all[#all + 1] = l end

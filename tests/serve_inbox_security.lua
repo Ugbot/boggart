@@ -302,6 +302,10 @@ local result_ok, err = xpcall(function()
   local hs, hist = http("GET", "/threads/" .. B.id .. "/history")
   local htext = hs == 200 and json.encode(hist) or ""
   ck(htext:find("turn four done", 1, true), "the transcript holds the reply")
+  -- the event seq the history is as of, for a client to drop what its live
+  -- feed shows too (BMUX-238 (4))
+  ck(type(hist) == "table" and type(hist.seq) == "number" and hist.seq > 0 and type(hist.epoch) == "string",
+    "the history says which event seq it is as of")
   stop_serve()
 
   -- ---- 3: a queued replay survives serve stopping (BMUX-235) ---------------------

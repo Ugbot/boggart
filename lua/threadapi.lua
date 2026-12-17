@@ -1783,6 +1783,9 @@ local function routes(C)
     local h, code, why = T().history(row.session_id, { before = q.before, limit = q.limit })
     if not h then return op_err(code, why) end
     h.items, h.api, h.thread_id = arr(h.items), M.API, row.id
+    -- the event seq this history is as of: a client drops from it the turns
+    -- its live feed already shows (BMUX-238 (4), bmux.threadview.history_trim)
+    h.seq, h.epoch = seq, epoch
     return ok(h)
   end, "the thread's transcript: ?before=<message index>&limit=")
 

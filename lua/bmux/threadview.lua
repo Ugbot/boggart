@@ -415,6 +415,55 @@ end
 -- client: after a restart of serve or bmux the live feed starts empty
 -- (BMUX-234). `turns` (recent_turns from GET /threads/:id) adds the last
 -- turn's state at the end.
+-- history_trim(h, log) -> h, trimmed
+-- BMUX-238 (4): the stored history is fetched when this client has seen no
+-- turn of a thread. A prompt sent while that request is in flight starts a
+-- turn the live log shows from its first event; if the server had already
+-- started it when it built the history, the history holds its prompt (and
+-- whatever was saved) too, and the turn would show twice. h.seq is the
+-- server's event seq at that moment: every thread:turn_start in the log with
+-- seq <= h.seq is such a turn. The history is cut at the first of them -- its
+-- prompt, matched by text when this client sent it, else counted back over
+-- the user messages -- and the live log shows the rest. A history built
+-- before the turn started (no such event) is returned whole.
+function M.history_trim(h, log)
+  if type(h) ~= "table" or not num(h.seq) or type(h.items) ~= "table" then return h, false end
+  local started, prompt = 0, nil
+  for _, e in ipairs(type(log) == "table" and log or {}) do
+    if type(e) == "table" then
+      if e.event == "thread:turn_start" and num(e.seq) and e.seq <= h.seq then started = started + 1 end
+      if e.event == "local:prompt" and not prompt and type(e.data) == "table" then prompt = str(e.data.text) end
+    end
+  end
+  if started == 0 then return h, false end
+  -- the user messages (by message index), newest last
+  local users, seen = {}, {}
+  for _, it in ipairs(h.items) do
+    if type(it) == "table" and it.kind == "user" and num(it.index) and not seen[it.index] then
+      seen[it.index] = true
+      users[#users + 1] = it
+    end
+  end
+  if #users == 0 then return h, false end
+  local cut
+  if prompt then
+    -- the newest of the last `started` user messages that is this prompt
+    for i = #users, math.max(1, #users - started + 1), -1 do
+      if users[i].text == prompt or users[i].text == prompt:gsub("^%[plan%] ", "") then cut = users[i].index; break end
+    end
+    if not cut then return h, false end   -- not stored yet: nothing doubled
+  else
+    cut = users[math.max(1, #users - started + 1)].index
+  end
+  local out = {}
+  for k, v in pairs(h) do out[k] = v end
+  out.items = {}
+  for _, it in ipairs(h.items) do
+    if not (type(it) == "table" and num(it.index) and it.index >= cut) then out.items[#out.items + 1] = it end
+  end
+  return out, true
+end
+
 function M.history_lines(h, turns)
   local out = {}
   local function push(text, kind)

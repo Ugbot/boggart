@@ -266,5 +266,49 @@ do
   ck(table.concat(trow.badges, ' '):find('>_', 1, true) ~= nil, 'a row with a terminal shows >_')
 end
 
+-- BMUX-238 (4): a prompt sent while the stored history loads. The history,
+-- built after the server started that turn (seq 12 <= h.seq 14), holds its
+-- prompt; the live log shows the turn too. The turn shows once.
+do
+  local h = { seq = 14, first = 1, last = 4, total = 4, items = {
+    { index = 1, kind = 'user', text = 'first' }, { index = 2, kind = 'text', text = 'done first' },
+    { index = 3, kind = 'user', text = 'second' }, { index = 4, kind = 'text', text = 'partial' } } }
+  local log = { { event = 'thread:turn_queued', seq = 11 }, { event = 'thread:turn_start', seq = 12 },
+    { event = 'local:prompt', data = { text = 'second' } }, { event = 'turn:text', seq = 13, data = { text = 'partial' } } }
+  local function count(lines, text)
+    local n = 0
+    for _, l in ipairs(lines) do if l.text == text then n = n + 1 end end
+    return n
+  end
+  local th, trimmed = View.history_trim(h, log)
+  eq(trimmed, true, 'a turn started before the history was built is trimmed from it')
+  local all = View.history_lines(th)
+  for _, l in ipairs(View.turn_lines(log)) do all[#all + 1] = l end
+  eq(count(all, '> second'), 1, 'the raced prompt shows once')
+  eq(count(all, '> first'), 1, 'the earlier turn stays in the history')
+  eq(#h.items, 4, 'the stored history object is not changed')
+  -- the history was built before the turn started: nothing to cut
+  local h2 = { seq = 10, items = h.items }
+  local _, t2 = View.history_trim(h2, log)
+  eq(t2, false, 'a history older than the turn is shown whole')
+  -- started, but the prompt is not stored yet (another text is newest)
+  local h3 = { seq = 14, items = { h.items[1], h.items[2] } }
+  local r3, t3 = View.history_trim(h3, log)
+  eq(t3, false, 'a prompt not in the history yet cuts nothing')
+  eq(#r3.items, 2, '... all of it shown')
+  -- the same text sent before: only the newest matching message is cut
+  local h4 = { seq = 14, items = { { index = 1, kind = 'user', text = 'again' }, { index = 2, kind = 'text', text = 'x' },
+    { index = 3, kind = 'user', text = 'again' } } }
+  local r4 = View.history_trim(h4, { { event = 'thread:turn_start', seq = 13 }, { event = 'local:prompt', data = { text = 'again' } } })
+  eq(#r4.items, 2, 'an earlier identical prompt is kept')
+  -- a turn another client started (no local prompt): counted back
+  local r5, t5 = View.history_trim(h, { { event = 'thread:turn_start', seq = 12 } })
+  eq(t5, true, 'a turn from another client is trimmed by count')
+  eq(#r5.items, 2, '... from its prompt on')
+  -- no seq (an older serve): unchanged
+  local _, t6 = View.history_trim({ items = h.items }, log)
+  eq(t6, false, 'a history without seq is shown whole')
+end
+
 if fails > 0 then io.write('bmux_threadview: ', fails, ' failure(s)\n'); os.exit(1) end
 io.write('bmux_threadview: ok\n')
