@@ -196,6 +196,8 @@ function UI:event(e)
   elseif name == 'thread:op_failed' then self:note(tostring(d.kind or 'op') .. ' failed: ' .. tostring(d.error or d.code or ''))
   elseif name == 'thread:cleaned' then self:note('Cleaned up landed thread (' .. tostring(r.landed and r.landed.how or '') .. ')')
   elseif name == 'thread:landed' then self:note('Landed: ' .. tostring(d.branch or '') .. ' (' .. tostring(d.how or '') .. ')')
+  elseif name == 'thread:setup_done' then self:note('Bootstrap done' .. (type(r.setup) == 'table' and (': setup ' .. tostring(r.setup.state)) or ''))
+  elseif name == 'thread:setup_failed' then self:note('Setup failed; see ' .. tostring(type(r.setup) == 'table' and r.setup.log or 'setup.log'))
   elseif name == 'thread:approval_expired' then self:note('Approval expired: ' .. tostring(d.reason or ''))
   end
   self:dirty()

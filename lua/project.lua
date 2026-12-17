@@ -311,6 +311,13 @@ function M.write_manifest(name)
   table.sort(skills)
 
   local doc = { name = name, roots = relative_roots(p.roots), skills = skills }
+  -- keys this function does not own (the "worktree" bootstrap block, an
+  -- overlay's settings) survive a rewrite
+  local old = bog.util.read_file(path)
+  local okd, prev = pcall(bog.json.decode, old or "")
+  if okd and type(prev) == "table" then
+    for k, v in pairs(prev) do if doc[k] == nil then doc[k] = v end end
+  end
   sys.mkdir_p(path:gsub("/[^/]+$", ""))
   local f = io.open(path, "w")
   if not f then return nil, "cannot write " .. path end

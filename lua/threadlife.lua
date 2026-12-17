@@ -1,8 +1,9 @@
--- threadlife.lua -- the end of a managed thread's life: how it goes away
--- once the work has landed (lifecycle and gc, BMUX-151). Safe removal itself
--- is threadstore.remove (BMUX-139); everything here deletes through it, so
--- the same refusals (in_use, outside, dirty, unpushed) and the final
--- checkpoint apply to every path.
+-- threadlife.lua -- the ends of a managed thread's life: how its worktree is
+-- made ready to work in (bootstrap, BMUX-152) and how it goes away once the
+-- work has landed (lifecycle and gc, BMUX-151). Safe removal itself is
+-- threadstore.remove (BMUX-139); everything here deletes through it, so the
+-- same refusals (in_use, outside, dirty, unpushed) and the final checkpoint
+-- apply to every path.
 --
 -- What may be deleted, ever: a worktree under $BOGGART_HOME/worktrees, the
 -- thread's own branch, and refs under refs/boggart/<id>/. Nothing else.
@@ -18,13 +19,44 @@
 --            the caller passes gh=true
 -- A branch with no commits past its base never counts as landed.
 --
+-- ---- bootstrap -------------------------------------------------------------
+-- The SOURCE checkout's .boggart/project.json may carry a "worktree" object:
+--   copy         ["<path or dir/glob*>", ...] ignored files from the source
+--                checkout copied into each new worktree (.env, local config).
+--                Relative paths only; a symlink whose target leaves the
+--                source checkout is never followed; an existing file in the
+--                worktree is never overwritten.
+--   setup        "<shell command>" run once in the worktree.
+--   setup_timeout seconds (default 1800)
+--   ccache       true: setup runs with CCACHE_BASEDIR=<worktree>,
+--                CCACHE_NOHASHDIR and CMAKE_<LANG>_COMPILER_LAUNCHER=ccache,
+--                so a second thread's compile hits the first one's cache.
+-- Build trees are never copied between checkouts (BMUX-239). A copied tree
+-- keeps the dependency records of the tree it came from: CMake's Makefile
+-- depfiles and Ninja's .ninja_deps name the source checkout's headers by
+-- absolute path, so a header edited in the thread does not rebuild the
+-- objects that include it, and the build is silently stale. Every thread
+-- configures its own build directory and its own dependency tracking; what
+-- is reused is the compiler's output through ccache, which keys each object
+-- on the content of the source and every header it reads, so a reused
+-- object is never stale. A "build_seed" key is ignored and reported.
+-- The copy step runs inside create_worktree (it is small and synchronous).
+-- The setup runs as an operation (run_bootstrap) because a build may take
+-- minutes. setup is a command from a file in the repo, so it only runs
+-- once a person has said yes: either for this run (confirmed) or remembered
+-- for this repo and this exact command (trust, keyed by its sha256). An
+-- untrusted setup is reported, never run (lua/project.lua: a repo that could
+-- add executable behaviour by being cloned has taken a decision away from you).
 local json = require("json")
 local uv = require("uv")
 local M = {}
 
 M.GC_OLDER_THAN_DAYS = 7
+M.SETUP_TIMEOUT = 1800
 M.GH_TIMEOUT = 30
 M.FETCH_TIMEOUT = 60
+M.COPY_MAX_BYTES = 256 * 1024 * 1024
+M.COPY_MAX_FILES = 10000
 
 local function TS() return require("threadstore") end
 local function proc() return require("proc") end
@@ -288,6 +320,269 @@ function M.gc(opts)
   emit("threads:gc", { dry_run = dry, cleaned = #rep.cleaned, removed = #rep.removed, kept = #rep.kept,
     disk_before_kb = rep.disk_before_kb, disk_after_kb = rep.disk_after_kb })
   return rep
+end
+
+-- ---- bootstrap ---------------------------------------------------------------
+function M.config(repo)
+  if type(repo) ~= "string" then return nil end
+  local data = bog.util and bog.util.read_file and bog.util.read_file(repo .. "/.boggart/project.json")
+  if not data then
+    local f = io.open(repo .. "/.boggart/project.json", "rb")
+    if not f then return nil end
+    data = f:read("a"); f:close()
+  end
+  local ok, doc = pcall(json.decode, data)
+  if not ok or type(doc) ~= "table" or type(doc.worktree) ~= "table" then return nil end
+  return doc.worktree
+end
+
+local function safe_rel(rel)
+  if type(rel) ~= "string" or rel == "" or rel:sub(1, 1) == "/" or rel:find("\\", 1, true) then return nil end
+  for part in rel:gmatch("[^/]+") do
+    if part == ".." then return nil end
+  end
+  return (rel:gsub("/+$", ""):gsub("^%./", ""))
+end
+
+local function inside(root, path)
+  return path == root or path:sub(1, #root + 1) == root .. "/"
+end
+
+-- dst_parent(wt_real, dst) -> parent dir | nil, why. The parent directory of a
+-- destination file, created if missing, refused when any existing component of
+-- it resolves outside the worktree (a tracked or planted symlink such as
+-- `cfg -> /elsewhere`). Checked before mkdir_p, so nothing is created out
+-- there, and again after it.
+local function dst_parent(wt_real, dst)
+  local parent = dst:match("^(.*)/[^/]+$")
+  if not parent or not wt_real then return nil, "worktree is missing" end
+  local p = parent
+  while p and p ~= "" and not uv.fs_lstat(p) do p = p:match("^(.*)/[^/]+$") end
+  local real = p and p ~= "" and uv.fs_realpath(p)
+  if not real or not inside(wt_real, real) then return nil, "destination leaves the worktree through a symlink" end
+  if not sys.stat(parent) then sys.mkdir_p(parent) end
+  real = uv.fs_realpath(parent)
+  if not real or not inside(wt_real, real) then return nil, "destination leaves the worktree through a symlink" end
+  return real
+end
+
+-- Copy one source path into the worktree. The source must resolve inside the
+-- source checkout through every component, not only the last (`link/id_rsa`
+-- with `link -> /elsewhere` is refused), and the destination must resolve
+-- inside the worktree.
+local function copy_path(src_root, dst_root, rel, acc)
+  local src = src_root .. "/" .. rel
+  local st = uv.fs_lstat(src)
+  if not st then acc.skipped[#acc.skipped + 1] = { path = rel, why = "missing" }; return end
+  local real = uv.fs_realpath(src)
+  if not real then acc.skipped[#acc.skipped + 1] = { path = rel, why = "dangling symlink" }; return end
+  if not inside(src_root, real) then
+    acc.skipped[#acc.skipped + 1] = { path = rel, why = "symlink leaves the source checkout" }
+    return
+  end
+  if st.type == "link" or real ~= src then
+    st = uv.fs_stat(real)
+    src = real
+    if not st then acc.skipped[#acc.skipped + 1] = { path = rel, why = "dangling symlink" }; return end
+  end
+  local dst = dst_root .. "/" .. rel
+  if st.type == "directory" then
+    local h = uv.fs_scandir(src)
+    while h do
+      local name = uv.fs_scandir_next(h)
+      if not name then break end
+      if name ~= ".git" then copy_path(src_root, dst_root, rel .. "/" .. name, acc) end
+    end
+    return
+  end
+  if st.type ~= "file" then acc.skipped[#acc.skipped + 1] = { path = rel, why = "not a regular file" }; return end
+  if uv.fs_lstat(dst) then acc.skipped[#acc.skipped + 1] = { path = rel, why = "exists in the worktree" }; return end
+  if acc.files >= M.COPY_MAX_FILES or acc.bytes + st.size > M.COPY_MAX_BYTES then
+    acc.skipped[#acc.skipped + 1] = { path = rel, why = "copy limit reached" }; return
+  end
+  local parent, why = dst_parent(acc.wt_real, dst)
+  if not parent then acc.skipped[#acc.skipped + 1] = { path = rel, why = why }; return end
+  local ok, e = uv.fs_copyfile(src, parent .. "/" .. dst:match("([^/]+)$"), { excl = true, ficlone = true })
+  if not ok then acc.skipped[#acc.skipped + 1] = { path = rel, why = tostring(e) }; return end
+  acc.files, acc.bytes = acc.files + 1, acc.bytes + st.size
+  acc.copied[#acc.copied + 1] = rel
+end
+
+-- Expand a trailing-component glob (`config/*.json`) against the source.
+local function expand(src_root, rel)
+  if not rel:find("[*?]") then return { rel } end
+  local dir, pat = rel:match("^(.*)/([^/]+)$")
+  if not dir then dir, pat = "", rel end
+  if dir:find("[*?]") then return {} end
+  local lpat = "^" .. pat:gsub("[%^%$%(%)%%%.%[%]%+%-]", "%%%0"):gsub("%*", ".*"):gsub("%?", ".") .. "$"
+  local out = {}
+  local h = uv.fs_scandir(dir == "" and src_root or (src_root .. "/" .. dir))
+  while h do
+    local name = uv.fs_scandir_next(h)
+    if not name then break end
+    if name:match(lpat) then out[#out + 1] = (dir == "" and name) or (dir .. "/" .. name) end
+  end
+  table.sort(out)
+  return out
+end
+
+-- copy_ignored(src_repo, worktree, list) -> {copied={rel...}, skipped={{path,why}...}}
+function M.copy_ignored(src_repo, worktree, list)
+  local acc = { copied = {}, skipped = {}, files = 0, bytes = 0, wt_real = uv.fs_realpath(worktree) }
+  local src_root = TS().canon(src_repo)
+  for _, entry in ipairs(type(list) == "table" and list or {}) do
+    local rel = safe_rel(entry)
+    if not rel then
+      acc.skipped[#acc.skipped + 1] = { path = tostring(entry), why = "not a relative path inside the repo" }
+    else
+      for _, r in ipairs(expand(src_root, rel)) do copy_path(src_root, worktree, r, acc) end
+    end
+  end
+  return { copied = acc.copied, skipped = acc.skipped, bytes = acc.bytes }
+end
+
+-- prepare(row) -> meta.bootstrap table | nil. The synchronous part, called by
+-- threadstore.create_worktree: ignored files copied, what is left recorded.
+function M.prepare(row)
+  local cfg = M.config(row.repo)
+  if not cfg then return nil end
+  local b = { at = os.time() }
+  if cfg.copy then b.copy = M.copy_ignored(row.repo, row.cwd, cfg.copy) end
+  if cfg.build_seed ~= nil then
+    b.ignored = { build_seed = "build trees are never copied (stale dependency records); use ccache" }
+  end
+  if type(cfg.setup) == "string" then b.pending = true end
+  if type(cfg.setup) == "string" then
+    b.setup = { state = M.trusted(row.repo, cfg.setup) and "trusted" or "untrusted", cmd = cfg.setup }
+  end
+  return b
+end
+
+-- ---- trust ---------------------------------------------------------------------
+local function digest(s)
+  local okh, h = pcall(require, "hash_c")
+  if okh and type(h) == "table" and h.sha256 then return h.sha256(s) end
+  return tostring(#s) .. ":" .. s
+end
+local function trust_key(repo) return "threads.setup_trust:" .. TS().canon(repo) end
+
+function M.trusted(repo, cmd)
+  local ok, v = pcall(bog.store.kv_get, trust_key(repo))
+  return ok and v ~= nil and v == digest(cmd)
+end
+
+function M.trust(repo, cmd)
+  return bog.store.kv_set(trust_key(repo), digest(cmd))
+end
+
+-- ---- setup ---------------------------------------------------------------------
+-- on_path(name) -> absolute path | nil
+local function on_path(name)
+  for dir in (os.getenv("PATH") or ""):gmatch("[^:]+") do
+    local p = dir .. "/" .. name
+    local st = uv.fs_stat(p)
+    if st and st.type == "file" and uv.fs_access(p, "X") then return p end
+  end
+  return nil
+end
+
+-- setup_env(row, cfg) -> env, ccache_state ("on" | "missing" | nil)
+local function setup_env(row, cfg)
+  local env = {}
+  local okuv, t = pcall(uv.os_environ)
+  if okuv and type(t) == "table" then for k, v in pairs(t) do env[k] = tostring(v) end end
+  env.BOGGART_THREAD_ID = row.id
+  env.BOGGART_SOURCE_REPO = row.repo
+  env.BOGGART_WORKTREE = row.cwd
+  -- without ccache on PATH a launcher would break the configure: the build
+  -- runs cold instead, and the result says so
+  if cfg.ccache == true and not on_path("ccache") then return env, "missing" end
+  if cfg.ccache == true then
+    env.CCACHE_BASEDIR = row.cwd
+    env.CCACHE_NOHASHDIR = "true"
+    env.CMAKE_C_COMPILER_LAUNCHER = env.CMAKE_C_COMPILER_LAUNCHER or "ccache"
+    env.CMAKE_CXX_COMPILER_LAUNCHER = env.CMAKE_CXX_COMPILER_LAUNCHER or "ccache"
+    return env, "on"
+  end
+  return env
+end
+
+function M.log_path(id) return (bog.userdir or ".") .. "/threads/" .. id .. "/setup.log" end
+
+-- run_bootstrap(id, {confirmed, trust, retry, on_done}) -> result | nil, code, why
+-- Runs setup (once). With on_done the work runs
+-- as a background scheduler actor and on_done(result | nil, code, why) gets
+-- the answer; the call returns {pending=true}. A failed setup leaves the
+-- thread in state setup_failed with the output in setup.log.
+function M.run_bootstrap(id, opts)
+  opts = opts or {}
+  local row = TS().get(id)
+  if not row then return nil, "not_found", "no thread " .. tostring(id) end
+  if not row.cwd or sys.stat(row.cwd) ~= "dir" then return nil, "conflict", "the thread has no worktree" end
+  local cfg = M.config(row.repo)
+  if not cfg then return { nothing = true } end
+  local meta = type(row.meta) == "table" and row.meta or {}
+  local b = type(meta.bootstrap) == "table" and meta.bootstrap or {}
+  local want_setup = type(cfg.setup) == "string" and cfg.setup:find("%S") ~= nil
+  local trusted = want_setup and (opts.confirmed or M.trusted(row.repo, cfg.setup))
+  if want_setup and opts.trust and opts.confirmed then M.trust(row.repo, cfg.setup) end
+  local function work()
+    local res = {}
+    if cfg.build_seed ~= nil then
+      res.ignored = { build_seed = "build trees are never copied (stale dependency records); use ccache" }
+    end
+    local ok_all = true
+    if want_setup and b.setup_done then
+      res.setup = { state = "done_before" }
+    elseif want_setup and not trusted then
+      res.setup = { state = "untrusted", cmd = cfg.setup }
+      emit("thread:setup_untrusted", { thread_id = row.id, cmd = cfg.setup })
+    elseif want_setup then
+      local log = M.log_path(row.id)
+      sys.mkdir_p(log:match("^(.*)/[^/]+$"))
+      local t0 = uv.hrtime()
+      local env, cc = setup_env(row, cfg)
+      res.ccache = cc
+      local okr, r = pcall(run, { cmd = cfg.setup, cwd = row.cwd, env = env,
+        timeout_s = tonumber(cfg.setup_timeout) or M.SETUP_TIMEOUT, out_path = log,
+        tag = "threadlife:setup:" .. row.id })
+      local secs = (uv.hrtime() - t0) / 1e9
+      local code = okr and type(r) == "table" and r.code or -1
+      local okrun = okr and type(r) == "table" and r.code == 0 and not r.timed_out
+      res.setup = { state = okrun and "ok" or "failed", code = code, secs = secs, log = log,
+        timed_out = okr and type(r) == "table" and r.timed_out or nil }
+      if not okrun then
+        ok_all = false
+        local f = io.open(log, "rb")
+        local text = f and f:read("a") or tostring(r)
+        if f then f:close() end
+        res.setup.tail = text:sub(-2000)
+      end
+      b.setup_done = true     -- runs once, pass or fail; a retry is explicit
+    end
+    b.pending, b.last = false, res
+    local cur = TS().get(row.id) or row
+    local m = type(cur.meta) == "table" and cur.meta or {}
+    m.bootstrap = b
+    local fields = { meta = m }
+    if not ok_all then fields.state = "setup_failed" end
+    TS().set(row.id, fields)
+    emit(ok_all and "thread:bootstrapped" or "thread:setup_failed", { thread_id = row.id, result = res })
+    if not ok_all then return nil, "internal", "setup failed (exit " .. tostring(res.setup.code) .. "); see "
+      .. tostring(res.setup.log) end
+    return res
+  end
+  if opts.retry then b.setup_done = nil end
+  if opts.on_done then
+    local sched = (bog and bog.sched) or require("sched")
+    sched.add("threadlife:bootstrap:" .. row.id .. ":" .. tostring(uv.hrtime()), coroutine.create(function()
+      local okw, r, c, w = pcall(work)
+      if not okw then r, c, w = nil, "internal", tostring(r) end
+      pcall(opts.on_done, r, c, w)
+    end), { background = true })
+    return { pending = true }
+  end
+  return work()
 end
 
 -- Same async shape for gc and cleanup on the serve loop.

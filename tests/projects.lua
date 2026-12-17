@@ -211,6 +211,18 @@ ok(wrote and wrote:find("tdd", 1, true), "listing the skills it expects")
 ok(wrote and not wrote:find("instructions", 1, true),
    "and NOT their bodies -- the repo never receives executable behaviour")
 
+-- keys write_manifest does not own (the thread "worktree" block, BMUX-152)
+-- survive a rewrite
+do
+  local doc0 = bog.json.decode(wrote)
+  doc0.worktree = { setup = "make", copy = { ".env" } }
+  local fw = io.open(path, "w"); fw:write(bog.json.encode(doc0)); fw:close()
+  proj.write_manifest("nightjar")
+  local again = bog.json.decode(bog.util.read_file(path))
+  ok(type(again.worktree) == "table" and again.worktree.setup == "make",
+     "a rewrite keeps the worktree block it does not own")
+end
+
 local rep = proj.reconcile_report("nightjar")
 ok(rep and rep:find("present", 1, true), "reconcile reports a satisfied manifest: " .. tostring(rep))
 

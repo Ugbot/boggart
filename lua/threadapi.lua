@@ -460,7 +460,7 @@ local function start_op(row, kind, fn)
     if res then
       o.state, o.result = "done", res
       local ev = ({ commit = "thread:committed", push = "thread:pushed", pr = "thread:pr_opened",
-        cleanup = "thread:cleaned" })[kind]
+        setup = "thread:setup_done", cleanup = "thread:cleaned" })[kind]
       bog.events.emit(ev, { thread_id = row.id, op = o.id, result = res })
     else
       o.state, o.code, o.error = "failed", c or "internal", tostring(w or c)
@@ -606,7 +606,29 @@ local function routes(C)
     refresh_dirty(row.id)
     local text = b.prompt
     local res = { api = M.API, thread = view(full), warning = warning }
-    if type(text) == "string" and text:find("%S") then
+    -- bootstrap (BMUX-152): the setup runs as the thread's first op; an
+    -- untrusted setup command is only run with {setup: true}
+    local boot = type(full.meta) == "table" and full.meta.bootstrap
+    local has_text = type(text) == "string" and text:find("%S") ~= nil
+    if type(boot) == "table" and boot.pending then
+      local st, body = start_op(full, "setup", function(on_done)
+        return require("threadlife").run_bootstrap(full.id, { confirmed = b.setup == true,
+          trust = b.trust_setup == true, on_done = function(r, c, w)
+            on_done(r, c, w)
+            -- the first prompt waits for the bootstrap, then runs (unless setup failed)
+            if has_text and r then
+              local cur = TS().get(full.id)
+              if cur then M.prompt_thread(cur, text, { approvals = b.approvals }) end
+            end
+          end })
+      end)
+      local okj, decoded = pcall(json.decode, body)
+      if st == 202 and okj then
+        res.setup = decoded.op
+        if has_text then res.turn_deferred = true; has_text = false end
+      end
+    end
+    if has_text then
       local st, body = M.prompt_thread(full, text, { approvals = b.approvals })
       local okj, decoded = pcall(json.decode, body)
       if st == 202 and okj then res.turn = decoded.turn
@@ -614,7 +636,8 @@ local function routes(C)
       res.thread = view(TS().get(row.id))
     end
     return ok(res, 201)
-  end, "open a thread: {repo|project, title|task, base?, branch?, model?, prompt?} -> managed worktree on a new branch")
+  end, "open a thread: {repo|project, title|task, base?, branch?, model?, prompt?, setup?, trust_setup?} -> managed "
+    .. "worktree on a new branch; a repo bootstrap runs as its first op (`setup` in the reply)")
 
   R("GET", "/threads/([^/]+)", function(req, raw)
     local row, e1, e2, e3 = load(raw)
@@ -926,6 +949,24 @@ local function routes(C)
         confirmed = b.confirm == true, on_done = on_done })
     end)
   end, "push the thread's branch and open a pull request with gh: {title?, body?, base?, remote?, confirm?} -> 202 {op}")
+
+  R("POST", "/threads/([^/]+)/setup", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    local life = require("threadlife")
+    local cfg = life.config(row.repo)
+    if not cfg then return err(404, "not_found", "the repo's .boggart/project.json has no worktree block") end
+    if type(cfg.setup) == "string" and not b.confirm and not life.trusted(row.repo, cfg.setup) then
+      return err(428, "confirm_required", "run the repo's setup command in the worktree? " .. cfg.setup,
+        { cmd = cfg.setup })
+    end
+    return start_op(row, "setup", function(on_done)
+      return life.run_bootstrap(row.id, { confirmed = b.confirm == true, trust = b.trust == true,
+        retry = b.retry == true, on_done = on_done })
+    end)
+  end, "run the repo's setup command once: {confirm?, trust?, retry?} -> 202 {op}")
 
   R("POST", "/threads/([^/]+)/cleanup", function(req, raw)
     local row, e1, e2, e3 = load(raw)

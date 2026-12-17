@@ -143,11 +143,12 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | method | path | body / query | success |
 |---|---|---|---|
 | GET | `/threads` | `?view=active\|all\|archived\|settled\|removed&repo=&state=&limit=` | 200 `{api, threads:[thread]}` |
-| POST | `/threads` | `{repo\|project, title?, task?, base?, branch?, model?, prompt?, approvals?}` | 201 `{api, thread, warning?, turn?, turn_error?}` |
+| POST | `/threads` | `{repo\|project, title?, task?, base?, branch?, model?, prompt?, approvals?, setup?, trust_setup?}` | 201 `{api, thread, warning?, turn?, turn_error?, setup?, turn_deferred?}` |
 | GET | `/threads/:id` | | 200 `{api, thread}` |
 | PATCH | `/threads/:id` | `{title?, pinned?, settled?, archived?}` | 200 `{api, thread}` |
 | DELETE | `/threads/:id` | `?discard=1&force=1&delete_branch=1` | 200 `{api, thread, checkpoint, branch_deleted}` (state `removed`) |
 | POST | `/threads/:id/cleanup` | `{gh?, fetch?, discard?, dry_run?}` | 202 `{accepted, op}`; the op fails `conflict` unless the thread landed |
+| POST | `/threads/:id/setup` | `{confirm?, trust?, retry?}` | 202 `{accepted, op}`; 428 for an untrusted setup command |
 | POST | `/threads/gc` | `{older_than_days?, dry_run?, gh?, fetch?, discard?, orphans?}` | 202 `{accepted, op}` |
 | GET | `/threads/gc/:op` | | 200 `{api, op}` (the gc report in `op.result`) |
 | POST | `/threads/:id/prompt` | `{text, approvals?}` | 202 `{accepted, id, turn, thread_id}` |
@@ -431,6 +432,62 @@ deleted only with `orphans: true` (never one git still has registered).
 `dry_run: true` changes nothing. The report has `cleaned`, `removed`, `kept`
 (with why), `refs_collapsed`, `pruned`, `orphans` and `disk_before_kb` /
 `disk_after_kb` for `$BOGGART_HOME/worktrees`.
+
+### Worktree bootstrap (BMUX-152)
+
+The source checkout's `.boggart/project.json` may carry a `worktree` block:
+
+```json
+{ "worktree": {
+    "copy": [".env", "config/local/*.json"],
+    "setup": "cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build",
+    "setup_timeout": 1800,
+    "ccache": true } }
+```
+
+`copy` runs while the thread is created: each listed path (a trailing glob is
+allowed, directories copy recursively) is copied from the source checkout into
+the worktree. Only relative paths inside the repo. The source must resolve
+inside the source checkout through every path component (`link/id_rsa` with
+`link` pointing outside is skipped, not only a link in the last component),
+and the destination's parent must resolve inside the worktree (a tracked
+`cfg -> /elsewhere` link in the worktree is not written through); a file the
+worktree already has is never overwritten. What was copied and skipped is in
+`meta.bootstrap.copy`.
+
+`setup` runs as the thread's first op (`setup` in the POST reply; a `prompt`
+given with the POST waits for it, `turn_deferred: true`). It is a command from
+a file in the repo, so it runs only after a person has said yes: `setup: true`
+on the POST or `confirm: true` on `POST /threads/:id/setup` for this run, plus
+`trust` to remember the yes for this repo and this exact command (stored as its
+sha256; a changed command asks again). Until then the op reports
+`setup: {state: "untrusted"}` and nothing runs. Setup runs once in the worktree,
+bounded by `setup_timeout`, with `BOGGART_THREAD_ID`, `BOGGART_SOURCE_REPO` and
+`BOGGART_WORKTREE` set. Output goes to `$BOGGART_HOME/threads/<id>/setup.log`;
+a failure puts the thread in state `setup_failed` and the op's error names the
+exit code. `retry: true` runs it again.
+
+**Builds are reused through the compiler cache, never by copying a build
+tree.** A build directory copied from another checkout keeps that checkout's
+dependency records: CMake's Makefile depfiles and Ninja's `.ninja_deps` name
+its headers by absolute path, so a header edited in the thread would not
+rebuild the objects that include it (BMUX-239). Each thread therefore
+configures its own build directory. With `ccache: true` (and `ccache` on
+`PATH`) the setup runs with `CCACHE_BASEDIR=<worktree>`, `CCACHE_NOHASHDIR`
+and `CMAKE_<LANG>_COMPILER_LAUNCHER=ccache`: paths inside the worktree are
+hashed relative to it, so the second thread's compiles are served from the
+first one's cache, and ccache keys every object on the source and each header
+it reads, so a reused object is never stale. The op result says
+`ccache: "on"`, or `"missing"` when ccache is not installed (the build then
+runs cold). A `build_seed` key from older manifests is ignored and reported
+under `ignored`.
+
+Measured on Boggart itself (Release, Ninja, `-j6`, two cold/warm pairs on
+one machine): the build step falls from 64-76 s to 42-47 s (890 of 890
+compiles served from the cache), but `cmake` configure (84-115 s: dependency
+downloads and sub-project configures) is not cached, so a whole bootstrap
+went from about 165 s to 130-157 s. ccache does not shorten configure or the
+ncurses autotools build.
 
 ## Events
 

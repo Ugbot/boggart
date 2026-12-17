@@ -48,7 +48,8 @@ commands:
                             --repo PATH, --state S, --limit N)
   new | open                open a thread on its own worktree and branch
                             (--repo PATH (default: .), --project NAME, --title T,
-                            --base REF, --branch NAME, --model ID, --prompt TEXT)
+                            --base REF, --branch NAME, --model ID, --prompt TEXT,
+                            --setup: run the repo's setup command, --trust-setup)
   show <id>                 one thread, with its recent turns
   prompt <id> [text|-]      run a turn and stream it until it ends
                             (text from the arguments, or stdin with - or a pipe)
@@ -80,6 +81,9 @@ commands:
   gc                        clean up landed threads and job worktrees idle for
                             --older-than DAYS (default 7); --dry-run, --fetch,
                             --orphans (delete unclaimed dirs under worktrees/)
+  setup <id>                run the repo's setup command (worktree.setup)
+                            (--yes to run it, --trust to remember the yes,
+                            --retry after a failure)
   pr <id>                   push the branch and open a pull request with gh
                             (--title T, --body B|- (stdin), --base REF,
                             --remote R; --yes as for commit)
@@ -110,7 +114,8 @@ local VALUE = { view = true, repo = true, state = true, limit = true, project = 
   body = true, ["older-than"] = true }
 local FLAG = { json = true, stat = true, ["local"] = true, yes = true, y = true,
   detach = true, discard = true, help = true, h = true, force = true, ["delete-branch"] = true,
-  ["dry-run"] = true, orphans = true, fetch = true }
+  ["dry-run"] = true, orphans = true, fetch = true, setup = true, ["trust-setup"] = true, trust = true,
+  retry = true }
 
 function M.parse(args)
   local o, pos = {}, {}
@@ -731,9 +736,28 @@ function C.new(ctx, pos)
     if repo:sub(1, 1) ~= "/" then repo = (uv.cwd() .. "/" .. repo):gsub("/%.$", "") end
     b.repo = repo
   end
+  if o.setup then b.setup = true end
+  if o["trust-setup"] then b.setup, b.trust_setup = true, true end
   local body, code = api(ctx, "POST", "/threads", b, 201)
   if not body then return code end
   local t = body.thread
+  if type(body.setup) == "table" and body.setup.id and not o.detach then
+    if not o.json then errw("bootstrapping " .. t.id .. " (setup)...\n") end
+    local op, c2 = wait_op(ctx, body.setup,
+      function(x) return "/threads/" .. esc(t.id) .. "/ops/" .. esc(x.id) end, "setup")
+    if not op then return c2 end
+    body.setup = op
+    if op.state ~= "done" then
+      if not o.json then errw("boggart thread: setup failed: " .. tostring(op.error) .. "\n") end
+      if o.json then emit_json(body) end
+      return M.EXIT.failed
+    end
+    local r = type(op.result) == "table" and op.result or {}
+    if not o.json and type(r.setup) == "table" and r.setup.state == "untrusted" then
+      errw("setup not run (untrusted): " .. tostring(r.setup.cmd) .. "\n  boggart thread setup "
+        .. t.id .. " --yes [--trust] runs it\n")
+    end
+  end
   if o.prompt and o.prompt:find("%S") then
     if o.json then emit_json(body) else
       out(t.id .. "\n")
@@ -1088,6 +1112,30 @@ function C.gc(ctx, pos)
   out(string.format("worktrees: %s KiB before, %s KiB after; refs collapsed: %d\n", tostring(r.disk_before_kb),
     tostring(r.disk_after_kb), r.refs_collapsed or 0))
   return 0
+end
+
+function C.setup(ctx, pos)
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local o = ctx.o
+  local op, code, refused = post_and_wait(ctx, "/threads/" .. esc(id) .. "/setup",
+    { confirm = o.yes or nil, trust = o.trust or nil, retry = o.retry or nil },
+    function(x) return "/threads/" .. esc(id) .. "/ops/" .. esc(x.id) end, "setup")
+  if not op then
+    if type(refused) == "table" and refused.code == "confirm_required" and not o.json then
+      errw("  run again with --yes once a person has said yes (--trust remembers it for this repo)\n")
+    end
+    return code
+  end
+  if o.json then emit_json({ op = op })
+  elseif op.state == "done" then
+    local r = type(op.result) == "table" and op.result or {}
+    local st = type(r.setup) == "table" and r.setup or {}
+    out(string.format("%s bootstrapped: setup %s%s\n", id, tostring(st.state or "none"),
+      st.secs and string.format(" in %.1fs", st.secs) or ""))
+  else
+    errw("boggart thread: setup failed: " .. tostring(op.error) .. "\n")
+  end
+  return op.state == "done" and 0 or M.EXIT.failed
 end
 
 -- pr: POST /threads/:id/pr, which pushes the branch and runs `gh pr create`

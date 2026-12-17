@@ -22,7 +22,8 @@ local json = require("json")
 local uv = require("uv")
 local M = {}
 
-M.STATES = { "draft", "running", "idle", "waiting", "done", "archived", "removed", "landed" }
+M.STATES = { "draft", "running", "idle", "waiting", "done", "archived", "removed", "landed",
+  "setup_failed" }
 local VALID_STATE = {}
 for _, s in ipairs(M.STATES) do VALID_STATE[s] = true end
 
@@ -406,6 +407,20 @@ function M.create_worktree(o)
   if not okt then return rollback("turn-0 record: " .. tostring(terr)) end
 
   if proj and proj.attach_root then pcall(proj.attach_root, path) end
+  -- bootstrap, the synchronous part (BMUX-152): ignored files the source
+  -- checkout's .boggart/project.json lists are copied in; the build seed and
+  -- the setup command are left for threadlife.run_bootstrap.
+  if o.bootstrap ~= false then
+    local okl, life = pcall(require, "threadlife")
+    if okl and type(life) == "table" then
+      local okb, b = pcall(life.prepare, { id = id, repo = repo, cwd = path })
+      if okb and type(b) == "table" then
+        pcall(M.set, id, { meta = { bootstrap = b } })
+      elseif not okb and bog.log then
+        bog.log("threadstore: bootstrap copy failed: " .. tostring(b))
+      end
+    end
+  end
   if warn and bog.events and bog.events.emit then
     pcall(bog.events.emit, "thread:warning", { id = id, warning = warn })
   end

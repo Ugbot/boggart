@@ -56,7 +56,7 @@ and `list` do not print `?`.
 | command | route(s) | notes |
 |---|---|---|
 | `list` | `GET /threads` | `--view active\|all\|archived\|settled\|removed` (`all` is every thread but removed ones), `--repo`, `--state`, `--limit`. `*` marks an active turn, `?` a pending ask |
-| `new` / `open [title]` | `POST /threads` | `--repo PATH` (default `.`), `--project NAME`, `--title`, `--base`, `--branch`, `--model`. Prints the id. `--prompt TEXT` also runs the first turn |
+| `new` / `open [title]` | `POST /threads` | `--repo PATH` (default `.`), `--project NAME`, `--title`, `--base`, `--branch`, `--model`. Prints the id. `--prompt TEXT` also runs the first turn. When the repo has a `worktree.setup` it runs first: `--setup` says yes for this run, `--trust-setup` also remembers it |
 | `show <id>` | `GET /threads/:id` | with recent turns |
 | `prompt <id> [text\|-]` | `POST /threads/:id/prompt` + `GET /threads/:id/events` | streams the turn until it ends. The text comes from the arguments, or from stdin with `-` or a pipe |
 | `cancel <id>` | `POST /threads/:id/cancel` | |
@@ -74,6 +74,7 @@ and `list` do not print `?`.
 | `remove <id>` (`rm`) | `DELETE /threads/:id` | Final checkpoint at `refs/boggart/<id>/final` first. `--discard` throws away uncommitted changes, `--force` also commits no remote has, `--delete-branch` drops the branch (kept by default). Refused while another process drives the thread |
 | `cleanup <id>` | `POST /threads/:id/cleanup` | Once the branch landed (merged, cherry-picked, or PR merged per gh): worktree, branch and per-turn refs go, one archive ref stays. `--dry-run`, `--fetch`, `--discard` |
 | `gc` | `POST /threads/gc` | Landed threads cleaned up, job worktrees idle `--older-than DAYS` (default 7) removed, `git worktree prune`; prints disk use before and after. `--dry-run`, `--fetch`, `--orphans` |
+| `setup <id>` | `POST /threads/:id/setup` | Run the repo's setup command once (`.boggart/project.json` `worktree`). `--yes` runs an untrusted command, `--trust` remembers the yes, `--retry` after a failure |
 | `pr <id>` | `POST /threads/:id/pr` + `GET .../ops/:op` | pushes the branch and runs `gh pr create` in the serve (`BOGGART_GH` names another binary). `--title T`, `--body B` (`--body -` reads it from stdin), `--base REF`, `--remote R`; the serve's defaults otherwise. Waits for the op and prints the URL. `--yes` as for commit |
 
 `boggart threads` is an alias for `boggart thread`. Every word after the verb

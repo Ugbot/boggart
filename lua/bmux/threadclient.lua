@@ -109,6 +109,9 @@ end
 function Client:cleanup(id, callback)
   if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/cleanup', {}, callback) end
 end
+function Client:setup(id, confirm, callback)
+  if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/setup', { confirm = confirm or nil }, callback) end
+end
 function Client:gc(fields, callback) return self:request('POST', '/threads/gc', fields or {}, callback) end
 function Client:gc_op(op, callback)
   return self:request('GET', '/threads/gc/' .. tostring(op):gsub('[^%w_]', ''), nil, callback)

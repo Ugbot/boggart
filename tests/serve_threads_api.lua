@@ -159,7 +159,8 @@ local result_ok, err = xpcall(function()
     "GET /threads/([^/]+)/turns/(%d+)/diff", "GET /threads/([^/]+)/files/(.+)",
     "GET /threads/([^/]+)/approvals", "POST /threads/([^/]+)/approvals/([^/]+)",
     "POST /threads/([^/]+)/commit", "POST /threads/([^/]+)/push", "GET /threads/events",
-    "POST /threads/gc", "GET /threads/gc/([%w_]+)", "POST /threads/([^/]+)/cleanup" }
+    "POST /threads/gc", "GET /threads/gc/([%w_]+)", "POST /threads/([^/]+)/cleanup",
+    "POST /threads/([^/]+)/setup" }
   local have = {}
   for _, r in ipairs(type(b) == "table" and b.routes or {}) do have[r.method .. " " .. r.path] = true end
   for _, n in ipairs(need) do ck(have[n], "/routes lists " .. n) end
@@ -462,6 +463,26 @@ local result_ok, err = xpcall(function()
   ck(gop.state == "done" and gop.result.dry_run == true and type(gop.result.disk_before_kb) == "number",
     "gc --dry-run reports, with disk use: " .. oneline(json.encode(gop.result)))
   eq((http("POST", "/threads/gc", { older_than_days = -1 })), 400, "a negative age -> 400")
+  eq((http("POST", "/threads/" .. A.id .. "/setup", {})), 404, "setup without a worktree block -> 404")
+
+  -- ---- BMUX-152: the repo's setup is the thread's first op, run only after a yes ---------
+  sys.mkdir_p(repo .. "/.boggart")
+  write_file(repo .. "/.boggart/project.json", '{"worktree":{"setup":"echo built > setup.out"}}')
+  sh(G .. "add .boggart/project.json && " .. G .. "commit -q -m bootstrap")
+  s, b = http("POST", "/threads", { repo = repo, title = "boot work", base = "main" })
+  local Bt = type(b) == "table" and b.thread or {}
+  ck(s == 201 and type(b.setup) == "table" and b.setup.id, "a repo with a setup gets a setup op: " .. oneline(json.encode(b)))
+  local sop = op_wait("/threads/" .. tostring(Bt.id) .. "/ops/" .. tostring(type(b.setup) == "table" and b.setup.id))
+  ck(sop.state == "done" and type(sop.result) == "table" and sop.result.setup.state == "untrusted",
+    "without a yes the setup is not run: " .. oneline(json.encode(sop)))
+  eq(read_file((Bt.cwd or "") .. "/setup.out"), nil, "... nothing ran")
+  eq((http("POST", "/threads/" .. tostring(Bt.id) .. "/setup", {})), 428, "POST setup without confirm -> 428")
+  s, b = http("POST", "/threads/" .. tostring(Bt.id) .. "/setup", { confirm = true })
+  eq(s, 202, "POST setup with confirm is an op")
+  sop = op_wait("/threads/" .. tostring(Bt.id) .. "/ops/" .. tostring(type(b) == "table" and b.op and b.op.id))
+  ck(sop.state == "done" and type(sop.result) == "table" and sop.result.setup.state == "ok",
+    "a confirmed setup runs: " .. oneline(json.encode(sop)))
+  eq(read_file((Bt.cwd or "") .. "/setup.out"), "built\n", "... in the worktree")
 
   -- ---- restart ------------------------------------------------------------------------------
   local old_epoch = (select(2, http("GET", "/threads/events/log")) or {}).epoch
