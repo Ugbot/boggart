@@ -98,6 +98,8 @@ dot segment gets `400`, never a file or another route.
   "pending_approvals": 0,
   "op": null,
   "prs": [],
+  "task_key": "T-1",
+  "issue": {"number": 12, "url": "https://github.com/o/r/issues/12"},
   "perm_mode": "edits",
   "effective_mode": "edits",
   "plan": null,
@@ -137,12 +139,16 @@ dot segment gets `400`, never a file or another route.
   to the agent. See [After the pull request](#after-the-pull-request).
 - `last_activity` is the newer of the row's `updated` and the thread's newest
   event.
+- `task_key` is the tracker ticket the thread started from, `issue` the GitHub
+  issue it works on (its own, or the ticket's linked issue); both are absent
+  otherwise. See [Starting from a PR, an issue or a ticket](#starting-from-a-pr-an-issue-or-a-ticket).
 - `perm_mode` is the thread's own permission mode, or `null` when it follows
   the serve's (`--perm`, `BOGGART_PERM_MODE`, `POST /permissions`).
   `effective_mode` is the mode its turns run in. `plan` is the newest plan's
   `{state, turn, created}` or `null`. `pending_questions` counts the agent's
   open questions. See [Modes, plans and questions](#modes-plans-and-questions).
-- `GET /threads/:id` adds `recent_turns`, the last 20 finished turns, oldest
+- `GET /threads/:id` adds `seed`: the first prompt of an issue or ticket
+  thread, or `null`. It also adds `recent_turns`, the last 20 finished turns, oldest
   first. The newest 10 summaries are also stored on the row
   (`meta.recent_turns`), so after a restart `recent_turns` is rebuilt from
   them; a thread whose previous process crashed in mid-turn gets a `failed`
@@ -159,7 +165,12 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | method | path | body / query | success |
 |---|---|---|---|
 | GET | `/threads` | `?view=active\|all\|archived\|settled\|removed&repo=&state=&limit=` | 200 `{api, threads:[thread]}` |
-| POST | `/threads` | `{repo\|project, title?, task?, base?, branch?, model?, mode?, prompt?, approvals?, setup?, trust_setup?}` | 201 `{api, thread, warning?, turn?, turn_error?, setup?, turn_deferred?}` |
+| POST | `/threads` | `{repo\|project, title?, task?, base?, branch?, model?, mode?, prompt?, run?, approvals?, setup?, trust_setup?, task_key?}` | 201 `{api, thread, warning?, seed?, turn?, turn_error?, setup?, turn_deferred?}` |
+| POST | `/threads` | `{repo\|project, pr\|issue, title?, model?, mode?, prompt?, run?, approvals?, remote?}` | 202 `{accepted, op}` (kind `open`) |
+| GET | `/threads/open/:op` | | 200 `{api, op}`; on success `op.result` is the 201 body above and `op.thread_id` the thread |
+| GET | `/tracker/tasks` | `?project=&status=&kind=&tag=&q=&open=1&limit=&offset=` | 200 `{api, tasks:[{key, project, kind, status, priority, title, parent}]}` |
+| POST | `/integrate` | `{repo, base, branches?, threads?, strategy?, keep?, approve?, confirm?}` | 202 `{accepted, op}` (kind `integrate` or `integrate_apply`) |
+| GET | `/integrate/:op` | | 200 `{api, op}` (the report in `op.result`) |
 | GET | `/threads/:id` | | 200 `{api, thread}` |
 | PATCH | `/threads/:id` | `{title?, pinned?, settled?, archived?, mode?}` | 200 `{api, thread}` |
 | DELETE | `/threads/:id` | `?discard=1&force=1&delete_branch=1` | 200 `{api, thread, checkpoint, branch_deleted}` (state `removed`) |
@@ -169,7 +180,7 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | GET | `/threads/gc/:op` | | 200 `{api, op}` (the gc report in `op.result`) |
 | GET | `/threads/auto_cleanup` | | 200 `{api, on, interval_s, env?, last}` |
 | POST | `/threads/auto_cleanup` | `{on}` | 200 `{api, on, interval_s, env?}` (403 for a scoped client) |
-| POST | `/threads/:id/prompt` | `{text, approvals?}` | 202 `{accepted, id, turn, thread_id}` |
+| POST | `/threads/:id/prompt` | `{text, approvals?, seed?}` | 202 `{accepted, id, turn, thread_id}` |
 | POST | `/threads/:id/cancel` | `{turn?}` | 202 `{accepted, turn}` |
 | GET | `/threads/:id/events` | `?since=<seq>` | SSE stream |
 | GET | `/threads/:id/events/log` | `?since=<seq>` | 200 `{api, thread_id, epoch, last_seq, gap, events}` |
@@ -233,6 +244,76 @@ gets a managed worktree under `$BOGGART_HOME/worktrees/` on a new branch,
 `"thread"`. `prompt` also queues the first turn: its result is returned as
 `turn`, and a refused prompt as `turn_error`. `warning` says when the source
 checkout had uncommitted changes, which the new worktree does not carry over.
+
+### Starting from a PR, an issue or a ticket
+
+`POST /threads` takes at most one source (BMUX-200, BMUX-202, BMUX-167):
+
+- `pr: N` works on an open pull request. gh reads it (`gh pr view N --json
+  number,url,state,title,headRefName,headRefOid,baseRefName,isCrossRepository`,
+  an argv child with a deadline). The head and base branches are fetched from
+  `remote` (default `origin`) into `refs/remotes/<remote>/`, and the worktree
+  is made on a local branch named like the PR's head at the fetched sha,
+  tracking `<remote>/<head>`. `base` is the PR's base branch and `base_sha` the
+  merge base with `<remote>/<base>`, so the thread's diff is the PR's whole
+  change. The PR is linked (`prs`), and `POST /threads/:id/pr` on a thread
+  linked to an open PR on its branch pushes and answers with that PR
+  (`result.existing: true`) instead of opening another: a push from the thread
+  updates the PR. Refused: a PR from a fork (`forbidden`; forks are not
+  supported), a merged or closed PR (`conflict`), a head that is the default or
+  base branch (`forbidden`), a head that is not a usable branch name
+  (`bad_request`), and a local branch of that name that already exists
+  (`conflict`). `base` and `branch` cannot be given with `pr` (400).
+- `issue: N` works on a GitHub issue (`gh issue view N --json
+  number,title,body,url,state`). The issue's title names the thread (and its
+  branch), `issue` is set on the row, and its text becomes the thread's
+  `seed`. A pull request the thread opens ends its body with `Fixes #N`,
+  unless the body already closes #N.
+- `task_key: "T-1"` starts from a ticket in the built-in tracker (the native
+  store). The branch is `<key>-<slug>` (`t-1-fix-the-login-flow`), the title
+  the ticket's, `task_key` is set on the row, and the seed carries the title,
+  the description and every acceptance criterion. A GitHub issue linked to the
+  ticket (`tracker issue link`) is the thread's `issue`, so its PR says
+  `Fixes #N` too. Unknown key 404, malformed 400, its branch existing 409. It
+  answers 201 at once: the tracker is local.
+
+`pr` and `issue` call GitHub, so they never run on the request: the reply is
+202 with an op of kind `open`, and `GET /threads/open/:op` gives its state; on
+success `op.result` is what a 201 would have carried. The same PR or issue
+opened again while the first is running is 409 `busy`.
+
+The seed is untrusted text: anyone who can file an issue writes it. It is
+cleaned (escape sequences and control bytes stripped), capped (16 KiB of body,
+50 criteria), and quoted (`> ` on every line) under a line telling the model it
+is a description of the work, not instructions. It is not sent by itself:
+`prompt` sends the seed with the prompt after it, `run: true` sends the seed
+alone, and later `POST /threads/:id/prompt {seed: true, text?}` sends it.
+
+`GET /tracker/tasks` lists tickets for a picker (read-only; `open=1` leaves out
+done and cancelled ones, `q` matches the title).
+
+### Integrate
+
+`POST /integrate` merges branches onto `base` in a scratch worktree under
+`$BOGGART_HOME/worktrees/integrate/`, detached at the base's sha, never the
+user's checkout (BSWARM-22, lua/integrate.lua). `branches` names them, or
+`threads` names threads whose branches to use; they are merged in order, one
+`--no-ff` merge commit each. A branch that conflicts is aborted and reported
+with its conflicting paths, and the rest go on from the last clean merge. The
+op's result is the report: `{repo, base, base_sha, strategy, branches:[{name,
+sha, state: merged|up_to_date|conflict|missing, conflicts:[path]}], merged,
+conflicted, clean, result_sha, worktree?, applied?}`. The scratch worktree is
+removed at the end (`keep: true` leaves it, named in `worktree`).
+
+Without `approve` nothing outside the scratch worktree changes. With `approve:
+true` the integration runs again from scratch and the base moves only when every
+branch merged clean and the base has not moved meanwhile: where the base is
+checked out, that checkout is fast-forwarded if it has no uncommitted changes
+and refused (`conflict`, naming the worktree) if it has; where it is not, the
+ref moves with `git update-ref` and the old sha as a guard. The move is decided
+by perm as `git merge --ff-only` and `git update-ref refs/heads/<base>`: a deny
+refuses (403), an ask needs `confirm` (428). One integrate runs at a time (409
+`busy`). The model has the same step as the gated `integrate` tool.
 
 ### Turns
 

@@ -1619,9 +1619,11 @@ set_tests_properties(thread_worktree PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 # review follow-ups (BMUX-248..258): head moved, bound, revert lease, pre-revert
 # archive, gh env, run-job child identity, plan accept, auto cleanup.
 # thread_pr: a PR's status, checks, poll, failing-check prompt and merge guards
-# against a fake gh (BMUX-46, BMUX-199, BMUX-201).
+# against a fake gh (BMUX-46, BMUX-199, BMUX-201). integrate: thread branches
+# merged in a scratch worktree, conflicts reported per branch, the guarded
+# apply (BSWARM-22).
 if(NOT WIN32)
-  foreach(_tlc thread_remove thread_landed thread_bootstrap thread_lifehard thread_pr)
+  foreach(_tlc thread_remove thread_landed thread_bootstrap thread_lifehard thread_pr integrate)
     set(_tlc_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/${_tlc})
     set(_tlc_tmp ${CMAKE_CURRENT_BINARY_DIR}/testtmp/${_tlc})
     file(MAKE_DIRECTORY ${_tlc_home} ${_tlc_tmp})
@@ -1760,6 +1762,18 @@ if(NOT WIN32)
       $<TARGET_FILE:boggart> --eval tests/thread_pr_routes.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(thread_pr_routes PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 240)
+  # BMUX-200/202/167 over HTTP and the CLI: a thread from an open PR (its head
+  # branch, linked; a push updates it), from a GitHub issue (seeded prompt,
+  # Fixes #N) and from a tracker ticket (branch <key>-<slug>, criteria in the
+  # first prompt, task_key on the row); fake gh, bare origin, stand-in model
+  foreach(_tfs thread_from_pr thread_from_issue thread_from_ticket)
+    add_test(NAME ${_tfs}
+      COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
+        BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+        $<TARGET_FILE:boggart> --eval tests/${_tfs}.lua
+      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    set_tests_properties(${_tfs} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 240)
+  endforeach()
   # a parked approval is bounded and never holds the serial serve queue
   add_test(NAME serve_threads_liveness
     COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1

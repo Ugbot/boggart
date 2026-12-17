@@ -46,14 +46,21 @@ commands:
   list                      threads (--view active|all|archived|settled|removed,
                             where all is every thread but removed ones;
                             --repo PATH, --state S, --limit N)
-  new | open                open a thread on its own worktree and branch
+  new | open | start        open a thread on its own worktree and branch
                             (--repo PATH (default: .), --project NAME, --title T,
                             --base REF, --branch NAME, --model ID, --prompt TEXT,
                             --setup: run the repo's setup command, --trust-setup,
-                            --mode MODE)
+                            --mode MODE); start it from a source with one of
+                            --pr N (an open PR: its head branch, linked; a push
+                            updates the PR), --issue N (a GitHub issue: its text
+                            seeds the first prompt, the PR says Fixes #N),
+                            --task KEY (a tracker ticket: branch <key>-<slug>,
+                            title, description and criteria seed the prompt);
+                            --run sends the seed as the first turn (streamed)
   show <id>                 one thread, with its recent turns
   prompt <id> [text|-]      run a turn and stream it until it ends
-                            (text from the arguments, or stdin with - or a pipe)
+                            (text from the arguments, or stdin with - or a pipe;
+                            --seed sends the thread's issue or ticket seed first)
   cancel <id>               cancel the thread's active turn
   diff <id>                 the change against the thread's base
                             (--stat, --file PATH, --turn N, --max-bytes N)
@@ -119,6 +126,11 @@ commands:
   pr watch <id> on|off      send a failing check to the agent as a turn
   pr fix <id> [CHECK...]    send the failing checks (with the tail of their
                             logs) to the agent now, streamed
+  integrate BRANCH...       merge branches (or thread ids) onto --base in a
+                            scratch worktree and report conflicts per branch
+                            (--repo PATH, --keep leaves the scratch worktree);
+                            --apply moves the base when all merged clean (--yes
+                            as for commit)
   merge <id>                merge the PR with gh (--method squash|merge|rebase,
                             --yes as for commit, --force past failing or
                             pending checks, --sha the reviewed commit,
@@ -149,11 +161,12 @@ local VALUE = { view = true, repo = true, state = true, limit = true, project = 
   turn = true, ["max-bytes"] = true, message = true, m = true, remote = true,
   before = true, since = true, socket = true, url = true, token = true, approvals = true,
   body = true, ["older-than"] = true, mode = true, question = true, hunk = true, to = true,
-  line = true, side = true, method = true, sha = true }
+  line = true, side = true, method = true, sha = true, pr = true, issue = true, task = true }
 local FLAG = { json = true, stat = true, ["local"] = true, yes = true, y = true,
   detach = true, discard = true, help = true, h = true, force = true, ["delete-branch"] = true,
   ["dry-run"] = true, orphans = true, fetch = true, setup = true, ["trust-setup"] = true, trust = true,
-  retry = true, send = true, ["files-only"] = true, cached = true, cleanup = true }
+  retry = true, send = true, ["files-only"] = true, cached = true, cleanup = true, run = true, seed = true,
+  apply = true, keep = true }
 
 function M.parse(args)
   local o, pos = {}, {}
@@ -795,7 +808,7 @@ local function approvals_mode(ctx)
   return "park"
 end
 
-local function run_prompt(ctx, id, text)
+local function run_prompt(ctx, id, text, seed)
   local o = ctx.o
   local mode = approvals_mode(ctx)
   if not mode then errw("boggart thread: --approvals must be park or headless\n"); return M.EXIT.usage end
@@ -805,13 +818,15 @@ local function run_prompt(ctx, id, text)
       errw("boggart thread: --detach needs a running serve (the turn would end with this process)\n")
       return M.EXIT.usage
     end
-    local body, code = api(ctx, "POST", "/threads/" .. esc(id) .. "/prompt", { text = text, approvals = mode }, 202)
+    local body, code = api(ctx, "POST", "/threads/" .. esc(id) .. "/prompt", { text = text, approvals = mode,
+      seed = seed }, 202)
     if not body then return code end
     if o.json then emit_json(body) else out(body.id .. "\n") end
     return 0
   end
   local turn, code, interrupted = follow_turn(ctx, id, function()
-    local body, c = api(ctx, "POST", "/threads/" .. esc(id) .. "/prompt", { text = text, approvals = mode }, 202)
+    local body, c = api(ctx, "POST", "/threads/" .. esc(id) .. "/prompt", { text = text, approvals = mode,
+      seed = seed }, 202)
     if not body then return nil, c end
     return body.turn
   end)
@@ -821,6 +836,11 @@ end
 
 function C.prompt(ctx, pos)
   local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  if ctx.o.seed then
+    local parts = {}
+    for i = 2, #pos do parts[#parts + 1] = pos[i] end
+    return run_prompt(ctx, id, #parts > 0 and table.concat(parts, " ") or nil, true)
+  end
   local text = prompt_text(ctx, pos, 2)
   if not text:find("%S") then errw("boggart thread prompt: no prompt text\n"); return M.EXIT.usage end
   return run_prompt(ctx, id, text)
@@ -903,6 +923,19 @@ end
 function C.new(ctx, pos)
   local o = ctx.o
   local b = { title = o.title or pos[1], base = o.base, branch = o.branch, model = o.model, mode = o.mode }
+  for _, k in ipairs({ "pr", "issue" }) do
+    if o[k] then
+      local n = math.tointeger(tonumber((tostring(o[k]):gsub("^#", ""))))
+      if not n or n < 1 then errw("boggart thread: --" .. k .. " takes a number\n"); return M.EXIT.usage end
+      b[k] = n
+    end
+  end
+  if o.task then b.task_key = o.task end
+  if (b.pr and 1 or 0) + (b.issue and 1 or 0) + (b.task_key and 1 or 0) > 1 then
+    errw("boggart thread: one of --pr, --issue or --task\n"); return M.EXIT.usage
+  end
+  -- the seed runs as the first turn with --run (streamed below, not here)
+  local run_seed = o.run and (b.issue or b.task_key) and true or false
   if o.project then b.project = o.project
   else
     local repo = o.repo or "."
@@ -911,8 +944,27 @@ function C.new(ctx, pos)
   end
   if o.setup then b.setup = true end
   if o["trust-setup"] then b.setup, b.trust_setup = true, true end
-  local body, code = api(ctx, "POST", "/threads", b, 201)
-  if not body then return code end
+  local body, code
+  if b.pr or b.issue then
+    -- gh and git fetch run in the serve: an op, waited for here
+    local dec, c1 = api(ctx, "POST", "/threads", b, 202)
+    if not dec then return c1 end
+    if not o.json then errw("opening a thread from " .. (b.pr and ("PR #" .. b.pr) or ("issue #" .. b.issue)) .. "...\n") end
+    local op, c2 = wait_op(ctx, dec.op, function(x) return "/threads/open/" .. esc(x.id) end, "open")
+    if not op then return c2 end
+    if op.state ~= "done" then
+      if o.json then emit_json({ op = op }) else
+        errw("boggart thread: " .. tostring(op.error) .. (isnull(op.code) and "" or (" (" .. tostring(op.code) .. ")")) .. "\n")
+      end
+      local codes = { forbidden = M.EXIT.refused, conflict = M.EXIT.conflict, not_found = M.EXIT.not_found,
+        bad_request = M.EXIT.usage }
+      return codes[op.code] or M.EXIT.failed
+    end
+    body = op.result
+  else
+    body, code = api(ctx, "POST", "/threads", b, 201)
+    if not body then return code end
+  end
   local t = body.thread
   if type(body.setup) == "table" and body.setup.id and not o.detach then
     if not o.json then errw("bootstrapping " .. t.id .. " (setup)...\n") end
@@ -931,21 +983,27 @@ function C.new(ctx, pos)
         .. t.id .. " --yes [--trust] runs it\n")
     end
   end
-  if o.prompt and o.prompt:find("%S") then
+  local seeded = not isnull(body.seed) and type(body.seed) == "string"
+  if (o.prompt and o.prompt:find("%S")) or (run_seed and seeded) then
     if o.json then emit_json(body) else
       out(t.id .. "\n")
       if body.warning then errw("warning: " .. tostring(body.warning) .. "\n") end
     end
-    return run_prompt(ctx, t.id, o.prompt)
+    return run_prompt(ctx, t.id, o.prompt, seeded or nil)
   end
   if o.json then emit_json(body) else
     out(t.id .. "\n")
     errw(string.format("opened %s on %s in %s\n", t.id, tostring(t.branch), tostring(t.cwd)))
+    local prs = type(t.prs) == "table" and t.prs or {}
+    if #prs > 0 then errw("linked " .. tostring(prs[#prs].url) .. "\n") end
+    if type(t.issue) == "table" and t.issue.number then errw("for issue #" .. tostring(t.issue.number) .. "\n") end
+    if seeded then errw("seeded; `boggart thread prompt " .. t.id .. " --seed` sends it\n") end
     if body.warning then errw("warning: " .. tostring(body.warning) .. "\n") end
   end
   return 0
 end
 C.open = C.new
+C.start = C.new
 
 function C.cancel(ctx, pos)
   local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
@@ -1611,6 +1669,70 @@ function C.pr(ctx, pos)
   local body = o.body
   if body == "-" then body = io.read("a") or "" end
   return run_op(ctx, id, "pr", { title = o.title, body = body, base = o.base, remote = o.remote })
+end
+
+-- integrate BRANCH|THREAD... --base B [--repo P] [--apply] [--keep] (BSWARM-22)
+function C.integrate(ctx, pos)
+  local o = ctx.o
+  if #pos == 0 then errw("boggart thread integrate: name the branches (or thread ids) to merge\n"); return M.EXIT.usage end
+  if not o.base then errw("boggart thread integrate: --base BRANCH is required\n"); return M.EXIT.usage end
+  local repo = o.repo or "."
+  if repo:sub(1, 1) ~= "/" then repo = (uv.cwd() .. "/" .. repo):gsub("/%.$", "") end
+  local b = { repo = repo, base = o.base, branches = {}, threads = {}, approve = o.apply or nil,
+    confirm = (o.apply and o.yes) or nil, keep = o.keep or nil }
+  for _, n in ipairs(pos) do
+    if n:match("^t_[2-7a-z]+$") then b.threads[#b.threads + 1] = n else b.branches[#b.branches + 1] = n end
+  end
+  if #b.threads == 0 then b.threads = nil end
+  if #b.branches == 0 then b.branches = nil end
+  local status, dec = ctx.conn:call("POST", "/integrate", b)
+  if not status then return unreachable(ctx, dec) end
+  if status == 428 and not o.yes and interactive() and not o.json then
+    if confirm_prompt(tostring(dec.error or "integrate needs confirmation")) then
+      b.confirm = true
+      status, dec = ctx.conn:call("POST", "/integrate", b)
+      if not status then return unreachable(ctx, dec) end
+    end
+  end
+  if status ~= 202 then
+    if status == 428 and not o.json then
+      errw("boggart thread: " .. tostring(dec.error) .. "\n  run again with --yes once a person has said yes\n")
+      return M.EXIT.refused
+    end
+    return refusal(ctx, status, dec)
+  end
+  local op, c2 = wait_op(ctx, dec.op, function(x) return "/integrate/" .. esc(x.id) end, "integrate")
+  if not op then return c2 end
+  local r = type(op.result) == "table" and op.result or nil
+  if o.json then emit_json({ op = op })
+  else
+    for _, e in ipairs(r and type(r.branches) == "table" and r.branches or {}) do
+      local conf = type(e.conflicts) == "table" and #e.conflicts > 0 and (": " .. table.concat(e.conflicts, ", ")) or ""
+      out(string.format("%-10s %s%s\n", tostring(e.state), tostring(e.name), conf))
+    end
+    if r and not isnull(r.worktree) and r.worktree then out("scratch worktree kept: " .. tostring(r.worktree) .. "\n") end
+    if op.state == "done" then
+      if type(r.applied) == "table" then
+        out(string.format("%s moved %s -> %s (%s)\n", tostring(r.base), tostring(r.applied.from):sub(1, 12),
+          tostring(r.applied.to):sub(1, 12), tostring(r.applied.how)))
+      elseif r.clean and r.merged and r.merged > 0 then
+        out(string.format("clean: %d branch%s would merge into %s (--apply to move it)\n", r.merged,
+          r.merged == 1 and "" or "es", tostring(r.base)))
+      elseif not r.clean then
+        out("conflicts: not every branch merges into " .. tostring(r.base) .. "\n")
+      else
+        out(tostring(r.note or "nothing to integrate") .. "\n")
+      end
+    else
+      errw("boggart thread: integrate refused: " .. tostring(op.error) .. "\n")
+    end
+  end
+  if op.state ~= "done" then
+    return (op.code == "conflict" and M.EXIT.conflict) or ((op.code == "forbidden" or op.code == "confirm_required")
+      and M.EXIT.refused) or (op.code == "not_found" and M.EXIT.not_found)
+      or (op.code == "bad_request" and M.EXIT.usage) or M.EXIT.failed
+  end
+  return (r and r.clean) and 0 or M.EXIT.conflict
 end
 
 -- merge: POST /threads/:id/merge (BMUX-201); confirm as commit (428 -> --yes)

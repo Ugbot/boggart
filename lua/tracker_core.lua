@@ -907,6 +907,24 @@ function M.query_tasks(a)
     .. table.concat(where, " AND ") .. " ORDER BY t.project, t.seq LIMIT ? OFFSET ?", vals), limit
 end
 
+-- thread_task(key) -> {key, title, description, status, criteria = {text...},
+-- issue = {number, url, repo}?} | nil, why: what a thread started from a
+-- ticket needs (BMUX-167). The native store only; read-only.
+function M.thread_task(key)
+  local okd, why = M.ensure_schema()
+  if not okd then return nil, why end
+  local t = task_row(key)
+  if not t then return nil, "no ticket " .. tostring(key) end
+  local crit = {}
+  for _, c in ipairs(q("SELECT text FROM trk_criteria WHERE task_id = ? ORDER BY id", { t.id })) do
+    crit[#crit + 1] = c.text
+  end
+  local link = issue_link(t)
+  return { key = t.key, title = t.title, description = t.description or "", status = t.status,
+    kind = t.kind, criteria = crit,
+    issue = link and { number = math.tointeger(link.number), url = link.url, repo = link.repo } or nil }
+end
+
 local function render_tree(project, parent_id, depth, out, budget)
   local rows = parent_id and q("SELECT * FROM trk_tasks WHERE parent_id = ? ORDER BY sort_order", { parent_id })
     or q("SELECT * FROM trk_tasks WHERE project = ? AND parent_id IS NULL ORDER BY sort_order", { project })

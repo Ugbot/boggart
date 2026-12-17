@@ -57,8 +57,11 @@ and `list` do not print `?`.
 |---|---|---|
 | `list` | `GET /threads` | `--view active\|all\|archived\|settled\|removed` (`all` is every thread but removed ones), `--repo`, `--state`, `--limit`. `*` marks an active turn, `?` a pending ask |
 | `new` / `open [title]` | `POST /threads` | `--repo PATH` (default `.`), `--project NAME`, `--title`, `--base`, `--branch`, `--model`. Prints the id. `--prompt TEXT` also runs the first turn. When the repo has a `worktree.setup` it runs first: `--setup` says yes for this run, `--trust-setup` also remembers it |
+| `start` (same as `new`) `--pr N` | `POST /threads {pr}` + `GET /threads/open/:op` | a thread on open PR N's head branch, fetched at its head and linked: a later `pr` (or `push`) updates that PR. Refused for a fork (exit 4), a merged or closed PR, or an existing local branch of that name (exit 5) |
+| `start --issue N` | `POST /threads {issue}` + `GET /threads/open/:op` | a thread named after GitHub issue N; the issue (quoted, as data) is its seed prompt and its PR says `Fixes #N`. `--run` sends the seed as the first turn, streamed; `--prompt TEXT` sends it with TEXT after it |
+| `start --task KEY` | `POST /threads {task_key}` | a thread from tracker ticket KEY on branch `<key>-<slug>`; the seed is the title, description and criteria. `--run` and `--prompt` as for `--issue` |
 | `show <id>` | `GET /threads/:id` | with recent turns |
-| `prompt <id> [text\|-]` | `POST /threads/:id/prompt` + `GET /threads/:id/events` | streams the turn until it ends. The text comes from the arguments, or from stdin with `-` or a pipe |
+| `prompt <id> [text\|-]` | `POST /threads/:id/prompt` + `GET /threads/:id/events` | streams the turn until it ends. The text comes from the arguments, or from stdin with `-` or a pipe. `--seed` sends the thread's issue or ticket seed, with any text after it |
 | `cancel <id>` | `POST /threads/:id/cancel` | |
 | `diff <id>` | `GET /threads/:id/diff` | `--stat`, `--file PATH` (`/files/<path>`), `--turn N` (`/turns/:n/diff`), `--max-bytes N` |
 | `mode <id> [MODE]` | `GET`/`POST /threads/:id/mode` | shows the thread's mode (`serve (smart)` when it follows the serve), or sets it: `auto`, `edits`, `smart`, `manual`, `chat`, `plan`, or `process` to follow the serve. `new --mode MODE` opens a thread in one |
@@ -81,6 +84,7 @@ and `list` do not print `?`.
 | `cleanup <id>` | `POST /threads/:id/cleanup` | Once the branch landed (merged, cherry-picked, or PR merged per gh): worktree, branch and per-turn refs go, one archive ref stays. `--dry-run`, `--fetch`, `--discard` |
 | `gc` | `POST /threads/gc` | Landed threads cleaned up, job worktrees idle `--older-than DAYS` (default 7) removed, `git worktree prune`; prints disk use before and after. `--dry-run`, `--fetch`, `--orphans` |
 | `setup <id>` | `POST /threads/:id/setup` | Run the repo's setup command once (`.boggart/project.json` `worktree`). `--yes` runs an untrusted command, `--trust` remembers the yes, `--retry` after a failure |
+| `integrate BRANCH...` | `POST /integrate` + `GET /integrate/:op` | merges the branches (thread ids name their branches) onto `--base B` in a scratch worktree and prints each one's state, conflicting paths included; `--repo PATH` (default `.`), `--keep` leaves the scratch worktree. `--apply` moves the base when everything merged clean (fast-forward where it is checked out and clean, a guarded ref update elsewhere); `--yes` as for commit. Exit 5 when a branch conflicts |
 | `pr <id>` | `POST /threads/:id/pr` + `GET .../ops/:op` | pushes the branch and runs `gh pr create` in the serve (`BOGGART_GH` names another binary). `--title T`, `--body B` (`--body -` reads it from stdin), `--base REF`, `--remote R`; the serve's defaults otherwise. Waits for the op and prints the URL. `--yes` as for commit |
 
 `boggart threads` is an alias for `boggart thread`. Every word after the verb

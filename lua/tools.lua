@@ -1964,6 +1964,41 @@ M.register("push", {
   end,
 })
 
+-- integrate (BSWARM-22): merge finished branches onto a base in a scratch
+-- worktree; the call is gated (perm.GATED.integrate), so a yes to it is the
+-- confirmation the base move needs, and a deny rule on the git commands it
+-- amounts to still refuses (lua/integrate.lua)
+M.register("integrate", {
+  description = "Integrate finished branches: merge each of `branches` onto `base` in a scratch worktree "
+    .. "(never your checkout) and report, per branch, merged, up_to_date, missing or conflict with the "
+    .. "conflicting paths; a conflicting branch is skipped and the rest go on. approve=true then moves "
+    .. "`base` to the result, only when every branch merged clean (fast-forward where it is checked out "
+    .. "and clean, else a guarded ref update). Without approve nothing outside the scratch worktree changes.",
+  effect = "write",
+  input_schema = {
+    type = "object",
+    properties = {
+      base = { type = "string", description = "the branch to integrate into, e.g. main" },
+      branches = { type = "array", items = { type = "string" }, description = "branches to merge, in order" },
+      approve = { type = "boolean", description = "move base to the result when everything merged clean" },
+      cwd = { type = "string", description = "repository directory inside the workspace (default: the project root)" },
+    },
+    required = { "base", "branches" },
+  },
+  run = function(a)
+    a = type(a) == "table" and a or {}
+    local I = require("integrate")
+    local spec = { repo = ship_cwd(a), base = a.base, branches = a.branches, approve = a.approve == true,
+      confirmed = true }
+    local r, code, why, partial = (spec.approve and I.apply or I.plan)(spec)
+    if not r then
+      return M.err(M.ERR.runtime, "integrate: %s (%s)%s", tostring(why), tostring(code),
+        partial and ("\n" .. json.encode(partial)) or "")
+    end
+    return json.encode(r)
+  end,
+})
+
 M.register("list", {
   description = "List a directory (directories are suffixed with /).",
   input_schema = {

@@ -61,6 +61,7 @@ local current                 -- id of the bound thread, or nil
 local busy = false            -- a turn is in flight (set by the serve loop)
 
 local function ts() return require("threadstore") end
+local git_out                 -- defined with the ship verbs below; open uses it
 
 local function emit(name, data)
   if bog and bog.events and bog.events.emit then pcall(bog.events.emit, name, data) end
@@ -96,6 +97,9 @@ function M.public(row)
     perm_mode = type(row.meta) == "table" and row.meta.perm_mode or nil,
     perm_mode_source = type(row.meta) == "table" and row.meta.perm_mode ~= nil
       and row.meta.perm_mode_source or nil,
+    task_key = type(row.meta) == "table" and row.meta.task_key or nil,
+    issue = type(row.meta) == "table" and type(row.meta.issue) == "table"
+      and { number = row.meta.issue.number, url = row.meta.issue.url } or nil,
     created = row.created, updated = row.updated,
     current = row.id == current or nil,
   }
@@ -127,19 +131,108 @@ function M.list(filter)
   return out
 end
 
--- open{repo, title?, base?, branch?, model?, perm_mode?} -> public row, warning
--- | nil, code, why. A managed thread: worktree + branch + row + turn-0
--- checkpoint, all or nothing (threadstore.create_worktree). It is not bound;
--- bind it to run turns in it. Its permission mode is perm_mode, else the
--- repository's .boggart/project.json `perm_mode`, else none: it follows the
--- process (lua/threadmode.lua, BMUX-194).
+-- open{repo, title?, base?, branch?, model?, perm_mode?, pr? | issue? | task_key?}
+--   -> public row, warning | nil, code, why
+-- A managed thread: worktree + branch + row + turn-0 checkpoint, all or
+-- nothing (threadstore.create_worktree). It is not bound; bind it to run turns
+-- in it. Its permission mode is perm_mode, else the repository's
+-- .boggart/project.json `perm_mode`, else none: it follows the process
+-- (lua/threadmode.lua, BMUX-194).
+--
+-- At most one source (lua/threadsource.lua):
+--   pr = N        work on an open pull request (BMUX-200): the worktree is on
+--                 the PR's head branch, fetched from the remote at its head
+--                 sha; base_sha is the merge base with origin/<base>, so the
+--                 diff is the PR's whole change; the PR is linked, and a push
+--                 updates it. Refused: a PR from a fork, a merged or closed
+--                 PR, a head that is the default branch, a local branch of
+--                 that name (conflict). Needs a coroutine (gh and git fetch
+--                 are network calls): run it in an actor.
+--   issue = N     a GitHub issue (BMUX-202): its title names the thread, its
+--                 text seeds the first prompt (meta.seed_prompt), and the PR
+--                 the thread opens says "Fixes #N". Needs a coroutine.
+--   task_key = K  a tracker ticket (BMUX-167): branch <key>-<slug>, first
+--                 prompt from the title, description and criteria, meta.task_key;
+--                 a GitHub issue linked to the ticket gives "Fixes #N".
 function M.open(o)
   o = o or {}
   if type(o.repo) ~= "string" or o.repo == "" then return nil, "bad_request", "repo required" end
   if sys.stat(o.repo) ~= "dir" then return nil, "not_found", "no directory " .. o.repo end
+  local nsrc = (o.pr ~= nil and 1 or 0) + (o.issue ~= nil and 1 or 0) + (o.task_key ~= nil and 1 or 0)
+  if nsrc > 1 then return nil, "bad_request", "a thread starts from one of pr, issue or task_key" end
   local TM = require("threadmode")
   if o.perm_mode ~= nil and not require("perm").valid_mode(o.perm_mode, true) then
     return nil, "bad_request", "unknown mode " .. tostring(o.perm_mode)
+  end
+  if (o.pr ~= nil or o.issue ~= nil) and not coroutine.isyieldable() and uv.loop_mode() ~= nil then
+    return nil, "internal", "threadops.open from a pull request or issue runs gh: call it from an actor"
+  end
+  local S = require("threadsource")
+  local spec = { repo = o.repo, title = o.title, base = o.base, branch = o.branch, model = o.model }
+  local meta, after = {}, nil
+  if o.pr ~= nil then
+    if o.base ~= nil or o.branch ~= nil then
+      return nil, "bad_request", "a pull request thread takes the PR's head and base; drop base and branch"
+    end
+    local remote = o.remote or "origin"
+    if type(remote) ~= "string" or not remote:match("^[%w][%w._-]*$") or #remote > 128 then
+      return nil, "bad_request", "remote must be a remote name"
+    end
+    local info, c, w = S.pr_info(o.repo, o.pr)
+    if not info then return nil, c == "gh_failed" and "internal" or c, w end
+    if info.cross then
+      return nil, "forbidden", "pull request #" .. info.number .. " comes from a fork; forks are not supported"
+    end
+    if info.state ~= "OPEN" then
+      return nil, "conflict", "pull request #" .. info.number .. " is " .. info.state:lower()
+    end
+    local head, hw = S.valid_branch(info.head)
+    if not head then return nil, "bad_request", "pull request #" .. info.number .. ": head " .. tostring(hw) end
+    local basename, bw = S.valid_branch(info.base)
+    if not basename then return nil, "bad_request", "pull request #" .. info.number .. ": base " .. tostring(bw) end
+    local def = M.default_branch(o.repo, remote)
+    if head == def or head == "main" or head == "master" or head == basename then
+      return nil, "forbidden", "pull request #" .. info.number .. " has the protected branch " .. head .. " as its head"
+    end
+    if not git_out(o.repo, { "remote", "get-url", remote }) then return nil, "not_found", "no remote " .. remote end
+    local rhead, rbase = "refs/remotes/" .. remote .. "/" .. head, "refs/remotes/" .. remote .. "/" .. basename
+    local out, code = require("ship").run_git(o.repo, { "fetch", "--no-tags", "--quiet", remote,
+      "+refs/heads/" .. head .. ":" .. rhead, "+refs/heads/" .. basename .. ":" .. rbase },
+      M.PUSH_TIMEOUT, { tag = "threadops:open:" .. tostring(info.number) })
+    if out == nil or code ~= 0 then
+      return nil, "internal", "git fetch " .. remote .. " " .. head .. ": "
+        .. S.clean(tostring(out or code), 500)
+    end
+    local sha = git_out(o.repo, { "rev-parse", "--verify", "--quiet", rhead .. "^{commit}" })
+    if not sha or not sha:match("^%x+$") then return nil, "internal", "the fetched head " .. rhead .. " does not resolve" end
+    local mb = git_out(o.repo, { "merge-base", sha, rbase })
+    if not mb or not mb:match("^%x+$") then
+      return nil, "conflict", "pull request #" .. info.number .. ": " .. head .. " shares no history with " .. basename
+    end
+    spec.branch, spec.base = head, sha
+    spec.title = o.title or ("PR #" .. info.number .. (info.title and (": " .. info.title) or ""))
+    meta.pr_source = { number = info.number, url = info.url, head = head, base = basename, head_sha = sha }
+    after = function(row)
+      git_out(row.cwd, { "branch", "--set-upstream-to=" .. remote .. "/" .. head })
+      return { base = basename, base_sha = mb },
+        { number = info.number, url = info.url, state = "open", head = head, base = basename, at = os.time() }
+    end
+  elseif o.issue ~= nil then
+    local info, c, w = S.issue_info(o.repo, o.issue)
+    if not info then return nil, c == "gh_failed" and "internal" or c, w end
+    spec.title = o.title or info.title
+    meta.issue = { number = info.number, url = info.url, title = info.title, state = info.state:lower() }
+    meta.seed_prompt = S.issue_seed(info)
+  elseif o.task_key ~= nil then
+    local task, c, w = S.task_info(o.task_key)
+    if not task then return nil, c, w end
+    spec.title = o.title or task.title
+    spec.branch = o.branch or S.task_branch(task.key, task.title)
+    meta.task_key = task.key
+    if task.issue and task.issue.number then
+      meta.issue = { number = task.issue.number, url = task.issue.url, repo = task.issue.repo }
+    end
+    meta.seed_prompt = S.task_seed(task)
   end
   -- a mode from project.json is capped at the process mode and marked, so it
   -- only ever narrows (threadmode.project_default, hooks_for)
@@ -148,14 +241,23 @@ function M.open(o)
     mode = TM.project_default(o.repo)
     source = mode and "project" or nil
   end
-  local row, warn = ts().create_worktree{ repo = o.repo, title = o.title, base = o.base,
-    branch = o.branch, model = o.model }
+  local row, warn = ts().create_worktree(spec)
   if not row then
     warn = tostring(warn)
     local code = (warn:find("^invalid branch name:") or warn:find("^base does not resolve:")
       or warn:find("^not a git repository:")) and "bad_request"
       or (warn:find("^branch exists:") or warn:find("^path exists:")) and "conflict" or "internal"
     return nil, code, warn
+  end
+  if next(meta) ~= nil or after then
+    local fields, link = {}, nil
+    if after then fields, link = after(row) end
+    local cur = ts().get(row.id) or row
+    local m = type(cur.meta) == "table" and cur.meta or {}
+    for k, v in pairs(meta) do m[k] = v end
+    fields.meta = m
+    row = ts().set(row.id, fields) or row
+    if link then row = M.link_pr(row.id, link) or row end
   end
   if mode then row = TM.set(row.id, mode, { quiet = true, source = source }) or row end
   changed(row)
@@ -1125,7 +1227,7 @@ function M.diff(id, opts)
 end
 
 -- ---- commit and push ---------------------------------------------------------
-local function git_out(cwd, args)
+git_out = function(cwd, args)
   local out, code = require("ship").git_any(cwd, args)   -- off the loop inside an offloop actor
   if out == nil then return nil, tostring(code) end
   if code ~= 0 then return nil, (out ~= "" and out or ("git exited " .. tostring(code))) end
@@ -1435,6 +1537,27 @@ function M.pr(id, opts)
   if not git_out(row.cwd, { "remote", "get-url", remote }) then
     return nil, "not_found", "no remote " .. remote
   end
+  -- a thread already linked to an open pull request on this branch (opened
+  -- here, or a thread started from the PR, BMUX-200): the push updates that
+  -- PR, and the answer is its link; gh pr create would only refuse
+  local linked
+  for _, p in ipairs(M.prs(row)) do
+    if p.state == "open" and (p.head == nil or p.head == branch) then linked = p end
+  end
+  if linked then
+    local okg, gcode, gwhy = gate({ "git push -u " .. remote .. " " .. branch,
+      "git push " .. remote .. " " .. branch }, opts.confirmed)
+    if not okg then return nil, gcode, gwhy end
+    return run_verb(row.id, "pr", opts, function()
+      local p, perr = require("ship").push{ cwd = row.cwd, remote = remote, branch = branch,
+        thread_id = row.id, timeout_s = M.PUSH_TIMEOUT, tag = "threadops:push:" .. row.id }
+      if not p then return nil, "internal", "git push: " .. tostring(perr) end
+      emit("thread:push", { id = row.id, remote = remote, branch = branch, sha = p.pushed_sha })
+      changed(ts().get(row.id))
+      return { url = linked.url, number = linked.number, head = branch, base = linked.base, sha = p.pushed_sha,
+        existing = true }
+    end)
+  end
   local base, becode, bewhy = pr_base(row, remote, opts.base)
   if not base then return nil, becode, bewhy end
   if base == branch then return nil, "forbidden", "the head and base of a pull request must differ" end
@@ -1454,6 +1577,12 @@ function M.pr(id, opts)
     local stat = git_out(row.cwd, { "diff", "--stat", since .. "..HEAD" }) or ""
     body = (row.title and (row.title .. "\n\n") or "") .. (stat ~= "" and ("```\n" .. stat .. "\n```\n\n") or "")
       .. "Boggart-Thread: " .. row.id
+  end
+  -- a thread started from an issue (or a ticket linked to one) closes it
+  local fixes = require("threadsource").fixes_line(row.meta)
+  if fixes and not require("threadsource").closes(body, fixes:match("%d+")) then
+    if #body + #fixes + 2 > 65536 then return nil, "bad_request", "body too long" end
+    body = body:gsub("%s+$", "") .. "\n\n" .. fixes
   end
   local gh = M.gh_bin()
   local okg, gcode, gwhy = gate({ "git push -u " .. remote .. " " .. branch,

@@ -1,0 +1,173 @@
+-- serve_fixture.lua -- shared setup for the thread-source ctests over real
+-- HTTP (thread_from_pr, thread_from_issue, thread_from_ticket): a private
+-- HOME/BOGGART_HOME (0700) under a short /tmp/t15-* path, a scratch repo with a
+-- bare origin, the stand-in Messages API, a fake gh
+-- (tests/fixtures/fake_gh.sh) and `boggart serve` on TCP.
+--
+--   local F = dofile("tests/serve_fixture.lua")("thread_from_pr")
+--   F.start_serve(); local s, b = F.http("POST", "/threads", {...})
+--   F.finish(xpcall(body, debug.traceback))  -- stops everything it started
+--
+-- Exits 77 without BOGGART_TEST_BIN or a POSIX shell; 1 without python3,
+-- curl or git.
+local json = require("json")
+
+return function(name)
+  local F = { fails = 0, name = name }
+  function F.ck(ok, msg) if not ok then F.fails = F.fails + 1; io.write("  FAIL: ", msg, "\n") end; return ok end
+  function F.eq(a, b, msg) return F.ck(a == b, string.format("%s (got %s, want %s)", msg, tostring(a), tostring(b))) end
+  function F.oneline(s) return (tostring(s or ""):gsub("\n", " | "):sub(1, 600)) end
+
+  local bin = os.getenv("BOGGART_TEST_BIN")
+  F.bin = bin
+  if not (bin and bin ~= "" and package.config:sub(1, 1) == "/") then
+    io.write(name, ": skipped (needs BOGGART_TEST_BIN and a POSIX shell)\n")
+    os.exit(77)
+  end
+  local function has(cmd)
+    local p = io.popen("command -v " .. cmd .. " 2>/dev/null"); if not p then return false end
+    local s = p:read("l"); p:close(); return s ~= nil and s ~= ""
+  end
+  for _, tool in ipairs({ "python3", "curl", "git" }) do
+    if not has(tool) then io.write("FAIL ", name, ": ", tool, " is required and was not found on PATH\n"); os.exit(1) end
+  end
+
+  local function q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+  F.q = q
+  function F.write(path, s) local f = assert(io.open(path, "w")); f:write(s); f:close() end
+  function F.read(path)
+    local f = io.open(path, "r"); if not f then return nil end
+    local s = f:read("a"); f:close(); return s
+  end
+  function F.sh(cmd) local p = io.popen(cmd .. " 2>&1"); local s = p:read("a"); p:close(); return s end
+  -- stdout only, and the exit code
+  function F.shout(cmd)
+    local p = io.popen(cmd .. " 2>/dev/null; echo \"::$?\""); local s = p:read("a"); p:close()
+    local body, code = s:match("^(.-)::(%d+)%s*$")
+    return body or s, tonumber(code)
+  end
+  function F.shc(cmd)
+    local p = io.popen(cmd .. " 2>&1; echo \"::$?\""); local s = p:read("a"); p:close()
+    local body, code = s:match("^(.-)::(%d+)%s*$")
+    return body or s, tonumber(code)
+  end
+  function F.sleep(s) os.execute("sleep " .. s) end
+  function F.git(dir, args) return (F.sh("git -C " .. q(dir) .. " " .. args):gsub("%s+$", "")) end
+
+  F.cwd = (io.popen("pwd"):read("l"))
+  math.randomseed(os.time() + math.floor(os.clock() * 1e6))
+  F.root = string.format("/tmp/t15-%s-%d", name:gsub("thread_from_", "tf"), math.random(1, 1e8))
+  local root = F.root
+  sys.mkdir_p(root .. "/home"); sys.mkdir_p(root .. "/bh"); sys.mkdir_p(root .. "/gh")
+  os.execute(string.format("chmod 700 %q %q %q", root, root .. "/home", root .. "/bh"))
+  F.D = root .. "/gh"
+  F.env = string.format("env -u BOGGART_SERVE_TOKEN -u BOGGART_SERVE_URL -u BOGGART_SERVE_SOCKET HOME=%q "
+    .. "BOGGART_HOME=%q GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid "
+    .. "GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid BOGGART_HEADLESS_POLICY=deny "
+    .. "ANTHROPIC_API_KEY=test-key BOGGART_GH=%q FAKEGH_DIR=%q",
+    root .. "/home", root .. "/bh", F.cwd .. "/tests/fixtures/fake_gh.sh", F.D)
+
+  -- the scratch repository: main with one commit, pushed to a bare origin
+  F.origin, F.repo = root .. "/origin.git", root .. "/repo"
+  F.sh("git init -q --bare -b main " .. q(F.origin))
+  F.sh("git init -q -b main " .. q(F.repo))
+  F.G = "git -C " .. q(F.repo) .. " -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "
+  F.write(F.repo .. "/a.txt", "one\n")
+  F.sh(F.G .. "add -A"); F.sh(F.G .. "commit -q -m init")
+  F.sh(F.G .. "remote add origin " .. q(F.origin)); F.sh(F.G .. "push -q -u origin main")
+  F.sh(F.G .. "remote set-head origin main")
+
+  -- the stand-in model: script entries, then "done"
+  F.reqlog = root .. "/requests.jsonl"
+  function F.start_model(script)
+    F.write(root .. "/script.json", json.encode(script or { { text = "ok" } }))
+    F.srv = io.popen(string.format("python3 %q %q 150 %q",
+      F.cwd .. "/tests/fixtures/http/messages_server.py", F.reqlog, root .. "/script.json"), "r")
+    F.mport = tonumber(F.srv:read("l"))
+    F.ck(F.mport ~= nil, "stand-in server started")
+    F.env = F.env .. string.format(" ANTHROPIC_BASE_URL=http://127.0.0.1:%d", F.mport or 0)
+  end
+
+  function F.stop_serve()
+    if not F.pid then return end
+    os.execute(string.format("kill -TERM %d 2>/dev/null", F.pid))
+    local waited = 0
+    while waited < 80 and os.execute(string.format("kill -0 %d 2>/dev/null", F.pid)) do F.sleep(0.1); waited = waited + 1 end
+    os.execute(string.format("kill -KILL %d 2>/dev/null", F.pid))
+    F.pid = nil
+  end
+
+  function F.start_serve()
+    F.out = root .. "/serve.log"
+    local p = io.popen(string.format("(cd %q && exec %s %q serve --port 0 --model claude-test-local >>%q 2>&1 </dev/null) & echo $!",
+      root, F.env, bin, F.out), "r")
+    F.pid = tonumber(p:read("l")); p:close()
+    local waited = 0
+    F.base, F.token = nil, nil
+    while waited < 200 do
+      local log = F.read(F.out) or ""
+      F.base = log:match("serving on (http://127%.0%.0%.1:%d+)")
+      F.token = log:match("\ntoken: (%x+)") or log:match("^token: (%x+)")
+      if F.base and F.token then break end
+      F.sleep(0.1); waited = waited + 1
+    end
+    return F.ck(F.base and F.token, "serve came up [" .. F.oneline(F.read(F.out)) .. "]")
+  end
+
+  function F.http(method, path, body, maxt)
+    local auth = "-H " .. q("Authorization: Bearer " .. tostring(F.token))
+    local data = body ~= nil and ("-H 'content-type: application/json' --data-binary " .. q(json.encode(body))) or ""
+    local raw = F.sh(string.format("curl -s --max-time %d -X %s %s %s -w '\\n%%{http_code}' %s",
+      maxt or 10, method, auth, data, q(F.base .. path)))
+    local text, code = raw:match("^(.*)\n(%d%d%d)$")
+    local okj, dec = pcall(json.decode, text or "")
+    return tonumber(code), okj and dec or text
+  end
+
+  function F.wait_for(pred, tries)
+    for _ = 1, tries or 200 do
+      local v = pred()
+      if v then return v end
+      F.sleep(0.1)
+    end
+    return nil
+  end
+
+  -- poll an op at path(op) until it is no longer running
+  function F.wait_op(path)
+    return F.wait_for(function()
+      local s, b = F.http("GET", path)
+      return s == 200 and b.op.state ~= "running" and b.op
+    end, 300)
+  end
+
+  -- the CLI against this serve -> stdout, exit code
+  function F.cli(args)
+    return F.shout(string.format("cd %q && %s BOGGART_THREAD_OP_WAIT=60 %q thread --url %q --token %q %s </dev/null",
+      F.repo, F.env, bin, F.base, F.token, args))
+  end
+
+  -- run a Lua snippet with the serve's BOGGART_HOME (the store), e.g. to seed
+  -- the tracker before the serve starts
+  function F.eval(code)
+    local path = root .. "/eval.lua"
+    F.write(path, code)
+    return F.shc(string.format("cd %q && %s %q --eval %q </dev/null", root, F.env, bin, path))
+  end
+
+  function F.finish(result_ok, err)
+    F.stop_serve()
+    if F.mport then os.execute(string.format("curl -s --max-time 5 http://127.0.0.1:%d/quit >/dev/null 2>&1", F.mport)) end
+    if F.srv then F.srv:close() end
+    if not result_ok then F.fails = F.fails + 1; io.write("  FAIL: error: ", tostring(err), "\n") end
+    if F.fails == 0 then
+      -- worktrees live under BOGGART_HOME (inside root): one sweep removes all
+      F.sh("rm -rf " .. q(root))
+      io.write("ok  ", name, "\n")
+      os.exit(0)
+    end
+    io.write(string.format("FAIL %s: %d check(s) failed (logs in %s)\n", name, F.fails, root))
+    os.exit(1)
+  end
+  return F
+end

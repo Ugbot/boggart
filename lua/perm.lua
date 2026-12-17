@@ -10,7 +10,7 @@ local M = {}
 
 -- Tools that change the world. Read, list and the model's own helpers are not
 -- worth interrupting for under "smart".
-M.GATED = { write = true, edit = true, bash = true, commit = true, push = true }
+M.GATED = { write = true, edit = true, bash = true, commit = true, push = true, integrate = true }
 
 M.MODES = {
   { id = "auto",   label = "Autonomous",      help = "tools run without asking" },

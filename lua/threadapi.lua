@@ -103,6 +103,9 @@ local op_of = {}              -- thread id -> op in flight
 local op_seq = 0
 local diff_ops = {}          -- ids of diff ops, oldest first (capped at DIFF_OPS_KEPT)
 local gc_ops, gc_running = {}, nil   -- gc operations (not per thread)
+local open_ops, open_order = {}, {}  -- POST /threads from a PR or issue: op id -> op (BMUX-200/202)
+local opening = {}            -- "<repo>\0pr:<n>" -> op while that open runs
+local integrating             -- the integrate op running (one at a time)
 local dirty = {}              -- thread id -> {dirty, files, at}
 local dirty_job = {}          -- thread id -> true while a refresh runs
 local dirty_seq = 0
@@ -836,43 +839,31 @@ local function routes(C)
     return ok({ api = M.API, threads = arr(out) })
   end, "list threads: ?view=active|all|archived|settled|removed&repo=&state=&limit=")
 
-  R("POST", "/threads", function(req)
-    local b = body_table(req)
-    if not b then return err(400, "bad_request", "body must be a JSON object") end
-    local repo = b.repo
-    if repo == nil and b.project ~= nil then
-      if type(b.project) ~= "string" then return err(400, "bad_request", "`project` must be a name") end
-      local p = require("project").get(b.project)
-      if not p then return err(404, "not_found", "no project " .. b.project) end
-      repo = type(p.roots) == "table" and p.roots[1]
-      if not repo then return err(400, "bad_request", "project " .. b.project .. " has no roots") end
-    end
-    if type(repo) ~= "string" or repo == "" then return err(400, "bad_request", "`repo` (a path) or `project` required") end
-    if repo:sub(1, 1) ~= "/" then return err(400, "bad_request", "`repo` must be an absolute path") end
-    for _, k in ipairs({ "title", "task", "base", "branch", "model", "prompt", "mode" }) do
-      if b[k] ~= nil and type(b[k]) ~= "string" then return err(400, "bad_request", "`" .. k .. "` must be a string") end
-    end
-    if b.mode ~= nil and not require("perm").valid_mode(b.mode, true) then
-      return err(400, "bad_request", "unknown mode " .. b.mode .. " (auto, edits, smart, manual, chat or plan)")
-    end
-    local title = b.title or (b.task and b.task:sub(1, 80)) or nil
-    local row, code, why = T().open({ repo = repo, title = title, base = b.base, branch = b.branch, model = b.model,
-      perm_mode = b.mode })
-    if not row then return op_err(code, why) end
-    local warning = code
+  -- what happens once a thread exists, for every way of opening one: its
+  -- view, thread:created, the bootstrap, and the first prompt
+  local function opened(row, warning, b)
     local full = TS().get(row.id)
     -- a fresh worktree is its base: nothing changed yet (the refresh below
-    -- confirms it off the loop)
-    dirty[row.id] = { dirty = false, files = 0, at = os.time() }
-    diffsum[row.id] = { files = 0, added = 0, removed = 0, base_sha = full.base_sha or full.base,
-      merge_base = full.base_sha, at = os.time() }
+    -- confirms it off the loop); a PR thread's diff is the PR's, counted there
+    if not (type(full.meta) == "table" and full.meta.pr_source) then
+      dirty[row.id] = { dirty = false, files = 0, at = os.time() }
+      diffsum[row.id] = { files = 0, added = 0, removed = 0, base_sha = full.base_sha or full.base,
+        merge_base = full.base_sha, at = os.time() }
+    end
     bog.events.emit("thread:created", { thread_id = row.id, thread = view(full) })
     refresh_dirty(row.id)
+    local meta = type(full.meta) == "table" and full.meta or {}
+    -- the first prompt: the prompt given, after the seed of an issue or ticket
+    -- thread when there is one; the seed alone runs with {run: true}
     local text = b.prompt
-    local res = { api = M.API, thread = view(full), warning = warning }
+    local seed = type(meta.seed_prompt) == "string" and meta.seed_prompt or nil
+    if seed and ((type(text) == "string" and text:find("%S")) or b.run == true) then
+      text = seed .. ((type(text) == "string" and text:find("%S")) and ("\n\n" .. text) or "")
+    end
+    local res = { api = M.API, thread = view(full), warning = warning, seed = seed }
     -- bootstrap (BMUX-152): the setup runs as the thread's first op; an
     -- untrusted setup command is only run with {setup: true}
-    local boot = type(full.meta) == "table" and full.meta.bootstrap
+    local boot = meta.bootstrap
     local has_text = type(text) == "string" and text:find("%S") ~= nil
     if type(boot) == "table" and boot.pending then
       local st, body = start_op(full, "setup", function(on_done)
@@ -899,9 +890,177 @@ local function routes(C)
       else res.turn_error = okj and decoded or { error = body } end
       res.thread = view(TS().get(row.id))
     end
-    return ok(res, 201)
-  end, "open a thread: {repo|project, title|task, base?, branch?, model?, mode?, prompt?, setup?, trust_setup?} -> managed "
-    .. "worktree on a new branch; a repo bootstrap runs as its first op (`setup` in the reply)")
+    return res
+  end
+
+  R("POST", "/threads", function(req)
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    local repo = b.repo
+    if repo == nil and b.project ~= nil then
+      if type(b.project) ~= "string" then return err(400, "bad_request", "`project` must be a name") end
+      local p = require("project").get(b.project)
+      if not p then return err(404, "not_found", "no project " .. b.project) end
+      repo = type(p.roots) == "table" and p.roots[1]
+      if not repo then return err(400, "bad_request", "project " .. b.project .. " has no roots") end
+    end
+    if type(repo) ~= "string" or repo == "" then return err(400, "bad_request", "`repo` (a path) or `project` required") end
+    if repo:sub(1, 1) ~= "/" then return err(400, "bad_request", "`repo` must be an absolute path") end
+    for _, k in ipairs({ "title", "task", "base", "branch", "model", "prompt", "mode", "task_key", "remote" }) do
+      if b[k] ~= nil and type(b[k]) ~= "string" then return err(400, "bad_request", "`" .. k .. "` must be a string") end
+    end
+    for _, k in ipairs({ "pr", "issue" }) do
+      if b[k] ~= nil and not (type(b[k]) == "number" and math.tointeger(b[k]) and b[k] > 0) then
+        return err(400, "bad_request", "`" .. k .. "` must be a positive number")
+      end
+    end
+    if b.mode ~= nil and not require("perm").valid_mode(b.mode, true) then
+      return err(400, "bad_request", "unknown mode " .. b.mode .. " (auto, edits, smart, manual, chat or plan)")
+    end
+    local nsrc = (b.pr ~= nil and 1 or 0) + (b.issue ~= nil and 1 or 0) + (b.task_key ~= nil and 1 or 0)
+    if nsrc > 1 then return err(400, "bad_request", "a thread starts from one of `pr`, `issue` or `task_key`") end
+    if b.pr ~= nil and (b.base ~= nil or b.branch ~= nil) then
+      return err(400, "bad_request", "a pull request thread takes the PR's head and base; drop `base` and `branch`")
+    end
+    local title = b.title or (b.task and b.task:sub(1, 80)) or nil
+    local spec = { repo = repo, title = title, base = b.base, branch = b.branch, model = b.model,
+      perm_mode = b.mode, pr = b.pr and math.tointeger(b.pr), issue = b.issue and math.tointeger(b.issue),
+      task_key = b.task_key, remote = b.remote }
+    if spec.pr or spec.issue then
+      -- gh and git fetch are network calls: never on this stack. The open
+      -- runs in an actor; the reply is an op, GET /threads/open/<op> its state,
+      -- and its result the body a direct open answers with (thread, seed...).
+      local key = TS().canon(repo) .. "\0" .. (spec.pr and ("pr:" .. spec.pr) or ("issue:" .. spec.issue))
+      if opening[key] then
+        return err(409, "busy", "that thread is already being opened", { op = op_view(opening[key]) })
+      end
+      op_seq = op_seq + 1
+      local o = { id = "op_" .. op_seq, kind = "open", state = "running", started_at = os.time() }
+      open_ops[o.id], opening[key] = o, o
+      open_order[#open_order + 1] = o.id
+      while #open_order > 50 do open_ops[table.remove(open_order, 1)] = nil end
+      require("threadlife").async(function()
+        return T().open(spec)
+      end, function(row, c, w)
+        opening[key] = nil
+        o.ended_at = os.time()
+        if row then
+          o.thread_id = row.id
+          local okr, res = pcall(opened, row, c, b)
+          if okr then o.state, o.result = "done", res
+          else o.state, o.code, o.error = "failed", "internal", tostring(res) end
+        else
+          o.state, o.code, o.error = "failed", c or "internal", tostring(w or c)
+        end
+      end, "open")
+      return ok({ accepted = true, op = op_view(o) }, 202)
+    end
+    local row, code, why = T().open(spec)
+    if not row then return op_err(code, why) end
+    return ok(opened(row, code, b), 201)
+  end, "open a thread: {repo|project, title|task, base?, branch?, model?, mode?, prompt?, run?, setup?, trust_setup?} "
+    .. "-> 201, a managed worktree on a new branch; a repo bootstrap runs as its first op (`setup` in the reply). "
+    .. "{task_key} starts from a tracker ticket (branch <key>-<slug>, `seed` the first prompt; it runs with "
+    .. "prompt or run). {pr: N} works on an open pull request's head branch, {issue: N} on a GitHub issue: "
+    .. "both answer 202 {op}, GET /threads/open/<op> for the result")
+
+  R("GET", "/threads/open/([%w_]+)", function(req, oid)
+    local o = open_ops[oid]
+    if not o or o.kind ~= "open" then return err(404, "not_found", "no open operation " .. oid) end
+    return ok({ api = M.API, op = op_view(o) })
+  end, "a POST /threads {pr|issue} operation: its state, and on success the thread it opened")
+
+  -- ---- integrate (BSWARM-22): thread branches merged in a scratch worktree ----
+  R("POST", "/integrate", function(req)
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    local repo = b.repo
+    if type(repo) ~= "string" or repo:sub(1, 1) ~= "/" then return err(400, "bad_request", "`repo` must be an absolute path") end
+    if type(b.base) ~= "string" then return err(400, "bad_request", "`base` must be a branch name") end
+    local branches = {}
+    if b.threads ~= nil then
+      -- threads by id: their branches
+      if type(b.threads) ~= "table" then return err(400, "bad_request", "`threads` must be a list of thread ids") end
+      for _, id in ipairs(b.threads) do
+        local row = type(id) == "string" and valid_id(id) and TS().get(id)
+        if not row then return err(404, "not_found", "no thread " .. tostring(id)) end
+        branches[#branches + 1] = row.branch
+      end
+    end
+    if b.branches ~= nil then
+      if type(b.branches) ~= "table" then return err(400, "bad_request", "`branches` must be a list of names") end
+      for _, n in ipairs(b.branches) do
+        if type(n) ~= "string" then return err(400, "bad_request", "`branches` must be a list of names") end
+        branches[#branches + 1] = n
+      end
+    end
+    if b.strategy ~= nil and type(b.strategy) ~= "string" then return err(400, "bad_request", "`strategy` must be merge") end
+    local I = require("integrate")
+    local spec = { repo = repo, base = b.base, branches = branches, strategy = b.strategy,
+      approve = b.approve == true, confirmed = b.confirm == true, keep = b.keep == true and not b.approve }
+    if spec.approve then
+      -- refused before any git runs when perm says no (428 asks for confirm)
+      local okg, gcode, gwhy = T().gate(I.apply_commands(spec), spec.confirmed)
+      if not okg then return op_err(gcode, gwhy) end
+    end
+    if integrating then return err(409, "busy", "an integrate is already running", { op = op_view(integrating) }) end
+    op_seq = op_seq + 1
+    local o = { id = "op_" .. op_seq, kind = spec.approve and "integrate_apply" or "integrate", state = "running",
+      started_at = os.time() }
+    open_ops[o.id], integrating = o, o
+    open_order[#open_order + 1] = o.id
+    while #open_order > 50 do open_ops[table.remove(open_order, 1)] = nil end
+    require("threadlife").async(function()
+      local r, c, w, partial = (spec.approve and I.apply or I.plan)(spec)
+      if not r then
+        o.partial = partial
+        return nil, c, w
+      end
+      return r
+    end, function(res, c, w)
+      if integrating == o then integrating = nil end
+      o.ended_at = os.time()
+      if res then o.state, o.result = "done", res
+      else o.state, o.code, o.error, o.result = "failed", c or "internal", tostring(w or c), o.partial end
+      bog.events.emit("integrate:done", { op = op_view(o) })
+    end, "integrate")
+    return ok({ accepted = true, op = op_view(o) }, 202)
+  end, "merge branches (or threads' branches) onto a base in a scratch worktree: {repo, base, branches?, threads?, "
+    .. "strategy?=merge, keep?, approve?, confirm?} -> 202 {op}; GET /integrate/<op> for the report (per branch: "
+    .. "merged|up_to_date|conflict with paths|missing). approve moves the base only when every branch merged clean "
+    .. "(ff-only where it is checked out and clean, else update-ref with the old sha)")
+
+  R("GET", "/integrate/([%w_]+)", function(req, oid)
+    local o = open_ops[oid]
+    if not o or (o.kind ~= "integrate" and o.kind ~= "integrate_apply") then
+      return err(404, "not_found", "no integrate operation " .. oid)
+    end
+    return ok({ api = M.API, op = op_view(o) })
+  end, "an integrate operation: its state and report")
+
+  -- the tracker's tickets for a ticket picker (BMUX-166, read-only)
+  R("GET", "/tracker/tasks", function(req)
+    local q = query(req)
+    local okt, Tk = pcall(require, "tracker_core")
+    if not okt or type(Tk) ~= "table" then return err(503, "unavailable", "the tracker is not available") end
+    local okd = Tk.ensure_schema()
+    if not okd then return err(503, "unavailable", "the tracker store is not open") end
+    local status = q.status
+    if status ~= nil and status ~= "" and not Tk.STATUSES[status] then
+      return err(400, "bad_request", "unknown status " .. tostring(status))
+    end
+    local okq, rows = pcall(Tk.query_tasks, { project = q.project, status = status, kind = q.kind, tag = q.tag,
+      title_pattern = q.q, limit = q.limit, offset = q.offset })
+    if not okq then return err(400, "bad_request", tostring(rows)) end
+    local out = {}
+    for _, t in ipairs(rows) do
+      if q.open ~= "1" or not Tk.CLOSED[t.status] then
+        out[#out + 1] = { key = t.key, project = t.project, kind = t.kind, status = t.status,
+          priority = math.tointeger(t.priority), title = t.title, parent = t.parent }
+      end
+    end
+    return ok({ api = M.API, tasks = arr(out) })
+  end, "tracker tickets, read-only: ?project=&status=&kind=&tag=&q=<title text>&open=1&limit=&offset=")
 
   R("GET", "/threads/([^/]+)", function(req, raw)
     local row, e1, e2, e3 = load(raw)
@@ -913,8 +1072,11 @@ local function routes(C)
       for _, t in ipairs(finished[row.id] or {}) do out[#out + 1] = turn_view(t) end
       return out
     end)())
+    -- the first prompt an issue or ticket thread was seeded with (BMUX-202/167)
+    local meta = type(row.meta) == "table" and row.meta or {}
+    th.seed = type(meta.seed_prompt) == "string" and meta.seed_prompt or json.null
     return ok({ api = M.API, thread = th })
-  end, "one thread")
+  end, "one thread (with `seed`, the first prompt of an issue or ticket thread)")
 
   R("PATCH", "/threads/([^/]+)", function(req, raw)
     local row, e1, e2, e3 = load(raw)
@@ -1024,8 +1186,17 @@ local function routes(C)
     if not row then return e1, e2, e3 end
     local b = body_table(req)
     if not b then return err(400, "bad_request", "body must be a JSON object") end
-    return M.prompt_thread(row, b.text or b.prompt, { approvals = b.approvals })
-  end, "run a turn in the thread's worktree: {text, approvals?=park|headless} -> 202 {turn}; 409 while one is active")
+    local text = b.text or b.prompt
+    if b.seed == true then
+      -- the thread's seed (an issue or ticket), with any text after it
+      local meta = type(row.meta) == "table" and row.meta or {}
+      if type(meta.seed_prompt) ~= "string" then return err(404, "not_found", "the thread has no seed prompt") end
+      if text ~= nil and type(text) ~= "string" then return err(400, "bad_request", "`text` must be a string") end
+      text = meta.seed_prompt .. ((text and text:find("%S")) and ("\n\n" .. text) or "")
+    end
+    return M.prompt_thread(row, text, { approvals = b.approvals })
+  end, "run a turn in the thread's worktree: {text, approvals?=park|headless, seed?} -> 202 {turn}; 409 while one "
+    .. "is active; seed: true sends the thread's seed prompt (issue or ticket) with text after it")
 
   R("POST", "/threads/([^/]+)/cancel", function(req, raw)
     local row, e1, e2, e3 = load(raw)
@@ -1830,6 +2001,7 @@ function M.start(opts)
   active, turns_by_job, finished, ops, op_of, dirty, dirty_job = {}, {}, {}, {}, {}, {}, {}
   diff_ops = {}
   gc_ops, gc_running = {}, nil
+  open_ops, open_order, opening, integrating = {}, {}, {}, nil
   diffsum = {}
   last_activity, sid_cache, logs, global_log, seq, running_job = {}, {}, {}, {}, 0, nil
   epoch = (serve and serve.token and serve.token(6)) or tostring(os.time())

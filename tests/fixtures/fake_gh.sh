@@ -5,8 +5,10 @@
 # view.json (exit code from view.exit when present); `pr create` prints
 # create.url (default a pull/7 URL); `pr merge` appends its arguments to
 # merge.log and, unless merge.fail exists (printed, exit 1), turns OPEN into
-# MERGED in view.json; `run view` prints runlog.txt. view.sleep (seconds)
-# makes `pr view` slow, to show the serve keeps answering meanwhile.
+# MERGED in view.json; `run view` prints runlog.txt; `issue view` prints
+# issue.json (exit code from issue.exit when present; tests/thread_from_issue.lua).
+# view.sleep (seconds) makes `pr view` slow, to show the serve keeps answering
+# meanwhile.
 D="${FAKEGH_DIR:?FAKEGH_DIR is not set}"
 echo "$*" >> "$D/calls.log"
 case "$1 $2" in
@@ -25,6 +27,10 @@ case "$1 $2" in
     ;;
   "run view")
     cat "$D/runlog.txt"
+    ;;
+  "issue view")
+    cat "$D/issue.json"
+    if [ -f "$D/issue.exit" ]; then exit "$(cat "$D/issue.exit")"; fi
     ;;
   *)
     echo "fake gh: unknown command: $*" >&2
