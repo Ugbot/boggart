@@ -25,7 +25,14 @@ function M.corpus(opts)
   local skills = bog.skills
   local rows = {}
   for _, row in ipairs(skills.list()) do
-    local s = skills.load(row.name)
+    -- A Claude skill is indexed from its frontmatter: building the index must
+    -- not compile every SKILL.md (BPROJ-19); it compiles when it is used.
+    local s
+    if row.lazy then
+      s = { description = row.description, instructions = "", tools = {}, invocation = row.invocation }
+    else
+      s = skills.load(row.name)
+    end
     if s then
       local inv = s.invocation or "model"
       if include_user or inv ~= "user" then

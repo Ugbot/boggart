@@ -379,7 +379,10 @@ This keeps each agent's tool surface (and context) small.
 Connect servers at startup by declaring them in `~/.boggart/lua/mcp_servers.lua`
 (a Lua module returning `{ {name=, command=, args=}, {name=, transport="http",
 url=, headers=}, ... }`), or at runtime with the `mcp_add` tool; `mcp` lists
-connected servers. v1 is tools-only (resources/prompts, OAuth, and exposing
+connected servers. The servers and skills you already set up for Claude Code
+(`~/.claude.json`, installed plugins, `~/.claude/skills`, and a repository's
+`.mcp.json` once you approve it) are picked up too: see
+[docs/use-what-you-have.md](docs/use-what-you-have.md). v1 is tools-only (resources/prompts, OAuth, and exposing
 boggart *as* an MCP server are future work).
 
 ### Two protocol generations, negotiated per server

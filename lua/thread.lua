@@ -148,10 +148,17 @@ function M.agent_opts(rec)
     system = function() return bog.prompt.agent_system(rec) end,
     tools = function()
       -- offered() is schemas() unless a tool profile (BOGGART_TOOLS) is on.
-      if not rec.allow or next(rec.allow) == nil then return bog.tools.offered(rec.session) end
-      return bog.tools.schemas_for(rec.allow)
+      local list
+      if not rec.allow or next(rec.allow) == nil then list = bog.tools.offered(rec.session)
+      else list = bog.tools.schemas_for(rec.allow) end
+      return M.without_hidden_mcp(list, rec.workdir)
     end,
     run_tool = function(name, input)
+      local hidden = M.hidden_mcp_server(name, rec.workdir)
+      if hidden then
+        return "Tool error: [capability_error] MCP server '" .. hidden
+          .. "' is switched off for this project (.boggart/project.json mcp.servers)"
+      end
       if rec.workdir then input = M.in_workdir(rec.workdir, name, input) end
       return invoke.string(context,name,input)
     end,
@@ -165,6 +172,37 @@ function M.agent_opts(rec)
       rec.marked_running = true
     end,
   }
+end
+
+-- MCP servers a project switches off (BMUX-224): .boggart/project.json
+-- {"mcp": {"servers": {"<name>": {"enabled": false}}}}. The connection is the
+-- process's and stays up for other projects; a turn whose workspace (its
+-- thread worktree, else the process's directory) is in that project is not
+-- offered the server's tools and cannot run them.
+local function hidden_set(workdir)
+  if not (bog.mcphost and bog.mcphost.hidden_for) then return {} end
+  local dir = workdir or (sys and sys.cwd and sys.cwd()) or nil
+  return bog.mcphost.hidden_for(dir) or {}
+end
+
+function M.hidden_mcp_server(name, workdir)
+  if type(name) ~= "string" or name:sub(1, 5) ~= "mcp__" then return nil end
+  local server = name:match("^mcp__(.-)__")
+  if not server then return nil end
+  local set = hidden_set(workdir)
+  if set[server] then return server end
+  return nil
+end
+
+function M.without_hidden_mcp(list, workdir)
+  local set = hidden_set(workdir)
+  if next(set) == nil then return list end
+  local out = {}
+  for _, t in ipairs(list or {}) do
+    local server = type(t) == "table" and type(t.name) == "string" and t.name:match("^mcp__(.-)__")
+    if not (server and set[server]) then out[#out + 1] = t end
+  end
+  return out
 end
 
 -- The end of a turn of the session's OWN agent (the REPL, --headless, -p,

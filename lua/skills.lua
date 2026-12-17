@@ -48,7 +48,44 @@ function M.load(name)
       if sok and type(res) == "table" then M._dbcache[name] = res; return res end
     end
   end
+  -- A Claude Code skill (lua/claudeskills.lua, BPROJ-19), compiled on first
+  -- use. "claude:<name>" is how one is named when a native skill has <name>.
+  local e = M.claude_entry(name)
+  if e then
+    local sk = require("claudeskills").compile(e)
+    if sk then return sk end
+  end
   return nil
+end
+
+-- The Claude skills on offer, by the name they are listed under.
+-- M.claude_opts ({home=, root=}) overrides where they are looked for (tests).
+function M.claude_index(native)
+  local okc, CS = pcall(require, "claudeskills")
+  if not okc then return {}, {} end
+  local list = CS.discover(M.claude_opts)
+  local by, rows = {}, {}
+  for _, e in ipairs(list) do
+    local listed = (native and native[e.name]) and ("claude:" .. e.name) or e.name
+    e.listed = listed
+    by[listed] = e
+    rows[#rows + 1] = e
+  end
+  return by, rows
+end
+
+function M.claude_entry(name)
+  if type(name) ~= "string" then return nil end
+  local native = {}
+  if name:sub(1, 7) ~= "claude:" then
+    -- a plain name is a Claude skill only when nothing native has it; reaching
+    -- here means require and the database both missed, so it is not native
+    native = {}
+  else
+    native[name:sub(8)] = true
+  end
+  local by = M.claude_index(native)
+  return by[name]
 end
 
 -- Shape check. Returns nil when valid, else a reason -- so a malformed skill is
@@ -206,6 +243,18 @@ function M.list()
         out[#out + 1] = { name = n, source = "database" }
         seen[n] = #out
       end
+    end
+  end
+  -- Claude Code skills (BPROJ-19): frontmatter only, compiled on first load.
+  -- A name a native skill has is listed as claude:<name>.
+  do
+    local native = {}
+    for n in pairs(seen) do native[n] = true end
+    for _, r in ipairs(out) do native[r.name] = true end
+    local _, rows = M.claude_index(native)
+    for _, e in ipairs(rows) do
+      out[#out + 1] = { name = e.listed, source = "claude", origin = e.origin, lazy = true,
+                        description = e.description, invocation = e.invocation, path = e.path }
     end
   end
   -- Project keying. A skill row in the store may name the projects it serves;
@@ -649,9 +698,11 @@ M.tools = {
       if #rows == 0 then return "(no skills)" end
       local out = {}
       for _, r in ipairs(rows) do
-        local s = M.load(r.name)
+        -- a Claude skill is listed from its frontmatter, not compiled
+        local s = r.lazy and { invocation = r.invocation, description = r.description } or M.load(r.name)
         local inv = (s and s.invocation) or "model"
-        out[#out + 1] = string.format("%-16s %-6s %-22s %s", r.name, inv, r.source,
+        local src = r.lazy and (r.source .. " (" .. tostring(r.origin) .. ")") or r.source
+        out[#out + 1] = string.format("%-16s %-6s %-22s %s", r.name, inv, src,
           (s and s.description) or "?")
       end
       return table.concat(out, "\n")

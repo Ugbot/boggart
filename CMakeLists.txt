@@ -1817,6 +1817,23 @@ if(NOT WIN32)
       WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     set_tests_properties(${_tfs} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 240)
   endforeach()
+  # mcp_config_import: MCP servers imported from ~/.claude.json and Claude
+  # plugins, precedence, ${VAR}, sanitising, sse, exclude, import=off, down
+  # servers within the deadline, named secrets (BPROJ-11, BMUX-224);
+  # mcp_project_approval: a repository's .mcp.json behind a one-time approval,
+  # nothing spawned before it, -p included; project.json switches a server
+  # off for that project's turns (BPROJ-12, BMUX-224); skills_claude_discovery:
+  # Claude Code skills from ~/.claude/skills, .claude/skills and plugins (BPROJ-19).
+  # Each has its own HOME.
+  foreach(_mcpi mcp_config_import mcp_project_approval skills_claude_discovery)
+    add_test(NAME ${_mcpi}
+      COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/${_mcpi}
+        --unset=BOGGART_HOME --unset=CLAUDE_CONFIG_DIR GIT_CONFIG_NOSYSTEM=1
+        BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+        $<TARGET_FILE:boggart> --eval tests/${_mcpi}.lua
+      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    set_tests_properties(${_mcpi} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 240)
+  endforeach()
   # a parked approval is bounded and never holds the serial serve queue
   add_test(NAME serve_threads_liveness
     COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1

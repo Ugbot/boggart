@@ -479,6 +479,32 @@ local function handle_command(line)
     boggart.reset_target = rest ~= "" and rest or ""
     do_reset()
     bog.reload()
+  elseif cmd == "mcp" then
+    -- /mcp [list] | reconnect NAME | approve NAME | deny NAME (BPROJ-11/12):
+    -- the configured servers and their state, never env or header values.
+    local what, val = rest:match("^(%S*)%s*(%S*)")
+    if what == "" or what == "list" then
+      local rows = bog.mcphost.servers()
+      if #rows == 0 then io.write("(no MCP servers configured)\n") end
+      for _, r in ipairs(rows) do
+        io.write(string.format("  %-28s %-16s %s%s  %s\n", tostring(r.name), tostring(r.source),
+          tostring(r.state), r.tools and (" " .. r.tools .. " tools") or "", r.where or ""))
+        if r.reason and r.state ~= "connected" then io.write("      ", r.reason, "\n") end
+        if r.review and r.state ~= "connected" then io.write("      ", r.review, "\n") end
+      end
+    elseif what == "reconnect" and val ~= "" then
+      local names, err = bog.mcphost.reconnect(val)
+      io.write(names and string.format("reconnected '%s' (%d tools)\n", val, #names)
+        or ("reconnect failed: " .. tostring(err) .. "\n"))
+    elseif (what == "approve" or what == "deny") and val ~= "" then
+      local ok, names, why = bog.mcphost.decide(val, what)
+      if not ok then io.write(tostring(names), "\n")
+      elseif what == "deny" then io.write("denied '", val, "' for this repository\n")
+      elseif names then io.write(string.format("approved '%s'; connected (%d tools)\n", val, #names))
+      else io.write("approved '", val, "'; connect failed: ", tostring(why), "\n") end
+    else
+      io.write("usage: /mcp [list] | /mcp reconnect NAME | /mcp approve NAME | /mcp deny NAME\n")
+    end
   elseif cmd == "auth" then
     local what, val = rest:match("^(%S*)%s*(.*)$")
     local MAP = { key = "api_key", url = "base_url", model = "model", wire = "wire" }
@@ -1557,7 +1583,7 @@ if bog.store.state and bog.store.state.first_run
    and bog.mode ~= "eval" and bog.mode ~= "embedded"
    and bog.mode ~= "tracker" and bog.mode ~= "story" and bog.mode ~= "models" and bog.mode ~= "bmux"
    and bog.mode ~= "thread" and bog.mode ~= "mcp" and bog.mode ~= "connect" and bog.mode ~= "acp"
-   and bog.mode ~= "servetokens" and bog.mode ~= "service" then
+   and bog.mode ~= "servetokens" and bog.mode ~= "service" and bog.mode ~= "mcpconfig" then
   io.stderr:write(bog.lifecycle.welcome(), "\n")
 end
 
@@ -1607,9 +1633,15 @@ end
 -- `boggart serve pair|tokens` (servetokens) is a one-shot command on the
 -- token store: it starts no servers, and their start-up lines would land in
 -- its output.
+-- Scripted commands (tracker, story, models, config, mcpconfig) connect no
+-- configured server at boot: with Claude's servers imported (BPROJ-11) that
+-- would spawn every one of them for a `boggart tracker list`. What such a
+-- command needs it connects by name (bog.mcphost.ensure).
+local SCRIPTED_MCP = { tracker = true, story = true, models = true, config = true, mcpconfig = true }
 if bog.mode ~= "eval" and bog.mode ~= "embedded" and bog.mode ~= "bmux" and bog.mode ~= "mcp"
-   and bog.mode ~= "connect" and bog.mode ~= "servetokens" and bog.mode ~= "service" then
-  bog.try(bog.mcphost.load)
+   and bog.mode ~= "connect" and bog.mode ~= "servetokens" and bog.mode ~= "service"
+   and bog.mode ~= "mcpconfig" then
+  if not SCRIPTED_MCP[bog.mode] then bog.try(bog.mcphost.load) end
   -- Best-effort: if a local LLM Station is installed, expose its deterministic
   -- code-intelligence tools over MCP. Dormant (a no-op) when it is not.
   bog.try(bog.llmstation.autostart)
@@ -1873,6 +1905,17 @@ elseif bog.mode == "service" then
   -- a usage error.
   local okc, out, code = pcall(function() return require("service").cli(boggart.args or {}) end)
   if not okc then out, code = "service: " .. tostring(out), 1 end
+  local w = (code or 0) == 0 and io.stdout or io.stderr
+  w:write(out or "", "\n")
+  w:flush()
+  os.exit(code or 0)
+elseif bog.mode == "mcpconfig" then
+  -- `boggart mcp servers|approve|deny|secret ...` (lua/mcpcli.lua,
+  -- BPROJ-11/12, BMUX-224): the configured MCP servers, a repository's
+  -- approvals and the secrets their env and headers name. Exit 1 on an
+  -- error, 2 on a usage error.
+  local okc, out, code = pcall(function() return require("mcpcli").main(boggart.args or {}) end)
+  if not okc then out, code = "mcp: " .. tostring(out), 1 end
   local w = (code or 0) == 0 and io.stdout or io.stderr
   w:write(out or "", "\n")
   w:flush()

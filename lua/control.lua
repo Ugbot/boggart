@@ -599,6 +599,33 @@ M.route("GET", "/mcp", function()
   return err(405, "this MCP endpoint sends no server-initiated stream; POST JSON-RPC to /mcp")
 end, "MCP: no server-initiated stream (405, as the transport allows)")
 
+-- ---- the MCP servers this serve is a client of (BPROJ-11/12, BMUX-224) -----
+-- GET /mcp itself belongs to the transport above (405: no server stream), so
+-- the list lives one level down. Names, sources, state, transport and
+-- command or URL (no query); never an env or header value.
+M.route("GET", "/mcp/servers", function()
+  local rows = bog.mcphost and bog.mcphost.servers() or {}
+  return 200, json.encode({ servers = rows }), { content_type = "application/json" }
+end, "MCP servers boggart is a client of: name, source, state, tools, reason (no env/header values)")
+
+M.route("POST", "/mcp/servers/([%w_%-]+)/(%a+)", function(req, name, verb)
+  if not bog.mcphost then return err(503, "the MCP host is not loaded") end
+  if verb == "reconnect" then
+    local names, why = bog.mcphost.reconnect(name)
+    if not names then return err(502, tostring(why)) end
+    return 200, json.encode({ name = name, state = "connected", tools = #names }),
+      { content_type = "application/json" }
+  elseif verb == "approve" or verb == "deny" then
+    local ok, names, why = bog.mcphost.decide(name, verb)
+    if not ok then return err(404, tostring(names)) end
+    local st = verb == "deny" and "denied" or (names and "connected" or "down")
+    return 200, json.encode({ name = name, state = st, tools = names and #names or nil,
+      reason = (not names and verb == "approve") and tostring(why) or nil }),
+      { content_type = "application/json" }
+  end
+  return err(404, "unknown verb: " .. verb .. " (reconnect, approve, deny)")
+end, "POST /mcp/servers/:name/reconnect|approve|deny (approve: a repository's .mcp.json server)")
+
 -- ---- the event stream -----------------------------------------------------
 
 M.route("GET", "/events", function()

@@ -36,7 +36,7 @@ for _, c in ipairs(C.commands) do
 end
 
 -- ---- the registry is exactly the intended set ------------------------------
-local want = { help = true, tools = true, auth = true, doctor = true,
+local want = { help = true, tools = true, auth = true, doctor = true, mcp = true,
   memory = true, sessions = true, resume = true, reload = true, reset = true,
   trust = true, model = true, models = true, project = true, endpoint = true, effort = true, agents = true, kpis = true, fork = true, turns = true, revert = true,
   trace = true, judge = true, ladder = true, harden = true, station = true, tracker = true, story = true, perf = true,

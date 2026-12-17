@@ -94,6 +94,44 @@ static char g_wire[AUTH_MAX];
 static struct { char name[AUTH_NAME_MAX]; char value[AUTH_MAX]; }
   g_keys[AUTH_MAX_PROVIDERS];
 
+/* Named secrets (BMUX-224): values an MCP server's env or headers refer to as
+ * ${NAME}. Same rule as the keys: Lua can set, clear, list the names and ask
+ * whether one exists, never read one back. src/lmcp.c substitutes them into a
+ * child's environment block and into header lines, so a value goes from this
+ * file to the child or to libcurl without passing through the Lua state, the
+ * store, GET /mcp, or a log line. Names are [A-Za-z_][A-Za-z0-9_]*. */
+#define AUTH_MAX_SECRETS 64
+#define AUTH_SECRET_NAME_MAX 64
+static struct { char name[AUTH_SECRET_NAME_MAX]; char value[AUTH_MAX]; }
+  g_secrets[AUTH_MAX_SECRETS];
+
+static int secret_name_ok(const char *n) {
+  if (!n || !*n) return 0;
+  size_t len = strlen(n);
+  if (len >= AUTH_SECRET_NAME_MAX) return 0;
+  if (!((n[0] >= 'A' && n[0] <= 'Z') || (n[0] >= 'a' && n[0] <= 'z') || n[0] == '_')) return 0;
+  for (size_t i = 1; i < len; i++) {
+    char c = n[i];
+    if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'))
+      return 0;
+  }
+  return 1;
+}
+
+static char *secret_slot(const char *name, int create) {
+  for (int i = 0; i < AUTH_MAX_SECRETS; i++) {
+    if (g_secrets[i].name[0] && strcmp(g_secrets[i].name, name) == 0) return g_secrets[i].value;
+  }
+  if (!create) return NULL;
+  for (int i = 0; i < AUTH_MAX_SECRETS; i++) {
+    if (g_secrets[i].name[0] == '\0') {
+      snprintf(g_secrets[i].name, AUTH_SECRET_NAME_MAX, "%s", name);
+      return g_secrets[i].value;
+    }
+  }
+  return NULL;
+}
+
 /* The provider a URL belongs to: the registrable part of the host, lowercased.
  * api.deepseek.com -> "deepseek", api.anthropic.com -> "anthropic",
  * 127.0.0.1:8000 -> "local". No vendor is named here; a new one costs nothing.
@@ -172,6 +210,7 @@ static int64_t g_file_size = -1;
 
 static void auth_reset(void) {
   memset(g_keys, 0, sizeof(g_keys));
+  memset(g_secrets, 0, sizeof(g_secrets));
   g_base_url[0] = g_model[0] = g_wire[0] = '\0';
 }
 
@@ -205,6 +244,10 @@ static void set_field(const char *k, const char *v) {
     if (slot) snprintf(slot, AUTH_MAX, "%s", v);
   } else if (strncmp(k, "key.", 4) == 0 && k[4]) {
     char *slot = key_slot(k + 4, 1);
+    if (slot) snprintf(slot, AUTH_MAX, "%s", v);
+  }
+  else if (strncmp(k, "secret.", 7) == 0 && secret_name_ok(k + 7)) {
+    char *slot = secret_slot(k + 7, 1);
     if (slot) snprintf(slot, AUTH_MAX, "%s", v);
   }
   else if (strcmp(k, "base_url") == 0) snprintf(g_base_url, AUTH_MAX, "%s", v);
@@ -260,6 +303,11 @@ static void auth_save(void) {
   for (int i = 0; i < AUTH_MAX_PROVIDERS; i++) {
     if (g_keys[i].name[0] && g_keys[i].value[0]) {
       fprintf(f, "key.%s=%s\n", g_keys[i].name, g_keys[i].value);
+    }
+  }
+  for (int i = 0; i < AUTH_MAX_SECRETS; i++) {
+    if (g_secrets[i].name[0] && g_secrets[i].value[0]) {
+      fprintf(f, "secret.%s=%s\n", g_secrets[i].name, g_secrets[i].value);
     }
   }
   if (g_base_url[0]) fprintf(f, "base_url=%s\n", g_base_url);
@@ -523,6 +571,9 @@ static int l_clear(lua_State *L) {
     for (int i = 0; i < AUTH_MAX_PROVIDERS; i++) {
       g_keys[i].name[0] = g_keys[i].value[0] = '\0';
     }
+    for (int i = 0; i < AUTH_MAX_SECRETS; i++) {
+      g_secrets[i].name[0] = g_secrets[i].value[0] = '\0';
+    }
     g_base_url[0] = g_model[0] = g_wire[0] = '\0';
   }
   else set_field(k, "");
@@ -646,7 +697,94 @@ static int l_path(lua_State *L) {
   return 1;
 }
 
+/* ---- named secrets (BMUX-224) ------------------------------------------- */
+
+/* For src/lmcp.c: copy the secret NAME into out. -> 1 when it exists and
+ * fits, else 0 (out is then ""). */
+int boggart_auth_secret(const char *name, char *out, size_t n) {
+  if (n) out[0] = '\0';
+  if (!secret_name_ok(name) || n == 0) return 0;
+  int found = 0;
+  AUTH_LOCK();
+  auth_load();
+  const char *v = secret_slot(name, 0);
+  if (v && v[0] && strlen(v) < n) { snprintf(out, n, "%s", v); found = 1; }
+  AUTH_UNLOCK();
+  return found;
+}
+
+/* auth.set_secret(name, value) -> true | nil, err. An empty value clears. */
+static int l_set_secret(lua_State *L) {
+  const char *name = luaL_checkstring(L, 1);
+  size_t vlen = 0;
+  const char *v = luaL_checklstring(L, 2, &vlen);
+  if (!secret_name_ok(name)) {
+    lua_pushnil(L);
+    lua_pushliteral(L, "a secret name is [A-Za-z_][A-Za-z0-9_]* (at most 63 characters)");
+    return 2;
+  }
+  if (vlen >= AUTH_MAX || strlen(v) != vlen || strpbrk(v, "\r\n")) {
+    lua_pushnil(L);
+    lua_pushliteral(L, "a secret value is one line of at most 4095 bytes");
+    return 2;
+  }
+  int full = 0;
+  AUTH_LOCK();
+  g_loaded = 0;
+  auth_load();
+  if (vlen == 0) {
+    for (int i = 0; i < AUTH_MAX_SECRETS; i++) {
+      if (g_secrets[i].name[0] && strcmp(g_secrets[i].name, name) == 0)
+        g_secrets[i].name[0] = g_secrets[i].value[0] = '\0';
+    }
+  } else {
+    char *dst = secret_slot(name, 1);
+    if (!dst) full = 1;
+    else snprintf(dst, AUTH_MAX, "%s", v);
+  }
+  if (!full) auth_save();
+  AUTH_UNLOCK();
+  if (full) { lua_pushnil(L); lua_pushliteral(L, "no free secret slot"); return 2; }
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
+/* auth.has_secret(name) -> bool */
+static int l_has_secret(lua_State *L) {
+  const char *name = luaL_checkstring(L, 1);
+  int has = 0;
+  if (secret_name_ok(name)) {
+    AUTH_LOCK();
+    auth_load();
+    const char *v = secret_slot(name, 0);
+    has = v && v[0];
+    AUTH_UNLOCK();
+  }
+  lua_pushboolean(L, has);
+  return 1;
+}
+
+/* auth.secret_names() -> { name, ... } sorted by slot; never a value. */
+static int l_secret_names(lua_State *L) {
+  char names[AUTH_MAX_SECRETS][AUTH_SECRET_NAME_MAX];
+  int n = 0;
+  AUTH_LOCK();
+  auth_load();
+  for (int i = 0; i < AUTH_MAX_SECRETS; i++) {
+    if (g_secrets[i].name[0] && g_secrets[i].value[0]) {
+      snprintf(names[n++], AUTH_SECRET_NAME_MAX, "%s", g_secrets[i].name);
+    }
+  }
+  AUTH_UNLOCK();
+  lua_createtable(L, n, 0);
+  for (int i = 0; i < n; i++) { lua_pushstring(L, names[i]); lua_rawseti(L, -2, i + 1); }
+  return 1;
+}
+
 static const luaL_Reg auth_lib[] = {
+  {"set_secret", l_set_secret},
+  {"has_secret", l_has_secret},
+  {"secret_names", l_secret_names},
   {"set", l_set},
   {"clear", l_clear},
   {"has_key", l_has_key},

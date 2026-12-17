@@ -4,7 +4,7 @@
 -- normal skill allowlists (a skill can grant a whole server via mcp__<name>__*
 -- or individual tools). The client lives in C; this is only registration.
 local json = require("json")
-local M = { conns = {}, tools = {}, info = {}, connecting = {} }
+local M = { conns = {}, tools = {}, info = {}, connecting = {}, status = {} }
 
 -- Flatten an MCP tools/call result (a {content=[...], isError?} object, as JSON
 -- text) into a plain string for the tool_result.
@@ -107,10 +107,13 @@ function M.add(spec)
 
   local names = {}
   for _, t in ipairs(tools) do
-    if type(t) == "table" and type(t.name) == "string" then
+    if type(t) == "table" and type(t.name) == "string" and t.name ~= "" then
       local server = spec.name
       local remote = t.name
-      local tname = "mcp__" .. server .. "__" .. remote
+      -- The server names its tools; the name goes into the tool registry and
+      -- the model's request, so anything outside [A-Za-z0-9_-] (control
+      -- bytes included) is mapped to "_". The call still uses the remote name.
+      local tname = "mcp__" .. server .. "__" .. remote:gsub("[^%w_%-]", "_")
       bog.tools.register(tname, {
         description = "[" .. server .. "] " .. (t.description or ""),
         input_schema = t.inputSchema or { type = "object", properties = {} },
@@ -130,20 +133,155 @@ function M.add(spec)
   return names
 end
 
--- Connect all servers declared in the ~/.boggart/lua/mcp_servers.lua overlay
--- (a Lua module returning an array of specs). Missing file is fine.
-function M.load()
-  local ok, servers = pcall(require, "mcp_servers")
-  if not ok or type(servers) ~= "table" then return end
-  for _, spec in ipairs(servers) do
-    -- Yield before each handshake so the studio can paint between servers.
-    -- Off a coroutine (CLI boot) this is a no-op.
-    if coroutine.isyieldable() then coroutine.yield() end
-    local names, err = M.add(spec)
-    if names then bog.log(string.format("mcp: connected '%s' (%d tools, %s)",
-      spec.name, #names, M.generation(spec.name)))
-    else bog.log(string.format("mcp: '%s' failed: %s", tostring(spec.name), tostring(err))) end
+-- Drop a server: close the connection and unregister its tools.
+function M.drop(name)
+  local c = M.conns[name]
+  if c then pcall(function() c:close() end) end
+  M.conns[name] = nil
+  for _, t in ipairs(M.tools[name] or {}) do
+    if bog and bog.tools and bog.tools.registry then bog.tools.registry[t] = nil end
   end
+  M.tools[name] = nil
+  M.info[name] = nil
+end
+
+local function cfg() return require("mcpconfig") end
+
+-- Connect one configured entry (lua/mcpconfig.lua) and record its state.
+-- The connect has a deadline (mcp.connect_timeout_s, default 5 s) so a server
+-- that is down is marked down and load() moves on.
+local function connect_entry(e, timeout_s)
+  local C = cfg()
+  local st = { name = e.name, source = e.source, where = C.describe(e) }
+  M.status[e.name] = st
+  if M.conns[e.name] then
+    st.state, st.tools = "connected", #(M.tools[e.name] or {})
+    return M.tools[e.name]
+  end
+  local spec = {}
+  for k, v in pairs(e.spec) do spec[k] = v end
+  if spec.timeout_s == nil then spec.timeout_s = timeout_s end
+  local names, err = M.add(spec)
+  if names then
+    st.state, st.tools, st.era = "connected", #names, M.generation(e.name)
+    bog.log(string.format("mcp: connected '%s' (%d tools, %s) from %s",
+      e.name, #names, M.generation(e.name), e.source))
+    return names
+  end
+  st.state, st.reason = "down", C.clean(err)
+  bog.log(string.format("mcp: '%s' (%s) is down: %s", e.name, e.source, st.reason))
+  return nil, st.reason
+end
+
+local function record(e)
+  local C = cfg()
+  M.status[e.name] = { name = e.name, source = e.source,
+    state = e.state, reason = e.reason, where = C.describe(e), review = e.review }
+end
+
+-- Connect every server the configuration allows: the overlay, then (unless
+-- mcp.import=off) a repository's approved .mcp.json servers, ~/.claude.json
+-- and installed Claude plugins (lua/mcpconfig.lua). One that needs approval
+-- is logged and never spawned; one skipped says why.
+function M.load(opts)
+  opts = opts or {}
+  local C = cfg()
+  local settings = C.settings()
+  local entries = C.collect({ root = opts.root, settings = settings })
+  M.entries = entries
+  for _, e in ipairs(entries) do
+    if e.state == "ready" then
+      -- Yield before each handshake so the studio can paint between servers.
+      -- Off a coroutine (CLI boot) this is a no-op.
+      if coroutine.isyieldable() then coroutine.yield() end
+      connect_entry(e, settings.timeout_s)
+    elseif e.name then
+      record(e)
+      if e.state == "needs-approval" then
+        bog.log(string.format("mcp: '%s' needs approval: %s", e.name, e.reason or ""))
+      elseif e.state == "skipped" or e.state == "denied" then
+        bog.log(string.format("mcp: '%s' (%s) skipped: %s", e.name, e.source, e.reason or ""))
+      end
+    else
+      bog.log(string.format("mcp: an entry from %s skipped: %s", e.source, e.reason or ""))
+    end
+  end
+end
+
+-- Connect one configured server on demand (scripted modes connect nothing at
+-- boot). -> names | nil, reason. Only a server the configuration allows.
+function M.ensure(name, opts)
+  if M.conns[name] then return M.tools[name] or {} end
+  local C = cfg()
+  local settings = C.settings()
+  local _, by_name = C.collect({ root = opts and opts.root, settings = settings })
+  local e = by_name[name]
+  if not e then return nil, "no MCP server named '" .. C.clean(name, 64) .. "' is configured" end
+  if e.state ~= "ready" then
+    record(e)
+    return nil, e.state .. (e.reason and (": " .. e.reason) or "")
+  end
+  return connect_entry(e, settings.timeout_s)
+end
+
+function M.reconnect(name, opts)
+  M.drop(name)
+  return M.ensure(name, opts)
+end
+
+-- Approve or deny a repository's .mcp.json server (BPROJ-12). The approval is
+-- for this root, this name and this exact spec; a changed spec asks again.
+-- An approved server connects at once. -> true, names? | nil, reason
+function M.decide(name, decision, opts)
+  local C = cfg()
+  local entries, _, root = C.collect({ root = opts and opts.root })
+  for _, e in ipairs(entries) do
+    if e.source == "project" and e.name == name and e.key then
+      local ok, err = C.decide(e.key, decision == "approve" and "approved" or "denied", root, name)
+      if not ok then return nil, err end
+      if decision ~= "approve" then
+        M.drop(name)
+        M.status[name] = { name = name, source = e.source, state = "denied",
+          reason = "denied for this repository", where = C.describe(e) }
+        return true
+      end
+      if opts and opts.connect == false then return true end
+      local names, why = M.ensure(name, opts)
+      return true, names, why
+    end
+  end
+  return nil, "no server named '" .. C.clean(name, 64) .. "' in " .. tostring(root) .. "/.mcp.json"
+end
+
+-- Every server this process knows about, for /mcp, GET /mcp/servers and
+-- doctor: name, source, state, transport+command or URL (no query), tool
+-- count and a reason. Never env or header values.
+function M.servers()
+  local out = {}
+  for name, st in pairs(M.status) do
+    local row = {}
+    for k, v in pairs(st) do row[k] = v end
+    row.name = row.name or name
+    if M.conns[name] then row.state = "connected"; row.tools = #(M.tools[name] or {}) end
+    out[#out + 1] = row
+  end
+  -- servers added by hand (mcp_add, llm-station) that no config names
+  for name, names in pairs(M.tools) do
+    if not M.status[name] then
+      out[#out + 1] = { name = name, source = "runtime", state = "connected", tools = #names,
+        era = M.generation(name) }
+    end
+  end
+  table.sort(out, function(a, b) return tostring(a.name) < tostring(b.name) end)
+  return out
+end
+
+-- The servers a turn in `dir` may not use: those its project's
+-- .boggart/project.json switches off (BMUX-224).
+function M.hidden_for(dir)
+  if not dir then return {} end
+  local ok, set = pcall(function() return cfg().disabled_for(dir) end)
+  return ok and set or {}
 end
 
 -- One line per connected server. `era` is "modern" (the stateless 2026-07-28

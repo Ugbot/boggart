@@ -220,6 +220,11 @@ typedef struct {
   char *url;
   struct curl_slist *user_headers;
   char *session; /* Mcp-Session-Id -- legacy only: modern MCP has no session */
+  /* spec.timeout_s: one deadline for the whole connect (probe + handshake),
+   * 0 = the per-request defaults. Cleared once connected. A down server in an
+   * imported config is marked down within it instead of holding load() for
+   * the probe's 10 s plus the handshake's 60 (BPROJ-11). */
+  uint64_t connect_deadline;
 } mcpconn;
 
 /* An in-flight (or finished) request. Mirrors the httpreq handle in lhttp.c so
@@ -586,6 +591,17 @@ static cJSON *parse_http_body(const char *body, int id) {
   return found;
 }
 
+/* The curl timeout for one request: the per-request default, or what is left
+ * of the connect deadline while connecting (at least 1 s). */
+static long req_timeout_s(mcpconn *c) {
+  if (!c->connect_deadline) return (long)MCP_TIMEOUT;
+  uint64_t now = now_ms();
+  if (now >= c->connect_deadline) return 1L;
+  long left = (long)((c->connect_deadline - now + 999) / 1000);
+  if (left < 1) left = 1;
+  return left < (long)MCP_TIMEOUT ? left : (long)MCP_TIMEOUT;
+}
+
 static cJSON *http_transact(mcpconn *c, const char *method, int id, cJSON *params, const char **err) {
   /* Read the mirrored fields before build_request takes ownership of params. */
   char *name_hdr = NULL;
@@ -623,7 +639,7 @@ static cJSON *http_transact(mcpconn *c, const char *method, int id, cJSON *param
   curl_easy_setopt(e, CURLOPT_WRITEDATA, &g);
   curl_easy_setopt(e, CURLOPT_HEADERFUNCTION, hdr_cb);
   curl_easy_setopt(e, CURLOPT_HEADERDATA, c);
-  curl_easy_setopt(e, CURLOPT_TIMEOUT, (long)MCP_TIMEOUT);
+  curl_easy_setopt(e, CURLOPT_TIMEOUT, req_timeout_s(c));
   curl_easy_setopt(e, CURLOPT_NOSIGNAL, 1L);
   CURLcode rc = curl_easy_perform(e);
   long status = 0;
@@ -858,7 +874,7 @@ static void notify(mcpconn *c, const char *method) {
     curl_easy_setopt(h, CURLOPT_HTTPHEADER, hl);
     curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, gb_write);
     curl_easy_setopt(h, CURLOPT_WRITEDATA, &g);
-    curl_easy_setopt(h, CURLOPT_TIMEOUT, (long)MCP_TIMEOUT);
+    curl_easy_setopt(h, CURLOPT_TIMEOUT, req_timeout_s(c));
     curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
     curl_easy_perform(h);
     curl_slist_free_all(hl);
@@ -1041,6 +1057,7 @@ static int start_raw_call(lua_State *L, mcpconn *c, const char *method, cJSON *p
   mcpcall *h = new_call(L, 2, c, id, 0);
   h->want_raw = 1;
   h->deadline = now_ms() + (uint64_t)timeout_s * 1000;
+  if (c->connect_deadline && h->deadline > c->connect_deadline) h->deadline = c->connect_deadline;
   return 0;
 }
 
@@ -1122,7 +1139,7 @@ static int connect_cont(lua_State *L, int status, lua_KContext phase) {
       cJSON_Delete(resp);
     }
     if (pr == PROBE_FAIL) return connect_fail(L, c, err);
-    if (pr == PROBE_MODERN) { lua_settop(L, 2); return 1; }
+    if (pr == PROBE_MODERN) { c->connect_deadline = 0; lua_settop(L, 2); return 1; }
 
     c->era = ERA_LEGACY;
     set_str(&c->proto, MCP_PROTO_LEGACY);
@@ -1150,6 +1167,7 @@ static int connect_cont(lua_State *L, int status, lua_KContext phase) {
   capture_server_info(c, result);
   cJSON_Delete(resp);
   notify(c, "notifications/initialized");
+  c->connect_deadline = 0;
   lua_settop(L, 2);
   return 1;
 }
@@ -1183,6 +1201,47 @@ static int env_key_eq(const char *entry, const char *key, size_t klen) {
   if (strncmp(entry, key, klen) != 0) return 0;
 #endif
   return entry[klen] == '=';
+}
+
+/* ${NAME} references to named secrets in the credential store (src/lauth.c,
+ * BMUX-224), substituted here so the value never enters the Lua state. Only a
+ * NAME the store holds is replaced; anything else is left as written (Lua has
+ * already expanded environment variables, lua/mcpconfig.lua). Returns a
+ * malloc'd string, or NULL on allocation failure. */
+int boggart_auth_secret(const char *name, char *out, size_t n);
+#define SECRET_MAX 4096
+static char *expand_secrets(const char *s) {
+  size_t cap = strlen(s) + 1, len = 0;
+  char *out = malloc(cap);
+  if (!out) return NULL;
+  const char *p = s;
+  while (*p) {
+    const char *val = NULL;
+    size_t skip = 0;
+    char name[64];
+    char buf[SECRET_MAX];
+    if (p[0] == '$' && p[1] == '{') {
+      const char *end = strchr(p + 2, '}');
+      size_t nl = end ? (size_t)(end - (p + 2)) : 0;
+      if (end && nl > 0 && nl < sizeof(name)) {
+        memcpy(name, p + 2, nl); name[nl] = 0;
+        if (boggart_auth_secret(name, buf, sizeof(buf))) { val = buf; skip = nl + 3; }
+      }
+    }
+    const char *chunk = val ? val : p;
+    size_t clen = val ? strlen(val) : 1;
+    if (len + clen + 1 > cap) {
+      size_t ncap = (len + clen + 1) * 2;
+      char *g = realloc(out, ncap);
+      if (!g) { if (val) memset(buf, 0, sizeof(buf)); free(out); return NULL; }
+      out = g; cap = ncap;
+    }
+    memcpy(out + len, chunk, clen);
+    len += clen;
+    if (val) { memset(buf, 0, sizeof(buf)); p += skip; } else p++;
+  }
+  out[len] = 0;
+  return out;
 }
 
 /* spec.env overrides on top of the inherited environment (uv_spawn replaces the
@@ -1222,8 +1281,9 @@ static char **build_env(lua_State *L, int spec_idx) {
   while (lua_next(L, -2)) {
     if (lua_type(L, -2) == LUA_TSTRING && lua_isstring(L, -1)) {
       const char *k = lua_tostring(L, -2);
-      const char *v = lua_tostring(L, -1);
-      char *entry = join_env(k, v);
+      char *v = expand_secrets(lua_tostring(L, -1));
+      char *entry = v ? join_env(k, v) : NULL;
+      if (v) { memset(v, 0, strlen(v)); free(v); }
       if (entry) {
         size_t klen = strlen(k);
         int slot = -1;
@@ -1345,7 +1405,11 @@ static int connect_http(mcpconn *c, lua_State *L, int spec_idx, const char **err
     for (int i = 1; i <= n; i++) {
       lua_geti(L, -1, i);
       const char *hs = lua_tostring(L, -1);
-      if (hs) c->user_headers = curl_slist_append(c->user_headers, hs);
+      char *ex = hs ? expand_secrets(hs) : NULL;
+      /* a header line never carries a line break: a secret holding one would
+       * otherwise smuggle a second header */
+      if (ex && !strpbrk(ex, "\r\n")) c->user_headers = curl_slist_append(c->user_headers, ex);
+      if (ex) { memset(ex, 0, strlen(ex)); free(ex); }
       lua_pop(L, 1);
     }
   }
@@ -1408,6 +1472,12 @@ static int l_connect(lua_State *L) {
   c->transport = transport;
   c->next_id = 1;
   luaL_setmetatable(L, API_TYPE_MCP);
+  lua_getfield(L, 1, "timeout_s");
+  if (lua_isnumber(L, -1)) {
+    lua_Number t = lua_tonumber(L, -1);
+    if (t > 0 && t <= 3600) c->connect_deadline = now_ms() + (uint64_t)(t * 1000.0);
+  }
+  lua_pop(L, 1);
 
   c->io = calloc(1, sizeof(mcpio));
   if (!c->io) { lua_pushnil(L); lua_pushstring(L, "out of memory"); return 2; }

@@ -1053,7 +1053,9 @@ end
 
 function M.materialize_skills()
   for _, r in ipairs(require("skills").list()) do
-    M.materialize_skill(r.name, r.source == "builtin")
+    -- a Claude skill provides no code (lua/claudeskills.lua): nothing to
+    -- materialize, and loading it here would compile every one at boot
+    if not r.lazy then M.materialize_skill(r.name, r.source == "builtin") end
   end
 end
 
@@ -2668,6 +2670,13 @@ M.register("mcp", {
     for _, s in ipairs(bog.mcphost.list()) do
       out[#out + 1] = s.server .. ": " .. table.concat(s.tools, ", ")
         .. "  [" .. bog.mcphost.generation(s.server) .. "]"
+    end
+    -- configured but not connected (down, needs approval, skipped), with why
+    for _, r in ipairs(bog.mcphost.servers and bog.mcphost.servers() or {}) do
+      if r.state ~= "connected" then
+        out[#out + 1] = tostring(r.name) .. ": " .. tostring(r.state) .. " (" .. tostring(r.source) .. ")"
+          .. (r.reason and (" -- " .. r.reason) or "")
+      end
     end
     return #out > 0 and table.concat(out, "\n") or "(no MCP servers connected)"
   end,

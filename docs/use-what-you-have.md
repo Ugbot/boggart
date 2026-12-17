@@ -1,0 +1,100 @@
+# Use what you already have: MCP servers and skills from Claude Code
+
+Boggart connects the MCP servers and offers the skills you already set up for
+Claude Code, with no second config to keep in step. Tickets: BPROJ-11
+(user-scope MCP import), BPROJ-12 (a repository's `.mcp.json` behind an
+approval), BPROJ-19 (Claude Code skills), BMUX-224 (per-project switch-off and
+`${VAR}` secrets).
+
+## MCP servers
+
+Where they come from, highest precedence first. The first source to use a name
+keeps it; a later one with the same name is listed as `shadowed`.
+
+| source | file | notes |
+|---|---|---|
+| `overlay` | `~/.boggart/lua/mcp_servers.lua` | yours, used as written |
+| `project` | `<repo>/.mcp.json` | needs a one-time approval (below) |
+| `claude-project` | `~/.claude.json` `projects[<repo>].mcpServers` | |
+| `claude` | `~/.claude.json` `mcpServers` | user scope |
+| `plugin <name>` | `<installPath>/.mcp.json` of each installed, enabled Claude plugin | named `plugin_<plugin>_<server>` |
+
+Claude's format is translated: `stdio` (`command`, `args`, `env`) and `http`
+(`url`, `headers`). `sse` is skipped with a reason. `${VAR}` and
+`${VAR:-default}` expand from the environment and `${CLAUDE_PLUGIN_ROOT}` to the
+plugin's directory; an unset variable with no default skips the server and
+names the variable. Names are reduced to `[A-Za-z0-9_-]`. An `llm-station`
+entry is skipped because boggart starts its own (`lua/llmstation.lua`).
+
+Each connect has a deadline (`mcp.connect_timeout_s`, 5 s): a server that is
+down is marked `down` and start-up moves on. Scripted commands (`boggart
+tracker`, `story`, `models`, `config`) connect none of them.
+
+```
+boggart mcp servers [--probe] [--json]   # every server: source, state, why
+boggart config set mcp.import off        # only the overlay
+boggart config set mcp.exclude a,b       # never connect these
+boggart config set mcp.connect_timeout_s 10
+```
+
+In a session, `/mcp` lists them and `/mcp reconnect NAME` reconnects one.
+`boggart doctor` lists every source and connects each server that may connect.
+A serve lists them at `GET /mcp/servers` (`GET /mcp` stays the MCP transport's
+405) and takes `POST /mcp/servers/NAME/reconnect|approve|deny`.
+
+No listing, log line or route shows an env value or a header value; an http
+URL is shown without its query or user info.
+
+### A repository's `.mcp.json`
+
+A file in a clone that names a command is code execution. A server from
+`<repo>/.mcp.json` never spawns until you approve it, for that root, that name
+and that exact spec (sha256 of its JSON): a changed spec asks again, and an
+approval in one clone is not one in another. Until then start-up logs
+
+```
+mcp: 'name' needs approval: approve with `boggart mcp approve name` or /mcp approve name (...)
+```
+
+and a headless run (`-p`, serve) spawns nothing. `boggart mcp deny NAME` keeps
+it off for that root.
+
+### Secrets
+
+```
+printf '%s\n' "$TOKEN" | boggart mcp secret set GITHUB_TOKEN
+boggart mcp secret list        # names only
+boggart mcp secret rm GITHUB_TOKEN
+```
+
+A server's `env` value or header may say `${GITHUB_TOKEN}`; when the credential
+store holds that name, the C side substitutes it into the child's environment
+or the header line, so the value never enters Lua, the store, a listing or a
+log. A stored secret named in `command`, `args` or `url` is refused (it would
+show in `ps` or in a listing).
+
+### Switching a server off for one project
+
+```json
+{ "mcp": { "servers": { "github": { "enabled": false } } } }
+```
+
+in `<repo>/.boggart/project.json`. The server stays connected for the process;
+a turn whose workspace (a thread's worktree, else the current directory) is in
+that project is not offered its tools, and a call to one is refused.
+
+## Skills
+
+Claude Code skills are offered as boggart skills, read from
+
+- `~/.claude/skills/<dir>/SKILL.md`
+- `<repo>/.claude/skills/<dir>/SKILL.md`
+- `<installPath>/skills/<dir>/SKILL.md` of each installed, enabled plugin
+  (from `~/.claude/plugins/installed_plugins.json`; never a glob over
+  `~/.claude/plugins`, so `.trash/` and uninstalled marketplaces are not read)
+
+Listing reads only the frontmatter. A skill is compiled to a boggart skill the
+first time it is used and again when its file changes. It is prose only: no
+provided code, and Claude's `allowed-tools` is not turned into a boggart
+allow-list. A name a native skill already has is listed as `claude:<name>`.
+`boggart config set skills.import_claude off` turns this off.

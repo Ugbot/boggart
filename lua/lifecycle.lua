@@ -418,32 +418,48 @@ function M.doctor()
 
   -- mcp ----------------------------------------------------------------------
   head("mcp servers")
-  local okreq, servers = pcall(require, "mcp_servers")
-  if not okreq or type(servers) ~= "table" or #servers == 0 then
-    kv("configured", "none  (" .. overlay .. "/mcp_servers.lua)")
+  -- Every source lua/mcpconfig.lua reads: the overlay, a repository's
+  -- .mcp.json (never spawned here: approval lives in the store, which doctor
+  -- does not open), ~/.claude.json and installed Claude plugins. A server that
+  -- may connect is connected, within mcp.connect_timeout_s: "configured" and
+  -- "working" are different facts and the second is why anybody runs this.
+  -- Never an env or header value.
+  local okc, C = pcall(require, "mcpconfig")
+  local entries = okc and C.collect() or {}
+  if #entries == 0 then
+    kv("configured", "none  (" .. overlay .. "/mcp_servers.lua, ~/.claude.json, Claude plugins)")
   else
-    kv("configured", #servers)
-    for _, spec in ipairs(servers) do
-      local name = type(spec) == "table" and tostring(spec.name) or "(malformed entry)"
-      local connected = bog.mcphost and bog.mcphost.conns[name]
+    local settings = C.settings()
+    kv("configured", string.format("%d  (import %s)", #entries, settings.import and "on" or "off"))
+    for _, e in ipairs(entries) do
+      local name = e.name or "(unnamed)"
+      local where = C.describe(e) or ""
+      local src = e.source == "claude" and "~/.claude.json"
+        or e.source == "claude-project" and "~/.claude.json (project)"
+        or e.source == "project" and ".mcp.json" or e.source
+      local connected = bog.mcphost and e.name and bog.mcphost.conns[e.name]
       if connected then
-        line(string.format("  %-12s connected, %d tools  [%s]", name,
+        line(string.format("  %-22s %-24s connected, %d tools  [%s]", name, src,
           #((bog.mcphost.tools or {})[name] or {}), bog.mcphost.generation(name)))
-      else
-        -- Actually connect: "configured" and "working" are different facts and
-        -- the second one is why anybody runs this. It does spawn the server.
-        -- Called on its own line rather than behind an `and`, which would
-        -- truncate the (nil, err) pair to nil and lose the reason.
+      elseif e.state == "ready" then
+        local spec = {}
+        for k, v in pairs(e.spec) do spec[k] = v end
+        spec.timeout_s = spec.timeout_s or settings.timeout_s
         local names, err
         if bog.mcphost then names, err = bog.mcphost.add(spec)
         else err = "the MCP host is not loaded" end
         if names then
-          line(string.format("  %-12s connects, %d tools", name, #names))
+          line(string.format("  %-22s %-24s connects, %d tools  %s", name, src, #names, where))
         else
-          line(string.format("  %-12s FAILS: %s", name, tostring(err)))
-          problem("MCP server '" .. name .. "' is configured but will not connect: " ..
-            tostring(err) .. ".\n  Fix or remove it in " .. overlay .. "/mcp_servers.lua.")
+          line(string.format("  %-22s %-24s DOWN: %s", name, src, C.clean(err)))
+          if e.source == "overlay" then
+            problem("MCP server '" .. name .. "' is configured but will not connect: " ..
+              C.clean(err) .. ".\n  Fix or remove it in " .. overlay .. "/mcp_servers.lua.")
+          end
         end
+      else
+        line(string.format("  %-22s %-24s %s%s", name, src, e.state,
+          e.reason and (": " .. e.reason) or ""))
       end
     end
   end
