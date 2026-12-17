@@ -665,11 +665,21 @@ end
 local SH_OPS = { "<<<", "<<-", "&&", "||", ";;", "<<", ">>", ">&", "<&", "&>", ">|", "|&",
                  ";", "&", "|", "<", ">", "(", ")" }
 
--- sh_lex(text) -> tokens, heredoc bodies; or nil, why. A token is
--- { op = "..." } or { w = value, m = mask } where mask has one character per
--- byte of value: "u" when it was unquoted (so it can glob/expand), "q" when
--- quoting or a backslash made it literal.
-local function sh_lex(s)
+-- sh_lex(text, open_to_end) -> tokens, heredoc bodies; or nil, why. A token
+-- is { op = "..." } or { w = value, m = mask } where mask has one character
+-- per byte of value: "u" when it was unquoted (so it can glob/expand), "q"
+-- when quoting or a backslash made it literal.
+--
+-- Separators are what sh takes them to be: space, tab and newline. A carriage
+-- return is an ordinary character to sh, so it is one here too (`EOF\r` is
+-- not the delimiter `EOF`).
+--
+-- open_to_end: an unclosed quote takes the rest of the text as quoted, rather
+-- than failing. sh stops with a syntax error at that quote, so it runs at
+-- most the commands before it; reading the rest as one quoted word (which is
+-- then read again as a command, below) judges more than sh could run, never
+-- less. Used for nested text, where a stray apostrophe is common.
+local function sh_lex(s, open_to_end)
   local toks, bodies, pending = {}, {}, {}
   local i, n = 1, #s
   local w, m, started = {}, {}, false
@@ -711,13 +721,19 @@ local function sh_lex(s)
       else add(d, "q"); i = i + 2 end
     elseif c == "'" then
       local e = s:find("'", i + 1, true)
-      if not e then return nil, "an unclosed quote" end
+      if not e then
+        if not open_to_end then return nil, "an unclosed quote" end
+        e = n + 1
+      end
       add(s:sub(i + 1, e - 1), "q"); started = true; i = e + 1
     elseif c == '"' then
       local j, buf = i + 1, {}
       while true do
         local d = s:sub(j, j)
-        if d == "" then return nil, "an unclosed quote" end
+        if d == "" then
+          if not open_to_end then return nil, "an unclosed quote" end
+          break
+        end
         if d == '"' then break end
         if d == "\\" then
           local e = s:sub(j + 1, j + 1)
@@ -729,7 +745,7 @@ local function sh_lex(s)
       add(table.concat(buf), "q"); started = true; i = j + 1
     elseif c == "$" and (s:sub(i + 1, i + 1) == "'" or s:sub(i + 1, i + 1) == '"') then
       return nil, "$'...' quoting"
-    elseif c == " " or c == "\t" or c == "\r" then
+    elseif c == " " or c == "\t" then
       finish(); i = i + 1
     elseif c == "\n" then
       finish(); toks[#toks + 1] = { op = "\n" }; i = i + 1
@@ -759,7 +775,8 @@ local CMD_SEP = { [";"] = true, ["&"] = true, ["&&"] = true, ["||"] = true, ["|"
                   ["|&"] = true, ["("] = true, [")"] = true, ["\n"] = true, [";;"] = true }
 local CMD_KEEP = { ["if"] = true, ["then"] = true, ["else"] = true, ["elif"] = true, ["do"] = true,
                    ["while"] = true, ["until"] = true, ["!"] = true, ["{"] = true, ["time"] = true,
-                   ["exec"] = true, ["command"] = true, ["builtin"] = true, ["nohup"] = true }
+                   ["exec"] = true, ["command"] = true, ["builtin"] = true, ["nohup"] = true,
+                   ["eval"] = true, ["coproc"] = true }
 local GLOB_MAX = 512
 
 -- bash_reach(command, st) -> nil when every path the command names is inside
@@ -885,7 +902,7 @@ local function reach_word(tok, st, start, depth)
   end
   -- quoted text that is itself a command (sh -c '...', eval "...", a pipe
   -- into sh) is read as one too
-  if mk:find("q", 1, true) and v:find("[%s;&|<>()'\"\\`{}*?%[~#]") then
+  if mk:find("q", 1, true) and v:find("[%s;&|<>()'\"\\`{}*?%[~#$]") then
     local r = reach_text(v, st, depth + 1, true)
     if r then return r end
   end
@@ -902,51 +919,80 @@ local function reach_word(tok, st, start, depth)
   return nil
 end
 
--- the old reading, kept for nested text that is not a well-formed command
--- (a commit message with an apostrophe): every quote and backslash both
--- dropped and read as a space, every character taken as unquoted
-local function reach_loose(text, st, start)
-  for _, variant in ipairs({ (text:gsub("[\\'\"]", "")), (text:gsub("[\\'\"]", " ")) }) do
-    for word in variant:gsub("[;&|<>()=,]", " "):gmatch("%S+") do
-      local r = reach_part(word, string.rep("u", #word), st, start)
-      if r then return r end
-      if word:find("{.*[,.].*}") then return word .. " (a brace expansion)" end
-    end
-  end
-  return nil
-end
+-- Words that change the shell's own directory. Wherever one appears -- in
+-- command position or not, after `eval`, `command -p`, `time -p` or any other
+-- prefix, inside an alias or a trap -- it must name its target, and the target
+-- must be inside the workspace (the target is checked like any other word).
+-- Telling command position apart is what the analyser would have to get right
+-- for every prefix sh has; it does not try. `echo cd` asks too.
+local CD_WORDS = { cd = true, pushd = true, popd = true }
+
+-- what a word would run if it were a command, an alias body or an assignment's
+-- value: its last '='-separated piece (`alias x=cd` runs `cd` as `x`)
+local function cmd_name(w) return w:match("([^=]*)$") or w end
 
 reach_text = function(command, st, depth, nested)
   if depth > 6 then return "a command nested too deeply to read" end
   local start = bash_base(st)
-  local toks, bodies = sh_lex(command)
+  -- nested text that does not read as a command still asks; an unclosed
+  -- quote in it is read to the end (see sh_lex)
+  if nested and command:find("%$['\"]") then return "$'...' or $\"...\" quoting in quoted text" end
+  local toks, bodies = sh_lex(command, nested)
   if not toks then
-    if nested then return reach_loose(command, st, start) end
+    if nested then return "quoted text that cannot be read as a command (" .. tostring(bodies) .. ")" end
     return bodies
   end
-  if os.getenv("CDPATH") and os.getenv("CDPATH") ~= "" then
-    for _, t in ipairs(toks) do
-      if t.w == "cd" or t.w == "pushd" then return "a cd under CDPATH" end
-    end
-  end
-  local at_cmd = true
+  local cdpath = os.getenv("CDPATH")
+  local at_cmd, after_prefix = true, false
   for k, t in ipairs(toks) do
     if t.op then
       at_cmd = CMD_SEP[t.op] or false
+      after_prefix = false
     else
-      if at_cmd and (t.w == "cd" or t.w == "pushd" or t.w == "popd") then
-        -- a cd with nowhere named goes home (or back): not a place the text names
+      local w = t.w
+      local name = cmd_name(w)
+      -- what makes cd go somewhere its target does not say
+      if w:find("CDPATH", 1, true) or w:find("cdable_vars", 1, true) then
+        return "a change to how cd finds directories (" .. w .. ")"
+      end
+      -- an alias changes what later words run; a sourced script runs in this
+      -- shell, so it can change directory for the rest of the command
+      if name == "alias" then return "an alias, which changes what later words run" end
+      if name == "source" or (at_cmd and name == ".") then
+        return "a script sourced into the shell (" .. w .. ")"
+      end
+      if CD_WORDS[name] then
+        if cdpath and cdpath ~= "" then return "a cd under CDPATH" end
+        -- with nowhere named it goes home (or back, or round the stack): not a
+        -- place the text names
         local named = false
         for j = k + 1, #toks do
           local a = toks[j]
           if a.op then break end
-          if a.w == "-" then named = false; break end
-          if a.w:sub(1, 1) ~= "-" then named = true end
+          local c1 = a.w:sub(1, 1)
+          if a.w == "-" or (name ~= "cd" and c1 == "+") then named = false; break end
+          if c1 ~= "-" then named = true; break end
         end
-        if t.w == "popd" or not named then return "a cd to a directory the command does not name" end
+        if name == "popd" or not named then return "a cd to a directory the command does not name" end
       end
-      -- an assignment or a keyword leaves the next word in command position
-      if at_cmd and not t.w:find("^[%w_]+=") and not CMD_KEEP[t.w] then at_cmd = false end
+      -- eval joins its words and runs them as a command: read them as one
+      if name == "eval" then
+        local parts = {}
+        for j = k + 1, #toks do
+          if toks[j].op then break end
+          parts[#parts + 1] = toks[j].w
+        end
+        local r = reach_text(table.concat(parts, " "), st, depth + 1, true)
+        if r then return r end
+      end
+      -- an assignment, a keyword or a prefix (and the prefix's options) leaves
+      -- the next word in command position
+      if at_cmd then
+        if CMD_KEEP[w] then after_prefix = true
+        elseif after_prefix and w:sub(1, 1) == "-" then -- `command -p`, `time -p`
+        elseif w:find("^[%w_]+=") then -- an assignment
+        else at_cmd = false; after_prefix = false end
+      end
       local r = reach_word(t, st, start, depth)
       if r then return r end
     end

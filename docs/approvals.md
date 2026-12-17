@@ -75,21 +75,43 @@ came from:
     past the workspace, or a name that is a link pointing out (`echo x >
     ../../outside/f`, `cp a /etc/x`, `cat ~/.profile`, `cd link-out`), in
     any position, quotes included;
-  - changes directory to a place the text does not name (a bare `cd`,
-    `cd -`, `pushd`/`popd` without an argument);
+  - holds a `cd`, `pushd` or `popd` that does not name its target, wherever
+    the word appears: in command position or after any prefix (`eval cd`,
+    `command -p cd`, `time -p cd`), as an argument (`xargs cd`), quoted
+    (`eval "cd"`), or as an alias body (`alias x=cd`). A bare `cd`, `cd -`,
+    `cd --`, `pushd +N`, `pushd`/`popd` without an argument and every `popd`
+    ask. A named target is checked like any other word, so it must be inside
+    the workspace. Even `echo cd` asks: the check does not try to tell
+    command position apart;
+  - changes what a later word means: an `alias`, `source` or `.` (a script
+    run in this shell), or anything that mentions `CDPATH` or `cdable_vars`;
   - holds an expansion that could hide a path: `$VAR`, `${...}`, `$(...)`,
     backticks, `$'...'` quoting, or a `~user`, `~+` or `~-` prefix;
   - holds a brace expansion (`{a,b}`, `{1..3}`), or a glob (`*`, `?`,
     `[...]`) in a directory name. A glob in a word's last name is allowed
     when nothing it matches in that directory is outside (no link pointing
     out, and no `.*` that can match `..`);
-  - has an unclosed quote.
+  - has an unclosed quote at the top level;
+  - holds quoted text that is read as a command (below) and either holds
+    `$'...'` or `$"..."` quoting or does not read as a command at all.
 
   The words are read the way `sh` reads them, not split on punctuation:
   backslashes and quotes are removed first, so `\.\./x` and `.''./x` are
-  judged as `../x`, and `#` comments are skipped. Quoted text is read again
-  as a command (`sh -c '...'`, `eval '...'`, `echo '...' | sh`), and so is a
-  here-document's body (`sh <<EOF`).
+  judged as `../x`, and `#` comments are skipped. Words are split on space,
+  tab and newline only: a carriage return is part of a word, as it is to
+  `sh` (so `EOF\r` does not end a `<<EOF` here-document). Any quoted text
+  holding shell punctuation is read again as a command, whatever command it
+  is passed to (`sh -c '...'`, `eval '...'`, `echo '...' | sh`, a `trap`),
+  and so is a here-document's body (`sh <<EOF`); `eval`'s words are joined
+  and read as the command `eval` would run. In quoted text an unclosed quote
+  (an apostrophe in a commit message) takes the rest of the text as one
+  quoted word, which is itself read again: `sh` would stop at that quote, so
+  this judges more than `sh` could run, never less. Text the reading cannot
+  settle asks; nothing falls back to a looser reading.
+
+  What this does not cover: text that becomes a command only after a
+  program turns it into one (`printf 'cd\n' | sh`, `base64 -d | sh`, a
+  script file run by `bash x.sh`) is the program's doing, like a build's.
 
   For a thread turn the workspace is the thread's worktree; for any other
   job it is the serve's directory, the project's roots and the directory

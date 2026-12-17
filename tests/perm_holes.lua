@@ -115,6 +115,37 @@ do
     { "if true; then cd; fi; touch f", "a bare cd after a keyword" },
     { "echo x > 'unclosed", "an unclosed quote" },
     { "X=~/f; echo > ../x", "a climb after an assignment" },
+    -- round 2 of the review: a bare cd after a prefix that took command
+    -- position, nested text that does not lex, and a carriage return
+    { "eval cd; touch evalcd", "eval then a bare cd" },
+    { 'eval "cd"; touch evalqcd', "eval then a quoted bare cd" },
+    { "eval c'd'; touch evalcd2", "eval of a quote-joined cd" },
+    { "eval 'cd ..'; touch f", "eval of a cd out" },
+    { "command -p cd; touch cmdp", "command -p then a bare cd" },
+    { "time -p cd; touch timecd", "time -p then a bare cd" },
+    { "builtin -- cd; touch b", "builtin -- then a bare cd" },
+    { "true && command cd -P; touch f", "a prefixed cd with only options" },
+    { "echo x | xargs cd; touch f", "a cd that is an argument" },
+    { "trap 'cd; touch f' EXIT", "a bare cd in a trap" },
+    { "alias x=cd\nx\ntouch f", "an alias for cd" },
+    { "alias l=ls; l", "any alias" },
+    { "pushd +1; touch f", "pushd round the stack" },
+    { "pushd sub && popd && touch f", "popd" },
+    { "cd -- -; touch f", "cd -- -" },
+    { "CDPATH=" .. OUT .. " cd x; touch f", "CDPATH set inline" },
+    { "read CDPATH < in.txt; cd x; touch f", "CDPATH read from a file" },
+    { "shopt -s cdable_vars; printf -v d %s . .; cd d; touch f", "cdable_vars" },
+    { "source env.sh; touch f", "source" },
+    { ". ./env.sh; touch f", "a dot script" },
+    { "command -p . ./env.sh; touch f", "a dot script after a prefix" },
+    { "eval . ./env.sh", "a dot script through eval" },
+    { "sh -c \"cd\ntouch loosecd\necho it's\"", "a bare cd in nested text with an apostrophe" },
+    { "sh -c \"cd ..\ntouch f\necho it's\"", "a cd out in nested text with an apostrophe" },
+    { "sh -c \"touch \\$'\\\\x2e\\\\x2e'/\\$'\\\\x2e\\\\x2e'/outside/ansi\"", "nested $'...' quoting" },
+    { "sh -c \"touch \\$'\\\\x2e\\\\x2e'/ansi2\"", "nested $'...' quoting (one climb)" },
+    { "sh -c 'echo $\"x\" > f'", "nested $\"...\" quoting" },
+    { "cat <<EOF\r\nEOF\r\ncd\ntouch crdoc\n'", "a CR in a here-doc delimiter (review case)" },
+    { "cat <<EOF\r\nEOF\r\ncd\ntouch crdoc2", "a CR in a here-doc delimiter" },
   }
   for _, c in ipairs(tricks) do
     local v, why = perm.decide("bash", { command = c[1] }, st)
@@ -128,6 +159,9 @@ do
     "git commit -m \"don't break\" -q", "[ -f in.txt ] && echo ok", "cat <<EOF > h.txt\nit's fine\nEOF",
     "echo a\\ b > 'sp ace.txt'", "grep -E 'x$' in.txt", "cd sub && touch f", "awk '{print}' in.txt",
     "echo x > in.txt # cd ../..",
+    "eval echo hi > ev.txt", "eval 'cd sub && touch f'", "command -p ls sub", "time -p make",
+    "pushd sub && touch f", "git commit -m 'fix the cd into sub' -q", "printf 'a\\r\\n' > crlf.txt",
+    "echo \"it's\" > a.txt", "sh -c \"echo it's fine > a.txt\"",
   }
   for _, c in ipairs(fine) do
     local v, why = perm.decide("bash", { command = c }, st)
@@ -142,6 +176,22 @@ do
   if exists(OUT .. "/bs") then escaped = escaped + 1 end
   if exists(OUT .. "/brace") then escaped = escaped + 1 end
   eq(escaped, 2, "sh really does turn those two into outside writes (the cases are live, not theoretical)")
+  -- the round-2 cases too: each writes to $HOME under sh, so each must ask
+  local FH = base .. "/fakehome"
+  sys.mkdir_p(FH)
+  local live = {
+    { "eval cd; touch evalcd", "evalcd" }, { 'eval "cd"; touch evalqcd', "evalqcd" },
+    { "command -p cd; touch cmdp", "cmdp" }, { "time -p cd; touch timecd", "timecd" },
+    { "sh -c \"cd\ntouch loosecd\necho it's\"", "loosecd" },
+    { "cat <<EOF\r\nEOF\r\ncd\ntouch crdoc2", "crdoc2" },
+  }
+  for _, c in ipairs(live) do
+    eq((perm.decide("bash", { command = c[1] }, st)), "ask", "always: round-2 case asks [" .. c[1] .. "]")
+    local f = io.open(base .. "/live.sh", "w"); f:write(c[1], "\n"); f:close()
+    os.execute("cd " .. string.format("%q", W) .. " && HOME=" .. string.format("%q", FH) ..
+      " /bin/sh " .. string.format("%q", base .. "/live.sh") .. " >/dev/null 2>&1")
+    ck(exists(FH .. "/" .. c[2]), "sh really writes to $HOME for [" .. c[1] .. "] (the case is live)")
+  end
 end
 
 -- ---- BMUX-244: the guard judges a thread turn against its worktree ------------
