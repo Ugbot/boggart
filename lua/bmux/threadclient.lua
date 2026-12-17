@@ -40,9 +40,11 @@ end
 
 -- q searches title, branch, linked PR number and message text (BMUX-210)
 local qesc
-function Client:list(callback, view, q)
+function Client:list(callback, view, q, children)
   local path = '/threads?view=' .. (view or 'active')
   if type(q) == 'string' and q:find('%S') then path = path .. '&q=' .. qesc(q) end
+  -- child threads (BMUX-206) come with the rest, to be shown under their parent
+  if children then path = path .. '&children=1' end
   return self:request('GET', path, nil, callback)
 end
 function Client:get(id, callback) if need(id, callback) then return self:request('GET', '/threads/' .. id, nil, callback) end end
@@ -80,13 +82,28 @@ function Client:open_op(op, callback)
   return self:request('GET', '/threads/open/' .. op, nil, callback)
 end
 -- attachments: {{name, content}} stored under the thread (BMUX-219)
-function Client:prompt(id, text, callback, approvals, attachments)
+-- delivery: 'queue' or 'steer' while a turn runs (BMUX-196); nil starts a turn
+function Client:prompt(id, text, callback, approvals, attachments, delivery)
   if not need(id, callback) then return end
   local body = { text = text, approvals = approvals or 'park' }
   if type(attachments) == 'table' and #attachments > 0 then body.attachments = attachments end
+  if delivery == 'queue' or delivery == 'steer' then body.delivery = delivery end
   return self:request('POST', '/threads/' .. id .. '/prompt', body, callback)
 end
 -- a server terminal in the thread's worktree (BMUX-203)
+-- queued follow-ups (BMUX-196): list, drop one, send one now
+local function valid_qid(qid) return type(qid) == 'string' and #qid <= 64 and qid:match('^[%w_]+$') ~= nil end
+function Client:queue(id, callback) if need(id, callback) then return self:request('GET', '/threads/' .. id .. '/queue', nil, callback) end end
+function Client:queue_remove(id, qid, callback)
+  if not need(id, callback) then return end
+  if not valid_qid(qid) then callback({ kind = 'request', message = 'invalid follow-up id' }); return end
+  return self:request('DELETE', '/threads/' .. id .. '/queue/' .. qid, nil, callback)
+end
+function Client:queue_send_now(id, qid, callback)
+  if not need(id, callback) then return end
+  if not valid_qid(qid) then callback({ kind = 'request', message = 'invalid follow-up id' }); return end
+  return self:request('POST', '/threads/' .. id .. '/queue/' .. qid .. '/send-now', {}, callback)
+end
 function Client:terminal(id, callback, cols, rows)
   if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/terminals', { cols = cols, rows = rows }, callback) end
 end

@@ -2023,6 +2023,9 @@ list(APPEND BOGGART_BMUX_SUITES bmux_ctui_sessions)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctui_fleet)
 # bmux_ctui_tracker: Ctrl-B K, the read-only tracker pane over GET /tracker (BMUX-166)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctui_tracker)
+# bmux_thread_followups: child threads nested under their parent and child-labelled
+# asks in the inbox (BMUX-206); the queue/steer composer, Q, send now and remove (BMUX-196)
+list(APPEND BOGGART_BMUX_SUITES bmux_thread_followups)
 list(APPEND BOGGART_BMUX_SUITES bmux_threadview)
 list(APPEND BOGGART_BMUX_SUITES bmux_server_agents)
 list(APPEND BOGGART_BMUX_SUITES bmux_server_ctl)
@@ -2064,6 +2067,7 @@ foreach(suite IN LISTS BOGGART_BMUX_SUITES)
 endforeach()
 set_tests_properties(terminal_server PROPERTIES TIMEOUT 45)
 set_tests_properties(terminal_history PROPERTIES TIMEOUT 60)
+set_tests_properties(bmux_thread_followups PROPERTIES TIMEOUT 120)
 add_test(NAME terminal_transport_shutdown
   COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/terminal_transport_shutdown
     $<TARGET_FILE:boggart> --eval tests/terminal_transport_shutdown.lua

@@ -86,7 +86,7 @@ function UI:refresh()
     end
     if self.again then self.again = false; self:refresh() end
     self:dirty()
-  end, nil, filter)
+  end, nil, filter, true)
 end
 
 -- / in the list: search threads by title, branch, PR number and message
@@ -421,6 +421,10 @@ end
 
 local function inbox_who(item)
   local tid = type(item.thread_id) == 'string' and item.thread_id or nil
+  -- a child thread's ask (BMUX-206): the child's name, then whose child it is
+  if tid and type(item.child_thread_id) == 'string' then
+    return 'child ' .. View.clean_text(tostring(item.agent or item.child_thread_id)) .. ' of ' .. tid
+  end
   if tid then return tid end
   if type(item.agent_id) == 'string' then return item.agent or item.agent_id end
   return item.source or ''
@@ -453,7 +457,12 @@ function UI:inbox_input(e)
   if e.key == 'enter' then
     local item = self.inbox[self.inbox_index]
     if item and type(item.thread_id) == 'string' then
-      self.selected_id = item.thread_id; self.pane = 'turn'; self.inbox_open = false
+      -- a child's ask opens the child's thread when the sidebar lists it
+      local target = item.thread_id
+      if type(item.child_thread_id) == 'string' then
+        for _, r in ipairs(self.rows) do if r.id == item.child_thread_id then target = r.id end end
+      end
+      self.selected_id = target; self.pane = 'turn'; self.inbox_open = false
     else self:note('That approval belongs to no thread') end
   end
 end
@@ -535,7 +544,7 @@ function UI:edit(title, submit, initial, opts)
   local input = Input.new { completion = false, history = opts.history }
   if initial and initial ~= '' then input:_set(initial) end
   self.editor = { title = title, input = input, submit = submit, attachments = opts.attachments,
-    max = opts.max or M.INPUT_MAX }
+    max = opts.max or M.INPUT_MAX, delivery = opts.delivery }
   self.confirm = nil; self:dirty()
 end
 function UI:ask_confirm(text, run) self.confirm = { text = text .. ' (y confirms, Escape cancels)', run = run }; self:dirty() end
@@ -645,6 +654,80 @@ function UI:picker_input(e)
   if (e.key == 'enter' or e.char == 's') and task then self:thread_from_ticket(task, e.char == 's') end
 end
 
+-- ---- queued follow-ups (BMUX-196) ------------------------------------------------
+-- Q on a thread lists what waits for its next turns; S sends the selected one
+-- now (steered into the running turn, or the next turn when none runs), x
+-- removes it.
+function UI:open_queue(row)
+  self:start()
+  self.queue = { thread_id = row.id, title = row.title, items = {}, index = 1, loading = true }
+  self:load_queue(); self:dirty()
+end
+
+function UI:load_queue()
+  local qv = self.queue
+  if not (qv and self.client) then return end
+  qv.loading = true
+  self.client:queue(qv.thread_id, function(why, value)
+    if self.closed or self.queue ~= qv then return end
+    qv.loading = false
+    if why then qv.error = problem_text(why); qv.items = {}
+    else
+      qv.error = nil
+      qv.items = type(value) == 'table' and type(value.items) == 'table' and value.items or {}
+      qv.running = type(value) == 'table' and type(value.turn) == 'table' and value.turn.state or nil
+      qv.index = math.max(1, math.min(qv.index, #qv.items))
+    end
+    self:dirty()
+  end)
+end
+
+function UI:queue_input(e)
+  if e.type ~= 'key' then return end
+  local qv = self.queue
+  if e.key == 'esc' or e.char == 'q' then self.queue = nil; self:refresh(); self:dirty(); return end
+  if e.key == 'up' or e.char == 'k' then qv.index = math.max(1, qv.index - 1); return end
+  if e.key == 'down' or e.char == 'j' then qv.index = math.min(math.max(1, #qv.items), qv.index + 1); return end
+  if e.char == 'R' then self:load_queue(); return end
+  local it = qv.items[qv.index]
+  if not it then return end
+  if e.char == 'S' then
+    self.client:queue_send_now(qv.thread_id, it.id, function(why, value)
+      if self.closed then return end
+      if why then self:note('Send now refused: ' .. problem_text(why))
+      else
+        self:note((type(value) == 'table' and value.delivery == 'steer') and 'Steered into the running turn'
+          or 'Sent as the next turn')
+      end
+      self:load_queue(); self:refresh()
+    end)
+  elseif e.char == 'x' or e.key == 'delete' then
+    self.client:queue_remove(qv.thread_id, it.id, function(why)
+      if self.closed then return end
+      if why then self:note('Remove refused: ' .. problem_text(why)) else self:note('Removed the queued follow-up') end
+      self:load_queue(); self:refresh()
+    end)
+  end
+end
+
+function UI:draw_queue(tc, w, h)
+  local qv = self.queue
+  label(tc, 0, 0, ' Bmux | Queue | ' .. tostring(qv.title) .. ' | ' .. #qv.items .. ' waiting'
+    .. (qv.running and (' | turn ' .. tostring(qv.running)) or ''), w, '93ddfa', nil, { bold = true })
+  label(tc, 0, h - 1, self.message or 'j/k select | S send now | x remove | R reload | q back', w, COLORS.ask)
+  if qv.loading and #qv.items == 0 then label(tc, 0, 2, 'Loading...', w, COLORS.meta); return end
+  if qv.error then label(tc, 0, 2, 'Queue unavailable: ' .. qv.error, w, COLORS.error); return end
+  if #qv.items == 0 then label(tc, 0, 2, 'Nothing queued.', w, COLORS.meta); return end
+  local listh = math.max(1, h - 3)
+  local first = math.max(1, qv.index - listh + 1)
+  for i = first, math.min(#qv.items, first + listh - 1) do
+    local it, y = qv.items[i], 1 + i - first
+    local sel = i == qv.index
+    local text = (sel and '>' or ' ') .. (View.clean_text(tostring(it.text or '')):gsub('%s+', ' '))
+    label(tc, 0, y, text, w, sel and '93ddfa' or COLORS.text, sel and '1c2b36' or nil, sel and { bold = true } or nil)
+  end
+end
+
 function UI:draw_picker(tc, w, h)
   local pk = self.picker
   label(tc, 0, 0, ' Bmux | Start a thread from a ticket' .. (pk.filter ~= '' and (' | /' .. pk.filter) or ''),
@@ -672,23 +755,34 @@ end
 
 function UI:prompt(row)
   local attachments = {}
-  self:edit('Prompt ' .. row.title, function(text)
+  -- while a turn is running or queued the prompt is a follow-up: queued for
+  -- the next turn, or steered into the running one (BMUX-196)
+  local follow = row.turn ~= nil
+  self:edit((follow and 'Follow-up for ' or 'Prompt ') .. row.title, function(text)
     if not text:find('%S') then
       if #attachments == 0 then return end
       text = 'See the attached paste.'
     end
+    local delivery = self.editor and self.editor.delivery or nil
     self.editor = nil
     self:remember_prompt(text)
-    self.client:prompt(row.id, text, function(why)
+    self.client:prompt(row.id, text, function(why, value)
       if self.closed then return end
       if why then self:note('Prompt refused: ' .. problem_text(why)); return end
+      if delivery then
+        local how = type(value) == 'table' and value.delivery or delivery
+        self:note(how == 'steer' and ('Steered into the running turn of ' .. row.title)
+          or ('Queued for the next turn of ' .. row.title .. '; Q lists the queue'))
+        self:refresh(); return
+      end
       local log = self.logs[row.id] or {}; self.logs[row.id] = log
       log[#log + 1] = { event = 'local:prompt', data = { text = text } }
       self.pane = 'turn'; self.scroll[row.id .. ':turn'] = nil
       self:note('Turn queued in ' .. row.title .. (#attachments > 0 and (' with ' .. #attachments .. ' attachment'
         .. (#attachments == 1 and '' or 's')) or '')); self:refresh()
-    end, nil, attachments)
-  end, nil, { history = self.prompt_history, attachments = attachments, max = M.PROMPT_INLINE_MAX })
+    end, nil, attachments, delivery)
+  end, nil, { history = self.prompt_history, attachments = attachments, max = M.PROMPT_INLINE_MAX,
+    delivery = follow and 'queue' or nil })
 end
 
 function UI:decide(row, decision)
@@ -1055,7 +1149,10 @@ function UI:actions(row)
   out[#out + 1] = { key = 'T', text = 'From ticket', run = function() self:ticket_picker() end }
   if not row then return out end
   local function add(key, text, run) out[#out + 1] = { key = key, text = text, run = run } end
-  add('p', 'Prompt', function() self:prompt(row) end)
+  add('p', row.turn and 'Follow-up' or 'Prompt', function() self:prompt(row) end)
+  if row.turn or (row.queued or 0) > 0 then
+    add('Q', 'Queue' .. ((row.queued or 0) > 0 and (' (' .. row.queued .. ')') or ''), function() self:open_queue(row) end)
+  end
   if row.turn then add('i', 'Cancel turn', function() self.client:cancel(row.id, accepted(self, 'Cancel')) end) end
   if row.pending > 0 then
     add('a', 'Approve', function() self:decide(row, 'approve') end)
@@ -1206,12 +1303,17 @@ function UI:input(e)
       return
     end
     if #(e.text or e.char or '') + #box.line > ed.max then self:note('Input exceeds ' .. ed.max .. ' bytes'); return end
+    -- Tab flips a follow-up between queue and steer (BMUX-196)
+    if e.key == 'tab' and ed.delivery then
+      ed.delivery = ed.delivery == 'queue' and 'steer' or 'queue'; self:dirty(); return
+    end
     if e.key == 'tab' or e.key == 'ctrl' and (e.char == 'g' or e.char == 'r') then return end
     if e.type == 'paste' then box:paste(e.text) else box:key(e) end
     return
   end
   if self.inbox_open then return self:inbox_input(e) end
   if self.picker then return self:picker_input(e) end
+  if self.queue then return self:queue_input(e) end
   if self.confirm then
     if e.type == 'key' and e.char == 'y' then self.confirm.run()
     elseif e.type == 'key' and (e.key == 'esc' or e.char == 'n' or e.char == 'q') then self.confirm = nil; self:note('Cancelled') end
@@ -1295,6 +1397,10 @@ end
 -- ---- drawing --------------------------------------------------------------------------
 function UI:draw_editor(tc, w, h)
   local title = self.editor.title
+  if self.editor.delivery then
+    title = title .. '  [' .. (self.editor.delivery == 'steer' and 'steer: into the running turn' or 'queue: after this turn')
+      .. ' | Tab switches]'
+  end
   for _, a in ipairs(self.editor.attachments or {}) do
     title = title .. '  [' .. a.name .. ' ' .. math.ceil(#a.content / 1024) .. ' KiB]'
   end
@@ -1412,6 +1518,7 @@ function UI:draw(tc, w, h)
   if self.editor then self:draw_editor(tc, w, h); return end
   if self.inbox_open then tc.clear(); self:draw_inbox(tc, w, h); return end
   if self.picker then tc.clear(); self:draw_picker(tc, w, h); return end
+  if self.queue then tc.clear(); self:draw_queue(tc, w, h); return end
   -- actions line
   local x, ay = 0, h - 2
   for _, item in ipairs(self:actions(row)) do

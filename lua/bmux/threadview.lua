@@ -127,6 +127,11 @@ function M.rows(threads)
         -- its open server terminals (BMUX-203): only well-formed ids, so a
         -- hostile server cannot smuggle control bytes into the layout
         terminals = M.terminals_of(t.terminals),
+        -- a child thread (BMUX-206): its parent, and the name it was spawned as
+        parent = str(t.parent_thread),
+        child_name = type(t.child) == "table" and str(t.child.name) and clean(t.child.name):sub(1, 48) or nil,
+        -- follow-ups held for its next turns (BMUX-196)
+        queued = math.tointeger(num(t.queued) or 0) or 0,
       }
       local state = row.turn == "running" and "running" or row.turn == "queued" and "queued" or row.state
       row.glyph = M.GLYPH[state] or (state == "queued" and "~") or " "
@@ -137,6 +142,7 @@ function M.rows(threads)
       if row.op then b[#b + 1] = row.op .. "..." end
       if row.pending > 0 then b[#b + 1] = "!" .. row.pending end
       if row.questions > 0 then b[#b + 1] = "?" .. row.questions end
+      if row.queued > 0 then b[#b + 1] = "q" .. row.queued end
       if row.plan == "proposed" then b[#b + 1] = "plan" end
       if row.files then b[#b + 1] = "+" .. (row.added or 0) .. " -" .. (row.removed or 0) end
       if row.dirty then b[#b + 1] = "*" end
@@ -144,6 +150,29 @@ function M.rows(threads)
       if row.pr and row.pr.number then b[#b + 1] = M.pr_badge(row.pr) end
       row.badges = b
       out[#out + 1] = row
+    end
+  end
+  return M.nest(out)
+end
+
+-- nest(rows) -> rows: each child thread right under its parent (depth 1),
+-- in the order the server listed them; a child whose parent is not listed
+-- stays where it was, at the top level (BMUX-206)
+function M.nest(rows)
+  local listed, kids = {}, {}
+  for _, r in ipairs(rows) do listed[r.id] = true end
+  for _, r in ipairs(rows) do
+    if r.parent and listed[r.parent] and r.parent ~= r.id then
+      kids[r.parent] = kids[r.parent] or {}
+      kids[r.parent][#kids[r.parent] + 1] = r
+    end
+  end
+  local out = {}
+  for _, r in ipairs(rows) do
+    if not (r.parent and listed[r.parent] and r.parent ~= r.id) then
+      r.depth = 0
+      out[#out + 1] = r
+      for _, c in ipairs(kids[r.id] or {}) do c.depth = 1; out[#out + 1] = c end
     end
   end
   return out
@@ -154,12 +183,13 @@ end
 function M.row_text(row, width)
   if width <= 0 then return "" end
   local badges = table.concat(row.badges or {}, " ")
-  local head = row.glyph .. (row.pinned and "^" or " ")
+  local head = (row.depth == 1 and " \u{2514}" or "") .. row.glyph .. (row.pinned and "^" or " ")
   local room = width - cells(head)
   if room <= 0 then return take(head, width) end
   local tail = badges ~= "" and (" " .. badges) or ""
   if cells(tail) > room - 4 then tail = take(tail, math.max(0, room - 4)) end
-  local title = take(row.title, room - cells(tail))
+  local name = row.depth == 1 and row.child_name and (row.child_name .. ": " .. row.title) or row.title
+  local title = take(name, room - cells(tail))
   return head .. title .. string.rep(" ", math.max(0, room - cells(title) - cells(tail))) .. tail
 end
 

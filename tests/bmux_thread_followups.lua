@@ -1,0 +1,144 @@
+-- bmux_thread_followups: the bmux halves of child threads (BMUX-206) and
+-- follow-ups (BMUX-196), on the Threads home (lua/bmux/tuithreads.lua) driven
+-- through its own input against a real `boggart serve --socket` and the
+-- stand-in Messages API.
+--
+--   * the sidebar nests a child thread under its parent with its name, and a
+--     child's ask in the inbox reads "child <name> of <parent>"
+--   * while a turn runs, p opens a follow-up composer in queue mode; Tab
+--     switches to steer and back; Enter queues it (GET /threads/:id/queue)
+--   * Q lists the queue: x removes the selected follow-up, S sends one now
+if package.config:sub(1, 1) == '\\' then return 0 end
+local uv = require 'uv'; local proc = require 'proc'; local json = require 'json'
+local Client = require 'bmux.threadclient'; local View = require 'bmux.threadview'
+local Threads = require 'bmux.tuithreads'
+local fails = 0
+local function ck(ok, msg) if not ok then fails = fails + 1; io.write('  FAIL: ', msg, '\n') end; return ok end
+local function eq(a, b, msg) return ck(a == b, string.format('%s (got %s, want %s)', msg, tostring(a), tostring(b))) end
+local function q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+local function sh(cmd) local p = io.popen(cmd .. ' 2>&1'); local s = p:read('a'); p:close(); return s end
+local function write_file(path, s) local f = assert(io.open(path, 'w')); f:write(s); f:close() end
+local function read_file(path) local f = io.open(path, 'r'); if not f then return nil end; local s = f:read('a'); f:close(); return s end
+
+-- ---- pure: nesting and the inbox label ----------------------------------------
+local rows = View.rows({
+  { id = 't_aaa', title = 'parent', state = 'idle' },
+  { id = 't_ccc', title = 'other', state = 'idle' },
+  { id = 't_bbb', title = 'kid task', state = 'running', parent_thread = 't_aaa', child = { name = 'alpha' } },
+  { id = 't_ddd', title = 'orphan', state = 'idle', parent_thread = 't_zzz', child = { name = 'lost' } },
+  { id = 't_eee', title = 'queued', state = 'idle', queued = 2 },
+})
+eq(rows[1].id, 't_aaa', 'the parent first')
+eq(rows[2].id, 't_bbb', 'its child right under it')
+eq(rows[2].depth, 1, 'at depth 1')
+eq(rows[3].id, 't_ccc', 'then the next top-level thread')
+eq(rows[4].id, 't_ddd', 'a child whose parent is not listed stays at the top level')
+eq(rows[4].depth, 0, 'at depth 0')
+local text = View.row_text(rows[2], 40)
+ck(text:find('\u{2514}', 1, true) and text:find('alpha: kid task', 1, true), 'the child row shows its name [' .. text .. ']')
+ck(table.concat(rows[5].badges, ' '):find('q2', 1, true), 'a queued badge [' .. table.concat(rows[5].badges, ' ') .. ']')
+
+local dir = assert(uv.fs_mkdtemp('/tmp/t15-bmux-fu-XXXXXX'))
+local socket = dir .. '/sock'
+local daemon, model, ui, mport
+local function await(check, label, secs)
+  local deadline = uv.hrtime() + (secs or 30) * 1e9
+  repeat uv.run('nowait'); if check() then return true end; uv.sleep(5) until uv.hrtime() > deadline
+  ck(false, (label or 'deadline') .. '\n' .. (read_file(dir .. '/serve.log') or ''):sub(-2000))
+  return false
+end
+local function key(ch) ui:input({ type = 'key', key = 'char', char = ch }) end
+local function special(k) ui:input({ type = 'key', key = k }) end
+local function paste(s) ui:input({ type = 'paste', text = s }) end
+local tc = { clear = function() end, puts = function() end, flush = function() end }
+
+local ok, err = xpcall(function()
+  -- the inbox label for a child's ask
+  ui = Threads.new({ opts = { socket = socket }, dirty = false })
+  ui.inbox = { { id = 'a1', source = 'serve', tool = 'write', summary = 'x', thread_id = 't_aaa',
+    child_thread_id = 't_bbb', agent = 'alpha' } }
+  ui.inbox_open = true
+  local painted = {}
+  ui:draw_inbox({ clear = function() end, puts = function(_, _, s) painted[#painted + 1] = s end }, 120, 20)
+  ck(table.concat(painted, '\n'):find('child alpha of t_aaa', 1, true), 'the inbox labels a child ask [' .. table.concat(painted, ' | ') .. ']')
+  ui.rows = rows
+  special('enter')
+  eq(ui.selected_id, 't_bbb', 'Enter on a child ask opens the child thread')
+  ui = nil
+
+  -- a repo and the stand-in model: the first turn takes its time
+  local repo = dir .. '/repo'
+  sh('git init -q -b main ' .. q(repo))
+  local G = 'git -C ' .. q(repo) .. ' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false '
+  write_file(repo .. '/a.txt', 'one\n'); sh(G .. 'add -A'); sh(G .. 'commit -q -m init')
+  write_file(dir .. '/script.json', json.encode({ { wait = 6, text = 'first done' }, { text = 'ok' }, { text = 'ok' },
+    { text = 'ok' } }))
+  model = io.popen(string.format('python3 %s %s 120 %s', q(uv.cwd() .. '/tests/fixtures/http/messages_server.py'),
+    q(dir .. '/requests.jsonl'), q(dir .. '/script.json')), 'r')
+  mport = tonumber(model:read('l'))
+  assert(mport, 'stand-in model started')
+  assert(uv.fs_mkdir(dir .. '/home', 448))
+  daemon = proc.start('exec env HOME=' .. q(dir .. '/home') .. ' BOGGART_HOME=' .. q(dir .. '/home/.boggart')
+    .. ' ANTHROPIC_API_KEY=test-key ANTHROPIC_BASE_URL=http://127.0.0.1:' .. mport
+    .. ' GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid'
+    .. ' GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid ' .. q(uv.exepath())
+    .. ' serve --socket ' .. q(socket) .. ' --model claude-test-local > ' .. q(dir .. '/serve.log') .. ' 2>&1', 120)
+  await(function() local i = uv.fs_lstat(socket); return i and i.type == 'socket' and i.mode & 63 == 0 end, 'socket')
+
+  local client = Client.new { socket = socket }
+  local created
+  client:create({ repo = repo, title = 'fu' }, function(e, v) created = v or { error = e } end)
+  await(function() return created end, 'create')
+  local tid = created and created.thread and created.thread.id
+  ck(tid, 'thread created [' .. json.encode(created or {}) .. ']')
+  local sent
+  client:prompt(tid, 'first', function(e, v) sent = { e = e, v = v } end, 'headless')
+  await(function() return sent end, 'first prompt')
+  ck(sent and not sent.e, 'first prompt accepted')
+
+  ui = Threads.new({ opts = { socket = socket }, dirty = false })
+  ui:open()
+  local function row() for _, r in ipairs(ui.rows) do if r.id == tid then return r end end end
+  await(function() ui:refresh(); return row() and row().turn == 'running' end, 'the turn runs', 20)
+  ui.selected_id = tid
+  key('p')
+  ck(ui.editor and ui.editor.delivery == 'queue', 'p during a turn opens a follow-up in queue mode')
+  ck(ui.editor and ui.editor.title:find('Follow-up for', 1, true), 'titled as a follow-up')
+  special('tab'); eq(ui.editor and ui.editor.delivery, 'steer', 'Tab switches to steer')
+  special('tab'); eq(ui.editor and ui.editor.delivery, 'queue', 'and back to queue')
+  ui:draw(tc, 100, 30)
+  paste('second'); special('enter')
+  await(function() return ui.message and ui.message:find('Queued for the next turn', 1, true) end, 'second queued')
+  key('p'); paste('third'); special('enter')
+  await(function() return ui.message and ui.message:find('Queued', 1, true) and ui.message:find('fu', 1, true) end, 'third queued')
+  local listed
+  client:queue(tid, function(e, v) listed = v or { items = {} } end)
+  await(function() return listed end, 'GET queue')
+  eq(#(listed and listed.items or {}), 2, 'two follow-ups queued')
+
+  await(function() ui:refresh(); return row() and row().queued == 2 end, 'the row counts two queued')
+  key('Q')
+  await(function() return ui.queue and not ui.queue.loading and #ui.queue.items == 2 end, 'Q lists the queue')
+  ui:draw(tc, 100, 30)
+  eq(ui.queue and ui.queue.items[1].text, 'second', 'oldest first')
+  key('x')
+  await(function() return ui.queue and not ui.queue.loading and #ui.queue.items == 1 end, 'x removes one')
+  eq(ui.queue and ui.queue.items[1] and ui.queue.items[1].text, 'third', 'the other stays')
+  key('S')
+  await(function() return ui.queue and not ui.queue.loading and #ui.queue.items == 0 end, 'S sends it now')
+  ck(ui.message and (ui.message:find('Steered', 1, true) or ui.message:find('Sent as the next turn', 1, true)),
+    'send now reported [' .. tostring(ui.message) .. ']')
+  key('q'); ck(ui.queue == nil, 'q leaves the queue')
+  client:close()
+end, debug.traceback)
+if not ok then fails = fails + 1; io.write('  FAIL: error: ', tostring(err), '\n') end
+if ui then pcall(ui.close, ui) end
+if daemon and not daemon.done then uv.kill(daemon.pid, 'sigterm'); daemon:wait() end
+if model then
+  if mport then sh('curl -s --max-time 5 http://127.0.0.1:' .. mport .. '/quit >/dev/null 2>&1') end
+  model:close()
+end
+uv.run('nowait')
+if fails == 0 then os.execute('rm -rf ' .. q(dir)); print('ok  bmux_thread_followups'); return 0 end
+io.write('FAIL bmux_thread_followups: ', fails, ' check(s) failed (logs in ', dir, ')\n')
+os.exit(1)
