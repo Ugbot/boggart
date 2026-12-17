@@ -31,10 +31,17 @@ function M.new(opts)
 end
 -- Trusted host hook (BMUX-179): env(entry) returns NAME=value strings added
 -- to every non-control terminal this registry opens; names lists every name it
--- may set, so a client-supplied env cannot pre-empt or forge one.
+-- may set, so a client-supplied env cannot pre-empt or forge one. ended(entry),
+-- when given, runs once a terminal it decorated is released or fails to start.
+-- It takes no lifecycle observer slot.
 function Registry:pane_context(context)
-  assert(context==nil or type(context)=='table' and type(context.env)=='function' and type(context.names)=='table','invalid pane context')
+  assert(context==nil or type(context)=='table' and type(context.env)=='function' and type(context.names)=='table'
+    and (context.ended==nil or type(context.ended)=='function'),'invalid pane context')
   self.context=context
+end
+function Registry:_context_ended(entry)
+  local context=entry.context;entry.context=nil
+  if context and context.ended then pcall(context.ended,entry)end
 end
 function Registry:watch(key,callback)
   assert(type(key)=='string'and #key>0 and #key<=64,'invalid terminal lifecycle observer')
@@ -115,6 +122,7 @@ function Registry:release(entry)
   entry.closed=true
   self.used=self.used-entry.cost;entry.cost=0
   if entry.observers then self:_notify(entry,'released');entry.observers={}end
+  self:_context_ended(entry)
   self:_changed(entry,'released')
 end
 function Registry:reserve(cost,exclude)
@@ -163,6 +171,7 @@ function Registry:open(opts,bootstrap)
     -- The values are secrets for the child only: never stored on the entry,
     -- never returned by status(), never logged.
     local ok,extra=pcall(context.env,entry)
+    entry.context=context
     if ok and type(extra)=='table'then
       local copy={};for i=1,#env do copy[i]=env[i]end
       for _,value in ipairs(extra)do copy[#copy+1]=value end;env=copy
@@ -171,7 +180,10 @@ function Registry:open(opts,bootstrap)
   local called,term,why=pcall(terminal.open,{cmd=cmd,cwd=cwd,args=args,env=env,cols=cols,rows=rows,history=history,
     control=bootstrap and bootstrap.control or false})
   if called and term then entry.term=term
-  else entry.state='failed';entry.error=tostring(called and why or term);self.used=self.used-entry.cost;entry.cost=0 end
+  else
+    entry.state='failed';entry.error=tostring(called and why or term);self.used=self.used-entry.cost;entry.cost=0
+    self:_context_ended(entry)
+  end
   local status=self:status(entry);self:_changed(entry,'opened');return status
 end
 -- Trusted restore-only constructor: a parser/image with no PTY or input owner.

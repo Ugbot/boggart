@@ -43,10 +43,8 @@ function M.new(opts)
     handler=function(req)return self.service:handle(req)end}
   if not server then uv.fs_rmdir(dir);return nil,failure end
   self.server=server
-  terminals:pane_context{names=NAMES,env=function(entry)return self:_open(entry)end}
-  terminals:watch('bmux-panes',function(entry,event)
-    if event=='released' or event=='opened' and entry.state=='failed' then self:retire(entry)end
-  end)
+  terminals:pane_context{names=NAMES,env=function(entry)return self:_open(entry)end,
+    ended=function(entry)self:retire(entry)end}
   -- One sweep for every pane: wrapper heartbeats and dead shells. No per-pane timer.
   self.timer=uv.new_timer()
   self.timer:start(1000,1000,function()if self.server then pcall(self.service.expire,self.service)end end)
@@ -78,7 +76,7 @@ end
 
 function Host:close()
   if not self.server then return end
-  self.terminals:pane_context(nil);self.terminals:watch('bmux-panes',nil)
+  self.terminals:pane_context(nil)
   for entry in pairs(self.by_entry)do self:retire(entry)end
   if self.timer then self.timer:stop();self.timer:close();self.timer=nil end
   self.server:stop();self.server=nil
