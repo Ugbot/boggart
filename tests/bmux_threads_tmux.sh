@@ -198,18 +198,27 @@ git -C "$WT" rev-parse --verify -q "refs/boggart/$(basename "$WT")/turn-2" >/dev
 [ -n "${T3_SHOW:-}" ] && screen
 keys Tab; wait_for "[turn]"
 
-# remove: a dirty worktree needs a typed yes; anything else keeps it
+# remove: a dirty worktree needs a typed yes; anything else keeps it. The
+# thread also has a commit no remote has, so after the dirty override bmux
+# asks a second time (for force) instead of refusing on 'unpushed'.
+git -C "$WT" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false \
+  commit -q --allow-empty -m "local only" || fail "could not make the unpushed commit"
 echo scratch > "$WT/scratch.txt"
 keys x; wait_for "(worktree removed, branch kept)? (y confirms"
-keys y; wait_for "type yes to discard them"
+keys y; wait_for "type yes to remove anyway"
 text "no"; keys Enter; wait_for "Kept demo"
 [ -d "$WT" ] || fail "a refused discard removed the worktree"
 keys x; wait_for "(worktree removed, branch kept)? (y confirms"
-keys y; wait_for "type yes to discard them"
+keys y; wait_for "type yes to remove anyway"
+text "yes"; keys Enter; wait_for "Commits on no remote in demo"
 text "yes"; keys Enter; wait_for "Removed demo"
 wait_for "No threads. n opens one."
 [ ! -d "$WT" ] || fail "the worktree survived remove"
 git -C "$ROOT/repo" rev-parse --verify -q "refs/heads/$BR" >/dev/null || fail "remove dropped the branch"
+# BMUX-139: the discarded file is still readable at the final checkpoint
+TID=$(basename "$WT")
+[ "$(git -C "$ROOT/repo" show "refs/boggart/$TID/final:scratch.txt")" = scratch ] \
+  || fail "the final checkpoint does not hold the discarded file"
 
 # close Threads, detach
 keys q; wait_for "Ctrl-B commands"

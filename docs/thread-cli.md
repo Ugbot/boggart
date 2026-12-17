@@ -71,7 +71,7 @@ and `list` do not print `?`.
 | `history <id>` | `GET /threads/:id/history` | `--limit`, `--before` |
 | `events <id>` | `GET /threads/:id/events/log` | `--since SEQ` |
 | `archive <id>`, `unarchive <id>` | `PATCH /threads/:id` | |
-| `remove <id>` (`rm`) | `DELETE /threads/:id` | `--discard` throws away uncommitted changes. The branch is kept |
+| `remove <id>` (`rm`) | `DELETE /threads/:id` | Final checkpoint at `refs/boggart/<id>/final` first. `--discard` throws away uncommitted changes, `--force` also commits no remote has, `--delete-branch` drops the branch (kept by default). Refused while another process drives the thread |
 | `pr <id>` | `POST /threads/:id/pr` + `GET .../ops/:op` | pushes the branch and runs `gh pr create` in the serve (`BOGGART_GH` names another binary). `--title T`, `--body B` (`--body -` reads it from stdin), `--base REF`, `--remote R`; the serve's defaults otherwise. Waits for the op and prints the URL. `--yes` as for commit |
 
 `boggart threads` is an alias for `boggart thread`. Every word after the verb
@@ -138,7 +138,7 @@ Human-readable messages go to stderr, so stdout carries only the JSON.
 | 2 | usage: bad arguments, `400 bad_request`, `413 too_large` |
 | 3 | not found: `404` (thread, ask, op) |
 | 4 | refused: `401` (wrong token), `403 forbidden` (perm or the default-branch guard), `428 confirm_required` without `--yes` |
-| 5 | conflict: `409` `turn_active`, `busy`, `conflict` (archived, removed, nothing to commit), `dirty`, `no_active_turn` |
+| 5 | conflict: `409` `turn_active`, `busy`, `conflict` (archived, removed, nothing to commit), `dirty`, `unpushed`, `in_use`, `no_active_turn` |
 | 6 | unreachable: the configured serve did not answer |
 | 130 | interrupted: Ctrl-C cancelled the turn |
 

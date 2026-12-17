@@ -367,7 +367,7 @@ function M.create_worktree(o)
   local branch = o.branch or ("boggart/" .. M.slug(title) .. "-" .. id:sub(-6))
 
   local warn
-  local dirty, dcode = gitrun(o.repo, { "status", "--porcelain" })
+  local dirty, dcode = gitrun(o.repo, { "--no-optional-locks", "status", "--porcelain" })
   if dcode == 0 and type(dirty) == "string" and dirty ~= "" then
     warn = "source checkout " .. repo .. " has uncommitted changes; they are not carried into the worktree"
   end
@@ -491,6 +491,172 @@ function M.mark_removed(path)
   local r = db():run("UPDATE threads SET state='removed', updated=? WHERE managed=1 AND cwd=? "
     .. "AND state<>'removed'", { os.time(), c })
   return r and r.changes or 0
+end
+
+-- ---- safe removal (BMUX-139) -----------------------------------------------
+-- remove(id, opts) is the one way a managed thread's worktree is torn down by
+-- the thread surfaces (DELETE /threads/:id, `boggart thread remove`, gc).
+-- Refusals, each with a code a client can act on:
+--   in_use    another live process holds the thread's lease (a turn or a job
+--             is driving it); nothing overrides this -- cancel it first
+--   outside   the worktree is not under $BOGGART_HOME/worktrees: removal only
+--             ever deletes inside that directory
+--   dirty     uncommitted changes (untracked files count) unless discard/force
+--   unpushed  commits on the branch that no remote, the default branch or
+--             the base has, unless force
+-- Before anything is deleted the whole working tree (untracked files too) is
+-- checkpointed at refs/boggart/<id>/final, so what a discard threw away can
+-- still be read back with `git show refs/boggart/<id>/final:<path>`. The row
+-- and its refs stay; state becomes `removed` (or opts.state). The branch is
+-- kept unless opts.delete_branch: `git branch -d`, or -D when forced, when
+-- every commit on it is on a remote, or when the caller has established the
+-- branch landed (opts.landed).
+--
+-- opts: discard, force, delete_branch, landed, state, pid (the caller's own
+-- pid: its own lease does not count as "in use").
+function M.worktrees_root()
+  return canon((bog.userdir or ".") .. "/worktrees")
+end
+
+-- Is `path` strictly inside $BOGGART_HOME/worktrees (canonical spellings)?
+function M.inside_worktrees(path)
+  if type(path) ~= "string" or path == "" then return false end
+  local root = M.worktrees_root()
+  local c = canon(path)
+  return c:sub(1, #root + 1) == root .. "/" and not c:find("/%.%./") and not c:find("/%.%.$")
+end
+
+-- The default branch of the repo the worktree belongs to, by the same rule as
+-- threadops.default_branch (remote HEAD, init.defaultBranch, main/master).
+local function default_branch(cwd)
+  local okt, tops = pcall(require, "threadops")
+  if okt and type(tops) == "table" and tops.default_branch then
+    local ok, b = pcall(tops.default_branch, cwd)
+    if ok then return b end
+  end
+  return nil
+end
+
+-- Commits on HEAD that exist nowhere else that matters: on no remote-tracking
+-- ref, not on the local default branch, not in the base. -> count, list
+function M.unpushed(row)
+  local cwd = row.cwd
+  local args = { "rev-list", "HEAD", "--not", "--remotes" }
+  if row.base_sha and row.base_sha:match("^%x+$") then args[#args + 1] = row.base_sha end
+  local def = default_branch(cwd)
+  if def then
+    local sha, c = gitrun(cwd, { "rev-parse", "--verify", "--quiet", "refs/heads/" .. def })
+    if c == 0 and sha and sha:match("^%x+$") then args[#args + 1] = sha end
+  end
+  local out, code = gitrun(cwd, args)
+  if code ~= 0 or type(out) ~= "string" then return nil, out end
+  local list = {}
+  for sha in out:gmatch("%x+") do list[#list + 1] = sha end
+  return #list, list
+end
+
+-- --no-optional-locks: a read-only status must not take index.lock to refresh
+-- the stat cache, or a person or the model running `git add` in the same
+-- worktree at that moment fails with "index.lock exists".
+function M.dirty_files(cwd)
+  local out, code = gitrun(cwd, { "--no-optional-locks", "status", "--porcelain", "--untracked-files=all" })
+  if code ~= 0 or type(out) ~= "string" then return nil, out end
+  local n = 0
+  for _ in out:gmatch("[^\n]+") do n = n + 1 end
+  return n
+end
+
+-- Delete every ref under refs/boggart/<id>/ and keep one pointer at
+-- refs/boggart/archive/<id> (the final checkpoint, else the newest turn, else
+-- the branch head). Returns how many per-thread refs went.
+function M.collapse_refs(repo, id, keep_sha)
+  local out, code = gitrun(repo, { "for-each-ref", "--format=%(refname) %(objectname)",
+    "refs/boggart/" .. id .. "/" })
+  if code ~= 0 or type(out) ~= "string" then return 0 end
+  local refs, final, newest, newest_n = {}, nil, nil, -1
+  for name, sha in out:gmatch("(%S+) (%x+)") do
+    refs[#refs + 1] = name
+    if name:match("/final$") then final = sha end
+    local n = tonumber(name:match("/turn%-(%d+)$") or "")
+    if n and n > newest_n then newest, newest_n = sha, n end
+  end
+  local keep = final or newest or keep_sha
+  if keep then gitrun(repo, { "update-ref", "refs/boggart/archive/" .. id, keep }) end
+  for _, name in ipairs(refs) do gitrun(repo, { "update-ref", "-d", name }) end
+  return #refs
+end
+
+function M.remove(id, opts)
+  opts = opts or {}
+  local row = M.get(id)
+  if not row then return nil, "not_found", "no thread " .. tostring(id) end
+  local tree_gone = not (row.cwd and sys.stat(row.cwd))
+  if row.state == "landed" and tree_gone then return row end
+  -- a removed thread has nothing left to tear down unless the caller came for
+  -- its branch or refs (a removed thread whose branch landed later)
+  if row.state == "removed" and not (opts.delete_branch or opts.collapse_refs) then return row end
+  if type(_G.git) ~= "table" then return nil, "internal", "git capability unavailable" end
+  local me = math.tointeger(opts.pid) or uv.os_getpid()
+  local lrow = db():query("SELECT owner_pid,owner_host,lease_until FROM threads WHERE id=?", { row.id })[1]
+  if live(lrow) and not (lrow.owner_pid == me and lrow.owner_host == hostname()) then
+    return nil, "in_use", string.format("thread %s is in use by pid %s on %s", row.id,
+      tostring(lrow.owner_pid), tostring(lrow.owner_host))
+  end
+  local has_tree = row.managed and row.cwd and sys.stat(row.cwd) == "dir"
+  local report = { checkpoint = nil, branch_deleted = false, worktree_removed = false }
+  local pushed = false   -- every commit on the branch is on a remote or in the default branch
+  if has_tree then
+    if not M.inside_worktrees(row.cwd) then
+      return nil, "outside", "the worktree " .. row.cwd .. " is not under " .. M.worktrees_root()
+        .. "; boggart only deletes there (remove it with git worktree remove)"
+    end
+    local n, derr = M.dirty_files(row.cwd)
+    if not n then return nil, "internal", "git status failed: " .. tostring(derr) end
+    if n > 0 and not (opts.discard or opts.force) then
+      return nil, "dirty", string.format("the thread has %d uncommitted change%s; discard to throw %s away",
+        n, n == 1 and "" or "s", n == 1 and "it" or "them")
+    end
+    if not opts.landed then
+      local u, uerr = M.unpushed(row)
+      if u == nil then return nil, "internal", "git rev-list failed: " .. tostring(uerr) end
+      pushed = u == 0
+      if u > 0 and not opts.force then
+        return nil, "unpushed", string.format("%s has %d commit%s on no remote; push it or force",
+          tostring(row.branch), u, u == 1 and "" or "s")
+      end
+    end
+    if opts.dry_run then return row, { would = "remove" } end
+    -- the safety net first: everything in the tree, untracked files included
+    local okc, cp, cerr = pcall(git.checkpoint, row.cwd, "refs/boggart/" .. row.id .. "/final")
+    if not okc or not cp then
+      return nil, "internal", "final checkpoint failed: " .. tostring(okc and cerr or cp)
+    end
+    report.checkpoint = "refs/boggart/" .. row.id .. "/final"
+    local okr, rerr = git.worktree_remove(row.repo, row.cwd)
+    if not okr then return nil, "internal", "worktree remove failed: " .. tostring(rerr) end
+    report.worktree_removed = true
+    local okp, proj = pcall(require, "project")
+    if okp and type(proj) == "table" and proj.detach_root then pcall(proj.detach_root, row.cwd) end
+  end
+  if opts.dry_run then return row, { would = "remove" } end
+  if row.repo and sys.stat(row.repo) then pcall(gitrun, row.repo, { "worktree", "prune" }) end
+  if opts.delete_branch and row.managed and row.branch and row.branch ~= "" and row.repo then
+    local def = default_branch(row.repo)
+    if row.branch ~= def and row.branch ~= "main" and row.branch ~= "master" then
+      -- -d asks git to check the branch is merged into HEAD or its upstream;
+      -- a branch whose commits are all on a remote (checked above) or that
+      -- landed is safe to drop without that, and force says so explicitly
+      local flag = (opts.force or opts.landed or pushed) and "-D" or "-d"
+      local _, bcode = gitrun(row.repo, { "branch", flag, "--", row.branch })
+      report.branch_deleted = bcode == 0
+    end
+  end
+  if opts.collapse_refs and row.repo then
+    report.refs_collapsed = M.collapse_refs(row.repo, row.id)
+  end
+  pcall(M.release, row.id, me)
+  local new = M.set(row.id, { state = opts.state or "removed" }) or row
+  return new, report
 end
 
 return M

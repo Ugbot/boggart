@@ -51,6 +51,9 @@ breaking change gets a new version string, documented here.
 | 409 | `leased` | revert of a thread whose lease another live process holds |
 | 409 | `conflict` | the thread is archived or removed, its worktree is gone, nothing to commit |
 | 409 | `dirty` | DELETE on a worktree with uncommitted changes (no `?discard=1`) |
+| 409 | `unpushed` | DELETE on a branch with commits no remote, default branch or base has (no `?force=1`) |
+| 409 | `in_use` | DELETE while another live process holds the thread's lease (a job or another serve) |
+| 403 | `forbidden` (`reason: outside`) | DELETE of a worktree outside `$BOGGART_HOME/worktrees` |
 | 413 | `too_large` | a prompt over 256 KiB |
 | 428 | `confirm_required` | perm says ask: resend with `"confirm": true` once a person has said yes |
 | 500 | `internal` | git or the store failed |
@@ -143,7 +146,7 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | POST | `/threads` | `{repo\|project, title?, task?, base?, branch?, model?, prompt?, approvals?}` | 201 `{api, thread, warning?, turn?, turn_error?}` |
 | GET | `/threads/:id` | | 200 `{api, thread}` |
 | PATCH | `/threads/:id` | `{title?, pinned?, settled?, archived?}` | 200 `{api, thread}` |
-| DELETE | `/threads/:id` | `?discard=1` | 200 `{api, thread}` (state `removed`) |
+| DELETE | `/threads/:id` | `?discard=1&force=1&delete_branch=1` | 200 `{api, thread, checkpoint, branch_deleted}` (state `removed`) |
 | POST | `/threads/:id/prompt` | `{text, approvals?}` | 202 `{accepted, id, turn, thread_id}` |
 | POST | `/threads/:id/cancel` | `{turn?}` | 202 `{accepted, turn}` |
 | GET | `/threads/:id/events` | `?since=<seq>` | SSE stream |
@@ -382,11 +385,22 @@ the row's `meta`. `archived: true` moves the thread to state `archived`: it is
 refused while a turn or op is active, and if this process holds the thread
 bound, it is unbound. `archived: false` returns it to `idle`.
 
-DELETE refuses while a turn or op is active. On a managed thread with a
-worktree, it checks for uncommitted changes and refuses with `409 dirty`
-unless `?discard=1`. It then removes the worktree, keeps the branch (it may
-have been pushed and may hold commits) and marks the row `removed`. Deleting
-an already removed thread returns it unchanged.
+DELETE (BMUX-139) goes through `threadstore.remove`. It refuses while a turn
+or op is active (`turn_active`, `busy`), while another live process holds the
+thread's lease (`in_use`; nothing overrides that), when the worktree is not
+under `$BOGGART_HOME/worktrees` (`403`: boggart deletes nowhere else), when the
+worktree has uncommitted changes, untracked files included (`dirty`, unless
+`?discard=1`), and when the branch has commits that no remote-tracking ref,
+the local default branch or the base holds (`unpushed`, unless `?force=1`).
+Before anything is deleted the whole working tree is checkpointed at
+`refs/boggart/<id>/final` (`checkpoint` in the reply), so a discarded file is
+still `git show refs/boggart/<id>/final:<path>`. The checkpoint follows
+`.gitignore`: ignored files (build directories, a copied `.env`, anything else
+the repo ignores) are not in it and are deleted with the worktree without a
+refusal. It then removes the worktree,
+keeps the branch unless `?delete_branch=1` (`git branch -d`; `-D` when forced
+or when every commit is on a remote) and marks the row `removed`. Deleting an
+already removed thread returns it unchanged.
 
 ## Events
 

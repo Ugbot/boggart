@@ -69,8 +69,12 @@ commands:
   history <id>              the transcript (--limit N, --before INDEX)
   events <id>               the thread's event log (--since SEQ)
   archive <id>              archive (unarchive <id> brings it back)
-  remove <id> [--discard]   remove the worktree, keep the branch (--discard
-                            throws away uncommitted changes)
+  remove <id>               remove the worktree after a final checkpoint
+                            (refs/boggart/<id>/final); keeps the branch unless
+                            --delete-branch. Refused while a turn or job drives
+                            it, when dirty (--discard throws
+                            away uncommitted changes), or with commits on no
+                            remote (--force)
   pr <id>                   push the branch and open a pull request with gh
                             (--title T, --body B|- (stdin), --base REF,
                             --remote R; --yes as for commit)
@@ -100,7 +104,7 @@ local VALUE = { view = true, repo = true, state = true, limit = true, project = 
   before = true, since = true, socket = true, url = true, token = true, approvals = true,
   body = true }
 local FLAG = { json = true, stat = true, ["local"] = true, yes = true, y = true,
-  detach = true, discard = true, help = true, h = true, force = true }
+  detach = true, discard = true, help = true, h = true, force = true, ["delete-branch"] = true }
 
 function M.parse(args)
   local o, pos = {}, {}
@@ -986,10 +990,18 @@ function C.unarchive(ctx, pos) return patch(ctx, pos, { archived = false }, "una
 
 function C.remove(ctx, pos)
   local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
-  local body, code = api(ctx, "DELETE", "/threads/" .. esc(id) .. (ctx.o.discard and "?discard=1" or ""), nil, 200)
+  local o = ctx.o
+  local q = { "discard", "force", "delete_branch",
+    discard = o.discard and "1" or nil, force = o.force and "1" or nil,
+    delete_branch = o["delete-branch"] and "1" or nil }
+  local body, code = api(ctx, "DELETE", "/threads/" .. esc(id) .. qs(q), nil, 200)
   if not body then return code end
-  if ctx.o.json then emit_json(body)
-  else out(body.thread.id .. " removed (branch " .. tostring(body.thread.branch) .. " kept)\n") end
+  if o.json then emit_json(body)
+  else
+    out(body.thread.id .. " removed (branch " .. tostring(body.thread.branch)
+      .. (body.branch_deleted and " deleted" or " kept") .. ")\n")
+    if type(body.checkpoint) == "string" then errw("final checkpoint: " .. body.checkpoint .. "\n") end
+  end
   return 0
 end
 C.rm = C.remove

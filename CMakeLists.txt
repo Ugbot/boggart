@@ -1606,6 +1606,22 @@ add_test(NAME thread_worktree
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(thread_worktree PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 
+# thread_remove (BMUX-139): safe removal of a managed thread, against throwaway repos
+# with a bare origin (tests/thread_fixture.lua).
+if(NOT WIN32)
+  foreach(_tlc thread_remove)
+    set(_tlc_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/${_tlc})
+    set(_tlc_tmp ${CMAKE_CURRENT_BINARY_DIR}/testtmp/${_tlc})
+    file(MAKE_DIRECTORY ${_tlc_home} ${_tlc_tmp})
+    add_test(NAME ${_tlc}
+      COMMAND ${CMAKE_COMMAND} -E env HOME=${_tlc_home} TMPDIR=${_tlc_tmp} GIT_CONFIG_NOSYSTEM=1
+        GIT_CEILING_DIRECTORIES=${_tlc_tmp}
+        $<TARGET_FILE:boggart> --eval tests/${_tlc}.lua
+      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    set_tests_properties(${_tlc} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+  endforeach()
+endif()
+
 # runjob: a headless coding job on a managed thread -- worktree, agent child
 # against a stand-in model, verify, collect, commit, cancel (lua/runjob.lua).
 set(_rj_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/runjob)

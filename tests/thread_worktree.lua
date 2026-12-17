@@ -179,6 +179,8 @@ local result_ok, err = xpcall(function()
   ok(not has_root(P_real), "the root is gone after removal through the other spelling")
   ok(not proj.owns(P_alias .. "/a.txt"), "... and the project no longer owns it")
   eq(ts.get(row.id).state, "removed", "the thread row is marked removed")
+  eq(select(2, sh(G .. "rev-parse --verify --quiet refs/boggart/" .. row.id .. "/final")), 0,
+     "the tool's remove checkpointed the tree first (BMUX-139)")
 
   -- and the reverse: made canonical, removed through the alias
   local out2 = tool.run{ op = "add", path = real .. "/wtb2", branch = "b2" }

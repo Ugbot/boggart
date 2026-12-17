@@ -157,6 +157,15 @@ M.tools = {
         local okp, proj = pcall(require, "project")
         if not (okp and type(proj) == "table") then proj = nil end
         local path = (proj and proj.canon and proj.canon(a.path)) or a.path
+        -- a thread's worktree is checkpointed first (BMUX-139): whatever the
+        -- tree held, untracked files too, stays at refs/boggart/<id>/final
+        pcall(function()
+          for _, t in ipairs(require("threadstore").by_cwd(path)) do
+            if t.managed and t.state ~= "removed" then
+              git.checkpoint(path, "refs/boggart/" .. t.id .. "/final")
+            end
+          end
+        end)
         local ok, err = git.worktree_remove(repo(), a.path)
         if not ok then return "Tool error: [host_capability_error] " .. tostring(err) end
         -- ...and stops being a root when it is torn down, so a project's roots

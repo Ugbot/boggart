@@ -4,3 +4,4 @@
 # entry here whose file is gone (cmake/TestRegistration.cmake, BTEST-3).
 ctxgraph_fakebackend.lua
 ctxgraph_fixture.lua
+thread_fixture.lua

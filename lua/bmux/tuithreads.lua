@@ -485,21 +485,31 @@ end
 function UI:remove(row)
   self:ask_confirm('Remove thread ' .. row.title .. ' (worktree removed, branch kept)?', function()
     self.confirm = nil
-    self.client:remove(row.id, false, function(why)
+    local function done(why)
       if self.closed then return end
-      if why and why.code == 'dirty' then
-        self:edit('Uncommitted changes in ' .. row.title .. ': type yes to discard them', function(text)
-          self.editor = nil
-          if text ~= 'yes' then self:note('Kept ' .. row.title); return end
-          self.client:remove(row.id, true, function(e2)
-            if self.closed then return end
-            self:note(e2 and ('Remove refused: ' .. problem_text(e2)) or ('Removed ' .. row.title)); self:refresh()
+      self:note(why and ('Remove refused: ' .. problem_text(why)) or ('Removed ' .. row.title .. ' (saved at refs/boggart/' .. row.id .. '/final)')); self:refresh()
+    end
+    -- Each refusal that a person can override (dirty, then unpushed) gets its
+    -- own prompt; the overrides granted so far are carried into the next try,
+    -- so a thread that is both dirty and unpushed can still be removed here.
+    local function attempt(discard, force)
+      self.client:remove(row.id, discard, function(why)
+        if self.closed then return end
+        local code = why and why.code
+        if (code == 'dirty' and not discard) or (code == 'unpushed' and not force) then
+          local what = code == 'dirty' and 'Uncommitted changes' or 'Commits on no remote'
+          self:edit(what .. ' in ' .. row.title .. ': type yes to remove anyway (kept at refs/boggart/'
+            .. row.id .. '/final)', function(text)
+            self.editor = nil
+            if text ~= 'yes' then self:note('Kept ' .. row.title); return end
+            if code == 'dirty' then attempt(true, force) else attempt(discard, true) end
           end)
-        end)
-        return
-      end
-      self:note(why and ('Remove refused: ' .. problem_text(why)) or ('Removed ' .. row.title)); self:refresh()
-    end)
+          return
+        end
+        done(why)
+      end, force)
+    end
+    attempt(false, false)
   end)
 end
 

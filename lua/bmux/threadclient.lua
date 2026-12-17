@@ -97,8 +97,14 @@ function Client:revert(id, turn, force, callback)
   return self:request('POST', '/threads/' .. id .. '/revert', { turn = turn, force = force and true or nil }, callback)
 end
 function Client:resume(id, callback) if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/resume', {}, callback) end end
-function Client:remove(id, discard, callback)
-  if need(id, callback) then return self:request('DELETE', '/threads/' .. id .. (discard and '?discard=1' or ''), nil, callback) end
+-- remove(id, discard, callback, force): force also drops commits no remote has
+-- (they stay readable at refs/boggart/<id>/final).
+function Client:remove(id, discard, callback, force)
+  if not need(id, callback) then return end
+  local q = {}
+  if discard then q[#q + 1] = 'discard=1' end
+  if force then q[#q + 1] = 'force=1' end
+  return self:request('DELETE', '/threads/' .. id .. (#q > 0 and ('?' .. table.concat(q, '&')) or ''), nil, callback)
 end
 
 -- watch(on_event, on_status): the all-threads SSE feed. on_event(envelope)

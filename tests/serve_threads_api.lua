@@ -412,6 +412,28 @@ local result_ok, err = xpcall(function()
   s, b = http("GET", "/threads?view=removed")
   ck(s == 200 and #b.threads == 1, "view=removed")
 
+  -- ---- BMUX-139: unpushed commits, final checkpoint ----------------------------------------
+  local function op_wait(path)
+    local st, ob
+    ck(wait_for(function()
+      st, ob = http("GET", path)
+      return st == 200 and ob.op.state ~= "running"
+    end, 200), "op finished: " .. path)
+    return type(ob) == "table" and ob.op or {}
+  end
+  s, b = http("POST", "/threads", { repo = repo, title = "delta work", base = "main" })
+  local D = type(b) == "table" and b.thread or {}
+  local DG = "git -C " .. q(D.cwd or "/nonexistent") .. " -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "
+  write_file(D.cwd .. "/d.txt", "d\n"); sh(DG .. "add -A"); sh(DG .. "commit -q -m delta")
+  s, b = http("DELETE", "/threads/" .. D.id)
+  ck(s == 409 and b.code == "unpushed", "commits on no remote -> 409 unpushed: " .. oneline(b and b.error))
+  eq(sys.stat(D.cwd), "dir", "... the worktree stays")
+  s, b = http("DELETE", "/threads/" .. D.id .. "?force=1&delete_branch=1")
+  ck(s == 200 and b.thread.state == "removed" and b.branch_deleted == true, "?force=1&delete_branch=1 removes it and its branch")
+  eq(type(b) == "table" and b.checkpoint, "refs/boggart/" .. D.id .. "/final", "... after a final checkpoint")
+  eq(sh(G .. "log -1 --format=%s refs/boggart/" .. D.id .. "/final^"):gsub("%s+$", ""), "delta", "the dropped commit is under the checkpoint")
+
+
   -- ---- restart ------------------------------------------------------------------------------
   local old_epoch = (select(2, http("GET", "/threads/events/log")) or {}).epoch
   stop_serve()
@@ -420,7 +442,7 @@ local result_ok, err = xpcall(function()
   s, b = http("GET", "/threads?view=all")
   ids = {}
   for _, x in ipairs(type(b) == "table" and b.threads or {}) do ids[x.id] = x end
-  ck(ids[A.id] and ids[C.id] and not ids[B.id], "after a restart the threads are back (removed left out)")
+  ck(ids[A.id] and ids[C.id] and not ids[B.id] and not ids[D.id], "after a restart the threads are back (removed left out)")
   eq(ids[A.id] and ids[A.id].title, "alpha work", "with their titles")
   eq(ids[C.id] and ids[C.id].settled, true, "and their metadata")
   s, b = http("GET", "/threads/events/log")

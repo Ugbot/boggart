@@ -253,7 +253,7 @@ local function refresh_dirty(id)
   local before_key = (od and tostring(od.dirty) .. ":" .. od.files or "-") .. "|"
     .. (os_ and (os_.files .. ":" .. os_.added .. ":" .. os_.removed) or "-")
   sched.add("threadapi:dirty:" .. id .. ":" .. dirty_seq, coroutine.create(function()
-    local okr, r = pcall(proc.run, { argv = { "git", "-C", row.cwd, "status",
+    local okr, r = pcall(proc.run, { argv = { "git", "--no-optional-locks", "-C", row.cwd, "status",
       "--porcelain", "-z", "--untracked-files=all" }, timeout_s = 30 })
     if okr and type(r) == "table" and r.code == 0 then
       local n = 0
@@ -631,30 +631,36 @@ local function routes(C)
     if row.state == "removed" then return ok({ api = M.API, thread = view(row) }) end
     if active[row.id] then return err(409, "turn_active", "a turn is " .. active[row.id].state .. " in this thread") end
     if op_of[row.id] then return err(409, "busy", "a " .. op_of[row.id].kind .. " is running for this thread") end
-    local discard = q.discard == "1" or q.discard == "true"
-    if row.managed and row.cwd and sys.stat(row.cwd) == "dir" then
-      local out, code = git.run(row.cwd, { "status", "--porcelain", "--untracked-files=all" })
-      if out == nil or code ~= 0 then return err(500, "internal", "git status failed: " .. tostring(out or code)) end
-      if out:find("%S") and not discard then
-        return err(409, "dirty", "the thread has uncommitted changes; DELETE ?discard=1 to throw them away")
-      end
+    local function flag(v) return v == "1" or v == "true" end
+    local opts = { discard = flag(q.discard), force = flag(q.force), delete_branch = flag(q.delete_branch),
+      pid = require("uv").os_getpid() }
+    -- the refusals first (a dry run deletes nothing), so a refused DELETE
+    -- leaves the thread bound as it was
+    local probe, pcode, pwhy = TS().remove(row.id, { discard = opts.discard, force = opts.force,
+      delete_branch = opts.delete_branch, pid = opts.pid, dry_run = true })
+    local new, code, why = probe, pcode, pwhy
+    if probe then
       if T().current() == row.id then
         local u, c, w = T().unbind()
         if not u then return op_err(c, w) end
       end
-      local okr, rerr = git.worktree_remove(row.repo, row.cwd)
-      if not okr then return err(500, "internal", "worktree remove failed: " .. tostring(rerr)) end
-      pcall(git.run, row.repo, { "worktree", "prune" })
-    elseif T().current() == row.id then
-      pcall(T().unbind)
+      new, code, why = TS().remove(row.id, opts)
     end
-    pcall(TS().release, row.id, require("uv").os_getpid())
-    local new = TS().set(row.id, { state = "removed" }) or row
+    if not new then
+      local status = ({ dirty = 409, unpushed = 409, in_use = 409, outside = 403, not_found = 404 })[code] or 500
+      return err(status, code == "outside" and "forbidden" or code, tostring(why), code == "outside" and { reason = "outside" } or nil)
+    end
+    local report = type(code) == "table" and code or {}
     dirty[row.id], diffsum[row.id] = nil, nil
-    bog.events.emit("thread:removed", { thread_id = row.id, branch_kept = row.branch })
+    bog.events.emit("thread:removed", { thread_id = row.id,
+      branch_kept = (not report.branch_deleted) and row.branch or nil,
+      branch_deleted = report.branch_deleted and row.branch or nil, checkpoint = report.checkpoint })
     bog.events.emit("thread:updated", { thread = T().public(new) })
-    return ok({ api = M.API, thread = view(new) })
-  end, "remove a thread's worktree (the branch is kept); 409 when dirty unless ?discard=1")
+    return ok({ api = M.API, thread = view(new), checkpoint = report.checkpoint or json.null,
+      branch_deleted = report.branch_deleted == true })
+  end, "remove a thread's worktree after a final checkpoint (refs/boggart/<id>/final); the branch is kept "
+    .. "unless ?delete_branch=1. 409 dirty unless ?discard=1, 409 unpushed unless ?force=1, 409 in_use while "
+    .. "another process drives it, 403 when the worktree is outside $BOGGART_HOME/worktrees")
 
   R("POST", "/threads/([^/]+)/prompt", function(req, raw)
     local row, e1, e2, e3 = load(raw)
