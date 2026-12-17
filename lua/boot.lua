@@ -1557,7 +1557,7 @@ if bog.store.state and bog.store.state.first_run
    and bog.mode ~= "eval" and bog.mode ~= "embedded"
    and bog.mode ~= "tracker" and bog.mode ~= "story" and bog.mode ~= "models" and bog.mode ~= "bmux"
    and bog.mode ~= "thread" and bog.mode ~= "mcp" and bog.mode ~= "connect" and bog.mode ~= "acp"
-   and bog.mode ~= "servetokens" then
+   and bog.mode ~= "servetokens" and bog.mode ~= "service" then
   io.stderr:write(bog.lifecycle.welcome(), "\n")
 end
 
@@ -1608,7 +1608,7 @@ end
 -- token store: it starts no servers, and their start-up lines would land in
 -- its output.
 if bog.mode ~= "eval" and bog.mode ~= "embedded" and bog.mode ~= "bmux" and bog.mode ~= "mcp"
-   and bog.mode ~= "connect" and bog.mode ~= "servetokens" then
+   and bog.mode ~= "connect" and bog.mode ~= "servetokens" and bog.mode ~= "service" then
   bog.try(bog.mcphost.load)
   -- Best-effort: if a local LLM Station is installed, expose its deterministic
   -- code-intelligence tools over MCP. Dormant (a no-op) when it is not.
@@ -1754,7 +1754,13 @@ elseif bog.mode == "serve" then
   -- where it is kept, and a console URL that carries it in the fragment (a
   -- fragment never reaches the server or its logs).
   local tok = control.client_token()
-  if tok and not boggart.socket then
+  local tfile = os.getenv("BOGGART_SERVE_TOKEN_FILE")
+  if tok and not boggart.socket and not boggart.token and not os.getenv("BOGGART_SERVE_TOKEN")
+      and tfile and tfile ~= "" then
+    -- a service's fixed token (BMUX-218): its file is named, the token is not
+    -- written to a log that outlives it
+    io.write("token file: " .. tfile .. "\n")
+  elseif tok and not boggart.socket then
     io.write("token: " .. tok .. "\n")
     if control.credential_file() then io.write("token file: " .. control.credential_file() .. "\n") end
     io.write("console: " .. url .. "/console/#token=" .. tok .. "\n")
@@ -1857,6 +1863,16 @@ elseif bog.mode == "servetokens" then
   -- (lua/servetokens.lua, BMUX-217). Exit 1 on an error, 2 on a usage error.
   local okc, out, code = pcall(function() return require("servetokens").cli(boggart.args or {}) end)
   if not okc then out, code = "serve: " .. tostring(out), 1 end
+  local w = (code or 0) == 0 and io.stdout or io.stderr
+  w:write(out or "", "\n")
+  w:flush()
+  os.exit(code or 0)
+elseif bog.mode == "service" then
+  -- `boggart service install|status|uninstall` (lua/service.lua, BMUX-218):
+  -- serve as a launchd agent or a systemd user unit. Exit 1 on an error, 2 on
+  -- a usage error.
+  local okc, out, code = pcall(function() return require("service").cli(boggart.args or {}) end)
+  if not okc then out, code = "service: " .. tostring(out), 1 end
   local w = (code or 0) == 0 and io.stdout or io.stderr
   w:write(out or "", "\n")
   w:flush()

@@ -1806,8 +1806,10 @@ if(NOT WIN32)
   # connect: `boggart connect` over a socket and TCP (BTEAM-21)
   # thread_move: a thread moved between two serves with two homes, commits,
   # edits and transcript in a hashed bundle; the source marked moved (BMUX-225)
+  # service_cli: `boggart service` units, dry runs and the token file, against
+  # stand-in launchctl/systemctl and a scratch HOME (BMUX-218)
   foreach(_tfs thread_from_pr thread_from_issue thread_from_ticket serve_thread_children spawn_worktree
-          thread_resume serve_drain serve_pair mcp_serve connect thread_move)
+          thread_resume serve_drain serve_pair mcp_serve connect thread_move service_cli)
     add_test(NAME ${_tfs}
       COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
         BOGGART_TEST_BIN=$<TARGET_FILE:boggart>

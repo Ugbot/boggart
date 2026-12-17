@@ -172,6 +172,9 @@ static void configure(lua_State *L, int argc, char **argv) {
     /* `boggart connect <url|socket> <verb>` -- a client of a running serve
      * (lua/connect.lua, BTEAM-21). Its flags are the verb's. */
     else if (strcmp(argv[i], "connect") == 0) { mode = "connect"; consumed = ++i; i = argc; }
+    /* `boggart service install|status|uninstall` -- serve as a launchd or
+     * systemd user service (lua/service.lua, BMUX-218). Its flags are the verb's. */
+    else if (strcmp(argv[i], "service") == 0) { mode = "service"; consumed = ++i; i = argc; }
     else if (strcmp(argv[i], "thread") == 0 || strcmp(argv[i], "threads") == 0) {
       mode = "thread"; consumed = ++i; i = argc;
     }
@@ -429,7 +432,7 @@ int main(int argc, char **argv) {
   /* `boggart thread --help` is the verb's own help (lua/threadcli.lua). */
   int thread_verb = argc > 1 && (!strcmp(argv[1], "thread") || !strcmp(argv[1], "threads")
                                  || !strcmp(argv[1], "mcp") || !strcmp(argv[1], "connect")
-                                 || !strcmp(argv[1], "acp"));
+                                 || !strcmp(argv[1], "acp") || !strcmp(argv[1], "service"));
   if (!thread_verb && early_exit_flags(argc, argv)) return 0;
   if (argc > 1 && !strcmp(argv[1], "acp")) acp_isolate_stdout();
   /* First: a crash anywhere after this point gets a report with the C and Lua

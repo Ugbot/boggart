@@ -650,6 +650,17 @@ function M.start(opts)
   local host = opts.host or os.getenv("BOGGART_SERVE_HOST") or "127.0.0.1"
   local port = tonumber(opts.port or os.getenv("BOGGART_SERVE_PORT")) or 0
   local token = opts.token or os.getenv("BOGGART_SERVE_TOKEN")
+  -- a fixed token kept in a file (`boggart service`, BMUX-218): read here so
+  -- it is never on a command line or in a unit file. A named file that cannot
+  -- be read stops the start rather than falling back to a random token.
+  local token_path = os.getenv("BOGGART_SERVE_TOKEN_FILE")
+  if token == nil and token_path and token_path ~= "" and not opts.socket then
+    local f = io.open(token_path, "r")
+    local t = f and f:read("l"); if f then f:close() end
+    t = t and t:match("^%s*(%S+)%s*$")
+    if not t or #t < 16 then return nil, "BOGGART_SERVE_TOKEN_FILE " .. token_path .. " holds no token (16+ characters)" end
+    token = t
+  end
   if token == nil and not opts.socket and opts.profile ~= "trusted_local" then
     token = serve.token(24)   -- C: real entropy, not math.random
   end
