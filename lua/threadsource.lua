@@ -44,6 +44,10 @@ function M.clean(s, max)
   s = tostring(s or "")
   s = s:gsub("\27%[[%d;?]*[ -/]*[@-~]", ""):gsub("\27%][^\7\27]*\7", ""):gsub("\27[@-_]", "")
   s = s:gsub("\r\n", "\n"):gsub("[%z\1-\8\11-\31\127]", "")
+  -- C1 controls as UTF-8 (U+0080..U+009F: a CSI is U+009B) and the bidi
+  -- overrides and isolates (U+202A..U+202E, U+2066..U+2069): text from a
+  -- forge is painted by a terminal and read by a model, and neither is text
+  s = s:gsub("\xC2[\x80-\x9F]", ""):gsub("\xE2\x80[\xAA-\xAE]", ""):gsub("\xE2\x81[\xA6-\xA9]", "")
   if max and #s > max then
     local cut = max
     while cut > 0 and (s:byte(cut + 1) or 0) >= 0x80 and (s:byte(cut + 1) or 0) < 0xC0 do cut = cut - 1 end

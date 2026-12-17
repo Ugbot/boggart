@@ -137,6 +137,80 @@ local function body()
   F.eq(cd, "confirm_required", "ask without confirmed is confirm_required")
   perm.rules = saved_rules
 
+  -- The model tool, through the real admission path (invoke): its cwd is
+  -- behind the workspace boundary, and only a person's yes confirms the base
+  -- move. Auto mode runs the tool without asking anyone, so an ask rule on
+  -- the git commands still holds there.
+  local invoke = require("invoke")
+  local pst = perm.state()
+  local saved_mode = pst.mode
+  -- the process state takes part in every admission as a floor: run it in
+  -- auto from inside the repo (its workspace is the process's directory), so
+  -- the call's own context decides
+  pst.mode = "auto"
+  local uv = require("uv")
+  local saved_cwd = uv.cwd()
+  uv.chdir(repo)
+  perm.rules = { bash = { ["git update-ref*"] = "ask" } }
+  branch("e", "fe", "e\n")
+  local rel1 = sh(G .. "rev-parse release")
+  local call = { cwd = repo, base = "release", branches = { "e" }, approve = true }
+  -- auto, cwd outside the workspace: asked, and with nobody to answer, refused
+  local elsewhere = F.real .. "/elsewhere"
+  sh("mkdir -p " .. q(elsewhere))
+  local actx = invoke.context{ state = { mode = "auto", approve_all = false, tool_policy = {}, workspace = elsewhere } }
+  pst.recent = {}
+  local out = invoke.string(actx, "integrate", call)
+  F.ok(tostring(out):find("permission_error", 1, true), "auto: integrate outside the workspace is refused: " .. tostring(out))
+  F.eq(sh(G .. "rev-parse release"), rel1, "release unchanged by the refused call")
+  -- auto, inside the workspace: the tool runs, nobody said yes, the ask rule holds
+  actx = invoke.context{ state = { mode = "auto", approve_all = false, tool_policy = {}, workspace = repo } }
+  pst.recent = {}  -- each call fresh: the repeat guard is not what this tests
+  out = invoke.string(actx, "integrate", call)
+  F.ok(tostring(out):find("confirm_required", 1, true), "auto: an ask rule on update-ref is not confirmed by itself: " .. tostring(out))
+  F.eq(sh(G .. "rev-parse release"), rel1, "release unchanged without a yes")
+  F.eq(invoke.approved(), false, "no approval leaks out of the call")
+  -- smart: the call is asked; a person's yes confirms it and release moves
+  local asked_summary
+  local sctx = invoke.context{ state = { mode = "smart", approve_all = false, tool_policy = {}, workspace = repo },
+    approve = function(name, input) asked_summary = perm.summarise(name, input); return true end }
+  pst.recent = {}
+  out = invoke.string(sctx, "integrate", call)
+  F.ok(tostring(out):find('"update%-ref"'), "smart + yes: applied by update-ref: " .. tostring(out))
+  F.ok(sh(G .. "rev-parse release") ~= rel1, "release moved after a yes")
+  F.eq(asked_summary, repo .. ": e -> release [apply]", "the ask names cwd, branches, base and apply")
+  F.eq(invoke.approved(), false, "the yes does not outlive the call")
+  perm.rules = saved_rules
+  pst.mode = saved_mode
+  uv.chdir(saved_cwd)
+
+  -- POST /integrate {threads}: a thread with no branch is refused, not dropped
+  do
+    local routes = {}
+    require("threadapi").install({ route = function(m, path, fn) routes[m .. " " .. path] = fn end })
+    local post = routes["POST /integrate"]
+    F.ok(post ~= nil, "POST /integrate is a route")
+    local nob = assert(require("threadstore").create{ repo = repo, title = "no branch" })
+    local st2, body2 = post({ body = require("json").encode{ repo = repo, base = "main", threads = { nob.id } } })
+    F.eq(st2, 400, "a thread without a branch is 400 [" .. tostring(body2) .. "]")
+    F.ok(tostring(body2):find("has no branch", 1, true), "and says so")
+  end
+
+  -- the whole run has a deadline: branches it does not reach are skipped,
+  -- the run is not clean, an apply moves nothing, and the worktree goes
+  local saved_deadline = I.DEADLINE
+  I.DEADLINE = 0
+  local main1 = sh(G .. "rev-parse main")
+  r = I.plan{ repo = repo, base = "main", branches = { "c" } }
+  F.eq(r and r.branches[1].state, "skipped", "past the deadline a branch is skipped")
+  F.eq(r and r.timed_out, true, "the report says it timed out")
+  F.eq(r and r.clean, false, "and is not clean")
+  F.eq(r and r.worktree, nil, "the scratch worktree is removed")
+  local rt, ct = I.apply{ repo = repo, base = "main", branches = { "c" }, approve = true, confirmed = true }
+  F.eq(rt, nil, "an apply past the deadline is refused"); F.eq(ct, "conflict", "as conflict")
+  F.eq(sh(G .. "rev-parse main"), main1, "main unchanged")
+  I.DEADLINE = saved_deadline
+
   -- bad input
   local _, cb = I.plan{ repo = repo, base = "main", branches = {} }
   F.eq(cb, "bad_request", "no branches is bad_request")

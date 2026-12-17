@@ -259,7 +259,9 @@ checkout had uncommitted changes, which the new worktree does not carry over.
   change. The PR is linked (`prs`), and `POST /threads/:id/pr` on a thread
   linked to an open PR on its branch pushes and answers with that PR
   (`result.existing: true`) instead of opening another: a push from the thread
-  updates the PR. Refused: a PR from a fork (`forbidden`; forks are not
+  updates the PR. The PR's state is read again first (`gh pr view`, with a
+  deadline); if it was merged or closed meanwhile, that state is kept on the
+  link and a new PR is opened as for any thread. Refused: a PR from a fork (`forbidden`; forks are not
   supported), a merged or closed PR (`conflict`), a head that is the default or
   base branch (`forbidden`), a head that is not a usable branch name
   (`bad_request`), and a local branch of that name that already exists
@@ -301,9 +303,12 @@ user's checkout (BSWARM-22, lua/integrate.lua). `branches` names them, or
 `--no-ff` merge commit each. A branch that conflicts is aborted and reported
 with its conflicting paths, and the rest go on from the last clean merge. The
 op's result is the report: `{repo, base, base_sha, strategy, branches:[{name,
-sha, state: merged|up_to_date|conflict|missing, conflicts:[path]}], merged,
-conflicted, clean, result_sha, worktree?, applied?}`. The scratch worktree is
-removed at the end (`keep: true` leaves it, named in `worktree`).
+sha, state: merged|up_to_date|conflict|missing|skipped, conflicts:[path]}],
+merged, conflicted, clean, result_sha, timed_out?, worktree?, applied?}`. The
+scratch worktree is removed at the end (`keep: true` leaves it, named in
+`worktree`). Each merge has a deadline (300 s) and so has the whole run
+(1800 s): branches not reached by then are `skipped`, `timed_out` is set, and
+the run is not clean. A thread in `threads` with no branch is a 400.
 
 Without `approve` nothing outside the scratch worktree changes. With `approve:
 true` the integration runs again from scratch and the base moves only when every
@@ -313,7 +318,12 @@ and refused (`conflict`, naming the worktree) if it has; where it is not, the
 ref moves with `git update-ref` and the old sha as a guard. The move is decided
 by perm as `git merge --ff-only` and `git update-ref refs/heads/<base>`: a deny
 refuses (403), an ask needs `confirm` (428). One integrate runs at a time (409
-`busy`). The model has the same step as the gated `integrate` tool.
+`busy`). The model has the same step as the gated `integrate` tool. Its `cwd`
+sits behind the workspace boundary like `commit` and `push` (outside it, the
+call asks in every mode), its approval card reads `<cwd>: <branches> -> <base>
+[apply|plan]`, and only a person's yes to that call counts as `confirm` for
+the base move: in auto mode nobody is asked, so an ask rule on the git commands
+above refuses the move there (`confirm_required`).
 
 ### Turns
 

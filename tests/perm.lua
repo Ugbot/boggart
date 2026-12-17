@@ -461,6 +461,28 @@ do
     v = perm.decide(tool, { message = "m" }, auto)
     eq(v, "allow", tool .. " in the workspace runs in auto")
   end
+  -- integrate (BSWARM-22) runs git in its cwd and can move that repo's base:
+  -- the same boundary, in every mode that would otherwise run it
+  local icall = { cwd = "/usr", base = "main", branches = { "a", "b" }, approve = true }
+  eq(perm.subject("integrate", icall), "/usr", "integrate's subject is its cwd")
+  for _, m in ipairs({ "auto", "edits", "smart" }) do
+    local v, why = perm.decide("integrate", icall, { mode = m, approve_all = false, tool_policy = {}, rules = {} })
+    eq(v, "ask", "integrate with a cwd outside the workspace asks in " .. m)
+    eq(why, "outside the workspace", "integrate says why in " .. m)
+  end
+  eq(perm.decide("integrate", { base = "main", branches = { "a" } }, auto), "allow",
+    "integrate in the workspace runs in auto")
+  eq(perm.decide("integrate", { base = "main", branches = { "a" } },
+    { mode = "smart", approve_all = false, tool_policy = {}, rules = {} }), "ask", "smart asks before integrate")
+  -- the approval card says where, what onto what, and whether it moves the base
+  eq(perm.summarise("integrate", icall), "/usr: a b -> main [apply]", "integrate's ask summary")
+  eq(perm.summarise("integrate", { base = "main", branches = { "a" } }), ".: a -> main [plan]",
+    "a plan call is marked plan and defaults to the working directory")
+  -- a rule can target integrate by where it runs
+  eq(perm.decide("integrate", { cwd = "/usr", base = "main", branches = { "a" } },
+    { mode = "auto", approve_all = false, tool_policy = {}, rules = { integrate = { ["/usr"] = "deny" } } }),
+    "deny", "a rule on integrate's cwd holds")
+
   -- and the tool itself hands that cwd to ship, defaulting to the project root
   local seen
   local real_ship = package.loaded.ship

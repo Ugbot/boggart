@@ -984,6 +984,9 @@ local function routes(C)
       for _, id in ipairs(b.threads) do
         local row = type(id) == "string" and valid_id(id) and TS().get(id)
         if not row then return err(404, "not_found", "no thread " .. tostring(id)) end
+        if type(row.branch) ~= "string" or row.branch == "" then
+          return err(400, "bad_request", "thread " .. id .. " has no branch to integrate")
+        end
         branches[#branches + 1] = row.branch
       end
     end

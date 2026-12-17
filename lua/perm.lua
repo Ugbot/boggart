@@ -207,6 +207,19 @@ end
 function M.summarise(name, input)
   input = input or {}
   if name == "bash" then return tostring(input.command or "") end
+  -- integrate: where, what onto what, and whether it moves the base, so the
+  -- person approving sees the branch that would move (BSWARM-22)
+  if name == "integrate" then
+    local cwd = (type(input.cwd) == "string" and input.cwd ~= "") and input.cwd or "."
+    local names = {}
+    if type(input.branches) == "table" then
+      for _, b in ipairs(input.branches) do names[#names + 1] = tostring(b) end
+    end
+    local list = table.concat(names, " ")
+    if #list > 200 then list = list:sub(1, 200) .. "..." end
+    return string.format("%s: %s -> %s%s", cwd, list ~= "" and list or "(no branches)",
+      tostring(input.base or "?"), input.approve == true and " [apply]" or " [plan]")
+  end
   -- the ship tools act on a repository: their subject is where they run
   if M.CWD_TOOLS[name] then
     local cwd = input.cwd
@@ -385,7 +398,9 @@ end
 M.PATH_TOOLS = { read = true, write = true, edit = true, list = true }
 -- Tools that run in a directory the model names (`cwd`): the workspace guard
 -- applies to that directory as it does to a path tool's path.
-M.CWD_TOOLS = { commit = true, push = true }
+-- integrate (BSWARM-22) runs git in `cwd` and can move that repository's
+-- base branch, so it sits behind the same boundary as commit and push.
+M.CWD_TOOLS = { commit = true, push = true, integrate = true }
 
 function M.glob(pattern, subject, segmented)
   if pattern == nil or subject == nil then return false end

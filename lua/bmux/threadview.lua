@@ -18,7 +18,11 @@ local function take(s, w) if w <= 0 then return "" end return sys.cell_take(s, w
 local function str(v) return type(v) == "string" and v or nil end
 local function num(v) return type(v) == "number" and v or nil end
 -- Control bytes never reach the canvas from server text.
-local function clean(s) return (tostring(s or ""):gsub("[%z\1-\8\11-\31\127]", "?")) end
+-- C0 and DEL, C1 as UTF-8 (a CSI is U+009B) and the bidi overrides/isolates
+local function clean(s)
+  return (tostring(s or ""):gsub("[%z\1-\8\11-\31\127]", "?"):gsub("\xC2[\x80-\x9F]", "?")
+    :gsub("\xE2\x80[\xAA-\xAE]", ""):gsub("\xE2\x81[\xA6-\xA9]", ""))
+end
 -- text from the server (a ticket title, a key) made safe to paint: one line,
 -- no control bytes (BMUX-167)
 function M.clean_text(s) return (clean(type(s) == "string" and s or ""):gsub("\n", " ")) end

@@ -1516,48 +1516,9 @@ local function pr_base(row, remote, base)
   return nil, "bad_request", "no base branch: pass `base`"
 end
 
-function M.pr(id, opts)
-  opts = opts or {}
-  local remote = opts.remote or "origin"
-  if type(remote) ~= "string" or not remote:match("^[%w][%w._-]*$") or #remote > 128 then
-    return nil, "bad_request", "remote must be a remote name"
-  end
-  for _, k in ipairs({ "title", "body" }) do
-    if opts[k] ~= nil and type(opts[k]) ~= "string" then return nil, "bad_request", k .. " must be a string" end
-  end
-  if opts.title and #opts.title > 256 then return nil, "bad_request", "title too long" end
-  if opts.body and #opts.body > 65536 then return nil, "bad_request", "body too long" end
-  local row, code, why = usable(id, true)
-  if not row then return nil, code, why end
-  if inflight[row.id] then return nil, "busy", busy_why(row.id) end
-  local branch, bcode, bwhy = live_branch(row)
-  if not branch then return nil, bcode, bwhy end
-  local g = guarded(row, branch, remote)
-  if g then return nil, "forbidden", "a thread never opens a pull request from " .. g end
-  if not git_out(row.cwd, { "remote", "get-url", remote }) then
-    return nil, "not_found", "no remote " .. remote
-  end
-  -- a thread already linked to an open pull request on this branch (opened
-  -- here, or a thread started from the PR, BMUX-200): the push updates that
-  -- PR, and the answer is its link; gh pr create would only refuse
-  local linked
-  for _, p in ipairs(M.prs(row)) do
-    if p.state == "open" and (p.head == nil or p.head == branch) then linked = p end
-  end
-  if linked then
-    local okg, gcode, gwhy = gate({ "git push -u " .. remote .. " " .. branch,
-      "git push " .. remote .. " " .. branch }, opts.confirmed)
-    if not okg then return nil, gcode, gwhy end
-    return run_verb(row.id, "pr", opts, function()
-      local p, perr = require("ship").push{ cwd = row.cwd, remote = remote, branch = branch,
-        thread_id = row.id, timeout_s = M.PUSH_TIMEOUT, tag = "threadops:push:" .. row.id }
-      if not p then return nil, "internal", "git push: " .. tostring(perr) end
-      emit("thread:push", { id = row.id, remote = remote, branch = branch, sha = p.pushed_sha })
-      changed(ts().get(row.id))
-      return { url = linked.url, number = linked.number, head = branch, base = linked.base, sha = p.pushed_sha,
-        existing = true }
-    end)
-  end
+-- pr_create(row, branch, remote, opts) -> work | nil, code, why: everything
+-- `gh pr create` needs, checked and gated now; work() pushes and opens it
+local function pr_create(row, branch, remote, opts)
   local base, becode, bewhy = pr_base(row, remote, opts.base)
   if not base then return nil, becode, bewhy end
   if base == branch then return nil, "forbidden", "the head and base of a pull request must differ" end
@@ -1590,7 +1551,7 @@ function M.pr(id, opts)
     "gh pr create --head " .. branch .. " --base " .. base }, opts.confirmed,
     { "git push -u " .. remote .. " " .. branch, gh .. " pr create --head " .. branch .. " --base " .. base })
   if not okg then return nil, gcode, gwhy end
-  return run_verb(row.id, "pr", opts, function()
+  return function()
     local p, perr = require("ship").push{ cwd = row.cwd, remote = remote, branch = branch,
       thread_id = row.id, timeout_s = M.PUSH_TIMEOUT, tag = "threadops:push:" .. row.id }
     if not p then return nil, "internal", "git push: " .. tostring(perr) end
@@ -1608,7 +1569,73 @@ function M.pr(id, opts)
     M.link_pr(row.id, link)
     emit("thread:pr", { id = row.id, url = url, number = link.number })
     return { url = url, number = link.number, head = branch, base = base, sha = p.pushed_sha, title = title }
-  end)
+  end
+end
+
+function M.pr(id, opts)
+  opts = opts or {}
+  local remote = opts.remote or "origin"
+  if type(remote) ~= "string" or not remote:match("^[%w][%w._-]*$") or #remote > 128 then
+    return nil, "bad_request", "remote must be a remote name"
+  end
+  for _, k in ipairs({ "title", "body" }) do
+    if opts[k] ~= nil and type(opts[k]) ~= "string" then return nil, "bad_request", k .. " must be a string" end
+  end
+  if opts.title and #opts.title > 256 then return nil, "bad_request", "title too long" end
+  if opts.body and #opts.body > 65536 then return nil, "bad_request", "body too long" end
+  local row, code, why = usable(id, true)
+  if not row then return nil, code, why end
+  if inflight[row.id] then return nil, "busy", busy_why(row.id) end
+  local branch, bcode, bwhy = live_branch(row)
+  if not branch then return nil, bcode, bwhy end
+  local g = guarded(row, branch, remote)
+  if g then return nil, "forbidden", "a thread never opens a pull request from " .. g end
+  if not git_out(row.cwd, { "remote", "get-url", remote }) then
+    return nil, "not_found", "no remote " .. remote
+  end
+  -- a thread already linked to a pull request on this branch that it believes
+  -- open (opened here, or a thread started from the PR, BMUX-200): the PR's
+  -- state is read again first (gh pr view, with its deadline). Still open:
+  -- the push updates that PR and the answer is its link (gh pr create would
+  -- only refuse). Merged or closed meanwhile: the new state is kept and a new
+  -- pull request is opened as for any thread.
+  local linked
+  for _, p in ipairs(M.prs(row)) do
+    if p.state == "open" and (p.head == nil or p.head == branch) then linked = p end
+  end
+  if linked then
+    local okg, gcode, gwhy = gate({ "git push -u " .. remote .. " " .. branch,
+      "git push " .. remote .. " " .. branch }, opts.confirmed)
+    if not okg then return nil, gcode, gwhy end
+    return run_verb(row.id, "pr", opts, function()
+      local TP = require("threadpr")
+      local st, scode, swhy = TP.status(row, { target = linked.url or tostring(linked.number) })
+      if not st and scode ~= "not_found" then
+        return nil, scode == "timeout" and "timeout" or "internal",
+          "could not read pull request #" .. tostring(linked.number) .. " before pushing: " .. tostring(swhy)
+      end
+      if st and st.state == "open" and (st.head == nil or st.head == branch) then
+        local p, perr = require("ship").push{ cwd = row.cwd, remote = remote, branch = branch,
+          thread_id = row.id, timeout_s = M.PUSH_TIMEOUT, tag = "threadops:push:" .. row.id }
+        if not p then return nil, "internal", "git push: " .. tostring(perr) end
+        emit("thread:push", { id = row.id, remote = remote, branch = branch, sha = p.pushed_sha })
+        changed(ts().get(row.id))
+        return { url = linked.url, number = linked.number, head = branch, base = linked.base, sha = p.pushed_sha,
+          existing = true }
+      end
+      -- no longer open (or gone): record that, then open a new one
+      if st then TP.save(row.id, st)
+      else M.link_pr(row.id, { number = linked.number, url = linked.url, state = "closed", head = linked.head,
+        base = linked.base, at = os.time() }) end
+      local fresh = ts().get(row.id) or row
+      local work, wcode, wwhy = pr_create(fresh, branch, remote, opts)
+      if not work then return nil, wcode, wwhy end
+      return work()
+    end)
+  end
+  local work, wcode, wwhy = pr_create(row, branch, remote, opts)
+  if not work then return nil, wcode, wwhy end
+  return run_verb(row.id, "pr", opts, work)
 end
 
 -- ---- history -----------------------------------------------------------------

@@ -1965,9 +1965,11 @@ M.register("push", {
 })
 
 -- integrate (BSWARM-22): merge finished branches onto a base in a scratch
--- worktree; the call is gated (perm.GATED.integrate), so a yes to it is the
--- confirmation the base move needs, and a deny rule on the git commands it
--- amounts to still refuses (lua/integrate.lua)
+-- worktree. The call is gated (perm.GATED.integrate) and its cwd is behind the
+-- workspace boundary (perm.CWD_TOOLS). Only a person's yes to this very call
+-- (invoke.approved) confirms the base move: in auto mode nobody was asked, so
+-- an ask rule on the git commands it amounts to still needs a confirmation the
+-- model cannot give, and a deny rule refuses (lua/integrate.lua).
 M.register("integrate", {
   description = "Integrate finished branches: merge each of `branches` onto `base` in a scratch worktree "
     .. "(never your checkout) and report, per branch, merged, up_to_date, missing or conflict with the "
@@ -1989,7 +1991,7 @@ M.register("integrate", {
     a = type(a) == "table" and a or {}
     local I = require("integrate")
     local spec = { repo = ship_cwd(a), base = a.base, branches = a.branches, approve = a.approve == true,
-      confirmed = true }
+      confirmed = require("invoke").approved() }
     local r, code, why, partial = (spec.approve and I.apply or I.plan)(spec)
     if not r then
       return M.err(M.ERR.runtime, "integrate: %s (%s)%s", tostring(why), tostring(code),

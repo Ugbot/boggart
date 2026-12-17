@@ -230,6 +230,9 @@ do
   ck(View.row_text(tr[1], 40):find('T-1 #12', 1, true), 'the row shows the ticket: ' .. View.row_text(tr[1], 40))
   ck(not tr[2].task_key:find('\27', 1, true), 'control bytes are stripped from a task key')
   eq(View.clean_text('a\nb\27c'), 'a b?c', 'clean_text: one line, no control bytes')
+  eq(View.clean_text('PR\xC2\x9B31m'), 'PR?31m', 'clean_text: a UTF-8 C1 CSI is replaced')
+  eq(View.clean_text('a\xE2\x80\xAEb'), 'ab', 'clean_text: a bidi override is dropped')
+  eq(View.clean_text('caf\xC3\xA9'), 'caf\xC3\xA9', 'clean_text: ordinary UTF-8 survives')
 end
 
 if fails > 0 then io.write('bmux_threadview: ', fails, ' failure(s)\n'); os.exit(1) end

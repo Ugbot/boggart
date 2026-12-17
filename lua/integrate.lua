@@ -7,9 +7,9 @@
 --   cleanup(path)                                        -> true | nil, code, why
 --
 -- report = { repo, base, base_sha, strategy, worktree (nil once removed),
---            branches = { {name, sha, state = merged|up_to_date|conflict|missing,
+--            branches = { {name, sha, state = merged|up_to_date|conflict|missing|skipped,
 --                          conflicts = {paths}} },
---            merged, conflicted, clean, result_sha, applied? }
+--            merged, conflicted, clean, result_sha, timed_out?, applied? }
 --
 -- How it runs:
 --   * every git call is a proc child through ship.run_git: an argv (a branch
@@ -40,6 +40,9 @@ local M = {}
 M.STRATEGIES = { merge = true }
 M.MAX_BRANCHES = 50
 M.MERGE_TIMEOUT = 300         -- seconds for one merge
+-- seconds for the whole run (every wait has a deadline): branches not reached
+-- by then are reported `skipped` and the run is not clean, so nothing moves
+M.DEADLINE = 1800
 M.IDENT_NAME, M.IDENT_EMAIL = "Boggart integrate", "integrate@boggart.invalid"
 
 local function TS() return require("threadstore") end
@@ -119,11 +122,16 @@ local function run(o)
   if not email or email == "" then
     ident = { "-c", "user.name=" .. M.IDENT_NAME, "-c", "user.email=" .. M.IDENT_EMAIL }
   end
+  local t0 = os.time()
   for _, b in ipairs(o.branches) do
     local e = { name = b, conflicts = {} }
     report.branches[#report.branches + 1] = e
     e.sha = sha_of(repo, "refs/heads/" .. b)
-    if not e.sha then
+    local left = M.DEADLINE - (os.time() - t0)
+    if left <= 0 then
+      e.state, e.error = "skipped", "the integrate deadline (" .. M.DEADLINE .. "s) passed first"
+      report.timed_out = true
+    elseif not e.sha then
       e.state = "missing"
     else
       local _, anc = git(path, { "merge-base", "--is-ancestor", e.sha, "HEAD" })
@@ -135,7 +143,7 @@ local function run(o)
         for _, a in ipairs({ "merge", "--no-ff", "--no-edit", "-m", "Integrate " .. b .. " into " .. o.base, e.sha }) do
           args[#args + 1] = a
         end
-        local mout, mcode = git(path, args, M.MERGE_TIMEOUT)
+        local mout, mcode = git(path, args, math.min(M.MERGE_TIMEOUT, left))
         if mcode == 0 then
           e.state = "merged"
           report.merged = report.merged + 1
@@ -153,7 +161,9 @@ local function run(o)
   end
   report.result_sha = sha_of(path, "HEAD")
   local missing = 0
-  for _, e in ipairs(report.branches) do if e.state == "missing" then missing = missing + 1 end end
+  for _, e in ipairs(report.branches) do
+    if e.state == "missing" or e.state == "skipped" then missing = missing + 1 end
+  end
   report.clean = report.conflicted == 0 and missing == 0
   return report
 end
@@ -217,7 +227,7 @@ function M.apply(o)
   if not report.clean then
     local names = {}
     for _, e in ipairs(report.branches) do
-      if e.state == "conflict" or e.state == "missing" then names[#names + 1] = e.name .. " (" .. e.state .. ")" end
+      if e.state == "conflict" or e.state == "missing" or e.state == "skipped" then names[#names + 1] = e.name .. " (" .. e.state .. ")" end
     end
     return refuse("conflict", "not applied: " .. table.concat(names, ", "))
   end

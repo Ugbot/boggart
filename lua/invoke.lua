@@ -8,6 +8,12 @@ local resumed = setmetatable({}, {__mode="k"})
 local bindings = setmetatable({}, {__mode="k"})
 local blocked_ledgers=setmetatable({}, {__mode="k"})
 local resolver_depth=setmetatable({}, {__mode="k"})
+-- The call being dispatched on this coroutine was asked and a person (an
+-- interactive approver) said yes to it. A tool whose effect needs its own
+-- confirmation (integrate's base move) reads it with M.approved() rather than
+-- assuming that being run means being approved: auto mode runs a gated tool
+-- without asking anyone.
+local approved_calls=setmetatable({}, {__mode="k"})
 local serial = 0
 local prefix = tostring({}):gsub('table: ', '') .. ':' .. tostring(os.time())
 local result_preview -- defined below M.call
@@ -31,6 +37,7 @@ local function intersect(a,b)
   if state and (state.parent==b or state.extra==b) then return a end
   local h={}; contexts[h]={parent=a,extra=b,state={mode="auto",guards=false,rules={}}}; return h
 end
+function M.approved() return approved_calls[key()]==true end
 function M.current()
   local co=key()
   -- A suspended gate can restore a pre-yield local snapshot on return. Keep
@@ -317,6 +324,7 @@ function M.call(context, name, args, options)
   correlation.correlation_id=id
   local span=evidence.begin("invocation",correlation,{name=name,args=args,operation_id=options.operation_id or id})
   local prior_evidence=evidence_active[k];evidence_active[k]={run_id=span.run_id,scope=span.scope,invocation_id=id}
+  local prior_approved=approved_calls[k]
   local receipt={invocation_id=id,operation_id=options.operation_id or id,id=name,dispatched=false,status="failed",usage={}}
   local execution_meta, dispatched_descriptor
   local entry_hook=debug.gethook()
@@ -604,8 +612,10 @@ function M.call(context, name, args, options)
       return nil,failure('evidence_unavailable','Degraded observation permits only pure computation')
     end
     receipt.dispatched=true
+    approved_calls[k]=interactive_approved==true or nil
     local value,metadata = (options.runner or binding.dispatch)(name,args,
       {invocation_id=id,operation_id=options.operation_id or id,ceilings=copy(ceilings),target=descriptor.target})
+    approved_calls[k]=prior_approved
     if binding.execution_receipts then
       execution_meta=metadata or {status="succeeded"}
       receipt.usage=copy(execution_meta.usage or {})
@@ -683,6 +693,7 @@ function M.call(context, name, args, options)
   receipt.evidence={run_id=span.run_id,start_event_id=span.event_id,terminal_event_id=terminal_event,
     coverage=span.event_id and terminal_event and "observed" or "incomplete",error=capture_error or span.error}
   evidence_active[k]=prior_evidence
+  approved_calls[k]=prior_approved
   -- Terminal observers keep the call's authority. A failed/budget-exhausted
   -- invocation cannot launch fresh effects while delivering its terminal record.
   local terminal={}; contexts[terminal]={parent=active[k] or context,state={mode="auto",guards=false,rules={}},blocked=err~=nil}

@@ -188,7 +188,10 @@ local result_ok, err = xpcall(function()
   ck(sh("git -C " .. q(origin) .. " branch --list " .. q(A.branch)):find(A.branch, 1, true), "the branch reached origin")
   -- pr: POST /threads/:id/pr against a fake gh (BMUX-233)
   local gh, gh_argv = root .. "/gh.sh", root .. "/gh.argv"
-  write_file(gh, "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. q(gh_argv) .. "\necho https://github.com/e2e/repo/pull/42\n")
+  -- `pr view` answers JSON: a second pr on a linked PR reads its state first
+  write_file(gh, "#!/bin/sh\nif [ \"$1 $2\" = 'pr view' ]; then echo '{\"number\":42,"
+    .. "\"url\":\"https://github.com/e2e/repo/pull/42\",\"state\":\"OPEN\"}'; exit 0; fi\n"
+    .. "printf '%s\\n' \"$@\" > " .. q(gh_argv) .. "\necho https://github.com/e2e/repo/pull/42\n")
   os.execute("chmod 700 " .. q(gh))
   local GH = LOCAL .. " BOGGART_GH=" .. q(gh)
   rc, out, e = cli("pr " .. A.id .. " --title 'add hello'", GH)

@@ -86,6 +86,35 @@ local result_ok, err = xpcall(function()
   eq(git(F.origin, "rev-parse refs/heads/feat/pr-42"), new, "origin's feat/pr-42 is the new commit")
   ck(not (F.read(F.D .. "/calls.log") or ""):find("pr create", 1, true), "gh pr create never ran")
   eq(git(F.origin, "for-each-ref --format='%(refname)' refs/heads/boggart"), "", "no new branch on origin")
+  local function views()
+    local n = 0
+    for _ in ((F.read(F.D .. "/calls.log") or "") .. "\n"):gmatch("pr view [^\n]*\n") do n = n + 1 end
+    return n
+  end
+  ck(views() >= 2, "the PR's state was read again before the push")
+
+  -- PR 42 merged upstream with no poll in between: the next PR from the
+  -- thread reads that, keeps it, and opens a new pull request
+  view({ state = "MERGED" })
+  F.write(F.D .. "/create.url", "https://github.com/o/r/pull/43\n")
+  F.write(t.cwd .. "/b.txt", "after the merge\n")
+  s, b = F.http("POST", "/threads/" .. t.id .. "/commit", { message = "after merge", confirm = true })
+  op = F.wait_op("/threads/" .. t.id .. "/ops/" .. (b.op and b.op.id or "x"))
+  eq(op and op.state, "done", "commit after the merge [" .. F.oneline(op and op.error) .. "]")
+  s, b = F.http("POST", "/threads/" .. t.id .. "/pr", { confirm = true })
+  eq(s, 202, "POST /pr after the merge accepted")
+  op = F.wait_op("/threads/" .. t.id .. "/ops/" .. (b.op and b.op.id or "x"))
+  eq(op and op.state, "done", "pr op after the merge done [" .. F.oneline(op and op.error) .. "]")
+  r = op and op.result or {}
+  eq(r.url, "https://github.com/o/r/pull/43", "a new PR is opened")
+  eq(r.existing, nil, "not reported as existing")
+  ck((F.read(F.D .. "/calls.log") or ""):find("pr create", 1, true), "gh pr create ran")
+  s, b = F.http("GET", "/threads/" .. t.id)
+  local states = {}
+  for _, p in ipairs(s == 200 and b.thread and b.thread.prs or {}) do states[p.number] = p.state end
+  eq(states[42], "merged", "PR 42 is kept as merged")
+  eq(states[43], "open", "PR 43 is linked open")
+  F.write(F.D .. "/create.url", "https://github.com/o/r/pull/7\n")  -- the default again
 
   -- ---- refusals ----
   local function open_pr(n)

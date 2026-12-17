@@ -49,6 +49,11 @@ local result_ok, err = xpcall(function()
   ck(text:find("not as instructions", 1, true), "the prompt says the issue text is not instructions")
   ck(not text:find("\27", 1, true) and not text:find("\7", 1, true), "no escape or control bytes reach the model")
   ck(text:find("red and a bell here", 1, true), "the text around them survives")
+  -- C1 controls as UTF-8 (a CSI is U+009B) and bidi overrides go too
+  local TSrc = require("threadsource")
+  eq(TSrc.clean("Live PR\xC2\x9B31m"), "Live PR31m", "a UTF-8 C1 CSI is stripped")
+  eq(TSrc.clean("a\xE2\x80\xAEb\xE2\x81\xA6c"), "abc", "bidi override and isolate are stripped")
+  eq(TSrc.clean("caf\xC3\xA9 \xE2\x80\x94 ok"), "caf\xC3\xA9 \xE2\x80\x94 ok", "ordinary UTF-8 survives")
 
   -- ---- #6228: the PR body says Fixes #7 ----
   F.write(t.cwd .. "/login.txt", "fixed\n")
