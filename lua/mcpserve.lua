@@ -170,11 +170,24 @@ function M.call_tool(ctx, name, args, notify)
   -- not start a second scheduler run. Over stdio it runs on the scheduler with
   -- the call deadline; a tool that drives the scheduler itself runs direct.
   local inline = ctx.transport == "http"
+  -- Inline on serve's loop a subprocess could only be waited for by turning
+  -- the loop from inside its own callback, so a tool that needs one is
+  -- refused there with a reason (lua/proc.lua spawn_blocked).
+  local proc = require("proc")
+  local function inline_call(fn, ...)
+    local prev = proc.spawn_blocked
+    proc.spawn_blocked = "this tool runs a subprocess, which serve's HTTP /mcp cannot wait for; "
+      .. "use `boggart mcp` (stdio) or the /threads routes"
+    local r = table.pack(pcall(fn, ...))
+    proc.spawn_blocked = prev
+    return table.unpack(r, 1, r.n)
+  end
   local at = agent_tool(ctx, name)
   if at then
     local env = { ctx = ctx, notify = notify }
     local ok, res, err
-    if inline or at.direct then ok, res, err = pcall(at.run, args, env)
+    if inline then ok, res, err = inline_call(at.run, args, env)
+    elseif at.direct then ok, res, err = pcall(at.run, args, env)
     else ok, res, err = M.drive(function() return at.run(args, env) end, ctx.deadline_s) end
     if not ok then
       return { content = { { type = "text", text = "Tool error: " .. tostring(res) } }, isError = true }
@@ -191,7 +204,7 @@ function M.call_tool(ctx, name, args, notify)
   local perm = require("perm")
   local run = perm.wrap_run(bog.tools.run, perm.state())
   local ok, res
-  if inline then ok, res = pcall(run, name, args)
+  if inline then ok, res = inline_call(run, name, args)
   else ok, res = M.drive(function() return run(name, args) end, ctx.deadline_s) end
   local text = ok and res or ("Tool error: " .. tostring(res))
   if type(text) ~= "string" then text = tostring(text) end

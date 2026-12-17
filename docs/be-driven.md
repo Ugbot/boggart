@@ -100,7 +100,12 @@ serve's bearer token like every other route (401 without it). `GET /mcp` is
 The serve loop cannot wait for a whole turn inside a request, so there
 `boggart_run` queues the turn (as `POST /prompt` does) and answers
 `{accepted, job_id}`; follow it with `boggart_sessions` and
-`boggart_transcript`. `boggart_approve` answers the serve's approval inbox.
+`boggart_transcript`. `boggart_approve` answers the serve's approval inbox. A call over HTTP runs
+inline on the serve's loop, which cannot wait for a child process from inside
+one of its own callbacks, so a tool that needs a subprocess (`bash` under an
+allow policy, `boggart_diff`, searches that shell out) is refused there with a
+reason; use `boggart mcp` over stdio, or the `/threads` routes (a thread's diff
+is `GET /threads/:id/diff`).
 
 ## 4. `boggart connect <url|socket> <verb>` (BTEAM-21)
 

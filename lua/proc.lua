@@ -270,7 +270,14 @@ end
 -- table form above. A shell command goes to the shell as a single argument,
 -- which is what lets us sidestep Win32 argv quoting entirely: cmd.exe does the
 -- parsing, exactly as /bin/sh does.
+-- Set (to a reason) by a caller that runs code inline on the loop where a
+-- child would have to be waited for by turning the loop from inside one of its
+-- own callbacks -- serve's HTTP /mcp (lua/mcpserve.lua). A start then fails
+-- with that reason instead of re-entering uv_run.
+M.spawn_blocked = nil
+
 function M.start(cmd, timeout_sec)
+  if M.spawn_blocked then error(M.spawn_blocked, 0) end
   local exe, args, cwd, env, spec
   exe, args, cwd, env, timeout_sec, spec = spec_of(cmd, timeout_sec)
   spec = spec or {}

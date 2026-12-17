@@ -192,6 +192,15 @@ local function body()
   eq(s, 200, "tools/call bash over HTTP answers")
   ck(type(b) == "table" and b.result and b.result.isError == true,
      "an allowed bash is still refused over HTTP (headless deny) [" .. F.oneline(json.encode(b)) .. "]")
+  -- inline on serve's loop a subprocess is refused with a reason, not waited on
+  s, b = F.http("POST", "/mcp", { jsonrpc = "2.0", id = 3, method = "tools/call",
+    params = { name = "boggart_diff", arguments = {} } })
+  eq(s, 200, "tools/call boggart_diff over HTTP answers")
+  ck(type(b) == "table" and b.result and b.result.isError == true
+     and tostring(b.result.content[1].text):find("subprocess", 1, true) ~= nil,
+     "a subprocess over HTTP /mcp is refused with a reason [" .. F.oneline(json.encode(b)) .. "]")
+  s, b = F.http("GET", "/health")
+  eq(s, 200, "the serve still answers after the refused subprocess")
   s, b = F.http("POST", "/mcp", { jsonrpc = "2.0", method = "notifications/initialized" })
   eq(s, 202, "a notification is 202")
   s = F.http("GET", "/mcp")
