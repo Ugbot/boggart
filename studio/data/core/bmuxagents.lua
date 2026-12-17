@@ -102,14 +102,14 @@ function Agents:retry()
 end
 function Agents:choose()
   local choices={{text='Boggart TUI',provider='boggart',name='Boggart TUI'},
-    {text='Resume Boggart TUI',resume=true},{text='Codex',provider='codex',cmd='codex',name='Codex'},
+    {text='Resume Boggart TUI',resume=true},{text='New thread (own worktree and branch)',thread=true},{text='Codex',provider='codex',cmd='codex',name='Codex'},
     {text='Claude Code',provider='claude',cmd='claude',name='Claude Code'},{text='Custom agent command',custom=true}}
   if self.client and self.client.pending then table.insert(choices,1,{text='Retry pending agent command',retry=true})end
   require('shell.modal').chooser('New server agent',choices,function(pick)
     if self.closed then return end
     if pick.retry then self:retry()
-    elseif pick.resume then
-      core.command_view:enter('Server session ID',function(id)self:launch{provider='boggart',name='Boggart TUI',resume_id=id}end)
+    elseif pick.resume then self:resume_picker()
+    elseif pick.thread then require('core.threadsview').open():new_thread()
     elseif pick.custom then
       core.command_view:enter('Server agent command (quoted arguments)',function(text)
         local ok,argv=pcall(require('agentargv').parse,text)
@@ -118,6 +118,29 @@ function Agents:choose()
         self:launch{provider='custom',cmd=argv[1],args=args,name=argv[1]:match('([^/\\]+)$')or 'Custom agent'}
       end)
     else self:launch(pick)end
+  end)
+end
+-- Resume picks a thread's session from GET /threads (BSTUD-81); a typed id
+-- stays for a session no thread names. The list is read off the frame.
+function Agents:resume_picker(done)
+  local tstore=require 'core.threadstore'
+  local function typed()core.command_view:enter('Server session ID',function(id)self:launch{provider='boggart',name='Boggart TUI',resume_id=id}end)end
+  tstore.refresh(function(why)
+    if self.closed then return end
+    local choices={}
+    for _,r in ipairs(why and {} or tstore.rows)do
+      local sid=type(r.sid)=='string' and r.sid:match('^[%w_%-]+$') and #r.sid<=80 and r.sid
+      if sid then choices[#choices+1]={text=tstore.clean(r.title..'  '..r.branch..'  '..r.state),sid=sid,name=r.title,cwd=type(r.cwd)=='string' and r.cwd or nil}end
+    end
+    if #choices==0 then
+      if why then core.error('Threads: %s',tstore.problem(why))end
+      typed();if done then done(choices)end;return
+    end
+    choices[#choices+1]={text='Type a session ID',typed=true}
+    require('shell.modal').chooser('Resume thread',choices,function(pick)
+      if pick.typed then typed()else self:launch{provider='boggart',name=pick.name,resume_id=pick.sid,cwd=pick.cwd}end
+    end)
+    if done then done(choices)end
   end)
 end
 function Agents:refresh()

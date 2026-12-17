@@ -449,6 +449,8 @@ function SwarmView:toolbar_items()
   local workspace=package.loaded['shell.workspaces.bmux'];local joined=workspace and workspace.session
   if joined then
     items[#items+1]={key='toolbar:new-server-agent',label='New server agent',action=function()joined.agents:choose()end}
+    items[#items+1]={key='toolbar:new-thread',label='New thread',action=function()require('core.threadsview').open():new_thread()end}
+    items[#items+1]={key='toolbar:threads',label='Threads',action=function()require('core.threadsview').open()end}
     items[#items+1]={key='toolbar:new-local-agent',label='New local agent',action=function()require('core.agentlauncher').choose()end}
   else
     items[#items + 1] = { key='toolbar:new-agent',label = "New agent", action = function() require("core.agentlauncher").choose() end }

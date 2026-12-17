@@ -197,5 +197,10 @@ being git-first, simply do not offer.
 - **Then (git-free backend):** the snapshot store (touched-file manifests,
   content-addressed) behind the same tools; backend auto-detection in a
   `workspace` capability.
-- **Later:** studio surfaces — a per-turn checkpoint timeline with restore, and a
-  live view of the claims blackboard during a swarm run (`draw_panel`).
+- **Studio (BSTUD-81/82/85):** the Threads view (`studio/data/core/threadsview.lua`)
+  lists a joined serve's threads (also in the sidebar), reviews a thread's diff
+  with comment, discard, commit, push and PR, and shows the per-turn checkpoint
+  timeline with a turn's diff and Restore. It calls the same `/threads` routes
+  as the bmux cTUI (`lua/bmux/threadclient.lua`).
+- **Later:** a live view of the claims blackboard during a swarm run
+  (`draw_panel`).

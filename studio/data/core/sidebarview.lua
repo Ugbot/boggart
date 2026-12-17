@@ -209,6 +209,7 @@ function SidebarView:update()
     self:move_towards(self.size, "x", dest)
   end
   self:refresh()
+  require("core.threadstore").tick()
 
   -- Focus is single-owner: once anything else takes it (a session opened, the
   -- composer clicked) the box stops swallowing keystrokes. The query text is
@@ -429,6 +430,14 @@ function SidebarView:draw()
     if #self.sessions == 0 then
       items[#items + 1] = { kind = "empty", text = "No sessions yet" }
     end
+    -- The joined server's threads (BSTUD-81): the rows GET /threads gives,
+    -- shaped and cleaned by lua/bmux/threadview.lua like the bmux cTUI's.
+    local tstore = require "core.threadstore"
+    if tstore.client() then
+      items[#items + 1] = { kind = "head", text = "Threads" }
+      for _, r in ipairs(tstore.rows) do items[#items + 1] = { kind = "thread", r = r } end
+      items[#items + 1] = { kind = "newthread", text = "+  New thread" }
+    end
   end
 
   -- Rows stop above the footer, or their rects swallow its click.
@@ -449,6 +458,24 @@ function SidebarView:draw()
 
     elseif it.kind == "empty" then
       common.draw_text(font, style.dim, it.text, "left", x + ind + pad / 2, y, w, lh)
+
+    elseif it.kind == "thread" or it.kind == "newthread" then
+      local r = it.r
+      local hov = self.mouse and widgets.inside(
+        { x = x, y = y, w = w, h = lh }, self.mouse.x, self.mouse.y)
+      if hov then renderer.draw_rect(x, y, w, lh, style.line_highlight) end
+      local text = r and require("core.threadstore").clean((r.glyph or " ") .. " " .. r.title
+        .. (#(r.badges or {}) > 0 and ("  " .. table.concat(r.badges, " ")) or "")) or it.text
+      common.draw_text(font, r and style.text or style.dim, fit(font, text, math.max(0, w - pad)),
+        "left", x + pad / 2, y, w, lh)
+      local tid = r and r.id
+      add({ x = x, y = y, w = w, h = lh }, {
+        id = tid and ("thread" .. tid) or "newthread", thread = tid,
+        action = function()
+          local tv = require("core.threadsview").open(tid)
+          if not tid then tv:new_thread() end
+        end,
+      })
 
     elseif it.kind == "proj" then
       local g = it.g

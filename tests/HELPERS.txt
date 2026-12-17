@@ -7,3 +7,4 @@ ctxgraph_fixture.lua
 thread_fixture.lua
 scratch_guard.lua
 serve_fixture.lua
+studio_threads_fixture.lua

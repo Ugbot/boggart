@@ -92,6 +92,12 @@ function ReviewView:draw()
     or string.format("%d hunk%s in %d file%s", self.total_hunks,
       self.total_hunks == 1 and "" or "s", #files, #files == 1 and "" or "s")
   common.draw_text(font, style.accent, head, "left", x, y, self.size.x - pad * 2, lh)
+  -- a thread's whole git diff (any agent, its own worktree) is reviewed in
+  -- the Threads view (BSTUD-82); these marks are this window's edits only
+  local tw = widgets.width(font, "Threads")
+  local thit = widgets.button(font, "Threads", self.position.x + self.size.x - pad - 120 - tw - pad, y,
+    { w = tw, hover = self.hover == "threads" })
+  add(thit, "threads", function() require("core.threadsview").open() end)
   if #files > 0 then
     local hit = widgets.button(font, "Accept all", self.position.x + self.size.x - pad - 120, y,
       { w = 120, hover = self.hover == "accept_all" })

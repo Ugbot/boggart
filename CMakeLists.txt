@@ -2075,8 +2075,11 @@ set(_pane_suites studio_terminal_image studio_terminal_remote studio_terminal_at
 set(_pane_suites_tail studio_chooser studio_present_probe studio_transport_shutdown studio_project_scan)
 # Studio suites exist only when boggart-studio builds; some need UNIX, vim or
 # htop/less/tmux too. Declared so the registration check accepts them anyway.
+# Studio over the serve's threads (BSTUD-81/82/85, BMUX-160/211/167): each
+# runs `boggart serve --socket`, the stand-in model and a scratch repo.
+set(_thread_suites studio_threads studio_review studio_timeline studio_thread_from_ticket)
 boggart_declare_lua_suites(${_pane_suites} ${_pane_suites_tail} studio_terminal_vim
-  terminal_process_studio studio_terminal_apps studio_bmux_autostart)
+  terminal_process_studio studio_terminal_apps studio_bmux_autostart ${_thread_suites})
 if(TARGET boggart-studio)
   if(UNIX)
     set(_latency_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/studio_termbench_latency)
@@ -2135,6 +2138,19 @@ if(TARGET boggart-studio)
     endif()
   endforeach()
   if(UNIX)
+    find_program(BOGGART_TEST_PYTHON3 python3)
+    if(BOGGART_TEST_PYTHON3)
+      foreach(_thread_suite IN LISTS _thread_suites)
+        set(_thread_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/${_thread_suite})
+        add_test(NAME ${_thread_suite}
+          COMMAND ${CMAKE_COMMAND} -E env HOME=${_thread_home} BOGGART_HOME=${_thread_home}/.boggart
+            SHELL=/bin/sh SDL_VIDEODRIVER=dummy
+            BOGGART_STUDIO_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/tests/${_thread_suite}.lua
+            $<TARGET_FILE:boggart-studio> .
+          WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+        set_tests_properties(${_thread_suite} PROPERTIES TIMEOUT 180)
+      endforeach()
+    endif()
     # studio_manual_agents with bmux_server=true (BMUX-179): the wrapper in a
     # pane owned by `boggart serve`, Studio joined to that server.
     set(_manual_server_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/studio_manual_agents_server)
