@@ -106,6 +106,23 @@ eq(names[1], "MCPI_TOKEN", "the name, not the value")
 ck(select(2, auth.set_secret("bad name", "x")) ~= nil, "a bad secret name is refused")
 ck(select(2, auth.set_secret("MCPI_NL", "a\nb")) ~= nil, "a value with a line break is refused")
 
+-- the approval review names every ${NAME} the spec reads, the URL query and
+-- header values included, and says which are stored secrets; never a value
+do
+  local rv = C.review({ url = "https://x.example/mcp?k=${MCPI_ENVVAR}&z=${MCPI_TOKEN}",
+    headers = { Authorization = "Bearer ${MCPI_TOKEN}", ["X-Other"] = "${MCPI_DEF:-d}" } })
+  ck(rv and rv:find("url: https://x.example/mcp", 1, true), "review: the URL without its query [" .. tostring(rv) .. "]")
+  ck(rv and rv:find("headers: Authorization, X-Other", 1, true), "review: header names")
+  ck(rv and rv:find("MCPI_ENVVAR (environment)", 1, true), "review: a variable read only in the URL query is named")
+  ck(rv and rv:find("MCPI_TOKEN (stored secret)", 1, true), "review: a stored secret is named as one")
+  ck(rv and rv:find("MCPI_DEF (environment)", 1, true), "review: a ${NAME:-default} reference is named")
+  ck(rv and not rv:find("s3cr3t", 1, true), "review: no secret value")
+  local rv2 = C.review({ command = "${CLAUDE_PLUGIN_ROOT}/bin/x", args = { "--k", "${MCPI_ARG}" }, env = { A = "${MCPI_TOKEN}" } })
+  ck(rv2 and rv2:find("reads: CLAUDE_PLUGIN_ROOT (plugin dir), MCPI_ARG (environment), MCPI_TOKEN (stored secret)", 1, true),
+    "review: command, args and env references in order [" .. tostring(rv2) .. "]")
+  ck(not C.review({ command = "echo" }):find("reads:", 1, true), "review: no references, no reads line")
+end
+
 local overlay = { { name = "dup", command = "from-overlay" }, { name = "ovonly", command = "echo" }, "junk" }
 local settings = { import = true, exclude = { excluded_one = true }, timeout_s = 5 }
 

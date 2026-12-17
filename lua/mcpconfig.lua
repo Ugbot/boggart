@@ -498,6 +498,31 @@ function M.review(raw)
   end
   keys(raw.env, "env")
   keys(raw.headers, "headers")
+  -- Every ${NAME} the spec reads, wherever it is (the URL's query and header
+  -- values included, which the lines above do not show): approving sends
+  -- each one to what the spec names, so the person sees which, and which
+  -- are stored secrets rather than process environment.
+  local refs, seen = {}, {}
+  local function scan(v)
+    if type(v) == "string" then
+      for body in v:gmatch("%${([^}]*)}") do
+        local name = body:match("^([%w_]+)")
+        if name and not seen[name] then
+          seen[name] = true
+          local kind = name == "CLAUDE_PLUGIN_ROOT" and "plugin dir"
+            or (has_secret(name) and "stored secret" or "environment")
+          refs[#refs + 1] = name .. " (" .. kind .. ")"
+        end
+      end
+    elseif type(v) == "table" then
+      local ks = {}
+      for k in pairs(v) do ks[#ks + 1] = k end
+      table.sort(ks, function(a, b) return tostring(a) < tostring(b) end)
+      for _, k in ipairs(ks) do scan(v[k]) end
+    end
+  end
+  scan({ raw.command, raw.url, raw.args, raw.env, raw.headers })
+  if #refs > 0 then parts[#parts + 1] = "reads: " .. table.concat(refs, ", ") end
   return M.clean(table.concat(parts, "; "), 600)
 end
 

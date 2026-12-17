@@ -536,9 +536,20 @@ end
 
 -- Render a skill as a Lua module. This is the "turned into Lua" step: the result
 -- is an ordinary skill file, editable and hot-reloadable like the baked ones.
+-- The header comment carries the skill's name and where it came from. Both
+-- can come from outside (a cloned repo names the directory a Claude skill is
+-- in, BPROJ-19), and a newline or carriage return there would end the comment
+-- and run the rest as Lua when the skill compiles. So the comment gets them
+-- with every control byte turned into a space; only %q-quoted fields carry
+-- data through as-is.
+local function comment_text(s)
+  return (tostring(s):gsub("[%c\127]", " "))
+end
+M._comment_text = comment_text
+
 function M.to_lua(name, skill, origin)
   local parts = {
-    "-- skill: " .. name .. (origin and (" -- imported from " .. origin) or ""),
+    "-- skill: " .. comment_text(name) .. (origin and (" -- imported from " .. comment_text(origin)) or ""),
     "-- Compiled to Lua by skills.import so it is an ordinary boggart skill:",
     "-- edit it, add computed instructions, and `reload` to hot-swap it.",
     "return {",

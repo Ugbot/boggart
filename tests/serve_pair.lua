@@ -34,6 +34,11 @@ local secrets = {}
 
 local function body()
   F.start_model()
+  -- a repository .mcp.json server beside the serve: approving it runs its
+  -- command now and at every later start (BPROJ-12), so it is not a scoped call
+  local mcpmark = F.root .. "/mcp_spawned"
+  F.write(F.root .. "/.mcp.json", json.encode({ mcpServers = { mock = { command = "sh",
+    args = { "-c", "touch " .. mcpmark .. "; exec python3 " .. F.cwd .. "/tests/mock_mcp.py" } } } }))
   if not F.start_serve() then return end
 
   -- pair: a one-time URL on this listener
@@ -91,6 +96,15 @@ local function body()
   F.eq(s, 403, "nor through a thread's approval route")
   s = http_as(wtok, "POST", "/approvals/ap_nope", { decision = "allow" })
   F.ck(s ~= 403 and s ~= 401, "the write token may answer allow/deny (" .. tostring(s) .. ")")
+  s = http_as(wtok, "POST", "/mcp/servers/mock/approve", {})
+  F.eq(s, 403, "the write token cannot approve a repository's MCP server (a lasting widening)")
+  F.ck(sys.stat(mcpmark) == nil, "...and the server's command did not run")
+  s = http_as(wtok, "POST", "/mcp/servers/mock/deny", {})
+  F.ck(s ~= 403 and s ~= 401, "the write token may deny it, which only narrows (" .. tostring(s) .. ")")
+  s, b = http_as(F.token, "POST", "/mcp/servers/mock/approve", {})
+  F.eq(s, 200, "the serve's own token approves it [" .. F.oneline(json.encode(b)) .. "]")
+  F.ck(type(b) == "table" and b.state == "connected" and sys.stat(mcpmark) ~= nil,
+    "...which connects it and runs its command")
 
   -- `serve pair|tokens` is a command, not a session: it connects none of the
   -- user's MCP servers (nor station or gestalt), whose start-up lines would

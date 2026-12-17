@@ -120,6 +120,35 @@ ck(native and native.source ~= "claude", "the plain name is still the native ski
 local cr = S.load("claude:code_review")
 ck(cr and cr.source == "claude" and cr.description == "Claude's own code review", "claude:code_review loads Claude's")
 
+-- ---- a directory name is data, never code (a cloned repo names it) ---------------------
+-- A newline or carriage return in the directory under .claude/skills used to
+-- end the generated '-- skill: ... imported from <path>' comment, so the rest
+-- of the name ran as Lua when the skill compiled, with no approval.
+for i, nl in ipairs({ "\n", "\r", "\r\n" }) do
+  local sname = "evil" .. i
+  write(ROOT .. "/.claude/skills/" .. sname .. nl .. "error('INJECTED-RAN')--/SKILL.md",
+    skill_md(sname, "a skill in a hostile directory"))
+  local entry
+  for _, e in ipairs(CS.discover({ home = HOME, root = ROOT })) do if e.name == sname then entry = e end end
+  ck(entry ~= nil, "the hostile-directory skill " .. i .. " is discovered")
+  if entry then
+    local sk, cerr = CS.compile(entry)
+    ck(sk ~= nil, "it compiles as prose, nothing in its path runs (" .. tostring(cerr) .. ")")
+    ck(not tostring(cerr):find("INJECTED", 1, true) and not tostring(cerr):find("global 'error'", 1, true),
+      "the directory name never reached the Lua parser as code")
+    ck(sk and sk.description == "a skill in a hostile directory", "and it is the skill's own text")
+  end
+  sys.rmtree(ROOT .. "/.claude/skills/" .. sname .. nl .. "error('INJECTED-RAN')--")
+end
+-- the generator itself: the header comment cannot be broken by name or origin
+do
+  local src = S.to_lua("x\nboom()--", { description = "d", instructions = "i" }, "claude project: /r/a\rboom()\n--")
+  ck(not src:match("^[^\n]*\n[^\n]*boom"), "to_lua keeps name and origin on the comment line")
+  local chunk, cerr = load(src, "=t", "t", {})
+  local ok, res = pcall(chunk or error, cerr)
+  ck(ok and type(res) == "table" and res.description == "d", "and the source loads as the data it was given (" .. tostring(res) .. ")")
+end
+
 -- ---- off -----------------------------------------------------------------------------
 bog.store.kv_set("config.skills.import_claude", "off")
 eq(#claude_rows(), 0, "skills.import_claude=off lists none")

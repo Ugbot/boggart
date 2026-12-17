@@ -163,7 +163,7 @@ function M.compile(e)
   if not skill then return nil, err end
   -- prose only: no provided code, no Claude tool names as an allow-list
   skill.provides, skill.tools, skill.verify = {}, {}, nil
-  local src = S.to_lua(e.name, skill, "claude " .. e.origin .. ": " .. e.path)
+  local src = S.to_lua(e.name, skill, "claude " .. clean(e.origin, 64) .. ": " .. clean(e.path, 1024))
   local chunk, cerr = load(src, "@claude-skill:" .. e.name, "t", {})
   if not chunk then return nil, "does not compile: " .. tostring(cerr) end
   local ok, res = pcall(chunk)

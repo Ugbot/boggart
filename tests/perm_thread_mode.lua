@@ -284,6 +284,11 @@ do
   ck(mc("POST", "/threads/t_1/approvals/a_1", { decision = "always" }), "...through a thread's approval route too")
   ck(not mc("POST", "/approvals/a_1", { decision = "allow" }), "allow answers one call: not refused")
   ck(not mc("POST", "/threads/t_1/approvals/a_1", { decision = "deny" }), "deny is not refused")
+  ck(mc("POST", "/mcp/servers/mock/approve"), "approving a repository's MCP server is a lasting widening (BPROJ-12)")
+  ck(mc("POST", "/mcp/servers/mock/approve", {}), "...with or without a body")
+  ck(not mc("POST", "/mcp/servers/mock/deny"), "denying one only narrows: not refused")
+  ck(not mc("POST", "/mcp/servers/mock/reconnect"), "reconnect reaches only what is approved: not refused")
+  ck(not mc("GET", "/mcp/servers"), "listing them is not")
 end
 
 uv.chdir(home_cwd)

@@ -123,6 +123,10 @@ function M.mode_changing(req)
     local d = body_table(req).decision
     return type(d) == "string" and d:lower() == "always"
   end
+  -- Approving a repository's .mcp.json server (BPROJ-12) lets that repo's
+  -- command run now and on every later start: a lasting widening, like
+  -- "always". Deny only narrows; reconnect only reaches what is approved.
+  if method == "POST" and path:match("^/mcp/servers/[^/]+/approve$") then return true end
   if (method == "POST" and path == "/threads") or (method == "PATCH" and path:match("^/threads/[^/]+$")) then
     local b = body_table(req)
     return b.mode ~= nil
