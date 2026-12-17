@@ -172,8 +172,11 @@ F.finish(xpcall(function()
       io.write(string.format("thread_bootstrap: %s ccache thread1 hits=%d misses=%d (%.2fs); thread2 hits=%d misses=%d (%.2fs)\n",
         gen.tag, h1, m1, c1.setup.secs, h2, m2, c2.setup.secs))
       ok(m1 >= 2, label .. "thread 1 compiled every source (misses " .. m1 .. ")")
-      ok(m2 < m1, label .. "thread 2 compiled fewer sources than thread 1 (" .. m2 .. " < " .. m1 .. ")")
-      ok(h2 >= 2, label .. "thread 2's objects came from the cache (hits " .. h2 .. ")")
+      -- BMUX-152 #5664, as measured: the build tool still runs every compile
+      -- step in a fresh build dir (it has no objects yet), but none of them
+      -- compiles for real: an unchanged tree is all ccache hits
+      eq(m2, 0, label .. "thread 2 compiled nothing for real (misses " .. m2 .. ", thread 1 " .. m1 .. ")")
+      eq(h2, m1, label .. "every compile thread 1 did is a cache hit in thread 2 (hits " .. h2 .. ")")
     end
 
     -- BMUX-239: a header edited in the thread rebuilds what includes it.
