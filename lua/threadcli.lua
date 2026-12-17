@@ -74,11 +74,25 @@ commands:
   commit <id> -m MESSAGE    commit the worktree (Boggart-Thread trailer)
   push <id> [--remote R]    push the thread's branch (never the default branch)
   turns <id>                the per-turn checkpoints (turn 0 is the start)
+  discard <id> [PATH...]    files back to the base: PATH as it was there (a
+                            new file is deleted), --hunk PATH:N[,PATH:N] one
+                            hunk of the thread diff; --to turn:N for turn N's
+                            content (hunks then count in the diff against
+                            turn N); worktree only, a pre-reject ref keeps the
+                            state before; --yes off a terminal, --force while
+                            a turn runs
   revert <id> --turn N      files and conversation back to the end of turn N
-                            (--force drops unpushed commits; asks first on a
+                            (--force drops unpushed commits and edits no turn
+                            made; --files-only restores the files and keeps a
+                            conversation compacted since; asks first on a
                             terminal; off a terminal it needs --yes)
   resume <id>               pick the thread back up (unarchive, resume its
                             session, enter its worktree)
+  comment <id> PATH:LINE TEXT
+                            a pending review comment on that line of the
+                            thread diff (--side old for a removed line)
+  comments <id>             the pending comments; --send [TEXT] sends them to
+                            the agent as one turn (streamed) and clears them
   history <id>              the transcript (--limit N, --before INDEX)
   events <id>               the thread's event log (--since SEQ)
   archive <id>              archive (unarchive <id> brings it back)
@@ -124,11 +138,12 @@ local VALUE = { view = true, repo = true, state = true, limit = true, project = 
   title = true, base = true, branch = true, model = true, prompt = true, file = true,
   turn = true, ["max-bytes"] = true, message = true, m = true, remote = true,
   before = true, since = true, socket = true, url = true, token = true, approvals = true,
-  body = true, ["older-than"] = true, mode = true, question = true }
+  body = true, ["older-than"] = true, mode = true, question = true, hunk = true, to = true,
+  line = true, side = true }
 local FLAG = { json = true, stat = true, ["local"] = true, yes = true, y = true,
   detach = true, discard = true, help = true, h = true, force = true, ["delete-branch"] = true,
   ["dry-run"] = true, orphans = true, fetch = true, setup = true, ["trust-setup"] = true, trust = true,
-  retry = true }
+  retry = true, send = true, ["files-only"] = true }
 
 function M.parse(args)
   local o, pos = {}, {}
@@ -801,6 +816,59 @@ function C.prompt(ctx, pos)
   return run_prompt(ctx, id, text)
 end
 
+-- ---- review comments (BMUX-211) ------------------------------------------------------
+-- comment <id> PATH:LINE TEXT... [--side old]: a pending comment on a diff line
+function C.comment(ctx, pos)
+  local o = ctx.o
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local p, line = tostring(pos[2] or ""):match("^(.+):(%d+)$")
+  if not p then errw("boggart thread comment: PATH:LINE is required (the line in the thread diff)\n"); return M.EXIT.usage end
+  local text = prompt_text(ctx, pos, 3)
+  if not text:find("%S") then errw("boggart thread comment: no comment text\n"); return M.EXIT.usage end
+  local body, code = api(ctx, "POST", "/threads/" .. esc(id) .. "/comments",
+    { path = p, line = math.tointeger(tonumber(line)), side = o.side, text = text }, 201)
+  if not body then return code end
+  if o.json then emit_json(body) else
+    out(string.format("%s %s:%d (%d pending)\n", body.comment.id, body.comment.path, body.comment.line, body.pending))
+  end
+  return 0
+end
+
+-- comments <id> [--send [TEXT]]: the pending comments, or send them as one turn
+function C.comments(ctx, pos)
+  local o = ctx.o
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  if not o.send then
+    local body, code = api(ctx, "GET", "/threads/" .. esc(id) .. "/comments", nil, 200)
+    if not body then return code end
+    if o.json then emit_json(body); return 0 end
+    if #(body.comments or {}) == 0 then out("no pending comments\n"); return 0 end
+    for _, c in ipairs(body.comments) do
+      out(string.format("%s %s:%d%s  %s\n", c.id, c.path, c.line, c.side == "old" and " (old)" or "",
+        (tostring(c.text):gsub("\n", " "))))
+    end
+    return 0
+  end
+  local mode = approvals_mode(ctx)
+  if not mode then errw("boggart thread: --approvals must be park or headless\n"); return M.EXIT.usage end
+  o.ask_interactive = mode == "park" and interactive()
+  local extra = #pos >= 2 and prompt_text(ctx, pos, 2) or nil
+  local path = "/threads/" .. esc(id) .. "/comments/send"
+  if o.detach and not ctx.conn.in_process then
+    local body, code = api(ctx, "POST", path, { text = extra, approvals = mode }, 202)
+    if not body then return code end
+    if o.json then emit_json(body) else out(tostring(body.turn and body.turn.id) .. "\n") end
+    return 0
+  end
+  local turn, code, interrupted = follow_turn(ctx, id, function()
+    local body, c = api(ctx, "POST", path, { text = extra, approvals = mode }, 202)
+    if not body then return nil, c end
+    return body.turn
+  end)
+  if not turn then return code end
+  return turn_exit(ctx, turn, interrupted)
+end
+
 -- wait_op: poll an op at `oppath(op)` until it ends. The wait has a deadline
 -- (BOGGART_THREAD_OP_WAIT, as for commit and push): an op that does not end
 -- in time keeps running in the serve and the CLI exits 1 saying so.
@@ -1187,14 +1255,30 @@ local function run_op(ctx, id, kind, body)
         (type(r.dropped_commits) == "table" and #r.dropped_commits > 0)
           and (", " .. #r.dropped_commits .. " commit(s) dropped") or ""))
       if r.safety_ref then errw("the state before the revert is kept at " .. tostring(r.safety_ref) .. "\n") end
+    elseif kind == "reject" then
+      for _, p in ipairs(type(r.paths) == "table" and r.paths or {}) do
+        out(string.format("%s %s\n", tostring(p.action), tostring(p.path)))
+      end
+      for _, h in ipairs(type(r.hunks) == "table" and r.hunks or {}) do
+        local ks = {}
+        for _, k in ipairs(type(h.hunks) == "table" and h.hunks or {}) do ks[#ks + 1] = tostring(k) end
+        out(string.format("rejected hunk%s %s of %s\n", #ks == 1 and "" or "s", table.concat(ks, ","), tostring(h.path)))
+      end
+      if r.safety_ref then errw("the state before is kept at " .. tostring(r.safety_ref) .. "\n") end
     else
       out(string.format("pushed %s to %s (%s)\n", tostring(r.branch), tostring(r.remote), tostring(r.sha or "?"):sub(1, 12)))
     end
   else
     errw("boggart thread: " .. kind .. " failed: " .. tostring(op.error) .. (isnull(op.code) and "" or (" (" .. tostring(op.code) .. ")")) .. "\n")
+    if kind == "revert" and op.code == "tree_changed" then
+      errw("  edits no turn made would be dropped; run again with --force (a pre-revert ref keeps them)\n")
+    elseif kind == "revert" and op.code == "compacted" then
+      errw("  run again with --files-only to restore the files and keep the conversation\n")
+    end
   end
   if op.state == "done" then return 0 end
   local codes = { forbidden = M.EXIT.refused, confirm_required = M.EXIT.refused, conflict = M.EXIT.conflict,
+    tree_changed = M.EXIT.conflict, compacted = M.EXIT.conflict,
     busy = M.EXIT.conflict, not_found = M.EXIT.not_found, bad_request = M.EXIT.usage }
   return codes[op.code] or M.EXIT.failed
 end
@@ -1219,7 +1303,38 @@ function C.revert(ctx, pos)
   end
   -- the server asks for a person's yes too (428 without confirm); it was
   -- given above. The revert runs as an op in the serve; run_op waits for it.
-  return run_op(ctx, id, "revert", { turn = n, force = o.force and true or nil, confirm = true })
+  return run_op(ctx, id, "revert", { turn = n, force = o.force and true or nil,
+    files_only = o["files-only"] and true or nil, confirm = true })
+end
+
+-- discard <id> PATH... [--hunk PATH:N[,PATH:N...]] [--to base|turn:N] [--force]
+-- POST /threads/:id/reject: the files (or single hunks of them) back to the
+-- thread's base or to the end of turn N; worktree only (BMUX-160).
+function C.discard(ctx, pos)
+  local o = ctx.o
+  local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
+  local paths, hunks = {}, {}
+  for i = 2, #pos do paths[#paths + 1] = pos[i] end
+  for spec in tostring(o.hunk or ""):gmatch("[^,]+") do
+    local p, k = spec:match("^(.+):(%d+)$")
+    if not p then errw("boggart thread discard: --hunk takes PATH:N (N from 1)\n"); return M.EXIT.usage end
+    hunks[#hunks + 1] = { path = p, hunk = math.tointeger(tonumber(k)) }
+  end
+  if #paths + #hunks == 0 then
+    errw("boggart thread discard: name a PATH or --hunk PATH:N\n"); return M.EXIT.usage
+  end
+  if not o.yes then
+    if o.json or not interactive() then
+      return refusal(ctx, 428, { error = "discard throws away the named changes: run again with --yes",
+        code = "confirm_required" })
+    end
+    if not confirm_prompt(string.format("discard in %s: back to %s (a pre-reject ref keeps the current state)",
+      id, tostring(o.to or "base"))) then
+      errw("nothing discarded\n"); return M.EXIT.refused
+    end
+  end
+  return run_op(ctx, id, "reject", { paths = #paths > 0 and paths or nil, hunks = #hunks > 0 and hunks or nil,
+    to = o.to, force = o.force and true or nil, confirm = true })
 end
 
 function C.commit(ctx, pos)

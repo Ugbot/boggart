@@ -892,6 +892,50 @@ local function handle_command(line)
     io.write(bog.ladder.command(rest), "\n")
   elseif cmd == "harden" then
     io.write(bog.harden.command(rest), "\n")
+  elseif cmd == "turns" or cmd == "revert" then
+    -- The turns of the thread this conversation belongs to, and revert
+    -- (BMUX-141): files and conversation back to the end of a turn together,
+    -- through the same threadops.revert the serve's route uses.
+    --   /turns                     each turn: n, checkpoint sha, messages
+    --   /revert [N] [force] [files] back to turn N (default: the turn before
+    --                              the newest); force reverts over edits no
+    --                              turn made, files restores the files alone
+    --                              when the conversation was compacted since
+    local T, TS = require("threadops"), require("threadstore")
+    local sess = (bog.active_session and bog.active_session()) or bog.session
+    local row = T.current() and TS.get(T.current())
+    if not row and sess and sess.id ~= nil then row = TS.by_session(tonumber(sess.id) or sess.id) end
+    if not row then
+      io.write("this conversation is not a thread (boggart thread new opens one)\n")
+    else
+      local list = T.turns(row.id) or {}
+      if cmd == "turns" then
+        if #list == 0 then io.write("no turns recorded for thread " .. row.id .. "\n") end
+        for _, t in ipairs(list) do
+          io.write(string.format("  turn %d  %s  %d message%s%s\n", t.n, tostring(t.sha or ""):sub(1, 7),
+            t.messages or 0, t.messages == 1 and "" or "s", t.n == 0 and "  (start)" or ""))
+        end
+      else
+        local args = {}
+        for w in rest:gmatch("%S+") do args[w] = true; args[#args + 1] = w end
+        local last = list[#list] and list[#list].n or 0
+        local n = math.tointeger(tonumber(args[1] or "")) or (last - 1)
+        if n < 0 then
+          io.write("nothing to revert: thread " .. row.id .. " has no finished turn\n")
+        else
+          local r, code, why = T.revert(row.id, n, { force = args.force, files_only = args.files })
+          if r then
+            io.write(string.format("reverted to turn %d (%s)%s; the state before is kept at %s\n", n,
+              tostring(r.sha or ""):sub(1, 7), r.files_only and ", files only (the conversation is kept)" or "",
+              tostring(r.safety_ref)))
+          else
+            io.write("revert: " .. tostring(why) .. " (" .. tostring(code) .. ")\n")
+            if code == "tree_changed" then io.write("  /revert " .. n .. " force reverts anyway\n")
+            elseif code == "compacted" then io.write("  /revert " .. n .. " files restores the files alone\n") end
+          end
+        end
+      end
+    end
   elseif cmd == "fork" then
     -- Branch the active session: a new session seeded with a copy of this one's
     -- transcript, so you can explore a divergent path without disturbing the

@@ -182,6 +182,47 @@ function M.hunk_at(lines, i)
   return path, header, at
 end
 
+-- line_at(lines, i) -> {path, hunk, side, line, kind} | nil
+-- What diff line i anchors to, for a review comment or a discard (BMUX-160,
+-- BMUX-211): the file, the hunk's number within that file (from 1), and for a
+-- line inside a hunk its side ("new" for an added or context line, "old" for
+-- a removed one) and line number on that side. A hunk header gives the hunk
+-- and its first new line; a "== path" header gives the file alone.
+function M.line_at(lines, i)
+  if type(lines) ~= "table" or not lines[i] then return nil end
+  local fstart, path
+  for k = i, 1, -1 do
+    local l = lines[k]
+    if l.kind == "file" and l.text:sub(1, 3) == "== " then fstart, path = k, l.text:sub(4); break end
+  end
+  if not path then return nil end
+  if i == fstart then return { path = path, kind = "file" } end
+  local hunk, oldn, newn = 0, nil, nil
+  for k = fstart + 1, i do
+    local l = lines[k]
+    if l.kind == "hunk" then
+      hunk = hunk + 1
+      local o, n = l.text:match("^@@ %-(%d+)[,%d]* %+(%d+)")
+      oldn, newn = tonumber(o), tonumber(n)
+      if k == i then
+        return { path = path, hunk = hunk, side = "new", line = math.max(1, newn or 1), kind = "hunk" }
+      end
+      oldn, newn = (oldn or 1) - 1, (newn or 1) - 1
+    elseif oldn then
+      local c = l.text:sub(1, 1)
+      if c == "+" then newn = newn + 1
+      elseif c == "-" then oldn = oldn + 1
+      elseif c ~= "\\" then oldn, newn = oldn + 1, newn + 1 end
+      if k == i then
+        if c == "\\" then return { path = path, hunk = hunk, kind = "hunk" } end
+        if c == "-" then return { path = path, hunk = hunk, side = "old", line = oldn, kind = "line" } end
+        return { path = path, hunk = hunk, side = "new", line = newn, kind = "line" }
+      end
+    end
+  end
+  return { path = path, kind = "file" }
+end
+
 -- find(lines, text, from) -> index of the next line containing text, wrapping
 function M.find(lines, text, from)
   if type(text) ~= "string" or text == "" or #lines == 0 then return nil end

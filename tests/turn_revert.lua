@@ -1,0 +1,160 @@
+-- turn_revert.lua -- revert turn N safely, in process (BMUX-141): files and the
+-- conversation go back together, and the revert refuses what it cannot undo
+-- cleanly.
+--
+--   three turns make f1..f3; revert to turn 2 leaves f1 and f2, the messages
+--   cut to turn 2's anchor, a pre-revert ref;
+--   a running turn -> busy; a hand edit -> tree_changed ('tree changed since
+--   turn'), force succeeds and the edit is in the pre-revert ref; a compaction
+--   since the turn -> compacted, files_only restores the files and keeps the
+--   messages;
+--   the REPL's /turns lists each turn with its 7-character sha, and /revert
+--   prints 'reverted to turn N-1'.
+--
+-- Runs against a real throwaway repo; skips (77) when git is not on PATH.
+local uv = require("uv")
+
+local passed, failed = 0, 0
+local function ok(cond, name)
+  if cond then passed = passed + 1 else failed = failed + 1; io.write("FAIL: ", name, "\n") end
+end
+local function eq(a, b, name)
+  if a == b then passed = passed + 1
+  else failed = failed + 1; io.write("FAIL: ", name, " (", tostring(a), " ~= ", tostring(b), ")\n") end
+end
+local function q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+local function sh(cmd)
+  local p = io.popen(cmd .. " 2>&1; echo \"::$?\"")
+  local out = p:read("a"); p:close()
+  local body, code = out:match("^(.-)::(%d+)%s*$")
+  return ((body or out):gsub("%s+$", "")), tonumber(code)
+end
+local function write(path, s) local f = assert(io.open(path, "w")); f:write(s); f:close() end
+local function read(path) local f = io.open(path, "r"); if not f then return nil end; local s = f:read("a"); f:close(); return s end
+
+if select(2, sh("git --version")) ~= 0 then
+  io.write("turn_revert: git not on PATH, skipping\n")
+  os.exit(77)
+end
+
+local original = assert(uv.cwd())
+local tmp = os.tmpname()
+os.remove(tmp)
+assert(sys.mkdir_p(tmp .. "_d"))
+local real = assert(uv.fs_realpath(tmp .. "_d"))
+bog.userdir = real .. "/home"
+assert(sys.mkdir_p(bog.userdir))
+if bog.db then bog.db:close() end
+bog.db = nil
+bog.store.open()
+
+local repo = real .. "/repo"
+assert(sys.mkdir_p(repo))
+local G = "git -C " .. q(repo) .. " "
+assert(select(2, sh("git init -q -b main " .. q(repo))) == 0)
+sh(G .. "config user.name t"); sh(G .. "config user.email t@example.invalid"); sh(G .. "config commit.gpgsign false")
+write(repo .. "/a.txt", "one\n")
+sh(G .. "add -A"); sh(G .. "commit -q -m init")
+
+local T = require("threadops")
+local ts = require("threadstore")
+T.set_home(real)
+uv.chdir(real)
+
+-- the REPL's output, captured
+local function repl(line)
+  local buf, w = {}, io.write
+  io.write = function(...) for _, v in ipairs({ ... }) do buf[#buf + 1] = tostring(v) end end
+  local okc, e = pcall(bog.handle_command, line)
+  io.write = w
+  if not okc then return "error: " .. tostring(e) end
+  return table.concat(buf)
+end
+
+local result_ok, err = xpcall(function()
+  local t = assert(T.open({ repo = repo, title = "revert turns" }))
+  local _, sid = assert(T.bind(t.id))
+  local S = bog.active_session()
+  eq(tostring(S.id), tostring(sid), "the thread's session is active")
+  ok(repl("/turns"):find("turn 0", 1, true) ~= nil, "/turns lists turn 0 before any turn")
+
+  -- three turns, each a file and two messages
+  for i = 1, 3 do
+    assert(T.begin_turn(nil))
+    S.messages[#S.messages + 1] = { role = "user", content = "make f" .. i }
+    write(t.cwd .. "/f" .. i .. ".txt", "file " .. i .. "\n")
+    S.messages[#S.messages + 1] = { role = "assistant", content = { { type = "text", text = "made f" .. i } } }
+    T.end_turn()
+  end
+  local turns = T.turns(t.id)
+  eq(#turns, 4, "turns 0..3 recorded")
+  ok(turns[4] and turns[4].messages == 6, "turn 3's anchor is six messages")
+  ok(ts.turn(t.id, 3).msg_hash ~= nil, "the anchor's digest is recorded")
+
+  -- /turns: each turn with its 7-character sha
+  local out = repl("/turns")
+  for n = 1, 3 do
+    ok(out:find("turn " .. n .. "  " .. turns[n + 1].sha:sub(1, 7) .. "  ", 1, true) ~= nil,
+      "/turns lists turn " .. n .. " with its short sha [" .. out .. "]")
+  end
+
+  -- a running turn: refused
+  assert(T.begin_turn(nil))
+  local r, code, why = T.revert(t.id, 1)
+  eq(code, "busy", "revert while a turn runs is refused")
+  ok(tostring(why):find("turn is running", 1, true) ~= nil, "it says a turn is running: " .. tostring(why))
+  T.end_turn()          -- a turn that changed nothing: turn 4, same tree as turn 3
+  eq(#T.turns(t.id), 5, "the empty turn is turn 4")
+
+  -- a hand edit since the newest turn: refused unless forced
+  write(t.cwd .. "/f3.txt", "edited by hand\n")
+  r, code, why = T.revert(t.id, 2)
+  eq(code, "tree_changed", "a hand edit since the newest turn -> tree_changed")
+  ok(tostring(why):find("tree changed since turn 4", 1, true) ~= nil, "it names the turn: " .. tostring(why))
+  eq(read(t.cwd .. "/f3.txt"), "edited by hand\n", "and nothing moved")
+  r, code, why = T.revert(t.id, 2, { force = true })
+  ok(r ~= nil, "force reverts anyway: " .. tostring(why))
+  eq(read(t.cwd .. "/f1.txt"), "file 1\n", "f1 stays")
+  eq(read(t.cwd .. "/f2.txt"), "file 2\n", "f2 stays")
+  eq(read(t.cwd .. "/f3.txt"), nil, "f3 is gone")
+  eq(#S.messages, 4, "the messages are cut to turn 2's anchor")
+  eq(r and r.safety_ref, "refs/boggart/" .. t.id .. "/pre-revert-1", "a pre-revert ref")
+  eq(sh("git -C " .. q(t.cwd) .. " show " .. q(tostring(r and r.safety_ref) .. ":f3.txt")), "edited by hand",
+    "the hand edit is in the pre-revert ref")
+  eq(#T.turns(t.id), 3, "turns 0..2 remain")
+
+  -- the REPL's /revert: the turn before the newest
+  out = repl("/revert")
+  ok(out:find("reverted to turn 1 (" .. turns[2].sha:sub(1, 7) .. ")", 1, true) ~= nil,
+    "/revert prints 'reverted to turn N-1' [" .. out .. "]")
+  eq(read(t.cwd .. "/f2.txt"), nil, "f2 is gone")
+  eq(#S.messages, 2, "two messages left")
+
+  -- a compaction since the turn: refused; files_only restores the files alone
+  assert(T.begin_turn(nil))
+  S.messages[#S.messages + 1] = { role = "user", content = "make g" }
+  write(t.cwd .. "/g.txt", "gee\n")
+  S.messages[#S.messages + 1] = { role = "assistant", content = "made g" }
+  T.end_turn()          -- turn 2 again
+  S.messages = { { role = "user", content = "[Earlier conversation compacted. Durable summary follows.] ..." },
+    S.messages[#S.messages - 1], S.messages[#S.messages] }
+  r, code, why = T.revert(t.id, 1)
+  eq(code, "compacted", "a compaction since turn 1 -> compacted")
+  eq(read(t.cwd .. "/g.txt"), "gee\n", "and nothing moved")
+  out = repl("/revert 1")
+  ok(out:find("files restores the files alone", 1, true) ~= nil, "/revert says how to restore the files [" .. out .. "]")
+  out = repl("/revert 1 files")
+  ok(out:find("reverted to turn 1", 1, true) and out:find("files only", 1, true), "/revert 1 files [" .. out .. "]")
+  eq(read(t.cwd .. "/g.txt"), nil, "g.txt is gone")
+  eq(read(t.cwd .. "/f1.txt"), "file 1\n", "f1 stays")
+  eq(#S.messages, 3, "the compacted conversation is kept as it is")
+
+  -- not a thread
+  T.unbind()
+  bog.new_session()
+  ok(repl("/turns"):find("not a thread", 1, true) ~= nil, "/turns outside a thread says so")
+end, debug.traceback)
+uv.chdir(original)
+if not result_ok then failed = failed + 1; io.write("FAIL: error: ", tostring(err), "\n") end
+io.write(string.format("turn_revert: %d passed, %d failed\n", passed, failed))
+os.exit(failed == 0 and 0 or 1)

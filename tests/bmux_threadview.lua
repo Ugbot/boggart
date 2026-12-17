@@ -165,5 +165,30 @@ eq(require('bmux.tuithreads').answer_body('B').key, 'b', 'a lone letter answers 
 eq(require('bmux.tuithreads').answer_body('green please').text, 'green please', 'words answer as text')
 ck(require('bmux.tuithreads').answer_body('  ').cancel, 'an empty answer dismisses')
 
+-- line_at: what the diff panel's cursor line anchors to (BMUX-160, BMUX-211)
+do
+  local patch = table.concat({
+    'diff --git a/big.txt b/big.txt', 'index 1..2 100644', '--- a/big.txt', '+++ b/big.txt',
+    '@@ -1,5 +1,5 @@', ' line 1', '-line 2', '+X2', ' line 3', ' line 4', ' line 5',
+    '@@ -16,5 +16,5 @@', ' line 16', ' line 17', ' line 18', '-line 19', '+X19', ' line 20', '' }, '\n')
+  local ls = View.diff_lines({ files = { { path = 'big.txt', status = 'M', added = 2, removed = 2 } }, patch = patch,
+    added = 2, removed = 2 })
+  local function idx(text, nth)
+    local seen = 0
+    for i, l in ipairs(ls) do if l.text == text then seen = seen + 1; if seen == (nth or 1) then return i end end end
+  end
+  local f = View.line_at(ls, idx('== big.txt'))
+  ck(f and f.path == 'big.txt' and f.kind == 'file' and f.hunk == nil, 'line_at: a file header is the whole file')
+  local h2 = View.line_at(ls, idx('@@ -16,5 +16,5 @@'))
+  ck(h2 and h2.hunk == 2 and h2.line == 16 and h2.side == 'new', 'line_at: the second hunk header')
+  local x19 = View.line_at(ls, idx('+X19'))
+  ck(x19 and x19.path == 'big.txt' and x19.hunk == 2 and x19.side == 'new' and x19.line == 19, 'line_at: +X19 is new line 19')
+  local o2 = View.line_at(ls, idx('-line 2'))
+  ck(o2 and o2.hunk == 1 and o2.side == 'old' and o2.line == 2, 'line_at: -line 2 is old line 2')
+  local c20 = View.line_at(ls, idx(' line 20'))
+  ck(c20 and c20.side == 'new' and c20.line == 20, 'line_at: a context line has its new number')
+  eq(View.line_at(ls, 1), nil, 'line_at: the summary line anchors to nothing')
+end
+
 if fails > 0 then io.write('bmux_threadview: ', fails, ' failure(s)\n'); os.exit(1) end
 io.write('bmux_threadview: ok\n')

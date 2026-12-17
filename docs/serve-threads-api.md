@@ -175,7 +175,12 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | GET | `/threads/:id/turns` | | 200 `{api, thread_id, turns:[{n, sha, ref, head, messages, created}]}` |
 | GET | `/threads/:id/turns/:n/diff` | `?format=stat&max_bytes=` | 200 review turn result |
 | POST | `/threads/:id/diff` | `{mode?, format?, max_bytes?}` | 202 `{accepted, op}` (kind `diff`): the GET diff computed off the loop, in `op.result` |
-| POST | `/threads/:id/revert` | `{turn, confirm, force?}` | 202 `{accepted, op}` (kind `revert`) |
+| POST | `/threads/:id/revert` | `{turn, confirm, force?, files_only?}` | 202 `{accepted, op}` (kind `revert`) |
+| POST | `/threads/:id/reject` | `{paths?, hunks?:[{path, hunk}], to?, confirm, force?}` | 202 `{accepted, op}` (kind `reject`) |
+| GET | `/threads/:id/comments` | | 200 `{api, thread_id, comments:[{id, path, line, side, text, created}]}` |
+| POST | `/threads/:id/comments` | `{path, line, side?, text}` | 201 `{api, comment, pending}` |
+| DELETE | `/threads/:id/comments/:cid` | | 200 `{api, deleted, pending}` |
+| POST | `/threads/:id/comments/send` | `{text?, approvals?}` | 202 `{accepted, id, turn, thread_id, sent}` |
 | POST | `/threads/:id/resume` | | 200 `{api, thread, sid, turns}` |
 | GET | `/threads/:id/files/<path>` | `?max_bytes=` | 200 `{api, path, patch, truncated, thread_id}` |
 | GET | `/threads/:id/approvals` | | 200 `{api, thread_id, approvals:[ask]}` |
@@ -514,6 +519,70 @@ drop commits that are on no remote-tracking branch, it refuses with
 `409 unpushed_commits` (`commits` lists them) unless `force: true`. Revert
 never waits for a turn to finish: every wait has a deadline, and this one's
 is zero.
+
+Two more checks run in the op, before anything moves (BMUX-141); each fails
+the op with its code and moves nothing:
+- `tree_changed`: the worktree differs from the newest turn's checkpoint, so
+  something other than a turn edited it (a person, a discard, a tool outside a
+  turn). `force: true` reverts anyway; the pre-revert ref keeps those edits.
+- `compacted`: the conversation was compacted since turn N, so cutting it at
+  turn N's message count would keep the wrong messages. Each turn row records
+  a digest of its anchor (the first message and the last one it counted);
+  a compaction rewrites the first. `files_only: true` restores the files, drops
+  the later turns' rows and leaves the conversation as it is (`files_only` in
+  the result).
+
+The REPL has the same revert for the thread its conversation belongs to:
+`/turns` lists the turns (n, the checkpoint's 7-character sha, messages) and
+`/revert [N] [force] [files]` reverts to turn N, by default the turn before the
+newest, and prints `reverted to turn N (sha)`.
+
+### Reject a file or a hunk (BMUX-160)
+
+`POST /threads/:id/reject {paths?, hunks?, to?, confirm: true}` puts single
+files, or single hunks of a file, back the way they were at the thread's base
+(`to: "base"`, the default: the merge-base the thread diff is against) or at
+the end of turn N (`to: "turn:N"`). A path that did not exist there is
+deleted. Only files that differ between the target and the worktree are
+touched: a path outside that diff (a directory, an ignored file, a path through
+a symlinked directory, an unchanged file) comes back with action `unchanged`
+and is left alone, and a path with a `.git` segment (any case), `..` or an
+absolute path is a 400. A file whose parent directory was deleted (the agent
+removed or moved the whole directory) is put back with its directories. A
+file whose existing parent is a symlink or a file (a tracked directory swapped
+for a link) fails the op and nothing is written through the link; reject the
+link itself first. `hunks` is `[{path, hunk}]` with `hunk` counted from 1
+in that file's diff from the target to the worktree, so the numbering follows
+`to`: for `base` it is the order the thread diff shows them in, for `turn:N`
+it is the diff against turn N's content, not the branch diff. The chosen
+hunks are applied in reverse to the worktree. Only
+the worktree changes: the index, HEAD, the branch and the conversation do not.
+Before anything moves the current state is checkpointed to
+`refs/boggart/<id>/pre-reject-<k>` (the newest 5 are kept), named in the
+result as `safety_ref`. Like revert it needs `confirm: true` (428 otherwise)
+and runs as an op; the result is `{to, target, paths:[{path, action}],
+hunks:[{path, hunks}], safety_ref, safety_sha}` and `thread:rejected` carries
+it. While a turn is queued or running it answers `409 turn_active` unless
+`force: true`; a thread another live process holds is refused (`409 leased`)
+either way. A hunk that does not exist, or a binary file's hunk, fails the op
+and puts the touched files back from the safety checkpoint. The CLI's
+`boggart thread discard <id> PATH... [--hunk PATH:N] [--to turn:N]` and bmux's
+`D` in the diff panel use it.
+
+### Review comments (BMUX-211)
+
+Pending review comments live on the thread row, so every client sees the same
+list and they survive a restart. `POST /threads/:id/comments {path, line,
+side?, text}` adds one on a line of the thread diff (`side` is `new`, the
+default, for an added or context line, or `old` for a removed one); at most
+100 are pending, each at most 8 KiB. `DELETE /threads/:id/comments/:cid` drops
+one. `POST /threads/:id/comments/send {text?}` sends every pending comment to
+the agent as one turn, a prompt with one `path:line[ (old)]: text` line per
+comment (and `text` after them), and clears the comments it sent once the turn
+is accepted; it answers like `POST /threads/:id/prompt` plus `sent`, `409` with
+none pending or while a turn runs. The CLI's `boggart thread comment <id>
+PATH:LINE TEXT` and `comments <id> [--send]`, and bmux's `C` and `S` in the
+diff panel, use them.
 
 ### The diff off the loop (BMUX-130)
 

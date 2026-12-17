@@ -336,6 +336,27 @@ static int l_stat(lua_State *L) {
   return 4;
 }
 
+/* sys.lstat(path) -> "dir" | "file" | "link" | "other" | nil. The kind of the
+ * entry itself, a symlink not followed: a caller that deletes or writes under a
+ * path it was handed checks each parent is a real directory, so a symlinked
+ * directory cannot carry the operation out of the tree (BMUX-160). */
+#ifndef S_IFLNK
+#define S_IFLNK 0xA000
+#endif
+static int l_lstat(lua_State *L) {
+  const char *path = luaL_checkstring(L, 1);
+  uv_fs_t req;
+  int rc = uv_fs_lstat(NULL, &req, path, NULL);
+  if (rc < 0) { uv_fs_req_cleanup(&req); lua_pushnil(L); return 1; }
+  uint64_t mode = req.statbuf.st_mode;
+  uv_fs_req_cleanup(&req);
+  if ((mode & S_IFMT) == S_IFLNK) lua_pushstring(L, "link");
+  else if (BOG_ISDIR(mode)) lua_pushstring(L, "dir");
+  else if (BOG_ISREG(mode)) lua_pushstring(L, "file");
+  else lua_pushstring(L, "other");
+  return 1;
+}
+
 /* Recursive delete, depth-limited. Replaces the `rm -rf` shell-out that
  * boggart used for `--reset`, which has no Windows equivalent (and quoted a
  * user-supplied path into a shell, which was never a good idea).
@@ -894,6 +915,7 @@ static const luaL_Reg sys_lib[] = {
   {"glob", l_glob},
   {"mkdir_p", l_mkdir_p},
   {"stat", l_stat},
+  {"lstat", l_lstat},
   {"home", l_home},
   {"paths", l_paths},
   {"diskfree", l_diskfree},

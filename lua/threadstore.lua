@@ -487,18 +487,18 @@ end
 -- and cut back by threadops.revert; refs/boggart/<id>/turn-<n> names the same
 -- commit as sha.
 
-local TURN_COLS = "thread_id,n,sha,ref,head,msg_count,session_id,created"
+local TURN_COLS = "thread_id,n,sha,ref,head,msg_count,session_id,created,msg_hash"
 
--- turn_record(id, n, {sha, ref?, head?, msg_count?, session_id?}) -> true | nil, err
+-- turn_record(id, n, {sha, ref?, head?, msg_count?, session_id?, msg_hash?}) -> true | nil, err
 -- Replaces any row already at (id, n).
 function M.turn_record(id, n, f)
   f = f or {}
   n = math.tointeger(n)
   if type(id) ~= "string" or not n or n < 0 then return nil, "turn_record needs a thread id and n >= 0" end
   if type(f.sha) ~= "string" or not f.sha:match("^%x+$") then return nil, "turn_record needs a sha" end
-  local r, err = db():run("INSERT OR REPLACE INTO thread_turns(" .. TURN_COLS .. ") VALUES(?,?,?,?,?,?,?,?)",
+  local r, err = db():run("INSERT OR REPLACE INTO thread_turns(" .. TURN_COLS .. ") VALUES(?,?,?,?,?,?,?,?,?)",
     { id, n, f.sha, f.ref or "", f.head or "", math.tointeger(f.msg_count) or 0,
-      math.tointeger(f.session_id) or -1, os.time() })
+      math.tointeger(f.session_id) or -1, os.time(), type(f.msg_hash) == "string" and f.msg_hash or "" })
   if not r then return nil, err end
   return true
 end
@@ -508,6 +508,7 @@ local function turn_row(r)
   if r.session_id == -1 then r.session_id = nil end
   if r.head == "" then r.head = nil end
   if r.ref == "" then r.ref = nil end
+  if r.msg_hash == "" then r.msg_hash = nil end
   return r
 end
 

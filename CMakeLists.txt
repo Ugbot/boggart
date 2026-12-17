@@ -1674,6 +1674,14 @@ add_test(NAME threadops
     $<TARGET_FILE:boggart> --eval tests/threadops.lua
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(threadops PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+# BMUX-141: revert turn N safely -- refused while running, over a hand edit
+# (force) or a compaction (files_only); the REPL's /turns and /revert
+add_test(NAME turn_revert
+  COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
+    GIT_CEILING_DIRECTORIES=${_tops_tmp}
+    $<TARGET_FILE:boggart> --eval tests/turn_revert.lua
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(turn_revert PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 # BMUX-140/BMUX-145: per-turn checkpoints (refs + thread_turns rows), exact
 # turn diffs, revert of files and conversation together, and a store reopen.
 add_test(NAME turn_checkpoint
@@ -1724,8 +1732,9 @@ if(NOT WIN32)
       $<TARGET_FILE:boggart> --eval tests/serve_threads_revert.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(serve_threads_revert PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
-  # review depth over HTTP and the CLI: show after a restart (BMUX-242), the
-  # diff off the loop with a slow git (BMUX-130)
+  # review depth over HTTP and the CLI: show after a restart (BMUX-242),
+  # reject a file or hunk (BMUX-160), review comments (BMUX-211), the diff off
+  # the loop with a slow git (BMUX-130)
   add_test(NAME serve_threads_review
     COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
       BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
@@ -1840,6 +1849,13 @@ if(NOT WIN32)
       sh tests/bmux_inbox_tmux.sh $<TARGET_FILE:boggart>
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(bmux_inbox_tmux PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+  # review depth in the bmux threads home through tmux: D discards a hunk of
+  # the diff, C comments on a line, S sends the comments (BMUX-160, BMUX-211)
+  add_test(NAME bmux_review_tmux
+    COMMAND ${CMAKE_COMMAND} -E env ${_tops_env}
+      sh tests/bmux_review_tmux.sh $<TARGET_FILE:boggart>
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(bmux_review_tmux PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
 endif()
 
 # bmux and terminal-server suites: tests/<name>.lua, run with

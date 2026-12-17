@@ -340,7 +340,9 @@ function M.turn(t, n, opts)
   return r
 end
 
--- a repo-relative path: not absolute (POSIX or Windows), no '..' segment
+-- a repo-relative path: not absolute (POSIX or Windows), no '..' segment and
+-- no '.git' segment (any case: a linked worktree's .git is a file a reject
+-- would otherwise delete, cutting the worktree off from its repository)
 local function safe_path(p)
   if type(p) ~= "string" or p == "" then return nil, "path must be a non-empty string" end
   if p:find("\0", 1, true) then return nil, "path contains NUL" end
@@ -349,9 +351,12 @@ local function safe_path(p)
   end
   for seg in p:gmatch("[^/\\]+") do
     if seg == ".." then return nil, "path may not contain a '..' segment" end
+    if seg:lower() == ".git" then return nil, "path may not name or enter .git" end
   end
   return p
 end
+
+M.safe_path = safe_path
 
 -- review.file(t, path, opts) -> {path, patch, truncated} | nil, reason
 function M.file(t, path, opts)

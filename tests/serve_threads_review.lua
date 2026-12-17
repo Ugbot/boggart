@@ -3,6 +3,14 @@
 -- the stand-in Messages API.
 --
 --   BMUX-242 (2)  after a serve restart `boggart thread show` lists the turns
+--   BMUX-160      POST /threads/:id/reject: a file or one hunk back to the base
+--                 or to turn N, with a pre-reject ref; 409 while a turn runs
+--                 unless force; the CLI's `discard`; only paths the diff
+--                 names are touched (no symlink escape, no .git, no ignored
+--                 file, a directory is unchanged); a file under a deleted
+--                 directory is put back; diff.noprefix is ignored
+--   BMUX-211      POST /threads/:id/comments + /comments/send: anchored review
+--                 comments sent to the agent as one prompt; the CLI's `comment`
 --   BMUX-130      POST /threads/:id/diff computes the diff off the loop: a git
 --                 that takes 2 s does not hold GET /routes
 --
@@ -67,6 +75,12 @@ local BIG = table.concat(big, "\n") .. "\n"
 local BIG1 = table.concat(big1, "\n") .. "\n"
 write_file(repo .. "/big.txt", BIG)
 sh(G .. "add -A"); sh(G .. "commit -q -m big"); sh(G .. "push -q origin main")
+-- directories the agent may delete or swap for a symlink (reject must put
+-- their files back, and never write through a link)
+sys.mkdir_p(repo .. "/sub/deep"); sys.mkdir_p(repo .. "/hdir/in"); sys.mkdir_p(repo .. "/ldir")
+write_file(repo .. "/sub/s.txt", "ess\n"); write_file(repo .. "/sub/deep/d.txt", "deep\n")
+write_file(repo .. "/hdir/in/h.txt", "h1\nh2\nh3\n"); write_file(repo .. "/ldir/t.txt", "tee\n")
+sh(G .. "add -A"); sh(G .. "commit -q -m dirs"); sh(G .. "push -q origin main")
 
 -- what the stand-in model says, one entry per request, in order
 write_file(root .. "/script.json", json.encode({
@@ -74,6 +88,8 @@ write_file(root .. "/script.json", json.encode({
   { text = "edited big" },
   { tool_use = { id = "toolu_2", name = "write", input = { path = "b.txt", content = "bee\n" } } },
   { text = "made b" },
+  { hang = true },                 -- a running turn: reject is refused unless force
+  { text = "noted the comments" }, -- the comments turn
 }))
 local srv = io.popen(string.format("python3 %q %q 150 %q",
   cwd .. "/tests/fixtures/http/messages_server.py", reqlog, root .. "/script.json"), "r")
@@ -222,7 +238,218 @@ local result_ok, err = xpcall(function()
   ck(o:find("\nturns:\n  turn 1 %x%x%x%x%x%x%x  > edit big\n  turn 2 %x%x%x%x%x%x%x  > make b\n"),
     "show lists turn 1 and 2 with their checkpoints and prompts [" .. oneline(o) .. "]")
 
+  -- ---- BMUX-160: reject a file or one hunk -------------------------------------------
   local W = A.cwd
+  local function index_of(path) return git_in(W, "ls-files -s -- " .. q(path)) end
+  local idx_big = index_of("big.txt")
+  s, b = http("POST", "/threads/" .. id .. "/reject", { paths = { "b.txt" } })
+  eq(s, 428, "reject without confirm -> 428")
+  eq(read_file(W .. "/b.txt"), "bee\n", "and nothing moved")
+  eq((http("POST", "/threads/" .. id .. "/reject", { paths = { "../x" }, confirm = true })), 400,
+    "a path with a '..' segment -> 400")
+  s, b = http("POST", "/threads/" .. id .. "/reject", { paths = { "b.txt" }, confirm = true })
+  eq(s, 202, "reject b.txt starts an op [" .. oneline(type(b) == "table" and json.encode(b) or b) .. "]")
+  local r = op_result(id, b)
+  eq(r.state, "done", "the reject op finished [" .. oneline(json.encode(r)) .. "]")
+  eq(read_file(W .. "/b.txt"), nil, "b.txt (new in the thread) is gone")
+  eq(read_file(W .. "/big.txt"), BIG1, "big.txt is kept")
+  local res = type(r.result) == "table" and r.result or {}
+  eq(res.safety_ref, "refs/boggart/" .. id .. "/pre-reject-1", "a pre-reject ref keeps the state before")
+  eq(git_in(W, "show " .. q(tostring(res.safety_ref) .. ":b.txt")), "bee\n", "the pre-reject ref restores b.txt")
+  s, b = http("GET", "/threads/" .. id .. "/diff?format=stat")
+  eq(s == 200 and files_of(b), "M big.txt", "the thread diff is big.txt alone")
+
+  s, b = http("POST", "/threads/" .. id .. "/reject", { hunks = { { path = "big.txt", hunk = 1 } }, confirm = true })
+  r = op_result(id, b)
+  eq(r.state, "done", "reject hunk 1 of big.txt [" .. oneline(json.encode(r)) .. "]")
+  local want = {}
+  for i = 1, 20 do want[i] = big[i] end
+  want[19] = "X19"
+  eq(read_file(W .. "/big.txt"), table.concat(want, "\n") .. "\n", "hunk 1 is back to the base, hunk 2 is kept")
+  eq(index_of("big.txt"), idx_big, "the index is unchanged")
+  eq(git_in(W, "diff --cached --name-only"), "", "nothing staged")
+
+  s, b = http("POST", "/threads/" .. id .. "/reject", { hunks = { { path = "big.txt", hunk = 9 } }, confirm = true })
+  r = op_result(id, b)
+  eq(r.state, "failed", "a hunk that does not exist fails")
+  eq(read_file(W .. "/big.txt"), table.concat(want, "\n") .. "\n", "and leaves the file as it was")
+
+  s, b = http("POST", "/threads/" .. id .. "/reject", { paths = { "big.txt", "b.txt" }, to = "turn:1", confirm = true })
+  r = op_result(id, b)
+  eq(r.state, "done", "reject to turn:1 [" .. oneline(json.encode(r)) .. "]")
+  eq(read_file(W .. "/big.txt"), BIG1, "big.txt has turn 1's content again")
+  eq(read_file(W .. "/b.txt"), nil, "b.txt did not exist at turn 1")
+  eq((http("POST", "/threads/" .. id .. "/reject", { paths = { "big.txt" }, to = "turn:9", confirm = true })), 404,
+    "an unknown turn -> 404")
+
+  -- the CLI: thread discard
+  write_file(W .. "/c.txt", "sea\n")
+  rc, o, e = cli("discard " .. id .. " c.txt")
+  eq(rc, 4, "discard off a terminal without --yes is refused [" .. oneline(o .. e) .. "]")
+  eq(read_file(W .. "/c.txt"), "sea\n", "and nothing moved")
+  rc, o, e = cli("discard " .. id .. " c.txt --yes")
+  eq(rc, 0, "discard c.txt --yes [" .. oneline(o .. e) .. "]")
+  eq(read_file(W .. "/c.txt"), nil, "c.txt is gone")
+  ck(o:find("deleted c.txt", 1, true), "the CLI says what it did [" .. oneline(o) .. "]")
+
+  -- refused while a turn runs, unless force
+  s = http("POST", "/threads/" .. id .. "/prompt", { text = "hang here" })
+  eq(s, 202, "a turn that hangs")
+  ck(wait_for(function() local t = thread(id); return t and type(t.active_turn) == "table" and t.active_turn.state == "running" end, 200),
+    "it is running")
+  write_file(W .. "/d.txt", "dee\n")
+  s, b = http("POST", "/threads/" .. id .. "/reject", { paths = { "d.txt" }, confirm = true })
+  eq(s, 409, "reject while a turn runs -> 409")
+  eq(type(b) == "table" and b.code, "turn_active", "with code turn_active")
+  eq(read_file(W .. "/d.txt"), "dee\n", "and nothing moved")
+  s, b = http("POST", "/threads/" .. id .. "/reject", { paths = { "d.txt" }, confirm = true, force = true })
+  eq(s, 202, "with force it starts")
+  r = op_result(id, b)
+  eq(r.state, "done", "and finishes [" .. oneline(json.encode(r)) .. "]")
+  eq(read_file(W .. "/d.txt"), nil, "d.txt is gone")
+  http("POST", "/threads/" .. id .. "/cancel", {})
+  ck(idle(id) ~= nil, "the hanging turn is cancelled")
+
+  -- ---- BMUX-160 path safety: reject touches only files the diff names -----------------
+  -- a symlinked directory pointing out of the worktree: nothing through it is deleted
+  local outside = root .. "/outside"
+  sys.mkdir_p(outside)
+  write_file(outside .. "/victim.txt", "keep me\n")
+  sh("ln -s " .. q(outside) .. " " .. q(W .. "/lnk"))
+  s, b = http("POST", "/threads/" .. id .. "/reject", { paths = { "lnk/victim.txt" }, confirm = true })
+  r = op_result(id, b)
+  eq(r.state, "done", "reject through a symlinked dir runs [" .. oneline(json.encode(r)) .. "]")
+  local p1 = type(r.result) == "table" and type(r.result.paths) == "table" and r.result.paths[1] or {}
+  eq(p1.action, "unchanged", "and reports the path unchanged")
+  eq(read_file(outside .. "/victim.txt"), "keep me\n", "the file outside the worktree is still there")
+  s, b = http("POST", "/threads/" .. id .. "/reject", { hunks = { { path = "lnk/victim.txt", hunk = 1 } }, confirm = true })
+  r = op_result(id, b)
+  eq(r.state, "failed", "a hunk through a symlinked dir fails")
+  eq(read_file(outside .. "/victim.txt"), "keep me\n", "and leaves the outside file alone")
+  s, b = http("POST", "/threads/" .. id .. "/reject", { paths = { "lnk" }, confirm = true })
+  r = op_result(id, b)
+  eq(r.state, "done", "reject the symlink itself [" .. oneline(json.encode(r)) .. "]")
+  eq(sh("test -L " .. q(W .. "/lnk") .. " && echo link || echo gone"), "gone\n", "the link is removed")
+  eq(read_file(outside .. "/victim.txt"), "keep me\n", "not what it pointed at")
+  -- .git in any case, and anything inside it, is refused outright
+  for _, bad in ipairs({ ".git", ".GIT", ".git/config", "sub/.Git/x" }) do
+    eq((http("POST", "/threads/" .. id .. "/reject", { paths = { bad }, confirm = true })), 400, "path " .. bad .. " -> 400")
+    eq((http("POST", "/threads/" .. id .. "/reject", { hunks = { { path = bad, hunk = 1 } }, confirm = true })), 400,
+      "hunk path " .. bad .. " -> 400")
+  end
+  eq(git_in(W, "rev-parse --is-inside-work-tree"), "true\n", "the worktree is still a git work tree")
+  -- a parent directory the agent deleted: reject puts the file back, the
+  -- missing directories with it (git creates them), nested ones too
+  local gone = root .. "/gone"
+  sys.mkdir_p(gone)
+  sh("mv " .. q(W .. "/sub") .. " " .. q(gone .. "/sub"))
+  s, b = http("POST", "/threads/" .. id .. "/reject", { paths = { "sub/deep/d.txt" }, confirm = true })
+  r = op_result(id, b)
+  eq(r.state, "done", "reject a file under a deleted nested directory [" .. oneline(json.encode(r)) .. "]")
+  p1 = type(r.result) == "table" and type(r.result.paths) == "table" and r.result.paths[1] or {}
+  eq(p1.action, "restored", "and reports it restored")
+  eq(read_file(W .. "/sub/deep/d.txt"), "deep\n", "sub/deep/d.txt is back")
+  rc, o, e = cli("discard " .. id .. " sub/s.txt --yes")
+  eq(rc, 0, "discard a file whose directory was deleted, from the CLI [" .. oneline(o .. e) .. "]")
+  eq(read_file(W .. "/sub/s.txt"), "ess\n", "sub/s.txt is back")
+  -- a hunk of a file under a deleted directory (the whole file is one hunk)
+  sh("mv " .. q(W .. "/hdir") .. " " .. q(gone .. "/hdir"))
+  s, b = http("POST", "/threads/" .. id .. "/reject", { hunks = { { path = "hdir/in/h.txt", hunk = 1 } }, confirm = true })
+  r = op_result(id, b)
+  eq(r.state, "done", "reject the hunk of a file under a deleted directory [" .. oneline(json.encode(r)) .. "]")
+  eq(read_file(W .. "/hdir/in/h.txt"), "h1\nh2\nh3\n", "hdir/in/h.txt is back")
+  -- a tracked directory swapped for a symlink to outside: the path differs
+  -- (the file is gone from the tree), but its existing parent is a link, so
+  -- the reject fails and writes nothing through it, for a path and a hunk
+  local out2 = root .. "/outside2"
+  sys.mkdir_p(out2)
+  write_file(out2 .. "/t.txt", "outside tee\n")
+  sh("mv " .. q(W .. "/ldir") .. " " .. q(gone .. "/ldir"))
+  sh("ln -s " .. q(out2) .. " " .. q(W .. "/ldir"))
+  s, b = http("POST", "/threads/" .. id .. "/reject", { paths = { "ldir/t.txt" }, confirm = true })
+  r = op_result(id, b)
+  eq(r.state, "failed", "reject through a symlinked parent fails [" .. oneline(json.encode(r)) .. "]")
+  eq(read_file(out2 .. "/t.txt"), "outside tee\n", "and the file outside is untouched")
+  s, b = http("POST", "/threads/" .. id .. "/reject", { hunks = { { path = "ldir/t.txt", hunk = 1 } }, confirm = true })
+  r = op_result(id, b)
+  eq(r.state, "failed", "a hunk through a symlinked parent fails")
+  eq(read_file(out2 .. "/t.txt"), "outside tee\n", "and the file outside is still untouched")
+  ck(sh("test -L " .. q(W .. "/ldir") .. " && echo link"):find("link", 1, true), "the link is left as it was")
+  -- the link itself can be rejected; then the directory comes back
+  s, b = http("POST", "/threads/" .. id .. "/reject", { paths = { "ldir", "ldir/t.txt" }, confirm = true })
+  r = op_result(id, b)
+  eq(r.state, "done", "reject the link, then the file under it [" .. oneline(json.encode(r)) .. "]")
+  eq(read_file(W .. "/ldir/t.txt"), "tee\n", "ldir/t.txt is back in a real directory")
+  eq(read_file(out2 .. "/t.txt"), "outside tee\n", "and the outside file never changed")
+  eq(git_in(W, "status --porcelain -- sub hdir ldir"), "", "sub, hdir and ldir match the base again")
+  -- an ignored file is not in any checkpoint, so it is never deleted
+  local excl = git_in(W, "rev-parse --git-path info/exclude"):gsub("%s+$", "")
+  if excl:sub(1, 1) ~= "/" then excl = W .. "/" .. excl end
+  sys.mkdir_p((excl:gsub("/[^/]+$", "")))
+  write_file(excl, (read_file(excl) or "") .. "keep.log\n")
+  write_file(W .. "/keep.log", "ignored\n")
+  s, b = http("POST", "/threads/" .. id .. "/reject", { paths = { "keep.log" }, confirm = true })
+  r = op_result(id, b)
+  eq(r.state, "done", "reject an ignored file runs")
+  eq(read_file(W .. "/keep.log"), "ignored\n", "and the ignored file is kept")
+  -- a directory is reported unchanged, not 'deleted'
+  sys.mkdir_p(W .. "/newdir"); write_file(W .. "/newdir/z.txt", "zed\n")
+  s, b = http("POST", "/threads/" .. id .. "/reject", { paths = { "newdir" }, confirm = true })
+  r = op_result(id, b)
+  p1 = type(r.result) == "table" and type(r.result.paths) == "table" and r.result.paths[1] or {}
+  eq(r.state == "done" and p1.action, "unchanged", "a directory is reported unchanged")
+  eq(read_file(W .. "/newdir/z.txt"), "zed\n", "and its file is kept")
+  s, b = http("POST", "/threads/" .. id .. "/reject", { paths = { "newdir/z.txt" }, confirm = true })
+  r = op_result(id, b)
+  eq(r.state, "done", "the file in it can be rejected")
+  eq(read_file(W .. "/newdir/z.txt"), nil, "and is deleted")
+  -- a hunk reject works when the user's git config sets diff.noprefix
+  git_in(W, "config diff.noprefix true")
+  s, b = http("POST", "/threads/" .. id .. "/reject", { hunks = { { path = "big.txt", hunk = 2 } }, confirm = true })
+  r = op_result(id, b)
+  eq(r.state, "done", "reject a hunk with diff.noprefix=true [" .. oneline(json.encode(r)) .. "]")
+  local want2 = {}
+  for i = 1, 20 do want2[i] = big[i] end
+  want2[2] = "X2"
+  eq(read_file(W .. "/big.txt"), table.concat(want2, "\n") .. "\n", "hunk 2 is back to the base, hunk 1 is kept")
+  git_in(W, "config --unset diff.noprefix")
+  write_file(W .. "/big.txt", BIG1)   -- the comments below anchor on turn 1's content
+
+  -- ---- BMUX-211: review comments sent as one anchored prompt -------------------------
+  eq((http("POST", "/threads/" .. id .. "/comments/send", {})), 409, "send with nothing pending -> 409")
+  eq((http("POST", "/threads/" .. id .. "/comments", { path = "big.txt", line = 0, text = "x" })), 400, "line 0 -> 400")
+  eq((http("POST", "/threads/" .. id .. "/comments", { path = "/etc/passwd", line = 1, text = "x" })), 400, "an absolute path -> 400")
+  eq((http("POST", "/threads/" .. id .. "/comments", { path = "big.txt", line = 2, text = "  " })), 400, "no text -> 400")
+  s, b = http("POST", "/threads/" .. id .. "/comments", { path = "big.txt", line = 19, text = "why X19?" })
+  eq(s, 201, "add a comment [" .. oneline(type(b) == "table" and json.encode(b) or b) .. "]")
+  s, b = http("POST", "/threads/" .. id .. "/comments", { path = "big.txt", line = 2, side = "old", text = "keep line 2" })
+  eq(s, 201, "add an old-side comment")
+  s, b = http("POST", "/threads/" .. id .. "/comments", { path = "a.txt", line = 1, text = "drop me" })
+  local drop = type(b) == "table" and b.comment and b.comment.id
+  eq((http("DELETE", "/threads/" .. id .. "/comments/" .. tostring(drop))), 200, "delete a pending comment")
+  -- the CLI adds one too, and lists them
+  rc, o, e = cli("comment " .. id .. " big.txt:5 " .. q("and line five"))
+  eq(rc, 0, "thread comment PATH:LINE TEXT [" .. oneline(o .. e) .. "]")
+  -- pending comments survive a restart (they are on the row)
+  stop_serve()
+  if not start_serve() then return end
+  s, b = http("GET", "/threads/" .. id .. "/comments")
+  local cs = type(b) == "table" and b.comments or {}
+  eq(#cs, 3, "three comments pending after a restart")
+  rc, o = cli("comments " .. id)
+  ck(rc == 0 and o:find("big.txt:19", 1, true) and o:find("big.txt:2 (old)", 1, true) and o:find("big.txt:5", 1, true)
+    and not o:find("a.txt", 1, true), "thread comments lists them [" .. oneline(o) .. "]")
+  local before = #(read_file(reqlog) or "")
+  rc, o, e = cli("comments " .. id .. " --send")
+  eq(rc, 0, "thread comments --send runs the turn [" .. oneline(o .. e) .. "]")
+  ck(o:find("noted the comments", 1, true), "and streams the reply [" .. oneline(o) .. "]")
+  local sent = (read_file(reqlog) or ""):sub(before + 1)
+  ck(sent:find("big.txt:19: why X19?", 1, true) and sent:find("big.txt:2 (old): keep line 2", 1, true)
+    and sent:find("big.txt:5: and line five", 1, true), "the model got one prompt with every anchor [" .. oneline(sent:sub(1, 400)) .. "]")
+  ck(not sent:find("drop me", 1, true), "not the deleted one")
+  s, b = http("GET", "/threads/" .. id .. "/comments")
+  eq(type(b) == "table" and #b.comments, 0, "sending cleared them")
+  ck(idle(id) ~= nil, "the comments turn ends")
 
   -- ---- BMUX-130 #5598: the diff off the loop --------------------------------------
   -- a git that takes 2 s while the flag file exists; POST /threads/:id/diff
@@ -264,7 +491,8 @@ local result_ok, err = xpcall(function()
   s, b = http("GET", "/routes")
   local have = {}
   for _, rr in ipairs(type(b) == "table" and b.routes or {}) do have[rr.method .. " " .. rr.path] = true end
-  for _, n in ipairs({ "POST /threads/([^/]+)/diff" }) do
+  for _, n in ipairs({ "POST /threads/([^/]+)/reject", "POST /threads/([^/]+)/comments", "GET /threads/([^/]+)/comments",
+    "POST /threads/([^/]+)/comments/send", "DELETE /threads/([^/]+)/comments/([%w_]+)", "POST /threads/([^/]+)/diff" }) do
     ck(have[n], "/routes lists " .. n)
   end
 end, debug.traceback)
@@ -275,7 +503,7 @@ srv:close()
 if not result_ok then fails = fails + 1; io.write("  FAIL: error: ", tostring(err), "\n") end
 
 if fails == 0 then
-  io.write("ok  serve_threads_review: show after restart, diff off the loop\n")
+  io.write("ok  serve_threads_review: show after restart, reject, review comments, diff off the loop\n")
   os.exit(0)
 end
 io.write(string.format("FAIL serve_threads_review: %d check(s) failed (logs in %s)\n", fails, root))

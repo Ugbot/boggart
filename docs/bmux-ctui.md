@@ -148,9 +148,13 @@ ask.
 | `m` | Diff: next mode (branch, uncommitted, turn, commits) |
 | `<` / `>` (or `,` / `.`) | Diff, turn and commits modes: the earlier / later turn or commit |
 | `/` | Diff: find text, jump to the next match (wraps) and name its file and hunk; `/` Enter finds the next |
+| Ctrl-E / Ctrl-Y, `{` / `}` | Diff: move the cursor (the panel's top line, shown reversed) a line, or to the previous / next hunk |
+| `C` | Diff (branch mode): a pending review comment on the cursor's line (`path:line`, `(old)` for a removed line) |
+| `S` | Diff: send every pending comment to the agent as one turn |
+| `D` | Diff (branch mode): discard the cursor's hunk, or on a file header the whole file, back to the base, `y` to confirm (a `pre-reject` ref keeps it) |
 | `[` / `]` | Turns: select an earlier / later turn |
 | Enter / `d` | Turns: open the selected turn's diff (turn mode) |
-| `R` | Turns: revert files and conversation to the selected turn, `y` to confirm; unpushed commits in the way ask you to type `yes`. The revert runs on the server; the status line says when it is done |
+| `R` | Turns: revert files and conversation to the selected turn, `y` to confirm; unpushed commits or edits no turn made ask you to type `yes`, a conversation compacted since asks you to type `files` (files only). The revert runs on the server; the status line says when it is done |
 | `c` | Commit everything: message, then `y` to confirm |
 | `P` | Push the branch to origin, `y` to confirm (never the default branch) |
 | `o` | Push and open a pull request with `gh` (blank title: first commit subject), `y` to confirm |

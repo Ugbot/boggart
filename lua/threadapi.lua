@@ -30,6 +30,8 @@ M.TURNS_STORED = 10           -- of those, kept on the thread row (meta.recent_t
 M.DIFF_MAX = 1024 * 1024      -- largest patch a client may ask for
 M.DIFF_OPS_KEPT = 20          -- finished POST /threads/:id/diff results kept
 M.TEXT_MAX = 256 * 1024       -- largest prompt accepted
+M.COMMENT_MAX = 8192          -- bytes in one review comment (BMUX-211)
+M.COMMENTS_MAX = 100          -- pending review comments per thread
 M.REPLAY_MAX = 4 * 1024 * 1024 -- bytes of replay sent in a stream's first frame
 M.AUTO_CLEANUP_INTERVAL_S = 300 -- how often the serve looks for landed threads (auto cleanup on)
 
@@ -492,8 +494,8 @@ end
 M.claim = claim
 
 -- ---- operations (commit, push): started here, finished by threadops ----------
-local function start_op(row, kind, fn)
-  if active[row.id] then
+local function start_op(row, kind, fn, sopts)
+  if active[row.id] and not (sopts and sopts.allow_active) then
     return err(409, "turn_active", "a turn is " .. active[row.id].state .. " in this thread")
   end
   if op_of[row.id] then return err(409, "busy", "a " .. op_of[row.id].kind .. " is running for this thread") end
@@ -1001,6 +1003,7 @@ local function routes(C)
     local n = math.tointeger(b.turn)
     if not n or n < 0 then return err(400, "bad_request", "`turn` must be an integer >= 0") end
     if b.force ~= nil and type(b.force) ~= "boolean" then return err(400, "bad_request", "`force` must be a boolean") end
+    if b.files_only ~= nil and type(b.files_only) ~= "boolean" then return err(400, "bad_request", "`files_only` must be a boolean") end
     if active[row.id] then
       return err(409, "turn_active", "a turn is " .. active[row.id].state .. " in this thread",
         { turn = turn_view(active[row.id]) })
@@ -1015,7 +1018,7 @@ local function routes(C)
     end
     local unpushed
     local resp = { start_op(row, "revert", function(on_done)
-      local r, code, why, extra = T().revert(row.id, n, { force = b.force == true, on_done = on_done })
+      local r, code, why, extra = T().revert(row.id, n, { force = b.force == true, files_only = b.files_only == true, on_done = on_done })
       if not r and code == "unpushed" then unpushed = { why = why, commits = extra and extra.commits } end
       return r, code, why
     end) }
@@ -1023,7 +1026,128 @@ local function routes(C)
       return err(409, "unpushed_commits", tostring(unpushed.why), { commits = arr(unpushed.commits) })
     end
     return table.unpack(resp)
-  end, "files and conversation back to turn N together: {turn, confirm, force?} -> 202 {op}; 428 without confirm; 409 while a turn or run job runs, while another process holds the thread's lease, or when unpushed commits would be dropped")
+  end, "files and conversation back to turn N together: {turn, confirm, force?, files_only?} -> 202 {op}; 428 without confirm; 409 while a turn or run job runs, while another process holds the thread's lease, or when unpushed commits would be dropped; the op fails tree_changed (edits no turn made; force) or compacted (files_only)")
+
+  -- ---- review comments (BMUX-211) ---------------------------------------------------
+  -- Pending comments live on the thread row (meta.comments), so they survive a
+  -- restart and every client sees the same list. Sending turns them into one
+  -- prompt with path:line anchors and clears them once the turn is accepted.
+  local function comments_of(row)
+    local meta = type(row.meta) == "table" and row.meta or {}
+    return type(meta.comments) == "table" and meta.comments or {}
+  end
+  local function set_comments(id, list)
+    local cur = TS().get(id)
+    if not cur then return nil end
+    local meta = type(cur.meta) == "table" and cur.meta or {}
+    meta.comments = #list > 0 and list or nil
+    meta.comment_seq = meta.comment_seq or 0
+    return TS().set(id, { meta = meta })
+  end
+
+  R("GET", "/threads/([^/]+)/comments", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    return ok({ api = M.API, thread_id = row.id, comments = arr(comments_of(row)) })
+  end, "the thread's pending review comments: {comments: [{id, path, line, side, text, created}]}")
+
+  R("POST", "/threads/([^/]+)/comments/send", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local b = body_table(req) or {}
+    if b.text ~= nil and type(b.text) ~= "string" then return err(400, "bad_request", "`text` must be a string") end
+    local list = comments_of(row)
+    if #list == 0 then return err(409, "conflict", "thread " .. row.id .. " has no pending comments") end
+    local lines = { "Review comments on your changes. Each is anchored to path:line in the thread's diff "
+      .. "(the new side unless marked old). Address each one:", "" }
+    for _, c in ipairs(list) do
+      lines[#lines + 1] = string.format("- %s:%d%s: %s", c.path, c.line, c.side == "old" and " (old)" or "",
+        (tostring(c.text):gsub("\n", "\n  ")))
+    end
+    if b.text and b.text:find("%S") then lines[#lines + 1] = ""; lines[#lines + 1] = b.text end
+    local st, body, hd = M.prompt_thread(row, table.concat(lines, "\n"), { approvals = b.approvals })
+    if st ~= 202 then return st, body, hd end
+    -- only the comments that were sent: one added meanwhile stays pending
+    local sent = {}
+    for _, c in ipairs(list) do sent[c.id] = true end
+    local left = {}
+    for _, c in ipairs(comments_of(TS().get(row.id) or row)) do if not sent[c.id] then left[#left + 1] = c end end
+    set_comments(row.id, left)
+    record(row.id, "thread:comments_sent", { thread_id = row.id, count = #list })
+    local okj, dec = pcall(json.decode, body)
+    if okj and type(dec) == "table" then
+      dec.sent = #list
+      return ok(dec, 202)
+    end
+    return st, body, hd
+  end, "send every pending comment to the agent as one prompt with path:line anchors, then clear them: "
+    .. "{text?, approvals?} -> 202 {turn, sent}; 409 with none pending or while a turn runs")
+
+  R("POST", "/threads/([^/]+)/comments", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    if row.state == "removed" then return err(409, "conflict", "thread " .. row.id .. " is removed") end
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    local p, perr = require("review").safe_path(b.path)
+    if not p then return err(400, "bad_request", "`path`: " .. tostring(perr)) end
+    local line = math.tointeger(b.line)
+    if not line or line < 1 then return err(400, "bad_request", "`line` must be an integer >= 1") end
+    local side = b.side or "new"
+    if side ~= "new" and side ~= "old" then return err(400, "bad_request", "`side` must be new or old") end
+    if type(b.text) ~= "string" or not b.text:find("%S") then return err(400, "bad_request", "a comment needs `text`") end
+    if #b.text > M.COMMENT_MAX then return err(413, "too_large", "a comment is at most " .. M.COMMENT_MAX .. " bytes") end
+    local list = comments_of(row)
+    if #list >= M.COMMENTS_MAX then
+      return err(409, "conflict", "thread " .. row.id .. " already has " .. M.COMMENTS_MAX .. " pending comments; send them first")
+    end
+    local meta = type(row.meta) == "table" and row.meta or {}
+    local n = (math.tointeger(meta.comment_seq) or 0) + 1
+    local c = { id = "c" .. n, path = p, line = line, side = side, text = b.text, created = os.time() }
+    list[#list + 1] = c
+    meta.comments, meta.comment_seq = list, n
+    local new = TS().set(row.id, { meta = meta })
+    if not new then return err(500, "internal", "could not store the comment") end
+    record(row.id, "thread:comment_added", { thread_id = row.id, comment = c })
+    return ok({ api = M.API, comment = c, pending = #list }, 201)
+  end, "add a pending review comment on a diff line: {path, line, side?: new|old, text} -> 201 {comment}")
+
+  R("DELETE", "/threads/([^/]+)/comments/([%w_]+)", function(req, raw, cid)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local list, left, found = comments_of(row), {}, false
+    for _, c in ipairs(list) do if c.id == cid then found = true else left[#left + 1] = c end end
+    if not found then return err(404, "not_found", "no pending comment " .. cid) end
+    set_comments(row.id, left)
+    return ok({ api = M.API, deleted = cid, pending = #left })
+  end, "drop one pending review comment")
+
+  R("POST", "/threads/([^/]+)/reject", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    for _, k in ipairs({ "force", "confirm" }) do
+      if b[k] ~= nil and type(b[k]) ~= "boolean" then return err(400, "bad_request", "`" .. k .. "` must be a boolean") end
+    end
+    if b.paths ~= nil and type(b.paths) ~= "table" then return err(400, "bad_request", "`paths` must be a list of paths") end
+    if b.hunks ~= nil and type(b.hunks) ~= "table" then return err(400, "bad_request", "`hunks` must be a list of {path, hunk}") end
+    if b.to ~= nil and type(b.to) ~= "string" then return err(400, "bad_request", "`to` must be base or turn:N") end
+    if active[row.id] and b.force ~= true then
+      return err(409, "turn_active", "a turn is " .. active[row.id].state .. " in this thread; send force: true to reject anyway",
+        { turn = turn_view(active[row.id]) })
+    end
+    if op_of[row.id] then return err(409, "busy", "a " .. op_of[row.id].kind .. " is running for this thread") end
+    if b.confirm ~= true then
+      return err(428, "confirm_required", "reject in " .. row.id .. ": the named files or hunks go back to "
+        .. tostring(b.to or "base") .. "; a pre-reject ref keeps the current state. Send confirm: true")
+    end
+    return start_op(row, "reject", function(on_done)
+      return T().reject(row.id, { paths = b.paths, hunks = b.hunks, to = b.to, force = b.force == true, on_done = on_done })
+    end, { allow_active = b.force == true })
+  end, "files or hunks back to the base or to turn N: {paths?, hunks?: [{path, hunk}], to?: base|turn:N, confirm, force?} "
+    .. "-> 202 {op}; worktree only (index and branch unchanged), a pre-reject ref keeps the state before; 428 without "
+    .. "confirm; 409 while a turn runs unless force")
 
   R("POST", "/threads/([^/]+)/resume", function(req, raw)
     local row, e1, e2, e3 = load(raw)

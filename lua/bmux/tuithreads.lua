@@ -325,9 +325,28 @@ function UI:event(e)
   if name == 'thread:reverted' then self.logs[id] = { e }; self.histories[id] = nil end
   local d = type(e.data) == 'table' and e.data or {}
   local r = type(d.result) == 'table' and d.result or {}
-  if name == 'thread:committed' then self:note('Committed ' .. tostring(r.sha or ''):sub(1, 12) .. ' on ' .. tostring(r.branch or ''))
+  if name == 'thread:rejected' then
+    local ps, hs = type(d.paths) == 'table' and #d.paths or 0, type(d.hunks) == 'table' and #d.hunks or 0
+    self:note('Discarded ' .. (ps > 0 and (ps .. ' file(s)') or '') .. (ps > 0 and hs > 0 and ', ' or '')
+      .. (hs > 0 and (hs .. ' file(s) of hunks') or '') .. '; previous state at ' .. tostring(d.safety_ref or '?'))
+  elseif name == 'thread:committed' then self:note('Committed ' .. tostring(r.sha or ''):sub(1, 12) .. ' on ' .. tostring(r.branch or ''))
   elseif name == 'thread:pushed' then self:note('Pushed ' .. tostring(r.branch or '') .. ' to ' .. tostring(r.remote or ''))
   elseif name == 'thread:pr_opened' then self:note('Pull request ' .. tostring(r.url or ''))
+  elseif name == 'thread:op_failed' and d.kind == 'revert' and (d.code == 'tree_changed' or d.code == 'compacted')
+    and self.pending_revert and self.pending_revert.id == id then
+    -- BMUX-141: a revert over edits no turn made needs force; over a
+    -- compacted conversation it can restore the files alone. Asked, typed.
+    local pr = self.pending_revert; self.pending_revert = nil
+    local files = d.code == 'compacted'
+    self:edit(tostring(d.error or d.code) .. (files and ': type files to restore the files alone'
+      or ': type yes to revert anyway'), function(text)
+      self.editor = nil
+      if text ~= (files and 'files' or 'yes') then self:note('Not reverted'); return end
+      self.client:revert(id, pr.n, not files, function(e2, v2)
+        if self.closed then return end
+        if e2 then self:note('Revert refused: ' .. problem_text(e2)) else self:reverted(pr.row, v2) end
+      end, files)
+    end)
   elseif name == 'thread:op_failed' then self:note(tostring(d.kind or 'op') .. ' failed: ' .. tostring(d.error or d.code or ''))
   elseif name == 'thread:cleaned' then self:note('Cleaned up landed thread (' .. tostring(r.landed and r.landed.how or '') .. ')')
   elseif name == 'thread:landed' then self:note('Landed: ' .. tostring(d.branch or '') .. ' (' .. tostring(d.how or '') .. ')')
@@ -699,6 +718,7 @@ function UI:revert(row)
   end
   self:ask_confirm('Revert ' .. row.title .. ' to turn ' .. n .. '? Files and conversation after it are dropped', function()
     self.confirm = nil
+    self.pending_revert = { id = row.id, n = n, row = row }
     self.client:revert(row.id, n, false, done)
   end)
 end
@@ -772,6 +792,67 @@ function UI:gc()
   end)
 end
 
+-- ---- review depth (BMUX-160, BMUX-211) -------------------------------------------
+-- The diff panel's cursor is its top line (ctrl-e / ctrl-y move it a line,
+-- { and } a hunk, [ and ] a file, J and K a page).
+function UI:diff_cursor(row)
+  local d = self.diffs[row.id]
+  if not d or not d.lines then return nil, 'Load the diff first (d)' end
+  local at = View.line_at(d.lines, (self.scroll[row.id .. ':diff'] or 0) + 1)
+  if not at then return nil, 'Move the top line onto a file or a hunk ({ } [ ] ctrl-e ctrl-y)' end
+  return at
+end
+
+-- C: a pending review comment on the cursor's line
+function UI:comment(row)
+  local at, why = self:diff_cursor(row)
+  if not at then self:note(why); return end
+  if not at.line then self:note('Move the top line onto a diff line to comment on it (ctrl-e, ctrl-y)'); return end
+  if self.dmode ~= 'branch' and self.dmode ~= nil then
+    self:note('Comments anchor to the branch diff: press m until it shows the branch diff'); return
+  end
+  local where = at.path .. ':' .. at.line .. (at.side == 'old' and ' (old)' or '')
+  self:edit('Comment on ' .. where, function(text)
+    self.editor = nil
+    if not text:find('%S') then self:note('No comment added'); return end
+    self.client:comment(row.id, { path = at.path, line = at.line, side = at.side, text = text }, function(e2, v)
+      if self.closed then return end
+      if e2 then self:note('Comment refused: ' .. problem_text(e2)); return end
+      local n = type(v) == 'table' and v.pending or '?'
+      self:note('Comment on ' .. where .. ' added (' .. tostring(n) .. ' pending; S sends them)')
+    end)
+  end)
+end
+
+-- S: send every pending comment to the agent as one turn
+function UI:send_comments(row)
+  self.client:send_comments(row.id, nil, function(why, v)
+    if self.closed then return end
+    if why then self:note('Send refused: ' .. problem_text(why)); return end
+    self:note('Sent ' .. tostring(type(v) == 'table' and v.sent or '?') .. ' comment(s) to ' .. row.title)
+    self:refresh()
+  end)
+end
+
+-- D: discard the cursor's hunk, or its whole file, back to the base
+function UI:discard(row)
+  local at, why = self:diff_cursor(row)
+  if not at then self:note(why); return end
+  if self.dmode ~= 'branch' and self.dmode ~= nil then
+    self:note('Discard works on the branch diff: press m until it shows the branch diff'); return
+  end
+  local body, what
+  if at.hunk and at.hunk > 0 then
+    body, what = { hunks = { { path = at.path, hunk = at.hunk } } }, 'hunk ' .. at.hunk .. ' of ' .. at.path
+  else
+    body, what = { paths = { at.path } }, at.path
+  end
+  self:ask_confirm('Discard ' .. what .. ' back to the base? (a pre-reject ref keeps it)', function()
+    self.confirm = nil
+    self.client:reject(row.id, body, accepted(self, 'Discard'))
+  end)
+end
+
 function UI:actions(row)
   local out = { { key = 'n', text = 'New thread', run = function() self:new_thread() end },
     { key = 'R', text = 'Refresh', run = function()
@@ -796,6 +877,11 @@ function UI:actions(row)
   add('m', 'Mode', function() self:set_mode(row) end)
   add('L', 'Plan', function() self:plan(row) end)
   add('Tab', self.pane == 'turn' and 'Diff' or self.pane == 'diff' and 'Turns' or 'Turn', function() self:next_pane() end)
+  if self.pane == 'diff' then
+    add('C', 'Comment', function() self:comment(row) end)
+    add('D', 'Discard', function() self:discard(row) end)
+    add('S', 'Send comments', function() self:send_comments(row) end)
+  end
   if self.pane == 'turns' then
     out[2] = { key = 'R', text = 'Revert', run = function() self:revert(row) end }
   end
@@ -877,6 +963,18 @@ function UI:input(e)
     if e.char == ']' then for _, s in ipairs(starts) do if s > cur then target = s; break end end
     else for i = #starts, 1, -1 do if starts[i] < cur then target = starts[i]; break end end end
     if target then self.scroll[row.id .. ':diff'] = target - 1 end
+    return
+  end
+  if self.pane == 'diff' and row and e.key == 'ctrl' and (e.char == 'e' or e.char == 'y') then
+    self:scroll_by(row, e.char == 'e' and 1 or -1); return
+  end
+  if self.pane == 'diff' and row and (e.char == '{' or e.char == '}') then
+    local d = self.diffs[row.id]; local lines = d and d.lines or {}
+    local cur = (self.scroll[row.id .. ':diff'] or 0) + 1
+    local step = e.char == '}' and 1 or -1
+    local k = cur + step
+    while lines[k] and lines[k].kind ~= 'hunk' do k = k + step end
+    if lines[k] then self.scroll[row.id .. ':diff'] = k - 1 end
     return
   end
   if self.pane == 'diff' and row and e.char == '/' then
@@ -1036,7 +1134,10 @@ function UI:draw(tc, w, h)
   end
   for i = first, math.min(#lines, first + height - 1) do
     local l = lines[i]
-    label(tc, px + 1, top + i - first, l.text, pw - 1, COLORS[l.kind] or COLORS.text)
+    -- in the diff panel the top line is the cursor: C comments on it, D
+    -- discards its hunk or file (BMUX-211, BMUX-160)
+    local cursor = self.pane == 'diff' and i == first and self.diffs[row.id] and self.diffs[row.id].lines == lines
+    label(tc, px + 1, top + i - first, l.text, pw - 1, COLORS[l.kind] or COLORS.text, nil, cursor and { reverse = true } or nil)
   end
 end
 

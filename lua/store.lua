@@ -551,6 +551,9 @@ function M.open()
   -- Whether the OpenAI wire sends a model's earlier reasoning back to it.
   -- NULL (every existing row) means yes, the default.
   ensure_column(bog.db, "models", "reasoning_echo", "INTEGER")
+  -- A digest of a turn's transcript anchor (BMUX-141): revert refuses to cut
+  -- a conversation that was compacted since. NULL on older rows (no check).
+  ensure_column(bog.db, "thread_turns", "msg_hash", "TEXT")
   -- Drop the old column-level UNIQUE(title) on stores that predate projects.
   -- SQLite cannot alter a constraint away, so the table is rebuilt once --
   -- guarded by a meta flag, and by keeping every row and id so the FTS content

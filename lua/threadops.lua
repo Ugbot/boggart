@@ -328,16 +328,43 @@ local function git1(cwd, args)
   return (out:gsub("%s+$", ""))
 end
 
--- How many messages the thread's session holds: the live session when it is
--- the thread's (the serve loop saved it just before end_turn), else the store.
-local function message_count(row)
+-- The thread's session messages: the live session when it is the thread's
+-- (the serve loop saved it just before end_turn), else the store.
+local function session_messages(row)
   local sid = row.session_id
-  if sid == nil then return 0 end
+  if sid == nil then return {} end
   local S = bog.active_session and bog.active_session()
-  if S and S.id ~= nil and tostring(S.id) == tostring(sid) then return #(S.messages or {}) end
+  if S and S.id ~= nil and tostring(S.id) == tostring(sid) then return S.messages or {} end
   local okl, s = pcall(bog.store.sess_load, sid)
-  return (okl and s and #(s.messages or {})) or 0
+  return (okl and s and s.messages) or {}
 end
+local function message_count(row) return #session_messages(row) end
+
+-- msg_digest(msgs, n) -> digest of a transcript anchor: the first message and
+-- message n. Compaction rewrites the first message into a summary, so a revert
+-- can tell that the n it would cut to no longer means what it did (BMUX-141).
+local function msg_digest(msgs, n)
+  if type(msgs) ~= "table" or not n or n < 1 or #msgs < n then return nil end
+  -- the role and the blocks' identities and text, not the table as stored:
+  -- a live message and its saved copy may differ in bookkeeping fields
+  local function canon(m)
+    if type(m) ~= "table" then return "" end
+    local c = m.content
+    if type(c) == "string" then return tostring(m.role) .. ":" .. c end
+    local parts = { tostring(m.role) }
+    for _, b in ipairs(type(c) == "table" and c or {}) do
+      if type(b) == "table" then
+        parts[#parts + 1] = tostring(b.type) .. ":" .. tostring(b.text or b.id or b.tool_use_id or b.name or "")
+      end
+    end
+    return table.concat(parts, "\1")
+  end
+  local s = tostring(n) .. "\0" .. canon(msgs[1]) .. "\0" .. canon(msgs[n])
+  local okh, h = pcall(require, "hash_c")
+  if okh and type(h) == "table" and h.sha256 then return h.sha256(s) end
+  return nil
+end
+M._msg_digest = msg_digest
 
 -- checkpoint_turn(row) -> {n, sha, reused} | nil, why. Never raises.
 function M.checkpoint_turn(row)
@@ -362,8 +389,9 @@ function M.checkpoint_turn(row)
     if not okc or not cp then return nil, tostring(okc and cerr or cp) end
     sha = cp
   end
+  local msgs = session_messages(row)
   local okr, rerr = ts().turn_record(row.id, n, { sha = sha, ref = ref, head = head,
-    msg_count = message_count(row), session_id = row.session_id })
+    msg_count = #msgs, session_id = row.session_id, msg_hash = msg_digest(msgs, #msgs) })
   if not okr then return nil, rerr end
   emit("thread:checkpoint", { thread_id = row.id, turn = n, sha = sha, reused = reused or nil })
   return { n = n, sha = sha, reused = reused }
@@ -563,7 +591,10 @@ function M.drop_refs(repo, id, opts)
   return n
 end
 
--- revert(id, n, {force?, on_done?}) -> result | {pending=true} | nil, code, why[, extra]
+-- revert(id, n, {force?, files_only?, on_done?}) -> result | {pending=true} | nil, code, why[, extra]
+-- Refused (tree_changed) when the worktree differs from the newest turn's
+-- checkpoint, unless force; refused (compacted) when the conversation was
+-- compacted since turn n, unless files_only (files only, messages kept).
 -- Restores the worktree to turn n's checkpoint and cuts the conversation back
 -- to that turn's anchor, together. The branch is reset to the HEAD the turn
 -- ended on; commits made since that are on no remote are refused
@@ -635,6 +666,34 @@ function M.revert(id, n, opts)
     if took_lease and current ~= row.id then pcall(ts().lease, row.id, pid(), step_ttl()) end
   end
   local function work_steps()
+    -- the worktree must be as the newest turn left it: an edit no turn made
+    -- (by hand, a discard, a tool outside a turn) is refused unless forced,
+    -- and kept in the pre-revert ref when forced (BMUX-141)
+    if not opts.force then
+      local last = ts().last_turn(row.id)
+      if last and last.sha then
+        local now_tree = snapshot_async(cwd)
+        local last_tree = rgit(cwd, { "rev-parse", "--verify", "-q", last.sha .. "^{tree}" })
+        if now_tree and last_tree and now_tree ~= last_tree then
+          return nil, "tree_changed", string.format("the tree changed since turn %d (edits no turn made); "
+            .. "force reverts anyway, and the pre-revert ref keeps them", last.n)
+        end
+      end
+    end
+    -- the conversation must still be the one the turn's anchor counted: a
+    -- compaction since then rewrote it, and cutting it at that count would
+    -- keep the wrong messages. files_only restores the files and leaves the
+    -- conversation alone.
+    local kept0 = turn.msg_count or 0
+    if row.session_id ~= nil and kept0 > 0 and not opts.files_only then
+      local msgs = session_messages(row)
+      local compacted = #msgs < kept0
+      if not compacted and turn.msg_hash then compacted = msg_digest(msgs, kept0) ~= turn.msg_hash end
+      if compacted then
+        return nil, "compacted", "the conversation was compacted since turn " .. n
+          .. "; revert with files_only to restore the files and keep the conversation"
+      end
+    end
     -- the way back: everything as it is now
     -- the next k after the highest one there: pruning frees low numbers, and
     -- the newest revert must keep the highest
@@ -678,7 +737,8 @@ function M.revert(id, n, opts)
     -- conversation: cut back to the anchor, in the store and in memory
     local kept = turn.msg_count or 0
     local sid = row.session_id
-    if sid ~= nil then
+    if opts.files_only then kept = message_count(row) end
+    if sid ~= nil and not opts.files_only then
       local function cut(list)
         local outl = {}
         for i = 1, math.min(kept, #(list or {})) do outl[i] = list[i] end
@@ -716,7 +776,8 @@ function M.revert(id, n, opts)
     local new = ts().set(row.id, { state = state, meta = meta }) or fresh
     local res = { thread_id = row.id, turn = n, sha = turn.sha, head = target, messages = kept,
       dropped_commits = dropped, removed_turns = removed, safety_ref = safety_ref, safety_sha = safety,
-      exact = exact, pruned_refs = pruned, archived_refs = archived_refs }
+      exact = exact, pruned_refs = pruned, archived_refs = archived_refs,
+      files_only = opts.files_only and true or nil }
     emit("thread:reverted", res)
     changed(new)
     return res
@@ -743,6 +804,276 @@ function M.revert(id, n, opts)
   end
   local r, c, w = run_verb(row.id, "revert", {}, work)
   release()
+  return r, c, w
+end
+
+-- ---- reject a file or a hunk (BMUX-160) --------------------------------------------
+-- reject(id, {paths?, hunks?, to?, force?, on_done?}) -> result | {pending=true} | nil, code, why
+-- Puts single files, or single hunks of a file, back to what they were at the
+-- thread's base (to = "base", the merge-base with the base branch: what the
+-- thread diff shows them against) or at the end of a turn (to = "turn:N").
+--   paths = { "a.txt", ... }               each file as it was there; a file
+--                                          that did not exist there is deleted
+--   hunks = { {path = "a.txt", hunk = 2} } hunk k (from 1) of that file's diff
+--                                          from the target to the worktree,
+--                                          applied in reverse to the worktree
+-- Only files that differ between the target and the worktree (the safety
+-- checkpoint below) are touched; any other named path -- a directory, an
+-- ignored file, a path through a symlinked directory -- is reported
+-- "unchanged", and nothing is ever unlinked through a symlinked parent.
+-- Hunk numbers follow the target: for turn:N they count in the diff against
+-- turn N's content, not the branch diff.
+-- Only the worktree changes: the index, HEAD and the branch do not, and the
+-- conversation is not touched. Before anything moves the current state is
+-- checkpointed to refs/boggart/<id>/pre-reject-<k> (the newest
+-- PRE_REVERT_KEEP are kept), so a reject can be undone. Refused (busy) while a
+-- turn or a run job works in the worktree unless opts.force, and (leased)
+-- while another live process holds the thread, force or not (stop it first). The git work
+-- runs as proc children with deadlines; with opts.on_done on a background
+-- actor (as revert).
+M.REJECT_MAX = 200            -- paths + hunks in one reject
+
+local function parse_hunks(patch)
+  -- header lines (diff --git .. +++), then each "@@" hunk with its lines
+  local header, hunks, cur = {}, {}, nil
+  for line in (patch .. (patch:sub(-1) == "\n" and "" or "\n")):gmatch("([^\n]*)\n") do
+    if line:sub(1, 2) == "@@" then
+      cur = { line }
+      hunks[#hunks + 1] = cur
+    elseif cur then
+      cur[#cur + 1] = line
+    else
+      header[#header + 1] = line
+    end
+  end
+  return header, hunks
+end
+M._parse_hunks = parse_hunks
+
+function M.reject(id, opts)
+  opts = opts or {}
+  local row, code, why = get(id)
+  if not row then return nil, code, why end
+  local review = require("review")
+  local paths, hunks = {}, {}
+  for _, p in ipairs(type(opts.paths) == "table" and opts.paths or {}) do
+    local sp, perr = review.safe_path(p)
+    if not sp then return nil, "bad_request", "path " .. string.format("%q", tostring(p)) .. ": " .. tostring(perr) end
+    paths[#paths + 1] = sp
+  end
+  for _, h in ipairs(type(opts.hunks) == "table" and opts.hunks or {}) do
+    local sp, perr = review.safe_path(type(h) == "table" and h.path or nil)
+    if not sp then return nil, "bad_request", "hunk path: " .. tostring(perr) end
+    local k = type(h) == "table" and math.tointeger(h.hunk) or nil
+    if not k or k < 1 then return nil, "bad_request", "hunk must be an integer >= 1" end
+    hunks[#hunks + 1] = { path = sp, hunk = k }
+  end
+  if #paths + #hunks == 0 then return nil, "bad_request", "name at least one path or hunk" end
+  if #paths + #hunks > M.REJECT_MAX then return nil, "bad_request", "at most " .. M.REJECT_MAX .. " paths and hunks" end
+  local to = opts.to or "base"
+  local turn_n
+  if to ~= "base" then
+    turn_n = math.tointeger(tonumber(tostring(to):match("^turn:(%d+)$")))
+    if not turn_n then return nil, "bad_request", "to must be base or turn:N" end
+  end
+  if row.state == "removed" or row.state == "archived" then
+    return nil, "conflict", "thread " .. row.id .. " is " .. row.state
+  end
+  if not row.cwd or sys.stat(row.cwd) ~= "dir" then return nil, "conflict", "the thread has no worktree" end
+  if not opts.force then
+    if busy and current == row.id then return nil, "busy", "a turn is running in this thread (force to reject anyway)" end
+    if row.state == "running" then
+      return nil, "busy", "thread " .. row.id .. " is running (a turn or a run job is working in its worktree); "
+        .. "reject once it has finished, or force"
+    end
+  end
+  local holder = ts().lease_other(row.id, pid())
+  if holder then
+    return nil, "leased", string.format("thread %s is leased by pid %s on %s", row.id,
+      tostring(holder.owner_pid), tostring(holder.owner_host))
+  end
+  local cwd = row.cwd
+  -- the target commit: a turn's checkpoint (from the store, so a 404 is
+  -- synchronous), or the merge-base the thread diff uses (resolved in work(),
+  -- through proc children, so no git runs on the serve loop)
+  local turn_sha
+  if turn_n then
+    local turn = ts().turn(row.id, turn_n)
+    if not turn then return nil, "not_found", "thread " .. row.id .. " has no recorded turn " .. turn_n end
+    turn_sha = turn.sha
+  end
+  local base_rev = row.base_sha or row.base or "HEAD"
+
+  -- every git step of a reject: a proc child with a deadline and a scrubbed
+  -- environment, the user's diff-prefix settings overridden (diff.noprefix=true
+  -- makes a patch `git apply` cannot read). raw keeps the output byte for byte
+  -- (a patch whose last line is a blank context line must keep it).
+  local function g(args, raw)
+    local argv = { "git", "--literal-pathspecs", "-c", "core.quotepath=false",
+      "-c", "diff.noprefix=false", "-c", "diff.mnemonicprefix=false" }
+    for _, v in ipairs(args) do argv[#argv + 1] = v end
+    local okp, r = pcall(require("proc").run, { argv = argv, cwd = cwd, env = require("ship").git_env(),
+      timeout_s = M.REVERT_GIT_TIMEOUT_S })
+    if not okp then return nil, "git could not start: " .. tostring(r) end
+    if r.timed_out then return nil, "git " .. tostring(args[1]) .. " timed out (killed)" end
+    if r.code ~= 0 then return nil, ((r.out or "") ~= "" and r.out or ("git exited " .. tostring(r.code))) end
+    if raw then return r.out or "" end
+    return ((r.out or ""):gsub("%s+$", ""))
+  end
+
+  -- inside(p): nothing done to p can land outside the tree or in .git. Every
+  -- parent of p that exists under the worktree is a real directory, not a
+  -- symlink or a file, and no segment is .git (any case). The walk stops at
+  -- the first parent that does not exist: the agent may have deleted a whole
+  -- directory, nothing below a missing directory can be a link, and git
+  -- restore / git apply create the missing directories themselves (neither
+  -- writes through a symlink). The separator is the platform's: on POSIX a
+  -- backslash is part of a name.
+  local SEP = package.config:sub(1, 1) == "\\" and "[^/\\]+" or "[^/]+"
+  local function inside(p)
+    local cur, segs = cwd, {}
+    for seg in p:gmatch(SEP) do
+      if seg:lower() == ".git" then return false end
+      segs[#segs + 1] = seg
+    end
+    for i = 1, #segs - 1 do
+      cur = cur .. "/" .. segs[i]
+      local kind = sys.lstat(cur)
+      if kind == nil then return true end
+      if kind ~= "dir" then return false end
+    end
+    return true
+  end
+  -- remove(p): unlink a file or a symlink (never what it points at) under the
+  -- worktree; a directory or anything reached through a symlink is left alone
+  local function remove(p)
+    if not inside(p) then return nil, "a parent of " .. p .. " is not a directory in the worktree" end
+    local kind = sys.lstat(cwd .. "/" .. p)
+    if kind == nil then return true end
+    if kind ~= "file" and kind ~= "link" then return nil, p .. " is not a file" end
+    return os.remove(cwd .. "/" .. p)
+  end
+
+  local function work()
+    local target = turn_sha
+    if not target then
+      local b = tostring(base_rev)
+      if b:sub(1, 1) == "-" or b:find("[%c%s]") then return nil, "conflict", "the thread's base is not a usable revision" end
+      local base = g({ "rev-parse", "--verify", "-q", "--end-of-options", b .. "^{commit}" })
+      if not base or not base:match("^%x+$") then return nil, "conflict", "base " .. string.format("%q", b) .. " is not a commit" end
+      target = g({ "merge-base", base, "HEAD" })
+      if not target or not target:match("^%x+$") then return nil, "conflict", "no merge-base of the thread's base and HEAD" end
+    end
+    local k = 0
+    local have = g({ "for-each-ref", "--format=%(refname)", "refs/boggart/" .. row.id .. "/" }) or ""
+    for n2 in have:gmatch("/pre%-reject%-(%d+)") do k = math.max(k, tonumber(n2)) end
+    k = k + 1
+    local safety_ref = "refs/boggart/" .. row.id .. "/pre-reject-" .. k
+    local safety, serr = checkpoint_async(cwd, safety_ref)
+    if not safety then return nil, "internal", "could not checkpoint the current state: " .. tostring(serr) end
+    -- The only paths a reject may touch: those that differ between the target
+    -- and the worktree as it is now (the safety checkpoint). git records no
+    -- path below a symlink, nothing ignored and nothing in .git, so a name the
+    -- diff lacks -- a path through a symlinked directory, an ignored file, a
+    -- directory -- is reported unchanged and never deleted (BMUX-160).
+    local names, nerr = g({ "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", target, safety }, true)
+    if not names then return nil, "internal", "listing the changed paths failed: " .. tostring(nerr) end
+    local differs = {}
+    for n in names:gmatch("([^\0]+)") do differs[n] = true end
+    local touched = {}
+    local function undo(msg)
+      -- every file the reject touched back as it was
+      for _, p in ipairs(touched) do
+        if g({ "cat-file", "-e", safety .. ":" .. p }) then
+          if inside(p) then g({ "restore", "--source=" .. safety, "--worktree", "--", p }) end
+        else
+          remove(p)
+        end
+      end
+      return nil, "internal", msg .. " (the files were put back; the previous state is at " .. safety_ref .. ")"
+    end
+    local done_paths, done_hunks = {}, {}
+    for _, p in ipairs(paths) do
+      if not differs[p] then
+        done_paths[#done_paths + 1] = { path = p, action = "unchanged",
+          why = "not a file that differs from the target" }
+      elseif not inside(p) then
+        return undo("a parent of " .. p .. " is not a directory in the worktree")
+      elseif g({ "cat-file", "-e", target .. ":" .. p }) then
+        touched[#touched + 1] = p
+        local okr, rerr = g({ "restore", "--source=" .. target, "--worktree", "--", p })
+        if not okr then return undo("restoring " .. p .. " failed: " .. tostring(rerr)) end
+        done_paths[#done_paths + 1] = { path = p, action = "restored" }
+      else
+        touched[#touched + 1] = p
+        local okd, derr = remove(p)
+        if not okd then return undo("deleting " .. p .. " failed: " .. tostring(derr)) end
+        done_paths[#done_paths + 1] = { path = p, action = "deleted" }
+      end
+    end
+    if #hunks > 0 then
+      -- hunks are numbered in the diff from the target to the worktree as it
+      -- was before this reject touched it (the safety checkpoint's tree)
+      local by_path, order = {}, {}
+      for _, h in ipairs(hunks) do
+        if not by_path[h.path] then by_path[h.path] = {}; order[#order + 1] = h.path end
+        by_path[h.path][h.hunk] = true
+      end
+      for _, p in ipairs(order) do
+        if not differs[p] then return undo(p .. " does not differ from the target; it has no hunks") end
+        if not inside(p) then return undo("a parent of " .. p .. " is not a directory in the worktree") end
+        local patch, perr = g({ "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+          "--src-prefix=a/", "--dst-prefix=b/", target, safety, "--", p }, true)
+        if not patch then return undo("diff of " .. p .. " failed: " .. tostring(perr)) end
+        if patch:find("\nBinary files ", 1, true) or patch:find("^Binary files ") then
+          return undo(p .. " is binary; reject the whole file")
+        end
+        local header, hs = parse_hunks(patch)
+        local pick = {}
+        for kk in pairs(by_path[p]) do
+          if not hs[kk] then return undo(p .. " has no hunk " .. kk .. " (it has " .. #hs .. ")") end
+        end
+        for kk, h in ipairs(hs) do
+          if by_path[p][kk] then for _, l in ipairs(h) do pick[#pick + 1] = l end end
+        end
+        local text = table.concat(header, "\n") .. "\n" .. table.concat(pick, "\n") .. "\n"
+        local gp = g({ "rev-parse", "--git-path", "boggart-reject.patch" })
+        if not gp then return undo("no git directory") end
+        if gp:sub(1, 1) ~= "/" and not gp:match("^%a:[/\\]") then gp = cwd .. "/" .. gp end
+        gp = gp .. "-" .. tostring(uv.os_getpid())
+        local f = io.open(gp, "wb")
+        if not f then return undo("cannot write " .. gp) end
+        f:write(text); f:close()
+        touched[#touched + 1] = p
+        local oka, aerr = g({ "apply", "-R", "--whitespace=nowarn", gp })
+        os.remove(gp)
+        if not oka then return undo("reverse-applying " .. p .. " failed: " .. tostring(aerr)) end
+        local ks = {}
+        for kk in pairs(by_path[p]) do ks[#ks + 1] = kk end
+        table.sort(ks)
+        done_hunks[#done_hunks + 1] = { path = p, hunks = ks }
+      end
+    end
+    local pruned = 0
+    do
+      local out = g({ "for-each-ref", "--format=%(refname)", "refs/boggart/" .. row.id .. "/" }) or ""
+      local ks = {}
+      for ref in out:gmatch("[^\n]+") do
+        local n3 = tonumber(ref:match("/pre%-reject%-(%d+)$"))
+        if n3 then ks[#ks + 1] = n3 end
+      end
+      table.sort(ks)
+      for i = 1, #ks - M.PRE_REVERT_KEEP do
+        if g({ "update-ref", "-d", "refs/boggart/" .. row.id .. "/pre-reject-" .. ks[i] }) then pruned = pruned + 1 end
+      end
+    end
+    local res = { thread_id = row.id, to = to, target = target, paths = done_paths, hunks = done_hunks,
+      safety_ref = safety_ref, safety_sha = safety, pruned_refs = pruned }
+    emit("thread:rejected", res)
+    changed(ts().get(row.id))
+    return res
+  end
+  local r, c, w = run_verb(row.id, "reject", { on_done = opts.on_done }, work)
   return r, c, w
 end
 
