@@ -87,6 +87,61 @@ do
   -- auto mode is the person's choice of no asking; it is not an always
   eq((perm.decide("bash", { command = "echo x > " .. OUT .. "/f" }, { mode = "auto", tool_policy = {} })), "allow",
     "auto mode still runs bash unasked")
+
+  -- the text is read the way sh reads it (review of BMUX-243): each of these
+  -- wrote outside under an always when the check split on punctuation. Each
+  -- must ask, and, run for real under sh after an ask, nothing may land
+  -- outside before the ask is answered (it never is here).
+  os.execute(string.format("ln -s %q %q", OUT, W .. "/ou-link2"))
+  local tricks = {
+    { "echo x > \\.\\./\\.\\./outside/bs", "backslash-escaped climb" },
+    { "echo z > \\" .. OUT .. "/bs2", "backslash before an absolute path" },
+    { "touch {../..,.}/outside/brace", "brace expansion" },
+    { "touch {a,b}", "any brace expansion" },
+    { "cp in.txt ou?-link/glob", "glob in a directory name" },
+    { "cd ou[t]-link && touch globcd", "glob that matches a link pointing out" },
+    { "touch ou*", "a last-name glob that matches a link pointing out" },
+    { "ln -s \\.\\./\\.\\./outside up && touch up/viaup", "escaped link target" },
+    { "echo x > .''./.''./outside/q", "quotes joining a climb" },
+    { "echo x > .\"\"./.\"\"./outside/q2", "double quotes joining a climb" },
+    { "echo x > $'\\x2e\\x2e'/f", "$'...' quoting" },
+    { "echo x > ~root/f", "~user" },
+    { "echo x > ~-/f", "~- (the old directory)" },
+    { "rm -rf .*", "a dot glob reaches '..'" },
+    { "sh -c 'cd && touch f'", "a bare cd inside sh -c" },
+    { "bash -c \"echo x > \\\\.\\\\./f\"", "an escaped climb inside bash -c" },
+    { "sh <<EOF\ncd ..\ntouch f\nEOF", "a here-doc fed to sh" },
+    { "\\cd && touch f", "an escaped bare cd" },
+    { "if true; then cd; fi; touch f", "a bare cd after a keyword" },
+    { "echo x > 'unclosed", "an unclosed quote" },
+    { "X=~/f; echo > ../x", "a climb after an assignment" },
+  }
+  for _, c in ipairs(tricks) do
+    local v, why = perm.decide("bash", { command = c[1] }, st)
+    eq(v, "ask", "always: " .. c[2] .. " asks [" .. c[1] .. "]")
+    ck(v ~= "ask" or tostring(why):find("outside the workspace", 1, true) ~= nil,
+      "..." .. c[2] .. " says why (" .. tostring(why) .. ")")
+  end
+  -- and what stays inside still runs, read the same way
+  local fine = {
+    "touch *.txt", "ls sub/*", "echo '{\"a\":1}' > j.json", "find . -name '*.c' -exec wc -l {} \\;",
+    "git commit -m \"don't break\" -q", "[ -f in.txt ] && echo ok", "cat <<EOF > h.txt\nit's fine\nEOF",
+    "echo a\\ b > 'sp ace.txt'", "grep -E 'x$' in.txt", "cd sub && touch f", "awk '{print}' in.txt",
+    "echo x > in.txt # cd ../..",
+  }
+  for _, c in ipairs(fine) do
+    local v, why = perm.decide("bash", { command = c }, st)
+    eq(v, "allow", "always: an in-workspace command runs [" .. c .. "] (" .. tostring(why) .. ")")
+  end
+  -- every trick run for real: under the old reading these were allowed, so
+  -- prove the ones the check now asks about would in fact have escaped
+  local escaped = 0
+  for _, c in ipairs({ "echo x > \\.\\./\\.\\./outside/bs", "touch {../..,.}/outside/brace" }) do
+    os.execute("cd " .. string.format("%q", W) .. " && /bin/sh -c " .. string.format("%q", c) .. " 2>/dev/null")
+  end
+  if exists(OUT .. "/bs") then escaped = escaped + 1 end
+  if exists(OUT .. "/brace") then escaped = escaped + 1 end
+  eq(escaped, 2, "sh really does turn those two into outside writes (the cases are live, not theoretical)")
 end
 
 -- ---- BMUX-244: the guard judges a thread turn against its worktree ------------

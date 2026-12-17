@@ -84,7 +84,10 @@ local function script(climb)
     write("toolu_lnk2", "lnk2.txt", "kept\n"), { text = "lnk2 done" },                   -- 16, 17
   }))
 end
-script(CLIMB)
+-- the climb is spelled with backslash escapes (`\.\./`), which sh reads as
+-- `../`: the check must read it the same way (review of BMUX-243); the plain
+-- spelling is covered in tests/perm_holes.lua
+script((CLIMB:gsub("%.%./", "\\.\\./")))
 local srv = io.popen(string.format("python3 %q %q 150 %q",
   cwd .. "/tests/fixtures/http/messages_server.py", reqlog, root .. "/script.json"), "r")
 local mport = tonumber(srv:read("l"))

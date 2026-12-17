@@ -651,39 +651,320 @@ local function bash_base(st)
   return nil
 end
 
+-- ---- reading a command the way the shell does (BMUX-243) -------------------
+--
+-- Splitting the text on spaces and punctuation is not what sh does with it,
+-- and every difference is a way past the check: `\.\./x` is `../x` to sh,
+-- `.''./x` is `../x`, `{../..,.}/x` expands to `../../x`, and `ou[t]-link`
+-- matches a link the text never spells. So the command is lexed with sh's
+-- quoting rules (backslash, '...', "...", comments, operators, here-docs),
+-- each word keeps which of its characters were unquoted, and the things the
+-- text alone cannot settle -- a brace expansion, a glob in a directory name,
+-- `~user`, $'...' quoting -- are reported as unjudgeable, so they ask.
+
+local SH_OPS = { "<<<", "<<-", "&&", "||", ";;", "<<", ">>", ">&", "<&", "&>", ">|", "|&",
+                 ";", "&", "|", "<", ">", "(", ")" }
+
+-- sh_lex(text) -> tokens, heredoc bodies; or nil, why. A token is
+-- { op = "..." } or { w = value, m = mask } where mask has one character per
+-- byte of value: "u" when it was unquoted (so it can glob/expand), "q" when
+-- quoting or a backslash made it literal.
+local function sh_lex(s)
+  local toks, bodies, pending = {}, {}, {}
+  local i, n = 1, #s
+  local w, m, started = {}, {}, false
+  local want_delim = nil
+  local function finish()
+    if started then
+      local tok = { w = table.concat(w), m = table.concat(m) }
+      if want_delim then
+        pending[#pending + 1] = { delim = tok.w, strip = want_delim == "<<-" }
+        want_delim = nil
+      end
+      toks[#toks + 1] = tok
+    end
+    w, m, started = {}, {}, false
+  end
+  local function add(c, q) w[#w + 1] = c; m[#m + 1] = string.rep(q, #c); started = true end
+  local function read_bodies()
+    -- i sits just after an unquoted newline: the queued here-docs' bodies follow
+    for _, h in ipairs(pending) do
+      local lines = {}
+      while i <= n do
+        local e = s:find("\n", i, true) or (n + 1)
+        local line = s:sub(i, e - 1)
+        i = e + 1
+        local cmp = h.strip and line:gsub("^\t+", "") or line
+        if cmp == h.delim then break end
+        lines[#lines + 1] = line
+      end
+      bodies[#bodies + 1] = table.concat(lines, "\n")
+    end
+    pending = {}
+  end
+  while i <= n do
+    local c = s:sub(i, i)
+    if c == "\\" then
+      local d = s:sub(i + 1, i + 1)
+      if d == "\n" then i = i + 2
+      elseif d == "" then add("\\", "q"); i = i + 1
+      else add(d, "q"); i = i + 2 end
+    elseif c == "'" then
+      local e = s:find("'", i + 1, true)
+      if not e then return nil, "an unclosed quote" end
+      add(s:sub(i + 1, e - 1), "q"); started = true; i = e + 1
+    elseif c == '"' then
+      local j, buf = i + 1, {}
+      while true do
+        local d = s:sub(j, j)
+        if d == "" then return nil, "an unclosed quote" end
+        if d == '"' then break end
+        if d == "\\" then
+          local e = s:sub(j + 1, j + 1)
+          if e == "$" or e == "`" or e == '"' or e == "\\" then buf[#buf + 1] = e; j = j + 2
+          elseif e == "\n" then j = j + 2
+          else buf[#buf + 1] = "\\"; j = j + 1 end
+        else buf[#buf + 1] = d; j = j + 1 end
+      end
+      add(table.concat(buf), "q"); started = true; i = j + 1
+    elseif c == "$" and (s:sub(i + 1, i + 1) == "'" or s:sub(i + 1, i + 1) == '"') then
+      return nil, "$'...' quoting"
+    elseif c == " " or c == "\t" or c == "\r" then
+      finish(); i = i + 1
+    elseif c == "\n" then
+      finish(); toks[#toks + 1] = { op = "\n" }; i = i + 1
+      if #pending > 0 then read_bodies() end
+    elseif c == "#" and not started then
+      local e = s:find("\n", i, true)
+      i = e or (n + 1)
+    elseif c:find("[;&|<>()]") then
+      finish()
+      local op
+      for _, o in ipairs(SH_OPS) do
+        if s:sub(i, i + #o - 1) == o then op = o; break end
+      end
+      toks[#toks + 1] = { op = op }
+      i = i + #op
+      if op == "<<" or op == "<<-" then want_delim = op end
+    else
+      add(c, "u"); i = i + 1
+    end
+  end
+  finish()
+  if #pending > 0 then read_bodies() end
+  return toks, bodies
+end
+
+local CMD_SEP = { [";"] = true, ["&"] = true, ["&&"] = true, ["||"] = true, ["|"] = true,
+                  ["|&"] = true, ["("] = true, [")"] = true, ["\n"] = true, [";;"] = true }
+local CMD_KEEP = { ["if"] = true, ["then"] = true, ["else"] = true, ["elif"] = true, ["do"] = true,
+                   ["while"] = true, ["until"] = true, ["!"] = true, ["{"] = true, ["time"] = true,
+                   ["exec"] = true, ["command"] = true, ["builtin"] = true, ["nohup"] = true }
+local GLOB_MAX = 512
+
 -- bash_reach(command, st) -> nil when every path the command names is inside
 -- the workspace, else the word that is not (or why it cannot be judged).
+local reach_text
+local function reach_path(word, st, start)
+  if word == "" or M.BASH_DEVICES[word] or word:find("^/dev/fd/%d+$") then return nil end
+  local abs = word
+  if abs:sub(1, 1) ~= "/" and abs:sub(1, 1) ~= "~" and start then abs = start .. "/" .. abs end
+  local ws = st and st.workspace
+  -- without a thread's worktree the workspace is the cwd and the project's
+  -- roots, plus the directory bash starts in
+  if M.outside_workspace(abs, ws) and (ws or not start or M.outside_workspace(abs, start)) then
+    return word
+  end
+  return nil
+end
+
+-- glob_pattern(leaf, mask) -> a Lua pattern matching the names sh would
+-- match with this glob, or nil when it cannot say (then everything counts)
+local function glob_pattern(leaf, mk)
+  local out, p, n = { "^" }, 1, #leaf
+  while p <= n do
+    local c, u = leaf:sub(p, p), mk:sub(p, p) == "u"
+    if u and c == "*" then out[#out + 1] = ".*"; p = p + 1
+    elseif u and c == "?" then out[#out + 1] = "."; p = p + 1
+    elseif u and c == "[" then
+      local q, set = p + 1, { "[" }
+      if leaf:sub(q, q) == "!" or leaf:sub(q, q) == "^" then set[#set + 1] = "^"; q = q + 1 end
+      local first = true
+      while q <= n and (first or leaf:sub(q, q) ~= "]") do
+        local d = leaf:sub(q, q)
+        if d == "-" and not first and leaf:sub(q + 1, q + 1) ~= "]" then set[#set + 1] = "-"
+        elseif d:find("%w") then set[#set + 1] = d
+        else set[#set + 1] = "%" .. d end
+        first = false; q = q + 1
+      end
+      if q > n then return nil end      -- no closing ']': sh takes '[' literally; be safe
+      set[#set + 1] = "]"
+      out[#out + 1] = table.concat(set); p = q + 1
+    else
+      out[#out + 1] = c:find("%w") and c or ("%" .. c); p = p + 1
+    end
+  end
+  out[#out + 1] = "$"
+  local pat = table.concat(out)
+  if not pcall(string.find, "", pat) then return nil end
+  return pat
+end
+
+-- one piece of a word (the word, or a part of it split at '=' or ','), with
+-- its quoting mask: tilde, globs, then the path itself
+local function reach_part(v, mk, st, start)
+  if v == "" then return nil end
+  if v:sub(1, 1) == "-" then          -- an option glued to its value: -o/x, -I../inc
+    local rest = v:match("^%-+%a*(.*)$") or ""
+    mk = mk:sub(#v - #rest + 1); v = rest
+    if v == "" then return nil end
+  end
+  if v:sub(1, 1) == "~" and mk:sub(1, 1) == "u" and v ~= "~" and v:sub(2, 2) ~= "/" then
+    return v .. " (a ~ path the text does not settle)"
+  end
+  local globbed = false
+  for p = 1, #v do
+    if mk:sub(p, p) == "u" and v:sub(p, p):find("[*?%[]") then globbed = true; break end
+  end
+  if globbed and (v == "[" or v == "[[") then globbed = false end
+  if not globbed then return reach_path(v, st, start) end
+  -- a glob: allowed only in the last name, and only when nothing it could
+  -- match in that directory is outside (a link pointing out, or '..')
+  local slash = v:match("^.*()/")
+  local dir, leaf = ".", v
+  if slash then
+    for p = 1, slash do
+      if mk:sub(p, p) == "u" and v:sub(p, p):find("[*?%[]") then
+        return v .. " (a glob in a directory name)"
+      end
+    end
+    dir, leaf = v:sub(1, slash - 1), v:sub(slash + 1)
+    if dir == "" then dir = "/" end
+  end
+  local bad = reach_path(dir, st, start)
+  if bad then return v end
+  local absdir = dir
+  if absdir:sub(1, 1) == "~" then absdir = expand_home(absdir)
+  elseif absdir:sub(1, 1) ~= "/" and start then absdir = start .. "/" .. absdir end
+  local names = (sys and sys.listdir and sys.listdir(absdir)) or {}
+  if #names > GLOB_MAX then return v .. " (a glob over a large directory)" end
+  local lmask = slash and mk:sub(slash + 1) or mk
+  local pat = glob_pattern(leaf, lmask)
+  local cands = {}
+  for _, nm in ipairs(names) do
+    -- a name that fails to convert is matched against everything (superset)
+    if not pat or (nm:find(pat) and (nm:sub(1, 1) ~= "." or leaf:sub(1, 1) == ".")) then
+      cands[#cands + 1] = nm
+    end
+  end
+  if leaf:sub(1, 1) == "." or not pat then cands[#cands + 1] = ".." end
+  for _, nm in ipairs(cands) do
+    if reach_path(dir .. "/" .. nm, st, start) then return v .. " (matches " .. nm .. ")" end
+  end
+  return nil
+end
+
+local function reach_word(tok, st, start, depth)
+  local v, mk = tok.w, tok.m
+  if v == "" then return nil end
+  -- a brace expansion makes words the text does not spell: an unquoted
+  -- '{' ... '}' holding an unquoted ',' or '..' (anything else sh leaves be)
+  for p = 1, #v do
+    if mk:sub(p, p) == "u" and v:sub(p, p) == "{" then
+      local q = p + 1
+      while q <= #v and not (mk:sub(q, q) == "u" and v:sub(q, q) == "}") do q = q + 1 end
+      if q <= #v then
+        for r = p + 1, q - 1 do
+          local c, u = v:sub(r, r), mk:sub(r, r) == "u"
+          if u and (c == "," or (c == "." and v:sub(r + 1, r + 1) == "." and mk:sub(r + 1, r + 1) == "u")) then
+            return v .. " (a brace expansion)"
+          end
+        end
+      end
+    end
+  end
+  -- quoted text that is itself a command (sh -c '...', eval "...", a pipe
+  -- into sh) is read as one too
+  if mk:find("q", 1, true) and v:find("[%s;&|<>()'\"\\`{}*?%[~#]") then
+    local r = reach_text(v, st, depth + 1, true)
+    if r then return r end
+  end
+  local r = reach_part(v, mk, st, start)
+  if r then return r end
+  if v:find("[=,]") then
+    local p = 1
+    for piece, e in v:gmatch("([^=,]*)()") do
+      local r2 = reach_part(piece, mk:sub(p, e - 1), st, start)
+      if r2 then return r2 end
+      p = e + 1
+    end
+  end
+  return nil
+end
+
+-- the old reading, kept for nested text that is not a well-formed command
+-- (a commit message with an apostrophe): every quote and backslash both
+-- dropped and read as a space, every character taken as unquoted
+local function reach_loose(text, st, start)
+  for _, variant in ipairs({ (text:gsub("[\\'\"]", "")), (text:gsub("[\\'\"]", " ")) }) do
+    for word in variant:gsub("[;&|<>()=,]", " "):gmatch("%S+") do
+      local r = reach_part(word, string.rep("u", #word), st, start)
+      if r then return r end
+      if word:find("{.*[,.].*}") then return word .. " (a brace expansion)" end
+    end
+  end
+  return nil
+end
+
+reach_text = function(command, st, depth, nested)
+  if depth > 6 then return "a command nested too deeply to read" end
+  local start = bash_base(st)
+  local toks, bodies = sh_lex(command)
+  if not toks then
+    if nested then return reach_loose(command, st, start) end
+    return bodies
+  end
+  if os.getenv("CDPATH") and os.getenv("CDPATH") ~= "" then
+    for _, t in ipairs(toks) do
+      if t.w == "cd" or t.w == "pushd" then return "a cd under CDPATH" end
+    end
+  end
+  local at_cmd = true
+  for k, t in ipairs(toks) do
+    if t.op then
+      at_cmd = CMD_SEP[t.op] or false
+    else
+      if at_cmd and (t.w == "cd" or t.w == "pushd" or t.w == "popd") then
+        -- a cd with nowhere named goes home (or back): not a place the text names
+        local named = false
+        for j = k + 1, #toks do
+          local a = toks[j]
+          if a.op then break end
+          if a.w == "-" then named = false; break end
+          if a.w:sub(1, 1) ~= "-" then named = true end
+        end
+        if t.w == "popd" or not named then return "a cd to a directory the command does not name" end
+      end
+      -- an assignment or a keyword leaves the next word in command position
+      if at_cmd and not t.w:find("^[%w_]+=") and not CMD_KEEP[t.w] then at_cmd = false end
+      local r = reach_word(t, st, start, depth)
+      if r then return r end
+    end
+  end
+  -- a here-doc's body is input to the command, and a shell reads input as a
+  -- command (`sh <<EOF`): it is read the same way
+  for _, b in ipairs(bodies) do
+    local r = reach_text(b, st, depth + 1, true)
+    if r then return r end
+  end
+  return nil
+end
+
 function M.bash_reach(command, st)
   if type(command) ~= "string" then return "no command" end
   if command:find("`", 1, true) then return "a backtick substitution" end
   if command:find("%$[%w_{(@*#?!$-]") then return "a shell expansion ($...)" end
-  -- a cd with nowhere named goes home (or back): not a place the text names
-  local padded = " " .. command:gsub("[;&|()\n]", " ; ") .. " ; "
-  if padded:find("[%s;]cd%s+;") or padded:find("[%s;]pushd%s+;") or padded:find("[%s;]popd[%s;]")
-      or padded:find("[%s;]cd%s+%-%s") then
-    return "a cd to a directory the command does not name"
-  end
-  local words = command:gsub("[;&|<>()'\"=,]", " ")
-  local start = bash_base(st)
-  for w in words:gmatch("%S+") do
-    local word = w
-    -- an option glued to its value: -o/x, -I../inc
-    if word:sub(1, 1) == "-" then word = word:match("^%-+%a*(.*)$") or "" end
-    -- every word is judged as a path: a bare name can be a link that points
-    -- out (`echo x > link`, `cd link`); a word that is not a path resolves
-    -- under the workspace and costs one lstat
-    if word ~= "" and not M.BASH_DEVICES[word] and not word:find("^/dev/fd/%d+$") then
-      local abs = word
-      if abs:sub(1, 1) ~= "/" and abs:sub(1, 1) ~= "~" and start then abs = start .. "/" .. abs end
-      local ws = st and st.workspace
-      -- without a thread's worktree the workspace is the cwd and the
-      -- project's roots, plus the directory bash starts in
-      if M.outside_workspace(abs, ws) and (ws or not start or M.outside_workspace(abs, start)) then
-        return word
-      end
-    end
-  end
-  return nil
+  return reach_text(command, st, 0, false)
 end
 
 function M.guard(name, input, st)

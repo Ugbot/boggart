@@ -78,7 +78,18 @@ came from:
   - changes directory to a place the text does not name (a bare `cd`,
     `cd -`, `pushd`/`popd` without an argument);
   - holds an expansion that could hide a path: `$VAR`, `${...}`, `$(...)`,
-    or backticks.
+    backticks, `$'...'` quoting, or a `~user`, `~+` or `~-` prefix;
+  - holds a brace expansion (`{a,b}`, `{1..3}`), or a glob (`*`, `?`,
+    `[...]`) in a directory name. A glob in a word's last name is allowed
+    when nothing it matches in that directory is outside (no link pointing
+    out, and no `.*` that can match `..`);
+  - has an unclosed quote.
+
+  The words are read the way `sh` reads them, not split on punctuation:
+  backslashes and quotes are removed first, so `\.\./x` and `.''./x` are
+  judged as `../x`, and `#` comments are skipped. Quoted text is read again
+  as a command (`sh -c '...'`, `eval '...'`, `echo '...' | sh`), and so is a
+  here-document's body (`sh <<EOF`).
 
   For a thread turn the workspace is the thread's worktree; for any other
   job it is the serve's directory, the project's roots and the directory
