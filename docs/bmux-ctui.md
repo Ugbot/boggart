@@ -167,6 +167,9 @@ ask.
 | `X` | Clean up the thread if it has landed (worktree and branch removed, refs kept at `refs/boggart/archive/<id>`), `y` to confirm; an unlanded thread is refused |
 | `G` | GC: clean up every landed thread and old job worktree, `y` to confirm |
 | `R` | Outside the turn list: reconnect the thread feed and refetch the list |
+| `v` | Turn pane: cycle the tool calls shown, show all / hide successful (a bash call that exited non-zero is not a success; running calls stay) / hide tool calls (BMUX-223) |
+| `[` / `]` | Turn pane: select the previous / next tool call |
+| `e` | Turn pane: expand or collapse the selected tool call: its input, its exit code and the output it streamed while it ran (`tool:output` events; the last 200 lines), else the result |
 | Escape / `q` | Close Threads (narrow: back to the list first) |
 
 The confirmation is the person's yes: commit, push and PR go out with

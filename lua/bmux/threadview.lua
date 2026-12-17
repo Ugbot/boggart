@@ -327,11 +327,87 @@ local function summary(input)
   local v = input.path or input.file_path or input.command or input.pattern or input.url
   return v and clean(tostring(v)):sub(1, 200) or ""
 end
-function M.turn_lines(log)
+-- The tool-call filter (BMUX-223): every call, the calls that did not
+-- succeed (and those still running), or none.
+M.TOOL_FILTERS = { "all", "hide_ok", "hide_tools" }
+M.TOOL_FILTER_TEXT = { all = "show all", hide_ok = "hide successful", hide_tools = "hide tool calls" }
+M.EXPAND_LINES = 200
+
+local function pretty_input(input)
+  if type(input) ~= "table" then return {} end
+  local keys = {}
+  for k in pairs(input) do keys[#keys + 1] = tostring(k) end
+  table.sort(keys)
+  local out = {}
+  for _, k in ipairs(keys) do
+    local v = input[k]
+    if v == nil then v = input[tonumber(k)] end
+    local text = type(v) == "string" and v or (function()
+      local ok, s = pcall(require("json").encode, v); return ok and s or tostring(v)
+    end)()
+    local first = true
+    for piece in (tostring(text) .. "\n"):gmatch("(.-)\n") do
+      out[#out + 1] = (first and (k .. ": ") or (string.rep(" ", #k + 2))) .. piece
+      first = false
+    end
+  end
+  return out
+end
+
+-- one tool call's lines: the header, its result line, and when expanded its
+-- input, exit code and output (streamed while it ran, else the result preview)
+local function tool_block(t, opts, push)
+  local sel = opts.selected ~= nil and opts.selected == t.key
+  local mark = sel and "> " or "  "
+  push(mark .. "tool " .. tostring(t.name or "?") .. " " .. summary(t.input)
+    .. (t.done and "" or "  (running)"), "tool", t.key)
+  if t.refused then push("    refused: " .. t.refused:gsub("\n", " "):sub(1, 160), "error", t.key) end
+  if t.done then
+    push("    " .. (t.ok == false and "error " or "ok ") .. (t.exit ~= nil and ("[exit " .. t.exit .. "] ") or "")
+      .. tostring(t.preview or ""):gsub("\n", " "):sub(1, 160), t.ok == false and "error" or "tool", t.key)
+  end
+  if not (opts.expanded and opts.expanded[t.key]) then return end
+  push("    -- input", "meta", t.key)
+  for _, l in ipairs(pretty_input(t.input)) do push("      " .. l, "ctx", t.key) end
+  if t.exit ~= nil then push("    -- exit code " .. t.exit, t.exit == 0 and "meta" or "error", t.key) end
+  local text = #t.output > 0 and table.concat(t.output) or t.preview
+  push("    -- " .. (#t.output > 0 and "output" or "result"), "meta", t.key)
+  local lines = {}
+  for piece in (clean((tostring(text or ""):gsub("\r\n", "\n"):gsub("\r", "\n"))) .. "\n"):gmatch("(.-)\n") do
+    lines[#lines + 1] = piece
+  end
+  if lines[#lines] == "" then lines[#lines] = nil end
+  local from = math.max(1, #lines - M.EXPAND_LINES + 1)
+  if from > 1 then push("      (" .. (from - 1) .. " earlier lines not shown)", "meta", t.key) end
+  for i = from, #lines do push("      " .. lines[i], "ctx", t.key) end
+end
+
+-- tool_keys(lines) -> the tool calls in a turn pane, in order: what [ and ]
+-- step through (BMUX-223)
+function M.tool_keys(lines)
+  local keys, seen = {}, {}
+  for i, l in ipairs(lines or {}) do
+    if l.tool and not seen[l.tool] then seen[l.tool] = true; keys[#keys + 1] = { key = l.tool, line = i } end
+  end
+  return keys
+end
+
+-- turn_lines(log, opts) -> lines. opts = {filter = "all"|"hide_ok"|"hide_tools",
+-- expanded = {[key] = true}, selected = key}: the tool-call filter and the
+-- calls shown expanded (BMUX-223). A line of a tool call carries tool = key.
+function M.turn_lines(log, opts)
+  opts = type(opts) == "table" and opts or {}
+  local filter = opts.filter or "all"
   local out, para = {}, nil
   local function push(text, kind)
     para = nil
     for piece in (clean(text) .. "\n"):gmatch("(.-)\n") do out[#out + 1] = { text = piece, kind = kind } end
+  end
+  local tools, open, nth = {}, nil, 0
+  local function tool_of(d)
+    local id = d.invocation_id
+    if id ~= nil and tools[tostring(id)] then return tools[tostring(id)] end
+    return open
   end
   for _, e in ipairs(type(log) == "table" and log or {}) do
     local name, d = e.event, type(e.data) == "table" and e.data or {}
@@ -349,10 +425,31 @@ function M.turn_lines(log)
     elseif name == "thread:turn_end" then
       local t = type(d.turn) == "table" and d.turn or {}
       push("-- turn " .. tostring(t.state or "ended") .. (t.error and (": " .. tostring(t.error)) or ""), "meta")
-    elseif name == "tool:before" then push("  tool " .. tostring(d.name or "?") .. " " .. summary(d.input), "tool")
+    elseif name == "tool:before" then
+      nth = nth + 1
+      local key = d.invocation_id ~= nil and tostring(d.invocation_id) or ("#" .. nth)
+      local t = { key = key, name = d.name, input = d.input, output = {}, bytes = 0 }
+      tools[key] = t; open = t
+      para = nil; out[#out + 1] = { tool_block = t }
+    elseif name == "tool:output" and type(d.text) == "string" then
+      local t = open
+      if t and not t.done and t.bytes < 256 * 1024 then t.output[#t.output + 1] = d.text; t.bytes = t.bytes + #d.text end
     elseif name == "tool:result" then
-      push("    " .. (d.ok == false and "error " or "ok ") .. tostring(d.preview or ""):gsub("\n", " "):sub(1, 160), d.ok == false and "error" or "tool")
-    elseif name == "tool:refused" then push("    refused: " .. tostring(d.reason or ""):gsub("\n", " "):sub(1, 160), "error")
+      local t = tool_of(d)
+      if t and not t.done then
+        t.exit = math.tointeger(num(d.exit_code))
+        -- a command that exited non-zero did not succeed, whatever the tool says
+        t.done, t.ok, t.preview = true, d.ok ~= false and (t.exit == nil or t.exit == 0), tostring(d.preview or "")
+        if open == t then open = nil end
+      else
+        push("    " .. (d.ok == false and "error " or "ok ") .. tostring(d.preview or ""):gsub("\n", " "):sub(1, 160), d.ok == false and "error" or "tool")
+      end
+    elseif name == "tool:refused" then
+      local t = open
+      if t and not t.done and t.name == d.name then
+        t.done, t.ok, t.refused, t.preview = true, false, tostring(d.reason or ""), "refused"
+        open = nil
+      else push("    refused: " .. tostring(d.reason or ""):gsub("\n", " "):sub(1, 160), "error") end
     elseif name == "permission:ask" then
       push("! approval needed: " .. tostring(d.tool or "?") .. " " .. tostring(d.summary or summary(d.input)) .. "  (a approve, r deny)", "ask")
     elseif name == "permission:resolved" then
@@ -406,15 +503,21 @@ function M.turn_lines(log)
       push("-- reverted to turn " .. tostring(d.turn or "?") .. " (" .. tostring(d.messages or 0) .. " messages kept)", "git")
     end
   end
-  return out
+  -- the tool calls, now that each one's outcome is known: filtered, expanded
+  local final = {}
+  local function emit(text, kind, key)
+    for piece in (clean(text) .. "\n"):gmatch("(.-)\n") do final[#final + 1] = { text = piece, kind = kind, tool = key } end
+  end
+  for _, l in ipairs(out) do
+    local t = l.tool_block
+    if not t then final[#final + 1] = l
+    elseif filter == "hide_tools" then -- leave it out
+    elseif filter == "hide_ok" and t.done and t.ok then -- a success: left out
+    else tool_block(t, opts, emit) end
+  end
+  return final
 end
 
--- history_lines(history, turns) -> {{text, kind}}
--- A thread's stored transcript (GET /threads/:id/history: items, newest last)
--- in the turn pane's line kinds, for a thread with no live turn in this
--- client: after a restart of serve or bmux the live feed starts empty
--- (BMUX-234). `turns` (recent_turns from GET /threads/:id) adds the last
--- turn's state at the end.
 -- history_trim(h, log) -> h, trimmed
 -- BMUX-238 (4): the stored history is fetched when this client has seen no
 -- turn of a thread. A prompt sent while that request is in flight starts a
@@ -464,11 +567,21 @@ function M.history_trim(h, log)
   return out, true
 end
 
-function M.history_lines(h, turns)
+-- history_lines(history, turns, opts) -> {{text, kind}}
+-- A thread's stored transcript (GET /threads/:id/history: items, newest last)
+-- in the turn pane's line kinds, for a thread with no live turn in this
+-- client: after a restart of serve or bmux the live feed starts empty
+-- (BMUX-234). `turns` (recent_turns from GET /threads/:id) adds the last
+-- turn's state at the end.
+function M.history_lines(h, turns, opts)
+  opts = type(opts) == "table" and opts or {}
+  local filter = opts.filter or "all"
   local out = {}
-  local function push(text, kind)
-    for piece in (clean(text) .. "\n"):gmatch("(.-)\n") do out[#out + 1] = { text = piece, kind = kind } end
+  local function push(text, kind, key)
+    for piece in (clean(text) .. "\n"):gmatch("(.-)\n") do out[#out + 1] = { text = piece, kind = kind, tool = key } end
   end
+  -- a stored tool call and its result are one block, like a live one
+  local pending, blocks = {}, {}
   h = type(h) == "table" and h or {}
   local items = type(h.items) == "table" and h.items or {}
   if #items == 0 then return out end
@@ -479,12 +592,35 @@ function M.history_lines(h, turns)
     local k = it.kind
     if k == "user" then push("> " .. tostring(it.text or ""), "prompt")
     elseif k == "text" then push(tostring(it.text or ""), "text")
-    elseif k == "tool" then push("  tool " .. tostring(it.name or "?") .. " " .. summary(it.input), "tool")
+    elseif k == "tool" then
+      local t = { key = "h" .. (#blocks + 1), name = it.name, input = it.input, output = {} }
+      blocks[#blocks + 1] = t; pending[#pending + 1] = t
+      out[#out + 1] = { tool_block = t }
     elseif k == "tool_result" then
-      push("    " .. (it.ok == false and "error " or "ok ") .. tostring(it.preview or ""):gsub("\n", " "):sub(1, 160),
-        it.ok == false and "error" or "tool")
+      local t = table.remove(pending, 1)
+      if t then
+        t.preview = tostring(it.preview or "")
+        t.exit = math.tointeger(tonumber(t.preview:match("^%[exit=(%-?%d+)") or ""))
+        t.done, t.ok = true, it.ok ~= false and (t.exit == nil or t.exit == 0)
+      else
+        push("    " .. (it.ok == false and "error " or "ok ") .. tostring(it.preview or ""):gsub("\n", " "):sub(1, 160),
+          it.ok == false and "error" or "tool")
+      end
     end
   end
+  local final = {}
+  for _, l in ipairs(out) do
+    local t = l.tool_block
+    if not t then final[#final + 1] = l
+    elseif filter == "hide_tools" or (filter == "hide_ok" and t.done and t.ok) then -- left out
+    else
+      t.done = true -- a stored call ran to its end, whatever the transcript kept
+      tool_block(t, opts, function(text, kind, key)
+        for piece in (clean(text) .. "\n"):gmatch("(.-)\n") do final[#final + 1] = { text = piece, kind = kind, tool = key } end
+      end)
+    end
+  end
+  out = final
   local last = type(turns) == "table" and turns[#turns]
   if type(last) == "table" and last.state then
     push("-- turn " .. tostring(last.state) .. (str(last.error) and (": " .. last.error) or ""), "meta")

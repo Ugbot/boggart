@@ -104,6 +104,7 @@ static struct {
     int              escape_waiting, escape_expired;
     int              attached;
     int              saved_infl;  /* infd's O_NONBLOCK state before we attached  */
+    int              title_pushed; /* tc_title saved the terminal's title (XTWINOPS 22) */
 } T;
 
 /* =====================================================================
@@ -155,6 +156,8 @@ static void restore_tty(void) {
         raw_str(SEQ_PASTE_OFF);
         raw_str(SEQ_CUR_SHOW);
         raw_str(SEQ_ALT_OFF);
+        /* give back the title tc_title replaced */
+        if (T.title_pushed) { raw_str("\x1b[23;0t"); T.title_pushed = 0; }
     }
     if (T.raw_active) {
         tcsetattr(T.infd, TCSANOW, &T.orig);
@@ -1189,6 +1192,25 @@ int tc_init(void) {
  * selection. restore_tty always sends MOUSE_OFF, so a crash can't leave it on. */
 void tc_mouse(int on) {
     if (T.tty_out) raw_str(on ? SEQ_MOUSE_ON : SEQ_MOUSE_OFF);
+}
+
+/* Set the window/tab title (OSC 2). The first call saves the terminal's own
+ * title (XTWINOPS 22) and restore_tty gives it back (23). Control bytes, C1
+ * as UTF-8 and anything past 256 bytes never reach the terminal. */
+void tc_title(const char *s, size_t n) {
+    char buf[8 + 256];
+    size_t o = 0;
+    if (!T.tty_out) return;
+    if (!T.title_pushed) { raw_str("\x1b[22;0t"); T.title_pushed = 1; }
+    memcpy(buf, "\x1b]2;", 4); o = 4;
+    for (size_t i = 0; i < n && o < 4 + 256; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x20 || c == 0x7f) continue;
+        if (c == 0xc2 && i + 1 < n && (unsigned char)s[i + 1] >= 0x80 && (unsigned char)s[i + 1] <= 0x9f) { i++; continue; }
+        buf[o++] = (char)c;
+    }
+    buf[o++] = '\x07';
+    raw_write(buf, o);
 }
 
 void tc_shutdown(void) {

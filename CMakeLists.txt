@@ -1040,6 +1040,9 @@ set_tests_properties(serve_persist PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_
 # 'SKIP <step>: blocked by <ticket>'. scripts/demo-t3-loop.sh runs the same file.
 add_test(NAME t3_loop_e2e COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/t3_loop_e2e BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/t3_loop_e2e.lua)
 set_tests_properties(t3_loop_e2e PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 180)
+# ctui_title: the real cTUI's tab title says Working / Needs approval (BMUX-223)
+add_test(NAME ctui_title COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/ctui_title $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/ctui_title.lua)
+set_tests_properties(ctui_title PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
 # Graph memory: these two run the binary again (the export helper, a headless
 # run that must stop on an uninstalled memory backend), so they get its path.
 foreach(suite ctxgraph_export ctxgraph_memory)
@@ -1837,9 +1840,10 @@ if(NOT WIN32)
   # spawn_foreign_ask: in smart mode an edit-capable foreign spawn parks an
   # approval first; deny runs nothing, allow runs it with no allow list
   # usage_route: GET /usage and /usage over a seeded store and a live turn (BMUX-212)
+  # thread_tool_output: a thread bash call streams tool:output and reports its exit code (BMUX-223)
   foreach(_tfs thread_from_pr thread_from_issue thread_from_ticket serve_thread_children spawn_worktree
           thread_resume serve_drain serve_pair mcp_serve connect thread_move service_cli spawn_foreign_backend
-          spawn_foreign_ask usage_route)
+          spawn_foreign_ask usage_route thread_tool_output)
     add_test(NAME ${_tfs}
       COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
         BOGGART_TEST_BIN=$<TARGET_FILE:boggart>

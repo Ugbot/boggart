@@ -1165,6 +1165,9 @@ function UI:input(e)
     self:diff_step(row, (e.char == '>' or e.char == '.') and 1 or -1); return
   end
   if e.key == 'tab' then self:next_pane(); return end
+  if self.pane == 'turn' and e.char == 'v' then self:cycle_tool_filter(); return end
+  if self.pane == 'turn' and row and (e.char == '[' or e.char == ']') then self:select_tool(row, e.char == ']' and 1 or -1); return end
+  if self.pane == 'turn' and row and e.char == 'e' then self:toggle_tool(row); return end
   if e.char == 't' then self:show_turns(); if row then self:load_turns(row.id) end; return end
   if self.pane == 'turns' and row and (e.char == '[' or e.char == ']') then self:move_turn(row, e.char == ']' and 1 or -1); return end
   if e.char == 'd' then self:show_diff(); if row then self:load_diff(row.id) end; return end
@@ -1232,6 +1235,44 @@ function UI:draw_editor(tc, w, h)
   if h > 4 then label(tc, 0, h - 2, 'Enter submits | Escape cancels', w, COLORS.meta) end
 end
 
+-- per thread: which tool call is selected and which are expanded (BMUX-223)
+function UI:tool_view(id)
+  self.tool_views = self.tool_views or {}
+  local tv = self.tool_views[id]
+  if not tv then tv = { expanded = {} }; self.tool_views[id] = tv end
+  return tv
+end
+function UI:cycle_tool_filter()
+  local cur = self.tool_filter or 'all'
+  for i, f in ipairs(View.TOOL_FILTERS) do
+    if f == cur then self.tool_filter = View.TOOL_FILTERS[i % #View.TOOL_FILTERS + 1]; break end
+  end
+  self:note('Tool calls: ' .. View.TOOL_FILTER_TEXT[self.tool_filter])
+end
+-- [ and ] select the previous or next tool call in the turn pane and bring it
+-- into view; e expands or collapses the selected one
+function UI:select_tool(row, step)
+  local lines = self:pane_lines(row)
+  local keys = View.tool_keys(lines)
+  if #keys == 0 then self:note('No tool calls shown'); return end
+  local tv = self:tool_view(row.id)
+  local at
+  for i, k in ipairs(keys) do if k.key == tv.selected then at = i end end
+  if not at then at = step > 0 and 1 or #keys else at = math.max(1, math.min(#keys, at + step)) end
+  tv.selected = keys[at].key
+  -- the turn pane counts its scroll back from the end
+  local height = math.max(1, (self.pane_height or 10))
+  local line = keys[at].line
+  local back = #lines - line - math.floor(height / 2)
+  self.scroll[row.id .. ':turn'] = math.max(0, back)
+end
+function UI:toggle_tool(row)
+  local tv = self:tool_view(row.id)
+  if not tv.selected then self:select_tool(row, -1) end
+  if not tv.selected then return end
+  tv.expanded[tv.selected] = not tv.expanded[tv.selected] or nil
+end
+
 function UI:pane_lines(row)
   if not row then return {} end
   if self.pane == 'diff' then
@@ -1247,7 +1288,10 @@ function UI:pane_lines(row)
     return View.turn_list_lines(t.list, t.cursor)
   end
   local log = self.logs[row.id]
-  local lines = View.turn_lines(log)
+  -- the tool-call filter and the expanded calls (BMUX-223)
+  local tv = self:tool_view(row.id)
+  local opts = { filter = self.tool_filter or 'all', expanded = tv.expanded, selected = tv.selected }
+  local lines = View.turn_lines(log, opts)
   local hs = self.histories[row.id]
   if not hs and not saw_turn(log) then self:load_history(row.id); hs = self.histories[row.id] end
   if hs then
@@ -1258,13 +1302,14 @@ function UI:pane_lines(row)
       -- the log grows, since a turn_start may arrive after the history did
       if hs.lines_for ~= #(log or {}) or not hs.lines then
         local h, trimmed = View.history_trim(hs.history, log)
-        hs.lines = View.history_lines(h, not trimmed and hs.turns or nil)
+        hs.view_h, hs.view_turns = h, not trimmed and hs.turns or nil
+        hs.lines = View.history_lines(hs.view_h, hs.view_turns)
         hs.lines_for = #(log or {})
       end
     end
     if hs and not hs.loading and hs.lines and #hs.lines > 0 then
       local all = {}
-      for _, l in ipairs(hs.lines) do all[#all + 1] = l end
+      for _, l in ipairs(View.history_lines(hs.view_h or hs.history, hs.view_h and hs.view_turns or hs.turns, opts)) do all[#all + 1] = l end
       for _, l in ipairs(lines) do all[#all + 1] = l end
       lines = all
     end
@@ -1284,7 +1329,7 @@ function UI:draw(tc, w, h)
   label(tc, 0, h - 1, self.confirm and self.confirm.text or self.message
     or (self.pane == 'turns' and '[ ] pick a turn | Enter/d its diff | R revert to it | Tab turn | j/k thread | q close'
     or self.pane == 'diff' and 'm mode (' .. self.dmode .. ') | < > step turn/commit | [ ] file | / find | Tab turns | j/k thread | q close'
-    or 'j/k select | / filter | Enter turn | Tab diff | t turns | p prompt | L plan | m mode | a/r approve/deny | ? answer | I inbox | c commit | P push | o PR | X clean up | n new | q close'), w, COLORS.ask)
+    or ('j/k select | / filter | Enter turn | v tools: ' .. View.TOOL_FILTER_TEXT[self.tool_filter or 'all'] .. ' | [ ] tool | e expand | Tab diff | t turns | p prompt | L plan | m mode | a/r approve/deny | ? answer | I inbox | c commit | P push | o PR | X clean up | n new | q close')), w, COLORS.ask)
   if self.editor then self:draw_editor(tc, w, h); return end
   if self.inbox_open then tc.clear(); self:draw_inbox(tc, w, h); return end
   if self.picker then tc.clear(); self:draw_picker(tc, w, h); return end
@@ -1340,6 +1385,7 @@ function UI:draw(tc, w, h)
   label(tc, px + 1, body_top, tabs, pw - 1, '93ddfa', nil, { bold = true })
   local lines = self:pane_lines(row)
   local top, height = body_top + 1, body_bottom - body_top
+  self.pane_height = height
   local key = row.id .. ':' .. self.pane
   local first
   if self.pane == 'turn' then

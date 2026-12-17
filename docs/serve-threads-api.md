@@ -1326,7 +1326,9 @@ is running.
   `turn:error`
 - tools: `tool:before`, `tool:authorize`, `tool:after`, `tool:result`,
   `tool:refused`, plus `file:write` and `file:edit` while the thread's turn is
-  running
+  running; `tool:output` `{name, text}` carries a running bash call's output
+  (batched a few times a second, at most 64 KB a call) and a bash
+  `tool:result` carries `exit_code` (BMUX-223)
 - approvals: `permission:ask`, `permission:resolved`,
   `thread:approval_decided`, `thread:approval_expired`
 - modes, plans, questions: `thread:mode`, `thread:plan`, `question:asked`,

@@ -215,6 +215,8 @@ local function on_read(self)
     end
     self.chunks[#self.chunks + 1] = take
     self.nbytes = self.nbytes + #take
+    -- a watcher of the live output (the bash tool's tool:output); never fatal
+    if self.on_chunk then pcall(self.on_chunk, take) end
   end
 end
 
@@ -285,6 +287,7 @@ function M.start(cmd, timeout_sec)
     chunks = {}, nbytes = 0, done = false, code = nil, eofs = 0, spooled = 0,
     timed_out = false, truncated = false, killed = false, cleaned = false,
     grace_s = tonumber(spec.grace_s) or 1,
+    on_chunk = type(spec.on_chunk) == "function" and spec.on_chunk or nil,
   }, Proc)
 
   if spec.out_path then

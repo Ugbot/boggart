@@ -134,6 +134,7 @@ void tc_shutdown(void);
 /* Enable/disable mouse tracking. Off by default (so terminal text selection
  * works); enable for wheel-scroll events. Always reset off at shutdown. */
 void tc_mouse(int on);
+void tc_title(const char *s, size_t n);
 
 /* ---- geometry ----------------------------------------------------------- */
 

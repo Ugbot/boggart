@@ -404,6 +404,9 @@ draw_impl = function(st)
     for i, ln in ipairs(hr) do blit(0, top + i - 1, ln, w) end
   end
 
+  -- the tab title says Working / Needs approval (BMUX-223); sent on change only
+  local want = require("tui.title").text(st)
+  if want ~= st.title_shown and tc.title then tc.title(want); st.title_shown = want end
   tc.flush()
   if SNAP and tc.snapshot then
     local f = io.open(SNAP, "w")

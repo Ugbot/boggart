@@ -242,6 +242,40 @@ function M.bash_dir()
   return nil
 end
 
+-- The live output of a bash call, as tool:output events (BMUX-223): for a
+-- watcher (a thread's turn pane) to show while the command runs. Batched to a
+-- few events a second and capped per call; the tool result still carries the
+-- output the model sees. Control bytes are the reader's to strip.
+M.OUTPUT_STREAM_MAX = 64 * 1024
+M.OUTPUT_STREAM_MS = 150
+function M.bash_spec(cmd, timeout)
+  if not events.any("tool:output") then return cmd, function() end end
+  local uv = require("uv")
+  local sid = events.session_id()
+  local pending, sent, last, capped = {}, 0, 0, false
+  local function flush()
+    if #pending == 0 then return end
+    local text = table.concat(pending); pending = {}
+    pcall(events.emit, "tool:output", { session = sid, name = "bash", text = text })
+    last = uv.now()
+  end
+  local spec = { cmd = cmd, timeout_s = timeout }
+  spec.on_chunk = function(chunk)
+    if capped then return end
+    if sent + #chunk > M.OUTPUT_STREAM_MAX then
+      chunk = chunk:sub(1, M.OUTPUT_STREAM_MAX - sent)
+      capped = true
+    end
+    sent = sent + #chunk
+    pending[#pending + 1] = chunk
+    if capped then pending[#pending + 1] = "\n[live output capped; the result has the rest]\n" end
+    if capped or uv.now() - last >= M.OUTPUT_STREAM_MS then flush() end
+  end
+  -- the caller flushes what is still pending when the command ends, so it
+  -- goes out before tool:result
+  return spec, flush
+end
+
 local function tool_bash(a)
   if type(a.command) ~= "string" then return M.err(M.ERR.validation, "bash requires 'command'") end
   local timeout = tonumber(a.timeout_sec) or 120
@@ -262,7 +296,9 @@ local function tool_bash(a)
   if root and root ~= "" and sys.stat(root) == "dir" and root ~= sys.cwd() then
     cmd = "cd " .. string.format("%q", root) .. " && " .. cmd
   end
-  local r = require("proc").run(cmd, timeout)
+  local spec, flush = M.bash_spec(cmd, timeout)
+  local r = require("proc").run(spec, timeout)
+  flush()
   local out = r.out or ""
   local shaped = util.shape_result(out, { max_bytes = 6000, head_lines = 100 })
   local status = string.format("[exit=%d%s]", r.code, r.timed_out and " TIMED OUT" or "")

@@ -707,7 +707,9 @@ function M.call(context, name, args, options)
   if observed and (options.registry==nil or options.registry==loaded_tools) and events.any('tool:result') then
     observed, observation_error = pcall(events.emit,'tool:result',function()
       local preview,bytes,truncated=result_preview(result,err)
-      return {session=session_id,invocation_id=id,name=name,ok=err==nil,preview=preview,bytes=bytes,truncated=truncated}
+      -- bash results start [exit=N]: the exit code on its own (BMUX-223)
+      local exit_code=name=='bash' and type(result)=='string' and tonumber(result:match('^%[exit=(%-?%d+)')) or nil
+      return {session=session_id,invocation_id=id,name=name,ok=err==nil,preview=preview,bytes=bytes,truncated=truncated,exit_code=exit_code}
     end)
   end
   debug.sethook()

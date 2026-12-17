@@ -198,6 +198,14 @@ static int l_mouse(lua_State *L) {
   return 0;
 }
 
+/* tc.title(text): the window/tab title (BMUX-223) */
+static int l_title(lua_State *L) {
+  size_t n;
+  const char *s = luaL_checklstring(L, 1, &n);
+  tc_title(s, n);
+  return 0;
+}
+
 /* tc.size() -> w, h */
 static int l_size(lua_State *L) {
   int w = 0, h = 0;
@@ -382,6 +390,7 @@ static const luaL_Reg tc_lib[] = {
   {"init",     l_init},
   {"shutdown", l_shutdown},
   {"mouse",    l_mouse},
+  {"title",    l_title},
   {"snapshot", l_snapshot},
   {"size",     l_size},
   {"request_resize", l_request_resize},
