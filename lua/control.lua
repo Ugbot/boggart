@@ -559,7 +559,7 @@ function M.start(opts)
   if opts.session then M.journal=require('bmux.journal').new(M,opts.session)end
   M.starting=false
   M.cancelled, M.running_job = {}, nil
-  require("threadapi").start()
+  require("threadapi").start({ auto_cleanup = opts.auto_cleanup })
   install_bridge()
   require("approvals").start()
   -- A generated TCP token is the only key to this listener: write it where a

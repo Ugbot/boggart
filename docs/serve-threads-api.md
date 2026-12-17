@@ -47,7 +47,7 @@ breaking change gets a new version string, documented here.
 | 404 | `not_found` | no such thread, turn, ask, operation, repo or project |
 | 409 | `turn_active` | the thread already has a queued or running turn |
 | 409 | `no_active_turn` | cancel with nothing to cancel |
-| 409 | `busy` | a commit or push is already running for the thread; for revert, the thread's row is `running` (a turn here or elsewhere, or a run job) |
+| 409 | `busy` | a commit, push or cleanup (gc's and the auto pass's included) is already running for the thread; for revert, the thread's row is `running` (a turn here or elsewhere, or a run job) |
 | 409 | `leased` | revert of a thread whose lease another live process holds |
 | 409 | `conflict` | the thread is archived or removed, its worktree is gone, nothing to commit |
 | 409 | `dirty` | DELETE on a worktree with uncommitted changes (no `?discard=1`) |
@@ -597,7 +597,17 @@ same path as `POST /threads/:id/cleanup`, with the same refusals: a dirty,
 busy, bound or moved thread is kept. It does nothing else gc does (no job
 worktrees, no ref collapsing, no orphans). `GET /threads/auto_cleanup` shows
 the setting and the last pass's report; a cleaned thread sends
-`thread:cleaned {auto: true}`.
+`thread:cleaned {auto: true}`. The timer runs in `boggart serve` only, not in
+the in-process serve of a `boggart thread` command.
+
+**Nothing starts in a thread while it is removed.** gc and the auto pass take
+the thread for the length of each removal: it shows `op: {kind: "cleanup"}`,
+and a prompt, a resumed turn or an op on it answers `409 busy` until the
+removal ends (`POST /threads/:id/cleanup` holds it the same way, as an op).
+The removal also holds the thread's lease, so a run job in another process
+cannot take it meanwhile. The branch head is judged again just before the
+branch is deleted with `git branch -D`, which refuses a branch that is checked
+out in any worktree, so a user's own checkout of it is never broken.
 
 ### Worktree bootstrap (BMUX-152)
 

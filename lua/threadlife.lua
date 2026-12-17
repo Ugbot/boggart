@@ -255,7 +255,9 @@ local function orphans(live_cwds)
 end
 
 -- gc{older_than_days=7, dry_run, gh, fetch, discard, orphans, busy, bound,
---    landed_only} -> report
+--    claim, landed_only} -> report
+-- claim(id) -> release | nil: the serve takes the thread for the length of
+-- each removal (no turn or op can start in it meanwhile); nil keeps it.
 -- Every managed thread that is not removed:
 --   bound to this process (bound(id,row)
 --   is true: the serve's current thread
@@ -291,6 +293,20 @@ function M.gc(opts)
   local me = opts.pid or uv.os_getpid()
   -- fetch each repository once per pass, not once per thread
   local fetched = {}
+  -- claimed(id, fn): run a removal with the thread taken (opts.claim, the
+  -- serve's op slot), so no turn or op can start in it while the removal
+  -- yields on git. Refused when the serve has a turn or op in it by now.
+  local function claimed(id, fn)
+    if not opts.claim then return fn() end
+    local release = opts.claim(id)
+    if not release then
+      return nil, "in_use", "a turn or op started in this serve while gc was checking it"
+    end
+    local okf, a, b, c = pcall(fn)
+    release()
+    if not okf then error(a, 0) end
+    return a, b, c
+  end
   local function judge(row)
     local o = setmetatable({ fetch = opts.fetch and not fetched[row.repo] or false }, { __index = opts })
     if opts.fetch and row.repo then fetched[row.repo] = true end
@@ -304,7 +320,9 @@ function M.gc(opts)
         and sha_of(row.repo, "refs/heads/" .. row.branch) then
       -- removed earlier with its branch kept; once that branch lands it goes too
       local l = judge(row)
-      local new = l.landed and M.cleanup(row.id, { dry_run = dry, pid = me, landed_result = l })
+      local new = l.landed and claimed(row.id, function()
+        return M.cleanup(row.id, { dry_run = dry, pid = me, landed_result = l })
+      end)
       if new then
         rep.cleaned[#rep.cleaned + 1] = { id = row.id, branch = row.branch, how = l.how }
       elseif (tonumber(row.updated) or 0) <= cutoff and not dry and not only then
@@ -340,8 +358,9 @@ function M.gc(opts)
         elseif now_busy then
           keep("in use: became busy while gc was checking it")
         elseif l.landed then
-          local new, r, why = M.cleanup(row.id, { dry_run = dry, discard = opts.discard, pid = me,
-            landed_result = l })
+          local new, r, why = claimed(row.id, function()
+            return M.cleanup(row.id, { dry_run = dry, discard = opts.discard, pid = me, landed_result = l })
+          end)
           if new then rep.cleaned[#rep.cleaned + 1] = { id = row.id, branch = row.branch, how = l.how }
           else keep(tostring(r) .. ": " .. tostring(why), r) end
         elseif opts.landed_only then
@@ -349,8 +368,10 @@ function M.gc(opts)
         elseif type(row.meta) == "table" and type(row.meta.runjob) == "table"
             and (tonumber(row.updated) or 0) <= cutoff and row.state ~= "running" then
           local empty = row.base_sha and sha_of(row.repo, "refs/heads/" .. tostring(row.branch)) == row.base_sha
-          local new, r, why = TS().remove(row.id, { dry_run = dry, delete_branch = empty, collapse_refs = true,
-            discard = opts.discard, pid = me })
+          local new, r, why = claimed(row.id, function()
+            return TS().remove(row.id, { dry_run = dry, delete_branch = empty, collapse_refs = true,
+              discard = opts.discard, pid = me })
+          end)
           if new then rep.removed[#rep.removed + 1] = { id = row.id, branch = row.branch, branch_deleted = empty == true }
           else keep(tostring(r) .. ": " .. tostring(why), r) end
         else

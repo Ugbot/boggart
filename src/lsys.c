@@ -507,6 +507,33 @@ static int l_pid(lua_State *L) {
   return 1;
 }
 
+/* sys.pid_started(pid) -> string | nil. When the process started, as an
+ * opaque token a later process reusing the pid does not share (BMUX-253).
+ * macOS: proc_pidinfo(PROC_PIDTBSDINFO), "bsd:<sec>.<usec>". Elsewhere nil
+ * (Linux reads /proc/<pid>/stat in Lua). A kernel call, no child process, so
+ * the serve loop never waits on it. */
+#ifdef __APPLE__
+#include <libproc.h>
+#include <sys/proc_info.h>
+#endif
+static int l_pid_started(lua_State *L) {
+  lua_Integer pid = luaL_checkinteger(L, 1);
+#ifdef __APPLE__
+  struct proc_bsdinfo bi;
+  if (pid > 0 && pid <= INT_MAX) {
+    int n = proc_pidinfo((int)pid, PROC_PIDTBSDINFO, 0, &bi, (int)sizeof bi);
+    if (n == (int)sizeof bi) {
+      lua_pushfstring(L, "bsd:%d.%d", (int)bi.pbi_start_tvsec, (int)bi.pbi_start_tvusec);
+      return 1;
+    }
+  }
+#else
+  (void)pid;
+#endif
+  lua_pushnil(L);
+  return 1;
+}
+
 /* sys.shell() -> exe, flag
  * The platform shell, so Lua never hardcodes /bin/sh. prompt.lua uses this to
  * tell the model which shell it is writing commands for -- getting that wrong
@@ -876,6 +903,7 @@ static const luaL_Reg sys_lib[] = {
   {"rmtree", l_rmtree},
   {"shell", l_shell},
   {"pid", l_pid},
+  {"pid_started", l_pid_started},
   {"tmpdir", l_tmpdir},
   {"cwd", l_cwd},
   {"chmod", l_chmod},

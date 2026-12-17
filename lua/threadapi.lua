@@ -419,6 +419,8 @@ function M.resume_thread(tid)
   if not row then return nil, "not_found" end
   if row.state == "archived" or row.state == "removed" then return nil, "conflict" end
   if active[tid] then return nil, "turn_active" end
+  -- a cleanup holding the thread (claim above) is removing its worktree
+  if op_of[tid] then return nil, "busy" end
   if not control then return nil, "unavailable" end
   local jid = control.enqueue_prompt("(continued after an approval)", "approvals",
     { thread_id = tid, approvals = "park", resume = true })
@@ -467,6 +469,25 @@ local function bound_here(id, row)
   return false
 end
 M.bound_here = bound_here
+
+-- claim(id, kind) -> release | nil. Takes the thread for an op that does not
+-- go through start_op: gc and the auto cleanup removing it. Refused (nil)
+-- while a turn or another op is in it. Taken, it is op_of[id], so every
+-- prompt, resume and op on the thread answers 409 busy until release() runs.
+-- The check and the take happen with no yield between them; the removal that
+-- follows yields on every git call, and a turn queued then would have its
+-- worktree removed under it (BMUX-237, BMUX-258).
+local function claim(id, kind)
+  if active[id] or op_of[id] then return nil end
+  op_seq = op_seq + 1
+  local o = { id = "op_" .. op_seq, kind = kind or "cleanup", thread_id = id, state = "running",
+    started_at = os.time() }
+  op_of[id] = o
+  return function()
+    if op_of[id] == o then op_of[id] = nil end
+  end
+end
+M.claim = claim
 
 -- ---- operations (commit, push): started here, finished by threadops ----------
 local function start_op(row, kind, fn)
@@ -549,6 +570,7 @@ local function routes(C)
         gh = b.gh, fetch = b.fetch == true, discard = b.discard == true, orphans = b.orphans == true,
         -- a thread this serve is driving holds our own lease: skip it by name
         busy = function(id) return active[id] ~= nil or op_of[id] ~= nil end,
+        claim = function(id) return claim(id, "cleanup") end,
         bound = bound_here })
     end, function(res, c, w)
       o.ended_at = os.time()
@@ -1332,7 +1354,8 @@ function M.auto_tick()
   auto_running = o
   require("threadlife").async(function()
     return require("threadlife").gc({ landed_only = true, fetch = true, pid = require("uv").os_getpid(),
-      busy = function(id) return active[id] ~= nil or op_of[id] ~= nil end, bound = bound_here })
+      busy = function(id) return active[id] ~= nil or op_of[id] ~= nil end,
+      claim = function(id) return claim(id, "cleanup") end, bound = bound_here })
   end, function(res, c, w)
     o.ended_at = os.time()
     if auto_running == o then auto_running = nil end
@@ -1352,6 +1375,8 @@ function M.auto_tick()
 end
 
 function M.auto_busy() return auto_running ~= nil end
+-- auto_timer_on() -> bool: this serve runs the auto cleanup timer
+function M.auto_timer_on() return auto_timer ~= nil end
 
 function M.auto_interval()
   local secs = tonumber(os.getenv("BOGGART_THREADS_AUTO_CLEANUP_INTERVAL_S") or "") or M.AUTO_CLEANUP_INTERVAL_S
@@ -1380,7 +1405,8 @@ end
 -- Called by control.start: reset the in-memory tables (a fresh epoch, so a
 -- client holding an old seq knows to start over) and recover rows a previous
 -- process left mid-turn.
-function M.start()
+function M.start(opts)
+  opts = opts or {}
   M.stop()
   active, turns_by_job, finished, ops, op_of, dirty, dirty_job = {}, {}, {}, {}, {}, {}, {}
   gc_ops, gc_running = {}, nil
@@ -1425,7 +1451,9 @@ function M.start()
     end
   end
   local ev = bog.events
-  M.start_auto_cleanup()
+  -- the timer belongs to `boggart serve`; the in-process serve of a `boggart
+  -- thread` command (threadcli) passes auto_cleanup = false
+  if opts.auto_cleanup ~= false then M.start_auto_cleanup() end
   handles[#handles + 1] = ev.on("serve:running", on_running, { desc = "threadapi: turn start", source = "threadapi.lua" })
   handles[#handles + 1] = ev.on("serve:done", on_done, { desc = "threadapi: turn end", source = "threadapi.lua" })
   handles[#handles + 1] = ev.on("*", function(name, data)

@@ -231,7 +231,8 @@ end
 -- pid_started(pid) -> string | nil: when the process started, as an opaque
 -- token that a later process reusing the same pid does not share (BMUX-253).
 -- Linux: the start time in clock ticks from /proc/<pid>/stat (field 22);
--- elsewhere `ps -o lstart=` under the C locale (second resolution).
+-- macOS: sys.pid_started (seconds and microseconds from the kernel). Elsewhere
+-- nil, and a row is judged by its pid alone.
 function M.pid_started(pid)
   pid = math.tointeger(pid)
   if not pid or pid < 1 then return nil end
@@ -250,12 +251,14 @@ function M.pid_started(pid)
     end
     return nil
   end
-  local p = io.popen("LC_ALL=C ps -o lstart= -p " .. pid .. " 2>/dev/null")
-  if not p then return nil end
-  local out = (p:read("a") or ""):gsub("^%s+", ""):gsub("%s+$", "")
-  p:close()
-  if out == "" then return nil end
-  return "lstart:" .. out
+  -- elsewhere the kernel's record through C (sys.pid_started: macOS
+  -- proc_pidinfo, microseconds), no child process and no wait at all on the
+  -- serve loop (ruling ben-2026-11-25-1: every wait has a deadline)
+  if type(sys) == "table" and sys.pid_started then
+    local okc, v = pcall(sys.pid_started, pid)
+    if okc and type(v) == "string" and v ~= "" then return v end
+  end
+  return nil
 end
 
 local function live(row)
@@ -698,6 +701,9 @@ local function worktree_remove(repo, path)
   return git.worktree_remove(repo, path)
 end
 
+-- how long remove holds the lease while it tears a tree down; released at the
+-- end, and a dead holder's lease is not live whatever its deadline
+M.REMOVE_LEASE_S = 600
 function M.remove(id, opts)
   opts = opts or {}
   local row = M.get(id)
@@ -749,17 +755,32 @@ function M.remove(id, opts)
       end
     end
     if opts.dry_run then return row, { would = "remove" } end
+    -- From here the tree goes: hold the thread's lease until it is gone, so
+    -- another process (a run job) cannot start in it while the steps below
+    -- yield on git. The take is a conditional update, so it is refused if
+    -- one took it while the checks above ran (BMUX-237).
+    local took = false
+    local cur = db():query("SELECT owner_pid,owner_host,lease_until FROM threads WHERE id=?", { row.id })[1]
+    if not (live(cur) and cur.owner_pid == me and cur.owner_host == hostname()) then
+      local okl, lerr = M.lease(row.id, me, M.REMOVE_LEASE_S)
+      if not okl then return nil, "in_use", "thread " .. row.id .. " was taken while it was checked: " .. tostring(lerr) end
+      took = true
+    end
+    local function fail(code, why)
+      if took then pcall(M.release, row.id, me) end
+      return nil, code, why
+    end
     -- the status and unpushed checks may have yielded: judge the head again
     mv = moved()
-    if mv then return nil, "head_moved", mv end
+    if mv then return fail("head_moved", mv) end
     -- the safety net first: everything in the tree, untracked files included
     local okc, cp, cerr = pcall(checkpoint, row.cwd, "refs/boggart/" .. row.id .. "/final")
     if not okc or not cp then
-      return nil, "internal", "final checkpoint failed: " .. tostring(okc and cerr or cp)
+      return fail("internal", "final checkpoint failed: " .. tostring(okc and cerr or cp))
     end
     report.checkpoint = "refs/boggart/" .. row.id .. "/final"
     local okr, rerr = worktree_remove(row.repo, row.cwd)
-    if not okr then return nil, "internal", "worktree remove failed: " .. tostring(rerr) end
+    if not okr then return fail("internal", "worktree remove failed: " .. tostring(rerr)) end
     report.worktree_removed = true
     local okp, proj = pcall(require, "project")
     if okp and type(proj) == "table" and proj.detach_root then pcall(proj.detach_root, row.cwd) end

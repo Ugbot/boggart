@@ -372,7 +372,8 @@ local function start_local(o)
   bog.activate_agents()
   bog.new_session()
   local sock = dir .. "/s"
-  local srv, url = control.start({ socket = sock })
+  -- no auto cleanup timer: that is the long-running serve's job, not a CLI command's
+  local srv, url = control.start({ socket = sock, auto_cleanup = false })
   if not srv then
     pcall(uv.fs_rmdir, dir)
     return nil, "could not start the in-process serve: " .. tostring(url)

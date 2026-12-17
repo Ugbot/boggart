@@ -20,6 +20,9 @@
 --             reuse) does not keep the row running at serve start; clear_child
 --   BMUX-258  threads.auto_cleanup off: nothing cleaned; on: a landed thread is
 --             cleaned without gc, a dirty or bound one kept
+--   BMUX-237  gc and the auto pass hold the thread while they remove it: a
+--             prompt or resume sent mid-removal is refused 409 busy, another
+--             process cannot take its lease, the cleanup finishes
 -- Skips (77) when git is not on PATH; needs curl and a POSIX system.
 local uv = require("uv")
 if package.config:sub(1, 1) ~= "/" then io.write("thread_lifehard: POSIX only, skipping\n"); os.exit(77) end
@@ -309,6 +312,88 @@ local result_ok, result_err = xpcall(function()
   ok(ticks >= 20 and max_gap < 1000 and max_gap * 3 < g_ms, string.format(
     "the loop kept turning meanwhile: %d ticks, longest gap %d ms of %d ms", ticks, max_gap, g_ms))
 
+  -- ---- BMUX-237/258: nothing starts in a thread while gc removes it -------------------
+  -- The removal yields on every git call. A prompt, a resume or another
+  -- process's lease arriving then is refused, and the cleanup finishes; a
+  -- turn never gets queued in a worktree that is being removed.
+  -- mid_cleanup(t): hook the removal of t (its git status, the first yielding
+  -- step) and its lease take; returns the probe results table and an unhook
+  local function mid_cleanup(t)
+    local seen = {}
+    local real_dirty, real_lease, real_remove = ts.dirty_files, ts.lease, ts.remove
+    local removing = false
+    ts.remove = function(id, ...)
+      if id ~= t.id then return real_remove(id, ...) end
+      removing = true
+      local res = table.pack(pcall(real_remove, id, ...))
+      removing = false
+      if not res[1] then error(res[2], 0) end
+      return table.unpack(res, 2, res.n)
+    end
+    local sleeper_h, sleeper = uv.spawn("sleep", { args = { "60" } }, function() end)
+    if sleeper then started[#started + 1] = sleeper end
+    ts.dirty_files = function(cwd, ...)
+      if removing and cwd == t.cwd and coroutine.isyieldable() and not seen.fired then
+        seen.fired = true
+        local sv, bv = http("GET", "/threads/" .. t.id)
+        seen.view_op = type(bv) == "table" and type(bv.thread or bv) == "table" and (bv.thread or bv).op or nil
+        seen.prompt, seen.prompt_body = http("POST", "/threads/" .. t.id .. "/prompt", { text = "keep working" })
+        seen.active_after_prompt = api.active(t.id)
+        seen.resume = { api.resume_thread(t.id) }
+        seen.prompt2 = http("POST", "/threads/" .. t.id .. "/prompt", { text = "and again" })
+      end
+      return real_dirty(cwd, ...)
+    end
+    ts.lease = function(id, pid, ttl)
+      local r, e = real_lease(id, pid, ttl)
+      if removing and id == t.id and r and sleeper and pid ~= sleeper and not seen.lease_probe then
+        local other = real_lease(id, sleeper, 30)
+        seen.lease_probe = other == nil and "refused" or "taken"
+        if other then ts.release(id, sleeper) end
+      end
+      return r, e
+    end
+    return seen, function()
+      ts.dirty_files, ts.lease, ts.remove = real_dirty, real_lease, real_remove
+      if sleeper_h then pcall(uv.process_kill, sleeper_h, "sigkill") end
+    end
+  end
+  local function check_mid(seen, t, what)
+    eq(seen.prompt, 409, what .. ": a prompt sent while the removal runs is refused 409 ("
+      .. tostring(type(seen.prompt_body) == "table" and seen.prompt_body.error or seen.prompt_body) .. ")")
+    eq(type(seen.prompt_body) == "table" and seen.prompt_body.code, "busy", "... code busy")
+    eq(seen.active_after_prompt, nil, "... and no turn was queued")
+    eq(seen.resume[1], nil, what .. ": resuming the thread is refused")
+    eq(seen.resume[2], "busy", "... code busy")
+    eq(seen.prompt2, 409, "... a second prompt too")
+    eq(type(seen.view_op) == "table" and seen.view_op.kind, "cleanup",
+      "... GET /threads/:id shows the cleanup op")
+    eq(seen.lease_probe, "refused", what .. ": another process cannot take the thread's lease mid-removal")
+    eq(ts.get(t.id).state, "landed", what .. ": the cleanup finished")
+    eq(sys.stat(t.cwd), nil, "... the worktree is gone")
+    local s3, b3 = http("POST", "/threads/" .. t.id .. "/prompt", { text = "after" })
+    eq(s3, 409, "... a prompt afterwards is refused as landed")
+    local _, bv = http("GET", "/threads/" .. t.id)
+    local v = type(bv) == "table" and (bv.thread or bv) or {}
+    ok(v.op == nil or v.op == json.null, "... and the claim was released")
+  end
+  local K = assert(ts.create_worktree{ repo = repo, title = "prompted mid-gc", base = "main" })
+  land(K, "k1.txt")
+  local seenk, unhook = mid_cleanup(K)
+  s, b = http("POST", "/threads/gc", {})
+  eq(s, 202, "POST /threads/gc for the mid-cleanup check")
+  local kop = type(b) == "table" and b.op and b.op.id
+  local krep
+  drive(30000, function()
+    local s2, b2 = http("GET", "/threads/gc/" .. tostring(kop))
+    if s2 == 200 and type(b2) == "table" and b2.op and b2.op.state ~= "running" then krep = b2.op.result; return true end
+    return false
+  end)
+  unhook()
+  ok(krep ~= nil, "the gc op finished")
+  ok(seenk.prompt ~= nil, "the prompt was sent while gc was removing K")
+  check_mid(seenk, K, "gc")
+
   -- ---- BMUX-253: a reused pid does not keep a job's row running ---------------------
   local okh, host = pcall(uv.os_gethostname)
   local h2, other_pid = uv.spawn("sleep", { args = { "60" } }, function() end)
@@ -324,8 +409,20 @@ local result_ok, result_err = xpcall(function()
   local reused = job_row("reused pid", "lstart:Mon Jan  1 00:00:00 2001")
   local same = job_row("same child", ts.pid_started(other_pid))
   ok(ts.pid_started(other_pid) ~= nil, "pid_started reads a live process's start time")
+  local tok = ts.pid_started(other_pid) or ""
+  ok(tok:match("^ticks:%d+$") or tok:match("^bsd:%d+%.%d+$"), "... from the kernel, not ps (" .. tok .. ")")
+  eq(ts.pid_started(other_pid), tok, "... the same answer each time")
+  -- the in-process serve of a `boggart thread` command runs no auto cleanup
+  -- timer; `boggart serve` does
+  pcall(api.stop)
+  api.start({ auto_cleanup = false })
+  eq(api.auto_timer_on(), false, "a serve started with auto_cleanup=false (the thread CLI) has no auto cleanup timer")
+  local cli_src = F.read("lua/threadcli.lua") or ""
+  ok(cli_src:find("control.start({ socket = sock, auto_cleanup = false })", 1, true) ~= nil,
+    "... and threadcli starts its serve that way")
   pcall(api.stop)
   api.start()
+  eq(api.auto_timer_on(), true, "a default serve start has the timer")
   local rr = ts.get(reused.id)
   eq(rr.state, "idle", "a row whose child pid now names another process is recovered at start")
   eq(type(rr.meta.runjob) == "table" and rr.meta.runjob.child_pid, nil, "... and its child_pid is cleared")
@@ -351,9 +448,13 @@ local result_ok, result_err = xpcall(function()
   eq(s, 200, "POST /threads/auto_cleanup {on:true}")
   eq(type(b) == "table" and b.on, true, "... it is on")
   assert(T.bind(L3.id))
+  local seenl, unhookl = mid_cleanup(L1)
   local cleaned = drive(30000, function() return ts.get(L1.id).state == "landed" end)
   ok(cleaned, "with auto cleanup on, the landed thread is cleaned without gc")
   pause(600)    -- let a pass that was running finish
+  unhookl()
+  ok(seenl.prompt ~= nil, "a prompt was sent while the auto pass was removing L1")
+  check_mid(seenl, L1, "auto cleanup")
   eq(sys.stat(L1.cwd), nil, "... its worktree is gone")
   ok(not F.branch_exists(G, L1.branch), "... its branch is gone")
   eq((sh(G .. "for-each-ref --format='%(refname)' refs/boggart/" .. L1.id .. "/")), "", "... its per-turn refs are gone")
