@@ -190,5 +190,33 @@ do
   eq(View.line_at(ls, 1), nil, 'line_at: the summary line anchors to nothing')
 end
 
+-- the PR's last read (BMUX-46): checks on the row badge and the detail line
+do
+  local prow = View.rows({ { id = 't_pr', title = 'pr', state = 'idle', branch = 'boggart/pr', pending_approvals = 0,
+    active_turn = json.null, op = json.null, prs = { { number = 7, url = 'https://github.com/o/r/pull/7', state = 'open' } },
+    pr = { number = 7, url = 'https://github.com/o/r/pull/7', state = 'open', review = 'changes_requested',
+      mergeable = 'mergeable', checks = { state = 'failure', total = 3, passed = 1, failed = 2, pending = 0 } },
+    pr_watch = true } })[1]
+  eq(prow.badges[#prow.badges], '#7 x2', 'badge: two checks failing')
+  eq(prow.watch, true, 'the row knows the watch is on')
+  local d = View.detail_text(prow, 200)
+  ck(d:find('PR #7 open  checks 2 failed, 1 passed  review changes requested  mergeable', 1, true),
+    'detail: PR state, checks, review, mergeable: ' .. d)
+  eq(View.pr_badge({ number = 7, state = 'open', checks = { state = 'success', failed = 0 } }), '#7 ok', 'badge: green')
+  eq(View.pr_badge({ number = 7, state = 'open', checks = { state = 'pending', failed = 0 } }), '#7 ..', 'badge: pending')
+  eq(View.pr_badge({ number = 7, state = 'merged', checks = { state = 'success', failed = 0 } }), '#7 merged', 'badge: merged')
+  local pl = View.turn_lines({
+    { event = 'thread:pr_status', data = { pr = { number = 7, state = 'open', checks = { state = 'failure', total = 1,
+      failed = 1, passed = 0, pending = 0 } }, failing = { 'lint' } } },
+    { event = 'thread:pr_fix_sent', data = { result = { checks = { 'lint' } }, auto = true } },
+    { event = 'thread:pr_merged', data = { number = 7 } },
+  })
+  local all = {}
+  for _, l in ipairs(pl) do all[#all + 1] = l.text end
+  all = table.concat(all, '\n')
+  ck(all:find('failing: lint', 1, true) and all:find('sent to the agent: lint (watch)', 1, true)
+    and all:find('PR #7 merged', 1, true), 'turn pane: PR status, fix sent and merged lines: ' .. all)
+end
+
 if fails > 0 then io.write('bmux_threadview: ', fails, ' failure(s)\n'); os.exit(1) end
 io.write('bmux_threadview: ok\n')

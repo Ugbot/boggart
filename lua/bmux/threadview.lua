@@ -23,6 +23,54 @@ local function clean(s) return (tostring(s or ""):gsub("[%z\1-\8\11-\31\127]", "
 M.GLYPH = { draft = ".", running = "*", idle = " ", waiting = "?", done = "=", archived = "a", removed = "x",
   landed = "L", setup_failed = "!" }
 
+-- pr_of(status, link) -> {number, url, state, review, mergeable, checks =
+-- {state, failed, pending, passed, total}} | nil. The serve's last read of the
+-- PR (BMUX-46) when there is one, else the link the thread keeps.
+function M.pr_of(st, link)
+  if type(st) == "table" and num(st.number) then
+    local c = type(st.checks) == "table" and st.checks or {}
+    return { number = math.tointeger(num(st.number)), url = str(st.url), state = str(st.state),
+      draft = st.draft == true, review = str(st.review), mergeable = str(st.mergeable),
+      checks = { state = str(c.state) or "none", failed = math.tointeger(num(c.failed) or 0) or 0,
+        pending = math.tointeger(num(c.pending) or 0) or 0, passed = math.tointeger(num(c.passed) or 0) or 0,
+        total = math.tointeger(num(c.total) or 0) or 0 } }
+  end
+  if type(link) == "table" then
+    return { number = math.tointeger(num(link.number)), url = str(link.url), state = str(link.state) }
+  end
+  return nil
+end
+
+-- pr_badge(pr) -> "#7", "#7 ok", "#7 x2" (two checks failing), "#7 ..",
+-- "#7 merged", "#7 closed"
+function M.pr_badge(pr)
+  local b = "#" .. tostring(pr.number)
+  if pr.state == "merged" or pr.state == "closed" then return b .. " " .. pr.state end
+  local c = pr.checks
+  if not c then return b end
+  if c.state == "failure" then return b .. " x" .. c.failed end
+  if c.state == "pending" then return b .. " .." end
+  if c.state == "success" then return b .. " ok" end
+  return b
+end
+
+-- pr_text(pr) -> "PR #7 open  checks 1 failed, 2 passed  review approved  mergeable"
+function M.pr_text(pr)
+  if not pr or not pr.number then return nil end
+  local s = "PR #" .. pr.number .. " " .. tostring(pr.state or "?") .. (pr.draft and " (draft)" or "")
+  local c = pr.checks
+  if c and c.total > 0 then
+    local parts = {}
+    if c.failed > 0 then parts[#parts + 1] = c.failed .. " failed" end
+    if c.pending > 0 then parts[#parts + 1] = c.pending .. " pending" end
+    if c.passed > 0 then parts[#parts + 1] = c.passed .. " passed" end
+    s = s .. "  checks " .. table.concat(parts, ", ")
+  end
+  if pr.review and pr.review ~= "none" then s = s .. "  review " .. pr.review:gsub("_", " ") end
+  if pr.mergeable and pr.mergeable ~= "unknown" and pr.state == "open" then s = s .. "  " .. pr.mergeable end
+  return s
+end
+
 -- rows(threads) -> {{id, title, state, branch, glyph, badges = {...}, ...}}
 -- Badges, in order: running turn, pending approvals, diff stat, dirty, PR.
 function M.rows(threads)
@@ -42,7 +90,8 @@ function M.rows(threads)
         op = type(t.op) == "table" and str(t.op.kind) or nil,
         files = diff and math.tointeger(num(diff.files)), added = diff and math.tointeger(num(diff.added)),
         removed = diff and math.tointeger(num(diff.removed)),
-        pr = type(pr) == "table" and { number = math.tointeger(num(pr.number)), url = str(pr.url), state = str(pr.state) } or nil,
+        pr = M.pr_of(t.pr, pr),
+        watch = t.pr_watch == true, base = str(t.base),
         prs = #prs,
         -- BMUX-194/195/197: the thread's own mode (nil: the serve's), the mode
         -- its turns run in, its plan's state, its open questions
@@ -60,7 +109,7 @@ function M.rows(threads)
       if row.plan == "proposed" then b[#b + 1] = "plan" end
       if row.files then b[#b + 1] = "+" .. (row.added or 0) .. " -" .. (row.removed or 0) end
       if row.dirty then b[#b + 1] = "*" end
-      if row.pr and row.pr.number then b[#b + 1] = "#" .. row.pr.number end
+      if row.pr and row.pr.number then b[#b + 1] = M.pr_badge(row.pr) end
       row.badges = b
       out[#out + 1] = row
     end
@@ -86,8 +135,9 @@ end
 -- serve's mode in parentheses when the thread has none of its own).
 function M.detail_text(row, width)
   local mode = row.mode or (row.effective_mode and ("(" .. row.effective_mode .. ")"))
+  local prt = M.pr_text(row.pr)
   local s = "  " .. row.branch .. "  " .. row.state .. (mode and ("  " .. mode) or "")
-    .. (row.pr and row.pr.url and ("  " .. row.pr.url) or "")
+    .. (prt and ("  " .. prt) or "")
   return take(s, width)
 end
 
@@ -300,6 +350,21 @@ function M.turn_lines(log)
     elseif name == "thread:pr_opened" then
       local r = type(d.result) == "table" and d.result or {}
       push("-- pull request " .. tostring(r.url or ""), "git")
+    elseif name == "thread:pr_status" then
+      local p = M.pr_of(d.pr)
+      local failing = type(d.failing) == "table" and d.failing or {}
+      push("-- " .. tostring(p and M.pr_text(p) or "PR status")
+        .. (#failing > 0 and ("  failing: " .. table.concat(failing, ", ")) or ""), #failing > 0 and "error" or "git")
+    elseif name == "thread:pr_merged" then
+      push("-- PR #" .. tostring(d.number or "?") .. " merged", "git")
+    elseif name == "thread:merged" then
+      local r = type(d.result) == "table" and d.result or {}
+      push("-- " .. (r.merged and "merged" or "merge queued") .. " #" .. tostring(r.number or "?")
+        .. " (" .. tostring(r.method or "") .. ")", "git")
+    elseif name == "thread:pr_fix_sent" then
+      local r = type(d.result) == "table" and d.result or {}
+      push("-- failing checks sent to the agent: " .. table.concat(type(r.checks) == "table" and r.checks or {}, ", ")
+        .. (d.auto and " (watch)" or ""), "git")
     elseif name == "thread:op_failed" then
       push("-- " .. tostring(d.kind or "op") .. " failed: " .. tostring(d.error or d.code or ""), "error")
     elseif name == "turn:error" then push("  error: " .. tostring(d.error or d.message or ""), "error")

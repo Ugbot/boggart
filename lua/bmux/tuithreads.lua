@@ -779,6 +779,48 @@ function UI:cleanup(row)
   end)
 end
 
+-- ---- the PR after it is opened (BMUX-46, BMUX-199, BMUX-201) ----
+function UI:pr_refresh(row) self.client:pr_refresh(row.id, accepted(self, 'PR status')) end
+
+function UI:pr_fix(row)
+  self:ask_confirm('Send the failing checks of PR #' .. tostring(row.pr.number) .. ' to the agent?', function()
+    self.confirm = nil
+    self.client:pr_fix(row.id, accepted(self, 'Send failing checks'))
+  end)
+end
+
+function UI:pr_watch(row)
+  local on = not row.watch
+  self.client:pr_watch(row.id, on, function(why)
+    if self.closed then return end
+    if why then self:note('Watch refused: ' .. problem_text(why))
+    else self:note(on and 'Watching PR #' .. tostring(row.pr.number) .. ': a failing check goes to the agent'
+      or 'Stopped watching PR #' .. tostring(row.pr.number)) end
+    self:refresh()
+  end)
+end
+
+-- merge(row): squash by default; a refusal (failing checks, head moved) is
+-- shown, and merging past failing or pending checks takes a typed yes.
+function UI:merge(row)
+  local c = row.pr.checks
+  local warn = c and (c.failed > 0 and (c.failed .. ' check(s) failing') or c.pending > 0 and (c.pending .. ' check(s) pending')) or nil
+  local function go(force)
+    self.client:merge(row.id, { method = 'squash', force = force or nil }, accepted(self, 'Merge'))
+  end
+  if warn then
+    self:edit('Merge PR #' .. tostring(row.pr.number) .. ' with ' .. warn .. '? Type yes to merge anyway', function(text)
+      self.editor = nil
+      if text == 'yes' then go(true) else self:note('Merge cancelled') end
+    end)
+    return
+  end
+  self:ask_confirm('Squash-merge PR #' .. tostring(row.pr.number) .. ' into ' .. tostring(row.base or 'its base') .. '?', function()
+    self.confirm = nil
+    go(false)
+  end)
+end
+
 function UI:gc()
   self:ask_confirm('Clean up every landed thread and old job worktree?', function()
     self.confirm = nil
@@ -888,6 +930,14 @@ function UI:actions(row)
   add('c', 'Commit', function() self:commit(row) end)
   add('P', 'Push', function() self:push(row) end)
   add('o', 'Pull request', function() self:pull_request(row) end)
+  if row.pr and row.pr.number then
+    add('K', 'Checks', function() self:pr_refresh(row) end)
+    if row.pr.state == 'open' then
+      add('M', 'Merge', function() self:merge(row) end)
+      if row.pr.checks and row.pr.checks.failed > 0 then add('F', 'Send failing checks', function() self:pr_fix(row) end) end
+      add('W', row.watch and 'Unwatch PR' or 'Watch PR', function() self:pr_watch(row) end)
+    end
+  end
   add('x', 'Remove', function() self:remove(row) end)
   -- X, not L: L is Plan (BMUX-195)
   add('X', 'Clean up landed', function() self:cleanup(row) end)

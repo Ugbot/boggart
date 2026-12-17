@@ -125,6 +125,19 @@ function Client:pr(id, fields, callback)
   for k, v in pairs(fields or {}) do body[k] = v end
   return self:request('POST', '/threads/' .. id .. '/pr', body, callback)
 end
+-- the PR after it is opened (BMUX-46, BMUX-199, BMUX-201)
+function Client:pr_status(id, callback) if need(id, callback) then return self:request('GET', '/threads/' .. id .. '/pr', nil, callback) end end
+function Client:pr_refresh(id, callback) if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/pr/refresh', {}, callback) end end
+function Client:pr_watch(id, on, callback)
+  if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/pr/watch', { on = on == true }, callback) end
+end
+function Client:pr_fix(id, callback) if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/pr/fix', {}, callback) end end
+function Client:merge(id, fields, callback)
+  if not need(id, callback) then return end
+  local body = { confirm = true }
+  for k, v in pairs(fields or {}) do body[k] = v end
+  return self:request('POST', '/threads/' .. id .. '/merge', body, callback)
+end
 function Client:op(id, op, callback)
   if need(id, callback) then return self:request('GET', '/threads/' .. id .. '/ops/' .. tostring(op):gsub('[^%w_]', ''), nil, callback) end
 end
