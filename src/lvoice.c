@@ -22,11 +22,12 @@
  * THREADING (phase 2, capture + streaming)
  * ----------------------------------------------------------------------------
  * miniaudio's capture callback runs on its own high-priority audio thread and
- * writes PCM into a lock-free ring; a dedicated transcription thread drains that
- * ring, runs whisper over a rolling window, and hands transcript deltas back to
- * the main lua_State through a uv_async bound to the main loop -- the exact
- * discipline src/lworker.c uses for worker output. Nothing off the main thread
- * ever touches a lua_State.
+ * appends PCM to a preallocated, mutex-guarded utterance buffer (cap_mtx); a
+ * dedicated transcription thread snapshots that buffer under the same mutex,
+ * runs whisper over the whole utterance so far, and hands transcript deltas
+ * back to the main lua_State through a uv_async bound to the main loop -- the
+ * exact discipline src/lworker.c uses for worker output. Nothing off the main
+ * thread ever touches a lua_State.
  */
 #include <stdio.h>
 #include <stdlib.h>

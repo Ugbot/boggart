@@ -19,9 +19,9 @@
  * run on the main thread from inside uv.run, the same as luv's own callbacks:
  * they must not yield and must not run the loop themselves.
  *
- * Built by default; -DBOGGART_ZMQ=OFF is the escape hatch, and then
- * zmq.built() is false, zmq.socket() answers nil plus why, and the codec still
- * works.
+ * Opt-in: built only with -DBOGGART_ZMQ=ON (the CMake option defaults to OFF,
+ * so a normal build and CI never fetch libzmq). Without it zmq.built() is
+ * false, zmq.socket() answers nil plus why, and the codec still works.
  */
 #include <stdio.h>
 #include <stdlib.h>
