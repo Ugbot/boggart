@@ -51,7 +51,30 @@ function M.search(snapshot, needle, from, direction)
     local line = ((start - 1 + direction * k) % n) + 1
     local text, starts = M.row_text(lines[line])
     local a, b = text:lower():find(want, 1, true)
-    if a then return { line = line, first = cell_of(starts, a), last = cell_of(starts, b) } end
+    if a then return { line = line, first = cell_of(starts, a), last = cell_of(starts, b), text = text } end
+  end
+  return nil
+end
+
+-- revalidate(snapshot, match) -> match | nil (BMUX-289). Output that arrives
+-- after a match was found moves rows: a new line pushes the history up, and a
+-- full history drops its oldest row, so the line number a match was found on
+-- may now hold a different row. The match keeps its row's text; when the row
+-- at its line no longer has that text, the nearest row that does (older rows
+-- first, since output pushes rows towards the start) is where it went. nil
+-- when the row has left the replicated history, so the caller starts over
+-- rather than stepping from a row that is not the match.
+function M.revalidate(snapshot, match)
+  if type(match) ~= 'table' or type(match.text) ~= 'string' then return nil end
+  local lines = M.lines(snapshot)
+  local function same(i) return lines[i] ~= nil and (M.row_text(lines[i])) == match.text end
+  if same(match.line) then return match end
+  for k = 1, #lines do
+    for _, i in ipairs({ match.line - k, match.line + k }) do
+      if same(i) then
+        return { line = i, first = match.first, last = match.last, text = match.text }
+      end
+    end
   end
   return nil
 end

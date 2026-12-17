@@ -209,7 +209,9 @@ end
 function App:find_step(direction)
   local f=self.finder;local remote=self.remotes[f.view]
   if not remote or not remote.snapshot then self.finder=nil;return end
-  local match=Find.search(remote.snapshot,f.text,f.match and f.match.line,direction)
+  -- step from where the match is NOW (BMUX-289): rows move as output arrives
+  local from=f.match and Find.revalidate(remote.snapshot,f.match);f.lost=nil
+  local match=Find.search(remote.snapshot,f.text,from and from.line,direction)
   f.match=match
   if match then
     local rows=1
@@ -296,6 +298,9 @@ function App:pump_input()
 end
 function App:draw(canvas)
   local w,h=canvas.size();self:arrange(w,h)
+  -- the highlight follows its row as output moves it, or goes (BMUX-289)
+  local f=self.finder;local fr=f and f.match and self.remotes[f.view]
+  if fr and fr.snapshot then f.match=Find.revalidate(fr.snapshot,f.match);f.lost=f.match==nil end
   local remote=self:active();local message=remote and remote.error and remote.error.message
   Canvas.draw(canvas,self.scene,self.remotes,{status=self.status,message=message or self.message,prefix=self.prefix,
     help=self.help,scroll=self.scroll,find=self.finder,overlay=self.sessions.mode and self.sessions or self.threads.mode and self.threads or self.fleet.mode and self.fleet or nil})

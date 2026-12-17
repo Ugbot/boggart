@@ -101,7 +101,7 @@ function M.draw(tc,scene,remotes,state)
   if h>2 and state.find then
     local f=state.find
     label(tc,0,h-1,f.editing and ('Find: '..f.text..'_  (Enter search, Escape cancel)')
-      or ('Find: '..f.text..(f.match and '' or '  (not found)')..'  n older  N newer  / edit  Escape done'),w,'ffd43b')
+      or ('Find: '..f.text..(f.match and '' or f.lost and '  (the match left the history)' or '  (not found)')..'  n older  N newer  / edit  Escape done'),w,'ffd43b')
   elseif h>2 then label(tc,0,h-1,state.prefix and 'Ctrl-B: T threads  f Fleet  a agent  e sessions  t terminal  % / " split  n/p pane  c control  ! takeover  z zoom  q detach  ? help'
     or 'Ctrl-B commands | T threads | f Fleet | a agent | e sessions | c control | t terminal | ? help | q detach',w,'6b6b72')end
   if state.help then
