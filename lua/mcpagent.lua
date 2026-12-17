@@ -57,8 +57,12 @@ local function flatten(content)
   return table.concat(parts, "\n")
 end
 
+-- Shell quoting, not Lua's %q: inside double quotes the shell still expands
+-- $(...) and backticks, and a directory name is not ours to trust.
+local function shq(v) return "'" .. tostring(v):gsub("'", "'\\''") .. "'" end
+
 local function git(dir, args)
-  local r = sys.exec(string.format("git -C %q %s 2>/dev/null", dir, args), 30)
+  local r = sys.exec("git -C " .. shq(dir) .. " " .. args .. " 2>/dev/null", 30)
   if type(r) ~= "table" or r.code ~= 0 then return nil end
   return r.out or ""
 end
@@ -155,8 +159,27 @@ tool {
     local note = env and env.notify or function() end
     if ctx.transport == "http" then
       -- The serve loop cannot wait for a turn: queue it, as POST /prompt does.
+      -- A session that belongs to a thread is that thread: its turn goes
+      -- through the thread's door (one active turn, none during a commit or
+      -- push, the job carries thread_id), the same way POST /prompt routes it.
       local C = require("control")
-      local sid = tonumber(a.session_id)
+      local sid = a.session_id
+      if sid ~= nil and math.type(sid) ~= "integer" then return tool_error("session_id must be an integer") end
+      if sid ~= nil then
+        local okb, row = pcall(require("threadstore").by_session, sid)
+        if okb and row then
+          local status, body = require("threadapi").prompt_thread(row, a.prompt,
+            { source = "mcp", approvals = "headless" })
+          local okd, b = pcall(json.decode, body or "")
+          b = okd and type(b) == "table" and b or {}
+          if tonumber(status) == nil or tonumber(status) >= 300 then
+            return tool_error(tostring(b.code or status) .. ": " .. tostring(b.error or "refused"))
+          end
+          return result({ accepted = true, job_id = b.id, session_id = sid, thread_id = row.id },
+            "queued as job " .. tostring(b.id) .. " on thread " .. row.id
+            .. "; follow it with boggart_sessions and boggart_transcript")
+        end
+      end
       local job = C.enqueue_prompt(a.prompt, "mcp", { sid = sid })
       return result({ accepted = true, job_id = job, session_id = sid or json.null },
         "queued as job " .. tostring(job) .. "; follow it with boggart_sessions and boggart_transcript")

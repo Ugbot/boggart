@@ -120,6 +120,41 @@ local function body()
   local _, ucode = F.shout("(" .. mcp_cmd("--protocol xml") .. ") </dev/null")
   eq(ucode, 2, "a bad --protocol exits 2")
 
+  -- the working directory's name is data, not shell: boggart_diff in a git
+  -- repo whose path holds $( runs nothing, and still reports the tree
+  do
+    local function shq(v) return "'" .. tostring(v):gsub("'", "'\\''") .. "'" end
+    local evil = root .. "/q$(touch PWNED)z"
+    sys.mkdir_p(evil)
+    local gi = F.shout("git -C " .. shq(evil) .. " init -q 2>&1; echo \"EXIT=$?\"")
+    ck(gi:find("EXIT=0", 1, true), "git init in the evil dir [" .. F.oneline(gi) .. "]")
+    F.write(evil .. "/new.txt", "x\n")
+    local dl = {
+      json.encode({ jsonrpc = "2.0", id = 1, method = "initialize",
+                    params = { protocolVersion = "2025-11-25", capabilities = {}, clientInfo = { name = "t", version = "0" } } }),
+      json.encode({ jsonrpc = "2.0", id = 2, method = "tools/call", params = { name = "boggart_diff", arguments = {} } }),
+    }
+    local dfile = root .. "/diff.jsonl"
+    F.write(dfile, table.concat(dl, "\n") .. "\n")
+    local dout = F.shout("cd " .. shq(evil) .. " && exec env -u BOGGART_HEADLESS_POLICY " .. menv
+      .. " " .. shq(F.bin) .. " mcp <" .. shq(dfile))
+    local reply
+    for l in dout:gmatch("[^\n]+") do
+      local okj, m = pcall(json.decode, l)
+      if okj and type(m) == "table" and m.id == 2 then reply = m end
+    end
+    local sc = reply and reply.result and reply.result.structuredContent or {}
+    ck(reply and reply.result and not reply.result.isError, "boggart_diff in the evil dir answers [" .. F.oneline(dout) .. "]")
+    local named = false
+    for _, f in ipairs(type(sc.files) == "table" and sc.files or {}) do
+      if f.path == "new.txt" then named = true end
+    end
+    ck(named, "boggart_diff in the evil dir names new.txt [" .. F.oneline(dout) .. "]")
+    for _, d in ipairs({ evil, root, F.cwd }) do
+      eq(sys.stat(d .. "/PWNED"), nil, "boggart_diff ran no shell from the dir name: no PWNED in " .. d)
+    end
+  end
+
   -- #6045: boggart_run, progress first
   local run_lines = {
     json.encode({ jsonrpc = "2.0", id = 1, method = "initialize",
@@ -167,7 +202,7 @@ local function body()
   ck(type(msgs) == "table" and #msgs >= 2, "boggart_transcript returns >= 2 messages [" .. F.oneline(out) .. "]")
 
   -- #6047: serve's /mcp
-  F.env = F.env .. " BOGGART_MCP_ALLOW=bash"
+  F.env = F.env .. " BOGGART_MCP_ALLOW=bash,boggart_run"
   ck(F.start_serve(), "serve started")
   local s, b = F.http("POST", "/mcp", { jsonrpc = "2.0", id = 1, method = "tools/list" })
   eq(s, 200, "POST /mcp with the bearer")
@@ -201,6 +236,38 @@ local function body()
      "a subprocess over HTTP /mcp is refused with a reason [" .. F.oneline(json.encode(b)) .. "]")
   s, b = F.http("GET", "/health")
   eq(s, 200, "the serve still answers after the refused subprocess")
+  -- boggart_run over HTTP takes the same door POST /prompt does: a session id
+  -- must be an integer, and a thread's session queues through the thread
+  s, b = F.http("POST", "/mcp", { jsonrpc = "2.0", id = 4, method = "tools/call",
+    params = { name = "boggart_run", arguments = { prompt = "hi", session_id = "1; x" } } })
+  ck(type(b) == "table" and b.result and b.result.isError == true
+     and tostring(b.result.content[1].text):find("integer", 1, true) ~= nil,
+     "boggart_run over HTTP refuses a non-integer session_id [" .. F.oneline(json.encode(b)) .. "]")
+  -- a thread gets its session on its first turn
+  s, b = F.http("POST", "/threads", { repo = F.repo, title = "mcp door", prompt = "first", run = true,
+    approvals = "headless" })
+  eq(s, 201, "a thread opens for the door check [" .. F.oneline(json.encode(b)) .. "]")
+  local tid = type(b) == "table" and type(b.thread) == "table" and b.thread.id or nil
+  local function thread_now()
+    local _, tb = F.http("GET", "/threads/" .. tostring(tid))
+    return type(tb) == "table" and (type(tb.thread) == "table" and tb.thread or tb) or {}
+  end
+  local function idle()
+    local t = thread_now()
+    return (t.active_turn == nil or t.active_turn == json.null) and t or nil
+  end
+  local th = tid and F.wait_for(function() local t = idle(); return t and t.sid and t end, 300) or {}
+  local tsid = math.tointeger(tonumber(th.sid))
+  ck(tsid ~= nil, "the thread has a session after its first turn [" .. F.oneline(json.encode(tid and thread_now() or th)) .. "]")
+  if tsid then
+    s, b = F.http("POST", "/mcp", { jsonrpc = "2.0", id = 5, method = "tools/call",
+      params = { name = "boggart_run", arguments = { prompt = "say it", session_id = tsid } } })
+    local scx = type(b) == "table" and b.result and b.result.structuredContent or {}
+    ck(type(b) == "table" and b.result and not b.result.isError, "boggart_run on a thread's session queues ["
+       .. F.oneline(json.encode(b)) .. "]")
+    eq(scx.thread_id, tid, "boggart_run on a thread's session goes through that thread")
+    F.wait_for(idle, 300)
+  end
   s, b = F.http("POST", "/mcp", { jsonrpc = "2.0", method = "notifications/initialized" })
   eq(s, 202, "a notification is 202")
   s = F.http("GET", "/mcp")

@@ -358,6 +358,52 @@ do -- #6041: a fresh BOGGART_HOME still gives one clean object; a bad format exi
   sc.stop()
 end
 
+do -- the working directory's name is data, not shell: a $( in it runs nothing,
+   -- and diff.files is the turn's change, not a tree that was already dirty
+  local function shq(v) return "'" .. tostring(v):gsub("'", "'\\''") .. "'" end
+  local sc = scenario(WRITE)
+  local evil = sc.dir .. "/q$(touch PWNED)z"
+  sys.mkdir_p(evil)
+  local function run(args, stdin)
+    local errf = sc.dir .. "/evil.stderr"
+    local p = io.popen("cd " .. shq(evil) .. " && " .. (stdin and ("printf %s " .. shq(stdin) .. " |") or "printf '' |")
+      .. " " .. sc.env("BOGGART_HEADLESS_POLICY=allow") .. " " .. shq(bin) .. " " .. args
+      .. " --model " .. MODEL .. " 2>" .. shq(errf) .. "; echo \"EXIT=$?\"", "r")
+    local out = p:read("a"); p:close()
+    return out:gsub("EXIT=%d+%s*$", ""), tonumber(out:match("EXIT=(%d+)%s*$")), read_file(errf) or ""
+  end
+  local function no_pwned(what)
+    for _, d in ipairs({ evil, sc.dir, sc.work, cwd }) do
+      eq(sys.stat(d .. "/PWNED"), nil, what .. ": no PWNED in " .. d)
+    end
+  end
+  -- not a work tree yet: the no-prompt path
+  local out, code = run("--headless --output-format json")
+  eq(code, 2, "evil dir, no prompt: exits 2 [" .. oneline(out) .. "]")
+  no_pwned("no prompt")
+  -- a work tree with an untracked file from before the turn
+  local gi = io.popen("git -C " .. shq(evil) .. " init -q 2>&1; echo \"EXIT=$?\""):read("a")
+  ck(gi:find("EXIT=0", 1, true), "git init in the evil dir [" .. oneline(gi) .. "]")
+  write_file(evil .. "/before.txt", "dirty before the turn\n")
+  local err
+  out, code, err = run("--headless --output-format json", "write the file")
+  eq(code, 0, "evil dir json: exits 0 [" .. oneline(err) .. "]")
+  local okj, r = pcall(json.decode, lines_of(out)[1] or "")
+  r = okj and type(r) == "table" and r or {}
+  eq(r.ok, true, "evil dir json: ok [" .. oneline(out) .. "]")
+  local files = type(r.diff) == "table" and type(r.diff.files) == "table" and r.diff.files or {}
+  local has_out, has_before = false, false
+  for _, f in ipairs(files) do
+    if tostring(f):find("out.txt", 1, true) then has_out = true end
+    if tostring(f):find("before.txt", 1, true) then has_before = true end
+  end
+  ck(has_out, "evil dir json: diff.files names out.txt (" .. oneline(json.encode(r.diff)) .. ")")
+  ck(not has_before, "evil dir json: a file dirty before the turn is not the turn's change ("
+     .. oneline(json.encode(r.diff)) .. ")")
+  no_pwned("json turn")
+  sc.stop()
+end
+
 if fails == 0 then
   io.write("ok  headless: unattended runs gate tools by BOGGART_HEADLESS_POLICY; a killed turn keeps its transcript\n")
 else

@@ -289,7 +289,9 @@ M.route("GET", "/model", function()
 end, "the model this serve's turns use")
 
 -- The serve's model for new turns (BTEAM-21: `boggart connect URL model ID`).
--- The same as /model in the REPL: the active session and new agents take it.
+-- The same as /model in the REPL: the active session and new agents take it,
+-- and so does every /threads thread without a model of its own. A thread with
+-- its own model keeps it (lua/threadmodel.lua, BMUX-204).
 M.route("POST", "/model", function(req)
   local body = body_table(req)
   local m = body.model
@@ -298,7 +300,7 @@ M.route("POST", "/model", function(req)
   end
   bog.set_model(m)
   return ok({ model = bog.active_session().model })
-end, "set the model for this serve's turns: {model}")
+end, "set the model for this serve's turns: {model}; a thread with its own model keeps it")
 
 M.route("POST", "/models/refresh", function(req)
   local body = body_table(req)

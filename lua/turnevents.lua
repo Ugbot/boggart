@@ -24,7 +24,9 @@
 --   session_id  the stored session (`boggart --resume <id>`), or null
 --   thread_id   the /threads thread the turn ran on, or null
 --   cwd         where the turn ran
---   diff        { files = [paths the turn wrote or edited, or git reports changed] }
+--   diff        { files = [paths the turn wrote or edited, and paths whose git
+--                 status changed during the turn; a file already dirty before
+--                 the turn and left with the same status is not listed] }
 --   refused     [ { tool, reason } ] every gated call refused for want of an approver
 --   error       the error message, or null
 --   exit_code   what the process exits with: 0 ok, 1 failed, 2 bad flags, 3 refused
@@ -70,22 +72,29 @@ local function preview(s)
   return s, false
 end
 
--- Paths git reports changed under `cwd`, or {} when it is not a work tree.
--- Bounded: a 10 s deadline, porcelain only, at most 500 paths.
-local function git_changed(cwd)
-  local files = {}
-  if not (sys and sys.exec) then return files end
-  local ok, r = pcall(sys.exec, string.format(
-    "git -C %q status --porcelain=v1 --untracked-files=all 2>/dev/null", cwd), 10)
-  if not ok or type(r) ~= "table" or r.code ~= 0 or type(r.out) ~= "string" then return files end
+-- Shell quoting, not Lua's %q: inside double quotes the shell still expands
+-- $(...) and backticks, and the working directory's name is not ours to trust.
+local function shq(v) return "'" .. tostring(v):gsub("'", "'\\''") .. "'" end
+M.shq = shq
+
+-- git's status lines under `cwd` as { [path] = "XY" }, or nil when it is not a
+-- work tree. Bounded: a 10 s deadline, porcelain only, at most 500 paths.
+local function git_status(cwd)
+  if not (sys and sys.exec) or cwd == nil then return nil end
+  local ok, r = pcall(sys.exec,
+    "git -C " .. shq(cwd) .. " status --porcelain=v1 --untracked-files=all 2>/dev/null", 10)
+  if not ok or type(r) ~= "table" or r.code ~= 0 or type(r.out) ~= "string" then return nil end
+  local st, n = {}, 0
   for line in r.out:gmatch("[^\n]+") do
     local p = line:sub(4)
     local to = p:match(" %-> (.+)$")
-    files[#files + 1] = to or p
-    if #files >= 500 then break end
+    st[to or p] = line:sub(1, 2)
+    n = n + 1
+    if n >= 500 then break end
   end
-  return files
+  return st
 end
+M.git_status = git_status
 
 -- A collector for one turn. `on_line(obj)` receives each stream object as it
 -- happens (stream-json writes it; json and MCP ignore or forward it).
@@ -130,7 +139,17 @@ function M.collector(o)
   function c.finish(f)
     f = f or {}
     local json = require("json")
-    for _, p in ipairs(f.cwd and git_changed(f.cwd) or {}) do c.file(p) end
+    -- git's view counts only when a turn ran and its status changed during
+    -- it: a file dirty before the turn is not the turn's change.
+    if c.git_before and f.cwd then
+      local after = git_status(f.cwd) or {}
+      local changed = {}
+      for p, xy in pairs(after) do
+        if c.git_before[p] ~= xy then changed[#changed + 1] = p end
+      end
+      table.sort(changed)
+      for _, p in ipairs(changed) do c.file(p) end
+    end
     local verdict = "done"
     if f.cancelled then verdict = "cancelled"
     elseif f.error ~= nil then verdict = "error"
@@ -208,6 +227,7 @@ function M.run(S, text, c, o)
   handles[#handles + 1] = ev.on("file:write", function(_, d) if d then c.file(d.path) end end)
   handles[#handles + 1] = ev.on("file:edit", function(_, d) if d then c.file(d.path) end end)
   local refused_before = #perm.refused
+  c.git_before = git_status(cwd)
 
   local st = perm.state()
   local opts = perm.turn_opts({}, nil)

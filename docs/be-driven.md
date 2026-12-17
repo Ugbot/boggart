@@ -27,7 +27,7 @@ default, for people), `json` or `stream-json`. Anything else exits 2.
 | `session_id` | the stored session (`boggart --resume <id>`) |
 | `thread_id` | the `/threads` thread, or null |
 | `cwd` | where the turn ran |
-| `diff.files` | paths the turn wrote or edited, plus what `git status` reports changed |
+| `diff.files` | paths the turn wrote or edited, plus paths whose `git status` changed during the turn (a file already dirty before the turn and left in the same state is not listed) |
 | `refused` | `[{tool, reason}]`, every gated call refused for want of an approver |
 | `tool_calls` | how many tool calls the turn made |
 | `error` | the error, or null |
@@ -99,7 +99,9 @@ serve's bearer token like every other route (401 without it). `GET /mcp` is
 
 The serve loop cannot wait for a whole turn inside a request, so there
 `boggart_run` queues the turn (as `POST /prompt` does) and answers
-`{accepted, job_id}`; follow it with `boggart_sessions` and
+`{accepted, job_id}`. `session_id` must be an integer, and a thread's
+session goes through that thread the same way (one turn at a time, none
+during a commit or push; the reply carries `thread_id`). Follow it with `boggart_sessions` and
 `boggart_transcript`. `boggart_approve` answers the serve's approval inbox. A call over HTTP runs
 inline on the serve's loop, which cannot wait for a child process from inside
 one of its own callbacks, so a tool that needs a subprocess (`bash` under an
@@ -120,7 +122,9 @@ boggart connect http://127.0.0.1:PORT --output-format json prompt - < task.txt
 Verbs: `health`, `sessions [--limit N]`, `transcript <session id>`,
 `prompt <text|-> [--sid N] [--timeout S]` (queues the turn with POST
 /prompt and waits on /events for its `serve:done`), `model [ID]` (GET or
-POST /model), `events [--count N] [--timeout S]` (one JSON line per event),
+POST /model; the serve's model, which the active session, new agents and
+every thread without its own model take; a thread with its own model keeps
+it), `events [--count N] [--timeout S]` (one JSON line per event),
 `hook <name> [json]`.
 
 The token comes from `--token`, `BOGGART_SERVE_TOKEN`, or, for a loopback
