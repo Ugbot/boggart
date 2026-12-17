@@ -324,42 +324,65 @@ end
 -- Jump between shell prompts (BMUX-27): Ctrl-B { to the previous prompt, }
 -- to the next, by the OSC 133 marks the server keeps on its grid rows and
 -- sends with each replicated row. Steps from the last prompt jumped to while
--- its row is still where it was, else from the top of the pane. Past the
--- oldest attached row the server's history is asked, and its answer is shown
--- with its line number, like find. Down past the newest prompt goes live.
+-- its row is still where it was, else from the top of the pane. Older than
+-- the attached tail the server's history is asked, and that prompt is shown
+-- with its line number, like find; { and } then keep stepping on the server
+-- until } comes back into the tail. Down past the newest prompt goes live.
 function App:prompt_jump(direction)
   local remote,v=self:active()
   if not remote or not remote.snapshot then self.message='Prompt jumps need an attached terminal pane';return end
+  if self.prompt_ask then return end
   local snap=remote.snapshot;local id=v.id
-  self.prompt_at=self.prompt_at or {}
+  self.prompt_at=self.prompt_at or {};self.prompt_remote=self.prompt_remote or {}
   local rows=1
   for _,p in ipairs(self.scene and self.scene.leaves or {})do if p.view and p.view.id==id then rows=math.max(1,p.h-1)end end
-  local at=self.prompt_at[id]
-  if at then at=Find.revalidate(snap,at)end
-  local from=at and at.line or Find.top_line(snap,self.scroll[id]or 0)
-  local m=Find.prompt(snap,from,direction)
-  if m then
-    self.prompt_at[id]=m;self.scroll[id]=Find.offset_for(snap,m.line,rows)
-    self.message='Prompt: '..Find.clean(m.shown);return
-  end
   local first=snap.scrollback and snap.scrollback.first or 1
-  if direction==-1 and first>1 and remote.find_prompt then
-    local ask={};self.prompt_ask=ask
-    remote:find_prompt(first,-1,function(why,result)
-      if self.prompt_ask~=ask then return end
+  local function show(m)
+    self.prompt_at[id]=m;self.prompt_remote[id]=nil
+    self.scroll[id]=Find.offset_for(snap,m.line,rows);self.message='Prompt: '..Find.clean(m.shown)
+  end
+  local function live()
+    self.prompt_at[id]=nil;self.prompt_remote[id]=nil;self.scroll[id]=0;self.message='Back to the live screen'
+  end
+  -- ask(from, dir, otherwise): a prompt on the server older than the tail
+  local function ask(from,dir,otherwise)
+    if not remote.find_prompt then otherwise();return end
+    local token={};self.prompt_ask=token
+    remote:find_prompt(from,dir,function(why,result)
+      if self.prompt_ask~=token then return end
       self.prompt_ask=nil;self.dirty=true
       local hit=not why and type(result)=='table' and type(result.matches)=='table' and result.matches[1]
-      if hit and type(hit.line)=='number' then
+      local now=remote.snapshot and remote.snapshot.scrollback and remote.snapshot.scrollback.first or first
+      if hit and type(hit.line)=='number' and hit.line<now then
+        self.prompt_at[id]=nil;self.prompt_remote[id]={line=hit.line}
         self.message='Prompt at line '..math.tointeger(hit.line)..'/'..tostring(math.tointeger(result.total) or '?')
           ..' (before the attached tail): '..Find.clean(hit.text)
-      else
-        self.message=why and ('Prompt search failed: '..Find.clean(why.message)) or 'No older prompt'
-      end
+      elseif why then self.message='Prompt search failed: '..Find.clean(why.message)
+      else otherwise()end
     end)
+  end
+  local rp=self.prompt_remote[id]
+  if rp then
+    if direction==-1 then ask(rp.line,-1,function()self.message='No older prompt'end)
+    else
+      ask(rp.line,1,function()
+        local m=remote.snapshot and Find.prompt(remote.snapshot,nil,1)
+        if m then snap=remote.snapshot;show(m)else live()end
+      end)
+    end
     return
   end
-  if direction==1 then self.prompt_at[id]=nil;self.scroll[id]=0;self.message='Back to the live screen';return end
-  self.message='No older prompt'..((at or (self.scroll[id]or 0)>0) and '' or ' (the shell marks prompts with OSC 133)')
+  local at=self.prompt_at[id]
+  if at then at=Find.revalidate(snap,at)end
+  -- on the live screen there is nothing newer to scroll to
+  if direction==1 and not at and (self.scroll[id]or 0)==0 then live();return end
+  local from=at and at.line or Find.top_line(snap,self.scroll[id]or 0)
+  local m=Find.prompt(snap,from,direction)
+  if m then show(m);return end
+  if direction==1 then live();return end
+  local quiet=at or (self.scroll[id]or 0)>0
+  if first>1 then ask(first,-1,function()self.message='No older prompt'end);return end
+  self.message='No older prompt'..(quiet and '' or ' (the shell marks prompts with OSC 133)')
 end
 function App:find_input(e)
   local f=self.finder

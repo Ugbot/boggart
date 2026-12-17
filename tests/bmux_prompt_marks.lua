@@ -112,6 +112,13 @@ local ok,why=xpcall(function()
   prefix('{')
   await(function()return screen():find('Prompt at line 3/',1,true)and screen():find('(before the attached tail): $ cmd-003',1,true)end,
     '{ past the attached tail asks the server and names the prompt with its line')
+  prefix('{')
+  await(function()return screen():find('Prompt at line 2/',1,true)and screen():find('(before the attached tail): $ cmd-002',1,true)end,
+    '{ again keeps stepping older on the server')
+  prefix('}')
+  await(function()return screen():find('Prompt at line 3/',1,true)end,'} steps newer on the server')
+  prefix('}')
+  await(function()return screen():find('Prompt: $ near',1,true)end,'} past the server prompts comes back into the tail')
   prefix('}')
   await(function()return screen():find('Back to the live screen',1,true)and screen():find('row-620',1,true)end,
     '} past the newest prompt returns to the live screen')
