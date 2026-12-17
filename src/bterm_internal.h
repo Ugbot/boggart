@@ -55,6 +55,8 @@ void bt_save(bterm *t);
 void bt_restore(bterm *t);
 void bt_alternate(bterm *t, bool enabled, unsigned mode);
 void bt_erase(bterm *t, size_t row, size_t column, size_t count);
+/* Erase a whole row as part of a screen clear and drop its prompt mark. */
+void bt_wipe_row(bterm *t, size_t row);
 void bt_scroll(bterm *t, size_t top, size_t bottom, int amount, bool history);
 void bt_edit(bterm *t, size_t count, bool insert);
 void bt_tab(bterm *t, size_t count, bool backward);

@@ -23,7 +23,8 @@ typedef struct {
  * with the row through history push, height transfer and reflow; a mark on a
  * wrapped line belongs to its first row. Erasing cells keeps it (a line editor
  * redrawing its prompt erases the line without re-marking it); a recycled row
- * starts with none. */
+ * starts with none. The terminal clears it where a screen clear (ED, RIS)
+ * wipes the row, so later output on that row is not taken for a prompt. */
 #define LP_MARK_NONE 0
 #define LP_MARK_PROMPT 1 /* a prompt starts on this row: 133;A, N or P */
 #define LP_MARK_OUTPUT 2 /* command output starts on this row: 133;C */

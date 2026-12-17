@@ -46,17 +46,28 @@ static void mode(bterm *t, unsigned p, bool private_mode, bool enabled) {
   if (bit == BT_FOCUS && enabled) bt_reply(t, t->focused ? "\033[I" : "\033[O", 3);
   if (bit == BT_ORIGIN) bt_home(t);
 }
+/* Rows an ED wipes lose their prompt marks (BMUX-27). The cursor row of ED 0
+ * or ED 1 keeps its mark, like EL, because line editors redraw a prompt with
+ * "\r\e[J"; only when that ED wipes the whole screen (ED 0 from home, ED 1
+ * from the last cell) does the cursor row go too. */
 static void display_erase(bterm *t, unsigned p) {
   bt_cursor c = bt_active(t)->cursor;
   if (p == 3) { lpage_clear_history(t->buffers[0].screen); return; }
   if (p > 2) return;
   if (p == 0) {
-    bt_erase(t, c.y, c.x, t->columns - c.x);
-    for (size_t y = c.y + 1; y < t->rows; y++) bt_erase(t, y, 0, t->columns);
+    if (c.y == 0 && c.x == 0) p = 2;
+    else {
+      bt_erase(t, c.y, c.x, t->columns - c.x);
+      for (size_t y = c.y + 1; y < t->rows; y++) bt_wipe_row(t, y);
+    }
   } else if (p == 1) {
-    for (size_t y = 0; y < c.y; y++) bt_erase(t, y, 0, t->columns);
-    bt_erase(t, c.y, 0, c.x + 1);
-  } else for (size_t y = 0; y < t->rows; y++) bt_erase(t, y, 0, t->columns);
+    if (c.y + 1 >= t->rows && c.x + 1 >= t->columns) p = 2;
+    else {
+      for (size_t y = 0; y < c.y; y++) bt_wipe_row(t, y);
+      bt_erase(t, c.y, 0, c.x + 1);
+    }
+  }
+  if (p == 2) for (size_t y = 0; y < t->rows; y++) bt_wipe_row(t, y);
 }
 static void device_reply(bterm *t, const lvt_event *e, uint8_t prefix) {
   unsigned p = e->nparams ? e->params[0] : 0;

@@ -41,6 +41,33 @@ do
   t:close()
 end
 
+-- ---- a screen clear drops the marks on the rows it wipes -------------------
+-- `clear`/Ctrl-L (ED 2, ED 0 from home, ED 3 + ED 2) and a full reset (RIS):
+-- output printed later onto those rows must not be found as a prompt.
+do
+  local function texts(t)
+    local p=t:prompts(nil,1,20);local _,_,history=t:geometry();local out={}
+    for _,line in ipairs(p.lines)do
+      local r=line<=history and t:row(line,true) or t:row(line-history)
+      local s={};for _,c in ipairs(r.cells)do s[#s+1]=c.text end
+      out[#out+1]=table.concat(s):gsub('%s+$','')
+    end
+    return out
+  end
+  for _,clear in ipairs{'\27[H\27[2J','\27[H\27[J','\27[H\27[2J\27[3J','\27c'}do
+    local t=terminal.new(20,8,50)
+    t:feed('\27]133;A\a$ ls\r\n\27]133;C\afile line A\r\nfile line B\r\n\27]133;A\a$ pwd\r\n\27]133;C\a/home\r\n')
+    assert(#texts(t)==2,'two prompts before the clear')
+    t:feed(clear..'\27[Hl1\r\nfile line B\r\nl3\r\n')
+    local found=texts(t)
+    assert(#found==0,('no prompt after %q: %s'):format(clear,table.concat(found,' | ')))
+    t:feed('\27]133;A\a$ next')
+    found=texts(t)
+    assert(#found==1 and found[1]=='$ next','the prompt drawn after the clear is found: '..table.concat(found,' | '))
+    t:close()
+  end
+end
+
 -- ---- the lookups -----------------------------------------------------------
 do
   local function row(text,mark)

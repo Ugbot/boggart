@@ -49,6 +49,10 @@ void bt_erase(bterm *t, size_t y, size_t x, size_t n) {
   lpage_screen *s = bt_active(t)->screen;
   require(t, lpage_erase(s, y, x, n, id)); lstyle_release(lpage_styles(s), id);
 }
+void bt_wipe_row(bterm *t, size_t y) {
+  bt_erase(t, y, 0, t->columns);
+  lpage_mark(bt_active(t)->screen, y, LP_MARK_NONE);
+}
 void bt_scroll(bterm *t, size_t top, size_t bottom, int amount, bool history) {
   uint32_t id; if (!blank_id(t, &id)) return;
   lpage_screen *s = bt_active(t)->screen;
@@ -206,12 +210,12 @@ void bt_alternate(bterm *t, bool enabled, unsigned mode) {
     bt_end_link(t);
     t->active = 1;
     if (mode == 1049) {
-      for (size_t y = 0; y < t->rows; y++) bt_erase(t, y, 0, t->columns);
+      for (size_t y = 0; y < t->rows; y++) bt_wipe_row(t, y);
     }
     bt_active(t)->cursor=previous;
   } else {
     bt_end_link(t);
-    if (mode == 1047) for (size_t y = 0; y < t->rows; y++) bt_erase(t, y, 0, t->columns);
+    if (mode == 1047) for (size_t y = 0; y < t->rows; y++) bt_wipe_row(t, y);
     t->active = 0;
     if (mode == 1049) bt_restore(t);
     else bt_active(t)->cursor=previous;
@@ -295,7 +299,10 @@ bool bterm_reset(bterm *t) {
     b->hyperlink_id = 0;
     b->cursor = (bt_cursor){0, 0, false}; b->saved.valid = false;
     lpage_clear_history(b->screen);
-    for (size_t y = 0; y < t->rows; y++) require(t, lpage_erase(b->screen, y, 0, t->columns, 0));
+    for (size_t y = 0; y < t->rows; y++) {
+      require(t, lpage_erase(b->screen, y, 0, t->columns, 0));
+      lpage_mark(b->screen, y, LP_MARK_NONE);
+    }
     lpage_damage_all(b->screen);
   }
   t->active = 0; t->top = 0; t->bottom = t->rows - 1;

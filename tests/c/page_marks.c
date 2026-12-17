@@ -88,6 +88,75 @@ static void terminal_marks(void) {
   bterm_destroy(t);
 }
 
+/* Clearing the screen clears the marks on the rows it wipes (review of
+ * BMUX-27): text printed later onto those rows must not count as a prompt.
+ * ED 2, ED 0 from home, ED 3 + ED 2 and RIS each wipe every row; ED 0 and
+ * ED 1 from inside the screen wipe the rows past the cursor but keep the
+ * cursor row's mark, and EL keeps it, since line editors redraw a prompt
+ * with "\r\e[K" or "\r\e[J" without re-marking it. */
+static size_t visible_marks(const lpage_screen *s,uint8_t mark) {
+  size_t n=0;
+  for (size_t y=0;y<lpage_rows(s);y++) if (lpage_visible(s,y)->mark==mark) n++;
+  return n;
+}
+static size_t all_marks(const lpage_screen *s) {
+  size_t n=0;
+  for (size_t i=0;i<total_rows(s);i++) if (line_at(s,i)->mark!=LP_MARK_NONE) n++;
+  return n;
+}
+static void two_prompts(bterm *t) {
+  feed(t,"\033]133;A\a$ ls\033]133;B\a\r\n\033]133;C\afile line A\r\nfile line B\r\n\033]133;D;0\a"
+         "\033]133;A\a$ pwd\033]133;B\a\r\n\033]133;C\a/home\r\n\033]133;D;0\a");
+}
+static void erase_marks(void) {
+  static const char *const clears[]={"\033[H\033[2J","\033[H\033[J","\033[3J\033[H\033[2J","\033[2J\033[3J\033[H","\033c"};
+  for (size_t k=0;k<sizeof clears/sizeof *clears;k++) {
+    bterm *t=bterm_create(20,8,50,NULL,NULL); CHECK(t);
+    two_prompts(t);
+    CHECK(visible_marks(bterm_screen(t),LP_MARK_PROMPT)==2);
+    feed(t,clears[k]);
+    feed(t,"\033[Hl1\r\nfile line B\r\nl3\r\nl4");
+    const lpage_screen *s=bterm_screen(t);
+    if (all_marks(s)!=0) { fprintf(stderr,"clear %zu left %zu marks\n",k,all_marks(s)); exit(1); }
+    /* a prompt drawn after the clear is marked as usual */
+    feed(t,"\r\n\033]133;A\a$ next");
+    s=bterm_screen(t);
+    CHECK(visible_marks(s,LP_MARK_PROMPT)==1 && lpage_visible(s,4)->mark==LP_MARK_PROMPT);
+    bterm_destroy(t);
+  }
+  /* RIS also clears marks in history and on the alternate screen */
+  bterm *t=bterm_create(20,3,50,NULL,NULL); CHECK(t);
+  two_prompts(t); two_prompts(t);
+  CHECK(lpage_history_count(bterm_screen(t))>0 && all_marks(bterm_screen(t))>=4);
+  feed(t,"\033[?1049h\033]133;A\a$ alt\033c");
+  CHECK(all_marks(bterm_screen(t))==0);
+  bterm_destroy(t);
+
+  /* line-editor redraws keep the prompt row's mark */
+  t=bterm_create(20,8,50,NULL,NULL); CHECK(t);
+  two_prompts(t);                                  /* prompts on rows 0 and 3 */
+  feed(t,"\033]133;A\a$ ech");                     /* prompt on row 5 */
+  feed(t,"\r\033[K\033[1;32m$ \033[0mecho");       /* EL redraw */
+  CHECK(lpage_visible(bterm_screen(t),5)->mark==LP_MARK_PROMPT);
+  feed(t,"\r\033[J$ echo hi");                     /* ED 0 from column 0 below home */
+  const lpage_screen *s=bterm_screen(t);
+  CHECK(lpage_visible(s,5)->mark==LP_MARK_PROMPT);
+  CHECK(lpage_visible(s,0)->mark==LP_MARK_PROMPT && lpage_visible(s,3)->mark==LP_MARK_PROMPT);
+  /* ED 0 wipes the marks on the rows below the cursor */
+  feed(t,"\033[3;1H\033[J");
+  s=bterm_screen(t);
+  CHECK(lpage_visible(s,0)->mark==LP_MARK_PROMPT && lpage_visible(s,1)->mark==LP_MARK_OUTPUT);
+  CHECK(lpage_visible(s,3)->mark==LP_MARK_NONE && lpage_visible(s,4)->mark==LP_MARK_NONE && lpage_visible(s,5)->mark==LP_MARK_NONE);
+  /* ED 1 wipes the marks above the cursor and keeps the cursor row's */
+  feed(t,"\033[2;3H\033[1J");
+  s=bterm_screen(t);
+  CHECK(lpage_visible(s,0)->mark==LP_MARK_NONE && lpage_visible(s,1)->mark==LP_MARK_OUTPUT);
+  /* ED 1 from the last cell wipes the whole screen */
+  feed(t,"\033[8;20H\033[1J");
+  CHECK(all_marks(bterm_screen(t))==0);
+  bterm_destroy(t);
+}
+
 /* Randomized: lines that start with P carry a prompt mark, lines that start
  * with O an output mark; everything after the first cell is lowercase or wide,
  * so only the first row of a line can start with P or O. After any mix of
@@ -137,7 +206,7 @@ static void randomized(void) {
 }
 
 int main(void) {
-  storage(); terminal_marks(); randomized();
-  puts("page_marks: row marks through history, height, reflow and 10000 randomized writes/resizes passed");
+  storage(); terminal_marks(); erase_marks(); randomized();
+  puts("page_marks: row marks through history, height, reflow, screen clears and 10000 randomized writes/resizes passed");
   return 0;
 }
