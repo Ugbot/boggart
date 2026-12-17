@@ -534,6 +534,8 @@ static int l_pid(lua_State *L) {
  * (Linux reads /proc/<pid>/stat in Lua). A kernel call, no child process, so
  * the serve loop never waits on it. */
 #ifdef __APPLE__
+#include <unistd.h>
+#include <uuid/uuid.h>
 #include <libproc.h>
 #include <sys/proc_info.h>
 #endif
@@ -550,6 +552,45 @@ static int l_pid_started(lua_State *L) {
   }
 #else
   (void)pid;
+#endif
+  lua_pushnil(L);
+  return 1;
+}
+
+/* sys.machine_id() -> string | nil. A stable id for this machine that, unlike
+ * the hostname, does not change when macOS renames the host on a network
+ * change (BMUX-235 (c)): a process owner recorded with it is recognised as
+ * "this machine" after a rename, so a dead owner's pid is probed at once
+ * instead of being trusted until its deadline. macOS: gethostuuid() (the
+ * platform UUID), "mac:<32 hex>". Linux and other systems: /etc/machine-id,
+ * else /var/lib/dbus/machine-id, "mid:<hex>". nil when neither exists. A
+ * kernel call or a small file read, no child process. */
+static int l_machine_id(lua_State *L) {
+#if defined(__APPLE__)
+  uuid_t u;
+  struct timespec wait = { 1, 0 };
+  if (gethostuuid(u, &wait) == 0) {
+    char hex[33];
+    for (int i = 0; i < 16; i++) snprintf(hex + i * 2, 3, "%02x", (unsigned)u[i]);
+    lua_pushfstring(L, "mac:%s", hex);
+    return 1;
+  }
+#elif !defined(_WIN32)
+  static const char *paths[] = { "/etc/machine-id", "/var/lib/dbus/machine-id" };
+  for (size_t p = 0; p < sizeof paths / sizeof paths[0]; p++) {
+    FILE *f = fopen(paths[p], "r");
+    if (!f) continue;
+    char buf[128];
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    size_t k = 0;
+    while (k < n && ((buf[k] >= '0' && buf[k] <= '9') || (buf[k] >= 'a' && buf[k] <= 'f'))) k++;
+    if (k >= 16) {
+      buf[k] = 0;
+      lua_pushfstring(L, "mid:%s", buf);
+      return 1;
+    }
+  }
 #endif
   lua_pushnil(L);
   return 1;
@@ -926,6 +967,7 @@ static const luaL_Reg sys_lib[] = {
   {"shell", l_shell},
   {"pid", l_pid},
   {"pid_started", l_pid_started},
+  {"machine_id", l_machine_id},
   {"tmpdir", l_tmpdir},
   {"cwd", l_cwd},
   {"chmod", l_chmod},

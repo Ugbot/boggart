@@ -182,14 +182,18 @@ there, and the reason the home directory is 0700.
 
 Several serves can run on one `BOGGART_HOME` at once (each on its own port,
 with its own token file), and they share one store. So every row names its
-owner, `{tag, pid, host}`: the process that parked it, or later the one
+owner, `{tag, pid, host, mid}`: the process that parked it, or later the one
 applying it. A row whose owner is alive belongs to that process: no other
 serve lists it, and `POST /approvals/:id` on another serve returns
 `409 stale_request` ("belongs to a live serve"). A row becomes an orphan only
 once its owner is gone: its pid no longer runs on this host, or this host's
 pid now carries a different process tag (a restart that got the same pid). An
 owner on another host cannot be probed and is trusted until the row's
-deadline. A pending row more than 60 s past its deadline is treated as
+deadline. "This host" is judged by `mid`, the machine's stable id (the
+platform UUID on macOS, `/etc/machine-id` on Linux), when the row has one,
+and by the hostname only for older rows: macOS renames the host on a
+network change, and a dead owner on this very machine must not look remote
+(BMUX-235). A pending row more than 60 s past its deadline is treated as
 ownerless whoever holds its pid, since a live owner expires its own asks at
 the deadline; this frees rows whose pid was reused. A running serve re-reads
 the rows every second, so an ask whose owner dies is listed without a

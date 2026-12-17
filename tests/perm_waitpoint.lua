@@ -140,6 +140,30 @@ ck(approvals.owner_alive({tag='zz',pid=1,host='elsewhere.invalid'},{state='pendi
   'another host is trusted until the deadline')
 ck(not approvals.owner_alive({tag='zz',pid=live_pid,host=host},{state='pending',deadline=os.time()-approvals.OWNER_GRACE_S-5}),
   'a pending row well past its deadline is dead whoever holds its pid')
+-- BMUX-235 (c): macOS renames the host on a network change. An owner recorded
+-- on this machine under its old hostname is still this machine (the stable
+-- machine id says so), so its dead pid is dead now, not at deadline + grace.
+local mid=approvals.machine_id()
+local function has_id_source()
+  if uv.os_uname and uv.os_uname().sysname=='Darwin' then return true end
+  local f=io.open('/etc/machine-id');if f then f:close();return true end
+  return false
+end
+if has_id_source() then
+  ck(type(mid)=='string' and mid~='','this machine has a stable machine id ('..tostring(mid)..')')
+end
+if mid then
+  eq(approvals.owner().mid,mid,'an owner records the machine id')
+  ck(not approvals.owner_alive({tag='zz',pid=dead_pid,host='before-rename.invalid',mid=mid},
+    {state='pending',deadline=os.time()+600}),
+    'a dead owner on this machine under its old hostname is dead at once')
+  ck(approvals.owner_alive({tag='zz',pid=live_pid,host='before-rename.invalid',mid=mid},
+    {state='pending',deadline=os.time()+600}),
+    'a live owner on this machine under its old hostname is alive')
+  ck(approvals.owner_alive({tag='zz',pid=dead_pid,host=host,mid='mac:0000000000000000ffffffffffffffff'},
+    {state='pending',deadline=os.time()+600}),
+    'another machine under the same hostname is not probed: trusted until the deadline')
+end
 -- tool input is part of the row, so a live owner's ask must stay its own
 local function live_row(rid,owner,extra)
   local r={v=1,request_id=rid,tool='write',input=input,input_hash=approvals.input_hash('write',input),

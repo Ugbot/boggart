@@ -98,6 +98,17 @@ local function hostname()
   local ok, h = pcall(function() return uv.os_gethostname() end)
   return ok and type(h) == "string" and h or "localhost"
 end
+-- The machine's stable id (sys.machine_id: the platform UUID on macOS,
+-- /etc/machine-id elsewhere), or nil. Read once: it does not change.
+local machine_cache
+local function machine_id()
+  if machine_cache == nil then
+    local ok, m = pcall(function() return sys.machine_id and sys.machine_id() end)
+    machine_cache = ok and type(m) == "string" and m ~= "" and m or false
+  end
+  return machine_cache or nil
+end
+M.machine_id = machine_id
 local function my_pid()
   local uv = uvmod()
   local ok, p = pcall(function() return uv.os_getpid() end)
@@ -114,12 +125,17 @@ local function pid_alive(pid)
 end
 
 -- This process as a waitpoint owner.
-function M.owner() return { tag = perm().process_tag(), pid = my_pid(), host = hostname() } end
+function M.owner() return { tag = perm().process_tag(), pid = my_pid(), host = hostname(), mid = machine_id() } end
 
 -- owner_alive(owner, row?) -> boolean. Absent owner (a row from before owners
 -- were stored): gone. This process under an older tag (a restart that got the
 -- same pid): gone. Another pid on this host: probed. Another host cannot be
--- probed: alive until the row's deadline. A pending row more than
+-- probed: alive until the row's deadline. "This host" is judged by the
+-- stable machine id when both sides have one (BMUX-235 (c)): macOS changes
+-- the hostname on a network change, which made a dead owner on this very
+-- machine look remote, and so alive, until deadline + OWNER_GRACE_S. The
+-- hostname is the fallback for rows written before the id was stored, or
+-- where no id exists. A pending row more than
 -- OWNER_GRACE_S past its deadline is gone whoever owns it: a live owner
 -- expires its own asks at the deadline, so this only frees rows whose pid was
 -- reused by an unrelated process.
@@ -129,7 +145,12 @@ function M.owner_alive(o, row)
       and os.time() > row.deadline + M.OWNER_GRACE_S then
     return false
   end
-  if o.host ~= hostname() then return true end
+  local mid = machine_id()
+  if o.mid ~= nil and mid ~= nil then
+    if o.mid ~= mid then return true end
+  elseif o.host ~= hostname() then
+    return true
+  end
   if o.pid == my_pid() then return o.tag == perm().process_tag() end
   return pid_alive(o.pid)
 end
