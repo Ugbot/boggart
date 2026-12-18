@@ -15,6 +15,11 @@
 --   BMUX-196  Prompt a thread; while its turn runs, Queue a follow-up for the
 --             next turn or Steer it into the running one; the Queue tab
 --             lists what waits, with Send now / Edit / Remove
+--   BMUX-206  The Asks tab: the thread's parked approvals and its child
+--             threads' (GET /approvals), each labelled with whose it is,
+--             answered with Allow or Deny (POST /approvals/:id). "Always" is
+--             not offered here: it widens a tool for the whole serve, which
+--             the cTUI guards with a second keypress
 --
 -- Every call goes to the serve routes the bmux cTUI uses
 -- (lua/bmux/threadclient.lua) and every line is shaped by
@@ -47,6 +52,7 @@ function ThreadsView:new()
   self.cursor = {}     -- [id] = diff line index
   self.turn_pick = {}  -- [id] = turn n shown in the timeline diff
   self.queues = {}     -- [id] = {items, loading, error, stamp} (BMUX-196)
+  self.asks = {}       -- [id] = {items, loading, error, stamp} (BMUX-206)
   self.ops = {}
   store.refresh()
 end
@@ -63,6 +69,7 @@ function ThreadsView:selected() return self.selected_id and store.find(self.sele
 function ThreadsView:load_tab(id)
   if self.tab == "timeline" then self:load_turns(id)
   elseif self.tab == "queue" then self:load_queue(id)
+  elseif self.tab == "asks" then self:load_asks(id)
   else self:load_diff(id) end
 end
 
@@ -87,6 +94,11 @@ function ThreadsView:update()
   if self.tab == "queue" and self.selected_id then
     local q = self.queues[self.selected_id]
     if q and not q.loading and system.get_time() - (q.stamp or 0) > store.POLL then self:load_queue(self.selected_id) end
+  end
+  -- asks come and go with the turns: re-read them while they are shown
+  if self.tab == "asks" and self.selected_id then
+    local a = self.asks[self.selected_id]
+    if a and not a.loading and system.get_time() - (a.stamp or 0) > store.POLL then self:load_asks(self.selected_id) end
   end
   ThreadsView.super.update(self)
 end
@@ -411,6 +423,49 @@ function ThreadsView:load_queue(id, after)
   end)
 end
 
+-- ---- asks (BMUX-206) ------------------------------------------------------------
+-- The one inbox (GET /approvals) narrowed to this thread: its own asks and its
+-- child threads' (thread_id is the parent, child_thread_id the child).
+function ThreadsView.ask_who(item)
+  if type(item.child_thread_id) == "string" then
+    return "child " .. store.clean(item.agent or item.child_name or item.child_thread_id)
+  end
+  return "this thread"
+end
+
+function ThreadsView:load_asks(id, after)
+  local c = store.client()
+  if not c then return end
+  local a = self.asks[id] or { items = {} }
+  self.asks[id] = a
+  a.loading = true
+  c:inbox(function(why, value)
+    a.loading, a.stamp = false, system.get_time()
+    if why then a.error = store.problem(why)
+    else
+      a.error = nil
+      a.items = {}
+      for _, it in ipairs(type(value) == "table" and type(value.approvals) == "table" and value.approvals or {}) do
+        if type(it) == "table" and it.thread_id == id and type(it.id) == "string" then a.items[#a.items + 1] = it end
+      end
+    end
+    core.redraw = true
+    if after then after(why) end
+  end)
+end
+
+function ThreadsView:decide(id, item, decision)
+  local c = store.client(); if not c then return end
+  c:decide_inbox(item.id, decision, function(why)
+    if why then self:note("Approval refused: " .. store.problem(why), true)
+    else
+      self:note((decision == "allow" and "Allowed " or "Denied ") .. store.clean(item.tool or "")
+        .. " for " .. ThreadsView.ask_who(item))
+    end
+    store.refresh(); self:load_asks(id)
+  end)
+end
+
 local function queue_done(self, id, what)
   return function(why, value)
     if why then self:note(what .. " refused: " .. store.problem(why), true)
@@ -562,6 +617,9 @@ function ThreadsView:actions(row)
     local n = math.tointeger(row.queued or 0) or 0
     items[#items + 1] = { label = n > 0 and ("Queue (" .. n .. ")") or "Queue", tab = "queue", active = self.tab == "queue",
       action = function() self:set_tab("queue") end }
+    local na = self.asks[row.id] and #self.asks[row.id].items or 0
+    items[#items + 1] = { label = na > 0 and ("Asks (" .. na .. ")") or "Asks", tab = "asks", active = self.tab == "asks",
+      action = function() self:set_tab("asks") end }
     items[#items + 1] = { label = "Remove", tone = style.error, action = function() self:remove(row) end }
   end
   return items
@@ -655,6 +713,7 @@ function ThreadsView:draw()
   if row then
     if self.tab == "review" then ry = self:draw_diff(self.diffs[row.id], rx, ry, rw, lh, row.id, true)
     elseif self.tab == "queue" then ry = self:draw_queue(row, rx, ry, rw, lh)
+    elseif self.tab == "asks" then ry = self:draw_asks(row, rx, ry, rw, lh)
     else ry = self:draw_timeline(row, rx, ry, rw, lh) end
   end
   core.pop_clip_rect()
@@ -714,6 +773,33 @@ function ThreadsView:draw_timeline(row, rx, ry, rw, lh)
 end
 
 -- the Queue tab: what waits for the thread's next turns, oldest first
+function ThreadsView:draw_asks(row, rx, ry, rw, lh)
+  local code, font = style.code_font, style.font
+  local a = self.asks[row.id]
+  if not a or (a.loading and not a.stamp) then
+    common.draw_text(code, style.dim, "Loading the asks...", "left", rx, ry, rw, lh); return ry + lh
+  end
+  if a.error then common.draw_text(code, style.error, a.error, "left", rx, ry, rw, lh); return ry + lh end
+  if #a.items == 0 then
+    common.draw_text(code, style.dim, "Nothing is waiting for an answer.", "left", rx, ry, rw, lh); return ry + lh
+  end
+  local bh = widgets.height(font)
+  local bw = widgets.width(font, "Allow") + widgets.width(font, "Deny") + style.padding.x * 2
+  for _, it in ipairs(a.items) do
+    local text = ThreadsView.ask_who(it) .. ": " .. TV.clean_text(tostring(it.tool or "?") .. " "
+      .. tostring(it.summary or "")):gsub("%s+", " ")
+    common.draw_text(code, style.text, text, "left", rx, ry, math.max(0, rw - bw), bh)
+    local item, id = it, row.id
+    local h = widgets.row(font, {
+      { label = "Allow", ask = item.id, action = function() self:decide(id, item, "allow") end },
+      { label = "Deny", ask = item.id, tone = style.error, action = function() self:decide(id, item, "deny") end },
+    }, rx + rw - bw, ry, self.mouse, rx + rw)
+    if ry + bh > (self.content_top or 0) then for _, x in ipairs(h) do self.hits[#self.hits + 1] = x end end
+    ry = ry + bh + style.padding.y / 2
+  end
+  return ry
+end
+
 function ThreadsView:draw_queue(row, rx, ry, rw, lh)
   local code, font = style.code_font, style.font
   local q = self.queues[row.id]
