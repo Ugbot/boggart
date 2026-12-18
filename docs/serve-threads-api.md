@@ -550,6 +550,10 @@ firing and prompts it. Without a target the prompt runs in the trigger's own
 thread-less session (made on the first firing, kept in `GET /triggers` as
 `sid`), in the serve's home directory: never in whichever thread was bound
 last. Asks from a trigger's thread turn park in the inbox like any other.
+In a serve a targeted firing is delivered by a background actor with its git
+off the loop (BMUX-237): the fire route and the trigger clock answer at once,
+and the outcome is `trigger:delivered {name, thread_id, created}` or
+`trigger:error` with `last_error` on the trigger.
 
 ### Follow-ups: queue or steer (BMUX-196)
 
@@ -1056,6 +1060,15 @@ make a second thread), after `DELETE` read the thread's state. An op route
 for checking: a prompt, a `DELETE` or another op sent while its guards run
 answers `409 busy`, as when the guards ran on the loop, and the hold passes
 to the op once it starts or is released when the guards refuse it.
+The same holds outside the routes: a trigger firing into a thread or a new
+thread delivers from a background actor (the new thread's worktree is made
+there), and at the end of a turn in a multi-repo thread the first
+repository is checkpointed at once while the other repositories are
+checkpointed by a background actor, each git call under its deadline
+(`thread:checkpoint_repos {thread_id, turn, repos: [{name, sha} | {name,
+error}]}` when they are done); a revert waits for those, up to 120 s, before
+it reads their refs. `POST /threads/:id/reject` runs no git in its handler:
+its op's git steps are child processes with deadlines.
 `BOGGART_GIT_PROBE=<file>` makes a serve append every call to the synchronous
 C git capability to the file as `<route>\tgit.<fn>` (`-` outside a route), so
 a test can check which routes still hold the loop.

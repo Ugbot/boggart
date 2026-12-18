@@ -587,6 +587,68 @@ local function msg_digest(msgs, n)
 end
 M._msg_digest = msg_digest
 
+-- ---- the other repositories' turn checkpoints, off the loop (BMUX-237) ----------
+-- The first repository's checkpoint is taken where the turn ends, as before
+-- (a revert and the timeline need it at once). The other repositories of a
+-- multi-repo thread are checkpointed by a background actor with git as proc
+-- children (ship.offloop), each git call under its deadline
+-- (BOGGART_GIT_TIMEOUT_S), so a turn ending in a thread across several large
+-- repositories does not hold the serve loop for each one. Outside a running
+-- loop (a CLI, a test's main chunk) or already off the loop, they run inline.
+-- A revert waits for a thread's pending extras, up to EXTRA_WAIT_S, before it
+-- reads their refs. thread:checkpoint_repos reports each repository.
+M.EXTRA_WAIT_S = 120
+local extra_pending = {}   -- thread id -> extra checkpoint runs in flight
+local extra_seq = 0
+function M.extra_checkpoints_pending(id) return extra_pending[id] or 0 end
+
+local function extras_inline(id, n, ref, extras)
+  local out = {}
+  for _, e in ipairs(extras) do
+    local okx, xsha, xerr = pcall(require("ship").checkpoint_any, e.cwd, ref)
+    if okx and xsha then out[#out + 1] = { name = e.name, sha = xsha }
+    else
+      local why = tostring(okx and xerr or xsha)
+      out[#out + 1] = { name = e.name, error = why }
+      if bog.log then bog.log("threadops: turn " .. n .. " checkpoint in " .. e.name .. " failed: " .. why) end
+    end
+  end
+  emit("thread:checkpoint_repos", { thread_id = id, turn = n, repos = out })
+  return out
+end
+
+function M.checkpoint_extras(id, n, ref, extras)
+  local ship = require("ship")
+  local sched = (bog and bog.sched) or require("sched")
+  if ship.is_offloop() or uv.loop_mode() == nil or not (sched and sched.add) then
+    return extras_inline(id, n, ref, extras)
+  end
+  extra_pending[id] = (extra_pending[id] or 0) + 1
+  extra_seq = extra_seq + 1
+  sched.add("threadops:checkpoint:" .. id .. ":" .. n .. ":" .. extra_seq, coroutine.create(function()
+    local okr, err = pcall(ship.offloop, extras_inline, id, n, ref, extras)
+    extra_pending[id] = (extra_pending[id] or 1) - 1
+    if extra_pending[id] <= 0 then extra_pending[id] = nil end
+    if not okr and bog.log then bog.log("threadops: extra checkpoints for " .. id .. " failed: " .. tostring(err)) end
+  end), { background = true })
+  return nil
+end
+
+-- wait_extras(id) -> true | nil, why: the thread's extra checkpoints are done
+-- (or none are running), waited for with a deadline when the caller can yield
+function M.wait_extras(id)
+  if not extra_pending[id] then return true end
+  if not coroutine.isyieldable() then return nil, "the other repositories' checkpoints are still being taken" end
+  local deadline = uv.hrtime() + M.EXTRA_WAIT_S * 1e9
+  while extra_pending[id] do
+    if uv.hrtime() > deadline then
+      return nil, "the other repositories' checkpoints did not finish within " .. M.EXTRA_WAIT_S .. "s"
+    end
+    require("proc").sleep(0.05)
+  end
+  return true
+end
+
 -- checkpoint_turn(row[, opts]) -> {n, sha, reused} | nil, why. Never raises.
 -- opts.foreign (a provider name): the turn was a foreign agent's (Claude
 -- Code, Codex) in the thread's worktree, reported by its Stop hook
@@ -628,14 +690,11 @@ function M.checkpoint_turn(row, opts)
   -- a multi-repo thread checkpoints every repository at the same ref name
   -- (BMUX-221); one that fails is left without turn n, and a revert to n
   -- reports it as skipped
+  local extras = {}
   for _, e in ipairs(ts().repos(row)) do
-    if not e.primary and e.cwd and sys.stat(e.cwd) == "dir" then
-      local okx, xsha, xerr = pcall(require("ship").checkpoint_any, e.cwd, ref)
-      if (not okx or not xsha) and bog.log then
-        bog.log("threadops: turn " .. n .. " checkpoint in " .. e.name .. " failed: " .. tostring(okx and xerr or xsha))
-      end
-    end
+    if not e.primary and e.cwd and sys.stat(e.cwd) == "dir" then extras[#extras + 1] = e end
   end
+  if #extras > 0 then M.checkpoint_extras(row.id, n, ref, extras) end
   emit("thread:checkpoint", { thread_id = row.id, turn = n, sha = sha, reused = reused or nil,
     foreign = opts.foreign })
   return { n = n, sha = sha, reused = reused }
@@ -943,6 +1002,12 @@ function M.revert(id, n, opts)
   local multi = ts().multi_repo(row)
   local others, skipped = {}, {}
   local tref = "refs/boggart/" .. row.id .. "/turn-" .. n
+  -- their turn checkpoints are taken off the loop: wait for any in flight
+  -- (with a deadline) so a revert never reads a ref that is about to land
+  if multi then
+    local okw, wwhy = M.wait_extras(row.id)
+    if not okw then return nil, "busy", wwhy end
+  end
   for _, e in ipairs(multi and ts().repos(row) or {}) do
     if not e.primary then
       if not e.cwd or sys.stat(e.cwd) ~= "dir" then

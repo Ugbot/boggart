@@ -204,15 +204,30 @@ function M.fire(name, ctx)
       if t.authority_binding then A.attach(env,t.authority_binding,t.restrictions) end
       A.propagate(ctx or {},env)
       local decorate = A.bound(env) and function(job) A.propagate(env, job) end or nil
-      local okd, res, code, why = pcall(M.deliver, t, ctx, decorate)
-      if not okd or not res then
-        t.last_error = okd and (tostring(code) .. ": " .. tostring(why)) or tostring(res)
-        bog.events.emit("trigger:error", { name = name, error = t.last_error })
-        return false
+      local function settle(okd, res, code, why)
+        if not okd or not res then
+          t.last_error = okd and (tostring(code) .. ": " .. tostring(why)) or tostring(res)
+          bog.events.emit("trigger:error", { name = name, error = t.last_error })
+          return false
+        end
+        t.last_thread = res.thread_id
+        bog.events.emit("trigger:delivered", { name = name, thread_id = res.thread_id, created = res.created })
+        return true
       end
-      t.last_thread = res.thread_id
-      bog.events.emit("trigger:delivered", { name = name, thread_id = res.thread_id, created = res.created })
-      return true
+      -- In a serve the delivery runs in a background actor with its git off
+      -- the loop (BMUX-237): a new_thread target makes a worktree, and a
+      -- timer callback or the fire route must not hold the serve loop while
+      -- git runs. Every git call there has its deadline (ship.run_git). The
+      -- outcome is trigger:delivered or trigger:error and t.last_error.
+      local sched = (bog and bog.sched) or package.loaded.sched
+      local TA = package.loaded.threadapi
+      if M.deliver_offloop and TA and TA._opened and sched and sched.add then
+        sched.add("triggers:deliver:" .. name .. ":" .. tostring(t.fired), coroutine.create(function()
+          settle(pcall(require("ship").offloop, M.deliver, t, ctx, decorate))
+        end), { background = true })
+        return true
+      end
+      return settle(pcall(M.deliver, t, ctx, decorate))
     end
     -- no target: the trigger's own thread-less session, never the thread
     -- bound last (BMUX-214)
@@ -229,6 +244,8 @@ function M.fire(name, ctx)
   end
   return true
 end
+
+M.deliver_offloop = true
 
 -- deliver(t, ctx) -> {thread_id, created?} | nil, code, why: a targeted
 -- trigger's prompt through the thread API (lua/threadapi.lua trigger_prompt).

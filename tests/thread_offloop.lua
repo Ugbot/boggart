@@ -13,6 +13,10 @@
 --     the loop: a prompt, a DELETE or another op meanwhile is 409 busy, and a
 --     refused op releases the hold
 --   * past BOGGART_ROUTE_TIMEOUT_S the answer is 504 {code = "timeout", route}
+--   * POST reject's handler runs no git; a trigger firing into a new thread
+--     makes its worktree off the loop (the fire route answers at once); a
+--     multi-repo turn end checkpoints the other repositories off the loop,
+--     and a revert meanwhile waits for them instead of skipping them
 -- An in-process serve on a unix socket; curl runs as a child the loop
 -- watches, so the test can drive the loop and the scheduler while it waits.
 -- Skips (77) when git or curl is missing; POSIX only.
@@ -280,6 +284,83 @@ local result_ok, result_err = xpcall(function()
   eq(sys.stat(D.cwd), nil, "... the worktree is gone")
   eq((probe_lines("DELETE /threads/([^/]+)")), 0, "... no synchronous git in the handler ["
     .. select(2, probe_lines("DELETE /threads/([^/]+)")) .. "]")
+
+  -- ---- POST reject: its handler runs no git; the op's git is proc children ---------
+  uv.os_setenv("SLOWGIT_S", "0.05")
+  write(row.cwd .. "/rej.txt", "to reject\n")
+  s, b = request("POST", "/threads/" .. id .. "/reject", { paths = { "rej.txt" }, confirm = true })
+  eq(s, 202, "POST reject answers 202 (" .. body_text(b) .. ")")
+  op = type(b) == "table" and b.op and wait_op(id, b.op.id)
+  eq(op and op.state, "done", "... the reject op finishes (" .. tostring(op and op.error) .. ")")
+  eq(sys.stat(row.cwd .. "/rej.txt"), nil, "... the file is gone")
+  eq((probe_lines("POST /threads/([^/]+)/reject")), 0, "... no synchronous git in the handler ["
+    .. select(2, probe_lines("POST /threads/([^/]+)/reject")) .. "]")
+
+  -- ---- a trigger into a new thread: the worktree is made off the loop ---------------
+  uv.os_setenv("SLOWGIT_S", "0.2")
+  s, b = request("POST", "/triggers", { name = "ol-fresh", when = { every = 86400 }, run = "trigger work off the loop",
+    target = { new_thread = { repo = repo, title = "from a trigger", base = "main" } } })
+  eq(s, 201, "a trigger into a new thread (" .. body_text(b) .. ")")
+  local before_ids = {}
+  for _, t0 in ipairs(ts.list({})) do before_ids[t0.id] = true end
+  local tr, tms = timed(function() return request("POST", "/triggers/ol-fresh/fire", {}) end)
+  eq(tr[1], 200, "POST /triggers/:name/fire answers")
+  ok(tms < 1500, "... at once, before the worktree is made (" .. tms .. " ms)")
+  eq((probe_lines("POST /triggers/([%w_%-%.]+)/fire")), 0, "... no synchronous git in the fire route ["
+    .. select(2, probe_lines("POST /triggers/([%w_%-%.]+)/fire")) .. "]")
+  local made
+  local _, wms, wticks, wgap = timed(function()
+    return drive(60000, function()
+      for _, t0 in ipairs(ts.list({})) do
+        if not before_ids[t0.id] and t0.title == "from a trigger" and t0.cwd and sys.stat(t0.cwd) == "dir" then made = t0 end
+      end
+      return made ~= nil
+    end)
+  end)
+  ok(made ~= nil, "the trigger opened its thread")
+  ok(wticks >= 5 and wgap * 3 < wms, string.format("... while the loop kept turning: %d ticks, longest gap %d of %d ms",
+    wticks, wgap, wms))
+  require("triggers").remove("ol-fresh")
+  if made then drive(5000, function() return ts.get(made.id) and ts.get(made.id).state ~= "running" end) end
+
+  -- ---- a multi-repo turn end: the other repositories' checkpoints off the loop ------
+  uv.os_setenv("SLOWGIT_S", "0")
+  local B2, GB2 = F.new_repo("ol2")
+  s, b = request("POST", "/threads", { repo = repo, repos = { B2 }, title = "two repos off the loop", base = "main" })
+  eq(s, 201, "a multi-repo thread (" .. body_text(b) .. ")")
+  local mt = type(b) == "table" and b.thread or {}
+  local lib = mt.repos and mt.repos[2] or {}
+  write(mt.cwd .. "/m1.txt", "app\n"); write(lib.cwd .. "/l1.txt", "lib\n")
+  uv.os_setenv("SLOWGIT_S", "0.3")
+  local cp, cb_ms, pending_after
+  local ev_repos
+  local sub = bog.events.on("thread:checkpoint_repos", function(_, d) if d.thread_id == mt.id then ev_repos = d.repos end end)
+  local cbt = uv.new_timer()
+  uv.timer_start(cbt, 0, 0, function()
+    uv.update_time(); local t0 = uv.now()
+    cp = T.checkpoint_turn(ts.get(mt.id))
+    uv.update_time(); cb_ms = uv.now() - t0
+    pending_after = T.extra_checkpoints_pending(mt.id)
+  end)
+  drive(30000, function() return cp ~= nil end)
+  uv.close(cbt)
+  ok(cp and cp.n == 1, "the turn is checkpointed in the first repository on the spot")
+  eq(pending_after, 1, "... the other repository's checkpoint is still running off the loop")
+  local lref = "refs/boggart/" .. tostring(mt.id) .. "/turn-1"
+  -- a revert meanwhile waits for it (with a deadline) rather than skip lib
+  s, b = request("POST", "/threads/" .. tostring(mt.id) .. "/revert", { turn = 1, confirm = true, force = true, files_only = true })
+  eq(s, 202, "a revert to that turn is admitted (" .. body_text(b) .. ")")
+  op = type(b) == "table" and b.op and wait_op(mt.id, b.op.id)
+  eq(op and op.state, "done", "... and finishes (" .. tostring(op and op.error) .. ")")
+  eq(op and op.result and type(op.result.skipped) == "table" and #op.result.skipped, 0,
+    "... having waited for lib's checkpoint: nothing skipped (" .. body_text(op and op.result) .. ")")
+  drive(30000, function() return T.extra_checkpoints_pending(mt.id) == 0 and ev_repos ~= nil end)
+  eq(select(2, sh(GB2 .. "rev-parse --verify -q " .. lref)), 0, "lib has turn 1's checkpoint")
+  ok(type(ev_repos) == "table" and ev_repos[1] and ev_repos[1].name == "ol2" and ev_repos[1].sha,
+    "thread:checkpoint_repos reports it (" .. body_text(ev_repos) .. ")")
+  bog.events.off(sub)
+  uv.os_setenv("SLOWGIT_S", "0")
+  assert(ts.remove(mt.id, { force = true, discard = true }))
 
   -- ---- the deadline: a route whose git runs past it answers 504 ----------------
   local saved = api.ROUTE_DEADLINE_S
