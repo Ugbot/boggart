@@ -155,6 +155,16 @@ local result_ok, result_err = xpcall(function()
   eq(s, 202, "POST diff {repo} is accepted")
   local dop = type(b) == "table" and b.op and wait_op(id, b.op.id)
   eq(dop and dop.result and paths(dop.result.files), "b1.txt", "... and computes lib's diff")
+  -- a turn's diff per repository: lib's turn 1 reads lib's own turn refs
+  s, b = request("GET", "/threads/" .. id .. "/turns/1/diff?repo=lib")
+  eq(s, 200, "GET turns/1/diff?repo=lib")
+  eq(type(b) == "table" and paths(b.files), "b1.txt", "... lib's turn 1 alone")
+  s, b = request("GET", "/threads/" .. id .. "/turns/1/diff?repo=app")
+  eq(type(b) == "table" and paths(b.files), "a1.txt", "turns/1/diff?repo=app is the primary's turn")
+  s, b = request("GET", "/threads/" .. id .. "/turns/1/diff")
+  eq(type(b) == "table" and paths(b.files), "a1.txt", "without repo the turn diff is the primary's, as before")
+  s = request("GET", "/threads/" .. id .. "/turns/1/diff?repo=nope")
+  eq(s, 404, "a turn diff for an unknown repository is 404")
 
   -- commit one repository
   s, b = request("POST", "/threads/" .. id .. "/commit", { message = "lib only", repo = "lib", confirm = true })

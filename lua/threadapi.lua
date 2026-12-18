@@ -2067,15 +2067,28 @@ local function routes(C)
       local from, to = TS().turn(row.id, n - 1), TS().turn(row.id, n)
       local last = TS().last_turn(row.id)
       if last and not to then return err(404, "not_found", "thread " .. row.id .. " has no turn " .. n) end
-      local res = require("review").turn({ cwd = row.cwd, id = row.id, base = row.base_sha }, n,
+      -- ?repo= names one of a multi-repo thread's other repositories (BMUX-221):
+      -- each is checkpointed at the same refs/boggart/<id>/turn-<n> in its own
+      -- repository, so its turn diff reads those refs
+      local target = { cwd = row.cwd, id = row.id, base = row.base_sha }
+      local shas = { from_sha = from and from.sha, to_sha = to and to.sha }
+      if o.repo ~= nil and o.repo ~= "" then
+        local e = TS().repo_entry(row, o.repo)
+        if not e then return err(404, "not_found", "thread " .. row.id .. " has no repository " .. tostring(o.repo)) end
+        if not e.primary then
+          if not e.cwd or sys.stat(e.cwd) ~= "dir" then return err(409, "conflict", "repository " .. e.name .. " has no worktree") end
+          target, shas = { cwd = e.cwd, id = row.id, base = e.base_sha }, {}
+        end
+      end
+      local res = require("review").turn(target, n,
         { max_bytes = o.max_bytes, stat_only = o.stat_only,
-          from_sha = from and from.sha, to_sha = to and to.sha })
+          from_sha = shas.from_sha, to_sha = shas.to_sha })
       if not res.available then return err(404, "not_found", tostring(res.why)) end
       res.files, res.api = arr(res.files), M.API
       res.messages = to and to.msg_count or nil
       return ok(res)
     end)
-  end, "one turn's change: checkpoint turn-(n-1) .. turn-n")
+  end, "one turn's change: checkpoint turn-(n-1) .. turn-n; ?repo= for another repository of a multi-repo thread")
 
   R("GET", "/threads/([^/]+)/turns", function(req, raw)
     local row, e1, e2, e3 = load(raw)

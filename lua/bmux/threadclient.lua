@@ -127,11 +127,12 @@ function Client:diff(id, callback, max_bytes, mode, repo)
     .. (mode and ('&mode=' .. mode) or '') .. repo_q(repo), nil, callback)
 end
 -- one turn's change: checkpoint turn-(n-1) .. turn-n (BMUX-140)
-function Client:turn_diff(id, n, callback, max_bytes)
+function Client:turn_diff(id, n, callback, max_bytes, repo)
   if not need(id, callback) then return end
   if math.type(n) ~= 'integer' or n < 1 then callback({ kind = 'request', message = 'invalid turn' }); return end
+  if not valid_repo(repo) then callback({ kind = 'request', message = 'invalid repository name' }); return end
   return self:request('GET', '/threads/' .. id .. '/turns/' .. n .. '/diff?format=patch&max_bytes='
-    .. math.tointeger(max_bytes or 262144), nil, callback)
+    .. math.tointeger(max_bytes or 262144) .. repo_q(repo), nil, callback)
 end
 -- the thread's own commits, newest first, and one commit's change
 function Client:commits(id, callback, repo)

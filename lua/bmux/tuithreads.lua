@@ -194,7 +194,7 @@ function UI:load_diff(id)
     self:dirty()
   end
   local repo = self.repo_pick[id]
-  if self.dmode == 'turn' then self.client:turn_diff(id, subject, done)
+  if self.dmode == 'turn' then self.client:turn_diff(id, subject, done, nil, repo)
   elseif self.dmode == 'commits' then self.client:commit_diff(id, subject, done, nil, repo)
   else self.client:diff(id, done, nil, self.dmode, repo) end
 end
