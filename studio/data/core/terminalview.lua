@@ -239,20 +239,78 @@ end
 -- while the view has not moved since, else from the top visible line; the
 -- prompt lands on the top line. Down past the newest prompt goes live.
 -- One bounded C scan (local) or a walk of rows already held (remote): no I/O.
+-- A remote pane older than its attached tail asks the server (GET
+-- /terminals/:id/find?mark=prompt) as bmux does: that prompt's line and text
+-- are shown in the status bar, since the view cannot scroll to rows it does
+-- not hold; up and down then keep stepping on the server until down comes
+-- back into the tail (its oldest prompt) and then to the live screen.
+local function clean(s) return (tostring(s or ''):gsub('[%z\1-\31\127]',' ')):sub(1,200) end
+function TerminalView:prompt_note(text)
+  self.prompt_message=clean(text)
+  if core.status_view and core.status_view.show_message then
+    core.status_view:show_message('i',style.text,self.prompt_message)
+  end
+  core.redraw=true
+end
+function TerminalView:show_prompt(line)
+  local max=math.max(0,self:get_scrollable_size()-self.size.y)
+  self.scroll.to.y=math.max(0,math.min(max,(line-1)*self.lh))
+  self.prompt_line,self.prompt_scroll,self.prompt_remote=line,self.scroll.to.y,nil
+end
+-- ask_prompt(from, direction, otherwise): the server's prompt before the tail
+function TerminalView:ask_prompt(from,direction,otherwise)
+  local t=self.terminal
+  local token={};self.prompt_ask=token
+  t:find_prompt(from,direction,function(why,result)
+    if self.prompt_ask~=token then return end
+    self.prompt_ask=nil;core.redraw=true
+    local hit=not why and type(result)=='table' and type(result.matches)=='table' and result.matches[1]
+    local snap=t.snapshot
+    local first=snap and snap.scrollback and snap.scrollback.first or 1
+    if hit and type(hit.line)=='number' and hit.line<first then
+      self.prompt_line=nil;self.prompt_remote={line=hit.line}
+      self.scroll.to.y=0;self.prompt_scroll=0
+      self:prompt_note('Prompt at line '..math.tointeger(hit.line)..'/'..tostring(math.tointeger(result.total) or '?')
+        ..' (before the attached tail): '..clean(hit.text))
+    elseif why then self:prompt_note('Prompt search failed: '..clean(why.message or why.code))
+    else otherwise() end
+  end)
+end
 function TerminalView:jump_prompt(direction)
   local t=self.terminal
   if self.dead or not t or not t.prompts or not self.state then return false end
+  if self.prompt_ask then return true end
   local lh=self.lh
+  -- stepping on the server, past the tail, while the view has not moved
+  local rp=self.prompt_remote
+  if rp and self.prompt_scroll~=self.scroll.to.y then rp=nil;self.prompt_remote=nil end
+  if rp and t.find_prompt then
+    if direction==-1 then self:ask_prompt(rp.line,-1,function() self:prompt_note('No older prompt') end)
+    else
+      self:ask_prompt(rp.line,1,function()
+        local ok,found=pcall(t.prompts,t,nil,1,1)
+        local line=ok and type(found)=='table' and found.lines and found.lines[1]
+        if line then self:show_prompt(line) else self.prompt_line,self.prompt_remote=nil,nil;self:scroll_to_bottom() end
+      end)
+    end
+    return true
+  end
   local from=self.prompt_line
   if not from or self.prompt_scroll~=self.scroll.to.y then from=math.floor(self.scroll.to.y/lh+0.5)+1 end
   local ok,found=pcall(t.prompts,t,from,direction,1)
   local line=ok and type(found)=='table' and found.lines and found.lines[1]
   if line then
-    local max=math.max(0,self:get_scrollable_size()-self.size.y)
-    self.scroll.to.y=math.max(0,math.min(max,(line-1)*lh))
-    self.prompt_line,self.prompt_scroll=line,self.scroll.to.y
+    self:show_prompt(line)
   elseif direction==1 then
     self.prompt_line=nil;self:scroll_to_bottom()
+  else
+    -- older than the attached tail: the server's history (a remote pane)
+    local snap=t.snapshot
+    local first=snap and snap.scrollback and snap.scrollback.first or 1
+    if t.find_prompt and first>1 then
+      self:ask_prompt(first,-1,function() self:prompt_note('No older prompt') end)
+      return true
+    end
   end
   core.redraw=true
   return line~=nil
