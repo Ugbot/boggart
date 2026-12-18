@@ -33,7 +33,7 @@ M.DIFF_MODES = { 'branch', 'uncommitted', 'turn', 'commits' }
 
 function M.new(app) return setmetatable({ app = app, index = 1, logs = {}, diffs = {}, asks = {}, histories = {},
   scroll = {}, pane = 'turn', threads = {}, rows = {}, inbox = {}, inbox_index = 1, turns = {},
-  dmode = 'branch', turn_pick = {}, commit_lists = {}, prompt_history = {}, filter = nil }, UI) end
+  dmode = 'branch', turn_pick = {}, commit_lists = {}, prompt_history = {}, filter = nil, repo_pick = {} }, UI) end
 
 function UI:note(text) self.message = text; self.app.dirty = true end
 function UI:dirty() self.app.dirty = true end
@@ -150,7 +150,7 @@ function UI:load_commits(id, after)
     local f = c.after; c.after = nil
     if f then f() end
     self:dirty()
-  end)
+  end, self.repo_pick[id])
 end
 
 local function note_lines(d, text, kind)
@@ -193,9 +193,33 @@ function UI:load_diff(id)
     if d.again then d.again = false; self:load_diff(id) end
     self:dirty()
   end
+  local repo = self.repo_pick[id]
   if self.dmode == 'turn' then self.client:turn_diff(id, subject, done)
-  elseif self.dmode == 'commits' then self.client:commit_diff(id, subject, done)
-  else self.client:diff(id, done, nil, self.dmode) end
+  elseif self.dmode == 'commits' then self.client:commit_diff(id, subject, done, nil, repo)
+  else self.client:diff(id, done, nil, self.dmode, repo) end
+end
+
+-- ---- several repositories (BMUX-221) ---------------------------------------------
+-- b on a multi-repo thread steps through its repositories, then back to all.
+-- A picked repository scopes the diff panel (branch, uncommitted and commits
+-- modes) and commit, push and pull request; with none picked the diff is the
+-- first repository's and commit, push and PR act on every repository, each
+-- reporting per repository.
+function UI:repo_label(row)
+  local r = row and self.repo_pick[row.id]
+  return r or 'all'
+end
+function UI:cycle_repo(row)
+  if not (row and row.repos) then self:note('One repository: nothing to switch'); return end
+  local cur, at = self.repo_pick[row.id], 0
+  for i, n in ipairs(row.repos) do if n == cur then at = i end end
+  local nxt = row.repos[at + 1]
+  self.repo_pick[row.id] = nxt
+  self.commit_lists[row.id] = nil
+  self.scroll[row.id .. ':diff'] = 0
+  if self.pane == 'diff' then self:load_diff(row.id) end
+  self:note(nxt and ('Repository ' .. nxt .. ': the diff, commit, push and PR act here')
+    or ('All repositories: the diff shows ' .. row.repos[1] .. '; commit, push and PR act on each'))
 end
 
 -- set_diff_mode(mode): the diff panel in mode (one of M.DIFF_MODES)
@@ -345,9 +369,10 @@ function UI:event(e)
     local ps, hs = type(d.paths) == 'table' and #d.paths or 0, type(d.hunks) == 'table' and #d.hunks or 0
     self:note('Discarded ' .. (ps > 0 and (ps .. ' file(s)') or '') .. (ps > 0 and hs > 0 and ', ' or '')
       .. (hs > 0 and (hs .. ' file(s) of hunks') or '') .. '; previous state at ' .. tostring(d.safety_ref or '?'))
-  elseif name == 'thread:committed' then self:note('Committed ' .. tostring(r.sha or ''):sub(1, 12) .. ' on ' .. tostring(r.branch or ''))
-  elseif name == 'thread:pushed' then self:note('Pushed ' .. tostring(r.branch or '') .. ' to ' .. tostring(r.remote or ''))
-  elseif name == 'thread:pr_opened' then self:note('Pull request ' .. tostring(r.url or ''))
+  elseif name == 'thread:committed' or name == 'thread:pushed' or name == 'thread:pr_opened' then
+    -- per repository in a multi-repo thread, and what failed said (BMUX-221)
+    local text = View.ship_text(name, r)
+    self:note(text:sub(1, 1):upper() .. text:sub(2) .. (type(r.warning) == 'string' and ('; ' .. View.clean_text(r.warning)) or ''))
   elseif name == 'thread:op_failed' and d.kind == 'revert' and (d.code == 'tree_changed' or d.code == 'compacted')
     and self.pending_revert and self.pending_revert.id == id then
     -- BMUX-141: a revert over edits no turn made needs force; over a
@@ -888,31 +913,38 @@ function UI:answer(row)
   end)
 end
 
+-- in a multi-repo thread: " in <repo>" or " in every repository"
+local function where(self, row)
+  if not row.repos then return '' end
+  local r = self.repo_pick[row.id]
+  return r and (' in ' .. r) or ' in every repository'
+end
+
 function UI:commit(row)
-  self:edit('Commit message for ' .. row.branch, function(message)
+  self:edit('Commit message for ' .. row.branch .. where(self, row), function(message)
     if not message:find('%S') then self:note('A commit needs a message'); return end
     self.editor = nil
     local files = row.dirty and 'every uncommitted change' or 'the worktree'
-    self:ask_confirm('Commit ' .. files .. ' on ' .. row.branch .. '?', function()
+    self:ask_confirm('Commit ' .. files .. ' on ' .. row.branch .. where(self, row) .. '?', function()
       self.confirm = nil
-      self.client:commit(row.id, message, accepted(self, 'Commit'))
+      self.client:commit(row.id, message, accepted(self, 'Commit'), self.repo_pick[row.id])
     end)
   end)
 end
 
 function UI:push(row)
-  self:ask_confirm('Push ' .. row.branch .. ' to origin?', function()
+  self:ask_confirm('Push ' .. row.branch .. ' to origin' .. where(self, row) .. '?', function()
     self.confirm = nil
-    self.client:push(row.id, accepted(self, 'Push'))
+    self.client:push(row.id, accepted(self, 'Push'), self.repo_pick[row.id])
   end)
 end
 
 function UI:pull_request(row)
   self:edit('Pull request title (blank: first commit subject)', function(title)
     self.editor = nil
-    self:ask_confirm('Push ' .. row.branch .. ' and open a pull request?', function()
+    self:ask_confirm('Push ' .. row.branch .. ' and open a pull request' .. where(self, row) .. '?', function()
       self.confirm = nil
-      local fields = {}
+      local fields = { repo = self.repo_pick[row.id] }
       if title:find('%S') then fields.title = title end
       self.client:pr(row.id, fields, accepted(self, 'Pull request'))
     end)
@@ -1188,6 +1220,7 @@ function UI:actions(row)
   if self.pane == 'turns' then
     out[2] = { key = 'R', text = 'Revert', run = function() self:revert(row) end }
   end
+  if row.repos then add('b', 'Repo: ' .. self:repo_label(row), function() self:cycle_repo(row) end) end
   add('c', 'Commit', function() self:commit(row) end)
   add('P', 'Push', function() self:push(row) end)
   add('o', 'Pull request', function() self:pull_request(row) end)
@@ -1353,6 +1386,7 @@ function UI:input(e)
   if self.pane == 'turns' and row and (e.key == 'enter' or e.char == 'd') then self:open_turn_diff(row); return end
   if e.key == 'enter' then if row then self.pane = 'turn'; self.scroll[row.id .. ':turn'] = nil; self.narrow_pane = true end; return end
   if self.pane == 'diff' and e.char == 'm' then self:cycle_diff_mode(); return end
+  if row and row.repos and e.char == 'b' then self:cycle_repo(row); return end
   if self.pane == 'diff' and row and (e.char == '<' or e.char == '>' or e.char == ',' or e.char == '.') then
     self:diff_step(row, (e.char == '>' or e.char == '.') and 1 or -1); return
   end
@@ -1579,7 +1613,7 @@ function UI:draw(tc, w, h)
   local px, pw = sw, w - sw
   if sw == 0 then px, pw = -1, w + 1 end
   if not row then label(tc, px + 1, body_top, 'Select or open a thread.', pw - 1, COLORS.meta); return end
-  local tabs = (self.pane == 'turn' and '[turn]  diff   turns' or self.pane == 'diff' and (' turn  [diff:' .. self.dmode .. ']  turns')
+  local tabs = (self.pane == 'turn' and '[turn]  diff   turns' or self.pane == 'diff' and (' turn  [diff:' .. self.dmode .. (row and row.repos and (' @' .. self:repo_label(row)) or '') .. ']  turns')
     or ' turn   diff  [turns]') .. '   ' .. row.title .. '  ' .. row.branch
   label(tc, px + 1, body_top, tabs, pw - 1, '93ddfa', nil, { bold = true })
   local lines = self:pane_lines(row)

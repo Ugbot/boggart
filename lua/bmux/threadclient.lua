@@ -116,11 +116,15 @@ function Client:terminal(id, callback, cols, rows)
 end
 function Client:cancel(id, callback) if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/cancel', {}, callback) end end
 -- mode: branch (default: the worktree against the base) | uncommitted (against HEAD)
-function Client:diff(id, callback, max_bytes, mode)
+-- repo: one repository of a multi-repo thread by name (BMUX-221); nil the first
+local function valid_repo(r) return r == nil or (type(r) == 'string' and #r <= 80 and r:match('^[%w._-]+$') ~= nil) end
+local function repo_q(r) return r and ('&repo=' .. r) or '' end
+function Client:diff(id, callback, max_bytes, mode, repo)
   if not need(id, callback) then return end
   if mode ~= nil and mode ~= 'branch' and mode ~= 'uncommitted' then callback({ kind = 'request', message = 'invalid diff mode' }); return end
+  if not valid_repo(repo) then callback({ kind = 'request', message = 'invalid repository name' }); return end
   return self:request('GET', '/threads/' .. id .. '/diff?format=patch&max_bytes=' .. math.tointeger(max_bytes or 262144)
-    .. (mode and ('&mode=' .. mode) or ''), nil, callback)
+    .. (mode and ('&mode=' .. mode) or '') .. repo_q(repo), nil, callback)
 end
 -- one turn's change: checkpoint turn-(n-1) .. turn-n (BMUX-140)
 function Client:turn_diff(id, n, callback, max_bytes)
@@ -130,12 +134,17 @@ function Client:turn_diff(id, n, callback, max_bytes)
     .. math.tointeger(max_bytes or 262144), nil, callback)
 end
 -- the thread's own commits, newest first, and one commit's change
-function Client:commits(id, callback) if need(id, callback) then return self:request('GET', '/threads/' .. id .. '/commits', nil, callback) end end
-function Client:commit_diff(id, sha, callback, max_bytes)
+function Client:commits(id, callback, repo)
+  if not need(id, callback) then return end
+  if not valid_repo(repo) then callback({ kind = 'request', message = 'invalid repository name' }); return end
+  return self:request('GET', '/threads/' .. id .. '/commits' .. (repo and ('?repo=' .. repo) or ''), nil, callback)
+end
+function Client:commit_diff(id, sha, callback, max_bytes, repo)
   if not need(id, callback) then return end
   if type(sha) ~= 'string' or not sha:match('^%x+$') or #sha < 4 or #sha > 64 then callback({ kind = 'request', message = 'invalid commit' }); return end
+  if not valid_repo(repo) then callback({ kind = 'request', message = 'invalid repository name' }); return end
   return self:request('GET', '/threads/' .. id .. '/commits/' .. sha .. '/diff?format=patch&max_bytes='
-    .. math.tointeger(max_bytes or 262144), nil, callback)
+    .. math.tointeger(max_bytes or 262144) .. repo_q(repo), nil, callback)
 end
 -- The transcript, newest last: the last `limit` messages (before `before`).
 function Client:history(id, callback, limit, before)
@@ -183,11 +192,17 @@ function Client:answer(id, question_id, answer, callback)
   end
   return self:request('POST', '/threads/' .. id .. '/questions/' .. question_id:gsub(':', '%%3A'), answer, callback)
 end
-function Client:commit(id, message, callback)
-  if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/commit', { message = message, confirm = true }, callback) end
+-- repo: commit / push in that repository of a multi-repo thread; nil acts
+-- on every repository with changes (BMUX-221)
+function Client:commit(id, message, callback, repo)
+  if not need(id, callback) then return end
+  if not valid_repo(repo) then callback({ kind = 'request', message = 'invalid repository name' }); return end
+  return self:request('POST', '/threads/' .. id .. '/commit', { message = message, confirm = true, repo = repo }, callback)
 end
-function Client:push(id, callback)
-  if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/push', { confirm = true }, callback) end
+function Client:push(id, callback, repo)
+  if not need(id, callback) then return end
+  if not valid_repo(repo) then callback({ kind = 'request', message = 'invalid repository name' }); return end
+  return self:request('POST', '/threads/' .. id .. '/push', { confirm = true, repo = repo }, callback)
 end
 function Client:pr(id, fields, callback)
   if not need(id, callback) then return end

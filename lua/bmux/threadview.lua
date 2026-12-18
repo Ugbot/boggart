@@ -92,6 +92,37 @@ function M.terminals_of(list)
   return out
 end
 
+-- ship_text(event, result) -> "committed <sha> on <branch>", or for a
+-- multi-repo thread one entry per repository ("in app, lib")
+function M.ship_text(name, r)
+  local per = {}
+  for _, e in ipairs(type(r.repos) == "table" and r.repos or {}) do
+    if type(e) == "table" and str(e.name) then
+      per[#per + 1] = clean(e.name) .. (e.error and " FAILED" or e.nothing and " (nothing)" or "")
+    end
+  end
+  local where = #per > 0 and ("; " .. table.concat(per, ", ")) or ""
+  if name == "thread:committed" then
+    return "committed " .. tostring(r.sha or ""):sub(1, 12) .. " on " .. clean(tostring(r.branch or "")) .. where
+  elseif name == "thread:pushed" then
+    return "pushed " .. clean(tostring(r.branch or "")) .. " to " .. clean(tostring(r.remote or "")) .. where
+  end
+  return "pull request " .. clean(tostring(r.url or "")) .. where
+end
+
+-- repo_names(list) -> the names of a multi-repo thread's repositories,
+-- primary first; nil for a thread in one repository. Only plain names.
+function M.repo_names(list)
+  if type(list) ~= "table" or #list < 2 then return nil end
+  local out = {}
+  for _, e in ipairs(list) do
+    if type(e) == "table" and type(e.name) == "string" and #e.name <= 80 and e.name:match("^[%w._-]+$") then
+      out[#out + 1] = e.name
+    end
+  end
+  return #out > 1 and out or nil
+end
+
 function M.rows(threads)
   local out = {}
   for _, t in ipairs(type(threads) == "table" and threads or {}) do
@@ -132,6 +163,8 @@ function M.rows(threads)
         child_name = type(t.child) == "table" and str(t.child.name) and clean(t.child.name):sub(1, 48) or nil,
         -- follow-ups held for its next turns (BMUX-196)
         queued = math.tointeger(num(t.queued) or 0) or 0,
+        -- a multi-repo thread's repository names, primary first (BMUX-221)
+        repos = M.repo_names(t.repos),
       }
       local state = row.turn == "running" and "running" or row.turn == "queued" and "queued" or row.state
       row.glyph = M.GLYPH[state] or (state == "queued" and "~") or " "
@@ -502,15 +535,11 @@ function M.turn_lines(log, opts)
       if d.state == "proposed" then
         push("-- plan proposed  (y accepts, N rejects)", "git")
       else push("-- plan " .. tostring(d.state or "?"), "meta") end
-    elseif name == "thread:committed" then
+    elseif name == "thread:committed" or name == "thread:pushed" or name == "thread:pr_opened" then
       local r = type(d.result) == "table" and d.result or {}
-      push("-- committed " .. tostring(r.sha or ""):sub(1, 12) .. " on " .. tostring(r.branch or ""), "git")
-    elseif name == "thread:pushed" then
-      local r = type(d.result) == "table" and d.result or {}
-      push("-- pushed " .. tostring(r.branch or "") .. " to " .. tostring(r.remote or ""), "git")
-    elseif name == "thread:pr_opened" then
-      local r = type(d.result) == "table" and d.result or {}
-      push("-- pull request " .. tostring(r.url or ""), "git")
+      push("-- " .. M.ship_text(name, r), "git")
+      -- a multi-repo op that failed in one repository says so (BMUX-221)
+      if str(r.warning) then push("   warning: " .. clean(r.warning), "error") end
     elseif name == "thread:pr_status" then
       local p = M.pr_of(d.pr)
       local failing = type(d.failing) == "table" and d.failing or {}
