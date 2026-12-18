@@ -10,6 +10,11 @@
 --   BMUX-160  Discard the file or hunk under the cursor (POST .../reject)
 --   BMUX-211  Comment on the cursor's line, send the comments to the agent
 --   BMUX-167  Start a thread from a tracker ticket (GET /tracker/tasks)
+--   BMUX-206  Child threads listed under their parent (GET /threads?children=1)
+--             and Cancel, which stops the turn and its running children
+--   BMUX-196  Prompt a thread; while its turn runs, Queue a follow-up for the
+--             next turn or Steer it into the running one; the Queue tab
+--             lists what waits, with Send now / Edit / Remove
 --
 -- Every call goes to the serve routes the bmux cTUI uses
 -- (lua/bmux/threadclient.lua) and every line is shaped by
@@ -41,6 +46,7 @@ function ThreadsView:new()
   self.turns = {}      -- [id] = {list, loading, error}
   self.cursor = {}     -- [id] = diff line index
   self.turn_pick = {}  -- [id] = turn n shown in the timeline diff
+  self.queues = {}     -- [id] = {items, loading, error, stamp} (BMUX-196)
   self.ops = {}
   store.refresh()
 end
@@ -54,27 +60,34 @@ end
 
 function ThreadsView:selected() return self.selected_id and store.find(self.selected_id) end
 
+function ThreadsView:load_tab(id)
+  if self.tab == "timeline" then self:load_turns(id)
+  elseif self.tab == "queue" then self:load_queue(id)
+  else self:load_diff(id) end
+end
+
 function ThreadsView:select(id)
   self.selected_id = id
   self.confirm = nil
-  if id then
-    if self.tab == "timeline" then self:load_turns(id) else self:load_diff(id) end
-  end
+  if id then self:load_tab(id) end
   core.redraw = true
 end
 
 function ThreadsView:set_tab(tab)
   self.tab = tab
   local row = self:selected()
-  if row then
-    if tab == "timeline" then self:load_turns(row.id) else self:load_diff(row.id) end
-  end
+  if row then self:load_tab(row.id) end
   core.redraw = true
 end
 
 function ThreadsView:update()
   store.tick()
   if self.selected_id == nil and store.rows[1] then self:select(store.rows[1].id) end
+  -- the queue drains as turns end: re-read it while it is shown
+  if self.tab == "queue" and self.selected_id then
+    local q = self.queues[self.selected_id]
+    if q and not q.loading and system.get_time() - (q.stamp or 0) > store.POLL then self:load_queue(self.selected_id) end
+  end
   ThreadsView.super.update(self)
 end
 
@@ -349,6 +362,97 @@ function ThreadsView:open_pr(title, after)
   if title then go(title) else self:enter("Pull request title (blank: first commit subject)", go) end
 end
 
+-- ---- BMUX-196 / BMUX-206: prompt, queue, steer, cancel ------------------------
+-- prompt(delivery?): nil starts a turn; while one runs, "queue" holds the text
+-- for the next turn and "steer" folds it into the running one. The thread's
+-- one queue is the server's (GET /threads/:id/queue): the bmux composer, the
+-- CLI and this view all see and edit the same items.
+function ThreadsView:prompt(delivery, after)
+  local row = self:selected()
+  if not row then return end
+  local c = store.client()
+  if not c then self:note("Join a bmux server to prompt threads", true); return end
+  local id, title = row.id, row.title
+  local label = delivery == "steer" and ("Steer the running turn of " .. title)
+    or delivery == "queue" and ("Queue a follow-up for " .. title) or ("Prompt " .. title)
+  self:enter(label, function(text)
+    if not text:find("%S") then return end
+    c:prompt(id, text, function(why, value)
+      if why then self:note("Prompt refused: " .. store.problem(why), true); if after then after(why) end; return end
+      local how = type(value) == "table" and value.delivery or delivery
+      if how == "steer" then self:note("Steered into the running turn of " .. title)
+      elseif how == "queue" then self:note("Queued for the next turn of " .. title .. "; the Queue tab lists it")
+      else self:note("Turn started in " .. title) end
+      store.refresh()
+      if self.queues[id] then self:load_queue(id) end
+      if after then after(nil, value) end
+    end, "park", nil, delivery)
+  end)
+end
+
+function ThreadsView:load_queue(id, after)
+  local c = store.client()
+  if not c then return end
+  local q = self.queues[id] or { items = {} }
+  self.queues[id] = q
+  q.loading = true
+  c:queue(id, function(why, value)
+    q.loading, q.stamp = false, system.get_time()
+    if why then q.error = store.problem(why)
+    else
+      q.error = nil
+      q.items = {}
+      for _, it in ipairs(type(value) == "table" and type(value.items) == "table" and value.items or {}) do
+        q.items[#q.items + 1] = { id = tostring(it.id), text = tostring(it.text or "") }
+      end
+    end
+    core.redraw = true
+    if after then after(why) end
+  end)
+end
+
+local function queue_done(self, id, what)
+  return function(why, value)
+    if why then self:note(what .. " refused: " .. store.problem(why), true)
+    else
+      local how = type(value) == "table" and value.delivery
+      self:note(how == "steer" and "Steered into the running turn"
+        or what == "Send now" and "Sent as the next turn" or (what .. " done"))
+    end
+    store.refresh(); self:load_queue(id)
+  end
+end
+
+function ThreadsView:queue_send_now(id, item)
+  local c = store.client(); if not c then return end
+  c:queue_send_now(id, item.id, queue_done(self, id, "Send now"))
+end
+
+function ThreadsView:queue_edit(id, item)
+  local c = store.client(); if not c then return end
+  self:enter("Edit the queued follow-up", function(text)
+    if not text:find("%S") then self:note("A follow-up cannot be empty; Remove drops it", true); return end
+    c:queue_edit(id, item.id, text, queue_done(self, id, "Edit"))
+  end, item.text)
+end
+
+function ThreadsView:queue_remove(id, item)
+  local c = store.client(); if not c then return end
+  c:queue_remove(id, item.id, queue_done(self, id, "Remove"))
+end
+
+-- Cancel stops the thread's turn, queued or running; the serve stops its
+-- running child threads with it (BMUX-206). Queued follow-ups stay.
+function ThreadsView:cancel(row)
+  local c = store.client(); if not c or not row then return end
+  local title = row.title
+  c:cancel(row.id, function(why)
+    if why then self:note("Cancel refused: " .. store.problem(why), true)
+    else self:note("Cancelled the turn in " .. title .. " and its running child threads") end
+    store.refresh()
+  end)
+end
+
 -- ---- BMUX-160 / BMUX-211: the cursor's file, hunk or line ---------------------
 function ThreadsView:set_cursor(i)
   local id = self.selected_id; if not id then return end
@@ -445,8 +549,19 @@ function ThreadsView:actions(row)
     { label = "Refresh", action = function() store.refresh(); if row then self:select(row.id) end end },
   }
   if row then
+    if row.turn then
+      -- a turn is queued or running: a prompt is a follow-up (BMUX-196)
+      items[#items + 1] = { label = "Queue follow-up", action = function() self:prompt("queue") end }
+      items[#items + 1] = { label = "Steer", action = function() self:prompt("steer") end }
+      items[#items + 1] = { label = "Cancel", tone = style.error, action = function() self:cancel(row) end }
+    else
+      items[#items + 1] = { label = "Prompt", action = function() self:prompt() end }
+    end
     items[#items + 1] = { label = "Review", active = self.tab == "review", action = function() self:set_tab("review") end }
     items[#items + 1] = { label = "Timeline", active = self.tab == "timeline", action = function() self:set_tab("timeline") end }
+    local n = math.tointeger(row.queued or 0) or 0
+    items[#items + 1] = { label = n > 0 and ("Queue (" .. n .. ")") or "Queue", tab = "queue", active = self.tab == "queue",
+      action = function() self:set_tab("queue") end }
     items[#items + 1] = { label = "Remove", tone = style.error, action = function() self:remove(row) end }
   end
   return items
@@ -528,7 +643,7 @@ function ThreadsView:draw()
     local id = r.id
     if ly + lh * 2 > y then
       add({ x = x0, y = ly, w = listw, h = lh * 2 }, { id = "thread:" .. id, label = r.title, thread = id,
-        action = function() self:select(id) end })
+        depth = r.depth, parent = r.parent, action = function() self:select(id) end })
     end
     ly = ly + lh * 2
   end
@@ -539,6 +654,7 @@ function ThreadsView:draw()
   local ry = top
   if row then
     if self.tab == "review" then ry = self:draw_diff(self.diffs[row.id], rx, ry, rw, lh, row.id, true)
+    elseif self.tab == "queue" then ry = self:draw_queue(row, rx, ry, rw, lh)
     else ry = self:draw_timeline(row, rx, ry, rw, lh) end
   end
   core.pop_clip_rect()
@@ -593,6 +709,37 @@ function ThreadsView:draw_timeline(row, rx, ry, rw, lh)
   if tv and tv.id == row.id then
     ry = ry + style.padding.y
     ry = self:draw_diff(tv.d, rx, ry, rw, lh, row.id, false)
+  end
+  return ry
+end
+
+-- the Queue tab: what waits for the thread's next turns, oldest first
+function ThreadsView:draw_queue(row, rx, ry, rw, lh)
+  local code, font = style.code_font, style.font
+  local q = self.queues[row.id]
+  if not q or (q.loading and not q.stamp) then
+    common.draw_text(code, style.dim, "Loading the queue...", "left", rx, ry, rw, lh); return ry + lh
+  end
+  if q.error then common.draw_text(code, style.error, q.error, "left", rx, ry, rw, lh); return ry + lh end
+  if #q.items == 0 then
+    common.draw_text(code, style.dim, row.turn and "Nothing queued. Queue follow-up adds one for the next turn."
+      or "Nothing queued.", "left", rx, ry, rw, lh)
+    return ry + lh
+  end
+  local bh = widgets.height(font)
+  local bw = widgets.width(font, "Send now") + widgets.width(font, "Edit") + widgets.width(font, "Remove")
+    + style.padding.x * 2
+  for i, it in ipairs(q.items) do
+    local text = TV.clean_text(it.text):gsub("%s+", " ")
+    common.draw_text(code, style.text, i .. ". " .. text, "left", rx, ry, math.max(0, rw - bw), bh)
+    local item, id = it, row.id
+    local h = widgets.row(font, {
+      { label = "Send now", queued = item.id, action = function() self:queue_send_now(id, item) end },
+      { label = "Edit", queued = item.id, action = function() self:queue_edit(id, item) end },
+      { label = "Remove", queued = item.id, tone = style.error, action = function() self:queue_remove(id, item) end },
+    }, rx + rw - bw, ry, self.mouse, rx + rw)
+    if ry + bh > (self.content_top or 0) then for _, x in ipairs(h) do self.hits[#self.hits + 1] = x end end
+    ry = ry + bh + style.padding.y / 2
   end
   return ry
 end

@@ -58,6 +58,7 @@ function M.refresh(cb)
     return
   end
   M.loading = true
+  -- child threads come with the rest and are drawn under their parent (BMUX-206)
   c:list(function(why, value)
     M.loading = false
     M.stamp = system.get_time()
@@ -72,7 +73,7 @@ function M.refresh(cb)
     if cb then cb(why) end
     for _, w in ipairs(waiters or {}) do w(why) end
     core.redraw = true
-  end)
+  end, nil, nil, true)
 end
 
 function M.tick()

@@ -656,8 +656,8 @@ end
 
 -- ---- queued follow-ups (BMUX-196) ------------------------------------------------
 -- Q on a thread lists what waits for its next turns; S sends the selected one
--- now (steered into the running turn, or the next turn when none runs), x
--- removes it.
+-- now (steered into the running turn, or the next turn when none runs), e
+-- edits its text in place (PATCH .../queue/:id), x removes it.
 function UI:open_queue(row)
   self:start()
   self.queue = { thread_id = row.id, title = row.title, items = {}, index = 1, loading = true }
@@ -701,6 +701,17 @@ function UI:queue_input(e)
       end
       self:load_queue(); self:refresh()
     end)
+  elseif e.char == 'e' then
+    local qid = it.id
+    self:edit('Edit the queued follow-up', function(text)
+      self.editor = nil
+      if not text:find('%S') then self:note('A follow-up cannot be empty; x removes it'); return end
+      self.client:queue_edit(qv.thread_id, qid, text, function(why)
+        if self.closed then return end
+        if why then self:note('Edit refused: ' .. problem_text(why)) else self:note('Edited the queued follow-up') end
+        self:load_queue()
+      end)
+    end, tostring(it.text or ''))
   elseif e.char == 'x' or e.key == 'delete' then
     self.client:queue_remove(qv.thread_id, it.id, function(why)
       if self.closed then return end
@@ -714,7 +725,7 @@ function UI:draw_queue(tc, w, h)
   local qv = self.queue
   label(tc, 0, 0, ' Bmux | Queue | ' .. tostring(qv.title) .. ' | ' .. #qv.items .. ' waiting'
     .. (qv.running and (' | turn ' .. tostring(qv.running)) or ''), w, '93ddfa', nil, { bold = true })
-  label(tc, 0, h - 1, self.message or 'j/k select | S send now | x remove | R reload | q back', w, COLORS.ask)
+  label(tc, 0, h - 1, self.message or 'j/k select | S send now | e edit | x remove | R reload | q back', w, COLORS.ask)
   if qv.loading and #qv.items == 0 then label(tc, 0, 2, 'Loading...', w, COLORS.meta); return end
   if qv.error then label(tc, 0, 2, 'Queue unavailable: ' .. qv.error, w, COLORS.error); return end
   if #qv.items == 0 then label(tc, 0, 2, 'Nothing queued.', w, COLORS.meta); return end

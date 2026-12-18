@@ -169,7 +169,7 @@ child. A `qN` badge counts follow-ups queued for the thread's next turns.
 | `T` | Start a thread from a tracker ticket: pick one of the open tickets (`/` filters by title), give the repository, and the thread opens on `<key>-<slug>` with the ticket as its seed (Enter opens it, `s` opens it and sends the ticket as the first turn). The row shows the key |
 | `i` | Cancel the thread's queued or running turn |
 | `p` during a turn | A follow-up (BMUX-196): the composer opens in `queue` mode (held for the next turn); Tab switches to `steer` (folded into the running turn's next request) and back |
-| `Q` | The thread's queued follow-ups, oldest first: `S` sends the selected one now (steered into the running turn, or the next turn when none runs), `x` removes it, `q` back |
+| `Q` | The thread's queued follow-ups, oldest first: `S` sends the selected one now (steered into the running turn, or the next turn when none runs), `e` edits its text in place (`PATCH /threads/:id/queue/:qid`), `x` removes it, `q` back |
 | `s` | The thread's terminal: focus the pane showing it, show it in a split, or open a new server terminal in the thread's worktree (the row shows `>_` while it has one). Threads closes so the pane is in view |
 | Tab / `d` | Cycle turn, diff and turns; `d` reloads the diff |
 | `t` | Turns: the thread's per-turn checkpoints, newest selected |

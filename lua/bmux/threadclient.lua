@@ -99,6 +99,13 @@ function Client:queue_remove(id, qid, callback)
   if not valid_qid(qid) then callback({ kind = 'request', message = 'invalid follow-up id' }); return end
   return self:request('DELETE', '/threads/' .. id .. '/queue/' .. qid, nil, callback)
 end
+-- edit a queued follow-up's text before it is sent (PATCH, BMUX-196)
+function Client:queue_edit(id, qid, text, callback)
+  if not need(id, callback) then return end
+  if not valid_qid(qid) then callback({ kind = 'request', message = 'invalid follow-up id' }); return end
+  if type(text) ~= 'string' or not text:find('%S') then callback({ kind = 'request', message = 'empty follow-up' }); return end
+  return self:request('PATCH', '/threads/' .. id .. '/queue/' .. qid, { text = text }, callback)
+end
 function Client:queue_send_now(id, qid, callback)
   if not need(id, callback) then return end
   if not valid_qid(qid) then callback({ kind = 'request', message = 'invalid follow-up id' }); return end

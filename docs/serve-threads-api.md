@@ -578,6 +578,15 @@ thread's log keeps `thread:followup_queued`, `thread:followup_sent`,
 `thread:followup_removed`, `thread:followup_edited`, `thread:followup_blocked`
 and `thread:steered`. The thread object carries `queued`, the queue's length.
 
+Every surface works on that one queue. bmux: `p` during a turn opens the
+composer in queue mode (Tab switches to steer), `Q` lists the queue with `S`
+send now, `e` edit, `x` remove. Studio's Threads view: Prompt on an idle
+thread; Queue follow-up, Steer and Cancel while a turn runs; the Queue tab
+lists the items with Send now, Edit and Remove. The CLI: `thread prompt
+--queue|--steer` and `thread queue <id> [drop|send|edit]`. Studio's thread
+list also asks for `?children=1`, so child threads are drawn under their
+parent with their name, as in bmux.
+
 ### Child threads (BMUX-206, BMUX-148)
 
 A sub-agent a thread's turn spawns (the `spawn` tool) is a thread of its own:

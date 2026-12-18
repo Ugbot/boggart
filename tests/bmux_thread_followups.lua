@@ -7,7 +7,8 @@
 --     child's ask in the inbox reads "child <name> of <parent>"
 --   * while a turn runs, p opens a follow-up composer in queue mode; Tab
 --     switches to steer and back; Enter queues it (GET /threads/:id/queue)
---   * Q lists the queue: x removes the selected follow-up, S sends one now
+--   * Q lists the queue: e edits the selected follow-up, x removes it, S sends
+--     one now
 if package.config:sub(1, 1) == '\\' then return 0 end
 local uv = require 'uv'; local proc = require 'proc'; local json = require 'json'
 local Client = require 'bmux.threadclient'; local View = require 'bmux.threadview'
@@ -121,6 +122,16 @@ local ok, err = xpcall(function()
   await(function() return ui.queue and not ui.queue.loading and #ui.queue.items == 2 end, 'Q lists the queue')
   ui:draw(tc, 100, 30)
   eq(ui.queue and ui.queue.items[1].text, 'second', 'oldest first')
+  -- e edits the selected follow-up in place (PATCH .../queue/:id)
+  key('e')
+  ck(ui.editor and ui.editor.input.line == 'second', 'e opens the editor on the follow-up text')
+  paste(' edited'); special('enter')
+  await(function() return ui.message == 'Edited the queued follow-up' and ui.queue and not ui.queue.loading
+    and ui.queue.items[1] and ui.queue.items[1].text == 'second edited' end, 'e edits the queued text')
+  local relisted
+  client:queue(tid, function(e2, v) relisted = v or { items = {} } end)
+  await(function() return relisted end, 'GET queue after the edit')
+  eq(relisted and relisted.items[1] and relisted.items[1].text, 'second edited', 'the server holds the edited text')
   key('x')
   await(function() return ui.queue and not ui.queue.loading and #ui.queue.items == 1 end, 'x removes one')
   eq(ui.queue and ui.queue.items[1] and ui.queue.items[1].text, 'third', 'the other stays')

@@ -2118,7 +2118,9 @@ set(_pane_suites_tail studio_chooser studio_present_probe studio_transport_shutd
 # htop/less/tmux too. Declared so the registration check accepts them anyway.
 # Studio over the serve's threads (BSTUD-81/82/85, BMUX-160/211/167): each
 # runs `boggart serve --socket`, the stand-in model and a scratch repo.
-set(_thread_suites studio_threads studio_review studio_timeline studio_thread_from_ticket)
+# studio_thread_followups: child threads under their parent, prompt/queue/steer,
+# the Queue tab (edit, remove, send now) and Cancel (BMUX-206, BMUX-196)
+set(_thread_suites studio_threads studio_review studio_timeline studio_thread_from_ticket studio_thread_followups)
 boggart_declare_lua_suites(${_pane_suites} ${_pane_suites_tail} studio_terminal_vim
   terminal_process_studio studio_terminal_apps studio_bmux_autostart ${_thread_suites})
 if(TARGET boggart-studio)
