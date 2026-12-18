@@ -296,6 +296,16 @@ do
     eq(call["mcp-name"], "echo", "v2 http: Mcp-Name mirrors params.name")
     eq(call["mcp-protocol-version"], "2026-07-28", "v2 http: protocol header states the version")
     eq(hdrs(tr, "server/discover")["mcp-method"], "server/discover", "v2 http: probe carries Mcp-Method too")
+    -- headers given as a map, the shape people write by hand, reach the wire
+    -- (lmcp reads "Name: value" lines; a map used to be dropped silently)
+    local port2, tr2 = serve("v2")
+    if port2 then
+      local n2, e2 = bog.mcphost.add{ name = "httpmapped", transport = "http",
+        url = "http://127.0.0.1:" .. port2 .. "/mcp", headers = { Authorization = "Bearer map-token", ["X-Probe"] = "yes" } }
+      ok(n2 ~= nil, "v2 http with a headers map connects (" .. tostring(e2) .. ")")
+      eq(hdrs(tr2, "server/discover")["authorization"], "Bearer map-token", "a headers map sends Authorization")
+      eq(hdrs(tr2, "server/discover")["x-probe"], "yes", "and every other header in it")
+    end
     local sessions = 0
     for _, m in ipairs(wire(tr)) do
       if (m._http or {})["mcp-session-id"] then sessions = sessions + 1 end

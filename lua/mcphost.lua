@@ -62,7 +62,8 @@ end
 
 -- Connect a server and register its tools. spec:
 --   stdio: { name, command, args?, env? }
---   http:  { name, transport="http", url, headers? }
+--   http:  { name, transport="http", url, headers? }  headers is a list of
+--          "Name: value" lines or a map {Name = value}; both are sent
 function M.add(spec)
   if type(spec) ~= "table" or type(spec.name) ~= "string" or spec.name == "" then
     return nil, "mcp server spec needs a 'name'"
@@ -85,6 +86,22 @@ function M.add(spec)
       coroutine.yield("io")
     end
     if M.conns[spec.name] then return M.tools[spec.name] or {} end
+  end
+  -- headers as a map ({Authorization = "Bearer ..."}, the shape people write)
+  -- become "Name: value" lines; lmcp reads only the list form, and a map used
+  -- to be dropped without a word, so an HTTP server's auth header never went
+  if type(spec.headers) == "table" and next(spec.headers) ~= nil and #spec.headers == 0 then
+    local lines, names = {}, {}
+    for k in pairs(spec.headers) do if type(k) == "string" then names[#names + 1] = k end end
+    table.sort(names)
+    for _, k in ipairs(names) do
+      local v = spec.headers[k]
+      if k:match("^[%w%-]+$") and type(v) == "string" then lines[#lines + 1] = k .. ": " .. v end
+    end
+    local copy = {}
+    for k, v in pairs(spec) do copy[k] = v end
+    copy.headers = lines
+    spec = copy
   end
   M.connecting[spec.name] = true
   local okc, conn, err = pcall(function()
