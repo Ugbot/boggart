@@ -25,6 +25,17 @@ bog.db = nil
 bog.store.open()
 bog.session.id = 4242
 
+-- The project scope records the repository's git revision, so run inside a
+-- scratch repository of our own instead of whatever the test's cwd is: a
+-- build directory outside any work tree (an exported source tree) has none.
+local proj = bog.userdir .. "/proj"
+sys.mkdir_p(proj)
+local function qq(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+assert(os.execute("cd " .. qq(proj) .. " && git init -q . && git -c user.name=t -c user.email=t@t.invalid "
+  .. "commit -q --allow-empty -m init >/dev/null 2>&1"), "scratch repository")
+assert(require("uv").chdir(proj))
+bog.tools.forget_project()   -- boot resolved the root from the old cwd
+
 local T = bog.tools
 
 -- ---- project identity ----
