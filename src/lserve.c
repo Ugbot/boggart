@@ -523,6 +523,24 @@ static void handle_request(Conn *c, Req *r) {
       valid_host=r->host && strcmp(r->host,expected)==0;
     }
   }
+  /* A wildcard bind (0.0.0.0, ::) is how a serve is reached from another
+   * machine, and its bound address is never a name clients use: any well-formed
+   * host with this listener's port is accepted. Such a listener always has a
+   * token (a network bind without one is refused at listen), and a browser
+   * Origin must still equal http://<Host> below. */
+  if (!s->unix_socket && !valid_host && r->host
+      && (!strcmp(s->host,"0.0.0.0") || !strcmp(s->host,"::") || !strcmp(s->host,"[::]"))) {
+    const char *h=r->host, *colon=strrchr(h,':');
+    size_t hl=strlen(h);
+    int ok_chars=hl>0 && hl<128;
+    for (size_t i=0;ok_chars && i<hl;i++) {
+      char ch=h[i];
+      if (!((ch>='a'&&ch<='z')||(ch>='A'&&ch<='Z')||(ch>='0'&&ch<='9')||ch=='.'||ch=='-'||ch==':'||ch=='['||ch==']')) ok_chars=0;
+    }
+    char want[16];
+    snprintf(want,sizeof(want),":%d",port);
+    valid_host=ok_chars && colon && colon>h && strcmp(colon,want)==0;
+  }
   snprintf(origin,sizeof(origin),"http://%s",r->host ? r->host : "");
   if (!valid_host || (r->origin && (s->unix_socket || strcmp(r->origin,origin)!=0))) {
     respond(c,403,"text/plain; charset=utf-8","forbidden origin or host\n",25,NULL);

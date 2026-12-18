@@ -166,6 +166,25 @@ eq(status("/health","-H 'Authorization: Bearer "..tok.."' -H 'Host: evil.invalid
 eq(status("/health","-H 'Authorization: Bearer "..tok.."' -H 'Origin: "..base.."'"),200,"same origin configured client")
 eq(status("/health","-H 'Authorization: Bearer "..tok.."' -H 'Authorization: Bearer "..tok.."'"),400,"duplicate authorization refused")
 S.stop()
+
+-- ---- C: a wildcard bind is reachable by its real names --------------------
+-- 0.0.0.0 is how another machine reaches a serve; no client ever sends
+-- "Host: 0.0.0.0:<port>", so any well-formed host with the listener's port is
+-- accepted there. The token and the same-origin rule still apply.
+local wild = S.start{ host = "0.0.0.0", port = 0, token = tok }
+ok(wild ~= nil, "a token-protected wildcard server starts")
+local wport = wild and wild:port() or 0
+base = "http://127.0.0.1:" .. wport
+local auth = "-H 'Authorization: Bearer " .. tok .. "'"
+eq(status("/health", auth), 200, "a wildcard bind answers its loopback address")
+eq(status("/health", auth .. " -H 'Host: node2.example:" .. wport .. "'"), 200, "and a hostname with its port")
+eq(status("/health", auth .. " -H 'Host: 192.168.1.20:" .. wport .. "'"), 200, "and a LAN address with its port")
+eq(status("/health", auth .. " -H 'Host: node2.example:1'"), 403, "but not another port")
+eq(status("/health", auth .. " -H 'Host: bad host:" .. wport .. "'"), 403, "nor a malformed host")
+eq(status("/health", ""), 401, "and a request with no token is still refused")
+eq(status("/health", auth .. " -H 'Host: node2.example:" .. wport .. "' -H 'Origin: http://evil.invalid'"), 403,
+  "and a foreign Origin is still refused")
+S.stop()
 local scoped=S.start{token=tok,capabilities={"control:GET:/health","control:POST:/prompt"}}
 base="http://127.0.0.1:"..scoped:port()
 eq(status("/health"),200,"scoped token reads granted route")
