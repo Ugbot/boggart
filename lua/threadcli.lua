@@ -51,7 +51,9 @@ commands:
   new | open | start        open a thread on its own worktree and branch
                             (--repo PATH (default: .), --project NAME, --title T,
                             --base REF, --branch NAME, --model ID, --provider P,
-                            --prompt TEXT,
+                            --prompt TEXT, --repos PATH[,PATH]: a worktree on
+                            the same branch in each more repository, or
+                            --repos project: every other git root of --project,
                             --setup: run the repo's setup command, --trust-setup,
                             --mode MODE); start it from a source with one of
                             --pr N (an open PR: its head branch, linked; a push
@@ -111,6 +113,9 @@ commands:
   deny <id> [request]       deny an ask
   commit <id> -m MESSAGE    commit the worktree (Boggart-Thread trailer)
   push <id> [--remote R]    push the thread's branch (never the default branch)
+                            (commit, push and pr in a multi-repo thread act on
+                            every repository, or --repo NAME; one line per
+                            repository, exit 1 when one of them failed)
   turns <id>                the per-turn checkpoints (turn 0 is the start)
   discard <id> [PATH...]    files back to the base: PATH as it was there (a
                             new file is deleted), --hunk PATH:N[,PATH:N] one
@@ -194,7 +199,7 @@ local VALUE = { view = true, repo = true, state = true, limit = true, project = 
   body = true, ["older-than"] = true, mode = true, question = true, hunk = true, to = true,
   line = true, side = true, method = true, sha = true, pr = true, issue = true, task = true,
   provider = true, ["to-url"] = true, ["to-token"] = true, ["to-token-file"] = true, ["to-repo"] = true,
-  ["to-socket"] = true, q = true, attach = true }
+  ["to-socket"] = true, q = true, attach = true, repos = true }
 local FLAG = { json = true, stat = true, ["local"] = true, yes = true, y = true,
   detach = true, discard = true, help = true, h = true, force = true, ["delete-branch"] = true,
   ["dry-run"] = true, orphans = true, fetch = true, setup = true, ["trust-setup"] = true, trust = true,
@@ -1022,6 +1027,24 @@ function C.new(ctx, pos)
     if repo:sub(1, 1) ~= "/" then repo = (uv.cwd() .. "/" .. repo):gsub("/%.$", "") end
     b.repo = repo
   end
+  -- more repositories for the thread (BMUX-221): paths, or "project"
+  if o.repos then
+    if o.repos == "project" then
+      if not o.project then errw("boggart thread: --repos project needs --project\n"); return M.EXIT.usage end
+      b.repos = "project"
+    else
+      local list = {}
+      for raw in tostring(o.repos):gmatch("[^,]+") do
+        local p = raw:match("^%s*(.-)%s*$")
+        if p ~= "" then
+          if p:sub(1, 1) ~= "/" then p = (uv.cwd() .. "/" .. p):gsub("/%.$", "") end
+          list[#list + 1] = p
+        end
+      end
+      if #list == 0 then errw("boggart thread: --repos needs at least one path\n"); return M.EXIT.usage end
+      b.repos = list
+    end
+  end
   if o.setup then b.setup = true end
   if o["trust-setup"] then b.setup, b.trust_setup = true, true end
   local body, code
@@ -1074,6 +1097,9 @@ function C.new(ctx, pos)
   if o.json then emit_json(body) else
     out(t.id .. "\n")
     errw(string.format("opened %s on %s in %s\n", t.id, tostring(t.branch), tostring(t.cwd)))
+    for i, e in ipairs(type(t.repos) == "table" and t.repos or {}) do
+      if i > 1 then errw(string.format("  and %s in %s\n", tostring(e.name), tostring(e.cwd))) end
+    end
     local prs = type(t.prs) == "table" and t.prs or {}
     if #prs > 0 then errw("linked " .. tostring(prs[#prs].url) .. "\n") end
     if type(t.issue) == "table" and t.issue.number then errw("for issue #" .. tostring(t.issue.number) .. "\n") end
@@ -1585,7 +1611,23 @@ local function run_op(ctx, id, kind, body)
     if not b then return code end
     op = b.op
   end
+  local per_repo = op.state == "done" and type(op.result) == "table" and type(op.result.repos) == "table"
+    and (kind == "commit" or kind == "push" or kind == "pr")
   if o.json then emit_json({ api = dec.api, op = op })
+  elseif per_repo then
+    -- a multi-repo thread (BMUX-221): one line per repository, and what did
+    -- not happen said plainly (the exit status is 1 when one failed)
+    for _, e in ipairs(op.result.repos) do
+      local line
+      if e.error then line = "FAILED  " .. tostring(e.error)
+      elseif e.nothing then line = "nothing to " .. (kind == "pr" and "propose" or kind)
+      elseif kind == "commit" then line = "committed " .. tostring(e.sha or "?"):sub(1, 12)
+      elseif kind == "push" then line = "pushed " .. tostring(e.branch) .. " to " .. tostring(e.remote)
+        .. " (" .. tostring(e.sha or "?"):sub(1, 12) .. ")"
+      else line = (e.existing and "updated " or "opened ") .. tostring(e.url) end
+      out(string.format("%-16s %s\n", tostring(e.name), line))
+    end
+    if op.result.warning then errw("warning: " .. tostring(op.result.warning) .. "\n") end
   elseif op.state == "done" then
     local r = type(op.result) == "table" and op.result or {}
     if kind == "pr" then
@@ -1632,7 +1674,7 @@ local function run_op(ctx, id, kind, body)
       errw("  run again with --force to merge anyway\n")
     end
   end
-  if op.state == "done" then return 0 end
+  if op.state == "done" then return (type(op.result) == "table" and op.result.partial == true) and M.EXIT.failed or 0 end
   local codes = { forbidden = M.EXIT.refused, confirm_required = M.EXIT.refused, conflict = M.EXIT.conflict,
     tree_changed = M.EXIT.conflict, compacted = M.EXIT.conflict, head_moved = M.EXIT.conflict,
     not_mergeable = M.EXIT.conflict, checks_failed = M.EXIT.conflict, checks_pending = M.EXIT.conflict,
@@ -1700,12 +1742,12 @@ function C.commit(ctx, pos)
   local msg = ctx.o.message
   if not msg and pos[2] then msg = table.concat(pos, " ", 2) end
   if not msg or not msg:find("%S") then errw("boggart thread commit: -m MESSAGE is required\n"); return M.EXIT.usage end
-  return run_op(ctx, id, "commit", { message = msg })
+  return run_op(ctx, id, "commit", { message = msg, repo = ctx.o.repo })
 end
 
 function C.push(ctx, pos)
   local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
-  return run_op(ctx, id, "push", { remote = ctx.o.remote })
+  return run_op(ctx, id, "push", { remote = ctx.o.remote, repo = ctx.o.repo })
 end
 
 -- ---- metadata, removal ------------------------------------------------------------------------
@@ -1946,7 +1988,7 @@ function C.pr(ctx, pos)
   local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
   local body = o.body
   if body == "-" then body = io.read("a") or "" end
-  return run_op(ctx, id, "pr", { title = o.title, body = body, base = o.base, remote = o.remote })
+  return run_op(ctx, id, "pr", { title = o.title, body = body, base = o.base, remote = o.remote, repo = o.repo })
 end
 
 -- integrate BRANCH|THREAD... --base B [--repo P] [--apply] [--keep] (BSWARM-22)

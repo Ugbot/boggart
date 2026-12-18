@@ -1919,6 +1919,10 @@ function M.push(id, opts)
   local row, code, why = usable(id, true)
   if not row then return nil, code, why end
   if inflight[row.id] then return nil, "busy", busy_why(row.id) end
+  if ts().multi_repo(row) then return M.push_repos(row, remote, opts) end
+  if opts.repo ~= nil and ts().repo_entry(row, opts.repo) == nil then
+    return nil, "not_found", "thread " .. row.id .. " has no repository " .. tostring(opts.repo)
+  end
   local branch, bcode, bwhy = live_branch(row)
   if not branch then return nil, bcode, bwhy end
   local g = guarded(row, branch, remote)
@@ -1970,7 +1974,7 @@ function M.prs(row)
   for _, p in ipairs(type(meta.prs) == "table" and meta.prs or {}) do
     if type(p) == "table" and type(p.url) == "string" then
       out[#out + 1] = { number = math.tointeger(p.number), url = p.url, state = p.state or "open",
-        head = p.head, base = p.base, at = p.at }
+        head = p.head, base = p.base, at = p.at, repo = p.repo }
     end
   end
   return out
@@ -2055,12 +2059,14 @@ local function pr_create(row, branch, remote, opts)
     local url = out:match("(https?://%S+/pull/%d+)")
     if not url then return nil, "internal", "gh pr create printed no pull request URL: " .. out:sub(1, 500) end
     local link = { number = math.tointeger(tonumber(url:match("/pull/(%d+)$"))), url = url, state = "open",
-      head = branch, base = base, at = os.time() }
+      head = branch, base = base, at = os.time(), repo = opts.repo_name }
     M.link_pr(row.id, link)
-    emit("thread:pr", { id = row.id, url = url, number = link.number })
+    emit("thread:pr", { id = row.id, url = url, number = link.number, repo = opts.repo_name })
     return { url = url, number = link.number, head = branch, base = base, sha = p.pushed_sha, title = title }
   end
 end
+
+M._pr_create = function(...) return pr_create(...) end
 
 function M.pr(id, opts)
   opts = opts or {}
@@ -2076,6 +2082,10 @@ function M.pr(id, opts)
   local row, code, why = usable(id, true)
   if not row then return nil, code, why end
   if inflight[row.id] then return nil, "busy", busy_why(row.id) end
+  if ts().multi_repo(row) then return M.pr_repos(row, remote, opts) end
+  if opts.repo ~= nil and ts().repo_entry(row, opts.repo) == nil then
+    return nil, "not_found", "thread " .. row.id .. " has no repository " .. tostring(opts.repo)
+  end
   local branch, bcode, bwhy = live_branch(row)
   if not branch then return nil, bcode, bwhy end
   local g = guarded(row, branch, remote)
@@ -2126,6 +2136,159 @@ function M.pr(id, opts)
   local work, wcode, wwhy = pr_create(row, branch, remote, opts)
   if not work then return nil, wcode, wwhy end
   return run_verb(row.id, "pr", opts, work)
+end
+
+-- ---- several repositories: push and pull requests per repository (BMUX-221) ----
+-- A multi-repo thread pushes, and opens a pull request, in `opts.repo` alone
+-- or in every repository with commits since its base. Every repository's
+-- guards (its branch, never the default or base branch; its remote) are
+-- checked, and the commands gated, before the first push, so a refusal pushes
+-- nothing. A push or gh that fails in one repository after another succeeded
+-- is not hidden: the result is partial = true with `done`, `failed` and a
+-- `warning` sentence naming both, and thread:warning carries it. Nothing
+-- succeeding at all is an error naming each repository's failure.
+
+-- the targets: {e, row (an entry as a row), branch} for each repository asked
+-- for, or every repository with commits since its base | nil, code, why
+local function repo_targets(row, remote, opts, verb)
+  local list
+  if opts.repo ~= nil then
+    local e = ts().repo_entry(row, opts.repo)
+    if not e then return nil, "not_found", "thread " .. row.id .. " has no repository " .. tostring(opts.repo) end
+    list = { e }
+  else
+    list = ts().repos(row)
+  end
+  local out, idle = {}, {}
+  for _, e in ipairs(list) do
+    if not e.cwd or sys.stat(e.cwd) ~= "dir" then return nil, "conflict", "no worktree for " .. e.name end
+    local erow = { id = row.id, cwd = e.cwd, branch = e.branch, base = e.base, base_sha = e.base_sha,
+      title = row.title, meta = e.primary and row.meta or nil }
+    local branch, bcode, bwhy = live_branch(erow)
+    if not branch then return nil, bcode, e.name .. ": " .. tostring(bwhy) end
+    local g = guarded(erow, branch, remote)
+    if g then return nil, "forbidden", "a thread never " .. verb .. " " .. g .. " (" .. e.name .. ")" end
+    if not git_out(e.cwd, { "remote", "get-url", remote }) then
+      return nil, "not_found", "no remote " .. remote .. " in " .. e.name
+    end
+    local since = e.base_sha or e.base or "HEAD"
+    local count = tonumber(git_out(e.cwd, { "rev-list", "--count", since .. "..HEAD" }) or "") or 0
+    if count < 1 and opts.repo == nil then idle[#idle + 1] = e.name
+    else out[#out + 1] = { e = e, row = erow, branch = branch } end
+  end
+  if #out == 0 then
+    return nil, "conflict", "nothing to " .. (verb == "pushes" and "push" or "propose")
+      .. ": no repository has commits since its base"
+  end
+  return out, idle
+end
+
+-- the result of a per-repository run: {repos, done, failed?, partial?, warning?}
+-- | nil, code, why when nothing succeeded
+local function repo_report(row, repos, done, failed, what)
+  if #done == 0 then
+    local parts = {}
+    for _, f in ipairs(failed) do parts[#parts + 1] = f.name .. ": " .. f.error end
+    return nil, "internal", what .. " failed in every repository: " .. table.concat(parts, "; ")
+  end
+  local res = { repos = repos, done = done }
+  if #failed > 0 then
+    local names = {}
+    for _, f in ipairs(failed) do names[#names + 1] = f.name .. " (" .. f.error:gsub("%s+$", "") .. ")" end
+    res.partial, res.failed = true, failed
+    res.warning = what .. " in " .. table.concat(done, ", ") .. "; NOT in " .. table.concat(names, ", ")
+    emit("thread:warning", { id = row.id, warning = res.warning })
+  end
+  return res
+end
+
+function M.push_repos(row, remote, opts)
+  local targets, tcode, twhy = repo_targets(row, remote, opts, "pushes")
+  if not targets then return nil, tcode, twhy end
+  local idle = tcode
+  local branch = targets[1].branch
+  local okg, gcode, gwhy = gate({ "git push -u " .. remote .. " " .. branch,
+                                  "git push " .. remote .. " " .. branch }, opts.confirmed)
+  if not okg then return nil, gcode, gwhy end
+  return run_verb(row.id, "push", opts, function()
+    local repos, done, failed = {}, {}, {}
+    for _, t in ipairs(targets) do
+      local r, err = require("ship").push{ cwd = t.e.cwd, remote = remote, branch = t.branch,
+        thread_id = row.id, timeout_s = M.PUSH_TIMEOUT, tag = "threadops:push:" .. row.id }
+      if r then
+        done[#done + 1] = t.e.name
+        repos[#repos + 1] = { name = t.e.name, remote = remote, branch = t.branch, sha = r.pushed_sha }
+        emit("thread:push", { id = row.id, repo = t.e.name, remote = remote, branch = t.branch, sha = r.pushed_sha })
+      else
+        failed[#failed + 1] = { name = t.e.name, error = "git push: " .. tostring(err) }
+        repos[#repos + 1] = { name = t.e.name, error = "git push: " .. tostring(err) }
+      end
+    end
+    for _, n in ipairs(idle) do repos[#repos + 1] = { name = n, nothing = true } end
+    changed(ts().get(row.id))
+    local res, c, w = repo_report(row, repos, done, failed, "pushed")
+    if not res then return nil, c, w end
+    local first = repos[1]
+    res.remote, res.branch, res.sha, res.pushed = remote, branch, first and first.sha, done
+    return res
+  end)
+end
+
+function M.pr_repos(row, remote, opts)
+  local targets, tcode, twhy = repo_targets(row, remote, opts, "opens a pull request from")
+  if not targets then return nil, tcode, twhy end
+  local idle = tcode
+  -- an open pull request already linked for a repository: its push updates it
+  local linked = {}
+  for _, p in ipairs(type(row.meta) == "table" and type(row.meta.prs) == "table" and row.meta.prs or {}) do
+    if type(p) == "table" and p.state == "open" and type(p.url) == "string" then
+      linked[p.repo or ts().repos(row)[1].name] = p
+    end
+  end
+  -- every work is built (checked and gated) before any runs
+  local works = {}
+  for _, t in ipairs(targets) do
+    local l = linked[t.e.name]
+    if l and (l.head == nil or l.head == t.branch) then
+      local okg, gcode, gwhy = gate({ "git push -u " .. remote .. " " .. t.branch,
+        "git push " .. remote .. " " .. t.branch }, opts.confirmed)
+      if not okg then return nil, gcode, gwhy end
+      works[#works + 1] = { t = t, work = function()
+        local p, perr = require("ship").push{ cwd = t.e.cwd, remote = remote, branch = t.branch,
+          thread_id = row.id, timeout_s = M.PUSH_TIMEOUT, tag = "threadops:push:" .. row.id }
+        if not p then return nil, "internal", "git push: " .. tostring(perr) end
+        return { url = l.url, number = l.number, head = t.branch, base = l.base, sha = p.pushed_sha, existing = true }
+      end }
+    else
+      local o = { title = opts.title, body = opts.body, base = opts.repo and opts.base or nil, confirmed = opts.confirmed,
+        repo_name = t.e.name }
+      local work, wcode, wwhy = M._pr_create(t.row, t.branch, remote, o)
+      if not work then return nil, wcode, t.e.name .. ": " .. tostring(wwhy) end
+      works[#works + 1] = { t = t, work = work }
+    end
+  end
+  return run_verb(row.id, "pr", opts, function()
+    local repos, done, failed = {}, {}, {}
+    for _, w in ipairs(works) do
+      local okw, r, c, why = pcall(w.work)
+      if not okw then r, why = nil, tostring(r) end
+      if r then
+        done[#done + 1] = w.t.e.name
+        r.name = w.t.e.name
+        repos[#repos + 1] = r
+      else
+        failed[#failed + 1] = { name = w.t.e.name, error = tostring(why or c) }
+        repos[#repos + 1] = { name = w.t.e.name, error = tostring(why or c) }
+      end
+    end
+    for _, n in ipairs(idle) do repos[#repos + 1] = { name = n, nothing = true } end
+    local res, c, w = repo_report(row, repos, done, failed, "pull request opened or updated")
+    if not res then return nil, c, w end
+    local first
+    for _, r in ipairs(repos) do if r.url then first = r; break end end
+    if first then res.url, res.number, res.head, res.base = first.url, first.number, first.head, first.base end
+    return res
+  end)
 end
 
 -- ---- history -----------------------------------------------------------------

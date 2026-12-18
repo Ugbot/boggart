@@ -155,6 +155,26 @@ function M.text(prompt, stored, room, heading)
   return table.concat(parts, "\n")
 end
 
+-- purge(id) -> the number of files removed | nil, why. An archived or
+-- removed thread's attachments go with it (BMUX-219): the directory holds
+-- only the flat files store() wrote, so this removes those entries (a link
+-- is removed, never followed) and the directory itself. Nothing outside
+-- $BOGGART_HOME/threads/<id>/attachments is touched.
+function M.purge(id)
+  local dir = M.dir(id)
+  if not dir then return nil, "invalid thread id" end
+  local names = sys.listdir(dir)
+  if type(names) ~= "table" then return 0 end
+  local n = 0
+  for _, name in ipairs(names) do
+    if name ~= "." and name ~= ".." and not name:find("/", 1, true) then
+      if os.remove(dir .. "/" .. name) then n = n + 1 end
+    end
+  end
+  os.remove(dir)
+  return n
+end
+
 -- views for a reply: no data
 function M.views(stored)
   local out = {}

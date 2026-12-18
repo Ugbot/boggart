@@ -25,6 +25,7 @@ local M = {}
 local Input = require("tui.input")
 local help = require("tui.help")
 local gate = require("tui.gate")
+local pasteattach = require("tui.pasteattach")
 local take = require("take")
 local perm = require("perm")
 local uv = require("uv")
@@ -309,9 +310,12 @@ draw_impl = function(st)
   local ask = (st.pending and st.pending.decision == nil)
     and perm.runs(st.pending, w) or {}
   local ah = #ask
+  -- pasted attachments wait as a chip row above the composer (BMUX-219)
+  local chips = pasteattach.chip_text(st)
+  local ch = chips and 1 or 0
   -- input rows + overlay + status + optional activity strip + approval bar
-  local body = h - 1 - ih - oh - sh - ah
-  if body < 3 then sh, body = 0, h - 1 - ih - oh - ah end
+  local body = h - 1 - ih - oh - sh - ah - ch
+  if body < 3 then sh, body = 0, h - 1 - ih - oh - ah - ch end
   if body < 1 then body = 1 end
 
   local pw = pane_width(st, w)
@@ -384,7 +388,8 @@ draw_impl = function(st)
   for i, ln in ipairs(overlay) do
     blit(0, status_y + ah + i, ln, w)
   end
-  local input_y = status_y + 1 + ah + oh
+  local input_y = status_y + 1 + ah + oh + ch
+  if chips then blit(0, input_y - 1, { { text = chips, fg = C.amber } }, w) end
   for i, ln in ipairs(vis) do
     blit(0, input_y + i - 1, ln, w)
   end
@@ -733,9 +738,11 @@ end
 
 -- text == nil resumes an interrupted turn (finish its tool round, then run on)
 -- instead of starting a new one.
-local function run_turn(st, text)
+-- run_turn(st, text, shown?): shown is what the transcript keeps when the
+-- prompt carries pasted attachments (BMUX-219)
+local function run_turn(st, text, shown)
   if text ~= nil then
-    st.entries[#st.entries + 1] = { role = "user", text = text }
+    st.entries[#st.entries + 1] = { role = "user", text = shown or text }
     -- Name the conversation from its first real message. The coordinator session
     -- is created titled by its ROLE ("coordinator") for the fleet roster; that
     -- made every saved TUI chat show as "coordinator" in the session list, which
@@ -743,7 +750,7 @@ local function run_turn(st, text)
     -- appends this message), and persist so /sessions and resume can find it.
     local sess = st.coord.session
     if #(sess.messages or {}) == 0 then
-      pcall(bog.store.thread_save, st.coord.id, { title = text:gsub("%s+", " "):sub(1, 60) })
+      pcall(bog.store.thread_save, st.coord.id, { title = (shown or text):gsub("%s+", " "):sub(1, 60) })
     end
   end
   st.cur, st.think = nil, nil -- first answer/reasoning chunk opens a fresh entry
@@ -817,7 +824,8 @@ local function run_turn(st, text)
         if ev.button == 64 then st.scroll = math.min(st.total, st.scroll + 3); st.dirty = true
         elseif ev.button == 65 then st.scroll = math.max(0, st.scroll - 3); st.dirty = true end
       elseif ev.type == "paste" then
-        st.box:paste(ev.text); st.dirty = true
+        if not pasteattach.paste(st, ev.text) then st.box:paste(ev.text) end
+        st.dirty = true
       elseif ev.type == "key" then
       if gate.key(st, ev) then st.dirty = true
       elseif st.help then st.help = false; st.dirty = true
@@ -848,12 +856,19 @@ local function run_turn(st, text)
         st.dirty = true
       elseif ev.key == "pageup" then st.scroll = math.min(st.total, st.scroll + page(st)); st.dirty = true
       elseif ev.key == "pagedown" then st.scroll = math.max(0, st.scroll - page(st)); st.dirty = true
+      elseif ev.key == "backspace" and (st.box.line or "") == "" and pasteattach.remove_last(st) then
+        st.dirty = true
       elseif ev.key == "enter" then
         local action, value = st.box:key(ev)
-        if action == "submit" and value and value:match("%S") then
+        if action == "submit" and ((value and value:match("%S")) or #(st.attachments or {}) > 0) then
+          local full, shown = pasteattach.take(st, value)
+          if not full then
+            st.entries[#st.entries + 1] = { role = "error", text = "could not store the attachments: " .. tostring(shown) }
+            full, shown = value, value
+          end
           st.coord.session.inbox = st.coord.session.inbox or {}
-          st.coord.session.inbox[#st.coord.session.inbox + 1] = value
-          st.entries[#st.entries + 1] = { role = "user", text = value }
+          st.coord.session.inbox[#st.coord.session.inbox + 1] = full
+          st.entries[#st.entries + 1] = { role = "user", text = shown }
           st.cur, st.think = nil, nil   -- a following chunk opens a fresh entry
           st.dirty = true
         end
@@ -1044,7 +1059,8 @@ function M.run()
         if ev.type == "resize" then
           draw(st)
         elseif ev.type == "paste" then
-          st.box:paste(ev.text); draw(st)
+          if not pasteattach.paste(st, ev.text) then st.box:paste(ev.text) end
+          draw(st)
         elseif ev.type == "mouse" then
           -- Wheel scrolls the transcript (64 = up, 65 = down).
           if ev.button == 64 then st.scroll = math.min(st.total, st.scroll + 3); draw(st)
@@ -1073,6 +1089,8 @@ function M.run()
               jump_user(st, -1); draw(st)
             elseif empty and ev.key == "char" and ev.char == "}" then
               jump_user(st, 1); draw(st)
+            elseif empty and ev.key == "backspace" and pasteattach.remove_last(st) then
+              draw(st)
 
             else
             local action, value = st.box:key(ev)
@@ -1094,6 +1112,8 @@ function M.run()
                 -- pending after-turn menu: Enter submits a typed answer
               else
               local p = take.parse(value)
+              -- pasted attachments with no typed text still send (BMUX-219)
+              if p.kind == "empty" and #(st.attachments or {}) > 0 then p = { kind = "prompt", text = "" } end
               if p.kind == "slash" then
                 local s = slash(st, p.line)
                 if s == "quit" then quit = true; break
@@ -1108,8 +1128,13 @@ function M.run()
                   role = okb and "system" or "error", text = out }
               elseif p.kind == "prompt" then
                 note_mentions(st, p.notes)
-                local reply = run_turn(st, p.text)
-                while reply do reply = run_turn(st, reply) end
+                local full, shown = pasteattach.take(st, p.text)
+                if not full then
+                  st.entries[#st.entries + 1] = { role = "error", text = "could not store the attachments: " .. tostring(shown) }
+                else
+                  local reply = run_turn(st, full, shown)
+                  while reply do reply = run_turn(st, reply) end
+                end
               elseif bog.api.incomplete_turn and bog.api.incomplete_turn(st.coord.session) then
                 local reply = run_turn(st, nil)
                 while reply do reply = run_turn(st, reply) end

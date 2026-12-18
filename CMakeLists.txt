@@ -1043,6 +1043,9 @@ set_tests_properties(t3_loop_e2e PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SO
 # ctui_title: the real cTUI's tab title says Working / Needs approval (BMUX-223)
 add_test(NAME ctui_title COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/ctui_title $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/ctui_title.lua)
 set_tests_properties(ctui_title PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
+# ctui_paste_attach: a paste over 32 KiB in the real cTUI's composer is a file attachment chip (BMUX-219)
+add_test(NAME ctui_paste_attach COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/ctui_paste_attach $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/ctui_paste_attach.lua)
+set_tests_properties(ctui_paste_attach PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
 # Graph memory: these two run the binary again (the export helper, a headless
 # run that must stop on an uninstalled memory backend), so they get its path.
 foreach(suite ctxgraph_export ctxgraph_memory)

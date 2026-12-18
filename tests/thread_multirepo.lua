@@ -6,6 +6,9 @@
 --          that repository's changes; commit acts per repository ({repo}), or
 --          on every repository with changes, and a commit that fails in one
 --          after another succeeded is reported (partial, committed, failed)
+--          push and PR act per repository ({repo}) or on every repository with
+--          commits; one failing after another succeeded is reported (partial,
+--          done, failed, warning) and all failing names each repository
 --   #6266  reverting a turn restores every repository and reports any it
 --          skipped (no checkpoint for that turn)
 --   a single-repo thread is unchanged (no `repos` on the row or the diff);
@@ -63,6 +66,23 @@ local function request(method, path, body)
   os.remove(out)
   local okj, dec = pcall(json.decode, text)
   return tonumber(code_text), okj and dec or text
+end
+
+-- `boggart thread --socket <sock> ...` as a child, the loop turning meanwhile
+local function cli(args, cwd)
+  local argv = { "thread", "--socket", sock }
+  for _, a in ipairs(args) do argv[#argv + 1] = a end
+  local outp, errp = uv.new_pipe(false), uv.new_pipe(false)
+  local so, se, done, rc = "", "", false, nil
+  local h = assert(uv.spawn(uv.exepath(), { args = argv, cwd = cwd, stdio = { nil, outp, errp } },
+    function(code) done = true; rc = code end))
+  children[#children + 1] = h
+  uv.read_start(outp, function(_, d) if d then so = so .. d end end)
+  uv.read_start(errp, function(_, d) if d then se = se .. d end end)
+  drive(60000, function() return done end)
+  drive(100, function() return false end)
+  for _, p in ipairs({ outp, errp }) do pcall(uv.read_stop, p); pcall(uv.close, p) end
+  return so, se, rc
 end
 
 local function wait_op(id, op)
@@ -155,6 +175,70 @@ local result_ok, result_err = xpcall(function()
   eq(res.partial, nil, "... not partial")
   eq((sh("git -C " .. q(th.cwd) .. " log -1 --format=%s")), "both", "app has it")
   eq((sh("git -C " .. q(rb.cwd) .. " log -1 --format=%s")), "both", "lib has it")
+
+  -- ---- push and pull requests per repository -------------------------------------
+  -- push one repository
+  s, b = request("POST", "/threads/" .. id .. "/push", { repo = "lib", confirm = true })
+  eq(s, 202, "POST push {repo: lib}")
+  op = type(b) == "table" and b.op and wait_op(id, b.op.id)
+  eq(op and op.state, "done", "... done (" .. tostring(op and op.error) .. ")")
+  eq(select(2, sh("git -C " .. q(F.real .. "/lib.git") .. " rev-parse --verify -q refs/heads/" .. q(th.branch))), 0,
+    "lib's origin has the thread's branch")
+  ok(select(2, sh("git -C " .. q(F.real .. "/app.git") .. " rev-parse --verify -q refs/heads/" .. q(th.branch))) ~= 0,
+    "app's origin does not")
+  s = request("POST", "/threads/" .. id .. "/push", { repo = "nope", confirm = true })
+  eq(s, 404, "POST push {repo: nope} is 404")
+  -- every repository with commits; app's push fails (a pre-push hook), lib's goes: reported
+  local phooks = F.real .. "/pushhooks"
+  sys.mkdir_p(phooks)
+  write(phooks .. "/pre-push", "#!/bin/sh\necho push refused by hook >&2\nexit 1\n")
+  sh("chmod +x " .. q(phooks .. "/pre-push"))
+  sh(GA .. "config core.hooksPath " .. q(phooks))
+  F.commit_in({ cwd = rb.cwd }, "b2b.txt", "more lib\n", "lib again")
+  s, b = request("POST", "/threads/" .. id .. "/push", { confirm = true })
+  op = type(b) == "table" and b.op and wait_op(id, b.op.id)
+  res = op and op.result or {}
+  eq(op and op.state, "done", "a push that fails in one repository is still reported (" .. tostring(op and op.error) .. ")")
+  eq(res.partial, true, "... partial")
+  eq(type(res.done) == "table" and table.concat(res.done, ","), "lib", "... pushed in lib")
+  ok(type(res.failed) == "table" and res.failed[1] and res.failed[1].name == "app", "... failed in app")
+  ok(type(res.warning) == "string" and res.warning:find("NOT in app", 1, true) ~= nil,
+    "... the warning names app (" .. tostring(res.warning) .. ")")
+  eq((sh("git -C " .. q(F.real .. "/lib.git") .. " log -1 --format=%s " .. q(th.branch))), "lib again",
+    "lib's origin has the new commit")
+  -- every push failing is an error naming each repository
+  sh(GB .. "config core.hooksPath " .. q(phooks))
+  F.commit_in({ cwd = rb.cwd }, "b2c.txt", "and more\n", "lib third")
+  s, b = request("POST", "/threads/" .. id .. "/push", { confirm = true })
+  op = type(b) == "table" and b.op and wait_op(id, b.op.id)
+  eq(op and op.state, "failed", "a push failing everywhere fails")
+  ok(tostring(op and op.error):find("app:", 1, true) and tostring(op and op.error):find("lib:", 1, true),
+    "... naming each repository (" .. tostring(op and op.error) .. ")")
+  sh(GA .. "config --unset core.hooksPath"); sh(GB .. "config --unset core.hooksPath")
+  -- pull requests: one per repository; gh fails for lib, app's opens: reported
+  local gh = F.real .. "/gh"
+  write(gh, "#!/bin/sh\n"
+    .. "case \"$(pwd)\" in *lib*) echo 'gh: lib refused' >&2; exit 1;; esac\n"
+    .. "echo https://github.com/o/app/pull/7\n")
+  sh("chmod +x " .. q(gh))
+  local saved_gh = T.gh_bin
+  T.gh_bin = function() return gh end
+  s, b = request("POST", "/threads/" .. id .. "/pr", { confirm = true, title = "both repos" })
+  op = type(b) == "table" and b.op and wait_op(id, b.op.id)
+  T.gh_bin = saved_gh
+  res = op and op.result or {}
+  eq(op and op.state, "done", "a PR that opens in one repository and fails in the other is reported ("
+    .. tostring(op and op.error) .. ")")
+  eq(res.partial, true, "... partial")
+  eq(type(res.done) == "table" and table.concat(res.done, ","), "app", "... opened in app")
+  eq(res.url, "https://github.com/o/app/pull/7", "... with app's URL")
+  ok(type(res.failed) == "table" and res.failed[1] and res.failed[1].name == "lib"
+    and tostring(res.failed[1].error):find("lib refused", 1, true), "... failed in lib with gh's words")
+  local prs = T.prs(ts.get(id))
+  eq(#prs, 1, "one PR linked on the thread")
+  eq(prs[1] and prs[1].repo, "app", "... recorded for app")
+  eq(select(2, sh("git -C " .. q(F.real .. "/app.git") .. " rev-parse --verify -q refs/heads/" .. q(th.branch))), 0,
+    "app's branch was pushed for its PR")
 
   -- one repository's commit fails after the other's succeeded: said, not hidden
   local hooks = F.real .. "/failhooks"
@@ -275,6 +359,32 @@ local result_ok, result_err = xpcall(function()
   ok(not F.branch_exists(GB, pt3.branch), "... and deletes lib's branch with its commits too")
   ok(type(b) == "table" and b.repos and b.repos[1] and b.repos[1].branch_deleted == true, "... reported")
   assert(ts.remove(one.id, { force = true, discard = true }))
+
+  -- ---- the CLI: thread new --repos, per-repository commit report ------------------
+  local so, se, rc = cli({ "new", "--repos", "../lib", "--title", "from the cli", "--base", "main", "--json" }, A)
+  eq(rc, 0, "thread new --repos ../lib (" .. tostring(se) .. ")")
+  local okj, nb = pcall(json.decode, so)
+  local ct = okj and type(nb) == "table" and nb.thread or {}
+  eq(type(ct.repos) == "table" and #ct.repos, 2, "... opens a thread with a worktree in both")
+  eq(ct.repos and ct.repos[2] and ct.repos[2].name, "lib", "... the relative path resolved to lib")
+  so, se, rc = cli({ "new", "--repos", "project", "--title", "x" }, A)
+  eq(rc, 2, "--repos project without --project is a usage error")
+  write(ct.cwd .. "/c1.txt", "app\n"); write(ct.repos[2].cwd .. "/c2.txt", "lib\n")
+  so, se, rc = cli({ "commit", ct.id, "-m", "cli both", "--yes" }, A)
+  eq(rc, 0, "thread commit in both (" .. tostring(se) .. ")")
+  ok(so:find("app%s+committed %x+") and so:find("lib%s+committed %x+"), "... one line per repository: " .. so)
+  write(ct.repos[2].cwd .. "/c3.txt", "lib only\n")
+  so, se, rc = cli({ "commit", ct.id, "-m", "cli lib", "--repo", "lib", "--yes" }, A)
+  eq(rc, 0, "thread commit --repo lib (" .. tostring(se) .. ")")
+  eq((sh("git -C " .. q(ct.repos[2].cwd) .. " log -1 --format=%s")), "cli lib", "... lib has it")
+  sh(GB .. "config core.hooksPath " .. q(F.real .. "/failhooks"))
+  write(ct.cwd .. "/c4.txt", "a\n"); write(ct.repos[2].cwd .. "/c5.txt", "b\n")
+  so, se, rc = cli({ "commit", ct.id, "-m", "cli half", "--yes" }, A)
+  sh(GB .. "config --unset core.hooksPath")
+  eq(rc, 1, "a commit that failed in one repository exits 1")
+  ok(so:find("lib%s+FAILED") ~= nil, "... the line for lib says FAILED: " .. so)
+  ok(se:find("NOT committed in lib", 1, true) ~= nil, "... and the warning says so: " .. se)
+  assert(ts.remove(ct.id, { force = true, discard = true }))
 end, debug.traceback)
 
 teardown()

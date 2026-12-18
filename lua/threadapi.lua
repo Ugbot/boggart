@@ -1681,9 +1681,11 @@ local function routes(C)
     if not new then return err(500, "internal", tostring(why)) end
     -- archiving closes the thread's idle terminals; a busy one stays (BMUX-203)
     local terms = archived_change == "thread:archived" and TT().ended(row.id) or nil
+    -- and its prompt attachments go: the transcript keeps their text (BMUX-219)
+    local purged = archived_change == "thread:archived" and require("threadattach").purge(row.id) or nil
     if archived_change then bog.events.emit(archived_change, { thread_id = row.id }) end
     bog.events.emit("thread:updated", { thread = T().public(new) })
-    return ok({ api = M.API, thread = view(new),
+    return ok({ api = M.API, thread = view(new), attachments_removed = purged,
       terminals_closed = terms and arr(terms.closed) or nil, terminals_kept = terms and arr(terms.kept) or nil })
   end, "rename, pin, settle, archive/unarchive, set the mode: {title?, pinned?, settled?, archived?, mode?}")
 
@@ -1738,12 +1740,13 @@ local function routes(C)
           end
         end
         dirty[row.id], diffsum[row.id] = nil, nil
+        local purged = require("threadattach").purge(row.id)
         bog.events.emit("thread:removed", { thread_id = row.id,
           branch_kept = (not report.branch_deleted) and row.branch or nil,
           branch_deleted = report.branch_deleted and row.branch or nil, checkpoint = report.checkpoint })
         bog.events.emit("thread:updated", { thread = T().public(new) })
         return ok({ api = M.API, thread = view(new), checkpoint = report.checkpoint or json.null,
-          branch_deleted = report.branch_deleted == true, repos = report.repos })
+          branch_deleted = report.branch_deleted == true, repos = report.repos, attachments_removed = purged })
       end)
       release()
       if not okr then error(a1, 0) end
@@ -2688,30 +2691,34 @@ local function routes(C)
     local b = body_table(req)
     if not b then return err(400, "bad_request", "body must be a JSON object") end
     if b.remote ~= nil and type(b.remote) ~= "string" then return err(400, "bad_request", "`remote` must be a name") end
+    if b.repo ~= nil and type(b.repo) ~= "string" then return err(400, "bad_request", "`repo` must be a name") end
     -- the guards read git (branch, default branch): off the loop (BMUX-237)
     return held_offloop(req, row, "push", function(held)
       return start_op(row, "push", function(on_done)
-        return T().push(row.id, { remote = b.remote, confirmed = b.confirm == true, on_done = on_done })
+        return T().push(row.id, { remote = b.remote, repo = b.repo, confirmed = b.confirm == true, on_done = on_done })
       end, { held = held })
     end)
-  end, "push the thread's branch (never the default branch): {remote?, confirm?} -> 202 {op}")
+  end, "push the thread's branch (never the default branch): {remote?, confirm?, repo?} -> 202 {op}; a multi-repo "
+    .. "thread pushes `repo`, or every repository with commits (result.repos, partial when one failed)")
 
   R("POST", "/threads/([^/]+)/pr", function(req, raw)
     local row, e1, e2, e3 = load(raw)
     if not row then return e1, e2, e3 end
     local b = body_table(req)
     if not b then return err(400, "bad_request", "body must be a JSON object") end
-    for _, k in ipairs({ "title", "body", "base", "remote" }) do
+    for _, k in ipairs({ "title", "body", "base", "remote", "repo" }) do
       if b[k] ~= nil and type(b[k]) ~= "string" then return err(400, "bad_request", "`" .. k .. "` must be a string") end
     end
     -- the guards read git (branch, default branch): off the loop (BMUX-237)
     return held_offloop(req, row, "pr", function(held)
       return start_op(row, "pr", function(on_done)
-        return T().pr(row.id, { title = b.title, body = b.body, base = b.base, remote = b.remote,
+        return T().pr(row.id, { title = b.title, body = b.body, base = b.base, remote = b.remote, repo = b.repo,
           confirmed = b.confirm == true, on_done = on_done })
       end, { held = held })
     end)
-  end, "push the thread's branch and open a pull request with gh: {title?, body?, base?, remote?, confirm?} -> 202 {op}")
+  end, "push the thread's branch and open a pull request with gh: {title?, body?, base?, remote?, confirm?, repo?} "
+    .. "-> 202 {op}; a multi-repo thread opens one per repository with commits, or in `repo` (result.repos, partial "
+    .. "when one failed)")
 
   -- ---- the PR after it is opened (BMUX-46, BMUX-199, BMUX-201) ----
   R("GET", "/threads/([^/]+)/pr", function(req, raw)

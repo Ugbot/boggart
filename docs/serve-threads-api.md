@@ -346,7 +346,21 @@ thread never committed there (its tip is still `base_sha`; compare-and-delete)
 or when `?delete_branch=1` asks (by the first repository's rule: `-D` when
 forced or fully pushed, else `-d`); otherwise it is kept, since the landing
 judged is the first repository's. Each is reported in `repos[]` with
-`branch_deleted` (and `branch_kept` when it stays). Pushing, PRs and forks act on the first repository.
+`branch_deleted` (and `branch_kept` when it stays). `POST /threads/:id/push
+{repo?}` and `POST /threads/:id/pr {repo?}` act per repository the same way:
+that repository, or every repository with commits since its base (one with
+none is listed as `{name, nothing}`). Every repository's branch guard and
+remote are checked, and the commands gated, before the first push; the result
+lists `repos: [{name, remote, branch, sha} | {name, url, number, head, base,
+existing?} | {name, nothing} | {name, error}]` and `done`, and one that fails
+after another succeeded is `partial: true` with `failed` and a `warning`
+("pushed in lib; NOT in app (...)", also `thread:warning`). When every
+repository fails the op fails with each repository's reason. A pull request
+is linked on the thread with its `repo`; an open one linked for a repository
+is updated by the push rather than opened again. `boggart thread new --repos
+PATH[,PATH]|project` opens one from the CLI, and `boggart thread commit|push|pr
+[--repo NAME]` prints one line per repository and exits 1 when one failed.
+Forks act on the first repository.
 
 ### Attaching to a directory (BTEAM-59)
 
@@ -502,6 +516,16 @@ KiB per prompt; the rest is read from the path), and an image (png, jpeg, gif,
 webp) as an image block on the user message (BBENCH-29). At most 8 files, 1 MiB
 each, 4 MiB per prompt (413 beyond). The 202 reply lists `attachments: [{name,
 path, bytes, kind}]`, and `thread:attachments` is recorded on the thread.
+Archiving or removing the thread deletes its attachments directory (the
+transcript keeps the text the model saw); the PATCH and DELETE replies say how
+many files went (`attachments_removed`).
+
+A paste over 32 KiB in a composer becomes an attachment instead of inline
+text, in bmux (`p`), in Studio's agent panel and in the cTUI (`boggart
+--tui`): the cTUI shows it as a chip row above the prompt (`[paste-1.txt 42
+KiB]`; Backspace on an empty prompt drops the last), stores it under
+`$BOGGART_HOME/attachments/tui` (0700) on send and puts its path and text in
+the prompt; the transcript keeps the chip name, not the paste.
 
 ### References in a prompt (BMUX-220)
 

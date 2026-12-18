@@ -13,6 +13,7 @@
 --                  transcript in reach (path + excerpt in the request); an
 --                  unknown thread is 404
 --            #6264 #42 expands to the PR's title through gh
+--            archiving or removing a thread removes its attachments
 --   BMUX-214 #6251 a trigger with target {thread} runs in that thread;
 --                  {new_thread} opens one per firing
 --            #6252 a trigger with no target runs in no thread
@@ -195,6 +196,25 @@ local result_ok, err = xpcall(function()
   local loose
   for _, t in ipairs(type(tb) == "table" and tb.triggers or {}) do if t.name == "loose" then loose = t end end
   ck(loose and loose.sid ~= nil, "it has its own session")
+
+  -- ---- BMUX-219: attachments go with an archived or removed thread ------------------
+  local cdir = bhome .. "/threads/" .. C.id .. "/attachments"
+  ck(F.read(p1) ~= nil, "C's attachment is there before archiving")
+  s, b = F.http("PATCH", "/threads/" .. C.id, { archived = true })
+  eq(s, 200, "archive C [" .. F.oneline(json.encode(b)) .. "]")
+  ck(type(b) == "table" and (b.attachments_removed or 0) >= 3, "the reply counts the removed attachments")
+  ck(F.read(p1) == nil and require("uv").fs_stat(cdir) == nil, "archiving removed C's attachments directory")
+  s, b = F.http("POST", "/threads/" .. B.id .. "/prompt", { text = "keep this",
+    attachments = { { name = "b.txt", content = "DELTA for B\n" } } })
+  eq(s, 202, "a prompt with an attachment on B")
+  local pb = type(b) == "table" and b.attachments and b.attachments[1] and b.attachments[1].path or ""
+  idle(B.id)
+  ck(F.read(pb) == "DELTA for B\n", "B's attachment is stored")
+  s, b = F.http("DELETE", "/threads/" .. B.id .. "?discard=1&force=1")
+  eq(s, 200, "remove B [" .. F.oneline(json.encode(b)) .. "]")
+  eq(type(b) == "table" and b.attachments_removed, 1, "the removal reply counts B's attachment")
+  ck(F.read(pb) == nil and require("uv").fs_stat(bhome .. "/threads/" .. B.id .. "/attachments") == nil,
+    "removing B removed its attachments directory")
 end, debug.traceback)
 
 F.finish(result_ok, err)
