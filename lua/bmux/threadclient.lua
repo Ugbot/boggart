@@ -228,12 +228,14 @@ function Client:op(id, op, callback)
   if need(id, callback) then return self:request('GET', '/threads/' .. id .. '/ops/' .. tostring(op):gsub('[^%w_]', ''), nil, callback) end
 end
 function Client:turns(id, callback) if need(id, callback) then return self:request('GET', '/threads/' .. id .. '/turns', nil, callback) end end
-function Client:revert(id, turn, force, callback, files_only)
+-- force: drop unpushed commits; discard_foreign: drop edits no turn made
+-- (BMUX-269: each is its own yes)
+function Client:revert(id, turn, force, callback, files_only, discard_foreign)
   if not need(id, callback) then return end
   if math.type(turn) ~= 'integer' or turn < 0 then callback({ kind = 'request', message = 'invalid turn' }); return end
   -- bmux asked the person first (y); the revert runs as an op (202 {op})
   return self:request('POST', '/threads/' .. id .. '/revert', { turn = turn, force = force and true or nil,
-    files_only = files_only and true or nil, confirm = true }, callback)
+    discard_foreign = discard_foreign and true or nil, files_only = files_only and true or nil, confirm = true }, callback)
 end
 -- reject(id, {paths?, hunks?, to?, force?}): files or hunks back to the base
 -- (BMUX-160). bmux asked the person first, so it sends confirm; 202 {op}.

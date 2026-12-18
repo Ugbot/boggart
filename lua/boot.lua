@@ -939,9 +939,11 @@ local function handle_command(line)
     -- (BMUX-141): files and conversation back to the end of a turn together,
     -- through the same threadops.revert the serve's route uses.
     --   /turns                     each turn: n, checkpoint sha, messages
-    --   /revert [N] [force] [files] back to turn N (default: the turn before
-    --                              the newest); force reverts over edits no
-    --                              turn made, files restores the files alone
+    --   /revert [N] [force] [discard] [files] back to turn N (default: the
+    --                              turn before the newest); force drops unpushed
+    --                              commits, discard drops edits no turn made
+    --                              (BMUX-269: separate answers), files restores
+    --                              the files alone
     --                              when the conversation was compacted since
     local T, TS = require("threadops"), require("threadstore")
     local sess = (bog.active_session and bog.active_session()) or bog.session
@@ -965,14 +967,15 @@ local function handle_command(line)
         if n < 0 then
           io.write("nothing to revert: thread " .. row.id .. " has no finished turn\n")
         else
-          local r, code, why = T.revert(row.id, n, { force = args.force, files_only = args.files })
+          local r, code, why = T.revert(row.id, n, { force = args.force, discard_foreign = args.discard, files_only = args.files })
           if r then
             io.write(string.format("reverted to turn %d (%s)%s; the state before is kept at %s\n", n,
               tostring(r.sha or ""):sub(1, 7), r.files_only and ", files only (the conversation is kept)" or "",
               tostring(r.safety_ref)))
           else
             io.write("revert: " .. tostring(why) .. " (" .. tostring(code) .. ")\n")
-            if code == "tree_changed" then io.write("  /revert " .. n .. " force reverts anyway\n")
+            if code == "tree_changed" then io.write("  /revert " .. n .. " discard reverts anyway (drops those edits)\n")
+            elseif code == "unpushed" then io.write("  /revert " .. n .. " force reverts anyway (drops those commits)\n")
             elseif code == "compacted" then io.write("  /revert " .. n .. " files restores the files alone\n") end
           end
         end

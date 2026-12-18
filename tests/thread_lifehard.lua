@@ -282,7 +282,7 @@ local result_ok, result_err = xpcall(function()
   local done, refused_all, live_all, polls = nil, true, true, 0
   uv.update_time()
   local t0 = uv.now()
-  local pend = T.revert(V.id, 0, { force = true, on_done = function(r, c, w) done = { r = r, c = c, w = w } end })
+  local pend = T.revert(V.id, 0, { force = true, discard_foreign = true, on_done = function(r, c, w) done = { r = r, c = c, w = w } end })
   eq(pend and pend.pending, true, "revert with on_done is pending")
   drive(60000, function()
     if done then return true end
@@ -309,12 +309,12 @@ local result_ok, result_err = xpcall(function()
   local W = assert(ts.create_worktree{ repo = repo, title = "many reverts", base = "main" })
   F.commit_in(W, "w1.txt", "only here\n", "W unpushed work")
   local wsha = (sh("git -C " .. q(W.cwd) .. " rev-parse HEAD"))
-  local r1, c1, w1 = T.revert(W.id, 0, { force = true })
+  local r1, c1, w1 = T.revert(W.id, 0, { force = true, discard_foreign = true })
   ok(r1 ~= nil, "revert 1 drops the unpushed commit (" .. tostring(c1) .. " " .. tostring(w1) .. ")")
   local first_ref = r1 and r1.safety_ref
   local second_sha
   for i = 2, 7 do
-    local ri = T.revert(W.id, 0, { force = true })
+    local ri = T.revert(W.id, 0, { force = true, discard_foreign = true })
     ok(ri ~= nil, "revert " .. i)
     if i == 2 and ri then second_sha = ri.safety_sha end
   end

@@ -928,9 +928,10 @@ function M.drop_refs(repo, id, opts)
   return n
 end
 
--- revert(id, n, {force?, files_only?, on_done?}) -> result | {pending=true} | nil, code, why[, extra]
+-- revert(id, n, {force?, discard_foreign?, files_only?, on_done?}) -> result | {pending=true} | nil, code, why[, extra]
 -- Refused (tree_changed) when the worktree differs from the newest turn's
--- checkpoint, unless force; refused (compacted) when the conversation was
+-- checkpoint, unless discard_foreign (BMUX-269: a separate yes from force,
+-- which covers unpushed commits only; two kinds of loss, two answers); refused (compacted) when the conversation was
 -- compacted since turn n, unless files_only (files only, messages kept).
 -- Restores the worktree to turn n's checkpoint and cuts the conversation back
 -- to that turn's anchor, together. The branch is reset to the HEAD the turn
@@ -1049,16 +1050,17 @@ function M.revert(id, n, opts)
   end
   local function work_steps()
     -- the worktree must be as the newest turn left it: an edit no turn made
-    -- (by hand, a discard, a tool outside a turn) is refused unless forced,
-    -- and kept in the pre-revert ref when forced (BMUX-141)
-    if not opts.force then
+    -- (by hand, a discard, a tool outside a turn) is refused unless
+    -- discard_foreign, and kept in the pre-revert ref then (BMUX-141). force
+    -- does not cover it: it answers for unpushed commits only (BMUX-269)
+    if not opts.discard_foreign then
       local last = ts().last_turn(row.id)
       if last and last.sha then
         local now_tree = snapshot_async(cwd)
         local last_tree = rgit(cwd, { "rev-parse", "--verify", "-q", last.sha .. "^{tree}" })
         if now_tree and last_tree and now_tree ~= last_tree then
           return nil, "tree_changed", string.format("the tree changed since turn %d (edits no turn made); "
-            .. "force reverts anyway, and the pre-revert ref keeps them", last.n)
+            .. "discard_foreign reverts anyway, and the pre-revert ref keeps them", last.n)
         end
         for _, x in ipairs(others) do
           local xtree = require("gitdiff").snapshot(x.e.cwd)
@@ -1066,7 +1068,7 @@ function M.revert(id, n, opts)
             "refs/boggart/" .. row.id .. "/turn-" .. last.n .. "^{tree}" })
           if xtree and xlast and xtree ~= xlast then
             return nil, "tree_changed", string.format("%s changed since turn %d (edits no turn made); "
-              .. "force reverts anyway, and the pre-revert ref keeps them", x.e.name, last.n)
+              .. "discard_foreign reverts anyway, and the pre-revert ref keeps them", x.e.name, last.n)
           end
         end
       end

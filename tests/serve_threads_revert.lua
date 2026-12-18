@@ -271,6 +271,19 @@ local result_ok, err = xpcall(function()
   eq(s, 428, "revert without confirm -> 428")
   eq(type(b) == "table" and b.code, "confirm_required", "with code confirm_required")
   eq(read_file(A.cwd .. "/n3.txt"), "third\n", "and nothing moved")
+  -- BMUX-269: force answers for unpushed commits only; an edit no turn made
+  -- fails the op tree_changed unless discard_foreign, a separate yes
+  write_file(A.cwd .. "/hand.txt", "by hand\n")
+  s, b = http("POST", "/threads/" .. id .. "/revert", { turn = 1, confirm = true, force = true })
+  local fop = type(b) == "table" and type(b.op) == "table" and b.op or {}
+  local fdone = wait_for(function()
+    local st, ob = http("GET", "/threads/" .. id .. "/ops/" .. tostring(fop.id))
+    return st == 200 and ob.op.state ~= "running" and ob.op
+  end, 300) or {}
+  eq(fdone.code, "tree_changed", "force alone does not drop an edit no turn made [" .. oneline(json.encode(fdone)) .. "]")
+  eq(read_file(A.cwd .. "/hand.txt"), "by hand\n", "the hand edit is still there")
+  eq(read_file(A.cwd .. "/n3.txt"), "third\n", "and nothing moved")
+  os.remove(A.cwd .. "/hand.txt")
   -- the revert runs as an op: 202 {op}, then the result on GET ops/:op
   s, b = http("POST", "/threads/" .. id .. "/revert", { turn = 1, confirm = true })
   eq(s, 202, "revert to turn 1 starts an op [" .. oneline(type(b) == "table" and json.encode(b) or b) .. "]")

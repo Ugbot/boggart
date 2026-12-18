@@ -194,7 +194,10 @@ function ThreadsView:follow(id, value, what, after)
         answered = true
         local o = type(v) == "table" and type(v.op) == "table" and v.op or nil
         if why then rec.state, rec.error = "failed", store.problem(why)
-        elseif o and o.state ~= "running" then rec.state, rec.error, rec.result = tostring(o.state), o.error, o.result end
+        elseif o and o.state ~= "running" then
+          rec.state, rec.error, rec.result = tostring(o.state), o.error, o.result
+          rec.code = type(o.code) == "string" and o.code or nil
+        end
       end)
       local wait_until = system.get_time() + 15
       while not answered and system.get_time() < wait_until do coroutine.yield(0.05) end
@@ -575,22 +578,38 @@ end
 -- ---- BSTUD-85: restore to a turn ----------------------------------------------
 -- Files and the conversation after turn n are dropped, so it asks first;
 -- commits no remote has in the way are named and asked about again.
+-- Restore asks first; each further loss is its own yes (BMUX-269): unpushed
+-- commits (force), then edits no turn made (discard_foreign).
 function ThreadsView:restore(n, after)
   local row = self:selected(); if not row then return end
   local c = store.client()
+  local force = false
+  local run
+  local function finished(fail, rec)
+    if fail and type(rec) == "table" and rec.code == "tree_changed" then
+      self:ask("Edits no turn made would be dropped (a pre-revert ref keeps them). Restore to turn " .. n .. " anyway?",
+        function() run(true) end)
+      return
+    end
+    if after then after(fail, rec) end
+  end
   local function done(why, value)
     if why and why.code == "unpushed_commits" then
       local r = type(why.response) == "table" and why.response or {}
       local count = type(r.commits) == "table" and #r.commits or 0
       self:ask(count .. " unpushed commit(s) would be dropped. Restore to turn " .. n .. " anyway?", function()
-        c:revert(row.id, n, true, accepted(self, row.id, "Restore", after))
+        force = true
+        run(false)
       end)
       return
     end
-    accepted(self, row.id, "Restore", after)(why, value)
+    accepted(self, row.id, "Restore", finished)(why, value)
+  end
+  run = function(discard)
+    c:revert(row.id, n, force, force and accepted(self, row.id, "Restore", finished) or done, nil, discard)
   end
   self:ask("Restore " .. row.title .. " to turn " .. n .. "? Files and conversation after it are dropped.", function()
-    c:revert(row.id, n, false, done)
+    run(false)
   end)
 end
 

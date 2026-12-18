@@ -2126,7 +2126,8 @@ local function routes(C)
     return held_offloop(req, row, "revert", function(held)
       local unpushed
       local resp = { start_op(row, "revert", function(on_done)
-        local r, code, why, extra = T().revert(row.id, n, { force = b.force == true, files_only = b.files_only == true, on_done = on_done })
+        local r, code, why, extra = T().revert(row.id, n, { force = b.force == true,
+          discard_foreign = b.discard_foreign == true, files_only = b.files_only == true, on_done = on_done })
         if not r and code == "unpushed" then unpushed = { why = why, commits = extra and extra.commits } end
         return r, code, why
       end, { held = held }) }
@@ -2135,7 +2136,7 @@ local function routes(C)
       end
       return table.unpack(resp)
     end)
-  end, "files and conversation back to turn N together: {turn, confirm, force?, files_only?} -> 202 {op}; 428 without confirm; 409 while a turn or run job runs, while another process holds the thread's lease, or when unpushed commits would be dropped; the op fails tree_changed (edits no turn made; force) or compacted (files_only)")
+  end, "files and conversation back to turn N together: {turn, confirm, force?, discard_foreign?, files_only?} -> 202 {op}; 428 without confirm; 409 while a turn or run job runs, while another process holds the thread's lease, or when unpushed commits would be dropped (force); the op fails tree_changed (edits no turn made; discard_foreign) or compacted (files_only)")
 
   -- ---- review comments (BMUX-211) ---------------------------------------------------
   -- Pending comments live on the thread row (meta.comments), so they survive a

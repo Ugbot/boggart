@@ -125,8 +125,9 @@ commands:
                             state before; --yes off a terminal, --force while
                             a turn runs
   revert <id> --turn N      files and conversation back to the end of turn N
-                            (--force drops unpushed commits and edits no turn
-                            made; --files-only restores the files and keeps a
+                            (--force drops unpushed commits; --discard-foreign
+                            drops edits no turn made, each its own yes;
+                            --files-only restores the files and keeps a
                             conversation compacted since; asks first on a
                             terminal; off a terminal it needs --yes)
   resume <id>               pick the thread back up (unarchive, resume its
@@ -201,7 +202,7 @@ local VALUE = { view = true, repo = true, state = true, limit = true, project = 
   provider = true, ["to-url"] = true, ["to-token"] = true, ["to-token-file"] = true, ["to-repo"] = true,
   ["to-socket"] = true, q = true, attach = true, repos = true }
 local FLAG = { json = true, stat = true, ["local"] = true, yes = true, y = true,
-  detach = true, discard = true, help = true, h = true, force = true, ["delete-branch"] = true,
+  detach = true, discard = true, help = true, h = true, force = true, ["discard-foreign"] = true, ["delete-branch"] = true,
   ["dry-run"] = true, orphans = true, fetch = true, setup = true, ["trust-setup"] = true, trust = true,
   retry = true, send = true, ["files-only"] = true, cached = true, cleanup = true, run = true, seed = true,
   apply = true, keep = true, queue = true, steer = true }
@@ -1666,7 +1667,7 @@ local function run_op(ctx, id, kind, body)
   else
     errw("boggart thread: " .. kind .. " failed: " .. tostring(op.error) .. (isnull(op.code) and "" or (" (" .. tostring(op.code) .. ")")) .. "\n")
     if kind == "revert" and op.code == "tree_changed" then
-      errw("  edits no turn made would be dropped; run again with --force (a pre-revert ref keeps them)\n")
+      errw("  edits no turn made would be dropped; run again with --discard-foreign (a pre-revert ref keeps them)\n")
     elseif kind == "revert" and op.code == "compacted" then
       errw("  run again with --files-only to restore the files and keep the conversation\n")
     elseif kind == "merge" and (op.code == "checks_failed" or op.code == "checks_pending"
@@ -1704,6 +1705,7 @@ function C.revert(ctx, pos)
   -- the server asks for a person's yes too (428 without confirm); it was
   -- given above. The revert runs as an op in the serve; run_op waits for it.
   return run_op(ctx, id, "revert", { turn = n, force = o.force and true or nil,
+    discard_foreign = o["discard-foreign"] and true or nil,
     files_only = o["files-only"] and true or nil, confirm = true })
 end
 

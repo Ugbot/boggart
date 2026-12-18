@@ -375,18 +375,19 @@ function UI:event(e)
     self:note(text:sub(1, 1):upper() .. text:sub(2) .. (type(r.warning) == 'string' and ('; ' .. View.clean_text(r.warning)) or ''))
   elseif name == 'thread:op_failed' and d.kind == 'revert' and (d.code == 'tree_changed' or d.code == 'compacted')
     and self.pending_revert and self.pending_revert.id == id then
-    -- BMUX-141: a revert over edits no turn made needs force; over a
-    -- compacted conversation it can restore the files alone. Asked, typed.
+    -- BMUX-141: a revert over edits no turn made needs discard_foreign (its
+    -- own yes, not force: BMUX-269); over a compacted conversation it can
+    -- restore the files alone. Asked, typed.
     local pr = self.pending_revert; self.pending_revert = nil
     local files = d.code == 'compacted'
     self:edit(tostring(d.error or d.code) .. (files and ': type files to restore the files alone'
       or ': type yes to revert anyway'), function(text)
       self.editor = nil
       if text ~= (files and 'files' or 'yes') then self:note('Not reverted'); return end
-      self.client:revert(id, pr.n, not files, function(e2, v2)
+      self.client:revert(id, pr.n, pr.force, function(e2, v2)
         if self.closed then return end
         if e2 then self:note('Revert refused: ' .. problem_text(e2)) else self:reverted(pr.row, v2) end
-      end, files)
+      end, files, not files)
     end)
   elseif name == 'thread:op_failed' then self:note(tostring(d.kind or 'op') .. ' failed: ' .. tostring(d.error or d.code or ''))
   elseif name == 'thread:cleaned' then self:note('Cleaned up landed thread (' .. tostring(r.landed and r.landed.how or '') .. ')')
@@ -967,6 +968,7 @@ function UI:revert(row)
       self:edit(count .. ' unpushed commit' .. (count == 1 and '' or 's') .. ' would be dropped: type yes to revert anyway', function(text)
         self.editor = nil
         if text ~= 'yes' then self:note('Not reverted'); return end
+        self.pending_revert = { id = row.id, n = n, row = row, force = true }
         self.client:revert(row.id, n, true, function(e2, v2)
           if self.closed then return end
           if e2 then self:note('Revert refused: ' .. problem_text(e2)) else self:reverted(row, v2) end

@@ -973,7 +973,9 @@ Two more checks run in the op, before anything moves (BMUX-141); each fails
 the op with its code and moves nothing:
 - `tree_changed`: the worktree differs from the newest turn's checkpoint, so
   something other than a turn edited it (a person, a discard, a tool outside a
-  turn). `force: true` reverts anyway; the pre-revert ref keeps those edits.
+  turn). `discard_foreign: true` reverts anyway; the pre-revert ref keeps
+  those edits. `force` does not cover this: it answers only for unpushed
+  commits, so dropping both kinds of work takes both flags (BMUX-269).
 - `compacted`: the conversation was compacted since turn N, so cutting it at
   turn N's message count would keep the wrong messages. Each turn row records
   a digest of its anchor (the first message and the last one it counted);

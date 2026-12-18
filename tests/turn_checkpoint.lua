@@ -226,7 +226,10 @@ local result_ok, err = xpcall(function()
   ok(read(W .. "/scratch.txt") ~= nil, "nothing moved")
 
   -- ---- revert to turn 1 -------------------------------------------------------------
-  local res = assert(T.revert(t.id, 1, { force = true }))
+  -- an unpushed commit and edits no turn made: each needs its own yes (BMUX-269)
+  local _, c_only = T.revert(t.id, 1, { force = true })
+  eq(c_only, "tree_changed", "force alone does not cover the edits no turn made")
+  local res = assert(T.revert(t.id, 1, { force = true, discard_foreign = true }))
   eq(res.turn, 1, "reverted to turn 1")
   eq(res.exact, true, "the worktree matches turn 1's checkpoint exactly")
   eq(res.messages, 2, "conversation anchor 2")
