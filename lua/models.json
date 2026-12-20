@@ -127,9 +127,9 @@
       "wire": "openai", "auth": "bearer",
       "key_slot": "local"
     },
-    "ollama": {
-      "label": "Ollama",
-      "url": "http://127.0.0.1:11434/v1",
+    "llamacpp": {
+      "label": "llama.cpp (llama-server)",
+      "url": "http://127.0.0.1:8099",
       "wire": "openai", "auth": "bearer",
       "key_slot": "local"
     }
@@ -164,7 +164,11 @@
 
     "openrouter/anthropic/claude-opus-5": { "provider": "openrouter", "label": "Claude Opus 5 (via OpenRouter)", "context": 1000000, "tools": true, "vision": true },
     "openrouter/x-ai/grok-4.6":           { "provider": "openrouter", "label": "Grok 4.6 (via OpenRouter)",      "context": 2000000, "tools": true, "vision": true },
-    "openrouter/z-ai/glm-5.3":            { "provider": "openrouter", "label": "GLM-5.3 (via OpenRouter)",       "context": 200000,  "tools": true }
+    "openrouter/z-ai/glm-5.3":            { "provider": "openrouter", "label": "GLM-5.3 (via OpenRouter)",       "context": 200000,  "tools": true },
+
+    "satyr": { "provider": "llamacpp", "label": "Satyr V0.1 4B (llama.cpp, uncensored)", "context": 65536, "tools": true },
+    "pepe":  { "provider": "llamacpp", "label": "Assistant Pepe 32B (llama.cpp, Q6_K)", "context": 40960, "tools": true },
+    "valkyrie": { "provider": "llamacpp", "label": "Valkyrie 49B v2j (llama.cpp, Q8_0)", "context": 131072, "tools": true }
   },
 
   "roles": {

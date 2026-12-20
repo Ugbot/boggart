@@ -2870,7 +2870,9 @@ function M.run_on(sess, user_text, on_text, opts)
       -- sent and 400'd. An uncatalogued model is unchanged (sent as before).
       reasoning_effort = (route.effort ~= false) and effort or nil,
     }
-    local tools = tools_fn()
+    -- Deferred tools ride as stubs on tool_search until the transcript loads
+    -- them (lua/toolsearch.lua); a small, skill-scoped list passes through whole.
+    local tools = require("toolsearch").offer(tools_fn(), sess)
     -- Tool routing (lua/toolroute.lua, every site opt-in): may narrow the offer,
     -- force one tool, or decide the next call outright. Any failure leaves the
     -- full offer exactly as it was.

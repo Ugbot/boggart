@@ -2451,6 +2451,10 @@ M.register("reload", {
   run = tool_reload,
 })
 
+-- Deferred-tool loader; the per-request offer it pairs with is api.lua's
+-- (lua/toolsearch.lua).
+M.register("tool_search", require("toolsearch").def)
+
 M.register("reload_tools", {
   description = "Rescan the on-disk tool dirs (~/.boggart/lua/tools and this project's "
     .. "tools/) and re-materialize skill tools, so a tool file you just wrote becomes "
