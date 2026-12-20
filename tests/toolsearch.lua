@@ -1,6 +1,10 @@
 -- toolsearch.lua -- deferred tool schemas: what is offered, what loads them,
 -- and that a small (skill-scoped) surface is left alone.
 local ts = require("toolsearch")
+-- The deferral mechanics below run in "all" mode; the defaults per route are
+-- checked further down with the real mode function.
+local real_mode = ts.mode
+ts.mode = function() return "all" end
 
 local passed, failed = 0, 0
 local function ok(cond, name)
@@ -74,6 +78,7 @@ ok(ts.is_local("http://127.0.0.1:8099") and ts.is_local("http://localhost:8090/v
    and ts.is_local("http://[::1]:8000"), "loopback urls are local")
 ok(not ts.is_local("https://api.anthropic.com") and not ts.is_local(nil),
    "remote and unset urls are not local")
+ts.mode = real_mode
 local lsess = { messages = {}, resolved_route = { url = "http://127.0.0.1:8099" } }
 if os.getenv("BOGGART_TOOL_SEARCH") == nil then
   local mcp = 0
@@ -91,7 +96,8 @@ if os.getenv("BOGGART_TOOL_SEARCH") == nil then
   ok(not lf["mcp__fake__probe"] and lf["tool_search"], "local: an MCP tool goes behind tool_search")
   ok(lf["read"] ~= nil or lf["bash"] ~= nil, "local: built-ins stay offered")
   lsess.resolved_route.url = "https://api.anthropic.com"
-  ok(#ts.offer(all, lsess) < #all - 1, "a remote route defers")
+  ok(#ts.offer(all, lsess) == #all - 1, "a remote route is offered whole by default")
+  ok(ts.mode({ url = "https://api.anthropic.com" }) == false, "tool search is off for a hosted endpoint by default")
 end
 
 -- ---- a deferred tool still dispatches ------------------------------------

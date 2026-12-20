@@ -48,6 +48,10 @@ M.CORE = {
   [M.NAME] = true,
 }
 
+-- Off by default for a hosted endpoint: loading a deferred tool changes the
+-- offered tool list mid-session, which moves the cached prompt prefix outside
+-- compactions (tests/ctxgraph_compact), and Anthropic-style caching already
+-- makes a stable 35 KB of schemas cheap. BOGGART_TOOL_SEARCH=1 turns it on.
 -- A local endpoint defers only MCP tools. A llama.cpp-style server renders the
 -- tool list near the front of the prompt and caches by prefix, so each load
 -- re-reads everything after it at prefill speed (6k tokens = 30s on a 49B), and
@@ -68,7 +72,7 @@ function M.mode(route)
   local v = os.getenv("BOGGART_TOOL_SEARCH")
   if v == "0" or v == "off" or v == "false" then return false end
   if v == "1" or v == "on" or v == "true" then return "all" end
-  return (type(route) == "table" and is_local(route.url)) and "mcp" or "all"
+  return (type(route) == "table" and is_local(route.url)) and "mcp" or false
 end
 
 function M.enabled(route) return M.mode(route) ~= false end

@@ -111,8 +111,9 @@ local narrow = first_tools[spawned[2]] or {}
 local critic = first_tools[spawned[3]] or {}
 local comms = { "send", "publish", "subscribe", "inbox" }
 
--- Parent sanity: the skill-less root is offered the whole registry.
-ck(same(parent, (function() local t = {} for _, s in ipairs(bog.tools.schemas()) do t[#t + 1] = s.name end return t end)()),
+-- Parent sanity: the skill-less root is offered the whole registry (less
+-- tool_search, which is only offered when something is deferred behind it).
+ck(same(parent, (function() local t = {} for _, s in ipairs(bog.tools.schemas()) do if s.name ~= "tool_search" then t[#t + 1] = s.name end end return t end)()),
   "skill-less coordinator is offered bog.tools.schemas()")
 
 -- 1. A plain child sees the parent's tools (plus comms, which the parent has).
