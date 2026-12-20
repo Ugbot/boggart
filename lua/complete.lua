@@ -158,6 +158,8 @@ M.commands = {
   { name = "usage",    help = "tokens and estimated cost by provider, model and thread: /usage [24h|7d|30d]",
                        args = { "24h", "7d", "30d" } },
   { name = "copy",     help = "copy the last assistant reply" },
+  { name = "speak",    help = "read replies aloud (ElevenLabs, else the system voice): /speak on|off|stop|test|voices|status",
+                       args = { "on", "off", "stop", "test", "status", "voices", "engine", "voice", "model", "say-voice" } },
   { name = "mode",     help = "approval mode: auto | smart | manual | chat",
                        args = { "auto", "smart", "manual", "chat" } },
   { name = "dispatch", help = "optional auto-routing: hand different-enough requests to a specialist",
@@ -193,7 +195,7 @@ M.aliases = { exit = "quit" }
 -- command can never be added and silently vanish from the help.
 M.GROUPS = {
   { title = "the conversation",
-    names = { "new", "clear", "compact", "cost", "usage", "copy", "fork", "turns", "revert", "sessions", "resume", "project" } },
+    names = { "new", "clear", "compact", "cost", "usage", "copy", "speak", "fork", "turns", "revert", "sessions", "resume", "project" } },
   { title = "model and credentials",
     names = { "model", "models", "auth", "endpoint", "effort" } },
   { title = "what it may do",

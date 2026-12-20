@@ -1090,6 +1090,8 @@ local function handle_command(line)
       if bog.copy_text then pcall(bog.copy_text, text) end
       io.write("copied last assistant reply (", #text, " bytes)\n")
     end
+  elseif cmd == "speak" then
+    io.write(require("speak").command(rest), "\n")
   elseif cmd == "mode" then
     local id = rest:match("^(%S*)") or ""
     if id == "" then
@@ -1626,6 +1628,10 @@ if not boggart.model then
   local m = auth.model()
   if m and m ~= "" then bog.session.model = m end
 end
+
+-- Read replies aloud when /speak is on for the project (lua/speak.lua). Only
+-- two event listeners; they do nothing until a project turns speech on.
+pcall(function() require("speak").attach() end)
 
 bog.llmstation = require("llmstation")
 bog.station = require("stationlink") -- ZMQ transport policy; dormant unless built

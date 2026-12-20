@@ -501,6 +501,9 @@ static const char *header_for_locked(const char *url, const char *wire,
   if (style && *style) {
     if (strcmp(style, "bearer") == 0) {
       snprintf(hdr, sizeof(hdr), "authorization: Bearer %s", key);
+    } else if (strcmp(style, "xi-api-key") == 0) {
+      /* ElevenLabs (lua/speak.lua) names its key header after itself. */
+      snprintf(hdr, sizeof(hdr), "xi-api-key: %s", key);
     } else {
       snprintf(hdr, sizeof(hdr), "x-api-key: %s", key);
     }
