@@ -27,6 +27,7 @@ local proj = require("project")
 local saved_current = proj.current
 local which = "p1"
 proj.current = function() return which end
+if bog.store and bog.store.kv_set then bog.store.kv_set("speak:p1", ""); bog.store.kv_set("speak:p2", "") end
 sp.set("enabled", true)
 ok(sp.settings().enabled == true, "enabled in p1")
 which = "p2"

@@ -1092,6 +1092,8 @@ local function handle_command(line)
     end
   elseif cmd == "speak" then
     io.write(require("speak").command(rest), "\n")
+  elseif cmd == "imagine" then
+    io.write(require("imagegen").command(rest), "\n")
   elseif cmd == "mode" then
     local id = rest:match("^(%S*)") or ""
     if id == "" then

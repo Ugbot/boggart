@@ -2543,6 +2543,9 @@ M.register("reload", {
 -- (lua/toolsearch.lua).
 M.register("tool_search", require("toolsearch").def)
 
+-- Pictures from a prompt, kept under ~/ConceptArt (lua/imagegen.lua).
+M.register("generate_image", require("imagegen").tool)
+
 M.register("reload_tools", {
   description = "Rescan the on-disk tool dirs (~/.boggart/lua/tools and this project's "
     .. "tools/) and re-materialize skill tools, so a tool file you just wrote becomes "
