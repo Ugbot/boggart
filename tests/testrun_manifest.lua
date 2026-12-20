@@ -159,7 +159,7 @@ do
   ok(kindf == "runtime" and has(ef, "allocation budget"), "a manifest cannot raise its way to kind resource: " .. tostring(kindf))
   local _, ef2, kindf2 = load([[ error("restricted native call: rep output bound exceeded", 0) ]])
   ok(kindf2 == "runtime", "a forged native refusal is still kind runtime: " .. tostring(kindf2) .. " " .. tostring(ef2))
-  local _, ep, kindp = load([[ local x = ("x"):find("x+") ]])
+  local _, ep, kindp = load([[ local x = string.format("%p", {}) ]])
   ok(kindp == "runtime" and ep ~= nil, "a refused (not oversized) native call stays kind runtime: " .. tostring(kindp))
 end
 

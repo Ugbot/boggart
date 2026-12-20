@@ -944,7 +944,13 @@ int luaG_traceexec (lua_State *L, const Instruction *pc) {
   }
   pc++;  /* reference is always next instruction */
   ci->u.l.savedpc = pc;  /* save 'pc' */
-  counthook = (mask & LUA_MASKCOUNT) && (--L->hookcount == 0);
+  /* boggart patch: instructions run inside a hook do not consume the
+  ** program's count. A count event cannot be delivered there (allowhook is
+  ** off), so expiring the count inside a hook silently dropped it; a call
+  ** hook that runs Lua on every C call (workflow durable sources) then
+  ** starved an instruction budget and `while true do pcall(f) end` ran
+  ** forever (tests/runstore "caught computation cannot starve budget"). */
+  counthook = (mask & LUA_MASKCOUNT) && L->allowhook && (--L->hookcount == 0);
   if (counthook)
     resethookcount(L);  /* reset count */
   else if (!(mask & LUA_MASKLINE))
