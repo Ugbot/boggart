@@ -99,6 +99,9 @@ ok(s.trust == "parsed", "trust=parsed, got " .. tostring(s.trust) .. " (" .. tos
 ok(s.code == 1 and s.status == "fail", "exit 1 and status fail, got " .. tostring(s.code) .. " " .. tostring(s.status))
 local ids = {}
 for i, t in ipairs(s.tests or {}) do ids[i] = t.id .. "=" .. t.status end
+-- Order is pytest's run order, which an installed ordering plugin (e.g.
+-- pytest-randomly) may shuffle; the contract is one record per test.
+table.sort(ids)
 ok(table.concat(ids, ",") == "test_count::test_one=pass,test_count::test_two=fail",
   "exactly one record per test: " .. table.concat(ids, ","))
 local n = attempts(s.dir .. "/out/attempts.txt")
