@@ -428,7 +428,7 @@ function SidebarView:draw()
       items[#items + 1] = { kind = "sess", s = sess }
     end
     if #self.sessions == 0 then
-      items[#items + 1] = { kind = "empty", text = "No sessions yet" }
+      items[#items + 1] = { kind = "empty", text = "No chats yet: your first message starts one" }
     end
     -- The joined server's threads (BSTUD-81): the rows GET /threads gives,
     -- shaped and cleaned by lua/bmux/threadview.lua like the bmux cTUI's.
@@ -588,11 +588,13 @@ function SidebarView:draw()
   -- ---- footer: who and what -----------------------------------------------
   local fy = self.position.y + self.size.y - lh - vpad
   renderer.draw_rect(self.position.x, fy - vpad, self.size.x, 1, style.divider)
-  local model = (bog.session and bog.session.model) or "no model"
+  -- The model already shows in the composer (where it can be changed) and the
+  -- status bar; a third copy here only made the screen busier. The footer is
+  -- the way into settings, and says so.
   local hovf = self.mouse and widgets.inside(
     { x = x, y = fy, w = w, h = lh }, self.mouse.x, self.mouse.y)
   if hovf then renderer.draw_rect(x, fy, w, lh, style.line_highlight) end
-  common.draw_text(font, style.dim, model, "left", x + pad / 2, fy, w, lh)
+  common.draw_text(font, hovf and style.text or style.dim, "Settings", "left", x + pad / 2, fy, w, lh)
   add({ x = x, y = fy, w = w, h = lh },
       { id = "model", action = function() command.perform("agent:settings") end })
 

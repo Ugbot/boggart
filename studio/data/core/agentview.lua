@@ -54,7 +54,9 @@ local blink_period = 0.8
 local ROLE = {
   user      = { prefix = "› ", color = "accent" },
   assistant = { prefix = "",   color = "text" },
-  tool      = { prefix = "» ", color = "keyword" },
+  -- Tool lines are what the agent did, not what it said: quiet, so the reply
+  -- and your own messages stay the loudest things on screen.
+  tool      = { prefix = "» ", color = "dim" },
   diff      = { prefix = "",   color = "text" },
   error     = { prefix = "!! ", color = "error" },
   system    = { prefix = "·  ", color = "dim" },
@@ -64,6 +66,9 @@ local ROLE = {
 -- Permission modes and the gated-tool list live in lua/perm.lua so a mode
 -- means the same thing in the studio, the cTUI and any other front end.
 AgentView.MODES = perm.MODES
+
+-- Memory tools fold into one summary line (see note_memory).
+local MEMORY_VERB = { remember = "saved", recall = "looked up", forget = "forgot" }
 
 -- lua/speak.lua, when this build has it (nil otherwise, and every read-aloud
 -- affordance simply does not appear).
@@ -506,6 +511,19 @@ function AgentView:submit(text, shown)
     self:push("error", "the agent harness is not available in this build")
     return
   end
+  -- The first message is the answer the Welcome tab was waiting for: close it
+  -- and mark it seen, rather than leaving a setup screen open beside the chat.
+  local okw, W = pcall(require, "core.welcomeview")
+  local wv = okw and W.instance
+  local wnode = wv and core.root_view.root_node:get_node_for_view(wv)
+  if wnode then
+    W.mark_seen()
+    pcall(function()
+      wnode:set_active_view(wv)
+      wnode:close_active_view(core.root_view.root_node)
+      core.set_active_view(self)
+    end)
+  end
   self:_sync_history()
   self.history[#self.history + 1] = shown or text
   self.hpos = 0
@@ -557,6 +575,14 @@ function AgentView:submit(text, shown)
             if h then hint = ": " .. tostring(h):gsub("%s+", " "):sub(1, 90) end
           end
           self:close_stream()
+          -- Memory bookkeeping (remember/recall/forget) folds into one quiet
+          -- line per run of calls -- "saved 2 notes" -- rather than a line
+          -- each, which in a story buried the scene under its own filing.
+          if MEMORY_VERB[name] then
+            self:note_memory(name)
+            self.live_tool = nil
+            return
+          end
           -- Keep the entry: run_tool hangs the tool's OUTPUT on it the moment
           -- the call returns, so a live turn shows what happened, not just a name.
           self.live_tool = self:push("tool", name .. hint)
@@ -2637,6 +2663,29 @@ end
 
 local COLUMN_COLS = 96   -- widest the conversation column gets, in characters
 
+-- One memory call: extend the summary line if it is the latest entry, else
+-- start one. "saved 2 notes, looked up 1".
+function AgentView:note_memory(name)
+  local last = self.entries[#self.entries]
+  local m = last and last.memory
+  if not m then
+    m = {}
+    last = self:push("tool", "")
+    last.memory = m
+  end
+  m[name] = (m[name] or 0) + 1
+  local parts = {}
+  for _, verb in ipairs({ "remember", "recall", "forget" }) do
+    local n = m[verb]
+    if n then
+      parts[#parts + 1] = MEMORY_VERB[verb] .. " " .. n .. (n == 1 and " note" or " notes")
+    end
+  end
+  last.text = "memory: " .. table.concat(parts, ", ")
+  last._layout, last._inc = nil, nil
+  core.redraw = true
+end
+
 -- Read one reply aloud, or stop it if it is the one already speaking.
 function AgentView:read_aloud(e)
   local spk = speak_mod()
@@ -2717,15 +2766,15 @@ function AgentView:toolbar_items()
     items[#items + 1] = { label = sidebar.visible and "<" or ">",
       command = "studio:toggle-sidebar" }
   end
+  -- The shell already has a menu bar and a sidebar; this row repeated both
+  -- (nine buttons, four of them also in the sidebar), so it said everything
+  -- and nothing stood out. It keeps what a conversation needs within reach:
+  -- start one, find one, the files, and Stop. Prompts, Open, Tools, MCP and
+  -- Settings are in the menus (shell/registry.lua) and the sidebar.
   local rest = {
     { label = "New chat", command = "agent:new-session" },
     { label = "Chats",    command = "agent:resume-session" },
-    { label = "Prompts",  command = "agent:run-recipe" },
     { label = "Files",    command = "studio:toggle-files" },
-    { label = "Open",     command = "studio:open-folder" },
-    { label = "Tools",    command = "agent:show-tools" },
-    { label = "MCP",      command = "agent:list-mcp-servers" },
-    { label = "Settings", command = "agent:settings" },
     { label = busy and "Stop" or "Compact",
       command = busy and "agent:cancel" or "agent:compact-now",
       tone = busy and (style.warn or style.accent) or nil },
@@ -2762,7 +2811,9 @@ function AgentView:composer_items()
   if voice and voice.built and voice.built() then
     local on = self:voice_listening()
     items[#items + 1] = {
-      label = on and "\u{25CF} rec" or "\u{1F3A4} speak",
+      -- "Dictate", not "speak": Read aloud sits beside it, and two buttons
+      -- both reading as "speak" left it a coin-toss which one talks.
+      label = on and "\u{25CF} rec" or "\u{1F3A4} Dictate",
       command = "agent:voice-toggle",
       tone = on and (style.warn or style.accent) or nil,
     }
@@ -3218,6 +3269,7 @@ function AgentView:draw()
       -- them: read this reply aloud (or stop it), copy it. A row of its own so
       -- it never sits on top of the reply's text.
       if e.role == "assistant" and not e.open and (e.text or ""):find("%S") then
+        y = y + lh * 0.3   -- a little air, so the row reads as the reply's own
         if visible(y) then self:draw_reply_actions(e, x, y, font) end
         y = y + lh
       end
