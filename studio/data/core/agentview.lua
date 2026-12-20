@@ -65,6 +65,13 @@ local ROLE = {
 -- means the same thing in the studio, the cTUI and any other front end.
 AgentView.MODES = perm.MODES
 
+-- lua/speak.lua, when this build has it (nil otherwise, and every read-aloud
+-- affordance simply does not appear).
+local function speak_mod()
+  local ok, m = pcall(require, "speak")
+  return ok and type(m) == "table" and m.speak and m or nil
+end
+
 function AgentView:new()
   AgentView.super.new(self)
   require("core.titlestatus").track(self)
@@ -87,6 +94,18 @@ function AgentView:new()
       local v = (core.studio and core.studio.view) or self
       v.entries = {}
       v:push("system", "conversation cleared")
+    end
+  end
+
+  -- Read-aloud is driven from here (the reply buttons and auto-read at turn
+  -- end), so lua/speak.lua's own turn:end listener stands down and a reply is
+  -- never spoken twice. Redraw when speech starts or stops so the buttons flip.
+  local okspk, spk = pcall(require, "speak")
+  if okspk and spk then
+    spk.ui_driven = true
+    if bog and bog.events and not AgentView._speak_hook then
+      AgentView._speak_hook = true
+      bog.events.on("speak:state", function() core.redraw = true end)
     end
   end
 
@@ -592,6 +611,7 @@ function AgentView:submit(text, shown)
       })
     self:close_stream()
     if not okrun then self:push("error", tostring(err)) end
+    if okrun then self:auto_read() end
     self.busy, self.status, self.pending = false, "idle", nil
     self:clear_announce()
     self.turn_id = nil
@@ -2617,6 +2637,56 @@ end
 
 local COLUMN_COLS = 96   -- widest the conversation column gets, in characters
 
+-- Read one reply aloud, or stop it if it is the one already speaking.
+function AgentView:read_aloud(e)
+  local spk = speak_mod()
+  if not spk then return end
+  if spk.speaking() == e then spk.stop()
+  else spk.speak(e.text or "", nil, e) end
+  core.redraw = true
+end
+
+-- At the end of a turn, when Read aloud is on, speak the turn's final answer.
+function AgentView:auto_read()
+  local spk = speak_mod()
+  if not (spk and spk.settings().enabled) then return end
+  for i = #self.entries, 1, -1 do
+    local e = self.entries[i]
+    if e.role == "user" then return end
+    if e.role == "assistant" and (e.text or ""):find("%S") then
+      spk.speak(e.text, nil, e)
+      return
+    end
+  end
+end
+
+-- The action row under a finished reply: Read aloud / Stop, and Copy.
+function AgentView:draw_reply_actions(e, x, y, font)
+  local spk = speak_mod()
+  local pad = style.padding.x
+  local bx = x
+  local function button(label, tone, action, key)
+    local bw = font:get_grid_width(label) + pad
+    local hov = self.mouse and widgets.inside({ x = bx, y = y, w = bw, h = font:get_height() * config.line_height },
+      self.mouse.x, self.mouse.y)
+    local rct = widgets.button(font, label, bx, y, { w = bw, hover = hov, tone = tone or style.dim })
+    rct.item = { label = key, action = action }
+    self.hits[#self.hits + 1] = rct
+    bx = bx + bw + pad / 2
+  end
+  if spk then
+    local mine = spk.speaking() == e
+    button(mine and "\u{1F507} Stop" or "\u{1F50A} Read aloud", mine and (style.warn or style.accent) or nil,
+      function() self:read_aloud(e) end, "reply-read")
+  end
+  local copied = self.copied_reply == e
+  button(copied and "Copied" or "Copy", nil, function()
+    system.set_clipboard(e.text or "")
+    self.copied_reply = e
+    core.redraw = true
+  end, "reply-copy")
+end
+
 function AgentView:toolbar_items()
   local busy = self.busy
   local studio = core.studio
@@ -2672,6 +2742,21 @@ function AgentView:composer_items()
       tone = (self.mode == "auto") and (style.warn or style.accent) or nil },
     { label = self:model(), command = "agent:set-model", dim = true },
   }) do items[#items + 1] = it end
+  -- Read aloud: on, every finished reply is spoken (per project, the same
+  -- setting as /speak on). While something is being read the pill becomes
+  -- Stop, so silencing it is one click wherever the reply scrolled to.
+  local spk = speak_mod()
+  if spk then
+    local speaking = spk.speaking()
+    if speaking then
+      items[#items + 1] = { label = "\u{1F507} Stop reading", command = "agent:speak-stop",
+        tone = style.warn or style.accent }
+    else
+      local on = spk.settings().enabled
+      items[#items + 1] = { label = on and "\u{1F50A} Read aloud: on" or "\u{1F508} Read aloud: off",
+        command = "agent:speak-toggle", tone = on and style.accent or nil, dim = not on }
+    end
+  end
   -- The mic appears only when this binary was built with voice; otherwise the
   -- affordance would toggle nothing. Recording state reads red.
   if voice and voice.built and voice.built() then
@@ -3128,6 +3213,13 @@ function AgentView:draw()
           end
           y = y + lh
         end
+      end
+      -- Per-reply actions under every finished answer, the way chat apps put
+      -- them: read this reply aloud (or stop it), copy it. A row of its own so
+      -- it never sits on top of the reply's text.
+      if e.role == "assistant" and not e.open and (e.text or ""):find("%S") then
+        if visible(y) then self:draw_reply_actions(e, x, y, font) end
+        y = y + lh
       end
     end
     y = y + lh * 0.4

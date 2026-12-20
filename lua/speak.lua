@@ -110,20 +110,34 @@ end
 M.find_exe = find_exe
 
 local playing   -- the uv process handle currently speaking, if any
+local current   -- the key of what is being spoken (or synthesized), if any
+local gen = 0   -- bumped by stop(), so a synthesis already in flight is dropped
+
+-- What is speaking now: the key passed to speak() (a UI uses its message), or nil.
+function M.speaking() return current end
 
 function M.stop()
+  gen = gen + 1
+  current = nil
   local h = playing
   playing = nil
   if h then pcall(function() h:kill("sigterm") end) end
+  if bog.events then pcall(bog.events.emit, "speak:state", { speaking = nil }) end
 end
 
 -- Start `file args...` detached from the turn; `after` runs when it exits.
 local function play(file, args, after)
   local uv = require("uv")
-  M.stop()
+  local h0 = playing
+  playing = nil
+  if h0 then pcall(function() h0:kill("sigterm") end) end
   local handle
   local ok, h = pcall(uv.spawn, file, { args = args, stdio = { nil, nil, nil } }, function()
-    if playing == handle then playing = nil end
+    if playing == handle then
+      playing = nil
+      current = nil
+      if bog.events then pcall(bog.events.emit, "speak:state", { speaking = nil }) end
+    end
     if handle and not handle:is_closing() then handle:close() end
     if after then pcall(after) end
   end)
@@ -269,15 +283,27 @@ function M.speak_now(text, s)
   return nil, err
 end
 
--- Speak in the background: never on the turn's own coroutine.
+-- Speak in the background: never on the turn's own coroutine. `key` names
+-- what is being read (Studio passes the message) so a UI can show which reply
+-- is speaking and offer Stop on it.
 local seq = 0
-function M.speak(text, s)
+function M.speak(text, s, key)
   s = s or M.settings()
+  M.stop()
   seq = seq + 1
   local id = "speak:" .. seq
+  local mine = gen
+  current = key or id
+  if bog.events then pcall(bog.events.emit, "speak:state", { speaking = current }) end
   local co = coroutine.create(function()
+    if mine ~= gen then return end
     local ok, err = M.speak_now(text, s)
-    if not ok and err ~= "nothing to say" then note(tostring(err)) end
+    if mine ~= gen then M.stop() return end   -- stopped while synthesizing
+    if not ok then
+      current = nil
+      if bog.events then pcall(bog.events.emit, "speak:state", { speaking = nil }) end
+      if err ~= "nothing to say" then note(tostring(err)) end
+    end
   end)
   if bog.sched and bog.sched.add then
     bog.sched.add(id, co, { background = true })
@@ -297,9 +323,12 @@ function M.attach()
   if M._attached or not (bog and bog.events and bog.events.on) then return end
   M._attached = true
   bog.events.on("turn:start", function(ev)
-    if playing and foreground(ev and ev.session) then M.stop() end
+    if current and foreground(ev and ev.session) then M.stop() end
   end)
   bog.events.on("turn:end", function(ev)
+    -- A UI that shows the transcript (Studio) reads its own finished replies,
+    -- so the same reply is never spoken twice.
+    if M.ui_driven then return end
     if not ev or ev.stop == "tool_use" or not foreground(ev.session) then return end
     local s = M.settings()
     if not s.enabled then return end

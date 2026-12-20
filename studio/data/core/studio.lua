@@ -773,6 +773,22 @@ command.add(nil, {
   -- Voice dictation ("speak and/or type"): the composer mic button and any
   -- keybinding both route here. Opens the agent panel so the dictated text has
   -- a composer to land in.
+  -- Read aloud (lua/speak.lua): the composer pill and any keybinding.
+  ["agent:speak-toggle"] = function()
+    local ok, spk = pcall(require, "speak")
+    if not ok then return end
+    local on = not spk.settings().enabled
+    spk.set("enabled", on)
+    if not on then spk.stop() end
+    core.log("read aloud: %s", on and "on" or "off")
+    core.redraw = true
+  end,
+  ["agent:speak-stop"] = function()
+    local ok, spk = pcall(require, "speak")
+    if ok then spk.stop() end
+    core.redraw = true
+  end,
+
   ["agent:voice-toggle"] = function()
     local v = studio.open_agent()
     if v and v.voice_toggle then v:voice_toggle() end

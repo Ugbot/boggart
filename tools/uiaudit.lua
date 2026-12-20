@@ -1,0 +1,108 @@
+-- uiaudit.lua -- photograph the default (shell) studio with a realistic
+-- conversation, for UX review: a story turn with narration and numbered
+-- choices, tool calls, memory saves, a code answer, and the read-aloud row.
+--
+--   BOGGART_STUDIO_SCRIPT=tools/uiaudit.lua BOGGART_STUDIO_SHOT=/path/audit.bmp \
+--     ./boggart-studio .
+--
+-- Writes <shot>-<scenario>.bmp per scenario and fails on overlapping buttons or
+-- a missing read-aloud affordance. uishot.lua covers the legacy composition;
+-- this is the one people actually see.
+local core = require "core"
+local command = require "core.command"
+local studio = require "core.studio"
+local OUT = os.getenv("BOGGART_STUDIO_SHOT") or "/tmp/boggart-audit.bmp"
+local problems = {}
+local function check(ok, msg) if not ok then problems[#problems + 1] = msg end end
+local function shot_path(name) return (OUT:gsub("%.bmp$", "")) .. "-" .. name .. ".bmp" end
+
+core.add_thread(function()
+  local v = studio.open_agent()
+  local function frame(n) core.redraw = true; for _ = 1, (n or 4) do coroutine.yield(0.08) end end
+  local function shot(name)
+    frame(5)
+    local ok, err = system.save_screenshot(shot_path(name))
+    check(ok, "save_screenshot(" .. name .. ") failed: " .. tostring(err))
+  end
+  local function hits_named(label)
+    local n = 0
+    for _, h in ipairs(v.hits or {}) do if h.item and h.item.label == label then n = n + 1 end end
+    return n
+  end
+  local function check_overlaps(where)
+    local hits = v.hits or {}
+    for i = 1, #hits do
+      for j = i + 1, #hits do
+        local a, b = hits[i], hits[j]
+        if a.x < b.x + b.w and b.x < a.x + a.w and a.y < b.y + b.h and b.y < a.y + a.h then
+          check(false, string.format("%s: '%s' and '%s' overlap", where,
+            tostring(a.item and a.item.label), tostring(b.item and b.item.label)))
+        end
+      end
+      local cmd = hits[i].item and hits[i].item.command
+      check(not cmd or command.map[cmd] ~= nil,
+        string.format("%s: '%s' wired to unknown command '%s'", where,
+          tostring(hits[i].item and hits[i].item.label), tostring(cmd)))
+    end
+  end
+
+  local ok, err = pcall(function()
+    -- 1. an empty panel
+    v.entries = {}
+    shot("empty")
+
+    -- 2. a story turn
+    v:push("user", "/adventure")
+    v:push("tool", "recall: adventure")
+    v:push("assistant", table.concat({
+      "**Previously...** you slipped past the toll-keeper with a forged pass.",
+      "",
+      "Rain drums on the iron gate of Hollowmere. Beyond it, lantern light",
+      "flickers in the watchtower, and something heavy drags across the stones.",
+      "Your pass is soaked; the ink is starting to run.",
+      "",
+      "1. Climb the ivy beside the gate before the light swings back",
+      "2. Knock and bluff your way through with the ruined pass",
+      "3. Follow the dragging sound along the wall",
+    }, "\n"))
+    v:push("tool", "remember: adventure: npc - toll-keeper")
+    v:push("tool", "remember: adventure: player state")
+    v:push("user", "2")
+    v:push("assistant", "The shutter slams open. \"Papers,\" growls a voice. You hold up the pass, "
+      .. "thumb over the worst of the smudge.\n\n1. Stare him down\n2. Offer a coin\n3. Run")
+    frame(3)
+    shot("story")
+    check_overlaps("story")
+    check(hits_named("reply-read") >= 1, "story: no Read aloud button on a finished reply")
+    check(hits_named("reply-copy") >= 1, "story: no Copy button on a finished reply")
+
+    -- 3. a coding answer with a code block and a system line
+    v.entries = {}
+    v:push("user", "add a retry helper and show me the diff")
+    v:push("tool", "read: lua/api.lua")
+    v:push("tool", "edit: lua/api.lua")
+    v:push("assistant", "Added a bounded retry with jittered backoff.\n\n```lua\nlocal function retry(fn, n)\n"
+      .. "  for i = 1, n do\n    local ok, r = pcall(fn)\n    if ok then return r end\n  end\nend\n```\n\n"
+      .. "It retries only 429 and 5xx responses.")
+    v:push("system", "mode: smart")
+    shot("code")
+    check_overlaps("code")
+
+    -- 4. busy: a turn in progress
+    v.busy, v.status, v.busy_since = true, "streaming", system.get_time() - 12
+    v:push("assistant", "Working through the options")
+    v.entries[#v.entries].open = true
+    shot("busy")
+    v.busy, v.status = false, "idle"
+    v.entries[#v.entries].open = nil
+  end)
+  check(ok, "audit raised: " .. tostring(err))
+
+  if #problems > 0 then
+    io.write("FAIL\n")
+    for _, p in ipairs(problems) do io.write("  - " .. p .. "\n") end
+    io.flush(); os.exit(1)
+  end
+  io.write(string.format("ok  conversation %dx%d  wrote %s\n", v.size.x, v.size.y, shot_path("*")))
+  io.flush(); os.exit(0)
+end)
