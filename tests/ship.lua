@@ -325,10 +325,21 @@ ok(co_line, "trailers carry a Co-Authored-By line: " .. last_trailers())
 ok(not last_trailers():find("Boggart-Agent", 1, true), "no Boggart-Agent without agent_id")
 local sha_t1 = t1 and t1.sha
 
--- acceptance 4: author and committer are the repo identity
-eq((g(trepo, { "log", "-1", "--format=%an" })), (g(trepo, { "config", "user.name" })), "author == git config user.name")
-eq((g(trepo, { "log", "-1", "--format=%cn|%ae|%ce" })), "Repo Human|human@example.invalid|human@example.invalid",
-   "committer and emails unchanged")
+-- acceptance 4: author and committer are the identity git itself would use --
+-- the repo config, or GIT_AUTHOR_*/GIT_COMMITTER_* when the caller's
+-- environment sets them (the landing gate does) -- never one ship injects.
+local function ident(var)
+  local v = g(trepo, { "var", var })
+  local name, email = v:match("^(.-) <([^>]*)>")
+  return name, email
+end
+local an, ae = ident("GIT_AUTHOR_IDENT")
+local cn, ce = ident("GIT_COMMITTER_IDENT")
+eq((g(trepo, { "log", "-1", "--format=%an|%ae" })), tostring(an) .. "|" .. tostring(ae), "author is git's own identity")
+eq((g(trepo, { "log", "-1", "--format=%cn|%ce" })), tostring(cn) .. "|" .. tostring(ce), "committer is git's own identity")
+ok(not (g(trepo, { "log", "-1", "--format=%an%ae%cn%ce" })):lower():find("boggart", 1, true)
+   or (os.getenv("GIT_AUTHOR_NAME") or ""):lower():find("boggart", 1, true),
+   "ship injects no identity of its own")
 
 -- model: explicit, else the active session's
 put("m.txt")
