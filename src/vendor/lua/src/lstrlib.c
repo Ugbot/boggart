@@ -375,6 +375,36 @@ typedef struct MatchState {
 static const char *match (MatchState *ms, const char *s, const char *p);
 
 
+/*
+** boggart patch: an optional step budget for pattern matching.
+** A restricted caller (lua/tools.lua's sandboxed string library) sets a budget
+** around one string.find/match/gmatch/gsub call so quantified patterns can be
+** admitted without an unbounded native call: catastrophic backtracking ends in
+** "pattern step budget exceeded" instead of stalling the process. Budget 0 is
+** stock Lua (unlimited). Thread-local, since each Lua state runs on one thread.
+*/
+#if defined(_MSC_VER) && !defined(__clang__)
+#define BOG_PAT_TLS __declspec(thread)
+#else
+#define BOG_PAT_TLS _Thread_local
+#endif
+static BOG_PAT_TLS long long bog_pat_left = 0;   /* steps remaining */
+static BOG_PAT_TLS int bog_pat_on = 0;            /* budget enforced? */
+
+/* Set the budget (steps > 0) or turn it off (steps <= 0). Returns the steps
+** that were left under the previous budget, or 0 if none was set. */
+long long bog_strlib_budget (long long steps) {
+  long long prev = bog_pat_on ? bog_pat_left : 0;
+  bog_pat_on = steps > 0;
+  bog_pat_left = steps > 0 ? steps : 0;
+  return prev;
+}
+
+#define bog_pat_charge(ms, n) \
+  do { if (bog_pat_on && (bog_pat_left -= (long long)(n)) < 0) \
+         luaL_error((ms)->L, "pattern step budget exceeded"); } while (0)
+
+
 /* maximum recursion depth for 'match' */
 #if !defined(MAXCCALLS)
 #define MAXCCALLS	200
@@ -494,12 +524,14 @@ static const char *matchbalance (MatchState *ms, const char *s,
     int b = *p;
     int e = *(p+1);
     int cont = 1;
+    const char *s0 = s;
     while (++s < ms->src_end) {
       if (*s == e) {
-        if (--cont == 0) return s+1;
+        if (--cont == 0) { bog_pat_charge(ms, s - s0); return s+1; }
       }
       else if (*s == b) cont++;
     }
+    bog_pat_charge(ms, s - s0);
   }
   return NULL;  /* string ends out of balance */
 }
@@ -510,6 +542,7 @@ static const char *max_expand (MatchState *ms, const char *s,
   ptrdiff_t i = 0;  /* counts maximum expand for item */
   while (singlematch(ms, s + i, p, ep))
     i++;
+  bog_pat_charge(ms, i);
   /* keeps trying to match with the maximum repetitions */
   while (i>=0) {
     const char *res = match(ms, (s+i), ep+1);
@@ -573,6 +606,7 @@ static const char *match (MatchState *ms, const char *s, const char *p) {
   if (l_unlikely(ms->matchdepth-- == 0))
     luaL_error(ms->L, "pattern too complex");
   init: /* using goto to optimize tail recursion */
+  bog_pat_charge(ms, 1);
   if (p != ms->p_end) {  /* end of pattern? */
     switch (*p) {
       case '(': {  /* start capture */

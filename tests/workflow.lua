@@ -214,10 +214,10 @@ print('workflow reviewed final: '..passed..' checks passed')
 local source_limit=tools.LIMITS.memory_kb;tools.LIMITS.memory_kb=512
 for i,body in ipairs({
  "pcall(function()return string.rep('x',8*1024*1024)end);return 'escaped'",
- "return ('aaa'):match('a*a*a*b')",
+ "return (('a'):rep(1500)):match('a*a*a*b')",
  "return function()while true do end end",
  "return setmetatable({}, {__pairs=function()while true do end end})",
- "return ctx:step('callback',function()return ('aaa'):match('a*a*a*b')end)",
+ "return ctx:step('callback',function()return (('a'):rep(1500)):match('a*a*a*b')end)",
 }) do
  register{id='brain16.source.'..i,version='1',source='return function(ctx) '..body..' end'}
  check(start('brain16.source.'..i):snapshot().status=='failed','source native/callback boundary '..i)
@@ -235,12 +235,12 @@ print('workflow BRAIN-16: '..passed..' checks passed')
 
 -- Reviewer probes: eliminated provider frames cannot confer host authority.
 for i,body in ipairs({
- "return ('aaa'):match('a*a*a*')",
- "local value=('aaa'):match('a*a*a*'); return value",
- "local alias=('aaa').match;return alias('aaa','a*a*a*')",
- "return ('aaa')['match']('aaa','a*a*a*')",
- "local function tail()return ('aaa'):match('a*a*a*')end;return tail()",
- "local ok,value=pcall(function()return ('aaa'):match('a*a*a*')end);return value",
+ "return (('a'):rep(1500)):match('a*a*a*b')",
+ "local value=(('a'):rep(1500)):match('a*a*a*b'); return value",
+ "local s=('a'):rep(1500);local alias=s.match;return alias(s,'a*a*a*b')",
+ "local s=('a'):rep(1500);return s['match'](s,'a*a*a*b')",
+ "local function tail()return (('a'):rep(1500)):match('a*a*a*b')end;return tail()",
+ "local ok,value=pcall(function()return (('a'):rep(1500)):match('a*a*a*b')end);return value",
 }) do
  register{id='brain16.provider.tail.'..i,version='1',source="return {defaults={x=function() "..body.." end},run=function(ctx)return ctx:resolve('x')end}"}
  check(start('brain16.provider.tail.'..i):snapshot().status=='failed','provider native admission survives tail elimination '..i)

@@ -785,6 +785,17 @@ static int l_cell_partition(lua_State *L) {
   return 1;
 }
 
+/* sys.pattern_budget(steps) -> steps left under the previous budget (0: none)
+ * Sets the step budget the vendored Lua pattern matcher charges (a boggart
+ * patch in src/vendor/lua/src/lstrlib.c); steps <= 0 turns it off. lua/tools.lua
+ * brackets each sandboxed string.find/match/gmatch/gsub call with it. */
+extern long long bog_strlib_budget(long long steps);
+static int l_pattern_budget(lua_State *L) {
+  lua_Integer steps = luaL_optinteger(L, 1, 0);
+  lua_pushinteger(L, (lua_Integer)bog_strlib_budget((long long)steps));
+  return 1;
+}
+
 /* ---- POSIX regex + glob (sys.re_find, sys.re_gsub, sys.glob) --------------
  *
  * Real extended regular expressions and shell globbing, in C, so gold does not
@@ -953,6 +964,7 @@ static const luaL_Reg sys_lib[] = {
   {"listdir", l_listdir},
   {"re_find", l_re_find},
   {"re_gsub", l_re_gsub},
+  {"pattern_budget", l_pattern_budget},
   {"glob", l_glob},
   {"mkdir_p", l_mkdir_p},
   {"stat", l_stat},

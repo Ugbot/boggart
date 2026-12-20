@@ -390,6 +390,17 @@ function M.call(context, name, args, options)
       inside_memo[s]=r
       return r
     end
+    -- A pure capability (no paths, no effects) gives perm's guards nothing to
+    -- inspect, and their stuck-loop check is about a model repeating a tool
+    -- call: counting a script's own primitive calls made the third
+    -- sys.re_find or sys.cwd in one lua-tool run ask for approval. Rules and
+    -- mode still decide; only the guards are off for a pure call.
+    local function pure_view(desc,st)
+      if not desc or desc.effect~="pure" or type(st)~="table" then return st end
+      local c={};for k2,v in pairs(st) do c[k2]=v end
+      c.guards=false
+      return c
+    end
     local function mode_state(s,st)
       if not owners or type(st)~='table' or inside(s) then return st end
       local c={};for k2,v in pairs(st) do c[k2]=v end
@@ -450,11 +461,11 @@ function M.call(context, name, args, options)
       local legacy_args,path_error=args,nil
       if descriptor.legacy_args then legacy_args,path_error=descriptor.legacy_args(args) end
       if legacy_args==nil then return nil,failure("host_capability_error",path_error or "capability path unavailable") end
-      local verdict, why = perm.decide(legacy_name,legacy_args,mode_state(s,s.state))
+      local verdict, why = perm.decide(legacy_name,legacy_args,pure_view(descriptor,mode_state(s,s.state)))
       -- Live host revocations narrow a pinned snapshot; later grants never widen it.
       if s.source then
         local live={}; for a,b in pairs(s.source) do if a~="policy" and a~="policy_scopes" then live[a]=b end end
-        local latest,reason=perm.decide(legacy_name,legacy_args,mode_state(s,live))
+        local latest,reason=perm.decide(legacy_name,legacy_args,pure_view(descriptor,mode_state(s,live)))
         verdict=perm.stricter(verdict,latest); why=reason or why
         if s.source.policy or s.source.policy_scopes then
           local current=s.source.policy or require("policy").compile(s.source.policy_scopes)
@@ -521,7 +532,7 @@ function M.call(context, name, args, options)
         local legacy_args,path_error=args,nil
         if descriptor.legacy_args then legacy_args,path_error=descriptor.legacy_args(args) end
         if legacy_args==nil then return nil,failure("host_capability_error",path_error or "capability path unavailable") end
-        local verdict,why=perm.decide(legacy_name,legacy_args,live)
+        local verdict,why=perm.decide(legacy_name,legacy_args,pure_view(descriptor,live))
         if verdict=="deny" then return nil,failure("permission_error",why or "permission revoked during admission") end
         if verdict=="ask" and not interactive_approved and perm.headless_decision(legacy_name,live)~="allow" then
           return nil,failure("permission_error","approval requirements changed during admission")

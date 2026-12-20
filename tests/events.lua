@@ -881,7 +881,7 @@ do
   events.emit('brain16:allocation',{})
   eq(count,0,'handler caught allocation cannot perform effect')
   ok(table.concat(messages,' '):find('allocation budget',1,true),'handler allocation error reported')
-  tools.run('on_event',{event='brain16:pattern',lua="return ('aaa'):match('a*a*a*b')"})
+  tools.run('on_event',{event='brain16:pattern',lua="return (('a'):rep(1500)):match('a*a*a*b')"})
   events.emit('brain16:pattern',{})
   ok(table.concat(messages,' '):find('restricted native',1,true),'handler string method bounded')
   events.sink=sink;tools.LIMITS.memory_kb=old

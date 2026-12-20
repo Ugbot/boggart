@@ -188,16 +188,19 @@ end
 
 -- Native work admission covers direct, method, tailcall and callback paths.
 for _,code in ipairs({
-  "return string.match('aaa', 'a*a*a*a*b')",
-  "return ('aaa'):match('a*a*a*a*b')",
-  "local f=('').match; return f('aaa','a*a*a*a*b')",
-  "local f=('').match; pcall(f,'aaa','a*a*a*a*b'); return 'escaped'",
-  "return sys.re_find('aaa','(a+)+b')",
-  "return gold.re.match('aaa','(a+)+b')",
+  "return string.match(('a'):rep(1500), 'a*a*a*b')",
+  "return (('a'):rep(1500)):match('a*a*a*b')",
+  "local f=('').match; return f(('a'):rep(1500),'a*a*a*b')",
+  "local f=('').match; pcall(f,('a'):rep(1500),'a*a*a*b'); return 'escaped'",
+  "for _ in (('a'):rep(1500)):gmatch('a*a*a*b') do end; return 'escaped'",
+  "return (('a'):rep(1500)):gsub('a-a-a-b','')",
+  "return sys.re_find('aa','(a)\\\\1')",
+  "return gold.re.match('aa','(a)\\\\1')",
+  "return gold.re.gsub('aa','((((a{100}){100}){100}))','x')",
   "return string.dump(function()end)",
   "return table.move({},1,1000000000,1)",
   "local s=string.rep('a',8192);table.sort({s,s})",
-  "table.sort({2,1},function() return ('aaa'):match('a*a*b') end)",
+  "local s=('a'):rep(1500); table.sort({2,1},function() return s:match('a*a*a*b') end)",
   "sys.setenv('BRAIN16_SHARED_ENV','escaped')",
   "math.randomseed(123); return 'escaped'",
   "return setmetatable({}, {__gc=function() while true do end end})",
@@ -211,6 +214,27 @@ end
 eq(tools.run("lua",{code="return ('abc'):find('b',1,true)"}),"2\t2","bounded plain string method works")
 eq(tools.run("lua",{code="return ('a1'):match('%d')"}),"1","fixed-width bounded pattern works")
 eq(('aaa'):match('a+'),"aaa","trusted host keeps ordinary patterns")
+-- Quantified Lua patterns and POSIX regex work in the lua tool under the step
+-- budget (they were refused outright, so the model could not do the text work
+-- the prompt sends it here for).
+eq(tools.run("lua",{code="return ('key = value'):match('^(%w+)%s*=%s*(.-)$')"}),"key\tvalue","quantified Lua pattern works")
+eq(tools.run("lua",{code="local n=0; for w in ('a bb ccc'):gmatch('%a+') do n=n+1 end; return n"}),"3","quantified gmatch works")
+eq(tools.run("lua",{code="return (('x  y   z'):gsub('%s+',' '))"}),"x y z","quantified gsub works")
+eq(tools.run("lua",{code="return ('f(a(b)c)'):match('%b()')"}),"(a(b)c)","balanced %b works")
+eq(tools.run("lua",{code="local s=('word '):rep(200000); local _,n=s:gsub('%a+','w'); return n"}),"200000","a 1 MB gsub fits the budget")
+eq(tools.run("lua",{code="return gold.re.match('id: 2026-12-20','([0-9]{4})-([0-9]{2})-([0-9]{2})')"}),"2026\t12\t20","gold.re with intervals works")
+eq(tools.run("lua",{code="return gold.re.gsub('John Smith','([A-Za-z]+) ([A-Za-z]+)','\\\\2 \\\\1')"}),"Smith John\t1","gold.re.gsub backreference in the replacement works")
+eq(tools.run("lua",{code="return #gold.re.all('a1 b22 c333','[0-9]+|[a-z]')"}),"6","gold.re alternation works")
+eq(tools.run("lua",{code="return #gold.re.all(('x1 '):rep(50),'[0-9]')"}),"50","many regex matches in one script do not trip the stuck-loop guard")
+eq(tools.run("lua",{code="local n=0 for i=1,5 do n=n+#sys.cwd() end return n>0"}),"true","a pure sys primitive in a loop does not trip the stuck-loop guard")
+eq(tools.run("lua",{code="return gold.re.test('abc','[[:alpha:]]+')"}),"true","gold.re bracket classes work")
+do
+  local t0=sys.clock and sys.clock() or os.clock()
+  local r=tools.run("lua",{code="return (('a'):rep(3000)):match('a*a*a*b')"})
+  local dt=(sys.clock and sys.clock() or os.clock())-t0
+  ok(r:find("pattern step budget exceeded",1,true),"pathological pattern hits the step budget")
+  ok(dt<5,"pathological pattern stops promptly ("..string.format("%.2f",dt).."s)")
+end
 local null_result=tools.run("lua",{code="local j=json.decode('null'); rawset(j,'brain16',true); return json.encode(j)"})
 eq(null_result,"null","JSON sentinel is environment-local")
 eq(require('json').null.brain16,nil,"restricted JSON cannot mutate shared sentinel")

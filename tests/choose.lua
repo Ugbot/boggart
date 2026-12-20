@@ -161,7 +161,7 @@ local reply = choose.capture_after_turn({ messages = {
 ok(reply == "beta", "capture_after_turn: sync REPL returns chosen label")
 
 bog.choose_ask=function()return {index=1}end
-for _,code in ipairs({"return ('a'):match('a*a*b')","return setmetatable({}, {__gc=function()end})"}) do
+for _,code in ipairs({"return (('a'):rep(1500)):match('a*a*a*b')","return setmetatable({}, {__gc=function()end})"}) do
   local result=choose.run{options={{label="source",run={lua=code}}}}
   ok(result:find("lua error",1,true),"choice source uses restricted native boundary")
 end

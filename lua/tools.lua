@@ -585,10 +585,16 @@ local function string_bound(s)
 end
 local raw_strings=clone(string)
 local function pattern_bound(subject,pattern)
-  -- Fixed-width Lua patterns have no backtracking amplification. Repetitions,
-  -- balanced matching and backreferences require an isolated/host capability.
+  -- Lua patterns run in native code, outside the instruction hook, and
+  -- quantifiers (and %b) backtrack: `a*a*a*b` against a long run of `a`s is
+  -- polynomial in the subject with a degree set by the pattern. They are
+  -- admitted under a step budget instead (a boggart patch to the vendored
+  -- lstrlib.c, charged per match step; see budgeted below). A binary without
+  -- the budget keeps the old fixed-width-only rule.
   if type(subject)~="string" or type(pattern)~="string" then native_refuse("pattern strings required") end
-  if #subject>65536 or #pattern>256 then native_limit("pattern input bound exceeded") end
+  if #pattern>1024 then native_limit("pattern exceeds 1024 bytes") end
+  if sys.pattern_budget then return end
+  if #subject>65536 then native_limit("pattern input bound exceeded") end
   local i,inclass=1,false
   while i<=#pattern do
     local c=raw_strings.sub(pattern,i,i)
@@ -601,6 +607,22 @@ local function pattern_bound(subject,pattern)
     i=i+1
   end
 end
+-- Run one native pattern call under the step budget, restoring whatever budget
+-- an enclosing call had (gsub's replacement function can match again).
+local BUDGET_MSG="pattern step budget exceeded"
+local function budgeted(fn,...)
+  if not sys.pattern_budget then return fn(...) end
+  local prev=sys.pattern_budget(M.LIMITS.pattern_steps)
+  local r=table.pack(pcall(fn,...))
+  sys.pattern_budget(prev)
+  if not r[1] then
+    if type(r[2])=="string" and raw_strings.find(r[2],BUDGET_MSG,1,true) then
+      native_limit(BUDGET_MSG.." (simplify the pattern or match line by line)")
+    end
+    error(r[2],0)
+  end
+  return table.unpack(r,2,r.n)
+end
 local safe_strings={}
 for name,fn in pairs(raw_strings) do
   if type(fn)=="function" then
@@ -610,8 +632,13 @@ for name,fn in pairs(raw_strings) do
       for i=1,a.n do string_bound(a[i]) end
       if name=="dump" or name=="pack" or name=="unpack" or name=="packsize" then
         native_refuse("string."..name.." is not admitted")
-      elseif name=="match" or name=="gmatch" or name=="gsub" or name=="find" and not a[4] then
+      elseif name=="match" or name=="gsub" or name=="find" and not a[4] then
         pattern_bound(a[1],a[2])
+        return budgeted(fn,...)
+      elseif name=="gmatch" then
+        pattern_bound(a[1],a[2])
+        local it=fn(...)
+        return function() M.check_restricted();return budgeted(it) end
       elseif name=="rep" then
         local n=tonumber(a[2])
         local size=type(a[1])=="string" and #a[1] or 0
@@ -678,8 +705,61 @@ local function bounded_tables()
   end
   return out
 end
-local function denied_regex()
-  native_refuse("native regex requires a bounded isolated capability")
+-- POSIX regex (gold.re, sys.re_find/re_gsub) in a restricted environment.
+-- Without backreferences the platform matcher (TRE on macOS, glibc's on Linux)
+-- is polynomial: time grows with subject x compiled pattern, and the compiled
+-- pattern grows with the product of {n,m} counts. Bound those three and refuse
+-- backreferences, the one form that makes it backtrack exponentially.
+local REGEX_COST_LIMIT=2e9
+local function regex_bound(subject,pattern)
+  if type(subject)~="string" or type(pattern)~="string" then native_refuse("regex strings required") end
+  string_bound(subject)
+  if #pattern>1024 then native_limit("regex pattern exceeds 1024 bytes") end
+  local i,inclass,product=1,false,1
+  while i<=#pattern do
+    local c=raw_strings.sub(pattern,i,i)
+    if inclass then
+      if c=="[" and raw_strings.find(":=.",raw_strings.sub(pattern,i+1,i+1),1,true) then
+        local close=raw_strings.find(pattern,raw_strings.sub(pattern,i+1,i+1).."]",i+2,true)
+        if close then i=close+1 end
+      elseif c=="]" then inclass=false end
+    elseif c=="\\" then
+      if raw_strings.find("123456789",raw_strings.sub(pattern,i+1,i+1),1,true) then
+        native_refuse("regex backreferences are not admitted (they backtrack exponentially)")
+      end
+      i=i+1
+    elseif c=="[" then
+      inclass=true
+      local j=i+1
+      if raw_strings.sub(pattern,j,j)=="^" then j=j+1 end
+      if raw_strings.sub(pattern,j,j)=="]" then i=j end
+    elseif c=="{" then
+      local lo,hi=raw_strings.match(pattern,"^{(%d*),?(%d*)}",i)
+      local n=tonumber(hi) or tonumber(lo)
+      if n then
+        product=product*math.max(1,n)
+        if product>10000 then native_limit("regex repetition counts too large") end
+      end
+    end
+    i=i+1
+  end
+  if #subject*math.max(1,#pattern)*product>REGEX_COST_LIMIT then
+    native_limit("regex input too large for this pattern (split the subject)")
+  end
+end
+local function bounded_regex(raw_find,raw_gsub)
+  local function find(s,pat,flags,init)
+    M.check_restricted();regex_bound(s,pat)
+    if not raw_find then native_refuse("regex unavailable on this platform") end
+    return raw_find(s,pat,flags,init)
+  end
+  local function gsub(s,pat,repl,flags,max)
+    M.check_restricted();regex_bound(s,pat)
+    if type(repl)~="string" or #repl>4096 then native_limit("regex replacement must be a string of at most 4096 bytes") end
+    if not raw_gsub then native_refuse("regex unavailable on this platform") end
+    return raw_gsub(s,pat,repl,flags,max)
+  end
+  return find,gsub
 end
 local function isolated_json()
   local facade={null={},array={}}
@@ -713,7 +793,7 @@ local function tool_env()
       __metatable=false})
   end
   local env = {
-    sys=safe_sys, db=unavailable("db"), gold={re=setmetatable({}, {__index=function() return denied_regex end,__metatable=false}),fs={read=safe_sys.read,write=safe_sys.write,glob=safe_sys.glob}}, data=unavailable("data"),
+    sys=safe_sys, db=unavailable("db"), gold={re=nil,fs={read=safe_sys.read,write=safe_sys.write,glob=safe_sys.glob}}, data=unavailable("data"),
     json=isolated_json(),
     tools={call=function(n,a) return M.run(n,a) end, names=function()
       local result,err=require("invoke").call(nil,"registry.names",{})
@@ -744,7 +824,12 @@ local function tool_env()
       return fn(...)
     end end
   end
-  safe_sys.re_find=denied_regex;safe_sys.re_gsub=denied_regex
+  -- Straight to the C primitives, not through invoke: regex is pure and bounded
+  -- by regex_bound, and routing it through the permission guard made its
+  -- stuck-loop check (perm.DOOM_LIMIT) ask on the third match of a gmatch.
+  safe_sys.re_find,safe_sys.re_gsub=bounded_regex(sys.re_find,sys.re_gsub)
+  env.gold.re=require("gold.re").bind(safe_sys.re_find,safe_sys.re_gsub)
+  env.gold.re.bind=nil
   env.math.randomseed=function() native_refuse("shared random seed mutation") end
   env.math.random=function() native_refuse("shared random state mutation") end
   env._G=env
@@ -1515,6 +1600,9 @@ M.LIMITS = {
   memory_kb    = 256 * 1024,-- growth, not total: the session is already large
   check_every  = 200000,    -- hook granularity
   result_bytes = 1024 * 1024,
+  -- Lua pattern match steps per string.find/match/gsub call (and per gmatch
+  -- step); ~tens of ms of native matching. A 1 MB gsub("%s+", " ") is ~2M.
+  pattern_steps = 20e6,
 }
 
 -- Real allocated bytes, in KB.
