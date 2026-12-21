@@ -128,7 +128,7 @@ INSERT OR IGNORE INTO mining_slot VALUES(1,'',0);
    for _,restrictions in ipairs({invoke.durable_restrictions(authority)})do
     for _,r in ipairs(restrictions)do
      assert(not r.allow or require('tools').allowed(r.allow,d.id),'mining_inherited_allow_denied')
-     assert(require('perm').decide(d.id,{scope=j.scope},r.state)=='allow','mining_inherited_permission_denied')
+     assert(require('perm').decide(d.id,{scope=j.scope},r.state,d.effect)=='allow','mining_inherited_permission_denied')
      if r.scopes then
       local inherited=assert(policy.compile(r.scopes))
       assert(#assert(policy.describe(inherited)).quotas==0,'mining_inherited_quotas_unsupported')

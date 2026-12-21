@@ -66,6 +66,59 @@ if bog.db then bog.db:close() end
 bog.db = nil
 bog.store.open()
 
+local perm = require("perm")
+
+-- ---- smart mode reads the server's annotations (BSWARM-26) ----
+-- A tool that declares readOnlyHint runs; one that is destructive, or says
+-- nothing, asks. Nobody can answer here, so an ask is a refusal and the tool
+-- never runs. Hints come from the server, so a person's own tool_policy is
+-- resolved before them and a readOnlyHint never softens it.
+do
+  perm.state().mode = "smart"
+  local names, err = bog.mcphost.add{ name = "anno", command = "python3",
+    args = { "tests/mock_mcp.py", "--annotated" } }
+  ok(names ~= nil, "annotated server connects (" .. tostring(err) .. ")")
+  local reg = bog.tools.registry
+  ok(reg["mcp__anno__ro"] and reg["mcp__anno__ro"].annotations
+     and reg["mcp__anno__ro"].annotations.readOnlyHint == true, "the registry keeps a tool's annotations")
+  eq(bog.tools.declared_effect("mcp__anno__ro"), "read", "readOnlyHint -> read")
+  eq(bog.tools.declared_effect("mcp__anno__boom"), "destructive", "destructiveHint -> destructive")
+  eq(bog.tools.declared_effect("mcp__anno__bare"), "unknown", "no annotations -> unknown")
+  eq(bog.tools.declared_effect("mcp__anno__echo"), "unknown", "an unannotated server tool is unknown")
+  eq(bog.mcphost.effect_from_annotations({ readOnlyHint = false, destructiveHint = false }), "write",
+    "an explicitly non-destructive write is a plain write")
+
+  eq(perm.decide("mcp__anno__ro", {}, { mode = "smart" }), "allow", "smart: a read-only MCP tool runs")
+  eq(perm.decide("mcp__anno__boom", {}, { mode = "smart" }), "ask", "smart: a destructive MCP tool asks")
+  eq(perm.decide("mcp__anno__bare", {}, { mode = "smart" }), "ask", "smart: an unannotated MCP tool asks")
+  eq(bog.tools.run("mcp__anno__ro", {}), "ro ran", "smart: the read-only tool runs through the gate")
+  ok(tostring(bog.tools.run("mcp__anno__boom", {})):find("permission_error", 1, true),
+    "smart: the destructive tool is refused with nobody to ask")
+  ok(tostring(bog.tools.run("mcp__anno__bare", {})):find("permission_error", 1, true),
+    "smart: the unannotated tool is refused with nobody to ask")
+
+  -- a person's word outranks a server's hint
+  eq(perm.decide("mcp__anno__ro", {}, { mode = "smart", tool_policy = { mcp__anno__ro = "deny" } }), "deny",
+    "tool_policy deny denies a read-only MCP tool")
+  eq(perm.decide("mcp__anno__ro", {}, { mode = "smart", rules = { mcp__anno__ro = "ask" } }), "ask",
+    "a rule's ask is not softened by readOnlyHint")
+  for _, t in ipairs({ "ro", "boom", "bare" }) do
+    eq(perm.decide("mcp__anno__" .. t, {}, { mode = "auto" }), "allow", "auto allows " .. t)
+  end
+
+  -- the cache keeps the annotations, so a lazily registered tool is gated as
+  -- it was when the server was live
+  local spec = { name = "anno", command = "python3", args = { "tests/mock_mcp.py", "--annotated" } }
+  local cached = bog.mcphost.cache_get(spec)
+  local found
+  for _, t in ipairs(cached or {}) do if t.name == "ro" then found = t end end
+  ok(found and found.annotations and found.annotations.readOnlyHint == true, "the tool cache keeps annotations")
+  bog.mcphost.drop("anno")
+end
+
+-- The rest of this file is about the client itself, not approval.
+perm.state().mode = "auto"
+
 -- ---- wildcard allowlist (pure) ----
 do
   local allow = { ["mcp__mock__*"] = true, ["read"] = true }

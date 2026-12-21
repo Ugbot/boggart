@@ -1040,8 +1040,10 @@ set_tests_properties(child_limits PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_S
 add_test(NAME runflags COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/runflags BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/runflags.lua)
 set_tests_properties(runflags PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
 add_test(NAME headless COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/headless BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/headless.lua)
-# 180: each -p run is a full boot, and the jail cases (BSWARM-34) add two.
-set_tests_properties(headless PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 180)
+# headless runs over a dozen scripted unattended turns, each a full boot
+# waiting on its subprocess; the jail cases (BSWARM-34) and mcp_add (BSWARM-24)
+# each add more, so 120 and then 180 s left no room.
+set_tests_properties(headless PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 240)
 # BMUX-136: a turn that arrives over `boggart serve` is checkpointed, titled
 # and kept across restarts (real binary on a unix socket, stand-in model API).
 add_test(NAME serve_persist COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/serve_persist BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/serve_persist.lua)
@@ -1494,6 +1496,9 @@ list(APPEND BOGGART_LUA_SUITES front)
 list(APPEND BOGGART_LUA_SUITES voice)
 list(APPEND BOGGART_LUA_SUITES codesearch)
 list(APPEND BOGGART_LUA_SUITES perm)
+# tool_effects: every built-in declares its effect; docs/policy.md's table
+# matches the registry (BSWARM-27)
+list(APPEND BOGGART_LUA_SUITES tool_effects)
 list(APPEND BOGGART_LUA_SUITES control)
 list(APPEND BOGGART_LUA_SUITES triggers)
 list(APPEND BOGGART_LUA_SUITES structured)

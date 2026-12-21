@@ -158,9 +158,11 @@ end
 
 -- ---- fallback tools (prefer a rich impl, fall back to a built-in) ----------
 do
-  tools.register("_fb_primary",   { description = "p", input_schema = { type = "object" },
+  -- each target declares its effect: the fallback is mediated, so each is
+  -- judged as itself, and an undeclared one would ask (BSWARM-27)
+  tools.register("_fb_primary",   { effect = "read", description = "p", input_schema = { type = "object" },
     run = function(a) return "PRIMARY:" .. tostring(a.x) end })
-  tools.register("_fb_secondary", { description = "s", input_schema = { type = "object" },
+  tools.register("_fb_secondary", { effect = "read", description = "s", input_schema = { type = "object" },
     run = function(a) return "SECONDARY:" .. tostring(a.y) end })
 
   -- skips an absent target, uses the first one that is registered

@@ -127,6 +127,64 @@ approvals still require an approver. A mode such as `auto` does not silently
 resolve an ask raised by another guard. Synthetic context intersections are
 neutral; the real inherited/global scopes enforce the restrictions.
 
+### Smart mode gates by declared effect
+
+Smart mode (and `edits`, which adds writes and edits inside the workspace)
+decides each call from the effect the tool declares when it is registered,
+never from the call's arguments. `read`, `pure`, `mediated` (the tool acts only
+through other tool calls, each admitted on its own) and `record` (it writes only
+Boggart's own working records: memory, claims, plans, the blackboard, the
+tracker, messages between agents; never files, config, code or permissions)
+run. `write`, `exec`, `destructive` and `unknown` ask, and so does any word not
+in that list. A tool that declares nothing is `unknown`, so it asks: a tool
+added later is gated without anyone remembering to list it. A defined tool's
+sandboxed body is `mediated`.
+
+A few tools ask in smart mode whatever they declare (`perm.GATED`): `write`,
+`edit`, `multi_edit`, `apply_patch`, `bash`, `commit`, `push`, `integrate`, `mcp_add` (it spawns the command
+it is given), `reload`, `reload_tools`, `import_skill`, `on_event` and `restore`.
+Two ask only for some arguments (`perm.GATED_IF`): `define_tool` unless
+`scope="session"` (a project or global tool is code every later session runs),
+and `worktree` for `op=remove` and for `op=add` outside the workspace. Asked
+about by name alone, with no arguments, both ask.
+
+An MCP tool's effect comes from the server's annotations: `readOnlyHint: true`
+is `read`, `destructiveHint: false` is `write`, a tool that is not read-only is
+otherwise `destructive` (the spec's default), and no annotations is `unknown`.
+So in smart mode only a tool the server declares read-only runs without an ask.
+The registry and the tool cache keep the annotations. They are hints from the
+server: a person's `tool_policy` and rules are resolved before them, and a
+`readOnlyHint` never softens either.
+
+A tool registers its effect with `tools.register(name, {effect=...})`.
+`tools.declared_effect(name)` reports it; `perm.effect_of` reads it from the live
+registry. The descriptor the invocation gate and `policy.decide` see keeps the
+four classes above, mapping `exec`, `destructive`, `mediated` and `record` to
+`write`. A capability a host registers directly with `capability.register`
+(a workflow step, an adapter) is not one of the model's tools: smart mode does
+not gate it, and its policy scopes admit it (an `unknown` effect there already
+needs approval). A legacy tool adapted with `capability.adapt` stays a tool and
+is gated by its effect.
+
+The built-ins, as `tools.EFFECTS` and their own registrations declare them
+(`tests/tool_effects.lua` keeps this table equal to the registry):
+
+<!-- tool-effects:begin -->
+| effect | smart | tools |
+|---|---|---|
+| read | allow | `await`, `choose`, `claims`, `code_search`, `expand`, `find_references`, `find_skill`, `fleet_status`, `gestalt_lineage`, `gestalt_schema`, `git_diff`, `graph_recall`, `inbox`, `judge`, `list`, `mcp`, `note`, `plan_audit`, `plan_report`, `plan_status`, `read`, `recall`, `skills`, `swarm_report`, `symbol_search`, `tasks`, `threads`, `tool_search`, `tools`, `web_fetch`, `web_search` |
+| mediated | allow | `goap`, `loop`, `lua`, `plan_wave`, `run_plan`, `spawn` |
+| record | allow | `blackboard`, `claim`, `define_action`, `define_task`, `forget`, `load_tools`, `plan_assign`, `plan_finish`, `plan_new`, `plan_step`, `publish`, `release`, `remember`, `send`, `subscribe`, `tracker` |
+| write | ask | `apply_patch`, `checkpoint`, `code_index`, `commit`, `define_skill`, `define_tool`, `edit`, `generate_image`, `gestalt_graph`, `gestalt_query`, `import_skill`, `integrate`, `kv`, `multi_edit`, `on_event`, `panel_refresh`, `push`, `sql`, `story`, `worktree`, `write` |
+| exec | ask | `bash`, `mcp_add`, `reload`, `reload_tools` |
+| destructive | ask | `restore` |
+<!-- tool-effects:end -->
+
+`spawn` is `mediated` because a Boggart child runs at most at its parent's
+mode and its own calls are gated one by one; a foreign agent (`backend=claude`
+or `codex`), which is not, is judged separately and asks. `kv` and `sql` are
+`write` because they can write any key, the stored permission mode among them.
+
 ### Per-agent base permission state
 
 A host that creates an agent can give it a permission state of its own instead

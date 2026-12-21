@@ -18,6 +18,10 @@ local saved_userdir = bog.userdir
 bog.userdir = os.tmpname() .. "_skills"
 sys.mkdir_p(bog.userdir .. "/lua/skills")
 package.path = bog.userdir .. "/lua/?.lua;" .. package.path
+-- Authoring a skill persists instructions and a tool grant, so smart mode
+-- asks first (BSWARM-27) and nobody here answers. These tests are about
+-- skills, not approval: the process runs in auto.
+require("perm").state().mode = "auto"
 
 local MD = [[
 ---

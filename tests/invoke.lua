@@ -3,6 +3,10 @@ local passed=0
 local function check(v,msg) assert(v,msg); passed=passed+1 end
 local function denied(v) return type(v)=='string' and v:find('Tool error:',1,true) end
 local marker=bog.userdir..'/invocation-marker'
+-- The process's own mode is a floor under every context. These tests are about
+-- the gate's mechanics, with each context's mode set explicitly, so the floor
+-- is auto: in smart mode a tool that declares no effect asks (BSWARM-27).
+perm.state().mode='auto'
 local st={mode='auto',guards=false,tool_policy={write='deny',bash='deny'}}
 local ctx=invoke.context({state=st})
 local count=0

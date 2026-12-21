@@ -384,19 +384,11 @@ defs.threads = {
   end,
 }
 
--- What each tool does to the world, for the invocation policy: a tool with
--- no declared effect is "unknown", and a serve turn's live policy asks a
--- person before every such call -- so a thread's turn could not spawn,
--- await or message at all without an approval per call. spawn and the
--- messaging tools change state (an agent, a child thread, a mailbox); the
--- child's own tool calls are gated one by one as ever. await, inbox and
--- threads only read.
-M.EFFECTS = { spawn = "write", send = "write", publish = "write", subscribe = "write",
-  await = "read", inbox = "read", threads = "read" }
-
+-- What each of these does (spawn mediated, the messaging tools record,
+-- await/inbox/threads read) is declared in tools.EFFECTS with every other
+-- built-in, so smart mode and the invocation policy read one audit.
 function M.register()
   for name, def in pairs(defs) do
-    if def.effect == nil then def.effect = M.EFFECTS[name] end
     bog.tools.register(name, def)
   end
 end

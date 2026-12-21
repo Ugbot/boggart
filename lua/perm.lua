@@ -8,15 +8,91 @@
 -- surfaces. Shift-Tab cycles; y/n/always resolve a parked ask.
 local M = {}
 
--- Tools that change the world. Read, list and the model's own helpers are not
--- worth interrupting for under "smart".
-M.GATED = { write = true, edit = true, multi_edit = true, apply_patch = true, bash = true, commit = true,
-            push = true, integrate = true }
+-- Tools smart mode always asks about, whatever effect they declare. Most of
+-- the gating now comes from each tool's declared effect (see M.EFFECT_GATE);
+-- this list pins the ones whose risk is the reach they give the model rather
+-- than a single file or command: starting an MCP server (it spawns whatever
+-- command it is given), reloading tool code, importing a skill, registering an
+-- event handler that runs later with nobody watching, and resetting the
+-- working tree. An overlay may add to it.
+M.GATED = { write = true, edit = true, multi_edit = true, apply_patch = true, bash = true, commit = true, push = true, integrate = true,
+  mcp_add = true, reload_tools = true, reload = true, import_skill = true, on_event = true,
+  restore = true }
+
 -- The tools that change a file the way `edit` does (BBENCH-28). They are
 -- judged as edits: a rule written for `edit` covers them, edits mode runs
 -- them, and an `edit` deny denies them. apply_patch names its paths inside
 -- the patch, and each one is judged as an edit's path (see M.decide).
 M.EDIT_CLASS = { edit = true, multi_edit = true, apply_patch = true }
+
+-- Tools that ask only for some inputs: name -> function(input, st) -> true to
+-- ask. With no input (a front end asking about a tool name alone) they ask:
+-- not knowing the arguments is not a reason to allow.
+M.GATED_IF = {
+  -- a session tool dies with the process; a project or global one is code
+  -- that runs in every later session, so persisting it is what needs a yes
+  define_tool = function(input)
+    return input.scope ~= "session"
+  end,
+  -- list only looks, and a checkout inside the workspace stays inside the
+  -- boundary every other tool is held to; removing one or making one
+  -- elsewhere does not
+  worktree = function(input, st)
+    if input.op == "list" then return false end
+    if input.op == "add" then
+      return type(input.path) ~= "string" or M.outside_workspace(input.path, st and st.workspace)
+    end
+    return true
+  end,
+}
+
+-- What smart mode does with a tool by its declared effect. Effects that only
+-- look (read), compute (pure), reach the world solely through other tool
+-- calls that are themselves admitted one by one (mediated: lua, a defined
+-- tool's body, a boggart sub-agent), or write only boggart's own working
+-- records (record: memory, claims, plans, messages between agents) run;
+-- anything that writes, executes, destroys, or did not say what it does asks.
+-- A missing entry asks too, so a new effect word fails closed. Effects are
+-- declared at registration (tools.EFFECTS, a tool's own `effect`, an MCP
+-- server's annotations), never taken from a call's arguments.
+M.EFFECT_GATE = { read = "allow", pure = "allow", mediated = "allow", record = "allow",
+  write = "ask", exec = "ask", destructive = "ask", unknown = "ask",
+  -- "host" is not a tool's effect: the invocation gate passes it for a
+  -- capability a host registered directly (workflow steps, adapters), which
+  -- is admitted by its own policy scopes rather than by the model's mode
+  host = "allow" }
+
+-- effect_of(name) -> the tool's declared effect, read from the live tool
+-- registry (tools.declared_effect). It looks the registry up on every call
+-- because a reload replaces it. With no registry loaded every tool is
+-- "unknown", so perm used on its own still fails closed. Replaceable, for a
+-- host with its own registry.
+function M.effect_of(name)
+  local t = type(bog) == "table" and type(bog.tools) == "table" and bog.tools or package.loaded.tools
+  if type(t) == "table" and type(t.declared_effect) == "function" then
+    return (t.declared_effect(name))
+  end
+  return "unknown"
+end
+
+-- smart_policy(name, input, st, effect) -> "allow" | "ask" for smart mode.
+-- effect is the one the caller's trusted descriptor declares (the invocation
+-- gate has it in hand); without it the registry is asked.
+local function smart_policy(name, input, st, effect)
+  if M.GATED[name] then return "ask" end
+  local cond = M.GATED_IF[name]
+  if cond then
+    if type(input) ~= "table" then return "ask" end
+    local ok, ask = pcall(cond, input, st)
+    return (not ok or ask) and "ask" or "allow"
+  end
+  if type(effect) ~= "string" then
+    local ok, e = pcall(M.effect_of, name)
+    effect = ok and e or "unknown"
+  end
+  return M.EFFECT_GATE[effect] or "ask"
+end
+M.smart_policy = smart_policy
 
 M.MODES = {
   { id = "auto",   label = "Autonomous",      help = "tools run without asking" },
@@ -168,7 +244,9 @@ end
 
 -- What should happen when the model calls `name`: "allow", "ask" or "deny".
 -- st may carry approve_all and tool_policy[name] = "allow"|"ask"|"deny".
-function M.policy_for(name, st)
+-- input is optional: a tool that asks only for some arguments (M.GATED_IF)
+-- asks when it is missing. effect is optional too (see smart_policy).
+function M.policy_for(name, st, input, effect)
   st = st or M.state()
   local mode = st.mode or "smart"
   if mode == "chat" then return "deny" end
@@ -183,7 +261,7 @@ function M.policy_for(name, st)
   -- accept edits: write and edit run (the workspace guard in decide still asks
   -- about a path outside it); commands, commit and push still ask
   if mode == "edits" and (name == "write" or M.EDIT_CLASS[name]) then return "allow" end
-  return M.GATED[name] and "ask" or "allow"
+  return smart_policy(name, input, st, effect)
 end
 
 -- Resolve an already-required approval without a human. An explicit profile
@@ -1343,27 +1421,28 @@ end
 
 -- The full decision for one call. Returns verdict, why.
 -- policy_for stays the mode-only answer for the callers (and front ends) that
--- have a tool name but no input yet.
+-- have a tool name but no input yet. effect, when given, is the effect the
+-- call's trusted descriptor declares; smart mode gates by it.
 local decide_one
 -- apply_patch is judged path by path: each file the patch touches is decided
 -- as an edit of that path would be (rules, the credential and workspace
 -- guards, policy scopes), and the call gets the strictest answer. The paths
 -- come from the patch, never from a `path` argument the caller adds.
-function M.decide(name, input, st)
-  if name ~= "apply_patch" then return decide_one(name, input, st) end
+function M.decide(name, input, st, effect)
+  if name ~= "apply_patch" then return decide_one(name, input, st, effect) end
   st = st or M.state()
   local ts = M.patch_targets(input)
-  if not ts or #ts == 0 then return decide_one(name, {}, st) end
+  if not ts or #ts == 0 then return decide_one(name, {}, st, effect) end
   local verdict, why
   for _, p in ipairs(ts) do
-    local v, w = decide_one(name, { path = p }, st)
+    local v, w = decide_one(name, { path = p }, st, effect)
     if verdict == nil or RANK[v] > RANK[verdict] then verdict, why = v, w end
     if verdict == "deny" then break end
   end
   return verdict, why
 end
 
-function decide_one(name, input, st)
+function decide_one(name, input, st, effect)
   st = st or M.state()
   if st.mode == "chat" then return "deny", "chat mode does not permit tools" end
   if st.mode == "plan" and not M.PLAN_TOOLS[name] then
@@ -1419,7 +1498,7 @@ function decide_one(name, input, st)
     if fv and RANK[fv] > (RANK[verdict or "allow"] or 1) then verdict, why = fv, fwhy end
   end
   if not verdict then
-    verdict = M.policy_for(name, st)
+    verdict = M.policy_for(name, st, input or {}, effect)
     why = nil
   end
 

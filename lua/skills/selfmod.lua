@@ -22,6 +22,7 @@ return {
   provides = {
     word_count = {
       description = "Count the whitespace-separated words in args.text.",
+      effect = "pure", -- a builtin provided tool declares what it does, like any built-in
       input_schema = { type = "object", properties = { text = { type = "string" } },
                        required = { "text" } },
       run = function(args)

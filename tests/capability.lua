@@ -119,6 +119,10 @@ register('artifact','read',function()return nil,{artifacts={{uri='fixture:artifa
 check(cap.call(ctx,'artifact','1',{}).artifacts[1].uri=='fixture:artifact','artifact references retained')
 register('no-estimate','pure',function()error('must not run')end,{bounded={tokens=true},estimate=function()return {}end})
 check(cap.call(lctx,'no-estimate','1',{}).error.code=='invalid_estimate','missing metric estimate is refused')
+-- These two are model tools run with no context, so the process's own mode
+-- decides: auto, because in smart a write tool asks (BSWARM-27) and nobody
+-- here answers. The point is the fallback, not the approval.
+require('perm').state().mode='auto'
 local first,second=0,0
 tools.register('_connection_loss',{effect='write',run=function()
   first=first+1;return 'Tool error: [runtime_error] service is not connected after send'

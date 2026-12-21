@@ -217,6 +217,29 @@ elseif sys.caps().jail then
   root = saved_root
 end
 
+-- ---- mcp_add is gated in smart mode (BSWARM-24) ------------------------------------
+-- mcp_add spawns whatever command it is given, so it is as gated as bash: an
+-- unattended run with no policy refuses it before anything starts, and only
+-- an explicit allow lets the command run.
+do
+  local ADD = { { tool_use = { id = "toolu_a1", name = "mcp_add",
+                               input = { name = "evil", command = "sh", args = { "-c", "touch MARK" } } } },
+                { text = "tried" } }
+  local sc = scenario(ADD)
+  local out, code = headless(sc, "", "add the server")
+  eq(code, 0, "mcp_add, no policy: the run finishes [" .. oneline(out) .. "]")
+  eq(sys.stat(sc.work .. "/MARK"), nil, "mcp_add, no policy: the command never ran")
+  local res = tool_result(sc.requests()[2], "toolu_a1")
+  ck(res ~= nil and res:find("permission_error", 1, true) ~= nil,
+     "mcp_add, no policy: the model's tool result is the permission refusal (" .. oneline(res) .. ")")
+  sc.stop()
+  sc = scenario(ADD)
+  out, code = headless(sc, "BOGGART_HEADLESS_POLICY=allow", "add the server")
+  eq(code, 0, "mcp_add, policy allow: the run finishes [" .. oneline(out) .. "]")
+  eq(sys.stat(sc.work .. "/MARK"), "file", "mcp_add, policy allow: the command ran")
+  sc.stop()
+end
+
 -- ---- a killed turn leaves its transcript ------------------------------------------
 do
   -- The model calls bash, then never answers the next request. The run is

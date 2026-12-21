@@ -46,7 +46,8 @@ end
 function M.install_approve(st)
   bog.approve = function(name, input, agent_id)
     if st.coord and agent_id == st.coord.id then return true end
-    local policy = perm.policy_for(name, st)
+    -- with the input: define_tool and worktree ask only for some arguments
+    local policy = perm.policy_for(name, st, input)
     if policy == "allow" or st.approve_all then return true end
     local why = string.format("sub-agent #%s: '%s' needs approval (mode: %s)",
       tostring(agent_id), name, tostring(st.mode or "?"))

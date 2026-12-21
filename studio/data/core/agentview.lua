@@ -368,8 +368,8 @@ end
 -- An explicit per-tool policy always wins over the mode, which is the point of
 -- having one -- "manual approval, except never ask about read" is a reasonable
 -- thing to want and a mode alone cannot express it.
-function AgentView:policy_for(name)
-  return perm.policy_for(name, self)
+function AgentView:policy_for(name, input)
+  return perm.policy_for(name, self, input)
 end
 
 function AgentView:mode_label()

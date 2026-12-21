@@ -127,6 +127,22 @@ function M.add(spec)
   return names
 end
 
+-- The effect a server's annotations declare, in perm's vocabulary. Only an
+-- explicit readOnlyHint=true makes a tool "read" (the one effect smart mode
+-- lets through); the spec defaults destructiveHint to true for a tool that is
+-- not read-only, so only an explicit destructiveHint=false makes it a plain
+-- "write". A tool with no annotations says nothing, and nothing is "unknown".
+-- These are hints from the server, so they can only ever decide between
+-- asking and not asking in smart mode: a user's rule or tool_policy is
+-- resolved before them and a readOnlyHint never softens it.
+function M.effect_from_annotations(a)
+  if type(a) ~= "table" then return "unknown" end
+  if a.readOnlyHint == true then return "read" end
+  if a.destructiveHint == false then return "write" end
+  if a.readOnlyHint == false or a.destructiveHint == true then return "destructive" end
+  return "unknown"
+end
+
 -- Register a server's tools (from a live tools/list or from the cache) as
 -- mcp__<server>__<tool>. A tool whose server is not connected yet connects it
 -- on its first call (M.ensure), which is what lets a one-shot run offer a
@@ -145,6 +161,8 @@ function M.register_tools(server, tools)
         description = "[" .. server .. "] " .. (t.description or ""),
         input_schema = t.inputSchema or { type = "object", properties = {} },
         mcp = { server = server, tool = remote }, -- provenance
+        annotations = type(t.annotations) == "table" and t.annotations or nil,
+        effect = M.effect_from_annotations(t.annotations),
         run = function(a)
           local c = M.conns[server]
           if not c then
@@ -203,7 +221,10 @@ function M.cache_put(spec, tools)
   local slim = {}
   for _, t in ipairs(tools or {}) do
     if type(t) == "table" and type(t.name) == "string" then
-      slim[#slim + 1] = { name = t.name, description = t.description, inputSchema = t.inputSchema }
+      -- annotations too: a tool registered from the cache must be gated as it
+      -- was when the server was live, not fall back to "unknown"
+      slim[#slim + 1] = { name = t.name, description = t.description, inputSchema = t.inputSchema,
+        annotations = type(t.annotations) == "table" and t.annotations or nil }
     end
   end
   pcall(bog.store.kv_set, CACHE .. spec.name, json.encode({ digest = digest, at = os.time(), tools = slim }))

@@ -161,6 +161,7 @@ ck(narrow_rec and narrow_rec.allow and narrow_rec.allow.sql and narrow_rec.allow
 local verify_out, verify_calls, exits = nil, {}, {}
 bog.tools.register("stub_verify", {
   description = "test verifier: returns canned output",
+  effect = "read", -- a verifier looks; undeclared it would ask in smart mode
   input_schema = { type = "object", properties = {} },
   run = function()
     verify_calls[#verify_calls + 1] = true

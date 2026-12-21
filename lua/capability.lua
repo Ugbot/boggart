@@ -130,6 +130,9 @@ function M.adapt(id,version,registry,metadata)
   if not source then return nil,"legacy descriptor unavailable" end
   local d=copy(metadata or {}); d.id=id; d.version=version
   d.input_schema=d.input_schema or def.input_schema; d.output_schema=d.output_schema or def.output_schema
+  -- an adapted tool stays a model tool to smart mode: the registry's finer
+  -- effect word gates it, or the host's explicit effect when it gives one
+  d.declared_effect=d.effect or source.declared_effect
   d.effect=d.effect or source.effect or "unknown"; d.target=d.target or "legacy"
   d.resources=source.resources; d.legacy_name=source.legacy_name or id; d.legacy_args=source.legacy_args
   -- A generic legacy adapter cannot promise provider ceilings.

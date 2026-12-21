@@ -38,6 +38,7 @@ auth.set("api_key", "test-key")
 -- history holds a real tool exchange (the thing a fork saves re-doing).
 bog.tools.register("probe", {
   description = "test probe", input_schema = { type = "object", properties = {} },
+  effect = "read", -- it only looks; undeclared it would ask in smart mode
   run = function() return "probe output: 42 widgets in stock.txt" end,
 })
 

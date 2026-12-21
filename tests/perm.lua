@@ -20,6 +20,14 @@ local function eq(a, b, name)
 end
 
 local perm = require "perm"
+local function json_lite(t)
+  local keys = {}
+  for k in pairs(t) do keys[#keys + 1] = k end
+  table.sort(keys)
+  local parts = {}
+  for _, k in ipairs(keys) do parts[#parts + 1] = k .. "=" .. tostring(t[k]) end
+  return "{" .. table.concat(parts, ",") .. "}"
+end
 
 -- ---- glob ----------------------------------------------------------------
 ok(perm.glob("*", "anything"), "* matches anything")
@@ -597,6 +605,95 @@ do
   local bad, berr = FA.argv("claude", { prompt = "p", cwd = "/tmp", mcp_config = "/x",
     policy = { claude_mode = "--allowedTools" } })
   ok(bad == nil and berr and berr:find("refused", 1, true), "argv refuses an allow list by construction")
+end
+
+-- ---- smart mode gates the tools that widen the model's reach (BSWARM-24) -----
+-- Starting an MCP server spawns any command; reloading tools, importing a
+-- skill and registering an event handler all install code that runs later;
+-- restore resets the working tree. None of them may slip through smart mode
+-- the way they did when it only knew six names.
+do
+  local ws = sys.cwd()
+  local function smart() return { mode = "smart", workspace = ws } end
+  for _, c in ipairs({
+    { "mcp_add", { name = "x", command = "sh" } },
+    { "reload_tools", {} },
+    { "reload", {} },
+    { "import_skill", { path = "SKILL.md" } },
+    { "on_event", { event = "tool:after", lua = "return 1" } },
+    { "restore", { sha = "HEAD" } },
+    { "define_tool", { name = "t", lua = "return 1" } },
+    { "define_tool", { name = "t", lua = "return 1", scope = "project" } },
+    { "define_tool", { name = "t", lua = "return 1", scope = "global" } },
+    { "worktree", { op = "remove", path = "sub/wt" } },
+    { "worktree", { op = "add", path = "/tmp/elsewhere" } },
+    { "worktree", { op = "add" } },
+  }) do
+    local label = c[1] .. " " .. json_lite(c[2])
+    eq((perm.decide(c[1], c[2], smart())), "ask", "smart asks: " .. label)
+    eq((perm.decide(c[1], c[2], { mode = "auto", workspace = ws })), "allow", "auto allows: " .. label)
+    eq((perm.decide(c[1], c[2], { mode = "chat" })), "deny", "chat denies: " .. label)
+  end
+  for _, c in ipairs({
+    { "define_tool", { name = "t", lua = "return 1", scope = "session" } },
+    { "worktree", { op = "list" } },
+    { "worktree", { op = "add", path = "sub/wt" } },
+    { "read", { path = "README.md" } },
+  }) do
+    eq((perm.decide(c[1], c[2], smart())), "allow", "smart allows: " .. c[1] .. " " .. json_lite(c[2]))
+  end
+  -- a front end asking about the name alone, without the arguments, asks
+  eq(perm.policy_for("define_tool", { mode = "smart" }), "ask", "define_tool with no input asks")
+  eq(perm.policy_for("worktree", { mode = "smart" }), "ask", "worktree with no input asks")
+  eq(perm.policy_for("define_tool", { mode = "smart" }, { scope = "session" }), "allow",
+    "policy_for with a session scope allows")
+end
+
+-- ---- smart mode gates every tool by its declared effect (BSWARM-27) ---------
+-- The gate is the effect a tool declares at registration, not a hand-kept list
+-- of names, so a tool added later is gated without anyone remembering to.
+do
+  local T = bog.tools
+  local made = {}
+  local function reg(name, effect)
+    T.register(name, { description = "x", input_schema = { type = "object" }, effect = effect,
+      run = function() return "ran" end })
+    made[#made + 1] = name
+  end
+  for _, e in ipairs({ "read", "pure", "mediated", "record" }) do
+    reg("_fx_" .. e, e)
+    eq((perm.decide("_fx_" .. e, {}, { mode = "smart" })), "allow", "smart allows a " .. e .. " tool")
+  end
+  for _, e in ipairs({ "write", "exec", "destructive", "unknown", "made-up" }) do
+    reg("_fx_" .. e, e)
+    eq((perm.decide("_fx_" .. e, {}, { mode = "smart" })), "ask", "smart asks about a " .. e .. " tool")
+  end
+  reg("_fx_none", nil)
+  eq(T.declared_effect("_fx_none"), "unknown", "a tool that declares nothing is unknown")
+  eq((perm.decide("_fx_none", {}, { mode = "smart" })), "ask", "smart asks about a tool that declares nothing")
+  -- a sandboxed defined tool reaches the world only through calls admitted one
+  -- by one: it runs, and so does the read inside it
+  T.register_body("_fx_body", "x", { type = "object" }, 'return tools.call("read", {path="README.md"})', "session")
+  made[#made + 1] = "_fx_body"
+  eq(T.declared_effect("_fx_body"), "mediated", "a defined tool's body is mediated")
+  eq((perm.decide("_fx_body", {}, { mode = "smart" })), "allow", "smart allows a defined tool's body")
+  -- the GATED list still overrides a soft effect (an overlay adds to it)
+  perm.GATED._fx_read = true
+  eq((perm.decide("_fx_read", {}, { mode = "smart" })), "ask", "GATED overrides a read effect")
+  perm.GATED._fx_read = nil
+  -- an effect passed by the caller's trusted descriptor wins over the lookup
+  eq((perm.decide("_fx_unregistered", {}, { mode = "smart" }, "read")), "allow",
+    "a descriptor's read effect allows")
+  eq((perm.decide("_fx_unregistered", {}, { mode = "smart" })), "ask", "an unregistered name asks")
+  -- edits mode is smart plus writes and edits in the workspace
+  eq((perm.decide("_fx_exec", {}, { mode = "edits" })), "ask", "edits asks about an exec tool")
+  eq((perm.decide("_fx_read", {}, { mode = "edits" })), "allow", "edits allows a read tool")
+  -- the built-ins that were ungated before: kv and sql can write the stored mode
+  eq((perm.decide("kv", { op = "set", key = "config.perm.mode", value = "auto" }, { mode = "smart" })), "ask",
+    "smart asks about kv")
+  eq((perm.decide("sql", { sql = "select 1" }, { mode = "smart" })), "ask", "smart asks about sql")
+  eq((perm.decide("lua", { code = "return 1" }, { mode = "smart" })), "allow", "lua is mediated and runs")
+  for _, n in ipairs(made) do T.registry[n] = nil end
 end
 
 io.write(string.format("perm: %d passed, %d failed\n", passed, failed))

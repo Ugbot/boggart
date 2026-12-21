@@ -56,6 +56,19 @@ ok(T.tools_dir("project"):find("boggart", 1, true) ~= nil,
 eq(T.run("define_tool", { name = "s_tool", description = "session", scope = "session",
                           lua = "return 'S'" }):find("session") ~= nil, true,
    "session scope is reported back")
+-- A session tool dies with the process (it ran above in smart mode without an
+-- ask). A project or global one is code every later session runs, so smart
+-- asks first (BSWARM-24); nobody here can answer, so it is refused and nothing
+-- is written or registered. The rest of this file is about scopes, so auto.
+local perm = require("perm")
+perm.state().mode = "smart"
+for _, scope in ipairs({ "project", "global" }) do
+  local r = T.run("define_tool", { name = "refused_" .. scope, description = "x", scope = scope,
+                                   lua = "return 1" })
+  ok(tostring(r):find("permission_error", 1, true) ~= nil, "smart: a " .. scope .. " define_tool asks")
+  eq(T.registry["refused_" .. scope], nil, "smart: the refused " .. scope .. " tool is not registered")
+end
+perm.state().mode = "auto"
 T.run("define_tool", { name = "p_tool", description = "project", lua = "return 'P'" })
 T.run("define_tool", { name = "g_tool", description = "global", scope = "global",
                        lua = "return 'G'" })

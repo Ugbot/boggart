@@ -52,6 +52,17 @@ TOOLS = [
                      "required": ["a", "b"]}},
 ]
 
+# --annotated adds three tools that differ only in what their annotations
+# declare, for the client's smart-mode gating: ro says it only reads, boom says
+# it is destructive, bare says nothing at all.
+ANNOTATED = [
+    {"name": "ro", "description": "Read-only lookup.", "inputSchema": {"type": "object"},
+     "annotations": {"readOnlyHint": True}},
+    {"name": "boom", "description": "Destroys something.", "inputSchema": {"type": "object"},
+     "annotations": {"readOnlyHint": False, "destructiveHint": True}},
+    {"name": "bare", "description": "Says nothing about itself.", "inputSchema": {"type": "object"}},
+]
+
 args = None
 # Where send() puts its reply. None means stdout (the stdio transport); an HTTP
 # request swaps in a list, so the handlers below stay transport-agnostic. Safe
@@ -104,8 +115,9 @@ def tools_page(msg):
     # shows up as a missing tool rather than as nothing at all.
     cur = (msg.get("params") or {}).get("cursor")
     i = int(cur) if cur else 0
-    result = {"tools": TOOLS[i:i + 1]}
-    if i + 1 < len(TOOLS):
+    tools = TOOLS + (ANNOTATED if args.annotated else [])
+    result = {"tools": tools[i:i + 1]}
+    if i + 1 < len(tools):
         result["nextCursor"] = str(i + 1)
     return result
 
@@ -132,7 +144,9 @@ def tools_call(mid, msg):
             "requestState": "opaque-blob",
         })
         return
-    if name == "echo":
+    if args.annotated and name in ("ro", "boom", "bare"):
+        ok(mid, {"content": [{"type": "text", "text": name + " ran"}]})
+    elif name == "echo":
         ok(mid, {"content": [{"type": "text", "text": "echo: " + str(a.get("text", ""))}]})
     elif name == "add":
         ok(mid, {"content": [{"type": "text", "text": str(a.get("a", 0) + a.get("b", 0))}]})
@@ -261,6 +275,7 @@ def main():
                     help="comma-separated protocol versions the v2 server admits to")
     ap.add_argument("--input-required", action="store_true")
     ap.add_argument("--trace")
+    ap.add_argument("--annotated", action="store_true", help="also list the ro/boom/bare tools")
     ap.add_argument("--http", action="store_true", help="serve Streamable HTTP instead of stdio")
     ap.add_argument("--portfile", help="where to write the port --http bound to")
     args = ap.parse_args()

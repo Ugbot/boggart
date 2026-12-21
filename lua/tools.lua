@@ -31,6 +31,8 @@ function M.register_fallback(name, description, input_schema, chain)
     description = description,
     input_schema = input_schema or { type = "object", properties = {} },
     fallback_chain = chain, -- introspectable by `tools`/doctor
+    -- every target is called through the invocation gate and judged as itself
+    effect = "mediated",
     run = function(args)
       local tried, last = {}, nil
       for _, c in ipairs(chain) do
@@ -1300,9 +1302,11 @@ local function register_provided(qual, name, p, builtin)
     -- overlay file could have been model/human-written). It can only ever have
     -- reached us as live data on a required table, never through save/to_lua.
     if not builtin then return nil, "run function only allowed in a builtin skill" end
+    -- A builtin skill's declared effect is reviewed code's word and gates smart
+    -- mode like a built-in's; without one the tool is unknown and asks.
     M.registry[qual] = { description = p.description or name,
       input_schema = p.input_schema or { type = "object", properties = {} },
-      run = p.run, skill_origin = true }
+      run = p.run, skill_origin = true, effect = p.effect }
     return true
   end
   if type(p.body) == "string" then
@@ -2124,15 +2128,82 @@ local function format_result(res)
 end
 
 -- Descriptor metadata belongs to trusted registration, never to generated args.
-local effects = {read="read", list="read", write="write", edit="write", multi_edit="write",
-  apply_patch="write", bash="write",
-  lua="pure", tools="read"}
+--
+-- Every tool declares what it does, in perm's vocabulary: read (only looks),
+-- pure (computes), mediated (acts only through other tool calls, each admitted
+-- on its own), record (writes only boggart's own working records: memory,
+-- claims, plans, the blackboard, the tracker, messages between agents; never
+-- files, config, code or permissions), write, exec (runs a program),
+-- destructive, or unknown. Smart mode lets read/pure/mediated/record run and
+-- asks about the rest (perm.EFFECT_GATE), so a tool that declares nothing asks. A tool may declare its own `effect`
+-- when it registers; the built-ins that do not are listed here, which is the
+-- audit docs/policy.md mirrors (tests/tool_effects.lua keeps them equal).
+M.EFFECTS = {
+  -- files and the shell
+  read = "read", list = "read", write = "write", edit = "write", multi_edit = "write",
+  apply_patch = "write", bash = "exec",
+  -- code intelligence and search
+  code_index = "write", code_search = "read", symbol_search = "read", find_references = "read",
+  tool_search = "read", tools = "read", find_skill = "read", skills = "read",
+  -- Lua: the tool's own run is pure; every call it makes is admitted separately
+  lua = "mediated",
+  -- authoring and reloading code that runs later
+  define_tool = "write", load_tools = "record", reload_tools = "exec", reload = "exec",
+  define_skill = "write", import_skill = "write", on_event = "write",
+  -- the store: kv and sql can write any key, config.perm.mode among them
+  sql = "write", kv = "write",
+  -- MCP: mcp_add spawns the command it is given
+  mcp_add = "exec", mcp = "read",
+  -- model-facing helpers that act only through calls that are gated themselves
+  loop = "mediated", choose = "read",
+  -- making pictures calls a paid API and writes files
+  generate_image = "write",
+  -- git
+  checkpoint = "write", restore = "destructive", git_diff = "read", worktree = "write",
+  -- memory
+  remember = "record", recall = "read", forget = "record",
+  -- compiled tasks and goal planning: running one makes gated tool calls
+  run_plan = "mediated", define_task = "record", tasks = "read",
+  goap = "mediated", define_action = "record", blackboard = "record",
+  -- the shared edit blackboard
+  claim = "record", release = "record", claims = "read",
+  -- durable plans and fleet supervision; plan_wave starts sub-agents, which
+  -- run at most at this run's mode
+  plan_new = "record", plan_step = "record", plan_assign = "record", plan_finish = "record",
+  plan_wave = "mediated", plan_report = "read", plan_audit = "read", plan_status = "read",
+  fleet_status = "read", swarm_report = "read",
+  -- panel_refresh writes a Lua file the studio loads and runs
+  panel_refresh = "write",
+  -- swarm tools (lua/tools_swarm.lua): a boggart child runs at most at this
+  -- run's mode and its own calls are gated one by one (a foreign agent, which
+  -- is not, is judged by perm.foreign_spawn); messages only reach mailboxes
+  spawn = "mediated", send = "record", publish = "record", subscribe = "record",
+  await = "read", inbox = "read", threads = "read",
+  -- opt-in modules that register themselves when enabled
+  tracker = "record", judge = "read", story = "write",
+  gestalt_schema = "read", gestalt_lineage = "read", gestalt_query = "write", gestalt_graph = "write",
+}
+-- The descriptor's closed effect class (capability.lua, policy.lua) for each
+-- declared effect. exec, destructive and mediated are writes to the receipt
+-- logic (and so is record): a failure after dispatch may have left something
+-- behind. lua and a
+-- defined tool's body keep "pure" there, as they always have: their own run
+-- has no effect, and the calls they make carry their own descriptors.
+local CLOSED = { read = "read", pure = "pure", write = "write", exec = "write",
+  destructive = "write", mediated = "write", record = "write", unknown = "unknown" }
+local function closed_effect(name, d)
+  if name == "lua" then return "pure" end
+  local e = d.effect or M.EFFECTS[name]
+  if e then return CLOSED[e] or "unknown" end
+  return d.body and "pure" or "unknown"
+end
 local function descriptor(name)
-  if name=="registry.names" then return {id=name,version="1",effect="read",legacy_name="tools",_entry=M,_runner=M.names} end
+  if name=="registry.names" then return {id=name,version="1",effect="read",declared_effect="read",legacy_name="tools",_entry=M,_runner=M.names} end
   if primitive_runners[name] then
     local method=name:sub(5)
     local legacy=({read="read",write="write",listdir="list",stat="read",glob="list",mkdir_p="write",exec="bash",shell="bash",rmtree="write",chmod="write"})[method]
-    return {id=name,version="1",effect=primitive_effects[method] or "write",_runner=primitive_runners[name],
+    return {id=name,version="1",effect=primitive_effects[method] or "write",
+      declared_effect=primitive_effects[method] or "write",_runner=primitive_runners[name],
       legacy_name=legacy or name,
       legacy_args=function(a)
         if method=="exec" or method=="shell" then return {command=a.values[1]} end
@@ -2149,7 +2220,7 @@ local function descriptor(name)
       end}
   end
   local d=M.registry[name]; if not d then return nil end
-  return {_entry=d,_runner=d.run,_body=d.body,_resources=d.resources,id=name,version=d.version or "1",effect=d.effect or effects[name] or (d.body and "pure" or "unknown"),
+  return {_entry=d,_runner=d.run,_body=d.body,_resources=d.resources,id=name,version=d.version or "1",effect=closed_effect(name,d),declared_effect=(M.declared_effect(name)),
     legacy_args=(name=="read" or name=="write" or name=="edit" or name=="multi_edit" or name=="list") and function(a)
       local ok,path=pcall(canonical,a.path or ".",name=="write")
       if not ok then return nil,"cannot resolve capability path: "..tostring(path) end
@@ -2183,6 +2254,25 @@ M.call=M.run
 function M.effect_of(name)
   local ok,d=pcall(descriptor,name)
   return ok and d and d.effect or "unknown"
+end
+-- declared_effect(name) -> effect, declared: the tool's effect in perm's
+-- vocabulary (see M.EFFECTS), from trusted registration only. declared is
+-- false when the tool said nothing and the answer is a default: a defined
+-- tool's sandboxed body is "mediated" (its calls are admitted one by one), and
+-- anything else is "unknown".
+local DECLARED = { read = true, pure = true, mediated = true, record = true, write = true,
+  exec = true, destructive = true, unknown = true }
+function M.declared_effect(name)
+  if name == "registry.names" then return "read", true end
+  if primitive_runners[name] then return primitive_effects[name:sub(5)] or "write", true end
+  -- a built-in that is not registered in this run (the swarm tools outside a
+  -- swarm) still has its audited effect, so a front end asking about the name
+  -- gets the same answer everywhere
+  local d = M.registry[name] or {}
+  local e = d.effect or M.EFFECTS[name]
+  if e ~= nil then return DECLARED[e] and e or "unknown", DECLARED[e] == true end
+  if d.body then return "mediated", false end
+  return "unknown", false
 end
 -- Explicit host adaptation stays scoped to this tools generation. Loading a
 -- candidate module never publishes capabilities into the live registry.

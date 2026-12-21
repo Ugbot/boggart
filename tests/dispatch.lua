@@ -32,6 +32,10 @@ bog.userdir = os.tmpname() .. "_dispatch"
 sys.mkdir_p(bog.userdir .. "/lua/skills")
 package.path = bog.userdir .. "/lua/?.lua;" .. package.path
 if not bog.db then pcall(bog.store.open) end
+-- Authoring a skill persists instructions and a tool grant, so smart mode
+-- asks first (BSWARM-27) and nobody here answers. These tests are about
+-- skills, not approval: the process runs in auto.
+require("perm").state().mode = "auto"
 
 tools.run("define_skill", { name = "rust_embedded",
   description = "compile, link and flash rust firmware for microcontrollers and embedded boards",

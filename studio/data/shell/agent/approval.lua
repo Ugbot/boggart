@@ -98,7 +98,8 @@ function M.install()
     -- hook is for OTHER actors.
     if v.turn_id and agent_id == v.turn_id then return true end
 
-    local policy = v.policy_for and v:policy_for(name) or perm.policy_for(name, v)
+    -- with the input: define_tool and worktree ask only for some arguments
+    local policy = v.policy_for and v:policy_for(name, input) or perm.policy_for(name, v, input)
     if policy == "allow" or v.approve_all then return true end
     -- Blanket allow the user granted this specific sub-agent from FLEET.
     if allow_all[agent_id] then return true end
