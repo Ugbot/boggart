@@ -154,8 +154,10 @@ native encoders handle keyboard/IME, paste/focus and mouse. RGB/256 colors,
 alternate screen, scroll regions, wide clusters and reflow come from the C
 core. See [process-backed terminals](terminal-process.md) and the
 [integration plan](superpowers/plans/2026-10-14-bmux-libuv-pty.md). Batched cell
-rendering and positioned cell shaping are implemented. Selection, search and
-the remaining terminal presentation gates stay separate work.
+rendering and positioned cell shaping are implemented. Selection, copy,
+search, link opening and font zoom are covered under
+[Selection, search, links and zoom](#selection-search-links-and-zoom); the
+remaining terminal presentation gates stay separate work.
 
 ### BMUX mode
 
@@ -176,8 +178,41 @@ owned by Studio. **Attach** (also **Ctrl-Alt-A**) connects a thin pane to a
 server-owned terminal over a trusted private UDS, with read-only observation,
 explicit controller actions and same-process detach/reattach. See
 [attached Studio terminals](bmux-studio-attachment.md). Persistent restoration,
-the shared layout and the cTUI attached view remain BMUX-31/33/35 work. Terminal selection/search and
-the remaining cmux roadmap still have separate tracker gates.
+the shared layout and the cTUI attached view remain BMUX-31/33/35 work. The
+remaining cmux roadmap still has separate tracker gates.
+
+### Selection, search, links and zoom
+
+These work in every Studio terminal pane, local or attached (BMUX-26):
+
+- **Select.** Drag selects text when the application has not asked for the
+  mouse, or when the pane is scrolled back into history. When the application
+  does take the mouse (vim, htop, tmux), hold **Shift** to select anyway.
+  Double-click selects a word (paths, URLs and flags stay whole), triple-click a
+  line, and **Alt**-drag a rectangle. Dragging past the top or bottom edge
+  scrolls. A click, typing, a change of width (the grid reflows) or a switch
+  to or from the alternate screen clears the selection.
+- **Copy.** **Cmd+C** (**Ctrl+Shift+C** elsewhere) copies the selection.
+  Trailing blanks are trimmed and a soft-wrapped line comes back as one line.
+  With nothing selected the chord is not claimed.
+- **Search.** **Cmd+F** (**Ctrl+Shift+F**) asks for text and searches the whole
+  retained history, newest first, as plain ASCII case-insensitive text. The
+  match is selected and scrolled into view. **Cmd+G** steps to the next older
+  match and **Cmd+Shift+G** (**Ctrl+Shift+G**) steps back. A local pane scans
+  the C grid; an attached pane searches the rows it holds.
+- **Links.** **Cmd**-click opens an OSC 8 hyperlink's target, or a URL written
+  in plain text, even when the application owns the mouse. The pointer becomes
+  a hand over a link while Cmd is held. Only `http`, `https`, `mailto` and
+  `ftp` are opened. A `file:` link or any other scheme is refused, so output
+  from a program in the pane cannot launch local files with one click. The URL
+  goes to `open` (macOS) or `xdg-open` as a single argument, never through a
+  shell.
+- **Zoom.** **Cmd+=** / **Cmd+-** change the pane's font a point at a time and
+  **Cmd+0** resets it (**Ctrl+Shift+=/-/0** elsewhere). Only that pane changes.
+  The PTY is resized to the cells that now fit.
+
+`tests/studio_terminal_select.lua` drives all of this through Studio's real
+mouse and key dispatch.
 
 `tests/studio_bmux.lua` exercises real Studio mouse/keyboard dispatch and native
 PTYs, including output while hidden, mode roundtrips, tab closure and narrow

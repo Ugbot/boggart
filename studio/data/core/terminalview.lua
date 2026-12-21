@@ -4,9 +4,11 @@ local core=require 'core'
 local common=require 'core.common'
 local style=require 'core.style'
 local keymap=require 'core.keymap'
+local command=require 'core.command'
 local View=require 'core.view'
 local terminal=require 'terminal'
 local Input=require 'core.terminalinput'
+local Selection=require 'core.terminalselection'
 local TerminalView=View:extend()
 local PALETTE={
   [0]={common.color '#3f3f46'},[8]={common.color '#6b6b72'},
@@ -70,7 +72,8 @@ function TerminalView:new(opts)
   self.send_override=opts.send
   if self.terminal then
     self.render_theme={foreground=style.text,background=style.background,palette=PALETTE}
-    self.render_context=renderer.new_terminal(self.font,self.remote and self.remote.image or self.terminal,self.render_theme)
+    self.render_source=self.remote and self.remote.image or self.terminal
+    self.render_context=renderer.new_terminal(self.font,self.render_source,self.render_theme)
     self.input=Input.new(self.terminal,function(bytes) return self:send(bytes) end,system.get_clipboard,
       self.remote and function(kind,value)
         local accepted=self.remote:event(kind,value)
@@ -86,7 +89,7 @@ function TerminalView:try_close(close)
   if self.manual_pane then require('core.manualagents').revoke(self)end
   if self.terminal and self.owns_terminal then self.terminal:close() end
   if self.render_context then getmetatable(self.render_context).__close(self.render_context)end
-  self.terminal=nil; self.input=nil; self.render_context=nil; close()
+  self.terminal=nil; self.input=nil; self.render_context=nil; self.render_source=nil; self.selection=nil; close()
 end
 function TerminalView:send(bytes)
   if self.dead or not self.terminal or #bytes==0 or self.remote and not self.remote:can_control()then return false end
@@ -95,8 +98,22 @@ function TerminalView:send(bytes)
   if not n then self.spawn_error=err; core.redraw=true; return false end
   self:scroll_to_bottom(); return true
 end
+-- Cmd chords are bound in the keymap and reach their commands before this
+-- view sees them (keymap.lua). Off macOS the same verbs use Ctrl+Shift, the
+-- convention of Linux terminals, which a raw-key pane would otherwise send
+-- to the shell; they are taken here first.
+local CTRL_SHIFT={
+  ['ctrl+shift+c']='terminal:copy',['ctrl+shift+f']='terminal:find',
+  ['ctrl+shift+g']='terminal:find-previous',
+  ['ctrl+shift+=']='terminal:zoom-in',['ctrl+shift+-']='terminal:zoom-out',['ctrl+shift+0']='terminal:zoom-reset',
+}
 function TerminalView:on_key_pressed(stroke,event)
+  local verb=CTRL_SHIFT[stroke]
+  if verb and command.perform(verb)then return true,true end
   if self.dead or not self.input then return false end
+  -- typing into the shell makes an old selection stale; a bare modifier
+  -- does not, or Shift for a shift-drag would drop what is being built
+  if self.selection and not self.selecting and not modifier_key(event)and not keymap.is_modkey(stroke:match('[^+]*$'))then self.selection=nil;core.redraw=true end
   if self.remote then
     if stroke:find('ctrl+alt+',1,true)then
       self.pending_remote_modifiers=nil;return false,true
@@ -123,6 +140,7 @@ function TerminalView:on_key_released(key,event)
 end
 function TerminalView:on_text_input(text)
   if not self.dead and self.input then
+    if self.selection and not self.selecting then self.selection=nil;core.redraw=true end
     if self.remote and self.pending_remote_modifiers then
       for _,pending in ipairs(self.pending_remote_modifiers)do self.input:key_pressed(pending.stroke,pending.event)end
       self.pending_remote_modifiers=nil
@@ -148,6 +166,10 @@ function TerminalView:resize_to_fit()
   local rows=common.clamp(math.floor(self:body_height()/self.lh),1,4096)
   if self.remote then self.remote:resize(cols,rows);return end
   if cols==self.cols and rows==self.rows then return end
+  -- a new width reflows the grid, so a selection would cover other text; a
+  -- new height only moves rows between screen and history, and lines are
+  -- numbered from the oldest history row, so the selection still holds
+  if cols~=self.cols then self.selection=nil;self.selecting=false end
   if self.terminal then self.terminal:resize(cols,rows) end
   self.cols,self.rows=cols,rows; self:sync(true)
 end
@@ -166,6 +188,11 @@ function TerminalView:sync(force)
   if not state then self.revision=revision;core.redraw=true;return end
   local cols,rows,history=self.terminal:geometry()
   local geometry_changed=cols~=self.cols or rows~=self.rows or history~=self.history_rows or (self.state and self.state.alternate~=state.alternate)
+  -- a reflow (a remote pane's width changing) or a switch of screens moves
+  -- every cell: a selection made on the old grid would cover other text
+  if geometry_changed and self.selection and (cols~=self.cols or (self.state and self.state.alternate~=state.alternate))then
+    self.selection=nil;self.selecting=false
+  end
   self.cols,self.rows,self.history_rows=cols,rows,history; self.state=state; self.revision=revision
   local damaged=self.terminal:damage()
   self.terminal:ack_damage()
@@ -200,21 +227,71 @@ function TerminalView:report_mouse(action,button,x,y)
     cell_width=math.max(1,math.floor(self.cw)),cell_height=math.max(1,math.floor(self.lh)),
     modifiers=(keymap.input_modifiers or 0)&7,any_button_pressed=pressed}
 end
+-- cell_at(x, y) -> line, col under a window point, clamped to the grid.
+function TerminalView:cell_at(x,y)
+  local ox,oy=self:get_content_offset(); oy=oy+self:header_height()
+  local count=math.max(1,self.history_rows+self.rows)
+  local line=common.clamp(math.floor((y-oy)/self.lh)+1,1,count)
+  local col=common.clamp(math.floor((x-ox)/self.cw)+1,1,math.max(1,self.cols))
+  return line,col
+end
+-- The mouse selects when the application has not asked for it, when the
+-- view is scrolled into history (nothing is reported there), or when Shift
+-- is held: the override every terminal offers to an app that grabs the mouse.
+function TerminalView:wants_selection()
+  if keymap.modkeys['shift'] or not self:at_bottom()then return true end
+  local input=self.terminal and self.terminal.input_state and self.terminal:input_state()
+  return not input or input.mouse_mode=='none'
+end
 function TerminalView:on_mouse_pressed(button,x,y,clicks)
   if self.remote_header and y<self.position.y+self:header_height()then
     self.remote_header:pressed(button,x,y);return true
   end
   if TerminalView.super.on_mouse_pressed(self,button,x,y,clicks) then return true end
+  if button=='left' and self.state and not self.dead then
+    local line,col=self:cell_at(x,y)
+    -- Cmd-click opens a link even when the app owns the mouse, as Ghostty
+    -- and iTerm do; a click on no link falls through to the usual handling.
+    if keymap.modkeys['cmd'] and self:open_link_at(line,col)then return true end
+    if self:wants_selection()then
+      local mode=(clicks or 1)>=3 and 'line' or clicks==2 and 'word' or 'char'
+      self.selection={anchor={line=line,col=col},head={line=line,col=col},mode=mode,
+        rect=keymap.modkeys['alt'] and true or nil,moved=mode~='char'}
+      self.selecting=true;core.redraw=true;return true
+    end
+  end
+  if self.selection then self.selection=nil;core.redraw=true end
   local number=buttons[button]; if not number then return false end
   self.mouse_buttons[number]=true; return self:report_mouse('press',number,x,y)
 end
 function TerminalView:on_mouse_released(button,x,y)
   TerminalView.super.on_mouse_released(self,button,x,y)
+  if self.selecting and button=='left' then
+    self.selecting=false
+    -- a plain click selects nothing; it only clears
+    if self.selection and not self.selection.moved then self.selection=nil end
+    core.redraw=true;return
+  end
   local number=buttons[button]; if number then self.mouse_buttons[number]=nil; self:report_mouse('release',number,x,y) end
 end
 function TerminalView:on_mouse_moved(x,y,dx,dy)
   if self.remote_header then self.remote_header.mouse={x=x,y=y}end
   TerminalView.super.on_mouse_moved(self,x,y,dx,dy)
+  if self.selecting and self.selection then
+    -- dragging past the top or bottom edge scrolls the history with it
+    local top=self.position.y+self:header_height()
+    if y<top then self.scroll.to.y=math.max(0,self.scroll.to.y-self.lh)
+    elseif y>self.position.y+self.size.y then
+      self.scroll.to.y=math.min(math.max(0,self:get_scrollable_size()-self.size.y),self.scroll.to.y+self.lh)
+    end
+    local line,col=self:cell_at(x,y);local head=self.selection.head
+    if line~=head.line or col~=head.col then head.line,head.col=line,col;self.selection.moved=true;core.redraw=true end
+    return
+  end
+  if keymap.modkeys['cmd'] and self.state and y>=self.position.y+self:header_height()then
+    local line,col=self:cell_at(x,y)
+    self.cursor=self:link_at(line,col) and 'hand' or 'arrow'
+  elseif self.cursor~='arrow' then self.cursor='arrow' end
   if not self.dragging_scrollbar then
     local number=0; for b,down in pairs(self.mouse_buttons) do if down then number=b; break end end
     self:report_mouse('motion',number,x,y)
@@ -315,6 +392,136 @@ function TerminalView:jump_prompt(direction)
   core.redraw=true
   return line~=nil
 end
+-- Links (BMUX-26): an OSC 8 hyperlink on the cell, else a URL written in
+-- the text. Opened by the OS, never through a shell, and only for schemes a
+-- browser or mail client owns (Selection.SCHEMES).
+function TerminalView:link_at(line,col)
+  if not self.terminal or not self.state then return nil end
+  local ok,row=pcall(self.visible_row,self,line)
+  if not ok or not row then return nil end
+  return Selection.safe_url((Selection.url_at(row,col)))
+end
+function TerminalView.open_url(url)
+  url=Selection.safe_url(url); if not url then return false end
+  local plat=rawget(_G,'PLATFORM') or ''
+  local opener=(plat=='macOS' or plat=='Mac OS X') and 'open' or plat~='Windows' and 'xdg-open'
+  if not opener then core.log('Cannot open links on %s',plat);return false end
+  -- system.exec tokenizes itself rather than running a shell; quoting keeps
+  -- the URL one argument, and safe_url has already refused whitespace
+  return (pcall(system.exec,opener..' "'..url:gsub('[\\"]','\\%0')..'"'))
+end
+function TerminalView:open_link_at(line,col)
+  local url=self:link_at(line,col); if not url then return false end
+  return TerminalView.open_url(url)
+end
+-- Selection (BMUX-26): drawn over the grid, copied as text.
+function TerminalView:selected_text()
+  if not self.selection or not self.terminal then return nil end
+  local ok,text=pcall(Selection.text,self,self.selection)
+  if not ok or text=='' then return nil end
+  return text
+end
+function TerminalView:copy_selection()
+  local text=self:selected_text(); if not text then return false end
+  system.set_clipboard(text); return true
+end
+function TerminalView:draw_selection(ox,oy,first,last)
+  local sel=self.selection; if not sel then return end
+  local ok,l1,c1,l2,c2,rect=pcall(Selection.range,self,sel)
+  if not ok then return end
+  local color={style.selection[1],style.selection[2],style.selection[3],140}
+  for line=math.max(first,l1),math.min(last,l2)do
+    local a,b=Selection.span(l1,c1,l2,c2,rect,line,self.cols)
+    if a then renderer.draw_rect(ox+(a-1)*self.cw,oy+(line-1)*self.lh,(b-a+1)*self.cw,self.lh,color)end
+  end
+end
+-- Search (BMUX-26): the whole retained history, newest first. A local pane
+-- asks the C grid (one bounded scan); a remote pane walks the rows it holds.
+-- The match becomes the selection, so Cmd-C copies it, and is scrolled into
+-- view; the next search steps on from it.
+function TerminalView:find_line(needle,from,direction)
+  local t=self.terminal
+  if t.find then
+    local ok,found=pcall(t.find,t,needle,from,direction,1)
+    local hit=ok and type(found)=='table' and found.matches and found.matches[1]
+    return hit and hit.line
+  end
+  local total=self.history_rows+self.rows
+  for line=from+direction,direction<0 and 1 or total,direction do
+    local ok,row=pcall(self.visible_row,self,line)
+    if ok and row and Selection.find_in_row(row,needle)then return line end
+  end
+end
+function TerminalView:find(needle,direction)
+  if self.dead or not self.terminal or not self.state then return false end
+  needle=needle or (self.search and self.search.needle)
+  if not needle or needle=='' or #needle>256 then return false end
+  direction=direction or -1
+  local total=self.history_rows+self.rows
+  local search=self.search
+  local from=search and search.needle:lower()==needle:lower() and self.selection==search.selection
+    and search.line or (direction<0 and total+1 or 0)
+  local line=self:find_line(needle,from,direction)
+  local row=line and self:visible_row(line)
+  local c1,c2
+  if row then c1,c2=Selection.find_in_row(row,needle)end
+  if not c1 then
+    self:prompt_note((from>0 and from<=total and 'No more matches for ' or 'No matches for ')..clean(needle))
+    -- keep the last match, so find-next/previous can still turn back
+    self.search=search or {};self.search.needle=needle
+    return false
+  end
+  self.selection={anchor={line=line,col=c1},head={line=line,col=c2},mode='char',moved=true}
+  self.search={needle=needle,line=line,selection=self.selection}
+  local top=(line-1)*self.lh;local body=self:body_height()
+  if top<self.scroll.to.y or top+self.lh>self.scroll.to.y+body then
+    local max=math.max(0,self:get_scrollable_size()-self.size.y)
+    self.scroll.to.y=common.clamp(top-math.floor(body/2),0,max)
+  end
+  core.redraw=true
+  return true
+end
+function TerminalView:open_find()
+  local view=self
+  core.command_view:enter('Find in terminal',function(text)
+    core.set_active_view(view);view:find(text,-1)
+  end,nil,nil,self.search and self.search.needle)
+end
+-- Font zoom (BMUX-26), per pane, in whole points over the configured code
+-- face (a point is the smallest step that reliably changes the cell grid):
+-- the face is reloaded at the new size, the renderer rebuilt against it and
+-- the PTY resized to the cells that now fit. Zoom 0 is the shared face.
+local ZOOM_MIN,ZOOM_MAX=-6,24
+function TerminalView:load_font(zoom)
+  if zoom==0 then return style.code_font end
+  local ok,fonts=pcall(require,'core.fonts')
+  local face=ok and fonts.DEFAULTS.code or {path=DATADIR..'/fonts/monospace.ttf',size=13.5}
+  local opt={hinting='slight'}
+  if ok then
+    local got,settings=pcall(fonts.settings)
+    if got and settings.code then face=settings.code;opt={hinting=face.hinting,antialiasing=face.antialiasing}end
+  end
+  local size=math.max(4,face.size+zoom)
+  local loaded,font=pcall(renderer.font.load,face.path,size*SCALE,opt)
+  return loaded and font or nil
+end
+function TerminalView:set_zoom(zoom)
+  zoom=common.clamp(math.floor(zoom+0.5),ZOOM_MIN,ZOOM_MAX)
+  if zoom==(self.zoom or 0)then return false end
+  local font=self:load_font(zoom); if not font then return false end
+  local bottom=self:at_bottom()
+  self.zoom,self.font=zoom,font
+  self.cw=math.max(1,math.floor(font:get_width('M')+0.5));self.lh=math.max(1,math.floor(font:get_height()+0.5))
+  if self.render_context then
+    getmetatable(self.render_context).__close(self.render_context)
+    self.render_context=renderer.new_terminal(font,self.render_source,self.render_theme)
+  end
+  -- update() refits the grid on its next pass; a size of zero forces it
+  self.last_size.x,self.last_size.y=0,0
+  if bottom then self:scroll_to_bottom()end
+  core.redraw=true
+  return true
+end
 function TerminalView:resolve_colors(cell)
   local pen=cell.style; local bold=(pen.attrs&terminal.BOLD)~=0
   local fg=color(pen.fg,bold) or (bold and PALETTE[15] or style.text); local bg=color(pen.bg,false)
@@ -339,6 +546,7 @@ function TerminalView:draw()
     local last=common.clamp(math.floor((self.scroll.y+self:body_height())/self.lh)+1,1,count)
     self.render_theme.foreground,self.render_theme.background=style.text,style.background
     self.render_context:draw(ox,oy,self.cw,self.lh,first,last)
+    self:draw_selection(ox,oy,first,last)
     local state=self.state; local cursor=state and self.history_rows+state.row
     if state and (state.modes&terminal.CURSOR_VISIBLE)~=0 and not self.dead and cursor>=first and cursor<=last then
       local x=ox+(state.col-1)*self.cw; local y=oy+(cursor-1)*self.lh
@@ -351,12 +559,30 @@ function TerminalView:draw()
   core.pop_clip_rect();core.pop_clip_rect(); self:draw_scrollbar()
   if self.spawn_error then common.draw_text(style.font,style.error,self.spawn_error,'left',self.position.x+style.padding.x,self.position.y+style.padding.y,self.size.x,self.font:get_height()) end
 end
-local command=require 'core.command'
 command.add(TerminalView,{
   ['terminal:previous-prompt']=function()core.active_view:jump_prompt(-1)end,
   ['terminal:next-prompt']=function()core.active_view:jump_prompt(1)end,
+  ['terminal:find']=function()core.active_view:open_find()end,
+  ['terminal:zoom-in']=function()local v=core.active_view;v:set_zoom((v.zoom or 0)+1)end,
+  ['terminal:zoom-out']=function()local v=core.active_view;v:set_zoom((v.zoom or 0)-1)end,
+  ['terminal:zoom-reset']=function()core.active_view:set_zoom(0)end,
+})
+-- Copy only claims the chord while there is something to copy, so Cmd-C
+-- with no selection still reaches whatever else is bound to it.
+command.add(function()
+  local v=core.active_view;return v and v:is(TerminalView) and v.selection~=nil
+end,{['terminal:copy']=function()core.active_view:copy_selection()end})
+command.add(function()
+  local v=core.active_view;return v and v:is(TerminalView) and v.search~=nil
+end,{
+  ['terminal:find-next']=function()core.active_view:find(nil,-1)end,
+  ['terminal:find-previous']=function()core.active_view:find(nil,1)end,
 })
 -- cmd+ chords reach commands before the raw-key pane (keymap.lua), so these
 -- never get typed into the shell.
-keymap.add{['cmd+up']='terminal:previous-prompt',['cmd+down']='terminal:next-prompt'}
+keymap.add{['cmd+up']='terminal:previous-prompt',['cmd+down']='terminal:next-prompt',
+  ['cmd+c']='terminal:copy',['cmd+f']='terminal:find',
+  ['cmd+g']='terminal:find-next',['cmd+shift+g']='terminal:find-previous',
+  ['cmd+=']='terminal:zoom-in',['cmd+shift+=']='terminal:zoom-in',
+  ['cmd+-']='terminal:zoom-out',['cmd+0']='terminal:zoom-reset'}
 return TerminalView
