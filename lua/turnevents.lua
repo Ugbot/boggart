@@ -28,6 +28,9 @@
 --                 status changed during the turn; a file already dirty before
 --                 the turn and left with the same status is not listed] }
 --   refused     [ { tool, reason } ] every gated call refused for want of an approver
+--   choices     [ { key, label } ] options the answer ends with (choose.detect, the
+--               same detector Studio makes clickable), [] when it offers none: a
+--               caller can answer with a label instead of parsing prose
 --   error       the error message, or null
 --   exit_code   what the process exits with: 0 ok, 1 failed, 2 bad flags, 3 refused
 --               (BOGGART_HEADLESS_POLICY=inbox outside serve)
@@ -158,8 +161,15 @@ function M.collector(o)
     for i, r in ipairs(c.refused) do refused[i] = r end
     local files = {}
     for i, p in ipairs(c.files) do files[i] = p end
+    local choices = {}
+    local okc, choose = pcall(require, "choose")
+    local found = okc and choose.detect(table.concat(c.answer)) or nil
+    for i, o in ipairs(found and found.options or {}) do
+      choices[i] = { key = o.key or json.null, label = o.label }
+    end
     local res = {
       type = "result",
+      choices = arr(choices),
       ok = f.ok and f.error == nil and not f.cancelled or false,
       answer = table.concat(c.answer),
       verdict = verdict,

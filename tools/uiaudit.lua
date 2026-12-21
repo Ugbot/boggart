@@ -95,6 +95,35 @@ core.add_thread(function()
     shot("busy")
     v.busy, v.status = false, "idle"
     v.entries[#v.entries].open = nil
+
+    -- 5. a finished reply that ends in options, through the real after-turn
+    -- path (choose.capture_from_session on the session, then the card)
+    v.entries = {}
+    local reply = "Rain drums on the iron gate. Something heavy drags across the stones.\n\n"
+      .. "What do you do?\n\n1. Climb the ivy beside the gate\n2. Knock and bluff your way through\n"
+      .. "3. Follow the dragging sound"
+    v:push("user", "look around")
+    v:push("assistant", reply)
+    bog.session = bog.session or {}
+    bog.session.messages = {
+      { role = "user", content = "look around" },
+      { role = "assistant", content = { { type = "text", text = reply } } },
+    }
+    v:maybe_capture_question()
+    shot("choices")
+    check(v.entries[#v.entries].choices ~= nil, "choices: a reply ending in options got no clickable choices")
+    check(bog.choice == nil, "choices: the options were repeated in a card instead of made clickable in place")
+    check(hits_named("reply-choice") >= 3, "choices: fewer than 3 clickable option rows")
+    check_overlaps("choices")
+    -- clicking an option sends exactly that option
+    local sent
+    local real_submit = v.submit
+    v.submit = function(_, text) sent = text end
+    for _, h in ipairs(v.hits or {}) do
+      if h.item and h.item.label == "reply-choice" then h.item.action(); break end
+    end
+    v.submit = real_submit
+    check(sent == "Climb the ivy beside the gate", "choices: clicking option 1 sent " .. tostring(sent))
   end)
   check(ok, "audit raised: " .. tostring(err))
 

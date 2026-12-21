@@ -202,6 +202,12 @@ local function parse_option_line(line)
   return nil
 end
 
+-- option_label(line) -> label, key | nil: whether one line reads as a list
+-- option, by the same rules detect() uses. Front ends call it to find the
+-- option rows of a reply they render, so what is clickable is exactly what
+-- was detected.
+M.option_label = parse_option_line
+
 local function lines_outside_fences(text)
   local lines, in_fence = {}, false
   for line in (text .. "\n"):gmatch("(.-)\n") do

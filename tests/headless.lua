@@ -358,6 +358,27 @@ do -- #6041: a fresh BOGGART_HOME still gives one clean object; a bad format exi
   sc.stop()
 end
 
+do -- choices: an answer that ends in options reports them structured, so a
+   -- caller can answer with a label instead of parsing prose; none -> []
+  local sc = scenario({ { text = "Which next?\n\n1. Add tests\n2. Ship it\n3. Stop here" } })
+  local out, code, err = structured(sc, "", "-p hi --output-format json")
+  eq(code, 0, "choices json: exits 0 [" .. oneline(err) .. "]")
+  local okj, r = pcall(json.decode, lines_of(out)[1] or "")
+  ck(okj and type(r) == "table" and type(r.choices) == "table" and #r.choices == 3,
+     "choices: three options reported [" .. oneline(out) .. "]")
+  if okj and type(r.choices) == "table" and r.choices[2] then
+    eq(r.choices[2].label, "Ship it", "choices: label of option 2")
+    eq(r.choices[2].key, "2", "choices: key of option 2")
+  end
+  sc.stop()
+  sc = scenario({ { text = "hello" } })
+  out = structured(sc, "", "-p hi --output-format json")
+  local okn, rn = pcall(json.decode, lines_of(out)[1] or "")
+  ck(okn and type(rn.choices) == "table" and #rn.choices == 0, "choices: [] when the answer offers none")
+  ck(out:find('"choices":[]', 1, true) ~= nil, "choices: an empty list encodes as [], not {}")
+  sc.stop()
+end
+
 do -- the working directory's name is data, not shell: a $( in it runs nothing,
    -- and diff.files is the turn's change, not a tree that was already dirty
   local function shq(v) return "'" .. tostring(v):gsub("'", "'\\''") .. "'" end

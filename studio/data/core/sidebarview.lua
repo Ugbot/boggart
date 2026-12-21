@@ -428,7 +428,7 @@ function SidebarView:draw()
       items[#items + 1] = { kind = "sess", s = sess }
     end
     if #self.sessions == 0 then
-      items[#items + 1] = { kind = "empty", text = "No chats yet: your first message starts one" }
+      items[#items + 1] = { kind = "empty", text = "No chats yet" }
     end
     -- The joined server's threads (BSTUD-81): the rows GET /threads gives,
     -- shaped and cleaned by lua/bmux/threadview.lua like the bmux cTUI's.

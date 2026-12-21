@@ -511,6 +511,9 @@ function AgentView:submit(text, shown)
     self:push("error", "the agent harness is not available in this build")
     return
   end
+  -- Options belong to the reply they answered; once anything is sent they
+  -- are history, not buttons.
+  for _, en in ipairs(self.entries) do en.choices = nil end
   -- The first message is the answer the Welcome tab was waiting for: close it
   -- and mark it seen, rather than leaving a setup screen open beside the chat.
   local okw, W = pcall(require, "core.welcomeview")
@@ -706,15 +709,40 @@ function AgentView:delete_composer_selection()
   return true
 end
 
+-- A reply that ends in options (any reply, any skill, any model: detection is
+-- choose.detect over the text) makes those options clickable in place. The
+-- reply's own option lines become the buttons -- the options used to be
+-- repeated in a card underneath, so every choice was on screen twice. The card
+-- remains for the mid-turn `choose` tool, which has no list in the transcript.
 function AgentView:maybe_capture_question()
   if not bog or bog.choice or self.busy then return end
   local rec = choose.capture_from_session(bog.session)
   if not rec then return end
+  for i = #self.entries, 1, -1 do
+    local e = self.entries[i]
+    if e.role == "user" then break end
+    if e.role == "assistant" then
+      e.choices = rec
+      core.redraw = true
+      return
+    end
+  end
+  -- No reply on screen to hang them on (a resumed session): the card.
   choose.present_after_turn(rec, function(decision, r)
     local reply = choose.format_user_reply(r, decision)
     if reply then self:submit(reply) end
   end)
 end
+
+-- Answer a reply's options with option k.
+function AgentView:pick_choice(e, k)
+  local rec = e.choices
+  if not rec or self.busy then return end
+  local reply = choose.format_user_reply(rec, { index = k })
+  if reply then self:submit(reply) end
+end
+
+
 
 function AgentView:send()
   -- Sending ends dictation: the recognised text is already in the composer, so
@@ -1987,6 +2015,28 @@ local function row_text(row)
   return table.concat(parts)
 end
 
+-- Which rows of a reply are which option: the last #options rows that read as
+-- options are options 1..n, and a wrapped option's continuation rows (up to a
+-- blank row or the next option) belong to it. -> { [row index] = option }.
+local function choice_rows(rows, rec)
+  local starts = {}
+  for ri, row in ipairs(rows) do
+    if choose.option_label(row_text(row)) then starts[#starts + 1] = ri end
+  end
+  local n = #rec.options
+  if #starts < n then return {} end
+  local map = {}
+  for k = 1, n do
+    local first = starts[#starts - n + k]
+    local stop = (k < n) and (starts[#starts - n + k + 1] - 1) or #rows
+    for ri = first, stop do
+      if ri > first and not row_text(rows[ri]):find("%S") then break end
+      map[ri] = k
+    end
+  end
+  return map
+end
+
 local function cell_len(str) return cols_of(str) end
 
 -- s, from cell `from` up to cell `to` (or the end).
@@ -2734,6 +2784,10 @@ function AgentView:draw_reply_actions(e, x, y, font)
     self.copied_reply = e
     core.redraw = true
   end, "reply-copy")
+  if e.choices and not self.busy then
+    common.draw_text(font, style.dim, "click an option above, or type your own answer",
+      "left", bx + pad / 2, y, self.size.x, widgets.height(font))
+  end
 end
 
 function AgentView:toolbar_items()
@@ -3186,10 +3240,22 @@ function AgentView:draw()
             eh + vpad, style.selection)
         end
 
+        local cmap = (e.choices and not self.busy) and choice_rows(rows, e.choices) or nil
         for ri, row in ipairs(rows) do
           if visible(y) then
             if row.code then
               renderer.draw_rect(x - pad / 2, y, w + pad, lh, style.background2)
+            end
+            local ck = cmap and cmap[ri]
+            if ck then
+              -- An option row is a button: a tinted band that brightens and
+              -- gains the accent edge under the pointer; a click sends it.
+              local rect = { x = x - pad / 2, y = y, w = w + pad, h = lh }
+              local hov = self.mouse and widgets.inside(rect, self.mouse.x, self.mouse.y)
+              renderer.draw_rect(rect.x, y, rect.w, lh, hov and style.line_highlight or style.background2)
+              if hov then renderer.draw_rect(rect.x, y, math.max(2, pad / 3), lh, style.accent) end
+              rect.item = { label = "reply-choice", action = function() self:pick_choice(e, ck) end }
+              self.hits[#self.hits + 1] = rect
             end
             if row.copy_block then
               -- A copy affordance at the block's top-right: the fast path for
@@ -3456,8 +3522,11 @@ function AgentView:draw()
       -- one, where there is nothing to reply to. An empty chat asks for the
       -- thing a person is actually here to do.
       local placeholder
+      local last = self.entries and self.entries[#self.entries]
       if bog and bog.choice and bog.choice.allow_input then
         placeholder = "Type your own answer..."
+      elseif last and last.choices and not self.busy then
+        placeholder = "Click an option above, or type your own answer..."
       elseif #(self.entries or {}) <= 4 then
         placeholder = "Ask boggart to change something in this project..."
       else
