@@ -350,5 +350,68 @@ for _, h in ipairs(http_procs) do pcall(function() h:kill("sigkill") end) end
 if bog.db then bog.db:close() end
 sys.rmtree(bog.userdir) -- not a shell command: cmd.exe has no rm
 
+-- ---- lazy start: the tool cache and connect-on-first-use (BMUX-316) --------------
+do
+  local H = require("mcphost")
+  -- an in-memory kv for this block (the suite runs without an open store)
+  local kv, real_store = {}, bog.store
+  bog.store = setmetatable({ kv_get = function(k) return kv[k] end,
+    kv_set = function(k, v) kv[k] = v end }, { __index = real_store })
+  local spec = { name = "lazyprobe", command = "/bin/echo", args = { "x" }, env = { TOKEN = "s3cret-value" } }
+  local d1 = H.spec_digest(spec)
+  ok(type(d1) == "string" and #d1 == 64, "spec digest is a sha256")
+  eq(H.spec_digest({ name = "lazyprobe", command = "/bin/echo", args = { "x" }, env = { TOKEN = "s3cret-value" } }), d1,
+     "spec digest is stable across table order")
+  ok(H.spec_digest({ name = "lazyprobe", command = "/bin/echo", args = { "y" }, env = spec.env }) ~= d1,
+     "a changed spec is a different digest")
+
+  local tools = { { name = "ping", description = "say pong", inputSchema = { type = "object", properties = {} } } }
+  H.cache_put(spec, tools)
+  local raw = kv["mcp.toolcache.lazyprobe"] or ""
+  ok(raw ~= "" and not raw:find("s3cret", 1, true), "the cache keeps a digest, never the spec's secrets")
+  local got = H.cache_get(spec)
+  ok(got and got[1] and got[1].name == "ping", "cache round-trips the tool list")
+  ok(H.cache_get({ name = "lazyprobe", command = "/bin/echo", args = { "changed" } }) == nil,
+     "a cache for a different spec is not used")
+
+  -- a cached tool connects its server on first call
+  local names = H.register_tools("lazyprobe", tools)
+  eq(names[1], "mcp__lazyprobe__ping", "cached tool registered under the usual name")
+  local ensured = 0
+  local real_ensure = H.ensure
+  H.ensure = function(name)
+    ensured = ensured + 1
+    H.conns[name] = { call = function(_, tool) return json.encode({ content = { { type = "text", text = "pong from " .. tool } } }) end }
+    return { "mcp__lazyprobe__ping" }
+  end
+  local run = bog.tools.registry["mcp__lazyprobe__ping"].run
+  local out = run({})
+  eq(ensured, 1, "the first call connects the server")
+  ok(tostring(out):find("pong from ping", 1, true), "the call goes through once connected: " .. tostring(out))
+  run({})
+  eq(ensured, 1, "later calls reuse the connection")
+  H.ensure = real_ensure
+
+  -- a tool the server stopped listing is dropped on the next register
+  H.register_tools("lazyprobe", { { name = "other" } })
+  ok(bog.tools.registry["mcp__lazyprobe__ping"] == nil, "a tool the server no longer lists is dropped")
+  H.conns.lazyprobe = nil
+
+  -- recently-down servers are not retried by a lazy start
+  H.note_down("lazyprobe", true)
+  ok(H.recently_down("lazyprobe") ~= nil, "a failed connect is remembered")
+  H.note_down("lazyprobe", false)
+  ok(H.recently_down("lazyprobe") == nil, "a successful connect clears it")
+
+  -- lazy mode: auto = one-shot runs only; the setting and env override
+  local mode = bog.mode
+  bog.mode = "oneshot";  ok(H.lazy_mode({}) == true, "auto is lazy for -p")
+  bog.mode = "repl";     ok(H.lazy_mode({}) == false, "auto connects eagerly for the REPL")
+  ok(H.lazy_mode({ lazy = "on" }) == true, "mcp.lazy=on forces lazy")
+  bog.mode = "oneshot";  ok(H.lazy_mode({ lazy = "off" }) == false, "mcp.lazy=off forces eager")
+  bog.mode = mode
+  bog.store = real_store
+end
+
 io.write(string.format("\n%d passed, %d failed\n", passed, failed))
 return failed == 0 and 0 or 1

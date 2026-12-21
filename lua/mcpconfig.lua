@@ -32,6 +32,9 @@
 --   mcp.import             on | off: off reads only the overlay
 --   mcp.exclude            comma-separated server names never connected
 --   mcp.connect_timeout_s  the deadline of one server's connect (default 5)
+--   mcp.lazy               on | off | auto (default): offer a server's cached
+--                          tools and connect it on first use; auto = one-shot
+--                          runs only (BOGGART_MCP_LAZY overrides; mcphost.lua)
 --
 -- A project's .boggart/project.json can switch a server off for that project
 -- (BMUX-224): {"mcp": {"servers": {"<name>": {"enabled": false}}}}. The
@@ -131,7 +134,7 @@ function M.settings()
   for name in tostring(kv("mcp.exclude") or ""):gmatch("[^,%s]+") do exclude[name] = true end
   local t = tonumber(kv("mcp.connect_timeout_s") or "") or M.DEFAULT_TIMEOUT_S
   if t <= 0 or t > 600 then t = M.DEFAULT_TIMEOUT_S end
-  return { import = not off, exclude = exclude, timeout_s = t }
+  return { import = not off, exclude = exclude, timeout_s = t, lazy = kv("mcp.lazy") }
 end
 
 -- ---- paths ----------------------------------------------------------------------

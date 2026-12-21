@@ -122,10 +122,20 @@ function M.add(spec)
   local tools, terr = list_all_tools(conn)
   if not tools then return nil, terr end
 
-  local names = {}
-  for _, t in ipairs(tools) do
+  local names = M.register_tools(spec.name, tools)
+  M.cache_put(spec, tools)
+  return names
+end
+
+-- Register a server's tools (from a live tools/list or from the cache) as
+-- mcp__<server>__<tool>. A tool whose server is not connected yet connects it
+-- on its first call (M.ensure), which is what lets a one-shot run offer a
+-- server's tools without spawning it. Tools the server no longer lists are
+-- dropped, so a stale cache cannot leave a dead tool behind once it connects.
+function M.register_tools(server, tools)
+  local names, keep = {}, {}
+  for _, t in ipairs(tools or {}) do
     if type(t) == "table" and type(t.name) == "string" and t.name ~= "" then
-      local server = spec.name
       local remote = t.name
       -- The server names its tools; the name goes into the tool registry and
       -- the model's request, so anything outside [A-Za-z0-9_-] (control
@@ -137,17 +147,76 @@ function M.add(spec)
         mcp = { server = server, tool = remote }, -- provenance
         run = function(a)
           local c = M.conns[server]
-          if not c then return "Tool error: mcp server '" .. server .. "' is not connected" end
+          if not c then
+            local _, why = M.ensure(server)
+            c = M.conns[server]
+            if not c then
+              return "Tool error: mcp server '" .. server .. "' could not connect: " .. tostring(why)
+            end
+          end
           local res, e = c:call(remote, json.encode(a or {}))
           if not res then return "Tool error: " .. tostring(e) end
           return format_result(res)
         end,
       })
       names[#names + 1] = tname
+      keep[tname] = true
     end
   end
-  M.tools[spec.name] = names
+  for _, old in ipairs(M.tools[server] or {}) do
+    if not keep[old] and bog.tools.registry then bog.tools.registry[old] = nil end
+  end
+  M.tools[server] = names
   return names
+end
+
+-- ---- the tool cache ------------------------------------------------------------
+-- What a server offered last time it connected, keyed by a digest of its spec
+-- (command, args, url, env, headers): a changed spec is a different server and
+-- connects. Only the digest is stored, never the spec, so a token in an env or
+-- header value does not land in the store.
+local function canon(v)
+  local t = type(v)
+  if t ~= "table" then return t .. ":" .. tostring(v) end
+  local keys = {}
+  for k in pairs(v) do keys[#keys + 1] = k end
+  table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  local parts = {}
+  for _, k in ipairs(keys) do parts[#parts + 1] = tostring(k) .. "=" .. canon(v[k]) end
+  return "{" .. table.concat(parts, ",") .. "}"
+end
+
+function M.spec_digest(spec)
+  local copy = {}
+  for k, v in pairs(spec or {}) do if k ~= "timeout_s" then copy[k] = v end end
+  local s = canon(copy)
+  local ok, h = pcall(require, "hash_c")
+  if ok and type(h) == "table" and h.sha256 then return h.sha256(s) end
+  return nil   -- no hashing: no cache (never store the spec itself)
+end
+
+local CACHE = "mcp.toolcache."
+
+function M.cache_put(spec, tools)
+  local digest = M.spec_digest(spec)
+  if not (digest and bog.store and bog.store.kv_set) then return end
+  local slim = {}
+  for _, t in ipairs(tools or {}) do
+    if type(t) == "table" and type(t.name) == "string" then
+      slim[#slim + 1] = { name = t.name, description = t.description, inputSchema = t.inputSchema }
+    end
+  end
+  pcall(bog.store.kv_set, CACHE .. spec.name, json.encode({ digest = digest, at = os.time(), tools = slim }))
+end
+
+function M.cache_get(spec)
+  local digest = M.spec_digest(spec)
+  if not (digest and bog.store and bog.store.kv_get) then return nil end
+  local ok, raw = pcall(bog.store.kv_get, CACHE .. spec.name)
+  if not ok or type(raw) ~= "string" or raw == "" then return nil end
+  local okd, c = pcall(json.decode, raw)
+  if not okd or type(c) ~= "table" or c.digest ~= digest or type(c.tools) ~= "table" then return nil end
+  return c.tools
 end
 
 -- Drop a server: close the connection and unregister its tools.
@@ -180,11 +249,13 @@ local function connect_entry(e, timeout_s)
   if spec.timeout_s == nil then spec.timeout_s = timeout_s end
   local names, err = M.add(spec)
   if names then
+    M.note_down(e.name, false)
     st.state, st.tools, st.era = "connected", #names, M.generation(e.name)
     bog.log(string.format("mcp: connected '%s' (%d tools, %s) from %s",
       e.name, #names, M.generation(e.name), e.source))
     return names
   end
+  M.note_down(e.name, true)
   st.state, st.reason = "down", C.clean(err)
   bog.log(string.format("mcp: '%s' (%s) is down: %s", e.name, e.source, st.reason))
   return nil, st.reason
@@ -200,14 +271,64 @@ end
 -- mcp.import=off) a repository's approved .mcp.json servers, ~/.claude.json
 -- and installed Claude plugins (lua/mcpconfig.lua). One that needs approval
 -- is logged and never spawned; one skipped says why.
+-- Lazy: offer a server's tools from the cache and connect it on first use,
+-- instead of spawning every configured server at start. mcp.lazy (or
+-- BOGGART_MCP_LAZY) on | off | auto; auto = lazy for one-shot runs (-p,
+-- --headless), where connecting a dozen servers -- Claude Code's included --
+-- cost more than the turn itself. A server with no cache, or whose spec
+-- changed, still connects at start, which is what fills the cache.
+function M.lazy_mode(settings)
+  local v = os.getenv("BOGGART_MCP_LAZY")
+  if v == nil or v == "" then v = settings and settings.lazy end
+  v = tostring(v or "auto"):lower()
+  if v == "on" or v == "1" or v == "true" then return true end
+  if v == "off" or v == "0" or v == "false" then return false end
+  return bog and (bog.mode == "oneshot" or bog.mode == "headless") or false
+end
+
+-- A server that failed to connect recently is not waited on again by a lazy
+-- start: it has no tools to offer, and its connect timeout was most of a
+-- one-shot run's start-up. Recorded by connect_entry; cleared by a connect.
+M.DOWN_TTL_S = 600
+local DOWN = "mcp.down."
+function M.note_down(name, down)
+  if not (bog.store and bog.store.kv_set) then return end
+  pcall(bog.store.kv_set, DOWN .. name, down and tostring(os.time()) or "")
+end
+function M.recently_down(name)
+  if not (bog.store and bog.store.kv_get) then return nil end
+  local ok, v = pcall(bog.store.kv_get, DOWN .. name)
+  local t = ok and tonumber(v or "")
+  if t and os.time() - t < M.DOWN_TTL_S then return os.time() - t end
+  return nil
+end
+
+local function offer_cached(e)
+  local tools = M.cache_get(e.spec)
+  if not tools then return nil end
+  local names = M.register_tools(e.name, tools)
+  local C = cfg()
+  M.status[e.name] = { name = e.name, source = e.source, where = C.describe(e),
+    state = "lazy", tools = #names }
+  return names
+end
+
 function M.load(opts)
   opts = opts or {}
   local C = cfg()
   local settings = C.settings()
   local entries = C.collect({ root = opts.root, settings = settings })
   M.entries = entries
+  local lazy = opts.lazy
+  if lazy == nil then lazy = M.lazy_mode(settings) end
   for _, e in ipairs(entries) do
-    if e.state == "ready" then
+    local ago = (e.state == "ready" and lazy) and M.recently_down(e.name) or nil
+    if e.state == "ready" and lazy and offer_cached(e) then
+      -- offered from the cache; connects when one of its tools is called
+    elseif ago then
+      M.status[e.name] = { name = e.name, source = e.source, where = C.describe(e),
+        state = "down", reason = string.format("down %ds ago; not retried by a one-shot start", ago) }
+    elseif e.state == "ready" then
       -- Yield before each handshake so the studio can paint between servers.
       -- Off a coroutine (CLI boot) this is a no-op.
       if coroutine.isyieldable() then coroutine.yield() end
