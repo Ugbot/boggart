@@ -22,6 +22,9 @@
 #include <stdlib.h>
 #ifndef _WIN32
 #include <sys/socket.h>
+#include <netinet/in.h>
+#else
+#include <ws2tcpip.h>
 #endif
 
 #include "uv.h"
@@ -230,7 +233,15 @@ static int l_http_request(lua_State *L) {
  *   http.pump(timeout_ms)   -> running_handles     (advance all transfers once)
  *   req:take()              -> new bytes since last take ("" if none)
  *   req:status()            -> "running" | "done", status_code | "error", msg
+ *   req:info()              -> { content_type, redirect_url, primary_ip,
+ *                                truncated, bytes } (before close)
  *   req:close()             (idempotent; also runs on __gc)
+ *
+ * Two options exist for fetching URLs a model chose (lua/web.lua):
+ *   max_bytes = N      stop after N body bytes; the request still ends "done"
+ *                      with info().truncated = true, not as a write error.
+ *   public_only = true refuse to connect to a loopback, private, link-local or
+ *                      otherwise non-public address, http/https only, no proxy.
  *
  * Unlike the blocking path, the write callback touches no Lua state (the
  * scheduler, not curl, drives Lua), and the body is copied into curl
@@ -254,6 +265,10 @@ typedef struct {
   int added;          /* currently in a multi */
   int completed;      /* transfer finished */
   int oom;            /* buffer realloc failed */
+  size_t total;       /* body bytes received over the whole transfer */
+  size_t max_bytes;   /* 0 = no cap */
+  int truncated;      /* the cap was hit and the transfer stopped there */
+  int refused;        /* public_only refused the address curl tried */
   CURLcode result;
   long status;
   hctx *ctx;          /* the loop-owned multi this handle belongs to */
@@ -441,7 +456,13 @@ void boggart_http_shutdown(lua_State *L) {
 
 static size_t write_async(char *ptr, size_t size, size_t nmemb, void *ud) {
   httpreq *r = (httpreq *)ud;
-  size_t n = size * nmemb;
+  size_t full = size * nmemb, n = full;
+  /* The cap keeps a model-chosen URL from filling memory. Keep what fits, then
+   * a short count stops curl; status() reports that as done-and-truncated. */
+  if (r->max_bytes && r->total + n > r->max_bytes) {
+    n = r->max_bytes - r->total;
+    r->truncated = 1;
+  }
   if (r->len + n > r->cap) {
     size_t ncap = r->cap ? r->cap * 2 : 8192;
     while (ncap < r->len + n) ncap *= 2;
@@ -452,7 +473,57 @@ static size_t write_async(char *ptr, size_t size, size_t nmemb, void *ud) {
   }
   memcpy(r->buf + r->len, ptr, n);
   r->len += n;
-  return n;
+  r->total += n;
+  return n;   /* short of `full` once truncated: curl stops the transfer */
+}
+
+/* Is this a public unicast address? Anything a fetch of a model-chosen URL
+ * could use to reach the machine itself or its LAN is not: loopback, RFC 1918,
+ * CGNAT, link-local (cloud metadata lives at 169.254.169.254), unspecified,
+ * multicast, reserved, and IPv6 ULA/link-local -- including those IPv4 ranges
+ * when they arrive mapped or NAT64-embedded in an IPv6 address. */
+static int v4_public(const unsigned char *a) {
+  if (a[0] == 0 || a[0] == 10 || a[0] == 127) return 0;
+  if (a[0] == 100 && (a[1] & 0xC0) == 64) return 0;        /* 100.64/10 */
+  if (a[0] == 169 && a[1] == 254) return 0;                 /* link-local */
+  if (a[0] == 172 && (a[1] & 0xF0) == 16) return 0;         /* 172.16/12 */
+  if (a[0] == 192 && a[1] == 168) return 0;
+  if (a[0] == 192 && a[1] == 0 && a[2] == 0) return 0;      /* 192.0.0/24 */
+  if (a[0] == 198 && (a[1] & 0xFE) == 18) return 0;         /* 198.18/15 */
+  if (a[0] >= 224) return 0;                                /* multicast, 240/4 */
+  return 1;
+}
+
+static int v6_public(const unsigned char *a) {
+  static const unsigned char mapped[12] = {0,0,0,0,0,0,0,0,0,0,0xff,0xff};
+  static const unsigned char nat64[12] = {0,0x64,0xff,0x9b,0,0,0,0,0,0,0,0};
+  static const unsigned char zero[12] = {0};
+  if (memcmp(a, mapped, 12) == 0 || memcmp(a, nat64, 12) == 0) return v4_public(a + 12);
+  if (memcmp(a, zero, 12) == 0) return 0;      /* ::, ::1, IPv4-compatible */
+  if ((a[0] & 0xFE) == 0xFC) return 0;         /* fc00::/7 unique local */
+  if (a[0] == 0xFE && (a[1] & 0xC0) == 0x80) return 0;  /* fe80::/10 */
+  if (a[0] == 0xFE && (a[1] & 0xC0) == 0xC0) return 0;  /* fec0::/10 site-local */
+  if (a[0] == 0xFF) return 0;                  /* multicast */
+  return 1;
+}
+
+static int addr_public(const struct sockaddr *sa) {
+  if (sa->sa_family == AF_INET)
+    return v4_public((const unsigned char *)&((const struct sockaddr_in *)sa)->sin_addr);
+  if (sa->sa_family == AF_INET6)
+    return v6_public((const unsigned char *)&((const struct sockaddr_in6 *)sa)->sin6_addr);
+  return 0;
+}
+
+/* The check runs on the address curl is about to connect to, after its own DNS
+ * lookup, so a name that resolves (or re-resolves) to 127.0.0.1 is caught where
+ * a check on the URL text would let it through. */
+static curl_socket_t opensocket_public(void *clientp, curlsocktype purpose,
+                                       struct curl_sockaddr *address) {
+  httpreq *r = (httpreq *)clientp;
+  (void) purpose;
+  if (!addr_public(&address->addr)) { r->refused = 1; return CURL_SOCKET_BAD; }
+  return socket(address->family, address->socktype, address->protocol);
 }
 
 /* Raise SO_SNDBUF on each curl socket so a large request body is written in one
@@ -557,6 +628,23 @@ static int l_http_begin(lua_State *L) {
 
   curl_easy_setopt(r->easy, CURLOPT_WRITEFUNCTION, write_async);
   curl_easy_setopt(r->easy, CURLOPT_WRITEDATA, r);
+
+  lua_getfield(L, 1, "max_bytes");
+  if (!lua_isnil(L, -1)) {
+    lua_Integer mb = luaL_checkinteger(L, -1);
+    if (mb > 0) r->max_bytes = (size_t)mb;
+  }
+  lua_pop(L, 1);
+  lua_getfield(L, 1, "public_only");
+  if (lua_toboolean(L, -1)) {
+    curl_easy_setopt(r->easy, CURLOPT_OPENSOCKETFUNCTION, opensocket_public);
+    curl_easy_setopt(r->easy, CURLOPT_OPENSOCKETDATA, r);
+    curl_easy_setopt(r->easy, CURLOPT_PROTOCOLS_STR, "http,https");
+    /* Through a proxy the socket goes to the proxy and the proxy resolves the
+     * target, so the address check would be checking the wrong host. */
+    curl_easy_setopt(r->easy, CURLOPT_PROXY, "");
+  }
+  lua_pop(L, 1);
   // Async upload of a body larger than the socket send buffer (macOS default
   // 128KB) stalls: once the buffer fills, curl hands the overflow to the TLS
   // layer and polls the socket readable-only, so the queued ciphertext never
@@ -608,7 +696,12 @@ static int l_req_status(lua_State *L) {
   httpreq *r = (httpreq *)luaL_checkudata(L, 1, API_TYPE_REQ);
   if (r->oom) { lua_pushstring(L, "error"); lua_pushstring(L, "response buffer OOM"); return 2; }
   if (!r->completed) { lua_pushstring(L, "running"); return 1; }
-  if (r->result != CURLE_OK) {
+  if (r->refused) {
+    lua_pushstring(L, "error");
+    lua_pushstring(L, "private address refused");
+    return 2;
+  }
+  if (r->result != CURLE_OK && !(r->truncated && r->result == CURLE_WRITE_ERROR)) {
     lua_pushstring(L, "error");
     lua_pushstring(L, curl_easy_strerror(r->result));
     return 2;
@@ -616,6 +709,28 @@ static int l_req_status(lua_State *L) {
   lua_pushstring(L, "done");
   lua_pushinteger(L, r->status);
   return 2;
+}
+
+static int l_req_info(lua_State *L) {
+  httpreq *r = (httpreq *)luaL_checkudata(L, 1, API_TYPE_REQ);
+  lua_createtable(L, 0, 5);
+  if (r->easy) {
+    char *s = NULL;
+    if (curl_easy_getinfo(r->easy, CURLINFO_CONTENT_TYPE, &s) == CURLE_OK && s) {
+      lua_pushstring(L, s); lua_setfield(L, -2, "content_type");
+    }
+    s = NULL;
+    if (curl_easy_getinfo(r->easy, CURLINFO_REDIRECT_URL, &s) == CURLE_OK && s) {
+      lua_pushstring(L, s); lua_setfield(L, -2, "redirect_url");
+    }
+    s = NULL;
+    if (curl_easy_getinfo(r->easy, CURLINFO_PRIMARY_IP, &s) == CURLE_OK && s && *s) {
+      lua_pushstring(L, s); lua_setfield(L, -2, "primary_ip");
+    }
+  }
+  lua_pushboolean(L, r->truncated); lua_setfield(L, -2, "truncated");
+  lua_pushinteger(L, (lua_Integer)r->total); lua_setfield(L, -2, "bytes");
+  return 1;
 }
 
 static int l_req_close(lua_State *L) {
@@ -630,6 +745,7 @@ static int l_req_close(lua_State *L) {
 static const luaL_Reg req_methods[] = {
   {"take", l_req_take},
   {"status", l_req_status},
+  {"info", l_req_info},
   {"close", l_req_close},
   {"__gc", l_req_close},
   {NULL, NULL},

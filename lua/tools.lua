@@ -1351,9 +1351,19 @@ end
 function M.names()
   local order = tool_order()
   local ns, fresh = {}, {}
-  for name in pairs(M.registry) do
-    ns[#ns + 1] = name
-    if not order.pos[name] then fresh[#fresh + 1] = name end
+  for name, d in pairs(M.registry) do
+    -- A tool whose backing is not configured (web_search with no provider)
+    -- says so with `available`; it is left out of every list that offers
+    -- tools, rather than offered and bound to fail.
+    local on = true
+    if type(d) == "table" and d.available then
+      local ok, v = pcall(d.available)
+      on = ok and v and true or false
+    end
+    if on then
+      ns[#ns + 1] = name
+      if not order.pos[name] then fresh[#fresh + 1] = name end
+    end
   end
   table.sort(fresh)
   for _, name in ipairs(fresh) do
@@ -2647,6 +2657,11 @@ M.register("tool_search", require("toolsearch").def)
 
 -- Pictures from a prompt, kept under ~/ConceptArt (lua/imagegen.lua).
 M.register("generate_image", require("imagegen").tool)
+
+-- Reading the web (lua/web.lua). web_search is offered only once /websearch
+-- names a provider.
+M.register("web_fetch", require("web").fetch_tool)
+M.register("web_search", require("web").search_tool)
 
 M.register("reload_tools", {
   description = "Rescan the on-disk tool dirs (~/.boggart/lua/tools and this project's "

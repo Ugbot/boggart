@@ -39,7 +39,7 @@ M.PLAN = { id = "plan", label = "Plan", help = "read-only: investigate and propo
 -- writing tool cannot slip through).
 M.PLAN_TOOLS = { read = true, list = true, code_index = true, code_search = true,
   symbol_search = true, find_references = true, choose = true, tools = true,
-  gestalt_schema = true }
+  gestalt_schema = true, web_fetch = true, web_search = true }
 
 -- How much a mode lets run without a person, least first. A thread's sub-agents
 -- run at most at the thread's mode (cap_mode), never above it (BMUX-194).

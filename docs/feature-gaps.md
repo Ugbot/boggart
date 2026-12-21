@@ -98,7 +98,7 @@ Legend: ✅ have · ◐ partial · ❌ absent · — not applicable.
 | Compaction on a *cheaper* model | ❌ | ✅ | ◐ | ◐ | ❌ | ✅ |
 | Repo index / code search | ✅ `code_index` / `code_search`, **+ LLM Station** (BM25, AST, call graphs) | ✅ | ◐ | ✅ | ◐ | ✅ Wiki/DeepWiki |
 | **LSP** | ✅ **via LLM Station** (`mcp__llm-station__*`, auto-detected) | ✅ (2026-02-03) | ◐ plugin | ✅ | ❌ | ✅ |
-| **Web search / fetch** | ❌ | ✅ | ✅ | ✅ | ◐ | ✅ + MCP search |
+| **Web search / fetch** | ✅ `web_fetch` (text, links, private-address guard) + `web_search` (Brave / SearXNG / any JSON API, `/websearch`) | ✅ | ✅ | ✅ | ◐ | ✅ + MCP search |
 | Image input / display | ❌ | ✅ in-terminal | ✅ | ◐ | ◐ | ✅ |
 | Voice input | ✅ opt-in (whisper) | ❌ | ❌ | ❌ | ❌ | ◐ |
 | Session export | ❌ | ✅ md/jsonl/html | ✅ | ✅ + share links | ✅ JSONL | ✅ API |
@@ -179,7 +179,7 @@ honest proxy for cost: Lua is a session, C is a project.
 | ~~3~~ | ~~Loop / external-dir / secret guards~~ — **shipped** (doom-loop, outside-workspace, credential files) | OpenCode | Lua | done |
 | ~~4~~ | ~~Per-sub-agent permission profiles~~ — **shipped** (`spawn{perms=…}`, narrow-only) | Qwen (fork-profiles) | Lua | done |
 | ~~5~~ | ~~Structured returns + budgets~~ — **shipped** (`spawn{schema=…, budget=…}`, enforced by the exit contract) | Devin, Qwen | Lua | done |
-| 6 | **Parity filler pack**: `web_search`/`web_fetch`, `/export`, cheap-model compaction, mid-turn steering, worktree-by-default fan-out | everyone | Lua | S each |
+| 6 | **Parity filler pack**: ~~`web_search`/`web_fetch`~~ (shipped, lua/web.lua), `/export`, cheap-model compaction, mid-turn steering, worktree-by-default fan-out | everyone | Lua | S each |
 | ~~7~~ | ~~Control server~~ — **shipped** (`src/lserve.c` + `lua/control.lua`, HTTP + SSE, `boggart serve`) | OpenCode, dsh, Devin | C + Lua | done |
 | ~~8~~ | ~~ACP endpoint~~ — **shipped** (`boggart acp`, lua/acp.lua, docs/acp.md: sessions are threads) | dsh, 25+ agents | Lua over C stdio | done |
 | 9 | **MCP serve** — expose boggart's tools to other agents | Qwen, dsh, OpenCode | C (`lmcp.c` has the machinery) | M |

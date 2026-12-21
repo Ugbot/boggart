@@ -490,7 +490,7 @@ static const char *header_for_locked(const char *url, const char *wire,
   const char *stored = key_slot(provider, 0);
   const char *key = env ? env : ((stored && stored[0]) ? stored : NULL);
   if (!key) return NULL;
-  static BOG_TLS char hdr[AUTH_MAX + 32];
+  static BOG_TLS char hdr[AUTH_MAX + 96];
   /* OpenAI-shaped wires (chat-completions and the Responses API) authenticate
    * with a Bearer token; Anthropic uses x-api-key. A wire named by the request
    * wins; otherwise the env override, then the stored value -- matching
@@ -504,6 +504,20 @@ static const char *header_for_locked(const char *url, const char *wire,
     } else if (strcmp(style, "xi-api-key") == 0) {
       /* ElevenLabs (lua/speak.lua) names its key header after itself. */
       snprintf(hdr, sizeof(hdr), "xi-api-key: %s", key);
+    } else if (strncmp(style, "header:", 7) == 0) {
+      /* A service with its own header name (a search API's
+       * X-Subscription-Token, lua/web.lua). The name comes from Lua, so it is
+       * held to header-token characters: no ':' or CR/LF to smuggle a second
+       * header in next to the key. */
+      const char *name = style + 7;
+      size_t n = strlen(name);
+      if (n == 0 || n > 64) return NULL;
+      for (size_t i = 0; i < n; i++) {
+        char c = name[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+              || c == '-' || c == '_')) return NULL;
+      }
+      snprintf(hdr, sizeof(hdr), "%s: %s", name, key);
     } else {
       snprintf(hdr, sizeof(hdr), "x-api-key: %s", key);
     }
