@@ -187,10 +187,12 @@ component's direct call is not proof of a sandboxed effect.
 Generated tool bodies and model-authored skill bodies in sandboxed trust mode
 have instruction and memory limits. Nested bounded calls compose their count
 hooks with the enclosing hook and restore it on every exit; sandbox-created
-coroutines inherit the active hook. These are Lua execution limits, not a
-wall-clock sandbox. A blocking native call executes outside the instruction
-counter and must use the host operation's own timeout (for example,
-`proc.run`/`bash`). Built-in functions and user overlay event files are trusted
+coroutines inherit the active hook. A tripped limit cannot be caught: the
+sandbox's `pcall`/`xpcall`/coroutine functions re-raise it. A running-time
+deadline (`tools.LIMITS.wall_ms`, on by default; callers may only shorten it)
+bounds wall-clock execution between instructions, excluding time yielded on host
+work. A single blocking native call still executes outside both counters and
+must use the host operation's own timeout (for example, `proc.run`/`bash`). Built-in functions and user overlay event files are trusted
 host code. `/trust full` also gives model-authored skill code full host authority
 and no generated-body budget.
 

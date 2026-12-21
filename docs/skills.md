@@ -148,6 +148,13 @@ skill's **`provides`** for tools *inseparable from a way of working* — they tr
 skill. Both compile through `build_def`/`run_bounded`, so there is exactly one sandbox and one
 budget for all model-authored Lua. Nested generated calls preserve and advance
 the enclosing instruction hook, and sandbox-created coroutines inherit it.
-Instruction budgets do not stop blocking native calls; those rely on the host
-operation's wall-clock timeout. Trusted built-ins and `/trust full` code remain
-outside this generated-body budget.
+A tripped budget is sticky: the sandbox's `pcall`, `xpcall` (its handler is
+skipped), `coroutine.resume`/`wrap`/`close` re-raise the abort instead of
+returning it, so a program cannot catch its own termination and carry on.
+Every body also runs under a running-time deadline (`tools.LIMITS.wall_ms`,
+30 s by default): wall-clock time spent executing, not time spent yielded on
+host work. It is checked between instructions, so it stops a chain of long
+native calls but cannot interrupt one blocking native call mid-way; those rely
+on the host operation's own timeout. The `lua` tool takes `timeout_ms`, which
+can shorten the deadline but never lengthen or remove it. Trusted built-ins and
+`/trust full` code remain outside this generated-body budget.

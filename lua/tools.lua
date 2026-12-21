@@ -420,7 +420,7 @@ end
 source_state.resources=source_state.resources or setmetatable({}, {__mode="k"})
 local restricted_limits,native_failure=source_state.limits,source_state.failures
 local native_resource=source_state.resources
--- The last failure protected_source_kb raised, with whether it was a
+-- The last failure protected_timed raised, with whether it was a
 -- resource bound. Set by the host only, never by generated code.
 local last_source_failure
 local SAFE_COROUTINE = {}
@@ -516,13 +516,89 @@ local function operate_coroutine(operation,co,...)
 end
 SAFE_COROUTINE.resume=function(co,...) return operate_coroutine("resume",co,...) end
 SAFE_COROUTINE.close=function(co) return operate_coroutine("close",co) end
+
+-- The abort a budget raised, if the hook running this coroutine (or one it is
+-- nested inside) has tripped. A budget is enforced by raising an error from the
+-- count hook, and an ordinary error can be caught: generated code that wraps
+-- its loop in pcall would catch the abort, and since the hook fires inside the
+-- hot loop again and again, catch it forever. Once a budget trips, every catch
+-- point the sandbox offers asks here first and re-raises instead of returning.
+local OUTER_HOOK_ERROR = {}
+local function hook_tripped(h, depth)
+  depth = depth or 0
+  if h == nil then h = debug.gethook() end
+  while h and depth < 64 do
+    depth = depth + 1
+    local control = hook_controls[h]
+    if control then
+      if control.tripped ~= nil then return control.tripped end
+      h = control.previous
+    else
+      local plan = coroutine_hooks[h]
+      if not plan then return nil end
+      for _, entry in ipairs(plan.entries) do
+        local t = hook_tripped(entry.fn, depth)
+        if t ~= nil then return t end
+      end
+      return nil
+    end
+  end
+  return nil
+end
+M.hook_tripped = function() return hook_tripped() end
+
+-- Pass a protected call's results through, unless what it caught was (or came
+-- after) a budget abort: then raise it again, unchanged, so it reaches the
+-- bounded runner that owns the budget. A memory or native-bound failure is
+-- sticky per coroutine already; check_restricted re-raises it here too.
+local function settle(ok, ...)
+  if not ok then
+    local stop = hook_tripped()
+    if stop ~= nil then error(stop, 0) end
+    local e = ...
+    if type(e) == "table" and rawget(e, "marker") == OUTER_HOOK_ERROR then error(e, 0) end
+    M.check_restricted()
+  end
+  return ok, ...
+end
+local function sandbox_pcall(f, ...) return settle(pcall(f, ...)) end
+local function sandbox_xpcall(f, handler, ...)
+  -- The handler sees the error before xpcall returns and could replace it, so
+  -- an abort skips the handler entirely.
+  local function guarded(e)
+    if hook_tripped() ~= nil then return e end
+    if type(e) == "table" and rawget(e, "marker") == OUTER_HOOK_ERROR then return e end
+    return handler(e)
+  end
+  return settle(xpcall(f, guarded, ...))
+end
+
 SAFE_COROUTINE.wrap = function(fn)
   local co = SAFE_COROUTINE.create(fn)
   return function(...)
     local packed = table.pack(SAFE_COROUTINE.resume(co, ...))
-    if not packed[1] then error(packed[2], 2) end
+    if not packed[1] then
+      -- Level 2 would prefix position text onto a string abort; keep it whole.
+      local stop = hook_tripped()
+      if stop ~= nil then error(stop, 0) end
+      error(packed[2], 2)
+    end
     return table.unpack(packed, 2, packed.n)
   end
+end
+-- The coroutine library generated code gets: a child that died of a budget
+-- abort must not hand the parent a resumable `false, err`.
+local function sandbox_coroutine()
+  local c = {}
+  for k, v in pairs(SAFE_COROUTINE) do c[k] = v end
+  c.resume = function(co, ...) return settle(SAFE_COROUTINE.resume(co, ...)) end
+  c.close = function(co)
+    local r = table.pack(SAFE_COROUTINE.close(co))
+    local stop = hook_tripped()
+    if stop ~= nil then error(stop, 0) end
+    return table.unpack(r, 1, r.n)
+  end
+  return c
 end
 
 -- Every effectful compatibility primitive is admitted as its own capability.
@@ -859,12 +935,12 @@ local function tool_env()
     string=clone(safe_strings), table=bounded_tables(), math=clone(math), utf8=clone(utf8), os=clone(SAFE_OS),
     ipairs=ipairs, pairs=pairs, next=next, select=select,
     tonumber=tonumber, tostring=tostring, type=type,
-    pcall=pcall, xpcall=xpcall, error=error, assert=assert,
+    pcall=sandbox_pcall, xpcall=sandbox_xpcall, error=error, assert=assert,
     rawget=rawget, rawset=rawset, rawequal=rawequal, rawlen=rawlen,
     setmetatable=function() native_refuse("generated metatables are not admitted") end,
     -- String metatables expose the process-wide string library; never return them.
     getmetatable=function() return nil end,
-    coroutine=clone(SAFE_COROUTINE),
+    coroutine=sandbox_coroutine(),
   }
   local raw_date=SAFE_OS.date
   env.os.date=function(fmt,...)
@@ -1658,12 +1734,22 @@ end
 -- end` burns instructions. Wall-clock limits would kill the first and are not
 -- needed for the second -- proc.run already carries its own timeout for I/O.
 --
+-- Instructions do not see time spent inside one C call, though: a string.find
+-- over 16 MiB is a handful of instructions, and a program can chain such calls
+-- for minutes under the instruction cap. So there is also a deadline, on by
+-- default, measured in wall-clock time while the program runs. Time it spends
+-- yielded (waiting on proc.run, a tool call, the network) is not counted, which
+-- keeps the build case above legitimate; those waits carry their own timeouts.
+-- A caller can shorten the deadline but not remove it: over MCP the arguments
+-- are all a client controls, so an opt-out there would be no floor at all.
+--
 -- Instructions use a count hook; Lua allocation admission uses protected native
 -- resumes. `debug` is absent from the generated environment.
 M.LIMITS = {
   instructions = 200e6,     -- ~a few seconds of a tight loop
   memory_kb    = 256 * 1024,-- growth, not total: the session is already large
   check_every  = 200000,    -- hook granularity
+  wall_ms      = 30000,     -- running-time deadline; checked at hook cadence
   result_bytes = 1024 * 1024,
   -- Lua pattern match steps per string.find/match/gsub call (and per gmatch
   -- step); ~tens of ms of native matching. A 1 MB gsub("%s+", " ") is ~2M.
@@ -1709,7 +1795,6 @@ function M.err(kind, fmt, ...)
 end
 
 local LIMIT_SENTINEL = "\0__bog_limit__"
-local OUTER_HOOK_ERROR = {}
 local hook_targets=setmetatable({}, {__mode="k"})
 function M.current_hook_target() return hook_targets[coroutine.running()] end
 
@@ -1728,6 +1813,8 @@ local function with_count_hook(limit_hook, every, fn, ...)
   end
   local child_ticks, parent_ticks = 0, 0
   local outer_failure
+  -- previous lets hook_tripped walk from a nested budget out to its parents.
+  local control={previous=previous}
   local mask = previous_mask or ""
   local function call_previous(event, line, target)
     local co=coroutine.running();local old_target=hook_targets[co]
@@ -1743,7 +1830,17 @@ local function with_count_hook(limit_hook, every, fn, ...)
   local function combined(event, line)
     if event == "count" then
       child_ticks = child_ticks + quantum
-      if child_ticks >= every then child_ticks = child_ticks - every; limit_hook() end
+      if child_ticks >= every then
+        child_ticks = child_ticks - every
+        -- Once tripped, stay tripped: record the abort so the sandbox's catch
+        -- points can refuse to swallow it (hook_tripped, settle).
+        if control.tripped ~= nil then error(control.tripped, 0) end
+        local ok, err = pcall(limit_hook)
+        if not ok then
+          control.tripped = err == nil and "execution budget exhausted" or err
+          error(control.tripped, 0)
+        end
+      end
       if previous and previous_count > 0 then
         parent_ticks = parent_ticks + quantum
         if parent_ticks >= previous_count then
@@ -1761,7 +1858,6 @@ local function with_count_hook(limit_hook, every, fn, ...)
       call_previous(event, line, target)
     end
   end
-  local control={}
   hook_controls[combined]=control
   debug.sethook(combined, mask, quantum)
   local function run()
@@ -1794,7 +1890,24 @@ M.with_count_hook = with_count_hook
 function M.restrict_coroutine(co,memory_kb)
   restricted_limits[co]=sys.memlimit((memory_kb or M.LIMITS.memory_kb)*1024,restricted_limits[coroutine.running()])
 end
-local function protected_source_kb(memory_kb,fn,...)
+-- A running-time clock: wall-clock elapsed, minus the time the program spent
+-- yielded out of its protected resume (see M.LIMITS on why waits do not count).
+local function run_clock(wall_ms)
+  local hrtime=require("uv").hrtime
+  return {wall_ms=wall_ms,start=hrtime(),paused=0,now=hrtime}
+end
+local function clock_expired(clock)
+  return clock and (clock.now()-clock.start-clock.paused) > clock.wall_ms*1e6
+end
+-- The deadline a program runs under: the host default, shortened (never
+-- lengthened or removed) by a caller's request.
+function M.deadline_ms(requested)
+  local cap=M.LIMITS.wall_ms
+  local n=tonumber(requested)
+  if n and n==n and n>0 and n<cap then return math.max(1,math.floor(n)) end
+  return cap
+end
+local function protected_timed(memory_kb,clock,fn,...)
   if not sys.memlimit or not sys.memresume or not sys.memcapable or not sys.memcapable() then error("restricted allocator unavailable",0) end
   local co=SAFE_COROUTINE.create(fn)
   M.restrict_coroutine(co,memory_kb)
@@ -1815,21 +1928,23 @@ local function protected_source_kb(memory_kb,fn,...)
       error(why,0)
     end
     if coroutine.status(co)=="dead" then return table.unpack(results,2,results.n) end
+    local parked=clock and clock.now()
     args=table.pack(coroutine.yield(table.unpack(results,2,results.n)))
+    if clock then clock.paused=clock.paused+(clock.now()-parked) end
   end
 end
-local function protected_source(fn,...) return protected_source_kb(nil,fn,...) end
+local function protected_source(fn,...) return protected_timed(nil,nil,fn,...) end
 M.protected_source=protected_source
 
 -- Run fn(...) under an instruction and memory budget: the count hook and the
 -- protected native resume that generated tool bodies run under, shared with
 -- anything else that runs untrusted Lua (the testrun manifest loader).
--- `limits` = { instructions=, memory_kb=, check_every=, wall_ms= }; the
--- first three default to M.LIMITS. wall_ms (no default) is a wall-clock
--- deadline checked at the same cadence: the instruction count does not see
--- time spent inside one C call (a string.find over 16 MiB is a handful of
--- instructions), so a caller that never yields can bound its time too. A body
--- that yields (proc.run) should not set it, since the wait would count.
+-- `limits` = { instructions=, memory_kb=, check_every=, wall_ms= }; each
+-- defaults to M.LIMITS. wall_ms is a running-time deadline checked at the same
+-- cadence: the instruction count does not see time spent inside one C call (a
+-- string.find over 16 MiB is a handful of instructions). Time the body spends
+-- yielded (proc.run, a tool call) is not counted, so a body that waits on a
+-- long build is not killed for it.
 -- Returns true, ... on success, or false, message, kind with kind one of
 -- M.ERR.timeout (instruction budget or deadline), M.ERR.resource (memory, or a
 -- native size bound) or M.ERR.runtime (the function raised). The kind comes
@@ -1839,11 +1954,10 @@ function M.bounded_call(fn, limits, ...)
   local max_ins = limits.instructions or M.LIMITS.instructions
   local max_kb = limits.memory_kb or M.LIMITS.memory_kb
   local step = limits.check_every or M.LIMITS.check_every
-  local wall_ms = limits.wall_ms
+  local wall_ms = limits.wall_ms or M.LIMITS.wall_ms
   local ticks, tripped, tripped_kind = 0, nil, M.ERR.timeout
   local mem0 = used_kb()
-  local clock = wall_ms and require("uv").hrtime
-  local deadline = wall_ms and clock() + wall_ms * 1e6
+  local clock = run_clock(wall_ms)
 
   local function guard()
     M.check_restricted()
@@ -1852,7 +1966,7 @@ function M.bounded_call(fn, limits, ...)
       tripped = string.format("exceeded the instruction budget (%d)", max_ins)
       error(LIMIT_SENTINEL, 0)
     end
-    if deadline and clock() > deadline then
+    if clock_expired(clock) then
       tripped = string.format("ran longer than its %d ms deadline", wall_ms)
       error(LIMIT_SENTINEL, 0)
     end
@@ -1866,7 +1980,7 @@ function M.bounded_call(fn, limits, ...)
   -- pcall is yieldable in 5.4, so a body that yields through proc.run still
   -- reaches the scheduler; the hook is per-coroutine and survives the yield.
   last_source_failure = nil
-  local packed = table.pack(with_count_hook(guard, step, protected_source_kb, max_kb, fn, ...))
+  local packed = table.pack(with_count_hook(guard, step, protected_timed, max_kb, clock, fn, ...))
   local failure = last_source_failure
   last_source_failure = nil
 
@@ -2315,14 +2429,19 @@ local function tool_lua(a)
   if not chunk then chunk, err = load(code, "@lua", "t", env) end
   if not chunk then return "Tool error: lua compile: " .. tostring(err) end
 
-  local budget, budget_failed = 0, false
+  local budget, budget_failed, late = 0, false, false
+  local clock = run_clock(M.deadline_ms(a.timeout_ms))
   local function guard()
     budget = budget + 1
     if budget > 4000 then budget_failed=true;error("lua: instruction budget exceeded (possible runaway loop)", 0) end
+    if clock_expired(clock) then late=true;error("lua: deadline exceeded", 0) end
   end
-  local packed = table.pack(with_count_hook(guard, 100000, protected_source, chunk))
+  local packed = table.pack(with_count_hook(guard, 100000, protected_timed, nil, clock, chunk))
 
   if budget_failed then return "Tool error: lua instruction budget exhausted" end
+  if late then
+    return M.err(M.ERR.timeout, "lua program ran longer than its %d ms deadline and was stopped", clock.wall_ms)
+  end
   if not packed[1] then
     if tostring(packed[2]):find("allocation budget",1,true) then return M.err(M.ERR.resource,tostring(packed[2])) end
     return "Tool error: " .. tostring(packed[2])
@@ -2355,7 +2474,11 @@ M.register("lua", {
     .. "or a statement block; a returned value or print() output becomes the result.",
   input_schema = {
     type = "object",
-    properties = { code = { type = "string", description = "Lua source to execute" } },
+    properties = {
+      code = { type = "string", description = "Lua source to execute" },
+      timeout_ms = { type = "integer",
+        description = "running-time deadline in ms; may only shorten the default (30000)" },
+    },
     required = { "code" },
   },
   run = tool_lua,
