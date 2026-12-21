@@ -20,6 +20,10 @@ typedef struct {
   unsigned cursor_style;
   bool alternate, pending_wrap;
   lpage_style pen;
+  /* OSC 133 prompt starts seen since creation, never reset: a script can take
+   * it before sending a command and wait for it to grow, which row positions
+   * cannot do once a full scrollback evicts or a 0-history screen scrolls. */
+  uint64_t prompts;
 } bterm_status;
 typedef struct {
   bmouse_mode mouse_mode; bmouse_format mouse_format;

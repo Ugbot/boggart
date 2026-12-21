@@ -91,6 +91,7 @@ static void state(lua_State *L, bterm_status s) {
   integer(L, "top", (lua_Integer)s.top + 1); integer(L, "bottom", (lua_Integer)s.bottom + 1);
   integer(L, "modes", s.modes); integer(L, "cursor_style", s.cursor_style);
   boolean(L, "alternate", s.alternate); boolean(L, "pending_wrap", s.pending_wrap);
+  integer(L, "prompts", (lua_Integer)s.prompts);
   style(L, &s.pen); lua_setfield(L, -2, "pen");
 }
 /* The userdata roots an immutable image before any table/string allocation.

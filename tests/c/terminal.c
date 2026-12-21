@@ -192,6 +192,12 @@ int main(void) {
   bterm *tiny = bterm_create(1, 1, 1, NULL, NULL); CHECK(tiny);
   feed(tiny, "abc\033[999S\033[999T\033[0;0H\033[0mX"); CHECK(bterm_state(tiny).x == 0);
   CHECK(lpage_history_count(bterm_screen(tiny)) == 1); bterm_destroy(tiny);
+  /* BMUX-38: the prompt counter grows on every OSC 133 prompt start, even on
+   * the same row of a 0-history screen, and survives a full reset. */
+  bterm *shell = bterm_create(10, 2, 0, NULL, NULL); CHECK(shell && bterm_state(shell).prompts == 0);
+  feed(shell, "\033]133;A\007$ \r\n\033]133;A\007$ \r\n\033]133;A\007$ ");
+  feed(shell, "\033]133;C\007\033]133;P;k=c\007"); CHECK(bterm_state(shell).prompts == 3);
+  feed(shell, "\033c\033]133;N\007"); CHECK(bterm_state(shell).prompts == 4); bterm_destroy(shell);
   puts("Terminal dispatch: grids, margins, SGR, modes, replies and fragmentation passed");
   return 0;
 }

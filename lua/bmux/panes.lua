@@ -8,7 +8,9 @@
 --   * one private Unix socket (0600 in a 0700 directory) served by the
 --     manual-agent routes, verified by pane id + constant-time pane token;
 --   * every non-control terminal the registry opens is registered as a pane and
---     gets BOGGART_SOCKET / BOGGART_PANE_ID / BOGGART_PANE_TOKEN, plus the
+--     gets BOGGART_SOCKET / BOGGART_PANE_ID / BOGGART_PANE_TOKEN, its own
+--     terminal id (BOGGART_TERMINAL_ID, so `boggart ctl read-screen` and the
+--     other terminal verbs default to the pane they run in), plus the
 --     serve address (BOGGART_SERVE_SOCKET or BOGGART_SERVE_URL) so `boggart
 --     thread` in the pane finds the server that owns it;
 --   * closing or losing the terminal retires the pane: its token is dropped and
@@ -19,7 +21,7 @@
 local uv=require 'uv'
 local M={};local Host={};Host.__index=Host
 local NAMES={'BOGGART_SOCKET','BOGGART_PANE_ID','BOGGART_PANE_TOKEN','BOGGART_AGENT_ID',
-  'BOGGART_AGENT_EVENT_TOKEN','BOGGART_AGENT_PROVIDER','BOGGART_SERVE_SOCKET','BOGGART_SERVE_URL'}
+  'BOGGART_AGENT_EVENT_TOKEN','BOGGART_AGENT_PROVIDER','BOGGART_SERVE_SOCKET','BOGGART_SERVE_URL','BOGGART_TERMINAL_ID'}
 M.names=NAMES
 
 local function directory()
@@ -60,6 +62,7 @@ function Host:_open(entry)
   end}
   self.by_entry[entry]=pane.id
   local env={'BOGGART_SOCKET='..self.socket,'BOGGART_PANE_ID='..pane.id,'BOGGART_PANE_TOKEN='..pane.token,
+    'BOGGART_TERMINAL_ID='..entry.id,
     -- An outer pane's agent identity must not leak into this one; empty is "unset" to bctl.
     'BOGGART_AGENT_ID=','BOGGART_AGENT_EVENT_TOKEN=','BOGGART_AGENT_PROVIDER='}
   if self.serve_socket then env[#env+1]='BOGGART_SERVE_SOCKET='..self.serve_socket

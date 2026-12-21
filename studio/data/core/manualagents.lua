@@ -33,7 +33,9 @@ function M.attach(view,cwd,rec)
       return alive
     end}
   view.manual_pane=pane.id
-  local env={'BOGGART_SOCKET='..M.socket,'BOGGART_PANE_ID='..pane.id,'BOGGART_PANE_TOKEN='..pane.token}
+  -- A Studio pane is not a serve terminal: an id inherited from an outer serve
+  -- pane would point `boggart ctl read-screen` at the wrong terminal.
+  local env={'BOGGART_SOCKET='..M.socket,'BOGGART_PANE_ID='..pane.id,'BOGGART_PANE_TOKEN='..pane.token,'BOGGART_TERMINAL_ID='}
   if rec and rec.provider=='claude' then
     local entry=M.service:observe(rec,pane);view.provider_events=entry.events
     env[#env+1]='BOGGART_AGENT_ID='..rec.id;env[#env+1]='BOGGART_AGENT_EVENT_TOKEN='..entry.event_token

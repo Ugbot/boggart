@@ -104,6 +104,7 @@ static void shell_mark(bterm *t, const bosc_command *c) {
     default: return;
   }
   const lpage_row *row = lpage_visible(b->screen, b->cursor.y);
+  if (mark == LP_MARK_PROMPT) t->prompts++;
   if (!row || (mark == LP_MARK_OUTPUT && row->mark == LP_MARK_PROMPT)) return;
   lpage_mark(b->screen, b->cursor.y, mark);
 }

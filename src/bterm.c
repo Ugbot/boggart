@@ -317,7 +317,7 @@ bool bterm_reset(bterm *t) {
 }
 bterm_status bterm_state(const bterm *t) {
   const bt_cursor *c = &t->buffers[t->active].cursor;
-  return (bterm_status){ c->x, c->y, t->top, t->bottom, t->modes, t->cursor_style, t->active != 0, c->pending_wrap, t->pen };
+  return (bterm_status){ c->x, c->y, t->top, t->bottom, t->modes, t->cursor_style, t->active != 0, c->pending_wrap, t->pen, t->prompts };
 }
 bool bterm_resize_guarded(bterm *t,size_t columns,size_t rows,bool (*check)(void *),void *context) {
   if (!t || !columns || !rows || columns>4096 || rows>4096) return false;

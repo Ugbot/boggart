@@ -576,6 +576,7 @@ target_link_libraries(mining_parser_vendor PRIVATE boggart_quiet)
 add_executable(boggart
   src/boggart.c
   src/bctl.c
+  src/bctl_term.c
   src/bogcrash.c
   src/ljson.c
   src/lhash.c
@@ -2071,6 +2072,8 @@ list(APPEND BOGGART_BMUX_SUITES bmux_thread_repos)
 list(APPEND BOGGART_BMUX_SUITES bmux_threadview)
 list(APPEND BOGGART_BMUX_SUITES bmux_server_agents)
 list(APPEND BOGGART_BMUX_SUITES bmux_server_ctl)
+# bmux_ctl_terminal: ctl send-text/send-keys/read-screen/wait-for and completion (BMUX-38)
+list(APPEND BOGGART_BMUX_SUITES bmux_ctl_terminal)
 list(APPEND BOGGART_BMUX_SUITES bmux_scrollfind)
 # bmux_prompt_marks: OSC 133 row marks in the grid, the wire row and Ctrl-B { } jumps (BMUX-27)
 list(APPEND BOGGART_BMUX_SUITES bmux_prompt_marks)
@@ -2147,6 +2150,7 @@ if(NOT WIN32)
   set_tests_properties(bmux_fleet_foreign_structured PROPERTIES TIMEOUT 90)
 endif()
 set_tests_properties(bmux_server_ctl PROPERTIES TIMEOUT 90)
+set_tests_properties(bmux_ctl_terminal PROPERTIES TIMEOUT 90)
 
 set(_pane_suites studio_terminal_image studio_terminal_prompts studio_title studio_paste_attach studio_mcp_servers studio_terminal_remote studio_terminal_attached studio_terminal_native studio_terminal_shutdown studio_terminal_render studio_terminal_clusters studio_grid_text studio_agent_clusters studio_color_emoji studio_grapheme_edit studio_composer_motion studio_dictation studio_bmux studio_bmux_tree studio_bmux_layout studio_bmux_sessions studio_server_agents studio_fleet_agents studio_agent_control studio_fleet_workers studio_manual_agents studio_agent_hooks studio_provider_events studio_fleet_keyboard)
 set(_pane_suites_tail studio_chooser studio_present_probe studio_transport_shutdown studio_project_scan)

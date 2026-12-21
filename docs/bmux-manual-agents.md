@@ -187,7 +187,8 @@ agent shows in the server's Fleet. The pane also gets the serve's own address
 token stays in `$BOGGART_HOME/serve/<port>.token`, which `boggart thread`
 already reads), so `boggart thread ...` in the pane talks to the serve that
 owns it. An outer pane's `BOGGART_AGENT_ID`/`BOGGART_AGENT_EVENT_TOKEN` are
-cleared.
+cleared. The pane's own terminal id is `BOGGART_TERMINAL_ID`, the default
+target of the terminal verbs below; a Studio pane clears it.
 
 A client cannot set these names: a `POST /terminals` whose `env` names one of
 them is `400`. The token is in the child's environment only, never in a route
@@ -197,3 +198,46 @@ retired as in Studio. A server pane has no local view to raise, so its agents
 carry no Fleet focus action; clients focus the terminal by id. Automatic
 provider wrappers (the PATH shims) are a Studio feature and are not installed
 in server panes; use `boggart ctl run` explicitly.
+
+## Driving terminals from a script (BMUX-38)
+
+`boggart ctl` also drives and reads a socket serve's terminals with no GUI, for
+scripts and agents. These verbs talk to the serve's private socket
+(`BOGGART_SERVE_SOCKET`, or `--socket PATH` before the verb; like the pane
+socket it must be ours alone: `0600` socket in a `0700` directory) and use the
+same `/terminals/:id/...` routes an attached client uses, so input leases and
+generations apply. `-t ID` picks the terminal; inside a server pane it defaults
+to the pane's own (`BOGGART_TERMINAL_ID`).
+
+```sh
+boggart ctl terminals                       # JSON list, to find ids
+boggart ctl send-text -t ID $'make test\n'   # exact bytes; '-' reads stdin
+boggart ctl send-keys -t ID C-c             # tmux-style key names
+boggart ctl send-keys -t ID --wait-prompt 'ls' Space '-l' Enter
+boggart ctl read-screen -t ID               # visible screen as plain text
+boggart ctl read-screen -t ID --json        # {lines, cursor, prompts, ...}
+boggart ctl wait-for -t ID --timeout 5000 'PASS'
+boggart ctl wait-for -t ID --regex '^[0-9]+ passed$'
+boggart ctl wait-for -t ID --prompt         # the next OSC 133 prompt
+eval "$(boggart ctl completion bash)"       # or zsh
+```
+
+`send-keys` takes one key per argument: `Enter`, `Escape`, `Tab`, `BSpace`,
+`Space`, arrows, `Home`/`End`, `PageUp`/`PageDown`, `Insert`/`Delete`,
+`F1`..`F25`, any native key name (`kp_enter`), or one character, each with
+optional `C-`, `M-` and `S-` prefixes. A longer word is typed literally. Keys go
+through the terminal's own encoder, so `Up` honours application cursor mode
+and kitty keyboard flags; `M-` is always an ESC prefix.
+
+`read-screen` blanks concealed (SGR 8) text and replaces control bytes, so its
+output is safe to print. `wait-for` polls the visible screen (default every
+100 ms, `--interval`) until the text or POSIX extended regex appears, exiting
+0, or `--timeout` ms pass (default 10000), exiting 1.
+
+Waiting for a prompt uses a counter, not row positions: the terminal counts
+every OSC 133 prompt start (`A`, `N`, `P` without `k=c|s`) and never resets it
+(`prompts` in the screen state). `wait-for --prompt` waits until it passes its
+value at start, or `--since N`. `send-text`/`send-keys --wait-prompt` read the
+counter before sending, so a command that finishes before the first poll still
+counts. The shell must emit OSC 133 marks (shell integration, or a prompt that
+includes `\e]133;A\a`).

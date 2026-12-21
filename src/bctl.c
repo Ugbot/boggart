@@ -1,5 +1,6 @@
 /* Native shell/hook client. Runs before Lua/store/model startup. */
 #include "bctl.h"
+#include "bctl_internal.h"
 #include <curl/curl.h>
 #include "cJSON.h"
 #include "uv.h"
@@ -13,20 +14,20 @@
 #include <unistd.h>
 #endif
 #define RESPONSE_LIMIT 65536u
-typedef struct {char *data;size_t length;} response;
+typedef bctl_response response;
 typedef struct {
   const char *socket,*pane,*token;char agent[160],lease[128],event_token[128];
   uv_loop_t loop;uv_process_t process;uv_timer_t timer;uv_signal_t signals[3];
   int timers,signal_count,exit_status,term_signal,heartbeat_failed;
 } wrapper;
 static size_t receive(void *bytes,size_t size,size_t count,void *context) {
-  response *r=context;
-  if(size && count>RESPONSE_LIMIT/size)return 0;
-  size_t n=size*count;if(n>RESPONSE_LIMIT-r->length)return 0;
+  response *r=context;size_t limit=r->limit ? r->limit : RESPONSE_LIMIT;
+  if(size && count>limit/size)return 0;
+  size_t n=size*count;if(n>limit-r->length)return 0;
   char *next=realloc(r->data,r->length+n+1);if(!next)return 0;r->data=next;
   memcpy(r->data+r->length,bytes,n);r->length+=n;r->data[r->length]=0;return n;
 }
-static int private_socket(const char *path) {
+int bctl_private_socket(const char *path) {
 #ifdef _WIN32
   (void)path;return 0;
 #else
@@ -37,22 +38,27 @@ static int private_socket(const char *path) {
   return !lstat(parent,&info) && S_ISDIR(info.st_mode) && info.st_uid==geteuid() && !(info.st_mode&077);
 #endif
 }
-static int request(const char *socket,const char *path,cJSON *body,response *out) {
+#define private_socket bctl_private_socket
+int bctl_request(const char *socket,const char *method,const char *path,cJSON *body,long timeout_ms,response *out) {
   if(!private_socket(socket))return -1;
   CURL *curl=curl_easy_init();if(!curl)return -1;
-  char url[256];snprintf(url,sizeof url,"http://localhost%s",path);
+  char url[1024];if(snprintf(url,sizeof url,"http://localhost%s",path)>=(int)sizeof url){curl_easy_cleanup(curl);return -1;}
   char *encoded=body ? cJSON_PrintUnformatted(body) : NULL;
   if(body && !encoded){curl_easy_cleanup(curl);return -1;}
   struct curl_slist *headers=curl_slist_append(NULL,"Content-Type: application/json");
   curl_easy_setopt(curl,CURLOPT_URL,url);curl_easy_setopt(curl,CURLOPT_UNIX_SOCKET_PATH,socket);
   curl_easy_setopt(curl,CURLOPT_PROXY,"");curl_easy_setopt(curl,CURLOPT_NOSIGNAL,1L);
-  curl_easy_setopt(curl,CURLOPT_TIMEOUT_MS,1500L);curl_easy_setopt(curl,CURLOPT_CONNECTTIMEOUT_MS,500L);
+  curl_easy_setopt(curl,CURLOPT_TIMEOUT_MS,timeout_ms>0 ? timeout_ms : 1500L);curl_easy_setopt(curl,CURLOPT_CONNECTTIMEOUT_MS,500L);
   curl_easy_setopt(curl,CURLOPT_PROTOCOLS_STR,"http");curl_easy_setopt(curl,CURLOPT_HTTPHEADER,headers);
   curl_easy_setopt(curl,CURLOPT_WRITEFUNCTION,receive);curl_easy_setopt(curl,CURLOPT_WRITEDATA,out);
   if(encoded){curl_easy_setopt(curl,CURLOPT_POSTFIELDS,encoded);curl_easy_setopt(curl,CURLOPT_POSTFIELDSIZE,(long)strlen(encoded));}
+  if(method)curl_easy_setopt(curl,CURLOPT_CUSTOMREQUEST,method);
   CURLcode error=curl_easy_perform(curl);long status=0;curl_easy_getinfo(curl,CURLINFO_RESPONSE_CODE,&status);
   curl_slist_free_all(headers);free(encoded);curl_easy_cleanup(curl);
   return error==CURLE_OK ? (int)status : -1;
+}
+static int request(const char *socket,const char *path,cJSON *body,response *out) {
+  return bctl_request(socket,NULL,path,body,0,out);
 }
 static cJSON *context(wrapper *w) {
   cJSON *body=cJSON_CreateObject();if(!body)return NULL;
@@ -236,7 +242,8 @@ static int usage(void) {
   fputs("usage: boggart ctl [--socket PATH] health|agents\n"
         "       boggart ctl [--socket PATH] agents [--offset N] [--limit N]\n"
         "       boggart ctl [--socket PATH] notify --provider NAME < hook.json\n"
-        "       boggart ctl [--socket PATH] run [--best-effort] [--provider NAME] [--name LABEL] -- COMMAND [ARG...]\n",stderr);return 2;
+        "       boggart ctl [--socket PATH] run [--best-effort] [--provider NAME] [--name LABEL] -- COMMAND [ARG...]\n",stderr);
+  bctl_terminal_usage();return 2;
 }
 static int run_command(wrapper *w,int argc,char **argv,int i) {
   const char *provider="custom",*name=NULL;int best_effort=0;
@@ -258,9 +265,15 @@ static int run_command(wrapper *w,int argc,char **argv,int i) {
 }
 int boggart_ctl_main(int argc,char **argv) {
   wrapper w={0};w.socket=getenv("BOGGART_SOCKET");w.pane=getenv("BOGGART_PANE_ID");w.token=getenv("BOGGART_PANE_TOKEN");
-  int i=0;if(argc>1 && !strcmp(argv[0],"--socket")){w.socket=argv[1];i=2;}
+  int i=0;const char *serve=getenv("BOGGART_SERVE_SOCKET");
+  if(argc>1 && !strcmp(argv[0],"--socket")){w.socket=serve=argv[1];i=2;}
   if(i>=argc)return usage();const char *verb=argv[i++];
   if(!strcmp(verb,"--help") || !strcmp(verb,"help")){usage();return 0;}
+  /* Terminal verbs talk to the serve that owns the terminals, not the pane
+   * socket: --socket names that serve for them. */
+  if(curl_global_init(CURL_GLOBAL_DEFAULT)!=CURLE_OK)return 1;
+  int terminal=bctl_terminal_verb(serve,verb,argc,argv,i);curl_global_cleanup();
+  if(terminal>=0)return terminal;
   if(!strcmp(verb,"run"))return run_command(&w,argc,argv,i);
   if(!strcmp(verb,"notify"))return notify(&w,argc,argv,i);
   if(!w.socket || !private_socket(w.socket)){fputs("bmux: private control socket unavailable\n",stderr);return 1;}

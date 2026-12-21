@@ -41,6 +41,7 @@ struct bterm {
   void *event_context;
   bool clipboard_read, clipboard_write;
   bt_notifications *notifications;
+  uint64_t prompts;
 };
 static inline bt_buffer *bt_active(bterm *t) { return &t->buffers[t->active]; }
 void bt_set_pen(bterm *t, lpage_style pen);
