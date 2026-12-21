@@ -208,7 +208,10 @@ function M.parse(report, code)
   if not cases then return common.fail(res, "error", err) end
   for _, c in ipairs(cases) do
     local st, msg = status_of(c)
-    common.add(res, { id = c.name, status = st, ms = junit.ms(c.time), message = msg })
+    -- not_run marks a test ctest did not run for a reason other than a skip
+    -- (the verdict makes the suite an error, never a pass or a plain fail).
+    common.add(res, { id = c.name, status = st, ms = junit.ms(c.time), message = msg,
+                      not_run = (st == "error" and c.status == "notrun") or nil })
   end
   if #cases == 0 then return common.fail(res, "no_tests", "ctest found no tests") end
   return common.check_unique(res, "ctest")

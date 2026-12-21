@@ -1,0 +1,533 @@
+-- testrun/verdict.lua -- what a run's raw step results add up to
+-- (docs/testrun.md, "Verdict").
+--
+--   local verdict = require("testrun.verdict")
+--   local v = verdict.make(plan, res, opts)     -- the verdict record, schema 1
+--   local ok, errs = verdict.validate(v)        -- checks a record against schema 1
+--
+-- The scheduler (testrun.sched) records raw facts per step: exit code, timeout,
+-- what the adapter parsed. Boggart owns the rules that turn those facts into a
+-- verdict; no rule ever matches words in a log. Each suite gets a refined
+-- status and a verdict (pass, fail, inconclusive, infra) with reasons; the run
+-- gets one of the same four, with exit codes 0, 1, 2, 3. Inconclusive is never
+-- a pass.
+local hash = require("hash_c")
+local json = require("json")
+local adapters = require("testrun.adapters")
+
+local M = {}
+
+M.SCHEMA = 1
+
+-- Overall statuses and their exit codes.
+M.EXIT = { pass = 0, fail = 1, inconclusive = 2, infra = 3 }
+
+-- Exit codes with a fixed meaning: 77 skip (automake, ctest SKIP_RETURN_CODE),
+-- 99 hard error (automake, meson): the harness itself broke.
+M.SKIP_CODE = 77
+M.HARD_ERROR_CODE = 99
+
+-- Bytes of a failing step's log kept in the record, and lines.
+M.TAIL_BYTES = 2048
+M.TAIL_LINES = 12
+-- Bytes of one test message kept.
+M.MESSAGE_BYTES = 1024
+-- Reasons kept in the record (the rest are counted).
+M.MAX_REASONS = 50
+
+-- The suite rules, in the order they are tried. The first that matches sets
+-- the suite's status; the adjustments (expect, trust, ratchet) then apply to
+-- a suite that would otherwise pass or fail. docs/testrun.md lists the same
+-- rules; tests/testrun_verdict.lua has a fixture for each id.
+M.RULES = {
+  { id = "not_run", status = "not_run", verdict = "inconclusive", text = "the suite did not run" },
+  { id = "infra", status = "infra", verdict = "infra", text = "the adapter's tool cannot do the job here" },
+  { id = "timeout", status = "timeout", verdict = "fail", text = "killed at its timeout: never a pass" },
+  { id = "hard_error", status = "error", verdict = "inconclusive", text = "exit 99: the harness broke" },
+  { id = "premature_exit", status = "error", verdict = "inconclusive",
+    text = "TEST_PREMATURE_EXIT_FILE left behind: the test process quit early" },
+  { id = "step_error", status = "error", verdict = "inconclusive",
+    text = "could not start, or the adapter cannot believe its report (missing, malformed, reruns)" },
+  { id = "skip", status = "skip", verdict = "inconclusive", text = "exit 77: the suite skipped itself" },
+  { id = "no_tests", status = "no_tests", verdict = "no_tests", text = "the report holds no tests" },
+  { id = "not_run_tests", status = "error", verdict = "inconclusive",
+    text = "the tool reports tests it did not run (ctest Not Run)" },
+  { id = "exit0_failed", status = "error", verdict = "inconclusive",
+    text = "exit 0 but the report has failed tests" },
+  { id = "exit_nonzero_passed", status = "error", verdict = "inconclusive",
+    text = "a failing exit code but every reported test passed" },
+  { id = "below_min_tests", status = "no_tests", verdict = "no_tests",
+    text = "fewer tests ran than the suite's min_tests (default 1)" },
+  { id = "pass", status = "pass", verdict = "pass", text = "exit 0 and the report agrees" },
+  { id = "fail", status = "fail", verdict = "fail", text = "a failing exit code and the report agrees" },
+  { id = "expect_fail_passed", status = "fail", verdict = "fail",
+    text = "expect = \"fail\" but the suite passed" },
+  { id = "expect_fail_failed", status = "pass", verdict = "pass",
+    text = "expect = \"fail\" and the suite failed, as declared" },
+  { id = "trust_floor", status = nil, verdict = "inconclusive",
+    text = "a pass whose trust is below the profile's require_trust" },
+  { id = "ratchet", status = nil, verdict = "inconclusive",
+    text = "fewer tests than the last green run of the same suite" },
+}
+
+local RULE = {}
+for _, r in ipairs(M.RULES) do RULE[r.id] = r end
+M.RULE = RULE
+
+-- What a no_tests suite counts as, by the profile's `no_tests`.
+local function no_tests_verdict(policy)
+  return policy.no_tests == "fail" and "fail" or "inconclusive"
+end
+
+local function counts_of(step)
+  local c = step.counts or {}
+  return { pass = c.pass or 0, fail = c.fail or 0, skip = c.skip or 0, error = c.error or 0 }
+end
+
+-- Tests that ran: everything but skips.
+function M.collected(step)
+  local c = counts_of(step)
+  return c.pass + c.fail + c.error
+end
+
+local function apply(out, id, reason)
+  local r = RULE[id]
+  out.rule = id
+  if r.status then out.status = r.status end
+  out.verdict = r.verdict == "no_tests" and out.no_tests_verdict or r.verdict
+  out.reasons[#out.reasons + 1] = reason or r.text
+  return out
+end
+
+-- judge(spec, step, policy) -> { status, verdict, rule, reasons }
+--   spec    the plan's suite (expect, min_tests, adapter)
+--   step    the scheduler's result for it
+--   policy  { no_tests = "fail"|"inconclusive", require_trust = level,
+--             last_green = number|nil (tests in the last green run) }
+function M.judge(spec, step, policy)
+  spec, step, policy = spec or {}, step or {}, policy or {}
+  local out = { status = step.status, reasons = {}, no_tests_verdict = no_tests_verdict(policy) }
+  local raw = step.status
+  local ad = adapters.get(spec.adapter or step.adapter)
+  local why = step.reason
+
+  if raw == "not_run" then return apply(out, "not_run", why and ("did not run: " .. why)) end
+  if raw == "infra" then return apply(out, "infra", why) end
+  if raw == "timeout" or step.timed_out then
+    return apply(out, "timeout", why or "timed out")
+  end
+  if step.code == M.HARD_ERROR_CODE then return apply(out, "hard_error") end
+  if step.premature_exit then return apply(out, "premature_exit") end
+  if raw == "error" then return apply(out, "step_error", why) end
+  if raw == "skip" then return apply(out, "skip") end
+  if raw == "no_tests" then return apply(out, "no_tests", why) end
+  if raw ~= "pass" and raw ~= "fail" then
+    return apply(out, "step_error", "unknown step status '" .. tostring(raw) .. "'")
+  end
+
+  local c = counts_of(step)
+  -- Records read from a report are independent of the exit code; the two
+  -- must agree. (The exit adapter's one record is the exit code itself.)
+  if ad and ad.report then
+    for _, t in ipairs(step.tests or {}) do
+      if t.not_run then
+        return apply(out, "not_run_tests", string.format("test '%s' was not run: %s", tostring(t.id),
+          tostring(t.message or "no reason given")))
+      end
+    end
+    if step.code == 0 and c.fail + c.error > 0 then
+      return apply(out, "exit0_failed", string.format("exit 0 but %d failed and %d errored tests in the report",
+        c.fail, c.error))
+    end
+    if step.code ~= 0 and c.fail + c.error == 0 then
+      return apply(out, "exit_nonzero_passed", string.format("exit %s but no failed test in the report",
+        tostring(step.code)))
+    end
+  end
+  local min = tonumber(spec.min_tests) or 1
+  local n = M.collected(step)
+  if n < min then
+    return apply(out, "below_min_tests", string.format("%d tests ran; min_tests is %d", n, min))
+  end
+
+  apply(out, raw == "pass" and "pass" or "fail",
+    raw == "fail" and string.format("exit %s; %d failed, %d errored", tostring(step.code), c.fail, c.error) or nil)
+  if spec.expect == "fail" then
+    if raw == "pass" then apply(out, "expect_fail_passed") else apply(out, "expect_fail_failed") end
+  end
+  if out.verdict == "pass" then
+    local floor = policy.require_trust
+    if floor and step.trust and adapters.TRUST[floor] and adapters.TRUST[step.trust] < adapters.TRUST[floor] then
+      apply(out, "trust_floor", string.format("trust %s is below the profile's require_trust %s", step.trust, floor))
+    elseif tonumber(policy.last_green) and n < tonumber(policy.last_green) then
+      apply(out, "ratchet", string.format("%d tests ran; the last green run had %d", n, tonumber(policy.last_green)))
+    end
+  end
+  return out
+end
+
+-- A build: pass, or what stopped it. A failed or timed-out build is a fail (the
+-- code does not build); one that could not start is inconclusive.
+function M.judge_build(step)
+  local out = { status = step.status, reasons = {} }
+  if step.status == "pass" then out.verdict, out.rule = "pass", "pass"
+  elseif step.status == "fail" or step.status == "timeout" then
+    out.verdict, out.rule = "fail", step.status
+    out.reasons[1] = step.reason or string.format("build exited %s", tostring(step.code))
+  elseif step.status == "infra" then
+    out.verdict, out.rule = "infra", "infra"
+    out.reasons[1] = step.reason
+  else
+    out.verdict, out.rule = "inconclusive", step.status == "not_run" and "not_run" or "step_error"
+    out.reasons[1] = step.reason or ("build " .. tostring(step.status))
+  end
+  return out
+end
+
+-- ---- the record ------------------------------------------------------------------
+
+local function clip(s, n)
+  if type(s) ~= "string" then return s end
+  if #s <= n then return s end
+  return s:sub(1, n) .. "..."
+end
+
+-- The last lines of a log file, at most TAIL_BYTES.
+function M.tail(path)
+  if type(path) ~= "string" then return nil end
+  local f = io.open(path, "rb")
+  if not f then return nil end
+  local size = f:seek("end") or 0
+  local from = math.max(0, size - M.TAIL_BYTES)
+  f:seek("set", from)
+  local s = f:read("a") or ""
+  f:close()
+  if from > 0 then s = s:gsub("^[^\n]*\n", "", 1) end
+  local lines = {}
+  for line in s:gmatch("[^\n]*") do lines[#lines + 1] = line end
+  while #lines > 0 and lines[#lines] == "" do lines[#lines] = nil end
+  local first = math.max(1, #lines - M.TAIL_LINES + 1)
+  return table.concat(lines, "\n", first, #lines)
+end
+
+local function arr(t)
+  if t == nil or next(t) == nil then return json.array end
+  return t
+end
+
+local function git(root, args)
+  local okp, proc = pcall(require, "proc")
+  if not okp or type(root) ~= "string" then return nil end
+  local argv = { "git", "-C", root }
+  for _, a in ipairs(args) do argv[#argv + 1] = a end
+  local okr, r = pcall(proc.run, { argv = argv, timeout_s = 10, grace_s = 1 })
+  if not okr or type(r) ~= "table" or r.code ~= 0 then return nil end
+  return r.out or ""
+end
+
+-- sha and dirty of the project root, or nil when it is not a git work tree.
+function M.git_state(root)
+  local head = git(root, { "rev-parse", "--verify", "-q", "HEAD" })
+  if not head then return nil, nil end
+  local sha = head:match("^(%x+)")
+  if not sha then return nil, nil end
+  local st = git(root, { "status", "--porcelain", "--untracked-files=normal" })
+  return sha, st ~= nil and st:match("%S") ~= nil or nil
+end
+
+local function harness()
+  local version = bog and bog.version or "unknown"
+  return { name = "boggart", version = tostring(version), lua = _VERSION, golden = false }
+end
+
+local function step_entry(kind, spec, step, j, lits, redact)
+  local e = {
+    name = step.name, kind = kind, adapter = spec.adapter or json.null,
+    status = j.status, verdict = j.verdict, rule = j.rule,
+    reasons = arr(redact.deep(j.reasons, lits)),
+    raw_status = step.status, trust = step.trust or json.null,
+    trust_reasons = arr(redact.deep(step.trust_reasons, lits)),
+    code = step.code or json.null, timed_out = step.timed_out == true,
+    ms = step.ms or 0, counts = counts_of(step), expect = spec.expect or "pass",
+    min_tests = tonumber(spec.min_tests) or (kind == "suite" and 1 or 0),
+    dir = step.dir or json.null, log = step.log or json.null,
+    out_truncated = step.out_truncated == true, group_killed = step.group_killed == true,
+    env_digest = step.env_digest or json.null,
+  }
+  if j.verdict ~= "pass" and step.log then
+    e.tail = redact.text(M.tail(step.log), lits)
+  end
+  return e
+end
+
+local function sorted_keys(t)
+  local ks = {}
+  for k in pairs(t or {}) do ks[#ks + 1] = k end
+  table.sort(ks)
+  return ks
+end
+
+-- make(plan, res, opts) -> verdict record (schema 1)
+--   opts.literals     secret values to scrub (default: from the parent env)
+--   opts.last_green   suite name -> tests in its last green run (ratchet)
+--   opts.sha, opts.dirty, opts.base_sha   override what git reports
+--   opts.started      wall seconds the run started (default res.started)
+function M.make(plan, res, opts)
+  opts = opts or {}
+  local redact = require("testrun.redact")
+  local lits = opts.literals or redact.literals(require("testrun.env").parent())
+  local profile = plan.profile or {}
+  local policy = { no_tests = profile.no_tests, require_trust = profile.require_trust }
+
+  local v = {
+    schema = M.SCHEMA,
+    run_id = res.run_id or json.null,
+    project = plan.project and plan.project.name or json.null,
+    root = plan.root or json.null,
+    profile = profile.name or json.null,
+    mode = res.mode or "loop",
+    seed = res.seed or 0,
+    cell = res.cell or json.null,
+    manifest_digest = plan.manifest_digest or json.null,
+    manifest_source = plan.manifest_source or "inline",
+    plan_digest = plan.plan_digest or json.null,
+    harness = harness(),
+    harness_digest = json.null,
+    sandbox = "none",
+    network_enforced = false,
+    toolchain = { os = (plan.cell and plan.cell.os) or (plan.host and plan.host.os) or json.null, lua = _VERSION },
+    base_sha = opts.base_sha or json.null,
+    f2p = json.null, p2p = json.null, tamper = json.null, review = false,
+    ms = res.ms or 0,
+  }
+  local sha, dirty = opts.sha, opts.dirty
+  if sha == nil and opts.sha ~= false then sha, dirty = M.git_state(plan.root) end
+  v.sha = sha or json.null
+  if dirty == nil then v.dirty = json.null else v.dirty = dirty end
+  v.started = math.floor(tonumber(opts.started) or tonumber(res.started) or os.time())
+
+  local labels = {}
+  for _, l in ipairs(profile.labels or {}) do labels[#labels + 1] = l end
+  local sel_suites, sel_builds = {}, {}
+  for _, s in ipairs(plan.suites or {}) do sel_suites[#sel_suites + 1] = s.name end
+  for _, b in ipairs(plan.builds or {}) do sel_builds[#sel_builds + 1] = b.name end
+  v.selection = { labels = arr(labels), suites = arr(sel_suites), builds = arr(sel_builds) }
+
+  -- steps
+  local specs = { suite = {}, build = {} }
+  for _, s in ipairs(plan.suites or {}) do specs.suite[s.name] = s end
+  for _, b in ipairs(plan.builds or {}) do specs.build[b.name] = b end
+  local builds, suites, tests = {}, {}, {}
+  local dropped, seen_drop, secret_ok, env_digests = {}, {}, {}, {}
+  local tc = { pass = 0, fail = 0, skip = 0, error = 0 }
+  local sc = { pass = 0, fail = 0, inconclusive = 0, infra = 0 }
+  local function collect_env(step)
+    -- Names only, once per (name, reason) across the run.
+    for _, d in ipairs(step.env_dropped or {}) do
+      local key = tostring(d.name) .. "\0" .. tostring(d.reason)
+      if not seen_drop[key] then
+        seen_drop[key] = true
+        dropped[#dropped + 1] = { name = d.name, reason = d.reason }
+      end
+    end
+    for k, why in pairs(step.secret_ok or {}) do secret_ok[k] = why end
+    env_digests[#env_digests + 1] = step.env_digest or ""
+  end
+  for _, b in ipairs(res.builds or {}) do
+    local j = M.judge_build(b)
+    builds[#builds + 1] = step_entry("build", specs.build[b.name] or {}, b, j, lits, redact)
+    collect_env(b)
+  end
+  for _, s in ipairs(res.suites or {}) do
+    local spec = specs.suite[s.name] or {}
+    local p = { no_tests = policy.no_tests, require_trust = policy.require_trust,
+                last_green = opts.last_green and opts.last_green[s.name] }
+    local j = M.judge(spec, s, p)
+    suites[#suites + 1] = step_entry("suite", spec, s, j, lits, redact)
+    sc[j.verdict] = (sc[j.verdict] or 0) + 1
+    collect_env(s)
+    for _, t in ipairs(s.tests or {}) do
+      tc[t.status] = (tc[t.status] or 0) + 1
+      tests[#tests + 1] = {
+        suite = s.name, id = tostring(t.id), status = t.status, ms = t.ms or json.null,
+        message = t.message and redact.text(clip(tostring(t.message), M.MESSAGE_BYTES), lits) or json.null,
+      }
+    end
+  end
+  v.builds, v.suites, v.tests = arr(builds), arr(suites), arr(tests)
+  v.counts = { suites = sc, tests = tc }
+  table.sort(dropped, function(a, b)
+    if a.name ~= b.name then return tostring(a.name) < tostring(b.name) end
+    return tostring(a.reason) < tostring(b.reason)
+  end)
+  v.env_dropped = arr(dropped)
+  v.secret_ok = next(secret_ok) and secret_ok or {}
+  v.env_digest = hash.sha256(table.concat(env_digests, "\n"))
+
+  -- overall
+  local status, reasons = nil, {}
+  local function reason(s) reasons[#reasons + 1] = s end
+  if res.status == "infra" then
+    status = "infra"
+    reason("run: " .. tostring(res.reason or "infra"))
+  elseif profile.sandbox == "required" then
+    status = "infra"
+    reason("run: the profile requires a sandbox and none is available (sandbox = \"none\")")
+  elseif #(plan.suites or {}) == 0 then
+    status = "inconclusive"
+    reason("run: empty selection: no suite was selected, so nothing was proven")
+  else
+    local any = { fail = false, infra = false, inconclusive = false }
+    for _, e in ipairs(builds) do
+      if e.verdict ~= "pass" then
+        any[e.verdict] = true
+        reason(string.format("build '%s': %s: %s", e.name, e.status, tostring(e.reasons[1] or e.rule)))
+      end
+    end
+    for _, e in ipairs(suites) do
+      if e.verdict ~= "pass" then
+        any[e.verdict] = true
+        reason(string.format("suite '%s': %s: %s", e.name, e.status, tostring(e.reasons[#e.reasons] or e.rule)))
+      end
+    end
+    status = any.fail and "fail" or any.infra and "infra" or any.inconclusive and "inconclusive" or "pass"
+  end
+  reasons = redact.deep(reasons, lits)
+  if #reasons > M.MAX_REASONS then
+    local more = #reasons - M.MAX_REASONS
+    for i = #reasons, M.MAX_REASONS + 1, -1 do reasons[i] = nil end
+    reasons[#reasons + 1] = string.format("... and %d more", more)
+  end
+  v.status, v.exit_code, v.reasons = status, M.EXIT[status], arr(reasons)
+  return v
+end
+
+-- ---- schema 1 -----------------------------------------------------------------------
+-- Field -> type. Types: string, integer, number, boolean, object, array, and
+-- "enum:a,b" for a string from a set; "|null" allows null. docs/testrun.md
+-- holds the same table between its verdict-schema-1 markers, and the test
+-- checks the two agree.
+M.FIELDS = {
+  { "schema", "integer" },
+  { "run_id", "string" },
+  { "project", "string|null" },
+  { "root", "string" },
+  { "sha", "string|null" },
+  { "dirty", "boolean|null" },
+  { "base_sha", "string|null" },
+  { "profile", "string|null" },
+  { "mode", "enum:loop,gate" },
+  { "selection", "object" },
+  { "seed", "integer" },
+  { "manifest_digest", "string" },
+  { "manifest_source", "enum:file,inline,inferred" },
+  { "plan_digest", "string" },
+  { "harness_digest", "string|null" },
+  { "harness", "object" },
+  { "sandbox", "enum:none,best,required" },
+  { "network_enforced", "boolean" },
+  { "env_digest", "string" },
+  { "env_dropped", "array" },
+  { "secret_ok", "object" },
+  { "toolchain", "object" },
+  { "cell", "string" },
+  { "status", "enum:pass,fail,inconclusive,infra" },
+  { "exit_code", "integer" },
+  { "reasons", "array" },
+  { "counts", "object" },
+  { "builds", "array" },
+  { "suites", "array" },
+  { "tests", "array" },
+  { "f2p", "array|null" },
+  { "p2p", "array|null" },
+  { "tamper", "object|null" },
+  { "review", "boolean" },
+  { "started", "integer" },
+  { "ms", "integer" },
+}
+
+M.STEP_FIELDS = {
+  { "name", "string" },
+  { "kind", "enum:suite,build" },
+  { "adapter", "string|null" },
+  { "status", "enum:pass,fail,error,timeout,no_tests,skip,infra,not_run" },
+  { "verdict", "enum:pass,fail,inconclusive,infra" },
+  { "rule", "string" },
+  { "reasons", "array" },
+  { "trust", "string|null" },
+  { "code", "integer|null" },
+  { "counts", "object" },
+}
+
+M.TEST_FIELDS = {
+  { "suite", "string" },
+  { "id", "string" },
+  { "status", "enum:pass,fail,skip,error" },
+}
+
+local function is_null(x) return x == nil or x == json.null end
+
+local function type_ok(x, spec)
+  for alt in spec:gmatch("[^|]+") do
+    if alt == "null" then
+      if is_null(x) then return true end
+    elseif alt:sub(1, 5) == "enum:" then
+      if type(x) == "string" then
+        for e in alt:sub(6):gmatch("[^,]+") do if e == x then return true end end
+      end
+    elseif alt == "string" then
+      if type(x) == "string" then return true end
+    elseif alt == "integer" then
+      if math.type(x) == "integer" or (type(x) == "number" and x == math.floor(x)) then return true end
+    elseif alt == "number" then
+      if type(x) == "number" then return true end
+    elseif alt == "boolean" then
+      if type(x) == "boolean" then return true end
+    elseif alt == "array" then
+      if x == json.array then return true end
+      if type(x) == "table" and not is_null(x) then
+        local n = 0
+        for _ in pairs(x) do n = n + 1 end
+        if n == #x then return true end
+      end
+    elseif alt == "object" then
+      if type(x) == "table" and not is_null(x) and x ~= json.array then return true end
+    end
+  end
+  return false
+end
+
+local function check_fields(obj, fields, where, errs)
+  if type(obj) ~= "table" then
+    errs[#errs + 1] = where .. ": not an object"
+    return
+  end
+  for _, f in ipairs(fields) do
+    if not type_ok(obj[f[1]], f[2]) then
+      errs[#errs + 1] = string.format("%s.%s: want %s, got %s", where, f[1], f[2],
+        is_null(obj[f[1]]) and "null" or type(obj[f[1]]))
+    end
+  end
+end
+
+-- validate(v) -> true | nil, errors. v is a record from make() or one decoded
+-- from verdict.json.
+function M.validate(v)
+  local errs = {}
+  check_fields(v, M.FIELDS, "verdict", errs)
+  if #errs == 0 then
+    if v.schema ~= M.SCHEMA then errs[#errs + 1] = "verdict.schema: want 1" end
+    if v.exit_code ~= M.EXIT[v.status] then errs[#errs + 1] = "verdict.exit_code does not match status" end
+    for i, s in ipairs(v.builds == json.array and {} or v.builds) do check_fields(s, M.STEP_FIELDS, "builds[" .. i .. "]", errs) end
+    for i, s in ipairs(v.suites == json.array and {} or v.suites) do check_fields(s, M.STEP_FIELDS, "suites[" .. i .. "]", errs) end
+    for i, t in ipairs(v.tests == json.array and {} or v.tests) do check_fields(t, M.TEST_FIELDS, "tests[" .. i .. "]", errs) end
+    local c = v.counts
+    if type(c.suites) ~= "table" or type(c.tests) ~= "table" then errs[#errs + 1] = "verdict.counts: want suites and tests" end
+  end
+  if #errs > 0 then return nil, errs end
+  return true
+end
+
+M.sorted_keys = sorted_keys
+
+return M

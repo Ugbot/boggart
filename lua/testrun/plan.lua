@@ -218,6 +218,7 @@ function M.make(m, opts)
     builds = builds,
     suites = suites,
     manifest_digest = m.source_digest,
+    manifest_source = m.source_kind or "inline",
   }
   p.plan_digest = require("hash_c").sha256(M.encode(p))
   return p

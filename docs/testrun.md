@@ -15,7 +15,10 @@ Built so far:
   timeouts, TERM then KILL on the process group, spooled output, named locks and the disk floor. Steps get raw
   statuses;
 - adapters, wave 1 (`lua/testrun/adapters/{exit,ctest,pytest,tap}.lua`, `lua/testrun/junit.lua`): forced
-  machine output, per-test records and trust levels. The verdict comes later.
+  machine output, per-test records and trust levels;
+- the verdict (`lua/testrun/{verdict,report,redact}.lua`): the rules that turn raw step results into pass, fail,
+  inconclusive or infra, the `verdict.json` record (schema 1), `merged.junit.xml`, `testlog.jsonl`, one evidence
+  row and a bounded summary.
 
 ## Spawn: `proc.start`
 
@@ -364,8 +367,11 @@ are raw facts:
 | `infra` | its adapter's tool cannot do the job here (ctest older than 3.21) |
 | `not_run` | the disk floor, or a build it needs did not pass |
 
-What they add up to (pass, fail, inconclusive, infra) is decided by the verdict rules, which are not built yet.
-A `pass` here says only that the process exited 0.
+What they add up to (pass, fail, inconclusive, infra) is decided by the verdict rules (see Verdict). A `pass`
+here says only that the process exited 0.
+
+Each step also records `env_digest` (see Verdict) and `secret_ok`, the secret-looking names it was given on
+purpose.
 
 Under a coroutine `testrun.run` yields `"proc"`, so `lua/sched.lua` keeps other agents running; off one it drives
 the uv loop itself.
@@ -427,7 +433,7 @@ one of the blocked names would go unseen; the report check (a test twice, or rer
 `counts = { pass, fail, skip, error }` and `parse = { status, reason }`. `parse.status` is `ok`, `no_tests` or
 `error`, and the last two replace the step's status: an adapter that cannot believe its report makes the suite
 `error`, and one that read a report with nothing in it makes it `no_tests`. Neither is ever a pass. How an `ok`
-report and the exit code combine (exit 0 with a failed test, and so on) is the verdict's job.
+report and the exit code combine (exit 0 with a failed test, and so on) is the verdict's job (see Verdict).
 
 JUnit reports (`lua/testrun/junit.lua`) are accepted only when well formed: one `<testsuites>` or `<testsuite>`
 root, every tag closed and properly nested, quoted attribute values, no DOCTYPE (nothing is expanded), no bare
@@ -463,6 +469,186 @@ Adapters register with `require("testrun.adapters").register(a)`; the plan reads
 for `exit` and `tap`, and `testrun.run` to find each suite's adapter. Recorded reports for each tool version live in `tests/fixtures/testrun/<tool>-<version>/`, and a new
 tool version gets a new directory rather than an edit. The trust-level idea comes from LuaRocks' build types
 (builtin vs command); no code is shared.
+
+## Verdict
+
+```lua
+local v, info = testrun.test(p, {
+  jobs = 4, mode = "gate",      -- everything testrun.run takes
+  evidence = true,              -- append the evidence row (default: when a store is open)
+  last_green = { unit = 412 },  -- tests in each suite's last green run (the ratchet)
+})
+print(info.summary)             -- at most 40 lines
+os.exit(v.exit_code)            -- 0 pass, 1 fail, 2 inconclusive, 3 infra
+
+local v = testrun.verdict(p, res, opts)   -- the record alone, for a result from testrun.run
+local good, errs = testrun.validate(v)    -- check a record (or a decoded verdict.json) against schema 1
+```
+
+Boggart owns the verdict. It is computed from exit codes, timeouts and the records adapters parsed, never by
+matching words in a log, and an agent cannot set it.
+
+### Suite rules
+
+Each suite is judged on its own. The rules are tried in this order; the first that matches sets the suite's
+`status`, `verdict` and `rule` (`lua/testrun/verdict.lua`, `M.RULES`; `tests/testrun_verdict.lua` has a fixture
+for each):
+
+| Rule | When | Status | Verdict |
+|---|---|---|---|
+| `not_run` | the suite never started (a build it needs did not pass, the disk floor) | `not_run` | inconclusive |
+| `infra` | the adapter's tool cannot do the job here (ctest older than 3.21) | `infra` | infra |
+| `timeout` | killed at its timeout | `timeout` | fail |
+| `hard_error` | exit 99, the automake and Meson code for "the harness broke" | `error` | inconclusive |
+| `premature_exit` | the test left `TEST_PREMATURE_EXIT_FILE` behind | `error` | inconclusive |
+| `step_error` | could not start, no command, or the adapter cannot believe its report (missing, malformed, a test twice, rerun entries) | `error` | inconclusive |
+| `skip` | exit 77 | `skip` | inconclusive |
+| `no_tests` | the adapter read a report with nothing in it | `no_tests` | the profile's `no_tests` |
+| `not_run_tests` | a parsed test the tool did not run for a reason other than a skip (ctest Not Run) | `error` | inconclusive |
+| `exit0_failed` | exit 0, but the report has failed or errored tests | `error` | inconclusive |
+| `exit_nonzero_passed` | a failing exit code, but no failed or errored test in the report | `error` | inconclusive |
+| `below_min_tests` | fewer tests ran (skips do not count) than the suite's `min_tests`, default 1 | `no_tests` | the profile's `no_tests` |
+| `pass` | exit 0 and the report agrees | `pass` | pass |
+| `fail` | a failing exit code and the report agrees | `fail` | fail |
+
+The two report checks apply to adapters that read a report (`ctest`, `pytest`, `tap`); the `exit` adapter's one
+record is its exit code. A pytest `<error>` (setup, teardown) is a failed test, so its suite is `fail`. The
+profile's `no_tests` is `fail` or `inconclusive` (the default).
+
+Then, on a suite that reached `pass` or `fail`:
+
+| Rule | When | Result |
+|---|---|---|
+| `expect_fail_passed` | `expect = "fail"` and the suite passed | `fail`, fail |
+| `expect_fail_failed` | `expect = "fail"` and the suite failed | `pass`, pass |
+| `trust_floor` | a pass whose trust is weaker than the profile's `require_trust` | verdict inconclusive |
+| `ratchet` | a pass with fewer tests than `opts.last_green[suite]` | verdict inconclusive |
+
+A build passes, or fails when it exits non-zero or times out (the code does not build); a build that could not
+start is inconclusive.
+
+### The run
+
+The overall `status`, first match:
+
+1. the run stopped before it started (`res.status = "infra"`, the disk floor): **infra**;
+2. the profile says `sandbox = "required"`: **infra**. Nothing is confined yet, so every record says
+   `sandbox = "none"` and `network_enforced = false`;
+3. no suite was selected: **inconclusive**, with the reason "empty selection". A run that proves nothing never
+   passes;
+4. any build or suite whose verdict is fail: **fail**;
+5. else any infra: **infra**;
+6. else any inconclusive (a skip, no tests, an unbelievable report, a trust floor, a ratchet drop): **inconclusive**;
+7. else **pass**.
+
+| Status | Exit code |
+|---|---|
+| `pass` | 0 |
+| `fail` | 1 |
+| `inconclusive` | 2 |
+| `infra` | 3 |
+
+`reasons` names every build and suite that did not pass, with its status and why (at most 50, then a count).
+
+Not applied yet: flakes (a failed test that passes when rerun alone) and the ratchet's history come with the flake
+work, F2P/P2P with the baseline proof, the tamper guard later; until then `f2p`, `p2p` and `tamper` are `null` and
+`review` is `false`. There are no shards yet, so no merge check.
+
+### Files
+
+`testrun.test` writes three files into the run dir, `<base>/<run_id>/`, each written whole and renamed into place:
+
+| File | Holds |
+|---|---|
+| `verdict.json` | the record below, one JSON object |
+| `merged.junit.xml` | one `<testsuite>` per suite, one `<testcase classname="<suite>" name="<test id>">` per parsed test; a build or suite that did not pass and has no records of its own (timed out, not run, an unbelievable report) is one testcase `build:<name>` or `suite:<name>` under classname `testrun`, with an `<error>` or `<failure>`, so the file is never greener than the verdict. It reads back with `testrun.junit` and `tracker_file.parse_junit` |
+| `testlog.jsonl` | a `run` line, a `step` line per build and suite, a `test` line per test and a closing `verdict` line. Written when the run ends |
+
+A run stopped by the disk floor creates no run dir, and its verdict writes no files.
+
+**Evidence.** One row of kind `testrun.verdict` under the verdict's `run_id` (`lua/evidence.lua`): the record
+without the full test list, plus the first 20 failing tests and their count; `secret_ok` goes in as
+`env_admitted`, the admitted names alone, because the evidence module treats values under a secret-looking key as
+credentials. The evidence module redacts again on the way in.
+
+**Summary.** `info.summary` is what an agent sees: at most 40 lines of at most 200 bytes. The status, exit code
+and run id; suite and test counts and the sandbox; the reasons; the failing tests; one line counting whatever did not
+fit; the path to `verdict.json`.
+
+### Redaction
+
+Text from the run that the record keeps (the last 12 lines, at most 2 KiB, of each failing step's log as `tail`;
+test messages, at most 1 KiB each; reasons) goes through `lua/testrun/redact.lua` first, so it also reaches the
+evidence row and the summary scrubbed:
+
+- the values of the parent's variables whose names `lua/secretish.lua` calls secret, 6 bytes or longer, replaced
+  wherever they appear (the child never had them, but a test can read one from a file or print it from argv);
+- token shapes: `sk-`/`sk-ant-` keys, `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`/`github_pat_`, `AKIA`/`ASIA` key ids,
+  `xox?-` tokens, `AIza` keys, `glpat-` tokens, PEM private keys and `Bearer` tokens;
+- `NAME=value`, `NAME: value` and `"NAME": "value"` where `NAME` looks secret by the same patterns.
+
+Each is replaced by `[REDACTED]`. Over-matching is the intended failure. The step's own `test.log` and report stay
+as the tool wrote them, inside the run dir (mode 0700).
+
+### `verdict.json`, schema 1
+
+Types: `string`, `integer`, `boolean`, `object`, `array`, `enum:a,b` (a string from the set); `|null` allows null
+(written `\|null` inside the table, as Markdown tables need).
+The table between the markers is read by `tests/testrun_verdict.lua`, which checks that it matches
+`testrun.verdict.FIELDS` and validates every `verdict.json` the suite writes against it.
+
+<!-- verdict-schema-1 -->
+| Field | Type | Meaning |
+|---|---|---|
+| `schema` | `integer` | `1` |
+| `run_id` | `string` | the run's id, also the run dir's name and the evidence row's run |
+| `project` | `string\|null` | the manifest's `project` name |
+| `root` | `string` | the project root |
+| `sha` | `string\|null` | `HEAD` of the root, null when it is not a git work tree |
+| `dirty` | `boolean\|null` | the work tree had changes (tracked or untracked) |
+| `base_sha` | `string\|null` | the baseline commit for F2P/P2P; null until that is built |
+| `profile` | `string\|null` | the selected profile |
+| `mode` | `enum:loop,gate` | the run's mode |
+| `selection` | `object` | `labels` (the profile's), `suites` and `builds` (names in the plan) |
+| `seed` | `integer` | `TEST_RANDOM_SEED` |
+| `manifest_digest` | `string` | sha256 of the manifest source |
+| `manifest_source` | `enum:file,inline,inferred` | where the manifest came from: `boggart.tests.lua`, source text, or guessed |
+| `plan_digest` | `string` | the plan's digest |
+| `harness_digest` | `string\|null` | digest of the runner's own code; null until golden mode |
+| `harness` | `object` | `name`, `version` (Boggart's), `lua`, `golden` (false until golden mode) |
+| `sandbox` | `enum:none,best,required` | the confinement achieved: always `none` for now |
+| `network_enforced` | `boolean` | whether the network was cut off: always `false` for now |
+| `env_digest` | `string` | sha256 over the steps' `env_digest`s, in order |
+| `env_dropped` | `array` | `{ name, reason }` for every parent variable kept from a step, once per name and reason; names only |
+| `secret_ok` | `object` | secret-looking names admitted on purpose, name to reason |
+| `toolchain` | `object` | `os`, `lua` |
+| `cell` | `string` | the cell the run used (`os` or `os-tier`) |
+| `status` | `enum:pass,fail,inconclusive,infra` | the overall status |
+| `exit_code` | `integer` | 0, 1, 2 or 3, from `status` |
+| `reasons` | `array` | strings: why the run did not pass |
+| `counts` | `object` | `suites` (`pass`, `fail`, `inconclusive`, `infra`, by verdict) and `tests` (`pass`, `fail`, `skip`, `error`) |
+| `builds` | `array` | one step entry per build |
+| `suites` | `array` | one step entry per suite |
+| `tests` | `array` | one entry per parsed test |
+| `f2p` | `array\|null` | fail-to-pass results; null until the baseline proof is built |
+| `p2p` | `array\|null` | pass-to-pass results; null until then |
+| `tamper` | `object\|null` | the tamper guard's findings; null until it is built |
+| `review` | `boolean` | a human or judge must look before this counts; false for now |
+| `started` | `integer` | wall clock, Unix seconds, when the run started |
+| `ms` | `integer` | how long the run took |
+<!-- /verdict-schema-1 -->
+
+A step entry (`builds[]`, `suites[]`) has `name`, `kind` (`suite` or `build`), `adapter` (null for a build),
+`status` (`pass`, `fail`, `error`, `timeout`, `no_tests`, `skip`, `infra`, `not_run`), `verdict`, `rule`,
+`reasons`, `raw_status` (the scheduler's), `trust`, `trust_reasons`, `code` (null when it did not exit), `timed_out`,
+`ms`, `counts`, `expect`, `min_tests`, `dir`, `log`, `out_truncated`, `group_killed`, `env_digest` and, when it did
+not pass, `tail`. A test entry has `suite`, `id`, `status` (`pass`, `fail`, `skip`, `error`), `ms` and `message`.
+
+`env_digest` per step is the sha256 of the child's environment as sorted `NAME=value` lines, with the step's
+own dir written as `<step>` and `TEST_RANDOM_SEED` and `BOGGART_RUN_MARKER` left out: the same step in the same
+environment gives the same digest on every run. Values never leave the process.
+
+Fields are only ever added to schema 1; a change to a field's meaning or type is schema 2.
 
 ## Limits
 

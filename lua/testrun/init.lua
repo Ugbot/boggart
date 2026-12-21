@@ -1,14 +1,17 @@
 -- testrun -- Boggart's build and test runner (docs/testrun.md).
 --
 -- Built so far: the child environment (testrun.env), the manifest, running
--- a plan hermetically (testrun.sched) and reading each suite's result through
--- its adapter (testrun.adapters: exit, ctest, pytest, tap):
+-- a plan hermetically (testrun.sched), reading each suite's result through
+-- its adapter (testrun.adapters: exit, ctest, pytest, tap) and the verdict
+-- (testrun.verdict, testrun.report):
 --
 --   local testrun = require("testrun")
 --   local m, err, kind = testrun.load("/repo")        -- /repo/boggart.tests.lua
 --   local p, perr = testrun.plan(m, { profile = "quick" })
 --   for _, s in ipairs(p.suites) do ... end           -- ordered, with argv/trust
 --   local res = testrun.run(p, { jobs = 4 })          -- per-step status, trust, tests, logs
+--   local v, info = testrun.test(p, { jobs = 4 })     -- run + verdict + files + evidence
+--   os.exit(v.exit_code)                              -- 0 pass, 1 fail, 2 inconclusive, 3 infra
 --
 -- Loading runs the manifest as data only: see testrun.dsl and testrun.load.
 local load = require("testrun.load")
@@ -16,6 +19,8 @@ local dsl = require("testrun.dsl")
 local plan = require("testrun.plan")
 local sched = require("testrun.sched")
 local adapters = require("testrun.adapters")
+local verdict = require("testrun.verdict")
+local report = require("testrun.report")
 
 local M = {}
 
@@ -34,6 +39,42 @@ function M.plan(m, opts) return plan.make(m, opts) end
 -- Run a plan: builds, then suites, each in its own run dir with an environment
 -- built from scratch, a size-class timeout and spooled output (testrun.sched).
 function M.run(p, opts) return sched.run(p, opts) end
+
+-- The verdict for a finished run (testrun.verdict): schema 1 record with the
+-- overall status (pass, fail, inconclusive, infra) and its exit code.
+function M.verdict(p, res, opts) return verdict.make(p, res, opts) end
+
+-- Check a verdict record (or one decoded from verdict.json) against schema 1.
+M.validate = verdict.validate
+M.EXIT = verdict.EXIT
+
+-- test(plan, opts) -> verdict, info
+-- Runs the plan (testrun.run takes the same opts), makes the verdict, writes
+-- verdict.json, merged.junit.xml and testlog.jsonl into the run dir, appends
+-- one evidence row and builds the bounded summary.
+--   opts.evidence   false: no evidence row; true: always try; default: try
+--                   when a store is open (bog.db)
+--   opts.last_green, opts.sha, opts.dirty, opts.literals: see testrun.verdict
+-- info = { res, paths = {verdict, junit, jsonl} | nil, write_error, summary,
+--          evidence_id, evidence_error }
+function M.test(p, opts)
+  opts = opts or {}
+  local res = sched.run(p, opts)
+  local v = verdict.make(p, res, opts)
+  local info = { res = res }
+  info.paths, info.write_error = report.write(v, res.dir)
+  local want = opts.evidence
+  if want == nil then want = (bog and bog.db) ~= nil end
+  if want then
+    local okr, id, err = pcall(report.record, v)
+    if okr then info.evidence_id, info.evidence_error = id, err
+    else info.evidence_error = tostring(id) end
+  end
+  info.summary = report.summary(v, info.paths)
+  return v, info
+end
+
+M.report = report
 
 -- Size classes in seconds, and the timeout a step gets under a multiplier.
 M.SIZES = sched.SIZES

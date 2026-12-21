@@ -133,6 +133,9 @@ local function parent_env()
   return {}
 end
 
+-- parent() -> the parent's environment (testrun.redact reads secret values from it).
+M.parent = parent_env
+
 -- build(opts) -> env (name -> value), report
 --   opts.run        paths from mkrun (required)
 --   opts.allow      extra names to pass through from the parent

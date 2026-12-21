@@ -64,6 +64,7 @@ function M.source(src, opts)
     root = root,
     path = opts.path,
     source_digest = require("hash_c").sha256(src),
+    source_kind = opts.source_kind or (opts.path and "file" or "inline"),
     host = { os = host.os, shell_kind = host.shell_kind, path_sep = host.path_sep },
     project = state.project,
     decls = state.decls,

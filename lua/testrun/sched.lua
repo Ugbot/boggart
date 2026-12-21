@@ -120,6 +120,31 @@ local function blank_result(kind, step)
   return { name = step.name, kind = kind, status = "not_run", size = step.size, adapter = step.adapter }
 end
 
+-- env_digest(env, step_dir) -> sha256 over the child's sorted NAME=value
+-- lines, with the step's own dir written as <step> and the per-run names
+-- (TEST_RANDOM_SEED, BOGGART_RUN_MARKER) left out, so two runs of the same
+-- step in the same environment give the same digest. Values never leave the
+-- process; only the digest does.
+local DIGEST_SKIP = { TEST_RANDOM_SEED = true, BOGGART_RUN_MARKER = true }
+function M.env_digest(env, step_dir)
+  local names = {}
+  for k in pairs(env or {}) do if not DIGEST_SKIP[k] then names[#names + 1] = k end end
+  table.sort(names)
+  local lines = {}
+  for i, k in ipairs(names) do
+    local v = tostring(env[k])
+    if step_dir and step_dir ~= "" then
+      local a, b = v:find(step_dir, 1, true)
+      while a do
+        v = v:sub(1, a - 1) .. "<step>" .. v:sub(b + 1)
+        a, b = v:find(step_dir, a + 6, true)
+      end
+    end
+    lines[i] = k .. "=" .. v
+  end
+  return require("hash_c").sha256(table.concat(lines, "\n"))
+end
+
 -- ---- one step ------------------------------------------------------------------
 
 local function make_dirs(parent, name)
@@ -222,6 +247,8 @@ local function start_step(ctx, kind, step, parent)
   for _, n in ipairs(ctx.plan.project and ctx.plan.project.env_allow or {}) do allow[#allow + 1] = n end
   local env, report_env = tenv.build{ run = run, allow = allow, set = set, parent = ctx.parent_env }
   r.env_dropped = report_env.dropped
+  r.secret_ok = report_env.secret_ok
+  r.env_digest = M.env_digest(env, run.dir)
   table.sort(reserved)
   for _, k in ipairs(reserved) do r.env_dropped[#r.env_dropped + 1] = { name = k, reason = "reserved" } end
 
@@ -422,6 +449,7 @@ function M.run(plan, opts)
   opts = opts or {}
   assert(type(plan) == "table" and plan.suites and plan.builds, "testrun.run: not a plan")
   local t0 = now_ms()
+  local started = os.time()
   local mode = opts.mode or "loop"
   local base = opts.base
   if not base then
@@ -443,6 +471,7 @@ function M.run(plan, opts)
     schema = M.SCHEMA, run_id = ctx.run_id, cell = ctx.cell, mode = mode,
     jobs = math.max(1, math.floor(tonumber(opts.jobs) or 1)), seed = ctx.seed,
     disk_floor = opts.disk_floor or M.DISK_FLOOR, status = "ok", builds = {}, suites = {},
+    started = started,
   }
   for _, b in ipairs(plan.builds) do
     ctx.results.build[b.name] = blank_result("build", b); res.builds[#res.builds + 1] = ctx.results.build[b.name]
