@@ -1061,6 +1061,10 @@ foreach(suite ctxgraph_export ctxgraph_memory)
   add_test(NAME ${suite} COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/${suite} BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/${suite}.lua)
   set_tests_properties(${suite} PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
 endforeach()
+# BBENCH-30: /export and `boggart sessions export` (Markdown, JSON); runs a real
+# -p session and exports it from a shell, so it gets the binary's path.
+add_test(NAME session_export COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/session_export BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/session_export BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/session_export.lua)
+set_tests_properties(session_export PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
 add_test(NAME route_override COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/route_override BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/route_override BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/route_override.lua)
 set_tests_properties(route_override PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
 add_test(NAME effort_plumbing COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/effort_plumbing BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/effort_plumbing $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/effort_plumbing.lua)

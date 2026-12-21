@@ -146,6 +146,8 @@ M.commands = {
   { name = "harden",   help = "fold proven ladder decisions into code: /harden [on|off [site]] | /harden clear <site> | /harden obs <n>" },
   { name = "ladder",   help = "tier ladder sites: /ladder [on|off [site]] | /ladder threshold|sample <site> <0..1>" },
   { name = "fork",     help = "branch the active session into a new one seeded with its transcript" },
+  { name = "export",   help = "write this session to a file: /export [md|json] [path]",
+                       args = { "md", "json" } },
   { name = "turns",    help = "this thread's turns: n, checkpoint sha, messages" },
   { name = "image",    help = "send an image (png, jpeg, gif, webp; up to 5 MB) with a prompt: /image <path> [prompt]" },
   { name = "revert",   help = "files and conversation back to a turn: /revert [N] [force] [files]" },
@@ -199,7 +201,7 @@ M.aliases = { exit = "quit" }
 -- command can never be added and silently vanish from the help.
 M.GROUPS = {
   { title = "the conversation",
-    names = { "new", "clear", "compact", "cost", "usage", "copy", "speak", "imagine", "fork", "turns", "revert", "sessions", "resume", "project" } },
+    names = { "new", "clear", "compact", "cost", "usage", "copy", "export", "speak", "imagine", "fork", "turns", "revert", "sessions", "resume", "project" } },
   { title = "model and credentials",
     names = { "model", "models", "auth", "endpoint", "effort" } },
   { title = "what it may do",

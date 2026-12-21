@@ -1005,6 +1005,10 @@ local function handle_command(line)
       io.write(string.format("forked to session %s (%d message%s) -- resume it with /resume %s\n",
         tostring(new_id), #sess.messages, #sess.messages == 1 and "" or "s", tostring(new_id)))
     end
+  elseif cmd == "export" then
+    -- /export [md|json] [path] (lua/sessexport.lua, BBENCH-30): the open
+    -- session as a file; `boggart sessions export` does the same from a shell.
+    io.write(require("sessexport").command(rest, bog.active_session and bog.active_session() or bog.session), "\n")
   elseif cmd == "until" or cmd == "react" then
     -- /until <task>                    -- run until the model judges it done
     -- /until <shell-check> :: <task>   -- run until the shell command exits 0
@@ -1647,12 +1651,12 @@ bog.first_run = (bog.store.state and bog.store.state.first_run) or false
 -- The welcome, on a new install only: store.state.first_run is true
 -- exactly when this start created the database. Not in eval (tests) or
 -- embedded (the studio draws its own), nor for the scripted subcommands
--- (tracker, models): a CI runner is ALWAYS a new install, and "point it at a
+-- (tracker, models, sessions): a CI runner is ALWAYS a new install, and "point it at a
 -- model" in every job log is noise. On stderr so a piped one-shot run still
 -- emits only the model's answer on stdout.
 if bog.store.state and bog.store.state.first_run
    and bog.mode ~= "eval" and bog.mode ~= "embedded"
-   and bog.mode ~= "tracker" and bog.mode ~= "test" and bog.mode ~= "story" and bog.mode ~= "models" and bog.mode ~= "bmux"
+   and bog.mode ~= "tracker" and bog.mode ~= "test" and bog.mode ~= "story" and bog.mode ~= "models" and bog.mode ~= "sessions" and bog.mode ~= "bmux"
    and bog.mode ~= "thread" and bog.mode ~= "mcp" and bog.mode ~= "connect" and bog.mode ~= "acp"
    and bog.mode ~= "servetokens" and bog.mode ~= "service" and bog.mode ~= "mcpconfig"
    and bog.mode ~= "extension" then
@@ -2032,6 +2036,15 @@ elseif bog.mode == "story" then
   if not okc then out, code = "story: the story module failed to load: " .. tostring(out), 1 end
   io.write(out or "", "\n")
   io.stdout:flush()
+  os.exit(code or 0)
+elseif bog.mode == "sessions" then
+  -- `boggart sessions [list | export ...]` (lua/sessexport.lua, BBENCH-30).
+  -- Exit 1 on an error, 2 on a usage error.
+  local okc, out, code = pcall(function() return require("sessexport").cli(boggart.args or {}) end)
+  if not okc then out, code = "sessions: " .. tostring(out), 1 end
+  local w = (code or 0) == 0 and io.stdout or io.stderr
+  w:write(out or "", (out or ""):sub(-1) == "\n" and "" or "\n")
+  w:flush()
   os.exit(code or 0)
 elseif bog.mode == "models" then
   -- `boggart models ...` -- the catalog, from the command line. The store is

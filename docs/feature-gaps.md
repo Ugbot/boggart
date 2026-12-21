@@ -101,7 +101,7 @@ Legend: ✅ have · ◐ partial · ❌ absent · — not applicable.
 | **Web search / fetch** | ✅ `web_fetch` (text, links, private-address guard) + `web_search` (Brave / SearXNG / any JSON API, `/websearch`) | ✅ | ✅ | ✅ | ◐ | ✅ + MCP search |
 | Image input / display | ❌ | ✅ in-terminal | ✅ | ◐ | ◐ | ✅ |
 | Voice input | ✅ opt-in (whisper) | ❌ | ❌ | ❌ | ❌ | ◐ |
-| Session export | ❌ | ✅ md/jsonl/html | ✅ | ✅ + share links | ✅ JSONL | ✅ API |
+| Session export | ✅ md/json (`/export`, `boggart sessions export`) | ✅ md/jsonl/html | ✅ | ✅ + share links | ✅ JSONL | ✅ API |
 | Mid-turn steering | ◐ Ctrl-C / pause / kill | ✅ inject mid-stream | ✅ | ✅ | ✅ | ✅ |
 | Checkpoints / undo | ✅ `refs/boggart/` git refs | ✅ worktrees | ◐ | ✅ undo/redo | ✅ branching sessions | ✅ machine snapshots |
 | Provider matrix | ✅ anthropic / openai / responses wires + presets | ✅ any OpenAI-compatible | ✅ adapters on `ctx.llm` | ✅ best-in-class | ✅ 30+ | — |

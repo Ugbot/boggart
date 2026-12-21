@@ -212,6 +212,9 @@ static void configure(lua_State *L, int argc, char **argv) {
      * boggart.args, because what those words MEAN is lua/catalog.lua's
      * business, not this parser's. */
     else if (strcmp(argv[i], "models") == 0) { mode = "models"; consumed = ++i; }
+    /* `boggart sessions [list | export [id] ...]` -- stored sessions from a
+     * shell (lua/sessexport.lua, BBENCH-30). Its --format/--out are the verb's. */
+    else if (strcmp(argv[i], "sessions") == 0) { mode = "sessions"; consumed = ++i; i = argc; }
     /* `boggart tracker ...` -- the built-in tracker from a shell or CI job
      * (lua/tracker_cli.lua). Like models, the words after it are Lua's. */
     else if (strcmp(argv[i], "tracker") == 0) { mode = "tracker"; consumed = ++i; }
@@ -431,6 +434,7 @@ static void print_core_help(void) {
         "  boggart bmux --socket PATH  attach the Bmux terminal workspace\n"
         "  boggart ctl [args]         native BMUX shell control (`ctl --help`)\n"
         "  boggart models [cmd]       the model catalog: list, import, export, refresh\n"
+        "  boggart sessions [cmd]     stored sessions: list, export [id] [--format md|json] [--out f]\n"
         "  boggart tracker [args]     the built-in tracker (for scripts and CI; `tracker help`)\n"
         "  boggart test [args]        run boggart.tests.lua; exit 0 pass, 1 fail, 2 inconclusive, 3 infra\n"
         "  boggart story [args]       the story layer: books, chapters, style checks (`story help`)\n"
