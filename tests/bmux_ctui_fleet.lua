@@ -46,10 +46,18 @@ local function start()
     env={'HOME='..dir..'/home','BOGGART_HOME='..dir..'/home/.boggart'}})
   await(function()return screen():find('Bmux |',1,true)and screen():find('live',1,true)end)
 end
+-- A prompt editor closes when the tui gets the command's reply. The next Esc
+-- closes the editor if it is still open, or Fleet if it is not, so a test must
+-- see it closed before sending one. The draw lags the state, never leads it,
+-- so a closed editor on screen means it is closed (BMUX-28 paces draws).
+local function editor_closed()
+  await(function()local s=screen();return s:find('Bmux | Fleet',1,true)and not s:find('Prompt ',1,true)end,
+    'prompt editor closes on its reply')
+end
 local function prompt(text)
   open_fleet();await(function()return screen():find('p Send prompt',1,true)end)
   write('p');await(function()return screen():find('Prompt ',1,true)end)
-  paste(text);write('\r')
+  paste(text);write('\r');editor_closed()
 end
 local function detach()
   prefix('q');await(function()local p=child:process_state();return p.exited and p.eof end)
@@ -105,7 +113,7 @@ local ok,why=xpcall(function()
   open_fleet();write('p');await(function()return screen():find('Prompt Fixture',1,true)end)
   paste('é👩‍💻🇬🇧');write('\27[D')
   await(function()return screen():find('> é👩‍💻🇬🇧',1,true)end,'caret preserves the complete flag under it')
-  write('\27[C\127\r')
+  write('\27[C\127\r');editor_closed()
   await(function()return fleet:find(id).state=='idle'and fleet:find(id).control_result and fleet:find(id).control_result.id~='none'end)
   esc();await(function()return screen():find('FIXTURE_ANSWER:é👩‍💻',1,true)end,'backspace removes one complete flag grapheme')
   prefix('c');await(function()return screen():find('[controlling]',1,true)end)
@@ -113,7 +121,6 @@ local ok,why=xpcall(function()
   prompt('must not overwrite')
   await(function()return screen():find('human input',1,true)or screen():find('draft',1,true)end)
   assert(fleet:find(id).draft_bytes==11)
-  esc();await(function()return screen():find('Bmux | Fleet',1,true)end)
   paste('MODAL_MUST_NOT_TYPE\r');esc()
   await(function()return screen():find('[controlling]',1,true)end)
   assert(fleet:find(id).draft_bytes==11,'Fleet and editor paste never reaches controlled terminal')
