@@ -756,9 +756,10 @@ end
 -- ---- what a bash command reaches (BMUX-243) --------------------------------
 --
 -- An "always" for bash is the person saying "stop asking about commands in
--- this workspace". It is never a grant to write anywhere else, and Boggart
--- has no jail to hold a command inside the workspace, so the boundary is
--- checked on the command's text: under an "always" a command still asks
+-- this workspace". It is never a grant to write anywhere else. The OS jail
+-- (lua/jail.lua, docs/sandbox.md) holds a command inside the workspace only
+-- when it is on (by default, unattended runs where the OS has one), so the
+-- boundary is also checked on the command's text: under an "always" a command still asks
 -- when any word in it names a path outside the workspace (absolute, '~',
 -- '../', or a name that is a link pointing out), when it changes directory out
 -- or to somewhere the text does not say (a bare `cd`, `cd -`), or when it
@@ -766,8 +767,9 @@ end
 -- backticks), since the text alone cannot say where that lands. A command
 -- with none of those (`make test`, `echo x > out.txt`, `git status`) runs
 -- under the always. This is a check on what the command names, not a
--- sandbox: a program it starts can still open what it likes, which is the
--- reason a narrow "always" is the most bash ever gets without a rule.
+-- sandbox: without the jail a program it starts can still open what it
+-- likes, which is the reason a narrow "always" is the most bash ever gets
+-- without a rule.
 M.BASH_DEVICES = { ["/dev/null"] = true, ["/dev/stdout"] = true, ["/dev/stderr"] = true,
                    ["/dev/stdin"] = true, ["/dev/tty"] = true }
 

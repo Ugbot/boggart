@@ -1,0 +1,117 @@
+# The subprocess jail
+
+The permission layer (`lua/perm.lua`, [approvals.md](approvals.md)) decides
+whether a command may run by reading its text. It cannot see what the program
+does once it starts: a build, a script or `python -c` can open whatever it
+likes. The jail is the other half. The commands the model asks for run inside
+an OS sandbox that holds their writes to the workspace and their network to
+what the policy says, in the kernel, whatever the text said.
+
+## What runs in it
+
+- the `bash` tool
+- `sys.exec` called by model-written Lua (a `define_tool` body, a skill's
+  `provides` code)
+
+Nothing else. `proc.run` and the global `sys.exec` are also how trusted
+internals start programs (git probes, the test runner, MCP stdio servers),
+and those keep the agent's reach. The wrap is applied by those two runners,
+never inside `lua/proc.lua`.
+
+## Modes
+
+| mode | writable |
+|---|---|
+| `off` | everything the user can write (the behaviour before the jail) |
+| `workspace-write` | the workspace, its linked-worktree git metadata, the temp dirs, `/dev/null` and the tty |
+| `read-only` | nothing but `/dev/null` and the tty |
+
+The workspace is the directory `bash` starts in: a thread's worktree, else the
+project root, else the current directory. For a linked git worktree the
+worktree's own git dir and the main repository's `objects`, `refs`, `logs` and
+`packed-refs` are writable too, so a commit works; that repository's `hooks`
+and `config` are not, since a hook written there would later run outside the
+jail. The temp dirs are `$TMPDIR`, `/tmp` and, on macOS, the per-user temp and
+cache dirs compilers keep their caches in. `BOGGART_SANDBOX_WRITE` adds more
+(`:`-separated).
+
+In every mode but `off`, the credential files `perm.SECRETS` names (`.env`,
+`.ssh/`, `.aws/credentials`, `.netrc`, private keys) cannot be read or written.
+
+Network (`--sandbox-network`, `BOGGART_SANDBOX_NETWORK`):
+
+| policy | IP traffic |
+|---|---|
+| `loopback` (default) | localhost only |
+| `deny` | none |
+| `allow` | any |
+
+Unix-domain sockets are not network here: they are files, and the write rules
+decide which can be created.
+
+## Choosing the mode
+
+Highest first:
+
+1. `jail.set{ mode =, network =, write_roots = }` from a front end
+2. `--sandbox <mode>` and `--sandbox-network <policy>` on the command line
+3. `BOGGART_SANDBOX`, `BOGGART_SANDBOX_NETWORK`
+4. the default: `workspace-write` + `loopback` for unattended runs (`serve`,
+   `-p`, `--headless`) where the build has a jail backend; `off` for
+   interactive sessions and everywhere there is no backend
+
+`--sandbox off` (or `BOGGART_SANDBOX=off`) is the opt-out. A mode other than
+`off` asked for explicitly on a platform with no backend is refused: the
+command does not run, and the tool error says why. It is never quietly run
+unsandboxed.
+
+When the jail refuses something, the program sees `EPERM` ("Operation not
+permitted"), and the tool result is a `permission_error` that starts
+`sandbox (<mode>, network <policy>) refused an operation`, so the model knows
+it was the sandbox and not the command.
+
+## `boggart jail`
+
+The mechanism is a subcommand of the one binary (`src/ljail.c`):
+
+    boggart jail --profile '<json>' [--print] -- program [args...]
+
+It applies the sandbox to itself and execs the program, so the policy binds
+the program and everything it starts, and not the agent process. The profile:
+
+| field | value | default |
+|---|---|---|
+| `write_roots` | absolute paths | none |
+| `tmp` | `true`/`false`: also the temp and cache dirs | `true` |
+| `read_deny` | globs (`**`, `*`, `?`, `~/`): no read or write | none |
+| `network` | `allow` \| `loopback` \| `deny` | `deny` |
+| `env_allow` | variable names: the program's whole environment | all of ours |
+| `fallback` | `refuse` \| `none`: what to do with no backend | `refuse` |
+
+Exit codes: 2 for a bad invocation or profile (an unknown field is
+`jail: unknown profile field '<name>'`: a typo in a policy must not become a
+weaker policy), 125 when no sandbox could be applied, 127 when the program
+could not start. In each case nothing ran. Otherwise the exit code is the
+program's. `--print` shows the generated policy.
+
+## Platforms
+
+| OS | backend | `sys.caps().jail` |
+|---|---|---|
+| macOS | Seatbelt (`sandbox_init` with a generated SBPL profile) | `"seatbelt"` |
+| Linux | none yet (Landlock is next) | absent |
+| Windows | none | absent |
+
+The Seatbelt profile starts from `allow default` and takes away writes,
+secret reads and IP networking. A `deny default` profile would have to list
+every service, sysctl and framework a shell and a compiler touch, and the
+first one it missed would be a build failing for no visible reason. The jail
+is about keeping a command's effects inside the workspace, which is about
+writes and the network.
+
+## Not covered yet
+
+- Linux (Landlock + seccomp) and Windows backends.
+- MCP stdio servers, spawned foreign agents and Fleet children are not
+  jailed: they are started by trusted code through `proc`.
+- A per-session or per-thread mode (today the mode is per process).

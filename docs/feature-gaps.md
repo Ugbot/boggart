@@ -121,7 +121,7 @@ Legend: ✅ have · ◐ partial · ❌ absent · — not applicable.
 | Secret-file guard (`.env` denied by default) | ◐ `getenv` refuses secret-ish names | ◐ | ✅ | ✅ | ✅ |
 | **Doom-loop guard** (same call 3×) | ❌ | ❌ | ❌ | ✅ | ◐ |
 | In-VM capability boundary for agent-written code | ✅ **unique** | ❌ | ❌ (plugins are full Node) | ❌ | — |
-| **OS sandbox for the subprocess tier** | ❌ standing item | ◐ | ✅ sandbox plugin | ◐ | ✅ VM per session |
+| **OS sandbox for the subprocess tier** | ◐ Seatbelt jail for bash + `sys.exec` on macOS ([sandbox.md](sandbox.md)); Linux next | ◐ | ✅ sandbox plugin | ◐ | ✅ VM per session |
 | Network policy per session | ❌ | ◐ | ✅ | ◐ | ✅ |
 
 ### C. Multi-agent and autonomy
@@ -184,7 +184,7 @@ honest proxy for cost: Lua is a session, C is a project.
 | ~~8~~ | ~~ACP endpoint~~ — **shipped** (`boggart acp`, lua/acp.lua, docs/acp.md: sessions are threads) | dsh, 25+ agents | Lua over C stdio | done |
 | 9 | **MCP serve** — expose boggart's tools to other agents | Qwen, dsh, OpenCode | C (`lmcp.c` has the machinery) | M |
 | ~~10~~ | ~~Triggers + daemon~~ — **shipped** (`lua/triggers.lua`: interval/clock/event + webhooks through the C listener) | Qwen channels, Devin automations | C + Lua | done |
-| 11 | **Subprocess jail** — Landlock/seccomp/Seatbelt around `sys.exec` and MCP stdio | Codex, dsh, Devin | C | L |
+| 11 | **Subprocess jail** — Landlock/seccomp/Seatbelt around `sys.exec` and MCP stdio (◐ macOS Seatbelt for bash + generated `sys.exec` shipped, [sandbox.md](sandbox.md); Linux and MCP stdio open) | Codex, dsh, Devin | C | L |
 | 12 | **Durable waitpoints + idempotency keys** (suspend to journal, resume on token) | Trigger.dev; Devin ◐ | Lua on the journal | M |
 | 13 | **Profiles / packs** — a named, shareable composition of skills + tools + policy + model | dsh bundles, pi Packages | Lua + a manifest | M |
 | ~~14~~ | ~~Multi-hunk atomic patch~~ — **shipped** (`lua/patch.lua`: `multi_edit`, `apply_patch`; every hunk checked before any write, judged per path as an edit) | Codex, Qwen, OpenCode | Lua | done |

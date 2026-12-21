@@ -296,6 +296,11 @@ static void configure(lua_State *L, int argc, char **argv) {
       lua_pushstring(L, argv[i + 1]);
       lua_rawset(L, -3);
       i++;
+    } else if ((strcmp(a, "--sandbox") == 0 || strcmp(a, "--sandbox-network") == 0) && i + 1 < argc) {
+      /* The OS jail for bash and sys.exec: raw words on boggart.sandbox /
+       * .sandbox_network; lua/jail.lua says which are valid. */
+      lua_pushstring(L, argv[++i]);
+      lua_setfield(L, -2, strcmp(a, "--sandbox") == 0 ? "sandbox" : "sandbox_network");
     } else if (strcmp(a, "--output-format") == 0 && i + 1 < argc) {
       /* text | json | stream-json for -p / --headless (BTEAM-56). C passes
        * the word on; lua/turnevents.lua decides whether it is one. */
@@ -457,6 +462,10 @@ static void print_core_help(void) {
         "      --max-output <n>       longest reply in tokens (default: the model's, else 16000)\n"
         "      --memory <tier>        compaction memory: summary (default) | local (graph in the\n"
         "                             local store) | <name> (a graph backend an extension installs)\n"
+        "      --sandbox <mode>       OS jail for bash and sys.exec: off | workspace-write |\n"
+        "                             read-only (default: workspace-write for serve, -p and\n"
+        "                             --headless where the OS has a jail, else off)\n"
+        "      --sandbox-network <p>  jailed commands' network: loopback (default) | deny | allow\n"
         "      --resume [id]          resume a saved session\n"
         "      --eval <file.lua>      run a Lua file in the harness\n"
         "      --tui                  full-screen UI (chat cTUI; swarm dashboard with swarm)\n"
@@ -493,6 +502,10 @@ static void print_core_help(void) {
         "                             | manual | chat (default smart; the mode saved\n"
         "                             by the TUI is not used)\n"
         "  BOGGART_SKILL_TRUST        full: model-written skill code runs unsandboxed\n"
+        "  BOGGART_SANDBOX            off | workspace-write | read-only: OS jail for bash\n"
+        "                             and sys.exec (as --sandbox; docs/sandbox.md)\n"
+        "  BOGGART_SANDBOX_NETWORK    allow | loopback | deny (as --sandbox-network)\n"
+        "  BOGGART_SANDBOX_WRITE      extra writable dirs, ':'-separated\n"
         " the fleet\n"
         "  BOGGART_MAX_AGENTS         fan-out cap (default 16)\n"
         "  BOGGART_AUTO_DISPATCH      1: route matching requests to a specialist\n"

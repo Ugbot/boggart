@@ -141,7 +141,8 @@ two of which mostly exist:
 
 1. **The C capability boundary** (already the design): generated Lua reaches the
    world only through C capabilities with policy attached. No ambient authority.
-2. **The subprocess jail** (the one real hole): Seatbelt on macOS, Landlock +
+2. **The subprocess jail** (the one real hole): Seatbelt on macOS (shipped for
+   bash and generated `sys.exec`, [sandbox.md](sandbox.md)), Landlock +
    seccomp on Linux, wrapping `proc.run` and MCP-stdio — the *only* tier that
    leaves the boundary into native land. Small and sharp, not a general jail.
 3. **The approval gate, generalized**: the studio gates file writes today;

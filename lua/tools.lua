@@ -371,11 +371,20 @@ local function tool_bash(a)
     cmd = "cd " .. string.format("%q", root) .. " && " .. cmd
   end
   local spec, flush = M.bash_spec(M.mark_agent_shell(cmd), timeout)
-  local r = require("proc").run(spec, timeout)
+  -- The OS jail (lua/jail.lua): the text check in perm.lua cannot see what a
+  -- program does once it starts; the jail holds it to the workspace.
+  -- the table form takes its timeout from the spec, not the second argument
+  if type(spec) == "string" then spec = { cmd = spec, timeout_s = timeout } end
+  local jspec, jail_info = require("jail").wrap(spec, root or sys.cwd())
+  if not jspec then return M.err(M.ERR.permission, "%s", jail_info) end
+  local r = require("proc").run(jspec, timeout)
   flush()
   local out = r.out or ""
   local shaped = util.shape_result(out, { max_bytes = 6000, head_lines = 100 })
   local status = string.format("[exit=%d%s]", r.code, r.timed_out and " TIMED OUT" or "")
+  if jail_info and r.code ~= 0 and require("jail").denied(out) then
+    return M.err(M.ERR.permission, "%s\n%s\n%s", require("jail").explain(jail_info), status, shaped)
+  end
   if shaped == "" then return status .. " (no output)" end
   return status .. "\n" .. shaped
 end
@@ -616,12 +625,23 @@ end
 
 -- Every effectful compatibility primitive is admitted as its own capability.
 -- This is an application boundary; trusted installed Lua/native code is privileged.
-local primitive_runners = { ["sys.read"]=util.read_file, ["sys.write"]=util.write_file,
-  -- a generated tool's shell is the model's shell too: mark it as bash does
-  ["sys.exec"]=function(cmd, ...)
-    if type(cmd) == "string" then cmd = M.mark_agent_shell(cmd) end
-    return sys.exec(cmd, ...)
-  end }
+local primitive_runners = { ["sys.read"]=util.read_file, ["sys.write"]=util.write_file }
+-- Generated code's sys.exec is the model's shell too: it is marked as bash's
+-- is, and runs in the same OS jail (lua/jail.lua). The global sys.exec stays
+-- unjailed: trusted internals use it. A refusal is a raised error, as
+-- sys.exec's other failures are to generated code.
+primitive_runners["sys.exec"] = function(cmd, timeout_sec)
+  if type(cmd) == "string" then cmd = M.mark_agent_shell(cmd) end
+  local spec, info = require("jail").wrap(type(cmd) == "string" and { cmd = cmd, timeout_s = timeout_sec } or cmd,
+    M.bash_dir() or sys.cwd())
+  if not spec then error(info, 0) end
+  local r = require("proc").run(spec, timeout_sec)
+  if info and r.code ~= 0 and require("jail").denied(r.out) then
+    r.out = (r.out or "") .. "\n" .. require("jail").explain(info) .. "\n"
+    r.sandbox_denied = true
+  end
+  return r
+end
 local primitive_effects={read="read",write="write",listdir="read",stat="read",glob="read",cwd="pure",home="pure",tmpdir="pure",pid="pure",re_find="pure",re_gsub="pure",width="pure",wtake="pure"}
 -- A path realpath cannot resolve may still name a symlink: a dangling link
 -- (its target missing) is lstat-able, and opening it for write creates the

@@ -182,6 +182,37 @@ do
   sc.stop()
 end
 
+-- ---- an unattended bash call is held to the workspace by the OS jail (BSWARM-34) --
+-- -p jails bash by default where the OS has a jail. The scenarios live under
+-- BOGGART_HOME, not the temp dir (writable inside the jail), and
+-- GIT_CEILING_DIRECTORIES keeps the source checkout around the build tree
+-- from becoming the workspace.
+if sys.caps().jail then
+  local saved_root = root
+  root = (os.getenv("BOGGART_HOME") or cwd) .. "/jail-scenarios-" .. tostring(sys.pid())
+  sys.mkdir_p(root)
+  local ESCAPE = { { tool_use = { id = "toolu_j1", name = "bash", input = { command = "echo x > ../escape" } } },
+                   { text = "tried" } }
+  local sc = scenario(ESCAPE)
+  local envs = "BOGGART_HEADLESS_POLICY=allow GIT_CEILING_DIRECTORIES=" .. sc.dir
+  local out, code = oneshot(sc, envs, "write outside")
+  eq(code, 0, "jail: the -p run finishes [" .. oneline(out) .. "]")
+  eq(sys.stat(sc.dir .. "/escape"), nil, "jail: the write outside the workspace did not land")
+  local res = tool_result(sc.requests()[2], "toolu_j1")
+  ck(res ~= nil and res:find("sandbox", 1, true) ~= nil,
+     "jail: the model's tool result names the sandbox (" .. oneline(res) .. ")")
+  sc.stop()
+  -- the opt-out
+  sc = scenario(ESCAPE)
+  envs = "BOGGART_HEADLESS_POLICY=allow BOGGART_SANDBOX=off GIT_CEILING_DIRECTORIES=" .. sc.dir
+  out, code = oneshot(sc, envs, "write outside")
+  eq(code, 0, "jail off: the -p run finishes [" .. oneline(out) .. "]")
+  eq(sys.stat(sc.dir .. "/escape"), "file", "jail off: BOGGART_SANDBOX=off lets the write land")
+  sc.stop()
+  sys.rmtree(root)
+  root = saved_root
+end
+
 -- ---- a killed turn leaves its transcript ------------------------------------------
 do
   -- The model calls bash, then never answers the next request. The run is

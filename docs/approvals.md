@@ -65,8 +65,9 @@ came from:
   whatever `always` grants are held. Only a path rule in `permissions.lua`
   can allow one. The ask's `summary` and `diff.target` name where such a
   write lands.
-- **bash** (BMUX-243). There is no sandbox around a command, so what `always`
-  covers is judged on the command's text. Under an `always` for `bash` a
+- **bash** (BMUX-243). What `always` covers is judged on the command's text,
+  since the OS jail ([sandbox.md](sandbox.md)) is off in an interactive
+  session unless asked for. Under an `always` for `bash` a
   command runs unasked only when every word in it resolves inside the
   workspace: relative names, paths below the workspace, absolute paths inside
   it, and the devices `/dev/null`, `/dev/stdout`, `/dev/stderr`, `/dev/stdin`,
@@ -130,9 +131,9 @@ came from:
 
   For a thread turn the workspace is the thread's worktree; for any other
   job it is the serve's directory, the project's roots and the directory
-  `bash` starts in. This is a check on what the command names, not a jail: a
-  program the command starts (a build, a script) can still open what it
-  likes. That is why a command needs an `always` for every new tool it
+  `bash` starts in. This is a check on what the command names, not a jail:
+  unless `--sandbox` puts it in one ([sandbox.md](sandbox.md)), a program the
+  command starts (a build, a script) can still open what it likes. That is why a command needs an `always` for every new tool it
   reaches for, and why `auto` mode, which never asks, is a separate choice.
   A `bash` rule in `permissions.lua` (`["git *"] = "allow"`) names its
   commands and is applied as written.

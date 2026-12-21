@@ -1,0 +1,157 @@
+-- tests/exec_jail.lua -- the bash tool and generated code's sys.exec run in the
+-- OS jail (lua/jail.lua over src/ljail.c, BSWARM-34).
+--
+--   * workspace-write: a write inside the workspace lands; `echo x > ../escape`
+--     is a tool error naming the sandbox and leaves no file -- for bash and for
+--     sys.exec in a generated tool alike
+--   * off: the same escape works, as it always did
+--   * trusted internals (proc.run, the global sys.exec, git probes) are never
+--     wrapped, whatever the mode
+--   * a bad setting is refused before anything runs; the defaults follow the
+--     run mode
+--
+-- Skips (77) where this build has no jail backend, or the OS refuses to apply
+-- one here.
+local jail = require("jail")
+local tools = require("tools")
+local invoke = require("invoke")
+
+-- The permission gate is not what is under test: every call runs as an
+-- auto-mode session would, so only the jail stands between it and the disk.
+local auto = invoke.context({ state = { mode = "auto", guards = false }, approve = function() return true end })
+local raw_run = tools.run
+-- Run on a coroutine, as the scheduler runs a turn: generated code's sys.exec
+-- yields "proc" while its child runs, which off a coroutine is an error.
+local function run(name, args)
+  local out
+  local co = coroutine.create(function()
+    invoke.with_context(auto, function() out = raw_run(name, args) end)
+  end)
+  local ok, what, h = coroutine.resume(co)
+  while ok and coroutine.status(co) ~= "dead" do
+    if what == "proc" and type(h) == "table" and h.poll then h:poll() end
+    ok, what, h = coroutine.resume(co)
+  end
+  if not ok then error(what) end
+  return out
+end
+
+local fails, passes = 0, 0
+local function ck(ok, msg)
+  if ok then passes = passes + 1 else fails = fails + 1; io.write("  FAIL: ", msg, "\n") end
+end
+local function oneline(s) return (tostring(s or ""):gsub("\n", " | "):sub(1, 300)) end
+
+-- ---- settings, on any platform -----------------------------------------------
+do
+  local saved_mode = bog.mode
+  jail.set(nil)
+  bog.mode = "repl"
+  local s = assert(jail.settings())
+  ck(s.mode == "off", "an interactive run defaults to off (got " .. tostring(s.mode) .. ")")
+  bog.mode = "oneshot"
+  s = assert(jail.settings())
+  ck(s.mode == (jail.backend() and "workspace-write" or "off"),
+     "-p defaults to workspace-write where there is a backend, else off (got " .. s.mode .. ")")
+  ck(s.network == "loopback", "the default network policy is loopback")
+  bog.mode = saved_mode
+  jail.set({ mode = "wide-open" })
+  local bad, why = jail.settings()
+  ck(bad == nil and tostring(why):find("sandbox", 1, true), "an unknown mode is refused, naming the sandbox")
+  jail.set({ mode = "workspace-write", network = "sometimes" })
+  bad, why = jail.settings()
+  ck(bad == nil and tostring(why):find("network", 1, true), "an unknown network policy is refused")
+  jail.set({ mode = "off" })
+  local spec, info = jail.wrap("echo hi", "/x")
+  ck(spec == "echo hi" and info == nil, "off: the spec comes back untouched")
+  jail.set(nil)
+end
+
+if not jail.backend() then
+  -- what an explicit request does where there is no jail: refuse, never run bare
+  jail.set({ mode = "workspace-write" })
+  local spec, why = jail.wrap("echo hi", sys.cwd())
+  ck(spec == nil and tostring(why):find("no jail backend", 1, true), "no backend: an explicit mode is refused")
+  jail.set(nil)
+  io.write(string.format("exec_jail: %d passed, %d failed; the jailed runs skipped (no backend)\n", passes, fails))
+  os.exit(fails == 0 and 77 or 1)
+end
+
+local base = (os.getenv("BOGGART_HOME") or sys.cwd()) .. "/exec-jail-" .. tostring(sys.pid())
+local work = base .. "/work"
+sys.rmtree(base)
+sys.mkdir_p(work)
+local real_bash_dir = tools.bash_dir
+tools.bash_dir = function() return work end
+
+-- Can the OS apply one here at all?
+jail.set({ mode = "workspace-write", network = "deny" })
+local probe = run("bash", { command = "true" })
+if tostring(probe):find("sandbox could not be applied", 1, true) then
+  io.write("exec_jail: skipped (the OS refused to apply a sandbox here: ", oneline(probe), ")\n")
+  tools.bash_dir = real_bash_dir
+  sys.rmtree(base)
+  os.exit(77)
+end
+
+-- ---- bash -------------------------------------------------------------------
+local r = run("bash", { command = "echo in > inside.txt && echo done" })
+ck(tostring(r):find("[exit=0]", 1, true) and sys.stat(work .. "/inside.txt") == "file",
+   "workspace-write: bash writes inside the workspace [" .. oneline(r) .. "]")
+r = run("bash", { command = "echo x > ../escape" })
+ck(tostring(r):find("sandbox", 1, true) and tostring(r):find("Tool error", 1, true),
+   "workspace-write: an escape is a tool error naming the sandbox [" .. oneline(r) .. "]")
+ck(sys.stat(base .. "/escape") == nil, "workspace-write: the escaped file is absent")
+
+-- the call's timeout still holds a jailed command
+local t0 = os.time()
+r = run("bash", { command = "sleep 20", timeout_sec = 1 })
+ck(tostring(r):find("TIMED OUT", 1, true) and os.time() - t0 < 10,
+   "a jailed command still times out [" .. oneline(r) .. "]")
+
+-- read-only: not even the workspace
+jail.set({ mode = "read-only", network = "deny" })
+r = run("bash", { command = "echo x > ro.txt" })
+ck(tostring(r):find("sandbox (read-only", 1, true) and sys.stat(work .. "/ro.txt") == nil,
+   "read-only: a write in the workspace is refused [" .. oneline(r) .. "]")
+r = run("bash", { command = "cat inside.txt" })
+ck(tostring(r):find("in", 1, true) and tostring(r):find("[exit=0]", 1, true), "read-only: reads still work")
+
+-- ---- sys.exec in a generated tool --------------------------------------------
+jail.set({ mode = "workspace-write", network = "deny" })
+local def = tools.registry.define_tool.run({ name = "jail_exec_probe", description = "probe",
+  scope = "session", input_schema = { type = "object", properties = { command = { type = "string" } } },
+  lua = "local r = sys.exec(args.command) return tostring(r.code) .. '|' .. tostring(r.out)" })
+ck(tostring(def):find("Defined tool", 1, true), "the probe tool is defined [" .. oneline(def) .. "]")
+-- generated code's sys.exec runs where the process is, so name the paths
+r = run("jail_exec_probe", { command = "echo in > " .. work .. "/gen-inside.txt" })
+ck(tostring(r):match("^0|") and sys.stat(work .. "/gen-inside.txt") == "file",
+   "sys.exec: a write inside the workspace lands [" .. oneline(r) .. "]")
+r = run("jail_exec_probe", { command = "echo x > " .. base .. "/gen-escape" })
+ck(not tostring(r):match("^0|") and tostring(r):find("sandbox", 1, true),
+   "sys.exec: an escape fails and names the sandbox [" .. oneline(r) .. "]")
+ck(sys.stat(base .. "/gen-escape") == nil, "sys.exec: the escaped file is absent")
+
+-- ---- trusted internals are never wrapped -------------------------------------
+local wraps = 0
+local real_wrap = jail.wrap
+jail.wrap = function(...) wraps = wraps + 1; return real_wrap(...) end
+local pr = require("proc").run("echo x > " .. base .. "/trusted.txt")
+ck(pr.code == 0 and sys.stat(base .. "/trusted.txt") == "file", "proc.run is not jailed")
+local se = sys.exec("git rev-parse --is-inside-work-tree")
+ck(se ~= nil, "the global sys.exec runs")
+pcall(tools.project_root)
+ck(wraps == 0, "proc.run, sys.exec and git probes never reach jail.wrap (got " .. wraps .. ")")
+jail.wrap = real_wrap
+
+-- ---- off: the escape works, as before ----------------------------------------
+jail.set({ mode = "off" })
+r = run("bash", { command = "echo x > ../escape-off" })
+ck(tostring(r):find("[exit=0]", 1, true) and sys.stat(base .. "/escape-off") == "file",
+   "off: bash writes where it likes [" .. oneline(r) .. "]")
+
+jail.set(nil)
+tools.bash_dir = real_bash_dir
+sys.rmtree(base)
+io.write(string.format("exec_jail: %d passed, %d failed\n", passes, fails))
+os.exit(fails == 0 and 0 or 1)
