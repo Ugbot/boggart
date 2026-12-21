@@ -612,6 +612,14 @@ target_link_libraries(boggart PRIVATE
   lua_vendor mining_parser_vendor sqlite_vendor cjson_vendor ltui_curses luv_lua uv_a
   isocline_vendor CURL::libcurl ${VOICE_LIBS} ${STATION_LIBS})
 target_compile_definitions(boggart PRIVATE ${VOICE_DEFS} ${STATION_DEFS})
+# Extensions a build loads by default (lua/ext.lua, source "default"): module
+# names, ","- or ";"-separated, required at boot like BOGGART_EXTENSIONS. A
+# packager that layers its own Lua over the core names its entry points here
+# instead of patching lua/boot.lua. Empty by default.
+set(BOGGART_DEFAULT_EXTENSIONS "" CACHE STRING
+  "Lua extension modules every run of this build loads (see docs/extending.md)")
+string(REPLACE ";" "," _boggart_default_ext "${BOGGART_DEFAULT_EXTENSIONS}")
+target_compile_definitions(boggart PRIVATE "BOGGART_DEFAULT_EXTENSIONS=\"${_boggart_default_ext}\"")
 if(APPLE)
   target_link_libraries(boggart PRIVATE proc)
 endif()
@@ -1073,6 +1081,12 @@ add_test(NAME version_parity COMMAND ${CMAKE_COMMAND} -E env ${_version_parity_e
 set_tests_properties(version_parity PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 60)
 add_test(NAME help COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/help BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/help BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/help.lua)
 set_tests_properties(help PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+# Extension hooks (lua/ext.lua, lua/modes.lua): run the real binary with
+# private homes, so they need BOGGART_TEST_BIN like help above.
+foreach(suite ext_boot modes_registry)
+  add_test(NAME ${suite} COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/${suite} BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/${suite} BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/${suite}.lua)
+  set_tests_properties(${suite} PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
+endforeach()
 add_test(NAME run_turn_session COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/run_turn_session BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/run_turn_session $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_turn_session.lua)
 set_tests_properties(run_turn_session PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME session_status COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/session_status BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/session_status BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/session_status.lua)

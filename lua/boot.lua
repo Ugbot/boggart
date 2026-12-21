@@ -77,6 +77,15 @@ end
 -- embedded fallback searcher was installed at the top of this file.
 package.path = bog.userdir .. "/lua/?.lua;" .. bog.userdir .. "/lua/?/init.lua;" .. package.path
 
+-- The subcommand and flag registries extensions fill (lua/modes.lua, lua/ext.lua).
+bog.modes = require("modes").modes
+bog.flags = require("modes").flags
+
+-- The --help pass: src/boggart.c printed the core text (or left it to us when
+-- the first word might be an extension mode); this adds what extensions
+-- register. Nothing below runs: no wiring, no store, nothing written.
+if bog.mode == "help" then return require("modes").help(bog) end
+
 -- sys.exec used to be a fork/execl/poll/waitpid implementation in C. It is now
 -- lua/proc.lua on the libuv loop: portable to Windows, and able to yield to the
 -- cooperative scheduler instead of freezing it. Installed here under the old
@@ -1585,6 +1594,28 @@ if bog.mode == "worker" then
   return 0
 end
 
+-- Extensions (lua/ext.lua): after wiring, so an init can register tools, and
+-- before anything is dispatched, so a mode or flag it registers is seen by
+-- this run. Doctor loads them too, so it can say which ones failed.
+do
+  local eok, eerr = bog.try(function() return require("ext").load(bog, { mode = bog.mode }) end)
+  if not eok then io.stderr:write("boggart: extensions not loaded: ", tostring(eerr), "\n") end
+end
+do
+  local modes = require("modes")
+  local ext_mode = modes.resolve(boggart)
+  if ext_mode then
+    bog.mode = "extension"
+    bog.extension_mode = ext_mode
+  else
+    -- A core mode: parse flags extensions declared, warn about the rest, and
+    -- take back a prompt C mistook a declared flag's value for.
+    local fixed = modes.apply_core(boggart, bog.mode)
+    bog.mode = fixed.mode
+    boggart.prompt = fixed.prompt
+  end
+end
+
 -- `doctor` runs before the store is opened, and opens nothing itself. It is
 -- what you run *because* boggart will not start, so it must not need a healthy
 -- install -- and a diagnosis that repairs what it is diagnosing is not one.
@@ -1623,7 +1654,8 @@ if bog.store.state and bog.store.state.first_run
    and bog.mode ~= "eval" and bog.mode ~= "embedded"
    and bog.mode ~= "tracker" and bog.mode ~= "test" and bog.mode ~= "story" and bog.mode ~= "models" and bog.mode ~= "bmux"
    and bog.mode ~= "thread" and bog.mode ~= "mcp" and bog.mode ~= "connect" and bog.mode ~= "acp"
-   and bog.mode ~= "servetokens" and bog.mode ~= "service" and bog.mode ~= "mcpconfig" then
+   and bog.mode ~= "servetokens" and bog.mode ~= "service" and bog.mode ~= "mcpconfig"
+   and bog.mode ~= "extension" then
   io.stderr:write(bog.lifecycle.welcome(), "\n")
 end
 
@@ -1683,7 +1715,9 @@ end
 -- command needs it connects by name (bog.mcphost.ensure). `boggart test`
 -- starts none of these: it runs the project's declared commands and nothing
 -- else, so a CI step's processes are exactly the manifest's.
-local SCRIPTED_MCP = { tracker = true, story = true, models = true, config = true, mcpconfig = true }
+-- An extension mode is scripted unless it registered with mcp = true.
+local SCRIPTED_MCP = { tracker = true, story = true, models = true, config = true, mcpconfig = true,
+  extension = not (bog.extension_mode and bog.modes.get(bog.extension_mode).mcp) }
 if bog.mode ~= "eval" and bog.mode ~= "embedded" and bog.mode ~= "bmux" and bog.mode ~= "mcp"
    and bog.mode ~= "connect" and bog.mode ~= "servetokens" and bog.mode ~= "service"
    and bog.mode ~= "mcpconfig" and bog.mode ~= "test" then
@@ -1772,6 +1806,13 @@ function bog.activate_agents()
   if tr and tr ~= "" and tr ~= "0" then
     pcall(function() require("trace").start(tr == "1" and "*" or tr) end)
   end
+end
+
+-- A mode an extension registered (lua/modes.lua): the harness is wired, the
+-- store is open and the agent layer is built; the mode decides the rest
+-- (bog.activate_agents() if it runs turns).
+if bog.mode == "extension" then
+  return require("modes").run(bog.extension_mode, bog)
 end
 
 -- --effort / --context-window / --max-output (or BOGGART_EFFORT,

@@ -150,6 +150,106 @@ that need it. That is the whole design: capabilities are values in one small
 language, the model is `eval`, and boggart gets better as more of the language
 is compiled.
 
+## Extensions: code loaded at boot
+
+Tools and skills are found when they are needed. Some code has to be there
+from the first turn instead: it registers tools, a subcommand, a memory
+backend, an event listener. That is an extension: an ordinary Lua module that
+boggart requires once at boot, after the harness is wired and before the mode
+is dispatched (`lua/ext.lua`). Nothing has to patch `lua/boot.lua`.
+
+### Where extensions are named
+
+Four sources, loaded in this order; a name loads once, from the first source
+that names it:
+
+| Source | Where | Shown as |
+|---|---|---|
+| build default | `cmake -DBOGGART_DEFAULT_EXTENSIONS="a,b"` (baked into the binary) | `default` |
+| user config | `"extensions": ["a", "/path/b.lua"]` in `<BOGGART_HOME>/config.json` | `config` |
+| environment | `BOGGART_EXTENSIONS=a,b,/path/c.lua` (`,` or `;` between names) | `env` |
+| extension dir | every `<BOGGART_HOME>/lua/ext/<name>.lua`, sorted, required as `ext.<name>` | `dir` |
+
+An entry is a module name (found on the overlay path `<BOGGART_HOME>/lua`,
+`LUA_PATH`, or embedded) or a path to a `.lua` file.
+
+- `BOGGART_NO_EXTENSIONS=1` loads none of them.
+- `boggart --eval` (the test runner) loads only what `BOGGART_EXTENSIONS`
+  names, so a developer's own extensions never change a suite's result.
+- A worker thread's interpreter loads none.
+- `config.json` is read, never written. A file that does not parse is reported
+  and treated as empty.
+
+### The contract
+
+The module returns a function, called as `fn(bog)`, or a table with
+`init(bog)` (an optional `version` field is shown by doctor). In it, use the
+public surfaces: `bog.tools`, `bog.events`, `bog.modes`, `bog.flags`.
+
+    -- <BOGGART_HOME>/lua/ext/hello.lua
+    return {
+      version = "1.0",
+      init = function(bog)
+        bog.modes.register("hello", {
+          help  = "say hello",
+          usage = "[name]",
+          flags = { ["node-id"] = { value = true, help = "which node" },
+                    loud      = { help = "shout" } },
+          run   = function(ctx)            -- ctx.args, ctx.flags, ctx.argv, ctx.bog
+            local s = "hello " .. (ctx.args[1] or "world")
+            print(ctx.flags.loud and s:upper() or s)
+            return 0                       -- the exit code
+          end,
+        })
+      end,
+    }
+
+A failure (the module does not load, or its init raises) is one line on
+stderr, `boggart: extension <name> (<source>) failed: <message>`, and boot
+carries on without it. Every run records what it loaded in `bog.extensions`
+(`name`, `source`, `path`, `version`, `ok`, `error`), and `boggart doctor`
+prints the same list under "extensions", with the modes they registered.
+
+### Subcommands and flags: bog.modes, bog.flags
+
+`bog.modes.register(name, spec)` (or `bog.modes.name = spec`) adds
+`boggart <name> ...`. `spec.run(ctx)` returns the exit code (a number;
+`nil`/`true` is 0, `false` is 1). By the time it runs the store is open and the
+agent layer is built; a mode that runs turns calls `bog.activate_agents()`.
+Configured MCP servers are not connected unless the spec says `mcp = true`.
+While it runs, `bog.mode` is `"extension"` and `bog.extension_mode` its name.
+
+A built-in subcommand (`boggart.builtin_subcommands`: init, serve, models,
+tracker, ...) cannot be registered: C dispatches those words itself.
+
+`bog.flags.declare{ name = "trace-id", value = true, help = "..." }` declares a
+flag every mode accepts; its value is `bog.flags.get("trace-id")`. A mode's own
+flags go in `spec.flags`. `value = true` takes the next word (or
+`--name=value`); otherwise the flag is a boolean and the next word stays
+positional.
+
+How the words are parsed:
+
+- C does not guess the arity of a flag it does not know. It hands Lua the raw
+  words (`boggart.argv`), the first bare word (`boggart.subcommand`) and its own
+  flags' arities (`boggart.core_flags`), and `lua/modes.lua` parses against
+  what was declared. A core flag's value is never a positional.
+- A flag nobody declared prints `boggart: unknown option --x (ignored)` and the
+  run goes on; it is never a reason to exit. (In the one-shot, REPL,
+  `--headless`, swarm, serve and doctor modes; a verb such as `tracker` or
+  `thread` owns its own words.)
+- When C took a declared flag's value for a one-shot prompt
+  (`boggart --trace-id 7 "fix it"`), the prompt is taken back: "fix it".
+- `--` ends the flags.
+
+`boggart --help` prints the same text as before, then, only when extensions
+registered something, an "extension commands" section (and "extension
+options" for global flags). `boggart <mode> --help` prints the mode's usage,
+help and flags. The core text never depends on Lua: it is printed from C, and
+if the extension pass fails it is still printed. In that pass (`bog.mode ==
+"help"`) nothing is wired and the store is not opened, so an init should
+register its modes and flags before it touches anything else.
+
 ## Test suites: core lists and extra directories
 
 A core Lua suite is `tests/<name>.lua`, run by ctest as

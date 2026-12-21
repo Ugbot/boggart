@@ -571,6 +571,29 @@ function M.doctor()
       and (sil .. " ms of silence") or "off (toggle to stop; set BOGGART_VOICE_SILENCE_MS to enable)")
   end
 
+  -- extensions (lua/ext.lua) ------------------------------------------------
+  -- What this run loaded and from where, so "my extension is not there" has
+  -- an answer: not named anywhere, or named and failing.
+  head("extensions")
+  local exts = bog.extensions or {}
+  if #exts == 0 then
+    line("  none")
+  end
+  for _, e in ipairs(exts) do
+    local where = e.source .. (e.path and (", " .. e.path) or "")
+    if e.ok then
+      kv(e.name, "loaded (" .. where .. ")")
+    else
+      kv(e.name, "FAILED (" .. where .. "): " .. tostring(e.error))
+      warn("extension " .. e.name .. " failed to load: " .. tostring(e.error))
+    end
+  end
+  for _, n in ipairs(bog.extension_notes or {}) do kv("note", n) end
+  local ok_modes, modes = pcall(require, "modes")
+  if ok_modes then
+    for _, m in ipairs(modes.list()) do kv("mode", m.name .. (m.help and ("  " .. m.help) or "")) end
+  end
+
   -- verdict ------------------------------------------------------------------
   local function numbered(i, s)
     -- Continuation lines line up under the text, not under the number.

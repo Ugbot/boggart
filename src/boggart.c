@@ -118,6 +118,64 @@ static void acp_isolate_stdout(void) {
 #endif
 }
 
+/* The first words C itself dispatches. An extension may not register a mode
+ * under one of these: C would never hand it over, so the registration would
+ * be a mode that silently never runs. Exported as boggart.builtin_subcommands
+ * so lua/modes.lua refuses them from the same list. Keep in step with the
+ * strcmp chain in configure() and the special cases in main(). */
+static const char *const BUILTIN_SUBCOMMANDS[] = {
+  "init", "swarm", "doctor", "serve", "bmux", "models", "tracker", "story",
+  "config", "mcp", "connect", "service", "thread", "threads", "acp", "ctl", NULL
+};
+
+static int is_builtin_subcommand(const char *w) {
+  for (int k = 0; BUILTIN_SUBCOMMANDS[k]; k++)
+    if (strcmp(w, BUILTIN_SUBCOMMANDS[k]) == 0) return 1;
+  return 0;
+}
+
+/* The flags the loop in configure() understands, with how many words each
+ * takes: "value" (always the next word), "optional" (the next word unless it
+ * starts with '-') or "none". Exported as boggart.core_flags so Lua can parse
+ * an extension mode's argv without taking a core flag's value for a
+ * positional argument. C never guesses the arity of a flag it does not know. */
+static const struct { const char *name; const char *arity; } CORE_FLAGS[] = {
+  { "--headless", "none" }, { "--eval", "value" }, { "--reset", "optional" },
+  { "--resume", "optional" }, { "-p", "value" }, { "--prompt", "value" },
+  { "--model", "value" }, { "--effort", "value" }, { "--context-window", "value" },
+  { "--max-output", "value" }, { "--memory", "value" }, { "--port", "value" },
+  { "--host", "value" }, { "--token", "value" }, { "--socket", "value" },
+  { "--bmux-session", "value" }, { "--output-format", "value" }, { "--tui", "none" },
+  { "--help", "none" }, { "-h", "none" }, { NULL, NULL }
+};
+
+#ifndef BOGGART_DEFAULT_EXTENSIONS
+#define BOGGART_DEFAULT_EXTENSIONS ""
+#endif
+
+/* The extension hooks' view of the command line (lua/modes.lua, lua/ext.lua):
+ * the raw words, the first bare word, the reserved words and flag arities. */
+static void push_cli_tables(lua_State *L, int argc, char **argv) {
+  push_argv(L, argc, argv, 1);       lua_setfield(L, -2, "argv");
+  if (argc > 1 && argv[1][0] != '-') {
+    lua_pushstring(L, argv[1]);      lua_setfield(L, -2, "subcommand");
+  }
+  lua_newtable(L);
+  for (int k = 0; BUILTIN_SUBCOMMANDS[k]; k++) {
+    lua_pushstring(L, BUILTIN_SUBCOMMANDS[k]);
+    lua_rawseti(L, -2, k + 1);
+  }
+  lua_setfield(L, -2, "builtin_subcommands");
+  lua_newtable(L);
+  for (int k = 0; CORE_FLAGS[k].name; k++) {
+    lua_pushstring(L, CORE_FLAGS[k].arity);
+    lua_setfield(L, -2, CORE_FLAGS[k].name);
+  }
+  lua_setfield(L, -2, "core_flags");
+  lua_pushstring(L, BOGGART_DEFAULT_EXTENSIONS);
+  lua_setfield(L, -2, "default_extensions");
+}
+
 /* Parse argv into fields on the boggart table (already on top of stack). */
 static void configure(lua_State *L, int argc, char **argv) {
   const char *mode = "repl";
@@ -129,6 +187,7 @@ static void configure(lua_State *L, int argc, char **argv) {
   int tui = 0;
   const char *resume_id = NULL;
   int consumed = argc; /* index after which remaining args go to boggart.args */
+  int prompt_index = 0; /* argv index of a bare-word prompt, 0 when none */
 
   int i = 1;
   if (i < argc && argv[i][0] != '-') {
@@ -245,9 +304,12 @@ static void configure(lua_State *L, int argc, char **argv) {
       break;
     } else if (a[0] != '-') {
       /* a bare argument is a one-shot prompt (repl) or the task (swarm) */
-      if (strcmp(mode, "repl") == 0) { mode = "oneshot"; prompt = a; }
-      else if (strcmp(mode, "swarm") == 0 && prompt == NULL) { prompt = a; }
+      if (strcmp(mode, "repl") == 0) { mode = "oneshot"; prompt = a; prompt_index = i; }
+      else if (strcmp(mode, "swarm") == 0 && prompt == NULL) { prompt = a; prompt_index = i; }
     }
+    /* Any other flag is not C's. Its arity is unknown here, so the next word
+     * is left alone; lua/modes.lua re-reads boggart.argv and decides whether
+     * it is a flag an extension declared or one to warn about. */
   }
 
   lua_pushstring(L, mode);           lua_setfield(L, -2, "mode");
@@ -260,6 +322,9 @@ static void configure(lua_State *L, int argc, char **argv) {
   if (acp_out_fd >= 0) { lua_pushinteger(L, acp_out_fd); lua_setfield(L, -2, "acp_fd"); }
   if (resume_id)    { lua_pushstring(L, resume_id);    lua_setfield(L, -2, "resume_id"); }
   push_argv(L, argc, argv, consumed);  lua_setfield(L, -2, "args");
+  /* Indexes are into boggart.argv (argv[1] is 1). */
+  if (prompt_index > 0) { lua_pushinteger(L, prompt_index); lua_setfield(L, -2, "prompt_index"); }
+  push_cli_tables(L, argc, argv);
 }
 
 static void register_boggart(lua_State *L, int argc, char **argv) {
@@ -343,11 +408,10 @@ static int msghandler(lua_State *L) {
  * the data directory is unwritable, the store is corrupt, or there is no home
  * directory at all -- which is exactly when someone is running them. They
  * therefore touch no disk and never reach boot.lua. */
-static int early_exit_flags(int argc, char **argv) {
-  if (bog_version_flag(argc, argv)) return 1; /* src/bogversion.h */
-  for (int i = 1; i < argc; i++) {
-    if (strcmp(argv[i], "--") == 0) break;
-    if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+static int core_help_printed = 0;
+
+static void print_core_help(void) {
+      core_help_printed = 1;
       printf(
         "boggart %s -- a self-modifying coding agent\n\n"
         "usage:\n"
@@ -434,7 +498,35 @@ static int early_exit_flags(int argc, char **argv) {
         "  BOGGART_HOME               data directory (store, credentials, overlay Lua)\n"
         "  BOGGART_SERVE_PORT/_HOST/_TOKEN   serve defaults\n",
         BOGGART_VERSION);
-      return 1;
+      fflush(stdout);
+}
+
+/* boggart.core_help(): the text above, for the Lua help pass (help mode only). */
+static int l_core_help(lua_State *L) {
+  (void)L;
+  print_core_help();
+  return 0;
+}
+
+/* 0: run normally. 1: answered here, exit 0. 2: help was asked for and the
+ * Lua help pass runs next (lua/modes.lua): it adds the commands extensions
+ * register, and answers `boggart <extension-mode> --help`. The core text is
+ * still printed here first whenever the first word is not a possible
+ * extension mode, so a broken install still gets it; main() prints it
+ * afterwards if the Lua pass fails before printing anything. */
+static int early_exit_flags(int argc, char **argv) {
+  if (bog_version_flag(argc, argv)) return 1; /* src/bogversion.h */
+  for (int i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "--") == 0) break;
+    if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+      int maybe_ext = argc > 1 && argv[1][0] != '-' && !is_builtin_subcommand(argv[1]);
+      if (!maybe_ext) print_core_help();
+      const char *off = getenv("BOGGART_NO_EXTENSIONS");
+      if (off && *off && strcmp(off, "0") != 0) {
+        if (!core_help_printed) print_core_help();
+        return 1;
+      }
+      return 2;
     }
   }
   return 0;
@@ -447,7 +539,9 @@ int main(int argc, char **argv) {
   int thread_verb = argc > 1 && (!strcmp(argv[1], "thread") || !strcmp(argv[1], "threads")
                                  || !strcmp(argv[1], "mcp") || !strcmp(argv[1], "connect")
                                  || !strcmp(argv[1], "acp") || !strcmp(argv[1], "service"));
-  if (!thread_verb && early_exit_flags(argc, argv)) return 0;
+  int early = thread_verb ? 0 : early_exit_flags(argc, argv);
+  if (early == 1) return 0;
+  int help_pass = early == 2;
   if (argc > 1 && !strcmp(argv[1], "acp")) acp_isolate_stdout();
   /* First: a crash anywhere after this point gets a report with the C and Lua
    * stacks in <data dir>/crashes (src/bogcrash.c, BOG-9). */
@@ -465,10 +559,21 @@ int main(int argc, char **argv) {
   bog_crash_set_lua(L);
   luaL_openlibs(L);
   register_boggart(L, argc, argv);
+  if (help_pass) {
+    lua_getglobal(L, "boggart");
+    lua_pushstring(L, "help");          lua_setfield(L, -2, "mode");
+    lua_pushcfunction(L, l_core_help);  lua_setfield(L, -2, "core_help");
+    lua_pop(L, 1);
+  }
   boggart_open_mem(L);
 
   size_t len = 0;
   const char *boot = boggart_embedded_get("boot", &len);
+  if (!boot && help_pass) {
+    if (!core_help_printed) print_core_help();
+    lua_close(L);
+    return 0;
+  }
   if (!boot) {
     fprintf(stderr, "boggart: embedded boot module missing\n");
     lua_close(L);
@@ -485,10 +590,16 @@ int main(int argc, char **argv) {
   int rc = lua_pcall(L, 0, 1, base);
   int status = 0;
   if (rc != LUA_OK) {
-    fprintf(stderr, "boggart: %s\n", lua_tostring(L, -1));
+    if (!help_pass) fprintf(stderr, "boggart: %s\n", lua_tostring(L, -1));
     status = 1;
   } else if (lua_isinteger(L, -1)) {
     status = (int)lua_tointeger(L, -1);
+  }
+  /* --help always answers and always exits 0: whatever the extension pass
+   * did, the core text is printed if nothing else was. */
+  if (help_pass) {
+    if (status != 0 && !core_help_printed) print_core_help();
+    status = 0;
   }
   /* Close our raw curl-on-libuv handles before lua_close() runs luv's loop_gc,
    * which would otherwise type-confuse on their non-luv handle->data and fault
