@@ -337,6 +337,19 @@ function M.bash_spec(cmd, timeout)
   return spec, flush
 end
 
+-- A shell the model drives carries a marker in its environment, so a boggart
+-- CLI started from it knows a person did not type the command. `boggart story`
+-- reads it: an agent's write there is a proposal, not the author's edit
+-- (BSWARM-66). The marker goes in the command, not in an env table, because
+-- proc's env is the child's whole environment and the shell must keep the rest.
+M.AGENT_SHELL_ENV = "BOGGART_AGENT_SHELL"
+function M.mark_agent_shell(cmd)
+  if sys.caps().shell_kind == "cmd" then
+    return 'set "' .. M.AGENT_SHELL_ENV .. '=1" && ' .. cmd
+  end
+  return M.AGENT_SHELL_ENV .. "=1; export " .. M.AGENT_SHELL_ENV .. "; " .. cmd
+end
+
 local function tool_bash(a)
   if type(a.command) ~= "string" then return M.err(M.ERR.validation, "bash requires 'command'") end
   local timeout = tonumber(a.timeout_sec) or 120
@@ -357,7 +370,7 @@ local function tool_bash(a)
   if root and root ~= "" and sys.stat(root) == "dir" and root ~= sys.cwd() then
     cmd = "cd " .. string.format("%q", root) .. " && " .. cmd
   end
-  local spec, flush = M.bash_spec(cmd, timeout)
+  local spec, flush = M.bash_spec(M.mark_agent_shell(cmd), timeout)
   local r = require("proc").run(spec, timeout)
   flush()
   local out = r.out or ""
@@ -603,7 +616,12 @@ end
 
 -- Every effectful compatibility primitive is admitted as its own capability.
 -- This is an application boundary; trusted installed Lua/native code is privileged.
-local primitive_runners = { ["sys.read"]=util.read_file, ["sys.write"]=util.write_file }
+local primitive_runners = { ["sys.read"]=util.read_file, ["sys.write"]=util.write_file,
+  -- a generated tool's shell is the model's shell too: mark it as bash does
+  ["sys.exec"]=function(cmd, ...)
+    if type(cmd) == "string" then cmd = M.mark_agent_shell(cmd) end
+    return sys.exec(cmd, ...)
+  end }
 local primitive_effects={read="read",write="write",listdir="read",stat="read",glob="read",cwd="pure",home="pure",tmpdir="pure",pid="pure",re_find="pure",re_gsub="pure",width="pure",wtake="pure"}
 -- A path realpath cannot resolve may still name a symlink: a dangling link
 -- (its target missing) is lstat-able, and opening it for write creates the

@@ -145,7 +145,23 @@ M.HELP = table.concat({
   "    /story kb status                   /story kb search query=\"red door\" layers=notes,canon",
 }, "\n")
 
-function M.command(args, width)
+-- Was this process started from an agent's shell? The bash tool (and a
+-- generated tool's sys.exec) marks the shell it runs (tools.mark_agent_shell);
+-- a wrapped agent in a bmux pane carries its BOGGART_AGENT_ID, which a pane a
+-- person types in has cleared. Either way the caller is the model, and a model
+-- does not get the author's pen by shelling out to `boggart story`.
+function M.agent_invoked()
+  for _, name in ipairs{ "BOGGART_AGENT_SHELL", "BOGGART_AGENT_ID" } do
+    local v = os.getenv(name)
+    if v and v ~= "" then return true end
+  end
+  return false
+end
+
+-- opts.author: the caller vouches that a person typed this (/story at the
+-- prompt, `boggart story` from a human's shell). Without it a write is a
+-- proposal and a proposal cannot be decided, as for the `story` tool.
+function M.command(args, width, opts)
   args = args or ""
   width = width or 80
   local a = M.parse_kv(args)
@@ -160,7 +176,10 @@ function M.command(args, width)
   if sc.ACTIONS[first] then
     a.noun, a.action = first, a[2]
     a[1], a[2] = nil, nil
-    a._author = true   -- typed by the author: writes are canon, proposals can be decided
+    -- only a caller that vouches for a person is the author: writes are canon,
+    -- proposals can be decided. Anything else goes through review.
+    a._author = (opts and opts.author == true) or nil
+    if not a._author then a.origin = a.origin or "agent-cli" end
     return fit(sc.call(a), width)
   end
   return "story: unknown '" .. first .. "'\n" .. M.HELP

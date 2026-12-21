@@ -14,6 +14,17 @@ through `require("story")`, which exposes `register` (the tool), `command`
 broken or removed module costs `/story` and nothing else. It can be overlaid
 file by file from `~/.boggart/lua/story/`.
 
+**Who is the author.** A write is applied as canon only when a person made
+it: `/story` typed at the prompt, or `boggart story` run from a person's
+shell. The `story` tool always proposes. So does `boggart story` when the
+model runs it from its own shell. The `bash` tool (and a generated tool's
+`sys.exec`) sets `BOGGART_AGENT_SHELL=1` in the shell it starts. A wrapped
+agent in a bmux pane carries a non-empty `BOGGART_AGENT_ID`. When either is
+set, the CLI and the slash command write proposals and refuse
+`proposal accept|reject`. The marker shuts the accidental path, not a
+determined one: a shell that unsets it, or edits the book's files directly,
+is not stopped here.
+
 ## Why this exists
 
 Writing a book with boggart is a multi-step process:

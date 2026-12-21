@@ -176,11 +176,42 @@ local fl = require("story.book").read(B .. "/.boggart/story/facts.jsonl")
 f = io.open(B .. "/.boggart/story/facts.jsonl", "w"); f:write((fl:gsub("Moth hums when nervous%.", "Moth whistles when nervous."))); f:close()
 has(A{ noun = "fact", action = "list", subject = "moth" }, "whistles", "an edited mirror is re-imported")
 
--- ---- the TUI / CLI path is the author -------------------------------------------------------------------------
+-- ---- the TUI / CLI path is the author, when a person typed it ---------------------------------------------------
 has(sv.command("model status book=" .. B, 100), "entities", "/story model status")
-has(sv.command('fact add book=' .. B .. ' body="Titan has no sky." subject=titan-station', 100), "fact added", "/story writes are canon")
+has(sv.command('fact add book=' .. B .. ' body="Titan has no sky." subject=titan-station', 100, { author = true }),
+  "fact added", "/story writes are canon")
 local out, code = require("story.cli").run{ "fact", "get", "id=F99", "book=" .. B }
 ok(code == 1 and out:find("^Error"), "CLI exit 1 on error")
+ok(not sv.agent_invoked(), "the test process is not an agent's shell")
+has(require("story.cli").run{ "fact", "add", "body=The dome leaks.", "subject=titan-station", "book=" .. B },
+  "fact added", "`boggart story` from a person's shell is the author")
+has(sv.command('fact add book=' .. B .. ' body="x" subject=moth', 100), "Proposed",
+  "a caller that does not vouch for a person gets a proposal")
+
+-- ---- BSWARM-66: `boggart story` from the model's bash is a proposal, never an author edit ----------------------
+local uv = require("uv")
+-- the bash calls below are the point of the test; there is no approval UI here
+local perm_state = require("perm").state()
+local prior_headless = perm_state.headless
+perm_state.headless = "allow"
+local function q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+local marker = bog.tools.run("bash", { command = "echo \"[$BOGGART_AGENT_SHELL]\"" })
+has(marker, "[1]", "the bash tool marks the shell it runs")
+local function canon_moth() return A{ noun = "fact", action = "list", subject = "moth" } end
+local cmd = q(uv.exepath()) .. " story fact add " .. q("body=Moth is secretly the Guild master.") .. " subject=moth book=" .. q(B)
+local via = bog.tools.run("bash", { command = cmd, timeout_sec = 60 })
+has(via, "Proposed", "an agent's `boggart story` write is a pending proposal")
+hasnt(via, "fact added", "and not an applied edit")
+hasnt(canon_moth(), "Guild master", "canon is unchanged by the agent's CLI call")
+has(A{ noun = "proposal", action = "list" }, "Guild master", "the author sees it in the proposal list")
+local acc = bog.tools.run("bash", { command = q(uv.exepath()) .. " story proposal accept all=true book=" .. q(B), timeout_sec = 60 })
+has(acc, "only the author accepts", "an agent cannot accept proposals through the CLI")
+hasnt(canon_moth(), "Guild master", "still not canon after the agent's accept attempt")
+-- a wrapped agent in a bmux pane carries its id; that is an agent too
+local wrapped = bog.tools.run("bash", { command = "unset BOGGART_AGENT_SHELL; BOGGART_AGENT_ID=a1 " .. q(uv.exepath())
+  .. " story fact add " .. q("body=Moth can fly.") .. " subject=moth book=" .. q(B), timeout_sec = 60 })
+has(wrapped, "Proposed", "a wrapped agent's `boggart story` is a proposal")
+perm_state.headless = prior_headless
 
 io.write(string.format("story_model: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end

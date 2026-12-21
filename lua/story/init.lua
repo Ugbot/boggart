@@ -6,7 +6,7 @@
 -- of boggart touches it only through this file:
 --
 --   require("story").register()        the `story` tool, for the model
---   require("story").command(args, w)  /story in the TUI/REPL (the author)
+--   require("story").command(args, w, {author=}) /story in the TUI/REPL (the author when a person typed it)
 --   require("story").cli(argv)         `boggart story ...` (text, exit code)
 --
 -- boot.lua calls those three, each under pcall, so a broken or removed module
@@ -29,7 +29,7 @@ local M = {}
 M.PARTS = { "book", "index", "style", "lint", "sets", "slop", "baseline", "decode", "stylecmd", "draft", "model", "world", "core", "view", "cli" }
 
 function M.register() return require("story.core").register() end
-function M.command(args, width) return require("story.view").command(args, width) end
+function M.command(args, width, opts) return require("story.view").command(args, width, opts) end
 function M.cli(argv) return require("story.cli").run(argv) end
 function M.call(a) return require("story.core").call(a) end
 

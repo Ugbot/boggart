@@ -878,7 +878,11 @@ local function handle_command(line)
     local w = 80
     local okt, tw = pcall(function() return rawget(_G, "term") and term.size and term.size() end)
     if okt and tonumber(tw) then w = math.max(40, math.min(tonumber(tw), 120)) end
-    local okv, out = pcall(function() return require("story").command(rest, w) end)
+    -- typed at the prompt, so the author's -- unless this whole process was
+    -- started from an agent's shell (`boggart -p "/story ..."` via bash)
+    local okv, out = pcall(function()
+      return require("story").command(rest, w, { author = not require("story.view").agent_invoked() })
+    end)
     io.write(okv and out or ("story: " .. tostring(out)), "\n")
   elseif cmd == "station" then
     -- LLM Station over ZMQ (lua/stationlink.lua): /station shows the link;

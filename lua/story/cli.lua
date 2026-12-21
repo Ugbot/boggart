@@ -7,6 +7,9 @@
 --       boggart story style check n=7 book=novel
 --       boggart story kb search query="red door"     (the optional shared KB: docs/story-kb.md)
 --
+-- Run from an agent's shell (the bash tool marks it), a write is a proposal and
+-- proposal accept/reject is refused: only a person is the author.
+--
 -- Exit status is 1 when the answer is an error (a style check that finds
 -- issues is NOT an error; grep its VERDICT line).
 local M = {}
@@ -20,7 +23,10 @@ function M.run(args)
     if k and v:find("%s") then parts[#parts + 1] = k .. '="' .. v .. '"' else parts[#parts + 1] = w end
   end
   local width = tonumber(os.getenv("COLUMNS")) or 100
-  local out = require("story.view").command(table.concat(parts, " "), width)
+  -- A person at a shell is the author; the same command from an agent's shell
+  -- is a proposal for the author to decide (BSWARM-66).
+  local sv = require("story.view")
+  local out = sv.command(table.concat(parts, " "), width, { author = not sv.agent_invoked() })
   return out, (out:find("^Error:") or out:find("^story: ")) and 1 or 0
 end
 
