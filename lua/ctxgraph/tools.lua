@@ -133,6 +133,9 @@ function M.register_into(register, session_of)
     local d = M.defs[name]
     register(name, { description = d.description, input_schema = d.input_schema, effect = d.effect,
       graph_only = true,
+      -- always offered: compaction's own text tells the model to expand, so
+      -- deferring these meant loading one mid-turn and breaking the prefix
+      defer = false,
       run = function(a) return M[name](session_of(), a) end })
   end
 end

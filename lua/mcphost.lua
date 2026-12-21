@@ -321,6 +321,25 @@ function M.load(opts)
   M.entries = entries
   local lazy = opts.lazy
   if lazy == nil then lazy = M.lazy_mode(settings) end
+  -- The same server configured twice (Boggart's overlay and Claude Code's
+  -- config both naming one devtools server, say) connects once: the first
+  -- entry wins, in collect()'s order (the overlay first). Its tools were
+  -- otherwise registered twice under two names and sent twice every turn.
+  local same = {}
+  for _, e in ipairs(entries) do
+    if e.state == "ready" then
+      -- identity is where the server is (url, or command + args + cwd), not how
+      -- it is reached: Claude's copy adding an auth header is the same server
+      local sp = e.spec or {}
+      local body = sp.url and { url = sp.url } or { command = sp.command, args = sp.args, cwd = sp.cwd }
+      local key = (sp.url or sp.command) and M.spec_digest(body) or nil
+      if key and same[key] then
+        e.state, e.reason = "skipped", "the same server as '" .. same[key] .. "'"
+      elseif key then
+        same[key] = e.name
+      end
+    end
+  end
   for _, e in ipairs(entries) do
     local ago = (e.state == "ready" and lazy) and M.recently_down(e.name) or nil
     if e.state == "ready" and lazy and offer_cached(e) then

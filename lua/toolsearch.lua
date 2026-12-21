@@ -67,12 +67,20 @@ local function is_local(url)
 end
 M.is_local = is_local
 
--- "all" (defer every non-core tool), "mcp" (defer only mcp__* tools) or false
+-- "select" (default: live per-turn selection, below), "all" (defer every
+-- non-core tool behind stubs), "mcp" (defer only mcp__* tools) or false (send
+-- everything). BOGGART_TOOL_SEARCH = off | all | mcp | select overrides.
+--
+-- Why select is the default: with Claude Code's MCP servers imported, a turn
+-- offered ~740 tools -- ~450 KB, ~114k tokens of schemas on every request to
+-- a hosted model ("reply PONG" re-read 151k cached tokens), and even deferral
+-- listed every deferred tool as a stub line (~96 KB) for a local one.
 function M.mode(route)
-  local v = os.getenv("BOGGART_TOOL_SEARCH")
+  local v = tostring(os.getenv("BOGGART_TOOL_SEARCH") or ""):lower()
   if v == "0" or v == "off" or v == "false" then return false end
-  if v == "1" or v == "on" or v == "true" then return "all" end
-  return (type(route) == "table" and is_local(route.url)) and "mcp" or false
+  if v == "1" or v == "on" or v == "true" or v == "all" then return "all" end
+  if v == "mcp" then return "mcp" end
+  return "select"
 end
 
 function M.enabled(route) return M.mode(route) ~= false end
@@ -175,6 +183,187 @@ function M.loaded(sess)
   return c.names
 end
 
+-- ---- live selection ------------------------------------------------------------
+-- Each user turn the offer is: the CORE set, every tool this transcript has
+-- loaded or called, and the tools most relevant to what the user just asked
+-- (BM25-style term overlap over names and descriptions, rarer words weighing
+-- more). The rest are reachable through tool_search, indexed compactly by
+-- server. The selection only grows within a session and is decided once per
+-- user turn, so the tool list -- the front of the prompt -- is stable across a
+-- turn's tool loop and settles across turns, which keeps prefix caches warm.
+M.SELECT_K = 8        -- relevant tools added per user turn
+M.SELECT_MAX = 48     -- ceiling on what selection adds over a session
+M.INDEX_NAMES = 6     -- example names per server in the compact index
+M.JEV_CANDIDATES = 40 -- BM25's top candidates put to the optional Jev selector
+
+local STOP = {}
+for w in ("the and for with that this from into your you are can will what when "
+  .. "how why use using please just make need want some any all not but have has "
+  .. "was were been them then than there here also about which would could should "
+  .. "does did done its it's out get set new one two"):gmatch("%S+") do STOP[w] = true end
+
+-- Verbs that half the tool names share: a match on one says little about
+-- which tool is meant, so it adds to a score but never qualifies a tool alone.
+local VERB = {}
+for w in ("open close get list set run show read write start stop status create add "
+  .. "remove update delete find search check execute call send post fetch load save "
+  .. "apply plan enable disable info state view edit move copy test gate"):gmatch("%S+") do VERB[w] = true end
+
+local function words(text)
+  local out = {}
+  for w in tostring(text or ""):lower():gmatch("[%w]+") do
+    if #w >= 3 and not STOP[w] then out[#out + 1] = w end
+  end
+  return out
+end
+M.words = words
+
+local function last_user(sess)
+  local msgs = type(sess) == "table" and type(sess.messages) == "table" and sess.messages or {}
+  for i = #msgs, 1, -1 do
+    local m = msgs[i]
+    if m.role == "user" then
+      local text = m.content
+      if type(text) == "table" then
+        local parts = {}
+        for _, b in ipairs(text) do
+          if type(b) == "table" and b.type == "text" then parts[#parts + 1] = b.text or "" end
+        end
+        text = table.concat(parts, " ")
+      end
+      -- a tool_result-only user message is not the user speaking; keep looking
+      if type(text) == "string" and text:find("%S") then return i, text end
+    end
+  end
+  return 0, ""
+end
+
+-- rank(list, text) -> names ordered by relevance to text (score > 0 only)
+function M.rank(list, text)
+  local q = words(text)
+  if #q == 0 then return {} end
+  local docs, df = {}, {}
+  for _, t in ipairs(list) do
+    local nameset, descset = {}, {}
+    for _, w in ipairs(words((t.name or ""):gsub("_", " "))) do nameset[w] = true end
+    for _, w in ipairs(words(t.description)) do descset[w] = true end
+    docs[#docs + 1] = { name = t.name, n = nameset, d = descset }
+    local seen = {}
+    for w in pairs(nameset) do seen[w] = true end
+    for w in pairs(descset) do seen[w] = true end
+    for w in pairs(seen) do df[w] = (df[w] or 0) + 1 end
+  end
+  local N = #docs
+  local scored = {}
+  local seen_q = {}
+  for _, d in ipairs(docs) do
+    local s, strong_name, strong_desc = 0, false, 0
+    for k in pairs(seen_q) do seen_q[k] = nil end
+    for _, w in ipairs(q) do
+      if (d.n[w] or d.d[w]) and not seen_q[w] then
+        seen_q[w] = true
+        local idf = math.log((N + 1) / ((df[w] or 0) + 0.5))
+        s = s + (d.n[w] and 3 or 1) * idf * (VERB[w] and 0.3 or 1)
+        if not VERB[w] then
+          if d.n[w] then strong_name = true else strong_desc = strong_desc + 1 end
+        end
+      end
+    end
+    -- qualifies on a distinctive word in its name, or two in its description
+    if s > 0 and (strong_name or strong_desc >= 2) then
+      scored[#scored + 1] = { name = d.name, s = s }
+    end
+  end
+  table.sort(scored, function(a, b)
+    if a.s ~= b.s then return a.s > b.s end
+    return a.name < b.name
+  end)
+  local out = {}
+  for i, x in ipairs(scored) do out[i] = x.name end
+  return out
+end
+
+-- The tools selection has chosen for this session so far (grow-only), updated
+-- once per user turn.
+function M.selected(list, sess)
+  sess = type(sess) == "table" and sess or {}
+  local st = sess._tool_select or { turn = -1, names = {}, added = 0 }
+  sess._tool_select = st
+  local turn, text = last_user(sess)
+  if turn ~= st.turn then
+    st.turn = turn
+    local cands = {}
+    for _, t in ipairs(list) do
+      if t.name ~= M.NAME and not M.CORE[t.name] and not st.names[t.name] then cands[#cands + 1] = t end
+    end
+    local ranked = M.rank(cands, text)
+    -- Optional Jev selector (/ladder on tool.select, lua/toolroute.lua): Jev
+    -- chooses among BM25's top candidates. nil -> BM25's order stands.
+    local okr, TR = pcall(require, "toolroute")
+    if okr and #ranked > 0 and TR.select_enabled() then
+      local by = {}
+      for _, t in ipairs(cands) do by[t.name] = t end
+      local pool = {}
+      for i = 1, math.min(M.JEV_CANDIDATES, #ranked) do pool[i] = by[ranked[i]] end
+      local state = (TR.state and TR.state(sess)) or text
+      local picked = TR.select(state, pool, M.SELECT_K)
+      if picked then ranked = picked; st.via = "jev" else st.via = "bm25" end
+    else
+      st.via = "bm25"
+    end
+    local added = 0
+    for _, name in ipairs(ranked) do
+      if added >= M.SELECT_K or st.added >= M.SELECT_MAX then break end
+      st.names[name] = true
+      added, st.added = added + 1, st.added + 1
+    end
+  end
+  return st.names
+end
+
+-- A compact index of what tool_search can load: built-ins by name, MCP tools
+-- grouped by server with a count and a few examples -- not one line per tool.
+local function index_schema(deferred)
+  local builtins, servers, order = {}, {}, {}
+  for _, t in ipairs(deferred) do
+    local srv = t.name:match("^mcp__(.-)__")
+    if srv then
+      if not servers[srv] then servers[srv] = {}; order[#order + 1] = srv end
+      local g = servers[srv]
+      g[#g + 1] = t.name:gsub("^mcp__" .. srv:gsub("%p", "%%%0") .. "__", "")
+    else
+      builtins[#builtins + 1] = t.name
+    end
+  end
+  local lines = {
+    "Load tools that exist but are not in your tool list yet. Query with keywords "
+      .. "for what you need done (\"create github issue\", \"render blender scene\"), or "
+      .. "\"select:name1,name2\" for exact names; their schemas come back and they are "
+      .. "callable from then on. Available:",
+  }
+  if #builtins > 0 then lines[#lines + 1] = "- built-in: " .. table.concat(builtins, ", ") end
+  for _, srv in ipairs(order) do
+    local g = servers[srv]
+    local ex = {}
+    for i = 1, math.min(M.INDEX_NAMES, #g) do ex[i] = g[i] end
+    lines[#lines + 1] = string.format("- mcp__%s__* (%d tools): %s%s", srv, #g,
+      table.concat(ex, ", "), #g > #ex and ", ..." or "")
+  end
+  return {
+    name = M.NAME,
+    description = table.concat(lines, "\n"),
+    input_schema = {
+      type = "object",
+      properties = {
+        query = { type = "string", description = "keywords for the task, or \"select:a,b\"" },
+        max_results = { type = "integer", description = "keyword results (default 5)" },
+      },
+      required = { "query" },
+    },
+  }
+end
+M.index_schema = index_schema
+
 local function stub_schema(deferred)
   local lines = {
     "Load tools that are available but not yet in your tool list. Each line below is "
@@ -209,7 +398,24 @@ end
 function M.offer(list, sess)
   if type(list) ~= "table" then return list end
   local mode = M.mode(sess and sess.resolved_route)
-  local defer = mode and #list > M.THRESHOLD
+  if mode == "select" and #list > M.THRESHOLD then
+    local loaded = M.loaded(sess)
+    local chosen = M.selected(list, sess)
+    local keep, deferred = {}, {}
+    for _, t in ipairs(list) do
+      if t.name ~= M.NAME then
+        local def = bog.tools and bog.tools.registry[t.name]
+        if M.CORE[t.name] or loaded[t.name] or chosen[t.name] or (def and def.defer == false) then
+          keep[#keep + 1] = t
+        else
+          deferred[#deferred + 1] = t
+        end
+      end
+    end
+    if #deferred > 0 then keep[#keep + 1] = index_schema(deferred) end
+    return keep
+  end
+  local defer = mode and mode ~= "select" and #list > M.THRESHOLD
   local loaded = defer and M.loaded(sess) or {}
   local keep, deferred = {}, {}
   for _, t in ipairs(list) do

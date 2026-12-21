@@ -192,6 +192,32 @@ function M.define()
       ladder.llm(nothing),
     } }
 
+  -- tool.select: the optional Jev tool selector for live selection
+  -- (lua/toolsearch.lua). Unlike tool.narrow, which can only shrink what is
+  -- already offered, this chooses the turn's tools from the WHOLE registry:
+  -- BM25 pre-ranks every tool into ctx.tools, Jev picks among them. Off by
+  -- default (`/ladder on tool.select`); any abstention falls back to BM25.
+  ladder.define{ id = "tool.select", threshold = 0.5, sample = 0,
+    help = "choose each turn's tools from the whole registry with Jev (BM25 pre-ranks)",
+    stages = {
+      { tier = "jev", name = "rank", run = function(ctx)
+          local r = rank(ctx)
+          if not r then return nil end
+          local keep, mass = {}, 0
+          for _, e in ipairs(r.ranked) do
+            if e.name ~= M.NONE then
+              keep[#keep + 1] = e.name; mass = mass + e.p
+              if mass >= (ctx.mass or 0.95) or #keep >= (ctx.keep or 8) then break end
+            end
+          end
+          -- "none of these" leading: the request needs no extra tool this turn
+          if r.none_p >= (r.ranked[1] and r.ranked[1].p or 0) then return {}, r.none_p end
+          if #keep == 0 then return nil end
+          return keep, mass
+        end },
+      ladder.llm(nothing),
+    } }
+
   ladder.define{ id = "tool.narrow", threshold = 0.8, sample = 0,
     help = "offer the likely tools, not all of them",
     stages = {
@@ -391,6 +417,21 @@ function M.observe(p, msg)
   for i, e in ipairs(r.ranked) do if i <= M.DEFAULTS.keep then top[e.name] = true end end
   pcall(tel.ladder, nil, { site = "tool.rank", tier = "jev", confidence = r.p,
     agree = (used ~= nil) and (top[used] == true) or (r.top == M.NONE) })
+end
+
+-- The optional Jev tool selector (site tool.select). -> names | nil (nil when
+-- the site is off, Jev abstains or is unreachable: the caller keeps BM25).
+function M.select_enabled()
+  M.define()
+  return ladder.enabled("tool.select")
+end
+
+function M.select(state, candidates, keep)
+  M.define()
+  if not ladder.enabled("tool.select") or #candidates == 0 then return nil end
+  local names, meta = ladder.run("tool.select", { state = state, tools = candidates, keep = keep })
+  if type(names) ~= "table" then return nil, meta end
+  return names, meta
 end
 
 function M.install()

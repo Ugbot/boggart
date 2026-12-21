@@ -79,25 +79,73 @@ ok(ts.is_local("http://127.0.0.1:8099") and ts.is_local("http://localhost:8090/v
 ok(not ts.is_local("https://api.anthropic.com") and not ts.is_local(nil),
    "remote and unset urls are not local")
 ts.mode = real_mode
-local lsess = { messages = {}, resolved_route = { url = "http://127.0.0.1:8099" } }
 if os.getenv("BOGGART_TOOL_SEARCH") == nil then
-  local mcp = 0
-  for _, t in ipairs(all) do if t.name:sub(1, 5) == "mcp__" then mcp = mcp + 1 end end
-  local lo = ts.offer(all, lsess)
-  if mcp == 0 then
-    ok(#lo == #all - 1, "a local route with no MCP tools is offered every tool")
-  else
-    ok(#lo == #all - 1 - mcp + 1, "a local route defers only the MCP tools")
+  ok(ts.mode({ url = "https://api.anthropic.com" }) == "select", "live selection is the default (hosted)")
+  ok(ts.mode({ url = "http://127.0.0.1:8099" }) == "select", "live selection is the default (local)")
+end
+
+-- ---- live selection ---------------------------------------------------------
+do
+  local saved = ts.mode
+  ts.mode = function() return "select" end
+  -- a synthetic registry: the real tools plus a big MCP server
+  local big = {}
+  for _, t in ipairs(all) do big[#big + 1] = t end
+  local function mk(name, desc) big[#big + 1] = { name = name, description = desc, input_schema = { type = "object" } } end
+  mk("mcp__gw__execute_blender_render", "Render the current blender scene to an image file")
+  mk("mcp__gw__execute_blender_open", "Open a blender file")
+  mk("mcp__gw__execute_harvest_gate", "Run the harvest gate on a branch")
+  for i = 1, 300 do mk("mcp__gw__execute_task_" .. i, "Run background task number " .. i .. " on the engine") end
+
+  local function sess_for(text) return { messages = { { role = "user", content = text } } } end
+  local function picked(offer)
+    local out = {}
+    for _, t in ipairs(offer) do if not ts.CORE[t.name] and t.name ~= ts.NAME then out[t.name] = true end end
+    return out
   end
-  local fake = {}
-  for _, t in ipairs(all) do fake[#fake + 1] = t end
-  fake[#fake + 1] = { name = "mcp__fake__probe", description = "probe", input_schema = { type = "object" } }
-  local lf = names(ts.offer(fake, lsess))
-  ok(not lf["mcp__fake__probe"] and lf["tool_search"], "local: an MCP tool goes behind tool_search")
-  ok(lf["read"] ~= nil or lf["bash"] ~= nil, "local: built-ins stay offered")
-  lsess.resolved_route.url = "https://api.anthropic.com"
-  ok(#ts.offer(all, lsess) == #all - 1, "a remote route is offered whole by default")
-  ok(ts.mode({ url = "https://api.anthropic.com" }) == false, "tool search is off for a hosted endpoint by default")
+
+  local story = sess_for("I open the gate and walk into the courtyard")
+  local so = ts.offer(big, story)
+  ok(next(picked(so)) == nil, "a story turn selects nothing beyond the core (verbs alone do not qualify)")
+  local json = require("json")
+  local idx
+  for _, t in ipairs(so) do if t.name == ts.NAME then idx = t end end
+  ok(idx and #idx.description < 4000, "the deferred index stays compact with 300+ deferred tools ("
+     .. (idx and #idx.description or -1) .. " bytes)")
+  ok(idx and idx.description:find("mcp__gw__* (", 1, true), "the index groups MCP tools by server")
+
+  local bl = sess_for("render the blender scene to a png")
+  local bo = picked(ts.offer(big, bl))
+  ok(bo["mcp__gw__execute_blender_render"], "a blender request selects the blender render tool")
+  ok(not bo["mcp__gw__execute_harvest_gate"], "and not an unrelated tool")
+
+  -- stable within a turn, grow-only across turns
+  local a1 = picked(ts.offer(big, bl))
+  ok(a1["mcp__gw__execute_blender_render"], "a second request in the same turn keeps the selection")
+  bl.messages[#bl.messages + 1] = { role = "assistant", content = { { type = "text", text = "done" } } }
+  bl.messages[#bl.messages + 1] = { role = "user", content = "now run background task 7" }
+  local a2 = picked(ts.offer(big, bl))
+  ok(a2["mcp__gw__execute_blender_render"], "a later turn keeps what earlier turns selected")
+
+  -- the optional Jev selector (tool.select) chooses among BM25's candidates
+  local TR = require("toolroute")
+  local real_en, real_sel = TR.select_enabled, TR.select
+  local seen_pool
+  TR.select_enabled = function() return true end
+  TR.select = function(_, pool) seen_pool = pool; return { "mcp__gw__execute_blender_open" } end
+  local js = picked(ts.offer(big, sess_for("render the blender scene to a png")))
+  ok(js["mcp__gw__execute_blender_open"] and not js["mcp__gw__execute_blender_render"],
+     "with tool.select on, Jev's pick is what gets selected")
+  ok(seen_pool and #seen_pool > 0 and #seen_pool <= ts.JEV_CANDIDATES, "Jev sees BM25's top candidates")
+  TR.select = function() return nil end
+  local fb = picked(ts.offer(big, sess_for("render the blender scene to a png")))
+  ok(fb["mcp__gw__execute_blender_render"], "Jev abstaining falls back to BM25")
+  seen_pool = nil
+  TR.select = function(_, pool) seen_pool = pool; return {} end
+  ts.offer(big, sess_for("I open the gate and walk into the courtyard"))
+  ok(seen_pool == nil, "no BM25 candidates: Jev is not asked at all")
+  TR.select_enabled, TR.select = real_en, real_sel
+  ts.mode = saved
 end
 
 -- ---- a deferred tool still dispatches ------------------------------------

@@ -11,6 +11,10 @@
 -- (opts.stream), and each request's tool names are recorded.
 -- Run: boggart --eval tests/spawntools.lua
 local json = require("json")
+-- This suite is about skill scoping (what a child may use), measured on the
+-- tools each request offers; live per-turn selection (lua/toolsearch.lua) would
+-- make that offer depend on each agent's own message, so it is off here.
+require("toolsearch").mode = function() return false end
 
 local fails = 0
 local function ck(cond, msg) if not cond then fails = fails + 1; io.write("  FAIL: ", msg, "\n") end end
