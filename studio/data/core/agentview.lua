@@ -1080,25 +1080,116 @@ end
 
 -- ---- voice dictation -------------------------------------------------------
 -- "Speak and/or type." The mic button (or agent:voice-toggle) starts dictation;
--- recognised text is inserted at the caret as a tracked span on the current line
--- (offset self.voice.cx + length self.voice.len on line self.voice.cy) that each
--- streamed partial rewrites in place -- so text typed before and after it stays
--- put and the composer remains editable. Dictated text carries no newlines, so
--- the span never leaves its anchor line. Nothing is ever auto-sent.
+-- recognised text is inserted at the caret as a tracked span that each streamed
+-- partial rewrites in place -- so text typed before and after it stays put and
+-- the composer remains editable. Nothing is ever auto-sent.
+--
+-- The span is kept as a byte offset into the whole composer text (lines joined
+-- by "\n"), not as a line/column, because the user keeps typing while partials
+-- arrive: a newline or a word typed before the span moves it, and a fixed
+-- line/column would then overwrite the user's text. Rather than hook every edit
+-- path (keys, vim, paste, set_input), each write first diffs the composer
+-- against what it looked like after the previous write and moves the span by
+-- whatever changed in between.
 function AgentView:voice_listening()
   return self.voice ~= nil and voice and voice.listening and voice.listening()
+end
+
+local function flat_offset(lines, cy, cx)
+  local off = 0
+  for i = 1, cy - 1 do off = off + #(lines[i] or "") + 1 end
+  return off + cx
+end
+
+local function from_flat(lines, pos)
+  for i, l in ipairs(lines) do
+    if pos <= #l + 1 then return i, pos end
+    pos = pos - #l - 1
+  end
+  return #lines, #(lines[#lines] or "") + 1
+end
+
+-- Where old became now: returns p (bytes unchanged at the front) and the old
+-- and new lengths of the changed run after it. A typed character next to an
+-- identical one is ambiguous (typing "h" before "hi"), so the alignment that
+-- ends at the caret wins -- the user edits where the caret is.
+local function edit_region(old, now, caret)
+  local n = math.min(#old, #now)
+  local p = 0
+  while p < n and old:byte(p + 1) == now:byte(p + 1) do p = p + 1 end
+  local s = 0
+  while s < n - p and old:byte(#old - s) == now:byte(#now - s) do s = s + 1 end
+  local delta = #now - #old
+  if caret and (s + p == #old or s + p == #now) then
+    local q = caret - 1 - math.max(delta, 0)
+    if q >= 0 and q <= p
+       and now:sub(q + math.max(delta, 0) + 1) == old:sub(q + math.max(-delta, 0) + 1) then
+      return q, math.max(-delta, 0), math.max(delta, 0)
+    end
+  end
+  return p, #old - s - p, #now - s - p
+end
+
+-- After the user edits inside the span, the words they touched are theirs; the
+-- recogniser still re-sends the whole utterance, so only what it adds past the
+-- point they took over is new. Cut at a word boundary so a re-recognised last
+-- word is not split.
+local function fresh_tail(taken, text)
+  if taken == "" then return text end
+  local n = 0
+  while n < #taken and n < #text and taken:byte(n + 1) == text:byte(n + 1) do n = n + 1 end
+  if n < #taken then n = (text:sub(1, n):match("^.*()%s") or 1) - 1 end
+  return (text:sub(n + 1):gsub("^%s+", ""))
+end
+
+-- Move the span by whatever the user did since the last write.
+function AgentView:voice_rebase()
+  local v = self.voice
+  local now = table.concat(self.lines, "\n")
+  if now == v.snap then return now end
+  local caret = flat_offset(self.lines, self.cy, self.cx)
+  local p, olen, nlen = edit_region(v.snap, now, caret)
+  local e1, e2 = p + 1, p + 1 + olen            -- changed run in the old text
+  local a, b = v.pos, v.pos + v.len
+  if e2 <= a then
+    v.pos = a + nlen - olen                     -- wholly before (typing at its start too): shift
+  elseif e1 >= b then
+    -- wholly after: the span is untouched
+  else
+    -- Inside (or across) the span: keep what is there as the user's text and
+    -- carry on dictating after it.
+    v.taken = v.text
+    v.pos = (b >= e2) and (b + nlen - olen) or (e1 + nlen)
+    v.len = 0
+  end
+  v.snap = now
+  return now
 end
 
 function AgentView:voice_replace_span(text)
   local v = self.voice
   if not v then return end
-  local line = self.lines[v.cy]
-  if not line then self.voice = nil; return end
-  local a = v.cx
-  local b = math.min(a + v.len, #line + 1)
-  self.lines[v.cy] = line:sub(1, a - 1) .. text .. line:sub(b)
-  v.len = #text
-  self.cy,self.cx=v.cy,grapheme.snap(self.lines[v.cy],a+#text,true)
+  self:voice_rebase()
+  local said = text
+  text = fresh_tail(v.taken or "", text)
+  if v.taken and text ~= "" then
+    -- Dictation resumed after the user's edit: keep the words apart.
+    local before = table.concat(self.lines, "\n"):sub(v.pos - 1, v.pos - 1)
+    if before ~= "" and not before:match("%s") then text = " " .. text end
+  end
+  local caret = flat_offset(self.lines, self.cy, self.cx)
+  local a, b = v.pos, v.pos + v.len
+  local follow = caret == b                     -- the caret rides the span only if it was there
+  local all = table.concat(self.lines, "\n")
+  all = all:sub(1, a - 1) .. text .. all:sub(b)
+  local lines = {}
+  for l in (all .. "\n"):gmatch("(.-)\n") do lines[#lines + 1] = l end
+  self.lines = lines
+  v.len, v.text, v.snap = #text, said, all
+  if follow then caret = a + #text
+  elseif caret > b then caret = caret + #text - (b - a) end
+  local cy, cx = from_flat(self.lines, caret)
+  self.cy, self.cx = cy, grapheme.snap(self.lines[cy], cx, true)
   complete.dismiss(self)
   core.redraw = true
 end
@@ -1125,7 +1216,8 @@ function AgentView:voice_toggle()
     core.redraw = true; return
   end
   self:set_edit_mode("insert")               -- dictating is composing
-  self.voice = { active = true, cy = self.cy, cx = self.cx, len = 0 }
+  self.voice = { active = true, pos = flat_offset(self.lines, self.cy, self.cx), len = 0,
+                 text = "", snap = table.concat(self.lines, "\n") }
   local view = self
   local ok, err = voice.start{ on_event = function(kind, text)
     if not (view.voice and view.voice.active) then return end
