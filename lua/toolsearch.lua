@@ -322,6 +322,18 @@ function M.selected(list, sess)
   return st.names
 end
 
+-- A child agent (spawned or forked) is offered its parent's tools: the parent's
+-- selection, frozen, so its own task does not select more and the request head
+-- matches the parent's (the prefix cache is shared). Anything else the child
+-- needs is one tool_search away.
+function M.inherit(child, parent)
+  if type(child) ~= "table" then return end
+  local ps = type(parent) == "table" and parent._tool_select or nil
+  local names = {}
+  for k, v in pairs(ps and ps.names or {}) do names[k] = v end
+  child._tool_select = { turn = -1, names = names, added = ps and ps.added or 0, frozen = true }
+end
+
 -- A compact index of what tool_search can load: built-ins by name, MCP tools
 -- grouped by server with a count and a few examples -- not one line per tool.
 local function index_schema(deferred)

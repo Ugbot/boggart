@@ -163,13 +163,7 @@ function M.adopt(rec, parent, p, default_budget)
   -- The tool offer too (lua/toolsearch.lua live selection): the parent's
   -- selection, frozen, so the child's own task does not select more tools and
   -- make its request head differ from the parent's.
-  if type(ps._tool_select) == "table" then
-    local names = {}
-    for k, v in pairs(ps._tool_select.names or {}) do names[k] = v end
-    s._tool_select = { turn = -1, names = names, added = ps._tool_select.added or 0, frozen = true }
-  else
-    s._tool_select = { turn = -1, names = {}, added = 0, frozen = true }
-  end
+  require("toolsearch").inherit(s, ps)
   s.max_tokens = ps.max_tokens or s.max_tokens
   s.max_rounds = ps.max_rounds
   s.compact_at = ps.compact_at or s.compact_at

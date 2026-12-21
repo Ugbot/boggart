@@ -434,6 +434,9 @@ function M.new_agent(p)
     require("fork").adopt(rec, fork_parent, p, M.default_token_budget)
   else
     rec.may_spawn = not M.at_capacity()
+    -- live tool selection (lua/toolsearch.lua): a spawned child is offered its
+    -- parent's tools, like a fork, rather than selecting for its own task
+    require("toolsearch").inherit(rec.session, parent)
   end
   rec.opts = M.agent_opts(rec)
   M.live = M.live + 1
