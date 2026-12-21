@@ -290,7 +290,8 @@ function M.selected(list, sess)
   local st = sess._tool_select or { turn = -1, names = {}, added = 0 }
   sess._tool_select = st
   local turn, text = last_user(sess)
-  if turn ~= st.turn then
+  -- a fork's selection is its parent's, frozen (lua/fork.lua)
+  if not st.frozen and turn ~= st.turn then
     st.turn = turn
     local cands = {}
     for _, t in ipairs(list) do
