@@ -441,10 +441,39 @@ function M.new_agent(p)
     -- parent's tools, like a fork, rather than selecting for its own task
     require("toolsearch").inherit(rec.session, parent)
   end
+  M.apply_limits(rec, parent, p, route)
   rec.opts = M.agent_opts(rec)
   M.live = M.live + 1
   M.live_recs[rec.id] = rec
   return rec
+end
+
+-- A child's wall clock and money (BSWARM-46/47, lua/limits.lua). Its deadline
+-- is its own deadline_s cut to what its parent has left, so a coordinator's
+-- limit bounds everything under it. Its spend joins the parent's ledger, so a
+-- budget anywhere up the chain counts every descendant. A budget against a
+-- model the pricing table does not know is refused unless the caller says
+-- budget_usd_unpriced = "allow": a ceiling measured at a guessed rate is not
+-- one anybody should rely on.
+function M.apply_limits(rec, parent, p, route)
+  local L = require("limits")
+  local s = rec.session
+  s.deadline_at = L.deadline_for(p.deadline_s, parent)
+  -- a foreign agent's own CLI holds its dollar budget (--max-budget-usd)
+  local usd = (not p.foreign) and tonumber(p.budget_usd) or nil
+  if usd then
+    if not (usd > 0) then error("budget_usd must be a positive number of dollars", 0) end
+    local model = (route and route.model) or s.model
+    local _, _, known = bog.api.price_known(model, route)
+    if not known and p.budget_usd_unpriced ~= "allow" then
+      error("budget_usd: model '" .. tostring(model) .. "' has no price in the pricing "
+        .. "table, so its spend cannot be measured. Use a priced model, or pass "
+        .. "budget_usd_unpriced = \"allow\" to estimate it at the default rate.", 0)
+    end
+    s.budget_usd = usd
+  end
+  L.adopt(s, parent, rec.id, p.name or p.agent or p.title)
+  if usd then L.node(s).budget = usd end
 end
 
 -- Is a declared deliverable actually present? A path must exist as a non-empty
@@ -537,7 +566,10 @@ local function check_exit_contract(rec, stop)
   if stop == "max_rounds" or stop == "token_budget" then
     return false, false, "stopped by budget: " .. stop
   end
-  if stop == "timeout" then return false, false, "stopped at its deadline: timeout" end
+  if stop == "timeout" or stop == "deadline" then
+    return false, false, "stopped at its deadline: " .. stop
+  end
+  if stop == "budget_usd" then return false, false, "stopped by budget: budget_usd" end
   if stop == "error" then return false, false, "the agent reported an error" end
   if rec.schema then
     local value = extract_json(rec.answer_text or "")
@@ -612,6 +644,8 @@ function M._run(rec, task)
     if ok or attempt >= max_attempts then break end
     -- a foreign agent killed at its budget or deadline is not run again
     if rec.foreign and (stop == "token_budget" or stop == "timeout") then break end
+    -- nor is any agent out of time or money: a retry would stop at once
+    if stop == "deadline" or stop == "budget_usd" then break end
     -- Bounded retry: feed the failure back and resume the same session.
     bog.log(string.format("agent %d failed exit contract (%s); retry %d/%d",
       rec.id, why or "?", attempt + 1, max_attempts))

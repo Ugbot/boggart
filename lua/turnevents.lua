@@ -277,7 +277,14 @@ function M.run(S, text, c, o)
   -- A timer, not only a check between steps: a step sleeps in the loop until
   -- IO, and a model that never answers is no IO. The timer is that wake-up.
   local timer
+  -- The same deadline on the session (lua/limits.lua), for this turn only, so
+  -- every agent the turn spawns inherits what is left of it rather than being
+  -- cut off mid-flight by the kill below.
+  local limits = require("limits")
+  local prev_deadline = S.deadline_at
+  local _deadline <close> = setmetatable({}, { __close = function() S.deadline_at = prev_deadline end })
   if t_end then
+    S.deadline_at = limits.deadline_for(deadline, S)
     timer = uv.new_timer()
     timer:start(deadline * 1000, 0, function() timed_out = not finished end)
   end
@@ -289,6 +296,9 @@ function M.run(S, text, c, o)
     end,
   })
   if timer then pcall(function() timer:stop(); timer:close() end) end
+  -- the turn may have stopped itself at the session deadline a moment before
+  -- the timer: still a timeout, never an ok answer
+  if stop == "deadline" then timed_out = true end
   if timed_out then
     if bog.supervisor then pcall(bog.supervisor.kill_all)
     else for _, a in ipairs(bog.sched.actors) do pcall(bog.sched.kill, a.id) end end

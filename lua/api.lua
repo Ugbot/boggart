@@ -2069,6 +2069,35 @@ local function price_for(model)
 end
 M.price_for = price_for
 
+-- The { input, output } price for a model on a route, and whether it is KNOWN:
+-- a local endpoint is free, then the catalog row's own price (models import /
+-- refresh), then a M.PRICING row. Falling through to PRICING.default is a guess
+-- and reports known = false, so a USD budget (BSWARM-47) can refuse a model it
+-- cannot price rather than enforce a ceiling against a made-up rate.
+function M.price_known(model, rt)
+  if call_provider(rt) == "local" then return 0, 0, true end
+  local okc, row = pcall(function() return require("catalog").model(model) end)
+  if okc and type(row) == "table" and tonumber(row.input_price) and tonumber(row.output_price) then
+    return tonumber(row.input_price), tonumber(row.output_price), true
+  end
+  local m = tostring(model or ""):lower()
+  for _, r in ipairs(M.PRICING) do
+    if m:find(r[1], 1, true) then return r[2], r[3], true end
+  end
+  return M.PRICING.default[1], M.PRICING.default[2], false
+end
+
+-- Estimated USD of one call's reported usage (the msg.usage shape), priced as
+-- M.cost prices a session's totals.
+function M.call_cost(u, model, rt)
+  if type(u) ~= "table" then return 0 end
+  local pin, pout = M.price_known(model, rt)
+  return ((u.input_tokens or 0) * pin
+        + (u.output_tokens or 0) * pout
+        + (u.cache_read_input_tokens or 0) * pin * M.CACHE_READ_RATIO
+        + (u.cache_creation_input_tokens or 0) * pin * M.CACHE_WRITE_RATIO) / 1e6
+end
+
 -- Estimated USD spent so far on a session, from its accumulated token usage
 -- (sess.usage.input / output / cached, as run_on records them). Returns nil for
 -- a LOCAL endpoint -- your own server has no per-token cost, so the UI can show
@@ -2699,6 +2728,19 @@ function M.run_on(sess, user_text, on_text, opts)
   local max_rounds = tonumber(opts.max_rounds or sess.max_rounds) or M.MAX_ROUNDS
   local token_budget = tonumber(opts.token_budget or sess.token_budget)
   local rounds = 0
+  -- Wall clock and money (lua/limits.lua): a tool is not started once the
+  -- deadline has passed. The refusal is its result, so the transcript stays a
+  -- valid tool_use/tool_result pair and the next round reports the stop.
+  local limits = require("limits")
+  do
+    local dispatch = run_tool
+    run_tool = function(name, input)
+      if limits.expired(sess) then
+        return "Tool error: [deadline] not run: this agent's wall-clock deadline has passed"
+      end
+      return dispatch(name, input)
+    end
+  end
   -- Telemetry: one turn span per model round (never per streamed delta). The
   -- whole fan-out shares run_id so KPIs group; ttfb is measured off the first
   -- non-empty delta in the sink below.
@@ -2842,6 +2884,19 @@ function M.run_on(sess, user_text, on_text, opts)
       stop_reason = over_rounds and "max_rounds" or "token_budget"
       return m, stop_reason
     end
+    -- The same check for time and money. Past the deadline nothing more is
+    -- asked of the model; over budget (this agent's or any ancestor's, which
+    -- counts every descendant's spend) nothing more is bought.
+    local limit_stop = (limits.expired(sess) and "deadline")
+      or (limits.over_budget(sess) and "budget_usd") or nil
+    if limit_stop then
+      local note = limits.note(limit_stop, sess)
+      if on_text then on_text("\n" .. note .. "\n") end
+      local m = { role = "assistant", content = { { type = "text", text = note } } }
+      sess.messages[#sess.messages + 1] = m
+      stop_reason = limit_stop
+      return m, stop_reason
+    end
 
     -- Mid-turn steering: anything the user submitted while the turn was running
     -- is queued on sess.inbox and folded in here, so it rides the next request
@@ -2908,17 +2963,33 @@ function M.run_on(sess, user_text, on_text, opts)
         events.emit("turn:thinking", { session = sess.id, text = chunk })
       end
     end
-    local msg, stop = stream(body, sink, think_sink)
+    -- Under a deadline the call is abandoned when it arrives, not merely
+    -- checked before the next one: a stalled or slow stream is exactly what a
+    -- deadline is for.
+    local function call_model()
+      local okb, m, st = limits.bounded(sess.deadline_at, stream, body, sink, think_sink)
+      if not okb then return nil, "deadline" end
+      return m, st
+    end
+    local msg, stop = call_model()
     -- A forced tool some models then ignore (constraint suppression): ask once
     -- more with the choice withdrawn rather than accept a turn with no call.
-    if body.tool_choice then
+    if msg and body.tool_choice then
       local called = false
       for _, b in ipairs(msg.content or {}) do if b.type == "tool_use" then called = true end end
       if not called and stop ~= "refusal" then
         body.tool_choice = nil
         if bog.toolroute then bog.toolroute.note_unforced(rplan) end
-        msg, stop = stream(body, sink, think_sink)
+        msg, stop = call_model()
       end
+    end
+    if not msg then
+      local note = limits.note("deadline", sess)
+      if on_text then on_text("\n" .. note .. "\n") end
+      local m = { role = "assistant", content = { { type = "text", text = note } } }
+      sess.messages[#sess.messages + 1] = m
+      stop_reason = "deadline"
+      return m, stop_reason
     end
     if rplan and bog.toolroute then pcall(bog.toolroute.observe, rplan, msg) end
     stop_reason = stop -- what turn:end reports on the way out
@@ -2936,6 +3007,9 @@ function M.run_on(sess, user_text, on_text, opts)
     -- newer than the last measurement is the better figure.
     local u = add_usage(sess, msg, stop)
     sess.usage.turns = (sess.usage.turns or 0) + 1
+    -- Into the spend ledger after every call, so a budget sees a child's
+    -- spend at its own next round rather than when the child finishes.
+    if u then limits.charge(sess, M.call_cost(u, route.model or sess.model, route)) end
     msg.cut = nil
     if u then
       -- The whole prompt, not just the uncached part. This is the number that

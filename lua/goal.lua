@@ -144,8 +144,29 @@ end
 --   react     = boolean,                      -- ReAct-shaped prompts
 --   on_text   = function(chunk),              -- optional stream sink
 --   runner    = function(text, sink) -> ...,  -- optional; defaults to a real turn
+--   deadline_s = number,                      -- optional wall-clock limit
+--   budget_usd = number,                      -- optional estimated-USD limit
+--   session   = table,                        -- the session the limits go on
+--                                             -- (default: the active one)
 -- }
--- returns { met, turns, detail, budget }
+-- returns { met, turns, detail, budget, stop }
+--   stop is nil when the goal was met or its turns ran out, "deadline" or
+--   "budget_usd" when a limit ended it.
+--
+-- The turn cap bounds how many turns, not how long or how much: one slow or
+-- expensive turn could still run for an hour. deadline_s and budget_usd go on
+-- the session for the goal's duration (lua/limits.lua), so the turn loop
+-- enforces them mid-turn -- an in-flight call is abandoned at the deadline --
+-- and the supervisor checks them between turns.
+local function goal_session(spec)
+  if type(spec.session) == "table" then return spec.session end
+  if bog.active_session then
+    local ok, s = pcall(bog.active_session)
+    if ok and type(s) == "table" then return s end
+  end
+  return bog.session
+end
+
 function M.run(spec)
   assert(type(spec) == "table" and type(spec.task) == "string" and spec.task ~= "",
     "goal.run needs a task string")
@@ -155,12 +176,40 @@ function M.run(spec)
   local model_judged = (check == nil)
 
   local react = spec.react and true or false
-  local turns, met, detail = 0, false, nil
+  local turns, met, detail, stop = 0, false, nil, nil
+
+  -- Limits on the session for this goal only, restored on every way out.
+  local L = require("limits")
+  local sess = (spec.deadline_s or spec.budget_usd) and goal_session(spec) or nil
+  local restore = {}
+  if sess and spec.deadline_s then
+    local old = sess.deadline_at
+    sess.deadline_at = L.deadline_for(spec.deadline_s, sess)
+    restore[#restore + 1] = function() sess.deadline_at = old end
+  end
+  if sess and tonumber(spec.budget_usd) then
+    restore[#restore + 1] = L.limit_usd(sess, tonumber(spec.budget_usd))
+  end
+  local _restore <close> = setmetatable({}, { __close = function()
+    for i = #restore, 1, -1 do restore[i]() end
+  end })
+  local function limit_hit()
+    if not sess then return nil end
+    if L.expired(sess) then return "deadline" end
+    if spec.budget_usd and L.over_budget(sess) then return "budget_usd" end
+    return nil
+  end
 
   -- A deterministic goal might already be satisfied before we spend a turn.
   if check then met, detail = check() end
 
   while not met and turns < max do
+    stop = limit_hit()
+    if stop then
+      detail = (stop == "deadline") and "the goal's wall-clock deadline passed"
+        or "the goal's USD budget is spent"
+      break
+    end
     turns = turns + 1
     local text = (turns == 1)
       and first_prompt(spec.task, model_judged, react)
@@ -181,7 +230,8 @@ function M.run(spec)
     end
   end
 
-  return { met = met, turns = turns, detail = detail, budget = max }
+  if not met and not stop then stop = limit_hit() end
+  return { met = met, turns = turns, detail = detail, budget = max, stop = stop }
 end
 
 -- ReAct: the same supervisor, with Thought → Action → Observation prompts.

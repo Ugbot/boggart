@@ -278,6 +278,10 @@ function M.run(rec, task)
   local st = P.state
   local budget = tonumber(rec.session.token_budget)
   local deadline = M.timeout(fo.timeout_s)
+  -- the child's wall-clock deadline (spawn deadline_s, cut to its parent's
+  -- remaining time; lua/limits.lua) bounds the process as well
+  local left = require("limits").remaining_s(rec.session)
+  if left then deadline = math.max(0.001, math.min(deadline, left)) end
   emit("thread:child_progress", { agent_id = rec.id, thread_id = rec.parent_thread,
     child_thread = rec.child_thread, backend = fo.backend, kind = "prompt", text = prompt:sub(1, 2000) })
   rec.session.messages[#rec.session.messages + 1] = { role = "user", content = prompt }

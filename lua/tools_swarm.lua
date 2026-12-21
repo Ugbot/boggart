@@ -70,8 +70,10 @@ defs.spawn = {
       worktree = { type = "boolean", description = "give the child its own git worktree and branch, cut from your thread's HEAD (only inside a thread's turn): it edits there, never in your checkout, and what it changed is committed on its branch when it finishes (the result names the branch and the diff stat). Use it for children that edit in parallel." },
       name = { type = "string", description = "a short name for the child, shown on its thread and on its approvals" },
       backend = { type = "string", enum = { "boggart", "claude", "codex" }, description = "who runs the child: boggart (default, a Boggart agent), claude (Claude Code headless) or codex (codex exec). A foreign agent runs in the child's worktree (or your thread's checkout) with its own tools, outside the per-call approval Boggart's tools get. It is read-only (claude plan, codex -s read-only) when your mode is below smart or perms make it read-only (perms={edit={[\"*\"]=\"deny\"},bash={[\"*\"]=\"deny\"}}); otherwise it can edit and run commands in its directory, and below auto mode the spawn itself waits for a person's approval first. perms never grant it anything, and no permission-bypass flag is ever used. deliverables, verify, budget and timeout_s hold it to the same exit contract. Not with fork, agent or skills." },
-      timeout_s = { type = "number", description = "a foreign backend's deadline in seconds (default 1800): past it the agent is killed and reported failed" },
-      budget_usd = { type = "number", description = "backend claude: the most it may spend (--max-budget-usd)" },
+      deadline_s = { type = "number", description = "wall-clock deadline for this child, in seconds. Past it the child stops (an in-flight model call is abandoned) and is reported failed with stop 'deadline'. Never more than YOUR remaining time: a child under a deadline gets at most what its parent has left, asked for or not." },
+      timeout_s = { type = "number", description = "a foreign backend's deadline in seconds (default 1800, or deadline_s): past it the agent is killed and reported failed" },
+      budget_usd = { type = "number", description = "the most this child and everything it spawns may spend, in estimated USD from the pricing table. Checked before each model call; over it the child stops with stop 'budget_usd' and is reported failed. A model with no price is refused unless budget_usd_unpriced = 'allow'. backend claude: passed as --max-budget-usd." },
+      budget_usd_unpriced = { type = "string", enum = { "allow" }, description = "'allow' runs a budget_usd child on a model the pricing table does not know, estimating it at the default rate" },
     },
     required = { "task" },
   },
@@ -101,7 +103,7 @@ defs.spawn = {
       if not pol then return "Tool error: [validation_error] " .. why end
       local okd, dir = pcall(function() return require("tools").bash_dir() end)
       foreign = { backend = a.backend, policy = pol, cwd = okd and dir or nil, model = a.model,
-        timeout_s = FA.timeout(a.timeout_s), budget_usd = tonumber(a.budget_usd) }
+        timeout_s = FA.timeout(a.timeout_s or a.deadline_s), budget_usd = tonumber(a.budget_usd) }
     end
     local fork = a.fork == true
     if fork then
@@ -135,6 +137,8 @@ defs.spawn = {
       schema = a.schema, budget = a.budget, perms = a.perms, fork = fork or nil,
       parent_id = bog.sched.current(), mailbox = (M.mailbox()), worktree = worktree == true or nil,
       name = type(a.name) == "string" and a.name or nil,
+      deadline_s = tonumber(a.deadline_s), budget_usd = tonumber(a.budget_usd),
+      budget_usd_unpriced = a.budget_usd_unpriced,
     })
     if not okc then return "Tool error: [validation_error] " .. tostring(id) end
     local kid = require("threadkids").of_agent(id)

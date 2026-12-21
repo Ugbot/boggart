@@ -620,6 +620,20 @@ The `await` tool has a deadline too: `timeout_s` (default
 `BOGGART_AWAIT_TIMEOUT`, 1800 s, at most a day), after which it returns what
 arrived and names the agents still running.
 
+A child can be held to a wall clock and a dollar figure (BSWARM-46/47,
+`lua/limits.lua`). `spawn{deadline_s = N}` stops the child N seconds after it
+starts: an in-flight model call is abandoned, a tool is not started past it,
+and the child ends with stop `deadline`, reported failed. A child's deadline is
+never later than its parent's, so one asking for 10 s under a parent with 2 s
+left gets 2 s, and a child that asks for nothing inherits its parent's.
+`spawn{budget_usd = N}` caps the estimated spend of the child and everything
+it spawns, priced from the catalog's model prices or the built-in pricing
+table (`api.PRICING`); it is checked before each model call and ends the child
+with stop `budget_usd`. A model with no price is refused, naming it, unless the
+spawn passes `budget_usd_unpriced = "allow"`. Both are estimates of the same
+kind `/cost` shows, not a bill. For a foreign backend `deadline_s` sets its
+process deadline and `budget_usd` is passed to claude as `--max-budget-usd`.
+
 `spawn{worktree = true}` gives the child a managed worktree and branch of its
 own, cut from the parent's HEAD (the parent's uncommitted edits are not in
 it). The child's file tools resolve relative paths in its tree, bash starts

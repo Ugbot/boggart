@@ -250,7 +250,9 @@ always current): `/help /tools /auth /doctor /memory /sessions /resume <id>
 /cost /copy /mode /quit`. `/until`
 and `/react` run turns toward a goal until it is met or a turn budget is spent
 (`/until <shell-check> :: <task>` stops when the command exits 0; `/react` is
-the same loop with Thought → Act → Observe prompts). `/model` shows the running model and
+the same loop with Thought → Act → Observe prompts). `--deadline <seconds>` and
+`--usd <dollars>` before the task bound a goal by wall clock and estimated spend
+as well. `/cost` lists each sub-agent's estimated spend and the total. `/model` shows the running model and
 whether it is local or remote; `/model <id>` switches. `/mode` sets the shared
 approval policy (auto / edits / smart / manual / chat). `!command` in the TUI or studio
 composer runs a shell command without a model turn.

@@ -1002,16 +1002,30 @@ local function handle_command(line)
     -- /react is the same supervisor with ReAct-shaped prompts (Thought → Act →
     -- Observe). The inner turn is already that loop via tools; this is the
     -- outer one, with a budget.
+    -- Leading --deadline <seconds> / --usd <dollars> bound the goal by wall
+    -- clock and estimated spend as well as by turns (BSWARM-46/47).
+    local deadline_s, budget_usd
+    while true do
+      local flag, val, tail = rest:match("^%-%-(%a+)%s+([%d.]+)%s*(.*)$")
+      if flag == "deadline" then deadline_s, rest = tonumber(val), tail
+      elseif flag == "usd" then budget_usd, rest = tonumber(val), tail
+      else break end
+    end
     if rest == "" then
-      io.write("usage: /" .. cmd .. " <task>   |   /" .. cmd .. " <shell-check> :: <task>\n")
+      io.write("usage: /" .. cmd .. " [--deadline S] [--usd N] <task>   |   /" .. cmd
+        .. " [--deadline S] [--usd N] <shell-check> :: <task>\n")
     else
       local shell, task = rest:match("^(.-)%s*::%s*(.+)$")
       local spec = { task = task or rest, react = (cmd == "react"),
+                     deadline_s = deadline_s, budget_usd = budget_usd,
                      on_text = function(t) io.write(t); io.flush() end }
       if shell and shell ~= "" then spec.done = { shell = shell } end
       local r = drive(function() return bog.goal.run(spec) end)
+      local why = r.stop == "deadline" and "not met -- deadline passed"
+        or r.stop == "budget_usd" and "not met -- USD budget spent"
+        or "not met -- budget spent"
       io.write(string.format("\n[goal %s after %d/%d turn(s)]\n",
-        r.met and "met" or "not met -- budget spent", r.turns, r.budget))
+        r.met and "met" or why, r.turns, r.budget))
       if not r.met and r.detail then io.write(tostring(r.detail):sub(1, 300), "\n") end
       bog.save_session()
     end
@@ -1077,6 +1091,7 @@ local function handle_command(line)
     io.write(string.format("context %s / %s tokens (%d%%) -- %s\n",
       tostring(used or "?"), tostring(limit or "?"),
       math.floor((frac or 0) * 100 + 0.5), money))
+    io.write(require("limits").render_breakdown(S))
   elseif cmd == "usage" then
     -- the same fold GET /usage answers with (BMUX-212, lua/usage.lua)
     local U = require("usage")
