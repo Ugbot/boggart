@@ -45,13 +45,18 @@
  *   srv:port()                  the bound port (0 asks the OS to choose)
  *   srv:broadcast(event, data)  push one SSE frame to every attached stream
  *   srv:clients()               how many streams are attached
- *   srv:stop()
+ *   srv:ws_send(id, data[, binary])  one WebSocket message -> true | false
+ *   srv:ws_close(id[, code, reason]) start the closing handshake -> true | false
+ *   srv:ws_revoke(token_id)     close (1008) every socket a scoped token opened
+ *   srv:ws_clients()            how many WebSockets are open
+ *   srv:stop()                  open WebSockets are sent a 1001 close first
  *   serve.token(n)              n bytes of real entropy, hex (uv_random)
  *
  * The handler is called as handler(req) and returns either
  *   status:number, body:string, headers:table   -- an ordinary response
  * or the string "stream"                        -- keep it open as SSE
  * or the string "defer"                         -- answer later (below)
+ * or "websocket", fn                            -- RFC 6455 upgrade (below)
  *
  * Deferred replies (BMUX-237): req.reply is this request's reply handle. A
  * handler that cannot answer without waiting (git, gh) keeps the handle,
@@ -63,6 +68,21 @@
  * A handle that is dropped without an answer is answered 500 when it is
  * collected, so a client never waits on a reply nobody holds. The deadline
  * (a 504 when the work runs long) is the Lua caller's: lua/threadapi.lua.
+ *
+ * WebSocket routes (RFC 6455). req.upgrade is "websocket" on a well-formed
+ * upgrade request; a route that wants it returns "websocket", fn and fn is
+ * then called as fn(kind, id, data, binary):
+ *   "open",    id                  -- after the 101 went out
+ *   "message", id, data, binary    -- one whole (reassembled) message
+ *   "close",   id, code            -- once, however it ended (1006 = dropped)
+ * Lua decides which paths upgrade and what the messages mean. C owns the
+ * handshake and the framing rules, because they are the part a peer can
+ * malform: the token is checked before the handler is reached, exactly as for
+ * any route, so a tokenless upgrade is a 401 and never a 101; client frames
+ * must be masked (1002); a message over listen{ws_max_message=} (default
+ * 1 MiB) is 1009; text must be UTF-8 (1007); ping is answered with pong. A
+ * browser cannot set headers on a WebSocket, so an upgrade may carry the
+ * bearer as ?token= instead; it is checked the same way.
  */
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
@@ -92,6 +112,8 @@ extern uv_loop_t *luv_loop(lua_State *L);
 #define MAX_CONNS        256
 #define MAX_WRITE_QUEUE (8u * 1024u * 1024u)
 #define UDS_SOCKET_BUFFER (256 * 1024)
+#define WS_MAX_MESSAGE   (1024 * 1024)        /* default; listen{ws_max_message=} */
+#define WS_MAX_MESSAGE_CAP (16 * 1024 * 1024)
 
 typedef struct Conn Conn;
 typedef struct Server Server;
@@ -108,6 +130,14 @@ struct Conn {
   Conn      *next;       /* server's connection list */
   size_t queued_bytes;
   Reply     *reply;      /* this request's reply handle until it is answered */
+  /* WebSocket state, once upgraded. ws_close_sent: 0 open, 1 close frame
+   * queued, 2 close frame queued and the write side shut down. */
+  int        is_ws, ws_ref, ws_close_sent, ws_close_code;
+  uint64_t   ws_id;
+  char       ws_token_id[65]; /* the scoped token that opened it, for ws_revoke */
+  char      *msg;             /* a fragmented message being reassembled */
+  size_t     msg_len, msg_cap;
+  int        msg_opcode;      /* 0 none in progress, 1 text, 2 binary */
 };
 
 /* A request's reply handle (req.reply). state: 0 inside the handler,
@@ -138,6 +168,8 @@ struct Server {
   char lock_path[256];int lock_fd;uint64_t lock_dev,lock_ino;
   uint64_t socket_dev, socket_ino;
   size_t body_limit;
+  size_t ws_max;
+  uint64_t ws_next;
 };
 typedef struct { Server *native; } ServerOwner;
 static _Thread_local Server *servers;
@@ -234,12 +266,21 @@ static void unlink_conn(Server *s, Conn *c) {
   }
 }
 
+static void ws_emit(Conn *c,const char *kind,const char *data,size_t len,int binary,int code);
 static void on_conn_closed(uv_handle_t *h) {
   Conn *c = (Conn *)h->data;
   if (!c) return;
   Server *s=c->srv;
   if (s) unlink_conn(s,c);
+  /* The close event fires here, once, whichever way the socket ended. After
+   * stop the handler's reference is already gone and Lua is not re-entered. */
+  if (c->is_ws && s && c->ws_ref!=LUA_NOREF && !s->stopped) {
+    ws_emit(c,"close",NULL,0,0,c->ws_close_code ? c->ws_close_code : 1006);
+    if (c->ws_ref!=LUA_NOREF && !s->stopped) luaL_unref(s->L,LUA_REGISTRYINDEX,c->ws_ref);
+    c->ws_ref=LUA_NOREF;
+  }
   free(c->buf);
+  free(c->msg);
   free(c);
   if(s){s->handles--;server_free(s);}
 }
@@ -295,6 +336,7 @@ static void respond(Conn *c, int status, const char *ctype,
                      : status == 403 ? "Forbidden"
                      : status == 404 ? "Not Found"
                      : status == 413 ? "Payload Too Large"
+                     : status == 426 ? "Upgrade Required"
                      : status == 500 ? "Internal Server Error"
                      : status == 504 ? "Gateway Timeout"
                      : "OK";
@@ -370,6 +412,7 @@ typedef struct {
   size_t body_len;
   char *host, *origin;
   char *auth;         /* the Authorization header value, or NULL */
+  char *upgrade, *connection, *ws_key, *ws_version;  /* WebSocket handshake */
   int   headers_start;
 } Req;
 
@@ -446,6 +489,10 @@ static int parse_request(Conn *c, Req *out, size_t *consumed) {
       if (nlen==13 && strncasecmp(p,"authorization",13)==0) field=&out->auth;
       if (nlen==4 && strncasecmp(p,"host",4)==0) field=&out->host;
       if (nlen==6 && strncasecmp(p,"origin",6)==0) field=&out->origin;
+      if (nlen==7 && strncasecmp(p,"upgrade",7)==0) field=&out->upgrade;
+      if (nlen==10 && strncasecmp(p,"connection",10)==0) field=&out->connection;
+      if (nlen==17 && strncasecmp(p,"sec-websocket-key",17)==0) field=&out->ws_key;
+      if (nlen==21 && strncasecmp(p,"sec-websocket-version",21)==0) field=&out->ws_version;
       if (field) {
         if (*field || v==end) return -1;
         *field=dup_range(v,end);
@@ -468,7 +515,310 @@ static int parse_request(Conn *c, Req *out, size_t *consumed) {
 
 static void req_free(Req *r) {
   free(r->method); free(r->path); free(r->query); free(r->body); free(r->auth); free(r->host); free(r->origin);
+  free(r->upgrade); free(r->connection); free(r->ws_key); free(r->ws_version);
   memset(r, 0, sizeof(*r));
+}
+
+/* ---- WebSocket (RFC 6455) ------------------------------------------------- */
+/*
+ * Framing rules enforced here, so no route has to remember them:
+ *   - client frames MUST be masked (1002), server frames are not;
+ *   - text and binary messages, fragmented or not, are reassembled up to
+ *     s->ws_max bytes (1009 beyond); text is UTF-8 checked when complete (1007);
+ *   - ping is answered with pong carrying the same payload, pong is ignored,
+ *     a close is echoed and the connection shut down;
+ *   - reserved bits, unknown opcodes, oversized or fragmented control frames
+ *     and interleaved messages are protocol errors (1002).
+ * Lua sees whole messages only.
+ */
+
+/* SHA-1 (FIPS 180-4). Only Sec-WebSocket-Accept uses it, where the protocol
+ * fixes the hash; it protects nothing, so its weakness does not matter here. */
+static void sha1(const unsigned char *data, size_t len, unsigned char out[20]) {
+  uint32_t h[5] = { 0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u, 0xC3D2E1F0u };
+  unsigned char block[64];
+  uint64_t bits = (uint64_t)len * 8;
+  size_t total = ((len + 8) / 64 + 1) * 64;
+  for (size_t off = 0; off < total; off += 64) {
+    for (size_t i = 0; i < 64; i++) {
+      size_t k = off + i;
+      block[i] = k < len ? data[k] : k == len ? 0x80 : 0;
+    }
+    if (off + 64 == total) for (int i = 0; i < 8; i++) block[56 + i] = (unsigned char)(bits >> (56 - 8 * i));
+    uint32_t w[80];
+    for (int i = 0; i < 16; i++)
+      w[i] = (uint32_t)block[4*i] << 24 | (uint32_t)block[4*i+1] << 16 | (uint32_t)block[4*i+2] << 8 | block[4*i+3];
+    for (int i = 16; i < 80; i++) { uint32_t x = w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16]; w[i] = x << 1 | x >> 31; }
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+    for (int i = 0; i < 80; i++) {
+      uint32_t f, k;
+      if (i < 20) { f = (b & c) | (~b & d); k = 0x5A827999u; }
+      else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1u; }
+      else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDCu; }
+      else { f = b ^ c ^ d; k = 0xCA62C1D6u; }
+      uint32_t t = (a << 5 | a >> 27) + f + e + k + w[i];
+      e = d; d = c; c = b << 30 | b >> 2; b = a; a = t;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
+  }
+  for (int i = 0; i < 5; i++) for (int j = 0; j < 4; j++) out[4*i+j] = (unsigned char)(h[i] >> (24 - 8 * j));
+}
+
+static const char B64_ALPHABET[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+static void base64_encode(const unsigned char *in, size_t n, char *out) {
+  size_t o = 0;
+  for (size_t i = 0; i < n; i += 3) {
+    uint32_t v = (uint32_t)in[i] << 16 | (i + 1 < n ? (uint32_t)in[i+1] << 8 : 0) | (i + 2 < n ? in[i+2] : 0);
+    out[o++] = B64_ALPHABET[v >> 18 & 63]; out[o++] = B64_ALPHABET[v >> 12 & 63];
+    out[o++] = i + 1 < n ? B64_ALPHABET[v >> 6 & 63] : '=';
+    out[o++] = i + 2 < n ? B64_ALPHABET[v & 63] : '=';
+  }
+  out[o] = 0;
+}
+
+/* Does the comma-separated header value carry `token` (case-insensitive)?
+ * Browsers send "Connection: keep-alive, Upgrade". */
+static int header_has_token(const char *list, const char *token) {
+  size_t tn = strlen(token);
+  for (const char *p = list; p && *p; ) {
+    while (*p == ' ' || *p == '\t' || *p == ',') p++;
+    const char *end = p; while (*end && *end != ',') end++;
+    const char *e = end; while (e > p && (e[-1] == ' ' || e[-1] == '\t')) e--;
+    if ((size_t)(e - p) == tn && strncasecmp(p, token, tn) == 0) return 1;
+    p = end;
+  }
+  return 0;
+}
+
+static int ws_is_upgrade(const Req *r) {
+  return r->method && strcmp(r->method, "GET") == 0 && r->upgrade && strcasecmp(r->upgrade, "websocket") == 0;
+}
+
+/* A handshake we can answer: version 13 and a key that is 16 bytes of base64. */
+static int ws_handshake_valid(const Req *r) {
+  if (!r->connection || !header_has_token(r->connection, "upgrade")) return 0;
+  if (!r->ws_version || strcmp(r->ws_version, "13") != 0) return 0;
+  if (!r->ws_key || strlen(r->ws_key) != 24 || strcmp(r->ws_key + 22, "==") != 0) return 0;
+  for (int i = 0; i < 22; i++) if (!strchr(B64_ALPHABET, r->ws_key[i])) return 0;
+  return 1;
+}
+
+/* Sec-WebSocket-Accept = base64(SHA-1(key + the RFC's fixed GUID)). */
+static void ws_accept_key(const char *key, char out[32]) {
+  static const char guid[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+  unsigned char cat[24 + sizeof guid], digest[20];
+  memcpy(cat, key, 24); memcpy(cat + 24, guid, sizeof guid - 1);
+  sha1(cat, 24 + sizeof guid - 1, digest);
+  base64_encode(digest, 20, out);
+}
+
+/* Strict UTF-8: no overlongs, no surrogates, nothing past U+10FFFF. */
+static int utf8_valid(const unsigned char *s, size_t n) {
+  size_t i = 0;
+  while (i < n) {
+    unsigned char c = s[i];
+    if (c < 0x80) { i++; continue; }
+    size_t need; uint32_t cp, min;
+    if ((c & 0xE0) == 0xC0) { need = 1; cp = c & 0x1F; min = 0x80; }
+    else if ((c & 0xF0) == 0xE0) { need = 2; cp = c & 0x0F; min = 0x800; }
+    else if ((c & 0xF8) == 0xF0) { need = 3; cp = c & 0x07; min = 0x10000; }
+    else return 0;
+    for (size_t k = 1; k <= need; k++) {
+      if (i + k >= n || (s[i+k] & 0xC0) != 0x80) return 0;
+      cp = cp << 6 | (s[i+k] & 0x3F);
+    }
+    if (cp < min || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return 0;
+    i += need + 1;
+  }
+  return 1;
+}
+
+static int ws_send_frame(Conn *c, int opcode, const char *data, size_t len) {
+  if (c->closing) return -1;
+  if (len > MAX_WRITE_QUEUE - 16) return -1;
+  size_t hdr = len < 126 ? 2 : len <= 0xFFFF ? 4 : 10;
+  char *frame = malloc(hdr + len + 1);
+  if (!frame) { conn_close(c); return -1; }
+  frame[0] = (char)(0x80 | (opcode & 0x0F));
+  if (hdr == 2) frame[1] = (char)len;
+  else if (hdr == 4) { frame[1] = 126; frame[2] = (char)(len >> 8); frame[3] = (char)len; }
+  else { frame[1] = 127; for (int i = 0; i < 8; i++) frame[2 + i] = (char)((uint64_t)len >> (56 - 8 * i)); }
+  if (len) memcpy(frame + hdr, data, len);
+  return conn_write(c, frame, hdr + len);
+}
+
+/* Queue a close frame (once), then shut the write side down after it drains
+ * so the peer sees the code before the FIN. uv_close would drop the frame. */
+static void ws_close_with(Conn *c, int code, const char *reason) {
+  if (c->closing || c->ws_close_sent == 2) return;
+  uv_read_stop(conn_stream(c));
+  if (!c->ws_close_sent) {
+    char payload[125];
+    size_t rn = reason ? strlen(reason) : 0;
+    if (rn > 123) rn = 123;
+    payload[0] = (char)(code >> 8); payload[1] = (char)code;
+    if (rn) memcpy(payload + 2, reason, rn);
+    c->ws_close_sent = 1;
+    if (!c->ws_close_code) c->ws_close_code = code;
+    if (ws_send_frame(c, 8, payload, 2 + rn)) { conn_close(c); return; }
+  }
+  c->ws_close_sent = 2;
+  uv_shutdown_t *sd = calloc(1, sizeof(*sd));
+  if (!sd) { conn_close(c); return; }
+  sd->data = c;
+  if (uv_shutdown(sd, conn_stream(c), on_shutdown)) { free(sd); conn_close(c); }
+}
+
+static void ws_emit(Conn *c, const char *kind, const char *data, size_t len, int binary, int code) {
+  Server *s = c->srv;
+  if (!s || s->stopped || c->ws_ref == LUA_NOREF) return;
+  lua_State *L = s->L;
+  int top = lua_gettop(L);
+  lua_rawgeti(L, LUA_REGISTRYINDEX, c->ws_ref);
+  lua_pushstring(L, kind);
+  lua_pushinteger(L, (lua_Integer)c->ws_id);
+  if (data) lua_pushlstring(L, data, len);
+  else if (code) lua_pushinteger(L, code);
+  else lua_pushnil(L);
+  lua_pushboolean(L, binary);
+  if (lua_pcall(L, 4, 0, 0) != LUA_OK) {
+    /* A handler that throws must not leave a socket half-alive: 1011 says the
+     * server failed, and the error stays on the server side. */
+    const char *err = lua_tostring(L, -1);
+    fprintf(stderr, "boggart serve: websocket handler error: %s\n", err ? err : "?");
+    lua_settop(L, top);
+    if (strcmp(kind, "close") != 0 && !c->closing) ws_close_with(c, 1011, "handler error");
+    return;
+  }
+  lua_settop(L, top);
+}
+
+static int ws_msg_append(Conn *c, const char *data, size_t n) {
+  if (c->msg_len + n + 1 > c->msg_cap) {
+    size_t want = c->msg_cap ? c->msg_cap : 4096;
+    while (want < c->msg_len + n + 1) want *= 2;
+    char *grown = realloc(c->msg, want);
+    if (!grown) return -1;
+    c->msg = grown; c->msg_cap = want;
+  }
+  memcpy(c->msg + c->msg_len, data, n);
+  c->msg_len += n;
+  return 0;
+}
+
+static void ws_deliver(Conn *c, int opcode, const char *data, size_t len) {
+  if (opcode == 1 && !utf8_valid((const unsigned char *)data, len)) { ws_close_with(c, 1007, "invalid UTF-8"); return; }
+  ws_emit(c, "message", data, len, opcode == 2, 0);
+}
+
+/* Consume every complete frame in c->buf. */
+static void ws_process(Conn *c) {
+  Server *s = c->srv;
+  while (!c->closing && !c->ws_close_sent) {
+    unsigned char *p = (unsigned char *)c->buf;
+    size_t avail = c->len;
+    if (!p || avail < 2) return;
+    int fin = p[0] & 0x80, op = p[0] & 0x0F;
+    if (p[0] & 0x70) { ws_close_with(c, 1002, "reserved bits set"); return; }
+    /* Masking exists so a hostile page cannot make a browser emit bytes that
+     * a cache in the path reads as HTTP; an unmasked client frame is refused. */
+    if (!(p[1] & 0x80)) { ws_close_with(c, 1002, "client frames must be masked"); return; }
+    uint64_t plen = p[1] & 0x7F; size_t hdr = 2;
+    if (plen == 126) { if (avail < 4) return; plen = (uint64_t)p[2] << 8 | p[3]; hdr = 4; }
+    else if (plen == 127) {
+      if (avail < 10) return;
+      plen = 0; for (int i = 0; i < 8; i++) plen = plen << 8 | p[2 + i];
+      if (plen >> 63) { ws_close_with(c, 1002, "invalid length"); return; }
+      hdr = 10;
+    }
+    if (op & 0x8) {
+      if (!fin || plen > 125) { ws_close_with(c, 1002, "invalid control frame"); return; }
+      if (op != 8 && op != 9 && op != 10) { ws_close_with(c, 1002, "unknown opcode"); return; }
+    } else if (op > 2) { ws_close_with(c, 1002, "unknown opcode"); return; }
+    /* Checked on the declared length, before the payload arrives, so an
+     * oversized message is refused without buffering it. */
+    else if (plen > s->ws_max || c->msg_len + plen > s->ws_max) { ws_close_with(c, 1009, "message too large"); return; }
+    if (avail < hdr + 4 + plen) return;   /* frame still arriving */
+    unsigned char *mask = p + hdr, *data = p + hdr + 4;
+    for (uint64_t i = 0; i < plen; i++) data[i] ^= mask[i & 3];
+    size_t frame = hdr + 4 + (size_t)plen;
+    if (op == 9) ws_send_frame(c, 10, (const char *)data, (size_t)plen);
+    else if (op == 8) {
+      int code = 1005;
+      if (plen == 1) { ws_close_with(c, 1002, "invalid close payload"); return; }
+      if (plen >= 2) {
+        code = data[0] << 8 | data[1];
+        if (code < 1000 || (code >= 1004 && code <= 1006) || (code >= 1015 && code < 3000) || code >= 5000
+            || !utf8_valid(data + 2, (size_t)plen - 2)) { ws_close_with(c, 1002, "invalid close code"); return; }
+      }
+      c->ws_close_code = code;
+      ws_close_with(c, code == 1005 ? 1000 : code, NULL);
+      return;
+    } else if (op == 0) {
+      if (!c->msg_opcode) { ws_close_with(c, 1002, "unexpected continuation"); return; }
+      if (ws_msg_append(c, (const char *)data, (size_t)plen)) { ws_close_with(c, 1011, "out of memory"); return; }
+      if (fin) {
+        int mop = c->msg_opcode; c->msg_opcode = 0;
+        size_t mlen = c->msg_len; c->msg_len = 0;
+        ws_deliver(c, mop, c->msg, mlen);
+      }
+    } else if (op == 1 || op == 2) {
+      if (c->msg_opcode) { ws_close_with(c, 1002, "interleaved message"); return; }
+      if (fin) ws_deliver(c, op, (const char *)data, (size_t)plen);
+      else {
+        c->msg_opcode = op; c->msg_len = 0;
+        if (ws_msg_append(c, (const char *)data, (size_t)plen)) { ws_close_with(c, 1011, "out of memory"); return; }
+      }
+    }
+    /* the Lua callback may have closed this socket or the whole server */
+    if (c->closing || !c->buf) return;
+    size_t rest = c->len - frame;
+    if (rest) memmove(c->buf, c->buf + frame, rest);
+    c->len = rest;
+  }
+}
+
+static void alloc_cb(uv_handle_t *h, size_t suggested, uv_buf_t *buf);
+static void ws_on_read(uv_stream_t *stream, ssize_t nread, const uv_buf_t *buf) {
+  Conn *c = (Conn *)stream->data;
+  if (nread < 0) { free(buf->base); conn_close(c); return; }
+  if (nread > 0) {
+    size_t n = (size_t)nread, limit = c->srv->ws_max + 64 * 1024;
+    if (c->len + n > limit) { free(buf->base); ws_close_with(c, 1009, "message too large"); return; }
+    if (c->len + n + 1 > c->cap) {
+      size_t want = c->cap ? c->cap : 4096;
+      while (want < c->len + n + 1) want *= 2;
+      char *grown = realloc(c->buf, want);
+      if (!grown) { free(buf->base); conn_close(c); return; }
+      c->buf = grown; c->cap = want;
+    }
+    memcpy(c->buf + c->len, buf->base, n);
+    c->len += n;
+  }
+  free(buf->base);
+  ws_process(c);
+}
+
+/* The 101, then "open", then frames. `ref` is the route's fn, now owned here. */
+static void ws_upgrade(Conn *c, const char *accept, int ref, const char *token_id) {
+  char head[256];
+  int n = snprintf(head, sizeof head,
+    "HTTP/1.1 101 Switching Protocols\r\n"
+    "Upgrade: websocket\r\n"
+    "Connection: Upgrade\r\n"
+    "Sec-WebSocket-Accept: %s\r\n"
+    "\r\n", accept);
+  char *copy = malloc((size_t)n);
+  if (!copy) { luaL_unref(c->srv->L, LUA_REGISTRYINDEX, ref); conn_close(c); return; }
+  memcpy(copy, head, (size_t)n);
+  c->is_ws = 1;
+  c->ws_ref = ref;
+  c->ws_id = ++c->srv->ws_next;
+  snprintf(c->ws_token_id, sizeof c->ws_token_id, "%s", token_id ? token_id : "");
+  if (conn_write(c, copy, (size_t)n)) return;
+  ws_emit(c, "open", NULL, 0, 0, 0);
+  if (c->closing || c->ws_close_sent) return;
+  if (uv_read_start(conn_stream(c), alloc_cb, ws_on_read)) conn_close(c);
 }
 
 /* ---- dispatch into Lua ---------------------------------------------------- */
@@ -476,6 +826,7 @@ static void req_free(Req *r) {
 static void push_request(lua_State *L, Conn *c, Req *r) {
   lua_newtable(L);
   lua_pushboolean(L, 1); lua_setfield(L, -2, "authenticated");
+  if (ws_is_upgrade(r)) { lua_pushliteral(L, "websocket"); lua_setfield(L, -2, "upgrade"); }
   lua_pushstring(L, r->host); lua_setfield(L, -2, "host");
   if (r->origin) { lua_pushstring(L, r->origin); lua_setfield(L, -2, "origin"); }
   lua_pushstring(L, r->method ? r->method : "GET"); lua_setfield(L, -2, "method");
@@ -556,6 +907,18 @@ static void handle_request(Conn *c, Req *r) {
       if (strncasecmp(got, "bearer ", 7) == 0) bearer = got + 7;
 
     }
+    /* A browser cannot set Authorization on a WebSocket, so an upgrade (and
+     * only an upgrade) may carry the bearer as ?token=. It is the same check. */
+    char *query_token=NULL;
+    if (!bearer && ws_is_upgrade(r) && r->query) {
+      for (const char *q=r->query; *q; ) {
+        const char *amp=strchr(q,'&'); size_t n=amp ? (size_t)(amp-q) : strlen(q);
+        if (n>6 && strncmp(q,"token=",6)==0) { query_token=dup_range(q+6,q+n); break; }
+        if (!amp) break;
+        q=amp+1;
+      }
+      bearer=query_token;
+    }
     if (!bearer || !ct_equal(bearer, strlen(bearer), s->token, s->token_len)) {
       /* Not the listener's own token: a scoped, revocable token (BMUX-217)
        * is checked by the Lua verifier, which holds only their hashes and
@@ -576,10 +939,12 @@ static void handle_request(Conn *c, Req *r) {
         lua_settop(L,vtop);
       }
       if (!scoped_ok) {
+        free(query_token);
         respond(c, 401, "text/plain; charset=utf-8", "unauthorized\n", 13, NULL);
         return;
       }
     }
+    free(query_token);
   }
 
   int top = lua_gettop(L);
@@ -623,6 +988,26 @@ static void handle_request(Conn *c, Req *r) {
     return;
   }
   reply_detach(rp);
+  /* handler -> "websocket", fn: the upgrade is checked here, not trusted to
+   * the route, and a request that was not a valid upgrade gets a 426. */
+  if (lua_type(L, -3) == LUA_TSTRING && strcmp(lua_tostring(L, -3), "websocket") == 0) {
+    if (!lua_isfunction(L, -2)) {
+      lua_settop(L, top); respond(c,500,"text/plain; charset=utf-8","invalid websocket handler\n",26,NULL); return;
+    }
+    if (!ws_is_upgrade(r) || !ws_handshake_valid(r)) {
+      lua_settop(L, top);
+      respond(c,426,"text/plain; charset=utf-8","websocket upgrade required\n",27,
+        "Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n");
+      return;
+    }
+    char accept[32];
+    ws_accept_key(r->ws_key, accept);
+    lua_pushvalue(L, -2);
+    int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    lua_settop(L, top);
+    ws_upgrade(c, accept, ref, scoped_id);
+    return;
+  }
   /* handler -> "stream", or (status, body, headers) */
   if (lua_type(L, -3) == LUA_TSTRING && strcmp(lua_tostring(L, -3), "stream") == 0) {
     size_t channel_length=0,initial_length=0;
@@ -695,13 +1080,18 @@ static void on_read(uv_stream_t *stream, ssize_t nread, const uv_buf_t *buf) {
    * Reading stays stopped while a deferred reply is pending, so a client
    * that hangs up then is not noticed: reply:pending() stays true until the
    * work answers or the route's deadline (BOGGART_ROUTE_TIMEOUT_S) passes,
-   * and the write to the closed socket then fails and closes the conn. */
+   * and the write to the closed socket then fails and closes the conn.
+   * Bytes past the request are kept: after a WebSocket upgrade they are the
+   * first frames. Every other path ignores them and closes. */
   uv_read_stop(stream);
-  c->len = 0;
-  if (c->buf) c->buf[0] = 0;
+  size_t rest = c->len > consumed ? c->len - consumed : 0;
+  if (rest) memmove(c->buf, c->buf + consumed, rest);
+  c->len = rest;
+  if (c->buf) c->buf[c->len] = 0;
   handle_request(c, &r);
   req_free(&r);
   if(c->is_stream){free(c->buf);c->buf=NULL;c->cap=c->len=0;}
+  else if(c->is_ws && !c->closing) ws_process(c);
 }
 
 static void on_connection(uv_stream_t *server, int status) {
@@ -710,6 +1100,7 @@ static void on_connection(uv_stream_t *server, int status) {
   Conn *c = calloc(1, sizeof(*c));
   if (!c) return;
   c->srv = s;
+  c->ws_ref = LUA_NOREF;
   int initialized=s->unix_socket ? uv_pipe_init(server->loop,&c->io.pipe,0) : uv_tcp_init(server->loop,&c->io.tcp);
   if(initialized){free(c);return;}
   s->handles++;conn_stream(c)->data=c;
@@ -820,6 +1211,8 @@ static int l_listen(lua_State *L) {
   lua_pop(L, 1);
   lua_getfield(L,1,"body_limit");lua_Integer body_limit=luaL_optinteger(L,-1,MAX_BODY_BYTES);lua_pop(L,1);
   if(body_limit<1 || body_limit>MAX_BODY_BYTES)return luaL_error(L,"invalid body limit");
+  lua_getfield(L,1,"ws_max_message");lua_Integer ws_max=luaL_optinteger(L,-1,WS_MAX_MESSAGE);lua_pop(L,1);
+  if(ws_max<1 || ws_max>WS_MAX_MESSAGE_CAP)return luaL_error(L,"invalid websocket message limit");
 
   lua_getfield(L, 1, "token");
   const char *token = lua_isstring(L, -1) ? lua_tostring(L, -1) : NULL;
@@ -875,7 +1268,7 @@ static int l_listen(lua_State *L) {
   luaL_setmetatable(L,SERVER_MT);
   Server *s=calloc(1,sizeof *s);if(!s)return luaL_error(L,"server allocation failed");
   owner->native=s;s->lock_fd=-1;lua_rawgeti(L,LUA_REGISTRYINDEX,LUA_RIDX_MAINTHREAD);s->L=lua_tothread(L,-1);lua_pop(L,1);
-  s->handler_ref=LUA_NOREF;s->verify_ref=LUA_NOREF;s->loop=loop;s->body_limit=(size_t)body_limit;
+  s->handler_ref=LUA_NOREF;s->verify_ref=LUA_NOREF;s->loop=loop;s->body_limit=(size_t)body_limit;s->ws_max=(size_t)ws_max;
   s->unix_socket=pathbuf[0]!=0;memcpy(s->socket_path,pathbuf,strlen(pathbuf)+1);
   s->next=servers;servers=s;
   lua_pushvalue(L,handler_index);s->handler_ref=luaL_ref(L,LUA_REGISTRYINDEX);
@@ -968,7 +1361,16 @@ static void on_server_closed(uv_handle_t *h) {
 static void stop_server(Server *s,lua_State *L) {
   if(s->stopped)return;
   s->stopped=1;
-  for(Conn *c=s->conns;c;){Conn *next=c->next;conn_close(c);c=next;}
+  for(Conn *c=s->conns;c;){
+    Conn *next=c->next;
+    if(c->ws_ref!=LUA_NOREF){luaL_unref(L,LUA_REGISTRYINDEX,c->ws_ref);c->ws_ref=LUA_NOREF;}
+    /* A WebSocket peer is told 1001 (going away) rather than seeing a bare
+     * reset. Only when nothing is queued: a stalled peer must not hold the
+     * shutdown open behind its own backlog. */
+    if(c->is_ws && !c->closing && !c->queued_bytes)ws_close_with(c,1001,"server stopping");
+    else conn_close(c);
+    c=next;
+  }
   unlink_socket(s);
   unlock_socket(s);
   if(s->initialized && !uv_is_closing((uv_handle_t *)server_stream(s)))uv_close((uv_handle_t *)server_stream(s),on_server_closed);
@@ -1071,8 +1473,76 @@ static const luaL_Reg reply_methods[] = {
   { NULL, NULL }
 };
 
+static Conn *ws_find(Server *s, lua_Integer id) {
+  for (Conn *c = s->conns; c; c = c->next)
+    if (c->is_ws && !c->closing && (lua_Integer)c->ws_id == id) return c;
+  return NULL;
+}
+/* srv:ws_send(id, data[, binary]) -> true | false (gone, closing, not UTF-8
+ * text, or over the send queue) */
+static int l_ws_send(lua_State *L) {
+  Server *s = check_server(L, 1);
+  lua_Integer id = luaL_checkinteger(L, 2);
+  size_t n = 0; const char *data = luaL_checklstring(L, 3, &n);
+  int binary = lua_toboolean(L, 4);
+  Conn *c = ws_find(s, id);
+  if (!c || c->ws_close_sent || (!binary && !utf8_valid((const unsigned char *)data, n))) { lua_pushboolean(L, 0); return 1; }
+  lua_pushboolean(L, ws_send_frame(c, binary ? 2 : 1, data, n) == 0);
+  return 1;
+}
+static int check_close_code(lua_State *L, int index, lua_Integer fallback) {
+  lua_Integer code = luaL_optinteger(L, index, fallback);
+  /* the codes an endpoint may put on the wire (RFC 6455 7.4) */
+  luaL_argcheck(L, (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code < 5000),
+    index, "invalid close code");
+  return (int)code;
+}
+static const char *close_reason(lua_State *L, int index) {
+  size_t n = 0; const char *reason = luaL_optlstring(L, index, NULL, &n);
+  luaL_argcheck(L, !reason || (n <= 123 && utf8_valid((const unsigned char *)reason, n) && !memchr(reason, 0, n)),
+    index, "close reason must be UTF-8, at most 123 bytes");
+  return reason;
+}
+/* srv:ws_close(id[, code[, reason]]) -> true | false */
+static int l_ws_close(lua_State *L) {
+  Server *s = check_server(L, 1);
+  lua_Integer id = luaL_checkinteger(L, 2);
+  int code = check_close_code(L, 3, 1000);
+  const char *reason = close_reason(L, 4);
+  Conn *c = ws_find(s, id);
+  if (!c || c->ws_close_sent) { lua_pushboolean(L, 0); return 1; }
+  ws_close_with(c, code, reason);
+  lua_pushboolean(L, 1);
+  return 1;
+}
+/* srv:ws_revoke(token_id) -> count. A revoked scoped token must stop working
+ * on sockets it already opened, not only on the next request: 1008 (policy). */
+static int l_ws_revoke(lua_State *L) {
+  Server *s = check_server(L, 1);
+  size_t n = 0; const char *id = luaL_checklstring(L, 2, &n);
+  luaL_argcheck(L, n > 0 && n < 65, 2, "invalid token id");
+  int count = 0;
+  for (Conn *c = s->conns; c; c = c->next)
+    if (c->is_ws && !c->closing && !c->ws_close_sent && strcmp(c->ws_token_id, id) == 0) {
+      ws_close_with(c, 1008, "token revoked"); count++;
+    }
+  lua_pushinteger(L, count);
+  return 1;
+}
+static int l_ws_clients(lua_State *L) {
+  Server *s = check_server(L, 1);
+  int n = 0;
+  for (Conn *c = s->conns; c; c = c->next) if (c->is_ws && !c->closing && !c->ws_close_sent) n++;
+  lua_pushinteger(L, n);
+  return 1;
+}
+
 static const luaL_Reg server_methods[] = {
   { "port",      l_port },
+  { "ws_send",   l_ws_send },
+  { "ws_close",  l_ws_close },
+  { "ws_revoke", l_ws_revoke },
+  { "ws_clients", l_ws_clients },
   { "socket",    l_socket },
   { "broadcast", l_broadcast },
   { "clients",   l_clients },

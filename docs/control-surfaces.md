@@ -147,6 +147,15 @@ must not yield.
 HTTP/1.1 request framing (request line, headers, `Content-Length` body — no
 chunked, no pipelining, because every feature parsed is a feature that can be
 malformed at you), SSE keep-alive and broadcast, size caps, `uv_random` tokens.
+It also does WebSocket upgrades (RFC 6455): a route that returns
+`"websocket", fn` gets a socket whose whole messages arrive as
+`fn("message", id, data, binary)`, and answers with `srv:ws_send(id, data)`.
+C owns the handshake and the framing rules a peer can break: the token is
+checked before the upgrade (a tokenless upgrade is 401, never 101; a browser
+may send it as `?token=`), client frames must be masked (1002), messages over
+`ws_max_message` are 1009, invalid UTF-8 text is 1007, ping gets pong,
+`srv:ws_revoke(token_id)` closes a scoped token's sockets with 1008 and
+`srv:stop()` closes every socket with 1001. Which paths upgrade is Lua's.
 Plus the two rules that must not be Lua:
 
 - **loopback by default**, and a non-loopback bind **with no token is refused
