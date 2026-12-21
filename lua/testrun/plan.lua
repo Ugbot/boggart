@@ -185,6 +185,7 @@ function M.make(m, opts)
   end
 
   -- 3: profile selection.
+  local all_suites = suites
   local profile
   if opts.profile then
     profile = profiles[opts.profile]
@@ -200,6 +201,41 @@ function M.make(m, opts)
       end
       suites = kept
     end
+  end
+
+  -- 4: narrowing from the caller (`boggart test --suite/--label`): applied
+  -- after the profile, so it can only take suites away. A suite name that is
+  -- not declared is an error, not an empty run that reads as "nothing failed".
+  local selection
+  if opts.suites or opts.labels then
+    selection = { suites = opts.suites and copy(opts.suites) or nil, labels = opts.labels and copy(opts.labels) or nil }
+    if opts.suites then
+      local declared = {}
+      for _, s in ipairs(all_suites) do declared[s.name] = true end
+      local want = {}
+      for _, n in ipairs(opts.suites) do
+        if not declared[n] then
+          return nil, string.format("plan: no suite '%s' in the manifest for this host and cell", tostring(n))
+        end
+        want[n] = true
+      end
+      local kept = {}
+      for _, s in ipairs(suites) do if want[s.name] then kept[#kept + 1] = s end end
+      suites = kept
+    end
+    if opts.labels then
+      local want = {}
+      for _, l in ipairs(opts.labels) do want[l] = true end
+      local kept = {}
+      for _, s in ipairs(suites) do
+        for _, l in ipairs(s.labels or {}) do
+          if want[l] then kept[#kept + 1] = s; break end
+        end
+      end
+      suites = kept
+    end
+  end
+  if opts.profile or selection then
     local needed = {}
     for _, s in ipairs(suites) do for _, n in ipairs(s.needs or {}) do needed[n] = true end end
     local kept = {}
@@ -214,6 +250,7 @@ function M.make(m, opts)
     host = { os = host.os },
     cell = cell,
     profile = profile,
+    selection = selection,
     settings = settings,
     builds = builds,
     suites = suites,

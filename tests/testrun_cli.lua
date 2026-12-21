@@ -1,0 +1,164 @@
+-- tests/testrun_cli.lua -- `boggart test` (BTEST-8), run as a real process:
+--
+--   * --list prints the plan, runs nothing (a suite that would create a file
+--     does not) and starts no agent session;
+--   * the exit code is the verdict: 0 pass, 1 fail, 2 inconclusive, 3 infra,
+--     and --json prints a verdict.json with schema 1 that validates;
+--   * --explain-env names a secret-looking variable as dropped and never
+--     prints its value;
+--   * --suite and --label narrow the selection; an undeclared suite is an
+--     error (exit 2), not an empty pass;
+--   * `boggart "test the parser"` is a prompt, not the test verb.
+-- Run: boggart --eval tests/testrun_cli.lua (from the source root)
+local caps = sys.caps()
+local uv = require("uv")
+local json = require("json")
+local proc = require("proc")
+local testrun = require("testrun")
+
+local passed, failed = 0, 0
+local function ok(cond, name)
+  if cond then passed = passed + 1
+  else failed = failed + 1; io.write("FAIL: ", name, "\n") end
+end
+
+-- The argument parser needs no processes.
+do
+  local cli = require("testrun.cli")
+  local o = assert(cli.parse({ "--suite", "a", "--suite=b", "--label", "x", "--mode", "gate", "--jobs", "3" }))
+  ok(o.suites[1] == "a" and o.suites[2] == "b" and o.labels[1] == "x", "parse: repeatable --suite/--label, --flag=value")
+  ok(o.mode == "gate" and o.jobs == 3, "parse: --mode and --jobs")
+  ok(cli.parse({ "--mode", "fast" }) == nil, "parse: a bad --mode is refused")
+  ok(cli.parse({ "--bogus" }) == nil, "parse: an unknown flag is refused")
+  ok(cli.parse({ "--profile" }) == nil, "parse: a flag missing its value is refused")
+end
+
+if caps.os == "windows" then
+  io.write(string.format("testrun_cli: %d passed, %d failed (process cases are POSIX only)\n", passed, failed))
+  return failed == 0 and 0 or 1
+end
+
+local base = uv.cwd() .. "/build/testrun_cli_" .. tostring(uv.hrtime())
+local proj, home, sub = base .. "/proj", base .. "/home", base .. "/proj/src/deep"
+assert(sys.mkdir_p(sub))
+assert(sys.mkdir_p(home))
+
+local mf = assert(io.open(proj .. "/boggart.tests.lua", "w"))
+mf:write([[
+project "cli-fixture" { env_allow = { "FAKE_API_KEY" } }
+suite "good" { adapter = "exit", cmd = { "true" }, labels = { "ok" } }
+suite "bad" { adapter = "exit", cmd = { "false" }, labels = { "bad" } }
+suite "maker" { adapter = "exit", cmd = "touch ${root}/created_by_suite", labels = { "maker" } }
+profile "pass" { labels = { "ok" } }
+profile "fail" { labels = { "ok", "bad" } }
+profile "none" { labels = { "nothing-carries-this" } }
+profile "infra" { labels = { "ok" }, sandbox = "required" }
+]])
+mf:close()
+
+local SECRET = "fake-secret-value-0451"
+local function boggart(args, cwd)
+  local argv = { uv.exepath() }
+  for _, a in ipairs(args) do argv[#argv + 1] = a end
+  local r = proc.run{
+    argv = argv, cwd = cwd or proj, timeout_s = 120,
+    env = { PATH = os.getenv("PATH") or "/usr/bin:/bin", HOME = home, BOGGART_HOME = home,
+            FAKE_API_KEY = SECRET },
+  }
+  return r.out or "", r.code
+end
+
+-- --list: the plan, and nothing runs.
+do
+  local out, code = boggart({ "test", "--list" })
+  ok(code == 0, "--list exits 0 (got " .. tostring(code) .. ": " .. out .. ")")
+  ok(out:find("suite maker", 1, true) and out:find("suite good", 1, true), "--list names the suites")
+  ok(sys.stat(proj .. "/created_by_suite") == nil, "--list does not run the suite that would create a file")
+  ok(not out:find("credentials", 1, true) and not out:find("Welcome", 1, true),
+     "--list starts no agent session and prints no welcome")
+  local jout, jcode = boggart({ "test", "--list", "--json", "--suite", "good" })
+  local okd, p = pcall(json.decode, jout)
+  ok(jcode == 0 and okd and type(p) == "table" and #p.suites == 1 and p.suites[1].name == "good",
+     "--list --json --suite: the narrowed plan as JSON")
+end
+
+-- The manifest is found from a subdirectory, as git finds its repo.
+do
+  local out, code = boggart({ "test", "--list" }, sub)
+  ok(code == 0 and out:find("suite good", 1, true), "found boggart.tests.lua from a subdirectory")
+end
+
+-- Exit codes are the verdict.
+local function verdict_of(profile)
+  local out, code = boggart({ "test", "--profile", profile, "--json" })
+  local okd, v = pcall(json.decode, out)
+  if not okd then v = nil end
+  return v, code, out
+end
+for _, c in ipairs({ { "pass", "pass", 0 }, { "fail", "fail", 1 }, { "none", "inconclusive", 2 },
+                     { "infra", "infra", 3 } }) do
+  local v, code, out = verdict_of(c[1])
+  ok(code == c[3], string.format("profile %s exits %d (got %s)", c[1], c[3], tostring(code)))
+  ok(v and v.schema == 1 and v.status == c[2], string.format("profile %s: --json schema 1, status %s (%s)",
+     c[1], c[2], v and tostring(v.status) or out:sub(1, 200)))
+  ok(v and testrun.validate(v), "profile " .. c[1] .. ": the printed verdict validates against schema 1")
+  ok(v and v.sandbox == "none", "profile " .. c[1] .. ": sandbox none")
+end
+
+-- The human summary on a failing run names the suite and points at verdict.json.
+do
+  local out, code = boggart({ "test", "--profile", "fail" })
+  ok(code == 1, "summary run exits 1")
+  ok(out:find("testrun FAIL", 1, true) and out:find("bad", 1, true) and out:find("verdict.json", 1, true),
+     "summary names the status, the failing suite and verdict.json")
+  local n = 0
+  for _ in out:gmatch("[^\n]+") do n = n + 1 end
+  ok(n <= 40, "summary is at most 40 lines")
+end
+
+-- --suite / --label narrow; an undeclared suite is an error.
+do
+  local out, code = boggart({ "test", "--suite", "maker", "--json" })
+  local okd, v = pcall(json.decode, out)
+  ok(code == 0 and okd and #v.suites == 1 and v.suites[1].name == "maker", "--suite runs only that suite")
+  ok(sys.stat(proj .. "/created_by_suite") == "file", "the selected suite ran")
+  ok(okd and v.selection.requested and v.selection.requested.suites[1] == "maker",
+     "the verdict records the requested selection")
+  out, code = boggart({ "test", "--label", "bad", "--json" })
+  okd, v = pcall(json.decode, out)
+  ok(code == 1 and okd and #v.suites == 1 and v.suites[1].name == "bad", "--label selects by label")
+  out, code = boggart({ "test", "--suite", "nope" })
+  ok(code == 2 and out:find("no suite 'nope'", 1, true), "an undeclared --suite is exit 2 naming it")
+  out, code = boggart({ "test", "--frobnicate" })
+  ok(code == 2 and out:find("usage", 1, true), "a usage error is exit 2 with the usage")
+end
+
+-- --explain-env: names, never values.
+do
+  local out, code = boggart({ "test", "--explain-env", "--suite", "good" })
+  ok(code == 0, "--explain-env exits 0")
+  ok(out:find("dropped: FAKE_API_KEY (secret)", 1, true), "--explain-env lists FAKE_API_KEY as a dropped secret")
+  ok(not out:find(SECRET, 1, true), "--explain-env never prints the secret's value")
+  ok(out:find("TEST_REPORT", 1, true) and out:find("HOME", 1, true), "--explain-env lists the names a step gets")
+  local jout = boggart({ "test", "--explain-env", "--json" })
+  ok(not jout:find(SECRET, 1, true), "--explain-env --json never prints the secret's value")
+end
+
+-- No manifest anywhere up the tree: exit 2, nothing run.
+do
+  local out, code = boggart({ "test" }, home)
+  ok(code == 2 and out:find("no boggart.tests.lua", 1, true), "no manifest: exit 2 naming the file")
+end
+
+-- Only the bare word is the verb: one argv "test the parser" is a prompt,
+-- which with no credentials stops at the provider, not in the test runner.
+do
+  local out = boggart({ "test the parser" })
+  ok(not out:find("boggart test:", 1, true) and not out:find("testrun ", 1, true),
+     "\"test the parser\" is not the test verb")
+  ok(out:find("credentials", 1, true) ~= nil, "\"test the parser\" goes to an agent session (" .. out:sub(1, 200) .. ")")
+end
+
+pcall(sys.rmtree, base)
+io.write(string.format("testrun_cli: %d passed, %d failed\n", passed, failed))
+return failed == 0 and 0 or 1

@@ -1606,7 +1606,7 @@ bog.first_run = (bog.store.state and bog.store.state.first_run) or false
 -- emits only the model's answer on stdout.
 if bog.store.state and bog.store.state.first_run
    and bog.mode ~= "eval" and bog.mode ~= "embedded"
-   and bog.mode ~= "tracker" and bog.mode ~= "story" and bog.mode ~= "models" and bog.mode ~= "bmux"
+   and bog.mode ~= "tracker" and bog.mode ~= "test" and bog.mode ~= "story" and bog.mode ~= "models" and bog.mode ~= "bmux"
    and bog.mode ~= "thread" and bog.mode ~= "mcp" and bog.mode ~= "connect" and bog.mode ~= "acp"
    and bog.mode ~= "servetokens" and bog.mode ~= "service" and bog.mode ~= "mcpconfig" then
   io.stderr:write(bog.lifecycle.welcome(), "\n")
@@ -1665,11 +1665,13 @@ end
 -- Scripted commands (tracker, story, models, config, mcpconfig) connect no
 -- configured server at boot: with Claude's servers imported (BPROJ-11) that
 -- would spawn every one of them for a `boggart tracker list`. What such a
--- command needs it connects by name (bog.mcphost.ensure).
+-- command needs it connects by name (bog.mcphost.ensure). `boggart test`
+-- starts none of these: it runs the project's declared commands and nothing
+-- else, so a CI step's processes are exactly the manifest's.
 local SCRIPTED_MCP = { tracker = true, story = true, models = true, config = true, mcpconfig = true }
 if bog.mode ~= "eval" and bog.mode ~= "embedded" and bog.mode ~= "bmux" and bog.mode ~= "mcp"
    and bog.mode ~= "connect" and bog.mode ~= "servetokens" and bog.mode ~= "service"
-   and bog.mode ~= "mcpconfig" then
+   and bog.mode ~= "mcpconfig" and bog.mode ~= "test" then
   if not SCRIPTED_MCP[bog.mode] then bog.try(bog.mcphost.load) end
   -- Best-effort: if a local LLM Station is installed, expose its deterministic
   -- code-intelligence tools over MCP. Dormant (a no-op) when it is not.
@@ -1916,6 +1918,15 @@ elseif bog.mode == "tracker" then
   -- `boggart tracker ...` (lua/tracker_cli.lua): exit 1 on an error, so a CI
   -- step fails when the tracker says no.
   local out, code = require("tracker_cli").run(boggart.args or {})
+  io.write(out or "", "\n")
+  io.stdout:flush()
+  os.exit(code or 0)
+elseif bog.mode == "test" then
+  -- `boggart test ...` (lua/testrun/cli.lua, docs/testrun.md): the exit code
+  -- is the verdict (0 pass, 1 fail, 2 inconclusive, 3 infra), so a CI step
+  -- needs nothing but the code.
+  local okc, out, code = pcall(function() return require("testrun.cli").main(boggart.args or {}) end)
+  if not okc then out, code = "boggart test: " .. tostring(out), 3 end
   io.write(out or "", "\n")
   io.stdout:flush()
   os.exit(code or 0)

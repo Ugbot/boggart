@@ -156,6 +156,11 @@ static void configure(lua_State *L, int argc, char **argv) {
     /* `boggart tracker ...` -- the built-in tracker from a shell or CI job
      * (lua/tracker_cli.lua). Like models, the words after it are Lua's. */
     else if (strcmp(argv[i], "tracker") == 0) { mode = "tracker"; consumed = ++i; }
+    /* `boggart test ...` -- the project's declared builds and suites
+     * (lua/testrun/cli.lua, docs/testrun.md): the verdict as the exit code,
+     * no agent session. Only the bare word: `boggart "test the parser"` is one
+     * argv that is not "test", and stays a prompt. Its flags are the verb's. */
+    else if (strcmp(argv[i], "test") == 0) { mode = "test"; consumed = ++i; i = argc; }
     /* `boggart story ...` -- the story layer (lua/story/cli.lua, the story module). */
     else if (strcmp(argv[i], "story") == 0) { mode = "story"; consumed = ++i; }
     /* `boggart thread ...` -- the thread loop from a shell (lua/threadcli.lua,
@@ -363,6 +368,7 @@ static int early_exit_flags(int argc, char **argv) {
         "  boggart ctl [args]         native BMUX shell control (`ctl --help`)\n"
         "  boggart models [cmd]       the model catalog: list, import, export, refresh\n"
         "  boggart tracker [args]     the built-in tracker (for scripts and CI; `tracker help`)\n"
+        "  boggart test [args]        run boggart.tests.lua; exit 0 pass, 1 fail, 2 inconclusive, 3 infra\n"
         "  boggart story [args]       the story layer: books, chapters, style checks (`story help`)\n"
         "  boggart config [cmd]       thread defaults by layer: list, explain KEY, set, unset\n"
         "  boggart acp                an Agent Client Protocol agent on stdio (Zed, t3code)\n"

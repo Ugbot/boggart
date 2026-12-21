@@ -18,7 +18,8 @@ Built so far:
   machine output, per-test records and trust levels;
 - the verdict (`lua/testrun/{verdict,report,redact}.lua`): the rules that turn raw step results into pass, fail,
   inconclusive or infra, the `verdict.json` record (schema 1), `merged.junit.xml`, `testlog.jsonl`, one evidence
-  row and a bounded summary.
+  row and a bounded summary;
+- `boggart test` (`lua/testrun/cli.lua`): the runner from a shell or CI step, with the verdict as the exit code.
 
 ## Spawn: `proc.start`
 
@@ -275,12 +276,15 @@ stands alone if there is none.
 | `schema` | `1` |
 | `builds`, `suites` | in declaration order; each with `name`, its fields, and `argv` and `trust` from `cmd` |
 | `profile` | the selected profile, when `opts.profile` was given |
+| `selection` | `{ suites, labels }` as given in `opts.suites` and `opts.labels`, when either was |
 | `settings` | `when` settings that apply (`timeout_mult`) |
 | `host`, `cell` | what the plan was resolved for; `cell.os` defaults to the host's |
 | `manifest_digest` | sha256 of the manifest source |
 | `plan_digest` | sha256 of `testrun.encode(plan)` without this field |
 
-A profile selects the suites carrying any of its labels and only the builds they need. A suite with no `adapter`,
+A profile selects the suites carrying any of its labels and only the builds they need. `opts.suites` (names) and
+`opts.labels` then narrow that selection further, never widen it, and the builds are cut to what is left; a name in
+`opts.suites` that is not declared for this host and cell is a plan error, so a typo is not an empty run. A suite with no `adapter`,
 an `exit` or `tap` suite with no `cmd`, a build with no `cmd`, a `needs` naming a build that is not declared for this host
 and cell, and an unknown profile are plan errors. The same manifest planned for the same host, cell and profile
 gives a byte-identical `testrun.encode` and the same digests.
@@ -609,7 +613,7 @@ The table between the markers is read by `tests/testrun_verdict.lua`, which chec
 | `base_sha` | `string\|null` | the baseline commit for F2P/P2P; null until that is built |
 | `profile` | `string\|null` | the selected profile |
 | `mode` | `enum:loop,gate` | the run's mode |
-| `selection` | `object` | `labels` (the profile's), `suites` and `builds` (names in the plan) |
+| `selection` | `object` | `labels` (the profile's), `suites` and `builds` (names in the plan) and, when the caller narrowed the plan, `requested` (`suites`, `labels`) |
 | `seed` | `integer` | `TEST_RANDOM_SEED` |
 | `manifest_digest` | `string` | sha256 of the manifest source |
 | `manifest_source` | `enum:file,inline,inferred` | where the manifest came from: `boggart.tests.lua`, source text, or guessed |
@@ -649,6 +653,36 @@ own dir written as `<step>` and `TEST_RANDOM_SEED` and `BOGGART_RUN_MARKER` left
 environment gives the same digest on every run. Values never leave the process.
 
 Fields are only ever added to schema 1; a change to a field's meaning or type is schema 2.
+
+## `boggart test`
+
+```sh
+boggart test                          # every suite in the nearest boggart.tests.lua
+boggart test --profile gate --mode gate --jobs 4
+boggart test --suite unit --suite lint
+boggart test --label quick --json     # verdict.json on stdout
+boggart test --list                   # the plan; nothing runs
+boggart test --explain-env            # each step's environment names and what was dropped
+```
+
+The manifest is the nearest `boggart.tests.lua` at or above the current directory, or `--root DIR`. The run is
+`testrun.test` with the plan narrowed by `--profile`, `--suite` and `--label` (all repeatable but `--profile`), so
+it writes the same files and evidence row as any other run. Only the bare word `test` as the first argument is
+this command: `boggart "test the parser"` is still a prompt. No agent session, MCP server or model is started.
+
+| Flag | Does |
+|---|---|
+| `--profile NAME` | plan with that profile |
+| `--suite NAME`, `--label LABEL` | narrow the selection (see the plan) |
+| `--mode loop\|gate`, `--jobs N` | as in `testrun.run` |
+| `--root DIR` | the project root |
+| `--list` | print the plan, run nothing; with `--json`, `testrun.encode(plan)` |
+| `--json` | print the verdict record instead of the summary |
+| `--explain-env` | print, per step, the names the child would get and every dropped name with its reason; values are never printed. Built by the code the scheduler uses, with run dirs shown as `<run>/...`; nothing is created or started |
+
+Without `--json` the output is the bounded summary. The exit code is the overall status: 0 pass, 1 fail,
+2 inconclusive, 3 infra. A usage error, a missing or broken manifest, and a plan error are 2: nothing was proven
+either way.
 
 ## Limits
 

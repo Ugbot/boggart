@@ -213,14 +213,13 @@ local function probe(ctx, ad, argv, env)
   return nil, cached
 end
 
-local function start_step(ctx, kind, step, parent)
-  local r = ctx.results[kind][step.name]
-  local run, derr = make_dirs(parent, step.name)
-  if not run then
-    r.status, r.reason = "error", "run dir: " .. tostring(derr)
-    return nil
-  end
-  r.dir, r.log = run.dir, run.dir .. "/test.log"
+-- The child environment of one step, as start_step builds it: the adapter's
+-- and the step's names over testrun.env's base, the TEST_* contract, the run
+-- marker. Shared with explain_env so `boggart test --explain-env` shows
+-- exactly what a run would hand the child, not a second guess at it.
+-- Returns env, the testrun.env report (with reserved names appended), vars,
+-- the report path and the marker.
+local function step_env(ctx, kind, step, run)
   local report = run.report .. "/junit.xml"
   local vars = {
     root = ctx.plan.root, ["run.home"] = run.home, ["run.tmp"] = run.tmp, ["run.out"] = run.out,
@@ -239,18 +238,32 @@ local function start_step(ctx, kind, step, parent)
   set.TEST_PREMATURE_EXIT_FILE = run.report .. "/premature_exit"
   set.TEST_UNDECLARED_OUTPUTS_DIR = run.out
   set.SOURCE_DATE_EPOCH = set.SOURCE_DATE_EPOCH or tostring(ctx.source_date_epoch)
-  r.marker = ctx.run_id .. "/" .. ctx.cell .. "/" .. (kind == "build" and "+build/" or "") .. path_name(step.name)
-  set.BOGGART_RUN_MARKER = r.marker
+  local marker = ctx.run_id .. "/" .. ctx.cell .. "/" .. (kind == "build" and "+build/" or "") .. path_name(step.name)
+  set.BOGGART_RUN_MARKER = marker
 
   local allow = {}
   for _, n in ipairs(ad and ad.env_allow or {}) do allow[#allow + 1] = n end
   for _, n in ipairs(ctx.plan.project and ctx.plan.project.env_allow or {}) do allow[#allow + 1] = n end
   local env, report_env = tenv.build{ run = run, allow = allow, set = set, parent = ctx.parent_env }
+  table.sort(reserved)
+  for _, k in ipairs(reserved) do report_env.dropped[#report_env.dropped + 1] = { name = k, reason = "reserved" } end
+  return env, report_env, vars, report, marker
+end
+
+local function start_step(ctx, kind, step, parent)
+  local r = ctx.results[kind][step.name]
+  local run, derr = make_dirs(parent, step.name)
+  if not run then
+    r.status, r.reason = "error", "run dir: " .. tostring(derr)
+    return nil
+  end
+  r.dir, r.log = run.dir, run.dir .. "/test.log"
+  local ad = kind == "suite" and M.adapters[step.adapter] or nil
+  local env, report_env, vars, report, marker = step_env(ctx, kind, step, run)
+  r.marker = marker
   r.env_dropped = report_env.dropped
   r.secret_ok = report_env.secret_ok
   r.env_digest = M.env_digest(env, run.dir)
-  table.sort(reserved)
-  for _, k in ipairs(reserved) do r.env_dropped[#r.env_dropped + 1] = { name = k, reason = "reserved" } end
 
   r.timeout_s = M.timeout_for(step, ctx.mult)
   local argv, aerr, note = argv_for(kind, step, vars, report, env)
@@ -531,6 +544,45 @@ function M.run(plan, opts)
   if not ok then return infra("runner: " .. tostring(err)) end
   res.ms = math.floor(now_ms() - t0 + 0.5)
   return res
+end
+
+-- explain_env(plan, opts) -> { steps = { {kind, name, names, dropped, secret_ok} } }
+-- The environment each step of the plan would get, built by the same code
+-- start_step uses, with the run dirs written as "<run>/..." and nothing
+-- created or started. Only names leave this function: a step's values can
+-- hold whatever the parent had, and the caller prints this to a terminal.
+function M.explain_env(plan, opts)
+  opts = opts or {}
+  local ctx = {
+    plan = plan, run_id = "<run_id>", cell = opts.cell or cell_name(plan.cell), seed = 0,
+    source_date_epoch = opts.source_date_epoch or M.SOURCE_DATE_EPOCH, parent_env = opts.parent_env,
+  }
+  local function fake_run(kind, name)
+    local d = "<run>/" .. (kind == "build" and "+build/" or "") .. path_name(name)
+    return {
+      dir = d, home = d .. "/home", tmp = d .. "/tmp", out = d .. "/out", report = d .. "/report",
+      xdg = { config = d .. "/xdg/config", cache = d .. "/xdg/cache", data = d .. "/xdg/data",
+              state = d .. "/xdg/state" },
+    }
+  end
+  local out = { steps = {} }
+  local function one(kind, step)
+    local env, rep = step_env(ctx, kind, step, fake_run(kind, step.name))
+    local names = {}
+    for k in pairs(env) do names[#names + 1] = k end
+    table.sort(names)
+    local dropped = {}
+    for _, d in ipairs(rep.dropped or {}) do dropped[#dropped + 1] = { name = d.name, reason = d.reason } end
+    table.sort(dropped, function(a, b) return tostring(a.name) < tostring(b.name) end)
+    local ok_names = {}
+    for k, why in pairs(rep.secret_ok or {}) do ok_names[#ok_names + 1] = { name = k, reason = why } end
+    table.sort(ok_names, function(a, b) return a.name < b.name end)
+    out.steps[#out.steps + 1] = { kind = kind, name = step.name, names = names, dropped = dropped,
+                                  secret_ok = ok_names }
+  end
+  for _, b in ipairs(plan.builds) do one("build", b) end
+  for _, s in ipairs(plan.suites) do one("suite", s) end
+  return out
 end
 
 return M

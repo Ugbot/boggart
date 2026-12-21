@@ -1,0 +1,190 @@
+-- testrun/cli.lua -- `boggart test` (docs/testrun.md, "boggart test").
+--
+--   local out, code = require("testrun.cli").main(args, { cwd = dir })
+--
+-- A shell or CI step runs the project's declared builds and suites and gets
+-- the verdict as its exit code: 0 pass, 1 fail, 2 inconclusive, 3 infra. No
+-- model and no agent session are involved, so the exit code is the runner's
+-- verdict and nothing else. A usage error, or a manifest that cannot be loaded
+-- or planned, is 2: nothing was proven either way.
+local json = require("json")
+
+local M = {}
+
+M.USAGE = [[usage: boggart test [options]
+  --profile NAME    the manifest's profile (its labels, retries, policies)
+  --suite NAME      run only this suite (repeatable)
+  --label LABEL     run only suites carrying this label (repeatable)
+  --mode loop|gate  TERM->KILL grace and policies (default loop)
+  --jobs N          suites at once (default 1)
+  --root DIR        the project root (default: nearest boggart.tests.lua upward)
+  --list            print the plan and run nothing
+  --json            print verdict.json (with --list: the plan) instead of the summary
+  --explain-env     print each step's environment names and what was dropped; run nothing
+exit: 0 pass, 1 fail, 2 inconclusive (or a usage or manifest error), 3 infra]]
+
+local EXIT = { pass = 0, fail = 1, inconclusive = 2, infra = 3 }
+M.EXIT = EXIT
+
+-- parse(args) -> opts | nil, err
+function M.parse(args)
+  -- A copy: --flag=value is split in place below.
+  args = { table.unpack(args) }
+  local o = { suites = nil, labels = nil, mode = "loop" }
+  local i = 1
+  local function value(flag)
+    local v = args[i + 1]
+    if v == nil or v == "" then return nil, flag .. " needs a value" end
+    i = i + 1
+    return v
+  end
+  while i <= #args do
+    local a = args[i]
+    local flag, inline = a:match("^(%-%-[%w%-]+)=(.*)$")
+    if flag then
+      -- --flag=value: split it and reread, so both spellings take one path.
+      table.insert(args, i + 1, inline)
+      a = flag
+    end
+    local v, err
+    if a == "-h" or a == "--help" then o.help = true
+    elseif a == "--list" then o.list = true
+    elseif a == "--json" then o.json = true
+    elseif a == "--explain-env" then o.explain_env = true
+    elseif a == "--profile" then v, err = value(a); o.profile = v
+    elseif a == "--suite" then
+      v, err = value(a)
+      if v then o.suites = o.suites or {}; o.suites[#o.suites + 1] = v end
+    elseif a == "--label" then
+      v, err = value(a)
+      if v then o.labels = o.labels or {}; o.labels[#o.labels + 1] = v end
+    elseif a == "--mode" then
+      v, err = value(a)
+      if v and v ~= "loop" and v ~= "gate" then err = "--mode is loop or gate, not '" .. v .. "'" end
+      o.mode = v
+    elseif a == "--jobs" or a == "-j" then
+      v, err = value(a)
+      local n = tonumber(v)
+      if v and (not n or n < 1 or n ~= math.floor(n)) then err = a .. " wants a whole number >= 1" end
+      o.jobs = n
+    elseif a == "--root" or a == "-C" then v, err = value(a); o.root = v
+    else
+      err = "unknown argument '" .. tostring(a) .. "'"
+    end
+    if err then return nil, err end
+    i = i + 1
+  end
+  return o
+end
+
+-- The nearest directory at or above `dir` holding a manifest, so `boggart
+-- test` works from a subdirectory the way git does.
+function M.find_root(dir)
+  local load = require("testrun.load")
+  local d = dir
+  while d and d ~= "" do
+    if sys.stat(d .. "/" .. load.MANIFEST) then return d end
+    local parent = d:match("^(.*)/[^/]*$")
+    if parent == nil or parent == d then break end
+    if parent == "" then
+      if d == "/" then break end
+      parent = "/"
+    end
+    d = parent
+  end
+  return nil
+end
+
+local function argv_text(argv)
+  if type(argv) ~= "table" then return tostring(argv) end
+  local parts = {}
+  for i, a in ipairs(argv) do
+    a = tostring(a)
+    parts[i] = a:match("^[%w%-%./_=:,@+%%${}]+$") and a or ("'" .. a:gsub("'", "'\\''") .. "'")
+  end
+  return table.concat(parts, " ")
+end
+
+-- The plan as lines: what would run, and nothing is started to find out.
+local function list_text(p)
+  local out = {}
+  out[#out + 1] = string.format("plan %s profile %s cell %s%s", p.plan_digest:sub(1, 12),
+    p.profile and p.profile.name or "-", tostring(p.cell and p.cell.os),
+    p.cell and p.cell.tier and ("-" .. p.cell.tier) or "")
+  for _, b in ipairs(p.builds) do
+    out[#out + 1] = string.format("build %s [%s] %s", b.name, b.trust or "-", argv_text(b.argv or b.cmd))
+  end
+  for _, s in ipairs(p.suites) do
+    local labels = table.concat(s.labels or {}, ",")
+    out[#out + 1] = string.format("suite %s adapter=%s labels=%s needs=%s%s", s.name, tostring(s.adapter),
+      labels ~= "" and labels or "-", #(s.needs or {}) > 0 and table.concat(s.needs, ",") or "-",
+      s.cmd and (" cmd: " .. argv_text(s.argv or s.cmd)) or "")
+  end
+  if #p.suites == 0 then out[#out + 1] = "no suites selected: a run would be inconclusive" end
+  return table.concat(out, "\n")
+end
+
+local function explain_text(x)
+  local out = {}
+  for _, st in ipairs(x.steps) do
+    out[#out + 1] = string.format("%s %s", st.kind, st.name)
+    out[#out + 1] = "  passed: " .. table.concat(st.names, " ")
+    for _, d in ipairs(st.dropped) do
+      out[#out + 1] = string.format("  dropped: %s (%s)", d.name, d.reason)
+    end
+    for _, s in ipairs(st.secret_ok) do
+      out[#out + 1] = string.format("  secret_ok: %s (%s)", s.name, s.reason)
+    end
+  end
+  if #x.steps == 0 then out[#out + 1] = "no steps selected" end
+  return table.concat(out, "\n")
+end
+
+-- main(args, ctx) -> text, exit code
+--   ctx.cwd        where to look for the manifest (default the process cwd)
+--   ctx.run_opts   extra testrun.test opts (tests: base, disk_floor, evidence)
+function M.main(args, ctx)
+  ctx = ctx or {}
+  local o, perr = M.parse(args or {})
+  if not o then return "boggart test: " .. perr .. "\n" .. M.USAGE, 2 end
+  if o.help then return M.USAGE, 0 end
+  local testrun = require("testrun")
+
+  local root = o.root
+  if root then
+    root = root:gsub("/+$", "")
+    if root == "" then root = "/" end
+  else
+    local cwd = ctx.cwd or require("uv").cwd()
+    root = M.find_root(cwd)
+    if not root then
+      return "boggart test: no " .. require("testrun.load").MANIFEST .. " here or in any parent of " .. cwd, 2
+    end
+  end
+
+  local m, lerr, kind = testrun.load(root)
+  if not m then return string.format("boggart test: manifest (%s): %s", tostring(kind), tostring(lerr)), 2 end
+  local p, plerr = testrun.plan(m, { profile = o.profile, suites = o.suites, labels = o.labels })
+  if not p then return "boggart test: " .. tostring(plerr), 2 end
+
+  if o.explain_env then
+    local x = require("testrun.sched").explain_env(p, ctx.run_opts)
+    if o.json then return json.encode(x), 0 end
+    return explain_text(x), 0
+  end
+  if o.list then
+    if o.json then return testrun.encode(p), 0 end
+    return list_text(p), 0
+  end
+
+  local ropts = { mode = o.mode, jobs = o.jobs }
+  for k, v in pairs(ctx.run_opts or {}) do ropts[k] = v end
+  local v, info = testrun.test(p, ropts)
+  local code = EXIT[v.status] or 2
+  if o.json then return json.encode(v), code end
+  local text = info.summary or ""
+  if info.write_error then text = text .. "\nverdict files not written: " .. tostring(info.write_error) end
+  return text, code
+end
+
+return M

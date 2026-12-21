@@ -312,6 +312,10 @@ function M.make(plan, res, opts)
   for _, s in ipairs(plan.suites or {}) do sel_suites[#sel_suites + 1] = s.name end
   for _, b in ipairs(plan.builds or {}) do sel_builds[#sel_builds + 1] = b.name end
   v.selection = { labels = arr(labels), suites = arr(sel_suites), builds = arr(sel_builds) }
+  if plan.selection then
+    -- What the caller asked for on top of the profile (`--suite`, `--label`).
+    v.selection.requested = { suites = arr(plan.selection.suites), labels = arr(plan.selection.labels) }
+  end
 
   -- steps
   local specs = { suite = {}, build = {} }
