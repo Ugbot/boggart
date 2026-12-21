@@ -123,6 +123,17 @@ channel. Output between initial snapshot and subscription is replayed; later
 changes schedule delivery without a polling timer. Separate viewers should use
 separate attachments; connections for one attachment share its cursor.
 
+Native changes are frame paced per terminal (BMUX-28, `lua/terminal/pacer.lua`).
+The first change after a quiet interval is captured and sent at once; changes
+inside the interval collapse into one trailing frame at the interval boundary, so
+the final screen always arrives. A flooded pane (`yes`, a large `cat`) therefore
+sends at most `terminal_limits.push.fps` frames a second (default 120) while the
+PTY is still parsed as fast as it delivers, and the stream's write queue no
+longer fills with frames the client would overwrite. The only timer is the
+one-shot trailing wake, armed only while a frame is owed. Lease changes bypass
+pacing. `tests/terminal_flood.lua` floods a real pane and checks the frame bound,
+loop responsiveness and final-screen delivery.
+
 Apply complete frames whose `after` matches the local cursor. Ignore an
 already-applied cursor, since HTTP updates/retries and SSE can deliver the same
 frame. Stale cursors require a new snapshot. Stream capture/cache failure retires

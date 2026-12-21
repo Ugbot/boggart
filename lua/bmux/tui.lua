@@ -3,6 +3,7 @@ local uv=require 'uv'
 local Layout=require 'bmux.client'
 local Remote=require 'terminal.remote'
 local Canvas=require 'bmux.canvas'
+local Pacer=require 'terminal.pacer'
 local terminal=require 'terminal'
 local M={};local App={};App.__index=App
 -- A refused connect names its status and the server's reason: a bare "control
@@ -485,19 +486,27 @@ function M.run(opts)
   if not opts.socket or opts.socket==''then io.stderr:write('usage: boggart bmux --socket <private-server-socket> [--token <token>]\n');return 1 end
   if not tc.init()then tc.shutdown();io.stderr:write('Bmux needs an interactive terminal\n');return 1 end
   if not tc.attach()then tc.shutdown();io.stderr:write('Bmux needs an interactive terminal\n');return 1 end
-  local app,signal
+  local app,signal,frames
   local ok,why=xpcall(function()
     app=M.new(opts)
     signal=uv.new_signal();signal:start('sigwinch',function()tc.request_resize();app.dirty=true end)
     tc.mouse(true);app:start()
+    -- A flooded pane marks the app dirty on every frame the server sends;
+    -- drawing each one would spend the loop painting frames the eye never
+    -- sees. Draws are paced (BMUX-28); the pacer only flags a draw as due so
+    -- it always runs here, after input has been drained, never inside a
+    -- libuv callback where a draw error would be swallowed.
+    frames=Pacer.new({fps=opts.fps},function()app.frame_due=true end)
     while not app.done do
       local e=tc.poll(0)
       while e.type~='none' do app:input(e);if app.done then break end;e=tc.poll(0)end
       app:pump_input()
-      if app.dirty then app:draw(tc)end
+      if app.dirty then frames:request()end
+      if app.frame_due then app.frame_due=false;if app.dirty then app:draw(tc)end end
       if not app.done then uv.run('once')end
     end
   end,debug.traceback)
+  if frames then frames:close()end
   if app then app:close()end
   if signal then signal:stop();signal:close()end
   tc.shutdown();uv.run('nowait')

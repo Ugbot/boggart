@@ -235,7 +235,10 @@ skips the obscured terminal frame and preserves the grapheme under the caret.
 
 Observation is stream driven; there is no idle screen/layout polling timer.
 SIGWINCH wakes libuv, and incomplete Escape input has a one-shot 30 ms ambiguity
-timeout. Input waits for outstanding layout commands, then resolves against the
+timeout. Draws are paced by `terminal.pacer` (BMUX-28): at most `fps` (default
+120) a second, the first change after a quiet frame drawn at once and a burst
+collapsed into one trailing draw, so a flooded pane cannot starve input. Input is
+drained before every draw. Input waits for outstanding layout commands, then resolves against the
 confirmed tree. Conflict/disconnection clears queued input rather than replaying
 it against a changed layout.
 

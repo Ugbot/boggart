@@ -781,7 +781,7 @@ function M.start(opts)
   M.terminals=terminals
   M.layout=require('bmux.server').new(terminals,srv)
   M.server, client_token = srv, token
-  require('terminal.push').new(terminals,srv)
+  require('terminal.push').new(terminals,srv,(opts.terminal_limits or {}).push)
   M.fleet=require('bmux.agents').new(terminals,srv,M.layout.host_id,{executable=opts.agent_executable,max_clients=opts.agent_clients})
   -- the serve session and the scheduler's actors on the same roster (BMUX-161)
   require('roster').install(M,M.fleet.registry)

@@ -1,7 +1,12 @@
--- Deferred native readiness -> authorized attachment channels, without timers.
+-- Deferred native readiness -> authorized attachment channels. No polling
+-- timer: native changes are paced per terminal (terminal.pacer), so a flood
+-- sends at most opts.fps frames a second and the last state always follows.
+local Pacer=require 'terminal.pacer'
 local M={};local Push={};Push.__index=Push
-function M.new(registry,server)
-  local push=setmetatable({registry=registry,host=registry.attachments,server=server},Push)
+function M.new(registry,server,opts)
+  opts=opts or {}
+  local push=setmetatable({registry=registry,host=registry.attachments,server=server,
+    fps=opts.fps or Pacer.DEFAULT_FPS,now=opts.now,defer=opts.defer},Push)
   registry.attachments.streams=push;return push
 end
 function Push:connected(reader)
@@ -11,6 +16,7 @@ function Push:unwatch_if_idle(entry)
   for _,reader in pairs(self.host.readers)do if reader.entry==entry and reader.channel then return end end
   self.registry:observe(entry,'attachments',nil)
   entry.push_watch=false
+  if entry.push_pacer then entry.push_pacer:close();entry.push_pacer=nil end
 end
 function Push:remove(reader)
   if reader.channel then self.server:close_streams(reader.channel);reader.channel=nil end
@@ -44,7 +50,9 @@ function Push:open(entry,opts)
   if not entry.term then return nil,{status=409,message='terminal grid is closed'}end
   if not entry.push_watch or not self.registry:observing(entry,'attachments') then
     entry.push_watch=true;entry.push_error=nil
-    local observed,observe_error=self.registry:observe(entry,'attachments',function()
+    if entry.push_pacer then entry.push_pacer:close()end
+    local pacer
+    pacer=Pacer.new({fps=self.fps,now=self.now,defer=self.defer},function()
       local ok,err=pcall(self.changed,self,entry)
       if not ok then
         entry.push_error='terminal push failed; reattach'
@@ -52,7 +60,9 @@ function Push:open(entry,opts)
         error(err)
       end
     end)
-    if not observed then reader.channel=nil;entry.push_watch=false;return nil,observe_error end
+    entry.push_pacer=pacer
+    local observed,observe_error=self.registry:observe(entry,'attachments',function()pacer:request()end)
+    if not observed then reader.channel=nil;entry.push_watch=false;pacer:close();entry.push_pacer=nil;return nil,observe_error end
   end
   return 'stream',reader.channel,frame
 end
