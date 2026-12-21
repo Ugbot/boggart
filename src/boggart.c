@@ -20,6 +20,7 @@
 #include "lua.h"
 #include "bogcrash.h"
 #include "bctl.h"
+#include "ljail.h"
 #include "bpty.h"
 #include "lauxlib.h"
 #include "lualib.h"
@@ -539,6 +540,9 @@ static int early_exit_flags(int argc, char **argv) {
 int main(int argc, char **argv) {
   bpty_reexec(argc,argv);
   if(argc>1 && !strcmp(argv[1],"ctl"))return boggart_ctl_main(argc-2,argv+2);
+  /* `boggart jail` runs before any Lua state or store exists: it is the
+   * sandboxed child of a bash call, and must cost one exec, not a boot. */
+  if(argc>1 && !strcmp(argv[1],"jail"))return boggart_jail_main(argc-2,argv+2);
   /* `boggart thread --help` is the verb's own help (lua/threadcli.lua). */
   int thread_verb = argc > 1 && (!strcmp(argv[1], "thread") || !strcmp(argv[1], "threads")
                                  || !strcmp(argv[1], "mcp") || !strcmp(argv[1], "connect")

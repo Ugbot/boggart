@@ -1,0 +1,145 @@
+-- tests/jail_macos.lua -- `boggart jail` (src/ljail.c, BSWARM-32): one program
+-- run inside the OS sandbox a JSON profile describes.
+--
+--   * a write inside write_roots lands; one outside fails and leaves no file
+--   * read_deny keeps a credential file unreadable, its neighbours readable
+--   * network deny refuses a connection to a local listener; loopback allows it
+--   * an unknown profile field is exit 2, and the program never runs
+--
+-- The work happens under BOGGART_HOME (the build tree), not the temp dir: the
+-- temp dirs are writable inside the jail, so an "outside" there would pass.
+-- Skips (77) where this build has no jail backend or the OS will not apply
+-- one (already inside a sandbox that forbids nesting), and says which.
+local uv = require("uv")
+local json = require("json")
+
+local bin = os.getenv("BOGGART_TEST_BIN")
+local backend = sys.caps().jail
+if not (bin and bin ~= "" and backend) then
+  io.write("jail_macos: skipped (needs BOGGART_TEST_BIN and a jail backend; this build has ",
+    tostring(backend or "none"), ")\n")
+  os.exit(77)
+end
+
+local fails, passes = 0, 0
+local function ck(ok, msg)
+  if ok then passes = passes + 1 else fails = fails + 1; io.write("  FAIL: ", msg, "\n") end
+end
+local function oneline(s) return (tostring(s or ""):gsub("\n", " | "):sub(1, 300)) end
+
+local base = (os.getenv("BOGGART_HOME") or sys.cwd()) .. "/jail-" .. tostring(sys.pid())
+local work, outside = base .. "/work", base .. "/outside"
+sys.rmtree(base)
+sys.mkdir_p(work); sys.mkdir_p(outside)
+local function write_file(path, s) local f = assert(io.open(path, "w")); f:write(s); f:close() end
+
+-- jail(profile, argv) -> output (stdout+stderr), exit code
+local function jail(profile, argv)
+  local args = { bin, "jail", "--profile", type(profile) == "string" and profile or json.encode(profile), "--" }
+  for _, a in ipairs(argv) do args[#args + 1] = a end
+  local r = require("proc").run({ argv = args, timeout_s = 30 })
+  return r.out or "", r.code
+end
+
+-- Can the OS apply one here at all?
+local probe_out, probe_code = jail({ write_roots = { work } }, { "/usr/bin/true" })
+if probe_code == 125 then
+  io.write("jail_macos: skipped (the OS refused to apply a sandbox here: ", oneline(probe_out), ")\n")
+  sys.rmtree(base)
+  os.exit(77)
+end
+ck(probe_code == 0, "a jailed /usr/bin/true exits 0 [" .. oneline(probe_out) .. "]")
+
+-- ---- writes ------------------------------------------------------------------
+local P = { write_roots = { work }, network = "deny" }
+local out, code = jail(P, { "/bin/sh", "-c", "echo in > " .. work .. "/inside.txt" })
+ck(code == 0 and sys.stat(work .. "/inside.txt") == "file", "a write inside write_roots lands [" .. oneline(out) .. "]")
+out, code = jail(P, { "/bin/sh", "-c", "echo out > " .. outside .. "/escape.txt" })
+ck(code ~= 0, "a write outside write_roots fails (exit " .. tostring(code) .. ")")
+ck(sys.stat(outside .. "/escape.txt") == nil, "the file outside is absent")
+ck(out:find("Operation not permitted", 1, true) ~= nil, "the program sees EPERM [" .. oneline(out) .. "]")
+-- through a relative path from inside the root
+out, code = jail(P, { "/bin/sh", "-c", "cd " .. work .. " && echo out > ../outside/rel.txt" })
+ck(code ~= 0 and sys.stat(outside .. "/rel.txt") == nil, "'../' out of the root is refused too")
+-- /dev/null stays writable: every shell redirects to it
+out, code = jail(P, { "/bin/sh", "-c", "echo x > /dev/null && echo fine" })
+ck(code == 0 and out:find("fine", 1, true), "/dev/null is writable [" .. oneline(out) .. "]")
+-- tmp=false (read-only mode) keeps the temp dirs closed as well
+local tmpdir = os.getenv("TMPDIR") or "/tmp"
+local probe_tmp = tmpdir:gsub("/+$", "") .. "/jail-probe-" .. tostring(sys.pid())
+out, code = jail({ write_roots = {}, tmp = false }, { "/bin/sh", "-c", "echo x > " .. probe_tmp })
+ck(code ~= 0 and sys.stat(probe_tmp) == nil, "tmp=false: the temp dir is not writable")
+out, code = jail({ write_roots = {} }, { "/bin/sh", "-c", "echo x > " .. probe_tmp })
+ck(code == 0 and sys.stat(probe_tmp) == "file", "tmp defaults on: the temp dir is writable [" .. oneline(out) .. "]")
+os.remove(probe_tmp)
+
+-- ---- read_deny ---------------------------------------------------------------
+write_file(work .. "/.env", "SECRET=1\n")
+write_file(work .. "/plain.txt", "plain\n")
+local R = { write_roots = { work }, read_deny = { "**/.env", "**/.ssh/**" } }
+out, code = jail(R, { "/bin/cat", work .. "/.env" })
+ck(code ~= 0 and not out:find("SECRET", 1, true), "read_deny **/.env: .env is unreadable [" .. oneline(out) .. "]")
+out, code = jail(R, { "/bin/cat", work .. "/plain.txt" })
+ck(code == 0 and out:find("plain", 1, true), "read_deny leaves other files readable [" .. oneline(out) .. "]")
+sys.mkdir_p(work .. "/.ssh")
+write_file(work .. "/.ssh/id_x", "KEY\n")
+out, code = jail(R, { "/bin/cat", work .. "/.ssh/id_x" })
+ck(code ~= 0 and not out:find("KEY", 1, true), "read_deny **/.ssh/**: a key under it is unreadable")
+out, code = jail(R, { "/bin/sh", "-c", "echo y > " .. work .. "/.env" })
+ck(code ~= 0, "a read_deny path cannot be written either")
+
+-- ---- network -----------------------------------------------------------------
+-- A listener on this loop; the jailed curl runs while proc.run turns it.
+local server = uv.new_tcp()
+assert(uv.tcp_bind(server, "127.0.0.1", 0))
+local port = uv.tcp_getsockname(server).port
+uv.listen(server, 16, function()
+  local c = uv.new_tcp()
+  uv.accept(server, c)
+  uv.read_start(c, function(err, chunk)
+    if chunk then
+      uv.write(c, "HTTP/1.0 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello", function() uv.close(c) end)
+      uv.read_stop(c)
+    elseif not uv.is_closing(c) then uv.close(c) end
+  end)
+end)
+local url = "http://127.0.0.1:" .. tostring(port) .. "/"
+out, code = jail({ network = "deny" }, { "/usr/bin/curl", "-sS", "-m", "5", url })
+ck(code ~= 0 and not out:find("hello", 1, true), "network deny: a local listener is unreachable [" .. oneline(out) .. "]")
+out, code = jail({ network = "loopback" }, { "/usr/bin/curl", "-sS", "-m", "5", url })
+ck(code == 0 and out:find("hello", 1, true), "network loopback: the local listener answers [" .. oneline(out) .. "]")
+out, code = jail({ network = "allow" }, { "/usr/bin/curl", "-sS", "-m", "5", url })
+ck(code == 0 and out:find("hello", 1, true), "network allow: the local listener answers")
+uv.close(server)
+-- loopback keeps every non-loopback address closed (checked on the policy:
+-- the test must not depend on reaching the internet)
+local pr = require("proc").run({ argv = { bin, "jail", "--profile", '{"network":"loopback"}', "--print" } })
+ck(pr.code == 0 and pr.out:find("(deny network-outbound (remote ip))", 1, true)
+   and pr.out:find('(allow network-outbound (remote ip "localhost:*"))', 1, true),
+   "loopback: deny IP, then allow localhost [" .. oneline(pr.out) .. "]")
+
+-- ---- env_allow ---------------------------------------------------------------
+out, code = jail({ env_allow = { "PATH", "JAIL_KEEP" } }, { "/usr/bin/env" })
+ck(code == 0 and out:find("PATH=", 1, true) and not out:find("HOME=", 1, true),
+   "env_allow: only the listed variables reach the program [" .. oneline(out) .. "]")
+
+-- ---- a bad profile runs nothing ----------------------------------------------
+local marker = work .. "/must-not-exist"
+out, code = jail({ write_roots = { work }, wrte_roots = { "/" } }, { "/usr/bin/touch", marker })
+ck(code == 2, "an unknown profile field is exit 2 (got " .. tostring(code) .. ")")
+ck(out:find("jail: unknown profile field", 1, true) ~= nil, "it says 'jail: unknown profile field' [" .. oneline(out) .. "]")
+ck(sys.stat(marker) == nil, "the program did not run")
+out, code = jail('{"network":"some"}', { "/usr/bin/touch", marker })
+ck(code == 2 and sys.stat(marker) == nil, "an unknown network value is exit 2, nothing run")
+out, code = jail('{"write_roots":"' .. work .. '"}', { "/usr/bin/touch", marker })
+ck(code == 2 and sys.stat(marker) == nil, "write_roots as a string, not a list, is exit 2")
+out, code = jail('{"write_roots":["relative/dir"]}', { "/usr/bin/touch", marker })
+ck(code == 2 and sys.stat(marker) == nil, "a relative write root is exit 2")
+out, code = jail("not json", { "/usr/bin/touch", marker })
+ck(code == 2 and sys.stat(marker) == nil, "a profile that is not JSON is exit 2")
+out, code = jail({}, { base .. "/no-such-program" })
+ck(code == 127, "a program that cannot start is exit 127 (got " .. tostring(code) .. ")")
+
+sys.rmtree(base)
+io.write(string.format("jail_macos: %d passed, %d failed\n", passes, fails))
+os.exit(fails == 0 and 0 or 1)

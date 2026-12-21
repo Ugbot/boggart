@@ -43,6 +43,7 @@
 #include "utf8width.h"
 #include "btunicode.h"
 #include "bogpaths.h"
+#include "ljail.h"
 
 /* MSVC's <sys/stat.h> defines S_IFDIR/S_IFREG but not the S_IS* predicates,
  * so test the format bits directly. uv_stat_t fills st_mode portably. */
@@ -491,6 +492,8 @@ static int l_caps(lua_State *L) {
 #endif
   /* Signal numbers as plain integers, so callers need no <signal.h> and no
    * per-platform spelling. These two are the same everywhere that has them. */
+  /* The OS sandbox `boggart jail` can apply here (src/ljail.c), or absent. */
+  if (boggart_jail_backend()) { lua_pushstring(L, boggart_jail_backend()); lua_setfield(L, -2, "jail"); }
   lua_pushinteger(L, 15); lua_setfield(L, -2, "SIGTERM");
   lua_pushinteger(L, 9);  lua_setfield(L, -2, "SIGKILL");
   return 1;
