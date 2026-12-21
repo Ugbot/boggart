@@ -142,7 +142,7 @@ Front-end snapshot (composer vs permission bar vs studio): [`peers.md` §1](./pe
 | Capability | Codex | boggart | Notes |
 |---|---|---|---|
 | Terminal coding agent, streaming tool loop | ✅ | ✅ | same shape (`api.lua`) |
-| File read / write / edit | ✅ (`apply_patch`, multi-file hunks) | ✅ (`edit` = unique-match replace) | Codex's patch format is richer/multi-hunk |
+| File read / write / edit | ✅ (`apply_patch`, multi-file hunks) | ✅ (`edit` = unique-match replace; `multi_edit`; `apply_patch` takes Codex's envelope or a unified diff) | parity: all hunks checked before any write |
 | Shell execution | ✅ | ✅ (`bash`) | see sandbox row |
 | **OS sandboxing + approvals** | ✅ Seatbelt / Landlock+seccomp, modes + approval policy + escalation | ❌ none (per-agent tool allowlists only) | **the critical gap** |
 | Sessions + resume | ✅ rollout JSONL | ✅ SQLite sessions + journalled bus + `--resume` | boggart's is arguably richer |
@@ -169,9 +169,10 @@ Front-end snapshot (composer vs permission bar vs studio): [`peers.md` §1](./pe
    macOS; Landlock+seccomp on Linux) plus an approval state machine. This is
    real **C** work (the rest of boggart's gaps are Lua-level). The swarm's
    per-agent tool allowlist is a conceptual start but not enforcement.
-2. **`apply_patch`-style multi-file edits.** boggart's `edit` is a single unique
-   string replacement; Codex's structured patch applies multiple hunks across
-   files atomically. Additive (a new tool + format), Lua-level.
+2. ~~**`apply_patch`-style multi-file edits.**~~ Shipped (BBENCH-28):
+   `multi_edit` makes several replacements in one file and `apply_patch` takes
+   Codex's envelope or a git unified diff across files; both check every hunk
+   before writing anything (`lua/patch.lua`).
 3. **MCP.** Consuming MCP servers now exists (a C client — `src/lmcp.c` — over
    stdio + Streamable HTTP, with server tools registered as ordinary
    `mcp__<server>__<tool>` tools, scoped per agent via skill allowlists).

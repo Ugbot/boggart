@@ -86,7 +86,10 @@ function M.in_workdir(dir, name, input)
     if not out then out = {}; for a, b in pairs(input) do out[a] = b end end
     out[k] = v
   end
-  if P.PATH_TOOLS[name] then
+  if name == "apply_patch" then
+    -- its paths are inside the patch, relative to cwd: anchor cwd instead
+    set("cwd", abs(input.cwd))
+  elseif P.PATH_TOOLS[name] then
     if input.path ~= nil or name == "list" then set("path", abs(input.path)) end
   elseif P.CWD_TOOLS[name] then
     set("cwd", abs(input.cwd))

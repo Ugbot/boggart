@@ -1541,6 +1541,10 @@ list(APPEND BOGGART_LUA_SUITES perm_thread_mode)
 # worktree, choose run actions are gated, always widens one thread, an approved
 # write re-resolves its target
 list(APPEND BOGGART_LUA_SUITES perm_holes)
+# BBENCH-28: multi_edit and apply_patch are all or nothing, judged as edits
+# path by path, and ask once with every hunk
+list(APPEND BOGGART_LUA_SUITES multi_edit)
+list(APPEND BOGGART_LUA_SUITES apply_patch)
 list(APPEND BOGGART_LUA_SUITES threads_store)
 # BMUX-210: thread search over title, branch, PR number and message text (FTS5)
 list(APPEND BOGGART_LUA_SUITES threads_search)

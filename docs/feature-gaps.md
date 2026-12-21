@@ -93,7 +93,7 @@ Legend: ✅ have · ◐ partial · ❌ absent · — not applicable.
 | Capability | boggart | Qwen Code | dsh | OpenCode | pi | Devin |
 |---|---|---|---|---|---|---|
 | Streaming tool loop, read/write/edit/bash | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Multi-hunk atomic patch | ❌ single unique-match `edit` | ✅ | ✅ | ✅ `patch` | ✅ | ✅ |
+| Multi-hunk atomic patch | ✅ `multi_edit` + `apply_patch` (unified diff or Codex envelope, all or nothing) | ✅ | ✅ | ✅ `patch` | ✅ | ✅ |
 | Context compaction | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Compaction on a *cheaper* model | ❌ | ✅ | ◐ | ◐ | ❌ | ✅ |
 | Repo index / code search | ✅ `code_index` / `code_search`, **+ LLM Station** (BM25, AST, call graphs) | ✅ | ◐ | ✅ | ◐ | ✅ Wiki/DeepWiki |
@@ -187,7 +187,7 @@ honest proxy for cost: Lua is a session, C is a project.
 | 11 | **Subprocess jail** — Landlock/seccomp/Seatbelt around `sys.exec` and MCP stdio | Codex, dsh, Devin | C | L |
 | 12 | **Durable waitpoints + idempotency keys** (suspend to journal, resume on token) | Trigger.dev; Devin ◐ | Lua on the journal | M |
 | 13 | **Profiles / packs** — a named, shareable composition of skills + tools + policy + model | dsh bundles, pi Packages | Lua + a manifest | M |
-| 14 | **Multi-hunk atomic patch** | Codex, Qwen, OpenCode | Lua | S |
+| ~~14~~ | ~~Multi-hunk atomic patch~~ — **shipped** (`lua/patch.lua`: `multi_edit`, `apply_patch`; every hunk checked before any write, judged per path as an edit) | Codex, Qwen, OpenCode | Lua | done |
 | ~~15~~ | ~~LSP~~ — **not a gap: LLM Station supplies it** (§3.6) | Qwen, OpenCode, Devin | — | — |
 | 16 | **Images** (send + studio display) | Qwen, Devin | Lua (send) + C (studio) | M |
 | 17 | **Chat channels** (Slack/Telegram/DingTalk) — now cheap: they are webhook adapters onto the shipped listener | Qwen, Devin | Lua | M |
@@ -443,7 +443,7 @@ those sections argue for.
 
 **Filler, any time** *(gap 6, 14–16)*: `web_search`/`web_fetch`, session export,
 cheap-model compaction, mid-turn steering, worktree-by-default fan-out,
-multi-hunk patch, images. Each is a session's work and each closes a "why
+images (multi-hunk patch has shipped). Each is a session's work and each closes a "why
 doesn't it have…" that costs boggart credibility in a demo.
 
 ---

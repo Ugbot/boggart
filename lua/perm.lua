@@ -10,7 +10,13 @@ local M = {}
 
 -- Tools that change the world. Read, list and the model's own helpers are not
 -- worth interrupting for under "smart".
-M.GATED = { write = true, edit = true, bash = true, commit = true, push = true, integrate = true }
+M.GATED = { write = true, edit = true, multi_edit = true, apply_patch = true, bash = true, commit = true,
+            push = true, integrate = true }
+-- The tools that change a file the way `edit` does (BBENCH-28). They are
+-- judged as edits: a rule written for `edit` covers them, edits mode runs
+-- them, and an `edit` deny denies them. apply_patch names its paths inside
+-- the patch, and each one is judged as an edit's path (see M.decide).
+M.EDIT_CLASS = { edit = true, multi_edit = true, apply_patch = true }
 
 M.MODES = {
   { id = "auto",   label = "Autonomous",      help = "tools run without asking" },
@@ -176,7 +182,7 @@ function M.policy_for(name, st)
   if mode == "manual" then return "ask" end
   -- accept edits: write and edit run (the workspace guard in decide still asks
   -- about a path outside it); commands, commit and push still ask
-  if mode == "edits" and (name == "write" or name == "edit") then return "allow" end
+  if mode == "edits" and (name == "write" or M.EDIT_CLASS[name]) then return "allow" end
   return M.GATED[name] and "ask" or "allow"
 end
 
@@ -231,7 +237,11 @@ function M.summarise(name, input)
     for _, c in ipairs(M.choose_calls(input)) do runs[#runs + 1] = c[1] .. ": " .. M.summarise(c[1], c[2]) end
     if #runs > 0 then return "a menu whose options run " .. table.concat(runs, "; ") end
   end
-  if name == "write" or name == "edit" then return tostring(input.path or "(no path)") end
+  if name == "write" or name == "edit" or name == "multi_edit" then return tostring(input.path or "(no path)") end
+  if name == "apply_patch" then
+    local ts = M.patch_targets(input)
+    return ts and (#ts .. " file(s): " .. table.concat(ts, ", ")) or "(a patch that does not parse)"
+  end
   -- a foreign agent: who runs it, with what reach, on what task
   if name == "spawn" and type(input.backend) == "string" and input.backend ~= "boggart" then
     local task = tostring(input.task or "")
@@ -259,13 +269,44 @@ local function load_differ()
   return nil
 end
 
+-- apply_patch's ask: one record holding every file's hunk, so the person
+-- approves the whole patch in one answer, having seen all of it. Each target
+-- is resolved now and checked again when the approved call runs (BMUX-247).
+local function patch_request(rec, input, ws)
+  local P = require("patch")
+  local files = P.parse(input.patch)
+  local ts = M.patch_targets(input)
+  if not (files and ts) then return rec end
+  rec.targets = {}
+  for _, p in ipairs(ts) do
+    rec.targets[#rec.targets + 1] = { path = p, resolved = M.target_of(p, ws) }
+    local tgt = M.outside_workspace(p, ws) and M.target_of(p, ws)
+    if tgt and tgt ~= p then rec.summary = tostring(rec.summary) .. " [" .. p .. " -> " .. tgt .. "]" end
+  end
+  local diff = load_differ()
+  local changes = diff and P.plan(files, { cwd = input.cwd })
+  if not changes then return rec end
+  local hunk, added, removed = {}, 0, 0
+  for _, c in ipairs(changes) do
+    local d = diff.compute(c.old or "", c.new or "")
+    local head = c.kind == "move" and (c.path .. " -> " .. c.dest) or c.path
+    hunk[#hunk + 1] = { " ", string.format("=== %s %s (+%d -%d)", c.kind, head, d.added, d.removed) }
+    for _, row in ipairs(d.hunk or {}) do hunk[#hunk + 1] = row end
+    added, removed = added + d.added, removed + d.removed
+  end
+  rec.diff = { added = added, removed = removed, hunk = hunk, start_line = 1,
+               unchanged = added == 0 and removed == 0 and #changes == 0 }
+  return rec
+end
+
 -- Build the record the UI shows and the coroutine waits on. For write/edit
 -- this includes a diff of what would happen, so the user can read it first.
 function M.request(name, input, st)
   local rec = { name = name, input = input or {}, decision = nil,
                 summary = M.summarise(name, input) }
   local ws = type(st) == "table" and st.workspace or nil
-  if name == "write" or name == "edit" then
+  if name == "apply_patch" then return patch_request(rec, input or {}, ws) end
+  if name == "write" or name == "edit" or name == "multi_edit" then
     local path = input and input.path
     rec.path = path
     -- Where the write lands now, kept with the ask: the approved call is
@@ -277,6 +318,9 @@ function M.request(name, input, st)
       local new
       if name == "write" then
         new = (input and input.content) or ""
+      elseif name == "multi_edit" then
+        new = require("patch").apply_edits(old, input and input.edits)
+        if not new then return rec end
       else
         local needle = (input and input.old) or ""
         local first = old:find(needle, 1, true)
@@ -305,7 +349,16 @@ end
 -- path component repointed while the ask waited, BMUX-247); nil when it is
 -- the same, or the ask was not a write.
 function M.target_changed(rec, st)
-  if type(rec) ~= "table" or rec.resolved == nil then return nil end
+  if type(rec) ~= "table" then return nil end
+  if type(rec.targets) == "table" then
+    local ws = (type(st) == "table" and st.workspace) or rec.workspace
+    for _, t in ipairs(rec.targets) do
+      local now = M.target_of(t.path, ws)
+      if now ~= t.resolved then return now or "(unresolvable: a link loop)" end
+    end
+    return nil
+  end
+  if rec.resolved == nil then return nil end
   local path = type(rec.input) == "table" and rec.input.path or rec.path
   if type(path) ~= "string" then return nil end
   local ws = (type(st) == "table" and st.workspace) or rec.workspace
@@ -403,7 +456,15 @@ end
 -- stop at a slash is what lets "src/*" mean one directory level, and is exactly
 -- wrong for "sudo *", which must match "sudo rmdir /tmp/x". So segmentation is
 -- a property of the subject, not of the pattern.
-M.PATH_TOOLS = { read = true, write = true, edit = true, list = true }
+M.PATH_TOOLS = { read = true, write = true, edit = true, multi_edit = true, apply_patch = true, list = true }
+
+-- patch_targets(input) -> the paths an apply_patch call touches (relative ones
+-- joined to its cwd), or nil when the patch does not parse.
+function M.patch_targets(input)
+  if type(input) ~= "table" then return nil end
+  local cwd = (type(input.cwd) == "string" and input.cwd ~= "") and input.cwd or nil
+  return (require("patch").targets(input.patch, cwd))
+end
 -- Tools that run in a directory the model names (`cwd`): the workspace guard
 -- applies to that directory as it does to a path tool's path.
 -- integrate (BSWARM-22) runs git in `cwd` and can move that repository's
@@ -483,6 +544,9 @@ function M.rule_for(name, input, rules)
     end
   end
   scan(rules["*"])              -- the catch-all first...
+  -- an edit rule speaks for every tool that edits the way edit does, so a
+  -- deny on edit cannot be stepped around with multi_edit or apply_patch
+  if name ~= "edit" and M.EDIT_CLASS[name] then scan(rules.edit) end
   local own = rules[name]
   if own ~= nil then scan(own) end   -- ...so the tool's own table wins
   return verdict
@@ -1278,7 +1342,26 @@ end
 -- The full decision for one call. Returns verdict, why.
 -- policy_for stays the mode-only answer for the callers (and front ends) that
 -- have a tool name but no input yet.
+local decide_one
+-- apply_patch is judged path by path: each file the patch touches is decided
+-- as an edit of that path would be (rules, the credential and workspace
+-- guards, policy scopes), and the call gets the strictest answer. The paths
+-- come from the patch, never from a `path` argument the caller adds.
 function M.decide(name, input, st)
+  if name ~= "apply_patch" then return decide_one(name, input, st) end
+  st = st or M.state()
+  local ts = M.patch_targets(input)
+  if not ts or #ts == 0 then return decide_one(name, {}, st) end
+  local verdict, why
+  for _, p in ipairs(ts) do
+    local v, w = decide_one(name, { path = p }, st)
+    if verdict == nil or RANK[v] > RANK[verdict] then verdict, why = v, w end
+    if verdict == "deny" then break end
+  end
+  return verdict, why
+end
+
+function decide_one(name, input, st)
   st = st or M.state()
   if st.mode == "chat" then return "deny", "chat mode does not permit tools" end
   if st.mode == "plan" and not M.PLAN_TOOLS[name] then
@@ -1287,6 +1370,10 @@ function M.decide(name, input, st)
   local explicit = st.tool_policy and st.tool_policy[name]
   if explicit and explicit ~= "allow" and explicit ~= "ask" and explicit ~= "deny" then
     return "deny", "invalid tool policy"
+  end
+  -- edit turned off is every edit-class tool turned off
+  if name ~= "edit" and M.EDIT_CLASS[name] and st.tool_policy and st.tool_policy.edit == "deny" then
+    explicit = "deny"
   end
 
   local rule = M.rule_for(name, input, st.rules or M.rules)

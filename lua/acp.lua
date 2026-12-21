@@ -266,7 +266,8 @@ function M.command_of(text)
 end
 
 -- ---- tool calls -------------------------------------------------------------------
-local KIND = { read = "read", list = "read", write = "edit", edit = "edit", bash = "execute",
+local KIND = { read = "read", list = "read", write = "edit", edit = "edit", multi_edit = "edit",
+  apply_patch = "edit", bash = "execute",
   grep = "search", glob = "search", search = "search", code_search = "search",
   web_fetch = "fetch", fetch = "fetch", web_search = "fetch", think = "think" }
 function M.tool_kind(name) return KIND[name] or "other" end
@@ -331,7 +332,7 @@ function M.tool_fields(name, input, cwd, opts)
   opts = opts or {}
   local f = { title = M.tool_title(name, input, cwd), kind = M.tool_kind(name),
     rawInput = next(input) ~= nil and input or nil }
-  if type(input.path) == "string" and (name == "read" or name == "write" or name == "edit" or name == "list") then
+  if type(input.path) == "string" and (name == "read" or name == "write" or name == "edit" or name == "multi_edit" or name == "list") then
     local p = abs_in(cwd, input.path)
     f.locations = { { path = p } }
     if name == "write" and type(input.content) == "string" and not opts.no_read then

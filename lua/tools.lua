@@ -224,6 +224,61 @@ local function tool_edit(a)
     a.path, note, ctx_from, ctx_to, #ulines, table.concat(ctx, "\n"))
 end
 
+-- multi_edit (BBENCH-28): several exact replacements in one file, applied in
+-- memory in order; the file is written once, and only if every edit matched.
+-- A miss names the edit's index and leaves the file byte-identical.
+local function tool_multi_edit(a)
+  if type(a.path) ~= "string" then return M.err(M.ERR.validation, "multi_edit requires 'path'") end
+  local data, err = util.read_file(a.path)
+  if not data then return M.err(M.ERR.capability, "cannot read " .. a.path .. ": " .. tostring(err)) end
+  local P = require("patch")
+  local updated, at = P.apply_edits(data, a.edits)
+  if not updated then
+    return M.err(M.ERR.validation, "%s in %s; no edit was applied", tostring(at), a.path)
+  end
+  local note = claim_note(a.path)
+  local ok, cerr = P.commit({ { kind = "update", path = a.path, dest = a.path, old = data, new = updated } })
+  if not ok then return M.err(M.ERR.runtime, tostring(cerr)) end
+  events.emit("file:edit", { path = a.path, bytes = #updated })
+  local where = {}
+  for i, l in ipairs(at) do where[#where + 1] = string.format("%d@%d", i, l) end
+  return string.format("Edited %s: %d edits applied (edit@line: %s).%s",
+    a.path, #at, table.concat(where, " "), note)
+end
+
+-- apply_patch (BBENCH-28): a git unified diff or a Codex patch envelope over
+-- one or more files. Every hunk of every file is located before anything is
+-- written; the writes are staged to temp files and renamed into place, and a
+-- failure part way puts back what had already changed.
+local function tool_apply_patch(a)
+  local P = require("patch")
+  local files, perr = P.parse(a.patch)
+  if not files then return M.err(M.ERR.validation, "%s; nothing was applied", tostring(perr)) end
+  local cwd = (type(a.cwd) == "string" and a.cwd ~= "") and a.cwd or nil
+  local changes, err = P.plan(files, { cwd = cwd })
+  if not changes then return M.err(M.ERR.validation, "%s; nothing was applied", tostring(err)) end
+  local notes = {}
+  for _, c in ipairs(changes) do
+    local n = claim_note(c.dest or c.path)
+    if n ~= "" then notes[#notes + 1] = n end
+  end
+  local ok, cerr = P.commit(changes)
+  if not ok then return M.err(M.ERR.runtime, tostring(cerr)) end
+  local lines = {}
+  for _, c in ipairs(changes) do
+    if c.kind == "delete" then
+      events.emit("file:delete", { path = c.path })
+      lines[#lines + 1] = "deleted " .. c.path
+    else
+      events.emit(c.kind == "add" and "file:write" or "file:edit", { path = c.dest, bytes = #c.new })
+      lines[#lines + 1] = (c.kind == "add" and "added " or c.kind == "move" and ("moved " .. c.path .. " -> ")
+        or "updated ") .. c.dest
+    end
+  end
+  return string.format("Applied patch to %d file(s):\n%s%s", #changes, table.concat(lines, "\n"),
+    table.concat(notes))
+end
+
 -- Where a bash call starts: the bound thread's worktree when a thread turn is
 -- running (threadops binds it), else the project root.
 function M.bash_dir()
@@ -1388,7 +1443,7 @@ end
 M.PROFILES = {
   -- The tools a coding task touches on most turns: the file and shell
   -- primitives, search, delegation, and the means to grow the set.
-  coding = { "bash", "read", "write", "edit", "list", "code_search",
+  coding = { "bash", "read", "write", "edit", "multi_edit", "apply_patch", "list", "code_search",
              "spawn", "await", "define_tool", "load_tools" },
 }
 
@@ -1907,7 +1962,8 @@ local function format_result(res)
 end
 
 -- Descriptor metadata belongs to trusted registration, never to generated args.
-local effects = {read="read", list="read", write="write", edit="write", bash="write",
+local effects = {read="read", list="read", write="write", edit="write", multi_edit="write",
+  apply_patch="write", bash="write",
   lua="pure", tools="read"}
 local function descriptor(name)
   if name=="registry.names" then return {id=name,version="1",effect="read",legacy_name="tools",_entry=M,_runner=M.names} end
@@ -1932,14 +1988,22 @@ local function descriptor(name)
   end
   local d=M.registry[name]; if not d then return nil end
   return {_entry=d,_runner=d.run,_body=d.body,_resources=d.resources,id=name,version=d.version or "1",effect=d.effect or effects[name] or (d.body and "pure" or "unknown"),
-    legacy_args=(name=="read" or name=="write" or name=="edit" or name=="list") and function(a)
+    legacy_args=(name=="read" or name=="write" or name=="edit" or name=="multi_edit" or name=="list") and function(a)
       local ok,path=pcall(canonical,a.path or ".",name=="write")
       if not ok then return nil,"cannot resolve capability path: "..tostring(path) end
       local copy=clone(a);copy.path=path;return copy
     end or nil,
     resources=d.resources or function(a)
       if name=="bash" then return {} end
-      return {path=canonical(a.path,name=="write")}
+      -- apply_patch names its paths inside the patch. A path-scoped policy
+      -- sees each one (perm.decide judges them one at a time, as {path=});
+      -- a whole multi-file patch has no single path and fails closed.
+      if name=="apply_patch" and a.patch~=nil then
+        local ts=assert(require("patch").targets(a.patch,a.cwd))
+        assert(#ts==1,"apply_patch touches several paths")
+        return {path=canonical(ts[1],true)}
+      end
+      return {path=canonical(a.path,name=="write" or name=="apply_patch")}
     end}
 end
 require("invoke").bind(M,descriptor,function(name,args)
@@ -2016,6 +2080,44 @@ M.register("edit", {
     required = { "path", "old", "new" },
   },
   run = tool_edit,
+})
+M.register("multi_edit", {
+  description = "Several exact replacements in one file, all or nothing: edits apply in order "
+    .. "(each sees the ones before it), and if any `old` is missing or not unique the file is left "
+    .. "untouched and the error names that edit's index. Prefer it to several `edit` calls.",
+  input_schema = {
+    type = "object",
+    properties = {
+      path = { type = "string" },
+      edits = { type = "array", minItems = 1, items = {
+        type = "object",
+        properties = {
+          old = { type = "string", description = "exact text to replace; must be unique unless replace_all" },
+          new = { type = "string" },
+          replace_all = { type = "boolean", description = "replace every occurrence of `old`" },
+        },
+        required = { "old", "new" },
+      } },
+    },
+    required = { "path", "edits" },
+  },
+  run = tool_multi_edit,
+})
+M.register("apply_patch", {
+  description = "Apply a patch to one or more files, all or nothing. Accepts a git unified diff "
+    .. "(---/+++ headers, @@ hunks) or the envelope: *** Begin Patch / *** Update File: p (optional "
+    .. "*** Move to: q) / @@ [anchor line] / ' ' context, '-' removed, '+' added lines / *** Add File: p "
+    .. "with '+' lines / *** Delete File: p / *** End Patch. Every hunk is located first; if any does "
+    .. "not apply, no file is changed.",
+  input_schema = {
+    type = "object",
+    properties = {
+      patch = { type = "string" },
+      cwd = { type = "string", description = "directory the patch's relative paths are under (default: the working directory)" },
+    },
+    required = { "patch" },
+  },
+  run = tool_apply_patch,
 })
 M.register("bash", {
   description = "Run a shell command via /bin/sh and return its combined stdout+stderr and exit code. "

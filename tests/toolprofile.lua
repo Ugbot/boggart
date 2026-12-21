@@ -55,8 +55,8 @@ ok(not blocktext(prompt.agent_system(rec0)):find("load_tools", 1, true),
 local okp = tools.set_profile("coding")
 ok(okp, "coding is a known profile")
 ok(tools.profile() and tools.profile().name == "coding", "profile() reports coding")
-local want = { "await", "bash", "code_search", "define_tool", "edit", "list",
-               "load_tools", "read", "spawn", "write" }
+local want = { "apply_patch", "await", "bash", "code_search", "define_tool", "edit", "list",
+               "load_tools", "multi_edit", "read", "spawn", "write" }
 local sess = { id = 9101, messages = {} }
 thread.live = 0
 local rec = thread.session_agent(sess, {})

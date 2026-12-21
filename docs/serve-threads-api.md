@@ -676,7 +676,7 @@ gets `409 stale_request` ([approvals.md](approvals.md)).
 
 **Modes (BMUX-194).** A thread may have its own permission mode: `auto`,
 `edits`, `smart`, `manual`, `chat` or `plan`. `edits` (accept edits) lets
-`write` and `edit` run inside the workspace without asking; a path outside
+`write`, `edit`, `multi_edit` and `apply_patch` run inside the workspace without asking; a path outside
 it still asks, a credentials file is still refused, and `bash`, `commit` and
 `push` still ask. A thread with no mode of its own (`perm_mode: null`)
 follows the serve's mode, as every thread did before. A new thread starts in
