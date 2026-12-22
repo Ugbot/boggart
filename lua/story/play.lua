@@ -134,6 +134,46 @@ function M.apply_change(book, s, line)
   return nil, "play cannot " .. d.op
 end
 
+-- One thing a cast member learns in play: "X learns F3" or "X learns F3 from Y".
+-- Knowledge is checked like a delta -- the learner must be in the scene, the
+-- fact must exist, and they must not know it already (in canon by the scene's
+-- time, plan included, or earlier in this session) -- and kept on the session,
+-- never written to canon. -> { who, fact, from } | nil, why
+function M.apply_learn(book, s, line)
+  line = trim(line)
+  local who_s, fact_s, from_s = line:match("^(.-)%s+learns%s+(%S+)%s+from%s+(.+)$")
+  if not who_s then who_s, fact_s = line:match("^(.-)%s+learns%s+(%S+)$") end
+  if not who_s or who_s == "" then return nil, "cannot read learning (X learns F3 [from Y])" end
+  local who, we = sm.resolve1(book, who_s)
+  if not who then return nil, we end
+  local present = {}
+  for _, p in ipairs(s.people) do present[p] = true end
+  if not present[who.id] then return nil, who.id .. " is not in this scene" end
+  local f = sm.fact(book, fact_s:upper())
+  if not f then return nil, "no fact " .. fact_s end
+  local from
+  if from_s then
+    local fe, fee = sm.resolve1(book, from_s)
+    if not fe then return nil, "from: " .. fee end
+    if not present[fe.id] then return nil, fe.id .. " is not in this scene to tell it" end
+    from = fe.id
+  end
+  -- as of the scene's own time (t0 is just before it): a learning canon
+  -- already puts in this scene, say from an accepted session, is not new
+  for _, k in ipairs(sm.known(book, who.id, s.t0 + 2e-6, { planned = true })) do
+    if k.fact == f.id then return nil, who.id .. " already knows " .. f.id end
+  end
+  s.learns = s.learns or {}
+  for _, l in ipairs(s.learns) do
+    if l.who == who.id and l.fact == f.id then return nil, who.id .. " already learned " .. f.id .. " in this session" end
+  end
+  return { who = who.id, fact = f.id, from = from }
+end
+
+local function learn_text(l)
+  return l.who .. " learns " .. l.fact .. (l.from and (" from " .. l.from) or "")
+end
+
 -- ---- the model ----------------------------------------------------------------------------------------
 M.SYSTEM = "You run an interactive scene from a novel. The player plays ONE character; you play every other "
   .. "character present and narrate. Stay inside what the context says is true; never reveal what the leak guard "
@@ -142,6 +182,7 @@ M.SYSTEM = "You run an interactive scene from a novel. The player plays ONE char
   .. '"lines": [{"speaker": "a cast member", "text": "what they say"}], '
   .. '"choices": ["2-4 short things the player could do next"], '
   .. '"changes": ["world changes that happened, one per string: move X to Y | X acquires Y | X loses Y | X field=value"], '
+  .. '"learns": ["what a character finds out, by the fact id the context gives: X learns F3 | X learns F3 from Y"], '
   .. '"end": false}'
 
 -- Overridable for tests; defaults to the drafting transport (route, sched, wires).
@@ -211,7 +252,7 @@ local function take_turn(book, s, action, opts)
   if not okc then error("the model call failed: " .. tostring(text)) end
   local r = M.parse_reply(text)
   local turn = { n = #s.turns + 1, player = action, narration = trim(r.narration), lines = {}, choices = {},
-                 changes = {}, refused = {}, dropped = {} }
+                 changes = {}, learns = {}, refused = {}, dropped = {} }
   local present = {}
   for _, who in ipairs(s.people) do present[who] = true end
   for _, l in ipairs(type(r.lines) == "table" and r.lines or {}) do
@@ -237,6 +278,16 @@ local function take_turn(book, s, action, opts)
       turn.refused[#turn.refused + 1] = { change = tostring(c), why = why }
     end
   end
+  for _, c in ipairs(type(r.learns) == "table" and r.learns or {}) do
+    local l, why = M.apply_learn(book, s, c)
+    if l then
+      l.turn = turn.n
+      turn.learns[#turn.learns + 1] = learn_text(l)
+      s.learns[#s.learns + 1] = l
+    else
+      turn.refused[#turn.refused + 1] = { change = tostring(c), why = why }
+    end
+  end
   s.turns[#s.turns + 1] = turn
   if r["end"] == true then s.status = "ended" end
   return turn
@@ -249,6 +300,7 @@ local function render_turn_text(book, s, t)
   if t.narration ~= "" then out[#out + 1] = t.narration end
   for _, l in ipairs(t.lines) do out[#out + 1] = string.format("%s: \"%s\"", name_of(book, l.speaker), l.text) end
   for _, c in ipairs(t.changes) do out[#out + 1] = "  [world] " .. c end
+  for _, l in ipairs(t.learns or {}) do out[#out + 1] = "  [learns] " .. l end
   for _, r in ipairs(t.refused) do out[#out + 1] = "  [refused] " .. r.change .. " -- " .. r.why end
   for _, d in ipairs(t.dropped) do out[#out + 1] = "  [dropped] " .. d end
   return table.concat(out, "\n")
@@ -264,7 +316,7 @@ end
 local function vn_quote(s) return '"' .. tostring(s):gsub("\\", "\\\\"):gsub('"', '\\"'):gsub("\n", "\\n") .. '"' end
 
 -- A visual-novel script: one statement per line, the contract a VN front end
--- reads (scene, show, narrate, say, player, menu, state).
+-- reads (scene, show, narrate, say, player, menu, state, learn).
 function M.render_vn(book, s)
   local out = { string.format("# play %s: scene %s as %s", s.id, s.scene, s.as) }
   out[#out + 1] = "scene " .. (s.place or "unknown")
@@ -277,6 +329,7 @@ function M.render_vn(book, s)
       out[#out + 1] = "say " .. l.speaker .. " " .. vn_quote(l.text)
     end
     for _, c in ipairs(t.changes) do out[#out + 1] = "state " .. vn_quote(c) end
+    for _, l in ipairs(t.learns or {}) do out[#out + 1] = "learn " .. vn_quote(l) end
   end
   local last = s.turns[#s.turns]
   if s.status == "open" and last and #last.choices > 0 then
@@ -330,7 +383,7 @@ local function play_start(a)
   if #people < 2 then return E("scene " .. sc.id .. " has nobody else in it to play opposite " .. me.id) end
   local t0 = (tonumber(sc.t) or 0) - 1e-6
   local s = { id = next_id(b), scene = sc.id, as = me.id, people = people, place = sc.place, t0 = t0,
-              model = a.model, status = "open", turns = {}, changes = {}, created = os.time() }
+              model = a.model, status = "open", turns = {}, changes = {}, learns = {}, created = os.time() }
   s.world = seed_world(b.name, people, t0)
   take_turn(b.name, s, nil, a)
   M.save(b, s)
@@ -371,8 +424,10 @@ local function play_list(a)
   for _, n in ipairs(M.ids(b)) do
     local s = M.load(b, "P" .. n)
     if s then
-      out[#out + 1] = string.format("%s  scene %s as %s  %d turns  %d changes  [%s]%s", s.id, s.scene, s.as, #s.turns,
-        #s.changes, s.status, s.proposal and ("  -> " .. s.proposal) or "")
+      out[#out + 1] = string.format("%s  scene %s as %s  %d turns  %d changes%s  [%s]%s%s", s.id, s.scene, s.as,
+        #s.turns, #s.changes, #(s.learns or {}) > 0 and string.format("  %d learned", #s.learns) or "", s.status,
+        s.parent and string.format("  branch of %s@%d", s.parent, s.branch_turn) or "",
+        s.proposal and ("  -> " .. s.proposal) or "")
     end
   end
   return #out > 0 and table.concat(out, "\n") or "No play sessions."
@@ -391,12 +446,17 @@ local function play_review(a)
   local s, le = M.load(b, a.id)
   if not s then return E(le) end
   local out = { string.format("Play %s: scene %s as %s, %d turns [%s]", s.id, s.scene, s.as, #s.turns, s.status) }
+  if s.parent then out[#out + 1] = string.format("Branched from %s after turn %d.", s.parent, s.branch_turn) end
   out[#out + 1] = "Session world now:\n" .. world_lines(b.name, s)
   if #s.changes > 0 then
     out[#out + 1] = "Changes this session would make to the world:"
     for _, c in ipairs(s.changes) do out[#out + 1] = string.format("  turn %d: %s", c.turn, c.delta) end
   else
     out[#out + 1] = "No changes to the world."
+  end
+  if #(s.learns or {}) > 0 then
+    out[#out + 1] = "What characters would learn:"
+    for _, l in ipairs(s.learns) do out[#out + 1] = string.format("  turn %d: %s", l.turn, learn_text(l)) end
   end
   local refused = {}
   for _, t in ipairs(s.turns) do
@@ -406,48 +466,119 @@ local function play_review(a)
   if #refused > 0 then out[#out + 1] = "Refused or dropped:"; for _, r in ipairs(refused) do out[#out + 1] = r end end
   if s.proposal then
     out[#out + 1] = "Proposed as " .. s.proposal .. " (story proposal list group=play-" .. s.id .. ")"
-  elseif #s.changes > 0 then
+  elseif #s.changes > 0 or #(s.learns or {}) > 0 then
     out[#out + 1] = "Offer them for canon: story play propose id=" .. s.id
   end
   return table.concat(out, "\n")
 end
 
--- The session's changes as one event proposal at the scene's story time. It is
--- a proposal whoever asks: the author decides with `proposal accept`, which
--- runs the model's own checks against canon at that point.
+-- The session's changes as one event proposal at the scene's story time, and
+-- each thing a character learned as a knowledge proposal at that time, all in
+-- one group. They are proposals whoever asks: the author decides with
+-- `proposal accept`, which runs the model's own checks against canon then.
 local function play_propose(a)
   local b, e = open(a); if not b then return E(e) end
   local s, le = M.load(b, a.id)
   if not s then return E(le) end
   if s.proposal then return E("session " .. s.id .. " was already proposed as " .. s.proposal) end
-  if #s.changes == 0 then return E("session " .. s.id .. " changed nothing in the world") end
+  local learns = s.learns or {}
+  if #s.changes == 0 and #learns == 0 then return E("session " .. s.id .. " changed nothing in the world") end
   local sc = st.scene(b.name, s.scene)
-  local deltas = {}
-  for _, c in ipairs(s.changes) do deltas[#deltas + 1] = c.delta end
-  local summary = string.format("played scene %s as %s (%s, %d turns)", s.scene, s.as, s.id, #s.turns)
-  local id, pe = sm.propose(b.name, { kind = "event", action = "add", origin = "play", grp = "play-" .. s.id,
-    payload = { t = sc and tonumber(sc.t) or s.t0, scene = s.scene, summary = summary, deltas = deltas, source = "play " .. s.id },
-    summary = string.format("t=%s %s [%s]", tostring(sc and sc.t), summary, table.concat(deltas, "; ")) }, b.root)
-  if not id then return E(tostring(pe)) end
+  local t = sc and tonumber(sc.t) or s.t0
+  local grp = "play-" .. s.id
+  local ids, said = {}, {}
+  if #s.changes > 0 then
+    local deltas = {}
+    for _, c in ipairs(s.changes) do deltas[#deltas + 1] = c.delta end
+    local summary = string.format("played scene %s as %s (%s, %d turns)", s.scene, s.as, s.id, #s.turns)
+    local id, pe = sm.propose(b.name, { kind = "event", action = "add", origin = "play", grp = grp,
+      payload = { t = t, scene = s.scene, summary = summary, deltas = deltas, source = "play " .. s.id },
+      summary = string.format("t=%s %s [%s]", tostring(sc and sc.t), summary, table.concat(deltas, "; ")) }, b.root)
+    if not id then return E(tostring(pe)) end
+    ids[#ids + 1] = id
+    said[#said + 1] = id .. ": " .. table.concat(deltas, "; ")
+  end
+  for _, l in ipairs(learns) do
+    local id, pe = sm.propose(b.name, { kind = "knows", action = "add", origin = "play", grp = grp,
+      payload = { holder = l.who, fact = l.fact, t = t, how = l.from and "told" or "witnessed", from = l.from,
+                  source = "play " .. s.id },
+      summary = string.format("t=%s %s (played scene %s, %s)", tostring(sc and sc.t), learn_text(l), s.scene, s.id) }, b.root)
+    if not id then return E(tostring(pe)) end
+    ids[#ids + 1] = id
+    said[#said + 1] = id .. ": " .. learn_text(l)
+  end
   sm.export(b.name, b.root)
-  s.proposal = id
+  s.proposal = table.concat(ids, ",")
   if s.status == "open" then s.status = "ended" end
   M.save(b, s)
-  return string.format("Proposed %s: %s\n(Canon changes only when the author accepts it: /story proposal accept ids=%s)",
-    id, table.concat(deltas, "; "), id)
+  return string.format("Proposed %s\n(Canon changes only when the author accepts: /story proposal accept group=%s)",
+    table.concat(said, "\n"), grp)
+end
+
+-- A new session that keeps turns 1..N of another and plays on from there: a
+-- second future from the same moment. The session world is rebuilt by
+-- replaying the kept turns' changes and learnings from the scene's opening
+-- world, through the same checks as live play, so a branch never carries
+-- state its kept turns don't explain (canon may also have moved since the
+-- parent started; a kept change that no longer fits is refused, on the turn).
+-- No model call: the kept turns are copied, and the last kept turn's choices
+-- are the branch's menu.
+local function play_branch(a)
+  local b, e = open(a); if not b then return E(e) end
+  local p, le = M.load(b, a.id)
+  if not p then return E(le) end
+  local n = tonumber(a.turn)
+  if not n or n < 1 or n > #p.turns or n ~= math.floor(n) then
+    return E(string.format("play branch needs turn=N, 1..%d (the last turn to keep)", #p.turns))
+  end
+  local s = { id = next_id(b), scene = p.scene, as = p.as, people = p.people, place = p.place, t0 = p.t0,
+              model = a.model or p.model, status = "open", turns = {}, changes = {}, learns = {},
+              created = os.time(), parent = p.id, branch_turn = n }
+  s.world = seed_world(b.name, s.people, s.t0)
+  for i = 1, n do
+    local pt = p.turns[i]
+    local t = { n = i, player = pt.player, narration = pt.narration, lines = pt.lines, choices = pt.choices,
+                changes = {}, learns = {}, refused = {}, dropped = pt.dropped or {} }
+    for _, r in ipairs(pt.refused or {}) do t.refused[#t.refused + 1] = r end
+    for _, c in ipairs(pt.changes or {}) do
+      local norm, why = M.apply_change(b.name, s, c)
+      if norm then
+        t.changes[#t.changes + 1] = norm
+        s.changes[#s.changes + 1] = { turn = i, delta = norm }
+      else
+        t.refused[#t.refused + 1] = { change = c, why = "on replay: " .. tostring(why) }
+      end
+    end
+    for _, txt in ipairs(pt.learns or {}) do
+      local l, why = M.apply_learn(b.name, s, txt)
+      if l then
+        l.turn = i
+        t.learns[#t.learns + 1] = learn_text(l)
+        s.learns[#s.learns + 1] = l
+      else
+        t.refused[#t.refused + 1] = { change = txt, why = "on replay: " .. tostring(why) }
+      end
+    end
+    s.turns[#s.turns + 1] = t
+  end
+  M.save(b, s)
+  return string.format("Play %s: branched from %s after turn %d (scene %s, you are %s).\n\n", s.id, p.id, n, s.scene,
+    name_of(b.name, s.as)) .. after_turn(b.name, s, s.turns[#s.turns])
 end
 
 M.ACTIONS = { play = { start = play_start, turn = play_turn, show = play_show, list = play_list, ["end"] = play_end,
-                       review = play_review, propose = play_propose } }
+                       review = play_review, propose = play_propose, branch = play_branch } }
 M.DEFAULT = { play = "list" }
 M.DESCRIPTION = "PLAY a planned scene (docs/story-play.md): play start scene=S1 as=<character> (the model plays the "
   .. "rest of the cast and offers choices); play turn id=P1 choice=N | say=\"...\"; play show id= mode=text|vn "
-  .. "(prose transcript or a visual-novel script); play list|review|end id=; play propose id= (the session's world "
-  .. "changes as ONE event proposal -- play never writes canon itself)."
+  .. "(prose transcript or a visual-novel script); play list|review|end id=; play branch id= turn=N (a new session "
+  .. "keeping turns 1..N, replayed, to play another future); play propose id= (the session's world changes as ONE "
+  .. "event proposal plus a knowledge proposal per thing learned -- play never writes canon itself)."
 M.PROPS = {
   as = { type = "string", description = "play start: the character you play (default the scene's POV)" },
   say = { type = "string", description = "play turn: what your character says or does" },
   choice = { type = "integer", description = "play turn: take choice N from the last turn" },
+  turn = { type = "integer", description = "play branch: the last turn of id= to keep" },
 }
 
 return M

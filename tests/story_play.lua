@@ -128,5 +128,58 @@ has(A{ noun = "proposal", action = "accept", group = "play-P1" }, "accepted", "t
 ok(sm.holder(book, "brass-key", 9) == "moth", "now canon has the key with Moth")
 ok(sm.state(book, "moth", 9).place == "archive", "and Moth in the archive")
 
+-- ---- branch: another future from turn N, replayed, not re-asked --------------------------------------------
+iserr(A{ noun = "play", action = "branch", id = "P1", turn = 0 }, "a branch needs a turn that exists")
+iserr(A{ noun = "play", action = "branch", id = "P1", turn = 4 }, "and not past the last one")
+local asked = #packets
+local br = A{ noun = "play", action = "branch", id = "P1", turn = 2 }
+has(br, "Play P2: branched from P1 after turn 2", "a branch is a new session")
+has(br, "1. Follow Moth", "offering the kept turn's choices again")
+ok(#packets == asked, "branching replays the kept turns without a model call")
+local p2 = sp2.load(sbk.load(B), "P2")
+ok(#p2.turns == 2 and p2.parent == "P1" and p2.branch_turn == 2, "it keeps turns 1..2 and knows its parent")
+ok(p2.world.holds["brass-key"] == "moth" and p2.world.place["moth"] == "archive", "the replayed world has turn 2's changes")
+ok(p2.world.fields["moth"] == nil, "and not turn 3's")
+ok(#p2.changes == 3, "only the kept turns' changes: " .. #p2.changes)
+has(A{ noun = "play", action = "show", id = "P2" }, "[refused] moth acquires the key", "refusals on kept turns stay visible")
+has(A{ noun = "play", action = "list" }, "P2  scene S1 as vera-lind  2 turns  3 changes  [open]  branch of P1@2", "list shows the branch")
+local p1 = sp2.load(sbk.load(B), "P1")
+ok(#p1.turns == 3 and p1.status == "ended", "the parent is left as it was")
+
+-- ---- knowledge in play: "X learns F", checked, then proposed ------------------------------------------------
+replies[1] = json.encode({
+  narration = "Moth stops at the archive door. \"I owe them,\" he says.",
+  lines = { { speaker = "moth", text = "More than I can pay." } }, choices = { "Ask how much" },
+  learns = { "vera learns F1 from moth", "vera learns F1", "Guild Master learns F1", "vera learns F99",
+             "moth learns F1 from Guild Master", "gibberish" } })
+local t4 = A{ noun = "play", action = "turn", id = "P2", choice = 1 }
+has(packets[#packets], "The player (vera-lind) does: Follow Moth", "the branch plays on from its own menu")
+has(t4, "[learns] vera-lind learns F1 from moth", "a character learns a fact in play")
+has(t4, "vera-lind already learned F1 in this session", "but only once")
+has(t4, "guild-master is not in this scene", "only someone present learns")
+has(t4, "no fact F99", "only facts that exist")
+has(t4, "guild-master is not in this scene to tell it", "and only someone present tells")
+has(t4, "cannot read learning", "an unreadable learning is refused")
+has(A{ noun = "play", action = "show", id = "P2", mode = "vn" }, "learn \"vera-lind learns F1 from moth\"", "VN scripts carry learnings")
+has(A{ noun = "play", action = "review", id = "P2" }, "turn 3: vera-lind learns F1 from moth", "review lists what was learned")
+ok(#sm.known(book, "vera-lind", 9) == 0, "canon knowledge is untouched by play")
+-- replaying a branch re-checks learnings too: a learning already made earlier is not learned twice
+local br3 = A{ noun = "play", action = "branch", id = "P2", turn = 3 }
+has(br3, "Play P3: branched from P2 after turn 3", "a branch of a branch")
+local p3 = sp2.load(sbk.load(B), "P3")
+ok(#p3.learns == 1 and p3.learns[1].fact == "F1" and p3.learns[1].from == "moth", "the learning is replayed")
+local pr2 = Mdl{ noun = "play", action = "propose", id = "P2" }
+has(pr2, "vera-lind learns F1 from moth", "the learning is proposed")
+has(pr2, "moth acquires brass-key", "with the branch's own world changes")
+has(A{ noun = "proposal", action = "accept", group = "play-P2" }, "accepted", "the author accepts the branch")
+local kn = sm.known(book, "vera-lind", 9)
+ok(#kn == 1 and kn[1].fact == "F1" and kn[1].how == "told" and kn[1].from_entity == "moth", "now canon has Vera knowing F1, told by Moth")
+-- a learning already in canon is refused in a new session
+local p3t = A{ noun = "play", action = "review", id = "P3" }
+has(p3t, "turn 3: vera-lind learns F1 from moth", "P3 was replayed before the accept")
+replies[1] = json.encode({ narration = "Again.", learns = { "vera learns F1" } })
+has(A{ noun = "play", action = "turn", id = "P3", say = "Tell me again." }, "vera-lind already knows F1", "what canon now has is not learned again")
+has(A{ noun = "play", action = "branch", id = "P3", turn = 3 }, "already knows F1", "a replay against newer canon refuses what is now known")
+
 io.write(string.format("story_play: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end

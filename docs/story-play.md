@@ -1,6 +1,7 @@
 # Play this scene
 
-Status: first slice built (`lua/story/play.lua`, `tests/story_play.lua`).
+Status: built: sessions, choices, checked world changes, knowledge changes,
+branching and replay (`lua/story/play.lua`, `tests/story_play.lua`).
 
 The author opens a planned scene, takes one character's part, and a model
 plays everyone else. The session can be read back as prose or as a
@@ -25,11 +26,23 @@ way any other model write is.
   - a change must fit the session's world (an item someone else holds
     cannot simply be taken).
 
+  - a learning (`X learns F3`, `X learns F3 from Y`) must name a fact that
+    exists and someone present, and the learner must not know it already,
+    in canon by the scene's time or earlier in the session.
+
   A refused change is kept on the turn with the reason, so the review shows
   it.
 - **One session, two renderings.** Text mode reads as a transcript in prose.
-  VN mode is a script (`show`, `say`, `menu`) that a visual-novel front end
-  can play. Both are rendered from the same saved turns.
+  VN mode is a script (`show`, `say`, `state`, `learn`, `menu`) that a
+  visual-novel front end can play. Both are rendered from the same saved
+  turns.
+- **A branch is replayed, not re-asked.** `play branch` copies turns 1..N
+  into a new session and rebuilds its world by running those turns' changes
+  and learnings through the same checks from the scene's opening world. No
+  model call, so the kept turns read exactly as they did. Canon may have
+  moved since the parent was played (an accepted proposal, say); a kept
+  change that no longer fits is refused on its turn, marked "on replay". The
+  parent session is left as it was.
 - **The scene's context is the drafter's context.** The model gets
   `story context show` for the scene (tiers 1-6, leak guard included). So
   play can't reveal a secret that the POV hasn't learned, for the same
@@ -45,18 +58,19 @@ story play show id=P1 [mode=text|vn]         the transcript, as prose or a VN sc
 story play list                              sessions, with their status
 story play review id=P1                      what changed in the session's world, and what was refused
 story play end id=P1                         stop taking turns
-story play propose id=P1                     the session's changes as ONE event proposal for the author
+story play branch id=P1 turn=2               a new session keeping turns 1..2, to play another future
+story play propose id=P1                     the session's changes as ONE event proposal, plus one
+                                             knowledge proposal per learning, in group play-P1
 ```
 
 Sessions are files under `<book>/.boggart/story/play/<id>.json`. They're in
 the book's repo, so they can be committed or ignored like any other working
 file.
 
-## Not in this slice
+## Not built yet
 
 - One model voice per cast member (a swarm, one actor per character). The
   first slice has one model call that plays the whole cast.
-- Branching (several futures from one turn) and replaying from a turn.
 - A graphical VN player. The VN script is the contract it would read.
 - Turning a session's transcript into manuscript prose (a draft from play).
-- Knowledge changes (`X learns F`) as play proposals. Only deltas are kept.
+- A TUI or studio view for play. Today it is the `story` tool's text.
