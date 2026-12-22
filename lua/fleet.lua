@@ -31,10 +31,18 @@ function Registry:_changed()
     if not ok then self.listeners[v[1]]=nil;self.listener_errors[v[1]]=tostring(why):sub(1,256)end
   end end
 end
+-- set_source(name, source[, owner]): rows another part of the process owns
+-- (serve, swarm, a registered roster source, a remote host's view). owner is
+-- that part's adapter: per-action functions (focus, stop, prompt, interrupt,
+-- approve, resume), each fn(row, payload), and/or command(row, action,
+-- payload), one handler for every action it has no function for. A row offers
+-- an action only through its own capabilities table, so the owner says per
+-- row what it can do; the server's command route reaches the owner through
+-- Registry:control (BBONE-205).
 function Registry:set_source(name, source, owner)
   assert(type(name)=="string" and #name>0 and #name<=128 and (source==nil or type(source)=="function"), "invalid fleet source")
   assert(owner==nil or type(owner)=='table','invalid Fleet source adapter')
-  if owner then for _,action in ipairs{'focus','stop','prompt','interrupt','approve'}do
+  if owner then for _,action in ipairs{'focus','stop','prompt','interrupt','approve','resume','command'}do
     assert(owner[action]==nil or type(owner[action])=='function','invalid source capability')
   end end
   self.sources[name],self.source_owners[name]=source,source and owner or nil
@@ -43,8 +51,20 @@ end
 function Registry:get(id)
   if self.agents[id]then return self.agents[id],self.owners[id]end
   for name,source in pairs(self.sources)do
-    for _,rec in ipairs(source())do if rec.id==id then return rec,self.source_owners[name]end end
+    for _,rec in ipairs(source())do if rec.id==id then return rec,self.source_owners[name],name end end
   end
+end
+-- source_owner(row) -> the adapter of the source that listed row in the
+-- last records(), or nil (an own agent, or a source without an adapter).
+function Registry:source_owner(rec)
+  local o=self.listed_owners and self.listed_owners[rec]
+  return o or nil
+end
+-- source_row(id) -> row, owner, source name for a row a source lists (never
+-- one of this registry's own agents), or nil.
+function Registry:source_row(id)
+  if id==nil or self.agents[id] then return nil end
+  return self:get(id)
 end
 -- Identity across restarts (BMUX-143): ids are "external:<prefix>:<serial>".
 -- persist(key) keeps the prefix and the serial high-water mark in the store
@@ -179,10 +199,14 @@ end
 function Registry:control(id, generation, action, payload)
   local rec,owner=self:get(id)
   if not rec or rec.generation~=generation then return nil,"stale agent runtime" end
-  if not owner or not rec.capabilities[action] or type(owner[action])~="function" then
+  local fn=owner and owner[action]
+  if type(fn)~="function" and owner and type(owner.command)=="function" then
+    fn=function(r,p)return owner.command(r,action,p)end
+  end
+  if type(fn)~="function" or type(rec.capabilities)~="table" or not rec.capabilities[action] then
     return nil,"agent does not support "..tostring(action)
   end
-  local result,why=owner[action](rec,payload)
+  local result,why=fn(rec,payload)
   if action=='focus' and result then rec.attention=false;rec.attention_seen=rec.reported_at end
   return result,why
 end
@@ -207,13 +231,18 @@ function Registry:poll(id)
 end
 function Registry:records()
   local out,seen={},{}
+  -- which source adapter listed each row, for a reader that must say what a
+  -- sourced row can do without listing the sources again (source_owner)
+  local owners=setmetatable({},{__mode='k'})
   local names={};for name in pairs(self.sources) do names[#names+1]=name end;table.sort(names)
   for _,name in ipairs(names) do
     for _,rec in ipairs(self.sources[name]()) do
       assert(rec.id~=nil and not seen[rec.id], "duplicate fleet identity")
       out[#out+1]=rec;seen[rec.id]=true
+      if type(rec)=='table'then owners[rec]=self.source_owners[name]or false end
     end
   end
+  self.listed_owners=owners
   for _,id in ipairs(self.order) do
     assert(not seen[id],"duplicate fleet identity");out[#out+1]=self.agents[id]
   end

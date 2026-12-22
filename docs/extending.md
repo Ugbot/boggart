@@ -388,7 +388,10 @@ Generic places an extension can attach without patching core files:
   later through `perm.resolve(rec.request_id, ...)`: the ask is tracked and
   listed like any parked ask. Unanswered after `timeout` seconds (default
   `BOGGART_APPROVAL_TIMEOUT`, 900) it expires and is refused. A refusal's
-  reason reaches the tool result; a provider that raises refuses. Profile
+  reason reaches the tool result; a provider that raises refuses. The record
+  carries `rec.tool_use_id` and `rec.thread_id` when the ask was raised
+  inside a model tool call (`effects.call()` is that call), so a provider
+  can key its own record of the ask by the call. Profile
   agents (`perm_base`) are reached only by a provider with `base = true`.
   `perm.remove_provider(name)` undoes it. See [approvals.md](approvals.md).
 - **Gated tools**: `perm.gate(tool[, {when = function(input, st)}])` makes a
@@ -396,6 +399,23 @@ Generic places an extension can attach without patching core files:
   it returns true for); `perm.ungate(tool)` puts back exactly what was there
   before, so a tool core already gates stays gated. Do not write
   `perm.GATED` directly.
+  A gate is a default, not an override. How a call is decided, in order:
+  1. chat mode refuses every tool and plan mode every non-plan tool;
+  2. an explicit rule for the call (`rules`) or a per-tool policy (the
+     "always" a person gave, `tool_policy`) decides if there is one, the
+     stricter of the two: a rule's `allow` runs a gated tool unasked, a
+     `deny` refuses it, and the gate is not consulted;
+  3. otherwise the mode decides: auto (and `approve_all`) allows, manual
+     asks, and smart and accept-edits ask where the gate says so (its `when`,
+     if any, returning true), else by the tool's declared effect;
+  4. then the narrowing layers, which can only make the verdict stricter: an
+     agent's own rules (`agent_rules`), policy scopes, and at the invocation
+     layer the agent's allow-set of tools. None of them can allow what a gate
+     asks about.
+  The safety guards (credentials, the workspace boundary) apply as described
+  in [approvals.md](approvals.md). To make a tool ask whatever the rules say,
+  narrow it in a layer from step 4 (an `agent_rules` entry of `ask`) rather
+  than with a gate. `tests/perm_providers.lua` holds this order.
 - **Prompt frame**: `prompt.add_frame_contributor(name, fn[, {order}])` adds
   text to the per-turn project frame. `fn(ctx)` gets `{project, frame}` and
   returns text or nil. Contributors run by `order` (default 0, lower first),

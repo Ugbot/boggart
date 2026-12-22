@@ -120,6 +120,12 @@ M.smart_policy = smart_policy
 --   (an M.GATED_IF entry); without it the tool always asks under smart mode.
 -- A second gate of the same name replaces the first but keeps the original
 -- prior, so one ungate restores the state from before any gate.
+-- A gate is the default smart and accept-edits modes give a call no rule
+-- speaks for (smart_policy, reached only through policy_for). An explicit
+-- rule or tool_policy entry outranks it both ways, auto and manual modes do
+-- not consult it, and agent_rules and policy scopes, applied after it in
+-- decide_one, can only make the verdict stricter (BBONE-205,
+-- docs/extending.md, tests/perm_providers.lua).
 local gate_prior = {}
 function M.gate(name, opts)
   if type(name) ~= "string" or name == "" then error("perm.gate: tool name required", 2) end
@@ -2172,7 +2178,9 @@ end
 -- perm.resolve(rec.request_id, ...) answers it, and the turn yields until it
 -- does or the timeout passes (decision "expired", a refusal). A decision is
 -- approve|allow|reject|deny. A provider that raises refuses the call (fails
--- closed). The record names its provider (rec.provider) and actor.
+-- closed). The record names its provider (rec.provider) and actor, and the
+-- model tool call it came from (rec.tool_use_id, rec.thread_id) when the ask
+-- was raised inside one.
 --
 -- Profile agents (perm_base) are hermetic by design: their own headless
 -- policy answers their asks. A provider reaches them only with base = true.
@@ -2240,14 +2248,34 @@ local function apply_answer(rec, ans)
   if ans.actor ~= nil then rec.actor = tostring(ans.actor) end
 end
 
+-- tool_call(rec, opts): stamp an ask with the model tool call it came from
+-- (rec.tool_use_id, and rec.thread_id when the record has none), so an
+-- answerer outside the process can key its own record of the ask by the call
+-- rather than by a request id only this process knows. opts.tool_use_id
+-- (an ask relayed from another thread) wins over this coroutine's call.
+function M.tool_call(rec, opts)
+  local id = opts and opts.tool_use_id
+  local call
+  if id == nil then
+    local e = package.loaded.effects
+    call = e and e.call and e.call() or nil
+    id = call and call.tool_use_id
+  end
+  if id ~= nil then rec.tool_use_id = tostring(id) end
+  if rec.thread_id == nil and call and call.thread_id ~= nil then rec.thread_id = call.thread_id end
+  return rec
+end
+
 -- ask_providers(name, input, why, st, opts) -> true | false, reason |
--- M.NO_PROVIDER. opts.base: the ask comes from a profile agent.
+-- M.NO_PROVIDER. opts.base: the ask comes from a profile agent;
+-- opts.tool_use_id: the model call it belongs to, when not this coroutine's.
 function M.ask_providers(name, input, why, st, opts)
   if next(M.providers) == nil then return M.NO_PROVIDER end
   opts = opts or {}
   st = st or M.state()
   local rec = M.request(name, input, st) or { tool = name, input = input }
   rec.why, rec.base = why, opts.base == true or nil
+  M.tool_call(rec, opts)
   local chosen
   for _, p in ipairs(M.provider_list()) do
     if not rec.base or p.base == true then
@@ -2297,6 +2325,7 @@ function M.wrap_run(run, st, hooks)
     if not hooks.on_ask then return false end
     local rec=M.request(name,input,st) or {tool=name,input=input}
     rec.why=why
+    M.tool_call(rec)
     -- "always" on this ask widens the state the ask came from (a thread's
     -- own state), not the process's (approvals.decide)
     if st ~= M.state() then rec.perm_state = st end

@@ -765,7 +765,7 @@ if bog.perm and bog.perm.add_provider and cfg.providers then
     base = true,
     applies = function(rec)
       local r = ask_main("provider", { name = rec.name or rec.tool, input = rec.input,
-        why = rec.why, base = rec.base == true })
+        why = rec.why, base = rec.base == true, tool_use_id = rec.tool_use_id })
       if type(r) ~= "table" or r.none then return false end
       answers[rec] = r
       return true
@@ -960,7 +960,8 @@ local function run_call(self, ev)
     -- scheduler coroutine). { none = true } when no provider took it, so the
     -- actor's headless policy decides, as main's would. A raise refuses.
     local P = require("perm")
-    local okp, v, why = pcall(P.ask_providers, ev.name, input, ev.why, nil, { base = ev.base == true })
+    local okp, v, why = pcall(P.ask_providers, ev.name, input, ev.why, nil,
+      { base = ev.base == true, tool_use_id = ev.tool_use_id })
     if not okp then
       return reply(self, ev.cid, { approved = false, reason = "approval provider failed: " .. tostring(v) })
     end

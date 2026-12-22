@@ -145,6 +145,22 @@ function Host:_record(rec)
     -- a wrapped agent in a server pane (BMUX-179): clients focus its terminal;
     -- no control capability comes with it
     out.terminal_id=rec.terminal_id;out.terminal_generation=rec.terminal_generation
+  elseif not rec.fleet_remote and self.registry.agents[rec.id]~=rec then
+    -- a row a source lists (registry:set_source) whose owner takes commands
+    -- (BBONE-205): it offers what its row says it can do and the owner can
+    -- run, and like a structured agent it is controlled through this
+    -- server's command route, which hands the command to the owner
+    local so=self.registry:source_owner(rec)
+    if so and type(rec.capabilities)=='table'then
+      local any=false
+      for _,action in ipairs{'stop','prompt','interrupt','approve','resume'}do
+        if rec.capabilities[action]==true and(type(so[action])=='function'or type(so.command)=='function')then
+          out.capabilities[action]=true;any=true
+        end
+      end
+      if out.capabilities.prompt and not Shape.integer(out.input_revision,0)then out.capabilities.prompt=false end
+      if any then out.structured=true end
+    end
   end
   -- a saved agent a restart brought back (BMUX-335) can be resumed under its id
   if owner and owner.recipe and owner.rec==rec and(ended[rec.state]or rec.retired)then out.capabilities.resume=true end
@@ -411,11 +427,42 @@ function Host:_launch(b)
   return {agent_id=rec.id,generation=rec.generation,terminal_id=entry.id,terminal_generation=entry.generation,
     thread_id=thread and thread.id,branch=thread and thread.branch,cwd=thread and thread.cwd}
 end
+-- A command for a row a source lists rather than an agent this server runs
+-- (BBONE-205): the source's owner (registry:set_source's adapter) carries it
+-- out, through the same capability and generation checks the registry keeps
+-- for its own agents. A remote host's rows (fleet_remote) are never commanded
+-- through this server: it is not their host.
+function Host:_source_command(b,tid)
+  local rec,owner
+  if tid then
+    for _,r in ipairs(self.registry:records())do
+      if self.registry.agents[r.id]~=r and not r.fleet_remote then
+        local okt,t=pcall(require('roster').record_thread,r)
+        if okt and t==tid and(not rec or ended[rec.state]or not ended[r.state])then rec,owner=r,self.registry:source_owner(r)end
+      end
+    end
+  else
+    rec,owner=self.registry:source_row(b.agent_id)
+  end
+  if not rec or rec.fleet_remote then return fail(404,'unknown Fleet agent')end
+  if(rec.generation or 1)~=b.generation then return fail(409,'stale agent runtime')end
+  if not owner then return fail(403,'agent execution is not owned by this server')end
+  if b.action=='prompt'and Shape.integer(rec.input_revision,0)and rec.input_revision~=b.input_revision then
+    return fail(409,'agent input revision changed')end
+  if b.action=='approve'and (type(rec.request)~='table'or rec.request.id~=b.request_id)then return fail(409,'approval request changed')end
+  -- a handler that raises is an uncertain outcome: the receipt gate answers
+  -- 500 and never runs the same command again
+  local accepted,id=self.registry:control(rec.id,rec.generation,b.action,
+    {text=b.text,input_revision=b.input_revision,request_id=b.request_id,decision=b.decision})
+  if not accepted then return fail(409,type(id)=='string'and id or 'agent action unavailable')end
+  self:_changed()
+  return {accepted=true,agent_id=rec.id,generation=rec.generation or 1,command_id=type(id)=='string'and id or nil}
+end
 function Host:_command(b)
   local tid=b.agent_id:match('^thread:(.+)$')
   local rec
   if tid then rec=self:_by_thread(tid)else rec=self.registry.agents[b.agent_id]end
-  if not rec then return fail(404,'unknown Fleet agent')end
+  if not rec then return self:_source_command(b,tid)end
   if rec.generation~=b.generation then return fail(409,'stale agent runtime')end
   if b.action=='resume'then
     local s=self.sessions[rec.id]

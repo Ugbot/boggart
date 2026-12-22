@@ -52,8 +52,8 @@ launched. `lua/roster.lua` adds registry sources beside the Fleet records:
 - `swarm`: the scheduler's actors (sub-agents spawned in a turn, `swarm:<actor
   id>`), skipping background work (git, cleanup) and the serve's own loop and
   turn actors. A child of a serve turn has the serve row as `parent`;
-- any source registered with `roster.register{name, list, subscribe?}`, the
-  hook a fabric uses for rows from other hosts.
+- any source registered with `roster.register{name, list, subscribe?,
+  command?}`, the hook a fabric uses for rows from other hosts.
 
 Every row carries `source` (`fleet`, `serve`, `swarm` or the registered name),
 `thread_id` (the threadstore thread the agent works in, from its session; a
@@ -61,8 +61,21 @@ session that is not a thread is `session:<id>`, so a journal-restored relaunch
 of the same session keeps it; an agent launched in a thread carries that
 thread) and, for a child,
 `parent_id`: the parent's thread id (a child thread's `parent_thread`). The
-server's own records come first, then the sources' rows. Source rows advertise
-no capabilities. `GET /agents` lists the swarm rows under the same ids
+server's own records come first, then the sources' rows.
+
+A source row advertises no capabilities unless its source can carry commands
+out. `roster.register{..., command = fn(row, action, payload)}`, or
+`registry:set_source(name, rows, owner)` with an owner holding per-action
+functions and/or `command`, lets `POST /fleet/commands` reach its rows: a row
+then offers the actions its own `capabilities` table names (`stop`, `prompt`,
+`interrupt`, `approve`, `resume`) and the owner can run, and is marked
+`structured` (controlled through the command route, no terminal). The route
+checks the row's generation, a prompt's `input_revision` (when the row has
+one) and an approval's request id, then calls the owner; the owner returns
+true (optionally with a command id) to accept or nil and a reason, which is
+answered as 409. A row whose source has no owner answers 403, and a remote
+host's rows (`fleet_remote`) are never commanded through this server.
+`tests/fleet_source_commands.lua` covers it (BBONE-205). `GET /agents` lists the swarm rows under the same ids
 (`fleet_id`), with `thread_id` and `parent_id`.
 
 ## Diff, commit and push (BMUX-158)

@@ -125,11 +125,17 @@ local function swarm_rows(control)
 end
 
 -- register{name, list = fn() -> rows, subscribe = fn(changed) -> handle?,
--- unsubscribe = fn(handle)?}: a roster source beside the built-in ones. Rows
--- need id, generation, provider, name, state; source defaults to the name.
+-- unsubscribe = fn(handle)?, command = fn(row, action, payload)?}: a roster
+-- source beside the built-in ones. Rows need id, generation, provider, name,
+-- state; source defaults to the name. Without command a row offers no
+-- control. With it, a row's capabilities ({stop=true, prompt=true, ...}) say
+-- which actions POST /fleet/commands hands to command; it returns a truthy
+-- value (or true and a command id) to accept, nil and a reason to refuse.
+local ACTIONS = { stop = true, prompt = true, interrupt = true, approve = true, resume = true }
 function M.register(spec)
   assert(type(spec) == "table" and type(spec.name) == "string" and spec.name:match("^[%w_-]+$")
     and #spec.name <= 64 and type(spec.list) == "function", "roster source needs a name and a list function")
+  assert(spec.command == nil or type(spec.command) == "function", "roster source command must be a function")
   assert(spec.name ~= "serve" and spec.name ~= "swarm" and spec.name ~= "fleet", "reserved roster source name")
   extra[spec.name] = spec
   for registry, inst in pairs(installed) do M._attach(registry, inst, spec) end
@@ -156,12 +162,17 @@ function M._attach(registry, inst, spec)
         local c = {}
         for k, v in pairs(r) do c[k] = v end
         c.source = c.source or spec.name
-        c.capabilities = {}
+        -- only the actions a command handler can carry out are offered
+        local caps = {}
+        if spec.command and type(r.capabilities) == "table" then
+          for action in pairs(ACTIONS) do caps[action] = r.capabilities[action] == true or nil end
+        end
+        c.capabilities = caps
         out[#out + 1] = c
       end
     end
     return out
-  end)
+  end, spec.command and { command = spec.command } or nil)
   if spec.subscribe then
     local oks, h = pcall(spec.subscribe, function() registry:_changed() end)
     if oks then inst.subs[spec.name] = h end

@@ -194,7 +194,10 @@ registering an approval provider (`perm.add_provider`, see
 [extending.md](extending.md), "Core hooks for extensions"). Its asks are
 tracked like any other, so they show in the pending list and
 `perm.resolve` answers them; the record names the provider
-(`rec.provider`) and whoever decided (`rec.actor`). An ask a provider leaves
+(`rec.provider`), whoever decided (`rec.actor`) and, for an ask raised inside a
+model tool call, that call's `rec.tool_use_id` and `rec.thread_id`, so a
+provider that keeps its own record of the ask elsewhere can key it by the
+call. An ask a sub-agent's actor relays to the main thread keeps its id. An ask a provider leaves
 unanswered expires after `BOGGART_APPROVAL_TIMEOUT` seconds (default 900).
 
 ## Waitpoints: asks survive a restart

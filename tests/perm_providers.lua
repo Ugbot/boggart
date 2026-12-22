@@ -3,9 +3,12 @@
 --      (a serve job, -p, an unattended agent): it can park a write until
 --      perm.resolve, refuse with a reason that reaches the tool result, or
 --      let the ask expire. With no provider applying, the headless policy
---      decides as before; explicit hooks always win.
+--      decides as before; explicit hooks always win. The ask names the
+--      model tool call (tool_use_id) it came from.
 --   2. perm.gate / perm.ungate mark an extension's tool as asking and put
 --      back exactly what was there.
+--      How a gate ranks against rules, tool policy, modes and an agent's
+--      own rules (BBONE-205).
 --   3. prompt.add_frame_contributor adds text to the project frame; one that
 --      raises is skipped with one log line and the frame still builds.
 local perm = require("perm")
@@ -73,6 +76,30 @@ ck(not tostring(out):find("permission_error"), "approved, the write runs: " .. t
 ck(exists(f1), "the file exists after approval")
 eq(#perm.pending_list(), 0, "the ask is settled")
 perm.remove_provider("parker")
+
+-- the ask names the model tool call it came from (BBONE-205), so a provider
+-- answering from outside the process can key its record by the call
+local keyed_rec
+perm.add_provider("keyed", { on_ask = function(rec) keyed_rec = rec; return "deny" end })
+local effects = require("effects")
+local fk = ws .. "/keyed.txt"
+drive(function()
+  return effects.run({ thread_id = "th_keyed", round = 1, tool_use_id = "toolu_keyed_1", name = "write",
+    input = { path = fk, content = "x\n" } }, hookless(), "write", { path = fk, content = "x\n" })
+end)
+eq(keyed_rec and keyed_rec.tool_use_id, "toolu_keyed_1", "a provider's ask carries the tool_use_id")
+eq(keyed_rec and keyed_rec.thread_id, "th_keyed", "and the thread of the call")
+eq(effects.call(), nil, "the call context ends with the call")
+-- an ask relayed from another thread names its call explicitly
+keyed_rec = nil
+drive(function() return perm.ask_providers("write", { path = fk, content = "x\n" }, "why", state(),
+  { tool_use_id = "toolu_relayed" }) end)
+eq(keyed_rec and keyed_rec.tool_use_id, "toolu_relayed", "opts.tool_use_id names a relayed ask's call")
+-- outside a model tool call there is no id to give
+keyed_rec = nil
+drive(function() return hookless()("write", { path = fk, content = "x\n" }) end)
+ck(keyed_rec ~= nil and keyed_rec.tool_use_id == nil, "an ask outside a tool call has no tool_use_id")
+perm.remove_provider("keyed")
 
 -- a provider that does not apply leaves the headless policy in charge
 local consulted = 0
@@ -186,6 +213,42 @@ eq(perm.policy_for("read", smart, { path = "open" }), "allow", "and not for othe
 perm.ungate("read")
 eq(perm.GATED_IF.read, nil, "ungate removes the condition")
 eq(perm.ungate("read"), false, "ungate of an ungated tool is a no-op")
+
+-- How a gate ranks against rules (BBONE-205, docs/extending.md). A gate is
+-- the default answer of the smart and accept-edits modes for a call no rule
+-- speaks for. An explicit rule or per-tool policy outranks it either way; the
+-- modes that do not consult defaults (auto, manual) ignore it; and the
+-- narrowing layers (agent rules, policy scopes) apply after it and can only
+-- make the verdict stricter.
+perm.gate("read")
+local function st(extra)
+  local t = { mode = "smart", approve_all = false, tool_policy = {}, rules = {}, guards = false, workspace = ws }
+  for k, v in pairs(extra or {}) do t[k] = v end
+  return t
+end
+local rin = { path = ws .. "/ranked.txt" }
+eq(perm.decide("read", rin, st()), "ask", "rank: with no rule, the gate asks in smart mode")
+eq(perm.decide("read", rin, st({ mode = "edits" })), "ask", "rank: and in accept-edits mode")
+eq(perm.decide("read", rin, st({ rules = { read = "allow" } })), "allow", "rank: a rule's allow outranks the gate")
+eq(perm.decide("read", rin, st({ rules = { read = "deny" } })), "deny", "rank: a rule's deny outranks the gate")
+eq(perm.decide("read", rin, st({ tool_policy = { read = "allow" } })), "allow",
+  "rank: a per-tool always (tool_policy) outranks the gate")
+eq(perm.decide("read", rin, st({ mode = "auto" })), "allow", "rank: auto mode does not consult the gate")
+eq(perm.decide("read", rin, st({ approve_all = true })), "allow", "rank: nor does approve_all")
+eq(perm.decide("read", rin, st({ mode = "manual", rules = {} })), "ask", "rank: manual mode asks anyway")
+eq(perm.decide("read", rin, st({ agent_rules = { read = "allow" } })), "ask",
+  "rank: an agent's own rules never widen past the gate")
+eq(perm.decide("read", rin, st({ rules = { read = "allow" }, agent_rules = { read = "deny" } })), "deny",
+  "rank: an agent's deny narrows a rule-allowed gated tool")
+eq(perm.decide("read", rin, st({ mode = "auto", agent_rules = { read = "ask" } })), "ask",
+  "rank: an agent's ask narrows even auto mode")
+perm.ungate("read")
+perm.gate("read", { when = function(input) return input.path == "secret" end })
+eq(perm.decide("read", { path = "secret" }, st({ rules = { read = "allow" } })), "allow",
+  "rank: a rule outranks a conditional gate too")
+eq(perm.decide("read", { path = "open" }, st({ rules = { read = "ask" } })), "ask",
+  "rank: a rule's ask holds where the conditional gate would not ask")
+perm.ungate("read")
 
 -- 3 ---------------------------------------------------------------------------
 local base = prompt.project_frame()

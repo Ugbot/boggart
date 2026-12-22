@@ -109,6 +109,17 @@ function M.current()
   return running[coroutine.running() or MAIN]
 end
 
+-- call() -> {thread_id, round, tool_use_id, name} of the model tool call
+-- running on this coroutine (M.run), or nil. A copy: callers cannot change
+-- the context the next call sees.
+local calls = setmetatable({}, { __mode = "k" })
+function M.call()
+  local c = calls[coroutine.running() or MAIN]
+  if not c then return nil end
+  return { thread_id = c.thread_id, round = c.round, tool_use_id = c.tool_use_id, name = c.name }
+end
+local keyed
+
 M.UNKNOWN = "Tool error: [outcome_unknown] this exact call (same tool, input and tool_use id) "
   .. "was started before and never recorded an outcome, so it may or may not have taken effect. "
   .. "It was not run again: check whether it did before calling it again."
@@ -117,6 +128,19 @@ M.UNKNOWN = "Tool error: [outcome_unknown] this exact call (same tool, input and
 -- ctx = {thread_id, round, tool_use_id, name, input}. Without a thread, a tool_use
 -- id or a store, or for a read/pure tool, fn just runs.
 function M.run(ctx, fn, ...)
+  -- Every call, keyed or not, is the coroutine's current tool call while it
+  -- runs, so code it reaches (an approval provider keying its own record of
+  -- an ask, BBONE-205) can name the model's tool_use id.
+  local co = coroutine.running() or MAIN
+  local outer_call = calls[co]
+  calls[co] = type(ctx) == "table" and ctx.tool_use_id ~= nil and ctx or outer_call
+  local res = table.pack(pcall(keyed, ctx, fn, ...))
+  calls[co] = outer_call
+  if not res[1] then error(res[2], 0) end
+  return table.unpack(res, 2, res.n)
+end
+
+function keyed(ctx, fn, ...)
   local c = db()
   if not (c and ctx and ctx.thread_id and ctx.tool_use_id and ctx.name) or not M.effectful(ctx.name) then
     return fn(...)
