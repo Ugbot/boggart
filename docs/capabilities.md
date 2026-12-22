@@ -40,7 +40,7 @@ The descriptor fields are:
 | `estimate` | Trusted `(args) -> {metric=amount}` reservation estimate |
 | `bounded` | Trusted provider adapter assertion `{tokens=true, monetary_micro_units=true, ...}` |
 | `target` | Informational execution target, default `local`; adapter owns actual dispatch |
-| `cancel` | Optional trusted host cancellation callback; not automatically invoked |
+| `cancel` | Optional trusted `(args, execution)` callback, invoked once when an in-flight call is abandoned (see below) |
 | `reconcile` | Optional trusted `(args, execution)` callback used by explicit host reconciliation and opted-in durable recovery |
 | `reconcile_estimate`, `reconcile_bounded` | Separate estimate/enforcement contract for reconciliation-query usage; original-effect usage is historical |
 | `revision`, `provider_revision`, `source_revision`, `cache` | Host revision labels and explicit `cache='result'` eligibility used by [runstore](runstore.md); writes are ineligible |
@@ -52,6 +52,15 @@ optional metadata `{status, usage, receipt, artifacts, error, effect_disproven}`
 Default status is succeeded. Provider-specific job IDs, cancellation acknowledgements
 and reconciliation tokens belong in `metadata.receipt`. Registering a callback
 is a support declaration, not proof of remote cancellation/recovery qualification.
+The runtime invokes `cancel` exactly once when a dispatched call is abandoned
+before its runner returns: the turn's actor is killed (`execution.reason` is
+`killed`), its coroutine is closed under it, as when a `limits.bounded`
+deadline expires (`abandoned`), or a cancellation error such as the watchdog's
+spin kill unwinds through it (the error's reason, e.g. `spin`). `execution`
+is the runner's execution table plus `reason`. A normal return or the runner's
+own error is not a cancellation, and reconciliation and cache reuse never
+invoke it. The callback must not yield and its errors are ignored. Invoking it
+is a request and does not prove the effect was stopped.
 Lua retains logical control flow; expensive work can be dispatched by the runner.
 No workflow DSL, transport runtime, or closure serialization is required.
 

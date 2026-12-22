@@ -149,6 +149,51 @@ function M.adapt(id,version,registry,metadata)
   end
   return registered
 end
+-- In-flight calls that declared a cancel callback, by scheduler actor id. A
+-- killed actor's coroutine is dropped, never unwound (lua/sched.lua M.kill),
+-- so its calls are cancelled from the scheduler's kill hook instead.
+local inflight={}
+local function cancel_actor(aid)
+  local calls=inflight[aid]
+  inflight[aid]=nil
+  for call in pairs(calls or {}) do call("killed") end
+end
+local hooked_sched
+local function track_kills()
+  local sched=bog and bog.sched or package.loaded.sched
+  if sched and sched.on_kill and hooked_sched~=sched then hooked_sched=sched; sched.on_kill(cancel_actor) end
+  return sched
+end
+-- Wrap a runner so the descriptor's cancel callback runs exactly once when the
+-- call is abandoned mid-flight: its coroutine closed (a deadline in
+-- limits.bounded, a sandbox teardown), its actor killed, or a cancellation
+-- error (the watchdog's spin kill) unwinding through it. The runner's own
+-- errors and normal returns are not cancellations: the adapter already knows
+-- how its call ended. The callback must not yield; it is a request, and its
+-- failure is swallowed because nothing is left to report it to.
+local function cancellable(cancel,run)
+  return function(input,execution)
+    local sched=track_kills()
+    local aid=sched and sched.current and sched.current()
+    local state="running"
+    local function fire(reason)
+      if state~="running" then return end
+      state="cancelled"
+      local x=copy(execution); x.reason=reason
+      pcall(cancel,copy(input),x)
+    end
+    if aid~=nil then inflight[aid]=inflight[aid] or {}; inflight[aid][fire]=true end
+    local _guard <close> =setmetatable({},{__close=function(_,err)
+      if aid~=nil and inflight[aid] then inflight[aid][fire]=nil; if next(inflight[aid])==nil then inflight[aid]=nil end end
+      if err==nil then fire("abandoned")
+      elseif type(err)=="table" and err.cancelled then fire(err.reason or "cancelled") end
+      state="done"
+    end})
+    local packed=table.pack(run(input,execution))
+    state="done"
+    return table.unpack(packed,1,packed.n)
+  end
+end
 local function dispatch(context,id,version,args,options)
   options=options or {}
   local d,err=M.resolve(id,version)
@@ -157,7 +202,11 @@ local function dispatch(context,id,version,args,options)
   local owner={}
   local function runner(_,input,execution)
       if options.guard then options.guard(execution) end
-      local result,meta=(options.runner or e.runner)(input,execution)
+      local run=options.runner or e.runner
+      -- reconciliation and cache reuse run host helpers, not the original
+      -- effect, so there is nothing at the provider for cancel to stop
+      if e.descriptor.cancel and not options.runner then run=cancellable(e.descriptor.cancel,run) end
+      local result,meta=run(input,execution)
       meta=meta or {status="succeeded"}
       assert(type(meta)=="table","execution metadata must be separate table")
       meta=copy(meta); meta.status=meta.status or "succeeded"

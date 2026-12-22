@@ -186,3 +186,66 @@ end))
 local false_outcome=cap.call(ctx,'_false_input','1',false)
 check(false_outcome.status=='succeeded' and false_outcome.result==false and false_inputs==1,'explicit false input reaches boolean capability unchanged')
 print('capability reviewed false input: '..passed..' checks passed')
+-- BSWARM-92: an in-flight call abandoned by its turn (actor killed) or by a
+-- deadline (limits.bounded closes the call's coroutine) invokes the declared
+-- cancel callback exactly once; finishing, failing or a sibling's kill do not.
+do
+  local sched,limits=require('sched'),require('limits')
+  local cancels={}
+  local release=false
+  local function parked(input,execution)
+    -- an adapter waiting on a provider job that never answers
+    while not release do coroutine.yield('io') end
+    return {done=input.tag},{status='succeeded'}
+  end
+  local function on_cancel(input,execution)
+    cancels[#cancels+1]={tag=input.tag,reason=execution.reason,inv=execution.invocation_id}
+  end
+  register('cancellable','read',parked,{cancel=on_cancel})
+  local function call_in(tag) return function() return cap.call(ctx,'cancellable','1',{tag=tag}) end end
+
+  -- turn cancel: kill the actor while its call is parked
+  local killed=coroutine.create(call_in('kill'))
+  local sibling=coroutine.create(call_in('sibling'))
+  sched.add('cap-kill',killed); sched.add('cap-sibling',sibling)
+  sched.step(false); sched.step(false)
+  check(#cancels==0,'no cancel while the call is merely in flight')
+  check(sched.kill('cap-kill'),'turn actor killed mid-call')
+  check(#cancels==1 and cancels[1].tag=='kill' and cancels[1].reason=='killed' and cancels[1].inv,'kill invokes cancel once with the invocation id')
+  release=true
+  sched.run()
+  check(#cancels==1,'a sibling call that finishes is not cancelled, and the killed one is not cancelled again')
+  check(not sched.alive('cap-sibling'),'sibling call ran to completion')
+  release=false
+
+  -- deadline expiry: limits.bounded abandons the call at its next wake-up
+  local outcome
+  local co=coroutine.create(function()
+    outcome=table.pack(limits.bounded(limits.now_ms()+30,call_in('deadline')))
+  end)
+  local t0=os.clock()
+  repeat coroutine.resume(co); require('uv').sleep(5) until coroutine.status(co)=='dead' or os.clock()-t0>5
+  check(outcome and outcome[1]==false and outcome[2]=='deadline','deadline abandons the call')
+  check(#cancels==2 and cancels[2].tag=='deadline' and cancels[2].reason=='abandoned','deadline expiry invokes cancel exactly once')
+
+  -- a cancellation error unwinding through the call (the watchdog's spin kill)
+  local spun=coroutine.create(function()
+    return cap.call(ctx,'cancellable','1',{tag='spin'})
+  end)
+  coroutine.resume(spun)
+  -- raise the scheduler's cancellation error from inside the parked runner
+  release='spin'
+  -- one-shot, as the scheduler's probe is: clear the hook, then raise
+  local function raising() debug.sethook(); error({boggart_error=true,cancelled=true,reason='spin',message='spin'},0) end
+  debug.sethook(spun,raising,'',1)
+  local _,spun_out=coroutine.resume(spun)
+  check(#cancels==3 and cancels[3].tag=='spin' and cancels[3].reason=='spin','a cancellation error invokes cancel with its reason')
+  check(type(spun_out)=='table' and spun_out.status=='failed','the cancelled call still settles through the gate')
+
+  -- the runner's own error and a normal return are not cancellations
+  release=true
+  check(cap.call(ctx,'cancellable','1',{tag='ok'}).status=='succeeded' and #cancels==3,'completed call is not cancelled')
+  register('cancellable-fails','read',function() error('provider said no') end,{cancel=on_cancel})
+  check(cap.call(ctx,'cancellable-fails','1',{tag='err'}).status=='failed' and #cancels==3,'runner error is not a cancellation')
+  print('capability cancel: '..passed..' checks passed')
+end
