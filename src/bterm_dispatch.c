@@ -35,7 +35,9 @@ static void mode(bterm *t, unsigned p, bool private_mode, bool enabled) {
     case 1048: if (enabled) bt_save(t); else bt_restore(t); return;
     case 1004: bit = BT_FOCUS; break;
     case 2004: bit = BT_BRACKETED_PASTE; break;
+    case 2026: bit = BT_SYNC; break;
     case 2027: bit = BT_GRAPHEME; break;
+    case 69: bit = BT_LR_MARGINS; if (!enabled) { t->left = 0; t->right = t->columns - 1; } break;
     default: return;
   } else switch (p) {
     case 4: bit = BT_INSERT; break;
@@ -78,17 +80,76 @@ static void device_reply(bterm *t, const lvt_event *e, uint8_t prefix) {
   } else if (p == 5 && !prefix) bt_reply(t, "\033[0n", 4);
   else if (p == 6 && (!prefix || prefix == '?')) {
     bt_cursor c = bt_active(t)->cursor;
-    size_t row = c.y + 1;
-    if (t->modes & BT_ORIGIN) row -= t->top;
+    size_t row = c.y + 1, column = c.x + 1;
+    if (t->modes & BT_ORIGIN) { row -= t->top; column -= t->left; }
     char bytes[64];
-    int n = snprintf(bytes, sizeof bytes, "\033[%s%zu;%zuR", prefix ? "?" : "", row, c.x + 1);
+    int n = snprintf(bytes, sizeof bytes, "\033[%s%zu;%zuR", prefix ? "?" : "", row, column);
     if (n > 0 && (size_t)n < sizeof bytes) bt_reply(t, bytes, (size_t)n);
   }
 }
+/* DECRQM state of a mode: 1 set, 2 reset, 0 not recognised. Every mode
+ * mode() accepts is answered, so an application can probe before it relies on
+ * one (e.g. 2026 before bracketing frames). */
+static unsigned mode_state(const bterm *t, unsigned p, bool private_mode) {
+  uint32_t bit = 0;
+  if (private_mode) switch (p) {
+    case 9: return t->mouse_mode == BM_X10 ? 1 : 2;
+    case 1000: return t->mouse_mode == BM_NORMAL ? 1 : 2;
+    case 1002: return t->mouse_mode == BM_BUTTON ? 1 : 2;
+    case 1003: return t->mouse_mode == BM_ANY ? 1 : 2;
+    case 1005: return t->mouse_format == BM_UTF8 ? 1 : 2;
+    case 1006: return t->mouse_format == BM_SGR ? 1 : 2;
+    case 1015: return t->mouse_format == BM_URXVT ? 1 : 2;
+    case 1016: return t->mouse_format == BM_PIXELS ? 1 : 2;
+    case 67: return t->backarrow ? 1 : 2;
+    case 1035: return t->ignore_keypad_numlock ? 1 : 2;
+    case 1036: return t->alt_prefix ? 1 : 2;
+    case 47: case 1047: case 1049: return t->active ? 1 : 2;
+    case 1: bit = BT_APP_CURSOR; break;
+    case 5: bit = BT_REVERSE_VIDEO; break;
+    case 6: bit = BT_ORIGIN; break;
+    case 7: bit = BT_AUTOWRAP; break;
+    case 25: bit = BT_CURSOR_VISIBLE; break;
+    case 66: bit = BT_APP_KEYPAD; break;
+    case 69: bit = BT_LR_MARGINS; break;
+    case 1004: bit = BT_FOCUS; break;
+    case 2004: bit = BT_BRACKETED_PASTE; break;
+    case 2026: bit = BT_SYNC; break;
+    case 2027: bit = BT_GRAPHEME; break;
+    default: return 0;
+  } else switch (p) {
+    case 4: bit = BT_INSERT; break;
+    case 20: bit = BT_NEWLINE; break;
+    default: return 0;
+  }
+  return t->modes & bit ? 1 : 2;
+}
+static void report_mode(bterm *t, unsigned p, bool private_mode) {
+  char reply[32];
+  int n = snprintf(reply, sizeof reply, "\033[%s%u;%u$y", private_mode ? "?" : "", p, mode_state(t, p, private_mode));
+  if (n > 0 && (size_t)n < sizeof reply) bt_reply(t, reply, (size_t)n);
+}
+/* XTWINOPS reports only. Window manipulation (move, resize, raise) is the
+ * host's business, and the title report (21) is a known way to inject input,
+ * so neither reaches the application. Title push/pop (22/23) is accepted and
+ * ignored: the host keeps the title. */
+static void window_op(bterm *t, const lvt_event *e) {
+  unsigned op = e->nparams ? e->params[0] : 0;
+  char reply[64]; int n = 0;
+  if (op == 18 || op == 19)
+    n = snprintf(reply, sizeof reply, "\033[%u;%zu;%zut", op == 18 ? 8u : 9u, t->rows, t->columns);
+  else if (op == 14 && t->cell_width && t->cell_height)
+    n = snprintf(reply, sizeof reply, "\033[4;%zu;%zut", t->rows * t->cell_height, t->columns * t->cell_width);
+  else if (op == 16 && t->cell_width && t->cell_height)
+    n = snprintf(reply, sizeof reply, "\033[6;%u;%ut", t->cell_height, t->cell_width);
+  if (n > 0 && (size_t)n < sizeof reply) bt_reply(t, reply, (size_t)n);
+}
 void bt_csi(bterm *t, const lvt_event *e) {
-  if (e->final=='p' && e->nintermediates==2 && e->intermediates[0]=='?'
-      && e->intermediates[1]=='$' && e->nparams==1 && !e->separators && e->params[0]==2027) {
-    bt_reply(t,t->modes & BT_GRAPHEME ? "\033[?2027;1$y" : "\033[?2027;2$y",11); return;
+  if (e->final == 'p' && e->nparams == 1 && !e->separators) {
+    if (e->nintermediates == 2 && e->intermediates[0] == '?' && e->intermediates[1] == '$') {
+      report_mode(t, e->params[0], true); return;
+    }
+    if (e->nintermediates == 1 && e->intermediates[0] == '$') { report_mode(t, e->params[0], false); return; }
   }
   uint8_t prefix = e->nintermediates == 1 ? e->intermediates[0] : 0;
   if (e->nintermediates > 1) return;
@@ -130,10 +191,12 @@ void bt_csi(bterm *t, const lvt_event *e) {
     return;
   }
   if (e->nintermediates) return;
+  if (e->final == 't') { if (!e->separators) window_op(t, e); return; }
   bt_cursor *c = &bt_active(t)->cursor;
   int n = (int)parameter(e, 0, 1);
   /* CUP/margins take at most two values, other commands at most one. */
-  if (e->nparams > (e->final == 'H' || e->final == 'f' || e->final == 'r' ? 2u : 1u)) return;
+  bool pair = e->final == 'H' || e->final == 'f' || e->final == 'r' || e->final == 's';
+  if (e->nparams > (pair ? 2u : 1u)) return;
   switch (e->final) {
     case 'A': case 'k': bt_move(t, -n, 0); break;
     case 'B': case 'e': bt_move(t, n, 0); break;
@@ -156,9 +219,9 @@ void bt_csi(bterm *t, const lvt_event *e) {
     case '@': bt_edit(t, (size_t)n, true); c->pending_wrap = false; break;
     case 'P': bt_edit(t, (size_t)n, false); c->pending_wrap = false; break;
     case 'L': case 'M':
-      if (c->y >= t->top && c->y <= t->bottom) {
+      if (c->y >= t->top && c->y <= t->bottom && c->x >= t->left && c->x <= t->right) {
         bt_scroll(t, c->y, t->bottom, e->final == 'L' ? -n : n, false);
-        c->x = 0; c->pending_wrap = false;
+        c->x = t->left; c->pending_wrap = false;
       }
       break;
     case 'S': bt_scroll(t, t->top, t->bottom, n, true); c->pending_wrap = false; break;
@@ -176,7 +239,14 @@ void bt_csi(bterm *t, const lvt_event *e) {
       if (top < bottom && bottom <= t->rows) { t->top = top - 1; t->bottom = bottom - 1; bt_home(t); }
       break;
     }
-    case 's': if (!e->nparams) bt_save(t); break;
+    case 's':
+      /* With DECLRMM set, CSI s is DECSLRM; otherwise it is SCOSC. */
+      if (t->modes & BT_LR_MARGINS) {
+        size_t left = parameter(e, 0, 1), right = parameter(e, 1, t->columns);
+        if (right > t->columns) right = t->columns;
+        if (left < right) { t->left = left - 1; t->right = right - 1; bt_home(t); }
+      } else if (!e->nparams) bt_save(t);
+      break;
     case 'u': if (!e->nparams) bt_restore(t); break;
     case 'b': if (t->last_printed) for (int i = 0; i < n && !t->failed; i++) bt_print(t, t->last_printed); break;
     default: break;

@@ -88,6 +88,24 @@ local _,full_cache=cache:attach(held_entry,{generation=1,tail=0})
 assert(full_cache.status==503 and cache.count==1,'aggregate cached frames are bounded without retiring an existing reader')
 assert(cache:detach(held_entry,options(first)) and cache.bytes==0)
 bounded:shutdown();uv.run('nowait')
+-- BMUX-322: DEC 2026 holds frames mid-update; the reset, or the sync_limit
+-- timeout for an application that never resets, releases the held frame.
+local now=0
+local synced=require('terminal.registry').new{attachments={clock=function()return now end}}
+local sync=assert(synced:open{cmd='/bin/sh',args={'-c','IFS= read -r line'},cols=12,rows=2,history=0})
+local sync_entry=synced.entries[sync.id];local sync_host=synced.attachments
+local first_sync=json.decode(assert(sync_host:attach(sync_entry,{generation=1,tail=0})))
+local function kind(after)return json.decode(assert(sync_host:updates(sync_entry,options(first_sync,after)))).kind end
+sync_entry.term:feed('\27[?2026h\27[Hhalf')
+assert(kind(1)=='unchanged','a half-drawn frame is held')
+sync_entry.term:feed('done\27[?2026l')
+local released=json.decode(assert(sync_host:updates(sync_entry,options(first_sync,1))))
+local text={};for _,c in ipairs(released.kind=='delta' and released.changes[1].row.cells or {})do text[#text+1]=c.text end
+assert(table.concat(text):find('halfdone',1,true),'reset releases the whole frame')
+sync_entry.term:feed('\27[?2026h\27[Hstuck')
+assert(kind(2)=='unchanged');now=0.5;assert(kind(2)=='unchanged')
+now=1.5;assert(kind(2)=='delta','a frame never closed is released after the limit')
+synced:shutdown();uv.run('nowait')
 -- A controller holding the full 256-row tail on default 2000-row history must
 -- still resize to an ordinary full-width grid; its history window shrinks.
 local wide=require('terminal.registry').new()

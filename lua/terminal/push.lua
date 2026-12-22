@@ -1,7 +1,7 @@
 -- Deferred native readiness -> authorized attachment channels. No polling
 -- timer: native changes are paced per terminal (terminal.pacer), so a flood
 -- sends at most opts.fps frames a second and the last state always follows.
-local Pacer=require 'terminal.pacer'
+local Pacer=require 'terminal.pacer';local uv=require 'uv'
 local M={};local Push={};Push.__index=Push
 function M.new(registry,server,opts)
   opts=opts or {}
@@ -16,6 +16,7 @@ function Push:unwatch_if_idle(entry)
   for _,reader in pairs(self.host.readers)do if reader.entry==entry and reader.channel then return end end
   self.registry:observe(entry,'attachments',nil)
   entry.push_watch=false
+  if entry.sync_timer then entry.sync_timer:stop();if not entry.sync_timer:is_closing()then entry.sync_timer:close()end;entry.sync_timer=nil end
   if entry.push_pacer then entry.push_pacer:close();entry.push_pacer=nil end
 end
 function Push:remove(reader)
@@ -41,6 +42,15 @@ function Push:changed(entry)
     end
   end end
   self:unwatch_if_idle(entry)
+  -- A synchronized frame held back with no further output would otherwise
+  -- wait for the next change; wake when the hold lapses (BMUX-322).
+  local wait=entry.push_watch and entry.term and self.host:holding(entry,entry.term:state())
+  if wait then
+    entry.sync_timer=entry.sync_timer or uv.new_timer()
+    entry.sync_timer:start(math.max(1,math.ceil(wait*1000)),0,function()
+      if entry.push_pacer then entry.push_pacer:request()end
+    end)
+  end
 end
 function Push:open(entry,opts)
   local reader,why=self.host:lookup(entry,opts.attachment_id,opts.attachment_token)

@@ -53,50 +53,105 @@ void bt_wipe_row(bterm *t, size_t y) {
   bt_erase(t, y, 0, t->columns);
   lpage_mark(bt_active(t)->screen, y, LP_MARK_NONE);
 }
+/* Shift the rectangle rows top..bottom x columns left..right by (dy,dx),
+ * blanking what is vacated and dropping what leaves. Pages only move whole
+ * rows, so DECSLRM margins take this cell-by-cell path: every kept cell is
+ * held, the rectangle erased, then the holds are written back. A wide glyph
+ * whose pair would straddle a margin becomes blank, as it does in xterm. */
+static void rect_shift(bterm *t, size_t top, size_t bottom, size_t left, size_t right, int64_t dy, int64_t dx) {
+  lpage_screen *s = bt_active(t)->screen;
+  size_t w = right - left + 1, h = bottom - top + 1;
+  lpage_cell *held = calloc(w * h, sizeof *held);
+  if (!held) { t->failed = true; return; }
+  for (size_t y = 0; y < h; y++) for (size_t x = 0; x < w; x++) {
+    lpage_cell c = *lpage_get(s, top + y, left + x);
+    if (c.flags & (LP_CELL_WIDE_TAIL | LP_CELL_WIDE_HEAD) || (c.width == 2 && x + 1 == w)) continue;
+    int64_t ny = (int64_t)y + dy, nx = (int64_t)x + dx;
+    if (ny < 0 || ny >= (int64_t)h || nx < 0 || nx + c.width > (int64_t)w) continue;
+    if (!lpage_retain_cell(s, c)) { t->failed = true; break; }
+    held[y * w + x] = c;
+  }
+  for (size_t y = 0; y < h && !t->failed; y++) bt_erase(t, top + y, left, w);
+  for (size_t y = 0; y < h; y++) for (size_t x = 0; x < w; x++) {
+    lpage_cell c = held[y * w + x];
+    if (!c.width) continue;
+    if (!t->failed) require(t, lpage_put(s, (size_t)((int64_t)(top + y) + dy), (size_t)((int64_t)(left + x) + dx), c));
+    lpage_release_cell(s, c);
+  }
+  free(held);
+}
 void bt_scroll(bterm *t, size_t top, size_t bottom, int amount, bool history) {
+  if (bt_side_margins(t)) { rect_shift(t, top, bottom, t->left, t->right, -(int64_t)amount, 0); return; }
   uint32_t id; if (!blank_id(t, &id)) return;
   lpage_screen *s = bt_active(t)->screen;
   require(t, lpage_scroll(s, top, bottom, amount, history && !t->active, id));
   lstyle_release(lpage_styles(s), id);
 }
 void bt_edit(bterm *t, size_t n, bool insert) {
-  uint32_t id; if (!blank_id(t, &id)) return;
   bt_buffer *b = bt_active(t);
+  if (bt_side_margins(t)) {
+    /* ICH/DCH outside the margins do nothing; inside they stop at the right one. */
+    size_t x = b->cursor.x, y = b->cursor.y;
+    if (x < t->left || x > t->right) return;
+    if (n > t->right - x + 1) n = t->right - x + 1;
+    rect_shift(t, y, y, x, t->right, 0, insert ? (int64_t)n : -(int64_t)n);
+    return;
+  }
+  uint32_t id; if (!blank_id(t, &id)) return;
   require(t, insert ? lpage_insert_cells(b->screen, b->cursor.y, b->cursor.x, n, id)
     : lpage_delete_cells(b->screen, b->cursor.y, b->cursor.x, n, id));
   lstyle_release(lpage_styles(b->screen), id);
 }
-void bt_home(bterm *t) { bt_active(t)->cursor = (bt_cursor){0, t->modes & BT_ORIGIN ? t->top : 0, false}; }
+void bt_home(bterm *t) {
+  bool origin = t->modes & BT_ORIGIN;
+  bt_active(t)->cursor = (bt_cursor){origin ? t->left : 0, origin ? t->top : 0, false};
+}
 void bt_position(bterm *t, size_t y, size_t x) {
-  size_t top = t->modes & BT_ORIGIN ? t->top : 0;
-  size_t bottom = t->modes & BT_ORIGIN ? t->bottom : t->rows - 1;
+  bool origin = t->modes & BT_ORIGIN;
+  size_t top = origin ? t->top : 0, bottom = origin ? t->bottom : t->rows - 1;
+  size_t left = origin ? t->left : 0, right = origin ? t->right : t->columns - 1;
   if (y > bottom - top) y = bottom - top;
-  bt_active(t)->cursor = (bt_cursor){ x < t->columns ? x : t->columns - 1, top + y, false };
+  if (x > right - left) x = right - left;
+  bt_active(t)->cursor = (bt_cursor){ left + x, top + y, false };
 }
 void bt_move(bterm *t, int dy, int dx) {
   bt_cursor *c = &bt_active(t)->cursor;
   size_t top = 0, bottom = t->rows - 1;
   if (t->modes & BT_ORIGIN || (c->y >= t->top && c->y <= t->bottom)) { top = t->top; bottom = t->bottom; }
+  /* Like the vertical region, a side margin stops the cursor only from the
+   * inside: CUB from the left of the left margin still reaches column 0. */
+  size_t left = c->x >= t->left || t->modes & BT_ORIGIN ? t->left : 0;
+  size_t right = c->x <= t->right || t->modes & BT_ORIGIN ? t->right : t->columns - 1;
   int64_t y = (int64_t)c->y + dy, x = (int64_t)c->x + dx;
   c->y = y < (int64_t)top ? top : y > (int64_t)bottom ? bottom : (size_t)y;
-  c->x = x < 0 ? 0 : x >= (int64_t)t->columns ? t->columns - 1 : (size_t)x;
+  c->x = x < (int64_t)left ? left : x > (int64_t)right ? right : (size_t)x;
   c->pending_wrap = false;
 }
+void bt_carriage_return(bterm *t) {
+  bt_cursor *c = &bt_active(t)->cursor;
+  c->x = t->modes & BT_ORIGIN || c->x >= t->left ? t->left : 0;
+  c->pending_wrap = false;
+}
+/* One past the last column a glyph may use: the right margin from inside it,
+ * the screen edge from beyond it. */
+static size_t edge(const bterm *t, size_t x) { return x > t->right ? t->columns : t->right + 1; }
 void bt_index(bterm *t, bool reverse) {
   bt_cursor *c = &bt_active(t)->cursor;
   c->pending_wrap = false;
   if (reverse) {
-    if (c->y == t->top) bt_scroll(t, t->top, t->bottom, -1, false);
+    /* At the top margin but outside the side margins RI neither scrolls nor moves. */
+    if (c->y == t->top) { if (c->x >= t->left && c->x <= t->right) bt_scroll(t, t->top, t->bottom, -1, false); }
     else if (c->y) c->y--;
   } else {
-    if (c->y == t->bottom) bt_scroll(t, t->top, t->bottom, 1, true);
+    /* At the bottom margin but outside the side margins IND neither scrolls nor moves. */
+    if (c->y == t->bottom) { if (c->x >= t->left && c->x <= t->right) bt_scroll(t, t->top, t->bottom, 1, true); }
     else if (c->y + 1 < t->rows) c->y++;
   }
 }
 static const lpage_cell *previous_cell(bterm *t, size_t *x, bool legacy) {
   bt_buffer *b = bt_active(t); bt_cursor c = b->cursor;
   size_t left = (t->modes & BT_AUTOWRAP) && c.pending_wrap ? 0 : 1;
-  if (!legacy && !(t->modes & BT_AUTOWRAP) && c.x + 1 == t->columns
+  if (!legacy && !(t->modes & BT_AUTOWRAP) && c.x + 1 == edge(t, c.x)
       && lpage_codepoint(b->screen, lpage_get(b->screen,c.y,c.x))) left = 0;
   if (c.x < left) return NULL;
   *x = c.x - left;
@@ -109,10 +164,22 @@ static const lpage_cell *previous_cell(bterm *t, size_t *x, bool legacy) {
 }
 static void after_glyph(bterm *t, size_t x, unsigned width) {
   bt_cursor *c = &bt_active(t)->cursor;
-  c->x = x + width < t->columns ? x + width : t->columns - 1;
+  size_t limit = edge(t, x);
+  c->x = x + width < limit ? x + width : limit - 1;
   /* Pending wrap records the last printed cell even in nowrap mode. The next
    * print consults AUTOWRAP before deciding whether to advance a row. */
-  c->pending_wrap = x + width >= t->columns;
+  c->pending_wrap = x + width >= limit;
+}
+/* A row continues on the next only when the wrap is at the screen edge; a
+ * wrap at a side margin leaves the row's own text unjoined for reflow/copy. */
+static void wrap_row(bterm *t) {
+  bt_buffer *b = bt_active(t);
+  if (!bt_side_margins(t) || b->cursor.x + 1 == t->columns) lpage_wrap(b->screen, b->cursor.y, true);
+}
+/* What fills the last cell before a wide glyph wraps: a spacer head at the
+ * screen edge (the page joins it to the next row), a plain blank at a margin. */
+static lpage_cell spacer(const bterm *t, size_t x, uint32_t style) {
+  return (lpage_cell){0, style, 0, 1, x + 1 == t->columns ? LP_CELL_WIDE_HEAD : 0, 0};
 }
 static bool append_cluster(bterm *t, uint32_t cp) {
   size_t x; const lpage_cell *previous = previous_cell(t,&x,false);
@@ -127,16 +194,16 @@ static bool append_cluster(bterm *t, uint32_t cp) {
   unsigned old_width=previous->width, width=old_width;
   if (effect == BU_WIDTH_WIDE) width=2;
   else if (effect == BU_WIDTH_NARROW) width=1;
-  if (width == 2 && x + 1 == t->columns) {
+  if (width == 2 && x + 1 == edge(t, x)) {
     if (t->columns == 1 || !(t->modes & BT_AUTOWRAP)) return true;
     /* Keep every referenced object alive even if scrolling evicts the source
      * row. Preserve its style/link rather than applying the current pen. */
     lpage_cell held=*previous;
     if (!lpage_retain_cell(b->screen,held)) { t->failed=true; return true; }
-    lpage_wrap(b->screen,c->y,true);
-    require(t,lpage_put(b->screen,c->y,x,(lpage_cell){0,held.style,0,1,LP_CELL_WIDE_HEAD,0}));
+    wrap_row(t);
+    require(t,lpage_put(b->screen,c->y,x,spacer(t,x,held.style)));
     if (!t->failed) {
-      bt_index(t,false); c->x=0; x=0; held.width=2;
+      bt_index(t,false); bt_carriage_return(t); x=c->x; held.width=2;
       if (!t->failed) require(t,lpage_put(b->screen,c->y,x,held));
     }
     lpage_release_cell(b->screen,held);
@@ -159,17 +226,18 @@ void bt_print(bterm *t, uint32_t cp) {
   t->last_printed = cp;
   if (c->pending_wrap) {
     if (t->modes & BT_AUTOWRAP) {
-      lpage_wrap(b->screen, c->y, true); bt_index(t, false); c->x = 0;
+      wrap_row(t); bt_index(t, false); bt_carriage_return(t);
     } else c->pending_wrap = false;
   }
   uint32_t id; if (t->failed || !pen_id(t, &id)) return;
+  size_t limit = edge(t, c->x);
   if (width==2 && t->columns==1) { cp=0; width=1; }
-  if (width==2 && c->x+1==t->columns) {
+  if (width==2 && c->x+1==limit) {
     if (!(t->modes & BT_AUTOWRAP)) return;
-    lpage_wrap(b->screen,c->y,true);
-    require(t,lpage_put(b->screen,c->y,c->x,(lpage_cell){0,id,0,1,LP_CELL_WIDE_HEAD,0}));
+    wrap_row(t);
+    require(t,lpage_put(b->screen,c->y,c->x,spacer(t,c->x,id)));
     if (t->failed) return;
-    bt_index(t,false); c->x=0;
+    bt_index(t,false); bt_carriage_return(t);
   }
   if (t->modes & BT_INSERT) bt_edit(t,width,true);
   if (t->failed) return;
@@ -230,7 +298,7 @@ static void escape(bterm *t, const lvt_event *e) {
   if (e->nintermediates) return;
   switch (e->final) {
     case 'D': bt_index(t, false); break;
-    case 'E': bt_index(t, false); bt_active(t)->cursor.x = 0; break;
+    case 'E': bt_index(t, false); bt_carriage_return(t); break;
     case 'M': bt_index(t, true); break;
     case 'H': t->tabs[bt_active(t)->cursor.x] = true; break;
     case '7': bt_save(t); break;
@@ -255,9 +323,9 @@ static void event(void *context, const lvt_event *e) {
         case 0x08: bt_move(t, 0, -1); break;
         case 0x09: bt_tab(t, 1, false); break;
         case 0x0a: case 0x0b: case 0x0c: case 0x84:
-          bt_index(t, false); if (t->modes & BT_NEWLINE) bt_active(t)->cursor.x = 0; break;
-        case 0x0d: bt_active(t)->cursor.x = 0; bt_active(t)->cursor.pending_wrap = false; break;
-        case 0x85: bt_index(t, false); bt_active(t)->cursor.x = 0; break;
+          bt_index(t, false); if (t->modes & BT_NEWLINE) bt_carriage_return(t); break;
+        case 0x0d: bt_carriage_return(t); break;
+        case 0x85: bt_index(t, false); bt_carriage_return(t); break;
         case 0x8d: bt_index(t, true); break;
         default: break;
       }
@@ -271,7 +339,7 @@ bterm *bterm_create(size_t columns, size_t rows, size_t history_limit, bterm_rep
   t->buffers[0].screen = lpage_create(columns, rows, history_limit);
   if (!t->buffers[0].screen) { free(t); return NULL; }
   t->columns = columns; t->rows = rows; t->reply = reply; t->reply_context = context;
-  t->bottom = rows - 1; t->modes = BT_AUTOWRAP | BT_CURSOR_VISIBLE | BT_GRAPHEME;
+  t->bottom = rows - 1; t->right = columns - 1; t->modes = BT_AUTOWRAP | BT_CURSOR_VISIBLE | BT_GRAPHEME;
   t->ignore_keypad_numlock = t->alt_prefix = true;
   t->focused = true;
   for (size_t x = 8; x < columns; x += 8) t->tabs[x] = true;
@@ -305,7 +373,7 @@ bool bterm_reset(bterm *t) {
     }
     lpage_damage_all(b->screen);
   }
-  t->active = 0; t->top = 0; t->bottom = t->rows - 1;
+  t->active = 0; t->top = 0; t->bottom = t->rows - 1; t->left = 0; t->right = t->columns - 1;
   t->modes = BT_AUTOWRAP | BT_CURSOR_VISIBLE | BT_GRAPHEME; t->last_printed = t->cursor_style = 0;
   t->mouse_mode = BM_NONE; t->mouse_format = BM_FORMAT_X10;
   t->mouse_motion.valid = false; t->mouse_cell_width = t->mouse_cell_height = 0;
@@ -317,7 +385,8 @@ bool bterm_reset(bterm *t) {
 }
 bterm_status bterm_state(const bterm *t) {
   const bt_cursor *c = &t->buffers[t->active].cursor;
-  return (bterm_status){ c->x, c->y, t->top, t->bottom, t->modes, t->cursor_style, t->active != 0, c->pending_wrap, t->pen, t->prompts };
+  return (bterm_status){ c->x, c->y, t->top, t->bottom, t->modes, t->cursor_style, t->active != 0, c->pending_wrap, t->pen, t->prompts,
+    t->left, t->right };
 }
 bool bterm_resize_guarded(bterm *t,size_t columns,size_t rows,bool (*check)(void *),void *context) {
   if (!t || !columns || !rows || columns>4096 || rows>4096) return false;
@@ -349,11 +418,12 @@ bool bterm_resize_guarded(bterm *t,size_t columns,size_t rows,bool (*check)(void
     memset(t->tabs,0,sizeof t->tabs);
     for (size_t x=8;x<columns;x+=8) t->tabs[x]=true;
   }
-  t->columns=columns; t->rows=rows; t->top=0; t->bottom=rows-1;
+  t->columns=columns; t->rows=rows; t->top=0; t->bottom=rows-1; t->left=0; t->right=columns-1;
   t->mouse_motion.valid=false; t->mouse_cell_width=t->mouse_cell_height=0;
   return true;
 }
 bool bterm_resize(bterm *t,size_t columns,size_t rows) { return bterm_resize_guarded(t,columns,rows,NULL,NULL); }
+void bterm_set_cell_size(bterm *t, uint32_t width, uint32_t height) { t->cell_width = width; t->cell_height = height; }
 const lpage_screen *bterm_screen(const bterm *t) { return t->buffers[t->active].screen; }
 const llink_value *bterm_link(const bterm *t, uint32_t id) { return lpage_link(bterm_screen(t), id); }
 const lpage_style *bterm_style(const bterm *t, uint32_t id) { return lstyle_get(lpage_styles(t->buffers[t->active].screen), id); }

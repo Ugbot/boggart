@@ -1,5 +1,5 @@
 -- Independent readers and one explicit, renewable input/resize controller.
-local uv=require 'uv';local json=require 'json';local Signals=require 'terminal.signals'
+local uv=require 'uv';local json=require 'json';local Signals=require 'terminal.signals';local SYNC=require('terminal').SYNC
 local M={};local Host={};Host.__index=Host
 local function fail(status,message)return nil,{status=status,message=message}end
 local function integer(n,low,high)return type(n)=='number' and n%1==0 and n>=low and n<=high end
@@ -16,7 +16,7 @@ function M.new(registry,opts)
   local host=setmetatable({registry=registry,readers={},count=0,bytes=0,
     clock=opts.clock or function()return uv.hrtime()/1e9 end,max_readers=opts.max_readers or 128,
     ttl=opts.ttl or 30,lease_ttl=opts.lease_ttl or 10,max_frame=opts.max_frame or 4*1024*1024,
-    max_bytes=opts.max_bytes or 32*1024*1024},Host)
+    max_bytes=opts.max_bytes or 32*1024*1024,sync_limit=opts.sync_limit or 1},Host)
   assert(integer(host.max_readers,1,4096) and host.ttl>0 and host.lease_ttl>0 and host.lease_ttl<=host.ttl
     and integer(host.max_frame,1,64*1024*1024) and integer(host.max_bytes,1,256*1024*1024),'invalid attachment limits')
   return host
@@ -49,9 +49,22 @@ local function stamp(host,entry,tail)
   local signals=host.registry:signals(entry)
   return json.encode{versions,state,process,input,signals.seq},versions,state,process,input,signals
 end
+-- DEC 2026 (BMUX-322): while the application is mid-frame, readers keep the
+-- last complete frame instead of a half-drawn one. A program that dies or
+-- forgets the reset must not freeze its readers, so the hold lapses after
+-- sync_limit seconds, as it does in other terminals. Returns the seconds the
+-- hold has left, or nil when frames may go out.
+function Host:holding(entry,state)
+  if state.modes&SYNC==0 then entry.sync_since=nil;return nil end
+  local now=self.clock();entry.sync_since=entry.sync_since or now
+  local left=entry.sync_since+self.sync_limit-now
+  return left>0 and left or nil
+end
 function Host:capture(reader,initial)
   local entry=reader.entry
   if not entry.term then return fail(409,'terminal grid is closed')end
+  -- A first attach still needs a picture; holding applies to what follows.
+  if not initial and self:holding(entry,entry.term:state())then return false end
   local signature,versions,state,process,input,signals=stamp(self,entry,reader.tail)
   -- Whether this reader holds the lease is part of what it has seen, so a
   -- takeover reaches the previous controller now, not at its next renewal.

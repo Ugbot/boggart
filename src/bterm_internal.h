@@ -24,13 +24,14 @@ struct bterm {
   lvt_parser parser;
   bt_buffer buffers[2];
   unsigned active;
-  size_t columns, rows, top, bottom;
+  size_t columns, rows, top, bottom, left, right;
   uint32_t modes, last_printed;
   unsigned cursor_style;
   bmouse_mode mouse_mode;
   bmouse_format mouse_format;
   bmouse_motion mouse_motion;
   uint32_t mouse_cell_width, mouse_cell_height;
+  uint32_t cell_width, cell_height; /* host-reported, for XTWINOPS */
   bool backarrow, ignore_keypad_numlock, alt_prefix, modify_other_keys_2;
   bool focused;
   lpage_style pen;
@@ -61,6 +62,9 @@ void bt_wipe_row(bterm *t, size_t row);
 void bt_scroll(bterm *t, size_t top, size_t bottom, int amount, bool history);
 void bt_edit(bterm *t, size_t count, bool insert);
 void bt_tab(bterm *t, size_t count, bool backward);
+void bt_carriage_return(bterm *t);
+/* True when DECSLRM margins are narrower than the screen. */
+static inline bool bt_side_margins(const bterm *t) { return t->left || t->right + 1 != t->columns; }
 void bt_reply(bterm *t, const char *bytes, size_t length);
 void bt_csi(bterm *t, const lvt_event *event);
 void bt_sgr(bterm *t, const lvt_event *event);

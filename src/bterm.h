@@ -12,7 +12,13 @@ enum {
   BT_AUTOWRAP = 1u << 0, BT_ORIGIN = 1u << 1, BT_CURSOR_VISIBLE = 1u << 2,
   BT_INSERT = 1u << 3, BT_NEWLINE = 1u << 4, BT_APP_CURSOR = 1u << 5,
   BT_APP_KEYPAD = 1u << 6, BT_BRACKETED_PASTE = 1u << 7, BT_FOCUS = 1u << 8,
-  BT_REVERSE_VIDEO = 1u << 9, BT_GRAPHEME = 1u << 10
+  BT_REVERSE_VIDEO = 1u << 9, BT_GRAPHEME = 1u << 10,
+  /* DEC 2026: the application is mid-frame. Renderers hold the last complete
+   * frame until it resets, bounded by their own timeout (the terminal keeps no
+   * clock). */
+  BT_SYNC = 1u << 11,
+  /* DEC 69 (DECLRMM): CSI Pl;Pr s sets left/right margins, not save cursor. */
+  BT_LR_MARGINS = 1u << 12
 };
 typedef struct {
   size_t x, y, top, bottom;
@@ -24,6 +30,8 @@ typedef struct {
    * it before sending a command and wait for it to grow, which row positions
    * cannot do once a full scrollback evicts or a 0-history screen scrolls. */
   uint64_t prompts;
+  /* Left/right margins (DECSLRM); 0 and columns-1 unless DECLRMM set them. */
+  size_t left, right;
 } bterm_status;
 typedef struct {
   bmouse_mode mouse_mode; bmouse_format mouse_format;
@@ -76,6 +84,10 @@ typedef struct { bosc_command command; size_t x, y; bool alternate; } bterm_even
  * re-enter the terminal. Delivery is optional and does not imply side effects. */
 typedef void (*bterm_event_sink)(void *context, const bterm_event *event);
 void bterm_set_event_sink(bterm *terminal, bterm_event_sink sink, void *context);
+/* Host pixel size of one cell, for XTWINOPS 14/16 reports. Zero (the
+ * default) leaves pixel queries unanswered rather than inventing a size.
+ * Host state: survives reset/RIS. */
+void bterm_set_cell_size(bterm *terminal, uint32_t width, uint32_t height);
 /* Host policy defaults to deny and survives reset/RIS. */
 void bterm_clipboard_policy(bterm *terminal, bool read, bool write);
 /* Respond to an allowed OSC 52 query. Denial/invalid text returns false without

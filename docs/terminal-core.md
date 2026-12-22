@@ -166,7 +166,21 @@ supports DECSET/DECRST and `CSI ? 2027 $ p` queries (1 = set, 2 = reset). RIS
 restores the default. Width effects can grow or shrink an existing cell. A wide
 glyph at the last column writes a spacer head before wrapping; a one-column
 terminal writes a blank. Disabled autowrap ignores a wide glyph that cannot fit.
-Resize/reflow remains BMUX-20. Character-set designation, soft reset,
+Resize/reflow remains BMUX-20.
+
+Mode 2026 (synchronized output) is tracked as `terminal.SYNC`; attachment
+readers, and so the cTUI and Studio, hold the last complete frame while it is
+set and release it on reset or after one second (`sync_limit`). `CSI ? Ps $ p`
+and `CSI Ps $ p` (DECRQM) answer every mode the terminal accepts with 1/2 and
+anything else with 0. DECLRMM (mode 69) enables DECSLRM (`CSI Pl ; Pr s`):
+printing wraps, CR returns, IND/RI/SU/SD/IL/DL scroll and ICH/DCH shift within
+the left/right margins, cursor movement stops at them from the inside, and
+origin mode is relative to them. A wrap at a side margin does not join rows.
+XTWINOPS answers size reports only: 18/19 in cells, 14/16 in pixels once the
+host has called `bterm_set_cell_size`. Window manipulation and the title report
+(21) are deliberately ignored, as are title push/pop (22/23).
+
+Character-set designation, soft reset,
 selective erasure, DCS/APC extensions and live PTY
 consumers are not yet implemented. The pinned Ghostty differential suite is
 BMUX-23. Keep BMUX-16 open until vim, htop, less and tmux rendering is verified

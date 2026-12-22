@@ -184,11 +184,85 @@ static void adversarial(void) {
   /* Returning through reset also releases history and non-default cell styles. */
   CHECK(bterm_reset(a) && bterm_reset(b)); equal_terminal(a, b);
   CHECK(lpage_usage(bterm_screen(a)).styles == 1);
+  /* The same noise inside side margins drives the cell-by-cell rectangle
+   * path through wide glyphs, graphemes, links and styles. */
+  static const char margins[] = "\033[?69h\033[3;9s";
+  CHECK(bterm_feed(a, (const uint8_t *)margins, sizeof margins - 1) && bterm_feed(a, bytes, sizeof bytes) && bterm_finish(a));
+  CHECK(bterm_feed(b, (const uint8_t *)margins, sizeof margins - 1));
+  for (size_t i = 0; i < sizeof bytes; i++) CHECK(bterm_feed(b, bytes + i, 1));
+  CHECK(bterm_finish(b)); equal_terminal(a, b);
   bterm_destroy(a); bterm_destroy(b);
+}
+static void expect_replies(replies *r, const char *expected) {
+  if (r->length != strlen(expected) || memcmp(r->bytes, expected, r->length)) {
+    fprintf(stderr, "replies: wanted '%s', got '%.*s'\n", expected + 1, (int)r->length - 1, r->bytes + 1);
+    exit(1);
+  }
+  r->length = 0;
+}
+/* BMUX-322: DEC 2026, general DECRQM and XTWINOPS reports. */
+static void reports(void) {
+  replies r = {0}; bterm *t = bterm_create(10, 5, 0, reply, &r); CHECK(t);
+  feed(t, "\033[?2026$p\033[?2026h\033[?2026$p\033[?1049$p\033[4$p\033[4h\033[4$p\033[?9999$p\033[?2027$p\033[?1006h\033[?1006$p");
+  expect_replies(&r, "\033[?2026;2$y\033[?2026;1$y\033[?1049;2$y\033[4;2$y\033[4;1$y\033[?9999;0$y\033[?2027;1$y\033[?1006;1$y");
+  CHECK(bterm_state(t).modes & BT_SYNC);
+  feed(t, "\033[?2026l"); CHECK(!(bterm_state(t).modes & BT_SYNC));
+  feed(t, "\033[?2026h\033c"); CHECK(!(bterm_state(t).modes & BT_SYNC)); /* RIS ends a frame */
+  feed(t, "\033[18t\033[19t\033[14t\033[16t\033[21t\033[22;0t\033[23;0t");
+  expect_replies(&r, "\033[8;5;10t\033[9;5;10t"); /* no pixel size yet, no title report */
+  bterm_set_cell_size(t, 8, 16); feed(t, "\033[14t\033[16t");
+  expect_replies(&r, "\033[4;80;80t\033[6;16;8t");
+  bterm_destroy(t);
+}
+/* BMUX-322: DECLRMM/DECSLRM. Expected grids follow xterm and the pinned
+ * Ghostty Terminal tests (scrollUp/insertLines/insertBlanks with left/right
+ * scroll regions). */
+static void side_margins(void) {
+  replies r = {0}; bterm *t = bterm_create(10, 5, 0, reply, &r); CHECK(t);
+  feed(t, "\033[2;4sX"); CHECK(bterm_state(t).left == 0 && bterm_state(t).right == 9);
+  feed(t, "\033[H\033[2;4s"); row_text(t, 0, "X         "); /* without 69, params make CSI s a no-op */
+  feed(t, "ABC123\r\nDEF456\r\nGHI789\033[?69h\033[2;4s");
+  CHECK(bterm_state(t).left == 1 && bterm_state(t).right == 3 && bterm_state(t).x == 0 && bterm_state(t).y == 0);
+  feed(t, "\033[2;2H\033[S");
+  row_text(t, 0, "AEF423    "); row_text(t, 1, "DHI756    "); row_text(t, 2, "G   89    ");
+  feed(t, "\033[?69l"); CHECK(bterm_state(t).left == 0 && bterm_state(t).right == 9);
+
+  CHECK(bterm_reset(t));
+  feed(t, "\033[?69h\033[3;5s\033[1;3HABCDE");
+  row_text(t, 0, "  ABC     "); row_text(t, 1, "  DE      ");
+  CHECK(!lpage_visible(bterm_screen(t), 0)->wrapped); /* a margin wrap does not join rows */
+  feed(t, "\r"); CHECK(bterm_state(t).x == 2);
+  feed(t, "\033[2;1H\r"); CHECK(bterm_state(t).x == 0); /* left of the margin: column 0 */
+  feed(t, "\033[2;9H\033[9D"); CHECK(bterm_state(t).x == 2); /* CUB stops at the left margin from its right */
+  feed(t, "\033[9C"); CHECK(bterm_state(t).x == 4);
+  feed(t, "\033[2;9H\033[9C"); CHECK(bterm_state(t).x == 9); /* CUF beyond the right margin: screen edge */
+  feed(t, "\033[?6h\033[1;1H\033[6n\033[1;9H"); expect_replies(&r, "\033[1;1R");
+  CHECK(bterm_state(t).x == 4 && bterm_state(t).y == 0); /* origin CUP clamps to the margin */
+
+  CHECK(bterm_reset(t));
+  feed(t, "0123456789\033[?69h\033[3;6s\033[1;4H\033[2@"); row_text(t, 0, "012  36789");
+  feed(t, "\033[1P"); row_text(t, 0, "012 3 6789");
+  feed(t, "\033[1;8H\033[@"); row_text(t, 0, "012 3 6789"); /* outside the margins */
+
+  CHECK(bterm_reset(t));
+  feed(t, "AAAAAAAAAA\r\nBBBBBBBBBB\r\nCCCCCCCCCC\033[?69h\033[2;4s\033[1;3H\033[L");
+  row_text(t, 0, "A   AAAAAA"); row_text(t, 1, "BAAABBBBBB"); row_text(t, 2, "CBBBCCCCCC"); row_text(t, 3, " CCC      ");
+  CHECK(bterm_state(t).x == 1);
+  feed(t, "\033[M"); row_text(t, 0, "AAAAAAAAAA"); row_text(t, 3, "          ");
+  feed(t, "\033[5;3H\n"); row_text(t, 0, "ABBBAAAAAA"); /* IND at the bottom scrolls only the margins */
+  CHECK(bterm_state(t).y == 4);
+  feed(t, "\033[5;8H\n"); row_text(t, 0, "ABBBAAAAAA"); CHECK(bterm_state(t).y == 4);
+
+  /* A wide glyph that would straddle the right margin wraps inside it. */
+  CHECK(bterm_reset(t));
+  feed(t, "\033[?69h\033[2;4s\033[1;4H\xe4\xb8\x80");
+  CHECK(bterm_state(t).y == 1 && lpage_get(bterm_screen(t), 1, 1)->width == 2);
+  bterm_destroy(t);
 }
 int main(void) {
   CHECK(!bterm_create(0, 3, 0, NULL, NULL));
   basic(); regions(); styles_and_saves(); alternate_and_replies(); tabs(); fragmentation(); adversarial();
+  reports(); side_margins();
   bterm *tiny = bterm_create(1, 1, 1, NULL, NULL); CHECK(tiny);
   feed(tiny, "abc\033[999S\033[999T\033[0;0H\033[0mX"); CHECK(bterm_state(tiny).x == 0);
   CHECK(lpage_history_count(bterm_screen(tiny)) == 1); bterm_destroy(tiny);

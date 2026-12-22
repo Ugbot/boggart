@@ -20,7 +20,9 @@ check(t:width('👩‍💻')==4,'native text width follows current legacy mode')
 head,used=t:take('👩‍💻X',2)
 check(head=='👩‍' and used==2,'legacy prefix follows scalar cells and zero-width suffixes')
 t:feed("\27[?2027:1$p\27[?2027;1$p\27[2027$p\27[?9999$p")
-check(t:replies() == "", "unsupported and malformed queries are ignored")
+-- Malformed queries are ignored; an unknown mode is answered "not recognised"
+-- (0), as xterm does, so applications can probe (BMUX-322).
+check(t:replies() == "\27[2027;0$y\27[?9999;0$y", "malformed queries ignored, unknown modes report 0")
 t:reset();t:feed("e" .. ("́"):rep(10000))
 check(t:row(1).cells[1].text == "e" .. ("́"):rep(64) and t:state().col == 2, "snapshot preserves the bounded cluster")
 t:reset();t:feed("\27]8;id=unicode;https://example.com\aé👩‍💻\27]8;;\a\r\nnext\r\n")

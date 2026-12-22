@@ -89,6 +89,7 @@ static void state(lua_State *L, bterm_status s) {
   lua_createtable(L, 0, 10);
   integer(L, "row", (lua_Integer)s.y + 1); integer(L, "col", (lua_Integer)s.x + 1);
   integer(L, "top", (lua_Integer)s.top + 1); integer(L, "bottom", (lua_Integer)s.bottom + 1);
+  integer(L, "left", (lua_Integer)s.left + 1); integer(L, "right", (lua_Integer)s.right + 1);
   integer(L, "modes", s.modes); integer(L, "cursor_style", s.cursor_style);
   boolean(L, "alternate", s.alternate); boolean(L, "pending_wrap", s.pending_wrap);
   integer(L, "prompts", (lua_Integer)s.prompts);
@@ -792,6 +793,7 @@ int luaopen_boggart_terminal(lua_State *L) {
   integer(L,"UNDERLINE_MASK",LP_UNDERLINE_MASK); integer(L,"UNDERLINE_SHIFT",LP_UNDERLINE_SHIFT);
   integer(L, "GRAPHEME", BT_GRAPHEME); integer(L, "AUTOWRAP", BT_AUTOWRAP); integer(L, "ORIGIN", BT_ORIGIN); integer(L, "CURSOR_VISIBLE", BT_CURSOR_VISIBLE);
   integer(L, "BRACKETED_PASTE", BT_BRACKETED_PASTE); integer(L, "FOCUS", BT_FOCUS);
+  integer(L, "SYNC", BT_SYNC); integer(L, "LR_MARGINS", BT_LR_MARGINS);
   integer(L, "SHIFT", BI_SHIFT); integer(L, "ALT", BI_ALT); integer(L, "CTRL", BI_CTRL);
   integer(L, "SUPER", BI_SUPER); integer(L, "HYPER", BI_HYPER); integer(L, "META", BI_META);
   integer(L, "CAPS_LOCK", BI_CAPS_LOCK); integer(L, "NUM_LOCK", BI_NUM_LOCK);
