@@ -1505,6 +1505,7 @@ list(APPEND BOGGART_LUA_SUITES control)
 # control_integrations: /health and /integrations report MCP, station and
 # tracker status without env/header/token values (BPROJ-15)
 list(APPEND BOGGART_LUA_SUITES control_integrations)
+list(APPEND BOGGART_LUA_SUITES serve_lifecycle)
 list(APPEND BOGGART_LUA_SUITES triggers)
 list(APPEND BOGGART_LUA_SUITES structured)
 list(APPEND BOGGART_LUA_SUITES route)

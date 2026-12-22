@@ -152,6 +152,12 @@ M.EVENTS = {
   ["file:edit"]        = "{ path, bytes }  the edit tool replaced a span; bytes = the new file size",
   ["swarm:actor_started"] = "{ id }  an actor joined the scheduler (id = its thread/session id)",
   ["swarm:actor_stopped"] = "{ id, reason }  reason = done | crashed | killed",
+  ["serve:starting"]   = "{ control, server, url }  the control plane is listening but answers nothing yet: add routes/mounts here (live objects, in-process only)",
+  ["serve:started"]    = "{ url, authenticated }  the control plane answers requests",
+  ["serve:stopping"]   = "{ url }  stop began: new requests are refused, routes and streams still exist",
+  ["serve:stopped"]    = "{}  the listener is closed",
+  ["serve:revoked"]    = "{ binding }  the control client's authority was revoked (once per serving session)",
+  ["tui:idle"]         = "{}  the TUI is between turns, about to wait for input; never while a turn runs. Handlers must not block",
   ["notify"]           = "{ msg, level }  something wants a human to see it (see events.notify)",
 }
 

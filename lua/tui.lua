@@ -926,6 +926,17 @@ end
 
 -- run() -> true if the cTUI ran, false if there is no terminal for it. Restores
 -- the terminal on every exit path, including an error mid-frame.
+-- tui:idle: the TUI is between turns and about to sleep for input. It is the
+-- one moment an extension may touch shared state (reload a file, swap a
+-- route) without racing a turn, so it is withheld while any foreground actor
+-- runs -- the bridge or a parked prompt can reach this loop mid-turn.
+-- Handlers must not block: the prompt is waiting on them.
+function M.idle_point()
+  if bog.sched and bog.sched.count_foreground and bog.sched.count_foreground() > 0 then return false end
+  bog.events.emit("tui:idle", {})
+  return true
+end
+
 function M.run()
   if not (tc and tc.init and tc.init()) then return false end
 
@@ -1177,6 +1188,7 @@ function M.run()
           gate.sync(st);draw(st)
         end
       end
+      M.idle_point()
       uv.run("once") -- sleep until a keypress (or leftover loop handle) wakes us
     end
   end)

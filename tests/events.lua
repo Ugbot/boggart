@@ -817,6 +817,26 @@ do
 end
 
 -- ==========================================================================
+-- serve:* and tui:idle: the control plane's lifecycle and the TUI safe point
+-- (BBONE-64); tests/serve_lifecycle.lua checks their order and payloads
+-- ==========================================================================
+do
+  local S = require("control")
+  local srv = S.start{ host = "127.0.0.1", port = 0 }
+  ok(srv ~= nil, "the control plane starts for the lifecycle events")
+  S.revoke()
+  S.stop()
+  local sched_was = bog.sched
+  bog.sched = bog.sched or require("sched")
+  require("tui").idle_point()
+  bog.sched = sched_was
+  for _, name in ipairs({ "serve:starting", "serve:started", "serve:revoked", "serve:stopping",
+      "serve:stopped", "tui:idle" }) do
+    ok(seen[name], name .. " was emitted")
+  end
+end
+
+-- ==========================================================================
 -- Coverage: everything events.EVENTS documents was emitted for real above
 -- ==========================================================================
 do
@@ -829,7 +849,7 @@ do
   end
   ok(#missing == 0, "every documented event is emitted by a real code path"
     .. (#missing > 0 and (" -- never saw: " .. table.concat(missing, ", ")) or ""))
-  eq(#names, 29, "the documented event list is the one this suite drove")
+  eq(#names, 35, "the documented event list is the one this suite drove")
 end
 
 -- ---- the fabric bridge (events -> src/lbus.c `bus`) ------------------------

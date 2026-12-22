@@ -788,6 +788,13 @@ function M.start(opts)
     end,
   }
   if not srv then M.starting=false;return nil, why end
+  local url = opts.socket and 'http://localhost' or string.format("http://%s:%d", host, srv:port())
+  M.revoked, M.served_url = nil, url
+  -- Before any request is answered (the handler still refuses with 503 while
+  -- M.starting is set), so an extension can add its routes or mounts and know
+  -- they exist for the first request. The payload carries live objects, not
+  -- data: it is for in-process handlers, and the SSE bridge is not up yet.
+  bog.events.emit("serve:starting", { control = M, server = srv, url = url })
   M.terminals=terminals
   M.layout=require('bmux.server').new(terminals,srv)
   M.server, client_token = srv, token
@@ -829,7 +836,6 @@ function M.start(opts)
       end
     end
   end
-  local url = opts.socket and 'http://localhost' or string.format("http://%s:%d", host, srv:port())
   -- Pane context for server terminals (BMUX-179): `boggart ctl` and
   -- `boggart thread` work inside a serve pane. Optional: a host that cannot
   -- make its private socket still serves terminals, just without ctl.
@@ -847,7 +853,11 @@ end
 
 function M.stop()
   if not M.server then return false end
+  -- While routes, the bridge and the token still exist: a handler can flush
+  -- what it holds, and SSE clients see the server going rather than a dropped
+  -- stream. New requests are already refused (M.stopping).
   M.stopping=true
+  bog.events.emit("serve:stopping", { url = M.served_url })
   remove_bridge()
   pcall(require("threadapi").stop)
   pcall(require("fleetops").shutdown)
@@ -862,7 +872,7 @@ function M.stop()
   M.layout=nil
   M.server:stop()
   M.server, client_token, client_context = nil, nil, nil
-  M.stopping=false
+  M.stopping, M.served_url = false, nil
   bog.events.emit("serve:stopped", {})
   return true
 end
@@ -870,6 +880,12 @@ end
 function M.revoke()
   if client_binding then deferred.revoke(client_binding)end
   if M.server then M.server:close_streams()end
+  -- Once per serving session: revoke is idempotent and callers repeat it, but
+  -- a subscriber tearing down client state should do that once.
+  if not M.revoked then
+    M.revoked = true
+    bog.events.emit("serve:revoked", { binding = client_binding })
+  end
 end
 
 -- Trusted host-only retrieval; never exposed by routes or event payloads.

@@ -470,6 +470,9 @@ Patterns are **globs, not Lua patterns**: `*` is the only metacharacter
 | `graph:compacted` / `graph:expand` / `graph:recall` / `graph:note` | graph memory; see [docs/graph-memory.md](docs/graph-memory.md) |
 | `file:write` / `file:edit` | `{ path, bytes, lines }` |
 | `swarm:actor_started` / `swarm:actor_stopped` | `{ id }` / `{ id, reason }` |
+| `serve:starting` / `serve:started` | `{ control, server, url }` / `{ url, authenticated }` |
+| `serve:stopping` / `serve:stopped` / `serve:revoked` | `{ url }` / `{}` / `{ binding }` |
+| `tui:idle` | `{}` — the TUI is between turns, about to wait for input |
 | `notify` | `{ msg, level }` |
 
 Payloads carry identifiers and sizes, never transcripts or file contents: an
