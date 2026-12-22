@@ -12,7 +12,9 @@
 #                                                     is expected to be killed)
 #   {"status": 400, "message": "..."}                 an error reply: that HTTP
 #                                                     status, an Anthropic-shaped
-#                                                     error body
+#                                                     error body; with
+#                                                     "retry_after": "2" it also
+#                                                     sends that Retry-After header
 #   {"await_spawned": {"id": "...", "timeout_s": 2}}  a call to the `await` tool
 #                                                     with ids = every agent id a
 #                                                     spawn result in this request
@@ -161,6 +163,8 @@ class H(http.server.BaseHTTPRequestHandler):
                 "message": step.get("message", "scripted error")}}).encode()
             self.send_response(int(step["status"]))
             self.send_header("Content-Type", "application/json")
+            if step.get("retry_after") is not None:
+                self.send_header("Retry-After", str(step["retry_after"]))
             self.send_header("Content-Length", str(len(err)))
             self.end_headers()
             self.wfile.write(err)

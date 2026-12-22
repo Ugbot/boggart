@@ -36,7 +36,8 @@ local M = {}
 
 local json = require("json")
 
-M.RETRY = { attempts = 5, base_ms = 500, max_ms = 8000 }
+-- retry_after_max_ms caps how long a server's Retry-After may hold a retry.
+M.RETRY = { attempts = 5, base_ms = 500, max_ms = 8000, retry_after_max_ms = 60000 }
 M.DEFAULT_MODEL = typesafe and typesafe.DEFAULT_MODEL or "jev-latest"
 M.TIMEOUT = 60
 
@@ -121,13 +122,17 @@ local function backoff_wait(ms)
   pcall(uv.close, t)
 end
 
-local function retry_delay(attempt)
+-- A retry sooner than the server's Retry-After only earns another 429, so the
+-- wait is the larger of the backoff and that ask (capped), as in lua/api.lua.
+local function retry_delay(attempt, retry_after)
   local ms = math.min(M.RETRY.max_ms, M.RETRY.base_ms * (2 ^ (attempt - 1)))
-  return math.floor(ms * (0.75 + math.random() * 0.5))
+  ms = math.floor(ms * (0.75 + math.random() * 0.5))
+  if type(retry_after) == "number" and retry_after > 0 then
+    ms = math.max(ms, math.min(M.RETRY.retry_after_max_ms, math.floor(retry_after * 1000)))
+  end
+  return ms
 end
 
--- lhttp.c does not expose response headers, so Retry-After is not honoured;
--- the backoff is the API's documented remedy for 429/529 regardless.
 local function retryable(status)
   return status == 429 or status == 529 or status == 502 or status == 503
 end
@@ -142,9 +147,10 @@ local function request(method, url, body, timeout)
   })
   if not okb then return nil, err("transport", tostring(req)) end
   local status, raw = wait(req)
+  local info = req.info and req:info() or nil
   req:close()
   if not status then return nil, err("transport", tostring(raw)) end
-  return status, raw
+  return status, raw, info and info.retry_after or nil
 end
 
 -- ---- the call ---------------------------------------------------------------
@@ -164,9 +170,10 @@ function M.ask(spec)
   if not body then return nil, e end
   M.ensure_provider()
 
-  local last
+  local last, retry_after
   for attempt = 1, M.RETRY.attempts do
-    local status, raw = request("POST", typesafe.endpoint(), body, spec.timeout)
+    local status, raw
+    status, raw, retry_after = request("POST", typesafe.endpoint(), body, spec.timeout)
     if not status then
       last = raw -- a transport error; retry
     else
@@ -176,7 +183,7 @@ function M.ask(spec)
       if not retryable(status) then return nil, last end
     end
     if attempt == M.RETRY.attempts then break end
-    local delay = retry_delay(attempt)
+    local delay = retry_delay(attempt, retry_after)
     log(string.format("typesafe: %s -- retrying in %dms (%d/%d)",
       tostring(last), delay, attempt, M.RETRY.attempts - 1))
     backoff_wait(delay)

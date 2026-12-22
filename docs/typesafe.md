@@ -94,8 +94,10 @@ The C module, when you want the pieces:
 policy vocabulary: `auth | validation | rate_limit | overloaded | http |
 parse | transport`. `ask` retries `rate_limit`, `overloaded` (and 502/503)
 and transport failures with jittered exponential backoff that *yields* under
-the scheduler, so a rate-limited judge stalls nobody else. `Retry-After` is
-not honoured: `src/lhttp.c` does not surface response headers.
+the scheduler, so a rate-limited judge stalls nobody else. A `Retry-After`
+header (read through `req:info().retry_after`, `src/lhttp.c`) stretches the
+wait to at least what the server asked, capped at 60 s; the model wires in
+`lua/api.lua` follow the same rule.
 
 ## Keys
 

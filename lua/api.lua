@@ -230,8 +230,10 @@ M.classify_status = classify_status
 M.transport_error = transport_error
 
 -- Retry policy. Deliberately short and few: a coding agent waiting two minutes
--- on a wedged endpoint is worse than being told promptly.
-M.RETRY = { attempts = 4, base_ms = 500, max_ms = 8000 }
+-- on a wedged endpoint is worse than being told promptly. retry_after_max_ms
+-- caps how long a server's Retry-After can hold us: a provider asking for an
+-- hour is better reported than obeyed.
+M.RETRY = { attempts = 4, base_ms = 500, max_ms = 8000, retry_after_max_ms = 60000 }
 
 -- Wait without stalling everyone else. On the sync path a plain sleep is
 -- correct. Under the scheduler we arm a uv timer and yield "proc" until it
@@ -246,11 +248,19 @@ local function backoff_wait(ms, async)
   pcall(uv.close, t)
 end
 
-local function retry_delay(attempt)
+-- `retry_after` is the server's Retry-After in seconds, if it sent one. Retrying
+-- sooner than a 429/529 asked only earns another 429, so the wait is the larger
+-- of our backoff and the server's ask, capped by RETRY.retry_after_max_ms.
+local function retry_delay(attempt, retry_after)
   local ms = math.min(M.RETRY.max_ms, M.RETRY.base_ms * (2 ^ (attempt - 1)))
   -- Jitter so several swarm agents rate-limited at once do not retry in lockstep.
-  return math.floor(ms * (0.75 + math.random() * 0.5))
+  ms = math.floor(ms * (0.75 + math.random() * 0.5))
+  if type(retry_after) == "number" and retry_after > 0 then
+    ms = math.max(ms, math.min(M.RETRY.retry_after_max_ms, math.floor(retry_after * 1000)))
+  end
+  return ms
 end
+M._retry_delay = retry_delay
 
 -- The content-type/version pair a wire wants. No credential: that is attached
 -- in C (see boggart_auth_header_for), and the key never enters this state.
@@ -1355,11 +1365,14 @@ local function stream_async_once(body, on_text, w, on_think, rt)
     if st == "done" then status = extra; break
     elseif st == "error" then err = extra; break end
   end
+  -- Read before close: the handle's response metadata goes with it.
+  local info = req.info and req:info() or nil
+  local retry_after = info and info.retry_after or nil
   req:close()
   dec.feed("\n")
   local msg, stop, serr = dec.finish()
   flush_text(); flush_think()
-  return msg, stop, serr, status, err, table.concat(raw)
+  return msg, stop, serr, status, err, table.concat(raw), retry_after
 end
 
 -- Same policy as the sync path. The backoff yields rather than sleeping, so a
@@ -1375,7 +1388,7 @@ local function stream_async(body_tbl, on_text, on_think, rt)
   local tbl = M._body_for_wire(w, body_tbl, rt)
   local body = util.to_valid_utf8(json.encode(tbl))
   for attempt = 1, M.RETRY.attempts do
-    local msg, stop, serr, status, terr, raw = stream_async_once(body, on_text, w, on_think, rt)
+    local msg, stop, serr, status, terr, raw, retry_after = stream_async_once(body, on_text, w, on_think, rt)
     if status == 200 and not serr then return msg, stop end
     if status == 401 or status == 403 then cached_headers = nil end
 
@@ -1387,7 +1400,7 @@ local function stream_async(body_tbl, on_text, on_think, rt)
     if not opts.retryable or attempt == M.RETRY.attempts then
       fail(kind, message, opts)
     end
-    local delay = retry_delay(attempt)
+    local delay = retry_delay(attempt, retry_after)
     bog.log(string.format("%s -- retrying in %dms (%d/%d)",
       message, delay, attempt, M.RETRY.attempts - 1))
     backoff_wait(delay, true)

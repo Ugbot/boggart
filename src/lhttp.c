@@ -234,7 +234,11 @@ static int l_http_request(lua_State *L) {
  *   req:take()              -> new bytes since last take ("" if none)
  *   req:status()            -> "running" | "done", status_code | "error", msg
  *   req:info()              -> { content_type, redirect_url, primary_ip,
- *                                truncated, bytes } (before close)
+ *                                truncated, bytes, retry_after } (before close)
+ *                              retry_after: seconds the server's Retry-After
+ *                              header asked for (delta or HTTP-date), absent
+ *                              when it sent none. Rate-limited callers wait at
+ *                              least that long instead of guessing.
  *   req:close()             (idempotent; also runs on __gc)
  *
  * Two options exist for fetching URLs a model chose (lua/web.lua):
@@ -724,7 +728,7 @@ static int l_req_status(lua_State *L) {
 
 static int l_req_info(lua_State *L) {
   httpreq *r = (httpreq *)luaL_checkudata(L, 1, API_TYPE_REQ);
-  lua_createtable(L, 0, 5);
+  lua_createtable(L, 0, 6);
   if (r->easy) {
     char *s = NULL;
     if (curl_easy_getinfo(r->easy, CURLINFO_CONTENT_TYPE, &s) == CURLE_OK && s) {
@@ -737,6 +741,12 @@ static int l_req_info(lua_State *L) {
     s = NULL;
     if (curl_easy_getinfo(r->easy, CURLINFO_PRIMARY_IP, &s) == CURLE_OK && s && *s) {
       lua_pushstring(L, s); lua_setfield(L, -2, "primary_ip");
+    }
+    /* curl parses Retry-After itself, both the delta-seconds and the
+     * HTTP-date form, so no header callback is needed to read it. */
+    curl_off_t ra = 0;
+    if (curl_easy_getinfo(r->easy, CURLINFO_RETRY_AFTER, &ra) == CURLE_OK && ra > 0) {
+      lua_pushinteger(L, (lua_Integer)ra); lua_setfield(L, -2, "retry_after");
     }
   }
   lua_pushboolean(L, r->truncated); lua_setfield(L, -2, "truncated");

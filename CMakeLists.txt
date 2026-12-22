@@ -1574,6 +1574,7 @@ list(APPEND BOGGART_LUA_SUITES web)
 # per-session override, proxy variables ignored, optional run header
 list(APPEND BOGGART_LUA_SUITES egress)
 list(APPEND BOGGART_LUA_SUITES stream_timeouts)
+list(APPEND BOGGART_LUA_SUITES retry_after)
 list(APPEND BOGGART_LUA_SUITES json_c)
 list(APPEND BOGGART_LUA_SUITES store_save)
 list(APPEND BOGGART_LUA_SUITES hash_c)
@@ -2444,7 +2445,7 @@ boggart_finish_lua_suites(
   TESTS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/tests
   HELPERS ${CMAKE_CURRENT_SOURCE_DIR}/tests/HELPERS.txt
   LIVE provider_claude_loader testrun_adapter_pytest
-  GATE bench_control_unix proc stream_timeouts
+  GATE bench_control_unix proc stream_timeouts retry_after
   SLOW testrun_exec_slow)
 # testrun_exec_slow waits out a real 60 s timeout and a 125 s suite (BTEST-5).
 set_tests_properties(testrun_exec_slow PROPERTIES TIMEOUT 400)
