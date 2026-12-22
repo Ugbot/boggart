@@ -91,6 +91,27 @@ check(not T.run('followups','named','after-forget'),'a forgotten binding admits 
 check(not json.decode(kv['workflow.bindings']).followups,'and is not rebound at the next start')
 check(select(2,W.forget('followups')).code=='binding_missing','forgetting twice says so')
 
+-- missed runs: a declared binding keeps its policy. Ten intervals late, `once`
+-- coalesces them into one occurrence (the first missed one); `skip` drops them
+-- and moves on, and both resume on the original phase.
+do
+ local now=1800000000
+ local queue={}
+ T.workflows=require('workflow_triggers').open{db=db,now=function()return now end,enqueue=function(job)queue[#queue+1]=job end}
+ assert(W.declare{id='late-once',workflow='followup',project='bind-bench',schedule={every=60},timezone='UTC',misfire='once',
+  overlap=2,context={call_1_args={recipient='late'}},authority_binding='client:wide'})
+ assert(W.declare{id='late-skip',workflow='followup',project='bind-bench',schedule={every=60},timezone='UTC',misfire='skip',
+  overlap=2,context={call_1_args={recipient='late'}},authority_binding='client:wide'})
+ local first=T.workflows:status('late-once').next_at
+ now=first+600
+ check(T.workflows:tick(now)==1 and #queue==1,'ten missed intervals: once queues one occurrence, skip none')
+ check(T.workflows:status('late-once').next_at==first+660 and T.workflows:status('late-skip').next_at==first+660,
+  'both resume on the original phase')
+ now=first+660
+ check(T.workflows:tick(now)==2,'an on-time occasion fires under either policy')
+ assert(W.forget('late-once'));assert(W.forget('late-skip'))
+end
+
 -- the control routes are there and refuse before serve binds a client
 local S=require('control')
 local function route(method,p)
