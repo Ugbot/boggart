@@ -11,12 +11,19 @@
 --   4. push: a version bo wrote reaches the hub and ana sees it as bo's; a
 --      version claiming to be ana's, or written into a team bo is not in, is
 --      rejected; a version that came from the hub is not pushed back;
+--   4b. team secrets (BTEAM-75): the hub holds one secret for eng and one for
+--      ops; bo's sync delivers the eng one, sealed to bo's box key, into bo's
+--      own store, where bo's MCP server gets it; the ops one never leaves the
+--      hub; no file on bo's machine holds the value; a secret the hub stops
+--      delivering is removed from bo's machine on the next sync;
 --   5. revocation: once bo's key is removed, sync fails;
 --   6. session shares: the owner shares a session; the follow link attaches a
 --      follower (scope "follow") that reads that share's events from its
 --      cursor and nothing else; new messages arrive on the next poll from the
 --      kept cursor; a share "from now" starts at the current end; a revoked
---      share stops its follower; an invitation works once.
+--      share stops its follower; an invitation works once; a follower that
+--      asks to wait is held until the next message is saved, or until its
+--      wait runs out, and `team follow` without --once waits on the hub.
 if package.config:sub(1, 1) == "\\" then return 0 end
 local bin = os.getenv("BOGGART_TEST_BIN")
 if not bin or bin == "" then io.write("teamhub: skipped (needs BOGGART_TEST_BIN)\n"); os.exit(77) end
@@ -173,6 +180,75 @@ c, res = http(bokey, "GET", "/team/artifacts?since=" .. mark)
 ck(c == 200 and type(res) == "table" and #res.versions == 1 and res.versions[1].art.body.instructions == "read three times",
   "a new version is after it")
 
+-- ---- 4b. team secrets (BTEAM-75) -------------------------------------------------------
+local TS = require("teamsecrets")
+if TS.can_travel() then
+  local VALUE = "tok-eng-" .. string.format("%08x%08x", math.random(0, 0x7fffffff), os.time())
+  local OPSV = "tok-ops-" .. string.format("%08x", math.random(0, 0x7fffffff))
+  assert(TS.set("ENG_TOKEN", "eng", VALUE))
+  assert(TS.set("OPS_TOKEN", "ops", OPSV))
+  out, code = member("bo", "human:bo", "sync --json")
+  r = select(2, pcall(json.decode, out))
+  local sec = type(r) == "table" and r.secrets or {}
+  eq(code, 0, "bo syncs with team secrets on the hub: " .. out)
+  eq(type(sec.names) == "table" and table.concat(sec.names, ","), "ENG_TOKEN", "only the eng secret is delivered")
+  ck(not out:find(VALUE, 1, true) and not out:find(OPSV, 1, true), "no value in what sync says")
+  -- the wire: a blob for bo's key, and nothing for a team bo is not in
+  local fake = select(1, TS.box_key("human:nobody"))
+  c, res = http(bokey, "POST", "/team/secrets", { box_key = fake })
+  ck(c == 200 and type(res) == "table" and #res.secrets == 1 and res.secrets[1].name == "ENG_TOKEN",
+    "the route seals only what bo's teams may use")
+  local wire = json.encode(res)
+  ck(not wire:find(VALUE, 1, true), "the value is not on the wire")
+  -- bo's machine: the secret reaches bo's MCP server, from bo's own store
+  local probe = base .. "/probe.lua"
+  local envout = base .. "/bo-env.out"
+  local pf = io.open(probe, "w")
+  pf:write(string.format([[
+local out = %q
+print("has_eng=" .. tostring(auth.has_team_secret("ENG_TOKEN")))
+print("has_ops=" .. tostring(auth.has_team_secret("OPS_TOKEN")))
+local names, err = bog.mcphost.add{ name = "bo_srv", command = "python3",
+  args = { "tests/mock_mcp.py", "--env-out", "TOK=" .. out }, env = { TOK = "${ENG_TOKEN}" } }
+print("added=" .. tostring(names ~= nil) .. " " .. tostring(err))
+bog.mcphost.drop("bo_srv")
+os.exit(0)
+]], envout))
+  pf:close()
+  local function probe_bo()
+    os.remove(envout)
+    local pr = proc.run(string.format("env -u BOGGART_SERVE_TOKEN BOGGART_HOME=%s BOGGART_TEAM_DIR=%s "
+      .. "BOGGART_PRINCIPAL=human:bo %s --eval %s 2>&1", shq(base .. "/bo"), shq(base .. "/bo-team"), shq(bin),
+      shq(probe)), 60)
+    return pr.out or "", require("util").read_file(envout)
+  end
+  local pout, got = probe_bo()
+  ck(pout:find("has_eng=true", 1, true) and pout:find("has_ops=false", 1, true), "bo's store holds eng's secret, not ops': " .. pout)
+  ck(got == VALUE, "bo's MCP server gets the token delivered by the hub (" .. tostring(pout) .. ")")
+  os.remove(envout)
+  local function scan(dir, needle, hits)
+    for _, name in ipairs(sys.listdir(dir) or {}) do
+      local p = dir .. "/" .. name
+      local kind = sys.stat(p)
+      if kind == "dir" then scan(p, needle, hits)
+      elseif kind == "file" and (require("util").read_file(p) or ""):find(needle, 1, true) then hits[#hits + 1] = p end
+    end
+    return hits
+  end
+  local hits = scan(base .. "/bo", VALUE, scan(base .. "/bo-team", VALUE, {}))
+  eq(#hits, 0, "no file on bo's machine holds the value in the clear" .. (hits[1] and (": " .. hits[1]) or ""))
+  -- the hub stops delivering it: the next sync removes it from bo's machine
+  assert(TS.remove("ENG_TOKEN"))
+  out, code = member("bo", "human:bo", "sync --json")
+  r = select(2, pcall(json.decode, out))
+  eq(type(r) == "table" and r.secrets and #r.secrets.names, 0, "nothing delivered now: " .. out)
+  pout = probe_bo()
+  ck(pout:find("has_eng=false", 1, true), "and bo's machine no longer holds it: " .. pout)
+  TS.remove("OPS_TOKEN")
+else
+  io.write("teamhub: team secrets on sync skipped (no ECDH in this build)\n")
+end
+
 -- ---- 5. revocation -----------------------------------------------------------------------------
 assert(T.rm(bost.token_id))
 out, code = member("bo", "human:bo", "sync")
@@ -228,6 +304,32 @@ ck(c == 200 and type(res) == "table" and #res.events == 0 and res.cursor == 3,
   "a cursor before the share's own is raised to it")
 c, res = http(owner, "GET", "/team/shares")
 ck(c == 200 and type(res) == "table" and #res.shares == 2, "the owner lists both shares")
+
+-- waiting: nothing new, so the request is held until its wait runs out
+local uv = require("uv")
+local t0 = uv.now()
+c, res = http(owner, "GET", "/team/shares/" .. share.share .. "/events?cursor=3&wait=2")
+uv.update_time()
+ck(c == 200 and type(res) == "table" and #res.events == 0 and uv.now() - t0 >= 1500,
+  "a wait with nothing new is held for the wait (" .. tostring(uv.now() - t0) .. " ms)")
+-- and answered as soon as a message is saved
+local function later(ms, fn)
+  local t = uv.new_timer()
+  uv.timer_start(t, ms, 0, function() pcall(uv.close, t); fn() end)
+end
+later(400, function() msgs[4] = { role = "assistant", content = "grammar fixed" }; bog.store.sess_save(sid, "parser work", "m", msgs) end)
+t0 = uv.now()
+c, res = http(owner, "GET", "/team/shares/" .. share.share .. "/events?cursor=3&wait=10")
+uv.update_time()
+ck(c == 200 and type(res) == "table" and #res.events == 1 and res.events[1].text == "grammar fixed",
+  "a held request answers with the new message")
+ck(uv.now() - t0 < 8000, "as soon as it is saved, not at the end of the wait (" .. tostring(uv.now() - t0) .. " ms)")
+-- `team follow` without --once: the first answer, then a wait on the hub
+later(1500, function() msgs[5] = { role = "user", content = "ship it" }; bog.store.sess_save(sid, "parser work", "m", msgs) end)
+out, code = member("cy", "human:cy", "follow " .. shq(share.share) .. " --timeout 4 --json")
+eq(code, 0, "cy follows for a while: " .. out)
+ck(out:find("grammar fixed", 1, true) and out:find("ship it", 1, true),
+  "it prints what was there and what arrived while it waited: " .. out)
 
 c = http(owner, "DELETE", "/team/shares/" .. share.share)
 eq(c, 200, "the owner ends the share")

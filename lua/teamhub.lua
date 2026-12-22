@@ -20,7 +20,13 @@
 --   * session shares: an invitation to follow one session, read-only, from a
 --     cursor (a message index). Accepting it attaches a follower: a token of
 --     scope "follow" that can read that share's events and nothing else, until
---     the share expires or is revoked.
+--     the share expires or is revoked. A follower may ask to wait (?wait=S):
+--     with nothing new, the hub holds the request until a message is saved,
+--     the share ends, or the wait runs out, so following is one request per
+--     change rather than a poll every second.
+--   * team secrets (BTEAM-75, lua/teamsecrets.lua): a member presents its box
+--     key and gets back every team secret its teams may use, each sealed in C
+--     to that key. Neither the hub's Lua nor the wire sees a value.
 --
 -- Merging is not the hub's job. A version is a file that is never rewritten,
 -- so push and pull only ever add files; what an artifact IS is decided at read
@@ -35,6 +41,10 @@ M.PULL_LIMIT, M.PULL_LIMIT_MAX = 200, 1000
 M.PUSH_MAX = 500                       -- versions per POST
 M.EVENTS_LIMIT, M.EVENTS_LIMIT_MAX = 100, 500
 M.SHARE_TTL, M.SHARE_TTL_MAX = 24 * 3600, 30 * 24 * 3600
+-- A held events request re-checks the session this often, and is held at
+-- most this long: under the 30 s the client gives one request.
+M.EVENTS_POLL_MS, M.EVENTS_WAIT_MAX = 200, 25
+M.FOLLOW_WAIT = 20
 
 local ready = setmetatable({}, { __mode = "k" })
 local function db()
@@ -416,6 +426,40 @@ function M.events(share_id, cursor, limit)
            status = st.status, updated = st.updated, expires_at = row.expires_at }
 end
 
+-- changed(share_id, cursor) -> bool: is there something a held follower
+-- should be told: a message after cursor, or the share having ended. One
+-- small query, so a held request costs little while it waits.
+local function changed(share_id, cursor)
+  local row = share_row(share_id)
+  if not share_live(row) then return true end
+  local r = db():query("SELECT json_array_length(messages) AS n FROM sessions WHERE id=?", { row.session_id })[1]
+  if not r then return true end
+  return (tonumber(r.n) or 0) > cursor
+end
+M.changed = changed
+
+-- hold(reply, share_id, cursor, limit, wait_s) -> "defer": answer later, when
+-- changed() says so or the wait is over, with whatever events() says then.
+function M.hold(reply, share_id, cursor, limit, wait_s)
+  local uv = require("uv")
+  local deadline = uv.now() + math.floor(wait_s * 1000)
+  local timer = uv.new_timer()
+  local function answer()
+    pcall(uv.timer_stop, timer); pcall(uv.close, timer)
+    local res, why, code = M.events(share_id, cursor, limit)
+    if res then
+      pcall(reply.send, reply, 200, json.encode(res), { content_type = "application/json" })
+    else
+      pcall(reply.send, reply, code or 404, json.encode({ error = why }), { content_type = "application/json" })
+    end
+  end
+  uv.timer_start(timer, M.EVENTS_POLL_MS, M.EVENTS_POLL_MS, function()
+    local okc, ch = pcall(changed, share_id, cursor)
+    if not okc or ch or uv.now() >= deadline then answer() end
+  end)
+  return "defer"
+end
+
 -- ---- serve wiring ------------------------------------------------------------------
 
 local function respond(status, body)
@@ -560,9 +604,28 @@ function M.install(C)
     local q = C.parse_query(req.query)
     local res, why, code = M.events(id, q.cursor, q.limit)
     if not res then return respond(code or 404, { error = why }) end
+    local wait = math.min(math.max(0, tonumber(q.wait) or 0), M.EVENTS_WAIT_MAX)
+    if wait > 0 and #res.events == 0 and type(req.reply) == "userdata" then
+      return M.hold(req.reply, id, res.cursor, q.limit, wait)
+    end
     return respond(200, res)
-  end, "a share's events after ?cursor= (a message index): -> {events:[{seq, role, text, content}], "
-    .. "cursor, more, status}")
+  end, "a share's events after ?cursor= (a message index); ?wait=S holds the request (up to "
+    .. M.EVENTS_WAIT_MAX .. " s) until there is one: -> {events:[{seq, role, text, content}], cursor, more, status}")
+
+  C.route("POST", "/team/secrets", function(req)
+    local pid = caller(req)
+    if not pid then return respond(403, { error = "this key names no principal", code = "forbidden" }) end
+    local b = body_of(req)
+    if not b or type(b.box_key) ~= "string" then
+      return respond(400, { error = "body is {box_key}: the caller's public box key", code = "bad_request" })
+    end
+    local TS = require("teamsecrets")
+    if not TS.can_travel() then
+      return respond(501, { error = "this hub cannot carry team secrets", code = "unsupported" })
+    end
+    return respond(200, { principal = pid, secrets = arr(TS.sealed_for(pid, b.box_key)) })
+  end, "the team secrets the caller's teams may use, each sealed to its {box_key} -> "
+    .. "{secrets:[{name, teams, blob}]}; no value is readable on the way")
 end
 
 -- ---- the client: a hub's member, and a follower ----------------------------------------
@@ -738,8 +801,35 @@ function M.sync(root)
     end
     moot.invalidate()
     out.watermark = since
+    out.secrets = M.take_secrets(c, st)
     return out
   end)
+end
+
+-- take_secrets(conn, state) -> { names } | { error }: ask the hub for the
+-- team secrets this member may use and open each into the local store. A
+-- secret the hub delivered before and no longer does (the member left the
+-- team, or it was removed) is removed here too; one set by hand is left.
+function M.take_secrets(c, st)
+  local TS = require("teamsecrets")
+  if not TS.can_travel() then return { error = "this build cannot carry team secrets" } end
+  local key, kerr = TS.box_key(st.principal)
+  if not key then return { error = kerr } end
+  local res, why = call(c, "POST", "/team/secrets", { box_key = key })
+  if not res then return { error = why } end
+  local names, now, failed = {}, {}, {}
+  for _, it in ipairs(type(res.secrets) == "table" and res.secrets or {}) do
+    local ok, oerr = TS.open(st.principal, it)
+    if ok then names[#names + 1] = it.name; now[it.name] = true
+    else failed[#failed + 1] = { name = it.name, error = oerr } end
+  end
+  for _, n in ipairs(type(st.secrets) == "table" and st.secrets or {}) do
+    if not now[n] then TS.remove(n) end
+  end
+  table.sort(names)
+  st.secrets = names
+  M.save_state(st)
+  return { names = arr(names), failed = #failed > 0 and failed or nil }
 end
 
 -- follow_once(target) -> events, info. target is a follow link (accepted
@@ -768,7 +858,9 @@ function M.follow_once(target, opts)
     local events = {}
     local info
     for _ = 1, 1000 do
-      local res, why = call(c, "GET", "/team/shares/" .. f.share .. "/events?cursor=" .. math.floor(f.cursor or 0))
+      local wait = (#events == 0 and tonumber(opts.wait)) and math.floor(tonumber(opts.wait)) or 0
+      local res, why = call(c, "GET", "/team/shares/" .. f.share .. "/events?cursor=" .. math.floor(f.cursor or 0)
+        .. (wait > 0 and ("&wait=" .. wait) or ""))
       if not res then return nil, why end
       for _, e in ipairs(res.events or {}) do events[#events + 1] = e end
       f.cursor = res.cursor
@@ -837,6 +929,9 @@ function M.cli(verb, rest, flags)
     elseif sub == "leave" then
       local st = M.state()
       if st.principal then mirror_teams(st, st.principal, {}) end
+      -- what the hub delivered goes with it; a secret set here by hand stays
+      for _, n in ipairs(type(st.secrets) == "table" and st.secrets or {}) do require("teamsecrets").remove(n) end
+      st.secrets = nil
       st.url, st.token, st.principal, st.token_id, st.marks, st.teams = nil, nil, nil, nil, {}, nil
       local ok, why = M.save_state(st)
       if not ok then return "team hub leave: " .. tostring(why), 1 end
@@ -853,6 +948,10 @@ function M.cli(verb, rest, flags)
     local lines = { string.format("pushed %d (%d already there), pulled %d; watermark %d",
       res.pushed, res.have, res.pulled, res.watermark or 0) }
     for _, r in ipairs(res.rejected) do lines[#lines + 1] = "  rejected " .. tostring(r.ref) .. ": " .. tostring(r.error) end
+    local sec = res.secrets or {}
+    if sec.error then lines[#lines + 1] = "team secrets not delivered: " .. tostring(sec.error)
+    elseif sec.names and #sec.names > 0 then lines[#lines + 1] = "team secrets: " .. table.concat(sec.names, ", ") end
+    for _, f in ipairs(sec.failed or {}) do lines[#lines + 1] = "  secret " .. tostring(f.name) .. ": " .. tostring(f.error) end
     return table.concat(lines, "\n"), #res.rejected > 0 and 1 or 0
   elseif verb == "share-session" then
     local inv, why = M.share({ session_id = rest[1], from_now = flags["from-now"], ttl_s = flags.ttl,
@@ -883,9 +982,16 @@ function M.cli(verb, rest, flags)
     local target = rest[1]
     if not target then return M.USAGE, 2 end
     local deadline = os.time() + (tonumber(flags.timeout) or 0)
+    local function wait_for()
+      if not flags.timeout then return M.FOLLOW_WAIT end
+      return math.max(1, math.min(M.FOLLOW_WAIT, deadline - os.time()))
+    end
     local first = true
     repeat
-      local events, info = M.follow_once(target, { label = flags.label })
+      -- After the first answer, each request waits on the hub for the next
+      -- message, so a quiet session costs one request per FOLLOW_WAIT.
+      local t0 = os.time()
+      local events, info = M.follow_once(target, { label = flags.label, wait = (not first) and wait_for() or nil })
       if not events then return "team follow: " .. tostring(info), 1 end
       if first and info and not flags.json then
         io.stdout:write(string.format("following session %s (%s)\n", tostring(info.session_id), tostring(info.title or "")))
@@ -896,7 +1002,8 @@ function M.cli(verb, rest, flags)
       if #out > 0 then io.stdout:write(table.concat(out, "\n"), "\n"); io.stdout:flush() end
       target = info and info.share or target
       if flags.once or os.time() >= deadline and flags.timeout then break end
-      require("proc").sleep(1)
+      -- a hub from before ?wait= answers at once: do not spin on it
+      if #events == 0 and os.time() - t0 < 1 then require("proc").sleep(1) end
     until false
     return "", 0
   end

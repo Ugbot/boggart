@@ -122,8 +122,24 @@ seal, so the teams cannot be widened by editing the file. It goes from the
 store to the child's environment or the header line in C. It never enters
 Lua, the transcript, the store's tables or a file in the repository.
 
-Not built yet: carrying team secrets to another machine on sync. Each
-machine's store holds the team secrets set on it.
+**On sync.** A team secret set on the hub reaches every member whose teams
+meet its own, on `boggart team sync`. Each machine has a **box key** (P-256,
+made on first use and kept sealed in its credential store, apart from its
+signing key). The member sends its public box key to `POST /team/secrets`;
+the hub seals, in C, each secret the member may use to that key: a fresh
+ECDH P-256 key per blob, AES-256-GCM under a key derived from the shared
+secret, with the secret's name and team list bound into the seal. The member
+opens each blob, again in C, straight into its own sealed store, where its
+MCP servers find it as above. Lua and HTTP only ever carry blobs that open
+for that one member; a secret for a team the member is not in is never
+sealed for it. A secret the hub delivered before and no longer does (the
+member left the team, or it was removed on the hub) is removed from the
+member's machine on the next sync, and so are all of them on `team hub
+leave`; one set on the member's machine by hand is left alone. Test:
+`tests/teamhub.lua` (section 4b).
+
+Not built yet: rotating a member's box key, and a Windows build (no ECDH
+there) neither sends nor receives team secrets.
 
 ## Handoffs
 
@@ -204,6 +220,7 @@ boggart team sync                              # push what is new here, pull wha
 | `POST /team/join` | an invitation | -> `{token, id, principal, teams}`, once |
 | `GET /team/artifacts` | any key | `?since= ?limit=` -> `{versions:[{seq, scope, art}], watermark, more}` |
 | `POST /team/artifacts` | any key | `{versions:[{scope, art}]}` -> `{accepted, have, rejected}` |
+| `POST /team/secrets` | any key | `{box_key}` -> `{secrets:[{name, teams, blob}]}`, each sealed to that key |
 
 Events: `team:joined`, `team:pushed`.
 
@@ -213,7 +230,7 @@ The owner can let someone watch a session, read-only:
 
 ```sh
 boggart team share-session 42 [--from-now] [--ttl S]   # prints http://hub:port/#follow=CODE
-boggart team follow 'http://hub:port/#follow=CODE'      # polls, printing each new message
+boggart team follow 'http://hub:port/#follow=CODE'      # waits on the hub, printing each new message
 boggart team follow sh_... --once --json                # later, from where it stopped
 boggart team shares | unshare sh_...
 ```
@@ -224,12 +241,15 @@ never reads before it. Accepting the link (`POST /team/follow`) attaches a
 follower: a token of scope `follow` that can read that share's events and
 nothing else. `GET /team/shares/<id>/events?cursor=N` answers the messages
 after `N` (`{seq, role, text, content}`), the next cursor, and the session's
-status. The follower's machine keeps its token and cursor, so the next poll
-continues where the last stopped. A share whose TTL has run out answers
+status. With `&wait=S` (at most 25) and nothing new, the hub holds the
+request until a message is saved, the share ends, or the wait runs out, and
+`team follow` (without `--once`) asks that way: one request per change
+rather than one a second. The follower's machine keeps its token and cursor,
+so the next request continues where the last stopped. A share whose TTL has run out answers
 `410`; ending one (`DELETE /team/shares/<id>`, `boggart team unshare`) also
 revokes its followers' tokens. Events: `share:created`, `share:attached`,
 `share:revoked`.
 
 Not yet: events arrive as saved messages (a turn's messages show once the
-turn saves them, not token by token), the follower polls rather than holding
-a stream, and a hub serves one repository's `.boggart/team`.
+turn saves them, not token by token; BTEAM-32), there is no SSE stream, and a
+hub serves one repository's `.boggart/team`.
