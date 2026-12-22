@@ -410,6 +410,18 @@ local function stub_schema(deferred)
   }
 end
 
+-- A tool that asks never to be deferred: `defer = false`, or a function that
+-- answers false now (web_search under the anthropic provider is a server tool:
+-- a few bytes, and callable only when declared, so it is always offered).
+local function never_deferred(def)
+  if not def then return false end
+  if type(def.defer) == "function" then
+    local ok, v = pcall(def.defer)
+    return ok and v == false
+  end
+  return def.defer == false
+end
+
 -- The per-request tool offer: `list` (the schemas this agent may use) narrowed
 -- to the core, whatever the transcript has loaded, and a tool_search carrying
 -- stubs for the rest. Order follows `list`, so the offer only changes when a
@@ -424,7 +436,7 @@ function M.offer(list, sess)
     for _, t in ipairs(list) do
       if t.name ~= M.NAME then
         local def = bog.tools and bog.tools.registry[t.name]
-        if M.CORE[t.name] or loaded[t.name] or chosen[t.name] or (def and def.defer == false) then
+        if M.CORE[t.name] or loaded[t.name] or chosen[t.name] or never_deferred(def) then
           keep[#keep + 1] = t
         else
           deferred[#deferred + 1] = t
@@ -442,7 +454,7 @@ function M.offer(list, sess)
       keep[#keep + 1] = t
     elseif t.name ~= M.NAME then
       local def = bog.tools and bog.tools.registry[t.name]
-      local pinned = M.CORE[t.name] or loaded[t.name] or (def and def.defer == false)
+      local pinned = M.CORE[t.name] or loaded[t.name] or never_deferred(def)
         or (mode == "mcp" and t.name:sub(1, 5) ~= "mcp__")
       if pinned then keep[#keep + 1] = t else deferred[#deferred + 1] = t end
     end

@@ -14,6 +14,7 @@ local events = require("events")
 local util = require("util")
 local window = require("window")
 local images = require("images")
+local servertools = require("servertools")
 local credentials = require("credentials")
 local M = {}
 
@@ -436,7 +437,8 @@ local function msg_text(m)
   for _, b in ipairs(m.content) do
     if b.type == "text" then parts[#parts + 1] = b.text or ""
     elseif b.type == "tool_use" then parts[#parts + 1] = "[tool_use " .. (b.name or "?") .. "]"
-    elseif b.type == "tool_result" then parts[#parts + 1] = tostring(b.content or "") end
+    elseif b.type == "tool_result" then parts[#parts + 1] = tostring(b.content or "")
+    elseif servertools.is_server_block(b) then parts[#parts + 1] = servertools.as_text(b) end
   end
   return table.concat(parts, "\n")
 end
@@ -491,11 +493,23 @@ local function new_decoder(on_text, on_think)
     elseif t == "content_block_stop" then
       local idx = evt.index + 1
       local b = blocks[idx]
-      if b and b.type == "tool_use" then
+      if b and (b.type == "tool_use" or b.type == "server_tool_use") then
+        -- A server call's input streams the same way, and may also arrive
+        -- whole in content_block_start (then no delta comes).
         local js = tool_json[idx]
-        if not js or js == "" then js = "{}" end
-        local ok, parsed = pcall(json.decode, js)
-        b.input = (ok and type(parsed) == "table") and parsed or {}
+        if js and js ~= "" then
+          local ok, parsed = pcall(json.decode, js)
+          b.input = (ok and type(parsed) == "table") and parsed or {}
+        elseif type(b.input) ~= "table" then
+          b.input = {}
+        end
+      end
+      -- Server-side calls and results (web search on the model's servers) run
+      -- nowhere here, so this is the only place a front end hears of them:
+      -- shown with the reply text, in the order they came.
+      if on_text and b and servertools.is_server_block(b) then
+        local shown = servertools.render(b)
+        if shown then on_text(shown) end
       end
     elseif t == "message_delta" then
       if evt.delta and evt.delta.stop_reason then stop_reason = evt.delta.stop_reason end
@@ -1316,9 +1330,26 @@ local function to_anthropic_body(body, opts)
   -- are not. Normalise each (see sanitize_tool_schema), preserving any other
   -- per-tool fields (e.g. a cache_control breakpoint), and name any offender in
   -- the log once so a bad tool is findable rather than just fatal.
+  -- Server-side web search (/websearch anthropic): a Claude model gets the
+  -- server tool in place of boggart's web_search, and the search runs on its
+  -- servers. Any other model keeps the client tool, which says it cannot search.
+  local server_search = opts and opts.server_search
+    and type(out.model) == "string" and out.model:match("^claude%-") ~= nil
+  local declared = false
   if type(out.tools) == "table" then
     local st, repaired = {}, {}
     for i, t in ipairs(out.tools) do
+      if server_search and t.name == "web_search" and t.type == nil then
+        st[i] = servertools.search_tool()
+        declared = true
+        goto next_tool
+      end
+      if t.type ~= nil and t.input_schema == nil then
+        -- already a server tool definition: it has no schema to repair
+        st[i] = t
+        declared = declared or t.name == "web_search"
+        goto next_tool
+      end
       local schema, suspect = sanitize_tool_schema(t.input_schema)
       local nt = {}
       for k, v in pairs(t) do nt[k] = v end
@@ -1328,6 +1359,7 @@ local function to_anthropic_body(body, opts)
         _warned_schema[t.name] = true
         repaired[#repaired + 1] = t.name
       end
+      ::next_tool::
     end
     out.tools = st
     if #repaired > 0 and bog and bog.log then
@@ -1368,8 +1400,13 @@ local function to_anthropic_body(body, opts)
     out.cache_control = { type = "ephemeral" }
   end
 
+  -- Server-tool blocks go back exactly as they came, but only beside the tool
+  -- that made them: without it (search switched off or to another provider, a
+  -- model without server tools) they become text, so nothing found is lost.
+  local src = body.messages or {}
+  if not declared then src = servertools.flatten(src) end
   local msgs = {}
-  for i, m in ipairs(body.messages or {}) do
+  for i, m in ipairs(src) do
     if type(m.content) ~= "table" then
       msgs[i] = m
     else
@@ -1619,10 +1656,27 @@ function M._body_for_wire(w, body, rt)
     nb.messages = images.strip(body.messages)
     body = nb
   end
+  -- Server-side web search blocks are Anthropic's alone: the other wires get
+  -- them as text. rt.server_search (a test, or a route that knows) overrides
+  -- the user's /websearch provider.
+  local server_search = rt and rt.server_search
+  if server_search == nil then server_search = M.server_search() end
+  if w == "responses" or w == "openai" then
+    local nb = {}
+    for k, v in pairs(body) do nb[k] = v end
+    nb.messages = servertools.flatten(body.messages)
+    body = nb
+  end
   return (w == "responses" and to_responses_body(body, { cache_key = M.prompt_cache_key(body),
                                                         reasoning_echo = rt and rt.reasoning_echo }))
     or (w == "openai" and to_openai_body(body, { reasoning_echo = rt and rt.reasoning_echo }))
-    or to_anthropic_body(body, { cache_control = rt and rt.cache_control })
+    or to_anthropic_body(body, { cache_control = rt and rt.cache_control, server_search = server_search })
+end
+
+-- Is the user's web search provider the model's own server-side search?
+function M.server_search()
+  local ok, on = pcall(function() return require("web").search_config().provider == "anthropic" end)
+  return ok and on or false
 end
 
 -- The Responses wire's prompt_cache_key: one per (session, system prompt,
@@ -3052,6 +3106,9 @@ M.MAX_ROUNDS = 80
 --         model=, route=, effort= }
 -- effort follows the same precedence as the model: this call's opts.effort,
 -- then the agent's sess.effort. `none` means "send no effort setting".
+-- How many times one turn resumes a server-paused reply (stop pause_turn).
+M.MAX_PAUSE_RESUMES = 5
+
 function M.run_on(sess, user_text, on_text, opts)
   opts = opts or {}
   -- Learn a local server's real context window / slot count once (a fast
@@ -3119,6 +3176,8 @@ function M.run_on(sess, user_text, on_text, opts)
   local max_rounds = tonumber(opts.max_rounds or sess.max_rounds) or M.MAX_ROUNDS
   local token_budget = tonumber(opts.token_budget or sess.token_budget)
   local rounds = 0
+  local paused = 0 -- pause_turn resumes so far this turn
+  local resume_pause = false -- this round resumes the reply the server paused
   -- Wall clock and money (lua/limits.lua): a tool is not started once the
   -- deadline has passed. The refusal is its result, so the transcript stays a
   -- valid tool_use/tool_result pair and the next round reports the stop.
@@ -3315,13 +3374,17 @@ function M.run_on(sess, user_text, on_text, opts)
     -- Mid-turn steering: anything the user submitted while the turn was running
     -- is queued on sess.inbox and folded in here, so it rides the next request
     -- alongside the pending tool results. Merge-aware, so roles still alternate.
-    if sess.inbox and #sess.inbox > 0 then
+    -- Not while resuming a paused server turn: a user message after the paused
+    -- reply would stop the server resuming it. It waits for the next round.
+    if sess.inbox and #sess.inbox > 0 and not resume_pause then
       local pending = sess.inbox
       sess.inbox = {}
       for _, t in ipairs(pending) do append_user(sess, t) end
     end
 
-    M.maybe_compact(sess, opts)
+    -- (compaction would rewrite the paused reply the server is to resume)
+    if not resume_pause then M.maybe_compact(sess, opts) end
+    resume_pause = false
 
     -- MCP servers that died or changed their tool list since the last request
     -- (BPROJ-13): mark the dead down, re-list the changed, so this request
@@ -3499,6 +3562,15 @@ function M.run_on(sess, user_text, on_text, opts)
     elseif stop == "refusal" then
       if on_text then on_text("\n[request refused by safety policy]\n") end
       return msg, stop
+    elseif stop == "pause_turn" and paused < M.MAX_PAUSE_RESUMES then
+      -- The server paused its own tool loop (a long server-side search). The
+      -- reply is already in the transcript unchanged; asking again with it
+      -- last resumes the turn where it stopped. No "continue" message: the
+      -- trailing server call is what tells the server to resume. Capped, so a
+      -- server that keeps pausing cannot hold the turn open forever.
+      paused = paused + 1
+      resume_pause = true
+      goto continue
     else
       return msg, stop -- end_turn / max_tokens / stop_sequence
     end

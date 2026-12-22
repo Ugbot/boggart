@@ -20,6 +20,16 @@
 #                                                     with ids = every agent id a
 #                                                     spawn result in this request
 #                                                     named ("spawned": N)
+#   {"server_search": {"id": "srvtoolu_1", "query": "...",
+#                      "results": [{"title": "...", "url": "..."}],
+#                      "text": "...", "pause": false}}
+#                                                     a server-side web search as
+#                                                     the Messages API streams it:
+#                                                     server_tool_use, then
+#                                                     web_search_tool_result, then
+#                                                     the text (if any); stop
+#                                                     pause_turn with "pause", else
+#                                                     end_turn
 #   {"wait": 1.5, ...}                                any entry: sleep that many
 #                                                     seconds before answering
 #   {"drip": {"parts": ["a", "b"], "gap": 0.5}}       a text reply streamed one
@@ -102,6 +112,44 @@ def tool_reply(call):
                               "usage": {"output_tokens": 5}}),
         sse("message_stop", {"type": "message_stop"}),
     ])
+
+def server_search_reply(spec):
+    sid = spec.get("id", "srvtoolu_1")
+    results = [{"type": "web_search_result", "title": r.get("title", ""), "url": r["url"],
+                "encrypted_content": r.get("encrypted_content", "enc-" + r["url"]),
+                "page_age": r.get("page_age")} for r in spec.get("results", [])]
+    out = [
+        sse("message_start", {"type": "message_start", "message": {
+            "id": "msg_test", "type": "message", "role": "assistant", "content": [],
+            "usage": {"input_tokens": 100, "output_tokens": 0}}}),
+        sse("content_block_start", {"type": "content_block_start", "index": 0,
+                                    "content_block": {"type": "server_tool_use", "id": sid,
+                                                      "name": "web_search", "input": {}}}),
+        sse("content_block_delta", {"type": "content_block_delta", "index": 0,
+                                    "delta": {"type": "input_json_delta",
+                                              "partial_json": json.dumps({"query": spec.get("query", "")})}}),
+        sse("content_block_stop", {"type": "content_block_stop", "index": 0}),
+        sse("content_block_start", {"type": "content_block_start", "index": 1,
+                                    "content_block": {"type": "web_search_tool_result",
+                                                      "tool_use_id": sid, "content": results}}),
+        sse("content_block_stop", {"type": "content_block_stop", "index": 1}),
+    ]
+    if spec.get("text"):
+        out += [
+            sse("content_block_start", {"type": "content_block_start", "index": 2,
+                                        "content_block": {"type": "text", "text": ""}}),
+            sse("content_block_delta", {"type": "content_block_delta", "index": 2,
+                                        "delta": {"type": "text_delta", "text": spec["text"]}}),
+            sse("content_block_stop", {"type": "content_block_stop", "index": 2}),
+        ]
+    stop = "pause_turn" if spec.get("pause") else "end_turn"
+    out += [
+        sse("message_delta", {"type": "message_delta", "delta": {"stop_reason": stop},
+                              "usage": {"output_tokens": 5,
+                                        "server_tool_use": {"web_search_requests": 1}}}),
+        sse("message_stop", {"type": "message_stop"}),
+    ]
+    return b"".join(out)
 
 REPLY = text_reply("done")
 
@@ -231,6 +279,8 @@ class H(http.server.BaseHTTPRequestHandler):
             return
         if self.path.rstrip("/").endswith("chat/completions"):
             reply = openai_reply(step)
+        elif step and "server_search" in step:
+            reply = server_search_reply(step["server_search"])
         elif step and "tool_use" in step:
             reply = tool_reply(step["tool_use"])
         elif step and "text" in step:

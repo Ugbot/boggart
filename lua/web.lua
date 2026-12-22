@@ -14,6 +14,10 @@
 --   brave    the Brave Search API; key in the credential store (slot `brave`)
 --   searxng  a SearXNG instance's JSON API at the configured base url
 --   http     any JSON search API from a URL template with {query} and {n}
+--   anthropic  the model's own server-side search: on an Anthropic-wire
+--            Claude model the request carries the server tool in place of
+--            this one, and the results come back in the reply
+--            (lua/servertools.lua). Elsewhere the tool says it cannot search.
 --   none     the default: no provider, and the tool is not offered
 -- The search URL is the user's configuration, not the model's choice, so a
 -- self-hosted instance on the LAN is fine and no private-address rule applies.
@@ -38,6 +42,7 @@ M.PRESETS = {
             key_slot = "brave", auth_style = "header:X-Subscription-Token" },
   searxng = { path = "/search?q={query}&format=json" },
   http = {},
+  anthropic = { server = true },
 }
 
 -- ---- config -------------------------------------------------------------------
@@ -434,6 +439,12 @@ function M.search(query, n)
   n = math.floor(tonumber(n) or 5)
   if n < 1 then n = 1 elseif n > 20 then n = 20 end
   local cfg = M.search_config()
+  -- Reached only where the server tool could not be sent (another wire, a
+  -- model without server tools): say so rather than fail on a missing URL.
+  if cfg.provider == "anthropic" then
+    return nil, "the anthropic search provider runs on the model's servers and needs a "
+      .. "Claude model on the Anthropic wire; this model cannot use it (/websearch to change)"
+  end
   local url, err = M.search_url(cfg, query, n)
   if not url then return nil, err end
   local preset = M.PRESETS[cfg.provider]
@@ -518,6 +529,13 @@ M.search_tool = {
   -- Offered only once a provider is set, so a model never sees a search tool
   -- that can only fail.
   available = function() return M.search_enabled() end,
+  -- The server-side search is a declaration, not a schema, and the model can
+  -- only call it when it is in the request, so it is never left behind
+  -- tool_search.
+  defer = function()
+    if M.search_config().provider == "anthropic" then return false end
+    return nil
+  end,
   run = function(a)
     a = type(a) == "table" and a or {}
     local hits, err = M.search(a.query, a.n)
@@ -527,7 +545,7 @@ M.search_tool = {
 }
 
 -- ---- /websearch -----------------------------------------------------------------------
-M.USAGE = "/websearch status | brave | searxng <url> | http <url with {query} and {n}> "
+M.USAGE = "/websearch status | anthropic | brave | searxng <url> | http <url with {query} and {n}> "
   .. "| key <key> | auth <bearer|x-api-key|header:Name> | none | private on|off"
 
 function M.command(rest)
@@ -545,7 +563,10 @@ function M.command(rest)
     local lines = {
       "web search provider: " .. cfg.provider .. (cfg.provider == "none" and "  (web_search not offered)" or ""),
     }
-    if cfg.provider ~= "none" then
+    if cfg.provider == "anthropic" then
+      lines[#lines + 1] = "  server-side (" .. require("servertools").SEARCH_TYPE
+        .. ") on Anthropic-wire Claude models; no key beyond the model's"
+    elseif cfg.provider ~= "none" then
       local u = M.search_url(cfg, "QUERY", 5)
       lines[#lines + 1] = "  url: " .. tostring(u or cfg.url or "(unset)")
       lines[#lines + 1] = "  key: " .. key
@@ -561,6 +582,9 @@ function M.command(rest)
     M.set_search_config({ provider = "brave" })
     return "web search: brave" .. ((auth and auth.has_key and auth.has_key("brave")) and ""
       or "  (now store the key: /websearch key <key>, or set BRAVE_API_KEY)")
+  elseif sub == "anthropic" then
+    M.set_search_config({ provider = "anthropic" })
+    return "web search: anthropic (server-side, on Anthropic-wire Claude models)"
   elseif sub == "searxng" then
     if arg == "" then return "usage: /websearch searxng <base url>" end
     M.set_search_config({ provider = "searxng", url = arg })

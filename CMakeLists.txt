@@ -1880,6 +1880,10 @@ add_test(NAME memtags COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINAR
 set_tests_properties(memtags PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 60)
 list(APPEND BOGGART_LUA_SUITES http_body)
 list(APPEND BOGGART_LUA_SUITES web)
+# BBENCH-26/27: web_fetch and server-side web_search through a whole -p turn
+# against the stand-in Messages API; runs the binary, so it gets its path.
+add_test(NAME web_e2e COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/web_e2e BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/web_e2e BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/web_e2e.lua)
+set_tests_properties(web_e2e PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120 SKIP_RETURN_CODE 77)
 # BBONE-152: fetches a model chose: private addresses refused, allow list,
 # per-session override, proxy variables ignored, optional run header
 list(APPEND BOGGART_LUA_SUITES egress)

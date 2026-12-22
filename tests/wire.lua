@@ -265,6 +265,64 @@ do
   ok(type(oai.tools[1]["function"].parameters) == "table", "openai: tools still carry parameters")
 end
 
+-- ---- server-side web search (/websearch anthropic) ---------------------------------------
+-- A Claude model on the Anthropic wire gets the server tool in place of the
+-- client web_search; its server blocks go back exactly as they came, and only
+-- beside the tool. Everywhere else they become text.
+do
+  local client_ws = { name = "web_search", description = "search",
+                      input_schema = { type = "object", properties = { query = { type = "string" } } } }
+  local read = { name = "read", description = "r", input_schema = { type = "object" } }
+  local hist = {
+    { role = "user", content = "find the docs" },
+    { role = "assistant", content = {
+      { type = "server_tool_use", id = "srvtoolu_1", name = "web_search", input = { query = "boggart docs" } },
+      { type = "web_search_tool_result", tool_use_id = "srvtoolu_1", content = {
+        { type = "web_search_result", title = "Boggart docs", url = "https://docs.example.test/",
+          encrypted_content = "ENC-1" } } },
+      { type = "text", text = "Found it." } } },
+    { role = "user", content = "thanks" },
+  }
+  local function find_tool(tools, name)
+    for _, t in ipairs(tools or {}) do if t.name == name then return t end end
+  end
+  local on = { wire = "anthropic", server_search = true }
+  local out = api._body_for_wire("anthropic", base{ tools = { read, client_ws }, messages = hist }, on)
+  local ws = find_tool(out.tools, "web_search")
+  eq(ws and ws.type, "web_search_20250305", "anthropic: a Claude model gets the server web_search tool")
+  ok(ws and ws.input_schema == nil and ws.description == nil, "anthropic: the server tool carries no client schema")
+  ok(find_tool(out.tools, "read").input_schema ~= nil, "anthropic: other tools keep their schema")
+  local blocks = out.messages[2].content
+  eq(blocks[1].type, "server_tool_use", "anthropic: the server call goes back as it came")
+  eq(blocks[2].type, "web_search_tool_result", "anthropic: so does its result")
+  eq(blocks[2].content[1].encrypted_content, "ENC-1", "anthropic: with its encrypted_content intact")
+
+  -- a non-Claude model on the same wire keeps the client tool, and the blocks are text
+  out = api._body_for_wire("anthropic", base{ model = "deepseek-v4", tools = { client_ws }, messages = hist }, on)
+  ws = find_tool(out.tools, "web_search")
+  ok(ws and ws.type == nil and ws.input_schema ~= nil, "anthropic: a non-Claude model keeps the client web_search")
+  eq(out.messages[2].content[1].type, "text", "anthropic: ...and gets the server call as text")
+  ok(out.messages[2].content[2].text:find("https://docs.example.test/", 1, true) ~= nil,
+     "anthropic: ...and the results as text, URLs kept")
+
+  -- search provider not anthropic: no server tool, blocks flattened
+  out = api._body_for_wire("anthropic", base{ tools = { client_ws }, messages = hist },
+                           { wire = "anthropic", server_search = false })
+  ok(find_tool(out.tools, "web_search").type == nil, "anthropic: provider off -> the client tool")
+  eq(out.messages[2].content[1].type, "text", "anthropic: provider off -> server blocks are text")
+  ok(hist[2].content[1].type == "server_tool_use", "anthropic: the transcript itself is untouched")
+
+  -- the other wires: text, nothing lost
+  local oai = api._body_for_wire("openai", base{ messages = hist }, on)
+  local amsg
+  for _, m in ipairs(oai.messages) do if m.role == "assistant" then amsg = m end end
+  ok(amsg and amsg.content:find("Boggart docs", 1, true) and amsg.content:find("Found it.", 1, true),
+     "openai: server search results ride as assistant text")
+  local rsp = api._body_for_wire("responses", base{ messages = hist }, on)
+  ok(require("json").encode(rsp.input):find("docs.example.test", 1, true) ~= nil,
+     "responses: server search results ride as text")
+end
+
 io.write(failed == 0 and ("wire: all " .. passed .. " passed\n")
                       or ("wire: " .. failed .. " FAILED, " .. passed .. " passed\n"))
 os.exit(failed == 0 and 0 or 1)
