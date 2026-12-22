@@ -1722,6 +1722,8 @@ list(APPEND BOGGART_LUA_SUITES fileview)
 list(APPEND BOGGART_LUA_SUITES sys_work)
 # BSWARM-48: git ops on the threadpool when called from an actor
 list(APPEND BOGGART_LUA_SUITES lgit_async)
+# BSWARM-51: sys.watch file watchers
+list(APPEND BOGGART_LUA_SUITES sys_watch)
 list(APPEND BOGGART_LUA_SUITES termbench)
 list(APPEND BOGGART_LUA_SUITES terminal)
 list(APPEND BOGGART_LUA_SUITES terminal_input_route)

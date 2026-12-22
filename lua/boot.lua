@@ -21,11 +21,13 @@ local strict = require("strict")
 -- sys.view(path): a lazy view of a file of any size (src/lview.c, BOG-23)
 if package.loaded.fileview and sys then sys.view = package.loaded.fileview.open end
 -- sys.work(kind, ...): file reads, writes and hashes on libuv's threadpool,
--- awaited by an actor without stopping the loop (lua/work.lua, src/lwork.c).
--- The git capability's slow ops go to the pool the same way on an actor.
+-- awaited by an actor without stopping the loop (lua/work.lua, src/lwork.c);
+-- sys.watch(path, fn): a file watcher on the loop (lua/watch.lua). The git
+-- capability's slow ops go to the pool the same way on an actor.
 if sys then
   local work = require("work")
   sys.work = work.run
+  sys.watch = function(...) return require("watch").watch(...) end
   if type(_G.git) == "table" then work.wrap_git(_G.git) end
 end
 

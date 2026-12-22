@@ -114,3 +114,5 @@ freeze), or the loop driven by a bounded paint quantum (the throughput throttle)
    coroutine an actor made for itself run the work inline. Code that must not
    let other actors run between two steps wraps them in `work.atomic`
    (`threadops.begin_turn`/`end_turn` do). Tests: `sys_work`, `lgit_async`.
+   File watchers are on the loop too: `sys.watch(path, fn)` (`lua/watch.lua`,
+   test `sys_watch`).

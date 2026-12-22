@@ -1,0 +1,103 @@
+-- sys_watch.lua -- file watchers on the loop (BSWARM-51, lua/watch.lua): a
+-- write calls fn within 500 ms, a save by rename is seen too, a sibling file
+-- is not, nothing is called after close, and a watcher does not keep the loop
+-- alive on its own.
+local passed, failed = 0, 0
+local function ok(c, n) if c then passed = passed + 1 else failed = failed + 1; io.write("FAIL: ", n, "\n") end end
+local uv = require("uv")
+
+ok(type(sys.watch) == "function", "sys.watch exists")
+if type(sys.watch) ~= "function" then
+  io.write(string.format("sys_watch: %d passed, %d failed\n", passed, failed)); os.exit(1)
+end
+local watch = require("watch")
+
+local dir = os.getenv("HOME") .. "/swatch-" .. tostring(os.time())
+sys.mkdir_p(dir)
+local target = dir .. "/presets.json"
+local function w(p, s) local f = assert(io.open(p, "wb")); f:write(s); f:close() end
+w(target, "{}")
+
+-- Turn the loop until pred() or ms pass; a referenced timer keeps it alive,
+-- as the scheduler's own handles would.
+local function wait_for(pred, ms)
+  local t0 = uv.hrtime()
+  local t = uv.new_timer()
+  uv.timer_start(t, 5, 5, function() end)
+  while not pred() and (uv.hrtime() - t0) / 1e6 < ms do uv.run("once") end
+  uv.timer_stop(t); uv.close(t)
+  return (uv.hrtime() - t0) / 1e6
+end
+
+local calls, last = 0, nil
+local wt, err = sys.watch(target, function(p, ev) calls = calls + 1; last = { p = p, ev = ev } end)
+ok(wt ~= nil, "a watcher opens -- " .. tostring(err))
+ok(watch.count() == 1, "one watcher open")
+-- some kernels deliver the event for the creation above late; let it pass
+wait_for(function() return false end, 150)
+calls = 0
+
+-- an in-place write
+w(target, '{"a":1}')
+local ms = wait_for(function() return calls > 0 end, 2000)
+ok(calls >= 1, "a write calls fn")
+ok(ms <= 500, string.format("within 500 ms (%.0f ms)", ms))
+ok(last and last.p == target, "fn gets the watched path")
+ok(last and type(last.ev) == "table", "and the merged events")
+
+-- a burst of writes is debounced, not one call per kernel event
+calls = 0
+for i = 1, 5 do w(target, '{"b":' .. i .. '}') end
+wait_for(function() return false end, 300)
+-- (fewer calls than writes; a slow machine may split the burst in two)
+ok(calls >= 1 and calls < 5, "a burst of five writes is coalesced -- got " .. calls)
+
+-- a save by rename (temp file, then rename over): the inode changes
+calls = 0
+w(target .. ".tmp", '{"c":1}')
+os.rename(target .. ".tmp", target)
+wait_for(function() return calls > 0 end, 2000)
+ok(calls >= 1, "a save by rename calls fn")
+-- and the watch survives it
+calls = 0
+w(target, '{"d":1}')
+wait_for(function() return calls > 0 end, 2000)
+ok(calls >= 1, "a write after the rename still calls fn")
+
+-- a sibling in the same directory does not
+calls = 0
+w(dir .. "/other.txt", "x")
+wait_for(function() return false end, 300)
+ok(calls == 0, "a sibling file's change does not call fn -- got " .. calls)
+
+-- an error in fn is logged, not raised into the loop
+local bad = assert(sys.watch(target, function() error("boom") end))
+w(target, '{"e":1}')
+wait_for(function() return false end, 300)
+ok(true, "an error in fn did not escape uv.run")
+bad:close()
+
+-- close: no more calls, nothing left open
+wt:close()
+wt:close()   -- idempotent
+ok(watch.count() == 0, "closed watchers are gone")
+calls = 0
+w(target, '{"f":1}')
+wait_for(function() return false end, 300)
+ok(calls == 0, "after close fn is not called")
+
+-- an unref'd watcher does not hold the loop: uv.run with nothing else returns
+local w2 = assert(sys.watch(target, function() end))
+local t0 = uv.hrtime()
+uv.run("default")
+ok((uv.hrtime() - t0) / 1e6 < 200, "a watcher alone does not keep uv.run running")
+w2:close()
+
+local nw, nerr = sys.watch(dir .. "/no/such/dir/file", function() end)
+ok(nw == nil and tostring(nerr):find("no such directory", 1, true), "a missing directory is nil, err")
+
+-- drain the closes
+wait_for(function() return false end, 20)
+sys.rmtree(dir)
+io.write(string.format("sys_watch: %d passed, %d failed\n", passed, failed))
+if failed > 0 then os.exit(1) end

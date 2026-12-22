@@ -1,0 +1,108 @@
+-- watch.lua -- sys.watch(path, fn): call fn when a file or directory changes
+-- (BSWARM-51), from the loop's file-system events (inotify, FSEvents,
+-- kqueue, ReadDirectoryChangesW through libuv) instead of a timer that stats.
+--
+--   local w, err = sys.watch(path, function(path, events) ... end)
+--   w:close()
+--
+-- events is { change = true?, rename = true? }, merged over a short burst:
+-- one save is often several kernel events (truncate, write, rename), and fn
+-- runs once for them, DEBOUNCE_MS after the last.
+--
+-- A file is watched through its parent directory, filtered to its name. A
+-- watch on the file itself follows the inode, and the usual way to save a file
+-- -- write a temp file, rename it over the old one (editors, presets.save) --
+-- leaves that inode behind, so every later change would be missed. Watching
+-- the directory also sees a file that does not exist yet being created.
+--
+-- The handles are unref'd: a watcher never keeps the loop, or the process,
+-- alive on its own. fn runs from a loop callback, so it must not yield; an
+-- error in it is logged, not raised into whatever turned the loop.
+local uv = require("uv")
+
+local M = {}
+
+M.DEBOUNCE_MS = 30
+
+local open = setmetatable({}, { __mode = "k" })
+
+local function split(path)
+  local p = path:gsub("[/\\]+$", "")
+  local dir, name = p:match("^(.*)[/\\]([^/\\]+)$")
+  if not dir then return ".", p end
+  if dir == "" then dir = "/" end
+  return dir, name
+end
+
+local function basename(p) return (p:match("([^/\\]+)[/\\]*$")) or p end
+
+local W = {}
+W.__index = W
+
+function W:close()
+  if self.closed then return end
+  self.closed = true
+  open[self] = nil
+  for _, h in ipairs({ self._ev, self._timer }) do
+    if h and not uv.is_closing(h) then pcall(uv.close, h) end
+  end
+end
+
+function M.watch(path, fn, opts)
+  if type(path) ~= "string" or path == "" then error("sys.watch: path required", 2) end
+  if type(fn) ~= "function" then error("sys.watch: fn required", 2) end
+  opts = opts or {}
+  local dir, name
+  if sys.stat(path) == "dir" then dir = path else dir, name = split(path) end
+  if sys.stat(dir) ~= "dir" then return nil, "sys.watch: no such directory: " .. dir end
+
+  local ev, eerr = uv.new_fs_event()
+  if not ev then return nil, "sys.watch: " .. tostring(eerr) end
+  local timer = uv.new_timer()
+  local w = setmetatable({ path = path, closed = false, _ev = ev, _timer = timer }, W)
+  local pending
+
+  local function fire()
+    if w.closed or not pending then return end
+    local events = pending
+    pending = nil
+    local ok, err = pcall(fn, path, events)
+    if not ok then
+      local msg = "sys.watch " .. path .. ": " .. tostring(err)
+      if bog and bog.log then bog.log(msg) else io.stderr:write(msg, "\n") end
+    end
+  end
+
+  local ok, serr = uv.fs_event_start(ev, dir, {}, function(err, fname, events)
+    if w.closed or err then return end
+    -- a directory watch reports names relative to it (FSEvents may add a
+    -- subdirectory part); a nil name means "something here changed"
+    if name and fname and basename(fname) ~= name then return end
+    pending = pending or {}
+    for k, v in pairs(events or {}) do if v then pending[k] = true end end
+    uv.timer_start(timer, opts.debounce_ms or M.DEBOUNCE_MS, 0, fire)
+  end)
+  if not ok then
+    w:close()
+    return nil, "sys.watch: " .. tostring(serr)
+  end
+  uv.unref(ev)
+  uv.unref(timer)
+  open[w] = true
+  return w
+end
+
+-- How many watchers are open (tests; a shutdown check).
+function M.count()
+  local n = 0
+  for _ in pairs(open) do n = n + 1 end
+  return n
+end
+
+function M.close_all()
+  local ws = {}
+  for w in pairs(open) do ws[#ws + 1] = w end
+  for _, w in ipairs(ws) do w:close() end
+end
+
+return M
