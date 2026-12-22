@@ -393,8 +393,8 @@ termctl's cell has only bold, faint, underline, inverse, italic and strike
 (`src/termctl.h`). Overline and blink are dropped, every underline style is
 drawn as a plain underline, and the underline colour is ignored. Hidden text
 (SGR 8) is drawn as blanks. Inline images (kitty graphics, sixel, iTerm2) are
-not drawn in the cTUI: the canvas has no image path and the attachment
-protocol does not carry them. Only a local Studio terminal pane draws them
+not drawn in the cTUI: the canvas has no image path. The attachment stream
+carries them, and Studio terminal panes, local or attached, draw them
 ([terminal-core.md](terminal-core.md#inline-images-bmux-330)).
 
 Agent references without a published terminal show an unavailable notice.

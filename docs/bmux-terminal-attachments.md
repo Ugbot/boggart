@@ -46,6 +46,24 @@ changes produce a complete `kind="snapshot"` instead. An unchanged response has
 `kind="unchanged"` and the same cursor. Do not advance a cursor until the whole
 response has been validated and applied.
 
+A pane showing inline images (BMUX-330) adds `images={placements,
+placeholders, images, data}` to every changed frame; a frame without it shows
+none. `placements` and `placeholders` are what the server terminal's
+`images()` and `placeholders()` return for the rows the reader holds, and
+`images` the metadata (`serial`, `format`, size, `frame`/`frames`, `version`)
+of every image they name. `data=[{serial,frame,version,base64}]` carries
+pixels the reader does not have yet: each image frame once per version, as
+much as fits in what the frame leaves of its 4MiB (at most 2MiB of base64);
+the rest follow in later frames without waiting for output. Both ends keep,
+after each frame, the frames of the images it names at their current version
+and drop everything else, so the server knows what the reader holds without
+being told (`lua/terminal/images.lua`). The replica checks every field and
+that RGBA pixels match their size. Kitty animations run on the server's clock:
+capture advances them and the push stream wakes for the next frame, which
+arrives as a frame naming the new current frame. An image is a frame's
+metadata (and, once, its pixels), not a change to any row's revision, so the
+image generation is part of what a reader has seen.
+
 Only one frozen response frame is retained per reader. Retrying its prior
 `after` value returns the **exact cached bytes**, even if newer output exists.
 Older or future cursors return 409; explicitly reattach to obtain a new full

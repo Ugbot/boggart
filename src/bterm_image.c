@@ -14,11 +14,14 @@
  * f=24/32/100, chunking (m=1), c/r sizing, z, C=1 and q; sixel with raster
  * attributes, RGB and HLS colour registers and repeats; iTerm2 File= and
  * MultipartFile/FilePart/FileEnd with inline=1 and width/height in cells, px,
- * % or auto. Not supported, answered with an error where the protocol has one:
- * kitty animation and Unicode placeholders.
+ * % or auto. Kitty animation (a=f/a=a/a=c) composes frames here, so a PNG
+ * root or frame is decoded (src/bpng.c) once it animates; the host advances
+ * frames with bterm_images_animate. Kitty Unicode placeholders (U=1) keep a
+ * virtual placement that cells of U+10EEEE draw (bterm_placeholder.c).
  */
 #include "bterm_internal.h"
 #include "binflate.h"
+#include "bpng.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,18 +47,31 @@
 
 typedef struct { uint8_t *data; size_t length, capacity, limit; bool overflow; } bt_bytes;
 typedef struct { uint32_t acc; unsigned bits; } bt_base64;
+/* Kitty's default frame gap, and the one a=f z=0 leaves in place. */
+#define BT_DEFAULT_GAP 40
+/* A gap of 0 is a gapless frame: shown for no time, composed into the next. */
+typedef struct { uint8_t *data; uint32_t gap; } bt_frame;
+enum { ANIMATION_STOPPED, ANIMATION_LOADING, ANIMATION_RUNNING };
 typedef struct {
   uint64_t serial; uint32_t id; bool anonymous;
   bterm_image_format format; uint32_t width, height;
   uint8_t *data; size_t size;
+  /* Kitty animation. data is frame 1; frames[i] is frame i + 2, each a full
+   * RGBA picture the size of the root. current is 0-based. loops counts the
+   * plays left, 0 for forever; due is the host clock (ms) at which current
+   * ends. version changes when any frame's pixels do. */
+  bt_frame *frames; uint32_t frame_count, current, gap, loops;
+  uint8_t animation; uint64_t due, version;
 } bt_image;
+/* A kitty U=1 placement: drawn only where placeholder cells name it. */
+typedef struct { uint64_t serial; uint32_t placement, columns, rows; } bt_virtual;
 typedef struct {
   uint64_t serial, order; uint32_t placement;
   int64_t row; size_t column, columns, rows;
   uint32_t display_width, display_height, cell_width, cell_height; int32_t z;
 } bt_placement;
 typedef struct {
-  char a, t, o, d; uint32_t f, s, v, i, p, c, r, m, q, C, S, O; int32_t z;
+  char a, t, o, d; uint32_t f, s, v, i, p, c, r, m, q, C, S, O, U, x, y, w, h, X, Y; int32_t z;
 } bt_kitty;
 enum { APC_IDLE, APC_FIRST, APC_CONTROL, APC_PAYLOAD, APC_IGNORE };
 enum { ITERM_IDLE, ITERM_ARGS, ITERM_DATA, ITERM_END, ITERM_IGNORE };
@@ -67,6 +83,7 @@ typedef struct {
 struct bt_images {
   bt_image *images; size_t count, capacity, bytes;
   bt_placement *placements[2]; size_t placed[2], placed_capacity[2];
+  bt_virtual *virtuals; size_t virtual_count, virtual_capacity;
   uint64_t serial, order, generation;
   /* kitty: the APC being read and, across m=1 chunks, the command it began */
   int apc; char control[1024]; size_t control_length;
@@ -126,10 +143,26 @@ static bt_image *find_id(bt_images *im, uint32_t id) {
 static bool placed_anywhere(bt_images *im, uint64_t serial) {
   for (unsigned b = 0; b < 2; b++) for (size_t i = 0; i < im->placed[b]; i++)
     if (im->placements[b][i].serial == serial) return true;
+  for (size_t i = 0; i < im->virtual_count; i++) if (im->virtuals[i].serial == serial) return true;
   return false;
+}
+static size_t frame_bytes(const bt_image *g) { return (size_t)g->width * g->height * 4; }
+static void drop_frames(bt_images *im, bt_image *g) {
+  for (uint32_t i = 0; i < g->frame_count; i++) free(g->frames[i].data);
+  im->bytes -= (size_t)g->frame_count * frame_bytes(g);
+  free(g->frames); g->frames = NULL; g->frame_count = 0; g->current = 0;
+  g->animation = ANIMATION_STOPPED; g->due = 0; g->version++;
+}
+static void drop_virtuals(bt_images *im, uint64_t serial, uint32_t placement) {
+  for (size_t i = im->virtual_count; i-- > 0;) {
+    bt_virtual *v = &im->virtuals[i];
+    if (v->serial != serial || (placement && v->placement != placement)) continue;
+    memmove(v, v + 1, (im->virtual_count - i - 1) * sizeof *v); im->virtual_count--;
+  }
 }
 static void drop_image(bt_images *im, size_t index) {
   bt_image *g = &im->images[index];
+  drop_frames(im, g); drop_virtuals(im, g->serial, 0);
   im->bytes -= g->size; free(g->data);
   memmove(g, g + 1, (im->count - index - 1) * sizeof *g); im->count--;
 }
@@ -149,17 +182,23 @@ static void delete_image(bt_images *im, bt_image *g) {
   uint64_t serial = g->serial; unplace_serial(im, serial);
   if ((g = find_serial(im, serial))) drop_image(im, (size_t)(g - im->images));
 }
+/* Make room for size more bytes, oldest first, preferring images nothing
+ * shows any more; never the image keep. False when even that is not enough. */
+static bool make_room(bt_images *im, size_t size, uint64_t keep) {
+  for (int pass = 0; pass < 2 && im->bytes + size > BT_IMAGE_QUOTA; pass++)
+    for (size_t i = 0; i < im->count && im->bytes + size > BT_IMAGE_QUOTA;) {
+      uint64_t serial = im->images[i].serial;
+      if (serial == keep || (pass == 0 && placed_anywhere(im, serial))) { i++; continue; }
+      size_t before = im->count; delete_image(im, &im->images[i]);
+      if (im->count == before) i++;
+    }
+  return im->bytes + size <= BT_IMAGE_QUOTA;
+}
 /* Takes ownership of data. Returns the new image's serial, 0 on failure. */
 static uint64_t store(bterm *t, uint32_t id, bterm_image_format format, uint32_t width, uint32_t height, uint8_t *data, size_t size) {
   bt_images *im = t->images;
   if (id) { bt_image *old = find_id(im, id); if (old) delete_image(im, old); }
-  /* Make room oldest first, preferring images nothing shows any more. */
-  for (int pass = 0; pass < 2 && im->bytes + size > BT_IMAGE_QUOTA; pass++)
-    for (size_t i = 0; i < im->count && im->bytes + size > BT_IMAGE_QUOTA;) {
-      if (pass == 0 && placed_anywhere(im, im->images[i].serial)) { i++; continue; }
-      size_t before = im->count; delete_image(im, &im->images[i]);
-      if (im->count == before) i++;
-    }
+  make_room(im, size, 0);
   if (im->count == im->capacity) {
     size_t want = im->capacity ? im->capacity * 2 : 8;
     bt_image *grown = realloc(im->images, want * sizeof *grown);
@@ -167,7 +206,8 @@ static uint64_t store(bterm *t, uint32_t id, bterm_image_format format, uint32_t
     im->images = grown; im->capacity = want;
   }
   uint64_t serial = ++im->serial;
-  im->images[im->count++] = (bt_image){serial, id, id == 0, format, width, height, data, size};
+  im->images[im->count++] = (bt_image){.serial = serial, .id = id, .anonymous = id == 0, .format = format,
+    .width = width, .height = height, .data = data, .size = size, .gap = BT_DEFAULT_GAP};
   im->bytes += size; return serial;
 }
 
@@ -273,10 +313,24 @@ void bt_images_reset(bterm *t) {
 void bt_images_free(bterm *t) {
   bt_images *im = t->images;
   if (!im) return;
-  for (size_t i = 0; i < im->count; i++) free(im->images[i].data);
-  free(im->images); free(im->placements[0]); free(im->placements[1]);
+  for (size_t i = 0; i < im->count; i++) {
+    bt_image *g = &im->images[i];
+    for (uint32_t f = 0; f < g->frame_count; f++) free(g->frames[f].data);
+    free(g->frames); free(g->data);
+  }
+  free(im->images); free(im->placements[0]); free(im->placements[1]); free(im->virtuals);
   free(im->payload.data); free(im->file.data); free(im->sixel.pixels);
   free(im); t->images = NULL;
+}
+static const uint8_t *frame_pixels(const bt_image *g, uint32_t index) {
+  return index ? g->frames[index - 1].data : g->data;
+}
+/* The image as shown now: an animation's current frame. */
+static bterm_image describe(const bt_image *g) {
+  return (bterm_image){.serial = g->serial, .id = g->anonymous ? 0 : g->id, .format = g->format,
+    .width = g->width, .height = g->height, .data = frame_pixels(g, g->current),
+    .size = g->current ? frame_bytes(g) : g->size,
+    .frame = g->current + 1, .frames = g->frame_count + 1, .version = g->version};
 }
 size_t bterm_images(const bterm *t, bterm_image *out, size_t capacity) {
   const bt_images *im = t->images;
@@ -288,12 +342,36 @@ size_t bterm_images(const bterm *t, bterm_image *out, size_t capacity) {
     for (size_t k = 0; k < im->count; k++) if (im->images[k].serial == p->serial) { g = &im->images[k]; break; }
     if (!g) continue;
     if (n++ >= capacity) continue;
-    out[n - 1] = (bterm_image){g->serial, g->anonymous ? 0 : g->id, p->placement, g->format, g->width, g->height,
-      g->data, g->size, p->row, p->column, p->columns, p->rows,
-      p->display_width, p->display_height, p->cell_width, p->cell_height, p->z};
+    bterm_image *o = &out[n - 1]; *o = describe(g);
+    o->placement = p->placement; o->row = p->row; o->column = p->column; o->columns = p->columns; o->rows = p->rows;
+    o->display_width = p->display_width; o->display_height = p->display_height;
+    o->cell_width = p->cell_width; o->cell_height = p->cell_height; o->z = p->z;
   }
   return n;
 }
+bool bterm_image_lookup(const bterm *t, uint64_t serial, bterm_image *out) {
+  const bt_images *im = t->images;
+  if (!im) return false;
+  for (size_t k = 0; k < im->count; k++)
+    if (im->images[k].serial == serial) { *out = describe(&im->images[k]); return true; }
+  return false;
+}
+bool bt_virtual_grid(const bterm *t, uint32_t id, uint32_t placement, uint64_t *serial, uint32_t *columns, uint32_t *rows) {
+  const bt_images *im = t->images;
+  if (!im || !im->virtual_count) return false;
+  const bt_image *g = NULL;
+  for (size_t k = 0; k < im->count && !g; k++) if (!im->images[k].anonymous && im->images[k].id == id) g = &im->images[k];
+  if (!g) return false;
+  /* placement 0 in a cell means any virtual placement of the image */
+  for (size_t i = 0; i < im->virtual_count; i++) {
+    const bt_virtual *v = &im->virtuals[i];
+    if (v->serial == g->serial && (!placement || v->placement == placement)) {
+      *serial = g->serial; *columns = v->columns; *rows = v->rows; return true;
+    }
+  }
+  return false;
+}
+bool bt_has_virtual(const bterm *t) { return t->images && t->images->virtual_count; }
 uint64_t bterm_images_generation(const bterm *t) { return t->images ? t->images->generation : 0; }
 
 /* ---- file formats ----------------------------------------------------- */
@@ -356,6 +434,10 @@ static void kitty_parse(bt_kitty *k, const char *s, size_t n) {
         case 'r': k->r = u; break;      case 'm': k->m = u; break;
         case 'q': k->q = u; break;      case 'C': k->C = u; break;
         case 'S': k->S = u; break;      case 'O': k->O = u; break;
+        case 'U': k->U = u; break;      case 'x': k->x = u; break;
+        case 'y': k->y = u; break;      case 'w': k->w = u; break;
+        case 'h': k->h = u; break;      case 'X': k->X = u; break;
+        case 'Y': k->Y = u; break;
         case 'z': if (numeric) k->z = (int32_t)(negative ? (number > 2147483648LL ? INT32_MIN : -number) : (number > INT32_MAX ? INT32_MAX : number)); break;
         default: break;
       }
@@ -447,52 +529,252 @@ static const char *kitty_media(const bt_kitty *k, bt_bytes *p) {
   return error;
 }
 #endif
-/* Turn the payload into a stored image. Returns its serial, or 0 after
- * replying with the reason. */
-static uint64_t kitty_load(bterm *t, const bt_kitty *k, bool keep) {
+/* Turn the payload into pixels: RGBA, or a PNG's file bytes. Returns NULL or
+ * the error reply; a NULL with *data NULL means memory ran out. */
+static const char *kitty_decode(bterm *t, const bt_kitty *k, bterm_image_format *format,
+                                uint32_t *width, uint32_t *height, uint8_t **data, size_t *size) {
   bt_images *im = t->images; bt_bytes *p = &im->payload;
-  if (p->overflow) { kitty_reply(t, k, "EFBIG:image too large"); return 0; }
+  *data = NULL;
+  if (p->overflow) return "EFBIG:image too large";
   if (k->t != 'd') {
     const char *error = kitty_media(k, p);
-    if (error) { kitty_reply(t, k, error); return 0; }
+    if (error) return error;
   }
-  if (k->o && k->o != 'z') { kitty_reply(t, k, "EINVAL:unknown compression"); return 0; }
+  if (k->o && k->o != 'z') return "EINVAL:unknown compression";
   if (k->o == 'z') {
     uint8_t *plain; size_t plain_length;
     binflate_status r = binflate_zlib(p->data, p->length, BT_IMAGE_MAX, &plain, &plain_length);
-    if (r == BINFLATE_NOMEM) { t->failed = true; return 0; }
-    if (r == BINFLATE_TOO_BIG) { kitty_reply(t, k, "EFBIG:image too large"); return 0; }
-    if (r != BINFLATE_OK) { kitty_reply(t, k, "EINVAL:bad zlib data"); return 0; }
+    if (r == BINFLATE_NOMEM) { t->failed = true; return NULL; }
+    if (r == BINFLATE_TOO_BIG) return "EFBIG:image too large";
+    if (r != BINFLATE_OK) return "EINVAL:bad zlib data";
     bytes_reset(p, BT_IMAGE_MAX);
     p->data = plain; p->length = p->capacity = plain_length;
   }
-  uint32_t w = k->s, h = k->v; bterm_image_format format = BTERM_IMAGE_RGBA;
-  uint8_t *data; size_t size;
+  uint32_t w = k->s, h = k->v;
   if (k->f == 100) {
-    if (sniff(p->data, p->length, &w, &h) != BTERM_IMAGE_PNG || !sane(w, h)) { kitty_reply(t, k, "EBADPNG:not a PNG image"); return 0; }
-    format = BTERM_IMAGE_PNG; size = p->length;
-    data = p->data; p->data = NULL; p->length = p->capacity = 0;
+    if (sniff(p->data, p->length, &w, &h) != BTERM_IMAGE_PNG || !sane(w, h)) return "EBADPNG:not a PNG image";
+    *format = BTERM_IMAGE_PNG; *size = p->length;
+    *data = p->data; p->data = NULL; p->length = p->capacity = 0;
   } else if (k->f == 24 || k->f == 32) {
     unsigned depth = k->f / 8;
-    if (!sane(w, h) || (uint64_t)w * h * 4 > BT_IMAGE_MAX) { kitty_reply(t, k, "EINVAL:bad image size"); return 0; }
+    if (!sane(w, h) || (uint64_t)w * h * 4 > BT_IMAGE_MAX) return "EINVAL:bad image size";
     /* A file or shared-memory object may be longer than the image (macOS
      * rounds shared memory to whole pages), and kitty reads only the front. */
     uint64_t need = (uint64_t)w * h * depth;
-    if (need > p->length || (k->t == 'd' && need != p->length)) { kitty_reply(t, k, "ENODATA:insufficient image data"); return 0; }
+    if (need > p->length || (k->t == 'd' && need != p->length)) return "ENODATA:insufficient image data";
     p->length = (size_t)need;
-    size = (size_t)w * h * 4;
-    if (depth == 4) { data = p->data; p->data = NULL; p->length = p->capacity = 0; }
+    *format = BTERM_IMAGE_RGBA; *size = (size_t)w * h * 4;
+    if (depth == 4) { *data = p->data; p->data = NULL; p->length = p->capacity = 0; }
     else {
-      if (!(data = malloc(size))) { t->failed = true; return 0; }
+      if (!(*data = malloc(*size))) { t->failed = true; return NULL; }
       for (size_t i = 0, n = (size_t)w * h; i < n; i++) {
-        memcpy(data + i * 4, p->data + i * 3, 3); data[i * 4 + 3] = 255;
+        memcpy(*data + i * 4, p->data + i * 3, 3); (*data)[i * 4 + 3] = 255;
       }
     }
-  } else { kitty_reply(t, k, "EINVAL:unknown format"); return 0; }
+  } else return "EINVAL:unknown format";
+  *width = w; *height = h;
+  return NULL;
+}
+/* Turn the payload into a stored image. Returns its serial, or 0 after
+ * replying with the reason. */
+static uint64_t kitty_load(bterm *t, const bt_kitty *k, bool keep) {
+  bterm_image_format format; uint32_t w, h; uint8_t *data; size_t size;
+  const char *error = kitty_decode(t, k, &format, &w, &h, &data, &size);
+  if (error) { kitty_reply(t, k, error); return 0; }
+  if (!data) return 0;
   if (!keep) { free(data); return 1; }
   uint64_t serial = store(t, k->i, format, w, h, data, size);
   if (serial) changed(t);
   return serial;
+}
+
+/* ---- kitty animation -------------------------------------------------- */
+/* Frames are composed in RGBA, so the root of an image that gains frames
+ * stops being PNG bytes. Making room may evict other images and move this
+ * one in the array, so the caller looks it up again by serial. */
+static const char *make_rgba(bt_images *im, bt_image *g) {
+  if (g->format == BTERM_IMAGE_RGBA) return NULL;
+  uint64_t serial = g->serial;
+  if (g->format != BTERM_IMAGE_PNG) return "EINVAL:only kitty images animate";
+  uint8_t *rgba; uint32_t w, h;
+  bpng_status r = bpng_decode(g->data, g->size, BT_IMAGE_MAX, &rgba, &w, &h);
+  if (r == BPNG_NOMEM) return "ENOMEM:out of memory";
+  if (r != BPNG_OK || w != g->width || h != g->height) return "EBADPNG:cannot decode the root frame";
+  size_t size = (size_t)w * h * 4;
+  if (!make_room(im, size > g->size ? size - g->size : 0, serial)) { free(rgba); return "ENOSPC:no room for the frames"; }
+  g = find_serial(im, serial);
+  im->bytes = im->bytes - g->size + size;
+  free(g->data); g->data = rgba; g->size = size; g->format = BTERM_IMAGE_RGBA; g->version++;
+  return NULL;
+}
+static uint32_t frame_gap(const bt_image *g, uint32_t index) { return index ? g->frames[index - 1].gap : g->gap; }
+static void set_gap(bt_image *g, uint32_t index, int32_t z) {
+  /* kitty: 0 leaves the gap alone, a negative one makes the frame gapless */
+  if (!z) return;
+  uint32_t gap = z < 0 ? 0 : (uint32_t)z;
+  if (index) g->frames[index - 1].gap = gap; else g->gap = gap;
+}
+/* Source over destination, straight alpha, for one pixel. */
+static void blend(uint8_t *d, const uint8_t *s) {
+  unsigned sa = s[3], da = d[3];
+  if (sa == 255 || !da) { memcpy(d, s, 4); return; }
+  if (!sa) return;
+  unsigned oa = sa * 255 + da * (255 - sa); /* alpha x 255 */
+  for (int c = 0; c < 3; c++) d[c] = (uint8_t)((s[c] * sa * 255 + d[c] * da * (255 - sa) + oa / 2) / oa);
+  d[3] = (uint8_t)((oa + 127) / 255);
+}
+static void compose(uint8_t *dst, uint32_t dst_w, uint32_t dx, uint32_t dy, const uint8_t *src, uint32_t src_w,
+                    uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, bool replace) {
+  for (uint32_t y = 0; y < h; y++) {
+    uint8_t *d = dst + ((size_t)(dy + y) * dst_w + dx) * 4; const uint8_t *s = src + ((size_t)(sy + y) * src_w + sx) * 4;
+    if (replace || d == s) memmove(d, s, (size_t)w * 4);
+    else for (uint32_t x = 0; x < w; x++) blend(d + x * 4, s + x * 4);
+  }
+}
+/* a=f: data for a new frame (r absent) or for frame r, placed at x,y. A new
+ * frame starts as a copy of frame c, or filled with the colour Y. */
+static void kitty_frame(bterm *t, const bt_kitty *k) {
+  bt_images *im = t->images;
+  bt_image *g = k->i ? find_id(im, k->i) : NULL;
+  if (!g) { kitty_reply(t, k, "ENOENT:no such image"); return; }
+  uint32_t count = g->frame_count + 1;
+  if (k->r > count) { kitty_reply(t, k, "ENOENT:no such frame"); return; }
+  if (k->c > count) { kitty_reply(t, k, "ENOENT:no such base frame"); return; }
+  uint64_t serial = g->serial;
+  const char *error = make_rgba(im, g);
+  if (error) { kitty_reply(t, k, error); return; }
+  bterm_image_format format; uint32_t w, h; uint8_t *data; size_t size;
+  if ((error = kitty_decode(t, k, &format, &w, &h, &data, &size))) { kitty_reply(t, k, error); return; }
+  if (!data) return;
+  if (format == BTERM_IMAGE_PNG) {
+    uint8_t *rgba; bpng_status r = bpng_decode(data, size, BT_IMAGE_MAX, &rgba, &w, &h);
+    free(data);
+    if (r != BPNG_OK) { kitty_reply(t, k, r == BPNG_NOMEM ? "ENOMEM:out of memory" : "EBADPNG:not a PNG image"); return; }
+    data = rgba;
+  }
+  /* decoding may have evicted images, so look this one up again */
+  if (!(g = find_serial(im, serial))) { free(data); kitty_reply(t, k, "ENOENT:no such image"); return; }
+  if ((uint64_t)k->x + w > g->width || (uint64_t)k->y + h > g->height) {
+    free(data); kitty_reply(t, k, "EINVAL:frame data outside the image"); return;
+  }
+  uint8_t *target; uint32_t index;
+  if (k->r) { index = k->r - 1; target = (uint8_t *)frame_pixels(g, index); }
+  else {
+    size_t bytes = frame_bytes(g); bt_frame *grown;
+    if (!make_room(im, bytes, serial) || !(g = find_serial(im, serial))) { free(data); kitty_reply(t, k, "ENOSPC:no room for the frame"); return; }
+    if (!(target = malloc(bytes)) || !(grown = realloc(g->frames, (g->frame_count + 1) * sizeof *grown))) {
+      free(target); free(data); t->failed = true; return;
+    }
+    g->frames = grown;
+    if (k->c) memcpy(target, frame_pixels(g, k->c - 1), bytes);
+    else {
+      uint8_t fill[4] = {(uint8_t)(k->Y >> 24), (uint8_t)(k->Y >> 16), (uint8_t)(k->Y >> 8), (uint8_t)k->Y};
+      for (size_t i = 0; i < bytes; i += 4) memcpy(target + i, fill, 4);
+    }
+    g->frames[g->frame_count++] = (bt_frame){target, BT_DEFAULT_GAP};
+    im->bytes += bytes; index = g->frame_count;
+  }
+  compose(target, g->width, k->x, k->y, data, w, 0, 0, w, h, k->X == 1);
+  free(data);
+  set_gap(g, index, k->z);
+  g->version++; changed(t);
+  kitty_reply(t, k, "OK");
+}
+/* a=a: run or stop the animation, pick the current frame, set a gap or the
+ * loop count. */
+static void kitty_animate(bterm *t, const bt_kitty *k) {
+  bt_images *im = t->images;
+  bt_image *g = k->i ? find_id(im, k->i) : NULL;
+  if (!g) { kitty_reply(t, k, "ENOENT:no such image"); return; }
+  uint32_t count = g->frame_count + 1;
+  if (k->r > count || k->c > count) { kitty_reply(t, k, "ENOENT:no such frame"); return; }
+  if (k->r) set_gap(g, k->r - 1, k->z);
+  if (k->s >= 1 && k->s <= 3) {
+    g->animation = k->s == 1 ? ANIMATION_STOPPED : k->s == 2 ? ANIMATION_LOADING : ANIMATION_RUNNING;
+    g->due = 0;
+  }
+  /* v=1 loops forever; v=n plays n-1 more times */
+  if (k->v) g->loops = k->v == 1 ? 0 : k->v - 1;
+  if (k->c && k->c - 1 != g->current) { g->current = k->c - 1; g->due = 0; changed(t); }
+  kitty_reply(t, k, "OK");
+}
+/* a=c: copy a rectangle of frame r onto frame c. */
+static void kitty_compose(bterm *t, const bt_kitty *k) {
+  bt_images *im = t->images;
+  bt_image *g = k->i ? find_id(im, k->i) : NULL;
+  if (!g) { kitty_reply(t, k, "ENOENT:no such image"); return; }
+  uint32_t count = g->frame_count + 1;
+  if (!k->r || !k->c || k->r > count || k->c > count) { kitty_reply(t, k, "ENOENT:no such frame"); return; }
+  uint32_t w = k->w ? k->w : (k->x < g->width ? g->width - k->x : 0);
+  uint32_t h = k->h ? k->h : (k->y < g->height ? g->height - k->y : 0);
+  if (!w || !h || (uint64_t)k->x + w > g->width || (uint64_t)k->y + h > g->height
+      || (uint64_t)k->X + w > g->width || (uint64_t)k->Y + h > g->height) {
+    kitty_reply(t, k, "EINVAL:rectangle outside the image"); return;
+  }
+  if (k->r == k->c && !(k->x + w <= k->X || k->X + w <= k->x || k->y + h <= k->Y || k->Y + h <= k->y)) {
+    kitty_reply(t, k, "EINVAL:source and destination overlap"); return;
+  }
+  uint64_t serial = g->serial;
+  const char *error = make_rgba(im, g);
+  if (error) { kitty_reply(t, k, error); return; }
+  g = find_serial(im, serial);
+  compose((uint8_t *)frame_pixels(g, k->c - 1), g->width, k->X, k->Y, frame_pixels(g, k->r - 1), g->width,
+          k->x, k->y, w, h, k->C == 1);
+  g->version++; changed(t);
+  kitty_reply(t, k, "OK");
+}
+uint64_t bterm_images_animate(bterm *t, uint64_t now) {
+  bt_images *im = t->images;
+  if (!im) return 0;
+  uint64_t next = 0; bool moved = false;
+  for (size_t i = 0; i < im->count; i++) {
+    bt_image *g = &im->images[i];
+    if (g->animation == ANIMATION_STOPPED || !g->frame_count) continue;
+    uint32_t count = g->frame_count + 1;
+    /* A host that was away (a hidden pane) resumes from now, not by
+     * replaying every frame it missed. */
+    if (!g->due || now > g->due + 10000) g->due = now + frame_gap(g, g->current);
+    /* Bounded by two passes: a loop of gapless frames must not spin. */
+    for (uint32_t step = 0; now >= g->due && step < 2 * count; step++) {
+      uint32_t following = g->current + 1;
+      if (following == count) {
+        if (g->animation == ANIMATION_LOADING) break; /* wait at the last frame for more */
+        if (g->loops == 1) { g->animation = ANIMATION_STOPPED; break; }
+        if (g->loops) g->loops--;
+        following = 0;
+      }
+      g->current = following; g->due += frame_gap(g, following); moved = true;
+    }
+    if (g->animation == ANIMATION_STOPPED) continue;
+    if (g->due <= now) g->due = now + 1;
+    if (!next || g->due < next) next = g->due;
+  }
+  if (moved) changed(t);
+  return next;
+}
+/* U=1: a placement drawn only where placeholder cells name it; the cursor
+ * stays. Without c/r the grid is the image's own size in cells. */
+static void place_virtual(bterm *t, uint64_t serial, const bt_kitty *k) {
+  bt_images *im = t->images; bt_image *g = find_serial(im, serial);
+  uint32_t cw = cell_w(t), ch = cell_h(t), columns = k->c, rows = k->r;
+  if (!columns && !rows) { columns = (g->width + cw - 1) / cw; rows = (g->height + ch - 1) / ch; }
+  else if (!columns) columns = (uint32_t)(((uint64_t)rows * ch * g->width / (g->height ? g->height : 1) + cw - 1) / cw);
+  else if (!rows) rows = (uint32_t)(((uint64_t)columns * cw * g->height / (g->width ? g->width : 1) + ch - 1) / ch);
+  if (!columns) columns = 1;
+  if (!rows) rows = 1;
+  /* replaces the image's virtual placement of the same id (0 included) */
+  for (size_t i = im->virtual_count; i-- > 0;)
+    if (im->virtuals[i].serial == serial && im->virtuals[i].placement == k->p) {
+      memmove(&im->virtuals[i], &im->virtuals[i + 1], (im->virtual_count - i - 1) * sizeof *im->virtuals); im->virtual_count--;
+    }
+  if (im->virtual_count == im->virtual_capacity) {
+    size_t want = im->virtual_capacity ? im->virtual_capacity * 2 : 8;
+    bt_virtual *grown = realloc(im->virtuals, want * sizeof *grown);
+    if (!grown) { t->failed = true; return; }
+    im->virtuals = grown; im->virtual_capacity = want;
+  }
+  im->virtuals[im->virtual_count++] = (bt_virtual){serial, k->p, columns, rows};
+  changed(t);
 }
 static void kitty_delete(bterm *t, const bt_kitty *k) {
   bt_images *im = t->images; unsigned buffer = t->active; char d = k->d ? k->d : 'a';
@@ -511,7 +793,13 @@ static void kitty_delete(bterm *t, const bt_kitty *k) {
     }
     if (hit) drop_placement(im, buffer, i);
   }
-  if (everything) /* uppercase also frees the data nothing shows any more */
+  /* by id also removes virtual placements; 'f' drops an image's frames */
+  if (what == 'i' || what == 'f') {
+    bt_image *g = k->i ? find_id(im, k->i) : NULL;
+    if (g && what == 'i') drop_virtuals(im, g->serial, k->p);
+    if (g && what == 'f') drop_frames(im, g);
+  }
+  if (everything && what != 'f') /* uppercase also frees the data nothing shows any more */
     for (size_t i = im->count; i-- > 0;) {
       bt_image *g = &im->images[i];
       if (!placed_anywhere(im, g->serial) && (what != 'i' || (!g->anonymous && g->id == k->i))) drop_image(im, i);
@@ -534,11 +822,20 @@ static void kitty_run(bterm *t) {
       }
       bt_image *g = serial ? find_serial(im, serial) : NULL;
       if (!g) break;
+      if (k->U == 1) {
+        /* placeholder cells name the image by id, so an anonymous one
+         * could never be drawn */
+        if (g->anonymous) { delete_image(im, g); break; }
+        place_virtual(t, serial, k); kitty_reply(t, k, "OK"); break;
+      }
       place(t, serial, k->p, g->width, g->height, k->c, k->r, k->z, k->C == 1 ? CURSOR_STAY : CURSOR_AFTER);
       kitty_reply(t, k, "OK");
       break;
     }
     case 'd': kitty_delete(t, k); break;
+    case 'f': kitty_frame(t, k); break;
+    case 'a': kitty_animate(t, k); break;
+    case 'c': kitty_compose(t, k); break;
     default: kitty_reply(t, k, "EINVAL:unsupported action"); break;
   }
   bytes_reset(&im->payload, BT_IMAGE_MAX);

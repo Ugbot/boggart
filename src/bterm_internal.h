@@ -118,4 +118,8 @@ void bt_images_clear_history(bterm *t);
 void bt_images_shift(bterm *t, unsigned buffer, int64_t rows);
 void bt_images_reset(bterm *t);
 void bt_images_free(bterm *t);
+/* Kitty virtual placements, for bterm_placeholder.c: the grid image id shows
+ * through its placement (0: any of its virtual placements). */
+bool bt_has_virtual(const bterm *t);
+bool bt_virtual_grid(const bterm *t, uint32_t id, uint32_t placement, uint64_t *serial, uint32_t *columns, uint32_t *rows);
 #endif

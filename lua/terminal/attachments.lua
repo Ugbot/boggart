@@ -1,5 +1,8 @@
 -- Independent readers and one explicit, renewable input/resize controller.
 local uv=require 'uv';local json=require 'json';local Signals=require 'terminal.signals';local SYNC=require('terminal').SYNC
+local Images=require 'terminal.images'
+-- Base64 image bytes one frame may carry (BMUX-330); more wait for the next.
+local IMAGE_BUDGET=2*1024*1024
 local M={};local Host={};Host.__index=Host
 local function fail(status,message)return nil,{status=status,message=message}end
 local function integer(n,low,high)return type(n)=='number' and n%1==0 and n>=low and n<=high end
@@ -47,7 +50,10 @@ local function stamp(host,entry,tail)
   local input=entry.term:input_state()
   -- A title or bell changes no cell, yet the view must still hear of it.
   local signals=host.registry:signals(entry)
-  return json.encode{versions,state,process,input,signals.seq},versions,state,process,input,signals
+  -- placements and pixels change no row version, so their generation is
+  -- part of what a reader has seen
+  local images=entry.term.images and select(2,entry.term:images()) or 0
+  return json.encode{versions,state,process,input,signals.seq,images},versions,state,process,input,signals
 end
 -- DEC 2026 (BMUX-322): while the application is mid-frame, readers keep the
 -- last complete frame instead of a half-drawn one. A program that dies or
@@ -65,12 +71,14 @@ function Host:capture(reader,initial)
   if not entry.term then return fail(409,'terminal grid is closed')end
   -- A first attach still needs a picture; holding applies to what follows.
   if not initial and self:holding(entry,entry.term:state())then return false end
+  -- Kitty animations run on the server's clock; Push wakes for the next frame.
+  if entry.term.animate then entry.animation_due=entry.term:animate(math.floor(self.clock()*1000))end
   local signature,versions,state,process,input,signals=stamp(self,entry,reader.tail)
   -- Whether this reader holds the lease is part of what it has seen, so a
   -- takeover reaches the previous controller now, not at its next renewal.
   local owner=entry.controller;local lease={serial=entry.lease_serial or 0,held=owner~=nil and owner.reader==reader.id}
   local seen=signature..(lease.held and '+' or '-')
-  if seen==reader.signature then return false end
+  if seen==reader.signature and not reader.image_pending then return false end
   if versions.cols*(versions.rows+#versions.scrollback)>CELLS then return fail(413,'attachment cell limit exceeded')end
   local previous=reader.versions
   local full=not previous or previous.cols~=versions.cols or previous.rows~=versions.rows or reader.alternate~=state.alternate
@@ -97,10 +105,19 @@ function Host:capture(reader,initial)
   if full then frame.screen=array(screen)else frame.changes=array(changes)end
   if initial then frame.attachment_token=reader.token;frame.reader_seconds=self.ttl end
   local encoded=json.encode(frame)
+  local image_known,image_pending
+  if entry.term.images then
+    -- pixels fill what the frame leaves of max_frame, up to IMAGE_BUDGET
+    local budget=math.max(0,math.min(IMAGE_BUDGET,self.max_frame-#encoded-65536))
+    frame.images,image_known,image_pending=Images.capture(entry.term,reader.image_known,1-#versions.scrollback,versions.rows,budget)
+    if frame.images then encoded=json.encode(frame)end
+  end
   if #encoded>self.max_frame or self.bytes+#encoded-#reader.frame>self.max_bytes then return fail(503,'attachment frame capacity reached')end
   self.bytes=self.bytes+#encoded-#reader.frame
   reader.frame=encoded;reader.cursor=frame.cursor;reader.signature=seen;reader.versions=versions;reader.alternate=state.alternate
   reader.clipboards=signals.clipboards
+  -- what the reader holds once it has this frame (terminal.images)
+  reader.image_known=image_known;reader.image_pending=image_pending
   return encoded
 end
 function Host:attach(entry,opts)

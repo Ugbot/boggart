@@ -85,6 +85,12 @@ static bool draw_ligature_run(const tg_row *row,uint32_t start,unsigned count,Re
   }
   return true;
 }
+/* A kitty Unicode placeholder (U+10EEEE, BMUX-330) is a slot for an image
+ * the view draws over the grid; its marks and colours are the image's
+ * coordinates, not text, so the cell shows only its background. */
+static bool image_placeholder(const tg_row *row,const tg_cell *cell) {
+  return cell->length>=4 && !memcmp(tg_text(row,cell),"\xF4\x8E\xBB\xAE",4);
+}
 void tg_draw(const tg_row *row,RenFont *font,const tg_theme *theme,double x,int y,int cw,int ch) {
   for(uint32_t i=0;i<row->columns;i++){
     RenColor fg,bg,line;colors(&row->cells[i],theme,&fg,&bg,&line);
@@ -105,7 +111,7 @@ void tg_draw(const tg_row *row,RenFont *font,const tg_theme *theme,double x,int 
     }
   }
   for(uint32_t i=0;i<row->columns;i++){
-    const tg_cell *cell=&row->cells[i];if(!cell->width)continue;
+    const tg_cell *cell=&row->cells[i];if(!cell->width || image_placeholder(row,cell))continue;
     RenColor fg,bg,line;colors(cell,theme,&fg,&bg,&line);int px=(int)(x+(double)i*cw),width=cell->width*cw;
     if(cell->length && !(cell->style.attrs&LP_INVISIBLE) && !(any && shaped[i])){
       RenFont *variant=cell_font(font,cell);

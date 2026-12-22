@@ -642,8 +642,11 @@ width/prefix renderer still require integration before BMUX-19 can close.
 sent and where it was placed; `bterm_images()` lists the active screen's
 placements and Studio's terminal pane draws them over the cells
 (`TerminalView:draw_images`). Lua sees `terminal:images()` (metadata and a
-generation) and `terminal:image_data(serial)` (the bytes), and the host reports
-its cell size with `terminal:cell_size(w, h)`, which also answers XTWINOPS 14/16.
+generation), `terminal:image(serial)` (one stored image's metadata, placed or
+not), `terminal:image_data(serial)` (the bytes shown now),
+`terminal:placeholders(first, last)` (kitty placeholder runs) and
+`terminal:animate(now_ms)` (kitty animation, below), and the host reports its
+cell size with `terminal:cell_size(w, h)`, which also answers XTWINOPS 14/16.
 
 - **kitty graphics** (APC `G`): actions `t`, `T`, `p`, `d` (`a`/`i`/`c`/`z`,
   uppercase frees data) and `q`; formats 24, 32 and 100 (PNG); direct
@@ -654,8 +657,32 @@ its cell size with `terminal:cell_size(w, h)`, which also answers XTWINOPS 14/16
   with `O`/`S` offsets, under kitty's rules: absolute paths to regular files
   only, nothing under `/proc`, `/sys` or `/dev`, a temp file only inside a temp
   directory with `tty-graphics-protocol` in its name, and temp files and
-  shared memory removed once read. Animation and Unicode placeholders are
-  refused with an error.
+  shared memory removed once read.
+- **kitty animation**: `a=f` adds a frame (on a copy of frame `c`, or on the
+  colour `Y`) or edits frame `r`, with its data at `x`,`y`, alpha-blended or,
+  with `X=1`, replacing; `z` sets the frame's gap (negative: gapless). `a=a`
+  stops (`s=1`), runs in loading mode (`s=2`, waiting at the last frame for
+  more) or loops (`s=3`), makes frame `c` current, sets frame `r`'s gap and the
+  loop count `v`. `a=c` copies a rectangle of frame `r` onto frame `c`. `d=f`
+  drops an image's frames. Frames are whole RGBA pictures: an image that gains
+  frames is decoded to RGBA, PNG included (`src/bpng.c`, every colour type,
+  bit depth, tRNS and Adam7, through the core's own inflater), and frames count
+  against the same memory caps. The core keeps no clock: the host calls
+  `bterm_images_animate(now_ms)`, which moves running animations to the frame
+  due and returns when the next one is. A placement reports `frame`, `frames`
+  and a `version` that changes with any frame's pixels.
+- **kitty Unicode placeholders**: `a=p` or `a=T` with `U=1` makes a virtual
+  placement (`c`x`r` cells, by default the image's own size) that moves no
+  cursor and draws nothing by itself. Cells holding U+10EEEE draw it: the
+  foreground colour is the image id (its high byte from a third combining
+  mark), the underline colour the placement id, and the first two combining
+  marks the grid row and column, each mark standing for its index in kitty's
+  diacritic table (`src/bterm_placeholder.c`). A mark left out continues the
+  cell to its left, so a row of plain placeholder cells after one marked cell
+  is one run. `bterm_image_placeholders()` lists the runs on a range of rows,
+  history included; the renderer fits the image into the placement's grid
+  (keeping its aspect, centred) and clips it to each run. Studio draws no
+  glyph for a placeholder cell.
 - **sixel** (DCS `q`): raster attributes, RGB and HLS colour registers, the
   VT340 default palette and repeats. Undrawn pixels are transparent. The cursor
   ends on the row below the image, at its left column. XTSMGRAPHICS
@@ -674,4 +701,7 @@ capped at 64 MiB and a terminal's images at 256 MiB, past which the oldest go,
 unplaced ones first. Placements move with their rows when the screen scrolls,
 into history and out of it with the row they sit on, and with the cursor row on
 resize. ED 2/ED 3, the rows 1049 wipes, and RIS drop them; a scroll region drops
-the ones it pushes out. Images are not yet carried to attached (remote) panes.
+the ones it pushes out. Virtual placements belong to no screen and stay until
+their image is deleted. Attached panes get images over the attachment stream
+([bmux-terminal-attachments.md](bmux-terminal-attachments.md)), with the
+server running kitty animations, and Studio draws them as it does local ones.

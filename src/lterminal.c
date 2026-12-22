@@ -835,26 +835,62 @@ static int l_images(lua_State *L) {
     integer(L,"columns",(lua_Integer)g->columns); integer(L,"rows",(lua_Integer)g->rows);
     integer(L,"display_width",g->display_width); integer(L,"display_height",g->display_height);
     integer(L,"cell_width",g->cell_width); integer(L,"cell_height",g->cell_height); integer(L,"z",g->z);
+    integer(L,"frame",g->frame); integer(L,"frames",g->frames); integer(L,"version",(lua_Integer)g->version);
     lua_rawseti(L,-2,(lua_Integer)i+1);
   }
   lua_remove(L,-2); lua_pushinteger(L,(lua_Integer)generation); return 2;
 }
-static bool image_by_serial(bterm *term,uint64_t serial,bterm_image *out) {
-  size_t n=bterm_images(term,NULL,0);
-  bterm_image *all=n ? malloc(n*sizeof *all) : NULL;
-  if (n && !all) return false;
-  n=bterm_images(term,all,n); bool found=false;
-  for (size_t i=0;i<n && !found;i++) if (all[i].serial==serial) { *out=all[i]; found=true; }
-  free(all); return found;
-}
-/* image_data(serial) -> bytes | nil. The buffer is allocated first and the
- * image looked up again after, so a finalizer that dropped it yields nil. */
+/* image_data(serial) -> bytes | nil: what the image shows now (an
+ * animation's current frame), placed or only virtually placed. The buffer is
+ * allocated first and the image looked up again after, so a finalizer that
+ * dropped it yields nil. */
 static int l_image_data(lua_State *L) {
   lua_Integer serial=luaL_checkinteger(L,2); bterm_image g;
-  if (!image_by_serial(check(L)->term,(uint64_t)serial,&g)) { lua_pushnil(L); return 1; }
+  if (!bterm_image_lookup(check(L)->term,(uint64_t)serial,&g)) { lua_pushnil(L); return 1; }
   size_t size=g.size; luaL_Buffer b; char *dst=luaL_buffinitsize(L,&b,size);
-  if (!image_by_serial(check(L)->term,(uint64_t)serial,&g) || g.size!=size) { lua_pushnil(L); return 1; }
+  if (!bterm_image_lookup(check(L)->term,(uint64_t)serial,&g) || g.size!=size) { lua_pushnil(L); return 1; }
   memcpy(dst,g.data,size); luaL_pushresultsize(&b,size); return 1;
+}
+/* image(serial) -> {serial,id,format,width,height,frame,frames,version,size} | nil:
+ * a stored image's metadata, for one shown only through placeholders. */
+static int l_image(lua_State *L) {
+  lua_Integer serial=luaL_checkinteger(L,2); bterm_image g;
+  if (!bterm_image_lookup(check(L)->term,(uint64_t)serial,&g)) { lua_pushnil(L); return 1; }
+  static const char *formats[]={"","rgba","png","jpeg","gif"};
+  lua_createtable(L,0,9);
+  integer(L,"serial",(lua_Integer)g.serial); integer(L,"id",g.id);
+  lua_pushstring(L,formats[g.format]); lua_setfield(L,-2,"format");
+  integer(L,"width",g.width); integer(L,"height",g.height); integer(L,"size",(lua_Integer)g.size);
+  integer(L,"frame",g.frame); integer(L,"frames",g.frames); integer(L,"version",(lua_Integer)g.version);
+  return 1;
+}
+/* placeholders(first, last) -> {run...}: kitty Unicode placeholder runs on
+ * rows first..last, numbered as images() rows are (1 is the screen's top,
+ * 0 and below are history). */
+static int l_placeholders(lua_State *L) {
+  lua_Integer first=luaL_checkinteger(L,2),last=luaL_checkinteger(L,3);
+  terminal *t=check(L); size_t n=last<first ? 0 : bterm_image_placeholders(t->term,first-1,last-1,NULL,0);
+  bterm_placeholder *copy=lua_newuserdatauv(L,(n ? n : 1)*sizeof *copy,0);
+  t=check(L); if (n) { size_t now=bterm_image_placeholders(t->term,first-1,last-1,copy,n); if (now<n) n=now; }
+  lua_createtable(L,(int)n,0);
+  for (size_t i=0;i<n;i++) {
+    const bterm_placeholder *r=&copy[i];
+    lua_createtable(L,0,10);
+    integer(L,"serial",(lua_Integer)r->serial); integer(L,"id",r->id); integer(L,"placement",r->placement);
+    integer(L,"row",(lua_Integer)r->row+1); integer(L,"col",(lua_Integer)r->column+1); integer(L,"columns",(lua_Integer)r->columns);
+    integer(L,"source_row",r->source_row+1); integer(L,"source_col",r->source_column+1);
+    integer(L,"grid_columns",r->grid_columns); integer(L,"grid_rows",r->grid_rows);
+    lua_rawseti(L,-2,(lua_Integer)i+1);
+  }
+  lua_remove(L,-2); return 1;
+}
+/* animate(now_ms) -> due_ms | nil: advance kitty animations to now on any
+ * monotonic millisecond clock; due_ms is when the next frame is. */
+static int l_animate(lua_State *L) {
+  lua_Integer now=luaL_checkinteger(L,2); luaL_argcheck(L,now>=0,2,"time must not be negative");
+  uint64_t due=bterm_images_animate(check(L)->term,(uint64_t)now);
+  if (due) lua_pushinteger(L,(lua_Integer)due); else lua_pushnil(L);
+  return 1;
 }
 /* cell_size(width, height): the host's cell in pixels, for image footprints
  * and XTWINOPS pixel reports. */
@@ -883,7 +919,7 @@ int luaopen_boggart_terminal(lua_State *L) {
     {"geometry",l_geometry}, {"process_revision",l_process_revision},
     {"watch",l_watch},{"watch_state",l_watch_state},
     {"width",l_width}, {"take",l_take},
-    {"images",l_images}, {"image_data",l_image_data}, {"cell_size",l_cell_size},
+    {"images",l_images}, {"image_data",l_image_data}, {"image",l_image}, {"placeholders",l_placeholders}, {"animate",l_animate}, {"cell_size",l_cell_size},
     {"clipboard_reply", l_clipboard_reply}, {"usage", l_usage}, {"close", l_close}, {"__gc", l_close}, {"__close", l_close}, {NULL, NULL} };
   luaL_newmetatable(L, TERMINAL_MT); luaL_setfuncs(L, methods, 0); boggart_terminal_input_methods(L); lua_pushvalue(L, -1); lua_setfield(L, -2, "__index"); lua_pop(L, 1);
   lua_newtable(L); lua_pushcfunction(L, l_new); lua_setfield(L, -2, "new");

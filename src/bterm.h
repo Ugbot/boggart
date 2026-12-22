@@ -141,12 +141,38 @@ typedef struct {
    * cells are another size scales by its own cell over this one. */
   uint32_t display_width, display_height, cell_width, cell_height;
   int32_t z;
+  /* Kitty animation: data is frame `frame` of `frames` (1-based; 1 of 1 for a
+   * still). version changes whenever any frame's pixels do, so serial, frame
+   * and version together name what data holds. An animated image is RGBA. */
+  uint32_t frame, frames; uint64_t version;
 } bterm_image;
 /* Placements on the active screen, oldest first. Fills up to capacity and
- * returns the total. Data borrows expire on the next feed/reset/resize. */
+ * returns the total. Data borrows expire on the next feed/reset/resize/animate. */
 size_t bterm_images(const bterm *terminal, bterm_image *images, size_t capacity);
+/* The stored image with this serial, placed or not (placement fields zero). */
+bool bterm_image_lookup(const bterm *terminal, uint64_t serial, bterm_image *image);
 /* Bumped by every image or placement change, so a host can skip work. */
 uint64_t bterm_images_generation(const bterm *terminal);
+/* Kitty animations run on the host's clock: now is any monotonic time in
+ * milliseconds. Moves running animations to the frame due at now (bumping the
+ * generation when one moved) and returns when the next frame is due, or 0
+ * when nothing is running. */
+uint64_t bterm_images_animate(bterm *terminal, uint64_t now_ms);
+/* A run of kitty Unicode placeholder cells (U+10EEEE) on one row, resolved to
+ * the virtual placement (a=p,U=1) it shows. The placement is a grid of
+ * grid_columns x grid_rows cells with the image fitted inside it, keeping its
+ * aspect ratio and centred; this run shows grid cells source_column ..
+ * source_column + columns - 1 of grid row source_row, drawn at row/column
+ * (row as in bterm_image: negative in history). */
+typedef struct {
+  uint64_t serial; uint32_t id, placement;
+  int64_t row; size_t column, columns;
+  uint32_t source_row, source_column, grid_columns, grid_rows;
+} bterm_placeholder;
+/* Placeholder runs on rows first..last of the active screen, left to right,
+ * top to bottom. Fills up to capacity and returns the total. */
+size_t bterm_image_placeholders(const bterm *terminal, int64_t first, int64_t last,
+                                bterm_placeholder *runs, size_t capacity);
 /* Diagnostic stream state, borrowed until the next feed/reset. */
 const lvt_parser *bterm_parser(const bterm *terminal);
 void bterm_ack_damage(bterm *terminal);

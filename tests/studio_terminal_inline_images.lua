@@ -90,8 +90,59 @@ local ok,err=xpcall(function()
   px,ox,oy=frame()
   assert(#t:images()==0 and view.image_cache==nil,'clear drops images and the cache')
   is(px,ox+9*cw+2,oy+4*lh+2,bg[1],bg[2],bg[3],'cleared screen shows no image')
+
+  -- kitty Unicode placeholders: a 2:1 red|blue image in a virtual placement
+  -- two cells by one row, drawn by U+10EEEE cells at row 3, column 5. The
+  -- image is fitted inside the grid and centred; the cells show no glyph.
+  local P=utf8.char(0x10EEEE)
+  -- 8x4 pixels, so filtering at the drawn scale never mixes the halves mid-cell
+  local halves=(('\255\0\0\255'):rep(4)..('\0\0\255\255'):rep(4)):rep(4)
+  t:feed('\27_Ga=t,f=32,s=8,v=4,i=50,q=2;'..b64.encode(halves)..'\27\\')
+  t:feed('\27_Ga=p,U=1,i=50,c=2,r=1,q=2\27\\')
+  t:feed('\27[3;5H\27[38;5;50m'..P..utf8.char(0x0305)..utf8.char(0x0305)..P..'\27[m')
+  local scale=math.min(cw,lh);local top
+  px,ox,oy=frame()
+  top=oy+2*lh+(lh-scale)/2
+  is(px,ox+4*cw+cw/2,top+scale/2,255,0,0,'placeholder cell 1 shows the left half')
+  is(px,ox+5*cw+cw/2,top+scale/2,0,0,255,'placeholder cell 2 shows the right half')
+  if scale<lh-4 then is(px,ox+4*cw+cw/2,oy+2*lh+1,bg[1],bg[2],bg[3],'the image is centred in its grid row')end
+  -- a run that starts at the grid's second column shows only the right half
+  t:feed('\27[4;9H\27[38;5;50m'..P..utf8.char(0x0305)..utf8.char(0x030D)..'\27[m')
+  px,ox,oy=frame()
+  is(px,ox+8*cw+cw/2,oy+3*lh+(lh-scale)/2+scale/2,0,0,255,'a run is clipped to its own cells')
+  -- (the cursor sits on column 10, so look one further)
+  is(px,ox+10*cw+cw/2,oy+3*lh+lh/2,bg[1],bg[2],bg[3],'nothing past the run')
+
+  -- kitty animation: the pane draws the current frame and follows a change
+  t:feed('\27[6;1H\27_Ga=T,f=32,s=1,v=1,i=60,q=2;'..b64.encode('\255\0\0\255')..'\27\\')
+  t:feed('\27_Ga=f,i=60,f=32,s=1,v=1,q=2;'..b64.encode('\0\255\0\255')..'\27\\')
+  px,ox,oy=frame()
+  is(px,ox,oy+5*lh,255,0,0,'frame 1 drawn')
+  t:feed('\27_Ga=a,i=60,c=2,q=2\27\\')
+  px,ox,oy=frame()
+  is(px,ox,oy+5*lh,0,255,0,'the current frame is drawn, not a cached one')
+  t:feed('\27_Ga=a,i=60,s=3,q=2\27\\')
+  px,ox,oy=frame()
+  assert(view.animation_due and view.animation_thread,'a running animation schedules the next frame')
+
+  -- An attached pane draws what the attachment stream carried: the wire
+  -- (terminal.images) round trip, read through terminal.remote's calls.
+  t:feed('\27_Ga=a,i=60,s=1,c=1,q=2\27\\')
+  local Images,Remote,json=require 'terminal.images',require 'terminal.remote',require 'json'
+  local wire=json.decode(json.encode((Images.capture(t,nil,1-view.history_rows,8,4*1024*1024))))
+  local snapshot={images=Images.validate(wire,nil,8),cursor=1}
+  local remote={}
+  for _,k in ipairs{'images','image','image_data','placeholders'}do remote[k]=function(_,...)return Remote[k]({snapshot=snapshot},...)end end
+  assert(#remote:images()==#t:images() and #remote:placeholders(-10,8)==#t:placeholders(-10,8),'the replica holds what the pane shows')
+  view:sync(true)
+  local own=view.terminal;view.terminal=remote;view.image_cache=nil
+  renderer.begin_frame();renderer.set_clip_rect(0,0,10000,10000);renderer.draw_rect(0,0,10000,10000,{0,0,0,255})
+  local drawn=pcall(view.draw,view);view.terminal=own;assert(drawn,'an attached pane draws')
+  renderer.end_frame();px=shot();ox,oy=view:get_content_offset()
+  is(px,ox,oy+5*lh,255,0,0,'an attached pane draws a streamed image')
+  is(px,ox+4*cw+2,oy+2*lh+(lh-scale)/2+scale/2,255,0,0,'and streamed placeholders')
   view:try_close(function()end)
-  print('studio inline images: sixel, kitty and iTerm2 drawn, scrolled and cleared')
+  print('studio inline images: sixel, kitty, iTerm2, placeholders and animation frames drawn, scrolled and cleared')
 end,debug.traceback)
 if not ok then io.stderr:write(tostring(err),'\n');rawset(_G,'STUDIO_BOOT_FAILED',true)end
 require('core').quit(true)

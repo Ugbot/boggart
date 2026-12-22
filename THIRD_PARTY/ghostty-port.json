@@ -380,6 +380,14 @@
       "ported_files": [
         "src/lpage_layout.c"
       ]
+    },
+    {
+      "upstream_path": "src/terminal/kitty/graphics_unicode.zig",
+      "sha256": "8e1bb778abad3cf7ae09434e4ed64748c1dbc69a7671c713e4e3ae5cf0590ed7",
+      "status": "ported",
+      "ported_files": [
+        "src/bterm_placeholder.c"
+      ]
     }
   ],
   "nested_licenses": [

@@ -314,4 +314,23 @@ function Remote:events()
 end
 function Remote:focus()return ''end -- real focus is dispatched as a semantic event
 function Remote:input_state()return self.snapshot and self.snapshot.input_state or {mouse_mode='none'}end
+-- Inline images (BMUX-330), as a local terminal's images()/image()/
+-- image_data()/placeholders() give them, from what the server streamed
+-- (terminal.images). The server runs kitty animations; the frames arrive.
+function Remote:images()
+  local i=self.snapshot and self.snapshot.images
+  return i and i.placements or {},self.snapshot and self.snapshot.cursor or 0
+end
+function Remote:image(serial)
+  local i=self.snapshot and self.snapshot.images;return i and i.metas[serial]
+end
+function Remote:image_data(serial)
+  local i=self.snapshot and self.snapshot.images;local meta=i and i.metas[serial]
+  return meta and i.store[serial].frames[meta.frame]
+end
+function Remote:placeholders(first,last)
+  local i=self.snapshot and self.snapshot.images;local out={}
+  for _,r in ipairs(i and i.placeholders or {})do if r.row>=first and r.row<=last then out[#out+1]=r end end
+  return out
+end
 return Remote

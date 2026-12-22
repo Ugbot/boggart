@@ -1,5 +1,5 @@
 -- Validate an entire native wire frame before replacing an independent view.
-local json=require 'json';local M={};local Replica={};Replica.__index=Replica
+local json=require 'json';local Images=require 'terminal.images';local M={};local Replica={};Replica.__index=Replica
 local MAX=9007199254740991
 local function need(ok,message)if not ok then error(message,0)end end
 local function int(n,lo,hi)return type(n)=='number' and n%1==0 and n>=lo and n<=hi end
@@ -127,6 +127,8 @@ function Replica:validate(frame)
   if frame.input_state~=nil then out.input_state=input_state(frame.input_state)
   else need(self.view.input_state==nil,'input mode state missing')end
   if frame.signals~=nil then out.signals=signals(frame.signals,self.view.signals)end
+  -- inline images (BMUX-330): absent means the pane shows none
+  out.images=Images.validate(frame.images,self.view.images,rows)
   if frame.lease~=nil then object(frame.lease);out.lease={serial=number(frame.lease.serial,0,MAX),held=boolean(frame.lease.held)}end
   need(out.scrollback.total<=out.process.history,'history exceeds capacity')
   return out,true
