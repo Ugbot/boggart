@@ -1,6 +1,7 @@
 -- htn.lua -- hierarchical task networks: compound tasks with alternative
 -- methods, planned with backtracking, executed with a replan loop, and with an
--- unordered method's subtasks run as claimable work items (lua/workitems.lua).
+-- unordered method's subtasks run as claimable work items (lua/workitems.lua,
+-- on the shared blackboard, so workers in other boggart processes take them).
 --
 -- lua/plan.lua is HTN's degenerate case (one method, all ordered, no
 -- preconditions) and lua/goap.lua is its search half. This module is the part
@@ -17,8 +18,9 @@
 --     budget.
 --   * EXECUTION walks the plan. Ordered subtasks run in sequence; unordered
 --     subtasks are posted to the work board as one group, which any worker may
---     take from (the executor itself included), and the parent completes only
---     when every item in the group is done.
+--     take from (the executor itself included, or a worker in another process:
+--     each item carries its subtree as data and the world it was planned in),
+--     and the parent completes only when every item in the group is done.
 --   * REPLAN: when a step fails during execution, the method that chose it is
 --     banned for the rest of the run and the planner runs again from the
 --     CURRENT world state (the effects of the steps that did succeed stay). A
@@ -37,6 +39,7 @@
 local goap = require("goap")
 local bb = require("blackboard")
 local work = require("workitems")
+local json = require("json")
 
 local M = {}
 
@@ -52,6 +55,7 @@ M.LIMITS = {
 }
 
 M.tasks = {}   -- name -> { description=, methods={...} }
+local loaded = {}   -- name -> version of the stored definition now in M.tasks (below)
 
 -- ---- domain ----------------------------------------------------------------
 
@@ -118,7 +122,56 @@ function M.define(name, spec)
                order = m.order or "ordered", subtasks = m.subtasks }
   end
   M.tasks[name] = { description = spec.description or name, methods = out }
+  loaded[name] = nil   -- a definition made here is this process's own until stored
   return true
+end
+
+-- ---- persisted tasks ---------------------------------------------------------
+-- A task defined through define_htn is kept on the shared blackboard under
+-- "htn.task/<name>", so it survives a restart and every boggart process on the
+-- machine can plan with it. Lua code that defines its own domain (a skill, a
+-- test) keeps it in memory only; such a definition is never replaced by a
+-- stored one, while a stored one already loaded is replaced when another
+-- process stores a newer version.
+M.STORE_PREFIX = "htn.task/"
+
+local function shared() return require("bb") end
+
+function M.persist(name)
+  local t = M.tasks[name]
+  if not t then return nil, "no HTN task named '" .. tostring(name) .. "'" end
+  local ok, v = pcall(shared().put, M.STORE_PREFIX .. name,
+    { description = t.description, methods = t.methods })
+  if not ok then return nil, "cannot store task: " .. tostring(v) end
+  loaded[name] = v
+  return v
+end
+
+function M.forget(name)
+  M.tasks[name] = nil
+  if loaded[name] then
+    loaded[name] = nil
+    pcall(shared().del, M.STORE_PREFIX .. name)
+  end
+end
+
+-- Pull in stored tasks this process lacks or holds an older copy of. Cheap (one
+-- indexed read), so planning calls it every time rather than caching staleness.
+function M.load()
+  local ok, rows = pcall(shared().facts, M.STORE_PREFIX)
+  if not ok then return 0 end
+  local n = 0
+  for _, r in ipairs(rows) do
+    local name = r.key:sub(#M.STORE_PREFIX + 1)
+    local stale = M.tasks[name] == nil or (loaded[name] ~= nil and loaded[name] < r.version)
+    if stale and type(r.value) == "table" then
+      if M.define(name, r.value) then
+        loaded[name] = r.version
+        n = n + 1
+      end
+    end
+  end
+  return n
 end
 
 -- ---- planning --------------------------------------------------------------
@@ -301,6 +354,7 @@ local function rebuild(recs, actions, start)
 end
 
 function M.plan(root, state, opts)
+  M.load()
   local core = goap.core
   if core and M.use_core ~= false and type(root) == "string" then
     opts = opts or {}
@@ -354,27 +408,43 @@ end
 
 local exec
 
+-- Items this process posted and can run with the posting executor's own
+-- dispatch and world: id -> function(worker) -> ok, err, ban. A worker anywhere
+-- else runs the item from its payload instead (M.run_item).
+local local_runs = {}
+
+-- A subtree goes into the payload only if it survives JSON (inline tool args
+-- from Lua code could hold a function); without it only this process runs it.
+local function portable(node)
+  local ok = pcall(json.encode, node)
+  return ok and node or nil
+end
+
 local function exec_unordered(node, run)
   run.groups = run.groups + 1
-  local gid = string.format("htn:%s:%d", run.id, run.groups)
-  local specs = {}
+  local gid = string.format("htn:%s:%d", run.token, run.groups)
+  local specs, runs = {}, {}
+  local planned = run.snapshot()
   for i, child in ipairs(node.children) do
     local c = child
     specs[i] = {
       title = describe(c),
       description = "part of " .. node.key .. " (" .. #node.children .. " unordered subtasks)",
-      payload = {
-        effect = net_effect(c),
-        -- An in-process worker runs the subtree through the posting executor's
-        -- dispatch and world, under its own worker id.
-        run = function(worker)
-          return exec(c, setmetatable({ worker = worker }, { __index = run }))
-        end,
-      },
+      payload = { effect = net_effect(c), node = portable(c), state = planned, poster = run.token },
     }
+    -- An in-process worker runs the subtree through the posting executor's
+    -- dispatch and world, under its own worker id.
+    runs[i] = function(worker)
+      return exec(c, setmetatable({ worker = worker }, { __index = run }))
+    end
   end
   local ids, err = work.post(gid, specs)
   if not ids then return false, err, nil end
+  for i, id in ipairs(ids) do local_runs[id] = runs[i] end
+  local function forget()
+    for _, id in ipairs(ids) do local_runs[id] = nil end
+    work.forget_group(gid)
+  end
   local deadline = work.clock() + M.LIMITS.group_wait_s
 
   while true do
@@ -383,21 +453,23 @@ local function exec_unordered(node, run)
       work.cancel_group(gid)
       local first
       for _, it in ipairs(g.items) do if it.status == "failed" then first = it; break end end
-      -- An item we ran knows which method its failing step came from (or that
-      -- it was a stale precondition, which bans nothing). One a model reported
-      -- through work_failed does not, so the unordered method itself is blamed.
+      -- An item an executor ran knows which method its failing step came from
+      -- (or that it was a stale precondition, which bans nothing). One a model
+      -- reported through work_failed does not, so the unordered method itself
+      -- is blamed.
       local why, ban = first.error, node.key
-      if first.payload.ran then ban = first.payload.ban end
-      work.forget_group(gid)
+      if first.ran then ban = first.ban end
+      forget()
       return false, why, ban
     end
     if g.done == g.total then
-      -- Items a model finished through work_done changed the world without
-      -- passing through our apply; account for them now.
+      -- Items run anywhere but through this executor's own apply (a model via
+      -- work_done, a worker in another process) changed some other world;
+      -- account for their planned effect in ours now.
       for _, it in ipairs(g.items) do
-        if not it.payload.ran then run.apply(it.payload.effect) end
+        if it.applied_by ~= run.token then run.apply(it.payload and it.payload.effect) end
       end
-      work.forget_group(gid)
+      forget()
       return true
     end
     local it = work.take_work(run.worker, gid)
@@ -405,7 +477,7 @@ local function exec_unordered(node, run)
       M.run_item(it, run.worker)
     elseif work.clock() > deadline or not run.wait(gid) then
       work.cancel_group(gid)
-      work.forget_group(gid)
+      forget()
       return false, string.format("unordered group %s stalled: %d item(s) held by other workers",
         node.key, g.claimed), node.key
     end
@@ -443,34 +515,62 @@ exec = function(node, run)
   return true
 end
 
--- Run one taken item (its subtree) and record the outcome on the board. The
--- worker loop for in-process workers; exec_unordered uses it for its own takes.
-function M.run_item(it, worker)
-  it.payload.ran = true
-  local ok, err, ban = it.payload.run(worker)
-  if ok then
-    work.done(it.id, worker, "ok")
+local run_seq = 0
+local token_seed = string.format("%d.%d", sys.pid(), os.time())
+local function new_run(opts)
+  run_seq = run_seq + 1
+  return {
+    id = run_seq, token = token_seed .. "." .. run_seq, groups = 0, count = 0, trace = {},
+    dispatch = opts.dispatch or default_dispatch,
+    snapshot = opts.snapshot, apply = opts.apply,
+    worker = tostring(opts.worker or bb.current()),
+    wait = opts.wait or default_wait,
+  }
+end
+
+-- Run one taken item (its subtree) and record the outcome on the board. An
+-- item this process posted runs in the poster's world. One posted elsewhere
+-- runs from its payload against a private copy of the world it was planned in
+-- (its preconditions are checked there); the poster applies its effect to the
+-- real world when it sees the item done. opts.dispatch overrides the tool
+-- registry for such items. Returns ok, err; nil when the item had nothing to
+-- run and was handed back.
+function M.run_item(it, worker, opts)
+  local fn = local_runs[it.id]
+  local ok, err, ban, applied_by
+  if fn then
+    ok, err, ban = fn(worker)
+    applied_by = it.payload.poster
+  elseif it.payload and it.payload.node then
+    local world = {}
+    for atom, v in pairs(it.payload.state or {}) do if v then world[atom] = true end end
+    local run = new_run({
+      dispatch = opts and opts.dispatch, worker = worker,
+      snapshot = function() local s = {} for a in pairs(world) do s[a] = true end return s end,
+      apply = function(e) for a, v in pairs(e or {}) do world[a] = v and true or nil end end,
+    })
+    ok, err, ban = exec(it.payload.node, run)
+    applied_by = run.token
   else
-    it.payload.ban = ban
-    work.fail(it.id, worker, err)
+    -- Not a plan item (posted for a model); give it back untouched.
+    work.release(it)
+    return nil
+  end
+  if ok then
+    work.done(it.id, worker, "ok", { applied_by = applied_by })
+  else
+    work.fail(it.id, worker, err, { ban = ban })
   end
   return ok, err
 end
 
 -- Take and run one HTN item as `worker`. Returns true if it did any work.
-function M.work_once(worker, group)
+-- opts.dispatch: see run_item.
+function M.work_once(worker, group, opts)
   local it = work.take_work(worker, group)
   if not it then return false end
-  if not (it.payload and it.payload.run) then
-    -- Not ours to run in Lua (posted for a model); give it back untouched.
-    it.status, it.owner, it.lease_until = "open", nil, nil
-    return false
-  end
-  M.run_item(it, worker)
-  return true
+  return M.run_item(it, worker, opts) ~= nil
 end
-
-local run_seq = 0
 
 -- Plan and execute `root`, replanning from the current world on failure.
 -- opts: dispatch(tool,args), snapshot() -> state, apply(effect), actions,
@@ -478,15 +578,11 @@ local run_seq = 0
 -- agent's blackboard. Returns { ok, error, attempts = {...}, trace, tree }.
 function M.run(root, opts)
   opts = opts or {}
-  run_seq = run_seq + 1
-  local run = {
-    id = run_seq, groups = 0, count = 0, trace = {},
-    dispatch = opts.dispatch or default_dispatch,
+  local run = new_run({
+    dispatch = opts.dispatch, worker = opts.worker, wait = opts.wait,
     snapshot = opts.snapshot or function() return bb.snapshot() end,
     apply = opts.apply or function(e) bb.apply(e) end,
-    worker = tostring(opts.worker or bb.current()),
-    wait = opts.wait or default_wait,
-  }
+  })
   local banned, attempts = {}, {}
   local limit = opts.replans or M.LIMITS.replans
   local last_err
@@ -542,7 +638,11 @@ M.tools = {
     run = function(a)
       local ok, err = M.define(a.name, { description = a.description, methods = a.methods })
       if not ok then return "Tool error: [validation_error] " .. tostring(err) end
-      return string.format("Defined HTN task '%s' (%d method(s)).", a.name, #a.methods)
+      -- A model's domain outlives its turn: store it for later sessions and
+      -- for workers in other processes. Failing to store is not failing to define.
+      local v, why = M.persist(a.name)
+      return string.format("Defined HTN task '%s' (%d method(s))%s.", a.name, #a.methods,
+        v and ", stored" or (", not stored: " .. tostring(why)))
     end,
   },
 
@@ -558,6 +658,7 @@ M.tools = {
         replans = { type = "integer" },
       }, required = { "task" } },
     run = function(a)
+      M.load()
       if type(a.task) ~= "string" or not M.tasks[a.task] then
         return "Tool error: [validation_error] no HTN task named '" .. tostring(a.task) .. "'"
       end

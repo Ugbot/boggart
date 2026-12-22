@@ -17,7 +17,9 @@
 >   `take_work` / `work_done` / `work_failed` / `work_items`): compound tasks with
 >   ordered methods, backtracking decomposition, a replan loop that excludes a
 >   failed method and replans from the current state, and unordered subtasks run
->   as claimable work items any worker may take.
+>   as claimable work items on the shared blackboard that any worker, in this or
+>   another boggart process, may take. Tasks from `define_htn` are stored there
+>   too, so they outlive the session.
 >
 > All three are covered by `tests/plan.lua`, `tests/goap.lua` and `tests/htn.lua`.
 >

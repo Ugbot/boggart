@@ -1178,6 +1178,10 @@ set_tests_properties(claims_xproc PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_S
 # processes through the store (BSWARM-74); it backgrounds children too.
 add_test(NAME bb_xproc COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/bb_xproc BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/bb_xproc.lua)
 set_tests_properties(bb_xproc PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
+# htn_xproc: an HTN plan's unordered subtasks taken and run by worker
+# processes through the blackboard's work queue (BSWARM-81/82).
+add_test(NAME htn_xproc COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/htn_xproc BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/htn_xproc.lua)
+set_tests_properties(htn_xproc PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
 # Graph memory: these two run the binary again (the export helper, a headless
 # run that must stop on an uninstalled memory backend), so they get its path.
 foreach(suite ctxgraph_export ctxgraph_memory)

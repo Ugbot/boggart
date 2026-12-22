@@ -17,8 +17,8 @@ the middle three.
 | layer | status | where |
 |---|---|---|
 | libuv loop + real worker threads | **done** | `src/lworker.c` — N threads, N loops, N interpreters |
-| **Blackboard** — shared coordination state | first slice built | `src/lbb.c` + `lua/bb.lua` (see below) |
-| **HTN** — decompose a goal into a task network | partial (Lua) | `lua/htn.lua` + `lua/workitems.lua`; not yet fed into the `bb.*` work queue |
+| **Blackboard** — shared coordination state | built (no studio view yet) | `src/lbb.c` + `lua/bb.lua` (see below) |
+| **HTN** — decompose a goal into a task network | built | `lua/htn.lua` + `lua/workitems.lua`, items on the `bb.*` work queue |
 | **Event gateway** — outside world triggers a plan | to build | C transport, Lua policy |
 | skills / tool-packs — the domain opinion | exists | `lua/skills/*` |
 | approval grades + subprocess jail — safety | partial | studio gate + one C hole |
@@ -95,9 +95,25 @@ process and expires. A taken work item is leased; if the taker dies the lease
 runs out, the next take hands it on, and the dead taker's late `done` is
 refused, so each item completes once. Tests: `tests/bb.lua`,
 `tests/bb_xproc.lua` (four processes race one queue and one CAS counter).
-Not built yet: push `bb.watch` (poll `bb.changes` with its cursor today),
-model-facing tools over `bb.*`, the studio claims/work view, and HTN plans
-feeding the work queue.
+
+    bb.watch(prefix, fn, {interval_ms, since}) -> handle   handle:stop()
+    bb.cursor()   bb.poll_watches()
+    bb.take_work({prefix})   bb.give_back(item)   bb.cancel(queue)   bb.forget(queue, all)
+
+`bb.watch` pushes: a write through this process's `bb.put` reaches every
+matching watcher before `put` returns. Another process cannot signal this one,
+so while any watch is open one shared, unref'd timer reads the change log
+(`bb.changes` from each watcher's cursor; 250 ms by default) and delivers what
+other processes wrote. A watcher whose callback writes under its own prefix
+gets those rows after the callback returns, not recursively.
+
+The model's tools over facts are `bb_get`, `bb_put` (with `expect` for
+compare-and-set; a stale write is a `[conflict]` naming the current version),
+`bb_facts` and `bb_changes` (a model cannot hold a watch across turns, so it
+gets a cursor to pass back). Claims keep their own tools (`claim`, `release`,
+`claims`) and work items theirs (`take_work`, `work_done`, `work_failed`,
+`work_items`), which now draw from this same queue. Not built yet: the studio
+claims/work view.
 
 **This also answers today's ask directly.** The worker roster (`worker.list()`,
 just landed) says *how many* and their last line. The blackboard says *what each
@@ -145,9 +161,18 @@ takes from it (the executor itself, an in-process `htn.work_once` loop, or a
 model through `take_work` / `work_done` / `work_failed`), each item goes to one
 worker under a lease, and the parent continues only when the whole group is
 done. A failed item fails the parent and replans. Tools: `define_htn`, `htn`.
-Not yet built: the store is a Lua table, so it is shared by one process's
-coroutines (a swarm), not across processes; `bb.take_work` in C is still the
-plan above. Covered by `tests/htn.lua`.
+The board is the blackboard's work queue (one `work/<group>` queue per
+group), so a worker in another boggart process takes items too
+(`htn.work_once(worker, group, {dispatch})` in a loop). Each item carries its
+subtree as data and the world state it was planned in; a remote worker runs it
+against a private copy of that state, and the posting executor applies the
+item's planned effect to the real world when it sees the item done. A step
+that fails remotely reports the method it came from, so the ban and replan are
+the same as for a local failure. Tasks defined through `define_htn` are stored
+on the blackboard under `htn.task/<name>`: they survive a restart and every
+process plans with them; a task Lua code defines itself stays in memory and is
+never replaced by a stored one. Covered by `tests/htn.lua` and
+`tests/htn_xproc.lua` (two worker processes and the executor share one plan).
 
 ---
 

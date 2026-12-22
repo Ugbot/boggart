@@ -155,7 +155,10 @@ eq(work.take_work("w2").title, "second", "the dependent item opens once its depe
 
 work.reset()
 local now = 1000
-work.clock = function() return now end
+-- the board's leases run on the blackboard's clock (lua/bb.lua)
+local sbb = require("bb")
+local real_now = sbb.now
+sbb.now = function() return now end
 work.post("l", { { title = "leased" } })
 local held = work.take_work("dead")
 eq(work.take_work("alive"), nil, "a live lease is respected")
@@ -163,7 +166,7 @@ now = now + work.LIMITS.lease_s + 1
 local re = work.take_work("alive")
 ok(re and re.id == held.id and re.owner == "alive", "an expired lease goes to the next taker")
 ok(not work.done(held.id, "dead"), "the expired holder can no longer finish it")
-work.clock = os.time
+sbb.now = real_now
 work.reset()
 
 -- ---- unordered subtasks run as parallel work items -------------------------
@@ -296,7 +299,7 @@ local model = { id = "model", co = coroutine.create(function()
     local out = tools.run("take_work", {})
     if out ~= "(no work)" then
       model_took = out
-      local id = tonumber(out:match("work item (%d+)"))
+      local id = out:match("work item (%S+)")
       coroutine.yield()
       ok(tools.run("work_done", { id = id, result = "did it" }):find("done"), "work_done reports")
       return
@@ -316,7 +319,7 @@ for _, n in ipairs({ "define_htn", "htn", "take_work", "work_done", "work_failed
 end
 work.reset()
 eq(tools.run("take_work", {}), "(no work)", "take_work on an empty board")
-ok(tools.run("work_done", { id = 999 }):find("Tool error"), "work_done on an unknown item is an error")
+ok(tools.run("work_done", { id = "999" }):find("Tool error"), "work_done on an unknown item is an error")
 
 local bb = require("blackboard")
 bb.clear()
@@ -330,6 +333,27 @@ ok(not bb.get("probed"), "plan-only did not touch the blackboard")
 local ran = tools.run("htn", { task = "probe_htn", execute = true })
 ok(ran:find("attempt 1: ok"), "htn execute runs through the registry")
 ok(bb.get("probed"), "execute applied the effect to the blackboard")
+-- define_htn stores the task on the shared blackboard: a process that never
+-- saw the definition (here: the same one, its memory wiped) plans with it
+ok(d:find("stored", 1, true), "define_htn stores the task: " .. d)
+htn.tasks.probe_htn = nil
+shown = tools.run("htn", { task = "probe_htn" })
+ok(shown:find("tool tasks"), "a task missing from memory is loaded from the store: " .. shown)
+local sbb2 = require("bb")
+local stored = sbb2.get(htn.STORE_PREFIX .. "probe_htn")
+ok(type(stored) == "table" and stored.methods[1].name == "only", "the stored form is the task's methods")
+-- a newer stored version (another process redefining it) replaces the loaded copy
+sbb2.put(htn.STORE_PREFIX .. "probe_htn", { methods = {
+  { name = "v2", subtasks = { { tool = "tasks_v2" } } } } })
+ok(tools.run("htn", { task = "probe_htn" }):find("tool tasks_v2"), "a newer stored definition wins over the loaded one")
+-- but a definition this process made itself in Lua is not overridden
+assert(htn.define("probe_htn", { subtasks = { { tool = "mine" } } }))
+sbb2.put(htn.STORE_PREFIX .. "probe_htn", { methods = {
+  { name = "v3", subtasks = { { tool = "tasks_v3" } } } } })
+ok(tools.run("htn", { task = "probe_htn" }):find("tool mine"), "a local Lua definition is not replaced by the store")
+htn.forget("probe_htn")
+sbb2.del(htn.STORE_PREFIX .. "probe_htn")
+ok(htn.tasks.probe_htn == nil and sbb2.get(htn.STORE_PREFIX .. "probe_htn") == nil, "forget drops it")
 ok(tools.run("define_htn", { name = "bad", methods = { { subtasks = { { tool = "x", task = "y" } } } } })
   :find("exactly one"), "define_htn rejects an ambiguous subtask")
 ok(tools.run("htn", { task = "nope" }):find("no HTN task"), "htn rejects an unknown task")
