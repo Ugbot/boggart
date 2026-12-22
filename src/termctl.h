@@ -221,6 +221,9 @@ tc_event tc_poll(int timeout_ms);
  * the loop's callback has buffered. Idempotent; returns 0 on success. */
 int  tc_attach_loop(void *loop);
 void tc_detach_loop(void);
+/* How stdin is attached: "uv_tty" for a terminal, "uv_poll" for anything
+ * else, NULL when not attached. For /perf and tests. */
+const char *tc_input_kind(void);
 
 /* ---- utility ------------------------------------------------------------ */
 

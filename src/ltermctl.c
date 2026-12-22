@@ -363,6 +363,13 @@ static int l_detach(lua_State *L) {
   return 0;
 }
 
+/* tc.input() -> "uv_tty" | "uv_poll" | nil: how stdin is on the loop. */
+static int l_input(lua_State *L) {
+  const char *k = tc_input_kind();
+  if (k) lua_pushstring(L, k); else lua_pushnil(L);
+  return 1;
+}
+
 static const luaL_Reg tc_lib[] = {
   {"init",     l_init},
   {"shutdown", l_shutdown},
@@ -381,6 +388,7 @@ static const luaL_Reg tc_lib[] = {
   {"poll",     l_poll},
   {"attach",   l_attach},
   {"detach",   l_detach},
+  {"input",    l_input},
   {NULL, NULL},
 };
 

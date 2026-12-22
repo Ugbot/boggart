@@ -123,6 +123,10 @@ function M.report()
   end
   local okp, prio = pcall(function() return require("priority").report_line() end)
   if okp then out[#out + 1] = prio end
+  -- the cTUI's keyboard: on the loop through a uv_tty (src/termctl.c)
+  local tcm = package.loaded.tc
+  local input = type(tcm) == "table" and tcm.input and tcm.input()
+  if input then out[#out + 1] = "terminal input: " .. input end
   local okt, tagged = pcall(function() return require("memtag").report_lines() end)
   if okt then for _, line in ipairs(tagged) do out[#out + 1] = line end end
   if #s.blocks == 0 then

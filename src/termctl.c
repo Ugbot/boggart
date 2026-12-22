@@ -95,13 +95,26 @@ static struct {
 
     volatile sig_atomic_t resized;       /* SIGWINCH flag                    */
 
-    /* When attached to a uv loop, stdin is a poll handle on that loop: its
+    /* When attached to a uv loop, stdin is a handle on that loop: its
      * callback reads bytes into inbuf and, by firing, wakes whatever uv.run the
      * front end is asleep in. tc_poll then stops owning the fd -- it only parses
      * what the callback has buffered. This is what lets the cTUI sleep in ONE
-     * uv.run for keyboard AND http AND timers, instead of polling. */
-    uv_poll_t        stdin_poll;
-    uv_timer_t       escape_timer; /* armed only for an incomplete ESC sequence */
+     * uv.run for keyboard AND http AND timers, instead of polling.
+     *
+     * A terminal is read through a uv_tty (BSWARM-90): libuv reopens the tty
+     * as a fresh file description and makes only that one non-blocking, so
+     * stdout -- which shares fd 0's description -- stays blocking and the
+     * shell never inherits a non-blocking tty. Anything else on stdin (a pipe
+     * in a test) keeps the uv_poll + read() path. */
+    /* Heap handles, each freed by its close callback: the editor round trip
+     * (tc_shutdown, $EDITOR, tc_init + attach) re-attaches before the loop
+     * has run the previous handles' closes, and a handle's memory must not
+     * be initialised again while it is still on the loop's closing list. */
+    uv_tty_t        *stdin_tty;
+    uv_poll_t       *stdin_poll;
+    int              use_tty;      /* attached through stdin_tty, not stdin_poll */
+    int              read_paused;  /* uv_read_stop'd because inbuf was full      */
+    uv_timer_t      *escape_timer; /* armed only for an incomplete ESC sequence */
     int              escape_waiting, escape_expired;
     int              attached;
     int              saved_infl;  /* infd's O_NONBLOCK state before we attached  */
@@ -163,6 +176,14 @@ static void restore_tty(void) {
     }
     if (T.raw_active) {
         tcsetattr(T.infd, TCSANOW, &T.orig);
+        /* Going back to canonical mode, BSD kernels set PENDIN ("retype the
+         * pending input") in the tty's flags, and only a look at the input
+         * queue clears it. A uv_poll left registered on the fd used to do
+         * that look by accident; the uv_tty is closed first, so ask for the
+         * queue length here, or the shell gets back flags that differ from
+         * the ones it had (bmux_ctui compares `stty -g`). */
+        int pending = 0;
+        ioctl(T.infd, FIONREAD, &pending);
         T.raw_active = 0;
     }
 }
@@ -1048,10 +1069,10 @@ static void nap_ms(int ms) {
     nanosleep(&ts, NULL);
 }
 
-/* Read whatever is available on stdin into inbuf, non-blocking. In raw mode
- * (VMIN=0/VTIME=0) read() returns 0 to mean "nothing right now", which is NOT
- * EOF -- so this never sets T.eof. The unattached tc_poll path, which reads only
- * after poll() reports the fd readable, keeps its own genuine-EOF detection. */
+/* Read whatever is available on stdin into inbuf, non-blocking: the uv_poll
+ * path only (stdin is not a terminal). It never sets T.eof, as before; the
+ * unattached tc_poll path, which reads only after poll() reports the fd
+ * readable, keeps its own genuine-EOF detection. */
 static void inbuf_fill(void) {
     int space = (int)sizeof(T.inbuf) - T.inlen;
     if (space <= 0) return; /* full: tc_poll will parse and drain it first */
@@ -1068,6 +1089,41 @@ static void on_stdin_readable(uv_poll_t *h, int status, int events) {
     inbuf_fill();
 }
 
+/* uv_tty read path: libuv reads straight into inbuf's free tail. */
+static void on_tty_alloc(uv_handle_t *h, size_t suggested, uv_buf_t *buf) {
+    (void)h; (void)suggested;
+    int space = (int)sizeof(T.inbuf) - T.inlen;
+    if (space <= 0) { buf->base = NULL; buf->len = 0; return; }
+    buf->base = (char *)T.inbuf + T.inlen;
+    buf->len = (size_t)space;
+}
+
+static void on_tty_read(uv_stream_t *s, ssize_t nread, const uv_buf_t *buf) {
+    (void)buf;
+    if (nread > 0) { T.inlen += (int)nread; return; }
+    if (nread == UV_ENOBUFS) {
+        /* inbuf is full of unparsed bytes: stop reading until tc_poll drains
+         * it, or the readable fd would wake the loop over and over. */
+        uv_read_stop(s);
+        T.read_paused = 1;
+        return;
+    }
+    if (nread < 0) {
+        /* EOF or EIO: the terminal went away (a hangup) */
+        uv_read_stop(s);
+        T.eof = 1;
+    }
+}
+
+static void tty_resume_read(void) {
+    if (T.attached && T.use_tty && T.read_paused && T.inlen < (int)sizeof(T.inbuf)) {
+        if (uv_read_start((uv_stream_t *)T.stdin_tty, on_tty_alloc, on_tty_read) == 0)
+            T.read_paused = 0;
+    }
+}
+
+static void free_handle(uv_handle_t *h) { free(h); }
+
 static void on_escape_timeout(uv_timer_t *timer) {
     (void)timer;
     T.escape_waiting = 0;
@@ -1082,33 +1138,64 @@ int tc_attach_loop(void *loop) {
     if (T.attached) return 0;
     if (!T.inited || T.eof) return -1;
     /* uv_poll_init makes infd non-blocking, and stdin/stdout share one file
-     * description, so this also makes our output non-blocking. Remember the
-     * original flags so detach can put the tty back the way we found it -- else
-     * the shell inherits a non-blocking tty after boggart exits. raw_write
+     * description, so this also makes our output non-blocking. uv_tty_init
+     * does the same when it cannot reopen the tty. Remember the original
+     * flags so detach can put the tty back the way we found it -- else the
+     * shell inherits a non-blocking tty after boggart exits. raw_write
      * already handles the EAGAIN this introduces. */
     T.saved_infl = fcntl(T.infd, F_GETFL, 0);
-    if (uv_poll_init(loop, &T.stdin_poll, T.infd) != 0) return -1;
-    if (uv_timer_init(loop, &T.escape_timer) != 0) {
-        uv_close((uv_handle_t *)&T.stdin_poll, NULL);
-        if (T.saved_infl >= 0) fcntl(T.infd, F_SETFL, T.saved_infl);
-        return -1;
-    }
-    if (uv_poll_start(&T.stdin_poll, UV_READABLE, on_stdin_readable) != 0) {
-        uv_close((uv_handle_t *)&T.stdin_poll, NULL);
-        uv_close((uv_handle_t *)&T.escape_timer, NULL);
-        if (T.saved_infl >= 0) fcntl(T.infd, F_SETFL, T.saved_infl);
-        return -1;
+    T.use_tty = 0;
+    T.read_paused = 0;
+    T.escape_timer = (uv_timer_t *)malloc(sizeof *T.escape_timer);
+    if (!T.escape_timer) return -1;
+    if (uv_timer_init(loop, T.escape_timer) != 0) { free(T.escape_timer); T.escape_timer = NULL; return -1; }
+    T.stdin_tty = T.tty_in ? (uv_tty_t *)malloc(sizeof *T.stdin_tty) : NULL;
+    if (T.stdin_tty && uv_tty_init(loop, T.stdin_tty, T.infd, 1) != 0) { free(T.stdin_tty); T.stdin_tty = NULL; }
+    if (T.stdin_tty) {
+        if (uv_read_start((uv_stream_t *)T.stdin_tty, on_tty_alloc, on_tty_read) == 0) {
+            T.use_tty = 1;
+        } else {
+            uv_close((uv_handle_t *)T.stdin_tty, free_handle);
+            goto fail;
+        }
+    } else {
+        T.stdin_poll = (uv_poll_t *)malloc(sizeof *T.stdin_poll);
+        if (!T.stdin_poll) goto fail;
+        if (uv_poll_init(loop, T.stdin_poll, T.infd) != 0) { free(T.stdin_poll); goto fail; }
+        if (uv_poll_start(T.stdin_poll, UV_READABLE, on_stdin_readable) != 0) {
+            uv_close((uv_handle_t *)T.stdin_poll, free_handle);
+            goto fail;
+        }
     }
     T.attached = 1;
     return 0;
+fail:
+    uv_close((uv_handle_t *)T.escape_timer, free_handle);
+    T.escape_timer = NULL; T.stdin_tty = NULL; T.stdin_poll = NULL;
+    if (T.saved_infl >= 0) fcntl(T.infd, F_SETFL, T.saved_infl);
+    return -1;
+}
+
+const char *tc_input_kind(void) {
+    if (!T.attached) return NULL;
+    return T.use_tty ? "uv_tty" : "uv_poll";
 }
 
 void tc_detach_loop(void) {
     if (!T.attached) return;
-    uv_poll_stop(&T.stdin_poll);
-    uv_timer_stop(&T.escape_timer);
-    uv_close((uv_handle_t *)&T.escape_timer, NULL);
-    uv_close((uv_handle_t *)&T.stdin_poll, NULL);
+    uv_timer_stop(T.escape_timer);
+    uv_close((uv_handle_t *)T.escape_timer, free_handle);
+    if (T.use_tty) {
+        /* closes only libuv's reopened fd; it never closes stdio fds */
+        uv_read_stop((uv_stream_t *)T.stdin_tty);
+        uv_close((uv_handle_t *)T.stdin_tty, free_handle);
+    } else {
+        uv_poll_stop(T.stdin_poll);
+        uv_close((uv_handle_t *)T.stdin_poll, free_handle);
+    }
+    T.escape_timer = NULL; T.stdin_tty = NULL; T.stdin_poll = NULL;
+    T.use_tty = 0;
+    T.read_paused = 0;
     if (T.saved_infl >= 0) fcntl(T.infd, F_SETFL, T.saved_infl); /* restore blocking */
     T.attached = 0;
 }
@@ -1122,11 +1209,11 @@ static int take_event(tc_event *ev) {
         if (used <= 0) {
             if (T.attached && !T.pasting && T.inlen > 0 && T.inbuf[0] == 0x1b && !T.escape_waiting) {
                 T.escape_waiting = 1;
-                uv_timer_start(&T.escape_timer, on_escape_timeout, 30, 0);
+                uv_timer_start(T.escape_timer, on_escape_timeout, 30, 0);
             }
             return 0;
         }
-        if (T.attached && T.escape_waiting) uv_timer_stop(&T.escape_timer);
+        if (T.attached && T.escape_waiting) uv_timer_stop(T.escape_timer);
         T.escape_waiting = T.escape_expired = 0;
         inbuf_consume(used);
         if (ev->type != TCEV_NONE) return 1;
@@ -1158,8 +1245,11 @@ tc_event tc_poll(int timeout_ms) {
      * and return (NONE if nothing complete yet). One more opportunistic read
      * covers bytes that arrived between the callback and now. */
     if (T.attached) {
-        if (!T.eof) inbuf_fill();
+        /* Through the uv_tty the callback is the only reader: fd 0 itself
+         * stays blocking, so a read() on it here could hang the loop. */
+        if (!T.eof && !T.use_tty) inbuf_fill();
         take_event(&ev);
+        tty_resume_read();
         return ev;
     }
 
@@ -1233,7 +1323,11 @@ int tc_init(void) {
         raw.c_oflag &= ~(unsigned)(OPOST);
         raw.c_cflag |= (unsigned)(CS8);
         raw.c_lflag &= ~(unsigned)(ECHO | ICANON | IEXTEN | ISIG);
-        raw.c_cc[VMIN] = 0;
+        /* VMIN=1, not 0: libuv's tty stream takes a read() of 0 for EOF and
+         * stops reading, and with VMIN=0 an empty raw tty reads 0. Nothing
+         * reads fd 0 without first being told it is readable (poll()
+         * unattached, libuv attached), so no read waits for input. */
+        raw.c_cc[VMIN] = 1;
         raw.c_cc[VTIME] = 0;
         if (tcsetattr(T.infd, TCSAFLUSH, &raw) == 0) T.raw_active = 1;
     }

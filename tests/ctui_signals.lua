@@ -2,7 +2,7 @@
 -- signals on the event loop (lua/tui.lua, BSWARM-90): a resize while it sleeps
 -- repaints at the new width at once, and SIGTERM leaves through the normal
 -- exit (session saved, terminal given back, exit status 143) rather than
--- killing the process. Then `--background` lowers the process priority and
+-- killing the process. Keys arrive through a uv_tty on the loop. Then `--background` lowers the process priority and
 -- /perf's report says so.
 if package.config:sub(1, 1) == '\\' then return 0 end
 local uv = require 'uv'; local terminal = require 'terminal'
@@ -48,6 +48,12 @@ local ok, why = xpcall(function()
   child:resize(160, 30)
   await(function() local r = status_row(); return r and #r > #narrow end,
     'a resize while idle repaints the status line at the new width (was: ' .. narrow .. ')')
+
+  -- the keyboard reaches it through a uv_tty on the loop: typed text arrives,
+  -- and /perf names the handle
+  child:write('/perf\r')
+  await(function() return screen():find('terminal input: uv_tty', 1, true) end,
+    'typed /perf runs and reports the keyboard on a uv_tty')
 
   local pid = child:process_state().pid
   uv.kill(pid, 'sigterm')
