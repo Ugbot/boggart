@@ -119,6 +119,17 @@ void bt_scroll(bterm *t, size_t top, size_t bottom, int amount, bool history) {
   lstyle_release(lpage_styles(s), id);
   bt_images_scroll(t, top, bottom, amount, history);
 }
+/* IL, DL, SD, RI at the top margin and an SU that cannot feed scrollback move
+ * lines inside the region rather than scroll the page. A moved line no longer
+ * continues onto its new neighbour, so the region's soft wraps go, as Ghostty's
+ * insertLines/deleteLines drop them (BMUX-23). A side-margin shift edits cells
+ * in rows that stay put, so their wraps stay too. */
+void bt_shift_lines(bterm *t, size_t top, size_t bottom, int amount) {
+  bt_scroll(t, top, bottom, amount, false);
+  if (bt_side_margins(t) || !amount) return;
+  lpage_screen *s = bt_active(t)->screen;
+  for (size_t y = top; y <= bottom; y++) lpage_wrap(s, y, false);
+}
 void bt_edit(bterm *t, size_t n, bool insert) {
   bt_buffer *b = bt_active(t);
   if (bt_side_margins(t)) {
@@ -172,7 +183,7 @@ void bt_index(bterm *t, bool reverse) {
   c->pending_wrap = false;
   if (reverse) {
     /* At the top margin but outside the side margins RI neither scrolls nor moves. */
-    if (c->y == t->top) { if (c->x >= t->left && c->x <= t->right) bt_scroll(t, t->top, t->bottom, -1, false); }
+    if (c->y == t->top) { if (c->x >= t->left && c->x <= t->right) bt_shift_lines(t, t->top, t->bottom, -1); }
     else if (c->y) c->y--;
   } else {
     /* At the bottom margin but outside the side margins IND neither scrolls nor moves. */

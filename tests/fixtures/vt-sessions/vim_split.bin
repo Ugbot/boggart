@@ -1,0 +1,28 @@
+2 files to edit
+[?1049h[>4;2m[?1h=[?2004h[?1004h[1;24r[?12h[?12l[22;2t[22;1t[27m[23m[29m[m[H[2J[?25l[24;1H"demo.c" 120L, 7230B"notes.txt" [24;13H[K[24;13H200L, 16600B[2;1H▽[6n[2;1H  [3;1HPzz\[0%m[6n[3;1H           [1;1H[>c[1;1Hstatic int f0(int x) { return x * 0 + 0; }  /* line 0 */
+static int f1(int x) { return x * 1 + 1; }  /* line 1 */[2;57H[K[3;1Hstatic int f2(int x) { return x * 2 + 2; }  /* line 2 */[3;57H[K[4;1Hstatic int f3(int x) { return x * 3 + 3; }  /* line 3 */
+static int f4(int x) { return x * 4 + 4; }  /* line 4 */
+static int f5(int x) { return x * 5 + 5; }  /* line 5 */
+static int f6(int x) { return x * 6 + 6; }  /* line 6 */
+static int f7(int x) { return x * 7 + 0; }  /* line 7 */
+static int f8(int x) { return x * 8 + 1; }  /* line 8 */
+static int f9(int x) { return x * 9 + 2; }  /* line 9 */
+static int f10(int x) { return x * 10 + 3; }  /* line 10 */
+[1m[7mdemo.c                                                                          [m[13;1H000 the quick brown fox jumps over the lazy dog —[13;51Hcafé[13;56H日本語
+001 the quick brown fox jumps over the lazy dog —[14;51Hcafé[14;56H日本語 x
+002 the quick brown fox jumps over the lazy dog —[15;51Hcafé[15;56H日本語 xx
+003 the quick brown fox jumps over the lazy dog —[16;51Hcafé[16;56H日本語 xxx
+004 the quick brown fox jumps over the lazy dog —[17;51Hcafé[17;56H日本語 xxxx
+005 the quick brown fox jumps over the lazy dog —[18;51Hcafé[18;56H日本語 xxxxx
+006 the quick brown fox jumps over the lazy dog —[19;51Hcafé[19;56H日本語 xxxxxx
+007 the quick brown fox jumps over the lazy dog —[20;51Hcafé[20;56H日本語 xxxxxxx
+008 the quick brown fox jumps over the lazy dog —[21;51Hcafé[21;56H日本語 xxxxxxxx
+009 the quick brown fox jumps over the lazy dog —[22;51Hcafé[22;56H日本語 xxxxxxxxx
+[7mnotes.txt                                                                       [1;1H[?25h[?4m[?25l[m[24;70H^Wj[1;1H[24;70H   [13;1H[12;1H[7mdemo.c[m[1m[7m [m[7m                                                                          [m[23;1H[1m[7mnotes.txt                                                                       [13;1H[?25h[?25l[m[24;70HG[13;1H[24;70H [21;1H[13;1H191[59Cxxxxxxxxxxx
+192[60Cxxxxxxxxxxx
+193[61Cxxxxxxxxxxx
+194[62Cxxxxxxxxxxx
+195[63Cxxxxxxxxxxx
+196[64Cxxxxxxxxxxx
+197[65Cxxxxxxxxxxx
+198[66Cxxxxxxxxxxx[21;1H199[67Cxxxxxxxxxxx[22;1Hx[22;2H[K[21;1H[?25h[?25l[24;70H^Wk[21;1H[24;70H   [1;1H[12;1H[1m[7mdemo.c                                                                          [m[23;1H[7mnotes.txt[m[1m[7m [m[7m                                                                       [1;1H[?25h[?25l[m[24;70H30j[1;1H[24;70H   [6;1H[1;13H25(int x) { return x * 25 + 4; }  /* line 25 */[2;13H26(int x) { return x * 26 + 5; }  /* line 26 */[3;14H7(int x) { return x * 27 + 6; }  /* line 27 */[4;13H28(int x) { return x * 28 + 0; }  /* line 28 */[5;13H29(int x) { return x * 29 + 1; }  /* line 29 */[6;13H30(int x) { return x * 30 + 2; }  /* line 30 */[7;13H31(int x) { return x * 31 + 3; }  /* line 31 */[8;13H32(int x) { return x * 32 + 4; }  /* line 32 */[9;13H33(int x) { return x * 33 + 5; }  /* line 33 */[10;13H34(int x) { return x * 34 + 6; }  /* line 34 */[11;13H35[21C35 + 0[13C35[6;1H[?25h[?25l[24;1H[K[24;1H:qa![?2004l[>4;m[23;2t[23;1t[24;1H[K[24;1H[?1004l[?2004l[?1l>[?1049l[?25h[>4;m

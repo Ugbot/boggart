@@ -1,0 +1,224 @@
+"""Differential corpus: identical byte streams for the native core and the oracle.
+
+Three families, all deterministic so a captured fixture can be rechecked:
+- conformance: esctest-style single-feature transcripts, one escape family each,
+  so a divergence names the sequence that caused it;
+- sessions: byte transcripts recorded from real full-screen programs
+  (tests/fixtures/vt-sessions, see capture_sessions.py);
+- fuzz: seeded random streams mixing text, UTF-8 clusters, C0 controls and
+  CSI/ESC/OSC sequences, cut into random chunks so parser state crosses feeds.
+"""
+from __future__ import annotations
+from pathlib import Path
+import random
+
+ROOT = Path(__file__).resolve().parents[2]
+SESSIONS = ROOT / 'tests/fixtures/vt-sessions'
+ESC = '\x1b'
+CSI = ESC + '['
+OSC = ESC + ']'
+FUZZ_SEED = 20261222
+FUZZ_CASES = 120
+
+
+def chunks(data, rng, largest):
+    """Cut bytes at random points, including inside UTF-8 and escapes."""
+    out, i = [], 0
+    while i < len(data):
+        n = rng.randint(1, largest)
+        out.append(data[i:i + n].hex())
+        i += n
+    return out or ['']
+
+
+def case(family, name, columns, rows, data, cuts=None):
+    if isinstance(data, str):
+        data = data.encode('utf-8')
+    feeds = chunks(data, cuts, 97) if cuts else [data.hex()]
+    return {'family': family, 'name': name, 'columns': columns, 'rows': rows, 'feeds': feeds}
+
+
+FILL = ''.join(chr(ord('a') + i % 26) for i in range(24 * 8))
+
+
+def filled(columns=24, rows=8):
+    # A full screen of distinct letters makes every erase/insert/delete visible.
+    return CSI + 'H' + FILL[:columns * rows] + CSI + 'H'
+
+
+CONFORMANCE = [
+    # Cursor movement and its clamping at margins.
+    ('cup_basic', CSI + '3;5HX' + CSI + 'HY' + CSI + ';7HZ'),
+    ('cup_clamps', CSI + '99;99HX' + CSI + '0;0HY'),
+    ('cuu_cud_cuf_cub', CSI + '4;4H' + CSI + '2AU' + CSI + '3BD' + CSI + '5CF' + CSI + '9DB'),
+    ('cursor_zero_param_is_one', CSI + '5;5H' + CSI + '0A' + CSI + '0D' + 'X'),
+    ('cnl_cpl', CSI + '3;8HA' + CSI + '2EB' + CSI + '1FC'),
+    ('cha_hpa_vpa', CSI + '5GA' + CSI + '3dB' + CSI + '10`C'),
+    ('hvp', CSI + '2;3fX'),
+    ('hpr_vpr', CSI + '2;2H' + CSI + '3aA' + CSI + '2eB'),
+    # Erase families.
+    ('ed_below', filled() + CSI + '4;6H' + CSI + 'J'),
+    ('ed_above', filled() + CSI + '4;6H' + CSI + '1J'),
+    ('ed_all', filled() + CSI + '4;6H' + CSI + '2J' + 'X'),
+    ('ed_scrollback', 'a\r\nb\r\nc\r\nd\r\ne\r\nf\r\ng\r\nh\r\ni\r\nj' + CSI + '3J'),
+    ('el_right', filled() + CSI + '2;6H' + CSI + 'K'),
+    ('el_left', filled() + CSI + '2;6H' + CSI + '1K'),
+    ('el_all', filled() + CSI + '2;6H' + CSI + '2K'),
+    ('ech', filled() + CSI + '2;6H' + CSI + '4X'),
+    ('ech_past_edge', filled() + CSI + '2;20H' + CSI + '99X'),
+    ('erase_keeps_bg', CSI + '44m' + filled() + CSI + '3;3H' + CSI + 'K' + CSI + '5;1H' + CSI + '3X'),
+    # Insert/delete characters and lines.
+    ('ich', filled() + CSI + '2;3H' + CSI + '4@'),
+    ('dch', filled() + CSI + '2;3H' + CSI + '4P'),
+    ('il', filled() + CSI + '3;1H' + CSI + '2L'),
+    ('dl', filled() + CSI + '3;1H' + CSI + '2M'),
+    ('il_dl_in_region', filled() + CSI + '2;5r' + CSI + '3;1H' + CSI + 'L' + CSI + '4;1H' + CSI + '2M'),
+    ('il_outside_region_ignored', filled() + CSI + '3;5r' + CSI + '7;1H' + CSI + 'L'),
+    ('irm_insert_mode', 'abcdef' + CSI + '1;3H' + CSI + '4hXY' + CSI + '4lZ'),
+    # Scrolling and margins.
+    ('su_sd', filled() + CSI + '2S' + CSI + '1T'),
+    ('su_in_region', filled() + CSI + '3;6r' + CSI + '2S'),
+    ('decstbm_lf_scrolls_region', filled() + CSI + '2;4r' + CSI + '4;1H\nX\nY'),
+    ('decstbm_homes_cursor', CSI + '5;5H' + CSI + '2;6rX'),
+    ('decstbm_invalid_ignored', CSI + '6;2rX'),
+    ('ind_ri_nel', CSI + '8;1H' + ESC + 'DA' + CSI + 'H' + ESC + 'MB' + ESC + 'EC'),
+    ('ri_at_region_top', filled() + CSI + '3;6r' + CSI + '3;1H' + ESC + 'M' + 'X'),
+    ('decom_origin_mode', CSI + '3;6r' + CSI + '?6h' + CSI + 'HA' + CSI + '99;1HB' + CSI + '?6lC'),
+    ('decslrm_margins', CSI + '?69h' + CSI + '3;10s' + filled() + CSI + '?69h' + CSI + '3;10s' + CSI + '2;1H' + CSI + '2@'),
+    # Tabs.
+    ('tab_default_stops', 'a\tb\tc\td'),
+    ('hts_tbc', CSI + '3g' + CSI + '1;5H' + ESC + 'H' + CSI + '1;12H' + ESC + 'H' + CSI + 'H\tA\tB\tC'),
+    ('tbc_current', CSI + '1;9H' + CSI + '0g' + CSI + 'H\tX'),
+    ('cht_cbt', CSI + '2IA' + CSI + '1ZB'),
+    # Wrapping and autowrap mode.
+    ('autowrap', 'x' * 30),
+    ('pending_wrap_then_cr', 'x' * 24 + '\rY'),
+    ('pending_wrap_then_cup', 'x' * 24 + CSI + '3;3HY'),
+    ('decawm_off', CSI + '?7l' + 'y' * 30 + CSI + '?7h'),
+    ('bs_at_left_edge', '\b\bA'),
+    ('bs_from_pending_wrap', 'x' * 24 + '\bZ'),
+    ('lf_vt_ff', 'A\nB\x0bC\x0cD'),
+    ('cr_lf_crlf', 'ab\rc\r\nd'),
+    # Save/restore and resets.
+    ('decsc_decrc', CSI + '31m' + CSI + '3;4H' + ESC + '7' + CSI + '0m' + CSI + 'H' + ESC + '8X'),
+    ('scosc_scorc', CSI + '3;4H' + CSI + 's' + CSI + 'H' + CSI + 'uX'),
+    ('decrc_without_save', CSI + '5;5H' + ESC + '8X'),
+    ('ris', CSI + '31m' + filled() + ESC + 'cX'),
+    ('decstr', CSI + '31m' + CSI + '2;5r' + CSI + '?7l' + CSI + '!p' + CSI + '8;1H' + 'z' * 30),
+    ('decaln', ESC + '#8' + CSI + '3;3HX'),
+    # Character rendition.
+    ('sgr_basic', CSI + '1mB' + CSI + '2mF' + CSI + '3mI' + CSI + '4mU' + CSI + '5mK' + CSI + '7mR' + CSI + '8mH' + CSI + '9mS' + CSI + '0mN'),
+    ('sgr_reset_each', CSI + '1;3;4mA' + CSI + '22mB' + CSI + '23mC' + CSI + '24mD' + CSI + '27;28;29mE'),
+    ('sgr_colors_16', CSI + '31mr' + CSI + '42mg' + CSI + '93mb' + CSI + '104my' + CSI + '39;49md'),
+    ('sgr_colors_256', CSI + '38;5;196mA' + CSI + '48;5;21mB' + CSI + '38;5;0mC'),
+    ('sgr_colors_rgb', CSI + '38;2;1;2;3mA' + CSI + '48;2;250;128;0mB'),
+    ('sgr_colon_forms', CSI + '38:2::10:20:30mA' + CSI + '4:3mB' + CSI + '58:5:9mC' + CSI + '58;2;7;8;9mD' + CSI + '59mE'),
+    ('sgr_underline_styles', CSI + '4:1mA' + CSI + '4:2mB' + CSI + '21mC' + CSI + '4:4mD' + CSI + '4:5mE' + CSI + '4:0mF'),
+    ('sgr_overline', CSI + '53mA' + CSI + '55mB'),
+    ('sgr_empty_is_reset', CSI + '1;31mA' + CSI + 'mB'),
+    ('sgr_bad_extended', CSI + '38;5mA' + CSI + '38;2;1mB' + CSI + '38;9;1mC'),
+    ('decsca_protected', CSI + '1"qPR' + CSI + '0"qNO' + CSI + 'H' + CSI + '?K'),
+    # Alternate screens.
+    ('alt_1049', 'primary' + CSI + '?1049h' + 'alt' + CSI + '?1049l' + 'X'),
+    ('alt_1049_cursor', CSI + '3;3H' + CSI + '?1049h' + CSI + 'H' + 'alt' + CSI + '?1049lX'),
+    ('alt_47', 'primary' + CSI + '?47h' + 'alt' + CSI + '?47l' + 'X'),
+    ('alt_1047_clears', CSI + '?1047h' + 'alt' + CSI + '?1047l' + CSI + '?1047h' + 'Y'),
+    ('alt_does_not_scrollback', CSI + '?1049h' + '\r\n'.join('line%d' % i for i in range(12)) + CSI + '?1049l'),
+    # Repetition and character sets.
+    ('rep', 'ab' + CSI + '5b' + CSI + '0bC'),
+    ('dec_special_graphics', ESC + '(0' + 'lqqk\r\nx  x\r\nmqqj' + ESC + '(B' + 'ok'),
+    ('so_si_g1', ESC + ')0' + '\x0e' + 'qqq' + '\x0f' + 'qqq'),
+    # Unicode width and clusters.
+    ('wide_basic', '日本語'),
+    ('wide_at_edge_wraps', 'x' * 23 + '日'),
+    ('wide_overwrite_tail', '日本' + CSI + '1;2HX'),
+    ('wide_overwrite_head', '日本' + CSI + '1;1HY'),
+    ('combining', 'e\u0301a\u0308\u0323'),
+    ('zwj_emoji', '\U0001f469\u200d\U0001f4bb|\U0001f468\u200d\U0001f469\u200d\U0001f467'),
+    ('flags_and_vs16', '\U0001f1ec\U0001f1e7\U0001f1fa\U0001f1f8|\u2764\ufe0f|\u2764'),
+    ('combining_at_line_start', '\u0301x'),
+    ('mode_2027_off', CSI + '?2027l' + '\U0001f469\u200d\U0001f4bbe\u0301'),
+    ('invalid_utf8', b'a\xffb\xc3c\xe2\x82d\xf0\x9f\x98e'),
+    ('c1_8bit_ignored_as_utf8', b'a\xc2\x9b31mb'),
+    # Hyperlinks and other OSC/DCS/APC strings.
+    ('osc8_link', OSC + '8;;https://example.com/a\x07link' + OSC + '8;;\x07 plain'),
+    ('osc8_id_and_st', OSC + '8;id=x;https://example.com/b' + ESC + '\\two' + OSC + '8;;' + ESC + '\\'),
+    ('osc_title_ignored_in_grid', OSC + '0;title\x07' + OSC + '2;other' + ESC + '\\' + 'X'),
+    ('dcs_and_apc_swallowed', ESC + 'P1$r0m' + ESC + '\\' + ESC + '_apc data' + ESC + '\\' + 'X'),
+    ('unterminated_osc_then_can', OSC + '0;abc\x18X'),
+    ('esc_interrupts_csi', CSI + '31' + ESC + '[32mX'),
+    ('can_sub_abort', CSI + '31\x18X' + CSI + '1\x1aY'),
+    ('c0_inside_csi', CSI + '2\r;5HX'),
+    ('csi_private_unknown', CSI + '>1;2;3uX' + CSI + '?1234hY' + CSI + '=5cZ'),
+    ('csi_many_params', CSI + ';'.join(['1'] * 40) + 'mX'),
+    ('csi_huge_param', CSI + '99999999999A' + CSI + '1;99999999999HX'),
+]
+
+
+def conformance():
+    return [case('conformance', name, 24, 8, data) for name, data in CONFORMANCE]
+
+
+# Fuzz vocabulary. Weighted toward sequences the native core implements, with
+# enough unknown/truncated material that error recovery is exercised too.
+TEXT = ['a', 'b', 'Z', ' ', '0', '~', 'é', 'ß', 'Ω', 'Ж', '日', '語', '한', 'e\u0301',
+        '\U0001f469\u200d\U0001f4bb', '\U0001f1ec\U0001f1e7', '\u2764\ufe0f', '\u0301', '\u200d', '\ufe0f']
+C0 = ['\r', '\n', '\b', '\t', '\x0b', '\x0c', '\x07', '\x00', '\x7f', '\x0e', '\x0f']
+CSI_FINALS = 'ABCDEFGHJKLMPSTXZ@`abdefghlmnrsu'
+
+
+def fuzz_token(rng, columns, rows):
+    roll = rng.random()
+    if roll < 0.40:
+        return ''.join(rng.choice(TEXT) for _ in range(rng.randint(1, 8)))
+    if roll < 0.52:
+        return rng.choice(C0)
+    if roll < 0.64:
+        params = ';'.join(str(rng.choice([0, 1, 2, 3, 4, 7, 9, 22, 31, 38, 42, 48, 5, 2, 196, rng.randint(0, 255)]))
+                          for _ in range(rng.randint(0, 5)))
+        return CSI + params + 'm'
+    if roll < 0.86:
+        final = rng.choice(CSI_FINALS)
+        params = ';'.join(str(rng.randint(0, max(columns, rows) + 3)) for _ in range(rng.randint(0, 2)))
+        if final in 'hl':
+            params = rng.choice(['?7', '?6', '?25', '?1049', '?47', '?1047', '?2027', '4', '?69', '20'])
+        if final == 'r':
+            top = rng.randint(1, rows)
+            params = '%d;%d' % (top, rng.randint(top, rows))
+        if final == 's' and rng.random() < 0.5:
+            params = '%d;%d' % (rng.randint(1, columns), rng.randint(1, columns))
+        return CSI + params + final
+    if roll < 0.92:
+        return ESC + rng.choice(['7', '8', 'D', 'E', 'M', 'H', '(0', '(B', ')0', '#8', '=', '>'])
+    if roll < 0.95:
+        return OSC + '8;;https://example.com/' + str(rng.randint(0, 9)) + rng.choice(['\x07', ESC + '\\'])
+    if roll < 0.97:
+        return OSC + '8;;' + rng.choice(['\x07', ESC + '\\'])
+    # Truncated or malformed: a sequence cut off by the next token.
+    return rng.choice([ESC, CSI, CSI + '3', OSC + '0;x', ESC + 'P', '\x18', '\x1a'])
+
+
+def fuzz(seed=FUZZ_SEED, count=FUZZ_CASES):
+    rng = random.Random(seed)
+    out = []
+    for index in range(count):
+        columns, rows = rng.choice([(12, 4), (16, 5), (20, 6), (8, 3)])
+        tokens = [fuzz_token(rng, columns, rows) for _ in range(rng.randint(15, 70))]
+        # Leaving the alternate screen keeps history comparable across cases.
+        data = ''.join(tokens).encode('utf-8')
+        if rng.random() < 0.08:
+            data += bytes([rng.choice([0x80, 0xc3, 0xe2, 0xf0, 0xff])])
+        out.append(case('fuzz', 'fuzz_%d_%03d' % (seed, index), columns, rows, data, rng))
+    return out
+
+
+def sessions():
+    out = []
+    if SESSIONS.is_dir():
+        for path in sorted(SESSIONS.glob('*.bin')):
+            out.append(case('session', path.stem, 80, 24, path.read_bytes(), random.Random(path.stem)))
+    return out
+
+
+def cases(seed=FUZZ_SEED, count=FUZZ_CASES):
+    return conformance() + sessions() + fuzz(seed, count)

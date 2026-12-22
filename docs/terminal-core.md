@@ -197,8 +197,9 @@ after SPA so do ED, EL and ECH until a DECSCA or reset. DCS answers DECRQSS
 XTGETTCAP for `TN`, `Co`, `colors` and `RGB`; DCS `q` is sixel (below); other
 DCS strings, and APC strings other than kitty graphics, are consumed without a
 reply. DA1 answers `CSI ? 62 ; 4 ; 22 c`: the 4 announces sixel. Live PTY
-consumers are not yet implemented. The pinned Ghostty differential suite is
-BMUX-23. Keep BMUX-16 open until vim, htop, less and tmux rendering is verified
+consumers are not yet implemented. The pinned Ghostty differential suite
+(BMUX-23) is described in [terminal-differential.md](terminal-differential.md).
+Keep BMUX-16 open until vim, htop, less and tmux rendering is verified
 through the integrated terminal; these C tests do not satisfy that app gate.
 
 Native `terminal:width(text)` and `terminal:take(text, columns)` now expose the

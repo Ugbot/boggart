@@ -88,6 +88,7 @@ void bt_dcs_unhook(bterm *t);
 /* Erase a whole row as part of a screen clear and drop its prompt mark. */
 void bt_wipe_row(bterm *t, size_t row);
 void bt_scroll(bterm *t, size_t top, size_t bottom, int amount, bool history);
+void bt_shift_lines(bterm *t, size_t top, size_t bottom, int amount);
 void bt_edit(bterm *t, size_t count, bool insert);
 void bt_tab(bterm *t, size_t count, bool backward);
 void bt_carriage_return(bterm *t);

@@ -59,6 +59,15 @@ static void wipe(bterm *t, size_t y, bool selective) {
   if (bt_erase_protects(t, selective)) bt_erase_cells(t, y, 0, t->columns, selective);
   else bt_wipe_row(t, y);
 }
+/* An erase that reaches the right edge ends the line there: the row no longer
+ * continues onto the next, or a later resize would reflow erased space into
+ * it. Ghostty resets the soft wrap for EL 0/2, ECH and ED 0's cursor row,
+ * protected cells or not, and the differential corpus (BMUX-23) holds us to
+ * it. EL 1 keeps it: the row's tail still runs on. */
+static void end_line(bterm *t, size_t y) {
+  lpage_wrap(bt_active(t)->screen, y, false);
+  bt_active(t)->cursor.pending_wrap = false;
+}
 /* selective: DECSED (CSI ? J), which leaves DECSCA-protected cells alone. */
 static void display_erase(bterm *t, unsigned p, bool selective) {
   bt_cursor c = bt_active(t)->cursor;
@@ -67,6 +76,7 @@ static void display_erase(bterm *t, unsigned p, bool selective) {
   if (p == 0) {
     if (c.y == 0 && c.x == 0) p = 2;
     else {
+      end_line(t, c.y);
       bt_erase_cells(t, c.y, c.x, t->columns - c.x, selective);
       for (size_t y = c.y + 1; y < t->rows; y++) wipe(t, y, selective);
     }
@@ -83,6 +93,7 @@ static void display_erase(bterm *t, unsigned p, bool selective) {
 static void line_erase(bterm *t, unsigned p, bool selective) {
   bt_cursor *c = &bt_active(t)->cursor;
   if (p > 2) return;
+  if (p != 1) end_line(t, c->y);
   if (p == 0) bt_erase_cells(t, c->y, c->x, t->columns - c->x, selective);
   else if (p == 1) bt_erase_cells(t, c->y, 0, c->x + 1, selective);
   else bt_erase_cells(t, c->y, 0, t->columns, selective);
@@ -356,17 +367,23 @@ void bt_csi(bterm *t, const lvt_event *e) {
     case 'H': case 'f': bt_position(t, parameter(e, 0, 1) - 1, parameter(e, 1, 1) - 1); break;
     case 'J': display_erase(t, e->nparams ? e->params[0] : 0, false); break;
     case 'K': line_erase(t, e->nparams ? e->params[0] : 0, false); break;
-    case 'X': bt_erase_cells(t, c->y, c->x, (size_t)n, false); break;
+    case 'X': end_line(t, c->y); bt_erase_cells(t, c->y, c->x, (size_t)n, false); break;
     case '@': bt_edit(t, (size_t)n, true); c->pending_wrap = false; break;
     case 'P': bt_edit(t, (size_t)n, false); c->pending_wrap = false; break;
     case 'L': case 'M':
       if (c->y >= t->top && c->y <= t->bottom && c->x >= t->left && c->x <= t->right) {
-        bt_scroll(t, c->y, t->bottom, e->final == 'L' ? -n : n, false);
+        bt_shift_lines(t, c->y, t->bottom, e->final == 'L' ? -n : n);
         c->x = t->left; c->pending_wrap = false;
       }
       break;
-    case 'S': bt_scroll(t, t->top, t->bottom, n, true); c->pending_wrap = false; break;
-    case 'T': bt_scroll(t, t->top, t->bottom, -n, false); c->pending_wrap = false; break;
+    case 'S':
+      /* Only a region starting at the top on the primary screen, or a full
+       * alternate screen, scrolls into history like LF; anything else moves
+       * lines in place. */
+      if (t->top == 0 && (!t->active || t->bottom + 1 == t->rows)) bt_scroll(t, t->top, t->bottom, n, true);
+      else bt_shift_lines(t, t->top, t->bottom, n);
+      c->pending_wrap = false; break;
+    case 'T': bt_shift_lines(t, t->top, t->bottom, -n); c->pending_wrap = false; break;
     case 'I': bt_tab(t, (size_t)n, false); break;
     case 'Z': bt_tab(t, (size_t)n, true); break;
     case 'g': {

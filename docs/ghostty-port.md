@@ -71,7 +71,8 @@ damage rows for the renderer and stable snapshots for server attach.
    cancellation/restart, split UTF-8/CSI/OSC, bounded overflow, malformed streams,
    and entry/exit ordering. Run sanitizers and the same termbench corpus.
 5. Use the pinned libghostty-vt oracle in development/CI to compare actions and
-   grids. Application/conformance gates remain BMUX-23; “ported” in this ledger
+   grids ([differential suite](terminal-differential.md), BMUX-23, whose
+   zero-divergence and conformance gates are still open); “ported” in this ledger
    describes provenance and does not certify terminal parity.
 6. Update the pin deliberately in a separate change: review upstream diffs,
    update hashes and notices, update every derivative header, then rerun

@@ -1643,8 +1643,11 @@ add_custom_target(ghostty-oracle
     --binary "${BOGGART_GHOSTTY_ORACLE_WORK_ROOT}/resize-oracle"
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/tools/ghostty/capture_resize.py"
     --binary "${BOGGART_GHOSTTY_ORACLE_WORK_ROOT}/resize-oracle" --check
+  # BMUX-23: the differential corpus capture must still be what the oracle says.
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/tools/ghostty/capture_differential.py"
+    --binary "${BOGGART_GHOSTTY_ORACLE_WORK_ROOT}/resize-oracle" --check
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-  COMMENT "Building the pinned test oracle and verifying resize fixtures"
+  COMMENT "Building the pinned test oracle and verifying resize and differential fixtures"
   USES_TERMINAL)
 
 # Core Lua suites: tests/<name>.lua, run with HOME=testhome/<name>.
@@ -1938,6 +1941,8 @@ list(APPEND BOGGART_LUA_SUITES terminal_resize)
 list(APPEND BOGGART_LUA_SUITES terminal_resize_cached)
 list(APPEND BOGGART_LUA_SUITES terminal_resize_api)
 list(APPEND BOGGART_LUA_SUITES terminal_resize_large)
+# BMUX-23: the native core against libghostty-vt on a recorded corpus
+list(APPEND BOGGART_LUA_SUITES terminal_differential)
 list(APPEND BOGGART_LUA_SUITES ghostty_page_growth)
 # BMUX-54: a Ghostty config read into terminal font, colors and keybinds
 list(APPEND BOGGART_LUA_SUITES ghostty_config_import)

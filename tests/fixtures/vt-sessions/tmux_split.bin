@@ -1,0 +1,130 @@
+[?1049h[22;0;0t[H[2J[?1h=[?12l[?25h[?1000l[?1002l[?1003l[?1006l[?1005l[?2004h[?2031h[?996n(B[m[?12l[?25h[?1006l[?1000l[?1002l[?1003l[1;1H[1;24r[c[>c[>q[?2026$p]10;?\]11;?\[1;1H[?1006l[?1000l[?1002l[?1003l[?1006h[?1000h[?1002h[?25l[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[30m[42m
+[demo] [4m0:bash*(B[m[30m[42m[K(B[m[?12l[?25h[H[18t[14t(B[m[?12l[?25h[?1006l[?1000l[?1002l[?1003l[1;1H[1;24r[1;1H[?1006l[?1000l[?1002l[?1003l[?1006h[?1000h[?1002h[14;37H[23;7H[20C[29C[7D[4G[45C[20C[9C[21C[3G[46C[16C[9G[10C[?25l[Hxxxxxxxxxxx[K
+180 the quick brown fox jumps over the lazy dog — café 日本語[K
+181 the quick brown fox jumps over the lazy dog — café 日本語 x[K
+182 the quick brown fox jumps over the lazy dog — café 日本語 xx[K
+183 the quick brown fox jumps over the lazy dog — café 日本語 xxx[K
+184 the quick brown fox jumps over the lazy dog — café 日本語 xxxx[K
+185 the quick brown fox jumps over the lazy dog — café 日本語 xxxxx[K
+186 the quick brown fox jumps over the lazy dog — café 日本語 xxxxxx[K
+187 the quick brown fox jumps over the lazy dog — café 日本語 xxxxxxx[K
+188 the quick brown fox jumps over the lazy dog — café 日本語 xxxxxxxx[K
+189 the quick brown fox jumps over the lazy dog — café 日本語 xxxxxxxxx         [12;1H190 the quick brown fox jumps over the lazy dog — café 日本語 xxxxxxxxxx        [13;1H191 the quick brown fox jumps over the lazy dog — café 日本語 xxxxxxxxxxx       [14;1H192 the quick brown fox jumps over the lazy dog — café 日本語 xxxxxxxxxxxx      [15;1H193 the quick brown fox jumps over the lazy dog — café 日本語 xxxxxxxxxxxxx     [16;1H194 the quick brown fox jumps over the lazy dog — café 日本語 xxxxxxxxxxxxxx    [17;1H195 the quick brown fox jumps over the lazy dog — café 日本語 xxxxxxxxxxxxxxx   [18;1H196 the quick brown fox jumps over the lazy dog — café 日本語 xxxxxxxxxxxxxxxx  [19;1H197 the quick brown fox jumps over the lazy dog — café 日本語 xxxxxxxxxxxxxxxxx [20;1H198 the quick brown fox jumps over the lazy dog — café 日本語 xxxxxxxxxxxxxxxxxx[21;1H199 the quick brown fox jumps over the lazy dog — café 日本語 xxxxxxxxxxxxxxxxxxx[K
+[K[30m[42m
+[demo] [4m0:bash*(B[m[30m[42m[K(B[m[?12l[?25h[23;1Hsh-3.2$ [?25l[H191 the quick brown fox jumps over the l[C[K[37m│(B[m
+azy dog — café 日本語 xxxxxxxxxxx       [C[K[37m│(B[m
+192 the quick brown fox jumps over the l[C[K[37m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxx      [C[K[37m│(B[m
+193 the quick brown fox jumps over the l[C[K[37m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxxx     [C[K[37m│(B[m
+194 the quick brown fox jumps over the l[C[K[37m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxxxx    [C[K[37m│(B[m
+195 the quick brown fox jumps over the l[C[K[37m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxxxxx   [C[K[37m│(B[m
+196 the quick brown fox jumps over the l[C[K[37m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxxxxx   [C[K[37m│(B[m
+x[39X[40C[K[32m│(B[m
+197 the quick brown fox jumps over the l[C[K[32m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxxxxx   [C[K[32m│(B[m
+xx[38X[39C[K[32m│(B[m
+198 the quick brown fox jumps over the l[C[K[32m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxxxxx   [C[K[32m│(B[m
+xxx[37X[38C[K[32m│(B[m
+199 the quick brown fox jumps over the l[C[K[32m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxxxxx   [C[K[32m│(B[m
+xxxx[36X[37C[K[32m│(B[m
+sh-3.2$[33X[34C[K[32m│(B[m[30m[42m
+[demo] [4m0:bash*(B[m[30m[42m[K(B[m[?12l[?25h[1;42H[23;1Hsh-3.2$ [32X[1;42H[?25l[37m│[2;41H│[3;41H│[4;41H│[5;41H│[6;41H│[7;41H│[8;41H│[9;41H│[10;41H│[11;41H│[12;41H│[13;41H[32m│[14;41H│[15;41H│[16;41H│[17;41H│[18;41H│[19;41H│[20;41H│[21;41H│[22;41H│[23;41H│(B[m[30m[42m
+[demo] [4m0:tmux*(B[m[30m[42m[K(B[m[?12l[?25h[1;42Hsh-3.2$ [?25l[9D[37m│[2;41H│[3;41H│[4;41H│[5;41H│[6;41H│[7;41H│[8;41H│[9;41H│[10;41H│[11;41H│[12;41H│[13;41H[32m│[14;41H│[15;41H│[16;41H│[17;41H│[18;41H│[19;41H│[20;41H│[21;41H│[22;41H│[23;41H│(B[m[30m[42m
+[demo] [4m0:bash*(B[m[30m[42m[K(B[m[?12l[?25h[1;50Hprintf "\033[1;32mgreen\033[0m [2;42Hright pane\n"[3;42H[32m[1mgreen(B[m right pane[4;42Hsh-3.2$ [?25l[H191 the quick brown fox jumps over the l[Csh-3.2$ printf "\033[1;32mgreen\033[0m [1;41H[37m│(B[m
+azy dog — café 日本語 xxxxxxxxxxx       [Cright pane\n"[K[14D[37m│(B[m
+192 the quick brown fox jumps over the l[32m[1m[Cgreen(B[m right pane[K[17D[37m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxx      [Csh-3.2$[K[8D[37m│(B[m
+193 the quick brown fox jumps over the l[C[K[37m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxxx     [C[K[37m│(B[m
+194 the quick brown fox jumps over the l[C[K[37m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxxxx    [C[K[37m│(B[m
+195 the quick brown fox jumps over the l[C[K[37m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxxxxx   [C[K[37m│(B[m
+196 the quick brown fox jumps over the l[C[K[37m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxxxxx   [32m├───────────────────────────────────────(B[m[13;1Hx[39X[40C[K[32m│(B[m
+197 the quick brown fox jumps over the l[C[K[32m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxxxxx   [C[K[32m│(B[m
+xx[38X[39C[K[32m│(B[m
+198 the quick brown fox jumps over the l[C[K[32m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxxxxx   [C[K[32m│(B[m
+xxx[37X[38C[K[32m│(B[m
+199 the quick brown fox jumps over the l[C[K[32m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxxxxx   [C[K[32m│(B[m
+xxxx[36X[37C[K[32m│(B[m
+sh-3.2$[33X[34C[K[32m│(B[m[30m[42m
+[demo] [4m0:bash*(B[m[30m[42m[K(B[m[?12l[?25h[13;42H[4dsh-3.2$ [K[13;42H[?25l[1;41H[37m│[2;41H│[3;41H│[4;41H│[5;41H│[6;41H│[7;41H│[8;41H│[9;41H│[10;41H│[11;41H│[12;41H[32m├───────────────────────────────────────[13;41H│[14;41H│[15;41H│[16;41H│[17;41H│[18;41H│[19;41H│[20;41H│[21;41H│[22;41H│[23;41H│(B[m[30m[42m
+[demo] [4m0:tmux*(B[m[30m[42m[K(B[m[?12l[?25h[13;42Hsh-3.2$ [?25l[1;41H[37m│[2;41H│[3;41H│[4;41H│[5;41H│[6;41H│[7;41H│[8;41H│[9;41H│[10;41H│[11;41H│[12;41H[32m├───────────────────────────────────────[13;41H│[14;41H│[15;41H│[16;41H│[17;41H│[18;41H│[19;41H│[20;41H│[21;41H│[22;41H│[23;41H│(B[m[30m[42m
+[demo] [4m0:bash*(B[m[30m[42m[K(B[m[?12l[?25h[13;50Hseq 1 40[14;42H[?25l[A31[K[14;42H32[K[15;42H33[K[16;42H34[K[17;42H35[K[18;42H36[K[19;42H37[K[20;42H38[K[21;42H39[K[22;42H40[K[23;42H[K[?12l[?25hsh-3.2$ [?25l[H191 the quick brown fox jumps over the l[Csh-3.2$ printf "\033[1;32mgreen\033[0m [1;41H[32m│(B[m
+azy dog — café 日本語 xxxxxxxxxxx       [Cright pane\n"[K[14D[32m│(B[m
+192 the quick brown fox jumps over the l[32m[1m[Cgreen(B[m right pane[K[17D[32m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxx      [Csh-3.2$[K[8D[32m│(B[m
+193 the quick brown fox jumps over the l[C[K[32m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxxx     [C[K[32m│(B[m
+194 the quick brown fox jumps over the l[C[K[32m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxxxx    [C[K[32m│(B[m
+195 the quick brown fox jumps over the l[C[K[32m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxxxxx   [C[K[32m│(B[m
+196 the quick brown fox jumps over the l[C[K[32m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxxxxx   [32m├[37m───────────────────────────────────────(B[m[13;1Hx[39X[40C31[K[3D[32m│(B[m
+197 the quick brown fox jumps over the l[C32[K[3D[32m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxxxxx   [C33[K[3D[32m│(B[m
+xx[38X[39C34[K[3D[32m│(B[m
+198 the quick brown fox jumps over the l[C35[K[3D[32m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxxxxx   [C36[K[3D[32m│(B[m
+xxx[37X[38C37[K[3D[32m│(B[m
+199 the quick brown fox jumps over the l[C38[K[3D[32m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxxxxx   [C39[K[3D[32m│(B[m
+xxxx[36X[37C40[K[3D[32m│(B[m
+sh-3.2$[33X[34Csh-3.2$[K[8D[32m│(B[m[30m[42m
+[demo] [4m0:bash*(B[m[30m[42m[K(B[m[?12l[?25h[23;9H(B[m[?12l[?25h[?1006l[?1000l[?1002l[?1003l[1;1H[1;24r[23;9H[?1006l[?1000l[?1002l[?1003l[?1006h[?1000h[?1002h[?25l[H191 the quick brown fox jumps over the l[Csh-3.2$ printf "\033[1;32mgreen\033[0m [1;41H[32m│(B[m
+azy dog — café 日本語 xxxxxxxxxxx       [Cright pane\n"[K[14D[32m│(B[m
+192 the quick brown fox jumps over the l[32m[1m[Cgreen(B[m right pane[K[17D[32m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxx      [Csh-3.2$[K[8D[32m│(B[m
+193 the quick brown fox jumps over the l[C[K[32m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxxx     [C[K[32m│(B[m
+194 the quick brown fox jumps over the l[C[K[32m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxxxx    [C[K[32m│(B[m
+195 the quick brown fox jumps over the l[C[K[32m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxxxxx   [C[K[32m│(B[m
+196 the quick brown fox jumps over the l[C[K[32m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxxxxx   [32m├[37m───────────────────────────────────────(B[m[13;1Hx[39X[40C31[K[3D[32m│(B[m
+197 the quick brown fox jumps over the l[C32[K[3D[32m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxxxxx   [C33[K[3D[32m│(B[m
+xx[38X[39C34[K[3D[32m│(B[m
+198 the quick brown fox jumps over the l[C35[K[3D[32m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxxxxx   [C36[K[3D[32m│(B[m
+xxx[37X[38C37[K[3D[32m│(B[m
+199 the quick brown fox jumps over the l[C38[K[3D[32m│(B[m
+azy dog — café 日本語 xxxxxxxxxxxxxxx   [C39[K[3D[32m│(B[m
+xxxx[36X[37C40[K[3D[32m│(B[m
+sh-3.2$[33X[34Csh-3.2$[K[8D[32m│(B[m[30m[42m
+[demo] [4m0:bash*(B[m[30m[42m[K(B[m[?12l[?25h[23;9H[?25l[30m[43m
+:[39m[K(B[m[?12l[?25h
