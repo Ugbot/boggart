@@ -801,6 +801,11 @@ function M.sync(root)
     end
     moot.invalidate()
     out.watermark = since
+    -- handoffs that arrived, and answers to ours, reach the inbox now rather
+    -- than at its next read
+    local okh, hres = pcall(require("handoff").import, { root = root })
+    out.handoffs = okh and { added = hres.added, answered = hres.answered,
+      ignored = #hres.ignored > 0 and hres.ignored or nil } or { error = tostring(hres) }
     out.secrets = M.take_secrets(c, st)
     return out
   end)
@@ -948,6 +953,12 @@ function M.cli(verb, rest, flags)
     local lines = { string.format("pushed %d (%d already there), pulled %d; watermark %d",
       res.pushed, res.have, res.pulled, res.watermark or 0) }
     for _, r in ipairs(res.rejected) do lines[#lines + 1] = "  rejected " .. tostring(r.ref) .. ": " .. tostring(r.error) end
+    local ho = res.handoffs or {}
+    if ho.error then lines[#lines + 1] = "handoffs not read: " .. tostring(ho.error)
+    elseif (ho.added or 0) + (ho.answered or 0) > 0 then
+      lines[#lines + 1] = string.format("handoffs: %d new, %d answered", ho.added, ho.answered)
+    end
+    for _, g in ipairs(ho.ignored or {}) do lines[#lines + 1] = "  handoff " .. tostring(g.id) .. ": " .. tostring(g.error) end
     local sec = res.secrets or {}
     if sec.error then lines[#lines + 1] = "team secrets not delivered: " .. tostring(sec.error)
     elseif sec.names and #sec.names > 0 then lines[#lines + 1] = "team secrets: " .. table.concat(sec.names, ", ") end

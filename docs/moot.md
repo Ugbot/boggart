@@ -141,10 +141,11 @@ and agent specs.
 
 ## Not yet
 
-- MCP servers, handoffs and memory are in the format but have no loader
-  from the binding. An MCP server body would be a command to run, so it
-  waits for signed artifacts; handoffs still live in the store
-  ([handoffs](team.md#handoffs)).
+- MCP servers and memory are in the format but have no loader from the
+  binding. An MCP server body would be a command to run, so it waits for
+  signed artifacts. Handoffs do load: a handoff created with a team is
+  written here and read back into each machine's handoff table
+  ([between machines](team.md#between-machines)).
 - Signatures (`sig`) are not checked, and tool bodies cannot travel.
 - A serve can be a hub for these artifacts over HTTP: push and pull by
   watermark, with the same files and the same rule

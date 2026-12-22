@@ -1,15 +1,58 @@
 # Remote and team support
 
-Remote and team support is coming. Local Boggart will remain usable on its own.
+Boggart works alone on one machine, and it works in a team: several people
+and their agents, each on their own machine, sharing skills, roles, secrets
+and work. Nothing here is needed to use Boggart locally. Client connection
+code and the documentation for supported integrations are part of this
+repository; [control surfaces](control-surfaces.md) is the API.
 
-Client connection code and documentation for supported integrations are part of
-this repository. See [control surfaces](control-surfaces.md) for the current API.
+This page covers: who did something ([principals](#principals)), which teams
+they are in and what that lets them see ([teams](#teams)), passing work from
+one to another ([handoffs](#handoffs)), and [the hub](#the-hub), a serve that
+carries all of it between machines over HTTP. Team artifacts and the
+`.boggart/team/` folder that carries them through git are in
+[moot](moot.md).
 
-What is built so far is below: who did something, which teams they are in
-and what that lets them see, and passing work from one of them to another.
-Team artifacts and the `.boggart/team/` folder that carries them through git
-are in [moot](moot.md); a serve that carries them over HTTP instead is
-[the hub](#the-hub).
+## What is built
+
+| piece | where | test | ticket |
+|---|---|---|---|
+| principals, surface bindings, sponsorship | `lua/principals.lua` | `tests/principals.lua` | BTEAM-7 done |
+| attribution columns, agent commit authorship | `lua/principals.lua`, `lua/ship.lua`, `lua/trailers.lua` | `tests/principals.lua` | BTEAM-8, BTEAM-10 open (built; see [attribution](#attribution)) |
+| the moot artifact and its file/git binding | `lua/moot.lua`, [moot.md](moot.md) | `tests/moot.lua` | BTEAM-9 done, BTEAM-17 open |
+| teams and the access rule | `lua/access.lua` | `tests/access.lua`, `tests/mcp_teams.lua` | BTEAM-70 done, BTEAM-72 done |
+| roles as bundles, `--role`, `/role` | `lua/roles.lua`, [roles.md](roles.md) | `tests/roles.lua`, `tests/roles_bundles.lua` | BTEAM-69 done |
+| portable export (SKILL.md, AGENTS.md, .mcp.json) | `lua/portable.lua` | `tests/export_round_trip.lua` | BTEAM-71 done |
+| team secrets, sealed per member on sync | `lua/teamsecrets.lua`, `src/lauth.c` | `tests/team_secrets.lua`, `tests/teamhub.lua` | BTEAM-75 done |
+| handoffs, and handoffs between machines | `lua/handoff.lua` | `tests/handoff.lua`, `tests/team_handoffs.lua` | BTEAM-20 done, BTEAM-78 |
+| the hub: `/team` routes, invitations, watermark sync | `lua/teamhub.lua` | `tests/teamhub.lua` | BTEAM-22 done |
+| session shares and followers | `lua/teamhub.lua` | `tests/teamhub.lua` | BTEAM-31 done, BTEAM-32 open |
+| signed skill packs | `lua/skillpack.lua`, `lua/packcli.lua` | `tests/skillpack.lua` | BTEAM-18 done, BTEAM-19 open (trust tiers) |
+| recall scoring by tier, recency and importance | `lua/recall.lua`, [memory.md](memory.md) | `tests/recall_scoring.lua` | BTEAM-28 in progress |
+| Slack | `lua/slack.lua`, [slack.md](slack.md) | `tests/slack.lua` | BTEAM-33 done, BTEAM-85 open (Telegram, DingTalk) |
+| `boggart review <pr>` | `lua/prreview.lua`, [review.md](review.md) | `tests/review_cmd.lua` | BTEAM-13 in progress |
+| `boggart build <issue>` | `lua/build.lua`, [build.md](build.md) | `tests/build_cmd.lua` | BTEAM-14 in progress |
+| webhook signatures on `/hooks` | `lua/control.lua` (`hook_signature_ok`) | `tests/control.lua` | BTEAM-12 done |
+| GitHub credentials | `lua/githubauth.lua` | `tests/github_auth.lua` | BTEAM-55 done |
+| `boggart connect` | `lua/connect.lua` | `tests/connect.lua` | BTEAM-21 done |
+
+Still open, each with its own ticket:
+
+- **GitHub client and CI/daemon homes**: a native `lua/github.lua` (BTEAM-11),
+  the CI home (BTEAM-15) and the daemon home (BTEAM-16).
+- **Sync and the hub**: the station sync-engine port (BTEAM-23), the hosted
+  hub on Postgres (BTEAM-26), the two-machine hub drill as a quickstart with
+  a hub killed mid-sync (BTEAM-25), team folders beyond one repository
+  (BTEAM-73), and invitations that merge without clobbering local work
+  (BTEAM-74).
+- **Trust tiers** for skill packs: crew packs sandboxed until blessed
+  (BTEAM-19). Moot signatures (`sig`) are not checked yet.
+- **Memory**: tiers and scopes in the schema (BTEAM-27), the consolidation
+  job (BTEAM-29), and memory as moot artifacts (BTEAM-30).
+- **Presence**: a live, token-by-token shared transcript (BTEAM-32) and chat
+  surfaces beyond Slack (BTEAM-85).
+- **Studio**: roles and teams in the Library view (BTEAM-76), and the
+  two-machine roles drill (BTEAM-77).
 
 ## Principals
 

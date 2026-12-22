@@ -1176,6 +1176,10 @@ set_tests_properties(browser_ctl PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SO
 # BTEAM-31); members and followers are other boggart processes.
 add_test(NAME teamhub COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/teamhub BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/teamhub.lua)
 set_tests_properties(teamhub PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 180)
+# team_handoffs: a handoff travels between two machines through a hub as a
+# team artifact; the answer comes back; forged answers are ignored (BTEAM-78)
+add_test(NAME team_handoffs COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/team_handoffs BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/team_handoffs.lua)
+set_tests_properties(team_handoffs PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 180)
 # BMUX-171: store.open() copies an older store before migrating it in place
 # (store_snapshot, with the Lua suites), and `boggart store snapshots | restore` brings one back,
 # refused while another process holds the store (store_restore).

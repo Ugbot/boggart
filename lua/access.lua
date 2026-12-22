@@ -256,6 +256,7 @@ usage: boggart team list [--json]
        boggart team artifacts [--json] [--principal P]
        boggart team share KIND ID [--team TEAM] [--file PATH]
        boggart team move KIND ID --team TEAM | --private
+       boggart team handoff [inbox | list | show ID | to P TITLE --team T | accept ID | decline ID REASON]
 
   PRINCIPAL defaults to the local principal. A team artifact lives in the
   repository's .boggart/team/ (docs/moot.md); one in .boggart/team/TEAM/ is
@@ -269,7 +270,7 @@ function M.main(args)
     local a = args[i]
     if a == "--json" or a == "--private" or a == "--once" or a == "--from-now" then flags[a:sub(3)] = true
     elseif a == "--team" or a == "--principal" or a == "--file" or a == "--ttl" or a == "--url"
-      or a == "--label" or a == "--timeout" then
+      or a == "--label" or a == "--timeout" or a == "--body" then
       i = i + 1
       if args[i] == nil then return M.USAGE, 2 end
       flags[a:sub(3)] = args[i]
@@ -306,6 +307,8 @@ function M.main(args)
     if flags.json then return json.encode({ principal = norm(who), teams = #ts > 0 and ts or json.array }), 0 end
     return (norm(who) or "?") .. ": " .. (#ts > 0 and table.concat(ts, ", ") or "no teams"), 0
   end
+  -- passing work to another principal, across machines through the team folder
+  if verb == "handoff" or verb == "handoffs" then return require("handoff").cli(rest, flags) end
   -- a hub and its members (lua/teamhub.lua, BTEAM-22, BTEAM-31)
   local out, code = require("teamhub").cli(verb, rest, flags)
   if out ~= nil then return out, code end

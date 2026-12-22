@@ -725,7 +725,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "hand work to a principal: {to?, title, body?, thread_id?, session_id?, refs?, ttl_s?}",
+        "summary": "hand work to a principal: {to?, title, body?, thread_id?, session_id?, refs?, ttl_s?, team?}",
         "tags": [
           "handoffs"
         ]
