@@ -89,7 +89,8 @@ The [product native attachment client](bmux-terminal-client.md) and snapshot/
 replay transport now exist, including the measured normal-build reconnect gate.
 Server-side Fleet/provider-hook attachment, native terminal CLI verbs and
 automatic Studio reconnect remain roadmap work. The existing Studio manual
-registrar remains separate. Windows ConPTY remains BMUX-22.
+registrar remains separate. The Windows ConPTY transport exists but is not yet
+qualified on Windows (see [terminal-process](terminal-process.md)).
 
 See [the persistent-host design](tmux.md),
 [native control/authentication](control-surfaces.md), and

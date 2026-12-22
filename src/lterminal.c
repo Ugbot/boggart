@@ -350,7 +350,11 @@ static int l_open(lua_State *L) {
   /* Keep every command/cwd/argument string rooted on the stack throughout
    * validation and userdata allocation, including values from metamethods. */
   lua_getfield(L,1,"cmd");
+#ifdef _WIN32
+  if (lua_isnil(L,-1)) { lua_pop(L,1); const char *shell=getenv("COMSPEC"); lua_pushstring(L,shell && *shell ? shell : "cmd.exe"); }
+#else
   if (lua_isnil(L,-1)) { lua_pop(L,1); const char *shell=getenv("SHELL"); lua_pushstring(L,shell && *shell ? shell : "/bin/sh"); }
+#endif
   const char *command=spawn_string(L,-1); if (!*command) return luaL_error(L,"terminal command must not be empty");
   lua_getfield(L,1,"cwd"); const char *cwd=lua_isnil(L,-1) ? NULL : spawn_string(L,-1);
   lua_getfield(L,1,"args"); int args_index=lua_gettop(L); size_t count=0;

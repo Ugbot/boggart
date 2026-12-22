@@ -1329,7 +1329,7 @@ add_library(boggart_vt STATIC src/lvt.c src/lstyle.c src/llink.c src/lpage.c src
   src/bterm.c src/bterm_input_batch.c src/bterm_dispatch.c src/bterm_sgr.c src/bosc.c src/bmouse.c src/bkey.c src/bpaste.c src/bterm_osc.c src/bterm_image.c)
 target_include_directories(boggart_vt PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(boggart_vt PUBLIC boggart_unicode)
-add_library(boggart_pty STATIC src/bpty.c)
+add_library(boggart_pty STATIC src/bpty.c src/bpty_win.c src/bpty_winargs.c)
 target_include_directories(boggart_pty PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(boggart_pty PUBLIC boggart_vt uv_a)
 if(UNIX AND NOT APPLE)
@@ -1338,6 +1338,22 @@ endif()
 target_link_libraries(boggart_core PUBLIC boggart_pty)
 if(TARGET boggart-studio)
   target_link_libraries(boggart-studio PRIVATE boggart_pty)
+endif()
+# The ConPTY backend's quoting/environment rules run everywhere: there is no
+# Windows runner, and a broken argv there would otherwise ship unseen.
+add_executable(pty_winargs_test tests/c/pty_winargs.c)
+target_link_libraries(pty_winargs_test PRIVATE boggart_pty)
+add_test(NAME pty_winargs COMMAND pty_winargs_test)
+# Compile guard for the Windows-only transport from a non-Windows host. zig cc
+# ships the MinGW headers; without it this test is not registered.
+if(NOT WIN32)
+  find_program(BOGGART_ZIG zig)
+  if(BOGGART_ZIG)
+    add_test(NAME pty_windows_compile COMMAND ${BOGGART_ZIG} cc -target x86_64-windows-gnu -std=c11
+      -Wall -Wextra -Werror -I${CMAKE_CURRENT_SOURCE_DIR}/src -I${VENDOR}/libuv/include
+      -c ${CMAKE_CURRENT_SOURCE_DIR}/src/bpty_win.c -o ${CMAKE_CURRENT_BINARY_DIR}/bpty_win_check.o)
+    set_tests_properties(pty_windows_compile PROPERTIES TIMEOUT 120)
+  endif()
 endif()
 if(UNIX)
   add_executable(pty_transport_test tests/c/pty_transport.c)

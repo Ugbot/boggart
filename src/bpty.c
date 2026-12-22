@@ -1,3 +1,4 @@
+/* POSIX PTY transport. Windows uses the ConPTY backend in bpty_win.c. */
 #include "bpty.h"
 #include <stdlib.h>
 #include <string.h>
@@ -430,15 +431,4 @@ done:
   if (error_out) *error_out=error;
   return t;
 }
-#else
-void bpty_reexec(int argc,char **argv) { (void)argc; (void)argv; }
-struct bpty { int unused; };
-void bpty_set_notify(bpty *t,void (*notify)(void *),void *context) { (void)t;(void)notify;(void)context; }
-bpty *bpty_open(uv_loop_t *loop,bterm *core,bpty_options options,int *error) { (void)loop;(void)core;(void)options;if(error)*error=UV_ENOSYS;return NULL; }
-void bpty_destroy(bpty *t) { (void)t; }
-void bpty_shutdown(uv_loop_t *loop) { (void)loop; }
-int bpty_write(bpty *t,const uint8_t *bytes,size_t n) { (void)t;(void)bytes;(void)n;return UV_ENOSYS; }
-int bpty_resize(bpty *t,unsigned c,unsigned r) { (void)t;(void)c;(void)r;return UV_ENOSYS; }
-bpty_status bpty_state(const bpty *t) { (void)t;return (bpty_status){.error=UV_ENOSYS,.exited=true,.eof=true,.exit_status=-1}; }
-int bpty_foreground_group(const bpty *t,int64_t *group) { (void)t;(void)group;return UV_ENOSYS; }
 #endif

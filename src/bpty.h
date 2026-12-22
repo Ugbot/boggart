@@ -4,7 +4,9 @@
 #include "uv.h"
 
 /* Loop-thread-only PTY transport. The caller owns the borrowed terminal.
- * No callback enters Lua. Windows is supplied by the BMUX-22 backend. */
+ * No callback enters Lua. POSIX: bpty.c (forkpty/openpty). Windows: bpty_win.c
+ * (ConPTY, 10 1809+; older systems get UV_ENOSYS from open). On Windows,
+ * control_fd and bpty_foreground_group return UV_ENOTSUP. */
 typedef struct bpty bpty;
 /* Call first in each executable entry point. On macOS an internal re-exec
  * acquires the controlling tty and execs the command without running app code.

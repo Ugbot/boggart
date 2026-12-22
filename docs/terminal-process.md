@@ -126,5 +126,16 @@ live child, and Vim editing where `/usr/bin/vim` is available. Real-window
 macOS runs also verify the shell and Vim paths. The exact former Lua parser is
 kept solely as an identified historical termbench reference.
 
-Windows currently returns `UV_ENOSYS`; ConPTY is BMUX-22. No new application
+On Windows the same interface is backed by ConPTY (`src/bpty_win.c`, BMUX-22):
+`CreatePseudoConsole` over two libuv pipe pairs, child exit through a
+registered wait that wakes the loop, `ClosePseudoConsole` (on the threadpool,
+since it blocks until its output is read) then `TerminateProcess` after the
+same 250 ms grace as POSIX `SIGHUP`/`SIGKILL`, and `ResizePseudoConsole`
+inside the guarded resize. The command is resolved against `cwd` and `PATH`
+as on POSIX. Windows before 10 1809 gets `UV_ENOSYS` from open; the agent
+control channel (`control_fd`) and `foreground_group` return `UV_ENOTSUP`.
+The backend has not run on Windows yet: `pty_windows_compile` cross-compiles
+it with `zig cc` where zig is installed, and `pty_winargs` tests its argv
+quoting and environment-block rules on every platform. Running it is the
+Windows step of `scripts/qualify.ps1` (BTEST-31). No new application
 throughput, idle CPU, RSS or key-to-pixel latency claim follows from these tests.
