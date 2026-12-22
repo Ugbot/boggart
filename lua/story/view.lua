@@ -145,6 +145,7 @@ M.HELP = table.concat({
   "    /story kb status                   /story kb search query=\"red door\" layers=notes,canon",
   "    /story canon import path=plan/characters.md",
   "    /story pass run name=tighten n=7   /story pass apply id=PS1",
+  "    /story dialogue check              /story dialogue lines name=vera",
 }, "\n")
 
 -- Was this process started from an agent's shell? The bash tool (and a

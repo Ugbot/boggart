@@ -269,6 +269,19 @@ no model.
 5. **Per-character dialogue sheets:** each has 2–3 real lines and a diction
    note. They're injected only for characters present, and later measured
    for distinctness.
+   Built (`lua/story/dialogue.lua`, `tests/story_dialogue.lua`). The sheet's
+   `## Voice` (or Dialogue/Speech) section holds the diction note and quoted
+   lines. The drafting packet injects it for each character present, and
+   when a sheet has none it uses up to three of that character's real lines
+   from earlier chapters. `story dialogue check [n=]` attributes each quote to
+   one speaker per paragraph: the only character named in the narration, or
+   the one next to a speech verb. Anything else is left out rather than
+   guessed. It then measures each speaker (line length, word length,
+   contractions, questions, exclamations, trailing off, first person,
+   function words, hedges) and flags pairs whose mean distance, in typical
+   between-character spreads, is under 0.6. Each flag names the closest
+   markers. `story dialogue lines name=` lists a character's lines with
+   file:line.
 
 ### Fine-tuning (phase 2, local only)
 

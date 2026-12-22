@@ -366,9 +366,16 @@ function M.packet(book, n, p, task, opts)
   local here = task.beat.text
   for _, l in ipairs(task.lines or {}) do here = here .. " " .. l.text end
   local cast = {}
+  local dlg = require("story.dialogue")
   for _, c in ipairs(cast_in(book, here)) do
     local sheet = sb.read(book.root .. "/" .. c.path) or ""
-    cast[#cast + 1] = "### " .. (c.title ~= "" and c.title or c.id) .. "\n" .. sheet:sub(1, 900)
+    -- the voice section is pulled out before the cut, so a long sheet never
+    -- loses the one part that keeps this character from sounding like the rest
+    local _, _, rest = dlg.sheet_voice(sheet)
+    local entry = "### " .. (c.title ~= "" and c.title or c.id) .. "\n" .. rest:sub(1, 900)
+    local okv, voice = pcall(dlg.voice_block, book, { id = c.id, name = c.title, aliases = {} }, sheet, n)
+    if okv and voice then entry = entry .. "\n" .. voice end
+    cast[#cast + 1] = entry
   end
   add("Cast", table.concat(cast, "\n\n"), math.floor(budget * 0.15), false, 3)
   local found = retrieval(book, here, target, math.floor(budget * 0.1))

@@ -483,6 +483,10 @@ for noun, act in pairs(scn.DEFAULT) do DEFAULT[noun] = act end
 local sps = require("story.passes")
 for noun, acts in pairs(sps.ACTIONS) do M.ACTIONS[noun] = acts end
 for noun, act in pairs(sps.DEFAULT) do DEFAULT[noun] = act end
+-- per-character dialogue: attribution, distinctness, voice data (lua/story/dialogue.lua)
+local sdl = require("story.dialogue")
+for noun, acts in pairs(sdl.ACTIONS) do M.ACTIONS[noun] = acts end
+for noun, act in pairs(sdl.DEFAULT) do DEFAULT[noun] = act end
 
 function M.call(a)
   a = a or {}
@@ -570,7 +574,7 @@ M.tool = {
   run = function(a) a = a or {}; a._author = nil; return M.call(a) end,
 }
 M.tool.description = M.tool.description .. " " .. sw.DESCRIPTION .. " " .. sg.DESCRIPTION .. " " .. sk.DESCRIPTION
-  .. " " .. scn.DESCRIPTION .. " " .. sps.DESCRIPTION
+  .. " " .. scn.DESCRIPTION .. " " .. sps.DESCRIPTION .. " " .. sdl.DESCRIPTION
 for k, v in pairs(sw.PROPS) do
   if not M.tool.input_schema.properties[k] then M.tool.input_schema.properties[k] = v end
 end
@@ -583,8 +587,11 @@ end
 for k, v in pairs(sps.PROPS) do
   if not M.tool.input_schema.properties[k] then M.tool.input_schema.properties[k] = v end
 end
+for k, v in pairs(sdl.PROPS) do
+  if not M.tool.input_schema.properties[k] then M.tool.input_schema.properties[k] = v end
+end
 M.tool.input_schema.properties.noun.description = "book|asset|search|character|chapter|style|plan|draft|"
-  .. "entity|event|fact|knows|promise|exemption|proposal|lore|model|geo|check|kb|canon|pass"
+  .. "entity|event|fact|knows|promise|exemption|proposal|lore|model|geo|check|kb|canon|pass|dialogue"
 
 function M.register()
   if bog and bog.tools and bog.tools.register then bog.tools.register("story", M.tool) end
