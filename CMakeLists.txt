@@ -10,7 +10,7 @@
 # Native Windows (MSVC / clang-cl -- never MinGW) uses Schannel + PDCurses;
 # macOS/Linux use mbedTLS + a pinned ncurses. libc and OS frameworks stay
 # dynamic because they are the platform. See the curl / curses blocks.
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.24)
 project(boggart C)
 
 set(CMAKE_C_STANDARD 11)
@@ -48,7 +48,7 @@ endif()
 # reports C_COMPILER_ID=Clang and so takes the GCC-spelled branch -- that is
 # correct rather than accidental, as clang-cl accepts -Wall/-Wextra/-w.
 #
-# CMP0092 is NEW at cmake_minimum_required(3.20), so CMake does *not* put a
+# CMP0092 is NEW at any minimum of 3.15 or later (ours is 3.24), so CMake does *not* put a
 # default /W3 in CMAKE_C_FLAGS; there is nothing for /w to fight with.
 add_library(boggart_warnings INTERFACE)
 target_compile_options(boggart_warnings INTERFACE
@@ -1777,6 +1777,8 @@ list(APPEND BOGGART_LUA_SUITES threads_search)
 list(APPEND BOGGART_LUA_SUITES wire_images)
 # BMUX-214: triggers target a thread, a new thread per firing, or a thread-less session
 list(APPEND BOGGART_LUA_SUITES triggers_target)
+# BTEST-32: cmake_minimum_required covers the newest CMake feature the build uses
+list(APPEND BOGGART_LUA_SUITES cmake_minimum)
 list(APPEND BOGGART_LUA_SUITES testrun_env)
 list(APPEND BOGGART_LUA_SUITES testrun_manifest)
 list(APPEND BOGGART_LUA_SUITES testrun_exec)

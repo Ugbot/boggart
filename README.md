@@ -134,7 +134,7 @@ ninja -C build ui-bench      # frame-rate invariants: drawing must not scale wit
 ninja -C build core-parity   # the CLI and the studio are one engine
 ```
 
-Requires CMake ≥ 3.20, Ninja, and a C compiler. libcurl, mbedTLS (Unix),
+Requires CMake ≥ 3.24, Ninja, and a C compiler. libcurl, mbedTLS (Unix),
 ncurses (Unix) and SDL3 are fetched and linked statically; on Windows curl
 uses Schannel and the TUI uses vendored PDCurses. Lua 5.5, SQLite, cJSON,
 libuv, luv, ltui and isocline are vendored under `src/vendor/` and built
