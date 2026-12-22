@@ -29,6 +29,8 @@ local uv = require('uv')
 local M = {}
 M.POLL_MS = 5000
 M.TICK_MS = 10
+-- a HEAD write is one rename; a short wait still folds the lock file's events
+M.HEAD_DEBOUNCE_MS = 10
 
 -- parse(`git status --porcelain=v2 --branch` output) -> state (no diff size)
 function M.parse(text)
@@ -170,10 +172,48 @@ function W:_watch(top, r)
   for _, d in ipairs(dirs) do
     if d and not seen[d] and sys.stat(d) == 'dir' then
       seen[d] = true
-      local w = self.watch(d, function() self:_read(top) end, { debounce_ms = 50 })
+      -- the git directory holds HEAD: a switch shows in the sidebar from the
+      -- file itself, well inside 100 ms, without waiting for git status
+      local gitdir = d == r.gitdir
+      local w = self.watch(d, function()
+        if gitdir then self:_head(top) end
+        self:_read(top)
+      end, { debounce_ms = gitdir and M.HEAD_DEBOUNCE_MS or 50 })
       if w then r.watches[#r.watches + 1] = w end
     end
   end
+end
+
+-- head(text of .git/HEAD) -> branch, detached, oid: "ref: refs/heads/x" is
+-- branch x; a bare object id is a detached head
+function M.head(text)
+  text = (text or ''):gsub('%s+$', '')
+  local ref = text:match('^ref:%s*(%S+)$')
+  if ref then return (ref:gsub('^refs/heads/', '')), false, nil end
+  if text:match('^%x+$') and #text >= 40 then return nil, true, text end
+end
+
+-- HEAD moved: show the new branch now. git status takes tens of ms more (a
+-- process on the threadpool) and its full read follows and corrects the
+-- rest; until then the old branch's upstream and ahead/behind would be a
+-- lie under the new name, so they are dropped rather than shown.
+function W:_head(top)
+  local r = self.repos[top]
+  if not (r and r.state and r.gitdir) or self.closed then return end
+  local f = io.open(r.gitdir .. '/HEAD', 'rb')
+  if not f then return end
+  local branch, detached, oid = M.head(f:read('a'))
+  f:close()
+  if branch == nil and not detached then return end
+  local old = r.state
+  if old.branch == branch and old.detached == detached and (not detached or old.head == oid) then return end
+  local s = {}
+  for k, v in pairs(old) do s[k] = v end
+  s.branch, s.detached = branch, detached
+  if detached then s.head = oid end
+  s.upstream, s.ahead, s.behind = nil, 0, 0
+  r.state = s
+  self:_emit_repo(top)
 end
 
 function W:_poll_start()

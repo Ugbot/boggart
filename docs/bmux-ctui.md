@@ -91,7 +91,9 @@ descendants and their listening sockets from the kernel (libproc on macOS,
 `git diff --numstat HEAD` for each repository once, on libuv's threadpool, and
 again when its git directory, common directory or working tree changes (file
 events), with a 5 s poll only as a fallback for what the platform's watch
-misses. The process scan runs when the sidebar draws (a pane's output, a
+misses. A branch switch shows within about 10 ms: on a change in the git
+directory it reads `HEAD` itself before the `git status` that follows
+(`tests/gitwatch.lua` holds it under 100 ms). The process scan runs when the sidebar draws (a pane's output, a
 layout change, a git change), at most once a second, so idle panes cost
 nothing; closing the sidebar drops every watch. The rows come from one view
 model, `lua/bmux/workspaceview.lua`, which also draws a one-line horizontal

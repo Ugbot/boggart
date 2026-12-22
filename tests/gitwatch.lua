@@ -2,7 +2,8 @@
 -- lua/gitwatch.lua) against real repositories: branch t/x one commit ahead
 -- of its upstream with a modified and an untracked file reads as branch t/x,
 -- ahead 1, dirty, 2 files; a commit in a linked worktree and a `git switch`
--- are seen through file-system events with the poll turned off; a settled
+-- are seen through file-system events with the poll turned off, the switch
+-- inside 100 ms (HEAD read directly, BMUX-43); a settled
 -- repository is not read again on its own (reading the status must not wake
 -- its own watch); a directory outside any repository is `false`.
 -- Exits 77 when git is not on PATH.
@@ -33,6 +34,11 @@ do
   ok(d.head == nil and not d.dirty and d.files == 0, "parse: unborn and clean")
   local x = GW.parse("# branch.oid abc\n# branch.head (detached)\n")
   ok(x.detached and x.branch == nil, "parse: detached head")
+  local b, det = GW.head("ref: refs/heads/feature/x\n")
+  ok(b == "feature/x" and det == false, "head: a branch ref")
+  local nb, ndet, oid = GW.head(string.rep("a", 40) .. "\n")
+  ok(nb == nil and ndet == true and oid == string.rep("a", 40), "head: a detached object id")
+  ok(GW.head("garbage") == nil and select(2, GW.head("garbage")) == nil, "head: anything else is unknown")
   local a, r = GW.numstat("3\t1\ta.c\n-\t-\timg.png\n10\t0\tb.c\n")
   eq(a, 13, "numstat: added"); eq(r, 1, "numstat: removed, binary counts zero")
 end
@@ -122,7 +128,34 @@ must(repo, { "switch", "-q", "other" })
 local took = wait_for(function() return (w:get(repo) or {}).branch == "other" end, 3000)
 eq((w:get(repo) or {}).branch, "other", "git switch seen without a poll")
 ok(took < 3000, "switch seen in " .. math.floor(took) .. " ms")
+wait_for(function() return not (w:get(repo) or {}).dirty end, 3000)
 ok(not (w:get(repo) or {}).dirty, "clean after the changes are dropped")
+
+-- ---- BMUX-43: a branch change shows inside 100 ms -----------------------------------
+-- t/x and other are one commit, so each switch only rewrites HEAD; that is
+-- read straight from the git directory, not after a git status (which alone
+-- takes over 100 ms here). The settled repository is idle first, so nothing
+-- else is in flight.
+for i, b in ipairs({ "t/x", "other", "t/x" }) do
+  wait_for(function() return false end, 300)
+  local seen = #changes
+  must(repo, { "switch", "-q", b })
+  local ms = wait_for(function() return (w:get(repo) or {}).branch == b end, 3000)
+  ok(ms < 100, "switch " .. i .. " to " .. b .. " seen in " .. math.floor(ms) .. " ms, under 100")
+  -- t/x has an upstream that only git status reports: announced first
+  -- without it, the branch came from HEAD and did not wait for the status
+  if b == "t/x" then
+    local first = changes[seen + 1]
+    ok(first and first.state.branch == "t/x" and first.state.upstream == nil,
+       "switch " .. i .. ": the branch is announced from HEAD before git status")
+  end
+end
+wait_for(function() return (w:get(repo) or {}).upstream == "origin/t/x" end, 3000)
+eq((w:get(repo) or {}).upstream, "origin/t/x", "the full read follows and fills the upstream back in")
+must(repo, { "switch", "-q", "other" })
+wait_for(function() return (w:get(repo) or {}).branch == "other" end, 3000)
+eq((w:get(repo) or {}).upstream, nil, "t/x's upstream is not shown under other's name")
+wait_for(function() return false end, 300)
 
 -- ---- a commit in a linked worktree ---------------------------------------------------
 wait_for(function() return w:get(wt) end, 5000)
