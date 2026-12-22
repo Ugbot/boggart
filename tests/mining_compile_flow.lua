@@ -121,6 +121,47 @@ local fixed=counted_source:gsub('#roster.result','5')
 local fixed_index=assert(ast.index(fixed,'1'))
 check(select(2,compile_traces(fixed_index,{two,none})).code=='unsafe_literal','a literal loop bound is refused')
 
+-- BRAIN-53: the isolated evaluator must run a loop-call candidate too, not only
+-- the workflow runtime. Fresh held-out rosters of sizes the traces never saw
+-- (three) must make one notify/log pair per person, and the empty roster the
+-- alert arm, so promotion evidence covers the loop rather than one path.
+do
+ local evaluate=require('learning.evaluate')
+ local log={}
+ local function adapter(id,result)
+  return {id='mock-'..id,revision='1',version='1',isolation='mock',effect='read',
+   call=function(args)log[#log+1]=id;return {status='succeeded',result=result(args)}end}
+ end
+ local rows={}
+ for i=1,3 do rows[i]={id='flow-'..i,split='train',trace='flow-'..i} end
+ local fresh={{'validation',{'Ann','Bo'}},{'heldout',{'Cy','Di','Ed'}},{'heldout',{}}}
+ for i,f in ipairs(fresh)do
+  rows[#rows+1]={id='eval-'..i,split=f[1],trace='eval-'..i,context={team=f[2]},applicable=true,mode='fresh',
+   evidence_ref='fixture:eval-'..i,expected={size=#f[2]}}
+ end
+ for _,r in ipairs(rows)do r.scope='compile-flow';r.task=r.id;r.session=r.id;r.variant=r.id end
+ local policy={id='flow-policy',revision='1',
+  adapters={['flow.roster']=adapter('flow.roster',function(a)return a.team end),
+   ['flow.notify']=adapter('flow.notify',function(a)return 'sent:'..a.to end),
+   ['flow.log']=adapter('flow.log',function(a)return 'logged:'..a.entry end),
+   ['flow.alert']=adapter('flow.alert',function(a)return #a.team end)},
+  applicability={id='all',revision='1',check=function()return true end},
+  verifiers={{id='one-pair-per-person',revision='1',verify=function(observed,expected)
+   local n=0
+   for _,call in ipairs(observed.calls)do if call.id=='flow.notify' then n=n+1 end end
+   local alerted=observed.calls[#observed.calls].id=='flow.alert'
+   return {passed=observed.status=='succeeded' and n==expected.size and #observed.calls==1+2*n+(n==0 and 1 or 0) and alerted==(n==0)}
+  end}},
+  source_authority={id='fixture',revision='1',check=function()return true,'fixture:authority' end}}
+ local report=evaluate.run(candidate,{id='flow-eval',revision='1',examples=rows},policy)
+ check(report.coverage.executed==3,'evaluator executes every fresh loop example: '..tostring(report.coverage.executed))
+ for _,outcome in ipairs(report.outcomes)do
+  check(outcome.observation and outcome.observation.status=='succeeded','isolated loop run succeeds for '..outcome.id..': '..tostring(outcome.observation and outcome.observation.error and outcome.observation.error.code))
+  check(outcome.verified,'loop outcome verified for '..outcome.id)
+ end
+ check(#log==(1+4)+(1+6)+(1+1),'each roster ran the loop body once per person in isolation: '..#log)
+end
+
 local function refused(result,err,code)
  check(result==nil and err and err.code==code,'refusal '..code..' got '..tostring(err and err.code))
 end

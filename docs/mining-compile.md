@@ -201,6 +201,9 @@ person, plus an alert branch for an empty roster, from traces of two, zero and o
 iterations, then replays each roster size and checks the candidate makes exactly
 the observed calls. It does the same for the roster written as a counted loop
 (`for i=1,#roster.result do local person=roster.result[i] ...`).
+The same candidate also goes through `learning.evaluate`'s isolated interpreter
+on fresh rosters of two, three (a size no trace showed) and zero people; each
+run makes one notify/log pair per person, or the alert alone, and is verified.
 
 Source-free compilation (`trace-sequence-v1`) still refuses observed branches and
 repeated step sites (`trace_control_flow_unsupported`): with no source there is no
