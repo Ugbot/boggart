@@ -67,6 +67,11 @@ M.KEYS = {
     user_only = true, help = "on: also connect servers from ~/.claude.json, Claude plugins and an approved .mcp.json" },
   ["mcp.exclude"] = { valid = function(v) return type(v) == "string" and #v <= 4096 and v:match("^[%w_,%s-]*$") ~= nil end,
     user_only = true, help = "comma-separated MCP server names never connected" },
+  -- The teams this machine's principal is in (BTEAM-72): an MCP server tagged
+  -- with teams connects only when one of them is here. User layer only: a
+  -- repository cannot put you in a team.
+  ["teams"] = { valid = function(v) return type(v) == "string" and #v <= 4096 and v:match("^[%w_,%s%-]*$") ~= nil end,
+    user_only = true, help = "comma-separated teams you are in; MCP servers tagged for other teams stay off" },
   ["skills.import_claude"] = { valid = function(v) return v == "on" or v == "off" end, default = "on",
     user_only = true, help = "on: offer Claude Code skills (~/.claude/skills, project .claude/skills, plugins)" },
   ["mcp.connect_timeout_s"] = { valid = function(v)

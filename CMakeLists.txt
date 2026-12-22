@@ -2201,8 +2201,10 @@ if(NOT WIN32)
   # off for that project's turns (BPROJ-12, BMUX-224); skills_claude_discovery:
   # Claude Code skills from ~/.claude/skills, .claude/skills and plugins (BPROJ-19);
   # export_round_trip: `boggart export --role` writes SKILL.md, AGENTS.md and a
-  # secret-free .mcp.json that import back (BTEAM-71). Each has its own HOME.
-  foreach(_mcpi mcp_config_import mcp_project_approval skills_claude_discovery export_round_trip)
+  # secret-free .mcp.json that import back (BTEAM-71); mcp_teams: a server
+  # tagged for team A is not connected, offered or exported for a principal
+  # only in team B (BTEAM-72). Each has its own HOME.
+  foreach(_mcpi mcp_config_import mcp_project_approval skills_claude_discovery export_round_trip mcp_teams)
     add_test(NAME ${_mcpi}
       COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/${_mcpi}
         --unset=BOGGART_HOME --unset=CLAUDE_CONFIG_DIR GIT_CONFIG_NOSYSTEM=1

@@ -41,6 +41,16 @@
 -- connect and refreshed before it expires. An entry's "oauth" object
 -- ({clientId, callbackPort, scope}) sets the client id and callback port.
 --
+-- Teams (BTEAM-72): a server may carry `teams` (an overlay spec's field, or
+-- a "teams" key on a Claude-format entry: an array or a comma-separated
+-- string). It is visible iff the principal's teams and its teams intersect;
+-- a server with no teams is everyone's. The principal's teams are the
+-- setting `teams` (BOGGART_TEAMS overrides). A server outside them is
+-- "team-hidden": not connected, not offered, not exported, and it does not
+-- hold its name, so a server of the same name the principal may use still
+-- connects. An export never writes the teams key: who may use a server is
+-- this machine's configuration, not the file's reader's.
+--
 -- A project's .boggart/project.json can switch a server off for that project
 -- (BMUX-224): {"mcp": {"servers": {"<name>": {"enabled": false}}}}. The
 -- server still connects for the process; its tools are not offered to, and
@@ -139,7 +149,44 @@ function M.settings()
   for name in tostring(kv("mcp.exclude") or ""):gmatch("[^,%s]+") do exclude[name] = true end
   local t = tonumber(kv("mcp.connect_timeout_s") or "") or M.DEFAULT_TIMEOUT_S
   if t <= 0 or t > 600 then t = M.DEFAULT_TIMEOUT_S end
-  return { import = not off, exclude = exclude, timeout_s = t, lazy = kv("mcp.lazy") }
+  local teams = os.getenv("BOGGART_TEAMS")
+  if teams == nil or teams == "" then teams = kv("teams") end
+  return { import = not off, exclude = exclude, timeout_s = t, lazy = kv("mcp.lazy"),
+           teams = M.team_set(teams) }
+end
+
+-- ---- teams (BTEAM-72) ------------------------------------------------------------
+-- A team list as written (an array, or "a, b") -> { name = true }, or nil
+-- when it names none.
+function M.team_set(v)
+  local set, any = {}, false
+  local function add(w)
+    w = tostring(w):match("^%s*(.-)%s*$")
+    if w ~= "" then set[w] = true; any = true end
+  end
+  if type(v) == "table" then
+    for _, w in ipairs(v) do add(w) end
+  elseif type(v) == "string" then
+    for w in v:gmatch("[^,]+") do add(w) end
+  end
+  return any and set or nil
+end
+
+-- The access rule: an artifact with no teams is everyone's; one with teams
+-- is visible iff they meet the principal's.
+function M.team_visible(artifact_teams, principal_teams)
+  if not artifact_teams then return true end
+  for t in pairs(artifact_teams) do
+    if principal_teams and principal_teams[t] then return true end
+  end
+  return false
+end
+
+local function team_list(set)
+  local out = {}
+  for t in pairs(set or {}) do out[#out + 1] = t end
+  table.sort(out)
+  return table.concat(out, ", ")
 end
 
 -- ---- paths ----------------------------------------------------------------------
@@ -410,6 +457,8 @@ end
 -- collect{root=, overlay=} -> { entries..., by_name = {} }. Each entry:
 --   name, raw_name, source, path, spec (connectable) | nil,
 --   state: "ready" | "skipped" | "shadowed" | "excluded" | "needs-approval" | "denied"
+--          | "team-hidden" (its teams do not meet the principal's; BTEAM-72)
+--   teams: the server's team set, or nil (everyone's)
 --   reason (display text; never a value), key (approval key, project only)
 function M.collect(opts)
   opts = opts or {}
@@ -419,6 +468,15 @@ function M.collect(opts)
 
   local function add(e)
     e.reason = e.reason and M.clean(e.reason, 400) or nil
+    local src = type(e.raw) == "table" and e.raw or (type(e.spec) == "table" and e.spec) or nil
+    e.teams = src and M.team_set(src.teams) or nil
+    if e.name and not M.team_visible(e.teams, cfg.teams) then
+      e.state, e.spec = "team-hidden", nil
+      e.reason = "for teams " .. M.clean(team_list(e.teams), 120) .. "; yours: "
+        .. (cfg.teams and M.clean(team_list(cfg.teams), 120) or "none")
+      out[#out + 1] = e
+      return
+    end
     if e.name and by_name[e.name] then
       e.state, e.spec = "shadowed", nil
       e.reason = "shadowed by " .. by_name[e.name].source

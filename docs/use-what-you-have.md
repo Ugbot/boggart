@@ -4,7 +4,8 @@ Boggart connects the MCP servers and offers the skills you already set up for
 Claude Code, with no second config to keep in step. Tickets: BPROJ-11
 (user-scope MCP import), BPROJ-12 (a repository's `.mcp.json` behind an
 approval), BPROJ-19 (Claude Code skills), BMUX-224 (per-project switch-off and
-`${VAR}` secrets), BTEAM-71 (exporting a role the other way).
+`${VAR}` secrets), BTEAM-71 (exporting a role the other way), BTEAM-72
+(servers per team).
 
 ## MCP servers
 
@@ -44,6 +45,24 @@ A serve lists them at `GET /mcp/servers` (`GET /mcp` stays the MCP transport's
 
 No listing, log line or route shows an env value or a header value; an http
 URL is shown without its query or user info.
+
+### Servers per team
+
+A server may say which teams it is for: `teams = { "infra" }` on an overlay
+spec, or a `"teams"` key on a Claude-format entry (an array, or `"a, b"`).
+It connects iff one of its teams is one of yours; a server with no teams is
+everyone's. Your teams are a user setting (a repository cannot set them;
+`BOGGART_TEAMS` overrides):
+
+```
+boggart config set teams infra,web
+```
+
+A server for other teams is listed as `team-hidden` with its teams and
+yours. It is not connected, its tools are not offered, connecting it by name
+fails, and `boggart export --role` leaves it out of `.mcp.json` (the
+`teams` key is never exported). It does not hold its name: a server of the
+same name further down the list that you may use still connects.
 
 ### A repository's `.mcp.json`
 
