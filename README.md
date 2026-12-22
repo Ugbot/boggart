@@ -67,7 +67,10 @@ authority the content has not earned.
 The library is the self-extension surface made visible: every tool the agent
 wrote for itself, its scope (session, project or global), when it was defined
 and at which git revision, how often it has been called and how often it failed
-— plus full-text search over its memory.
+— plus full-text search over its memory. A generated tool can be tested,
+exported and rolled back to an earlier revision. Learned workflows show why they
+ran, their source steps, cost and savings against doing the work by hand, and
+mode/disable/rollback controls ([docs/workflow-ui.md](docs/workflow-ui.md)).
 
 ## Design
 

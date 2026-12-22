@@ -28,9 +28,10 @@ local widgets = require "core.widgets"
 
 local LibraryView = View:extend()
 
-local SECTIONS = { "tools", "skills", "memory", "mcp" }
+local SECTIONS = { "tools", "skills", "memory", "mcp", "workflows" }
 local LABEL = {
   tools = "Tools", skills = "Skills", memory = "Memory", mcp = "MCP",
+  workflows = "Workflows",
 }
 
 -- What each section is, said once. This is the signpost the owner could not find
@@ -57,6 +58,11 @@ local EXPLAIN = {
     .. "its tools as mcp__<server>__<tool>. They come from ~/.boggart/lua/mcp_servers.lua, "
     .. "your Claude Code config, and a repository's .mcp.json once approved. Each row shows "
     .. "its state; switch one off or on for this project here.",
+  workflows =
+    "A workflow is Lua the agent mined from its own repeated runs and proved on "
+    .. "held-out examples. Here: why each run used it, its source and steps, what it "
+    .. "costs against doing the work by hand (verified outcomes only), and the "
+    .. "controls -- mode, disable, roll back.",
 }
 
 -- How long a snapshot is trusted. The data behind this view is SQLite queries
@@ -134,6 +140,30 @@ local function tool_entries(may_block)
     if rank[a.kind] ~= rank[b.kind] then return rank[a.kind] < rank[b.kind] end
     return a.name < b.name
   end)
+  return out
+end
+
+-- Learned workflows from every registry this process has open. Reading them
+-- is a handful of SQLite queries per registry, so it rides the same timer.
+local function workflow_entries()
+  local out = {}
+  local okm, I = pcall(require, "learning.inspect")
+  if not okm then return out end
+  for _, r in ipairs(I.registries()) do
+    for _, id in ipairs(r:ids() or {}) do
+      local ok, s = pcall(I.summary, r, id)
+      if ok then
+        local active
+        for _, v in ipairs(s.versions) do if v.active then active = v end end
+        out[#out + 1] = {
+          key = r.project .. "/" .. id, project = r.project, id = id, registry = r,
+          summary = s, active = active,
+          sub = active and active.costs.verdict or "inactive",
+        }
+      end
+    end
+  end
+  table.sort(out, function(a, b) return a.key < b.key end)
   return out
 end
 
@@ -259,7 +289,9 @@ function LibraryView:new()
   self.searching = false
   self.sel = {}          -- section -> selected key, so going back returns you
   self.hits = {}
-  self.data = { tools = {}, skills = {}, memory = {}, mcp = {} }
+  self.data = { tools = {}, skills = {}, memory = {}, mcp = {}, workflows = {} }
+  self.test_result = nil -- tool name -> {ok, text, ms} from the last Test
+  self.compare = nil     -- workflow key whose detail shows a diff, not source
   self.rev = 0           -- bumped on every refresh; invalidates layout caches
   self.last_refresh = 0
   self.confirm = nil     -- a delete waiting for its second, explicit click
@@ -302,6 +334,7 @@ function LibraryView:refresh(force)
     skills = skill_entries(),
     memory = memory_entries(self.committed),
     mcp = mcp_entries(),
+    workflows = workflow_entries(),
   }
   self.rev = self.rev + 1
   core.redraw = true
@@ -449,6 +482,9 @@ function LibraryView:delete_tool(e)
   for i, x in ipairs(self:list()) do if x.key == e.key then at = i; break end end
   local path = self:tool_path(e)
   if path then
+    -- Kept in the revision store first, so a deletion is not the one change
+    -- to a tool that cannot be undone.
+    pcall(require("toolrevisions").archive, path:match("^(.*)/[^/]+$"), e.name)
     local ok, err = os.remove(path)
     if not ok and sys.stat(path) == "file" then
       self.notice = { text = "could not delete " .. path .. ": " .. tostring(err),
@@ -476,6 +512,133 @@ function LibraryView:delete_tool(e)
     local pick = list[math.min(at, #list)]
     self.sel[self.section] = pick and pick.key or nil
   end
+end
+
+-- ---------------------------------------------------------------------------
+-- Tool revisions, export and test (BBONE-110)
+-- ---------------------------------------------------------------------------
+
+function LibraryView:tool_dir(e)
+  local path = self:tool_path(e)
+  return path and path:match("^(.*)/[^/]+$") or nil
+end
+
+function LibraryView:tool_revisions(e)
+  local dir = self:tool_dir(e)
+  if not dir then return {} end
+  local ok, list = pcall(require("toolrevisions").list, dir, e.name)
+  return ok and list or {}
+end
+
+-- Roll back to revision `id`, or to the newest one that is not live.
+function LibraryView:rollback_tool(e, id)
+  local dir = self:tool_dir(e)
+  if not dir then return end
+  if not id then
+    for _, r in ipairs(self:tool_revisions(e)) do
+      if not r.current then id = r.id; break end
+    end
+  end
+  if not id then
+    self.notice = { text = "no earlier revision of '" .. e.name .. "'", bad = true }
+    return
+  end
+  local r, err = require("toolrevisions").restore(dir, e.name, id)
+  if not r then
+    self.notice = { text = "could not roll back '" .. e.name .. "': " .. tostring(err), bad = true }
+    return
+  end
+  bog.tools.reload_tools()
+  self.test_result = nil
+  self.notice = { text = string.format("rolled '%s' back to revision %s; the version it replaced is kept", e.name, id) }
+  self:refresh(true)
+end
+
+function LibraryView:export_tool(e)
+  local path, text = require("toolrevisions").export(e.name, e.def)
+  if not path then
+    self.notice = { text = "could not export '" .. e.name .. "': " .. tostring(text), bad = true }
+    return
+  end
+  if system and system.set_clipboard then system.set_clipboard(text) end
+  self.notice = { text = string.format("exported '%s' to %s (and copied it)", e.name, short_path(path)) }
+  core.redraw = true
+end
+
+-- One call with sample arguments, on a studio thread: a tool body may wait on a
+-- process or the network, and the frame loop must not wait with it.
+function LibraryView:test_tool(e)
+  local name, args = e.name, require("toolrevisions").sample_args(e.def.input_schema)
+  self.test_result = { name = name, running = true }
+  self.rev = self.rev + 1
+  core.add_thread(function()
+    local ok, text, ms = require("toolrevisions").test(name, args)
+    self.test_result = { name = name, ok = ok, text = text, ms = ms,
+                         args = require("json").encode(args) }
+    self.notice = { text = string.format("tested '%s': %s in %.0f ms", name,
+      ok and "ok" or "failed", ms), bad = not ok }
+    self.rev = self.rev + 1
+    core.redraw = true
+  end)
+  core.redraw = true
+end
+
+-- ---------------------------------------------------------------------------
+-- Workflow controls (BRAIN-36)
+-- ---------------------------------------------------------------------------
+--
+-- Each is one registry method through learning/inspect.lua, so the registry's
+-- generation check, mode controls and authority apply here as everywhere.
+
+local function refusal(why)
+  return type(why) == "table" and (why.code or (why.record and why.record.action)) or tostring(why)
+end
+
+function LibraryView:workflow_result(e, what, value, why)
+  if value then
+    local action = type(value) == "table" and value.action
+    -- A refusal recorded in the audit ("queued" under review, "off") is not a
+    -- failure, but it is not the thing asked for either: say which it was.
+    local text = string.format("%s %s: %s", e.key, what, action or "done")
+    self.notice = { text = text, bad = (action == "off") or nil }
+  else
+    self.notice = { text = string.format("%s %s refused: %s", e.key, what, refusal(why)), bad = true }
+  end
+  self:refresh(true)
+end
+
+function LibraryView:workflow_mode(e, mode)
+  self:workflow_result(e, "mode " .. mode, require("learning.inspect").set_mode(e.registry, e.id, mode))
+end
+
+function LibraryView:workflow_disable(e)
+  if not e.active then return end
+  self:workflow_result(e, "disable v" .. e.active.version,
+    require("learning.inspect").disable(e.registry, e.id, e.active.version, "disabled from the Library"))
+end
+
+function LibraryView:workflow_rollback(e, target)
+  self:workflow_result(e, "roll back", require("learning.inspect").rollback(e.registry, e.id, target))
+end
+
+-- The version a comparison is against: the one before the active one, or the
+-- one before the newest when nothing is active.
+local function compare_pair(s)
+  local vs = s.versions
+  local shown = s.head.version
+  if not shown and vs[#vs] then shown = vs[#vs].version end
+  local before = s.head.previous
+  if not before then
+    for i, v in ipairs(vs) do if v.version == shown and i > 1 then before = vs[i - 1].version end end
+  end
+  return before, shown
+end
+LibraryView.compare_pair = compare_pair
+
+function LibraryView:workflow_compare(e)
+  self.compare = (self.compare ~= e.key) and e.key or nil
+  self.rev = self.rev + 1
+  core.redraw = true
 end
 
 -- ---------------------------------------------------------------------------
@@ -583,6 +746,32 @@ function LibraryView:tool_detail(e, cols, head, body)
 
   blank(body)
   wrap(body, e.def.description or "(no description)", style.text, cols)
+
+  local t = self.test_result
+  if t and t.name == e.name then
+    blank(body)
+    if t.running then
+      body[#body + 1] = seg(style.dim, "-- test: running --")
+    else
+      body[#body + 1] = seg(t.ok and style.good or style.error,
+        string.format("-- test %s (%.0f ms, args %s) --", t.ok and "passed" or "failed", t.ms or 0, t.args or "{}"))
+      wrap(body, t.text or "", style.text, cols, true)
+    end
+  end
+
+  if e.kind == "generated" then
+    local revs = self:tool_revisions(e)
+    if #revs > 0 then
+      blank(body)
+      body[#body + 1] = seg(style.dim, "-- revisions (newest first) --")
+      for _, r in ipairs(revs) do
+        body[#body + 1] = {
+          { r.current and style.accent or style.keyword, r.id },
+          { style.dim, string.format("  #%d  %s%s", r.seq, when(r.time), r.current and "  (live)" or "") },
+        }
+      end
+    end
+  end
 
   if e.def.body then
     blank(body)
@@ -696,6 +885,113 @@ function LibraryView:mcp_detail(e, cols, head, body)
   end
 end
 
+local function cost_line(c)
+  if c.verdict == "not evaluated" then return "not evaluated" end
+  local num = require("learning.inspect").num
+  local unit = c.unit and (" " .. c.unit) or ""
+  return string.format("%s total%s; %s/task vs %s by hand", num(c.total_cost), unit,
+    num(c.per_task), num(c.baseline_per_task))
+end
+
+function LibraryView:workflow_detail(e, cols, head, body)
+  local I = require("learning.inspect")
+  local s = e.summary
+  field(head, cols, "workflow", e.id, style.accent)
+  field(head, cols, "project", e.project, style.dim)
+  field(head, cols, "mode", s.mode or "?", s.mode == "auto" and style.warn or style.keyword)
+  if e.active then
+    field(head, cols, "active", string.format("v%s (generation %d%s)", e.active.version,
+      s.head.generation or 0, (s.head.percent or 100) < 100 and (", " .. s.head.percent .. "% rollout") or ""))
+  else
+    field(head, cols, "active", "nothing -- no version is in service", style.dim)
+  end
+  if s.head.previous then field(head, cols, "previous", "v" .. s.head.previous) end
+  local c = e.active and e.active.costs
+  if c then
+    field(head, cols, "status", c.verdict,
+      (c.verdict == "saving") and style.good or style.warn)
+    field(head, cols, "cost", cost_line(c))
+    if c.complete then
+      field(head, cols, "amortized", string.format("%s/task vs %s by hand over %s tasks",
+        I.num(c.amortized_per_task), I.num(c.baseline_amortized_per_task), I.num(c.horizon)))
+      field(head, cols, "saved", string.format("%s (%d verified outcome%s, learning cost %s counted)",
+        I.num(c.saved), c.outcomes.verified, c.outcomes.verified == 1 and "" or "s", I.num(c.learning_cost)),
+        c.saved > 0 and style.good or style.warn)
+      if c.break_even_tasks then field(head, cols, "break-even", I.num(c.break_even_tasks) .. " tasks") end
+    end
+    if c.outcomes.failed > 0 or c.outcomes.uncertain > 0 then
+      field(head, cols, "not counted", string.format("%d failed, %d uncertain", c.outcomes.failed, c.outcomes.uncertain), style.warn)
+    end
+    if c.unknowns and #c.unknowns > 0 then
+      field(head, cols, "unknown", table.concat(c.unknowns, ", "), style.warn)
+    end
+  end
+
+  blank(body)
+  body[#body + 1] = seg(style.dim, "-- versions --")
+  for i = #s.versions, 1, -1 do
+    local v = s.versions[i]
+    local vc = v.costs
+    body[#body + 1] = {
+      { v.active and style.accent or style.keyword, "v" .. v.version },
+      { style.text, "  " .. v.state },
+      { (vc.verdict == "saving") and style.good or style.dim, "  " .. vc.verdict },
+      { style.dim, "  " .. cost_line(vc) .. (vc.outcomes.uncertain > 0
+          and string.format("  (%d uncertain)", vc.outcomes.uncertain) or "") },
+    }
+    if not vc.eligible and #vc.reasons > 0 then
+      wrap(body, "    not eligible: " .. table.concat(vc.reasons, ", "), style.dim, cols)
+    end
+  end
+
+  blank(body)
+  body[#body + 1] = seg(style.dim, "-- why it ran --")
+  if #s.runs == 0 then body[#body + 1] = seg(style.dim, "no runs yet") end
+  for _, r in ipairs(s.runs) do
+    body[#body + 1] = { { style.text, r.run_id }, { style.dim, "  pinned v" .. tostring(r.version) .. " at admission" } }
+  end
+  for _, h in ipairs(s.history) do
+    local what = h.action .. (h.version and (" v" .. h.version) or "") .. (h.mode and (" " .. h.mode) or "")
+    local why = h.authority and ("  authority " .. h.authority) or (h.reason and ("  " .. h.reason) or "")
+    body[#body + 1] = { { style.keyword, "#" .. tostring(h.sequence) .. " " .. what }, { style.dim, why } }
+  end
+
+  local before, shown = compare_pair(s)
+  if self.compare == e.key and before and shown then
+    local ok, d = pcall(I.compare, e.registry, e.id, before, shown)
+    blank(body)
+    body[#body + 1] = seg(style.dim, string.format("-- v%s -> v%s --", before, shown))
+    if ok then
+      if d.unchanged then body[#body + 1] = seg(style.dim, "(same source)") end
+      for _, l in ipairs(d.hunk) do
+        local col = l[1] == "+" and style.good or (l[1] == "-" and style.error or style.text)
+        body[#body + 1] = seg(col, l[1] .. " " .. tostring(l[2]))
+      end
+    else
+      body[#body + 1] = seg(style.error, tostring(d))
+    end
+  elseif shown then
+    local ok, src = pcall(I.source, e.registry, e.id, shown)
+    if ok then
+      blank(body)
+      body[#body + 1] = seg(style.dim, string.format("-- v%s source, %d step%s --", shown,
+        #src.steps, #src.steps == 1 and "" or "s"))
+      local marks = {}
+      for _, st in ipairs(src.steps) do marks[st.line] = st end
+      local n = 0
+      for line in (src.source .. "\n"):gmatch("(.-)\n") do
+        n = n + 1
+        if n > MAX_SOURCE_ROWS then break end
+        local st = marks[n]
+        body[#body + 1] = {
+          { st and style.accent or style.dim, string.format("%4d%s ", n, st and ">" or " ") },
+          { style.inline_code or style.text, line },
+        }
+      end
+    end
+  end
+end
+
 function LibraryView:detail(cols)
   local e = self:selected()
   local key = string.format("%s\0%s\0%d\0%d", self.section,
@@ -712,6 +1008,8 @@ function LibraryView:detail(cols)
     self:skill_detail(e, cols, head, body)
   elseif self.section == "memory" then
     self:memory_detail(e, cols, head, body)
+  elseif self.section == "workflows" then
+    self:workflow_detail(e, cols, head, body)
   else
     self:mcp_detail(e, cols, head, body)
   end
@@ -886,6 +1184,8 @@ function LibraryView:draw()
         tag = e.stale and "stale" or (SCOPE_TAG[e.scope] or (e.kind == "mcp" and "mcp") or "core")
       elseif self.section == "skills" then
         tag = (e.origin == "built-in") and "" or e.origin
+      elseif self.section == "workflows" then
+        tag = e.active and ("v" .. e.active.version) or "off"
       elseif self.section == "mcp" then
         tag = e.off and "off here" or (e.state == "connected" and tostring(#e.tools) or e.state)
       end
@@ -934,11 +1234,45 @@ function LibraryView:draw()
 
   -- Actions sit between the header and the body, high enough that deleting a
   -- tool never means scrolling past its own source to find the button.
+  -- A row of buttons that stacks one per line when it would not fit: widgets.row
+  -- clips, and a clipped button cannot be clicked.
+  local function buttons(items, on)
+    local total = 0
+    for _, it in ipairs(items) do total = total + widgets.width(font, it.label) + style.padding.x * widgets.GAP end
+    local rows = (total > dw) and {} or { items }
+    if total > dw then for _, it in ipairs(items) do rows[#rows + 1] = { it } end end
+    for _, r in ipairs(rows) do
+      if visible(dy) then
+        for _, hit in ipairs(widgets.row(font, r, dx, dy, self.mouse)) do
+          local id = hit.item.id
+          add(hit, id, function() on(id) end)
+        end
+      end
+      dy = dy + bh
+    end
+  end
+
   local e = self:selected()
   if e and self.section == "tools" and e.kind == "generated" then
     dy = dy + vpad
     local scope = e.scope or "global"
     local path = self:tool_path(e)
+    local items = {
+      { label = "Test", id = "tool-test" },
+      { label = "Export", id = "tool-export" },
+    }
+    for _, r in ipairs(self:tool_revisions(e)) do
+      if not r.current then
+        items[#items + 1] = { label = "Roll back to " .. r.id, id = "tool-rollback" }
+        break
+      end
+    end
+    buttons(items, function(id)
+      if id == "tool-test" then self:test_tool(e)
+      elseif id == "tool-export" then self:export_tool(e)
+      else self:rollback_tool(e) end
+    end)
+    dy = dy + vpad / 2
     if self.confirm == e.name then
       -- The confirmation names the scope and the file, because "are you sure"
       -- on its own does not tell you what you are about to lose.
@@ -1000,6 +1334,34 @@ function LibraryView:draw()
         end
         dy = dy + bh
       end
+    end
+    dy = dy + vpad
+  end
+
+  -- A learned workflow: its mode, and disable / roll back / compare (BRAIN-36).
+  if e and self.section == "workflows" then
+    dy = dy + vpad
+    local s = e.summary
+    local modes = {}
+    for _, m in ipairs({ "auto", "review", "off" }) do
+      modes[#modes + 1] = { label = (s.mode == m and "* " or "") .. "Mode " .. m, id = "wf-mode-" .. m,
+        tone = (m == "auto") and style.warn or nil }
+    end
+    buttons(modes, function(id) self:workflow_mode(e, id:match("^wf%-mode%-(%a+)$")) end)
+    local acts = {}
+    if e.active and e.active.state ~= "disabled" then
+      acts[#acts + 1] = { label = "Disable v" .. e.active.version, id = "wf-disable", tone = style.error }
+    end
+    if s.head.previous then acts[#acts + 1] = { label = "Roll back to v" .. s.head.previous, id = "wf-rollback" } end
+    if compare_pair(s) then
+      acts[#acts + 1] = { label = self.compare == e.key and "Show source" or "Compare versions", id = "wf-compare" }
+    end
+    if #acts > 0 then
+      buttons(acts, function(id)
+        if id == "wf-disable" then self:workflow_disable(e)
+        elseif id == "wf-rollback" then self:workflow_rollback(e)
+        else self:workflow_compare(e) end
+      end)
     end
     dy = dy + vpad
   end

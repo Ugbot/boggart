@@ -1340,6 +1340,8 @@ local function render_tool_file(name, description, input_schema, body)
   }, "\n")
 end
 
+M.render_tool_file = render_tool_file -- export writes the same data file
+
 local function load_scope(scope)
   local dir = tools_dir(scope)
   if sys.stat(dir) ~= "dir" then return end
@@ -1529,6 +1531,9 @@ local function tool_define(a)
 
   local dir = tools_dir(scope)
   sys.mkdir_p(dir)
+  -- Keep the body being replaced: a redefinition that breaks the tool must be
+  -- something the owner can roll back from the Library (lua/toolrevisions.lua).
+  require("toolrevisions").archive(dir, name)
   local fileok, ferr = util.write_file(dir .. "/" .. name .. ".lua",
     render_tool_file(name, a.description, schema, a.lua))
   if not fileok then return M.err(M.ERR.capability, "could not save tool: " .. tostring(ferr)) end
