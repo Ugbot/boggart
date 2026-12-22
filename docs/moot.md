@@ -33,7 +33,7 @@ One JSON object per version:
 | field | |
 |---|---|
 | `v` | format version, `1` |
-| `kind` | `skill`, `role`, `agent`, `mcp`, `handoff`, `memory` or `note` |
+| `kind` | `skill`, `role`, `agent`, `mcp`, `handoff`, `memory`, `note` or `project` (a team project, [projects](projects.md#sync-and-team-projects)) |
 | `id` | the artifact's name within its kind: letters, digits, `_ . -`, at most 128. Versions with the same kind and id are one artifact |
 | `from` | the principal that wrote this version (`human:<name>`, `agent:<name>`; see [principals](team.md#principals)) |
 | `to` | who it is addressed to: a principal, `"*"` for anyone, or absent when it is not addressed (a skill) |

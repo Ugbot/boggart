@@ -87,8 +87,42 @@ On opening a project boggart **reconciles** and reports:
 nightjar expects 3 skills — have tdd; missing nightjar-voice, scene-lint
 ```
 
-It **never auto-installs** and **never writes skill bodies into your repo**.
-That report is precisely the shopping list the future sync tooling consumes.
+Reconcile only reports. Installing is `/project sync` (below), and skill
+bodies reach the repo only when you ask with `/project manifest carry`.
+
+## Sync and team projects
+
+`/project sync [dir]` makes this machine match a checkout's manifest
+(`lua/project.lua` `sync`): the project is created if it is missing, the
+manifest's roots are resolved inside the checkout (an absolute root, or one
+that climbs out of the checkout, is not taken), and each named skill is
+found in this order:
+
+1. already here: nothing to do (a global skill stays global);
+2. in the team binding and visible to you: it loads from there;
+3. carried beside the manifest as `.boggart/skills/<name>.json`: installed
+   into the store and keyed to the project.
+
+Anything else is reported missing. A carried skill is **data only**
+(description, instructions, verify, tool names). A file that brings a provided
+tool, or any other field, is refused rather than trimmed, so a cloned repo can
+give your agent instructions but nothing executable. `/project manifest carry`
+writes the bodies of the project's keyed skills; a skill with code in it is
+named as not carried.
+
+Sync also runs at startup for the checkout you are in when
+`config.project.auto_sync` is on (or `BOGGART_PROJECT_AUTO_SYNC=1`). This is
+opt-in: whether cloning a repo can change your agent is a choice you make once,
+and the default is no.
+
+**Team projects.** `/project share <team>` writes the project (its name, label
+and skill list) as a `project` artifact in the team binding
+(`.boggart/team/<team>/project/<name>/`, [moot](moot.md)), and shares its
+skills into the same team as data. On a teammate's clone, after a pull,
+`/project team` turns every team project they can see into a local project
+rooted at that checkout. Its skills load from the binding, so nothing is
+copied. The access rule is the binding's: someone who is not in the team sees
+neither the project nor its skills.
 
 Prose instructions stay where they already are (`CLAUDE.md` / `BOGGART.md`, via
 `lua/claudemd.lua`); the manifest is machine-readable and is not a second place
@@ -166,6 +200,9 @@ operation. A store from a newer boggart is already refused by `store.lua`.
 - Memory: a project write is invisible to a sibling project and visible to
   neither before promotion nor after forgetting.
 - Sessions: assignment moves a chat and its memories; the recents list filters.
+- `tests/project_sync.lua`: a second machine syncs a project and installs its
+  carried skills; code-carrying skills and roots outside the checkout are
+  refused; auto-sync on open; a team project reaches a member and no one else.
 - Manifest: reconcile reports present/missing without installing anything;
   round-trips through export/import.
 - Migration: an existing store lands wholly in `global` with nothing lost.
@@ -174,6 +211,8 @@ operation. A store from a newer boggart is already refused by `store.lua`.
 
 ## Out of scope
 
-The sync-between-machines tooling itself; auto-installing missing skills;
-per-project model configuration; multi-user or team projects; retroactively
-splitting existing history.
+Moving the checkout itself between machines (git does that); installing
+anything that is not data (a provided tool travels only once skill-packs are
+signed); retroactively splitting existing history. Sync, installing carried
+skills and team projects were out of scope for the first cut and have since
+shipped (see "Sync and team projects" above).

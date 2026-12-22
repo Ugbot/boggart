@@ -142,9 +142,9 @@ M.commands = {
                        args = overlay_names },
   { name = "model",    help = "list models (numbered), or switch by number / name / preset", args = model_names },
   { name = "models",   help = "the model catalog: providers, which have a key, and what each role points at" },
-  { name = "project",  help = "the unit of context: list, switch, new <name> [dir], root, assign, forget, promote",
+  { name = "project",  help = "the unit of context: list, switch, new <name> [dir], root, assign, forget, promote, manifest [carry], sync [dir], share <team>, team",
                        args = function()
-                         local out = { "new", "root", "assign", "forget", "promote", "delete" }
+                         local out = { "new", "root", "assign", "forget", "promote", "delete", "manifest", "sync", "share", "team" }
                          local ok, proj = pcall(require, "project")
                          if ok then for _, p in ipairs(proj.list()) do out[#out + 1] = p.name end end
                          return out

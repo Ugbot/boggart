@@ -823,6 +823,47 @@ local function handle_command(line)
         local path, err = proj.write_manifest()
         if not path then io.write("cannot: ", tostring(err), "\n")
         else io.write("wrote ", path, "\n") end
+        -- `carry`: the keyed skills' bodies go beside it, so a clone alone
+        -- is enough for `/project sync` to install them (BTEAM-84)
+        if path and arg == "carry" then
+          local carried, refused = proj.carry_skills()
+          io.write("carried ", #(carried or {}), " skill(s)",
+            #(carried or {}) > 0 and (": " .. table.concat(carried, ", ")) or "", "\n")
+          for _, r in ipairs(refused or {}) do io.write("  not carried: ", r.name, " (", tostring(r.why), ")\n") end
+        end
+      end
+
+    elseif sub == "sync" then
+      -- This machine made to match a checkout's manifest: the project, its
+      -- roots, and the skills it names (installed when carried as data).
+      local rep, err = proj.sync(arg ~= "" and arg or nil, { switch = true })
+      if not rep then io.write("cannot: ", tostring(err), "\n")
+      else io.write(proj.sync_text(rep), "\n") end
+
+    elseif sub == "share" then
+      -- Share the current project with a team through the team binding.
+      if arg == "" then io.write("usage: /project share <team>\n")
+      else
+        local r, err = proj.share(nil, arg)
+        if not r then io.write("cannot: ", tostring(err), "\n")
+        else
+          io.write("shared '", r.project, "' with ", r.team, "; skills: ",
+            #r.skills > 0 and table.concat(r.skills, ", ") or "none", "\n")
+          for _, x in ipairs(r.refused) do io.write("  not shared: ", x.name, " (", tostring(x.why), ")\n") end
+          io.write("commit .boggart/team so your team's next pull brings it\n")
+        end
+      end
+
+    elseif sub == "team" then
+      -- The team projects you can see, made local (rooted at this checkout).
+      local reps, err = proj.sync_team()
+      if not reps then io.write("cannot: ", tostring(err), "\n")
+      elseif #reps == 0 then io.write("no team projects visible to you in this checkout's .boggart/team\n")
+      else
+        for _, r in ipairs(reps) do
+          io.write(string.format("  %-16s %s  teams: %s%s\n", r.name, r.created and "created" or "here",
+            table.concat(r.teams or {}, ","), #r.missing > 0 and ("  missing: " .. table.concat(r.missing, ", ")) or ""))
+        end
       end
 
     elseif sub == "skill" then

@@ -1737,6 +1737,8 @@ list(APPEND BOGGART_LUA_SUITES catalog)
 list(APPEND BOGGART_LUA_SUITES roles)
 list(APPEND BOGGART_LUA_SUITES sessions)
 list(APPEND BOGGART_LUA_SUITES projects)
+# BTEAM-84: projects sync to a second machine, install carried skills, and team projects
+list(APPEND BOGGART_LUA_SUITES project_sync)
 list(APPEND BOGGART_LUA_SUITES station)
 list(APPEND BOGGART_LUA_SUITES callable)
 list(APPEND BOGGART_LUA_SUITES equivalence)
