@@ -4,7 +4,7 @@
 -- normal skill allowlists (a skill can grant a whole server via mcp__<name>__*
 -- or individual tools). The client lives in C; this is only registration.
 local json = require("json")
-local M = { conns = {}, tools = {}, info = {}, connecting = {}, status = {},
+local M = { conns = {}, tools = {}, info = {}, connecting = {}, status = {}, sandbox = {},
   specs = {}, down = {}, instructions = {} }
 
 -- Bus events, through the autocommand layer (lua/events.lua) so a handler or
@@ -69,7 +69,12 @@ local function list_all_tools(conn)
 end
 
 -- Connect a server and register its tools. spec:
---   stdio: { name, command, args?, env? }
+--   stdio: { name, command, args?, env?, cwd?, sandbox? }
+--          sandbox is a jail policy (lua/jail.lua M.policy): nil follows the
+--          session's --sandbox mode, "off" runs it unconfined, a mode or a
+--          table { mode, network, write_roots, tmp, ports } runs the server
+--          inside `boggart jail`. The server, and anything it starts, then
+--          writes only where the policy says.
 --   http:  { name, transport="http", url, headers? }  headers is a list of
 --          "Name: value" lines or a map {Name = value}; both are sent
 --   sse:   { name, transport="sse", url, headers? }  the legacy transport: url
@@ -113,12 +118,34 @@ function M.add(spec)
     copy.headers = lines
     spec = copy
   end
-  M.connecting[spec.name] = true
   -- The client capabilities go on a copy: the stored spec is what the tool
   -- cache digests, and what the client declares is ours, not the server's.
   local cspec = {}
   for k, v in pairs(spec) do cspec[k] = v end
   cspec.client_caps = M.client_caps(spec)
+  cspec.sandbox = nil
+  -- An MCP stdio server is a program like any the model runs, started once
+  -- and kept: it is jailed by rewriting its argv to `boggart jail ... --`,
+  -- so the policy binds it and its children and not this process.
+  local label = nil
+  if (spec.transport == nil or spec.transport == "stdio") and type(spec.command) == "string" then
+    local jail = require("jail")
+    local prof, info = jail.policy(spec.sandbox, spec.cwd or sys.cwd())
+    if not prof and info then return nil, tostring(info) end
+    if prof then
+      local argv = { spec.command }
+      for _, a in ipairs(spec.args or {}) do argv[#argv + 1] = a end
+      local jargv = jail.argv(prof, argv)
+      cspec.command = table.remove(jargv, 1)
+      cspec.args = jargv
+      label = info.label
+    else
+      label = "off"
+    end
+  end
+  -- Set after the jail check, so a refused policy leaves no waiter hanging, and
+  -- before the token refresh, which can yield.
+  M.connecting[spec.name] = true
   -- An HTTP server signed in to with `boggart mcp auth` (lua/mcpoauth.lua)
   -- gets its bearer token as a ${NAME} header the C client fills in. Also a
   -- copy-only change: whether we hold a token is not part of the server's
@@ -147,6 +174,7 @@ function M.add(spec)
   if not okc then return nil, conn end
   if not conn then return nil, err end
   M.conns[spec.name] = conn
+  M.sandbox[spec.name] = label
   if conn.on_request then
     local server = spec.name
     conn:on_request(function(method, params_json)
@@ -829,6 +857,7 @@ function M.drop(name)
   end
   M.tools[name] = nil
   M.info[name] = nil
+  M.sandbox[name] = nil
   M.instructions[name] = nil
   M.down[name] = nil
   M.specs[name] = nil
@@ -1030,12 +1059,14 @@ function M.servers()
     for k, v in pairs(st) do row[k] = v end
     row.name = row.name or name
     if M.conns[name] then row.state = "connected"; row.tools = #(M.tools[name] or {}) end
+    row.sandbox = row.sandbox or M.sandbox[name]
     out[#out + 1] = row
   end
   -- servers added by hand (mcp_add, llm-station) that no config names
   for name, names in pairs(M.tools) do
     if not M.status[name] then
       out[#out + 1] = { name = name, source = "runtime", tools = #names, era = M.generation(name),
+        sandbox = M.sandbox[name],
         state = M.down[name] and "reconnecting" or "connected",
         reason = M.down[name] and M.down[name].reason or nil }
     end
@@ -1055,12 +1086,14 @@ end
 -- One line per connected server. `era` is "modern" (the stateless 2026-07-28
 -- protocol) or "legacy" (the initialize handshake); `protocol` is the exact
 -- version in force. Both are additive -- existing callers read .server/.tools.
+-- `sandbox` is the jail the server runs in, "mode/network" or "off" (nil for
+-- a server over HTTP, which runs nowhere we start).
 function M.list()
   local out = {}
   for name, names in pairs(M.tools) do
     local info = M.info[name] or {}
     out[#out + 1] = { server = name, tools = names,
-                      era = info.era, protocol = info.protocol }
+                      era = info.era, protocol = info.protocol, sandbox = M.sandbox[name] }
   end
   table.sort(out, function(a, b) return a.server < b.server end)
   return out

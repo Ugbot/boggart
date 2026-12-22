@@ -86,6 +86,14 @@ ANNOTATED = [
     {"name": "bare", "description": "Says nothing about itself.", "inputSchema": {"type": "object"}},
 ]
 
+# --writer adds write(path, text), which writes a file and says whether it
+# could: the jail tests (BSWARM-35) need a server that tries to write.
+WRITER = [
+    {"name": "write", "description": "Write text to a file.",
+     "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "text": {"type": "string"}},
+                     "required": ["path"]}},
+]
+
 args = None
 CALLS = 0
 CHANGED = False
@@ -142,7 +150,7 @@ def tools_page(msg):
     # shows up as a missing tool rather than as nothing at all.
     cur = (msg.get("params") or {}).get("cursor")
     i = int(cur) if cur else 0
-    tools = TOOLS + (ANNOTATED if args.annotated else [])
+    tools = TOOLS + (ANNOTATED if args.annotated else []) + (WRITER if args.writer else [])
     if CHANGED:
         tools = [t for t in tools if t["name"] != "add"] + [EXTRA]
     result = {"tools": tools[i:i + 1]}
@@ -200,6 +208,13 @@ def tools_call_answer(mid, msg):
         ok(mid, {"content": [{"type": "text", "text": "echo: " + str(a.get("text", ""))}]})
     elif name == "add":
         ok(mid, {"content": [{"type": "text", "text": str(a.get("a", 0) + a.get("b", 0))}]})
+    elif name == "write" and args.writer:
+        try:
+            with open(a.get("path", ""), "w") as fh:
+                fh.write(str(a.get("text", "x")))
+            ok(mid, {"content": [{"type": "text", "text": "wrote " + a.get("path", "")}]})
+        except OSError as e:
+            ok(mid, {"isError": True, "content": [{"type": "text", "text": "write failed: " + str(e)}]})
     else:
         fail(mid, -32601, "unknown tool: %s" % name)
 
@@ -497,6 +512,7 @@ def main():
     ap.add_argument("--input-required", action="store_true")
     ap.add_argument("--trace")
     ap.add_argument("--annotated", action="store_true", help="also list the ro/boom/bare tools")
+    ap.add_argument("--writer", action="store_true", help="also list write(path, text)")
     ap.add_argument("--http", action="store_true", help="serve Streamable HTTP instead of stdio")
     ap.add_argument("--portfile", help="where to write the port --http bound to")
     ap.add_argument("--port", type=int, default=0, help="bind this port (default: any)")

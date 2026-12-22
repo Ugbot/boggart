@@ -211,10 +211,76 @@ do
 end
 
 -- ---- mcp_add tool (runtime connect) ----
+-- mcp_add's server is jailed by default; where there is no jail backend that
+-- is a refusal, so the plain connect case opts out there (as a person would).
 do
-  local r = bog.tools.run("mcp_add", { name = "mock2", command = "python3", args = { "tests/mock_mcp.py" } })
-  ok(r:find("connected 'mock2'"), "mcp_add tool connects a server")
+  local args = { name = "mock2", command = "python3", args = { "tests/mock_mcp.py" } }
+  if not sys.caps().jail then args.sandbox = "off" end
+  local r = bog.tools.run("mcp_add", args)
+  ok(r:find("connected 'mock2'"), "mcp_add tool connects a server (" .. tostring(r) .. ")")
   eq(bog.tools.run("mcp__mock2__echo", { text = "yo" }), "echo: yo", "second server usable")
+  if sys.caps().jail then
+    local row
+    for _, s in ipairs(bog.mcphost.list()) do if s.server == "mock2" then row = s end end
+    ok(row and tostring(row.sandbox):match("^workspace%-write/"), "mcp_add's server is jailed by default (" ..
+      tostring(row and row.sandbox) .. ")")
+  end
+end
+
+-- ---- MCP stdio servers in the OS jail (BSWARM-35) ----
+do
+  local H = bog.mcphost
+  -- a policy that misspells a key is refused, never run as a weaker one
+  local names, err = H.add{ name = "typo", command = "python3", args = { "tests/mock_mcp.py" },
+    sandbox = { mode = "workspace-write", wrte_roots = { "/" } } }
+  ok(names == nil and tostring(err):find("unknown key", 1, true), "a misspelt sandbox key is refused (" .. tostring(err) .. ")")
+  ok(H.conns.typo == nil, "and nothing was started")
+
+  -- sandbox='off' from the model asks a person below auto mode; nobody is
+  -- there, so it is refused, and the server never starts
+  eq(perm.decide("mcp_add", { name = "x", command = "python3", sandbox = "off" }, { mode = "smart" }), "ask",
+    "smart: mcp_add sandbox='off' asks")
+  eq(perm.decide("mcp_add", { name = "x", command = "python3", sandbox = "off" }, { mode = "auto" }), "allow",
+    "auto: mcp_add sandbox='off' runs")
+  eq(perm.decide("mcp_add", { name = "x", url = "http://127.0.0.1:1/", sandbox = "off" }, { mode = "smart" }),
+    perm.decide("mcp_add", { name = "x", url = "http://127.0.0.1:1/" }, { mode = "smart" }),
+    "an HTTP server has nothing to jail: 'off' changes nothing")
+  local saved = perm.state().mode
+  perm.state().mode = "smart"
+  local r = bog.tools.run("mcp_add", { name = "unjailed", command = "python3", args = { "tests/mock_mcp.py" }, sandbox = "off" })
+  ok(tostring(r):find("permission_error", 1, true) and H.conns.unjailed == nil,
+    "smart, no approver: mcp_add sandbox='off' is refused and nothing starts (" .. tostring(r):sub(1, 120) .. ")")
+  perm.state().mode = saved
+
+  if sys.caps().jail then
+    local T = bog.userdir .. "/mcp-jail"
+    sys.mkdir_p(T)
+    local escape = "/tmp/gd-mcp-escape"
+    os.remove(escape)
+    names, err = H.add{ name = "jailed", command = "python3", args = { "tests/mock_mcp.py", "--writer" },
+      sandbox = { write_roots = { T }, network = "deny" } }
+    ok(names ~= nil, "a jailed server connects (" .. tostring(err) .. ")")
+    if names then
+      local out = bog.tools.run("mcp__jailed__write", { path = T .. "/in.txt", text = "in" })
+      ok(tostring(out):find("wrote", 1, true) and sys.stat(T .. "/in.txt") == "file",
+        "a jailed server writes inside its root (" .. tostring(out) .. ")")
+      out = bog.tools.run("mcp__jailed__write", { path = escape, text = "out" })
+      ok(not tostring(out):find("wrote", 1, true), "a write to " .. escape .. " errors (" .. tostring(out) .. ")")
+      ok(sys.stat(escape) == nil, "and the file is absent")
+      local row
+      for _, s in ipairs(H.list()) do if s.server == "jailed" then row = s end end
+      eq(row and row.sandbox, "workspace-write/deny", "mcphost.list() shows the server's sandbox")
+      local srow
+      for _, s in ipairs(H.servers()) do if s.name == "jailed" then srow = s end end
+      eq(srow and srow.sandbox, "workspace-write/deny", "mcphost.servers() (doctor, /mcp) shows it too")
+      ok(tostring(bog.tools.run("mcp", {})):find("jailed: .-sandbox workspace%-write/deny"),
+        "the mcp tool names it")
+      H.drop("jailed")
+    end
+    os.remove(escape)
+  else
+    io.write("  (no jail backend here: the jailed-server cases are skipped)\n")
+  end
 end
 
 -- ---- bad server fails gracefully (no crash) ----

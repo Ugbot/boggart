@@ -12,11 +12,29 @@ what the policy says, in the kernel, whatever the text said.
 - the `bash` tool
 - `sys.exec` called by model-written Lua (a `define_tool` body, a skill's
   `provides` code)
+- MCP stdio servers (below)
 
-Nothing else. `proc.run` and the global `sys.exec` are also how trusted
-internals start programs (git probes, the test runner, MCP stdio servers),
-and those keep the agent's reach. The wrap is applied by those two runners,
-never inside `lua/proc.lua`.
+`proc.run` and the global `sys.exec` are also how trusted internals start
+programs (git probes, the test runner), and those keep the agent's reach. The
+wrap is applied by the runners above, never inside `lua/proc.lua`.
+
+### MCP stdio servers
+
+`mcphost.add` takes a `sandbox` on a stdio spec (`lua/jail.lua`
+`M.policy`):
+
+| `sandbox` | the server runs |
+|---|---|
+| absent | under the session's mode (`--sandbox`, the unattended default) |
+| `"off"` | unconfined |
+| a mode | in that mode, rooted at the spec's `cwd` (else the current dir) |
+| `{ mode, network, write_roots, tmp, ports }` | as stated; `write_roots` replaces the workspace, and `tmp` then defaults to false |
+
+An unknown key is refused and nothing starts. A server the model adds with
+`mcp_add` is always jailed (`workspace-write`, the session's network) unless
+it asks for `sandbox="off"`, and that asks a person below auto mode (with
+nobody to ask, it is refused). The policy shows as `mode/network` (or `off`)
+in `mcphost.list()`, `mcphost.servers()` (doctor, `/mcp`) and the `mcp` tool.
 
 ## Modes
 
@@ -164,6 +182,6 @@ papering over them:
 ## Not covered yet
 
 - A Windows backend.
-- MCP stdio servers, spawned foreign agents and Fleet children are not
-  jailed: they are started by trusted code through `proc`.
+- Spawned foreign agents and Fleet children are not jailed: they are started
+  by trusted code through `proc` and the pty layer.
 - A per-session or per-thread mode (today the mode is per process).

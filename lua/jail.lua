@@ -180,6 +180,85 @@ function M.wrap(spec, root)
   return out, { mode = s.mode, network = s.network, root = root }
 end
 
+-- ---- a per-process policy (MCP servers, agents) -------------------------------
+-- policy(sb, root) -> profile, info | nil (no jail) | nil, why
+--
+-- The bash tool follows the session's mode; a long-running child (an MCP stdio
+-- server, a Fleet or spawned agent) can carry its own. sb is nil (the
+-- session's settings), a mode string, or a table of POLICY_KEYS:
+--   mode         off | workspace-write (default) | read-only
+--   network      allow | loopback | deny (default: the session's)
+--   write_roots  absolute paths; when given they replace the workspace
+--   tmp          bool; default true only for workspace-write without roots
+--   ports        TCP ports loopback allows (required on Linux)
+-- A key that is not one of these is refused: a misspelt policy must not run
+-- as a weaker one. info is { mode, network, root, label = "mode/network" }.
+M.POLICY_KEYS = { mode = true, network = true, write_roots = true, tmp = true, ports = true }
+
+function M.policy(sb, root)
+  local s, why = M.settings()
+  if not s then return nil, why end
+  if sb == nil then
+    if s.mode == "off" then return nil end
+    sb = { mode = s.mode }
+  elseif type(sb) == "string" then
+    sb = { mode = sb }
+  elseif type(sb) ~= "table" then
+    return nil, "sandbox: must be a mode (off, workspace-write, read-only) or a table"
+  end
+  for k in pairs(sb) do
+    if not M.POLICY_KEYS[k] then
+      return nil, string.format("sandbox: unknown key %q (mode, network, write_roots, tmp, ports)", tostring(k))
+    end
+  end
+  local mode = sb.mode or "workspace-write"
+  if not M.MODES[mode] then
+    return nil, string.format("sandbox: unknown mode %q (off, workspace-write or read-only)", tostring(mode))
+  end
+  if mode == "off" then return nil end
+  local network = sb.network or s.network
+  if not M.NETWORKS[network] then
+    return nil, string.format("sandbox: unknown network policy %q (allow, loopback or deny)", tostring(network))
+  end
+  if not M.backend() then
+    return nil, string.format("sandbox: %s was asked for but this platform has no jail backend; nothing was run", mode)
+  end
+  local ports = {}
+  for _, p in ipairs(sb.ports or s.ports or {}) do
+    local n = math.tointeger(p)
+    if not n or n < 1 or n > 65535 then return nil, "sandbox: ports must be numbers 1..65535" end
+    ports[#ports + 1] = n
+  end
+  if network == "loopback" and #ports == 0 and M.backend() == "landlock" then
+    return nil, "sandbox: network loopback on Linux needs the TCP ports it may use; Landlock checks ports, not addresses"
+  end
+  if sb.write_roots ~= nil and type(sb.write_roots) ~= "table" then
+    return nil, "sandbox: write_roots must be a list of absolute paths"
+  end
+  local prof = M.profile({ mode = mode, network = network,
+    write_roots = sb.write_roots == nil and s.write_roots or {}, ports = ports },
+    sb.write_roots == nil and root or nil)
+  if sb.write_roots ~= nil then
+    for _, r in ipairs(sb.write_roots) do
+      if type(r) ~= "string" or r:sub(1, 1) ~= "/" then
+        return nil, string.format("sandbox: write root %q is not an absolute path", tostring(r))
+      end
+      prof.write_roots[#prof.write_roots + 1] = r
+    end
+    prof.tmp = false
+  end
+  if mode == "read-only" then prof.write_roots = {} end
+  if type(sb.tmp) == "boolean" then prof.tmp = sb.tmp end
+  return prof, { mode = mode, network = network, root = root, label = mode .. "/" .. network }
+end
+
+-- argv(profile, argv) -> the argv that runs argv inside profile.
+function M.argv(prof, argv)
+  local out = { exe(), "jail", "--profile", require("json").encode(prof), "--" }
+  for _, a in ipairs(argv) do out[#out + 1] = tostring(a) end
+  return out
+end
+
 -- in_temp(path) -> true when path is under a temp dir workspace-write always
 -- leaves writable (TMPDIR, /tmp, macOS's per-user /var/folders dirs). A write
 -- there is never refused, so a check that "outside the workspace" fails is

@@ -1719,6 +1719,10 @@ function decide_one(name, input, st, effect)
     local fv, fwhy = M.foreign_spawn(input, st)
     if fv and RANK[fv] > (RANK[verdict or "allow"] or 1) then verdict, why = fv, fwhy end
   end
+  if name == "mcp_add" and verdict ~= "deny" then
+    local mv, mwhy = M.mcp_unjailed(input, st)
+    if mv and RANK[mv] > (RANK[verdict or "allow"] or 1) then verdict, why = mv, mwhy end
+  end
   if not verdict then
     verdict = M.policy_for(name, st, input or {}, effect)
     why = nil
@@ -1751,6 +1755,20 @@ function decide_one(name, input, st, effect)
     if #decision.reasons > 0 then why = table.concat(decision.reasons, "; ") end
   end
   return verdict, why
+end
+
+-- mcp_unjailed(input, st) -> nil | verdict, why for an mcp_add whose stdio
+-- server would run outside the OS jail (sandbox="off", BSWARM-35). The server
+-- is a long-lived program the model picked, with the user's full reach and no
+-- per-call ask, so below auto mode a person says yes first; only auto mode,
+-- approve_all or the human's own "always" for mcp_add skip it. With nobody to
+-- ask (headless, no approver) the ask is a refusal.
+function M.mcp_unjailed(input, st)
+  if type(input) ~= "table" or input.sandbox ~= "off" then return nil end
+  if input.url ~= nil or input.transport == "http" or input.transport == "sse" then return nil end
+  if st.mode == "auto" or st.approve_all == true then return nil end
+  if M.tool_entry(st.tool_policy, "mcp_add") == "allow" then return nil end
+  return "ask", "mcp_add sandbox='off' runs the server outside the OS jail, with your full rights"
 end
 
 -- foreign_spawn(input, st) -> nil | verdict, why for a spawn whose backend is

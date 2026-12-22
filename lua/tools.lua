@@ -3342,7 +3342,9 @@ M.register("kv", {
 
 M.register("mcp_add", {
   description = "Connect an MCP server and register its tools as mcp__<name>__<tool>. "
-    .. "stdio: {name, command, args?, env?}. http: {name, transport='http', url, headers?}.",
+    .. "stdio: {name, command, args?, env?, sandbox?}. http: {name, transport='http', url, headers?}. "
+    .. "A stdio server runs in the OS jail (workspace-write) unless sandbox is given; "
+    .. "sandbox='off' needs a person's approval.",
   input_schema = {
     type = "object",
     properties = {
@@ -3353,12 +3355,22 @@ M.register("mcp_add", {
       env = { type = "object" },
       url = { type = "string" },
       headers = { type = "array" },
+      sandbox = { type = "string", enum = { "workspace-write", "read-only", "off" } },
     },
     required = { "name" },
   },
   run = function(a)
     if not bog.mcphost then return M.err(M.ERR.capability, "MCP host unavailable") end
-    local names, err = bog.mcphost.add(a)
+    -- A server the model names is a program the model chose: it is jailed
+    -- whatever the session's mode, as a bash command would be in an
+    -- unattended run. "off" reaches here only past perm.decide, which asks a
+    -- person for it below auto mode (perm.mcp_unjailed).
+    local spec = {}
+    for k, v in pairs(a) do spec[k] = v end
+    if spec.sandbox == nil and spec.url == nil and spec.transport ~= "http" and spec.transport ~= "sse" then
+      spec.sandbox = { mode = "workspace-write" }
+    end
+    local names, err = bog.mcphost.add(spec)
     if not names then return M.err(M.ERR.runtime, tostring(err)) end
     return string.format("connected '%s' with %d tool(s): %s", a.name, #names, table.concat(names, ", "))
   end,
@@ -3373,6 +3385,7 @@ M.register("mcp", {
     for _, s in ipairs(bog.mcphost.list()) do
       out[#out + 1] = s.server .. ": " .. table.concat(s.tools, ", ")
         .. "  [" .. bog.mcphost.generation(s.server) .. "]"
+        .. (s.sandbox and ("  sandbox " .. s.sandbox) or "")
     end
     -- configured but not connected (down, needs approval, skipped), with why
     for _, r in ipairs(bog.mcphost.servers and bog.mcphost.servers() or {}) do
