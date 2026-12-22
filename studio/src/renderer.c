@@ -64,8 +64,15 @@ bool ren_test_present_probe(bool enabled, int x, int y) {
 
 RenPresentProbe ren_test_present_sample(void) { return present_probe; }
 
+void ren_test_note_replay_start(void) {
+  if (present_probe.enabled) { present_probe.replay_start_ns = uv_hrtime(); }
+}
+
 static void sample_presented_pixel(void) {
   present_probe.ns = uv_hrtime();
+  present_probe.render_ns = present_probe.replay_start_ns
+    && present_probe.ns >= present_probe.replay_start_ns
+    ? present_probe.ns - present_probe.replay_start_ns : 0;
   present_probe.serial++;
   present_probe.valid = false;
   SDL_Rect rect = {present_probe.x, present_probe.y, 1, 1};

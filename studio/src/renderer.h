@@ -111,9 +111,15 @@ typedef struct {
   bool enabled, valid;
   int x, y;
   uint64_t serial, ns, readback_ns;
+  /* replay_start_ns to ns: command replay, compose and SDL_RenderPresent of
+   * the presented frame. That span is all a different GPU backend could
+   * shorten; Lua drawing, PTY and pacing happen outside it (BMUX-29). */
+  uint64_t replay_start_ns, render_ns;
   RenColor color;
 } RenPresentProbe;
 bool ren_test_present_probe(bool enabled, int x, int y);
+/* Called by rencache at the start of each frame's replay; free unless probing. */
+void ren_test_note_replay_start(void);
 RenPresentProbe ren_test_present_sample(void);
 
 RenImage* ren_new_image(int width, int height);

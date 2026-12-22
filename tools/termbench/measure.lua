@@ -17,6 +17,39 @@ function M.matches(frame,serial,sent,red)
   return frame.valid and frame.serial>serial and frame.ns>=sent
     and frame.rgba[1]==red and frame.rgba[2]==64 and frame.rgba[3]==192 and frame.rgba[4]==255
 end
+-- BMUX-29: a native Metal backend is only worth a spike if the SDL_Renderer
+-- is what misses the keypress-to-pixel target. A backend swap can shorten at
+-- most each sample's render_ns (replay, compose and present), so subtract it:
+-- if the rest alone still misses at p99, even a free renderer would miss and
+-- the fix lies in pacing or the pipeline, not in Metal.
+M.KEY_TO_PIXEL_P99_TARGET_NS=8e6
+function M.renderer_gate(raw,target_ns)
+  target_ns=target_ns or M.KEY_TO_PIXEL_P99_TARGET_NS
+  assert(type(raw)=='table' and type(target_ns)=='number' and target_ns>0,'raw samples and a target required')
+  local latency,render,rest={},{},{}
+  for i,s in ipairs(raw)do
+    assert(type(s.latency_ns)=='number' and s.latency_ns>=0,'sample '..i..' lacks latency_ns')
+    latency[i]=s.latency_ns
+    if s.render_ns~=nil then
+      assert(type(s.render_ns)=='number' and s.render_ns>=0 and s.render_ns<=s.latency_ns,
+        'sample '..i..' render_ns outside its latency')
+      render[#render+1]=s.render_ns;rest[#rest+1]=s.latency_ns-s.render_ns
+    end
+  end
+  local out={target_ns=target_ns,latency_ns=M.summary(latency)}
+  if not out.latency_ns.p99 then out.verdict='insufficient-samples';return out end
+  if out.latency_ns.p99<target_ns then out.verdict='met';out.spike=false;return out end
+  if #render~=#latency then
+    out.verdict='undetermined';out.reason='report predates per-sample render_ns';return out
+  end
+  out.render_ns=M.summary(render);out.non_render_ns=M.summary(rest)
+  if out.non_render_ns.p99>=target_ns then
+    out.verdict='not-renderer-bound';out.spike=false
+  else
+    out.verdict='renderer-bound';out.spike=true
+  end
+  return out
+end
 function M.startup_phases(log,spawned,presented)
   local names={'main_enter','sdl_initialized','window_created','renderer_initialized',
     'libraries_opened','harness_booted','assets_registered','core_required','core_initialized','run_enter'}

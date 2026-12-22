@@ -80,6 +80,38 @@ used a different build and was taken on a different day, so these runs do not
 isolate the frame-cap effect. This remains a synthetic application-presentation
 measurement, not a physical scanout or comparison with cmux/Ghostty.
 
+### Metal backend decision gate (BMUX-29)
+
+A native Metal backend is built only if the SDL_Renderer is what misses the
+keypress-to-pixel target (p99 below 8 ms). Missing the target is not enough:
+the miss has to be the renderer's. Each sample in a new report therefore also
+carries `render_ns`: from the start of the presented frame's command replay
+(`rencache_end_frame`) to the same post-present timestamp. That span covers
+replay, compose and `SDL_RenderPresent`, which is all a different GPU backend
+could shorten. Lua drawing, PTY, server, stream and frame pacing fall outside
+it. GPU work that SDL submits but has not finished by present return is not in
+it; the readback that follows shows that cost separately.
+
+`measure.renderer_gate` subtracts `render_ns` from each sample's latency. If the
+p99 of what is left still misses the target, even a renderer that cost nothing
+would miss: the verdict is `not-renderer-bound` and no spike is warranted.
+If the rest meets the target, the verdict is `renderer-bound` and the spike is
+warranted. `met` means the target holds as it is. `studio_latency.lua` writes
+the verdict into the report as `metal_gate`. For a saved report:
+
+```sh
+./boggart --eval tools/termbench/metal_gate.lua -- build/studio-key-present.json
+```
+
+Status: undetermined. Both recorded Metal captures above miss the target
+(p99 16.4 ms at 60 fps, 28.6 ms at 120 fps), but they predate `render_ns`, so
+the gate cannot tell the renderer's part from the rest and reports
+`undetermined`. The 60 fps capture's median of 2.7 ms already includes one
+whole render and present, and its p99 tail is about one 60 fps frame interval,
+which suggests frame phase rather than the renderer, but that is not the
+measurement. The next uncontended run of the command above decides it. The
+Metal spike is not started.
+
 ```sh
 ninja -C build termbench
 ctest --test-dir build -R '^termbench$' --output-on-failure

@@ -83,9 +83,10 @@ static int present_probe(lua_State *L) {
       return luaL_error(L,"presentation probe: %s",SDL_GetError());
   }
   RenPresentProbe p = ren_test_present_sample();
-  lua_createtable(L,0,7);
+  lua_createtable(L,0,8);
 #define FIELD(name,value) lua_pushinteger(L,(lua_Integer)(value)); lua_setfield(L,-2,name)
   FIELD("serial",p.serial); FIELD("ns",p.ns); FIELD("readback_ns",p.readback_ns);
+  FIELD("render_ns",p.render_ns);
   FIELD("x",p.x); FIELD("y",p.y);
   lua_pushboolean(L,p.enabled); lua_setfield(L,-2,"enabled");
   lua_pushboolean(L,p.valid); lua_setfield(L,-2,"valid");

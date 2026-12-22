@@ -89,6 +89,7 @@ core.add_thread(function()
     await(function()local p=system._test_present_probe();return measure.matches(p,-1,0,64)end,'fixture initial presented RGB')
     local report={schema=1,scope='synthetic SDL key -> controller -> server PTY/parser -> attachment stream -> Studio present',
       boundary='uv_hrtime before SDL_PushEvent to uv_hrtime immediately after successful SDL_RenderPresent; retained scene RGB validated afterward',
+      render_boundary='render_ns: uv_hrtime at the start of the presented frame\'s command replay to the same present timestamp (replay, compose, SDL_RenderPresent)',
       limitations={'application presentation proxy, not physical display scanout','injection from core coroutine after a frame; frame-boundary phase',
         'one-pixel GPU readback follows presentation; excluded from current sample, may perturb subsequent frames',
         'isolated home, warm process, one server-owned PTY; no cmux/Ghostty comparison'},
@@ -104,7 +105,7 @@ core.add_thread(function()
       'studio/data/fonts/monospace.ttf','studio/data/fonts/font.ttf',EXEFILE,executable,fixture}do report.files[path]=digest(path)end
     for _,file in ipairs(report.native_sources.files)do assert(digest(file.path)==file.sha256,'stale terminal binary: '..file.path)end
     for path,expected in pairs(report.renderer_sources)do assert(digest(path)==expected,'stale renderer binary: '..path)end
-    local latencies,readbacks={},{}
+    local latencies,readbacks,renders={},{},{}
     for i=1,warmups+samples do
       assert(core.active_view==view and view.remote:can_control(),'benchmark lost terminal control/focus')
       local ox,oy=view:get_content_offset()
@@ -119,15 +120,20 @@ core.add_thread(function()
         if measure.matches(p,serial,sent,red)then return p end
       end,'input '..i..' presented RGB')
       local elapsed=frame.ns-sent;assert(elapsed>=0)
+      -- Injection runs between frames, so the matched frame's replay began
+      -- after the key was sent; anything else means the probe is broken.
+      assert(frame.render_ns>0 and frame.render_ns<=elapsed,'input '..i..' render_ns outside its latency')
       if i>warmups then
-        latencies[#latencies+1]=elapsed;readbacks[#readbacks+1]=frame.readback_ns
+        latencies[#latencies+1]=elapsed;readbacks[#readbacks+1]=frame.readback_ns;renders[#renders+1]=frame.render_ns
         report.raw[#report.raw+1]={input_byte=red,sent_ns=sent,presented_ns=frame.ns,latency_ns=elapsed,
-          frame_serial=frame.serial,readback_ns=frame.readback_ns,rgba=frame.rgba}
+          render_ns=frame.render_ns,frame_serial=frame.serial,readback_ns=frame.readback_ns,rgba=frame.rgba}
       end
     end
     report.latency_ns=measure.summary(latencies);report.readback_ns=measure.summary(readbacks)
+    report.render_ns=measure.summary(renders);report.metal_gate=measure.renderer_gate(report.raw)
     local f=assert(io.open(output,'wb'));assert(f:write(json.encode(report),'\n'));assert(f:close())
-    print('Validated Studio key-to-present samples: '..samples..'; p50 '..(report.latency_ns.p50/1e6)..' ms; report '..output)
+    print('Validated Studio key-to-present samples: '..samples..'; p50 '..(report.latency_ns.p50/1e6)..' ms; render p50 '
+      ..(report.render_ns.p50/1e6)..' ms; Metal gate '..report.metal_gate.verdict..'; report '..output)
   end,debug.traceback)
   if not ok and os.getenv('BMUX_LATENCY_REPORT')then system.save_screenshot(os.getenv('BMUX_LATENCY_REPORT')..'.bmp')end
   system._test_present_probe(false)

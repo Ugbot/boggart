@@ -361,6 +361,7 @@ static void push_rect(RenRect r, int *count) {
 
 
 void rencache_end_frame(void) {
+  ren_test_note_replay_start();
   last_frame = (RenCacheStats){0};
   /* update cells from commands */
   Command *cmd = NULL;
