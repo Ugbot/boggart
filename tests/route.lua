@@ -123,10 +123,15 @@ local util = route.utility()
 eq(util.model, "qwen3.8-4b", "route.utility() finds the `cheap` preset")
 eq(util.wire, "openai", "with its wire")
 
--- with no cheap/fast preset it must fall back rather than fail
+-- with no cheap/fast preset it must fall back rather than fail (the seeded
+-- utility role turned off, or it would answer for an Anthropic current route)
 presets.save{ ds4 = { url = "http://127.0.0.1:8000", wire = "anthropic", model = "deepseek-v4" } }
+local catalog_ = require("catalog")
+local prior_utility = catalog_.role("utility")
+catalog_.bind_role("utility", "none")
 local fallback = route.utility()
 eq(fallback.name, "current", "with no cheap preset, utility() is the current route")
+if prior_utility then catalog_.bind_role("utility", prior_utility) end
 
 -- ---- listing and describing ----------------------------------------------
 presets.save{

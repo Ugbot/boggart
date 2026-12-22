@@ -18,6 +18,9 @@ require("catalog").import({
   providers = { cstest = { url = "http://127.0.0.1:9", wire = "anthropic" } },
   models = { ["cs-small-utility"] = { provider = "cstest", context = 16000 } },
 }, "test")
+-- These sessions are pinned to their own windows; keep the summary on them
+-- rather than on the seeded utility model (route.utility_for).
+require("catalog").bind_role("utility", "none")
 
 local function prompt_of(body)
   return #json.encode({ system = body.system, messages = body.messages }) // 4

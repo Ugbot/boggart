@@ -377,6 +377,15 @@ function M.doctor()
     .. (envbase and "  from ANTHROPIC_BASE_URL" or (base and "  from " .. apath or "  (default)")))
   kv("model", (auth.model() or bog.session.model) ..
     (auth.model() and "  from " .. apath or "  (default)"))
+  -- Which model a compaction would summarise on, and why (route.compaction).
+  -- That logic reads the store through the harness, so the line is shown only
+  -- when boot got far enough to open it.
+  do
+    local okc, cl = pcall(function()
+      return bog.db and bog.session and require("route").compaction_line(bog.session)
+    end)
+    if okc and cl then line("  " .. cl) end
+  end
   if masked == "(unset)" and not base then
     problem("No credentials and no endpoint: boggart cannot reach a model at all.\n" ..
       "  Set one with `/auth key sk-ant-...`, or export ANTHROPIC_API_KEY,\n" ..

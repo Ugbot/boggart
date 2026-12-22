@@ -114,6 +114,53 @@ do
      "with its model and tokens: " .. json.encode(r))
 end
 
+-- ---- the utility role (BBENCH-32) ------------------------------------------------
+-- A bound `utility` role takes the summary without moving the conversation. The
+-- seeded binding applies only where the session already talks to that endpoint.
+do
+  local catalog, R = require("catalog"), require("route")
+  local prior = catalog.role("utility")
+  catalog.import({ models = { ["mock-cheap"] = { provider = "cctest", context = 100000 } } }, "test")
+  catalog.bind_role("utility", "mock-cheap")
+  local s = { id = 990, model = "cc-model", messages = conv(4) }
+  compact(s)
+  ck(body_seen and body_seen.model == "mock-cheap",
+     "a bound utility role takes the summary (got " .. tostring(body_seen and body_seen.model) .. ")")
+  ck(s.model == "cc-model", "the session's own model is unchanged")
+  local r, why = R.compaction(s)
+  ck(r and r.model == "mock-cheap" and why == "utility role", "route.compaction names it: " .. tostring(why))
+  ck(R.compaction_line(s) == "compaction model: mock-cheap (utility role)",
+     "the /cost and /doctor line: " .. tostring(R.compaction_line(s)))
+
+  -- the seeded binding: shipped in the catalog, and held to the endpoint rule
+  local seeded = R._seeded_utility()
+  ck(type(seeded) == "string" and seeded ~= "", "the catalog seeds a utility role")
+  if seeded then
+    catalog.bind_role("utility", seeded)
+    local away = { id = 991, model = "cc-model", messages = conv(4) }
+    compact(away)
+    ck(body_seen and body_seen.model == "cc-model",
+       "the seeded role does not pull a session on another endpoint off it (got "
+       .. tostring(body_seen and body_seen.model) .. ")")
+    local seed_dest = catalog.destination(seeded)
+    local explicit = pcall(auth.base_url) and auth.base_url()
+    if seed_dest and not (explicit and explicit ~= "") then
+      local home = { id = 992, model = "claude-opus-5-5", messages = conv(4),
+                     resolved_route = R.resolve("claude-opus-5-5") }
+      compact(home)
+      ck(body_seen and body_seen.model == seeded,
+         "a session on the seeded role's own endpoint summarises on it (got "
+         .. tostring(body_seen and body_seen.model) .. ")")
+    end
+  end
+  -- "none" turns the seat off: the summary stays on the session's model
+  catalog.bind_role("utility", "none")
+  local off = { id = 993, model = "cc-model", messages = conv(4) }
+  compact(off)
+  ck(body_seen and body_seen.model == "cc-model", "utility = none keeps the summary on the session's model")
+  if prior then catalog.bind_role("utility", prior) end
+end
+
 if fails == 0 then
   io.write("ok  compact_call: effort, reply limit and accounting of the summary call\n")
 else

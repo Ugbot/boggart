@@ -2212,18 +2212,12 @@ function M.compact(sess, opts)
   -- moment a session crosses the compaction threshold.
   --
   -- Compaction is bookkeeping, not judgement: summarising a transcript does not
-  -- need the model doing the work. If a `cheap` (or `fast`) preset exists, the
-  -- summary goes there and the conversation stays where it is -- the one place
-  -- a per-call model change is worth it on every long session. With no such
-  -- preset, the summary goes to the session's own route (the one its turns
-  -- resolved to): not route.current(), which is bog.session's and so the
-  -- wrong model -- and the wrong window -- for a sub-agent on another model.
-  local R = require("route")
-  local route = opts.compact_route and R.resolve(opts.compact_route)
-    or (sess.compact_route and R.resolve(sess.compact_route))
-    or R.utility_configured()
-    or sess.resolved_route
-    or R.resolve(sess.route or sess.model)
+  -- need the model doing the work. The `utility` role (seeded to a cheap model,
+  -- see route.compaction for when the seed applies) or a `cheap`/`fast` preset
+  -- takes the summary and the conversation stays where it is -- the one place
+  -- a per-call model change is worth it on every long session. With neither,
+  -- the summary goes to the session's own route.
+  local route = require("route").compaction(sess, opts)
   local stream_impl = opts.stream or stream_async
   local stream = function(body, sink, think_sink)
     return stream_impl(body, sink, think_sink, route)

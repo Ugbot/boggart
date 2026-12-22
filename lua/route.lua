@@ -230,8 +230,10 @@ end
 -- cheap for the mechanical part". Two optional aliases give that a name without
 -- inventing a model registry: set a preset called `cheap` (or `fast`) and
 -- compaction, summarisation and other bookkeeping turns can use it, while the
--- work itself stays on whatever the session is. Absent, everything falls back
--- to the current route -- so this costs nothing until someone opts in.
+-- work itself stays on whatever the session is. The `utility` role is the
+-- newer name for the same seat; the catalog seeds it to a cheap Claude model,
+-- which applies only where the work already goes to that endpoint (see
+-- utility_for). Absent, everything falls back to the current route.
 M.ALIASES = { cheap = true, fast = true, strong = true }
 
 function M.alias(name)
@@ -240,23 +242,91 @@ function M.alias(name)
   return nil
 end
 
--- The route a bookkeeping turn should use: `cheap`, else `fast`, else current.
+-- The route a bookkeeping turn should use: the `utility` role, else a `cheap`
+-- or `fast` preset, else current.
 function M.utility()
-  -- A bound `utility` role first -- that is the name for "the model that does
-  -- the bookkeeping" -- then the older cheap/fast presets, then whatever the
-  -- session is on. Nothing is required: with none of them configured this is
-  -- the current route and compaction happens exactly where it used to.
+  -- Nothing is required: with none of them configured (or only the seeded
+  -- role, on an endpoint it does not belong to) this is the current route.
   return M.utility_configured() or M.current()
 end
 
--- The configured bookkeeping route (the `utility` role, else a `cheap` or
--- `fast` preset), or nil when there is none -- for a caller whose fallback is
--- not the current route but its own (api.compact falls back to the route of
--- the session being compacted, which for a sub-agent is not bog.session's).
-function M.utility_configured()
+-- The seeded `utility` binding is a guess made for everyone, so it is held to
+-- a stricter rule than one a person chose: it is used only when it lands on
+-- the endpoint the work is already going to, with its catalog destination
+-- intact. Otherwise a session on a local server, or on another vendor, would
+-- have its transcript summarised by a model on Anthropic's API (a privacy
+-- surprise, and a 401 without a key), and a session behind ANTHROPIC_BASE_URL
+-- would send a claude-haiku id to a server that has never heard of it. A
+-- binding the user made is honoured wherever it points.
+local function seeded_utility()
+  local ok, text = pcall(function() return boggart.embedded(require("catalog").SEED) end)
+  if not ok or type(text) ~= "string" then return nil end
+  local okj, seed = pcall(require("json").decode, text)
+  local spec = okj and type(seed) == "table" and type(seed.roles) == "table" and seed.roles.utility
+  if type(spec) == "table" then spec = spec[1] end
+  return type(spec) == "string" and spec or nil
+end
+M._seeded_utility = seeded_utility
+
+local function endpoint_key(r)
+  local url = r.url or "https://api.anthropic.com"
+  local host = tostring(url):lower():match("^%a[%w+.-]*://([^/]+)") or tostring(url)
+  return host .. "|" .. tostring(r.wire or "anthropic")
+end
+
+-- Binding `utility` to one of these turns the seat off: bookkeeping then stays
+-- on the model doing the work. (A role cannot be unbound, and the seed would
+-- come back on the next boot if it could.)
+M.UTILITY_OFF = { none = true, off = true, session = true }
+
+-- The configured bookkeeping route for work headed to `own`, and where it came
+-- from, or nil when there is none. Order: a `utility` role the user bound, then
+-- a `cheap` or `fast` preset (also the user's), then the seeded role -- a guess
+-- never outranks a choice.
+function M.utility_for(own)
+  own = own or M.current()
   local role = require("catalog").role("utility")
-  if role then return M.resolve(role) end
-  return M.alias("cheap") or M.alias("fast")
+  if role and #role == 1 and M.UTILITY_OFF[role[1]] then return nil end
+  local seeded = role and #role == 1 and role[1] == seeded_utility()
+  if role and not seeded then return M.resolve(role), "utility role" end
+  local a = M.alias("cheap") or M.alias("fast")
+  if a then return a, "cheap preset" end
+  if role then
+    local r = M.resolve(role)
+    if r.name ~= "model" and endpoint_key(r) == endpoint_key(own) then
+      return r, "utility role"
+    end
+  end
+  return nil
+end
+
+-- The configured bookkeeping route, or nil when there is none -- for a caller
+-- whose fallback is not the current route but its own.
+function M.utility_configured()
+  return (M.utility_for(M.current()))
+end
+
+-- The route a compaction summary goes to, and why: -> route, source, one of
+-- "compact_route" (the caller's or the session's override), "utility role",
+-- "cheap preset" or "session model". The fallback is the route of the session
+-- being compacted, not route.current(): for a sub-agent on another model that
+-- is bog.session's, the wrong model and the wrong window.
+function M.compaction(sess, opts)
+  opts = opts or {}
+  sess = sess or bog.session or {}
+  if opts.compact_route then return M.resolve(opts.compact_route), "compact_route" end
+  if sess.compact_route then return M.resolve(sess.compact_route), "compact_route" end
+  local own = sess.resolved_route or M.resolve(sess.route or sess.model)
+  local r, why = M.utility_for(own)
+  if r then return r, why end
+  return own, "session model"
+end
+
+-- One line for /cost and /doctor: "compaction model: <model> (<source>)".
+function M.compaction_line(sess)
+  local r, why = M.compaction(sess)
+  if not r then return nil end
+  return string.format("compaction model: %s (%s)", tostring(r.model), why)
 end
 
 -- Model endpoint resolution above remains independent of learned execution.

@@ -22,7 +22,18 @@
     "typesafe is not a chat endpoint: System One answers typed questions",
     "(lua/typesafe.lua, docs/typesafe.md). Its wire is 'systemone' so the chat",
     "wires never see it, and it has no models rows, so /model never offers it.",
-    "The row exists so src/lauth.c honours the bearer slot for api.typesafe.ai."
+    "The row exists so src/lauth.c honours the bearer slot for api.typesafe.ai.",
+    "",
+    "  cache_control  (provider) true sends Anthropic's cache_control to every",
+    "            model on that provider, false never does; absent sends it only",
+    "            to claude-* ids. Set it true only once a cache_read has been seen",
+    "            from that provider (lua/api.lua wants_cache_control).",
+    "",
+    "roles.utility is the cheap model for bookkeeping calls -- compaction",
+    "summaries first (lua/route.lua utility_configured). Rebind it with",
+    "`boggart models role utility <id>`, or to \"none\" to keep bookkeeping on the",
+    "session's own model. The seeded binding is used only for a session already",
+    "on its endpoint (Anthropic's API), never to move a transcript elsewhere."
   ],
   "version": 1,
 
@@ -173,6 +184,7 @@
   },
 
   "roles": {
-    "default": "claude-opus-5-5"
+    "default": "claude-opus-5-5",
+    "utility": "claude-haiku-5-5"
   }
 }

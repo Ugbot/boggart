@@ -1114,6 +1114,9 @@ local function handle_command(line)
     io.write(string.format("context %s / %s tokens (%d%%) -- %s\n",
       tostring(used or "?"), tostring(limit or "?"),
       math.floor((frac or 0) * 100 + 0.5), money))
+    -- where a compaction of this conversation would be summarised (and billed)
+    local okc, line = pcall(require("route").compaction_line, S)
+    if okc and line then io.write(line, "\n") end
     io.write(require("limits").render_breakdown(S))
   elseif cmd == "usage" then
     -- the same fold GET /usage answers with (BMUX-212, lua/usage.lua)
