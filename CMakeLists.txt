@@ -1059,7 +1059,14 @@ if(APPLE)
     COMMAND codesign -f -s - $<TARGET_FILE:boggart-extra-test>
     COMMENT "Ad-hoc signing boggart-extra-test")
 endif()
-add_test(NAME extra_c_module COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/extra_c_module BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart-extra-test> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/extra_c_module.lua)
+# With no modules configured, the suite also reads the generated default table
+# and the size of its object, which is all the hook adds to a default binary.
+set(_extra_default_env)
+if(BOGGART_EXTRA_MODULES STREQUAL "")
+  set(_extra_default_env BOGGART_EXTRA_C=${BOGGART_EXTRA_C}
+    BOGGART_EXTRA_OBJ=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/boggart.dir/bog_extra_modules.c${CMAKE_C_OUTPUT_EXTENSION})
+endif()
+add_test(NAME extra_c_module COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/extra_c_module BOGGART_TEST_BIN=$<TARGET_FILE:boggart> ${_extra_default_env} $<TARGET_FILE:boggart-extra-test> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/extra_c_module.lua)
 set_tests_properties(extra_c_module PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 # BRAIN-38: the native extension ABI (include/boggart_extension.h). Fixture
 # plugins are built from that header alone, as a third party's would be; the

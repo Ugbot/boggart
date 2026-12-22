@@ -38,6 +38,36 @@ else
   io.write("  skip: BOGGART_TEST_BIN unset, default-build check not run\n")
 end
 
+-- The default configure's table, and what it costs. A default build must carry
+-- no module and next to no code for the hook: the generated file has no
+-- declaration and no registration, and its compiled object is under 1 KB of
+-- code and data. CMake sets these only when BOGGART_EXTRA_MODULES is empty.
+local gen = os.getenv("BOGGART_EXTRA_C")
+if gen and gen ~= "" then
+  local f = io.open(gen, "rb")
+  ck(f ~= nil, "the default module table was generated at " .. gen)
+  local src = f and f:read("a") or ""
+  if f then f:close() end
+  ck(src:find("void boggart_open_extra_modules(lua_State *L)", 1, true) ~= nil, "it defines boggart_open_extra_modules")
+  eq(select(2, src:gsub("lua_pushcfunction", "")), 0, "the default table registers nothing")
+  eq(select(2, src:gsub("int [%w_]+%(lua_State %*L%);", "")), 0, "and declares no luaopen symbol")
+  local obj = os.getenv("BOGGART_EXTRA_OBJ")
+  local p = obj and sys.stat(obj) == "file" and io.popen(string.format("size %q 2>/dev/null", obj))
+  local out = p and p:read("a") or ""
+  if p then p:close() end
+  -- Berkeley (Linux) and macOS `size` both put code first and data second on
+  -- the last line; "others" on macOS is symbols and debug info, not image.
+  local text, data = out:match("\n%s*(%d+)%s+(%d+)")
+  if text then
+    local bytes = tonumber(text) + tonumber(data)
+    ck(bytes < 1024, string.format("the default table adds %d bytes of code and data (< 1024)", bytes))
+  else
+    io.write("  skip: no `size` output for ", tostring(obj), "; size check not run\n")
+  end
+else
+  io.write("  skip: BOGGART_EXTRA_C unset (modules configured), default-table check not run\n")
+end
+
 if fails > 0 then
   io.write(string.format("extra_c_module: %d failure(s)\n", fails))
   os.exit(1)
