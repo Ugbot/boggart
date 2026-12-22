@@ -789,7 +789,21 @@ function AgentView:submit(text, shown)
           -- rather than vanishing into the harness's catch. The harness treats a
           -- returned "Tool error: ..." string exactly as it would a raise, so
           -- catching here changes nothing the model sees.
-          local gated = perm.wrap_run(bog.tools.run, self, {
+          -- A command that needs a terminal (a pager, an editor, `tail -f`)
+          -- would only hang captured; once the gate has said yes it runs in a
+          -- live PTY pane instead (core/agentpanes.lua). Wrapping the runner,
+          -- not the gate, keeps the ask exactly as it was.
+          local function runner(n, i)
+            if n == "bash" and type(i) == "table" and config.agent_pty_handoff then
+              local okp, panes = pcall(require, "core.agentpanes")
+              if okp and panes.needs_terminal(i.command) then
+                local out = panes.handoff(i.command)
+                if out then return out end
+              end
+            end
+            return bog.tools.run(n, i)
+          end
+          local gated = perm.wrap_run(runner, self, {
             context=extra.invocation_context,
             on_ask=function(rec)
               if rec.diff and rec.path then self:push("diff", "", {diff=rec.diff,path=rec.path}) end
@@ -810,6 +824,9 @@ function AgentView:submit(text, shown)
           if (name == "write" or name == "edit") and input.path then
             self:queue_dirty(input.path, was)
           end
+          if (name == "write" or name == "edit" or name == "multi_edit") and input.path then
+            self.turn_edited = true
+          end
           -- Route the result into a pane beside the chat (docs/studio-panels.md
           -- phase 5): the edited file, scrolled to the change, or the command's
           -- output in the agent shell pane. Presentation only, so a failure
@@ -824,6 +841,17 @@ function AgentView:submit(text, shown)
       })
     self:close_stream()
     if not okrun then self:push_error(err) end
+    -- The turn's edits end in the cross-file review beside the chat
+    -- (docs/studio-panels.md phase 5): marks first, so the list is complete.
+    if self.turn_edited then
+      self.turn_edited = nil
+      self:reload_dirty()
+      local okp, panes = pcall(require, "core.agentpanes")
+      if okp and config.agent_pull_review then
+        local okr, rerr = pcall(panes.show_review)
+        if not okr then core.log_quiet("agent pull review: %s", tostring(rerr)) end
+      end
+    end
     -- Always ends the read-aloud stream the turn opened, failed or not.
     self:auto_read()
     self.busy, self.status, self.pending = false, "idle", nil

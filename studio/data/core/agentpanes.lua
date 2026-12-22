@@ -4,13 +4,16 @@
 -- Pull: what the agent produces that is pane-shaped lands in a pane beside
 -- the chat instead of only inline in the transcript. A file it writes or edits
 -- opens there, scrolled to the first changed line; a shell command's output
--- lands in one read-only "agent shell" terminal pane that accumulates the run.
+-- lands in one read-only "agent shell" terminal pane that accumulates the run;
+-- a turn that edited ends on the cross-file review; a command that needs a
+-- terminal runs in a live PTY pane rather than hanging captured.
 --
 -- Drive: the `workspace` tool hands the agent the operations a person uses to
 -- arrange panes -- split, open, focus, close, a terminal running a command, a
--- workspace switch -- with the same primitives (RootView:open_view_in,
--- RootView:open_doc, Node:close_view, shell.switch). Nothing here is a second
--- layout model to keep correct. Every action that changes the layout goes
+-- workspace switch, a named layout saved or put back -- with the same
+-- primitives (RootView:open_view_in, RootView:open_doc, Node:close_view,
+-- shell.switch, shell/layout.lua). Nothing here is a second layout model to
+-- keep correct. Every action that changes the layout goes
 -- through the approval gate (perm.gate), so "the agent rearranged my panes" is
 -- a reviewable request, not a surprise; list and read only look.
 local core = require "core"
@@ -22,8 +25,11 @@ local M = {}
 -- visible in them. Either half can be switched off in the user config.
 if config.agent_pull_files == nil then config.agent_pull_files = true end
 if config.agent_pull_shell == nil then config.agent_pull_shell = true end
+if config.agent_pull_review == nil then config.agent_pull_review = true end
+if config.agent_pty_handoff == nil then config.agent_pty_handoff = true end
 
 local function root() return core.root_view.root_node end
+local make_view -- below, with the drive actions; the handoff builds its pane with it
 
 local function agent_view()
   local studio = package.loaded["core.studio"]
@@ -183,6 +189,107 @@ function M.show_shell(command, output, failed)
   end)
 end
 
+-- A turn that edited files ends with the cross-file review (core/reviewview.lua)
+-- in the pull pane: every unreviewed hunk the turn left, walkable and
+-- acceptable in one place, rather than one marked buffer per file to remember.
+-- The view is the studio's one Review singleton, moved here if it lives
+-- elsewhere, so there is never a second list to keep in step.
+function M.show_review()
+  local ok, marks = pcall(require, "core.marks")
+  if not ok or #marks.review() == 0 then return nil end
+  local studio = package.loaded["core.studio"]
+  if not studio then return nil end
+  return keeping_focus(function()
+    studio.review = studio.review or require("core.reviewview")()
+    local view = studio.review
+    local node = root():get_node_for_view(view)
+    local agent = agent_view()
+    -- in the chat's own pane it would cover the chat: move it out
+    if node and agent and node == root():get_node_for_view(agent) then
+      node:_remove_view(view, root(), false)
+      node = nil
+    end
+    view:refresh()
+    if node then node:set_active_view(view) else land(view) end
+    return view
+  end)
+end
+
+-- ---------------------------------------------------------------- handoff
+--
+-- A command that needs a terminal -- a pager, an editor, a REPL, a monitor, a
+-- `tail -f` -- cannot run captured: it waits on a tty that is not there, or
+-- never exits, and the turn sits until the bash timeout kills it with nothing
+-- to show. In the studio such a command is handed to a live PTY pane instead:
+-- the person sees it and can type to it, the model gets the pane id back and
+-- reads it with workspace action=read. Only after the approval gate said yes
+-- (AgentView wraps the runner, not the gate), so a handoff never skips an ask.
+
+-- Programs that take over a terminal whatever their arguments.
+local TTY_PROGRAMS = {
+  vi = true, vim = true, nvim = true, nano = true, emacs = true, micro = true, helix = true, hx = true,
+  less = true, more = true, most = true, man = true,
+  top = true, htop = true, btop = true, atop = true, nvtop = true,
+  tmux = true, screen = true, watch = true, tig = true, lazygit = true, ranger = true, nnn = true,
+}
+-- Interpreters that are a REPL when given nothing to run.
+local REPLS = { python = true, python3 = true, node = true, irb = true, lua = true, ghci = true,
+  psql = true, mysql = true, sqlite3 = true, redis_cli = true }
+
+local function words(command)
+  local out = {}
+  for w in command:gmatch("%S+") do out[#out + 1] = w end
+  return out
+end
+
+-- Does `command` need a live terminal? Judged on the first program of a
+-- plain command line only: a pipeline (`less x | cat`), a redirect or a list
+-- (`a && b`) has its stdout taken already, so it is left to run captured.
+function M.needs_terminal(command)
+  if type(command) ~= "string" then return false end
+  if command:find("[|;&<>`]") or command:find("$(", 1, true) then return false end
+  local w = words(command)
+  local i = 1
+  -- env assignments and wrappers that do not change what runs
+  while w[i] and (w[i]:find("^[%w_]+=") or w[i] == "sudo" or w[i] == "env" or w[i] == "exec"
+      or w[i] == "command" or w[i] == "nice") do i = i + 1 end
+  local prog = w[i] and w[i]:match("([^/]+)$")
+  if not prog then return false end
+  local key = prog:gsub("-", "_")
+  if TTY_PROGRAMS[prog] then return true end
+  if REPLS[key] then
+    -- a REPL only with no script, no -c/-e and nothing piped in (checked above)
+    return w[i + 1] == nil or w[i + 1] == "-i"
+  end
+  if prog == "tail" or prog == "journalctl" then
+    for k = i + 1, #w do
+      if w[k] == "-F" or w[k]:find("^%-%-follow") or w[k]:find("^%-%a*f") then return true end
+    end
+  end
+  return false
+end
+
+-- How a handoff's result starts, so pull() can tell it from captured output
+-- and not echo it into the agent-shell pane (the approval wrapper may pass a
+-- copy of the input, so the result is the one thing both sides share).
+M.HANDOFF_PREFIX = "This command needs a terminal, so it is running live in pane "
+
+-- Run `command` in a live PTY pane beside the chat. Returns the tool result
+-- the model sees (the pane id and how to read it), or nil, why when no pane
+-- could start, in which case the caller runs it captured as usual.
+function M.handoff(command, cwd)
+  local view, err = keeping_focus(function()
+    local v, why = make_view({ kind = "terminal", command = command, cwd = cwd })
+    if not v then return nil, why end
+    land(v)
+    return v
+  end)
+  if not view then return nil, err end
+  return string.format(M.HANDOFF_PREFIX .. "%d (%s) beside the chat; " ..
+    "the person can see and type to it. Read its screen with the workspace tool: action=read pane=%d. " ..
+    "Close it with action=close when done.", pane_id(view), view:get_name(), pane_id(view))
+end
+
 -- Called from AgentView's run_tool once a coordinator tool has returned. `was`
 -- is the file's text before a write/edit. Pull is presentation only: it must
 -- never turn a successful tool into a failed turn, so the caller pcalls it.
@@ -196,6 +303,7 @@ function M.pull(name, input, out, was)
   end
   if name == "bash" and type(input.command) == "string" then
     if not config.agent_pull_shell then return end
+    if type(out) == "string" and out:sub(1, #M.HANDOFF_PREFIX) == M.HANDOFF_PREFIX then return end
     return M.show_shell(input.command, type(out) == "string" and out or tostring(out), failed)
   end
 end
@@ -238,7 +346,7 @@ local function find_view(sel)
 end
 
 -- A view from a view spec: {kind="file"|"terminal"|"panel"|"empty", ...}.
-local function make_view(a)
+function make_view(a)
   local kind = a.kind or (a.path and "file") or (a.command and "terminal") or "empty"
   if kind == "file" or kind == "markdown" then
     if type(a.path) ~= "string" or a.path == "" then return nil, "path required for a file pane" end
@@ -384,6 +492,67 @@ function ACTIONS.workspace(a)
   return "switched to the " .. a.name .. " workspace"
 end
 
+-- Layouts by name: the shell's own serializer (shell/layout.lua), so a layout
+-- the agent saves is the same plain data the per-project save writes, and
+-- loading one goes through the same apply() a project switch uses (unsaved
+-- buffers and views a layout cannot describe are kept, not dropped). Without a
+-- name both act on the current project's layout, the one the window reopens
+-- with.
+local function layout_mod()
+  local ok, layout = pcall(require, "shell.layout")
+  local shell = package.loaded["shell"]
+  if not ok or not (shell and shell.attached) then return nil end
+  if not (bog and bog.store and bog.store.kv_get and bog.store.kv_set and bog.json) then return nil end
+  return layout
+end
+
+local function layout_name(a)
+  if a.name == nil or a.name == "" then return nil end
+  local n = tostring(a.name)
+  if not n:match("^[%w_.%-]+$") or #n > 64 then
+    return nil, "name must be letters, digits, '.', '_' or '-' (at most 64)"
+  end
+  return n
+end
+
+function M.layout_key(name) return "studio.layout.named." .. name end
+
+function ACTIONS.layout_save(a)
+  local layout = layout_mod()
+  if not layout then return "Tool error: [unavailable] no saved layouts in this window" end
+  local name, err = layout_name(a)
+  if err then return "Tool error: [bad_request] " .. err end
+  local snap = layout.snapshot()
+  local count = 0
+  for _ in pairs(snap.workspaces) do count = count + 1 end
+  if not name then
+    local proj = package.loaded["project"]
+    local project = proj and proj.current and proj.current() or "global"
+    -- save() skips an unchanged layout; the agent asked, so write it now
+    layout._saved[project] = nil
+    layout.save(project)
+    return string.format("saved the layout of %d workspace(s) as project %s's layout", count, project)
+  end
+  local wrote, why = bog.store.kv_set(M.layout_key(name), layout.encode(snap))
+  if wrote == nil and why then return "Tool error: [io] " .. tostring(why) end
+  return string.format("saved the layout of %d workspace(s) as '%s'", count, name)
+end
+
+function ACTIONS.layout_load(a)
+  local layout = layout_mod()
+  if not layout then return "Tool error: [unavailable] no saved layouts in this window" end
+  local name, err = layout_name(a)
+  if err then return "Tool error: [bad_request] " .. err end
+  if not name then
+    if not layout.load(nil, false) then return "Tool error: [not_found] this project has no saved layout" end
+    return "loaded this project's saved layout"
+  end
+  local saved = layout.decode(bog.store.kv_get(M.layout_key(name)))
+  if not saved then return "Tool error: [not_found] no saved layout '" .. name .. "'" end
+  layout.apply(saved)
+  return "loaded layout '" .. name .. "'"
+end
+
 -- Looking never asks; everything else rearranges the person's window.
 M.READ_ACTIONS = { list = true, read = true }
 
@@ -391,7 +560,7 @@ function M.run(a)
   a = type(a) == "table" and a or {}
   local fn = ACTIONS[a.action]
   if not fn then
-    return "Tool error: [bad_request] action must be one of list, split, open, focus, close, read, terminal, workspace"
+    return "Tool error: [bad_request] action must be one of list, split, open, focus, close, read, terminal, workspace, layout_save, layout_load"
   end
   local ok, out = pcall(fn, a)
   if not ok then return "Tool error: " .. tostring(out) end
@@ -411,11 +580,14 @@ function M.register()
       "or a path/name fragment). read returns a pane's text (a terminal's output, a file's buffer); " ..
       "lines limits it. terminal runs command in a new terminal pane (dir default down) you read " ..
       "back with read. workspace switches to name (agent, edit, fleet, bmux). " ..
+      "layout_save stores every workspace's panes under name (or as this project's layout " ..
+      "when name is omitted); layout_load puts a saved layout back. " ..
       "Anything but list and read asks the person first under the approval modes.",
     input_schema = {
       type = "object",
       properties = {
-        action = { type = "string", enum = { "list", "split", "open", "focus", "close", "read", "terminal", "workspace" } },
+        action = { type = "string", enum = { "list", "split", "open", "focus", "close", "read", "terminal", "workspace",
+          "layout_save", "layout_load" } },
         dir = { type = "string", enum = { "left", "right", "up", "down" } },
         kind = { type = "string", enum = { "file", "terminal", "empty" } },
         path = { type = "string" },
@@ -424,7 +596,7 @@ function M.register()
         cwd = { type = "string" },
         pane = { type = "string", description = "pane id from list, or a path/name fragment" },
         lines = { type = "integer" },
-        name = { type = "string", description = "workspace name" },
+        name = { type = "string", description = "workspace name, or a saved layout's name" },
       },
       required = { "action" },
     },

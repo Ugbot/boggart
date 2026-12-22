@@ -4,7 +4,10 @@
 -- accumulates the run. Drive: the `workspace` tool lists, splits, opens,
 -- focuses, reads, closes, runs a terminal and switches workspace through the
 -- same pane operations a person uses, and the approval gate asks about every
--- action but list and read.
+-- action but list and read. A turn that edits ends with the cross-file review
+-- in the pull pane; a command that needs a terminal runs in a live PTY pane
+-- instead of hanging captured; layout_save/layout_load name and recall a
+-- layout through the shell's serializer.
 local ok,err=xpcall(function()
   local core=require 'core'; local config=require 'core.config'
   local studio=require 'core.studio'; local AgentView=require 'core.agentview'
@@ -98,6 +101,50 @@ local ok,err=xpcall(function()
   assert(type(wrote)=='string' and not wrote:find('^Tool error'),'the write ran: '..tostring(wrote))
   assert(holder('c.txt')==pull_leaf,'a write from the turn opens in the pull pane')
 
+  -- a second turn: an edit to an existing file and a command that needs a
+  -- terminal. The edit leaves review marks, so the turn ends on the Review
+  -- list in the pull pane; `less` runs live in a PTY pane, not captured.
+  assert(panes.needs_terminal('less README.md') and panes.needs_terminal('FOO=1 vim x')
+    and panes.needs_terminal('tail -f log') and panes.needs_terminal('python3'),'tty programs need a terminal')
+  assert(not panes.needs_terminal('less x | cat') and not panes.needs_terminal('python3 run.py')
+    and not panes.needs_terminal('tail -n 5 log') and not panes.needs_terminal('make test'),
+    'captured stdout, a script, a plain command run captured')
+  local studio_mod=require 'core.studio'
+  if studio_mod.review then
+    local n=core.root_view.root_node:get_node_for_view(studio_mod.review)
+    if n then n:close_view(studio_mod.review,core.root_view.root_node) end
+  end
+  local handed
+  chat:set_mode('auto')
+  bog.api.run_on=function(_,_,_,opts)
+    local now=(bog.util.read_file(a) or ''):gsub('line 7\n','SEVEN\n',1)
+    opts.run_tool('write',{path=a,content=now})
+    handed=opts.run_tool('bash',{command='less '..a})
+    return true
+  end
+  chat:submit('edit a, page it')
+  for _=1,100 do
+    if not chat.busy then break end
+    if bog.sched and #bog.sched.actors>0 then bog.sched.step(false) end
+    chat:tick(); frame()
+  end
+  bog.api.run_on=saved_run_on; chat:set_mode(saved_mode or 'smart')
+  assert(not chat.busy,'the second stubbed turn finished')
+  assert(type(handed)=='string' and handed:find('running live in pane %d+'),'less was handed to a pane: '..tostring(handed))
+  local live_id=tonumber(handed:match('pane (%d+)'))
+  local live
+  for _,v in ipairs(core.root_view.root_node:get_children()) do if v.agent_pane_id==live_id then live=v end end
+  assert(live and live.terminal and not live.agent_shell and not live.dead,'a live PTY terminal pane, not the captured shell')
+  assert(not shell:tail_text(200):find('$ less',1,true),'a handed-off command is not echoed into the captured shell pane')
+  local review=assert(studio_mod.review,'the turn opened the review')
+  local rnode=core.root_view.root_node:get_node_for_view(review)
+  assert(rnode and rnode~=core.root_view.root_node:get_node_for_view(chat),'the review is in a pane beside the chat')
+  assert(rnode.active_view==review,'and showing')
+  assert(review.total_hunks>=1,'it lists the turn\'s hunk, got '..tostring(review.total_hunks))
+  assert(core.active_view==chat,'the chat keeps the keyboard')
+  core.root_view.root_node:get_node_for_view(live):close_view(live,core.root_view.root_node)
+  frame()
+
   -- drive: the tool is registered and goes through the ordinary registry
   assert(bog.tools.registry.workspace,'workspace tool registered in the studio')
   -- the ungated call is refused: changing the layout needs a yes
@@ -150,6 +197,23 @@ local ok,err=xpcall(function()
     assert(perm.policy_for('workspace',st,{action=act})=='ask',act..' asks')
   end
   assert(perm.policy_for('workspace',{mode='auto'},{action='close'})=='allow','autonomous runs it')
+  assert(perm.policy_for('workspace',st,{action='layout_save'})=='ask' and perm.policy_for('workspace',st,{action='layout_load'})=='ask',
+    'saving and loading a layout ask')
+
+  -- layouts by name, through the shell's own serializer
+  local n0=#leaves()
+  out=ws{action='layout_save',name='reviewing'}
+  assert(out:find("as 'reviewing'",1,true),out)
+  out=ws{action='split',dir='down',kind='file',path=b}; assert(out:find('^opened'),out)
+  assert(#leaves()==n0+1,'a pane added after the save')
+  out=ws{action='layout_load',name='reviewing'}
+  assert(out=="loaded layout 'reviewing'",out); frame()
+  assert(#leaves()==n0,'loading puts the saved panes back, got '..#leaves()..' want '..n0)
+  assert(core.root_view.root_node:get_node_for_view(chat),'the chat is still on screen')
+  assert(ws{action='layout_load',name='nowhere'}:find('^Tool error: %[not_found%]'),'an unknown layout')
+  assert(ws{action='layout_save',name='../x'}:find('^Tool error: %[bad_request%]'),'a name is a plain word')
+  out=ws{action='layout_save'}; assert(out:find("project",1,true),out)
+  assert(ws{action='layout_load'}:find('^loaded'),'the project layout comes back')
   local s=perm.summarise('workspace',{action='terminal',command='make test',dir='down'})
   assert(s:find('^terminal') and s:find('command=make test',1,true),'the ask says what it does: '..s)
 

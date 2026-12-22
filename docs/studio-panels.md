@@ -490,21 +490,30 @@ then take the keyboard and drive the same panes itself.
   chat's; only when the chat is alone is its pane split to the right, once. A
   `bash` result is appended to one read-only **agent shell** pane (a
   `TerminalView` over a parser-only `terminal.new`, so the captured output keeps
-  its colours and scrollback). Focus stays in the chat. Turn either half off
-  with `config.agent_pull_files = false` / `config.agent_pull_shell = false`.
-  Diff panes and handing a long-running command to a live PTY are not routed yet:
-  the edited doc carries the change marks, and the live PTY case is the drive
-  side's `terminal` action.
+  its colours and scrollback). A turn that edited files ends with the
+  cross-file **Review** list (`core/reviewview.lua`, the studio's one Review
+  view, moved out of the chat's pane if it sits there) showing in the pull pane,
+  so every hunk the turn left is reviewed in one place. A `bash` command that
+  needs a terminal -- a pager or editor (`less`, `vim`, `man`), a monitor
+  (`top`, `watch`), `tail -f`, a bare REPL -- is not run captured, where it
+  would wait on a tty until the timeout: once the gate has approved it, it runs
+  in a live PTY pane beside the chat and the model gets the pane id to `read`.
+  Only a plain command line is handed off; a pipeline, redirect or `&&` list
+  already has its output taken and runs captured. Focus stays in the chat.
+  Turn each part off with `config.agent_pull_files`, `config.agent_pull_shell`,
+  `config.agent_pull_review` or `config.agent_pty_handoff = false`.
 - **Drive.** One `workspace` tool (tool names cannot contain dots) with an
   `action`: `list`, `split` (dir, kind `file`/`terminal`/`empty`, path, line,
   command, cwd, pane), `open`, `focus`, `close`, `read` (a terminal's output or a
-  file's buffer), `terminal` (run a command in a new PTY pane and read it back)
-  and `workspace` (`shell.switch`). Panes are named by the id `list` prints or by
+  file's buffer), `terminal` (run a command in a new PTY pane and read it back),
+  `workspace` (`shell.switch`), and `layout_save` / `layout_load` (a named
+  layout, or the current project's when no name is given, through the
+  section-5 serializer: loading keeps unsaved buffers and views a layout
+  cannot describe, as a project switch does). Panes are named by the id `list` prints or by
   a path/name fragment. The chat pane and a doc with unsaved changes are never
   closed by the agent. It is gated with `perm.gate`: under smart and manual
   approval every action except `list` and `read` asks, and the ask reads
-  `terminal command=... dir=down`. `layout.save`/`layout.load` wait for the
-  phase-4 serializer.
+  `terminal command=... dir=down`.
 
 ## 7. Build order
 
