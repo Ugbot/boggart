@@ -184,6 +184,22 @@ The built-ins, as `tools.EFFECTS` and their own registrations declare them
 mode and its own calls are gated one by one; a foreign agent (`backend=claude`
 or `codex`), which is not, is judged separately and asks. `kv` and `sql` are
 `write` because they can write any key, the stored permission mode among them.
+A write to a `config.*` key (a `kv` set or del, or an `sql` statement that
+mutates the `kv` table) asks in every mode, even after an "always" for `kv` or
+`sql`: those keys hold the stored mode and the setup command a new thread's
+worktree runs trusted. Only a rule naming the key (`kv = { ["config.*"] =
+"allow" }`) lets one run unasked.
+
+### Tool-name globs
+
+`tool_policy`, `rules` and `agent_rules` are keyed by tool name, and a key may
+be a glob over the name: `["mcp__panel__*"] = "ask"` covers every tool one MCP
+server exposes, `["*stop*"] = "deny"` every tool with `stop` in its name. An
+exact key beats any glob; among globs the one with the most literal characters
+wins (`mcp__panel__panel_list_*` over `mcp__panel__*`), and two equally
+specific globs with different verdicts give the stricter. In a rule table the
+matching glob tables are applied broadest first, then the tool's own table, so
+the most specific one has the last word. The bare `"*"` is still the catch-all.
 
 ### Per-agent base permission state
 

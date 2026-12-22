@@ -96,11 +96,17 @@ permissions = {
 ```
 
 Resolution, first answer wins: an explicit runtime `tool_policy` entry → a guard
-verdict → a rule match (last match wins; a tool's own table beats `"*"`) → the
-mode enum, unchanged. Three guards ship on by default because every peer has
-them and boggart had none: **secrets** (`.env`, `id_rsa`, `.ssh/**`,
-`.aws/credentials` — denied, and no rule can open them), **outside the
-workspace** (asks), and **doom loops** (the same call three times running asks).
+verdict → a rule match (last match wins; a tool's own table beats a tool-name
+glob such as `mcp__panel__*`, which beats `"*"`) → the mode enum, unchanged.
+Tool names in `tool_policy` and rules may be globs (see docs/policy.md). Three
+guards ship on by default because every peer has them and boggart had none:
+**secrets** (`perm.SECRETS`: `.env`, ssh keys, `.aws/credentials`,
+`.git-credentials`, `gh`'s `hosts.yml`, docker and kube configs and the like,
+matched on the path as written and where it really lands — denied, and no rule
+can open them), **outside the workspace** (asks), and **doom loops** (the same
+call three times running asks). Two more refuse what no rule should allow: a
+path tool aimed at a FIFO, socket or device is denied (opening one blocks the
+agent), and a `kv`/`sql` write to a `config.*` key asks.
 `st.guards = false` turns them off per project.
 
 Two properties are load-bearing. **Segmentation follows the subject, not the

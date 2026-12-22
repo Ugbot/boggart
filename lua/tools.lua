@@ -79,9 +79,21 @@ local function cached_view(path, size, mtime)
   return v
 end
 
+-- A FIFO, socket or device at a path is not a file to read or write: opening
+-- one blocks (a FIFO with nobody on the other end hangs the agent) or reaches
+-- a device (BSWARM-61). perm's guard refuses these first; this holds when the
+-- guards are off or a tool is run directly.
+local function special_path(path, tool)
+  if sys.stat(path) == "other" then
+    return M.err(M.ERR.validation, "%s: %s is not a regular file (a FIFO, socket or device)", tool, path)
+  end
+end
+
 local function tool_read(a)
   local path = a.path
   if type(path) ~= "string" then return M.err(M.ERR.validation, "read requires 'path'") end
+  local special = special_path(path, "read")
+  if special then return special end
   -- The header calls the next chunk `continue_offset`, so models send `offset`
   -- back. Ignoring it re-read the first chunk and looked like an answer.
   local first = tonumber(a.start_line) or tonumber(a.offset) or 1
@@ -162,6 +174,8 @@ end
 local function tool_write(a)
   if type(a.path) ~= "string" then return M.err(M.ERR.validation, "write requires 'path'") end
   if type(a.content) ~= "string" then return M.err(M.ERR.validation, "write requires string 'content'") end
+  local special = special_path(a.path, "write")
+  if special then return special end
   -- create parent dir
   local parent = a.path:match("^(.*)/[^/]+$")
   if parent and parent ~= "" then sys.mkdir_p(parent) end
@@ -195,6 +209,8 @@ local function tool_edit(a)
   if type(a.path) ~= "string" then return M.err(M.ERR.validation, "edit requires 'path'") end
   if type(a.old) ~= "string" or a.old == "" then return M.err(M.ERR.validation, "edit requires a non-empty 'old'") end
   if type(a.new) ~= "string" then return M.err(M.ERR.validation, "edit requires 'new'") end
+  local special = special_path(a.path, "edit")
+  if special then return special end
   local data, err = util.read_file(a.path)
   if not data then return M.err(M.ERR.capability, "cannot read " .. a.path .. ": " .. tostring(err)) end
 
@@ -231,6 +247,8 @@ end
 -- A miss names the edit's index and leaves the file byte-identical.
 local function tool_multi_edit(a)
   if type(a.path) ~= "string" then return M.err(M.ERR.validation, "multi_edit requires 'path'") end
+  local special = special_path(a.path, "multi_edit")
+  if special then return special end
   local data, err = util.read_file(a.path)
   if not data then return M.err(M.ERR.capability, "cannot read " .. a.path .. ": " .. tostring(err)) end
   local P = require("patch")

@@ -252,7 +252,7 @@ function M.policy_for(name, st, input, effect)
   if mode == "chat" then return "deny" end
   -- plan mode reads; not even an explicit allow widens it
   if mode == "plan" then return M.PLAN_TOOLS[name] and "allow" or "deny" end
-  local explicit = st.tool_policy and st.tool_policy[name]
+  local explicit = M.tool_entry(st.tool_policy, name)
   if explicit then
     return (explicit == "allow" or explicit == "ask") and explicit or "deny"
   end
@@ -377,6 +377,23 @@ local function patch_request(rec, input, ws)
   return rec
 end
 
+-- read_current(path) -> what a write would replace: the file's content, ""
+-- when nothing is there yet, or nil when it is not a regular file or is too
+-- big to show as a diff.
+M.DIFF_MAX = 4 * 1024 * 1024
+local function read_current(path)
+  if type(path) ~= "string" then return "" end
+  if not (sys and sys.stat) then return "" end
+  local kind, _, size = sys.stat(path)
+  if kind == nil then return "" end
+  if kind ~= "file" or (tonumber(size) or 0) > M.DIFF_MAX then return nil end
+  local f = io.open(path, "rb")
+  if not f then return "" end
+  local data = f:read("*a")
+  f:close()
+  return data or ""
+end
+
 -- Build the record the UI shows and the coroutine waits on. For write/edit
 -- this includes a diff of what would happen, so the user can read it first.
 function M.request(name, input, st)
@@ -392,9 +409,15 @@ function M.request(name, input, st)
     rec.resolved = type(path) == "string" and M.target_of(path, ws) or nil
     local diff = load_differ()
     if diff then
-      local old = (path and bog and bog.util and bog.util.read_file and bog.util.read_file(path)) or ""
+      -- the file the write would open: the path as resolved against the
+      -- workspace (a thread's worktree), not the process's cwd, and only a
+      -- regular file of bounded size -- a FIFO there would block this read
+      -- and the agent with it (BSWARM-61)
+      local old = read_current(rec.resolved)
       local new
-      if name == "write" then
+      if old == nil then
+        new = nil
+      elseif name == "write" then
         new = (input and input.content) or ""
       elseif name == "multi_edit" then
         new = require("patch").apply_edits(old, input and input.edits)
@@ -407,8 +430,10 @@ function M.request(name, input, st)
         new = old:sub(1, first - 1) .. ((input and input.new) or "")
             .. old:sub(first + #needle)
       end
-      rec.diff = diff.compute(old, new)
-      rec.summary = diff.summary and diff.summary(rec.diff, path or "(no path)") or rec.summary
+      if new then
+        rec.diff = diff.compute(old, new)
+        rec.summary = diff.summary and diff.summary(rec.diff, path or "(no path)") or rec.summary
+      end
     end
     -- Where the write lands, when that is outside the workspace (BMUX-238): a
     -- dangling link's name or a '../' spelling says nothing about it, and the
@@ -513,6 +538,7 @@ end
 M.rules = M.rules or {}
 
 local RANK = { allow = 1, ask = 2, deny = 3 }
+local tool_globs  -- below, with the tool-name globs
 local function stricter(a, b)
   if not a then return b end
   if not b then return a end
@@ -580,6 +606,58 @@ function M.glob(pattern, subject, segmented)
   return subject:match(out .. "$") ~= nil
 end
 
+-- ---- tool-name globs (BSWARM-25) ----------------------------------------
+--
+-- tool_policy, rules and agent_rules are keyed by tool name, and a key may be
+-- a glob over the name: "mcp__panel__*" covers every tool one MCP server
+-- exposes, "*stop*" every tool with stop in its name. A tool's name has no
+-- separators, so `*` matches any run of characters. An exact key always beats
+-- a glob; among globs the one with the most literal characters is the most
+-- specific. The bare "*" stays what it was: the catch-all.
+local function is_name_glob(k)
+  return type(k) == "string" and k ~= "*" and k:find("[%*%?]") ~= nil
+end
+local function literal_len(k) return #(k:gsub("[%*%?]", "")) end
+
+-- tool_globs(tbl, name) -> the glob keys of tbl matching name, least specific
+-- first (ties by key, so the order is the same on every run).
+tool_globs = function(tbl, name)
+  local hits = {}
+  if type(tbl) ~= "table" or type(name) ~= "string" then return hits end
+  for k in pairs(tbl) do
+    if is_name_glob(k) and M.glob(k, name, false) then hits[#hits + 1] = k end
+  end
+  table.sort(hits, function(a, b)
+    local la, lb = literal_len(a), literal_len(b)
+    if la ~= lb then return la < lb end
+    return a < b
+  end)
+  return hits
+end
+
+-- tool_entry(tbl, name) -> the value tbl holds for a tool: its exact key,
+-- else the most specific matching glob, else tbl["*"]. Two globs equally
+-- specific with different verdicts give the stricter one; a value that is not
+-- a verdict counts as strictest, so the caller's "invalid policy" deny wins.
+local function verdict_rank(v) return RANK[v] or 4 end
+function M.tool_entry(tbl, name)
+  if type(tbl) ~= "table" or type(name) ~= "string" then return nil end
+  local v = tbl[name]
+  if v ~= nil then return v end
+  local hits = tool_globs(tbl, name)
+  local best = hits[#hits]
+  if best then
+    local top = literal_len(best)
+    for i = #hits - 1, 1, -1 do
+      local k = hits[i]
+      if literal_len(k) ~= top then break end
+      if verdict_rank(tbl[k]) > verdict_rank(tbl[best]) then best = k end
+    end
+    return tbl[best]
+  end
+  return tbl["*"]
+end
+
 -- What a rule matches against, per tool: the thing a human would name when
 -- saying "not that one". Unknown tools match on a compact rendering of their
 -- input so a rule can still address them.
@@ -591,6 +669,8 @@ function M.subject(name, input)
     local cwd = input.cwd
     return (type(cwd) == "string" and cwd ~= "") and cwd or "."
   end
+  -- kv acts on a key: a rule can name keys ("config.*") as it names paths
+  if name == "kv" then return tostring(input.key or "") end
   local path = input.path or input.file or input.filename
   if path then return tostring(path) end
   local one = input.name or input.query or input.url or input.pattern or input.title
@@ -624,7 +704,13 @@ function M.rule_for(name, input, rules)
   scan(rules["*"])              -- the catch-all first...
   -- an edit rule speaks for every tool that edits the way edit does, so a
   -- deny on edit cannot be stepped around with multi_edit or apply_patch
-  if name ~= "edit" and M.EDIT_CLASS[name] then scan(rules.edit) end
+  if name ~= "edit" and M.EDIT_CLASS[name] then
+    for _, k in ipairs(tool_globs(rules, "edit")) do scan(rules[k]) end
+    scan(rules.edit)
+  end
+  -- then the tool-name globs that match, broadest first, so the most specific
+  -- one has the last word ("mcp__panel__*" then "mcp__panel__panel_list_*")
+  for _, k in ipairs(tool_globs(rules, name)) do scan(rules[k]) end
   local own = rules[name]
   if own ~= nil then scan(own) end   -- ...so the tool's own table wins
   return verdict
@@ -637,20 +723,42 @@ end
 -- resolves before them (see decide), so they can be turned off per project.
 
 M.DOOM_LIMIT = 3     -- the same call this many times running is a loop
-M.SECRETS = { "**/.env", "**/.env.*", "**/id_rsa", "**/id_ed25519",
-              "**/.ssh/**", "**/.aws/credentials", "**/.netrc" }
+-- Files whose whole content is a credential: keys, tokens, password stores.
+-- Matched against the path as written AND where it really lands (a relative
+-- path in a session whose cwd is $HOME, a link to ~/.ssh), see is_credential.
+-- .npmrc is home-only: a project's .npmrc is usually just registry settings
+-- an agent has every reason to edit.
+M.SECRETS = { "**/.env", "**/.env.*", "**/id_rsa", "**/id_ed25519", "**/id_ecdsa", "**/id_dsa",
+              "**/.ssh/**", "**/.aws/credentials", "**/.netrc", "**/_netrc",
+              "**/.git-credentials", "**/.config/git/credentials",
+              "**/.config/gh/hosts.yml", "**/.docker/config.json", "**/.kube/config",
+              "**/.gnupg/**", "**/.pgpass", "**/.pypirc", "~/.npmrc",
+              "**/.cargo/credentials", "**/.cargo/credentials.toml", "**/.gem/credentials",
+              "**/.config/gcloud/credentials.db", "**/.config/gcloud/access_tokens.db",
+              "**/.config/gcloud/application_default_credentials.json",
+              "**/.config/gcloud/legacy_credentials/**", "**/.azure/accessTokens.json",
+              "**/.azure/msal_token_cache.*" }
 
 local function is_path_tool(name) return M.PATH_TOOLS[name] == true end
 
 -- is_credential(path) -> true when a path names a file the credential guard
 -- protects (M.SECRETS). Front ends use it too: a file it names is never read
 -- to show anyone (acp's diff, for one).
-function M.is_credential(path)
-  if type(path) ~= "string" or path == "" then return false end
+local function names_secret(path)
   for _, pat in ipairs(M.SECRETS) do
     if M.glob(pat, path, true) then return true end
   end
   return false
+end
+-- ws, when given, is where a relative path is taken from (a thread's
+-- worktree); without it, the process's cwd.
+function M.is_credential(path, ws)
+  if type(path) ~= "string" or path == "" then return false end
+  if names_secret(path) then return true end
+  -- the spelling can hide the file: "hosts.yml" from ~/.config/gh, or a link
+  -- named notes.txt that points at ~/.git-credentials
+  local okt, target = pcall(M.target_of, path, ws)
+  return okt and type(target) == "string" and target ~= path and names_secret(target) or false
 end
 
 -- Fold a path to absolute normal form: relative paths are joined to `base`,
@@ -1377,6 +1485,42 @@ function M.bash_reach(command, st)
   return reach_text(command, st, 0, false, { root = root, bases = bases, cds = {} })
 end
 
+-- special_file(path, ws?) -> true when path exists and is neither a regular
+-- file nor a directory (links followed). ws as for is_credential.
+function M.special_file(path, ws)
+  if type(path) ~= "string" or path == "" or not (sys and sys.stat) then return false end
+  local okt, target = pcall(M.target_of, path, ws)
+  if not okt or type(target) ~= "string" then return false end
+  return sys.stat(target) == "other"
+end
+
+-- Keys under config.* are boggart's settings: the stored permission mode
+-- (config.perm.mode) and the setup command a new thread worktree runs trusted
+-- (config.thread.setup). A model that could write them could raise its own
+-- mode or run a command at the next thread open with nobody asked. Reading
+-- them is fine. sql reaches the same table, and its "query" path runs any
+-- statement, so a mutating statement that names the kv table counts too.
+M.CONFIG_PREFIX = "config."
+local SQL_MUTATORS = { "insert", "update", "delete", "replace", "drop", "alter", "create", "attach", "upsert" }
+function M.writes_config(name, input)
+  if type(input) ~= "table" then return false end
+  if name == "kv" then
+    if input.op ~= "set" and input.op ~= "del" then return false end
+    local key = type(input.key) == "string" and input.key or ""
+    -- an empty key is refused by the tool; a key is matched as stored
+    return key:sub(1, #M.CONFIG_PREFIX) == M.CONFIG_PREFIX
+  end
+  if name == "sql" then
+    local q = type(input.sql) == "string" and input.sql:lower() or ""
+    if not q:find("%f[%w_]kv%f[^%w_]") then return false end
+    for _, w in ipairs(SQL_MUTATORS) do
+      if q:find("%f[%w_]" .. w .. "%f[^%w_]") then return true end
+    end
+    return false
+  end
+  return false
+end
+
 function M.guard(name, input, st)
   st = st or M.state()
   input = input or {}
@@ -1390,8 +1534,13 @@ function M.guard(name, input, st)
 
   -- a secret, read or written, is denied unless a rule says otherwise
   if is_path_tool(name) then
-    if M.is_credential(subject) then
+    if M.is_credential(subject, st.workspace) then
       return "deny", "that file holds credentials"
+    end
+    -- A FIFO, socket or device is not a file: opening one blocks (a FIFO
+    -- with no writer hangs the whole agent) or reaches a device (BSWARM-61).
+    if M.special_file(subject, st.workspace) then
+      return "deny", "not a regular file (a FIFO, socket or device)"
     end
     if M.outside_workspace(subject, st.workspace) and not waived then
       return "ask", "outside the workspace", "boundary"
@@ -1399,6 +1548,10 @@ function M.guard(name, input, st)
   end
   if M.CWD_TOOLS[name] and M.outside_workspace(subject, st.workspace) and not waived then
     return "ask", "outside the workspace", "boundary"
+  end
+  -- boggart's own settings are not the model's to change (BSWARM-59)
+  if M.writes_config(name, input) and not waived then
+    return "ask", "changes boggart's settings (config.*)", "config"
   end
 
   -- the same call, over and over: the model is stuck, and running it again is
@@ -1448,12 +1601,12 @@ function decide_one(name, input, st, effect)
   if st.mode == "plan" and not M.PLAN_TOOLS[name] then
     return "deny", "plan mode is read-only: put the change in your plan instead"
   end
-  local explicit = st.tool_policy and st.tool_policy[name]
+  local explicit = M.tool_entry(st.tool_policy, name)
   if explicit and explicit ~= "allow" and explicit ~= "ask" and explicit ~= "deny" then
     return "deny", "invalid tool policy"
   end
   -- edit turned off is every edit-class tool turned off
-  if name ~= "edit" and M.EDIT_CLASS[name] and st.tool_policy and st.tool_policy.edit == "deny" then
+  if name ~= "edit" and M.EDIT_CLASS[name] and M.tool_entry(st.tool_policy, "edit") == "deny" then
     explicit = "deny"
   end
 
@@ -1469,7 +1622,7 @@ function decide_one(name, input, st, effect)
   -- path, a link whose target is outside) still asks, whatever "always"
   -- grants are held. Only a rule, which names paths, can allow one.
   local verdict = stricter(rule, explicit)
-  if guard and (not verdict or guard == "deny" or (kind == "boundary" and rule == nil)) then
+  if guard and (not verdict or guard == "deny" or ((kind == "boundary" or kind == "config") and rule == nil)) then
     verdict = stricter(verdict, guard)
   end
   -- The same holds for bash (BMUX-243): its "always" covers commands that
@@ -1556,7 +1709,7 @@ function M.foreign_spawn(input, st)
         .. "spawn it read-only: perms={edit={[\"*\"]=\"deny\"},bash={[\"*\"]=\"deny\"}}", backend, n)
     end
   end
-  if st.mode == "auto" or st.approve_all or (st.tool_policy and st.tool_policy.spawn == "allow") then
+  if st.mode == "auto" or st.approve_all or M.tool_entry(st.tool_policy, "spawn") == "allow" then
     return nil
   end
   return "ask", string.format("a %s agent that can edit and run commands in its directory, "

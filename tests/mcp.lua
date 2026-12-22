@@ -102,6 +102,11 @@ do
     "tool_policy deny denies a read-only MCP tool")
   eq(perm.decide("mcp__anno__ro", {}, { mode = "smart", rules = { mcp__anno__ro = "ask" } }), "ask",
     "a rule's ask is not softened by readOnlyHint")
+  -- a glob over one server's tools (BSWARM-25) is a person's word too
+  eq(perm.decide("mcp__anno__ro", {}, { mode = "smart", tool_policy = { ["mcp__anno__*"] = "deny" } }), "deny",
+    "tool_policy 'mcp__anno__*' deny denies a read-only MCP tool")
+  eq(perm.decide("mcp__anno__ro", {}, { mode = "auto", tool_policy = { ["mcp__other__*"] = "deny" } }), "allow",
+    "another server's glob leaves it alone")
   for _, t in ipairs({ "ro", "boom", "bare" }) do
     eq(perm.decide("mcp__anno__" .. t, {}, { mode = "auto" }), "allow", "auto allows " .. t)
   end
