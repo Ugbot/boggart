@@ -2021,6 +2021,8 @@ list(APPEND BOGGART_LUA_SUITES qualify)
 list(APPEND BOGGART_LUA_SUITES stepcore wasm_core)
 # BBONE-71: the Gestalt client is off unless GESTALT_URL is set
 list(APPEND BOGGART_LUA_SUITES gestalt_optin)
+# BBONE-71: the same, live: the built binary booted in an isolated home
+list(APPEND BOGGART_LUA_SUITES gestalt_optin_live)
 # BBONE-48: plan_new and tracker create consult an installed context provider
 list(APPEND BOGGART_LUA_SUITES context_hook)
 # BBONE-13: one versioned pack skill shared with worker threads by pin
