@@ -276,6 +276,68 @@ do
   check(box.line == "ab cd\nef", "J records into a macro: " .. box.line)
 end
 
+-- ---- > <, %, + -, visual o ~ p, "{reg} (BMUX-331) ----------------------------
+do
+  local box = setup("a\nb\n\nc")
+  keys(box, "3>>")
+  check(box.line == "\ta\n\tb\n\nc", "3>> shifts three lines by a tab, not the blank one: " .. box.line)
+  keys(box, "j<<")
+  check(box.line == "\ta\nb\n\nc", "<< takes the indent off: " .. box.line)
+  keys(box, "u")
+  check(box.line == "\ta\n\tb\n\nc", "u undoes << in one step: " .. box.line)
+  keys(box, "gg>G")
+  check(box.line == "\t\ta\n\t\tb\n\n\tc", ">G shifts to the end: " .. box.line)
+end
+do
+  local box = setup("f(a, (b))  x")
+  keys(box, "%")
+  check(select(2, pos(box)) == 9, "% jumps to the matching bracket: " .. select(2, pos(box)))
+  keys(box, "%")
+  check(select(2, pos(box)) == 2, "and back")
+  keys(box, "0d%")
+  check(box.line == "  x", "d% takes the caret through the matching bracket: " .. box.line)
+  keys(box, "u<C-o>")
+  check(select(2, pos(box)) == 9, "% is a jump Ctrl-O returns over")
+end
+do
+  local box = setup("one\n  two\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten")
+  keys(box, "+")
+  check(select(1, pos(box)) == 2 and select(2, pos(box)) == 3, "+ goes to the next line's first non-blank")
+  keys(box, "50%")
+  check(select(1, pos(box)) == 5, "50% goes halfway down: " .. select(1, pos(box)))
+  keys(box, "d-")
+  check(box.line == "one\n  two\nthree\nsix\nseven\neight\nnine\nten", "d- is linewise: " .. box.line)
+end
+do
+  local box = setup("abcdef")
+  keys(box, "lvllo")
+  check(select(2, pos(box)) == 2, "visual o moves the caret to the other end")
+  keys(box, "hd")
+  check(box.line == "ef", "and the selection grows from there: " .. box.line)
+end
+do
+  local box = setup("Hello\nWorld")
+  keys(box, "lvj~")
+  check(box.line == "HELLO\nwOrld", "visual ~ swaps the case of the selection: " .. box.line)
+  keys(box, "u")
+  check(box.line == "Hello\nWorld", "in one undo step: " .. box.line)
+  keys(box, "ggVj~")
+  check(box.line == "hELLO\nwORLD", "V ~ swaps whole lines: " .. box.line)
+end
+do
+  local box = setup("one two three")
+  keys(box, "yiwwviwp")
+  check(box.line == "one one three", "visual p replaces the selection: " .. box.line)
+  keys(box, "wviwp")
+  check(box.line == "one one two", "and the replaced text is the next register: " .. box.line)
+end
+do
+  -- A one-register surface takes "a as the unnamed register.
+  local box = setup("ab")
+  keys(box, '"ax"ap')
+  check(box.line == "ba", '"a with one register: ' .. box.line)
+end
+
 if fails == 0 then
   io.write("ok  vim_core: all assertions passed\n")
 else

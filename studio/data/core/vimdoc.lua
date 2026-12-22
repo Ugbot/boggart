@@ -21,8 +21,12 @@
 -- that command.
 --
 -- Registers are core.vim's (the unnamed register plus a-z, mirrored to the
--- clipboard), so a yank in either grammar pastes in the other.
+-- clipboard). So are the editor-only extensions the grammar reaches through
+-- the adapter's optional hooks: dot-repeat, visual-block, the ex line and the
+-- command-view prompt, and the mode-change bookkeeping (block inserts,
+-- dot-repeat recording) in core.vim's mode_changed.
 local grapheme = require "grapheme"
+local config = require "core.config"
 
 local M = {}
 local A = {}
@@ -93,7 +97,12 @@ function A:set_cursor(y, x)
   local doc = self.dv.doc
   y = math.max(1, math.min(y, #doc.lines))
   local b = to_byte(doc, y, x)
-  if VISUAL[self:mode()] then
+  local v = self.dv.vim
+  if v and v.mode == "vblock" and v.block then
+    -- A motion in visual-block moves the block's caret corner.
+    v.block.cl, v.block.cc = y, b
+    doc:set_selection(y, b)
+  elseif VISUAL[self:mode()] then
     local _, _, bl, bc = doc:get_selection()
     doc:set_selection(y, b, bl, bc)
   else
@@ -111,7 +120,10 @@ end
 function A:mode() local v = self.dv.vim; return v and v.mode or "normal" end
 function A:set_mode(m)
   local v = self.host.state(self.dv)
-  if v then v.mode = m end
+  if not v then return end
+  local old = v.mode
+  v.mode = m
+  if old ~= m and self.host.mode_changed then self.host.mode_changed(self.dv, old, m) end
 end
 function A:set_selection(ay, ax, cy, cx)
   local doc = self.dv.doc
@@ -199,23 +211,21 @@ function A:undo() self.dv.doc:undo(); after_history(self) end
 function A:redo() self.dv.doc:redo(); after_history(self) end
 
 -- ---- registers -------------------------------------------------------------------
--- name nil is the unnamed register; core.vim's active register ("a...) wins
--- when one was selected for this command.
-function A:get_register(name)
-  local host = self.host
-  name = name or host.active_reg
-  local r = name and host.registers[name]
-  if r then return r.text, r.linewise end
-  if host.register.text ~= "" then return host.register.text, host.register.linewise end
-  local ok, clip = pcall(system.get_clipboard)
-  return (ok and clip or ""), false
+-- name is the "{reg} typed before the command, nil for the unnamed register.
+function A:get_register(name) return self.host.get_register(name) end
+function A:set_register(name, s, linewise) self.host.set_register(s, linewise, name) end
+
+-- ---- editor extensions (lua/vim.lua's optional hooks) ------------------------------
+-- > and < shift by the editor's own indent, the one Tab inserts.
+function A:indent_unit()
+  return config.tab_type == "hard" and "\t" or string.rep(" ", config.indent_size)
 end
-function A:set_register(name, s, linewise)
-  local host = self.host
-  local saved = host.active_reg
-  if name then host.active_reg = name end
-  host.set_register(s, linewise)
-  host.active_reg = saved
-end
+-- o / O keep the indent of the line they open from.
+A.autoindent = true
+function A:dot_repeat(n) self.host.dot_repeat(self.dv, n) end
+function A:prompt(kind) self.host.prompt(self.dv, kind) end
+function A:ex(line) self.host.run_ex(self.dv, line); return true end
+function A:block_key(c) return self.host.block_action(self.dv, c) end
+function A:on_command_done() self.host.command_done(self.dv) end
 
 return M

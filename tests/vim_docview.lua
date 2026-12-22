@@ -264,5 +264,136 @@ do
   eq(body(d), "", "dot-repeat still runs")
 end
 
+-- ---- every key through lua/vim.lua (criterion: no grammar left in core.vim) ---
+do
+  -- The editor's copy of the grammar is gone: what is left of core.vim is
+  -- the editor-only extensions, and its key path hands every key on.
+  for _, name in ipairs{ "motion", "text_object", "do_operator", "paste", "dispatch_motion",
+                         "start_visual", "ex_prompt", "search_prompt" } do
+    ok(vimm[name] == nil, "core.vim no longer defines its own " .. name)
+  end
+  local dv, d = setup("abc def")
+  local seen, real = {}, shared.key
+  shared.key = function(a, ev, quiet) seen[#seen + 1] = ev.char or ev.key; return real(a, ev, quiet) end
+  keys(dv, "wd$")
+  keys(dv, "<Esc>")
+  shared.key = real
+  eq(table.concat(seen, " "), "w d $ esc", "the editor hands each key to the shared grammar")
+  eq(body(d), "abc ", "and the grammar edits the Doc")
+end
+do
+  -- > and < with the editor's indent (config.indent_size spaces), counts,
+  -- motions and visual mode; dot-repeat repeats them.
+  local config = require "core.config"
+  local unit = string.rep(" ", config.indent_size)
+  local dv, d = setup("a\nb\nc")
+  keys(dv, "2>>")
+  eq(body(d), unit .. "a\n" .. unit .. "b\nc", "2>> shifts two lines")
+  keys(dv, "j.")
+  eq(body(d), unit .. "a\n" .. unit .. unit .. "b\n" .. unit .. "c", "dot-repeat repeats 2>>")
+  keys(dv, "gg<j")
+  eq(body(d), "a\n" .. unit .. "b\n" .. unit .. "c", "<j shifts back over a motion")
+  keys(dv, "Vj>")
+  eq(body(d), unit .. "a\n" .. unit .. unit .. "b\n" .. unit .. "c", "V j > shifts the selection")
+  eq(dv.vim.mode, "normal", "and leaves visual mode")
+end
+do
+  local dv, d = setup("if (a[1] == b) { x }")
+  keys(dv, "f(%")
+  eq(select(2, caret(d)), 14, "% finds the matching bracket")
+  keys(dv, "<C-o>")
+  eq(select(2, caret(d)), 4, "% is on the jumplist")
+  keys(dv, "f{d%")
+  eq(body(d), "if (a[1] == b) ", "d% deletes through the match")
+end
+do
+  local dv, d = setup("Hello world")
+  keys(dv, "vllll~")
+  eq(body(d), "hELLO world", "visual ~")
+  keys(dv, "wviwo")
+  eq(select(2, caret(d)), 7, "visual o swaps the caret to the other end")
+  keys(dv, "<Esc>yiw0viwp")
+  eq(body(d), "world world", "visual p puts the register over the selection")
+  eq(vimm.register.text, "hELLO", "and the replaced text is the next register")
+end
+do
+  -- "{reg} prefixes go through the grammar to the editor's registers; an
+  -- upper-case name appends.
+  local dv, d = setup("one two three")
+  keys(dv, '"ayiww"Ayiw')
+  eq(vimm.registers.a and vimm.registers.a.text, "onetwo", '"Ayiw appends to register a')
+  keys(dv, 'w"bdiw')
+  eq(vimm.registers.b and vimm.registers.b.text, "three", '"bdiw deletes into b')
+  keys(dv, '0"ap')
+  eq(body(d), "oonetwone two ", '"ap puts a, not the last delete')
+  keys(dv, "viw\"bp")
+  ok(body(d):find("three", 1, true) ~= nil, 'visual "bp puts b: ' .. body(d))
+end
+do
+  -- Marks are operator targets now that the editor's operators are the
+  -- grammar's.
+  local dv, d = setup("one\ntwo\nthree\nfour")
+  keys(dv, "jmajjd'a")
+  eq(body(d), "one", "d'a deletes linewise back to the mark")
+  dv, d = setup("abcdef")
+  keys(dv, "llmb$d`b")
+  eq(body(d), "abf", "d`b deletes charwise to the exact mark")
+end
+do
+  -- o / O keep the indent of the line they open from (autoindent).
+  local dv, d = setup("  one")
+  keys(dv, "otwo<Esc>Ozero<Esc>")
+  eq(body(d), "  one\n  zero\n  two", "o and O keep the indent")
+  eq(select(2, caret(d)), 6, "Esc steps back onto the last typed character")
+end
+do
+  -- Visual-block is the editor's, but the grammar's motions move its corner
+  -- (with counts), and a macro records the Ctrl-V that started it.
+  local dv, d = setup("abcd\nefgh\nijkl\nmnop")
+  command.perform("vim:visual-block")
+  eq(dv.vim.mode, "vblock", "Ctrl-V enters visual-block")
+  keys(dv, "2jld")
+  eq(body(d), "cd\ngh\nkl\nmnop", "2j l d deletes a 3x2 block")
+  dv, d = setup("ab\ncd\nef\ngh")
+  keys(dv, "qz")
+  command.perform("vim:visual-block")
+  keys(dv, "jd")
+  keys(dv, "jjq")
+  eq(body(d), "b\nd\nef\ngh", "block d while recording")
+  keys(dv, "@z")
+  eq(body(d), "b\nd\nf\nh", "the macro replays the Ctrl-V block delete")
+end
+do
+  -- Normal-mode Delete, Backspace and Enter are x, h and + in the grammar.
+  local dv, d = setup("abc\n  def")
+  keys(dv, "l")
+  command.perform("vim:delete")
+  eq(body(d), "ac\n  def", "Delete is x")
+  command.perform("vim:backspace")
+  eq(select(2, caret(d)), 1, "Backspace is h")
+  command.perform("vim:return")
+  local l, c = caret(d)
+  eq(l * 10 + c, 23, "Enter is +: next line, first non-blank")
+end
+do
+  -- ":" opens the editor's command view; what is typed there runs the
+  -- editor's ex commands through the grammar's prompt.
+  local entered
+  core.command_view = { enter = function(_, label, fn) entered = { label = label, fn = fn } end }
+  local dv, d = setup("foo\nfoo")
+  keys(dv, ":")
+  ok(entered and entered.label == "", ": opens the command view")
+  entered.fn("%s/foo/bar/")
+  eq(body(d), "bar\nbar", ":%s runs the editor's substitute")
+  keys(dv, "/")
+  eq(entered.label, "/", "/ opens it as a search")
+  d:set_selection(1, 1)
+  entered.fn("bar")
+  eq((caret(d)), 2, "the search jumps to the next match")
+  keys(dv, "N")
+  eq((caret(d)), 1, "N goes back")
+  core.command_view = nil
+end
+
 io.write(string.format("vim_docview: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end

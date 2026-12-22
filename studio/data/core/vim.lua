@@ -1,32 +1,28 @@
 -- vim.lua -- neovim-style modal editing for the studio code editor.
 --
--- A modal LAYER over the existing lite-xl editing engine, not a rewrite: it
--- reuses the motions in core.doc.translate, the selection API on Doc, and the
--- doc:* command family. Two mechanisms make it work without forking the core:
+-- The grammar is the shared one, lua/vim.lua (docs/vim-unify.md P3): every
+-- normal, visual and visual-line key, counts, operators (d c y > <), motions,
+-- text objects, "{reg} registers, search, macros, marks and the jumplist run
+-- there, over a buffer adapter on lite's Doc (core/vimdoc.lua). This file
+-- keeps only what the design leaves to the editor surface, wired in through
+-- the adapter's hooks:
 --
---   1. Characters arrive through DocView:on_text_input (which we wrap). In any
---      mode but insert we swallow the character and feed it to the grammar,
---      so the actual glyph -- "$", "%", "}" -- reaches us regardless of the
---      keyboard layout. Insert mode falls through to the normal typing path.
---   2. The handful of non-printable keys that are bound to destructive doc
---      commands (backspace, delete, return, tab) get vim commands PREPENDED in
---      the keymap, gated to non-insert mode, so in normal mode they move rather
---      than mutate, and in insert mode they fall through to their defaults.
+--   * dot-repeat (a:dot_repeat): the keys of the last change, replayed;
+--   * multi-cursor: a change typed at the primary caret is replayed at the
+--     others by the same machinery;
+--   * visual-block (Ctrl-V, a:block_key): column delete / yank / change /
+--     I / A, with the shared grammar's motions moving the block's corner;
+--   * the ex line (:s, :d, :m, :t, ranges ...), reached through a:prompt and
+--     a:ex, and the registers themselves (unnamed, a-z, the clipboard);
+--   * the input plumbing: characters arrive through DocView:on_text_input
+--     (wrapped below), so the real glyph reaches the grammar whatever the
+--     keyboard layout; the few non-printable keys bound to destructive doc
+--     commands get vim commands PREPENDED in the keymap, gated to non-insert
+--     mode, so they fall through to their defaults while typing.
 --
--- State lives on each real DocView (dv.vim). CommandView extends DocView but is
--- deliberately excluded (getmetatable ~= DocView) so ':' and '/' still type.
---
--- The shared grammar (lua/vim.lua, docs/vim-unify.md P3). The editor reaches
--- it through a buffer adapter over Doc (core/vimdoc.lua), and it owns what the
--- composers and the cTUI already have and this file never did: macros
--- (q{reg}, @{reg}, @@), marks (m{a-z}, '{a-z}, `{a-z}, '', ``) and the
--- jumplist (Ctrl-O / Ctrl-I), and the normal-mode commands X Y S ~ J. Every
--- other key is still dispatched here, and is handed to the shared recorder
--- too, so a macro replays the whole of what was typed -- through this file's
--- own input path (the adapter's feed), so a recorded >> or . means what it
--- meant when it was recorded. The rest of
--- this grammar moves onto lua/vim.lua as that core gains the editor-only
--- commands.
+-- State lives on each real DocView (dv.vim: the mode, the block, extra
+-- cursors). CommandView extends DocView but is deliberately excluded
+-- (getmetatable ~= DocView) so ':' and '/' still type.
 
 local core = require "core"
 local config = require "core.config"
@@ -55,20 +51,18 @@ if bog and bog.events and not M._vimmode_hook then
 end
 M.register = { text = "", linewise = false } -- the unnamed register
 M.registers = {}                             -- named registers, keyed by a-z
-M.active_reg = nil                           -- register selected for this command
-M.last_find = nil -- { type = "f"|"F"|"t"|"T", char = "x" }
 
 -- Dot-repeat records the keystrokes of the last buffer-changing command and
--- replays them verbatim. See M.on_char / M.dot_repeat.
+-- replays them verbatim. A recording starts when a key arrives with the
+-- grammar idle in normal mode and ends when it is idle again (or, for a
+-- command that entered insert mode, on the Esc that leaves it). Whether it
+-- changed anything is read off the doc's undo position, so no command has to
+-- report it.
 M.last_change_keys = nil
 M.rec_active = false
 M.rec = ""
-M.rec_is_change = false
+M.rec_change_id = nil
 M.replaying = false
-
-local function mark_change()
-  if M.rec_active and not M.replaying then M.rec_is_change = true end
-end
 
 
 -- ---- per-DocView state -----------------------------------------------------
@@ -77,10 +71,7 @@ end
 -- extends DocView, so the metatable check keeps it modeless.
 local function vstate(dv)
   if getmetatable(dv) ~= DocView then return nil end
-  if not dv.vim then
-    dv.vim = { mode = "normal", count = "", op = nil, opcount = "",
-               await = nil, gpend = false, reg = nil, textobj = nil }
-  end
+  if not dv.vim then dv.vim = { mode = "normal" } end
   return dv.vim
 end
 M.state = vstate
@@ -93,8 +84,9 @@ function M.adapter(dv)
   return a
 end
 
--- Hand a key the user typed to a live q{reg} recording. Not while dot-repeat
--- replays its own keys: those were recorded once already, as the ".".
+-- Hand a key the grammar never sees (insert-mode text and editing keys,
+-- Ctrl-V) to a live q{reg} recording. Not while dot-repeat replays its own
+-- keys: those were recorded once already, as the ".".
 local function macro_record(dv, ev)
   if M.replaying or not rawget(dv, "_vimdoc") then return end
   ev.type = "key"
@@ -113,40 +105,34 @@ function DocView:is_text_input()
   return true
 end
 
-local function reset(v)
-  v.count, v.op, v.opcount, v.await, v.gpend = "", nil, "", nil, false
-  v.reg, v.textobj = nil, nil
-end
-
--- The effective repeat count: the product of a count typed before the operator
--- and one typed after it (vim's "2d3w" == 6). Defaults to 1.
-local function eff_count(v)
-  local a, b = tonumber(v.count), tonumber(v.opcount)
-  if not a and not b then return 1 end
-  return (a or 1) * (b or 1)
-end
-
-local function had_count(v)
-  return v.count ~= "" or v.opcount ~= ""
-end
-
 
 -- ---- registers -------------------------------------------------------------
 
-function M.set_register(text, linewise)
+-- `name` is the "{reg} the command named, nil for the unnamed register. An
+-- upper-case name appends to its lower-case register, as in vim. Every write
+-- also lands in the unnamed register and on the system clipboard, linewise
+-- yanks included, so Cmd-V elsewhere pastes what was last yanked; the
+-- linewise flag still governs how vim's p re-inserts it.
+function M.set_register(text, linewise, name)
   local rec = { text = text, linewise = linewise }
+  if name and name:match("^%u$") then
+    local key = name:lower()
+    local prev = M.registers[key]
+    if prev then rec = { text = prev.text .. text, linewise = prev.linewise or linewise } end
+    name = key
+  end
   M.register = rec
-  if M.active_reg then M.registers[M.active_reg] = rec end
-  -- Mirror to the system clipboard for linewise yanks too (yy/dd): skipping them
-  -- meant a whole-line yank never left the app, so Cmd-V elsewhere pasted a stale
-  -- charwise copy. The linewise flag still governs how *vim's* p re-inserts it.
-  pcall(system.set_clipboard, text)
+  if name and name:match("^%l$") then M.registers[name] = rec end
+  pcall(system.set_clipboard, rec.text)
 end
 
-local function register_text()
-  if M.active_reg and M.registers[M.active_reg] then
-    local r = M.registers[M.active_reg]
-    return r.text, r.linewise
+-- An unset named register is empty; the unnamed one falls back to the
+-- clipboard, so text copied in another app pastes with p.
+function M.get_register(name)
+  if name and name ~= '"' then
+    local r = M.registers[name:lower()]
+    if r then return r.text, r.linewise end
+    return "", false
   end
   if M.register.text ~= "" then return M.register.text, M.register.linewise end
   local ok, clip = pcall(system.get_clipboard)
@@ -154,684 +140,68 @@ local function register_text()
 end
 
 
--- ---- word motions (vim semantics, reusing translate primitives) ------------
+-- ---- modes -----------------------------------------------------------------
 
--- Character class for word motions. `big` collapses to a two-way space/word
--- split (the WORD motions W/B/E); otherwise punctuation is its own class.
-local function cls(doc, l, c, big)
-  local ch = doc:get_char(l, c)
-  if ch == "\n" or ch == "" then return "nl" end
-  if ch:find("%s") then return "space" end
-  if not big and config.non_word_chars:find(ch, nil, true) then return "punct" end
-  return "word"
-end
-
-local function offset(doc, l, c, dir)
-  local nl, nc = doc:position_offset(l, c, dir)
-  if nl == l and nc == c then return nil end
-  return nl, nc
-end
-
-local function at_end(doc, l, c)
-  local el, ec = translate.end_of_doc(doc)
-  return l >= el and c >= ec
-end
-
--- start of the next word (w / W)
-local function next_word(doc, line, col, big)
-  local l, c = line, col
-  local c0 = cls(doc, l, c, big)
-  if c0 ~= "space" and c0 ~= "nl" then
-    while not at_end(doc, l, c) do
-      local nl, nc = offset(doc, l, c, 1)
-      if not nl then break end
-      l, c = nl, nc
-      if cls(doc, l, c, big) ~= c0 then break end
-    end
-  else
-    local nl, nc = offset(doc, l, c, 1)
-    if nl then l, c = nl, nc end
-  end
-  while not at_end(doc, l, c) do
-    local k = cls(doc, l, c, big)
-    if k ~= "space" and k ~= "nl" then break end
-    local nl, nc = offset(doc, l, c, 1)
-    if not nl then break end
-    l, c = nl, nc
-  end
-  return l, c
-end
-
--- end of the next word (e / E), inclusive of the last character
-local function next_word_end(doc, line, col, big)
-  local l, c = line, col
-  local nl, nc = offset(doc, l, c, 1)
-  if not nl then return l, c end
-  l, c = nl, nc
-  while not at_end(doc, l, c) do
-    local k = cls(doc, l, c, big)
-    if k ~= "space" and k ~= "nl" then break end
-    nl, nc = offset(doc, l, c, 1)
-    if not nl then return l, c end
-    l, c = nl, nc
-  end
-  local c0 = cls(doc, l, c, big)
-  while true do
-    nl, nc = offset(doc, l, c, 1)
-    if not nl or cls(doc, nl, nc, big) ~= c0 then break end
-    l, c = nl, nc
-  end
-  return l, c
-end
-
--- start of the previous word (b / B)
-local function prev_word(doc, line, col, big)
-  local l, c = line, col
-  local nl, nc = offset(doc, l, c, -1)
-  if not nl then return l, c end
-  l, c = nl, nc
-  while l > 1 or c > 1 do
-    local k = cls(doc, l, c, big)
-    if k ~= "space" and k ~= "nl" then break end
-    nl, nc = offset(doc, l, c, -1)
-    if not nl then return l, c end
-    l, c = nl, nc
-  end
-  local c0 = cls(doc, l, c, big)
-  while true do
-    nl, nc = offset(doc, l, c, -1)
-    if not nl or cls(doc, nl, nc, big) ~= c0 then break end
-    l, c = nl, nc
-  end
-  return l, c
-end
-
-local function first_nonblank(doc, line)
-  return line, (doc.lines[line]:find("%S")) or 1
-end
-
-
--- ---- f / F / t / T ---------------------------------------------------------
-
-local function find_char_motion(dv, l, c, typ, ch, count)
-  local s = dv.doc.lines[l]
-  count = count or 1
-  if typ == "f" or typ == "t" then
-    local i = c
-    for _ = 1, count do
-      i = s:find(ch, i + 1, true)
-      if not i then return nil end
-    end
-    if typ == "t" then i = i - 1; if i <= c then return nil end end
-    return l, i, "inc"
-  else
-    local i = c
-    for _ = 1, count do
-      local prev, j = nil, 1
-      while true do
-        local k = s:find(ch, j, true)
-        if not k or k >= i then break end
-        prev, j = k, k + 1
-      end
-      if not prev then return nil end
-      i = prev
-    end
-    if typ == "T" then i = i + 1; if i >= c then return nil end end
-    return l, i, "exc"
-  end
-end
-
--- % -- jump to the bracket matching the first one at or after the caret.
-local OPENERS = { ["("] = ")", ["["] = "]", ["{"] = "}" }
-local CLOSERS = { [")"] = "(", ["]"] = "[", ["}"] = "{" }
-
-local function match_bracket(doc, l, c)
-  local s = doc.lines[l]
-  local i, open, close, dir = c, nil, nil, nil
-  while i <= #s do
-    local ch = s:sub(i, i)
-    if OPENERS[ch] then open, close, dir = ch, OPENERS[ch], 1; break end
-    if CLOSERS[ch] then open, close, dir = ch, CLOSERS[ch], -1; break end
-    i = i + 1
-  end
-  if not open then return nil end
-  local depth, ll, cc = 0, l, i
-  while true do
-    local ch = doc:get_char(ll, cc)
-    if ch == open then depth = depth + 1
-    elseif ch == close then
-      depth = depth - 1
-      if depth == 0 then return ll, cc, "inc" end
-    end
-    local nl, nc = offset(doc, ll, cc, dir)
-    if not nl then return nil end
-    ll, cc = nl, nc
-  end
-end
-
-
--- ---- motion table ----------------------------------------------------------
-
--- Returns target line, col, and kind ("exc"|"inc"|"line"), or nil if the
--- motion cannot move. `count` is already the effective repeat count.
-function M.motion(dv, name, count, arg, l, c, hadcount)
-  local doc = dv.doc
-  local function repeat_fn(fn)
-    local nl, nc = l, c
-    for _ = 1, count do nl, nc = fn(doc, nl, nc, dv) end
-    return nl, nc
-  end
-  local function repeat_word(fn, big)
-    local nl, nc = l, c
-    for _ = 1, count do nl, nc = fn(doc, nl, nc, big) end
-    return nl, nc
-  end
-
-  if name == "h" then local nl, nc = repeat_fn(translate.previous_char); return nl, nc, "exc"
-  elseif name == "l" then local nl, nc = repeat_fn(translate.next_char); return nl, nc, "exc"
-  elseif name == "j" then local nl, nc = repeat_fn(DocView.translate.next_line); return nl, nc, "line"
-  elseif name == "k" then local nl, nc = repeat_fn(DocView.translate.previous_line); return nl, nc, "line"
-  elseif name == "w" then local nl, nc = repeat_word(next_word, false); return nl, nc, "exc"
-  elseif name == "W" then local nl, nc = repeat_word(next_word, true); return nl, nc, "exc"
-  elseif name == "b" then local nl, nc = repeat_word(prev_word, false); return nl, nc, "exc"
-  elseif name == "B" then local nl, nc = repeat_word(prev_word, true); return nl, nc, "exc"
-  elseif name == "e" then local nl, nc = repeat_word(next_word_end, false); return nl, nc, "inc"
-  elseif name == "E" then local nl, nc = repeat_word(next_word_end, true); return nl, nc, "inc"
-  elseif name == "0" then return l, 1, "exc"
-  elseif name == "^" then local nl, nc = first_nonblank(doc, l); return nl, nc, "exc"
-  elseif name == "$" then return math.min(l + count - 1, #doc.lines), math.huge, "inc"
-  elseif name == "{" then local nl, nc = repeat_fn(translate.previous_block_start); return nl, nc, "exc"
-  elseif name == "}" then local nl, nc = repeat_fn(translate.next_block_end); return nl, nc, "exc"
-  elseif name == "gg" then return (hadcount and math.min(count, #doc.lines) or 1), 1, "line"
-  elseif name == "G" then return (hadcount and math.min(count, #doc.lines) or #doc.lines), 1, "line"
-  elseif name == "%" then return match_bracket(doc, l, c)
-  elseif name == "f" or name == "F" or name == "t" or name == "T" then
-    return find_char_motion(dv, l, c, name, arg, count)
-  elseif name == ";" then
-    if not M.last_find then return nil end
-    return find_char_motion(dv, l, c, M.last_find.type, M.last_find.char, count)
-  elseif name == "," then
-    if not M.last_find then return nil end
-    local flip = { f = "F", F = "f", t = "T", T = "t" }
-    return find_char_motion(dv, l, c, flip[M.last_find.type], M.last_find.char, count)
-  end
-  return nil
-end
-
-local MOTIONS = {
-  h = true, l = true, j = true, k = true, w = true, W = true, b = true, B = true,
-  e = true, E = true, ["0"] = true, ["^"] = true, ["$"] = true, ["{"] = true,
-  ["}"] = true, G = true, [";"] = true, [","] = true, ["%"] = true,
-  f = true, F = true, t = true, T = true,
-}
-
-
--- ---- operators -------------------------------------------------------------
-
-local function remove_lines(doc, minl, maxl)
-  minl, maxl = math.max(1, minl), math.min(#doc.lines, maxl)
-  if maxl < #doc.lines then
-    doc:remove(minl, 1, maxl + 1, 1)
-  else
-    local sl = minl > 1 and minl - 1 or 1
-    local sc = minl > 1 and math.huge or 1
-    doc:remove(sl, sc, maxl, math.huge)
-  end
-end
-
-local function linewise_text(doc, minl, maxl)
-  local t = {}
-  for i = math.max(1, minl), math.min(#doc.lines, maxl) do t[#t + 1] = doc.lines[i] end
-  local s = table.concat(t)
-  if s:sub(-1) ~= "\n" then s = s .. "\n" end -- last line has no trailing \n
-  return s
-end
-
-function M.enter_insert(dv)
-  local v = vstate(dv)
-  v.mode = "insert"
-  reset(v)
-  v.mode = "insert"
-  dv.blink_timer = 0
-  mark_change()
-end
-
-function M.to_normal(dv)
-  local v = vstate(dv)
-  v.mode = "normal"
-  v.block = nil
-  reset(v)
-  command.perform("doc:select-none")
-end
-
-local function linewise_op(dv, op, minl, maxl)
-  local doc = dv.doc
-  minl, maxl = math.max(1, minl), math.min(#doc.lines, maxl)
-  local text = linewise_text(doc, minl, maxl)
-  if op == "y" then
-    M.set_register(text, true)
-    doc:set_selection(minl, (doc.lines[minl]:find("%S")) or 1)
-    return
-  end
-  M.set_register(text, true)
-  mark_change()
-  local indent = doc.lines[minl]:match("^[\t ]*") or ""
-  remove_lines(doc, minl, maxl)
-  if op == "d" then
-    local nl = math.min(minl, #doc.lines)
-    doc:set_selection(nl, (doc.lines[nl]:find("%S")) or 1)
-  elseif op == "c" then
-    local n = #doc.lines
-    if minl > n then
-      doc:insert(n, math.huge, "\n" .. indent)
-      doc:set_selection(n + 1, #indent + 1)
-    else
-      doc:insert(minl, 1, indent .. "\n")
-      doc:set_selection(minl, #indent + 1)
-    end
-    M.enter_insert(dv)
-  end
-end
-
-local function indent_range(dv, op, l1, l2)
-  mark_change()
-  local doc = dv.doc
-  local minl, maxl = math.min(l1, l2), math.max(l1, l2)
-  doc:set_selection(minl, 1, maxl, math.huge)
-  command.perform(op == ">" and "doc:indent" or "doc:unindent")
-  doc:set_selection(minl, (doc.lines[minl]:find("%S")) or 1)
-end
-
--- Apply `op` over the range from the caret (l1,c1) to the motion target
--- (l2,c2) classified by `kind`. Bridges vim's inclusive/linewise ranges onto
--- the engine's exclusive-end remove/get_text.
-function M.do_operator(dv, op, l1, c1, l2, c2, kind, v)
-  local doc = dv.doc
-  if op == ">" or op == "<" then return indent_range(dv, op, l1, l2) end
-
-  local a_first = (l1 < l2) or (l1 == l2 and c1 <= c2)
-  local minl, minc, maxl, maxc
-  if a_first then minl, minc, maxl, maxc = l1, c1, l2, c2
-  else minl, minc, maxl, maxc = l2, c2, l1, c1 end
-
-  if kind == "line" then return linewise_op(dv, op, minl, maxl) end
-
-  -- Forward inclusive motion: extend the far end one char to cover the target.
-  -- But NEVER cross the line boundary: `$` returns maxc = math.huge, and stepping
-  -- one char past end-of-line lands on the next line, so d$/c$/D/C would delete
-  -- the newline and join the lines. Clamp to the end of the line's content.
-  if kind == "inc" and a_first then
-    local nl, nc = translate.next_char(doc, maxl, maxc)
-    if nl == maxl then
-      maxl, maxc = nl, nc
-    else
-      local line = doc.lines[maxl] or ""
-      maxc = #line - (line:sub(-1) == "\n" and 1 or 0) + 1
-    end
-  end
-
-  local text = doc:get_text(minl, minc, maxl, maxc)
-  if op == "y" then
-    M.set_register(text, false)
-    doc:set_selection(minl, minc)
-  elseif op == "d" then
-    mark_change()
-    M.set_register(text, false)
-    doc:remove(minl, minc, maxl, maxc)
-    doc:set_selection(minl, minc)
-  elseif op == "c" then
-    M.set_register(text, false)
-    doc:remove(minl, minc, maxl, maxc)
-    doc:set_selection(minl, minc)
-    M.enter_insert(dv)
-  end
-end
-
--- doubled operator (dd/cc/yy/>>/<<): whole lines from the caret.
-local function linewise_operator(dv, op, count)
-  local doc = dv.doc
-  local l = doc:get_selection()
-  local l2 = math.min(l + count - 1, #doc.lines)
-  if op == ">" or op == "<" then indent_range(dv, op, l, l2)
-  else linewise_op(dv, op, l, l2) end
-end
-
--- Run an operator against a named motion (used by D, C, etc.).
-local function op_motion(dv, op, name, count, arg)
-  local doc = dv.doc
-  local l, c = doc:get_selection()
-  local tl, tc, kind = M.motion(dv, name, count, arg, l, c, true)
-  if tl then M.do_operator(dv, op, l, c, tl, tc, kind, dv.vim) end
-end
-
-
--- ---- text objects ----------------------------------------------------------
-
-local PAIRS = {
-  ["("] = { "(", ")" }, [")"] = { "(", ")" }, b = { "(", ")" },
-  ["{"] = { "{", "}" }, ["}"] = { "{", "}" }, B = { "{", "}" },
-  ["["] = { "[", "]" }, ["]"] = { "[", "]" },
-}
-local QUOTES = { ['"'] = true, ["'"] = true, ["`"] = true }
-
-local function scan_back_open(doc, l, c, open, close)
-  local ll, cc, depth = l, c, 0
-  while true do
-    local ch = doc:get_char(ll, cc)
-    if ch == close and not (ll == l and cc == c) then depth = depth + 1
-    elseif ch == open then
-      if depth == 0 then return ll, cc end
-      depth = depth - 1
-    end
-    local nl, nc = offset(doc, ll, cc, -1)
-    if not nl then return nil end
-    ll, cc = nl, nc
-  end
-end
-
-local function scan_fwd_close(doc, l, c, open, close)
-  local ll, cc, depth = l, c, 0
-  while true do
-    local ch = doc:get_char(ll, cc)
-    if ch == open and not (ll == l and cc == c) then depth = depth + 1
-    elseif ch == close then
-      if depth == 0 then return ll, cc end
-      depth = depth - 1
-    end
-    local nl, nc = offset(doc, ll, cc, 1)
-    if not nl then return nil end
-    ll, cc = nl, nc
-  end
-end
-
-local function is_word_char(ch)
-  return ch ~= "" and ch ~= "\n" and not config.non_word_chars:find(ch, nil, true)
-end
-
--- Returns an INCLUSIVE range l1,c1,l2,c2 and a linewise flag for the text
--- object `obj` under (l,c). `ia` is "i" (inner) or "a" (around). nil if empty.
-function M.text_object(dv, ia, obj, l, c)
-  local doc = dv.doc
-  local s = doc.lines[l]
-
-  if obj == "w" or obj == "W" then
-    local big = obj == "W"
-    local member = big
-      and function(ch) return ch ~= "" and ch ~= "\n" and not ch:find("%s") end
-      or is_word_char
-    local a, b = c, c
-    if member(s:sub(c, c)) then
-      while a > 1 and member(s:sub(a - 1, a - 1)) do a = a - 1 end
-      while b < #s and member(s:sub(b + 1, b + 1)) do b = b + 1 end
-    end
-    if ia == "a" then
-      local e = b
-      while e < #s and s:sub(e + 1, e + 1):find("[ \t]") do e = e + 1 end
-      if e > b then b = e
-      else while a > 1 and s:sub(a - 1, a - 1):find("[ \t]") do a = a - 1 end end
-    end
-    return l, a, l, b, false
-
-  elseif PAIRS[obj] then
-    local open, close = PAIRS[obj][1], PAIRS[obj][2]
-    local ol, oc = scan_back_open(doc, l, c, open, close)
-    if not ol then return nil end
-    local cl, cc = scan_fwd_close(doc, l, c, open, close)
-    if not cl then return nil end
-    if ia == "a" then return ol, oc, cl, cc, false end
-    local il, ic = translate.next_char(doc, ol, oc)
-    local jl, jc = translate.previous_char(doc, cl, cc)
-    -- empty pair "()" -> nothing inside
-    if il > jl or (il == jl and ic > jc) then return nil end
-    return il, ic, jl, jc, false
-
-  elseif QUOTES[obj] then
-    local positions = {}
-    for i = 1, #s do if s:sub(i, i) == obj then positions[#positions + 1] = i end end
-    for i = 1, #positions - 1, 2 do
-      local a, b = positions[i], positions[i + 1]
-      if c <= b then
-        if ia == "a" then return l, a, l, b, false end
-        if b - 1 < a + 1 then return nil end
-        return l, a + 1, l, b - 1, false
-      end
-    end
-    return nil
-
-  elseif obj == "p" then
-    local function blank(i) return doc.lines[i]:find("^%s*$") ~= nil end
-    local a, b = l, l
-    local on_blank = blank(l)
-    while a > 1 and blank(a - 1) == on_blank do a = a - 1 end
-    while b < #doc.lines and blank(b + 1) == on_blank do b = b + 1 end
-    if ia == "a" and not on_blank then
-      while b < #doc.lines and blank(b + 1) do b = b + 1 end
-    end
-    return a, 1, b, 1, true
-  end
-  return nil
-end
-
-
--- ---- normal-mode actions ---------------------------------------------------
-
-local function delete_chars(dv, count)
-  mark_change()
-  local doc = dv.doc
-  local l, c = doc:get_selection()
-  local nl, nc = l, c
-  for _ = 1, count do
-    local ch = doc:get_char(nl, nc)
-    if ch == "\n" or ch == "" then break end
-    nl, nc = translate.next_char(doc, nl, nc)
-  end
-  if nl ~= l or nc ~= c then
-    M.set_register(doc:get_text(l, c, nl, nc), false)
-    doc:remove(l, c, nl, nc)
-    doc:set_selection(l, c)
-  end
-end
-
-local function replace_char(dv, ch, count)
-  mark_change()
-  local doc = dv.doc
-  local l, c = doc:get_selection()
-  local nl, nc = l, c
-  for _ = 1, count do
-    local cur = doc:get_char(nl, nc)
-    if cur == "\n" or cur == "" then return end
-    nl, nc = translate.next_char(doc, nl, nc)
-  end
-  doc:remove(l, c, nl, nc)
-  doc:insert(l, c, string.rep(ch, count))
-  local el, ec = doc:position_offset(l, c, count)
-  el, ec = translate.previous_char(doc, el, ec)
-  doc:set_selection(el, ec)
-end
-
-function M.paste(dv, after, count)
-  local doc = dv.doc
-  local text, linewise = register_text()
-  if text == "" then return end
-  -- `3p` pastes the register three times (vim). Repeating the register text is
-  -- the whole of it: for linewise text each copy already carries its newline, so
-  -- three copies are three lines; charwise, three copies sit end to end.
-  if count and count > 1 then text = text:rep(count) end
-  mark_change()
-  if linewise then
-    local l = doc:get_selection()
-    if after then
-      if l < #doc.lines then
-        doc:insert(l + 1, 1, text)
-        doc:set_selection(l + 1, (doc.lines[l + 1]:find("%S")) or 1)
-      else
-        doc:insert(l, math.huge, "\n" .. text:gsub("\n$", ""))
-        doc:set_selection(l + 1, (doc.lines[l + 1]:find("%S")) or 1)
-      end
-    else
-      doc:insert(l, 1, text)
-      doc:set_selection(l, (doc.lines[l]:find("%S")) or 1)
-    end
-  else
-    local l, c = doc:get_selection()
-    local il, ic = l, c
-    if after then
-      local ch = doc:get_char(l, c)
-      if ch ~= "\n" and ch ~= "" then il, ic = translate.next_char(doc, l, c) end
-    end
-    doc:insert(il, ic, text)
-    local el, ec = doc:position_offset(il, ic, #text)
-    el, ec = translate.previous_char(doc, el, ec)
-    doc:set_selection(el, ec)
-  end
-end
-
-local function enter_insert_at(dv, where)
-  local doc = dv.doc
-  local l, c = doc:get_selection()
-  if where == "a" then
-    local ch = doc:get_char(l, c)
-    if ch ~= "\n" and ch ~= "" then doc:set_selection(translate.next_char(doc, l, c)) end
-  elseif where == "I" then
-    doc:set_selection(first_nonblank(doc, l))
-  elseif where == "A" then
-    doc:set_selection(l, math.huge)
-  elseif where == "o" then
-    local indent = doc.lines[l]:match("^[\t ]*") or ""
-    doc:insert(l, math.huge, "\n" .. indent)
-    doc:set_selection(l + 1, #indent + 1)
-  elseif where == "O" then
-    local indent = doc.lines[l]:match("^[\t ]*") or ""
-    doc:insert(l, 1, indent .. "\n")
-    doc:set_selection(l, #indent + 1)
-  end
-  M.enter_insert(dv)
-end
-
--- Single-key normal-mode commands that are not motions or operators.
-local function do_action(dv, ch, v)
-  local count = eff_count(v)
-  if ch == "i" then M.enter_insert(dv)
-  elseif ch == "a" then enter_insert_at(dv, "a")
-  elseif ch == "I" then enter_insert_at(dv, "I")
-  elseif ch == "A" then enter_insert_at(dv, "A")
-  elseif ch == "o" then enter_insert_at(dv, "o")
-  elseif ch == "O" then enter_insert_at(dv, "O")
-  elseif ch == "x" then delete_chars(dv, count)
-  elseif ch == "D" then op_motion(dv, "d", "$", 1)
-  elseif ch == "C" then op_motion(dv, "c", "$", 1)
-  elseif ch == "s" then delete_chars(dv, count); M.enter_insert(dv)
-  elseif ch == "r" then v.await = "r"; return -- keep pending for the argument
-  elseif ch == "p" then M.paste(dv, true, count)
-  elseif ch == "P" then M.paste(dv, false, count)
-  elseif ch == "u" then for _ = 1, count do command.perform("doc:undo") end
-  elseif ch == "v" then M.start_visual(dv, "visual")
-  elseif ch == "V" then M.start_visual(dv, "vline")
-  elseif ch == ":" then M.ex_prompt(dv)
-  elseif ch == "/" then M.search_prompt(dv, false)
-  elseif ch == "?" then M.search_prompt(dv, true)
-  elseif ch == "n" then for _ = 1, count do M.search_next(dv, false) end
-  elseif ch == "N" then for _ = 1, count do M.search_next(dv, true) end
-  elseif ch == "*" then M.search_word(dv, false)
-  elseif ch == "#" then M.search_word(dv, true)
-  elseif ch == "." then M.dot_repeat(dv)
-  end
-  reset(v)
-end
-
--- Open the ':' command line (falls back to nothing when there is no command
--- view, e.g. under a headless test harness).
-function M.ex_prompt(dv)
-  if not core.command_view then return end
-  core.command_view:enter("", function(text) M.run_ex(dv, text) end)
-end
-
-function M.search_prompt(dv, reverse)
-  if not core.command_view then return end
-  core.command_view:enter(reverse and "?" or "/", function(text)
-    if text and text ~= "" then M.do_search(dv, text, reverse) end
-  end)
-end
-
-
--- ---- visual mode -----------------------------------------------------------
-
-function M.start_visual(dv, mode)
-  local v = vstate(dv)
-  v.mode = mode
-  local l, c = dv.doc:get_selection()
-  dv.doc:set_selection(l, c, l, c)
-end
-
--- Returns true if the key was an action that concluded visual mode (or toggled
--- it); false lets the key fall through to a selection-extending motion.
-local function visual_action(dv, ch)
-  local doc = dv.doc
-  local v = dv.vim
-  local linewise = v.mode == "vline"
-
-  if ch == "v" then
-    if linewise then v.mode = "visual" else M.to_normal(dv) end
-    return true
-  elseif ch == "V" then
-    if not linewise then v.mode = "vline" else M.to_normal(dv) end
-    return true
-  elseif ch == "o" then
-    local al, ac, bl, bc = doc:get_selection()
-    doc:set_selection(bl, bc, al, ac)
-    return true
-  end
-
-  local opmap = { d = "d", x = "d", c = "c", s = "c", y = "y", [">"] = ">", ["<"] = "<" }
-  local op = opmap[ch]
-  if op then
-    local l1, c1, l2, c2 = doc:get_selection(true)
-    M.do_operator(dv, op, l1, c1, l2, c2, linewise and "line" or "inc", v)
-    if op ~= "c" then M.to_normal(dv) else reset(v) end
-    return true
-  end
-  if ch == "~" then
-    local l1, c1, l2, c2 = doc:get_selection(true)
-    doc:set_selection(l1, c1)
-    local n = 0
-    -- toggle across the (inclusive) selection on the same line span
-    local ll, cc = l1, c1
-    while (ll < l2) or (ll == l2 and cc <= c2) do
-      local cur = doc:get_char(ll, cc)
-      if cur ~= "\n" and cur ~= "" then
-        local sw = cur:match("%l") and cur:upper() or cur:match("%u") and cur:lower() or cur
-        local nl, nc = translate.next_char(doc, ll, cc)
-        doc:remove(ll, cc, nl, nc); doc:insert(ll, cc, sw)
-      end
-      local nl, nc = translate.next_char(doc, ll, cc)
-      if nl == ll and nc == cc then break end
-      ll, cc = nl, nc
-      n = n + 1
-      if n > 100000 then break end
-    end
-    M.to_normal(dv)
-    return true
-  end
-  if ch == "p" then
-    local l1, c1, l2, c2 = doc:get_selection(true)
-    local ml, mc = translate.next_char(doc, l2, c2)
-    doc:remove(l1, c1, ml, mc)
-    doc:set_selection(l1, c1)
-    M.paste(dv, false)
-    M.to_normal(dv)
-    return true
-  end
-  return false
-end
-
-
--- ---- visual-block mode (Ctrl-V) --------------------------------------------
-
--- Column range of a line, excluding the trailing newline.
 local function line_last_col(doc, i)
   local s = doc.lines[i]
   return #s - (s:sub(-1) == "\n" and 1 or 0)
 end
+
+local fan_to_cursors -- forward: multi-cursor, below
+
+-- Leaving insert mode: replicate a block insert down the block, step the
+-- caret back onto the last typed character (vim), and close a dot-repeat
+-- recording -- the insert session ended, so the command that entered it,
+-- the typed text and this Esc are the repeatable change.
+local function leave_insert(dv)
+  local v = dv.vim
+  local binsert = v.binsert
+  v.binsert = nil
+  local doc = dv.doc
+  if binsert and binsert.text ~= "" then
+    for i = binsert.minl + 1, binsert.maxl do
+      if binsert.col <= line_last_col(doc, i) + 1 then
+        doc:insert(i, binsert.col, binsert.text)
+      end
+    end
+  end
+  local l, c = doc:get_selection()
+  if c > 1 then doc:set_selection(translate.previous_char(doc, l, c)) end
+  if not M.replaying and M.rec_active then
+    M.rec = M.rec .. "\27"
+    M.last_change_keys = M.rec
+    M.rec_active = false
+    if M.mc_snapshot then fan_to_cursors(dv) end
+  end
+end
+
+-- The adapter reports every mode change here, whoever made it (the grammar's
+-- i / c / Esc, this file's Ctrl-V).
+function M.mode_changed(dv, old, new)
+  local v = dv.vim
+  if new ~= "vblock" then v.block = nil end
+  if new == "insert" and old ~= "insert" then dv.blink_timer = 0 end
+  if old == "insert" and new ~= "insert" then leave_insert(dv) end
+end
+
+function M.enter_insert(dv)
+  vstate(dv)
+  M.adapter(dv):set_mode("insert")
+end
+
+function M.to_normal(dv)
+  vstate(dv)
+  local a = M.adapter(dv)
+  shared.reset(a)
+  if a._vs then a._vs.anchor = nil end
+  a:set_mode("normal")
+  a:clear_selection()
+end
+
+
+-- ---- visual-block mode (Ctrl-V) --------------------------------------------
+-- Block corners are Doc (byte) columns: al/ac the anchor, cl/cc the caret,
+-- which the adapter moves when the grammar runs a motion in this mode.
 
 local function block_bounds(v)
   local b = v.block
@@ -842,10 +212,17 @@ M.block_bounds = block_bounds
 
 function M.start_vblock(dv)
   local v = vstate(dv)
+  local a = M.adapter(dv)
+  shared.reset(a)
   local l, c = dv.doc:get_selection()
-  v.mode = "vblock"
+  a:set_mode("vblock")
   v.block = { al = l, ac = c, cl = l, cc = c }
   dv.doc:set_selection(l, c)
+end
+
+local function toggle_vblock(dv)
+  local v = vstate(dv)
+  if v.mode == "vblock" then M.to_normal(dv) else M.start_vblock(dv) end
 end
 
 -- Enter insert at `col` on the top line of a block; the typed text is
@@ -861,37 +238,40 @@ local function block_operate(dv, op)
   local v = dv.vim
   local doc = dv.doc
   local minl, maxl, minc, maxc = block_bounds(v)
+  local a = M.adapter(dv)
+  local reg = a._vs and a._vs.reg
 
   if op == "y" then
     local parts = {}
     for i = minl, maxl do
       local last = line_last_col(doc, i)
-      local a, b = math.min(minc, last + 1), math.min(maxc, last)
-      parts[#parts + 1] = (b >= a) and doc.lines[i]:sub(a, b) or ""
+      local s, e = math.min(minc, last + 1), math.min(maxc, last)
+      parts[#parts + 1] = (e >= s) and doc.lines[i]:sub(s, e) or ""
     end
-    M.set_register(table.concat(parts, "\n"), false)
+    M.set_register(table.concat(parts, "\n"), false, reg)
     doc:set_selection(minl, minc)
     M.to_normal(dv)
     return
   end
 
-  mark_change()
+  a:begin_undo()
   for i = maxl, minl, -1 do
     local last = line_last_col(doc, i)
-    local a, b = math.min(minc, last + 1), math.min(maxc + 1, last + 1)
-    if b > a then doc:remove(i, a, i, b) end
+    local s, e = math.min(minc, last + 1), math.min(maxc + 1, last + 1)
+    if e > s then doc:remove(i, s, i, e) end
   end
+  a:end_undo()
   doc:set_selection(minl, minc)
   if op == "c" then
-    v.mode = "normal"; v.block = nil
     M.begin_block_insert(dv, minl, maxl, minc)
   else
     M.to_normal(dv)
   end
 end
 
--- Handle a key while in visual-block mode. Returns true if consumed; false
--- lets the key fall through to a motion that moves the block's caret corner.
+-- A key in visual-block mode, offered before the shared grammar sees it
+-- (a:block_key). Returns true if consumed; false lets the grammar run it,
+-- which for a motion moves the block's caret corner.
 function M.block_action(dv, ch)
   local v = dv.vim
   if ch == "v" or ch == "V" then M.to_normal(dv); return true end
@@ -906,13 +286,11 @@ function M.block_action(dv, ch)
   if ch == "c" or ch == "s" then block_operate(dv, "c"); return true end
   if ch == "I" then
     local minl, maxl, minc = block_bounds(v)
-    v.mode = "normal"; v.block = nil
     M.begin_block_insert(dv, minl, maxl, minc)
     return true
   end
   if ch == "A" then
     local minl, maxl, _, maxc = block_bounds(v)
-    v.mode = "normal"; v.block = nil
     M.begin_block_insert(dv, minl, maxl, maxc + 1)
     return true
   end
@@ -1001,7 +379,9 @@ function M.add_cursor_all(dv, word)
   return #cursors
 end
 
--- Replay M.last_change_keys once at the current primary caret.
+-- Replay M.last_change_keys once at the current primary caret, each key the
+-- way the real input path routes it: escape leaves insert, typed text lands
+-- in insert, everything else drives the grammar.
 local function replay_change(dv)
   local seq = M.last_change_keys
   if not seq then return end
@@ -1014,7 +394,7 @@ local function replay_change(dv)
 end
 
 -- After a change committed at M.mc_active, apply it at the other cursors.
-local function fan_to_cursors(dv)
+fan_to_cursors = function(dv)
   local snap = M.mc_snapshot
   M.mc_snapshot = nil
   if not snap or not M.mc_active then return end
@@ -1049,146 +429,27 @@ end
 M.fan_to_cursors = fan_to_cursors
 
 
--- ---- the grammar dispatcher ------------------------------------------------
+-- ---- input: every key goes to the shared grammar ---------------------------
 
--- Apply the pending operator / visual selection to an explicit text-object
--- range (inclusive endpoints), computed by M.text_object.
-local function apply_object(dv, v, ia, obj)
-  local l, c = dv.doc:get_selection()
-  local l1, c1, l2, c2, linewise = M.text_object(dv, ia, obj, l, c)
-  if not l1 then reset(v); return end
-  M.active_reg = v.reg
-  if v.op then
-    M.do_operator(dv, v.op, l1, c1, l2, c2, linewise and "line" or "inc", v)
-  elseif v.mode == "visual" or v.mode == "vline" then
-    dv.doc:set_selection(l2, c2, l1, c1)
-  end
-  reset(v)
-end
+-- Keys that never start a repeatable change: "." itself, undo, and the macro
+-- keys (a macro is replayed with @, not with ".").
+local NO_REPEAT = { ["."] = true, u = true, q = true, ["@"] = true }
 
--- The state machine proper. Mutates the doc / vim state; returns nothing.
-local function dispatch(dv, ch, v)
-  M.active_reg = v.reg
-
-  -- awaiting a single-character argument (r, f/F/t/T, register, text object)
-  if v.await then
-    local a = v.await
-    if a == "reg" then
-      v.reg = ch; v.await = nil; return
-    elseif a == "object" then
-      apply_object(dv, v, v.textobj, ch); return
-    elseif a == "r" then
-      replace_char(dv, ch, eff_count(v)); reset(v); return
-    elseif a == "f" or a == "F" or a == "t" or a == "T" then
-      M.last_find = { type = a, char = ch }
-      local count = eff_count(v)
-      local l, c = dv.doc:get_selection()
-      local tl, tc, kind = find_char_motion(dv, l, c, a, ch, count)
-      v.await = nil
-      if tl then
-        if v.op then M.do_operator(dv, v.op, l, c, tl, tc, kind, v)
-        elseif v.mode == "visual" or v.mode == "vline" then
-          local _, _, bl, bc = dv.doc:get_selection()
-          dv.doc:set_selection(tl, tc, bl, bc)
-        else dv.doc:set_selection(tl, tc) end
-      end
-      reset(v); return
-    end
-    reset(v); return
-  end
-
-  -- second key of a g-command
-  if v.gpend then
-    v.gpend = false
-    if ch == "g" then return M.dispatch_motion(dv, "gg") end
-    reset(v); return
-  end
-
-  if ch == " " then ch = "l" end -- space is "move right" in normal mode
-
-  -- register select: "a ... use register a for the next yank/delete/paste
-  if ch == '"' then v.await = "reg"; return end
-
-  -- visual mode: an action ends the mode; anything else extends the selection
-  if v.mode == "vblock" then
-    if M.block_action(dv, ch) then return end
-  elseif v.mode == "visual" or v.mode == "vline" then
-    if visual_action(dv, ch) then return end
-  end
-
-  -- counts (but a leading "0" is the start-of-line motion)
-  if ch:match("%d") then
-    local buffering = v.op and v.opcount ~= "" or (not v.op and v.count ~= "")
-    if not (ch == "0" and not buffering) then
-      if v.op then v.opcount = v.opcount .. ch else v.count = v.count .. ch end
-      return
-    end
-  end
-
-  -- operators
-  if ch == "d" or ch == "c" or ch == "y" or ch == ">" or ch == "<" then
-    if v.op == ch then linewise_operator(dv, ch, eff_count(v)); reset(v); return end
-    if v.op then reset(v); return end
-    v.op = ch; return
-  end
-
-  -- text object (i/a) after an operator or in visual mode
-  if (v.op or v.mode == "visual" or v.mode == "vline") and (ch == "i" or ch == "a") then
-    v.await = "object"; v.textobj = ch; return
-  end
-
-  if ch == "g" then v.gpend = true; return end
-
-  -- motions
-  if MOTIONS[ch] then
-    if ch == "f" or ch == "F" or ch == "t" or ch == "T" then v.await = ch; return end
-    return M.dispatch_motion(dv, ch)
-  end
-
-  -- an operator was pending but the key isn't a motion: cancel it
-  if v.op then reset(v); return end
-
-  do_action(dv, ch, v)
-end
-
--- Whether the machine is at rest in normal mode (used to bound dot-repeat
--- recording: a change is one command from idle back to idle).
-local function idle_normal(v)
-  return v.mode == "normal" and not v.op and not v.await and not v.gpend
-     and v.count == "" and not v.reg
+local function grammar_idle(dv)
+  return dv.vim.mode == "normal" and not shared.pending(M.adapter(dv))
 end
 
 -- Fed one input character at a time from DocView:on_text_input while in a
--- non-insert mode. Wraps `dispatch` with dot-repeat keystroke recording.
--- Keys the shared grammar owns, at the start of a normal-mode command.
-local SHARED_KEYS = { q = true, ["@"] = true, m = true, ["'"] = true, ["`"] = true }
-local SHARED_AWAIT = { q = true, ["@"] = true, m = true, ["'"] = true, ["`"] = true }
--- Normal-mode commands the shared grammar runs for the editor, as for every
--- other surface. Dot-repeat and named registers stay here and wrap them.
-local SHARED_CMDS = { X = true, Y = true, S = true, ["~"] = true, J = true }
-
+-- non-insert mode. The shared grammar dispatches it (and records it into a
+-- live macro); this wraps that with the dot-repeat recording.
 function M.on_char(dv, ch)
   local v = vstate(dv)
   if not v then return end
-
   local a = M.adapter(dv)
-  local spend = a._vs and a._vs.await
-  if SHARED_AWAIT[spend] or (SHARED_KEYS[ch] and v.mode == "normal" and not v.op
-      and not v.await and not v.gpend and not v.reg) then
-    -- A count typed before @ belongs to the replay (3@a).
-    if ch == "@" and not spend and v.count ~= "" then
-      a._vs = a._vs or {}
-      a._vs.count = tonumber(v.count)
-    end
-    reset(v)
-    shared.key(a, { type = "key", key = "char", char = ch }) -- records it too
-    return
-  end
-  macro_record(dv, { key = "char", char = ch })
-
   if not M.replaying then
-    if not M.rec_active and idle_normal(v) and ch ~= "." then
-      M.rec_active, M.rec, M.rec_is_change = true, "", false
+    if not M.rec_active and grammar_idle(dv) and not NO_REPEAT[ch] then
+      M.rec_active, M.rec = true, ""
+      M.rec_change_id = dv.doc:get_change_id()
       -- If extra cursors are live, snapshot them so the change can be fanned
       -- out once it completes (the change itself runs at the primary caret).
       if v.cursors and #v.cursors > 1 then
@@ -1200,131 +461,92 @@ function M.on_char(dv, ch)
     end
     if M.rec_active then M.rec = M.rec .. ch end
   end
-
-  if SHARED_CMDS[ch] and v.mode == "normal" and not v.op and not v.await and not v.gpend then
-    -- Already recorded above; the shared grammar runs it with the count and
-    -- the register ("a) typed here.
-    local count = tonumber(v.count)
-    M.active_reg = v.reg
-    reset(v)
-    if ch ~= "Y" then mark_change() end
-    shared.command(a, ch, count)
-    M.active_reg = nil
-  else
-    dispatch(dv, ch, v)
-  end
-
-  -- A command that returned to idle either committed a change worth repeating,
-  -- or was a pure motion whose recording we discard. Insert-entering commands
-  -- are not idle yet; they commit from M.leave_insert on escape.
-  if not M.replaying and M.rec_active and idle_normal(v) then
-    if M.rec_is_change then
-      M.last_change_keys = M.rec
-      M.rec_active = false
-      if M.mc_snapshot then fan_to_cursors(dv) end
-    else
-      M.rec_active = false
-      M.mc_snapshot = nil
-    end
-  end
+  shared.key(a, { type = "key", key = "char", char = ch }, M.replaying)
 end
 
--- Replay the last change's keystrokes. Routes each key exactly as the real
--- input path would: escape leaves insert, typed text lands in insert, and
--- normal-mode keys drive the grammar.
-function M.dot_repeat(dv)
-  local seq = M.last_change_keys
-  if not seq then return end
-  M.replaying = true
-  for i = 1, #seq do
-    local ch = seq:sub(i, i)
-    if ch == "\27" then M.escape(dv)
-    elseif dv.vim and dv.vim.mode == "insert" then dv.doc:text_input(ch)
-    else M.on_char(dv, ch) end
-  end
-  M.replaying = false
-end
-
--- Motions that leave a spot worth coming back to with Ctrl-O or '' (vim's
--- "jump" motions).
-local JUMPS = { G = true, gg = true, ["%"] = true, ["{"] = true, ["}"] = true }
-
--- Resolve a motion by name and either apply the pending operator over it, or
--- move / extend the selection.
-function M.dispatch_motion(dv, name)
-  local v = vstate(dv)
-  local doc = dv.doc
-  -- vim's cw quirk: cw / cW on a non-blank acts like ce / cE. It changes to the
-  -- END of the word rather than the start of the next one, so it does not also
-  -- swallow the whitespace after the word (which plain `w` as an operator target
-  -- would). Only when sitting on a non-blank -- on whitespace, cw keeps meaning w.
-  if v.op == "c" and (name == "w" or name == "W") then
-    local sl, sc = doc:get_selection()
-    local ch = doc:get_char(sl, sc)
-    if ch and ch:match("%S") then name = (name == "w") and "e" or "E" end
-  end
-  local count = eff_count(v)
-  local l, c = doc:get_selection()
-  local tl, tc, kind = M.motion(dv, name, count, nil, l, c, had_count(v))
-  if not tl then reset(v); return end
-  if not v.op and JUMPS[name] then shared.push_jump(M.adapter(dv)) end
-  if v.op then
-    M.do_operator(dv, v.op, l, c, tl, tc, kind, v)
-  elseif v.mode == "vblock" then
-    v.block.cl, v.block.cc = tl, tc
-    doc:set_selection(tl, tc)
-  elseif v.mode == "visual" or v.mode == "vline" then
-    local _, _, bl, bc = doc:get_selection()
-    doc:set_selection(tl, tc, bl, bc)
-  else
-    doc:set_selection(tl, tc)
-  end
-  reset(v)
-end
-
-
--- ---- leaving insert / escape -----------------------------------------------
-
-function M.leave_insert(dv)
-  local v = vstate(dv)
-  v.mode = "normal"
-  local binsert = v.binsert
-  v.binsert = nil
-  reset(v)
-  local doc = dv.doc
-  -- Block insert (Ctrl-V I/A, or block c): replicate the typed text down the
-  -- block's remaining lines at the same column.
-  if binsert and binsert.text ~= "" then
-    for i = binsert.minl + 1, binsert.maxl do
-      if binsert.col <= line_last_col(doc, i) + 1 then
-        doc:insert(i, binsert.col, binsert.text)
-      end
-    end
-  end
-  local l, c = doc:get_selection()
-  if c > 1 then doc:set_selection(translate.previous_char(doc, l, c)) end
-  -- Finalise a dot-repeat recording: the insert session ended, so the recorded
-  -- entry + typed text + this escape is the repeatable change.
-  if not M.replaying and M.rec_active then
-    M.rec = M.rec .. "\27"
+-- The grammar finished a command in normal mode (a:on_command_done). Keep
+-- the recording if the doc changed under it; a motion or a yank is dropped.
+function M.command_done(dv)
+  if M.replaying or not M.rec_active then return end
+  M.rec_active = false
+  if dv.doc:get_change_id() ~= M.rec_change_id then
     M.last_change_keys = M.rec
-    M.rec_active = false
     if M.mc_snapshot then fan_to_cursors(dv) end
+  else
+    M.mc_snapshot = nil
   end
+end
+
+-- Replay the last change's keystrokes, `count` times (a:dot_repeat).
+function M.dot_repeat(dv, count)
+  if not M.last_change_keys then return end
+  local was = M.replaying
+  M.replaying = true
+  for _ = 1, count or 1 do replay_change(dv) end
+  M.replaying = was
 end
 
 function M.escape(dv)
   local v = vstate(dv)
-  macro_record(dv, { key = "esc" })
-  if v.mode == "insert" then
-    M.leave_insert(dv)
-  elseif v.mode == "visual" or v.mode == "vline" or v.mode == "vblock" then
-    M.to_normal(dv)
-  else
-    reset(v)
+  if not v then return end
+  local a = M.adapter(dv)
+  local handled = shared.key(a, { type = "key", key = "esc" }, M.replaying)
+  -- An Esc that cancelled a half-typed command ("d<Esc>") ends its
+  -- recording too, or the dropped keys would prefix the next change.
+  if v.mode == "normal" then M.command_done(dv) end
+  if not handled then
+    -- Idle Esc in normal mode: drop extra cursors and any selection.
     if v.cursors then M.clear_cursors(dv) end
-    if dv.doc:has_selection() then command.perform("doc:select-none") end
+    a:clear_selection()
   end
+end
+
+-- The ":" / "/" / "?" line is the studio's command view (a:prompt); what is
+-- typed there goes back to the grammar, whose ex line asks this file first
+-- (a:ex -> M.run_ex). No command view (a headless test): nothing opens.
+function M.prompt(dv, kind)
+  if not core.command_view then return end
+  local label = (kind == "fwd") and "/" or (kind == "bwd") and "?" or ""
+  core.command_view:enter(label, function(text)
+    shared.prompt_done(M.adapter(dv), kind, text)
+  end)
+end
+
+-- Search entry points for callers outside the keyboard path; n N * # are the
+-- grammar's own.
+function M.do_search(dv, text, reverse)
+  vstate(dv)
+  shared.search(M.adapter(dv), text, reverse and -1 or 1)
+end
+function M.search_next(dv, opposite)
+  vstate(dv)
+  shared.command(M.adapter(dv), opposite and "N" or "n")
+end
+function M.search_word(dv, reverse)
+  vstate(dv)
+  shared.command(M.adapter(dv), reverse and "#" or "*")
+end
+
+
+-- ---- ex helpers: whole lines on the Doc ------------------------------------
+
+local function remove_lines(doc, minl, maxl)
+  minl, maxl = math.max(1, minl), math.min(#doc.lines, maxl)
+  if maxl < #doc.lines then
+    doc:remove(minl, 1, maxl + 1, 1)
+  else
+    local sl = minl > 1 and minl - 1 or 1
+    local sc = minl > 1 and math.huge or 1
+    doc:remove(sl, sc, maxl, math.huge)
+  end
+end
+
+local function linewise_text(doc, minl, maxl)
+  local t = {}
+  for i = math.max(1, minl), math.min(#doc.lines, maxl) do t[#t + 1] = doc.lines[i] end
+  local s = table.concat(t)
+  if s:sub(-1) ~= "\n" then s = s .. "\n" end -- last line has no trailing \n
+  return s
 end
 
 
@@ -1484,7 +706,7 @@ function M.run_ex(dv, str)
     if dest <= 0 then doc:insert(1, 1, text)
     else doc:insert(dest, math.huge, "\n" .. text:gsub("\n$", "")) end
   elseif cmd == "noh" or cmd == "nohlsearch" then
-    M.search_text = nil
+    -- Nothing to clear: the editor does not highlight search matches.
   elseif cmd == "set" then
     if p.arg == "vim" then vimmode.set("on")
     elseif p.arg == "novim" then vimmode.set("off") end
@@ -1492,80 +714,6 @@ function M.run_ex(dv, str)
     core.error("not an editor command: %s", cmd)
   end
 end
-
-
--- ---- search (/ ? n N * #) --------------------------------------------------
-
-M.search_text = nil
-M.search_reverse = false
-
--- Backward literal search for `text` starting before (line, col), wrapping.
-local function rfind(doc, line, col, text)
-  local function last_before(s, upto)
-    local found, init = nil, 1
-    while true do
-      local a = s:find(text, init, true)
-      if not a or (upto and a >= upto) then break end
-      found, init = a, a + 1
-    end
-    return found
-  end
-  local a = last_before(doc.lines[line], col)
-  if a then return line, a end
-  for i = line - 1, 1, -1 do
-    local aa = last_before(doc.lines[i], nil)
-    if aa then return i, aa end
-  end
-  for i = #doc.lines, line, -1 do
-    local aa = last_before(doc.lines[i], nil)
-    if aa then return i, aa end
-  end
-  return nil
-end
-
-function M.search_next(dv, opposite)
-  if not M.search_text or M.search_text == "" then return end
-  local doc = dv.doc
-  local rev = M.search_reverse
-  if opposite then rev = not rev end
-  local l, c = doc:get_selection()
-  local nl, nc
-  if rev then
-    nl, nc = rfind(doc, l, c, M.search_text)
-  else
-    nl, nc = search.find(doc, l, c + 1, M.search_text, { wrap = true })
-  end
-  if nl then
-    shared.push_jump(M.adapter(dv))
-    doc:set_selection(nl, nc); pcall(dv.scroll_to_line, dv, nl, true)
-  end
-end
-
-function M.do_search(dv, text, reverse)
-  M.search_text = text
-  M.search_reverse = reverse and true or false
-  M.search_next(dv, false)
-end
-
--- Search for the word under the caret (* forward, # backward).
-function M.search_word(dv, reverse)
-  local doc = dv.doc
-  local l, c = doc:get_selection()
-  local s = doc.lines[l]
-  local function is_word(ch)
-    return ch ~= "" and ch ~= "\n" and not config.non_word_chars:find(ch, nil, true)
-  end
-  local a, b = c, c
-  while a > 1 and is_word(s:sub(a - 1, a - 1)) do a = a - 1 end
-  while b <= #s and is_word(s:sub(b, b)) do b = b + 1 end
-  local word = s:sub(a, b - 1)
-  if word == "" then return end
-  M.search_text, M.search_reverse = word, reverse and true or false
-  doc:set_selection(l, a)
-  M.search_next(dv, false)
-end
-
-
 -- ---- integration hooks (caret shape + status chip) -------------------------
 
 -- Consumed by docview.lua: "block" in normal/visual, "bar" in insert, nil when
@@ -1587,15 +735,15 @@ function core.vim_status(dv)
   if getmetatable(dv) ~= DocView then return nil end
   local v = vstate(dv)
   if not v then return nil end
-  local pend = (v.count or "") .. (v.op or "") .. (v.opcount or "")
-  if v.await then pend = pend .. v.await end
+  local a = rawget(dv, "_vimdoc")
+  local pend = a and shared.pending_keys(a) or ""
   local items = { style.accent, style.font, MODE_LABEL[v.mode] or v.mode:upper() }
   if v.cursors and #v.cursors > 1 then
     items[#items + 1] = style.dim
     items[#items + 1] = " " .. #v.cursors .. " cursors"
   end
   if pend ~= "" then items[#items + 1] = style.dim; items[#items + 1] = " " .. pend end
-  local rec = rawget(dv, "_vimdoc") and shared.recording(dv._vimdoc)
+  local rec = a and shared.recording(a)
   if rec then items[#items + 1] = style.accent; items[#items + 1] = " recording @" .. rec end
   return items
 end
@@ -1642,7 +790,6 @@ function DocView:on_text_input(text)
     -- ...any active dot-repeat recording...
     if v and M.rec_active and not M.replaying then
       M.rec = M.rec .. text
-      M.rec_is_change = true
     end
     -- ...and into a block-insert accumulator, to replicate on escape.
     if v and v.binsert and not M.replaying then
@@ -1673,25 +820,18 @@ command.add(editing, {
   ["vim:normal-mode"] = function() M.escape(core.active_view) end,
 })
 
+-- Backspace, Delete and Enter in normal mode are vim's h, x and + (a count
+-- or a pending operator applies to them as to the letters).
 command.add(editing_cmd, {
-  ["vim:backspace"] = function()
-    local doc = core.active_view.doc
-    doc:move_to(translate.previous_char)
-  end,
-  ["vim:delete"] = function() delete_chars(core.active_view, 1) end,
-  ["vim:return"] = function()
-    local doc = core.active_view.doc
-    local l = doc:get_selection()
-    local nl = math.min(l + 1, #doc.lines)
-    doc:set_selection(nl, (doc.lines[nl]:find("%S")) or 1)
-  end,
+  ["vim:backspace"] = function() M.on_char(core.active_view, "h") end,
+  ["vim:delete"] = function() M.on_char(core.active_view, "x") end,
+  ["vim:return"] = function() M.on_char(core.active_view, "+") end,
   ["vim:tab"] = function() end,
   ["vim:shift-tab"] = function() end,
+  -- Ctrl-R and the jumplist are the grammar's; it records these keys itself.
   ["vim:redo"] = function()
-    macro_record(core.active_view, { key = "ctrl", char = "r" })
-    command.perform("doc:redo")
+    shared.key(M.adapter(core.active_view), { type = "key", key = "ctrl", char = "r" })
   end,
-  -- The jumplist lives in the shared grammar; it records these keys itself.
   ["vim:jump-older"] = function()
     shared.key(M.adapter(core.active_view), { type = "key", key = "ctrl", char = "o" })
   end,
@@ -1714,8 +854,8 @@ command.add(editing_cmd, {
   end,
   ["vim:visual-block"] = function()
     local dv = core.active_view
-    local v = vstate(dv)
-    if v.mode == "vblock" then M.to_normal(dv) else M.start_vblock(dv) end
+    macro_record(dv, { key = "ctrl", char = "v" })
+    toggle_vblock(dv)
   end,
   ["vim:add-cursor-next-match"] = function() M.add_cursor_next(core.active_view) end,
   ["vim:add-cursors-all-matches"] = function()
@@ -1747,11 +887,9 @@ end
 command.add(recording_insert, rec_cmds)
 
 -- Macro replay (the shared grammar's a:feed): each recorded key goes back
--- through the path the keyboard took, so this file's commands mean the same
--- on replay as they did when typed.
-local NORMAL_CMD = { backspace = "vim:backspace", delete = "vim:delete",
-                     enter = "vim:return", tab = "vim:tab" }
-local CTRL_CMD = { r = "vim:redo", o = "vim:jump-older", i = "vim:jump-newer" }
+-- through the path the keyboard took, so it means on replay what it meant
+-- when typed -- insert-mode text through on_text_input (and so into a block
+-- insert), Ctrl-V to this file, the rest to the grammar.
 feed = function(a, ev)
   local dv = a.dv
   local v = vstate(dv)
@@ -1761,12 +899,13 @@ feed = function(a, ev)
   elseif ev.key == "esc" or ev.key == "escape" then
     M.escape(dv)
   elseif ev.key == "ctrl" then
-    local c = CTRL_CMD[(ev.char or ""):lower()]
-    if c then command.perform(c) end
+    if (ev.char or ""):lower() == "v" then
+      if v.mode ~= "insert" then toggle_vblock(dv) end
+    else
+      shared.key(a, ev)
+    end
   elseif v.mode == "insert" and INSERT_DOC_CMD[ev.key] then
     command.perform(INSERT_DOC_CMD[ev.key])
-  elseif NORMAL_CMD[ev.key] then
-    command.perform(NORMAL_CMD[ev.key])
   end
 end
 

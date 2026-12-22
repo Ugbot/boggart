@@ -15,8 +15,16 @@
 --             set_selection, clear_selection
 --   mutation: delete_range, insert_at, set_lines
 --   undo/reg: begin_undo, end_undo, undo, redo, get_register, set_register
---   optional: motion (core supplies the default below), on_command_done,
+--   optional: on_command_done,
 --             pattern_units (search units matching the adapter columns),
+--             indent_unit () -> the text one > adds (default a tab, vim's
+--             shiftwidth=8 noexpandtab), autoindent (a field: o/O copy the
+--             current line's indent), dot_repeat (n) for ".", prompt (kind)
+--             to open a surface's own ":"/"/"/"?" line, which hands the text
+--             back through M.prompt_done, and block_key (c) for a
+--             surface-owned "vblock" mode: it is offered each key first and
+--             motions move the caret, which the adapter reads as the block's
+--             corner,
 --             set_enabled (a TUI-only extension for ":set vim"/":set novim"),
 --             ex (line) -> handled, action: a surface's own meaning for an
 --             ex line, asked first (the cTUI file editor saves on ":w" where
@@ -24,10 +32,12 @@
 --
 -- Phases 1-4 (docs/tui-vim.md section 8): normal/insert + core motions (incl.
 -- W B E and { } paragraph jumps), operators d c y with motions/doubled forms,
--- x X D C s S Y r ~ J, p P over the unnamed register, u/Ctrl-R undo, text objects
--- iw/aw, i"/a" (and ' `), brackets, ip/ap, visual + visual-line with
--- operators over the selection, / ? n N * # substring search, and a minimal
--- ex line (:w :q :wq :x :{N} :set vim|novim).
+-- > < shift lines, x X D C s S Y r ~ J, p P, "{reg} named registers (passed to
+-- the adapter's get/set_register; a surface with one register ignores the
+-- name), u/Ctrl-R undo, text objects iw/aw, i"/a" (and ' `), brackets, ip/ap,
+-- % + - motions, visual + visual-line with operators, o, ~ and p over the
+-- selection, / ? n N * # substring search, and a minimal ex line (:w :q :wq
+-- :x :{N} :set vim|novim).
 --
 -- Phase 5: macros (q{reg} records, @{reg} / @@ replay, with a count), marks
 -- (m{a-z} sets; '{mark} jumps linewise, `{mark} exactly; '' / `` return to
@@ -35,9 +45,9 @@
 -- (Ctrl-O back, Ctrl-I / Tab forward over G gg { } / ? n N * # :N and mark
 -- jumps). These live in a._vp, which Esc does not clear.
 --
--- Deferred, on purpose: named/numbered yank registers, dot-repeat,
--- visual-block, multi-cursor -- adapter-side extensions for a later phase
--- (docs/vim-unify.md section 2/3, DocView).
+-- Adapter-side, on purpose (docs/vim-unify.md section 2): dot-repeat,
+-- visual-block and multi-cursor. The core gives them hooks (dot_repeat,
+-- block_key) and the DocView adapter implements them.
 local M = {}
 
 local vimmode = require("vimmode")
@@ -114,10 +124,18 @@ end
 local function reset_pending(vs)
   vs.op, vs.opcount, vs.await, vs.find, vs.g, vs.count, vs.textobj = nil
 end
+-- vs.reg_fresh: a "{reg} was typed by the key just dispatched, so the command
+-- it names has not started yet. vs.reg itself outlives reset_pending (every
+-- branch resets before it runs the operator that reads it) and is dropped
+-- once the command completes (finish_command).
 local function has_pending(vs)
   return vs.op ~= nil or vs.opcount ~= nil or vs.await ~= nil or vs.find ~= nil
-      or vs.g or vs.count ~= nil
+      or vs.g or vs.count ~= nil or vs.reg_fresh ~= nil
 end
+local function finish_command(vs)
+  if not has_pending(vs) then vs.reg = nil end
+end
+local function reg_of(a) return a._vs and a._vs.reg end
 -- The effective repeat count: a count typed before the operator times one
 -- typed after it (vim's "2d3w" == 6). Defaults to 1.
 local function eff_count(vs)
@@ -235,17 +253,45 @@ local function linewise_text(a, l1, l2)
   return table.concat(t, "\n") .. "\n"
 end
 
+-- > and < shift whole lines by one indent unit, `times` over. Blank lines are
+-- left alone as vim leaves them; < takes off a whole unit, or a tab, or what
+-- leading spaces there are when the line has less than a unit.
+local function shift_lines(a, dir, minl, maxl, times)
+  local unit = a.indent_unit and a:indent_unit() or "\t"
+  local out, changed = {}, false
+  for y = minl, maxl do
+    local s = a:get_line(y)
+    for _ = 1, times or 1 do
+      if dir > 0 then
+        if s ~= "" then s = unit .. s end
+      elseif s:sub(1, #unit) == unit then s = s:sub(#unit + 1)
+      elseif s:sub(1, 1) == "\t" then s = s:sub(2)
+      else s = s:gsub("^ +", function(sp) return sp:sub(#unit + 1) end, 1) end
+    end
+    changed = changed or s ~= a:get_line(y)
+    out[#out + 1] = s
+  end
+  if changed then
+    a:begin_undo()
+    a:set_lines(minl, maxl, out)
+    a:end_undo()
+  end
+  a:set_cursor(minl, a:first_nonblank(minl))
+  a:clamp_caret()
+end
+
 local function op_linewise(a, op, minl, maxl)
   minl, maxl = math.max(1, minl), math.min(a:line_count(), maxl)
+  if op == ">" or op == "<" then return shift_lines(a, op == ">" and 1 or -1, minl, maxl) end
   local text = linewise_text(a, minl, maxl)
   if op == "y" then
-    a:set_register(nil, text, true)
+    a:set_register(reg_of(a), text, true)
     a:set_cursor(minl, a:first_nonblank(minl))
     a:clamp_caret()
     return
   end
   a:begin_undo()
-  a:set_register(nil, text, true)
+  a:set_register(reg_of(a), text, true)
   local indent = a:get_line(minl):match("^[ \t]*") or ""
   if op == "d" then
     a:set_lines(minl, maxl, {})
@@ -269,7 +315,7 @@ local function do_operator(a, op, l1, c1, l2, c2, kind)
   local minl, minc, maxl, maxc
   if a_first then minl, minc, maxl, maxc = l1, c1, l2, c2
   else minl, minc, maxl, maxc = l2, c2, l1, c1 end
-  if kind == "line" then return op_linewise(a, op, minl, maxl) end
+  if kind == "line" or op == ">" or op == "<" then return op_linewise(a, op, minl, maxl) end
 
   if kind == "inc" then
     local n = a:line_len(maxl)
@@ -278,18 +324,20 @@ local function do_operator(a, op, l1, c1, l2, c2, kind)
 
   local text = a:get_text(minl, minc, maxl, maxc)
   if op == "y" then
-    a:set_register(nil, text, false)
+    a:set_register(reg_of(a), text, false)
     a:set_cursor(minl, minc)
     a:clamp_caret()
     return
   end
   a:begin_undo()
-  a:set_register(nil, text, false)
+  a:set_register(reg_of(a), text, false)
   a:delete_range(minl, minc, maxl, maxc)
   a:end_undo()
   a:set_cursor(minl, minc)
-  a:clamp_caret()
+  -- Insert before the clamp: a change that ends the line leaves the caret
+  -- after its last character, where only insert mode may sit.
   if op == "c" then a:set_mode("insert") end
+  a:clamp_caret()
 end
 
 -- ---- text objects: iw aw i"/a" i(/a( ip/ap -----------------------------------
@@ -442,7 +490,7 @@ local function do_replace(a, ch, count)
 end
 
 local function do_paste(a, after, count)
-  local text, linewise = a:get_register()
+  local text, linewise = a:get_register(reg_of(a))
   if not text or text == "" then return end
   if count and count > 1 then text = text:rep(count) end
   a:begin_undo()
@@ -535,13 +583,44 @@ local function motion_para_target(a, dir, count)
   return y, 1, "exc"
 end
 
+-- ---- % -- the bracket matching the first one at or after the caret ----------
+-- Searches the rest of the caret's line for a bracket (vim does), then walks
+-- to its partner across lines, counting nesting. Inclusive, so d% takes both.
+local OPENERS = { ["("] = ")", ["["] = "]", ["{"] = "}" }
+local CLOSERS = { [")"] = "(", ["]"] = "[", ["}"] = "{" }
+local function match_bracket(a)
+  local y, x = a:get_cursor()
+  local ch = a:get_char(y, x)
+  while ch ~= "" and not OPENERS[ch] and not CLOSERS[ch] do
+    local ny, nx = a:next_pos(y, x)
+    if not ny or ny ~= y then return nil end
+    x, ch = nx, a:get_char(y, nx)
+  end
+  if ch == "" then return nil end
+  local open, close, fwd = ch, OPENERS[ch] or CLOSERS[ch], OPENERS[ch] ~= nil
+  local depth = 0
+  while true do
+    local c = a:get_char(y, x)
+    if c == open then depth = depth + 1
+    elseif c == close then
+      depth = depth - 1
+      if depth == 0 then return y, x, "inc" end
+    end
+    local ny, nx
+    if fwd then ny, nx = a:next_pos(y, x) else ny, nx = a:prev_pos(y, x) end
+    if not ny then return nil end
+    y, x = ny, nx
+  end
+end
+
 -- ---- the motion table ---------------------------------------------------------
 local MOTION_NAMES = {
   h = 1, l = 1, j = 1, k = 1, w = 1, b = 1, e = 1, W = 1, B = 1, E = 1,
   ["0"] = 1, ["^"] = 1, ["$"] = 1, ["{"] = 1, ["}"] = 1, G = 1, [";"] = 1, [","] = 1,
+  ["%"] = 1, ["+"] = 1, ["-"] = 1,
 }
 -- Motions vim counts as jumps (:help jump-motions), the ones Ctrl-O undoes.
-local JUMP_MOTIONS = { G = 1, ["{"] = 1, ["}"] = 1 }
+local JUMP_MOTIONS = { G = 1, ["{"] = 1, ["}"] = 1, ["%"] = 1 }
 
 -- Returns (ty, tx, kind) for named motion `c` from the caret, or nil if it
 -- cannot move (an empty find, an unset last-find). `n` is the effective
@@ -571,6 +650,16 @@ local function resolve_motion(a, vs, c, n, had)
   elseif c == "G" then
     local ny = had and math.min(n, a:line_count()) or a:line_count()
     return ny, a:first_nonblank(ny), "line"
+  elseif c == "+" or c == "-" then
+    local ny = math.max(1, math.min(a:line_count(), y + (c == "+" and n or -n)))
+    return ny, a:first_nonblank(ny), "line"
+  elseif c == "%" then
+    -- With a count, N% is the line N percent of the way down (vim's rounding).
+    if had then
+      local ny = math.max(1, math.min(a:line_count(), (n * a:line_count() + 99) // 100))
+      return ny, a:first_nonblank(ny), "line"
+    end
+    return match_bracket(a)
   elseif c == ";" then return repeat_find_target(a, vs, 1, n)
   elseif c == "," then return repeat_find_target(a, vs, -1, n)
   end
@@ -677,24 +766,45 @@ local function word_under_caret(a)
 end
 
 -- ---- ~ and J -------------------------------------------------------------------
--- ~ swaps the case of n characters from the caret and steps past them,
--- stopping at the end of the line. ASCII letters only: string.upper is
--- byte-wise, and a half-swapped multi-byte letter would corrupt the text.
+-- ~ swaps case. ASCII letters only: string.upper is byte-wise, and a
+-- half-swapped multi-byte letter would corrupt the text. swap_span swaps
+-- [x1, x2) on line y and says whether anything changed; the caller holds the
+-- undo group.
+local function swap_span(a, y, x1, x2)
+  if x2 <= x1 then return false end
+  local text = a:get_text(y, x1, y, x2)
+  local swapped = text:gsub("%a", function(ch)
+    return ch:match("%l") and ch:upper() or ch:lower()
+  end)
+  if swapped == text then return false end
+  a:delete_range(y, x1, y, x2)
+  a:insert_at(y, x1, swapped)
+  return true
+end
+-- Normal-mode ~: n characters from the caret, stepping past them, stopping
+-- at the end of the line.
 local function toggle_case(a, n)
   local cy, cx = a:get_cursor()
   local last = math.min(a:line_len(cy), cx + n - 1)
   if last < cx then return end
-  local text = a:get_text(cy, cx, cy, last + 1)
-  local swapped = text:gsub("%a", function(ch)
-    return ch:match("%l") and ch:upper() or ch:lower()
-  end)
-  if swapped ~= text then
-    a:begin_undo()
-    a:delete_range(cy, cx, cy, last + 1)
-    a:insert_at(cy, cx, swapped)
-    a:end_undo()
-  end
+  a:begin_undo()
+  swap_span(a, cy, cx, last + 1)
+  a:end_undo()
   a:set_cursor(cy, last + 1)
+  a:clamp_caret()
+end
+-- Visual ~ over (l1,c1)..(l2,c2), inclusive, or whole lines; the caret goes
+-- to the start of the selection.
+local function toggle_case_range(a, l1, c1, l2, c2, linewise)
+  if l1 > l2 or (l1 == l2 and c1 > c2) then l1, c1, l2, c2 = l2, c2, l1, c1 end
+  a:begin_undo()
+  for y = l1, l2 do
+    local from = (y == l1 and not linewise) and c1 or 1
+    local to = (y == l2 and not linewise) and math.min(c2 + 1, a:line_len(y) + 1) or a:line_len(y) + 1
+    swap_span(a, y, from, to)
+  end
+  a:end_undo()
+  a:set_cursor(l1, linewise and 1 or c1)
   a:clamp_caret()
 end
 
@@ -743,12 +853,17 @@ local function enter_insert(a, which)
     a:set_cursor(cy, a:first_nonblank(cy))
   elseif which == "A" then
     a:set_cursor(cy, a:line_len(cy) + 1)
-  elseif which == "o" then
-    a:insert_at(cy, a:line_len(cy) + 1, "\n")
-    a:set_cursor(cy + 1, 1)
-  elseif which == "O" then
-    a:insert_at(cy, 1, "\n")
-    a:set_cursor(cy, 1)
+  elseif which == "o" or which == "O" then
+    -- An editor surface keeps the indent of the line it opens from (nvim's
+    -- default autoindent); a composer's prose does not want it.
+    local indent = a.autoindent and (a:get_line(cy):match("^[ \t]*") or "") or ""
+    if which == "o" then
+      a:insert_at(cy, a:line_len(cy) + 1, "\n" .. indent)
+      a:set_cursor(cy + 1, a:line_len(cy + 1) + 1)
+    else
+      a:insert_at(cy, 1, indent .. "\n")
+      a:set_cursor(cy, a:line_len(cy) + 1)
+    end
   end
   -- "i": caret already sits before the target column, nothing to move.
   a:end_undo()
@@ -791,9 +906,11 @@ local function do_action(a, vs, c, mode)
     a:set_mode("visual"); vs.anchor = { cy = cy, cx = cx }; a:set_selection(cy, cx, cy, cx)
   elseif c == "V" then
     a:set_mode("vline"); vs.anchor = { cy = cy, cx = cx }; a:set_selection(cy, cx, cy, cx)
-  elseif c == ":" then vs.prompt = { kind = "ex", text = "" }
-  elseif c == "/" then vs.prompt = { kind = "fwd", text = "" }
-  elseif c == "?" then vs.prompt = { kind = "bwd", text = "" }
+  elseif c == ":" or c == "/" or c == "?" then
+    local kind = (c == ":") and "ex" or (c == "/") and "fwd" or "bwd"
+    if a.prompt then a:prompt(kind) else vs.prompt = { kind = kind, text = "" } end
+  elseif c == "." then
+    if a.dot_repeat then a:dot_repeat(n) end
   elseif c == "n" then
     local ls = vs.last_search
     if ls then do_search_jump(a, ls.dir, ls.pat) end
@@ -827,15 +944,69 @@ local function visual_key(a, vs, c)
     a:clamp_caret()
     return true
   end
-  local OPS = { d = "d", x = "d", c = "c", s = "c", y = "y" }
-  local op = OPS[c]
-  if op then
-    local an = vs.anchor
-    local cy, cx = a:get_cursor()
-    do_operator(a, op, an.cy, an.cx, cy, cx, linewise and "line" or "inc")
+  -- A surface can enter visual mode on its own (a mouse drag), so the anchor
+  -- may be unset: the selection then starts at the caret.
+  local cy, cx = a:get_cursor()
+  local an = vs.anchor or { cy = cy, cx = cx }
+  local function done()
     vs.anchor = nil
     a:clear_selection()
-    if op ~= "c" then a:set_mode("normal") end
+    a:set_mode("normal")
+  end
+  if c == "o" then
+    vs.anchor = { cy = cy, cx = cx }
+    a:set_cursor(an.cy, an.cx)
+    a:clamp_caret()
+    a:set_selection(cy, cx, an.cy, an.cx)
+    return true
+  end
+  local OPS = { d = "d", x = "d", c = "c", s = "c", y = "y", [">"] = ">", ["<"] = "<" }
+  local op = OPS[c]
+  if op then
+    local n = eff_count(vs)
+    if op == ">" or op == "<" then
+      shift_lines(a, op == ">" and 1 or -1, math.min(an.cy, cy), math.max(an.cy, cy), n)
+    else
+      do_operator(a, op, an.cy, an.cx, cy, cx, linewise and "line" or "inc")
+    end
+    if op == "c" then vs.anchor = nil; a:clear_selection() else done() end
+    reset_pending(vs)
+    return true
+  end
+  if c == "~" then
+    toggle_case_range(a, an.cy, an.cx, cy, cx, linewise)
+    done()
+    return true
+  end
+  if c == "p" or c == "P" then
+    -- The selection is replaced by the register, and what it held becomes
+    -- the unnamed register (vim): read the register before the delete.
+    local text, reg_linewise = a:get_register(reg_of(a))
+    if not text or text == "" then done(); return true end
+    local l1, l2 = math.min(an.cy, cy), math.max(an.cy, cy)
+    a:begin_undo()
+    if linewise then
+      local lines = {}
+      for ln in (text:gsub("\n$", "") .. "\n"):gmatch("(.-)\n") do lines[#lines + 1] = ln end
+      a:set_register(nil, linewise_text(a, l1, l2), true)
+      a:set_lines(l1, l2, lines)
+      a:set_cursor(l1, a:first_nonblank(l1))
+    else
+      local saved = vs.reg
+      vs.reg = nil -- the deleted text goes to the unnamed register
+      do_operator(a, "d", an.cy, an.cx, cy, cx, "inc")
+      vs.reg = saved
+      -- Put where the selection began, not at the caret: the delete clamps
+      -- the caret back onto the line when the selection ended it.
+      local y, x = an.cy, an.cx
+      if cy < y or (cy == y and cx < x) then y, x = cy, cx end
+      if reg_linewise then text = "\n" .. text:gsub("\n$", "") .. "\n" end
+      local ey, ex = a:insert_at(y, x, text)
+      if ey then a:set_cursor(ey, math.max(1, ex - 1)) end
+    end
+    a:end_undo()
+    done()
+    a:clamp_caret()
     return true
   end
   if c == "i" or c == "a" then
@@ -896,6 +1067,11 @@ local function dispatch(a, vs, c)
     else push_jump(a); a:set_cursor(ty, tx); a:clamp_caret() end
     return
   end
+  if vs.await == '"' then
+    vs.await = nil
+    if c:match("^[%w\"%-_+*]$") then vs.reg, vs.reg_fresh = c, true end
+    return
+  end
   if vs.await == "r" then
     local cnt = eff_count(vs)
     reset_pending(vs)
@@ -936,7 +1112,11 @@ local function dispatch(a, vs, c)
   end
 
   local mode = a:mode()
-  if mode == "visual" or mode == "vline" then
+  if (mode == "normal" or mode == "visual" or mode == "vline") and c == " " then c = "l" end
+  if c == '"' and not vs.op then vs.await = '"'; return end
+  if mode == "vblock" and a.block_key then
+    if a:block_key(c) then reset_pending(vs); return end
+  elseif mode == "visual" or mode == "vline" then
     if visual_key(a, vs, c) then return end
   end
 
@@ -951,7 +1131,7 @@ local function dispatch(a, vs, c)
   end
 
   -- operators (visual mode already consumed d/c/y above)
-  if mode == "normal" and (c == "d" or c == "c" or c == "y") then
+  if mode == "normal" and (c == "d" or c == "c" or c == "y" or c == ">" or c == "<") then
     if vs.op == c then
       local n = eff_count(vs)
       local cy = a:get_cursor()
@@ -1099,7 +1279,9 @@ end
 -- Consumes an event; returns (handled, action). action is "submit" (from
 -- ":w"/":wq"/":x", handled by the surface exactly like a real Enter), or
 -- whatever a surface's own a:ex hook returned for the ex line.
-function M.key(a, ev)
+-- `quiet`: the surface is replaying keys it recorded itself (DocView's
+-- dot-repeat), which a live q{reg} recording already holds as the ".".
+function M.key(a, ev, quiet)
   if ev.type ~= "key" then return false end
   local vs = vstate(a)
   local vp = vpersist(a)
@@ -1107,7 +1289,7 @@ function M.key(a, ev)
   -- Record every event this layer sees while q{reg} is live, insert-mode text
   -- included (the surface routes it here first and we decline it). A copy, so
   -- a surface reusing its event table cannot rewrite the macro.
-  if vp.rec and not vp.replaying then
+  if vp.rec and not vp.replaying and not quiet then
     local copy = {}
     for k, v in pairs(ev) do copy[k] = v end
     vp.rec.evs[#vp.rec.evs + 1] = copy
@@ -1124,6 +1306,7 @@ function M.key(a, ev)
       -- falls through to whatever the surface's own Esc means.
       local was_pending = has_pending(vs)
       reset_pending(vs)
+      vs.reg, vs.reg_fresh = nil, nil
       return was_pending
     end
     a._vs = nil -- leaving insert/visual/vline: drop all pending state, incl. any selection
@@ -1150,11 +1333,15 @@ function M.key(a, ev)
     end
   end
 
-  if (mode ~= "normal" and mode ~= "visual" and mode ~= "vline") or ev.key ~= "char" then
+  local grammar = mode == "normal" or mode == "visual" or mode == "vline"
+      or (mode == "vblock" and a.block_key ~= nil)
+  if not grammar or ev.key ~= "char" then
     return false
   end
 
+  vs.reg_fresh = nil
   dispatch(a, vs, ev.char or "")
+  finish_command(vs)
   if a.on_command_done and a:mode() == "normal" and not has_pending(vs) then
     a:on_command_done()
   end
@@ -1187,23 +1374,57 @@ function M.record(a, ev)
   vp.rec.evs[#vp.rec.evs + 1] = copy
 end
 
--- Such a surface can also hand one whole normal-mode command to this
--- grammar -- c with an optional count, as "3J" -- without it being recorded
--- (the surface recorded the key already) and with any half-typed sequence
--- here dropped first. DocView sends X Y S ~ J this way.
+-- A surface can also hand one whole normal-mode command to this grammar --
+-- c with an optional count, as "3J" -- without it being recorded and with
+-- any half-typed sequence here dropped first.
 function M.command(a, c, count)
   local vs = vstate(a)
   reset_pending(vs)
+  vs.reg, vs.reg_fresh = nil, nil
   vs.count = count
   dispatch(a, vs, c)
+  finish_command(vs)
   if a.on_command_done and a:mode() == "normal" and not has_pending(vs) then
     a:on_command_done()
   end
 end
 
--- The same surface also moves the caret with its own G / gg / search, which
--- must land on the shared jumplist for Ctrl-O and '' to come back from them.
+-- A surface that moves the caret on its own (an ex ":N" it parses itself)
+-- puts the spot on the shared jumplist for Ctrl-O and '' to come back to.
 function M.push_jump(a) push_jump(a) end
+
+-- The text of a surface-owned prompt (a:prompt), run as the core's own
+-- prompt line would have: "ex" goes to run_ex (and so a:ex), "fwd"/"bwd"
+-- search. Returns run_ex's (handled, action).
+function M.prompt_done(a, kind, text)
+  local vs = vstate(a)
+  if kind == "ex" then return run_ex(a, vs, text or "") end
+  return run_search(a, vs, kind, text or "")
+end
+
+-- Search for `pat` (dir 1 forward, -1 back) and remember it for n / N.
+function M.search(a, pat, dir)
+  return run_search(a, vstate(a), dir < 0 and "bwd" or "fwd", pat)
+end
+
+-- Drop a half-typed command (a surface switching modes under the grammar).
+function M.reset(a)
+  local vs = a._vs
+  if vs then reset_pending(vs); vs.reg, vs.reg_fresh, vs.prompt = nil, nil, nil end
+end
+
+-- Is a command half-typed? And what of it was typed, for a mode chip: the
+-- register, count, operator and the key still waiting for its argument.
+function M.pending(a)
+  local vs = a._vs
+  return vs ~= nil and (has_pending(vs) or vs.reg ~= nil or vs.prompt ~= nil)
+end
+function M.pending_keys(a)
+  local vs = a._vs
+  if not vs then return "" end
+  return (vs.reg and ('"' .. vs.reg) or "") .. (vs.count or "") .. (vs.op or "")
+      .. (vs.opcount or "") .. (vs.await or "") .. (vs.find or "") .. (vs.g and "g" or "")
+end
 
 -- Is q{reg} recording? Returns the register name or nil, for a mode chip.
 function M.recording(a)

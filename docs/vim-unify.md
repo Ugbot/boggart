@@ -7,18 +7,18 @@ adapter hook aligns Unicode search and prompt backspace with those columns;
 DocView retains its default policy. See [composer grapheme editing](terminal-grapheme-editing.md).
 The historical plan below describes the original extraction.
 
-P3 status (2026-12-22, BMUX-331): the DocView adapter exists
+P3 status (2026-12-22, BMUX-331): done. The DocView adapter
 (`studio/data/core/vimdoc.lua`: grapheme columns over Doc's byte columns, one
-doc undo group per command, core.vim's registers) and `lua/vim.lua` runs on it
-(`tests/vim_docview.lua`). The editor routes macros, marks, the jumplist and
-the normal-mode commands `X Y S ~ J` through the shared core (`vim.command`,
-with the editor's count and `"` register; its copies of those commands are
-gone); every other key is still dispatched by `studio/data/core/vim.lua` and
-handed to the shared recorder, and macros replay through the editor's own
-input path (`a:feed`). Still to do: move the rest of engine 3's grammar onto
-the core (which first needs the `>`/`<` operators, `%`, visual `o`/`~`/`p` and
-`"` registers there) and delete the duplicate; marks as operator targets
-(`d'a`) wait on that.
+doc undo group per command, core.vim's registers) carries every normal,
+visual and visual-line key to `lua/vim.lua`, which gained the `>`/`<`
+operators, `%` `+` `-`, visual `o`/`~`/`p` and `"{reg}` registers for it.
+`studio/data/core/vim.lua` no longer has a grammar: it keeps the editor-only
+extensions the core reaches through optional adapter hooks -- `dot_repeat`
+(and multi-cursor fan-out on the same recording), `block_key` for
+visual-block (the core's motions move the block corner), `prompt`/`ex` for the
+command-view `:` line and its ex commands, `indent_unit` and `autoindent` --
+and learns of mode changes through the adapter's `set_mode`. Covered by
+`tests/vim.lua`, `tests/vim_docview.lua` and `tests/vim_core.lua`.
 
 ## The problem
 
