@@ -204,7 +204,8 @@ if bin and bin ~= "" and package.config:sub(1, 1) == "/" and has_python() then
   ck(out:find("looker", 1, true) ~= nil, "it prints the role")
 
   out, code, err = run("-p 'look around' --role looker --output-format json --model claude-test-local")
-  eq(code, 0, "-p --role exits 0 [" .. oneline(err) .. "]")
+  -- the turn ran, but bash was refused, and -p exits 3 on any refusal (BSWARM-30)
+  eq(code, 3, "-p --role exits 3 with bash refused [" .. oneline(err) .. "]")
   local okj, r = pcall(json.decode, (out:match("[^\n]+") or ""))
   r = okj and type(r) == "table" and r or {}
   eq(r.role, "looker", "the JSON result names the role")

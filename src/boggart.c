@@ -151,6 +151,7 @@ static const struct { const char *name; const char *arity; } CORE_FLAGS[] = {
   { "--max-output", "value" }, { "--memory", "value" }, { "--port", "value" },
   { "--host", "value" }, { "--token", "value" }, { "--socket", "value" },
   { "--bmux-session", "value" }, { "--output-format", "value" }, { "--tui", "none" },
+  { "--role", "value" }, { "--sandbox", "value" }, { "--sandbox-network", "value" },
   { "--safe", "none" }, { "--help", "none" }, { "-h", "none" }, { NULL, NULL }
 };
 
