@@ -14,6 +14,13 @@
 -- the other gets "stale waitpoint". A settled row is consumed by the wait()
 -- that receives it; a consumed or unknown token is stale.
 --
+-- A model turn suspends itself with the wait_for tool (create{reenter=true}):
+-- the turn ends, the thread is listed as `waiting`, and no coroutine parks.
+-- When the token is answered or expires -- in this process, or in a serve
+-- started after this one stopped -- reenter() consumes it and gives the
+-- thread a new turn carrying the answer. The turn is the thing that resumes,
+-- so a restart in between loses nothing: the row is all there is to resume.
+--
 -- Approval asks are waitpoints of their own (lua/approvals.lua, kv rows) and
 -- are answered through /approvals; kind `approval` is accepted here for work
 -- that waits on a decision made elsewhere, but not answered by POST
@@ -104,7 +111,11 @@ expire_due = function(c)
     { M.now() })
   local n = 0
   for _, row in ipairs(due) do
-    if settle(c, row.token, "expired", { expired = true }, "expiry") then n = n + 1 end
+    if settle(c, row.token, "expired", { expired = true }, "expiry") then
+      n = n + 1
+      -- a turn suspended on it is re-entered on expiry as on an answer
+      if bog.events then pcall(bog.events.emit, "waitpoint:expired", { token = row.token }) end
+    end
   end
   return n
 end
@@ -116,7 +127,10 @@ local function token()
   return "wp_" .. bytes:gsub(".", function(ch) return string.format("%02x", ch:byte()) end)
 end
 
--- create{kind, thread_id?, payload?, expires_in?} -> token, row
+-- create{kind, thread_id?, payload?, expires_in?, reenter?} -> token, row
+-- reenter: the thread's turn ends instead of parking (wait_for); the answer
+-- arrives as its next turn. The thread is marked waiting when that turn ends
+-- (threadops), not now: it is still running the turn that made the call.
 function M.create(o)
   o = o or {}
   if not M.KINDS[o.kind] then return nil, "unknown waitpoint kind: " .. tostring(o.kind) end
@@ -127,13 +141,20 @@ function M.create(o)
   local c = db()
   local t, now = token(), M.now()
   local thread_id = o.thread_id ~= nil and tostring(o.thread_id) or nil
+  if o.reenter and not thread_id then return nil, "a waitpoint that re-enters a turn needs its thread" end
   local _, prev = thread_status(thread_id)
+  local payload = o.payload or {}
+  if o.reenter then
+    payload = type(payload) == "table" and payload or { value = payload }
+    payload.reenter = true
+    prev = "idle"
+  end
   -- '' and -1 stand in for NULL: a nil would end the parameter list early
   assert(c:run("INSERT INTO waitpoints(token,thread_id,kind,payload,state,prev_status,created,expires_at) "
     .. "VALUES(?,NULLIF(?,''),?,?,'waiting',NULLIF(?,''),?,NULLIF(?,-1))",
-    { t, thread_id or "", o.kind, json.encode(o.payload or {}), prev or "", now,
+    { t, thread_id or "", o.kind, json.encode(payload), prev or "", now,
       expires_in and math.ceil(now + expires_in) or -1 }))
-  if thread_id then set_thread_status(thread_id, "waiting") end
+  if thread_id and not o.reenter then set_thread_status(thread_id, "waiting") end
   if bog.events then pcall(bog.events.emit, "waitpoint:new", { token = t, kind = o.kind, thread_id = thread_id }) end
   return t, M.get(t)
 end
@@ -205,6 +226,110 @@ function M.list(f)
   for _, row in ipairs(c:query(sql .. " ORDER BY created, token", args)) do out[#out + 1] = decode(row) end
   return out
 end
+
+-- ---- re-entering a suspended turn -------------------------------------------------
+
+-- parked(thread_id) -> true when the thread's turn suspended itself on a
+-- waitpoint still waiting: its turn ends as `waiting`, not idle.
+function M.parked(thread_id)
+  if thread_id == nil then return false end
+  for _, row in ipairs(M.list({ thread_id = thread_id })) do
+    if type(row.payload) == "table" and row.payload.reenter then return true end
+  end
+  return false
+end
+
+-- The prompt of the re-entered turn: what it waited for and what came back.
+function M.reentry_text(row)
+  local p = type(row.payload) == "table" and row.payload or {}
+  local head
+  if row.state == "expired" or (type(row.resolution) == "table" and row.resolution.expired and row.resolved_by == "expiry") then
+    head = string.format("[waitpoint %s (%s) expired with no answer]", row.token, row.kind)
+  else
+    head = string.format("[waitpoint %s (%s) answered by %s]", row.token, row.kind, tostring(row.resolved_by or "unknown"))
+  end
+  local L = { head }
+  if type(p.reason) == "string" and p.reason ~= "" then L[#L + 1] = "You were waiting for: " .. p.reason end
+  L[#L + 1] = "Answer: " .. json.encode(row.resolution == nil and {} or row.resolution)
+  L[#L + 1] = "Continue the task from here."
+  return table.concat(L, "\n")
+end
+
+-- deliver(row) -> true | nil, why. Hands the answer to the thread as its next
+-- turn (queued behind a running one). Replaceable for a host without the
+-- thread API.
+function M.deliver(row)
+  local okt, ta = pcall(require, "threadapi")
+  if not okt then return nil, "no thread API" end
+  local res, code, why = ta.trigger_prompt({ thread = row.thread_id }, M.reentry_text(row), "waitpoint")
+  if not res then return nil, tostring(why or code) end
+  return true
+end
+
+-- reenter() -> n. Every answered or expired waitpoint a turn suspended on is
+-- consumed and delivered as that thread's next turn. Run when one settles and
+-- when a serve starts, so an answer given while no serve was up (or one that
+-- expired meanwhile) still reaches its thread. A delivery that fails (no
+-- serve, the thread gone) puts the row back for the next attempt.
+function M.reenter()
+  local c = db()
+  expire_due(c)
+  local n = 0
+  for _, raw in ipairs(c:query("SELECT * FROM waitpoints WHERE state IN ('resolved','expired') "
+      .. "AND thread_id IS NOT NULL ORDER BY resolved_at, token", {})) do
+    local row = decode(raw)
+    if type(row.payload) == "table" and row.payload.reenter then
+      local was = raw.state
+      local got = consume(c, row.token)
+      if got then
+        got.state = was
+        local ok = M.deliver(got)
+        if ok then
+          n = n + 1
+          if bog.events then pcall(bog.events.emit, "waitpoint:reentered", { token = row.token,
+            thread_id = row.thread_id }) end
+        else
+          c:run("UPDATE waitpoints SET state=? WHERE token=? AND state='consumed'", { was, row.token })
+          set_thread_status(row.thread_id, "waiting")
+        end
+      end
+    end
+  end
+  return n
+end
+
+-- The wait_for tool: a model turn suspends itself until CI, a review, a
+-- timer or an outside system answers. Registered by tools.lua.
+M.tool = {
+  description = "Suspend this thread until something outside it answers: CI finishing, a review, a timer, "
+    .. "or another system. Returns a token; end your turn after calling it. When the token is answered "
+    .. "(POST /waitpoints/<token>) or expires, this thread gets a new turn with the answer, even if the "
+    .. "serve restarted in between. Use it instead of polling or sleeping.",
+  effect = "record",
+  input_schema = {
+    type = "object",
+    properties = {
+      kind = { type = "string", enum = { "ci", "review", "timer", "external" }, description = "what is awaited" },
+      reason = { type = "string", description = "what you are waiting for, shown to whoever answers and to you on return" },
+      expires_in = { type = "number", description = "seconds until it expires without an answer (a timer's delay)" },
+      payload = { type = "object", description = "details for whoever answers (a job id, a URL)" },
+    },
+    required = { "kind", "reason" },
+  },
+  run = function(a)
+    a = type(a) == "table" and a or {}
+    local tid = require("threadops").current()
+    if not tid then return "Tool error: wait_for works in a thread: this turn runs in none" end
+    local payload = type(a.payload) == "table" and a.payload or {}
+    payload.reason = type(a.reason) == "string" and a.reason:sub(1, 2000) or nil
+    local t, why = M.create{ kind = a.kind, thread_id = tid, payload = payload,
+      expires_in = tonumber(a.expires_in), reenter = true }
+    if not t then return "Tool error: wait_for: " .. tostring(why) end
+    return string.format("Suspended on waitpoint %s (%s). End your turn now; this thread resumes with "
+      .. "the answer when it arrives%s.", t, a.kind,
+      a.expires_in and string.format(" or after %ds", math.floor(tonumber(a.expires_in) or 0)) or "")
+  end,
+}
 
 -- ---- serve wiring ----------------------------------------------------------------
 local function respond(status, body)

@@ -2390,6 +2390,8 @@ if(NOT WIN32)
   # case, a corrupt session log falls back to the blob (BSWARM-41);
   # serve_drain: SIGTERM drains (503 draining, interrupted/shutdown, parked
   # approvals kept, resume_on_start) within 25 s (BSWARM-55);
+  # waitpoint_reenter: a turn suspends its thread with wait_for; the answer,
+  # given after a serve restart or expired while none ran, re-enters it (BSWARM-42)
   # serve_pair: one-time pairing links, scoped and revocable tokens (BMUX-217)
   # mcp_serve: `boggart mcp` over stdio (allow-list, both eras, pure stdout,
   # boggart_run/sessions/transcript) and serve's bearer-gated /mcp (BTEAM-57/58)
@@ -2416,7 +2418,7 @@ if(NOT WIN32)
   # model call) and push run by the server in the agent's cwd; busy and
   # scoped-token refusals (BMUX-158)
   foreach(_tfs thread_from_pr thread_from_issue thread_from_ticket serve_thread_children spawn_worktree
-          thread_resume serve_drain serve_pair mcp_serve openapi_spec connect thread_move service_cli spawn_foreign_backend
+          thread_resume serve_drain waitpoint_reenter serve_pair mcp_serve openapi_spec connect thread_move service_cli spawn_foreign_backend
           spawn_foreign_ask usage_route thread_tool_output thread_commands tracker_routes fleet_actions
           thread_reuse_worktree)
     add_test(NAME ${_tfs}

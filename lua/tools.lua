@@ -2876,6 +2876,9 @@ local function pr_thread()
   return row
 end
 
+-- a turn suspends its thread on a durable waitpoint and ends (BSWARM-42)
+M.register("wait_for", require("waitpoint").tool)
+
 M.register("pr_comments", {
   description = "Read the review on this thread's pull request: the conversation (comments and reviews, "
     .. "with review state) and the line comments on the diff (path, line, id). Use a line comment's id "

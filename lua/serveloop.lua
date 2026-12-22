@@ -58,6 +58,14 @@ function M.start(opts)
   -- Now that jobs are heard: apply what was decided while no serve was up
   -- (approvals.lua queues those as replay jobs).
   pcall(function() require("approvals").recover() end)
+  -- A turn that suspended itself on a waitpoint (wait_for) is re-entered when
+  -- the token is answered or expires: now, for those settled while no serve
+  -- was up, and whenever one settles from here on (BSWARM-42).
+  local function reenter() pcall(function() require("waitpoint").reenter() end) end
+  for _, ev in ipairs({ "waitpoint:resolved", "waitpoint:expired" }) do
+    subs[#subs + 1] = bog.events.on(ev, reenter, { desc = "serve: re-enter a suspended turn", source = "serveloop.lua" })
+  end
+  reenter()
   -- serve.resume_on_start (BSWARM-55): threads a drain cut off are continued
   -- under the same thread ids, now that their jobs are heard.
   if opts.resume_on_start then

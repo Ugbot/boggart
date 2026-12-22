@@ -635,7 +635,10 @@ function M._end_turn()
   local fresh = ts().get(row.id)
   local m2 = fresh and type(fresh.meta) == "table" and fresh.meta or meta
   m2.turns = meta.turns
-  changed(ts().set(row.id, { state = "idle", meta = m2 }))
+  -- a turn that suspended itself on a waitpoint (wait_for) leaves its thread
+  -- waiting, live in every list, until the answer re-enters it (BSWARM-42)
+  local okw, parked = pcall(function() return require("waitpoint").parked(row.id) end)
+  changed(ts().set(row.id, { state = (okw and parked) and "waiting" or "idle", meta = m2 }))
 end
 
 -- ---- per-turn checkpoints (BMUX-140) ------------------------------------------

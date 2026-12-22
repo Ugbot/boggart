@@ -88,9 +88,22 @@ wp.resolve(token, { ok = true }, "ci-bot")
   (`409 stale_waitpoint` when it is no longer waiting, `400` for an
   approval). The token is a correlation id, not a credential; the answering
   actor (`token:<id>` for a scoped token, `serve:<scope>` otherwise) is
-  recorded as `resolved_by`. Events: `waitpoint:new`, `waitpoint:resolved`.
+  recorded as `resolved_by`. Events: `waitpoint:new`, `waitpoint:resolved`,
+  `waitpoint:expired`, `waitpoint:reentered`.
 
-What this does not do yet: an agent turn does not suspend itself on a
-waitpoint through a tool, and nothing re-enters a suspended thread's turn on
-its own after a restart; the code that suspended is responsible for calling
-`wait()` with its token again.
+### A model turn that waits: `wait_for`
+
+A turn suspends its own thread with the `wait_for` tool
+(`{kind, reason, expires_in?, payload?}`). It creates a waitpoint with
+`reenter = true` and returns the token; the turn ends, and the thread is left
+`waiting` instead of idle. No coroutine parks: the row is all there is to
+resume, so a restart in between loses nothing.
+
+When the token is answered or expires, `waitpoint.reenter()` consumes it and
+gives the thread a new turn (queued behind a running one) whose prompt carries
+the answer, who gave it, and the `reason` the turn waited for. Serve runs it
+on every `waitpoint:resolved` and `waitpoint:expired` event and once when it
+starts, so an answer given while no serve was up, or a deadline that passed
+meanwhile, still reaches its thread. A delivery that fails (no serve, the
+thread gone) puts the row back for the next attempt. `wait_for` outside a
+thread is a tool error. Tested end to end in `tests/waitpoint_reenter.lua`.
