@@ -33,6 +33,9 @@ It is the backend-agnostic piece, so it was built first: a registry of which
 agent is editing which file, kept in the local store (`file_claims` in
 `boggart.db`), so the coroutines of one swarm and every other boggart process on
 the machine (bmux server agents, Studio, workers, the CLI) read the same claims.
+Claims are also the lease part of the shared blackboard (`lua/bb.lua`,
+`bb.claim(res, mode, ttl, intent)`), which adds versioned facts and work items;
+see `docs/runtime-plan.md` §1.
 
 - `claim(path, mode)` — `write` is exclusive, `read` is shared; a conflict
   returns the current holder so the agent picks other work instead of colliding.

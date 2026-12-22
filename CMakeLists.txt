@@ -650,7 +650,7 @@ add_library(boggart_core OBJECT
   src/lhttp.c
   src/lsys.c src/lproctree.c
   src/ldb.c
-  src/lrepo.c
+  src/lrepo.c src/lbb.c
   src/lmining_parser.c
   src/lswarm.c
   src/lmcp.c
@@ -933,7 +933,7 @@ if(BOGGART_BUILD_APP AND SDL3_FOUND)
     src/lsys.c src/lproctree.c
     src/ljail.c
     src/ldb.c
-    src/lrepo.c
+    src/lrepo.c src/lbb.c
     src/lmining_parser.c
     src/lswarm.c
     src/lmcp.c
@@ -1190,6 +1190,10 @@ endforeach()
 # (BSWARM-53); it backgrounds a second boggart, so it gets the binary's path.
 add_test(NAME claims_xproc COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/claims_xproc BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/claims_xproc.lua)
 set_tests_properties(claims_xproc PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
+# bb_xproc: the blackboard's facts, work items and TTL claims shared between
+# processes through the store (BSWARM-74); it backgrounds children too.
+add_test(NAME bb_xproc COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/bb_xproc BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/bb_xproc.lua)
+set_tests_properties(bb_xproc PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
 # Graph memory: these two run the binary again (the export helper, a headless
 # run that must stop on an uninstalled memory backend), so they get its path.
 foreach(suite ctxgraph_export ctxgraph_memory)
@@ -1659,6 +1663,8 @@ list(APPEND BOGGART_LUA_SUITES goap)
 list(APPEND BOGGART_LUA_SUITES htn)
 list(APPEND BOGGART_LUA_SUITES plansup)
 list(APPEND BOGGART_LUA_SUITES claims)
+# BSWARM-74: the shared blackboard (versioned facts, TTL claims, work items)
+list(APPEND BOGGART_LUA_SUITES bb)
 list(APPEND BOGGART_LUA_SUITES principals)
 list(APPEND BOGGART_LUA_SUITES handoff)
 list(APPEND BOGGART_LUA_SUITES prompt)

@@ -34,13 +34,11 @@
 #include "lauxlib.h"
 #include "ldb.h" /* boggart_db_handle */
 
-#define REPO_SQLITE "boggart.repo.sqlite"
+#include "lrepo.h"
 
-typedef struct {
-  sqlite3 *h; /* borrowed from the bound connection; NULL once unbound */
-} RepoSqlite;
+static RepoSqlite *check_sqlite(lua_State *L) { return repo_check_sqlite(L); }
 
-static RepoSqlite *check_sqlite(lua_State *L) {
+RepoSqlite *repo_check_sqlite(lua_State *L) {
   RepoSqlite *r = (RepoSqlite *)luaL_checkudata(L, 1, REPO_SQLITE);
   if (!r->h) luaL_error(L, "repo: not bound to an open connection");
   return r;
@@ -207,6 +205,7 @@ static int l_sqlite(lua_State *L) {
   sqlite3 *h = boggart_db_handle(L, 1); /* raises unless a live boggart.db */
   RepoSqlite *r = (RepoSqlite *)lua_newuserdatauv(L, sizeof(RepoSqlite), 1);
   r->h = h;
+  r->bb_ready = 0;
   /* Pin the connection for as long as the repo lives, so the borrowed handle
    * cannot be closed under us. Slot 1 of the repo's uservalues. */
   lua_pushvalue(L, 1);
@@ -541,6 +540,7 @@ static const luaL_Reg repo_lib[] = {
 int luaopen_boggart_repo(lua_State *L) {
   luaL_newmetatable(L, REPO_SQLITE);
   luaL_setfuncs(L, sqlite_methods, 0);
+  luaL_setfuncs(L, repo_bb_methods, 0); /* src/lbb.c: the shared blackboard */
   lua_pushvalue(L, -1);
   lua_setfield(L, -2, "__index"); /* mt.__index = mt */
   lua_pop(L, 1);

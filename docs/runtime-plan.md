@@ -17,8 +17,8 @@ the middle three.
 | layer | status | where |
 |---|---|---|
 | libuv loop + real worker threads | **done** | `src/lworker.c` — N threads, N loops, N interpreters |
-| **Blackboard** — shared coordination state | to build | C |
-| **HTN** — decompose a goal into a task network | partial (Lua) | `lua/htn.lua` + `lua/workitems.lua`; the C store is still to build |
+| **Blackboard** — shared coordination state | first slice built | `src/lbb.c` + `lua/bb.lua` (see below) |
+| **HTN** — decompose a goal into a task network | partial (Lua) | `lua/htn.lua` + `lua/workitems.lua`; not yet fed into the `bb.*` work queue |
 | **Event gateway** — outside world triggers a plan | to build | C transport, Lua policy |
 | skills / tool-packs — the domain opinion | exists | `lua/skills/*` |
 | approval grades + subprocess jail — safety | partial | studio gate + one C hole |
@@ -70,6 +70,34 @@ Lua surface (`bb.*`), all thread-safe:
     bb.claim(res, mode, ttl, intent) -> ok | held_by   bb.release(claim)
     bb.claims()                    -- the coordination view
     bb.take_work() -> item | nil   bb.done(item, result)
+
+**Built (BSWARM-74, first slice).** The board lives in the local store, not
+in one process's memory, because "every agent" means every thread *and* every
+boggart process on the machine; SQLite in WAL mode is the reader/writer lock.
+Every atomic step is one SQL statement in C (`src/lbb.c`, methods on
+`bog.repo`), which takes the write lock before it reads, so a compare-and-set
+or a take cannot interleave with another process's. `lua/bb.lua` is the
+surface:
+
+    bb.put(key, value, {expect=v}) -> version | nil, current   (bb.post = put)
+    bb.get(key) -> value, version     bb.del(key)     bb.update(key, fn)
+    bb.facts(prefix)                  bb.changes(since, prefix) -> rows, cursor
+    bb.claim(res, mode, ttl, intent) -> claim | nil, held_by    bb.release(claim)
+    bb.claims()
+    bb.add_work(id, payload, {queue, priority, deps})
+    bb.take_work({queue, ttl}) -> item | nil     bb.done(item, result)
+    bb.fail(item, why, {retry})                  bb.renew(item, ttl)   bb.work(queue)
+
+Facts carry a version; a delete leaves a tombstone so a stale CAS cannot win
+against a re-created key. Claims are `lua/claims.lua`'s store-backed claims
+(BSWARM-53) with an intent; a ttl makes the claim a lease that outlives its
+process and expires. A taken work item is leased; if the taker dies the lease
+runs out, the next take hands it on, and the dead taker's late `done` is
+refused, so each item completes once. Tests: `tests/bb.lua`,
+`tests/bb_xproc.lua` (four processes race one queue and one CAS counter).
+Not built yet: push `bb.watch` (poll `bb.changes` with its cursor today),
+model-facing tools over `bb.*`, the studio claims/work view, and HTN plans
+feeding the work queue.
 
 **This also answers today's ask directly.** The worker roster (`worker.list()`,
 just landed) says *how many* and their last line. The blackboard says *what each

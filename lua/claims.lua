@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS file_claims (
   holder TEXT NOT NULL,                  -- agent id or a name the claimer gave
   mode TEXT NOT NULL,                    -- write | read
   ticket TEXT NOT NULL DEFAULT '',       -- tracker key the work is for, or ''
+  intent TEXT NOT NULL DEFAULT '',       -- what the holder means to do, or ''
   owner_pid INTEGER NOT NULL DEFAULT 0,  -- 0: detached (lease only)
   owner_host TEXT NOT NULL DEFAULT '',
   owner_started TEXT,
@@ -111,6 +112,12 @@ local function conn()
   end
   if ready_for ~= c then
     assert(c:exec(SCHEMA))
+    -- stores made before claims carried an intent (bb.claim, BSWARM-74)
+    local has = false
+    for _, col in ipairs(c:query("PRAGMA table_info(file_claims)") or {}) do
+      if col.name == "intent" then has = true end
+    end
+    if not has then assert(c:exec("ALTER TABLE file_claims ADD COLUMN intent TEXT NOT NULL DEFAULT ''")) end
     ready_for = c
   end
   return c
@@ -159,6 +166,7 @@ end
 local function describe(kind, r)
   local s = "held for " .. kind .. " by " .. r.holder
   if r.ticket ~= "" then s = s .. " for " .. r.ticket end
+  if (r.intent or "") ~= "" then s = s .. " (" .. r.intent .. ")" end
   local o = owner()
   if r.owner_pid ~= 0 and not (r.owner_pid == o.pid and r.owner_host == o.host) then
     s = s .. " (pid " .. r.owner_pid .. (r.owner_host ~= o.host and (" on " .. r.owner_host) or "") .. ")"
@@ -224,20 +232,23 @@ local function claim_one(c, path, mode, agent, opts, t)
   local lease = opts.detached and (tonumber(opts.lease) or M.lease_s()) or M.lease_s()
   -- an upgrade to write sticks; a read claim never downgrades a write
   assert(c:run("INSERT INTO file_claims(path, holder, mode, ticket, owner_pid, owner_host, owner_started, "
-    .. "lease_until, created) VALUES (?,?,?,?,?,?,?,?,?) "
+    .. "lease_until, created, intent) VALUES (?,?,?,?,?,?,?,?,?,?) "
     .. "ON CONFLICT(path, holder, owner_host, owner_pid) DO UPDATE SET "
     .. "mode = CASE WHEN file_claims.mode='write' THEN 'write' ELSE excluded.mode END, "
     .. "ticket = CASE WHEN excluded.ticket<>'' THEN excluded.ticket ELSE file_claims.ticket END, "
+    .. "intent = CASE WHEN excluded.intent<>'' THEN excluded.intent ELSE file_claims.intent END, "
     .. "lease_until = excluded.lease_until",
-    { path, agent, mode, opts.ticket or "", pid, host, pid ~= 0 and o.started or "", t + lease, t }))
+    { path, agent, mode, opts.ticket or "", pid, host, pid ~= 0 and o.started or "", t + lease, t,
+      tostring(opts.intent or "") }))
   if pid ~= 0 then have_attached = true end
   return true
 end
 
 -- claim(path, mode, agent, opts) -> true | nil, holder_description
 -- mode "write" is exclusive; "read" is shared with other readers but not a writer.
--- opts: { ticket = "KEY" } links the claim to a tracker ticket; { detached =
--- true, lease = seconds } makes it outlive this process (see above).
+-- opts: { ticket = "KEY" } links the claim to a tracker ticket; { intent =
+-- "add retry" } says what for; { detached = true, lease = seconds } makes it
+-- outlive this process (see above).
 function M.claim(path, mode, agent, opts)
   path = norm(path)
   agent = tostring(agent or M.current())
@@ -330,6 +341,7 @@ local function shape(path, rows)
   local seen = {}
   for _, r in ipairs(rows) do
     e.holders[#e.holders + 1] = { holder = r.holder, mode = r.mode, ticket = r.ticket ~= "" and r.ticket or nil,
+      intent = (r.intent or "") ~= "" and r.intent or nil,
       pid = r.owner_pid ~= 0 and r.owner_pid or nil, host = r.owner_host ~= "" and r.owner_host or nil,
       lease_until = r.lease_until }
     if r.mode == "write" then
