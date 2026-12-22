@@ -2,9 +2,11 @@
 --
 -- One graph per conversation in the local store (bog.db), keyed by session.
 -- Text search is FTS5 over title, stub and body, and matches are ranked by
--- recency (newest first), nothing cleverer. There are no cross-session reads,
--- no relevance scoring and no promotion: those are what a richer backend
--- registered through the port (lua/ctxgraph/backend.lua) is for.
+-- recency (newest first), nothing cleverer. Reads across sessions are by
+-- project only (search_project: the other conversations recorded under the
+-- same project root); there is no relevance scoring and no promotion: those
+-- are what a richer backend registered through the port
+-- (lua/ctxgraph/backend.lua) is for.
 --
 -- The tables are created on first use rather than in store.lua's SCHEMA, so
 -- the backend owns its storage the way any other backend would; they are
@@ -239,6 +241,69 @@ function M.search(sid, query, opts)
     end
   end
   return out
+end
+
+-- search_project(sid, project, query, opts) -> {hit}: text search over the
+-- OTHER sessions whose graph was recorded under `project` (set_project,
+-- called by lua/ctxgraph.lua mark_project); each hit carries its `sid`. Newest first by
+-- creation time, since seq numbers are per session and do not compare across
+-- them. opts = { limit, types, exclude = { [sid] = true } }.
+function M.search_project(sid, project, query, opts)
+  opts = opts or {}
+  if type(project) ~= "string" or project == "" then return {} end
+  local c = conn()
+  local limit = math.max(1, math.min(tonumber(opts.limit) or 8, 50))
+  local ws = words(query)
+  if #ws == 0 then return {} end
+  local typeset
+  if opts.types and #opts.types > 0 then
+    typeset = {}
+    for _, t in ipairs(opts.types) do typeset[t] = true end
+  end
+  local scope = "n.session IN (SELECT session FROM ctx_meta WHERE key='project' AND value=? AND session<>?)"
+  local rows
+  if M.fts then
+    local quoted = {}
+    for i, w in ipairs(ws) do quoted[i] = '"' .. w .. '"' end
+    for _, joiner in ipairs({ " ", " OR " }) do
+      rows = c:query("SELECT n.session, n.id, n.type, n.stub, n.seq FROM ctx_fts f JOIN ctx_nodes n ON n.rowid=f.rowid "
+        .. "WHERE ctx_fts MATCH ? AND " .. scope .. " ORDER BY n.created DESC, n.seq DESC, n.id LIMIT ?",
+        { table.concat(quoted, joiner), project, sid, limit * 4 }) or {}
+      if #rows > 0 then break end
+    end
+  else
+    local cond, params = {}, { project, sid }
+    for _, w in ipairs(ws) do
+      cond[#cond + 1] = "(n.title LIKE ? OR n.stub LIKE ? OR n.body LIKE ?)"
+      local p = "%" .. w .. "%"
+      params[#params + 1] = p; params[#params + 1] = p; params[#params + 1] = p
+    end
+    params[#params + 1] = limit * 4
+    rows = c:query("SELECT n.session, n.id, n.type, n.stub, n.seq FROM ctx_nodes n WHERE " .. scope .. " AND "
+      .. table.concat(cond, " AND ") .. " ORDER BY n.created DESC, n.seq DESC, n.id LIMIT ?", params) or {}
+  end
+  local out = {}
+  for _, r in ipairs(rows) do
+    if (not typeset or typeset[r.type]) and not (opts.exclude and opts.exclude[r.session]) then
+      out[#out + 1] = { sid = r.session, id = r.id, type = r.type, stub = r.stub or "", seq = r.seq }
+      if #out >= limit then break end
+    end
+  end
+  return out
+end
+
+-- The project index search_project reads: a ctx_meta row per session under a
+-- key core never uses for its own state.
+function M.set_project(sid, project)
+  local c = conn()
+  c:run("INSERT INTO ctx_meta(session, key, value) VALUES (?,'project',?) "
+    .. "ON CONFLICT(session, key) DO UPDATE SET value=excluded.value", { sid, project })
+  return true
+end
+
+function M.project_of(sid)
+  local r = conn():query("SELECT value FROM ctx_meta WHERE session=? AND key='project'", { sid })[1]
+  return r and r.value or nil
 end
 
 function M.record_claim(sid, claim)

@@ -5,7 +5,8 @@
 -- telemetry) lives in core and talks only to this port. A backend decides how
 -- records are stored, searched and exported. The default is lua/ctxgraph/
 -- sqlite.lua, deliberately minimal: one graph per conversation in the local
--- store, FTS5 text search ranked by recency, nothing shared across sessions.
+-- store, FTS5 text search ranked by recency, read across sessions only by
+-- project (search_project below).
 -- A richer backend (scored retrieval, named graphs, promotion) is registered
 -- at runtime by an extension:
 --
@@ -107,7 +108,20 @@
 --                                       LOKF bundle (lua/ctxgraph/export.lua)
 --
 -- Optional: `name` (string), `available() -> bool, why` (false when its
--- substrate is missing; the tier is then refused rather than half-run).
+-- substrate is missing; the tier is then refused rather than half-run), and
+--   search_project(sid, project, query, opts) -> {hit}   the one call that
+--                                       reads OTHER sessions: text search over
+--                                       the graphs whose meta "project" equals
+--                                       `project`, `sid` itself excluded; each
+--                                       hit also carries its `sid`.
+--                                       opts = { limit, types, exclude =
+--                                       {[sid]=true} }
+--   set_project(sid, project)          index a graph under its project root;
+--                                       core calls it when the root changes
+--                                       (once per conversation, in practice)
+--   project_of(sid) -> project | nil   what set_project recorded
+-- Without search_project and project_of a conversation reads only its own
+-- graph (and its fork chain).
 local M = {}
 
 M.OPS = { "put_nodes", "put_edges", "get", "children", "referrers", "versions",

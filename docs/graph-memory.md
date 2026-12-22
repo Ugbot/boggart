@@ -15,7 +15,7 @@ BOGGART_MEMORY=local ./boggart --headless < task.txt
 | value | memory |
 |---|---|
 | `summary` | the prose-summary compaction (the default). A conversation too big for one summary request, even with its largest parts cut, is summarised in up to `COMPACT_MAX_CHUNKS` (8) chunks split between steps, and the chunk summaries merged; only past that are the oldest messages left out, logged as a warning and counted in `usage.compact_dropped`. `context:compacted` carries `chunks` and `dropped` |
-| `local` | graph memory on the minimal SQLite backend: one graph per conversation in the local store, text search ranked by recency, no cross-session reads |
+| `local` | graph memory on the minimal SQLite backend: one graph per conversation in the local store, text search ranked by recency; `graph_recall` also reads earlier conversations of the same project (see [Earlier conversations](#earlier-conversations)) |
 | `<name>` | graph memory on a backend an extension registered as `<name>` (`register_backend`), or a module `ctxgraph.backends.<name>` on the Lua path, e.g. `example` |
 
 A value that is neither built in nor an installed backend ("memory tier
@@ -92,7 +92,7 @@ transcript has it.
 | tool | does |
 |---|---|
 | `expand{id}` | a record in full: a span's steps, a step's messages and saved output, a file's versions and the steps that touched it |
-| `graph_recall{query, limit?}` | text search over the records; stub lines with ids, newest first |
+| `graph_recall{query, limit?}` | text search over the records, then earlier conversations of the same project; stub lines with ids, newest first |
 | `note{text, about?}` | an unverified claim, linked to a record or file path when given |
 
 Offered only on a graph tier, after the base tool list (and in the `coding`
@@ -103,6 +103,22 @@ After each tool round the harness expands up to two collapsed records the
 newest step names (an exact repeated error first, then a file path, then a
 package), within about 4k tokens, as a marked `[harness: auto-expanded ...]`
 text block on that round's results.
+
+## Earlier conversations
+
+Each graph records the project root it was built under (the named project's
+first root, else the git top level, else the working directory), in its graph
+state and in the backend's project index. When a conversation's own graph and
+its fork chain give `graph_recall` fewer hits than its limit, it searches the
+other conversations recorded under the same root and lists them after its own
+hits, under "from earlier conversations in this project:", with ids of the form
+`@<conversation>:<id>`. `expand` takes such an id and shows the record read-only,
+headed "(from conversation N)". Nothing crosses projects: an `@` id from another
+project is refused. `BOGGART_GRAPH_CROSS_SESSION=0` (or
+`sess.graph_cross_session = false`) keeps a conversation to its own graph. A
+backend offers this through the optional port calls `set_project`, `project_of`
+and `search_project` (lua/ctxgraph/backend.lua); one without them reads only
+its own graph.
 
 ## Forks
 

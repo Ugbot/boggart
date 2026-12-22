@@ -4,7 +4,7 @@
 -- error, within its cap of two records and its token budget, once each.
 -- Run: boggart --eval tests/ctxgraph_tools.lua
 bog.store.open()
-dofile("tests/ctxgraph_fresh.lua")({ 401, 402 })
+dofile("tests/ctxgraph_fresh.lua")({ 401, 402, 403, 404 })
 local util = require("util")
 local gtools = require("ctxgraph.tools")
 local fails = 0
@@ -109,6 +109,34 @@ sess.graph_autoexpand = nil
 msg, rmsg = round({ { "read", { path = "src/parser.pyc" } } })
 eq(gtools.after_round(sess, msg, rmsg), 0, "a path that only contains a known path is not a match")
 eq(sess.messages[1].content, outline_text, "auto-expand never touches the outline")
+
+-- ---- reads across conversations of one project (BPROJ-31) ------------------------------
+-- A later conversation in the same project finds what 401 recorded; one in
+-- another project does not, and cannot expand 401's records by id either.
+do
+  local cg = require("ctxgraph")
+  local project = cg.project(sess)
+  ck(type(project) == "string" and project ~= "", "the compaction recorded 401's project")
+  local b = { id = 403, model = "mock", memory = "local", messages = {} }
+  cg.mark_project(b, project)
+  bog.session = b
+  out = run("graph_recall", { query = "grammarkit" })
+  ck(out:find("from earlier conversations in this project:", 1, true)
+     and out:find("@401:pkg/pip/grammarkit", 1, true), "a new conversation recalls 401's package: " .. out)
+  out = run("expand", { id = "@401:pkg/pip/grammarkit" })
+  ck(out:find("(from conversation 401)", 1, true) and out:find("grammarkit", 1, true), "...and expands it by that id: " .. out)
+  ck(run("expand", { id = "@401:nope" }):find("^Tool error:"), "an unknown foreign id is an error")
+  b.graph_cross_session = false
+  ck(run("graph_recall", { query = "grammarkit" }):find("^No records match"), "cross-session reads can be switched off")
+  b.graph_cross_session = nil
+
+  local other = { id = 404, model = "mock", memory = "local", messages = {} }
+  cg.mark_project(other, "/somewhere/else")
+  bog.session = other
+  ck(run("graph_recall", { query = "grammarkit" }):find("^No records match"), "another project sees nothing of 401")
+  ck(run("expand", { id = "@401:pkg/pip/grammarkit" }):find("not in this project", 1, true),
+     "...and cannot expand its records")
+end
 
 -- ---- off the graph tier ------------------------------------------------------------
 bog.session = { id = 402, model = "mock", messages = {} }

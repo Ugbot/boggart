@@ -257,6 +257,68 @@ function M.sources(sess)
   return out
 end
 
+-- ---- other conversations of the same project ----------------------------------
+--
+-- A graph records the project root it was built under (mark_project), so a
+-- later conversation in the same project can search what earlier ones learnt:
+-- graph_recall falls through to them after its own graph and its fork chain,
+-- and expand reads such a record by the id recall shows, "@<sid>:<id>". Read
+-- only, and never across projects. A backend without search_project and
+-- project_of does not read across sessions. BOGGART_GRAPH_CROSS_SESSION=0 (or
+-- sess.graph_cross_session = false) keeps a conversation to its own graph.
+
+-- Record the project root `sess`'s graph belongs to. Kept in the graph state
+-- (so it costs no port traffic of its own beyond the state write the round
+-- makes anyway) and handed to the backend's index once, when it changes.
+function M.mark_project(sess, root)
+  if type(root) ~= "string" or root == "" then return end
+  local be = M.backend(sess)
+  if not be then return end
+  local gs = M.gstate(sess)
+  if gs.project == root then return end
+  gs.project = root
+  if type(be.set_project) == "function" then be.set_project(M.sid(sess), root) end
+end
+
+-- The project the conversation is in, without shelling out: what its graph
+-- recorded, else the root already known to this process.
+function M.project(sess)
+  local p = M.backend(sess) and M.gstate(sess).project
+  if not p then
+    local ok, r = pcall(function() return bog.tools.project_root_cached() end)
+    p = ok and r or nil
+  end
+  if type(p) == "string" and p ~= "" then return p end
+  return nil
+end
+
+function M.cross_session(sess)
+  if sess and sess.graph_cross_session == false then return false end
+  if os.getenv("BOGGART_GRAPH_CROSS_SESSION") == "0" then return false end
+  local be = M.backend(sess)
+  return be ~= nil and type(be.search_project) == "function" and type(be.project_of) == "function"
+end
+
+-- "@<sid>:<id>" -> sid, id | nil
+function M.split_foreign(id)
+  local sid, rest = tostring(id or ""):match("^@([^:]+):(.+)$")
+  return sid, rest
+end
+
+-- The record behind a foreign id, if that session is another conversation of
+-- this project. -> sid, id | nil, why
+function M.foreign(sess, fid)
+  local fsid, id = M.split_foreign(fid)
+  if not fsid then return nil, "not a foreign id" end
+  if not M.cross_session(sess) then return nil, "reads across conversations are off" end
+  local mine = M.project(sess)
+  local be = M.backend(sess)
+  if not mine or be.project_of(fsid) ~= mine then
+    return nil, "conversation " .. fsid .. " is not in this project"
+  end
+  return fsid, id
+end
+
 -- Is record (or search hit) `r` visible from source `src`?
 function M.visible(r, src)
   return r ~= nil and (src.max_seq == nil or (tonumber(r.seq) or 0) <= src.max_seq)
@@ -318,6 +380,7 @@ function M.compact(sess, msgs, start, task, opts)
     local ok, r = pcall(function() return bog.tools.project_root() end)
     root = ok and r or (sys and sys.cwd and sys.cwd()) or nil
   end
+  M.mark_project(sess, root)
   local rt = M.rt(sess)
   local gs = M.gstate(sess)
   local got = ingest.run(be, sid, msgs, from, start - 1, { root = root, digests = rt.digests, now = opts.now,
@@ -440,6 +503,7 @@ function M.ingest_live(sess)
     local ok, r = pcall(function() return bog.tools.project_root() end)
     root = ok and r or (sys and sys.cwd and sys.cwd()) or nil
   end
+  M.mark_project(sess, root)
   local got = require("ctxgraph.ingest").run(be, sid, msgs, from, #msgs,
     { root = root, digests = rt.digests, live = true, match = rt.cursor == nil, state = M.gstate(sess),
       prev = prev, returns = rt.returns })

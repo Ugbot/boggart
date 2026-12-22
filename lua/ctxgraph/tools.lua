@@ -29,6 +29,13 @@ function M.expand(sess, a, by)
   local _, src = cg.locate(sess, id)
   local text, why
   if src then text, why = outline.expand(be, src.sid, id, { max_seq = src.max_seq })
+  elseif cg.split_foreign(id) then
+    -- another conversation of this project, as graph_recall named it
+    local fsid, fid = cg.foreign(sess, id)
+    if fsid then
+      text, why = outline.expand(be, fsid, fid)
+      if text then text = "(from conversation " .. fsid .. ")\n" .. text end
+    else why = fid end
   else why = "no record " .. id .. " in this conversation's graph" end
   if not text then return "Tool error: " .. why .. ". graph_recall{query} finds ids." end
   cg.rt(sess).expanded[id] = true
@@ -59,10 +66,24 @@ function M.recall(sess, a)
       end
     end
   end
-  cg.count(sess, "recall", { query_bytes = #q, hits = #hits })
-  if #hits == 0 then return "No records match \"" .. stubs.line(q, 80) .. "\"." end
-  local out = { string.format("%d record%s (newest first; expand{id} for one in full):", #hits, #hits == 1 and "" or "s") }
+  -- then earlier conversations of the same project, read only, by an id that
+  -- names their graph so expand can find it
+  local foreign = {}
+  local project = #hits < limit and cg.cross_session(sess) and cg.project(sess)
+  if project then
+    local exclude = {}
+    for _, src in ipairs(cg.sources(sess)) do exclude[src.sid] = true end
+    foreign = be.search_project(cg.sid(sess), project, q, { limit = limit - #hits, exclude = exclude })
+  end
+  cg.count(sess, "recall", { query_bytes = #q, hits = #hits + #foreign, foreign = #foreign })
+  if #hits + #foreign == 0 then return "No records match \"" .. stubs.line(q, 80) .. "\"." end
+  local out = { string.format("%d record%s (newest first; expand{id} for one in full):", #hits + #foreign,
+                              #hits + #foreign == 1 and "" or "s") }
   for _, h in ipairs(hits) do out[#out + 1] = "- " .. h.id .. "  " .. h.stub end
+  if #foreign > 0 then
+    out[#out + 1] = "from earlier conversations in this project:"
+    for _, h in ipairs(foreign) do out[#out + 1] = "- @" .. h.sid .. ":" .. h.id .. "  " .. h.stub end
+  end
   return table.concat(out, "\n")
 end
 
@@ -111,7 +132,8 @@ M.defs = {
       required = { "id" } } },
   graph_recall = { effect = "read",
     description = "Search this conversation's collapsed records by text (commands, paths, errors, what was "
-      .. "done). Returns stub lines with ids, newest first; expand one to see it.",
+      .. "done), then earlier conversations in the same project (ids shown as @<conversation>:<id>). "
+      .. "Returns stub lines with ids, newest first; expand one to see it.",
     input_schema = { type = "object", properties = {
       query = { type = "string" }, limit = { type = "integer", description = "at most this many (default 8)" } },
       required = { "query" } } },

@@ -273,7 +273,7 @@ end
 
 -- save_state(be, sid, state): one meta write, skipped when nothing changed.
 function M.save_state(be, sid, st)
-  local out = { v = 1, live = st.live, parents = st.parents, forks = st.forks }
+  local out = { v = 1, live = st.live, parents = st.parents, forks = st.forks, project = st.project }
   for _, k in ipairs(COUNTERS) do out[k] = st[k] end
   local enc = json.encode(out)
   if enc ~= st._saved then
