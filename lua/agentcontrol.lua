@@ -12,6 +12,8 @@ local function worker_valid(w)
     and (w.error==false or type(w.error)=='string' and #w.error<=512)
     and (w.can_stop==false or w.state=='running' or w.state=='paused' or w.state=='waiting_for_approval')
 end
+-- an estimated spend in USD (BMUX-338): finite, not negative, bounded
+function M.usd(v)return type(v)=='number'and v==v and v>=0 and v<1e9 end
 function M.new(channel,id,generation)
   local self=setmetatable({channel=channel,id=id,generation=generation,serial=0,sequence=0,pending={},pending_count=0},Control)
   assert(channel:send(json.encode{v=1,type='bind',id=id,generation=generation,features={workers=true}}))
@@ -42,12 +44,13 @@ function Control:poll()
         if type(value.capabilities[action])~='boolean' then return self:fail('invalid agent capability')end
       end
       if value.capabilities.worker_stop~=nil and type(value.capabilities.worker_stop)~='boolean' then return self:fail('invalid worker capability')end
+      if value.cost_usd~=nil and not M.usd(value.cost_usd)then return self:fail('invalid agent cost')end
       if value.request and (type(value.request)~='table' or type(value.request.id)~='string'
         or #value.request.id>128 or value.request.kind~='approval' or type(value.request.name)~='string'
         or #value.request.name>256 or type(value.request.summary)~='string'
         or #value.request.summary>2048) then return self:fail('invalid approval request')end
       self.sequence=value.sequence;self.status=value
-      fields=fields or {};for _,key in ipairs{'state','session_id','model','input_revision','draft_bytes','capabilities'}do fields[key]=value[key]end
+      fields=fields or {};for _,key in ipairs{'state','session_id','model','input_revision','draft_bytes','capabilities','cost_usd'}do fields[key]=value[key]end
       fields.request=value.request or false;fields.activity=value.state;fields.error=false
     elseif value.type=='worker' then
       if not self.status or self.status.capabilities.worker_stop~=true then return self:fail('unnegotiated worker state')end

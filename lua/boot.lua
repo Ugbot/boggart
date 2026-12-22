@@ -1152,7 +1152,11 @@ local function handle_command(line)
       local shell, task = rest:match("^(.-)%s*::%s*(.+)$")
       local spec = { task = task or rest, react = (cmd == "react"),
                      deadline_s = deadline_s, budget_usd = budget_usd,
-                     on_text = function(t) io.write(t); io.flush() end }
+                     on_text = function(t) io.write(t); io.flush() end,
+                     -- before the first turn: what it may cost (BMUX-338)
+                     on_estimate = function(e)
+                       io.write("[", bog.goal.estimate_line(e), "]\n"); io.flush()
+                     end }
       if shell and shell ~= "" then spec.done = { shell = shell } end
       -- Stored, so a crash or an unmet goal can be reopened with /goal
       -- (BSWARM-13).
@@ -1173,6 +1177,7 @@ local function handle_command(line)
     -- on its own.
     local r = require("goalstore").command(rest, function(spec)
       spec.on_text = function(t) io.write(t); io.flush() end
+      spec.on_estimate = function(e) io.write("[", bog.goal.estimate_line(e), "]\n"); io.flush() end
       return drive(function() return bog.goal.run(spec) end)
     end)
     io.write(r, "\n")

@@ -680,6 +680,18 @@ output-token `budget`) and is not retried; the cost Claude reported is in
 `await` and on the child's row. Codex reports no cost, so `budget_usd` with
 `backend = "codex"` is refused.
 
+What each agent has spent so far is on its Fleet row (BMUX-338): `cost_usd`,
+the same estimate, covering the agent and everything it spawned. A swarm row
+carries its child session's figure, the serve row the serve session's, and a
+server-launched Boggart TUI reports its own over its control channel. Before a
+goal's first turn, `/until`, `/react` and `/goal resume` print what the goal may
+cost, using `goal.estimate` with prices from `api.price_known`. The estimate is
+a rough ceiling: every remaining turn is taken to make `goal.ESTIMATE_CALLS`
+model calls, each one resending the conversation so far and writing
+`goal.ESTIMATE_OUTPUT` tokens. A model with no price is estimated at the default
+rate and labelled unpriced. `goal.run` hands the estimate to `spec.on_estimate`
+and returns it as `estimate`.
+
 A foreign child does not inherit the serve's model endpoint or keys: its
 environment is the serve's minus `ANTHROPIC_*`, `OPENAI_*`, every `*_API_KEY`
 and every `BOGGART_*` name, so Claude Code and Codex use their own login and

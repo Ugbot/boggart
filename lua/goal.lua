@@ -230,6 +230,16 @@ function M.run(spec)
     return nil
   end
 
+  -- What it may cost, before any turn spends anything (BMUX-338). The
+  -- estimate goes back in the result; a front end shows it via on_estimate.
+  local estimate
+  do
+    local oke, e = pcall(M.estimate, { task = spec.task, max_turns = max, turns_done = turns,
+      session = goal_session(spec) })
+    if oke then estimate = e end
+    if estimate and spec.on_estimate then pcall(spec.on_estimate, estimate) end
+  end
+
   -- A deterministic goal might already be satisfied before we spend a turn.
   if check then met, detail = check() end
 
@@ -270,9 +280,62 @@ function M.run(spec)
   end
 
   if not met and not stop then stop = limit_hit() end
-  local r = { met = met, turns = turns, detail = detail, budget = max, stop = stop, goal_id = goal_id }
+  local r = { met = met, turns = turns, detail = detail, budget = max, stop = stop, goal_id = goal_id,
+    estimate = estimate }
   if GS then pcall(GS.finish, goal_id, r) end
   return r
+end
+
+-- ---- the pre-run estimate (BMUX-338) ---------------------------------------
+-- What a goal may cost before it runs, off the pricing table (api.price_known),
+-- the same table /cost and the USD budget use. A rough ceiling, not a quote:
+-- every turn is taken to make ESTIMATE_CALLS model calls, each sending the
+-- whole conversation so far and writing ESTIMATE_OUTPUT tokens that the next
+-- call then sends back. A goal met early spends less; a tool that reads a
+-- large file makes a call spend more.
+M.ESTIMATE_CALLS = 3
+M.ESTIMATE_OUTPUT = 1500
+
+-- estimate{task, max_turns?, turns_done?, model?, session?, route?} ->
+--   { model, known, turns, input_tokens, output_tokens, per_turn_usd, max_usd }
+-- known is false when the model has no price and the default rate was used.
+function M.estimate(spec)
+  spec = spec or {}
+  local sess = spec.session
+  if type(sess) ~= "table" then
+    local ok, s = pcall(function() return bog.active_session and bog.active_session() or bog.session end)
+    sess = ok and type(s) == "table" and s or {}
+  end
+  local model = spec.model or sess.model
+  local pin, pout, known = 3, 15, false
+  local api = rawget(_G, "bog") and bog.api
+  if api and api.price_known then pin, pout, known = api.price_known(model, spec.route) end
+  local okw, W = pcall(require, "window")
+  local base
+  if okw and W.request_tokens then
+    local okt, n = pcall(W.request_tokens, type(sess.messages) == "table" and sess.messages or {})
+    base = okt and tonumber(n) or nil
+  end
+  base = (base or 0) + math.ceil(#tostring(spec.task or "") / 4)
+  local max = math.max(1, math.floor(tonumber(spec.max_turns) or M.DEFAULT_MAX_TURNS))
+  local turns = math.max(0, max - math.max(0, math.floor(tonumber(spec.turns_done) or 0)))
+  local calls, out = turns * M.ESTIMATE_CALLS, M.ESTIMATE_OUTPUT
+  -- call k sends the base plus the k-1 answers before it
+  local input = calls * base + out * calls * (calls - 1) // 2
+  local output = calls * out
+  local usd = (input * pin + output * pout) / 1e6
+  local first = (M.ESTIMATE_CALLS * base + out * M.ESTIMATE_CALLS * (M.ESTIMATE_CALLS - 1) // 2) * pin / 1e6
+    + M.ESTIMATE_CALLS * out * pout / 1e6
+  return { model = model, known = known and true or false, turns = turns, input_tokens = input,
+    output_tokens = output, per_turn_usd = turns > 0 and first or 0, max_usd = usd }
+end
+
+-- The line a front end shows before a goal starts.
+function M.estimate_line(e)
+  if e.turns == 0 then return "estimate: no turns left to spend" end
+  return string.format("estimate: ~$%.4f for the first turn, up to ~$%.4f over %d turn%s (%s%s; an estimate, not a bill)",
+    e.per_turn_usd, e.max_usd, e.turns, e.turns == 1 and "" or "s", tostring(e.model or "default model"),
+    e.known and "" or ", unpriced: default rate")
 end
 
 -- ReAct: the same supervisor, with Thought → Action → Observation prompts.

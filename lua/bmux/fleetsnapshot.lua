@@ -32,6 +32,9 @@ local function record(r)
     if n.body~=nil then out.notification.body=text(n.body,1024,true)end
   end
   if r.attention~=nil then need(type(r.attention)=='boolean','invalid Fleet attention');out.attention=r.attention end
+  if r.cost_usd~=nil then
+    need(type(r.cost_usd)=='number'and r.cost_usd==r.cost_usd and r.cost_usd>=0 and r.cost_usd<1e9,'invalid Fleet cost');out.cost_usd=r.cost_usd
+  end
   if r.discovered~=nil then need(r.discovered==true,'invalid discovered flag');out.discovered=true end
   if r.parent~=nil then out.parent=identity(r.parent);need(out.parent~=out.id,'self-parented Fleet record')end
   -- a structured foreign agent (BMUX-182) executes through the server's

@@ -285,6 +285,12 @@ every action in ACUs and show the estimate *before* a run) and the FLEET view
 becomes a control surface rather than a monitor. All three are Lua, and boggart
 already has the telemetry to feed them.
 
+*Status (BMUX-338):* per-node cost and the pre-run estimate are built. Each
+Fleet row has a `cost_usd` (the agent's estimated spend, sub-agents included)
+and a goal prints its estimate before its first turn; see
+[serve-threads-api.md](serve-threads-api.md). Structured Claude/Codex Fleet rows
+do not carry a cost yet.
+
 ### 3.5 Packs: the distribution unit boggart doesn't have (#13)
 
 DeepSeek Harness's most portable idea is not the plugin tree, it is the

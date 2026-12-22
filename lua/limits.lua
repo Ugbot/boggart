@@ -174,6 +174,14 @@ function M.over_budget(sess)
   return nil
 end
 
+-- What sess and everything it spawned has spent so far, in estimated USD:
+-- the per-node cost a Fleet row shows (BMUX-338). nil before any spend.
+function M.spent(sess)
+  local n = type(sess) == "table" and sess.spend
+  if type(n) ~= "table" or type(n.tree) ~= "number" or n.tree <= 0 then return nil end
+  return n.tree
+end
+
 -- Set (or clear, with nil) a USD budget on sess measured from what it has
 -- already spent. Returns a function restoring the previous budget, for a
 -- caller that limits a session only for a while (a goal).

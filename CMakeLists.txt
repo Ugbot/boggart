@@ -1790,6 +1790,8 @@ list(APPEND BOGGART_LUA_SUITES tracker_provenance)
 # fleet_roster: one GET /fleet over Fleet processes, the serve session and the
 # scheduler's actors, with thread ids and parents; registered sources (BMUX-161)
 list(APPEND BOGGART_LUA_SUITES fleet_roster)
+# fleet_cost: a goal's pre-run estimate and each Fleet row's spend (BMUX-338)
+list(APPEND BOGGART_LUA_SUITES fleet_cost)
 list(APPEND BOGGART_LUA_SUITES story)
 list(APPEND BOGGART_LUA_SUITES story_model)
 list(APPEND BOGGART_LUA_SUITES story_geo)

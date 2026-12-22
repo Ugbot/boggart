@@ -443,6 +443,7 @@ function UI:draw(tc,w,h)
     local rec=self:rows()[i];local row_y=i-first+1;local index=i
     -- '!' marks an unseen bell or notification; the pane's OSC title follows
     label(tc,0,row_y,(rec==row and '> 'or '  ')..(rec.attention and '! 'or '')..rec.short_id..' '..rec.name..' | '..rec.state
+      ..(type(rec.cost_usd)=='number'and string.format(' | ~$%.2f',rec.cost_usd)or '')
       ..(rec.title and rec.title~=''and ' | '..rec.title or ''),w,rec==row)
     self.hits[#self.hits+1]={x=0,y=row_y,w=w,run=function()self.index=index;self.selected_id=rec.remote_id end}
   end

@@ -51,6 +51,10 @@ function Bridge:publish()
   local value={type='state',session_id=st.coord.session.id,model=st.coord.session.model,
     state=phase,input_revision=self.revision,draft_bytes=#self.draft,
     capabilities={prompt=true,interrupt=st.running==true,approve=self.pending~=nil,worker_stop=self.workers~=nil}}
+  -- the session's estimated spend, sub-agents included (BMUX-338), to a
+  -- hundredth of a cent so a rounding change alone sends no new state
+  local spent=require('limits').spent(st.coord.session)
+  if spent then value.cost_usd=math.floor(spent*10000+0.5)/10000 end
   if self.pending then
     value.request={id=self.request_id,kind='approval',name=tostring(self.pending.name or ''):sub(1,256),
       summary=tostring(self.pending.summary or ''):sub(1,2048)}

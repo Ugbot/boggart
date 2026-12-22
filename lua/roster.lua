@@ -59,13 +59,24 @@ end
 
 function M.serve_id(host_id) return "serve:" .. tostring(host_id or "local") end
 
+-- a session's estimated spend, its sub-agents included (BMUX-338)
+local function spent(sess)
+  local okl, L = pcall(require, "limits")
+  return okl and L.spent(sess) or nil
+end
+local function actor_spent(id)
+  local okt, T = pcall(require, "thread")
+  local rec = okt and type(T) == "table" and type(T.live_recs) == "table" and T.live_recs[id]
+  return rec and spent(rec.session) or nil
+end
+
 local function serve_rows(control)
   local job = control.running_job
   local tid = serve_job_thread(job)
   return { { id = M.serve_id(control.layout and control.layout.host_id), generation = 1, provider = "boggart",
     name = "serve", kind = "serve", source = "serve", state = job ~= nil and "running" or "idle",
     activity = job ~= nil and ("serve job " .. tostring(job)) or "waiting for work",
-    thread_id = tid, capabilities = {} } }
+    thread_id = tid, capabilities = {}, cost_usd = spent(bog and bog.session) } }
 end
 
 local function is_serve_actor(id)
@@ -73,6 +84,7 @@ local function is_serve_actor(id)
 end
 
 local STATES = { runnable = "running", recv = "idle", io = "running", proc = "running" }
+
 
 local function swarm_rows(control)
   local sched = bog and bog.sched
@@ -89,7 +101,8 @@ local function swarm_rows(control)
       local r = { id = "swarm:" .. tostring(a.id), generation = 1, provider = "boggart", source = "swarm",
         name = (type(row) == "table" and row.title) or tostring(a.name or a.id), kind = "swarm",
         state = a.paused and "paused" or STATES[a.status] or "running", activity = tostring(a.status or ""),
-        thread_id = tid, session_id = math.tointeger(tonumber(a.id)), capabilities = {} }
+        thread_id = tid, session_id = math.tointeger(tonumber(a.id)), capabilities = {},
+        cost_usd = actor_spent(a.id) }
       local p = a.parent
       if p ~= nil and is_serve_actor(p) then
         r.parent = serve_row
