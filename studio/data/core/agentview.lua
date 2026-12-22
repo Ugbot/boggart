@@ -1470,21 +1470,35 @@ function AgentView:_save_history()
   f:close()
 end
 
+-- Previous/next turn: the user prompt above or below what is on screen now.
+-- Measured from the scroll target rather than a remembered index, so a turn
+-- jump after scrolling by hand starts from where the reader actually is, and
+-- repeated presses chain before the scroll animation has caught up. Past the
+-- newest prompt, "next" goes to the end of the transcript (the live answer).
 function AgentView:jump_user(dir)
-  local idxs = {}
-  for i, e in ipairs(self.entries) do
-    if e.role == "user" then idxs[#idxs + 1] = i end
+  local at = self.scroll.to.y
+  local slack = 2
+  local target
+  if dir < 0 then
+    for i = #self.entries, 1, -1 do
+      local e = self.entries[i]
+      if e.role == "user" and e.content_y and e.content_y < at - slack then target = e; break end
+    end
+  else
+    for _, e in ipairs(self.entries) do
+      if e.role == "user" and e.content_y and e.content_y > at + slack then target = e; break end
+    end
   end
-  if #idxs == 0 then return end
-  local cur = self._user_i or (#idxs + (dir < 0 and 1 or 0))
-  cur = math.max(1, math.min(#idxs, cur + dir))
-  self._user_i = cur
-  local e = self.entries[idxs[cur]]
-  if e and e.content_y then
-    self.scroll.to.y = math.max(0, e.content_y)
-    self.scroll_to_end = false
-    core.redraw = true
+  self.scroll_to_end = false
+  if target then
+    self.scroll.to.y = math.max(0, target.content_y)
+  elseif dir > 0 then
+    self.scroll.to.y = math.max(0, (self.content_height or 0) - self.size.y)
+  else
+    return false
   end
+  core.redraw = true
+  return true
 end
 
 -- Caret arithmetic. self.cx is a byte offset into the line -- the same index
@@ -1741,6 +1755,10 @@ function AgentView:set_edit_mode(m)
 end
 
 function AgentView:on_text_input(text)
+  if self.find and self.find.open and self.find.editing then
+    self:find_set_query(self.find.query .. text)
+    return
+  end
   -- "{"/"}" jump between transcript turns when normal mode is otherwise idle
   -- (the composer's own feature, nothing to do with the buffer). With a vim
   -- command mid-flight (a pending operator/count/find/g), they are its real
@@ -1859,6 +1877,12 @@ function AgentView:on_key_pressed(key)
     if key == "y" or key == "return" or key == "keypad enter" then self:decide("approve"); return true end
     if key == "a" or key == "shift+a" then self:decide("always"); return true end
     if key == "r" or key == "n" or key == "escape" then self:decide("reject"); return true end
+    return true
+  end
+
+  -- The transcript's find field, while it has focus, takes the keyboard the
+  -- way the composer otherwise would (BSTUD-91).
+  if self.find and self.find.open and self.find.editing and self:find_key(key) then
     return true
   end
 
@@ -2885,6 +2909,12 @@ end
 function AgentView:on_mouse_pressed(button, x, y, clicks)
   if AgentView.super.on_mouse_pressed(self, button, x, y, clicks) then return true end
   local item = widgets.hit(self.hits, x, y)
+  -- A click anywhere but the find bar hands the keyboard back to the composer;
+  -- the bar stays open, so F3 still steps through the matches.
+  if self.find and self.find.editing
+     and not (item and type(item.label) == "string" and item.label:find("^find:")) then
+    self.find.editing = false
+  end
   if item then
     core.set_active_view(self)
     if item.action then item.action() elseif item.command then
@@ -2958,6 +2988,184 @@ end
 
 function AgentView:get_scrollable_size()
   return self.content_height or self.size.y
+end
+
+-- ---------------------------------------------------------------------------
+-- Find in the transcript (BSTUD-91)
+-- ---------------------------------------------------------------------------
+--
+-- Matches are found in the laid-out rows, not in the raw entry text, because a
+-- row is what is drawn and what scrolling moves: a match knows its entry, its
+-- row and its cell span, so highlighting it and scrolling to it use the same
+-- coordinates the draw pass records. Case-insensitive, plain text (a chat is
+-- searched for words, not patterns). lower() only touches ASCII bytes, so the
+-- byte offsets it returns are offsets into the drawn text.
+
+-- The rows `e` draws, as plain strings, in the order drawn.
+function AgentView:entry_row_texts(e, cols)
+  local out = {}
+  if e.role == "diff" and e.diff then
+    out[1] = difflib.summary(e.diff, e.path or "")
+    for _, row in ipairs(e.diff.hunk) do out[#out + 1] = row[1] .. " " .. row[2] end
+  else
+    for _, row in ipairs(self:layout(e, cols)) do out[#out + 1] = row_text(row) end
+  end
+  return out
+end
+
+-- Every match of the current query, oldest first: { e=, r=, c0=, c1= }.
+-- Cached on what can change it: the query, the wrap width and the transcript
+-- (its length and the size of the entry still streaming).
+function AgentView:find_matches()
+  local f = self.find
+  if not f or f.query == "" then return {} end
+  local cols = self.find_cols or 80   -- set by the first draw with the bar open
+  local last = self.entries[#self.entries]
+  local key = table.concat({ f.query, cols, #self.entries,
+    last and #(last.text or "") or 0, last and #(last.output or "") or 0 }, "\0")
+  if f.key == key then return f.matches end
+  local needle = f.query:lower()
+  local out = {}
+  for ei, e in ipairs(self.entries) do
+    for ri, text in ipairs(self:entry_row_texts(e, cols)) do
+      local hay = text:lower()
+      local from = 1
+      while true do
+        local s, t = hay:find(needle, from, true)
+        if not s then break end
+        out[#out + 1] = { e = ei, r = ri, c0 = cell_len(text:sub(1, s - 1)), c1 = cell_len(text:sub(1, t)) }
+        from = t + 1
+      end
+    end
+  end
+  f.key, f.matches = key, out
+  if f.i and f.i > #out then f.i = #out > 0 and #out or nil end
+  return out
+end
+
+function AgentView:find_open()
+  self.find = self.find or { query = "", matches = {} }
+  self.find.open = true
+  self.find.editing = true
+  core.redraw = true
+end
+
+function AgentView:find_close()
+  if self.find then self.find.open = false; self.find.editing = false end
+  core.redraw = true
+end
+
+-- Put match i on screen, a third of the way down the transcript band so the
+-- lines before it give it context.
+function AgentView:find_show(i)
+  local m = self:find_matches()[i]
+  if not m then return end
+  self.find.i = i
+  local e = self.entries[m.e]
+  if e and e.content_y then
+    local lh = self.find_lh or 0
+    local band = self.find_band or self.size.y
+    self.scroll.to.y = math.max(0, e.content_y + (m.r - 1) * lh - band / 3)
+    self.scroll_to_end = false
+  end
+  core.redraw = true
+end
+
+-- Next (dir 1) or previous (dir -1) match, wrapping. With no current match it
+-- starts from what is on screen, so the first Enter lands near the reader
+-- rather than at the top of a long session.
+function AgentView:find_step(dir)
+  local ms = self:find_matches()
+  if #ms == 0 then return false end
+  local f = self.find
+  local i
+  if f.i then
+    i = (f.i - 1 + dir) % #ms + 1
+  else
+    local at = self.scroll.to.y
+    local lh = self.find_lh or 0
+    local function y_of(m)
+      local e = self.entries[m.e]
+      return (e and e.content_y or 0) + (m.r - 1) * lh
+    end
+    if dir > 0 then
+      i = 1
+      for k, m in ipairs(ms) do if y_of(m) >= at then i = k; break end end
+    else
+      i = #ms
+      for k = #ms, 1, -1 do if y_of(ms[k]) < at then i = k; break end end
+    end
+  end
+  self:find_show(i)
+  return true
+end
+
+function AgentView:find_set_query(q)
+  self.find.query = q
+  self.find.i = nil
+  self.find.key = nil
+  -- Incremental: each keystroke shows the first match from where the reader is.
+  if q ~= "" then self:find_step(1) end
+  core.redraw = true
+end
+
+-- Keys while the find field has focus. Returns true when claimed.
+function AgentView:find_key(key)
+  local f = self.find
+  if key == "escape" then self:find_close(); return true end
+  if key == "return" or key == "keypad enter" or key == "f3" then self:find_step(1); return true end
+  if key == "shift+return" or key == "shift+keypad enter" or key == "shift+f3" then self:find_step(-1); return true end
+  if key == "backspace" then
+    -- drop one whole UTF-8 character, not a byte
+    self:find_set_query((f.query:gsub("[\0-\x7F\xC2-\xFD][\x80-\xBF]*$", "")))
+    return true
+  end
+  -- Every other key belongs to the field while it has focus: arrows or a
+  -- stray chord must not edit the composer draft underneath it.
+  return true
+end
+
+-- The find bar: a band under the toolbar with the field, the count and the
+-- controls. Returns its height.
+function AgentView:draw_find_bar(top, font, lh)
+  local f = self.find
+  local pad, vpad = style.padding.x, style.padding.y
+  local h = lh + vpad * 2
+  renderer.draw_rect(self.position.x, top, self.size.x, h, style.background2)
+  renderer.draw_rect(self.position.x, top + h - 1, self.size.x, 1, style.divider)
+  local ms = self:find_matches()
+  local count = (f.query == "" and "") or (#ms == 0 and "no matches")
+    or string.format("%d of %d", f.i or 0, #ms)
+  local x = self.position.x + pad
+  local label = "Find: "
+  x = common.draw_grid(font, style.dim, label, "left", x, top + vpad, 0, lh)
+  x = common.draw_grid(font, (f.query ~= "" and #ms == 0) and (style.error or style.text) or style.text,
+    f.query, "left", x, top + vpad, 0, lh)
+  if f.editing then
+    renderer.draw_rect(x, top + vpad, math.max(1, style.caret_width or 2), lh, style.caret or style.text)
+  end
+  local items = {
+    { label = "\u{2191}", action = function() self:find_step(-1) end },
+    { label = "\u{2193}", action = function() self:find_step(1) end },
+    { label = "\u{00D7}", action = function() self:find_close() end },
+  }
+  local bw = 0
+  for _, it in ipairs(items) do bw = bw + widgets.width(font, it.label) + pad / 2 end
+  local cx = self.position.x + self.size.x - pad - bw
+  common.draw_grid(font, style.dim, count, "left", cx - font:get_grid_width(count) - pad, top + vpad, 0, lh)
+  for _, it in ipairs(items) do
+    local iw = widgets.width(font, it.label)
+    local rect = { x = cx, y = top + vpad, w = iw, h = lh }
+    local hit = widgets.button(font, it.label, cx, top + (h - widgets.height(font)) / 2,
+      { w = iw, hover = self.mouse and widgets.inside(rect, self.mouse.x, self.mouse.y) })
+    hit.item = { label = "find:" .. it.label, action = it.action }
+    self.hits[#self.hits + 1] = hit
+    cx = cx + iw + pad / 2
+  end
+  -- the field itself: a click puts the focus back in it
+  self.hits[#self.hits + 1] = { x = self.position.x, y = top, w = cx - self.position.x, h = h,
+    item = { label = "find:field", action = function() f.editing = true; core.redraw = true end } }
+  return h
 end
 
 -- ---------------------------------------------------------------------------
@@ -3423,7 +3631,16 @@ function AgentView:draw()
     + control_rows * bh + (control_rows - 1) * gap
   local pending_h = self.pending
     and (lh + widgets.height(font) + vpad * 3) or 0
-  local body_top = top + toolbar_h
+  -- The find bar, when open, is a band of its own under the toolbar; the
+  -- transcript starts below it and the scroll arithmetic counts it like the
+  -- toolbar (BSTUD-91).
+  local find_h = 0
+  if self.find and self.find.open then
+    self.find_cols = cols
+    self.find_lh = lh
+    find_h = self:draw_find_bar(top + toolbar_h, font, lh)
+  end
+  local body_top = top + toolbar_h + find_h
   local body_bottom = self.position.y + self.size.y - composer_h - pending_h
 
   -- ---- the conversation column -------------------------------------------
@@ -3454,20 +3671,47 @@ function AgentView:draw()
   self.rows_drawn = {}
   self.char_w = charw
 
+  -- Find hits by (entry, row), so each drawn row looks up only its own.
+  local find_at, find_cur = nil, nil
+  if self.find and self.find.open and self.find.query ~= "" then
+    find_at = {}
+    local ms = self:find_matches()
+    for k, m in ipairs(ms) do
+      local key = m.e * 65536 + m.r
+      local list = find_at[key] or {}
+      find_at[key] = list
+      list[#list + 1] = m
+      if k == self.find.i then find_cur = m end
+    end
+  end
+  local acc = style.accent
+  local find_col = { acc[1], acc[2], acc[3], 70 }
+  local find_cur_col = { acc[1], acc[2], acc[3], 160 }
+  local function draw_find_hits(ei, ri, rx, ry)
+    local list = find_at and find_at[ei * 65536 + ri]
+    if not list then return end
+    for _, m in ipairs(list) do
+      renderer.draw_rect(rx + m.c0 * charw, ry, math.max(1, (m.c1 - m.c0)) * charw, lh,
+        m == find_cur and find_cur_col or find_col)
+    end
+  end
+
   for ei, e in ipairs(self.entries) do
     e.content_y = (y + self.scroll.y) - body_top
     if e.role == "diff" and e.diff then
       if visible(y) then
+        draw_find_hits(ei, 1, x, y)
         common.draw_grid(font, style.dim, difflib.summary(e.diff, e.path or ""),
           "left", x, y, w, lh)
       end
       y = y + lh
-      for _, row in ipairs(e.diff.hunk) do
+      for hi, row in ipairs(e.diff.hunk) do
         local kind, text = row[1], row[2]
         local col = (kind == "+" and style.good) or (kind == "-" and style.error)
                     or style.dim
         if visible(y) then
           renderer.draw_rect(x - pad / 2, y, w + pad, lh, style.background2)
+          draw_find_hits(ei, hi + 1, x, y)
           common.draw_grid(font, col or style.text, kind .. " " .. text,
             "left", x, y, w, lh)
         end
@@ -3585,6 +3829,7 @@ function AgentView:draw()
                 end
               end
             end
+            draw_find_hits(ei, ri, ex, y)
             if row.rule then
               renderer.draw_rect(ex, y + lh / 2, row.thin and (w / 3) or w,
                 math.max(1, SCALE), style.divider)
@@ -3684,7 +3929,8 @@ function AgentView:draw()
   local was_at_bottom = self.scroll.to.y >= prev_max - lh * 2
 
   self.content_height = (y + self.scroll.y) - body_top
-    + toolbar_h + composer_h + pending_h + vpad
+    + toolbar_h + find_h + composer_h + pending_h + vpad
+  self.find_band = body_bottom - body_top
 
   if self.scroll_to_end then
     self.scroll_to_end = false
@@ -3879,5 +4125,29 @@ command.add(AgentView, {
   end,
 })
 keymap.add { ["ctrl+r"] = "agent:history-search" }
+
+-- Find in the transcript and turn navigation (BSTUD-91). Bound on the panel
+-- only (the AgentView predicate), so the editor keeps its own Ctrl/Cmd-F and
+-- F3. Alt-Up/Down step between the prompts you sent; in vim normal mode "{"
+-- and "}" do the same.
+command.add(AgentView, {
+  ["agent:find"] = function() core.active_view:find_open() end,
+  ["agent:find-next"] = function()
+    local v = core.active_view
+    if v.find and v.find.open then v:find_step(1) else v:find_open() end
+  end,
+  ["agent:find-previous"] = function()
+    local v = core.active_view
+    if v.find and v.find.open then v:find_step(-1) else v:find_open() end
+  end,
+  ["agent:previous-turn"] = function() core.active_view:jump_user(-1) end,
+  ["agent:next-turn"] = function() core.active_view:jump_user(1) end,
+})
+keymap.add {
+  ["ctrl+f"] = "agent:find", ["cmd+f"] = "agent:find",
+  ["f3"] = "agent:find-next", ["shift+f3"] = "agent:find-previous",
+  ["cmd+g"] = "agent:find-next", ["cmd+shift+g"] = "agent:find-previous",
+  ["alt+up"] = "agent:previous-turn", ["alt+down"] = "agent:next-turn",
+}
 
 return AgentView
