@@ -1942,6 +1942,24 @@ add_test(NAME gitws
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(gitws PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 
+# gitwatch: branch/dirty/ahead/diff size kept current by file events, the
+# workspace sidebar's git source (BMUX-44). Same isolation as gitws.
+set(_gw_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/gitwatch)
+set(_gw_tmp ${CMAKE_CURRENT_BINARY_DIR}/testtmp/gitwatch)
+file(MAKE_DIRECTORY ${_gw_home} ${_gw_tmp})
+if(WIN32)
+  set(_gw_env HOME=${_gw_home} USERPROFILE=${_gw_home}
+              LOCALAPPDATA=${_gw_home}/AppData/Local TMP=${_gw_tmp} TEMP=${_gw_tmp})
+else()
+  set(_gw_env HOME=${_gw_home} TMPDIR=${_gw_tmp})
+endif()
+add_test(NAME gitwatch
+  COMMAND ${CMAKE_COMMAND} -E env ${_gw_env} GIT_CONFIG_NOSYSTEM=1
+    GIT_CEILING_DIRECTORIES=${_gw_tmp}
+    $<TARGET_FILE:boggart> --eval tests/gitwatch.lua
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(gitwatch PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+
 # thread_worktree: managed threads (worktree + branch + row + turn-0 + project
 # root) against a real throwaway repo (BMUX-138). Same isolation as gitws.
 set(_twt_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/thread_worktree)

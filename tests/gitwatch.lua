@@ -1,0 +1,154 @@
+-- gitwatch.lua -- git metadata for the workspace sidebar (BMUX-44,
+-- lua/gitwatch.lua) against real repositories: branch t/x one commit ahead
+-- of its upstream with a modified and an untracked file reads as branch t/x,
+-- ahead 1, dirty, 2 files; a commit in a linked worktree and a `git switch`
+-- are seen through file-system events with the poll turned off; a settled
+-- repository is not read again on its own (reading the status must not wake
+-- its own watch); a directory outside any repository is `false`.
+-- Exits 77 when git is not on PATH.
+local passed, failed = 0, 0
+local function ok(c, n) if c then passed = passed + 1 else failed = failed + 1; io.write("FAIL: ", n, "\n") end end
+local function eq(a, b, n) ok(a == b, n .. " (" .. tostring(a) .. " ~= " .. tostring(b) .. ")") end
+local uv = require("uv")
+local GW = require("gitwatch")
+
+-- ---- parsing, no git needed ------------------------------------------------------
+do
+  local s = GW.parse(table.concat({
+    "# branch.oid 0123456789abcdef0123456789abcdef01234567",
+    "# branch.head feature/x",
+    "# branch.upstream origin/feature/x",
+    "# branch.ab +3 -2",
+    "1 .M N... 100644 100644 100644 aaa bbb src/a.c",
+    "2 R. N... 100644 100644 100644 aaa bbb R100 new.c\told.c",
+    "u UU N... 100644 100644 100644 100644 a b c conflict.c",
+    "? notes.txt",
+  }, "\n"))
+  eq(s.branch, "feature/x", "parse: branch")
+  eq(s.upstream, "origin/feature/x", "parse: upstream")
+  eq(s.ahead, 3, "parse: ahead"); eq(s.behind, 2, "parse: behind")
+  eq(s.files, 4, "parse: every entry is a file"); eq(s.untracked, 1, "parse: untracked")
+  eq(s.conflicts, 1, "parse: conflicts"); ok(s.dirty, "parse: dirty")
+  local d = GW.parse("# branch.oid (initial)\n# branch.head main\n")
+  ok(d.head == nil and not d.dirty and d.files == 0, "parse: unborn and clean")
+  local x = GW.parse("# branch.oid abc\n# branch.head (detached)\n")
+  ok(x.detached and x.branch == nil, "parse: detached head")
+  local a, r = GW.numstat("3\t1\ta.c\n-\t-\timg.png\n10\t0\tb.c\n")
+  eq(a, 13, "numstat: added"); eq(r, 1, "numstat: removed, binary counts zero")
+end
+
+do
+  local out, code = git.run(".", { "--version" })
+  if not out or code ~= 0 then
+    io.write(string.format("gitwatch: %d passed, %d failed (git not available, skipping the rest)\n", passed, failed))
+    os.exit(failed == 0 and 77 or 1)
+  end
+end
+
+local function must(dir, args)
+  local out, code = git.run(dir, args)
+  if not out or code ~= 0 then error(table.concat(args, " ") .. " failed: " .. tostring(out)) end
+  return out
+end
+local function write(p, s) local f = assert(io.open(p, "wb")); f:write(s); f:close() end
+local function commit(dir, msg)
+  must(dir, { "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", msg })
+end
+
+-- realpath: the kernel and git report /private/var for /var on macOS
+local TMP = uv.fs_realpath(sys.tmpdir()) or sys.tmpdir()
+local root = string.format("%s/gitwatch-%d-%d", TMP, sys.pid(), os.time())
+local origin, repo, wt, plain = root .. "/origin.git", root .. "/repo", root .. "/wt", root .. "/plain"
+assert(sys.mkdir_p(origin)); assert(sys.mkdir_p(repo)); assert(sys.mkdir_p(plain))
+must(origin, { "init", "-q", "--bare" })
+must(repo, { "init", "-q" })
+write(repo .. "/main.txt", "one\n")
+must(repo, { "add", "main.txt" })
+commit(repo, "initial")
+must(repo, { "checkout", "-q", "-b", "t/x" })
+must(repo, { "remote", "add", "origin", origin })
+must(repo, { "push", "-q", "-u", "origin", "t/x" })
+write(repo .. "/main.txt", "one\ntwo\n")
+must(repo, { "add", "main.txt" })
+commit(repo, "ahead")
+write(repo .. "/main.txt", "one\ntwo\nthree\nfour\n")
+write(repo .. "/new.txt", "untracked\n")
+must(repo, { "branch", "other" })
+must(repo, { "worktree", "add", "-q", wt, "-b", "wtb" })
+
+local function wait_for(pred, ms)
+  local t0 = uv.hrtime()
+  local t = uv.new_timer()
+  uv.timer_start(t, 5, 5, function() end)
+  while not pred() and (uv.hrtime() - t0) / 1e6 < ms do uv.run("once") end
+  uv.timer_stop(t); uv.close(t)
+  return (uv.hrtime() - t0) / 1e6
+end
+
+local changes = {}
+local w = GW.new{ poll_ms = 0, on_change = function(cwd, state) changes[#changes + 1] = { cwd = cwd, state = state } end }
+
+-- ---- the acceptance repo -----------------------------------------------------------
+eq(w:get(repo), nil, "first get starts the read and answers nil")
+wait_for(function() return w:get(repo) end, 5000)
+local s = w:get(repo)
+ok(type(s) == "table", "state arrives")
+s = s or {}
+eq(s.branch, "t/x", "branch")
+eq(s.ahead, 1, "one commit ahead of origin/t/x")
+eq(s.behind, 0, "none behind")
+ok(s.dirty, "dirty")
+eq(s.files, 2, "files: the modified and the untracked one")
+eq(s.untracked, 1, "one untracked")
+eq(s.added, 2, "diff size: two lines added against HEAD")
+eq(s.removed, 0, "diff size: none removed")
+ok(#changes >= 1 and changes[#changes].cwd == repo, "on_change names the cwd")
+
+-- a subdirectory shares the repository's entry
+assert(sys.mkdir_p(repo .. "/sub"))
+wait_for(function() return w:get(repo .. "/sub") end, 5000)
+eq((w:get(repo .. "/sub") or {}).repo, s.repo, "a subdirectory reads its repository's state")
+
+-- ---- settled means idle: the status read does not wake its own watch --------------
+wait_for(function() return false end, 400)
+local reads = w.reads
+wait_for(function() return false end, 600)
+eq(w.reads, reads, "no reads while nothing changes")
+
+-- ---- git switch, seen by event with the poll off ------------------------------------
+must(repo, { "checkout", "-q", "--", "main.txt" })
+os.remove(repo .. "/new.txt")
+must(repo, { "switch", "-q", "other" })
+local took = wait_for(function() return (w:get(repo) or {}).branch == "other" end, 3000)
+eq((w:get(repo) or {}).branch, "other", "git switch seen without a poll")
+ok(took < 3000, "switch seen in " .. math.floor(took) .. " ms")
+ok(not (w:get(repo) or {}).dirty, "clean after the changes are dropped")
+
+-- ---- a commit in a linked worktree ---------------------------------------------------
+wait_for(function() return w:get(wt) end, 5000)
+local before = w:get(wt) or {}
+eq(before.branch, "wtb", "linked worktree branch")
+write(wt .. "/w.txt", "w\n")
+wait_for(function() return (w:get(wt) or {}).dirty end, 3000)
+ok((w:get(wt) or {}).dirty, "an untracked file in the linked worktree is seen")
+must(wt, { "add", "w.txt" })
+commit(wt, "from the worktree")
+local head = must(wt, { "rev-parse", "HEAD" }):gsub("%s+$", "")
+wait_for(function() return (w:get(wt) or {}).head == head end, 3000)
+eq((w:get(wt) or {}).head, head, "the linked worktree's commit is seen without a poll")
+ok(not (w:get(wt) or {}).dirty, "and it is clean again")
+
+-- ---- not a repository -------------------------------------------------------------------
+wait_for(function() return w:get(plain) ~= nil end, 5000)
+eq(w:get(plain), false, "outside a repository: false")
+
+-- ---- forget and close -----------------------------------------------------------------
+w:forget(wt)
+eq(#w:tracked(), 3, "forget drops the cwd")
+w:close()
+eq(w:get(repo), nil, "closed: nothing")
+
+-- the dirs stay for a post-mortem if anything failed; clean on success
+if failed == 0 then sys.rmtree(root) end
+io.write(string.format("gitwatch: %d passed, %d failed\n", passed, failed))
+os.exit(failed == 0 and 0 or 1)
