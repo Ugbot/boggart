@@ -235,6 +235,78 @@
         ]
       }
     },
+    "/fleet/attach": {
+      "post": {
+        "operationId": "post_fleet_attach",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "join this Fleet as an attached agent with no pane: {name, cwd?, pid?} -> 201 {agent_id, generation, lease}",
+        "tags": [
+          "fleet"
+        ]
+      }
+    },
+    "/fleet/attach/detach": {
+      "post": {
+        "operationId": "post_fleet_attach_detach",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "an attached agent leaves the roster: {agent_id, lease}",
+        "tags": [
+          "fleet"
+        ]
+      }
+    },
+    "/fleet/attach/sync": {
+      "post": {
+        "operationId": "post_fleet_attach_sync",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "an attached agent's agent-control frames in and out, and its heartbeat: {agent_id, lease, frames} -> {frames}",
+        "tags": [
+          "fleet"
+        ]
+      }
+    },
     "/fleet/commands": {
       "post": {
         "operationId": "post_fleet_commands",

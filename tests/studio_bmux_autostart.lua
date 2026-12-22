@@ -9,11 +9,11 @@ application.add_thread(function()
   local marker=os.getenv('BMUX_AUTOSTART_STATE');local pidfile=os.getenv('BMUX_AUTOSTART_PIDFILE')
   local phase=os.getenv('BMUX_AUTOSTART_PHASE');local fixture_dir;local wrong_handle,wrong_pid
   local function tick()core.redraw=true;coroutine.yield(0)end
-  local function await(check,label,seconds)
+  local function await(check,label,seconds,detail)
     local deadline=system.get_time()+(seconds or 20)
     repeat tick();if check()then return true end until system.get_time()>deadline
     local state=Local.status(core.project_dir)
-    error((label or 'managed Bmux deadline')..' expired: '
+    error((label or 'managed Bmux deadline')..' expired: '..(detail and json.encode(detail()) or '')
       ..json.encode{local_status=ws.local_status,connecting=ws.local_connecting,manager_status=state and state.status,
         manager_message=state and state.message,project=core.project_dir,userdir=bog.userdir})
   end
@@ -92,6 +92,15 @@ application.add_thread(function()
         return false
       end,label)
     end
+    -- Studio's own agent view joins this server's Fleet as an attached agent
+    -- with no pane (BMUX-162, core.agentjoin)
+    await(function()
+      for _,item in pairs(client.records or {})do
+        if item.provider=='attached'and item.pid==uv.os_getpid()and not item.terminal_id and item.capabilities.prompt then return true end
+      end
+    end,'Studio agent view joins Fleet',nil,function()
+      return {join=require('core.agentjoin').status(),fleet_client=client.error}
+    end)
     session.agents:launch{provider='boggart',name='Boggart TUI'}
     await(function()
       for _,item in pairs(client.records or {})do if item.provider=='boggart'and item.pid and item.terminal_id then return true end end

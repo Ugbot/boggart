@@ -129,6 +129,11 @@ function Host:_record(rec)
     -- pane to focus, and the control its agent channel reports
     if type(rec.terminal_id)=='string' and Shape.integer(rec.terminal_generation,1)then
       out.terminal_id=rec.terminal_id;out.terminal_generation=rec.terminal_generation
+    else
+      -- one with no pane (Studio's embedded agent view) is controlled through
+      -- this server's command route like a structured agent; clients refuse
+      -- a capability with neither a terminal nor that mark
+      out.structured=true
     end
     for _,action in ipairs{'prompt','interrupt','approve'}do out.capabilities[action]=rec.capabilities[action]==true end
     if not Shape.integer(out.input_revision,0)then out.capabilities.prompt=false end

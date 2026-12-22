@@ -2664,6 +2664,10 @@ list(APPEND BOGGART_BMUX_SUITES bmux_fleet_threads)
 # attached agent, takes a Fleet prompt, leaves within 2 s of exiting, and
 # stays out with bmux.join off (BMUX-162)
 list(APPEND BOGGART_BMUX_SUITES fleet_attach_tui)
+# studio_fleet_attach: Studio's embedded agent view joins the server's Fleet
+# over its control socket (no pane), takes Fleet prompts into its composer
+# queue, approvals and interrupts, and leaves on detach (BMUX-162)
+list(APPEND BOGGART_BMUX_SUITES studio_fleet_attach)
 list(APPEND BOGGART_BMUX_SUITES bmux_server_ctl)
 # bmux_ctl_terminal: ctl send-text/send-keys/read-screen/wait-for and completion (BMUX-38)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctl_terminal)
@@ -2745,6 +2749,7 @@ set_tests_properties(control_unix_burst PROPERTIES TIMEOUT 15)
 set_tests_properties(bmux_ctui bmux_ctui_sidebar bmux_idle_cpu bmux_ctui_history bmux_palette bmux_ctui_panes bmux_ctui_rejoin bmux_ctui_resize bmux_ctui_sessions bmux_ctui_fleet bmux_agent_team bmux_ctui_tracker bmux_session_restart bmux_session_transfer PROPERTIES TIMEOUT 60)
 set_tests_properties(bmux_server_agents PROPERTIES TIMEOUT 60)
 set_tests_properties(fleet_attach_tui PROPERTIES TIMEOUT 90)
+set_tests_properties(studio_fleet_attach PROPERTIES TIMEOUT 60)
 set_tests_properties(bmux_fleet_threads PROPERTIES TIMEOUT 90)
 # BMUX-182: structured Fleet rows for foreign Claude Code / Codex (stand-in
 # CLIs, the test's own HOME): prompt, interrupt, approve refused 409.

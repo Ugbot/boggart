@@ -30,6 +30,8 @@ function Agents:start(host_id)
   self.client=Fleet.new{socket=s.socket,token=s.token,host_id=host_id,on_change=function()self:_changed()end}
   self.source=Source.new(require('core.fleetagents').registry,self.client,function(id,generation)return self:focus(id,generation)end,function()core.redraw=true end)
   self.client:start()
+  -- the embedded agent view joins this server's Fleet too (BMUX-162)
+  pcall(function()require('core.agentjoin').start{socket=s.socket,token=s.token}end)
 end
 function Agents:focus(id,generation)
   local s=self.session;local r=self.client:find(id)
@@ -171,6 +173,7 @@ function Agents:refresh()
 end
 function Agents:close()
   if self.closed then return end;self.closed=true
+  pcall(function()require('core.agentjoin').stop()end)
   if self.source then self.source:close()end
   if self.client then self.client:close()end
 end

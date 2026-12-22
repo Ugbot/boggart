@@ -275,8 +275,20 @@ of Fleet. Routes on the pane socket, all with `pane` and `pane_token`:
 lease}`; `/bmux/agents/sync {agent_id, lease, frames}` -> `{frames}`;
 `/bmux/agents/detach {agent_id, lease}`.
 
-Studio's in-process agent view does not run through a pane, so it does not
-join this way yet.
+Studio's embedded agent view runs in no pane, so it joins over the server's
+own control socket instead, with the token Studio already holds for the
+project server (`studio/data/core/agentjoin.lua`, `lua/fleetjoin.lua`,
+`lua/agentviewbridge.lua`): `POST /fleet/attach {name, cwd?, pid?}`, then
+`/fleet/attach/sync` and `/fleet/attach/detach`, the same three steps as the
+pane routes, matched by lease alone. A scoped serve token cannot attach. The
+row is `attached` with no terminal and is marked `structured`: clients
+control it through `/fleet/commands`, not a pane. A Fleet prompt goes into the
+view's composer queue and is submitted when the view is idle with no draft
+and no dialog open; one sent during a turn waits there until the turn ends.
+Interrupt cancels the turn; approve answers the approval the view is waiting
+on. `bmux.join off` (or `BOGGART_BMUX_JOIN=0`) keeps Studio's view out as
+well. It leaves the roster when Studio leaves the server, when its process is
+gone, or after 10 s without a sync.
 
 ## Persistent wrappers (BMUX-47)
 

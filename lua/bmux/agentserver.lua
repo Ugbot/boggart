@@ -51,6 +51,24 @@ function M.install(control)
     for _,id in ipairs(ids)do if host.registry:seen(id)then seen[#seen+1]=id end end
     return response({seen=#seen>0 and seen or json.array})
   end,'mark Fleet agents read: {agent_ids=[...]} or {all=true} -> {seen=[ids that were unread]}')
+  -- An agent running in a process of its own with no pane here (Studio's
+  -- embedded agent view, BMUX-162) joins this Fleet as an attached agent:
+  -- the pane socket's attach/sync/detach (lua/manualfleet.lua), keyed by its
+  -- lease. A scoped serve token may not add agents to the roster.
+  local DIRECT={{'attach','attach'},{'attach/sync','sync'},{'attach/detach','detach'}}
+  for _,pair in ipairs(DIRECT)do
+    local name,verb=pair[1],pair[2]
+    control.route('POST','/fleet/'..name,function(req)
+      local panes=control.panes
+      if not panes or not panes.service then return response(nil,{status=503,message='Fleet attachments unavailable'})end
+      if req.scope~=nil then return response(nil,{status=403,message='a scoped token cannot attach an agent'})end
+      if req.query and req.query~=''then return response(nil,{status=400,message='Fleet query parameters unsupported'})end
+      if #(req.body or '')>4*65536+4096 then return response(nil,{status=413,message='attachment sync too large'})end
+      return panes.service:handle_direct(req,verb)
+    end,name=='attach'and 'join this Fleet as an attached agent with no pane: {name, cwd?, pid?} -> 201 {agent_id, generation, lease}'
+      or name=='attach/sync'and 'an attached agent\'s agent-control frames in and out, and its heartbeat: {agent_id, lease, frames} -> {frames}'
+      or 'an attached agent leaves the roster: {agent_id, lease}')
+  end
   -- Fleet diff, commit and push (BMUX-158, lua/fleetops.lua): run by the
   -- server against the agent's own cwd, off the loop; the op is polled. A
   -- scoped serve token (BMUX-217) may diff but never commit or push.

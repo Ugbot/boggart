@@ -183,25 +183,43 @@ function Service:handle(req)
   self.registry:update(entry.rec.id,entry.rec.generation,fields)
   return answer(200,{ok=true,agent_id=entry.rec.id})
 end
+-- _attach(pane|nil, body): a pane-less attachment is an agent that runs in a
+-- process of its own with no pane of this server, as Studio's embedded agent
+-- view (studio/data/core/fleetjoin.lua): it comes in over the server's
+-- authenticated control socket (handle_direct) and is matched by lease alone.
 function Service:_attach(pane,body)
   if not label(body.name,256) or body.cwd~=nil and not label(body.cwd,4096)
     or body.pid~=nil and not integer(body.pid,0,2147483647)then return answer(400,{error='invalid agent metadata'})end
   self:expire()
-  local created,rec=pcall(self.registry.register,self.registry,{provider='attached',name=body.name,cwd=body.cwd or pane.cwd})
+  local created,rec=pcall(self.registry.register,self.registry,{provider='attached',name=body.name,cwd=body.cwd or pane and pane.cwd})
   if not created then return answer(503,{error='Fleet capacity reached'})end
-  rec.source='attached';rec.attached=true;rec.pane_id=pane.id
-  if pane.terminal then rec.terminal_id=pane.terminal.id;rec.terminal_generation=pane.terminal.generation end
-  local entry={pane=pane.id,rec=rec,attached=true,lease=self.token(24),last=self.clock(),channel=relay(),
+  rec.source='attached';rec.attached=true;rec.pane_id=pane and pane.id
+  if pane and pane.terminal then rec.terminal_id=pane.terminal.id;rec.terminal_generation=pane.terminal.generation end
+  local entry={pane=pane and pane.id,rec=rec,attached=true,lease=self.token(24),last=self.clock(),channel=relay(),
     pid=body.pid and body.pid>0 and body.pid or nil,
     events=require('providerevents').new('attached')}
   entry.control=require('agentcontrol').new(entry.channel,rec.id,rec.generation)
   self.entries[rec.id]=entry
   local function command(action)return function(_,payload)return entry.control:command(action,payload)end end
-  self.registry:bind(rec.id,rec.generation,{focus=pane.focus,evictable_history=true,
+  self.registry:bind(rec.id,rec.generation,{focus=pane and pane.focus,evictable_history=true,
     prompt=command('prompt'),interrupt=command('interrupt'),approve=command('approve')})
   self.registry:update(rec.id,rec.generation,{state='starting',activity='attached; waiting for its first state',
     pid=body.pid and body.pid>0 and body.pid or nil})
   return answer(201,{agent_id=rec.id,generation=rec.generation,lease=entry.lease})
+end
+-- handle_direct(req, path): /fleet/attach, /fleet/attach/sync and
+-- /fleet/attach/detach on the server's own control socket, which has already
+-- authenticated the caller. The same attach, sync and detach as the pane
+-- routes, for an attachment with no pane; its lease is the only key to it.
+function Service:handle_direct(req,path)
+  local parsed,body=pcall(json.decode,req.body or '')
+  if not parsed or type(body)~='table' then return answer(400,{error='invalid JSON object'})end
+  if path=='attach' then return self:_attach(nil,body)end
+  local entry=type(body.agent_id)=='string' and self.entries[body.agent_id]
+  if not entry or not entry.attached or entry.finished or entry.pane~=nil or not label(body.lease,128)
+    or not self.verify(entry.lease,body.lease)then return answer(403,{error='invalid attachment lease'})end
+  if path=='detach' then self:_detach(entry);return answer(200,{ok=true})end
+  return self:_sync(entry,body)
 end
 -- sync: the TUI's frames in, the server's frames out, and the heartbeat
 function Service:_sync(entry,body)
