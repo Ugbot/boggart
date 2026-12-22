@@ -6,8 +6,10 @@ local dir=assert(uv.fs_mkdtemp('/tmp/bmux-events-XXXXXX'));local socket=dir..'/s
 assert(uv.fs_mkdir(dir..'/home',448))
 local daemon=proc.start('exec env HOME='..q(dir..'/home')..' BOGGART_HOME='..q(dir..'/home/.boggart')..' '..q(uv.exepath())..' serve --socket '..q(socket),30)
 local clients={}
+-- a hang bound, not a timing check: it ends on the match, and a daemon booting
+-- beside a loaded ctest -j8 can take seconds (BTEST-35; ctest allows 60 s)
 local function await(check)
-  local deadline=uv.hrtime()+6e9
+  local deadline=uv.hrtime()+30e9
   repeat uv.run('nowait');if check()then return end;uv.sleep(1)until uv.hrtime()>deadline
   error('semantic input deadline: '..daemon:result().out)
 end
@@ -68,7 +70,12 @@ local success,failure=xpcall(function()
   local accepted=good(function(cb)a:retry(cb)end);T.request=original
   assert(accepted.accepted_events==4 and accepted.accepted_bytes==#expected and a.sequence==1 and #sent==2 and sent[1]==sent[2],
     json.encode{accepted=accepted,expected_bytes=#expected,sequence=a.sequence,attempts=#sent,identical=sent[1]==sent[2]})
-  await(function()return a:view().process.eof and b:view().process.eof end)
+  -- Output EOF, the exit status and each viewer's last frame arrive as separate
+  -- pushes; under load one viewer can see EOF while the exit or the final grid
+  -- is still in flight to it (BTEST-35). Wait for the end state itself, on
+  -- both viewers; a grid that never converges still ends in the deadline.
+  local function ended(v)local p=v:view().process;return p.eof and p.process_exited and p.exit_status~=nil end
+  await(function()return ended(a)and ended(b)and json.encode(a:view().screen)==json.encode(b:view().screen)end)
   local output=text(a):gsub('%s','') -- markers may wrap across native rows
   local actual=assert(output:match('RESULT_BEGIN(.-)RESULT_END'),output)
   local hex=expected:gsub('.',function(c)return string.format('%02x',c:byte())end)
