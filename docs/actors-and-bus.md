@@ -3,7 +3,8 @@
 Status: **Phases 1, 2, 3 and 5 are built; Phase 4 has its first slices (a
 coordinator turn on an actor, `bog.worker.coordinator`, which the supervisor
 addresses by agent id and which can call spawn/await and MCP tools back on
-the main thread); the rest of Phase 4
+the main thread; spawned children on actors; a guard that refuses agent turns
+on the main thread); the rest of Phase 4
 and one Phase 1 fold are still design** (plan agreed in interview 2026-08-25). Built: the bus and its
 work queues, REQ/REP and the cross-thread drain (`src/lbus.c`,
 `tests/fabric.lua`), the `events.lua` mirror and `/trace` (`lua/trace.lua`),
@@ -327,10 +328,39 @@ These are load-bearing; the pool must respect them:
      it drives any actor. Tested in `tests/coordinator_swarm.lua` (spawn and
      await a real swarm child, an `mcp__*` stand-in offered and run on main,
      a name off the list refused). The children still run on the main loop.
-   - **Still to do:** spawned children running on actors too;
-     `swarmmode`, `serveloop` and the TUI/studio sessions running their
-     coordinator through this path; and a guard that no agent turn runs on
-     the main loop.
+   - **Fourth slice shipped (BSWARM-83):** spawned children on actors, and
+     the guard. With `thread.child_actors` on (`BOGGART_CHILD_ACTORS=1`, or
+     implied by the guard), a spawned child's turn runs through
+     `workers.coordinator` on its own thread; its scheduler actor on main only
+     parks until the actor reports. What the child needs crosses as plain
+     data: its system prompt text, the names of the tools it is offered (the
+     actor offers and runs only those; swarm tools are left out, MCP tools run
+     back on main), its session limits (token budget, deadline, effort), and
+     its whole permission chain as plain states (`invoke.portable`), each one
+     a gate of its own on the actor so the strictest verdict still wins.
+     Steers queued on the child's session are forwarded to the actor; a
+     scheduler kill of the child kills its actor. A child whose chain holds
+     something that cannot cross (an interactive approver, live authority,
+     compiled policy scopes), a worktree child and a foreign-agent child stay
+     on main. The guard: `api.agent_free_main` (`BOGGART_AGENT_FREE_MAIN=1`)
+     makes `api.run_on` refuse to start a turn on the main thread, and
+     `api.main_turns` counts the turns that did. Tested in
+     `tests/coordinator_children.lua`: an actor coordinator spawns and awaits a
+     child that runs on its own actor with the guard on and zero turns on main;
+     a narrowed child is offered and runs only its allowed tool; a steer
+     reaches the child's actor; a child kept on main is refused by the guard.
+     Two fixes this needed: a live coordinator holds a referenced keep-alive
+     timer, because the out-ring delivery async is unref'd and a driver with
+     nothing else referenced (`sched.run` with only parked actors) saw a dead
+     loop and never delivered an event; and `lworker.c` runs `on_message`
+     callbacks on the main thread rather than on the state that called spawn,
+     which may be a suspended or finished coroutine.
+   - **Still to do:** `swarmmode`, `serveloop` and the TUI/studio sessions
+     running their coordinator through `workers.coordinator`, after which the
+     guard can default on; a child on an actor spawning children of its own;
+     pause/resume of a child reaching its actor; and the main-side tool hooks
+     a child on an actor does not get yet (skill-pin tool resolution,
+     worktree input rewriting).
 5. **Prove it.** A deterministic bench (mock wire) that reproduces a Lua spin, a
    never-answered wait, and a stalled worker, and **asserts the safepoint kill
    fires** and the bus shows exactly where it stalled.

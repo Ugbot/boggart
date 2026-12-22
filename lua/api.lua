@@ -3109,8 +3109,32 @@ M.MAX_ROUNDS = 80
 -- How many times one turn resumes a server-paused reply (stop pause_turn).
 M.MAX_PAUSE_RESUMES = 5
 
+-- Agent-free main (docs/actors-and-bus.md Phase 4). A worker state's
+-- `worker` table has the worker-side half (stopped, tick); the main state's
+-- has only the spawner's API.
+function M.on_main_thread()
+  local w = rawget(_G, "worker")   -- rawget: strict mode refuses an unset global
+  return not (type(w) == "table" and w.stopped ~= nil)
+end
+
+-- The guard: with agent_free_main on, an agent turn that starts on the main
+-- thread is refused rather than run, so a path that still runs turns there
+-- fails loudly instead of quietly costing the UI loop its latency. Off by
+-- default while swarmmode, serveloop and the TUI still run their coordinator
+-- on main; BOGGART_AGENT_FREE_MAIN=1 turns it on for a process. main_turns
+-- counts turns that did start on main, guard or not.
+M.agent_free_main = os.getenv("BOGGART_AGENT_FREE_MAIN") == "1"
+M.main_turns = 0
+
 function M.run_on(sess, user_text, on_text, opts)
   opts = opts or {}
+  if M.on_main_thread() then
+    M.main_turns = M.main_turns + 1
+    if M.agent_free_main then
+      error("agent turn refused on the main thread (agent_free_main is on): run it on an actor"
+        .. " (workers.coordinator)", 0)
+    end
+  end
   -- Learn a local server's real context window / slot count once (a fast
   -- localhost GET, cached per endpoint). Off the turn's hot path but before the
   -- first request, so context_limit and the agent cap are right from turn one.

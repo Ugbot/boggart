@@ -214,6 +214,30 @@ local function chain(context)
   add(M.current()); add(context)
   return out
 end
+-- portable(context) -> { {state=, allow=}, ... } | nil, why
+-- The whole chain of a context as plain data, for a turn that runs on a
+-- worker actor (thread.actor_turn): there each state becomes one gate and the
+-- strictest verdict still wins. Only a chain made of plain states crosses. A
+-- link that is code or live (an interactive approver, a follow hook, live
+-- authority, compiled policy scopes, a code-mode floor, a ledger) has no
+-- plain form, and dropping it would let the turn do more, so it says no.
+function M.portable(context)
+  local ok, states = pcall(chain, context)
+  if not ok then return nil, tostring(states) end
+  local out = {}
+  for _, s in ipairs(states) do
+    if s.live or s.follow or s.policy or s.code_mode or s.ledger or s.approve
+      or s.estimate or s.actual or s.blocked or s.invalid then
+      return nil, "the permission chain holds more than plain states"
+    end
+    local st = copy(s.state) or {}
+    if type(s.source) == "table" and type(s.source.workspace) == "string" then
+      st.workspace = s.source.workspace
+    end
+    out[#out + 1] = { state = st, allow = copy(s.allow) }
+  end
+  return out
+end
 -- permits(name) -> false when the current authority turns `name` off before
 -- any argument is seen: an enclosing set that failed, an agent allow set that
 -- leaves it out, or a tool policy deny in any state of the chain or the global

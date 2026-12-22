@@ -29,6 +29,16 @@ M.default_token_budget = 200000
 -- inherit; ignored by models with no effort knob.
 M.default_effort = "medium"
 
+-- Spawned children on worker actors (docs/actors-and-bus.md Phase 4): each
+-- child's turn -- its model round trips and its tools -- runs through
+-- workers.coordinator on a thread of its own, and the child's scheduler
+-- actor on main only waits for the result. On with BOGGART_CHILD_ACTORS=1,
+-- and whenever api.agent_free_main is on (a child on main would be refused).
+-- child_actor_setup: Lua SOURCE each child's actor runs before its turn (as
+-- workers.coordinator's setup; a hermetic test scripts the model with it).
+M.child_actors = os.getenv("BOGGART_CHILD_ACTORS") == "1"
+M.child_actor_setup = nil
+
 function M.at_capacity()
   local cap = M.max_agents
   -- A local server has a fixed number of parallel slots (llama.cpp total_slots);
@@ -822,6 +832,113 @@ end
 
 M.check_exit_contract = check_exit_contract
 
+-- ---- a child's turn on a worker actor -------------------------------------
+
+-- Plain data only: a permission state can hold functions (a follow hook) and
+-- nothing Lua crosses a thread.
+local function plain(v, depth)
+  depth = depth or 0
+  local t = type(v)
+  if t == "string" or t == "number" or t == "boolean" then return v end
+  if t ~= "table" or depth > 8 then return nil end
+  local out = {}
+  for k, x in pairs(v) do
+    if type(k) == "string" or math.type(k) == "integer" then out[k] = plain(x, depth + 1) end
+  end
+  return out
+end
+
+-- Live actor handles by child id, so a scheduler kill of the child reaches
+-- the thread actually running its turn.
+local actor_turns = {}
+local kill_hooked = false
+
+-- Whether this child's turn runs on an actor. Its whole permission chain
+-- crosses as plain states (invoke.portable); a child whose chain holds
+-- something that cannot (an interactive approver, live authority, policy
+-- scopes) stays on main, since dropping a link would let it do more.
+function M.on_actor(rec)
+  -- a worktree child's tool inputs are rewritten into its directory by its
+  -- main-side run_tool (in_workdir), which the actor does not have yet
+  if rec.foreign or rec.workdir then return false end
+  local want = rec.on_actor
+  if want == nil then want = M.child_actors or (bog.api and bog.api.agent_free_main) or false end
+  if not (want and rec.opts) then return false end
+  return require("invoke").portable(rec.opts.invocation_context) ~= nil
+end
+
+-- One run of the child's turn on a worker actor, in the shape attempts()
+-- reads from pcall(run_on): ran, msg, stop. Text streams back as it comes;
+-- steers queued on the child's session (supervisor.steer, an exit-contract
+-- nudge) are forwarded to the actor while it runs.
+local function actor_turn(rec, task, sink)
+  local workers = require("workers")
+  if not kill_hooked and bog.sched and bog.sched.on_kill then
+    kill_hooked = true
+    bog.sched.on_kill(function(id)
+      local c = actor_turns[id]
+      if c then actor_turns[id] = nil; c:kill() end
+    end)
+  end
+  local o = rec.opts or {}
+  local swarm_tools = {}
+  local okS, ts = pcall(require, "tools_swarm")
+  if okS and type(ts) == "table" and ts.defs then swarm_tools = ts.defs end
+  -- offer what the child would be offered on main, minus the swarm tools: a
+  -- worker state has no swarm, and spawning under a child from its actor is
+  -- not wired yet. MCP tools run back on main (workers.coordinator main_tools).
+  local allow, main = {}, {}
+  for _, t in ipairs(o.tools and o.tools() or {}) do
+    local n = type(t) == "table" and t.name
+    if type(n) == "string" and not swarm_tools[n] then
+      allow[#allow + 1] = n
+      if n:sub(1, 5) == "mcp__" then main[#main + 1] = n end
+    end
+  end
+  local inbox = rec.session.inbox or {}
+  rec.session.inbox = {}
+  local s = rec.session
+  rec.actor_runs = (rec.actor_runs or 0) + 1
+  local c = workers.coordinator(task, {
+    id = "agent-" .. tostring(rec.id) .. "/actor-" .. rec.actor_runs,
+    label = "agent " .. tostring(rec.id),
+    messages = s.messages, setup = M.child_actor_setup,
+    -- a route spec or model name; only a string crosses (run_on resolves it)
+    model = (type(s.route) == "string" and s.route) or (type(s.model) == "string" and s.model) or nil,
+    system = o.system and o.system() or nil,
+    allow = allow, main_tools = main, thread_row = false,
+    perm_chain = plain(require("invoke").portable(o.invocation_context)), inbox = inbox,
+    session = plain({ token_budget = s.token_budget, deadline_at = s.deadline_at,
+      effort = s.effort, max_tokens = s.max_tokens, context_limit = s.context_limit,
+      max_rounds = s.max_rounds, task_shape = s.task_shape }),
+    run_id = o.run_id, parent_id = o.parent_id,
+    on_event = function(ev)
+      if ev.kind == "text" and ev.text then sink(ev.text) end
+    end,
+  })
+  actor_turns[rec.id] = c
+  local function settled()
+    -- steers that landed on main while the actor runs ride its next request
+    while s.inbox and #s.inbox > 0 do c:steer(table.remove(s.inbox, 1)) end
+    return c.finished
+  end
+  if coroutine.isyieldable() then
+    -- On the child's scheduler actor: park as io. The scheduler resumes io
+    -- actors every sweep and otherwise sleeps in the loop, which the actor's
+    -- out-ring async wakes when an event arrives.
+    while not settled() do coroutine.yield("io", nil) end
+  else
+    workers.wait_until(settled, nil, true)
+  end
+  actor_turns[rec.id] = nil
+  c:close()
+  if c.err then return false, c.err end
+  if type(c.messages) == "table" then s.messages = c.messages end
+  if o.checkpoint then pcall(o.checkpoint) end
+  return true, nil, c.stop
+end
+M.actor_turn = actor_turn
+
 -- The child's turn with its exit contract: up to max_attempts runs, each
 -- failure fed back for the next. -> ok, text, why, stop, delivered, verified
 local function attempts(rec, task)
@@ -835,6 +952,12 @@ local function attempts(rec, task)
     if rec.foreign then
       ran, _msg, _stop = pcall(require("foreignagent").run, rec, task)
       if ran then buf[1] = _msg end
+    elseif M.on_actor(rec) then
+      local okp, r1, r2, r3 = pcall(actor_turn, rec, task, function(t)
+        buf[#buf + 1] = t
+        if rec.on_text then pcall(rec.on_text, t) end
+      end)
+      if okp then ran, _msg, _stop = r1, r2, r3 else ran, _msg = false, r1 end
     else
       ran, _msg, _stop = pcall(bog.api.run_on, rec.session, task,
         function(s)

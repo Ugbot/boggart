@@ -418,6 +418,8 @@ local function wait_until(pred, timeout_s, drive)
   return true
 end
 
+M.wait_until = wait_until
+
 function Pool:wait(job, timeout_s)
   if not wait_until(function() return job:done() end, timeout_s) then return nil, "timeout" end
   return job:result()
@@ -482,6 +484,20 @@ end
 --               first call), so spawn parents its children there and await
 --               receives their results. They need a driver: handle:wait, or
 --               a scheduler this thread is already running.
+--   thread_row  false: run main tools under a synthetic (negative) mailbox
+--               instead of a new thread row. For a spawned child on an actor,
+--               which already has its own row and offers no spawn.
+--   system      the system prompt TEXT (built on this thread)
+--   allow       list of tool names: the only ones offered and run
+--   perm        plain permission state the actor's gate decides with
+--   perm_chain  a whole chain of them ({state=, allow=}, invoke.portable): one
+--               gate per state, so the strictest verdict wins as on main
+--   session     plain session fields run_on enforces (token_budget,
+--               deadline_at, effort, max_tokens, ...)
+--   inbox       steers already queued for the first request
+--   run_id, parent_id   telemetry lineage, as agent_opts sets them
+--   A nil prompt continues opts.messages with no new user turn. The done
+--   event carries run_on's stop reason as ev.stop.
 --
 -- handle:steer(text)   queue guidance; the actor folds it into its next model
 --                      request (the same sess.inbox supervisor.steer uses)
@@ -533,7 +549,12 @@ local json = require("json")
 local cfg = json.decode(worker.arg)
 -- one store connection per thread: the main state's bog.db cannot cross
 if bog.store and bog.store.open and not bog.db then pcall(bog.store.open) end
-local sess = { messages = cfg.messages or {}, inbox = {} }
+local sess = { messages = cfg.messages or {}, inbox = cfg.inbox or {} }
+-- a spawned child's session limits (token_budget, deadline_at, effort, ...):
+-- run_on enforces them off the session, so they ride along as plain data
+for k, v in pairs(cfg.session or {}) do
+  if sess[k] == nil then sess[k] = v end
+end
 if cfg.model then sess.model = cfg.model end
 local run_opts = {}
 local function emit(ev) worker.post(json.encode(ev)) end
@@ -583,6 +604,33 @@ if cfg.setup then
 end
 if run_opts.effort == nil then run_opts.effort = cfg.effort end
 if run_opts.max_rounds == nil then run_opts.max_rounds = cfg.max_rounds end
+if run_opts.run_id == nil then run_opts.run_id = cfg.run_id end
+if run_opts.parent_id == nil then run_opts.parent_id = cfg.parent_id end
+-- The system prompt is built on the main thread, where the agent's record
+-- lives; only its text crosses.
+if run_opts.system == nil and type(cfg.system) == "string" then
+  run_opts.system = function() return cfg.system end
+end
+-- An allow-set narrows the actor to the tools its agent was given: only they
+-- are offered, and the gate below refuses any other name the model sends.
+local allow
+if type(cfg.allow) == "table" then
+  allow = {}
+  for _, n in ipairs(cfg.allow) do allow[n] = true end
+  if run_opts.tools == nil then
+    run_opts.tools = function()
+      local out = {}
+      for _, n in ipairs(bog.tools.names()) do
+        local d = allow[n] and bog.tools.registry[n]
+        if d then
+          out[#out + 1] = { name = n, description = d.description or "",
+            input_schema = d.input_schema or { type = "object", properties = {} } }
+        end
+      end
+      return out
+    end
+  end
+end
 local on_tool = run_opts.on_tool
 run_opts.on_tool = function(name, input)
   emit({ kind = "tool", name = name })
@@ -602,10 +650,33 @@ local function drain()
     if ok then take(msg) end
   end
 end
+-- cfg.perm: the agent's own permission state (mode, rules, workspace), so
+-- the actor is gated as the agent would be on main, not by this thread's
+-- default. Its interactive approver cannot cross; an ask resolves headless.
 local run_tool = run_opts.run_tool
-  or (bog.perm and bog.perm.wrap_run(bog.tools.run, bog.perm.state()))
+if not run_tool and bog.perm and type(cfg.perm_chain) == "table" and cfg.perm_chain[1] then
+  -- every state of the agent's chain is a gate of its own, nested, so a call
+  -- runs only if each one lets it (and an allow-set in any link narrows)
+  run_tool = bog.tools.run
+  for _, link in ipairs(cfg.perm_chain) do
+    local inner, set = run_tool, link.allow
+    local gated = bog.perm.wrap_run(inner, link.state or {})
+    run_tool = function(name, input)
+      if type(set) == "table" and next(set) and not bog.tools.allowed(set, name) then
+        return "Tool error: " .. tostring(name) .. " is not one of this agent's tools"
+      end
+      return gated(name, input)
+    end
+  end
+end
+run_tool = run_tool
+  or (bog.perm and bog.perm.wrap_run(bog.tools.run, cfg.perm or bog.perm.state()))
   or bog.tools.run
 run_opts.run_tool = function(name, input)
+  if allow and not allow[name] then
+    drain()
+    return "Tool error: " .. tostring(name) .. " is not one of this agent's tools"
+  end
   local res = run_tool(name, input)
   drain()
   return res
@@ -614,13 +685,16 @@ local stream = run_opts.stream or bog.api.stream_async
 run_opts.stream = function(...) drain(); return stream(...) end
 drain()
 local out = {}
-local ok, err = pcall(require("sched").drive, function()
+local ok, err, stop = pcall(require("sched").drive, function()
   return bog.api.run_on(sess, cfg.prompt, function(t)
     if t and t ~= "" then out[#out + 1] = t; emit({ kind = "text", text = t }) end
   end, run_opts)
 end)
 if ok then
-  emit({ kind = "done", text = table.concat(out), messages = sess.messages })
+  -- stop is what the caller's exit contract reads (max_rounds, token_budget,
+  -- deadline are failures there, not successes)
+  emit({ kind = "done", text = table.concat(out), messages = sess.messages,
+    stop = type(stop) == "string" and stop or nil })
 else
   emit({ kind = "error", error = tostring(err) })
 end
@@ -629,7 +703,10 @@ return ok and "done" or "error"
 
 function M.coordinator(prompt, opts)
   opts = opts or {}
-  assert(type(prompt) == "string", "workers.coordinator: prompt must be a string")
+  -- nil continues opts.messages with no new user turn (a retry that rides
+  -- an inbox nudge, as thread.attempts does)
+  assert(type(prompt) == "string" or (prompt == nil and opts.messages),
+    "workers.coordinator: prompt must be a string")
   assert(opts.setup == nil or type(opts.setup) == "string",
     "workers.coordinator: setup must be Lua source")
   local json = require("json")
@@ -642,9 +719,13 @@ function M.coordinator(prompt, opts)
     step = { turn = 1, tool_rounds = 0 } }, Coord)
   local specs
   specs, self.main_allowed = main_tool_specs(opts.main_tools or default_main_tools())
+  self.thread_row = opts.thread_row ~= false
   local cfg = json.encode({ prompt = prompt, messages = opts.messages, model = opts.model,
     effort = opts.effort, max_rounds = opts.max_rounds, setup = opts.setup,
-    main_tools = next(specs) and specs or nil })
+    main_tools = next(specs) and specs or nil,
+    system = opts.system, allow = opts.allow, perm = opts.perm, perm_chain = opts.perm_chain,
+    inbox = opts.inbox,
+    session = opts.session, run_id = opts.run_id, parent_id = opts.parent_id })
   self.h = raw.spawn(COORD_SRC, {
     arg = cfg, kind = "coordinator", label = opts.label or id,
     on_message = function(m)
@@ -662,15 +743,27 @@ function M.coordinator(prompt, opts)
         self.step.tool = nil
       end
       if ev.kind == "done" then
-        self.finished, self.text, self.messages = true, ev.text, ev.messages
+        self.finished, self.text, self.messages, self.stop = true, ev.text, ev.messages, ev.stop
       elseif ev.kind == "error" then
         self.finished, self.err = true, ev.error
       end
-      if ev.kind == "done" or ev.kind == "error" then self.step.tool = nil end
+      if ev.kind == "done" or ev.kind == "error" then
+        self.step.tool = nil
+        self:release()
+      end
       if opts.on_event then opts.on_event(ev) end
     end,
   })
   self.label = opts.label or id
+  -- The delivery async is unref'd (lworker.c: deliveries must not hold the
+  -- loop open), so a driver whose loop has nothing else referenced --
+  -- sched.run with only io-parked actors, wait() with no timeout -- would see
+  -- a dead loop, return from uv.run at once and never deliver an event. A
+  -- referenced timer while the turn is live keeps the loop sleeping on it;
+  -- the async still wakes it the moment an event lands.
+  local uv = require("uv")
+  self.keepalive = uv.new_timer()
+  self.keepalive:start(1000, 1000, function() end)
   M.coordinators[id] = self
   return self
 end
@@ -681,7 +774,10 @@ end
 local synthetic_mbox = 0
 function Coord:mailbox()
   if self.mbox then return self.mbox end
-  local ok, id = pcall(function() return bog.store.thread_create{ title = self.label, status = "running" } end)
+  local ok, id = false, nil
+  if self.thread_row then
+    ok, id = pcall(function() return bog.store.thread_create{ title = self.label, status = "running" } end)
+  end
   if ok and math.type(id) == "integer" then
     self.mbox = id
   else
@@ -761,9 +857,16 @@ function Coord:wait(timeout_s)
   return self.text, self.messages
 end
 
+function Coord:release()
+  if self.keepalive then
+    self.keepalive:stop(); self.keepalive:close(); self.keepalive = nil
+  end
+end
+
 function Coord:close()
   if self.closed then return end
   self.closed = true
+  self:release()
   if M.coordinators[self.id] == self then M.coordinators[self.id] = nil end
   stop_serving(self)
   raw.stop(self.h)
@@ -773,6 +876,7 @@ end
 function Coord:kill()
   if self.closed then return end
   self.closed = true
+  self:release()
   if M.coordinators[self.id] == self then M.coordinators[self.id] = nil end
   stop_serving(self)
   raw.kill(self.h)

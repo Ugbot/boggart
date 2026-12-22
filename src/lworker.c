@@ -259,7 +259,7 @@ typedef struct worker worker;
  * somebody else's __gc. */
 typedef struct {
   uv_async_t a;      /* MUST be first: callbacks recover the wrapper by cast */
-  lua_State *L;      /* the spawner's state; callback runs on its thread */
+  lua_State *L;      /* the spawner's MAIN thread; callbacks run on it */
   int cbref;         /* registry ref of the Lua on_message callback */
   worker *w;
 } wk_out_async;
@@ -1212,7 +1212,15 @@ static int l_spawn(lua_State *L) {
       uv_async_init(luv_loop(L), &oa->a, out_async_cb);
       oa->a.data = NULL;       /* deliberate; see wk_out_async's comment */
       uv_unref((uv_handle_t *)&oa->a); /* deliveries must not hold the loop open */
-      oa->L = L;
+      /* The main thread, not L: spawn may be called from a coroutine (a
+       * scheduler actor, such as a spawned child's turn), which is suspended
+       * whenever the loop delivers and may finish -- and be collected --
+       * while the worker still posts. Calling into a suspended coroutine's
+       * state is outside the Lua API, and a collected one is freed memory.
+       * luv runs its own callbacks on the main thread for the same reason. */
+      lua_rawgeti(L, LUA_REGISTRYINDEX, LUA_RIDX_MAINTHREAD);
+      oa->L = lua_tothread(L, -1);
+      lua_pop(L, 1);
       oa->w = h;
       lua_pushvalue(L, -1);
       oa->cbref = luaL_ref(L, LUA_REGISTRYINDEX);

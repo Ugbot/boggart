@@ -2060,6 +2060,8 @@ list(APPEND BOGGART_LUA_SUITES liveness_bench)
 list(APPEND BOGGART_LUA_SUITES coordinator_actor)
 # BSWARM-83: swarm/MCP tools from an actor coordinator run back on the main thread
 list(APPEND BOGGART_LUA_SUITES coordinator_swarm)
+# BSWARM-83: spawned children on actors; the no-turn-on-main guard
+list(APPEND BOGGART_LUA_SUITES coordinator_children)
 list(APPEND BOGGART_LUA_SUITES bench_control_unix)
 list(APPEND BOGGART_LUA_SUITES ctxgraph_fresh)
 list(APPEND BOGGART_LUA_SUITES provider_claude_loader)
