@@ -17,7 +17,7 @@ local function clean(s, n)
   return s
 end
 local function fresh()
-  return { seq = 0, bells = 0, notifications = 0, clipboards = 0, dropped = 0 }
+  return { seq = 0, bells = 0, notifications = 0, clipboards = 0, cwds = 0, dropped = 0 }
 end
 -- drain(entry) -> signals: folds whatever the terminal queued since the last
 -- drain into entry.signals and publishes each event on terminal.<type>.
@@ -34,7 +34,7 @@ function M.drain(entry)
     if Events.allowed(term, event) then
       local kind = event.type
       if kind == 'title' then s.title = clean(event.text, TEXT)
-      elseif kind == 'cwd' then s.cwd = event.text
+      elseif kind == 'cwd' then s.cwd = event.text; s.cwds = s.cwds + 1
       elseif kind == 'bell' then s.bells = s.bells + 1
       elseif kind == 'notification' then
         s.notifications = s.notifications + 1

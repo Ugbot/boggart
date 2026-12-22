@@ -26,9 +26,12 @@ end
 -- titles, bells and notifications other consumers wait for.
 function M.metadata(entry)
   if not entry.term or entry.frozen then return end
-  local uri=Signals.drain(entry).cwd
-  if not uri or uri==entry.cwd_uri then return end
-  entry.cwd_uri=uri
+  -- Keyed on the OSC 7 count, not the URI: a shell can cd away without OSC
+  -- (the native lookup moves entry.cwd) and then report the same URI again,
+  -- which must still apply.
+  local s=Signals.drain(entry);local uri=s.cwd
+  if not uri or s.cwds==entry.cwd_seen then return end
+  entry.cwd_seen=s.cwds
   local host,path=uri:match('^file://([^/]*)(/.*)$')
   if path and(host==''or host=='localhost'or host==uv.os_gethostname())then
     path=path:gsub('%%(%x%x)',function(hex)return string.char(tonumber(hex,16))end)
