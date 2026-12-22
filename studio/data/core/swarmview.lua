@@ -2,7 +2,7 @@
 --
 -- The swarm is real and has always been headless: `boggart swarm` builds a
 -- coordinator, the coordinator spawns sub-agents, they message each other over
--- the C bus (src/lswarm.c), and everything crossing it is journalled to
+-- the fabric bus (src/lswarm.c on src/lbus.c), and everything crossing it is journalled to
 -- SQLite. The only view of it was lua/dash.lua, a curses dashboard for the
 -- terminal. This is that information in the window, plus the two things a
 -- terminal dashboard cannot reasonably offer: buttons, and a swarm you can

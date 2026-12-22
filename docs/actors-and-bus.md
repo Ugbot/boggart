@@ -146,12 +146,15 @@ These are load-bearing; the pool must respect them:
      folded on (`events.emit` mirrors onto the bus when `bus.has(name)`;
      `events.any` counts a bus subscriber). `lua/trace.lua` + `/trace` +
      `BOGGART_TRACE` tail it live. 40 suites green, core-parity green.
-   - **Deferred to Phase 2** (each needs the worker threads to earn its place, so
-     it belongs with the pool, not before it): folding the **swarm-bus**
-     (`lswarm.c`'s per-actor mailboxes — a working, separately-tested C subsystem
-     whose O(1)-middle-removal mailbox semantics differ from pub/sub) and
-     **`jwriter`/`thread_local_rings`** (per-worker obs rings have no per-worker to
-     live on until the pool exists). `thread_local_rings` is a Phase-2 port.
+   - **Swarm bus folded on (BSWARM-54):** `lswarm.c` no longer has mailbox or
+     topic lists of its own. An agent's mailbox is the bus work queue
+     `agent.<id>.inbox` (the journal row id rides in the queue item's tag), a
+     swarm topic `T` is a set of bus queue bindings `swarm.T` -> inbox
+     (`bus.bind`/`bus.unbind`/`bus.route`, C API in `src/lbus.h`), and every
+     message that lands in an inbox is also published on `agent.<id>.inbox`, so
+     `/trace agent.*` shows agent traffic. The journal stays in `lswarm.c`.
+     Mailboxes stay unbounded (the journal holds every message; dropping one
+     loses work, not telemetry). Test: `tests/bus.lua`.
    - **Shipped (BSWARM-94): per-thread obs rings.** `src/obsring.c`: every
      thread (main and each `lworker` thread, labelled `main` / `worker-N`) gets
      its own bounded ring through a thread-local pointer; `obs.emit(kind, name

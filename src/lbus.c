@@ -8,6 +8,9 @@
  *     cross-thread consumers subscribe.
  *   - PUSH/PULL: bus.push(queue, item) / bus.pull(queue) is a named FIFO work
  *     queue -- multi-producer, load-balanced consumers pull the next item.
+ *     bus.bind(topic, queue) + bus.route(topic, item) fan one item out into
+ *     every bound queue; the swarm's agent mailboxes and topics are exactly
+ *     that (src/lswarm.c, through the C API in lbus.h).
  *   - REQ/REP: bus.request(topic, msg, timeout_ms) offers msg to the responders
  *     registered with bus.respond(pattern, fn) and waits for the first reply.
  *     Responders are kept apart from subscribers on purpose: a "*" trace
@@ -33,6 +36,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <uv.h>
+
+#include "lbus.h"
 
 /* luv.c: the uv loop a state's luv context is bound to, and the luv opener --
  * so attach_main can guarantee the main loop exists before it installs the
@@ -64,8 +69,14 @@ typedef struct Req {
 } Req;
 
 /* ---- work-queue items (a bytes FIFO) -------------------------------------- */
-typedef struct QItem { struct QItem *next; size_t len; char data[]; } QItem;
+typedef struct QItem { struct QItem *next; int64_t tag; size_t len; char data[]; } QItem;
 typedef struct { char *name; QItem *head, *tail; size_t depth; } Queue;
+
+/* ---- queue bindings (topic -> queue) -------------------------------------- */
+/* Kept apart from subscribers: a binding has no Lua callback and is never
+ * touched by bus.publish, so a topic that feeds agent mailboxes cannot pick up
+ * unrelated event traffic that happens to share its name. */
+typedef struct { char *topic; char *queue; } Bind;
 
 /* ---- cross-thread pending publications ------------------------------------ */
 /* A publish from a non-main thread cannot dispatch (subscriber callbacks live in
@@ -82,6 +93,7 @@ static struct {
                            * and all dispatch happens on its thread */
   Sub   *subs;  int nsub, capsub, next_id, disp_depth;
   Queue *qs;    int nq,   capq;
+  Bind  *binds; int nbind, capbind;
   uint64_t published, delivered, dropped;
 
   /* cross-thread delivery */
@@ -197,15 +209,7 @@ static int l_unsubscribe(lua_State *L) {
  * payload nobody wants. Approximate: true if any live subscriber's pattern
  * equals or is `*`, or the queried pattern matches it as a literal. */
 static int l_has(lua_State *L) {
-  const char *topic = luaL_checkstring(L, 1);
-  int any = 0;
-  ensure_init();
-  uv_mutex_lock(&B.mu);
-  for (int i = 0; i < B.nsub; i++) {
-    if (!B.subs[i].dead && !B.subs[i].rep && glob_match(B.subs[i].pat, topic)) { any = 1; break; }
-  }
-  uv_mutex_unlock(&B.mu);
-  lua_pushboolean(L, any);
+  lua_pushboolean(L, bus_has(luaL_checkstring(L, 1)));
   return 1;
 }
 
@@ -412,7 +416,6 @@ static int l_publish(lua_State *L) {
 /* bus_emit -- the C-callable publish, for the runtime itself (lworker.c emits
  * worker lifecycle here). Same thread rule as l_publish: dispatch inline on the
  * main thread, enqueue from any other. No Lua state needed by the caller. */
-void bus_emit(const char *topic, const char *data, size_t len);
 void bus_emit(const char *topic, const char *data, size_t len) {
   uv_thread_t self;
   int cross;
@@ -430,9 +433,149 @@ void bus_emit(const char *topic, const char *data, size_t len) {
 static Queue *find_queue_locked(const char *name, int create) {
   for (int i = 0; i < B.nq; i++) if (strcmp(B.qs[i].name, name) == 0) return &B.qs[i];
   if (!create) return NULL;
-  if (B.nq == B.capq) { B.capq = B.capq ? B.capq * 2 : 8; B.qs = realloc(B.qs, (size_t)B.capq * sizeof(Queue)); }
-  B.qs[B.nq] = (Queue){ .name = strdup(name), .head = NULL, .tail = NULL, .depth = 0 };
+  if (B.nq == B.capq) {
+    int cap = B.capq ? B.capq * 2 : 8;
+    Queue *nq = realloc(B.qs, (size_t)cap * sizeof(Queue));
+    if (!nq) return NULL;
+    B.qs = nq; B.capq = cap;
+  }
+  char *nm = strdup(name);
+  if (!nm) return NULL;
+  B.qs[B.nq] = (Queue){ .name = nm, .head = NULL, .tail = NULL, .depth = 0 };
   return &B.qs[B.nq++];
+}
+
+int bus_qpush(const char *qn, const char *d, size_t n, int64_t tag) {
+  ensure_init();
+  QItem *it = malloc(sizeof(QItem) + n);
+  if (!it) return 0;
+  it->next = NULL; it->tag = tag; it->len = n;
+  if (n) memcpy(it->data, d, n);
+  uv_mutex_lock(&B.mu);
+  Queue *Q = find_queue_locked(qn, 1);
+  if (!Q) { uv_mutex_unlock(&B.mu); free(it); return 0; }
+  if (Q->tail) Q->tail->next = it; else Q->head = it;
+  Q->tail = it; Q->depth++;
+  uv_mutex_unlock(&B.mu);
+  return 1;
+}
+
+int bus_qpull(const char *qn, char **data, size_t *len, int64_t *tag) {
+  ensure_init();
+  uv_mutex_lock(&B.mu);
+  Queue *Q = find_queue_locked(qn, 0);
+  QItem *it = Q ? Q->head : NULL;
+  if (it) { Q->head = it->next; if (!Q->head) Q->tail = NULL; Q->depth--; }
+  uv_mutex_unlock(&B.mu);
+  if (!it) return 0;
+  /* Hand the item's own allocation back would leak the header layout into the
+   * caller; a copy keeps QItem private. Items are small (agent messages). */
+  char *out = malloc(it->len ? it->len : 1);
+  if (!out) { free(it); return 0; }
+  memcpy(out, it->data, it->len);
+  *data = out; *len = it->len;
+  if (tag) *tag = it->tag;
+  free(it);
+  return 1;
+}
+
+size_t bus_qlen(const char *qn) {
+  ensure_init();
+  uv_mutex_lock(&B.mu);
+  Queue *Q = find_queue_locked(qn, 0);
+  size_t n = Q ? Q->depth : 0;
+  uv_mutex_unlock(&B.mu);
+  return n;
+}
+
+int bus_qdrop(const char *glob) {
+  int dropped = 0;
+  ensure_init();
+  uv_mutex_lock(&B.mu);
+  int w = 0;
+  for (int i = 0; i < B.nq; i++) {
+    if (!glob_match(glob, B.qs[i].name)) { B.qs[w++] = B.qs[i]; continue; }
+    for (QItem *it = B.qs[i].head, *nx; it; it = nx) { nx = it->next; free(it); }
+    free(B.qs[i].name);
+    dropped++;
+  }
+  B.nq = w;
+  w = 0;
+  for (int i = 0; i < B.nbind; i++) {
+    if (!glob_match(glob, B.binds[i].queue)) { B.binds[w++] = B.binds[i]; continue; }
+    free(B.binds[i].topic); free(B.binds[i].queue);
+  }
+  B.nbind = w;
+  uv_mutex_unlock(&B.mu);
+  return dropped;
+}
+
+int bus_bind(const char *topic, const char *queue) {
+  ensure_init();
+  uv_mutex_lock(&B.mu);
+  for (int i = 0; i < B.nbind; i++)
+    if (strcmp(B.binds[i].topic, topic) == 0 && strcmp(B.binds[i].queue, queue) == 0) {
+      uv_mutex_unlock(&B.mu);
+      return 0;
+    }
+  if (B.nbind == B.capbind) {
+    int cap = B.capbind ? B.capbind * 2 : 8;
+    Bind *nb = realloc(B.binds, (size_t)cap * sizeof(Bind));
+    if (!nb) { uv_mutex_unlock(&B.mu); return 0; }
+    B.binds = nb; B.capbind = cap;
+  }
+  char *t = strdup(topic), *q = strdup(queue);
+  if (!t || !q) { free(t); free(q); uv_mutex_unlock(&B.mu); return 0; }
+  B.binds[B.nbind++] = (Bind){ .topic = t, .queue = q };
+  uv_mutex_unlock(&B.mu);
+  return 1;
+}
+
+int bus_unbind(const char *topic, const char *queue) {
+  int found = 0;
+  ensure_init();
+  uv_mutex_lock(&B.mu);
+  for (int i = 0; i < B.nbind; i++) {
+    if (strcmp(B.binds[i].topic, topic) || strcmp(B.binds[i].queue, queue)) continue;
+    free(B.binds[i].topic); free(B.binds[i].queue);
+    /* memmove, not swap-with-last: bind order is delivery order. */
+    memmove(&B.binds[i], &B.binds[i + 1], (size_t)(B.nbind - i - 1) * sizeof(Bind));
+    B.nbind--;
+    found = 1;
+    break;
+  }
+  uv_mutex_unlock(&B.mu);
+  return found;
+}
+
+int bus_bound(const char *topic, void (*fn)(const char *queue, void *ud), void *ud) {
+  ensure_init();
+  /* Snapshot the names under the lock and call without it, for the same reason
+   * deliver() does: fn pushes into the queues, which takes the lock again. */
+  uv_mutex_lock(&B.mu);
+  char **names = NULL; int k = 0;
+  for (int i = 0; i < B.nbind; i++) {
+    if (strcmp(B.binds[i].topic, topic)) continue;
+    char **nn = realloc(names, (size_t)(k + 1) * sizeof(char *));
+    if (!nn) break;
+    names = nn;
+    if (!(names[k] = strdup(B.binds[i].queue))) break;
+    k++;
+  }
+  uv_mutex_unlock(&B.mu);
+  for (int j = 0; j < k; j++) { fn(names[j], ud); free(names[j]); }
+  free(names);
+  return k;
+}
+
+int bus_has(const char *topic) {
+  int any = 0;
+  ensure_init();
+  uv_mutex_lock(&B.mu);
+  for (int i = 0; i < B.nsub; i++)
+    if (!B.subs[i].dead && !B.subs[i].rep && glob_match(B.subs[i].pat, topic)) { any = 1; break; }
+  uv_mutex_unlock(&B.mu);
+  return any;
 }
 
 /* bus.push(queue, item) -> true */
@@ -440,14 +583,7 @@ static int l_push(lua_State *L) {
   const char *qn = luaL_checkstring(L, 1);
   size_t n = 0;
   const char *d = luaL_checklstring(L, 2, &n);
-  ensure_init();
-  QItem *it = malloc(sizeof(QItem) + n);
-  it->next = NULL; it->len = n; memcpy(it->data, d, n);
-  uv_mutex_lock(&B.mu);
-  Queue *Q = find_queue_locked(qn, 1);
-  if (Q->tail) Q->tail->next = it; else Q->head = it;
-  Q->tail = it; Q->depth++;
-  uv_mutex_unlock(&B.mu);
+  if (!bus_qpush(qn, d, n, 0)) return luaL_error(L, "bus.push: out of memory");
   lua_pushboolean(L, 1);
   return 1;
 }
@@ -455,27 +591,44 @@ static int l_push(lua_State *L) {
 /* bus.pull(queue) -> item | nil   (non-blocking) */
 static int l_pull(lua_State *L) {
   const char *qn = luaL_checkstring(L, 1);
-  ensure_init();
-  uv_mutex_lock(&B.mu);
-  Queue *Q = find_queue_locked(qn, 0);
-  QItem *it = Q ? Q->head : NULL;
-  if (it) { Q->head = it->next; if (!Q->head) Q->tail = NULL; Q->depth--; }
-  uv_mutex_unlock(&B.mu);
-  if (!it) { lua_pushnil(L); return 1; }
-  lua_pushlstring(L, it->data, it->len);
-  free(it);
+  char *d = NULL; size_t n = 0;
+  if (!bus_qpull(qn, &d, &n, NULL)) { lua_pushnil(L); return 1; }
+  lua_pushlstring(L, d, n);
+  free(d);
   return 1;
 }
 
 /* bus.qlen(queue) -> n */
 static int l_qlen(lua_State *L) {
-  const char *qn = luaL_checkstring(L, 1);
-  ensure_init();
-  uv_mutex_lock(&B.mu);
-  Queue *Q = find_queue_locked(qn, 0);
-  lua_Integer n = Q ? (lua_Integer)Q->depth : 0;
-  uv_mutex_unlock(&B.mu);
-  lua_pushinteger(L, n);
+  lua_pushinteger(L, (lua_Integer)bus_qlen(luaL_checkstring(L, 1)));
+  return 1;
+}
+
+/* bus.bind(topic, queue) -> added   /   bus.unbind(topic, queue) -> found */
+static int l_bind(lua_State *L) {
+  lua_pushboolean(L, bus_bind(luaL_checkstring(L, 1), luaL_checkstring(L, 2)));
+  return 1;
+}
+static int l_unbind(lua_State *L) {
+  lua_pushboolean(L, bus_unbind(luaL_checkstring(L, 1), luaL_checkstring(L, 2)));
+  return 1;
+}
+
+typedef struct { const char *d; size_t n; int pushed; } RouteCtx;
+static void route_one(const char *queue, void *ud) {
+  RouteCtx *c = (RouteCtx *)ud;
+  c->pushed += bus_qpush(queue, c->d, c->n, 0);
+}
+
+/* bus.route(topic, data) -> n  -- push data into every queue bound to topic.
+ * Topic subscribers are not called: route is the work-queue fan-out, publish
+ * is the observation fan-out, and a caller that wants both does both. */
+static int l_route(lua_State *L) {
+  const char *topic = luaL_checkstring(L, 1);
+  RouteCtx c = { 0 };
+  c.d = luaL_checklstring(L, 2, &c.n);
+  bus_bound(topic, route_one, &c);
+  lua_pushinteger(L, c.pushed);
   return 1;
 }
 
@@ -680,6 +833,9 @@ static const luaL_Reg bus_lib[] = {
   { "push",        l_push },
   { "pull",        l_pull },
   { "qlen",        l_qlen },
+  { "bind",        l_bind },
+  { "unbind",      l_unbind },
+  { "route",       l_route },
   { "stats",       l_stats },
   { NULL, NULL }
 };

@@ -51,7 +51,7 @@ Every C module in `src/`, why it is C, and what would be lost if it were not.
 | `lhttp.c` | outbound HTTP + SSE streaming (libcurl) | (1) TLS and sockets | no model calls |
 | `lsys.c` | fs, exec, paths, globs, process caps — **with the refusals in it** | (1) syscalls; (2) `rmtree` refusing `/`, `getenv` refusing secrets | the capability boundary would have a hole in exactly the places it matters |
 | `ldb.c` / `lrepo.c` | SQLite store; the semantic data API behind a vtable | (1) the C library; (3) every session write | slower, and the store's integrity rules become suggestions |
-| `lswarm.c` | agent mailboxes, pub/sub, the **journal** write-through | (2) the journal is the audit record; (3) hot | a self-modifying agent could edit its own audit trail |
+| `lswarm.c` | agent mailboxes and topics (on `lbus.c` queues), the **journal** write-through | (2) the journal is the audit record; (3) hot | a self-modifying agent could edit its own audit trail |
 | `lbus.c` | messaging fabric: pub/sub + work queues, one mutex, cross-thread safe | (1) threads and mutexes; (3) hot | no worker threads could publish |
 | `lmcp.c` | MCP client: stdio + Streamable HTTP + legacy SSE, both protocol generations | (1) subprocess pipes and sockets | no MCP |
 | `lworker.c` | real OS worker threads, each with its own Lua state | (1) threads | cooperative concurrency only |

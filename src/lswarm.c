@@ -1,10 +1,9 @@
-/* lswarm.c -- the swarm messaging machinery, in C.
- *
- * A process-global bus: per-agent FIFO mailboxes, pub/sub topics, and a
- * write-through journal to the shared SQLite database. Agents are identified by
- * integer id (their thread/session row id). Payloads are opaque strings (the
- * Lua layer JSON-encodes structured messages), which keeps the queues and the
- * journal trivial and makes every message durably serializable + replayable.
+/* lswarm.c -- the swarm messaging layer: agent mailboxes and topics on the
+ * fabric bus (src/lbus.c), plus a write-through journal to the shared SQLite
+ * database. Agents are identified by integer id (their thread/session row id).
+ * Payloads are opaque strings (the Lua layer JSON-encodes structured messages),
+ * which keeps the journal trivial and makes every message durably serializable
+ * and replayable.
  *
  *   swarm.attach(dbconn)              -- journal to the store's SQLite handle
  *   swarm.send(from, to, payload)     -- enqueue to one mailbox
@@ -19,138 +18,50 @@
  * processed_at NULL; a row is stamped processed only after the receiving agent
  * finishes the turn that consumed it. Resume = attach + redeliver().
  *
- * ---- queues -----------------------------------------------------------------
- * Every list here is a libuv intrusive circular queue (struct uv__queue) rather
- * than a hand-rolled singly-linked list. Three reasons: O(1) removal from the
- * middle without pointer-chasing (unsubscribe, mailbox teardown), no separate
- * head/tail bookkeeping to get wrong, and one queue idiom shared with the rest
- * of the libuv-based core.
+ * ---- one bus -----------------------------------------------------------------
+ * There used to be a second, private bus here (its own mailbox and topic
+ * lists), which meant /trace and every other bus subscriber could not see agent
+ * traffic. Now:
+ *   - an agent's mailbox is the bus work queue "agent.<id>.inbox"; the journal
+ *     row id rides in the queue item's tag, so FIFO order and the id travel
+ *     together;
+ *   - a swarm topic T is a set of bus queue bindings "swarm.T" -> inbox;
+ *   - every message that lands in an inbox is also published on the topic
+ *     "agent.<id>.inbox" (only when someone is subscribed, so an untraced run
+ *     pays one locked scan, not a copy).
+ * Mailboxes stay unbounded, as before: the journal holds every message anyway,
+ * and dropping a queued agent message would lose work, not telemetry.
  *
- * NOTE: uv__queue lives in libuv's src/queue.h, not include/ -- it is private
- * API, and it was renamed from the old QUEUE_* macros in libuv 1.45. We vendor
- * and pin libuv, so that churn only bites on a deliberate re-vendor; if you
- * bump libuv and this file stops compiling, that is why.
- *
- * ---- threading ------------------------------------------------------------
- * The bus is single-threaded by ownership, not by locking, and there are no
- * mutexes here on purpose.
- *
- * Every actor is a Lua coroutine on the one thread that owns the lua_State, so
- * every entry point below is reached from that thread and only that thread. A
- * lock would be permanently uncontended -- but worse than useless, because it
- * would advertise a thread-safety property the surrounding code does not have
- * (journal writes and lua/store.lua reads are not covered by it). A lock that
- * guards half an invariant is a trap for the next reader.
- *
- * Work that genuinely needs another thread crosses by *ownership transfer*
- * instead: durable journal writes are handed to the writer thread through the
- * lock-free SPSC ring in jwriter.c, which takes ownership of each record. No
- * memory is shared mutably across threads, so there is nothing to lock.
+ * ---- threading ---------------------------------------------------------------
+ * The bus is mutex-guarded, but the journal is not: g_db and the inline write
+ * path belong to the main thread. lworker.c denies `swarm` to worker states for
+ * that reason. Durable journal writes cross to the writer thread by ownership
+ * transfer through the SPSC ring in jwriter.c.
  */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-
-#include "uv.h"
-#include "vendor/libuv/src/queue.h" /* libuv-internal intrusive queue */
 
 #include "sqlite3.h"
 #include "lua.h"
 #include "lauxlib.h"
 #include "ldb.h"
 #include "jwriter.h"
+#include "lbus.h"
 
 static sqlite3 *g_db = NULL;
 
-typedef struct msg {
-  struct uv__queue q; /* link in mbox.msgs */
-  char *data;
-  size_t len;
-  sqlite3_int64 jid; /* journal row id, or -1 if not journalled */
-} msg;
+static void inbox_name(char *buf, size_t n, int id) { snprintf(buf, n, "agent.%d.inbox", id); }
 
-typedef struct mbox {
-  struct uv__queue q;    /* link in g_mboxes */
-  struct uv__queue msgs; /* head of this mailbox's FIFO */
-  int id;
-  size_t count;
-} mbox;
+static void topic_name(char *buf, size_t n, const char *t) { snprintf(buf, n, "swarm.%s", t); }
 
-typedef struct sub {
-  struct uv__queue q; /* link in topic.subs */
-  int id;
-} sub;
-
-typedef struct topic {
-  struct uv__queue q;    /* link in g_topics */
-  struct uv__queue subs; /* head of the subscriber list */
-  char *name;
-} topic;
-
-static struct uv__queue g_mboxes;
-static struct uv__queue g_topics;
-static uv_once_t g_once = UV_ONCE_INIT;
-
-/* Called after a message lands in a mailbox, while the bus lock is held.
- * Null today: with every actor a coroutine on one thread, lua/sched.lua simply
- * polls swarm.pending(). This is the seam where a uv_async_send() goes when an
- * actor gets its own thread/loop and has to be woken rather than polled. */
-static void (*g_notify)(int to_id) = NULL;
-
-static void bus_init(void) {
-  uv__queue_init(&g_mboxes);
-  uv__queue_init(&g_topics);
-}
-
-/* Lazy init only; see the threading note above for why there is no lock. */
-static void bus_ready(void) { uv_once(&g_once, bus_init); }
-
-/* ---- mailbox helpers (single-threaded; see the threading note) ---- */
-static mbox *mbox_find(int id, int create) {
-  struct uv__queue *it;
-  uv__queue_foreach(it, &g_mboxes) {
-    mbox *m = uv__queue_data(it, mbox, q);
-    if (m->id == id) return m;
-  }
-  if (!create) return NULL;
-  mbox *m = (mbox *)calloc(1, sizeof(mbox));
-  if (!m) return NULL;
-  m->id = id;
-  uv__queue_init(&m->msgs);
-  uv__queue_insert_tail(&g_mboxes, &m->q);
-  return m;
-}
-
+/* Enqueue one message into an agent's inbox and show it to bus observers. */
 static void mbox_push(int id, const char *data, size_t len, sqlite3_int64 jid) {
-  mbox *m = mbox_find(id, 1);
-  if (!m) return;
-  msg *n = (msg *)malloc(sizeof(msg));
-  if (!n) return;
-  n->data = (char *)malloc(len ? len : 1);
-  if (!n->data) { free(n); return; }
-  memcpy(n->data, data, len);
-  n->len = len;
-  n->jid = jid;
-  uv__queue_insert_tail(&m->msgs, &n->q); /* FIFO: tail in, head out */
-  m->count++;
-  if (g_notify) g_notify(id);
-}
-
-/* ---- topic helpers (single-threaded; see the threading note) ---- */
-static topic *topic_find(const char *name, int create) {
-  struct uv__queue *it;
-  uv__queue_foreach(it, &g_topics) {
-    topic *t = uv__queue_data(it, topic, q);
-    if (strcmp(t->name, name) == 0) return t;
-  }
-  if (!create) return NULL;
-  topic *t = (topic *)calloc(1, sizeof(topic));
-  if (!t) return NULL;
-  t->name = strdup(name);
-  if (!t->name) { free(t); return NULL; }
-  uv__queue_init(&t->subs);
-  uv__queue_insert_tail(&g_topics, &t->q);
-  return t;
+  char q[48];
+  inbox_name(q, sizeof q, id);
+  bus_qpush(q, data, len, (int64_t)jid);
+  if (bus_has(q)) bus_emit(q, data, len);
 }
 
 /* ---- journal ---------------------------------------------------------------
@@ -254,103 +165,84 @@ static int l_send(lua_State *L) {
   int to = (int)luaL_checkinteger(L, 2);
   size_t len;
   const char *payload = luaL_checklstring(L, 3, &len);
-  /* Journal and enqueue under one lock, so a queued message always has its
-   * durable row: a reader can never observe a message the journal lacks. */
-  bus_ready();
+  /* Journal before enqueue, so a queued message always has its durable row:
+   * a reader can never observe a message the journal lacks. */
   sqlite3_int64 jid = journal_insert(from, to, 1, NULL, "send", payload, len, 0);
   mbox_push(to, payload, len, jid);
   lua_pushinteger(L, (lua_Integer)jid);
   return 1;
 }
 
+typedef struct {
+  int from; const char *tname; const char *payload; size_t len; int n;
+} PubCtx;
+
+static void publish_one(const char *queue, void *ud) {
+  PubCtx *c = (PubCtx *)ud;
+  int to = 0;
+  if (sscanf(queue, "agent.%d.inbox", &to) != 1) return; /* not a mailbox */
+  sqlite3_int64 jid = journal_insert(c->from, to, 1, c->tname, "publish", c->payload, c->len, 0);
+  mbox_push(to, c->payload, c->len, jid);
+  c->n++;
+}
+
 static int l_publish(lua_State *L) {
-  int from = (int)luaL_checkinteger(L, 1);
-  const char *tname = luaL_checkstring(L, 2);
-  size_t len;
-  const char *payload = luaL_checklstring(L, 3, &len);
-  bus_ready();
-  topic *t = topic_find(tname, 0);
-  int n = 0;
-  if (t && !uv__queue_empty(&t->subs)) {
-    struct uv__queue *it;
-    uv__queue_foreach(it, &t->subs) {
-      sub *s = uv__queue_data(it, sub, q);
-      sqlite3_int64 jid = journal_insert(from, s->id, 1, tname, "publish", payload, len, 0);
-      mbox_push(s->id, payload, len, jid);
-      n++;
-    }
-  } else {
+  PubCtx c;
+  c.from = (int)luaL_checkinteger(L, 1);
+  c.tname = luaL_checkstring(L, 2);
+  c.payload = luaL_checklstring(L, 3, &c.len);
+  c.n = 0;
+  char tb[512];
+  topic_name(tb, sizeof tb, c.tname);
+  bus_bound(tb, publish_one, &c);
+  if (c.n == 0) {
     /* no subscribers: record an audit row, already "processed" */
-    journal_insert(from, 0, 0, tname, "publish", payload, len, 1);
+    journal_insert(c.from, 0, 0, c.tname, "publish", c.payload, c.len, 1);
   }
-  lua_pushinteger(L, n);
+  lua_pushinteger(L, c.n);
   return 1;
 }
 
 static int l_subscribe(lua_State *L) {
   int id = (int)luaL_checkinteger(L, 1);
   const char *tname = luaL_checkstring(L, 2);
-  bus_ready();
-  topic *t = topic_find(tname, 1);
-  if (!t) { return 0; }
-  struct uv__queue *it;
-  uv__queue_foreach(it, &t->subs) {
-    if (uv__queue_data(it, sub, q)->id == id) { return 0; } /* already subscribed */
-  }
-  sub *s = (sub *)malloc(sizeof(sub));
-  if (!s) { return 0; }
-  s->id = id;
-  uv__queue_insert_tail(&t->subs, &s->q);
-  journal_insert(id, 0, 0, tname, "subscribe", NULL, 0, 1);
+  char tb[512], q[48];
+  topic_name(tb, sizeof tb, tname);
+  inbox_name(q, sizeof q, id);
+  if (bus_bind(tb, q)) journal_insert(id, 0, 0, tname, "subscribe", NULL, 0, 1);
   return 0;
 }
 
 static int l_unsubscribe(lua_State *L) {
   int id = (int)luaL_checkinteger(L, 1);
   const char *tname = luaL_checkstring(L, 2);
-  bus_ready();
-  topic *t = topic_find(tname, 0);
-  if (t) {
-    struct uv__queue *it = t->subs.next;
-    while (it != &t->subs) {
-      struct uv__queue *next = it->next; /* save: removal clobbers the links */
-      sub *s = uv__queue_data(it, sub, q);
-      if (s->id == id) {
-        uv__queue_remove(it); /* O(1), no pointer-chasing to find the predecessor */
-        free(s);
-        break;
-      }
-      it = next;
-    }
-  }
+  char tb[512], q[48];
+  topic_name(tb, sizeof tb, tname);
+  inbox_name(q, sizeof q, id);
+  bus_unbind(tb, q);
   journal_insert(id, 0, 0, tname, "unsubscribe", NULL, 0, 1);
   return 0;
 }
 
 static int l_recv(lua_State *L) {
   int id = (int)luaL_checkinteger(L, 1);
-  bus_ready();
-  mbox *m = mbox_find(id, 0);
-  if (!m || uv__queue_empty(&m->msgs)) { return 0; } /* empty -> nil */
-  struct uv__queue *h = uv__queue_head(&m->msgs);
-  uv__queue_remove(h);
-  m->count--;
-  msg *n = uv__queue_data(h, msg, q);
-  /* The node is already unlinked, so an OOM raise out of lua_pushlstring
-   * cannot leave the queue half-modified -- it only leaks this one record. */
-  lua_pushlstring(L, n->data, n->len);
-  lua_pushinteger(L, (lua_Integer)n->jid);
-  free(n->data);
-  free(n);
+  char q[48];
+  inbox_name(q, sizeof q, id);
+  char *d = NULL; size_t n = 0; int64_t jid = -1;
+  if (!bus_qpull(q, &d, &n, &jid)) return 0; /* empty -> nil */
+  /* Already off the queue, so an OOM raise out of lua_pushlstring can only
+   * leak this one copy, never leave the mailbox half-modified. */
+  lua_pushlstring(L, d, n);
+  free(d);
+  lua_pushinteger(L, (lua_Integer)jid);
   return 2;
 }
 
 static int l_pending(lua_State *L) {
   int id = (int)luaL_checkinteger(L, 1);
-  bus_ready();
-  mbox *m = mbox_find(id, 0);
-  lua_Integer c = m ? (lua_Integer)m->count : 0;
-  lua_pushinteger(L, c);
+  char q[48];
+  inbox_name(q, sizeof q, id);
+  lua_pushinteger(L, (lua_Integer)bus_qlen(q));
   return 1;
 }
 
@@ -367,7 +259,6 @@ static int l_mark_processed(lua_State *L) {
     if (jwriter_push(&r) == 0) return 0;
   }
   if (g_db && jid >= 0) {
-    bus_ready();
     sqlite3_stmt *st;
     if (sqlite3_prepare_v2(g_db, "UPDATE journal SET processed_at=? WHERE id=?", -1, &st, NULL) == SQLITE_OK) {
       sqlite3_bind_int64(st, 1, (sqlite3_int64)time(NULL));
@@ -385,7 +276,6 @@ static int l_redeliver(lua_State *L) {
   if (!g_db) { lua_pushinteger(L, 0); return 1; }
   /* Reading the journal back means every pending write must have landed. */
   jwriter_flush();
-  bus_ready();
   sqlite3_stmt *st;
   const char *sql =
     "SELECT id,to_id,payload FROM journal "
@@ -410,42 +300,11 @@ static int l_redeliver(lua_State *L) {
 }
 
 /* Drop all in-memory mailboxes and subscriptions (used by tests for a clean
- * bus without discarding the journal). */
+ * bus without discarding the journal). Only agent inboxes go: other bus queues
+ * and subscribers belong to someone else. */
 static int l_clear(lua_State *L) {
   (void)L;
-  bus_ready();
-  struct uv__queue *it = g_mboxes.next;
-  while (it != &g_mboxes) {
-    struct uv__queue *next = it->next;
-    mbox *m = uv__queue_data(it, mbox, q);
-    struct uv__queue *mi = m->msgs.next;
-    while (mi != &m->msgs) {
-      struct uv__queue *mnext = mi->next;
-      msg *d = uv__queue_data(mi, msg, q);
-      free(d->data);
-      free(d);
-      mi = mnext;
-    }
-    free(m);
-    it = next;
-  }
-  uv__queue_init(&g_mboxes);
-
-  it = g_topics.next;
-  while (it != &g_topics) {
-    struct uv__queue *next = it->next;
-    topic *t = uv__queue_data(it, topic, q);
-    struct uv__queue *si = t->subs.next;
-    while (si != &t->subs) {
-      struct uv__queue *snext = si->next;
-      free(uv__queue_data(si, sub, q));
-      si = snext;
-    }
-    free(t->name);
-    free(t);
-    it = next;
-  }
-  uv__queue_init(&g_topics);
+  bus_qdrop("agent.*.inbox");
   return 0;
 }
 
@@ -466,9 +325,6 @@ static const luaL_Reg swarm_lib[] = {
 };
 
 int luaopen_boggart_swarm(lua_State *L) {
-  /* Initialise the bus before any Lua can touch it, so the uv_once in
-   * bus_ready() is a formality rather than the only initialisation path. */
-  uv_once(&g_once, bus_init);
   luaL_newlib(L, swarm_lib);
   return 1;
 }

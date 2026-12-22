@@ -1,10 +1,11 @@
--- bus.lua -- the swarm message bus (src/lswarm.c) after its move onto libuv
--- intrusive queues (struct uv__queue) + a uv_mutex_t.
+-- bus.lua -- the swarm messaging layer (src/lswarm.c) on top of the fabric bus
+-- (src/lbus.c): agent mailboxes are bus work queues, swarm topics are bus queue
+-- bindings.
 --
--- Targets the two things an intrusive-queue refactor is most likely to break:
--- FIFO ordering (insert_tail / head-out) and O(1) removal from the middle of a
--- list (unsubscribe, mailbox teardown). tests/swarm.lua covers the actor layer
--- above this; here we poke the C directly.
+-- Targets what folding one bus onto another is most likely to break: FIFO
+-- ordering, removal from the middle of a subscriber list, the journal id
+-- travelling with its message, and agent traffic being visible on the bus.
+-- tests/swarm.lua covers the actor layer above this; here we poke the C.
 local passed, failed = 0, 0
 local function ok(cond, name)
   if cond then passed = passed + 1 else failed = failed + 1; io.write("FAIL: ", name, "\n") end
@@ -115,6 +116,44 @@ swarm.mark_processed(j1)
 swarm.mark_processed(j2)
 swarm.redeliver()
 eq(swarm.pending(500), 0, "processed rows are not redelivered")
+
+
+-- ---- one bus: mailboxes and topics live on the fabric bus (BSWARM-54) ----
+swarm.clear()
+local seen = {}
+local trace = bus.subscribe("agent.*.inbox", function(topic, payload)
+  seen[#seen + 1] = topic .. "=" .. payload
+end)
+local fj = swarm.send(3, 77, "hello-77")
+eq(bus.qlen("agent.77.inbox"), 1, "a send lands in the bus queue agent.77.inbox")
+eq(seen[1], "agent.77.inbox=hello-77", "a send is published on agent.<id>.inbox for observers")
+local fp, fjid = swarm.recv(77)
+eq(fp, "hello-77", "recv reads the bus queue")
+eq(fjid, fj, "the journal id rides with the queued message")
+eq(bus.qlen("agent.77.inbox"), 0, "recv pops the bus queue")
+swarm.subscribe(78, "fold-news")
+eq(swarm.publish(3, "fold-news", "n1"), 1, "publish reaches the bound inbox")
+eq(seen[2], "agent.78.inbox=n1", "a publish to a subscriber is observable as its inbox")
+bus.unsubscribe(trace)
+-- clear owns agent inboxes only; other bus queues belong to someone else
+bus.push("not-an-inbox", "keep")
+swarm.send(3, 79, "drop")
+swarm.clear()
+eq(swarm.pending(79), 0, "clear drops agent inboxes")
+eq(bus.pull("not-an-inbox"), "keep", "clear leaves other bus queues alone")
+eq(swarm.publish(3, "fold-news", "n2"), 0, "clear drops swarm topic bindings")
+
+-- bus.bind / bus.route: the generic topic -> queue fan-out the swarm rides on
+eq(bus.bind("jobs.new", "qa"), true, "bind adds")
+eq(bus.bind("jobs.new", "qa"), false, "a duplicate bind is refused")
+bus.bind("jobs.new", "qb")
+eq(bus.route("jobs.new", "j1"), 2, "route pushes into every bound queue")
+eq(bus.pull("qa"), "j1", "first bound queue got it")
+eq(bus.pull("qb"), "j1", "second bound queue got it")
+eq(bus.unbind("jobs.new", "qa"), true, "unbind removes")
+eq(bus.route("jobs.new", "j2"), 1, "route skips the unbound queue")
+eq(bus.route("jobs.none", "j3"), 0, "route with no bindings pushes nothing")
+bus.pull("qb")
 
 if bog.db then bog.db:close() end
 sys.rmtree(bog.userdir)
