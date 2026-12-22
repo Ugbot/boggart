@@ -870,7 +870,16 @@ local function run_turn(st, text, shown)
   -- more than one event away. resume_ready only touches coroutines; the loop
   -- does the waiting -- so nothing here polls.
   st.dirty, st.last_paint = true, 0
-  st.wake:start(HEARTBEAT_MS, HEARTBEAT_MS, function() end) -- wake to tick the clock
+  -- Paints go through a frame scheduler (src/lframe.c): requests in one loop
+  -- iteration become one paint, run from a uv_check after that iteration's
+  -- callbacks, at most every FRAME_MS; with nothing requested it holds no
+  -- active handle, so only the heartbeat below wakes an idle turn.
+  st.frame = st.frame or require("frame").new(function()
+    st.last_paint = now_ms()
+    draw(st)
+  end, FRAME_MS)
+  -- wake to tick the agents pane's clock, and repaint it
+  st.wake:start(HEARTBEAT_MS, HEARTBEAT_MS, function() st.frame:request() end)
   -- count_foreground: tasks served for a remote controller are background
   -- actors; they must not hold the turn open.
   while bog.sched.count_foreground() > 0 do
@@ -941,13 +950,9 @@ local function run_turn(st, text, shown)
     bog.sched.resume_ready()               -- advance the swarm (coroutines only)
     if bog.sched.count_foreground() == 0 then break end
 
-    local dt = now_ms() - st.last_paint
-    if dt >= FRAME_MS and (st.dirty or dt >= HEARTBEAT_MS) then
-      st.dirty, st.last_paint = false, now_ms()
-      draw(st)
-    end
+    if st.dirty then st.dirty = false; st.frame:request() end
 
-    uv.run("once")                         -- sleep until the next event
+    uv.run("once")                         -- sleep until the next event; paints from its check
   end
   st.wake:stop()
 
@@ -1256,6 +1261,7 @@ function M.run()
   bog.clear_ui, bog.copy_text, bog.approve = nil, nil, nil
   if crash_sub and bog.events and bog.events.off then pcall(bog.events.off, crash_sub) end
   if st.wake then pcall(function() st.wake:stop(); st.wake:close() end) end
+  if st.frame then pcall(st.frame.close, st.frame); st.frame = nil end
   tc.shutdown()
   -- Save the conversation and print the one-liner to reopen it right where we
   -- left off. Runs on any clean exit (/exit, /wq, Ctrl-D), now that the alt

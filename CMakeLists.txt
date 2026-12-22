@@ -657,6 +657,7 @@ add_library(boggart_core OBJECT
   src/lgit.c
   src/jwriter.c
   src/obsring.c
+  src/lframe.c
   src/lauth.c
   src/lworker.c
   src/lterm.c
@@ -939,6 +940,7 @@ if(BOGGART_BUILD_APP AND SDL3_FOUND)
     src/lgit.c
     src/jwriter.c
     src/obsring.c
+    src/lframe.c
     src/lauth.c
     src/lworker.c
     src/bogembed.c
@@ -1641,6 +1643,8 @@ list(APPEND BOGGART_LUA_SUITES worker)
 list(APPEND BOGGART_LUA_SUITES obsring)
 # BSWARM-95: actor lifecycle (init/tick/stop) and a jobs pool on lworker
 list(APPEND BOGGART_LUA_SUITES worker_actor)
+# BSWARM-96: frames coalesce to one render per loop iteration via uv_check
+list(APPEND BOGGART_LUA_SUITES frame_sched)
 list(APPEND BOGGART_LUA_SUITES proc)
 list(APPEND BOGGART_LUA_SUITES sandbox)
 list(APPEND BOGGART_LUA_SUITES scopes)
