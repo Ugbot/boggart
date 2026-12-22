@@ -11,6 +11,9 @@
 --   * prove runs only the suites its refs name, records pass and fail with
 --     source=runner and the sha256 of verdict.json, and a ref that matches no
 --     collected test is inconclusive and recorded as nothing;
+--   * prove narrows a suite to the tests its refs name where the adapter can
+--     filter (ctest -R, pytest -k, go -run, nextest -E), and leaves a suite
+--     that already selects its own tests alone;
 --   * the run's merged.junit.xml is read by tracker_file.record_junit;
 --   * the test_run tool with criterion=N records like prove, so a strict close
 --     accepts it; without one it is `boggart test`;
@@ -188,6 +191,53 @@ out = trt.run({ root = proj, suites = "unit" }, ropts)
 has(out, "status: fail (exit 1)", "test_run: a failing suite is a fail")
 has(trt.run({ root = proj, list = true }, ropts), "suite other", "test_run list: the plan")
 ok(sys.stat(proj .. "/other-ran") == nil, "test_run list: runs nothing")
+
+-- ---- 3c. prove narrows a suite to the named tests -----------------------------------------
+
+do
+  local ads = require("testrun.adapters")
+  local function same(a, b) return table.concat(a or { "<nil>" }, "\0") == table.concat(b or { "<nil>" }, "\0") end
+  ok(same(ads.get("ctest").select({ "adds", "a.b+" }, { "ctest" }), { "-R", "^(adds|a\\.b\\+)$" }),
+    "ctest select: an anchored -R with each name quoted")
+  ok(ads.get("ctest").select({ "adds" }, { "ctest", "-R", "^unit" }) == nil,
+    "ctest select: a suite with its own -R keeps it")
+  ok(same(ads.get("pytest").select({ "tests/test_a.py::TestC::test_x[1]", "m::test_y" }, { "python3" }),
+    { "-k", "test_x or test_y" }), "pytest select: -k on each test function")
+  ok(ads.get("pytest").select({ "m::test x" }, { "python3" }) == nil, "pytest select: a non-identifier runs whole")
+  ok(same(ads.get("go").select({ "example.com/p::TestA/sub", "example.com/p::TestB" }, { "go", "test" }),
+    { "-run", "^(TestA|TestB)$" }), "go select: -run on the top-level tests")
+  ok(ads.get("go").select({ "p::TestA" }, { "go", "test", "-run=X" }) == nil, "go select: its own -run is kept")
+  ok(same(ads.get("nextest").select({ "crate::tests::adds" }, { "cargo" }), { "-E", "test(~adds)" }),
+    "nextest select: a filterset per test")
+  ok(ads.get("tap").select == nil, "tap has no filter: its suites run whole")
+  local tf_ = prove.tests_for({ "ct::adds", "ct::adds", "unit::", "unit::x", "py::f.py::t" })
+  ok(same(tf_.ct, { "adds" }) and tf_.unit == nil and same(tf_.py, { "f.py::t" }),
+    "tests_for: ids per suite, deduped; a bare suite ref runs it whole")
+end
+
+-- End to end through ctest (a hand-written CTestTestfile: no configure step).
+if os.execute("command -v ctest >/dev/null 2>&1") then
+  local ct = base .. "/ctproj"
+  assert(sys.mkdir_p(ct .. "/ct"))
+  local tf2 = assert(io.open(ct .. "/ct/CTestTestfile.cmake", "wb"))
+  tf2:write('add_test(adds "sh" "-c" "touch ' .. ct .. '/adds-ran")\n')
+  tf2:write('add_test(slow "sh" "-c" "touch ' .. ct .. '/slow-ran")\n')
+  tf2:close()
+  local mf = assert(io.open(ct .. "/boggart.tests.lua", "wb"))
+  mf:write('suite "ct" { adapter = "ctest", args = { "--test-dir", "${root}/ct" } }\n')
+  mf:close()
+  T{ noun = "task", action = "create", project = "PRV", title = "Narrowed" }        -- PRV-5
+  T{ noun = "criteria", action = "add", key = "PRV-5", text = "adds", test_ref = "ct::adds" }
+  local nid = tonumber(T{ noun = "criteria", action = "list", key = "PRV-5" }:match("#(%d+)"))
+  local rn, nerr = prove.run{ criterion = nid, root = ct, run = { base = runs, evidence = false } }
+  ok(rn and rn.criteria[1].outcome == "pass" and rn.criteria[1].recorded,
+    "prove ctest: the named test passes and is recorded -- " .. tostring(nerr or (rn and rn.criteria[1].reason)))
+  ok(sys.stat(ct .. "/adds-ran") == "file", "prove ctest: the named test ran")
+  ok(sys.stat(ct .. "/slow-ran") == nil, "prove ctest: a test the ref does not name did not run")
+  T{ noun = "status", key = "PRV-5", status = "done" }
+else
+  io.write("tracker_provenance: ctest not found, narrowing run skipped\n")
+end
 
 -- ---- 4. export / import carry provenance ----------------------------------------------------
 

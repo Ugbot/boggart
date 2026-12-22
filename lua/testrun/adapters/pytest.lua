@@ -124,4 +124,18 @@ function M.parse(report, code)
   return common.check_unique(res, "pytest")
 end
 
+-- select(ids, argv) -> args | nil: a -k expression naming each test's
+-- function (ids are file::[Class::]test). -k matches by substring, so it can
+-- run a few more tests than named, never fewer; the judge reads the ones the
+-- ref names. nil when the suite has its own -k or a name is not an identifier.
+function M.select(ids, argv)
+  if #ids == 0 or common.selects(argv, { "-k" }) then return nil end
+  local names = {}
+  for i, id in ipairs(ids) do
+    names[i] = common.leaf(id)
+    if not names[i]:match("^[%a_][%w_]*$") then return nil end
+  end
+  return { "-k", table.concat(names, " or ") }
+end
+
 return M

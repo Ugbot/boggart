@@ -214,8 +214,9 @@ function M.make(m, opts)
   -- after the profile, so it can only take suites away. A suite name that is
   -- not declared is an error, not an empty run that reads as "nothing failed".
   local selection
-  if opts.suites or opts.labels then
-    selection = { suites = opts.suites and copy(opts.suites) or nil, labels = opts.labels and copy(opts.labels) or nil }
+  if opts.suites or opts.labels or opts.tests then
+    selection = { suites = opts.suites and copy(opts.suites) or nil, labels = opts.labels and copy(opts.labels) or nil,
+                  tests = opts.tests and copy(opts.tests) or nil }
     if opts.suites then
       local declared = {}
       for _, s in ipairs(all_suites) do declared[s.name] = true end
@@ -240,6 +241,24 @@ function M.make(m, opts)
         end
       end
       suites = kept
+    end
+  end
+  -- opts.tests = { [suite] = { test id, ... } }: run just those tests of a
+  -- suite, where its adapter can filter (sched applies it). It narrows tests,
+  -- not suites, so a suite it does not mention runs whole; an undeclared
+  -- suite is an error, as in opts.suites.
+  if opts.tests then
+    local declared = {}
+    for _, s in ipairs(all_suites) do declared[s.name] = true end
+    for name, ids in pairs(opts.tests) do
+      if not declared[name] then
+        return nil, string.format("plan: no suite '%s' in the manifest for this host and cell", tostring(name))
+      end
+      if type(ids) ~= "table" then return nil, string.format("plan: tests for suite '%s' must be a list", name) end
+    end
+    for _, s in ipairs(suites) do
+      local ids = opts.tests[s.name]
+      if ids and #ids > 0 then s.select_tests = copy(ids) end
     end
   end
   if opts.profile or selection then

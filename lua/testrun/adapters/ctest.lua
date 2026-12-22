@@ -217,4 +217,13 @@ function M.parse(report, code)
   return common.check_unique(res, "ctest")
 end
 
+-- select(ids, argv) -> args | nil: the -R that runs just these tests (ids are
+-- ctest test names), or nil when the suite already picks its own with -R.
+function M.select(ids, argv)
+  if #ids == 0 or common.selects(argv, { "-R", "--tests-regex" }) then return nil end
+  local alts = {}
+  for i, id in ipairs(ids) do alts[i] = common.regex_quote(id) end
+  return { "-R", "^(" .. table.concat(alts, "|") .. ")$" }
+end
+
 return M

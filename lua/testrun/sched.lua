@@ -190,7 +190,21 @@ local function argv_for(kind, step, vars, report, env)
         f:close()
         return path
       end
-      return ad.argv(step, { vars = vars, report = report, report_dir = report_dir, write = write, env = env })
+      local argv, err, note = ad.argv(step, { vars = vars, report = report, report_dir = report_dir, write = write,
+                                              env = env })
+      -- tracker prove names single tests (step.select_tests): an adapter that
+      -- can filter runs just those, so proving one criterion does not run the
+      -- whole suite. The filter goes before any "--", which hands the rest to
+      -- the test binary. An adapter that cannot filter runs the suite whole;
+      -- the judge reads only the named tests either way.
+      local only = argv and step.select_tests
+      local extra = only and #only > 0 and ad.select and ad.select(only, argv)
+      if extra then
+        local at = #argv + 1
+        for i, a in ipairs(argv) do if a == "--" then at = i; break end end
+        for j, a in ipairs(extra) do table.insert(argv, at + j - 1, a) end
+      end
+      return argv, err, note
     end
     return nil, string.format("adapter '%s' is not available yet", tostring(step.adapter))
   end

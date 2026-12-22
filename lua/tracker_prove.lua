@@ -11,7 +11,9 @@
 --   1. the criteria with a test_ref (one, with opts.criterion);
 --   2. the project's boggart.tests.lua under opts.root, planned for
 --      opts.profile; when every test_ref is written <suite>::<test> and names
---      a declared suite, only those suites run;
+--      a declared suite, only those suites run, each narrowed to the named
+--      tests where its adapter can filter (ctest -R, pytest -k, go -run,
+--      nextest -E; the others run whole);
 --   3. testrun.test runs the plan and writes the verdict;
 --   4. each criterion is matched against the tests the verdict collected (by
 --      tracker_file.ref_matches): a failed or errored test fails it; a pass
@@ -51,6 +53,27 @@ function M.suites_for(refs, declared)
   end
   table.sort(list)
   return list
+end
+
+-- The tests to narrow each suite to: { [suite] = { test id, ... } } from refs
+-- written <suite>::<test id>. A ref naming a suite with no test id means the
+-- whole suite, so that suite is left out (it runs whole).
+function M.tests_for(refs)
+  local ids, whole = {}, {}
+  for _, ref in ipairs(refs) do
+    local suite, id = ref:match("^(.-)::(.*)$")
+    if suite then
+      if id == "" then whole[suite] = true
+      else
+        ids[suite] = ids[suite] or {}
+        local seen = false
+        for _, x in ipairs(ids[suite]) do if x == id then seen = true; break end end
+        if not seen then table.insert(ids[suite], id) end
+      end
+    end
+  end
+  for suite in pairs(whole) do ids[suite] = nil end
+  return ids
 end
 
 -- The ways a verdict test can be named by a test_ref: <suite>::<id>, and the
@@ -117,7 +140,7 @@ function M.run(opts)
   local p = all
   local only = M.suites_for(refs, declared)
   if only then
-    p, perr = testrun.plan(m, { profile = opts.profile, suites = only })
+    p, perr = testrun.plan(m, { profile = opts.profile, suites = only, tests = M.tests_for(refs) })
     if not p then return nil, tostring(perr) end
   end
 

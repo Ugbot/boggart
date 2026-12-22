@@ -151,4 +151,31 @@ function M.check_unique(res, tool)
   return res
 end
 
+-- ---- narrowing a suite to named tests (tracker prove) ------------------------
+
+-- True when argv already carries one of the selection flags in `flags`
+-- (exact, or attached as --flag=value). A suite that selects its own tests
+-- keeps that selection: adding a second filter could widen it past what the
+-- suite declared (ctest and go keep only the last -R / -run).
+function M.selects(argv, flags)
+  for _, a in ipairs(argv or {}) do
+    for _, f in ipairs(flags) do
+      if a == f or a:sub(1, #f + 1) == f .. "=" then return true end
+    end
+  end
+  return false
+end
+
+-- A string matched literally inside a POSIX-ish regex (CMake's, Go's RE2).
+function M.regex_quote(s)
+  return (tostring(s):gsub("[%^%$%(%)%.%[%]%*%+%?|\\{}]", "\\%0"))
+end
+
+-- The last '::' segment of a test id (pytest file::Class::test, a go or
+-- nextest binary::name), with any parametrisation ([...]) cut off.
+function M.leaf(id)
+  local leaf = tostring(id):match("([^:]+)$") or tostring(id)
+  return (leaf:gsub("%[.*$", ""))
+end
+
 return M

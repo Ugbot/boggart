@@ -128,4 +128,20 @@ function M.parse(report, code, suite)
   return common.check_unique(res, "nextest")
 end
 
+-- select(ids, argv) -> args | nil: a filterset naming each test (ids are
+-- <binary id>::<test path>). Where the binary id ends is not knowable from the
+-- id alone, so each test is matched by its last path segment (test(~name)):
+-- possibly a few more tests than named, never fewer. nil when the suite has
+-- its own -E or a name is not an identifier.
+function M.select(ids, argv)
+  if #ids == 0 or common.selects(argv, { "-E", "--filterset", "--filter-expr" }) then return nil end
+  local parts = {}
+  for i, id in ipairs(ids) do
+    local leaf = common.leaf(id)
+    if not leaf:match("^[%a_][%w_]*$") then return nil end
+    parts[i] = "test(~" .. leaf .. ")"
+  end
+  return { "-E", table.concat(parts, " | ") }
+end
+
 return M

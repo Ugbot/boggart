@@ -349,14 +349,17 @@ stands alone if there is none.
 | `schema` | `1` |
 | `builds`, `suites` | in declaration order; each with `name`, its fields, and `argv` and `trust` from `cmd` |
 | `profile` | the selected profile, when `opts.profile` was given |
-| `selection` | `{ suites, labels }` as given in `opts.suites` and `opts.labels`, when either was |
+| `selection` | `{ suites, labels, tests }` as given in `opts.suites`, `opts.labels` and `opts.tests`, when any was |
 | `settings` | `when` settings that apply (`timeout_mult`) |
 | `host`, `cell` | what the plan was resolved for; `cell.os` defaults to the host's |
 | `manifest_digest` | sha256 of the manifest source |
 | `plan_digest` | sha256 of `testrun.encode(plan)` without this field |
 
 A profile selects the suites carrying any of its labels and only the builds they need. `opts.suites` (names) and
-`opts.labels` then narrow that selection further, never widen it, and the builds are cut to what is left; a name in
+`opts.labels` then narrow that selection further, never widen it, and the builds are cut to what is left;
+`opts.tests` (`{ [suite] = { test id, ... } }`, what `tracker prove` passes) sets the suite's `select_tests`, and the
+scheduler adds the adapter's filter (`select(ids, argv)`: ctest `-R`, pytest `-k`, go `-run`, nextest `-E`) so
+only those tests run; an adapter with no `select`, or a suite whose own args already filter, runs whole; a name in
 `opts.suites` that is not declared for this host and cell is a plan error, so a typo is not an empty run. A suite with no `adapter`,
 an `exit` or `tap` suite with no `cmd`, a build with no `cmd`, a `needs` naming a build that is not declared for this host
 and cell, and an unknown profile are plan errors. The same manifest planned for the same host, cell and profile

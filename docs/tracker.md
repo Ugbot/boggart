@@ -300,7 +300,10 @@ match fails it; skipped cases are ignored.
 `boggart.tests.lua` under `root` (default `.`, see docs/testrun.md) and records
 what the verdict shows, as `runner` with the verdict's digest. When every
 `test_ref` is written `<suite>::<test>` and names a declared suite, only those
-suites run; otherwise the whole plan does. A failed or errored matching test
+suites run, each cut to the tests its refs name where the adapter can filter
+(`ctest -R`, `pytest -k`, `go test -run`, `nextest -E`; a suite that already
+selects its own tests, and the other adapters, run whole); otherwise the whole
+plan does. A failed or errored matching test
 fails the criterion. A pass needs a passing match in a suite the verdict
 believed (pass or fail); a ref that matches no collected test, matches only
 skips, or sits in a suite judged inconclusive or infra is **inconclusive** and
@@ -355,7 +358,9 @@ jobs:
 
 ## Not done yet
 
-- `prove` narrows a run to suites, not to the single tests a ref names.
+- `prove` narrows pytest and nextest by test function name (`-k`,
+  `test(~name)`), which can run a few same-named tests besides the one a ref
+  names; tap, vitest, jest, busted, cargo and exit suites run whole.
 
 - Sync has no LLM Station (ZMQ) peer yet; its peer is an MCP tracker server.
   Neither tracker has comments to carry, and sibling order (`before=`) is not

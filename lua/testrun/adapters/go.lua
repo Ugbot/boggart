@@ -144,4 +144,18 @@ function M.parse(report, code, _, info)
   return res
 end
 
+-- select(ids, argv) -> args | nil: a -run anchored on each top-level test
+-- (ids are <package>::Test[/sub]; a subtest runs under its parent, so the
+-- parent is what is selected). nil when the suite has its own -run.
+function M.select(ids, argv)
+  if #ids == 0 or common.selects(argv, { "-run", "-test.run" }) then return nil end
+  local names = {}
+  for i, id in ipairs(ids) do
+    local top = (tostring(id):match("([^:]+)$") or ""):match("^[^/]+") or ""
+    if not top:match("^[%a_][%w_]*$") then return nil end
+    names[i] = top
+  end
+  return { "-run", "^(" .. table.concat(names, "|") .. ")$" }
+end
+
 return M
