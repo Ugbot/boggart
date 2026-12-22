@@ -1944,7 +1944,7 @@ pcall(function() require("speak").attach() end)
 
 bog.llmstation = require("llmstation")
 bog.station = require("stationlink") -- ZMQ transport policy; dormant unless built
-bog.gestalt = require("gestalt") -- data plane for graph/SQL; dormant unless up
+bog.gestalt = require("gestalt") -- data plane for graph/SQL; off unless GESTALT_URL
 bog.typesafe = require("typesafe") -- System One typed judge; dormant without a key
 bog.judge = require("judge") -- decision router: simple choices to jev, else the utility model
 bog.ladder = require("ladder") -- tier ladder: code -> jev -> llm per decision site; every site opt-in
@@ -1987,8 +1987,9 @@ if bog.mode ~= "eval" and bog.mode ~= "embedded" and bog.mode ~= "bmux" and bog.
   -- Best-effort: if a local LLM Station is installed, expose its deterministic
   -- code-intelligence tools over MCP. Dormant (a no-op) when it is not.
   bog.try(bog.llmstation.autostart)
-  -- Best-effort: if a Gestalt daemon answers, expose graph/SQL/lineage tools so
-  -- deep data questions are computed, not guessed. A no-op when it is down.
+  -- Opt-in: with GESTALT_URL set and its daemon answering, expose
+  -- graph/SQL/lineage tools so deep data questions are computed, not guessed.
+  -- Unset, this sends nothing and logs nothing.
   bog.try(bog.gestalt.register)
   -- Imported APIs (/api import, lua/apiproviders.lua): each provider's tools
   -- from the generation it points at. Store reads only; nothing is fetched.

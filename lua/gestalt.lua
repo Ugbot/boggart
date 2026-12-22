@@ -7,9 +7,13 @@
 -- <base>/api/v1/<domain> with { action, resource, params }; the reply is
 -- { ok, data } or { ok=false, error }.
 --
--- Opt-in and best-effort: with no daemon reachable, every call returns
--- nil + reason and nothing else changes. Config from the environment:
---   GESTALT_URL      (default http://127.0.0.1:8080)
+-- Opt-in and best-effort: with GESTALT_URL unset the client is off -- no
+-- request, no probe, no log, no tools -- and with no daemon reachable every
+-- call returns nil + reason. There is deliberately no default URL: a guessed
+-- localhost port is often some other local service, and probing it at boot
+-- leaks requests to it and can register tools against the wrong server.
+-- Config from the environment:
+--   GESTALT_URL      (required to turn the client on)
 --   GESTALT_API_KEY  (optional; auth is disabled by default on a dev daemon)
 --
 -- These answers are CODE, not a model opinion (docs/compounding.md): a graph
@@ -21,24 +25,29 @@ local M = {}
 
 local json = require("json")
 
+-- The configured gateway URL, or nil when the client is not turned on.
 function M.base()
   local u = os.getenv("GESTALT_URL")
   if u and u ~= "" then return (u:gsub("/+$", "")) end
-  return "http://127.0.0.1:8080"
+  return nil
 end
+
+function M.configured() return M.base() ~= nil end
 
 -- One CQRS call. domain is catalog|compute|storage|admin. Returns data | nil,
 -- err. Never raises: a down daemon or a Gestalt error becomes nil + reason.
 -- http.request returns (status, body) and takes headers as an array of
 -- "Key: value" strings (src/lhttp.c); a transport failure returns nil + msg.
 function M.call(domain, action, params, timeout)
+  local base = M.base()
+  if not base then return nil, "gestalt not configured (GESTALT_URL unset)" end
   if not (http and http.request) then return nil, "http unavailable" end
   local body = json.encode({ action = action, resource = "", params = params or {} })
   local headers = { "content-type: application/json" }
   local key = os.getenv("GESTALT_API_KEY")
   if key and key ~= "" then headers[#headers + 1] = "authorization: Bearer " .. key end
   local ok, status, resp = pcall(http.request, {
-    url = M.base() .. "/api/v1/" .. domain,
+    url = base .. "/api/v1/" .. domain,
     method = "POST", headers = headers, body = body,
     timeout = timeout or 30,
   })
@@ -73,6 +82,7 @@ end
 
 -- Is a daemon reachable? A cheap SQL probe (SELECT 1) doubles as a ping.
 function M.available()
+  if not M.configured() then return false end
   local d = M.call("compute", "query.execute", { sql = "SELECT 1" }, 3)
   return d ~= nil
 end
@@ -99,10 +109,12 @@ function M.tables(timeout)
 end
 
 -- ---- tool registration -----------------------------------------------------
--- Registered only when a daemon answers, so a machine without Gestalt shows no
--- phantom tools (the station/llm-station rule).
+-- Registered only when GESTALT_URL is set and that daemon answers, so a
+-- machine without Gestalt shows no phantom tools (the station/llm-station
+-- rule) and sends nothing anywhere.
 function M.register()
   if not (bog and bog.tools and bog.tools.register) then return false end
+  if not M.configured() then return false end
   if not M.available() then return false end
 
   local function as_text(data, err)

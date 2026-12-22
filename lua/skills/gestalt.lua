@@ -18,9 +18,13 @@ return {
   },
 
   before = function()
-    if not (bog.gestalt and bog.gestalt.available()) then
-      return { done = "no Gestalt data plane reachable (set GESTALT_URL or "
-        .. "start gestaltd); answer from another source or say so." }
+    if not (bog.gestalt and bog.gestalt.configured()) then
+      return { done = "no Gestalt data plane configured (GESTALT_URL is unset); "
+        .. "answer from another source or say so." }
+    end
+    if not bog.gestalt.available() then
+      return { done = "no Gestalt data plane reachable at GESTALT_URL; "
+        .. "answer from another source or say so." }
     end
     local data = bog.gestalt.tables()
     local names = {}
