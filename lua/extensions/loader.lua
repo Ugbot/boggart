@@ -51,6 +51,7 @@ local active = {}     -- active[id] = version
 local registered = {} -- registered[id] = { version, tools = {names}, hooks = {handles} }
 local held = {}       -- held[ref] = { pin, label }
 local held_serial = 0
+local inherited = nil -- the pin a worker thread was handed at spawn (inherit)
 
 local function E(code, msg) return nil, code .. ": " .. msg end
 local function hash(s) return require("workflow").hash(s) end
@@ -893,7 +894,11 @@ end
 -- ---- pins --------------------------------------------------------------------------
 
 -- pin() -> { packs = { [id] = { version, hash } } }: the active set right now.
+-- In a worker thread that was handed a pin (inherit), that pin instead: a
+-- worker has no active set of its own, and an agent it runs must start on the
+-- revisions the agent that spawned it was on.
 function M.pin()
+  if inherited then return { root = inherited.root, packs = copy(inherited.packs) } end
   local packs = {}
   for id, v in pairs(active) do packs[id] = { version = v, hash = versions[id][v].hash } end
   return { packs = packs }
@@ -938,7 +943,7 @@ function M.current_pin() return current_pins[coroutine.running()] end
 -- the pinned version has no such tool, or is no longer installed. That fails
 -- closed rather than falling through to a version the run never started on.
 function M.pinned_tool(name, live)
-  local pin = current_pins[coroutine.running()]
+  local pin = current_pins[coroutine.running()] or inherited
   if not (pin and pin.packs) then return nil end
   for id, p in pairs(pin.packs) do
     local pack = load_installed(id, p.version, pin.root)
@@ -970,6 +975,7 @@ end
 -- reason is returned rather than a silent nil, so a bad revision is refused
 -- by name and never replaced by whatever is active.
 function M.skill(name, pin)
+  pin = pin or inherited
   local packs = pin and pin.packs
   if packs then
     local refusal
@@ -1034,6 +1040,35 @@ function M.adopt(text)
     packs[id] = { version = p.version, hash = p.hash }
   end
   return { root = t.root, packs = packs }
+end
+
+-- inherit(text) -> pin | nil, err. Called first thing in a worker thread that
+-- an agent spawned (lua/workers.lua does it for every bog.worker.spawn and
+-- workers.map made under a pin): adopts the hand-over and makes it this
+-- state's default, so skill(), skills.resolve, pinned tools and pin() all
+-- answer at the parent's revisions without the worker's code passing a pin.
+function M.inherit(text)
+  local pin, err = M.adopt(text)
+  if not pin then return nil, err end
+  inherited = pin
+  return pin
+end
+function M.inherited() return inherited and copy(inherited) or nil end
+
+-- handover() -> text | nil: what a worker spawned here should inherit. The
+-- pin of the agent whose tool call is running (with_pin), else the agent
+-- record of the agent the scheduler is running. nil outside any agent: a
+-- plain script's worker gets no pin and sees the active set as before.
+function M.handover()
+  local pin = current_pins[coroutine.running()]
+  if not pin then
+    local th = package.loaded["thread"]
+    local id = rawget(_G, "bog") and bog.current_agent
+    local rec = id and th and type(th.live_recs) == "table" and th.live_recs[id]
+    pin = rec and rec.skill_pin
+  end
+  if not (pin and pin.packs) then return nil end
+  return M.share(pin)
 end
 
 -- Skill names the active packs provide, with their pack, for listings.

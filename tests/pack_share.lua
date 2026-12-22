@@ -69,6 +69,55 @@ r = in_worker(shared1)
 ok(r.instr and r.instr:find("notes rev 1.0.0", 1, true), "an existing run's pin stays on v1 after the upgrade")
 local r2 = in_worker(loader.share())
 ok(r2.instr and r2.instr:find("notes rev 2.0.0", 1, true), "a run started after the upgrade gets v2")
+-- ---- an agent hands its pin over on its own -----------------------------------
+-- Spawned through bog.worker while an agent's pin is in force, a worker
+-- inherits it: the worker's code passes no pin and still gets v1.
+local workers = require("workers")
+local AMBIENT = [[
+  local loader = require("extensions.loader")
+  local instr, _, _, prov = require("skills").resolve({ "shared_notes" })
+  local pin = loader.pin()
+  return json.encode({ instr = instr, prov = prov.shared_notes,
+    pinned = pin.packs["acme.share"] and pin.packs["acme.share"].version or false })
+]]
+local function join_json(hh)
+  local jok, res = worker.join(hh)
+  if not jok then return { err = "worker failed: " .. tostring(res) } end
+  return json.decode(res)
+end
+local hw
+loader.with_pin(pin1, function() hw = workers.spawn(AMBIENT) end)
+r = join_json(hw)
+ok(r.instr and r.instr:find("notes rev 1.0.0", 1, true),
+  "a worker spawned under an agent's pin resolves v1 with no pin passed: " .. tostring(r.instr or r.err))
+ok(r.prov and r.prov.version == "1.0.0", "its provenance names v1")
+ok(r.pinned == "1.0.0", "pin() in the worker is the inherited pin, so its own agents start on v1")
+
+-- the agent record the scheduler is running hands its pin over too
+local th = require("thread")
+local saved_agent = bog.current_agent
+th.live_recs["packshare-agent"] = { id = "packshare-agent", skill_pin = pin1 }
+bog.current_agent = "packshare-agent"
+r = join_json(workers.spawn(AMBIENT))
+ok(r.instr and r.instr:find("notes rev 1.0.0", 1, true), "the running agent's record pin is handed over: " .. tostring(r.instr or r.err))
+-- workers.map hands it to every pool worker
+local res = workers.map([[return function() return require("skills").resolve({ "shared_notes" }) end]], { 1, 2 }, { slots = 2 })
+ok(res[1] and res[1]:find("notes rev 1.0.0", 1, true) and res[2] and res[2]:find("notes rev 1.0.0", 1, true),
+  "workers.map pool workers inherit the pin: " .. tostring(res[1]))
+-- opts.pin = false hands nothing over: the worker has no active set, so no skill
+r = join_json(workers.spawn(AMBIENT, { pin = false }))
+ok(r.instr == "" or r.instr == nil, "pin = false hands nothing over: " .. tostring(r.instr))
+th.live_recs["packshare-agent"] = nil
+bog.current_agent = saved_agent
+-- outside any agent nothing is handed over
+ok(loader.handover() == nil, "no hand-over outside an agent")
+r = join_json(workers.spawn(AMBIENT))
+ok(r.pinned == false, "a plain script's worker inherits no pin")
+-- a hand-over the worker cannot adopt fails the worker, not silently unpinned
+local bad_src = workers.with_handover("return 'ran'", { packs = { ["acme.share"] = { version = "1.0.0", hash = "zz" } } })
+local bj = worker.join(workers.spawn(bad_src, { pin = false }))
+ok(not bj, "an invalid inherited pin stops the worker")
+
 -- the same holds in this interpreter
 local s1 = skills.load("shared_notes", pin1)
 ok(s1 and s1.instructions == "notes rev 1.0.0", "main state: the v1 pin still resolves v1")

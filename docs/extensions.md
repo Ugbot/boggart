@@ -157,8 +157,19 @@ Errors come back as `nil, "<code>: <reason>"`, with code one of
 ### Sharing a pin with a worker thread
 
 A worker thread (`worker.spawn`, src/lworker.c) is a separate Lua state: no
-packs are loaded in it and the active set is not restored there. To have it
-run the same skill revision as the agent that started it, hand it the pin:
+packs are loaded in it and the active set is not restored there.
+
+`bog.worker.spawn` and `bog.worker.map` (lua/workers.lua) hand the pin over
+on their own. Called while an agent runs (inside one of its tool calls, or
+from the agent the scheduler is running), the worker inherits that agent's
+pin before its code starts: `skill()`, `skills.resolve`, pinned tools and
+`pin()` there all answer at the agent's revisions with no pin passed.
+`opts.pin = false` hands nothing over; `opts.pin = <pin>` hands that one.
+A hand-over the worker cannot adopt stops the worker with the error rather
+than running it unpinned. Outside any agent nothing is handed over. Worker
+threads cannot spawn workers of their own, so the chain stops there.
+
+The raw `worker.spawn` hands nothing over; pass the pin yourself:
 
     local h = worker.spawn(src, { arg = packs.share(agent.skill_pin) })
     -- in the worker:

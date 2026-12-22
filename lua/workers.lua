@@ -17,8 +17,29 @@ local M = { raw = raw }
 -- C; on_message strings become the worker's `last` line automatically, so a
 -- worker that reports its progress ("reading src/", "3 of 12") is legible in
 -- the list with no extra wiring.
+--
+-- A worker spawned while an agent is running inherits that agent's pack pin
+-- (lua/extensions/loader.lua handover/inherit): its skills, pinned tools and
+-- any agent it starts resolve at the revisions the agent started on, however
+-- the active set changes meanwhile. opts.pin = false hands nothing over; a
+-- pin table hands that pin instead.
 function M.spawn(source, opts)
-  return raw.spawn(source, opts or {})
+  return raw.spawn(M.with_handover(source, opts and opts.pin), opts or {})
+end
+
+-- with_handover(source[, pin]) -> source with a prologue that inherits the pin.
+-- The prologue shares the first line with the source, so line numbers in a
+-- worker's errors still match the source the caller wrote. A hand-over the
+-- worker cannot adopt is an error there, never a silent "no pin" (which would
+-- mean whatever is active).
+function M.with_handover(source, pin)
+  if pin == false or type(source) ~= "string" then return source end
+  local ext = package.loaded["extensions.loader"]
+  local text
+  if type(pin) == "table" and ext then text = ext.share(pin)
+  elseif ext then text = ext.handover() end
+  if not text then return source end
+  return ("assert(require('extensions.loader').inherit(%q)) "):format(text) .. source
 end
 
 -- Every live (and recently finished) worker, newest first: the roster a UI or
@@ -105,6 +126,7 @@ end
 ]=]):format(fn_source, inq, outq)
 
   local pool = {}
+  wsrc = M.with_handover(wsrc, opts.pin)
   for _ = 1, slots do pool[#pool + 1] = raw.spawn(wsrc, { kind = "map", label = "map worker" }) end
 
   local results, errors, got = {}, {}, 0
