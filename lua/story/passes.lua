@@ -426,7 +426,7 @@ M.DESCRIPTION = "pass list|run (name=deslop|tighten|voice, n=|path=|text=, span=
   .. "model rewrite measured against the baseline) -> findings and a reviewable diff, pending until the author's "
   .. "pass apply id=; pass log (n=|path=) shows which pass changed which line."
 M.PROPS = {
-  span = { type = "string", description = "pass run: file line range, e.g. 12-30" },
+  span = { type = "string", description = "pass run: file line range, e.g. 12-30; edit run: anchors, e.g. A3-A5" },
   rewrite = { type = "boolean", description = "pass run: let a model rewrite flagged paragraphs" },
 }
 

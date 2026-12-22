@@ -488,6 +488,15 @@ local sdl = require("story.dialogue")
 for noun, acts in pairs(sdl.ACTIONS) do M.ACTIONS[noun] = acts end
 for noun, act in pairs(sdl.DEFAULT) do DEFAULT[noun] = act end
 
+-- edit and lengthen as span operations, paragraph anchors (lua/story/edit.lua)
+local sed = require("story.edit")
+for noun, acts in pairs(sed.ACTIONS) do M.ACTIONS[noun] = acts end
+for noun, act in pairs(sed.DEFAULT) do DEFAULT[noun] = act end
+-- the plot-hole detectors and their remediation (lua/story/detect.lua)
+local sdt = require("story.detect")
+for noun, acts in pairs(sdt.ACTIONS) do M.ACTIONS[noun] = acts end
+for noun, act in pairs(sdt.DEFAULT) do DEFAULT[noun] = act end
+
 function M.call(a)
   a = a or {}
   local noun = a.noun
@@ -558,7 +567,7 @@ M.tool = {
       budget = { type = "integer", description = "packet size in characters (default 24000)" },
       set = { type = "string", description = "style set (e.g. first-past, third-past, or the book's own)" },
       unit = { type = "string", description = "plan set: beat (default) or line -- how much one draft call writes" },
-      op = { type = "string", description = "style exemplars list|add|harvest; style baseline show|build" },
+      op = { type = "string", description = "style exemplars list|add|harvest; style baseline show|build; edit run expand|tighten|voice|style|fix|lengthen" },
       phrase = { type = "string" }, level = { type = "string", description = "suggestion|warning|error" },
       paths = { type = "string", description = "comma-separated files (baseline/dataset from these)" },
       golden = { type = "boolean" }, mode = { type = "string" }, lines = { type = "string" },
@@ -574,7 +583,8 @@ M.tool = {
   run = function(a) a = a or {}; a._author = nil; return M.call(a) end,
 }
 M.tool.description = M.tool.description .. " " .. sw.DESCRIPTION .. " " .. sg.DESCRIPTION .. " " .. sk.DESCRIPTION
-  .. " " .. scn.DESCRIPTION .. " " .. sps.DESCRIPTION .. " " .. sdl.DESCRIPTION
+  .. " " .. scn.DESCRIPTION .. " " .. sps.DESCRIPTION .. " " .. sdl.DESCRIPTION .. " " .. sed.DESCRIPTION
+  .. " " .. sdt.DESCRIPTION
 for k, v in pairs(sw.PROPS) do
   if not M.tool.input_schema.properties[k] then M.tool.input_schema.properties[k] = v end
 end
@@ -587,11 +597,13 @@ end
 for k, v in pairs(sps.PROPS) do
   if not M.tool.input_schema.properties[k] then M.tool.input_schema.properties[k] = v end
 end
-for k, v in pairs(sdl.PROPS) do
-  if not M.tool.input_schema.properties[k] then M.tool.input_schema.properties[k] = v end
+for _, props in ipairs({ sdl.PROPS, sed.PROPS, sdt.PROPS }) do
+  for k, v in pairs(props) do
+    if not M.tool.input_schema.properties[k] then M.tool.input_schema.properties[k] = v end
+  end
 end
 M.tool.input_schema.properties.noun.description = "book|asset|search|character|chapter|style|plan|draft|"
-  .. "entity|event|fact|knows|promise|exemption|proposal|interview|rule|invariant|lore|model|geo|check|kb|canon|pass|dialogue"
+  .. "entity|event|fact|knows|promise|exemption|proposal|interview|rule|invariant|lore|model|geo|check|kb|canon|pass|dialogue|anchor|edit|detect"
 
 function M.register()
   if bog and bog.tools and bog.tools.register then bog.tools.register("story", M.tool) end

@@ -1,0 +1,218 @@
+-- story_edit.lua -- milestone M5 of the story model (BSTORY-2): paragraph
+-- anchors that survive edits, edit and lengthen as span operations with the
+-- model's constraints (keep the span's events, no hindsight, the book's rules),
+-- auto-rejection with a capped critique loop, the author's apply, and the
+-- deterministic plot-hole detectors with remedies queued as proposals.
+for _, t in ipairs{ "st_entity", "st_alias", "st_event", "st_delta", "st_fact", "st_knows", "st_promise",
+                    "st_exemption", "st_proposal", "st_change", "st_seq", "st_fts",
+                    "st_dimension", "st_ledger", "st_assumption", "st_rule",
+                    "sty_books", "sty_files", "sty_fts", "sty_chapters", "sty_entities", "sty_mentions", "sty_payoffs" } do
+  bog.db:run("DROP TABLE IF EXISTS " .. t)
+end
+local sc, sb, sd = require("story.core"), require("story.book"), require("story.draft")
+local passed, failed = 0, 0
+local function ok(c, n) if c then passed = passed + 1 else failed = failed + 1; io.write("FAIL: ", n, "\n") end end
+local function has(s, needle, n) ok(type(s) == "string" and s:find(needle, 1, true) ~= nil, n .. " -- got: " .. tostring(s)) end
+local function hasnt(s, needle, n) ok(type(s) == "string" and s:find(needle, 1, true) == nil, n .. " -- got: " .. tostring(s)) end
+local function iserr(s, n) ok(type(s) == "string" and s:find("^Error:") ~= nil, n .. " -- got: " .. tostring(s)) end
+local function fresh_dir(tag)
+  local base = os.getenv("HOME") .. "/ste-" .. tag .. "-" .. tostring(os.time())
+  local d, i = base, 0
+  while sys.stat(d) do i = i + 1; d = base .. "-" .. i end
+  sys.mkdir_p(d)
+  return d
+end
+local function put(path, text)
+  sys.mkdir_p(path:match("^(.*)/[^/]+$"))
+  local f = assert(io.open(path, "wb")); f:write(text); f:close()
+end
+
+local B = fresh_dir("book")
+put(B .. "/.boggart/story.json", [[{"title":"Edits","manuscript":{"glob":["chapters/*.md"],"number":"^(%d+)","prefer":[""],"done":[""]}}]])
+local CH = "# One\n\nThe corridor smelled of rust and old rain.\n\n"
+  .. "Vera took the brass key from the hook and put it in her coat.\n\n"
+  .. "Moth watched her go, humming.\n\n"
+  .. "Nobody spoke of the door.\n"
+put(B .. "/chapters/01.md", CH)
+put(B .. "/.boggart/plans/ch01.md", "---\nchapter: 1\npov: vera\ntarget: chapters/01.md\n---\n"
+  .. "- Vera takes the key.\n  - [x] The corridor.\n  - [x] She takes the key.\n- Moth watches.\n  - [x] Moth hums.\n")
+local function A(a) a.book = B; a._author = true; return sc.call(a) end
+local function Mdl(a) a.book = B; return sc.tool.run(a) end
+local function ch() return sb.read(B .. "/chapters/01.md") end
+
+A{ noun = "entity", action = "add", kind = "character", name = "Vera" }
+A{ noun = "entity", action = "add", kind = "character", name = "Moth" }
+A{ noun = "entity", action = "add", kind = "item", name = "Brass Key", aliases = "the key" }
+has(A{ noun = "event", action = "add", t = 1, summary = "Vera takes the brass key", deltas = "vera acquires brass-key" },
+  "E1", "the event the span must keep")
+has(A{ noun = "fact", action = "add", body = "The brass key opens the red door.", subject = "brass-key", visibility = "secret" },
+  "F1", "a secret Vera does not know yet")
+
+-- the model: a queue of replies for rewrites, and an answer for event checks
+local REWRITES, CHECK = {}, nil
+local prompts = {}
+sd.model_impl = function(_, user)
+  prompts[#prompts + 1] = user
+  if user:find("## Event check", 1, true) then return CHECK(user), "end_turn" end
+  return table.remove(REWRITES, 1) or "", "end_turn"
+end
+local function quote_check(q) return function() return 'YES: "' .. q .. '"' end end
+
+-- ---- anchors ---------------------------------------------------------------------------------------------
+local l1 = A{ noun = "anchor", action = "list", n = 1 }
+has(l1, "chapters/01.md: 4 paragraph(s)", "four paragraphs, the heading is not one")
+has(l1, "A2    l.5    Vera took the brass key", "anchors in order with their line")
+has(A{ noun = "anchor", action = "link", id = "a2", event = "e1" }, "E1 happens at A2", "an event is linked to its paragraph")
+iserr(A{ noun = "anchor", action = "link", id = "A9", event = "E1" }, "an unknown anchor is refused")
+iserr(A{ noun = "anchor", action = "link", id = "A2", event = "E9" }, "an unknown event is refused")
+iserr(Mdl{ noun = "anchor", action = "unlink", id = "A2", event = "E1" }, "the model cannot loosen a constraint")
+-- a hand edit in place keeps the paragraph's anchor
+put(B .. "/chapters/01.md", (CH:gsub("humming%.", "humming a tune.")))
+local l2 = A{ noun = "anchor", action = "list", n = 1 }
+has(l2, "A3    l.7    Moth watched her go, humming a tune.", "a paragraph changed by hand keeps its anchor")
+has(l2, "[E1]", "and the list shows the link")
+
+-- ---- edit run: constraints and rejection ----------------------------------------------------------------
+iserr(A{ noun = "edit", action = "run", op = "polish", n = 1, span = "A2" }, "an unknown op is an error")
+iserr(A{ noun = "edit", action = "run", op = "expand", n = 1, span = "12-30" }, "span= is anchors, not lines")
+iserr(A{ noun = "edit", action = "run", op = "fix", n = 1, span = "A2" }, "fix needs a finding")
+
+-- an expansion that drops Vera taking the key is rejected, three times, and nothing changes
+REWRITES = { "The corridor was long and the hook was empty, and the rain kept on outside for an hour.",
+             "Somebody took something from somewhere, and the rain kept on outside for a long while after.",
+             "The hook swung on its nail, and the rain kept on outside for a long, long while." }
+CHECK = quote_check("hook")
+local r1 = Mdl{ noun = "edit", action = "run", op = "expand", n = 1, span = "A2" }
+has(r1, "try 1 rejected: drops event E1 (Vera takes the brass key): Vera is no longer on the page", "a dropped event is caught")
+has(r1, "ED1 REJECTED after 3 tries; the original is kept.", "the critique loop is capped at three")
+has(prompts[2] or "", "## Your last attempt was rejected", "the second try carries the critique")
+has(prompts[1] or "", "Keep on the page: E1 Vera takes the brass key", "the constraint is in the brief")
+has(prompts[1] or "", "Vera does NOT yet know (t=1): The brass key opens the red door.", "and the POV's ignorance")
+ok(ch():find("humming a tune.", 1, true) and ch():find("Vera took the brass key", 1, true), "a rejected edit changes nothing")
+iserr(A{ noun = "edit", action = "apply", id = "ED1" }, "a rejected edit cannot be applied")
+
+-- the model's re-reading says the event is gone: rejected even though the names survive
+REWRITES = { "Vera looked at the brass key on its hook for a long, long time and then she left it there.",
+             "Vera looked at the brass key on its hook for a long, long time and then she left it there.",
+             "Vera looked at the brass key on its hook for a long, long time and then she left it there." }
+CHECK = function() return "NO: she leaves the key on the hook" end
+has(Mdl{ noun = "edit", action = "run", op = "expand", n = 1, span = "A2" }, "the re-reading says NO", "the model check rejects it")
+-- a quote that is not in the text is not evidence
+REWRITES = { "Vera took the brass key from the hook, weighed it, and put it deep in her coat pocket.",
+             "Vera took the brass key from the hook, weighed it, and put it deep in her coat pocket.",
+             "Vera took the brass key from the hook, weighed it, and put it deep in her coat pocket." }
+CHECK = quote_check("she pocketed the key")
+has(Mdl{ noun = "edit", action = "run", op = "expand", n = 1, span = "A2" }, "evidence is not in the text", "an invented quote fails")
+
+-- hindsight: Vera may not know what the key opens at t=1
+REWRITES = { "Nobody spoke of the door, though Vera knew the brass key opens the red door.",
+             "Nobody spoke of the door, though Vera knew the brass key opens the red door.",
+             "Nobody spoke of the door, though Vera knew the brass key opens the red door." }
+has(A{ noun = "edit", action = "run", op = "voice", n = 1, span = "A4", as_of = 1 }, "hindsight: Vera does not know F1 yet",
+  "a secret the POV does not hold yet is refused")
+-- tighten must not lengthen; the book's error rules hold
+REWRITES = { "Nobody at all, not one of them, ever spoke a single word of the door.", "Nobody spoke of the portal.",
+             "Nobody spoke of the portal." }
+A{ noun = "rule", action = "add", body = "No portals in this book.", test = "forbid portal", severity = "error" }
+local r5 = A{ noun = "edit", action = "run", op = "tighten", n = 1, span = "A4" }
+has(r5, "tighten must not lengthen the span", "tighten that adds words is rejected")
+has(r5, "breaks rule R1", "a forbidden word is rejected")
+
+-- ---- a good expansion: pending, then the author applies it ------------------------------------------------
+-- one paragraph in, two back: A2 keeps its id and the second gets a new one
+REWRITES = { "Vera lifted the brass key from its hook, felt the cold weight of it, and slid it into the deep pocket "
+  .. "of her coat.\n\nShe did not look back at the hook." }
+CHECK = quote_check("Vera lifted the brass key from its hook")
+local g = Mdl{ noun = "edit", action = "run", op = "expand", n = 1, span = "A2" }
+has(g, "@@ expand chapters/01.md A2", "the diff names the op and the span")
+has(g, "- Vera took the brass key from the hook and put it in her coat.", "before")
+has(g, "+ She did not look back at the hook.", "after")
+has(g, "Pending as ED6", "kept pending")
+ok(ch():find("Vera took the brass key", 1, true) ~= nil, "running an edit does not touch the manuscript")
+iserr(Mdl{ noun = "edit", action = "apply", id = "ED6" }, "the model cannot apply an edit")
+has(A{ noun = "edit", action = "apply", id = "ed6" }, "ED6 (expand): applied to chapters/01.md; anchors A2,A5", "applied")
+has(ch(), "rust and old rain.\n\nVera lifted the brass key from its hook", "the span is replaced in place")
+has(ch(), "She did not look back at the hook.\n\nMoth watched her go, humming a tune.", "the rest is untouched")
+local l3 = A{ noun = "anchor", action = "list", n = 1 }
+has(l3, "A1    l.3    The corridor", "A1 is unchanged")
+has(l3, "A2    l.5    Vera lifted the brass key", "the replaced paragraph keeps A2 and its link")
+has(l3, "[E1]", "the event link survives the edit")
+has(l3, "A5    l.7    She did not look back", "the added paragraph gets a new anchor")
+has(l3, "A3    l.9    Moth watched", "A3 keeps its id after the span grew")
+has(l3, "A4    l.11   Nobody spoke", "A4 too")
+iserr(A{ noun = "edit", action = "apply", id = "ED6" }, "an edit applies once")
+
+-- a pending edit whose span changed by hand is stale
+REWRITES = { "Moth watched her go, humming a tune, and he did not stop humming it until the stairs took her." }
+local st = Mdl{ noun = "edit", action = "run", op = "expand", n = 1, span = "A3" }
+has(st, "Pending as ED7", "a pending expand of A3")
+put(B .. "/chapters/01.md", (ch():gsub("humming a tune%.", "humming a different tune.")))
+has(A{ noun = "edit", action = "apply", id = "ED7" }, "the span changed since the run (A3)", "stale is refused")
+
+-- ---- lengthen: planned, new paragraphs after the span, every anchor stable --------------------------------
+local before_ids = {}
+for id, line in (A{ noun = "anchor", action = "list", n = 1 }):gmatch("(A%d+)%s+l%.%d+%s+([^\n]+)") do before_ids[id] = line end
+REWRITES = { "Moth stopped humming when her steps were gone.\n\nHe counted to nine, as he always did, and went up after her." }
+CHECK = quote_check("x")
+iserr(A{ noun = "edit", action = "run", op = "lengthen", n = 1, span = "A3" }, "lengthen needs a brief")
+local ln = Mdl{ noun = "edit", action = "run", op = "lengthen", n = 1, span = "A3", beat = "2",
+  brief = "Moth stops humming.\nMoth follows her up." }
+has(ln, "@@ after A3: +2 paragraph(s)", "lengthen inserts after the span")
+has(A{ noun = "edit", action = "apply", id = "ED8" }, "anchors A6,A7; plan beat 2 gained 2 line(s)", "applied, plan updated")
+local l4 = A{ noun = "anchor", action = "list", n = 1 }
+for id, line in pairs(before_ids) do
+  local now = l4:match(id .. "%s+l%.%d+%s+([^\n]+)")
+  ok(now == line, "lengthen keeps " .. id .. " on the same paragraph -- got " .. tostring(now))
+end
+has(l4, "A6", "the new paragraphs have anchors")
+local order = {}
+for id in l4:gmatch("\n(A%d+)") do order[#order + 1] = id end
+ok(table.concat(order, ",") == "A1,A2,A5,A3,A6,A7,A4", "the new anchors sit right after A3 -- got " .. table.concat(order, ","))
+has(ch(), "humming a different tune.\n\nMoth stopped humming when her steps were gone.\n\nHe counted to nine", "in the file")
+has(sb.read(B .. "/.boggart/plans/ch01.md"), "  - [x] Moth stops humming.\n  - [x] Moth follows her up.", "the plan records them")
+has(A{ noun = "edit", action = "log", n = 1 }, "ED8 lengthen chapters/01.md A3 -> A6,A7", "the log")
+
+-- ---- detectors -----------------------------------------------------------------------------------------------
+has(A{ noun = "detect" }, "No findings.", "a consistent model has no findings")
+A{ noun = "event", action = "add", t = 2, pos = 2, summary = "Moth grabs the key", deltas = "moth acquires brass-key" }
+A{ noun = "event", action = "add", t = 3, pos = 3, summary = "Vera drops the lamp TBD", deltas = "vera loses brass-key" }
+A{ noun = "event", action = "add", t = 4, pos = 4, summary = "Moth dies", deltas = "end moth" }
+A{ noun = "event", action = "add", t = 5, pos = 5, summary = "Moth walks", deltas = "moth status=walking" }
+A{ noun = "fact", action = "add", body = "The door is sealed.", valid_from = 6 }
+A{ noun = "knows", action = "add", holder = "vera", fact = "F2", t = 2 }
+A{ noun = "fact", action = "add", body = "Vera is the Guild's agent.", visibility = "secret", withhold_until = 10 }
+A{ noun = "knows", action = "add", holder = "reader", fact = "F3", pos = 3 }
+A{ noun = "knows", action = "add", holder = "moth", fact = "F1", t = 2 }
+A{ noun = "fact", action = "retcon", id = "F1", body = "The brass key opens the iron door." }
+A{ noun = "promise", action = "add", body = "Who sent the letter?", kind = "question", due_pos = 3 }
+local d = A{ noun = "detect", action = "run" }
+has(d, "two-holders:E2", "two holders of one key")
+has(d, "lose-unheld:E3", "losing what you do not hold")
+has(d, "after-end:E5:moth", "a dead man walking")
+has(d, "knows-early:K1", "knowing before it is true")
+has(d, "reader-early:K2", "the reader told too early")
+has(d, "stale-knowledge:K3", "knowledge of a retconned fact")
+has(d, "unpaid-promise:P1", "an unpaid promise")
+has(d, "hygiene:E3", "a TBD in canon")
+has(A{ noun = "detect", action = "run", kind = "after-end" }, "1 finding(s)", "kind= runs one detector")
+iserr(A{ noun = "detect", action = "run", kind = "nonsense" }, "an unknown detector is an error")
+-- remediation: a proposal, never a direct write, even for the author
+local fx = A{ noun = "detect", action = "fix", key = "two-holders:E2" }
+has(fx, "Proposed Q1: detector: vera loses brass-key", "the remedy is a proposal")
+hasnt(A{ noun = "detect" }, "No findings", "nothing changed yet")
+has(A{ noun = "proposal", action = "accept", ids = "Q1" }, "accepted", "the author accepts it")
+hasnt(A{ noun = "detect" }, "two-holders:E2", "and the finding is gone")
+has(A{ noun = "detect", action = "fix", key = "stale-knowledge:K3" }, "moth learns F4", "stale knowledge remedy")
+A{ noun = "proposal", action = "accept", ids = "Q2" }
+hasnt(A{ noun = "detect" }, "stale-knowledge:K3", "fixed")
+has(A{ noun = "detect", action = "fix", key = "unpaid-promise:P1" }, "keep P1 open by design", "promise remedy")
+A{ noun = "proposal", action = "accept", ids = "Q3" }
+hasnt(A{ noun = "detect" }, "unpaid-promise:P1", "an exemption silences it")
+iserr(A{ noun = "detect", action = "fix", key = "after-end:E5:moth" }, "a judgement call has no mechanical fix")
+-- an anchor that held an event and was deleted by hand
+put(B .. "/chapters/01.md", (ch():gsub("Vera lifted the brass key[^\n]*\n\n", "")))
+A{ noun = "anchor", action = "list", n = 1 }
+has(A{ noun = "detect", action = "run", kind = "orphan-link" }, "orphan-link:A2", "a link to a paragraph that is gone")
+
+io.write(string.format("story_edit: %d passed, %d failed\n", passed, failed))
+if failed > 0 then os.exit(1) end

@@ -1,0 +1,314 @@
+-- story/detect.lua -- the deterministic plot-hole detectors and their
+-- remediation (docs/story-model.md, "6. Fix plot holes", milestone M5).
+--
+--   story detect run [kind=two-holders,...]   every finding, anchored to an event, fact, promise or anchor
+--   story detect fix key=two-holders:E3       the finding's remedy, as a PROPOSAL the author accepts
+--
+-- These run on the model, not the prose: fast, explainable, no model call.
+--   two-holders        an item acquired while someone else holds it
+--   lose-unheld        someone loses what they never held (effect without cause)
+--   after-end          an ended entity acts again (a dead man moving)
+--   two-places         one character moved to two places at the same story time
+--   before-introduced  an entity in an event before the event that creates it
+--   knows-early        a character learns a fact before it is true
+--   reader-early       the reader learns a withheld fact before its position
+--   stale-knowledge    a holder still "knows" a retconned fact and not its replacement
+--   unpaid-promise     an open promise past its due position
+--   hygiene            TBD / TODO / ??? left in canon text
+--   orphan-link        an event linked to a paragraph anchor that no chapter has any more
+--
+-- A finding has a stable key (kind:ids), so an exemption with target=<key>
+-- (or the event/promise id) silences it, and `detect fix key=` can find it
+-- again. Remediation never writes canon: where the fix is mechanical (a
+-- missing "loses", knowledge of the replacing fact, marking a promise open by
+-- design) it is queued as a proposal with origin "detector"; where it is a
+-- judgement (a leak in a scene) the finding says what to do and, for prose,
+-- which `edit run op=fix` to try.
+local sb = require("story.book")
+local sm = require("story.model")
+local M = {}
+
+local function E(m) return "Error: " .. m end
+
+local function all_deltas(book)
+  return sm.q([[SELECT d.*, e.t AS t, e.pos AS pos, e.id AS ev, e.summary AS summary
+                FROM st_delta d JOIN st_event e ON e.book = d.book AND e.id = d.event
+                WHERE d.book = ? AND e.status = 'canon' ORDER BY e.t, e.id, d.n]], { book })
+end
+
+local function find(out, f) out[#out + 1] = f end
+
+M.DETECTORS = {}
+
+M.DETECTORS["two-holders"] = function(book, out)
+  local holder = {}
+  for _, d in ipairs(all_deltas(book)) do
+    if d.op == "acquire" then
+      local h = holder[d.target]
+      if h and h.who ~= d.entity then
+        find(out, { kind = "two-holders", key = "two-holders:" .. d.ev, target = d.ev, severity = "error",
+          message = string.format("%s (t=%s) has %s acquire %s, still held by %s since %s", d.ev, d.t, d.entity,
+            d.target, h.who, h.ev),
+          remedy = string.format("add an event just before: %s loses %s", h.who, d.target),
+          proposal = { kind = "event", action = "add", summary = "detector: " .. h.who .. " loses " .. d.target,
+            payload = { t = d.t - 0.01, pos = (d.pos or d.t) - 0.01, summary = h.who .. " gives up " .. d.target,
+                        deltas = { h.who .. " loses " .. d.target } } } })
+      end
+      holder[d.target] = { who = d.entity, ev = d.ev }
+    elseif d.op == "lose" then
+      local h = holder[d.target]
+      if h and h.who == d.entity then holder[d.target] = nil end
+    end
+  end
+end
+
+M.DETECTORS["lose-unheld"] = function(book, out)
+  local holder = {}
+  for _, d in ipairs(all_deltas(book)) do
+    if d.op == "acquire" then holder[d.target] = d.entity
+    elseif d.op == "lose" then
+      if holder[d.target] ~= d.entity then
+        find(out, { kind = "lose-unheld", key = "lose-unheld:" .. d.ev, target = d.ev, severity = "warning",
+          message = string.format("%s (t=%s): %s loses %s but does not hold it (%s)", d.ev, d.t, d.entity, d.target,
+            holder[d.target] and ("held by " .. holder[d.target]) or "nobody holds it"),
+          remedy = "add the event where " .. d.entity .. " gets " .. d.target .. ", or drop the loss" })
+      else
+        holder[d.target] = nil
+      end
+    end
+  end
+end
+
+M.DETECTORS["after-end"] = function(book, out)
+  local ended = {}
+  for _, d in ipairs(all_deltas(book)) do
+    if d.op == "create" then ended[d.entity] = nil
+    else
+      -- the actor, and the other party of a relation (a place or an item is not acting)
+      local who = { d.entity }
+      if d.op == "relate" then who[2] = d.target end
+      for _, x in ipairs(who) do
+        if x and ended[x] and ended[x].t < d.t then
+          find(out, { kind = "after-end", key = "after-end:" .. d.ev .. ":" .. x, target = d.ev, severity = "error",
+            message = string.format("%s (t=%s): %s is in this event but ended at t=%s (%s)", d.ev, d.t, x, ended[x].t,
+              ended[x].ev),
+            remedy = "move the end later, retcon it, or exempt it if this is a flashback" })
+        end
+      end
+      if d.op == "end" then ended[d.entity] = { t = d.t, ev = d.ev } end
+    end
+  end
+end
+
+M.DETECTORS["two-places"] = function(book, out)
+  local at = {}
+  for _, d in ipairs(all_deltas(book)) do
+    if d.op == "move" then
+      local k = d.entity .. "@" .. tostring(d.t)
+      local prev = at[k]
+      if prev and prev.place ~= d.target and prev.ev ~= d.ev then
+        find(out, { kind = "two-places", key = "two-places:" .. prev.ev .. ":" .. d.ev, target = d.ev, severity = "error",
+          message = string.format("%s is at %s (%s) and %s (%s) at t=%s", d.entity, prev.place, prev.ev, d.target,
+            d.ev, d.t),
+          remedy = "give one of the events a different story time" })
+      end
+      at[k] = { place = d.target, ev = d.ev }
+    end
+  end
+end
+
+M.DETECTORS["before-introduced"] = function(book, out)
+  local created = {}
+  for _, d in ipairs(sm.q([[SELECT d.entity, MIN(e.t) AS t FROM st_delta d JOIN st_event e ON e.book = d.book AND e.id = d.event
+      WHERE d.book = ? AND e.status = 'canon' AND d.op = 'create' GROUP BY d.entity]], { book })) do
+    created[d.entity] = d.t
+  end
+  local said = {}
+  for _, d in ipairs(all_deltas(book)) do
+    if d.op ~= "create" then
+      for _, x in ipairs({ d.entity, d.target }) do
+        if x and created[x] and d.t < created[x] and not said[d.ev .. x] then
+          said[d.ev .. x] = true
+          find(out, { kind = "before-introduced", key = "before-introduced:" .. d.ev .. ":" .. x, target = d.ev,
+            severity = "error",
+            message = string.format("%s (t=%s) uses %s, which is only created at t=%s", d.ev, d.t, x, created[x]),
+            remedy = "move the creation earlier, or this event later" })
+        end
+      end
+    end
+  end
+end
+
+M.DETECTORS["knows-early"] = function(book, out)
+  for _, k in ipairs(sm.q([[SELECT k.*, f.valid_from AS vf, f.body AS body FROM st_knows k
+      JOIN st_fact f ON f.book = k.book AND f.id = k.fact
+      WHERE k.book = ? AND k.status = 'canon' AND k.holder != 'reader' AND f.valid_from IS NOT NULL
+      AND k.learned_t < f.valid_from ORDER BY k.learned_t, k.id]], { book })) do
+    find(out, { kind = "knows-early", key = "knows-early:" .. k.id, target = k.id, severity = "error",
+      message = string.format("%s: %s learns %s (%s) at t=%s, but it is only true from t=%s", k.id, k.holder, k.fact,
+        k.body, k.learned_t, k.vf),
+      remedy = "a knowledge leak: move the learning to t>=" .. k.vf .. ", or make it a belief or rumour" })
+  end
+end
+
+M.DETECTORS["reader-early"] = function(book, out)
+  for _, k in ipairs(sm.q([[SELECT k.*, f.withhold_until AS wu, f.body AS body FROM st_knows k
+      JOIN st_fact f ON f.book = k.book AND f.id = k.fact
+      WHERE k.book = ? AND k.status = 'canon' AND k.holder = 'reader' AND f.withhold_until IS NOT NULL
+      AND k.learned_pos < f.withhold_until ORDER BY k.learned_pos, k.id]], { book })) do
+    find(out, { kind = "reader-early", key = "reader-early:" .. k.id, target = k.id, severity = "error",
+      message = string.format("%s: the reader learns %s (%s) at pos %s, but it is withheld until pos %s", k.id, k.fact,
+        k.body, k.learned_pos, k.wu),
+      remedy = "a reveal too early: cut it from that scene (story edit run op=fix) or move the withholding" })
+  end
+end
+
+M.DETECTORS["stale-knowledge"] = function(book, out)
+  for _, k in ipairs(sm.q([[SELECT k.*, f.superseded_by AS nf FROM st_knows k JOIN st_fact f ON f.book = k.book AND f.id = k.fact
+      WHERE k.book = ? AND k.status = 'canon' AND f.status = 'retconned' AND f.superseded_by IS NOT NULL
+      ORDER BY k.id]], { book })) do
+    local has = sm.q("SELECT id FROM st_knows WHERE book = ? AND holder = ? AND fact = ? AND status = 'canon'",
+      { book, k.holder, k.nf })[1]
+    if not has then
+      local p = { holder = k.holder, fact = k.nf, how = k.how }
+      if k.holder == sm.READER then p.pos = k.learned_pos else p.t = k.learned_t end
+      find(out, { kind = "stale-knowledge", key = "stale-knowledge:" .. k.id, target = k.id, severity = "warning",
+        message = string.format("%s: %s knows %s, which was retconned by %s, and not %s", k.id, k.holder, k.fact, k.nf,
+          k.nf),
+        remedy = string.format("%s learns %s where they learned %s", k.holder, k.nf, k.fact),
+        proposal = { kind = "knows", action = "add", summary = "detector: " .. k.holder .. " learns " .. k.nf
+          .. " (replaces retconned " .. k.fact .. ")", payload = p } })
+    end
+  end
+end
+
+M.DETECTORS["unpaid-promise"] = function(book, out)
+  local last = sm.q("SELECT MAX(pos) AS p FROM st_event WHERE book = ? AND status = 'canon'", { book })[1]
+  local now = last and tonumber(last.p)
+  if not now then return end
+  for _, p in ipairs(sm.q([[SELECT * FROM st_promise WHERE book = ? AND status = 'open' AND due_pos IS NOT NULL
+      AND due_pos < ? ORDER BY CAST(SUBSTR(id, 2) AS INTEGER)]], { book, now })) do
+    find(out, { kind = "unpaid-promise", key = "unpaid-promise:" .. p.id, target = p.id, severity = "warning",
+      message = string.format("%s [%s] \"%s\" was due by pos %s; the story is at pos %s", p.id, p.kind, p.body, p.due_pos,
+        now),
+      remedy = "pay it (promise pay id=" .. p.id .. " payoff=) or keep it open by design",
+      proposal = { kind = "exemption", action = "add", summary = "detector: keep " .. p.id .. " open by design",
+        payload = { kind = "promise", target = p.id, reason = "open by design: " .. p.body } } })
+  end
+end
+
+local TODO = { "TBD", "TODO", "FIXME", "XXX", "???" }
+M.DETECTORS["hygiene"] = function(book, out)
+  local function scan(kind, id, text)
+    for _, w in ipairs(TODO) do
+      if text and text:find(w, 1, true) then
+        find(out, { kind = "hygiene", key = "hygiene:" .. id, target = id, severity = "warning",
+          message = string.format("%s %s still says %s: %s", kind, id, w, text:gsub("%s+", " "):sub(1, 80)),
+          remedy = "settle it, or record it as open by design" })
+        return
+      end
+    end
+  end
+  for _, r in ipairs(sm.q("SELECT id, body FROM st_fact WHERE book = ? AND status = 'canon' ORDER BY id", { book })) do scan("fact", r.id, r.body) end
+  for _, r in ipairs(sm.q("SELECT id, summary FROM st_event WHERE book = ? AND status = 'canon' ORDER BY id", { book })) do scan("event", r.id, r.summary) end
+  for _, r in ipairs(sm.q("SELECT id, body FROM st_entity WHERE book = ? AND status = 'canon' ORDER BY id", { book })) do scan("entity", r.id, r.body) end
+end
+
+M.DETECTORS["orphan-link"] = function(book, out, b)
+  if not b then return end
+  local ed = require("story.edit")
+  local st = ed.load_store(b)
+  local ids = {}
+  for aid in pairs(st.links) do ids[#ids + 1] = aid end
+  table.sort(ids)
+  for _, aid in ipairs(ids) do
+    if not ed.where(b, aid, st) then
+      find(out, { kind = "orphan-link", key = "orphan-link:" .. aid, target = aid, severity = "warning",
+        message = string.format("%s is linked to %s, which is no longer in any chapter", table.concat(st.links[aid], ","), aid),
+        remedy = "link the event to the paragraph that now shows it (story anchor link id= event=)" })
+    end
+  end
+end
+
+M.ORDER = { "two-holders", "lose-unheld", "after-end", "two-places", "before-introduced", "knows-early",
+            "reader-early", "stale-knowledge", "unpaid-promise", "hygiene", "orphan-link" }
+
+local function exempt(book)
+  local x = {}
+  for _, r in ipairs(sm.q("SELECT target FROM st_exemption WHERE book = ?", { book })) do
+    x[tostring(r.target):lower()] = true
+  end
+  return x
+end
+
+-- -> findings (exempted ones dropped) | nil, err
+function M.run(b, kinds)
+  local want
+  if kinds and kinds ~= "" then
+    want = {}
+    for k in tostring(kinds):gmatch("[^,%s]+") do
+      if not M.DETECTORS[k] then return nil, "no detector '" .. k .. "' (" .. table.concat(M.ORDER, "|") .. ")" end
+      want[k] = true
+    end
+  end
+  local out = {}
+  for _, k in ipairs(M.ORDER) do
+    if not want or want[k] then M.DETECTORS[k](b.name, out, b) end
+  end
+  local x = exempt(b.name)
+  local kept = {}
+  for _, f in ipairs(out) do
+    if not (x[f.key:lower()] or (f.target and x[tostring(f.target):lower()])) then kept[#kept + 1] = f end
+  end
+  return kept
+end
+
+local function open(a)
+  local b, e = sb.resolve(a.book)
+  if not b then return nil, e end
+  sm.ensure_schema()
+  sm.sync_in(b.name, b.root)
+  return b
+end
+
+local function detect_run(a)
+  local b, e = open(a); if not b then return E(e) end
+  local fs, err = M.run(b, a.kind)
+  if not fs then return E(err) end
+  if #fs == 0 then return "No findings." end
+  local out = { string.format("%d finding(s):", #fs) }
+  for _, f in ipairs(fs) do
+    out[#out + 1] = string.format("[%s] %s  %s", f.severity, f.key, f.message)
+    out[#out + 1] = "    fix: " .. f.remedy .. (f.proposal and "  (detect fix key=" .. f.key .. " proposes it)" or "")
+  end
+  return table.concat(out, "\n")
+end
+
+local function detect_fix(a)
+  local b, e = open(a); if not b then return E(e) end
+  local key = tostring(a.key or a.id or "")
+  local fs = M.run(b) or {}
+  for _, f in ipairs(fs) do
+    if f.key:lower() == key:lower() then
+      if not f.proposal then return E(f.key .. " has no mechanical fix: " .. f.remedy) end
+      local id, pe = sm.propose(b.name, { kind = f.proposal.kind, action = f.proposal.action, payload = f.proposal.payload,
+        summary = f.proposal.summary, origin = "detector", grp = "detect" }, b.root)
+      if not id then return E(tostring(pe)) end
+      sm.export(b.name, b.root)
+      return string.format("Proposed %s: %s\n(for %s; canon changes only when the author accepts it: "
+        .. "/story proposal accept ids=%s)", id, f.proposal.summary, f.key, id)
+    end
+  end
+  return E("no finding " .. key .. " (story detect run)")
+end
+
+M.ACTIONS = { detect = { run = detect_run, fix = detect_fix } }
+M.DEFAULT = { detect = "run" }
+M.DESCRIPTION = "detect run [kind=two-holders,...] (plot-hole detectors on the model: two holders, effect without "
+  .. "cause, acting after death, two places at once, used before introduced, knowledge and reader leaks, stale "
+  .. "knowledge after a retcon, unpaid promises, TBDs, orphaned links) | detect fix key= (queues the remedy as a proposal)."
+M.PROPS = {
+  key = { type = "string", description = "detect fix: the finding key, e.g. two-holders:E3" },
+}
+
+return M

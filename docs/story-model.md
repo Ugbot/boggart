@@ -453,6 +453,12 @@ capped at 3. That catches, at the level of meaning, the "revision shortened the
 chapter" failure that ~/novel suffered. Lengthening then becomes planned: add
 lines under a beat, or add a beat, and expand only those.
 
+Built (M5, part): `story anchor list|link`, `story edit run|apply|list|show|log`
+(`lua/story/edit.lua`). Until M4's extraction exists, "re-extracted and
+diffed" is a deterministic check plus one fresh model call per event that
+must quote the passage; the events a span covers are the ones linked to its
+anchors.
+
 ### 6. Fix plot holes
 
 **Deterministic detectors** (SE3's, run on the model, fast):
@@ -467,6 +473,12 @@ lines under a beat, or add a beat, and expand only those.
 - thread stalled;
 - timeline cycle;
 - hygiene (TBDs, unparsable ledger lines).
+
+Built (M5, part): `story detect run|fix` (`lua/story/detect.lua`) has the
+contradiction, effect-without-cause, before-introduced, knowledge and reader
+leak, unpaid promise and hygiene detectors, plus stale knowledge after a
+retcon and event links to anchors that are gone. Chekhov items, arc plateau,
+stalled threads and timeline cycles are still to come.
 
 **One LLM check SE3 never had**: new prose against the canon facts about the
 entities it names. It is asked as a specific question with the facts
@@ -547,7 +559,7 @@ A `story bench` harness keeps the design honest:
 | M2 (part) | **Built 2026-12-22** (`lua/story/model.lua`, `lua/story/world.lua`, `tests/story_model.lua`). The interview ledger: `st_dimension` (premise, tone, cast, world, structure, stakes, or your own → unknown, vague, solid, locked, open_by_design), `st_ledger` (every answer, kept), `st_assumption` (pending until the author confirms or refuses). `story interview next` asks one question: a pending assumption first, then the weakest unsettled dimension; a locked or open-by-design one is never re-asked or answered over. Rules and invariants: `st_rule` (kind rule or invariant, an optional test `forbid w1, w2` / `field F in a\|b` / `field F range lo..hi`, severity error or warning). Every model write is checked at write time: the author's write that breaks an error rule is refused (an exemption with `target=<rule id>`, or `force=true`, lets it through); the model's is proposed with the breach on the proposal, and accepting it is blocked the same way. Invariants and rules go into every drafting packet as plain statements, and a drafted paragraph is checked against the forbid rules. The model's answers, rules and invariants arrive as proposals like everything else. **Still open:** canon import from planning docs (built separately: `lua/story/canon.lua`), and turning interview answers into proposed entities, facts and threads. |
 | M3 | Structure → expansion: scenes, beats, planned events and promises, checked against state at plan time; tiered context selection with the inspector; the cache-friendly layout; beat-level writing (paragraph as an option); prose anchors. |
 | M4 | Write-back: anchored extraction after each write; the diff against plan and canon; proposals and findings; import of the three existing books. |
-| M5 | Edit and lengthen as span operations with constraints; the detectors; remediation. |
+| M5 (part) | **Built 2026-12-22** (`lua/story/edit.lua`, `lua/story/detect.lua`, `tests/story_edit.lua`). Prose anchors: every paragraph of a chapter gets an id (`story anchor list`), kept in `.boggart/story/anchors.json` by text hash and re-aligned after hand edits, so an id stays on its paragraph; `anchor link id=A3 event=E2` says where an event happens on the page. `story edit run op=expand\|tighten\|voice\|style\|fix\|lengthen span=A3-A5` asks the model for the change with the span's linked events, the POV's unknown secrets as of then, and the book's rules as constraints; the result is checked again (the event's people and things still named, no new three-word run from an unknown secret, no forbidden word, and a fresh model call that must quote where each event still happens). A failure goes back as critique, three tries at most, then the edit is recorded as rejected. `lengthen` keeps the span verbatim and writes one new paragraph per `brief=` line after it, recording them under `beat=` in the plan. Nothing changes until the author's `edit apply`, which refuses a stale span and keeps every anchor outside the span (and the replaced ones, in order) unchanged. Detectors (`story detect run`): two holders, lose without holding, acting after an end, two places at once, used before created, a character or the reader learning too early, knowledge of a retconned fact, unpaid promises, TBDs, links to anchors that are gone; exemptions silence them, and `detect fix key=` queues the mechanical remedies as proposals. **Still open:** the LLM canon check of new prose, the quality detectors (mined repeats, clichés, over-exposition), Chekhov items, arc plateau, stalled threads, timeline cycles, heavier checking of the middle of the book, and re-extraction through M4 once it exists. |
 | M6 | Views in the TUI and studio. |
 | M7 | The `story bench` harness (ConStory, injected contradictions, slop and degradation). It can run any time after M4, and it settles the writing-unit question. |
 | later | Fine-tuning on the author's prose for voice. |

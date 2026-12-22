@@ -23,13 +23,15 @@
 --   story.world   the tool nouns over the model (author = canon, model = proposal)
 --   story.canon   canon import: planning docs -> entities and facts, with file:line
 --   story.passes  named edit passes (deslop, tighten, voice): findings, a diff, a log
+--   story.edit    edit and lengthen as span operations over anchored paragraphs
+--   story.detect  plot-hole detectors on the model, remedies as proposals
 --   story.dialogue per-character dialogue: who says what, who sounds alike, voice data
 --   story.core    the `story` tool itself: nouns, dispatch, schema
 --   story.view    what /story prints
 --   story.cli     `boggart story ...`
 local M = {}
 
-M.PARTS = { "book", "index", "style", "lint", "sets", "slop", "baseline", "decode", "stylecmd", "draft", "model", "world", "canon", "passes", "dialogue", "core", "view", "cli" }
+M.PARTS = { "book", "index", "style", "lint", "sets", "slop", "baseline", "decode", "stylecmd", "draft", "model", "world", "canon", "passes", "dialogue", "edit", "detect", "core", "view", "cli" }
 
 function M.register() return require("story.core").register() end
 function M.command(args, width, opts) return require("story.view").command(args, width, opts) end
