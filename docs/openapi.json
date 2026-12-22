@@ -365,6 +365,98 @@
         ]
       }
     },
+    "/goals": {
+      "get": {
+        "operationId": "get_goals",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "every stored goal: id, title, status (running, interrupted, met, unmet, stopped, replanning), turns",
+        "tags": [
+          "goals"
+        ]
+      }
+    },
+    "/goals/locate/{locate_id}": {
+      "get": {
+        "operationId": "get_goals_locate_locate_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "locate_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the goal a worker thread serves, and that worker's review evidence",
+        "tags": [
+          "goals"
+        ]
+      }
+    },
+    "/goals/{goal_id}": {
+      "get": {
+        "operationId": "get_goals_goal_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "goal_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "one stored goal: transitions, workers with terminal state, attention and review evidence, uncertain effects, artifacts",
+        "tags": [
+          "goals"
+        ]
+      }
+    },
     "/health": {
       "get": {
         "operationId": "get_health",
@@ -805,6 +897,240 @@
         "summary": "observe initial and committed layout snapshots on a dedicated native channel",
         "tags": [
           "layout"
+        ]
+      }
+    },
+    "/learning": {
+      "get": {
+        "operationId": "get_learning",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "learned workflows: mode, active version, cost verdict",
+        "tags": [
+          "learning"
+        ]
+      }
+    },
+    "/learning/{learning_id}/{name}": {
+      "get": {
+        "operationId": "get_learning_learning_id_name",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "learning_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "one learned workflow: versions, costs, savings, pinned runs, history",
+        "tags": [
+          "learning"
+        ]
+      }
+    },
+    "/learning/{learning_id}/{name}/disable": {
+      "post": {
+        "operationId": "post_learning_learning_id_name_disable",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "learning_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "disable a version; runs that would resolve to it are refused",
+        "tags": [
+          "learning"
+        ]
+      }
+    },
+    "/learning/{learning_id}/{name}/mode": {
+      "post": {
+        "operationId": "post_learning_learning_id_name_mode",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "learning_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "set mining/promotion mode: auto, review or off",
+        "tags": [
+          "learning"
+        ]
+      }
+    },
+    "/learning/{learning_id}/{name}/rollback": {
+      "post": {
+        "operationId": "post_learning_learning_id_name_rollback",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "learning_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "roll back to a version (default: the previous one)",
+        "tags": [
+          "learning"
+        ]
+      }
+    },
+    "/learning/{learning_id}/{name}/source": {
+      "get": {
+        "operationId": "get_learning_learning_id_name_source",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "learning_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "a version's Lua source with its steps, or ?compare=<a>&version=<b> for a diff",
+        "tags": [
+          "learning"
         ]
       }
     },
@@ -3302,7 +3628,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "fork the thread at the end of turn N: {turn, title?, branch?} -> 202 {op}; GET /threads/open/<op> for the new thread (parent_thread = this one, its worktree the turn's checkpoint, its transcript cut there). The source is not touched. The op fails compacted when the conversation was compacted since turn N",
+        "summary": "fork the thread at the end of turn N: {turn, title?, branch?} -> 202 {op}; GET /threads/open/<op> for the new thread (parent_thread = this one, its worktree the turn's checkpoint, its transcript cut there). The source is not touched. The op fails compacted when the conversation was compacted since turn N. An attached thread forks its conversation only: a new thread attached to the same cwd, turn optional (the whole transcript when omitted)",
         "tags": [
           "threads"
         ]
@@ -4831,6 +5157,64 @@
         "summary": "token usage and estimated cost by provider, model and thread: ?range=24h|7d|30d (default 24h)",
         "tags": [
           "usage"
+        ]
+      }
+    },
+    "/waitpoints": {
+      "get": {
+        "operationId": "get_waitpoints",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "every pending waitpoint (ci, review, timer, external); ?thread= ?kind=",
+        "tags": [
+          "waitpoints"
+        ]
+      }
+    },
+    "/waitpoints/{waitpoint_id}": {
+      "post": {
+        "operationId": "post_waitpoints_waitpoint_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "waitpoint_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "answer a pending waitpoint: {resolution: {...}}; 409 stale_waitpoint when it is no longer waiting",
+        "tags": [
+          "waitpoints"
         ]
       }
     },
