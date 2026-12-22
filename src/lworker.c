@@ -25,8 +25,8 @@
  *    touched from the worker by uv_async_send only -- the one libuv call that
  *    is documented threadsafe.
  *
- * 3. Thread ownership of the C libs. The bus (lswarm.c) and the mcp client
- *    (lmcp.c) are process globals owned by the main thread; a worker touching
+ * 3. Thread ownership of the C libs. The swarm journal (lswarm.c) and the mcp
+ *    client (lmcp.c) are process globals owned by the main thread; a worker touching
  *    them is a data race, so worker states get erroring stubs for swarm, mcp and
  *    auth.set/clear (see deny_in_worker). http is NOT denied: curl's multi is now
  *    per-loop (lhttp.c keys a CURLM off each state's luv loop), so a worker's
