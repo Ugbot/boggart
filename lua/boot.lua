@@ -1073,6 +1073,9 @@ local function handle_command(line)
     io.write(bog.ladder.command(rest), "\n")
   elseif cmd == "harden" then
     io.write(bog.harden.command(rest), "\n")
+  elseif cmd == "learn" then
+    -- The learning pipeline's switch (lua/learning/runtime.lua): off by default.
+    io.write(bog.learning.command(rest), "\n")
   elseif cmd == "image" then
     -- /image <path> [prompt]: send an image with the prompt (BBENCH-29). The
     -- bytes go to the image store; the turn's user message carries the image
@@ -1918,6 +1921,8 @@ bog.judge = require("judge") -- decision router: simple choices to jev, else the
 bog.ladder = require("ladder") -- tier ladder: code -> jev -> llm per decision site; every site opt-in
 require("toolroute").install() -- tool choice sites (tool.triage|narrow|force|skip) on the ladder
 bog.harden = require("harden") -- /harden: fold proven decisions into the code tier, roll back on disagreement
+bog.learning = require("learning.runtime") -- /learn: mine this session's workflow runs into inactive candidates (off by default)
+pcall(bog.learning.boot)
 require("ladder_sites").install() -- swarm.supervise, coding.verify, tracker.classify, story.judge
 bog.tracker = require("tracker_core") -- the built-in tracker (station-compatible `tracker` tool)
 -- The story module (lua/story/, pure Lua): optional -- if it fails to load,

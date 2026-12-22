@@ -67,6 +67,47 @@ no universal production qualification and does not certify arbitrary authored Lu
 workers, asynchronous providers, backends or external services. Tests exercise
 synthetic local adapters and actual workflow suspension; they send no messages.
 
+## Session learning switch
+
+`lua/learning/runtime.lua` is the switch that lets an ordinary session feed this
+pipeline. It is off by default. `/learn on` stores `config.learning.enabled=on`;
+boot then calls `require('learning.runtime').enable()` for every later session.
+`/learn off` turns it off and stops observing. `/learn runs <n>` sets
+`config.learning.min_runs` (4 to 8, default 4).
+
+When on, the module registers a `workflow.observe` terminal observer. It records a
+root run only when the run succeeded, its evidence coverage is `observed`, no
+effect is incomplete, and it is not itself a learned run (`snapshot.learning` is
+nil). Nested child runs are skipped. When a workflow version reaches `min_runs`
+recorded runs, a zero-delay timer starts the pipeline over the most recent window
+(`drain()` runs it synchronously):
+
+1. Native evidence is read back with `mining.recognize.native`. A run whose own
+   record cannot be replayed (incomplete observation, unmatched terminal,
+   unproven outcome and similar) refuses the window.
+2. The two oldest runs are aligned, and `harden.propose` compiles them into an
+   inactive candidate. Residual decisions are the calls whose tier is `llm`.
+3. `learning.evaluate.run` runs the candidate on the remaining runs: one
+   validation run, the rest held out. Each capability adapter is a `mock` replay
+   that answers only the call that run made at that position, with those
+   arguments, using the recorded result. The verifier requires the same calls in
+   the same order and the same final result. This shows the compiled code
+   reproduces runs it never saw. It says nothing about inputs those runs did not
+   cover. Costs are counted in model calls, and the candidate claims no savings
+   for calls it still makes.
+4. If the report is eligible, `harden.admit` runs the promotion evidence gate and
+   registers the candidate in the `session` project registry as
+   `mined-<source hash prefix>`. The registry then stores its own evaluation, so
+   the version is `evaluated`. An identical candidate is not registered twice.
+
+Each attempt is recorded in `learning_proposals`, with its stage and refusal code
+when it fails, and emitted as `learning:proposal`. `/learn` lists runs and
+proposals. Nothing here activates, routes to or executes a candidate. The
+default runtime qualification refuses, so `activate` answers
+`runtime_unqualified` until a host passes `enable{qualification=...}` with a real
+check. `session.learning` routing (docs/learning-routing.md) is still a host
+configuration that the switch does not set.
+
 ## Controls, lifecycle and rollout
 
 `control(nil, mode)` sets the project mode; `control(id, mode)` sets its workflow

@@ -114,6 +114,19 @@ function M.resolve(id,version)
   return identity(d)
 end
 local function segment(s) return #s..':'..s end
+-- Process-wide terminal observers (the learning runtime, lua/learning/runtime.lua).
+-- Unlike options.on_terminal they see every run without the starter opting in;
+-- each gets its own copy and a failing observer never changes the run.
+local observers={}
+function M.observe(fn)
+  assert(type(fn)=='function','workflow_observer_invalid')
+  local key={}
+  observers[#observers+1]={key=key,fn=fn}
+  return function()
+    for i,o in ipairs(observers) do if o.key==key then table.remove(observers,i);return true end end
+    return false
+  end
+end
 function M.start(id, options)
   options=options or {}
   if type(options)~='table' then return nil,err('workflow_invalid') end
@@ -510,6 +523,10 @@ function M.start(id, options)
     if options.on_terminal then
       local ok,value,why=pcall(options.on_terminal,copy(state))
       state.monitoring=ok and (value or {error=why}) or {error={code='terminal_observer_failed'}}
+    end
+    if #observers>0 then
+      local info={scope=scope,nested=inherited.run_id~=nil and inherited.run_id~=state.id}
+      for _,o in ipairs({table.unpack(observers)}) do pcall(o.fn,copy(state),info) end
     end
   end
   function handle:snapshot()
