@@ -1,8 +1,17 @@
 # Actors, the bus, and control — a threaded runtime for boggart
 
-Status: **design, agreed in interview 2026-08-25.** Not yet built. This is the
-plan of record for making the agent runtime always-observable, always-
-controllable, and unable to hang the whole process.
+Status: **Phases 1, 2, 3 and 5 are built; Phase 4 and two Phase 1 folds are
+still design** (plan agreed in interview 2026-08-25). Built: the bus and its
+work queues, REQ/REP and the cross-thread drain (`src/lbus.c`,
+`tests/fabric.lua`), the `events.lua` mirror and `/trace` (`lua/trace.lua`),
+the worker pool with safepoint kill and pause (`src/lworker.c`) driven by the
+supervisor (`lua/supervisor.lua`), `bog.worker.map`/`agents` on the pool, and
+the liveness bench (`tests/liveness_bench.lua`). Still design: folding the
+swarm bus (`lswarm.c` mailboxes, BSWARM-54) and `jwriter` with per-worker obs
+rings onto the bus, and Phase 4, moving the coordinator off the main thread.
+"Phased build" below marks each step **Shipped** or deferred.
+This is the plan of record for making the agent runtime always-observable,
+always-controllable, and unable to hang the whole process.
 
 ## The problem, named
 
