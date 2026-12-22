@@ -236,8 +236,18 @@ M.route("GET", "/health", function()
     session = bog.session and bog.session.id,
     agents = bog.sched and bog.sched.actors and #(bog.sched.actors or {}) or 0,
     clients = M.server and M.server:clients() or 0,
+    integrations = require("integrations").status(),
   })
-end, "liveness, version, current model and fleet size")
+end, "liveness, version, current model, fleet size and integration status")
+
+-- The same integration status on its own, with the one-line summary the cTUI
+-- shows. No env, header, token, command or URL values (lua/integrations.lua).
+M.route("GET", "/integrations", function()
+  local I = require("integrations")
+  local s = I.status()
+  s.line = I.line(s)
+  return ok(s)
+end, "integration status: MCP servers (name, source, state, tools), station link, tracker backend")
 
 -- Every route, from the table itself: a control plane that cannot describe
 -- itself is one you have to read the source of.

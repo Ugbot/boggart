@@ -167,7 +167,8 @@ Plus the two rules that must not be Lua:
 
 | Route | What it does |
 |---|---|
-| `GET /health` | version, mode, model, session, fleet size, client count |
+| `GET /health` | version, mode, model, session, fleet size, client count, integration status |
+| `GET /integrations` | MCP servers (name, source, state, tools), station link, tracker backend, and the one-line summary the cTUI status row shows; never an env, header, token, command or URL value |
 | `GET /routes` | describes itself — a control plane you must read the source of is not one |
 | `GET /tools` | the live registry |
 | `GET /sessions` | recent sessions |
