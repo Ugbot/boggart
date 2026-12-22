@@ -5,8 +5,9 @@ BMUX targets a terminal multiplexer with cmux capabilities and lower overhead.
 core and the previous Lua reference. BMUX-9 supplies this harness. BMUX-101 adds
 validated server-to-Studio presentation timing below; BMUX-102 adds
 [separate-process startup, 1/10/100-pane resources and socket RTT](termbench-system.md).
-Comparisons remain BMUX-11 work. Startup profiles and measured boundaries must
-match before drawing comparative conclusions.
+BMUX-11 adds the [same-machine Ghostty parse baseline](#same-machine-ghostty-parse-baseline-bmux-11)
+below; the application-level cmux/Ghostty rows are still pending. Startup
+profiles and measured boundaries must match before drawing comparative conclusions.
 
 ## Server-to-Studio presentation latency (BMUX-101)
 
@@ -124,9 +125,8 @@ It implements only the historical toy
 behaviour: alternate screen, scroll regions, 256/RGB colour, wide-cell layout and
 grapheme clustering are missing. Reports retain throughput for those streams
 while listing missing features; `--require-features` rejects them. Agreement
-between chunk sizes verifies streaming consistency, not VT conformance. The
-Ghostty differential oracle and application conformance tests have their own
-BMUX gates.
+between chunk sizes verifies streaming consistency, not VT conformance; the
+[Ghostty differential suite](terminal-differential.md) (BMUX-23) checks that.
 
 ## Backend interface and budgets
 
@@ -201,18 +201,83 @@ The complete local report is `build/termbench-lua-baseline.json`.
 | scroll | 1,049,152 | 1,377.44 | 0.762 | current toy scrollback handling |
 | alt-screen | 1,048,750 | 2,626.54 | 0.399 | alt-screen/scroll regions missing |
 
-The Lua results are a development reference. Same-machine cmux/Ghostty parse
-numbers and final performance targets are not yet measured. BMUX-10 now records
-process startup, idle CPU/RSS at 1/10/100 panes, socket RTT and validated
-key-to-presentation p99; see [system results](termbench-system.md) and the
-presentation capture above. No performance win over cmux or Ghostty is
-established yet.
+The Lua results are a development reference. The same-machine Ghostty parse
+baseline is in the next section; the native core is well short of it. BMUX-10
+records Boggart's process startup, idle CPU/RSS at 1/10/100 panes, socket RTT
+and validated key-to-presentation p99; see [system results](termbench-system.md)
+and the presentation capture above. No performance win over cmux or Ghostty is
+established.
 
-The roadmap's provisional goals remain: at least Ghostty parse throughput,
-cold start below 100 ms, idle RSS below one quarter of cmux, control RTT below
-100 µs, and renderer p99 below 8 ms with 120 fps flood scrolling. BMUX-11 sets
-final numeric budgets from comparable measurements; later phase gates must
-also prove features, terminal correctness and detach/reattach behaviour.
+## Same-machine Ghostty parse baseline (BMUX-11)
+
+`tools/ghostty/bench_parse.py` compiles one C harness,
+[`tools/ghostty/parse_bench.c`](../tools/ghostty/parse_bench.c), twice: against
+the native core and against the pinned libghostty-vt that the differential
+oracle uses (`ghostty-oracle` target, upstream `05dcf887`, ReleaseFast). It
+feeds both the exact termbench corpora, dumped by
+`tools/termbench/dump_corpus.lua`, at 80×24, 4096-byte chunks and a 2000-line
+history, with grapheme mode 2027 on for both. Construction and an end-state
+digest (cursor, visible text, widths, colours) sit outside the timed loop; the
+digest must agree between backends. Backend order rotates each round. Thread CPU
+time is the headline clock and wall time is kept beside it.
+
+```sh
+cmake --build build --target ghostty-oracle   # or tools/ghostty/build_oracle.py --work-root DIR
+python3 tools/ghostty/bench_parse.py --oracle-work-root build/ghostty-oracle \
+  --output build/parse-native-vs-ghostty.json
+# Optionally also time a SIMD build, as the Ghostty app ships:
+#   (cd DIR/source && zig build -Demit-lib-vt=true -Doptimize=ReleaseFast -Dsimd=true --prefix DIR/install-simd)
+#   ... --simd-prefix DIR/install-simd
+```
+
+Capture 2026-12-22, Apple M5 Max (18 cores), Darwin 25.6.0, RelWithDebInfo
+native core, Apple clang 21, six rounds of five samples after one warmup per
+backend. The machine was heavily shared (load average about 60 at start and
+end), which slows every backend; absolute MB/s here is lower than the idle
+October native numbers below. The ratio is the comparable figure, since the
+backends ran interleaved under the same load.
+[Raw report](benchmarks/2026-12-22-parse-native-vs-ghostty.json).
+
+| Scenario | Native CPU MB/s | Ghostty CPU MB/s | Ghostty SIMD CPU MB/s | Native ÷ Ghostty SIMD | End state agrees |
+| --- | ---: | ---: | ---: | ---: | --- |
+| plain | 80.5 | 1151.6 | 1046.4 | 0.08 | yes |
+| dense-sgr | 87.5 | 322.5 | 334.2 | 0.26 | yes |
+| unicode | 76.9 | 146.1 | 161.1 | 0.48 | yes |
+| scroll | 72.5 | 705.5 | 706.9 | 0.10 | yes |
+| alt-screen | 27.0 | 113.3 | 110.5 | 0.24 | yes |
+
+The native core parses at a twelfth to a half of libghostty-vt's rate on these
+corpora. Plain text and scrolling show the widest gap, so the per-cell print and
+row-scroll paths are where to profile first. This is library-to-library
+parse/grid work with no PTY, renderer or application: it is not a comparison of
+the Ghostty or cmux apps.
+
+## Targets
+
+| Measure | Target | Status |
+| --- | --- | --- |
+| Parse/grid throughput | Per scenario, native CPU MB/s at least the Ghostty SIMD figure from `bench_parse.py` on the same machine and run (ratio ≥ 1.0) | Final. Measured: ratio 0.08–0.48, unmet |
+| Cold start | Below 100 ms (provisional) | Pending matched cmux/Ghostty capture |
+| Idle RSS at 1/10/100 panes | Below one quarter of cmux (provisional) | Pending matched cmux capture |
+| Control socket RTT | Below 100 µs (provisional) | Pending matched cmux capture |
+| Keypress-to-pixel p99 | Below 8 ms with 120 fps flood scrolling (provisional) | Pending matched capture |
+
+The parse target is final because both sides are measured through the same
+harness and boundary. The others stay provisional until cmux and Ghostty are
+measured on this machine at Boggart's boundaries. cmux 0.65.0 and Ghostty
+1.3.1 are installed here, but neither was launched for this capture: the
+application runs open windows and create panes on the operator's desktop, and
+the machine's load (about 60 to 160 during the session) would make start, RSS,
+RTT and latency figures meaningless. For cmux,
+`tools/termbench/cmux_baseline.py --launch --output FILE` measures spawn to
+first control-socket answer, app-tree RSS at 1/10/100 panes and `cmux ping`
+round trips. Run it uncontended, with cmux not already running. Its ping time
+includes CLI process start, so it is an upper bound and not the raw-socket RTT
+Boggart reports. Ghostty has no control socket or pane API; only cold start to
+first window can be matched, and that needs a screen-capture probe like the
+Studio latency script. Later phase gates must also prove features, terminal
+correctness ([differential suite](terminal-differential.md)) and
+detach/reattach behaviour.
 
 ## Native C development measurement
 
