@@ -671,15 +671,19 @@ add_library(boggart_core OBJECT
   src/lstation.c
   src/lzmq.c src/bmsgpack.c
   src/ltypesafe.c
+  src/bext.c src/lextension.c
   ${EMBEDDED_C})
 
-target_include_directories(boggart_core PUBLIC src)
+# include/ holds the stable plugin ABI (boggart_extension.h); src/ is private.
+target_include_directories(boggart_core PUBLIC src include)
 # Warnings stay PRIVATE: out-of-tree sources are not held to our flags.
 target_link_libraries(boggart_core PRIVATE boggart_warnings)
 target_link_libraries(boggart_core PUBLIC
   lua_vendor mining_parser_vendor sqlite_vendor cjson_vendor ltui_curses luv_lua uv_a
   isocline_vendor CURL::libcurl ${VOICE_LIBS} ${STATION_LIBS})
 target_compile_definitions(boggart_core PRIVATE ${VOICE_DEFS} ${STATION_DEFS})
+# dlopen for native extensions (src/bext.c); empty where libc has it.
+target_link_libraries(boggart_core PUBLIC ${CMAKE_DL_LIBS})
 # Extensions a build loads by default (lua/ext.lua, source "default"): module
 # names, ","- or ";"-separated, required at boot like BOGGART_EXTENSIONS. A
 # packager that layers its own Lua over the core names its entry points here
@@ -951,11 +955,13 @@ if(BOGGART_BUILD_APP AND SDL3_FOUND)
   src/lstation.c
   src/lzmq.c src/bmsgpack.c
   src/ltypesafe.c
+  src/bext.c src/lextension.c
     ${EMBEDDED_C}
     ${BOGGART_EXTRA_C} ${BOGGART_EXTRA_SOURCE_FILES})
 
   target_include_directories(boggart-studio PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/studio/src
     ${VENDOR}/stb
     ${SDL3_INCLUDE_DIRS})
@@ -966,7 +972,7 @@ if(BOGGART_BUILD_APP AND SDL3_FOUND)
   target_link_libraries(boggart-studio PRIVATE
     boggart_warnings
     lua_vendor mining_parser_vendor sqlite_vendor cjson_vendor luv_lua uv_a isocline_vendor
-    CURL::libcurl freetype boggart_harfbuzz ${VOICE_LIBS} ${STATION_LIBS})
+    CURL::libcurl freetype boggart_harfbuzz ${VOICE_LIBS} ${STATION_LIBS} ${CMAKE_DL_LIBS})
   if(BOGGART_VOICE OR BOGGART_ZMQ)
     set_target_properties(boggart-studio PROPERTIES LINKER_LANGUAGE CXX)
   endif()
@@ -1129,6 +1135,28 @@ if(APPLE)
 endif()
 add_test(NAME extra_c_module COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/extra_c_module BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart-extra-test> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/extra_c_module.lua)
 set_tests_properties(extra_c_module PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+# BRAIN-38: the native extension ABI (include/boggart_extension.h). Fixture
+# plugins are built from that header alone, as a third party's would be; the
+# mismatch fixtures carry an ABI word the host must refuse before init.
+function(boggart_native_fixture name src)
+  add_library(${name} MODULE ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/native/${src})
+  target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  set_target_properties(${name} PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden)
+  if(ARGN)
+    target_compile_definitions(${name} PRIVATE ${ARGN})
+  endif()
+endfunction()
+boggart_native_fixture(bogext_ok ok.c)
+boggart_native_fixture(bogext_crashy crashy.c)
+boggart_native_fixture(bogext_major mismatch.c "FIXTURE_ABI=0x00630000u")
+boggart_native_fixture(bogext_minor mismatch.c "FIXTURE_ABI=0x00010063u")
+add_test(NAME native_extensions COMMAND ${CMAKE_COMMAND} -E env
+  BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/native_extensions
+  BOGEXT_OK=$<TARGET_FILE:bogext_ok> BOGEXT_CRASHY=$<TARGET_FILE:bogext_crashy>
+  BOGEXT_MAJOR=$<TARGET_FILE:bogext_major> BOGEXT_MINOR=$<TARGET_FILE:bogext_minor>
+  $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_extensions.lua)
+set_tests_properties(native_extensions PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+  TIMEOUT 120)
 add_test(NAME cell_partition COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/cell_partition $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/cell_partition.lua)
 set_tests_properties(cell_partition PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME fleet COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/fleet $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/fleet.lua)

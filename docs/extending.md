@@ -451,7 +451,9 @@ The table is generated into `<build>/bog_extra_modules.c`. Modules are
 preloaded, not opened, so one costs nothing until `require(name)`; a default
 build generates an empty function. This is a compile-time hook for trusted
 code: the module runs in-process with everything boggart can do, and there is
-no stable binary ABI between boggart versions.
+no stable binary ABI between boggart versions. For a library built once and
+loaded at run time, isolated by default, use the versioned native ABI
+instead: [native-extensions.md](native-extensions.md).
 
 The fixture `tests/fixtures/extra_c/hello.c` and the `extra_c_module` suite
 check it end to end: CMake links `boggart-extra-test` from the same core

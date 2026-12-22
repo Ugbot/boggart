@@ -44,6 +44,7 @@ int luaopen_boggart_fileview(lua_State *L); /* src/lview.c: lazy file views */  
 int luaopen_boggart_typesafe(lua_State *L); /* src/ltypesafe.c: TypeSafe System One codec */
 int luaopen_boggart_serve(lua_State *L); /* src/lserve.c: the inbound control surface (HTTP+SSE) */
 int luaopen_luv(lua_State *L);
+int luaopen_boggart_extension(lua_State *L); /* src/lextension.c: native extensions */
 void boggart_open_extra_modules(lua_State *L); /* generated: BOGGART_EXTRA_MODULES */
 void boggart_open_mem(lua_State *L);
 
@@ -153,6 +154,8 @@ void boggart_open_libs(lua_State *L) {
   lua_getfield(L, -1, "preload");
   lua_pushcfunction(L, luaopen_luv);
   lua_setfield(L, -2, "uv");
+  lua_pushcfunction(L, luaopen_boggart_extension);
+  lua_setfield(L, -2, "extension_c");
   lua_pop(L, 2);
   /* Same table as src/boggart.c, so worker states and the studio see the
    * same out-of-tree modules as the CLI's main state. */

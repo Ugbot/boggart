@@ -6,6 +6,7 @@
 #include <SDL3/SDL_main.h>
 #include "api/api.h"
 #include "ljail.h"
+#include "bext.h"
 #include "renderer.h"
 #include "assets.h"
 #include "version.h" /* BOGGART_VERSION, shared with the CLI so they can't drift */
@@ -133,6 +134,9 @@ int main(int argc, char **argv) {
   bpty_reexec(argc,argv);
   /* A sandboxed bash call re-execs whichever binary is running (lua/jail.lua). */
   if (argc > 1 && strcmp(argv[1], "jail") == 0) return boggart_jail_main(argc - 2, argv + 2);
+  /* And an isolated native extension runs under it (lua/extensions/native.lua). */
+  if (argc > 1 && strcmp(argv[1], "extension-host") == 0)
+    return boggart_extension_host_main(argc - 2, argv + 2);
   /* Before SDL: --version must answer without a window server (BMUX-169). */
   if (bog_version_flag(argc, argv)) return 0;
   const char *startup_env = getenv("BOGGART_STUDIO_STARTUP_TRACE");

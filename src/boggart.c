@@ -22,6 +22,7 @@
 #include "bogcrash.h"
 #include "bctl.h"
 #include "ljail.h"
+#include "bext.h"
 #include "bpty.h"
 #include "lauxlib.h"
 #include "lualib.h"
@@ -70,6 +71,7 @@ lua_State *boggart_newstate(void);       /* src/lmem.c: counts real bytes */
 void boggart_open_mem(lua_State *L);
 int luaopen_ltui_lcurses(lua_State *L); /* vendored ltui curses binding */
 int luaopen_luv(lua_State *L);          /* vendored luv: libuv bindings for Lua */
+int luaopen_boggart_extension(lua_State *L); /* src/lextension.c: native extensions */
 /* Generated from BOGGART_EXTRA_MODULES (CMakeLists.txt): out-of-tree C
  * modules, put in package.preload. Empty in a default build. */
 void boggart_open_extra_modules(lua_State *L);
@@ -458,6 +460,9 @@ static void register_boggart(lua_State *L, int argc, char **argv) {
    * goes through this, in Lua, where the agent can rewrite it. */
   lua_pushcfunction(L, luaopen_luv);
   lua_setfield(L, -2, "uv");
+  /* Native extensions, preloaded: nothing is dlopen'd until a caller asks. */
+  lua_pushcfunction(L, luaopen_boggart_extension);
+  lua_setfield(L, -2, "extension_c");
   lua_pop(L, 2);
   boggart_open_extra_modules(L);
 
@@ -711,6 +716,9 @@ int main(int argc, char **argv) {
   /* `boggart jail` runs before any Lua state or store exists: it is the
    * sandboxed child of a bash call, and must cost one exec, not a boot. */
   if(argc>1 && !strcmp(argv[1],"jail"))return boggart_jail_main(argc-2,argv+2);
+  /* `boggart extension-host` likewise: an isolated native plugin needs a
+   * process to crash in, not a Lua boot (docs/native-extensions.md). */
+  if(argc>1 && !strcmp(argv[1],"extension-host"))return boggart_extension_host_main(argc-2,argv+2);
   /* `boggart thread --help` is the verb's own help (lua/threadcli.lua). */
   int thread_verb = argc > 1 && (!strcmp(argv[1], "thread") || !strcmp(argv[1], "threads")
                                  || !strcmp(argv[1], "mcp") || !strcmp(argv[1], "connect")
