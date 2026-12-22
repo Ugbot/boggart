@@ -349,6 +349,25 @@ function bog.resume_startup()
   return nil
 end
 
+-- The session an unattended run (--headless, -p) talks in. With --resume it
+-- continues a saved one, so a script or a time-limited runner can carry a
+-- conversation across processes: `-p "next step" --resume <id>`. An id that
+-- names no session is an error (exit 2), never a quiet fresh start a script
+-- would take for a continuation; a bare --resume with nothing saved starts
+-- fresh, as the REPL does. Returns the resumed session (nil when fresh), or
+-- nil plus the reason to fail.
+local function headless_session()
+  if boggart.resume then
+    local s = bog.resume_startup()
+    if s then return s end
+    if boggart.resume_id then
+      return nil, "--resume " .. tostring(boggart.resume_id) .. ": no such session"
+    end
+  end
+  bog.new_session()
+  return nil
+end
+
 function bog.reload()
   -- require() is allowed to run ordinary Lua, and several core modules register
   -- callbacks while loading.  Snapshot the actual publication surfaces before
@@ -2448,7 +2467,11 @@ elseif bog.mode == "eval" then
 
 elseif (bog.mode == "headless" or bog.mode == "oneshot") and output_format ~= "text" then
   -- json / stream-json: stdout is the contract and nothing else (BTEAM-56).
-  bog.new_session()
+  local _, rerr = headless_session()
+  if rerr then
+    require("turnevents").early_failure(output_format, rerr, 2)
+    return 2
+  end
   local text = boggart.prompt
   if bog.mode == "headless" then text = (io.read("*a") or ""):gsub("%s+$", "") end
   local rc = require("turnevents").headless_main(output_format, text)
@@ -2456,7 +2479,11 @@ elseif (bog.mode == "headless" or bog.mode == "oneshot") and output_format ~= "t
   return rc
 
 elseif bog.mode == "headless" or bog.mode == "oneshot" then
-  bog.new_session()
+  local resumed, rerr = headless_session()
+  if rerr then
+    io.stderr:write("boggart: " .. rerr .. "\n")
+    return 2
+  end
   -- A denied call printed nothing, so a script saw a clean run that never did
   -- what it asked. Say each refusal on stderr as it happens and exit 3 at the
   -- end, the same contract as --output-format json (BSWARM-30).
@@ -2468,6 +2495,11 @@ elseif bog.mode == "headless" or bog.mode == "oneshot" then
     why = why:match("^[^\n]*"):sub(1, 200)
     io.stderr:write("refused: " .. tostring(d.name) .. " (" .. (why ~= "" and why or "refused") .. ")\n")
   end)
+  -- a resumed session cut off mid-tool finishes that round first, as the REPL
+  -- does, so the new prompt follows a whole transcript
+  if resumed and bog.api.incomplete_turn and bog.api.incomplete_turn(resumed) then
+    run_one_turn(nil)
+  end
   if bog.mode == "headless" then
     local input = io.read("*a") or ""
     input = input:gsub("%s+$", "")

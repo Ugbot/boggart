@@ -516,6 +516,42 @@ do -- the working directory's name is data, not shell: a $( in it runs nothing,
   sc.stop()
 end
 
+-- ---- -p --resume continues a saved session across processes (BPROJ-20) -----------
+-- A time-limited runner splits a job over several unattended runs; each must
+-- see the conversation so far, and a bad id must fail rather than start over.
+do
+  local sc = scenario({ { text = "first answer" }, { text = "second answer" } })
+  local out, code = oneshot(sc, "", "remember the word kumquat")
+  eq(code, 0, "resume: the first run exits 0 [" .. oneline(out) .. "]")
+  local p = io.popen(string.format(
+    "cd %q && %s %q -p %q --resume --model %s </dev/null 2>&1; echo \"EXIT=$?\"",
+    sc.work, sc.env(""), bin, "what was the word?", MODEL), "r")
+  out = p:read("a"); p:close()
+  code = tonumber(out:match("EXIT=(%d+)%s*$"))
+  eq(code, 0, "resume: the second run exits 0 [" .. oneline(out) .. "]")
+  local reqs = sc.requests()
+  eq(#reqs, 2, "resume: two model calls")
+  local carried = false
+  for _, m in ipairs(reqs[2] and reqs[2].messages or {}) do
+    local c = m.content
+    if type(c) == "table" then
+      local t = {}
+      for _, b in ipairs(c) do t[#t + 1] = b.text or "" end
+      c = table.concat(t)
+    end
+    if tostring(c):find("kumquat", 1, true) then carried = true end
+  end
+  ck(carried, "resume: the second run's request carries the first run's prompt")
+  p = io.popen(string.format(
+    "cd %q && %s %q -p %q --resume 987654 --model %s </dev/null 2>&1; echo \"EXIT=$?\"",
+    sc.work, sc.env(""), bin, "hello", MODEL), "r")
+  out = p:read("a"); p:close()
+  eq(tonumber(out:match("EXIT=(%d+)%s*$")), 2, "resume: an unknown id exits 2 [" .. oneline(out) .. "]")
+  ck(out:find("no such session", 1, true) ~= nil, "resume: and says why")
+  eq(#sc.requests(), 2, "resume: an unknown id calls no model")
+  sc.stop()
+end
+
 if fails == 0 then
   io.write("ok  headless: unattended runs gate tools by BOGGART_HEADLESS_POLICY; a killed turn keeps its transcript\n")
 else

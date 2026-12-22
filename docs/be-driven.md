@@ -24,7 +24,7 @@ default, for people), `json` or `stream-json`. Anything else exits 2.
 | `verdict` | `done`, `refused` (a gated call was refused), `error` or `cancelled` |
 | `stop` | the model's last stop reason, or null |
 | `usage` | `{input, output, cached}` tokens for this turn |
-| `session_id` | the stored session (`boggart --resume <id>`) |
+| `session_id` | the stored session; `boggart -p <next> --resume <id> --output-format json` continues it in a new run (an unknown id exits 2) |
 | `thread_id` | the `/threads` thread, or null |
 | `role` | the role bundle the run used (`--role`), or null |
 | `cwd` | where the turn ran |
