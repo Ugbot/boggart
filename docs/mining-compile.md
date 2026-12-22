@@ -144,8 +144,13 @@ a synthesized 1,024-iteration guard (inside a `repeat` body, so `until` still se
 the body's locals); nested loops also remain subject to the existing workflow
 instruction budget. `break` is lowered as written in any of these loops, and every
 write later in the same loop also depends on the `if` predicates guarding a `break`,
-since the write only happens when the loop did not stop. `goto` and labels stay
-unsupported (`unsupported_syntax`). Capability calls inside these
+since the write only happens when the loop did not stop. `goto` is supported only
+as a continue: `goto name` where `::name::` is the last statement of the innermost
+`for` or `while` body. It is lowered as written, ends the iteration where it stands,
+and makes later writes in the loop depend on its guards as a `break` does. Any
+other label or `goto` (one into the middle of a body, one out of a loop, or a
+continue in a `repeat`, whose `until` sees the body's locals) stays refused as
+`unsupported_syntax`. Capability calls inside these
 loops are matched to observed occurrences (below). Explicit observations inside loops
 are refused: nothing ties their repetitions to observed evidence.
 
@@ -191,7 +196,7 @@ reports `incomplete_alignment` or `ambiguous_alignment`, and the compiler sets t
 result aside. Instead, the source's calls are read as a grammar (sequence; at most
 one arm of each `if`, or none when there is no `else`; zero or more iterations of a
 `for` or `while` loop, one or more of a `repeat` loop; a `break` ends its loop's
-iterations where it stands), and each trace must be exactly one derivation of it. The derivation
+iterations where it stands, a continue `goto` the current iteration), and each trace must be exactly one derivation of it. The derivation
 maps every observed invocation to the lexical call site that made it:
 
 - A trace with no derivation is refused as `source_correspondence_required`.
@@ -232,13 +237,16 @@ a roster paged until someone cannot be reached (`if not paged.result then break 
 between the page and log calls, in a `for` and in a `repeat`): the trace whose last
 iteration pages without logging derives only through the break, and the candidate
 stops at the same person on replay. Without the `break` that trace is refused.
+Written with `goto continue` instead, a trace with two pages in a row derives only
+through the continue, and the candidate skips the same person and pages the rest;
+the same trace is refused for the `break` and the no-jump versions.
 The same candidate also goes through `learning.evaluate`'s isolated interpreter
 on fresh rosters of two, three (a size no trace showed) and zero people; each
 run makes one notify/log pair per person, or the alert alone, and is verified.
 
 Source-free compilation (`trace-sequence-v1`) still refuses observed branches and
 repeated step sites (`trace_control_flow_unsupported`): with no source there is no
-predicate or loop to lower, and none is invented. `goto`, context aliases,
+predicate or loop to lower, and none is invented. `goto` other than a continue, context aliases,
 local reassignment and closures outside the helper subset below stay refused
 with their codes.
 
@@ -339,7 +347,7 @@ and its variable/resource limits, or compilation is refused. Cycles, metatables,
 functions in analysis input, oversized data and excessive nesting are rejected.
 Source-backed globals are limited to direct `assert`, `type` and iterator `ipairs` calls;
 context aliases, closures outside the helper subset, reassignment of local variables, outcome-table
-mutation, loops other than `ipairs`, counted `for`, `while` and `repeat`, `goto`, observations inside loops and arbitrary
+mutation, loops other than `ipairs`, counted `for`, `while` and `repeat`, `goto` other than a loop continue, observations inside loops and arbitrary
 Lua-to-DAG conversion are unsupported. Local names beginning `_compiled_` are reserved to avoid collisions.
 All selected traces must produce the same generated structural hash in either
 route. Source-free binding analysis is capped at 128 annotations per trace.

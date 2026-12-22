@@ -351,6 +351,53 @@ replay('compiled-flow-repeat-break',rbc,{all=all,stopped=stopped,first=first})
 local guarded=false
 for _,b in ipairs(rbc.manifest.bindings)do if b.consumer==2 and b.producer==2 and b.loop_carried then guarded=true end end
 check(guarded,'a write past a break depends on the predicate guarding the break')
+-- BRAIN-53: `goto continue` to a label ending a for or while body skips the
+-- rest of one iteration. A roster paged person by person, logging only those
+-- reached, leaves a trace with two pages in a row; only the derivation that
+-- takes the goto explains it, and the candidate skips the same person on replay.
+local continue_source=[[return {run=function(ctx)
+ local roster=ctx:call('flow.roster',{team=ctx:resolve('team')})
+ local sent={}
+ for _,person in ipairs(roster.result) do
+  local paged=ctx:call('flow.page',{to=person})
+  if not paged.result then goto continue end
+  local logged=ctx:call('flow.log',{entry=person,before=#sent})
+  sent[#sent+1]=logged.result
+  ::continue::
+ end
+ return {sent=sent}
+end}]]
+local skipped={{'flow.roster'},{'flow.page'},{'flow.log'},{'flow.page'},{'flow.page'},{'flow.log'}}
+local skipped_first={{'flow.roster'},{'flow.page'},{'flow.page'},{'flow.log'}}
+local coi=assert(ast.index(continue_source,'1'))
+local coc,cowhy=compile_traces(coi,{all,skipped,skipped_first,empty})
+check(coc,'a loop with a continue goto compiles: '..tostring(cowhy and cowhy.code))
+check(coc.manifest.control_flow=='source_derived','the continue loop is matched by source derivation')
+check(coc.source:find('then goto continue end',1,true) and coc.source:find(':: continue ::',1,true),'the goto and its label are lowered as written')
+teams.skipped,teams.skipped_first={'Ann','Bo','Cy'},{'Bo','Ann'}
+local continue_runs=replay('compiled-flow-continue',coc,{all=all,skipped=skipped,skipped_first=skipped_first,empty=empty})
+check(#continue_runs.skipped.result.sent==2 and continue_runs.skipped.result.sent[2]=='logged:Cy','the continue skips the unreachable person and pages the rest')
+local continue_guarded=false
+for _,b in ipairs(coc.manifest.bindings)do if b.consumer==3 and b.producer==2 and b.input=='before' then continue_guarded=true end end
+check(continue_guarded,'a write past a continue depends on the predicate guarding it')
+-- The same trace is not a derivation of the loop as a break or with no jump.
+local as_break=assert(ast.index(continue_source:gsub('goto continue','break'),'1'))
+refused(nil,select(2,compile_traces(as_break,{all,skipped})),'source_correspondence_required')
+local no_jump=assert(ast.index(continue_source:gsub('if not paged.result then goto continue end',''),'1'))
+refused(nil,select(2,compile_traces(no_jump,{all,skipped})),'source_correspondence_required')
+-- Any other goto is arbitrary control flow and stays refused.
+local function goto_refusal(source,why)
+ assert(source~=continue_source,why)
+ refused(nil,select(2,compile_traces(assert(ast.index(source,'1')),{all,skipped})),'unsupported_syntax')
+end
+goto_refusal((continue_source:gsub('  ::continue::\n',''):gsub('  local logged','  ::continue::\n  local logged')),'a label in the middle of the body')
+goto_refusal((continue_source:gsub('goto continue','goto done'):gsub(' return {sent=sent}\n',' ::done::\n return {sent=sent}\n')),'a goto out of the loop')
+-- In a repeat, until sees the body's locals, so Lua itself rejects most jumps
+-- to its end; the one it accepts (no local after the goto) is refused too.
+goto_refusal((continue_source:gsub('for _,person in ipairs%(roster.result%) do','repeat\n  local person=roster.result[#sent+1]')
+ :gsub("  local logged=ctx:call%('flow.log',{entry=person,before=#sent}%)\n  sent%[#sent%+1%]=logged.result\n","  sent[#sent+1]=person\n")
+ :gsub('  ::continue::\n end','  ::continue::\n until #sent>=#roster.result')),'a continue in a repeat')
+
 -- BRAIN-53: pure local helper closures. A helper reads its arguments and the
 -- upvalues it closes over, may build and fill a table of its own, and is
 -- called directly; the candidate lowers it as written, and every call site

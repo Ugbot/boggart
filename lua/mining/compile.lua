@@ -53,7 +53,7 @@ local syntax={chunk=true,return_statement=true,expression_list=true,table_constr
  string=true,string_content=true,number=true,if_statement=true,elseif_statement=true,else_statement=true,
  binary_expression=true,unary_expression=true,dot_index_expression=true,bracket_index_expression=true,
  parenthesized_expression=true,for_statement=true,for_generic_clause=true,for_numeric_clause=true,empty_statement=true,
- while_statement=true,repeat_statement=true,break_statement=true,function_declaration=true,['true']=true,['false']=true,['nil']=true}
+ while_statement=true,repeat_statement=true,break_statement=true,function_declaration=true,goto_statement=true,label_statement=true,['true']=true,['false']=true,['nil']=true}
 local loop_kinds={for_statement=true,while_statement=true,repeat_statement=true}
 local function lower(alignment,options,ti,probe)
  local supplied=options.ast_indexes and options.ast_indexes[ti]
@@ -194,15 +194,31 @@ local function lower(alignment,options,ti,probe)
    if not child(index,n,'condition') or not child(index,n,'body') then fail('unsupported_loop') end
    loops[n.id]=#loops+1
   end
-  if n.kind=='break_statement' then
-   -- A break makes every later write in its loop conditional on the branch
-   -- predicates guarding it, so those conditions feed the dependency analysis.
+  if n.kind=='label_statement' then
+   -- The only label is a continue: the last statement of a for or while
+   -- body. A repeat's until sees the body's locals, so a jump to its end can
+   -- enter their scope; any other label is arbitrary control flow.
+   local block=nodes[n.parent];local loop=block and nodes[block.parent]
+   local stmts=block and named(index,block) or {}
+   if not loop or block.field~='body' or (loop.kind~='for_statement' and loop.kind~='while_statement') or stmts[#stmts]~=n then fail('unsupported_syntax') end
+  end
+  if n.kind=='break_statement' or n.kind=='goto_statement' then
+   -- A break, or a goto to its loop's continue label, makes every later write
+   -- in the loop conditional on the branch predicates guarding it, so those
+   -- conditions feed the dependency analysis.
    local up,guards=nodes[n.parent],{}
    while up and up.id~=body.id and not loop_kinds[up.kind] and not closure_of[up.id] do
     if up.kind=='if_statement' or up.kind=='elseif_statement' then guards[#guards+1]=child(index,up,'condition') end
     up=nodes[up.parent]
    end
-   if not up or not loop_kinds[up.kind] then fail('unsupported_loop') end
+   if not up or not loop_kinds[up.kind] then fail(n.kind=='goto_statement' and 'unsupported_syntax' or 'unsupported_loop') end
+   if n.kind=='goto_statement' then
+    -- A goto may only skip to the end of the innermost loop's body.
+    local stmts=named(index,child(index,up,'body'))
+    local label=stmts[#stmts];local name=named(index,n)[1]
+    local target=label and label.kind=='label_statement' and named(index,label)[1]
+    if not name or not target or target.value~=name.value then fail('unsupported_syntax') end
+   end
    local list=break_guards[up.id] or {};break_guards[up.id]=list
    for _,g in ipairs(guards)do list[#list+1]=g end
   end
@@ -300,6 +316,9 @@ local function lower(alignment,options,ti,probe)
   -- A break ends the innermost loop's derivation where it stands; the matcher
   -- resumes after that loop. Lua scoping guarantees it is inside one.
   if n.kind=='break_statement' then return {{kind='break'}} end
+  -- A goto to the continue label ends this iteration where it stands; the
+  -- matcher resumes at the loop's next iteration.
+  if n.kind=='goto_statement' then return {{kind='continue'}} end
   if n.kind=='if_statement' then
    local arms,has_else={grammar(child(index,n,'consequence'))},false
    for _,alt in ipairs(children(index,n,'alternative'))do
@@ -307,7 +326,7 @@ local function lower(alignment,options,ti,probe)
     else arms[#arms+1]=grammar(child(index,alt,'consequence')) end
    end
    if not has_else then arms[#arms+1]={} end
-   -- An arm holding only a break still shapes the trace, so it is kept.
+   -- An arm holding only a break or a continue still shapes the trace, so it is kept.
    for _,arm in ipairs(arms)do if #arm>0 then return {{kind='branch',arms=arms}} end end
    return seq
   end
@@ -330,12 +349,13 @@ local function lower(alignment,options,ti,probe)
  if #steps>128 then fail('resource_limit') end
  local acc,mapping,mapping_key,budget={},nil,nil,0
  local match
- -- exit is the continuation after the innermost enclosing loop, taken by break.
- match=function(seq,k,pos,cont,exit)
+ -- exit is the continuation after the innermost enclosing loop, taken by break;
+ -- skip is the end of the current iteration, taken by a continue goto.
+ match=function(seq,k,pos,cont,exit,skip)
   budget=budget+1;if budget>100000 then fail('resource_limit') end
   if k>#seq then return cont(pos) end
   local item=seq[k]
-  local function after(p)return match(seq,k+1,p,cont,exit)end
+  local function after(p)return match(seq,k+1,p,cont,exit,skip)end
   if item.kind=='call' then
    local step=steps[pos]
    if step and step.descriptor and step.descriptor.id==item.call.name then
@@ -343,14 +363,17 @@ local function lower(alignment,options,ti,probe)
    end
   elseif item.kind=='break' then
    exit(pos)
+  elseif item.kind=='continue' then
+   skip(pos)
   elseif item.kind=='branch' then
-   for _,arm in ipairs(item.arms)do match(arm,1,pos,after,exit) end
+   for _,arm in ipairs(item.arms)do match(arm,1,pos,after,exit,skip) end
   else
    -- An iteration that makes no call is invisible, so only progress recurses;
    -- a repeat's first iteration is not optional, so it always continues.
    local function iterate(p,first)
     if not first then after(p) end
-    match(item.body,1,p,function(q)if first or q>p then iterate(q,false) end end,after)
+    local function next_iteration(q)if first or q>p then iterate(q,false) end end
+    match(item.body,1,p,next_iteration,after,next_iteration)
    end
    iterate(pos,item.once)
   end
