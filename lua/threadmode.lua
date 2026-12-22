@@ -163,6 +163,11 @@ function M.set(id, mode, opts)
   local new, why = TS().set(id, { meta = meta })
   if not new then return nil, "internal", tostring(why) end
   M.sync_live(id, mode)
+  -- a client's choice is what the next thread in this repository opens in
+  -- (BMUX-336); open's own sets are quiet, and a project's mode is not a choice
+  if not opts.quiet and opts.source ~= "project" and mode ~= "plan" then
+    pcall(require("threadconfig").remember, row.repo, "perm_mode", mode)
+  end
   if not opts.quiet then emit(new, prev, opts.why) end
   return new
 end

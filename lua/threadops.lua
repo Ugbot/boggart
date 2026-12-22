@@ -191,15 +191,25 @@ function M.open(o)
   -- the defaults a new thread opens with, by layer: the repository's
   -- project.json over the user's settings over the built-in (BMUX-215)
   local C = require("threadconfig")
-  local model = o.model
-  if model == nil or model == "" then model = C.resolve("thread.model", o.repo) end
+  local model, provider = o.model, o.provider
+  if model == nil or model == "" then
+    local layer
+    model, layer = C.resolve("thread.model", o.repo)
+    -- the model last chosen in this repository, unless project.json names
+    -- one (BMUX-336); a provider the client named stays the client's
+    local last = layer ~= "project" and C.last(o.repo, "model") or nil
+    if last then
+      model = last.model
+      if provider == nil or provider == "" then provider = last.provider end
+    end
+  end
   if o.repos == "project" then
     local list, pw = M.project_repos(o.project, o.repo)
     if not list then return nil, "bad_request", pw end
     o.repos = #list > 0 and list or nil
   end
   local spec = { repo = o.repo, title = o.title, base = o.base, branch = o.branch, model = model,
-    provider = o.provider, branch_prefix = C.resolve("thread.branch_prefix", o.repo), repos = o.repos }
+    provider = provider, branch_prefix = C.resolve("thread.branch_prefix", o.repo), repos = o.repos }
   if o.repos ~= nil and (o.pr ~= nil or o.issue ~= nil) then
     return nil, "bad_request", "a thread from a pull request or an issue works in one repository; drop repos"
   end
@@ -282,6 +292,15 @@ function M.open(o)
   -- at the process mode. It is stored config, and a serve, trigger or Task
   -- Engine run does not take a persisted mode (BSWARM-29), so it may narrow a
   -- thread but never widen one past the process (BMUX-284)
+  -- then the mode last chosen in this repository (BMUX-336), capped the same
+  -- way as the user's default below: remembered, so it only narrows
+  if mode == nil then
+    local last = C.last(o.repo, "perm_mode")
+    if last ~= nil then
+      local P = require("perm")
+      mode = P.cap_mode(last, P.state().mode or "smart")
+    end
+  end
   if mode == nil then
     local u = C.user("thread.perm_mode")
     if u ~= nil then

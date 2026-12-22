@@ -7,6 +7,9 @@
 --         default and the process mode), and a client's mode still wins;
 --         a project's setup is untrusted until a person says yes, the user's
 --         own runs;
+--   BMUX-336 a new thread starts with the model and mode last chosen in the
+--         same repository, unless project.json or the client says otherwise;
+--         a remembered mode is capped like the user's, plan is not remembered
 --   #6254 `boggart config explain KEY` prints the value and the layer
 --         (default, user, project) that set it, and says when a project's
 --         mode was capped.
@@ -163,6 +166,47 @@ local result_ok, err = xpcall(function()
   local p2 = assert(T.open({ repo = proj, title = "process cap" }))
   eq(p2.perm_mode, "edits", "no user default: the project's auto is capped at the process mode")
   perm.set_mode("smart")
+
+  -- ---- BMUX-336: a new thread inherits the last model and mode used in its repo ------
+  do
+    local sticky = real .. "/sticky"
+    init_repo(sticky, nil)
+    assert(C.set_user("thread.model", "claude-user"))
+    local s1 = assert(T.open({ repo = sticky, title = "first" }))
+    eq(s1.model, "claude-user", "nothing chosen yet: the user's model")
+    assert(require("threadmodel").switch(s1.id, { model = "claude-picked" }))
+    assert(require("threadmode").set(s1.id, "manual"))
+    local s2 = assert(T.open({ repo = sticky, title = "second" }))
+    eq(s2.model, "claude-picked", "the model last switched to in this repo")
+    eq(s2.perm_mode, "manual", "the mode last chosen in this repo")
+    eq(s2.perm_mode_source, nil, "an inherited mode is the thread's own, not a project's")
+    -- a remembered mode never widens past the process
+    assert(require("threadmode").set(s2.id, "auto"))
+    local s3 = assert(T.open({ repo = sticky, title = "third" }))
+    eq(s3.perm_mode, "smart", "a remembered auto is capped at the smart process")
+    -- plan is a step, not remembered; back to the process mode forgets
+    assert(require("threadmode").set(s3.id, "plan"))
+    eq(assert(T.open({ repo = sticky, title = "after plan" })).perm_mode, "smart", "plan is not inherited")
+    assert(require("threadmode").set(s3.id, "process"))
+    assert(require("threadmodel").switch(s3.id, { model = "serve" }))
+    local s4 = assert(T.open({ repo = sticky, title = "fourth" }))
+    eq(s4.model, "claude-user", "back to the serve's model: nothing is remembered")
+    -- what one open asked for is that thread's alone; a switch is what is remembered
+    assert(T.open({ repo = sticky, title = "client pick", model = "claude-opened", perm_mode = "chat" }))
+    local s5 = assert(T.open({ repo = sticky, title = "fifth" }))
+    eq(s5.model, "claude-user", "a model passed to open is not inherited")
+    eq(s5.perm_mode, nil, "nor a mode")
+    assert(require("threadmodel").switch(s5.id, { model = "claude-again" }))
+    eq(assert(T.open({ repo = sticky, title = "explicit", model = "claude-x" })).model, "claude-x",
+      "a client's model beats the remembered one")
+    -- project.json still wins over what was used last
+    assert(require("threadmodel").switch(p.id, { model = "claude-elsewhere" }))
+    eq(assert(T.open({ repo = proj, title = "project again" })).model, "claude-project",
+      "project.json beats the remembered model")
+    -- another repository keeps its own
+    eq(assert(T.open({ repo = narrow, title = "narrow again" })).model, "claude-user",
+      "what one repo remembers does not leak into another")
+  end
 
   -- ---- #6254: explain names the layer -----------------------------------------------
   local e = C.explain("thread.model", proj)

@@ -1530,6 +1530,15 @@ repository's `setup` runs only once a person says yes (as before); a user's
 own `setup` runs without asking. Values that are not valid (an unknown mode,
 a prefix with `..`) are ignored.
 
+Between the user's default and the repository's sits what was chosen last
+in the same repository (BMUX-336): after `POST /threads/:id/model` to model X
+or `POST /threads/:id/mode` to mode Y, the next thread opened in that
+repository without a `model` or `mode` starts with X / Y. `project.json`
+still wins over it, and a remembered mode is capped at the serve's mode like
+the user's default. `plan` is not remembered, switching back to the serve's
+model or mode forgets, and what a client passes to `POST /threads` is that
+thread's alone.
+
 `boggart config explain KEY [--repo PATH] [--json]` prints the value, the
 layer that set it, each layer's value, and for `perm_mode` what the
 repository asked for and what capped it. `boggart config list` shows every

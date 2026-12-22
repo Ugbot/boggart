@@ -326,6 +326,9 @@ function M.switch(id, o)
   end
   local new, why = TS.set(row.id, fields)
   if not new then return nil, "internal", tostring(why) end
+  -- the next thread in this repository starts on it (BMUX-336)
+  pcall(require("threadconfig").remember, row.repo, "model",
+    model ~= "" and { model = model, provider = provider } or nil)
   if info.changed and bog.events and bog.events.emit then
     pcall(bog.events.emit, "thread:model", { thread_id = row.id, from = before, to = after,
       from_wire = info.from_wire, to_wire = info.to_wire, handoff = info.handoff })

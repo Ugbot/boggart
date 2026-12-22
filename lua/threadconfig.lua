@@ -13,6 +13,16 @@
 --             The older spellings are read too: a top-level "perm_mode" and
 --             "worktree": {"setup": ...}. "thread" wins over them.
 --
+-- Between the user layer and the project layer sits what was used last in the
+-- same repository (BMUX-336): switching a thread to model X or mode Y
+-- (threadmodel.switch, threadmode.set from a client) is remembered per
+-- repository, and the next thread opened there starts with X / Y. What a
+-- client passes to open is that thread's alone and is not remembered. project.json
+-- still wins over it, a client's explicit choice wins over everything, and a
+-- remembered mode is capped at the process mode like the user's default (a
+-- stored mode never widens a thread). plan is never remembered: it is a step,
+-- not a way of working. M.last / M.remember below.
+--
 -- `boggart config explain KEY [--repo PATH]` prints the value and the layer
 -- that set it, and for perm_mode what a cap did to it.
 --
@@ -146,6 +156,50 @@ function M.project(key, repo)
     return doc.worktree.setup, "worktree.setup"
   end
   return nil
+end
+
+-- ---- last used (BMUX-336) ---------------------------------------------------------
+-- kv `thread.last.<what>:<repo>`, repo in threadstore's canonical form so a
+-- link and its target are one repository.
+M.LAST = { model = true, perm_mode = true }
+
+local function last_key(what, repo)
+  if not M.LAST[what] or type(repo) ~= "string" or repo == "" then return nil end
+  local okc, c = pcall(function() return require("threadstore").canon(repo) end)
+  return "thread.last." .. what .. ":" .. ((okc and type(c) == "string") and c or repo)
+end
+
+-- remember(repo, "model", {model, provider?}) | (repo, "perm_mode", mode);
+-- a nil value (back to the serve's model, back to the process mode) forgets.
+function M.remember(repo, what, value)
+  local k = last_key(what, repo)
+  if not k or not (bog and bog.store and bog.store.kv_set) then return nil end
+  if what == "perm_mode" and value == "plan" then return nil end
+  if what == "model" and type(value) == "table" and (value.model == nil or value.model == "") then value = nil end
+  if value == nil then
+    pcall(bog.store.kv_del, k)
+    return true
+  end
+  local ok = pcall(bog.store.kv_set, k, json.encode({ value = value, at = os.time() }))
+  return ok
+end
+
+-- last(repo, what) -> value | nil: for "model" {model, provider?}; for
+-- "perm_mode" the mode as remembered (the caller caps it)
+function M.last(repo, what)
+  local k = last_key(what, repo)
+  if not k or not (bog and bog.store and bog.store.kv_get) then return nil end
+  local ok, raw = pcall(bog.store.kv_get, k)
+  if not ok or type(raw) ~= "string" or raw == "" then return nil end
+  local okj, doc = pcall(json.decode, raw)
+  if not okj or type(doc) ~= "table" then return nil end
+  local v = doc.value
+  if what == "model" then
+    if type(v) ~= "table" or not valid_text(v.model) then return nil end
+    return { model = v.model, provider = type(v.provider) == "string" and v.provider ~= "" and v.provider or nil }
+  end
+  if not valid_mode(v) or v == "plan" then return nil end
+  return v
 end
 
 -- ---- resolve -------------------------------------------------------------------
