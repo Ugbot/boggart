@@ -1,0 +1,6 @@
+{
+  "name": "boggart",
+  "version": "0.1.0",
+  "description": "boggart code mode: send Lua programs to boggart's tools through exec and wait instead of calling tools one at a time.",
+  "keywords": ["mcp", "code-mode", "boggart"]
+}

@@ -111,6 +111,9 @@ Agent tools:
 claude mcp add boggart-code -- boggart mcp --code-mode
 ```
 
+The Claude Code plugin, the Codex snippet and other clients' config are in
+[code-mode-clients.md](code-mode-clients.md).
+
 `--code-mode` replaces the whole list with four tools, and the allow-list does
 not apply. The client sends a Lua program instead of picking tools one call at a
 time. The program runs in the same sandbox and under the same budgets as the

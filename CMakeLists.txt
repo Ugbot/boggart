@@ -1219,7 +1219,7 @@ add_test(NAME ssh_route COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BIN
 set_tests_properties(ssh_route PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 180)
 # Extension hooks (lua/ext.lua, lua/modes.lua): run the real binary with
 # private homes, so they need BOGGART_TEST_BIN like help above.
-foreach(suite ext_boot modes_registry ext_lifecycle ext_packs)
+foreach(suite ext_boot modes_registry ext_lifecycle ext_packs codemode_pack)
   add_test(NAME ${suite} COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/${suite} BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/${suite} BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/${suite}.lua)
   set_tests_properties(${suite} PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
 endforeach()

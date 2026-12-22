@@ -1,0 +1,42 @@
+#!/bin/sh
+# boggart-mcp -- find boggart and run `boggart mcp "$@"` on stdio.
+#
+# Claude Code starts a plugin's MCP server with its own environment, whose PATH
+# often lacks the directories boggart installs to (~/.local/bin for `boggart
+# update`, Homebrew's prefix for the cask). So the binary is looked for in
+# those places too, and when it is not found the reason goes to stderr, which
+# the client shows, instead of a bare "failed to connect".
+#
+# BOGGART_BIN names the binary outright (set it in the plugin's env, or in the
+# shell that starts the client).
+
+find_boggart() {
+  if [ -n "${BOGGART_BIN:-}" ]; then
+    if [ -x "$BOGGART_BIN" ] && [ ! -d "$BOGGART_BIN" ]; then
+      printf '%s\n' "$BOGGART_BIN"
+      return 0
+    fi
+    echo "boggart-mcp: BOGGART_BIN=$BOGGART_BIN is not an executable file" >&2
+    return 1
+  fi
+  if command -v boggart >/dev/null 2>&1; then
+    command -v boggart
+    return 0
+  fi
+  for c in "${HOME:-}/.local/bin/boggart" \
+           "${BOGGART_PREFIX:-${HOME:-}/.local/opt/boggart}/current/bin/boggart" \
+           /opt/homebrew/bin/boggart /usr/local/bin/boggart; do
+    if [ -x "$c" ] && [ ! -d "$c" ]; then
+      printf '%s\n' "$c"
+      return 0
+    fi
+  done
+  echo "boggart-mcp: boggart is not installed (looked on PATH, ~/.local/bin," >&2
+  echo "  \$BOGGART_PREFIX/current/bin, /opt/homebrew/bin, /usr/local/bin)." >&2
+  echo "  Install a release (see docs/install.md: boggart update, or the Homebrew cask)," >&2
+  echo "  or set BOGGART_BIN to the binary." >&2
+  return 1
+}
+
+bin=$(find_boggart) || exit 127
+exec "$bin" mcp "$@"

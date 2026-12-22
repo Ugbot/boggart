@@ -1,0 +1,11 @@
+{
+  "name": "boggart",
+  "owner": { "name": "boggart" },
+  "plugins": [
+    {
+      "name": "boggart",
+      "source": "./editors/claude-code",
+      "description": "Registers `boggart mcp --code-mode` (exec, wait, cancel, end_task) and a skill for the exec loop."
+    }
+  ]
+}

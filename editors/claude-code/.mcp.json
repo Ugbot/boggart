@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "boggart-code": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/bin/boggart-mcp",
+      "args": ["--code-mode"]
+    }
+  }
+}
