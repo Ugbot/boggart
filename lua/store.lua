@@ -293,6 +293,17 @@ CREATE TABLE IF NOT EXISTS sponsorships (
   sponsor_id TEXT NOT NULL,
   created INTEGER
 );
+
+-- Who is in which team (lua/access.lua). A row per membership rather than a
+-- bitset column so joining and leaving are single-row writes; the bitset a
+-- check uses is built from these rows over the append-only team index.
+CREATE TABLE IF NOT EXISTS team_members (
+  team TEXT NOT NULL,
+  principal_id TEXT NOT NULL,
+  created INTEGER,
+  PRIMARY KEY (team, principal_id)
+);
+CREATE INDEX IF NOT EXISTS team_members_principal ON team_members(principal_id);
 ]]
 
 -- Add a column to an existing table if a prior DB predates it (CREATE TABLE

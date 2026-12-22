@@ -149,10 +149,18 @@ function M.settings()
   for name in tostring(kv("mcp.exclude") or ""):gmatch("[^,%s]+") do exclude[name] = true end
   local t = tonumber(kv("mcp.connect_timeout_s") or "") or M.DEFAULT_TIMEOUT_S
   if t <= 0 or t > 600 then t = M.DEFAULT_TIMEOUT_S end
+  -- The local principal's teams: the setting (BOGGART_TEAMS overrides) and
+  -- the teams it was made a member of (lua/access.lua, BTEAM-70), so joining
+  -- a team turns its servers on as it does its skills.
   local teams = os.getenv("BOGGART_TEAMS")
   if teams == nil or teams == "" then teams = kv("teams") end
+  local set = M.team_set(teams) or {}
+  local oka, mine = pcall(function()
+    return require("access").teams(require("principals").local_id())
+  end)
+  for _, t in ipairs(oka and mine or {}) do set[t] = true end
   return { import = not off, exclude = exclude, timeout_s = t, lazy = kv("mcp.lazy"),
-           teams = M.team_set(teams) }
+           teams = next(set) and set or nil }
 end
 
 -- ---- teams (BTEAM-72) ------------------------------------------------------------

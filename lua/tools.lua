@@ -1615,6 +1615,16 @@ local function tool_order()
   return order
 end
 
+-- visible(name) -> bool: the access rule (BTEAM-70) for a registry entry and
+-- whoever is acting. An entry without access fields is not a team artifact
+-- and is everyone's.
+function M.visible(name)
+  local d = M.registry[name]
+  if type(d) ~= "table" or not d.access then return true end
+  local ok, v = pcall(function() return require("access").visible(nil, d.access) end)
+  return ok and v == true
+end
+
 function M.names()
   local order = tool_order()
   local ns, fresh = {}, {}
@@ -1627,6 +1637,9 @@ function M.names()
       local ok, v = pcall(d.available)
       on = ok and v and true or false
     end
+    -- A tool that carries access fields ({owner, teams}, lua/access.lua) is
+    -- listed only to a principal it is visible to, so it is never offered.
+    if on and type(d) == "table" and d.access and not M.visible(name) then on = false end
     if on then
       ns[#ns + 1] = name
       if not order.pos[name] then fresh[#fresh + 1] = name end
@@ -2403,6 +2416,10 @@ local function descriptor(name)
       end}
   end
   local d=M.registry[name]; if not d then return nil end
+  -- The dispatch check: a tool outside the caller's teams resolves to nothing,
+  -- so a call by name fails as an unknown tool, the same as for one that does
+  -- not exist (its existence is not something it may learn either).
+  if type(d)=="table" and d.access and not M.visible(name) then return nil end
   return {_entry=d,_runner=d.run,_body=d.body,_resources=d.resources,id=name,version=d.version or "1",effect=closed_effect(name,d),declared_effect=(M.declared_effect(name)),
     legacy_args=(name=="read" or name=="write" or name=="edit" or name=="multi_edit" or name=="list") and function(a)
       local ok,path=pcall(canonical,a.path or ".",name=="write")

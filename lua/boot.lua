@@ -1888,7 +1888,7 @@ if bog.store.state and bog.store.state.first_run
    and bog.mode ~= "tracker" and bog.mode ~= "test" and bog.mode ~= "story" and bog.mode ~= "models" and bog.mode ~= "sessions" and bog.mode ~= "bmux"
    and bog.mode ~= "thread" and bog.mode ~= "mcp" and bog.mode ~= "connect" and bog.mode ~= "acp"
    and bog.mode ~= "servetokens" and bog.mode ~= "service" and bog.mode ~= "mcpconfig"
-   and bog.mode ~= "hooks" and bog.mode ~= "export" and bog.mode ~= "role" and bog.mode ~= "authcli" and bog.mode ~= "review" and bog.mode ~= "extension" then
+   and bog.mode ~= "hooks" and bog.mode ~= "export" and bog.mode ~= "role" and bog.mode ~= "team" and bog.mode ~= "authcli" and bog.mode ~= "review" and bog.mode ~= "extension" then
   io.stderr:write(bog.lifecycle.welcome(), "\n")
 end
 
@@ -1956,7 +1956,7 @@ local SCRIPTED_MCP = { tracker = true, story = true, models = true, config = tru
   extension = not (bog.extension_mode and bog.modes.get(bog.extension_mode).mcp) }
 if bog.mode ~= "eval" and bog.mode ~= "embedded" and bog.mode ~= "bmux" and bog.mode ~= "mcp"
    and bog.mode ~= "connect" and bog.mode ~= "servetokens" and bog.mode ~= "service"
-   and bog.mode ~= "hooks" and bog.mode ~= "mcpconfig" and bog.mode ~= "export" and bog.mode ~= "role"
+   and bog.mode ~= "hooks" and bog.mode ~= "mcpconfig" and bog.mode ~= "export" and bog.mode ~= "role" and bog.mode ~= "team"
    and bog.mode ~= "authcli" and bog.mode ~= "test" and bog.mode ~= "review" then
   if not SCRIPTED_MCP[bog.mode] then bog.try(bog.mcphost.load) end
   -- Best-effort: if a local LLM Station is installed, expose its deterministic
@@ -2320,6 +2320,15 @@ elseif bog.mode == "role" then
   -- BTEAM-69). Exit 1 on an error, 2 on a usage error.
   local okc, out, code = pcall(function() return require("roles").main(boggart.args or {}) end)
   if not okc then out, code = "role: " .. tostring(out), 1 end
+  local w = (code or 0) == 0 and io.stdout or io.stderr
+  w:write(out or "", "\n")
+  w:flush()
+  os.exit(code or 0)
+elseif bog.mode == "team" then
+  -- `boggart team ...` (lua/access.lua, lua/moot.lua; BTEAM-70, BTEAM-9).
+  -- Exit 1 on an error, 2 on a usage error.
+  local okc, out, code = pcall(function() return require("access").main(boggart.args or {}) end)
+  if not okc then out, code = "team: " .. tostring(out), 1 end
   local w = (code or 0) == 0 and io.stdout or io.stderr
   w:write(out or "", "\n")
   w:flush()

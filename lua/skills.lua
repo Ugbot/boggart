@@ -59,6 +59,15 @@ function M.load(name, pin)
       if sok and type(res) == "table" then M._dbcache[name] = res; return res, { source = "local" } end
     end
   end
+  -- A team skill from the repository's .boggart/team/ (lua/moot.lua), only
+  -- when the acting principal may see it (lua/access.lua): this is the load
+  -- check, so a skill outside your teams is not merely unlisted but unknown,
+  -- and an agent naming it fails as for a typo.
+  local okm, moot = pcall(require, "moot")
+  if okm then
+    local ts, tprov = moot.skill(name)
+    if ts then return ts, tprov end
+  end
   -- A Claude Code skill (lua/claudeskills.lua, BPROJ-19), compiled on first
   -- use. "claude:<name>" is how one is named when a native skill has <name>.
   local e = M.claude_entry(name)
@@ -275,6 +284,21 @@ function M.list()
       if not seen[r.name] then
         out[#out + 1] = { name = r.name, source = "pack:" .. r.pack .. "@" .. r.version }
         seen[r.name] = #out
+      end
+    end
+  end
+  -- Team skills (lua/moot.lua) the acting principal may see. A local skill of
+  -- the same name shadows one (M.load asks the binding after its own sources).
+  do
+    local okm, moot = pcall(require, "moot")
+    local okr, list = false, nil
+    if okm then okr, list = pcall(moot.read, { kind = "skill" }) end
+    for _, m in ipairs(okr and list or {}) do
+      if not seen[m.id] then
+        out[#out + 1] = { name = m.id, source = "team:" .. (#m.teams > 0 and table.concat(m.teams, ",") or "private"),
+                          description = type(m.body) == "table" and type(m.body.description) == "string"
+                            and m.body.description or nil, from = m.from }
+        seen[m.id] = #out
       end
     end
   end

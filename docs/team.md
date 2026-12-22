@@ -5,8 +5,10 @@ Remote and team support is coming. Local Boggart will remain usable on its own.
 Client connection code and documentation for supported integrations are part of
 this repository. See [control surfaces](control-surfaces.md) for the current API.
 
-What is built so far is below: who did something, and passing work from one
-of them to another.
+What is built so far is below: who did something, which teams they are in
+and what that lets them see, and passing work from one of them to another.
+Team artifacts and the `.boggart/team/` folder that carries them through git
+are in [moot](moot.md).
 
 ## Principals
 
@@ -62,6 +64,39 @@ Author: reviewer <reviewer@agents.boggart.invalid>
 The committer stays the repository's identity, and a human principal's commit
 is left as the repository would make it. A sponsor with no email of its own
 uses the repository's `user.email`.
+
+## Teams
+
+A team is a name (`eng`, `ops`) and the principals in it (`lua/access.lua`,
+table `team_members`). The local principal's teams are its memberships plus
+the user setting `teams` (`BOGGART_TEAMS` overrides); any other principal is
+in only the teams it was made a member of.
+
+```sh
+boggart team join eng [PRINCIPAL]     # the local principal when none is named
+boggart team leave eng [PRINCIPAL]
+boggart team list | mine [PRINCIPAL]
+```
+
+**The access rule** is one function, `access.visible(principal, artifact)`:
+an artifact is visible iff its owner is the principal, or its teams and the
+principal's teams share one. There is no "shared" flag: an artifact in no
+team is its owner's alone. Teams are bits over an append-only index (kv
+`team.index`), so the check is one AND. Something with neither an owner nor
+teams (a built-in tool, a server in your own config) is not a team artifact
+and the rule does not apply to it.
+
+It is checked where an artifact becomes usable, not only where it is listed:
+
+| where | what a principal outside it gets |
+|---|---|
+| the skill loader | the skill is unknown: not listed, not loadable, an agent naming it fails as for a typo |
+| the tools offered to a model | a tool with `access = {owner, teams}` in its registry entry is not in the list |
+| dispatch | calling such a tool by name is `unknown tool`, as if it did not exist |
+| MCP servers | a server tagged with teams connects only for a member ([servers per team](use-what-you-have.md)) |
+| the file binding | `moot.read` (what `boggart team artifacts` shows, and what a sync serves) leaves it out |
+
+A membership change applies at the next check; nothing has to restart.
 
 ## Handoffs
 

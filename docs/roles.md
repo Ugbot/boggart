@@ -51,6 +51,7 @@ written before decodes the same afterwards. A role is `kv role.def.<name>`:
 its name, version, the bitset as hex, and the optional model and agent.
 Checking a member is one AND.
 
-Not yet: memory scopes as members, team tags on roles (the access rule is in
-[MCP servers](use-what-you-have.md) for now), and the Studio's role picker
-and Library view.
+Not yet: memory scopes as members, team tags on roles (the access rule is
+in [team](team.md#teams), and a role is an artifact kind in [moot](moot.md),
+but roles are not yet loaded from the team binding), and the Studio's role
+picker and Library view.

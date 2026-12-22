@@ -51,7 +51,8 @@ URL is shown without its query or user info.
 A server may say which teams it is for: `teams = { "infra" }` on an overlay
 spec, or a `"teams"` key on a Claude-format entry (an array, or `"a, b"`).
 It connects iff one of its teams is one of yours; a server with no teams is
-everyone's. Your teams are a user setting (a repository cannot set them;
+everyone's. Your teams are the teams you joined (`boggart team join`, see
+[team](team.md#teams)) and a user setting (a repository cannot set it;
 `BOGGART_TEAMS` overrides):
 
 ```

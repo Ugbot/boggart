@@ -280,6 +280,10 @@ static void configure(lua_State *L, int argc, char **argv) {
     /* `boggart role list|show|create|add|remove|set|delete` -- role bundles
      * over the catalog (lua/roles.lua, BTEAM-69). Its flags are the verb's. */
     else if (strcmp(argv[i], "role") == 0) { mode = "role"; consumed = ++i; i = argc; }
+    /* `boggart team list|join|leave|mine|artifacts|share|move` -- teams and
+     * the repository's team artifacts (lua/access.lua, lua/moot.lua,
+     * BTEAM-70, BTEAM-9). Its flags are the verb's. */
+    else if (strcmp(argv[i], "team") == 0) { mode = "team"; consumed = ++i; i = argc; }
     /* `boggart auth github` -- a GitHub token into the credential store,
      * read from stdin (lua/githubauth.lua, BTEAM-55). Its flags are its own. */
     else if (strcmp(argv[i], "auth") == 0) { mode = "authcli"; consumed = ++i; i = argc; }

@@ -1673,6 +1673,12 @@ list(APPEND BOGGART_LUA_SUITES claims)
 list(APPEND BOGGART_LUA_SUITES bb)
 list(APPEND BOGGART_LUA_SUITES principals)
 list(APPEND BOGGART_LUA_SUITES handoff)
+# moot: team artifacts and the .boggart/team file/git binding; two clones
+# exchange skills through git (BTEAM-9, BTEAM-17, BTEAM-73)
+list(APPEND BOGGART_LUA_SUITES moot)
+# access: teams and visible-iff-teams-intersect at load, offer and dispatch
+# (BTEAM-70)
+list(APPEND BOGGART_LUA_SUITES access)
 list(APPEND BOGGART_LUA_SUITES prompt)
 list(APPEND BOGGART_LUA_SUITES tools)
 list(APPEND BOGGART_LUA_SUITES toolprofile)

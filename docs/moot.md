@@ -1,0 +1,115 @@
+# Moot: team artifacts
+
+A moot artifact is a thing one principal makes available to others: a
+skill, a role, an agent spec, an MCP server, a handoff, a memory, a note.
+This page is the format, and the first way to carry it, the **file/git
+binding**: a `.boggart/team/` folder in a repository, moved between people by
+git. Who may see an artifact is the access rule in [team](team.md#teams).
+
+Code: `lua/moot.lua` (artifacts and the binding), `lua/access.lua` (teams and
+the rule). Tests: `tests/moot.lua`, `tests/access.lua`.
+
+## The artifact
+
+One JSON object per version:
+
+```json
+{
+  "v": 1,
+  "kind": "skill",
+  "id": "review_notes",
+  "from": "human:ana",
+  "to": null,
+  "hlc": "001797915050000.000003",
+  "site": "3f9a0c11d2e4",
+  "prev": "001797915049000.000000-3f9a0c11d2e4",
+  "merged": null,
+  "deleted": null,
+  "body": { "description": "how we review", "instructions": "...", "tools": ["read"] },
+  "sig": null
+}
+```
+
+| field | |
+|---|---|
+| `v` | format version, `1` |
+| `kind` | `skill`, `role`, `agent`, `mcp`, `handoff`, `memory` or `note` |
+| `id` | the artifact's name within its kind: letters, digits, `_ . -`, at most 128. Versions with the same kind and id are one artifact |
+| `from` | the principal that wrote this version (`human:<name>`, `agent:<name>`; see [principals](team.md#principals)) |
+| `to` | who it is addressed to: a principal, `"*"` for anyone, or absent when it is not addressed (a skill) |
+| `hlc` | hybrid logical clock: wall milliseconds (15 digits) `.` a counter (6 digits). Sorts as a string |
+| `site` | the writing store's site id, hex. Made once per store (kv `moot.site`) |
+| `prev` | the version this one replaces, as `<hlc>-<site>`; absent for the first |
+| `merged` | other versions this one also replaces: how a conflict is settled |
+| `deleted` | `true` makes this version a tombstone, which has no body |
+| `body` | the content, an object. Its shape is the kind's |
+| `sig` | reserved for a signature over the rest; carried, not yet checked (signed skill-packs are separate work) |
+
+A version's **ref** is `<hlc>-<site>`. Refs order versions: by clock, then
+by site, which settles a tie the same way on every machine.
+
+The clock only moves forward. A site raises it past every `hlc` it reads, so
+an edit made after pulling someone's version sorts after it even when the
+two machines' clocks disagree.
+
+### Bodies are data
+
+A body is JSON and is read as data, never run. A `skill` body has
+`description`, `instructions` (a string), `tools` (names the skill grants) and
+`verify` (a tool name). A skill whose instructions are a function, which
+provides tools with code, or whose verify is code cannot be shared this way:
+`boggart team share` refuses it rather than dropping the parts that are code.
+
+## The file/git binding
+
+The binding is `<repo>/.boggart/team/` (the project root; `BOGGART_TEAM_DIR`
+points elsewhere). Every version is its own file:
+
+```
+.boggart/team/<scope>/<kind>/<id>/<hlc>-<site>.json
+```
+
+`<scope>` is a team name, or `_private`. A site only ever adds files and
+never rewrites one, so two clones that both changed things add different
+files and `git pull` merges them with nothing for git to call a conflict.
+What the artifact is gets decided at read:
+
+- **Teams come from folders.** A scope holds the artifact when its newest
+  version there is not a tombstone. The scopes that hold it are its teams;
+  `_private` gives none, so the artifact is its author's alone. Moving one
+  (`boggart team move`) writes the new version in the target folder and a
+  tombstone in each old one. A file whose kind, id, or `<hlc>-<site>` name
+  disagrees with its contents or its folder is ignored and listed as an
+  error: a file cannot claim a team it was not put in.
+- **Heads, not overwrites.** The heads are the live versions that no other
+  version names as `prev` or in `merged`. The newest head is the artifact.
+  Any other head is listed as a **conflict**, not dropped: two people who
+  edited the same skill at once both still have their edit in the history,
+  and the next edit that names them in `merged` settles it.
+
+A file over 1 MiB is ignored. Reads are cached for two seconds per root, so a
+`git pull` between two turns shows up in the next turn.
+
+## Commands
+
+```sh
+boggart team join eng                       # the local principal joins eng
+boggart team share skill review_notes --team eng
+boggart team share note runbook --team ops --file runbook.json
+boggart team move skill review_notes --private
+boggart team artifacts [--json]             # what you may see, with conflicts and ignored files
+boggart team list | mine | leave TEAM
+```
+
+`share` without `--team` writes to `_private`. A skill shared from the
+binding loads by name like any other (`source` `team:<teams>` in the skill
+list); a local skill of the same name comes first.
+
+## Not yet
+
+- Roles, agent specs, MCP servers, handoffs and memory as artifacts are in
+  the format, but only skills are loaded from the binding. Handoffs still
+  live in the store ([handoffs](team.md#handoffs)).
+- Signatures (`sig`) are not checked, and tool bodies cannot travel.
+- The hub's sync of the same artifacts over HTTP, and its routes, are separate
+  work; `moot.read` is what it will serve.
