@@ -10,13 +10,15 @@ The historical plan below describes the original extraction.
 P3 status (2026-12-22, BMUX-331): the DocView adapter exists
 (`studio/data/core/vimdoc.lua`: grapheme columns over Doc's byte columns, one
 doc undo group per command, core.vim's registers) and `lua/vim.lua` runs on it
-(`tests/vim_docview.lua`). The editor routes macros, marks and the jumplist
-through the shared core; every other key is still dispatched by
-`studio/data/core/vim.lua` and handed to the shared recorder, and macros replay
-through the editor's own input path (`a:feed`). Still to do: move the rest of
-engine 3's grammar onto the core (which first needs `X Y S ~ J > <`, `%`,
-visual `o`/`~`/`p` and `"` registers there) and delete the duplicate; marks as
-operator targets (`d'a`) wait on that.
+(`tests/vim_docview.lua`). The editor routes macros, marks, the jumplist and
+the normal-mode commands `X Y S ~ J` through the shared core (`vim.command`,
+with the editor's count and `"` register; its copies of those commands are
+gone); every other key is still dispatched by `studio/data/core/vim.lua` and
+handed to the shared recorder, and macros replay through the editor's own
+input path (`a:feed`). Still to do: move the rest of engine 3's grammar onto
+the core (which first needs the `>`/`<` operators, `%`, visual `o`/`~`/`p` and
+`"` registers there) and delete the duplicate; marks as operator targets
+(`d'a`) wait on that.
 
 ## The problem
 

@@ -221,6 +221,61 @@ do
   check(box.line == "y", "the ideographic space is blank: " .. box.line)
 end
 
+-- ---- editor commands in the shared grammar (BMUX-331) --------------------------
+-- X Y S ~ J moved from the studio editor's own grammar into lua/vim.lua, so
+-- every surface has them.
+do
+  local box = setup("abcdef")
+  keys(box, "$X")
+  check(box.line == "abcdf", "X deletes the character before the caret: " .. box.line)
+  keys(box, "2X")
+  check(box.line == "abf", "2X deletes two: " .. box.line)
+  keys(box, "0X")
+  check(box.line == "abf", "X at column 1 does nothing: " .. box.line)
+  keys(box, "u")
+  check(box.line == "abcdf", "u undoes 2X in one step: " .. box.line)
+end
+do
+  local box = setup("one\ntwo\nthree")
+  keys(box, "2Yjjp")
+  check(box.line == "one\ntwo\nthree\none\ntwo", "2Y yanks two lines linewise: " .. box.line)
+end
+do
+  local box = setup("  keep\nold\nalso")
+  keys(box, "S")
+  check(vim.recording(box._va) == nil and box._va:mode() == "insert", "S starts insert")
+  keys(box, "new<Esc>")
+  check(box.line == "  new\nold\nalso", "S changes the line and keeps its indent: " .. box.line)
+end
+do
+  local box = setup("Hello, World")
+  keys(box, "~")
+  check(box.line == "hello, World", "~ swaps one character: " .. box.line)
+  check(select(2, pos(box)) == 2, "and steps past it")
+  keys(box, "20~")
+  check(box.line == "hELLO, wORLD", "a count stops at the end of the line: " .. box.line)
+  keys(box, "u")
+  check(box.line == "hello, World", "u undoes 20~: " .. box.line)
+end
+do
+  local box = setup("a\n   b\n\n)c\nd")
+  keys(box, "J")
+  check(box.line == "a b\n\n)c\nd", "J drops the next line's indent and adds a space: " .. box.line)
+  check(select(2, pos(box)) == 2, "the caret sits on the join: " .. tostring(select(2, pos(box))))
+  keys(box, "3J")
+  check(box.line == "a b)c\nd", "no space before an empty line or a ')': " .. box.line)
+  keys(box, "u")
+  check(box.line == "a b\n\n)c\nd", "u undoes 3J at once: " .. box.line)
+  keys(box, "GJ")
+  check(box.line == "a b\n\n)c\nd", "J on the last line does nothing: " .. box.line)
+end
+do
+  local box = setup("ab\ncd\nef")
+  keys(box, "qqJjq")
+  keys(box, "u@q")
+  check(box.line == "ab cd\nef", "J records into a macro: " .. box.line)
+end
+
 if fails == 0 then
   io.write("ok  vim_core: all assertions passed\n")
 else

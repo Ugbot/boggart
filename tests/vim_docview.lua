@@ -154,14 +154,57 @@ do
   eq(body(d), "a!\nb!\nc!\nd", "@@ repeats the last macro")
 end
 do
-  -- ~ is the editor's own command, not the shared grammar's: the macro must
+  -- >> is the editor's own command, not the shared grammar's: the macro must
   -- replay it through the editor, as typed.
   local dv, d = setup("ab\ncd\nef")
-  -- (0 after j: DocView's j keeps the column ~ left it at.)
-  keys(dv, "qw~0j0q")
-  eq(body(d), "Ab\ncd\nef", "~ ran while recording")
+  keys(dv, "qw>>j0q")
+  local indented = body(d):match("^(%s+)ab\n")
+  ok(indented ~= nil, ">> ran while recording: " .. body(d))
   keys(dv, "@w")
-  eq(body(d), "Ab\nCd\nef", "a recorded editor-only command replays")
+  eq(body(d), indented .. "ab\n" .. indented .. "cd\nef", "a recorded editor-only command replays")
+end
+do
+  -- X Y S ~ J come from the shared grammar now, through the editor's own
+  -- input path: counts, named registers, dot-repeat and macros still apply.
+  local dv, d = setup("Hello world", 1, 6)
+  vimm.state(dv).mode = "normal"
+  keys(dv, "2X")
+  eq(body(d), "Hel world", "2X in the editor")
+  keys(dv, "0~~")
+  eq(body(d), "hEl world", "~ swaps case and steps on")
+  keys(dv, ".")
+  eq(body(d), "hEL world", "dot-repeat repeats a shared ~")
+  keys(dv, "u")
+  eq(body(d), "hEl world", "u undoes it alone")
+end
+do
+  local dv, d = setup("a\n  b\nc\nd")
+  keys(dv, "3J")
+  eq(body(d), "a b c\nd", "3J joins three lines")
+  eq(select(2, caret(d)), 4, "the caret is on the last join")
+  keys(dv, "u")
+  eq(body(d), "a\n  b\nc\nd", "one u undoes 3J")
+end
+do
+  local dv, d = setup("one\ntwo\nthree")
+  keys(dv, "\"a2Y")
+  eq(vimm.registers.a and vimm.registers.a.text, "one\ntwo\n", "\"a2Y yanks two lines into a")
+  keys(dv, "G\"ap")
+  eq(body(d), "one\ntwo\nthree\none\ntwo", "and \"ap puts them back")
+end
+do
+  local dv, d = setup("  old\nkeep")
+  keys(dv, "Snew<Esc>")
+  eq(body(d), "  new\nkeep", "S keeps the indent and types the new line")
+  keys(dv, "j.")
+  eq(body(d), "  new\nnew", "dot-repeat replays S with its text")
+end
+do
+  local dv, d = setup("ab\ncd\nef\ngh")
+  keys(dv, "qjJjq")
+  eq(body(d), "ab cd\nef\ngh", "J ran while recording")
+  keys(dv, "@j")
+  eq(body(d), "ab cd\nef gh", "a recorded J replays through the editor")
 end
 do
   local dv, d = setup("x1\nx2\nx3\nx4")

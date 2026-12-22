@@ -20,10 +20,11 @@
 -- it through a buffer adapter over Doc (core/vimdoc.lua), and it owns what the
 -- composers and the cTUI already have and this file never did: macros
 -- (q{reg}, @{reg}, @@), marks (m{a-z}, '{a-z}, `{a-z}, '', ``) and the
--- jumplist (Ctrl-O / Ctrl-I). Every other key is still dispatched here, and is
--- handed to the shared recorder too, so a macro replays the whole of what was
--- typed -- through this file's own input path (the adapter's feed), so a
--- recorded >>, ~ or . means what it meant when it was recorded. The rest of
+-- jumplist (Ctrl-O / Ctrl-I), and the normal-mode commands X Y S ~ J. Every
+-- other key is still dispatched here, and is handed to the shared recorder
+-- too, so a macro replays the whole of what was typed -- through this file's
+-- own input path (the adapter's feed), so a recorded >> or . means what it
+-- meant when it was recorded. The rest of
 -- this grammar moves onto lua/vim.lua as that core gains the editor-only
 -- commands.
 
@@ -614,32 +615,20 @@ end
 
 -- ---- normal-mode actions ---------------------------------------------------
 
-local function delete_chars(dv, count, before)
+local function delete_chars(dv, count)
   mark_change()
   local doc = dv.doc
   local l, c = doc:get_selection()
   local nl, nc = l, c
-  if before then
-    for _ = 1, count do
-      if nc <= 1 then break end
-      nl, nc = translate.previous_char(doc, nl, nc)
-    end
-    if nl ~= l or nc ~= c then
-      M.set_register(doc:get_text(nl, nc, l, c), false)
-      doc:remove(nl, nc, l, c)
-      doc:set_selection(nl, nc)
-    end
-  else
-    for _ = 1, count do
-      local ch = doc:get_char(nl, nc)
-      if ch == "\n" or ch == "" then break end
-      nl, nc = translate.next_char(doc, nl, nc)
-    end
-    if nl ~= l or nc ~= c then
-      M.set_register(doc:get_text(l, c, nl, nc), false)
-      doc:remove(l, c, nl, nc)
-      doc:set_selection(l, c)
-    end
+  for _ = 1, count do
+    local ch = doc:get_char(nl, nc)
+    if ch == "\n" or ch == "" then break end
+    nl, nc = translate.next_char(doc, nl, nc)
+  end
+  if nl ~= l or nc ~= c then
+    M.set_register(doc:get_text(l, c, nl, nc), false)
+    doc:remove(l, c, nl, nc)
+    doc:set_selection(l, c)
   end
 end
 
@@ -658,21 +647,6 @@ local function replace_char(dv, ch, count)
   local el, ec = doc:position_offset(l, c, count)
   el, ec = translate.previous_char(doc, el, ec)
   doc:set_selection(el, ec)
-end
-
-local function toggle_case(dv, count)
-  mark_change()
-  local doc = dv.doc
-  for _ = 1, count do
-    local l, c = doc:get_selection()
-    local ch = doc:get_char(l, c)
-    if ch == "\n" or ch == "" then break end
-    local swapped = ch:match("%l") and ch:upper() or ch:match("%u") and ch:lower() or ch
-    local nl, nc = translate.next_char(doc, l, c)
-    doc:remove(l, c, nl, nc)
-    doc:insert(l, c, swapped)
-    doc:set_selection(translate.next_char(doc, l, c))
-  end
 end
 
 function M.paste(dv, after, count)
@@ -743,16 +717,11 @@ local function do_action(dv, ch, v)
   elseif ch == "A" then enter_insert_at(dv, "A")
   elseif ch == "o" then enter_insert_at(dv, "o")
   elseif ch == "O" then enter_insert_at(dv, "O")
-  elseif ch == "x" then delete_chars(dv, count, false)
-  elseif ch == "X" then delete_chars(dv, count, true)
+  elseif ch == "x" then delete_chars(dv, count)
   elseif ch == "D" then op_motion(dv, "d", "$", 1)
   elseif ch == "C" then op_motion(dv, "c", "$", 1)
-  elseif ch == "Y" then linewise_operator(dv, "y", count)
-  elseif ch == "s" then delete_chars(dv, count, false); M.enter_insert(dv)
-  elseif ch == "S" then linewise_operator(dv, "c", count)
+  elseif ch == "s" then delete_chars(dv, count); M.enter_insert(dv)
   elseif ch == "r" then v.await = "r"; return -- keep pending for the argument
-  elseif ch == "~" then toggle_case(dv, count)
-  elseif ch == "J" then mark_change(); for _ = 1, math.max(count - 1, 1) do command.perform("doc:join-lines") end
   elseif ch == "p" then M.paste(dv, true, count)
   elseif ch == "P" then M.paste(dv, false, count)
   elseif ch == "u" then for _ = 1, count do command.perform("doc:undo") end
@@ -1194,6 +1163,9 @@ end
 -- Keys the shared grammar owns, at the start of a normal-mode command.
 local SHARED_KEYS = { q = true, ["@"] = true, m = true, ["'"] = true, ["`"] = true }
 local SHARED_AWAIT = { q = true, ["@"] = true, m = true, ["'"] = true, ["`"] = true }
+-- Normal-mode commands the shared grammar runs for the editor, as for every
+-- other surface. Dot-repeat and named registers stay here and wrap them.
+local SHARED_CMDS = { X = true, Y = true, S = true, ["~"] = true, J = true }
 
 function M.on_char(dv, ch)
   local v = vstate(dv)
@@ -1229,7 +1201,18 @@ function M.on_char(dv, ch)
     if M.rec_active then M.rec = M.rec .. ch end
   end
 
-  dispatch(dv, ch, v)
+  if SHARED_CMDS[ch] and v.mode == "normal" and not v.op and not v.await and not v.gpend then
+    -- Already recorded above; the shared grammar runs it with the count and
+    -- the register ("a) typed here.
+    local count = tonumber(v.count)
+    M.active_reg = v.reg
+    reset(v)
+    if ch ~= "Y" then mark_change() end
+    shared.command(a, ch, count)
+    M.active_reg = nil
+  else
+    dispatch(dv, ch, v)
+  end
 
   -- A command that returned to idle either committed a change worth repeating,
   -- or was a pure motion whose recording we discard. Insert-entering commands
@@ -1695,7 +1678,7 @@ command.add(editing_cmd, {
     local doc = core.active_view.doc
     doc:move_to(translate.previous_char)
   end,
-  ["vim:delete"] = function() delete_chars(core.active_view, 1, false) end,
+  ["vim:delete"] = function() delete_chars(core.active_view, 1) end,
   ["vim:return"] = function()
     local doc = core.active_view.doc
     local l = doc:get_selection()

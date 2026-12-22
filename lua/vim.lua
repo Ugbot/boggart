@@ -24,7 +24,7 @@
 --
 -- Phases 1-4 (docs/tui-vim.md section 8): normal/insert + core motions (incl.
 -- W B E and { } paragraph jumps), operators d c y with motions/doubled forms,
--- x D C s r, p P over the unnamed register, u/Ctrl-R undo, text objects
+-- x X D C s S Y r ~ J, p P over the unnamed register, u/Ctrl-R undo, text objects
 -- iw/aw, i"/a" (and ' `), brackets, ip/ap, visual + visual-line with
 -- operators over the selection, / ? n N * # substring search, and a minimal
 -- ex line (:w :q :wq :x :{N} :set vim|novim).
@@ -676,6 +676,59 @@ local function word_under_caret(a)
   return a:get_text(l1, c1, l2, c2 + 1) -- text_object's end is inclusive
 end
 
+-- ---- ~ and J -------------------------------------------------------------------
+-- ~ swaps the case of n characters from the caret and steps past them,
+-- stopping at the end of the line. ASCII letters only: string.upper is
+-- byte-wise, and a half-swapped multi-byte letter would corrupt the text.
+local function toggle_case(a, n)
+  local cy, cx = a:get_cursor()
+  local last = math.min(a:line_len(cy), cx + n - 1)
+  if last < cx then return end
+  local text = a:get_text(cy, cx, cy, last + 1)
+  local swapped = text:gsub("%a", function(ch)
+    return ch:match("%l") and ch:upper() or ch:lower()
+  end)
+  if swapped ~= text then
+    a:begin_undo()
+    a:delete_range(cy, cx, cy, last + 1)
+    a:insert_at(cy, cx, swapped)
+    a:end_undo()
+  end
+  a:set_cursor(cy, last + 1)
+  a:clamp_caret()
+end
+
+-- J joins n lines (at least two) as vim does: the next line loses its
+-- leading blanks and is attached with one space, or none when the line so
+-- far is empty or already ends in a blank, or the next one is empty or
+-- starts with ")". The caret lands on the last join point: the inserted
+-- space, or the last character before the join when there is none.
+local function join_lines(a, n)
+  local cy = a:get_cursor()
+  local last = math.min(a:line_count(), cy + math.max(n, 2) - 1)
+  if last <= cy then return end
+  local joined, head = a:get_line(cy), ""
+  for y = cy + 1, last do
+    local nextl = a:get_line(y):gsub("^[ \t]+", "")
+    local sep = " "
+    if joined == "" or joined:match("[ \t]$") or nextl == "" or nextl:sub(1, 1) == ")" then sep = "" end
+    head = joined .. sep
+    joined = head .. nextl
+  end
+  a:begin_undo()
+  a:set_lines(cy, last, { joined })
+  a:end_undo()
+  -- head is bytes; the caret wants the adapter's columns, so walk them.
+  local x, left = 1, #head
+  while left > 0 do
+    local ch = a:get_char(cy, x)
+    if ch == "" then break end
+    left, x = left - #ch, x + 1
+  end
+  a:set_cursor(cy, math.max(1, x - 1))
+  a:clamp_caret()
+end
+
 -- ---- insert-mode entry points (i a I A o O) ----------------------------------
 -- One undo point per insert SESSION (pushed here, at entry), not per keystroke:
 -- typed text inside insert mode never routes through this module at all (only
@@ -714,6 +767,14 @@ local function do_action(a, vs, c, mode)
     enter_insert(a, c)
   elseif c == "x" then
     do_operator(a, "d", cy, cx, cy, cx + n, "exc")
+  elseif c == "X" then
+    if cx > 1 then do_operator(a, "d", cy, math.max(1, cx - n), cy, cx, "exc") end
+  elseif c == "Y" then
+    op_linewise(a, "y", cy, cy + n - 1)
+  elseif c == "S" then
+    op_linewise(a, "c", cy, cy + n - 1)
+  elseif c == "~" then toggle_case(a, n)
+  elseif c == "J" then join_lines(a, n)
   elseif c == "D" then
     do_operator(a, "d", cy, cx, cy, a:line_len(cy) + 1, "exc")
   elseif c == "C" then
@@ -1124,6 +1185,20 @@ function M.record(a, ev)
   local copy = {}
   for k, v in pairs(ev) do copy[k] = v end
   vp.rec.evs[#vp.rec.evs + 1] = copy
+end
+
+-- Such a surface can also hand one whole normal-mode command to this
+-- grammar -- c with an optional count, as "3J" -- without it being recorded
+-- (the surface recorded the key already) and with any half-typed sequence
+-- here dropped first. DocView sends X Y S ~ J this way.
+function M.command(a, c, count)
+  local vs = vstate(a)
+  reset_pending(vs)
+  vs.count = count
+  dispatch(a, vs, c)
+  if a.on_command_done and a:mode() == "normal" and not has_pending(vs) then
+    a:on_command_done()
+  end
 end
 
 -- The same surface also moves the caret with its own G / gg / search, which
