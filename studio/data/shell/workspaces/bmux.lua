@@ -166,6 +166,12 @@ function M.enter()
     core.root_view:get_primary_node():split("up", M.toolbar, true)
   end
   M.toolbar.visible = true
+  -- the workspace sidebar (BMUX-43): docked once, shown when toggled on
+  if not M.sidebar then
+    M.sidebar = require("core.workspacesidebar")(M)
+    core.root_view:get_primary_node():split("left", M.sidebar, true)
+  end
+  M.sidebar.visible = M.sidebar_on == true
   if M.session then M.session:apply();return end
   if M.suppress_initial then return end
   if connect_project_server()then return end
@@ -187,6 +193,7 @@ end
 
 function M.leave()
   if M.toolbar then M.toolbar.visible = false end
+  if M.sidebar then M.sidebar.visible = false end
   if M.local_connecting then
     M.local_connecting=false
     if M.local_pending then M.local_pending:disconnect();M.local_pending=nil end
@@ -222,6 +229,10 @@ command.add(in_bmux, {
     command.perform("root:next-pane"); M.remember_focus()
   end,
   ["bmux:retry-local"] = function()M.retry_local()end,
+  ["bmux:toggle-workspace-sidebar"] = function()
+    M.sidebar_on = not M.sidebar_on
+    if M.sidebar then M.sidebar:toggle(M.sidebar_on) end
+  end,
 })
 keymap.add {
   ["cmd+t"] = "bmux:new-terminal",
@@ -231,6 +242,7 @@ keymap.add {
   ["ctrl+alt+t"] = "bmux:new-terminal",
   ["ctrl+alt+d"] = "bmux:split-right",
   ["ctrl+alt+shift+d"] = "bmux:split-down",
+  ["ctrl+alt+s"] = "bmux:toggle-workspace-sidebar",
 }
 
 return M

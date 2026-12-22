@@ -92,6 +92,19 @@ nothing; closing the sidebar drops every watch. The rows come from one view
 model, `lua/bmux/workspaceview.lua`, which also draws a one-line horizontal
 tab variant (`tabs`), so another front end can draw the same rows.
 
+The studio draws the same rows. In its BMUX workspace, joined to a server
+layout, **Ctrl-Alt-S** (or the toolbar's **Sidebar**, or
+`bmux:toggle-workspace-sidebar`) docks the column on the left;
+`studio/data/core/workspacesidebar.lua` lays out `workspaceview.lines` in cells
+of the code font and computes nothing itself, and a click on a line selects
+that workspace on the server. `tests/studio_bmux_sidebar.lua` checks that at
+every width from 0 to 60 cells the studio's lines are exactly the view model's
+and fit.
+
+Idle costs nothing: with 100 idle panes and the sidebar open, the cTUI and
+`boggart serve` stay under 0.5% of a core (`tests/bmux_idle_cpu.lua`; measured
+0 ms and 10 ms over 8 s).
+
 **Ctrl-B e** opens the [session controls](bmux-session-transfer.md). Export to a
 new private file, import a regular checkpoint file as a new inactive saved
 session, inspect a saved name or refresh persistence/recovery status. Use e/i/c/r
