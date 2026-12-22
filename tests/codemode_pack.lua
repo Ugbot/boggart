@@ -130,7 +130,7 @@ else
   end
   p:close()
   table.sort(names)
-  eq(table.concat(names, ","), "cancel,end_task,exec,wait", "the plugin launcher serves the code-mode tools")
+  eq(table.concat(names, ","), "cancel,end_task,exec,show_required_actions,wait", "the plugin launcher serves the code-mode tools")
   os.remove(req)
 
   -- No boggart anywhere it looks: a clear reason and 127, not a hang.

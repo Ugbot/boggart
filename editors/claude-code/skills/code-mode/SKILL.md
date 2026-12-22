@@ -5,8 +5,8 @@ description: Use the boggart-code MCP server's exec and wait tools to do multi-s
 
 # boggart code mode
 
-The `boggart-code` server lists four tools: `exec`, `wait`, `cancel` and
-`end_task`. You do the work by sending a Lua program to `exec`.
+The `boggart-code` server lists five tools: `exec`, `wait`, `cancel`,
+`end_task` and `show_required_actions`. You do the work by sending a Lua program to `exec`.
 
 ## The loop
 

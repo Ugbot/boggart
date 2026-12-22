@@ -1188,6 +1188,48 @@
         ]
       }
     },
+    "/learning/{learning_id}/{name}/qualify": {
+      "post": {
+        "operationId": "post_learning_learning_id_name_qualify",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "learning_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "run a host-registered production qualification plan on a version: {version, plan}",
+        "tags": [
+          "learning"
+        ]
+      }
+    },
     "/learning/{learning_id}/{name}/rollback": {
       "post": {
         "operationId": "post_learning_learning_id_name_rollback",
@@ -1352,6 +1394,30 @@
           }
         },
         "summary": "MCP (Streamable HTTP): one JSON-RPC message per POST; the allow-listed tools and boggart_*",
+        "tags": [
+          "mcp"
+        ]
+      }
+    },
+    "/mcp/code": {
+      "post": {
+        "operationId": "post_mcp_code",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "MCP code mode (Streamable HTTP): exec, wait, cancel, end_task, show_required_actions",
         "tags": [
           "mcp"
         ]
@@ -5802,7 +5868,63 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "host workflow bindings and durable occurrence status",
+        "summary": "host workflow bindings, their declarations and durable occurrence status",
+        "tags": [
+          "workflows"
+        ]
+      },
+      "post": {
+        "operationId": "post_workflows",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "declare a workflow binding: {id?, workflow, project, schedule?={every}|{at, weekdays?}|{cron}|{rrule}, timezone?, on?=\"hook:x\", misfire?, overlap?, lease?, deadline_s?, context?={plain inputs}}; runs with this client's authority",
+        "tags": [
+          "workflows"
+        ]
+      }
+    },
+    "/workflows/{name}": {
+      "delete": {
+        "operationId": "delete_workflows_name",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "forget a declared workflow binding; it is paused and not rebound at the next start",
         "tags": [
           "workflows"
         ]

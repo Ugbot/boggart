@@ -2,13 +2,13 @@
 --
 -- A client that cannot start the server says little more than "failed to
 -- connect", and one that started an old boggart sees the full tool list
--- instead of the four code-mode tools. This drives the real server over
+-- instead of the five code-mode tools. This drives the real server over
 -- stdio, as a client would, and names the step that went wrong.
 local json = require("json")
 
 local M = {}
 
-M.TOOLS = { "exec", "wait", "cancel", "end_task" }
+M.TOOLS = { "exec", "wait", "cancel", "end_task", "show_required_actions" }
 
 local function quote(s)
   if package.config:sub(1, 1) == "\\" then return '"' .. s:gsub('"', '\\"') .. '"' end

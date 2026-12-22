@@ -1,7 +1,8 @@
 # Code mode in MCP clients
 
-`boggart mcp --code-mode` ([be-driven.md](be-driven.md#code-mode---code-mode-bbone-108))
-serves four tools, `exec`, `wait`, `cancel` and `end_task`: the client sends
+`boggart mcp --code-mode` ([be-driven.md](be-driven.md#code-mode---profile-code-bbone-108))
+serves five tools, `exec`, `wait`, `cancel`, `end_task` and
+`show_required_actions`: the client sends
 Lua programs instead of calling tools one at a time. This page is how to
 register that server with Claude Code, Codex and other clients.
 

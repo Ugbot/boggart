@@ -5,7 +5,7 @@
     {
       "name": "boggart",
       "source": "./editors/claude-code",
-      "description": "Registers `boggart mcp --code-mode` (exec, wait, cancel, end_task) and a skill for the exec loop."
+      "description": "Registers `boggart mcp --code-mode` (exec, wait, cancel, end_task, show_required_actions) and a skill for the exec loop."
     }
   ]
 }
