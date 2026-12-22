@@ -133,8 +133,11 @@ including independent reads feeding a later join and whole-object binding.
 Source must return either `function(ctx) ... end` or `{run=function(ctx) ... end}`.
 The supported subset preserves local declarations, table constructors, field and
 index reads, scalar operators, conditions, returns, and `assert`/`type` guards.
-It supports `for ... in ipairs(value) do ... end` with local table mutations, such
-as a replied-person set and a missing-person list. Each loop gets a synthesized
+It supports `for ... in ipairs(value) do ... end` and counted `for i=a,b[,c] do ... end`
+loops with local table mutations, such as a replied-person set and a missing-person
+list. A counted loop's bounds follow the literal rules below (only `0` and `1` are
+retained), so its end is usually a length such as `#roster.result`; the counter is
+labelled as derived from whatever the bounds read. Each loop gets a synthesized
 1,024-iteration guard; nested loops also remain subject to the existing workflow
 instruction budget. Capability calls inside these loops are matched to observed
 occurrences (below). Provider resolutions and explicit observations inside loops
@@ -144,7 +147,7 @@ substitution emits a provider resolution and obeys the same effect boundary. Res
 a current collection before entering a loop instead.
 
 Capability calls must be direct `local outcome=ctx:call('capability', args)`
-declarations. They may be conditional or inside an `ipairs` loop, but every
+declarations. They may be conditional or inside an `ipairs` or counted loop, but every
 source call site must have been observed in at least one selected trace. Each is wrapped in a generated `ctx:step` that
 checks the actual structured outcome's `status` and returns the outcome intact.
 This preserves `.result`, `.receipt`, and current policy mediation. Failures stop
@@ -164,7 +167,7 @@ eager requirement to resolve unused branch inputs.
 ## Calls under branches and loops
 
 When a capability call sits inside an `if`/`elseif`/`else` arm or an `ipairs`
-loop, traces of one source legitimately differ: a branch call appears in some
+or counted loop, traces of one source legitimately differ: a branch call appears in some
 traces only, and a loop call repeats once per iteration. Pairwise alignment then
 reports `incomplete_alignment` or `ambiguous_alignment`, and the compiler sets that
 result aside. Instead, the source's calls are read as a grammar (sequence; at most
@@ -196,11 +199,12 @@ call in a `ctx:step`, so a loop call becomes one step per iteration.
 `tests/mining_compile_flow.lua` compiles a roster loop that notifies and logs each
 person, plus an alert branch for an empty roster, from traces of two, zero and one
 iterations, then replays each roster size and checks the candidate makes exactly
-the observed calls.
+the observed calls. It does the same for the roster written as a counted loop
+(`for i=1,#roster.result do local person=roster.result[i] ...`).
 
 Source-free compilation (`trace-sequence-v1`) still refuses observed branches and
 repeated step sites (`trace_control_flow_unsupported`): with no source there is no
-predicate or loop to lower, and none is invented. Closures, `while`/numeric loops,
+predicate or loop to lower, and none is invented. Closures, `while`/`repeat` loops,
 context aliases and local reassignment stay refused with their codes.
 
 Source `ctx:observe('branch', value, links)` and
@@ -269,7 +273,7 @@ and its variable/resource limits, or compilation is refused. Cycles, metatables,
 functions in analysis input, oversized data and excessive nesting are rejected.
 Source-backed globals are limited to direct `assert`, `type` and iterator `ipairs` calls;
 context aliases, extra closures, reassignment of local variables, outcome-table
-mutation, loops other than `ipairs`, provider resolution inside loops and arbitrary
+mutation, loops other than `ipairs` and counted `for`, provider resolution inside loops and arbitrary
 Lua-to-DAG conversion are unsupported. Local names beginning `_compiled_` are reserved to avoid collisions.
 All selected traces must produce the same generated structural hash in either
 route. Source-free binding analysis is capped at 128 annotations per trace.

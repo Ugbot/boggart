@@ -52,7 +52,7 @@ local syntax={chunk=true,return_statement=true,expression_list=true,table_constr
  variable_list=true,identifier=true,function_call=true,method_index_expression=true,arguments=true,
  string=true,string_content=true,number=true,if_statement=true,elseif_statement=true,else_statement=true,
  binary_expression=true,unary_expression=true,dot_index_expression=true,bracket_index_expression=true,
- parenthesized_expression=true,for_statement=true,for_generic_clause=true,empty_statement=true,
+ parenthesized_expression=true,for_statement=true,for_generic_clause=true,for_numeric_clause=true,empty_statement=true,
  ['true']=true,['false']=true,['nil']=true}
 local function lower(alignment,options,ti,probe)
  local supplied=options.ast_indexes and options.ast_indexes[ti]
@@ -120,10 +120,18 @@ local function lower(alignment,options,ti,probe)
   if n.kind=='if_statement' or n.kind=='elseif_statement' then checks[#checks+1]=child(index,n,'condition') end
   if n.kind=='for_statement' then
    local clause=child(index,n,'clause')
-   if not clause or clause.kind~='for_generic_clause' then fail('unsupported_loop') end
-   local list=child(index,clause,nil,'expression_list');local items=list and named(index,list) or {}
-   local iter=items[1];local name=iter and child(index,iter,'name')
-   if #items~=1 or not name or name.kind~='identifier' or name.value~='ipairs' or name.binding then fail('unsupported_loop') end
+   if clause and clause.kind=='for_numeric_clause' then
+    -- A counted loop is the same zero-or-more grammar as ipairs. Its bounds
+    -- are ordinary expressions under the literal and global rules above, and
+    -- the emitted iteration limit stops a step that never reaches the end.
+    local var=child(index,clause,'name')
+    if not var or var.kind~='identifier' or not child(index,clause,'start') or not child(index,clause,'end') then fail('unsupported_loop') end
+   else
+    if not clause or clause.kind~='for_generic_clause' then fail('unsupported_loop') end
+    local list=child(index,clause,nil,'expression_list');local items=list and named(index,list) or {}
+    local iter=items[1];local name=iter and child(index,iter,'name')
+    if #items~=1 or not name or name.kind~='identifier' or name.value~='ipairs' or name.binding then fail('unsupported_loop') end
+   end
    loops[n.id]=#loops+1
   end
   if n.kind=='function_call' then
@@ -303,6 +311,12 @@ local function lower(alignment,options,ti,probe)
    if n.kind=='for_generic_clause' then
     local source=deps(child(index,n,nil,'expression_list'))
     for _,v in ipairs(named(index,child(index,n,nil,'variable_list')))do dependencies[v.binding]=union(dependencies[v.binding] or {},source);transformed[v.binding]=true end
+   elseif n.kind=='for_numeric_clause' then
+    -- The counter carries whatever its bounds read, so an argument indexed by
+    -- it (roster.result[i]) is labelled as derived from the producer.
+    local source={}
+    for _,field in ipairs({'start','end','step'})do local e=child(index,n,field);if e then union(source,deps(e)) end end
+    local v=child(index,n,'name');dependencies[v.binding]=union(dependencies[v.binding] or {},source);transformed[v.binding]=true
    elseif n.kind=='assignment_statement' then
     local rhs=deps(child(index,n,nil,'expression_list'))
     local ancestor=nodes[n.parent]

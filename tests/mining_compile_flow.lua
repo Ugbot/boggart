@@ -90,6 +90,37 @@ for name,shape in pairs(observed)do
  if name=='none' then check(run.result.alert==0,'branch arm runs only when its condition holds') end
 end
 
+-- BRAIN-53: the same workflow written as a counted loop. The grammar is the
+-- same zero-or-more loop, so the same traces compile, and each roster size
+-- replays exactly the calls observed for it.
+local counted_source=flow_source:gsub("for _,person in ipairs%(roster.result%) do",
+ "for i=1,#roster.result do\n  local person=roster.result[i]")
+assert(counted_source~=flow_source)
+local ci=assert(ast.index(counted_source,'1'))
+local counted,cwhy=compile_traces(ci,{two,none,one})
+check(counted,'a counted loop over an effectful call compiles: '..tostring(cwhy and cwhy.code))
+check(counted.source:find('for i = 1 , # roster . result do',1,true),'the counted loop is lowered as written')
+check(counted.source:find('compiled_loop_limit',1,true),'and carries the iteration limit')
+local person_derived=false
+for _,b in ipairs(counted.manifest.bindings or {})do
+ if b.kind=='source_transformation' and b.producer==1 then person_derived=true end
+end
+check(person_derived,'the indexed roster entry is labelled as derived from the roster call')
+assert(workflow.register{id='compiled-flow-counted',version='1',source=counted.source,source_hash=counted.source_hash,capabilities=counted.manifest.capabilities})
+for name,shape in pairs(observed)do
+ made={}
+ local run=assert(workflow.start('compiled-flow-counted',{authority=authority,context={team=teams[name]}})):snapshot()
+ check(run.status=='succeeded','counted candidate runs the '..name..' path: '..tostring(run.error and run.error.code))
+ check(#made==#shape,'counted '..name..' path makes as many calls as observed')
+ for i,call in ipairs(shape)do check(made[i]==call[1],'counted '..name..' path call '..i..' is '..call[1]) end
+ if name=='two' then check(run.result.sent[2]=='logged:sent:Bo','each counted iteration reads its own entry') end
+end
+-- A literal bound is still a historical value: it must be a parameter, and a
+-- parameter inside a loop is a provider resolution the loop cannot repeat.
+local fixed=counted_source:gsub('#roster.result','5')
+local fixed_index=assert(ast.index(fixed,'1'))
+check(select(2,compile_traces(fixed_index,{two,none})).code=='unsafe_literal','a literal loop bound is refused')
+
 local function refused(result,err,code)
  check(result==nil and err and err.code==code,'refusal '..code..' got '..tostring(err and err.code))
 end
