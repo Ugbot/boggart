@@ -172,7 +172,23 @@ backends stubbed).
 
 ## Where it could plug in
 
-Candidates only; none is wired yet (the tier ladder, docs/jev-ladder.md, is the seam they will use). Each is a place boggart currently asks a chat
+Jev reaches boggart through the tier ladder ([jev-ladder.md](jev-ladder.md)).
+Every site is off until `/ladder on <id>`, and an off, unkeyed or unsure site
+behaves exactly as boggart did before.
+
+**Wired** (`lua/ladder_sites.lua`):
+
+| site | question | fall-through |
+|---|---|---|
+| `swarm.supervise` | `choice` {progressing, stuck, looping, done, needs_human} on a stalled agent's transcript tail | the watchdog's usual "stuck" nudge |
+| `coding.verify` | `choice` {code_bug, build_error, environment, flaky} on a red verification run | no failure class |
+| `tracker.classify` | `choice` kind + `score` priority for a task created without them | the tracker defaults |
+| `story.judge` | `score` 1..10 prose rubric | the caller's own model rating |
+
+The tool-choice sites (`tool.triage`, `tool.narrow`, `tool.force`,
+`tool.skip`) live in `lua/toolroute.lua`.
+
+**Candidates, not wired yet.** Each is a place boggart currently asks a chat
 model for a small decision and parses prose, or applies a heuristic where a
 calibrated probability would do better.
 
@@ -193,9 +209,6 @@ calibrated probability would do better.
 - **`lua/perm.lua` — tool-call guardrails.** A `noul` "is this bash command
   destructive / does it leave the workspace?" on the exact argv, gating the
   prompt rather than replacing it. The `llm_guardrails` cookbook is this.
-- **Swarm supervisor triage (`lua/supervisor.lua`).** Classify an agent's
-  last turn: `choice` {progressing, stuck, looping, done, needs-human} with
-  confidence, feeding the watchdog instead of turn-count heuristics.
 - **Reliability layer exit contract.** `noul` "did this turn actually finish
   the task it claims?" as an independent check on the agent's own exit
   report — the shape the 11/14 failure needed.
