@@ -308,7 +308,9 @@ local result_ok, err = xpcall(function()
   ck(gl and #gl.events > 0, "the all-threads log has events")
 
   -- ---- commit and push ------------------------------------------------------------
-  eq((http("POST", "/threads/" .. A.id .. "/commit", {})), 400, "commit without a message -> 400")
+  eq((http("POST", "/threads/" .. A.id .. "/commit", { message = 7 })), 400, "a message that is not a string -> 400")
+  -- no message at all is allowed (the model writes one, BMUX-193): still gated
+  eq((http("POST", "/threads/" .. A.id .. "/commit", {})), 428, "commit without a message still asks to confirm")
   s, b = http("POST", "/threads/" .. A.id .. "/commit", { message = "add hello" })
   eq(s, 428, "commit without confirm under smart mode -> 428")
   eq(type(b) == "table" and b.code, "confirm_required", "with code confirm_required")
