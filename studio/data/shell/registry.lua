@@ -189,6 +189,12 @@ M.tree = {
     { "Tracker: switch project\u{2026}", "tracker:pick-project" },
     { "Tracker: list / board",   "tracker:toggle-board" },
     M.SEP,
+    -- The book you are writing (core/storyview.lua over lua/story/view.lua).
+    { "Story",                   "story:open" },
+    { "Story: switch book\u{2026}",   "story:pick-book" },
+    { "Story: next view",        "story:next-view" },
+    { "Story: as of story time\u{2026}", "story:set-time" },
+    M.SEP,
     -- The control plane: boggart as a service you can talk to (src/lserve.c
     -- + lua/control.lua).
     { "Start control plane",   "service:start" },
