@@ -268,6 +268,9 @@ static void configure(lua_State *L, int argc, char **argv) {
      * AGENTS.md section and a .mcp.json (lua/portable.lua, BTEAM-71). Its
      * flags are the verb's. */
     else if (strcmp(argv[i], "export") == 0) { mode = "export"; consumed = ++i; i = argc; }
+    /* `boggart auth github` -- a GitHub token into the credential store,
+     * read from stdin (lua/githubauth.lua, BTEAM-55). Its flags are its own. */
+    else if (strcmp(argv[i], "auth") == 0) { mode = "authcli"; consumed = ++i; i = argc; }
     /* `boggart acp` -- an Agent Client Protocol agent on stdio (lua/acp.lua,
      * BTEAM-59). Its words are its own, like thread's. */
     else if (strcmp(argv[i], "acp") == 0) { mode = "acp"; consumed = ++i; i = argc; }

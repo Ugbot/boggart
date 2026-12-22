@@ -1760,7 +1760,7 @@ if bog.store.state and bog.store.state.first_run
    and bog.mode ~= "tracker" and bog.mode ~= "test" and bog.mode ~= "story" and bog.mode ~= "models" and bog.mode ~= "sessions" and bog.mode ~= "bmux"
    and bog.mode ~= "thread" and bog.mode ~= "mcp" and bog.mode ~= "connect" and bog.mode ~= "acp"
    and bog.mode ~= "servetokens" and bog.mode ~= "service" and bog.mode ~= "mcpconfig"
-   and bog.mode ~= "hooks" and bog.mode ~= "export" and bog.mode ~= "extension" then
+   and bog.mode ~= "hooks" and bog.mode ~= "export" and bog.mode ~= "authcli" and bog.mode ~= "extension" then
   io.stderr:write(bog.lifecycle.welcome(), "\n")
 end
 
@@ -1826,7 +1826,8 @@ local SCRIPTED_MCP = { tracker = true, story = true, models = true, config = tru
   extension = not (bog.extension_mode and bog.modes.get(bog.extension_mode).mcp) }
 if bog.mode ~= "eval" and bog.mode ~= "embedded" and bog.mode ~= "bmux" and bog.mode ~= "mcp"
    and bog.mode ~= "connect" and bog.mode ~= "servetokens" and bog.mode ~= "service"
-   and bog.mode ~= "hooks" and bog.mode ~= "mcpconfig" and bog.mode ~= "export" and bog.mode ~= "test" then
+   and bog.mode ~= "hooks" and bog.mode ~= "mcpconfig" and bog.mode ~= "export" and bog.mode ~= "authcli"
+   and bog.mode ~= "test" then
   if not SCRIPTED_MCP[bog.mode] then bog.try(bog.mcphost.load) end
   -- Best-effort: if a local LLM Station is installed, expose its deterministic
   -- code-intelligence tools over MCP. Dormant (a no-op) when it is not.
@@ -2160,6 +2161,15 @@ elseif bog.mode == "export" then
   -- in the formats other agents read. Exit 1 on an error, 2 on a usage error.
   local okc, out, code = pcall(function() return require("portable").main(boggart.args or {}) end)
   if not okc then out, code = "export: " .. tostring(out), 1 end
+  local w = (code or 0) == 0 and io.stdout or io.stderr
+  w:write(out or "", "\n")
+  w:flush()
+  os.exit(code or 0)
+elseif bog.mode == "authcli" then
+  -- `boggart auth github` (lua/githubauth.lua, BTEAM-55): the token from
+  -- stdin into the "github" key slot. Exit 1 on an error, 2 on a usage error.
+  local okc, out, code = pcall(function() return require("githubauth").cli(boggart.args or {}) end)
+  if not okc then out, code = "auth: " .. tostring(out), 1 end
   local w = (code or 0) == 0 and io.stdout or io.stderr
   w:write(out or "", "\n")
   w:flush()

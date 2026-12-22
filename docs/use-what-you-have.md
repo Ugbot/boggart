@@ -73,6 +73,24 @@ or the header line, so the value never enters Lua, the store, a listing or a
 log. A stored secret named in `command`, `args` or `url` is refused (it would
 show in `ps` or in a listing).
 
+### A GitHub token for boggart itself
+
+```
+printf '%s\n' "$TOKEN" | boggart auth github            # or run it and paste: input is hidden
+printf '%s\n' "$TOKEN" | boggart auth github --host ghe.example.com
+boggart auth github --status                            # github: token (user LOGIN) | gh fallback | none
+boggart auth github --logout
+```
+
+`boggart auth github` (lua/githubauth.lua) reads the token from stdin, never
+from the command line, checks it with `GET /user` and only then stores it,
+sealed, in the credential store's `github` slot; a 401 stores nothing. It
+binds the slot to the API it checked (`api.github.com`, or
+`https://HOST/api/v3` for Enterprise), so a request naming the slot gets the
+header attached in C for that host and no other. `boggart doctor` prints the
+login, or `gh fallback` when only the gh CLI is there. A secret for an MCP
+server's env stays `boggart mcp secret set`.
+
 ### Switching a server off for one project
 
 ```json

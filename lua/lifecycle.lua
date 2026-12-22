@@ -389,6 +389,13 @@ function M.doctor()
   if #others > 0 then
     kv("other keys", table.concat(others, ", ") .. "  (not in use here)")
   end
+  -- GitHub (BTEAM-55): the stored token's login, else what gh-driven work
+  -- falls back to. The login comes from the record `boggart auth github`
+  -- wrote; the token itself is never read.
+  do
+    local okg, gs = pcall(function() return require("githubauth").status() end)
+    kv("github", okg and gs or "unknown")
+  end
   local base = auth.base_url()
   local envbase = os.getenv("ANTHROPIC_BASE_URL")
   kv("endpoint", (bog.api and bog.api.endpoint() or (base or "https://api.anthropic.com/v1/messages"))
