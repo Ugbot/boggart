@@ -157,6 +157,12 @@ Every registered Lua suite gets:
 |  | `slow` for suites that take minutes (`testrun_exec_slow`, about two); in neither `quick` nor `gate` |
 | `ENVIRONMENT` | not `live`: `HOME=<build>/testhome/<name>` (unless the suite sets `HOME` itself) and `CLAUDE_CONFIG_DIR=` empty, so no suite reads the host's MCP servers or plugins |
 
+The build keeps `<build>/testhome/` between runs, so a suite's saved state (sessions, triggers, kv) is still there
+the next time it runs. A suite whose checks need an empty store is listed under `FRESH` in the
+`boggart_finish_lua_suites` call: a setup test, `<name>_fresh_home`, empties `<build>/testhome/<name>` before every
+run, and ctest pulls it in whenever the suite is selected (`-R <name>`, `-L quick`). `control` is one: the session its
+fired `narrow` trigger creates is still in the store on the next run, which expects zero sessions.
+
 ```sh
 ctest --test-dir build -L quick      # hermetic Lua suites
 ctest --test-dir build -L gate       # quick plus the slow ones

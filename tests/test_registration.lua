@@ -142,6 +142,23 @@ end
 ok(lua_suites > 200, "found the Lua suites in the listing", lua_suites)
 ok(#live >= 1, "at least one live probe is labelled live")
 
+-- BTEST-30: testhome/ outlives a run, so the session the control suite's
+-- fired trigger created was still there and its empty-store check failed. A FRESH suite's home
+-- is emptied by a setup fixture before every run.
+local ctl = tests.control or {}
+local req = ctl.FIXTURES_REQUIRED
+req = type(req) == "table" and req or { req }
+local has_fixture = false
+for _, f in ipairs(req) do if f == "control_home" then has_fixture = true end end
+ok(has_fixture, "control requires the control_home fixture", "FIXTURES_REQUIRED=" .. tostring(table.concat(req, ",")))
+local fh = tests.control_fresh_home or {}
+local fhs = type(fh.FIXTURES_SETUP) == "table" and fh.FIXTURES_SETUP or { fh.FIXTURES_SETUP }
+ok(fhs[1] == "control_home", "control_fresh_home sets up control_home", tostring(fhs[1]))
+local fcmd = table.concat(commands.control_fresh_home or {}, " ")
+local chome = effective_env("control", "HOME")
+ok(chome and fcmd:find("rm -rf", 1, true) and fcmd:find(norm(chome), 1, true),
+  "control_fresh_home empties the HOME control runs with", fcmd .. " / HOME=" .. tostring(chome))
+
 local function names(argv)
   local c, o = run(argv)
   local set = {}
@@ -168,19 +185,30 @@ cmake_minimum_required(VERSION 3.20)
 project(treg NONE)
 include("%s/cmake/TestRegistration.cmake")
 enable_testing()
-foreach(suite ok skip home)
+foreach(suite ok skip home fresh)
   add_test(NAME ${suite} COMMAND "%s" --eval tests/${suite}.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 endforeach()
 boggart_finish_lua_suites(TESTS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/tests
                           HELPERS ${CMAKE_CURRENT_SOURCE_DIR}/tests/HELPERS.txt
-                          HOMES ${CMAKE_CURRENT_BINARY_DIR}/homes)
+                          HOMES ${CMAKE_CURRENT_BINARY_DIR}/homes
+                          FRESH fresh)
 ]]):format(slash(src), slash(bin)))
 write(root .. "/tests/ok.lua", "return 0\n")
 write(root .. "/tests/home.lua", [[
 local h = (os.getenv("HOME") or ""):gsub("\\", "/")
 if not h:find("/homes/home$") then io.write("HOME=", h, "\n") return 1 end
 if (os.getenv("CLAUDE_CONFIG_DIR") or "") ~= "" then io.write("CLAUDE_CONFIG_DIR set\n") return 1 end
+return 0
+]])
+-- Leaves a marker in its HOME and fails if the last run's marker is still
+-- there: passes twice in a row only when FRESH empties the home in between.
+write(root .. "/tests/fresh.lua", [[
+local uv = require("uv")
+local h = os.getenv("HOME")
+uv.fs_mkdir(h, 448)
+if uv.fs_stat(h .. "/marker") then io.write("stale home: last run's marker\n") return 1 end
+local f = assert(io.open(h .. "/marker", "wb")); f:write("x"); f:close()
 return 0
 ]])
 write(root .. "/tests/skip.lua", "io.write('skip: not here\\n')\nreturn 77\n")
@@ -206,6 +234,10 @@ ok(c4 == 0, "ctest exits 0 when one suite skips and the rest pass", o4)
 ok(o4:match("skip [ .]*%*+Skipped") ~= nil, "exit 77 is reported Skipped", o4)
 ok(o4:match("ok [ .]*Passed") ~= nil, "exit 0 is reported Passed", o4)
 ok(o4:match("home [ .]*Passed") ~= nil, "with HOMES a suite runs with HOME=<HOMES>/<name>", o4)
+ok(o4:match("fresh [ .]*Passed") ~= nil, "a FRESH suite passes on its first run", o4)
+local c4b, o4b = run({ ctest, "--test-dir", root .. "/b", "-R", "^fresh$", "--output-on-failure" })
+ok(c4b == 0 and o4b:match("fresh_home [ .]*Passed") ~= nil and o4b:match("fresh [ .]*Passed") ~= nil,
+  "a FRESH suite passes again in the same build dir: -R pulls its home-emptying setup in", o4b)
 ok(not o4:match("skip [ .]*Passed") and not o4:match("skip [ .]*%*+Failed"), "the skip is neither Passed nor Failed", o4)
 
 local _, j5 = run({ ctest, "--test-dir", root .. "/b", "--show-only=json-v1" })

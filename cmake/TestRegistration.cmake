@@ -12,7 +12,8 @@
 #       counts as registered when this configure did not add it.
 #
 #   boggart_finish_lua_suites(TESTS_DIR <dir> [HELPERS <file>] [HOMES <dir>]
-#                             [LIVE <name>...] [GATE <name>...] [SLOW <name>...])
+#                             [LIVE <name>...] [GATE <name>...] [SLOW <name>...]
+#                             [FRESH <name>...])
 #       Call once, after every suite is added. For each <dir>/<name>.lua:
 #         - listed in HELPERS (one file name per line, '#' starts a comment):
 #           a helper, and it must not also be a registered test;
@@ -29,9 +30,16 @@
 #           sets only BOGGART_HOME reads the developer's ~/.claude.json and
 #           plugins, connects their MCP servers, and fails when one of them is
 #           slow (BMUX-124): a hermetic suite must not see the host's config;
+#         - FRESH (needs HOMES): <HOMES>/<name> is emptied before every run by a
+#           setup test, <name>_fresh_home (FIXTURES_SETUP <name>_home). The
+#           build keeps testhome/ between runs, so a suite whose assertions
+#           depend on an empty store sees whatever its last run saved: the
+#           session the control suite's fired 'narrow' trigger creates was
+#           still there next run, and '/sessions encodes zero rows' failed on
+#           the second run in one build dir (BTEST-30);
 #         - declared with boggart_declare_lua_suites: accepted;
 #         - otherwise: unregistered, and configure fails.
-#       A HELPERS, LIVE, GATE, SLOW or declared name with no file fails too, so the
+#       A HELPERS, LIVE, GATE, SLOW, FRESH or declared name with no file fails too, so the
 #       lists cannot rot.
 
 function(boggart_declare_lua_suites)
@@ -51,8 +59,18 @@ function(_boggart_isolate_home name home)
   set_property(TEST "${name}" APPEND PROPERTY ENVIRONMENT ${_add})
 endfunction()
 
+# ctest pulls a required fixture's setup test in on its own, so `ctest -R
+# <name>` and `ctest -L quick` both start from an empty home.
+function(_boggart_fresh_home name home labels)
+  add_test(NAME "${name}_fresh_home"
+    COMMAND "${CMAKE_COMMAND}" -E rm -rf "${home}")
+  set_tests_properties("${name}_fresh_home" PROPERTIES
+    FIXTURES_SETUP "${name}_home" LABELS "${labels}")
+  set_property(TEST "${name}" APPEND PROPERTY FIXTURES_REQUIRED "${name}_home")
+endfunction()
+
 function(boggart_finish_lua_suites)
-  cmake_parse_arguments(PARSE_ARGV 0 _bf "" "TESTS_DIR;HELPERS;HOMES" "LIVE;GATE;SLOW")
+  cmake_parse_arguments(PARSE_ARGV 0 _bf "" "TESTS_DIR;HELPERS;HOMES" "LIVE;GATE;SLOW;FRESH")
   if(NOT _bf_TESTS_DIR)
     message(FATAL_ERROR "boggart_finish_lua_suites: TESTS_DIR is required")
   endif()
@@ -80,7 +98,10 @@ function(boggart_finish_lua_suites)
       list(APPEND _problems "  ${_h}: listed in ${_bf_HELPERS} but there is no such file")
     endif()
   endforeach()
-  foreach(_kind LIVE GATE SLOW)
+  if(_bf_FRESH AND NOT _bf_HOMES)
+    list(APPEND _problems "  FRESH needs HOMES: there is no per-suite home to empty")
+  endif()
+  foreach(_kind LIVE GATE SLOW FRESH)
     foreach(_n IN LISTS _bf_${_kind})
       if(NOT EXISTS "${_dir}/${_n}.lua")
         list(APPEND _problems "  ${_n}: named ${_kind} but ${_n}.lua does not exist")
@@ -113,6 +134,9 @@ function(boggart_finish_lua_suites)
       set_tests_properties("${_name}" PROPERTIES SKIP_RETURN_CODE 77 LABELS "${_labels}")
       if(_bf_HOMES AND NOT _labels STREQUAL "live")
         _boggart_isolate_home("${_name}" "${_bf_HOMES}/${_name}")
+      endif()
+      if(_bf_HOMES AND _name IN_LIST _bf_FRESH)
+        _boggart_fresh_home("${_name}" "${_bf_HOMES}/${_name}" "${_labels}")
       endif()
     elseif(NOT _name IN_LIST _declared)
       list(APPEND _unregistered "${_file}")
