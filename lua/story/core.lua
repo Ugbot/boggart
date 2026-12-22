@@ -479,6 +479,10 @@ for noun, act in pairs(sk.DEFAULT) do DEFAULT[noun] = act end
 local scn = require("story.canon")
 for noun, acts in pairs(scn.ACTIONS) do M.ACTIONS[noun] = acts end
 for noun, act in pairs(scn.DEFAULT) do DEFAULT[noun] = act end
+-- named edit passes (deslop, tighten, voice) over a chapter or span (lua/story/passes.lua)
+local sps = require("story.passes")
+for noun, acts in pairs(sps.ACTIONS) do M.ACTIONS[noun] = acts end
+for noun, act in pairs(sps.DEFAULT) do DEFAULT[noun] = act end
 
 function M.call(a)
   a = a or {}
@@ -528,7 +532,7 @@ M.tool = {
       action = { type = "string", description = "verb within the noun (see description)" },
       book = { type = "string", description = "book project name or path (default: current project / cwd)" },
       n = { type = "integer", description = "chapter number" },
-      name = { type = "string", description = "character id or alias" },
+      name = { type = "string", description = "character id or alias; pass run: the pass (deslop|tighten|voice)" },
       query = { type = "string", description = "search words (all must appear)" },
       kind = { type = "string", description = "chapter|character|canon|outline|payoffs|other|all" },
       path = { type = "string", description = "a file (relative to the book root) for style check/render, or a dir for book init" },
@@ -566,7 +570,7 @@ M.tool = {
   run = function(a) a = a or {}; a._author = nil; return M.call(a) end,
 }
 M.tool.description = M.tool.description .. " " .. sw.DESCRIPTION .. " " .. sg.DESCRIPTION .. " " .. sk.DESCRIPTION
-  .. " " .. scn.DESCRIPTION
+  .. " " .. scn.DESCRIPTION .. " " .. sps.DESCRIPTION
 for k, v in pairs(sw.PROPS) do
   if not M.tool.input_schema.properties[k] then M.tool.input_schema.properties[k] = v end
 end
@@ -576,8 +580,11 @@ end
 for k, v in pairs(sk.PROPS) do
   if not M.tool.input_schema.properties[k] then M.tool.input_schema.properties[k] = v end
 end
+for k, v in pairs(sps.PROPS) do
+  if not M.tool.input_schema.properties[k] then M.tool.input_schema.properties[k] = v end
+end
 M.tool.input_schema.properties.noun.description = "book|asset|search|character|chapter|style|plan|draft|"
-  .. "entity|event|fact|knows|promise|exemption|proposal|lore|model|geo|check|kb|canon"
+  .. "entity|event|fact|knows|promise|exemption|proposal|lore|model|geo|check|kb|canon|pass"
 
 function M.register()
   if bog and bog.tools and bog.tools.register then bog.tools.register("story", M.tool) end

@@ -255,6 +255,17 @@ no model.
 4. **Edit passes** are named operations (de-slop, tighten, voice) that
    **flag rather than rewrite** by default. Any rewrite is measured against
    the baseline before it's offered.
+   Built: `story pass run name=deslop|tighten|voice n=|path=|text=
+   [span=a-b] [rewrite=true]` (`lua/story/passes.lua`, `tests/story_pass.lua`).
+   A pass reports its findings and fixes only what is mechanical: doubled
+   words, redundant forms such as "nodded his head", and the book's own
+   substitution rules. `rewrite=true` asks a model to rewrite the paragraphs
+   that still have findings. A rewrite is offered only when it has fewer
+   findings and its AI-normalization score stays under 0.75. The result is a
+   diff kept as a pending pass, and nothing reaches the manuscript until the
+   author runs `pass apply id=`. Apply refuses lines that changed since the
+   run and logs each changed line (pass, before, after, why) to
+   `.boggart/story/passes.jsonl`, which `pass log` shows.
 5. **Per-character dialogue sheets:** each has 2–3 real lines and a diction
    note. They're injected only for characters present, and later measured
    for distinctness.
