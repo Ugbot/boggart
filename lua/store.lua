@@ -1259,8 +1259,20 @@ function M.sess_assign(id, project)
   return (r.changes or 0) > 0
 end
 
+-- Image bytes are not kept in the sessions table (BMUX-299): a transcript is
+-- stored with references into the image store (lua/images.lua pack/unpack),
+-- so a session with screenshots does not grow by megabytes per turn.
+local function packed(messages)
+  local okp, out = pcall(function() return require("images").pack(messages) end)
+  return okp and out or messages
+end
+local function unpacked(messages)
+  local oku, out = pcall(function() return require("images").unpack(messages) end)
+  return oku and out or messages
+end
+
 function M.sess_save(id, title, model, messages)
-  local ok, encoded = pcall(json.encode, messages)
+  local ok, encoded = pcall(json.encode, packed(messages))
   if not ok then encoded = "[]" end
   local res = bog.db:run("UPDATE sessions SET title=?, model=?, updated=?, messages=? WHERE id=?",
     { title, model, now(), encoded, id })
@@ -1273,7 +1285,7 @@ function M.sess_load(id)
   local s = r[1]
   if not s then return nil end
   local ok, msgs = pcall(json.decode, s.messages or "[]")
-  s.messages = ok and msgs or {}
+  s.messages = ok and unpacked(msgs) or {}
   return s
 end
 
@@ -1550,7 +1562,7 @@ function M.thread_save(id, fields)
     end
   end
   if fields.messages ~= nil then
-    local ok, enc = pcall(json.encode, fields.messages)
+    local ok, enc = pcall(json.encode, packed(fields.messages))
     put("messages", ok and enc or "[]")
   end
   if fields.subscriptions ~= nil then put("subscriptions", json.encode(fields.subscriptions)) end
@@ -1579,7 +1591,7 @@ function M.thread_load(id)
     "SELECT id,title,model,parent_id,status,messages,subscriptions,spec FROM sessions WHERE id=?", { id })
   local t = r[1]
   if not t then return nil end
-  t.messages = decode_or(t.messages, {})
+  t.messages = unpacked(decode_or(t.messages, {}))
   t.subscriptions = decode_or(t.subscriptions, {})
   t.spec = decode_or(t.spec, nil)
   return t

@@ -20,8 +20,14 @@
 local M = {}
 
 M.FILES_MAX = 8                 -- attachments on one prompt
-M.FILE_MAX = 1024 * 1024        -- bytes in one attachment
-M.TOTAL_MAX = 4 * 1024 * 1024   -- bytes of attachments on one prompt
+M.FILE_MAX = 1024 * 1024        -- bytes in one attachment that is not an image
+-- An image may be as large as the wire takes one (lua/images.lua MAX, 5 MB),
+-- the cap Studio's composer and /image already use (BMUX-299): holding a
+-- screenshot to the text cap refused ordinary retina captures. The prompt
+-- total makes room for one such image; base64 of it still fits the serve's
+-- 8 MiB request body.
+M.IMAGE_MAX = 5 * 1024 * 1024
+M.TOTAL_MAX = 5 * 1024 * 1024   -- bytes of attachments on one prompt
 M.INLINE_MAX = 64 * 1024        -- bytes of one text file put into the prompt
 M.INLINE_TOTAL = 128 * 1024     -- bytes of text put into one prompt
 M.NAME_MAX = 80
@@ -69,9 +75,9 @@ function M.check(list)
     if type(a.content) == "string" and a.content_base64 == nil then
       data = a.content
     elseif type(a.content_base64) == "string" and a.content == nil then
-      -- refuse before decoding something far over the cap
-      if #a.content_base64 > (M.FILE_MAX * 4) // 3 + 8 then
-        return nil, 413, "too_large", "attachment " .. i .. " is over " .. M.FILE_MAX .. " bytes"
+      -- refuse before decoding something far over the larger (image) cap
+      if #a.content_base64 > (M.IMAGE_MAX * 4) // 3 + 8 then
+        return nil, 413, "too_large", "attachment " .. i .. " is over " .. M.IMAGE_MAX .. " bytes"
       end
       local why
       data, why = require("b64").decode(a.content_base64)
@@ -79,8 +85,10 @@ function M.check(list)
     else
       return nil, 400, "bad_request", "attachment " .. i .. " needs one of `content` (text) or `content_base64`"
     end
-    if #data > M.FILE_MAX then
-      return nil, 413, "too_large", "attachment " .. i .. " is over " .. M.FILE_MAX .. " bytes"
+    local cap = M.image_type(data) and M.IMAGE_MAX or M.FILE_MAX
+    if #data > cap then
+      return nil, 413, "too_large", "attachment " .. i .. " is over " .. cap .. " bytes"
+        .. (cap == M.FILE_MAX and " (an image may be up to " .. M.IMAGE_MAX .. ")" or "")
     end
     total = total + #data
     if total > M.TOTAL_MAX then

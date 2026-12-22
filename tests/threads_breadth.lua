@@ -140,10 +140,10 @@ local result_ok, err = xpcall(function()
     local r, st = A.check({ { name = "big.txt", content = string.rep("y", A.FILE_MAX + 1) } })
     assert(r == nil and st == 413, "one file over the cap")
     local list = {}
-    for i = 1, 5 do list[i] = { name = "f" .. i, content = string.rep("z", A.FILE_MAX) } end
+    for i = 1, 6 do list[i] = { name = "f" .. i, content = string.rep("z", A.FILE_MAX) } end
     r, st = A.check(list)
     assert(r == nil and st == 413, "the total over the cap")
-    r, st = A.check({ { name = "b.bin", content_base64 = string.rep("A", A.FILE_MAX * 2) } })
+    r, st = A.check({ { name = "b.bin", content_base64 = string.rep("A", A.IMAGE_MAX * 2) } })
     assert(r == nil and st == 413, "base64 over the cap is refused before decoding")
     assert(A.safe_name("../../x y.txt") == "x_y.txt" and A.safe_name("..") == "attachment"
       and A.safe_name(".hidden") == "hidden", "safe names")

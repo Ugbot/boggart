@@ -16,9 +16,23 @@
 --
 --   [image sha256=<64 hex> image/png 1234 bytes]
 --
--- which resolve()/resolve_result() turn into the image block. Only bytes this
--- process stored (read, an attachment, /image) are in the store, so a marker
--- in a prompt cannot pull in any other file.
+-- which resolve()/resolve_result() turn into the image block. Only bytes
+-- something stored (read, an attachment, /image) are in the store, so a
+-- marker cannot pull in any other file.
+--
+-- The store is shared by every session of this user, and a tool result can
+-- carry text from anywhere (a web page, a gh comment, bash output), so a
+-- marker alone is not enough: a sha seen in one thread must not open
+-- another thread's image. A marker resolves for a session only when that
+-- session produced it (BMUX-299): a put this process made moments ago that no
+-- session has claimed yet (read, an attachment and /image put the bytes just
+-- before their marker reaches the loop), or an image already in the
+-- session's own transcript.
+--
+-- A stored session keeps each image as a reference to the store, not its
+-- base64 (BMUX-299): pack() before the store writes a transcript, unpack()
+-- after it reads one. An image the store has since dropped comes back as a
+-- text line saying so.
 local M = {}
 
 M.MAX = 5 * 1024 * 1024   -- bytes in one image (the Anthropic API's limit)
@@ -30,6 +44,9 @@ M.MARKERS_MAX = 8         -- images resolved from one text
 -- nothing, as a marker naming bytes nobody stored does.
 M.STORE_MAX = 256 * 1024 * 1024
 M.TMP_STALE_S = 3600      -- a put's .tmp left by a crash goes after this long
+-- A put not claimed by a session within this long is no longer claimable: its
+-- marker went nowhere (a composer attachment that was never sent).
+M.FRESH_S = 600
 -- What one image costs in a request, for the context estimate (BMUX-299):
 -- Anthropic bills about width * height / 750 tokens after scaling the long
 -- edge down to 1568 px, and resizes anything that would cost more than
@@ -118,8 +135,32 @@ function M.gc(max, keep)
   return res
 end
 
--- put(bytes) -> sha, media_type | nil, code, why
-function M.put(data)
+-- puts not yet claimed by a session: sha -> {n = puts, t = last put}
+local fresh = {}
+-- sess -> {[sha] = true}: what each live session produced or holds
+local owned = setmetatable({}, { __mode = "k" })
+-- image block -> sha of its bytes, so pack and the transcript scan decode
+-- each block once
+local block_sha = setmetatable({}, { __mode = "k" })
+
+local function mark_fresh(sha)
+  local now = os.time()
+  for k, v in pairs(fresh) do if now - v.t > M.FRESH_S then fresh[k] = nil end end
+  local e = fresh[sha]
+  if e then e.n, e.t = e.n + 1, now else fresh[sha] = { n = 1, t = now } end
+end
+
+local function claim_fresh(sha)
+  local e = fresh[sha]
+  if not e or os.time() - e.t > M.FRESH_S then fresh[sha] = nil; return false end
+  e.n = e.n - 1
+  if e.n <= 0 then fresh[sha] = nil end
+  return true
+end
+
+-- store(bytes) -> sha, media_type | nil, code, why: the bytes in the store,
+-- with no claim to them (pack keeps a transcript's own images this way)
+local function store(data)
   if type(data) ~= "string" then return nil, "validation", "no image bytes" end
   if #data > M.MAX then return nil, "too_large", "image is over 5 MB (" .. #data .. " bytes)" end
   local mt = M.media_type(data)
@@ -143,6 +184,14 @@ function M.put(data)
   return sha, mt
 end
 
+-- put(bytes) -> sha, media_type | nil, code, why. The next marker naming the
+-- sha may be claimed by whichever session it reaches first.
+function M.put(data)
+  local sha, mt, why = store(data)
+  if sha then mark_fresh(sha) end
+  return sha, mt, why
+end
+
 -- get(sha) -> bytes, media_type | nil
 function M.get(sha)
   if type(sha) ~= "string" or not sha:match("^%x+$") or #sha ~= 64 then return nil end
@@ -156,11 +205,28 @@ function M.get(sha)
   return data, mt
 end
 
--- block(bytes, media_type) -> the Anthropic image block
-function M.block(data, mt)
-  return { type = "image", source = { type = "base64", media_type = mt or M.media_type(data),
+-- block(bytes, media_type, sha?) -> the Anthropic image block
+function M.block(data, mt, sha)
+  local b = { type = "image", source = { type = "base64", media_type = mt or M.media_type(data),
     data = require("b64").encode(data) } }
+  block_sha[b] = sha or sha256(data)
+  return b
 end
+
+-- sha_of(image block) -> sha256 of its bytes | nil, and the bytes when they
+-- had to be decoded
+local function sha_of(b)
+  local hit = block_sha[b]
+  if hit then return hit end
+  local src = type(b) == "table" and type(b.source) == "table" and b.source or {}
+  if src.type ~= "base64" or type(src.data) ~= "string" then return nil end
+  local okd, raw = pcall(require("b64").decode, src.data)
+  if not okd or not raw then return nil end
+  local sha = sha256(raw)
+  block_sha[b] = sha
+  return sha, raw
+end
+M.sha_of = sha_of
 
 -- size(bytes) -> width, height | nil, read from the header of a png, gif,
 -- webp or jpeg. Only the first bytes are needed (a jpeg's frame header may
@@ -250,30 +316,145 @@ function M.load_file(path)
   return M.marker(sha, mt_or_code, #data), mt_or_code, #data
 end
 
+-- in_transcript(sess, sha) -> whether an image with these bytes is already
+-- in the session's messages (a user message or a tool result)
+local function in_transcript(sess, sha)
+  local function scan(content)
+    if type(content) ~= "table" then return false end
+    for _, b in ipairs(content) do
+      if type(b) == "table" then
+        if b.type == "image" and sha_of(b) == sha then return true end
+        if b.type == "tool_result" and scan(b.content) then return true end
+      end
+    end
+    return false
+  end
+  for _, m in ipairs(type(sess) == "table" and type(sess.messages) == "table" and sess.messages or {}) do
+    if type(m) == "table" and scan(m.content) then return true end
+  end
+  return false
+end
+
+-- may(sess, sha) -> whether this session produced the image (see the top)
+local function may(sess, sha)
+  local mine = sess and owned[sess]
+  if mine and mine[sha] then return true end
+  -- the transcript first, so a session that already holds the image does not
+  -- use up a claim another session's marker is waiting for
+  local yes = (sess ~= nil and in_transcript(sess, sha)) or claim_fresh(sha)
+  if yes and sess then
+    if not mine then mine = {}; owned[sess] = mine end
+    mine[sha] = true
+  end
+  return yes
+end
+
 -- blocks named by markers in a text -> {image blocks}
-local function marked(text)
+local function marked(text, sess)
   local out = {}
   if type(text) ~= "string" or not text:find("[image sha256=", 1, true) then return out end
   local seen = {}
-  for sha in text:gmatch("%[image sha256=(%x+) [^%]\n]*%]") do
-    if not seen[sha] and #out < M.MARKERS_MAX then
+  for hex in text:gmatch("%[image sha256=(%x+) [^%]\n]*%]") do
+    local sha = hex:lower()
+    if not seen[sha] and #out < M.MARKERS_MAX and #sha == 64 then
       seen[sha] = true
-      local data, mt = M.get(sha)
-      if data then out[#out + 1] = M.block(data, mt) end
+      if sys.stat(M.dir() .. "/" .. sha) == "file" and may(sess, sha) then
+        local data, mt = M.get(sha)
+        if data then out[#out + 1] = M.block(data, mt, sha) end
+      end
     end
   end
   return out
 end
 
--- resolve(text) -> text unchanged, or {text block, image blocks...}
-function M.resolve(text)
-  local imgs = marked(text)
+-- resolve(text, sess?) -> text unchanged, or {text block, image blocks...}.
+-- Only images `sess` produced are resolved; with no session, only a put this
+-- process made that nothing has claimed.
+function M.resolve(text, sess)
+  local imgs = marked(text, sess)
   if #imgs == 0 then return text end
   local content = { { type = "text", text = text } }
   for _, b in ipairs(imgs) do content[#content + 1] = b end
   return content
 end
 M.resolve_result = M.resolve
+
+-- ---- stored sessions ----------------------------------------------------------
+
+local function map_content(content, fn)
+  local out, changed = {}, false
+  for i, b in ipairs(content) do
+    local nb = b
+    if type(b) == "table" and b.type == "image" then
+      nb = fn(b)
+    elseif type(b) == "table" and b.type == "tool_result" and type(b.content) == "table" then
+      local inner, ch = map_content(b.content, fn)
+      if ch then
+        nb = {}
+        for k, v in pairs(b) do nb[k] = v end
+        nb.content = inner
+      end
+    end
+    if nb ~= b then changed = true end
+    out[i] = nb
+  end
+  return out, changed
+end
+
+local function map_messages(messages, fn)
+  if type(messages) ~= "table" then return messages end
+  local out, any = {}, false
+  for i, m in ipairs(messages) do
+    out[i] = m
+    if type(m) == "table" and type(m.content) == "table" then
+      local c, ch = map_content(m.content, fn)
+      if ch then
+        local mm = {}
+        for k, v in pairs(m) do mm[k] = v end
+        mm.content = c
+        out[i] = mm
+        any = true
+      end
+    end
+  end
+  return any and out or messages
+end
+
+-- pack(messages) -> the messages to store: each base64 image becomes
+--   { type = "image", source = { type = "store", sha256, media_type, bytes } }
+-- with its bytes kept in the image store. The live messages are not touched
+-- (only what changes is copied). An image the store refuses keeps its bytes.
+function M.pack(messages)
+  return map_messages(messages, function(b)
+    local src = type(b.source) == "table" and b.source or {}
+    if src.type ~= "base64" or type(src.data) ~= "string" then return b end
+    local sha, raw = sha_of(b)
+    if not sha then return b end
+    if sys.stat(M.dir() .. "/" .. sha) ~= "file" then
+      if not raw then
+        local okd, r = pcall(require("b64").decode, src.data)
+        raw = okd and r or nil
+      end
+      if not raw or store(raw) ~= sha then return b end
+    end
+    return { type = "image", source = { type = "store", sha256 = sha, media_type = src.media_type,
+      bytes = (#src.data * 3) // 4 - (src.data:match("(=*)$") or ""):len() } }
+  end)
+end
+
+-- unpack(messages) -> the messages with each stored reference back as a
+-- base64 image block, or, when the store no longer has it, a text block
+-- naming what was there
+function M.unpack(messages)
+  return map_messages(messages, function(b)
+    local src = type(b.source) == "table" and b.source or {}
+    if src.type ~= "store" then return b end
+    local data, mt = M.get(src.sha256)
+    if data then return M.block(data, mt, tostring(src.sha256):lower()) end
+    return { type = "text", text = string.format("[image sha256=%s %s %s bytes: no longer in the image store]",
+      tostring(src.sha256), tostring(src.media_type or "image"), tostring(src.bytes or "?")) }
+  end)
+end
 
 -- ---- the wire boundary --------------------------------------------------------
 

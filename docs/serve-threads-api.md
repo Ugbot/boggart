@@ -555,7 +555,8 @@ name is reduced to a safe basename and prefixed with a stamp. The model gets
 every file's path, the content of a text file inline (up to 64 KiB each, 128
 KiB per prompt; the rest is read from the path), and an image (png, jpeg, gif,
 webp) as an image block on the user message (BBENCH-29). At most 8 files, 1 MiB
-each, 4 MiB per prompt (413 beyond). The 202 reply lists `attachments: [{name,
+each (an image up to 5 MB, the most one image may be on the wire), 5 MiB per
+prompt (413 beyond). The 202 reply lists `attachments: [{name,
 path, bytes, kind}]`, and `thread:attachments` is recorded on the thread.
 Archiving or removing the thread deletes its attachments directory (the
 transcript keeps the text the model saw); the PATCH and DELETE replies say how

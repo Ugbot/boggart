@@ -2960,7 +2960,7 @@ local function append_user(sess, text)
   text = util.to_valid_utf8(text)
   -- a prompt naming a stored image (an attachment, /image) carries it as an
   -- image block (BBENCH-29)
-  local content = images.resolve(text)
+  local content = images.resolve(text, sess)
   if type(content) == "table" then
     local last = sess.messages[#sess.messages]
     if last and last.role == "user" then
@@ -3050,7 +3050,7 @@ local function run_tool_round(sess, msg, idx, run_tool, on_tool, checkpoint, tct
       content = util.to_valid_utf8(content)
       -- an image a tool returned (read of a png: lua/images.lua) becomes an
       -- image block next to the text (BBENCH-29)
-      local resolved = images.resolve_result(content)
+      local resolved = images.resolve_result(content, sess)
       if events.any("tool:refused")
           and content:find("^Tool error: %[permission_error%]") then
         events.emit("tool:refused", { session = sess.id, name = b.name, reason = content })

@@ -1976,6 +1976,9 @@ list(APPEND BOGGART_LUA_SUITES threads_search)
 # an image block; a provider without images gets a placeholder; over 5 MB refused
 list(APPEND BOGGART_LUA_SUITES wire_images)
 list(APPEND BOGGART_LUA_SUITES images_store)
+# BMUX-299: a marker resolves only for the session that produced it; stored
+# sessions keep image references, not base64; image attachments up to 5 MB
+list(APPEND BOGGART_LUA_SUITES images_sessions)
 # BSTUD-99: LaTeX maths rendered as Unicode for the chat transcript
 list(APPEND BOGGART_LUA_SUITES texmath)
 # BMUX-214: triggers target a thread, a new thread per firing, or a thread-less session
