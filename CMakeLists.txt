@@ -1679,6 +1679,9 @@ list(APPEND BOGGART_LUA_SUITES moot)
 # access: teams and visible-iff-teams-intersect at load, offer and dispatch
 # (BTEAM-70)
 list(APPEND BOGGART_LUA_SUITES access)
+# team_secrets: a team secret reaches a member's MCP server and nobody
+# else's; sealed at rest, never in Lua (BTEAM-75)
+list(APPEND BOGGART_LUA_SUITES team_secrets)
 list(APPEND BOGGART_LUA_SUITES prompt)
 list(APPEND BOGGART_LUA_SUITES tools)
 list(APPEND BOGGART_LUA_SUITES toolprofile)

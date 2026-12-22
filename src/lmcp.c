@@ -1597,8 +1597,14 @@ static int env_key_eq(const char *entry, const char *key, size_t klen) {
  * already expanded environment variables, lua/mcpconfig.lua). Returns a
  * malloc'd string, or NULL on allocation failure. */
 int boggart_auth_secret(const char *name, char *out, size_t n);
+int boggart_auth_team_secret(const char *name, const char *member_teams, char *out, size_t n);
 #define SECRET_MAX 4096
-static char *expand_secrets(const char *s) {
+/* `teams` is the comma-separated team list of the principal starting the
+ * server (spec.principal_teams, set by lua/mcphost.lua). A name that is not
+ * this user's own secret may be a team secret (BTEAM-75): it is filled in
+ * when the teams meet, and with nothing when they do not, so a non-member's
+ * server starts without the token rather than with a reference to it. */
+static char *expand_secrets(const char *s, const char *teams) {
   size_t cap = strlen(s) + 1, len = 0;
   char *out = malloc(cap);
   if (!out) return NULL;
@@ -1614,6 +1620,9 @@ static char *expand_secrets(const char *s) {
       if (end && nl > 0 && nl < sizeof(name)) {
         memcpy(name, p + 2, nl); name[nl] = 0;
         if (boggart_auth_secret(name, buf, sizeof(buf))) { val = buf; skip = nl + 3; }
+        else if (boggart_auth_team_secret(name, teams, buf, sizeof(buf)) >= 0) {
+          val = buf; skip = nl + 3;
+        }
       }
     }
     const char *chunk = val ? val : p;
@@ -1634,7 +1643,19 @@ static char *expand_secrets(const char *s) {
 
 /* spec.env overrides on top of the inherited environment (uv_spawn replaces the
  * whole block, so the inherited part has to be materialised). NULL = inherit. */
+/* spec.principal_teams, copied: the Lua string must not be held across the
+ * stack changes below. "" when unset. */
+static void spec_teams(lua_State *L, int spec_idx, char *out, size_t n) {
+  out[0] = '\0';
+  lua_getfield(L, spec_idx, "principal_teams");
+  const char *t = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : NULL;
+  if (t && strlen(t) < n) snprintf(out, n, "%s", t);
+  lua_pop(L, 1);
+}
+
 static char **build_env(lua_State *L, int spec_idx) {
+  char teams[512];
+  spec_teams(L, spec_idx, teams, sizeof(teams));
   lua_getfield(L, spec_idx, "env");
   if (!lua_istable(L, -1)) { lua_pop(L, 1); return NULL; }
 
@@ -1669,7 +1690,7 @@ static char **build_env(lua_State *L, int spec_idx) {
   while (lua_next(L, -2)) {
     if (lua_type(L, -2) == LUA_TSTRING && lua_isstring(L, -1)) {
       const char *k = lua_tostring(L, -2);
-      char *v = expand_secrets(lua_tostring(L, -1));
+      char *v = expand_secrets(lua_tostring(L, -1), teams);
       char *entry = v ? join_env(k, v) : NULL;
       if (v) { memset(v, 0, strlen(v)); free(v); }
       if (entry) {
@@ -1787,13 +1808,15 @@ static int connect_http(mcpconn *c, lua_State *L, int spec_idx, const char **err
   c->url = strdup(url);
   lua_pop(L, 1);
 
+  char teams[512];
+  spec_teams(L, spec_idx, teams, sizeof(teams));
   lua_getfield(L, spec_idx, "headers");
   if (lua_istable(L, -1)) {
     int n = (int)luaL_len(L, -1);
     for (int i = 1; i <= n; i++) {
       lua_geti(L, -1, i);
       const char *hs = lua_tostring(L, -1);
-      char *ex = hs ? expand_secrets(hs) : NULL;
+      char *ex = hs ? expand_secrets(hs, teams) : NULL;
       /* a header line never carries a line break: a secret holding one would
        * otherwise smuggle a second header */
       if (ex && !strpbrk(ex, "\r\n")) c->user_headers = curl_slist_append(c->user_headers, ex);

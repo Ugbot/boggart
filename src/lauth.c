@@ -130,6 +130,19 @@ static struct { char name[AUTH_NAME_MAX]; char value[AUTH_MAX]; }
 static struct { char name[AUTH_SECRET_NAME_MAX]; char value[AUTH_MAX]; }
   g_secrets[AUTH_MAX_SECRETS];
 
+/* Team secrets (BTEAM-75): a named secret that belongs to teams rather than
+ * to this machine's user. It is sealed like any other value, with its team
+ * list inside the sealed text ("ops,eng|value"), so widening the teams means
+ * opening it with the master key: editing the file by hand fails to
+ * authenticate and locks the store. It is handed out only to a caller that
+ * names teams meeting its own (src/lmcp.c, for the principal that starts an
+ * MCP server), and only in C: Lua can set, clear and list names and teams,
+ * never read a value. */
+#define AUTH_MAX_TSECRETS 64
+#define AUTH_TEAMS_MAX 512
+static struct { char name[AUTH_SECRET_NAME_MAX]; char teams[AUTH_TEAMS_MAX]; char value[AUTH_MAX]; }
+  g_tsecrets[AUTH_MAX_TSECRETS];
+
 static int secret_name_ok(const char *n) {
   if (!n || !*n) return 0;
   size_t len = strlen(n);
@@ -155,6 +168,59 @@ static char *secret_slot(const char *name, int create) {
     }
   }
   return NULL;
+}
+
+static int tsecret_index(const char *name, int create) {
+  for (int i = 0; i < AUTH_MAX_TSECRETS; i++) {
+    if (g_tsecrets[i].name[0] && strcmp(g_tsecrets[i].name, name) == 0) return i;
+  }
+  if (!create) return -1;
+  for (int i = 0; i < AUTH_MAX_TSECRETS; i++) {
+    if (g_tsecrets[i].name[0] == '\0') {
+      snprintf(g_tsecrets[i].name, AUTH_SECRET_NAME_MAX, "%s", name);
+      return i;
+    }
+  }
+  return -1;
+}
+
+/* One team name, as lua/access.lua's valid_team: [A-Za-z0-9][A-Za-z0-9_.-]*,
+ * at most 64. */
+static int team_name_ok(const char *t, size_t n) {
+  if (n == 0 || n > 64) return 0;
+  for (size_t i = 0; i < n; i++) {
+    char c = t[i];
+    int alnum = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+    if (!alnum && (i == 0 || (c != '_' && c != '.' && c != '-'))) return 0;
+  }
+  return 1;
+}
+
+/* Is every comma-separated entry of csv a team name, with at least one? */
+static int teams_ok(const char *csv) {
+  if (!csv || !*csv || strlen(csv) >= AUTH_TEAMS_MAX) return 0;
+  const char *p = csv;
+  for (;;) {
+    size_t n = strcspn(p, ",");
+    if (!team_name_ok(p, n)) return 0;
+    if (!p[n]) return 1;
+    p += n + 1;
+  }
+}
+
+/* Do two comma-separated team lists share a name? */
+static int teams_meet(const char *a, const char *b) {
+  if (!a || !b || !*a || !*b) return 0;
+  for (const char *p = a; *p; ) {
+    size_t n = strcspn(p, ",");
+    for (const char *q = b; *q; ) {
+      size_t m = strcspn(q, ",");
+      if (n == m && n > 0 && strncmp(p, q, n) == 0) return 1;
+      q += m; if (*q) q++;
+    }
+    p += n; if (*p) p++;
+  }
+  return 0;
 }
 
 /* The provider a URL belongs to: the registrable part of the host, lowercased.
@@ -236,6 +302,7 @@ static int64_t g_file_size = -1;
 static void auth_reset(void) {
   memset(g_keys, 0, sizeof(g_keys));
   memset(g_secrets, 0, sizeof(g_secrets));
+  memset(g_tsecrets, 0, sizeof(g_tsecrets));
   g_base_url[0] = g_model[0] = g_wire[0] = '\0';
 }
 
@@ -311,7 +378,7 @@ static char g_save_err[512];         /* why the last auth_save refused, for Lua 
 
 static int is_secret_record(const char *k) {
   return strcmp(k, "api_key") == 0 || (strncmp(k, "key.", 4) == 0 && k[4])
-      || strncmp(k, "secret.", 7) == 0;
+      || strncmp(k, "secret.", 7) == 0 || strncmp(k, "tsecret.", 8) == 0;
 }
 
 static void set_field(const char *k, const char *v) {
@@ -325,6 +392,21 @@ static void set_field(const char *k, const char *v) {
   else if (strncmp(k, "secret.", 7) == 0 && secret_name_ok(k + 7)) {
     char *slot = secret_slot(k + 7, 1);
     if (slot) snprintf(slot, AUTH_MAX, "%s", v);
+  }
+  else if (strncmp(k, "tsecret.", 8) == 0 && secret_name_ok(k + 8)) {
+    /* "teams|value"; a record whose team list is not one is dropped rather
+     * than handed to anyone */
+    const char *bar = strchr(v, '|');
+    size_t tn = bar ? (size_t)(bar - v) : 0;
+    if (bar && tn > 0 && tn < AUTH_TEAMS_MAX && bar[1]) {
+      char teams[AUTH_TEAMS_MAX];
+      memcpy(teams, v, tn); teams[tn] = '\0';
+      int i = teams_ok(teams) ? tsecret_index(k + 8, 1) : -1;
+      if (i >= 0) {
+        snprintf(g_tsecrets[i].teams, AUTH_TEAMS_MAX, "%s", teams);
+        snprintf(g_tsecrets[i].value, AUTH_MAX, "%s", bar + 1);
+      }
+    }
   }
   else if (strcmp(k, "base_url") == 0) snprintf(g_base_url, AUTH_MAX, "%s", v);
   else if (strcmp(k, "model") == 0) snprintf(g_model, AUTH_MAX, "%s", v);
@@ -340,9 +422,11 @@ static void wipe_secrets(void) {
 #if defined(AUTH_CRYPTO)
   mbedtls_platform_zeroize(g_keys, sizeof(g_keys));
   mbedtls_platform_zeroize(g_secrets, sizeof(g_secrets));
+  mbedtls_platform_zeroize(g_tsecrets, sizeof(g_tsecrets));
 #else
   memset(g_keys, 0, sizeof(g_keys));
   memset(g_secrets, 0, sizeof(g_secrets));
+  memset(g_tsecrets, 0, sizeof(g_tsecrets));
 #endif
 }
 
@@ -772,6 +856,29 @@ static int auth_save(void) {
       fprintf(f, "%s=%s\n", rec, value);
     }
   }
+  /* Team secrets: the team list is sealed with the value, so it is
+   * authenticated with it. */
+  {
+    static char joined[AUTH_MAX];
+    for (int i = 0; i < AUTH_MAX_TSECRETS; i++) {
+      if (!g_tsecrets[i].name[0] || !g_tsecrets[i].value[0]) continue;
+      snprintf(rec, sizeof(rec), "tsecret.%s", g_tsecrets[i].name);
+      snprintf(joined, sizeof(joined), "%s|%s", g_tsecrets[i].teams, g_tsecrets[i].value);
+#if defined(AUTH_CRYPTO)
+      if (sealed) {
+        if (seal(key, rec, joined, sbuf, sizeof(sbuf)) != 0) bad = 1;
+        else fprintf(f, "%s=%s\n", rec, sbuf);
+        continue;
+      }
+#endif
+      fprintf(f, "%s=%s\n", rec, joined);
+    }
+#if defined(AUTH_CRYPTO)
+    mbedtls_platform_zeroize(joined, sizeof(joined));
+#else
+    memset(joined, 0, sizeof(joined));
+#endif
+  }
 #if defined(AUTH_CRYPTO)
   if (sealed) mbedtls_platform_zeroize(key, sizeof(key));
   mbedtls_platform_zeroize(sbuf, sizeof(sbuf));
@@ -803,6 +910,7 @@ static int auth_save(void) {
   int n = 0;
   for (int i = 0; i < AUTH_MAX_PROVIDERS; i++) if (g_keys[i].name[0] && g_keys[i].value[0]) n++;
   for (int i = 0; i < AUTH_MAX_SECRETS; i++) if (g_secrets[i].name[0] && g_secrets[i].value[0]) n++;
+  for (int i = 0; i < AUTH_MAX_TSECRETS; i++) if (g_tsecrets[i].name[0] && g_tsecrets[i].value[0]) n++;
 #if defined(AUTH_CRYPTO)
   g_sealed_records = sealed ? n : 0;
   g_plain_records = sealed ? 0 : n;
@@ -1344,6 +1452,111 @@ static int l_secret_names(lua_State *L) {
   return 1;
 }
 
+/* ---- team secrets (BTEAM-75) ---------------------------------------------- */
+
+/* For src/lmcp.c: the value of team secret `name` for a caller in
+ * `member_teams` (comma-separated). -> 1 and the value in out when the teams
+ * meet; 0 with out "" when they do not (a non-member gets nothing, not an
+ * error that says what it missed); -1 when there is no such team secret. */
+int boggart_auth_team_secret(const char *name, const char *member_teams, char *out, size_t n) {
+  if (n) out[0] = '\0';
+  if (!secret_name_ok(name) || n == 0) return -1;
+  int rc = -1;
+  AUTH_LOCK();
+  auth_load();
+  int i = tsecret_index(name, 0);
+  if (i >= 0 && g_tsecrets[i].value[0]) {
+    rc = 0;
+    if (teams_meet(g_tsecrets[i].teams, member_teams) && strlen(g_tsecrets[i].value) < n) {
+      snprintf(out, n, "%s", g_tsecrets[i].value);
+      rc = 1;
+    }
+  }
+  AUTH_UNLOCK();
+  return rc;
+}
+
+/* auth.set_team_secret(name, teams, value) -> true | nil, err. teams is a
+ * comma-separated list of team names; an empty value clears the secret. */
+static int l_set_team_secret(lua_State *L) {
+  const char *name = luaL_checkstring(L, 1);
+  const char *teams = luaL_checkstring(L, 2);
+  size_t vlen = 0;
+  const char *v = luaL_checklstring(L, 3, &vlen);
+  const char *why = NULL;
+  if (!secret_name_ok(name)) why = "a secret name is [A-Za-z_][A-Za-z0-9_]* (at most 63 characters)";
+  else if (vlen > 0 && !teams_ok(teams)) why = "teams must be a comma-separated list of team names";
+  else if (vlen + strlen(teams) + 2 >= AUTH_MAX || strlen(v) != vlen || strpbrk(v, "\r\n"))
+    why = "a team secret value is one line that fits the store with its team list";
+  if (why) { lua_pushnil(L); lua_pushstring(L, why); return 2; }
+  char err[sizeof(g_save_err) + 64];
+  err[0] = '\0';
+  int full = 0, rc = 0;
+  AUTH_LOCK();
+  g_loaded = 0;
+  auth_load();
+  if (vlen == 0) {
+    int i = tsecret_index(name, 0);
+    if (i >= 0) memset(&g_tsecrets[i], 0, sizeof(g_tsecrets[i]));
+  } else {
+    int i = tsecret_index(name, 1);
+    if (i < 0) full = 1;
+    else {
+      snprintf(g_tsecrets[i].teams, AUTH_TEAMS_MAX, "%s", teams);
+      snprintf(g_tsecrets[i].value, AUTH_MAX, "%s", v);
+    }
+  }
+  if (full) { snprintf(err, sizeof(err), "no free team secret slot"); rc = -1; }
+  else if (auth_save() != 0) { snprintf(err, sizeof(err), "%s", g_save_err); rc = -1; }
+  AUTH_UNLOCK();
+  if (rc != 0) { lua_pushnil(L); lua_pushstring(L, err); return 2; }
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
+/* auth.team_secrets() -> { { name =, teams = "a,b" }, ... }; never a value. */
+static int l_team_secrets(lua_State *L) {
+  /* Copied out under the lock and pushed after it: a Lua allocation error
+   * must not longjmp past the unlock. */
+  char names[AUTH_MAX_TSECRETS][AUTH_SECRET_NAME_MAX];
+  char teams[AUTH_MAX_TSECRETS][AUTH_TEAMS_MAX];
+  int n = 0;
+  AUTH_LOCK();
+  auth_load();
+  for (int i = 0; i < AUTH_MAX_TSECRETS; i++) {
+    if (g_tsecrets[i].name[0] && g_tsecrets[i].value[0]) {
+      snprintf(names[n], AUTH_SECRET_NAME_MAX, "%s", g_tsecrets[i].name);
+      snprintf(teams[n], AUTH_TEAMS_MAX, "%s", g_tsecrets[i].teams);
+      n++;
+    }
+  }
+  AUTH_UNLOCK();
+  lua_createtable(L, n, 0);
+  for (int i = 0; i < n; i++) {
+    lua_createtable(L, 0, 2);
+    lua_pushstring(L, names[i]); lua_setfield(L, -2, "name");
+    lua_pushstring(L, teams[i]); lua_setfield(L, -2, "teams");
+    lua_rawseti(L, -2, i + 1);
+  }
+  return 1;
+}
+
+/* auth.has_team_secret(name) -> bool: does the store hold one, whoever may
+ * use it. */
+static int l_has_team_secret(lua_State *L) {
+  const char *name = luaL_checkstring(L, 1);
+  int has = 0;
+  if (secret_name_ok(name)) {
+    AUTH_LOCK();
+    auth_load();
+    int i = tsecret_index(name, 0);
+    has = i >= 0 && g_tsecrets[i].value[0];
+    AUTH_UNLOCK();
+  }
+  lua_pushboolean(L, has);
+  return 1;
+}
+
 /* ---- the sealed store, from Lua (BBONE-148) -------------------------------- */
 
 /* auth.storage() -> { format, crypto, keystore, key, locked, reason,
@@ -1449,6 +1662,9 @@ static const luaL_Reg auth_lib[] = {
   {"set_secret", l_set_secret},
   {"has_secret", l_has_secret},
   {"secret_names", l_secret_names},
+  {"set_team_secret", l_set_team_secret},
+  {"team_secrets", l_team_secrets},
+  {"has_team_secret", l_has_team_secret},
   {"set", l_set},
   {"clear", l_clear},
   {"has_key", l_has_key},

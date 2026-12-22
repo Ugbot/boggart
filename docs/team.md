@@ -99,6 +99,32 @@ It is checked where an artifact becomes usable, not only where it is listed:
 
 A membership change applies at the next check; nothing has to restart.
 
+### Team secrets
+
+A team secret is a token that belongs to teams rather than to one person:
+the team's key for a service its MCP servers call (`lua/teamsecrets.lua`,
+`src/lauth.c`; test `tests/team_secrets.lua`).
+
+```sh
+echo "$TOKEN" | boggart mcp secret set OPS_TOKEN --team ops
+boggart mcp secret list                    # names and teams, never values
+boggart mcp secret rm OPS_TOKEN --team
+```
+
+A server's `env` or `headers` use it as `${OPS_TOKEN}`, the same as a
+personal secret. When a server starts, the teams of the principal starting it
+are checked against the secret's. A member's server gets the value. A
+non-member's server gets an empty string, not the value and not the
+reference. A personal secret of the same name wins for whoever has one.
+
+The value is sealed in the credential store, with its team list inside the
+seal, so the teams cannot be widened by editing the file. It goes from the
+store to the child's environment or the header line in C. It never enters
+Lua, the transcript, the store's tables or a file in the repository.
+
+Not built yet: carrying team secrets to another machine on sync. Each
+machine's store holds the team secrets set on it.
+
 ## Handoffs
 
 A handoff passes a piece of work to another principal, or to anyone

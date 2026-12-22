@@ -21,8 +21,12 @@ usage: boggart mcp <command> [args]
   deny NAME [--repo PATH] never connect it for this root
   secret set NAME         store a secret, read as one line from stdin; a
                           server's env or headers use it as ${NAME}
-  secret rm NAME          remove it
-  secret list             the stored names (never values)
+  secret set NAME --team T[,T]
+                          a team secret: filled in only for a server started
+                          by a member of one of the teams
+  secret rm NAME [--team] remove it (--team: the team secret)
+  secret list             the stored names (never values); team secrets
+                          with their teams
   auth NAME [--device] [--client-id ID] [--scope S] [--repo PATH]
                           sign in to an http server that needs OAuth: a
                           browser and a loopback redirect, or with --device a
@@ -49,6 +53,12 @@ local function parse(args)
     elseif a == "--logout" then o.logout = true
     elseif a == "--client-id" then i = i + 1; o.client_id = args[i]
     elseif a == "--scope" then i = i + 1; o.scope = args[i]
+    elseif a == "--team" then
+      -- `--team T` names the teams; a bare `--team` (on removal) only says
+      -- which kind of secret
+      if args[i + 1] and not args[i + 1]:match("^%-") and #pos >= 3 then
+        i = i + 1; o.team = args[i]
+      else o.team = true end
     elseif a == "-h" or a == "--help" then o.help = true
     else pos[#pos + 1] = a end
     i = i + 1
@@ -109,21 +119,38 @@ local function decide(o, name, decision)
     tostring(root_for(o))), 0
 end
 
-local function secret(pos)
+local function secret(o, pos)
   local verb, name = pos[2], pos[3]
   local a = rawget(_G, "auth")
   if not (a and a.set_secret) then return "the credential store is not available", 1 end
+  local TS = require("teamsecrets")
   if verb == "list" then
-    local names = a.secret_names()
-    if #names == 0 then return "(no secrets stored)", 0 end
-    return table.concat(names, "\n"), 0
+    local lines = {}
+    for _, n in ipairs(a.secret_names()) do lines[#lines + 1] = n end
+    for _, r in ipairs(TS.list()) do
+      lines[#lines + 1] = r.name .. "   (team: " .. table.concat(r.teams, ", ") .. ")"
+    end
+    if #lines == 0 then return "(no secrets stored)", 0 end
+    return table.concat(lines, "\n"), 0
   elseif verb == "set" and name then
+    if o.team == true then return "secret set NAME --team T[,T] names the teams", 2 end
     local v = io.stdin:read("l")
     if not v or v == "" then return "secret set reads the value as one line from stdin", 2 end
+    if o.team then
+      local ok, err = TS.set(name, o.team, v)
+      if not ok then return tostring(err), 1 end
+      return "stored team secret " .. name .. " for " .. o.team
+        .. " (a member's server gets it as ${" .. name .. "})", 0
+    end
     local ok, err = a.set_secret(name, v)
     if not ok then return tostring(err), 1 end
     return "stored secret " .. name .. " (use it as ${" .. name .. "} in a server's env or headers)", 0
   elseif (verb == "rm" or verb == "clear" or verb == "unset") and name then
+    if o.team then
+      local ok, err = TS.remove(name)
+      if not ok then return tostring(err), 1 end
+      return "removed team secret " .. name, 0
+    end
     local ok, err = a.set_secret(name, "")
     if not ok then return tostring(err), 1 end
     return "removed secret " .. name, 0
@@ -171,7 +198,7 @@ function M.main(args)
   if cmd == "servers" then return servers(o)
   elseif cmd == "approve" then return decide(o, pos[2], "approve")
   elseif cmd == "deny" then return decide(o, pos[2], "deny")
-  elseif cmd == "secret" then return secret(pos)
+  elseif cmd == "secret" then return secret(o, pos)
   elseif cmd == "auth" then return oauth(o, pos[2]) end
   return M.USAGE, 2
 end

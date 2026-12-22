@@ -239,11 +239,15 @@ end
 M.cwd = cwd
 
 -- ---- translation ------------------------------------------------------------------
+-- A personal secret or a team secret (lua/teamsecrets.lua): either stays a
+-- ${NAME} reference for src/lmcp.c, which decides at start whether a team
+-- secret is filled in for the principal starting the server.
 local function has_secret(name)
   local a = rawget(_G, "auth")
   if not (a and a.has_secret) then return false end
   local ok, v = pcall(a.has_secret, name)
-  return ok and v == true
+  if ok and v == true then return true end
+  return require("teamsecrets").exists(name)
 end
 
 -- Expand ${VAR}, ${VAR:-default} in one string. `where` says whether a stored

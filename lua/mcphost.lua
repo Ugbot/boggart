@@ -124,6 +124,9 @@ function M.add(spec)
   for k, v in pairs(spec) do cspec[k] = v end
   cspec.client_caps = M.client_caps(spec)
   cspec.sandbox = nil
+  -- Who is starting the server decides which team secrets its ${NAME}s may
+  -- name (lua/teamsecrets.lua); computed here, never taken from the spec.
+  cspec.principal_teams = require("teamsecrets").spawn_teams()
   -- An MCP stdio server is a program like any the model runs, started once
   -- and kept: it is jailed by rewriting its argv to `boggart jail ... --`,
   -- so the policy binds it and its children and not this process.

@@ -24,6 +24,9 @@
 #                        the client cannot speak and every request is met with
 #                        UnsupportedProtocolVersion (-32022).
 #
+# --env-out VAR=FILE writes what the server was started with in VAR to FILE,
+# so a test can see what reached the child without the value entering Lua on
+# the way in.
 # --trace FILE appends every message received, one JSON object per line, so the
 # tests can assert on what actually went over the wire rather than on what the
 # client claims it did. Over HTTP the traced object also carries "_http": the
@@ -524,7 +527,14 @@ def main():
     ap.add_argument("--resources", action="store_true")
     ap.add_argument("--prompts", action="store_true")
     ap.add_argument("--ask", default="", help="comma-separated: sampling,elicitation,roots,ping")
+    ap.add_argument("--env-out", default=None,
+                    help="VAR=FILE: write the environment variable VAR as started to FILE")
     args = ap.parse_args()
+    if args.env_out:
+        var, _, path = args.env_out.partition("=")
+        # "<unset>" keeps an empty value apart from a variable never passed
+        with open(path, "w") as fh:
+            fh.write(os.environ.get(var, "<unset>"))
     args.supported = [v for v in args.supported.split(",") if v]
     args.ask = [a for a in args.ask.split(",") if a]
 
