@@ -158,7 +158,8 @@ has(A{ noun = "scene", action = "plan", chapter = 1 }, "Updated .boggart/plans/c
 A{ noun = "plan", action = "expand", n = 1, id = "1", lines = "Moth climbs the last ladder.\nThe station hums around him." }
 local packet = A{ noun = "draft", action = "next", n = 1 }
 has(packet, "## This scene, from the story model", "the packet carries the scene's selected context")
-has(packet, "THIS B1 [beat] Moth arrives at the station.", "with the beat being written marked")
+has(packet, "NOW  1. Moth arrives at the station. (model beat B1)", "with the beat being written marked")
+has(packet, "1 [beat] Moth arrives at the station.", "among the scene's beats")
 has(packet, "does NOT yet know", "and the POV's leak guard")
 hasnt(packet, "Guild's agent", "never the withheld twist")
 local w1 = A{ noun = "draft", action = "write", n = 1, text = "Moth climbed the last ladder, hand over hand.\n\nThe station hummed around him like a held breath." }
@@ -316,6 +317,101 @@ has(outline_of(1, { paragraphs = "3-3" }), "into 3-3 paragraph lines", "an expli
 pw.beats[1].lines = { { id = "1.1", text = "She turns the key." }, { id = "1.2", text = "The door gives." } }
 has(sd.packet(bk, 6, pw, { kind = "write", beat = pw.beats[1], lines = pw.beats[1].lines, line = pw.beats[1].lines[1] }),
   "give it the most room in the chapter", "the write of a key beat says it too")
+
+-- ---- drafting one planned event at a time; the packet stable first --------------------------------------------
+A{ noun = "entity", action = "add", kind = "character", name = "Iris Vale", aliases = "Iris" }
+A{ noun = "entity", action = "add", kind = "place", name = "Lower Deck" }
+A{ noun = "entity", action = "add", kind = "item", name = "Silver Lamp", aliases = "the lamp" }
+A{ noun = "event", action = "add", t = 25, summary = "Iris goes down", deltas = "move iris-vale to lower-deck" }
+local f_oil = A{ noun = "fact", action = "add", body = "The silver lamp burns without oil.", subject = "silver-lamp" }:match("(F%d+)")
+local s_lamp = A{ noun = "scene", action = "add", chapter = 9, title = "The Lamp", pov = "iris", place = "lower-deck", t = 30 }:match("scene added: (S%d+)")
+local b_lamp = A{ noun = "beat", action = "add", scene = s_lamp, text = "Iris takes the lamp and sees what it is.",
+  deltas = "iris-vale acquires silver-lamp", learns = "iris-vale learns " .. tostring(f_oil) }
+local e_lamp, k_lamp = b_lamp:match("planned (E%d+)"), b_lamp:match("planned (K%d+)")
+b_lamp = b_lamp:match("beat added: (B%d+)")
+ok(f_oil and s_lamp and b_lamp and e_lamp and k_lamp, "a beat that plans an event and a learning -- got " .. tostring(b_lamp))
+A{ noun = "beat", action = "add", scene = s_lamp, text = "Iris climbs back up." }
+A{ noun = "scene", action = "plan", chapter = 9 }
+-- a character sheet, so the beat tier has a block of its own (the cast)
+sys.mkdir_p(B .. "/characters")
+local fhc = io.open(B .. "/characters/iris.md", "w"); fhc:write("# Iris Vale\n\nIris keeps a ledger of small doubts.\n"); fhc:close()
+local bk9 = sbk.load(B)
+local items = sd.planned_items(bk9, { ref = b_lamp })
+ok(#items == 2 and items[1].id == e_lamp and items[2].id == k_lamp, "a beat's planned items, event first")
+has(items[1].text, "acquire iris-vale silver-lamp", "an event with its deltas")
+-- the outline is asked to say where each planned item happens
+local ol = A{ noun = "draft", action = "next", n = 9 }
+has(ol, "This beat plans these changes", "the outline names what the beat plans")
+has(ol, "[" .. e_lamp .. "] Iris takes the lamp", "each planned item by id")
+has(ol, "Start the line where each one happens with its id in brackets", "and asks for the tags")
+A{ noun = "plan", action = "expand", n = 9, id = "1", lines = "Iris finds the lamp on its hook.\n[" .. e_lamp
+  .. "] Iris lifts the lamp down.\nThe glass is warm.\n[" .. k_lamp .. "] Iris sees the wick burn with no oil.\nShe keeps her doubt to herself." }
+local p9 = sd.load_plan(bk9, 9)
+local t1 = sd.next_task(p9)
+ok(t1.kind == "write" and t1.item == e_lamp and #t1.lines == 3 and t1.id == "1.1",
+  "a beat showing two planned items is drafted one item at a time: the lead-in, the event, its aftermath -- got "
+  .. tostring(t1.item) .. " " .. #(t1.lines or {}))
+local P1, _, L1 = sd.packet(bk9, 9, p9, t1)
+has(P1, "This part shows " .. e_lamp, "the step names its event")
+has(P1, "(" .. k_lamp .. " comes in the next part: do not get to it)", "and holds back the next one")
+has(P1, "Iris lifts the lamp down.  (this is where " .. e_lamp .. " happens:", "the brief line says where it happens")
+hasnt(P1:match("## Task\n.*$"), "Iris sees the wick", "a later item's lines are not in this step's brief")
+-- stable first: book, chapter, scene, beat, then what changes every step
+local order = { "## Settled for this book", "## Chapter\n", "## This scene, from the story model", "## Cast",
+                "## Where the chapter stands", "## Task" }
+local last = 0
+for _, h in ipairs(order) do
+  local at = P1:find(h, 1, true)
+  ok(at and at > last, "packet block in stable-first order: " .. h:gsub("\n", ""))
+  last = at or last
+end
+ok(#L1.cuts >= 2 and L1.stable == L1.cuts[#L1.cuts] and P1:sub(L1.stable - 1, L1.stable) == "\n\n",
+  "the layout marks where each stable tier ends")
+local scene_end = P1:find("\n\n## ", P1:find("## This scene", 1, true), true) + 1
+local has_cut = false
+for _, c in ipairs(L1.cuts) do if c == scene_end then has_cut = true end end
+ok(has_cut, "a cut at the end of the scene tier")
+has(table.concat(select(2, sd.packet(bk9, 9, p9, t1)), ", "), "stable prefix " .. L1.stable .. " of " .. #P1, "the report gives the stable prefix")
+-- the blocks for a caching wire are the packet, split at the cuts
+local uc = sd.user_content(P1, L1.cuts, true)
+local joined, marks = {}, 0
+for _, blk in ipairs(uc) do joined[#joined + 1] = blk.text; if blk.cache_control then marks = marks + 1 end end
+ok(table.concat(joined) == P1 and marks == #uc - 1 and marks >= 2 and marks <= 3,
+  "cache breakpoints at the tier ends, joined back byte for byte -- got " .. marks)
+ok(sd.user_content(P1, L1.cuts, false) == P1, "a wire without cache_control gets the plain packet")
+-- write the first event's part; the next step is the learning
+local w9 = A{ noun = "draft", action = "write", n = 9, id = "1.1",
+  text = "The lamp hung on its hook.\n\nIris lifted it down.\n\nThe glass was warm under her palm." }
+has(w9, "Wrote 1.1 to chapters/09.md", "the event's part is written")
+has(w9, "Next: write 1.4", "and the next step is the next item's lines")
+has(sbk.read(B .. "/chapters/09.md"), "Iris lifted it down. <!-- l:1.2 " .. b_lamp .. " -->", "each paragraph anchored to its line")
+p9 = sd.load_plan(bk9, 9)
+local t2 = sd.next_task(p9)
+ok(t2.item == k_lamp and #t2.lines == 2 and t2.lines[1].id == "1.4", "the second step is the learning and what trails it")
+local P2, _, L2 = sd.packet(bk9, 9, p9, t2)
+ok(L2.stable > 0 and P2:sub(1, L1.stable) == P1:sub(1, L1.stable),
+  "two steps of one beat share the whole stable prefix byte for byte")
+hasnt(P2, "comes in the next part", "the last item holds nothing back")
+-- the next beat of the same scene shares everything up to the scene's end
+local p9b = sd.parse(sd.render(p9))
+for _, l in ipairs(p9b.beats[1].lines) do l.done = true end
+p9b.beats[2].lines = { { id = "2.1", text = "Iris climbs the ladder.", done = false } }
+local P3, _, L3 = sd.packet(bk9, 9, p9b, sd.next_task(p9b))
+ok(P3:sub(1, scene_end) == P1:sub(1, scene_end), "the next beat of the scene keeps the prefix to the scene's end")
+ok(L3.cuts[#L3.cuts - 1] == scene_end, "and marks it as a cache point")
+-- draft run passes the cache points with the packet; a write in one step
+local seen = {}
+local prev_impl = sd.model_impl
+sd.model_impl = function(system, user, o)
+  seen[#seen + 1] = { user = user, cuts = o.cuts }
+  return "Iris watched the wick burn on nothing.\n\nShe said nothing of it.", "end_turn"
+end
+local r9 = A{ noun = "draft", action = "run", n = 9, steps = 1 }
+sd.model_impl = prev_impl
+has(r9, "Wrote 1.4", "draft run writes the learning's part")
+ok(#seen == 1 and seen[1].cuts and seen[1].cuts[#seen[1].cuts] == L2.stable and seen[1].user == P2,
+  "draft run sends the packet with its cache points")
+has(r9, "Beat 1 complete.", "and the beat is complete after its last item")
 
 -- ---- chapters: a card per chapter, and where it stands ------------------------------------------------------
 has(A{ noun = "chapter", action = "card", n = 7, title = "The Vault", card = "Vera opens the vault and finds it empty." },

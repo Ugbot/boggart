@@ -173,17 +173,58 @@ end
 -- ---- what comes next ----------------------------------------------------------------------------
 function M.unit(p) return (p.meta.unit == "line") and "line" or M.DEFAULTS.unit end
 
--- -> { kind = "outline", beat } | { kind = "write", beat, line, lines } | { kind = "done" | "empty" }
--- A write covers the beat's remaining lines (unit beat) or its next line (unit line).
+-- A paragraph line that shows one of its model beat's planned events or
+-- learnings starts with the item's id: "[E3] Moth takes the key." The outline
+-- is asked to tag them (packet, below); the author can tag by hand.
+-- -> item id | nil, the line's text without the tag
+function M.line_item(l)
+  local id, rest = tostring(l.text or ""):match("^%[([EK]%d+)%]%s*(.*)$")
+  if id then return id, rest end
+  return nil, l.text
+end
+
+-- A beat whose lines show two or more planned items is drafted one item per
+-- call (docs/story-model.md decision 2): each call writes the prose up to and
+-- including one event, so a beat holding several is not crammed into one
+-- answer where the later events get a sentence each. Lines before the first
+-- tag lead into the first item; untagged lines after the last trail it.
+-- -> the run of todo lines, its item | nil when the beat is not split
+local function event_run(b, todo)
+  local seen, n = {}, 0
+  for _, l in ipairs(b.lines) do
+    local t = M.line_item(l)
+    if t and not seen[t] then seen[t] = true; n = n + 1 end
+  end
+  if n < 2 then return nil end
+  local run, cur = {}, nil
+  for _, l in ipairs(todo) do
+    local t = M.line_item(l)
+    if t and cur and t ~= cur then break end
+    cur = cur or t
+    run[#run + 1] = l
+  end
+  -- item is nil for the untagged lines left after the last item is written
+  return run, cur
+end
+
+-- -> { kind = "outline", beat } | { kind = "write", beat, line, lines, item? } | { kind = "done" | "empty" }
+-- A write covers the beat's remaining lines (unit beat), its next planned
+-- event's lines when the beat's lines show several, or its next line (unit line).
 function M.next_task(p)
   for _, b in ipairs(p.beats) do
     if #b.lines == 0 then return { kind = "outline", beat = b } end
     local todo = {}
     for _, l in ipairs(b.lines) do if not l.done then todo[#todo + 1] = l end end
     if #todo > 0 then
-      if M.unit(p) == "line" then todo = { todo[1] } end
-      return { kind = "write", beat = b, line = todo[1], lines = todo,
-               id = M.unit(p) == "line" and todo[1].id or b.id }
+      if M.unit(p) == "line" then
+        return { kind = "write", beat = b, line = todo[1], lines = { todo[1] }, id = todo[1].id }
+      end
+      local run, item = event_run(b, todo)
+      if run then
+        -- the id is the run's first line, which draft write accepts too
+        return { kind = "write", beat = b, line = run[1], lines = run, id = run[1].id, item = item }
+      end
+      return { kind = "write", beat = b, line = todo[1], lines = todo, id = b.id }
     end
   end
   if #p.beats == 0 then return { kind = "empty" } end
@@ -296,6 +337,11 @@ end
 -- Blocks are output in the order given; each has a cap, and when the whole is
 -- over budget the blocks with the HIGHEST `prio` number are trimmed, then
 -- dropped, first -- `keep` blocks never. The report says what happened.
+-- Each block names the TIER it belongs to (how long it stays the same: book,
+-- chapter, scene, beat, step), and they must come in that order. The layout
+-- records where each tier but the last ends, so a call can mark those points
+-- for prompt caching (cuts: byte offsets; text:sub(1, cut) is that prefix).
+M.TIERS = { "book", "chapter", "scene", "beat", "step" }
 local function assemble(blocks, budget)
   local total = 0
   for _, b in ipairs(blocks) do
@@ -317,18 +363,44 @@ local function assemble(blocks, budget)
     end
   end
   local out, report = {}, {}
+  local len, ends = 0, {}
   for _, b in ipairs(blocks) do
-    if b.text ~= "" then out[#out + 1] = "## " .. b.title .. "\n" .. b.text end
+    if b.text ~= "" then
+      local s = "## " .. b.title .. "\n" .. b.text
+      -- the separator belongs to the block before it, so a prefix ends on "\n\n"
+      -- and the next tier starts clean
+      if #out > 0 then out[#out] = out[#out] .. "\n\n"; len = len + 2 end
+      out[#out + 1] = s
+      len = len + #s
+      ends[b.tier or "step"] = { len = len, i = #out }
+    end
     report[#report + 1] = string.format("%s %d%s", b.title, #b.text, b.dropped and " (dropped)" or (b.trimmed and " (trimmed)" or ""))
   end
-  return table.concat(out, "\n\n"), report
+  local text = table.concat(out)
+  -- a cut after each tier that has a block and is followed by more text
+  local cuts = {}
+  for k = 1, #M.TIERS - 1 do
+    local e = ends[M.TIERS[k]]
+    if e and e.i < #out then
+      local cut = e.len + 2
+      if cut > (cuts[#cuts] or 0) then cuts[#cuts + 1] = cut end
+    end
+  end
+  return text, report, { cuts = cuts, stable = cuts[#cuts] or 0, total = #text }
 end
 
--- The drafting packet (docs/story-style.md): the voice card first, the
--- author's own prose as the main signal, the manuscript so far, and the task
--- LAST -- so the model continues the manuscript. No rules, no banned words:
--- those are the checker's job (long rule lists get dropped, and naming a
--- banned word can prime it).
+-- The drafting packet (docs/story-style.md): the voice card, the author's own
+-- prose as the main signal, the manuscript so far, and the task LAST -- so
+-- the model continues the manuscript. No rules' tests, no banned words: those
+-- are the checker's job (long rule lists get dropped, and naming a banned
+-- word can prime it).
+-- It is laid out STABLE FIRST for prompt caching: what is the same for the
+-- whole book (settled rules, voice), then for the chapter (its card), the
+-- scene (the model's selected context), the beat (exemplars, cast, canon),
+-- and last what changes every step (where we are, the manuscript's tail, the
+-- task). Consecutive calls share the longest prefix the content allows, so a
+-- draft run of many steps re-reads that prefix from the cache instead of
+-- paying for it again, and a local server keeps its KV cache warm.
 -- A beat's importance (st_beat, 1-5, 3 the default) is how much page it gets:
 -- the outline asks for fewer paragraph lines for a minor beat and more for a
 -- turning point, and the write says which it is, so a key beat is not rushed
@@ -360,6 +432,35 @@ function M.paragraphs_for(book, beat, opts)
   return (imp and M.IMPORTANCE_PARAGRAPHS[imp]) or M.DEFAULTS.paragraphs, imp
 end
 
+-- What a model beat plans, in order: its planned events (with their deltas)
+-- and planned learnings. -> { { id = "E3", text = } } ({} for a plan-only beat)
+function M.planned_items(book, beat)
+  if not (beat and beat.ref) then return {} end
+  local ok, items = pcall(function()
+    local sm = require("story.model")
+    if not sm.ensure_schema() then return {} end
+    local out = {}
+    for _, e in ipairs(sm.q("SELECT id, summary FROM st_event WHERE book = ? AND beat = ? AND status = 'planned' "
+        .. "ORDER BY CAST(substr(id, 2) AS INTEGER)", { book.name, beat.ref })) do
+      local ds = {}
+      for _, d in ipairs(sm.q("SELECT * FROM st_delta WHERE book = ? AND event = ? ORDER BY n", { book.name, e.id })) do
+        ds[#ds + 1] = d.op .. " " .. d.entity .. (d.field and (" " .. d.field .. "=" .. tostring(d.value)) or "")
+          .. (d.target and (" " .. d.target) or "")
+      end
+      out[#out + 1] = { id = e.id, text = e.summary .. (#ds > 0 and (" [" .. table.concat(ds, "; ") .. "]") or "") }
+    end
+    for _, k in ipairs(sm.q([[SELECT k.id, k.holder, k.fact, k.from_entity, f.body FROM st_knows k
+                              LEFT JOIN st_fact f ON f.book = k.book AND f.id = k.fact
+                              WHERE k.book = ? AND k.beat = ? AND k.status = 'planned'
+                              ORDER BY CAST(substr(k.id, 2) AS INTEGER)]], { book.name, beat.ref })) do
+      out[#out + 1] = { id = k.id, text = string.format("%s learns %s%s%s", k.holder, k.fact,
+        k.from_entity and (" from " .. k.from_entity) or "", k.body and (": " .. k.body) or "") }
+    end
+    return out
+  end)
+  return ok and items or {}
+end
+
 function M.packet(book, n, p, task, opts)
   opts = opts or {}
   local budget = tonumber(opts.budget) or M.DEFAULTS.budget
@@ -370,22 +471,16 @@ function M.packet(book, n, p, task, opts)
   local pov = p.meta.pov
 
   local blocks = {}
-  local function add(title, text, cap, keep, prio)
-    if text and text:match("%S") then blocks[#blocks + 1] = { title = title, text = text, cap = cap, keep = keep, prio = prio } end
+  local function add(tier, title, text, cap, keep, prio)
+    if text and text:match("%S") then
+      blocks[#blocks + 1] = { tier = tier, title = title, text = text, cap = cap, keep = keep, prio = prio }
+    end
   end
 
-  -- 1. the voice card (short, positive; narration pinned)
-  local voice
-  if Est then
-    voice = ss.voice_block(Est, pov)
-  else
-    voice = "Narration: " .. (p.meta.narration or book.m.narration or "match the person and tense already on the page") .. "."
-  end
-  add("Voice", voice, 1600, true)
-
-  -- 1b. the book's invariants and world rules (story model, M2): what the
-  -- author settled about how it is told and what is true there. Only their
-  -- plain statements -- a rule's test (its forbidden words) stays with the
+  -- ==== book: the same for every call in the book ====
+  -- The book's invariants and world rules (story model, M2): what the author
+  -- settled about how it is told and what is true there. Only their plain
+  -- statements -- a rule's test (its forbidden words) stays with the
   -- checker, where naming a word cannot prime it.
   local okr, settled = pcall(function()
     local sm = require("story.model")
@@ -396,18 +491,83 @@ function M.packet(book, n, p, task, opts)
     for _, r in ipairs(sm.rules(book.name, "rule")) do ls[#ls + 1] = "- " .. r.body end
     return table.concat(ls, "\n")
   end)
-  if okr and settled then add("Settled for this book", settled, 1200, true) end
+  if okr and settled then add("book", "Settled for this book", settled, 1200, true) end
 
-  -- 2. the plan as the chapter's running summary
-  local plan_lines = { "Chapter " .. n .. (p.meta.title and (": " .. p.meta.title) or "") }
-  if p.card then plan_lines[#plan_lines + 1] = "Card: " .. p.card end
-  if pov then plan_lines[#plan_lines + 1] = "POV: " .. pov end
+  -- the voice card (short, positive; narration pinned): the book's, or its
+  -- POV's, which changes only where the POV does
+  local voice
+  if Est then
+    voice = ss.voice_block(Est, pov)
+  else
+    voice = "Narration: " .. (p.meta.narration or book.m.narration or "match the person and tense already on the page") .. "."
+  end
+  add("book", "Voice", voice, 1600, true)
+
+  -- ==== chapter: its card, not its progress ====
+  local head = { "Chapter " .. n .. (p.meta.title and (": " .. p.meta.title) or "") }
+  if p.card then head[#head + 1] = "Card: " .. p.card end
+  if pov then head[#head + 1] = "POV: " .. pov end
+  add("chapter", "Chapter", table.concat(head, "\n"), nil, true)
+
+  -- ==== scene: a plan beat tied to the story model ([B4]) brings its
+  -- scene's selected context: what the scene plans, where everyone is and what
+  -- they hold, and what the POV must not let slip. Selected for the scene, not
+  -- the beat, so every beat of the scene shares it; which beat is being
+  -- written is said in the step's own block. Tier 1 (the rules) is already in
+  -- "Settled for this book".
+  if task.beat.ref then
+    local okc, scene_ctx = pcall(function()
+      local st = require("story.structure")
+      local sid = st.scene_of_beat(book.name, task.beat.ref)
+      local ctx = sid and st.context(book.name, sid)
+      return ctx and st.context_text(ctx, { [1] = true })
+    end)
+    if okc and scene_ctx then add("scene", "This scene, from the story model", scene_ctx, math.floor(budget * 0.15), false, 3) end
+  end
+
+  -- ==== beat: the author's prose, who is here, and what the canon says ====
+  -- Chosen from the whole beat (its text and every line), not the lines of
+  -- this step, so every step of a beat sees the same blocks.
+  local here = task.beat.text
+  for _, l in ipairs(task.beat.lines or {}) do here = here .. " " .. select(2, M.line_item(l)) end
+  -- the author's own prose: the strongest style signal there is
+  if Est then
+    local mode = ss.mode_of(here, true)
+    local ex = ss.pick(Est, { pov = pov, mode = mode, k = opts.exemplars or M.DEFAULTS.exemplars,
+                              seed = n * 100 + (tonumber(task.beat.id) or 0) })
+    if #ex > 0 then
+      add("beat", "How this book is written (the author's own passages -- match this, not their content)",
+        ss.exemplar_block(ex), math.floor(budget * 0.3), false, 2)
+    end
+  end
+  local cast = {}
+  local dlg = require("story.dialogue")
+  for _, c in ipairs(cast_in(book, here)) do
+    local sheet = sb.read(book.root .. "/" .. c.path) or ""
+    -- the voice section is pulled out before the cut, so a long sheet never
+    -- loses the one part that keeps this character from sounding like the rest
+    local _, _, rest = dlg.sheet_voice(sheet)
+    local entry = "### " .. (c.title ~= "" and c.title or c.id) .. "\n" .. rest:sub(1, 900)
+    local okv, cvoice = pcall(dlg.voice_block, book, { id = c.id, name = c.title, aliases = {} }, sheet, n)
+    if okv and cvoice then entry = entry .. "\n" .. cvoice end
+    cast[#cast + 1] = entry
+  end
+  add("beat", "Cast", table.concat(cast, "\n\n"), math.floor(budget * 0.15), false, 3)
+  local found = retrieval(book, here, target, math.floor(budget * 0.1))
+  add("beat", "From the book's canon", found, math.floor(budget * 0.1), false, 4)
+  local shared, shared_title = shared_kb(book, here, target, found, math.floor(budget * 0.08))
+  if shared then add("beat", shared_title, shared, math.floor(budget * 0.08), false, 6) end
+
+  -- ==== step: what changes every call ====
+  -- the plan as the chapter's running summary: done beats are what happened,
+  -- later ones what not to get ahead of
+  local plan_lines = {}
   local ahead, after = 0, false
   local current = {}
   for _, l in ipairs(task.lines or {}) do current[l] = true end
   for _, b in ipairs(p.beats) do
     if b == task.beat then
-      plan_lines[#plan_lines + 1] = "NOW  " .. b.id .. ". " .. b.text
+      plan_lines[#plan_lines + 1] = "NOW  " .. b.id .. ". " .. b.text .. (b.ref and (" (model beat " .. b.ref .. ")") or "")
       for _, l in ipairs(b.lines) do
         local mark = l.done and "done" or (current[l] and "THIS" or "next")
         plan_lines[#plan_lines + 1] = string.format("       %s %s %s", mark, l.id, l.text)
@@ -420,55 +580,9 @@ function M.packet(book, n, p, task, opts)
       plan_lines[#plan_lines + 1] = "later " .. b.id .. ". " .. b.text
     end
   end
-  add("Chapter plan", table.concat(plan_lines, "\n"), nil, true)
+  add("step", "Where the chapter stands", table.concat(plan_lines, "\n"), nil, true)
 
-  -- 2b. a plan beat tied to the story model ([B4]) brings its scene's
-  -- selected context: what the beat plans, where everyone is and what they
-  -- hold, and what the POV must not let slip. Tier 1 (the rules) is already
-  -- in "Settled for this book".
-  if task.beat.ref then
-    local okc, scene_ctx = pcall(function()
-      local st = require("story.structure")
-      local sid = st.scene_of_beat(book.name, task.beat.ref)
-      local ctx = sid and st.context(book.name, sid, { beat = task.beat.ref })
-      return ctx and st.context_text(ctx, { [1] = true })
-    end)
-    if okc and scene_ctx then add("This scene, from the story model", scene_ctx, math.floor(budget * 0.15), false, 3) end
-  end
-
-  -- 3-4. who is here, and what the canon says about it
-  local here = task.beat.text
-  for _, l in ipairs(task.lines or {}) do here = here .. " " .. l.text end
-  local cast = {}
-  local dlg = require("story.dialogue")
-  for _, c in ipairs(cast_in(book, here)) do
-    local sheet = sb.read(book.root .. "/" .. c.path) or ""
-    -- the voice section is pulled out before the cut, so a long sheet never
-    -- loses the one part that keeps this character from sounding like the rest
-    local _, _, rest = dlg.sheet_voice(sheet)
-    local entry = "### " .. (c.title ~= "" and c.title or c.id) .. "\n" .. rest:sub(1, 900)
-    local okv, voice = pcall(dlg.voice_block, book, { id = c.id, name = c.title, aliases = {} }, sheet, n)
-    if okv and voice then entry = entry .. "\n" .. voice end
-    cast[#cast + 1] = entry
-  end
-  add("Cast", table.concat(cast, "\n\n"), math.floor(budget * 0.15), false, 3)
-  local found = retrieval(book, here, target, math.floor(budget * 0.1))
-  add("From the book's canon", found, math.floor(budget * 0.1), false, 4)
-  local shared, shared_title = shared_kb(book, here, target, found, math.floor(budget * 0.08))
-  if shared then add(shared_title, shared, math.floor(budget * 0.08), false, 6) end
-
-  -- 5. the author's own prose: the strongest style signal there is
-  if Est then
-    local mode = ss.mode_of(here, true)
-    local ex = ss.pick(Est, { pov = pov, mode = mode, k = opts.exemplars or M.DEFAULTS.exemplars,
-                              seed = n * 100 + (tonumber(task.beat.id) or 0) })
-    if #ex > 0 then
-      add("How this book is written (the author's own passages -- match this, not their content)",
-        ss.exemplar_block(ex), math.floor(budget * 0.3), false, 2)
-    end
-  end
-
-  -- 6. the manuscript so far, verbatim: the model continues it
+  -- the manuscript so far, verbatim: the model continues it
   local tail = body:match("%S") and last_words(body, tonumber(opts.tail_words) or M.DEFAULTS.tail_words)
   if not tail or tail == "" then
     for _, c in ipairs(si.chapters(book)) do
@@ -478,12 +592,21 @@ function M.packet(book, n, p, task, opts)
       end
     end
   end
-  add("The manuscript so far", tail, math.floor(budget * 0.25), true)
+  add("step", "The manuscript so far", tail, math.floor(budget * 0.25), true)
 
-  -- 7. the task, last
+  -- the task, last
   local task_text
   local span_of_beat, imp = M.paragraphs_for(book, task.beat, opts)
   local weight = imp and M.IMPORTANCE_NOTE[imp]
+  local items = M.planned_items(book, task.beat)
+  local item_text = {}
+  for _, it in ipairs(items) do item_text[it.id] = it.text end
+  -- a numbered brief line, with the planned item it shows spelled out
+  local function brief(i, l)
+    local id, text = M.line_item(l)
+    return string.format("  %d. %s%s", i, text, id and string.format("  (this is where %s happens: %s)", id,
+      item_text[id] or "as planned") or "")
+  end
   if task.kind == "outline" then
     task_text = string.format("Break beat %s into %s paragraph lines: one line per paragraph, in order, "
       .. "each a plain sentence with its own subject saying what happens in that paragraph "
@@ -491,24 +614,51 @@ function M.packet(book, n, p, task, opts)
       .. "Cover this beat only; later beats are listed so you do not get ahead of them. "
       .. "Answer with the lines only, one per line.\n\nBEAT %s: %s", task.beat.id,
       span_of_beat, task.beat.id, task.beat.text)
+    if #items > 0 then
+      local ls = {}
+      for _, it in ipairs(items) do ls[#ls + 1] = "  [" .. it.id .. "] " .. it.text end
+      task_text = task_text .. "\n\nThis beat plans these changes, each to happen on the page, in this order:\n"
+        .. table.concat(ls, "\n") .. "\nStart the line where each one happens with its id in brackets, exactly once "
+        .. "(e.g. \"[" .. items[1].id .. "] ...\"), and invent no other change."
+    end
   elseif #task.lines == 1 then
+    local id, text = M.line_item(task.lines[1])
     task_text = string.format("Continue the manuscript with ONE paragraph that does exactly this and no more:\n\n  %s\n\n"
       .. "Pick up from its last words; do not repeat them, do not summarise, do not get ahead of what follows. "
-      .. "Answer with the paragraph only.", task.lines[1].text)
+      .. "Answer with the paragraph only.", text)
+    if id then task_text = task_text .. string.format("\n\nThis is where %s happens: %s", id, item_text[id] or "as planned") end
   else
     local ls = {}
-    for i, l in ipairs(task.lines) do ls[#ls + 1] = string.format("  %d. %s", i, l.text) end
-    task_text = string.format("Continue the manuscript with beat %s: %d paragraphs, one for each line below, in order, "
-      .. "as finished prose. Dramatise -- do not summarise, do not skip a line, do not get ahead of the beats that follow. "
-      .. "Pick up from the manuscript's last words without repeating them. Answer with the prose only, paragraphs "
-      .. "separated by a blank line.\n\n%s", task.beat.id, #task.lines, table.concat(ls, "\n"))
+    for i, l in ipairs(task.lines) do ls[#ls + 1] = brief(i, l) end
+    if task.item then
+      -- one planned event per call: this part of the beat and no further
+      local nxt
+      local past = false
+      for _, l in ipairs(task.beat.lines) do
+        local id = M.line_item(l)
+        if l == task.lines[#task.lines] then past = true
+        elseif past and id and id ~= task.item then nxt = id; break end
+      end
+      task_text = string.format("Continue the manuscript with the next part of beat %s: %d paragraphs, one for each line "
+        .. "below, in order, as finished prose. This part shows %s: %s. Dramatise it -- do not summarise, do not skip "
+        .. "a line, and stop where the lines stop%s. Pick up from the manuscript's last words without repeating them. "
+        .. "Answer with the prose only, paragraphs separated by a blank line.\n\n%s", task.beat.id, #task.lines,
+        task.item, item_text[task.item] or "as planned",
+        nxt and string.format(" (%s comes in the next part: do not get to it)", nxt) or "", table.concat(ls, "\n"))
+    else
+      task_text = string.format("Continue the manuscript with beat %s: %d paragraphs, one for each line below, in order, "
+        .. "as finished prose. Dramatise -- do not summarise, do not skip a line, do not get ahead of the beats that follow. "
+        .. "Pick up from the manuscript's last words without repeating them. Answer with the prose only, paragraphs "
+        .. "separated by a blank line.\n\n%s", task.beat.id, #task.lines, table.concat(ls, "\n"))
+    end
   end
   if weight then task_text = weight .. "\n\n" .. task_text end
-  add("Task", task_text, nil, true)
+  add("step", "Task", task_text, nil, true)
 
-  local text, report = assemble(blocks, budget)
+  local text, report, layout = assemble(blocks, budget)
+  report[#report + 1] = string.format("stable prefix %d of %d chars", layout.stable, layout.total)
   if serr then report[#report + 1] = "style: " .. serr end
-  return text, report
+  return text, report, layout
 end
 
 -- ---- applying a step ---------------------------------------------------------------------------------
@@ -780,17 +930,48 @@ end
 M.SYSTEM = "You are drafting a novel one small step at a time, continuing the author's manuscript in the author's "
   .. "own voice. Do only the step asked for, and answer with nothing but the text requested."
 
+-- The packet as the user message. With cuts (the packet's tier ends) and a
+-- destination that honours cache_control, it goes as text blocks split at
+-- them, each but the last a cache breakpoint: the next step of the same beat
+-- reads up to the beat's end from the cache, the next beat up to the scene's,
+-- the next scene up to the chapter's. At most three breakpoints, so with the
+-- request's own automatic one the call stays within Anthropic's four. The
+-- blocks joined are the packet byte for byte, so a wire that flattens them
+-- sends the same text.
+function M.user_content(user, cuts, cache)
+  if not (cache and cuts and #cuts > 0) then return user end
+  local out, from = {}, 1
+  for k = math.max(1, #cuts - 2), #cuts do
+    local c = cuts[k]
+    if c >= from and c < #user then
+      out[#out + 1] = { type = "text", text = user:sub(from, c), cache_control = { type = "ephemeral" } }
+      from = c + 1
+    end
+  end
+  if #out == 0 then return user end
+  out[#out + 1] = { type = "text", text = user:sub(from) }
+  return out
+end
+
 -- Overridable (tests): (system, user, opts) -> text, stop_reason
+-- opts.cuts: the packet's cache points (M.packet's layout.cuts).
 function M.model_impl(system, user, opts)
   local api = require("api")
   local rt = opts.model and require("route").resolve(opts.model) or nil
+  local model = (rt and rt.model) or (bog.session and bog.session.model)
+  local content = user
+  if opts.cuts then
+    local okc, cur = pcall(function() return rt or require("route").current() end)
+    local flag = okc and type(cur) == "table" and cur.cache_control or nil
+    content = M.user_content(user, opts.cuts, api._wants_cache_control(model, flag))
+  end
   -- sched.drive: inside a turn (the tool) this calls straight through; from
   -- `boggart story draft run` it becomes a one-shot actor on the loop.
   return require("sched").drive(function()
     local msg, stop = api.stream_async({
-      model = (rt and rt.model) or (bog.session and bog.session.model),
+      model = model,
       max_tokens = opts.max_tokens, system = system, sampler = opts.sampler,
-      messages = { { role = "user", content = user } }, stream = true,
+      messages = { { role = "user", content = content } }, stream = true,
     }, nil, nil, rt)
     return api.msg_text(msg), stop
   end)
@@ -798,13 +979,19 @@ end
 
 -- The call a step makes: book's sampler settings on a local model, and
 -- backtracking over the book's error-level bans on every backend.
-local function caller(book, p, opts, max_tokens)
+-- layout (the packet's): a call whose user text starts with the packet's
+-- stable prefix (the first try, and a backtrack, which appends) passes the
+-- cache points on; a repair asks something else and does not.
+local function caller(book, p, opts, max_tokens, packet, layout)
   local S, E = M.style_of(book, p)
   local rules = E and ss.rules(E, book) or {}
   local okr, rt = pcall(function() return opts.model and require("route").resolve(opts.model) or require("route").current() end)
   local sampler = E and sd_decode.sampler(E, okr and rt or nil, rules) or nil
+  local stable = layout and layout.stable or 0
+  local prefix = (packet and stable > 0) and packet:sub(1, stable) or nil
   local function call(user)
-    return M.model_impl(M.SYSTEM, user, { model = opts.model, max_tokens = max_tokens, sampler = sampler })
+    local cuts = prefix and type(user) == "string" and user:sub(1, stable) == prefix and layout.cuts or nil
+    return M.model_impl(M.SYSTEM, user, { model = opts.model, max_tokens = max_tokens, sampler = sampler, cuts = cuts })
   end
   return call, rules, S, E
 end
@@ -861,8 +1048,8 @@ function M.candidates(book, n, k, opts)
   if not p then return nil, "no plan for chapter " .. n end
   local task = M.next_task(p)
   if task.kind ~= "write" then return nil, "the next step is not a write (" .. task.kind .. ")" end
-  local packet = M.packet(book, n, p, task, opts)
-  local call, rules = caller(book, p, opts, M.DEFAULTS.max_tokens_write)
+  local packet, _, layout = M.packet(book, n, p, task, opts)
+  local call, rules = caller(book, p, opts, M.DEFAULTS.max_tokens_write, packet, layout)
   local items = {}
   for i = 1, k do
     local okc, text, _, stop = pcall(sd_decode.generate, call, packet, rules)
@@ -925,9 +1112,9 @@ function M.run(book, n, steps, opts)
     local task = M.next_task(p)
     if task.kind == "done" then log[#log + 1] = "Chapter plan complete."; break end
     if task.kind == "empty" then return nil, "the plan has no beats yet (plan set beats=...)" end
-    local packet = M.packet(book, n, p, task, opts)
+    local packet, _, layout = M.packet(book, n, p, task, opts)
     local mt = task.kind == "outline" and M.DEFAULTS.max_tokens_outline or M.DEFAULTS.max_tokens_write
-    local call, rules, S, E = caller(book, p, opts, mt)
+    local call, rules, S, E = caller(book, p, opts, mt, packet, layout)
     if task.kind == "outline" then
       local okc, text, stop = pcall(call, packet)
       if not okc then log[#log + 1] = "step " .. step .. ": model call failed: " .. tostring(text); break end
