@@ -62,7 +62,7 @@ local function boggart(args, cwd)
   for _, a in ipairs(args) do argv[#argv + 1] = a end
   local r = proc.run{
     argv = argv, cwd = cwd or proj, timeout_s = 120,
-    env = { PATH = os.getenv("PATH") or "/usr/bin:/bin", HOME = home, BOGGART_HOME = home,
+    env = { PATH = os.getenv("PATH") or "/usr/bin:/bin", HOME = home, BOGGART_HOME = home, BOGGART_DEFAULT_EXTENSIONS = "",
             FAKE_API_KEY = SECRET },
   }
   return r.out or "", r.code

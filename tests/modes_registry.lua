@@ -83,7 +83,7 @@ else
     return h
   end
   local function run(h, envs, args, stdout_only)
-    local p = io.popen(string.format("cd %q && env -u BOGGART_EXTENSIONS -u BOGGART_NO_EXTENSIONS BOGGART_HOME=%q %s %q %s %s </dev/null; echo \"EXIT=$?\"",
+    local p = io.popen(string.format("cd %q && env -u BOGGART_EXTENSIONS -u BOGGART_NO_EXTENSIONS BOGGART_DEFAULT_EXTENSIONS= BOGGART_HOME=%q %s %q %s %s </dev/null; echo \"EXIT=$?\"",
       cwd, h, envs or "", bin, args, stdout_only and "2>/dev/null" or "2>&1"), "r")
     local out = p:read("a"); p:close()
     return out, tonumber(out:match("EXIT=(%d+)%s*$"))

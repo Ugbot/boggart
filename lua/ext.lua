@@ -6,7 +6,8 @@
 -- one of four places, loaded once, after the harness is wired and before the
 -- mode is dispatched:
 --
---   1. default  names baked into the build (-DBOGGART_DEFAULT_EXTENSIONS=...)
+--   1. default  names baked into the build (-DBOGGART_DEFAULT_EXTENSIONS=...);
+--               the env var of the same name, even empty, replaces them
 --   2. config   "extensions": [...] in <BOGGART_HOME>/config.json
 --   3. env      BOGGART_EXTENSIONS=name,name,/path/to/file.lua
 --   4. dir      every <BOGGART_HOME>/lua/ext/*.lua, by file name
@@ -79,6 +80,9 @@ function M.sources(opts)
   local explicit_only = opts.mode == "eval"
   if not explicit_only then
     local default = opts.default
+    -- BOGGART_DEFAULT_EXTENSIONS (even empty) replaces the list baked into the
+    -- build, so a suite can test the bare core inside a build that ships defaults.
+    if default == nil then default = env("BOGGART_DEFAULT_EXTENSIONS") end
     if default == nil then default = (rawget(_G, "boggart") or {}).default_extensions end
     for _, n in ipairs(split(default)) do add(n, "default") end
     local cfg = opts.config

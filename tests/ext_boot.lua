@@ -46,6 +46,18 @@ do
   eq(d[1] and (d[1].name .. ":" .. d[1].source), "ext_fixture:default",
      "-DBOGGART_DEFAULT_EXTENSIONS=ext_fixture is listed with source 'default'")
   eq(type(boggart.default_extensions), "string", "C exports boggart.default_extensions")
+
+  -- BOGGART_DEFAULT_EXTENSIONS, even empty, replaces the baked list, so a
+  -- suite can test the bare core inside a build that ships defaults.
+  local saved = boggart.default_extensions
+  boggart.default_extensions = "baked_a"
+  local function envd(v) return function(k) if k == "BOGGART_DEFAULT_EXTENSIONS" then return v end end end
+  local b = ext.sources{ mode = "repl", env = envd(nil), config = {} }
+  eq(b[1] and b[1].name, "baked_a", "the baked list loads when the env var is unset")
+  eq(#ext.sources{ mode = "repl", env = envd(""), config = {} }, 0, "an empty BOGGART_DEFAULT_EXTENSIONS loads no defaults")
+  local o = ext.sources{ mode = "repl", env = envd("other_a"), config = {} }
+  eq(o[1] and (o[1].name .. ":" .. o[1].source), "other_a:default", "BOGGART_DEFAULT_EXTENSIONS replaces the baked list")
+  boggart.default_extensions = saved
 end
 
 -- ---- end to end --------------------------------------------------------------
@@ -70,7 +82,7 @@ else
   end
   local function write(path, s) local o = assert(io.open(path, "wb")); o:write(s); o:close() end
   local function run(h, envs, args)
-    local p = io.popen(string.format("cd %q && env -u BOGGART_EXTENSIONS -u BOGGART_NO_EXTENSIONS BOGGART_HOME=%q %s %q %s 2>&1; echo \"EXIT=$?\"",
+    local p = io.popen(string.format("cd %q && env -u BOGGART_EXTENSIONS -u BOGGART_NO_EXTENSIONS BOGGART_DEFAULT_EXTENSIONS= BOGGART_HOME=%q %s %q %s 2>&1; echo \"EXIT=$?\"",
       cwd, h, envs or "", bin, args), "r")
     local out = p:read("a"); p:close()
     return out, tonumber(out:match("EXIT=(%d+)%s*$"))
