@@ -265,6 +265,40 @@ local result_ok, err = xpcall(function()
   eq(code, 0, "thread model serve: back to the serve's model")
   eq((thread(C.id) or {}).model, nil, "gamma follows the serve again")
 
+  -- ---- multi-model fan-out (BMUX-207) ----------------------------------------------------
+  s, b = http("POST", "/threads", { repo = repo, title = "fan", models = { "claude-fan-a" } })
+  eq(s, 400, "a fan-out needs at least two models")
+  s, b = http("POST", "/threads", { repo = repo, title = "fan", models = { "claude-fan-a", "claude-fan-a" } })
+  eq(s, 400, "a fan-out names each model once")
+  s, b = http("POST", "/threads", { repo = repo, title = "fan", branch = "x", models = { "claude-fan-a", "claude-fan-b" } })
+  eq(s, 400, "one branch cannot hold two worktrees")
+  s, b = http("POST", "/threads", { repo = repo, title = "fan", prompt = "prompt-FAN",
+    models = { "claude-fan-a", "claude-fan-b" } })
+  eq(s, 201, "fan out one prompt over two models")
+  local fid = type(b) == "table" and b.fanout
+  ck(type(fid) == "string", "the reply names the fan-out")
+  local fan = type(b) == "table" and type(b.threads) == "table" and b.threads or {}
+  eq(#fan, 2, "one thread per model")
+  local fa, fb = (fan[1] or {}).thread or {}, (fan[2] or {}).thread or {}
+  eq(fa.model, "claude-fan-a", "the first thread runs on the first model")
+  eq(fb.model, "claude-fan-b", "the second on the second")
+  ck(fa.cwd and fb.cwd and fa.cwd ~= fb.cwd, "each has its own worktree")
+  ck(fa.branch and fb.branch and fa.branch ~= fb.branch, "and its own branch")
+  eq(fa.fanout, fid, "the thread row carries the fan-out id")
+  ck(fa.id and idle(fa.id) and fb.id and idle(fb.id), "both turns end")
+  local seen = {}
+  for _, rq in ipairs(requests()) do
+    if rq.raw:find("prompt-FAN", 1, true) then seen[rq.body.model] = true end
+  end
+  ck(seen["claude-fan-a"] and seen["claude-fan-b"], "the prompt went out on each model: " .. oneline(json.encode(seen)))
+  s, b = http("GET", "/threads?fanout=" .. tostring(fid))
+  eq(s, 200, "list the fan-out")
+  local listed = type(b) == "table" and type(b.threads) == "table" and b.threads or {}
+  eq(#listed, 2, "both threads, and only them")
+  for _, t in ipairs(listed) do
+    ck(type(t.diff) == "table" and t.diff.files ~= nil, "each listed thread carries its diff stats")
+  end
+
   -- ---- fork over HTTP and the CLI (BMUX-205) -------------------------------------------
   s, b = http("POST", "/threads/" .. A.id .. "/fork", { turn = 99 })
   eq(s, 404, "a fork from a turn that was never recorded is not found")

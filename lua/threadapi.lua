@@ -363,6 +363,7 @@ local function view(row)
   -- the model its turns run on: its own, else the serve's (BMUX-204)
   local okm, em = pcall(function() return require("threadmodel").effective(row) end)
   p.effective_model = okm and em or json.null
+  p.fanout = type(meta.fanout) == "string" and meta.fanout or json.null
   local plan = TM().plan(row)
   p.plan = plan and { state = plan.state, turn = plan.turn, created = plan.created } or json.null
   p.pending_questions = #Q().list({ thread_id = row.id })
@@ -1227,6 +1228,8 @@ local function routes(C)
     local parent = q.parent ~= "" and q.parent or nil
     if parent then filter.parent_thread = parent end
     local with_kids = parent ~= nil or q.children == "1" or q.children == "true"
+    -- a fan-out's threads (BMUX-207), whatever their state but removed
+    local fanout = q.fanout ~= "" and q.fanout or nil
     if v == "removed" then filter.state = v end
     if q.state and q.state ~= "" then filter.state = q.state end
     local okl, rows = pcall(TS().list, filter)
@@ -1245,6 +1248,7 @@ local function routes(C)
       local meta = type(r.meta) == "table" and r.meta or {}
       local keep
       if hits and not hits[r.id] then keep = false
+      elseif fanout then keep = meta.fanout == fanout and r.state ~= "removed"
       elseif not with_kids and K().is_child(r) then keep = false
       -- a stored goal is listed by GET /goals, with its workers under it
       elseif not with_kids and type(meta.goal) == "table" then keep = false
@@ -1267,8 +1271,9 @@ local function routes(C)
       if t.dirty == json.null or t.diff == json.null then refresh_dirty(t.id) end
     end
     return ok({ api = M.API, threads = arr(out) })
-  end, "list threads: ?view=active|all|archived|settled|removed&repo=&state=&limit=&q= (q searches title, "
-    .. "branch, linked PR number and message text; \"a phrase\" matches exactly, every term must match)")
+  end, "list threads: ?view=active|all|archived|settled|removed&repo=&state=&limit=&q=&fanout= (q searches title, "
+    .. "branch, linked PR number and message text; \"a phrase\" matches exactly, every term must match; "
+    .. "fanout lists one multi-model fan-out's threads with their diff stats)")
 
   -- what happens once a thread exists, for every way of opening one: its
   -- view, thread:created, the bootstrap, and the first prompt
@@ -1399,6 +1404,48 @@ local function routes(C)
       repos = repos, project = b.project,
       perm_mode = b.mode, pr = b.pr and math.tointeger(b.pr), issue = b.issue and math.tointeger(b.issue),
       task_key = b.task_key, remote = b.remote }
+    -- multi-model fan-out (BMUX-207): one thread and worktree per model, each
+    -- running the same prompt, grouped under one fanout id
+    if b.models ~= nil then
+      local models, seen = b.models, {}
+      if type(models) ~= "table" or #models < 2 or #models > 8 then
+        return err(400, "bad_request", "`models` must be a list of 2 to 8 model names")
+      end
+      for i, m in ipairs(models) do
+        if type(m) ~= "string" or not m:find("%S") or #m > 256 then
+          return err(400, "bad_request", "models[" .. i .. "] must be a model name")
+        end
+        if seen[m] then return err(400, "bad_request", "models lists " .. m .. " twice") end
+        seen[m] = true
+      end
+      -- one branch name or one PR head cannot be checked out in two worktrees
+      for _, k in ipairs({ "model", "branch", "pr", "issue" }) do
+        if b[k] ~= nil then return err(400, "bad_request", "`models` fans out; drop `" .. k .. "`") end
+      end
+      local fanout = "fo_" .. serve.token(8)
+      return offloop(req, "open", function()
+        local opened_rows = {}
+        for _, m in ipairs(models) do
+          local one = {}
+          for k, v in pairs(spec) do one[k] = v end
+          one.model, one.fanout = m, fanout
+          one.title = (title or "fanout") .. " [" .. m .. "]"
+          local row, code, why = T().open(one)
+          if not row then
+            -- all or none: a half-opened fan-out leaves nothing to compare
+            for _, r in ipairs(opened_rows) do pcall(TS().discard, r.id) end
+            return op_err(code, why)
+          end
+          opened_rows[#opened_rows + 1] = row
+        end
+        local out = {}
+        for _, row in ipairs(opened_rows) do
+          local res = opened(row, nil, b)
+          out[#out + 1] = { thread = res.thread, turn = res.turn, turn_error = res.turn_error, setup = res.setup }
+        end
+        return ok({ api = M.API, fanout = fanout, threads = out }, 201)
+      end)
+    end
     if spec.pr or spec.issue then
       -- gh and git fetch are network calls: never on this stack. The open
       -- runs in an actor; the reply is an op, GET /threads/open/<op> its state,
@@ -1437,6 +1484,8 @@ local function routes(C)
     end)
   end, "open a thread: {repo|project, title|task, base?, branch?, model?, provider?, mode?, prompt?, run?, setup?, trust_setup?} "
     .. "-> 201, a managed worktree on a new branch; a repo bootstrap runs as its first op (`setup` in the reply). "
+    .. "{models: [a, b, ...]} fans out: one thread and worktree per model, each running the prompt, "
+    .. "-> 201 {fanout, threads}; GET /threads?fanout=<id> lists them. "
     .. "{task_key} starts from a tracker ticket (branch <key>-<slug>, `seed` the first prompt; it runs with "
     .. "prompt or run). {pr: N} works on an open pull request's head branch, {issue: N} on a GitHub issue: "
     .. "both answer 202 {op}, GET /threads/open/<op> for the result")

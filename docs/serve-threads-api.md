@@ -192,7 +192,8 @@ dot segment gets `400`, never a file or another route.
   name, or provider/model), or `null` when it follows the serve's.
   `effective_model` is what its turns run on. `parent_thread` and
   `forked_from: {thread, turn}` name the thread a fork was made from. See
-  [Models and fork](#models-and-fork-bmux-204-bmux-205).
+  [Models and fork](#models-and-fork-bmux-204-bmux-205). `fanout` is the id
+  of the multi-model fan-out the thread was opened in, or `null`.
 - `GET /threads/:id` adds `seed`: the first prompt of an issue or ticket
   thread, or `null`. It also adds `recent_turns`, the last 20 finished turns, oldest
   first. The newest 10 summaries are also stored on the row
@@ -377,6 +378,17 @@ is updated by the push rather than opened again. `boggart thread new --repos
 PATH[,PATH]|project` opens one from the CLI, and `boggart thread commit|push|pr
 [--repo NAME]` prints one line per repository and exits 1 when one failed.
 Forks act on the first repository.
+
+**Multi-model fan-out (BMUX-207).** `models: [a, b, ...]` (2 to 8 distinct
+model names) opens one thread per model, each on its own worktree and branch,
+with `model` set to that name and the title suffixed ` [<model>]`; `prompt`
+runs as each thread's first turn. All the threads share a `fanout` id. The
+reply is 201 `{fanout, threads: [{thread, turn?, turn_error?, setup?}]}`.
+`models` refuses `model`, `branch`, `pr` and `issue`. When one thread cannot
+be opened, those already opened are discarded and the error is returned, so a
+fan-out is all or nothing. `GET /threads?fanout=<id>` lists that fan-out's
+threads (any state but removed) with their `diff` stats, for side-by-side
+comparison.
 
 ### Attaching to a directory (BTEAM-59)
 

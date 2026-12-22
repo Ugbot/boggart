@@ -204,6 +204,9 @@ function M.open(o)
     return nil, "bad_request", "a thread from a pull request or an issue works in one repository; drop repos"
   end
   local meta, after = {}, nil
+  -- one prompt fanned out over several models (BMUX-207): the siblings share
+  -- this id, so GET /threads?fanout= lists them together for comparison
+  if type(o.fanout) == "string" and o.fanout ~= "" then meta.fanout = o.fanout end
   if o.pr ~= nil then
     if o.base ~= nil or o.branch ~= nil then
       return nil, "bad_request", "a pull request thread takes the PR's head and base; drop base and branch"
