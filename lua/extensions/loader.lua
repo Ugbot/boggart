@@ -1,0 +1,743 @@
+-- extensions/loader.lua -- versioned Lua packs: install, activate, pin, roll back.
+--
+-- A pack is a directory with a pack.lua manifest naming the skills, tools,
+-- workflows and event hooks it brings, the host API range it was written for,
+-- the packs it depends on, and an optional profile (model, policy, MCP) for
+-- the run that uses it. docs/extensions.md is the reference.
+--
+-- Before this the only units were single files (a skill, a tool, an ext module)
+-- that could be edited in place. Editing in place has two failures packs
+-- exist to remove: a change lands half-applied when its second file is bad, and
+-- a run that started on the old code finishes on the new. So:
+--
+--   * install copies the pack into <BOGGART_HOME>/packs/<id>/<version>/ with
+--     the hash of every file. An installed version is never rewritten; a
+--     different body under the same version is refused.
+--   * activate stages everything first (compiles tool bodies, loads and
+--     validates skills, compiles workflows and hooks, checks names, the host
+--     API and the dependency graph) and only then registers it. A refusal
+--     leaves the registry, the hooks and the active set exactly as they were.
+--   * a run takes a pin (the active versions when it began). A workflow run
+--     started through start_workflow uses its pinned workflow version to the
+--     end, and a version a live run holds cannot be removed. Skills resolve
+--     through a pin too (skills.resolve(names, {pin=})), so an agent keeps
+--     the skill text it started with while a newer one goes live.
+--
+-- Pack code never runs with host authority: tool and hook bodies compile in
+-- the same sandbox define_tool uses, workflow sources run in the workflow
+-- sandbox, and manifests and skill files are data loaded with an empty
+-- environment under an instruction cap.
+local M = {}
+
+local util = require("util")
+local json = require("json")
+
+-- The host API packs declare against (manifest `host`). The major moves when
+-- something a pack can rely on changes shape: the manifest fields, the tool
+-- file format, the hook payload or the workflow contract.
+M.HOST_API = "1.0.0"
+-- The manifest format this loader reads. A manifest must say which format it
+-- is, so a future format is refused rather than half-read.
+M.FORMAT = 1
+
+local versions = {}   -- versions[id][version] = { manifest, dir, hash, files, art }
+local active = {}     -- active[id] = version
+local registered = {} -- registered[id] = { version, tools = {names}, hooks = {handles} }
+local held = {}       -- held[ref] = { pin, label }
+local held_serial = 0
+
+local function E(code, msg) return nil, code .. ": " .. msg end
+local function hash(s) return require("workflow").hash(s) end
+
+local function copy(v)
+  if type(v) ~= "table" then return v end
+  local t = {}
+  for k, x in pairs(v) do t[k] = copy(x) end
+  return t
+end
+
+local function sorted_keys(t)
+  local out = {}
+  for k in pairs(t or {}) do out[#out + 1] = k end
+  table.sort(out, function(a, b) return tostring(a) < tostring(b) end)
+  return out
+end
+
+function M.root()
+  return (bog and bog.userdir or ((os.getenv("HOME") or ".") .. "/.boggart")) .. "/packs"
+end
+
+-- ---- versions and ranges -----------------------------------------------------
+-- Plain MAJOR.MINOR.PATCH. Pre-release tags are refused rather than ordered
+-- wrongly: nothing in a pack's life needs them yet.
+function M.parse_version(s)
+  if type(s) ~= "string" then return nil end
+  local a, b, c = s:match("^(%d+)%.(%d+)%.(%d+)$")
+  if not a then a, b = s:match("^(%d+)%.(%d+)$"); c = "0" end
+  if not a then a = s:match("^(%d+)$"); b, c = "0", "0" end
+  if not a then return nil end
+  return { tonumber(a), tonumber(b), tonumber(c) }
+end
+
+function M.compare(a, b)
+  local x, y = M.parse_version(a), M.parse_version(b)
+  for i = 1, 3 do
+    if x[i] ~= y[i] then return x[i] < y[i] and -1 or 1 end
+  end
+  return 0
+end
+
+-- satisfies(version, range): space-separated comparators, all of which must
+-- hold. "^1.2" (same major, >= 1.2), "~1.2.3" (same minor), ">=1 <2", "=1.0.0"
+-- or a bare version (exact), "*" (anything).
+function M.satisfies(v, range)
+  if not M.parse_version(v) or type(range) ~= "string" then return false end
+  local any = false
+  for term in range:gmatch("%S+") do
+    any = true
+    if term ~= "*" then
+      local op, ver = term:match("^([%^~<>=]*)(.+)$")
+      local p = M.parse_version(ver)
+      if not p then return false end
+      local c = M.compare(v, ver)
+      local q = M.parse_version(v)
+      local ok
+      if op == "^" then ok = c >= 0 and q[1] == p[1]
+      elseif op == "~" then ok = c >= 0 and q[1] == p[1] and q[2] == p[2]
+      elseif op == ">=" then ok = c >= 0
+      elseif op == ">" then ok = c > 0
+      elseif op == "<=" then ok = c <= 0
+      elseif op == "<" then ok = c < 0
+      elseif op == "=" or op == "" then ok = c == 0
+      else return false end
+      if not ok then return false end
+    end
+  end
+  return any
+end
+
+local function valid_range(range)
+  if type(range) ~= "string" or not range:match("%S") then return false end
+  for term in range:gmatch("%S+") do
+    if term ~= "*" then
+      local op, ver = term:match("^([%^~<>=]*)(.+)$")
+      if not op or not M.parse_version(ver) then return false end
+      if not ({ ["^"] = 1, ["~"] = 1, [">="] = 1, [">"] = 1, ["<="] = 1, ["<"] = 1, ["="] = 1, [""] = 1 })[op] then
+        return false
+      end
+    end
+  end
+  return true
+end
+
+-- ---- data files ----------------------------------------------------------------
+-- A manifest or skill file is data. It loads with an empty environment and a
+-- capped instruction count, so a file that has grown code can neither reach
+-- the host nor hang the loader.
+local DATA_INSTRUCTIONS = 1000000
+local function data_chunk(text, chunkname)
+  local chunk, err = load(text, chunkname, "t", {})
+  if not chunk then return nil, err end
+  local co = coroutine.create(chunk)
+  debug.sethook(co, function() error("data file runs too long", 0) end, "", DATA_INSTRUCTIONS)
+  local ok, res = coroutine.resume(co)
+  if not ok then return nil, tostring(res) end
+  if coroutine.status(co) ~= "dead" then return nil, "data file yielded" end
+  return res
+end
+
+local function safe_rel(rel)
+  return type(rel) == "string" and rel ~= "" and rel:sub(1, 1) ~= "/" and not rel:find("\\", 1, true)
+    and not rel:find("%.%.") and rel:match("%.lua$") ~= nil
+end
+
+local TOOL_NAME = "^[%a_][%w_]*$"
+local PACK_ID = "^[%l][%l%d_%-%.]*$"
+
+-- validate(manifest) -> nil | reason
+function M.validate(m)
+  if type(m) ~= "table" then return "pack.lua must return a table" end
+  if m.format ~= M.FORMAT then
+    return "format must be " .. M.FORMAT .. " (got " .. tostring(m.format) .. ")"
+  end
+  if type(m.id) ~= "string" or not m.id:match(PACK_ID) or #m.id > 64 then
+    return "id must be lower-case letters, digits, '.', '-' or '_' (64 at most)"
+  end
+  if not M.parse_version(m.version) or m.version ~= table.concat(M.parse_version(m.version), ".") then
+    return "version must be MAJOR.MINOR.PATCH"
+  end
+  if not valid_range(m.host) then return "host must be a version range for the host API, e.g. \"^1.0\"" end
+  for _, f in ipairs({ "depends", "skills", "tools", "workflows", "profile" }) do
+    if m[f] ~= nil and type(m[f]) ~= "table" then return f .. " must be a table" end
+  end
+  for dep, range in pairs(m.depends or {}) do
+    if type(dep) ~= "string" or not dep:match(PACK_ID) then return "depends: bad pack id " .. tostring(dep) end
+    if not valid_range(range) then return "depends." .. dep .. ": bad version range" end
+  end
+  local skills = require("skills")
+  for name, rel in pairs(m.skills or {}) do
+    if type(name) ~= "string" or skills.normalize_name(name) ~= name then return "skills: bad name " .. tostring(name) end
+    if not safe_rel(rel) then return "skills." .. name .. ": file must be a relative .lua path inside the pack" end
+  end
+  for name, rel in pairs(m.tools or {}) do
+    if type(name) ~= "string" or not name:match(TOOL_NAME) then return "tools: bad name " .. tostring(name) end
+    if not safe_rel(rel) then return "tools." .. name .. ": file must be a relative .lua path inside the pack" end
+  end
+  for wid, rel in pairs(m.workflows or {}) do
+    if type(wid) ~= "string" or wid == "" then return "workflows: bad id " .. tostring(wid) end
+    if not safe_rel(rel) then return "workflows." .. wid .. ": file must be a relative .lua path inside the pack" end
+  end
+  if m.hooks ~= nil then
+    if type(m.hooks) ~= "table" then return "hooks must be a list" end
+    for i, h in ipairs(m.hooks) do
+      if type(h) ~= "table" or type(h.on) ~= "string" or h.on == "" or not safe_rel(h.file) then
+        return "hooks[" .. i .. "] needs { on = <event pattern>, file = <relative .lua path> }"
+      end
+    end
+  end
+  local p = m.profile
+  if p ~= nil then
+    if p.model ~= nil and type(p.model) ~= "string" then return "profile.model must be a string" end
+    if p.policy ~= nil and type(p.policy) ~= "table" then return "profile.policy must be a table" end
+    if p.mcp ~= nil and type(p.mcp) ~= "table" then return "profile.mcp must be a table" end
+  end
+  return nil
+end
+
+-- Every file the manifest names, sorted, without repeats.
+local function manifest_files(m)
+  local set, out = {}, {}
+  local function add(rel) if not set[rel] then set[rel] = true; out[#out + 1] = rel end end
+  for _, rel in pairs(m.skills or {}) do add(rel) end
+  for _, rel in pairs(m.tools or {}) do add(rel) end
+  for _, rel in pairs(m.workflows or {}) do add(rel) end
+  for _, h in ipairs(m.hooks or {}) do add(h.file) end
+  table.sort(out)
+  return out
+end
+
+-- read_pack(dir) -> { manifest, text, files = {rel = {text, hash}}, hash } | nil, err
+-- The pack hash covers the manifest bytes and every file's path and bytes, so
+-- two packs are the same version only when nothing in them differs.
+local function read_pack(dir)
+  local text = util.read_file(dir .. "/pack.lua")
+  if not text then return E("manifest_invalid", "no pack.lua in " .. dir) end
+  local m, lerr = data_chunk(text, "@" .. dir .. "/pack.lua")
+  if lerr then return E("manifest_invalid", lerr) end
+  local why = M.validate(m)
+  if why then return E("manifest_invalid", why) end
+  local files, parts = {}, { "pack.lua\0" .. hash(text) }
+  for _, rel in ipairs(manifest_files(m)) do
+    local body = util.read_file(dir .. "/" .. rel)
+    if not body then return E("manifest_invalid", "missing file " .. rel) end
+    files[rel] = { text = body, hash = hash(body) }
+    parts[#parts + 1] = rel .. "\0" .. files[rel].hash
+  end
+  return { manifest = m, text = text, files = files, hash = hash(table.concat(parts, "\n")) }
+end
+
+local function record_of(id, version, v)
+  local file_hashes = {}
+  for rel, f in pairs(v.files) do file_hashes[rel] = f.hash end
+  return { id = id, version = version, hash = v.hash, dir = v.dir, files = file_hashes,
+           active = active[id] == version }
+end
+
+-- ---- install -----------------------------------------------------------------------
+
+-- Load an installed version from disk, checking its files still hash to what
+-- install recorded: a pack edited where it is stored is not that version any more.
+local function load_installed(id, version)
+  local cached = versions[id] and versions[id][version]
+  if cached then return cached end
+  local dir = M.root() .. "/" .. id .. "/" .. version
+  if sys.stat(dir) ~= "dir" then return E("not_installed", id .. "@" .. version) end
+  local pack, err = read_pack(dir)
+  if not pack then return nil, err end
+  local want = util.read_file(dir .. "/.pack-hash")
+  if want and want:match("^%x+") ~= pack.hash then
+    return E("hash_mismatch", id .. "@" .. version .. " was changed after it was installed")
+  end
+  if pack.manifest.id ~= id or pack.manifest.version ~= version then
+    return E("manifest_invalid", dir .. " holds " .. tostring(pack.manifest.id) .. "@" .. tostring(pack.manifest.version))
+  end
+  pack.dir = dir
+  versions[id] = versions[id] or {}
+  versions[id][version] = pack
+  return pack
+end
+
+-- install(path) -> record | nil, err. Idempotent for identical content.
+function M.install(path)
+  if type(path) ~= "string" or sys.stat(path) ~= "dir" then return E("not_found", "no pack directory at " .. tostring(path)) end
+  local pack, err = read_pack(path)
+  if not pack then return nil, err end
+  local m = pack.manifest
+  local base = M.root() .. "/" .. m.id
+  local dest = base .. "/" .. m.version
+  if sys.stat(dest) == "dir" then
+    local have, lerr = load_installed(m.id, m.version)
+    if not have then return nil, lerr end
+    if have.hash ~= pack.hash then
+      return E("version_exists", m.id .. "@" .. m.version .. " is installed with different content; bump the version")
+    end
+    return record_of(m.id, m.version, have)
+  end
+  -- Write beside the destination and rename into place, so a failed copy
+  -- never leaves something that looks like an installed version.
+  local stage = base .. "/.staging-" .. m.version .. "-" .. tostring(sys.pid and sys.pid() or 0)
+  if sys.stat(stage) then sys.rmtree(stage) end
+  local function put(rel, text)
+    local p = stage .. "/" .. rel
+    sys.mkdir_p((p:match("^(.*)/[^/]*$")))
+    local ok, werr = util.write_file(p, text)
+    if not ok then error(werr or ("could not write " .. p), 0) end
+  end
+  local ok, werr = pcall(function()
+    sys.mkdir_p(stage)
+    put("pack.lua", pack.text)
+    for rel, f in pairs(pack.files) do put(rel, f.text) end
+    put(".pack-hash", pack.hash .. "\n")
+  end)
+  if ok then
+    local rok, rerr = os.rename(stage, dest)
+    if not rok then ok, werr = false, rerr end
+  end
+  if not ok then
+    if sys.stat(stage) then sys.rmtree(stage) end
+    return E("install_failed", tostring(werr))
+  end
+  pack.dir = dest
+  versions[m.id] = versions[m.id] or {}
+  versions[m.id][m.version] = pack
+  return record_of(m.id, m.version, pack)
+end
+
+-- Installed versions of id, oldest first.
+function M.installed(id)
+  local out = {}
+  for _, f in ipairs(sys.listdir(M.root() .. "/" .. id) or {}) do
+    if M.parse_version(f) and not f:match("^%.") then out[#out + 1] = f end
+  end
+  table.sort(out, function(a, b) return M.compare(a, b) < 0 end)
+  return out
+end
+
+-- ---- staging ---------------------------------------------------------------------
+
+-- Build everything a version registers without registering any of it.
+local function build(id, version, pack)
+  if pack.art then return pack.art end
+  local m, tools = pack.manifest, require("tools")
+  local tag = id .. "@" .. version
+  local art = { tools = {}, skills = {}, workflows = {}, hooks = {} }
+  for _, name in ipairs(sorted_keys(m.tools)) do
+    local rel = m.tools[name]
+    local def, derr = data_chunk(pack.files[rel].text, "@pack:" .. tag .. "/" .. rel)
+    if derr or type(def) ~= "table" or type(def.body) ~= "string" then
+      return E("stage_failed", tag .. " tool " .. name .. ": not a tool file (" .. tostring(derr or "needs a body string") .. ")")
+    end
+    local ok, built = pcall(tools.build_def, name, def.description or name, def.input_schema, def.body)
+    if not ok then return E("stage_failed", tag .. " tool " .. name .. ": " .. tostring(built)) end
+    built.scope, built.project = "pack", ""
+    built.pack = { id = id, version = version, hash = pack.files[rel].hash }
+    art.tools[name] = built
+  end
+  local skills = require("skills")
+  for _, name in ipairs(sorted_keys(m.skills)) do
+    local rel = m.skills[name]
+    local s, serr = data_chunk(pack.files[rel].text, "@pack:" .. tag .. "/" .. rel)
+    if serr then return E("stage_failed", tag .. " skill " .. name .. ": " .. serr) end
+    local why = skills.validate(s)
+    if why then return E("stage_failed", tag .. " skill " .. name .. ": " .. why) end
+    -- A skill's `provides` registers tools outside the staged set, where a
+    -- refused activation could not take them back. A pack lists its tools in
+    -- the manifest instead.
+    if s.provides ~= nil then return E("stage_failed", tag .. " skill " .. name .. ": packs list tools in the manifest, not in provides") end
+    art.skills[name] = { skill = s, hash = pack.files[rel].hash }
+  end
+  for _, wid in ipairs(sorted_keys(m.workflows)) do
+    local rel = m.workflows[wid]
+    local src = pack.files[rel].text
+    if #src > 1024 * 1024 then return E("stage_failed", tag .. " workflow " .. wid .. ": source over 1 MiB") end
+    local chunk, cerr = load(src, "@workflow:" .. wid .. ":" .. version, "t", {})
+    if not chunk then return E("stage_failed", tag .. " workflow " .. wid .. ": " .. tostring(cerr)) end
+    art.workflows[wid] = { source = src, hash = pack.files[rel].hash }
+  end
+  for i, h in ipairs(m.hooks or {}) do
+    local def, derr = data_chunk(pack.files[h.file].text, "@pack:" .. tag .. "/" .. h.file)
+    if derr or type(def) ~= "table" or type(def.body) ~= "string" then
+      return E("stage_failed", tag .. " hook " .. i .. ": not a hook file (" .. tostring(derr or "needs a body string") .. ")")
+    end
+    local ok, built = pcall(tools.build_def, "hook_" .. i, "pack hook", nil, def.body)
+    if not ok then return E("stage_failed", tag .. " hook " .. i .. ": " .. tostring(built)) end
+    art.hooks[i] = { on = h.on, run = built.run, file = h.file }
+  end
+  pack.art = art
+  return art
+end
+
+-- Who owns a skill name now, outside the packs in `plan`.
+local function local_skill_exists(name)
+  if package.searchpath and package.searchpath("skills." .. name, package.path) then return true end
+  local names = rawget(_G, "boggart") and boggart.embedded_names and boggart.embedded_names() or {}
+  for _, mod in ipairs(names) do if mod == "skills/" .. name then return true end end
+  local ok, src = pcall(function() return bog.store and bog.store.kv_get and bog.store.kv_get("skill:" .. name) end)
+  return ok and type(src) == "string" and src ~= ""
+end
+
+local function owner_of(kind, name, skip)
+  for id, version in pairs(active) do
+    if not skip[id] then
+      local m = versions[id][version].manifest
+      if m[kind] and m[kind][name] then return id end
+    end
+  end
+end
+
+-- plan(id, version) -> ordered list of { id, version, pack } (dependencies
+-- first), or nil, err. Picks, for each dependency, the active version when it
+-- satisfies the range, else the newest installed one that does.
+local function plan_for(id, version)
+  local order, chosen, stack, path = {}, {}, {}, {}
+  local function visit(pid, pver)
+    if stack[pid] then
+      path[#path + 1] = pid
+      return E("dependency_cycle", table.concat(path, " -> "))
+    end
+    if chosen[pid] then
+      if chosen[pid] ~= pver then return E("dependency_conflict", pid .. " needed at " .. chosen[pid] .. " and " .. pver) end
+      return true
+    end
+    local pack, err = load_installed(pid, pver)
+    if not pack then return nil, err end
+    local m = pack.manifest
+    if not M.satisfies(M.HOST_API, m.host) then
+      return E("host_unsupported", pid .. "@" .. pver .. " needs host API " .. m.host .. "; this host is " .. M.HOST_API)
+    end
+    stack[pid] = true; path[#path + 1] = pid
+    for _, dep in ipairs(sorted_keys(m.depends)) do
+      local range = m.depends[dep]
+      local pick = chosen[dep] or (active[dep] and M.satisfies(active[dep], range) and active[dep])
+      if not pick then
+        local list = M.installed(dep)
+        for i = #list, 1, -1 do if M.satisfies(list[i], range) then pick = list[i]; break end end
+      end
+      if not pick then
+        return E("dependency_missing", pid .. "@" .. pver .. " needs " .. dep .. " " .. range .. " and no installed version fits")
+      end
+      if not M.satisfies(pick, range) then
+        return E("dependency_conflict", pid .. "@" .. pver .. " needs " .. dep .. " " .. range .. ", have " .. pick)
+      end
+      local ok, verr = visit(dep, pick)
+      if not ok then return nil, verr end
+    end
+    stack[pid] = nil; path[#path] = nil
+    chosen[pid] = pver
+    order[#order + 1] = { id = pid, version = pver, pack = pack }
+    return true
+  end
+  local ok, err = visit(id, version)
+  if not ok then return nil, err end
+  -- An active pack outside the plan that depends on one inside it must still
+  -- be satisfied by the version the plan picks.
+  for aid, aver in pairs(active) do
+    if not chosen[aid] then
+      for dep, range in pairs(versions[aid][aver].manifest.depends or {}) do
+        if chosen[dep] and not M.satisfies(chosen[dep], range) then
+          return E("dependents_active", aid .. "@" .. aver .. " needs " .. dep .. " " .. range .. ", not " .. chosen[dep])
+        end
+      end
+    end
+  end
+  return order, chosen
+end
+
+-- Name checks for everything the plan registers, against what is live now
+-- and against each other.
+local function check_names(order, in_plan)
+  local tools, workflow = require("tools"), require("workflow")
+  local claimed = { tools = {}, skills = {}, workflows = {} }
+  for _, p in ipairs(order) do
+    local m, tag = p.pack.manifest, p.id .. "@" .. p.version
+    for name in pairs(m.tools or {}) do
+      local cur = tools.registry[name]
+      if claimed.tools[name] then return E("name_conflict", "tool " .. name .. " is in " .. claimed.tools[name] .. " and " .. tag) end
+      if cur and not (cur.pack and cur.pack.id == p.id) and not (cur.pack and in_plan[cur.pack.id]) then
+        return E("name_conflict", tag .. " tool " .. name .. " is already registered" .. (cur.pack and (" by " .. cur.pack.id) or ""))
+      end
+      claimed.tools[name] = tag
+    end
+    for name in pairs(m.skills or {}) do
+      if claimed.skills[name] then return E("name_conflict", "skill " .. name .. " is in " .. claimed.skills[name] .. " and " .. tag) end
+      local other = owner_of("skills", name, in_plan)
+      if other then return E("name_conflict", tag .. " skill " .. name .. " belongs to pack " .. other) end
+      if local_skill_exists(name) then return E("name_conflict", tag .. " skill " .. name .. " already exists outside any pack") end
+      claimed.skills[name] = tag
+    end
+    for wid, rel in pairs(m.workflows or {}) do
+      if claimed.workflows[wid] then return E("name_conflict", "workflow " .. wid .. " is in " .. claimed.workflows[wid] .. " and " .. tag) end
+      local other = owner_of("workflows", wid, in_plan)
+      if other then return E("name_conflict", tag .. " workflow " .. wid .. " belongs to pack " .. other) end
+      -- Workflow versions are immutable. The same bytes (a rollback, or a
+      -- re-activation) are fine; other bytes under this version are not ours.
+      local have = workflow.resolve(wid, p.version)
+      if have and have.source_hash ~= p.pack.files[rel].hash then
+        return E("name_conflict", tag .. " workflow " .. wid .. "@" .. p.version .. " is registered with other source")
+      end
+      claimed.workflows[wid] = tag
+    end
+  end
+  return true
+end
+
+-- ---- registration ------------------------------------------------------------------
+
+local function unregister(id)
+  local r = registered[id]
+  if not r then return end
+  local tools, events = require("tools"), require("events")
+  for _, name in ipairs(r.tools) do
+    local cur = tools.registry[name]
+    if cur and cur.pack and cur.pack.id == id then tools.registry[name] = nil end
+  end
+  for _, h in ipairs(r.hooks) do events.off(h) end
+  -- No new run starts on a workflow whose pack is gone; runs already started
+  -- hold their version and finish on it.
+  local workflow = require("workflow")
+  for _, wid in ipairs(r.workflows) do workflow.deactivate(wid) end
+  registered[id] = nil
+end
+
+local function register(id, version, art)
+  local tools, events, workflow = require("tools"), require("events"), require("workflow")
+  local r = { version = version, tools = {}, hooks = {}, workflows = {} }
+  registered[id] = r
+  for name, def in pairs(art.tools) do
+    tools.registry[name] = def
+    r.tools[#r.tools + 1] = name
+  end
+  for i, h in ipairs(art.hooks) do
+    local run, label = h.run, "pack:" .. id .. "@" .. version
+    r.hooks[#r.hooks + 1] = events.on(h.on, function(name, data)
+      -- A hook is pack code on the host's event path: it runs bounded, and a
+      -- failure is logged, never raised into whoever emitted the event.
+      local ok, a, b = pcall(tools.bounded_call, run, nil, { event = name, data = data })
+      if not ok or a == false then
+        local log = bog and bog.log
+        if log then log(label .. " hook " .. i .. " failed: " .. tostring(ok and b or a)) end
+      end
+    end, { source = label, desc = label .. " " .. h.file })
+  end
+  for wid, w in pairs(art.workflows) do
+    if not workflow.resolve(wid, version) then
+      assert(workflow.register({ id = wid, version = version, source = w.source, source_hash = w.hash, inactive = true }))
+    end
+    assert(workflow.activate(wid, version))
+    r.workflows[#r.workflows + 1] = wid
+  end
+  active[id] = version
+end
+
+local function state_path() return M.root() .. "/active.json" end
+local function save_state()
+  sys.mkdir_p(M.root())
+  util.write_file(state_path(), next(active) and json.encode(active) or "{}")
+end
+
+-- activate(id, version) -> record | nil, err. Activates the dependencies the
+-- version needs in the same step. All or nothing.
+function M.activate(id, version)
+  if type(id) ~= "string" then return E("not_installed", tostring(id)) end
+  if version == nil then
+    local list = M.installed(id)
+    version = list[#list]
+    if not version then return E("not_installed", id) end
+  end
+  local order, chosen = plan_for(id, version)
+  if not order then return nil, chosen end
+  local in_plan = {}
+  for _, p in ipairs(order) do in_plan[p.id] = true end
+  for _, p in ipairs(order) do
+    local art, err = build(p.id, p.version, p.pack)
+    if not art then return nil, err end
+    p.art = art
+  end
+  local ok, nerr = check_names(order, in_plan)
+  if not ok then return nil, nerr end
+  -- Commit. Everything that can be refused was refused above; if registration
+  -- still raises, put back what was live so the refusal stays all-or-nothing.
+  local before = {}
+  for _, p in ipairs(order) do before[p.id] = active[p.id] end
+  local cok, cerr = pcall(function()
+    for _, p in ipairs(order) do
+      if active[p.id] ~= p.version or not registered[p.id] then
+        unregister(p.id)
+        register(p.id, p.version, p.art)
+      end
+    end
+  end)
+  if not cok then
+    for _, p in ipairs(order) do
+      unregister(p.id)
+      active[p.id] = nil
+      local prev = before[p.id]
+      if prev then pcall(register, p.id, prev, versions[p.id][prev].art) end
+    end
+    return E("activate_failed", tostring(cerr))
+  end
+  save_state()
+  return record_of(id, version, versions[id][version])
+end
+
+-- disable(id) -> true | nil, err. Its versions stay installed and runs that
+-- pinned it keep their workflow versions.
+function M.disable(id)
+  if not active[id] then return E("not_active", tostring(id)) end
+  for aid, aver in pairs(active) do
+    if aid ~= id and (versions[aid][aver].manifest.depends or {})[id] then
+      return E("dependents_active", aid .. "@" .. aver .. " depends on " .. id)
+    end
+  end
+  unregister(id)
+  active[id] = nil
+  save_state()
+  return true
+end
+
+-- remove(id, version) -> true | nil, err. Refused while active or pinned.
+function M.remove(id, version)
+  if active[id] == version then return E("in_use", id .. "@" .. version .. " is active") end
+  for _, h in pairs(held) do
+    local p = h.pin.packs[id]
+    if p and p.version == version then return E("in_use", id .. "@" .. version .. " is pinned by " .. h.label) end
+  end
+  local dir = M.root() .. "/" .. id .. "/" .. version
+  if sys.stat(dir) ~= "dir" then return E("not_installed", id .. "@" .. version) end
+  sys.rmtree(dir)
+  if versions[id] then versions[id][version] = nil end
+  return true
+end
+
+function M.active()
+  local out = {}
+  for id, v in pairs(active) do out[id] = v end
+  return out
+end
+
+-- The active version's profile (model, policy, mcp), as declared.
+function M.profile(id)
+  local v = active[id]
+  return v and copy(versions[id][v].manifest.profile) or nil
+end
+
+-- Re-activate what was active when the process last saved, oldest
+-- dependencies first by way of activate's own planning. Returns failures.
+function M.restore()
+  local text = util.read_file(state_path())
+  if not text then return {} end
+  local ok, want = pcall(json.decode, text)
+  if not ok or type(want) ~= "table" then return { { error = "active.json unreadable" } } end
+  local failures = {}
+  for _, id in ipairs(sorted_keys(want)) do
+    if active[id] ~= want[id] then
+      local rec, err = M.activate(id, want[id])
+      if not rec then failures[#failures + 1] = { id = id, version = want[id], error = err } end
+    end
+  end
+  return failures
+end
+
+-- ---- pins --------------------------------------------------------------------------
+
+-- pin() -> { packs = { [id] = { version, hash } } }: the active set right now.
+function M.pin()
+  local packs = {}
+  for id, v in pairs(active) do packs[id] = { version = v, hash = versions[id][v].hash } end
+  return { packs = packs }
+end
+
+-- retain(pin, label) -> ref. While held, remove() refuses the pinned versions.
+function M.retain(pin, label)
+  held_serial = held_serial + 1
+  held[held_serial] = { pin = pin, label = label or ("run " .. held_serial) }
+  return held_serial
+end
+function M.release(ref) held[ref] = nil end
+function M.held()
+  local out = {}
+  for ref, h in pairs(held) do out[#out + 1] = { ref = ref, label = h.label, pin = copy(h.pin) } end
+  return out
+end
+
+-- skill(name, pin?) -> skill table, provenance | nil. With a pin, the version
+-- the pin holds; without, the active one.
+function M.skill(name, pin)
+  local packs = pin and pin.packs
+  if packs then
+    for id, p in pairs(packs) do
+      local v = versions[id] and versions[id][p.version]
+      if v and v.art and v.art.skills[name] then
+        local s = v.art.skills[name]
+        return s.skill, { source = "pack", pack = id, version = p.version, hash = s.hash }
+      end
+    end
+    return nil
+  end
+  for id, ver in pairs(active) do
+    local s = versions[id][ver].art and versions[id][ver].art.skills[name]
+    if s then return s.skill, { source = "pack", pack = id, version = ver, hash = s.hash } end
+  end
+  return nil
+end
+
+-- Skill names the active packs provide, with their pack, for listings.
+function M.skill_names()
+  local out = {}
+  for id, ver in pairs(active) do
+    for name in pairs(versions[id][ver].manifest.skills or {}) do
+      out[#out + 1] = { name = name, pack = id, version = ver }
+    end
+  end
+  table.sort(out, function(a, b) return a.name < b.name end)
+  return out
+end
+
+local TERMINAL_OPEN = { created = true, suspended = true, running = true }
+
+-- start_workflow(wid, opts) -> handle | nil, err. Runs the workflow version of
+-- the pack that provides it in the pin (opts.pin, else the active set now),
+-- holds that pin until the run ends, and records it as handle.dependencies.
+function M.start_workflow(wid, opts)
+  opts = copy(opts or {})
+  local pin = opts.pin or M.pin()
+  opts.pin = nil
+  local owner, ver
+  for id, p in pairs(pin.packs) do
+    local v = versions[id] and versions[id][p.version]
+    if v and (v.manifest.workflows or {})[wid] then owner, ver = id, p.version end
+  end
+  if not owner then return E("not_found", "no pack in the pin provides workflow " .. tostring(wid)) end
+  local ref = M.retain(pin, "workflow " .. wid .. "@" .. ver)
+  local user_terminal = opts.on_terminal
+  opts.version = ver
+  opts.on_terminal = function(state)
+    M.release(ref)
+    if user_terminal then return user_terminal(state) end
+  end
+  local handle, err = require("workflow").start(wid, opts)
+  if not handle then M.release(ref); return nil, err end
+  handle.dependencies = { pack_id = owner, pack_version = ver, pack_hash = pin.packs[owner].hash,
+                          packs = copy(pin.packs) }
+  local snap = handle:snapshot()
+  if not TERMINAL_OPEN[snap.status] then M.release(ref) end
+  return handle
+end
+
+-- Test seam: forget in-memory state (not what is on disk).
+function M._reset()
+  for id in pairs(registered) do unregister(id) end
+  versions, active, registered, held = {}, {}, {}, {}
+end
+
+return M

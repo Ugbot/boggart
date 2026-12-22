@@ -1820,6 +1820,8 @@ list(APPEND BOGGART_LUA_SUITES liveness_bench)
 list(APPEND BOGGART_LUA_SUITES bench_control_unix)
 list(APPEND BOGGART_LUA_SUITES ctxgraph_fresh)
 list(APPEND BOGGART_LUA_SUITES provider_claude_loader)
+# BRAIN-37 / BSWARM-12: versioned packs; runs and skills pinned by revision
+list(APPEND BOGGART_LUA_SUITES extensions)
 foreach(suite IN LISTS BOGGART_LUA_SUITES)
   set(_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/${suite})
   if(WIN32)

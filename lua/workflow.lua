@@ -104,6 +104,10 @@ function M.activate(id,version)
   if not (registry[id] and registry[id][version]) then return nil,err('workflow_not_found') end
   active[id]=version;return true
 end
+-- No version is current: start(id) without an explicit version is refused.
+-- Registered versions stay, so runs that hold one and starts that name one
+-- still work (a disabled pack, lua/extensions/loader.lua).
+function M.deactivate(id) active[id]=nil;return true end
 function M.resolve(id,version)
   local d=registry[id] and registry[id][version]
   if not d then return nil,err('workflow_not_found') end

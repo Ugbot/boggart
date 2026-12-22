@@ -1760,6 +1760,21 @@ do
   local eok, eerr = bog.try(function() return require("ext").load(bog, { mode = bog.mode }) end)
   if not eok then io.stderr:write("boggart: extensions not loaded: ", tostring(eerr), "\n") end
 end
+-- Packs (lua/extensions/loader.lua): put back the versions that were active
+-- when this home last changed them. Only when some were: a home with no packs
+-- never loads the loader. Not in a test (eval) or a worker, for the same
+-- reason ext.lua narrows those.
+if bog.mode ~= "eval" and bog.mode ~= "worker" and bog.mode ~= "help"
+   and sys.stat(bog.userdir .. "/packs/active.json") == "file" then
+  local pok, failures = bog.try(function() return require("extensions.loader").restore() end)
+  if not pok then
+    io.stderr:write("boggart: packs not restored: ", tostring(failures), "\n")
+  else
+    for _, f in ipairs(failures or {}) do
+      io.stderr:write("boggart: pack ", tostring(f.id), "@", tostring(f.version), " not activated: ", tostring(f.error), "\n")
+    end
+  end
+end
 do
   local modes = require("modes")
   local ext_mode = modes.resolve(boggart)
