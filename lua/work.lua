@@ -80,7 +80,8 @@ end
 -- The git capability's ops that can run on the pool (src/lgit.c git.start).
 -- On an actor each becomes start + await; anywhere else it is the C call as
 -- it always was. Same arguments, same results, same errors.
-M.GIT_OPS = { "run", "snapshot", "checkpoint", "restore", "diff", "diff_stat" }
+M.GIT_OPS = { "run", "snapshot", "checkpoint", "restore", "diff", "diff_stat",
+  "is_repo", "current_branch", "worktree_add", "worktree_remove", "worktree_list" }
 
 function M.wrap_git(g)
   if type(g) ~= "table" or type(g.start) ~= "function" or g._sync then return end

@@ -108,9 +108,12 @@ freeze), or the loop driven by a bounded paint quantum (the throughput throttle)
    `json_decode_file` (read on the pool, decoded on the loop thread, the only
    place Lua tables can be made). `util.read_file`/`write_file` take that path
    for files of `util.ASYNC_MIN_BYTES` (64 KiB) or more; smaller ones stay
-   inline, cheaper than the round trip and free of yields. The git
-   capability's `run`, `snapshot`, `checkpoint`, `restore`, `diff` and
-   `diff_stat` do the same (`git.start`, src/lgit.c). Only a scheduler
+   inline, cheaper than the round trip and free of yields. Every op of the
+   git capability does the same -- `run`, `is_repo`, `current_branch`,
+   `snapshot`, `checkpoint`, `restore`, `diff`, `diff_stat`, `worktree_add`,
+   `worktree_remove`, `worktree_list` (`git.start`, src/lgit.c); three threads
+   checkpointing in a loop keep the loop's worst lag well under 100 ms
+   (`lgit_async`). Only a scheduler
    actor's own coroutine yields; the top level, a loop callback and a
    coroutine an actor made for itself run the work inline. Code that must not
    let other actors run between two steps wraps them in `work.atomic`

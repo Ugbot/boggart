@@ -81,6 +81,27 @@ same("diff_stat", function() return git.diff_stat(repo) end)
 same("diff_stat numstat", function() return git.diff_stat(repo, "HEAD", { numstat = true }) end)
 same("snapshot outside a repo", function() return git.snapshot(root) end)
 
+same("is_repo", function() return git.is_repo(repo) end)
+same("is_repo outside a repo", function() return git.is_repo(root) end)
+same("current_branch", function() return git.current_branch(repo) end)
+same("current_branch outside a repo", function() return git.current_branch(root) end)
+same("worktree_list", function() return git.worktree_list(repo) end)
+same("worktree_add, an invalid branch", function() return git.worktree_add(repo, root .. "/wt-bad", "HEAD", "-x") end)
+same("worktree_add, an existing branch", function()
+  return git.worktree_add(repo, root .. "/wt-dup", "HEAD", git._sync.current_branch(repo)) end)
+same("worktree_remove of no worktree", function() return git.worktree_remove(repo, root .. "/wt-none") end)
+local wr = on_actor(function()
+  local a, ae = git.worktree_add(repo, root .. "/wt-a", "HEAD", "wt-a-branch")
+  local list = git.worktree_list(repo)
+  local br = git.current_branch(root .. "/wt-a")
+  local rm, re = git.worktree_remove(repo, root .. "/wt-a")
+  return a, ae, list, br, rm, re
+end, 10)
+ok(wr and wr[1] == true, "worktree_add on an actor -- " .. tostring(wr and wr[2]))
+ok(wr and tostring(wr[3]):find("wt-a", 1, true), "worktree_list on an actor sees it")
+ok(wr and wr[4] == "wt-a-branch", "current_branch on an actor in the new worktree -- " .. tostring(wr and wr[4]))
+ok(wr and wr[5] == true and sys.stat(root .. "/wt-a") == nil, "worktree_remove on an actor -- " .. tostring(wr and wr[6]))
+
 local r = on_actor(function() return git.checkpoint(repo, "refs/boggart/t/turn-1") end, 10)
 ok(r and type(r[1]) == "string" and r[1]:match("^%x+$"), "checkpoint on an actor returns a commit")
 ok(r and g({ "rev-parse", "refs/boggart/t/turn-1" }) == r[1], "and the ref points at it")
@@ -93,6 +114,44 @@ ok(r and r[1] == true, "restore on an actor")
 local f = io.open(repo .. "/a.txt", "rb"); local back = f:read("a"); f:close()
 ok(back == "one\nTWO\nthree\n", "and the file is back")
 
+-- three threads checkpointing in a loop at once: the shared loop is never
+-- held for 100 ms (the /perf "worst lag" figure is the same measurement,
+-- lua/looplag.lua's probe, at a finer period)
+do
+  local repos = {}
+  for i = 1, 3 do
+    local d = root .. "/cp" .. i
+    sys.mkdir_p(d)
+    assert(git.run(d, { "init", "-q" }))
+    for k = 1, 40 do w(string.format("%s/f%02d.txt", d, k), string.rep("line " .. k .. "\n", 200)) end
+    repos[i] = d
+  end
+  local ids, done, cps = {}, 0, 0
+  local maxgap, last = 0, uv.hrtime()
+  local t = uv.new_timer()
+  uv.timer_start(t, 10, 10, function()
+    local now = uv.hrtime()
+    local gap = (now - last) / 1e6 - 10
+    if gap > maxgap then maxgap = gap end
+    last = now
+  end)
+  for i = 1, 3 do
+    ids[i] = "lgit_cp:" .. i
+    sched.add(ids[i], coroutine.create(function()
+      for n = 1, 8 do
+        w(repos[i] .. "/f01.txt", "turn " .. n .. "\n")
+        if git.checkpoint(repos[i], "refs/boggart/t/turn-" .. n) then cps = cps + 1 end
+      end
+      done = done + 1
+    end))
+  end
+  sched.run({ should_stop = function() return done == 3 end })
+  uv.timer_stop(t); uv.close(t)
+  ok(cps == 24, "24 checkpoints across three threads -- " .. cps)
+  ok(maxgap < 100, string.format("loop lag stayed under 100 ms during them (worst %.1f ms)", maxgap))
+  io.write(string.format("  3-thread checkpoint loop: worst loop lag %.1f ms\n", maxgap))
+end
+
 -- a git that takes a second: the loop keeps turning while it runs
 local fake = root .. "/fakebin"
 sys.mkdir_p(fake)
@@ -104,6 +163,13 @@ local res, ticks, ms = on_actor(function() return git.run(repo, { "status", "--p
 ok(res and res[2] == 0, "git status through the slow git")
 ok(ms >= 900, string.format("the slow git took its second (%.0f ms)", ms))
 ok(ticks >= 15, string.format("a 50 ms timer fired %d times during the %.0f ms git status", ticks, ms))
+
+-- the worktree and query ops leave the loop too
+res, ticks, ms = on_actor(function() return git.current_branch(repo), git.is_repo(repo) end, 50)
+ok(res and res[2] == true, "current_branch and is_repo through the slow git")
+ok(ticks >= 30, string.format("a 50 ms timer fired %d times during current_branch + is_repo (%.0f ms)", ticks, ms))
+res, ticks, ms = on_actor(function() return git.worktree_list(repo) end, 50)
+ok(res and res[2] == 0 and ticks >= 15, string.format("worktree_list: %d ticks in %.0f ms", ticks, ms))
 
 -- inside work.atomic the call stays inline: nothing else runs meanwhile
 res, ticks = on_actor(function() return work.atomic(git.run, repo, { "status", "--porcelain" }) end, 50)

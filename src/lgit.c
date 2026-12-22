@@ -280,54 +280,10 @@ static void chomp(gbuf *b) {
     b->data[--b->len] = '\0';
 }
 
-/* Run git with a fixed argv list; push (output, code) or (nil, message). */
-static int run_and_push(lua_State *L, const char *cwd, char *const *argv,
-                        const char *extra_env) {
-  gbuf out;
-  long code = -1;
-  memset(&out, 0, sizeof out);
-  int r = git_exec(cwd, argv, extra_env, &out, &code);
-  if (r != 0) {
-    lua_pushnil(L);
-    lua_pushfstring(L, "could not run git: %s", out.data ? out.data : "spawn failed");
-    free(out.data);
-    return 2;
-  }
-  chomp(&out);
-  lua_pushlstring(L, out.data ? out.data : "", out.len);
-  lua_pushinteger(L, code);
-  free(out.data);
-  return 2;
-}
-
 /* ---- the argument the C ops share ----------------------------------------- */
 
 static const char *repo_dir(lua_State *L, int idx) {
   return luaL_optstring(L, idx, ".");
-}
-
-/* git.is_repo(dir) -> bool */
-static int l_is_repo(lua_State *L) {
-  const char *dir = repo_dir(L, 1);
-  char *argv[] = { "git", "rev-parse", "--is-inside-work-tree", NULL };
-  gbuf out; long code = -1; memset(&out, 0, sizeof out);
-  int r = git_exec(dir, argv, NULL, &out, &code);
-  free(out.data);
-  lua_pushboolean(L, r == 0 && code == 0);
-  return 1;
-}
-
-/* git.current_branch(dir) -> name | nil */
-static int l_current_branch(lua_State *L) {
-  const char *dir = repo_dir(L, 1);
-  char *argv[] = { "git", "branch", "--show-current", NULL };
-  gbuf out; long code = -1; memset(&out, 0, sizeof out);
-  int r = git_exec(dir, argv, NULL, &out, &code);
-  if (r != 0 || code != 0) { lua_pushnil(L); free(out.data); return 1; }
-  chomp(&out);
-  if (out.len == 0) lua_pushnil(L); else lua_pushlstring(L, out.data, out.len);
-  free(out.data);
-  return 1;
 }
 
 /* ---- snapshot_tree: the working tree as a tree object ----------------------
@@ -477,8 +433,8 @@ static void diff_base(const char *dir, const char *ref, char *base, size_t len) 
 
 /* ---- the ops that can leave the loop thread (BSWARM-48) -------------------
  *
- * git.run, snapshot, checkpoint, restore, diff and diff_stat are each split in
- * three: the arguments are copied out of Lua into a gitjob, the git work runs
+ * Every op -- run, is_repo, current_branch, snapshot, checkpoint, restore,
+ * diff, diff_stat and the worktree ones -- is split in three: the arguments are copied out of Lua into a gitjob, the git work runs
  * with no Lua at all, and the results are pushed afterwards. Called directly
  * (git.run(...)) the three run back to back on the caller's thread, exactly as
  * before. Through git.start(op, ...) the middle part runs on libuv's
@@ -487,12 +443,15 @@ static void diff_base(const char *dir, const char *ref, char *base, size_t len) 
  * other agent, the TUI and the serve. git_exec's private loop is per call, so
  * two jobs on two pool threads never share one. */
 
-enum { GJ_RUN, GJ_SNAPSHOT, GJ_CHECKPOINT, GJ_RESTORE, GJ_DIFF };
+enum { GJ_RUN, GJ_SNAPSHOT, GJ_CHECKPOINT, GJ_RESTORE, GJ_DIFF,
+       GJ_IS_REPO, GJ_BRANCH, GJ_WT_ADD, GJ_WT_REMOVE, GJ_WT_LIST };
 enum { DIFF_PATCH, DIFF_NAME_STATUS, DIFF_NUMSTAT };
 
 typedef struct {
   int op, mode;          /* mode: DIFF_* for GJ_DIFF */
-  char *dir, *ref;       /* ref: checkpoint ref, restore source, diff base */
+  char *dir, *ref;       /* ref: checkpoint ref, restore source, diff base,
+                          * worktree_add's ref */
+  char *path, *branch;   /* worktree_add/remove's path, worktree_add's branch */
   char **args; int nargs;/* run: git's arguments; diff: pathspecs */
   int failed;            /* msg holds the reason */
   gbuf msg;
@@ -509,15 +468,20 @@ static char *dupstr(const char *s) {
 }
 
 static void gj_fail(gitjob *j, const char *fmt, const char *a) {
-  char buf[1400];
-  snprintf(buf, sizeof buf, fmt, a ? a : "");
+  if (!a) a = "";
+  /* sized to fit: git's own message (a worktree add's stderr) can be long */
+  int n = snprintf(NULL, 0, fmt, a);
+  char *buf = (char *)malloc(n > 0 ? (size_t)n + 1 : 1);
   j->failed = 1;
-  gbuf_append(&j->msg, buf, strlen(buf));
+  if (!buf) return;
+  snprintf(buf, (size_t)n + 1, fmt, a);
+  gbuf_append(&j->msg, buf, (size_t)n);
+  free(buf);
 }
 
 static void gitjob_free(void *p) {
   gitjob *j = (gitjob *)p;
-  free(j->dir); free(j->ref);
+  free(j->dir); free(j->ref); free(j->path); free(j->branch);
   for (int i = 0; i < j->nargs; i++) free(j->args[i]);
   free(j->args);
   free(j->msg.data); free(j->out.data);
@@ -546,6 +510,14 @@ static gitjob *gj_new(lua_State *L, int op, int dir_idx) {
   j->code = -1;
   j->dir = dupstr(dir);
   return j;
+}
+
+/* Exit code of one git invocation, or -1 if git could not be run. */
+static long git_status(const char *dir, char *const *argv) {
+  gbuf out; long code = -1; memset(&out, 0, sizeof out);
+  int r = git_exec(dir, argv, NULL, &out, &code);
+  free(out.data);
+  return r == 0 ? code : -1;
 }
 
 static void gitjob_run(void *p) {
@@ -599,6 +571,52 @@ static void gitjob_run(void *p) {
         gj_fail(j, "checkpoint update-ref failed: %s", out.data); free(out.data); return; }
       free(out.data); }
     snprintf(j->sha, sizeof j->sha, "%s", commit);
+    return; }
+  case GJ_IS_REPO: {
+    char *argv[] = { "git", "rev-parse", "--is-inside-work-tree", NULL };
+    j->code = git_status(j->dir, argv);
+    return; }
+  case GJ_BRANCH: {
+    char *argv[] = { "git", "branch", "--show-current", NULL };
+    j->rc = git_exec(j->dir, argv, NULL, &j->out, &j->code);
+    return; }
+  case GJ_WT_ADD: {
+    /* With a branch, the worktree is created ON a new branch (`-b`) starting
+     * at ref. Policy: the name must be a valid branch name, and an existing
+     * branch is refused -- never -B, which would silently reset someone's
+     * work. Both checks run before git touches the filesystem, so a refusal
+     * leaves no directory behind. */
+    if (j->branch) {
+      char *chk[] = { "git", "check-ref-format", "--branch", j->branch, NULL };
+      if (j->branch[0] == '\0' || j->branch[0] == '-' || git_status(j->dir, chk) != 0) {
+        gj_fail(j, "invalid branch name: %s", j->branch); return;
+      }
+      size_t rl = strlen(j->branch) + sizeof "refs/heads/";
+      char *refname = (char *)malloc(rl);
+      if (!refname) { gj_fail(j, "worktree add failed: %s", "out of memory"); return; }
+      snprintf(refname, rl, "refs/heads/%s", j->branch);
+      char *show[] = { "git", "show-ref", "--verify", "--quiet", refname, NULL };
+      long exists = git_status(j->dir, show);
+      free(refname);
+      if (exists == 0) { gj_fail(j, "branch exists: %s", j->branch); return; }
+    }
+    char *argv_b[] = { "git", "worktree", "add", "-b", j->branch, j->path, j->ref, NULL };
+    char *argv_d[] = { "git", "worktree", "add", j->path, j->ref, NULL };
+    gbuf out; long code = -1; memset(&out, 0, sizeof out);
+    if (git_exec(j->dir, j->branch ? argv_b : argv_d, NULL, &out, &code) != 0 || code != 0)
+      gj_fail(j, "worktree add failed: %s", out.data);
+    free(out.data);
+    return; }
+  case GJ_WT_REMOVE: {
+    char *argv[] = { "git", "worktree", "remove", "--force", j->path, NULL };
+    gbuf out; long code = -1; memset(&out, 0, sizeof out);
+    if (git_exec(j->dir, argv, NULL, &out, &code) != 0 || code != 0)
+      gj_fail(j, "worktree remove failed: %s", out.data);
+    free(out.data);
+    return; }
+  case GJ_WT_LIST: {
+    char *argv[] = { "git", "worktree", "list", NULL };
+    j->rc = git_exec(j->dir, argv, NULL, &j->out, &j->code);
     return; }
   case GJ_DIFF: {
     /* Two-tree diff: ref versus a snapshot tree of the working tree, so new
@@ -666,7 +684,14 @@ static int gitjob_push(lua_State *L, void *p) {
     return 2;
   }
   if (j->op == GJ_SNAPSHOT || j->op == GJ_CHECKPOINT) { lua_pushstring(L, j->sha); return 1; }
-  if (j->op == GJ_RESTORE) { lua_pushboolean(L, 1); return 1; }
+  if (j->op == GJ_RESTORE || j->op == GJ_WT_ADD || j->op == GJ_WT_REMOVE) { lua_pushboolean(L, 1); return 1; }
+  if (j->op == GJ_IS_REPO) { lua_pushboolean(L, j->code == 0); return 1; }
+  if (j->op == GJ_BRANCH) {
+    if (j->rc != 0 || j->code != 0) { lua_pushnil(L); return 1; }
+    chomp(&j->out);
+    if (j->out.len == 0) lua_pushnil(L); else lua_pushlstring(L, j->out.data, j->out.len);
+    return 1;
+  }
   if (j->op == GJ_DIFF && j->mode == DIFF_NUMSTAT) {
     if (j->rc != 0 || j->code != 0) {
       lua_pushnil(L);
@@ -787,87 +812,70 @@ static int l_diff_stat(lua_State *L)  { return op_diff_stat(L, 0); }
 
 /* git.start(op, ...) -> job: the op's work on the threadpool. Same arguments
  * and, from job:result(), the same results as git.<op>(...). */
+static int op_is_repo(lua_State *L, int async);
+static int op_current_branch(lua_State *L, int async);
+static int op_worktree_add(lua_State *L, int async);
+static int op_worktree_remove(lua_State *L, int async);
+static int op_worktree_list(lua_State *L, int async);
+
 static int l_start(lua_State *L) {
-  static const char *const names[] = { "run", "snapshot", "checkpoint", "restore", "diff", "diff_stat", NULL };
-  static int (*const ops[])(lua_State *, int) = { op_run, op_snapshot, op_checkpoint, op_restore, op_diff, op_diff_stat };
+  static const char *const names[] = { "run", "snapshot", "checkpoint", "restore", "diff", "diff_stat",
+    "is_repo", "current_branch", "worktree_add", "worktree_remove", "worktree_list", NULL };
+  static int (*const ops[])(lua_State *, int) = { op_run, op_snapshot, op_checkpoint, op_restore, op_diff,
+    op_diff_stat, op_is_repo, op_current_branch, op_worktree_add, op_worktree_remove, op_worktree_list };
   int i = luaL_checkoption(L, 1, NULL, names);
   lua_remove(L, 1);
   return ops[i](L, 1);
 }
 
-/* Exit code of one git invocation, or -1 if git could not be run. */
-static long git_status(const char *dir, char *const *argv) {
-  gbuf out; long code = -1; memset(&out, 0, sizeof out);
-  int r = git_exec(dir, argv, NULL, &out, &code);
-  free(out.data);
-  return r == 0 ? code : -1;
+/* git.is_repo(dir) -> bool */
+static int op_is_repo(lua_State *L, int async) {
+  return gj_call(L, gj_new(L, GJ_IS_REPO, 1), async);
+}
+
+/* git.current_branch(dir) -> name | nil */
+static int op_current_branch(lua_State *L, int async) {
+  return gj_call(L, gj_new(L, GJ_BRANCH, 1), async);
 }
 
 /* git.worktree_add(dir, path, ref?, branch?) -> true | nil, err
- * With a branch, the worktree is created ON a new branch (`-b`) starting at
- * ref, so work done there is committable and pushable as is. Policy: the name
- * must be a valid branch name, and an existing branch is refused -- never -B,
- * which would silently reset someone's work. Both checks run before git
- * touches the filesystem, so a refusal leaves no directory behind. Without a
- * branch it is plain `git worktree add <path> <ref>` (the old behaviour:
- * detached unless ref names a branch that is free to check out). The refusal
- * messages start "invalid branch name:" and "branch exists:" so callers can
- * tell a bad request from a git failure. */
-static int l_worktree_add(lua_State *L) {
-  const char *dir = repo_dir(L, 1);
+ * With a branch, a new branch (`-b`) at ref, so work done there is
+ * committable and pushable as is; an invalid or existing branch is refused
+ * before git touches the filesystem (see GJ_WT_ADD). Without a branch it is
+ * plain `git worktree add <path> <ref>` (detached unless ref names a branch
+ * that is free to check out). The refusal messages start "invalid branch
+ * name:" and "branch exists:" so callers can tell a bad request from a git
+ * failure. */
+static int op_worktree_add(lua_State *L, int async) {
   const char *path = luaL_checkstring(L, 2);
   const char *ref = luaL_optstring(L, 3, "HEAD");
   const char *branch = luaL_optstring(L, 4, NULL);
-  if (branch) {
-    char *chk[] = { "git", "check-ref-format", "--branch", (char *)branch, NULL };
-    if (branch[0] == '\0' || branch[0] == '-' || git_status(dir, chk) != 0) {
-      lua_pushnil(L); lua_pushfstring(L, "invalid branch name: %s", branch); return 2;
-    }
-    size_t rl = strlen(branch) + sizeof "refs/heads/";
-    char *refname = (char *)malloc(rl);
-    snprintf(refname, rl, "refs/heads/%s", branch);
-    char *show[] = { "git", "show-ref", "--verify", "--quiet", refname, NULL };
-    long exists = git_status(dir, show);
-    free(refname);
-    if (exists == 0) {
-      lua_pushnil(L); lua_pushfstring(L, "branch exists: %s", branch); return 2;
-    }
-  }
-  char *argv_b[] = { "git", "worktree", "add", "-b", (char *)branch, (char *)path, (char *)ref, NULL };
-  char *argv_d[] = { "git", "worktree", "add", (char *)path, (char *)ref, NULL };
-  char **argv = branch ? argv_b : argv_d;
-  gbuf out; long code = -1; memset(&out, 0, sizeof out);
-  if (git_exec(dir, argv, NULL, &out, &code) != 0 || code != 0) {
-    lua_pushnil(L); lua_pushfstring(L, "worktree add failed: %s", out.data ? out.data : "");
-    free(out.data); return 2;
-  }
-  free(out.data);
-  lua_pushboolean(L, 1);
-  return 1;
+  gitjob *j = gj_new(L, GJ_WT_ADD, 1);
+  j->path = dupstr(path);
+  j->ref = dupstr(ref);
+  if (branch) j->branch = dupstr(branch);
+  return gj_call(L, j, async);
 }
 
 /* git.worktree_remove(dir, path) -> true | nil, err  (force, so a dirty scratch
  * worktree still tears down; the checkpoint is the safety net, not the tree) */
-static int l_worktree_remove(lua_State *L) {
-  const char *dir = repo_dir(L, 1);
+static int op_worktree_remove(lua_State *L, int async) {
   const char *path = luaL_checkstring(L, 2);
-  char *argv[] = { "git", "worktree", "remove", "--force", (char *)path, NULL };
-  gbuf out; long code = -1; memset(&out, 0, sizeof out);
-  if (git_exec(dir, argv, NULL, &out, &code) != 0 || code != 0) {
-    lua_pushnil(L); lua_pushfstring(L, "worktree remove failed: %s", out.data ? out.data : "");
-    free(out.data); return 2;
-  }
-  free(out.data);
-  lua_pushboolean(L, 1);
-  return 1;
+  gitjob *j = gj_new(L, GJ_WT_REMOVE, 1);
+  j->path = dupstr(path);
+  return gj_call(L, j, async);
 }
 
-/* git.worktree_list(dir) -> text | nil, err */
-static int l_worktree_list(lua_State *L) {
-  const char *dir = repo_dir(L, 1);
-  char *argv[] = { "git", "worktree", "list", NULL };
-  return run_and_push(L, dir, argv, NULL);
+/* git.worktree_list(dir) -> text, exit_code | nil, err */
+static int op_worktree_list(lua_State *L, int async) {
+  return gj_call(L, gj_new(L, GJ_WT_LIST, 1), async);
 }
+
+static int l_is_repo(lua_State *L)         { return op_is_repo(L, 0); }
+static int l_current_branch(lua_State *L)  { return op_current_branch(L, 0); }
+static int l_worktree_add(lua_State *L)    { return op_worktree_add(L, 0); }
+static int l_worktree_remove(lua_State *L) { return op_worktree_remove(L, 0); }
+static int l_worktree_list(lua_State *L)   { return op_worktree_list(L, 0); }
 
 static const luaL_Reg git_lib[] = {
   { "run",             l_run },
