@@ -182,13 +182,32 @@ local ok,err=xpcall(function()
   manual.service.ttl=.1
   await(function()return lost.state=='unreachable'end)
   assert(lost.capabilities.focus and not lost.capabilities.stop and not lost.exit_status,'wrapper loss keeps process outcome unknown')
-  assert(uv.kill(lost.pid,'sigterm'));uv.fs_unlink(pidfile);uv.fs_rmdir(dir)
+  assert(uv.kill(lost.pid,'sigterm'));uv.fs_unlink(pidfile)
+  -- discovery (BMUX-337): a provider CLI started by absolute path never goes
+  -- through the PATH wrapper; the pane sweep lists it from the foreground job
+  local fake=dir..'/claude';assert(uv.fs_symlink('/bin/sleep',fake))
+  second:send(quote(fake)..' 30\n')
+  local found
+  await(function()
+    for _,r in ipairs(registry:records())do
+      if r.discovered and r.provider=='claude'and r.pane_id==second.manual_pane and r.state=='alive'then found=r end
+    end
+    return found
+  end)
+  assert(found.pid>0 and found.capabilities.focus and not found.capabilities.stop,'a discovered row can be focused, not stopped')
+  local seen=0;for _,r in ipairs(registry:records())do if r.discovered and r.pane_id==second.manual_pane and not r.retired then seen=seen+1 end end
+  assert(seen==1,'listed once across sweeps')
+  core.set_active_view(first);assert(registry:control(found.id,found.generation,'focus'));frame()
+  assert(core.active_view==second,'focus brings its pane forward')
+  second:send('\3')
+  await(function()return found.retired and found.state=='exited'end)
+  uv.fs_unlink(fake);uv.fs_rmdir(dir)
   core.set_active_view(first);command.perform('bmux:close-terminal');frame()
   assert(rec.retired and rec.state=='failed' and not rec.capabilities.focus)
   assert(lost.retired and lost.state=='unreachable' and not lost.capabilities.focus)
   local pane=second.manual_pane;assert(manual.service.panes[pane])
   manual.shutdown();assert(not uv.fs_stat(socket) and not manual.service.panes[pane])
-  print('studio_manual_agents: typed wrapper, native startup, literal argv/stdin, Fleet focus, exit, spawn failure, interrupt, wrapper loss and pane retirement pass')
+  print('studio_manual_agents: typed wrapper, native startup, literal argv/stdin, Fleet focus, exit, spawn failure, interrupt, wrapper loss, discovery and pane retirement pass')
 end,debug.traceback)
 if not ok then io.stderr:write(tostring(err),'\n');rawset(_G,'STUDIO_BOOT_FAILED',true)end
 require('core').quit(true)

@@ -39,10 +39,14 @@ end
 
 local Sweep={};Sweep.__index=Sweep
 
--- new{registry, service (manualfleet), owned = fn(entry) -> bool?, changed?}
+-- new{registry, service (manualfleet), owned = fn(entry) -> bool?, changed?,
+--     focus = fn(entry) -> ok?}
+-- An entry is a terminal owner: {term, closed?, frozen?, cwd, id?, generation?}.
+-- focus, when given, makes a discovered row focusable: Studio's local panes
+-- (BMUX-337) have a view to bring forward, a serve pane has its terminal id.
 function M.new(opts)
   return setmetatable({registry=assert(opts.registry),service=assert(opts.service),owned=opts.owned,
-    changed=opts.changed,rows={}},Sweep)
+    changed=opts.changed,focus=opts.focus,rows={}},Sweep)
 end
 
 -- a wrapper's live registration in this pane already lists the agent
@@ -87,7 +91,9 @@ function Sweep:check(entry,pane_id)
   if not okr then return end
   rec.manual=true;rec.discovered=true;rec.pane_id=pane_id
   rec.terminal_id=entry.id;rec.terminal_generation=entry.generation
-  self.registry:bind(rec.id,rec.generation,{evictable_history=true})
+  local owner={evictable_history=true}
+  if self.focus then local focus=self.focus;owner.focus=function()return focus(entry)end end
+  self.registry:bind(rec.id,rec.generation,owner)
   self.registry:update(rec.id,rec.generation,{state='alive',pid=found.pid,
     activity='discovered in a pane; agent activity unknown'})
   self.rows[entry]={rec=rec,pid=found.pid}

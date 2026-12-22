@@ -149,8 +149,13 @@ focus by terminal), with no stop, prompt or approval capability and no event
 token. When the job leaves the foreground the row ends `exited`, exit status
 unknown, and it also ends when its pane closes. A pane whose wrapper already
 registered an agent, and a terminal that a Fleet launch owns, are skipped, so
-nothing is listed twice. Studio's local panes still rely on the wrapper.
-`tests/bmux_fleet_discover.lua` covers it.
+nothing is listed twice. Studio's local panes are swept the same way, once a
+second: a provider CLI that reached one without the wrapper becomes a Fleet
+row whose Focus brings that pane forward. A pane a Studio Fleet launch made is
+that agent's own row and is not swept. A discovered row is still observation
+only: no provider events, prompt, approve or stop.
+`tests/bmux_fleet_discover.lua` covers the server sweep and
+`tests/studio_manual_agents.lua` the Studio one.
 
 ## Verification and remaining work
 
