@@ -837,6 +837,18 @@ do
 end
 
 -- ==========================================================================
+-- tool:redacted: a credential in a real bash result is cut out (BSWARM-67)
+-- ==========================================================================
+do
+  reset()
+  local got
+  events.on("tool:redacted", function(_, d) got = d end)
+  local out = bog.tools.run("bash", { command = "printf 'AKIA'; printf 'ABCDEFGHIJKLMNOP\\n'" })
+  ok(not tostring(out):find("AKIAABCDEFGHIJKLMNOP", 1, true), "the key never reaches the result")
+  ok(got and got.name == "bash" and got.count == 1, "tool:redacted names the tool and the count")
+end
+
+-- ==========================================================================
 -- Coverage: everything events.EVENTS documents was emitted for real above
 -- ==========================================================================
 do
@@ -849,7 +861,7 @@ do
   end
   ok(#missing == 0, "every documented event is emitted by a real code path"
     .. (#missing > 0 and (" -- never saw: " .. table.concat(missing, ", ")) or ""))
-  eq(#names, 35, "the documented event list is the one this suite drove")
+  eq(#names, 36, "the documented event list is the one this suite drove")
 end
 
 -- ---- the fabric bridge (events -> src/lbus.c `bus`) ------------------------

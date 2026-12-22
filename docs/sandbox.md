@@ -38,6 +38,18 @@ cache dirs compilers keep their caches in. `BOGGART_SANDBOX_WRITE` adds more
 In every mode but `off`, the credential files `perm.SECRETS` names (`.env`,
 `.ssh/`, `.aws/credentials`, `.netrc`, private keys) cannot be read or written.
 
+That list is paths only, so a key printed by a command, kept in a file nobody
+listed, or returned by an MCP server is caught by content instead:
+`lua/secretscan.lua` scans every tool result before it reaches the model, the
+transcript or the evidence store. Known key formats (AWS access key ids,
+GitHub, Anthropic, OpenAI, Slack, Stripe and Google API keys), PEM private key
+blocks, `Bearer` tokens, and random-looking values assigned to a name such as
+`password`, `token` or `api_key` become `[REDACTED:<kind>]`, and a
+`tool:redacted` event `{name, count}` fires. Output with nothing to redact
+comes back unchanged. The scan is linear in the output; `secretscan.enabled =
+false` turns it off. The live `tool:output` stream of a running bash call is
+not scanned, since a key can straddle two chunks; only the final result is.
+
 Network (`--sandbox-network`, `BOGGART_SANDBOX_NETWORK`):
 
 | policy | IP traffic |

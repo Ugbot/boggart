@@ -139,6 +139,7 @@ M.EVENTS = {
   ["tool:authorize"]   = "{ session, name, input, invocation_id }  return deny to veto; distinct from observation",
   ["tool:after"]       = "{ session, name, error, bytes }  error = the tool returned a 'Tool error:' result",
   ["tool:result"]      = "{ session, invocation_id, name, ok, preview, bytes, truncated, exit_code? }  preview <= 2KB of the result (or error); exit_code for bash",
+  ["tool:redacted"]    = "{ session, invocation_id, name, count }  credentials were found in a tool result and redacted (lua/secretscan.lua)",
   ["tool:output"]      = "{ session, name, text }  live output of a running bash call, batched, <= 64KB a call (only while observed)",
   ["tool:refused"]     = "{ session, name, reason }  a permission gate refused the call; it never ran",
   ["permission:ask"]   = "{ session, request_id, tool, summary, input, why, agent_id, diff? }  a gated call is parked on an approval",

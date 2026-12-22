@@ -708,6 +708,22 @@ function M.call(context, name, args, options)
       {tool=name,decision=(err and err.code=="permission_error") and "deny" or "allow",
        error=err and err.code or nil,invocation_id=id})
   end
+  -- Credentials in the output are redacted here, before the evidence record,
+  -- the tool:result observers and the transcript all see it: this is the one
+  -- point every tool result (bash, read, MCP, generated) passes through. Only
+  -- tool registry calls; a control route's response is the operator's own and
+  -- may carry a token shown once on purpose.
+  if options.registry==nil or options.registry==loaded_tools then
+    local secretscan=require('secretscan')
+    local redacted=0
+    if result~=nil then result,redacted=secretscan.redact_value(result) end
+    if err and type(err.message)=='string' then
+      local n; err.message,n=secretscan.redact(err.message); redacted=redacted+n
+    end
+    if redacted>0 then
+      pcall(events.emit,'tool:redacted',{session=session_id,name=name,invocation_id=id,count=redacted})
+    end
+  end
   local terminal_event,capture_error=evidence.finish(span,{result=result,result_type=type(result),error=err,receipt=receipt,
     policy={decision=receipt.dispatched and "admitted" or "not_dispatched",revisions=revisions}})
   receipt.evidence={run_id=span.run_id,start_event_id=span.event_id,terminal_event_id=terminal_event,
