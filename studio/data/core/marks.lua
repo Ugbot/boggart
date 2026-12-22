@@ -208,9 +208,11 @@ function marks.count(target)
 end
 
 -- Every saved file that currently carries marks, for the cross-file review:
---   { { path=, hunks=, groups={ { group=, line=, kind= }, ... } }, ... }
--- One entry per hunk group, in file order then line order. Anonymous (unsaved)
--- buffers are skipped -- there is no path to walk to.
+--   { { path=, hunks=, groups={ { group=, line=, last=, kind=, old= }, ... } }, ... }
+-- One entry per hunk group, in file order then line order. `line`..`last` is
+-- the span the hunk covers in the file now; `old` is the text it replaced
+-- (nil when nothing recorded it), so a search can find a deletion too.
+-- Anonymous (unsaved) buffers are skipped -- there is no path to walk to.
 function marks.review()
   local out = {}
   for path, st in pairs(stores) do
@@ -218,10 +220,16 @@ function marks.review()
       local groups, seen = {}, {}
       for _, m in ipairs(st.list) do
         local g = m.group or (m.data and m.data.group) or ("line" .. m.line)
-        if not seen[g] then
-          seen[g] = true
-          groups[#groups + 1] = { group = g, line = m.line, kind = m.kind }
+        local at = seen[g]
+        if not at then
+          at = { group = g, line = m.line, last = m.line, kind = m.kind }
+          seen[g] = at
+          groups[#groups + 1] = at
         end
+        at.line = math.min(at.line, m.line)
+        at.last = math.max(at.last, m.line)
+        local r = m.data and m.data.revert
+        if r and r.lines then at.old = r.lines end
       end
       table.sort(groups, function(a, b) return a.line < b.line end)
       out[#out + 1] = { path = path, hunks = #groups, groups = groups }
