@@ -88,11 +88,24 @@ provider's published capabilities:
 | `d` | Diff the agent's uncommitted work in its cwd (j/k scroll, `q` back) |
 | `c` | Commit everything in the agent's cwd: a message, then `y` (Boggart-Agent trailer) |
 | `P` | Push the agent's branch to origin after `y` (never main or the default branch) |
+| `t` | Open the agent team: a pane per live worker beside its Boggart TUI |
 | `!` | Select the next agent that needs you (rows marked `!`), wrapping |
 | `n` | Open the server launcher |
 | `R` | Refresh/reconnect Fleet observation |
 | `u` | Explicitly retry the exact pending agent command |
 | Escape / `q` | Close Fleet |
+
+### Agent teams: workers as splits (BMUX-57)
+
+On a Boggart TUI row, or on any of its workers, **t** opens the team: the
+parent's pane is shown (created if needed), and each live worker gets its own
+pane split beside it, the first to the right and the rest stacked below it.
+Focus goes back to the parent. Pressing **t** again adds only workers that are
+not shown yet. A worker runs inside its parent's process and has no terminal of
+its own, so its pane is a read-only panel of its roster row: name, state,
+activity, model, a pending approval and its error. A worker's transcript is not
+streamed into that panel yet, and closing a team pane (Ctrl-B x) only removes
+the reference; cancel a worker with Fleet `x`.
 
 ### Needs you: rings, jump and OS notifications (BMUX-42)
 

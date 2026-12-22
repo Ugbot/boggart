@@ -139,6 +139,47 @@ local ok,why=xpcall(function()
   await(function()for _,r in ipairs(fleet:view().agents)do if r.parent==id and r.capabilities.stop then worker=r;return true end end end)
   -- Worker focus must reveal the original parent terminal, not create a TUI.
   await(function()return screen():find('R3 coder | running',1,true)end,'terminal observer has worker roster')
+  -- Agent-teams mode (BMUX-57): t on the parent splits its pane so each live
+  -- worker gets a read-only pane beside it; focus stays on the parent.
+  local team
+  await(function()
+    team={};local all=0
+    for _,r in ipairs(fleet:view().agents)do if r.parent==id then all=all+1;if r.capabilities.stop then team[#team+1]=r end end end
+    return all>=5 and #team==2
+  end,'two live workers beside three finished ones')
+  select_agent(id);await(function()return screen():find('t Open team (2)',1,true)end,'Fleet offers the team')
+  write('t')
+  local function team_leaves()
+    local v=layout:view();local surface
+    for _,w in ipairs(v.workspaces)do if w.id==v.selected_workspace_id then
+      for _,s in ipairs(w.surfaces)do if s.id==w.selected_surface_id then surface=s;surface.workspace_id=w.id end end
+    end end
+    local leaves={}
+    local function walk(n)if n.type=='leaf'then leaves[#leaves+1]=n else walk(n.a);walk(n.b)end end
+    walk(surface.tree);return leaves,surface
+  end
+  local function bound(leaf,agent)for _,view in ipairs(leaf.views)do if view.agent_id==agent then return true end end end
+  await(function()
+    local leaves,surface=team_leaves()
+    return #leaves==3 and bound(leaves[1],id)and bound(leaves[2],team[1].id)and bound(leaves[3],team[2].id)
+      and surface.focused_pane_id==leaves[1].id
+  end,'open team: three leaves bound to the parent and its two workers, parent focused')
+  await(function()
+    local s=screen();local a=s:find('[worker | running]',1,true)
+    return a and s:find('[worker | running]',a+1,true)and s:find('worker of Fixture',1,true)and s:find('Team: 2 workers',1,true)
+  end,'each worker pane shows its roster row read-only')
+  -- A second t finds the team already shown and adds nothing.
+  open_fleet();select_agent(id);write('t')
+  await(function()return screen():find('Team: 2 workers',1,true)and not screen():find('Bmux | Fleet',1,true)end)
+  assert(#team_leaves()==3,'reopening the team reuses its panes')
+  do
+    local leaves,surface=team_leaves()
+    for i=3,2,-1 do
+      good(function(cb)layout:command('view_close',{workspace_id=surface.workspace_id,surface_id=surface.id,pane_id=leaves[i].id},cb)end)
+    end
+    await(function()return #team_leaves()==1 end,'closing the team panes returns the single parent pane')
+  end
+  open_fleet()
   select_agent(worker.id);await(function()return screen():find('x Cancel worker',1,true)end)
   write('\r');await(function()return screen():find('Fixture 🦊 [controlling]',1,true)end)
   assert(request('GET','/terminals').total==2)

@@ -483,7 +483,7 @@ function App:draw(canvas)
   -- every action clears self.message, so the pane error shows again after
   local remote=self:active();local message=remote and remote.error and remote.error.message
   Canvas.draw(canvas,self.scene,self.remotes,{status=self.status,message=self.message or message,prefix=self.prefix,
-    help=self.help,scroll=self.scroll,find=self.finder,copy=self.copy,detached=self.detached,overlay=self.palette and self.palette.mode and self.palette or self.sessions.mode and self.sessions or self.threads.mode and self.threads or self.tracker.mode and self.tracker or self.fleet.mode and self.fleet or nil})
+    help=self.help,scroll=self.scroll,find=self.finder,copy=self.copy,detached=self.detached,worker=function(id)return self.fleet:worker(id)end,overlay=self.palette and self.palette.mode and self.palette or self.sessions.mode and self.sessions or self.threads.mode and self.threads or self.tracker.mode and self.tracker or self.fleet.mode and self.fleet or nil})
   self.dirty=false
 end
 -- ---- pane and session actions by name (BMUX-323, BMUX-325) --------------------

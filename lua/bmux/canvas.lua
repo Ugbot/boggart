@@ -78,7 +78,10 @@ function M.draw(tc,scene,remotes,state)
     if p.w>0 and p.h>0 then
       local v=p.view;local remote=v and remotes[v.id];local focused=p.node.remote_id==scene.surface.focused_pane_id
       local detached=v and state.detached and state.detached[v.id]
-      local status=detached and 'detached' or remote and remote:status()or v and v.kind=='agent' and 'agent adapter unavailable' or 'empty'
+      local worker,owner
+      if v and v.kind=='agent'and not remote and state.worker then worker,owner=state.worker(v.agent_id)end
+      local status=detached and 'detached' or remote and remote:status()or worker and 'worker | '..worker.state
+        or v and v.kind=='agent' and 'agent adapter unavailable' or 'empty'
       label(tc,p.x,p.y,(focused and '> 'or '  ')..(v and (v.title or v.terminal_id or tostring(v.agent_id))or 'New terminal: Ctrl-B t')
         ..' ['..status..'] '..#p.node.views..' tabs',p.w,focused and '7fb77e'or '6b6b72',nil,1)
       local snapshot=remote and remote.snapshot
@@ -102,6 +105,16 @@ function M.draw(tc,scene,remotes,state)
             end
           end end
         end
+      elseif p.h>1 and worker then
+        -- A team pane (BMUX-57): a worker has no terminal of its own, so the
+        -- pane shows what the roster knows about it, read-only.
+        local lines={{(worker.attention and '! 'or '')..worker.name..' | '..worker.state,'e1e1e6'},
+          {worker.activity~=''and worker.activity or 'idle','93ddfa'},
+          {'model '..(worker.model or '?')..(owner and ' | worker of '..owner or ''),'6b6b72'}}
+        if worker.request then lines[#lines+1]={'Asks: '..(worker.request.summary or worker.request.name or 'approval'),'ffd43b'}end
+        if worker.error then lines[#lines+1]={worker.error,'ff8787'}end
+        lines[#lines+1]={'Read-only. Ctrl-B f: Enter shows the parent, x cancels the worker','6b6b72'}
+        for i,line in ipairs(lines)do if i<p.h then label(tc,p.x,p.y+i,line[1],p.w,line[2])end end
       elseif p.h>1 and detached then label(tc,p.x,p.y+1,'Detached: the terminal keeps running. Ctrl-B D reattaches',p.w,'6b6b72')
       elseif p.h>1 then label(tc,p.x,p.y+1,remote and 'Attaching...'or v and 'Observation unavailable' or 'Ctrl-B t creates a server terminal',p.w,'6b6b72')end
     end
@@ -122,7 +135,7 @@ function M.draw(tc,scene,remotes,state)
   if state.help then
     local lines={'Bmux commands (Ctrl-B first)',
       'T Threads: sidebar, turn, diff, approve, commit/push/pull request',
-      'f Fleet: focus/prompt/interrupt/approval/Stop/diff/commit/push   a new server agent',
+      'f Fleet: focus/prompt/interrupt/approval/Stop/diff/commit/push, t open team   a new server agent',
       'K Tracker: projects, tickets, a ticket with its criteria (read-only)',
       'e Sessions: status, export/import checkpoint files, inspect saved sessions',
       't new terminal   % split right   " split down   x close tab reference',

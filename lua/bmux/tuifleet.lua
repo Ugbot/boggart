@@ -2,6 +2,7 @@
 local Fleet=require 'bmux.fleetclient';local Source=require 'bmux.fleetsource'
 local Input=require 'tui.input';local Views=require 'bmux.agentviews'
 local M={};local UI={};UI.__index=UI
+local ended={exited=true,failed=true,stopped=true}
 local profiles={{text='Boggart TUI',provider='boggart',name='Boggart TUI'},
   {text='Resume Boggart TUI',resume=true},{text='Codex',provider='codex',cmd='codex',name='Codex'},
   {text='Claude Code',provider='claude',cmd='claude',name='Claude Code'},
@@ -25,7 +26,28 @@ function UI:start(host)
 end
 function UI:resolve(id)
   local r=self.client and self.client:find(id)
-  if r and r.terminal_id then return r.terminal_id,r.terminal_generation,r.generation end
+  -- A worker's terminal is its parent's; a worker view draws its own panel
+  -- (UI:worker) instead of a second copy of the parent's screen.
+  if r and r.terminal_id and r.worker_incarnation==nil then return r.terminal_id,r.terminal_generation,r.generation end
+end
+-- What a team pane shows for a worker: its roster row and its parent's name.
+function UI:worker(id)
+  local r=self.client and self.client:find(id)
+  if not r or r.worker_incarnation==nil then return end
+  local parent=r.parent~=nil and self.client:find(r.parent)
+  return r,parent and parent.name
+end
+-- The agent team of a row: the Boggart TUI that owns it (the row itself or a
+-- worker's parent) and that TUI's live workers, in roster order.
+function UI:team(row)
+  local wire=row and self.client and self.client:find(row.remote_id)
+  if wire and wire.worker_incarnation~=nil then wire=wire.parent~=nil and self.client:find(wire.parent)end
+  if not wire or not wire.terminal_id then return end
+  local children={}
+  for _,r in ipairs(self.client:view().agents)do
+    if r.parent==wire.id and r.worker_incarnation~=nil and not ended[r.state]then children[#children+1]=r end
+  end
+  return wire,children
 end
 function UI:refresh()
   if not self.client then return end
@@ -43,11 +65,14 @@ function UI:selected()
   self.index=math.max(1,math.min(self.index,#rows));local row=rows[self.index]
   self.selected_id=row and row.remote_id;return row
 end
-function UI:focus(id,generation)
+function UI:focus(id,generation,done)
   local app=self.app;local r=self.client and self.client:find(id)
   if not r or r.generation~=generation or not r.terminal_id or app.client.status~='live'or app.client.busy then
     self:note('Agent presentation unavailable; refresh the layout');return nil,self.message
   end
+  -- Focusing a worker with no pane yet shows its parent's terminal: the
+  -- worker's own view is a metadata panel, not where its output lives.
+  local shown=r;if r.worker_incarnation~=nil and r.parent~=nil and self.client:find(r.parent)then shown=self.client:find(r.parent)end
   local snapshot=app.client:view()
   local w,s,pane,view=Views.find(snapshot,r,self.client);local ops={}
   if pane then
@@ -61,20 +86,60 @@ function UI:focus(id,generation)
     local scene=app.scene
     if not scene or not scene.surface then
       app:command('workspace_create',{title='Bmux'},function(why)
-        if why then self:note(why.message)else app:arrange(app.width,app.height);self:focus(id,generation)end
+        if why then self:note(why.message)else app:arrange(app.width,app.height);self:focus(id,generation,done)end
       end);return true
     end
     if not scene.focused then self:note('No pane to show the agent; refresh the layout');return nil,self.message end
-    ops[1]={'view_add',app:where{pane_id=scene.focused.remote_id,view={kind='agent',agent_id=id,title=r.name}}}
+    ops[1]={'view_add',app:where{pane_id=scene.focused.remote_id,view={kind='agent',agent_id=shown.id,title=shown.name}}}
   end
   local function send(i)
     if self.closed then return end
     local current=self.client:find(id)
     if not current or current.generation~=generation then self:note('Agent runtime expired');return end
-    local op=ops[i];if not op then self.mode=nil;return end
+    local op=ops[i];if not op then self.mode=nil;if done then done()end;return end
     app:command(op[1],op[2],function(why)if why then self:note(why.message)else send(i+1)end end)
   end
   send(1);return true
+end
+-- Agent-teams mode (BMUX-57): split the parent TUI's pane so each live worker
+-- gets a pane of its own beside it, then give focus back to the parent. One
+-- layout command per step, each planned from the snapshot the last one
+-- returned, so a concurrent layout change is planned around, never undone.
+function UI:open_team(row)
+  local app=self.app
+  local parent,children=self:team(row)
+  if not parent then self:note('No Boggart TUI owns this row');return end
+  if #children==0 then self:note('No live workers to show');return end
+  local id,generation=parent.id,parent.generation;local focused=false;local steps=0
+  local function step()
+    if self.closed then return end
+    local current=self.client:find(id)
+    if not current or current.generation~=generation then self:note('Agent runtime expired');return end
+    steps=steps+1
+    if steps>#children+3 then self:note('Team layout did not settle; refresh the layout');return end
+    local snapshot=app.client:view()
+    local w,s,pane=Views.find(snapshot,current,self.client)
+    if not pane or snapshot.selected_workspace_id~=w.id or w.selected_surface_id~=s.id then
+      if focused then self:note('Agent presentation unavailable; refresh the layout');return end
+      focused=true;self:focus(id,generation,step);return
+    end
+    local _,children_now=self:team(row);local anchor,direction=pane,'right'
+    for _,child in ipairs(children_now or {})do
+      local at=Views.exact(s.tree,child.id)
+      if at then anchor,direction=at,'down'
+      else
+        app:command('pane_split',{workspace_id=w.id,surface_id=s.id,pane_id=anchor,direction=direction,
+          view={kind='agent',agent_id=child.id,title=child.name}},function(why)
+          if why then self:note(why.message)else step()end
+        end);return
+      end
+    end
+    app:command('pane_focus',{workspace_id=w.id,surface_id=s.id,pane_id=pane},function(why)
+      if why then self:note(why.message);return end
+      self.mode=nil;self:note('Team: '..#(children_now or {})..' workers beside '..current.name)
+    end)
+  end
+  step()
 end
 function UI:_placed(result,target)
   self.pending_launch=nil
@@ -168,6 +233,10 @@ function UI:actions(row)
     out[#out+1]={key='u',text='Retry pending',run=function()self:retry()end}
   end
   if not row then return out end
+  local _,team=self:team(row)
+  if team and #team>0 and self.client.live then
+    out[#out+1]={key='t',text='Open team ('..#team..')',run=function()self:open_team(row)end}
+  end
   local id,generation=row.remote_id,row.generation
   local function valid()
     local current=self.source:find(id)
