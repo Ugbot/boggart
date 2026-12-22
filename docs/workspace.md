@@ -299,8 +299,11 @@ What a session does with no setup, in a repo or a plain folder:
   main view shows Bring back in its place, and closing the window puts the
   thread back in the main view. The window draws through the main window's
   renderer and is presented by a CPU readback (`studio/src/renderer.h`,
-  `studio/data/core/popout.lua`). Not yet: a pop-out has no command line of
-  its own, so Prompt, Comment and the other text entries still open in the
-  main window; window size and place are not remembered.
+  `studio/data/core/popout.lua`). The next thread window opens where the
+  last one was closed (or the app quit), at its size; the place is kept in
+  the store under `studio.popout.thread`, and one that is no longer on any
+  display (a monitor since unplugged) is dropped for the default. Not yet: a
+  pop-out has no command line of its own, so Prompt, Comment and the other
+  text entries still open in the main window.
 - **Later:** a live view of the claims blackboard during a swarm run
   (`draw_panel`).

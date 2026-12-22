@@ -997,7 +997,7 @@ function ThreadsView.pop_out(id)
     store.listeners[view] = nil
     -- back where it came from: the main Threads view, showing that thread
     ThreadsView.open(id)
-  end })
+  end, place = "thread" })
   if not wid then
     store.listeners[v] = nil
     local main = ThreadsView.instance

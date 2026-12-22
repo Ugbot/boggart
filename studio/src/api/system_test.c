@@ -110,7 +110,18 @@ static int window_pixel(lua_State *L) {
     return luaL_error(L,"window pixel: %s",SDL_GetError());
   lua_pushinteger(L,r); lua_pushinteger(L,g); lua_pushinteger(L,b); return 3;
 }
+/* _test_place_window(id, x, y, w, h): a pop-out moved and resized as a person
+ * dragging it would, so its remembered place can be checked. */
+static int place_window(lua_State *L) {
+  SDL_Window *w=ren_window_handle((SDL_WindowID)luaL_checkinteger(L,1));
+  if (!w) return luaL_error(L,"no such test window");
+  SDL_SetWindowPosition(w,(int)luaL_checkinteger(L,2),(int)luaL_checkinteger(L,3));
+  SDL_SetWindowSize(w,(int)luaL_checkinteger(L,4),(int)luaL_checkinteger(L,5));
+  SDL_SyncWindow(w);
+  return 0;
+}
 void system_test_open(lua_State *L) {
+  lua_pushcfunction(L,place_window); lua_setfield(L,-2,"_test_place_window");
   lua_pushcfunction(L,window_pixel); lua_setfield(L,-2,"_test_window_pixel");
   lua_pushcfunction(L,push_event); lua_setfield(L,-2,"_test_event");
   lua_pushcfunction(L,present_probe); lua_setfield(L,-2,"_test_present_probe");

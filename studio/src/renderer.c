@@ -300,7 +300,22 @@ bool ren_window_select(SDL_WindowID id) {
 }
 
 
-SDL_WindowID ren_window_open(const char *title, int w, int h) {
+static bool point_on_a_display(int x, int y) {
+  int n = 0;
+  SDL_DisplayID *ids = SDL_GetDisplays(&n);
+  bool on = false;
+  for (int i = 0; ids && i < n && !on; i++) {
+    SDL_Rect r;
+    if (SDL_GetDisplayBounds(ids[i], &r)) {
+      on = x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+    }
+  }
+  SDL_free(ids);
+  return on;
+}
+
+
+SDL_WindowID ren_window_open(const char *title, bool has_pos, int x, int y, int w, int h) {
   if (!renderer) { SDL_SetError("renderer not initialised"); return 0; }
   int slot = 0;
   for (int i = 1; i < REN_MAX_WINDOWS && !slot; i++) {
@@ -318,6 +333,9 @@ SDL_WindowID ren_window_open(const char *title, int w, int h) {
   SDL_Window *win = SDL_CreateWindow(title ? title : "", w, h,
     SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
   if (!win) { return 0; }
+  /* The title bar is what must be reachable: a window whose top-left corner
+   * is on a display can always be dragged back. */
+  if (has_pos && point_on_a_display(x + 16, y + 16)) { SDL_SetWindowPosition(win, x, y); }
   /* As for the main window (main.c): no text input events without this. */
   SDL_StartTextInput(win);
   surfaces[slot] = (RenSurface){ .window = win };

@@ -1,7 +1,7 @@
 -- popout.lua -- a view in its own OS window (BSTUD-100).
 --
 --   local popout = require "core.popout"
---   local id = popout.open(view, { on_close = function(view) ... end })
+--   local id = popout.open(view, { on_close = function(view) ... end, place = "threads" })
 --   popout.close(id)
 --
 -- A pop-out window holds one view, not a second RootView: no splits, tabs,
@@ -22,7 +22,34 @@
 -- back afterwards, unless the handler moved focus somewhere else on purpose.
 local core = require "core"
 
-local M = { windows = {} }   -- [window id] = { id, view, on_close, title }
+local M = { windows = {}, places = {} }   -- windows[id] = { id, view, on_close, title, place }
+
+-- Where a kind of pop-out was last left. A window that reopened at the default
+-- spot every time would have to be dragged back to the second monitor each
+-- time. Kept in memory and, when a store is open, under studio.popout.<place>
+-- so it survives a restart. C refuses a place that is no longer on any display.
+local function place_key(place) return "studio.popout." .. place end
+
+function M.saved_place(place)
+  if not place then return nil end
+  local g = M.places[place]
+  if not g and bog and bog.store and bog.store.kv_get then
+    local raw = bog.store.kv_get(place_key(place))
+    local x, y, w, h = tostring(raw or ""):match("^(%-?%d+),(%-?%d+),(%d+),(%d+)$")
+    if x then g = { tonumber(x), tonumber(y), tonumber(w), tonumber(h) }; M.places[place] = g end
+  end
+  return g
+end
+
+local function remember_place(w)
+  if not w.place then return end
+  local x, y, width, height = system.window_geometry(w.id)
+  if not x then return end
+  M.places[w.place] = { x, y, width, height }
+  if bog and bog.store and bog.store.kv_set then
+    pcall(bog.store.kv_set, place_key(w.place), string.format("%d,%d,%d,%d", x, y, width, height))
+  end
+end
 
 function M.owns(id) return id ~= nil and M.windows[id] ~= nil end
 
@@ -38,20 +65,31 @@ function M.window_of(view)
 end
 
 -- open(view, opts) -> window id | nil, err. opts.on_close(view) runs once,
--- after the window is gone, however it was closed.
+-- after the window is gone, however it was closed. opts.place names the kind
+-- of pop-out whose last place and size this one opens with.
 function M.open(view, opts)
   opts = opts or {}
   local title = view.get_name and view:get_name() or ""
-  local id, err = system.open_window(title)
+  local g = M.saved_place(opts.place)
+  local id, err
+  if g then id, err = system.open_window(title, g[1], g[2], g[3], g[4])
+  else id, err = system.open_window(title) end
   if not id then return nil, err end
-  M.windows[id] = { id = id, view = view, on_close = opts.on_close, title = title }
+  M.windows[id] = { id = id, view = view, on_close = opts.on_close, title = title, place = opts.place }
   core.redraw = true
   return id
+end
+
+-- At quit the windows go with the process and M.close never runs for them,
+-- so their places are taken here.
+function M.remember_all()
+  for _, w in pairs(M.windows) do remember_place(w) end
 end
 
 function M.close(id)
   local w = M.windows[id]
   if not w then return false end
+  remember_place(w)
   M.windows[id] = nil
   system.close_window(id)
   core.redraw = true

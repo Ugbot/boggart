@@ -101,6 +101,34 @@ local ok,err=xpcall(function()
   ThreadsView.bring_back('t2'); frame()
   assert(popout.count()==0 and main.selected_id=='t2')
 
+  -- the place and size a thread window was left at is where the next opens
+  popout.places.thread=nil
+  ThreadsView.pop_out('t2'); frame()
+  local gw=ThreadsView.popouts.t2
+  local gx,gy,gwid,ght=system.window_geometry(gw)
+  assert(gx and gwid>0 and ght>0,'a pop-out reports its geometry')
+  -- move and resize it the way a person would, through SDL
+  system._test_place_window(gw,40,50,500,300)
+  ThreadsView.bring_back('t2'); frame()
+  local saved=popout.places.thread
+  assert(saved and saved[1]==40 and saved[2]==50 and saved[3]==500 and saved[4]==300,
+    'closing remembers the place: '..table.concat(saved or {},','))
+  if bog and bog.store and bog.store.kv_get then
+    assert(bog.store.kv_get('studio.popout.thread')=='40,50,500,300','and keeps it across restarts')
+    popout.places.thread=nil  -- as after a restart: read back from the store
+  end
+  ThreadsView.pop_out('t2'); frame()
+  local x2,y2,w2,h2=system.window_geometry(ThreadsView.popouts.t2)
+  assert(x2==40 and y2==50 and w2==500 and h2==300,'reopened where it was left: '..table.concat({x2,y2,w2,h2},','))
+  ThreadsView.bring_back('t2'); frame()
+  -- a place on no display (a monitor since unplugged) is not used
+  popout.places.thread={-30000,-30000,500,300}
+  ThreadsView.pop_out('t2'); frame()
+  local x3,y3,w3=system.window_geometry(ThreadsView.popouts.t2)
+  assert(x3>-30000 and y3>-30000,'an off-screen place falls back to the default: '..x3..','..y3)
+  assert(w3==500,'but the size is kept')
+  ThreadsView.bring_back('t2'); frame()
+
   -- the main window's close button quits, pop-out or not
   ThreadsView.pop_out('t3'); frame()
   local quit=core.quit; local asked=0

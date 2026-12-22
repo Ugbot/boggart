@@ -396,15 +396,32 @@ static int f_set_window_title(lua_State *L) {
 }
 
 
-/* system.open_window(title) -> id | nil, err. A second OS window that draws
- * through the main renderer (renderer.h); renderer.select_window(id) points the
- * next frame at it. Its events carry its id (system.event_window). */
+/* system.open_window(title [, x, y, w, h]) -> id | nil, err. A second OS
+ * window that draws through the main renderer (renderer.h);
+ * renderer.select_window(id) points the next frame at it. Its events carry its
+ * id (system.event_window). The geometry is what system.window_geometry gave
+ * back for an earlier window, so a pop-out reopens where it was left. */
 static int f_open_window(lua_State *L) {
   const char *title = luaL_optstring(L, 1, "");
-  SDL_WindowID id = ren_window_open(title, 0, 0);
+  bool has_pos = !lua_isnoneornil(L, 2) && !lua_isnoneornil(L, 3);
+  int x = (int)luaL_optnumber(L, 2, 0), y = (int)luaL_optnumber(L, 3, 0);
+  int w = (int)luaL_optnumber(L, 4, 0), h = (int)luaL_optnumber(L, 5, 0);
+  SDL_WindowID id = ren_window_open(title, has_pos, x, y, w, h);
   if (!id) { lua_pushnil(L); lua_pushstring(L, SDL_GetError()); return 2; }
   lua_pushinteger(L, (lua_Integer)id);
   return 1;
+}
+
+
+/* system.window_geometry(id) -> x, y, w, h | nil: a pop-out's place and size
+ * in points, read when it closes so the next one opens there. */
+static int f_window_geometry(lua_State *L) {
+  SDL_Window *w = ren_window_handle((SDL_WindowID)luaL_checkinteger(L, 1));
+  int x, y, ww, hh;
+  if (!w || !SDL_GetWindowPosition(w, &x, &y) || !SDL_GetWindowSize(w, &ww, &hh)) { lua_pushnil(L); return 1; }
+  lua_pushinteger(L, x); lua_pushinteger(L, y);
+  lua_pushinteger(L, ww); lua_pushinteger(L, hh);
+  return 4;
 }
 
 
@@ -761,6 +778,7 @@ static const luaL_Reg lib[] = {
   { "set_window_title",    f_set_window_title    },
   { "open_window",         f_open_window         },
   { "close_window",        f_close_window        },
+  { "window_geometry",     f_window_geometry     },
   { "raise_window",        f_raise_window        },
   { "event_window",        f_event_window        },
   { "set_window_size",     f_set_window_size     },

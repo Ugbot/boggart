@@ -74,8 +74,10 @@ void ren_init(SDL_Window *win);
  * one before begin_frame and the main window again after end_frame. */
 #define REN_MAX_WINDOWS 8
 /* 0 when the window cannot be made (no free slot, or SDL refused). Points, as
- * SDL sizes windows; w or h <= 0 means 60% of the main window. */
-SDL_WindowID ren_window_open(const char *title, int w, int h);
+ * SDL sizes windows; w or h <= 0 means 60% of the main window. has_pos places
+ * the window at x,y -- only when that point is on a connected display, so a
+ * place remembered from a monitor that is gone falls back to the default. */
+SDL_WindowID ren_window_open(const char *title, bool has_pos, int x, int y, int w, int h);
 /* Destroys the window and its target; selects the main window if it was the
  * current one. False for the main window or an id that is not ours. */
 bool ren_window_close(SDL_WindowID id);
