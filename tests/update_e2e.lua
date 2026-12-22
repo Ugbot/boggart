@@ -21,7 +21,9 @@ local function q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
 local function sh(cmd) local r = sys.exec(cmd, 300); return r.code, r.out or "" end
 local function write(p, s) local f = assert(io.open(p, "wb")); f:write(s); f:close() end
 local function read(p) local f = io.open(p, "rb"); if not f then return nil end; local s = f:read("a"); f:close(); return s end
-local ENV = "HOME=" .. q(home) .. " BOGGART_HOME=" .. q(data) .. " BOGGART_PREFIX=" .. q(prefix) ..
+-- XDG_DATA_HOME is dropped so the XDG trash lands under this HOME, not the caller's
+-- (a CI gate sets XDG_* to its own home).
+local ENV = "env -u XDG_DATA_HOME HOME=" .. q(home) .. " BOGGART_HOME=" .. q(data) .. " BOGGART_PREFIX=" .. q(prefix) ..
   " BOGGART_BIN_DIR=" .. q(bindir) .. " BOGGART_APP_DIR=" .. q(home .. "/Applications") .. " "
 local function boggart(args) return sh(ENV .. q(real) .. " " .. args .. " 2>&1") end
 

@@ -136,7 +136,11 @@ local c, err = ship.commit{ cwd = repo, message = "agent work", agent_id = kid, 
 ck(c, "the agent commits: " .. tostring(err))
 eq(log("%an"), "Reviewer", "the agent is the author")
 eq(log("%ae"), "reviewer@" .. P.AGENT_EMAIL_DOMAIN, "with its own address")
-eq(log("%cn"), "repo-human", "the committer stays the repository's identity")
+-- git's GIT_COMMITTER_*/GIT_AUTHOR_* env beats the repo config (a CI gate sets them),
+-- so "the repository's identity" is whatever git itself would use here.
+local repo_committer = os.getenv("GIT_COMMITTER_NAME") or "repo-human"
+local repo_author = os.getenv("GIT_AUTHOR_NAME") or "repo-human"
+eq(log("%cn"), repo_committer, "the committer stays the repository's identity")
 local body = log("%B")
 ck(body:find("Co-Authored-By: Ana <ana@example.com>", 1, true), "its sponsor is Co-Authored-By:\n" .. body)
 ck(body:find("Boggart-Principal: agent:reviewer", 1, true), "and the principal is a trailer")
@@ -154,7 +158,7 @@ ck(log("%B"):find("Co-Authored-By: bo <human@test.invalid>", 1, true), "sponsor 
 write("c.txt", "c\n")
 c, err = ship.commit{ cwd = repo, message = "human work", session_id = sid, thread_id = false }
 ck(c, "the human commits: " .. tostring(err))
-eq(log("%an"), "repo-human", "a human principal's commit keeps the repository's author")
+eq(log("%an"), repo_author, "a human principal's commit keeps the repository's author")
 ck(not log("%B"):find("Boggart-Principal", 1, true), "and gets no principal trailer")
 
 sys.exec("rm -rf " .. shq(base), 30)
