@@ -1577,6 +1577,8 @@ list(APPEND BOGGART_LUA_SUITES stream_timeouts)
 list(APPEND BOGGART_LUA_SUITES retry_after)
 list(APPEND BOGGART_LUA_SUITES json_c)
 list(APPEND BOGGART_LUA_SUITES store_save)
+# BSWARM-50: ldb.c keeps prepared statements per connection, keyed by SQL text
+list(APPEND BOGGART_LUA_SUITES ldb_stmt_cache)
 list(APPEND BOGGART_LUA_SUITES hash_c)
 list(APPEND BOGGART_LUA_SUITES fileview)
 list(APPEND BOGGART_LUA_SUITES termbench)

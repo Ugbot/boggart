@@ -4,7 +4,16 @@
  *   conn:exec(sql)              -> true | nil, err          (raw, multi-statement; no params)
  *   conn:query(sql [, params])  -> rows (array of {col=val}) | nil, err
  *   conn:run(sql [, params])    -> { changes=n, rowid=n } | nil, err   (INSERT/UPDATE/DELETE)
- *   conn:close()                -> (idempotent)
+ *   conn:stats()                -> { prepares=n, hits=n, cached=n }
+ *   conn:close()                -> true | nil, err          (idempotent)
+ *
+ * query and run keep a per-connection cache of prepared statements keyed by
+ * the exact SQL text (least recently used out, DB_STMT_CACHE entries). The
+ * checkpoint, records and journal paths issue the same handful of statements
+ * thousands of times, and parsing + planning each one again was most of the
+ * cost of a small write. A cached statement is reset and its bindings cleared
+ * before it is handed back, so a reused statement behaves like a fresh one;
+ * sqlite3_prepare_v2 statements re-prepare themselves after a schema change.
  *
  * params is an array bound positionally to ? placeholders. Value mapping:
  * nil->NULL, boolean->0/1, integer->INTEGER, number->REAL, string->TEXT.
@@ -12,6 +21,7 @@
  * search tables are available.
  */
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "sqlite3.h"
@@ -22,8 +32,22 @@
 
 #define API_TYPE_DB "boggart.db"
 
+#define DB_STMT_CACHE 64
+
+typedef struct {
+  char *sql;               /* owned copy of the key; NULL marks a free slot */
+  size_t len;
+  sqlite3_stmt *stmt;
+  unsigned long long used; /* LRU clock value of the last acquire */
+  int busy;                /* handed out and not yet released */
+} CachedStmt;
+
 typedef struct {
   sqlite3 *h; /* NULL once closed */
+  int n;      /* slots in use, packed at the front of cache[] */
+  unsigned long long tick;
+  lua_Integer prepares, hits;
+  CachedStmt cache[DB_STMT_CACHE];
 } DBConn;
 
 sqlite3 *boggart_db_handle(lua_State *L, int idx) {
@@ -130,6 +154,90 @@ static void sql_geo_bearing(sqlite3_context *ctx, int argc, sqlite3_value **v) {
   sqlite3_result_double(ctx, fmod(deg + 360.0, 360.0));
 }
 
+
+/* Finalize slot i and move the last slot into its place. Slots move, so a
+ * caller holding a statement finds it again by pointer, never by index. */
+static void slot_free(DBConn *c, int i) {
+  sqlite3_finalize(c->cache[i].stmt);
+  free(c->cache[i].sql);
+  c->n--;
+  if (i != c->n) c->cache[i] = c->cache[c->n];
+  memset(&c->cache[c->n], 0, sizeof(CachedStmt));
+}
+
+/* Hand out a statement for `sql` in *out. Returns the prepare result code.
+ * The statement is not cached when the cached copy is already handed out: a
+ * GC finalizer or a params __index metamethod can run Lua that queries the
+ * same connection while the outer call still holds the statement, and
+ * stepping it twice would corrupt both result sets. stmt_release tells the
+ * two cases apart. */
+static int stmt_acquire(DBConn *c, const char *sql, size_t len, sqlite3_stmt **out) {
+  *out = NULL;
+  int busy_hit = 0;
+  for (int i = 0; i < c->n; i++) {
+    CachedStmt *e = &c->cache[i];
+    if (e->len == len && memcmp(e->sql, sql, len) == 0) {
+      if (e->busy) { busy_hit = 1; break; }
+      /* reset again: a Lua error thrown mid-step skipped the release */
+      sqlite3_reset(e->stmt);
+      sqlite3_clear_bindings(e->stmt);
+      e->busy = 1;
+      e->used = ++c->tick;
+      c->hits++;
+      *out = e->stmt;
+      return SQLITE_OK;
+    }
+  }
+  sqlite3_stmt *stmt = NULL;
+  /* len + 1 counts the terminator Lua strings always carry: SQLite then
+   * need not copy the text. */
+  int rc = sqlite3_prepare_v2(c->h, sql, (int)len + 1, &stmt, NULL);
+  if (rc != SQLITE_OK) return rc;
+  c->prepares++;
+  *out = stmt;
+  /* An empty or comment-only string prepares to NULL with SQLITE_OK. */
+  if (!stmt || busy_hit) return SQLITE_OK;
+  if (c->n == DB_STMT_CACHE) {
+    int victim = -1;
+    for (int i = 0; i < c->n; i++)
+      if (!c->cache[i].busy && (victim < 0 || c->cache[i].used < c->cache[victim].used))
+        victim = i;
+    if (victim < 0) return SQLITE_OK; /* every slot is in flight: run uncached */
+    slot_free(c, victim);
+  }
+  char *key = (char *)malloc(len + 1);
+  if (!key) return SQLITE_OK; /* uncached still works */
+  memcpy(key, sql, len + 1);
+  CachedStmt *e = &c->cache[c->n++];
+  e->sql = key;
+  e->len = len;
+  e->stmt = stmt;
+  e->busy = 1;
+  e->used = ++c->tick;
+  return SQLITE_OK;
+}
+
+/* Give a statement back. Resetting here, not only on the next acquire, ends
+ * the statement's read transaction now instead of holding it open (and
+ * blocking a WAL checkpoint) until the same SQL happens to run again. */
+static void stmt_release(DBConn *c, sqlite3_stmt *stmt) {
+  for (int i = 0; i < c->n; i++) {
+    if (c->cache[i].stmt != stmt) continue;
+    sqlite3_reset(stmt);
+    sqlite3_clear_bindings(stmt);
+    c->cache[i].busy = 0;
+    /* closed while this statement was out: close left it for us */
+    if (!c->h) slot_free(c, i);
+    return;
+  }
+  sqlite3_finalize(stmt);
+}
+
+static void cache_clear(DBConn *c) {
+  for (int i = c->n - 1; i >= 0; i--)
+    if (!c->cache[i].busy) slot_free(c, i);
+}
+
 static int l_open(lua_State *L) {
   const char *path = luaL_checkstring(L, 1);
   sqlite3 *h = NULL;
@@ -145,6 +253,7 @@ static int l_open(lua_State *L) {
   sqlite3_create_function(h, "geo_bearing", 4, SQLITE_UTF8 | SQLITE_DETERMINISTIC, NULL, sql_geo_bearing, NULL, NULL);
   DBConn *c = (DBConn *)lua_newuserdatauv(L, sizeof(DBConn), 0);
   BOG_ASSERT(h != NULL, "sqlite3_open succeeded but returned no handle");
+  memset(c, 0, sizeof(*c));
   c->h = h;
   luaL_setmetatable(L, API_TYPE_DB);
   return 1;
@@ -167,19 +276,33 @@ static int l_exec(lua_State *L) {
 
 static int l_query(lua_State *L) {
   DBConn *c = check_conn(L);
-  const char *sql = luaL_checkstring(L, 2);
-  sqlite3_stmt *stmt = NULL;
-  if (sqlite3_prepare_v2(c->h, sql, -1, &stmt, NULL) != SQLITE_OK)
-    return fail(L, c->h, "prepare");
+  size_t len;
+  const char *sql = luaL_checklstring(L, 2, &len);
+  /* Raise on a bad params argument before a statement is handed out, so the
+   * error cannot leave a cache slot marked busy. */
+  if (!lua_isnoneornil(L, 3)) luaL_checktype(L, 3, LUA_TTABLE);
+  sqlite3_stmt *stmt;
+  if (stmt_acquire(c, sql, len, &stmt) != SQLITE_OK) return fail(L, c->h, "prepare");
+  if (!stmt) {
+    lua_pushnil(L);
+    lua_pushliteral(L, "db prepare: no SQL statement");
+    return 2;
+  }
   if (bind_params(L, stmt, 3) != SQLITE_OK) {
-    sqlite3_finalize(stmt);
-    return fail(L, c->h, "bind");
+    /* read the message first: the reset in release overwrites it */
+    lua_pushnil(L);
+    lua_pushfstring(L, "db bind: %s", sqlite3_errmsg(c->h));
+    stmt_release(c, stmt);
+    return 2;
   }
 
-  int ncol = sqlite3_column_count(stmt);
   lua_newtable(L); /* rows */
-  int nrow = 0, rc;
+  int nrow = 0, ncol = 0, rc;
   while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+    /* Count columns after the first step, not before: a cached statement
+     * re-prepares inside step when the schema changed since it was cached,
+     * and a SELECT * can come back wider than it was. */
+    if (nrow == 0) ncol = sqlite3_column_count(stmt);
     lua_newtable(L); /* row */
     for (int i = 0; i < ncol; i++) {
       push_column(L, stmt, i);
@@ -188,48 +311,92 @@ static int l_query(lua_State *L) {
     lua_rawseti(L, -2, ++nrow);
   }
   if (rc != SQLITE_DONE) {
-    sqlite3_finalize(stmt);
-    return fail(L, c->h, "step");
+    lua_pop(L, 1);
+    lua_pushnil(L);
+    lua_pushfstring(L, "db step: %s", sqlite3_errmsg(c->h));
+    stmt_release(c, stmt);
+    return 2;
   }
-  sqlite3_finalize(stmt);
+  stmt_release(c, stmt);
   return 1;
 }
 
 static int l_run(lua_State *L) {
   DBConn *c = check_conn(L);
-  const char *sql = luaL_checkstring(L, 2);
-  sqlite3_stmt *stmt = NULL;
-  if (sqlite3_prepare_v2(c->h, sql, -1, &stmt, NULL) != SQLITE_OK)
-    return fail(L, c->h, "prepare");
+  size_t len;
+  const char *sql = luaL_checklstring(L, 2, &len);
+  /* Raise on a bad params argument before a statement is handed out, so the
+   * error cannot leave a cache slot marked busy. */
+  if (!lua_isnoneornil(L, 3)) luaL_checktype(L, 3, LUA_TTABLE);
+  sqlite3_stmt *stmt;
+  if (stmt_acquire(c, sql, len, &stmt) != SQLITE_OK) return fail(L, c->h, "prepare");
+  if (!stmt) {
+    lua_pushnil(L);
+    lua_pushliteral(L, "db prepare: no SQL statement");
+    return 2;
+  }
   if (bind_params(L, stmt, 3) != SQLITE_OK) {
-    sqlite3_finalize(stmt);
-    return fail(L, c->h, "bind");
+    /* read the message first: the reset in release overwrites it */
+    lua_pushnil(L);
+    lua_pushfstring(L, "db bind: %s", sqlite3_errmsg(c->h));
+    stmt_release(c, stmt);
+    return 2;
   }
   int rc;
   while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) { /* drain any rows */ }
   if (rc != SQLITE_DONE) {
-    sqlite3_finalize(stmt);
-    return fail(L, c->h, "step");
+    lua_pushnil(L);
+    lua_pushfstring(L, "db step: %s", sqlite3_errmsg(c->h));
+    stmt_release(c, stmt);
+    return 2;
   }
-  sqlite3_finalize(stmt);
-  lua_newtable(L);
-  lua_pushinteger(L, sqlite3_changes(c->h));
+  /* read both before anything that allocates: a GC finalizer run by an
+   * allocation could write through this connection and move them */
+  lua_Integer changes = sqlite3_changes(c->h);
+  lua_Integer rowid = (lua_Integer)sqlite3_last_insert_rowid(c->h);
+  stmt_release(c, stmt);
+  lua_createtable(L, 0, 2);
+  lua_pushinteger(L, changes);
   lua_setfield(L, -2, "changes");
-  lua_pushinteger(L, (lua_Integer)sqlite3_last_insert_rowid(c->h));
+  lua_pushinteger(L, rowid);
   lua_setfield(L, -2, "rowid");
+  return 1;
+}
+
+static int l_stats(lua_State *L) {
+  DBConn *c = check_conn(L);
+  lua_createtable(L, 0, 3);
+  lua_pushinteger(L, c->prepares);
+  lua_setfield(L, -2, "prepares");
+  lua_pushinteger(L, c->hits);
+  lua_setfield(L, -2, "hits");
+  lua_pushinteger(L, c->n);
+  lua_setfield(L, -2, "cached");
   return 1;
 }
 
 static int l_close(lua_State *L) {
   DBConn *c = (DBConn *)luaL_checkudata(L, 1, API_TYPE_DB);
-  if (c->h) { sqlite3_close(c->h); c->h = NULL; }
-  return 0;
+  if (!c->h) { lua_pushboolean(L, 1); return 1; }
+  sqlite3 *h = c->h;
+  c->h = NULL;
+  cache_clear(c);
+  int rc = sqlite3_close(h);
+  if (rc == SQLITE_OK) { lua_pushboolean(L, 1); return 1; }
+  /* Something still holds a statement (one of ours in flight, or another C
+   * module's). close_v2 lets the last finalize free the handle instead of
+   * leaking it. */
+  lua_pushnil(L);
+  lua_pushfstring(L, "db close: %s", sqlite3_errmsg(h));
+  sqlite3_close_v2(h);
+  return 2;
 }
 
 static const luaL_Reg conn_methods[] = {
   {"exec", l_exec},
   {"query", l_query},
   {"run", l_run},
+  {"stats", l_stats},
   {"close", l_close},
   {"__gc", l_close},
   {NULL, NULL},

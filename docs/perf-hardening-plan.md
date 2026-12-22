@@ -51,7 +51,7 @@ T1-4 in detail:
 | T2-2 | **Stop decode-after-encode on save.** Build the FTS text from the in-memory messages, not by decoding the row just written. | fresh (Lua) | removes ~126 ms+/turn |
 | T2-3 | **SHA-256 in C:** CommonCrypto on macOS, about 150 lines of portable C elsewhere. It keeps `workflow.hash`'s exact output (the tests compare). | fresh | ~227 ms/MB → ~2 ms/MB |
 | T2-4 | **TUI incremental streaming render.** Only the growing tail of the streaming entry is re-rendered; a line index replaces the per-frame flatten. If it's still hot after that, a C markdown→runs renderer. | fresh (the studio already does incremental layout) | 30 ms/frame → about constant |
-| T2-5 | **SQLite prepared-statement LRU cache** in `ldb.c`, keyed by SQL text, finalized on eviction and close. Transactions around the story reindex and mirror import. | Venus `stmt_cache.c` + `venus_lru` pattern | fewer prepares; reindex N autocommits → 1 |
+| T2-5 | **SQLite prepared-statement LRU cache** in `ldb.c`, keyed by SQL text, finalized on eviction and close (built: 64 entries per connection, counters on `conn:stats()`, tested by `tests/ldb_stmt_cache.lua`). Transactions around the story reindex and mirror import. | Venus `stmt_cache.c` + `venus_lru` pattern | fewer prepares; reindex N autocommits → 1 |
 | T2-6 | **Story-module scanners in C,** only after measuring on ~/novel. The candidates are the checker's token/pattern counting over a chapter, the baseline fingerprint, and the slop n-gram profile. They would become a small `textscan` C module (word/sentence split, counts, n-grams) behind the same Lua API. | fresh | measure first |
 | T2-7 | **SSE line splitter in C,** only if C JSON makes it the bottleneck. | fresh | — |
 
