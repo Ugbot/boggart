@@ -131,6 +131,68 @@ local _, err3 = c3:wait(5)
 ok(err3 ~= nil, "a killed turn reports an error (" .. tostring(err3) .. ")")
 ok(max_lag < BUDGET_MS, string.format("main-loop lag %.1f ms while the actor spun", max_lag))
 
+-- ---- the control plane addresses actor coordinators by agent id ---------------
+-- supervisor.steer/inspect/pause/resume/kill take an agent id; for a
+-- coordinator on an actor they go through its handle, as for a swarm agent.
+local supervisor = require("supervisor")
+local mid, steer_ok, steer_err
+local c4
+c4 = workers.coordinator("crunch under supervision", {
+  id = "coord-sup", setup = SETUP:format(SPIN_MS, "false"),
+  on_event = function(ev)
+    if ev.kind == "tool" and not mid then
+      mid = supervisor.inspect("coord-sup")
+      steer_ok, steer_err = supervisor.steer("coord-sup", "note STEER-red please")
+    end
+  end })
+ok(workers.coordinators["coord-sup"] == c4, "the coordinator is registered under its agent id")
+local t4 = now_ms()
+while not c4.finished and now_ms() - t4 < 30000 do uv.run("once") end
+local text4 = c4.text
+ok(mid and mid.actor == true and mid.id == "coord-sup", "supervisor.inspect answers for an actor coordinator")
+ok(mid and mid.status == "running" and mid.step.tool == "crunch" and mid.step.tool_rounds == 1,
+  "inspect shows the tool in flight (" .. require("json").encode(mid or {}) .. ")")
+ok(steer_ok == true, "supervisor.steer reaches the actor (" .. tostring(steer_err) .. ")")
+ok(text4 == "finished steer=red", "the supervisor's steer lands in the next request (" .. tostring(text4) .. ")")
+local after = supervisor.inspect("coord-sup")
+ok(after and after.status == "done" and after.queue.steer == 0 and after.messages > 0,
+  "after the turn inspect reports done, the steer consumed, the transcript size")
+local n, why = supervisor.steer("coord-sup", "too late")
+ok(n == nil and tostring(why):find("finished", 1, true), "steering a finished turn says so")
+c4:close()
+ok(workers.coordinators["coord-sup"] == nil, "close() unregisters the id")
+ok(supervisor.inspect("coord-sup") == nil, "and the id no longer inspects")
+
+-- pause, resume and kill by id, on a tool that never returns
+lag_reset()
+local spinning = false
+workers.coordinator("spin under supervision", {
+  id = "coord-spin", setup = SETUP:format(SPIN_MS, "true"),
+  on_event = function(ev) if ev.kind == "tool" then spinning = true end end })
+local t5 = now_ms()
+while not spinning and now_ms() - t5 < 10000 do uv.run("once") end
+ok(spinning, "the runaway tool started under supervision")
+supervisor.pause("coord-spin")
+local paused
+local t6 = now_ms()
+repeat
+  uv.run("once")
+  paused = supervisor.inspect("coord-spin")
+until (paused and paused.status == "paused") or now_ms() - t6 > 5000
+ok(paused and paused.status == "paused" and paused.paused == true, "supervisor.pause parks the actor at a safepoint")
+supervisor.resume("coord-spin")
+-- the worker clears its paused flag itself, when it leaves the safepoint
+local resumed
+local t7 = now_ms()
+repeat
+  uv.run("once")
+  resumed = supervisor.inspect("coord-spin")
+until (resumed and resumed.status == "running") or now_ms() - t7 > 5000
+ok(resumed and resumed.status == "running", "supervisor.resume lets it run again")
+supervisor.kill("coord-spin")
+ok(workers.coordinators["coord-spin"] == nil, "supervisor.kill kills and unregisters the actor")
+ok(max_lag < BUDGET_MS, string.format("main-loop lag %.1f ms through pause/resume/kill", max_lag))
+
 probe:stop(); probe:close()
 io.write(string.format("coordinator_actor: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end

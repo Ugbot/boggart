@@ -456,6 +456,9 @@ end
 --               {kind="done", text=, messages=}  the turn finished
 --               {kind="error", error=}           the turn raised
 --   label       for the worker roster
+--   id          the agent id the control plane knows it by (default
+--               "coordinator-N"); supervisor.steer/inspect/kill/pause/resume
+--               address the actor by it, as they do a swarm agent
 --
 -- handle:steer(text)   queue guidance; the actor folds it into its next model
 --                      request (the same sess.inbox supervisor.steer uses)
@@ -465,6 +468,13 @@ end
 -- handle:pause() / handle:resume() / handle:status() / handle:close()
 local Coord = {}
 Coord.__index = Coord
+
+-- Live actor coordinators by agent id. The supervisor looks here when an id is
+-- not a swarm agent, so one control plane reaches both kinds. Main thread only,
+-- like the handles in it. An entry stays until close()/kill(), so a finished
+-- turn still inspects as "done" until its owner lets it go.
+M.coordinators = {}
+local coord_n = 0
 
 local COORD_SRC = [==[
 local json = require("json")
@@ -534,29 +544,72 @@ function M.coordinator(prompt, opts)
   assert(opts.setup == nil or type(opts.setup) == "string",
     "workers.coordinator: setup must be Lua source")
   local json = require("json")
-  local self = setmetatable({ events = {}, finished = false }, Coord)
+  coord_n = coord_n + 1
+  local id = opts.id or ("coordinator-" .. coord_n)
+  assert(M.coordinators[id] == nil, "workers.coordinator: id " .. tostring(id) .. " is already live")
+  -- step mirrors what supervisor.inspect reads off a swarm agent's session;
+  -- the actor's session lives on another thread, so it is kept from events.
+  local self = setmetatable({ id = id, events = {}, finished = false, steers = 0, steered = 0,
+    step = { turn = 1, tool_rounds = 0 } }, Coord)
   local cfg = json.encode({ prompt = prompt, messages = opts.messages, model = opts.model,
     effort = opts.effort, max_rounds = opts.max_rounds, setup = opts.setup })
   self.h = raw.spawn(COORD_SRC, {
-    arg = cfg, kind = "coordinator", label = opts.label or "coordinator",
+    arg = cfg, kind = "coordinator", label = opts.label or id,
     on_message = function(m)
       local ok, ev = pcall(json.decode, m)
       if not ok or type(ev) ~= "table" then return end
       self.events[#self.events + 1] = ev
+      if ev.kind == "tool" then
+        self.step.tool_rounds = self.step.tool_rounds + 1
+        self.step.tool = ev.name
+      elseif ev.kind == "steered" then
+        -- the actor drains steers only after a tool returns or before a request
+        self.steered, self.step.tool = self.steered + 1, nil
+      elseif ev.kind == "text" then
+        self.step.tool = nil
+      end
       if ev.kind == "done" then
         self.finished, self.text, self.messages = true, ev.text, ev.messages
       elseif ev.kind == "error" then
         self.finished, self.err = true, ev.error
       end
+      if ev.kind == "done" or ev.kind == "error" then self.step.tool = nil end
       if opts.on_event then opts.on_event(ev) end
     end,
   })
+  self.label = opts.label or id
+  M.coordinators[id] = self
   return self
 end
 
 function Coord:steer(text)
   assert(type(text) == "string" and text ~= "", "coordinator:steer needs text")
-  return raw.post(self.h, require("json").encode({ steer = text }))
+  local ok = raw.post(self.h, require("json").encode({ steer = text }))
+  if ok then self.steers = self.steers + 1 end
+  return ok
+end
+
+-- inspect() -> the record supervisor.inspect returns for a swarm agent:
+-- { id, name, status, paused, queue = { mailbox, steer, total }, step,
+--   messages, actor = true }. queue.steer counts steers posted that the actor
+-- has not yet folded into its inbox; status is the worker's own (running,
+-- paused, done, error, killed), "done"/"error" once the turn has reported.
+function Coord:inspect()
+  local status
+  if self.finished then
+    status = self.err == "killed" and "killed" or (self.err and "error" or "done")
+  else
+    status = raw.status(self.h)
+    if status == "joined" then status = "stopped" end   -- closed before it reported
+  end
+  local pending = math.max(0, self.steers - self.steered)
+  return {
+    id = self.id, name = self.label, status = status, paused = status == "paused",
+    queue = { mailbox = 0, steer = pending, total = pending },
+    step = { turn = self.step.turn, tool_rounds = self.step.tool_rounds, tool = self.step.tool },
+    messages = self.messages and #self.messages or 0,
+    actor = true,
+  }
 end
 
 function Coord:wait(timeout_s)
@@ -569,6 +622,7 @@ end
 function Coord:close()
   if self.closed then return end
   self.closed = true
+  if M.coordinators[self.id] == self then M.coordinators[self.id] = nil end
   raw.stop(self.h)
   raw.join(self.h)
 end
@@ -576,6 +630,7 @@ end
 function Coord:kill()
   if self.closed then return end
   self.closed = true
+  if M.coordinators[self.id] == self then M.coordinators[self.id] = nil end
   raw.kill(self.h)
   raw.join(self.h)
   if not self.finished then self.finished, self.err = true, "killed" end

@@ -14,7 +14,9 @@
 --   pub/sub    -- the cross-thread wake ("supervisor.wake") + the ctl:* stream
 --
 -- Verbs: kill, pause, resume, pause_fleet, kill_all, mining_cancel and steer
--- ride the queue; inspect is a direct read (it has to answer).
+-- ride the queue; inspect is a direct read (it has to answer). Each verb that
+-- takes an id reaches a swarm agent or, failing that, a coordinator running on
+-- a worker actor (workers.coordinator) under that id.
 --
 -- The rule the whole runtime lives by: only the main thread touches bog.sched /
 -- bog.thread. A command from another thread is a byte record; it is executed
@@ -35,13 +37,35 @@ local function agent_rec(id)
   return nil
 end
 
+-- The coordinator running on a worker actor under this id (workers.coordinator),
+-- or nil. Its turn and session live on the actor's thread, so it is reached
+-- through its handle -- a post for steer, the worker's safepoint controls for
+-- kill/pause/resume -- rather than through bog.sched.
+local function coordinator(id)
+  local ok, w = pcall(require, "workers")
+  return ok and type(w) == "table" and w.coordinators and w.coordinators[id] or nil
+end
+local function each_coordinator(fn)
+  local ok, w = pcall(require, "workers")
+  if not ok or type(w) ~= "table" or not w.coordinators then return end
+  local list = {}
+  for id, c in pairs(w.coordinators) do list[#list + 1] = { id, c } end
+  for _, e in ipairs(list) do fn(e[1], e[2]) end   -- kill() edits the table
+end
+
 -- steer: queue the text on the agent's session inbox. api.run_on folds the
 -- inbox into the agent's next model request, so the guidance reaches its next
 -- turn without interrupting the one in flight (the same path mid-turn user
 -- steering takes). Returns true or nil, why.
 local function steer(id, text)
   local rec = agent_rec(id)
-  if not rec then return nil, "no running agent " .. tostring(id) end
+  if not rec then
+    local c = coordinator(id)
+    if not c then return nil, "no running agent " .. tostring(id) end
+    if c.finished then return nil, "agent " .. tostring(id) .. " has finished its turn" end
+    if not c:steer(text) then return nil, "agent " .. tostring(id) .. " did not take the steer" end
+    return true
+  end
   local sess = rec.session
   -- a foreign agent (an external CLI) has no session of ours to fold into
   if type(sess) ~= "table" then return nil, "agent " .. tostring(id) .. " cannot be steered (no session)" end
@@ -69,19 +93,26 @@ local function exec(c)
   elseif c.verb == "mining_cancel" then
     require("mining.jobs").cancel(id)
   elseif c.verb == "kill" then
+    local co = coordinator(id)
+    if co then co:kill()
     -- the operator kill: tells the parent first, so an await() unblocks
-    if bog.thread and bog.thread.kill then bog.thread.kill(id)
+    elseif bog.thread and bog.thread.kill then bog.thread.kill(id)
     elseif bog.sched then bog.sched.kill(id) end
-  elseif c.verb == "pause" then
-    if bog.sched then bog.sched.pause(id, c.on) end
-  elseif c.verb == "resume" then
-    if bog.sched then bog.sched.pause(id, false) end
+  elseif c.verb == "pause" or c.verb == "resume" then
+    local on = c.verb == "pause" and c.on
+    local co = coordinator(id)
+    if co then if on then co:pause() else co:resume() end
+    elseif bog.sched then bog.sched.pause(id, on) end
   elseif c.verb == "pause_fleet" then
     for _, a in ipairs((bog.sched and bog.sched.actors) or {}) do
       if a.id ~= c.except then bog.sched.pause(a.id, c.on) end
     end
+    each_coordinator(function(cid, co)
+      if cid ~= c.except then if c.on then co:pause() else co:resume() end end
+    end)
   elseif c.verb == "kill_all" then
     for _, a in ipairs((bog.sched and bog.sched.actors) or {}) do bog.sched.kill(a.id) end
+    each_coordinator(function(_, co) co:kill() end)
   end
   if c.seq and c.origin == ORIGIN then results[c.seq] = { ok, why } end
   -- Observability: every executed control action, on the bus.
@@ -174,12 +205,19 @@ end
 -- instead of riding the command queue -- MAIN THREAD ONLY, like everything that
 -- touches bog.sched. Status is the scheduler's view of why the actor is parked
 -- (runnable, recv, io, proc, blocked) or "paused"; an agent with no actor
--- (the interactive root between turns) is "idle".
+-- (the interactive root between turns) is "idle". A coordinator on a worker
+-- actor answers from its handle (workers.lua Coord:inspect), with actor = true.
 function M.inspect(id)
   local sched = bog.sched
   local actor = sched and sched.by_id and sched.by_id[id]
   local rec = agent_rec(id)
-  if not actor and not rec then return nil, "no agent " .. tostring(id) end
+  if not actor and not rec then
+    local co = coordinator(id)
+    if not co then return nil, "no agent " .. tostring(id) end
+    local out = co:inspect()
+    pcall(bus.publish, "ctl:inspect", json.encode({ id = id, status = out.status }))
+    return out
+  end
   local sess = rec and type(rec.session) == "table" and rec.session or nil
   local mailbox = 0
   if rawget(_G, "swarm") and swarm.pending then
