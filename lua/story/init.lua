@@ -21,12 +21,13 @@
 --   story.model   the story model (st_*): entities, events + deltas, state as
 --                 of story time, facts, knowledge, promises, proposals, mirror
 --   story.world   the tool nouns over the model (author = canon, model = proposal)
+--   story.canon   canon import: planning docs -> entities and facts, with file:line
 --   story.core    the `story` tool itself: nouns, dispatch, schema
 --   story.view    what /story prints
 --   story.cli     `boggart story ...`
 local M = {}
 
-M.PARTS = { "book", "index", "style", "lint", "sets", "slop", "baseline", "decode", "stylecmd", "draft", "model", "world", "core", "view", "cli" }
+M.PARTS = { "book", "index", "style", "lint", "sets", "slop", "baseline", "decode", "stylecmd", "draft", "model", "world", "canon", "core", "view", "cli" }
 
 function M.register() return require("story.core").register() end
 function M.command(args, width, opts) return require("story.view").command(args, width, opts) end

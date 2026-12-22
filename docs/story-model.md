@@ -336,6 +336,19 @@ inventions. **Canon import** does the same from existing docs (your numbered
 planning files and character sheets), using "extract only what the document
 states, never invent", with a file:line reference for each item.
 
+Built: `story canon import path=<doc> [dry_run=true]` (`lua/story/canon.lua`,
+`tests/story_canon.lua`). The doc's `##` sections say what their items are
+(Characters/Cast, Places/Locations, Items, Factions, and Facts/Lore/Rules/World);
+an entity is a `### Name (aka A, B)` heading with its profile paragraph,
+`- Aliases:` bullet and fact bullets, or a `- **Name** (aka A): profile`
+bullet. `Secret:` marks a secret fact. Any other section is skipped and named
+in the report. Every entity and fact carries `source = path:line`. Re-import is
+idempotent: what already resolves (an entity by name and kind, a fact by
+subject and body) is counted as present. A fact the doc no longer states is
+listed and kept, because removing canon is a retcon. The author's import is
+canon; the model's is one proposal group (`canon:<path>`) with the doc line as
+evidence.
+
 ### 2. Structure
 
 The structure is built in this order:
@@ -531,7 +544,7 @@ A `story bench` harness keeps the design honest:
 | Phase | Delivers |
 |---|---|
 | M1 ✓ | **Built 2026-09-27** (`lua/story/model.lua`, `lua/story/world.lua`, `tests/story_model.lua`, 84 checks). Model core (two clocks, reader as a knowledge holder, promises, exemptions): the tables, alias resolution, deltas and state as of `ord`, facts/knowledge with status and modality, FTS5, the JSONL mirror, and the `story` nouns for them. Tests port SE3's state-as-of and knowledge tests plus SE2's lost-update and duplicate-alias cases. |
-| M2 | Invent: the interview ledger, proposals, invariants and rules, and canon import from your planning docs. |
+| M2 | Invent: the interview ledger, proposals, invariants and rules, and canon import from your planning docs (canon import built: `lua/story/canon.lua`). |
 | M3 | Structure → expansion: scenes, beats, planned events and promises, checked against state at plan time; tiered context selection with the inspector; the cache-friendly layout; beat-level writing (paragraph as an option); prose anchors. |
 | M4 | Write-back: anchored extraction after each write; the diff against plan and canon; proposals and findings; import of the three existing books. |
 | M5 | Edit and lengthen as span operations with constraints; the detectors; remediation. |

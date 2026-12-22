@@ -475,6 +475,10 @@ for noun, act in pairs(sg.DEFAULT) do DEFAULT[noun] = act end
 local sk = require("story.kb")
 for noun, acts in pairs(sk.ACTIONS) do M.ACTIONS[noun] = acts end
 for noun, act in pairs(sk.DEFAULT) do DEFAULT[noun] = act end
+-- canon import from the author's planning docs (lua/story/canon.lua)
+local scn = require("story.canon")
+for noun, acts in pairs(scn.ACTIONS) do M.ACTIONS[noun] = acts end
+for noun, act in pairs(scn.DEFAULT) do DEFAULT[noun] = act end
 
 function M.call(a)
   a = a or {}
@@ -562,6 +566,7 @@ M.tool = {
   run = function(a) a = a or {}; a._author = nil; return M.call(a) end,
 }
 M.tool.description = M.tool.description .. " " .. sw.DESCRIPTION .. " " .. sg.DESCRIPTION .. " " .. sk.DESCRIPTION
+  .. " " .. scn.DESCRIPTION
 for k, v in pairs(sw.PROPS) do
   if not M.tool.input_schema.properties[k] then M.tool.input_schema.properties[k] = v end
 end
@@ -572,7 +577,7 @@ for k, v in pairs(sk.PROPS) do
   if not M.tool.input_schema.properties[k] then M.tool.input_schema.properties[k] = v end
 end
 M.tool.input_schema.properties.noun.description = "book|asset|search|character|chapter|style|plan|draft|"
-  .. "entity|event|fact|knows|promise|exemption|proposal|lore|model|geo|check|kb"
+  .. "entity|event|fact|knows|promise|exemption|proposal|lore|model|geo|check|kb|canon"
 
 function M.register()
   if bog and bog.tools and bog.tools.register then bog.tools.register("story", M.tool) end
