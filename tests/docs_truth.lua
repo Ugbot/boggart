@@ -208,6 +208,14 @@ do
   local later = ws:match("%- %*%*Later:%*%*(.-)\n\n") or ws:match("%- %*%*Later:%*%*(.*)$") or ""
   ok(not later:lower():find("auto%-claim"), "workspace.md does not list auto-claim as Later")
   ok(not ws:find("auto-claim on `edit`/`write` (Next)", 1, true), "workspace.md does not list auto-claim as Next")
+  -- The per-turn checkpoint is built (gittools.on_turn_end), so the status
+  -- list calls it built and neither Next nor Later carries it.
+  local status = ws:match("\n## 6%. Status and phasing\n(.*)$") or ""
+  local built = status:match("%- %*%*Built since:%*%*(.-)\n%- %*%*") or ""
+  ok(require("gittools").on_turn_end ~= nil, "the per-turn checkpoint hook exists in gittools")
+  ok(built:find("turn:end", 1, true) ~= nil, "workspace.md lists the per-turn checkpoint as built")
+  ok(not later:lower():find("checkpoint"), "workspace.md does not list the per-turn checkpoint as Later")
+  ok(not status:find("%*%*Next:%*%*[^\n]*checkpoint"), "workspace.md does not list the per-turn checkpoint as Next")
 end
 
 io.write(string.format("docs_truth: %d passed, %d failed\n", passed, failed))
