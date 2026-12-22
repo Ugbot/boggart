@@ -1,0 +1,190 @@
+-- tests/vim_core.lua -- the shared vim grammar (lua/vim.lua) driven through the
+-- cTUI composer's real adapter (tui/vim.lua via tui/input.lua): macros, marks
+-- and the jumplist (BMUX-326). Run with `./boggart --eval tests/vim_core.lua`.
+local Input = require("tui.input")
+local vim = require("vim")
+
+local fails = 0
+local function check(ok, msg)
+  if not ok then fails = fails + 1; io.write("  FAIL: ", msg, "\n") end
+end
+
+-- Keys as a string; <Esc>, <CR>, <S-CR>, <C-o>, <C-i>, <Tab>, <BS> are the
+-- specials. <S-CR> is the composer's newline (a bare Enter sends).
+local SPECIAL = {
+  ["<Esc>"] = { key = "esc" }, ["<CR>"] = { key = "enter" }, ["<BS>"] = { key = "backspace" },
+  ["<S-CR>"] = { key = "enter", shift = true },
+  ["<C-o>"] = { key = "ctrl", char = "o" }, ["<C-i>"] = { key = "ctrl", char = "i" },
+  ["<Tab>"] = { key = "tab" },
+}
+local function keys(box, s)
+  local i = 1
+  while i <= #s do
+    local tok = s:match("^<[^>]+>", i)
+    local ev
+    if tok and SPECIAL[tok] then
+      ev = { type = "key" }
+      for k, v in pairs(SPECIAL[tok]) do ev[k] = v end
+      i = i + #tok
+    else
+      ev = { type = "key", key = "char", char = s:sub(i, i) }
+      i = i + 1
+    end
+    box:key(ev)
+  end
+end
+-- A composer holding `text`, in normal mode with the caret on line 1 col 1.
+local function setup(text)
+  local box = Input.new{ vim = true }
+  box:_set(text)
+  keys(box, "<Esc>gg0")
+  box._va._vp = nil -- start each case with no marks, jumps or macros
+  return box
+end
+local function pos(box) return box.cy, box.cx end
+
+-- ---- macros ------------------------------------------------------------------
+do
+  -- Record "append ! and go down a line", replay it on the next two lines.
+  local box = setup("a\nb\nc\nd")
+  keys(box, "qqA!<Esc>jq")
+  check(box.line == "a!\nb\nc\nd", "recording runs the keys as typed: " .. box.line)
+  check(vim.recording(box._va) == nil, "q stops the recording")
+  keys(box, "@q")
+  check(box.line == "a!\nb!\nc\nd", "@q replays insert-mode text too: " .. box.line)
+  keys(box, "@@")
+  check(box.line == "a!\nb!\nc!\nd", "@@ repeats the last macro: " .. box.line)
+end
+do
+  local box = setup("x1\nx2\nx3\nx4\nx5")
+  keys(box, "qaxjq")
+  keys(box, "3@a")
+  check(box.line == "1\n2\n3\n4\nx5", "a count replays the macro that many times: " .. box.line)
+end
+do
+  -- Recording is visible to a mode chip while live, and survives Esc.
+  local box = setup("abc")
+  keys(box, "qw")
+  check(vim.recording(box._va) == "w", "recording(): the register while live")
+  keys(box, "i-<Esc>q")
+  keys(box, "$@w")
+  check(box.line == "-ab-c", "Esc inside a recording does not end it: " .. box.line)
+end
+do
+  -- Shift-Enter and Backspace typed in insert mode replay as text edits.
+  local box = setup("one")
+  keys(box, "qeAxy<BS>z<S-CR>t<Esc>q")
+  check(box.line == "onexz\nt", "recorded: " .. box.line)
+  keys(box, "gg@e")
+  check(box.line == "onexzxz\nt\nt", "replayed Backspace and Enter: " .. box.line)
+end
+do
+  -- A macro that calls itself stops at the depth bound instead of crashing.
+  local box = setup(string.rep("a", 60))
+  keys(box, "qrx@rq") -- r is "x then @r": infinitely recursive
+  local ok = pcall(keys, box, "@r")
+  check(ok, "a self-calling macro does not overflow")
+  check(#box.line > 0 and #box.line < 59, "and it still ran some steps: " .. #box.line)
+end
+do
+  -- An unset register is a no-op.
+  local box = setup("abc")
+  keys(box, "@z")
+  check(box.line == "abc", "@ on an empty register changes nothing")
+end
+
+-- ---- marks -------------------------------------------------------------------
+do
+  local box = setup("first\n  second\nthird\nfourth")
+  keys(box, "jllma") -- mark a at line 2 col 3
+  keys(box, "G")
+  keys(box, "'a")
+  local y, x = pos(box)
+  check(y == 2 and x == 3, "'a jumps to the mark's line, first non-blank: " .. y .. "," .. x)
+  keys(box, "0G`a")
+  y, x = pos(box)
+  check(y == 2 and x == 3, "`a jumps to the exact column")
+  keys(box, "llmb0`b")
+  y, x = pos(box)
+  check(y == 2 and x == 5, "`b exact: " .. y .. "," .. x)
+end
+do
+  local box = setup("one\ntwo\nthree\nfour")
+  keys(box, "jmaGd'a")
+  check(box.line == "one", "d'a deletes linewise to the mark: " .. box.line)
+end
+do
+  local box = setup("hello world")
+  keys(box, "wmb0d`b")
+  check(box.line == "world", "d`b deletes charwise to the mark: " .. box.line)
+end
+do
+  local box = setup("l1\nl2\nl3\nl4")
+  keys(box, "jG''")
+  local y = pos(box)
+  check(y == 2, "'' returns to where the last jump left from: " .. y)
+  keys(box, "''")
+  y = pos(box)
+  check(y == 4, "'' again goes back: " .. y)
+  keys(box, "'q")
+  check(pos(box) == 4, "an unset mark does not move the caret")
+end
+
+-- ---- jumplist ------------------------------------------------------------------
+do
+  local box = setup("1\n2\n3\n4\n5\n6\n7\n8")
+  keys(box, "3G") -- jump 1 -> 3
+  keys(box, "6G") -- jump 3 -> 6
+  keys(box, "j")  -- not a jump: 7
+  keys(box, "<C-o>")
+  check(pos(box) == 3, "Ctrl-O goes back to before the last jump: " .. pos(box))
+  keys(box, "<C-o>")
+  check(pos(box) == 1, "Ctrl-O again: " .. pos(box))
+  keys(box, "<C-o>")
+  check(pos(box) == 1, "Ctrl-O at the oldest entry stays put")
+  keys(box, "<C-i>")
+  check(pos(box) == 3, "Ctrl-I goes forward: " .. pos(box))
+  keys(box, "<Tab>")
+  check(pos(box) == 7, "Tab (Ctrl-I as terminals send it) goes forward to the head: " .. pos(box))
+  keys(box, "<C-i>")
+  check(pos(box) == 7, "Ctrl-I at the head stays put")
+end
+do
+  -- Searches and gg are jumps; a new jump from the middle drops forward entries.
+  local box = setup("alpha\nbeta\ngamma\ndelta")
+  keys(box, "/gamma<CR>")
+  check(pos(box) == 3, "search lands on gamma")
+  keys(box, "gg")
+  keys(box, "<C-o>")
+  check(pos(box) == 3, "Ctrl-O undoes gg: " .. pos(box))
+  keys(box, "<C-o>")
+  check(pos(box) == 1, "and then the search: " .. pos(box))
+  keys(box, "G") -- new jump from the middle
+  keys(box, "<C-i>")
+  check(pos(box) == 4, "Ctrl-I after a fresh jump has nowhere to go: " .. pos(box))
+end
+do
+  -- With no forward jump, Tab is the surface's (completion), not the grammar's.
+  local box = setup("abc")
+  local handled = vim.key(box._va, { type = "key", key = "tab" })
+  check(not handled, "Tab falls through when there is nothing newer")
+end
+do
+  -- After a send, marks and jumps are gone (the text they pointed into went
+  -- with the message); macros stay.
+  local box = setup("a\nb\nc")
+  keys(box, "qmxqjmaG")
+  vim.after_submit(box._va)
+  box:_set("xyz"); keys(box, "<Esc>0")
+  keys(box, "'a<C-o>")
+  check(pos(box) == 1, "marks and jumps cleared on submit")
+  keys(box, "@m")
+  check(box.line == "yz", "macros survive a submit: " .. box.line)
+end
+
+if fails == 0 then
+  io.write("ok  vim_core: all assertions passed\n")
+else
+  io.write(string.format("FAILED: %d assertion(s)\n", fails))
+  os.exit(1)
+end

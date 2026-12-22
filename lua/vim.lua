@@ -26,7 +26,13 @@
 -- operators over the selection, / ? n N * # substring search, and a minimal
 -- ex line (:w :q :wq :x :{N} :set vim|novim).
 --
--- Deferred, on purpose: named/numbered registers, macros, dot-repeat, marks,
+-- Phase 5: macros (q{reg} records, @{reg} / @@ replay, with a count), marks
+-- (m{a-z} sets; '{mark} jumps linewise, `{mark} exactly; '' / `` return to
+-- before the last jump; all usable as operator motions) and the jumplist
+-- (Ctrl-O back, Ctrl-I / Tab forward over G gg { } / ? n N * # :N and mark
+-- jumps). These live in a._vp, which Esc does not clear.
+--
+-- Deferred, on purpose: named/numbered yank registers, dot-repeat,
 -- visual-block, multi-cursor -- adapter-side extensions for a later phase
 -- (docs/vim-unify.md section 2/3, DocView).
 local M = {}
@@ -39,6 +45,63 @@ local vimmode = require("vimmode")
 local function vstate(a)
   a._vs = a._vs or {}
   return a._vs
+end
+
+-- State that outlives a command AND a mode change: macro registers, the
+-- recording in progress, marks and the jumplist. Kept apart from a._vs because
+-- Esc out of insert/visual wipes a._vs wholesale, and a recording spans exactly
+-- those Esc presses.
+local function vpersist(a)
+  a._vp = a._vp or { macros = {}, marks = {}, jumps = {}, jidx = 1 }
+  return a._vp
+end
+
+-- The jumplist works like a browser history: jidx points one past the newest
+-- entry while you are "at the head". A new jump drops anything forward of
+-- jidx, so Ctrl-I after a fresh jump has nowhere to go -- the same rule vim
+-- applies once you jump from the middle of the list.
+local JUMP_MAX = 100
+local function push_jump(a)
+  local vp = vpersist(a)
+  local y, x = a:get_cursor()
+  for i = #vp.jumps, vp.jidx, -1 do vp.jumps[i] = nil end
+  local last = vp.jumps[#vp.jumps]
+  if not (last and last.y == y and last.x == x) then vp.jumps[#vp.jumps + 1] = { y = y, x = x } end
+  if #vp.jumps > JUMP_MAX then table.remove(vp.jumps, 1) end
+  vp.jidx = #vp.jumps + 1
+  vp.prev_ctx = { y = y, x = x }
+end
+-- Positions are not shifted by later edits, so a stale one can point past the
+-- end of the buffer; clamp rather than refuse.
+local function goto_pos(a, y, x)
+  y = math.max(1, math.min(a:line_count(), y))
+  a:set_cursor(y, math.max(1, math.min(x, a:line_len(y) + 1)))
+  a:clamp_caret()
+end
+local function jump_older(a, n)
+  local vp = vpersist(a)
+  for _ = 1, n do
+    if vp.jidx <= 1 then break end
+    if vp.jidx > #vp.jumps then
+      -- Leaving the head: remember where we are so Ctrl-I can come back.
+      local y, x = a:get_cursor()
+      local last = vp.jumps[#vp.jumps]
+      if not (last and last.y == y and last.x == x) then
+        vp.jumps[#vp.jumps + 1] = { y = y, x = x }
+      end
+      vp.jidx = #vp.jumps
+    end
+    vp.jidx = vp.jidx - 1
+    goto_pos(a, vp.jumps[vp.jidx].y, vp.jumps[vp.jidx].x)
+  end
+end
+local function jump_newer(a, n)
+  local vp = vpersist(a)
+  for _ = 1, n do
+    if vp.jidx >= #vp.jumps then break end
+    vp.jidx = vp.jidx + 1
+    goto_pos(a, vp.jumps[vp.jidx].y, vp.jumps[vp.jidx].x)
+  end
 end
 
 -- Fields that describe a grammar sequence IN PROGRESS (a count being typed, an
@@ -462,6 +525,8 @@ local MOTION_NAMES = {
   h = 1, l = 1, j = 1, k = 1, w = 1, b = 1, e = 1, W = 1, B = 1, E = 1,
   ["0"] = 1, ["^"] = 1, ["$"] = 1, ["{"] = 1, ["}"] = 1, G = 1, [";"] = 1, [","] = 1,
 }
+-- Motions vim counts as jumps (:help jump-motions), the ones Ctrl-O undoes.
+local JUMP_MOTIONS = { G = 1, ["{"] = 1, ["}"] = 1 }
 
 -- Returns (ty, tx, kind) for named motion `c` from the caret, or nil if it
 -- cannot move (an empty find, an unset last-find). `n` is the effective
@@ -587,7 +652,7 @@ local function do_search_jump(a, dir, pat)
   local ty, tx
   if dir > 0 then ty, tx = search_fwd(a, chars, y, x)
   else ty, tx = search_bwd(a, chars, y, x) end
-  if ty then a:set_cursor(ty, tx); a:clamp_caret() end
+  if ty then push_jump(a); a:set_cursor(ty, tx); a:clamp_caret() end
 end
 local function word_under_caret(a)
   local cy, cx = a:get_cursor()
@@ -706,7 +771,55 @@ end
 
 -- ---- the grammar dispatcher ---------------------------------------------------
 -- Consumes one printable char in normal/visual/vline mode; mutates via `a`.
+local replay -- forward: it feeds events back through M.key
+
+-- Where '{c} / `{c} lands: a set mark, or for ' and ` themselves the spot the
+-- last jump left from. nil when the mark is unset.
+local function mark_target(a, c, exact)
+  local vp = vpersist(a)
+  local m = (c == "'" or c == "`") and vp.prev_ctx or vp.marks[c]
+  if not m then return nil end
+  local y = math.max(1, math.min(a:line_count(), m.y))
+  if exact then return y, math.max(1, math.min(m.x, a:line_len(y) + 1)), "exc" end
+  return y, a:first_nonblank(y), "line"
+end
+
 local function dispatch(a, vs, c)
+  if vs.await == "q" then
+    reset_pending(vs)
+    if c:match("^[%w\"]$") then vpersist(a).rec = { reg = c, evs = {} } end
+    return
+  end
+  if vs.await == "@" then
+    local n = eff_count(vs)
+    reset_pending(vs)
+    local vp = vpersist(a)
+    local reg = (c == "@") and vp.last_macro or c
+    local evs = reg and vp.macros[reg]
+    if not evs then return end
+    vp.last_macro = reg
+    for _ = 1, n do replay(a, evs) end
+    return
+  end
+  if vs.await == "m" then
+    reset_pending(vs)
+    if c:match("^%a$") then
+      local y, x = a:get_cursor()
+      vpersist(a).marks[c] = { y = y, x = x }
+    end
+    return
+  end
+  if vs.await == "'" or vs.await == "`" then
+    local exact, op = vs.await == "`", vs.op
+    reset_pending(vs)
+    local ty, tx, kind = mark_target(a, c, exact)
+    if not ty then return end
+    if op then
+      local cy, cx = a:get_cursor()
+      do_operator(a, op, cy, cx, ty, tx, kind)
+    else push_jump(a); a:set_cursor(ty, tx); a:clamp_caret() end
+    return
+  end
   if vs.await == "r" then
     local cnt = eff_count(vs)
     reset_pending(vs)
@@ -741,7 +854,7 @@ local function dispatch(a, vs, c)
       if op then
         local cy, cx = a:get_cursor()
         do_operator(a, op, cy, cx, ny, tx, "line")
-      else a:set_cursor(ny, tx); a:clamp_caret() end
+      else push_jump(a); a:set_cursor(ny, tx); a:clamp_caret() end
     end
     return
   end
@@ -783,6 +896,23 @@ local function dispatch(a, vs, c)
 
   if c == "g" then vs.g = true; return end
   if c == "f" or c == "t" or c == "F" or c == "T" then vs.find = c; return end
+  if c == "'" or c == "`" then vs.await = c; return end
+  if mode == "normal" and not vs.op then
+    if c == "m" or c == "@" then vs.await = c; return end
+    if c == "q" then
+      local vp = vpersist(a)
+      if vp.rec then
+        -- The q that ends a recording was itself recorded on the way in
+        -- (M.key appends before dispatching); it is not part of the macro.
+        local evs = vp.rec.evs
+        evs[#evs] = nil
+        vp.macros[vp.rec.reg] = evs
+        vp.rec = nil
+        reset_pending(vs)
+      else vs.await = "q" end
+      return
+    end
+  end
 
   if MOTION_NAMES[c] then
     -- vim's cw quirk: cw/cW on a non-blank acts like ce/cE, so it does not
@@ -799,7 +929,10 @@ local function dispatch(a, vs, c)
     if vs.op then
       local cy, cx = a:get_cursor()
       do_operator(a, vs.op, cy, cx, ty, tx, kind)
-    else a:set_cursor(ty, tx); a:clamp_caret() end
+    else
+      if JUMP_MOTIONS[c] then push_jump(a) end
+      a:set_cursor(ty, tx); a:clamp_caret()
+    end
     reset_pending(vs)
     return
   end
@@ -849,6 +982,7 @@ local function run_ex(a, vs, line)
     return true
   elseif line:match("^%d+$") then
     local ny = math.max(1, math.min(a:line_count(), tonumber(line)))
+    push_jump(a)
     a:set_cursor(ny, a:first_nonblank(ny))
     a:clamp_caret()
     return true
@@ -887,6 +1021,16 @@ end
 function M.key(a, ev)
   if ev.type ~= "key" then return false end
   local vs = vstate(a)
+  local vp = vpersist(a)
+
+  -- Record every event this layer sees while q{reg} is live, insert-mode text
+  -- included (the surface routes it here first and we decline it). A copy, so
+  -- a surface reusing its event table cannot rewrite the macro.
+  if vp.rec and not vp.replaying then
+    local copy = {}
+    for k, v in pairs(ev) do copy[k] = v end
+    vp.rec.evs[#vp.rec.evs + 1] = copy
+  end
 
   if vs.prompt then return handle_prompt(a, vs, ev) end
 
@@ -913,6 +1057,18 @@ function M.key(a, ev)
     return true
   end
 
+  -- Ctrl-O / Ctrl-I walk the jumplist. Most terminals send Ctrl-I as Tab, so
+  -- Tab counts too -- but only while there is somewhere newer to go, so Tab
+  -- keeps the surface's own meaning (completion) the rest of the time.
+  if mode == "normal" and not has_pending(vs) then
+    local c = ev.key == "ctrl" and (ev.char or ""):lower() or nil
+    if c == "o" then jump_older(a, 1); return true end
+    if c == "i" or (ev.key == "tab" and not ev.shift and vp.jidx < #vp.jumps) then
+      jump_newer(a, 1)
+      return true
+    end
+  end
+
   if (mode ~= "normal" and mode ~= "visual" and mode ~= "vline") or ev.key ~= "char" then
     return false
   end
@@ -929,7 +1085,49 @@ end
 -- message does not inherit the mode or selection the last one ended in.
 function M.after_submit(a)
   a._vs = nil
+  -- Marks and jumps point into the text just sent; the next message is new
+  -- text. Macros stay: they are keystrokes, not positions.
+  local vp = vpersist(a)
+  vp.marks, vp.jumps, vp.jidx, vp.prev_ctx = {}, {}, 1, nil
   a:set_mode(vimmode.starts_normal() and "normal" or "insert")
+end
+
+-- Is q{reg} recording? Returns the register name or nil, for a mode chip.
+function M.recording(a)
+  local rec = a._vp and a._vp.rec
+  return rec and rec.reg or nil
+end
+
+-- Replay a recorded macro. An adapter whose surface does more with a key than
+-- this grammar (completion, history) can take each event itself via a:feed;
+-- otherwise insert-mode text the grammar declines is typed in here, which is
+-- what the surface would have done with it. Bounded depth: a macro that calls
+-- itself (qa@aq) stops instead of overflowing the stack.
+local REPLAY_DEPTH = 20
+replay = function(a, evs)
+  local vp = vpersist(a)
+  if (vp.replaying or 0) >= REPLAY_DEPTH then return end
+  vp.replaying = (vp.replaying or 0) + 1
+  for _, ev in ipairs(evs) do
+    if a.feed then a:feed(ev)
+    elseif not M.key(a, ev) and a:mode() == "insert" then
+      local y, x = a:get_cursor()
+      if ev.key == "char" and ev.char and not ev.alt then
+        local ey, ex = a:insert_at(y, x, ev.char)
+        if ey then a:set_cursor(ey, ex) end
+      elseif ev.key == "enter" and (ev.shift or ev.alt or ev.ctrl) then
+        -- A modified Enter is the composers' newline. A bare one sends the
+        -- message, which a replay must not do behind the user's back.
+        local ey, ex = a:insert_at(y, x, "\n")
+        if ey then a:set_cursor(ey, ex) else a:set_cursor(y + 1, 1) end
+      elseif ev.key == "backspace" then
+        local py, px = a:prev_pos(y, x)
+        if py then a:delete_range(py, px, y, x); a:set_cursor(py, px) end
+      end
+    end
+  end
+  vp.replaying = vp.replaying - 1
+  if vp.replaying == 0 then vp.replaying = nil end
 end
 
 return M

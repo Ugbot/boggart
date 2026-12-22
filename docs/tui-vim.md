@@ -242,9 +242,21 @@ existing key branch, tested headlessly (feed events, assert `buf.lines`) the way
 
 Plainly not in this layer, now or as part of it:
 
-- **Macros** (`q` record, `@` replay) and **dot-repeat** (`.`). The studio has
-  them; the composer does not need them.
-- **Marks** (`m`, `` ` ``, `'`) and the **jumplist**.
+- **Dot-repeat** (`.`). The studio editor has it; the composer does not.
+
+Macros, marks and the jumplist were a non-goal here and have since landed in
+the shared grammar (`lua/vim.lua`, BMUX-326): `q{reg}` records every key the
+surface routes through the grammar (insert-mode text included) and `q` stops;
+`@{reg}`, `@@` and `N@{reg}` replay. `m{a-z}` sets a mark; `'{mark}` jumps to
+its line, `` `{mark} `` to its column, `''`/` `` ` ` return to before the last
+jump, and all of them work after an operator (`d'a`, `` y`b ``). Ctrl-O and
+Ctrl-I (or Tab, while there is a newer entry) walk the jumplist, which records
+`G`, `gg`, `{`, `}`, `/`, `?`, `n`, `N`, `*`, `#`, `:{N}` and mark jumps.
+Macros live as long as the composer; marks and jumps are cleared when a message
+is sent, since the text they pointed into went with it. A replayed bare Enter
+is dropped rather than sending the message; Shift-Enter inserts its newline.
+In the studio composer only typed characters, Enter and Esc reach the grammar,
+so Ctrl-O/Ctrl-I are cTUI-only there.
 - **Folds**, **windows/splits/tabs**, **plugins**.
 - **Full ex**: no `:s///`, `:g`, ranges beyond a line number, `:!`, or file ex
   beyond `:w`/`:q`.

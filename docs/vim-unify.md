@@ -283,8 +283,9 @@ lands last and alone.)
 - Not merging the composer's approval "mode" with the edit mode -- they share a
   word and nothing else.
 - Not sharing history, completion, voice or clipboard between surfaces.
-- Not giving the composers multiple simultaneous cursors; multi-cursor,
-  dot-repeat and macros stay DocView-only.
+- Not giving the composers multiple simultaneous cursors; multi-cursor and
+  dot-repeat stay DocView-only. (Macros, marks and the jumplist were later
+  added to the shared core itself, BMUX-326; see docs/tui-vim.md section 9.)
 
 ## The single biggest risk
 
