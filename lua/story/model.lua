@@ -58,7 +58,8 @@ M.READER = "reader"
 -- ---- schema ------------------------------------------------------------------------------
 M.TABLES = { "st_entity", "st_alias", "st_event", "st_delta", "st_fact", "st_knows", "st_promise",
              "st_exemption", "st_proposal", "st_change", "st_seq", "st_fts",
-             "st_dimension", "st_ledger", "st_assumption", "st_rule", "st_scene", "st_beat" }
+             "st_dimension", "st_ledger", "st_assumption", "st_rule", "st_scene", "st_beat",
+             "st_thread", "st_beat_thread" }
 local ready = false
 function M.ensure_schema()
   if ready then return true end
@@ -108,6 +109,12 @@ function M.ensure_schema()
         summary TEXT, pov TEXT, place TEXT, cast_ids TEXT, goal TEXT, status TEXT, source TEXT, PRIMARY KEY (book, id))]],
     [[CREATE TABLE IF NOT EXISTS st_beat (book TEXT, id TEXT, scene TEXT, ord INTEGER, kind TEXT, importance INTEGER,
         body TEXT, pays TEXT, status TEXT, source TEXT, PRIMARY KEY (book, id))]],
+    -- A thread is a line of the story the reader follows (a plot, a subplot,
+    -- an arc, a mystery); beats advance threads, many to many. A thread opens
+    -- at a narrative position and is closed by the author when it resolves.
+    [[CREATE TABLE IF NOT EXISTS st_thread (book TEXT, id TEXT, title TEXT, kind TEXT, body TEXT, status TEXT,
+        opened_pos REAL, closed_pos REAL, source TEXT, PRIMARY KEY (book, id))]],
+    [[CREATE TABLE IF NOT EXISTS st_beat_thread (book TEXT, beat TEXT, thread TEXT, PRIMARY KEY (book, beat, thread))]],
     [[CREATE VIRTUAL TABLE IF NOT EXISTS st_fts USING fts5(book UNINDEXED, kind UNINDEXED, id UNINDEXED,
         text, tokenize = 'porter unicode61')]],
   } do run(sql) end
@@ -131,7 +138,7 @@ end
 
 -- ---- ids, names -----------------------------------------------------------------------
 local PREFIX = { fact = "F", event = "E", knows = "K", promise = "P", exemption = "X", proposal = "Q", change = "",
-                 ledger = "L", assumption = "A", rule = "R", scene = "S", beat = "B" }
+                 ledger = "L", assumption = "A", rule = "R", scene = "S", beat = "B", thread = "T" }
 local function next_id(book, kind)
   local r = one("SELECT n FROM st_seq WHERE book = ? AND kind = ?", { book, kind })
   local n = (r and r.n or 0) + 1
@@ -842,6 +849,7 @@ local function write_content(kind, action, p)
   elseif kind == "promise" then t(p.body); t(p.payoff)
   elseif kind == "interview" then t(p.answer)
   elseif kind == "scene" then t(p.title); t(p.summary); t(p.goal)
+  elseif kind == "thread" then t(p.title); t(p.body)
   elseif kind == "beat" then
     t(p.text); t(p.promise)
     for _, line in ipairs(type(p.deltas) == "table" and p.deltas or M.split_deltas(p.deltas)) do
@@ -1075,6 +1083,8 @@ M.MIRROR = {
   { file = "rules", tbl = "st_rule", key = "id" },
   { file = "scenes", tbl = "st_scene", key = "id" },
   { file = "beats", tbl = "st_beat", key = "id" },
+  { file = "threads", tbl = "st_thread", key = "id" },
+  { file = "beat_threads", tbl = "st_beat_thread", key = "beat, thread" },
   { file = "seq", tbl = "st_seq", key = "kind" },
 }
 
@@ -1163,6 +1173,9 @@ function M.import(book, root)
     fts_put(book, "scene", s.id, (s.title or "") .. "\n" .. (s.summary or ""))
   end
   for _, bt in ipairs(q("SELECT id, body FROM st_beat WHERE book = ?", { book })) do fts_put(book, "beat", bt.id, bt.body) end
+  for _, th in ipairs(q("SELECT id, title, body FROM st_thread WHERE book = ?", { book })) do
+    fts_put(book, "thread", th.id, (th.title or "") .. "\n" .. (th.body or ""))
+  end
   bog.store.kv_set("story.mirror." .. book, require("workflow").hash(table.concat(all, "\0")))
   return counts
 end

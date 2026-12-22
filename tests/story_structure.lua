@@ -6,7 +6,8 @@
 -- ctest reuses HOME per suite: start from empty st_* tables.
 for _, t in ipairs{ "st_entity", "st_alias", "st_event", "st_delta", "st_fact", "st_knows", "st_promise",
                     "st_exemption", "st_proposal", "st_change", "st_seq", "st_fts",
-                    "st_dimension", "st_ledger", "st_assumption", "st_rule", "st_scene", "st_beat" } do
+                    "st_dimension", "st_ledger", "st_assumption", "st_rule", "st_scene", "st_beat",
+                    "st_thread", "st_beat_thread" } do
   bog.db:run("DROP TABLE IF EXISTS " .. t)
 end
 local sm, sc, st, sd = require("story.model"), require("story.core"), require("story.structure"), require("story.draft")
@@ -185,6 +186,32 @@ has(chap, "He took it. <!-- l:2 B2 -->", "redo re-anchors the new prose")
 hasnt(chap, "Then he took it.", "and the old prose is gone")
 ok(sbk.word_count(chap) == sbk.word_count(sbk.strip_anchors(chap)), "word_count ignores anchors")
 
+-- ---- threads: the lines of the story that beats advance ---------------------------------------------------
+has(A{ noun = "thread", action = "add", title = "The red door", kind = "mystery", body = "What is behind it?" },
+  "thread added: T1", "a thread is added")
+has(A{ noun = "thread", action = "add", title = "Vera and the Guild", kind = "arc" }, "T2", "a second thread")
+iserr(A{ noun = "thread", action = "add", title = "the red door" }, "the same thread twice is refused")
+iserr(A{ noun = "thread", action = "add", title = "x", kind = "saga" }, "an unknown thread kind is refused")
+has(Mdl{ noun = "thread", action = "add", title = "Moth's debt", kind = "subplot" }, "Proposed", "the model's thread is a proposal")
+local s_below = A{ noun = "scene", action = "add", chapter = 3, title = "Below", pov = "vera", place = "archive", t = 5 }:match("scene added: (S%d+)")
+ok(s_below ~= nil, "a scene for threads")
+has(A{ noun = "beat", action = "add", scene = s_below, text = "Vera finds a second door below the first.", threads = "T1, T2",
+       promise = "Where does the second door go?" }, "advances T1, advances T2", "a beat advances two threads")
+iserr(A{ noun = "beat", action = "add", scene = s_below, text = "x", threads = "T9" }, "an unknown thread is refused")
+local tg = A{ noun = "thread", action = "get", id = "T1" }
+has(tg, "T1 [mystery, open] The red door  -- 1 beat, last B", "thread get: its state and last beat")
+has(tg, "Vera finds a second door below the first.", "and its beats in order")
+has(tg, "Where does the second door go?", "and the promises set up on it")
+has(A{ noun = "thread", action = "list" }, "T2 [arc, open] Vera and the Guild", "thread list")
+has(A{ noun = "thread", action = "close", id = "T2", pos = 3 }, "T2 closed at pos 3", "the author closes a thread where it resolves")
+iserr(A{ noun = "thread", action = "close", id = "T2" }, "a closed thread cannot close again")
+local s_later = A{ noun = "scene", action = "add", chapter = 4, title = "Later", pov = "vera", place = "archive", t = 6 }:match("scene added: (S%d+)")
+ok(s_later ~= nil, "a later scene")
+local late = A{ noun = "beat", action = "add", scene = s_later, text = "The Guild calls again.", threads = "T2" }
+iserr(late, "a beat on a thread closed before its scene is refused at plan time")
+has(late, "T2 \"Vera and the Guild\" is closed at pos 3, before this scene (pos 4)", "with the reason")
+iserr(A{ noun = "thread", action = "close", id = "T1", pos = 1 }, "a thread cannot close before a beat that advances it")
+
 -- ---- the mirror carries the structure ------------------------------------------------------------------------
 ok(sys.stat(B .. "/.boggart/story/scenes.jsonl") == "file" and sys.stat(B .. "/.boggart/story/beats.jsonl") == "file",
   "scenes and beats are mirrored into the book")
@@ -193,6 +220,7 @@ bog.store.kv_del("story.mirror." .. book)
 local back = A{ noun = "scene", action = "get", id = "S1" }
 has(back, "B2 [decision] Vera hands Moth the key.", "a wiped store is restored from the mirror")
 has(back, "planned K2: moth learns F1 from vera-lind", "with the planned learning")
+has(A{ noun = "thread", action = "get", id = "T1" }, "Vera finds a second door", "threads and their beats are restored too")
 iserr(A{ noun = "beat", action = "add", scene = "S2", text = "Moth again.", deltas = "move moth to archive" },
   "plan-time checks work on the restored model")
 

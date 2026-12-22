@@ -623,7 +623,7 @@ for _, props in ipairs({ sdl.PROPS, sed.PROPS, sdt.PROPS, sbn.PROPS, sx.PROPS, s
 end
 M.tool.input_schema.properties.noun.description = "book|asset|search|character|chapter|style|plan|draft|"
   .. "entity|event|fact|knows|promise|exemption|proposal|interview|rule|invariant|lore|model|geo|check|kb|canon|pass|dialogue|anchor|edit|detect|"
-  .. "scene|beat|context|line|bench|extract|play"
+  .. "scene|beat|thread|context|line|bench|extract|play"
 
 function M.register()
   if bog and bog.tools and bog.tools.register then bog.tools.register("story", M.tool) end

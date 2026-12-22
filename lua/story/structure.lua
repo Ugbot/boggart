@@ -177,7 +177,8 @@ function M.check_beat(book, b)
   local sc = M.scene(book, b.scene)
   if not sc then return nil, { "no scene " .. tostring(b.scene) }, warns end
   local r = { scene = sc.id, text = b.text, kind = b.kind or "beat", importance = tonumber(b.importance) or 3,
-              deltas = {}, learns = {}, promise = b.promise, promise_kind = b.promise_kind, pays = b.pays }
+              deltas = {}, learns = {}, promise = b.promise, promise_kind = b.promise_kind, pays = b.pays,
+              threads = {} }
   if not r.text or not tostring(r.text):match("%S") then errs[#errs + 1] = "a beat needs text= (one line)" end
   if not M.BEAT_KINDS[r.kind] then errs[#errs + 1] = "kind must be one of: beat, hook, inciting, setup, midpoint, crisis, "
     .. "climax, revelation, reversal, foreshadowing, callback, decision, transition, action, reaction, payoff" end
@@ -208,6 +209,23 @@ function M.check_beat(book, b)
         if not e then errs[#errs + 1] = "from: " .. ee else l.from = e.id end
       end
       r.learns[#r.learns + 1] = l
+    end
+  end
+  -- the threads it advances: each must exist and still be open at this
+  -- scene's position (a beat on a thread the plan has already resolved is a
+  -- dangling line, not a new development)
+  for _, tid in ipairs(list_of(b.threads)) do
+    local th = M.thread(book, tid)
+    if not th then errs[#errs + 1] = "no thread " .. tid
+    elseif th.status == "retconned" then errs[#errs + 1] = th.id .. " is retconned"
+    elseif th.closed_pos and tonumber(sc.pos) > tonumber(th.closed_pos) then
+      errs[#errs + 1] = string.format("%s \"%s\" is closed at pos %s, before this scene (pos %s)", th.id, th.title,
+        tostring(th.closed_pos), tostring(sc.pos))
+    else
+      if th.opened_pos and tonumber(sc.pos) < tonumber(th.opened_pos) then
+        warns[#warns + 1] = string.format("%s opens at pos %s, after this scene (pos %s)", th.id, tostring(th.opened_pos), tostring(sc.pos))
+      end
+      r.threads[#r.threads + 1] = th.id
     end
   end
   if #errs > 0 then return r, errs, warns end
@@ -310,8 +328,13 @@ function M.add_beat(book, b, via)
       how = l.from and "told" or "witnessed", from = l.from, status = "planned", beat = id }, via)
     made[#made + 1] = k and ("planned " .. k) or ("learning not recorded: " .. tostring(ke))
   end
+  for _, tid in ipairs(r.threads) do
+    run("INSERT OR IGNORE INTO st_beat_thread(book, beat, thread) VALUES(?,?,?)", { book, id, tid })
+    made[#made + 1] = "advances " .. tid
+  end
   if r.promise and tostring(r.promise):match("%S") then
-    local pid = sm.add_promise(book, { kind = r.promise_kind or "promise", body = r.promise, setup = id }, via)
+    local pid = sm.add_promise(book, { kind = r.promise_kind or "promise", body = r.promise, setup = id,
+                                       thread = r.threads[1] }, via)
     made[#made + 1] = "promise " .. tostring(pid)
   end
   sm.log_change(book, "beat", id, nil, { scene = sc.id, text = r.text }, via)
@@ -322,6 +345,56 @@ function M.add_beat(book, b, via)
     .. (#w > 0 and (" (warnings: " .. table.concat(w, "; ") .. ")") or "")
 end
 
+-- ---- threads: the lines of the story beats advance ------------------------------------------------------
+M.THREAD_KINDS = { plot = true, subplot = true, arc = true, mystery = true, romance = true, theme = true }
+
+function M.thread(book, id) return one("SELECT * FROM st_thread WHERE book = ? AND id = ?", { book, tostring(id or ""):upper() }) end
+function M.threads(book, status)
+  if status then return q("SELECT * FROM st_thread WHERE book = ? AND status = ? ORDER BY CAST(SUBSTR(id, 2) AS INTEGER)", { book, status }) end
+  return q("SELECT * FROM st_thread WHERE book = ? AND status != 'retconned' ORDER BY CAST(SUBSTR(id, 2) AS INTEGER)", { book })
+end
+
+-- The beats that advance a thread, in narrative order (scene pos, then beat ord).
+function M.thread_beats(book, id)
+  return q([[SELECT b.*, s.pos AS pos, s.chapter AS chapter FROM st_beat_thread bt
+             JOIN st_beat b ON b.book = bt.book AND b.id = bt.beat
+             JOIN st_scene s ON s.book = b.book AND s.id = b.scene
+             WHERE bt.book = ? AND bt.thread = ? ORDER BY s.pos, b.ord]], { book, tostring(id or ""):upper() })
+end
+
+function M.add_thread(book, t, via)
+  if not t.title or not tostring(t.title):match("%S") then return nil, "a thread needs title=" end
+  local kind = t.kind or "plot"
+  if not M.THREAD_KINDS[kind] then return nil, "kind must be plot|subplot|arc|mystery|romance|theme" end
+  for _, th in ipairs(M.threads(book)) do
+    if sm.norm(th.title) == sm.norm(t.title) then return nil, "'" .. t.title .. "' is already thread " .. th.id end
+  end
+  local id = t.id or sm.next_id(book, "thread")
+  run([[INSERT INTO st_thread(book,id,title,kind,body,status,opened_pos,closed_pos,source) VALUES(?,?,?,?,?,'open',?,NULL,?)]],
+    { book, id, tostring(t.title), kind, t.body or "", tonumber(t.pos or t.opened_pos) or 0, t.source or via or "author" })
+  sm.fts_put(book, "thread", id, tostring(t.title) .. "\n" .. (t.body or ""))
+  sm.log_change(book, "thread", id, nil, t, via)
+  return id
+end
+
+-- Closing says where the thread resolves; a later beat on it is refused at plan time.
+function M.close_thread(book, id, pos, via)
+  local th = M.thread(book, id)
+  if not th then return nil, "no thread " .. tostring(id) end
+  if th.status ~= "open" then return nil, th.id .. " is already " .. th.status end
+  local last = M.thread_beats(book, th.id)
+  last = last[#last]
+  pos = tonumber(pos) or (last and tonumber(last.pos)) or tonumber(th.opened_pos) or 0
+  if last and tonumber(last.pos) > pos then
+    return nil, string.format("%s is advanced by %s at pos %s, after pos %s", th.id, last.id, tostring(last.pos), tostring(pos))
+  end
+  run("UPDATE st_thread SET status = 'closed', closed_pos = ? WHERE book = ? AND id = ?", { pos, book, th.id })
+  sm.log_change(book, "thread", th.id, { status = "open" }, { status = "closed", closed_pos = pos }, via)
+  return th.id .. " closed at pos " .. tostring(pos)
+end
+
+sm.APPLY["thread.add"] = function(book, p, via) return M.add_thread(book, p, via) end
+sm.APPLY["thread.close"] = function(book, p, via) return M.close_thread(book, p.id, p.pos, via) end
 sm.APPLY["scene.add"] = function(book, p, via) return M.add_scene(book, p, via) end
 sm.APPLY["beat.add"] = function(book, p, via) return M.add_beat(book, p, via) end
 
@@ -650,7 +723,8 @@ local function beat_add(a)
   local b, e = open(a); if not b then return E(e) end
   local p = { scene = tostring(a.scene or ""):upper(), text = a.text or a.body, kind = a.kind, importance = a.importance,
               deltas = sm.split_deltas(a.deltas), learns = list_of(a.learns), promise = a.promise,
-              promise_kind = a.promise_kind, pays = a.pays, source = a.source, force = a.force == true }
+              promise_kind = a.promise_kind, pays = a.pays, threads = list_of(a.threads or a.thread),
+              source = a.source, force = a.force == true }
   local r, errs, warns = M.check_beat(b.name, p)
   if not r then return E(errs[1]) end
   if #errs > 0 and not p.force then
@@ -787,19 +861,70 @@ local function line_get(a)
   return table.concat(out, "\n")
 end
 
+local function thread_add(a)
+  local b, e = open(a); if not b then return E(e) end
+  local t = { title = a.title or a.name, kind = a.kind, body = a.body or a.text, pos = a.pos, source = a.source }
+  if not t.title then return E("thread add needs title=") end
+  for _, th in ipairs(M.threads(b.name)) do
+    if sm.norm(th.title) == sm.norm(t.title) then return E("'" .. t.title .. "' is already thread " .. th.id) end
+  end
+  return sw.write(b, a, "thread", "add", t, string.format("thread [%s] %s", t.kind or "plot", t.title))
+end
+
+local function thread_close(a)
+  local b, e = open(a); if not b then return E(e) end
+  local th = M.thread(b.name, a.id or a.thread)
+  if not th then return E("no thread " .. tostring(a.id or a.thread)) end
+  return sw.write(b, a, "thread", "close", { id = th.id, pos = a.pos }, "close " .. th.id .. " \"" .. th.title .. "\"")
+end
+
+local function thread_line(book, th)
+  local bs = M.thread_beats(book, th.id)
+  return string.format("%s [%s, %s] %s  -- %d beat%s%s", th.id, th.kind, th.status, th.title, #bs, #bs == 1 and "" or "s",
+    th.status == "closed" and (", closed at pos " .. tostring(th.closed_pos)) or
+    (#bs > 0 and (", last " .. bs[#bs].id .. " at pos " .. tostring(bs[#bs].pos)) or ""))
+end
+
+local function thread_list(a)
+  local b, e = open(a); if not b then return E(e) end
+  local rows = M.threads(b.name, a.status)
+  if #rows == 0 then return "No threads." end
+  local out = {}
+  for _, th in ipairs(rows) do out[#out + 1] = thread_line(b.name, th) end
+  return table.concat(out, "\n")
+end
+
+local function thread_get(a)
+  local b, e = open(a); if not b then return E(e) end
+  local th = M.thread(b.name, a.id or a.thread)
+  if not th then return E("no thread " .. tostring(a.id or a.thread)) end
+  local out = { thread_line(b.name, th) }
+  if th.body ~= "" then out[#out + 1] = th.body end
+  for _, bt in ipairs(M.thread_beats(b.name, th.id)) do
+    out[#out + 1] = string.format("  ch%s pos %s  %s (%s) [%s] %s", tostring(bt.chapter), tostring(bt.pos), bt.id, bt.scene, bt.kind, bt.body)
+  end
+  for _, p in ipairs(q("SELECT * FROM st_promise WHERE book = ? AND thread = ? ORDER BY id", { b.name, th.id })) do
+    out[#out + 1] = string.format("  promise %s [%s, %s] %s", p.id, p.kind, p.status, p.body)
+  end
+  return table.concat(out, "\n")
+end
+
 M.ACTIONS = {
+  thread = { add = thread_add, list = thread_list, get = thread_get, close = thread_close },
   scene = { add = scene_add, list = scene_list, get = scene_get, plan = scene_plan, context = context_show },
   beat = { add = beat_add, list = scene_list },
   context = { show = context_show },
   line = { list = line_list, get = line_get },
 }
-M.DEFAULT = { scene = "list", beat = "list", context = "show", line = "list" }
+M.DEFAULT = { scene = "list", beat = "list", context = "show", line = "list", thread = "list" }
 
 M.DESCRIPTION = "STRUCTURE (checked against the world while it is still a plan): scene add (chapter=, title=, "
   .. "summary=, pov=, place=, cast=\"a, b\", t= story time, pos= narrative order, goal=)|list (chapter=)|get (id=)|"
   .. "plan (chapter=: write the chapter's plan file from its scenes and beats); beat add (scene=, text= one line, "
   .. "kind=hook|inciting|setup|midpoint|crisis|climax|revelation|reversal|decision|transition|..., deltas=\"move X to Y; "
-  .. "X acquires Y; end X\", learns=\"X learns F1 from Y; reader learns F2\", promise= text it sets up, pays=P1). "
+  .. "X acquires Y; end X\", learns=\"X learns F1 from Y; reader learns F2\", promise= text it sets up, pays=P1, "
+  .. "threads=T1,T2 it advances); thread add (title=, kind=plot|subplot|arc|mystery|romance|theme, body=, pos= where it "
+  .. "opens)|list|get (id=: its beats in order)|close (id=, pos=: where it resolves; later beats on it are refused). "
   .. "A scene or beat that contradicts the world as of that point (a character who has ended, an item someone else "
   .. "holds, one person in two places, telling a fact the teller does not know, a payoff before its setup) is "
   .. "REFUSED with the reason. context show (scene= or beat=): what a drafter is given for the scene, tier by tier, "
@@ -816,6 +941,7 @@ M.PROPS = {
   promise = { type = "string", description = "beat: a promise/question this beat sets up" },
   promise_kind = { type = "string" }, pays = { type = "string", description = "beat: a promise id this beat pays off" },
   force = { type = "boolean", description = "let a deliberate break through a plan-time check" },
+  threads = { type = "string", description = "beat: comma-separated thread ids it advances (T1,T2)" },
 }
 
 return M
