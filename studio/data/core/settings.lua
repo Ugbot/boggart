@@ -50,15 +50,21 @@ function settings.invalidate()
   if bog and bog.events then pcall(bog.events.emit, "settings:changed", {}) end
 end
 
--- settings.set(key, value) -> normalised value | nil, error_message
-function settings.set(key, value)
+-- settings.set(key, value[, slot]) -> normalised value | nil, error_message
+--
+-- `slot` names the provider an api_key is for. Without it C stores the key for
+-- the provider the endpoint points at NOW, which is wrong for a screen that
+-- lets you pick a provider first and write the endpoint only when you test.
+function settings.set(key, value, slot)
   local n = settings.norm[key]
   if n then
     local v, err = n(value)
     if not v then return nil, err end
     value = v
   end
-  local ok, err = auth.set(key, value)
+  local ok, err
+  if slot and key == "api_key" then ok, err = auth.set(key, value, slot)
+  else ok, err = auth.set(key, value) end
   if not ok then return nil, err or ("could not store " .. tostring(key)) end
   settings.invalidate()
   return value

@@ -114,6 +114,15 @@ in the first-run experience says so.
 Deferred because it is a design task, not a bug: the suggestions need to be
 genuinely useful and repo-aware, or they become noise to dismiss.
 
+**Since (BSTUD-90):** the Welcome screen is now the wizard and the first move.
+It picks a hosted provider preset from the model catalog (URL, wire and key
+slot together) or a local server, stores the key in that provider's slot,
+tests with one real turn, and once the model answers it lists runnable next
+steps -- "Explain this repository", "Review my uncommitted changes", "Write a
+tool for..." -- each one click (`studio/data/core/welcomeview.lua`). It also
+opens when there is no provider and it was never dismissed, not only on a new
+database. A repo-aware panel in the agent view itself is still open.
+
 ### 2.2 Three ways to start a new chat, none of them primary
 
 `+ New` (rail), `New chat` (toolbar), Agent ▸ New session (menu), `/new`, and
@@ -122,6 +131,9 @@ what it is (saved prompts? the system prompt? automations?). Redundancy is not
 free: it makes the toolbar look like a list of everything rather than a list of
 what matters. Recommend: rename Prompts to **Automations** (which is what the
 store calls them), and drop the toolbar's duplicate of what the rail already has.
+
+**Fixed (BSTUD-94):** the rail's button says **Automations**, and the toolbar
+shows `New chat` only while the rail (with its `+ New`) is hidden.
 
 ### 2.3 The model is displayed three times at once
 
@@ -136,6 +148,11 @@ on genuine API failures. The taxonomy in `api.lua` is good; the *detail* line
 should be behind something (`/doctor`, or a "details" toggle) rather than in the
 face of someone who cannot act on it.
 
+**Fixed (BSTUD-92):** `api.summarize(err)` splits a failure into one line
+("API key rejected (HTTP 401).") and the rest; the agent view shows the line
+with the status, request id and raw body behind a `details` toggle. The CLI
+still prints the whole thing.
+
 ### 2.5 Nothing tells you what boggart can do that other agents cannot
 
 Self-written tools, agent-authored panels, the swarm, the capability boundary —
@@ -144,12 +161,19 @@ showcase and it is three clicks deep with no pointer to it. A single line in the
 welcome ("it can write its own tools — see Tools ▸ Library") would earn its
 space.
 
+**Fixed (BSTUD-93):** Welcome says "It writes its own tools as you work; they
+collect in the Library." with an **Open the Library** button.
+
 ### 2.6 The keyboard-hints line is dense
 
 `enter sends · !cmd runs a shell · shift+enter / ctrl+j newline · tab completes ·
 /commands · esc cancels · shift+tab cycles approval · ? shortcuts` — eight
 shortcuts in one grey run, at the moment of least context. Two or three matter
 on day one; `?` already opens the full overlay.
+
+**Fixed (BSTUD-95):** the line is `enter sends · /commands · F1 all shortcuts`.
+F1, not `?`, because the composer has focus when the line is read and `?` only
+opens the cheatsheet when nothing is being typed.
 
 ---
 

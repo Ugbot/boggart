@@ -8,8 +8,10 @@
 --
 -- So this screen has one job: get from "I have a binary" to "I have sent a
 -- message". It says what boggart is, offers the two ways to reach a model as
--- buttons rather than commands, tests the connection and says in plain words
--- whether it worked, says where the files live, and then gets out of the way.
+-- buttons rather than commands -- a hosted provider picked from the model
+-- catalog, or a local server -- tests the connection and says in plain words
+-- whether it worked, then offers a few first things to ask, says where the
+-- files live, and gets out of the way.
 --
 -- Two things it deliberately does not do:
 --
@@ -103,15 +105,135 @@ local elide = ui.elide   -- one shared implementation now (core/ui.lua)
 -- What C is willing to say about the key: a mask, and where the value came
 -- from. "(unset)" is a sentinel for the caller rather than a phrase to put in
 -- front of a person, so it becomes nil.
-local function key_summary()
-  local ok, masked, source = pcall(auth.masked)
+--
+-- `source` is "stored" or the name of the environment variable that is winning
+-- (src/lauth.c names it, because WHICH variable matters when it is the wrong one).
+local function key_summary(slot)
+  local ok, masked, source
+  if slot then ok, masked, source = pcall(auth.masked, slot)
+  else ok, masked, source = pcall(auth.masked) end
   if not ok or not masked or masked == "" or masked == "(unset)" then return nil end
   return masked, source
 end
 
+local function from_env(source) return source ~= nil and source ~= "stored" end
+
 local function configured()
   local ok, has = pcall(function() return auth.has_key() or auth.base_url() end)
   return ok and has and true or false
+end
+
+-- ---------------------------------------------------------------------------
+-- Provider presets
+-- ---------------------------------------------------------------------------
+--
+-- The hosted providers the model catalog knows (lua/models.json, seeded into
+-- the store), so the key route is not Anthropic-only: picking one is picking
+-- its URL, wire and key slot together, which is three settings nobody new can
+-- be expected to know. Local servers stay on the other route, which asks the
+-- server what it serves; a catalog row cannot know what you have loaded.
+
+local ANTHROPIC = {
+  name = "anthropic", label = "Anthropic", url = "https://api.anthropic.com",
+  wire = "anthropic", key_slot = "anthropic", env = "ANTHROPIC_API_KEY",
+}
+local WIRES = { anthropic = true, openai = true, responses = true }
+
+-- Asked several times a frame (the row, the stray-endpoint check), so held for
+-- a couple of seconds: a catalog import is rare, a store query per call is not.
+local providers_cache, providers_at = nil, -math.huge
+
+function WelcomeView.providers()
+  local now = system.get_time()
+  if providers_cache and now - providers_at < 2 then return providers_cache end
+  local out, have_anthropic = {}, false
+  local ok, rows = pcall(function() return require("catalog").providers() end)
+  for _, p in ipairs(ok and rows or {}) do
+    -- https only: the catalog's local rows point at 127.0.0.1, and a row whose
+    -- wire is not a chat wire (a typed judge) is not something to talk to.
+    if type(p.url) == "string" and p.url:match("^https://") and WIRES[p.wire or ""] then
+      out[#out + 1] = {
+        name = p.name, label = p.label or p.name, url = p.url, wire = p.wire,
+        key_slot = p.key_slot or p.name, env = p.env,
+      }
+      have_anthropic = have_anthropic or p.name == "anthropic"
+    end
+  end
+  if not have_anthropic then table.insert(out, 1, ANTHROPIC) end
+  -- Anthropic first (it is what the default endpoint is), then by label.
+  table.sort(out, function(a, b)
+    if (a.name == "anthropic") ~= (b.name == "anthropic") then return a.name == "anthropic" end
+    return a.label < b.label
+  end)
+  providers_cache, providers_at = out, now
+  return out
+end
+
+local function provider_named(name)
+  for _, p in ipairs(WelcomeView.providers()) do
+    if p.name == name then return p end
+  end
+  return nil
+end
+
+-- The provider a stored endpoint already is, if it is one of the presets.
+local function provider_for_url(url)
+  if not url then return nil end
+  url = url:gsub("/+$", "")
+  for _, p in ipairs(WelcomeView.providers()) do
+    if p.url:gsub("/+$", "") == url then return p end
+  end
+  return nil
+end
+
+-- What the catalog says a provider serves. Anthropic falls back to the list
+-- this build ships, so an empty catalog still offers something to press.
+local function provider_models(p)
+  local ids = {}
+  local ok, rows = pcall(function() return require("catalog").models{ provider = p.name } end)
+  for _, m in ipairs(ok and rows or {}) do
+    if type(m.id) == "string" then ids[#ids + 1] = m.id end
+  end
+  table.sort(ids)
+  if p.name ~= "anthropic" then return ids end
+  -- The current models first, in the order this build recommends them; the
+  -- catalog's older ids after, so the first button is not whichever sorts first.
+  local out, have = {}, {}
+  for _, id in ipairs(ANTHROPIC_MODELS) do out[#out + 1] = id; have[id] = true end
+  for _, id in ipairs(ids) do if not have[id] then out[#out + 1] = id end end
+  return out
+end
+
+-- ---------------------------------------------------------------------------
+-- What next
+-- ---------------------------------------------------------------------------
+--
+-- Once a model answers, the screen's last job is the first move. A blank
+-- conversation is a blank canvas; these are runnable suggestions, each one
+-- click, that work in any repository (docs/ux-review.md 2.1). `send` false
+-- puts the text in the composer instead, for the one that needs finishing.
+
+WelcomeView.NEXT_STEPS = {
+  { label = "Explain this repository",
+    prompt = "Explain this repository: what it is, how it is laid out, and where I should start reading.",
+    send = true },
+  { label = "Review my uncommitted changes",
+    prompt = "Review my uncommitted changes (git status and git diff) and point out anything that looks wrong.",
+    send = true },
+  { label = "Write a tool for...",
+    prompt = "Write yourself a tool that ",
+    send = false },
+}
+
+-- One line on what boggart does that other agents do not, with the door to it.
+-- The Library is where the tools it writes for itself collect, and it was
+-- three clicks deep with nothing pointing at it (docs/ux-review.md 2.5).
+WelcomeView.LIBRARY_LINE = "It writes its own tools as you work; they collect in the Library."
+WelcomeView.LIBRARY_LABEL = "Open the Library"
+
+function WelcomeView.open_library()
+  if core.studio and core.studio.open_library then return core.studio.open_library("tools") end
+  require("core.command").perform("agent:library")
 end
 
 -- ---------------------------------------------------------------------------
@@ -131,21 +253,32 @@ end
 
 local SEEN_KEY = "studio.welcome.seen"
 
+local function seen()
+  local ok, v = pcall(function() return bog.store.kv_get(SEEN_KEY) end)
+  return ok and v and true or false
+end
+
 -- Deliberately the only place that decides this.
 --
--- Real first-run detection belongs to the lifecycle work in lua/boot.lua and
--- lua/store.lua, which is adding it; when it lands, the body of this function
--- becomes `return bog.first_run` and nothing else in this file changes. Until
--- then: a fresh install has no credentials and has never dismissed this screen.
+-- bog.first_run (lua/boot.lua) is "this start created the database", the same
+-- answer the CLI's welcome uses. The fallback is for a host without it: a
+-- fresh install has no credentials and has never dismissed this screen.
 --
 -- The marker is in the kv table rather than a file of our own, so wiping the
 -- data directory is enough to get the first run back -- which is exactly what
 -- someone testing a fresh install will try.
 function WelcomeView.is_first_run()
   if bog and type(bog.first_run) == "boolean" then return bog.first_run end
-  local ok, seen = pcall(function() return bog.store.kv_get(SEEN_KEY) end)
-  if ok and seen then return false end
+  if seen() then return false end
   return not configured()
+end
+
+-- Not a first run, but nothing to talk to either, and this screen never
+-- answered: someone who used the CLI's scripted commands first (which create
+-- the database) and opens the window with no model. The agent panel's opening
+-- lines point at the Welcome tab in exactly this case, so it has to be there.
+function WelcomeView.needs_setup()
+  return not configured() and not seen()
 end
 
 function WelcomeView.mark_seen()
@@ -173,7 +306,7 @@ function WelcomeView.open()
 end
 
 function WelcomeView.maybe_open()
-  if not WelcomeView.is_first_run() then return nil end
+  if not (WelcomeView.is_first_run() or WelcomeView.needs_setup()) then return nil end
   -- Rail: the conversation leaf shows this as the empty state, not a second
   -- tab that hides the agent. Legacy still opens a sibling tab.
   return WelcomeView.open()
@@ -196,8 +329,13 @@ function WelcomeView:new()
 
   -- Reopened from the palette rather than shown on a fresh install: start on
   -- whichever route the existing configuration is already on.
+  -- A stored endpoint that IS a hosted preset is the key route with that
+  -- provider picked, not a "local model".
   local ok, base = pcall(auth.base_url)
-  self.route = (ok and base and "local") or (configured() and "api") or nil
+  base = ok and base or nil
+  local preset = provider_for_url(base)
+  self.provider = (preset or ANTHROPIC).name
+  self.route = (preset and "api") or (base and "local") or (configured() and "api") or nil
 
   -- A stored model counts as chosen. The one the session starts with does not:
   -- it is the harness default, and a local endpoint's own list should be
@@ -236,26 +374,29 @@ end
 function WelcomeView:fields()
   local out = {}
   if self.route == "api" then
-    local masked, source = key_summary()
+    local p = self:current_provider()
+    local masked, source = key_summary(p.key_slot)
     out[#out + 1] = {
       key = "api_key",
-      label = "API key",
+      label = p.label .. " API key",
       value = masked or NOT_SET,
       -- The environment case is called out rather than summarised, because it
-      -- is the one where storing a key here changes nothing: C prefers
-      -- ANTHROPIC_API_KEY over the file, so the form would be accepting a value
-      -- the process then ignores.
-      hint = (source == "environment"
-          and "ANTHROPIC_API_KEY is set here, and the environment wins over anything stored")
-        or "paste sk-ant-... and press enter -- it is stored, never shown again",
+      -- is the one where storing a key here changes nothing: C prefers the
+      -- variable over the file, so the form would be accepting a value the
+      -- process then ignores.
+      hint = (from_env(source)
+          and (source .. " is set here, and the environment wins over anything stored"))
+        or "paste the key and press enter -- it is stored, never shown again",
       secret = true,
       set = function(v)
-        local ok, err = require("core.settings").set("api_key", v)
+        -- Into the picked provider's slot, not whichever one the endpoint
+        -- points at now: the endpoint is only written when this is tested.
+        local ok, err = require("core.settings").set("api_key", v, p.key_slot)
         if not ok then return nil, err end
         self.result = nil
-        local m, src = key_summary()
-        if src == "environment" then
-          return nil, "stored, but ANTHROPIC_API_KEY is still the key being sent"
+        local m, src = key_summary(p.key_slot)
+        if from_env(src) then
+          return nil, "stored, but " .. src .. " is still the key being sent"
         end
         return "key stored (" .. (m or "?") .. ")"
       end,
@@ -296,6 +437,29 @@ function WelcomeView:fields()
     }
   end
   return out
+end
+
+function WelcomeView:current_provider()
+  return provider_named(self.provider) or ANTHROPIC
+end
+
+-- A preset is a URL, a wire and a key slot. Nothing is written here -- apply()
+-- does that when the connection is tested or "Start chatting" is pressed --
+-- so looking through the list costs nothing. The model follows the provider
+-- unless someone chose one that the new provider also lists.
+function WelcomeView:choose_provider(name)
+  local p = provider_named(name)
+  if not p then return end
+  self.provider = p.name
+  self.focus, self.field = nil, nil
+  self.result, self.notice = nil, nil
+  local ids = provider_models(p)
+  local listed = false
+  for _, id in ipairs(ids) do listed = listed or (id == self.model) end
+  if not (self.model_chosen and listed) then
+    self.model, self.model_chosen = ids[1], false
+  end
+  core.redraw = true
 end
 
 function WelcomeView:report(ok, msg, why)
@@ -341,6 +505,7 @@ function WelcomeView:choose(route)
   self.route = route
   self.focus, self.field = nil, nil
   self.result, self.notice = nil, nil
+  if route == "api" then self:choose_provider(self.provider or "anthropic") end
   if route == "local" then
     -- Ask the server what it has, immediately: a model name is the one thing
     -- on this screen nobody can guess, and the endpoint is the only party that
@@ -381,7 +546,15 @@ function WelcomeView:apply()
   if self.route == "local" then
     settings.set("wire", self.wire or "openai")
   elseif self.route == "api" then
-    settings.set("wire", "anthropic")
+    local p = self:current_provider()
+    if p.name == "anthropic" then
+      -- An endpoint this screen wrote for another preset is cleared on the way
+      -- back; one set some other way is left, and the warning in draw() says so.
+      if provider_for_url(auth.base_url()) then settings.clear("base_url") end
+    else
+      settings.set("base_url", p.url)
+    end
+    settings.set("wire", p.wire or "anthropic")
   end
   if self.model and self.model ~= "" then
     settings.set("model", self.model)
@@ -546,8 +719,9 @@ function WelcomeView:finish(commit)
     node:set_active_view(self)
     node:close_active_view(core.root_view.root_node)
   end
+  local v
   if core.studio then
-    local v = core.studio.open_agent()
+    v = core.studio.open_agent()
     if v and configured() then
       -- The panel says "No credentials" in its opening lines, decided once when
       -- it was constructed -- which was before any of this. Leaving that on
@@ -562,6 +736,24 @@ function WelcomeView:finish(commit)
     end
     core.set_active_view(v)
   end
+  return v
+end
+
+-- Configured and either proven by a test here or set up before this screen was
+-- opened: the point at which "what now?" is the useful question.
+function WelcomeView:ready()
+  if self.result then return self.result.good == true end
+  return self.route ~= nil and configured() and not self:busy()
+end
+
+-- Leave for the conversation and make the first move there. A suggestion that
+-- needs finishing goes into the composer rather than being sent half-written.
+function WelcomeView:run_next(step)
+  local v = self:finish(true)
+  if not (v and step) then return v end
+  if step.send and v.send_prompt then v:send_prompt(step.prompt)
+  elseif v.set_input then v:set_input(step.prompt) end
+  return v
 end
 
 -- ---------------------------------------------------------------------------
@@ -676,13 +868,17 @@ function WelcomeView:draw()
   y = y + th + vpad
 
   para(INTRO, style.text)
-  y = y + vpad
+  y = y + vpad / 2
+  para(WelcomeView.LIBRARY_LINE, style.dim)
+  y = y + vpad / 2
+  y = row({ { label = WelcomeView.LIBRARY_LABEL, dim = true,
+    action = function() WelcomeView.open_library() end } }, x, y, right) + vpad
 
   -- ---- the choice ----------------------------------------------------------
   para("To answer you, it needs a model. Two ways:", style.dim)
   y = y + vpad / 2
   y = row({
-    { label = "Use an Anthropic API key", active = self.route == "api",
+    { label = "Use a provider's API key", active = self.route == "api",
       action = function() self:choose("api") end },
     { label = "Point at a local model", active = self.route == "local",
       action = function() self:choose("local") end },
@@ -691,6 +887,19 @@ function WelcomeView:draw()
   if not self.route then
     para("Pick one. Nothing is sent anywhere until you do.", style.dim)
     y = y + vpad / 2
+  end
+
+  -- ---- which provider (the key route) --------------------------------------
+  if self.route == "api" then
+    para("Provider:", style.dim)
+    y = y + vpad / 4
+    local items = {}
+    for _, p in ipairs(WelcomeView.providers()) do
+      local name = p.name
+      items[#items + 1] = { label = p.label, active = (self.provider == name),
+        action = function() self:choose_provider(name) end }
+    end
+    y = row(items, x, y, right) + vpad
   end
 
   -- ---- the fields ----------------------------------------------------------
@@ -748,7 +957,7 @@ function WelcomeView:draw()
     -- what this build knows about where there is not.
     if f.key == "model" then
       local choices = (self.route == "local" and self.models) or
-        (self.route == "api" and ANTHROPIC_MODELS) or nil
+        (self.route == "api" and provider_models(self:current_provider())) or nil
       y = y + vpad / 2
       local items = {}
       for _, name in ipairs(choices or {}) do
@@ -771,7 +980,13 @@ function WelcomeView:draw()
   -- attached. Someone who has been round this screen once and come back to try
   -- an Anthropic key would otherwise watch it fail against their own server
   -- with nothing on screen even mentioning that a server is involved.
-  local stray = (self.route == "api") and auth.base_url() or nil
+  --
+  -- Only for the Anthropic preset, and only for an endpoint that is not itself
+  -- a preset: picking OpenAI is supposed to set one, and an endpoint an earlier
+  -- pick wrote is cleared by apply() on the way back.
+  local stray = (self.route == "api" and self.provider == "anthropic")
+    and auth.base_url() or nil
+  if stray and provider_for_url(stray) then stray = nil end
   if stray then
     para("An endpoint is set, so the key would be sent there and not to "
       .. "Anthropic:", style.warn)
@@ -838,6 +1053,21 @@ function WelcomeView:draw()
         y = y + lh
       end
     end
+  end
+
+  -- ---- what now -------------------------------------------------------------
+  if self:ready() then
+    y = y + vpad
+    para("Ready. Some first things to ask:", style.text)
+    y = y + vpad / 2
+    local items = {}
+    for _, step in ipairs(WelcomeView.NEXT_STEPS) do
+      local st = step
+      items[#items + 1] = { label = st.label, action = function() self:run_next(st) end }
+    end
+    y = row(items, x, y, right) + vpad / 2
+    para("Or close this tab and type anything. Agent > Models... switches model later.",
+      style.dim)
   end
 
   -- ---- where the files are -------------------------------------------------

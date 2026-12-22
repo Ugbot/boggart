@@ -120,7 +120,7 @@ slash, `@` files) **and** on **mode cycling** (Shift-Tab / `/mode`).
 | Add / toggle / remove extensions | MCP add/edit — landed; no extension marketplace |
 | Recipes | recipes menu → `send_prompt` |
 | Sessions sidebar | AGENT docks the recents rail |
-| Provider configure wizard | env / flags / Lua; no `goose configure` equivalent |
+| Provider configure wizard | Studio Welcome: catalog provider presets, key, test turn; CLI is env / flags / `/auth` |
 | Plan mode | `plan` tool + HTN/GOAP; not a session UX mode |
 
 Studio already has the Goose **permission shape**. The missing Goose-like
