@@ -73,7 +73,10 @@ local htn = require("htn")
 local name, log, ready, stop, fin = %q, %q, %q, %q, %q
 -- the domain was defined in another process: planning here loads it
 local tree = htn.plan("xfan", {})
-local r = assert(io.open(ready, "w")); r:write(tree and "planned" or "no plan"); r:close()
+-- written aside and renamed: the parent waits for the file to exist, and a
+-- loaded run read it between open and write
+local r = assert(io.open(ready .. ".tmp", "w")); r:write(tree and "planned" or "no plan"); r:close()
+assert(os.rename(ready .. ".tmp", ready))
 local function dispatch(tool)
   local f = assert(io.open(log, "a")); f:write(name, " ", tool, "\n"); f:close()
   os.execute("sleep 0.2")  -- long enough that the others take their own items
@@ -89,6 +92,11 @@ local d = assert(io.open(fin, "w")); d:write("ok"); d:close()
   f:close()
   sh(q(bin) .. " --eval " .. q(script) .. " >" .. q(dir .. "/kid" .. k .. ".out") .. " 2>&1 &")
 end
+-- The children poll until they see the stop file. If the parent dies before
+-- it writes one they would poll forever in this test home and take the next
+-- run's items (seen after a loaded run died, BTEST-38), so any error writes it.
+local function stop_children() local g = io.open(stop, "w"); if g then g:close() end end
+local ran, why = xpcall(function()
 for k = 1, KIDS do wait_for(dir .. "/kid" .. k .. ".ready", "child " .. k .. " to start") end
 for k = 1, KIDS do
   local f = io.open(dir .. "/kid" .. k .. ".ready"); local s = f:read("a"); f:close()
@@ -169,7 +177,9 @@ by_tool = runs()
 ok(by_tool.part_bad and #by_tool.part_bad == 1, "part_bad ran once (by " ..
   tostring(by_tool.part_bad and by_tool.part_bad[1]) .. ")")
 
-local g = assert(io.open(stop, "w")); g:close()
+end, debug.traceback)
+stop_children()
+if not ran then io.write("htn_xproc: ", tostring(why), "\n"); os.exit(1) end
 for k = 1, KIDS do wait_for(dir .. "/kid" .. k .. ".fin", "child " .. k .. " to stop") end
 sys.rmtree(dir)
 io.write(string.format("htn_xproc: %d passed, %d failed\n", passed, failed))
