@@ -174,12 +174,24 @@ function Adapter:set_register(_, text, linewise) register = { text = text, linew
 -- it only if present.
 function Adapter:set_enabled(on) self.buf.vim = on end
 
+-- A buffer with its own ex meanings (tui/edit.lua: ":w" saves to disk, ":q"
+-- closes) gets first refusal on the ex line; the composer has none, so its
+-- ":w" still sends.
+function Adapter:ex(line)
+  if self.buf.ex then return self.buf:ex(line) end
+  return false
+end
+
 -- ---- the glue tui/input.lua calls ---------------------------------------------
 local vim = require("vim")
 
 function M.key(buf, ev)
   return vim.key(get_adapter(buf), ev)
 end
+
+-- The adapter itself, for a surface that edits outside the grammar (the file
+-- editor's insert-mode typing) and wants the same grapheme columns and undo.
+function M.adapter(buf) return get_adapter(buf) end
 
 function M.after_submit(buf)
   vim.after_submit(get_adapter(buf))

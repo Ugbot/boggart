@@ -17,7 +17,10 @@
 --   undo/reg: begin_undo, end_undo, undo, redo, get_register, set_register
 --   optional: motion (core supplies the default below), on_command_done,
 --             pattern_units (search units matching the adapter columns),
---             set_enabled (a TUI-only extension for ":set vim"/":set novim")
+--             set_enabled (a TUI-only extension for ":set vim"/":set novim"),
+--             ex (line) -> handled, action: a surface's own meaning for an
+--             ex line, asked first (the cTUI file editor saves on ":w" where
+--             the composer sends)
 --
 -- Phases 1-4 (docs/tui-vim.md section 8): normal/insert + core motions (incl.
 -- W B E and { } paragraph jumps), operators d c y with motions/doubled forms,
@@ -963,6 +966,10 @@ end
 
 local function run_ex(a, vs, line)
   line = line:gsub("^%s+", ""):gsub("%s+$", "")
+  if a.ex then
+    local handled, action = a:ex(line)
+    if handled then return true, action end
+  end
   if line == "w" or line == "wq" or line == "x" then
     return true, "submit"
   elseif line == "q" then
@@ -1016,8 +1023,9 @@ local function handle_prompt(a, vs, ev)
 end
 
 -- ---- the grammar --------------------------------------------------------------
--- Consumes an event; returns (handled, action). action is only ever "submit"
--- (from ":w"/":wq"/":x", handled by the surface exactly like a real Enter).
+-- Consumes an event; returns (handled, action). action is "submit" (from
+-- ":w"/":wq"/":x", handled by the surface exactly like a real Enter), or
+-- whatever a surface's own a:ex hook returned for the ex line.
 function M.key(a, ev)
   if ev.type ~= "key" then return false end
   local vs = vstate(a)

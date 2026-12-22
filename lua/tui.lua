@@ -27,6 +27,7 @@ local help = require("tui.help")
 local gate = require("tui.gate")
 local pasteattach = require("tui.pasteattach")
 local Cards = require("tui.cards")
+local Edit = require("tui.edit")
 local take = require("take")
 local mention = require("mention")
 local perm = require("perm")
@@ -311,6 +312,19 @@ draw_impl = function(st)
     return
   end
   tc.clear()
+
+  -- /edit: the scratch/file editor takes the whole frame while it is open
+  if st.editor then
+    local v = st.editor:view(w, h, C)
+    for i, ln in ipairs(v.rows) do
+      if i == h - 1 then fill_row(i - 1, w, C.bar_bg) end
+      blit(0, i - 1, ln, w)
+    end
+    local amber = st.editor.edit_mode ~= "insert"
+    tc.puts(v.cursor.x, v.cursor.y, v.cursor.ch, C.bar_bg, amber and C.amber or C.cursor, nil)
+    tc.flush()
+    return
+  end
 
   local vis, cursor_row, cursor_col = st.box:visual(w)
   local overlay = st.box:overlay_runs(w)
@@ -739,6 +753,17 @@ local function slash(st, line)
   -- and prints the resume one-liner (see M.run's teardown), so these are just the
   -- named door for it.
   if cmd == "exit" or cmd == "quit" or cmd == "wq" or cmd == "sq" then return "quit" end
+  -- /edit [PATH]: open a file (or, with no path, a scratch buffer) in the
+  -- full-screen modal editor (lua/tui/edit.lua); :w saves, :q comes back.
+  if cmd == "edit" then
+    local path = line:match("^/%S+%s+(.-)%s*$")
+    if path and path:sub(1, 2) == "~/" then path = (os.getenv("HOME") or "~") .. path:sub(2) end
+    local ed, err = Edit.open(path)
+    if ed then st.editor = ed
+    else st.entries[#st.entries + 1] = { role = "error", text = "/edit: " .. tostring(err) } end
+    st.dirty = true
+    return
+  end
   -- /find TEXT: search the transcript's cards (BMUX-324); n/N step, Esc ends
   if cmd == "find" then
     local q = line:match("^/%S+%s+(.-)%s*$")
@@ -902,8 +927,15 @@ local function run_turn(st, text, shown)
       if ev.type == "mouse" then
         if ev.button == 64 then st.scroll = math.min(st.total, st.scroll + 3); st.dirty = true
         elseif ev.button == 65 then st.scroll = math.max(0, st.scroll - 3); st.dirty = true end
+      elseif ev.type == "paste" and st.editor then
+        st.editor:paste(ev.text); st.dirty = true
       elseif ev.type == "paste" then
         if not pasteattach.paste(st, ev.text) then st.box:paste(ev.text) end
+        st.dirty = true
+      elseif ev.type == "key" and st.editor then
+        -- an editor opened before this turn keeps the keyboard (and Esc
+        -- means normal mode there, not abort)
+        if st.editor:key(ev) == "close" then st.editor = nil end
         st.dirty = true
       elseif ev.type == "key" then
       if gate.key(st, ev) then st.dirty = true
@@ -1194,6 +1226,8 @@ function M.run()
         if st.signal then quit = true; break end
         if ev.type == "resize" then
           draw(st)
+        elseif ev.type == "paste" and st.editor then
+          st.editor:paste(ev.text); draw(st)
         elseif ev.type == "paste" then
           if not pasteattach.paste(st, ev.text) then st.box:paste(ev.text) end
           draw(st)
@@ -1201,6 +1235,11 @@ function M.run()
           -- Wheel scrolls the transcript (64 = up, 65 = down).
           if ev.button == 64 then st.scroll = math.min(st.total, st.scroll + 3); draw(st)
           elseif ev.button == 65 then st.scroll = math.max(0, st.scroll - 3); draw(st) end
+        elseif ev.type == "key" and st.editor then
+          -- the open editor owns every key, Ctrl-Q included (it is :q there,
+          -- so quitting cannot drop unsaved edits)
+          if st.editor:key(ev) == "close" then st.editor = nil end
+          draw(st)
         elseif ev.type == "key" then
           if ev.key == "ctrl" and ev.char == "q" then quit = true; break end
           if gate.key(st, ev) then draw(st)

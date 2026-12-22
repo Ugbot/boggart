@@ -33,6 +33,7 @@ M.KEYS = {
   { "/copy",        "copy last reply" },
   { "/mode",        "approval mode" },
   { "/vim",         "toggle the modal composer" },
+  { "/edit [PATH]", "edit a file or scratch buffer (:w :q)" },
 }
 
 function M.too_small(w, h)

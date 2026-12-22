@@ -231,8 +231,38 @@ Each phase is independently shippable and leaves the composer usable.
    vocabulary), operators act on it.
 4. **Search + ex-lite.** `/ ? n N * #`, and the `:` line (`:w :q :wq :{N} :set`).
 5. **Scratch/file buffer.** `lua/tui/edit.lua`: a full-screen editor pane over
-   the same engine, opened by `:e`-lite or a slash command, `:w` saving to disk.
+   the same engine, opened by a slash command, `:w` saving to disk.
    This is where a richer register set would land if ever wanted.
+
+### The scratch/file editor (built)
+
+`/edit PATH` opens a file, `/edit` alone a scratch buffer, in a full-screen
+pane that replaces the transcript until it closes. It opens in normal mode
+(it is a modal editor by choice, whatever `config.vim_mode` says) and drives
+the same `lua/vim.lua` grammar through `tui/vim.lua`'s adapter, so motions,
+operators, text objects, visual modes, search and undo behave as in the
+composer, and the unnamed register is shared: a line yanked in a file pastes
+in the composer.
+
+What differs from the composer:
+
+- **Enter is a newline** in insert mode; in normal mode it moves down a line.
+  Nothing in the editor sends.
+- **Ex.** The adapter offers each `:` line to the buffer's own `ex` hook before
+  the grammar sees it. `:w` saves, `:w PATH` names a scratch buffer (or writes a
+  copy of a named one), `:q` closes but refuses while there are unsaved changes
+  (`:q!` forces), `:wq` saves and closes, `:x` saves only if modified. `:{N}`
+  still reaches the grammar. Ctrl-S saves; Ctrl-Q is `:q`, so the cTUI's quit
+  key cannot drop unsaved edits.
+- **Files.** A missing path opens as `[New]` and is created on the first
+  write. Line endings (LF or CRLF) and the presence of a final newline are
+  kept as found. Binary, non-UTF-8 and over-4 MiB files are refused.
+- **View.** A line-number gutter, no wrapping (the view scrolls sideways with
+  the caret), tabs drawn to 4-column stops, a status row with the file name,
+  `[+]` when modified, the mode and the caret position, and a last row for
+  messages and the `:` / `/` prompt.
+
+Tests: `tests/tui_edit.lua`.
 
 Phases 1-2 match how the codebase grows: a small pure module, driven from the
 existing key branch, tested headlessly (feed events, assert `buf.lines`) the way
