@@ -43,7 +43,7 @@ local SwarmView = View:extend()
 local instance = nil
 
 local JOURNAL_ROWS = 200   -- bus entries held in memory; only the tail is drawn
-local WIDE_COLS    = 96    -- roster gets its full column set above this width
+local WIDE_COLS    = 106   -- roster gets its full column set above this width
 local SPLIT_COLS   = 116   -- ...and the lower pane splits into two columns
 local TRANSCRIPT_LINES = 400
 
@@ -284,6 +284,22 @@ end
 -- Shared with core.workerview, so a worker pane says what its Fleet row says.
 SwarmView.state_word = state_word
 
+-- What a row has spent so far, as the roster shows it ("~$0.12"), or nil
+-- (BMUX-338). A Fleet row carries cost_usd (serve, server-launched and
+-- structured agents, a TUI over its control channel); an in-process swarm
+-- agent's spend is read off its live session, as the serve's roster does.
+function SwarmView.spend(rec)
+  local usd = rec and rec.cost_usd
+  if type(usd) ~= "number" and rec and rec.fleet_origin ~= "external" then
+    local okt, T = pcall(require, "thread")
+    local live = okt and type(T) == "table" and type(T.live_recs) == "table" and T.live_recs[rec.id]
+    local okl, L = pcall(require, "limits")
+    if live and okl then usd = L.spent(live.session) end
+  end
+  if type(usd) ~= "number" or usd ~= usd or usd < 0 or usd >= 1e9 then return nil end
+  return string.format(usd < 0.01 and usd > 0 and "~$%.4f" or "~$%.2f", usd)
+end
+
 function SwarmView:records()
   return require("core.fleetagents").registry:records()
 end
@@ -482,7 +498,7 @@ function SwarmView:draw_roster(font, charw, x, y, lh, voff, cols, rows)
   local wide = cols >= WIDE_COLS
   -- Column starts, in characters. Two sets: the full table, and one that keeps
   -- id / agent / state / activity when the pane is narrow.
-  local C = wide and { id = 1, kind = 6, state = 19, model = 40, time = 58, out = 65, act = 72 }
+  local C = wide and { id = 1, kind = 6, state = 19, model = 40, time = 58, out = 65, cost = 72, act = 82 }
                   or { id = 1, kind = 6, state = 17, act = 38 }
 
   cell(font, charw, x, y + voff, C.id, "id", style.dim)
@@ -492,6 +508,7 @@ function SwarmView:draw_roster(font, charw, x, y, lh, voff, cols, rows)
     cell(font, charw, x, y + voff, C.model, "model", style.dim)
     cell(font, charw, x, y + voff, C.time, "time", style.dim)
     cell(font, charw, x, y + voff, C.out, "out", style.dim)
+    cell(font, charw, x, y + voff, C.cost, "spent", style.dim)
   end
   cell(font, charw, x, y + voff, C.act, "activity", style.dim)
   y = y + lh
@@ -540,18 +557,22 @@ function SwarmView:draw_roster(font, charw, x, y, lh, voff, cols, rows)
       cell(font, charw, x, y + voff, C.model, rec.model or "?", quiet, 17)
       cell(font, charw, x, y + voff, C.time, feed.mmss(el), quiet, 6)
       cell(font, charw, x, y + voff, C.out, feed.human(rec.bytes), quiet, 6)
+      cell(font, charw, x, y + voff, C.cost, SwarmView.spend(rec) or "", quiet, 9)
     end
+    -- the narrow table has no spent column: the activity leads with it
+    local spent = not wide and SwarmView.spend(rec)
+    spent = spent and (spent .. "  ") or ""
     -- A row waiting on approval says so where its activity would be, in warn,
     -- so the request is legible from the index without opening the detail pane.
     -- The state column already reads "waiting on approval"; this is the what.
     local pend = rec.fleet_origin=='external' and rec.request or self:pending_for(rec.id)
     if pend then
       cell(font, charw, x, y + voff, C.act,
-        "approve? " .. pend.name .. " " .. (pend.summary or ""):gsub("%s+", " "),
+        spent .. "approve? " .. pend.name .. " " .. (pend.summary or ""):gsub("%s+", " "),
         style.warn, cols - C.act)
     else
       local activity=rec.activity==rec.state and word or rec.activity or feed.activity(rec)
-      cell(font, charw, x, y + voff, C.act, (rec.attention and '! ' or '')..activity, rec.attention and style.warn or style.text, cols - C.act)
+      cell(font, charw, x, y + voff, C.act, spent..(rec.attention and '! ' or '')..activity, rec.attention and style.warn or style.text, cols - C.act)
     end
     local id = rec.id
     self.hits[#self.hits + 1] = {
@@ -655,7 +676,8 @@ function SwarmView:draw_detail(font, charw, x, y, lh, voff, cols, rows)
     y = y + lh
     y=self:draw_actions(font,actions.external(self,rec),x,y,x+cols*charw)
     for _,text in ipairs { rec.worker and ("owning TUI: "..tostring((registry:get(rec.parent) or {}).short_id or rec.parent)) or ("pane: " .. (rec.pane_id or rec.short_id or rec.id)), "cwd: " .. (rec.cwd or "?"),
-      "session: " .. tostring(rec.session_id or "?") .. "  model: " .. tostring(rec.model or "?"),
+      "session: " .. tostring(rec.session_id or "?") .. "  model: " .. tostring(rec.model or "?")
+        .. (SwarmView.spend(rec) and ("  spent: " .. SwarmView.spend(rec)) or ""),
       rec.worker and ("parent session: "..tostring(rec.parent_session_id or '?')) or ("process: " .. tostring(rec.pid or "?") .. (rec.exit_status and rec.exit_status>=0 and ("  exit: " .. rec.exit_status) or "")),
       rec.activity==rec.state and phase or rec.activity or "agent activity unknown",
       rec.reported_event and ('Last provider event: '..rec.reported_event) or '',
@@ -671,9 +693,10 @@ function SwarmView:draw_detail(font, charw, x, y, lh, voff, cols, rows)
 
   local word = select(1, state_word(self:state_of(rec)))
   cell(font, charw, x, y + voff, 0, string.format(
-    "AGENT %d  %s  %s%s  %s out  %d tool call%s", rec.id, rec.kind or "agent", word,
+    "AGENT %d  %s  %s%s  %s out  %d tool call%s%s", rec.id, rec.kind or "agent", word,
     rec.parent and ("  parent " .. rec.parent) or "", feed.human(rec.bytes),
-    rec.tools or 0, (rec.tools or 0) == 1 and "" or "s"), style.dim, cols)
+    rec.tools or 0, (rec.tools or 0) == 1 and "" or "s",
+    SwarmView.spend(rec) and ("  " .. SwarmView.spend(rec) .. " spent") or ""), style.dim, cols)
   y = y + lh
 
   -- If this agent failed its exit contract, say WHY -- the deliverable it did not

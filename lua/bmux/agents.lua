@@ -270,6 +270,7 @@ function Host:_launch_structured(b)
     identity=b.identity})
   if not registered then return fail(503,'Fleet capacity reached')end
   local adapter=require('bmux.structured').new{provider=b.provider,cwd=cwd,mode=b.mode,cmd=b.cmd,session=b.session,
+    model=b.model,cost_usd=b.cost_usd,
     registry=self.registry,rec=rec,changed=function()self:_changed()end}
   -- its resume recipe from the start (BMUX-335): once it stops or ends, the
   -- same row resumes its provider session without waiting for a restart
@@ -445,6 +446,7 @@ function Host:saved(record,entry,why)
   if record.structured then
     s.recipe={structured=true,provider=record.provider,cwd=record.cwd,mode=record.mode,session=record.provider_session}
     rec.provider_session=record.provider_session
+    if require('agentcontrol').usd(record.cost_usd)then rec.cost_usd=record.cost_usd end
   elseif M.resumable(record)then
     s.recipe={provider='boggart',resume_id=record.resume_id,thread_id=record.thread_id,
       cwd=entry and entry.cwd or record.cwd,cols=entry and entry.cols,rows=entry and entry.rows,history=entry and entry.history}
@@ -468,7 +470,10 @@ function Host:_resume(rec,s)
   if r.structured then
     -- the session it last reported, else the one it was started on
     local session=require('bmux.structured').session_id(rec.provider_session)and rec.provider_session or r.session
-    out,why=self:_launch_structured{provider=r.provider,name=rec.name,cwd=r.cwd,mode=r.mode,session=session,identity=identity}
+    -- its spend so far carries on into the resumed run (BMUX-338)
+    local spent=require('agentcontrol').usd(rec.cost_usd)and rec.cost_usd or nil
+    out,why=self:_launch_structured{provider=r.provider,name=rec.name,cwd=r.cwd,mode=r.mode,session=session,identity=identity,
+      cost_usd=spent}
   else
     local thread=r.thread_id and require('threadstore').get(r.thread_id)
     if not bog.store.thread_load(r.resume_id)then return fail(409,'saved Boggart session is gone')end

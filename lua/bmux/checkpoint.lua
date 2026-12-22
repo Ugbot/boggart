@@ -28,7 +28,7 @@ end
 local function unique(set,id)need(not set[id],'duplicate checkpoint identity');set[id]=true end
 local terminal_keys={id=true,generation=true,cwd=true,cols=true,rows=true,history=true,launch=true,program=true,lines=true}
 local agent_keys={id=true,generation=true,provider=true,name=true,terminal_id=true,terminal_generation=true,launch=true,resume_id=true,thread_id=true,
-  structured=true,mode=true,provider_session=true,cwd=true}
+  structured=true,mode=true,provider_session=true,cwd=true,cost_usd=true}
 local function validate(input)
   object(input,{v=true,layout=true,terminals=true,agents=true});need(input.v==1,'unsupported checkpoint version')
   local layout,why=Snapshot.validate(input.layout);need(layout,why and why.message)
@@ -72,6 +72,10 @@ local function validate(input)
         and(a.launch=='saved'or a.launch=='structured'and a.cwd~=nil),'invalid structured agent recipe')
     else need(a.mode==nil and a.provider_session==nil and a.launch~='structured','structured fields on a terminal agent')end
     copy.structured,copy.mode,copy.provider_session,copy.cwd=a.structured,a.mode,a.provider_session,a.cwd
+    -- its spend so far (BMUX-338), carried on when it starts again
+    need(a.cost_usd==nil or a.structured and type(a.cost_usd)=='number'and a.cost_usd==a.cost_usd and a.cost_usd>=0 and a.cost_usd<1e9,
+      'invalid saved agent cost')
+    copy.cost_usd=a.cost_usd
     if a.terminal_id~=nil then
       local t=terminals[a.terminal_id]
       need(t and a.terminal_generation==t.generation,'dangling saved agent terminal')

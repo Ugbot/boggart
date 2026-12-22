@@ -30,14 +30,16 @@ local function policy(mode)
     sandbox=edit and 'workspace-write' or 'read-only'}
 end
 
--- new{provider, cwd, mode?, cmd?, session?, registry, rec, changed?} -> adapter (not started)
+-- new{provider, cwd, mode?, cmd?, session?, model?, cost_usd?, registry, rec, changed?} -> adapter (not started)
+-- cost_usd is what the row spent before (a resume), so its spend carries on.
 -- session resumes a provider session the agent had before (BMUX-335): claude
 -- starts with --resume, codex's first prompt is already an `exec resume`.
 function M.new(o)
   assert(M.PROVIDERS[o.provider],'structured Fleet agents are claude or codex')
   assert(o.session==nil or M.session_id(o.session),'invalid provider session')
   local self=setmetatable({provider=o.provider,cwd=o.cwd,cmd=o.cmd,pol=policy(o.mode),registry=o.registry,
-    rec=o.rec,changed=o.changed,revision=0,serial=0,closed=false,asks={},session=o.session},S)
+    rec=o.rec,changed=o.changed,revision=0,serial=0,closed=false,asks={},session=o.session,
+    model=type(o.model)=='string'and o.model or nil,cost_base=tonumber(o.cost_usd)},S)
   return self
 end
 -- A provider session id as Claude and Codex print them. It goes into an argv
@@ -110,6 +112,31 @@ function S:_show_ask()
   end
 end
 
+-- ---- spend (BMUX-338) ----------------------------------------------------------
+-- What the row has spent so far, as Fleet's cost_usd. Claude reports its own
+-- total_cost_usd on every result: the whole process's spend so far, so the
+-- latest one is the process's total, added to what earlier processes of this
+-- row (a resume) spent. Codex reports only tokens per turn; they are priced
+-- off the pricing table at the row's model, else its default rate, so a
+-- Codex figure is an estimate.
+function S:_spent(usd)
+  if type(usd)~='number'or usd~=usd or usd<0 or usd>=1e9 then return end
+  self.cost_usd=usd;self:_update{cost_usd=usd}
+end
+function S:_claude_cost(total)
+  total=tonumber(total);if not total or total<0 then return end
+  self.process_cost=math.max(self.process_cost or 0,total)
+  self:_spent((self.cost_base or 0)+self.process_cost)
+end
+function S:_codex_cost(usage)
+  if type(usage)~='table'then return end
+  local pin,pout=3,15
+  local api=rawget(_G,'bog')and bog.api
+  if api and api.price_known then pin,pout=api.price_known(self.model)end
+  local turn=((tonumber(usage.input)or 0)*pin+(tonumber(usage.output)or 0)*pout)/1e6
+  if turn>0 then self:_spent((self.cost_usd or self.cost_base or 0)+turn)end
+end
+
 function S:_write(obj)
   if not self.stdin or uv.is_closing(self.stdin)then return nil,'agent has ended'end
   uv.write(self.stdin,json.encode(obj)..'\n')
@@ -176,6 +203,7 @@ function S:_spawn(argv)
         exit_status=code,term_signal=signal or 0,error=ok and nil or ('claude exited '..tostring(code))}
     else
       local failed=parser.state.error or code~=0
+      self:_codex_cost(parser.state.usage)
       self:_update{state='idle',activity=failed and ('codex turn failed: '..tostring(parser.state.error or code)) or 'codex turn done',
         capabilities=self:_caps()}
     end
@@ -197,6 +225,7 @@ function S:_spawn(argv)
     if ev.kind=='assistant' or ev.kind=='tool' then
       self:_update{state='running',activity=tostring(ev.text):gsub('%s+',' '):sub(1,200)}
     elseif ev.kind=='result' and self.provider=='claude' then
+      self:_claude_cost(parser.state.cost)
       -- a new turn's parser state for the next prompt
       parser=FA.parser('claude');parser.state.session_id=self.session
       self:_update{state='idle',activity=ev.text=='success' and 'turn done' or ('turn ended: '..tostring(ev.text))}
@@ -226,7 +255,8 @@ function S:start()
     local ok,serr=self:_spawn(argv);if not ok then return nil,serr end
   end
   self:_update{state='idle',activity=self.session and 'resumed; waiting for a prompt' or 'waiting for a prompt',
-    pid=self.pid,input_revision=self.revision,provider_session=self.session,capabilities=self:_caps()}
+    pid=self.pid,input_revision=self.revision,provider_session=self.session,capabilities=self:_caps(),
+    cost_usd=self.cost_base}
   return true
 end
 

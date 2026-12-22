@@ -300,7 +300,10 @@ already has the telemetry to feed them.
 Fleet row has a `cost_usd` (the agent's estimated spend, sub-agents included)
 and a goal prints its estimate before its first turn; see
 [serve-threads-api.md](serve-threads-api.md). Structured Claude/Codex Fleet rows
-do not carry a cost yet.
+carry one too, and the cTUI and Studio Fleet rosters show it. Not built: an
+estimate at Fleet launch (a launch carries no task to price; a goal's estimate
+prints when the goal starts), and an estimate better than the fixed
+calls-per-turn heuristic.
 
 ### 3.5 Packs: the distribution unit boggart doesn't have (#13)
 

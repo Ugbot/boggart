@@ -53,7 +53,8 @@ function M.apply(control,doc)
         if a.launch=='structured'then
           local r,e
           if directory(a.cwd)then
-            r,e=fleet:_launch_structured{provider=a.provider,name=a.name,cwd=a.cwd,mode=a.mode,session=a.provider_session,identity=identity}
+            r,e=fleet:_launch_structured{provider=a.provider,name=a.name,cwd=a.cwd,mode=a.mode,session=a.provider_session,identity=identity,
+              cost_usd=a.cost_usd}
           end
           if r then rec=fleet.registry:get(r.agent_id)
           else why='saved agent; restart failed: '..tostring(e and e.message or 'directory is unavailable')end

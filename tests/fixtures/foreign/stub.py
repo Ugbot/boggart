@@ -19,7 +19,8 @@
 #                  {"control_response": ...} and say whether it was allowed;
 #                  ASK2 <name> asks twice, one after the other
 # With --input-format stream-json (claude) it reads one user message per
-# stdin line and answers each, logging {"prompt": ...}. SIGINT is logged as
+# stdin line and answers each, logging {"prompt": ...}; each result carries
+# total_cost_usd, 0.0125 per turn so far in that process. SIGINT is logged as
 # {"signal": "SIGINT"} and otherwise ignored.
 # The wrapper scripts (./claude, ./codex) pass the tool name first.
 import json, os, signal, subprocess, sys, time
@@ -92,6 +93,7 @@ if kind == "claude" and flag("--input-format") == "stream-json":
     # a structured Fleet session (BMUX-182): one user message per stdin line
     started = False
     serial = [0]
+    serial_turns = [0]
 
     def ask(name):
         serial[0] += 1
@@ -137,7 +139,11 @@ if kind == "claude" and flag("--input-format") == "stream-json":
                 answer = "claude stub asked: " + " ".join(str(v) for v in verdicts)
         out({"type": "assistant", "session_id": sid, "message": {
             "content": [{"type": "text", "text": answer}], "usage": {"input_tokens": 3, "output_tokens": 4}}})
-        out({"type": "result", "subtype": "success", "is_error": False, "session_id": sid, "result": answer})
+        # total_cost_usd is the whole process's spend so far, as Claude Code
+        # reports it: 0.0125 per turn here
+        serial_turns[0] += 1
+        out({"type": "result", "subtype": "success", "is_error": False, "session_id": sid, "result": answer,
+             "total_cost_usd": 0.0125 * serial_turns[0]})
     sys.exit(0)
 
 if kind == "codex" and "SLOW" in prompt:

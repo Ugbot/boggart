@@ -692,7 +692,12 @@ output-token `budget`) and is not retried; the cost Claude reported is in
 What each agent has spent so far is on its Fleet row (BMUX-338): `cost_usd`,
 the same estimate, covering the agent and everything it spawned. A swarm row
 carries its child session's figure, the serve row the serve session's, and a
-server-launched Boggart TUI reports its own over its control channel. Before a
+server-launched Boggart TUI reports its own over its control channel. A
+structured Claude Code row carries Claude's own `total_cost_usd` (its
+process's total, plus what earlier runs of the row spent before a resume or a
+restart); a structured Codex row prices each turn's reported tokens off the
+pricing table at the default rate, since `codex exec` names no model. The cTUI
+and Studio Fleet rosters show the figure (`~$0.12`). Before a
 goal's first turn, `/until`, `/react` and `/goal resume` print what the goal may
 cost, using `goal.estimate` with prices from `api.price_known`. The estimate is
 a rough ceiling: every remaining turn is taken to make `goal.ESTIMATE_CALLS`

@@ -126,8 +126,12 @@ local ok,why=xpcall(function()
   assert(resumed.cwd==work,'in its directory: '..tostring(resumed.cwd))
   local mode;for i,a in ipairs(resumed.argv)do if a=='--permission-mode'then mode=resumed.argv[i+1]end end
   assert(mode=='acceptEdits','the saved edit mode is kept: '..tostring(mode))
+  -- its spend carries on (BMUX-338): 0.0125 before the restart, then the
+  -- new process's own total on top
+  assert(back.cost_usd and math.abs(back.cost_usd-0.0125)<1e-9,'the saved spend comes back: '..tostring(back.cost_usd))
   command(back,'prompt',{text='after restart',input_revision=back.input_revision})
   await(function()for _,l in ipairs(lines())do if l.prompt=='after restart'then return true end end end,'the prompt reaches the restarted agent')
+  await(function()local r=find(L.agent_id);return r and r.cost_usd and math.abs(r.cost_usd-0.025)<1e-9 end,'spend adds the new process total')
   -- the parked one waits for an explicit resume
   local saved=find(P.agent_id)
   assert(saved and saved.state=='stopped'and saved.capabilities.resume==true and saved.provider_session==parked_session,

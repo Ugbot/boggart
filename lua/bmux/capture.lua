@@ -77,6 +77,8 @@ function M.collect(control,cache)
       a.structured=true;a.mode=recipe.mode
       if type(recipe.cwd)=='string'and clean(recipe.cwd,4096)==recipe.cwd and recipe.cwd:sub(1,1)=='/'then a.cwd=recipe.cwd end
       if require('bmux.structured').session_id(recipe.session)then a.provider_session=recipe.session end
+      -- what it has spent, so a restarted or resumed row carries it on (BMUX-338)
+      if require('agentcontrol').usd(rec and rec.cost_usd)then a.cost_usd=rec.cost_usd end
       -- live at capture: a restart starts it again on its own, as a running
       -- Boggart agent is. One the person stopped (or that ended) waits for
       -- an explicit resume.

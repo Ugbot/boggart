@@ -14,6 +14,8 @@
 --     second ask showing only once the first is answered
 --   * codex approve -> 409 'unsupported by provider'; a claude approve with
 --     no live ask -> 409; interrupt reaches the stub's process group as SIGINT
+--   * each row carries its spend (BMUX-338): claude's own total_cost_usd,
+--     codex's tokens priced off the pricing table
 --   * the snapshot a client validates accepts structured rows
 --   * no argv carries a permission-bypass flag
 if package.config:sub(1,1)=='\\'then return 0 end
@@ -83,6 +85,9 @@ local ok,why=xpcall(function()
   await(function()local r=find(L.agent_id);return r and r.provider_session and r.state=='idle'end,'the turn ends and the session is reported')
   row=find(L.agent_id)
   assert(row.provider_session:match('^sess%-%d+$'),'claude session id reported: '..tostring(row.provider_session))
+  -- spend (BMUX-338): claude's own total_cost_usd is the row's cost_usd
+  local function near(a,b)return type(a)=='number'and math.abs(a-b)<1e-9 end
+  assert(near(row.cost_usd,0.0125),'claude reports its spend on the row: '..tostring(row.cost_usd))
   local _,e=command(row,'approve',{request_id='r1',decision='approve'},409)
   assert(e and e.response and e.response.error=='approval request changed','approve with no ask -> 409: '..json.encode(e and e.response or {}))
 
@@ -114,6 +119,7 @@ local ok,why=xpcall(function()
   assert(responses()[2].response.behavior=='deny','reject -> deny')
   await(function()local r=find(L.agent_id);return r and r.state=='idle'and not r.request and not r.capabilities.approve end,'the turn ends with nothing pending')
   assert(#request(c,'GET','/approvals').approvals==0,'the inbox is empty')
+  assert(near(find(L.agent_id).cost_usd,0.025),'the process total, not a sum of totals: '..tostring(find(L.agent_id).cost_usd))
   local asked
   for _,l in ipairs(lines())do if l.tool=='claude'and l.argv then asked=table.concat(l.argv,' ')end end
   assert(asked:find('--permission-prompt-tool stdio',1,true),'claude asks over stdio: '..asked)
@@ -135,6 +141,10 @@ local ok,why=xpcall(function()
   xr=find(X.agent_id)
   command(xr,'prompt',{text='second codex',input_revision=xr.input_revision})
   await(function()local r=find(X.agent_id);return r and r.state=='idle'and r.input_revision==2 and r.capabilities.prompt end,'codex turn two ends')
+  -- codex reports tokens only (30 in, 9 out a turn here): priced off the table
+  local pin,pout=bog.api.price_known(nil)
+  local want=2*(30*pin+9*pout)/1e6
+  assert(near(find(X.agent_id).cost_usd,want),'codex turns are priced: '..tostring(find(X.agent_id).cost_usd)..' want '..want)
   local execs,resumes={},{}
   for _,l in ipairs(lines())do
     if l.tool=='codex'and l.argv then

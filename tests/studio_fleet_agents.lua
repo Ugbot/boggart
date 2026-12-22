@@ -84,6 +84,16 @@ local ok,err=xpcall(function()
   until_true(function()return stopped.state=='alive'end)
   shell.switch('fleet');fleet.selected=stopped.id;frame(3);click(fleet,'Stop')
   assert(shell.current=='fleet' and stopped.state=='stopped' and stopped_view.terminal==nil,'Fleet Stop does not steal workspace focus')
+  -- spend on the roster (BMUX-338): a row's cost_usd is drawn on its line
+  local SV=require 'core.swarmview'
+  assert(SV.spend{cost_usd=0.1234}=='~$0.12'and SV.spend{cost_usd=0.004}=='~$0.0040'and SV.spend{}==nil
+    and SV.spend{cost_usd=-1}==nil,'spend text')
+  assert(registry:update(stopped.id,stopped.generation,{cost_usd=0.1234}))
+  local drawn,draw_text={},renderer.draw_text
+  renderer.draw_text=function(font,t,...)drawn[#drawn+1]=t;return draw_text(font,t,...)end
+  local okd,errd=pcall(frame,3);renderer.draw_text=draw_text;assert(okd,errd)
+  local shown=false;for _,t in ipairs(drawn)do shown=shown or tostring(t):find('~$0.12',1,true)~=nil end
+  assert(shown,'the Fleet roster shows the row\'s spend')
   local failed,failed_view=launcher.launch{provider='custom',name='Missing agent',cmd='/not/a/real/agent'}
   assert(failed.state=='failed' and failed.error and failed_view.spawn_error,'failed launches remain visible')
   local literal,literal_view=launcher.launch{provider='custom',name='Literal argv',cmd='/usr/bin/printf',args={'%s','literal $HOME `nothing` "quote";'}}
