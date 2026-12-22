@@ -13,6 +13,13 @@
 --      an edit after the pull supersedes both;
 --   5. team folders: moving a skill into eng makes it visible to eng after
 --      the next pull and to no one else; moving it back makes it private.
+--   6. roles and agent specs load from the binding (BTEAM-69, BTEAM-70):
+--      A shares a role and an agent spec with eng; after a pull bo lists,
+--      shows and runs as the role, and its offer is the role's set; carol
+--      sees neither; a private role is A's alone; a store role of the same
+--      name comes first; a team role is not changed through `boggart role`;
+--      a body with a member it cannot read is no role at all; a stored role
+--      is shared with `boggart team share role`.
 if package.config:sub(1, 1) == "\\" then return 0 end
 local json = require("json")
 
@@ -179,6 +186,69 @@ ck(M.move("skill", "deploy_steps", M.PRIVATE, A_), "A takes it back")
 push(ra); pull(rb)
 eq(M.get("skill", "deploy_steps", B_), nil, "bo loses it after the next pull")
 ck(M.get("skill", "deploy_steps", { root = B_.root, principal = "human:ana" }) ~= nil, "ana keeps it")
+
+-- ---- 6. roles and agent specs from the binding -----------------------------------
+local R = require("roles")
+local AG = require("agents")
+ck(M.write({ kind = "role", id = "triage", scope = "eng",
+             body = { members = { "tool:read", "mcp:ghsrv", "skill:review_notes", "memory:triage" },
+                      model = "fixture-model", agent = "triager" } }, A_), "A shares a role with eng")
+ck(M.write({ kind = "agent", id = "triager", scope = "eng",
+             body = { system = "You triage bugs.", skills = { "review_notes" } } }, A_), "and an agent spec")
+ck(M.write({ kind = "role", id = "ana_only", body = { members = { "tool:read" } } }, A_), "and a private role")
+ck(M.write({ kind = "role", id = "broken", scope = "eng", body = { members = { "read" } } }, A_),
+   "and a role whose member has no kind")
+push(ra); pull(rb)
+M.root_override = rb .. "/.boggart/team"
+M.invalidate()
+bog.store.kv_set("config.principal", "human:bo")
+local tr = R.get("triage")
+ck(tr ~= nil and R.visible(tr), "bo sees the team role after a pull")
+eq(tr and tr.source, "team", "from the binding")
+eq(tr and table.concat(tr.teams, ","), "eng", "its teams are its folders")
+eq(tr and table.concat(tr.members, ","), "mcp:ghsrv,memory:triage,skill:review_notes,tool:read", "its members")
+ck(tr and R.has(tr, "tool:read") and not R.has(tr, "tool:bash"), "membership is the bitset AND")
+local names = {}
+for _, r in ipairs(R.list()) do names[r.name] = true end
+ck(names.triage and not names.ana_only and not names.broken, "listed for bo: the eng role only")
+local sess = {}
+local used, uerr = R.use(sess, "triage", {})
+ck(used and sess.role == "triage", "bo runs as the team role: " .. tostring(uerr))
+eq(sess.model, "fixture-model", "with its model")
+local spec = AG.load("triager")
+eq(spec and spec.system, "You triage bugs.", "bo loads the team agent spec")
+local skills, allow, prefix = R.resolve(tr)
+ck(allow.read and allow["mcp__ghsrv__*"] and not allow.bash, "the role's offer is its set")
+eq(prefix, "You triage bugs.", "the agent spec from the binding gives the system prompt")
+ck(skills[1] == "review_notes", "and its skills")
+local out, code = R.main({ "add", "triage", "tool:bash" })
+ck(code == 1 and out:find("team binding", 1, true), "a team role is not changed through boggart role")
+eq(R.get("broken"), nil, "a role with a member it cannot read is no role")
+eq(R.get("ana_only") and R.visible(R.get("ana_only")), false, "the private role is not bo's")
+local js = json.decode((R.main({ "show", "triage", "--json" })))
+eq(js.source, "team", "show --json says where the role came from")
+
+bog.store.kv_set("config.principal", "human:carol")
+eq(R.visible(R.get("triage")), false, "carol, not in eng, cannot see the role")
+ck(R.use({}, "triage", {}) == nil, "nor run as it")
+eq(AG.load("triager"), nil, "nor load the agent spec")
+eq(select(2, R.main({ "show", "triage" })), 1, "nor show it")
+
+bog.store.kv_set("config.principal", "human:ana")
+ck(R.visible(R.get("ana_only")), "the private role is its author's")
+-- a store role of the same name shadows the team one
+ck(R.create({ name = "triage", members = { "tool:bash" } }), "a local role named like the team one")
+eq(R.get("triage").source, "store", "the local role comes first")
+ck(R.delete("triage"), "and goes")
+eq(R.get("triage").source, "team", "leaving the team role")
+-- share a stored role into the binding
+ck(R.create({ name = "localrole", members = { "tool:read", "tool:grep" }, model = "m1" }), "a stored role")
+local sout, scode = A.main({ "share", "role", "localrole", "--team", "eng" })
+eq(scode, 0, "boggart team share role: " .. tostring(sout))
+local shared = M.get("role", "localrole", { root = M.root_override, principal = "human:bo" })
+eq(shared and table.concat(shared.body.members, ","), "tool:grep,tool:read", "the role's members are its body")
+eq(shared and shared.body.model, "m1", "and its model")
+M.root_override = nil
 
 if fails > 0 then io.write("FAIL moot: ", fails, " of ", count, " check(s)\n"); os.exit(1) end
 print("moot: " .. count .. " checks passed")

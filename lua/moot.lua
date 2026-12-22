@@ -400,6 +400,40 @@ function M.skill_body(name)
   return body
 end
 
+-- ---- agent specs from the binding ------------------------------------------------
+
+-- agent_of(body) -> spec | nil, why. An agent spec as data: a system prompt,
+-- a model and skill names. A spec module can do more (it is Lua); a shared
+-- one cannot, for the same reason a shared skill carries no code.
+function M.agent_of(body)
+  if type(body) ~= "table" then return nil, "no body" end
+  local s = {}
+  for _, f in ipairs({ "system", "model", "description" }) do
+    if body[f] ~= nil and type(body[f]) ~= "string" then return nil, "bad " .. f end
+    s[f] = body[f]
+  end
+  s.skills = {}
+  if body.skills ~= nil then
+    if type(body.skills) ~= "table" then return nil, "bad skills" end
+    for _, n in ipairs(body.skills) do
+      if type(n) ~= "string" or not valid_id(n) then return nil, "bad skills" end
+      s.skills[#s.skills + 1] = n
+    end
+  end
+  return s
+end
+
+-- agent(name) -> spec, provenance | nil: an agent spec from the binding the
+-- acting principal may see (lua/agents.lua asks after its own modules).
+function M.agent(name, opts)
+  if not valid_id(name) then return nil end
+  local okm, m = pcall(M.get, "agent", name, opts)
+  if not (okm and m) then return nil end
+  local s = M.agent_of(m.body)
+  if not s then return nil end
+  return s, { source = "team", teams = m.teams, from = m.from, version = m.version }
+end
+
 -- ---- CLI (boggart team artifacts|share|move; lua/access.lua parses) ---------------
 
 local function row(m)
@@ -437,6 +471,8 @@ function M.cli(verb, rest, flags)
       if ok and type(b) == "table" then body = b else err = "--file is not a JSON object" end
     elseif kind == "skill" then
       body, err = M.skill_body(id)
+    elseif kind == "role" then
+      body, err = require("roles").share_body(id)
     else
       err = "a " .. kind .. " needs --file BODY.json"
     end

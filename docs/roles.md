@@ -73,6 +73,31 @@ written before decodes the same afterwards. A role is `kv role.def.<name>`:
 its name, version, the bitset as hex, its teams, and the optional model and
 agent. Checking a member is one AND.
 
-Not yet: roles loaded from the team binding (a role is an artifact kind in
-[moot](moot.md), but roles are read only from the store), and the Studio's
-role picker and Library view (BTEAM-76).
+## Roles from the team binding
+
+A role can also be a `role` artifact in the repository's `.boggart/team/`
+([moot](moot.md)), shared with git. Its body is
+`{"members": ["skill:NAME", "tool:NAME", "mcp:SERVER", "memory:SCOPE"], "model": "...", "agent": "..."}`;
+each member names its kind, since a bare name's meaning depends on the
+reader's skills. A member the reader cannot parse makes the whole artifact no
+role, rather than a role its author did not write.
+
+```sh
+boggart team share role reviewer --team eng   # a stored role, as an eng artifact
+boggart team share role triage --team eng --file triage.json
+```
+
+Its teams are the folders that hold it and its owner is its author, so the
+moot rule applies: an eng role is listed, shown and runnable (`--role`,
+`/role`) only by eng's members and its author; a `_private` one is its
+author's alone. Its members get bits in the same catalog index, so the check
+is the same AND. A stored role of the same name comes first. `role
+add|remove|set|delete` refuse a team role: change it by sharing a new
+version. `role show` says where a role came from (`source`: `store` or
+`team`).
+
+An `agent` artifact (`{"system", "model", "skills"}`, data only) is an agent
+spec loaded by name after the built-in ones, so a team role's `agent` can be a
+team spec too.
+
+Not yet: the Studio's role picker and Library view (BTEAM-76).

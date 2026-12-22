@@ -26,6 +26,14 @@
 -- A role with no teams is everyone's on this machine, as roles were before
 -- teams: a role has no owner, so "no teams" cannot mean "the owner's alone"
 -- the way it does for a shared artifact.
+--
+-- The team binding: a role may also come from <repo>/.boggart/team/ as a moot
+-- `role` artifact (lua/moot.lua, docs/moot.md) with body { members, model?,
+-- agent? }. Its teams are the folders that hold it and its owner is its
+-- author, so the access rule there is the moot one: a `_private` role is its
+-- author's alone. A store role of the same name comes first, as a local skill
+-- shadows a team one. A team role is changed by sharing a new version, never
+-- through `boggart role add|set|delete`, which would fork it silently.
 local json = require("json")
 local M = {}
 
@@ -176,19 +184,9 @@ local function team_field(v)
   return #list > 0 and list or nil
 end
 
--- get(name) -> role | nil. A role: { name, version, model, agent, teams,
--- members = { "kind:name", ... } sorted, skills, tools, mcp, memory (lists),
--- bits (array) }. Found whoever asks: visibility is visible()'s question.
-function M.get(name)
-  if not valid_name(name) then return nil end
-  local rec = read_rec(name)
-  if not rec then return nil end
-  local bits = M.decode_bits(rec.bits)
-  local role = { name = rec.name, version = rec.version or 1, model = rec.model, agent = rec.agent,
-                 teams = team_field(rec.teams), created = rec.created, updated = rec.updated, bits = bits,
-                 members = {}, skills = {}, tools = {}, mcp = {}, memory = {} }
+local function fill_members(role)
   for i, key in ipairs(M.catalog()) do
-    if bit_test(bits, i - 1) then
+    if bit_test(role.bits, i - 1) then
       role.members[#role.members + 1] = key
       local kind, n = key:match("^(%a+):(.+)$")
       if kind == "skill" then role.skills[#role.skills + 1] = n
@@ -202,11 +200,77 @@ function M.get(name)
   return role
 end
 
+-- A member key as a team role body carries it. Stricter than parse_member
+-- in one way (the kind must be written out: a bare name's meaning depends
+-- on the reader's skills) and looser in another (a skill this machine lacks
+-- is kept: it resolves to nothing here, which narrows, never widens).
+local function body_member(w)
+  if type(w) ~= "string" then return nil end
+  local kind, n = w:match("^(%a+):(.+)$")
+  if not (kind and M.KINDS[kind]) or n:find("[%s%c]") or #n > 128 then return nil end
+  if kind == "mcp" and not n:match("^[%w_%-]+$") then return nil end
+  return kind .. ":" .. n
+end
+
+-- role_of(body) -> { members, model?, agent? } | nil, why: a team role's body
+-- read as data. A member it cannot read refuses the whole role, since
+-- dropping one would hand out a role its author did not write.
+function M.role_of(body)
+  if type(body) ~= "table" or type(body.members) ~= "table" then return nil, "no members list" end
+  local out = { members = {} }
+  for _, w in ipairs(body.members) do
+    local key = body_member(w)
+    if not key then return nil, "not a member: " .. tostring(w) end
+    out.members[#out.members + 1] = key
+  end
+  for _, f in ipairs({ "model", "agent" }) do
+    if body[f] ~= nil and (type(body[f]) ~= "string" or body[f] == "") then return nil, "bad " .. f end
+    out[f] = body[f]
+  end
+  return out
+end
+
+-- from_binding(name) -> role | nil: the team role of that name, whoever
+-- asks (as get). Bits come from the shared catalog index, so a check on a
+-- team role is the same AND as on a stored one.
+local function from_binding(name)
+  local okm, moot = pcall(require, "moot")
+  if not okm then return nil end
+  local okr, merged = pcall(moot.all)
+  local m = okr and type(merged) == "table" and merged["role/" .. name] or nil
+  if not m then return nil end
+  local body = M.role_of(m.body)
+  if not body then return nil end
+  local bits = {}
+  for _, key in ipairs(body.members) do
+    local i = M.index_of(key, true)
+    if i then bit_set(bits, i, true) end
+  end
+  return fill_members({ name = name, version = math.max(1, m.versions or 1), model = body.model,
+                        agent = body.agent, teams = #m.teams > 0 and m.teams or nil, owner = m.from,
+                        source = "team", ref = m.version, bits = bits,
+                        members = {}, skills = {}, tools = {}, mcp = {}, memory = {} })
+end
+
+-- get(name) -> role | nil. A role: { name, version, model, agent, teams,
+-- members = { "kind:name", ... } sorted, skills, tools, mcp, memory (lists),
+-- bits (array), source ("store" | "team"), owner (team roles) }. Found
+-- whoever asks: visibility is visible()'s question.
+function M.get(name)
+  if not valid_name(name) then return nil end
+  local rec = read_rec(name)
+  if not rec then return from_binding(name) end
+  return fill_members({ name = rec.name, version = rec.version or 1, model = rec.model, agent = rec.agent,
+                        teams = team_field(rec.teams), created = rec.created, updated = rec.updated,
+                        bits = M.decode_bits(rec.bits), source = "store",
+                        members = {}, skills = {}, tools = {}, mcp = {}, memory = {} })
+end
+
 -- visible(role, principal?) -> bool, why. The access rule (lua/access.lua)
 -- over the role's teams; principal nil = whoever is acting now.
 function M.visible(role, principal)
-  if not (role and role.teams) then return true end
-  return require("access").visible(principal, { teams = role.teams })
+  if not (role and (role.teams or role.owner)) then return true end
+  return require("access").visible(principal, { owner = role.owner, teams = role.teams })
 end
 
 -- has(role, "kind:name") -> bool: one AND against the member's bit.
@@ -221,13 +285,39 @@ function M.list(opts)
   opts = opts or {}
   local st = store()
   local out = {}
+  local seen = {}
   for _, row in ipairs(st and st.kv_list and st.kv_list(DEF_PREFIX) or {}) do
     local n = row.key:sub(#DEF_PREFIX + 1)
     local r = M.get(n)
+    if r then seen[r.name] = true end
     if r and (opts.all or M.visible(r, opts.principal)) then out[#out + 1] = r end
+  end
+  local okm, moot = pcall(require, "moot")
+  local okr, merged = false, nil
+  if okm then okr, merged = pcall(moot.all) end
+  for key in pairs(okr and type(merged) == "table" and merged or {}) do
+    local n = key:match("^role/(.+)$")
+    if n and not seen[n] then
+      local r = M.get(n)
+      if r and (opts.all or M.visible(r, opts.principal)) then out[#out + 1] = r end
+    end
   end
   table.sort(out, function(a, b) return a.name < b.name end)
   return out
+end
+
+-- share_body(name) -> body | nil, err: a stored role as a team role body
+-- (`boggart team share role NAME`). Teams are not in it: the folder it is
+-- shared into is its team.
+function M.share_body(name)
+  local role = M.get(name)
+  if not (role and M.visible(role)) then return nil, "no role named '" .. tostring(name) .. "'" end
+  return { members = #role.members > 0 and role.members or json.array, model = role.model, agent = role.agent }
+end
+
+local function team_role_refusal(name)
+  return "role '" .. name .. "' comes from the team binding (.boggart/team); change it with "
+    .. "`boggart team share role " .. name .. " --team TEAM --file BODY.json`"
 end
 
 -- create{name, model?, agent?, members?} -> role | nil, err
@@ -261,6 +351,7 @@ end
 -- the version goes up once per change that altered the set.
 function M.change(name, words, on, quiet_version)
   local rec = read_rec(name)
+  if not rec and from_binding(name) then return nil, team_role_refusal(name) end
   if not rec then return nil, "no role named '" .. tostring(name) .. "'" end
   local bits = M.decode_bits(rec.bits)
   local before = M.encode_bits(bits)
@@ -280,6 +371,7 @@ end
 
 function M.set(name, field, value)
   local rec = read_rec(name)
+  if not rec and from_binding(name) then return nil, team_role_refusal(name) end
   if not rec then return nil, "no role named '" .. tostring(name) .. "'" end
   if field ~= "model" and field ~= "agent" and field ~= "teams" then
     return nil, "only model, agent and teams can be set"
@@ -307,6 +399,7 @@ end
 function M.delete(name)
   local st = store()
   if not st then return nil, "the store is not open" end
+  if not read_rec(name) and from_binding(name) then return nil, team_role_refusal(name) end
   if not read_rec(name) then return nil, "no role named '" .. tostring(name) .. "'" end
   st.kv_del(DEF_PREFIX .. name)
   return true
@@ -392,6 +485,9 @@ function M.describe(role)
   if role.model then out[#out + 1] = "  model   " .. role.model end
   if role.agent then out[#out + 1] = "  agent   " .. role.agent end
   if role.teams then out[#out + 1] = "  teams   " .. table.concat(role.teams, ", ") end
+  if role.source == "team" then
+    out[#out + 1] = "  source  team binding, by " .. tostring(role.owner) .. (role.teams and "" or " (private)")
+  end
   out[#out + 1] = "  skills  " .. (#role.skills > 0 and table.concat(role.skills, ", ") or "-")
   out[#out + 1] = "  tools   " .. (#role.tools > 0 and table.concat(role.tools, ", ") or "-")
   out[#out + 1] = "  mcp     " .. (#role.mcp > 0 and table.concat(role.mcp, ", ") or "-")
@@ -404,7 +500,8 @@ local function arr(t) return #t > 0 and t or json.array end
 local function public(role)
   return { name = role.name, version = role.version, model = role.model or json.null,
            agent = role.agent or json.null, teams = role.teams or json.array, skills = arr(role.skills),
-           tools = arr(role.tools), mcp = arr(role.mcp), memory = arr(role.memory), members = arr(role.members) }
+           tools = arr(role.tools), mcp = arr(role.mcp), memory = arr(role.memory), members = arr(role.members),
+           source = role.source or "store", owner = role.owner or json.null }
 end
 M.public = public
 
