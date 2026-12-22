@@ -31,8 +31,21 @@
 # lives (Mcp-Method and Mcp-Name are required now; Mcp-Session-Id is gone).
 #
 # --http serves the same two generations over Streamable HTTP instead of stdio,
-# on an ephemeral port written to --portfile.
-import sys, json, argparse
+# on an ephemeral port written to --portfile (or on --port, so a test can
+# restart a server where it was).
+#
+# --sse serves the legacy HTTP+SSE transport (2024-11-05) instead: GET /sse is
+# an event stream whose first event names the POST endpoint, and every reply
+# comes back on the stream. Always the v1 era: SSE predates the stateless one.
+#
+# For the reconnect and tool-change paths of the client:
+#   --die-after N           exit, unanswered, on tools/call number N+1 -- a
+#                           server dying mid-call
+#   --list-changed-after N  after answering tools/call number N, offer "extra"
+#                           instead of "add" and say notifications/tools/
+#                           list_changed
+#   --instructions TEXT     the instructions initialize answers with
+import sys, os, json, argparse, threading, queue
 
 MODERN = "2026-07-28"
 LEGACY = "2025-11-25"
@@ -64,6 +77,10 @@ ANNOTATED = [
 ]
 
 args = None
+CALLS = 0
+CHANGED = False
+EXTRA = {"name": "extra", "description": "Appears after tools/list_changed.",
+         "inputSchema": {"type": "object", "properties": {}}}
 # Where send() puts its reply. None means stdout (the stdio transport); an HTTP
 # request swaps in a list, so the handlers below stay transport-agnostic. Safe
 # as a global only because this mock answers one request at a time.
@@ -116,6 +133,8 @@ def tools_page(msg):
     cur = (msg.get("params") or {}).get("cursor")
     i = int(cur) if cur else 0
     tools = TOOLS + (ANNOTATED if args.annotated else [])
+    if CHANGED:
+        tools = [t for t in tools if t["name"] != "add"] + [EXTRA]
     result = {"tools": tools[i:i + 1]}
     if i + 1 < len(tools):
         result["nextCursor"] = str(i + 1)
@@ -123,6 +142,17 @@ def tools_page(msg):
 
 
 def tools_call(mid, msg):
+    global CALLS, CHANGED
+    CALLS += 1
+    if args.die_after is not None and CALLS > args.die_after:
+        os._exit(3)  # mid-call, nothing answered: the client must not hang
+    tools_call_answer(mid, msg)
+    if args.list_changed_after is not None and CALLS == args.list_changed_after:
+        CHANGED = True
+        send({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+
+
+def tools_call_answer(mid, msg):
     p = msg.get("params", {})
     name = p.get("name")
     a = p.get("arguments", {})
@@ -146,6 +176,8 @@ def tools_call(mid, msg):
         return
     if args.annotated and name in ("ro", "boom", "bare"):
         ok(mid, {"content": [{"type": "text", "text": name + " ran"}]})
+    elif name == "extra":
+        ok(mid, {"content": [{"type": "text", "text": "extra ran"}]})
     elif name == "echo":
         ok(mid, {"content": [{"type": "text", "text": "echo: " + str(a.get("text", ""))}]})
     elif name == "add":
@@ -160,10 +192,12 @@ def version_of(msg):
 
 def handle_v1(msg, method, mid):
     if method == "initialize":
-        send({"jsonrpc": "2.0", "id": mid, "result": {
-            "protocolVersion": LEGACY,
-            "capabilities": {"tools": {}},
-            "serverInfo": SERVER_INFO}})
+        result = {"protocolVersion": LEGACY,
+                  "capabilities": {"tools": {"listChanged": True}},
+                  "serverInfo": SERVER_INFO}
+        if args.instructions:
+            result["instructions"] = args.instructions
+        send({"jsonrpc": "2.0", "id": mid, "result": result})
     elif method == "notifications/initialized":
         pass  # notification: no response
     elif method == "tools/list":
@@ -257,11 +291,98 @@ def serve_http():
             self.end_headers()
             self.wfile.write(body)
 
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    srv = ThreadingHTTPServer(("127.0.0.1", args.port or 0), Handler)
     if args.portfile:
         # The trailing newline is the "finished writing" marker the test waits
         # for: a reader that catches the file mid-write would otherwise parse a
         # truncated port number and connect somewhere else entirely.
+        with open(args.portfile, "w") as fh:
+            fh.write("%d\n" % srv.server_address[1])
+    srv.serve_forever()
+
+
+def serve_sse():
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import urlparse, parse_qs
+
+    streams = {}   # session id -> queue of messages for its stream
+    lock = threading.Lock()  # dispatch() writes the global OUT
+    counter = [0]
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            if urlparse(self.path).path != "/sse":
+                self.send_response(404)
+                self.send_header("content-length", "0")
+                self.end_headers()
+                return
+            with lock:
+                counter[0] += 1
+                sid = "s%d" % counter[0]
+                q = queue.Queue()
+                streams[sid] = q
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.send_header("cache-control", "no-cache")
+            self.send_header("connection", "close")  # the stream ends with the socket
+            self.end_headers()
+            try:
+                # a comment first: the client must skip it
+                ep = (args.endpoint or "/messages") + "?session_id=" + sid
+                self.wfile.write(b": hello\n\nevent: endpoint\ndata: " + ep.encode() + b"\n\n")
+                self.wfile.flush()
+                while True:
+                    try:
+                        msg = q.get(timeout=0.5)
+                    except queue.Empty:
+                        self.wfile.write(b": ping\n\n")
+                        self.wfile.flush()
+                        continue
+                    self.wfile.write(b"event: message\ndata: " + json.dumps(msg).encode() + b"\n\n")
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            finally:
+                streams.pop(sid, None)
+
+        def do_POST(self):
+            global OUT
+            u = urlparse(self.path)
+            sid = (parse_qs(u.query).get("session_id") or [""])[0]
+            n = int(self.headers.get("content-length", 0))
+            body = self.rfile.read(n)
+            q = streams.get(sid)
+            if u.path != "/messages" or q is None:
+                self.send_response(404)
+                self.send_header("content-length", "0")
+                self.end_headers()
+                return
+            try:
+                msg = json.loads(body)
+            except Exception:
+                self.send_response(400)
+                self.send_header("content-length", "0")
+                self.end_headers()
+                return
+            trace(msg, {k.lower(): v for k, v in self.headers.items()})
+            with lock:
+                OUT = []
+                dispatch(msg)
+                replies, OUT = OUT, None
+            self.send_response(202)
+            self.send_header("content-length", "0")
+            self.end_headers()
+            for r in replies:
+                q.put(r)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", args.port or 0), Handler)
+    srv.daemon_threads = True
+    if args.portfile:
         with open(args.portfile, "w") as fh:
             fh.write("%d\n" % srv.server_address[1])
     srv.serve_forever()
@@ -278,9 +399,19 @@ def main():
     ap.add_argument("--annotated", action="store_true", help="also list the ro/boom/bare tools")
     ap.add_argument("--http", action="store_true", help="serve Streamable HTTP instead of stdio")
     ap.add_argument("--portfile", help="where to write the port --http bound to")
+    ap.add_argument("--port", type=int, default=0, help="bind this port (default: any)")
+    ap.add_argument("--sse", action="store_true", help="serve the legacy HTTP+SSE transport")
+    ap.add_argument("--die-after", type=int, default=None)
+    ap.add_argument("--list-changed-after", type=int, default=None)
+    ap.add_argument("--instructions", default=None)
+    ap.add_argument("--endpoint", default=None, help="--sse: the endpoint to name (default /messages)")
     args = ap.parse_args()
     args.supported = [v for v in args.supported.split(",") if v]
 
+    if args.sse:
+        args.era = "v1"
+        serve_sse()
+        return
     if args.http:
         serve_http()
         return

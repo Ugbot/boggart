@@ -8,6 +8,8 @@
  *     does the Windows command-line quoting for us.
  *   - Streamable HTTP: JSON-RPC over HTTP POST via libcurl (response may be
  *     application/json or an SSE stream), with Mcp-Session-Id + protocol header.
+ *   - legacy SSE (2024-11-05, transport="sse"): a GET event stream carries
+ *     every response; requests are POSTed to the endpoint it names.
  * Uses vendored cJSON to build/parse messages. Responses are correlated by
  * JSON-RPC id, buffering out-of-order responses so concurrent in-flight calls
  * over one connection stay correct.
@@ -48,6 +50,8 @@
  *     handle:close()
  *   conn:info()                -> json: {era, protocol, transport, serverInfo?,
  *                                       capabilities?, instructions?}
+ *   conn:alive()               -> false once the server is gone (reconnect)
+ *   conn:notifications()       -> { method, ... } the server sent; drains
  *   conn:close()
  */
 #include <signal.h>
@@ -79,6 +83,7 @@
 #define MCP_SLICE_MS 50 /* blocking-wait slice (main thread) */
 #define MCP_YIELD_MS 2  /* loop wait before yielding to the scheduler */
 #define MCP_MAX_PENDING 128 /* cap on undelivered responses per connection */
+#define MCP_MAX_NOTES 32    /* cap on undelivered server notifications */
 
 /* The reserved _meta keys the modern revision carries on every message. */
 #define META_PROTOCOL "io.modelcontextprotocol/protocolVersion"
@@ -93,7 +98,7 @@
 #define MCP_E_MISSING_CAP -32021
 #define MCP_E_BAD_VERSION -32022
 
-enum { T_STDIO, T_HTTP };
+enum { T_STDIO, T_HTTP, T_SSE };
 enum { ERA_LEGACY, ERA_MODERN };
 
 /* Modern revisions this client speaks, newest first. Version strings are ISO
@@ -161,10 +166,25 @@ static void wake_cb(uv_timer_t *t) { (void)t; } /* only there to bound the wait 
 
 static void reap_dead(void); /* frees connections whose handles have all closed */
 
+/* The legacy SSE transport keeps one GET stream open per server. Those are
+ * curl transfers, not uv handles, so they live on a curl multi handle of their
+ * own that mcp_pump drives alongside the loop. g_sse_live counts open streams:
+ * with none, the pump is exactly the uv-only pump it always was. */
+static CURLM *g_multi = NULL;
+static int g_sse_live = 0;
+static void sse_pump(int wait_ms);
+
 /* Advance every MCP connection once. wait_ms > 0 blocks at most that long,
  * returning as soon as anything happens; 0 is a pure non-blocking poll. */
 static void mcp_pump(int wait_ms) {
-  if (g_loop) {
+  if (g_sse_live > 0) {
+    /* Two waits cannot both block. The SSE socket gets the wait (it is where
+     * an MCP response is coming from), and the loop is given a non-blocking
+     * turn either side of it so subprocesses and timers keep moving. */
+    if (g_loop) uv_run(g_loop, UV_RUN_NOWAIT);
+    sse_pump(wait_ms);
+    if (g_loop) uv_run(g_loop, UV_RUN_NOWAIT);
+  } else if (g_loop) {
     if (wait_ms > 0) {
       uv_timer_start(&g_wake, wake_cb, (uint64_t)wait_ms, 0);
       uv_run(g_loop, UV_RUN_ONCE);
@@ -186,6 +206,8 @@ typedef struct pending {
 /* The half of a connection libuv can still reference after the Lua userdata is
  * gone: heap-allocated and refcounted (one ref per live handle / in-flight
  * write, plus one for the owning userdata), freed by the last release. */
+typedef struct { char *buf; size_t len, cap; } growbuf;
+
 typedef struct mcpio {
   int refs;
   uv_process_t proc;
@@ -202,6 +224,19 @@ typedef struct mcpio {
   size_t rlen, rcap;
   pending *pend;
   int npend;
+  /* Notifications the server sent (method names, oldest first). Read by Lua
+   * through conn:notifications(); tools/list_changed is the one that matters. */
+  char *notes[MCP_MAX_NOTES];
+  int nnotes;
+  /* legacy SSE transport: the GET stream and the event being assembled */
+  CURL *sse;
+  struct curl_slist *sse_hdrs;
+  char *sse_url;   /* the stream's URL, the base the endpoint resolves against */
+  char *endpoint;  /* where requests are POSTed, from the `endpoint` event */
+  int sse_bad;     /* the server named an endpoint on another origin */
+  long sse_result; /* CURLcode the stream ended with */
+  char *ev_name;
+  growbuf ev_data;
   struct mcpio *dead_next; /* graveyard link, see io_release */
 } mcpio;
 
@@ -259,7 +294,12 @@ static void reap_dead(void) {
     mcpio *io = g_dead;
     g_dead = io->dead_next;
     while (io->pend) { pending *p = io->pend; io->pend = p->next; cJSON_Delete(p->msg); free(p); }
+    for (int i = 0; i < io->nnotes; i++) free(io->notes[i]);
     free(io->rbuf);
+    free(io->sse_url);
+    free(io->endpoint);
+    free(io->ev_name);
+    free(io->ev_data.buf);
     free(io);
   }
 }
@@ -361,6 +401,31 @@ static cJSON *take_pending(mcpio *io, int id) {
   return NULL;
 }
 
+static void push_note(mcpio *io, const char *method) {
+  char *dup = strdup(method);
+  if (!dup) return;
+  if (io->nnotes == MCP_MAX_NOTES) {
+    /* Only the newest matter: a list_changed is a "go and look", and one is
+     * as good as thirty. */
+    free(io->notes[0]);
+    memmove(io->notes, io->notes + 1, (MCP_MAX_NOTES - 1) * sizeof(char *));
+    io->nnotes--;
+  }
+  io->notes[io->nnotes++] = dup;
+}
+
+/* One message from the server, whichever transport carried it. Responses go
+ * to the pending list for their waiter; notifications are queued for Lua so a
+ * server can say its tool list changed. Requests from the server (ping,
+ * sampling) are dropped: boggart declares no client capabilities. */
+static void io_incoming(mcpio *io, cJSON *msg /*owned*/) {
+  cJSON *idf = cJSON_GetObjectItem(msg, "id");
+  if (is_response(msg) && cJSON_IsNumber(idf)) { push_pending(io, idf->valueint, msg); return; }
+  cJSON *m = cJSON_GetObjectItem(msg, "method");
+  if (cJSON_IsString(m) && !idf) push_note(io, m->valuestring);
+  cJSON_Delete(msg);
+}
+
 /* ---- stdio transport: libuv callbacks (never touch Lua) ------------------- */
 /* Frame complete newline-delimited messages out of the read buffer and park
  * every response on the pending list. Called from the read callback, so a
@@ -375,9 +440,7 @@ static void io_drain(mcpio *io) {
     memmove(io->rbuf, io->rbuf + consumed, io->rlen - consumed);
     io->rlen -= consumed;
     if (!msg) continue; /* skip an unparseable line */
-    cJSON *idf = cJSON_GetObjectItem(msg, "id");
-    if (is_response(msg) && cJSON_IsNumber(idf)) push_pending(io, idf->valueint, msg);
-    else cJSON_Delete(msg); /* server notification/request: ignored in v1 */
+    io_incoming(io, msg);
   }
 }
 
@@ -450,7 +513,6 @@ static int stdio_send(mcpconn *c, cJSON *req /*borrowed*/) {
 }
 
 /* ---- HTTP transport ------------------------------------------------------- */
-typedef struct { char *buf; size_t len, cap; } growbuf;
 
 static size_t gb_write(char *ptr, size_t sz, size_t nm, void *ud) {
   growbuf *g = ud; size_t n = sz * nm;
@@ -567,7 +629,7 @@ static struct curl_slist *append_hdr(struct curl_slist *h, const char *key, cons
 
 /* Parse a JSON-RPC message out of an HTTP body that is either a bare JSON
  * object or an SSE stream (find the data: line whose object is a response). */
-static cJSON *parse_http_body(const char *body, int id) {
+static cJSON *parse_http_body(mcpio *io, const char *body, int id) {
   cJSON *whole = cJSON_Parse(body);
   if (whole && is_response(whole)) return whole;
   if (whole) cJSON_Delete(whole);
@@ -583,6 +645,10 @@ static cJSON *parse_http_body(const char *body, int id) {
         cJSON *idf = cJSON_GetObjectItem(m, "id");
         if (cJSON_IsNumber(idf) && idf->valueint == id) { found = m; break; }
       }
+      /* a notification the server slipped into the response stream (a
+       * tools/list_changed, say) is not ours to answer, but it is news */
+      cJSON *mm = m ? cJSON_GetObjectItem(m, "method") : NULL;
+      if (io && cJSON_IsString(mm) && !cJSON_GetObjectItem(m, "id")) push_note(io, mm->valuestring);
       if (m) cJSON_Delete(m);
     }
     if (!nl) break;
@@ -602,7 +668,19 @@ static long req_timeout_s(mcpconn *c) {
   return left < (long)MCP_TIMEOUT ? left : (long)MCP_TIMEOUT;
 }
 
-static cJSON *http_transact(mcpconn *c, const char *method, int id, cJSON *params, const char **err) {
+/* Whether a curl failure means the server is gone (as opposed to slow): the
+ * connection is then dead, and the Lua layer reconnects it rather than sending
+ * every later call into the same refused socket. */
+static int curl_gone(CURLcode rc) {
+  return rc == CURLE_COULDNT_CONNECT || rc == CURLE_COULDNT_RESOLVE_HOST ||
+         rc == CURLE_GOT_NOTHING || rc == CURLE_SEND_ERROR || rc == CURLE_RECV_ERROR;
+}
+
+/* POST one JSON-RPC message. may_defer is the legacy SSE transport, where the
+ * POST is only accepted (202) and the response arrives on the event stream:
+ * there, no response in the body is not an error, it is NULL with *err NULL. */
+static cJSON *http_transact(mcpconn *c, const char *method, int id, cJSON *params,
+                            const char **err, int may_defer) {
   /* Read the mirrored fields before build_request takes ownership of params. */
   char *name_hdr = NULL;
   if (c->era == ERA_MODERN) {
@@ -648,12 +726,188 @@ static cJSON *http_transact(mcpconn *c, const char *method, int id, cJSON *param
   curl_easy_cleanup(e);
   free(body);
 
-  if (rc != CURLE_OK) { free(g.buf); *err = curl_easy_strerror(rc); return NULL; }
-  if (status == 202 || g.len == 0) { free(g.buf); *err = "no JSON-RPC response in HTTP body"; return NULL; }
-  cJSON *resp = g.buf ? parse_http_body(g.buf, id) : NULL;
+  if (rc != CURLE_OK) {
+    free(g.buf);
+    if (curl_gone(rc)) c->dead = 1;
+    *err = curl_easy_strerror(rc);
+    return NULL;
+  }
+  /* A legacy server forgets a session when it restarts and answers 404 for
+   * it; the session is over, and only a new handshake gets another. */
+  if (status == 404 && c->session) {
+    free(g.buf);
+    c->dead = 1;
+    *err = "the server no longer knows this session (HTTP 404)";
+    return NULL;
+  }
+  if (may_defer && status >= 400) {
+    free(g.buf);
+    *err = seterr("the server refused the message (HTTP %ld)", status);
+    return NULL;
+  }
+  if (status == 202 || g.len == 0) {
+    free(g.buf);
+    *err = may_defer ? NULL : "no JSON-RPC response in HTTP body";
+    return NULL;
+  }
+  cJSON *resp = g.buf ? parse_http_body(c->io, g.buf, id) : NULL;
   free(g.buf);
-  if (!resp) { *err = "no JSON-RPC response in HTTP body"; return NULL; }
+  if (!resp) { *err = may_defer ? NULL : "no JSON-RPC response in HTTP body"; return NULL; }
   return resp;
+}
+
+/* ---- legacy SSE transport (2024-11-05) -------------------------------------
+ * The transport Streamable HTTP replaced, and still what many hosted servers
+ * and imported Claude configs use. The client opens a GET event stream; the
+ * server's first event, `endpoint`, names the URL to POST JSON-RPC messages
+ * to; each POST is only accepted (202), and every response and notification
+ * comes back as a `message` event on the stream. It predates server/discover,
+ * so a connection goes straight to the initialize handshake.
+ *
+ * The stream is a curl transfer on g_multi. Its write callback frames events
+ * and hands messages to io_incoming, so a response lands on the same pending
+ * list a stdio response does and every waiter above this is unchanged. */
+
+/* scheme://host[:port] of a URL, as a length into it (0 if it has none) */
+static size_t url_origin_len(const char *u) {
+  const char *se = strstr(u, "://");
+  if (!se) return 0;
+  const char *path = strpbrk(se + 3, "/?#");
+  return path ? (size_t)(path - u) : strlen(u);
+}
+
+/* The endpoint the server named, resolved against the stream's URL. A server
+ * may only name an endpoint on its own origin: the configured headers (bearer
+ * tokens, usually) go with every POST, and a stream that could point them at
+ * another host would hand those credentials to whoever it named. */
+static char *resolve_endpoint(mcpio *io, const char *ref) {
+  const char *base = io->sse_url;
+  size_t olen = url_origin_len(base);
+  if (!olen) return NULL;
+  size_t rlen = strlen(ref);
+  if (url_origin_len(ref)) {
+    if (url_origin_len(ref) != olen || strncmp(ref, base, olen) != 0) { io->sse_bad = 1; return NULL; }
+    return strdup(ref);
+  }
+  size_t keep = olen; /* an absolute path keeps only the origin */
+  if (ref[0] != '/') {
+    /* relative: the directory of the stream's path */
+    size_t blen = strcspn(base + olen, "?#") + olen;
+    keep = blen;
+    while (keep > olen && base[keep - 1] != '/') keep--;
+  }
+  int slash = (ref[0] != '/' && (keep == olen || base[keep - 1] != '/'));
+  char *out = malloc(keep + (size_t)slash + rlen + 1);
+  if (!out) return NULL;
+  memcpy(out, base, keep);
+  if (slash) out[keep] = '/';
+  memcpy(out + keep + slash, ref, rlen + 1);
+  return out;
+}
+
+static void sse_dispatch(mcpio *io) {
+  const char *data = io->ev_data.buf ? io->ev_data.buf : "";
+  if (io->ev_name && strcmp(io->ev_name, "endpoint") == 0) {
+    if (!io->endpoint && data[0]) io->endpoint = resolve_endpoint(io, data);
+  } else if (data[0] && (!io->ev_name || strcmp(io->ev_name, "message") == 0)) {
+    cJSON *msg = cJSON_Parse(data);
+    if (msg) io_incoming(io, msg);
+  }
+  free(io->ev_name); io->ev_name = NULL;
+  io->ev_data.len = 0;
+  if (io->ev_data.buf) io->ev_data.buf[0] = 0;
+}
+
+static int gb_append(growbuf *g, const char *p, size_t n) {
+  if (g->len + n + 1 > g->cap) {
+    size_t nc = g->cap ? g->cap * 2 : 1024;
+    while (nc < g->len + n + 1) nc *= 2;
+    char *nb = realloc(g->buf, nc);
+    if (!nb) return -1;
+    g->buf = nb; g->cap = nc;
+  }
+  memcpy(g->buf + g->len, p, n);
+  g->len += n;
+  g->buf[g->len] = 0;
+  return 0;
+}
+
+/* Frame complete lines out of the read buffer, per the EventSource rules: a
+ * blank line dispatches, `event:` names the event, `data:` lines accumulate
+ * (joined by newlines), a leading `:` is a comment (keep-alive pings). */
+static void sse_drain(mcpio *io) {
+  for (;;) {
+    char *nl = io->rbuf ? memchr(io->rbuf, '\n', io->rlen) : NULL;
+    if (!nl) return;
+    size_t linelen = (size_t)(nl - io->rbuf);
+    size_t consumed = linelen + 1;
+    if (linelen && io->rbuf[linelen - 1] == '\r') linelen--;
+    char *line = io->rbuf;
+    if (linelen == 0) {
+      sse_dispatch(io);
+    } else if (line[0] != ':') {
+      char *colon = memchr(line, ':', linelen);
+      size_t flen = colon ? (size_t)(colon - line) : linelen;
+      const char *val = colon ? colon + 1 : line + linelen;
+      size_t vlen = colon ? linelen - flen - 1 : 0;
+      if (vlen && *val == ' ') { val++; vlen--; }
+      if (flen == 5 && strncmp(line, "event", 5) == 0) {
+        free(io->ev_name);
+        io->ev_name = malloc(vlen + 1);
+        if (io->ev_name) { memcpy(io->ev_name, val, vlen); io->ev_name[vlen] = 0; }
+      } else if (flen == 4 && strncmp(line, "data", 4) == 0) {
+        if (io->ev_data.len) gb_append(&io->ev_data, "\n", 1);
+        gb_append(&io->ev_data, val, vlen);
+      }
+    }
+    memmove(io->rbuf, io->rbuf + consumed, io->rlen - consumed);
+    io->rlen -= consumed;
+  }
+}
+
+static size_t sse_write(char *ptr, size_t sz, size_t nm, void *ud) {
+  mcpio *io = ud;
+  size_t n = sz * nm;
+  if (io->rcap - io->rlen < n + 1) {
+    size_t nc = io->rcap ? io->rcap * 2 : 8192;
+    while (nc - io->rlen < n + 1) nc *= 2;
+    char *nb = realloc(io->rbuf, nc);
+    if (!nb) return 0; /* aborts the transfer: the stream is then over */
+    io->rbuf = nb; io->rcap = nc;
+  }
+  memcpy(io->rbuf + io->rlen, ptr, n);
+  io->rlen += n;
+  sse_drain(io);
+  return n;
+}
+
+static void sse_pump(int wait_ms) {
+  if (!g_multi) return;
+  int running = 0;
+  curl_multi_perform(g_multi, &running);
+  if (wait_ms > 0) {
+    curl_multi_poll(g_multi, NULL, 0, wait_ms, NULL);
+    curl_multi_perform(g_multi, &running);
+  }
+  CURLMsg *m;
+  int left;
+  while ((m = curl_multi_info_read(g_multi, &left))) {
+    if (m->msg != CURLMSG_DONE) continue;
+    mcpio *io = NULL;
+    curl_easy_getinfo(m->easy_handle, CURLINFO_PRIVATE, (char **)&io);
+    if (!io) continue;
+    io->eof = 1; /* the stream is the connection: over is over */
+    io->sse_result = (long)m->data.result;
+  }
+}
+
+static void sse_close(mcpio *io) {
+  if (!io || !io->sse) return;
+  curl_multi_remove_handle(g_multi, io->sse);
+  curl_easy_cleanup(io->sse);
+  io->sse = NULL;
+  g_sse_live--;
+  if (io->sse_hdrs) { curl_slist_free_all(io->sse_hdrs); io->sse_hdrs = NULL; }
 }
 
 /* ---- request start / completion ------------------------------------------ */
@@ -676,8 +930,8 @@ static int start_call(mcpconn *c, const char *method, cJSON *params, const char 
     if (rc != 0) { c->dead = 1; *err = "write to server failed"; return -1; }
     return id;
   }
-  cJSON *resp = http_transact(c, method, id, params, err);
-  if (!resp) return -1;
+  cJSON *resp = http_transact(c, method, id, params, err, c->transport == T_SSE);
+  if (!resp) return *err ? -1 : id; /* SSE: the answer comes on the stream */
   push_pending(c->io, id, resp);
   return id;
 }
@@ -1061,6 +1315,17 @@ static int start_raw_call(lua_State *L, mcpconn *c, const char *method, cJSON *p
   return 0;
 }
 
+/* Send the legacy initialize; connect_cont(PH_INIT) collects the answer. */
+static int start_initialize(lua_State *L, mcpconn *c, const char **err) {
+  c->era = ERA_LEGACY;
+  set_str(&c->proto, MCP_PROTO_LEGACY);
+  cJSON *params = cJSON_CreateObject();
+  cJSON_AddStringToObject(params, "protocolVersion", MCP_PROTO_LEGACY);
+  cJSON_AddItemToObject(params, "capabilities", client_caps());
+  cJSON_AddItemToObject(params, "clientInfo", client_info());
+  return start_raw_call(L, c, "initialize", params, MCP_TIMEOUT, err);
+}
+
 static int connect_cont(lua_State *L, int status, lua_KContext phase) {
   (void)status;
   lua_settop(L, HANDLE_IDX);
@@ -1141,15 +1406,7 @@ static int connect_cont(lua_State *L, int status, lua_KContext phase) {
     if (pr == PROBE_FAIL) return connect_fail(L, c, err);
     if (pr == PROBE_MODERN) { c->connect_deadline = 0; lua_settop(L, 2); return 1; }
 
-    c->era = ERA_LEGACY;
-    set_str(&c->proto, MCP_PROTO_LEGACY);
-    cJSON *params = cJSON_CreateObject();
-    cJSON_AddStringToObject(params, "protocolVersion", MCP_PROTO_LEGACY);
-    cJSON_AddItemToObject(params, "capabilities", client_caps());
-    cJSON_AddItemToObject(params, "clientInfo", client_info());
-    if (start_raw_call(L, c, "initialize", params, MCP_TIMEOUT, &err) != 0) {
-      return connect_fail(L, c, err);
-    }
+    if (start_initialize(L, c, &err) != 0) return connect_fail(L, c, err);
     return connect_cont(L, 0, PH_INIT);
   }
 
@@ -1417,11 +1674,60 @@ static int connect_http(mcpconn *c, lua_State *L, int spec_idx, const char **err
   return 0;
 }
 
+/* Open the event stream and wait for its endpoint event. connect_http has
+ * already read the URL and headers; the URL is the stream's, and c->url
+ * becomes the endpoint the server names. */
+static int connect_sse(mcpconn *c, lua_State *L, int spec_idx, const char **err) {
+  if (loop_ensure(L) != 0) { *err = "could not obtain the uv loop"; return -1; }
+  if (connect_http(c, L, spec_idx, err) != 0) return -1;
+  mcpio *io = c->io;
+  io->sse_url = c->url;
+  c->url = NULL;
+  if (!g_multi) g_multi = curl_multi_init();
+  CURL *e = g_multi ? curl_easy_init() : NULL;
+  if (!e) { *err = "curl init failed"; return -1; }
+  io->sse_hdrs = curl_slist_append(NULL, "accept: text/event-stream");
+  for (struct curl_slist *u = c->user_headers; u; u = u->next)
+    io->sse_hdrs = curl_slist_append(io->sse_hdrs, u->data);
+  curl_easy_setopt(e, CURLOPT_URL, io->sse_url);
+  curl_easy_setopt(e, CURLOPT_HTTPGET, 1L);
+  curl_easy_setopt(e, CURLOPT_HTTPHEADER, io->sse_hdrs);
+  curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, sse_write);
+  curl_easy_setopt(e, CURLOPT_WRITEDATA, io);
+  curl_easy_setopt(e, CURLOPT_PRIVATE, (char *)io);
+  curl_easy_setopt(e, CURLOPT_NOSIGNAL, 1L);
+  curl_easy_setopt(e, CURLOPT_CONNECTTIMEOUT, (long)MCP_PROBE_TIMEOUT);
+  curl_easy_setopt(e, CURLOPT_FAILONERROR, 1L); /* a 4xx/5xx is no stream */
+  if (curl_multi_add_handle(g_multi, e) != CURLM_OK) {
+    curl_easy_cleanup(e);
+    *err = "curl_multi_add_handle failed";
+    return -1;
+  }
+  io->sse = e;
+  g_sse_live++;
+
+  uint64_t deadline = c->connect_deadline ? c->connect_deadline
+                                          : now_ms() + (uint64_t)MCP_PROBE_TIMEOUT * 1000;
+  while (!io->endpoint && !io->eof && !io->sse_bad && now_ms() < deadline) mcp_pump(MCP_SLICE_MS);
+  if (io->sse_bad) { *err = "the SSE server named an endpoint on another origin"; return -1; }
+  if (!io->endpoint) {
+    if (io->eof && io->sse_result)
+      *err = seterr("the SSE stream failed: %s", curl_easy_strerror((CURLcode)io->sse_result));
+    else
+      *err = io->eof ? "the SSE stream ended before it named an endpoint"
+                     : "the SSE stream named no endpoint in time";
+    return -1;
+  }
+  c->url = strdup(io->endpoint);
+  return 0;
+}
+
 /* ---- teardown ------------------------------------------------------------- */
 /* Close the child down, giving libuv a chance to reap it, then hand the io
  * struct over to the close callbacks (the last one frees it). */
 static void io_shutdown(mcpio *io) {
   if (!io) return;
+  sse_close(io);
   if (io->have_out && !uv_is_closing((uv_handle_t *)&io->cout)) {
     uv_read_stop((uv_stream_t *)&io->cout);
     uv_close((uv_handle_t *)&io->cout, on_close);
@@ -1463,7 +1769,7 @@ static int l_connect(lua_State *L) {
   luaL_checktype(L, 1, LUA_TTABLE);
   lua_getfield(L, 1, "transport");
   const char *t = luaL_optstring(L, -1, "stdio");
-  int transport = (strcmp(t, "http") == 0) ? T_HTTP : T_STDIO;
+  int transport = (strcmp(t, "http") == 0) ? T_HTTP : (strcmp(t, "sse") == 0) ? T_SSE : T_STDIO;
   lua_pop(L, 1);
 
   lua_settop(L, 1);
@@ -1485,6 +1791,7 @@ static int l_connect(lua_State *L) {
 
   const char *err = NULL;
   int rc = (transport == T_STDIO) ? connect_stdio(c, L, 1, &err)
+         : (transport == T_SSE)   ? connect_sse(c, L, 1, &err)
                                   : connect_http(c, L, 1, &err);
   if (rc != 0) {
     const char *msg = seterr("failed to start MCP transport: %s", err ? err : "unknown");
@@ -1496,6 +1803,11 @@ static int l_connect(lua_State *L) {
   }
 
   err = NULL;
+  if (transport == T_SSE) {
+    /* SSE servers predate server/discover: no probe, straight to the handshake */
+    if (start_initialize(L, c, &err) != 0) return connect_fail(L, c, err);
+    return connect_cont(L, 0, PH_INIT);
+  }
   c->era = ERA_MODERN;
   set_str(&c->proto, MODERN_VERSIONS[0]);
   if (start_raw_call(L, c, "server/discover", NULL, MCP_PROBE_TIMEOUT, &err) != 0) {
@@ -1670,7 +1982,8 @@ static int l_info(lua_State *L) {
   cJSON *o = cJSON_CreateObject();
   cJSON_AddStringToObject(o, "era", c->era == ERA_MODERN ? "modern" : "legacy");
   cJSON_AddStringToObject(o, "protocol", c->proto ? c->proto : "");
-  cJSON_AddStringToObject(o, "transport", c->transport == T_HTTP ? "http" : "stdio");
+  cJSON_AddStringToObject(o, "transport", c->transport == T_HTTP ? "http"
+                                         : c->transport == T_SSE ? "sse" : "stdio");
   if (c->server_info) {
     cJSON *si = cJSON_Parse(c->server_info);
     if (si) cJSON_AddItemToObject(o, "serverInfo", si);
@@ -1687,6 +2000,37 @@ static int l_info(lua_State *L) {
   return 1;
 }
 
+/* Whether the connection can still carry a request. False once the child has
+ * exited, its stdout or the SSE stream has closed, or an HTTP request found
+ * nobody listening. The Lua layer reads it to tell a dead server (reconnect)
+ * from a tool that merely failed (report). */
+static int l_alive(lua_State *L) {
+  mcpconn *c = check_conn(L);
+  mcpio *io = c->io;
+  int alive = !c->dead && io && !io->eof && !io->io_err && !io->proc_exited && !io->sse_bad;
+  lua_pushboolean(L, alive);
+  return 1;
+}
+
+/* Drain the notifications the server sent: an array of method names, oldest
+ * first. Pumps once without waiting, so a stdio line or SSE event that has
+ * arrived but not been read yet is counted. */
+static int l_notifications(lua_State *L) {
+  mcpconn *c = check_conn(L);
+  mcp_pump(0);
+  lua_newtable(L);
+  mcpio *io = c->io;
+  if (!io) return 1;
+  for (int i = 0; i < io->nnotes; i++) {
+    lua_pushstring(L, io->notes[i]);
+    lua_rawseti(L, -2, i + 1);
+    free(io->notes[i]);
+    io->notes[i] = NULL;
+  }
+  io->nnotes = 0;
+  return 1;
+}
+
 static int l_close(lua_State *L) {
   mcpconn *c = check_conn(L);
   conn_teardown(c);
@@ -1700,6 +2044,8 @@ static const luaL_Reg conn_methods[] = {
   {"call", l_call},
   {"begin", l_begin},
   {"info", l_info},
+  {"alive", l_alive},
+  {"notifications", l_notifications},
   {"close", l_close},
   {"__gc", l_close},
   {NULL, NULL},

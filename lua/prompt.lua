@@ -323,8 +323,9 @@ nothing cannot be mistaken for success:
 --   2. role   -- what differs between agents but not between one agent's
 --                turns: the swarm preamble, sys_override, the tool-profile note,
 --                skills. Carries a second breakpoint when present.
---   3. turn   -- what can change while a session runs: the project frame and
---                instructions, the working directory. Never inside a cached
+--   3. turn   -- what can change while a session runs: connected MCP servers'
+--                instructions, the project frame and instructions, the
+--                working directory. Never inside a cached
 --                block. The memory index sits here too but is frozen per
 --                session and project (see below), so a mid-session `remember`
 --                does not move the bytes a local prefix cache has seen.
@@ -367,6 +368,12 @@ function M.agent_system(rec)
   end
 
   -- Turn.
+  -- What the connected MCP servers say about their tools (BSWARM-75). Here and
+  -- not in the head: it changes when a server connects or goes, and the head
+  -- must not. Sorted and capped in mcphost, so it is stable while they are.
+  local mcp_note = bog.mcphost and bog.mcphost.instructions_block
+    and bog.mcphost.instructions_block(sys.cwd())
+  if mcp_note then blocks[#blocks + 1] = { type = "text", text = mcp_note } end
   local frame = M.project_frame()
   if frame then blocks[#blocks + 1] = { type = "text", text = frame } end
   local proj = M.project_instructions()

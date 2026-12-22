@@ -837,6 +837,29 @@ do
 end
 
 -- ==========================================================================
+-- mcp:tools_changed / mcp:down / mcp:up: a real MCP server changes its tools,
+-- dies mid-call and comes back (BPROJ-13; tests/mcp_reconnect.lua for depth)
+-- ==========================================================================
+do
+  reset()
+  local H = bog.mcphost
+  local names = H.add{ name = "evmock", command = "python3",
+    args = { "tests/mock_mcp.py", "--list-changed-after", "1", "--die-after", "1" } }
+  ok(names ~= nil, "the mock MCP server connects")
+  if names then
+    bog.tools.run("mcp__evmock__echo", { text = "x" })
+    for _ = 1, 5 do mcp.pump(20) end
+    H.poll()
+    ok(seen["mcp:tools_changed"], "tools/list_changed emits mcp:tools_changed")
+    bog.tools.run("mcp__evmock__echo", { text = "dies" })
+    ok(seen["mcp:down"], "a server dying mid-call emits mcp:down")
+    bog.tools.run("mcp__evmock__echo", { text = "back" })
+    ok(seen["mcp:up"], "its reconnect emits mcp:up")
+    H.drop("evmock")
+  end
+end
+
+-- ==========================================================================
 -- tool:redacted: a credential in a real bash result is cut out (BSWARM-67)
 -- ==========================================================================
 do
@@ -861,7 +884,7 @@ do
   end
   ok(#missing == 0, "every documented event is emitted by a real code path"
     .. (#missing > 0 and (" -- never saw: " .. table.concat(missing, ", ")) or ""))
-  eq(#names, 36, "the documented event list is the one this suite drove")
+  eq(#names, 39, "the documented event list is the one this suite drove")
 end
 
 -- ---- the fabric bridge (events -> src/lbus.c `bus`) ------------------------

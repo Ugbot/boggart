@@ -19,8 +19,8 @@ keeps it; a later one with the same name is listed as `shadowed`.
 | `claude` | `~/.claude.json` `mcpServers` | user scope |
 | `plugin <name>` | `<installPath>/.mcp.json` of each installed, enabled Claude plugin | named `plugin_<plugin>_<server>` |
 
-Claude's format is translated: `stdio` (`command`, `args`, `env`) and `http`
-(`url`, `headers`). `sse` is skipped with a reason. `${VAR}` and
+Claude's format is translated: `stdio` (`command`, `args`, `env`), `http`
+(`url`, `headers`) and the legacy `sse` (`url`, `headers`). `${VAR}` and
 `${VAR:-default}` expand from the environment and `${CLAUDE_PLUGIN_ROOT}` to the
 plugin's directory; an unset variable with no default skips the server and
 names the variable. Names are reduced to `[A-Za-z0-9_-]`. An `llm-station`

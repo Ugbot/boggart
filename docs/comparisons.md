@@ -148,7 +148,7 @@ Front-end snapshot (composer vs permission bar vs studio): [`peers.md` §1](./pe
 | Sessions + resume | ✅ rollout JSONL | ✅ SQLite sessions + journalled bus + `--resume` | boggart's is arguably richer |
 | Headless / CI | ✅ `codex exec` | ✅ `--headless` / oneshot | parity |
 | Project instructions file | ✅ `AGENTS.md` | ❌ (system prompt only) | easy Lua add |
-| MCP (consume + serve) | ✅ | ◐ consume ✅ (C client, stdio + Streamable HTTP), serve ❌ | boggart connects MCP servers; their tools register as ordinary tools, scoped per-agent by skill allowlists |
+| MCP (consume + serve) | ✅ | ◐ consume ✅ (C client, stdio + Streamable HTTP + legacy SSE), serve ❌ | boggart connects MCP servers; their tools register as ordinary tools, scoped per-agent by skill allowlists |
 | Model providers | OpenAI + OpenAI-compatible + ChatGPT auth | ✅ anthropic / openai / responses wires + presets | *(was "Anthropic only"; the wire adapters have since landed — no longer a gap)* |
 | Config | `config.toml` + profiles | env/flags + Lua overlay | boggart more mutable, less declarative |
 | Image / multimodal input | ✅ | ❌ (Anthropic supports it; not wired) | additive |

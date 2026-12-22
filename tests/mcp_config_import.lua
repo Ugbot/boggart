@@ -10,7 +10,7 @@
 --   expansion   ${VAR}, ${VAR:-default}, ${CLAUDE_PLUGIN_ROOT}; an unset one
 --               skips the server and names the variable
 --   sanitising  names to [A-Za-z0-9_-], control bytes dropped everywhere
---   sse         skipped with a reason
+--   sse         imported as the legacy SSE transport (BSWARM-79)
 --   exclude     mcp.exclude; import=off reads only the overlay
 --   llm-station a copy in Claude's config is skipped (boggart starts its own)
 --   secrets     a stored secret stays ${NAME} in the spec (src/lmcp.c fills
@@ -162,8 +162,9 @@ ck(nv.reason and nv.reason:find("MCPI_DEFINITELY_UNSET", 1, true), "the reason n
 
 -- ---- transports ------------------------------------------------------------------
 local old = find("old")
-eq(old.state, "skipped", "sse is skipped")
-ck(old.reason and old.reason:find("sse", 1, true), "with a reason that says sse: " .. tostring(old.reason))
+eq(old.state, "ready", "an sse server is imported, not skipped")
+eq(old.spec and old.spec.transport, "sse", "as the legacy SSE transport")
+eq(old.spec and old.spec.url, "http://127.0.0.1:1/sse", "with its url")
 eq(find("weird").state, "skipped", "an unknown transport is skipped")
 local st = find("llm-station")
 eq(st.state, "skipped", "Claude's llm-station is skipped")

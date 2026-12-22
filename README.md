@@ -366,8 +366,10 @@ disagree.
 ## MCP (Model Context Protocol)
 
 boggart can connect to MCP servers; the **client lives in C** (`src/lmcp.c`) and
-speaks both transports — **stdio** (launches the server as a subprocess) and
-**Streamable HTTP** (via libcurl). The philosophy is "MCP servers are just
+speaks three transports — **stdio** (launches the server as a subprocess),
+**Streamable HTTP** (via libcurl) and the legacy **HTTP+SSE** transport
+(`transport="sse"`: a GET event stream that names the endpoint requests are
+POSTed to, and only on the stream's own origin). The philosophy is "MCP servers are just
 tools": on connect, each server tool is registered as an ordinary tool named
 `mcp__<server>__<tool>`, so it flows through the normal tool loop with no
 special-casing. A thin Lua module (`mcphost.lua`) does the registration.
@@ -384,7 +386,17 @@ url=, headers=}, ... }`), or at runtime with the `mcp_add` tool; `mcp` lists
 connected servers. The servers and skills you already set up for Claude Code
 (`~/.claude.json`, installed plugins, `~/.claude/skills`, and a repository's
 `.mcp.json` once you approve it) are picked up too: see
-[docs/use-what-you-have.md](docs/use-what-you-have.md). v1 is tools-only (resources/prompts, OAuth, and exposing
+[docs/use-what-you-have.md](docs/use-what-you-have.md).
+
+A server that dies (its process exits, its stream closes, an HTTP server
+restarts) keeps its tools registered and reconnects on its next call; a call
+that was in flight when it died is reported, not retried, and a reconnect that
+fails waits 1, 5, then 30 s before the next attempt. A server that sends
+`notifications/tools/list_changed` is re-listed before the next model request.
+These raise the events `mcp:down`, `mcp:up` and `mcp:tools_changed`. What a
+server's `initialize` (or `server/discover`) says in `instructions` goes into
+the system prompt, after the cached head, in server-name order and capped per
+server and in total. v1 is tools-only (resources/prompts, OAuth, and exposing
 boggart *as* an MCP server are future work).
 
 ### Two protocol generations, negotiated per server
@@ -516,7 +528,7 @@ Emitting with nothing subscribed costs one comparison, so the hot events
 ```
 src/            C core: boggart.c (main), lhttp.c (curl: blocking + async multi),
                 lsys.c (os), ldb.c (SQLite), lswarm.c (bus+journal),
-                lmcp.c (MCP client: stdio + Streamable HTTP), embedded.c (generated)
+                lmcp.c (MCP client: stdio + Streamable HTTP + SSE), embedded.c (generated)
 src/vendor/     vendored Lua 5.5 + sqlite (FTS5) + cJSON + libuv + luv
                 + ltui/PDCurses + isocline
 studio/         boggart-studio, the desktop app: an SDL window whose main

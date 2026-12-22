@@ -2949,6 +2949,14 @@ function M.run_on(sess, user_text, on_text, opts)
 
     M.maybe_compact(sess, opts)
 
+    -- MCP servers that died or changed their tool list since the last request
+    -- (BPROJ-13): mark the dead down, re-list the changed, so this request
+    -- offers what the servers offer now.
+    if bog.mcphost and bog.mcphost.poll then
+      local okp, perr = pcall(bog.mcphost.poll)
+      if not okp then bog.log("mcp: poll failed: " .. tostring(perr)) end
+    end
+
     local body = {
       -- the ROUTE's model: it may differ from sess.model when this call or this
       -- agent was pointed somewhere else

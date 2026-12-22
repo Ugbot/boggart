@@ -53,7 +53,7 @@ Every C module in `src/`, why it is C, and what would be lost if it were not.
 | `ldb.c` / `lrepo.c` | SQLite store; the semantic data API behind a vtable | (1) the C library; (3) every session write | slower, and the store's integrity rules become suggestions |
 | `lswarm.c` | agent mailboxes, pub/sub, the **journal** write-through | (2) the journal is the audit record; (3) hot | a self-modifying agent could edit its own audit trail |
 | `lbus.c` | messaging fabric: pub/sub + work queues, one mutex, cross-thread safe | (1) threads and mutexes; (3) hot | no worker threads could publish |
-| `lmcp.c` | MCP client: stdio + Streamable HTTP, both protocol generations | (1) subprocess pipes and sockets | no MCP |
+| `lmcp.c` | MCP client: stdio + Streamable HTTP + legacy SSE, both protocol generations | (1) subprocess pipes and sockets | no MCP |
 | `lworker.c` | real OS worker threads, each with its own Lua state | (1) threads | cooperative concurrency only |
 | `lgit.c` | git plumbing, checkpoints confined to `refs/boggart/` | (2) the ref-prefix confinement is enforcement | an agent could write any ref, including yours |
 | `lauth.c` | credential storage and endpoint/wire resolution | (2) credentials | keys reachable from generated tool code |

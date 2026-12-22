@@ -18,9 +18,9 @@
 --             mcpServers of <installPath>/.claude-plugin/plugin.json; a plugin
 --             disabled in ~/.claude/settings.json enabledPlugins is skipped
 --
--- Claude's format is translated: stdio {command,args,env} and http {url,
--- headers}; sse is skipped with a reason (the client speaks stdio and
--- streamable HTTP). ${VAR} and ${VAR:-default} expand from the environment,
+-- Claude's format is translated: stdio {command,args,env}, http {url,
+-- headers} and the legacy sse {url, headers} (src/lmcp.c speaks all three).
+-- ${VAR} and ${VAR:-default} expand from the environment,
 -- ${CLAUDE_PLUGIN_ROOT} to the plugin's directory. A ${NAME} that the
 -- credential store holds as a secret is left for src/lmcp.c to substitute in
 -- env values and header lines, so the value never enters Lua (BMUX-224); a
@@ -231,9 +231,6 @@ function M.translate(name, raw, vars)
   local kind = raw.type
   if kind == nil then kind = raw.url and "http" or "stdio" end
   kind = tostring(kind):lower()
-  if kind == "sse" then
-    return nil, "sse transport is not supported (boggart speaks stdio and streamable HTTP)"
-  end
   if kind == "stdio" then
     local cmd, why = expand(raw.command, vars, "command")
     if not cmd or cmd == "" then return nil, why or "no command" end
@@ -258,7 +255,7 @@ function M.translate(name, raw, vars)
     end
     if raw.cwd ~= nil then return nil, "a cwd is not supported" end
     return { name = name, command = cmd, args = args, env = env }
-  elseif kind == "http" or kind == "streamable-http" or kind == "streamablehttp" then
+  elseif kind == "http" or kind == "streamable-http" or kind == "streamablehttp" or kind == "sse" then
     local url, why = expand(raw.url, vars, "url")
     if not url then return nil, why end
     if not url:match("^https?://") then return nil, "url is not http(s)" end
@@ -277,7 +274,9 @@ function M.translate(name, raw, vars)
       if hv:find("[\r\n%z]") then return nil, "a header value holds a line break" end
       headers[#headers + 1] = k .. ": " .. hv
     end
-    return { name = name, transport = "http", url = url, headers = headers }
+    -- sse is the legacy transport (GET event stream + POST endpoint); the
+    -- same url and headers, a different conversation over them
+    return { name = name, transport = kind == "sse" and "sse" or "http", url = url, headers = headers }
   end
   return nil, "unknown transport '" .. M.clean(kind, 32) .. "'"
 end
@@ -580,9 +579,9 @@ function M.describe(e)
   local spec = e.spec
   local where
   if spec then
-    if spec.transport == "http" then
+    if spec.transport == "http" or spec.transport == "sse" then
       local u = tostring(spec.url or ""):gsub("%?.*$", ""):gsub("#.*$", ""):gsub("//[^/@]*@", "//")
-      where = "http " .. M.clean(u, 120)
+      where = spec.transport .. " " .. M.clean(u, 120)
     else
       local cmd = tostring(spec.command or ""):match("([^/\\]+)$") or "?"
       where = "stdio " .. M.clean(cmd, 60)

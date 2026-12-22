@@ -395,9 +395,11 @@ do
     local res, e = conn:call("echo", '{"text":"after-death"}')
     ok(res == nil, "call after the server died returns nil, not a crash")
     ok(e ~= nil, "call after death explains the failure")
+    -- The registered tool notices the connection is gone before sending, so
+    -- it reconnects and the call goes through (BPROJ-13; tests/mcp_reconnect.lua)
     local tool = bog.tools.run("mcp__mock__echo", { text = "hi" })
-    ok(type(tool) == "string" and tool:find("Tool error", 1, true),
-      "registry call after death is a tool error (got " .. tostring(tool) .. ")")
+    eq(tool, "echo: hi", "registry call after death reconnects the server")
+    ok(bog.mcphost.conns["mock"] ~= conn, "on a new connection")
   end
 end
 
