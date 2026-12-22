@@ -66,7 +66,7 @@ function M.install(control)
       if #(req.body or '')>4*65536+4096 then return response(nil,{status=413,message='attachment sync too large'})end
       return panes.service:handle_direct(req,verb)
     end,name=='attach'and 'join this Fleet as an attached agent with no pane: {name, cwd?, pid?} -> 201 {agent_id, generation, lease}'
-      or name=='attach/sync'and 'an attached agent\'s agent-control frames in and out, and its heartbeat: {agent_id, lease, frames} -> {frames}'
+      or name=='attach/sync'and 'an attached agent\'s agent-control frames in and out, and its heartbeat: {agent_id, lease, seq?, frames} -> {frames}; a repeat of the last seq gets that answer again'
       or 'an attached agent leaves the roster: {agent_id, lease}')
   end
   -- Fleet diff, commit and push (BMUX-158, lua/fleetops.lua): run by the

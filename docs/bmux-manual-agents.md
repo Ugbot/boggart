@@ -272,8 +272,16 @@ when its pane closes, or after 10 s without a sync. `boggart config set
 bmux.join off` (or `BOGGART_BMUX_JOIN=0` in its environment) keeps a TUI out
 of Fleet. Routes on the pane socket, all with `pane` and `pane_token`:
 `/bmux/agents/attach {name, cwd?, pid?}` -> `201 {agent_id, generation,
-lease}`; `/bmux/agents/sync {agent_id, lease, frames}` -> `{frames}`;
+lease}`; `/bmux/agents/sync {agent_id, lease, seq?, frames}` -> `{frames}`;
 `/bmux/agents/detach {agent_id, lease}`.
+
+A slow server does not push an agent out of Fleet. The TUI waits up to 2 s
+for its attach answer before it draws; one that comes later still joins it.
+Each sync carries a number, `seq`. One whose answer timed out is sent again
+unchanged, and the server answers a repeat of its last `seq` with the frames
+it sent then, without taking the frames a second time, so a lost answer
+loses no prompt and doubles no result. After 10 s of timed-out syncs the
+agent stops syncing; a refusal or a closed socket stops it at once.
 
 Studio's embedded agent view runs in no pane, so it joins over the server's
 own control socket instead, with the token Studio already holds for the

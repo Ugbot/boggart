@@ -367,7 +367,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "an attached agent's agent-control frames in and out, and its heartbeat: {agent_id, lease, frames} -> {frames}",
+        "summary": "an attached agent's agent-control frames in and out, and its heartbeat: {agent_id, lease, seq?, frames} -> {frames}; a repeat of the last seq gets that answer again",
         "tags": [
           "fleet"
         ]
