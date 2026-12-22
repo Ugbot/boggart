@@ -7,7 +7,32 @@ a separate client for each peer.
 
 - Helper: `lua/zplugin.lua` (`require("zplugin")`)
 - Sample plugin: `examples/zmq-plugin/echo.lua`
-- Tests: `tests/zplugin.lua` (in-memory pair, every build)
+- Tests: `tests/zplugin.lua` (in-memory pair in every build; real
+  ROUTER/DEALER sockets in `-DBOGGART_ZMQ=ON` builds)
+
+## Hosting plugins
+
+List the endpoints to serve in kv `config.plugins.zmq`, or in the
+`BOGGART_ZMQ_PLUGINS` environment variable, which takes precedence. Separate
+entries with spaces or commas:
+
+```
+tcp://127.0.0.1:5591 ipc:///tmp/boggart-plugins.sock
+```
+
+At startup boggart binds a ROUTER on each endpoint. With nothing configured,
+nothing is bound. An endpoint that cannot be served (a build without ZMQ, an
+address in use) is logged and shown in `boggart doctor`, and the other
+endpoints are still served.
+
+When a plugin says `hello`, each declared tool joins the live tool registry as
+`plugin__<plugin>__<tool>`, with the effect class the host derived from it.
+The tools leave the registry when the plugin says `bye`, misses its heartbeats
+or is replaced by a new `hello`. A model call parks its turn until the plugin
+answers. If the turn is cancelled, the plugin is sent `cancel` for the call.
+A call that is still in flight when the plugin goes away comes back as
+`Tool error: [uncertain] ...`. `boggart doctor` lists each endpoint with the
+plugins connected to it and the number of tools they publish.
 
 ## Transport
 
@@ -97,13 +122,7 @@ says `bye` to every plugin.
 ## Permissions
 
 The plugin never decides its own admission. The host's descriptors carry the
-effect class and the approval requirement, and registering them with the
-capability layer (`lua/capability.lua`) puts each call through the same gate
-as any other tool. Plugins only receive the events they subscribed to.
-
-## Not yet built
-
-- Registering `host:descriptors()` into the live tool registry at boot. A
-  config entry would list which plugin endpoints to serve.
-- A test over real ROUTER/DEALER sockets. Builds with `-DBOGGART_ZMQ=ON` have
-  `zplugin.serve` and `zplugin.connect`, but CI does not build libzmq.
+effect class and the approval requirement. A published tool carries that
+effect, so each call goes through the same permission gate as any other tool:
+`read` and `pure` tools run in smart mode, and `write` and `unknown` tools ask
+first. Plugins only receive the events they subscribed to.

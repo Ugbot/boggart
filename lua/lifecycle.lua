@@ -742,6 +742,31 @@ function M.doctor()
     end
   end
 
+  -- ZMQ plugins: only when some endpoint is configured (opt-in, like voice).
+  local okz, zrows = pcall(function() return require("zplugin").status() end)
+  local okc, zconf = pcall(function() return require("zplugin").configured() end)
+  if okz and #zrows == 0 and okc and #zconf > 0 then
+    -- `boggart doctor` runs in its own process, which serves nothing
+    head("zmq plugins")
+    for _, ep in ipairs(zconf) do kv(ep, "configured; served by interactive sessions") end
+    local z = rawget(_G, "zmq")
+    if not (z and z.built and z.built()) then
+      warn("plugin endpoints are configured but this build has no ZMQ (-DBOGGART_ZMQ=ON)")
+    end
+  elseif okz and #zrows > 0 then
+    head("zmq plugins")
+    for _, r in ipairs(zrows) do
+      if r.up then
+        kv(r.endpoint, #r.plugins > 0
+          and (table.concat(r.plugins, ", ") .. " (" .. r.tools .. " tools)")
+          or "listening, no plugin connected")
+      else
+        kv(r.endpoint, "not served")
+        warn("plugin endpoint " .. r.endpoint .. " is not served: " .. tostring(r.why))
+      end
+    end
+  end
+
   -- voice --------------------------------------------------------------------
   -- Only worth a section when the binary was built with voice; otherwise it is
   -- an off-by-default feature nobody asked doctor about.

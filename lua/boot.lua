@@ -2113,6 +2113,18 @@ if bog.mode ~= "eval" and bog.mode ~= "embedded" and bog.mode ~= "bmux" and bog.
   -- graph/SQL/lineage tools so deep data questions are computed, not guessed.
   -- Unset, this sends nothing and logs nothing.
   bog.try(bog.gestalt.register)
+  -- Opt-in: out-of-process plugins over ZMQ (docs/zmq-plugins.md). Each
+  -- endpoint in kv config.plugins.zmq gets a ROUTER; a plugin's tools join
+  -- the registry when it says hello. Nothing configured, nothing bound.
+  bog.try(function()
+    local zp = require("zplugin")
+    local eps = zp.configured()
+    if #eps > 0 then
+      for _, r in ipairs(zp.start(eps, bog.tools)) do
+        if not r.host then bog.log("plugins: cannot serve " .. r.endpoint .. ": " .. tostring(r.why)) end
+      end
+    end
+  end)
   -- Imported APIs (/api import, lua/apiproviders.lua): each provider's tools
   -- from the generation it points at. Store reads only; nothing is fetched.
   bog.try(function() require("apiproviders").register_all() end)

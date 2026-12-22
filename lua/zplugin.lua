@@ -59,14 +59,19 @@ end
 function M.host(opts)
   assert(type(opts) == "table" and type(opts.send) == "function", "zplugin.host needs send")
   local now = opts.now or os.time
-  local h = { peers = {}, by_name = {}, calls = {} }
+  local h = { peers = {}, by_name = {}, calls = {}, watchers = {} }
   local seq = 0
 
   local function send(peer, kind, body, id) opts.send(peer, M.encode(kind, body, id)) end
   local function changed(p, state, why)
     p.state, p.why = state, why
     if opts.on_change then pcall(opts.on_change, p.name, state, why) end
+    for _, w in ipairs(h.watchers) do pcall(w, p.name, state, why) end
   end
+
+  -- More listeners for up/down, beside opts.on_change: the registry bridge
+  -- (M.expose) attaches after the host exists.
+  function h:watch(fn) h.watchers[#h.watchers + 1] = fn end
 
   -- Settle a plugin's in-flight calls when it goes away. Its work may have
   -- happened; nothing proves otherwise.
@@ -333,6 +338,205 @@ function M.connect(endpoint, spec)
   p.socket = sock
   p:start()
   return p
+end
+
+-- ---- hosting: plugin tools in the live tool registry -------------------------
+-- A plugin's tools become ordinary model tools, plugin__<plugin>__<tool>, for
+-- as long as its session is up. Each carries the effect the host derived in
+-- admit(), so the permission gate treats a plugin tool like any other: a
+-- read or pure tool runs in smart mode, a write or unknown one asks.
+
+function M.tool_name(plugin, tool) return "plugin__" .. plugin .. "__" .. tool end
+
+-- Calls in flight from scheduler actors, so a cancelled turn (its actor
+-- killed, never unwound: lua/sched.lua M.kill) asks the plugin to stop.
+local waiting = {}            -- actor id -> { [rec] = true }
+local hooked_sched
+local function track_kills()
+  local sched = (type(bog) == "table" and bog.sched) or package.loaded.sched
+  if sched and sched.on_kill and hooked_sched ~= sched then
+    hooked_sched = sched
+    sched.on_kill(function(aid)
+      local recs = waiting[aid]; waiting[aid] = nil
+      for rec in pairs(recs or {}) do
+        if not rec.done then pcall(rec.host.cancel, rec.host, rec.id) end
+      end
+    end)
+  end
+  return sched
+end
+
+-- Call a plugin tool and wait for it to settle. -> data, meta (meta.status is
+-- succeeded | failed | cancelled | uncertain, as for host:call's callback).
+-- Inside a scheduler actor the wait parks on a block record that the reply
+-- fills in, so the loop sleeps until the socket wakes it; outside one it runs
+-- as a one-shot actor (sched.drive).
+function M.await(host, plugin, tool, args)
+  local rec = { host = host, wait_kind = "plugin" }
+  local id, err = host:call(plugin, tool, args, function(data, meta)
+    rec.data, rec.meta, rec.done, rec.decision = data, meta, true, true
+  end)
+  if not id then
+    return nil, { status = "failed", error = { code = "not_available", message = tostring(err) } }
+  end
+  rec.id = id
+  if not rec.done then
+    local sched = track_kills()
+    local function park()
+      local aid = sched and sched.current and sched.current()
+      if aid ~= nil then waiting[aid] = waiting[aid] or {}; waiting[aid][rec] = true end
+      -- a coroutine closed mid-wait (a deadline, a sandbox teardown) never
+      -- comes back here; the guard asks the plugin to stop what it left
+      local _guard <close> = setmetatable({}, { __close = function()
+        if aid ~= nil and waiting[aid] then
+          waiting[aid][rec] = nil
+          if next(waiting[aid]) == nil then waiting[aid] = nil end
+        end
+        if not rec.done then pcall(host.cancel, host, id) end
+      end })
+      while not rec.done do coroutine.yield("block", rec) end
+    end
+    if coroutine.isyieldable() then park()
+    elseif sched and sched.drive then sched.drive(park)
+    else return nil, { status = "uncertain", error = { code = "no_scheduler",
+      message = "nothing can wait for the plugin's reply here" } } end
+  end
+  return rec.data, rec.meta
+end
+
+-- Tool results are text for the model: strings as they are, anything else
+-- as JSON.
+local function as_text(data)
+  if type(data) == "string" then return data end
+  local ok, s = pcall(function() return require("json").encode(data) end)
+  return ok and s or tostring(data)
+end
+
+-- Publish each connected plugin's tools into `registry` (an object with
+-- register(name, def) and a .registry table, lua/tools.lua) and take them out
+-- when the plugin goes down. -> the list of names currently published.
+function M.expose(host, registry)
+  local published = {}          -- plugin name -> { tool names }
+  local function withdraw(name)
+    for _, t in ipairs(published[name] or {}) do registry.registry[t] = nil end
+    published[name] = nil
+  end
+  local function publish(name)
+    withdraw(name)
+    local names = {}
+    for _, d in ipairs(host:descriptors(name) or {}) do
+      local tool = d.id:sub(#("plugin." .. name .. ".") + 1)
+      local tname = M.tool_name(name, tool)
+      registry.register(tname, {
+        description = "[plugin " .. name .. "] " .. d.description,
+        input_schema = d.input_schema,
+        effect = d.effect,
+        plugin = { name = name, tool = tool, version = d.version }, -- provenance
+        run = function(args)
+          local data, meta = M.await(host, name, tool, args or {})
+          if meta.status == "succeeded" then return as_text(data) end
+          local e = meta.error or {}
+          if meta.status == "uncertain" then
+            return "Tool error: [uncertain] " .. tostring(e.message or e.code)
+              .. " -- the plugin may or may not have acted; check before calling it again"
+          end
+          return "Tool error: [" .. tostring(e.code or meta.status) .. "] " .. tostring(e.message or "")
+        end,
+      })
+      names[#names + 1] = tname
+    end
+    published[name] = names
+  end
+  host:watch(function(name, state)
+    if state == "up" then publish(name) else withdraw(name) end
+  end)
+  for name in pairs(host.by_name) do publish(name) end
+  return function()
+    local all = {}
+    for _, names in pairs(published) do for _, t in ipairs(names) do all[#all + 1] = t end end
+    table.sort(all)
+    return all
+  end
+end
+
+-- ---- configured endpoints (boot) --------------------------------------------
+-- kv config.plugins.zmq (or BOGGART_ZMQ_PLUGINS) lists endpoints to serve,
+-- separated by spaces or commas: `tcp://127.0.0.1:5591 ipc:///tmp/p.sock`.
+-- Each gets a ROUTER; plugins connect to it and their tools appear on hello.
+M.CONFIG_KEY = "config.plugins.zmq"
+M.hosted = {}                 -- { endpoint, host, published, why }
+
+function M.endpoints(raw)
+  local out = {}
+  for ep in tostring(raw or ""):gmatch("[^%s,]+") do out[#out + 1] = ep end
+  return out
+end
+
+function M.configured()
+  local raw = os.getenv("BOGGART_ZMQ_PLUGINS")
+  if raw == nil or raw == "" then
+    local store = type(bog) == "table" and bog.store
+    if store and store.kv_get then
+      local ok, v = pcall(store.kv_get, M.CONFIG_KEY)
+      raw = ok and v or nil
+    end
+  end
+  return M.endpoints(raw)
+end
+
+-- Serve every configured endpoint and publish what connects into `registry`.
+-- An endpoint that cannot be served is recorded with why, and skipped: one
+-- bad entry must not cost the others. -> M.hosted
+function M.start(endpoints, registry, opts)
+  opts = opts or {}
+  for _, ep in ipairs(endpoints or M.configured()) do
+    local host, why = (opts.serve or M.serve)(ep, opts)
+    local row = { endpoint = ep, host = host, why = why }
+    if host then
+      row.published = M.expose(host, registry)
+      -- heartbeats need a clock: a plugin that dies without saying bye is
+      -- dropped and its calls settle as uncertain instead of waiting forever
+      local ok, uv = pcall(require, "uv")
+      if ok and uv and uv.new_timer and not opts.no_timer then
+        local t = uv.new_timer()
+        t:start(M.HEARTBEAT_S * 1000, M.HEARTBEAT_S * 1000, function() pcall(host.tick, host) end)
+        -- the clock alone must not keep a finished process alive
+        if uv.unref then pcall(uv.unref, t) end
+        row.timer = t
+      end
+    end
+    M.hosted[#M.hosted + 1] = row
+  end
+  return M.hosted
+end
+
+-- For doctor: one row per configured endpoint.
+function M.status()
+  local rows = {}
+  for _, r in ipairs(M.hosted) do
+    local plugins = {}
+    if r.host then
+      for name, p in pairs(r.host.by_name) do plugins[#plugins + 1] = name .. " " .. p.version end
+      table.sort(plugins)
+    end
+    rows[#rows + 1] = { endpoint = r.endpoint, up = r.host ~= nil, why = r.why,
+      plugins = plugins, tools = r.published and #r.published() or 0 }
+  end
+  return rows
+end
+
+function M.stop()
+  for _, r in ipairs(M.hosted) do
+    if r.timer then
+      local uv = require("uv")
+      pcall(uv.timer_stop, r.timer); pcall(uv.close, r.timer)
+    end
+    if r.host then
+      pcall(r.host.shutdown, r.host)
+      if r.host.socket then pcall(r.host.socket.close, r.host.socket) end
+    end
+  end
+  M.hosted = {}
 end
 
 return M

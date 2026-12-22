@@ -132,6 +132,111 @@ local p4 = connect("peer-4", dofile("examples/zmq-plugin/echo.lua"))
 host:shutdown()
 ok(p4.state == "closed", "host shutdown says bye to every plugin")
 
+-- hosting: a plugin's tools join the live registry on hello, calls from a
+-- scheduler actor park until the reply, and they leave when the plugin goes
+local sched = require("sched")
+local q, plugs = {}, {}
+local h2 = zp.host{ send = function(peer, b) q[#q + 1] = { "plugin", peer, b } end }
+local reg = { registry = {} }
+function reg.register(n, d) reg.registry[n] = d end
+local published = zp.expose(h2, reg)
+local function pump()
+  while #q > 0 do
+    local m = table.remove(q, 1)
+    if m[1] == "plugin" then plugs[m[2]]:receive(m[3]) else h2:receive(m[2], m[3]) end
+  end
+end
+local s3 = dofile("examples/zmq-plugin/echo.lua")
+plugs.x = zp.plugin(s3, { send = function(b) q[#q + 1] = { "host", "x", b } end })
+plugs.x:start(); pump()
+local etool = reg.registry["plugin__echo__echo"]
+ok(etool and etool.effect == "read" and etool.plugin.name == "echo", "a plugin's tools are registered on hello")
+ok(reg.registry["plugin__echo__note"].effect == "write", "a registered tool keeps the host's effect class")
+ok(#published() == 3, "every declared tool is published")
+
+local out
+sched.add("zp-call", coroutine.create(function() out = etool.run({ text = "via registry" }) end))
+sched.step(false)
+ok(out == nil and sched.alive("zp-call"), "the calling actor parks while the plugin works")
+pump(); sched.step(false)
+ok(out == "via registry" and not sched.alive("zp-call"), "the reply wakes the actor with the result")
+
+out = nil
+sched.add("zp-num", coroutine.create(function() out = reg.registry["plugin__echo__count"].run({ n = 2 }) end))
+sched.step(false); pump(); sched.step(false)
+ok(out == "2", "a non-string result reaches the model as text")
+
+-- a cancelled turn kills its actor; the plugin is asked to stop the call
+sched.add("zp-kill", coroutine.create(function() out = etool.run({ text = "never" }) end))
+sched.step(false)
+local inflight_id = next(h2.calls)
+ok(sched.kill("zp-kill"), "turn actor killed mid-call")
+local cancelled = false
+for _, m in ipairs(q) do
+  local e = zp.decode(m[3])
+  if e.type == "cancel" and e.id == inflight_id then cancelled = true end
+end
+ok(cancelled, "killing the actor sends the plugin a cancel for its call")
+pump()
+
+-- the plugin going away mid-call: uncertain, and its tools leave the registry
+out = nil
+sched.add("zp-lost", coroutine.create(function() out = etool.run({ text = "lost" }) end))
+sched.step(false)
+plugs.x:receive(zp.encode("bye", {}))      -- the plugin side closes ...
+q = {}
+h2:receive("x", zp.encode("bye", {}))      -- ... and says so before answering
+sched.step(false)
+ok(out and out:match("^Tool error: %[uncertain%]"), "a call orphaned by the plugin leaving is uncertain")
+ok(reg.registry["plugin__echo__echo"] == nil and #published() == 0, "a plugin's tools leave with it")
+
+-- configured endpoints: each served on its own; one bad entry costs nothing else
+local eps = zp.endpoints(" tcp://127.0.0.1:5591, ipc:///tmp/x  ")
+ok(#eps == 2 and eps[2] == "ipc:///tmp/x", "endpoint lists split on spaces and commas")
+local reg2 = { registry = {} }
+function reg2.register(n, d) reg2.registry[n] = d end
+local fake
+zp.start({ "tcp://good", "bad://x" }, reg2, { no_timer = true, serve = function(ep)
+  if ep == "bad://x" then return nil, "unsupported transport" end
+  fake = zp.host{ send = function(_, b) fake.last = zp.decode(b) end }
+  return fake
+end })
+local rows = zp.status()
+ok(#rows == 2 and rows[1].up and not rows[2].up and rows[2].why == "unsupported transport",
+  "status reports each endpoint, served or not")
+fake:receive("p", zp.encode("hello", { proto = zp.PROTO, name = "tiny", version = "2",
+  tools = { { name = "t", effect = "pure" } } }))
+ok(reg2.registry["plugin__tiny__t"] and zp.status()[1].tools == 1 and zp.status()[1].plugins[1] == "tiny 2",
+  "a plugin connecting to a configured endpoint publishes its tools")
+zp.stop()
+ok(#zp.status() == 0 and fake.last.type == "bye", "stop says bye and forgets the endpoints")
+
+-- real ROUTER/DEALER sockets, when this build has libzmq
+if zmq.built and zmq.built() then
+  local uv = require("uv")
+  local reg3 = { registry = {} }
+  function reg3.register(n, d) reg3.registry[n] = d end
+  local rows3 = zp.start({ "tcp://127.0.0.1:*" }, reg3, { no_timer = true })
+  local served = rows3[1].host
+  ok(served ~= nil, "serve binds a ROUTER")
+  local plugin = zp.connect(served.socket:endpoint(), dofile("examples/zmq-plugin/echo.lua"))
+  ok(plugin ~= nil, "connect opens a DEALER")
+  local deadline = uv.hrtime() + 5e9
+  while plugin.state ~= "up" and uv.hrtime() < deadline do uv.run("nowait") end
+  ok(plugin.state == "up" and reg3.registry["plugin__echo__echo"], "the handshake runs over the sockets")
+  local got3
+  sched.add("zp-sock", coroutine.create(function() got3 = reg3.registry["plugin__echo__echo"].run({ text = "over zmq" }) end))
+  local d2 = uv.hrtime() + 5e9
+  while sched.alive("zp-sock") and uv.hrtime() < d2 do sched.step(false) end
+  ok(got3 == "over zmq", "a registry call round-trips over real sockets")
+  plugin:stop()
+  local d3 = uv.hrtime() + 5e9
+  while reg3.registry["plugin__echo__echo"] and uv.hrtime() < d3 do uv.run("nowait") end
+  ok(reg3.registry["plugin__echo__echo"] == nil, "a plugin's bye over the socket withdraws its tools")
+  plugin.socket:close()
+  zp.stop()
+end
+
 -- the socket wrappers answer plainly when this build has no libzmq
 if not (zmq.built and zmq.built()) then
   local h, why = zp.serve("tcp://127.0.0.1:0")
