@@ -14,6 +14,13 @@ echo "task" | boggart --headless --output-format stream-json
 `--output-format` (or `BOGGART_OUTPUT_FORMAT`; the flag wins) is `text` (the
 default, for people), `json` or `stream-json`. Anything else exits 2.
 
+A structured run has a wall-clock deadline: `--deadline S` (or
+`BOGGART_DEADLINE`; the flag wins), 3600 seconds by default, `0` (or `none`)
+for none. A caller waiting on the result is never parked behind a model that
+stops answering: past the deadline the turn and every agent it started are
+stopped, and the result has `ok` false, `verdict` `error`, `error` "timed out
+after Ns" and exit code 1. A value that is not a number of seconds exits 2.
+
 `json` prints one line, the result object:
 
 | field | meaning |

@@ -55,6 +55,25 @@ function M.check_format(flag, getenv)
   return nil, string.format("--output-format: %q is not a format (%s)", tostring(raw), M.FORMAT_LIST)
 end
 
+-- The wall clock for a structured run (BTEAM-65). A program that drives
+-- boggart as a sub-agent waits on it; a model that never answers must not
+-- park that caller for ever, so there is a default and it takes an explicit
+-- 0 (or none/off) to wait without one. A flag beats BOGGART_DEADLINE.
+-- -> seconds (0 = none) | nil, err
+M.DEFAULT_DEADLINE_S = 3600
+function M.check_deadline(flag, getenv)
+  local raw = flag
+  if raw == nil or raw == "" then raw = getenv and getenv("BOGGART_DEADLINE") or nil end
+  if raw == nil or raw == "" then return M.DEFAULT_DEADLINE_S end
+  local w = tostring(raw):lower()
+  if w == "none" or w == "off" then return 0 end
+  local n = tonumber(raw)
+  if not n or n < 0 or n ~= n or n == math.huge then
+    return nil, string.format("--deadline: %q is not a number of seconds (0 = none)", tostring(raw))
+  end
+  return n
+end
+
 -- A list for JSON: an empty one must still encode as [] (json.array).
 local function arr(t)
   if #t == 0 then return require("json").array end
@@ -374,8 +393,9 @@ function M.write_line(out, obj)
   out:flush()
 end
 
--- The -p / --headless driver for json and stream-json. -> exit code
-function M.headless_main(fmt, text)
+-- The -p / --headless driver for json and stream-json. deadline_s bounds the
+-- turn (check_deadline; 0 = none). -> exit code
+function M.headless_main(fmt, text, deadline_s)
   return M.with_protocol_stdout(function(out)
     local c = M.collector({ on_line = function(obj)
       if fmt == "stream-json" then M.write_line(out, obj) end
@@ -385,7 +405,7 @@ function M.headless_main(fmt, text)
       res = c.finish({ ok = false, error = "no prompt (pass -p <text>, or the task on stdin with --headless)",
                        cwd = (sys.cwd and sys.cwd()) or os.getenv("PWD"), exit_code = 2 })
     else
-      local okr, r = pcall(M.run, bog.active_session(), text, c, {})
+      local okr, r = pcall(M.run, bog.active_session(), text, c, { deadline_s = deadline_s })
       res = okr and r or c.finish({ ok = false, error = tostring(r),
                                     cwd = (sys.cwd and sys.cwd()) or os.getenv("PWD"), exit_code = 1 })
     end

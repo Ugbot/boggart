@@ -516,6 +516,59 @@ do -- the working directory's name is data, not shell: a $( in it runs nothing,
   sc.stop()
 end
 
+-- ---- a structured run has a wall-clock deadline (BTEAM-65) -------------------------
+-- A model that never answers must not park the program waiting on the result:
+-- --deadline (or BOGGART_DEADLINE) bounds the turn, and with neither the run
+-- still has a default.
+do
+  local TE = require("turnevents")
+  local none = function() return nil end
+  ck((TE.check_deadline(nil, none) or 0) > 0, "deadline: a default when neither flag nor env says")
+  eq(TE.check_deadline(nil, function(k) return k == "BOGGART_DEADLINE" and "7" or nil end), 7,
+     "deadline: BOGGART_DEADLINE")
+  eq(TE.check_deadline("5", function() return "7" end), 5, "deadline: the flag beats BOGGART_DEADLINE")
+  eq(TE.check_deadline("0", none), 0, "deadline: 0 is none")
+  eq(TE.check_deadline("none", none), 0, "deadline: none is none")
+  eq(TE.check_deadline("soon", none), nil, "deadline: a word is not seconds")
+  eq(TE.check_deadline("-1", none), nil, "deadline: negative is refused")
+
+  local sc = scenario({ { hang = true } })
+  local t0 = os.time()
+  local out, code, err = structured(sc, "", "-p hi --output-format json --deadline 2")
+  local took = os.time() - t0
+  eq(code, 1, "deadline: a hung model exits 1 [" .. oneline(err) .. "]")
+  ck(took < 30, "deadline: the run stopped near its deadline (" .. took .. "s)")
+  local ls = lines_of(out)
+  eq(#ls, 1, "deadline: still one result line [" .. oneline(out) .. "]")
+  local okj, r = pcall(json.decode, ls[1] or "")
+  r = okj and type(r) == "table" and r or {}
+  eq(r.ok, false, "deadline: ok is false")
+  eq(r.verdict, "error", "deadline: verdict error")
+  ck(tostring(r.error):find("timed out after 2s", 1, true) ~= nil,
+     "deadline: error says it timed out (" .. tostring(r.error) .. ")")
+  sc.stop()
+
+  sc = scenario({ { hang = true } })
+  t0 = os.time()
+  out, code = structured(sc, "BOGGART_DEADLINE=2", "--headless --output-format stream-json", "work")
+  eq(code, 1, "deadline: BOGGART_DEADLINE bounds a stream-json run")
+  ck(os.time() - t0 < 30, "deadline: stream-json stopped near its deadline")
+  ls = lines_of(out)
+  local okl, last = pcall(json.decode, ls[#ls] or "")
+  ck(okl and type(last) == "table" and last.type == "result" and last.ok == false,
+     "deadline: stream-json still ends with a result line [" .. oneline(out) .. "]")
+  sc.stop()
+
+  sc = scenario({ { text = "hello" } })
+  out, code, err = structured(sc, "", "-p hi --output-format json --deadline soon")
+  eq(code, 2, "deadline: a bad value exits 2")
+  ck(err:find("deadline", 1, true) ~= nil, "deadline: and says why on stderr")
+  local okb, rb = pcall(json.decode, lines_of(out)[1] or "")
+  ck(okb and type(rb) == "table" and rb.type == "result" and rb.exit_code == 2,
+     "deadline: a json caller still gets a result object [" .. oneline(out) .. "]")
+  sc.stop()
+end
+
 -- ---- -p --resume continues a saved session across processes (BPROJ-20) -----------
 -- A time-limited runner splits a job over several unattended runs; each must
 -- see the conversation so far, and a bad id must fail rather than start over.

@@ -157,8 +157,8 @@ static const struct { const char *name; const char *arity; } CORE_FLAGS[] = {
   { "--max-output", "value" }, { "--memory", "value" }, { "--port", "value" },
   { "--host", "value" }, { "--token", "value" }, { "--socket", "value" },
   { "--bmux-session", "value" }, { "--output-format", "value" }, { "--tui", "none" },
-  { "--role", "value" }, { "--sandbox", "value" }, { "--sandbox-network", "value" },
-  { "--safe", "none" }, { "--plain", "none" }, { "--no-color", "none" },
+  { "--role", "value" }, { "--deadline", "value" }, { "--sandbox", "value" },
+  { "--sandbox-network", "value" }, { "--safe", "none" }, { "--plain", "none" }, { "--no-color", "none" },
   { "--background", "none" }, { "--help", "none" }, { "-h", "none" }, { NULL, NULL }
 };
 
@@ -362,6 +362,12 @@ static void configure(lua_State *L, int argc, char **argv) {
        * the word on; lua/turnevents.lua decides whether it is one. */
       lua_pushstring(L, argv[++i]);
       lua_setfield(L, -2, "output_format");
+    } else if (strcmp(a, "--deadline") == 0 && i + 1 < argc) {
+      /* Wall-clock bound on a -p / --headless json or stream-json run
+       * (BTEAM-65): a raw word on boggart.deadline; lua/turnevents.lua says
+       * whether it is a number of seconds. */
+      lua_pushstring(L, argv[++i]);
+      lua_setfield(L, -2, "deadline");
     } else if (strcmp(a, "--role") == 0 && i + 1 < argc) {
       /* Run the session as a role bundle (BTEAM-69): a raw word on
        * boggart.role; lua/roles.lua says whether there is one. */
@@ -550,6 +556,8 @@ static void print_core_help(void) {
         "      --output-format <f>    -p/--headless output: text (default) | json (one\n"
         "                             result object) | stream-json (NDJSON events);\n"
         "                             stdout carries only that, the rest goes to stderr\n"
+        "      --deadline <s>         wall clock for a json/stream-json run, in seconds\n"
+        "                             (default 3600; 0 = none; BOGGART_DEADLINE)\n"
         "      --model <id>           model for this run\n"
         "      --effort <level>       reasoning effort: minimal|low|medium|high|xhigh|max\n"
         "      --context-window <n>   context window in tokens (compaction, reply room)\n"

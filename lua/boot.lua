@@ -1880,6 +1880,18 @@ if bog.mode == "headless" or bog.mode == "oneshot" then
   end
   output_format = fmt
 end
+-- The structured run's wall clock (BTEAM-65), checked with the format so a
+-- bad value is a usage error before any request.
+local headless_deadline
+if (bog.mode == "headless" or bog.mode == "oneshot") and output_format ~= "text" then
+  local d, derr = require("turnevents").check_deadline(boggart.deadline, os.getenv)
+  if not d then
+    io.stderr:write("boggart: ", derr, "\n")
+    require("turnevents").early_failure(output_format, derr, 2)
+    return 2
+  end
+  headless_deadline = d
+end
 local ok, err = bog.try(wire)
 if not ok then
   io.stderr:write("boggart: failed to load harness:\n", err, "\n")
@@ -2669,7 +2681,7 @@ elseif (bog.mode == "headless" or bog.mode == "oneshot") and output_format ~= "t
   end
   local text = boggart.prompt
   if bog.mode == "headless" then text = (io.read("*a") or ""):gsub("%s+$", "") end
-  local rc = require("turnevents").headless_main(output_format, text)
+  local rc = require("turnevents").headless_main(output_format, text, headless_deadline)
   require("sessionend").finish(require("sessionend").current_id(), "headless")
   return rc
 
