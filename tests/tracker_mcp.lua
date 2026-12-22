@@ -1,5 +1,5 @@
--- tracker_mcp.lua -- the `mcp` tracker backend (BPROJ-16), against
--- tests/mock_tracker_mcp.py.
+-- tracker_mcp.lua -- the `mcp` tracker backend (BPROJ-16) and the tracker
+-- views over its rows (BPROJ-17), against tests/mock_tracker_mcp.py.
 --
 --   backend   /tracker backend mcp <server>: the tool's calls become the
 --             server's tracker_<noun> calls; per-call backend= still works
@@ -31,6 +31,7 @@ bog.store.open()
 
 local tc = require("tracker_core")
 local tv = require("tracker_view")
+local src = require("tracker_source")
 local H = bog.mcphost or require("mcphost")
 tc.register()
 
@@ -97,6 +98,8 @@ ok(down:find("^Error:") and down:find("is down", 1, true), "a server that is not
 has(down, "ghost", "and it names the server")
 eq(native_counts(), before, "the write did not fall back to the native store")
 eq(#trace(), n0, "and no other server got it")
+local vdown = tv.command("", 100)
+has(vdown, "tracker:", "the views say so too")
 tc.set_backend("mcp", "trk")
 
 -- ---- the approval gate -------------------------------------------------------------------
@@ -133,7 +136,91 @@ ok(tostring(out):find("permission", 1, true) ~= nil, "a denying headless policy 
 eq(#trace(), n0, "and the server never sees it")
 pst.mode = saved_mode
 
+-- ---- the table parser ---------------------------------------------------------------------
+do
+  local rows, total = src.parse_table(table.concat({
+    "**T**", "",
+    "| key | title | description |",
+    "| --- | --- | --- |",
+    "| A-1 | one \\| two | first line",
+    "second line |",
+    "| A-2 | plain | |",
+    "", "*Rows 1-2 of 9*" }, "\n"))
+  eq(#rows, 2, "two rows, one of them over two lines")
+  eq(rows[1].title, "one | two", "an escaped bar is a bar in the cell")
+  eq(rows[1].description, "first line\nsecond line", "a newline in a cell is kept")
+  eq(rows[2].key, "A-2", "the row after a multi-line one parses")
+  eq(rows[2].description, "", "an empty cell is empty")
+  eq(total, 9, "the paging footer gives the total")
+end
+
+-- ---- the views over the server's rows -------------------------------------------------
+src.refresh()
+local projects = tv.command("", 100)
+has(projects, "MOCK", "/tracker lists the server's projects")
+has(projects, "SIDE", "all of them")
+ok(not projects:find("NAT", 1, true), "and not the native store's")
+local pm = tv.projects_model()
+eq(pm.projects[1].key, "MOCK", "projects in key order")
+eq(pm.projects[1].open, 4, "open counts from the rollup")
+eq(pm.projects[1].done, 1, "done counts from the rollup")
+
+local nxt = tv.next_model("MOCK")
+local section = {}
+for _, s in ipairs(nxt.sections) do for _, r in ipairs(s.rows) do section[r.key] = s.title; section[r.key .. "note"] = r.note end end
+eq(section["MOCK-2"], "In progress", "in progress")
+eq(section["MOCK-3"], "Blocked", "a ticket waiting on an unfinished one is blocked")
+eq(section["MOCK-3note"], "waits on MOCK-2", "and says on what")
+eq(section["MOCK-1"], "Waiting on subtasks", "an epic with open children waits on them")
+eq(section["MOCK-5"], "Ready", "the rest is ready")
+eq(nxt.next, "MOCK-6", "the next key from the project list")
+has(tv.command("MOCK", 100), "MOCK-3", "/tracker MOCK renders")
+
+local tree = tv.tree_model("MOCK")
+local order, depth = {}, {}
+for _, r in ipairs(tree.rows) do order[#order + 1] = r.key; depth[r.key] = r.depth end
+eq(table.concat(order, " "), "MOCK-1 MOCK-2 MOCK-4 MOCK-3 MOCK-5", "the tree nests children under parents")
+eq(depth["MOCK-4"], 2, "a grandchild is two deep")
+has(tv.command("MOCK tree", 100), "MOCK-4", "/tracker MOCK tree renders")
+has(tv.command("MOCK done", 100), "MOCK-4", "/tracker MOCK done lists the finished ticket")
+
+local board = tv.board_model("MOCK")
+local col = {}
+for _, c in ipairs(board.columns) do for _, r in ipairs(c.rows) do col[r.key] = c.status end end
+eq(col["MOCK-4"], "done", "the board puts tickets in their status column")
+
+local card = tv.card_model("MOCK-2")
+eq(card.criteria_pass, 1, "the card counts passing criteria")
+eq(#card.criteria, 2, "from tracker_criteria")
+eq(card.children[1] and card.children[1].key, "MOCK-4", "and lists the children")
+eq(card.blocks[1] and card.blocks[1].key, "MOCK-3", "and what it blocks")
+eq(card.tags[1], "alpha", "and its tags")
+local epic = tv.command("MOCK-1", 100)
+has(epic, "Epic | with a bar", "a card title keeps its bar")
+has(epic, "Second line of it.", "and its description keeps the second line")
+ok(tv.has_task("MOCK-2") and not tv.has_task("MOCK-99"), "has_task asks the remote rows")
+ok(tv.has_project("SIDE") and not tv.has_project("NAT"), "has_project too")
+
+-- the cache: a repaint does not go back to the server; refresh does
+n0 = #trace()
+tv.projects_model(); tv.next_model("MOCK")
+eq(#trace(), n0, "views within the TTL are served from the cache")
+has(tv.command("refresh"), "refreshed", "/tracker refresh")
+tv.projects_model()
+ok(#trace() > n0, "and the next view reads the server again")
+
+-- paging past the per-call cap
+src.refresh()
+local saved_page = src.PAGE
+src.PAGE = 2
+local all = src.tasks("MOCK")
+src.PAGE = saved_page
+eq(#all, 5, "tasks page through the server's limit")
+
+-- ---- native views are untouched ---------------------------------------------------------
 tc.set_backend("native")
+has(tv.command("", 100), "NAT", "back on native, /tracker shows the native store")
+ok(not tv.command("", 100):find("MOCK", 1, true), "and not the server's")
 eq(tc.mcp_server(), "trk", "the server name survives switching away")
 
 H.drop("trk")

@@ -22,6 +22,9 @@ local TrackerView = View:extend()
 
 M.LAST_PROJECT_KEY = "studio.tracker.project"
 local REFRESH_S = 2.0
+-- A remote tracker (the mcp backend) is another process: re-read it rarely
+-- on its own, and at once when asked (r, or the refresh button).
+local REMOTE_REFRESH_S = 30.0
 
 local function kv_get(k) return bog and bog.store and bog.store.kv_get and bog.store.kv_get(k) end
 local function kv_set(k, v) if bog and bog.store and bog.store.kv_set then pcall(bog.store.kv_set, k, v) end end
@@ -73,11 +76,21 @@ end
 function TrackerView:refresh(force)
   local now = system.get_time()
   if not force and now < self.next_refresh then return end
-  self.next_refresh = now + REFRESH_S
-  local ok = pcall(tc.ensure_schema)
-  if not ok then self.error = "tracker store unavailable"; return end
-  self.projects = tv.projects_model().projects
-  if not self.project or not tc.project_row(self.project) then
+  local remote = tv.remote() ~= nil
+  self.remote = remote
+  self.next_refresh = now + (remote and REMOTE_REFRESH_S or REFRESH_S)
+  if force and remote then tv.refresh() end
+  if not remote then
+    local ok = pcall(tc.ensure_schema)
+    if not ok then self.error = "tracker store unavailable"; return end
+  end
+  local pm, perr = tv.projects_model()
+  if not pm then self.error = "tracker: " .. tostring(perr); return end
+  self.error = nil
+  self.projects = pm.projects
+  local known = false
+  for _, p in ipairs(self.projects) do if p.key == self.project then known = true end end
+  if not self.project or not known then
     self.project = self.projects[1] and self.projects[1].key or nil
   end
   if not self.project then self.model, self.board, self.order = nil, nil, {}; return end
@@ -93,7 +106,7 @@ function TrackerView:refresh(force)
   self.order = order
   local still = false
   for _, k in ipairs(order) do if k == self.selected then still = true end end
-  if not still and not (self.selected and tc.task_row(self.selected)) then self.selected = order[1] end
+  if not still and not (self.selected and tv.has_task(self.selected)) then self.selected = order[1] end
   self.card = self.selected and tv.card_model(self.selected) or nil
 end
 
@@ -131,7 +144,7 @@ function TrackerView:pick_project()
   local projects = self.projects or {}
   core.command_view:enter("Tracker project", function(text, item)
     local key = item and item.key or (text or ""):upper():match("^(%S+)")
-    if key and tc.project_row(key) then self:set_project(key) end
+    if key and tv.has_project(key) then self:set_project(key) end
   end, function(text)
     local out, needle = {}, (text or ""):lower()
     for _, p in ipairs(projects) do
@@ -210,9 +223,19 @@ function TrackerView:draw_toolbar(x, y, w)
     local counts = string.format("open %d · done %d · next %s", self.model.open, self.model.done, self.model.next)
     common.draw_text(font, style.dim, counts, "right", x, y, w, lh + style.padding.y)
   end
-  if tc.backend() ~= "native" then
-    common.draw_text(font, style.warn or style.dim, "backend: " .. tc.backend_label() .. " (this view shows the native store)",
+  if tc.backend() == "station" then
+    common.draw_text(font, style.warn or style.dim, "backend: station (this view shows the native store)",
       "left", cx + pad, y, w - (cx - x) - 200, lh + style.padding.y)
+  elseif self.remote then
+    -- another server's tickets: say whose, say it is read-only here (changes
+    -- go through the tracker tool, which asks), and offer the re-read
+    local rl = "Refresh"
+    local rw = font:get_width(rl) + pad * 2
+    renderer.draw_rect(cx + pad, y, rw, lh + style.padding.y, style.background2)
+    common.draw_text(font, style.text, rl, "center", cx + pad, y, rw, lh + style.padding.y)
+    hit(self, cx + pad, y, rw, lh + style.padding.y, function() self:refresh(true); core.redraw = true end)
+    common.draw_text(font, style.dim, tc.backend_label() .. " (read-only view)",
+      "left", cx + pad * 2 + rw, y, w - (cx - x) - rw - 200, lh + style.padding.y)
   end
   return lh + style.padding.y * 2
 end

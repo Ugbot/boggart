@@ -111,6 +111,14 @@ toggles the board, `p` picks a project, `r` refreshes; everything is clickable,
 including the keys under *Waits on* and *Blocks*. `ninja ui-tracker` renders it
 to screenshots.
 
+Under the `mcp` backend these screens, in the terminal and the studio, draw
+the server's tickets (lua/tracker_source.lua): the rows come from its
+`tracker_query` tables (tasks, deps, rollup), its project list and its
+criteria lines, and are cached for 15 seconds. `/tracker refresh` (or `r`, or
+the tab's Refresh button) re-reads at once. The views only read; changes go
+through the `tracker` tool, which asks first. Tickets carry no close time
+there, so *done* lists the newest keys first.
+
 ## Importing from ai-grind
 
 ```
@@ -225,5 +233,6 @@ jobs:
   import (each is its own store; the committed file is how a repository shares
   one).
 - The file-claim collaboration layer from ai-grind.
-- The studio tab always shows the native store; with the station or mcp
-  backend it says so rather than drawing theirs.
+- The studio tab shows the native store under the station backend, and says
+  so rather than drawing station's. (Under the mcp backend it draws the
+  server's tickets, read-only, with a Refresh button.)

@@ -17,6 +17,8 @@
 --   /tracker BRAIN done   what's finished
 --   /tracker BRAIN tree   the hierarchy
 --   /tracker BRAIN-35     one ticket, as a sectioned card
+-- With the mcp backend the same screens draw another server's tickets,
+-- read-only (lua/tracker_source.lua); changes go through the `tracker` tool.
 local tc = require("tracker_core")
 local M = {}
 
@@ -25,6 +27,33 @@ M.LABEL = { open = "open", in_progress = "in progress", blocked = "blocked", in_
             done = "done", cancelled = "cancelled" }
 
 local function q(sql, p) return bog.db:query(sql, p or {}) or {} end
+
+-- Where the rows come from. The native store is read with SQL below; with the
+-- `mcp` backend the tickets live in another server, and lua/tracker_source.lua
+-- builds the same models from what that server prints. The renderers and the
+-- studio tab cannot tell the two apart, which is the point.
+function M.remote()
+  if tc.backend() == "mcp" then return require("tracker_source") end
+  return nil
+end
+
+-- Whether a project / ticket exists in the store the views read.
+function M.has_project(key)
+  local src = M.remote()
+  if src then return src.has_project(key) end
+  return tc.project_row(key) ~= nil
+end
+function M.has_task(key)
+  local src = M.remote()
+  if src then return src.has_task(key) end
+  return tc.task_row(key) ~= nil
+end
+
+-- Drop whatever a remote source has cached, so the next model is fresh.
+function M.refresh()
+  local src = M.remote()
+  if src then src.refresh() end
+end
 
 -- ---- width-aware wrapping -----------------------------------------------------
 local function dw(s) return (sys and sys.width and sys.width(s)) or #s end
@@ -64,6 +93,8 @@ local function row(t, note)
 end
 
 function M.projects_model()
+  local src = M.remote()
+  if src then return src.projects_model() end
   tc.ensure_schema()
   local out = {}
   for _, p in ipairs(q([[SELECT p.key, p.name, p.next_seq,
@@ -77,6 +108,8 @@ end
 
 -- "What's next": the resolver's view, grouped by what you would do about it.
 function M.next_model(project)
+  local src = M.remote()
+  if src then return src.next_model(project) end
   tc.ensure_schema()
   local p = tc.project_row(project)
   if not p then return nil, "no such project '" .. tostring(project) .. "'" end
@@ -125,6 +158,8 @@ function M.next_model(project)
 end
 
 function M.done_model(project, limit)
+  local src = M.remote()
+  if src then return src.done_model(project, limit) end
   tc.ensure_schema()
   local p = tc.project_row(project)
   if not p then return nil, "no such project '" .. tostring(project) .. "'" end
@@ -137,6 +172,8 @@ function M.done_model(project, limit)
 end
 
 function M.tree_model(project)
+  local src = M.remote()
+  if src then return src.tree_model(project) end
   tc.ensure_schema()
   local p = tc.project_row(project)
   if not p then return nil, "no such project '" .. tostring(project) .. "'" end
@@ -157,6 +194,8 @@ function M.tree_model(project)
 end
 
 function M.card_model(key)
+  local src = M.remote()
+  if src then return src.card_model(key) end
   tc.ensure_schema()
   local t = tc.task_row(key)
   if not t then return nil, "no such ticket '" .. tostring(key) .. "'" end
@@ -195,6 +234,8 @@ end
 
 -- Board: one column per status, in workflow order.
 function M.board_model(project)
+  local src = M.remote()
+  if src then return src.board_model(project) end
   tc.ensure_schema()
   local p = tc.project_row(project)
   if not p then return nil, "no such project '" .. tostring(project) .. "'" end
@@ -428,23 +469,30 @@ function M.command(args, width)
     if b == "" then return "tracker backend: " .. tc.backend_label() end
     local which, server = b:match("^(%S+)%s*(%S*)")
     local v, e = tc.set_backend(which, server ~= "" and server or nil)
+    M.refresh()
     return v and ("tracker backend = " .. tc.backend_label()) or ("tracker: " .. e)
+  elseif a == "refresh" then
+    M.refresh()
+    return "tracker: refreshed"
   elseif a == "import" then
     return tc.native{ noun = "import", path = b ~= "" and b or nil }
   elseif a == "help" then
     return "/tracker                 projects\n/tracker <PROJECT>       what's next\n"
       .. "/tracker <PROJECT> done  finished tickets\n/tracker <PROJECT> tree  the hierarchy\n"
       .. "/tracker <KEY-123>       one ticket (add `full` for the whole description)\n"
-      .. "/tracker backend native|station|mcp <server>\n/tracker import [path]"
+      .. "/tracker backend native|station|mcp <server>\n/tracker refresh          re-read a remote tracker now\n/tracker import [path]"
   end
   -- The station backend holds its own store; its tool's own rendering is the
   -- honest view of it (these models read the native store).
-  if tc.backend() == "station" or tc.backend() == "mcp" then
+  if tc.backend() == "station" then
     if a == "" then return tc.call{ noun = "project", action = "list" } end
     if a:match("%-%d+$") then return tc.call{ noun = "task", action = "get", key = a } end
     return tc.call{ noun = "query", view = (b == "tree" and "tree" or "tasks"), project = a }
   end
-  if a == "" then return M.render_projects(M.projects_model(), width) end
+  if a == "" then
+    local m, e = M.projects_model()
+    return m and M.render_projects(m, width) or ("tracker: " .. tostring(e))
+  end
   local up = a:upper()
   if up:match("^[A-Z][A-Z0-9]*%-%d+$") then
     local c, e = M.card_model(up)
