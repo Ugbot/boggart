@@ -19,6 +19,12 @@
 local uv=require 'uv'
 local M={}
 M.SYNC_MS=300
+-- how long a sync whose answers keep timing out is retried; past the
+-- server's own ATTACH_TTL (lua/manualfleet.lua) it has dropped the row anyway
+M.RETRY_SECS=10
+-- an attach answer is waited for this long (an agent does not block on it:
+-- see connect_wait's late); a sync's is short, as it is retried
+M.ATTACH_MS=15000
 
 -- enabled() -> whether this process may join; the user's choice, then the env
 function M.enabled()
@@ -44,16 +50,31 @@ function Channel:state()
     inflight=self.inflight==true,outbox=#self.outbox,inbox=#self.inbox,sent_frames=self.sent_frames}
 end
 
--- one sync in flight at a time; frames sent meanwhile go with the next
+-- one sync in flight at a time; frames sent meanwhile go with the next.
+-- Each sync is numbered. One whose answer timed out goes again unchanged,
+-- under its number: the server may have taken its frames and drained its own
+-- into the answer that was lost, and it answers a repeat with that same
+-- answer instead of taking the frames twice (BTEST-38). A timeout means a
+-- slow server, not a gone one; it keeps the row for ATTACH_TTL without a sync.
 function Channel:_kick()
   if self.closed or self.inflight or not self.agent_id then return end
   self.inflight=true
-  local frames=self.outbox;self.outbox={}
-  self.sent_frames=(self.sent_frames or 0)+#frames
+  local batch=self.unanswered
+  if not batch then
+    local frames=self.outbox;self.outbox={}
+    self.sent_frames=(self.sent_frames or 0)+#frames
+    self.seq=(self.seq or 0)+1
+    batch={seq=self.seq,frames=#frames>0 and frames or require('json').array}
+  end
   self.door.post(self.door.paths.sync,{agent_id=self.agent_id,lease=self.lease,pid=self.pid,
-    frames=#frames>0 and frames or require('json').array},function(why,status,dec)
+    seq=batch.seq,frames=batch.frames},function(why,status,dec)
     self.inflight=false;self.syncs=(self.syncs or 0)+1;self.last_status=status or (why and (why.message or why.kind))
     if self.closed then return end
+    if why and why.kind=='timeout' and not status then
+      self.unanswered=batch;self.slow_since=self.slow_since or uv.hrtime()
+      if uv.hrtime()-self.slow_since<M.RETRY_SECS*1e9 then return end
+    end
+    self.unanswered,self.slow_since=nil,nil
     if why or status~=200 or not dec then
       -- the server forgot us (restart, expiry, a refused frame): stop quietly;
       -- the agent itself carries on
@@ -110,13 +131,25 @@ function M.connect(door,meta,callback,opts)
 end
 
 -- connect_wait(door, meta, opts, secs?) -> channel | nil: connect, running the
--- loop until the server answers (a TUI attaching before its first frame)
+-- loop until the server answers (a TUI attaching before its first frame).
+-- With opts.late, an answer that comes after secs is not thrown away:
+-- late(channel) runs when it does. A loaded server can take longer than a
+-- TUI should block its start, and the agent must still join (BTEST-38).
 function M.connect_wait(door,meta,opts,secs)
-  local done,got=false,nil
-  local ch=M.connect(door,meta,function(c)done=true;got=c end,opts)
+  opts=opts or {}
+  local done,got,waiting=false,nil,true
+  local ch=M.connect(door,meta,function(c)
+    done=true;got=c
+    if c and not waiting then opts.late(c)end
+  end,opts)
   local deadline=uv.hrtime()+(secs or 2)*1e9
+  -- wakes the loop at the deadline: with no other event due, uv.run('once')
+  -- would sleep past it until the answer came
+  local wake=uv.new_timer();wake:start(math.max(1,math.ceil((secs or 2)*1000)),0,function()end)
   while not done and uv.hrtime()<deadline do uv.run('once')end
-  if not got then ch.closed=true end
+  wake:stop();wake:close()
+  waiting=false
+  if not done and not opts.late then ch.closed=true end
   return got
 end
 
@@ -124,9 +157,11 @@ end
 -- (the native client authenticates with the server's token)
 function M.control_door(opts)
   local client=require('terminal.client').new{socket=opts.socket,token=opts.token,timeout_ms=3000}
-  return {client=client,paths={attach='/fleet/attach',sync='/fleet/attach/sync',detach='/fleet/attach/detach'},
+  local attach_client=require('terminal.client').new{socket=opts.socket,token=opts.token,timeout_ms=M.ATTACH_MS}
+  return {client=client,attach_client=attach_client,paths={attach='/fleet/attach',sync='/fleet/attach/sync',detach='/fleet/attach/detach'},
     post=function(path,body,cb)
-      local okr=pcall(client.request,client,'POST',path,body,function(why,value,status)
+      local via=path=='/fleet/attach' and attach_client or client
+      local okr=pcall(via.request,via,'POST',path,body,function(why,value,status)
         if why and why.response and type(why.response)=='table' then cb(why,status,why.response);return end
         cb(why,status,type(value)=='table' and value or nil)
       end)

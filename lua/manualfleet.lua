@@ -226,7 +226,13 @@ function Service:_sync(entry,body)
   local frames=body.frames or {}
   if type(frames)~='table' or #frames>M.FRAMES_MAX then return answer(400,{error='invalid frames'})end
   for _,f in ipairs(frames)do if type(f)~='string' or #f>65536 then return answer(400,{error='invalid frame'})end end
+  if body.seq~=nil and not integer(body.seq,1,2^53)then return answer(400,{error='invalid sync sequence'})end
   entry.last=self.clock()
+  -- a repeat of the last sync: its answer timed out at the agent, so this
+  -- one's frames were taken already and the frames that answer carried are
+  -- sent again (lua/fleetjoin.lua); taking or draining again would duplicate
+  -- or lose frames
+  if body.seq~=nil and body.seq==entry.sync_seq then return answer(200,{frames=entry.sync_reply})end
   local ch=entry.channel
   for _,f in ipairs(frames)do ch.inbox[#ch.inbox+1]=f;ch.received=ch.received+1 end
   local fields=entry.control:poll()
@@ -242,6 +248,7 @@ function Service:_sync(entry,body)
     self:_changed()
   end
   local out=ch.outbox;ch.outbox={}
-  return answer(200,{frames=#out>0 and out or json.array})
+  entry.sync_seq,entry.sync_reply=body.seq,#out>0 and out or json.array
+  return answer(200,{frames=entry.sync_reply})
 end
 return M

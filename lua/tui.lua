@@ -1369,6 +1369,7 @@ function M.run(opts)
   end)
 
   if voice and voice.listening and voice.listening() then pcall(voice.stop) end -- close the mic on any exit
+  st.closing = true -- a Fleet attach answered from here on is let go (tui/fleetattach.lua)
   if st.bridge then st.bridge:close() end
   bog.choice_ui, bog.choice = nil, nil            -- no async chooser once we leave
   bog.log_tool, bog.log = saved_log_tool, saved_log -- restore before leaving the alt screen

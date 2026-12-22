@@ -61,7 +61,7 @@ function M.stop()
   if state.door and state.door.client then
     -- the goodbye is already queued; let it go before the client closes
     local door=state.door;state.door=nil
-    core.add_thread(function()coroutine.yield(1);door.client:close()end)
+    core.add_thread(function()coroutine.yield(1);door.client:close();if door.attach_client then door.attach_client:close()end end)
   end
 end
 
