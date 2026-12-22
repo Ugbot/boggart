@@ -144,10 +144,11 @@ end
 
 do
   local vt = adapters.get("vitest")
-  local mixed = vt.parse(read(FIX .. "/vitest-3/mixed.xml"), 1)
-  ok(mixed.status == "ok" and shape(mixed) == "src/math.test.ts::math > adds=pass,src/math.test.ts::math > subtracts=fail,"
-    .. "src/math.test.ts::math > later=skip,src/math.test.ts::top level=pass", "vitest mixed: " .. shape(mixed))
-  ok(vt.parse(read(FIX .. "/vitest-3/zero.xml"), 0).status == "no_tests", "vitest: an empty report is no_tests")
+  local mixed = vt.parse(read(FIX .. "/vitest-3.2.7/mixed.xml"), 1)
+  ok(mixed.status == "ok" and shape(mixed) == "src/math.test.js::math > adds=pass,src/math.test.js::math > subtracts=fail,"
+    .. "src/math.test.js::math > later=skip,src/math.test.js::top level=pass", "vitest mixed: " .. shape(mixed))
+  -- recorded: Vitest exits 1 when nothing matches, and still writes the report
+  ok(vt.parse(read(FIX .. "/vitest-3.2.7/zero.xml"), 1).status == "no_tests", "vitest: an empty report is no_tests")
   local none = vt.parse(nil, 1)
   ok(none.status == "error" and none.trust == "exit_only", "vitest: no report is error")
   local argv = vt.argv({ name = "v", args = { "src/" } }, { vars = {}, report = "/r/junit.xml" })
@@ -159,16 +160,24 @@ do
   end
 
   local jest = adapters.get("jest")
-  mixed = jest.parse(read(FIX .. "/jest-junit-16/mixed.xml"), 1)
+  -- recorded: a test outside a describe is " top level" in the report; its id
+  -- is "top level", as written
+  mixed = jest.parse(read(FIX .. "/jest-30.5.2-junit-16.0.0/mixed.xml"), 1)
   ok(mixed.status == "ok" and shape(mixed) == "math adds=pass,math subtracts=fail,math later=skip,top level=pass",
     "jest mixed: " .. shape(mixed))
-  ok(jest.parse(read(FIX .. "/jest-junit-16/zero.xml"), 1).status == "no_tests", "jest: an empty report is no_tests")
+  ok(jest.parse(read(FIX .. "/jest-30.5.2-junit-16.0.0/zero.xml"), 1).status == "no_tests",
+    "jest: an empty report is no_tests")
   local nj = jest.parse(nil, 1)
   ok(nj.status == "error" and nj.reason:find("jest-junit", 1, true), "jest: no report names jest-junit")
   argv = jest.argv({ name = "j" }, { vars = {} })
   ok(argv and table.concat(argv, " ") == "npx jest --ci --reporters=default --reporters=jest-junit",
     "jest argv: " .. table.concat(argv or {}, " "))
   ok(jest.env.JEST_JUNIT_OUTPUT_FILE == "${TEST_REPORT}", "jest: the report path comes through the env")
+  -- --reporters takes a list: a path after it would be loaded as a reporter,
+  -- so the suite's args come first
+  argv = jest.argv({ name = "j", args = { "src/" } }, { vars = {} })
+  ok(argv and table.concat(argv, " ") == "npx jest src/ --ci --reporters=default --reporters=jest-junit",
+    "jest argv: args before the reporters: " .. table.concat(argv or {}, " "))
   for _, bad in ipairs({ "-u", "--updateSnapshot", "--onlyFailures", "--watch", "--reporters=dot" }) do
     local n, err = jest.argv({ name = "j", args = { bad } }, { vars = {} })
     ok(n == nil and err and err:find("refused", 1, true), "jest argv: " .. bad .. " refused")
@@ -207,7 +216,7 @@ if caps.shell_kind ~= "cmd" then
   local cwd = sys.cwd()
   -- Stand-ins: each copies a recorded report to where its tool would write it.
   local nextest_fx = cwd .. "/" .. FIX .. "/nextest-0.9/mixed.xml"
-  local jest_fx = cwd .. "/" .. FIX .. "/jest-junit-16/mixed.xml"
+  local jest_fx = cwd .. "/" .. FIX .. "/jest-30.5.2-junit-16.0.0/mixed.xml"
   -- jest refuses -c (a config file), so its stand-in is a script, not sh -c.
   local fake_jest = base .. "/fake-jest"
   local fj = assert(io.open(fake_jest, "wb"))

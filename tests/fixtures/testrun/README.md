@@ -22,13 +22,22 @@ edit in place.
   `-run 'TestAdd|TestTable' ./calc`: pass.jsonl, exit 0) and on
   `go_buildfail/` (buildfail.jsonl, exit 1). Recorded, with the `Time` field
   removed from each event (the adapter does not read it).
-- `nextest-0.9/`, `vitest-3/`, `jest-junit-16/`, `busted-2/` (BTEST-15):
-  written by hand to the report shape each tool documents for that version
-  (nextest's JUnit with `<flakyFailure>` for retries; Vitest's junit
-  reporter; jest-junit's defaults, classname = name = "{describe} {test}";
-  busted's json output handler, one object on the last line). They were
-  not recorded from a run: the tools were not installed where they were
-  written. Replace each with a recorded report, in a directory named for
-  the exact version, when one is.
+- `vitest-3.2.7/` (BTEST-15): `npx vitest run --reporter=junit
+  --outputFile=<file> --retry=0` on a file of pass, fail, skip and a test
+  outside any describe (mixed.xml, exit 1) and on an empty directory
+  (zero.xml, exit 1: Vitest fails on no tests but still writes the report).
+  Recorded.
+- `jest-30.5.2-junit-16.0.0/` (BTEST-15): `npx jest <args> --ci
+  --reporters=default --reporters=jest-junit` with `JEST_JUNIT_OUTPUT_FILE`
+  set, on the same tests (mixed.xml, exit 1) and with a path pattern that
+  matches nothing (zero.xml, exit 1, report still written). Recorded; the
+  checkout path in the failure's stack is replaced with `/fixture` and the
+  stack cut to three frames.
+- `nextest-0.9/`, `busted-2/` (BTEST-15): written by hand to the report
+  shape each tool documents for that version (nextest's JUnit with
+  `<flakyFailure>` for retries; busted's json output handler, one object on
+  the last line). They were not recorded from a run: the tools were not
+  installed where they were written. Replace each with a recorded report, in
+  a directory named for the exact version, when one is.
 
-Host names in the pytest reports are replaced with `fixture-host`.
+Host names in the pytest and vitest reports are replaced with `fixture-host`.

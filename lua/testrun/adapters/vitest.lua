@@ -2,9 +2,8 @@
 --
 --   npx vitest run --reporter=junit --outputFile=$TEST_REPORT --retry=0 <args>
 --
--- Fixtures: tests/fixtures/testrun/vitest-3/, written to the JUnit shape
--- Vitest 3's junit reporter documents (not recorded from a run; see the
--- README there).
+-- Fixtures: tests/fixtures/testrun/vitest-3.2.7/, recorded from Vitest
+-- 3.2.7.
 --
 -- `run` turns watch mode off. --retry=0 on the command line beats a
 -- test.retry in the project's config, which would rerun a failing test and

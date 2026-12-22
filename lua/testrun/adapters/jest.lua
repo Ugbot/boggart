@@ -1,11 +1,13 @@
 -- testrun/adapters/jest.lua -- Jest, read from the jest-junit reporter.
 --
---   npx jest --ci --reporters=default --reporters=jest-junit <args>
+--   npx jest <args> --ci --reporters=default --reporters=jest-junit
 --   JEST_JUNIT_OUTPUT_FILE=$TEST_REPORT
 --
--- Fixtures: tests/fixtures/testrun/jest-junit-16/, written to the shape
--- jest-junit 16 documents with its default settings (not recorded from a
--- run; see the README there).
+-- Fixtures: tests/fixtures/testrun/jest-30.5.2-junit-16.0.0/, recorded from
+-- Jest 30.5.2 with jest-junit 16.0.0.
+--
+-- The suite's args go first: --reporters takes a list, so a path after it is
+-- read as one more reporter, and jest fails to load it before running a test.
 --
 -- Jest has no JUnit output of its own; the project must have jest-junit
 -- installed (a missing reporter makes jest fail before running anything, and
@@ -19,7 +21,10 @@
 -- Per test: <failure> -> fail; <error> -> error; <skipped> -> skip; else
 -- pass. jest-junit writes the same "<describe> <test>" as classname and
 -- name; the id is that name, prefixed with the classname only when they
--- differ.
+-- differ. A test outside any describe comes out as " <test>", with the
+-- space the empty describe left; the id drops it, so a test_ref names the
+-- test as written. With no tests jest exits 1 and still writes an empty
+-- report: no_tests.
 local common = require("testrun.adapters.common")
 local vitest = require("testrun.adapters.vitest")
 
@@ -61,8 +66,8 @@ function M.argv(suite, ctx)
     return common.refuse_args("jest", list, M.REFUSED, where)
   end)
   if not okargs then return nil, aerr end
-  for _, a in ipairs({ "--ci", "--reporters=default", "--reporters=jest-junit" }) do argv[#argv + 1] = a end
   for _, a in ipairs(args) do argv[#argv + 1] = a end
+  for _, a in ipairs({ "--ci", "--reporters=default", "--reporters=jest-junit" }) do argv[#argv + 1] = a end
   return argv
 end
 
@@ -74,8 +79,9 @@ function M.parse(report, code)
       tostring(code)))
   end
   return vitest.read_junit(res, report, "jest", function(c)
-    if c.classname ~= "" and c.classname ~= c.name then return c.classname .. "::" .. c.name end
-    return c.name
+    local cls, name = c.classname:match("^%s*(.-)%s*$"), c.name:match("^%s*(.-)%s*$")
+    if cls ~= "" and cls ~= name then return cls .. "::" .. name end
+    return name
   end)
 end
 

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="4" failures="1" errors="0" time="2.463">
+  <testsuite name="math" errors="0" failures="1" skipped="1" timestamp="2026-12-22T07:18:27" time="1.794" tests="4">
+    <testcase classname="math adds" name="math adds" time="0.002">
+    </testcase>
+    <testcase classname="math subtracts" name="math subtracts" time="0.002">
+      <failure>Error: expect(received).toBe(expected) // Object.is equality
+
+Expected: 2
+Received: 1
+    at Object.toBe (/fixture/src/math.test.js:3:41)
+    at Promise.finally.completed (/fixture/node_modules/jest-circus/build/jestAdapterInit.js:1834:28)
+    at runTest (/fixture/node_modules/jest-runner/build/index.js:315:7)</failure>
+    </testcase>
+    <testcase classname="math later" name="math later" time="0">
+      <skipped/>
+    </testcase>
+    <testcase classname=" top level" name=" top level" time="0">
+    </testcase>
+  </testsuite>
+</testsuites>

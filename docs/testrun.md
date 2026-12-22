@@ -503,12 +503,12 @@ has `argv(suite, ctx)`, which builds the command and forces machine-readable out
 | `nextest` | `cmd` (default `cargo nextest run`) `--config-file <report>/nextest.toml --profile default --retries 0 --no-fail-fast` + `args` | the JUnit report, at `report/nextest/default/junit.xml` | `parsed` |
 | `cargo` | `cmd` (default `cargo test`) + `args` | the exit code, like `exit` | `exit_only` |
 | `vitest` | `cmd` (default `npx vitest run`) `--reporter=junit --outputFile=$TEST_REPORT --retry=0` + `args` | the JUnit report | `parsed` |
-| `jest` | `cmd` (default `npx jest`) `--ci --reporters=default --reporters=jest-junit` + `args`, with `JEST_JUNIT_OUTPUT_FILE=$TEST_REPORT` | the JUnit report (needs `jest-junit` in the project) | `parsed` |
+| `jest` | `cmd` (default `npx jest`) + `args` + `--ci --reporters=default --reporters=jest-junit`, with `JEST_JUNIT_OUTPUT_FILE=$TEST_REPORT` | the JUnit report (needs `jest-junit` in the project) | `parsed` |
 | `busted` | `cmd` (default `busted`) `-o json` + `args` | the json handler's object, the last line of the step's output that decodes to one | `parsed` |
 
 Wave 2 (`go` to `busted`) in brief; each adapter file's header has the details and the tool version its fixtures
-come from (`tests/fixtures/testrun/README.md`: go's are recorded, the others written to each tool's documented
-report shape until a recorded one replaces them):
+come from (`tests/fixtures/testrun/README.md`: go's, vitest's and jest's are recorded; nextest's and busted's are
+written to each tool's documented report shape until a recorded one replaces them):
 
 - **go**: one record per test and subtest, id `<package>::<test>`. `-count=1` turns the test cache off. A test
   with no outcome is `error`; a package that failed outside any test is one `error` record, `<pkg>::(build)` when
@@ -523,7 +523,9 @@ report shape until a recorded one replaces them):
   it is `exit_only` and a profile with `require_trust = "parsed"` gets an inconclusive pass. Use `nextest`.
 - **vitest** and **jest** read JUnit; `--retry=0` beats a config's `test.retry`, but a retry set inside a test
   file (Vitest's `{ retry }`, Jest's `retryTimes`) does not show in either report. Watch mode, `--changed`,
-  `--onlyFailures`, snapshot updates (`-u`), other configs and shards are refused.
+  `--onlyFailures`, snapshot updates (`-u`), other configs and shards are refused. Jest's `args` go before its
+  reporter flags: `--reporters` takes a list, and a path after it would be loaded as a reporter. Both tools exit 1
+  when nothing matches and still write an empty report, which is `no_tests`.
 - **busted**: successes, failures, errors and pendings become pass, fail, error and skip; a spec file that does
   not load is an `error` record named after it. `-o`, `--repeat`, `--run` and `--config-file` are refused.
 
