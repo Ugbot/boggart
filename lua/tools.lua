@@ -153,11 +153,13 @@ local function tool_read(a)
 end
 
 -- Take (or refresh) this agent's write claim on a path and describe any
--- contention, without ever failing the caller. Returns "" normally, or a short
--- note when another agent already holds the file -- advisory by design (real
--- isolation is a git worktree), so the edit still proceeds; the note is how a
--- coordinator learns two agents landed on one file. pcall because the claim
--- table is bounded and a full one must never turn a write into an error.
+-- contention. Returns note, refused: note is "" normally, or a short line when
+-- another agent already holds the file; refused is set only in claims "refuse"
+-- mode (claims.mode()), and then the caller must not write. In the default
+-- "warn" mode the edit still proceeds -- a claim is advisory (real isolation is
+-- a git worktree) and the note is how a coordinator learns two agents landed on
+-- one file. pcall because the claim table is bounded and a full one must never
+-- turn a write into an error.
 local function claim_note(path)
   local claims = bog and bog.claims
   if not claims then return "" end
@@ -168,6 +170,10 @@ local function claim_note(path)
   if not ok then return "" end            -- table full or errored: stay quiet
   if got == true then return "" end       -- we hold it now, no contention
   holder = (type(holder) == "string") and holder or "held by another agent"
+  if claims.mode and claims.mode() == "refuse" then
+    return "", M.err(M.ERR.permission, "%s is %s; nothing was written -- claim other work, "
+      .. "or wait for it to be released", tostring(path), holder)
+  end
   return "\n(note: this file is also " .. holder .. " -- coordinate or use a worktree)"
 end
 
@@ -179,7 +185,8 @@ local function tool_write(a)
   -- create parent dir
   local parent = a.path:match("^(.*)/[^/]+$")
   if parent and parent ~= "" then sys.mkdir_p(parent) end
-  local note = claim_note(a.path)
+  local note, refused = claim_note(a.path)
+  if refused then return refused end
   local ok, err = util.write_file(a.path, a.content)
   if not ok then return M.err(M.ERR.runtime, tostring(err)) end
   local n = select(2, a.content:gsub("\n", "\n")) + 1
@@ -220,7 +227,8 @@ local function tool_edit(a)
   local second = data:find(a.old, first + 1, true)
   if second then return M.err(M.ERR.validation, "`old` matches more than once in " .. a.path .. "; add context to make it unique") end
 
-  local note = claim_note(a.path)
+  local note, refused = claim_note(a.path)
+  if refused then return refused end
   local before = data:sub(1, first - 1)
   local after = data:sub(first + #a.old)
   local updated = before .. a.new .. after
@@ -256,7 +264,8 @@ local function tool_multi_edit(a)
   if not updated then
     return M.err(M.ERR.validation, "%s in %s; no edit was applied", tostring(at), a.path)
   end
-  local note = claim_note(a.path)
+  local note, refused = claim_note(a.path)
+  if refused then return refused end
   local ok, cerr = P.commit({ { kind = "update", path = a.path, dest = a.path, old = data, new = updated } })
   if not ok then return M.err(M.ERR.runtime, tostring(cerr)) end
   events.emit("file:edit", { path = a.path, bytes = #updated })
@@ -279,7 +288,9 @@ local function tool_apply_patch(a)
   if not changes then return M.err(M.ERR.validation, "%s; nothing was applied", tostring(err)) end
   local notes = {}
   for _, c in ipairs(changes) do
-    local n = claim_note(c.dest or c.path)
+    local n, refused = claim_note(c.dest or c.path)
+    -- all or nothing, like the hunks: one refused file applies none of them
+    if refused then return refused end
     if n ~= "" then notes[#notes + 1] = n end
   end
   local ok, cerr = P.commit(changes)

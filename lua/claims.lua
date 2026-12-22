@@ -15,6 +15,23 @@ local M = {}
 
 M.LIMITS = { claims = 4096 }
 
+-- What the edit tools (write, edit, multi_edit, apply_patch) do when the file
+-- they are about to change is claimed by another agent. They always take the
+-- write claim themselves, so a coordinator sees who is touching what without
+-- the model calling `claim`. "warn" (the default) lets the edit through with a
+-- note, because a claim is advisory and a lone agent must never be blocked by a
+-- stale entry; "refuse" turns contention into a failed call, for runs where
+-- agents share one tree and a collision is worse than a retry. Set here or with
+-- BOGGART_CLAIMS=refuse|warn (the environment wins, so a run can opt in without
+-- editing code).
+M.MODE = "warn"
+
+function M.mode()
+  local env = os.getenv("BOGGART_CLAIMS")
+  if env == "refuse" or env == "warn" then return env end
+  return M.MODE == "refuse" and "refuse" or "warn"
+end
+
 -- path -> { writer = agent|nil, readers = { [agent] = true, ... } }
 local reg = {}
 

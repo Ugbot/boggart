@@ -3,6 +3,7 @@
 -- the tools are exercised through the real registry.
 local C = require("claims")
 local tools = require("tools")
+local util = require("util")
 
 local passed, failed = 0, 0
 local function ok(cond, name)
@@ -62,6 +63,59 @@ C.release_all("OTHER")
 ok(tools.run("claim", { path = "free.txt" }):find("claimed free.txt"), "claim tool takes a free file")
 ok(tools.run("claims"):find("free.txt"), "claims tool lists the held file")
 ok(tools.run("release", { path = "free.txt" }):find("released"), "release tool frees it")
+
+-- ---- edit tools take the claim themselves (BPROJ-23) ------------------------
+-- write/edit/multi_edit/apply_patch claim the path for the calling agent, so a
+-- second agent touching the same file is caught without anyone calling `claim`.
+-- In "warn" mode (the default) the edit lands with a note; in "refuse" mode it
+-- fails and the file is left as it was.
+-- The tool bodies are called directly: the permission gate in front of
+-- tools.run is not what is under test here.
+do
+  local function run(name, args) return tools.registry[name].run(args) end
+  local dir = sys.tmpdir() .. "/claims-auto-" .. tostring(os.time()) .. "-" .. tostring(math.random(1e6))
+  assert(sys.mkdir_p(dir))
+  local f = dir .. "/doc.txt"
+  local prev_agent = bog.current_agent
+  local prev_mode = C.MODE
+
+  bog.current_agent = "A"
+  local out = run("write", { path = f, content = "one\n" })
+  ok(out:find("^Wrote"), "agent A writes a fresh file")
+  local h = C.holder(f)
+  ok(h and h.writer == "A", "write took A's write claim on the path")
+
+  bog.current_agent = "B"
+  C.MODE = "warn"
+  out = run("edit", { path = f, old = "one", new = "two" })
+  ok(out:find("^Edited") and out:find("held for write by A"), "warn: B's edit lands, told A holds it")
+  ok(util.read_file(f) == "two\n", "warn: the edit was applied")
+
+  C.MODE = "refuse"
+  out = run("edit", { path = f, old = "two", new = "three" })
+  ok(out:find("permission_error") and out:find("held for write by A"), "refuse: B's edit is refused, naming A")
+  ok(util.read_file(f) == "two\n", "refuse: the file is untouched")
+  out = run("write", { path = f, content = "clobber\n" })
+  ok(out:find("permission_error"), "refuse: B's write is refused too")
+  ok(util.read_file(f) == "two\n", "refuse: write left the file alone")
+  out = run("multi_edit", { path = f, edits = { { old = "two", new = "x" } } })
+  ok(out:find("permission_error"), "refuse: multi_edit is refused")
+
+  bog.current_agent = "A"
+  out = run("edit", { path = f, old = "two", new = "four" })
+  ok(out:find("^Edited") and not out:find("note:"), "the holder edits freely in refuse mode")
+
+  C.release_all("A")
+  bog.current_agent = "B"
+  out = run("edit", { path = f, old = "four", new = "five" })
+  ok(out:find("^Edited"), "after A releases, B's edit goes through")
+  ok(C.holder(f) and C.holder(f).writer == "B", "and B now holds the claim")
+  C.release_all("B")
+
+  C.MODE = prev_mode
+  bog.current_agent = prev_agent
+  os.remove(f)
+end
 
 io.write(string.format("claims: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end
