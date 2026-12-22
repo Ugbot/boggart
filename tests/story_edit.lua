@@ -172,6 +172,38 @@ has(ch(), "humming a different tune.\n\nMoth stopped humming when her steps were
 has(sb.read(B .. "/.boggart/plans/ch01.md"), "  - [x] Moth stops humming.\n  - [x] Moth follows her up.", "the plan records them")
 has(A{ noun = "edit", action = "log", n = 1 }, "ED8 lengthen chapters/01.md A3 -> A6,A7", "the log")
 
+-- ---- redo of any anchored paragraph, not only the last step drafted (BSTORY-3) ----------------------------
+-- the model's redo waits for the author, like any edit; the author's is applied at once
+local mredo = Mdl{ noun = "draft", action = "redo", n = 1, span = "A4", text = "No one spoke of the door, not once." }
+has(mredo, "Pending as ED9", "the model's redo of an earlier paragraph is a pending edit")
+has(mredo, "- Nobody spoke of the door.", "with its diff")
+has(ch(), "Nobody spoke of the door.", "and the manuscript is untouched")
+iserr(Mdl{ noun = "edit", action = "discard", id = "ED9" }, "the model cannot discard an edit")
+has(A{ noun = "edit", action = "discard", id = "ed9" }, "ED9: discarded", "the author discards it")
+iserr(A{ noun = "edit", action = "apply", id = "ED9" }, "a discarded edit cannot be applied")
+iserr(A{ noun = "edit", action = "discard", id = "ED6" }, "an applied edit cannot be discarded")
+-- the same checks as an edit: a redo that drops the span's event is refused, even the author's
+local rd = A{ noun = "draft", action = "redo", n = 1, span = "A2", text = "The hook was empty, and the rain kept on." }
+has(rd, "refused: drops event E1", "a redo that loses the event on its paragraph is refused")
+has(rd, "ED10 REJECTED; the original is kept. force=true writes it anyway.", "the author may force it")
+has(ch(), "Vera lifted the brass key from its hook", "nothing changed")
+has(Mdl{ noun = "draft", action = "redo", n = 1, span = "A4", text = "Nobody spoke of the portal." }, "refused: breaks rule R1",
+  "the book's rules hold for a redo")
+-- the author rewrites the chapter's FIRST paragraph, long after it was drafted
+local ra = A{ noun = "draft", action = "redo", n = 1, span = "A1", text = "The corridor smelled of rust, rain and lamp oil." }
+has(ra, "applied to chapters/01.md; anchors A1", "the author's redo of A1 is applied at once, keeping A1")
+has(ch(), "# One\n\nThe corridor smelled of rust, rain and lamp oil.\n\nVera lifted the brass key", "in place in the file")
+local l5 = A{ noun = "anchor", action = "list", n = 1 }
+has(l5, "A1    l.3    The corridor smelled of rust, rain and lamp oil.", "A1 is on the rewritten paragraph")
+has(l5, "A2    l.5    Vera lifted the brass key", "A2 has not moved")
+has(l5, "[E1]", "and keeps its event")
+has(sb.read(B .. "/" .. sd.PREFS) or "", "lamp oil", "the author's redo is kept as a preference")
+iserr(A{ noun = "draft", action = "redo", n = 1, span = "A99", text = "x" }, "an unknown anchor is refused")
+iserr(A{ noun = "draft", action = "redo", n = 1, span = "A1", text = "  " }, "empty text is refused")
+local el = A{ noun = "edit", action = "list" }
+has(el, "ED9   discarded redo", "the list shows the discard")
+has(el, "ED12  applied   redo", "and the applied redo")
+
 -- ---- detectors -----------------------------------------------------------------------------------------------
 has(A{ noun = "detect" }, "No findings.", "a consistent model has no findings")
 A{ noun = "event", action = "add", t = 2, pos = 2, summary = "Moth grabs the key", deltas = "moth acquires brass-key" }

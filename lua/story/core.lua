@@ -422,6 +422,23 @@ local function draft_write(a)
 end
 
 local function draft_redo(a)
+  -- span=: any anchored paragraphs, not only the last step (story/edit.lua),
+  -- so no plan is needed -- the chapter is n= or path=
+  if a.span and tostring(a.span):match("%S") then
+    local b, e = book_of(a)
+    if not b then return E(e) end
+    local out, info = require("story.edit").redo_span(b, a)
+    if not out then return E(tostring(info)) end
+    if info.applied then
+      local shift = require("story.baseline").edit_shift(info.before, info.after)
+      if shift and shift.normalization >= 1 then
+        out = out .. string.format("\nVOICE: this rewrite moved the prose the way AI revision does (%+.2f): "
+          .. "check it against the original.", shift.normalization)
+      end
+      sd.log_pref(b, { kind = "edit", chapter = tonumber(a.n), id = info.id, before = info.before, after = info.after })
+    end
+    return out
+  end
   return with_plan(a, function(b, n, p) return sd.redo(b, n, p, a.text, { author = a._author }) end)
 end
 
@@ -552,7 +569,7 @@ M.tool = {
     .. "plan get|expand (id= beat, lines= one line per paragraph)|edit (id=, text=, done=); "
     .. "draft next n= (the bounded context packet for the next step: outline a beat or write one paragraph) "
     .. "then draft write n= id= text= (appends ONE paragraph, measures words on disk, style-checks, checkpoints) "
-    .. "or draft redo n= text= (replace the last step); draft run n= steps= [candidates=3] (fresh model calls); "
+    .. "or draft redo n= text= (replace the last step; span=A3[-A5] replaces any anchored paragraphs, keeping their anchors); draft run n= steps= [candidates=3] (fresh model calls); "
     .. "draft candidates n= k=3 then draft pick n= c=N (the author's pick is logged as a preference).",
   input_schema = {
     type = "object",

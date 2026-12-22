@@ -260,5 +260,30 @@ has(ag3, "complicates: The Guild calls in Moth's debt.", "and each beat's effect
 iserr(A{ noun = "beat", action = "add", scene = "S2", text = "Moth again.", deltas = "move moth to archive" },
   "plan-time checks work on the restored model")
 
+-- ---- a beat's importance scales the room it gets on the page ------------------------------------------------------
+local s_imp = A{ noun = "scene", action = "add", chapter = 6, title = "Weights", pov = "vera", place = "archive", t = 9 }:match("scene added: (S%d+)")
+local b_big = A{ noun = "beat", action = "add", scene = s_imp, text = "Vera opens the red door at last.", importance = 5 }:match("beat added: (B%d+)")
+local b_small = A{ noun = "beat", action = "add", scene = s_imp, text = "Vera walks back.", importance = 1 }:match("beat added: (B%d+)")
+local b_mid = A{ noun = "beat", action = "add", scene = s_imp, text = "Vera waits." }:match("beat added: (B%d+)")
+ok(b_big and b_small and b_mid, "three beats of different weight")
+local bk = sbk.load(B)
+local pw = sd.parse("---\nchapter: 6\npov: vera\ntarget: chapters/06.md\n---\n"
+  .. "- Vera opens the red door at last. [" .. b_big .. "]\n- Vera walks back. [" .. b_small .. "]\n"
+  .. "- Vera waits. [" .. b_mid .. "]\n- A beat the model does not know.\n")
+local function outline_of(k, opts)
+  return sd.packet(bk, 6, pw, { kind = "outline", beat = pw.beats[k] }, opts)
+end
+has(outline_of(1), "into 8-12 paragraph lines", "a turning point (importance 5) is given the most lines")
+has(outline_of(1), "This is a turning point (importance 5 of 5)", "and told so")
+has(outline_of(2), "into 1-2 paragraph lines", "a minor beat (importance 1) the fewest")
+has(outline_of(2), "keep it brief", "and told to keep it brief")
+has(outline_of(3), "into 4-8 paragraph lines", "the default importance keeps the default range")
+hasnt(outline_of(3), "importance 3", "and adds no note")
+has(outline_of(4), "into 4-8 paragraph lines", "a plan beat not tied to the model keeps the default")
+has(outline_of(1, { paragraphs = "3-3" }), "into 3-3 paragraph lines", "an explicit paragraphs= still wins")
+pw.beats[1].lines = { { id = "1.1", text = "She turns the key." }, { id = "1.2", text = "The door gives." } }
+has(sd.packet(bk, 6, pw, { kind = "write", beat = pw.beats[1], lines = pw.beats[1].lines, line = pw.beats[1].lines[1] }),
+  "give it the most room in the chapter", "the write of a key beat says it too")
+
 io.write(string.format("story_structure: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end

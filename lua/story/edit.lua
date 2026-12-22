@@ -7,7 +7,8 @@
 --   story edit run op=expand|tighten|voice|style|fix|lengthen  n= | path=  span=A3[-A5]
 --                  [brief= (lengthen: one line per new paragraph)] [finding= (fix)]
 --                  [pov=] [as_of=] [model=]
---   story edit list | show id=ED2 | apply id=ED2 (the author only) | log [n= | path=]
+--   story edit list | show id=ED2 | apply id=ED2 | discard id=ED2 (the author only) | log [n= | path=]
+--   story draft redo n= | path=  span=A3[-A5] text=   the caller's own text over any anchored span
 --
 -- ANCHORS (story/anchor.lua, the one store). A paragraph (a run of non-blank
 -- lines that is not a heading) gets an id, A1, A2, ..., kept in
@@ -506,6 +507,86 @@ function M.apply(b, id)
     planned)
 end
 
+-- ---- redo of any anchored span: the caller's own text -------------------------------------------------------
+-- `draft redo` without span= replaces only the last step drafted; a paragraph
+-- further back could only be changed by hand or by asking the model. With
+-- span= the given text replaces those paragraphs through the same record and
+-- apply as an edit, so the anchors (and the events linked to them) stay put
+-- and the same deterministic checks hold. No model is asked: the text is the
+-- caller's. The author's redo is applied at once (force=true lets a breach of
+-- the checks through, as for the author's other writes); the model's waits,
+-- like any edit, for the author's apply -- and is rejected outright when it
+-- fails a check, since nothing would make it pass on apply.
+-- -> report text, { id, applied, before, after } | nil, err
+function M.redo_span(b, a)
+  local after = split_paras(require("story.draft").clean_prose(tostring(a.text or "")))
+  if #after == 0 then return nil, "redo needs text= (the paragraphs that replace the span)" end
+  local path, pe = resolve_path(b, a)
+  if not path then return nil, pe end
+  open_model(b)
+  local paras, perr, _, st = M.anchored(b, path)
+  if not paras then return nil, perr end
+  local span, se = span_of(paras, a.span)
+  if not span then return nil, se end
+  local ids, texts = {}, {}
+  for _, p in ipairs(span) do ids[#ids + 1] = p.id; texts[#texts + 1] = p.text end
+  local before, body = table.concat(texts, "\n\n"), table.concat(after, "\n\n")
+  local plan = a.n and require("story.draft").load_plan(b, tonumber(a.n)) or nil
+  local events = covered(b, st, ids)
+  local sec, pov = secrets(b, a, plan, events)
+  local probs = M.check(b, { op = "redo", events = events, secrets = sec, pov_name = pov and pov.name }, before, body, nil)
+  local author = a._author == true
+  local refused = #probs > 0 and not (author and a.force == true)
+  local pend = load_pending(b)
+  local id = "ED" .. pend.next
+  pend.next = pend.next + 1
+  local rec = { id = id, op = "redo", path = path, span = ids, before = texts, after = after, mode = "replace",
+                events = {}, status = refused and "rejected" or "pending", tries = 1, n = tonumber(a.n),
+                why = #probs > 0 and probs or nil, by = author and "author" or "model" }
+  for _, ev in ipairs(events) do rec.events[#rec.events + 1] = ev.id end
+  pend.edits[#pend.edits + 1] = rec
+  save_pending(b, pend)
+  local label = string.format("redo %s %s", path, ids[1] .. (#ids > 1 and ("-" .. ids[#ids]) or ""))
+  local out = { string.format("@@ %s: %d -> %d words", label, words(before), words(body)) }
+  for _, p in ipairs(probs) do out[#out + 1] = (refused and "refused: " or "forced past: ") .. p end
+  local info = { id = id, before = before, after = body }
+  if refused then
+    out[#out + 1] = string.format("%s REJECTED; the original is kept.%s", id,
+      author and " force=true writes it anyway." or "")
+    return table.concat(out, "\n"), info
+  end
+  if not author then
+    for _, p in ipairs(texts) do out[#out + 1] = "- " .. p end
+    for _, p in ipairs(after) do out[#out + 1] = "+ " .. p end
+    out[#out + 1] = string.format("Pending as %s. The author applies it: /story edit apply id=%s", id, id)
+    return table.concat(out, "\n"), info
+  end
+  local res, err = M.apply(b, id)
+  if not res then return nil, err end
+  out[#out + 1] = res
+  info.applied = true
+  return table.concat(out, "\n"), info
+end
+
+-- An edit the author will not take: pending, stale or rejected edits are set
+-- aside (kept in the store, marked discarded) so the list shows what is live.
+function M.discard(b, id)
+  local pend = load_pending(b)
+  for _, r in ipairs(pend.edits) do
+    if r.id == tostring(id or ""):upper() then
+      if r.status == "applied" then return nil, r.id .. " is applied; edit the text again instead" end
+      if r.status == "discarded" then return nil, r.id .. " is already discarded" end
+      r.status = "discarded"
+      save_pending(b, pend)
+      return r.id .. ": discarded"
+    end
+  end
+  return nil, "no edit " .. tostring(id)
+end
+
+-- every edit run so far, oldest first (the views read this)
+function M.edits(b) return load_pending(b).edits end
+
 -- ---- the nouns -----------------------------------------------------------------------------------------------
 local function book_of(a)
   local b, e = sb.resolve(a.book)
@@ -584,6 +665,14 @@ local function edit_apply(a)
   return out
 end
 
+local function edit_discard(a)
+  if not a._author then return E("only the author discards an edit: /story edit discard id=") end
+  local b, e = book_of(a); if not b then return E(e) end
+  local out, err = M.discard(b, a.id)
+  if not out then return E(err) end
+  return out
+end
+
 local function edit_list(a)
   local b, e = book_of(a); if not b then return E(e) end
   local pend = load_pending(b)
@@ -628,7 +717,7 @@ end
 M.ACTIONS = {
   anchor = { list = anchor_list, link = function(a) return anchor_link(a, false) end,
              unlink = function(a) return anchor_link(a, true) end },
-  edit = { run = edit_run, apply = edit_apply, list = edit_list, show = edit_show, log = edit_log },
+  edit = { run = edit_run, apply = edit_apply, discard = edit_discard, list = edit_list, show = edit_show, log = edit_log },
 }
 M.DEFAULT = { anchor = "list", edit = "list" }
 M.DESCRIPTION = "EDIT AND LENGTHEN as span operations: anchor list n= (paragraph anchors A1..; stable across edits) "
@@ -636,7 +725,7 @@ M.DESCRIPTION = "EDIT AND LENGTHEN as span operations: anchor list n= (paragraph
   .. "edit run op=expand|tighten|voice|style|fix|lengthen n= span=A3[-A5] (fix: finding=; lengthen: brief= one line "
   .. "per new paragraph, beat= to record them in the plan) -> a diff that keeps the span's linked events and the POV's "
   .. "knowledge as of then (a revision that drops an event is rejected; 3 tries), pending until the author's "
-  .. "edit apply id=; edit list|show|log."
+  .. "edit apply id= (or edit discard id=); edit list|show|log."
 M.PROPS = {
   brief = { type = "string", description = "edit run op=lengthen: one line per new paragraph" },
   finding = { type = "string", description = "edit run op=fix: the finding to fix" },

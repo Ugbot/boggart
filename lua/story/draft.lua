@@ -320,6 +320,37 @@ end
 -- LAST -- so the model continues the manuscript. No rules, no banned words:
 -- those are the checker's job (long rule lists get dropped, and naming a
 -- banned word can prime it).
+-- A beat's importance (st_beat, 1-5, 3 the default) is how much page it gets:
+-- the outline asks for fewer paragraph lines for a minor beat and more for a
+-- turning point, and the write says which it is, so a key beat is not rushed
+-- and a transition is not padded. An explicit paragraphs= still wins; a plan
+-- beat not tied to the model ([B4]) keeps the default.
+M.IMPORTANCE_PARAGRAPHS = { [1] = "1-2", [2] = "2-4", [3] = M.DEFAULTS.paragraphs, [4] = "6-10", [5] = "8-12" }
+M.IMPORTANCE_NOTE = {
+  [1] = "This is a minor beat (importance 1 of 5): keep it brief, a transition, not a scene.",
+  [2] = "This is a lesser beat (importance 2 of 5): keep it lean.",
+  [4] = "This is a key beat (importance 4 of 5): give it room; dramatise it fully.",
+  [5] = "This is a turning point (importance 5 of 5): give it the most room in the chapter; do not rush it.",
+}
+-- -> importance (number) | nil
+function M.beat_importance(book, beat)
+  if not (beat and beat.ref) then return nil end
+  local ok, imp = pcall(function()
+    local sm = require("story.model")
+    if not sm.ensure_schema() then return nil end
+    local r = sm.q("SELECT importance FROM st_beat WHERE book = ? AND id = ?", { book.name, beat.ref })[1]
+    return r and tonumber(r.importance)
+  end)
+  if not ok or not imp then return nil end
+  return math.max(1, math.min(5, math.floor(imp)))
+end
+-- -> "lo-hi", importance | nil
+function M.paragraphs_for(book, beat, opts)
+  local imp = M.beat_importance(book, beat)
+  if opts and opts.paragraphs then return tostring(opts.paragraphs), imp end
+  return (imp and M.IMPORTANCE_PARAGRAPHS[imp]) or M.DEFAULTS.paragraphs, imp
+end
+
 function M.packet(book, n, p, task, opts)
   opts = opts or {}
   local budget = tonumber(opts.budget) or M.DEFAULTS.budget
@@ -442,13 +473,15 @@ function M.packet(book, n, p, task, opts)
 
   -- 7. the task, last
   local task_text
+  local span_of_beat, imp = M.paragraphs_for(book, task.beat, opts)
+  local weight = imp and M.IMPORTANCE_NOTE[imp]
   if task.kind == "outline" then
     task_text = string.format("Break beat %s into %s paragraph lines: one line per paragraph, in order, "
       .. "each a plain sentence with its own subject saying what happens in that paragraph "
       .. "(e.g. \"Vera counts the steps; there are nine.\"), not prose and not \"this paragraph...\". "
       .. "Cover this beat only; later beats are listed so you do not get ahead of them. "
       .. "Answer with the lines only, one per line.\n\nBEAT %s: %s", task.beat.id,
-      opts.paragraphs or M.DEFAULTS.paragraphs, task.beat.id, task.beat.text)
+      span_of_beat, task.beat.id, task.beat.text)
   elseif #task.lines == 1 then
     task_text = string.format("Continue the manuscript with ONE paragraph that does exactly this and no more:\n\n  %s\n\n"
       .. "Pick up from its last words; do not repeat them, do not summarise, do not get ahead of what follows. "
@@ -461,6 +494,7 @@ function M.packet(book, n, p, task, opts)
       .. "Pick up from the manuscript's last words without repeating them. Answer with the prose only, paragraphs "
       .. "separated by a blank line.\n\n%s", task.beat.id, #task.lines, table.concat(ls, "\n"))
   end
+  if weight then task_text = weight .. "\n\n" .. task_text end
   add("Task", task_text, nil, true)
 
   local text, report = assemble(blocks, budget)
@@ -514,6 +548,8 @@ local function append_jsonl(path, rec)
 end
 M.GENERATED = ".boggart/story/generated.jsonl"
 M.PREFS = ".boggart/style/prefs.jsonl"
+-- the author's own rewrite, kept as a preference (before -> after)
+function M.log_pref(book, rec) append_jsonl(book.root .. "/" .. M.PREFS, rec) end
 M.append_jsonl = append_jsonl
 
 -- The style verdict and the drift for a piece of prose, as report lines.
