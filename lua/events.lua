@@ -130,6 +130,7 @@ M.EVENTS = {
   ["session:created"]  = "{ id }  a fresh session row exists",
   ["session:resumed"]  = "{ id, count }  count = messages restored",
   ["session:saved"]    = "{ id, count }  transcript persisted to the store",
+  ["session:end"]      = "{ id, reason }  the session is over and its finishers ran (lua/sessionend.lua); reason = headless|tui|repl|thread_archived|thread_removed|thread_landed",
   ["turn:start"]       = "{ session, preview, chars }  preview = first 200 chars of the user text",
   ["turn:text"]        = "{ session, text }  one streamed assistant text delta (hot: fires per SSE chunk)",
   ["turn:thinking"]    = "{ session, text }  one streamed reasoning/thinking delta (hot: fires per chunk)",

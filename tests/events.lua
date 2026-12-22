@@ -553,6 +553,12 @@ do
   eq(bog.resume_session(id), true, "the session resumes")
   ok(resumed ~= nil and resumed.id == id, "bog.resume_session emits session:resumed")
   eq(resumed and resumed.count, 1, "...with what it restored")
+
+  local ended
+  events.on("session:end", function(_, d) ended = d end)
+  require("sessionend").finish(id, "repl")
+  ok(ended ~= nil and ended.id == id and ended.reason == "repl",
+     "sessionend.finish emits session:end with the id and reason")
 end
 
 -- ---- turn lifecycle --------------------------------------------------------
@@ -884,7 +890,7 @@ do
   end
   ok(#missing == 0, "every documented event is emitted by a real code path"
     .. (#missing > 0 and (" -- never saw: " .. table.concat(missing, ", ")) or ""))
-  eq(#names, 41, "the documented event list is the one this suite drove")
+  eq(#names, 42, "the documented event list is the one this suite drove")
 end
 
 -- ---- the fabric bridge (events -> src/lbus.c `bus`) ------------------------

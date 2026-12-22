@@ -263,6 +263,17 @@ Generic places an extension can attach without patching core files:
 - **TUI safe point**: `tui:idle` fires when the full-screen TUI is between
   turns and about to wait for input, never while a turn runs. Handlers must
   return quickly: the prompt waits on them.
+- **Session end**: `require("sessionend").register(name, fn)` runs
+  `fn(session_id, reason)` once when a session is over: a headless, `-p` or
+  json run finished (`headless`), the TUI or REPL exited (`tui`, `repl`), or
+  a serve thread was archived, removed or landed (`thread_archived`,
+  `thread_removed`, `thread_landed`; run as a background actor, not in the
+  request). Use it for work due at the end of a conversation, such as flushing
+  pending promotions. A finisher may do I/O; one that raises is logged and
+  the others still run. It must not write to stdout (json output is a
+  contract). Resuming or unarchiving reopens the session, so its next end
+  runs the finishers again. `session:end` (`{id, reason}`) is emitted after
+  them for observers. A session that never ran a turn has no id and no end.
 - **Spawn placement**: `swarm.add_placer(name, {accepts, spawn, description})`
   lets `spawn` run a child somewhere other than this process. When a spawn
   carries `placement`, placers are asked in registration order

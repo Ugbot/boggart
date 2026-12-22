@@ -1663,6 +1663,10 @@ if bog.mode == "worker" then
   return 0
 end
 
+-- Session end (lua/sessionend.lua): subscribed before extensions load, so an
+-- extension's init can register a finisher and have serve threads honour it.
+pcall(function() require("sessionend").install() end)
+
 -- Extensions (lua/ext.lua): after wiring, so an init can register tools, and
 -- before anything is dispatched, so a mode or flag it registers is seen by
 -- this run. Doctor loads them too, so it can say which ones failed.
@@ -2274,7 +2278,9 @@ elseif (bog.mode == "headless" or bog.mode == "oneshot") and output_format ~= "t
   bog.new_session()
   local text = boggart.prompt
   if bog.mode == "headless" then text = (io.read("*a") or ""):gsub("%s+$", "") end
-  return require("turnevents").headless_main(output_format, text)
+  local rc = require("turnevents").headless_main(output_format, text)
+  require("sessionend").finish(require("sessionend").current_id(), "headless")
+  return rc
 
 elseif bog.mode == "headless" or bog.mode == "oneshot" then
   bog.new_session()
@@ -2285,6 +2291,7 @@ elseif bog.mode == "headless" or bog.mode == "oneshot" then
   else
     run_one_turn(boggart.prompt or "")
   end
+  require("sessionend").finish(require("sessionend").current_id(), "headless")
   -- BOGGART_HEADLESS_POLICY=inbox parks asks in serve's approval inbox; a run
   -- outside serve has no inbox, so its gated calls were refused. Say so and
   -- exit 3 rather than report a run that did not do what was asked (BMUX-165).
@@ -2303,7 +2310,10 @@ else
   -- ltui swarm dashboard (`boggart swarm --tui`) is a separate mode, untouched.
   if boggart.tui and tc then
     local ok, tui = pcall(require, "tui")
-    if ok and tui and tui.run() then return 0 end
+    if ok and tui and tui.run() then
+      require("sessionend").finish(require("sessionend").current_id(), "tui")
+      return 0
+    end
   end
   local resumed = bog.resume_startup()
   if resumed then
@@ -2320,5 +2330,7 @@ else
   else
     bog.new_session()
   end
-  return do_repl()
+  local rc = do_repl()
+  require("sessionend").finish(require("sessionend").current_id(), "repl")
+  return rc
 end
