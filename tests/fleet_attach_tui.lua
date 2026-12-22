@@ -19,12 +19,18 @@ local clients={}
 local fails=0
 local function ck(ok,msg)if not ok then fails=fails+1;io.write('  FAIL: ',msg,'\n')end;return ok end
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end
+-- A deadline only bounds a failure: a passing run returns as soon as check
+-- does, so the default is set for a loaded machine (ctest -j8 beside builds).
 local function await(check,secs)
-  local end_at=uv.hrtime()+(secs or 15)*1e9
+  local end_at=uv.hrtime()+(secs or 60)*1e9
   repeat uv.run('nowait');local v=check();if v then return v end;uv.sleep(5)until uv.hrtime()>end_at
   return nil
 end
-local function client()local c=Native.new{socket=socket};clients[#clients+1]=c;return c end
+-- The client's own 5 s deadline is for an interactive surface; here the
+-- server shares this loop, and on a loaded machine a GET /fleet that took
+-- longer came back as a timeout with no page, so the prompt went out with
+-- host_id=nil and was refused as an invalid envelope (BTEST-38).
+local function client()local c=Native.new{socket=socket,timeout_ms=60000};clients[#clients+1]=c;return c end
 local function request(c,method,path,body)
   local done,why,value,status=false
   c:request(method,path,body,function(e,v,s)done=true;why=e;value=v;status=s end)
@@ -60,8 +66,7 @@ local ok,why=xpcall(function()
   assert(control.start{socket=socket})
   ck(control.panes,'the server has a pane socket')
   local c=client()
-  local _,page=attached(c);local host=page and page.host_id
-  ck(host,'GET /fleet answers')
+  ck(await(function()local _,page=attached(c);return page and page.host_id end),'GET /fleet answers with its host_id')
 
   -- ---- a hand-started TUI joins ----
   local s,t=request(c,'POST','/terminals',{cmd=uv.exepath(),args={'--eval',fixture},cwd=uv.cwd(),env=env(),cols=100,rows=30})
@@ -77,7 +82,8 @@ local ok,why=xpcall(function()
   ck(not row.capabilities.stop,'the server cannot stop a process it does not own')
 
   -- ---- a Fleet prompt reaches its composer ----
-  local cs,sent=request(c,'POST','/fleet/commands',{host_id=host,client_id='fa',command_seq=1,agent_id=row.id,
+  local _,page=attached(c)
+  local cs,sent=request(c,'POST','/fleet/commands',{host_id=page and page.host_id,client_id='fa',command_seq=1,agent_id=row.id,
     generation=row.generation,action='prompt',text='hello attached',input_revision=row.input_revision})
   ck(cs==200 and type(sent)=='table' and sent.accepted,'the prompt is accepted ('..tostring(cs)..' '..json.encode(sent or {})..')')
   local result=await(function()

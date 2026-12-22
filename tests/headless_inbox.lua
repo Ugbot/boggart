@@ -71,7 +71,9 @@ write_file(root .. "/script.json", json.encode({
   { text = "c gave up" },
   { tool_use = { id = "toolu_d", name = "write", input = { path = "d.txt", content = "d\n" } } },
   { text = "d refused" },
-  { tool_use = { id = "toolu_e", name = "bash", input = { command = "sleep 2; echo late > late.txt" } } },
+  -- long enough that the cancel lands while it sleeps, however slow the box:
+  -- with 2 s a loaded run saw the command finish before the cancel arrived
+  { tool_use = { id = "toolu_e", name = "bash", input = { command = "sleep 30; echo late > late.txt" } } },
   { text = "after the cancel" },
 }))
 local srv = io.popen(string.format("python3 %q %q 150 %q",
@@ -158,12 +160,15 @@ local function one_pending(pred)
   end, 150)
 end
 local sse_n = 0
+-- The stream asks for a replay from before this serve's first event (an id
+-- of no epoch gets a "gap" frame, then the whole ring, then live frames, each
+-- once), so it counts the same however late curl connects. A fixed 0.3 s head
+-- start was not enough under ctest -j8 beside builds (BTEST-38).
 local function sse_start()
   sse_n = sse_n + 1
   local path = root .. "/sse" .. sse_n .. ".txt"
-  os.execute(string.format("curl -sN --max-time 60 -H %s %s > %q 2>/dev/null &",
-    q("Authorization: Bearer " .. token), q(base .. "/events"), path))
-  sleep(0.3)
+  os.execute(string.format("curl -sN --max-time 120 -H %s %s > %q 2>/dev/null &",
+    q("Authorization: Bearer " .. token), q(base .. "/events?last_event_id=start"), path))
   return path
 end
 local function sse_count(path, name, id)
@@ -218,7 +223,8 @@ local result_ok, err = xpcall(function()
       "the denial is on A's log")
   end
   if p and a then
-    sleep(0.5)
+    wait_for(function() return sse_count(sse, "approval:resolved", a.id) >= 1 end, 150)
+    sleep(0.5)   -- a duplicate would come right behind the first
     eq(sse_count(sse, "approval:new", p.id), 1, "/events: approval:new once for the job's ask")
     eq(sse_count(sse, "approval:resolved", p.id), 1, "/events: approval:resolved once for the job's ask")
     eq(sse_count(sse, "approval:new", a.id), 1, "/events: approval:new once for A's ask")
@@ -281,16 +287,17 @@ local result_ok, err = xpcall(function()
   if not start_serve("BOGGART_HEADLESS_POLICY=allow") then return end
   s = http("POST", "/threads/" .. A.id .. "/prompt", { text = "sleep then write", approvals = "headless" })
   eq(s, 202, "prompt A with a slow bash call")
-  ck(wait_for(function() return sh("pgrep -f 'sleep 2; echo late' || true"):find("%d") end, 100),
+  ck(wait_for(function() return sh("pgrep -f 'sleep 30; echo late' || true"):find("%d") end, 100),
     "the bash call is running")
   s = http("POST", "/threads/" .. A.id .. "/cancel", {})
   eq(s, 202, "cancel the turn")
   ck(idle(A.id) ~= nil, "the turn ends")
-  sleep(2.5)
+  -- the command is killed, not left to finish: it would write in 30 s
+  ck(wait_for(function() return not sh("pgrep -f 'sleep 30; echo late' || true"):find("%d") end, 100),
+    "and the command is gone")
   -- searched under the whole scratch root: bash starts in the project root,
   -- which for this serve is its launch directory, not the thread worktree
   eq(sh("find " .. q(root) .. " -name late.txt"), "", "nothing the turn started writes after the cancel")
-  eq(sh("pgrep -f 'sleep 2; echo late' || true"):find("%d"), nil, "and the command is gone")
   stop_serve()
 end, debug.traceback)
 

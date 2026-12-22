@@ -2943,18 +2943,12 @@ if(TARGET boggart-studio)
         SDL_VIDEODRIVER=dummy BMUX_RENDER_DIR=${_pane_home} BOGGART_STUDIO_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/tests/${_pane_suite}.lua
         $<TARGET_FILE:boggart-studio> .
       WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-    set_tests_properties(${_pane_suite} PROPERTIES TIMEOUT 15)
-    if(_pane_suite STREQUAL "studio_terminal_attached" OR _pane_suite STREQUAL "studio_bmux_sessions" OR _pane_suite STREQUAL "studio_bmux_layout" OR _pane_suite STREQUAL "studio_server_agents")
-      set_tests_properties(${_pane_suite} PROPERTIES TIMEOUT 60)
-    endif()
-    if(_pane_suite STREQUAL "studio_terminal_remote" OR _pane_suite STREQUAL "studio_bmux_sidebar")
-      set_tests_properties(${_pane_suite} PROPERTIES TIMEOUT 60)
-    endif()
-    # ~3 s of CPU-bound shaping and screenshots alone; a loaded machine (ctest
-    # -j8 beside other work) stretched it past 15 s (BTEST-33)
-    if(_pane_suite STREQUAL "studio_terminal_clusters")
-      set_tests_properties(${_pane_suite} PROPERTIES TIMEOUT 60)
-    endif()
+    # Most of these run in about a second, but each starts Studio, loads fonts
+    # and writes screenshots: under ctest -j8 beside other builds that went
+    # past a 15 s cap with no hang (studio_terminal_clusters in BTEST-33,
+    # studio_terminal_image and studio_terminal_render in BTEST-38). The cap
+    # only bounds a hang, so it is set for a loaded machine.
+    set_tests_properties(${_pane_suite} PROPERTIES TIMEOUT 60)
     if(_pane_suite STREQUAL "studio_agent_hooks" OR _pane_suite STREQUAL "studio_provider_events" OR _pane_suite STREQUAL "studio_fleet_keyboard")
       set_tests_properties(${_pane_suite} PROPERTIES TIMEOUT 90)
     endif()

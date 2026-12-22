@@ -3,12 +3,16 @@ local uv=require 'uv';local json=require 'json';local proc=require 'proc';local 
 local dir=assert(uv.fs_mkdtemp('/tmp/bmux-server-agents-XXXXXX'));local socket=dir..'/sock'
 local clients={};local daemon;local streams={};local terminal_session
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end
+-- The client's own 5 s deadline is for an interactive surface. Here the
+-- server shares this loop (and its children this machine): under ctest -j8
+-- beside builds a stall past 5 s came back as "control request deadline
+-- exceeded" (BTEST-38). Deadlines only bound a failure; a pass is no slower.
 local function await(check,label)
-  local end_at=uv.hrtime()+8e9
+  local end_at=uv.hrtime()+60e9
   repeat uv.run('nowait');if check()then return end;uv.sleep(1)until uv.hrtime()>end_at
   error((label or 'server agent deadline')..': '..(daemon and daemon:result().out or 'in-process'))
 end
-local function client(token)local c=Native.new{socket=socket,token=token};clients[#clients+1]=c;return c end
+local function client(token)local c=Native.new{socket=socket,token=token,timeout_ms=60000};clients[#clients+1]=c;return c end
 local function request(c,method,path,body,wanted)
   local done,why,value,status=false
   c:request(method,path,body,function(e,v,s)done=true;why=e;value=v;status=s end)

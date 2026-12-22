@@ -11,10 +11,10 @@ local name='transfer-'..serve.token(8);local store=bog.store;local clients={};lo
 local function key(n)return 'bmux.session.v1:'..(n or name)end
 local function owner(n)return 'bmux.owner.v1:'..(n or name)end
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end
--- 30 s, not 8: under ctest -j8 a fresh `boggart serve` can take several
+-- 60 s, not 8: under ctest -j8 a fresh `boggart serve` can take several
 -- seconds to bind its socket, and the deadline only costs time on a failure.
 local function await(fn)
-  local deadline=uv.hrtime()+30e9
+  local deadline=uv.hrtime()+60e9
   repeat uv.run('nowait');if fn()then return end;uv.sleep(1)until uv.hrtime()>deadline
   error('transfer deadline\n'..(daemon and daemon:result().out or ''))
 end
@@ -22,7 +22,12 @@ local function good(fn)
   local done,e,v=false;fn(function(why,value)done=true;e=why;v=value end)
   await(function()return done end);assert(not e,e and e.message);return v
 end
-local function client(module,opts)local c=module.new(opts or {socket=socket});clients[#clients+1]=c;return c end
+-- The native client's own 5 s deadline is for an interactive surface; a
+-- loaded machine stalled past it and a request came back as "control request
+-- deadline exceeded" (BTEST-38), so every client here gets 60 s.
+local function client(module,opts)
+  opts=opts or {socket=socket};opts.timeout_ms=opts.timeout_ms or 60000
+  local c=module.new(opts);clients[#clients+1]=c;return c end
 local function request(c,method,path,body,status)
   local done,e,v,s=false;c:request(method,path,body,function(why,value,code)done=true;e=why;v=value;s=code end)
   await(function()return done end);assert(s==(status or 200),tostring(s)..': '..tostring(e and e.message))

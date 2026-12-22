@@ -23,12 +23,16 @@ local dir=assert(uv.fs_mkdtemp('/tmp/t15-s8-codexas-XXXXXX'));local socket=dir..
 local work=dir..'/work';assert(uv.fs_mkdir(work,448))
 local f=io.open(log,'w');if f then f:close()end
 local clients={}
+-- The client's own 5 s deadline is for an interactive surface. Here the
+-- server shares this loop (and its children this machine): under ctest -j8
+-- beside builds a stall past 5 s came back as "control request deadline
+-- exceeded" (BTEST-38). Deadlines only bound a failure; a pass is no slower.
 local function await(check,label)
-  local end_at=uv.hrtime()+15e9
+  local end_at=uv.hrtime()+60e9
   repeat uv.run('nowait');if check()then return true end;uv.sleep(5)until uv.hrtime()>end_at
   error((label or 'deadline'))
 end
-local function client()local c=Native.new{socket=socket};clients[#clients+1]=c;return c end
+local function client()local c=Native.new{socket=socket,timeout_ms=60000};clients[#clients+1]=c;return c end
 local function request(c,method,path,body,wanted)
   local done,why,value,status=false
   c:request(method,path,body,function(e,v,s)done=true;why=e;value=v;status=s end)
