@@ -242,7 +242,8 @@ static int usage(void) {
   fputs("usage: boggart ctl [--socket PATH] health|agents\n"
         "       boggart ctl [--socket PATH] agents [--offset N] [--limit N]\n"
         "       boggart ctl [--socket PATH] notify --provider NAME < hook.json\n"
-        "       boggart ctl [--socket PATH] run [--best-effort] [--provider NAME] [--name LABEL] -- COMMAND [ARG...]\n",stderr);
+        "       boggart ctl [--socket PATH] run [--best-effort] [--provider NAME] [--name LABEL] -- COMMAND [ARG...]\n"
+        "       boggart ctl hooks setup|remove [--dir DIR]   agent wrappers for shells Studio did not start\n",stderr);
   bctl_terminal_usage();return 2;
 }
 static int run_command(wrapper *w,int argc,char **argv,int i) {

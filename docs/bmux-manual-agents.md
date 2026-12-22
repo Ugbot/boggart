@@ -67,8 +67,8 @@ boggart ctl agents --offset 0 --limit 64
 ```
 
 These commands return JSON. Agent listing is scoped to the current shell's pane.
-`--socket PATH` before the verb selects a socket explicitly. `ctl` enters native
-C before loading Lua, opening the model/session store or reading the Lua overlay.
+`--socket PATH` before the verb selects a socket explicitly. `ctl` (except
+`ctl hooks`) enters native C before loading Lua, opening the model/session store or reading the Lua overlay.
 
 ## Registration and lifetime
 
@@ -197,7 +197,36 @@ retires the pane: its token is refused (`403`) and its wrapped agents are
 retired as in Studio. A server pane has no local view to raise, so its agents
 carry no Fleet focus action; clients focus the terminal by id. Automatic
 provider wrappers (the PATH shims) are a Studio feature and are not installed
-in server panes; use `boggart ctl run` explicitly.
+in server panes; use `boggart ctl run` explicitly, or install a persistent set
+once with `boggart ctl hooks setup` (below).
+
+## Persistent wrappers (BMUX-47)
+
+```sh
+boggart ctl hooks setup [--dir DIR]    # wrappers in DIR/bin (default: the data dir)
+boggart ctl hooks remove [--dir DIR]   # delete what setup wrote
+```
+
+`setup` writes the same wrapper set Studio installs per launch (codex, claude,
+opencode, gemini, boggart: whichever are on PATH) plus the Claude Fleet
+plugin, to a directory that stays, and prints the `export PATH=...` line to
+put it first on PATH. It never edits a provider's own configuration
+(`~/.claude`, `~/.codex`, ...): Claude gets the plugin through `--plugin-dir`
+on the wrapped command line. It is idempotent: a rerun leaves byte-identical
+files and rewrites only a wrapper whose target moved, by rename, so a running
+shell never execs a half-written file. A file at a wrapper path that setup did
+not write is never replaced; setup stops and says so. `remove` deletes only the
+marked wrappers and the plugin's two files, and the directories if they are
+then empty.
+
+A persistent wrapper runs the real command directly when the shell has no
+`BOGGART_PANE_ID` (a terminal BMUX did not start), so it costs nothing and
+prints nothing outside BMUX. In a server or Studio pane it registers through
+`ctl run --best-effort`. Wrapper discovery, for both sets, skips files marked
+as BMUX wrappers, so a Studio started from a shell with the persistent set on
+PATH still resolves the real agents. `ctl hooks` is the one `ctl` verb that
+loads Lua: the wrapper profiles live in `lua/agenthooks.lua`. Verified by
+`tests/ctl_hooks_setup.lua`.
 
 ## Driving terminals from a script (BMUX-38)
 

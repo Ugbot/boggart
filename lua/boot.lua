@@ -1665,7 +1665,7 @@ if bog.store.state and bog.store.state.first_run
    and bog.mode ~= "tracker" and bog.mode ~= "test" and bog.mode ~= "story" and bog.mode ~= "models" and bog.mode ~= "sessions" and bog.mode ~= "bmux"
    and bog.mode ~= "thread" and bog.mode ~= "mcp" and bog.mode ~= "connect" and bog.mode ~= "acp"
    and bog.mode ~= "servetokens" and bog.mode ~= "service" and bog.mode ~= "mcpconfig"
-   and bog.mode ~= "extension" then
+   and bog.mode ~= "hooks" and bog.mode ~= "extension" then
   io.stderr:write(bog.lifecycle.welcome(), "\n")
 end
 
@@ -1730,7 +1730,7 @@ local SCRIPTED_MCP = { tracker = true, story = true, models = true, config = tru
   extension = not (bog.extension_mode and bog.modes.get(bog.extension_mode).mcp) }
 if bog.mode ~= "eval" and bog.mode ~= "embedded" and bog.mode ~= "bmux" and bog.mode ~= "mcp"
    and bog.mode ~= "connect" and bog.mode ~= "servetokens" and bog.mode ~= "service"
-   and bog.mode ~= "mcpconfig" and bog.mode ~= "test" then
+   and bog.mode ~= "hooks" and bog.mode ~= "mcpconfig" and bog.mode ~= "test" then
   if not SCRIPTED_MCP[bog.mode] then bog.try(bog.mcphost.load) end
   -- Best-effort: if a local LLM Station is installed, expose its deterministic
   -- code-intelligence tools over MCP. Dormant (a no-op) when it is not.
@@ -2001,6 +2001,19 @@ elseif bog.mode == "servetokens" then
   -- (lua/servetokens.lua, BMUX-217). Exit 1 on an error, 2 on a usage error.
   local okc, out, code = pcall(function() return require("servetokens").cli(boggart.args or {}) end)
   if not okc then out, code = "serve: " .. tostring(out), 1 end
+  local w = (code or 0) == 0 and io.stdout or io.stderr
+  w:write(out or "", "\n")
+  w:flush()
+  os.exit(code or 0)
+elseif bog.mode == "hooks" then
+  -- `boggart ctl hooks setup|remove [--dir DIR]` (lua/agenthooks.lua, BMUX-47):
+  -- persistent agent wrappers in <data dir>/bin. Writes no provider config.
+  local uv = require "uv"
+  local okc, out, code = pcall(function()
+    return require("agenthooks").cli(boggart.args or {}, { home = bog.userdir, exe = uv.exepath(),
+      path = os.getenv("PATH"), cwd = uv.cwd(), previous_bin = os.getenv("BOGGART_AGENT_BIN") })
+  end)
+  if not okc then out, code = "hooks: " .. tostring(out), 1 end
   local w = (code or 0) == 0 and io.stdout or io.stderr
   w:write(out or "", "\n")
   w:flush()

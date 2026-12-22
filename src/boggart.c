@@ -251,6 +251,12 @@ static void configure(lua_State *L, int argc, char **argv) {
     /* `boggart service install|status|uninstall` -- serve as a launchd or
      * systemd user service (lua/service.lua, BMUX-218). Its flags are the verb's. */
     else if (strcmp(argv[i], "service") == 0) { mode = "service"; consumed = ++i; i = argc; }
+    /* `boggart ctl hooks setup|remove [--dir DIR]` -- the persistent agent
+     * wrapper set (lua/agenthooks.lua, BMUX-47). Every other ctl verb is
+     * native and never reaches this parser (see main). */
+    else if (strcmp(argv[i], "ctl") == 0 && i + 1 < argc && strcmp(argv[i + 1], "hooks") == 0) {
+      mode = "hooks"; i += 2; consumed = i; i = argc;
+    }
     else if (strcmp(argv[i], "thread") == 0 || strcmp(argv[i], "threads") == 0) {
       mode = "thread"; consumed = ++i; i = argc;
     }
@@ -552,14 +558,18 @@ static int early_exit_flags(int argc, char **argv) {
 
 int main(int argc, char **argv) {
   bpty_reexec(argc,argv);
-  if(argc>1 && !strcmp(argv[1],"ctl"))return boggart_ctl_main(argc-2,argv+2);
+  /* `ctl hooks` writes wrapper scripts from the Lua profiles, so it boots
+   * Lua like the other scripted verbs; the rest of ctl stays one exec. */
+  int ctl_hooks = argc > 2 && !strcmp(argv[1], "ctl") && !strcmp(argv[2], "hooks");
+  if(argc>1 && !strcmp(argv[1],"ctl") && !ctl_hooks)return boggart_ctl_main(argc-2,argv+2);
   /* `boggart jail` runs before any Lua state or store exists: it is the
    * sandboxed child of a bash call, and must cost one exec, not a boot. */
   if(argc>1 && !strcmp(argv[1],"jail"))return boggart_jail_main(argc-2,argv+2);
   /* `boggart thread --help` is the verb's own help (lua/threadcli.lua). */
   int thread_verb = argc > 1 && (!strcmp(argv[1], "thread") || !strcmp(argv[1], "threads")
                                  || !strcmp(argv[1], "mcp") || !strcmp(argv[1], "connect")
-                                 || !strcmp(argv[1], "acp") || !strcmp(argv[1], "service"));
+                                 || !strcmp(argv[1], "acp") || !strcmp(argv[1], "service")
+                                 || ctl_hooks);
   int early = thread_verb ? 0 : early_exit_flags(argc, argv);
   if (early == 1) return 0;
   int help_pass = early == 2;
