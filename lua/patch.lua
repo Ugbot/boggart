@@ -14,8 +14,10 @@
 --                                                         reads, writes or
 --                                                         removes; for perm)
 --   plan(files, opts)           -> changes | nil, err    (all hunks checked)
---   commit(changes)             -> true | nil, err       (temp+rename, rolled
---                                                         back on failure)
+--   commit(changes [, fs])      -> true | nil, err       (temp+rename, rolled
+--                                                         back on failure; or
+--                                                         through a toolfs
+--                                                         backend)
 local M = {}
 
 -- ---- text as lines ---------------------------------------------------------
@@ -393,7 +395,8 @@ end
 
 -- plan(files, opts) -> changes | nil, err. Reads every file and applies every
 -- hunk in memory; nothing is written. opts.cwd resolves relative paths,
--- opts.read overrides the file reader (tests). Each change is
+-- opts.read and opts.exists override how files are read and probed (a
+-- toolfs backend that is not the local disk, tests). Each change is
 --   { path, old = text|nil (nil: the file is new), new = text|nil (nil: it is
 --     deleted), dest = where the new text lands (path, or the move target),
 --     kind }
@@ -404,6 +407,7 @@ function M.plan(files, opts)
     if not f then return nil end
     local s = f:read("*a"); f:close(); return s
   end
+  local exists = opts.exists or exists
   local changes, seen = {}, {}
   local function claim(p)
     if seen[p] then return nil, p .. " appears more than once in the patch" end
@@ -458,13 +462,61 @@ local function write(path, data)
   return true
 end
 
--- commit(changes) -> true | nil, err. Every new text is first written to a
+-- commit through a file backend that is not the local disk (lua/toolfs.lua).
+-- A backend has no rename to make the swap atomic, so the guarantee is the
+-- next one down: each file is written whole, in order, and a failure part
+-- way writes back the originals held in memory and removes what was added.
+local function commit_via(changes, fs)
+  for _, c in ipairs(changes) do
+    -- refuse before writing anything, not after half the patch has landed
+    if (c.new == nil or c.dest ~= c.path) and type(fs.remove) ~= "function" then
+      return nil, "the file backend cannot remove files, so " .. c.path
+        .. " cannot be deleted or moved; nothing was written"
+    end
+  end
+  local done = {}
+  local function rollback()
+    for k = #done, 1, -1 do
+      local c = done[k]
+      if c.old ~= nil then fs.write(c.path, c.old) end
+      if c.new ~= nil and (c.old == nil or c.dest ~= c.path) then fs.remove(c.dest) end
+    end
+  end
+  for _, c in ipairs(changes) do
+    local ok, err = true, nil
+    if c.new ~= nil then
+      local dir = parent_of(c.dest)
+      if dir and dir ~= "" then fs.mkdir_p(dir) end
+      ok, err = fs.write(c.dest, c.new)
+      if ok and c.dest ~= c.path then
+        done[#done + 1] = c
+        ok, err = fs.remove(c.path)
+        if ok then goto next end
+      end
+    else
+      ok, err = fs.remove(c.path)
+    end
+    if not ok then
+      rollback()
+      return nil, "cannot write " .. tostring(c.dest or c.path) .. ": " .. tostring(err)
+        .. "; the files already changed were restored"
+    end
+    done[#done + 1] = c
+    ::next::
+  end
+  return true
+end
+
+-- commit(changes [, fs]) -> true | nil, err. With fs (a toolfs backend that is
+-- not the local disk) the changes go through it; see commit_via. Otherwise
+-- every new text is first written to a
 -- temp file beside its destination (so the rename stays on one filesystem);
 -- only when all of them are on disk are they renamed into place. A failure
 -- while staging removes the temps and changes nothing; a failure while
 -- renaming puts back what was already swapped, from the originals held in
 -- memory.
-function M.commit(changes)
+function M.commit(changes, fs)
+  if fs then return commit_via(changes, fs) end
   local okuv, uv = pcall(require, "uv")
   if not okuv then uv = nil end
   local staged = {}

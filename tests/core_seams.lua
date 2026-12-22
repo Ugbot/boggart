@@ -6,7 +6,11 @@
 --     including the store itself, which runs in WAL
 --   * the file tools (read, write, edit, list) reach files through toolfs, and
 --     a test backend put there sees every call and the disk sees none
---   * mail await stashed for `inbox` outlives the connection, i.e. a restart
+--   * so do multi_edit, apply_patch, the generated-tool file primitives
+--     (sys.read/write/listdir/stat/glob) and the grep floor under
+--     code_search, symbol_search and find_references
+--   * mail await stashed for `inbox` outlives the connection, and the process:
+--     one boggart process stashes, exits, and a second one takes it
 --
 -- Fully offline. Run: boggart --eval tests/core_seams.lua
 local db = require("db")
@@ -103,7 +107,7 @@ end
 do
   local files, calls = { ["/w/a.txt"] = "one\ntwo\n" }, {}
   local fake = {
-    name = "memory",
+    name = "memory", root = "/w",
     read = function(p) calls[#calls + 1] = "read " .. p; local d = files[p]; if d then return d end; return nil, "no such file" end,
     write = function(p, d) calls[#calls + 1] = "write " .. p; files[p] = d; return true end,
     stat = function(p)
@@ -113,10 +117,11 @@ do
     end,
     listdir = function(p)
       calls[#calls + 1] = "listdir " .. p
-      local out = {}
+      local out, seen = {}, {}
       for k in pairs(files) do
         local name = k:sub(1, #p + 1) == p .. "/" and k:sub(#p + 2)
-        if name and not name:find("/") then out[#out + 1] = name end
+        name = name and name:match("^[^/]+")   -- a file, or the directory it is in
+        if name and not seen[name] then seen[name] = true; out[#out + 1] = name end
       end
       return out
     end,
@@ -140,6 +145,79 @@ do
   ok(sys.stat("/w/b.txt") ~= "file", "nothing reached the real disk")
   ok(#calls >= 5, "every file operation was seen by the backend (" .. #calls .. ")")
 
+  -- multi_edit and apply_patch: read, plan and commit all through the backend
+  out = run("multi_edit", { path = "/w/a.txt", edits = { { old = "one", new = "uno" }, { old = "deux", new = "dos" } } })
+  ok(out:find("^Edited") and files["/w/a.txt"] == "uno\ndos\n", "multi_edit goes through the backend: " .. out:sub(1, 80))
+  out = run("multi_edit", { path = "/w/a.txt", edits = { { old = "uno", new = "x" }, { old = "absent", new = "y" } } })
+  ok(files["/w/a.txt"] == "uno\ndos\n", "a multi_edit miss leaves the backend's file as it was")
+  out = run("apply_patch", { patch = table.concat({
+    "*** Begin Patch",
+    "*** Update File: /w/a.txt",
+    "@@",
+    " uno",
+    "-dos",
+    "+two",
+    "*** Add File: /w/new/c.txt",
+    "+created",
+    "*** End Patch" }, "\n") })
+  ok(out:find("^Applied patch to 2") and files["/w/a.txt"] == "uno\ntwo\n" and files["/w/new/c.txt"] == "created\n",
+    "apply_patch updates and adds in the backend: " .. out:sub(1, 120))
+  ok(sys.stat("/w/new/c.txt") == nil, "apply_patch wrote nothing to the real disk")
+  -- deleting needs remove(); without it the whole patch is refused up front
+  local del = table.concat({ "*** Begin Patch", "*** Update File: /w/a.txt", "@@", " uno", "-two", "+2",
+    "*** Delete File: /w/b.txt", "*** End Patch" }, "\n")
+  out = run("apply_patch", { patch = del })
+  ok(out:find("cannot remove", 1, true) and files["/w/a.txt"] == "uno\ntwo\n" and files["/w/b.txt"],
+    "a backend without remove refuses a deleting patch whole: " .. out:sub(1, 120))
+  fake.remove = function(p) calls[#calls + 1] = "remove " .. p; files[p] = nil; return true end
+  out = run("apply_patch", { patch = del })
+  ok(out:find("^Applied") and files["/w/a.txt"] == "uno\n2\n" and files["/w/b.txt"] == nil,
+    "with remove, the patch deletes in the backend: " .. out:sub(1, 120))
+  -- a write failing part way puts back what had already changed
+  files["/w/b.txt"] = "bee\n"
+  local real_write = fake.write
+  fake.write = function(p, d) if p == "/w/b.txt" then return nil, "bucket full" end; return real_write(p, d) end
+  out = run("apply_patch", { patch = table.concat({ "*** Begin Patch", "*** Update File: /w/a.txt", "@@", "-uno",
+    "+one", "*** Update File: /w/b.txt", "@@", "-bee", "+B", "*** End Patch" }, "\n") })
+  ok(out:find("bucket full", 1, true) and files["/w/a.txt"] == "uno\n2\n" and files["/w/b.txt"] == "bee\n",
+    "a failed write rolls the backend back: " .. out:sub(1, 120))
+  fake.write = real_write
+
+  -- generated tools' file primitives, through the same capability path they use
+  -- /w is outside the project, so the gate would ask; this checks where the
+  -- call lands, not the gate, which judges it the same as before.
+  local invoke = require("invoke")
+  local pst = require("perm").state()
+  local function prim(name, ...)
+    local saved = pst.approve_all
+    pst.approve_all = true
+    local r, e = invoke.call(nil, name, { values = table.pack(...) })
+    pst.approve_all = saved
+    if e then return nil, e.message end
+    return table.unpack(r, 1, r.n)
+  end
+  local r1, e1 = prim("sys.read", "/w/new/c.txt")
+  eq(r1, "created\n", "sys.read reads the backend (" .. tostring(e1) .. ")")
+  ok(prim("sys.write", "/w/gen.txt", "gen\n") and files["/w/gen.txt"] == "gen\n", "sys.write writes the backend")
+  eq(prim("sys.stat", "/w/gen.txt"), "file", "sys.stat asks the backend")
+  local g = prim("sys.glob", "/w/*.txt") or {}
+  eq(table.concat(g, ","), "/w/a.txt,/w/b.txt,/w/gen.txt", "sys.glob matches in the backend")
+  eq(table.concat(toolfs.glob("/w/*/c.t?t"), ","), "/w/new/c.txt", "glob walks one level per segment")
+  eq(#toolfs.glob("/w/[!ab]*.txt"), 1, "a negated class matches only gen.txt")
+
+  -- the grep floor searches the backend's files, not the process's cwd
+  files["/w/src/mod.lua"] = "local function needle_fn() end\nreturn needle_fn_more\n"
+  out = run("code_search", { query = "needle_fn", limit = 5 })
+  ok(out:find("/w/src/mod.lua:1:", 1, true) and out:find("/w/src/mod.lua:2:", 1, true),
+    "code_search greps the backend from its root: " .. out:sub(1, 160))
+  out = tools.grep_floor("needle_fn", "/w", 10, false)
+  ok(out:find("/w/src/mod.lua:1:", 1, true) and not out:find(":2:", 1, true),
+    "a word grep skips needle_fn_more: " .. out:sub(1, 160))
+  out = tools.grep_floor("needle_fn", "/w", 10, true)
+  ok(out:find(":1:", 1, true) and out:find(":2:", 1, true), "a fixed grep finds both lines")
+  out = run("find_references", { symbol = "needle_fn", path = "/w/src/mod.lua" })
+  ok(out:find("/w/src/mod.lua:1:", 1, true), "find_references greps one backend file: " .. out:sub(1, 160))
+
   toolfs.use(nil)
   ok(toolfs.is_local() and prev == toolfs.LOCAL, "use(nil) puts the local disk back")
   local real = base .. "/real.txt"
@@ -161,6 +239,37 @@ do
   ok(got[1] and got[1]:find("first") and got[2] and got[2]:find("second"), "in the order they were stashed")
   eq(#fresh.stash_take(box), 0, "taking empties the stash")
   package.loaded["tools_swarm"] = swarm_tools
+end
+
+-- ---- the stash outlives the process --------------------------------------------
+-- The reopen above keeps the interpreter; a restart does not. Two separate
+-- boggart processes share only the store file named by BOGGART_STORE.
+do
+  local uv = require("uv")
+  local shared = base .. "/restart/store.db"
+  local put, take = base .. "/stash_put.lua", base .. "/stash_take.lua"
+  assert(bog.util.write_file(put, [[
+    local t = require("tools_swarm")
+    assert(bog.store.state.path == os.getenv("BOGGART_STORE"), "child opened the injected store")
+    t.stash_push(424242, '{"kind":"msg","text":"across"}')
+    t.stash_push(424242, '{"kind":"msg","text":"processes"}')
+    io.write("STASHED\n")
+  ]]))
+  assert(bog.util.write_file(take, [[
+    local got = require("tools_swarm").stash_take(424242)
+    io.write("TOOK ", #got, " ", got[1] or "", " ", got[2] or "", "\n")
+    io.write("AGAIN ", #require("tools_swarm").stash_take(424242), "\n")
+  ]]))
+  local function child(script)
+    local p = assert(io.popen(string.format("BOGGART_STORE=%q %q --eval %q 2>&1", shared, uv.exepath(), script)))
+    local o = p:read("a"); p:close(); return o
+  end
+  local o1 = child(put)
+  ok(o1:find("STASHED", 1, true), "process 1 stashed: " .. o1:sub(1, 200))
+  local o2 = child(take)
+  ok(o2:find("TOOK 2 ", 1, true) and o2:find("across", 1, true) and o2:find("processes", 1, true),
+    "process 2 took both messages in order: " .. o2:sub(1, 200))
+  ok(o2:find("AGAIN 0", 1, true), "and the stash is empty after the take")
 end
 
 io.write(string.format("core_seams: %d passed, %d failed\n", passed, failed))

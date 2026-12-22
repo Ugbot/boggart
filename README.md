@@ -292,7 +292,10 @@ path to the `.db` file), or by an embedder setting `bog.store_path` before boot;
 credentials and overlay stay in the directory above. Hosts with no lasting disk
 of their own can also snapshot the store with `conn:serialize()` and load it
 back with `db.deserialize(bytes)`, and can put their own file backend behind
-the read/write/edit/list tools with `require("toolfs").use(backend)`.
+the file tools with `require("toolfs").use(backend)`: read, write, edit,
+multi_edit, apply_patch and list, generated tools' `sys.read`/`sys.write`/
+`sys.glob` and friends, and the grep that code_search and symbol_search fall
+back to (lua/toolfs.lua lists what a backend provides).
 
 Everything in it is created on demand, on every start — directories, database,
 schema. Missing pieces are the normal state of a new machine, not an error.

@@ -282,6 +282,14 @@ local function tool_edit(a)
     a.path, note, ctx_from, ctx_to, #ulines, table.concat(ctx, "\n"))
 end
 
+-- The file backend patch.commit writes through, or nil for the local disk,
+-- where it keeps its temp-file-and-rename path (lua/toolfs.lua).
+local function patch_fs()
+  if toolfs.is_local() then return nil end
+  return { write = toolfs.write, mkdir_p = toolfs.mkdir_p,
+    remove = type(toolfs.backend().remove) == "function" and toolfs.remove or nil }
+end
+
 -- multi_edit (BBENCH-28): several exact replacements in one file, applied in
 -- memory in order; the file is written once, and only if every edit matched.
 -- A miss names the edit's index and leaves the file byte-identical.
@@ -289,7 +297,7 @@ local function tool_multi_edit(a)
   if type(a.path) ~= "string" then return M.err(M.ERR.validation, "multi_edit requires 'path'") end
   local special = special_path(a.path, "multi_edit")
   if special then return special end
-  local data, err = util.read_file(a.path)
+  local data, err = toolfs.read(a.path)
   if not data then return M.err(M.ERR.capability, "cannot read " .. a.path .. ": " .. tostring(err)) end
   local P = require("patch")
   local updated, at = P.apply_edits(data, a.edits)
@@ -298,7 +306,8 @@ local function tool_multi_edit(a)
   end
   local note, refused = claim_note(a.path)
   if refused then return refused end
-  local ok, cerr = P.commit({ { kind = "update", path = a.path, dest = a.path, old = data, new = updated } })
+  local ok, cerr = P.commit({ { kind = "update", path = a.path, dest = a.path, old = data, new = updated } },
+    patch_fs())
   if not ok then return M.err(M.ERR.runtime, tostring(cerr)) end
   events.emit("file:edit", { path = a.path, bytes = #updated })
   sink(a.path, updated)
@@ -317,7 +326,10 @@ local function tool_apply_patch(a)
   local files, perr = P.parse(a.patch)
   if not files then return M.err(M.ERR.validation, "%s; nothing was applied", tostring(perr)) end
   local cwd = (type(a.cwd) == "string" and a.cwd ~= "") and a.cwd or nil
-  local changes, err = P.plan(files, { cwd = cwd })
+  local fs = patch_fs()
+  local changes, err = P.plan(files, { cwd = cwd,
+    read = fs and function(p) return (toolfs.read(p)) end or nil,
+    exists = fs and function(p) return toolfs.stat(p) ~= nil end or nil })
   if not changes then return M.err(M.ERR.validation, "%s; nothing was applied", tostring(err)) end
   local notes = {}
   for _, c in ipairs(changes) do
@@ -326,7 +338,7 @@ local function tool_apply_patch(a)
     if refused then return refused end
     if n ~= "" then notes[#notes + 1] = n end
   end
-  local ok, cerr = P.commit(changes)
+  local ok, cerr = P.commit(changes, fs)
   if not ok then return M.err(M.ERR.runtime, tostring(cerr)) end
   local lines = {}
   for _, c in ipairs(changes) do
@@ -696,7 +708,16 @@ end
 
 -- Every effectful compatibility primitive is admitted as its own capability.
 -- This is an application boundary; trusted installed Lua/native code is privileged.
-local primitive_runners = { ["sys.read"]=util.read_file, ["sys.write"]=util.write_file }
+-- The file primitives go through toolfs, as the file tools do, so a host that
+-- put another backend there sees generated tools' file access as well.
+local primitive_runners = {
+  ["sys.read"]=function(p) return toolfs.read(p) end,
+  ["sys.write"]=function(p, data) return toolfs.write(p, data) end,
+  ["sys.listdir"]=function(p) return toolfs.listdir(p) end,
+  ["sys.stat"]=function(p) return toolfs.stat(p) end,
+  ["sys.mkdir_p"]=function(p) return toolfs.mkdir_p(p) end,
+  ["sys.glob"]=function(p) return toolfs.glob(p) end,
+}
 -- Generated code's sys.exec is the model's shell too: it is marked as bash's
 -- is, and runs in the same OS jail (lua/jail.lua). The global sys.exec stays
 -- unjailed: trusted internals use it. A refusal is a raised error, as
@@ -735,8 +756,24 @@ local function through_dangling_link(path, uv)
   end
   return nil
 end
+-- Under a file backend that is not the local disk (lua/toolfs.lua) there are
+-- no disk symlinks to see through, and the path may not exist on this machine
+-- at all: the gate judges the path spelled out, made absolute and with '.'
+-- and '..' folded, which is what the backend will be asked for.
+local function lexical(path)
+  local absolute=path:sub(1,1)=="/" and path or (require("uv").cwd().."/"..path)
+  local comps={}
+  for c in absolute:gmatch("[^/]+") do
+    if c==".." then
+      assert(#comps>0, "invalid path")
+      comps[#comps]=nil
+    elseif c~="." then comps[#comps+1]=c end
+  end
+  return "/"..table.concat(comps,"/")
+end
 local function canonical(path, create)
   assert(type(path)=="string", "path required")
+  if not toolfs.is_local() then return lexical(path) end
   local uv=require("uv")
   local resolved=uv.fs_realpath(path)
   if resolved then return resolved end
@@ -3446,6 +3483,9 @@ M.register("code_search", {
       return M.err(M.ERR.validation, "code_search needs a non-empty 'query'")
     end
     local limit = (a and tonumber(a.limit)) or 12
+    -- Every tier above grep indexes the local tree; under another file
+    -- backend only the grep floor searches the files the tools see.
+    if not toolfs.is_local() then return M.grep_floor(q, nil, limit, true) end
 
     -- 0. The ZMQ transport, when up. A failure means it just went down
     -- (stationlink flips it); the next tier answers. Never MCP as backup.
@@ -3494,6 +3534,9 @@ end
 M.station_miss = station_miss
 
 local function station_call(tool, params)
+  -- station indexes the local tree; under another file backend it would
+  -- answer about files the tools cannot see
+  if not toolfs.is_local() then return nil end
   local okz, stn = pcall(require, "stationlink")
   if not (okz and stn and stn.active and stn.active()) then return nil end
   local out = stn.call(tool, params)
@@ -3506,6 +3549,11 @@ end
 -- bash approval gate -- a search tool asking permission to search.
 local function sq(x) return "'" .. tostring(x):gsub("'", "'\\''") .. "'" end
 local function grep_floor(pattern, path, limit, fixed)
+  -- A backend that is not the local disk has no files for grep to open.
+  if not toolfs.is_local() then
+    local hits = toolfs.grep(tostring(pattern), path or toolfs.backend().root or ".", math.floor(limit or 30), not fixed)
+    return #hits > 0 and table.concat(hits, "\n") or ("No matches for " .. tostring(pattern))
+  end
   local cmd = "grep -rnI" .. (fixed and "F" or "w") .. " -e " .. sq(pattern) .. " "
     .. (path and sq(path) or ".") .. " 2>/dev/null | head -n " .. tostring(math.floor(limit or 30))
   local ok, r = pcall(require("proc").run, cmd, 60)
