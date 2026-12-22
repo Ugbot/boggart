@@ -82,6 +82,30 @@ local pr = cmd("proposals")
 has(pr, "1 pending", "a model write is a proposal")
 has(pr, "ch03 / entity", "grouped as it is decided")
 
+-- ---- @ takes a scene or a chapter, not only a story time ---------------------------------------------------
+has(cmd("bible @S1"), "as of S1 (t=6)", "@S1 is the scene's story time")
+has(cmd("char moth @ch1"), "as of the end of chapter 1 (t=6)", "@ch1 is where chapter 1 leaves the world")
+has(cmd("char moth @ch1"), "holds brass-key", "and the state is the state then")
+has(cmd("bible @S9"), "story: no scene S9", "an unknown scene says so")
+has(cmd("bible @ch9"), "chapter 9 has no scenes", "a chapter with no scenes says so")
+has(cmd("bible @soon"), "is not a story time, a scene (S3) or a chapter (ch7)", "and anything else")
+local bm2 = assert(sv.bible_model(B, "ch1"))
+ok(bm2.at == 6, "the model resolves @ the same way for the studio")
+
+-- ---- the context inspector as a view -----------------------------------------------------------------------
+local cx = cmd("context S1")
+has(cx, "context for S1  The Red Door", "the context view names its scene")
+has(cx, "POV vera-lind", "with its POV")
+has(cx, "Tier 1  always", "tier by tier")
+has(cx, "Tier 2  pinned to this scene", "every tier")
+has(cx, "✓ kept", "each item with its fate")
+has(cx, "scene S1 — the scene being drafted", "and why it is there")
+has(cmd("context B1"), "context for S1  The Red Door, beat B1", "a beat opens its scene's context")
+has(cmd("context"), "story: /story context <S1|B4>", "it needs a scene")
+has(cmd("context show scene=S1"), "Context for S1", "context show still reaches the tool's inspector")
+local cm = assert(sv.context_model(B, "S1"))
+ok(cm.kept >= 1 and #cm.tiers == 6, "the model: six tiers and what was kept")
+
 -- ---- one table of views for both surfaces ------------------------------------------------------------
 for _, name in ipairs(sv.VIEW_ORDER) do ok(sv.VIEWS[name] ~= nil, "view " .. name .. " is registered") end
 local narrow = assert(sv.render_view("bible", B, nil, nil, 40))

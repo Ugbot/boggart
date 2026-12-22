@@ -6,6 +6,8 @@
 --   /story                 the books: chapters, words (of target)
 --   /story chapters [book] the chapter navigator
 --   /story bible|char|timeline|scenes|findings|proposals   the story model's views (M6)
+--   /story context <scene|beat>   what the drafter would see for a scene, tier by tier
+--   @t is a story time, a scene (@S3) or a chapter (@ch7: the end of chapter 7)
 --   /story <noun> <action> key=value ...   any `story` tool call
 local sb = require("story.book")
 local si = require("story.index")
@@ -111,7 +113,8 @@ end
 -- ---- the story model's views (M6) -----------------------------------------------------
 -- Each is a plain table the TUI renders below and the studio's Story tab
 -- (studio/data/core/storyview.lua) draws, so a book reads the same in both.
--- `at` is a story time (t): the world as it stands then.
+-- `at` is when: a story time (t), a scene (S3: its time) or a chapter (ch7:
+-- its last scene's time, so the world as the chapter leaves it).
 local function model_book(spec)
   local b, e = sb.resolve(spec)
   if not b then return nil, e end
@@ -119,6 +122,33 @@ local function model_book(spec)
   sm.ensure_schema()
   sm.sync_in(b.name, b.root)
   return b, sm
+end
+
+-- at -> t, label | nil, err. nil at is now (nil t, no label).
+function M.resolve_at(book, at)
+  if at == nil or at == "" then return nil end
+  if tonumber(at) then return tonumber(at), "t=" .. tostring(tonumber(at)) end
+  local s = tostring(at):gsub("^@", "")
+  local st = require("story.structure")
+  local sid = s:upper():match("^(S%d+)$")
+  if sid then
+    local sc = st.scene(book, sid)
+    if not sc then return nil, "no scene " .. sid end
+    local t = tonumber(sc.t) or tonumber(sc.pos)
+    if not t then return nil, sid .. " has no story time" end
+    return t, sid .. " (t=" .. tostring(t) .. ")"
+  end
+  local n = s:lower():match("^ch?a?p?t?e?r?%s*(%d+)$")
+  if n then
+    local last
+    for _, sc in ipairs(st.scenes(book, tonumber(n))) do
+      local t = tonumber(sc.t) or tonumber(sc.pos)
+      if t and (not last or t > last) then last = t end
+    end
+    if not last then return nil, "chapter " .. n .. " has no scenes with a story time (story scene add chapter=" .. n .. ")" end
+    return last, "the end of chapter " .. n .. " (t=" .. tostring(last) .. ")"
+  end
+  return nil, "@" .. s .. " is not a story time, a scene (S3) or a chapter (ch7)"
 end
 
 local function delta_text(d)
@@ -152,9 +182,11 @@ end
 M.KIND_ORDER = { "character", "place", "item", "faction", "group", "other" }
 
 -- The bible: every canon entity by kind, with aliases and its state at `at`.
-function M.bible_model(spec, at)
+function M.bible_model(spec, when)
   local b, sm = model_book(spec)
   if not b then return nil, sm end
+  local at, label = M.resolve_at(b.name, when)
+  if when and not at then return nil, label end
   local groups, by = {}, {}
   for _, k in ipairs(M.KIND_ORDER) do by[k] = { kind = k, rows = {} } end
   for _, e in ipairs(sm.q("SELECT * FROM st_entity WHERE book = ? AND status = 'canon' ORDER BY kind, name, id", { b.name })) do
@@ -170,14 +202,16 @@ function M.bible_model(spec, at)
   for _, k in ipairs(M.KIND_ORDER) do
     if #by[k].rows > 0 then groups[#groups + 1] = by[k]; n = n + #by[k].rows end
   end
-  return { name = b.name, title = b.m.title or b.name, at = at, groups = groups, count = n }
+  return { name = b.name, title = b.m.title or b.name, at = at, at_label = label, groups = groups, count = n }
 end
 
 -- One character (or any entity) at `at`: state, relations, what they know
 -- and the secrets they do NOT know yet, and their history up to then.
-function M.character_model(spec, name, at)
+function M.character_model(spec, name, when)
   local b, sm = model_book(spec)
   if not b then return nil, sm end
+  local at, label = M.resolve_at(b.name, when)
+  if when and not at then return nil, label end
   local e, ee = sm.resolve1(b.name, name or "")
   if not e then return nil, ee end
   local st = sm.state(b.name, e.id, at)
@@ -201,6 +235,7 @@ function M.character_model(spec, name, at)
   local hist = {}
   for _, h in ipairs(st.history) do hist[#hist + 1] = { t = h.t, event = h.event, text = delta_text(h) } end
   return { name = b.name, id = e.id, display = e.name, kind = e.kind, body = e.body ~= "" and e.body or nil, at = at,
+           at_label = label,
            place = st.place, ended = st.ended, items = st.items, fields = fields, relations = rel,
            knows = knows, unknown = unknown, history = hist }
 end
@@ -279,10 +314,45 @@ function M.proposals_model(spec)
   return { name = b.name, title = b.m.title or b.name, groups = groups, count = n }
 end
 
-local function at_label(at) return at and ("  as of t=" .. tostring(at)) or "" end
+-- The context inspector for a scene (or the scene of a beat): every item the
+-- drafter could be given, by tier, with why it is there, what it costs and
+-- whether it was kept, dropped over its tier's budget, or withheld.
+function M.context_model(spec, ref)
+  local b, sm = model_book(spec)
+  if not b then return nil, sm end
+  local st = require("story.structure")
+  ref = tostring(ref or ""):upper()
+  local beat = ref:match("^B%d+$") and ref or nil
+  local sid = beat and st.scene_of_beat(b.name, beat) or ref
+  if not sid or sid == "" then return nil, "which scene? /story context S1 (or a beat, B4)" end
+  local ctx, e = st.context(b.name, sid, { beat = beat })
+  if not ctx then return nil, e end
+  local sc = ctx.scene
+  local tiers, kept, dropped, held, chars = {}, 0, 0, 0, 0
+  for _, tr in ipairs(st.TIERS) do
+    local ti = ctx.tiers[tr.n]
+    local rows = {}
+    for _, it in ipairs(ctx.items) do
+      if it.tier == tr.n then
+        local fate = it.state == "kept" and "kept" or (it.state:match("^dropped") and "dropped" or "withheld")
+        rows[#rows + 1] = { label = it.label, reason = it.reason, cost = it.cost or 0, fate = fate,
+                            why = fate ~= "kept" and it.state or nil }
+        if fate == "kept" then kept = kept + 1; chars = chars + (it.cost or 0)
+        elseif fate == "dropped" then dropped = dropped + 1 else held = held + 1 end
+      end
+    end
+    tiers[#tiers + 1] = { n = tr.n, name = ti.name or tr.name, used = ti.used or 0, budget = ti.budget or tr.budget, rows = rows }
+  end
+  return { name = b.name, title = b.m.title or b.name, beat = beat,
+           scene = { id = sc.id, title = sc.title ~= "" and sc.title or nil, chapter = sc.chapter, pos = sc.pos, t = sc.t,
+                     pov = sc.pov, place = sc.place },
+           tiers = tiers, kept = kept, dropped = dropped, withheld = held, chars = chars }
+end
+
+local function at_label(at, label) return at and ("  as of " .. (label or ("t=" .. tostring(at)))) or "" end
 
 function M.render_bible(m, width)
-  local out = { m.title .. "  — the bible" .. at_label(m.at), string.format("%d entities", m.count) }
+  local out = { m.title .. "  — the bible" .. at_label(m.at, m.at_label), string.format("%d entities", m.count) }
   for _, g in ipairs(m.groups) do
     out[#out + 1] = ""
     out[#out + 1] = g.kind:sub(1, 1):upper() .. g.kind:sub(2) .. "s  " .. #g.rows
@@ -296,7 +366,7 @@ function M.render_bible(m, width)
 end
 
 function M.render_character(m, width)
-  local out = { m.display .. "  (" .. m.id .. ", " .. m.kind .. ")" .. at_label(m.at) }
+  local out = { m.display .. "  (" .. m.id .. ", " .. m.kind .. ")" .. at_label(m.at, m.at_label) }
   if m.body then out[#out + 1] = m.body end
   local now = {}
   if m.ended then now[#now + 1] = "ended at t=" .. m.ended end
@@ -380,6 +450,28 @@ function M.render_proposals(m, width)
   return fit(table.concat(out, "\n"), width)
 end
 
+function M.render_context(m, width)
+  local sc = m.scene
+  local out = { string.format("%s  — context for %s%s%s", m.title, sc.id, sc.title and ("  " .. sc.title) or "",
+      m.beat and (", beat " .. m.beat) or ""),
+    string.format("chapter %s, pos %s, t %s%s%s", tostring(sc.chapter), tostring(sc.pos), tostring(sc.t),
+      sc.pov and ("  POV " .. sc.pov) or "", sc.place and ("  at " .. sc.place) or ""),
+    string.format("%d kept (%d chars), %d dropped, %d withheld", m.kept, m.chars, m.dropped, m.withheld) }
+  for _, tr in ipairs(m.tiers) do
+    out[#out + 1] = ""
+    out[#out + 1] = string.format("Tier %d  %s  (%d/%d chars)", tr.n, tr.name, tr.used, tr.budget)
+    for _, r in ipairs(tr.rows) do
+      local g = r.fate == "kept" and "✓ kept    " or (r.fate == "dropped" and "✗ DROPPED " or "… withheld")
+      out[#out + 1] = string.format("  %s %5d  %s — %s", g, r.cost, r.label, r.reason)
+      if r.why then out[#out + 1] = "             (" .. r.why .. ")" end
+    end
+    if #tr.rows == 0 then out[#out + 1] = "  (nothing)" end
+  end
+  out[#out + 1] = ""
+  out[#out + 1] = "The packet text: /story context show scene=" .. sc.id .. " text=true"
+  return fit(table.concat(out, "\n"), width)
+end
+
 -- The views by name: the TUI's /story <view> and the studio's tabs share it.
 -- Each entry: model(book, arg, at) -> model | nil, err; render(model, width).
 M.VIEWS = {
@@ -391,8 +483,9 @@ M.VIEWS = {
   scenes    = { model = function(book) return M.scenes_model(book) end, render = M.render_scenes },
   findings  = { model = function(book) return M.findings_model(book) end, render = M.render_findings },
   proposals = { model = function(book) return M.proposals_model(book) end, render = M.render_proposals },
+  context   = { model = function(book, ref) return M.context_model(book, ref) end, render = M.render_context },
 }
-M.VIEW_ORDER = { "books", "chapters", "bible", "timeline", "scenes", "findings", "proposals", "char" }
+M.VIEW_ORDER = { "books", "chapters", "bible", "timeline", "scenes", "findings", "proposals", "char", "context" }
 
 -- -> text | nil, err: one view, rendered.
 function M.render_view(name, book, arg, at, width)
@@ -435,7 +528,9 @@ M.HELP = table.concat({
   "/story                          the books",
   "/story chapters [book]          chapter navigator",
   "/story bible [book] [@t]        every entity by kind, with its state at story time t",
+  "                                (@S3 as of a scene, @ch7 as of the end of a chapter)",
   "/story char <name> [@t]         one character: state, relations, knows / does NOT know, history",
+  "/story context <S1|B4>          what the drafter would see for a scene: tiers, reasons, costs, fates",
   "/story timeline|scenes|findings|proposals [book]",
   "/story <noun> <action> k=v ...  any story tool call, e.g.",
   "    /story book init path=~/novel      /story book check_layout",
@@ -478,17 +573,22 @@ function M.command(args, width, opts)
     local m, e = M.chapters_model(a[2] or a.book)
     return m and M.render_chapters(m, width) or ("story: " .. e)
   end
-  if M.VIEWS[first] then
-    -- /story char vera @7 book=x: positional words are the name and @t
-    local at, rest = tonumber(a.as_of or a.t), {}
+  -- `context show scene=` (and any other action) is the tool's; `context S1` is the view
+  local tool_ctx = first == "context" and (a[2] == "show" or a.text ~= nil or a.budget ~= nil)
+  if M.VIEWS[first] and not tool_ctx then
+    -- /story char vera @7 book=x: positional words are the name and @when
+    -- (@7 a story time, @S3 a scene, @ch7 the end of a chapter)
+    local at, rest = a.as_of or a.t, {}
     for i = 2, #a do
-      local n = tostring(a[i]):match("^@(%-?[%d%.]+)$")
-      if n then at = tonumber(n) else rest[#rest + 1] = a[i] end
+      local w = tostring(a[i]):match("^@(.+)$")
+      if w then at = w else rest[#rest + 1] = a[i] end
     end
     local book, arg = a.book, nil
     if first == "char" then arg = a.name or rest[1]; book = book or rest[2]
+    elseif first == "context" then arg = a.scene or a.beat or rest[1]; book = book or rest[2]
     else book = book or rest[1] end
-    if first == "char" and not arg then return "story: /story char <name> [@t] [book]" end
+    if first == "char" and not arg then return "story: /story char <name> [@t|@S3|@ch7] [book]" end
+    if first == "context" and not arg then return "story: /story context <S1|B4> [book]" end
     local out, e = M.render_view(first, book, arg, at, width)
     return out or ("story: " .. tostring(e))
   end

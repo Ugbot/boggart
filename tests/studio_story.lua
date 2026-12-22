@@ -2,7 +2,9 @@
 -- Project menu's command, it draws the same views /story prints -- the bible,
 -- a character as of a story time, the timeline, scenes and beats, findings and
 -- proposals -- for a real book. A name in the bible is a click that opens the
--- character, and the time control replays the world as of that story time.
+-- character, and the time control replays the world as of that story time (or
+-- a scene, or the end of a chapter). A scene opens its context inspector, and
+-- each pending proposal is accepted or rejected with a click.
 local ok, err = xpcall(function()
   local core = require 'core'
   local command = require 'core.command'
@@ -66,9 +68,48 @@ local ok, err = xpcall(function()
   v:cycle(1); frame()
   assert(v.view_name == 'books', 'the tabs wrap around')
 
+  -- a scene is a click that opens its context: what the drafter would see
+  v:set_view('scenes'); frame()
+  local srow
+  for _, h in ipairs(v.hits) do if h.scene == 'S1' then srow = h end end
+  assert(srow, 'the scene row is drawn as a click target')
+  v:on_mouse_pressed('left', math.floor(srow.x + 2), math.floor(srow.y + srow.h / 2), 1); frame()
+  assert(v.view_name == 'context' and v.scene == 'S1', 'the click opens the scene context')
+  assert(text(v):find('context for S1  The Red Door', 1, true), 'the context view: ' .. text(v))
+  assert(text(v):find('Tier 1  always', 1, true), 'tier by tier')
+
+  -- the time control takes a chapter or a scene
+  v:set_view('bible'); v:set_time('ch1'); frame()
+  assert(text(v):find('as of the end of chapter 1 (t=4)', 1, true), 'ch1 is the end of chapter 1: ' .. text(v))
+  v:set_time('S1'); frame()
+  assert(text(v):find('as of S1 (t=4)', 1, true), 'S1 is the scene time')
+  v:set_time(nil); frame()
+
+  -- proposals are decided inline: accept and reject on each row
+  sc.tool.run{ book = B, noun = 'entity', action = 'add', kind = 'character', name = 'Irina' }
+  sc.tool.run{ book = B, noun = 'entity', action = 'add', kind = 'character', name = 'Osk' }
+  v:set_view('proposals'); frame()
+  assert(text(v):find('2 pending', 1, true), 'two proposals: ' .. text(v))
+  local function button(id, accept)
+    for _, h in ipairs(v.hits) do if h.proposal == id and h.accept == accept then return h end end
+  end
+  local acc = button('Q1', true)
+  assert(acc and button('Q1', false) and button('Q2', true), 'each pending row has accept and reject')
+  v:on_mouse_pressed('left', math.floor(acc.x + acc.w / 2), math.floor(acc.y + acc.h / 2), 1); frame()
+  assert(text(v):find('» Q1: accepted', 1, true), 'the click accepts it, and says so: ' .. text(v))
+  assert(text(v):find('1 pending', 1, true), 'one left')
+  local rej = button('Q2', false)
+  v:on_mouse_pressed('left', math.floor(rej.x + rej.w / 2), math.floor(rej.y + rej.h / 2), 1); frame()
+  assert(text(v):find('» Q2: rejected', 1, true), 'the other is rejected: ' .. text(v))
+  local sm = require 'story.model'
+  local st = sm.q("SELECT id, status FROM st_proposal WHERE book = ? ORDER BY id", { require('story.book').resolve(B).name })
+  assert(st[1].status == 'accepted' and st[2].status == 'rejected', 'decided in the model')
+  v:set_view('bible'); frame()
+  assert(text(v):find('Irina', 1, true) and not text(v):find('Osk', 1, true), 'the accepted one is canon: ' .. text(v))
+
   -- opening again reuses the tab
   assert(SV.open() == v, 'one Story tab')
-  print('Studio story: bible, character as of t, timeline, scenes, findings and proposals pass')
+  print('Studio story: bible, character as of t, timeline, scenes, context, findings and proposals decided inline pass')
 end, debug.traceback)
 if not ok then io.stderr:write(tostring(err), '\n'); rawset(_G, 'STUDIO_BOOT_FAILED', true) end
 require('core').quit(true)

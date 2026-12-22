@@ -6,8 +6,12 @@
 -- renderers /story prints in the TUI, so a book reads the same in the window
 -- and the terminal. Text is laid out at the tab's width in the code font.
 -- Keyboard: [ and ] (or tab) switch view, j/k and the wheel scroll, p picks a
--- book, t sets the story time, r refreshes, escape leaves a character for the
--- bible. Everything is also a click: a name in the bible opens its character.
+-- book, t sets the story time (a number, a scene S3, or a chapter ch7), r
+-- refreshes, escape leaves a character for the bible and a scene's context for
+-- the scenes. Everything is also a click: a name in the bible opens its
+-- character, a scene opens its context (what the drafter would see), and each
+-- pending proposal has accept and reject -- the person at the window is the
+-- author, so a click decides it as /story proposal accept would.
 local core = require "core"
 local common = require "core.common"
 local style = require "core.style"
@@ -36,7 +40,8 @@ function StoryView:new(book, view)
   self.scrollable = true
   self.book = book or kv_get(M.LAST_BOOK_KEY)
   self.view_name = view or "bible"
-  self.at, self.char = nil, nil
+  self.at, self.char, self.scene = nil, nil, nil
+  self.flash = nil
   self.lines, self.hits, self.scroll_y = {}, {}, 0
   self.cols = 80
   self.next_refresh = 0
@@ -71,22 +76,50 @@ function StoryView:refresh(force)
   end
   local name, arg = self.view_name, nil
   if name == "char" then arg = self.char end
+  if name == "context" then arg = self.scene end
   local ok, text, err = pcall(sv.render_view, name, b and b.root, arg, self.at, self.cols)
   if not ok then text, err = nil, text end
   local lines = {}
   for l in ((text or ("story: " .. tostring(err))) .. "\n"):gmatch("(.-)\n") do lines[#lines + 1] = l end
+  -- what the last accept/reject said, above the list it changed
+  if self.flash and name == "proposals" then
+    local fl = {}
+    for l in (self.flash .. "\n"):gmatch("(.-)\n") do if l ~= "" then fl[#fl + 1] = "» " .. l end end
+    for k = #fl, 1, -1 do table.insert(lines, 2, fl[k]) end
+  end
   self.lines = lines
-  -- bible rows ("  Vera  (vera)  aka ...") open their character when clicked
-  self.entity_at = {}
-  if name == "bible" then
-    for i, l in ipairs(lines) do
+  -- bible rows ("  Vera  (vera)  aka ...") open their character when clicked;
+  -- scene rows ("  S1  The Red Door  pos ...") open the scene's context;
+  -- proposal rows ("  Q3 (in plan)  ...") get accept and reject
+  self.entity_at, self.scene_at, self.proposal_at = {}, {}, {}
+  for i, l in ipairs(lines) do
+    if name == "bible" then
       local id = l:match("^  %S.-  %(([%w_%-]+)%)")
       if id then self.entity_at[i] = id end
+    elseif name == "scenes" then
+      local id = l:match("^  (S%d+)%f[^%w]")
+      if id then self.scene_at[i] = id end
+    elseif name == "proposals" then
+      local id = l:match("^  (Q%d+)%f[^%w]")
+      if id then self.proposal_at[i] = id end
     end
   end
 end
 
+-- Accept or reject one proposal: the author's decision, made with a click.
+function StoryView:decide(id, accept)
+  local b = self:resolve_book()
+  if not b then return end
+  local ok, res = pcall(require("story.core").call, { noun = "proposal", action = accept and "accept" or "reject",
+    ids = id, book = b.root, _author = true, reason = (not accept) and "rejected in the studio" or nil })
+  self.flash = ok and tostring(res) or ("story: " .. tostring(res))
+  self:refresh(true)
+  core.redraw = true
+  return self.flash
+end
+
 function StoryView:set_view(name)
+  if name ~= "proposals" then self.flash = nil end
   self.view_name = name
   self.scroll_y = 0
   self:refresh(true)
@@ -97,6 +130,7 @@ function StoryView:cycle(d)
   local i = 1
   for k, t in ipairs(M.TABS) do if t[1] == self.view_name then i = k end end
   if self.view_name == "char" then i = 3 end
+  if self.view_name == "context" then i = 5 end
   self:set_view(M.TABS[(i - 1 + d) % #M.TABS + 1][1])
 end
 
@@ -105,8 +139,14 @@ function StoryView:open_char(name)
   self:set_view("char")
 end
 
+function StoryView:open_context(scene)
+  self.scene = scene
+  self:set_view("context")
+end
+
+-- t: a story time, a scene (S3) or a chapter (ch7); story.view resolves it
 function StoryView:set_time(t)
-  self.at = tonumber(t)
+  self.at = t ~= nil and t ~= "" and (tonumber(t) or tostring(t)) or nil
   self:refresh(true)
   core.redraw = true
 end
@@ -139,7 +179,7 @@ function StoryView:pick_book()
 end
 
 function StoryView:ask_time()
-  core.command_view:enter("Story time (blank for now)", function(text)
+  core.command_view:enter("Story time: t, a scene S3 or a chapter ch7 (blank for now)", function(text)
     self:set_time(text ~= "" and text or nil)
   end)
 end
@@ -175,6 +215,7 @@ local function key_action(self, key)
   if key == "j" or key == "down" then self:scroll_lines(1) return true end
   if key == "k" or key == "up" then self:scroll_lines(-1) return true end
   if key == "escape" and self.view_name == "char" then self:set_view("bible") return true end
+  if key == "escape" and self.view_name == "context" then self:set_view("scenes") return true end
 end
 function StoryView:on_key_pressed(key) return key_action(self, key) end
 function StoryView:on_text_input(text) return key_action(self, text) end
@@ -196,6 +237,7 @@ function StoryView:draw_toolbar(x, y, w)
   local tabs = {}
   for _, t in ipairs(M.TABS) do tabs[#tabs + 1] = t end
   if self.char then tabs[#tabs + 1] = { "char", self.char } end
+  if self.scene then tabs[#tabs + 1] = { "context", "context " .. self.scene } end
   for _, t in ipairs(tabs) do
     local tw = font:get_width(t[2]) + pad * 2
     local on = self.view_name == t[1]
@@ -205,7 +247,7 @@ function StoryView:draw_toolbar(x, y, w)
     hit(self, cx, y, tw, bh, function() self:set_view(name) end)
     cx = cx + tw
   end
-  local tl = self.at and ("t=" .. tostring(self.at)) or "t=now"
+  local tl = self.at and (tonumber(self.at) and ("t=" .. tostring(self.at)) or ("@" .. tostring(self.at))) or "t=now"
   local tw = font:get_width(tl) + pad * 2
   renderer.draw_rect(x + w - tw, y, tw, bh, style.background2)
   common.draw_text(font, style.dim, tl, "center", x + w - tw, y, tw, bh)
@@ -238,6 +280,27 @@ function StoryView:draw()
       if id then
         hit(self, x, ly, w, lh, function() self:open_char(id) end)
         self.hits[#self.hits].entity = id
+      end
+      local sid = self.scene_at and self.scene_at[i]
+      if sid then
+        hit(self, x, ly, w, lh, function() self:open_context(sid) end)
+        self.hits[#self.hits].scene = sid
+      end
+      local qid = self.proposal_at and self.proposal_at[i]
+      if qid then
+        -- two buttons at the row's right end; drawn over the text, hit first
+        local bf = style.font
+        local pad = style.padding.x
+        local rx = x + w
+        for _, btn in ipairs({ { "reject", false }, { "accept", true } }) do
+          local bw = bf:get_width(btn[1]) + pad
+          rx = rx - bw - pad / 2
+          renderer.draw_rect(rx, ly, bw, lh, btn[2] and (style.selection or style.background3) or (style.background3 or style.background2))
+          common.draw_text(bf, btn[2] and style.accent or style.dim, btn[1], "center", rx, ly, bw, lh)
+          local accept = btn[2]
+          hit(self, rx, ly, bw, lh, function() self:decide(qid, accept) end)
+          self.hits[#self.hits].proposal, self.hits[#self.hits].accept = qid, accept
+        end
       end
     end
   end
