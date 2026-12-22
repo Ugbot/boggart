@@ -9,7 +9,16 @@
 #include "bterm.h"
 #include "lvt.h"
 typedef struct { size_t x, y; bool pending_wrap; } bt_cursor;
-typedef struct { bt_cursor cursor; lpage_style pen; bool origin, valid; } bt_saved;
+/* Character sets designated into G0-G3 (ESC ( ) * +) and invoked into GL by
+ * SI/SO/LS2/LS3 or for one character by SS2/SS3. GR is tracked but never maps:
+ * the stream is UTF-8, so bytes above 0x7f never reach print as GR codes. */
+enum { BT_CS_UTF8, BT_CS_ASCII, BT_CS_BRITISH, BT_CS_DEC_SPECIAL };
+typedef struct { uint8_t g[4], gl, gr, single; /* single: slot+1, 0 = none */ } bt_charset;
+void bt_charset_default(bt_charset *charset);
+/* Protection modes for selective erase: which of DECSCA (dec) or SPA (iso)
+ * last turned protection on. ISO protection also guards ED/EL/ECH. */
+enum { BT_PROTECT_OFF, BT_PROTECT_ISO, BT_PROTECT_DEC };
+typedef struct { bt_cursor cursor; lpage_style pen; bt_charset charset; bool origin, protect, valid; } bt_saved;
 typedef struct {
   lpage_screen *screen;
   bt_cursor cursor;
@@ -18,7 +27,11 @@ typedef struct {
   uint32_t hyperlink_id;
   bool pen_valid;
   uint8_t kitty_flags[8], kitty_index;
+  uint8_t protect_mode; /* BT_PROTECT_*, never reset by EPA (see bt_erase_cells) */
 } bt_buffer;
+/* DCS requests this terminal answers; anything else is consumed unanswered. */
+enum { BT_DCS_NONE, BT_DCS_DECRQSS, BT_DCS_XTGETTCAP };
+#define BT_DCS_CAPACITY 1024
 typedef struct bt_notifications bt_notifications;
 struct bterm {
   lvt_parser parser;
@@ -43,6 +56,11 @@ struct bterm {
   bool clipboard_read, clipboard_write;
   bt_notifications *notifications;
   uint64_t prompts;
+  bt_charset charset;
+  bool protect; /* new cells are written protected (DECSCA 1 / SPA) */
+  uint8_t dcs, dcs_data[BT_DCS_CAPACITY];
+  size_t dcs_length;
+  bool dcs_overflow;
 };
 static inline bt_buffer *bt_active(bterm *t) { return &t->buffers[t->active]; }
 void bt_set_pen(bterm *t, lpage_style pen);
@@ -57,6 +75,14 @@ void bt_save(bterm *t);
 void bt_restore(bterm *t);
 void bt_alternate(bterm *t, bool enabled, unsigned mode);
 void bt_erase(bterm *t, size_t row, size_t column, size_t count);
+/* Erase as ED/EL/ECH do: skip protected cells when selective is requested
+ * (DECSED/DECSEL) or when ISO protection was the last mode used. */
+void bt_erase_cells(bterm *t, size_t row, size_t column, size_t count, bool selective);
+bool bt_erase_protects(bterm *t, bool selective);
+void bt_soft_reset(bterm *t);
+void bt_dcs_hook(bterm *t, const lvt_event *event);
+void bt_dcs_put(bterm *t, uint8_t byte);
+void bt_dcs_unhook(bterm *t);
 /* Erase a whole row as part of a screen clear and drop its prompt mark. */
 void bt_wipe_row(bterm *t, size_t row);
 void bt_scroll(bterm *t, size_t top, size_t bottom, int amount, bool history);

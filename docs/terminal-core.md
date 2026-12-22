@@ -180,8 +180,19 @@ XTWINOPS answers size reports only: 18/19 in cells, 14/16 in pixels once the
 host has called `bterm_set_cell_size`. Window manipulation and the title report
 (21) are deliberately ignored, as are title push/pop (22/23).
 
-Character-set designation, soft reset,
-selective erasure, DCS/APC extensions and live PTY
+Character sets follow Ghostty (BMUX-321): `ESC ( ) * +` designate UTF-8,
+ASCII (`B`), UK (`A`) or DEC Special Graphics (`0`) into G0-G3; SI/SO, LS2/LS3
+and the one-character SS2/SS3 invoke them into GL. Only 0x00-0xff is remapped.
+DECSC/DECRC save the designations and RIS restores UTF-8. DECSTR (`CSI ! p`)
+resets cursor visibility, IRM, DECOM, DECAWM (to on, as Ghostty and xterm do),
+DECCKM, DECKPAM, DECLRMM, all margins, the pen, protection, charsets, cursor
+style and modifyOtherKeys, and forgets the saved cursor; the screen, cursor
+position and other modes stay. DECSCA (`CSI 1 " q`) and SPA/EPA (`ESC V`/`ESC
+W`) write protected cells. DECSED/DECSEL (`CSI ? J`/`CSI ? K`) skip them, and
+after SPA so do ED, EL and ECH until a DECSCA or reset. DCS answers DECRQSS
+(`m`, ` q`, `r`, and `s` with DECLRMM; anything else gets `ESC P 0 $ r`) and
+XTGETTCAP for `TN`, `Co`, `colors` and `RGB`; other DCS strings, and every APC
+string (kitty graphics is not implemented), are consumed without a reply. Live PTY
 consumers are not yet implemented. The pinned Ghostty differential suite is
 BMUX-23. Keep BMUX-16 open until vim, htop, less and tmux rendering is verified
 through the integrated terminal; these C tests do not satisfy that app gate.

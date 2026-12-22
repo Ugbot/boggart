@@ -62,8 +62,10 @@ static void basic(void) {
   CHECK(bterm_reset(t)); feed(t, "abcde\033[?7lfgh"); row_text(t, 0, "abcdh"); CHECK(bterm_state(t).pending_wrap);
   feed(t, "\033[H\033[?7hX\033[2;3HY\033[999;999HZ");
   row_text(t, 0, "Xbcdh"); row_text(t, 1, "  Y  "); row_text(t, 2, "    Z");
-  feed(t, "\033[1;2;3H\033[?2J"); /* Invalid CUP and unsupported selective erase are ignored. */
+  feed(t, "\033[1;2;3H"); /* Invalid CUP is ignored. */
   row_text(t, 2, "    Z"); CHECK(bterm_state(t).y == 2);
+  feed(t, "\033[?2J"); /* DECSED with nothing protected erases like ED. */
+  row_text(t, 0, "     "); row_text(t, 2, "     "); CHECK(bterm_state(t).y == 2);
   feed(t, "\033[2J\033[H\033[4habcd\033[1;2HZ"); row_text(t, 0, "aZbcd");
   feed(t, "\033[4l\033[2P"); row_text(t, 0, "aZd  ");
   CHECK(bterm_reset(t)); feed(t, "abcde\033[1;2H\033[2@Q"); row_text(t, 0, "aQ bc");
@@ -155,6 +157,7 @@ static void fragmentation(void) {
     "\033[?1049hALT\033[48:2::5:6:7m\033[2J\033[6n\033[?1049l\033[6n"
     "\033[r\033[H\033[2@X\033[2P\033[3b\033[5 q\033[?2004h\033[999:1:2m"
     "\033]0;ignored title\007\033Pignored data\033\\"
+    "\033)0\016lqk\017\033P$qm\033\\\033P+q544E\033\\\033_Gi=1;AAAA\033\\\033[1\"qP\033[0\"q\033[?1K"
     "\033]8;id=explicit;https://example.com/%C3%A9\aLINK\033]8;;\a"
     "\033]8;;https://implicit.com\aAB\033[2@\033[1P\033]8;;\a\xff\xe2";
   replies full_reply = {0}; bterm *full = bterm_create(9, 4, 3, reply, &full_reply); CHECK(full);
@@ -259,10 +262,105 @@ static void side_margins(void) {
   CHECK(bterm_state(t).y == 1 && lpage_get(bterm_screen(t), 1, 1)->width == 2);
   bterm_destroy(t);
 }
+/* A cell's codepoint, for glyphs the ASCII row_text cannot spell. */
+static uint32_t cell(bterm *t, size_t y, size_t x) { return lpage_get(bterm_screen(t), y, x)->codepoint; }
+static void replied(replies *r, const char *expected) {
+  if (r->length != strlen(expected) || memcmp(r->bytes, expected, r->length)) {
+    fprintf(stderr, "reply: wanted '%s', got '%.*s'\n", expected + 1, (int)r->length, r->bytes);
+    exit(1);
+  }
+  r->length = 0;
+}
+/* BMUX-321: charset designation, DECSTR, selective erase, DCS and APC.
+ * Expected values follow the pinned Ghostty (charsets.zig, Terminal.zig
+ * softReset/eraseLine, dcs.zig DECRQSS) behaviour. */
+static void charsets(void) {
+  bterm *t = bterm_create(8, 3, 0, NULL, NULL); CHECK(t);
+  /* G0 = DEC Special Graphics: the box-drawing line every curses app draws. */
+  feed(t, "\033(0lqkx~\033(Blq");
+  CHECK(cell(t, 0, 0) == 0x250C && cell(t, 0, 1) == 0x2500 && cell(t, 0, 2) == 0x2510);
+  CHECK(cell(t, 0, 3) == 0x2502 && cell(t, 0, 4) == 0x00B7 && cell(t, 0, 5) == 'l' && cell(t, 0, 6) == 'q');
+  /* G1 via SO/SI; characters outside 0x60-0x7e and above 0xff pass through. */
+  feed(t, "\r\n\033)0\016aA\xc3\xa9\017a");
+  CHECK(cell(t, 1, 0) == 0x2592 && cell(t, 1, 1) == 'A' && cell(t, 1, 2) == 0xe9 && cell(t, 1, 3) == 'a');
+  /* SS2 maps exactly one character; UK maps only '#'. LS2 locks G2 into GL. */
+  feed(t, "\r\n\033*0\033Njj\033+A\033O##\033n" "j\033(B\017");
+  CHECK(cell(t, 2, 0) == 0x2518 && cell(t, 2, 1) == 'j' && cell(t, 2, 2) == 0xa3 && cell(t, 2, 3) == '#');
+  CHECK(cell(t, 2, 4) == 0x2518);
+  feed(t, "\033[3;1H\033(0\0337\033(B\0338q\033(Bq");
+  CHECK(cell(t, 2, 0) == 0x2500 && cell(t, 2, 1) == 'q'); /* DECSC/DECRC carry the designation. */
+  feed(t, "\033(0\033cq"); CHECK(cell(t, 0, 0) == 'q'); /* RIS restores UTF-8. */
+  /* Unknown designations and 96-set intermediates are ignored. */
+  feed(t, "\033(Zq\033-0q"); CHECK(cell(t, 0, 1) == 'q' && cell(t, 0, 2) == 'q');
+  bterm_destroy(t);
+}
+static void soft_reset(void) {
+  replies r = {0}; bterm *t = bterm_create(10, 5, 0, reply, &r); CHECK(t);
+  feed(t, "hello\033[2;3H\0337\033[4h\033[?6h\033[?7l\033[?25l\033[?1h\033=\033[?69h\033[2;4s\033[2;4r");
+  feed(t, "\033[1;31m\033[1\"q\033(0\033[>4;2m\033[5 q");
+  CHECK(bterm_state(t).modes & BT_ORIGIN);
+  size_t x = bterm_state(t).x, y = bterm_state(t).y;
+  feed(t, "\033[!p");
+  bterm_status s = bterm_state(t);
+  CHECK(s.x == x && s.y == y); row_text(t, 0, "hello     "); /* screen and cursor kept */
+  CHECK(s.modes == (BT_AUTOWRAP | BT_CURSOR_VISIBLE | BT_GRAPHEME));
+  CHECK(s.top == 0 && s.bottom == 4 && s.left == 0 && s.right == 9 && s.cursor_style == 0);
+  CHECK(!s.pen.fg && !s.pen.attrs && !bterm_input_state(t).modify_other_keys_2);
+  feed(t, "\033[5;1Hq"); CHECK(cell(t, 4, 0) == 'q' && !lpage_get(bterm_screen(t), 4, 0)->flags);
+  /* The save made before DECSTR is gone: DECRC goes home with defaults. */
+  feed(t, "\033[1m\0338"); CHECK(bterm_state(t).x == 0 && bterm_state(t).y == 0 && !bterm_state(t).pen.attrs);
+  /* Modes DECSTR does not cover are left alone. */
+  feed(t, "\033[?2004h\033[!p"); CHECK(bterm_state(t).modes & BT_BRACKETED_PASTE);
+  CHECK(!r.length);
+  bterm_destroy(t);
+}
+static void selective_erase(void) {
+  bterm *t = bterm_create(6, 3, 0, NULL, NULL); CHECK(t);
+  /* DECSCA-protected cells survive DECSEL/DECSED but not plain EL/ED. */
+  feed(t, "ab\033[1\"qCD\033[2\"qef\033[?2K"); row_text(t, 0, "  CD  ");
+  CHECK(lpage_get(bterm_screen(t), 0, 2)->flags & LP_CELL_PROTECTED);
+  feed(t, "\033[2K"); row_text(t, 0, "      ");
+  feed(t, "\033[H\033[1\"q\xe4\xb8\x80\033[0\"qxyz\033[2;1Hrow2\033[1;4H\033[?J");
+  row_text(t, 1, "      "); CHECK(cell(t, 0, 0) == 0x4e00 && cell(t, 0, 2) == 'x' && cell(t, 0, 3) == 0);
+  CHECK(lpage_get(bterm_screen(t), 0, 1)->flags & LP_CELL_PROTECTED); /* the wide tail stays too */
+  feed(t, "\033[1;6H\033[?1K"); CHECK(cell(t, 0, 0) == 0x4e00 && cell(t, 0, 2) == 0);
+  feed(t, "\033[J"); CHECK(cell(t, 0, 0) == 0x4e00); /* ED 0 from column 6 leaves column 1 */
+  feed(t, "\033[2J"); CHECK(cell(t, 0, 0) == 0);
+  /* ISO (SPA/EPA) protection also guards ED, EL and ECH, even after EPA. */
+  feed(t, "\033[H\033VAB\033Wcd\033[1;1H\033[6X"); row_text(t, 0, "AB    ");
+  feed(t, "\033[2K\033[2J"); row_text(t, 0, "AB    ");
+  /* A DECSCA after it returns ED/EL to plain erasure; so does DECSTR. */
+  feed(t, "\033[0\"q\033[1\"q\033[0\"q\033[2K"); row_text(t, 0, "      ");
+  feed(t, "\033VZ\033W\033[!p\033[2K"); row_text(t, 0, "      ");
+  bterm_destroy(t);
+}
+static void dcs_requests(void) {
+  replies r = {0}; bterm *t = bterm_create(10, 5, 0, reply, &r); CHECK(t);
+  feed(t, "\033P$qm\033\\"); replied(&r, "\033P1$r0m\033\\");
+  feed(t, "\033[1;3;4:3;53;7;31;48;2;1;2;3m\033P$qm\033\\");
+  replied(&r, "\033P1$r0;1;3;4:3;53;7;31;48:2::1:2:3m\033\\");
+  feed(t, "\033[0;92;48;5;200m\033P$qm\033\\"); replied(&r, "\033P1$r0;92;48:5:200m\033\\");
+  feed(t, "\033[0;38;5;9;44m\033P$qm\033\\"); replied(&r, "\033P1$r0;91;44m\033\\");
+  feed(t, "\033P$q q\033\\\033[4 q\033P$q q\033\\"); replied(&r, "\033P1$r1 q\033\\\033P1$r4 q\033\\");
+  feed(t, "\033[2;4r\033P$qr\033\\"); replied(&r, "\033P1$r2;4r\033\\");
+  /* DECSLRM answers only with DECLRMM set; anything else is "invalid". */
+  feed(t, "\033P$qs\033\\"); replied(&r, "\033P0$r\033\\");
+  feed(t, "\033[?69h\033[3;7s\033P$qs\033\\"); replied(&r, "\033P1$r3;7s\033\\");
+  feed(t, "\033P$q\"p\033\\\033P$q\033\\"); replied(&r, "\033P0$r\033\\\033P0$r\033\\");
+  feed(t, "\033P$qmmm\033\\"); replied(&r, ""); /* over-long: dropped unanswered */
+  /* XTGETTCAP: hex names, either case; unknown names get no reply. */
+  feed(t, "\033P+q544e;436F;6E6F6E65;524742\033\\");
+  replied(&r, "\033P1+r544E=787465726D2D323536636F6C6F72\033\\\033P1+r436F=323536\033\\\033P1+r524742\033\\");
+  feed(t, "\033P+qzz;\033\\\033P1000p%begin\033\\\033Pq#0;2;0;0;0#0~~\033\\"); replied(&r, "");
+  /* APC (kitty graphics, glyph protocol) is consumed: no cells, no reply. */
+  feed(t, "\033[H\033_Ga=q,i=1;AAAA\033\\X\033_ignored\x07still\033\\");
+  CHECK(cell(t, 0, 0) == 'X' && cell(t, 0, 1) == 0); replied(&r, "");
+  bterm_destroy(t);
+}
 int main(void) {
   CHECK(!bterm_create(0, 3, 0, NULL, NULL));
   basic(); regions(); styles_and_saves(); alternate_and_replies(); tabs(); fragmentation(); adversarial();
-  reports(); side_margins();
+  reports(); side_margins(); charsets(); soft_reset(); selective_erase(); dcs_requests();
   bterm *tiny = bterm_create(1, 1, 1, NULL, NULL); CHECK(tiny);
   feed(tiny, "abc\033[999S\033[999T\033[0;0H\033[0mX"); CHECK(bterm_state(tiny).x == 0);
   CHECK(lpage_history_count(bterm_screen(tiny)) == 1); bterm_destroy(tiny);

@@ -1,5 +1,6 @@
 /* ported from ghostty@05dcf887ef51ea27821f20979493306ec3a19149 src/terminal/stream.zig
  * ported from ghostty@05dcf887ef51ea27821f20979493306ec3a19149 src/termio/stream_handler.zig
+ * ported from ghostty@05dcf887ef51ea27821f20979493306ec3a19149 src/terminal/dcs.zig
  * ported from ghostty@05dcf887ef51ea27821f20979493306ec3a19149 src/terminal/kitty/key.zig
  * ported from ghostty@05dcf887ef51ea27821f20979493306ec3a19149 src/terminal/modes.zig
  * Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors
@@ -8,6 +9,7 @@
  * sink. Unimplemented extensions do not reach the application or renderer.
  */
 #include "bterm_internal.h"
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 static size_t parameter(const lvt_event *e, size_t i, size_t fallback) {
@@ -52,24 +54,152 @@ static void mode(bterm *t, unsigned p, bool private_mode, bool enabled) {
  * or ED 1 keeps its mark, like EL, because line editors redraw a prompt with
  * "\r\e[J"; only when that ED wipes the whole screen (ED 0 from home, ED 1
  * from the last cell) does the cursor row go too. */
-static void display_erase(bterm *t, unsigned p) {
+static void wipe(bterm *t, size_t y, bool selective) {
+  /* A protected row keeps its mark: its protected text is still there. */
+  if (bt_erase_protects(t, selective)) bt_erase_cells(t, y, 0, t->columns, selective);
+  else bt_wipe_row(t, y);
+}
+/* selective: DECSED (CSI ? J), which leaves DECSCA-protected cells alone. */
+static void display_erase(bterm *t, unsigned p, bool selective) {
   bt_cursor c = bt_active(t)->cursor;
   if (p == 3) { lpage_clear_history(t->buffers[0].screen); return; }
   if (p > 2) return;
   if (p == 0) {
     if (c.y == 0 && c.x == 0) p = 2;
     else {
-      bt_erase(t, c.y, c.x, t->columns - c.x);
-      for (size_t y = c.y + 1; y < t->rows; y++) bt_wipe_row(t, y);
+      bt_erase_cells(t, c.y, c.x, t->columns - c.x, selective);
+      for (size_t y = c.y + 1; y < t->rows; y++) wipe(t, y, selective);
     }
   } else if (p == 1) {
     if (c.y + 1 >= t->rows && c.x + 1 >= t->columns) p = 2;
     else {
-      for (size_t y = 0; y < c.y; y++) bt_wipe_row(t, y);
-      bt_erase(t, c.y, 0, c.x + 1);
+      for (size_t y = 0; y < c.y; y++) wipe(t, y, selective);
+      bt_erase_cells(t, c.y, 0, c.x + 1, selective);
     }
   }
-  if (p == 2) for (size_t y = 0; y < t->rows; y++) bt_wipe_row(t, y);
+  if (p == 2) for (size_t y = 0; y < t->rows; y++) wipe(t, y, selective);
+}
+/* selective: DECSEL (CSI ? K). */
+static void line_erase(bterm *t, unsigned p, bool selective) {
+  bt_cursor *c = &bt_active(t)->cursor;
+  if (p > 2) return;
+  if (p == 0) bt_erase_cells(t, c->y, c->x, t->columns - c->x, selective);
+  else if (p == 1) bt_erase_cells(t, c->y, 0, c->x + 1, selective);
+  else bt_erase_cells(t, c->y, 0, t->columns, selective);
+}
+/* DECSTR: undo the modes and state a program may have left behind without
+ * touching the screen, the cursor position or host-owned settings. Ghostty
+ * (like xterm) resets autowrap to its default, on, rather than VT510's off,
+ * and also clears side margins, cursor style and modifyOtherKeys. */
+void bt_soft_reset(bterm *t) {
+  uint32_t reset = BT_CURSOR_VISIBLE | BT_INSERT | BT_ORIGIN | BT_AUTOWRAP | BT_APP_CURSOR | BT_APP_KEYPAD | BT_LR_MARGINS;
+  t->modes = (t->modes & ~reset) | BT_CURSOR_VISIBLE | BT_AUTOWRAP;
+  t->top = 0; t->bottom = t->rows - 1; t->left = 0; t->right = t->columns - 1;
+  bt_set_pen(t, (lpage_style){0, 0, 0, 0});
+  t->protect = false; bt_active(t)->protect_mode = BT_PROTECT_OFF;
+  bt_charset_default(&t->charset);
+  bt_active(t)->saved.valid = false;
+  t->modify_other_keys_2 = false; t->cursor_style = 0;
+}
+/* DECRPSS body for SGR: "0" then each set attribute and color, the form
+ * Ghostty's printAttributes writes. */
+static int sgr_report(const lpage_style *s, char *out, size_t capacity) {
+  size_t n = 0;
+#define PUT(...) do { int w = snprintf(out + n, capacity - n, __VA_ARGS__); if (w < 0 || (size_t)w >= capacity - n) return -1; n += (size_t)w; } while (0)
+  PUT("0");
+  unsigned underline = (s->attrs & LP_UNDERLINE_MASK) >> LP_UNDERLINE_SHIFT;
+  if (s->attrs & LP_BOLD) PUT(";1");
+  if (s->attrs & LP_FAINT) PUT(";2");
+  if (s->attrs & LP_ITALIC) PUT(";3");
+  if (underline == 1) PUT(";4"); else if (underline) PUT(";4:%u", underline);
+  if (s->attrs & LP_OVERLINE) PUT(";53");
+  if (s->attrs & LP_BLINK) PUT(";5");
+  if (s->attrs & LP_INVERSE) PUT(";7");
+  if (s->attrs & LP_INVISIBLE) PUT(";8");
+  if (s->attrs & LP_STRIKE) PUT(";9");
+  for (int bg = 0; bg < 2; bg++) {
+    uint32_t c = bg ? s->bg : s->fg, v = c & 0xffffff;
+    if (c & LP_COLOR_RGB) PUT(";%d8:2::%u:%u:%u", bg ? 4 : 3, v >> 16, (v >> 8) & 255, v & 255);
+    else if (c & LP_COLOR_INDEXED) {
+      if (v >= 16) PUT(";%d8:5:%u", bg ? 4 : 3, v);
+      else if (v >= 8) PUT(bg ? ";10%u" : ";9%u", v - 8);
+      else PUT(";%d%u", bg ? 4 : 3, v);
+    }
+  }
+#undef PUT
+  return (int)n;
+}
+/* DECRQSS answers SGR, DECSCUSR, DECSTBM and (with DECLRMM) DECSLRM; any
+ * other request gets the "invalid" DECRPSS, ESC P 0 $ r ST. */
+static void decrqss(bterm *t) {
+  char body[192]; int n = -1;
+  const uint8_t *d = t->dcs_data; size_t len = t->dcs_length;
+  if (len == 1 && d[0] == 'm') {
+    n = sgr_report(&t->pen, body, sizeof body - 1);
+    if (n >= 0) body[n++] = 'm';
+  } else if (len == 2 && d[0] == ' ' && d[1] == 'q')
+    n = snprintf(body, sizeof body, "%u q", t->cursor_style ? t->cursor_style : 1u);
+  else if (len == 1 && d[0] == 'r')
+    n = snprintf(body, sizeof body, "%zu;%zur", t->top + 1, t->bottom + 1);
+  else if (len == 1 && d[0] == 's' && (t->modes & BT_LR_MARGINS))
+    n = snprintf(body, sizeof body, "%zu;%zus", t->left + 1, t->right + 1);
+  char reply[224];
+  int m = n > 0 ? snprintf(reply, sizeof reply, "\033P1$r%.*s\033\\", n, body) : snprintf(reply, sizeof reply, "\033P0$r\033\\");
+  if (m > 0 && (size_t)m < sizeof reply) bt_reply(t, reply, (size_t)m);
+}
+/* XTGETTCAP answers the capabilities a client probes to pick features; the
+ * values describe what this terminal does under TERM=xterm-256color. Unknown
+ * names get no reply, as in Ghostty, so a client falls back to terminfo. */
+static const struct { const char *name, *value; } caps[] = {
+  {"TN", "xterm-256color"}, {"Co", "256"}, {"colors", "256"}, {"RGB", NULL},
+};
+static void hex(const char *s, size_t n, char *out) {
+  static const char digits[] = "0123456789ABCDEF";
+  for (size_t i = 0; i < n; i++) { out[2 * i] = digits[(uint8_t)s[i] >> 4]; out[2 * i + 1] = digits[(uint8_t)s[i] & 15]; }
+}
+static void xtgettcap(bterm *t) {
+  size_t i = 0;
+  while (i <= t->dcs_length) {
+    size_t end = i;
+    while (end < t->dcs_length && t->dcs_data[end] != ';') end++;
+    char name[64]; size_t len = 0; bool ok = (end - i) % 2 == 0 && end - i <= 2 * sizeof name;
+    for (size_t k = i; ok && k < end; k += 2) {
+      int hi = toupper(t->dcs_data[k]), lo = toupper(t->dcs_data[k + 1]);
+      if (!isxdigit(hi) || !isxdigit(lo)) { ok = false; break; }
+      name[len++] = (char)(((hi <= '9' ? hi - '0' : hi - 'A' + 10) << 4) | (lo <= '9' ? lo - '0' : lo - 'A' + 10));
+    }
+    for (size_t c = 0; ok && len && c < sizeof caps / sizeof *caps; c++) {
+      if (strlen(caps[c].name) != len || memcmp(caps[c].name, name, len)) continue;
+      char reply[160]; size_t n = 0;
+      memcpy(reply, "\033P1+r", 5); n = 5;
+      hex(name, len, reply + n); n += 2 * len;
+      if (caps[c].value) { reply[n++] = '='; hex(caps[c].value, strlen(caps[c].value), reply + n); n += 2 * strlen(caps[c].value); }
+      memcpy(reply + n, "\033\\", 2); n += 2;
+      bt_reply(t, reply, n);
+      break;
+    }
+    i = end + 1;
+  }
+}
+void bt_dcs_hook(bterm *t, const lvt_event *e) {
+  t->dcs = BT_DCS_NONE; t->dcs_length = 0; t->dcs_overflow = false;
+  if (e->nintermediates != 1 || e->final != 'q') return;
+  if (e->intermediates[0] == '$') t->dcs = BT_DCS_DECRQSS;
+  else if (e->intermediates[0] == '+') t->dcs = BT_DCS_XTGETTCAP;
+}
+void bt_dcs_put(bterm *t, uint8_t byte) {
+  if (t->dcs == BT_DCS_NONE) return;
+  /* DECRQSS requests are at most two bytes; Ghostty drops a longer one. */
+  size_t limit = t->dcs == BT_DCS_DECRQSS ? 2 : BT_DCS_CAPACITY;
+  if (t->dcs_length >= limit) { t->dcs_overflow = true; return; }
+  t->dcs_data[t->dcs_length++] = byte;
+}
+void bt_dcs_unhook(bterm *t) {
+  if (!t->dcs_overflow) {
+    if (t->dcs == BT_DCS_DECRQSS) decrqss(t);
+    else if (t->dcs == BT_DCS_XTGETTCAP) xtgettcap(t);
+  }
+  t->dcs = BT_DCS_NONE; t->dcs_length = 0;
 }
 static void device_reply(bterm *t, const lvt_event *e, uint8_t prefix) {
   unsigned p = e->nparams ? e->params[0] : 0;
@@ -185,6 +315,19 @@ void bt_csi(bterm *t, const lvt_event *e) {
     if (e->nparams <= 1 && (!e->nintermediates || prefix == '?' || prefix == '>')) device_reply(t, e, prefix);
     return;
   }
+  if (e->final == 'p' && prefix == '!' && !e->nparams) { bt_soft_reset(t); return; }
+  if (e->final == 'q' && prefix == '"' && e->nparams <= 1) {
+    unsigned p = e->nparams ? e->params[0] : 0;
+    if (p == 1) {
+      t->protect = true; bt_active(t)->protect_mode = BT_PROTECT_DEC;
+    } else if (p == 0 || p == 2) t->protect = false;
+    return;
+  }
+  if ((e->final == 'J' || e->final == 'K') && prefix == '?' && e->nparams <= 1) {
+    unsigned p = e->nparams ? e->params[0] : 0;
+    if (e->final == 'J') display_erase(t, p, true); else line_erase(t, p, true);
+    return;
+  }
   if (e->final == 'q' && prefix == ' ' && e->nparams <= 1) {
     unsigned style = e->nparams ? e->params[0] : 0;
     if (style <= 6) t->cursor_style = style;
@@ -207,15 +350,9 @@ void bt_csi(bterm *t, const lvt_event *e) {
     case 'G': case '`': c->x = (size_t)n < t->columns ? (size_t)n - 1 : t->columns - 1; c->pending_wrap = false; break;
     case 'd': bt_position(t, (size_t)n - 1, c->x); break;
     case 'H': case 'f': bt_position(t, parameter(e, 0, 1) - 1, parameter(e, 1, 1) - 1); break;
-    case 'J': display_erase(t, e->nparams ? e->params[0] : 0); break;
-    case 'K': {
-      unsigned p = e->nparams ? e->params[0] : 0;
-      if (p == 0) bt_erase(t, c->y, c->x, t->columns - c->x);
-      else if (p == 1) bt_erase(t, c->y, 0, c->x + 1);
-      else if (p == 2) bt_erase(t, c->y, 0, t->columns);
-      break;
-    }
-    case 'X': bt_erase(t, c->y, c->x, (size_t)n); break;
+    case 'J': display_erase(t, e->nparams ? e->params[0] : 0, false); break;
+    case 'K': line_erase(t, e->nparams ? e->params[0] : 0, false); break;
+    case 'X': bt_erase_cells(t, c->y, c->x, (size_t)n, false); break;
     case '@': bt_edit(t, (size_t)n, true); c->pending_wrap = false; break;
     case 'P': bt_edit(t, (size_t)n, false); c->pending_wrap = false; break;
     case 'L': case 'M':

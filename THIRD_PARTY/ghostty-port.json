@@ -251,6 +251,22 @@
       ]
     },
     {
+      "upstream_path": "src/terminal/charsets.zig",
+      "sha256": "5ae56a5d195a833b23a0cec4377d2ecd06024a578d003c93ffc5901095126539",
+      "status": "ported",
+      "ported_files": [
+        "src/bterm.c"
+      ]
+    },
+    {
+      "upstream_path": "src/terminal/dcs.zig",
+      "sha256": "aded403ee01e27d10b0831278eecf46e2bc8ab36119826cd0fabead331d4364a",
+      "status": "ported",
+      "ported_files": [
+        "src/bterm_dispatch.c"
+      ]
+    },
+    {
       "upstream_path": "src/termio/stream_handler.zig",
       "sha256": "25b77318b27367acc0b3588ebae5314da163b8b7add718d85259d2afd535eaa6",
       "status": "ported",

@@ -1,4 +1,5 @@
 /* ported from ghostty@05dcf887ef51ea27821f20979493306ec3a19149 src/terminal/Screen.zig
+ * ported from ghostty@05dcf887ef51ea27821f20979493306ec3a19149 src/terminal/charsets.zig
  * ported from ghostty@05dcf887ef51ea27821f20979493306ec3a19149 src/terminal/stream.zig
  * ported from ghostty@05dcf887ef51ea27821f20979493306ec3a19149 src/input/key_encode.zig
  * ported from ghostty@05dcf887ef51ea27821f20979493306ec3a19149 src/terminal/modes.zig
@@ -13,6 +14,19 @@
 #include <stdlib.h>
 #include <string.h>
 static void require(bterm *t, bool ok) { if (!ok) t->failed = true; }
+void bt_charset_default(bt_charset *c) { *c = (bt_charset){{BT_CS_UTF8, BT_CS_UTF8, BT_CS_UTF8, BT_CS_UTF8}, 0, 2, 0}; }
+/* DEC Special Graphics replaces 0x60-0x7e with line-drawing and symbols. */
+static const uint16_t dec_special[31] = {
+  0x25C6, 0x2592, 0x2409, 0x240C, 0x240D, 0x240A, 0x00B0, 0x00B1, 0x2424, 0x240B, 0x2518, 0x2510,
+  0x250C, 0x2514, 0x253C, 0x23BA, 0x23BB, 0x2500, 0x23BC, 0x23BD, 0x251C, 0x2524, 0x2534, 0x252C,
+  0x2502, 0x2264, 0x2265, 0x03C0, 0x2260, 0x00A3, 0x00B7 };
+/* Like xterm in UTF-8 mode, nothing above 0xff is remapped, so a glyph keeps
+ * the width it was measured with. */
+static uint32_t charset_map(uint8_t set, uint32_t cp) {
+  if (set == BT_CS_BRITISH && cp == 0x23) return 0xa3;
+  if (set == BT_CS_DEC_SPECIAL && cp >= 0x60 && cp <= 0x7e) return dec_special[cp - 0x60];
+  return cp;
+}
 void bt_end_link(bterm *t) {
   bt_buffer *b = bt_active(t);
   if (b->hyperlink_id) llink_release(lpage_links(b->screen), b->hyperlink_id);
@@ -52,6 +66,22 @@ void bt_erase(bterm *t, size_t y, size_t x, size_t n) {
 void bt_wipe_row(bterm *t, size_t y) {
   bt_erase(t, y, 0, t->columns);
   lpage_mark(bt_active(t)->screen, y, LP_MARK_NONE);
+}
+bool bt_erase_protects(bterm *t, bool selective) {
+  return selective || bt_active(t)->protect_mode == BT_PROTECT_ISO;
+}
+void bt_erase_cells(bterm *t, size_t y, size_t x, size_t n, bool selective) {
+  if (!bt_erase_protects(t, selective)) { bt_erase(t, y, x, n); return; }
+  lpage_screen *s = bt_active(t)->screen;
+  size_t end = n > t->columns - x ? t->columns : x + n;
+  /* Erase each run of unprotected cells. A wide pair carries the flag on both
+   * halves, so a run never splits one. */
+  while (x < end && !t->failed) {
+    while (x < end && lpage_get(s, y, x)->flags & LP_CELL_PROTECTED) x++;
+    size_t start = x;
+    while (x < end && !(lpage_get(s, y, x)->flags & LP_CELL_PROTECTED)) x++;
+    if (x > start) bt_erase(t, y, start, x - start);
+  }
 }
 /* Shift the rectangle rows top..bottom x columns left..right by (dy,dx),
  * blanking what is vacated and dropping what leaves. Pages only move whole
@@ -214,6 +244,10 @@ static bool append_cluster(bterm *t, uint32_t cp) {
 }
 void bt_print(bterm *t, uint32_t cp) {
   bt_buffer *b = bt_active(t); bt_cursor *c = &b->cursor;
+  /* A single shift covers exactly one character, even one that joins the
+   * previous cell, so it is spent before anything else is decided. */
+  uint8_t set = t->charset.g[t->charset.single ? t->charset.single - 1 : t->charset.gl];
+  t->charset.single = 0;
   if (cp > 255 && (t->modes & BT_GRAPHEME) && append_cluster(t,cp)) return;
   unsigned width=btunicode_width(cp);
   if (!width) {
@@ -241,7 +275,8 @@ void bt_print(bterm *t, uint32_t cp) {
   }
   if (t->modes & BT_INSERT) bt_edit(t,width,true);
   if (t->failed) return;
-  require(t, lpage_put(b->screen, c->y, c->x, (lpage_cell){cp, id, b->hyperlink_id, (uint8_t)width, 0, 0}));
+  require(t, lpage_put(b->screen, c->y, c->x, (lpage_cell){charset_map(set, cp), id, b->hyperlink_id, (uint8_t)width,
+    t->protect ? LP_CELL_PROTECTED : 0, 0}));
   after_glyph(t,c->x,width);
 }
 void bt_tab(bterm *t, size_t n, bool backward) {
@@ -257,13 +292,18 @@ void bt_tab(bterm *t, size_t n, bool backward) {
 }
 void bt_save(bterm *t) {
   bt_buffer *b = bt_active(t);
-  b->saved = (bt_saved){ b->cursor, t->pen, (t->modes & BT_ORIGIN) != 0, true };
+  b->saved = (bt_saved){ b->cursor, t->pen, t->charset, (t->modes & BT_ORIGIN) != 0, t->protect, true };
 }
 void bt_restore(bterm *t) {
   bt_end_link(t);
   bt_buffer *b = bt_active(t);
-  if (!b->saved.valid) { bt_home(t); return; }
+  if (!b->saved.valid) {
+    /* Nothing saved (or DECSTR forgot it): the VT defaults, not the current state. */
+    bt_set_pen(t, (lpage_style){0, 0, 0, 0}); bt_charset_default(&t->charset); t->protect = false;
+    t->modes &= ~BT_ORIGIN; bt_home(t); return;
+  }
   b->cursor = b->saved.cursor; bt_set_pen(t, b->saved.pen);
+  t->charset = b->saved.charset; t->protect = b->saved.protect;
   if (b->saved.origin) t->modes |= BT_ORIGIN; else t->modes &= ~BT_ORIGIN;
 }
 void bt_alternate(bterm *t, bool enabled, unsigned mode) {
@@ -294,9 +334,42 @@ void bt_alternate(bterm *t, bool enabled, unsigned mode) {
 void bt_reply(bterm *t, const char *bytes, size_t length) {
   if (t->reply) require(t, t->reply(t->reply_context, (const uint8_t *)bytes, length));
 }
+/* ESC ( ) * + F designates a set into G0-G3. Only the sets Ghostty knows are
+ * accepted; an unknown final leaves the slot as it was. */
+static void designate(bterm *t, const lvt_event *e) {
+  uint8_t slot, set;
+  switch (e->intermediates[0]) {
+    case '(': slot = 0; break; case ')': slot = 1; break;
+    case '*': slot = 2; break; case '+': slot = 3; break;
+    default: return;
+  }
+  switch (e->final) {
+    case 'B': set = BT_CS_ASCII; break;
+    case 'A': set = BT_CS_BRITISH; break;
+    case '0': set = BT_CS_DEC_SPECIAL; break;
+    default: return;
+  }
+  t->charset.g[slot] = set;
+}
+static void protect(bterm *t, uint8_t mode) {
+  t->protect = mode != BT_PROTECT_OFF;
+  /* The mode is never set back to off: ED/EL/ECH keep honouring ISO
+   * protection after EPA, until a DECSCA or soft/hard reset changes it. */
+  if (mode != BT_PROTECT_OFF) bt_active(t)->protect_mode = mode;
+}
 static void escape(bterm *t, const lvt_event *e) {
+  if (e->nintermediates == 1) { designate(t, e); return; }
   if (e->nintermediates) return;
   switch (e->final) {
+    case 'N': t->charset.single = 3; break; /* SS2 */
+    case 'O': t->charset.single = 4; break; /* SS3 */
+    case 'n': t->charset.gl = 2; break; /* LS2 */
+    case 'o': t->charset.gl = 3; break; /* LS3 */
+    case '~': t->charset.gr = 1; break; /* LS1R */
+    case '}': t->charset.gr = 2; break; /* LS2R */
+    case '|': t->charset.gr = 3; break; /* LS3R */
+    case 'V': protect(t, BT_PROTECT_ISO); break; /* SPA */
+    case 'W': t->protect = false; break; /* EPA */
     case 'D': bt_index(t, false); break;
     case 'E': bt_index(t, false); bt_carriage_return(t); break;
     case 'M': bt_index(t, true); break;
@@ -325,12 +398,20 @@ static void event(void *context, const lvt_event *e) {
         case 0x0a: case 0x0b: case 0x0c: case 0x84:
           bt_index(t, false); if (t->modes & BT_NEWLINE) bt_carriage_return(t); break;
         case 0x0d: bt_carriage_return(t); break;
+        case 0x0e: t->charset.gl = 1; break; /* SO */
+        case 0x0f: t->charset.gl = 0; break; /* SI */
         case 0x85: bt_index(t, false); bt_carriage_return(t); break;
         case 0x8d: bt_index(t, true); break;
         default: break;
       }
       break;
-    default: break; /* DCS and APC have separate tickets. */
+    case LVT_DCS_HOOK: bt_dcs_hook(t, e); break;
+    case LVT_DCS_PUT: bt_dcs_put(t, (uint8_t)e->codepoint); break;
+    case LVT_DCS_UNHOOK: bt_dcs_unhook(t); break;
+    /* APC strings (kitty graphics, the glyph protocol) are consumed whole and
+     * dropped: the parser keeps them off the grid, and an unanswered kitty
+     * query is how a client learns graphics are unsupported. */
+    default: break;
   }
 }
 bterm *bterm_create(size_t columns, size_t rows, size_t history_limit, bterm_reply reply, void *context) {
@@ -341,7 +422,7 @@ bterm *bterm_create(size_t columns, size_t rows, size_t history_limit, bterm_rep
   t->columns = columns; t->rows = rows; t->reply = reply; t->reply_context = context;
   t->bottom = rows - 1; t->right = columns - 1; t->modes = BT_AUTOWRAP | BT_CURSOR_VISIBLE | BT_GRAPHEME;
   t->ignore_keypad_numlock = t->alt_prefix = true;
-  t->focused = true;
+  t->focused = true; bt_charset_default(&t->charset);
   for (size_t x = 8; x < columns; x += 8) t->tabs[x] = true;
   lvt_init(&t->parser); return t;
 }
@@ -361,7 +442,7 @@ bool bterm_reset(bterm *t) {
   t->failed = false; bt_set_pen(t, (lpage_style){0, 0, 0, 0});
   for (unsigned i = 0; i < 2; i++) {
     bt_buffer *b = &t->buffers[i];
-    memset(b->kitty_flags, 0, sizeof b->kitty_flags); b->kitty_index = 0;
+    memset(b->kitty_flags, 0, sizeof b->kitty_flags); b->kitty_index = 0; b->protect_mode = BT_PROTECT_OFF;
     if (!b->screen) continue;
     if (b->hyperlink_id) llink_release(lpage_links(b->screen), b->hyperlink_id);
     b->hyperlink_id = 0;
@@ -379,6 +460,7 @@ bool bterm_reset(bterm *t) {
   t->mouse_motion.valid = false; t->mouse_cell_width = t->mouse_cell_height = 0;
   t->backarrow = t->modify_other_keys_2 = false;
   t->ignore_keypad_numlock = t->alt_prefix = true;
+  bt_charset_default(&t->charset); t->protect = false; t->dcs = BT_DCS_NONE; t->dcs_length = 0;
   memset(t->tabs, 0, sizeof t->tabs);
   for (size_t x = 8; x < t->columns; x += 8) t->tabs[x] = true;
   lvt_init(&t->parser); return !t->failed;
