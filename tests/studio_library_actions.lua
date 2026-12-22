@@ -88,6 +88,16 @@ local ok,err=xpcall(function()
   assert(shown:find('amortized-negative',1,true),'the verdict is shown')
   assert(shown:find('studio-run',1,true) and shown:find('pinned v2',1,true),'why it ran: the run and its pinned version')
   assert(shown:find('ctx:call',1,true) and shown:find('>',1,true),'the source with its step marked')
+  -- The pane carries the CLI's component table and example reasons: the
+  -- synthesis row that made v2 amortized-negative, and each example's why.
+  assert(shown:find('-- cost of v2',1,true),'the cost breakdown is shown: '..shown)
+  local syn=shown:match('learning%s+synthesis%s+(%S+)')
+  assert(syn==num(1000),'the synthesis row carries the evaluated cost: '..tostring(syn))
+  local tot=shown:match('\n%s+total%s+(%S+)')
+  assert(tot==num(second.costs.candidate.total_known),'the table total is the headline total: '..tostring(tot))
+  local ex=e.active.examples
+  assert(#ex>0 and shown:find('-- examples --',1,true),'examples are listed')
+  for _,x in ipairs(ex)do assert(shown:find(tostring(x.id)..'  '..x.reason,1,true),'example '..tostring(x.id)..' reason shown') end
 
   press('wf-compare')
   shown=text(select(2,view:detail(80)))

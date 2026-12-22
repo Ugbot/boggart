@@ -959,6 +959,37 @@ function LibraryView:workflow_detail(e, cols, head, body)
     end
   end
 
+  -- The same component table and per-example reasons `boggart learning show`
+  -- prints, so the pane explains its headline cost the way the CLI does
+  -- instead of the two drifting apart.
+  local av = e.active
+  if av and av.breakdown then
+    local bd = av.breakdown
+    blank(body)
+    body[#body + 1] = seg(style.dim, string.format("-- cost of v%s (%s): candidate / baseline / delta --",
+      av.version, bd.unit or "?"))
+    for _, row in ipairs(bd.rows) do
+      if row.candidate or row.baseline then
+        local worse = row.delta and row.delta > 0
+        body[#body + 1] = {
+          { style.text, string.format("  %-9s %-12s", row.kind, row.component) },
+          { style.dim, string.format(" %10s %10s", I.num(row.candidate), I.num(row.baseline)) },
+          { worse and style.warn or style.good, string.format(" %10s", I.num(row.delta)) },
+        }
+      end
+    end
+    body[#body + 1] = { { style.keyword, string.format("  %-22s", "total") },
+      { style.text, string.format(" %10s %10s", I.num(bd.totals.candidate), I.num(bd.totals.baseline)) } }
+    if av.examples and #av.examples > 0 then
+      body[#body + 1] = seg(style.dim, "-- examples --")
+      for _, ex in ipairs(av.examples) do
+        local good = ex.verified and ex.status ~= "uncertain"
+        body[#body + 1] = { { style.text, "  " .. tostring(ex.id) },
+          { good and style.good or style.warn, "  " .. tostring(ex.reason) } }
+      end
+    end
+  end
+
   blank(body)
   body[#body + 1] = seg(style.dim, "-- why it ran --")
   if #s.runs == 0 then body[#body + 1] = seg(style.dim, "no runs yet") end
