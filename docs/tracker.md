@@ -114,8 +114,16 @@ tracker sync scheduled=true
 
 - **What moves:** status, title, priority, description, parent (a move);
   acceptance criteria (matched by text within a ticket) and their pass/fail
-  results; tags; dependencies; commit links; tickets made on either side;
-  deletions.
+  results; tags; dependencies; commit links; sibling order; tickets made on
+  either side; deletions. Not comments: none of the trackers stores any.
+- **Sibling order** (`task move before=`) is merged per parent, over the
+  children that parent has on both sides, against the last agreed order.
+  Reordered on one side: the other side is moved to match with `before=`
+  moves (only the tickets out of place move). Reordered on both sides
+  differently: a conflict, as for a field. A ticket made or moved in on one
+  side since the last sync keeps the place that side gave it, so new tickets
+  from both sides sit where each was put. The first sync of a parent whose
+  orders differ has nothing to go on and reports a conflict until `prefer=`.
 - **Tags and dependencies** are sets merged per element against the last
   agreed set: added on one side is added on the other, removed on one side is
   removed on the other. They never conflict. A dependency the other side
@@ -374,9 +382,9 @@ jobs:
 
 - Sync with a Station peer reads two calls per ticket (Station's list views
   carry too few fields), and cannot split a same-key pair (no creation time).
-  Neither tracker has comments to carry, and sibling order (`before=`) is not
-  synced. Automatic sync runs only in `boggart serve`, where the trigger clock
-  ticks.
+  When a sync moves tickets under a new parent on the peer, it reads the peer
+  once more to see where they landed before merging the order. Automatic sync
+  runs only in `boggart serve`, where the trigger clock ticks.
 - The studio tab shows the native store under the station backend, and says
   so rather than drawing station's. (Under the mcp backend it draws the
   server's tickets, read-only, with a Refresh button.)

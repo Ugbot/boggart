@@ -21,6 +21,8 @@
 --   moves/sets  parent moves, tags, dependencies and commit links both ways
 --   deletions   a ticket or criterion deleted on one side and untouched on the
 --               other goes from both (the peer cancels: it has no delete)
+--   order       sibling order (move before=) both ways, conflicts, dry run;
+--               newcomers from both sides keep their places
 --   automatic   every= puts the sync on the trigger clock; restore re-arms it
 --   gate        sync is a remote write unless dry_run
 local passed, failed = 0, 0
@@ -44,12 +46,17 @@ local ts = require("tracker_sync")
 tc.ensure_schema()
 
 -- ---- the peer: a second store behind tracker_<noun> calls ------------------------------
-local peer = { next = 3, tasks = {}, crit = {}, crit_seq = 100, calls = {}, deps = {}, commits = {} }
+-- order: every key in sibling order (one list; a parent's children are the
+-- keys under it in list order). A reparent keeps the ticket's place, as the
+-- real server keeps its sort_order; before= puts it in front of a sibling.
+local peer = { next = 3, tasks = {}, crit = {}, crit_seq = 100, calls = {}, deps = {}, commits = {}, order = {} }
 local PEER_STATUSES = { open = true, in_progress = true, blocked = true, done = true, cancelled = true }
 local function ptask(key, title, status, priority, parent)
   peer.tasks[key] = { key = key, title = title, status = status or "open", priority = priority or 3,
                       description = "", kind = "task", parent = parent or "", tags = {}, created_at = "" }
   peer.crit[key] = peer.crit[key] or {}
+  for _, k in ipairs(peer.order) do if k == key then return end end
+  peer.order[#peer.order + 1] = key
 end
 local function padd_crit(key, text, test_ref)
   peer.crit_seq = peer.crit_seq + 1
@@ -85,8 +92,20 @@ local function serve(tool, a)
   if tool == "tracker_project" and a.action == "list" then
     return "**Projects (1):**\n- **SYN** Synced (policy=advisory, next=SYN-" .. peer.next .. ")"
   elseif tool == "tracker_query" and a.view == "tasks" then
+    -- the real server's order: depth, then sibling order
+    local function depth(k)
+      local d, t = 0, peer.tasks[k]
+      while t and t.parent ~= "" do d = d + 1; t = peer.tasks[t.parent] end
+      return d
+    end
+    local ks, idx = {}, {}
+    for i, k in ipairs(peer.order) do if peer.tasks[k] then ks[#ks + 1] = k; idx[k] = i end end
+    table.sort(ks, function(x, y)
+      if depth(x) ~= depth(y) then return depth(x) < depth(y) end
+      return idx[x] < idx[y]
+    end)
     local rows = {}
-    for _, k in ipairs(sorted_keys()) do
+    for _, k in ipairs(ks) do
       local t = peer.tasks[k]
       local tags = {}
       for g in pairs(t.tags) do tags[#tags + 1] = g end
@@ -115,9 +134,15 @@ local function serve(tool, a)
     local t = peer.tasks[a.key]
     if not t then return nil, "no such task" end
     if a.to_root then t.parent = ""
-    else
+    elseif a.parent then
       if not peer.tasks[a.parent] then return nil, "no such parent" end
       t.parent = a.parent
+    end
+    if a.before then
+      local b = peer.tasks[a.before]
+      if not b or b.parent ~= t.parent then return nil, a.before .. " is not a sibling of " .. a.key end
+      for i, k in ipairs(peer.order) do if k == a.key then table.remove(peer.order, i); break end end
+      for i, k in ipairs(peer.order) do if k == a.before then table.insert(peer.order, i, a.key); break end end
     end
     return "Moved `" .. a.key .. "`"
   elseif tool == "tracker_tag" then
@@ -380,6 +405,75 @@ out = S()
 has(out, "SYN-4: deleted here; the peer has no delete, so it is cancelled there", "a ticket deleted here is reported")
 eq(peer.tasks["SYN-4"].status, "cancelled", "and cancelled on the peer")
 ok(not S():find("SYN-4", 1, true), "and not reported again")
+
+-- ---- sibling order ---------------------------------------------------------------------------
+-- A parent and three children made on the peer come over in the peer's order.
+local OP = "SYN-" .. peer.next
+ptask(OP, "Order parent")
+local kid = {}
+for i = 1, 3 do kid[i] = "SYN-" .. (peer.next + i); ptask(kid[i], "Kid " .. i, "open", 3, OP) end
+peer.next = peer.next + 4
+local function peer_kids(parent)
+  local l = {}
+  for _, k in ipairs(peer.order) do
+    if peer.tasks[k] and peer.tasks[k].parent == parent then l[#l + 1] = k end
+  end
+  return table.concat(l, ",")
+end
+local function native_kids(parent)
+  local l = {}
+  for _, r in ipairs(bog.db:query([[SELECT t.key FROM trk_tasks t JOIN trk_tasks p ON p.id = t.parent_id
+                                    WHERE p.key = ? ORDER BY t.sort_order, t.seq]], { parent })) do
+    l[#l + 1] = r.key
+  end
+  return table.concat(l, ",")
+end
+local K1, K2, K3 = kid[1], kid[2], kid[3]
+S()
+eq(native_kids(OP), K1 .. "," .. K2 .. "," .. K3, "children made on the peer arrive in its order")
+-- reordered here: the peer follows
+tc.native{ noun = "task", action = "move", key = K3, before = K1 }
+out = S()
+has(out, OP .. " children order: to the peer", "a reorder here is reported")
+eq(peer_kids(OP), K3 .. "," .. K1 .. "," .. K2, "and the peer's children follow it")
+ok(not S():find("children order", 1, true), "and a second sync has nothing to move")
+-- reordered on the peer: this side follows
+serve("tracker_task", { action = "move", key = K2, before = K3 })
+out = S()
+has(out, OP .. " children order: from the peer", "a reorder on the peer is reported")
+eq(native_kids(OP), K2 .. "," .. K3 .. "," .. K1, "and the native children follow it")
+-- a dry run says so and moves nothing
+tc.native{ noun = "task", action = "move", key = K1, before = K2 }
+out = S{ dry_run = true }
+has(out, OP .. " children order: to the peer", "a dry run reports the reorder")
+eq(peer_kids(OP), K2 .. "," .. K3 .. "," .. K1, "and moves nothing")
+-- reordered differently on both sides: a conflict, until prefer= picks
+serve("tracker_task", { action = "move", key = K3, before = K2 })
+out = S()
+has(out, OP .. " children order: CONFLICT", "two different reorders are a conflict")
+eq(native_kids(OP), K1 .. "," .. K2 .. "," .. K3, "nothing moved here")
+eq(peer_kids(OP), K3 .. "," .. K2 .. "," .. K1, "nor on the peer")
+has(S(), OP .. " children order: CONFLICT", "and it is reported again")
+out = S{ prefer = "peer" }
+has(out, OP .. " children order: from the peer", "prefer=peer takes the peer's order")
+eq(native_kids(OP), K3 .. "," .. K2 .. "," .. K1, "here")
+has(S(), "0 conflict(s)", "and the conflict is gone")
+-- reorder and merge_order on their own
+local moves = {}
+local okr, _, nm = ts.reorder({ "a", "b", "c", "d" }, { "d", "a", "b", "c" },
+  function(x, y) moves[#moves + 1] = x .. "<" .. y; return true end)
+ok(okr and nm == 1 and moves[1] == "d<a", "one ticket moved to the front is one move -- " .. table.concat(moves, " "))
+moves = {}
+ts.reorder({ "a", "b", "c" }, { "a", "b", "c" }, function(x, y) moves[#moves + 1] = x; return true end)
+eq(#moves, 0, "an order already in place makes no moves")
+local function mo(...) local r = ts.merge_order(...); return r and table.concat(r, ",") or "conflict" end
+eq(mo({ "a", "b" }, { "a", "b", "n" }, { "p", "a", "b" }, { n = "native", p = "peer" }), "p,a,b,n",
+   "newcomers from both sides each keep their own side's place")
+eq(mo({ "a", "b", "c" }, { "c", "a", "b" }, { "a", "b", "c" }, {}), "c,a,b", "a change on one side wins")
+eq(mo({ "a", "b", "c" }, { "c", "a", "b" }, { "b", "a", "c" }, {}), "conflict", "changes on both sides conflict")
+eq(mo({}, { "a", "b" }, { "b", "a" }, {}), "conflict", "a first sync of unequal orders is a conflict")
+eq(mo({}, { "a", "b" }, { "b", "a" }, {}, "native"), "a,b", "unless prefer= picks")
+eq(mo({ "a", "x", "b" }, { "b", "a" }, { "a", "b" }, {}), "b,a", "a key gone since the base does not count")
 
 -- ---- automatic sync --------------------------------------------------------------------------
 local trig = require("triggers")

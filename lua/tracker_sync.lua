@@ -50,6 +50,10 @@
 -- refuses (a strict close gate, a status the peer does not have, a dependency
 -- cycle) is reported and leaves the base alone, so it is retried.
 --
+-- Sibling order (task move before=) is one value per parent, merged after
+-- the tickets themselves; see M.sync_order. Comments are not synced: none of
+-- the three trackers stores any (a GitHub close comment goes to the issue).
+--
 -- A result taken from the peer is stamped source=peer: it was proven, if at
 -- all, somewhere else, so a strict close here does not believe it.
 local tc = require("tracker_core")
@@ -210,6 +214,9 @@ function M.mcp_peer(server)
     local a = { action = "update", key = key }
     a[field] = field == "priority" and tonumber(value) or value
     return call("tracker_task", a)
+  end
+  function P.move_before(key, before)
+    return call("tracker_task", { action = "move", key = key, before = before })
   end
   function P.record(id, result)
     return call("tracker_criteria", { action = "record", criterion_id = id, result = result })
@@ -409,6 +416,7 @@ function M.station_peer(call)
     p[field] = field == "priority" and math.tointeger(tonumber(value)) or value
     return w(p)
   end
+  function P.move_before(key, before) return w({ noun = "task", action = "move", key = key, before = before }) end
   function P.record(id, result)
     return w({ noun = "criteria", action = "record", criterion_id = id, result = result })
   end
@@ -459,7 +467,8 @@ local function native_tasks(project)
                            WHERE d.task_id = ?]], { t.id })) do deps[#deps + 1] = d.key end
     out[#out + 1] = { id = t.id, key = t.key, parent = t.parent_key or "", kind = t.kind, status = t.status,
                       priority = tostring(t.priority), title = t.title, description = t.description or "",
-                      seq = t.seq, depth = t.depth, created = tonumber(t.created), tags = tags, deps = deps }
+                      seq = t.seq, depth = t.depth, sort_order = tonumber(t.sort_order) or 0,
+                      created = tonumber(t.created), tags = tags, deps = deps }
   end
   return out
 end
@@ -565,6 +574,166 @@ local function changed_since(P, key, t)
   return false
 end
 
+-- ---- sibling order --------------------------------------------------------------------
+-- The children of one parent (and the project's top level) are a sequence,
+-- merged as one value per parent against the base under the parent's key
+-- (the project key for the top level), field "@order". Only the tickets
+-- under that parent on both sides take part: one not yet on the other side
+-- has no place there to agree on.
+--
+-- Tickets that were in the base decide their order with the ordinary
+-- three-way rule. A newcomer (made, or moved in, since the last sync) then
+-- goes in after the ticket it follows on the side it came from, so a ticket
+-- made here and one made on the peer in the same interval both keep their
+-- place. A newcomer neither side brought in this run (a first sync: nothing
+-- is in the base) follows the side whose order won, or prefer=; with neither,
+-- the parent's order is a conflict, reported and left as it is.
+--
+-- reorder(cur, target, move) -> true | nil, why: make `cur` read as `target`
+-- with move(x, before_y) calls, walking from the end so each step only puts
+-- one ticket in front of a suffix already in place: at most #target-1 moves,
+-- none when the order already matches. Exposed for tests.
+local function copy(l) local o = {}; for i, v in ipairs(l) do o[i] = v end; return o end
+
+function M.reorder(cur, target, move)
+  cur = copy(cur)
+  local function at(x) for i, v in ipairs(cur) do if v == x then return i end end end
+  local moves = 0
+  for i = #target - 1, 1, -1 do
+    local x, y = target[i], target[i + 1]
+    local ix = at(x)
+    if ix ~= at(y) - 1 then
+      local okm, e = move(x, y)
+      if not okm then return nil, e, moves end
+      moves = moves + 1
+      table.remove(cur, ix)
+      table.insert(cur, at(y), x)
+    end
+  end
+  return true, nil, moves
+end
+
+-- merge_order(base, mine, theirs, origin, prefer) -> merged list | nil (a
+-- conflict). mine/theirs: the same keys in each side's order; base: the last
+-- agreed order (may hold keys gone since, or miss newcomers); origin: key ->
+-- "native"|"peer" for tickets made or moved in on that side in this run.
+-- Exposed for tests.
+function M.merge_order(base, mine, theirs, origin, prefer)
+  local common = set_of(mine)
+  local bl = {}
+  for _, k in ipairs(base) do if common[k] then bl[#bl + 1] = k end end
+  local in_b = set_of(bl)
+  local function olds(l)
+    local o = {}
+    for _, k in ipairs(l) do if in_b[k] then o[#o + 1] = k end end
+    return o
+  end
+  local om, ot = olds(mine), olds(theirs)
+  local d = M.decide(table.concat(bl, "\n"), table.concat(om, "\n"), table.concat(ot, "\n"), prefer)
+  if d == "conflict" then return nil end
+  -- a newcomer this run did not bring follows the side whose order won, or
+  -- prefer=; with neither it has no agreed place
+  local fallback = (d == "push" and "native") or (d == "pull" and "peer")
+    or ((prefer == "native" or prefer == "peer") and prefer) or nil
+  local target = d == "pull" and ot or om
+  local placed = set_of(target)
+  local function pos(k) for i, v in ipairs(target) do if v == k then return i end end end
+  local function place(seq, side)
+    for i, k in ipairs(seq) do
+      if not placed[k] and (origin[k] or fallback) == side then
+        -- right after the nearest ticket before it on its own side
+        local at = 1
+        for j = i - 1, 1, -1 do
+          if placed[seq[j]] then at = pos(seq[j]) + 1; break end
+        end
+        table.insert(target, at, k)
+        placed[k] = true
+      end
+    end
+  end
+  place(mine, "native")
+  place(theirs, "peer")
+  if #target < #mine then return nil end
+  return target
+end
+
+local function kids_by_parent(list, before)
+  local out = {}
+  local l = copy(list)
+  if before then table.sort(l, before) end
+  for _, t in ipairs(l) do
+    local p = t.parent or ""
+    out[p] = out[p] or {}
+    table.insert(out[p], t.key)
+  end
+  return out
+end
+
+function M.sync_order(project, peer, theirs, origin, restructured, dry, prefer, n, say, reload)
+  local P = peer.id
+  if not peer.move_before then return end
+  local mine = dry and native_tasks(project) or reload()
+  if not dry and restructured then
+    local r, e = peer.tasks(project)
+    if not r then say("- sibling order not synced: the peer could not be read again: " .. tostring(e)); return end
+    theirs = r
+  end
+  local my_kids = kids_by_parent(mine, function(x, y)
+    if x.sort_order ~= y.sort_order then return x.sort_order < y.sort_order end
+    return x.seq < y.seq
+  end)
+  -- the peer prints siblings in their order (Station's tree walks children
+  -- by sort order; an MCP tracker's task table sorts by depth, sort order)
+  local their_kids = kids_by_parent(theirs)
+  local parents = {}
+  for p in pairs(my_kids) do if their_kids[p] then parents[#parents + 1] = p end end
+  table.sort(parents)
+  local move_here = function(x, y)
+    return native_out(tc.native{ noun = "task", action = "move", key = x, before = y })
+  end
+  for _, p in ipairs(parents) do
+    local in_t, in_m = set_of(their_kids[p]), set_of(my_kids[p])
+    local ms, ts = {}, {}
+    for _, k in ipairs(my_kids[p]) do if in_t[k] then ms[#ms + 1] = k end end
+    for _, k in ipairs(their_kids[p]) do if in_m[k] then ts[#ts + 1] = k end end
+    local bkey = p ~= "" and p or project
+    local label = p ~= "" and (p .. " children order") or (project .. " top-level order")
+    local mj, tj = table.concat(ms, "\n"), table.concat(ts, "\n")
+    local braw = base_get(P, bkey, "@order")
+    if #ms < 2 then
+      -- nothing to order; forget a stale base so a later pair starts clean
+      if braw and not dry then base_del(P, bkey, "@order") end
+    elseif mj == tj then
+      if braw ~= mj and not dry then base_set(P, bkey, "@order", mj) end
+    else
+      local target = M.merge_order(split(braw or "", "\n"), ms, ts, origin, prefer)
+      local function shown(l) return short(table.concat(l, ", ")) end
+      if not target then
+        n.conflicts = n.conflicts + 1
+        say(string.format("- %s: CONFLICT native=%s peer=%s", label, shown(ms), shown(ts)))
+      else
+        local tg = table.concat(target, "\n")
+        local there, here = tg ~= tj, tg ~= mj
+        local okw, e, who = true, nil, nil
+        if not dry then
+          if there then okw, e = M.reorder(ts, target, peer.move_before); who = "the peer" end
+          if okw and here then okw, e = M.reorder(ms, target, move_here); who = "this tracker" end
+        end
+        if okw then
+          if not dry then base_set(P, bkey, "@order", tg) end
+          if there then n.pushed = n.pushed + 1 end
+          if here then n.pulled = n.pulled + 1 end
+          say(string.format("- %s: %s %s", label,
+            (there and here) and "merged on both sides" or (there and "to the peer" or "from the peer"), shown(target)))
+        else
+          n.refused = n.refused + 1
+          say(string.format("- %s: %s refused %s: %s", label, who, shown(target), tostring(e)))
+        end
+      end
+    end
+  end
+end
+
 function M.run(a, peer)
   a = a or {}
   if a.every ~= nil and a.every ~= "" then return M.schedule(a) end
@@ -605,6 +774,11 @@ function M.run(a, peer)
               deleted = 0, rekeyed = 0 }
   local lines = {}
   local function say(s) lines[#lines + 1] = s end
+  -- which side a ticket came from in this run (made there, or moved under a
+  -- new parent there): its place among its new siblings follows that side.
+  -- restructured: the peer's sibling order changed under our writes, so the
+  -- order pass reads it again.
+  local origin, restructured = {}, false
 
   -- deps and commit links are read only from a peer that prints them; one
   -- that cannot is said once and the rest of the sync goes on
@@ -686,6 +860,7 @@ function M.run(a, peer)
       if not dry then
         native_insert(project, t)
         for _, f in ipairs(M.FIELDS) do base_set(P, t.key, f, t[f]) end
+        origin[t.key] = "peer"
       end
     end
   end
@@ -724,6 +899,7 @@ function M.run(a, peer)
             next_there = nil
           else
             next_there = next_there + 1
+            origin[t.key], restructured = "native", true
             -- a status other than open is a change still to send
             for _, f in ipairs(M.FIELDS) do
               base_set(P, t.key, f, f == "status" and "open" or t[f])
@@ -759,7 +935,13 @@ function M.run(a, peer)
             if d == "push" then okw, e = peer.set(m.key, f, mv) else okw, e = native_set(m.key, f, tv) end
           end
           if okw then
-            if not dry then base_set(P, m.key, f, d == "push" and mv or tv) end
+            if not dry then
+              base_set(P, m.key, f, d == "push" and mv or tv)
+              if f == "parent" then
+                origin[m.key] = d == "push" and "native" or "peer"
+                if d == "push" then restructured = true end
+              end
+            end
             if d == "push" then n.pushed = n.pushed + 1 else n.pulled = n.pulled + 1 end
             say(string.format("- %s %s: %s %s -> %s", m.key, f, d == "push" and "to the peer" or "from the peer",
               short(d == "push" and tv or mv), short(d == "push" and mv or tv)))
@@ -948,6 +1130,9 @@ function M.run(a, peer)
       end
     end
   end
+
+  M.sync_order(project, peer, theirs, origin, restructured, dry, prefer, n, say,
+    function() reload(); return mine end)
 
   pcall(src.refresh)
   local head = string.format("%s %s with %s: %d to the peer, %d from the peer, %d created here, %d created there, "

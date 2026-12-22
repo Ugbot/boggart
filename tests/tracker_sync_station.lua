@@ -12,6 +12,7 @@
 --   both ways   status, title, description, priority, parent moves, criteria
 --               and results, tags, deps and commit links reach the other side
 --   new         a ticket made on either side is created on the other
+--   order       sibling order (task move before=) both ways
 --   selection   peer=station, or the station backend with no server=; a
 --               link that is down is an error, never an empty peer
 --   automatic   every= with peer=station schedules a station sync
@@ -107,8 +108,18 @@ local function serve(p)
     local t = S.tasks[p.key]
     if not t then return nil, "no such task" end
     if p.to_root == "true" then t.parent = ""
-    elseif S.tasks[p.parent] then t.parent = p.parent
-    else return nil, "no such parent" end
+    elseif p.parent then
+      if not S.tasks[p.parent] then return nil, "no such parent" end
+      t.parent = p.parent
+    end
+    if p.before then
+      local b = S.tasks[p.before]
+      if not b or b.parent ~= t.parent then
+        return nil, "before='" .. p.before .. "' is not a sibling under the target parent"
+      end
+      for i, k in ipairs(S.order) do if k == p.key then table.remove(S.order, i); break end end
+      for i, k in ipairs(S.order) do if k == p.before then table.insert(S.order, i, p.key); break end end
+    end
     return "Moved " .. line(t):sub(3) .. " (depth 0)"
   elseif noun == "status" then
     local t = S.tasks[p.key]
@@ -295,6 +306,29 @@ out = sync()
 has(out, "STN-4: new here, created on the peer", "a ticket new here is created on Station")
 eq(S.tasks["STN-4"] and S.tasks["STN-4"].priority, 1, "with its priority")
 has(sync(), "0 to the peer, 0 from the peer", "new tickets settle")
+
+-- ---- sibling order -------------------------------------------------------------------------
+local function station_roots()
+  local l = {}
+  for _, c in ipairs(children("")) do l[#l + 1] = c.key end
+  return table.concat(l, ",")
+end
+local function native_roots()
+  local l = {}
+  for _, r in ipairs(bog.db:query([[SELECT key FROM trk_tasks WHERE project = 'STN' AND parent_id IS NULL
+                                    ORDER BY sort_order, seq]])) do l[#l + 1] = r.key end
+  return table.concat(l, ",")
+end
+eq(station_roots(), native_roots(), "both sides start in the same top-level order")
+tc.native{ noun = "task", action = "move", key = "STN-4", before = "STN-1" }
+out = sync()
+has(out, "STN top-level order: to the peer", "a reorder here is sent to Station")
+eq(station_roots(), "STN-4,STN-1,STN-2", "with before= over the wire")
+serve({ noun = "task", action = "move", key = "STN-2", before = "STN-4" })
+out = sync()
+has(out, "STN top-level order: from the peer", "a reorder on Station comes here")
+eq(native_roots(), "STN-2,STN-4,STN-1", "in Station's order")
+has(sync(), "0 to the peer, 0 from the peer", "the order settles")
 
 -- ---- choosing the peer ---------------------------------------------------------------------
 iserr(sync{ peer = "carrier-pigeon" }, "an unknown peer is an error")
