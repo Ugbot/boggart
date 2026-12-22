@@ -43,6 +43,29 @@ function M.expand(sess, a, by)
   return text
 end
 
+-- A backend may attach `coverage` (what it searched, what it could not, and
+-- why) to the hits table it returns. One line per distinct report, so the
+-- model can tell "nothing matched" from "half the search did not run".
+-- Scalars and arrays of scalars only, keys sorted, each line capped.
+local function coverage_line(cov)
+  if type(cov) ~= "table" then return nil end
+  local keys = {}
+  for k in pairs(cov) do if type(k) == "string" then keys[#keys + 1] = k end end
+  table.sort(keys)
+  local parts = {}
+  for _, k in ipairs(keys) do
+    local v = cov[k]
+    if type(v) == "table" then
+      local items = {}
+      for _, x in ipairs(v) do if type(x) ~= "table" then items[#items + 1] = tostring(x) end end
+      v = #items > 0 and table.concat(items, ",") or nil
+    end
+    if v ~= nil then parts[#parts + 1] = k .. "=" .. tostring(v) end
+  end
+  if #parts == 0 then return nil end
+  return stubs.line("coverage: " .. table.concat(parts, "; "), 240)
+end
+
 function M.recall(sess, a)
   local be, err = need_graph(sess)
   if not be then return err end
@@ -52,9 +75,16 @@ function M.recall(sess, a)
   -- own records first, then a fork's parent's (as of the fork), each newest
   -- first; an id held by both is the conversation's own
   local hits, seen = {}, {}
+  local covers, said = {}, {}
+  local function cover(found)
+    local line = type(found) == "table" and coverage_line(found.coverage)
+    if line and not said[line] then said[line] = true; covers[#covers + 1] = line end
+  end
   for _, src in ipairs(cg.sources(sess)) do
     if #hits >= limit then break end
-    for _, h in ipairs(be.search(src.sid, q, { limit = limit })) do
+    local found = be.search(src.sid, q, { limit = limit })
+    cover(found)
+    for _, h in ipairs(found) do
       if #hits >= limit then break end
       if not seen[h.id] and cg.visible(h, src) then
         if src.max_seq then
@@ -74,11 +104,19 @@ function M.recall(sess, a)
     local exclude = {}
     for _, src in ipairs(cg.sources(sess)) do exclude[src.sid] = true end
     foreign = be.search_project(cg.sid(sess), project, q, { limit = limit - #hits, exclude = exclude })
+    cover(foreign)
   end
   cg.count(sess, "recall", { query_bytes = #q, hits = #hits + #foreign, foreign = #foreign })
-  if #hits + #foreign == 0 then return "No records match \"" .. stubs.line(q, 80) .. "\"." end
-  local out = { string.format("%d record%s (newest first; expand{id} for one in full):", #hits + #foreign,
+  if #hits + #foreign == 0 then
+    local none = "No records match \"" .. stubs.line(q, 80) .. "\"."
+    if #covers > 0 then none = none .. "\n" .. table.concat(covers, "\n") end
+    return none
+  end
+  -- The order is the backend's ranking (the built-in one ranks by recency),
+  -- so the header promises only that the best come first.
+  local out = { string.format("%d record%s (best first; expand{id} for one in full):", #hits + #foreign,
                               #hits + #foreign == 1 and "" or "s") }
+  for _, line in ipairs(covers) do out[#out + 1] = line end
   for _, h in ipairs(hits) do out[#out + 1] = "- " .. h.id .. "  " .. h.stub end
   if #foreign > 0 then
     out[#out + 1] = "from earlier conversations in this project:"
@@ -133,7 +171,8 @@ M.defs = {
   graph_recall = { effect = "read",
     description = "Search this conversation's collapsed records by text (commands, paths, errors, what was "
       .. "done), then earlier conversations in the same project (ids shown as @<conversation>:<id>). "
-      .. "Returns stub lines with ids, newest first; expand one to see it.",
+      .. "Returns stub lines with ids, best first (the backend's ranking), and a coverage line when the "
+      .. "backend reports one; expand a record to see it.",
     input_schema = { type = "object", properties = {
       query = { type = "string" }, limit = { type = "integer", description = "at most this many (default 8)" } },
       required = { "query" } } },

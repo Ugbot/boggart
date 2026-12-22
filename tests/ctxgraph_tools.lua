@@ -54,6 +54,25 @@ ck(out:find("pkg/pip/grammarkit", 1, true), "recall finds the package by name")
 out = run("graph_recall", { query = "NameError arith" })
 ck(out:find("error/", 1, true), "recall finds the error text")
 ck(run("graph_recall", { query = "zebra quokka" }):find("^No records match"), "recall with no hits says so")
+ck(out:find("(best first;", 1, true), "the header promises the backend's ranking, not recency: " .. out)
+-- A backend's coverage report reaches the model (BBENCH-19 P2): one line,
+-- also when nothing matched, so a partial search is not read as a miss.
+do
+  local be = require("ctxgraph").backend(sess)
+  local search = be.search
+  be.search = function(...)
+    local hits = search(...)
+    hits.coverage = { legs = { "text", "vector" }, missing = "vector", why = "embedder offline", pending = 3 }
+    return hits
+  end
+  local ok, got = pcall(run, "graph_recall", { query = "grammarkit" })
+  local none_ok, none = pcall(run, "graph_recall", { query = "zebra quokka" })
+  be.search = search
+  ck(ok and got:find("coverage: legs=text,vector; missing=vector; pending=3; why=embedder offline", 1, true),
+     "recall renders the backend's coverage: " .. tostring(got))
+  ck(none_ok and none:find("^No records match") and none:find("missing=vector", 1, true),
+     "...and on a miss: " .. tostring(none))
+end
 
 -- ---- note ---------------------------------------------------------------------------
 out = run("note", { text = "the tests need PYTHONPATH=src", about = "src/parser.py" })
