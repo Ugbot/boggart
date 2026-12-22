@@ -112,11 +112,17 @@ intersect current global policy. Authentication does not bypass explicit denies,
 mandatory policy approval, or legacy ask guards; an operator who needs repeated
 unattended polling must explicitly configure those approval decisions.
 
-Narrow tokens cannot enqueue prompts/hooks, mutate permissions, or create/fire/
-delete triggers. These routes return 403 even if named in the token scope because
-attenuated authority is not yet carried through deferred execution. BRAIN-35
-tracks that integration. Full-scope clients retain the current routes under
-current policy. This is a deliberate refusal, not claimed scoped queue support.
+A narrow token may enqueue prompts, deliver hooks and create, fire or delete
+triggers when its scope names those routes. The work they defer carries the
+token's narrowed authority (`lua/trigger_authority.lua`). The queued prompt, the
+hook event and the trigger each keep the client binding and the restriction floor
+captured at enqueue. When the work runs later it executes under that floor,
+intersected with the binding's current state. A write the token could not make
+directly is refused at execution, and revoking the client after enqueue narrows
+work that is already queued. A narrow token still cannot change a permission mode
+or add a lasting grant (`control.mode_changing`): those routes answer 403 even when
+named in the scope. `tests/control.lua` covers prompts, hooks, triggers and the
+refusal.
 
 An unattended `ask` requires an explicit `state.headless="allow"` (or the
 operator's `BOGGART_HEADLESS_POLICY=allow`). Missing, malformed and unknown

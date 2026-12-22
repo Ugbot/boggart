@@ -357,6 +357,34 @@ A.execute(queued_job,function()return bog.tools.run("_control_deferred_write",{}
 eq(effects,0,"post-enqueue client revocation remains restrictive")
 bog.events.off(queue_handle)
 S.stop()
+-- Hooks and triggers from a narrow token: accepted, and the work they defer
+-- carries the token's narrowed authority (docs/policy.md). Permission
+-- mutation stays refused even when named in the token.
+scoped=S.start{token=tok,capabilities={"control:POST:/hooks/([%w_%-%.]+)","control:POST:/triggers",
+  "control:POST:/triggers/([%w_%-%.]+)/fire","control:DELETE:/triggers/([%w_%-%.]+)","control:POST:/permissions"}}
+base="http://127.0.0.1:"..scoped:port()
+local bearer="-H 'Authorization: Bearer "..tok.."'"
+local hook_event
+local hook_handle=bog.events.on("hook:narrow",function(_,ev)hook_event=ev end)
+eq(status("/hooks/narrow","-X POST -d '{}' "..bearer),200,"scoped token delivers a hook it was granted")
+ok(hook_event and A.bound(hook_event),"the hook event carries the client's authority")
+A.execute(hook_event,function()return bog.tools.run("_control_deferred_write",{})end)
+eq(effects,0,"a hook from a narrow token cannot manufacture write authority")
+bog.events.off(hook_handle)
+eq(status("/triggers","-X POST -d '{\"name\":\"narrow\",\"when\":{\"every\":3600},\"run\":\"narrow\"}' "..bearer),201,
+  "scoped token creates a trigger it was granted")
+local T=require("triggers")
+ok(T.list.narrow and T.list.narrow.authority_binding and T.list.narrow.restrictions,"the trigger keeps the client binding and its restriction floor")
+local fired_job
+local fire_handle=bog.events.on("serve:prompt",function(_,ev)fired_job=ev end)
+eq(status("/triggers/narrow/fire","-X POST -d '{}' "..bearer),200,"scoped token fires its trigger")
+ok(fired_job and A.bound(fired_job),"the fired prompt carries the narrowed authority")
+if fired_job then A.execute(fired_job,function()return bog.tools.run("_control_deferred_write",{})end) end
+eq(effects,0,"a trigger fired by a narrow token cannot manufacture write authority")
+bog.events.off(fire_handle)
+eq(status("/permissions","-X POST -d '{\"mode\":\"auto\"}' "..bearer),403,"a narrow token still cannot change permissions")
+eq(status("/triggers/narrow","-X DELETE "..bearer),200,"scoped token deletes its trigger")
+S.stop()
 local trusted=S.start{profile="trusted_local"}
 base="http://127.0.0.1:"..trusted:port()
 eq(status("/health",""),200,"explicit trusted local profile")
