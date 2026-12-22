@@ -3,10 +3,10 @@
 -- A provider CLI typed into a server pane goes through the PATH wrapper and
 -- registers itself (lua/manualfleet.lua). One started some other way (an
 -- absolute path, an alias, a shell that reset PATH) never did, so Fleet did
--- not list it. The pane host's one-second sweep (lua/bmux/panes.lua) asks each
--- pane's terminal for its foreground job (terminal:foreground_process, read
--- from the kernel) and lists a known provider CLI it finds there as a Fleet
--- row of its own.
+-- not list it. The pane host's half-second sweep (lua/bmux/panes.lua) asks
+-- each pane that had I/O lately for its foreground job
+-- (terminal:foreground_process, read from the kernel; see Sweep:_due) and
+-- lists a known provider CLI it finds there as a Fleet row of its own.
 --
 -- A discovered row is an observation only: liveness, pid and cwd. It has no
 -- control capability and no event token, and it ends ("exited", exit status
@@ -46,7 +46,7 @@ local Sweep={};Sweep.__index=Sweep
 -- (BMUX-337) have a view to bring forward, a serve pane has its terminal id.
 function M.new(opts)
   return setmetatable({registry=assert(opts.registry),service=assert(opts.service),owned=opts.owned,
-    changed=opts.changed,focus=opts.focus,rows={}},Sweep)
+    changed=opts.changed,focus=opts.focus,rows={},seen=setmetatable({},{__mode='k'}),recheck=setmetatable({},{__mode='k'})},Sweep)
 end
 
 -- a wrapper's live registration in this pane already lists the agent
@@ -100,10 +100,31 @@ function Sweep:check(entry,pane_id)
   if self.changed then pcall(self.changed)end
 end
 
+-- Whether a pane is worth reading this sweep. Reading a foreground job's
+-- command line costs syscalls, and with 100 idle panes twice a second that
+-- was the server's whole idle CPU (BMUX-43's 0% gate). A new foreground job
+-- comes with I/O: the echo of the command typed, or the program's own output.
+-- So a pane is read when it is new, when its PTY produced bytes since the last
+-- sweep, and for RECHECK sweeps after that (a job exec'd just after the echo
+-- that announced it); a pane with a listed row is always read, so its end is
+-- seen even if it ends silently.
+M.RECHECK=4
+function Sweep:_due(entry)
+  if self.rows[entry]or not entry.term or entry.closed then return true end
+  local ok,p=pcall(entry.term.process_state,entry.term)
+  local bytes=ok and type(p)=='table'and p.bytes_read or nil
+  if bytes==nil then return true end
+  local seen=self.seen[entry];self.seen[entry]=bytes
+  if seen==nil or seen~=bytes then self.recheck[entry]=M.RECHECK;return true end
+  local n=self.recheck[entry]
+  if n and n>0 then self.recheck[entry]=n-1;return true end
+  return false
+end
+
 -- sweep(panes): panes is entry -> pane id; a pane that is gone ends its row
 function Sweep:sweep(panes)
   for entry in pairs(self.rows)do if not panes[entry]then self:_end(entry,'owning pane closed; exit status unknown')end end
-  for entry,pane_id in pairs(panes)do self:check(entry,pane_id)end
+  for entry,pane_id in pairs(panes)do if self:_due(entry)then self:check(entry,pane_id)end end
 end
 
 function Sweep:close()

@@ -137,12 +137,19 @@ agent-channel descriptor. No shell startup files are changed.
 
 A provider CLI that bypasses the wrapper still appears in Fleet when it runs in
 a **server** pane (`boggart serve`). This covers an absolute path, an alias, or
-a shell that reset PATH. The pane host's one-second sweep reads each pane's
+a shell that reset PATH. The pane host's half-second sweep reads a pane's
 foreground job from the kernel (`terminal:foreground_process()`: the process
 group leader's pid and first arguments, via `KERN_PROCARGS2` on macOS and
 `/proc/<pid>/cmdline` on Linux). It lists `claude`, `codex`, `gemini` or
 `opencode` it finds there, including one run by `node`/`python`, as a row
 marked `discovered`.
+
+Only panes that need it are read: a new pane, one whose PTY produced output
+since the last sweep and for two seconds after, and one with a discovered row.
+A new foreground job comes with I/O (the typed command's echo, the CLI's own
+output), and an idle pane costs nothing, so a server with 100 idle panes sits
+at 0% CPU (`tests/bmux_idle_cpu.lua`). A CLI that starts in a pane silent for
+two seconds and never prints is not found until the pane has output.
 
 A discovered row is an observation: pid, cwd and the pane's terminal (clients
 focus by terminal), with no stop, prompt or approval capability and no event
