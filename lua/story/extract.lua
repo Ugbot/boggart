@@ -42,6 +42,34 @@
 -- pending as proposals, including ones this import just proposed -- given to
 -- each chunk and checked before anything new is proposed, so the same person
 -- is not proposed twice across chunks.
+--
+-- THE ALIAS PRE-SWEEP. Before a chunk is sent, every capitalised name in it
+-- that resolves to nothing known is looked up by BM25 over the entities (name,
+-- aliases, description). For each hit the model is asked one yes/no question,
+-- in a fresh context: does this name, in this passage, mean that entity? A yes
+-- is proposed as an alias (with the paragraph as evidence) and the name counts
+-- as that entity for the rest of the run, so "Captain Lind" is not proposed as
+-- a new character when canon already has Vera Lind. No hit, no call.
+--
+-- THE MODEL CHECKS (checks=false turns them off; the deterministic diff above
+-- always runs). Each is one question with the facts attached, in a fresh
+-- context, and must quote the paragraph; an answer whose quote is not on the
+-- page is ignored.
+--   canon fact: a new fact about a canon entity against the canon facts on the
+--     same subject -> contradicts-fact.
+--   POV leak: a paragraph told from a POV against the secrets that POV does not
+--     yet hold as of the scene's time -> pov-leak. A run of three content words
+--     from such a secret (story/edit.lua's hindsight rule) is a pov-leak with
+--     no model call at all.
+--
+-- GROUPS. Proposals are grouped by chapter and scene (`ch07/S3`, or `ch07`
+-- when the paragraph has no scene), then kind; group=ch07 still selects the
+-- whole chapter.
+--
+-- EVENTS COVERED. Which planned deltas and learning each paragraph showed is
+-- kept on its anchor, so a beat written over several calls is judged on all of
+-- its paragraphs; M.coverage tells drafting whether a finished beat showed
+-- everything it planned (a beat that did not is a failed step, story/draft.lua).
 local sb = require("story.book")
 local si = require("story.index")
 local sm = require("story.model")
@@ -57,6 +85,8 @@ local function qnorm(s)
 end
 
 M.SYSTEM = "You read a novel's prose and list only what it states. You never invent, and you quote your evidence exactly."
+M.CHECK_SYSTEM = "You check one passage of a novel against facts you are given. Answer only in the format asked, "
+  .. "and quote the passage exactly."
 M.CHUNK = 12
 M.MAX_KNOWN = 200
 
@@ -66,7 +96,10 @@ local function chapter_of(b, path)
   for _, c in ipairs(si.chapters(b)) do if c.path == path then return c.n end end
 end
 
-local function grp_of(n, path) return n and string.format("ch%02d", n) or ("extract " .. path) end
+local function grp_of(n, path, scene)
+  local g = n and string.format("ch%02d", n) or ("extract " .. path)
+  return scene and (g .. "/" .. scene) or g
+end
 
 -- When a paragraph happens: its beat's scene, else the chapter's first scene,
 -- else the chapter's order (t = pos = n, a guess the report says it made).
@@ -87,7 +120,9 @@ end
 
 -- ---- names known to this run: canon, and pending proposals ------------------------------------------------------
 local function known_names(book)
-  local k = { pending = {}, list = {} }
+  -- alias: names the pre-sweep confirmed this run (norm -> entity id);
+  -- not_alias: names it asked about and got a no for
+  local k = { pending = {}, list = {}, alias = {}, not_alias = {} }
   for _, e in ipairs(sm.q("SELECT id, name, kind FROM st_entity WHERE book = ? AND status != 'retconned' ORDER BY id", { book })) do
     local als = {}
     for _, r in ipairs(sm.q("SELECT alias FROM st_alias WHERE book = ? AND entity = ? AND alias != ?", { book, e.id, e.name })) do
@@ -108,6 +143,8 @@ end
 
 -- -> "canon", entity | "pending", proposal id | "ambiguous", why | nil
 local function name_state(book, known, name)
+  local al = known.alias and known.alias[sm.norm(name)]
+  if al then return "canon", sm.entity(book, al) end
   local rs = sm.resolve(book, name)
   if #rs == 1 then return "canon", rs[1] end
   if #rs > 1 then local _, why = sm.resolve1(book, name); return "ambiguous", why end
@@ -204,27 +241,192 @@ local function fact_by_body(book, body, status)
   end
 end
 
+-- ---- the alias pre-sweep ----------------------------------------------------------------------------------------
+-- Capitalised runs ("Captain Lind", "Moth's" -> "Moth"), minus the words that
+-- start sentences without naming anyone.
+local NOT_NAMES = {}
+for w in ([[a an and as at but by for from he her here his how i if in is it its my no not now of on or our
+  she so that the their then there these they this those to up we what when where which who why with yes you
+  your mr mrs ms dr sir chapter one two three]]):gmatch("%a+") do NOT_NAMES[w] = true end
+
+function M.candidates(text)
+  local out, seen, run = {}, {}, {}
+  local function flush()
+    while #run > 0 and NOT_NAMES[run[1]:lower()] do table.remove(run, 1) end
+    local name = table.concat(run, " ")
+    if #name > 1 and not NOT_NAMES[name:lower()] and not seen[name] then seen[name] = true; out[#out + 1] = name end
+    run = {}
+  end
+  local s = tostring(text or ""):gsub("\u{2019}", "'")
+  for w, sep in s:gmatch("([%w']+)([^%w']*)") do
+    if w:match("^%u") then
+      run[#run + 1] = (w:gsub("'s$", ""):gsub("'$", ""))
+      -- a name runs over spaces only: punctuation (or the end) closes it
+      if sep ~= " " then flush() end
+    else
+      flush()
+    end
+  end
+  flush()
+  return out
+end
+
+M.ALIAS_HITS = 2   -- BM25 hits asked about per unknown name
+
+local function yes(out) return tostring(out or ""):match("^%s*[%*\"']*[Yy][Ee][Ss]") ~= nil end
+
+-- -> list of { name, entity, para }: names this chunk uses that the model
+-- confirmed are another name for a known entity (also proposed as aliases).
+function M.alias_sweep(ctx, paras, propose)
+  local book, out = ctx.b.name, {}
+  if not ctx.check then return out end
+  for _, p in ipairs(paras) do
+    for _, name in ipairs(M.candidates(p.text)) do
+      local n = sm.norm(name)
+      if n ~= "" and not ctx.known.not_alias[n] and not name_state(book, ctx.known, name) then
+        local asked, found = 0, nil
+        for _, h in ipairs(sm.search(book, name, "entity", "or")) do
+          if asked >= M.ALIAS_HITS then break end
+          local e = sm.entity(book, h.id)
+          if e and e.status ~= "retconned" then
+            asked = asked + 1
+            local als = {}
+            for _, r in ipairs(sm.q("SELECT alias FROM st_alias WHERE book = ? AND entity = ? AND alias != ?", { book, e.id, e.name })) do
+              als[#als + 1] = r.alias
+            end
+            local prompt = "## Alias check\nIn the passage below, does \"" .. name .. "\" refer to " .. e.name .. " ("
+              .. e.kind .. (#als > 0 and ("; also called " .. table.concat(als, ", ")) or "") .. ")"
+              .. (e.body ~= "" and (": " .. e.body) or "") .. "?\n\n## Passage\n" .. p.text
+              .. "\n\nAnswer YES or NO, nothing else."
+            local okc, ans = pcall(ctx.check, prompt)
+            ctx.stats.checks = (ctx.stats.checks or 0) + 1
+            if okc and yes(ans) then found = e; break end
+          end
+        end
+        if found then
+          ctx.known.alias[n] = found.id
+          ctx.known.list[#ctx.known.list + 1] = name .. " = " .. found.name .. " [" .. found.kind .. ", alias proposed]"
+          propose(p, "entity", "alias", { entity = found.id, alias = name, source = ctx.path .. ":" .. p.first },
+            "alias: " .. name .. " = " .. found.name .. " (" .. found.id .. ")", { quote = name })
+          out[#out + 1] = { name = name, entity = found.id, para = p.id }
+        elseif asked > 0 then
+          ctx.known.not_alias[n] = true
+        end
+      end
+    end
+  end
+  return out
+end
+
+-- "CONTRADICTS F3: "quote"" | "NO" -> fact id, quote | nil
+local function contradiction(ans, ids)
+  local id, quote = tostring(ans or ""):match("[Cc][Oo][Nn][Tt][Rr][Aa][Dd][Ii][Cc][Tt][Ss]%s*:?%s*(F%d+)%s*:?%s*\"(.-)\"")
+  if id and ids[id] then return id, quote end
+end
+
+-- A new fact about a canon entity against the canon facts on that subject.
+-- -> fact row, quote | nil
+function M.check_fact(ctx, p, body, subject)
+  if not ctx.check or not subject then return nil end
+  local facts, ids = {}, {}
+  for _, f in ipairs(sm.q("SELECT * FROM st_fact WHERE book = ? AND subject = ? AND status = 'canon' ORDER BY id", { ctx.b.name, subject })) do
+    facts[#facts + 1] = f.id .. ": " .. f.body
+    ids[f.id] = f
+  end
+  if #facts == 0 then return nil end
+  local prompt = "## Canon check\nCanon holds these facts about " .. subject .. ":\n" .. table.concat(facts, "\n")
+    .. "\n\nThe passage below states: " .. body .. "\n\n## Passage\n" .. p.text
+    .. "\n\nDoes the passage contradict any of the canon facts? Answer CONTRADICTS F<n>: \"<a short exact quote "
+    .. "from the passage>\" for the one it contradicts, or NO."
+  local okc, ans = pcall(ctx.check, prompt)
+  ctx.stats.checks = (ctx.stats.checks or 0) + 1
+  if not okc then return nil end
+  local id, quote = contradiction(ans, ids)
+  if id and quote ~= "" and qnorm(p.text):find(qnorm(quote), 1, true) then return ids[id], quote end
+end
+
+-- The POV of a paragraph's scene, and what they do not know as of then.
+local function pov_of(b, scene, t)
+  if not scene or not t then return nil end
+  local sc = require("story.structure").scene(b.name, scene)
+  if not sc or not sc.pov or sc.pov == "" then return nil end
+  local e = sm.resolve1(b.name, sc.pov)
+  if not e then return nil end
+  return e, sm.unknown(b.name, e.id, t)
+end
+
+-- POV leaks in a set of paragraphs: deterministic trigrams first, then one
+-- model question per POV and time. -> list of { para, fact, quote, how }
+function M.pov_leaks(ctx, paras)
+  local tg = require("story.edit").trigrams
+  local out, done, groups, order = {}, {}, {}, {}
+  for _, p in ipairs(paras) do
+    local t, _, scene = when(ctx.b, ctx.n, p, p.k or 0)
+    local pov, unknown = pov_of(ctx.b, scene, t)
+    if pov and #unknown > 0 then
+      local have = tg(p.text)
+      for _, f in ipairs(unknown) do
+        for g in pairs(tg(f.body)) do
+          if have[g] then
+            out[#out + 1] = { para = p, fact = f, pov = pov, t = t, how = "the words of the secret" }
+            done[p.id .. ":" .. f.id] = true
+            break
+          end
+        end
+      end
+      local key = pov.id .. "@" .. tostring(t)
+      if not groups[key] then groups[key] = { pov = pov, t = t, unknown = unknown, paras = {} }; order[#order + 1] = key end
+      table.insert(groups[key].paras, p)
+    end
+  end
+  if not ctx.check then return out end
+  for _, key in ipairs(order) do
+    local g = groups[key]
+    local facts, ids, body, byid = {}, {}, {}, {}
+    for _, f in ipairs(g.unknown) do facts[#facts + 1] = f.id .. ": " .. f.body; ids[f.id] = f end
+    for _, p in ipairs(g.paras) do body[#body + 1] = "[" .. p.id .. "] " .. p.text; byid[p.id] = p end
+    local prompt = "## POV check\nThese paragraphs are told from " .. g.pov.name .. "'s point of view at story time "
+      .. tostring(g.t) .. ". At this point " .. g.pov.name .. " does NOT know:\n" .. table.concat(facts, "\n")
+      .. "\n\n## Paragraphs\n" .. table.concat(body, "\n\n")
+      .. "\n\nDoes " .. g.pov.name .. " act on, think of or reveal any of these facts? For each one, answer one line "
+      .. "LEAK F<n> A<n>: \"<a short exact quote from that paragraph>\". If none, answer NO."
+    local okc, ans = pcall(ctx.check, prompt)
+    ctx.stats.checks = (ctx.stats.checks or 0) + 1
+    if okc then
+      for line in tostring(ans or ""):gmatch("[^\n]+") do
+        local fid, aid, quote = line:match("[Ll][Ee][Aa][Kk]%s*(F%d+)%s*(A%d+)%s*:?%s*\"(.-)\"")
+        local p = aid and byid[aid]
+        if p and ids[fid] and quote ~= "" and qnorm(p.text):find(qnorm(quote), 1, true) and not done[aid .. ":" .. fid] then
+          done[aid .. ":" .. fid] = true
+          out[#out + 1] = { para = p, fact = ids[fid], pov = g.pov, t = g.t, quote = quote, how = "the model's reading" }
+        end
+      end
+    end
+  end
+  return out
+end
+
 -- ---- one extraction over a set of paragraphs ------------------------------------------------------------------
--- ctx = { b, path, n, call, known, all_paras } -> stats
+-- ctx = { b, path, n, call, check, known, all_paras } -> stats
 function M.extract(ctx, paras)
   local b, book = ctx.b, ctx.b.name
-  local stats = { read = #paras, proposed = 0, present = 0, dropped = 0, bad = 0, findings = 0, guessed_t = false }
+  local stats = { read = #paras, proposed = 0, present = 0, dropped = 0, bad = 0, findings = 0, guessed_t = false,
+                  aliases = 0, checks = 0 }
   if #paras == 0 then return stats end
-  local okc, text = pcall(ctx.call, M.prompt(paras, ctx.known))
-  if not okc then return nil, "the extraction call failed: " .. tostring(text) end
-  local items, bad = M.parse(text)
-  stats.bad = bad
+  ctx.stats = stats
   local by = {}
   for k, p in ipairs(paras) do by[p.id] = p; p.k = k end
   local st = an.load(b)
-  local grp = grp_of(ctx.n, ctx.path)
   local found = {}          -- anchor -> findings this run
   for _, p in ipairs(paras) do found[p.id] = {} end
-  local seen_plan = {}      -- beat -> { key = true }
+  local seen_plan = {}      -- anchor -> { plan key = true } this run
+  local function saw(p, key) seen_plan[p.id] = seen_plan[p.id] or {}; seen_plan[p.id][key] = true end
   local function finding(p, f) f.anchor = p.id; table.insert(found[p.id], f); stats.findings = stats.findings + 1 end
   local function propose(p, kind, action, payload, summary, extra)
     extra = extra or {}
-    local id, e = sm.propose(book, { kind = kind, action = action, payload = payload, summary = summary, grp = grp,
+    local _, _, scene = when(b, ctx.n, p, p.k)
+    local id, e = sm.propose(book, { kind = kind, action = action, payload = payload, summary = summary,
+      grp = grp_of(ctx.n, ctx.path, scene),
       origin = "extract", plan_match = extra.plan_match, result = extra.result,
       evidence = { path = ctx.path, line = p.first, quote = extra.quote, anchor = p.id } }, b.root)
     if id then stats.proposed = stats.proposed + 1 else stats.dropped = stats.dropped + 1 end
@@ -249,6 +451,13 @@ function M.extract(ctx, paras)
     new_entity(p, name, kind or "other", quote)
     return nil
   end
+
+  -- names the chunk uses for known entities, settled before the model reads it
+  stats.aliases = #M.alias_sweep(ctx, paras, propose)
+  local okc, text = pcall(ctx.call, M.prompt(paras, ctx.known))
+  if not okc then return nil, "the extraction call failed: " .. tostring(text) end
+  local items, bad = M.parse(text)
+  stats.bad = bad
 
   -- entities first, so events and facts below see the names they introduce
   local order = { entity = 1, event = 2, fact = 3, knows = 4 }
@@ -299,8 +508,7 @@ function M.extract(ctx, paras)
           for _, x in ipairs(pev) do pk[x.key] = x.event end
           for _, d in ipairs(deltas) do
             local key = dkey(d.op, d.id, d.tid)
-            seen_plan[p.beat or ""] = seen_plan[p.beat or ""] or {}
-            seen_plan[p.beat or ""][key] = true
+            saw(p, key)
             if pk[key] then realizes[pk[key]] = true else in_plan = false end
           end
           -- canon: the same event already on this paragraph, or at this time?
@@ -354,14 +562,22 @@ function M.extract(ctx, paras)
             stats.present = stats.present + 1
           else
             local subj = trim(it.subject)
-            if subj ~= "" then use_name(p, subj, "other", quote) end
+            local sid = subj ~= "" and use_name(p, subj, "other", quote) or nil
             local modality = sm.MODALITY[it.modality or ""] and it.modality or "true"
             local holder = trim(it.holder)
             if (modality == "claimed" or modality == "belief") and holder == "" then modality = "rumour" end
             if holder ~= "" then use_name(p, holder, "character", quote) end
+            -- what the page states as true about a canon entity, against canon on it
+            local cf, cq
+            if modality == "true" and sid then cf, cq = M.check_fact(ctx, p, body, sid) end
+            if cf then
+              finding(p, { kind = "contradicts-fact", key = "contradicts-fact:" .. p.id .. ":" .. cf.id, severity = "error",
+                message = string.format("%s: \"%s\" contradicts %s (%s)", p.id, cq, cf.id, cf.body),
+                remedy = "fix the prose (story edit run op=fix span=" .. p.id .. ") or retcon " .. cf.id })
+            end
             propose(p, "fact", "add", { body = body, subject = subj ~= "" and subj or nil, modality = modality,
                 holder = holder ~= "" and holder or nil, source = ctx.path .. ":" .. p.first },
-              "fact: " .. body, { quote = quote })
+              "fact: " .. body, { quote = quote, result = cf and ("contradicts canon " .. cf.id .. ": " .. cf.body) or nil })
           end
         end
       elseif it.kind == "knows" then
@@ -399,10 +615,7 @@ function M.extract(ctx, paras)
                 message = string.format("%s has %s learn %s at t=%s; it is not true until t=%s", p.id, holder, f.id,
                   tostring(t), tostring(f.valid_from)), remedy = "move the learning or the fact's start" })
             end
-            if p.beat and f and hid then
-              seen_plan[p.beat] = seen_plan[p.beat] or {}
-              seen_plan[p.beat][hid .. "|" .. f.id] = true
-            end
+            if p.beat and f and hid then saw(p, hid .. "|" .. f.id) end
             local _, pkn = planned_for(book, p.beat)
             local in_plan
             for _, x in ipairs(pkn) do if f and hid and x.key == hid .. "|" .. f.id then in_plan = x.id end end
@@ -422,20 +635,51 @@ function M.extract(ctx, paras)
     end
   end
 
-  -- plan-missing: a beat whose paragraphs were all read in this run
+  -- POV leaks: the POV acting on what they do not know yet
+  for _, l in ipairs(M.pov_leaks(ctx, paras)) do
+    finding(l.para, { kind = "pov-leak", key = "pov-leak:" .. l.para.id .. ":" .. l.fact.id, severity = "error",
+      message = string.format("%s is told from %s at t=%s, who does not know %s yet (%s)%s", l.para.id, l.pov.id,
+        tostring(l.t), l.fact.id, l.fact.body, l.quote and (": \"" .. l.quote .. "\"") or (" -- " .. l.how)),
+      remedy = "cut it from " .. l.para.id .. " (story edit run op=fix span=" .. l.para.id .. ") or have "
+        .. l.pov.id .. " learn " .. l.fact.id .. " first" })
+  end
+
+  -- plan-missing: a beat whose every paragraph is read -- in this run, or
+  -- before it at the text it has now (what those showed is on their anchor)
   local beats = {}
   for _, p in ipairs(paras) do if p.beat then beats[p.beat] = beats[p.beat] or p end end
   for beat, _ in pairs(beats) do
-    local all_here, last = true, nil
+    local all_read, last, seen = true, nil, {}
     for _, q in ipairs(ctx.all_paras or paras) do
       if q.beat == beat then
-        if not found[q.id] then all_here = false end
+        if found[q.id] then
+          for k in pairs(seen_plan[q.id] or {}) do seen[k] = true end
+        elseif q.x == q.h then
+          for _, k in ipairs(q.seen or {}) do seen[k] = true end
+        else
+          all_read = false
+        end
         last = q
       end
     end
-    if all_here and last then
+    if all_read and last then
+      -- the beat is judged afresh: earlier verdicts on its other paragraphs go
+      for _, q in ipairs(ctx.all_paras or paras) do
+        if q.beat == beat and st.findings[q.id] and not found[q.id] then
+          local keep = {}
+          for _, f in ipairs(st.findings[q.id]) do
+            if f.kind ~= "plan-missing" then keep[#keep + 1] = f end
+          end
+          st.findings[q.id] = #keep > 0 and keep or nil
+        end
+      end
+      -- a paragraph read before keeps its other findings beside the verdict
+      if not found[last.id] then
+        local keep = {}
+        for _, f in ipairs(st.findings[last.id] or {}) do keep[#keep + 1] = f end
+        found[last.id] = keep
+      end
       local pev, pkn = planned_for(book, beat)
-      local seen = seen_plan[beat] or {}
       for _, x in ipairs(pev) do
         if not seen[x.key] then
           finding(last, { kind = "plan-missing", key = "plan-missing:" .. beat .. ":" .. x.event .. ":" .. sm.slug(x.text),
@@ -453,14 +697,44 @@ function M.extract(ctx, paras)
     end
   end
 
-  -- the paragraphs are read: remember at which text, and what was wrong
+  -- the paragraphs are read: remember at which text, what they showed of the
+  -- plan, and what was wrong
   for _, p in ipairs(paras) do
     local _, r = an.where(b, p.id, st)
-    if r then r.x = p.h end
-    st.findings[p.id] = #found[p.id] > 0 and found[p.id] or nil
+    if r then
+      r.x = p.h
+      local ks = {}
+      for k in pairs(seen_plan[p.id] or {}) do ks[#ks + 1] = k end
+      table.sort(ks)
+      r.seen = #ks > 0 and ks or nil
+    end
   end
+  for id, fs in pairs(found) do st.findings[id] = #fs > 0 and fs or nil end
   an.save(b, st)
   return stats
+end
+
+-- ---- events covered ----------------------------------------------------------------------------------------------
+-- Did a beat's paragraphs show everything the beat planned? Judged only when
+-- every one of them has been read at its current text. -> nil (not judged:
+-- unread paragraphs, or nothing planned) | { missing = { message }, planned = n }
+function M.coverage(b, path, beat)
+  local paras, _, _, st = an.anchored(b, path)
+  if not paras or not beat then return nil end
+  local any, missing = false, {}
+  for _, p in ipairs(paras) do
+    if p.beat == beat then
+      any = true
+      if p.x ~= p.h then return nil end
+      for _, f in ipairs(st.findings[p.id] or {}) do
+        if f.kind == "plan-missing" then missing[#missing + 1] = f.message end
+      end
+    end
+  end
+  if not any then return nil end
+  local pev, pkn = planned_for(b.name, beat)
+  if #pev + #pkn == 0 and #missing == 0 then return nil end
+  return { missing = missing, planned = #pev + #pkn }
 end
 
 -- ---- accept: links and the plan follow the canon change ----------------------------------------------------------
@@ -502,8 +776,9 @@ end
 
 -- ---- running it ---------------------------------------------------------------------------------------------------
 local function caller(a)
-  return function(user)
-    return require("story.draft").model_impl(M.SYSTEM, user, { model = a and a.model, max_tokens = 4000 })
+  return function(user, system)
+    return require("story.draft").model_impl(system or M.SYSTEM, user,
+      { model = a and a.model, max_tokens = system and 400 or 4000 })
   end
 end
 M.caller = caller
@@ -541,6 +816,8 @@ local function summary_line(label, s)
     .. "unusable)%s, %d finding(s)%s", label, s.read, s.proposed, s.present, s.dropped,
     s.bad > 0 and (", " .. s.bad .. " unreadable line(s)") or "", s.findings,
     s.guessed_t and "; no scene, so story time is the chapter number" or "")
+    .. ((s.aliases or 0) > 0 and string.format("; %d alias(es) confirmed", s.aliases) or "")
+    .. ((s.checks or 0) > 0 and string.format("; %d model check(s)", s.checks) or "")
 end
 
 -- Extract a chapter's paragraphs (opts.span/all as for `run`). -> report | nil, err
@@ -553,6 +830,8 @@ function M.chapter(b, path, call, opts)
   if not todo then return nil, pe end
   local n = chapter_of(b, path)
   local ctx = { b = b, path = path, n = n, call = call, known = opts.known or known_names(b.name), all_paras = paras }
+  -- the model checks ask in a fresh context with their own system prompt
+  if opts.checks ~= false then ctx.check = function(user) return call(user, M.CHECK_SYSTEM) end end
   local total = { read = 0, proposed = 0, present = 0, dropped = 0, bad = 0, findings = 0 }
   local chunk = tonumber(opts.chunk) or M.CHUNK
   for i = 1, #todo, chunk do
@@ -610,7 +889,7 @@ local function extract_run(a)
   local b, e = open(a); if not b then return E(e) end
   local path, pe = target_path(b, a)
   if not path then return E(pe) end
-  local s, err = M.chapter(b, path, caller(a), { span = a.span, all = a.all == true })
+  local s, err = M.chapter(b, path, caller(a), { span = a.span, all = a.all == true, checks = a.checks })
   if not s then return E(err) end
   if s.read == 0 then return path .. ": every paragraph has been read since it last changed (all=true to read again)." end
   local out = { summary_line(path, s) }
@@ -662,12 +941,12 @@ local function extract_import(a)
   local call = caller(a)
   local out, total = {}, { read = 0, proposed = 0, present = 0, dropped = 0, bad = 0, findings = 0 }
   for _, c in ipairs(chs) do
-    local s, err = M.chapter(b, c.path, call, { all = a.all == true, chunk = a.chunk, known = known })
+    local s, err = M.chapter(b, c.path, call, { all = a.all == true, chunk = a.chunk, known = known, checks = a.checks })
     if not s then
       out[#out + 1] = string.format("  ch %s: stopped -- %s", tostring(c.n), tostring(err))
       break
     end
-    for k, v in pairs(s) do if type(v) == "number" then total[k] = total[k] + v end end
+    for k, v in pairs(s) do if type(v) == "number" then total[k] = (total[k] or 0) + v end end
     out[#out + 1] = "  " .. summary_line("ch " .. tostring(c.n), s)
   end
   table.insert(out, 1, summary_line(string.format("Imported %d chapter(s)", #chs), total))
@@ -681,14 +960,16 @@ M.DEFAULT = { extract = "status" }
 M.DESCRIPTION = "WRITE-BACK: extract run n= [span=A3-A5] [all=true] (reads the chapter's changed paragraphs back into "
   .. "the model: entities, events, facts, knowledge, each anchored to its paragraph with a quote; all arrive as "
   .. "PROPOSALS marked 'in plan' when the beat planned them; plan-missing, contradicts-canon, retconned-on-page, "
-  .. "reader-early findings go to detect run) | extract status n= | extract import [from= to= chunk=] (every chapter "
-  .. "of an existing book)."
+  .. "reader-early, contradicts-fact, pov-leak findings go to detect run; unknown names are checked against known "
+  .. "entities first, BM25 then a model yes/no) | extract status n= | extract import [from= to= chunk=] (every chapter "
+  .. "of an existing book). checks=false skips the model checks."
 M.PROPS = {
   span = { type = "string", description = "edit run / extract run: an anchor or range like A3-A5" },
   all = { type = "boolean", description = "extract: read every paragraph again, not only changed ones; proposal accept: all pending" },
   from = { type = "integer", description = "extract import: first chapter" },
   to = { type = "integer", description = "extract import: last chapter" },
   chunk = { type = "integer", description = "extract: paragraphs per model call (default 12)" },
+  checks = { type = "boolean", description = "extract: false skips the model checks (alias yes/no, canon fact, POV leak)" },
 }
 
 return M

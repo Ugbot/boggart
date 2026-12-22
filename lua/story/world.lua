@@ -412,7 +412,10 @@ end
 local function proposal_list(a)
   local b, e = open(a); if not b then return E(e) end
   local sql, p = "SELECT * FROM st_proposal WHERE book = ? AND status = ?", { b.name, a.status or "pending" }
-  if a.group then sql = sql .. " AND grp = ?"; p[#p + 1] = a.group end
+  if a.group then
+    local g, gp = sm.group_where(a.group)
+    sql = sql .. g; for _, x in ipairs(gp) do p[#p + 1] = x end
+  end
   local rows = sm.q(sql .. " ORDER BY grp, kind, CAST(SUBSTR(id,2) AS INTEGER)", p) or {}
   if #rows == 0 then return "No " .. (a.status or "pending") .. " proposals." end
   local out, last = {}, nil

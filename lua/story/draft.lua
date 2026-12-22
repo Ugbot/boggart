@@ -651,12 +651,26 @@ function M.write(book, n, p, id, text, opts)
   -- write-back (M4): read the new paragraphs into the model, or say they wait
   local okx, xr = pcall(require("story.extract").after_write, book, target, { model = opts.model })
   if okx and xr then out[#out + 1] = xr elseif not okx then out[#out + 1] = "Extraction failed: " .. tostring(xr) end
+  -- a finished model beat that does not show what it planned is a failed
+  -- step: the next beat would be written on a world the page never reached
+  local failed
+  if beat_done and task.beat.ref then
+    local okc, cov = pcall(require("story.extract").coverage, book, target, task.beat.ref)
+    if okc and cov and #cov.missing > 0 then
+      failed = string.format("beat %s does not cover %d planned item(s)", task.beat.ref, #cov.missing)
+      out[#out + 1] = "STEP FAILED: " .. failed .. ":"
+      for _, m in ipairs(cov.missing) do out[#out + 1] = "  " .. m end
+      out[#out + 1] = "  Write what is missing (story edit run op=lengthen) or redo the beat before going on."
+    end
+  end
   local nt = M.next_task(p)
   out[#out + 1] = nt.kind == "write" and ("Next: write " .. nt.id .. " — " .. (M.unit(p) == "line" and nt.line.text or nt.beat.text))
     or nt.kind == "outline" and ("Next: outline beat " .. nt.beat.id .. " — " .. nt.beat.text)
     or "Chapter plan complete."
-  return table.concat(out, "\n"), { result = result, words = after_words, prose = prose,
-    issues = result and result.errors > 0 and { "style errors" } or {} }
+  local issues = result and result.errors > 0 and { "style errors" } or {}
+  if failed then issues[#issues + 1] = "events not covered" end
+  return table.concat(out, "\n"), { result = result, words = after_words, prose = prose, issues = issues,
+    failed_step = failed }
 end
 
 -- Replace the most recently written step (a style fix, a better take). An
@@ -903,6 +917,10 @@ function M.run(book, n, steps, opts)
         end
       end
       log[#log + 1] = "step " .. step .. ": " .. r:gsub("\n", "\n  ")
+      if info and info.failed_step then
+        log[#log + 1] = "Stopped: " .. info.failed_step .. "."
+        break
+      end
     end
   end
   return table.concat(log, "\n")

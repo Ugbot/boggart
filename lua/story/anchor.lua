@@ -14,7 +14,9 @@
 --
 -- A record is { id, h (hash of the paragraph WITHOUT its tag, so adding or
 -- losing a tag is not an edit), line, beat, x (the hash last extracted, so
--- extraction knows which paragraphs changed since) }. links[A] are the events
+-- extraction knows which paragraphs changed since), seen (the plan keys that
+-- extraction found in it, so a beat written over several calls is judged on
+-- all of its paragraphs) }. links[A] are the events
 -- that happen in that paragraph; findings[A] what the last extraction of it
 -- found wrong.
 --
@@ -171,10 +173,12 @@ function M.anchored(b, path, st)
   for k, p in ipairs(paras) do
     local o = from[k] and old[from[k]]
     local line, beat = M.tag_of(p.raw)
-    local r = { id = o and o.id or M.fresh_id(st), h = hs[k], line = line or (o and o.line), x = o and o.x }
+    -- seen: the planned deltas/learning the last extraction found in it (at text x)
+    local r = { id = o and o.id or M.fresh_id(st), h = hs[k], line = line or (o and o.line), x = o and o.x,
+                seen = o and o.seen }
     if line then r.beat = beat else r.beat = o and o.beat end
     rec[k] = r
-    p.id, p.h, p.line, p.beat, p.x = r.id, r.h, r.line, r.beat, r.x
+    p.id, p.h, p.line, p.beat, p.x, p.seen = r.id, r.h, r.line, r.beat, r.x, r.seen
     local was = old[k]
     if not was or was.id ~= r.id or was.h ~= r.h or was.line ~= r.line or was.beat ~= r.beat then changed = true end
   end

@@ -151,6 +151,9 @@ local function trigrams(text)
   return out
 end
 
+-- extraction's POV-leak check reads prose with the same rule
+M.trigrams = trigrams
+
 local function secrets(b, a, plan, events)
   local pov = a.pov or (plan and plan.meta.pov)
   if not pov or pov == "" then return {}, nil end

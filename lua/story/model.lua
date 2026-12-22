@@ -1131,6 +1131,12 @@ function M.propose(book, pr, root)
   return id
 end
 
+-- A group and everything under it: extraction groups by chapter and scene
+-- (ch07/S3), and group=ch07 means the whole chapter.
+function M.group_where(g)
+  return " AND (grp = ? OR instr(grp, ?) = 1)", { g, g .. "/" }
+end
+
 -- Which proposals a selector means: ids="Q1,Q3", group=, or all=true (pending).
 function M.select_proposals(book, sel)
   sel = sel or {}
@@ -1143,7 +1149,9 @@ function M.select_proposals(book, sel)
     return out
   end
   local sql, p = "SELECT * FROM st_proposal WHERE book = ? AND status = 'pending'", { book }
-  if sel.group and sel.group ~= "" then sql = sql .. " AND grp = ?"; p[#p + 1] = sel.group
+  if sel.group and sel.group ~= "" then
+    local g, gp = M.group_where(sel.group)
+    sql = sql .. g; for _, x in ipairs(gp) do p[#p + 1] = x end
   elseif not sel.all then return {} end
   return q(sql .. " ORDER BY CAST(SUBSTR(id, 2) AS INTEGER)", p)
 end
