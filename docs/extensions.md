@@ -74,6 +74,15 @@ A skill pack is made from the skills table with `lua/skillpack.lua`:
     SP.verify(out.dir)                           -- { principal, key, trusted }
     SP.trust("human:bo", "04ab...")              -- record a colleague's key
 
+From a shell (`lua/packcli.lua`):
+
+    boggart pack export triage [--dir D] [--pack-version 1.2.0] [--no-sign]
+    boggart pack key                             # your public key, to hand over
+    boggart pack trust human:ana 04ab...         # on their machine: record it
+    boggart pack verify DIR                      # signer, and whether the key is recorded
+    boggart pack install DIR
+    boggart pack list | keys | sign DIR
+
 Export writes the skill as a data skill file, each tool it `provides` as a
 pack tool, and capabilities derived from its tool list. A skill with
 functions in it (a built-in) cannot be exported.
@@ -221,11 +230,11 @@ as it is. [extending.md](extending.md) has the extension side.
 
 ## Not built yet
 
-- No CLI or Studio surface; packs are driven from Lua.
+- No Studio surface, and no CLI verb to activate a version (activation is
+  `require('extensions.loader').activate(id)`).
 - An agent's pin is not retained: removing a version an agent pinned makes
   that agent's calls to its tools fail (closed) rather than blocking removal.
 - No trust tiers (BTEAM-19): whether an unsigned or untrusted pack may
   install, and what sandbox it runs in, is not decided by its signature yet.
   A pack is code the user chose to install, and runs in the same sandboxes as
   model-written tools.
-- No CLI to export, sign or trust; it is Lua (`lua/skillpack.lua`).

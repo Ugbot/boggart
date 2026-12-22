@@ -1955,6 +1955,31 @@ do
   local eok, eerr = bog.try(function() return require("ext").load(bog, { mode = bog.mode }) end)
   if not eok then io.stderr:write("boggart: extensions not loaded: ", tostring(eerr), "\n") end
 end
+-- `boggart pack ...` (lua/packcli.lua, BTEAM-18): export, sign, verify,
+-- trust and install skill packs. A mode for the same reason as learning: it
+-- needs the store (recorded keys) and the credential store (signing).
+pcall(bog.modes.register, "pack", {
+  help = "skill packs: export, sign, verify, install, list, key, trust, keys",
+  usage = "export|sign|verify|install|list|key|trust|keys ...",
+  flags = { dir = { value = true, help = "export: where to write the pack" },
+            id = { value = true, help = "export: pack id (default: the skill name)" },
+            ["pack-version"] = { value = true, help = "export: pack version (default 1.0.0)" },
+            ["no-sign"] = { help = "export: leave the pack unsigned" },
+            json = { help = "print JSON" } },
+  run = function(ctx)
+    local argv = {}
+    for _, a in ipairs(ctx.args) do argv[#argv + 1] = a end
+    for k, v in pairs(ctx.flags) do
+      argv[#argv + 1] = "--" .. k
+      if v ~= true then argv[#argv + 1] = tostring(v) end
+    end
+    local out, code = require("packcli").main(argv)
+    local w = (code or 0) == 0 and io.stdout or io.stderr
+    w:write(out or "", "\n")
+    w:flush()
+    return code or 0
+  end,
+})
 -- `boggart learning ...` (lua/learning/cli.lua, BRAIN-36): learned workflows
 -- from a shell. Registered as a mode, not a C subcommand: it needs the store
 -- open, and a mode gets exactly that.

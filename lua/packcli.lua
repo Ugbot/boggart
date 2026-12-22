@@ -1,0 +1,173 @@
+-- packcli.lua -- `boggart pack ...`: skill packs from a shell (BTEAM-18).
+--
+-- Packs were driven from Lua only (lua/skillpack.lua, lua/extensions/loader.lua),
+-- so sharing a skill with a colleague meant writing a script on both ends.
+-- These verbs are the whole loop: export a skill as a signed pack, hand over
+-- your public key once, and on the other machine trust that key, verify the
+-- pack and install it. Each verb returns (text, exit code): 0 done, 1 failed,
+-- 2 usage, so a test drives it without a process.
+local json = require("json")
+local M = {}
+
+M.USAGE = [[
+usage: boggart pack export SKILL [--dir DIR] [--id ID] [--pack-version V] [--no-sign] [--json]
+       boggart pack sign DIR
+       boggart pack verify DIR [--json]
+       boggart pack install DIR [--json]
+       boggart pack list [--json]
+       boggart pack key [--json]
+       boggart pack trust PRINCIPAL KEY
+       boggart pack keys [--json]
+
+  export   write a skill from the skills table as a pack, signed as you
+  sign     sign (or re-sign) a pack directory as you
+  verify   check a pack's signature: who signed it, and whether their key is
+           one this machine has recorded
+  install  check and install a pack (refused if it changed after signing)
+  list     installed packs, their versions and signers
+  key      your public signing key, to give to whoever installs your packs
+  trust    record a colleague's public key as theirs
+  keys     the keys recorded here]]
+
+-- parse(argv) -> positional, flags. Flags are --name or --name VALUE; the
+-- boolean ones are listed so a value is never swallowed by mistake.
+local BOOL = { json = true, ["no-sign"] = true, help = true }
+function M.parse(argv)
+  local pos, flags = {}, {}
+  local i = 1
+  while i <= #argv do
+    local a = argv[i]
+    local name, inline = tostring(a):match("^%-%-([%w%-]+)=(.*)$")
+    if not name then name = tostring(a):match("^%-%-([%w%-]+)$") end
+    if name then
+      if inline then flags[name] = inline
+      elseif BOOL[name] then flags[name] = true
+      else flags[name] = argv[i + 1]; i = i + 1 end
+    else
+      pos[#pos + 1] = a
+    end
+    i = i + 1
+  end
+  return pos, flags
+end
+
+local function signer_text(sig)
+  if not sig then return "unsigned" end
+  return "signed by " .. tostring(sig.principal) .. (sig.trusted and " (key recorded here)" or " (key NOT recorded here: "
+    .. "boggart pack trust " .. tostring(sig.principal) .. " KEY)")
+end
+
+local function recorded_keys()
+  local out = {}
+  local ok, rows = pcall(bog.store.kv_list, "signing_key:")
+  for _, r in ipairs(ok and type(rows) == "table" and rows or {}) do
+    if type(r.value) == "string" and r.value ~= "" then
+      out[#out + 1] = { principal = r.key:sub(#"signing_key:" + 1), key = r.value }
+    end
+  end
+  table.sort(out, function(a, b) return a.principal < b.principal end)
+  return out
+end
+
+-- main(argv) -> text, code. argv starts after the word "pack".
+function M.main(argv)
+  local pos, flags = M.parse(argv or {})
+  local verb = pos[1]
+  if not verb or flags.help or verb == "help" then return M.USAGE, verb and 0 or 2 end
+  local SP = require("skillpack")
+  local L = require("extensions.loader")
+
+  if verb == "export" then
+    local name = pos[2]
+    if not name then return M.USAGE, 2 end
+    local out, err = SP.export(name, { dir = flags.dir, id = flags.id, version = flags["pack-version"],
+                                       sign = not flags["no-sign"] })
+    if not out then return "pack export: " .. tostring(err), 1 end
+    if flags.json then
+      return json.encode({ dir = out.dir, id = out.manifest.id, version = out.manifest.version,
+                           capabilities = out.manifest.capabilities, signature = out.signature }), 0
+    end
+    return table.concat({
+      "exported " .. name .. " as " .. out.manifest.id .. "@" .. out.manifest.version .. " to " .. out.dir,
+      out.signature and ("signed as " .. out.signature.principal .. "; they need your key: boggart pack key")
+        or "not signed" }, "\n"), 0
+
+  elseif verb == "sign" then
+    local dir = pos[2]
+    if not dir then return M.USAGE, 2 end
+    local rec, err = SP.sign(dir)
+    if not rec then return "pack sign: " .. tostring(err), 1 end
+    return "signed " .. dir .. " as " .. rec.principal, 0
+
+  elseif verb == "verify" then
+    local dir = pos[2]
+    if not dir then return M.USAGE, 2 end
+    local v, err = SP.verify(dir)
+    if flags.json then
+      return json.encode(v and { ok = true, principal = v.principal, key = v.key, trusted = v.trusted }
+        or { ok = false, error = err }), v and 0 or 1
+    end
+    if not v then return "pack verify: " .. tostring(err), 1 end
+    return signer_text(v), 0
+
+  elseif verb == "install" then
+    local dir = pos[2]
+    if not dir then return M.USAGE, 2 end
+    local rec, err = L.install(dir)
+    if not rec then return "pack install: " .. tostring(err), 1 end
+    if flags.json then
+      return json.encode({ id = rec.id, version = rec.version, hash = rec.hash, signature = rec.signature }), 0
+    end
+    return "installed " .. tostring(rec.id) .. "@" .. tostring(rec.version) .. ", " .. signer_text(rec.signature)
+      .. "\nactivate it: require('extensions.loader').activate('" .. tostring(rec.id) .. "')", 0
+
+  elseif verb == "list" then
+    local rows = {}
+    local active = L.active()
+    for _, id in ipairs(sys.listdir(L.root()) or {}) do
+      if not id:match("^%.") and sys.stat(L.root() .. "/" .. id) == "dir" then
+        for _, ver in ipairs(L.installed(id)) do
+          -- checked again here, not read from install's record: a key
+          -- trusted since then makes the pack trusted now
+          local sig, why = SP.verify(L.root() .. "/" .. id .. "/" .. ver)
+          rows[#rows + 1] = { id = id, version = ver, signature = sig,
+                              error = (not sig and why ~= "unsigned") and why or nil,
+                              active = active[id] == ver }
+        end
+      end
+    end
+    table.sort(rows, function(a, b) if a.id ~= b.id then return a.id < b.id end return tostring(a.version) < tostring(b.version) end)
+    if flags.json then return json.encode(#rows == 0 and json.array or rows), 0 end
+    if #rows == 0 then return "no packs installed", 0 end
+    local out = {}
+    for _, r in ipairs(rows) do
+      out[#out + 1] = string.format("%-24s %-10s %-7s %s", r.id, tostring(r.version), r.active and "active" or "",
+        r.error and ("signature does not check: " .. r.error) or signer_text(r.signature))
+    end
+    return table.concat(out, "\n"), 0
+
+  elseif verb == "key" then
+    local key, err = SP.my_key()
+    if not key then return "pack key: " .. tostring(err), 1 end
+    local me = require("principals").acting()
+    if flags.json then return json.encode({ principal = me, key = key }), 0 end
+    return me .. " " .. key .. "\nthey record it with: boggart pack trust " .. me .. " " .. key, 0
+
+  elseif verb == "trust" then
+    if not (pos[2] and pos[3]) then return M.USAGE, 2 end
+    local ok, err = SP.trust(pos[2], pos[3])
+    if not ok then return "pack trust: " .. tostring(err), 1 end
+    return "recorded " .. require("principals").normalize(pos[2]) .. "'s key", 0
+
+  elseif verb == "keys" then
+    local list = recorded_keys()
+    if flags.json then return json.encode(#list == 0 and json.array or list), 0 end
+    if #list == 0 then return "no keys recorded", 0 end
+    local out = {}
+    for _, r in ipairs(list) do out[#out + 1] = r.principal .. " " .. r.key end
+    return table.concat(out, "\n"), 0
+  end
+  return M.USAGE, 2
+end
+
+return M

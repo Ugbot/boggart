@@ -174,5 +174,62 @@ hand_pack(base .. "/out/c4", "capbad", "{ tools = { 'read' }, root = true }", "{
 local r7, e7 = L.install(base .. "/out/c4")
 ck(r7 == nil and tostring(e7):find("not a capability", 1, true), "an unknown capability is refused: " .. tostring(e7))
 
+-- ---- the CLI: boggart pack ... (lua/packcli.lua) ------------------------------------------
+local CLI = require("packcli")
+local okh, help = pcall(function() return require("modes").mode_help("pack") end)
+ck(okh and tostring(help):find("export", 1, true), "`boggart pack` is a registered mode: " .. tostring(help))
+local text, code = CLI.main({})
+eq(code, 2, "no verb is a usage error")
+as("ana")
+assert(S.save("lint", { description = "Lint", instructions = "Run the linter, report the first issue.",
+  tools = { "read" } }, nil, "db"))
+text, code = CLI.main({ "export", "lint", "--dir", base .. "/cli/lint", "--pack-version", "0.3.0", "--json" })
+eq(code, 0, "pack export: " .. tostring(text))
+local ex = select(2, pcall(require("json").decode, text))
+eq(type(ex) == "table" and ex.version, "0.3.0", "at the version asked for")
+eq(type(ex) == "table" and ex.signature and ex.signature.principal, "human:ana", "signed as ana")
+text, code = CLI.main({ "key", "--json" })
+local kj = select(2, pcall(require("json").decode, text))
+eq(code, 0, "pack key")
+eq(type(kj) == "table" and kj.key, key, "prints ana's public key")
+-- on bo's machine (here: ana's key forgotten), the pack verifies but is not trusted
+bog.store.kv_set("signing_key:human:ana", "")
+as("bo")
+text, code = CLI.main({ "verify", base .. "/cli/lint", "--json" })
+local vj = select(2, pcall(require("json").decode, text))
+ck(code == 0 and type(vj) == "table" and vj.principal == "human:ana" and vj.trusted == false,
+  "pack verify: signed by ana, key not recorded: " .. tostring(text))
+text = CLI.main({ "verify", base .. "/cli/lint" })
+ck(tostring(text):find("NOT recorded", 1, true), "and says how to trust it: " .. tostring(text))
+text, code = CLI.main({ "trust", "ana", kj.key })
+eq(code, 0, "pack trust ana KEY: " .. tostring(text))
+text, code = CLI.main({ "trust", "ana", "nonsense" })
+eq(code, 1, "a malformed key is refused")
+text = CLI.main({ "keys" })
+ck(tostring(text):find("human:ana " .. key, 1, true), "pack keys lists ana's: " .. tostring(text))
+text, code = CLI.main({ "verify", base .. "/cli/lint", "--json" })
+vj = select(2, pcall(require("json").decode, text))
+ck(type(vj) == "table" and vj.trusted == true, "now trusted: " .. tostring(text))
+text, code = CLI.main({ "install", base .. "/cli/lint" })
+ck(code == 0 and tostring(text):find("installed lint@0.3.0", 1, true) and tostring(text):find("signed by human:ana", 1, true),
+  "pack install: " .. tostring(text))
+text, code = CLI.main({ "list", "--json" })
+local lj = select(2, pcall(require("json").decode, text)) or {}
+local seen
+for _, r in ipairs(type(lj) == "table" and lj or {}) do if r.id == "lint" and r.version == "0.3.0" then seen = r end end
+ck(seen and seen.signature and seen.signature.trusted == true, "pack list shows it with its signer: " .. tostring(text))
+-- tampered after signing: verify and install both refuse
+local tl = base .. "/cli/lint-t"
+copy_dir(base .. "/cli/lint", tl)
+write(tl .. "/skills/lint.lua", read(tl .. "/skills/lint.lua"):gsub("first issue", "every issue"))
+text, code = CLI.main({ "verify", tl })
+ck(code == 1 and tostring(text):find("changed after it was signed", 1, true), "pack verify refuses a changed pack: " .. tostring(text))
+text, code = CLI.main({ "install", tl })
+ck(code == 1 and tostring(text):find("signature_invalid", 1, true), "pack install refuses it: " .. tostring(text))
+-- re-signing it as bo makes it bo's
+text, code = CLI.main({ "sign", tl })
+eq(code, 0, "pack sign: " .. tostring(text))
+eq(SP.verify(tl).principal, "human:bo", "now signed by bo")
+
 io.write(string.format("skillpack: %d/%d passed\n", count - fails, count))
 os.exit(fails == 0 and 0 or 1)
