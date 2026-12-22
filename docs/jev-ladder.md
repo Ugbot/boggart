@@ -2,8 +2,8 @@
 
 > **Optional.** Jev, a TypeSafe key, or any other extra model is never required. With every
 > site off (the default) boggart is unchanged; with a site on and no key, only the code tier
-> runs and the rest falls through to your chat model. A planned local judge is in
-> [local-judge.md](local-judge.md).
+> runs and the rest falls through to your chat model. The jev tier can also be served by a
+> model on your own machine, with no key (`/judge local <url>`, [local-judge.md](local-judge.md)).
 
 Every place the runtime asks "what next?" can be answered by a stack of stages, cheapest
 first. A stage returns a verdict and a confidence, or abstains; the first stage that is
@@ -13,7 +13,7 @@ sure enough wins and everything else falls through.
 |---------|------------------------------------------------------------------|
 | `code`  | pure Lua: rule, predicate, verify command, hardened memo.        |
 | `local` | retrieval with no model (`skillrouter`, `learning.route`).       |
-| `jev`   | a typed question to System One via `judge.jev_only`.             |
+| `jev`   | a typed question via `judge.jev_only`: hosted System One or a local model. |
 | `llm`   | the existing path. Always last, always accepted.                 |
 
 ## Contract

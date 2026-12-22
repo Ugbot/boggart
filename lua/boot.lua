@@ -959,6 +959,14 @@ local function handle_command(line)
     elseif a == "min" then
       local v, e = jd.set_min_confidence(b)
       io.write(v and ("judge min_confidence = " .. tostring(v) .. "\n") or ("judge: " .. e .. "\n"))
+    elseif a == "backend" then
+      -- which model answers as jev: TypeSafe's hosted one or a local server
+      local v, e = jd.set_jev_backend(b)
+      io.write(v and (jd.describe() .. "\n") or ("judge: " .. e .. "\n"))
+    elseif a == "local" then
+      local url, model = b:match("^(%S*)%s*(%S*)")
+      local v, e = jd.set_local(url, model ~= "" and model or nil)
+      io.write(v and (jd.describe() .. "\n") or ("judge: " .. e .. "\n"))
     else
       local v, e = jd.set_backend(a)
       io.write(v and (jd.describe() .. "\n") or ("judge: " .. e .. "\n"))

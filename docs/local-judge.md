@@ -1,9 +1,33 @@
-# Planned: a local judge (a Jev-shaped model you run yourself)
+# A local judge (a Jev-shaped model you run yourself)
 
-Status: **queued, not built.** Today the `jev` rung of the tier ladder
-([jev-ladder.md](jev-ladder.md)) talks to TypeSafe's hosted System One. That is optional
-(boggart works without it), but it should not be the only way to get that rung. The goal is
-the same rung served by a model on your own machine, with no key and no network.
+Status: **built (logit form); calibration per backend built; System One-wire form not built.**
+The `jev` rung of the tier ladder ([jev-ladder.md](jev-ladder.md)) has two backends:
+`hosted` (TypeSafe's System One, needs a key) and `local` (`lua/judge_local.lua`): any
+OpenAI-compatible chat server on your machine that returns token log-probabilities
+(llama.cpp's server, vLLM, LM Studio). No key, no network beyond the loopback.
+
+```
+/judge local http://127.0.0.1:8080/v1 [model]   point the local backend at a server
+/judge local off                                forget it
+/judge backend auto|hosted|local                which one answers as jev (default auto:
+                                                local if configured, else hosted if keyed)
+```
+
+Settings: `config.judge.local_url`, `config.judge.local_model`, `config.judge.jev_backend`
+(`BOGGART_JUDGE_LOCAL_URL` / `BOGGART_JUDGE_LOCAL_MODEL` win over the kv values).
+`meta.backend` on every jev answer says which backend answered.
+
+How it answers: each typed question becomes a one-token prompt whose answers are
+single-character labels (`A`..`Z` for up to 26 options, `Y`/`N` for a noul, `0`..`9` for score
+levels), sent with `max_tokens=1, temperature=0, logprobs=true, top_logprobs=20`. The label
+probabilities in the first token's alternatives are the distribution. Confidence is the top
+label's share times the *coverage* (how much of the first-token mass fell on a legal label at
+all), so a model half-minded to write prose reads as unsure. A reply without logprobs, or with
+no legal label among the top tokens, is an error and the ladder falls through; nothing is
+parsed out of prose. Tests: `tests/judge_local.lua` (a stand-in server,
+`tests/fixtures/http/logprobs_server.py`).
+
+The rest of this document is the original plan, kept for the parts still open.
 
 ## What "a local one" has to be
 

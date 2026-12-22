@@ -142,7 +142,7 @@ M.commands = {
   { name = "perf",     help = "event-loop lag, what held the loop, and memory (the numbers perf work is judged by)" },
   { name = "story",    help = "the book you are writing: /story [chapters [book] | <noun> <action> key=value ...]" },
   { name = "station",  help = "LLM Station link: /station [status|start|stop|restart|autostart on|off]" },
-  { name = "judge",    help = "where small decisions go: /judge [auto|jev|chat|off] | /judge min <0..1>" },
+  { name = "judge",    help = "where small decisions go: /judge [auto|jev|chat|off] | /judge min <0..1> | /judge backend auto|hosted|local | /judge local <url> [model]|off" },
   { name = "harden",   help = "fold proven ladder decisions into code: /harden [on|off [site]] | /harden clear <site> | /harden obs <n>" },
   { name = "ladder",   help = "tier ladder sites: /ladder [on|off [site]] | /ladder threshold|sample <site> <0..1>" },
   { name = "fork",     help = "branch the active session into a new one seeded with its transcript" },

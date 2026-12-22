@@ -54,12 +54,23 @@
 --   /judge                    show backend, threshold, availability
 --   /judge auto|jev|chat|off  set the backend    (kv config.judge.backend)
 --   /judge min 0.6            set the threshold  (kv config.judge.min_confidence)
+--
+-- WHO ANSWERS AS JEV. The jev rung has backends (M.jev_backends): `hosted` is
+-- TypeSafe's System One (needs a key), `local` is an OpenAI-compatible model
+-- on this machine read through its token log-probabilities
+-- (lua/judge_local.lua: no key, no network). `/judge backend auto|hosted|local`
+-- picks (kv config.judge.jev_backend); auto prefers a configured local judge,
+-- then a keyed hosted one. meta.backend says which one answered, so the
+-- ladder can hold a threshold per backend (lua/ladder.lua).
+--   /judge local <url> [model]  point the local backend at a server
+--   /judge local off            forget it
 local M = {}
 
 local json = require("json")
 
 M.DEFAULTS = { backend = "auto", min_confidence = 0.6, max_state_chars = 100000 }
 M.BACKENDS = { auto = true, jev = true, chat = true, off = true }
+M.JEV_BACKENDS = { auto = true, hosted = true, ["local"] = true }
 
 -- ---- config ----------------------------------------------------------------
 local function kv_get(k)
@@ -94,10 +105,67 @@ function M.set_min_confidence(v)
   return v
 end
 
--- Is jev reachable right now? bog.typesafe.available() is "built and keyed".
+-- ---- jev backends -------------------------------------------------------------
+-- Each is { available() -> bool, ask(spec) -> answers, meta | nil, err } where
+-- spec carries wire-form questions ({ type, instructions, criteria }) and the
+-- answers come back in the shape src/ltypesafe.c decodes.
+local function judge_local() return require("judge_local") end
+
+M.jev_backends = {
+  hosted = {
+    -- bog.typesafe.available() is "built and keyed"
+    available = function()
+      local ts = bog and bog.typesafe
+      return ts ~= nil and type(ts.available) == "function" and ts.available() == true
+    end,
+    ask = function(spec) return bog.typesafe.ask(spec) end,
+  },
+  ["local"] = {
+    available = function() return judge_local().available() end,
+    ask = function(spec) return judge_local().ask(spec) end,
+  },
+}
+
+function M.jev_backend_setting()
+  local b = kv_get("config.judge.jev_backend")
+  if type(b) == "string" and M.JEV_BACKENDS[b] then return b end
+  return "auto"
+end
+
+function M.set_jev_backend(b)
+  if not M.JEV_BACKENDS[b] then return nil, "jev backend must be auto|hosted|local" end
+  kv_set("config.judge.jev_backend", b)
+  return b
+end
+
+-- /judge local <url> [model]; url "off" clears both.
+function M.set_local(url, model)
+  if url == "off" or url == "" or url == nil then
+    kv_set("config.judge.local_url", "")
+    kv_set("config.judge.local_model", "")
+    return "off"
+  end
+  if not tostring(url):match("^https?://") then return nil, "local judge url must start with http:// or https://" end
+  kv_set("config.judge.local_url", url)
+  kv_set("config.judge.local_model", model or "")
+  return url
+end
+
+-- The backend that would answer a jev question now, or nil. A local judge
+-- wins in auto because it costs nothing and sends nothing off the machine.
+function M.active_jev()
+  local want = M.jev_backend_setting()
+  if want ~= "auto" then
+    return M.jev_backends[want].available() and want or nil
+  end
+  if M.jev_backends["local"].available() then return "local" end
+  if M.jev_backends.hosted.available() then return "hosted" end
+  return nil
+end
+
+-- Is jev reachable right now (any backend)?
 function M.jev_available()
-  local ts = bog and bog.typesafe
-  return ts ~= nil and type(ts.available) == "function" and ts.available() == true
+  return M.active_jev() ~= nil
 end
 
 -- ---- questions --------------------------------------------------------------
@@ -253,12 +321,16 @@ local function to_wire(qs)
 end
 
 local function ask_jev(spec, qs)
-  local ts = bog.typesafe
-  local answers, meta = ts.ask{
+  -- No backend available only happens under `/judge jev`, which insists:
+  -- the hosted path then reports its own "no key" error.
+  local name = M.active_jev() or (M.jev_backend_setting() == "local" and "local" or "hosted")
+  local answers, meta = M.jev_backends[name].ask{
     state = spec.state, state_json = spec.state_json, questions = to_wire(qs),
     model = spec.model, timeout = spec.timeout,
   }
   if not answers then return nil, meta end
+  if type(meta) ~= "table" then meta = {} end
+  meta.backend = name
   -- A score whose schema had a non-zero minimum reads back shifted.
   for k, q in pairs(qs) do
     local a = answers[k]
@@ -494,9 +566,11 @@ end
 
 -- ---- status / the agent-facing tool ----------------------------------------
 function M.status()
+  local lj = judge_local()
   return {
     backend = M.backend(), min_confidence = M.min_confidence(),
-    jev = M.jev_available(),
+    jev = M.jev_available(), jev_backend = M.jev_backend_setting(), jev_active = M.active_jev(),
+    hosted = M.jev_backends.hosted.available(), local_url = lj.url(), local_model = lj.model(),
     effective = (M.backend() == "off" or M.backend() == "chat") and "chat"
       or (M.jev_available() and "jev" or (M.backend() == "jev" and "jev (no key)" or "chat")),
   }
@@ -504,8 +578,9 @@ end
 
 function M.describe()
   local s = M.status()
-  return string.format("judge: backend=%s (effective %s)  min_confidence=%.2f  jev key=%s",
-    s.backend, s.effective, s.min_confidence, s.jev and "yes" or "no")
+  return string.format("judge: backend=%s (effective %s)  min_confidence=%.2f  jev=%s (%s)  key=%s  local=%s",
+    s.backend, s.effective, s.min_confidence, s.jev_active or "none", s.jev_backend,
+    s.hosted and "yes" or "no", s.local_url and (s.local_url .. " " .. s.local_model) or "off")
 end
 
 M.tool = {
