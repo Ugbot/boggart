@@ -62,6 +62,11 @@ The image is binary and effects are JSON, so both state effects carry
 keeps the raw database file in the bucket, which any SQLite can open
 (`tests/wasm_core.lua` opens it with the native binary).
 
+A fork shares its parent's stored image until its first turn commits. Its host
+passes `parent` (the parent session's id) in the init config, and the core
+adopts an image whose `meta.session` names that parent, rewriting it to the
+fork's id; an image naming any other session is still refused.
+
 A turn is one transaction, and the image is stored once, at its end. A turn
 lost part-way leaves the last whole one in the bucket, and it is rolled back
 in the core's own copy too.

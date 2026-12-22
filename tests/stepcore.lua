@@ -45,7 +45,7 @@ end
 -- the final result, the effect kinds in order, and the model requests seen.
 local function run_turn(bucket, session, prompt, replies, opts)
   opts = opts or {}
-  local init = json.decode(sc.host_init(json.encode({ session = session, prompt = prompt })))
+  local init = json.decode(sc.host_init(json.encode({ session = session, prompt = prompt, parent = opts.parent })))
   if not init.ok then return { errors = { init.error } }, {}, {} end
   local kinds, requests, ix = {}, {}, 0
   local comps = json.array
@@ -173,6 +173,19 @@ run_turn(other, "other", "write a note", fixture("turn1.json"))
 local b5 = { ["sessions/s5/state.db"] = other["sessions/other/state.db"] }
 res = run_turn(b5, "s5", "x", fixture("turn2.json"))
 ok(res.done and res.errors[1] and res.errors[1]:find("not a version", 1, true), "another session's state is refused")
+-- a fork names its parent: the parent's image is adopted and rebound to the child
+local bf = { ["sessions/fk/state.db"] = other["sessions/other/state.db"] }
+res = run_turn(bf, "fk", "x", fixture("turn2.json"), { parent = "other" })
+ok(res.done and #res.errors == 0, "a fork adopts its parent's image: " .. tostring(res.errors and res.errors[1]))
+local fst = state_of(bf, "fk")
+ok(fst and fst.session == "fk", "the adopted image now names the fork")
+ok(fst and #fst.messages > #(state_of(other, "other").messages), "the fork keeps the parent's transcript and adds its turn")
+-- naming a parent does not let any other session's image in
+bf = { ["sessions/fk2/state.db"] = other["sessions/other/state.db"] }
+res = run_turn(bf, "fk2", "x", fixture("turn2.json"), { parent = "someone-else" })
+ok(res.done and res.errors[1] and res.errors[1]:find("not a version", 1, true), "an image from a session other than the named parent is refused")
+bad = json.decode(sc.host_init(json.encode({ session = "s", parent = "../p", prompt = "p" })))
+ok(bad.ok == false and bad.error:find("parent", 1, true), "a parent id with a path in it is refused")
 b5 = { ["sessions/s5/state.db"] = b64.encode(json.encode({ version = 1, session = "s5", turns = 3 })) }
 res = run_turn(b5, "s5", "x", fixture("turn2.json"))
 ok(res.done and res.errors[1] and res.errors[1]:find("not a SQLite image", 1, true),

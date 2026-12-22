@@ -116,7 +116,10 @@ end
 
 -- A session from its stored image, or a fresh one. The transcript is read
 -- once into memory as well: every model call sends all of it.
-local function open_state(session, image)
+-- parent: a fork's host names the session the image came from, and the image
+-- is adopted: its meta.session is rewritten to this session (the fork shares
+-- its parent's stored image unchanged until its first turn commits).
+local function open_state(session, image, parent)
   local st = { session = session, messages = {} }
   if image == nil then
     st.conn = must(db.deserialize(""))
@@ -130,10 +133,12 @@ local function open_state(session, image)
   if not conn then error("stored state for " .. session .. " is not a SQLite image: " .. tostring(err)) end
   local okv, version = pcall(meta, conn, "version")
   local oks, owner = pcall(meta, conn, "session")
-  if not (okv and oks) or version ~= tostring(M.STATE_VERSION) or owner ~= session then
+  local adopt = parent ~= nil and owner == parent and owner ~= session
+  if not (okv and oks) or version ~= tostring(M.STATE_VERSION) or (owner ~= session and not adopt) then
     conn:close()
     error("stored state for " .. session .. " is not a version " .. M.STATE_VERSION .. " state of this session")
   end
+  if adopt then must(conn:run("UPDATE meta SET value = ? WHERE key = 'session'", { session })) end
   st.conn = conn
   st.turns = tonumber(meta(conn, "turns")) or 0
   for _, r in ipairs(must(conn:query("SELECT role, content FROM messages ORDER BY seq"))) do
@@ -160,7 +165,7 @@ local function turn(core, prompt)
       image = b64.decode(body)
       if not image then error("stored state for " .. core.session .. " is not valid base64") end
     end
-    core.state = open_state(core.session, image)
+    core.state = open_state(core.session, image, core.parent)
   end
   local st = core.state
   local mark = #st.messages
@@ -221,8 +226,11 @@ function M.new(config)
   if type(config.session) ~= "string" or not config.session:match("^[%w_.-]+$") then
     error("config.session must be a plain id ([A-Za-z0-9_.-]+)")
   end
+  if config.parent ~= nil and (type(config.parent) ~= "string" or not config.parent:match("^[%w_.-]+$")) then
+    error("config.parent must be a plain id ([A-Za-z0-9_.-]+)")
+  end
   return setmetatable({
-    session = config.session, model = config.model or "default",
+    session = config.session, parent = config.parent, model = config.model or "default",
     system = config.system, max_tokens = config.max_tokens or 1024,
     actors = {}, waiting = {}, next_effect = 0, errors = {}, tool_calls = {},
   }, Core)
