@@ -16,6 +16,9 @@
 --   unpaid-promise     an open promise past its due position
 --   hygiene            TBD / TODO / ??? left in canon text
 --   orphan-link        an event linked to a paragraph anchor that no chapter has any more
+--   extraction         what reading the prose back found (story/extract.lua): plan-missing,
+--                      contradicts-canon, retconned-on-page, reader-early, knows-early,
+--                      ambiguous-name -- while the paragraph is as it was when read
 --
 -- A finding has a stable key (kind:ids), so an exemption with target=<key>
 -- (or the event/promise id) silences it, and `detect fix key=` can find it
@@ -216,8 +219,8 @@ end
 
 M.DETECTORS["orphan-link"] = function(book, out, b)
   if not b then return end
-  local ed = require("story.edit")
-  local st = ed.load_store(b)
+  local ed = require("story.anchor")
+  local st = ed.load(b)
   local ids = {}
   for aid in pairs(st.links) do ids[#ids + 1] = aid end
   table.sort(ids)
@@ -230,8 +233,32 @@ M.DETECTORS["orphan-link"] = function(book, out, b)
   end
 end
 
+-- The prose's own findings, filed on its anchors by the last extraction. A
+-- paragraph changed since then is not reported: it has to be read again.
+M.DETECTORS["extraction"] = function(book, out, b)
+  if not b then return end
+  local an = require("story.anchor")
+  local st = an.load(b)
+  -- re-align first: a paragraph edited by hand since must not keep its findings
+  local paths = {}
+  for path in pairs(st.files) do paths[#paths + 1] = path end
+  for _, path in ipairs(paths) do pcall(an.anchored, b, path, st) end
+  local ids = {}
+  for aid in pairs(st.findings) do ids[#ids + 1] = aid end
+  table.sort(ids, function(x, y) return tonumber(x:sub(2)) < tonumber(y:sub(2)) end)
+  for _, aid in ipairs(ids) do
+    local path, r = an.where(b, aid, st)
+    if r and r.x == r.h then
+      for _, f in ipairs(st.findings[aid]) do
+        find(out, { kind = "extraction", key = f.key, target = aid, severity = f.severity,
+          message = path .. " " .. f.message, remedy = f.remedy })
+      end
+    end
+  end
+end
+
 M.ORDER = { "two-holders", "lose-unheld", "after-end", "two-places", "before-introduced", "knows-early",
-            "reader-early", "stale-knowledge", "unpaid-promise", "hygiene", "orphan-link" }
+            "reader-early", "stale-knowledge", "unpaid-promise", "hygiene", "orphan-link", "extraction" }
 
 local function exempt(book)
   local x = {}

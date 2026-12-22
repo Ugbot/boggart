@@ -496,6 +496,10 @@ for noun, act in pairs(sdl.DEFAULT) do DEFAULT[noun] = act end
 local sed = require("story.edit")
 for noun, acts in pairs(sed.ACTIONS) do M.ACTIONS[noun] = acts end
 for noun, act in pairs(sed.DEFAULT) do DEFAULT[noun] = act end
+-- write-back: anchored extraction, the diff against plan and canon, import (lua/story/extract.lua, M4)
+local sx = require("story.extract")
+for noun, acts in pairs(sx.ACTIONS) do M.ACTIONS[noun] = acts end
+for noun, act in pairs(sx.DEFAULT) do DEFAULT[noun] = act end
 -- the plot-hole detectors and their remediation (lua/story/detect.lua)
 local sdt = require("story.detect")
 for noun, acts in pairs(sdt.ACTIONS) do M.ACTIONS[noun] = acts end
@@ -592,7 +596,7 @@ M.tool = {
 }
 M.tool.description = M.tool.description .. " " .. sw.DESCRIPTION .. " " .. sg.DESCRIPTION .. " " .. sk.DESCRIPTION
   .. " " .. scn.DESCRIPTION .. " " .. sps.DESCRIPTION .. " " .. sdl.DESCRIPTION .. " " .. sed.DESCRIPTION
-  .. " " .. sdt.DESCRIPTION .. " " .. sst.DESCRIPTION .. " " .. sbn.DESCRIPTION
+  .. " " .. sdt.DESCRIPTION .. " " .. sst.DESCRIPTION .. " " .. sbn.DESCRIPTION .. " " .. sx.DESCRIPTION
 for k, v in pairs(sst.PROPS) do
   if not M.tool.input_schema.properties[k] then M.tool.input_schema.properties[k] = v end
 end
@@ -608,14 +612,14 @@ end
 for k, v in pairs(sps.PROPS) do
   if not M.tool.input_schema.properties[k] then M.tool.input_schema.properties[k] = v end
 end
-for _, props in ipairs({ sdl.PROPS, sed.PROPS, sdt.PROPS, sbn.PROPS }) do
+for _, props in ipairs({ sdl.PROPS, sed.PROPS, sdt.PROPS, sbn.PROPS, sx.PROPS }) do
   for k, v in pairs(props) do
     if not M.tool.input_schema.properties[k] then M.tool.input_schema.properties[k] = v end
   end
 end
 M.tool.input_schema.properties.noun.description = "book|asset|search|character|chapter|style|plan|draft|"
   .. "entity|event|fact|knows|promise|exemption|proposal|interview|rule|invariant|lore|model|geo|check|kb|canon|pass|dialogue|anchor|edit|detect|"
-  .. "scene|beat|context|line|bench"
+  .. "scene|beat|context|line|bench|extract"
 
 function M.register()
   if bog and bog.tools and bog.tools.register then bog.tools.register("story", M.tool) end

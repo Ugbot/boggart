@@ -559,6 +559,8 @@ end
 -- come back one paragraph per line, every paragraph is anchored to the beat
 -- (`<!-- l:3 -->`) rather than guessing which paragraph is which line.
 -- Word counts, the packet's tail and chapter reads drop them (book.strip_anchors).
+-- The tag is how a write tells the anchor store (story/anchor.lua) where a
+-- paragraph came from; the store's record, not the tag, is what lookups read.
 local function paragraphs(text)
   local out, pos = {}, 1
   while true do
@@ -572,7 +574,7 @@ local function paragraphs(text)
 end
 M.paragraphs = paragraphs
 
-function M.anchor_tag(id, ref) return "<!-- l:" .. id .. (ref and (" " .. ref) or "") .. " -->" end
+function M.anchor_tag(id, ref) return require("story.anchor").tag(id, ref) end
 
 -- prose + the line ids it covers (+ beat id, + the beat's model ref) -> anchored prose
 function M.anchor(prose, ids, beat_id, ref)
@@ -584,14 +586,7 @@ function M.anchor(prose, ids, beat_id, ref)
 end
 
 -- -> { {id=, ref=, text= (anchor stripped), n= paragraph number} } in file order
-function M.anchors(text)
-  local out = {}
-  for i, para in ipairs(paragraphs(tostring(text or ""))) do
-    local id, ref = para:match("<!%-%- l:([%d%.]+)%s*(B?%d*)%s*%-%->")
-    if id then out[#out + 1] = { id = id, ref = ref ~= "" and ref or nil, n = i, text = sb.strip_anchors(para) } end
-  end
-  return out
-end
+function M.anchors(text) return require("story.anchor").tags(text) end
 
 -- Append the prose for the next write task (a beat, or a line with unit=line).
 -- -> report text, info | nil, err
@@ -653,6 +648,9 @@ function M.write(book, n, p, id, text, opts)
   for _, s in ipairs(style) do out[#out + 1] = s end
   out[#out + 1] = ref and ("Checkpoint: " .. ref) or ("No checkpoint (" .. tostring(cerr) .. ")")
   if beat_done then out[#out + 1] = "Beat " .. beat_id .. " complete." end
+  -- write-back (M4): read the new paragraphs into the model, or say they wait
+  local okx, xr = pcall(require("story.extract").after_write, book, target, { model = opts.model })
+  if okx and xr then out[#out + 1] = xr elseif not okx then out[#out + 1] = "Extraction failed: " .. tostring(xr) end
   local nt = M.next_task(p)
   out[#out + 1] = nt.kind == "write" and ("Next: write " .. nt.id .. " — " .. (M.unit(p) == "line" and nt.line.text or nt.beat.text))
     or nt.kind == "outline" and ("Next: outline beat " .. nt.beat.id .. " — " .. nt.beat.text)

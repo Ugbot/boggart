@@ -23,7 +23,9 @@
 --   story.world   the tool nouns over the model (author = canon, model = proposal)
 --   story.canon   canon import: planning docs -> entities and facts, with file:line
 --   story.passes  named edit passes (deslop, tighten, voice): findings, a diff, a log
+--   story.anchor  the one paragraph-anchor store (ids, plan line and beat, event links)
 --   story.edit    edit and lengthen as span operations over anchored paragraphs
+--   story.extract write-back: anchored extraction, diff vs plan and canon, book import
 --   story.detect  plot-hole detectors on the model, remedies as proposals
 --   story.dialogue per-character dialogue: who says what, who sounds alike, voice data
 --   story.core    the `story` tool itself: nouns, dispatch, schema

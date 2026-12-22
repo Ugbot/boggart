@@ -736,19 +736,23 @@ local function chapter_text(b, n)
   return sb.read(b.root .. "/" .. target), target, p
 end
 
+-- Both read the anchor store (story/anchor.lua): a paragraph keeps its plan
+-- line and beat there even after an edit rewrote it without the inline tag.
 local function line_list(a)
   local b, e = open(a); if not b then return E(e) end
   local n = tonumber(a.chapter or a.n)
   if not n then return E("line list needs n= (a chapter)") end
-  local text, target = chapter_text(b, n)
-  if not text then return E("no chapter file " .. target) end
-  local anchors = require("story.draft").anchors(text)
-  if #anchors == 0 then return "No anchored paragraphs in " .. target .. "." end
+  local _, target = chapter_text(b, n)
+  local paras = require("story.anchor").anchored(b, target)
+  if not paras then return E("no chapter file " .. target) end
   local out = { target .. ":" }
-  for _, x in ipairs(anchors) do
-    local t = x.text:gsub("%s+", " ")
-    out[#out + 1] = string.format("  %-6s %-5s %s", x.id, x.ref or "", #t > 90 and (t:sub(1, 87) .. "...") or t)
+  for _, x in ipairs(paras) do
+    if x.line then
+      local t = x.text:gsub("%s+", " ")
+      out[#out + 1] = string.format("  %-6s %-5s %s  (%s)", x.line, x.beat or "", #t > 80 and (t:sub(1, 77) .. "...") or t, x.id)
+    end
   end
+  if #out == 1 then return "No anchored paragraphs in " .. target .. "." end
   return table.concat(out, "\n")
 end
 
@@ -758,8 +762,9 @@ local function line_get(a)
   local n = tonumber(a.chapter or a.n)
   local id = a.id and tostring(a.id)
   if not n or not id then return E("line get needs n= (a chapter) and id= (a plan line like 3.2, or a beat like 3)") end
-  local text, target, p = chapter_text(b, n)
-  if not text then return E("no chapter file " .. target) end
+  local _, target, p = chapter_text(b, n)
+  local paras = require("story.anchor").anchored(b, target)
+  if not paras then return E("no chapter file " .. target) end
   local out = {}
   if p then
     for _, bt in ipairs(p.beats) do
@@ -768,14 +773,14 @@ local function line_get(a)
     end
   end
   local hits = 0
-  for _, x in ipairs(require("story.draft").anchors(text)) do
-    if x.id == id or x.id:match("^(%d+)") == id then
+  for k, x in ipairs(paras) do
+    if x.line and (x.line == id or x.line:match("^(%d+)") == id) then
       hits = hits + 1
-      if x.ref then
-        local bt = M.beat(b.name, x.ref)
+      if x.beat then
+        local bt = M.beat(b.name, x.beat)
         if bt and hits == 1 then out[#out + 1] = "model beat " .. bt.id .. " (scene " .. bt.scene .. "): " .. bt.body end
       end
-      out[#out + 1] = string.format("[%s paragraph %d, anchor %s]\n%s", target, x.n, x.id, x.text)
+      out[#out + 1] = string.format("[%s paragraph %d, anchor %s, plan %s]\n%s", target, k, x.id, x.line, x.text)
     end
   end
   if hits == 0 then out[#out + 1] = "No paragraph in " .. target .. " is anchored to " .. id .. "." end

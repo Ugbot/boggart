@@ -438,7 +438,7 @@ local function proposal_decide(a, accept)
   local b, e = open(a); if not b then return E(e) end
   local rows = sm.select_proposals(b.name, { ids = a.ids or a.id, group = a.group, all = a.all == true })
   if #rows == 0 then return E("no matching proposals (ids=, group= or all=true)") end
-  local res = accept and sm.accept(b.name, rows, { force = a.force == true }) or sm.reject(b.name, rows, a.reason)
+  local res = accept and sm.accept(b.name, rows, { force = a.force == true, root = b.root }) or sm.reject(b.name, rows, a.reason)
   sm.export(b.name, b.root)
   return table.concat(res, "\n")
 end

@@ -46,7 +46,9 @@ local NONE_T, NONE_N = "", -1
 local function S(v) if v == nil then return NONE_T end return tostring(v) end
 local function N(v) v = tonumber(v); if v == nil then return NONE_N end return v end
 
-M.STATUS = { proposed = true, canon = true, retconned = true, open_by_design = true, rejected = true }
+-- `written`: a planned event or learning the prose now shows, replaced by the
+-- canon row its extraction became (story/extract.lua); neither canon nor plan.
+M.STATUS = { proposed = true, canon = true, retconned = true, open_by_design = true, rejected = true, written = true }
 M.MODALITY = { ["true"] = true, claimed = true, rumour = true, belief = true, joke = true }
 M.ENTITY_KINDS = { character = true, place = true, item = true, faction = true, group = true, other = true }
 M.HOW = { witnessed = true, told = true, read = true, inferred = true, rumour = true, author = true }
@@ -968,6 +970,10 @@ end
 -- it lands first), recording what happened. One failing does not stop the rest.
 -- A proposal that would break an error-severity rule is not applied unless
 -- opts.force (or an exemption for that rule has been added since).
+-- ON_ACCEPT hooks run after each applied proposal with (book, row, payload,
+-- result, opts): what lives outside the tables (the anchor store under
+-- opts.root) follows the canon change there.
+M.ON_ACCEPT = {}
 function M.accept(book, rows, opts)
   opts = opts or {}
   local out = {}
@@ -986,6 +992,10 @@ function M.accept(book, rows, opts)
       if ok and res then
         run("UPDATE st_proposal SET status = 'accepted', result = ? WHERE book = ? AND id = ?", { tostring(res), book, r.id })
         out[#out + 1] = r.id .. ": accepted -> " .. tostring(res)
+        for _, h in ipairs(M.ON_ACCEPT) do
+          local okh, he = pcall(h, book, r, payload, res, opts)
+          if not okh then out[#out + 1] = r.id .. ": (after accept: " .. tostring(he) .. ")" end
+        end
       else
         local why = ok and tostring(e) or tostring(res)
         run("UPDATE st_proposal SET result = ? WHERE book = ? AND id = ?", { "failed: " .. why, book, r.id })

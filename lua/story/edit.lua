@@ -9,9 +9,10 @@
 --                  [pov=] [as_of=] [model=]
 --   story edit list | show id=ED2 | apply id=ED2 (the author only) | log [n= | path=]
 --
--- ANCHORS. A paragraph (a run of non-blank lines that is not a heading) gets
--- an id, A1, A2, ..., kept in <book>/.boggart/story/anchors.json with a hash of
--- its text. The ids are what the model links to (an event "happens" at A7),
+-- ANCHORS (story/anchor.lua, the one store). A paragraph (a run of non-blank
+-- lines that is not a heading) gets an id, A1, A2, ..., kept in
+-- <book>/.boggart/story/anchors.json with a hash of its text and the plan
+-- line and beat it was drafted from. The ids are what the model links to (an event "happens" at A7),
 -- so they must survive edits: an edit applied here keeps the ids of the
 -- paragraphs it replaces, in order, and gives new ones only to what it adds;
 -- a hand edit is re-aligned by longest common subsequence on the hashes, and
@@ -49,138 +50,15 @@ local json = require("json")
 local M = {}
 
 local function E(m) return "Error: " .. m end
-local function hash(s) return require("workflow").hash(s):sub(1, 16) end
 
--- ---- paragraphs ------------------------------------------------------------------------------------------
-local function file_lines(text)
-  local out = {}
-  for l in (text .. "\n"):gmatch("(.-)\n") do out[#out + 1] = l end
-  if out[#out] == "" and text:sub(-1) == "\n" then out[#out] = nil end
-  return out
-end
-
--- -> { {first=, last=, text=} } in file order
-function M.paragraphs(text)
-  local lines = file_lines(text)
-  local out, cur = {}, nil
-  local function close()
-    if cur then cur.text = table.concat(cur.lines, "\n"); cur.lines = nil; out[#out + 1] = cur; cur = nil end
-  end
-  for i, l in ipairs(lines) do
-    if not l:match("%S") then close()
-    elseif l:match("^#") then close()   -- a heading is structure, not a paragraph to anchor
-    else
-      if not cur then cur = { first = i, lines = {} } end
-      cur.last = i
-      cur.lines[#cur.lines + 1] = l
-    end
-  end
-  close()
-  return out, lines
-end
-
--- ---- the anchor store -------------------------------------------------------------------------------------
-local function anchors_path(b) return b.root .. "/.boggart/story/anchors.json" end
-
-local function load_store(b)
-  local ok, v = pcall(json.decode, sb.read(anchors_path(b)) or "")
-  if ok and type(v) == "table" then
-    v.files = v.files or {}; v.links = v.links or {}; v.next = v.next or 1
-    return v
-  end
-  return { next = 1, files = {}, links = {} }
-end
-
-local function save_store(b, st)
-  sys.mkdir_p(b.root .. "/.boggart/story")
-  local tmp = anchors_path(b) .. ".tmp"
-  local f = assert(io.open(tmp, "wb"))
-  f:write(json.encode(st), "\n")
-  f:close()
-  os.rename(tmp, anchors_path(b))
-end
-
-local function fresh_id(st)
-  local id = "A" .. st.next
-  st.next = st.next + 1
-  return id
-end
-
--- Old anchors {id,h} vs the current hashes -> ids for the current paragraphs.
--- Matches by LCS keep their ids; in each gap between matches, old and new
--- pair up in order (a paragraph changed in place keeps its id); the rest of
--- the new get fresh ids, the rest of the old are gone.
-local function realign(st, old, hs)
-  local n, m = #old, #hs
-  local L = {}
-  for i = 0, n do L[i] = {}; for j = 0, m do L[i][j] = 0 end end
-  for i = n - 1, 0, -1 do
-    for j = m - 1, 0, -1 do
-      if old[i + 1].h == hs[j + 1] then L[i][j] = L[i + 1][j + 1] + 1
-      else L[i][j] = math.max(L[i + 1][j], L[i][j + 1]) end
-    end
-  end
-  local ids, gone = {}, {}
-  local i, j = 0, 0
-  local go, gn = {}, {}
-  local function flush()
-    for k = 1, #gn do ids[gn[k]] = go[k] and old[go[k]].id or fresh_id(st) end
-    for k = #gn + 1, #go do gone[#gone + 1] = old[go[k]].id end
-    go, gn = {}, {}
-  end
-  while i < n and j < m do
-    if old[i + 1].h == hs[j + 1] then
-      flush()
-      ids[j + 1] = old[i + 1].id
-      i, j = i + 1, j + 1
-    elseif L[i + 1][j] >= L[i][j + 1] then go[#go + 1] = i + 1; i = i + 1
-    else gn[#gn + 1] = j + 1; j = j + 1 end
-  end
-  while i < n do go[#go + 1] = i + 1; i = i + 1 end
-  while j < m do gn[#gn + 1] = j + 1; j = j + 1 end
-  flush()
-  return ids, gone
-end
-
-local function rel(b, path)
-  if path:sub(1, #b.root + 1) == b.root .. "/" then return path:sub(#b.root + 2) end
-  return path
-end
-
-local function full(b, path) return path:sub(1, 1) == "/" and path or (b.root .. "/" .. path) end
-
--- The chapter's paragraphs with their anchors, the store brought up to date.
--- -> paras (each with .id), lines, text, store | nil, err
-function M.anchored(b, path, st)
-  path = rel(b, path)
-  local text = sb.read(full(b, path))
-  if not text then return nil, "cannot read " .. path end
-  st = st or load_store(b)
-  local paras, lines = M.paragraphs(text)
-  local hs = {}
-  for k, p in ipairs(paras) do hs[k] = hash(p.text) end
-  local ids, gone = realign(st, st.files[path] or {}, hs)
-  local rec, changed = {}, #gone > 0 or #(st.files[path] or {}) ~= #paras
-  for k, p in ipairs(paras) do
-    p.id = ids[k]
-    rec[k] = { id = p.id, h = hs[k] }
-    local o = (st.files[path] or {})[k]
-    if not o or o.id ~= p.id or o.h ~= hs[k] then changed = true end
-  end
-  st.files[path] = rec
-  if changed then save_store(b, st) end
-  return paras, lines, text, st, gone
-end
-
--- Where an anchor lives now: path, or nil (gone from every chapter).
-function M.where(b, id, st)
-  st = st or load_store(b)
-  for path, rec in pairs(st.files) do
-    for _, r in ipairs(rec) do if r.id == id then return path end end
-  end
-end
-
-M.load_store = load_store
+-- ---- anchors: the one store (story/anchor.lua) ---------------------------------------------------------
+local an = require("story.anchor")
+local hash, load_store, save_store, fresh_id = an.hash, an.load, an.save, an.fresh_id
+local rel, full = an.rel, an.full
+M.paragraphs = an.paragraphs
+M.anchored = an.anchored
+M.where = an.where
+M.load_store = an.load
 
 local function resolve_path(b, a)
   if a.path then return rel(b, a.path) end
@@ -191,6 +69,7 @@ local function resolve_path(b, a)
   end
   return nil, "needs n= or path="
 end
+M.resolve_path = resolve_path
 
 local function open_model(b)
   sm.ensure_schema()
@@ -553,7 +432,9 @@ function M.apply(b, id)
     for k, r in ipairs(fileRec) do
       recs[#recs + 1] = r
       if k == first + #rec.span - 1 then
-        for j, nid in ipairs(new_ids) do recs[#recs + 1] = { id = nid, h = hash(rec.after[j]) } end
+        for j, nid in ipairs(new_ids) do
+          recs[#recs + 1] = { id = nid, h = hash(rec.after[j]), line = rec.beat or r.line, beat = r.beat }
+        end
       end
     end
     st.files[rec.path] = recs
@@ -576,10 +457,17 @@ function M.apply(b, id)
       if #into > 0 then st.links[rec.span[1]] = into end
       st.links[gone] = nil
     end
+    -- a kept id keeps its plan line and beat (the rewrite drops the inline
+    -- tag; the record is where they live); an added paragraph takes the span's
+    local was = {}
+    for _, r in ipairs(fileRec) do was[r.id] = r end
     local recs = {}
     for k, r in ipairs(fileRec) do
       if k == first then
-        for j, nid in ipairs(new_ids) do recs[#recs + 1] = { id = nid, h = hash(rec.after[j]) } end
+        for j, nid in ipairs(new_ids) do
+          local o = was[nid] or r
+          recs[#recs + 1] = { id = nid, h = hash(rec.after[j]), line = o.line, beat = o.beat, x = was[nid] and o.x or nil }
+        end
       elseif k < first or k > first + #rec.span - 1 then
         recs[#recs + 1] = r
       end
@@ -645,8 +533,9 @@ local function anchor_list(a)
   local out = { path .. ": " .. #paras .. " paragraph(s)" }
   for _, p in ipairs(paras) do
     local ln = st.links[p.id]
-    out[#out + 1] = string.format("%-5s l.%-4d %s%s", p.id, p.first, short(p.text, 70),
-      (ln and #ln > 0) and ("  [" .. table.concat(ln, ",") .. "]") or "")
+    out[#out + 1] = string.format("%-5s l.%-4d %s%s%s", p.id, p.first, short(p.text, 70),
+      (ln and #ln > 0) and ("  [" .. table.concat(ln, ",") .. "]") or "",
+      p.line and ("  {plan " .. p.line .. (p.beat and (" " .. p.beat) or "") .. "}") or "")
   end
   return table.concat(out, "\n")
 end
