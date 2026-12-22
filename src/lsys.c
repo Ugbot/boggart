@@ -585,11 +585,13 @@ static int l_pid_started(lua_State *L) {
  * three reach (another user's, a zombie, a daemon that clears its
  * environment, chdirs to / and closes its fds) is not matched: this finds what
  * a step left behind, it is not a security boundary. dir may be nil. */
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 #if defined(__APPLE__)
 #include <sys/sysctl.h>
 #elif defined(__linux__)
 #include <dirent.h>
-#include <unistd.h>
 #endif
 
 #if !defined(_WIN32)
