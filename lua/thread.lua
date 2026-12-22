@@ -44,6 +44,16 @@ end
 -- agent's own profile may set. Everything else is per-session bookkeeping.
 M.PERM_BASE_KEYS = { "mode", "rules", "headless", "tool_policy", "guards" }
 
+-- The pack versions active when an agent starts (lua/extensions/loader.lua).
+-- Its skills resolve at these versions, and the pin and the provenance stay
+-- on the agent's record, so a pack upgraded mid-run changes later agents only
+-- and every grant names the revision that made it. nil when no pack loader
+-- has been loaded: then every skill is local and there is nothing to pin.
+local function skill_pin()
+  local ext = package.loaded["extensions.loader"]
+  return ext and ext.pin() or nil
+end
+
 local function deep_copy(t)
   if type(t) ~= "table" then return t end
   local r = {}
@@ -248,7 +258,8 @@ function M.session_agent(sess, skills, text)
     if ok and type(pick) == "table" and #pick > 0 then routed = pick end
   end
   skills = skills or (routed and bog.skillrouter.with_base(routed)) or sess.skills or {}
-  local instructions, allow, unknown = bog.skills.resolve(skills)
+  local pin = skill_pin()
+  local instructions, allow, unknown, provenance = bog.skills.resolve(skills, { pin = pin })
   if #unknown > 0 then
     if not routed then
       error("unknown skill(s): " .. table.concat(unknown, ", ")
@@ -258,7 +269,8 @@ function M.session_agent(sess, skills, text)
     -- mid-session): drop the routing for this turn rather than fail it.
     sess.routed, routed = nil, nil
     skills = sess.skills or {}
-    instructions, allow = bog.skills.resolve(skills)
+    local i2, a2, _, p2 = bog.skills.resolve(skills, { pin = pin })
+    instructions, allow, provenance = i2, a2, p2
   end
   if routed then
     for _, t in ipairs(bog.skillrouter.ALWAYS_TOOLS) do
@@ -271,6 +283,7 @@ function M.session_agent(sess, skills, text)
   if M.live < 1 then M.live = 1 end
   local rec = {
     id = sess.id, skills = skills, allow = allow, instructions = instructions,
+    skill_pin = pin, skill_provenance = provenance,
     may_spawn = not M.at_capacity(), session = sess, routed = routed ~= nil, root = true,
     -- An embedder may pin the session's agent to a profile of its own (see
     -- new_agent's perm_base); it then stops following the live global state.
@@ -291,7 +304,8 @@ function M.new_agent(p)
   -- A misspelled skill name used to vanish here: the agent started without the
   -- tools it asked for and nothing said so. Refuse instead -- spawning an agent
   -- that quietly cannot do its job is worse than not spawning it.
-  local instructions, allow, unknown = bog.skills.resolve(skills)
+  local pin = skill_pin()
+  local instructions, allow, unknown, provenance = bog.skills.resolve(skills, { pin = pin })
   if #unknown > 0 then
     error("unknown skill(s): " .. table.concat(unknown, ", ")
       .. " (see the `skills` tool for what exists)", 0)
@@ -406,6 +420,7 @@ function M.new_agent(p)
     invocation_context = require("invoke").current(),
     id = id, parent_id = p.parent_id, spec_name = p.agent, skills = skills,
     allow = allow, instructions = instructions, sys_override = spec.system,
+    skill_pin = pin, skill_provenance = provenance,
     -- Telemetry: a child's run_id is its parent's (the coordinator) so a 1-level
     -- fan-out's records all group under one run. Exit contract: what this agent
     -- must produce (deliverables) and how it is checked (verify).

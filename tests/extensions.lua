@@ -1,7 +1,8 @@
 -- extensions.lua -- versioned packs (lua/extensions/loader.lua): install,
 -- upgrade and roll back while a run started on the old version finishes on
 -- it; refusals (name clashes, cycles, host API, a bad revision) that leave
--- nothing half-registered (BRAIN-37).
+-- nothing half-registered; skills resolved at a run's pinned revision with
+-- provenance for every grant (BRAIN-37, BSWARM-12).
 local util = require("util")
 local passed, failed = 0, 0
 local function ok(cond, name)
@@ -113,6 +114,7 @@ ok(hooks_of("pack:acme.review@") == 1, "v1 hook registered once")
 ok(loader.profile("acme.review").model == "role:reviewer", "profile is readable from the active version")
 ok(pcall(events.emit, "acme:ping", {}), "a pack hook runs without raising into the emitter")
 
+local pin_v1 = loader.pin()
 local old_run = assert(loader.start_workflow("acme.flow", { authority = auth }))
 ok(old_run:snapshot().status == "suspended", "v1 run parks mid-flight")
 
@@ -135,6 +137,31 @@ ok(res.status == "succeeded" and res.result == "flow 1.0.0", "old run completes 
 assert(old_run.dependencies.pack_version == "1.0.0")
 ok(old_run.dependencies.pack_hash == v1.hash, "old run records the pack hash it ran")
 
+-- ---- BSWARM-12: skills pinned per run, with provenance -------------------------
+do
+  local instr_old, allow_old, _, prov_old = skills.resolve({ "review_notes" }, { pin = pin_v1 })
+  local instr_new, _, _, prov_new = skills.resolve({ "review_notes" })
+  ok(instr_old:find("notes 1.0.0", 1, true) and not instr_old:find("notes 2.0.0", 1, true), "pinned run keeps v1 skill text")
+  ok(instr_new:find("notes 2.0.0", 1, true), "later work gets v2 skill text")
+  ok(allow_old.acme_lint, "pinned skill still grants its tool")
+  ok(prov_old.review_notes.pack == "acme.review" and prov_old.review_notes.version == "1.0.0", "provenance names v1")
+  ok(prov_new.review_notes.version == "2.0.0", "provenance names v2")
+  ok(prov_old.review_notes.grants[1] == "acme_lint", "provenance lists the grants the revision made")
+  ok(prov_old.review_notes.hash ~= prov_new.review_notes.hash and #prov_new.review_notes.hash == 64, "provenance carries the skill file hash")
+  local listed
+  for _, r in ipairs(skills.list()) do if r.name == "review_notes" then listed = r.source end end
+  ok(listed == "pack:acme.review@2.0.0", "skills.list names the pack")
+end
+
+-- An agent record carries the pin and provenance it resolved with.
+do
+  local thread = require("thread")
+  local rec = thread.session_agent({ id = "pack-sess", skills = { "review_notes" } }, nil, "hi")
+  ok(rec.skill_pin and rec.skill_pin.packs["acme.review"].version == "2.0.0", "an agent records its skill pin")
+  ok(rec.skill_provenance.review_notes.version == "2.0.0", "an agent records skill provenance")
+  thread.live_recs[rec.id] = nil
+end
+
 -- ---- an invalid revision is refused and v2 stays whole -------------------------------
 do
   assert(loader.install(review_pack("2.1.0", { bad_skill = true, extra_tool = true })))
@@ -144,6 +171,7 @@ do
   ok(loader.active()["acme.review"] == "2.0.0", "v2 stays active")
   ok(lint() == "lint 2.0.0" and tools.registry.acme_extra == nil, "no tool of the bad revision registered")
   ok(hooks_of("pack:") == hooks_before, "no hook of the bad revision registered")
+  ok(select(1, skills.resolve({ "review_notes" })):find("notes 2.0.0", 1, true), "v2 skill intact")
 end
 
 -- ---- roll back ---------------------------------------------------------------------------
@@ -234,6 +262,7 @@ ok(tools.registry.dep_base_tool == nil, "disable unregisters the pack's tools")
 ok(loader.disable("acme.review") == true, "disable a pack")
 ok(tools.registry.acme_lint == nil and hooks_of("pack:acme.review@") == 0, "disable drops tools and hooks")
 ok(workflow.start("acme.flow", { authority = auth }) == nil, "no run starts on a disabled pack's workflow")
+ok(select(1, skills.resolve({ "review_notes" })) == "", "a disabled pack's skill no longer resolves")
 assert(loader.activate("acme.review", "2.0.0"))
 
 loader._reset()

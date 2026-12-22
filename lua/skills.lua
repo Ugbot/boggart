@@ -30,14 +30,25 @@ function M.dir()
   return bog.userdir .. "/lua/skills"
 end
 
-function M.load(name)
+-- load(name, pin?) -> skill, provenance. `pin` (lua/extensions/loader.lua)
+-- names pack versions: a skill a pack provides comes from the pinned version,
+-- not whichever one is active now.
+local function pack_skill(name, pin)
+  local ext = package.loaded["extensions.loader"]
+  if not ext then return nil end
+  return ext.skill(name, pin)
+end
+
+function M.load(name, pin)
   local ok, mod = pcall(require, "skills." .. name)
-  if ok and type(mod) == "table" then return mod end
+  if ok and type(mod) == "table" then return mod, { source = "local" } end
+  local ps, prov = pack_skill(name, pin)
+  if ps then return ps, prov end
   -- Fall back to a DB-stored skill (store="db"). Its source is the SAME pure-data
   -- Lua as a file skill, so loading it is as safe as requiring a file. Positive-
   -- cache the compiled table; M.save drops the entry on edit.
   M._dbcache = M._dbcache or {}
-  if M._dbcache[name] then return M._dbcache[name] end
+  if M._dbcache[name] then return M._dbcache[name], { source = "local" } end
   local okk, src = pcall(function()
     return bog.store and bog.store.kv_get and bog.store.kv_get("skill:" .. name)
   end)
@@ -45,7 +56,7 @@ function M.load(name)
     local chunk = load(src, "@skill:" .. name)
     if chunk then
       local sok, res = pcall(chunk)
-      if sok and type(res) == "table" then M._dbcache[name] = res; return res end
+      if sok and type(res) == "table" then M._dbcache[name] = res; return res, { source = "local" } end
     end
   end
   -- A Claude Code skill (lua/claudeskills.lua, BPROJ-19), compiled on first
@@ -53,7 +64,7 @@ function M.load(name)
   local e = M.claude_entry(name)
   if e then
     local sk = require("claudeskills").compile(e)
-    if sk then return sk end
+    if sk then return sk, { source = "claude" } end
   end
   return nil
 end
@@ -245,6 +256,17 @@ function M.list()
       end
     end
   end
+  -- Skills from active packs (lua/extensions/loader.lua). Activation refuses
+  -- a name any other source has, so these never shadow or get shadowed.
+  local ext = package.loaded["extensions.loader"]
+  if ext then
+    for _, r in ipairs(ext.skill_names()) do
+      if not seen[r.name] then
+        out[#out + 1] = { name = r.name, source = "pack:" .. r.pack .. "@" .. r.version }
+        seen[r.name] = #out
+      end
+    end
+  end
   -- Claude Code skills (BPROJ-19): frontmatter only, compiled on first load.
   -- A name a native skill has is listed as claude:<name>.
   do
@@ -333,8 +355,17 @@ local function grant_tools(s, n, allow)
   end
 end
 
-function M.resolve(names)
+-- resolve(names, opts?) -> instructions, allow, unknown, provenance
+--   opts.pin    a pack pin (extensions.pin()): pack skills resolve at the
+--               versions it holds, so a run keeps the skill it started with
+--               while a newer version goes live for work started later.
+--   provenance  [skill] = { source, pack?, version?, hash?, grants = {tool} }:
+--               where each skill came from and which tools it granted, so a
+--               grant is attributable to one revision across a refresh.
+function M.resolve(names, opts)
+  local pin = type(opts) == "table" and opts.pin or nil
   local instr, allow, unknown = {}, {}, {}
+  local provenance = {}
   local seen = {}
 
   -- A skill may name FALLBACK skills (`fallback = "x"` or `{ "x", "y" }`). Their
@@ -345,7 +376,7 @@ function M.resolve(names)
   local function fold(n, is_fallback)
     if seen[n] then return end
     seen[n] = true
-    local s = M.load(n)
+    local s, prov = M.load(n, pin)
     if not s then
       if not is_fallback then unknown[#unknown + 1] = n end
       return
@@ -382,14 +413,23 @@ function M.resolve(names)
         instr[#instr + 1] = "### Verify \u{2014} " .. n .. "\n" .. nudge
       end
     end
-    grant_tools(s, n, allow)
+    local granted = {}
+    grant_tools(s, n, granted)
+    for t in pairs(granted) do allow[t] = true end
+    local p = {}
+    for k, v in pairs(prov or { source = "local" }) do p[k] = v end
+    p.grants = {}
+    for t in pairs(granted) do p.grants[#p.grants + 1] = t end
+    table.sort(p.grants)
+    p.fallback = is_fallback or nil
+    provenance[n] = p
     local fb = s.fallback
     if type(fb) == "string" then fold(fb, true)
     elseif type(fb) == "table" then for _, f in ipairs(fb) do fold(f, true) end end
   end
 
   for _, n in ipairs(names or {}) do fold(n, false) end
-  return table.concat(instr, "\n\n"), allow, unknown
+  return table.concat(instr, "\n\n"), allow, unknown, provenance
 end
 
 -- lint(name) -> { name, ok, issues, has_checker, has_verify }. Checks a skill
