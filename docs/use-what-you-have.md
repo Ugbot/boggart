@@ -102,6 +102,14 @@ Claude Code skills are offered as boggart skills, read from
 
 Listing reads only the frontmatter. A skill is compiled to a boggart skill the
 first time it is used and again when its file changes. It is prose only: no
-provided code, and Claude's `allowed-tools` is not turned into a boggart
-allow-list. A name a native skill already has is listed as `claude:<name>`.
+provided code. Its `allowed-tools` becomes the skill's boggart allow-list:
+`Read` -> `read`, `Write` -> `write`, `Edit` -> `edit`, `MultiEdit` ->
+`multi_edit`, `Bash` and `Bash(<pattern>)` -> `bash`, `Grep` -> `code_search`,
+`Glob` and `LS` -> `list`, `WebFetch` -> `web_fetch`, `WebSearch` ->
+`web_search`, `Task` -> `spawn`; `mcp__*` names and lowercase boggart names
+are kept as written. If any name has no boggart counterpart (`TodoWrite`,
+`NotebookEdit`, ...) the skill gets no allow-list at all, so it never narrows
+an agent to only part of what it asked for. Command patterns such as
+`Bash(git:*)` are not enforced by the allow-list; the permission gate decides
+which commands run. A name a native skill already has is listed as `claude:<name>`.
 `boggart config set skills.import_claude off` turns this off.

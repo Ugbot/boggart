@@ -13,9 +13,11 @@
 -- SKILL.md); a skill is compiled (skills.parse_markdown -> to_lua, as
 -- import_skill does) the first time it is loaded, and again only when the file
 -- changes (mtime and size). A Claude skill is prose: read-only, no provided
--- tools, and no tool allow-list (Claude's allowed-tools names Claude's tools,
--- and narrowing a boggart agent to names it does not have would leave it with
--- none).
+-- tools. Its allowed-tools becomes a boggart allow-list through
+-- skills.map_allowed_tools (BCALL-6): Read -> read, Bash(git:*) -> bash, and
+-- so on. A list naming any tool boggart has no counterpart for grants no
+-- allow-list at all, since narrowing an agent to part of what the skill
+-- asked for would leave it without a tool it needs.
 --
 -- A name a native skill already has is listed as claude:<name>.
 -- `boggart config set skills.import_claude off` (or
@@ -63,10 +65,7 @@ local function frontmatter(path)
   if not fm then return meta end
   for line in (fm .. "\n"):gmatch("(.-)\n") do
     local k, v = line:match("^([%w_%-]+)%s*:%s*(.-)%s*$")
-    if k then
-      v = v:gsub('^"(.*)"$', "%1"):gsub("^'(.*)'$", "%1")
-      meta[k:lower()] = v
-    end
+    if k then meta[k:lower()] = require("skills").unquote(v) end
   end
   return meta
 end
@@ -161,8 +160,8 @@ function M.compile(e)
   local S = require("skills")
   local skill, err = S.parse_markdown(text)
   if not skill then return nil, err end
-  -- prose only: no provided code, no Claude tool names as an allow-list
-  skill.provides, skill.tools, skill.verify = {}, {}, nil
+  -- prose only: no provided code. tools is already mapped to boggart names.
+  skill.provides, skill.verify = {}, nil
   local src = S.to_lua(e.name, skill, "claude " .. clean(e.origin, 64) .. ": " .. clean(e.path, 1024))
   local chunk, cerr = load(src, "@claude-skill:" .. e.name, "t", {})
   if not chunk then return nil, "does not compile: " .. tostring(cerr) end
@@ -171,6 +170,7 @@ function M.compile(e)
   res.source = "claude"
   res.origin = e.origin
   res.path = e.path
+  res.unmapped_tools = skill.unmapped_tools
   M.compiles = M.compiles + 1
   M.cache[e.path] = { stamp = st, skill = res }
   return res

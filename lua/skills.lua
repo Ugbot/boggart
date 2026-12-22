@@ -436,6 +436,15 @@ end
 
 -- ---- importing: markdown (SKILL.md) -> a Lua skill --------------------------
 
+-- A frontmatter value without its quotes. A double-quoted one has YAML's \"
+-- and \\ escapes undone, because export (lua/portable.lua) writes a
+-- description that way so a quote or a colon in it survives the trip.
+function M.unquote(v)
+  local dq = v:match('^"(.*)"$')
+  if dq then return (dq:gsub('\\(["\\])', "%1")) end
+  return (v:gsub("^'(.*)'$", "%1"))
+end
+
 -- A deliberately small frontmatter reader: `key: value` pairs between --- lines,
 -- which is all the Agent Skills fields use. Not a YAML parser, and not pretending
 -- to be one -- anything more exotic should be edited in the Lua it compiles to.
@@ -445,23 +454,75 @@ local function parse_frontmatter(text)
   local meta = {}
   for line in (fm .. "\n"):gmatch("(.-)\n") do
     local k, v = line:match("^([%w_%-]+)%s*:%s*(.-)%s*$")
-    if k then
-      v = v:gsub('^"(.*)"$', "%1"):gsub("^'(.*)'$", "%1")
-      meta[k:lower()] = v
-    end
+    if k then meta[k:lower()] = M.unquote(v) end
   end
   return meta, body
 end
 
+-- allowed-tools as a list. Claude Code writes it comma-separated, the Agent
+-- Skills spec space-separated; either splits, but never inside parentheses,
+-- where `Bash(git status:*)` keeps its space.
 local function split_list(v)
   if type(v) ~= "string" or v == "" then return nil end
   v = v:gsub("^%[(.*)%]$", "%1")
-  local out = {}
-  for raw in v:gmatch("[^,]+") do
-    local item = raw:match("^%s*(.-)%s*$"):gsub('^"(.*)"$', "%1"):gsub("^'(.*)'$", "%1")
+  local out, cur, depth = {}, {}, 0
+  local function flush()
+    local item = table.concat(cur):match("^%s*(.-)%s*$")
+    item = item:gsub('^"(.*)"$', "%1"):gsub("^'(.*)'$", "%1")
     if item ~= "" then out[#out + 1] = item end
+    cur = {}
   end
+  for ch in v:gmatch(".") do
+    if ch == "(" then depth = depth + 1 elseif ch == ")" and depth > 0 then depth = depth - 1 end
+    if depth == 0 and (ch == "," or ch:match("%s")) then flush() else cur[#cur + 1] = ch end
+  end
+  flush()
   return #out > 0 and out or nil
+end
+
+-- Claude Code's tool names and the boggart tool that does the same job
+-- (BCALL-6). A SKILL.md's allowed-tools becomes the skill's boggart allow-list
+-- through this map, so a skill that names Read and Bash(git:*) scopes an agent
+-- to read and bash, as it scopes Claude. Bash(<pattern>) maps to all of bash:
+-- the allow-list is per tool, and the command patterns are the permission
+-- gate's business, not the skill's.
+M.CLAUDE_TOOLS = {
+  Read = "read", Write = "write", Edit = "edit", MultiEdit = "multi_edit",
+  Bash = "bash", Grep = "code_search", Glob = "list", LS = "list",
+  WebFetch = "web_fetch", WebSearch = "web_search", Task = "spawn", Agent = "spawn",
+}
+-- And back, for export: what a boggart tool is called in a SKILL.md, so the
+-- file means the same to Claude Code. A tool not here keeps its own name.
+M.TO_CLAUDE = {
+  read = "Read", write = "Write", edit = "Edit", multi_edit = "MultiEdit",
+  bash = "Bash", code_search = "Grep", list = "LS",
+  web_fetch = "WebFetch", web_search = "WebSearch", spawn = "Task",
+}
+
+-- map_allowed_tools(names) -> tools, unmapped. A lowercase name is already a
+-- boggart tool (or a wildcard such as mcp__github__* or skill__x__*) and is
+-- kept; a Claude name is translated; anything else is unmapped. One unmapped
+-- name and the skill gets NO allow-list (tools = {}): an allow-list narrows
+-- the agent, and narrowing it to the names that did map would quietly take
+-- away a tool the skill said it needs (TodoWrite, NotebookEdit, ...). The
+-- unmapped names come back so a caller can say which ones they were.
+function M.map_allowed_tools(names)
+  local tools, seen, unmapped = {}, {}, {}
+  for _, raw in ipairs(names or {}) do
+    local t
+    if raw:match("^mcp__") or raw:match("^[%l_][%w_]*%*?$") then
+      t = raw
+    else
+      t = M.CLAUDE_TOOLS[raw:match("^([%a_]+)%(.*%)$") or raw]
+    end
+    if t then
+      if not seen[t] then seen[t] = true; tools[#tools + 1] = t end
+    else
+      unmapped[#unmapped + 1] = raw
+    end
+  end
+  if #unmapped > 0 then return {}, unmapped end
+  return tools, unmapped
 end
 
 -- Pull a "## Tools" section out of the markdown body into a `provides` map. Each
@@ -514,7 +575,7 @@ function M.parse_markdown(text)
     -- imports with something useful in listings.
     desc = body:match("^#+%s*(.-)%s*\n") or body:match("^(.-)\n") or "imported skill"
   end
-  local tools = split_list(meta["allowed-tools"] or meta.tools or meta.allowed_tools)
+  local tools, unmapped = M.map_allowed_tools(split_list(meta["allowed-tools"] or meta.tools or meta.allowed_tools))
   -- A "## Tools" section becomes the skill's `provides` (code); the rest is prose.
   local provides, instructions = extract_tools(body)
   if instructions == "" then return nil, "skill document has no instructions" end
@@ -530,7 +591,8 @@ function M.parse_markdown(text)
   elseif meta.invocation == "model" or meta.invocation == "user" then
     invocation = meta.invocation
   end
-  return { description = desc, instructions = instructions, tools = tools or {},
+  return { description = desc, instructions = instructions, tools = tools,
+           unmapped_tools = #unmapped > 0 and unmapped or nil,
            provides = provides, verify = verify, invocation = invocation }, name
 end
 

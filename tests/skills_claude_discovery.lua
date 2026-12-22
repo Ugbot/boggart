@@ -6,6 +6,8 @@
 --   a disabled plugin's is not one
 --   discovery and the skill router's index compile nothing (counter 0)
 --   loading one compiles it once; a changed file compiles again
+--   allowed-tools maps to a boggart allow-list (BCALL-6); one unmapped name
+--   leaves the skill unscoped
 --   a project skill named like a native one is listed as claude:<name>
 --   skills.import_claude=off lists none
 local json = require("json")
@@ -92,14 +94,29 @@ eq(CS.compiles, 0, "the skills tool's listing compiled nothing")
 local a1 = S.load("alpha")
 ck(a1 and a1.instructions and a1.instructions:find("Do the alpha thing", 1, true), "load compiles the skill")
 eq(a1 and a1.source, "claude", "marked source claude")
-eq(a1 and #(a1.tools or {}), 0, "Claude's allowed-tools is not a boggart allow-list")
+-- BCALL-6: allowed-tools is mapped to boggart's tool names and scopes the skill
+eq(a1 and table.concat(a1.tools or {}, ","), "bash,read", "Bash(git:*), Read -> the allow-list bash, read")
 eq(CS.compiles, 1, "compiled once")
 local a2 = S.load("alpha")
 eq(CS.compiles, 1, "a second load uses the compiled skill")
 ck(a2 == a1, "the same table")
 local instr, allow, unknown = S.resolve({ "alpha" })
-ck(instr:find("Do the alpha thing", 1, true) and #unknown == 0 and next(allow) == nil,
-  "resolve gives its instructions and narrows no tools")
+ck(instr:find("Do the alpha thing", 1, true) and #unknown == 0, "resolve gives its instructions")
+local granted = {}
+for k in pairs(allow) do granted[#granted + 1] = k end
+table.sort(granted)
+eq(table.concat(granted, ","), "bash,read", "and grants exactly the mapped tools")
+-- one name with no boggart counterpart: no allow-list at all, rather than a
+-- narrowed agent missing a tool the skill asked for
+do
+  local S2 = require("skills")
+  local sk = S2.parse_markdown("---\nname: t\ndescription: d\nallowed-tools: Read, TodoWrite\n---\n\nbody\n")
+  eq(#sk.tools, 0, "an unmapped tool name leaves the skill unscoped")
+  eq(sk.unmapped_tools and sk.unmapped_tools[1], "TodoWrite", "and says which name it was")
+  local sp = S2.parse_markdown("---\nname: t\ndescription: d\nallowed-tools: Read Grep Bash(git status:*) mcp__gh__*\n---\n\nbody\n")
+  eq(table.concat(sp.tools, ","), "read,code_search,bash,mcp__gh__*",
+    "space-separated (Agent Skills spec), a spaced Bash pattern and an MCP wildcard map")
+end
 os.execute("touch -t 203001010000 " .. CD .. "/skills/alpha/SKILL.md")
 S.load("alpha")
 eq(CS.compiles, 2, "a touched file compiles again")
