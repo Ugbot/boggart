@@ -1791,6 +1791,7 @@ list(APPEND BOGGART_LUA_SUITES threads_search)
 # BBENCH-29: images on the anthropic, openai and responses wires; read returns
 # an image block; a provider without images gets a placeholder; over 5 MB refused
 list(APPEND BOGGART_LUA_SUITES wire_images)
+list(APPEND BOGGART_LUA_SUITES images_store)
 # BMUX-214: triggers target a thread, a new thread per firing, or a thread-less session
 list(APPEND BOGGART_LUA_SUITES triggers_target)
 # BTEST-32: cmake_minimum_required covers the newest CMake feature the build uses

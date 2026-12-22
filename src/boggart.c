@@ -538,6 +538,8 @@ static void print_core_help(void) {
         "  NO_COLOR                   set: no colour (none when not a terminal)\n"
         "  BOGGART_TRACE              1 or a pattern: tail the bus to stderr\n"
         "  BOGGART_HOME               data directory (store, credentials, overlay Lua)\n"
+        "  BOGGART_IMAGES_MAX_BYTES   image store cap; least recently used go first\n"
+        "                             (default 268435456; 0: no cap)\n"
         "  BOGGART_SERVE_PORT/_HOST/_TOKEN   serve defaults\n",
         BOGGART_VERSION);
       fflush(stdout);

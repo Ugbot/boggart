@@ -24,6 +24,19 @@ local M = {}
 M.MAX = 5 * 1024 * 1024   -- bytes in one image (the Anthropic API's limit)
 M.EXT = { png = "image/png", jpg = "image/jpeg", jpeg = "image/jpeg", gif = "image/gif", webp = "image/webp" }
 M.MARKERS_MAX = 8         -- images resolved from one text
+-- The store under $BOGGART_HOME/images is a cache of what read, attachments
+-- and /image saw, not an archive: past STORE_MAX bytes the least recently
+-- used images go (BMUX-299). A marker naming one that went resolves to
+-- nothing, as a marker naming bytes nobody stored does.
+M.STORE_MAX = 256 * 1024 * 1024
+M.TMP_STALE_S = 3600      -- a put's .tmp left by a crash goes after this long
+-- What one image costs in a request, for the context estimate (BMUX-299):
+-- Anthropic bills about width * height / 750 tokens after scaling the long
+-- edge down to 1568 px, and resizes anything that would cost more than
+-- about 1600. An image whose size cannot be read is counted at that cap.
+M.TOKENS_PER_PIXEL = 1 / 750
+M.LONG_EDGE_MAX = 1568
+M.TOKENS_MAX = 1600
 
 -- media_type(bytes) -> "image/png" | ... | nil, from the magic number
 function M.media_type(data)
@@ -49,6 +62,62 @@ end
 
 function M.dir() return (bog.userdir or ".") .. "/images" end
 
+-- store_max() -> bytes the store may hold: BOGGART_IMAGES_MAX_BYTES, else
+-- STORE_MAX; 0 or less means no cap
+function M.store_max()
+  local v = tonumber(os.getenv("BOGGART_IMAGES_MAX_BYTES") or "")
+  return v or M.STORE_MAX
+end
+
+-- touch(path): the file was used now, so gc keeps it over older ones
+local function touch(path)
+  local now = os.time()
+  pcall(function() require("uv").fs_utime(path, now, now) end)
+end
+
+-- gc(max?, keep?) -> {removed, bytes, kept_bytes}. Drops the least recently
+-- used images (by mtime, which put and get refresh) until the store is at
+-- most `max` bytes; `keep` (a sha) is never dropped, so the image a put just
+-- wrote survives even when it alone is over the cap. Only names the store
+-- wrote are touched: 64 hex digits, and their stale .tmp files.
+function M.gc(max, keep)
+  max = max or M.store_max()
+  local dir = M.dir()
+  local names = sys.listdir(dir)
+  local res = { removed = 0, bytes = 0, kept_bytes = 0 }
+  if type(names) ~= "table" then return res end
+  local now, files = os.time(), {}
+  for _, name in ipairs(names) do
+    local path = dir .. "/" .. name
+    if #name == 64 and name:match("^%x+$") then
+      local kind, mtime, size = sys.stat(path)
+      if kind == "file" then
+        files[#files + 1] = { name = name, path = path, mtime = mtime or 0, size = size or 0 }
+        res.bytes = res.bytes + (size or 0)
+      end
+    elseif #name == 68 and name:match("^%x+%.tmp$") then
+      local kind, mtime = sys.stat(path)
+      if kind == "file" and now - (mtime or now) >= M.TMP_STALE_S then os.remove(path) end
+    end
+  end
+  local total = res.bytes
+  if max > 0 and total > max then
+    table.sort(files, function(a, b)
+      if a.mtime ~= b.mtime then return a.mtime < b.mtime end
+      return a.name < b.name
+    end)
+    for _, f in ipairs(files) do
+      if total <= max then break end
+      if f.name ~= keep and os.remove(f.path) then
+        total = total - f.size
+        res.removed = res.removed + 1
+      end
+    end
+  end
+  res.kept_bytes = total
+  return res
+end
+
 -- put(bytes) -> sha, media_type | nil, code, why
 function M.put(data)
   if type(data) ~= "string" then return nil, "validation", "no image bytes" end
@@ -66,6 +135,10 @@ function M.put(data)
     if not f then return nil, "capability", "cannot write " .. path end
     f:write(data); f:close()
     os.rename(path .. ".tmp", path)
+    -- the store only grows here, so this is where it is held to its cap
+    pcall(M.gc, M.store_max(), sha)
+  else
+    touch(path)
   end
   return sha, mt
 end
@@ -73,11 +146,13 @@ end
 -- get(sha) -> bytes, media_type | nil
 function M.get(sha)
   if type(sha) ~= "string" or not sha:match("^%x+$") or #sha ~= 64 then return nil end
-  local f = io.open(M.dir() .. "/" .. sha:lower(), "rb")
+  local path = M.dir() .. "/" .. sha:lower()
+  local f = io.open(path, "rb")
   if not f then return nil end
   local data = f:read("a"); f:close()
   local mt = M.media_type(data)
   if not mt or sha256(data) ~= sha:lower() then return nil end
+  touch(path)
   return data, mt
 end
 
@@ -85,6 +160,74 @@ end
 function M.block(data, mt)
   return { type = "image", source = { type = "base64", media_type = mt or M.media_type(data),
     data = require("b64").encode(data) } }
+end
+
+-- size(bytes) -> width, height | nil, read from the header of a png, gif,
+-- webp or jpeg. Only the first bytes are needed (a jpeg's frame header may
+-- follow up to 64 KB of metadata).
+function M.size(d)
+  if type(d) ~= "string" then return nil end
+  local u = string.unpack
+  if d:sub(1, 8) == "\137PNG\r\n\26\n" and #d >= 24 and d:sub(13, 16) == "IHDR" then
+    return u(">I4", d, 17), u(">I4", d, 21)
+  end
+  if (d:sub(1, 6) == "GIF87a" or d:sub(1, 6) == "GIF89a") and #d >= 10 then
+    return u("<I2", d, 7), u("<I2", d, 9)
+  end
+  if d:sub(1, 4) == "RIFF" and d:sub(9, 12) == "WEBP" and #d >= 30 then
+    local chunk = d:sub(13, 16)
+    if chunk == "VP8X" then
+      return u("<I3", d, 25) + 1, u("<I3", d, 28) + 1
+    elseif chunk == "VP8 " and d:sub(24, 26) == "\157\1\42" then
+      return u("<I2", d, 27) & 0x3fff, u("<I2", d, 29) & 0x3fff
+    elseif chunk == "VP8L" and d:byte(21) == 0x2f then
+      local b = u("<I4", d, 22)
+      return (b & 0x3fff) + 1, ((b >> 14) & 0x3fff) + 1
+    end
+    return nil
+  end
+  if d:sub(1, 3) == "\255\216\255" then
+    local i = 3
+    while i + 8 <= #d do
+      if d:byte(i) ~= 0xFF then return nil end
+      local m = d:byte(i + 1)
+      if m == 0xFF then i = i + 1   -- fill byte
+      elseif (m >= 0xC0 and m <= 0xCF) and m ~= 0xC4 and m ~= 0xC8 and m ~= 0xCC then
+        return u(">I2", d, i + 7), u(">I2", d, i + 5)
+      elseif m == 0x01 or (m >= 0xD0 and m <= 0xD9) then i = i + 2
+      else i = i + 2 + u(">I2", d, i + 2) end
+    end
+  end
+  return nil
+end
+
+-- tokens_for(width, height) -> estimated request tokens for one image
+function M.tokens_for(w, h)
+  if not (w and h and w > 0 and h > 0) then return M.TOKENS_MAX end
+  local long = math.max(w, h)
+  if long > M.LONG_EDGE_MAX then
+    local s = M.LONG_EDGE_MAX / long
+    w, h = w * s, h * s
+  end
+  return math.max(1, math.min(M.TOKENS_MAX, math.ceil(w * h * M.TOKENS_PER_PIXEL)))
+end
+
+-- block_tokens(image block) -> estimated request tokens. Remembered per
+-- block table, since the estimate runs on every request of a conversation.
+local tok_cache = setmetatable({}, { __mode = "k" })
+function M.block_tokens(b)
+  if type(b) ~= "table" then return M.TOKENS_MAX end
+  local hit = tok_cache[b]
+  if hit then return hit end
+  local src = type(b.source) == "table" and b.source or {}
+  local n = M.TOKENS_MAX
+  if src.type == "base64" and type(src.data) == "string" then
+    -- 87384 base64 characters are 65538 bytes: enough for any header
+    local okd, head = pcall(require("b64").decode, src.data:sub(1, 87384))
+    if okd and head then n = M.tokens_for(M.size(head)) end
+  end
+  tok_cache[b] = n
+  return n
 end
 
 function M.marker(sha, mt, bytes)

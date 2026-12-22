@@ -53,6 +53,9 @@ local function block_chars(b)
     local ok, s = pcall(json.encode, b.input or {})
     return #(b.name or "") + (ok and #s or 0)
   end
+  -- an image costs tokens by its pixels, not its base64 (BMUX-299); counted
+  -- as the characters those tokens stand for, since tokens() divides by 4
+  if b.type == "image" then return require("images").block_tokens(b) * 4 end
   if b.type == "tool_result" then
     local c = b.content
     if type(c) == "string" then return #c end
