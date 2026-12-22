@@ -1265,7 +1265,7 @@ if(TARGET boggart-studio)
   set(_renderer_source_header "/* Generated renderer build identity. */\nstatic const struct { const char *path, *sha256; } terminalrender_source_files[] = {\n")
   foreach(_source CMakeLists.txt cmake/EmojiDependencies.cmake studio/src/renderer.c studio/src/renderer.h studio/src/fontglyph.c studio/src/fontglyph.h studio/src/fontfallback.c studio/src/fontfallback.h
       studio/src/gridtext.c studio/src/clusterdraw.c studio/src/fontshape.c studio/src/fontshape.h studio/src/fontcluster.c studio/src/fontcluster.h studio/src/glyphcache.c studio/src/glyphcache.h studio/src/rencache.c studio/src/rencache.h
-      studio/src/termgrid.c studio/src/termgrid.h studio/src/termrender.c studio/src/termrender.h studio/src/fontatlas.c studio/src/fontatlas.h
+      studio/src/termgrid.c studio/src/termgrid.h studio/src/termrender.c studio/src/termrender.h studio/src/fontatlas.c studio/src/fontatlas.h studio/src/boxdraw.c studio/src/boxdraw.h
       studio/src/api/renderer.c studio/src/api/renderer_font.c studio/src/api/terminalrender.c
       studio/src/api/terminalimage.c studio/src/api/terminalimage.h)
     file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/${_source}" _sha)
@@ -1346,7 +1346,7 @@ if(TARGET boggart-studio)
     target_link_directories(termcache_test PRIVATE ${SDL3_LIBRARY_DIRS})
   endif()
   add_test(NAME termcache COMMAND termcache_test)
-  add_executable(renderer_fonts_test tests/c/renderer_fonts.c studio/src/gridtext.c studio/src/clusterdraw.c studio/src/fontshape.c studio/src/fontcluster.c studio/src/glyphcache.c studio/src/fontfallback.c studio/src/fontatlas.c studio/src/termgrid.c studio/src/termrender.c)
+  add_executable(renderer_fonts_test tests/c/renderer_fonts.c studio/src/gridtext.c studio/src/clusterdraw.c studio/src/fontshape.c studio/src/fontcluster.c studio/src/glyphcache.c studio/src/fontfallback.c studio/src/fontatlas.c studio/src/termgrid.c studio/src/termrender.c studio/src/boxdraw.c)
   target_include_directories(renderer_fonts_test PRIVATE studio/src ${SDL3_INCLUDE_DIRS})
   target_link_libraries(renderer_fonts_test PRIVATE boggart_vt freetype boggart_harfbuzz uv_a)
   if(UNIX)
@@ -1363,8 +1363,8 @@ if(TARGET boggart-studio)
   if(APPLE)
     target_link_libraries(renderer_fonts_test PRIVATE "-framework CoreText" "-framework CoreFoundation")
   endif()
-  add_test(NAME renderer_fonts COMMAND renderer_fonts_test ${CMAKE_CURRENT_SOURCE_DIR}/studio/data/fonts/monospace.ttf)
-  add_executable(renderer_clusters_test tests/c/renderer_clusters.c studio/src/gridtext.c studio/src/clusterdraw.c studio/src/fontshape.c studio/src/fontcluster.c studio/src/glyphcache.c studio/src/fontfallback.c studio/src/fontatlas.c studio/src/termgrid.c studio/src/termrender.c)
+  add_test(NAME renderer_fonts COMMAND renderer_fonts_test ${CMAKE_CURRENT_SOURCE_DIR}/studio/data/fonts/monospace.ttf ${CMAKE_CURRENT_BINARY_DIR}/renderer_fonts_styles)
+  add_executable(renderer_clusters_test tests/c/renderer_clusters.c studio/src/gridtext.c studio/src/clusterdraw.c studio/src/fontshape.c studio/src/fontcluster.c studio/src/glyphcache.c studio/src/fontfallback.c studio/src/fontatlas.c studio/src/termgrid.c studio/src/termrender.c studio/src/boxdraw.c)
   target_include_directories(renderer_clusters_test PRIVATE studio/src ${SDL3_INCLUDE_DIRS})
   target_link_libraries(renderer_clusters_test PRIVATE boggart_vt freetype boggart_harfbuzz uv_a)
   if(UNIX)
@@ -2421,7 +2421,7 @@ endif()
 set_tests_properties(bmux_server_ctl PROPERTIES TIMEOUT 90)
 set_tests_properties(bmux_ctl_terminal PROPERTIES TIMEOUT 90)
 
-set(_pane_suites studio_ghostty_import studio_terminal_image studio_terminal_prompts studio_terminal_select studio_title studio_paste_attach studio_mcp_servers studio_library_actions studio_terminal_remote studio_terminal_attached studio_terminal_native studio_terminal_shutdown studio_terminal_render studio_terminal_clusters studio_grid_text studio_agent_clusters studio_color_emoji studio_grapheme_edit studio_composer_motion studio_dictation studio_voice_settings studio_bmux studio_bmux_tree studio_bmux_layout studio_bmux_sessions studio_server_agents studio_fleet_agents studio_agent_control studio_fleet_workers studio_manual_agents studio_agent_hooks studio_provider_events studio_fleet_keyboard)
+set(_pane_suites studio_ghostty_import studio_terminal_image studio_terminal_prompts studio_terminal_select studio_title studio_paste_attach studio_mcp_servers studio_library_actions studio_terminal_remote studio_terminal_attached studio_terminal_native studio_terminal_shutdown studio_terminal_render studio_terminal_clusters studio_grid_text studio_box_glyphs studio_agent_clusters studio_color_emoji studio_grapheme_edit studio_composer_motion studio_dictation studio_voice_settings studio_bmux studio_bmux_tree studio_bmux_layout studio_bmux_sessions studio_server_agents studio_fleet_agents studio_agent_control studio_fleet_workers studio_manual_agents studio_agent_hooks studio_provider_events studio_fleet_keyboard)
 set(_pane_suites_tail studio_chooser studio_present_probe studio_transport_shutdown studio_project_scan studio_onboarding studio_chat_find studio_review_find studio_thread_mru)
 # Studio suites exist only when boggart-studio builds; some need UNIX, vim or
 # htop/less/tmux too. Declared so the registration check accepts them anyway.

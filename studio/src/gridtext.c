@@ -1,5 +1,7 @@
 #include "renderer.h"
 #include "btunicode.h"
+#include "boxdraw.h"
+#include "fontglyph.h"
 #include <limits.h>
 #define GRID_MAX_PIXELS 100000000
 static int cell_width(RenFont *font) {
@@ -33,6 +35,10 @@ void ren_draw_grid(RenFont *font,const char *text,size_t length,int x,int y,RenC
     btunicode_text_cluster cluster;p+=btunicode_text_next(text+p,length-p,true,&cluster);
     if(!cluster.width)continue;
     int advance=(int)cluster.width*cw;
-    ren_draw_cluster(font,cluster.text,cluster.length,pen,y,advance,color);pen+=advance;
+    /* The same cell-filling box glyphs as the terminal, so a grid run of a
+     * TUI border agrees pixel for pixel with the pane it was copied from. */
+    if(!boxdraw_cluster(cluster.text,cluster.length,pen,y,advance,ren_get_font_height(font),ren_font_metrics(font).underline,color))
+      ren_draw_cluster(font,cluster.text,cluster.length,pen,y,advance,color);
+    pen+=advance;
   }
 }

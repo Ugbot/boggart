@@ -91,10 +91,17 @@ reports and fractional wheel input use the same native APIs. Fixed cell drawing
 preserves wide tails, clusters, RGB/256 colors, native cursor style and SGR
 decorations. One native row-context draw per pane feeds SDL3's existing glyph
 batcher; Lua no longer draws or snapshots individual cells. Shaping, selection,
-search, real style faces/ligatures, procedural glyphs, zoom and the remaining
-atlas/instancing contract remain Phase 2. Native SGR bold/italic use cached
-synthetic outline variants sharing the base font's bytes; see
-[font variant evidence](benchmarks/2026-10-14-font-variants.md).
+search, ligatures and the remaining atlas/instancing contract remain
+Phase 2. Native SGR bold/italic use the family's real faces when the font has
+them -- a matching subfont of the same collection (Menlo.ttc), or a sibling
+file (`Name-Regular.ttf` beside `Name-Bold.ttf`, `-Italic`/`-Oblique`,
+`-BoldItalic`) whose style bits say so -- drawn on the regular's cell metrics.
+Whatever is not found is a cached synthetic outline variant sharing the base
+font's bytes; see [font variant evidence](benchmarks/2026-10-14-font-variants.md).
+Box drawing (U+2500..U+257F), block elements (U+2580..U+259F) and the powerline
+separators U+E0B0..U+E0B3 are drawn from rectangles to the cell edges
+(`studio/src/boxdraw.c`), so borders join across cells and rows at any font,
+size or line height; `renderer.draw_grid` uses the same code.
 
 `renderer.new_terminal(font, terminal, theme)` roots its font, terminal and theme.
 The theme contains `foreground`, `background` and a zero-based 16-color

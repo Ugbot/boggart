@@ -140,6 +140,19 @@ struct RenFont {
   int tab_advance;
   unsigned char antialias, hinting;
   unsigned style;
+  /* The style bits drawn by distorting the outline: whatever `style` asks for
+   * that the face itself is not. Zero for a variant that found a real bold or
+   * italic face (see find_style_face), all of bold|italic for one that did not. */
+  unsigned synth;
+  /* Which subfont of `data` is the primary face: non-zero only for a style
+   * variant that found its face inside the base font's collection. */
+  long face_index;
+  /* A variant normally borrows the base's bytes. One whose real style face
+   * came from a sibling file owns those bytes instead. */
+  bool owns_data;
+  /* Where the base was read from, for finding its sibling style files. NULL
+   * for a font loaded from memory, which has no siblings. */
+  char *path;
 };
 
 
@@ -420,10 +433,14 @@ static int render_glyph(RenFont *font, FT_Face face, FT_UInt gid, int phase,
      * x-height stay where the regular weight put them, and shear by 1/4 which
      * is the usual 14 degrees. Neither is as good as a real bold or italic
      * face and both are better than drawing the same shape twice. */
-    if (font->style & REN_STYLE_BOLD) {
+    /* A fallback face is never the real style face, so it is always styled
+     * synthetically; the primary only for what its face is not. */
+    unsigned synth = face == font->faces[0].face ? font->synth
+                   : font->style & (REN_STYLE_BOLD | REN_STYLE_ITALIC);
+    if (synth & REN_STYLE_BOLD) {
       FT_Outline_EmboldenXY(&slot->outline, 1 << 5, 0);
     }
-    if (font->style & REN_STYLE_ITALIC) {
+    if (synth & REN_STYLE_ITALIC) {
       FT_Matrix m = { 1 << 16, 1 << 14, 0, 1 << 16 };
       FT_Outline_Transform(&slot->outline, &m);
     }
@@ -844,6 +861,7 @@ static void apply_options(RenFont *font, const RenFontOptions *opt) {
     font->hinting = (unsigned char) opt->hinting;
     font->style = opt->style;
   }
+  font->synth = font->style & (REN_STYLE_BOLD | REN_STYLE_ITALIC);
 }
 
 
@@ -882,6 +900,8 @@ RenFont* ren_load_font(const char *filename, float size,
   fclose(fp);
   if (got != (size_t) buf_size) { free(font->data); free(font); return NULL; }
   font->datalen = got;
+  font->path = font_alloc(malloc(strlen(filename) + 1));
+  memcpy(font->path, filename, strlen(filename) + 1);
 
   return font_from_data(font);
 }
@@ -897,8 +917,8 @@ static RenFont* font_from_data(RenFont *font) {
    * nobody wants to learn, and face 0 is the regular weight in every collection
    * I have looked at. */
   FT_Face face = NULL;
-  if (FT_New_Memory_Face(library, font->data, (FT_Long) font->datalen, 0,
-                         &face) != 0) {
+  if (FT_New_Memory_Face(library, font->data, (FT_Long) font->datalen,
+                         font->face_index, &face) != 0) {
     goto fail;
   }
   if (!face->charmap && FT_Select_Charmap(face, FT_ENCODING_UNICODE) != 0) {
@@ -912,7 +932,8 @@ static RenFont* font_from_data(RenFont *font) {
 
   /* The primary face is the head of its own fallback chain. Everything after
    * it is discovered lazily by face_at(). */
-  font->faces[0] = (Face){.face=face,.bytes=font->data,.length=font->datalen};
+  font->faces[0] = (Face){.face=face,.bytes=font->data,.length=font->datalen,
+                          .index=(unsigned)font->face_index};
   font->nfaces = 1;
   font->covered = face_signature(face);
 
@@ -961,9 +982,123 @@ static RenFont* font_from_data(RenFont *font) {
   return font;
 
 fail:
-  if (!font->base) { free(font->data); }
+  if (!font->base || font->owns_data) { free(font->data); }
+  free(font->path);
   free(font);
   return NULL;
+}
+
+
+/* ---- real style faces --------------------------------------------------
+ *
+ * Bold and italic used to be synthesised from the regular outline, always.
+ * A designed bold is not a fattened regular -- its counters stay open, its
+ * joins are redrawn -- and a designed italic is not a sheared roman: the a
+ * and the f change shape. So a variant first looks for the face the family
+ * actually ships, and synthesises only what it cannot find:
+ *
+ *   - inside the base's own collection, which is how Menlo.ttc and most
+ *     system .ttc monospace families ship their four styles;
+ *   - beside the base's file, by the naming every family distribution uses:
+ *     Name-Regular.ttf next to Name-Bold.ttf, Name.ttf next to Name-Bold.ttf,
+ *     with Oblique accepted for Italic.
+ *
+ * A candidate counts only if FreeType says it is exactly the wanted style, so
+ * a stray Name-Bold.ttf that is really a regular is ignored rather than
+ * trusted. The base keeps the metrics: the variant draws in the cells the
+ * regular laid out, so a designed bold that is a hair wider still sits on the
+ * grid (pack_block snaps and centres its advances). */
+static unsigned face_style(FT_Face face) {
+  unsigned style = 0;
+  if (face->style_flags & FT_STYLE_FLAG_BOLD) { style |= REN_STYLE_BOLD; }
+  if (face->style_flags & FT_STYLE_FLAG_ITALIC) { style |= REN_STYLE_ITALIC; }
+  return style;
+}
+
+static bool same_family(FT_Face a, FT_Face b) {
+  return a->family_name && b->family_name && !strcmp(a->family_name, b->family_name);
+}
+
+/* Read a whole file, or NULL. Bounded: a style face is a font, not a corpus. */
+static void *read_file(const char *path, size_t *len) {
+  FILE *fp = fopen(path, "rb");
+  if (!fp) { return NULL; }
+  void *data = NULL;
+  if (fseek(fp, 0, SEEK_END) == 0) {
+    long n = ftell(fp);
+    if (n > 0 && n < (64L << 20) && fseek(fp, 0, SEEK_SET) == 0) {
+      data = malloc((size_t) n);
+      if (data && fread(data, 1, (size_t) n, fp) != (size_t) n) { free(data); data = NULL; }
+      if (data) { *len = (size_t) n; }
+    }
+  }
+  fclose(fp);
+  return data;
+}
+
+/* Does `data` hold, as face `index`, exactly `want` of the base's family?
+ * A sibling file is held to the family check only loosely -- its name already
+ * says which family it belongs to, and families rename themselves between
+ * releases -- but a collection subfont is checked strictly, because a
+ * collection can hold several families. */
+static bool face_matches(const void *data, size_t len, long index, unsigned want,
+                         FT_Face base, bool strict_family) {
+  FT_Face face = NULL;
+  if (FT_New_Memory_Face(library, data, (FT_Long) len, index, &face) != 0) { return false; }
+  bool ok = face_style(face) == want && FT_IS_SCALABLE(face)
+         && (!strict_family || same_family(face, base));
+  FT_Done_Face(face);
+  return ok;
+}
+
+static bool sibling_name(const char *path, const char *suffix, char *out, size_t cap) {
+  const char *slash = strrchr(path, '/');
+  const char *bslash = strrchr(path, '\\');
+  if (bslash && (!slash || bslash > slash)) { slash = bslash; }
+  const char *name = slash ? slash + 1 : path;
+  const char *dot = strrchr(name, '.');
+  if (!dot || dot == name) { return false; }
+  size_t stem = (size_t) (dot - path);
+  /* Name-Regular.ttf -> Name-<suffix>.ttf; Name.ttf -> Name-<suffix>.ttf */
+  static const char regular[] = "-Regular";
+  if ((size_t) (dot - name) > sizeof regular - 1
+      && !strncmp(dot - (sizeof regular - 1), regular, sizeof regular - 1)) {
+    stem -= sizeof regular - 1;
+  }
+  int n = snprintf(out, cap, "%.*s-%s%s", (int) stem, path, suffix, dot);
+  return n > 0 && (size_t) n < cap;
+}
+
+static void find_style_face(RenFont *base, RenFont *variant, unsigned want) {
+  FT_Face primary = base->faces[0].face;
+  if (!want || !primary || face_style(primary)) { return; }
+  for (long i = 1; i < primary->num_faces; i++) {
+    if (face_matches(base->data, base->datalen, i, want, primary, true)) {
+      variant->face_index = i;
+      variant->synth = 0;
+      return;
+    }
+  }
+  if (!base->path) { return; }
+  static const char *const BOLD[] = {"Bold", NULL};
+  static const char *const ITALIC[] = {"Italic", "Oblique", NULL};
+  static const char *const BOTH[] = {"BoldItalic", "BoldOblique", NULL};
+  const char *const *names = want == REN_STYLE_BOLD ? BOLD : want == REN_STYLE_ITALIC ? ITALIC : BOTH;
+  for (int i = 0; names[i]; i++) {
+    char path[4096];
+    size_t len = 0;
+    if (!sibling_name(base->path, names[i], path, sizeof path)) { continue; }
+    void *data = read_file(path, &len);
+    if (!data) { continue; }
+    if (face_matches(data, len, 0, want, primary, false)) {
+      variant->data = data;
+      variant->datalen = len;
+      variant->owns_data = true;
+      variant->synth = 0;
+      return;
+    }
+    free(data);
+  }
 }
 
 RenFont *ren_get_font_variant(RenFont *font, unsigned style) {
@@ -978,8 +1113,19 @@ RenFont *ren_get_font_variant(RenFont *font, unsigned style) {
     variant->base = base; variant->data = base->data; variant->datalen = base->datalen;
     variant->size = base->size; variant->antialias = base->antialias;
     variant->hinting = base->hinting; variant->style = wanted;
+    variant->synth = wanted & (REN_STYLE_BOLD | REN_STYLE_ITALIC);
+    /* Only a regular base looks for real faces: a base that is itself bold
+     * by request is already synthetic, and pairing a real italic with a fake
+     * bold would mix two weights in one run. */
+    if (!(base->style & (REN_STYLE_BOLD | REN_STYLE_ITALIC))) {
+      find_style_face(base, variant, slot);
+    }
     variant = font_from_data(variant);
     if (!variant) { return NULL; }
+    if (variant->owns_data || variant->face_index) {
+      variant->height = base->height; variant->baseline = base->baseline;
+      variant->underline = base->underline; variant->cell = base->cell;
+    }
     base->variants[slot] = variant;
   }
   if (variant->tab_advance != base->tab_advance) {
@@ -1022,7 +1168,8 @@ void ren_free_font(RenFont *font) {
    * which is shared by every RenFont and lives as long as the process -- the
    * alternative is re-reading a 23 MB pan-Unicode face once per font size the
    * UI happens to load. */
-  if (!font->base) { free(font->data); }
+  if (!font->base || font->owns_data) { free(font->data); }
+  free(font->path);
   free(font);
 }
 
