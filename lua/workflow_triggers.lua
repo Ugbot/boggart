@@ -37,7 +37,10 @@ CREATE TABLE IF NOT EXISTS workflow_occurrences(trigger_id TEXT NOT NULL,occurre
    assert(type(o.id)=='string' and o.id~='' and type(o.workflow)=='string','trigger_binding_invalid')
    assert(o.registry and type(o.registry.start)=='function' and type(o.authority)=='function','trigger_host_binding_required')
    assert(o.context_provider==nil or type(o.context_provider)=='table','context_provider_must_be_bindings')
-   local overlap=o.overlap or 1;assert(overlap==1,'trigger_overlap_unsupported')
+   -- Up to `overlap` occurrences hold slots at once; a further one is skipped
+   -- (claim answers trigger_overlap), never queued behind them.
+   local overlap=o.overlap or 1
+   assert(type(overlap)=='number' and overlap%1==0 and overlap>=1 and overlap<=64,'trigger_overlap_invalid')
    local misfire=o.misfire or 'skip';assert(misfire=='skip' or misfire=='once','trigger_misfire_invalid')
    if o.schedule then
     local s=o.schedule;assert(type(s)=='table','trigger_schedule_invalid')

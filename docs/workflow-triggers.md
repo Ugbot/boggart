@@ -65,9 +65,12 @@ The queue token's identity is private; editing event fields cannot retarget it.
 SQLite primary keys deduplicate `(binding ID, occurrence ID)` across processes.
 A schedule's occurrence ID is its due UTC second. Claiming does not mean effects
 occurred: rows distinguish claimed, dispatching, suspended, uncertain and terminal
-workflow statuses. There is no elapsed-time lease takeover. Concurrency is one
-per binding; only `overlap=1` is supported. Uncertain and recovering work retains
-the slot. Cancellation of another executor records a request and denies its next
+workflow statuses. There is no elapsed-time lease takeover. `overlap=N` (1 to
+64, default 1) lets up to N occurrences
+of a binding hold slots at once; a further occurrence is skipped with
+`trigger_overlap`, never queued, and the slot count is checked in the same
+write transaction as the claim, so two schedulers share one limit. Uncertain and
+recovering work retains the slot. Cancellation of another executor records a request and denies its next
 admission; it does not assert that an already dispatched effect disappeared.
 
 Intervals preserve their original phase. Daily `HH:MM` matching uses explicit

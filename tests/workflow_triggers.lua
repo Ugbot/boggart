@@ -97,4 +97,34 @@ local restored,restore_error=reopened:recover('durable','durable-1',function(_,_
 assert(restored,restore_error and require('json').encode(restore_error))
 check(restored:snapshot().status=='succeeded' and effects==before_durable+1,'learned pinned recovery reconciles without duplicate effect')
 check(not reopened:recover('durable','durable-1',function(_,_,_,ticket)return true,{owner=ticket.owner,monitor_owner=ticket.monitor.owner,ref='fixture'}end),'terminal occurrence cannot recover again')
+-- BSWARM-98: overlap=N admits N occurrences at once, skips the N+1th, and
+-- the shared table keeps a second scheduler to the same limit.
+lose_ack=false
+local function plain(id,extra)
+ local b={id=id,workflow='followup',project='process-bench',registry=registry,
+  authority=function()return require('invoke').context{state={mode='auto',guards=false}}end,
+  context_provider={call_1_args={recipient='current-person'}}}
+ for k,v in pairs(extra or {})do b[k]=v end;return b
+end
+check(not coordinator:bind(plain('bad-overlap',{overlap=0})),'overlap must be at least 1')
+check(not coordinator:bind(plain('bad-overlap',{overlap=1.5})),'overlap must be whole')
+assert(coordinator:bind(plain('pair',{overlap=2})))
+local other_queue={}
+local other=T.open{db=db,now=function()return now end,enqueue=function(job)other_queue[#other_queue+1]=job end}
+assert(other:bind(plain('pair',{overlap=2})))
+local p1=assert(coordinator:enqueue('pair','p-1','named'))
+local p2=assert(other:enqueue('pair','p-2','named'))
+local _,full=coordinator:enqueue('pair','p-3','named')
+check(full and full.code=='trigger_overlap','third occurrence skipped at overlap=2')
+local _,full2=other:enqueue('pair','p-3','named')
+check(full2 and full2.code=='trigger_overlap','second scheduler sees the same two slots')
+local _,dup=other:enqueue('pair','p-1','named')
+check(dup and dup.code=='occurrence_exists','an occurrence cannot be claimed twice')
+local before_pair=effects
+check(assert(coordinator:execute(p1)):snapshot().status=='succeeded','first slot runs')
+check(assert(other:enqueue('pair','p-3','named')),'a finished occurrence frees its slot')
+check(assert(other:execute(p2)):snapshot().status=='succeeded' and effects==before_pair+2,'second slot runs once')
+check(assert(other:execute(other_queue[#other_queue])):snapshot().status=='succeeded' and effects==before_pair+3,'third runs after a slot freed')
+check(coordinator:preview('pair').overlap==2,'preview reports the overlap')
+
 io.write('workflow_triggers: ',n,' passed\n')
