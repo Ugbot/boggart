@@ -162,7 +162,7 @@ defs.spawn = {
       task = { type = "string" },
       agent = { type = "string", description = "standard agent name" },
       model = { type = "string", description = "model for this child. Either a model id, or the NAME of a configured endpoint preset -- which carries its own server, wire and credential, so a child can run on a different provider entirely (e.g. a cheap local model for a mechanical subtask). `preset/model-id` picks a specific model at that endpoint." },
-      skills = { type = "array", description = "skill names" },
+      skills = { type = "array", description = "skill names the child carries out. Each skill's setup code runs before the child's first turn (and may answer for it with no model call), and its code checks gate the child's result." },
       deliverables = { type = "array", description = "absolute paths the agent must create for success" },
       verify = { type = "string", description = "a checker tool run (trusted) on the deliverable to confirm success" },
       effort = { type = "string", description = "reasoning effort for this child: minimal|low|medium|high, or none (default: the parent's, else medium). Use low for simple tasks, high for hard ones. none sends no effort setting at all, so the endpoint's own default applies (which on some models is high, not no reasoning)." },
@@ -249,6 +249,9 @@ defs.spawn = {
     end
     local okc, id = pcall(bog.thread.spawn, {
       task = a.task, agent = a.agent, model = (not foreign) and a.model or nil, skills = a.skills,
+      -- the child's job IS these skills: their before/verify/finally run
+      -- around its turn (thread._run), unlike an agent spec's ambient skills
+      unit_skills = type(a.skills) == "table" and a.skills or nil,
       foreign = foreign,
       deliverables = a.deliverables, verify = a.verify, effort = a.effort,
       schema = a.schema, budget = a.budget, perms = a.perms, fork = fork or nil,

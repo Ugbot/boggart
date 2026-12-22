@@ -316,7 +316,7 @@ function M.new_agent(p)
   -- whole registry" (agent_opts), so folding comms into an empty set would leave
   -- a plain `spawn` with only send/publish/subscribe/inbox. Only skills the
   -- caller named narrow, and then comms joins whatever they granted.
-  local has_comms = false
+  local has_comms, comms_tail = false, nil
   for _, s in ipairs(skills) do if s == "comms" then has_comms = true end end
   if not has_comms then
     local t = {}
@@ -326,6 +326,7 @@ function M.new_agent(p)
     local comms_instr, comms_allow = bog.skills.resolve({ "comms" })
     if comms_instr ~= "" then
       instructions = (instructions ~= "" and (instructions .. "\n\n") or "") .. comms_instr
+      comms_tail = comms_instr
     end
     if next(allow) ~= nil then
       for t_name in pairs(comms_allow) do allow[t_name] = true end
@@ -421,6 +422,13 @@ function M.new_agent(p)
     id = id, parent_id = p.parent_id, spec_name = p.agent, skills = skills,
     allow = allow, instructions = instructions, sys_override = spec.system,
     skill_pin = pin, skill_provenance = provenance,
+    -- The skills this child was spawned to carry out as a unit (spawn{skills=}):
+    -- _run runs their before/verify/finally around its turn. An agent spec's
+    -- skills and a routed delegate's are an ambient grant and are not here.
+    -- comms_tail is the comms prose new_agent appended, kept so instructions
+    -- re-rendered from a before's facts still end with it.
+    unit_skills = (type(p.unit_skills) == "table" and #p.unit_skills > 0) and p.unit_skills or nil,
+    comms_tail = comms_tail,
     -- Telemetry: a child's run_id is its parent's (the coordinator) so a 1-level
     -- fan-out's records all group under one run. Exit contract: what this agent
     -- must produce (deliverables) and how it is checked (verify).
@@ -636,11 +644,9 @@ local function check_exit_contract(rec, stop)
   return true, nil, nil
 end
 
--- The coroutine body for a spawned child: run its task, enforce the exit
--- contract (with one bounded retry that feeds the failure back), persist the
--- honest status, record the exit for telemetry, and report to the parent. `ok`
--- on the bus now means delivered + verified -- not merely "did not crash".
-function M._run(rec, task)
+-- The child's turn with its exit contract: up to max_attempts runs, each
+-- failure fed back for the next. -> ok, text, why, stop, delivered, verified
+local function attempts(rec, task)
   local max_attempts = rec.max_attempts or 2
   local text, ok, delivered, verified, why, stop = "", false, true, nil, nil, nil
   for attempt = 1, max_attempts do
@@ -678,6 +684,82 @@ function M._run(rec, task)
       "Your attempt did not satisfy the task: " .. (why or "unknown")
       .. ". Fix it now and produce the required result."
     task = nil -- resume (no new user turn); the inbox nudge rides the next request
+  end
+  return ok, text, why, stop, delivered, verified
+end
+
+-- A unit child's facts, rendered: the skills' function instructions re-run
+-- with the ctx their befores filled, so the first turn starts holding what
+-- the code already gathered instead of the prose that says how to gather it.
+local function rerender(rec, ctx)
+  local instr = bog.skills.resolve(rec.unit_skills, { ctx = ctx, pin = rec.skill_pin })
+  if rec.comms_tail then
+    instr = (instr ~= "" and (instr .. "\n\n") or "") .. rec.comms_tail
+  end
+  rec.instructions = instr
+end
+
+-- A child spawned to carry out skills runs as a unit invocation of them
+-- (docs/callables.md): every before runs first, in the order named, and may
+-- answer for the child with { done } -- no model call at all -- or set facts
+-- its turn starts with; then the turn and its exit contract; then each skill's
+-- verify FUNCTION, whose failure fails the child; then every finally, always.
+-- -> ok, text, why, stop, delivered, verified
+local function unit_attempts(rec, task)
+  local turn
+  local node, any = bog.skills.unit(rec.unit_skills, function(_, ctx)
+    local facts = false
+    for k in pairs(ctx) do
+      if k ~= "__ctx" and k ~= "args" and k ~= "node" and k ~= "__unit_key"
+         and k ~= "saved_paths" then facts = true; break end
+    end
+    if facts then rerender(rec, ctx) end
+    turn = table.pack(attempts(rec, task))
+    if not turn[1] then error(turn[3] or "the agent failed", 0) end
+    return turn[2]
+  end)
+  if not any then return attempts(rec, task) end
+  local args = { task = task, dir = rec.workdir, deliverables = rec.deliverables,
+    path = rec.deliverables and rec.deliverables[1] or nil }
+  local out = node:result(args)
+  if not turn then
+    -- a before answered (or raised) before the child's turn began
+    if out.status ~= "success" then return false, "", tostring(out.error), "before", false, false end
+    local v = out.value
+    if type(v) ~= "string" then
+      local okj, enc = pcall(bog.json.encode, v)
+      v = okj and enc or tostring(v)
+    end
+    -- the answer still meets the spawn's own contract (schema, deliverables,
+    -- checker); there is no turn to retry, so a miss fails the child
+    rec.answer_text = v
+    local delivered, verified, why = check_exit_contract(rec, "before")
+    if out.verification and out.verification.ok and verified == nil then verified = true end
+    return delivered and verified ~= false, v, why, "before", delivered, verified
+  end
+  local _, text, why, stop, delivered, verified = table.unpack(turn, 1, turn.n)
+  if out.status == "success" then
+    -- a finally may rewrite the result, as it may on any unit invocation
+    if type(out.value) == "string" then text = out.value end
+    return true, text, nil, stop, delivered,
+      (out.verification and out.verification.ok) or verified
+  end
+  if out.verification and out.verification.ok == false then
+    return false, text, tostring(out.error), stop, delivered, false
+  end
+  return false, text, why or tostring(out.error), stop, delivered, verified
+end
+
+-- The coroutine body for a spawned child: run its task, enforce the exit
+-- contract (with one bounded retry that feeds the failure back), persist the
+-- honest status, record the exit for telemetry, and report to the parent. `ok`
+-- on the bus now means delivered + verified -- not merely "did not crash".
+function M._run(rec, task)
+  local ok, text, why, stop, delivered, verified
+  if rec.unit_skills and not rec.foreign then
+    ok, text, why, stop, delivered, verified = unit_attempts(rec, task)
+  else
+    ok, text, why, stop, delivered, verified = attempts(rec, task)
   end
 
   local status = ok and "done" or "error"

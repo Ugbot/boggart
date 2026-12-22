@@ -1419,7 +1419,21 @@ local function full_skill_trust()
   return os.getenv("BOGGART_SKILL_TRUST") == "full" -- unset: env decides, default off
 end
 
-local function register_provided(qual, name, p, builtin)
+-- A provided tool that declares `saves = "<arg>"` writes the file that arg
+-- names. After a call that did not fail, the path goes to the unit invocation
+-- running its skill (skills.record_saved), for that skill's verify FUNCTION.
+local function record_saves(run, skill, arg)
+  return function(input, ...)
+    local res = run(input, ...)
+    local failed = type(res) == "string" and res:find("^Tool error") ~= nil
+    if not failed and type(input) == "table" and type(input[arg]) == "string" then
+      require("skills").record_saved(input[arg], skill)
+    end
+    return res
+  end
+end
+
+local function register_provided(qual, name, p, builtin, skill)
   if type(p.run) == "function" then
     -- A raw closure is full-authority; only honour it from a builtin skill (an
     -- overlay file could have been model/human-written). It can only ever have
@@ -1427,9 +1441,13 @@ local function register_provided(qual, name, p, builtin)
     if not builtin then return nil, "run function only allowed in a builtin skill" end
     -- A builtin skill's declared effect is reviewed code's word and gates smart
     -- mode like a built-in's; without one the tool is unknown and asks.
+    local run = p.run
+    if type(p.saves) == "string" then run = record_saves(run, skill, p.saves) end
+    -- `source` keeps the skill's own closure: run is a fresh wrapper each time,
+    -- and materialize_skill compares against what the skill holds.
     M.registry[qual] = { description = p.description or name,
       input_schema = p.input_schema or { type = "object", properties = {} },
-      run = p.run, skill_origin = true, effect = p.effect }
+      run = run, source_run = p.run, saves = p.saves, skill_origin = true, effect = p.effect }
     return true
   end
   if type(p.body) == "string" then
@@ -1437,6 +1455,10 @@ local function register_provided(qual, name, p, builtin)
                           p.input_schema, p.body, "session", full_skill_trust())
     if not ok then return nil, tostring(def) end
     def.skill_origin = true
+    def.saves = p.saves
+    if type(p.saves) == "string" and type(def.run) == "function" then
+      def.run = record_saves(def.run, skill, p.saves)
+    end
     return true
   end
   return nil, "entry has neither run nor body"
@@ -1459,8 +1481,9 @@ function M.materialize_skill(name, builtin)
         -- dedup: rebuild only when the entry actually changed (body edited, or
         -- run<->body flipped). run closures differ every reload, so they always
         -- re-register -- cheap and idempotent.
-        if not (ex and ex.skill_origin and ex.body == p.body and ex.run == p.run) then
-          local ok, reason = register_provided(qual, tname, p, builtin)
+        if not (ex and ex.skill_origin and ex.body == p.body
+                and (ex.source_run or ex.run) == p.run and ex.saves == p.saves) then
+          local ok, reason = register_provided(qual, tname, p, builtin, name)
           if not ok then bog.log("skill " .. name .. " provides '"
             .. tostring(tname) .. "': " .. tostring(reason)) end
         end

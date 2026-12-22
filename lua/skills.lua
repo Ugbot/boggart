@@ -186,6 +186,12 @@ function M.validate(s)
       if p.input_schema ~= nil and type(p.input_schema) ~= "table" then
         return "provides['" .. tname .. "'].input_schema must be a JSON object"
       end
+      -- saves: the argument that names the file this tool writes. A unit
+      -- invocation records it (ctx.saved_path) so a verify FUNCTION can check
+      -- the file the model chose instead of nudging the model to.
+      if p.saves ~= nil and (type(p.saves) ~= "string" or p.saves == "") then
+        return "provides['" .. tname .. "'].saves must be the name of the path argument"
+      end
     end
   end
 
@@ -359,11 +365,15 @@ end
 --   opts.pin    a pack pin (extensions.pin()): pack skills resolve at the
 --               versions it holds, so a run keeps the skill it started with
 --               while a newer version goes live for work started later.
+--   opts.ctx    the facts a unit invocation's `before` set. A function
+--               `instructions` renders them; without ctx it renders its
+--               ambient prose.
 --   provenance  [skill] = { source, pack?, version?, hash?, grants = {tool} }:
 --               where each skill came from and which tools it granted, so a
 --               grant is attributable to one revision across a refresh.
 function M.resolve(names, opts)
   local pin = type(opts) == "table" and opts.pin or nil
+  local ctx = type(opts) == "table" and opts.ctx or nil
   local instr, allow, unknown = {}, {}, {}
   local provenance = {}
   local seen = {}
@@ -384,7 +394,7 @@ function M.resolve(names, opts)
     if not is_fallback then
       local it = s.instructions
       if type(it) == "function" then
-        local ok, res = pcall(it)
+        local ok, res = pcall(it, ctx)
         it = ok and res or nil
       end
       if type(it) == "string" and it ~= "" then
@@ -925,6 +935,101 @@ M.tools = {
   },
 }
 
+-- ---- saved paths: which file did this invocation write? -------------------
+--
+-- A draft->checker skill writes to a file the model names at run time, so an
+-- arg-free verify FUNCTION cannot know which file to check. A provided tool
+-- that declares `saves = "<arg>"` (or calls record_saved itself) records the
+-- path into the ctx of the unit invocation that owns it: ctx.saved_path is the
+-- last one, ctx.saved_paths all of them in order. Units are kept per actor, so
+-- two swarm children running the same skill never see each other's files.
+-- Outside a unit invocation (a skill merely granted to a chat) nothing is
+-- recorded: there is no ctx and no verify waiting on one.
+local units = {}   -- actor key -> stack of { ctx =, names = { [skill] = true } }
+
+local function actor_key()
+  local okc, id = pcall(function() return bog.sched and bog.sched.current() end)
+  if okc and id ~= nil then return id end
+  return "main"
+end
+
+local function unit_push(ctx, names)
+  local key = actor_key()
+  local stack = units[key] or {}
+  units[key] = stack
+  stack[#stack + 1] = { ctx = ctx, names = names }
+  ctx.saved_paths = ctx.saved_paths or {}
+  ctx.__unit_key = key
+end
+
+-- Popped by identity, not position: a finally can run after a nested unit
+-- raised past its own pop, and must still remove exactly its own entry.
+local function unit_pop(ctx)
+  local key = ctx.__unit_key
+  local stack = key ~= nil and units[key]
+  if not stack then return end
+  for i = #stack, 1, -1 do
+    if stack[i].ctx == ctx then table.remove(stack, i); break end
+  end
+  if #stack == 0 then units[key] = nil end
+end
+
+-- unit_ctx(skill?) -> the ctx of the innermost unit invocation on this actor
+-- running `skill` (any skill when nil), or nil outside one. A provided tool
+-- uses it to leave its structured result where its skill's verify reads it.
+function M.unit_ctx(skill)
+  local stack = units[actor_key()]
+  if not stack then return nil end
+  for i = #stack, 1, -1 do
+    local u = stack[i]
+    if skill == nil or u.names[skill] then return u.ctx end
+  end
+  return nil
+end
+
+-- record_saved(path, skill?) -> true when a unit took it.
+function M.record_saved(path, skill)
+  if type(path) ~= "string" or path == "" then return false end
+  local ctx = M.unit_ctx(skill)
+  if not ctx then return false end
+  ctx.saved_path = path
+  ctx.saved_paths[#ctx.saved_paths + 1] = path
+  return true
+end
+
+-- The current actor's open units, for tests and diagnostics.
+function M.open_units() return #(units[actor_key()] or {}) end
+
+-- The first component of every unit: opens the saved-path scope before any
+-- skill's own before runs and closes it after every finally (finally runs in
+-- reverse, so the first component's runs last; verifiers run before both).
+local function unit_scope(names)
+  return {
+    name = "unit_scope",
+    before = function(ctx) unit_push(ctx, names) end,
+    finally = function(ctx) unit_pop(ctx) end,
+  }
+end
+
+-- A `verify` FUNCTION is a verifier, not cleanup. Callable runs it after the
+-- body and before finalizers, and retains its failure alongside cleanup errors.
+local function verify_component(name, fn)
+  return {
+    name = "verify",
+    verify = function(ctx, res)
+      local ok = fn(res, ctx)
+      if ok == true then return true end
+      -- verify_cmd.green's "nothing to run" is not a pass and not a red run:
+      -- say so in words, so the caller supplies a command instead of looping.
+      if type(ok) == "table" and ok.unverified then
+        return "skill '" .. name .. "': unverified: no test command found; pass one explicitly"
+      end
+      return "skill '" .. name .. "': " ..
+        (type(ok) == "string" and ok or tostring(ok))
+    end,
+  }
+end
+
 -- as_callable(name) -> a Callable GameObject for the skill: its before/run/
 -- finally become the main component, and any `components` list on the skill is
 -- attached in order. Nil for an unknown skill. This is how a skill runs as
@@ -935,32 +1040,45 @@ function M.as_callable(name)
   local sk = M.load(name)
   if not sk then return nil end
   local callable = require("callable")
-  local node = callable.new({
-    name = name,
-    before = sk.before,
-    run = sk.run,
-    finally = sk.finally,
-  })
+  local node = callable.new({ name = name })
+  node:attach(unit_scope({ [name] = true }))
+  node:attach({ name = name, before = sk.before, run = sk.run, finally = sk.finally })
   for _, c in ipairs(sk.components or {}) do node:attach(c) end
-  -- A `verify` FUNCTION is a verifier, not cleanup. Callable runs it after the
-  -- body and before finalizers, and retains its failure alongside cleanup errors.
-  if type(sk.verify) == "function" then
-    node:attach({
-      name = "verify",
-      verify = function(ctx, res)
-        local ok = sk.verify(res, ctx)
-        if ok == true then return true end
-        -- verify_cmd.green's "nothing to run" is not a pass and not a red run:
-        -- say so in words, so the caller supplies a command instead of looping.
-        if type(ok) == "table" and ok.unverified then
-          return "skill '" .. name .. "': unverified: no test command found; pass one explicitly"
-        end
-        return "skill '" .. name .. "': " ..
-          (type(ok) == "string" and ok or tostring(ok))
-      end,
-    })
-  end
+  if type(sk.verify) == "function" then node:attach(verify_component(name, sk.verify)) end
   return node
+end
+
+-- unit(names, body) -> a Callable running the named skills' lifecycle around
+-- `body`, and whether any of them has a lifecycle at all. This is a spawned
+-- child whose job IS these skills (spawn{ skills = {...} }): every skill's
+-- before (in the order named) can short-circuit the child or set facts, the
+-- body is the child's own turn, and every verify FUNCTION and finally gates
+-- what it hands back. A skill's code `run` is not used here: its input is the
+-- skill's own args, and the child's input is a task in prose. Unknown names
+-- are skipped (new_agent has already refused them).
+function M.unit(names, body)
+  local callable = require("callable")
+  local set = {}
+  for _, n in ipairs(names or {}) do set[n] = true end
+  local node = callable.new({ name = "unit:" .. table.concat(names or {}, "+") })
+  node:attach(unit_scope(set))
+  local any = false
+  for _, n in ipairs(names or {}) do
+    local sk = M.load(n)
+    if sk then
+      if sk.before or sk.finally then
+        node:attach({ name = n, before = sk.before, finally = sk.finally }); any = true
+      end
+      for _, c in ipairs(sk.components or {}) do
+        local copy = {}
+        for k, v in pairs(c) do if k ~= "run" then copy[k] = v end end
+        node:attach(copy); any = true
+      end
+      if type(sk.verify) == "function" then node:attach(verify_component(n, sk.verify)); any = true end
+    end
+  end
+  node:attach({ name = "body", run = body })
+  return node, any
 end
 
 -- invoke(name, ctx) -> run the skill's code path directly. The deterministic

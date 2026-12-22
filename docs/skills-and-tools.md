@@ -98,6 +98,16 @@ For builtin Lua skills, a function-valued `verify` is a lifecycle verifier: only
 `true` passes; false/nil/string returns and thrown errors fail the structured
 Callable outcome before `finally` cleanup runs. See `docs/callables.md`.
 
+A provided tool that writes a file the model names can declare which argument
+holds the path: `save_draft = { saves = "path", ... }`. When the skill runs as a
+unit (`skills.invoke`, `bog.C`, or a child spawned with `spawn{ skills = {...} }`),
+each successful call records that path in the invocation's ctx:
+`ctx.saved_path` is the last one, `ctx.saved_paths` all of them. A verify
+FUNCTION can then check the file the model chose, `verify = function(_, ctx)
+... ctx.saved_path ... end`, where before it had to stay a verify STRING. A
+provided `run` may also call `skills.record_saved(path, skill)` itself, or
+`skills.unit_ctx(skill)` to leave a structured result for its verify.
+
 ### Conformance checklist
 
 - **description**: what **and when** (an agent picks a skill by this line).

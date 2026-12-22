@@ -33,10 +33,12 @@ Prefer, never replace. Code is a preference with the model as fallback.
   deploy, test run, write): the model decides to take those.
 - **`before` short-circuits `{done}` only when the answer is complete and free**
   — empty diff, no merge in progress, daemon down, cache hit.
-- **`verify` FUNCTION only when the check needs no runtime-chosen argument** — a
-  check over the whole tree (conflict markers, leftover worktrees, a style scan
-  of a known file) is clean code. A check over "the file the model just wrote"
-  needs the model's path, so it stays a `verify` STRING nudge.
+- **`verify` FUNCTION when the check needs no runtime-chosen argument, or the
+  argument is threaded** — a check over the whole tree (conflict markers,
+  leftover worktrees, a style scan of a known file) is clean code. A check over
+  "the file the model just wrote" needs the model's path: give the provided
+  tool that writes it `saves = "path"` and read `ctx.saved_path` in the verify
+  FUNCTION. Without such a tool it stays a `verify` STRING nudge.
 - **Pure judgment/craft/knowledge bodies stay prose.** They are already
   Callables: one model run. Do not fake code into them. BUT most still gain a
   real code slice below.
@@ -51,7 +53,8 @@ Prefer, never replace. Code is a preference with the model as fallback.
 - **Writing / craft** (prose, tension, worldbuilding, plotting, six_prose,
   science_draft, science_proofread, style_extract): body stays prose (voice is
   judgment). These deliver to a model-chosen FILE and return a path, so `res` is
-  not the prose and an arg-free `verify` FUNCTION cannot see it. The working
+  not the prose. A save tool declaring `saves = "path"` hands that path to a
+  `verify` FUNCTION as `ctx.saved_path`, which makes the check code. The older
   pattern: the skill `provides` a `check_*` tool whose body reads the manuscript
   file and scans it against the style guide's single-source lists (style.lua /
   sci.lua, published on the `data` channel so writer and checker cannot drift),

@@ -1573,6 +1573,8 @@ list(APPEND BOGGART_LUA_SUITES spawn_placers)
 # BSWARM-46/47: wall-clock deadline and estimated-USD budget per native spawn
 # and per goal (lua/limits.lua)
 list(APPEND BOGGART_LUA_SUITES spawn_deadline)
+# BCALL-1/2: spawn{skills=} runs the skills' lifecycle; saved paths reach verify
+list(APPEND BOGGART_LUA_SUITES spawn_skill_unit)
 list(APPEND BOGGART_LUA_SUITES spawn_budget_usd)
 list(APPEND BOGGART_LUA_SUITES mcp)
 list(APPEND BOGGART_LUA_SUITES effect_idempotency)

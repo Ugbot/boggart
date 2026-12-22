@@ -131,11 +131,13 @@ Not every step should move. The rule that keeps a conversion safe:
 - **`before` short-circuits with `{ done }` only when the answer is complete
   and free** — an empty diff, no merge in progress, a CLEAR report. Otherwise
   it `{ set }`s facts and lets the model do the judgment.
-- **`verify` checks should not need a runtime-chosen argument.** A
+- **A `verify` check over a runtime-chosen file needs the file threaded.** A
   check over the whole tree (conflict markers, leftover worktrees) runs as code
   cleanly. A check over "the file the model just wrote" needs the path the model
-  chose, so it stays the model-run `verify` STRING until the skill threads its
-  target — correct, not a gap.
+  chose: declare `saves = "<arg>"` on the provided tool that writes it, and the
+  unit invocation records the path as `ctx.saved_path` for a verify FUNCTION
+  (docs/skills-and-tools.md). A skill without such a tool keeps the model-run
+  `verify` STRING.
 - **Pure judgment, craft, and knowledge skills stay prose.** They are already
   Callables: an entity with a single model run. Guidance (grilling, research),
   craft (prose, tension), and knowledge packs (the luadox skills) have no
@@ -168,11 +170,21 @@ when called without a ctx: it renders the prose the model then follows
 model-run nudge; a `verify` FUNCTION becomes a note that the output is checked
 in code (the function itself runs on the unit path, not here).
 
-The clean next step is wiring `spawn` to honor the lifecycle: a sub-agent whose
-job IS a skill (`spawn{ skills = {"code_review"} }`) is a unit invocation, so
-its `before` can short-circuit the child (returning without a model call) and
-its `finally`/`verify` can gate the child's result. That is where the
-zero-model-turn win lands in the swarm, and it is tracked, not done.
+`spawn` honours the lifecycle: a sub-agent whose job IS a skill
+(`spawn{ skills = {"code_review"} }`) is a unit invocation (`skills.unit`,
+run by `thread._run`). Each named skill's `before` runs at the child's start,
+in the order named; a `{ done }` answers for the child with no model call, and
+`{ set }` facts are rendered into its instructions (a function `instructions`
+is re-run with the ctx) before its first turn. The turn and its exit contract
+run as the body; then each verify FUNCTION gates the child's result (a failure
+fails the child, with the reason in its result), and every `finally` runs,
+always. ctx.args carries `task`, `dir` (the child's worktree, when it has one),
+`deliverables` and `path` (the first deliverable). A skill's code `run` is not
+used there: the child's body is its turn.
+
+Only the spawn tool's `skills` are a unit. Skills an agent spec lists, a routed
+delegate's skills (lua/dispatch.lua) and a session's adopted skills remain an
+ambient grant and run no lifecycle.
 
 ## Trust
 
