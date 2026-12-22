@@ -155,6 +155,89 @@ do
   bus.unsubscribe(id)
 end
 
+-- ---- request/reply (REQ/REP) ---------------------------------------------
+do
+  local uv = require("uv")
+  -- no responder: fails at once, not after the timeout, even with a "*"
+  -- subscriber listening (a trace is not someone who answers)
+  local tap = bus.subscribe("*", function() end)
+  local t0 = uv.hrtime()
+  local r, err = bus.request("svc.nobody", "x", 2000)
+  ok(r == nil and tostring(err):find("no responder", 1, true), "request with no responder fails: " .. tostring(err))
+  ok((uv.hrtime() - t0) / 1e6 < 500, "no responder fails fast, not at the timeout")
+  bus.unsubscribe(tap)
+
+  -- a synchronous responder: its return value is the reply; first reply wins
+  local seen
+  local a = bus.respond("svc.echo", function(topic, msg, addr)
+    seen = { topic, msg, addr }
+    return "echo:" .. msg
+  end)
+  local b = bus.respond("svc.*", function() return "second" end)
+  eq(bus.request("svc.echo", "hi"), "echo:hi", "request returns the responder's reply")
+  ok(seen and seen[1] == "svc.echo" and seen[2] == "hi" and type(seen[3]) == "string",
+     "responder gets topic, msg and a reply address")
+  eq(bus.reply(seen[3], "late"), false, "a reply to a finished request is dropped")
+  eq(bus.publish("svc.echo", "p"), 0, "responders do not receive publishes")
+  bus.unsubscribe(a); bus.unsubscribe(b)
+
+  -- a responder that raises: the request fails now with the error
+  local c = bus.respond("svc.boom", function() error("kaput") end)
+  local r2, e2 = bus.request("svc.boom", "", 2000)
+  ok(r2 == nil and tostring(e2):find("kaput", 1, true), "responder error surfaces: " .. tostring(e2))
+  bus.unsubscribe(c)
+
+  -- an async responder answers later through bus.reply; the requester waits
+  local d = bus.respond("svc.later", function(_, msg, addr)
+    local tm = uv.new_timer()
+    tm:start(30, 0, function() tm:close(); bus.reply(addr, "later:" .. msg) end)
+  end)
+  eq(bus.request("svc.later", "q", 2000), "later:q", "an async reply via bus.reply arrives (main thread)")
+
+  -- the same from a coroutine: the request yields the scheduler's "io" and
+  -- returns once the reply lands
+  local got
+  local co = coroutine.create(function() got = { bus.request("svc.later", "co", 2000) } end)
+  local kind = select(2, coroutine.resume(co))
+  eq(kind, "io", "in a coroutine the request yields io while waiting")
+  local t1 = os.time()
+  while coroutine.status(co) ~= "dead" and os.time() - t1 < 5 do
+    uv.run("once"); coroutine.resume(co)
+  end
+  ok(got and got[1] == "later:co", "coroutine request resumes with the reply")
+  bus.unsubscribe(d)
+
+  -- timeout: a responder that never answers
+  local e = bus.respond("svc.silent", function() end)
+  local t2 = uv.hrtime()
+  local r3, e3 = bus.request("svc.silent", "", 80)
+  local waited = (uv.hrtime() - t2) / 1e6
+  ok(r3 == nil and tostring(e3):find("timeout", 1, true), "silent responder times out: " .. tostring(e3))
+  ok(waited >= 70 and waited < 1500, "the timeout is honoured (" .. math.floor(waited) .. "ms)")
+
+  -- a worker requests; the responder runs on the main thread
+  local w2 = bus.respond("svc.main", function(_, msg) return "main saw " .. msg end)
+  local w = worker.spawn([[
+    local r, e = bus.request("svc.main", "wk", 3000)
+    local r2, e2 = bus.request("svc.none", "", 3000)
+    bus.push("fabric.req.out", tostring(r) .. "|" .. tostring(e2))
+    return 1
+  ]])
+  local ka = uv.new_timer(); ka:start(1000, 1000, function() end)
+  local t3 = os.time()
+  while bus.qlen("fabric.req.out") == 0 and os.time() - t3 < 5 do uv.run("nowait") end
+  ka:close()
+  worker.join(w)
+  local out = bus.pull("fabric.req.out") or ""
+  ok(out:find("^main saw wk|"), "a worker's request is answered on the main thread: " .. out)
+  ok(out:find("no responder", 1, true), "a worker's request with no responder fails fast")
+  bus.unsubscribe(e); bus.unsubscribe(w2)
+
+  local st = bus.stats()
+  eq(st.open_requests, 0, "no reply boxes left open")
+  eq(st.responders, 0, "no responders leaked")
+end
+
 -- ---- stats -----------------------------------------------------------------
 do
   local s = bus.stats()

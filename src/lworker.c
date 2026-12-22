@@ -594,8 +594,10 @@ static void wk_open_self(lua_State *L, worker *h) {
   /* bus.publish is safe from a worker (bytes are queued and dispatched on the
    * main state); subscribe/unsubscribe/attach_main are NOT -- they would store
    * callbacks in this state's registry or repoint dispatch at it. Push/pull are
-   * thread-safe byte queues and stay available. */
+   * thread-safe byte queues and stay available, as are request (the worker
+   * polls its own reply box) and reply. respond would store a callback here. */
   deny_field(L, "bus", "subscribe");
+  deny_field(L, "bus", "respond");
   deny_field(L, "bus", "unsubscribe");
   deny_field(L, "bus", "attach_main");
 

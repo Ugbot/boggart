@@ -105,7 +105,9 @@ bool   bus_has_subscribers(const char *pattern);
 ```lua
 bus.publish(topic, data)              -- pub/sub, fans out via the C broker
 bus.subscribe(pattern, fn)            -- "tool:*", "agent/42/*", "*"
-bus.request(addr, msg[, timeout])     -- REQ/REP over the fabric
+bus.respond(pattern, fn)              -- REQ/REP responder: fn(topic, msg, reply_to)
+bus.request(topic, msg[, timeout_ms]) -- REQ/REP: first reply, or nil + "no responder"/"timeout"
+bus.reply(reply_to, data)             -- answer later, from any thread
 work.push(queue, item) / work.pull(queue)   -- PUSH/PULL
 
 supervisor.pause(id) / .kill(id) / .steer(id, msg) / .inspect(id)  -- main-only
@@ -163,6 +165,14 @@ These are load-bearing; the pool must respect them:
        loop's drain async dispatches them on the main state (the MPMC/IPC path).
        `bus.attach_main()` from `activate_agents`. subscribe/attach denied in
        workers.
+     - **REQ/REP** (`src/lbus.c`) — `bus.respond(pattern, fn)` registers a
+       responder (kept apart from subscribers, so a `*` trace never counts as
+       one); `bus.request(topic, msg, timeout_ms)` fails at once with no
+       responder, else offers the request on the main thread until one replies
+       (a returned string, or `bus.reply(addr, data)` later from any thread).
+       The wait yields `"io"` in a scheduler coroutine, drives the loop on the
+       bare main thread, and polls from a worker; one shared timer bounds it.
+       `respond` is denied in workers.
      - **Pool observability** — `lworker` emits `worker:spawned/killed/exited`
        via C `bus_emit`; `BOGGART_TRACE='worker:*'` shows the pool live.
      - **Supervisor control plane** (`lua/supervisor.lua`) — control is now ON
