@@ -33,6 +33,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <ctype.h>
 
 #include "lua.h"
 #include "lauxlib.h"
@@ -124,13 +125,20 @@ static int l_available(lua_State *L) {
 
 /* ---- utterance chunking (always compiled) ---------------------------------
  * Live dictation keeps the audio not yet committed in one preallocated buffer
- * and re-runs whisper over it as it grows. Left alone that buffer fills at
- * VOICE_MAX_SECONDS and every pass costs more than the last, so once the
- * buffer reaches VOICE_COMMIT_SECONDS the transcription thread commits a
- * prefix: it recognises the audio up to the quietest moment in the last few
- * seconds (a pause, so no word is cut in half), keeps that text, and shifts
- * the rest of the audio down. Dictation then has no length limit, and each
- * pass covers at most one whisper window.
+ * and re-runs whisper over it as it grows. Re-decoding everything heard so far
+ * makes each pass cost more than the last, so text is committed as soon as it
+ * has settled, and only the tail after it is decoded again:
+ *
+ *   - Segment commits. Each partial pass returns whisper's segments with their
+ *     timestamps. Every segment but the last that ended at least `settle`
+ *     samples before the end of the audio is finished speech: its text is
+ *     committed and its audio dropped, cut at the quietest frame between it
+ *     and the next segment so no word is split. A pass therefore covers the
+ *     current sentence plus the settle margin, however long dictation runs.
+ *   - Pause commits, the fallback for speech that whisper keeps as one long
+ *     segment. Once the buffer reaches commit_at the thread recognises the
+ *     audio up to the quietest moment in the last few seconds, keeps that text
+ *     and shifts the rest down, so a pass never exceeds one whisper window.
  *
  * Audio is only dropped when recognition falls a whole buffer behind the mic;
  * that is counted, and the front end is told, never silent.
@@ -144,22 +152,39 @@ static int l_available(lua_State *L) {
 #define VOICE_MAX_SAMPLES ((size_t)VOICE_SAMPLE_RATE * VOICE_MAX_SECONDS)
 /* Under whisper's 30 s window, so a partial pass is a single window. */
 #define VOICE_COMMIT_SECONDS 25
+/* A segment that ended this long before the newest audio will not change on
+ * the next pass: whisper has heard what follows it. */
+#define VOICE_SETTLE_MS 2000
 #define VOICE_CUT_SEARCH ((size_t)VOICE_SAMPLE_RATE * 4)  /* look for a pause in the last 4 s */
 #define VOICE_CUT_FRAME  ((size_t)VOICE_SAMPLE_RATE / 50) /* 20 ms energy frames */
+/* Whisper's segment edges are approximate; look this far either side of one
+ * for the pause to cut in. */
+#define VOICE_EDGE_SLACK ((size_t)VOICE_SAMPLE_RATE / 5)
+#define VOICE_MAX_SEGS 64
+
+/* One recognised segment: malloc'd text and its span in the samples that were
+ * recognised. */
+typedef struct {
+  char  *text;
+  size_t start, end;
+} vseg;
 
 typedef struct vchunk vchunk;
 struct vchunk {
   float  *buf;              /* audio not yet committed; cap samples, preallocated */
   size_t  len, cap;
   size_t  dropped;          /* samples lost because buf was full */
+  size_t  base;             /* samples committed (and removed) before buf[0] */
   float  *snap;             /* the recogniser's private copy, cap samples */
   char   *committed;        /* text of the committed chunks, or NULL */
   size_t  clen;
-  size_t  commit_at;        /* commit once len reaches this many samples; 0 = never */
+  size_t  commit_at;        /* pause-commit once len reaches this; 0 = never */
+  size_t  settle;           /* segment-commit margin in samples; 0 = never */
   void  (*lock)(vchunk *);
   void  (*unlock)(vchunk *);
-  /* malloc'd text for pcm[0..n), or NULL if recognition failed */
-  char *(*recognize)(vchunk *, const float *pcm, size_t n);
+  /* Recognise pcm[0..n) into at most max segments, in order. Returns the
+   * count (texts are malloc'd, the caller frees them), or -1 on failure. */
+  int   (*recognize)(vchunk *, const float *pcm, size_t n, vseg *segs, int max);
   void   *ud;
 };
 
@@ -184,21 +209,27 @@ static size_t vchunk_snapshot(vchunk *c, size_t *dropped) {
   return n;
 }
 
-/* Where to cut pcm[0..n): the middle of the quietest 20 ms frame in the last
+/* The middle of the quietest 20 ms frame in pcm[from..to). */
+static size_t vchunk_quietest(const float *pcm, size_t from, size_t to) {
+  if (to < from + VOICE_CUT_FRAME) return to;
+  size_t best = to - VOICE_CUT_FRAME;
+  double best_e = -1.0;
+  for (size_t at = from; at + VOICE_CUT_FRAME <= to; at += VOICE_CUT_FRAME) {
+    double e = 0.0;
+    for (size_t i = at; i < at + VOICE_CUT_FRAME; i++) e += (double)pcm[i] * pcm[i];
+    if (best_e < 0.0 || e < best_e) { best_e = e; best = at; }
+  }
+  return best + VOICE_CUT_FRAME / 2;
+}
+
+/* Where to cut pcm[0..n) for a pause commit: the quietest frame in the last
  * VOICE_CUT_SEARCH samples. Speech pauses between words often enough that
  * 4 s nearly always holds one; if it does not, the quietest frame still
  * splits a syllable rather than the middle of a loud vowel. */
 static size_t vchunk_cut_point(const float *pcm, size_t n) {
   if (n < 2 * VOICE_CUT_FRAME) return n;
   size_t from = n > VOICE_CUT_SEARCH ? n - VOICE_CUT_SEARCH : n / 2;
-  size_t best = n - VOICE_CUT_FRAME;
-  double best_e = -1.0;
-  for (size_t at = from; at + VOICE_CUT_FRAME <= n; at += VOICE_CUT_FRAME) {
-    double e = 0.0;
-    for (size_t i = at; i < at + VOICE_CUT_FRAME; i++) e += (double)pcm[i] * pcm[i];
-    if (best_e < 0.0 || e < best_e) { best_e = e; best = at; }
-  }
-  return best + VOICE_CUT_FRAME / 2;
+  return vchunk_quietest(pcm, from, n);
 }
 
 /* Glue two pieces of transcript with one space between them. malloc'd. */
@@ -216,17 +247,35 @@ static char *vchunk_join(const char *a, const char *b) {
   return out;
 }
 
-/* With n samples in c->snap (n >= commit_at), recognise a prefix ending at a
- * pause, add its text to the committed transcript, and drop those samples
- * from the buffer. Only this thread removes audio, and capture only appends,
- * so buf[0..cut) is still what was snapshotted. Returns the samples
- * committed, or 0 if recognition failed (the audio stays for the next try). */
-static size_t vchunk_commit(vchunk *c, size_t n) {
-  size_t cut = vchunk_cut_point(c->snap, n);
-  char *text = c->recognize(c, c->snap, cut);
-  if (!text) return 0;
-  char *joined = vchunk_join(c->committed, text);
-  free(text);
+/* `head` followed by the text of segs[from..to). malloc'd. */
+static char *vsegs_join(const char *head, const vseg *segs, int from, int to) {
+  char *out = vchunk_join(head, "");
+  for (int i = from; out && i < to; i++) {
+    char *next = vchunk_join(out, segs[i].text);
+    free(out);
+    out = next;
+  }
+  return out;
+}
+
+static void vsegs_free(vseg *segs, int k) {
+  for (int i = 0; i < k; i++) { free(segs[i].text); segs[i].text = NULL; }
+}
+
+/* Text for c->snap[0..n), or NULL if recognition failed. malloc'd. */
+static char *vchunk_text(vchunk *c, size_t n) {
+  vseg segs[VOICE_MAX_SEGS];
+  int k = c->recognize(c, c->snap, n, segs, VOICE_MAX_SEGS);
+  if (k < 0) return NULL;
+  char *text = vsegs_join("", segs, 0, k);
+  vsegs_free(segs, k);
+  return text;
+}
+
+/* Add `text` to the committed transcript and drop buf[0..cut). Only this
+ * thread removes audio, and capture only appends, so buf[0..cut) is still
+ * what was snapshotted. Returns 0 if the text could not be kept. */
+static int vchunk_take(vchunk *c, char *joined, size_t cut) {
   if (!joined) return 0;
   free(c->committed);
   c->committed = joined;
@@ -235,12 +284,56 @@ static size_t vchunk_commit(vchunk *c, size_t n) {
   memmove(c->buf, c->buf + cut, (c->len - cut) * sizeof(float));
   c->len -= cut;
   c->unlock(c);
-  return cut;
+  c->base += cut;
+  return 1;
+}
+
+/* With n samples in c->snap (n >= commit_at), recognise a prefix ending at a
+ * pause and commit it. Returns the samples committed, or 0 if recognition
+ * failed (the audio stays for the next try). */
+static size_t vchunk_commit(vchunk *c, size_t n) {
+  size_t cut = vchunk_cut_point(c->snap, n);
+  char *text = vchunk_text(c, cut);
+  if (!text) return 0;
+  char *joined = vchunk_join(c->committed, text);
+  free(text);
+  return vchunk_take(c, joined, cut) ? cut : 0;
+}
+
+/* One partial pass over c->snap[0..n): recognise it, commit the segments that
+ * have settled, and return the whole transcript so far (committed text plus
+ * the still-open tail), malloc'd, or NULL if recognition failed. *cut is set
+ * to the samples committed, which the caller's buffer positions shift by. */
+static char *vchunk_pass(vchunk *c, size_t n, size_t *cut) {
+  *cut = 0;
+  vseg segs[VOICE_MAX_SEGS];
+  int k = c->recognize(c, c->snap, n, segs, VOICE_MAX_SEGS);
+  if (k < 0) return NULL;
+  /* The last segment is never settled: the speaker may still be in it. */
+  int keep = 0;
+  if (c->settle)
+    while (keep < k - 1 && segs[keep].end + c->settle <= n) keep++;
+  if (keep) {
+    /* Cut in the quietest frame between the last kept segment and the next,
+     * widened a little because whisper's edges are approximate. */
+    size_t lo = segs[keep - 1].end, hi = segs[keep].start;
+    if (hi < lo) { size_t t = lo; lo = hi; hi = t; }
+    lo = lo > VOICE_EDGE_SLACK ? lo - VOICE_EDGE_SLACK : 0;
+    hi = hi + VOICE_EDGE_SLACK < n ? hi + VOICE_EDGE_SLACK : n;
+    size_t at = vchunk_quietest(c->snap, lo, hi);
+    char *joined = vsegs_join(c->committed, segs, 0, keep);
+    if (at > 0 && vchunk_take(c, joined, at)) *cut = at;
+    else { free(joined); keep = 0; }
+  }
+  char *text = vsegs_join(c->committed, segs, keep, k);
+  vsegs_free(segs, k);
+  return text;
 }
 
 static void vchunk_reset(vchunk *c) {
   c->len = 0;
   c->dropped = 0;
+  c->base = 0;
   free(c->committed);
   c->committed = NULL;
   c->clen = 0;
@@ -250,39 +343,63 @@ static void vchunk_reset(vchunk *c) {
  * Feeds `seconds` of synthetic speech -- 0.9 s tone bursts with 0.3 s gaps --
  * through vchunk in 10 ms blocks, with a tick of the transcription loop every
  * `tick_ms`, the way the audio and transcription threads interleave. The
- * recogniser is fake: it returns the sample count it was given and notes any
- * cut that lands inside a burst. Returns { fed, recognized, dropped, commits,
- * loud_cuts, text }. commit_s = 0 turns chunking off, to show the old cap. */
+ * recogniser is fake: it reports one segment per burst it hears, whose text
+ * is that burst's number counted from the start of dictation, so the final
+ * text says whether every burst was transcribed exactly once and in order.
+ * Returns { fed, dropped, commits, loud_cuts, passes, max_pass, text };
+ * max_pass is the most samples one partial pass decoded. commit_s = 0 turns
+ * all chunking off, to show the old cap; settle_ms = 0 leaves only pause
+ * commits. */
+#define ST_PERIOD ((size_t)VOICE_SAMPLE_RATE * 12 / 10)
+#define ST_BURST  ((size_t)VOICE_SAMPLE_RATE * 9 / 10)
+
 typedef struct {
-  size_t recognized;
   int    commits;
   int    loud_cuts;
-  int    final_pass;
+  int    passes;
+  size_t max_pass;
 } vselftest;
 
 static void st_nolock(vchunk *c) { (void)c; }
 
-static char *st_recognize(vchunk *c, const float *pcm, size_t n) {
-  vselftest *t = (vselftest *)c->ud;
-  if (t->final_pass || c->commit_at == 0) return vchunk_join("", "x");
-  if (n >= VOICE_CUT_FRAME) {
-    double e = 0.0;
-    for (size_t i = n - VOICE_CUT_FRAME / 2; i < n; i++) e += (double)pcm[i] * pcm[i];
-    if (sqrt(e / (VOICE_CUT_FRAME / 2)) > 0.05) t->loud_cuts++;
+static int st_loud_at(size_t at) { return (at % ST_PERIOD) < ST_BURST; }
+
+static int st_recognize(vchunk *c, const float *pcm, size_t n, vseg *segs, int max) {
+  int k = 0;
+  size_t i = 0;
+  while (i < n && k < max) {
+    while (i < n && pcm[i] == 0.0f) i++;
+    if (i >= n) break;
+    size_t start = i;
+    while (i < n && pcm[i] != 0.0f) i++;
+    /* a tone crosses zero, so a burst's run may break on a zero sample; join
+     * runs closer than a frame */
+    while (i < n) {
+      size_t j = i;
+      while (j < n && pcm[j] == 0.0f && j - i < VOICE_CUT_FRAME) j++;
+      if (j < n && pcm[j] != 0.0f && j - i < VOICE_CUT_FRAME) {
+        i = j;
+        while (i < n && pcm[i] != 0.0f) i++;
+      } else break;
+    }
+    char num[32];
+    snprintf(num, sizeof num, "%zu", (c->base + start) / ST_PERIOD);
+    segs[k].text = vchunk_join("", num);
+    segs[k].start = start;
+    segs[k].end = i;
+    k++;
   }
-  t->recognized += n;
-  t->commits++;
-  char num[32];
-  snprintf(num, sizeof num, "%zu", n);
-  return vchunk_join("", num);
+  return k;
 }
 
 static int l_chunk_selftest(lua_State *L) {
   luaL_checktype(L, 1, LUA_TTABLE);
-  lua_getfield(L, 1, "seconds");  double seconds  = luaL_optnumber(L, -1, 300); lua_pop(L, 1);
-  lua_getfield(L, 1, "commit_s"); double commit_s = luaL_optnumber(L, -1, VOICE_COMMIT_SECONDS); lua_pop(L, 1);
-  lua_getfield(L, 1, "tick_ms");  lua_Integer tick_ms = luaL_optinteger(L, -1, 500); lua_pop(L, 1);
-  if (seconds <= 0 || seconds > 3600 || tick_ms <= 0) return luaL_error(L, "bad selftest arguments");
+  lua_getfield(L, 1, "seconds");   double seconds  = luaL_optnumber(L, -1, 300); lua_pop(L, 1);
+  lua_getfield(L, 1, "commit_s");  double commit_s = luaL_optnumber(L, -1, VOICE_COMMIT_SECONDS); lua_pop(L, 1);
+  lua_getfield(L, 1, "settle_ms"); lua_Integer settle_ms = luaL_optinteger(L, -1, VOICE_SETTLE_MS); lua_pop(L, 1);
+  lua_getfield(L, 1, "tick_ms");   lua_Integer tick_ms = luaL_optinteger(L, -1, 500); lua_pop(L, 1);
+  if (seconds <= 0 || seconds > 3600 || tick_ms <= 0 || settle_ms < 0)
+    return luaL_error(L, "bad selftest arguments");
 
   vselftest t = {0};
   vchunk c = {0};
@@ -291,6 +408,7 @@ static int l_chunk_selftest(lua_State *L) {
   c.snap = (float *)malloc(c.cap * sizeof(float));
   if (!c.buf || !c.snap) { free(c.buf); free(c.snap); return luaL_error(L, "out of memory"); }
   c.commit_at = (size_t)(commit_s * VOICE_SAMPLE_RATE);
+  c.settle = c.commit_at ? (size_t)settle_ms * (VOICE_SAMPLE_RATE / 1000) : 0;
   c.lock = c.unlock = st_nolock;
   c.recognize = st_recognize;
   c.ud = &t;
@@ -298,39 +416,49 @@ static int l_chunk_selftest(lua_State *L) {
   const size_t block = VOICE_SAMPLE_RATE / 100;
   const size_t total = (size_t)(seconds * VOICE_SAMPLE_RATE);
   const size_t tick = (size_t)tick_ms * (VOICE_SAMPLE_RATE / 1000);
-  const size_t period = VOICE_SAMPLE_RATE * 12 / 10, burst = VOICE_SAMPLE_RATE * 9 / 10;
   float pcm[VOICE_SAMPLE_RATE / 100];
   size_t fed = 0, since_tick = 0;
   while (fed < total) {
     size_t n = total - fed < block ? total - fed : block;
     for (size_t i = 0; i < n; i++) {
       size_t at = fed + i;
-      pcm[i] = (at % period) < burst ? (float)(0.3 * sin(2.0 * 3.14159265358979 * 220.0 * (double)at / VOICE_SAMPLE_RATE))
-                                     : 0.0f;
+      pcm[i] = st_loud_at(at) ? (float)(0.3 * sin(2.0 * 3.14159265358979 * 220.0 * (double)at / VOICE_SAMPLE_RATE))
+                              : 0.0f;
     }
     vchunk_append(&c, pcm, n);
     fed += n;
     since_tick += n;
-    if (since_tick >= tick) {
-      since_tick = 0;
-      size_t have = vchunk_snapshot(&c, NULL);
-      if (c.commit_at && have >= c.commit_at) vchunk_commit(&c, have);
+    if (since_tick < tick) continue;
+    since_tick = 0;
+    /* the same order as transcribe_thread: pause commit first, then a pass */
+    size_t have = vchunk_snapshot(&c, NULL);
+    size_t was = c.base;
+    if (c.commit_at && have >= c.commit_at && vchunk_commit(&c, have)) {
+      t.commits++;
+      have = vchunk_snapshot(&c, NULL);
     }
+    if (have) {
+      size_t cut = 0;
+      t.passes++;
+      if (have > t.max_pass) t.max_pass = have;
+      free(vchunk_pass(&c, have, &cut));
+      if (cut) t.commits++;
+    }
+    if (c.base != was && st_loud_at(c.base)) t.loud_cuts++;
   }
   /* the final pass covers what is left */
   size_t rest = vchunk_snapshot(&c, NULL);
-  t.recognized += rest;
-  t.final_pass = 1;
-  char *tail = rest ? c.recognize(&c, c.snap, rest) : NULL;
+  char *tail = rest ? vchunk_text(&c, rest) : NULL;
   char *text = vchunk_join(c.committed, tail);
   free(tail);
 
-  lua_createtable(L, 0, 6);
+  lua_createtable(L, 0, 7);
   lua_pushinteger(L, (lua_Integer)fed);          lua_setfield(L, -2, "fed");
-  lua_pushinteger(L, (lua_Integer)t.recognized); lua_setfield(L, -2, "recognized");
   lua_pushinteger(L, (lua_Integer)c.dropped);    lua_setfield(L, -2, "dropped");
   lua_pushinteger(L, t.commits);                 lua_setfield(L, -2, "commits");
   lua_pushinteger(L, t.loud_cuts);               lua_setfield(L, -2, "loud_cuts");
+  lua_pushinteger(L, t.passes);                  lua_setfield(L, -2, "passes");
+  lua_pushinteger(L, (lua_Integer)t.max_pass);   lua_setfield(L, -2, "max_pass");
   lua_pushstring(L, text ? text : "");           lua_setfield(L, -2, "text");
   free(text);
   vchunk_reset(&c);
@@ -338,6 +466,71 @@ static int l_chunk_selftest(lua_State *L) {
   free(c.snap);
   return 1;
 }
+
+/* ---- capture devices (matching is always compiled) -------------------------
+ * voice.start{device=...} and $BOGGART_VOICE_DEVICE name an input by its
+ * exact name, by its 1-based position in voice.devices(), or by a
+ * case-insensitive part of its name that only one device contains -- so
+ * "blackhole" finds "BlackHole 2ch" without the user copying the full name. */
+
+static int ci_contains(const char *hay, const char *needle) {
+  size_t nl = strlen(needle);
+  if (nl == 0) return 0;
+  for (; *hay; hay++) {
+    size_t i = 0;
+    while (i < nl && hay[i] &&
+           tolower((unsigned char)hay[i]) == tolower((unsigned char)needle[i])) i++;
+    if (i == nl) return 1;
+  }
+  return 0;
+}
+
+/* Index into names[0..n) for `want`; -1 when nothing matches, -2 when a
+ * partial name matches more than one device. */
+static int voice_pick_device(const char *const *names, int n, const char *want) {
+  if (!want || !*want) return -1;
+  for (int i = 0; i < n; i++) if (strcmp(names[i], want) == 0) return i;
+  char *end = NULL;
+  long pos = strtol(want, &end, 10);
+  if (end && *end == '\0' && end != want) return (pos >= 1 && pos <= n) ? (int)pos - 1 : -1;
+  int found = -1;
+  for (int i = 0; i < n; i++) {
+    if (!ci_contains(names[i], want)) continue;
+    if (found >= 0) return -2;
+    found = i;
+  }
+  return found;
+}
+
+/* The error for a device that could not be chosen, on the Lua stack. */
+static int push_device_error(lua_State *L, int why, const char *want) {
+  lua_pushnil(L);
+  if (why == -2)
+    lua_pushfstring(L, "voice: '%s' matches more than one input device; voice.devices() lists them", want);
+  else
+    lua_pushfstring(L, "voice: no input device matches '%s'; voice.devices() lists them", want);
+  return 2;
+}
+
+/* voice._pick_device(names, want) -> index | nil, err -- the matcher alone,
+ * so the default build can test it without an audio stack. */
+static int l_pick_device(lua_State *L) {
+  luaL_checktype(L, 1, LUA_TTABLE);
+  const char *want = luaL_checkstring(L, 2);
+  int n = (int)lua_rawlen(L, 1);
+  if (n > 256) n = 256;
+  const char *names[256];
+  for (int i = 0; i < n; i++) {
+    lua_rawgeti(L, 1, i + 1);
+    names[i] = lua_isstring(L, -1) ? lua_tostring(L, -1) : "";
+    lua_pop(L, 1);   /* the table still holds the string */
+  }
+  int i = voice_pick_device(names, n, want);
+  if (i < 0) return push_device_error(L, i, want);
+  lua_pushinteger(L, i + 1);
+  return 1;
+}
+
 
 #ifdef BOGGART_VOICE
 
@@ -451,12 +644,13 @@ static const char *wav_load_f32_mono16k(const char *path, float **out, size_t *o
 }
 
 /* Run whisper over an f32/16k/mono buffer on an already-loaded context and
- * return the joined segment text (malloc'd; caller frees). The context is the
- * caller's to own -- the one-shot path loads and frees one per call, the
- * streaming path keeps one warm. `lang` is an ISO code ("en") or NULL for auto. */
-static const char *whisper_run(struct whisper_context *ctx, const float *pcm, size_t n,
-                               const char *lang, char **out_text) {
-  *out_text = NULL;
+ * return its segments: up to max, each with malloc'd text and its span in
+ * samples (extra segments are folded into the last). Returns the count, or -1
+ * with *err set. The context is the caller's to own -- the one-shot path loads
+ * and frees one per call, the streaming path keeps one warm. `lang` is an ISO
+ * code ("en") or NULL for auto. */
+static int whisper_segments(struct whisper_context *ctx, const float *pcm, size_t n,
+                            const char *lang, vseg *segs, int max, const char **err) {
   struct whisper_full_params wparams = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
   wparams.print_progress   = false;
   wparams.print_special    = false;
@@ -467,43 +661,65 @@ static const char *whisper_run(struct whisper_context *ctx, const float *pcm, si
   wparams.language         = (lang && *lang) ? lang : NULL;
   wparams.n_threads        = 4;
 
-  if (whisper_full(ctx, wparams, pcm, (int)n) != 0)
-    return "whisper transcription failed";
-
-  size_t cap = 256, len = 0;
-  char *text = (char *)malloc(cap);
-  if (!text) return "out of memory";
-  text[0] = '\0';
-  int nseg = whisper_full_n_segments(ctx);
-  for (int i = 0; i < nseg; i++) {
-    const char *seg = whisper_full_get_segment_text(ctx, i);
-    if (!seg) continue;
-    size_t sl = strlen(seg);
-    if (len + sl + 1 > cap) {
-      while (len + sl + 1 > cap) cap *= 2;
-      char *nt = (char *)realloc(text, cap);
-      if (!nt) { free(text); return "out of memory"; }
-      text = nt;
-    }
-    memcpy(text + len, seg, sl);
-    len += sl;
-    text[len] = '\0';
+  if (whisper_full(ctx, wparams, pcm, (int)n) != 0) {
+    *err = "whisper transcription failed";
+    return -1;
   }
-  *out_text = text;
-  return NULL;
+  int nseg = whisper_full_n_segments(ctx), k = 0;
+  for (int i = 0; i < nseg; i++) {
+    const char *text = whisper_full_get_segment_text(ctx, i);
+    if (!text) continue;
+    /* t0/t1 are in 10 ms units */
+    int64_t t0 = whisper_full_get_segment_t0(ctx, i) * (VOICE_SAMPLE_RATE / 100);
+    int64_t t1 = whisper_full_get_segment_t1(ctx, i) * (VOICE_SAMPLE_RATE / 100);
+    size_t start = t0 < 0 ? 0 : (size_t)t0 > n ? n : (size_t)t0;
+    size_t end = t1 < 0 ? 0 : (size_t)t1 > n ? n : (size_t)t1;
+    if (k == max) {
+      char *more = vchunk_join(segs[k - 1].text, text);
+      if (!more) { vsegs_free(segs, k); *err = "out of memory"; return -1; }
+      free(segs[k - 1].text);
+      segs[k - 1].text = more;
+      segs[k - 1].end = end;
+      continue;
+    }
+    segs[k].text = strdup(text);
+    if (!segs[k].text) { vsegs_free(segs, k); *err = "out of memory"; return -1; }
+    segs[k].start = start;
+    segs[k].end = end;
+    k++;
+  }
+  return k;
 }
 
 /* Run whisper over a finished buffer, loading and freeing the model for the
- * call. Used by the one-shot transcribe_wav; the streaming path keeps a context
- * warm instead. */
+ * call, and return the joined text (malloc'd). Used by the one-shot
+ * transcribe_wav; the streaming path keeps a context warm instead. */
 static const char *transcribe_pcm(const char *model_path, const float *pcm, size_t n,
                                   char **out_text) {
+  *out_text = NULL;
   struct whisper_context_params cparams = whisper_context_default_params();
   struct whisper_context *ctx = whisper_init_from_file_with_params(model_path, cparams);
   if (!ctx) return "failed to load whisper model";
-  const char *err = whisper_run(ctx, pcm, n, "en", out_text);
+  vseg segs[VOICE_MAX_SEGS];
+  const char *err = NULL;
+  int k = whisper_segments(ctx, pcm, n, "en", segs, VOICE_MAX_SEGS, &err);
   whisper_free(ctx);
-  return err;
+  if (k < 0) return err;
+  /* whisper's own segment text carries its leading space; keep it as is */
+  size_t len = 0;
+  for (int i = 0; i < k; i++) len += strlen(segs[i].text);
+  char *text = (char *)malloc(len + 1);
+  if (!text) { vsegs_free(segs, k); return "out of memory"; }
+  len = 0;
+  for (int i = 0; i < k; i++) {
+    size_t sl = strlen(segs[i].text);
+    memcpy(text + len, segs[i].text, sl);
+    len += sl;
+  }
+  text[len] = '\0';
+  vsegs_free(segs, k);
+  *out_text = text;
+  return NULL;
 }
 
 /* ---- streaming: capture + live transcription -------------------------------
@@ -515,9 +731,9 @@ static const char *transcribe_pcm(const char *model_path, const float *pcm, size
  *
  * Three threads, one lua_State. miniaudio's capture callback (its own audio
  * thread) appends f32 samples to a mutex-guarded buffer. A transcription thread
- * re-runs whisper over the audio not yet committed every ~0.5 s and posts the
- * committed text plus that partial; past VOICE_COMMIT_SECONDS it commits a
- * prefix (see "utterance chunking" above). Neither touches Lua: they hand text
+ * runs whisper over the audio not yet committed every ~0.5 s, commits the
+ * segments that have settled, and posts the committed text plus the open tail
+ * (see "utterance chunking" above). Neither touches Lua: they hand text
  * to the main thread through a uv_async, whose callback (on the main loop)
  * calls the registered Lua handler. The whisper context is loaded once and
  * kept warm across start/stop. */
@@ -533,6 +749,12 @@ typedef struct {
   ma_device   device;
   int         device_up;
   vchunk      chunk;
+
+  /* device enumeration and a chosen input: the context outlives any device
+   * opened through it, so it is made once and kept */
+  ma_context  mactx;
+  int         mactx_up;
+  ma_device_id dev_id;
   uv_mutex_t  cap_mtx;
 
   /* transcription thread */
@@ -564,11 +786,10 @@ static vstate G = { .cbref = LUA_NOREF };
 
 static void chunk_lock(vchunk *c)   { uv_mutex_lock(&((vstate *)c->ud)->cap_mtx); }
 static void chunk_unlock(vchunk *c) { uv_mutex_unlock(&((vstate *)c->ud)->cap_mtx); }
-static char *chunk_recognize(vchunk *c, const float *pcm, size_t n) {
+static int chunk_recognize(vchunk *c, const float *pcm, size_t n, vseg *segs, int max) {
   vstate *g = (vstate *)c->ud;
-  char *text = NULL;
-  if (whisper_run(g->ctx, pcm, n, g->lang, &text) != NULL) { free(text); return NULL; }
-  return text;
+  const char *err = NULL;
+  return whisper_segments(g->ctx, pcm, n, g->lang, segs, max, &err);
 }
 
 /* miniaudio capture callback -- its own high-priority thread. Append the f32
@@ -642,10 +863,10 @@ static void voice_async_cb(uv_async_t *a) {
   deliver(g, "final", f);
 }
 
-/* The transcription thread: snapshot the pending audio and re-run whisper
- * every ~0.5 s of new audio, posting committed text + the growing partial;
- * commit a prefix whenever the pending audio passes chunk.commit_at; on stop,
- * one final pass over what is left. */
+/* The transcription thread: snapshot the pending audio and run whisper over
+ * it every ~0.5 s of new audio, committing settled segments and posting the
+ * committed text + the open tail; pause-commit a prefix whenever the pending
+ * audio passes chunk.commit_at; on stop, one final pass over what is left. */
 static void transcribe_thread(void *arg) {
   vstate *g = (vstate *)arg;
   vchunk *c = &g->chunk;
@@ -683,7 +904,7 @@ static void transcribe_thread(void *arg) {
       if (rms > g->vad_threshold) { seen_speech = 1; last_speech_n = n; }
       vad_pos = n;
       if (seen_speech && (long)(n - last_speech_n) >= g->silence_samples) {
-        char *text = n > 0 ? c->recognize(c, snap, n) : NULL;
+        char *text = n > 0 ? vchunk_text(c, n) : NULL;
         char *all = vchunk_join(c->committed, text);
         free(text);
         if (all && *all) {
@@ -701,10 +922,12 @@ static void transcribe_thread(void *arg) {
     }
 
     if (n >= minn && n >= last_n + step) {
-      char *text = c->recognize(c, snap, n);
-      if (text) emit_partial(g, vchunk_join(c->committed, text));
-      free(text);
-      last_n = n;
+      size_t cut = 0;
+      char *text = vchunk_pass(c, n, &cut);
+      if (text) emit_partial(g, text);
+      vad_pos       = vad_pos > cut ? vad_pos - cut : 0;
+      last_speech_n = last_speech_n > cut ? last_speech_n - cut : 0;
+      last_n        = n - cut;
     }
     uv_sleep(80);
   }
@@ -712,13 +935,35 @@ static void transcribe_thread(void *arg) {
   /* Final pass for the explicit-stop path (VAD already delivered its own). */
   if (!vad_done) {
     size_t n = vchunk_snapshot(c, NULL);
-    char *text = n > 0 ? c->recognize(c, snap, n) : NULL;
+    char *text = n > 0 ? vchunk_text(c, n) : NULL;
     g->final_text = vchunk_join(c->committed, text);   /* handed to l_stop */
     free(text);
   }
 }
 
 void boggart_voice_shutdown(void);
+
+/* The audio context devices are listed and opened through. */
+static const char *voice_context(void) {
+  if (G.mactx_up) return NULL;
+  if (ma_context_init(NULL, 0, NULL, &G.mactx) != MA_SUCCESS) return "voice: no audio backend available";
+  G.mactx_up = 1;
+  return NULL;
+}
+
+/* The capture devices; NULL with *err when they cannot be listed. The array
+ * belongs to the context and stays valid until the next enumeration. */
+static ma_device_info *voice_inputs(ma_uint32 *count, const char **err) {
+  *count = 0;
+  *err = voice_context();
+  if (*err) return NULL;
+  ma_device_info *caps = NULL;
+  if (ma_context_get_devices(&G.mactx, NULL, NULL, &caps, count) != MA_SUCCESS) {
+    *err = "voice: could not list input devices";
+    return NULL;
+  }
+  return caps;
+}
 
 /* Load (or reuse a warm) whisper context for `model`. Returns NULL on success
  * with G.ctx valid, else an error string. */
@@ -788,6 +1033,9 @@ static int l_transcribe_wav(lua_State *L) {
  *                                       audio lost; not transcript text)
  *   model    = path to a ggml model  (default voice.model_path())
  *   language = ISO code like "en"    (default "en"; "" or "auto" for detect)
+ *   device   = input device: exact name, 1-based index into voice.devices(),
+ *              or a unique part of a name (default $BOGGART_VOICE_DEVICE,
+ *              else the system default). No match is nil, err.
  * Partials arrive on the main thread as the user speaks; voice.stop returns the
  * finished text. The input box stays editable throughout. */
 static int l_start(lua_State *L) {
@@ -795,6 +1043,34 @@ static int l_start(lua_State *L) {
   if (G.running) { lua_pushnil(L); lua_pushstring(L, "already listening"); return 2; }
 
   int has_opts = lua_istable(L, 1);
+
+  /* input device: opts.device, else $BOGGART_VOICE_DEVICE, else the system
+   * default. Resolved before anything is loaded, so a wrong name fails fast
+   * and says so instead of quietly recording from the default mic. */
+  char want[256] = "";
+  if (has_opts) {
+    lua_getfield(L, 1, "device");
+    if (lua_isstring(L, -1)) snprintf(want, sizeof want, "%s", lua_tostring(L, -1));
+    lua_pop(L, 1);
+  }
+  if (!want[0]) {
+    const char *env = getenv("BOGGART_VOICE_DEVICE");
+    if (env && *env) snprintf(want, sizeof want, "%s", env);
+  }
+  int use_dev = 0;
+  if (want[0]) {
+    ma_uint32 count = 0;
+    const char *derr = NULL;
+    ma_device_info *caps = voice_inputs(&count, &derr);
+    if (!caps && derr) { lua_pushnil(L); lua_pushstring(L, derr); return 2; }
+    if (count > 256) count = 256;
+    const char *names[256];
+    for (ma_uint32 i = 0; i < count; i++) names[i] = caps[i].name;
+    int at = voice_pick_device(names, (int)count, want);
+    if (at < 0) return push_device_error(L, at, want);
+    G.dev_id = caps[at].id;
+    use_dev = 1;
+  }
   char modelbuf[1024];
   const char *model = NULL;
   if (has_opts) {
@@ -893,6 +1169,7 @@ static int l_start(lua_State *L) {
   }
   G.chunk.cap       = VOICE_MAX_SAMPLES;
   G.chunk.commit_at = (size_t)VOICE_SAMPLE_RATE * VOICE_COMMIT_SECONDS;
+  G.chunk.settle    = (size_t)VOICE_SETTLE_MS * (VOICE_SAMPLE_RATE / 1000);
   G.chunk.lock      = chunk_lock;
   G.chunk.unlock    = chunk_unlock;
   G.chunk.recognize = chunk_recognize;
@@ -912,7 +1189,8 @@ static int l_start(lua_State *L) {
   cfg.sampleRate       = VOICE_SAMPLE_RATE;
   cfg.dataCallback     = capture_cb;
   cfg.pUserData        = &G;
-  if (ma_device_init(NULL, &cfg, &G.device) != MA_SUCCESS) {
+  if (use_dev) cfg.capture.pDeviceID = &G.dev_id;
+  if (ma_device_init(use_dev ? &G.mactx : NULL, &cfg, &G.device) != MA_SUCCESS) {
     if (G.cbref != LUA_NOREF) { luaL_unref(L, LUA_REGISTRYINDEX, G.cbref); G.cbref = LUA_NOREF; }
     lua_pushnil(L); lua_pushstring(L, "no microphone available (or permission denied)"); return 2;
   }
@@ -983,6 +1261,29 @@ static int l_stop(lua_State *L) {
 #endif
 }
 
+/* voice.devices() -> { {name=, default=bool}, ... } | nil, err
+ * The capture devices, in the order voice.start{device=<index>} counts them. */
+static int l_devices(lua_State *L) {
+#ifdef BOGGART_VOICE
+  ma_uint32 count = 0;
+  const char *err = NULL;
+  ma_device_info *caps = voice_inputs(&count, &err);
+  if (!caps && err) { lua_pushnil(L); lua_pushstring(L, err); return 2; }
+  lua_createtable(L, (int)count, 0);
+  for (ma_uint32 i = 0; i < count; i++) {
+    lua_createtable(L, 0, 2);
+    lua_pushstring(L, caps[i].name);           lua_setfield(L, -2, "name");
+    lua_pushboolean(L, caps[i].isDefault != 0); lua_setfield(L, -2, "default");
+    lua_rawseti(L, -2, (lua_Integer)i + 1);
+  }
+  return 1;
+#else
+  lua_pushnil(L);
+  lua_pushstring(L, "voice support not built (configure with -DBOGGART_VOICE=ON)");
+  return 2;
+#endif
+}
+
 /* voice.listening() -> bool */
 static int l_listening(lua_State *L) {
 #ifdef BOGGART_VOICE
@@ -1001,7 +1302,9 @@ static const luaL_Reg voice_lib[] = {
   {"start",          l_start},
   {"stop",           l_stop},
   {"listening",      l_listening},
+  {"devices",        l_devices},
   {"_chunk_selftest", l_chunk_selftest},
+  {"_pick_device",   l_pick_device},
   {NULL, NULL},
 };
 
@@ -1020,6 +1323,7 @@ void boggart_voice_shutdown(void) {
     if (G.device_up) { ma_device_uninit(&G.device); G.device_up = 0; }
   }
   if (G.ctx) { whisper_free(G.ctx); G.ctx = NULL; }
+  if (G.mactx_up) { ma_context_uninit(&G.mactx); G.mactx_up = 0; }
   vchunk_reset(&G.chunk);
   free(G.chunk.buf);       G.chunk.buf = NULL;
   free(G.chunk.snap);      G.chunk.snap = NULL;

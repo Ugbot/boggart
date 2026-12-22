@@ -33,26 +33,81 @@ check(type(voice.listening) == "function", "voice.listening is a function")
 check(voice.listening() == false, "voice.listening() is false before any start")
 check(voice.stop() == nil, "voice.stop() returns nil when not listening")
 
--- ---- long dictation is chunked, not cut off (BVOICE-5) -----------------------
+-- ---- long dictation is chunked, not cut off (BVOICE-5, BVOICE-14) ----------
 -- voice._chunk_selftest runs the capture buffer and commit logic the live
 -- path uses, with synthetic speech (0.9 s bursts, 0.3 s gaps) and a fake
--- recogniser, so it needs no model, mic or BOGGART_VOICE.
+-- recogniser that names each burst by its number, so it needs no model, mic
+-- or BOGGART_VOICE.
+local function burst_list(n)
+  local t = {}
+  for i = 0, n - 1 do t[#t + 1] = tostring(i) end
+  return table.concat(t, " ")
+end
 check(type(voice._chunk_selftest) == "function", "voice._chunk_selftest is a function")
 if type(voice._chunk_selftest) == "function" then
-  -- five minutes of speech: nothing dropped, every sample recognised once
-  local r = voice._chunk_selftest{ seconds = 300 }
-  check(r.dropped == 0, "300 s of speech: nothing dropped (" .. tostring(r.dropped) .. ")")
-  check(r.recognized == r.fed, string.format("every sample recognised exactly once (%d of %d)",
-    r.recognized, r.fed))
-  check(r.commits >= 10, "the utterance was committed in chunks (" .. tostring(r.commits) .. ")")
+  -- three minutes of speech: every burst transcribed exactly once, in order
+  local r = voice._chunk_selftest{ seconds = 180 }
+  check(r.dropped == 0, "180 s of speech: nothing dropped (" .. tostring(r.dropped) .. ")")
+  check(r.text == burst_list(150), "every burst transcribed once, in order: " .. r.text:sub(1, 80))
   check(r.loud_cuts == 0, "every cut landed in a pause (" .. tostring(r.loud_cuts) .. " in speech)")
-  local words = 0
-  for _ in r.text:gmatch("%S+") do words = words + 1 end
-  check(words == r.commits + 1, "the committed chunks and the final tail are all in the text")
+  -- settled segments are committed, so a pass decodes only the open tail: it
+  -- stays a few seconds long however long dictation runs
+  check(type(r.max_pass) == "number" and r.max_pass <= 6 * 16000,
+    "a partial pass covers at most ~6 s of audio (" .. tostring(r.max_pass) .. " samples)")
+  check(r.commits >= 60, "settled segments are committed as they finish (" .. tostring(r.commits) .. ")")
+  local short = voice._chunk_selftest{ seconds = 20 }
+  check(r.max_pass == short.max_pass,
+    string.format("per-pass length is flat: %d at 3 min, %d at 20 s", r.max_pass or -1, short.max_pass or -1))
+
+  -- with segment commits off, pause commits still bound the buffer
+  local p = voice._chunk_selftest{ seconds = 300, settle_ms = 0 }
+  check(p.dropped == 0, "pause commits only: nothing dropped")
+  check(p.text == burst_list(250), "pause commits only: every burst once, in order")
+  check(p.commits >= 10, "pause commits only: committed in chunks (" .. tostring(p.commits) .. ")")
+  check(p.loud_cuts == 0, "pause commits only: every cut in a pause")
+  check(p.max_pass > 20 * 16000 and p.max_pass <= 26 * 16000,
+    "pause commits only: a pass grows to one whisper window (" .. tostring(p.max_pass) .. ")")
+
   -- without chunking the buffer still stops at its cap, and the loss is counted
   local off = voice._chunk_selftest{ seconds = 150, commit_s = 0 }
   check(off.dropped == off.fed - 120 * 16000,
     "unchunked: audio past the 120 s buffer is counted as dropped (" .. tostring(off.dropped) .. ")")
+end
+
+-- ---- choosing a capture device (BVOICE-4) -----------------------------------
+-- voice.devices() lists inputs; voice.start{device=...} and
+-- $BOGGART_VOICE_DEVICE pick one by exact name, 1-based index, or a part of a
+-- name only one device has. The matcher is shared and testable in any build.
+check(type(voice.devices) == "function", "voice.devices is a function")
+check(type(voice._pick_device) == "function", "voice._pick_device is a function")
+if type(voice._pick_device) == "function" then
+  local names = { "MacBook Pro Microphone", "BlackHole 2ch", "BlackHole 16ch", "USB Mic" }
+  check(voice._pick_device(names, "USB Mic") == 4, "exact name")
+  check(voice._pick_device(names, "2") == 2, "1-based index")
+  check(voice._pick_device(names, "macbook") == 1, "unique part of a name, any case")
+  check(voice._pick_device(names, "BlackHole 16ch") == 3, "exact name beats a shared prefix")
+  local i, e = voice._pick_device(names, "blackhole")
+  check(i == nil and tostring(e):find("more than one", 1, true), "an ambiguous part is an error: " .. tostring(e))
+  i, e = voice._pick_device(names, "Nope")
+  check(i == nil and tostring(e):find("no input device", 1, true), "an unknown name is an error: " .. tostring(e))
+  i, e = voice._pick_device(names, "9")
+  check(i == nil and type(e) == "string", "an index past the end is an error")
+end
+if type(voice.devices) == "function" then
+  local list, err = voice.devices()
+  if voice.built() then
+    -- a machine with no audio hardware lists nothing, but it is still a list
+    check(type(list) == "table" or type(err) == "string", "voice.devices() lists inputs or says why not")
+    for _, d in ipairs(list or {}) do
+      check(type(d.name) == "string" and type(d.default) == "boolean", "a device has a name and a default flag")
+    end
+    -- an unknown device is refused before the model or mic are touched
+    local ok, serr = voice.start{ device = "no such input device \u{2603}" }
+    check(ok == nil and type(serr) == "string", "start with an unknown device is nil,err: " .. tostring(serr))
+    check(not voice.listening(), "an unknown device does not leave the mic open")
+  else
+    check(list == nil and type(err) == "string", "voice.devices() is nil,err when not built")
+  end
 end
 
 -- ---- well-formed results, in any build -------------------------------------
