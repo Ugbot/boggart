@@ -26,6 +26,32 @@ provider tables; each value retains the context runtime's provenance/cache
 contract. Preview never invokes these providers. Reconnecting a binding keeps
 its persisted original restriction floor. Changing workflow, project, schedule,
 timezone, hook, overlap or missed-run policy requires a new identity.
+A schedule is exactly one of:
+
+- `{every = seconds}`: a fixed interval that keeps its original phase.
+- `{at = 'HH:MM'}`: daily at a civil time; add `weekdays = {'mon', 'fri'}` to
+  fire only on those days.
+- `{cron = 'm h dom mon dow'}`: five-field cron with lists, ranges, `*/step`,
+  month and weekday names (`0` or `7` is Sunday) and the `@hourly`, `@daily`,
+  `@weekly`, `@monthly` and `@yearly` macros. When both day-of-month and
+  day-of-week are restricted, either matches, as in cron.
+- `{rrule = 'FREQ=...;...'}`: the RFC 5545 subset that needs no `DTSTART`.
+  `FREQ` is `HOURLY`, `DAILY`, `WEEKLY`, `MONTHLY` or `YEARLY`; `BYMONTH`,
+  `BYMONTHDAY` (negative counts from the month's end), `BYDAY` (with ordinals
+  such as `1MO` or `-1FR` under `MONTHLY`/`YEARLY`), `BYHOUR` and `BYMINUTE`
+  (default 0) select times. Fields `DTSTART` would otherwise supply are
+  required: `BYHOUR` (except `HOURLY`, which needs `BYMINUTE`), `BYDAY` for
+  `WEEKLY`, a day for `MONTHLY`, and `BYMONTH` plus a day for `YEARLY`.
+  `COUNT`, `UNTIL`, `INTERVAL` other than 1, `BYSETPOS`, `BYWEEKNO`,
+  `BYYEARDAY` and seconds are refused as `schedule_rrule_unsupported`, never
+  silently ignored.
+
+Calendar schedules (`at`, `cron`, `rrule`) need an explicit `timezone` and are
+matched in its civil time with the same gap and fold rules as `at`. Binding
+computes the first fire time, so a malformed rule (`schedule_cron_invalid`,
+`schedule_rrule_invalid`, `schedule_weekdays_invalid`) or one that never fires
+within nine years, such as 30 February (`schedule_next_unavailable`), is refused
+before anything is stored.
 
 The coordinator returned by `configure_workflows` supports `bind`, `run`,
 `enqueue`, `execute`, `claim`, `tick`, `status`, `preview`, `pause`, `cancel` and

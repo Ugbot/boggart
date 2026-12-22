@@ -15,7 +15,7 @@ local function size(h,w)return h.time*(w+1)+h.types*6+h.chars+h.leap*(w+4)+h.std
 function M.load(name)
  if cache[name]then return cache[name]end
  assert(type(name)=='string' and (name=='UTC' or name:match('^[%w_+-]+/[%w_+/-]+$')) and not name:find('..',1,true),'timezone_unsupported')
- if name=='UTC'then cache[name]={offset=function()return 0 end};return cache[name]end
+ if name=='UTC'then cache[name]={offset=function()return 0 end,offsets={0},fold_window=0};return cache[name]end
  local f=assert(io.open(root..'/'..name,'rb'),'timezone_unavailable')
  local s=f:read('*a');f:close()
  local h,v=header(s,1);local p,w=45,4
@@ -44,7 +44,11 @@ function M.load(name)
   return offsets[n==0 and 1 or indexes[n]]
  end
  local min,max=offsets[1],offsets[1];for _,value in ipairs(offsets) do min=math.min(min,value);max=math.max(max,value) end
- cache[name]={offset=offset,fold_window=max-min};return cache[name]
+ -- Distinct offsets let calendar schedules map a civil minute back to UTC.
+ local distinct,seen={},{}
+ for _,value in ipairs(offsets) do if not seen[value] then seen[value]=true;distinct[#distinct+1]=value end end
+ if fixed and not seen[fixed] then distinct[#distinct+1]=fixed end
+ cache[name]={offset=offset,fold_window=max-min,offsets=distinct};return cache[name]
 end
 -- First physical occurrence of a civil minute wins during folds; gaps skip.
 function M.next(at,zone,after)

@@ -25,8 +25,9 @@ CREATE TABLE IF NOT EXISTS workflow_occurrences(trigger_id TEXT NOT NULL,occurre
  local function next_time(c,now)
   if not c.schedule then return nil end
   if c.schedule.every then return now+c.schedule.every end
-  return require('trigger_timezone').next(c.schedule.at,c.timezone,now)
+  return require('trigger_schedule').next(c.schedule,c.timezone,now)
  end
+ local function clock()return opts.now and opts.now() or os.time()end
  local r={}
  function r:bind(o)
   return protect(function()
@@ -39,9 +40,13 @@ CREATE TABLE IF NOT EXISTS workflow_occurrences(trigger_id TEXT NOT NULL,occurre
    local overlap=o.overlap or 1;assert(overlap==1,'trigger_overlap_unsupported')
    local misfire=o.misfire or 'skip';assert(misfire=='skip' or misfire=='once','trigger_misfire_invalid')
    if o.schedule then
-    assert(type(o.schedule)=='table' and (o.schedule.every==nil)~=(o.schedule.at==nil),'trigger_schedule_invalid')
-    if o.schedule.every then assert(type(o.schedule.every)=='number' and o.schedule.every>=1 and o.schedule.every%1==0,'trigger_interval_invalid')
-    else require('trigger_timezone').next(o.schedule.at,assert(o.timezone,'timezone_required'),opts.now and opts.now() or os.time())end
+    local s=o.schedule;assert(type(s)=='table','trigger_schedule_invalid')
+    for k in pairs(s)do assert(({every=true,at=true,cron=true,rrule=true,weekdays=true})[k],'trigger_schedule_invalid:'..tostring(k))end
+    local kinds=0;for _,k in ipairs({'every','at','cron','rrule'})do if s[k]~=nil then kinds=kinds+1 end end
+    assert(kinds==1 and (s.weekdays==nil or s.at~=nil),'trigger_schedule_invalid')
+    if s.every then assert(type(s.every)=='number' and s.every>=1 and s.every%1==0,'trigger_interval_invalid')
+    -- Computing the first fire time refuses malformed and unsatisfiable rules now.
+    else require('trigger_schedule').next(s,assert(o.timezone,'timezone_required'),clock())end
    end
    local authority=o.authority();assert(authority,'trigger_authority_unavailable')
    if o.policy_scope then authority=invoke.context({policy_scopes={o.policy_scope}},authority)end
@@ -57,7 +62,7 @@ CREATE TABLE IF NOT EXISTS workflow_occurrences(trigger_id TEXT NOT NULL,occurre
      assert(json.encode(prior.schedule)==json.encode(c.schedule),'trigger_identity_conflict:schedule')
      return old
     end
-    local now=opts.now and opts.now() or os.time()
+    local now=clock()
     sql('INSERT INTO workflow_triggers(id,body,enabled,next_at) VALUES(?,?,1,?)',{o.id,json.encode(c),next_time(c,now)})
     return get(o.id)
    end)
