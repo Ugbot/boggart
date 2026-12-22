@@ -477,12 +477,12 @@ function M.call(context, name, args, options)
     if binding.execution_receipts and (descriptor.requires_approval or descriptor.effect=="unknown") then
       asks[#asks+1]={mandatory=true,why="capability requires approval"}
     end
-    local approver
+    local approver,base_ask
     for _,s in ipairs(states) do
       -- States run root to leaf. A base context (an agent's own perm_base) is
       -- never routed to an interactive approver, so it drops any approver an
       -- enclosing invocation set; its own headless policy answers asks.
-      if s.base then approver=nil elseif s.approve then approver=s.approve end
+      if s.base then approver=nil;base_ask=true elseif s.approve then approver=s.approve;base_ask=false end
       if s.blocked then return nil,failure("permission_error","enclosing invocation failed") end
       if s.invalid then return nil, failure('permission_error',s.invalid) end
       if s.allow and not require('tools').allowed(s.allow,name) then
@@ -536,9 +536,20 @@ function M.call(context, name, args, options)
         approved=verdict==true;interactive_approved=approved
         if not approved and type(reason)=="string" then refusal=reason end
       else
-        approved=true
-        for _,ask in ipairs(asks) do
-          if ask.mandatory or perm.headless_decision(ask.name or name,ask.state)~='allow' then approved=false end
+        -- No explicit approver: a registered approval provider answers before
+        -- the headless policy does (perm.add_provider). An approval from one
+        -- counts as interactive, like a person's yes.
+        local ask_state,ask_name
+        for _,ask in ipairs(asks) do if ask.state then ask_state,ask_name=ask.state,ask.name;break end end
+        local verdict,reason=perm.ask_providers(ask_name or name,copy(args),asks[1].why,ask_state,{base=base_ask})
+        if verdict~=perm.NO_PROVIDER then
+          approved=verdict==true;interactive_approved=approved
+          if not approved and type(reason)=="string" then refusal=reason end
+        else
+          approved=true
+          for _,ask in ipairs(asks) do
+            if ask.mandatory or perm.headless_decision(ask.name or name,ask.state)~='allow' then approved=false end
+          end
         end
       end
       if not approved then return nil,failure('permission_error',refusal or 'approval required or rejected') end

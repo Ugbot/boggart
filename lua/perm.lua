@@ -1980,25 +1980,175 @@ needs, then end with a concrete, numbered plan of the changes you would make:
 the files, what changes in each, and how to verify it. Do not ask to start;
 the person accepts the plan, and then a new turn carries it out.]]
 
+-- An approved write runs only where the ask said it lands (BMUX-247): a
+-- target that changed while the ask waited refuses the call, naming the new
+-- place, and writes to neither. A refusal carries the decider's reason, so a
+-- "no, because..." reaches the model's tool result and not only the log.
+function M.landed(rec, st)
+  if rec.decision~="approve" then
+    local why=type(rec.reason)=="string" and rec.reason~="" and rec.reason or nil
+    if why and rec.decision=="expired" then why="the approval ask expired ("..why..")" end
+    return false,why
+  end
+  local moved=M.target_changed(rec,st)
+  if moved then
+    rec.target_moved=moved
+    local ev=events_mod()
+    if ev then pcall(ev.emit,"permission:target_changed",{request_id=rec.request_id,
+      tool=rec.name,was=rec.resolved,now=moved,thread_id=rec.thread_id}) end
+    return false,"the write's target changed while the ask waited: it was "..tostring(rec.resolved)
+      ..", it is now "..tostring(moved).."; nothing was written"
+  end
+  return true
+end
+
+-- ---------------------------------------------------------------------------
+-- Approval providers (perm.add_provider).
+--
+-- A turn with explicit hooks (the TUI bar, the REPL prompt, a serve job that
+-- parks in the inbox) answers its own asks. A turn without them -- a serve job
+-- that is not parked, -p, a sub-agent with no interactive approver -- used to
+-- fall straight to the headless policy, so an extension that wanted to answer
+-- asks (a chat bridge, a remote reviewer, a policy service) had to patch core.
+-- A provider is that answerer: it is consulted only where no explicit hook
+-- exists, so explicit hooks always win.
+--
+--   perm.add_provider(name, {
+--     applies  = function(rec) -> bool   -- optional; default: every ask
+--     on_ask   = function(rec) -> answer -- required
+--     on_done  = function(rec)           -- optional, after any decision
+--     on_deny  = function(rec)           -- optional, after a refusal
+--     priority = number                  -- higher first; default 0
+--     timeout  = seconds                 -- default BOGGART_APPROVAL_TIMEOUT
+--     base     = true                    -- also answer profile agents' asks
+--   })
+--
+-- on_ask may answer at once, by returning {decision=, reason=, actor=} (or a
+-- decision string), or later: the record is tracked like any parked ask, so
+-- perm.resolve(rec.request_id, ...) answers it, and the turn yields until it
+-- does or the timeout passes (decision "expired", a refusal). A decision is
+-- approve|allow|reject|deny. A provider that raises refuses the call (fails
+-- closed). The record names its provider (rec.provider) and actor.
+--
+-- Profile agents (perm_base) are hermetic by design: their own headless
+-- policy answers their asks. A provider reaches them only with base = true.
+M.providers = {}
+local provider_seq = 0
+-- A unique "no provider took this ask" answer, so the caller falls back to
+-- the headless policy exactly as before; nil and false already mean refuse.
+M.NO_PROVIDER = setmetatable({}, { __tostring = function() return "perm.NO_PROVIDER" end })
+
+function M.add_provider(name, spec)
+  if type(name) ~= "string" or name == "" then error("perm.add_provider: name required", 2) end
+  if type(spec) ~= "table" or type(spec.on_ask) ~= "function" then
+    error("perm.add_provider: spec.on_ask must be a function", 2)
+  end
+  for _, k in ipairs({ "applies", "on_done", "on_deny" }) do
+    if spec[k] ~= nil and type(spec[k]) ~= "function" then
+      error("perm.add_provider: spec." .. k .. " must be a function", 2)
+    end
+  end
+  provider_seq = provider_seq + 1
+  local p = {}
+  for k, v in pairs(spec) do p[k] = v end
+  p.name, p.seq = name, provider_seq
+  p.priority = tonumber(spec.priority) or 0
+  M.providers[name] = p
+  return name
+end
+function M.remove_provider(name)
+  local had = M.providers[name] ~= nil
+  M.providers[name] = nil
+  return had
+end
+-- Providers in the order they are asked: priority (highest first), then
+-- registration order, so the choice never depends on table iteration.
+function M.provider_list()
+  local out = {}
+  for _, p in pairs(M.providers) do out[#out + 1] = p end
+  table.sort(out, function(a, b)
+    if a.priority ~= b.priority then return a.priority > b.priority end
+    return a.seq < b.seq
+  end)
+  return out
+end
+
+local DEFAULT_APPROVAL_TIMEOUT = 900
+function M.approval_timeout()
+  local t = tonumber(os.getenv("BOGGART_APPROVAL_TIMEOUT") or "")
+  if t and t > 0 and t < math.huge then return t end
+  return DEFAULT_APPROVAL_TIMEOUT
+end
+
+local DECISIONS = { approve = "approve", allow = "approve", reject = "reject", deny = "reject",
+  expired = "expired" }
+local function apply_answer(rec, ans)
+  if rec.decision ~= nil then return end
+  if type(ans) == "string" then ans = { decision = ans } end
+  if type(ans) ~= "table" then return end
+  local d = DECISIONS[ans.decision]
+  if not d then
+    rec.decision, rec.reason = "reject", "approval provider gave no valid decision"
+    return
+  end
+  rec.decision = d
+  if type(ans.reason) == "string" then rec.reason = ans.reason end
+  if ans.actor ~= nil then rec.actor = tostring(ans.actor) end
+end
+
+-- ask_providers(name, input, why, st, opts) -> true | false, reason |
+-- M.NO_PROVIDER. opts.base: the ask comes from a profile agent.
+function M.ask_providers(name, input, why, st, opts)
+  if next(M.providers) == nil then return M.NO_PROVIDER end
+  opts = opts or {}
+  st = st or M.state()
+  local rec = M.request(name, input, st) or { tool = name, input = input }
+  rec.why, rec.base = why, opts.base == true or nil
+  local chosen
+  for _, p in ipairs(M.provider_list()) do
+    if not rec.base or p.base == true then
+      local ok, yes = true, true
+      if p.applies then ok, yes = pcall(p.applies, rec) end
+      if ok and yes then chosen = p; break end
+    end
+  end
+  if not chosen then return M.NO_PROVIDER end
+  rec.provider = chosen.name
+  if st ~= M.state() then rec.perm_state = st end
+  M.track(rec)
+  local deadline = M.clock() + (tonumber(chosen.timeout) or M.approval_timeout())
+  local ok, ans = pcall(chosen.on_ask, rec)
+  if not ok then
+    if rec.decision == nil then
+      rec.decision, rec.reason = "reject", "approval provider " .. chosen.name .. " failed: " .. tostring(ans)
+    end
+  else
+    apply_answer(rec, ans)
+  end
+  while rec.decision == nil do
+    if M.clock() >= deadline then
+      M.expire(rec, "timeout")
+    elseif not coroutine.isyieldable() then
+      -- nothing can resume a wait from the main thread: refuse rather than hang
+      M.expire(rec, "nobody can wait for the answer here")
+    else
+      coroutine.yield("approve")
+    end
+  end
+  M.settle(rec)
+  if chosen.on_done then pcall(chosen.on_done, rec) end
+  local approved, reason = M.landed(rec, st)
+  if not approved then
+    if chosen.on_deny then pcall(chosen.on_deny, rec) end
+    if not reason then reason = "refused by approval provider " .. chosen.name end
+  end
+  return approved, reason
+end
+
 function M.wrap_run(run, st, hooks)
   hooks=hooks or {}; st=st or M.state()
   local invoke=require("invoke")
-  -- An approved write runs only where the ask said it lands (BMUX-247): a
-  -- target that changed while the ask waited refuses the call, naming the
-  -- new place, and writes to neither.
-  local function landed(rec)
-    if rec.decision~="approve" then return false end
-    local moved=M.target_changed(rec,st)
-    if moved then
-      rec.target_moved=moved
-      local ev=events_mod()
-      if ev then pcall(ev.emit,"permission:target_changed",{request_id=rec.request_id,
-        tool=rec.name,was=rec.resolved,now=moved,thread_id=rec.thread_id}) end
-      return false,"the write's target changed while the ask waited: it was "..tostring(rec.resolved)
-        ..", it is now "..tostring(moved).."; nothing was written"
-    end
-    return true
-  end
+  local function landed(rec) return M.landed(rec,st) end
   local function approve(name,input,why)
     if not hooks.on_ask then return false end
     local rec=M.request(name,input,st) or {tool=name,input=input}

@@ -136,7 +136,16 @@ function M.agent_opts(rec)
       cur.agent_rules=rec.perms
       return cur
     end or nil
-    approve = bog.approve and function(name,input) return bog.approve(name,input,rec.id)==true end or nil
+    -- The approver's reason travels with a refusal so it reaches the tool
+    -- result; a {decision, reason} answer (an approval provider's shape) is
+    -- accepted as well as a bare boolean.
+    approve = bog.approve and function(name,input)
+      local v, why = bog.approve(name,input,rec.id)
+      if type(v) == "table" then
+        return v.decision == "approve" or v.decision == "allow", v.reason
+      end
+      return v == true, why
+    end or nil
   end
   local context=invoke.context({state=st, follow=follow, base=rec.perm_base ~= nil,
     allow=rec.allow and next(rec.allow) and rec.allow or nil,

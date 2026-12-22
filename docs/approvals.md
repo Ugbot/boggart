@@ -170,6 +170,14 @@ falls back to the default, and one above a week is clamped to a week, so every
 deadline can be computed and stored. Outside serve there is no inbox: `-p` and
 `--headless` refuse those calls and exit 3 with `refused` on stderr.
 
+An extension can answer these asks before the headless policy does by
+registering an approval provider (`perm.add_provider`, see
+[extending.md](extending.md), "Core hooks for extensions"). Its asks are
+tracked like any other, so they show in the pending list and
+`perm.resolve` answers them; the record names the provider
+(`rec.provider`) and whoever decided (`rec.actor`). An ask a provider leaves
+unanswered expires after `BOGGART_APPROVAL_TIMEOUT` seconds (default 900).
+
 ## Waitpoints: asks survive a restart
 
 Every serve ask is written to the store (`kv` key `approval:<id>`) before it

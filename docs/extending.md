@@ -276,6 +276,20 @@ Generic places an extension can attach without patching core files:
   `placement` property is in spawn's schema only while a placer is
   registered, so without one the schema (and the prompt cache) is unchanged.
   `swarm.remove_placer(name)` undoes it.
+- **Approval providers**: `perm.add_provider(name, {applies, on_ask, on_done,
+  on_deny, priority, timeout, base})` answers permission asks for a turn that
+  has no explicit approval hook (a serve job that is not parked, `-p`, an
+  agent with no interactive approver). Explicit hooks always win; with no
+  provider applying, the headless policy decides as before. Providers are
+  asked highest `priority` first, then in registration order, and the first
+  whose `applies(rec)` is true takes the ask. `on_ask(rec)` returns
+  `{decision, reason, actor}` (decision approve|allow|reject|deny) or answers
+  later through `perm.resolve(rec.request_id, ...)`: the ask is tracked and
+  listed like any parked ask. Unanswered after `timeout` seconds (default
+  `BOGGART_APPROVAL_TIMEOUT`, 900) it expires and is refused. A refusal's
+  reason reaches the tool result; a provider that raises refuses. Profile
+  agents (`perm_base`) are reached only by a provider with `base = true`.
+  `perm.remove_provider(name)` undoes it. See [approvals.md](approvals.md).
 - **Gated tools**: `perm.gate(tool[, {when = function(input, st)}])` makes a
   tool ask before it runs under smart mode (with `when`, only for the inputs
   it returns true for); `perm.ungate(tool)` puts back exactly what was there

@@ -40,6 +40,133 @@ local function drive(fn, on_yield, limit)
   return result, yields
 end
 
+-- 1 ---------------------------------------------------------------------------
+eq(next(perm.providers), nil, "no providers to start with")
+eq(perm.approval_timeout(), 900, "approvals wait 900 s by default")
+
+-- none registered: deny as before
+local f0 = ws .. "/none.txt"
+local out = drive(function() return hookless()("write", { path = f0, content = "x\n" }) end)
+ck(tostring(out):find("permission_error"), "with no provider a hookless gated write is refused: " .. tostring(out))
+ck(not exists(f0), "and nothing was written")
+
+-- a provider parks the write until perm.resolve approves it
+local asked
+perm.add_provider("parker", { on_ask = function(rec) asked = rec end })
+local f1 = ws .. "/parked.txt"
+local mid_exists, mid_listed
+out = drive(function() return hookless()("write", { path = f1, content = "parked\n" }) end,
+  function(n)
+    if n == 1 then
+      mid_exists = exists(f1)
+      for _, it in ipairs(perm.pending_list()) do
+        if asked and it.request_id == asked.request_id then mid_listed = true end
+      end
+      ck(perm.resolve(asked.request_id, "approve"), "perm.resolve answers the provider's ask")
+    end
+  end)
+ck(asked ~= nil, "the provider was asked")
+eq(asked and asked.provider, "parker", "the record names its provider")
+eq(mid_exists, false, "while parked, nothing is written")
+eq(mid_listed, true, "the parked ask is listed with the pending approvals")
+ck(not tostring(out):find("permission_error"), "approved, the write runs: " .. tostring(out))
+ck(exists(f1), "the file exists after approval")
+eq(#perm.pending_list(), 0, "the ask is settled")
+perm.remove_provider("parker")
+
+-- a provider that does not apply leaves the headless policy in charge
+local consulted = 0
+perm.add_provider("picky", { applies = function(rec) consulted = consulted + 1; return rec.name == "bash" end,
+  on_ask = function() return "approve" end })
+local f2 = ws .. "/picky.txt"
+out = drive(function() return hookless()("write", { path = f2, content = "x\n" }) end)
+eq(consulted, 1, "applies is asked")
+ck(tostring(out):find("permission_error") and not exists(f2), "no applicable provider: denied as before")
+perm.remove_provider("picky")
+
+-- a refusal's reason reaches the tool result
+perm.add_provider("nay", { on_ask = function() return { decision = "deny", reason = "x-not-today", actor = "bot" } end })
+local f3 = ws .. "/nay.txt"
+local denied_rec
+perm.providers.nay.on_deny = function(rec) denied_rec = rec end
+out = drive(function() return hookless()("write", { path = f3, content = "x\n" }) end)
+ck(tostring(out):find("permission_error"), "the provider's deny refuses the call")
+ck(tostring(out):find("x-not-today", 1, true), "the provider's reason reaches the tool result: " .. tostring(out))
+eq(denied_rec and denied_rec.actor, "bot", "on_deny sees the record with the actor")
+ck(not exists(f3), "nothing written on deny")
+
+-- explicit hooks win over any provider
+local nay_asked = false
+perm.providers.nay.on_ask = function() nay_asked = true; return "deny" end
+local f4 = ws .. "/hooked.txt"
+out = drive(function()
+  return perm.wrap_run(bog.tools.run, state(), { on_ask = function(rec) rec.decision = "approve" end })(
+    "write", { path = f4, content = "x\n" })
+end)
+eq(nay_asked, false, "an explicit on_ask hook is used, the provider is not asked")
+ck(exists(f4), "the hook's approval runs the write")
+-- an explicit hook's refusal reason reaches the result too
+local f4b = ws .. "/hooked-no.txt"
+out = drive(function()
+  return perm.wrap_run(bog.tools.run, state(), {
+    on_ask = function(rec) rec.decision, rec.reason = "reject", "hook-says-no" end })(
+    "write", { path = f4b, content = "x\n" })
+end)
+ck(tostring(out):find("hook-says-no", 1, true), "a hook's rejection reason reaches the tool result: " .. tostring(out))
+perm.remove_provider("nay")
+
+-- priority: the higher one answers
+perm.add_provider("low", { priority = 1, on_ask = function() return { decision = "deny", reason = "low-answered" } end })
+perm.add_provider("high", { priority = 5, on_ask = function() return { decision = "deny", reason = "high-answered" } end })
+out = drive(function() return hookless()("write", { path = ws .. "/prio.txt", content = "x\n" }) end)
+ck(tostring(out):find("high-answered", 1, true), "the higher-priority provider answers: " .. tostring(out))
+perm.remove_provider("low"); perm.remove_provider("high")
+
+-- a provider that never answers: the ask expires (0.2 s) and is refused
+perm.add_provider("silent", { timeout = 0.2, on_ask = function() end })
+local f5 = ws .. "/silent.txt"
+local t0 = perm.clock()
+out = drive(function() return hookless()("write", { path = f5, content = "x\n" }) end,
+  nil)
+local waited = perm.clock() - t0
+ck(tostring(out):find("expired", 1, true), "an unanswered ask expires: " .. tostring(out))
+ck(waited >= 0.2 and waited < 5, "after its timeout (" .. waited .. " s)")
+ck(not exists(f5), "nothing written on expiry")
+eq(#perm.pending_list(), 0, "the expired ask is settled")
+perm.remove_provider("silent")
+
+-- a provider that raises fails closed
+perm.add_provider("boom", { on_ask = function() error("provider broke") end })
+out = drive(function() return hookless()("write", { path = ws .. "/boom.txt", content = "x\n" }) end)
+ck(tostring(out):find("provider broke", 1, true) and not exists(ws .. "/boom.txt"), "a raising provider refuses: " .. tostring(out))
+perm.remove_provider("boom")
+
+-- BOGGART_APPROVAL_TIMEOUT sets the default
+do
+  local saved = os.getenv("BOGGART_APPROVAL_TIMEOUT")
+  if sys.setenv then
+    sys.setenv("BOGGART_APPROVAL_TIMEOUT", "42")
+    eq(perm.approval_timeout(), 42, "BOGGART_APPROVAL_TIMEOUT overrides the default")
+    sys.setenv("BOGGART_APPROVAL_TIMEOUT", saved or "")
+  end
+end
+
+-- a thread agent's approver keeps its refusal reason (no boolean coercion)
+do
+  local saved = bog.approve
+  bog.approve = function() return false, "agent-approver-reason" end
+  local thread = require("thread")
+  local opts = thread.agent_opts({ id = "a1", perms = nil })
+  out = drive(function()
+    return require("invoke").string(opts.invocation_context, "write", { path = ws .. "/agent.txt", content = "x\n" })
+  end)
+  bog.approve = saved
+  ck(tostring(out):find("permission_error"), "the agent approver refuses: " .. tostring(out))
+  do
+    ck(tostring(out):find("agent-approver-reason", 1, true), "an agent approver's reason reaches the result: " .. tostring(out))
+  end
+end
+
 -- 2 ---------------------------------------------------------------------------
 local smart = { mode = "smart", approve_all = false, tool_policy = {} }
 eq(perm.policy_for("read", smart), "allow", "read runs in smart mode")
