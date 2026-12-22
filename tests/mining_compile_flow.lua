@@ -193,7 +193,7 @@ local function source_refusal(source,code)
 end
 source_refusal(flow_source:gsub("local sent={}","local sent={}\n local helper=function(x) return x end"),'unsupported_closure')
 source_refusal(flow_source:gsub("local logged=ctx:call","ctx:observe('dataflow',nil,{site='loop'})\n  local logged=ctx:call"),'effectful_loop_unsupported')
-source_refusal(flow_source:gsub("for _,person in ipairs%(roster.result%) do","while true do local person=1 if person then break end"),'unsupported_syntax')
+source_refusal(flow_source:gsub("local sent={}","local sent={}\n goto skip\n ::skip::"),'unsupported_syntax')
 
 -- Replays a compiled candidate for each named roster shape and checks it makes
 -- exactly the observed calls; returns the snapshots for extra checks.
@@ -296,4 +296,58 @@ end
 check(borrowed_map,'the source map marks the unobserved site and the evidence it borrowed')
 local borrow_runs=replay('compiled-flow-borrow',bc,{two=two,one=one,none={{'flow.roster'},{'flow.log'}}})
 check(borrow_runs.none.result.alert=='logged:0','the unobserved arm runs on the input that takes it')
+
+-- BRAIN-53: a break after a call ends the loop mid-body. A roster paged until
+-- someone cannot be reached leaves a trace whose last iteration has a page but
+-- no log; only the derivation that takes the break explains it, and the
+-- candidate stops at the same person on fresh rosters.
+local break_source=[[return {run=function(ctx)
+ local roster=ctx:call('flow.roster',{team=ctx:resolve('team')})
+ local sent={}
+ for _,person in ipairs(roster.result) do
+  local paged=ctx:call('flow.page',{to=person})
+  if not paged.result then break end
+  local logged=ctx:call('flow.log',{entry=person})
+  sent[#sent+1]=logged.result
+ end
+ return {sent=sent}
+end}]]
+local bki=assert(ast.index(break_source,'1'))
+local all={{'flow.roster'},{'flow.page'},{'flow.log'},{'flow.page'},{'flow.log'}}
+local stopped={{'flow.roster'},{'flow.page'},{'flow.log'},{'flow.page'}}
+local first={{'flow.roster'},{'flow.page'}}
+local empty={{'flow.roster'}}
+local bkc,bkwhy=compile_traces(bki,{all,stopped,first,empty})
+check(bkc,'a loop with a break after a call compiles: '..tostring(bkwhy and bkwhy.code))
+check(bkc.manifest.control_flow=='source_derived','the break loop is matched by source derivation')
+check(bkc.source:find('then break end',1,true),'the break is lowered as written')
+check(bkc.source:find('compiled_loop_limit',1,true),'and the loop keeps its iteration limit')
+assert(cap.register({id='flow.page',version='1',effect='read',target='local'},function(args)made[#made+1]='flow.page';return args.to~='Bo' end))
+teams.all,teams.stopped,teams.first,teams.empty={'Ann','Cy'},{'Ann','Bo','Cy'},{'Bo','Ann'},{}
+local break_runs=replay('compiled-flow-break',bkc,{all=all,stopped=stopped,first=first,empty=empty})
+check(#break_runs.stopped.result.sent==1 and break_runs.stopped.result.sent[1]=='logged:Ann','the break stops before logging the unreachable person and never pages the rest')
+check(#break_runs.all.result.sent==2,'a roster everyone answers runs every iteration')
+-- Without the break no derivation ends an iteration after the page alone.
+local nobreak=assert(ast.index(break_source:gsub('if not paged.result then break end',''),'1'))
+refused(nil,select(2,compile_traces(nobreak,{all,stopped})),'source_correspondence_required')
+-- A break inside a repeat ends it after the mandatory first iteration too.
+local repeat_break=[[return {run=function(ctx)
+ local roster=ctx:call('flow.roster',{team=ctx:resolve('team')})
+ local sent={}
+ repeat
+  local paged=ctx:call('flow.page',{to=roster.result[#sent+1]})
+  if not paged.result then break end
+  local logged=ctx:call('flow.log',{entry=roster.result[#sent+1]})
+  sent[#sent+1]=logged.result
+ until #sent>=#roster.result
+ return {sent=sent}
+end}]]
+local rbc,rbwhy=compile_traces(assert(ast.index(repeat_break,'1')),{all,stopped,first})
+check(rbc,'a repeat with a break compiles: '..tostring(rbwhy and rbwhy.code))
+replay('compiled-flow-repeat-break',rbc,{all=all,stopped=stopped,first=first})
+-- sent is only written past the break, so each page argument that reads it
+-- depends on the previous page's outcome as well as the log that filled it.
+local guarded=false
+for _,b in ipairs(rbc.manifest.bindings)do if b.consumer==2 and b.producer==2 and b.loop_carried then guarded=true end end
+check(guarded,'a write past a break depends on the predicate guarding the break')
 print('mining_compile_flow: '..count..' checks passed')

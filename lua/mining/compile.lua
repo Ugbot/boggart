@@ -53,7 +53,7 @@ local syntax={chunk=true,return_statement=true,expression_list=true,table_constr
  string=true,string_content=true,number=true,if_statement=true,elseif_statement=true,else_statement=true,
  binary_expression=true,unary_expression=true,dot_index_expression=true,bracket_index_expression=true,
  parenthesized_expression=true,for_statement=true,for_generic_clause=true,for_numeric_clause=true,empty_statement=true,
- while_statement=true,repeat_statement=true,['true']=true,['false']=true,['nil']=true}
+ while_statement=true,repeat_statement=true,break_statement=true,['true']=true,['false']=true,['nil']=true}
 local loop_kinds={for_statement=true,while_statement=true,repeat_statement=true}
 local function lower(alignment,options,ti,probe)
  local supplied=options.ast_indexes and options.ast_indexes[ti]
@@ -80,7 +80,7 @@ local function lower(alignment,options,ti,probe)
  local body=child(index,fn,'body')
  local parameters=options.parameters and options.parameters[ti] or {}
  local used,allowed,required,calls,call_by_node,checks,loops={},{},{},{},{},{},{}
- local required_seen={}
+ local required_seen,break_guards={},{}
  local function require_key(key,node,origin)
   if not identifier(key) then fail('invalid_parameter') end
   if not required_seen[key] then required_seen[key]=true;required[#required+1]={key=key,required=true,origin=origin,node=node,source_hash=index.source_hash} end
@@ -148,6 +148,18 @@ local function lower(alignment,options,ti,probe)
    -- emitted iteration limit stops a condition that never turns.
    if not child(index,n,'condition') or not child(index,n,'body') then fail('unsupported_loop') end
    loops[n.id]=#loops+1
+  end
+  if n.kind=='break_statement' then
+   -- A break makes every later write in its loop conditional on the branch
+   -- predicates guarding it, so those conditions feed the dependency analysis.
+   local up,guards=nodes[n.parent],{}
+   while up and up.id~=body.id and not loop_kinds[up.kind] do
+    if up.kind=='if_statement' or up.kind=='elseif_statement' then guards[#guards+1]=child(index,up,'condition') end
+    up=nodes[up.parent]
+   end
+   if not up or not loop_kinds[up.kind] then fail('unsupported_loop') end
+   local list=break_guards[up.id] or {};break_guards[up.id]=list
+   for _,g in ipairs(guards)do list[#list+1]=g end
   end
   if n.kind=='function_call' then
    local m=method(n);local args=named(index,child(index,n,'arguments'))
@@ -227,10 +239,20 @@ local function lower(alignment,options,ti,probe)
  -- there is no else), and zero or more loop iterations. Each observed trace must
  -- be exactly one derivation of it, which maps every invocation to the lexical
  -- call site that made it. Straight-line source derives only the identity map.
+ local function has_call(seq)
+  for _,item in ipairs(seq)do
+   if item.kind=='call' or item.kind=='loop' then return true end
+   if item.kind=='branch' then for _,arm in ipairs(item.arms)do if has_call(arm) then return true end end end
+  end
+  return false
+ end
  local function grammar(n)
   local seq={}
   if not n then return seq end
   if call_by_node[n.id] then return {{kind='call',call=call_by_node[n.id]}} end
+  -- A break ends the innermost loop's derivation where it stands; the matcher
+  -- resumes after that loop. Lua scoping guarantees it is inside one.
+  if n.kind=='break_statement' then return {{kind='break'}} end
   if n.kind=='if_statement' then
    local arms,has_else={grammar(child(index,n,'consequence'))},false
    for _,alt in ipairs(children(index,n,'alternative'))do
@@ -238,20 +260,15 @@ local function lower(alignment,options,ti,probe)
     else arms[#arms+1]=grammar(child(index,alt,'consequence')) end
    end
    if not has_else then arms[#arms+1]={} end
+   -- An arm holding only a break still shapes the trace, so it is kept.
    for _,arm in ipairs(arms)do if #arm>0 then return {{kind='branch',arms=arms}} end end
    return seq
   end
-  if n.kind=='for_statement' or n.kind=='while_statement' then
+  if loop_kinds[n.kind] then
+   -- A loop with no call in it is invisible, breaks included. A repeat body
+   -- always runs once, then zero or more times.
    local inner=grammar(child(index,n,'body'))
-   return #inner>0 and {{kind='loop',body=inner}} or seq
-  end
-  if n.kind=='repeat_statement' then
-   -- The body always runs once, then zero or more times.
-   local inner=grammar(child(index,n,'body'))
-   if #inner==0 then return seq end
-   for _,item in ipairs(inner)do seq[#seq+1]=item end
-   seq[#seq+1]={kind='loop',body=inner}
-   return seq
+   return has_call(inner) and {{kind='loop',body=inner,once=n.kind=='repeat_statement'}} or seq
   end
   for _,id in ipairs(n.children)do
    for _,item in ipairs(grammar(nodes[id]))do seq[#seq+1]=item end
@@ -266,25 +283,29 @@ local function lower(alignment,options,ti,probe)
  if #steps>128 then fail('resource_limit') end
  local acc,mapping,mapping_key,budget={},nil,nil,0
  local match
- match=function(seq,k,pos,cont)
+ -- exit is the continuation after the innermost enclosing loop, taken by break.
+ match=function(seq,k,pos,cont,exit)
   budget=budget+1;if budget>100000 then fail('resource_limit') end
   if k>#seq then return cont(pos) end
   local item=seq[k]
-  local function after(p)return match(seq,k+1,p,cont)end
+  local function after(p)return match(seq,k+1,p,cont,exit)end
   if item.kind=='call' then
    local step=steps[pos]
    if step and step.descriptor and step.descriptor.id==item.call.name then
     acc[pos]=item.call.occurrence;after(pos+1);acc[pos]=nil
    end
+  elseif item.kind=='break' then
+   exit(pos)
   elseif item.kind=='branch' then
-   for _,arm in ipairs(item.arms)do match(arm,1,pos,after) end
+   for _,arm in ipairs(item.arms)do match(arm,1,pos,after,exit) end
   else
-   -- An iteration that makes no call is invisible, so only progress recurses.
-   local function iterate(p)
-    after(p)
-    match(item.body,1,p,function(q)if q>p then iterate(q) end end)
+   -- An iteration that makes no call is invisible, so only progress recurses;
+   -- a repeat's first iteration is not optional, so it always continues.
+   local function iterate(p,first)
+    if not first then after(p) end
+    match(item.body,1,p,function(q)if first or q>p then iterate(q,false) end end,after)
    end
-   iterate(pos)
+   iterate(pos,item.once)
   end
  end
  match(top,1,1,function(pos)
@@ -348,6 +369,7 @@ local function lower(alignment,options,ti,probe)
     while ancestor and ancestor.id~=body.id do
      -- A write under a branch or a conditional loop depends on its predicate.
      if ancestor.kind=='if_statement' or ancestor.kind=='elseif_statement' or ancestor.kind=='while_statement' or ancestor.kind=='repeat_statement' then union(rhs,deps(child(index,ancestor,'condition'))) end
+     for _,guard in ipairs(break_guards[ancestor.id] or {})do union(rhs,deps(guard)) end
      ancestor=nodes[ancestor.parent]
     end
     for _,v in ipairs(named(index,child(index,n,nil,'variable_list')))do
