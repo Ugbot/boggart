@@ -1,0 +1,123 @@
+#!/usr/bin/env node
+// node_host.mjs -- a node host for the WASM step core (boggart-core.wasm,
+// docs/wasm-core.md). It runs one agent turn: it loads the module, calls
+// bog_init with the session and prompt, then loops bog_step, performing each
+// effect the core returns until the core reports done.
+//
+//   node tools/wasm/node_host.mjs --core build/boggart-core.wasm \
+//     --bucket <dir> --session <id> --prompt <text> --replies <file.json>
+//
+// The bucket is a directory standing in for object storage: key "a/b" is file
+// <dir>/a/b. It persists between runs, so a second run of the same session
+// resumes from the state the first one wrote.
+//
+// Model calls are answered from --replies, a JSON array of recorded Anthropic
+// Messages responses consumed in order. The core never sees a key or an
+// endpoint either way; a live host would do the HTTP here instead.
+//
+// Prints one JSON line: the core's final result plus what the host did.
+// Exits 0 when the turn finished without errors, 1 otherwise.
+import fs from 'node:fs';
+import path from 'node:path';
+import { WASI } from 'node:wasi';
+
+function parseArgs(argv) {
+  const out = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (!a.startsWith('--')) throw new Error(`unexpected argument: ${a}`);
+    const v = argv[i + 1];
+    if (v === undefined) throw new Error(`${a} needs a value`);
+    out[a.slice(2)] = v;
+    i++;
+  }
+  for (const k of ['core', 'bucket', 'session', 'prompt', 'replies']) {
+    if (!out[k]) throw new Error(`missing --${k}`);
+  }
+  return out;
+}
+
+// Keys come from the core, which is not trusted with the host's filesystem:
+// a key may only name a file inside the bucket directory.
+function bucketPath(root, key) {
+  if (typeof key !== 'string' || key === '' || key.includes('\0')) throw new Error(`bad key: ${key}`);
+  const p = path.resolve(root, key);
+  if (!p.startsWith(path.resolve(root) + path.sep)) throw new Error(`key escapes the bucket: ${key}`);
+  return p;
+}
+
+const args = parseArgs(process.argv.slice(2));
+const replies = JSON.parse(fs.readFileSync(args.replies, 'utf8'));
+if (!Array.isArray(replies)) throw new Error('--replies must hold a JSON array');
+fs.mkdirSync(args.bucket, { recursive: true });
+
+// No preopens: the module gets stdio and a clock from WASI and nothing else.
+const wasi = new WASI({ version: 'preview1', args: [], env: {}, returnOnExit: true });
+const mod = await WebAssembly.compile(fs.readFileSync(args.core));
+const inst = await WebAssembly.instantiate(mod, wasi.getImportObject());
+wasi.initialize(inst);
+const ex = inst.exports;
+
+function call(fn, obj) {
+  const bytes = new TextEncoder().encode(JSON.stringify(obj));
+  const p = ex.bog_alloc(bytes.length);
+  new Uint8Array(ex.memory.buffer, p, bytes.length).set(bytes);
+  const r = ex[fn](p, bytes.length);
+  ex.bog_free(p);
+  const n = ex.bog_result_len();
+  // Copy out before the next call: the core reuses the result buffer.
+  const text = new TextDecoder().decode(new Uint8Array(ex.memory.buffer, r, n).slice());
+  return JSON.parse(text);
+}
+
+const host = { effects: [], model_calls: 0, puts: [] };
+let replyIx = 0;
+
+function perform(eff) {
+  host.effects.push(eff.kind);
+  switch (eff.kind) {
+    case 'store.get': {
+      const p = bucketPath(args.bucket, eff.key);
+      return fs.existsSync(p) ? { ok: true, value: fs.readFileSync(p, 'utf8') } : { ok: true };
+    }
+    case 'store.put': {
+      const p = bucketPath(args.bucket, eff.key);
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      // Write then rename, so a host killed mid-write leaves the old state.
+      fs.writeFileSync(p + '.tmp', eff.body);
+      fs.renameSync(p + '.tmp', p);
+      host.puts.push(eff.key);
+      return { ok: true, value: true };
+    }
+    case 'model.call': {
+      host.model_calls++;
+      if (replyIx >= replies.length) return { ok: false, error: 'no recorded reply left' };
+      return { ok: true, value: replies[replyIx++] };
+    }
+    default:
+      return { ok: false, error: `host does not perform ${eff.kind}` };
+  }
+}
+
+const init = call('bog_init', { session: args.session, prompt: args.prompt });
+let res;
+if (!init.ok) {
+  res = { done: true, errors: [init.error] };
+} else {
+  let completions = [];
+  // A turn is a handful of steps; the bound turns a core that never finishes
+  // into a reported failure instead of a hung test.
+  for (let i = 0; i < 1000; i++) {
+    res = call('bog_step', completions);
+    if (res.done) break;
+    const pending = Array.isArray(res.pending) ? res.pending : [];
+    if (pending.length === 0) { res.errors = [...(res.errors || []), 'core blocked with nothing pending']; break; }
+    completions = pending.map((eff) => {
+      try { return { id: eff.id, ...perform(eff) }; }
+      catch (e) { return { id: eff.id, ok: false, error: String(e.message || e) }; }
+    });
+  }
+}
+const errors = Array.isArray(res.errors) ? res.errors : [];
+process.stdout.write(JSON.stringify({ ...res, errors, host }) + '\n');
+process.exit(res.done && errors.length === 0 ? 0 : 1);

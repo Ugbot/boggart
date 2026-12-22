@@ -140,6 +140,24 @@ jobs:
             libwayland-dev wayland-protocols libdecor-0-dev \
             libgl-dev libegl-dev
 
+      # The WASM step core (cmake/WasmCore.cmake, docs/wasm-core.md) needs a
+      # clang that targets wasm32-wasip1 and a WASI sysroot. wasi-sdk carries
+      # both; pinned and checksummed like the other fetched dependencies.
+      # BOGGART_WASM=ON turns a toolchain that stops working into a configure
+      # error here instead of a quietly skipped wasm_core suite. The other
+      # runners build without it and the suite skips (77).
+      - name: Install wasi-sdk (linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -eu
+          v=35
+          f=wasi-sdk-$v.0-x86_64-linux.tar.gz
+          curl -fsSL -o "$RUNNER_TEMP/$f" "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-$v/$f"
+          echo "92848e3c1e3ba924d88489232ab916af7e7ff143ae9dd5f0e437ee0ba4e88d72  $RUNNER_TEMP/$f" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP"
+          echo "WASI_SDK_PATH=$RUNNER_TEMP/wasi-sdk-$v.0-x86_64-linux" >> "$GITHUB_ENV"
+          echo "BOGGART_WASM=ON" >> "$GITHUB_ENV"
+
       # macOS and Windows need nothing: SDL's backends there are system
       # frameworks and Win32 APIs whose headers ship with the SDK.
 

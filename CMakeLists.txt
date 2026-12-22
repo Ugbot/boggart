@@ -219,6 +219,8 @@ FetchContent_MakeAvailable(curl)
 
 set(VENDOR ${CMAKE_CURRENT_SOURCE_DIR}/src/vendor)
 set(LUA_SRC ${VENDOR}/lua/src)
+# BBONE-192: the step core as a WASI module, when a wasm toolchain is present.
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/WasmCore.cmake)
 
 # Lua's platform define: dlopen/popen support.
 #
@@ -1999,6 +2001,8 @@ list(APPEND BOGGART_LUA_SUITES provider_claude_loader)
 list(APPEND BOGGART_LUA_SUITES extensions)
 # BTEST-31: the platform qualification record (scripts/qualify/)
 list(APPEND BOGGART_LUA_SUITES qualify)
+# BBONE-192: the step core natively, and built to WASM under the node host
+list(APPEND BOGGART_LUA_SUITES stepcore wasm_core)
 foreach(suite IN LISTS BOGGART_LUA_SUITES)
   set(_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/${suite})
   if(WIN32)
@@ -2954,6 +2958,10 @@ set_tests_properties(testrun_exec_slow PROPERTIES TIMEOUT 400)
 set_property(TEST testrun_adapter_ctest APPEND PROPERTY
   ENVIRONMENT "BOGGART_TEST_CTEST=${CMAKE_CTEST_COMMAND}" "BOGGART_TEST_CMAKE=${CMAKE_COMMAND}")
 set_tests_properties(testrun_adapter_ctest PROPERTIES TIMEOUT 300)
+# wasm_core exits 77 when there is no WASM core or no node (BBONE-192).
+find_program(BOGGART_TEST_NODE NAMES node nodejs)
+set_property(TEST wasm_core APPEND PROPERTY ENVIRONMENT
+  "BOGGART_WASM_CORE=${BOGGART_WASM_CORE}" "BOGGART_TEST_NODE=${BOGGART_TEST_NODE}")
 find_program(BOGGART_TEST_PYTHON3 NAMES python3)
 set(_pytest_path "")
 if(BOGGART_TEST_PYTHON3)
