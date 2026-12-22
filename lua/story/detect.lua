@@ -17,7 +17,8 @@
 --   hygiene            TBD / TODO / ??? left in canon text
 --   orphan-link        an event linked to a paragraph anchor that no chapter has any more
 --   chekhov            an item brought into one event and never used again while the story goes on
---   stalled-thread     an open thread no beat has advanced for STALL_SCENES scenes
+--   stalled-thread     an open thread no beat advances for STALL_SCENES scenes in a row (the middle counts more)
+--   arc-plateau        an open arc whose last beats change nothing (all plain "advances")
 --   cliche             a stock phrase in a paragraph (the book can exempt the key)
 --   repeated-phrase    the same four-word run in three or more paragraphs of the book
 --   exposition         a backstory dump: a long paragraph run on the past perfect, or "as you know"
@@ -262,24 +263,108 @@ M.DETECTORS["chekhov"] = function(book, out)
   end
 end
 
--- A thread the story has stopped following: open, and STALL_SCENES or more
--- planned scenes since the last beat that advanced it (or since it opened).
+-- The middle of the book (40-60% of the planned scenes, by position) sags
+-- most, so it is checked more heavily: there a quiet scene or a flat beat
+-- weighs MIDDLE_WEIGHT, and a thread stalls or an arc plateaus sooner.
+M.MIDDLE = { 0.4, 0.6 }
+M.MIDDLE_WEIGHT = 1.5
+
+-- -> function(pos) -> weight, is-middle, over the book's planned scenes
+function M.middle_weight(scenes)
+  local lo, hi
+  for _, sc in ipairs(scenes) do
+    local p = tonumber(sc.pos)
+    if p then lo = lo and math.min(lo, p) or p; hi = hi and math.max(hi, p) or p end
+  end
+  return function(pos)
+    pos = tonumber(pos)
+    if not pos or not lo or hi <= lo then return 1, false end
+    local f = (pos - lo) / (hi - lo)
+    if f >= M.MIDDLE[1] and f <= M.MIDDLE[2] then return M.MIDDLE_WEIGHT, true end
+    return 1, false
+  end
+end
+
+local function live_scenes(book)
+  return sm.q("SELECT id, pos FROM st_scene WHERE book = ? AND status != 'retconned' ORDER BY pos, id", { book })
+end
+
+-- A thread the story has stopped following: open, and quiet scenes worth
+-- STALL_SCENES or more in a row -- after its last beat (or since it opened),
+-- or in a gap between two of its beats, where the reader loses it for a
+-- stretch and finds it again. Two quiet scenes in the middle are enough.
 M.STALL_SCENES = 3
 M.DETECTORS["stalled-thread"] = function(book, out)
   local ok, st = pcall(require, "story.structure")
   if not ok then return end
-  local scenes = sm.q("SELECT id, pos FROM st_scene WHERE book = ? AND status != 'retconned' ORDER BY pos, id", { book })
+  local scenes = live_scenes(book)
   if #scenes == 0 then return end
+  local weigh = M.middle_weight(scenes)
   for _, th in ipairs(st.threads(book, "open")) do
     local bs = st.thread_beats(book, th.id)
-    local since = bs[#bs] and tonumber(bs[#bs].pos) or (tonumber(th.opened_pos) or 0)
-    local quiet = 0
-    for _, sc in ipairs(scenes) do if tonumber(sc.pos) > since then quiet = quiet + 1 end end
-    if quiet >= M.STALL_SCENES then
+    -- the stretches between moves: opened -> first beat -> ... -> last beat -> now
+    local marks = { { pos = tonumber(th.opened_pos) or 0 } }
+    for _, x in ipairs(bs) do marks[#marks + 1] = { pos = tonumber(x.pos), beat = x } end
+    local worst
+    for k = 1, #marks do
+      local from, to = marks[k].pos, marks[k + 1] and marks[k + 1].pos or math.huge
+      local g = { from = marks[k], to = marks[k + 1], quiet = 0, weight = 0, mid = 0 }
+      for _, sc in ipairs(scenes) do
+        local p = tonumber(sc.pos)
+        if p > from and p < to then
+          local w, m = weigh(p)
+          g.quiet, g.weight, g.mid = g.quiet + 1, g.weight + w, g.mid + (m and 1 or 0)
+        end
+      end
+      if g.weight >= M.STALL_SCENES and (not worst or g.weight > worst.weight) then worst = g end
+    end
+    if worst then
+      local mid = worst.mid > 0 and string.format(", %d of them in the middle of the book", worst.mid) or ""
+      local msg
+      if worst.to then
+        msg = string.format("%s \"%s\" goes quiet for %d scenes, from %s to %s at pos %s%s", th.id, th.title, worst.quiet,
+          worst.from.beat and (worst.from.beat.id .. " at pos " .. tostring(worst.from.pos)) or ("its opening at pos " .. tostring(worst.from.pos)),
+          worst.to.beat.id, tostring(worst.to.pos), mid)
+      else
+        msg = string.format("%s \"%s\" has not moved for %d scenes (%s)%s", th.id, th.title, worst.quiet,
+          worst.from.beat and ("last " .. worst.from.beat.id .. " at pos " .. tostring(worst.from.pos)) or "no beat since it opened", mid)
+      end
       find(out, { kind = "stalled-thread", key = "stalled-thread:" .. th.id, target = th.id, severity = "warning",
-        message = string.format("%s \"%s\" has not moved for %d scenes (%s)", th.id, th.title, quiet,
-          bs[#bs] and ("last " .. bs[#bs].id .. " at pos " .. tostring(bs[#bs].pos)) or "no beat since it opened"),
-        remedy = "plan a beat on it (beat add threads=" .. th.id .. ") or close it (thread close id=" .. th.id .. ")" })
+        message = msg,
+        remedy = "plan a beat on it in the quiet stretch (beat add threads=" .. th.id .. ") or close it (thread close id="
+          .. th.id .. ")" })
+    end
+  end
+end
+
+-- An arc that has stopped changing: an open thread of kind arc whose last
+-- beats, worth PLATEAU_BEATS or more, are all plain "advances" -- the
+-- character is on stage but nothing establishes, complicates, escalates,
+-- reveals, reverses or resolves. Flat beats in the middle weigh more.
+M.PLATEAU_BEATS = 3
+M.DETECTORS["arc-plateau"] = function(book, out)
+  local ok, st = pcall(require, "story.structure")
+  if not ok then return end
+  local weigh = M.middle_weight(live_scenes(book))
+  for _, th in ipairs(st.threads(book, "open")) do
+    if th.kind == "arc" then
+      local bs = st.thread_beats(book, th.id)
+      local flat, weight, mid, turn = {}, 0, 0, nil
+      for k = #bs, 1, -1 do
+        if bs[k].effect ~= "advances" then turn = bs[k]; break end
+        local w, m = weigh(bs[k].pos)
+        table.insert(flat, 1, bs[k].id)
+        weight, mid = weight + w, mid + (m and 1 or 0)
+      end
+      if weight >= M.PLATEAU_BEATS then
+        find(out, { kind = "arc-plateau", key = "arc-plateau:" .. th.id, target = th.id, severity = "warning",
+          message = string.format("%s \"%s\"%s has %d beats in a row that change nothing (%s, since %s)%s", th.id, th.title,
+            th.owner and (" (" .. th.owner .. ")") or "", #flat, table.concat(flat, ","),
+            turn and (turn.id .. " " .. turn.effect .. " it") or "it opened",
+            mid > 0 and string.format("; %d in the middle of the book", mid) or ""),
+          remedy = "give one of them a turn (a beat with threads=" .. th.id .. ":complicates, :escalates, :reveals or "
+            .. ":reverses), or close the arc if it is done (thread close id=" .. th.id .. ")" })
+      end
     end
   end
 end
@@ -424,7 +509,7 @@ M.DETECTORS["extraction"] = function(book, out, b)
 end
 
 M.ORDER = { "two-holders", "lose-unheld", "after-end", "two-places", "before-introduced", "knows-early",
-            "reader-early", "stale-knowledge", "unpaid-promise", "hygiene", "chekhov", "stalled-thread",
+            "reader-early", "stale-knowledge", "unpaid-promise", "hygiene", "chekhov", "stalled-thread", "arc-plateau",
             "orphan-link", "extraction", "cliche", "repeated-phrase", "exposition" }
 
 local function exempt(book)
@@ -500,7 +585,8 @@ M.ACTIONS = { detect = { run = detect_run, fix = detect_fix } }
 M.DEFAULT = { detect = "run" }
 M.DESCRIPTION = "detect run [kind=two-holders,...] (plot-hole detectors on the model: two holders, effect without "
   .. "cause, acting after death, two places at once, used before introduced, knowledge and reader leaks, stale "
-  .. "knowledge after a retcon, unpaid promises, TBDs, unused Chekhov items, stalled threads, orphaned links; on the "
+  .. "knowledge after a retcon, unpaid promises, TBDs, unused Chekhov items, stalled threads, arcs that "
+  .. "plateau (both checked harder in the middle 40-60% of the book), orphaned links; on the "
   .. "prose: clichés, the book's own repeated phrases, exposition dumps) | detect fix key= (queues the remedy as a proposal)."
 M.PROPS = {
   key = { type = "string", description = "detect fix: the finding key, e.g. two-holders:E3" },

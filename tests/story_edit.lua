@@ -238,6 +238,49 @@ has(stl, "has not moved for 3 scenes (no beat since it opened)", "and how long")
 A{ noun = "beat", action = "add", scene = sids[3], text = "A second letter arrives.", threads = "T1" }
 hasnt(A{ noun = "detect", action = "run", kind = "stalled-thread" }, "stalled-thread:T1", "a beat on the thread moves it again")
 
+-- ---- detectors: arcs that plateau, and the middle of the book checked harder --------------------------------
+-- scenes now run pos 2..4 (chapters 2-4); more chapters put the middle at 40-60% of the span
+for c = 5, 12 do
+  sids[c] = A{ noun = "scene", action = "add", chapter = c, title = "S" .. c, pov = "vera", t = 10 + c }:match("scene added: (S%d+)")
+end
+A{ noun = "thread", action = "close", id = "T1", pos = 12 }
+has(A{ noun = "thread", action = "add", title = "Vera learns to trust", kind = "arc", owner = "vera", pos = 2 }, "T2", "an arc")
+A{ noun = "beat", action = "add", scene = sids[2], text = "Vera trusts nobody.", threads = "T2:establishes" }
+A{ noun = "beat", action = "add", scene = sids[3], text = "Vera keeps to herself.", threads = "T2" }
+A{ noun = "beat", action = "add", scene = sids[4], text = "Vera keeps to herself again.", threads = "T2" }
+hasnt(A{ noun = "detect", action = "run", kind = "arc-plateau" }, "arc-plateau:T2",
+  "two flat beats at the start are not yet a plateau")
+A{ noun = "beat", action = "add", scene = sids[5], text = "Vera still keeps to herself.", threads = "T2" }
+local pl = A{ noun = "detect", action = "run", kind = "arc-plateau" }
+has(pl, "arc-plateau:T2", "an arc whose last three beats change nothing")
+has(pl, "(vera) has 3 beats in a row that change nothing", "naming whose arc and how long")
+has(pl, "since B", "and the beat that last turned it")
+has(pl, ":complicates", "the remedy is a turn on the arc")
+A{ noun = "beat", action = "add", scene = sids[6], text = "Vera lets Moth hold the key.", threads = "T2:reverses" }
+hasnt(A{ noun = "detect", action = "run", kind = "arc-plateau" }, "arc-plateau:T2", "a turn ends the plateau")
+-- in the middle (pos 6.4..9.6 of 2..12) two flat beats are enough
+A{ noun = "beat", action = "add", scene = sids[7], text = "Vera waits.", threads = "T2" }
+A{ noun = "beat", action = "add", scene = sids[8], text = "Vera waits again.", threads = "T2" }
+local pm = A{ noun = "detect", action = "run", kind = "arc-plateau" }
+has(pm, "arc-plateau:T2", "two flat beats in the middle of the book are a plateau")
+has(pm, "2 in the middle of the book", "and it says why it fired early")
+A{ noun = "beat", action = "add", scene = sids[9], text = "Vera tells Moth the truth.", threads = "T2:reveals" }
+-- a thread quiet for two scenes in a row is a stall only in the middle
+has(A{ noun = "thread", action = "add", title = "The second letter", kind = "mystery", pos = 9 }, "T3", "a thread late in the book")
+A{ noun = "beat", action = "add", scene = sids[9], text = "A letter comes.", threads = "T3" }
+A{ noun = "beat", action = "add", scene = sids[12], text = "Another letter comes.", threads = "T3" }
+hasnt(A{ noun = "detect", action = "run", kind = "stalled-thread" }, "stalled-thread:T3",
+  "two quiet scenes late in the book are not a stall")
+has(A{ noun = "thread", action = "add", title = "The dock strike", kind = "subplot", pos = 5 }, "T4", "a thread in the middle")
+A{ noun = "beat", action = "add", scene = sids[5], text = "The dockers grumble.", threads = "T4" }
+A{ noun = "beat", action = "add", scene = sids[6], text = "The dockers walk out.", threads = "T4" }
+A{ noun = "beat", action = "add", scene = sids[9], text = "The strike breaks.", threads = "T4" }
+A{ noun = "beat", action = "add", scene = sids[12], text = "The dockers remember.", threads = "T4" }
+local sg = A{ noun = "detect", action = "run", kind = "stalled-thread" }
+has(sg, "stalled-thread:T4", "two quiet scenes in the middle are a stall, even though the thread comes back")
+has(sg, "goes quiet for 2 scenes, from B", "naming the gap between its beats")
+has(sg, "2 of them in the middle of the book", "and why two were enough")
+
 -- ---- detectors: the prose (clichés, the book's repeated phrases, exposition) ------------------------------------
 put(B .. "/chapters/02.md", "# Two\n\n"
   .. "The dead of night came down over the dock. She counted the crates by the gate.\n\n"
