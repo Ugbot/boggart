@@ -147,8 +147,14 @@ or rejection. This does not mean the model turn or tool completed. Foreign
 programs initially expose native liveness/Stop with semantic activity unknown.
 A structured Claude Code row (`structured: true`) advertises `approve` while
 it has a live permission ask (its `request`), answered with `approve` here or
-from the approval inbox ([approvals.md](approvals.md)); a structured Codex row
-answers `approve` with 409 `unsupported by provider`.
+from the approval inbox ([approvals.md](approvals.md)). A structured Codex row
+on `codex exec --json` (the default) answers `approve` with 409 `unsupported by
+provider`. With `BOGGART_CODEX_PROTOCOL=app-server` set on the serve, a Codex
+row is one `codex app-server` process (JSON-RPC on stdio): the row's thread is
+its provider session (resumed with `thread/resume`), a prompt is `turn/start`,
+interrupt is `turn/interrupt` rather than a signal, and Codex's command and
+file-change approval requests become the row's `request`, answered like
+Claude's.
 
 ## Retry contract
 
@@ -198,7 +204,8 @@ generation. The recipe is one of:
   `--resume`, on its thread if the thread is still open.
 - a structured Claude or Codex agent (BMUX-182). The checkpoint keeps its
   provider session id, its mode and its directory. Claude starts again with
-  `--resume <session>`; Codex's next prompt is an `exec resume`. A structured
+  `--resume <session>`; Codex's next prompt is an `exec resume` (on app-server,
+the thread is resumed with `thread/resume` at once). A structured
   agent has this recipe from launch, so one that stops or ends can be resumed
   without a restart too.
 

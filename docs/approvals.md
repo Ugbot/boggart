@@ -51,8 +51,13 @@ a process with no serve loop take allow or deny.
   each tool call its permission mode does not already allow is listed here,
   oldest first, with the edit's hunk in `diff` for Edit/Write/MultiEdit, and
   allow/deny is written back to the agent as its `control_response`. A
-  structured Codex row has no approval channel (`codex exec`): it lists
-  nothing here and its sandbox is the only gate.
+  structured Codex row runs `codex exec --json` by default, which has no
+  approval channel: it lists nothing here and its sandbox is the only gate.
+  A serve started with `BOGGART_CODEX_PROTOCOL=app-server` drives Codex rows
+  over `codex app-server` instead (Codex marks it experimental): the thread
+  runs with `approvalPolicy: on-request`, each command or file-change
+  approval Codex asks for is listed here (a file change with its hunk in
+  `diff`), and allow/deny is answered as `accept`/`decline`.
 - `source: "waitpoint"`, `orphaned: true`: an ask a serve process parked and
   did not live to hear answered (BSWARM-43, below). An orphan with no
   `thread_id` (a plain serve job's ask) has nowhere to run any more, so its

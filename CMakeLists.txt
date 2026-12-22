@@ -2768,6 +2768,17 @@ if(NOT WIN32)
       $<TARGET_FILE:boggart> --eval tests/bmux_fleet_foreign_structured.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(bmux_fleet_foreign_structured PROPERTIES TIMEOUT 90)
+  # BMUX-334: a codex row over `codex app-server` (opt-in) answers Codex's
+  # approval requests from Fleet; stand-in CLI, the test's own HOME
+  add_test(NAME bmux_fleet_codex_appserver
+    COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/bmux_fleet_codex_appserver
+      BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/bmux_fleet_codex_appserver/.boggart
+      BOGGART_CODEX_PROTOCOL=app-server
+      BOGGART_CODEX_BIN=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/foreign/codex
+      FOREIGN_STUB_LOG=${CMAKE_CURRENT_BINARY_DIR}/testhome/bmux_fleet_codex_appserver.stub.jsonl
+      $<TARGET_FILE:boggart> --eval tests/bmux_fleet_codex_appserver.lua
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(bmux_fleet_codex_appserver PROPERTIES TIMEOUT 90)
   # BMUX-335: a server agent comes back after a restart with its id and resumes
   add_test(NAME bmux_fleet_resume
     COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/bmux_fleet_resume

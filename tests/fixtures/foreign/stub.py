@@ -89,6 +89,131 @@ def on_sigint(signum, frame):
 
 signal.signal(signal.SIGINT, on_sigint)
 
+if kind == "codex" and argv[:1] == ["app-server"]:
+    # codex app-server (BMUX-334): JSON-RPC lines on stdio, as codex-cli 0.174
+    # speaks them. Each client request is logged as {"rpc": method, "params"};
+    # an answer to one of its own approval requests as {"approval": result}.
+    #   ASKCMD <cmd>    ask item/commandExecution/requestApproval for <cmd>
+    #   ASKEDIT <name>  start a fileChange item editing <name>, then ask
+    #                   item/fileChange/requestApproval for it
+    #   SLOW            run until turn/interrupt (30 s at most)
+    # Each turn reports thread/tokenUsage/updated: 30 in, 9 out a turn on top
+    # of the thread's running total (a resumed thread starts at 100/50).
+    import select
+    pending = []
+    state = {"thread": None, "turns": 0, "next": 1000, "total_in": 0, "total_out": 0}
+
+    buf = [b""]
+
+    # raw reads, not sys.stdin: select cannot see lines already buffered there
+    def read_msg(timeout=None):
+        if pending:
+            return pending.pop(0)
+        while b"\n" not in buf[0]:
+            r, _, _ = select.select([0], [], [], timeout)
+            if not r:
+                return None
+            chunk = os.read(0, 65536)
+            if not chunk:
+                sys.exit(0)
+            buf[0] += chunk
+        line, buf[0] = buf[0].split(b"\n", 1)
+        try:
+            return json.loads(line)
+        except ValueError:
+            return {}
+
+    def server_request(method, params):
+        state["next"] += 1
+        rid = state["next"]
+        out({"id": rid, "method": method, "params": params})
+        while True:
+            m = read_msg()
+            if m is None:
+                continue
+            if m.get("id") == rid and "method" not in m:
+                logline({"tool": kind, "approval": m.get("result"), "error": m.get("error"), "method": method,
+                         "pid": os.getpid()})
+                out({"method": "serverRequest/resolved", "params": {"threadId": state["thread"], "requestId": rid}})
+                return m.get("result")
+            pending.append(m)
+
+    def run_turn(tid, turn_id, text):
+        out({"method": "turn/started", "params": {"threadId": tid, "turn": {"id": turn_id, "items": [], "status": "inProgress"}}})
+        words = text.split()
+        ms = int(time.time() * 1000)
+        status = "completed"
+        answer = "codex app-server stub heard: " + text
+        if "ASKCMD" in words:
+            cmd = " ".join(words[words.index("ASKCMD") + 1:])
+            res = server_request("item/commandExecution/requestApproval", {
+                "threadId": tid, "turnId": turn_id, "itemId": "cmd-1", "startedAtMs": ms,
+                "command": cmd, "cwd": os.getcwd(), "reason": "needs to run"})
+            answer = "codex app-server stub asked: %s" % (res or {}).get("decision")
+        if "ASKEDIT" in words:
+            name = words[words.index("ASKEDIT") + 1]
+            item = {"id": "fc-1", "type": "fileChange", "status": "inProgress", "changes": [
+                {"path": name, "kind": {"type": "update", "move_path": None},
+                 "diff": "--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n-two\n+TWO\n" % (name, name)}]}
+            out({"method": "item/started", "params": {"threadId": tid, "turnId": turn_id, "startedAtMs": ms, "item": item}})
+            res = server_request("item/fileChange/requestApproval", {
+                "threadId": tid, "turnId": turn_id, "itemId": "fc-1", "startedAtMs": ms})
+            answer = "codex app-server stub asked: %s" % (res or {}).get("decision")
+        if "SLOW" in words:
+            end = time.time() + 30
+            later = []
+            while time.time() < end:
+                m = read_msg(0.1)
+                if m and m.get("method") == "turn/interrupt":
+                    logline({"tool": kind, "rpc": "turn/interrupt", "params": m.get("params"), "pid": os.getpid()})
+                    out({"id": m.get("id"), "result": {}})
+                    status = "interrupted"
+                    break
+                if m:
+                    later.append(m)
+            pending.extend(later)
+        if status == "completed":
+            out({"method": "item/completed", "params": {"threadId": tid, "turnId": turn_id, "completedAtMs": ms,
+                                                       "item": {"id": "msg-%s" % turn_id, "type": "agentMessage", "text": answer}}})
+            state["total_in"] += 30
+            state["total_out"] += 9
+            out({"method": "thread/tokenUsage/updated", "params": {"threadId": tid, "turnId": turn_id, "tokenUsage": {
+                "last": {"inputTokens": 30, "outputTokens": 9, "cachedInputTokens": 0, "reasoningOutputTokens": 0, "totalTokens": 39},
+                "total": {"inputTokens": state["total_in"], "outputTokens": state["total_out"], "cachedInputTokens": 0,
+                          "reasoningOutputTokens": 0, "totalTokens": state["total_in"] + state["total_out"]}}}})
+        out({"method": "turn/completed", "params": {"threadId": tid, "turn": {"id": turn_id, "items": [], "status": status}}})
+
+    while True:
+        m = read_msg()
+        if m is None:
+            continue
+        method, rid, params = m.get("method"), m.get("id"), m.get("params") or {}
+        if method is None or rid is None:
+            continue
+        logline({"tool": kind, "rpc": method, "params": params, "pid": os.getpid()})
+        if method == "initialize":
+            out({"id": rid, "result": {"userAgent": "codex-stub/0"}})
+        elif method in ("thread/start", "thread/resume"):
+            if method == "thread/resume":
+                state["thread"] = params["threadId"]
+                state["total_in"], state["total_out"] = 100, 50
+            else:
+                state["thread"] = "thread-%d" % os.getpid()
+            thread = {"id": state["thread"], "cwd": params.get("cwd"), "turns": [], "status": {"type": "idle"}}
+            out({"id": rid, "result": {"thread": thread, "cwd": params.get("cwd"), "model": "stub",
+                                       "modelProvider": "stub", "approvalPolicy": params.get("approvalPolicy"),
+                                       "approvalsReviewer": "user", "sandbox": {"type": params.get("sandbox")}}})
+            out({"method": "thread/started", "params": {"thread": thread}})
+        elif method == "turn/start":
+            state["turns"] += 1
+            turn_id = "turn-%d" % state["turns"]
+            text = "".join(i.get("text", "") for i in params.get("input", []))
+            logline({"tool": kind, "prompt": text, "pid": os.getpid()})
+            out({"id": rid, "result": {"turn": {"id": turn_id, "items": [], "status": "inProgress"}}})
+            run_turn(params.get("threadId"), turn_id, text)
+        else:
+            out({"id": rid, "error": {"code": -32601, "message": "stub: " + method}})
+
 if kind == "claude" and flag("--input-format") == "stream-json":
     # a structured Fleet session (BMUX-182): one user message per stdin line
     started = False
