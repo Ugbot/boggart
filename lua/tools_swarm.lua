@@ -161,6 +161,7 @@ defs.spawn = {
     properties = {
       task = { type = "string" },
       agent = { type = "string", description = "standard agent name" },
+      pack = { type = "string", description = "an active pack's id: the child runs under that pack's profile (its model unless you pass model, its permission policy as an extra restriction, and only the MCP servers it lists), with the pack versions active now" },
       model = { type = "string", description = "model for this child. Either a model id, or the NAME of a configured endpoint preset -- which carries its own server, wire and credential, so a child can run on a different provider entirely (e.g. a cheap local model for a mechanical subtask). `preset/model-id` picks a specific model at that endpoint." },
       skills = { type = "array", description = "skill names the child carries out. Each skill's setup code runs before the child's first turn (and may answer for it with no model call), and its code checks gate the child's result." },
       deliverables = { type = "array", description = "absolute paths the agent must create for success" },
@@ -250,6 +251,7 @@ defs.spawn = {
     end
     local okc, id = pcall(bog.thread.spawn, {
       task = a.task, agent = a.agent, model = (not foreign) and a.model or nil, skills = a.skills,
+      pack = (not foreign) and type(a.pack) == "string" and a.pack or nil,
       -- the child's job IS these skills: their before/verify/finally run
       -- around its turn (thread._run), unlike an agent spec's ambient skills
       unit_skills = type(a.skills) == "table" and a.skills or nil,

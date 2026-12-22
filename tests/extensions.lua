@@ -2,7 +2,10 @@
 -- upgrade and roll back while a run started on the old version finishes on
 -- it; refusals (name clashes, cycles, host API, a bad revision) that leave
 -- nothing half-registered; skills resolved at a run's pinned revision with
--- provenance for every grant (BRAIN-37, BSWARM-12).
+-- provenance for every grant (BRAIN-37, BSWARM-12); pack tools pinned per
+-- call, so an in-flight agent calling a tool by name gets the version it
+-- started with; and a pack's profile (model, policy, MCP servers) applied to
+-- the agents that run under it.
 local util = require("util")
 local passed, failed = 0, 0
 local function ok(cond, name)
@@ -13,6 +16,17 @@ end
 -- Isolate the store: packs install under <userdir>/packs.
 bog.userdir = os.tmpname() .. "_packs"
 sys.mkdir_p(bog.userdir)
+-- A store of its own: agents built below create thread rows.
+if bog.db then bog.db:close() end
+bog.db = nil
+bog.store.open()
+swarm.attach(bog.db)
+bog.skills = require("skills")
+bog.agents = require("agents")
+bog.thread = require("thread")
+bog.thread.max_agents = 64
+if bog.dispatch and bog.dispatch.set_enabled then pcall(bog.dispatch.set_enabled, false) end
+local perm = require("perm")
 local src_root = bog.userdir .. "/src"
 
 local loader = require("extensions.loader")
@@ -162,6 +176,35 @@ do
   thread.live_recs[rec.id] = nil
 end
 
+-- ---- BSWARM-12: tools pinned per call ------------------------------------------------
+-- An agent that started on v1 and calls acme_lint by name after v2 went live
+-- gets v1's tool; one started now gets v2's. Before, every call went to
+-- whatever the registry held.
+do
+  local G = perm.state()
+  local old_mode = G.mode
+  G.mode = "auto"
+  local function called(out) return tostring(out) end
+  ok(called(loader.with_pin(pin_v1, invoke.string, auth, "acme_lint", {})):find("lint 1.0.0", 1, true),
+     "a call under the v1 pin runs the v1 tool")
+  ok(called(invoke.string(auth, "acme_lint", {})):find("lint 2.0.0", 1, true), "an unpinned call runs the active tool")
+  local thread = require("thread")
+  local rec = thread.session_agent({ id = "pin-sess", skills = { "review_notes" } }, nil, "hi")
+  rec.skill_pin = pin_v1
+  rec.opts = thread.agent_opts(rec)
+  ok(called(rec.opts.run_tool("acme_lint", {})):find("lint 1.0.0", 1, true),
+     "an in-flight agent pinned to v1 calls the v1 tool by name after v2 went live")
+  local fresh = thread.session_agent({ id = "pin-sess2", skills = { "review_notes" } }, nil, "hi")
+  ok(called(fresh.opts.run_tool("acme_lint", {})):find("lint 2.0.0", 1, true), "an agent started after the upgrade calls v2")
+  local gone = { packs = { ["acme.review"] = { version = "9.9.9" } } }
+  ok(not called(loader.with_pin(gone, invoke.string, auth, "acme_lint", {})):find("lint 2.0.0", 1, true),
+     "a pin to a version that is not installed fails closed, never runs the active tool")
+  local d = tools.lookup("acme_lint")
+  ok(d and d.pack.version == "2.0.0", "outside a pin, lookup is the registry's")
+  thread.live_recs["pin-sess"] = nil; thread.live_recs["pin-sess2"] = nil
+  G.mode = old_mode
+end
+
 -- ---- an invalid revision is refused and v2 stays whole -------------------------------
 do
   assert(loader.install(review_pack("2.1.0", { bad_skill = true, extra_tool = true })))
@@ -186,6 +229,62 @@ end
 assert(loader.activate("acme.review", "2.0.0"))
 ok(loader.remove("acme.review", "1.0.0") == true, "an unreferenced old version can be removed")
 ok(sys.stat(bog.userdir .. "/packs/acme.review/1.0.0") == nil, "removal deletes its files")
+
+-- ---- profiles apply to the runs that use them --------------------------------------------
+-- spawn{ pack = id } / new_agent{ pack = id }: the profile's model (unless the
+-- spawn names one), its policy as an extra restriction, and its mcp list as
+-- the only MCP servers the agent may use; all from the version it pins.
+do
+  local function profiled(version, model)
+    return write_pack("profiled-" .. version, table.concat({
+      "return { format = 1, id = 'acme.profiled', version = " .. q(version) .. ", host = '^1.0',",
+      "  profile = { model = " .. q(model) .. ", policy = { tool_policy = { acme_lint = 'deny' } }, mcp = { 'allowed' } } }",
+    }, "\n"))
+  end
+  assert(loader.install(profiled("1.0.0", "pack-model-one")))
+  assert(loader.install(profiled("1.1.0", "pack-model-two")))
+  assert(loader.activate("acme.profiled", "1.0.0"))
+  local G = perm.state()
+  local old_mode = G.mode
+  G.mode = "auto"
+  tools.registry["mcp__allowed__ping"] = { description = "fixture", run = function() return "pong allowed" end }
+  tools.registry["mcp__other__ping"] = { description = "fixture", run = function() return "pong other" end }
+  local thread = require("thread")
+  local route = require("route")
+
+  local plain = thread.new_agent{ title = "plain", model = "mock" }
+  ok(tostring(plain.opts.run_tool("acme_lint", {})):find("lint 2.0.0", 1, true),
+     "without a pack the agent runs acme_lint under the auto session")
+  local rec = thread.new_agent{ title = "profiled", pack = "acme.profiled" }
+  ok(rec.session.model == route.resolve("pack-model-one").model, "the agent runs on the profile's model")
+  ok(rec.pack and rec.pack.id == "acme.profiled" and rec.pack.version == "1.0.0", "the agent records the pack version it runs under")
+  ok(tostring(rec.opts.run_tool("acme_lint", {})):match("^Tool error: %[permission_error%]"),
+     "the profile's policy refuses what the session would allow")
+  ok(tostring(rec.opts.run_tool("mcp__allowed__ping", {})):find("pong allowed", 1, true), "an MCP server on the profile's list runs")
+  ok(tostring(rec.opts.run_tool("mcp__other__ping", {})):match("^Tool error: %[capability_error%]"),
+     "an MCP server off the profile's list is refused")
+  local offered = {}
+  for _, t in ipairs(rec.opts.tools()) do offered[t.name] = true end
+  ok(offered["mcp__allowed__ping"] and not offered["mcp__other__ping"], "and is not offered")
+  local over = thread.new_agent{ title = "override", pack = "acme.profiled", model = "mock" }
+  ok(over.session.model == route.resolve("mock").model, "a model named on the spawn wins over the profile's")
+
+  local pin_p1 = loader.pin()
+  assert(loader.activate("acme.profiled", "1.1.0"))
+  ok(loader.profile("acme.profiled", pin_p1).model == "pack-model-one", "a pin reads the profile of the version it holds")
+  local later = thread.new_agent{ title = "later", pack = "acme.profiled" }
+  ok(later.session.model == route.resolve("pack-model-two").model, "an agent started after the upgrade runs the new profile")
+  local okn, nerr = pcall(thread.new_agent, { title = "nope", pack = "acme.absent" })
+  ok(not okn and tostring(nerr):match("^pack: not_active"), "an inactive pack is refused, not ignored")
+  for _, r in ipairs({ plain, rec, over, later }) do thread.live_recs[r.id] = nil end
+  tools.registry["mcp__allowed__ping"], tools.registry["mcp__other__ping"] = nil, nil
+  G.mode = old_mode
+  assert(loader.disable("acme.profiled"))
+
+  local dir = write_pack("loose-policy", "return { format = 1, id = 'x.loose', version = '1.0.0', host = '^1.0', profile = { policy = { headless = 'allow' } } }")
+  local r, e = loader.install(dir)
+  ok(r == nil and tostring(e):match("^manifest_invalid"), "a profile policy key that could widen a run is refused")
+end
 
 -- ---- refusals leave nothing behind --------------------------------------------------------
 local function refused(dirname, manifest, files, code, label)
@@ -236,6 +335,9 @@ local cerr = refused("cyc-a", [[return { format = 1, id = 'cyc.a', version = '1.
   with_tool(), "dependency_cycle", "a dependency cycle is refused")
 ok(tostring(cerr):find("cyc.a -> cyc.b -> cyc.a", 1, true), "the cycle is named")
 ok(tools.registry.cyc_a_tool == nil and tools.registry.cyc_b_tool == nil, "cycle registers neither side")
+
+refused("core", [[return { format = 1, id = 'x.newcore', version = '1.0.0', host = '^1.0', core = '999.0.0',
+  tools = { x_newcore = 't.lua' } }]], with_tool(), "host_unsupported", "a pack needing a newer core is refused at activation")
 
 refused("missing-dep", [[return { format = 1, id = 'x.orphan', version = '1.0.0', host = '^1.0',
   depends = { ['x.nowhere'] = '^1.0' } }]], {}, "dependency_missing", "a missing dependency is refused")

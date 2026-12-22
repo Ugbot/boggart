@@ -23,10 +23,16 @@
 --     through a pin too (skills.resolve(names, {pin=})), so an agent keeps
 --     the skill text it started with while a newer one goes live.
 --
--- Pack code never runs with host authority: tool and hook bodies compile in
--- the same sandbox define_tool uses, workflow sources run in the workflow
--- sandbox, and manifests and skill files are data loaded with an empty
--- environment under an instruction cap.
+-- What a pack declares never runs with host authority: tool and hook bodies
+-- compile in the same sandbox define_tool uses, workflow sources run in the
+-- workflow sandbox, and manifests and skill files are data loaded with an
+-- empty environment under an instruction cap. The one exception is `entry`, a
+-- boot extension (lua/ext.lua) that only runs when the user names the pack as
+-- an extension; activate() never runs it.
+--
+-- This is the only pack format and the only place packs are read: lua/ext.lua
+-- finds `pack:<id>` through locate() and read_manifest() and activates the
+-- declared parts here, so there is one manifest, one loader and one layout.
 local M = {}
 
 local util = require("util")
@@ -167,7 +173,14 @@ function M.validate(m)
     return "version must be MAJOR.MINOR.PATCH"
   end
   if not valid_range(m.host) then return "host must be a version range for the host API, e.g. \"^1.0\"" end
-  for _, f in ipairs({ "depends", "skills", "tools", "workflows", "profile" }) do
+  if m.core ~= nil and (type(m.core) ~= "string" or not m.core:match("^%d")) then
+    return "core must be the oldest boggart version the pack runs on, e.g. \"0.2.0\""
+  end
+  if m.description ~= nil and type(m.description) ~= "string" then return "description must be a string" end
+  if m.entry ~= nil and (type(m.entry) ~= "string" or not m.entry:match("^[%w_%-/]+$") or m.entry:find("..", 1, true)) then
+    return "entry must be a module name inside the pack, e.g. \"init\""
+  end
+  for _, f in ipairs({ "depends", "skills", "tools", "workflows", "profile", "files" }) do
     if m[f] ~= nil and type(m[f]) ~= "table" then return f .. " must be a table" end
   end
   for dep, range in pairs(m.depends or {}) do
@@ -195,13 +208,61 @@ function M.validate(m)
       end
     end
   end
+  for i, rel in ipairs(m.files or {}) do
+    if not safe_rel(rel) then return "files[" .. i .. "] must be a relative .lua path inside the pack" end
+  end
   local p = m.profile
   if p ~= nil then
     if p.model ~= nil and type(p.model) ~= "string" then return "profile.model must be a string" end
-    if p.policy ~= nil and type(p.policy) ~= "table" then return "profile.policy must be a table" end
-    if p.mcp ~= nil and type(p.mcp) ~= "table" then return "profile.mcp must be a table" end
+    if p.policy ~= nil then
+      if type(p.policy) ~= "table" then return "profile.policy must be a table" end
+      for k in pairs(p.policy) do
+        if not M.POLICY_KEYS[k] then return "profile.policy." .. tostring(k) .. " is not a policy key (mode, rules, tool_policy, guards)" end
+      end
+      if p.policy.mode ~= nil and type(p.policy.mode) ~= "string" then return "profile.policy.mode must be a string" end
+    end
+    if p.mcp ~= nil then
+      if type(p.mcp) ~= "table" then return "profile.mcp must be a list of MCP server names" end
+      for i, n in pairs(p.mcp) do
+        if math.type(i) ~= "integer" or type(n) ~= "string" or n == "" then
+          return "profile.mcp must be a list of MCP server names"
+        end
+      end
+    end
   end
   return nil
+end
+
+-- The permission keys a profile's policy may set. Each is a restriction the
+-- run gets on top of whatever it already runs under (see thread.new_agent):
+-- a pack can make its runs ask or refuse more, never less.
+M.POLICY_KEYS = { mode = true, rules = true, tool_policy = true, guards = true }
+
+-- core_cmp(a, b): dotted boggart versions compared numerically ("0.10.0" >
+-- "0.9.1"). A suffix after the numbers (+commit, -rc1) is ignored, since
+-- whether a pack runs is about the release, not the build.
+function M.core_cmp(a, b)
+  local function parts(v)
+    local t = {}
+    for n in tostring(v):match("^[%d%.]*"):gmatch("%d+") do t[#t + 1] = tonumber(n) end
+    return t
+  end
+  local x, y = parts(a), parts(b)
+  for i = 1, math.max(#x, #y) do
+    local p, q = x[i] or 0, y[i] or 0
+    if p ~= q then return p < q and -1 or 1 end
+  end
+  return 0
+end
+
+-- core_refusal(manifest, core?) -> nil | reason. A pack whose `core` is newer
+-- than this boggart is refused with both versions named, before any of its
+-- code runs, rather than failing somewhere inside it.
+function M.core_refusal(m, core)
+  core = core or (rawget(_G, "bog") and bog.version) or (rawget(_G, "boggart") or {}).version
+  if m.core ~= nil and core and M.core_cmp(core, m.core) < 0 then
+    return string.format("pack %s %s needs core %s or newer; this is %s", m.id, m.version, m.core, tostring(core))
+  end
 end
 
 -- Every file the manifest names, sorted, without repeats.
@@ -212,6 +273,8 @@ local function manifest_files(m)
   for _, rel in pairs(m.tools or {}) do add(rel) end
   for _, rel in pairs(m.workflows or {}) do add(rel) end
   for _, h in ipairs(m.hooks or {}) do add(h.file) end
+  if m.entry then add(m.entry .. ".lua") end
+  for _, rel in ipairs(m.files or {}) do add(rel) end
   table.sort(out)
   return out
 end
@@ -234,6 +297,21 @@ local function read_pack(dir)
     parts[#parts + 1] = rel .. "\0" .. files[rel].hash
   end
   return { manifest = m, text = text, files = files, hash = hash(table.concat(parts, "\n")) }
+end
+
+-- read_manifest(dir) -> manifest | nil, err: the manifest of a pack
+-- directory (a source tree or an installed version), validated, with every
+-- file it names present.
+function M.read_manifest(dir)
+  local pack, err = read_pack(dir)
+  if not pack then return nil, err end
+  return copy(pack.manifest)
+end
+
+-- Does the manifest declare anything activate() registers?
+function M.declares(m)
+  return next(m.skills or {}) ~= nil or next(m.tools or {}) ~= nil
+    or next(m.workflows or {}) ~= nil or next(m.hooks or {}) ~= nil
 end
 
 local function record_of(id, version, v)
@@ -323,6 +401,23 @@ function M.installed(id)
   return out
 end
 
+-- locate(id, root?) -> dir, version | nil: the installed directory of the
+-- active version, else of the newest installed one.
+function M.locate(id, root)
+  root = root or M.root()
+  local version = active[id]
+  if not version then
+    local list = {}
+    for _, f in ipairs(sys.listdir(root .. "/" .. id) or {}) do
+      if M.parse_version(f) and sys.stat(root .. "/" .. id .. "/" .. f .. "/pack.lua") == "file" then list[#list + 1] = f end
+    end
+    table.sort(list, function(a, b) return M.compare(a, b) < 0 end)
+    version = list[#list]
+  end
+  if not version then return nil end
+  return root .. "/" .. id .. "/" .. version, version
+end
+
 -- ---- staging ---------------------------------------------------------------------
 
 -- Build everything a version registers without registering any of it.
@@ -341,6 +436,9 @@ local function build(id, version, pack)
     if not ok then return E("stage_failed", tag .. " tool " .. name .. ": " .. tostring(built)) end
     built.scope, built.project = "pack", ""
     built.pack = { id = id, version = version, hash = pack.files[rel].hash }
+    -- The invocation descriptor's version, so evidence names the revision a
+    -- call ran rather than a constant.
+    built.version = id .. "@" .. version
     art.tools[name] = built
   end
   local skills = require("skills")
@@ -415,6 +513,8 @@ local function plan_for(id, version)
     if not M.satisfies(M.HOST_API, m.host) then
       return E("host_unsupported", pid .. "@" .. pver .. " needs host API " .. m.host .. "; this host is " .. M.HOST_API)
     end
+    local why = M.core_refusal(m)
+    if why then return E("host_unsupported", why) end
     stack[pid] = true; path[#path + 1] = pid
     for _, dep in ipairs(sorted_keys(m.depends)) do
       local range = m.depends[dep]
@@ -625,10 +725,16 @@ function M.active()
   return out
 end
 
--- The active version's profile (model, policy, mcp), as declared.
-function M.profile(id)
-  local v = active[id]
-  return v and copy(versions[id][v].manifest.profile) or nil
+-- profile(id, pin?) -> profile, version | nil, err: the profile (model,
+-- policy, mcp) of the version the pin holds, else of the active version.
+-- A pack with no profile gives an empty one.
+function M.profile(id, pin)
+  local p = pin and pin.packs and pin.packs[id]
+  local v = p and p.version or active[id]
+  if not v then return E("not_active", tostring(id)) end
+  local pack = (versions[id] and versions[id][v]) or load_installed(id, v)
+  if not pack then return E("not_installed", id .. "@" .. v) end
+  return copy(pack.manifest.profile) or {}, v
 end
 
 -- Re-activate what was active when the process last saved, oldest
@@ -668,6 +774,52 @@ function M.held()
   local out = {}
   for ref, h in pairs(held) do out[#out + 1] = { ref = ref, label = h.label, pin = copy(h.pin) } end
   return out
+end
+
+-- ---- tools pinned per call -----------------------------------------------------
+-- A run's pin covers its tool calls as well as its skills and workflows: a
+-- pack tool an in-flight agent calls by name is the version its pin holds,
+-- even after a newer one went live. The pin is set for the calling coroutine
+-- (with_pin), because that is where the tool registry resolves and dispatches
+-- a call (lua/tools.lua lookup).
+local current_pins = setmetatable({}, { __mode = "k" })
+
+-- with_pin(pin, fn, ...) -> fn(...): calls inside fn resolve pack tools at pin.
+function M.with_pin(pin, fn, ...)
+  local co = coroutine.running()
+  local prev = current_pins[co]
+  current_pins[co] = pin
+  local res = table.pack(pcall(fn, ...))
+  current_pins[co] = prev
+  if not res[1] then error(res[2], 0) end
+  return table.unpack(res, 2, res.n)
+end
+
+function M.current_pin() return current_pins[coroutine.running()] end
+
+-- pinned_tool(name, live) -> def | false, reason | nil. nil: no pin applies,
+-- use the live registry entry. A def: the tool at the pinned version. false:
+-- the pinned version has no such tool, or is no longer installed. That fails
+-- closed rather than falling through to a version the run never started on.
+function M.pinned_tool(name, live)
+  local pin = current_pins[coroutine.running()]
+  if not (pin and pin.packs) then return nil end
+  for id, p in pairs(pin.packs) do
+    local pack = (versions[id] and versions[id][p.version]) or load_installed(id, p.version)
+    if not pack or (p.hash and pack.hash ~= p.hash) then
+      if live and live.pack and live.pack.id == id then
+        return false, id .. "@" .. p.version .. ", which this run is pinned to, is no longer installed"
+      end
+    elseif (pack.manifest.tools or {})[name] then
+      local art, err = build(id, p.version, pack)
+      if not art then return false, err end
+      return art.tools[name]
+    end
+  end
+  if live and live.pack and pin.packs[live.pack.id] then
+    return false, live.pack.id .. "@" .. pin.packs[live.pack.id].version .. ", which this run is pinned to, has no tool " .. name
+  end
+  return nil
 end
 
 -- skill(name, pin?) -> skill table, provenance | nil. With a pin, the version

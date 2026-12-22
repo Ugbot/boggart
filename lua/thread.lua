@@ -61,6 +61,29 @@ local function deep_copy(t)
   return r
 end
 
+-- Run a tool call under the agent's pin, so a pack tool it calls by name is
+-- the version it started with (loader.with_pin, tools.lookup).
+local function under_pin(rec, fn, ...)
+  local ext = package.loaded["extensions.loader"]
+  if rec.skill_pin and ext then return ext.with_pin(rec.skill_pin, fn, ...) end
+  return fn(...)
+end
+M.under_pin = under_pin
+
+-- The MCP server a tool belongs to, if it is an MCP tool.
+local function mcp_server(name)
+  return type(name) == "string" and name:match("^mcp__(.-)__") or nil
+end
+
+-- A pack profile's mcp list (rec.mcp_only): an MCP tool from a server not on
+-- it is neither offered to the run nor run for it. Other tools are untouched.
+function M.mcp_refused(rec, name)
+  local only = rec and rec.mcp_only
+  local server = only and mcp_server(name)
+  if server and not only[server] then return server end
+  return nil
+end
+
 -- Build the permission state for a perm_base. It starts from the perm
 -- DEFAULTS, never from the shared global state, so an embedder's profile is
 -- hermetic: a human's "auto" or "always allow" elsewhere in the process cannot
@@ -157,6 +180,16 @@ function M.agent_opts(rec)
       return v == true, why
     end or nil
   end
+  -- A pack profile's policy (new_agent{ pack = }) is one more state in the
+  -- chain. Every state is decided and the strictest verdict wins, so it can
+  -- make the run ask or refuse more and can never let it do more. Keys it
+  -- does not set are the most permissive value, so they decide nothing.
+  if rec.pack_policy then
+    local pp = rec.pack_policy
+    parent = invoke.context({ state = { mode = pp.mode or "auto", approve_all = false,
+      rules = deep_copy(pp.rules) or {}, tool_policy = deep_copy(pp.tool_policy) or {},
+      guards = pp.guards == true } }, parent)
+  end
   local context=invoke.context({state=st, follow=follow, base=rec.perm_base ~= nil,
     allow=rec.allow and next(rec.allow) and rec.allow or nil,
     approve=approve},
@@ -173,7 +206,15 @@ function M.agent_opts(rec)
       local list
       if not rec.allow or next(rec.allow) == nil then list = bog.tools.offered(rec.session)
       else list = bog.tools.schemas_for(rec.allow) end
-      return M.without_hidden_mcp(list, rec.workdir)
+      list = M.without_hidden_mcp(list, rec.workdir)
+      if rec.mcp_only then
+        local out = {}
+        for _, t in ipairs(list or {}) do
+          if not (type(t) == "table" and M.mcp_refused(rec, t.name)) then out[#out + 1] = t end
+        end
+        list = out
+      end
+      return list
     end,
     run_tool = function(name, input)
       local hidden = M.hidden_mcp_server(name, rec.workdir)
@@ -181,8 +222,13 @@ function M.agent_opts(rec)
         return "Tool error: [capability_error] MCP server '" .. hidden
           .. "' is switched off for this project (.boggart/project.json mcp.servers)"
       end
+      local off = M.mcp_refused(rec, name)
+      if off then
+        return "Tool error: [capability_error] MCP server '" .. off
+          .. "' is not in this run's pack profile (" .. tostring(rec.pack and rec.pack.id) .. " profile.mcp)"
+      end
       if rec.workdir then input = M.in_workdir(rec.workdir, name, input) end
-      return invoke.string(context,name,input)
+      return under_pin(rec, invoke.string, context, name, input)
     end,
     on_tool = bog.log_tool,
     -- Durable checkpoint: persist this agent's transcript to its thread row
@@ -344,6 +390,10 @@ function M.adopt_session_agent(opts, S, text, st)
   if opts.system == nil then opts.system = rec.opts.system end
   if opts.checkpoint == nil then opts.checkpoint = rec.opts.checkpoint end
   if (st and st.mode) ~= "chat" and rec.opts.tools then opts.tools = rec.opts.tools end
+  if rec.skill_pin and opts.run_tool then
+    local pinned = opts.run_tool
+    opts.run_tool = function(name, input) return under_pin(rec, pinned, name, input) end
+  end
   if rec.role and opts.run_tool then
     local inner = opts.run_tool
     opts.run_tool = function(name, input)
@@ -375,11 +425,22 @@ function M.new_agent(p)
   p = p or {}
   local spec = p.agent and (bog.agents.load(p.agent) or {}) or {}
   local skills = p.skills or spec.skills or {}
+  -- A pack's run profile (spawn{ pack = }, or an agent spec's `pack`): the
+  -- model, policy and MCP servers the pack declares, from the version this
+  -- agent pins, so a pack upgraded mid-run changes later agents only.
+  local pack_id = p.pack or spec.pack
+  if pack_id ~= nil and type(pack_id) ~= "string" then error("pack: must be a pack id", 0) end
+  if pack_id then require("extensions.loader") end
 
   -- A misspelled skill name used to vanish here: the agent started without the
   -- tools it asked for and nothing said so. Refuse instead -- spawning an agent
   -- that quietly cannot do its job is worse than not spawning it.
   local pin = skill_pin()
+  local pack_profile, pack_version
+  if pack_id then
+    pack_profile, pack_version = require("extensions.loader").profile(pack_id, pin)
+    if not pack_profile then error("pack: " .. tostring(pack_version), 0) end
+  end
   local instructions, allow, unknown, provenance = bog.skills.resolve(skills, { pin = pin })
   if #unknown > 0 then
     error("unknown skill(s): " .. table.concat(unknown, ", ")
@@ -412,9 +473,10 @@ function M.new_agent(p)
   -- The precedence, which is the whole contract and is worth stating once:
   --
   --   1. this spawn call            spawn{ model = ... }
-  --   2. the agent spec's model     an explicit choice by whoever wrote it
-  --   3. the agent spec's ROLE      "critic", resolved through the user's binding
-  --   4. whatever the parent is on
+  --   2. the pack profile's model   spawn{ pack = ... }: what the pack runs on
+  --   3. the agent spec's model     an explicit choice by whoever wrote it
+  --   4. the agent spec's ROLE      "critic", resolved through the user's binding
+  --   5. whatever the parent is on
   --
   -- 3 is the one that makes agent definitions portable. A spec that says
   -- `role = "critic"` states its INTENT; the user's catalog says what a critic
@@ -431,7 +493,7 @@ function M.new_agent(p)
   end
   local fork_err = fork_parent and require("fork").check(fork_parent, p)
   if fork_err then error("fork: " .. fork_err, 0) end
-  local spec_model = p.model or spec.model
+  local spec_model = p.model or (pack_profile and pack_profile.model) or spec.model
     or (spec.role and ("role:" .. spec.role))
     or (fork_parent and (fork_parent.session.route or fork_parent.session.model))
     or bog.session.route or bog.session.model
@@ -497,6 +559,16 @@ function M.new_agent(p)
     id = id, parent_id = p.parent_id, spec_name = p.agent, skills = skills,
     allow = allow, instructions = instructions, sys_override = spec.system,
     skill_pin = pin, skill_provenance = provenance,
+    -- The pack whose profile this agent runs under, at the version its pin
+    -- holds: its policy narrows the agent (agent_opts) and its mcp list is
+    -- the only MCP servers it may use.
+    pack = pack_id and { id = pack_id, version = pack_version } or nil,
+    pack_policy = pack_profile and pack_profile.policy or nil,
+    mcp_only = pack_profile and pack_profile.mcp and (function()
+      local set = {}
+      for _, n in ipairs(pack_profile.mcp) do set[n] = true end
+      return set
+    end)() or nil,
     -- The skills this child was spawned to carry out as a unit (spawn{skills=}):
     -- _run runs their before/verify/finally around its turn. An agent spec's
     -- skills and a routed delegate's are an ambient grant and are not here.

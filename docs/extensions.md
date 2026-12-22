@@ -6,9 +6,11 @@ API it was written for and which other packs it needs, and can carry a profile
 (model, policy, MCP servers) for the runs that use it. The loader is
 `lua/extensions/loader.lua`; its suite is `tests/extensions.lua`.
 
-Packs sit beside the other ways code reaches boggart. A single skill file, a
-`define_tool` file and a boot extension (`lua/ext.lua`, [extending.md](extending.md))
-are still edited in place. A pack exists for what in-place editing cannot do:
+There is one pack format and one loader. A boot extension
+(`lua/ext.lua`, [extending.md](extending.md)) named `pack:<id>` is this same
+manifest with an `entry`; its declared parts are activated here. A single
+skill file, a `define_tool` file and a plain extension module are still
+edited in place. A pack exists for what in-place editing cannot do:
 change several files at once or not at all, and let a run that started on the
 old code finish on it.
 
@@ -21,12 +23,17 @@ old code finish on it.
       id      = "acme.review",        -- lower-case letters, digits, . - _
       version = "1.2.0",              -- MAJOR.MINOR.PATCH
       host    = "^1.0",               -- host API range this pack works with
+      core    = "0.2.0",              -- optional: oldest boggart it runs on
       depends = { ["acme.base"] = "^1.0" },
       skills    = { review_notes = "skills/review_notes.lua" },
       tools     = { acme_lint    = "tools/lint.lua" },
       workflows = { ["acme.flow"] = "workflows/flow.lua" },
       hooks     = { { on = "tool:after", file = "hooks/audit.lua" } },
-      profile   = { model = "role:reviewer", policy = { ... }, mcp = { ... } },
+      profile   = { model = "role:reviewer",
+                    policy = { mode = "smart", tool_policy = { bash = "ask" } },
+                    mcp = { "github" } },
+      entry     = "init",             -- optional: a boot extension (see below)
+      files     = { "util.lua" },     -- optional: modules the entry requires
     }
 
 Every path is relative to the pack and ends in `.lua`; `..` is refused.
@@ -37,7 +44,8 @@ Every path is relative to the pack and ends in `.lua`; `..` is refused.
 | `tools` | the `define_tool` file: `return { description, input_schema, body }` | the tool sandbox, the same as `define_tool` |
 | `workflows` | ordinary workflow source (`lua/workflow.lua`) | the workflow sandbox; registered at the pack's version |
 | `hooks` | `return { body = "..." }` | the tool sandbox, bounded, with `args = { event, data }`; an error is logged, never raised into the emitter |
-| `profile` | data | read with `profile(id)`; not applied yet |
+| `profile` | data | applied to agents run under the pack (below) |
+| `entry` | a boot extension (`lua/ext.lua`) | host authority; only when the pack is named as an extension, never by `activate` |
 
 Version ranges are space-separated comparators that must all hold: `^1.2`
 (same major, at least 1.2), `~1.2.3` (same minor), `>=1 <2`, `=1.0.0` or a
@@ -99,15 +107,49 @@ Errors come back as `nil, "<code>: <reason>"`, with code one of
   take a pin when they start and keep `skill_pin` and `skill_provenance` on
   their record, so a refresh mid-run changes agents started after it, and
   every tool grant names the revision that made it.
+- Tool calls resolve through the pin too. An agent's calls run under its pin
+  (`with_pin(pin, fn, ...)`, applied by `thread.agent_opts` and the REPL's
+  own tool runner), and the tool registry's lookup gives a pack tool at the
+  version the pin holds. An agent that started on v1 and calls `acme_lint`
+  after v2 went live runs v1's `acme_lint`. A pinned version that is no
+  longer installed, or that has no tool of that name, fails the call rather
+  than running the active one. Tools from packs the pin does not name, and
+  every other tool, are the registry's. The schema an agent is offered is
+  still the active version's.
 - `retain(pin, label)` / `release(ref)` hold a pin for any other kind of run.
+
+## Profiles: what a run under a pack uses
+
+`spawn{ pack = "<id>" }` (or `thread.new_agent{ pack = }`, or `pack = ` in an
+agent spec) runs the agent under the profile of the version its pin holds;
+`profile(id, pin?)` reads it.
+
+- `model`: the agent's model, unless the spawn names one. Precedence: the
+  spawn's `model`, the profile's, the agent spec's, its role, the parent's.
+- `policy`: `mode`, `rules`, `tool_policy`, `guards` (other keys are refused
+  at install). It is an extra permission state in the agent's chain, and the
+  strictest verdict wins, so a pack can make its runs ask or refuse more and
+  never less. A key it leaves out decides nothing.
+- `mcp`: a list of MCP server names. MCP tools from any other server are not
+  offered to the agent and are refused if it calls them.
+- An inactive pack is refused (`pack: not_active`), not ignored. The agent's
+  record keeps `pack = { id, version }`.
+
+## Loading a pack as an extension
+
+`BOGGART_EXTENSIONS=pack:<id>` (or the pack directory's path, or the other
+extension lists) finds the pack in `BOGGART_PACK_PATH`, then among the
+installed versions here (the active one, else the newest). Its declared parts
+are installed (from a source tree) and activated as above, then its `entry`
+runs as the extension's init. Unloading the extension restores the version
+that was active before, or disables the pack. Packs are restored from
+`active.json` before extensions load, so an already-active version is left
+as it is. [extending.md](extending.md) has the extension side.
 
 ## Not built yet
 
-- The `profile` is validated and readable but not applied: nothing yet sets
-  the run's model, policy or MCP servers from it.
-- Tools are pinned through workflows and skill grants, not per call: a tool
-  an in-flight agent calls by name is the active version's. Workflow sources
-  cannot call tools by name anyway (`workflow_unversioned_effect`).
 - No CLI or Studio surface; packs are driven from Lua.
+- An agent's pin is not retained: removing a version an agent pinned makes
+  that agent's calls to its tools fail (closed) rather than blocking removal.
 - No signatures or trust tiers (BTEAM-18/19); a pack is code the user chose
   to install, and runs in the same sandboxes as model-written tools.

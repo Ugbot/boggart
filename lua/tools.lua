@@ -2233,8 +2233,28 @@ function M.record_provenance(name, def)
   })
 end
 
-local function raw_run(name, input)
+-- lookup(name) -> def | nil, why. The registry entry, except for a pack tool
+-- called from a run pinned to another version of that pack
+-- (lua/extensions/loader.lua with_pin): that call gets the pinned version, so
+-- an upgrade mid-run changes only the runs started after it. Only pack tools,
+-- and names the registry lacks, pay for the check.
+local function lookup(name)
   local d = M.registry[name]
+  local packs = package.loaded["extensions.loader"]
+  if packs and (d == nil or d.pack) then
+    local pd, why = packs.pinned_tool(name, d)
+    if pd then return pd end
+    if pd == false then return nil, why end
+  end
+  return d
+end
+M.lookup = lookup
+
+local function raw_run(name, input)
+  local d, pinned_why = lookup(name)
+  if not d and pinned_why then
+    return M.err(M.ERR.not_found, "tool %s: %s", tostring(name), pinned_why)
+  end
   if not d then
     -- No tool:before for a tool that does not exist: nothing is about to run,
     -- and a handler that saw a "before" with no "after" would be right to
@@ -2415,7 +2435,7 @@ local function descriptor(name)
         return {path=canonical(a.values[1])}
       end}
   end
-  local d=M.registry[name]; if not d then return nil end
+  local d=lookup(name); if not d then return nil end
   -- The dispatch check: a tool outside the caller's teams resolves to nothing,
   -- so a call by name fails as an unknown tool, the same as for one that does
   -- not exist (its existence is not something it may learn either).

@@ -319,95 +319,113 @@ local function make_ctx(e, owned)
 end
 
 -- ---- packs ---------------------------------------------------------------------
--- A pack is a directory of Lua with a manifest, versioned as a unit:
+-- A pack is the one versioned unit of Lua (docs/extensions.md); the manifest
+-- format, the loader and the directory layout are lua/extensions/loader.lua's:
 --
---   <dir>/pack.lua   return { name = "codemode", version = "0.1.0",
---                             core = "0.2.0",        -- oldest core it runs on
---                             entry = "init",        -- <dir>/init.lua (default)
---                             description = "..." }
---   <dir>/init.lua   an extension, as above; ctx.pack = { dir, manifest, require }
+--   <dir>/pack.lua   return { format = 1, id = "codemode", version = "0.1.0",
+--                             host = "^1.0",         -- host API range
+--                             core = "0.2.0",        -- oldest boggart it runs on
+--                             entry = "init",        -- <dir>/init.lua: an extension
+--                             files = { "util.lua" },-- modules the entry requires
+--                             tools = {...}, skills = {...}, ... }
 --
--- Named like any extension, as "pack:<name>" (found in BOGGART_PACK_PATH, then
--- <BOGGART_HOME>/packs) or as the pack directory's path. The manifest is data:
--- it is run with no globals, so a pack is checked before any of its code runs,
--- and one that needs a newer core is refused with both versions named rather
--- than failing somewhere inside its init.
+-- Named like any extension, as "pack:<id>" or as the pack directory's path,
+-- a pack is found in BOGGART_PACK_PATH (source trees, for development), then
+-- among the installed versions under <BOGGART_HOME>/packs/<id>/<version>/
+-- (the active one, else the newest). What it declares (tools, skills,
+-- workflows, hooks) is installed and activated through the loader, staged and
+-- all-or-nothing, so its tools are pinned per run like any pack's; unload puts
+-- back whatever version was active before. Its `entry`, if any, then runs as
+-- this extension's init with ctx.pack. The manifest is data, run with no
+-- globals, so a pack is checked before any of its code runs, and one that
+-- needs a newer core is refused with both versions named.
+
+local function packs() return require("extensions.loader") end
 
 local function pack_dirs(env, userdir)
   local out = {}
   -- ':'-separated like PATH; ';' on Windows, where ':' is in every drive path.
   local sep = package.config:sub(1, 1) == "\\" and "[^;]+" or "[^:;]+"
   for d in tostring(env("BOGGART_PACK_PATH") or ""):gmatch(sep) do out[#out + 1] = d end
-  userdir = userdir or (rawget(_G, "bog") and bog.userdir)
-  if userdir then out[#out + 1] = userdir .. "/packs" end
   return out
 end
 
--- Which entries are packs: "pack:<name>", or a path to a directory.
+local function home_packs(userdir)
+  userdir = userdir or (rawget(_G, "bog") and bog.userdir)
+  return userdir and (userdir .. "/packs") or nil
+end
+
+-- Which entries are packs: "pack:<id>", or a path to a directory.
 local function pack_name(name)
-  local n = name:match("^pack:([%w_%-]+)$")
+  local n = name:match("^pack:([%l%d_%-%.]+)$")
   if n then return n end
   if is_path(name) and sys and sys.stat and sys.stat(name) == "dir" then return name end
 end
 M.pack_name = pack_name
 
--- Compare dotted versions numerically ("0.10.0" > "0.9.1"); a suffix after
--- the numbers (+commit, -rc1) is ignored, since compatibility is about the
--- release, not the build.
-function M.version_cmp(a, b)
-  local function parts(v)
-    local t = {}
-    for n in tostring(v):match("^[%d%.]*"):gmatch("%d+") do t[#t + 1] = tonumber(n) end
-    return t
-  end
-  local x, y = parts(a), parts(b)
-  for i = 1, math.max(#x, #y) do
-    local p, q = x[i] or 0, y[i] or 0
-    if p ~= q then return p < q and -1 or 1 end
-  end
-  return 0
-end
+-- Kept for callers of the old name; the comparison is the loader's.
+function M.version_cmp(a, b) return packs().core_cmp(a, b) end
 
--- find_pack(name, opts) -> dir, manifest | nil, err
+-- find_pack(name, opts) -> dir, manifest, installed | nil, err
 function M.find_pack(name, opts)
   opts = opts or {}
   local env = opts.env or os.getenv
-  local dir
-  if name:match("^pack:") then
-    local short = name:sub(6)
+  local dir, installed
+  local short = name:match("^pack:(.+)$")
+  if short then
+    local looked = {}
     for _, d in ipairs(pack_dirs(env, opts.userdir)) do
+      looked[#looked + 1] = d
       if sys.stat(d .. "/" .. short .. "/pack.lua") == "file" then dir = d .. "/" .. short; break end
     end
+    local root = home_packs(opts.userdir)
+    if not dir and root then
+      looked[#looked + 1] = root
+      dir = packs().locate(short, root)
+      installed = dir ~= nil
+      -- The layout before there was one: <home>/packs/<id>/pack.lua. Name it,
+      -- rather than say the pack is missing when it is right there.
+      if not dir and sys.stat(root .. "/" .. short .. "/pack.lua") == "file" then
+        return nil, string.format("pack '%s': %s/%s is the old layout; packs live under %s/<id>/<version>/ "
+          .. "(install it: require('extensions.loader').install(dir))", short, root, short, root)
+      end
+    end
     if not dir then
-      return nil, "no pack '" .. short .. "' in " .. table.concat(pack_dirs(env, opts.userdir), ", ")
+      return nil, "no pack '" .. short .. "' in " .. table.concat(looked, ", ")
     end
   else
     dir = name:gsub("[/\\]+$", "")
   end
-  local chunk, err = loadfile(dir .. "/pack.lua", "t", {})
-  if not chunk then return nil, "pack manifest: " .. tostring(err) end
-  local ok, m = pcall(chunk)
-  if not ok then return nil, "pack manifest: " .. tostring(m) end
-  if type(m) ~= "table" then return nil, dir .. "/pack.lua must return a table" end
-  if type(m.name) ~= "string" or not m.name:match("^[%w_%-]+$") then
-    return nil, dir .. "/pack.lua: name must be one word"
+  local m, err = packs().read_manifest(dir)
+  if not m then return nil, "pack manifest: " .. tostring(err) end
+  if short and m.id ~= short then
+    return nil, dir .. "/pack.lua: id '" .. m.id .. "' does not match its directory"
   end
-  if type(m.version) ~= "string" or not m.version:match("^%d") then
-    return nil, dir .. "/pack.lua: version must be a version string such as \"0.1.0\""
+  local why = packs().core_refusal(m, opts.core)
+  if why then return nil, why end
+  return dir, m, installed
+end
+
+-- Install (from a source tree) and activate what a pack declares, owned by
+-- the extension: disposing it puts back the version that was active before,
+-- or disables the pack if none was. Before the registry snapshot, so the
+-- loader's registrations are never mistaken for the init's.
+local function activate_declared(dir, m, installed, owned)
+  local loader = packs()
+  if not loader.declares(m) then return true end
+  if not installed then
+    local rec, err = loader.install(dir)
+    if not rec then return false, err end
   end
-  if name:match("^pack:") and m.name ~= name:sub(6) then
-    return nil, dir .. "/pack.lua: name '" .. m.name .. "' does not match its directory"
+  local was = loader.active()[m.id]
+  local rec, err = loader.activate(m.id, m.version)
+  if not rec then return false, err end
+  if was ~= m.version then
+    owned[#owned + 1] = { kind = "own", key = "pack " .. m.id .. "@" .. m.version, fn = function()
+      if was then assert(loader.activate(m.id, was)) else assert(loader.disable(m.id)) end
+    end }
   end
-  local core = opts.core or (rawget(_G, "bog") and bog.version) or (rawget(_G, "boggart") or {}).version
-  if m.core ~= nil and core and M.version_cmp(core, m.core) < 0 then
-    return nil, string.format("pack %s %s needs core %s or newer; this is %s", m.name, m.version,
-      tostring(m.core), tostring(core))
-  end
-  m.entry = m.entry or "init"
-  if type(m.entry) ~= "string" or not m.entry:match("^[%w_%-/]+$") then
-    return nil, dir .. "/pack.lua: entry must be a module name inside the pack"
-  end
-  return dir, m
+  return true
 end
 
 -- A pack's own modules: ctx.pack.require("util") loads <dir>/util.lua once per
@@ -432,16 +450,21 @@ end
 -- extension does not leave handlers behind.
 local function load_one(bog, e)
   local mod, pack
+  local owned = {}
   if pack_name(e.name) then
-    local dir, m = M.find_pack(e.name, { env = e.env })
+    local dir, m, installed = M.find_pack(e.name, { env = e.env })
     if not dir then return false, m end
-    e.path, e.version, e.pack = dir, m.version, m.name
-    pack = { dir = dir, manifest = m, require = pack_require(dir) }
-    local chunk, err = loadfile(dir .. "/" .. m.entry .. ".lua")
-    if not chunk then return false, err end
-    local ok, res = xpcall(chunk, debug.traceback, m.name)
-    if not ok then return false, res end
-    mod = res
+    e.path, e.version, e.pack = dir, m.version, m.id
+    pack = { dir = dir, manifest = m, require = pack_require(dir), installed = installed }
+    local aok, aerr = activate_declared(dir, m, installed, owned)
+    if not aok then return false, aerr end
+    if m.entry then
+      local chunk, err = loadfile(dir .. "/" .. m.entry .. ".lua")
+      if not chunk then dispose_all(owned); return false, err end
+      local ok, res = xpcall(chunk, debug.traceback, m.id)
+      if not ok then dispose_all(owned); return false, res end
+      mod = res
+    end
   elseif is_path(e.name) then
     e.path = e.path or e.name
     local chunk, err = loadfile(e.name)
@@ -458,7 +481,6 @@ local function load_one(bog, e)
   if type(mod) == "table" and not pack then e.version = mod.version end
   generations[e.name] = (generations[e.name] or 0) + 1
   e.generation = generations[e.name]
-  local owned = {}
   if init then
     local before = snapshot()
     local ctx = make_ctx(e, owned)
@@ -596,7 +618,11 @@ function M.reload(name, bog)
   generations[name] = (generations[name] or 0) + 1
   back.generation, back.version = generations[name], old.version
   local owned = {}
-  if init then
+  -- The old version's declared parts went with the unload. It was installed
+  -- when it first loaded, so it activates again from the installed copy.
+  local op = old.packctx
+  if op and not activate_declared(op.dir, op.manifest, true, owned) then owned = nil end
+  if owned and init then
     local before = snapshot()
     local ctx = make_ctx(back, owned)
     ctx.pack = old.packctx

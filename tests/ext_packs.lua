@@ -2,7 +2,10 @@
 -- an extension (lua/ext.lua, BBONE-116 / BBONE-164).
 --
 -- Before this an extension was one module or one file; there was no unit that
--- carried a version, a minimum core and its own modules. Checks:
+-- carried a version, a minimum core and its own modules. There is one pack
+-- format (lua/extensions/loader.lua's, BRAIN-37): an extension pack is that
+-- manifest with an `entry`, and what it declares is activated by the loader.
+-- Checks:
 --   * "pack:<name>" is found on BOGGART_PACK_PATH, its manifest read as data,
 --     its entry's init gets ctx.pack (dir, manifest, require for its own
 --     modules), and the record carries the pack's version
@@ -11,8 +14,13 @@
 --     with both versions named; a manifest with code in it cannot run it
 --   * a pack is unloaded and reloaded like any extension, its registrations
 --     with it
+--   * a pack that declares tools is installed and activated through the
+--     loader (so its tools carry their pack and version), and unloading it
+--     disables it again
+--   * the layout before there was one (<home>/packs/<id>/pack.lua) is named
+--     as such, not reported missing
 --   * end to end: BOGGART_EXTENSIONS=pack:<name> loads at boot and doctor
---     lists it with its version
+--     lists it with its version, from a source tree or an installed version
 local fails = 0
 local function ck(ok, msg) if not ok then fails = fails + 1; io.write("  FAIL: ", msg, "\n") end end
 local function eq(a, b, msg) ck(a == b, string.format("%s (got %s, want %s)", msg, tostring(a), tostring(b))) end
@@ -31,7 +39,8 @@ local function pack(name, manifest, files)
   return d
 end
 
-pack("demo", [[return { name = "demo", version = "1.2.0", core = "0.0.1", description = "a demo pack" }]], {
+pack("demo", [[return { format = 1, id = "demo", version = "1.2.0", host = "^1.0", core = "0.0.1",
+  entry = "init", files = { "helper.lua" }, description = "a demo pack" }]], {
   ["init.lua"] = [[
 return { init = function(bog, ctx)
   local helper = ctx.pack.require("helper")
@@ -41,13 +50,19 @@ end }
 ]],
   ["helper.lua"] = [[return { word = function() return "from-helper" end }]],
 })
-pack("future", [[return { name = "future", version = "1.0.0", core = "999.0.0" }]], {
+pack("future", [[return { format = 1, id = "future", version = "1.0.0", host = "^1.0", core = "999.0.0", entry = "init" }]], {
   ["init.lua"] = [[rawset(_G, "PK_FUTURE_RAN", true); return function() end]],
 })
-pack("sneaky", [[os.exit(7); return { name = "sneaky", version = "1.0.0" }]], {
+pack("sneaky", [[os.exit(7); return { format = 1, id = "sneaky", version = "1.0.0", host = "^1.0", entry = "init" }]], {
   ["init.lua"] = [[return function() end]],
 })
-pack("misnamed", [[return { name = "other", version = "1.0.0" }]], { ["init.lua"] = "return function() end" })
+pack("misnamed", [[return { format = 1, id = "other", version = "1.0.0", host = "^1.0", entry = "init" }]], { ["init.lua"] = "return function() end" })
+-- declares a tool (activated by the loader) and has an entry of its own
+pack("mixed", [[return { format = 1, id = "mixed", version = "1.0.0", host = "^1.0", entry = "init",
+  tools = { pk_mixed = "mixed_tool.lua" } }]], {
+  ["init.lua"] = [[return function(bog) rawset(_G, "PK_MIXED_INIT", true) end]],
+  ["mixed_tool.lua"] = [[return { description = "mixed", body = "return 'mixed 1.0.0'" }]],
+})
 
 local function env_for(list)
   return function(k)
@@ -94,6 +109,32 @@ eq(ext.reload("pack:demo", bog), true, "the pack reloads")
 eq(tools.registry.pk_demo and tools.registry.pk_demo.run(), "edited", "a reload reads the pack's own modules again")
 ext.unload("pack:demo", bog)
 
+-- a pack that declares tools: one loader, so they are the loader's
+do
+  local loader = require("extensions.loader")
+  local r = ext.load(bog, { mode = "eval", quiet = true, env = env_for("pack:mixed") })[1]
+  eq(r and r.ok, true, "a pack declaring tools loads as an extension [" .. tostring(r and r.error) .. "]")
+  eq(loader.active().mixed, "1.0.0", "its declared parts are activated by the pack loader")
+  local d = tools.registry.pk_mixed
+  eq(d and d.pack and d.pack.version, "1.0.0", "its tool carries the pack and version, like any pack tool")
+  eq(sys.stat(bog.userdir .. "/packs/mixed/1.0.0/pack.lua"), "file", "it was installed in the one layout, <home>/packs/<id>/<version>")
+  eq(rawget(_G, "PK_MIXED_INIT"), true, "and its entry ran")
+  eq(ext.unload("pack:mixed", bog), true, "it unloads")
+  eq(loader.active().mixed, nil, "unloading disables the pack it activated")
+  eq(tools.registry.pk_mixed, nil, "and its tool goes")
+end
+
+-- the old layout is named, not reported missing
+do
+  local h = bog.userdir .. "/packs/legacy"
+  sys.mkdir_p(h)
+  write(h .. "/pack.lua", [[return { name = "legacy", version = "1.0.0" }]])
+  local r = ext.load(bog, { mode = "eval", quiet = true, env = env_for("pack:legacy") })[1]
+  eq(r and r.ok, false, "a pack in the old layout is refused")
+  ck(tostring(r and r.error):find("old layout", 1, true), "and says it is the old layout: " .. tostring(r and r.error))
+  sys.rmtree(h)
+end
+
 -- by directory path
 recs = ext.load(bog, { mode = "eval", quiet = true, env = env_for(packs .. "/demo") })
 eq(recs[1] and recs[1].ok, true, "a pack directory's path loads [" .. tostring(recs[1] and recs[1].error) .. "]")
@@ -119,11 +160,12 @@ else
      "doctor lists the pack, its version and what it owns [" .. out .. "]")
   ck(out:find("pack:future%s+FAILED %(env%): pack future 1.0.0 needs core 999.0.0"),
      "doctor shows why an incompatible pack was refused")
-  -- a pack in <BOGGART_HOME>/packs is found without BOGGART_PACK_PATH
-  sys.mkdir_p(h .. "/packs")
-  os.rename(packs .. "/demo", h .. "/packs/demo")
+  -- an installed version, <BOGGART_HOME>/packs/<id>/<version>, is found
+  -- without BOGGART_PACK_PATH
+  sys.mkdir_p(h .. "/packs/demo")
+  os.rename(packs .. "/demo", h .. "/packs/demo/1.2.0")
   out = run("BOGGART_EXTENSIONS=pack:demo", "doctor")
-  ck(out:find("pack:demo%s+loaded pack demo"), "a pack under <BOGGART_HOME>/packs is found [" .. out .. "]")
+  ck(out:find("pack:demo%s+loaded pack demo 1%.2%.0"), "an installed pack version is found [" .. out .. "]")
 end
 
 if fails == 0 then
