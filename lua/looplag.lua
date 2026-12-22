@@ -121,6 +121,8 @@ function M.report()
     local okm, mbytes = pcall(sys.membytes)
     if okm and mbytes then out[#out + 1] = string.format("process memory (sys.membytes): %s", mb(mbytes)) end
   end
+  local okt, tagged = pcall(function() return require("memtag").report_lines() end)
+  if okt then for _, line in ipairs(tagged) do out[#out + 1] = line end end
   if #s.blocks == 0 then
     out[#out + 1] = string.format("no run held the loop for %d ms or more", M.THRESHOLD_MS)
   else

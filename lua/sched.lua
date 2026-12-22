@@ -9,6 +9,7 @@
 --   (return)                      -- the agent finished
 local uv = require("uv")
 local looplag = require("looplag")
+local memtag = require("memtag")
 local events = require("events")
 
 local M = {}
@@ -155,7 +156,11 @@ local function resume(a)
     local h = debug.gethook(a.co)
     if h == nil then debug.sethook(a.co, spin_hook, "", SPIN_COUNT) end
   end
+  -- What an agent allocates is charged to "agents" in /perf's per-subsystem
+  -- memory (lua/memtag.lua; a no-op unless BOGGART_MEMTAGS is set).
+  local prev_tag = memtag.enter("agents")
   local ok, kind, arg = coroutine.resume(a.co)
+  memtag.restore(prev_tag)
   if probe then
     probing = outer
     if coroutine.status(a.co) ~= "dead" and debug.gethook(a.co) == spin_hook then

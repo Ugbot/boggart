@@ -295,8 +295,11 @@ local function strip_rows(st)
 end
 
 local draw_impl
--- A paint that holds the loop for long is recorded as "tui paint" (/perf).
-local function draw(st) return require("looplag").time("tui paint", draw_impl, st) end
+-- A paint that holds the loop for long is recorded as "tui paint" (/perf), and
+-- what it allocates is charged to "tui" in /perf's memory by subsystem.
+local function draw(st)
+  return require("memtag").with("tui", require("looplag").time, "tui paint", draw_impl, st)
+end
 draw_impl = function(st)
   local w, h = tc.size()
   if help.too_small(w, h) then
