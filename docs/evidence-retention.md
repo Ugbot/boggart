@@ -46,6 +46,9 @@ Owned copies include:
   documents and project memory. Existing memory triggers update memory FTS.
   Unrelated and global rows survive deletion of a project scope. A journal message
   to or from a deleted session is removed even if the other endpoint survives.
+- Invocation log rows and task annotations (`invocation_log`,
+  `invocation_tasks`) by scope or owned run. These also expire on their own
+  after a fixed 30 days ([invocation](invocation.md)).
 
 Each new workflow gets its owner from trusted `workflow.start` options/current
 project. Nested runs, invocations and context resolution inherit the owner. Direct

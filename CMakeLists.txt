@@ -1691,6 +1691,8 @@ list(APPEND BOGGART_LUA_SUITES runstore_budget)
 list(APPEND BOGGART_LUA_SUITES waitpoint)
 list(APPEND BOGGART_LUA_SUITES imports)
 list(APPEND BOGGART_LUA_SUITES evidence_retention)
+# BBONE-114: per-invocation args/results log, 30-day retention, training export
+list(APPEND BOGGART_LUA_SUITES invocation_log)
 list(APPEND BOGGART_LUA_SUITES secretscan)
 list(APPEND BOGGART_LUA_SUITES aibywire)
 list(APPEND BOGGART_LUA_SUITES memory)

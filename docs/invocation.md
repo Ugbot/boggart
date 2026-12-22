@@ -110,5 +110,33 @@ and other `gold` features are deliberately unavailable pending explicit
 capability adapters. Trusted installed modules remain privileged. Lua hooks and
 these facades are not an OS sandbox.
 
+## Invocation log and training export
+
+Every attempted invocation also writes one row to the `invocation_log` table
+(`lua/invocation_log.lua`) on the evidence database: invocation ID, run and
+retention scope, parent invocation, call path (tool names from the outermost
+invocation on the coroutine, e.g. `lua/bash`), account (`options.account`, else
+the running agent, else the session), arguments and result JSON, their byte
+sizes, status, error code, start time and duration. Arguments and results are
+redacted with the evidence secret list and the credential scanner before they
+are stored; one stored value is capped at 64 KiB (the byte count keeps the true
+size). Control routes log their observed summary and no response. A failed log
+write never fails the call; `invocation_log.status().failures` counts them.
+
+Retention is fixed at 30 days (`invocation_log.RETENTION_SECONDS`). Expired rows
+are never returned or exported, and recording prunes them at most once an hour
+(`invocation_log.prune(now)` does it directly). Deleting a retention scope
+deletes its rows, and the scope's tombstone refuses late writes.
+
+`invocation_log.query{run_id, scope, since, limit}` returns live rows.
+`invocation_log.annotate(run_id, {goal, outcome, feedback})` records the task a
+run served. `invocation_log.export_training{run_id, scope, since, path}` returns
+JSONL, one object per run: `{schema='boggart.training/1', run_id, scope, goal,
+program, outcome, feedback, invocations}`. A workflow run supplies `program`
+(its workflow identity) and `outcome` (its terminal status/result) from
+evidence; an annotation's outcome overrides it. With `path` the JSONL is also
+written to that file. Exported files are outside retention: expire them
+yourself. Coverage: `tests/invocation_log.lua`.
+
 Regression coverage lives in `tests/invoke.lua`, with Studio integration in
 `tests/studio.lua` and enclosing-hook checks in `tests/luatool.lua`.

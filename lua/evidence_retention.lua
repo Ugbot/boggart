@@ -49,6 +49,8 @@ function M.ensure(db)
     for _,op in ipairs({'INSERT','UPDATE'}) do checked(db:exec('CREATE TRIGGER IF NOT EXISTS retention_records_session_'..op..' BEFORE '..op..' ON records WHEN NEW.run_id IN (SELECT id FROM retention_session_ids) OR NEW.agent_id IN (SELECT id FROM retention_session_ids) BEGIN SELECT RAISE(ABORT,"retention_scope_deleted"); END;')) end
   end
   trigger(db,'retention_artifacts','NEW.run_id IN ('..runs..')')
+  trigger(db,'invocation_log','NEW.scope IN ('..deleted..') OR NEW.run_id IN ('..runs..')')
+  trigger(db,'invocation_tasks','NEW.scope IN ('..deleted..') OR NEW.run_id IN ('..runs..')')
   trigger(db,'evidence_artifacts','NEW.id IN (SELECT id FROM retention_artifacts WHERE run_id IN ('..runs..')) OR NEW.id IN (SELECT id FROM retention_deleted_artifacts)')
   trigger(db,'retention_cache','NEW.scope IN ('..deleted..')')
   trigger(db,'durable_cache','NEW.key IN (SELECT key FROM retention_cache WHERE scope IN ('..deleted..'))')
@@ -218,6 +220,9 @@ function M.delete_scope(scope)
     remove('evidence_artifacts','id IN (SELECT id FROM retention_artifacts WHERE run_id IN ('..owned..'))',{scope})
     for _,name in ipairs({'evidence_events','evidence_gaps','durable_steps'}) do remove(name,'run_id IN ('..owned..')',{scope}) end
     remove('durable_runs','id IN ('..owned..')',{scope})
+    for _,name in ipairs({'invocation_log','invocation_tasks'}) do
+      remove(name,'run_id IN ('..owned..') OR scope=?',{scope,scope})
+    end
     remove('durable_cache','key IN (SELECT key FROM retention_cache WHERE scope=?)',{scope})
     for _,name in ipairs({'import_events','import_sources','import_refs','import_quarantine','import_checkpoints','import_aliases'}) do remove(name,'scope=?',{scope}) end
     remove('records','CAST(run_id AS TEXT) IN ('..owned..')',{scope})
