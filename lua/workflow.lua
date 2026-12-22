@@ -111,6 +111,13 @@ local function segment(s) return #s..':'..s end
 function M.start(id, options)
   options=options or {}
   if type(options)~='table' then return nil,err('workflow_invalid') end
+  -- Instruction quanta bound CPU, not time: a run parked on a wait burns no
+  -- instructions, so only a wall-clock deadline bounds it (BSWARM-93).
+  local deadline_s=options.deadline_s
+  if deadline_s~=nil and (type(deadline_s)~='number' or deadline_s~=deadline_s or deadline_s<=0 or deadline_s==math.huge) then return nil,err('workflow_invalid_deadline') end
+  if options.clock~=nil and type(options.clock)~='function' then return nil,err('workflow_invalid_deadline') end
+  local clock=options.clock or function() return require('limits').now_ms()/1000 end
+  local deadline_at=deadline_s and clock()+deadline_s
   local root=registry[id] and registry[id][options.version or active[id]]
   if not root then return nil,err('workflow_not_found') end
   local definitions, manifest={}, {workflows={},capabilities={},providers={injected={},occurrences={}}}
@@ -186,6 +193,13 @@ function M.start(id, options)
   end
   local safe=tools.tool_env().coroutine
   local fatal, cancelled, budget_failed, ticks=nil,false,false,0
+  local deadline_hit=false
+  -- Sticky like the budget: source that catches the error meets it again.
+  local function overdue()
+    if deadline_hit then return true end
+    if deadline_at and clock()>=deadline_at then deadline_hit=true end
+    return deadline_hit
+  end
   local budget=options.instructions or tools.LIMITS.instructions
   if type(budget)~='number' or budget~=budget or budget<1 or budget==math.huge then return nil,err('workflow_invalid_budget') end
   local function mark(status,e)
@@ -194,6 +208,7 @@ function M.start(id, options)
   if durable then durable.on_error=function(why) mark(why.code=='reconciliation_uncertain' and 'uncertain' or 'failed',why) end end
   local function guard()
     if cancelled then error(err('workflow_cancelled'),0) end
+    if overdue() then error(err('workflow_deadline'),0) end
     ticks=ticks+1000
     if ticks>budget then budget_failed=true;error(err('workflow_budget'),0) end
   end
@@ -264,6 +279,7 @@ function M.start(id, options)
       if options.admit then local allowed,why=options.admit();if allowed~=true then mark('denied',why);error(why or err('workflow_admission_denied'),0)end end
       if state.status~='running' then error(err('workflow_not_running'),0) end
       if cancelled then error(err('workflow_cancelled'),0) end
+      if overdue() then error(err('workflow_deadline'),0) end
       if not pcall(evidence.assert_run,state.id) then mark('failed',err('retention_scope_unavailable'));error(err('retention_scope_unavailable'),0) end
       if durable then durable:check() end
       if budget_failed then error(err('workflow_budget'),0) end
@@ -389,6 +405,7 @@ function M.start(id, options)
       if not called[1] then error(called[2],0) end
       local passed,result,verified=table.unpack(called,2,called.n)
       if budget_failed then error(err('workflow_budget'),0) end
+      if deadline_hit then error(err('workflow_deadline'),0) end
       if not passed then error(err('workflow_runtime_error'),0) end
       return result,verified
     end)
@@ -396,8 +413,14 @@ function M.start(id, options)
   if root.source then tools.restrict_coroutine(co) end
   local handle={}
   local finalized=false
+  local timer
+  local expire_if_due,arm
+  local function disarm()
+    if timer then local t=timer;timer=nil;pcall(function()local uv=require('uv');uv.timer_stop(t);uv.close(t)end) end
+  end
   local function finish_run()
     if finalized then return end;finalized=true
+    disarm()
     if durable then
       local ok,why=pcall(durable.finish,durable,state.status)
       if not ok then state.status='failed';state.error=type(why)=='table' and why or err('runstore_unavailable');state.verified=false end
@@ -411,6 +434,7 @@ function M.start(id, options)
     end
   end
   function handle:snapshot()
+    expire_if_due()
     if not pcall(function()evidence.assert_scope(scope);evidence.assert_run(state.id)end) then
       return {id=state.id,status='failed',verified=false,error=err('retention_scope_unavailable')}
     end
@@ -418,6 +442,7 @@ function M.start(id, options)
   end
   function handle:resume(...)
     if state.status~='created' and state.status~='suspended' then return self:snapshot() end
+    if expire_if_due() then return self:snapshot() end
     local allowed=pcall(evidence.assert_run,state.id)
     if not allowed then
       state.status='failed';state.error=err('retention_scope_unavailable');state.verified=false;state.result=nil
@@ -428,12 +453,16 @@ function M.start(id, options)
     state.status='running'
     local result=table.pack(safe.resume(co,...))
     if cancelled then current[co]=nil;return self:snapshot() end
-    if not result[1] then
+    if deadline_hit and not (fatal and fatal.status=='uncertain') then
+      -- The deadline outranks the generic failures it caused on its way out
+      -- (a step reports workflow_step_error), but never hides uncertainty.
+      state.status='deadline';state.error=err('workflow_deadline');state.verified=false
+    elseif not result[1] then
       state.status=fatal and fatal.status or 'failed';state.error=fatal and fatal.error or err(budget_failed and 'workflow_budget' or 'workflow_runtime_error')
     elseif coroutine.status(co)=='dead' then
       state.status=fatal and fatal.status or 'succeeded';state.error=fatal and fatal.error
       state.result=result[2];state.verified=state.status=='succeeded' and result[3]==true
-    else state.status='suspended';return self:snapshot(),table.unpack(result,2,result.n) end
+    else state.status='suspended';arm();return self:snapshot(),table.unpack(result,2,result.n) end
     current[co]=nil
     for _,records in ipairs({state.resolutions,state.invocations}) do
       for _,record in ipairs(records) do
@@ -447,15 +476,41 @@ function M.start(id, options)
     finish_run()
     return self:snapshot()
   end
-  function handle:cancel()
+  local function stop(status)
     if state.status=='created' or state.status=='suspended' or state.status=='running' then
       if coroutine.status(co)=="suspended" then pcall(safe.close,co) end
-      cancelled=true;state.status='cancelled';state.error=err('workflow_cancelled');state.verified=false
-      for _,record in ipairs(state.steps) do if record.status=='running' then record.status='cancelled' end end
+      cancelled=true;state.status=status;state.error=err('workflow_'..status);state.verified=false
+      for _,record in ipairs(state.steps) do if record.status=='running' then record.status=status end end
       for _,record in ipairs(state.resolutions) do if record.status=='running' then record.status='incomplete';state.effects_incomplete=true end end
       for _,record in ipairs(state.invocations) do if record.status=='running' then record.status='incomplete';state.effects_incomplete=true end end
       finish_run()
     end
+  end
+  -- A parked run is stopped when its deadline passes, not when someone next
+  -- resumes it: nobody may ever resume it. Lazily on snapshot/resume, and by a
+  -- timer when the event loop runs. Unreferenced, so a parked run alone does
+  -- not keep the process alive.
+  expire_if_due=function()
+    if (state.status=='created' or state.status=='suspended') and overdue() then stop('deadline');return true end
+  end
+  arm=function()
+    if timer or not deadline_at or options.clock then return end
+    local ok,uv=pcall(require,'uv')
+    if not ok or type(uv)~='table' or not uv.new_timer then return end
+    pcall(function()
+      if uv.update_time then uv.update_time() end
+      local t=uv.new_timer();timer=t
+      local function start_timer()
+        uv.timer_start(t,math.max(1,math.ceil((deadline_at-clock())*1000)),0,function()
+          if timer~=t then return end
+          if not expire_if_due() and state.status=='suspended' then start_timer() end
+        end)
+      end
+      start_timer();if uv.unref then uv.unref(t) end
+    end)
+  end
+  function handle:cancel()
+    stop('cancelled')
     return self:snapshot()
   end
   if options.defer~=true then handle:resume() end

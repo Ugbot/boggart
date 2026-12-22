@@ -260,7 +260,7 @@ it created. `handle:resume(...)` continues a suspended run and returns a snapsho
 plus yielded values, if any. `handle:snapshot()` returns status, identity,
 dependency manifest, steps, context provenance, explicit invocation receipts,
 result and verification flag. States are created, running, suspended, succeeded,
-failed, uncertain or cancelled. Terminal handles never restart. The
+failed, uncertain, cancelled or deadline. Terminal handles never restart. The
 [evidence store](evidence.md) persists observed boundaries by default. Run handles
 remain live coroutine state. Durable restart recovery is a separate
 [opt-in source contract](runstore.md), with a new handle and ownership fencing;
@@ -312,7 +312,18 @@ must be finite and positive. It uses the reviewed composing count-hook and safe
 coroutine helpers, preserves narrower invocation authority on resume, and remains
 sticky if source catches budget errors. Accounting uses 1,000-instruction quanta
 and conservative nested-hook charges, not exact VM counts or wall-clock deadlines.
-This is not native process containment. No wall-time duration is claimed.
+This is not native process containment.
+
+Time is bounded separately. `start(id, {deadline_s=N})` gives the run N seconds
+of wall-clock time from `start`, measured on the monotonic clock (a trusted host
+may inject `clock`, a function returning seconds, for tests). Past the deadline
+the run stops with status `deadline` and error `workflow_deadline`: a busy run
+at its next instruction quantum or `ctx` call, and a run parked on a wait (a
+yield nobody resumes) on its next `snapshot` or `resume`, or sooner from an
+unreferenced event-loop timer when the loop is running. A source `pcall` cannot
+outlive it: the deadline is sticky like the budget. A parked run's in-flight
+calls are marked incomplete exactly as `cancel` marks them; the deadline never
+hides an `uncertain` outcome and does not claim an external effect stopped.
 
 `workflow.current()` is a read-only host correlation seam returning current
 run/workflow/version/step and attempt (currently always 1) on the executing

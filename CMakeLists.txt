@@ -1677,6 +1677,8 @@ list(APPEND BOGGART_LUA_SUITES learning_inspect)
 list(APPEND BOGGART_LUA_SUITES workflow_slack)
 list(APPEND BOGGART_LUA_SUITES workflow_novel)
 list(APPEND BOGGART_LUA_SUITES workflow_triggers)
+# BSWARM-93: wall-clock deadlines stop running and parked workflows
+list(APPEND BOGGART_LUA_SUITES workflow_deadline)
 list(APPEND BOGGART_LUA_SUITES searchroute)
 list(APPEND BOGGART_LUA_SUITES tracker)
 # tracker_mcp: the `mcp` tracker backend against tests/mock_tracker_mcp.py --
