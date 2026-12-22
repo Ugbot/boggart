@@ -26,6 +26,12 @@
  *   r:work_cancel(queue, now)    -> n  (open items of the queue -> cancelled)
  *   r:work_forget(queue, all)    -> n  (delete its items nobody holds; all: every one)
  *
+ * A queue forgotten while items are still held is remembered in bb_work_gone:
+ * its held items are not handed on when their lease runs out, and they leave
+ * the board when their holder reports (done or fail) or the lease expires.
+ * Without that, an item a worker in another process finished after its group
+ * was cancelled stayed on the board for good.
+ *
  * Values are opaque strings; lua/bb.lua encodes Lua values as JSON. `now` is
  * seconds and passed in so a test can step past a lease without sleeping.
  */
@@ -62,7 +68,11 @@ static const char *BB_SCHEMA =
   "CREATE INDEX IF NOT EXISTS bb_work_ready ON bb_work(status, queue, priority);"
   "CREATE TABLE IF NOT EXISTS bb_work_deps ("
   "  id TEXT NOT NULL, dep TEXT NOT NULL, PRIMARY KEY (id, dep));"
-  "CREATE INDEX IF NOT EXISTS bb_work_deps_dep ON bb_work_deps(dep);";
+  "CREATE INDEX IF NOT EXISTS bb_work_deps_dep ON bb_work_deps(dep);"
+  /* Queues forgotten while some of their items were still held: nobody waits
+   * for those items any more, so they are never handed on, and each one leaves
+   * the board as soon as its holder reports or its lease runs out. */
+  "CREATE TABLE IF NOT EXISTS bb_work_gone (queue TEXT PRIMARY KEY);";
 
 static int bfail(lua_State *L, sqlite3 *h, const char *ctx) {
   return luaL_error(L, "repo %s: %s", ctx, sqlite3_errmsg(h));
@@ -279,6 +289,57 @@ static int savepoint(RepoSqlite *r, const char *sql) {
   return sqlite3_exec(r->h, sql, NULL, NULL, NULL);
 }
 
+/* A forgotten queue with nothing left in it needs no marker. */
+#define GONE_EMPTY "DELETE FROM bb_work_gone WHERE NOT EXISTS (SELECT 1 FROM bb_work w WHERE w.queue=bb_work_gone.queue)"
+
+/* Most boards never forget a held item; one indexed probe keeps the cleanup
+ * off the take and finish paths for them. */
+static int has_gone(RepoSqlite *r) {
+  sqlite3_stmt *st = NULL;
+  if (sqlite3_prepare_v2(r->h, "SELECT 1 FROM bb_work_gone LIMIT 1", -1, &st, NULL) != SQLITE_OK) return 1;
+  int found = sqlite3_step(st) == SQLITE_ROW;
+  sqlite3_finalize(st);
+  return found;
+}
+
+static int exec_id(RepoSqlite *r, const char *sql, lua_State *L, int idx) {
+  sqlite3_stmt *st = NULL;
+  int rc = sqlite3_prepare_v2(r->h, sql, -1, &st, NULL);
+  if (rc != SQLITE_OK) return rc;
+  bind_lstr(L, st, 1, idx);
+  rc = sqlite3_step(st);
+  sqlite3_finalize(st);
+  return rc == SQLITE_DONE ? SQLITE_OK : rc;
+}
+
+/* Items of forgotten queues whose lease ran out: their holder is presumed dead
+ * and nobody waits for the outcome, so they go rather than being handed on. */
+static int sweep_gone(RepoSqlite *r, sqlite3_int64 now) {
+  static const char *const sql[] = {
+    "DELETE FROM bb_work_deps WHERE id IN (SELECT w.id FROM bb_work w JOIN bb_work_gone g "
+    "ON g.queue=w.queue WHERE w.status<>'claimed' OR w.lease_until<=?1)",
+    "DELETE FROM bb_work WHERE queue IN (SELECT queue FROM bb_work_gone) "
+    "AND (status<>'claimed' OR lease_until<=?1)",
+    GONE_EMPTY,
+  };
+  if (!has_gone(r)) return SQLITE_OK;
+  if (savepoint(r, "SAVEPOINT bb_work_sweep") != SQLITE_OK) return SQLITE_ERROR;
+  for (size_t i = 0; i < sizeof sql / sizeof sql[0]; i++) {
+    sqlite3_stmt *st = NULL;
+    int rc = sqlite3_prepare_v2(r->h, sql[i], -1, &st, NULL);
+    if (rc == SQLITE_OK) {
+      if (i < 2) sqlite3_bind_int64(st, 1, now);
+      rc = sqlite3_step(st) == SQLITE_DONE ? SQLITE_OK : SQLITE_ERROR;
+    }
+    sqlite3_finalize(st);
+    if (rc != SQLITE_OK) {
+      savepoint(r, "ROLLBACK TO bb_work_sweep"); savepoint(r, "RELEASE bb_work_sweep");
+      return rc;
+    }
+  }
+  return savepoint(r, "RELEASE bb_work_sweep");
+}
+
 static int work_add(lua_State *L) {
   RepoSqlite *r = bb_repo(L);
   luaL_checkstring(L, 2);
@@ -290,6 +351,15 @@ static int work_add(lua_State *L) {
   /* item and its dependencies land together or not at all */
   if (savepoint(r, "SAVEPOINT bb_work_add") != SQLITE_OK) return bfail(L, r->h, "work_add begin");
   sqlite3_stmt *st = NULL;
+  /* Posting to a forgotten queue's name starts a new group: the old group's
+   * leftover held items would otherwise count as part of it. */
+  if (has_gone(r) && !lua_isnoneornil(L, 4)) {
+    if (exec_id(r, "DELETE FROM bb_work_deps WHERE id IN (SELECT w.id FROM bb_work w "
+                   "JOIN bb_work_gone g ON g.queue=w.queue WHERE w.queue=?1)", L, 4) != SQLITE_OK ||
+        exec_id(r, "DELETE FROM bb_work WHERE queue=?1 AND queue IN (SELECT queue FROM bb_work_gone)",
+                L, 4) != SQLITE_OK ||
+        exec_id(r, "DELETE FROM bb_work_gone WHERE queue=?1", L, 4) != SQLITE_OK) goto fail;
+  }
   if (sqlite3_prepare_v2(r->h,
         "INSERT INTO bb_work(id,queue,payload,priority,created,updated) VALUES(?1,COALESCE(?2,''),?3,?4,?5,?5) "
         "ON CONFLICT(id) DO NOTHING", -1, &st, NULL) != SQLITE_OK) goto fail;
@@ -344,10 +414,12 @@ static int work_take(lua_State *L) {
   lua_Integer ttl = luaL_checkinteger(L, 3);
   luaL_argcheck(L, ttl > 0, 3, "ttl must be positive");
   sqlite3_int64 now = opt_now(L, 5);
+  if (sweep_gone(r, now) != SQLITE_OK) return bfail(L, r->h, "work_take sweep");
   sqlite3_stmt *st = prep(L, r,
     "UPDATE bb_work SET status='claimed', owner=?1, lease_until=?2+?3, attempts=attempts+1, updated=?2 "
     "WHERE id=(SELECT w.id FROM bb_work w "
-    "  WHERE (w.status='open' OR (w.status='claimed' AND w.lease_until<=?2)) "
+    "  WHERE (w.status='open' OR (w.status='claimed' AND w.lease_until<=?2 "
+    "         AND w.queue NOT IN (SELECT queue FROM bb_work_gone))) "
     "    AND (?4 IS NULL OR w.queue=?4) "
     "    AND (?5 IS NULL OR substr(w.queue,1,length(?5))=?5) "
     "    AND NOT EXISTS (SELECT 1 FROM bb_work_deps d LEFT JOIN bb_work x ON x.id=d.dep "
@@ -378,8 +450,18 @@ static int finish(lua_State *L, const char *sql, const char *ctx, int now_idx) {
   int rc = sqlite3_step(st);
   sqlite3_finalize(st);
   if (rc != SQLITE_DONE) return bfail(L, r->h, ctx);
-  if (sqlite3_changes(r->h) == 1) lua_pushboolean(L, 1);
-  else lua_pushnil(L);
+  if (sqlite3_changes(r->h) != 1) { lua_pushnil(L); return 1; }
+  /* The report is accepted (the holder learns its result counted), but if the
+   * item's queue was forgotten nobody will read it: drop it now. */
+  if (has_gone(r)) {
+    if (exec_id(r, "DELETE FROM bb_work_deps WHERE id=?1 AND EXISTS (SELECT 1 FROM bb_work w "
+                   "JOIN bb_work_gone g ON g.queue=w.queue WHERE w.id=?1)", L, 2) != SQLITE_OK ||
+        exec_id(r, "DELETE FROM bb_work WHERE id=?1 AND queue IN (SELECT queue FROM bb_work_gone)",
+                L, 2) != SQLITE_OK ||
+        sqlite3_exec(r->h, GONE_EMPTY, NULL, NULL, NULL) != SQLITE_OK)
+      return bfail(L, r->h, ctx);
+  }
+  lua_pushboolean(L, 1);
   return 1;
 }
 
@@ -464,8 +546,9 @@ static int work_cancel(lua_State *L) {
 }
 
 /* Drop a finished queue so the board does not keep every plan's history. An
- * item still claimed stays (its holder may yet report); its dependency rows
- * go with the items, in one savepoint so a crash leaves no orphans. */
+ * item still claimed stays (its holder may yet report) until it reports or its
+ * lease runs out; its dependency rows go with the items, in one savepoint so a
+ * crash leaves no orphans. */
 static int work_forget(lua_State *L) {
   RepoSqlite *r = bb_repo(L);
   luaL_checkstring(L, 2);
@@ -486,6 +569,15 @@ static int work_forget(lua_State *L) {
   if (sqlite3_step(st) != SQLITE_DONE) goto fail;
   sqlite3_finalize(st); st = NULL;
   int n = sqlite3_changes(r->h);
+  /* Held items stay for their holders; mark the queue so they leave when they
+   * report or their lease runs out (see bb_work_gone). */
+  if (sqlite3_prepare_v2(r->h,
+        "INSERT OR IGNORE INTO bb_work_gone(queue) SELECT ?1 WHERE EXISTS (SELECT 1 FROM bb_work WHERE queue=?1)",
+        -1, &st, NULL) != SQLITE_OK) goto fail;
+  bind_lstr(L, st, 1, 2);
+  if (sqlite3_step(st) != SQLITE_DONE) goto fail;
+  sqlite3_finalize(st); st = NULL;
+  if (sqlite3_exec(r->h, GONE_EMPTY, NULL, NULL, NULL) != SQLITE_OK) goto fail;
   if (savepoint(r, "RELEASE bb_work_forget") != SQLITE_OK) goto fail;
   lua_pushinteger(L, n);
   return 1;

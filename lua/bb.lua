@@ -305,6 +305,61 @@ function M.work(queue, prefix)
   return rows
 end
 
+-- ---- the coordination view ---------------------------------------------------
+
+local LIVE = { open = true, claimed = true, expired = true }
+
+-- board() -> { claims = {...}, queues = {...} }: who holds what and which work
+-- is waiting, in one read, for a view to draw (Studio's Fleet workspace). One
+-- claim row per holder, so a shared read claim shows every reader with its own
+-- intent and lease. Queues with live items (open or held) come first, each
+-- with its counts and the items someone holds; a queue that is only history
+-- (done, failed, cancelled) follows, so the work in flight is never pushed
+-- off the bottom of a short pane by finished plans.
+function M.board()
+  local t = M.now()
+  local out = { claims = {}, queues = {} }
+  for _, c in ipairs(claims.list()) do
+    for _, h in ipairs(c.holders) do
+      out.claims[#out.claims + 1] = {
+        resource = c.path, holder = h.holder, mode = h.mode, intent = h.intent,
+        ticket = h.ticket, pid = h.pid,
+        -- lease_until 0 is "no expiry" (an attached claim's process renews it)
+        ttl_left = (h.lease_until or 0) > 0 and math.max(0, h.lease_until - claims.now()) or nil,
+      }
+    end
+  end
+  local by = {}
+  for _, r in ipairs(M.work()) do
+    local q = by[r.queue]
+    if not q then
+      q = { queue = r.queue, open = 0, claimed = 0, expired = 0, done = 0, failed = 0,
+            cancelled = 0, total = 0, live = 0, held = {} }
+      by[r.queue] = q
+      out.queues[#out.queues + 1] = q
+    end
+    q.total = q.total + 1
+    q[r.status] = (q[r.status] or 0) + 1
+    if LIVE[r.status] then q.live = q.live + 1 end
+    if r.status == "claimed" or r.status == "expired" then
+      local p = r.payload
+      q.held[#q.held + 1] = {
+        id = r.id, owner = r.owner, attempts = r.attempts, status = r.status,
+        title = type(p) == "table" and type(p.title) == "string" and p.title or r.id,
+        lease_left = math.max(0, (r.lease_until or 0) - t),
+      }
+    end
+  end
+  -- stable: a queue keeps its place among its peers from one frame to the next
+  local order = {}
+  for i, q in ipairs(out.queues) do order[q] = i end
+  table.sort(out.queues, function(a, b)
+    if (a.live > 0) ~= (b.live > 0) then return a.live > 0 end
+    return order[a] < order[b]
+  end)
+  return out
+end
+
 -- ---- the tools a model is offered -------------------------------------------
 -- Facts only: claims have their own tools (claim/release/claims, lua/claims.lua)
 -- and work items theirs (take_work/work_done/..., lua/workitems.lua). A model

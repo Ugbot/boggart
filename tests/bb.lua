@@ -7,7 +7,7 @@ local claims = require("claims")
 -- the test home's store persists between runs; start from an empty board
 if bog.db then
   bb.get("init")
-  for _, t in ipairs({ "bb_facts", "bb_work", "bb_work_deps", "file_claims" }) do
+  for _, t in ipairs({ "bb_facts", "bb_work", "bb_work_deps", "bb_work_gone", "file_claims" }) do
     bog.db:exec("DELETE FROM " .. t)
   end
 end
@@ -152,6 +152,82 @@ ok(bb.take_work({ queue = "cq" }) == nil, "a cancelled item is not handed out")
 ok(bb.forget("cq") == 1 and bb.work_get("c2") == nil, "forget drops what nobody holds")
 ok(bb.work_get(held_c.id) ~= nil, "...and keeps the held item for its holder")
 ok(bb.forget("cq", true) == 1 and #bb.work("cq") == 0, "forget(all) drops held items too")
+
+-- a group cancelled and forgotten while a worker (here or in another process)
+-- still holds an item: the late result is accepted and the item leaves the
+-- board, instead of staying on it until someone resets it
+bb.add_work("g1", nil, { queue = "gq" }); bb.add_work("g2", nil, { queue = "gq" })
+bb.add_work("g3", nil, { queue = "gq" })
+local late = bb.take_work({ queue = "gq", agent = "remote", ttl = 60 })
+local dead = bb.take_work({ queue = "gq", agent = "crashed", ttl = 60 })
+bb.cancel("gq")
+ok(bb.forget("gq") == 1, "forget drops the cancelled item")
+ok(#bb.work("gq") == 2, "...the two held items stay for their holders")
+ok(bb.done(late, "finished anyway") == true, "a late done on a forgotten queue is accepted")
+ok(bb.work_get(late.id) == nil, "...and the item leaves the board with it")
+at(61)
+ok(bb.take_work({ queue = "gq", agent = "next" }) == nil,
+  "a forgotten queue's expired item is not handed on to a new taker")
+ok(bb.work_get(dead.id) == nil and #bb.work("gq") == 0, "...it is dropped once its lease runs out")
+back()
+ok(bog.db:query("SELECT count(*) AS n FROM bb_work_gone")[1].n == 0, "an emptied forgotten queue leaves no marker")
+-- a failed (retry) report from a forgotten queue's holder goes the same way
+bb.add_work("r1", nil, { queue = "rq" })
+local rh = bb.take_work({ queue = "rq", agent = "R", ttl = 60 })
+bb.cancel("rq"); bb.forget("rq")
+ok(bb.fail(rh, "gave up", { retry = true }) == true and bb.work_get(rh.id) == nil,
+  "a retry report on a forgotten queue does not reopen the item")
+-- re-posting under a forgotten queue's name starts a clean group
+bb.add_work("s1", nil, { queue = "sq" })
+local sh = bb.take_work({ queue = "sq", agent = "S", ttl = 60 })
+bb.forget("sq")
+ok(bb.add_work("s2", nil, { queue = "sq" }) == "s2" and #bb.work("sq") == 1,
+  "a new post to a forgotten queue drops the old group's leftovers")
+ok(bb.done(sh, "x") == nil, "...whose holder's report is then refused")
+at(61)
+ok(bb.take_work({ queue = "sq", agent = "S2" }).id == "s2", "the new group's items are handed out")
+back()
+bb.forget("sq", true)
+-- a queue that was never forgotten still hands on an expired item
+bb.add_work("e1", nil, { queue = "eq" })
+bb.take_work({ queue = "eq", agent = "E1", ttl = 5 })
+at(10)
+ok(bb.take_work({ queue = "eq", agent = "E2" }).id == "e1", "an expired lease on a live queue is handed on")
+back()
+bb.forget("eq", true)
+
+-- ---- board(): the coordination view Studio's Fleet workspace draws ----------
+bb.add_work("bd1", { title = "write the parser" }, { queue = "work/plan-a" })
+bb.add_work("bd2", { title = "write the tests" }, { queue = "work/plan-a" })
+bb.add_work("bd3", nil, { queue = "work/plan-a" })
+bb.add_work("old1", nil, { queue = "work/done-plan" })
+local o1 = bb.take_work({ queue = "work/done-plan", agent = "W0" }); bb.done(o1, "ok")
+local bt = bb.take_work({ queue = "work/plan-a", agent = "W1", ttl = 120 })
+local bt2 = bb.take_work({ queue = "work/plan-a", agent = "W2", ttl = 10 })
+bb.claim("src/parser.c", "write", 90, "rewriting the lexer", "W1")
+at(20)
+local board = bb.board()
+back()
+local qa, qd
+for i, q in ipairs(board.queues) do
+  if q.queue == "work/plan-a" then qa = i end
+  if q.queue == "work/done-plan" then qd = i end
+end
+ok(qa and qd and qa < qd, "a queue with live work is listed before one that is only history")
+local q = board.queues[qa]
+ok(q.open == 1 and q.claimed == 1 and q.expired == 1 and q.live == 3 and q.total == 3,
+  "a queue's counts split held from expired")
+ok(#q.held == 2 and q.held[1].title == "write the parser" and q.held[1].owner == bt.owner
+  and q.held[1].lease_left == 100, "a held item shows its title, owner and lease left")
+ok(q.held[2].id == bt2.id and q.held[2].status == "expired" and q.held[2].lease_left == 0,
+  "an item whose lease ran out says so")
+ok(board.queues[qd].done == 1 and board.queues[qd].live == 0, "a finished queue keeps its counts")
+local bc
+for _, c in ipairs(board.claims) do if c.resource == "src/parser.c" then bc = c end end
+ok(bc and bc.holder == "W1" and bc.mode == "write" and bc.intent == "rewriting the lexer"
+  and bc.ttl_left == 70, "a claim shows holder, mode, intent and time left")
+bb.release("src/parser.c", "W1")
+bb.forget("work/plan-a", true); bb.forget("work/done-plan", true)
 
 -- ---- watch: pushed changes --------------------------------------------------
 local got_rows = {}

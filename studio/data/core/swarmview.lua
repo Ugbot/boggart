@@ -593,40 +593,97 @@ function SwarmView:draw_roster(font, charw, x, y, lh, voff, cols, rows)
   return y
 end
 
--- The bus. Journal rows carry the payload the C bus wrote, which the Lua layer
--- JSON-encodes, so the interesting part is one decode away; a row that will
--- not decode is shown raw rather than dropped.
--- Who is editing what -- the shared edit blackboard (lua/claims.lua), drawn so
--- a spawned fleet's file contention is visible before it becomes a conflict.
--- Advisory: agents announce a write claim on the files they touch (best-effort
--- in the write/edit tools), so this is "who says they are on what", not a lock.
--- Returns the y it consumed; draws nothing and consumes nothing when idle.
-function SwarmView:draw_claims(font, charw, x, y, lh, voff, cols, max_rows)
-  local rows = (bog.claims and bog.claims.list and bog.claims.list()) or {}
+-- Who holds what and which work is waiting: the shared blackboard (lua/bb.lua
+-- over src/lbb.c), the same rows every agent and every boggart process on the
+-- machine reads, drawn so a fleet's contention and stuck work are visible
+-- before they become a conflict or a stall.
+--
+-- Claims are advisory: agents announce a claim on what they touch (the edit
+-- tools do it for files; bb.claim for anything else), so this is "who says they
+-- are on what", not a lock. A claim with a lease shows the time it has left.
+-- Work is one line per queue (an HTN plan's unordered group, a worker pool)
+-- with its counts, then the items someone holds and the lease each has left;
+-- an item whose holder stopped renewing says "lease expired", since the next
+-- take hands it on.
+local BOARD_REFRESH_S = 1   -- the board is SQL; read it once a second, not per frame
+
+local function secs(n)
+  if n >= 3600 then return string.format("%dh%02dm", n // 3600, (n % 3600) // 60) end
+  if n >= 60 then return string.format("%dm%02ds", n // 60, n % 60) end
+  return string.format("%ds", n)
+end
+
+-- board_rows(board) -> { {text, tone} }: the lines the board section draws, as
+-- plain data so a test can read what the view shows. tone is a style key.
+function SwarmView.board_rows(board)
+  local rows = {}
+  if #board.claims > 0 then
+    rows[#rows + 1] = { "CLAIMS", "dim" }
+    for _, c in ipairs(board.claims) do
+      local who = c.holder .. (c.mode == "read" and " (read)" or "")
+      if c.ticket then who = who .. " [" .. c.ticket .. "]" end
+      local tail = c.ttl_left and ("  " .. secs(c.ttl_left) .. " left") or ""
+      rows[#rows + 1] = { string.format("%s  %s%s%s", c.resource, who,
+        c.intent and ("  " .. c.intent) or "", tail), "text" }
+    end
+  end
+  if #board.queues > 0 then
+    rows[#rows + 1] = { "WORK", "dim" }
+    for _, q in ipairs(board.queues) do
+      local parts = {}
+      for _, k in ipairs({ "open", "claimed", "expired", "done", "failed", "cancelled" }) do
+        if q[k] > 0 then parts[#parts + 1] = q[k] .. " " .. (k == "claimed" and "held" or k) end
+      end
+      rows[#rows + 1] = { q.queue .. "  " .. table.concat(parts, ", "),
+        q.failed > 0 and "warn" or (q.live > 0 and "text" or "dim") }
+      for _, h in ipairs(q.held) do
+        local lease = h.status == "expired" and "lease expired"
+          or (secs(h.lease_left) .. " left")
+        rows[#rows + 1] = { string.format("  %s  %s  %s%s", h.title, h.owner or "?", lease,
+          (h.attempts or 1) > 1 and ("  attempt " .. h.attempts) or ""),
+          h.status == "expired" and "warn" or "accent" }
+      end
+    end
+  end
+  return rows
+end
+
+function SwarmView:board_snapshot()
+  local now = system.get_time()
+  if not self.board_at or now - self.board_at >= BOARD_REFRESH_S then
+    self.board_at = now
+    local ok, board = pcall(function() return require("bb").board() end)
+    self.board_rows_cache = ok and SwarmView.board_rows(board) or {}
+  end
+  return self.board_rows_cache
+end
+
+-- Returns the y it consumed; draws nothing and consumes nothing when the
+-- board is empty.
+function SwarmView:draw_board(font, charw, x, y, lh, voff, cols, max_rows)
+  local rows = self:board_snapshot()
+  self.board_drawn = {}
   if #rows == 0 then return y end
-  cell(font, charw, x, y + voff, 0, "EDITING", style.dim)
-  y = y + lh
-  local shown = math.min(#rows, math.max(1, max_rows))
+  local shown = math.min(#rows, math.max(2, max_rows))
+  if #rows > shown then shown = shown - 1 end
   for i = 1, shown do
     local r = rows[i]
-    local who = r.writer and ("agent " .. tostring(r.writer)) or ""
-    if #(r.readers or {}) > 0 then
-      who = who .. (who ~= "" and " " or "") .. "read:" .. table.concat(r.readers, ",")
-    end
-    -- path first (what), then who -- the file is the thing two agents collide on.
-    cell(font, charw, x, y + voff, 0, feed.strip(r.path):gsub("%s+", " "),
-      style.text, math.max(8, cols - 18))
-    cell(font, charw, x, y + voff, math.max(10, cols - 17), who, style.accent, 17)
+    local text = feed.strip(r[1]):gsub("%s+$", "")
+    cell(font, charw, x, y + voff, 0, text, style[r[2]] or style.text, cols)
+    self.board_drawn[#self.board_drawn + 1] = text
     y = y + lh
   end
+  self.board_more = #rows - shown
   if #rows > shown then
-    cell(font, charw, x, y + voff, 0,
-      string.format("... and %d more", #rows - shown), style.dim)
+    cell(font, charw, x, y + voff, 0, string.format("... and %d more", #rows - shown), style.dim)
     y = y + lh
   end
   return y
 end
 
+-- The bus. Journal rows carry the payload the C bus wrote, which the Lua layer
+-- JSON-encodes, so the interesting part is one decode away; a row that will
+-- not decode is shown raw rather than dropped.
 function SwarmView:draw_journal(font, charw, x, y, lh, voff, cols, rows)
   cell(font, charw, x, y + voff, 0, "BUS", style.dim)
   y = y + lh
@@ -889,10 +946,12 @@ function SwarmView:draw()
   renderer.draw_rect(x, y, w, math.max(1, SCALE), style.divider)
   y = y + vpad
 
-  -- ---- who is editing what (only when someone is) -------------------------
-  local claims_before = y
-  y = self:draw_claims(font, charw, x, y, lh, voff, cols, 4)
-  if y > claims_before then
+  -- ---- claims and work on the shared board (only when there are any) ------
+  -- At most a third of what is left, so the detail and bus panes keep room.
+  local board_before = y
+  local left = self.position.y + self.size.y - sb_h - y
+  y = self:draw_board(font, charw, x, y, lh, voff, cols, math.max(4, math.floor(left / 3 / lh)))
+  if y > board_before then
     renderer.draw_rect(x, y, w, math.max(1, SCALE), style.divider)
     y = y + vpad
   end

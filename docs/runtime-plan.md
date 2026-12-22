@@ -17,7 +17,7 @@ the middle three.
 | layer | status | where |
 |---|---|---|
 | libuv loop + real worker threads | **done** | `src/lworker.c` — N threads, N loops, N interpreters |
-| **Blackboard** — shared coordination state | built (no studio view yet) | `src/lbb.c` + `lua/bb.lua` (see below) |
+| **Blackboard** — shared coordination state | built, with a Studio view | `src/lbb.c` + `lua/bb.lua` (see below) |
 | **HTN** — decompose a goal into a task network | built | `lua/htn.lua` + `lua/workitems.lua`, items on the `bb.*` work queue |
 | **Event gateway** — outside world triggers a plan | to build | C transport, Lua policy |
 | skills / tool-packs — the domain opinion | exists | `lua/skills/*` |
@@ -112,8 +112,24 @@ compare-and-set; a stale write is a `[conflict]` naming the current version),
 `bb_facts` and `bb_changes` (a model cannot hold a watch across turns, so it
 gets a cursor to pass back). Claims keep their own tools (`claim`, `release`,
 `claims`) and work items theirs (`take_work`, `work_done`, `work_failed`,
-`work_items`), which now draw from this same queue. Not built yet: the studio
-claims/work view.
+`work_items`), which now draw from this same queue.
+
+    bb.board() -> { claims = {...}, queues = {...} }
+
+`bb.board()` is the coordination view in one read: a row per claim holder
+(resource, mode, intent, time left on its lease) and, per queue, its counts and
+the items someone holds with the lease each has left. Studio's Fleet workspace
+draws it under the roster (CLAIMS and WORK, refreshed once a second), queues
+with live work first (`tests/studio_fleet_board.lua`).
+
+`bb.forget(queue)` keeps items that are still held, since their holder may yet
+report. The queue is then remembered as forgotten: its held items are never
+handed on when a lease runs out, a late `done` or `fail` is accepted and drops
+the item, an item whose lease expires is dropped by the next take, and posting
+to the queue's name again starts a clean group. That is what an HTN group
+cancelled while a worker in another process still runs one of its items needs:
+the item leaves the board when that worker finishes instead of staying until
+someone resets it (`tests/bb.lua`).
 
 **This also answers today's ask directly.** The worker roster (`worker.list()`,
 just landed) says *how many* and their last line. The blackboard says *what each
