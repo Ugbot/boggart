@@ -164,6 +164,139 @@ eq(htn_result(htn.plan_lua("nosuch", {})), htn_result(htn.plan("nosuch", {})), "
 htn.LIMITS.depth, htn.LIMITS.expansions = saved_limits.depth, saved_limits.expansions
 goap.actions, htn.tasks = saved_actions, saved_tasks
 
+-- ---- the persistent planner object (planner_c.new) ---------------------------
+-- Compiled once from a declared vocabulary, then planned against many times.
+-- It runs the same core, so it must give the Lua planner's answers too.
+local function truthy(st)
+  local t = {}
+  for k, v in pairs(st or {}) do if v then t[k] = true end end
+  return t
+end
+local function step_names(r)
+  local t = {}
+  for i, s in ipairs(r.steps) do t[i] = s.action end
+  return t
+end
+
+for i = 1, 200 do
+  local acts = rand_actions(atoms, rnd(10))
+  local start, goal = rand_cond(atoms, 4), rand_cond(atoms, 3)
+  local limits = { expansions = ({ 3, 20, 5000 })[rnd(3)], plan_len = ({ 2, 64 })[rnd(2)] }
+  local p = core.new{ atoms = atoms }
+  for _, a in ipairs(acts) do p:action(a.name, a) end
+  local want = result(goap.search_lua(start, goal, acts, limits))
+  local r, why = p:plan(start, { state = goal },
+    { goap_expansions = limits.expansions, plan_len = limits.plan_len })
+  local got = r and result(step_names(r), r.cost) or result(nil, why)
+  eq(want, got, "persistent goap domain " .. i)
+end
+
+local function flat(tree, out)
+  out = out or {}
+  if tree.kind == "prim" then out[#out + 1] = tree.name
+  else for _, c in ipairs(tree.children) do flat(c, out) end end
+  return out
+end
+
+for i = 1, 200 do
+  local acts = rand_actions(atoms, rnd(6) + 1)
+  local reg = {}
+  for _, a in ipairs(acts) do reg[a.name] = a end
+  goap.actions = reg
+  htn.tasks = {}
+  local p = core.new{ atoms = atoms }
+  for _, a in ipairs(acts) do p:action(a.name, a) end
+  local ntasks = rnd(4)
+  for t = 1, ntasks do
+    local methods = {}
+    for m = 1, rnd(3) do
+      local subs = {}
+      for s = 1, rnd(3) do
+        local sub = rand_sub(ntasks, acts)
+        if sub.action == "nope" then sub.action = acts[1].name end   -- undeclared: an error here
+        subs[s] = sub
+      end
+      methods[m] = { name = "m" .. m, pre = rand_cond(atoms, 1), subtasks = subs }
+    end
+    assert(htn.define("T" .. t, { methods = methods }))
+    p:task("T" .. t, methods)
+  end
+  htn.LIMITS.depth = ({ 2, 16 })[rnd(2)]
+  htn.LIMITS.expansions = ({ 4, 60, 2000 })[rnd(3)]
+  local banned = {}
+  if rnd(4) == 1 then banned["T1/m1"] = true end
+  local start = rand_cond(atoms, 4)
+  local tree, final = htn.plan_lua("T1", start, { banned = banned })
+  local want = tree and (ser(flat(tree)) .. "|" .. ser(truthy(final))) or ("nil|" .. tostring(final))
+  local r, why = p:plan(start, { task = "T1" },
+    { banned = banned, depth = htn.LIMITS.depth, expansions = htn.LIMITS.expansions })
+  local got = r and (ser(step_names(r)) .. "|" .. ser(r.state)) or ("nil|" .. tostring(why))
+  eq(want, got, "persistent htn domain " .. i)
+end
+htn.LIMITS.depth, htn.LIMITS.expansions = saved_limits.depth, saved_limits.expansions
+goap.actions, htn.tasks = saved_actions, saved_tasks
+
+do
+  local function err(f)
+    local okf, e = pcall(f)
+    return not okf and tostring(e) or "no error"
+  end
+  local p = core.new{ atoms = { "built", "tested", "shipped" } }
+  eq(core.LIMITS.max_atoms, core.max_atoms, "LIMITS carries the atom cap")
+  ok(err(function() p:action("build", { effect = { biult = true } }) end):find("undeclared atom 'biult'", 1, true),
+     "a misspelled atom in an action is an error, not a new atom")
+  p:action("build", { effect = { built = true }, cost = 2, dispatch = { tool = "make" } })
+  p:action("test", { pre = { built = true }, effect = { tested = true }, dispatch = 7 })
+  ok(err(function() p:action("build", { effect = { built = true } }) end):find("already declared", 1, true),
+     "an action cannot be redeclared")
+  ok(err(function() p:task("ship", { { name = "m", subtasks = { { action = "deploy" } } } }) end)
+     :find("undeclared action 'deploy'", 1, true), "a task naming an undeclared action is an error")
+  -- that failure left nothing half-defined: the task can still be defined
+  p:task("ship", { methods = {
+    { name = "fast", pre = { tested = true }, subtasks = { { tool = "push", effect = { shipped = true } } } },
+    { name = "full", subtasks = { { achieve = { tested = true } }, { task = "ship" } } },
+  } })
+  ok(err(function() p:task("ship", { { name = "x", subtasks = {} } }) end):find("already defined", 1, true),
+     "a task cannot be redefined")
+  local r = assert(p:plan({}, { task = "ship" }))
+  eq(ser(step_names(r)), ser({ "build", "test", "push" }), "htn plan through achieve and recursion")
+  eq(r.kind, "htn", "htn result kind")
+  eq(r.cost, 4, "htn cost sums actions and inline steps")
+  eq(ser(r.methods), ser({ "ship/full", "ship/fast" }), "the methods taken, in order")
+  eq(ser(r.state), ser({ built = true, tested = true, shipped = true }), "the state after the plan")
+  eq(r.steps[1].dispatch.tool, "make", "dispatch values come back untouched")
+  eq(r.steps[2].dispatch, 7, "dispatch values come back untouched (number)")
+  local g = assert(p:plan({ built = true, unrelated = true }, { state = { tested = true } }))
+  eq(ser(step_names(g)), ser({ "test" }), "goap plan from a state with undeclared atoms in it")
+  eq(g.kind, "goap", "goap result kind")
+  ok(err(function() p:plan({}, { state = { tseted = true } }) end):find("undeclared atom 'tseted'", 1, true),
+     "an undeclared goal atom is an error")
+  local n, why = p:plan({}, { task = "nosuch" })
+  eq(tostring(n) .. "|" .. tostring(why), "nil|unknown task: nosuch", "an unknown root task")
+  p:task("later", { { name = "m", subtasks = { { task = "never" } } } })
+  n, why = p:plan({}, { task = "later" })
+  eq(why, "unknown task: never", "a task named but never defined fails as unknown")
+  n, why = p:plan({}, { task = "ship" }, { banned = { ["ship/full"] = true } })
+  eq(why, "method ship/full failed earlier in this run", "banned methods are honoured per call")
+  ok(p:plan({}, { task = "ship" }) ~= nil, "and the ban does not outlive the call")
+  local d = p:describe()
+  ok(d:find("3/256 atoms, 2 actions, 3 tasks", 1, true), "describe counts the domain")
+  ok(d:find("action test (cost 1): pre built => +tested", 1, true), "describe shows an action")
+  ok(d:find("task ship: fast(1 steps) full(2 steps)", 1, true), "describe shows a task's methods")
+  ok(d:find("task never: named but not defined", 1, true), "describe shows a dangling task name")
+  local small = core.new{ max_atoms = 2 }
+  ok(err(function() small:atoms{ "a", "b", "c" } end):find("atom budget of 2 exceeded by 'c'", 1, true),
+     "the declared atom budget is enforced")
+  ok(err(function() core.new{ max_atoms = core.max_atoms + 1 } end):find("max_atoms must be", 1, true),
+     "a budget over the compile-time cap is refused")
+  -- names are owned by the planner: the Lua strings they came from can go
+  local q = core.new()
+  q:atoms{ string.rep("z", 3) .. "x" }
+  q:action(table.concat({ "dyn", "amic" }), { effect = { zzzx = true } })
+  collectgarbage(); collectgarbage()
+  eq(step_names(assert(q:plan({}, { state = { zzzx = true } })))[1], "dynamic", "owned names survive a GC")
+end
+
 -- ---- bench: a large domain of each kind -----------------------------------------
 local function timeit(f)
   local best = math.huge
@@ -199,6 +332,23 @@ do
   ok(tc < tl, "the core is faster on the large goap domain")
   io.write(string.format("bench goap 60-step/210 actions: lua %.2f ms, c %.3f ms (%.0fx)\n",
     tl * 1000, tc * 1000, tl / math.max(tc, 1e-9)))
+  -- the persistent object compiles once; a caller that replans per turn pays
+  -- only the search
+  local atomset, names = {}, {}
+  for _, a in ipairs(acts) do
+    for k in pairs(a.pre or {}) do atomset[k] = true end
+    for k in pairs(a.effect) do atomset[k] = true end
+  end
+  for k in pairs(atomset) do names[#names + 1] = k end
+  table.sort(names)
+  local p = core.new{ atoms = names }
+  for _, x in ipairs(acts) do p:action(x.name, x) end
+  local r = assert(p:plan({}, { state = goal }))
+  eq(ser(step_names(r)) .. "|" .. r.cost, ser(a) .. "|" .. b, "large goap domain: the object finds the same plan")
+  local tp = timeit(function() p:plan({}, { state = goal }) end)
+  ok(tp < tl, "the object is faster than Lua on the large goap domain")
+  io.write(string.format("bench goap object (compiled once): %.3f ms (%.0fx lua, %.1fx per-call c)\n",
+    tp * 1000, tl / math.max(tp, 1e-9), tc / math.max(tp, 1e-9)))
 end
 
 -- HTN: L1..L7, each with two methods that decompose the rest of the chain and

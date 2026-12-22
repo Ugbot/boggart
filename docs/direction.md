@@ -59,8 +59,11 @@ whole.
   **First slice built** (`src/lplanner.c`, BSWARM-103): GOAP A* and HTN
   backtracking decomposition in C behind the unchanged `goap.search` /
   `htn.plan`, held to the Lua planner on random domains and benched faster
-  (`tests/planner_c.lua`). Still design: the persistent planner object with a
-  declared vocabulary and arenas (`planner.md` §4).
+  (`tests/planner_c.lua`). The persistent planner object is built too:
+  `planner_c.new()` with a declared vocabulary, owned names, domains compiled
+  once, `p:plan` / `p:describe` (`src/lplanner_obj.c`, `planner.md` §4). Still
+  design: arenas in place of the growable buffers, and moving execution's
+  state checks onto the core.
 
 ## Workspace & git (`workspace.md`)
 

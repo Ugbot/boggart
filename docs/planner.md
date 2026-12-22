@@ -35,10 +35,29 @@
 >   costs (subtype included), trees, final states and failure reasons, and
 >   benches a large domain of each kind (about 180x on a 60-step GOAP chain
 >   among 150 distractors, about 70x on a backtracking-heavy HTN domain).
->   Execution, replanning and work items stay in Lua. Not yet built from §4
->   below: the persistent `planner.new()` object with declared vocabulary and
->   arena-owned names (domains are compiled per call from the Lua tables), the
->   `p:describe()` surface, and moving execution's state checks onto the core.
+>   Execution, replanning and work items stay in Lua. The search is in
+>   `src/plancore.c` (`src/plancore.h`), shared by two front ends: the
+>   per-call `goap`/`htn` in `src/lplanner.c`, and the persistent object.
+>
+> - **C core, second slice (BSWARM-103)** — `src/lplanner_obj.c`: the
+>   persistent planner of §4 as `planner_c.new{ max_atoms=, atoms= }`, with
+>   `p:atoms{}`, `p:action(name, {pre=, effect=, cost=, dispatch=})`,
+>   `p:task(name, methods)` (methods as `htn.define` takes them:
+>   `{name=, pre=, subtasks={...}}`, subtasks `task`/`achieve`/`action`/`tool`),
+>   `p:plan(start, {task=} | {state=}, opts)` and `p:describe()`, plus
+>   `planner_c.LIMITS`. The vocabulary is declared: an undeclared atom in an
+>   action, method, subtask or goal, or an undeclared action named by a
+>   subtask, is an error when it is written, not a new atom. Names are copied
+>   into storage the planner owns. Domains are compiled once at declaration,
+>   so a replan pays only the search (about 3.7x faster than the per-call core
+>   on the 60-step GOAP bench). Definitions are append-only — redefining an
+>   action or task is an error — and a task may name a task defined later.
+>   `p:plan` returns `{kind, steps = {{action=, dispatch=}}, cost, state,
+>   methods}` or `nil, reason`, with the same reasons as the Lua planner;
+>   `tests/planner_c.lua` holds it to `goap.search_lua` and `htn.plan_lua` on
+>   400 more random domains. Not yet built: arenas (the buffers are growable
+>   `realloc` arrays freed by `__gc`, still bounded by the LIMITS), and moving
+>   execution's state checks onto the core.
 >
 > The rest of this document is the fuller design the first slice was cut from;
 > read it as the destination, not the next commit.
@@ -180,6 +199,10 @@ planner's and `__gc` reclaims it with everything else.
 
 ## 4. C layer — `src/lplanner.c`, exposing the `planner` global
 
+> Built (BSWARM-103) as `require("planner_c").new` in `src/lplanner_obj.c`,
+> a module rather than a global; `p:task` takes methods in `htn.define`'s
+> shape, and the arena below is not built yet (see the status note).
+
 A new C module in the exact shape of `sys`/`db`/`swarm`/`mcp`, and following the
 **userdata + metatable** convention that `src/ldb.c` and `src/lmcp.c` already
 use: `lua_newuserdatauv` for the planner (its tasks, interned+owned atom/action
@@ -192,9 +215,10 @@ Proposed surface (Lua passes names; C interns, owns, validates, and asserts):
 planner.new(opts)                 -> p        -- opts.atoms budget asserted <= PLAN_MAX_ATOMS
 p:atoms{ "tests_pass", ... }                  -- declare the vocabulary; names arena-copied
 p:action(name, {pre=, eff=, cost=, dispatch=})-- a primitive task (GOAP action / HTN leaf)
-p:task(name, { {guard=, steps={...}}, ... })  -- a compound task: ordered methods
-p:plan(world, goal)                           -- goal = {task="deploy"} | {state={tests_pass=true}}
-                                              --  -> { steps={{action=,dispatch=},...}, cost=, kind= } | nil, reason
+p:task(name, { {name=, pre=, subtasks={...}}, ... })  -- a compound task: ordered methods
+p:plan(world, goal, opts)                     -- goal = {task="deploy"} | {state={tests_pass=true}}
+                                              --  -> { steps={{action=,dispatch=},...}, cost=, kind=,
+                                              --       state=, methods= } | nil, reason
 p:describe()                                  -- text for doctor / the library panel
 planner.LIMITS                                -- the constants above, for the fingerprint & tests
 ```
