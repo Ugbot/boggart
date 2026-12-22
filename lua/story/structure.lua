@@ -73,6 +73,54 @@ end
 -- scene's t, so they are not part of the scene's starting state.)
 local function before(sc) return (tonumber(sc.t) or 0) - 1e-6 end
 
+-- ---- chapters: the card and where each chapter stands ----------------------------------------------------
+-- In order: a status further down the list means the chapter is further along.
+M.CHAPTER_STATUS_ORDER = { "card", "outlined", "drafted", "revised", "done" }
+M.CHAPTER_STATUS = {}
+for i, s in ipairs(M.CHAPTER_STATUS_ORDER) do M.CHAPTER_STATUS[s] = i end
+
+function M.chapter(book, n) return one("SELECT * FROM st_chapter WHERE book = ? AND ord = ?", { book, math.tointeger(tonumber(n)) }) end
+function M.chapters(book) return q("SELECT * FROM st_chapter WHERE book = ? ORDER BY ord", { book }) end
+
+-- -> the row as it would be after the change, errors. What the model alone can
+-- check: the chapter number, a known status, and that a chapter is not called
+-- outlined (or further) with nothing planned in it. Whether its prose exists
+-- is a file question; the command checks that before it writes.
+function M.check_chapter(book, c)
+  local errs = {}
+  local n = math.tointeger(tonumber(c.n or c.ord))
+  if not n or n < 1 then return nil, { "a chapter needs n= (a chapter number from 1)" } end
+  local cur = M.chapter(book, n) or {}
+  local r = { ord = n }
+  for _, k in ipairs{ "title", "card", "summary", "file" } do
+    if c[k] ~= nil then r[k] = tostring(c[k]) else r[k] = cur[k] end
+  end
+  if r.card and r.card:find("\n") then errs[#errs + 1] = "a card is one line" end
+  r.status = c.status or cur.status or "card"
+  local rank = M.CHAPTER_STATUS[r.status]
+  if not rank then
+    errs[#errs + 1] = "'" .. tostring(r.status) .. "' is not a chapter status (" .. table.concat(M.CHAPTER_STATUS_ORDER, "|") .. ")"
+  elseif rank >= M.CHAPTER_STATUS.outlined and #M.scenes(book, n) == 0 and not c.has_plan then
+    errs[#errs + 1] = "chapter " .. n .. " has no scenes or plan to be " .. r.status .. " (scene add chapter=" .. n .. " ...)"
+  end
+  return r, errs, cur.ord ~= nil and cur or nil
+end
+
+-- Make or update a chapter's row; fields not given keep their value.
+function M.set_chapter(book, c, via)
+  local r, errs, cur = M.check_chapter(book, c)
+  if not r then return nil, errs[1] end
+  if #errs > 0 and not c.force then return nil, table.concat(errs, "; ") end
+  run([[INSERT OR REPLACE INTO st_chapter(book, ord, title, card, summary, status, file, source)
+        VALUES(?,?,?,?,?,?,?,?)]],
+    { book, r.ord, r.title or "", r.card or "", r.summary or "", r.status, r.file or "",
+      (cur and cur.source) or c.source or via or "author" })
+  sm.fts_put(book, "chapter", "C" .. r.ord, (r.title or "") .. "\n" .. (r.card or "") .. "\n" .. (r.summary or ""))
+  sm.log_change(book, "chapter", "C" .. r.ord, cur and { status = cur.status, title = cur.title, card = cur.card } or nil, r, via)
+  return string.format("chapter %d [%s]%s", r.ord, r.status, (r.title or "") ~= "" and (" \"" .. r.title .. "\"") or "")
+    .. (#errs > 0 and (" (forced past: " .. table.concat(errs, "; ") .. ")") or "")
+end
+
 -- ---- scenes -------------------------------------------------------------------------------------------
 -- -> resolved scene, errors, warnings. Errors: a name that does not resolve,
 -- a POV or cast member who has ended by then, and one person in two places at
@@ -82,6 +130,12 @@ function M.check_scene(book, s)
   local errs, warns = {}, {}
   local r = { chapter = tonumber(s.chapter), title = s.title, summary = s.summary, goal = s.goal, cast = {} }
   if not r.chapter then errs[#errs + 1] = "a scene needs chapter=" end
+  -- a chapter the author has signed off is closed to new scenes: a scene
+  -- added there now would be planned and never written
+  local ch = r.chapter and M.chapter(book, r.chapter)
+  if ch and ch.status == "done" then
+    errs[#errs + 1] = "chapter " .. ch.ord .. " is done; reopen it first (chapter card n=" .. ch.ord .. " status=revised)"
+  end
   if s.pov and s.pov ~= "" then
     local e, ee = sm.resolve1(book, s.pov)
     if not e then errs[#errs + 1] = "pov: " .. ee
@@ -450,6 +504,7 @@ end
 
 sm.APPLY["thread.add"] = function(book, p, via) return M.add_thread(book, p, via) end
 sm.APPLY["thread.close"] = function(book, p, via) return M.close_thread(book, p.id, p.pos, via) end
+sm.APPLY["chapter.card"] = function(book, p, via) return M.set_chapter(book, p, via) end
 sm.APPLY["scene.add"] = function(book, p, via) return M.add_scene(book, p, via) end
 sm.APPLY["beat.add"] = function(book, p, via) return M.add_beat(book, p, via) end
 
@@ -723,12 +778,17 @@ function M.plan_chapter(b, n)
   if #scenes == 0 then return nil, "chapter " .. n .. " has no scenes (scene add chapter=" .. n .. " ...)" end
   local p = dr.load_plan(b, n)
   local fresh = not p
+  -- the chapter's own card, when it has one, names the plan; else its first scene
+  local ch = M.chapter(b.name, n)
   if fresh then
     p = dr.parse("")
     p.meta.chapter = tostring(n)
-    if scenes[1].title ~= "" then p.meta.title = scenes[1].title end
+    local title = ch and ch.title ~= "" and ch.title or scenes[1].title
+    if title ~= "" then p.meta.title = title end
     if scenes[1].pov then p.meta.pov = scenes[1].pov end
-    if scenes[1].summary ~= "" then p.preamble = { "Card: " .. scenes[1].summary } end
+    local card = ch and ch.card ~= "" and ch.card or scenes[1].summary
+    if card ~= "" then p.preamble = { "Card: " .. card } end
+    if ch and ch.file ~= "" then p.meta.target = ch.file end
   end
   local have = {}
   for _, x in ipairs(p.beats) do if x.ref then have[x.ref] = true end end
@@ -743,8 +803,15 @@ function M.plan_chapter(b, n)
   end
   local ok, e = dr.save_plan(b, n, p)
   if not ok then return nil, tostring(e) end
-  return string.format("%s .boggart/plans/ch%02d.md: %d beat%s from %d scene%s", fresh and "Wrote" or "Updated", n,
-    added, added == 1 and "" or "s", #scenes, #scenes == 1 and "" or "s")
+  -- a chapter that was only a card is outlined now; one further along stays
+  local moved = ""
+  if ch and ch.status == "card" then
+    M.set_chapter(b.name, { n = n, status = "outlined" }, "plan")
+    sm.export(b.name, b.root)
+    moved = "; chapter " .. n .. " is outlined"
+  end
+  return string.format("%s .boggart/plans/ch%02d.md: %d beat%s from %d scene%s%s", fresh and "Wrote" or "Updated", n,
+    added, added == 1 and "" or "s", #scenes, #scenes == 1 and "" or "s", moved)
 end
 
 -- The scene a plan beat's [Bn] belongs to, for the drafting packet.
@@ -973,7 +1040,62 @@ local function thread_get(a)
   return table.concat(out, "\n")
 end
 
+-- chapter card n= [title= card= summary= status= file=]: make or update the
+-- chapter's row. Past "outlined" the chapter's prose file must exist: a
+-- chapter is not drafted until there is a draft.
+local function chapter_card(a)
+  local b, e = open(a); if not b then return E(e) end
+  local n = math.tointeger(tonumber(a.n or a.chapter))
+  if not n then return E("chapter card needs n= (a chapter number)") end
+  local c = { n = n, title = a.title, card = a.card, summary = a.summary, status = a.status, file = a.file or a.path,
+              source = a.source, force = a.force == true }
+  local dr = require("story.draft")
+  local p = dr.load_plan(b, n)
+  c.has_plan = p ~= nil and #p.beats > 0
+  local r, errs = M.check_chapter(b.name, c)
+  if not r then return E(errs[1]) end
+  local rank = M.CHAPTER_STATUS[r.status]
+  if rank and rank >= M.CHAPTER_STATUS.drafted then
+    local target = (r.file ~= nil and r.file ~= "") and r.file or dr.target_of(b, n, p)
+    local text = sb.read(b.root .. "/" .. target)
+    if not (text and text:match("%S")) then
+      errs[#errs + 1] = "chapter " .. n .. " cannot be " .. r.status .. ": no prose in " .. target
+    end
+  end
+  if #errs > 0 and not c.force then
+    return E("chapter refused:\n" .. verdict(errs, {}) .. "\n(fix it, or force=true for a deliberate break)")
+  end
+  -- the checks are done; the apply re-runs only the model's half
+  c.has_plan, c.force = c.has_plan or nil, c.force or (#errs > 0) or nil
+  return sw.write(b, a, "chapter", "card", c, string.format("chapter %d%s%s", n,
+    r.title and r.title ~= "" and (" \"" .. r.title .. "\"") or "", " [" .. r.status .. "]"))
+end
+
+local function chapter_line(book, ch)
+  local scenes = M.scenes(book, ch.ord)
+  return string.format("%3d  [%-8s] %s%s  -- %d scene%s%s", ch.ord, ch.status, ch.title ~= "" and ch.title or "(untitled)",
+    ch.card ~= "" and (": " .. ch.card) or "", #scenes, #scenes == 1 and "" or "s",
+    ch.file ~= "" and ("  -> " .. ch.file) or "")
+end
+
+local function chapter_cards(a)
+  local b, e = open(a); if not b then return E(e) end
+  local rows = M.chapters(b.name)
+  if #rows == 0 then return "No chapter cards (chapter card n= title= card=)." end
+  local out, by = {}, {}
+  for _, ch in ipairs(rows) do
+    out[#out + 1] = chapter_line(b.name, ch)
+    by[ch.status] = (by[ch.status] or 0) + 1
+  end
+  local tally = {}
+  for _, st in ipairs(M.CHAPTER_STATUS_ORDER) do if by[st] then tally[#tally + 1] = by[st] .. " " .. st end end
+  out[#out + 1] = string.format("%d chapter%s: %s", #rows, #rows == 1 and "" or "s", table.concat(tally, ", "))
+  return table.concat(out, "\n")
+end
+
 M.ACTIONS = {
+  -- merged into the book's own chapter noun (list/get/progress read the files)
+  chapter = { card = chapter_card, cards = chapter_cards },
   thread = { add = thread_add, list = thread_list, get = thread_get, close = thread_close },
   scene = { add = scene_add, list = scene_list, get = scene_get, plan = scene_plan, context = context_show },
   beat = { add = beat_add, list = scene_list },
@@ -994,10 +1116,13 @@ M.DESCRIPTION = "STRUCTURE (checked against the world while it is still a plan):
   .. "holds, one person in two places, telling a fact the teller does not know, a payoff before its setup) is "
   .. "REFUSED with the reason. context show (scene= or beat=): what a drafter is given for the scene, tier by tier, "
   .. "with why each item is there and what it costs. line list|get (n= chapter, id=3.2): the paragraphs written from "
-  .. "a plan line, by their prose anchors."
+  .. "a plan line, by their prose anchors. chapter card (n=, title=, card= one line, summary=, status=card|outlined|"
+  .. "drafted|revised|done, file=): the chapter's row; outlined needs scenes or a plan, drafted and later need its prose, "
+  .. "and a done chapter refuses new scenes|cards (every chapter row and where it stands)."
 
 M.PROPS = {
   chapter = { type = "integer", description = "scene: the chapter it belongs to" },
+  status = { type = "string", description = "a status (a list filter, or chapter card: card|outlined|drafted|revised|done)" },
   scene = { type = "string", description = "beat/context: a scene id like S2" },
   beat = { type = "string", description = "context: a beat id like B4" },
   pov = { type = "string" }, place = { type = "string" },

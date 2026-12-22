@@ -8,7 +8,7 @@
 for _, t in ipairs{ "st_entity", "st_alias", "st_event", "st_delta", "st_fact", "st_knows", "st_promise",
                     "st_exemption", "st_proposal", "st_change", "st_seq", "st_fts",
                     "st_dimension", "st_ledger", "st_assumption", "st_rule", "st_scene", "st_beat",
-                    "st_thread", "st_beat_thread" } do
+                    "st_thread", "st_beat_thread", "st_chapter" } do
   bog.db:run("DROP TABLE IF EXISTS " .. t)
 end
 local sm, sc, sv = require("story.model"), require("story.core"), require("story.view")

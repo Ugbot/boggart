@@ -502,7 +502,11 @@ for noun, acts in pairs(sps.ACTIONS) do M.ACTIONS[noun] = acts end
 for noun, act in pairs(sps.DEFAULT) do DEFAULT[noun] = act end
 -- scenes, beats, the context inspector and prose anchors (lua/story/structure.lua, M3)
 local sst = require("story.structure")
-for noun, acts in pairs(sst.ACTIONS) do M.ACTIONS[noun] = acts end
+-- merged per action: structure adds to the book's chapter noun, not replaces it
+for noun, acts in pairs(sst.ACTIONS) do
+  M.ACTIONS[noun] = M.ACTIONS[noun] or {}
+  for act, fn in pairs(acts) do M.ACTIONS[noun][act] = fn end
+end
 for noun, act in pairs(sst.DEFAULT) do DEFAULT[noun] = act end
 -- per-character dialogue: attribution, distinctness, voice data (lua/story/dialogue.lua)
 local sdl = require("story.dialogue")

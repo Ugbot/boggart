@@ -59,7 +59,7 @@ M.READER = "reader"
 M.TABLES = { "st_entity", "st_alias", "st_event", "st_delta", "st_fact", "st_knows", "st_promise",
              "st_exemption", "st_proposal", "st_change", "st_seq", "st_fts",
              "st_dimension", "st_ledger", "st_assumption", "st_rule", "st_scene", "st_beat",
-             "st_thread", "st_beat_thread" }
+             "st_thread", "st_beat_thread", "st_chapter" }
 local ready = false
 function M.ensure_schema()
   if ready then return true end
@@ -119,6 +119,12 @@ function M.ensure_schema()
         opened_pos REAL, closed_pos REAL, source TEXT, owner TEXT, conflict TEXT, stakes TEXT, PRIMARY KEY (book, id))]],
     [[CREATE TABLE IF NOT EXISTS st_beat_thread (book TEXT, beat TEXT, thread TEXT, effect TEXT,
         PRIMARY KEY (book, beat, thread))]],
+    -- A chapter's card and where it stands (card, outlined, drafted, revised,
+    -- done): the unit an author plans and signs off. Scenes carry their
+    -- chapter number; this row says what the chapter is for and whether it is
+    -- still open to new scenes.
+    [[CREATE TABLE IF NOT EXISTS st_chapter (book TEXT, ord INTEGER, title TEXT, card TEXT, summary TEXT,
+        status TEXT, file TEXT, source TEXT, PRIMARY KEY (book, ord))]],
     [[CREATE VIRTUAL TABLE IF NOT EXISTS st_fts USING fts5(book UNINDEXED, kind UNINDEXED, id UNINDEXED,
         text, tokenize = 'porter unicode61')]],
   } do run(sql) end
@@ -1272,6 +1278,7 @@ M.MIRROR = {
   { file = "beats", tbl = "st_beat", key = "id" },
   { file = "threads", tbl = "st_thread", key = "id" },
   { file = "beat_threads", tbl = "st_beat_thread", key = "beat, thread" },
+  { file = "chapters", tbl = "st_chapter", key = "ord" },
   { file = "seq", tbl = "st_seq", key = "kind" },
 }
 

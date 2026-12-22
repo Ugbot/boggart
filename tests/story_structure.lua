@@ -7,7 +7,7 @@
 for _, t in ipairs{ "st_entity", "st_alias", "st_event", "st_delta", "st_fact", "st_knows", "st_promise",
                     "st_exemption", "st_proposal", "st_change", "st_seq", "st_fts",
                     "st_dimension", "st_ledger", "st_assumption", "st_rule", "st_scene", "st_beat",
-                    "st_thread", "st_beat_thread" } do
+                    "st_thread", "st_beat_thread", "st_chapter" } do
   bog.db:run("DROP TABLE IF EXISTS " .. t)
 end
 local sm, sc, st, sd = require("story.model"), require("story.core"), require("story.structure"), require("story.draft")
@@ -284,6 +284,45 @@ has(outline_of(1, { paragraphs = "3-3" }), "into 3-3 paragraph lines", "an expli
 pw.beats[1].lines = { { id = "1.1", text = "She turns the key." }, { id = "1.2", text = "The door gives." } }
 has(sd.packet(bk, 6, pw, { kind = "write", beat = pw.beats[1], lines = pw.beats[1].lines, line = pw.beats[1].lines[1] }),
   "give it the most room in the chapter", "the write of a key beat says it too")
+
+-- ---- chapters: a card per chapter, and where it stands ------------------------------------------------------
+has(A{ noun = "chapter", action = "card", n = 7, title = "The Vault", card = "Vera opens the vault and finds it empty." },
+  "chapter card: chapter 7 [card] \"The Vault\"", "a chapter card is made, status card")
+ok(st.chapter(book, 7) and st.chapter(book, 7).card == "Vera opens the vault and finds it empty.", "the card is stored")
+has(A{ noun = "chapter", action = "card", n = 7, status = "outlined" }, "has no scenes or plan to be outlined",
+  "a chapter with nothing planned cannot be outlined")
+has(A{ noun = "chapter", action = "card", n = 7, status = "finished" }, "is not a chapter status", "an unknown status is refused")
+has(A{ noun = "chapter", action = "card", n = 7, card = "one\ntwo" }, "a card is one line", "a card is one line")
+iserr(A{ noun = "chapter", action = "card", title = "x" }, "a card needs n=")
+local s_vault = A{ noun = "scene", action = "add", chapter = 7, title = "Vault", pov = "vera", place = "archive", t = 12 }:match("scene added: (S%d+)")
+ok(s_vault ~= nil, "a scene for the vault chapter")
+A{ noun = "beat", action = "add", scene = s_vault, text = "Vera swings the vault door open." }
+local planned7 = A{ noun = "scene", action = "plan", chapter = 7 }
+has(planned7, "chapter 7 is outlined", "planning a carded chapter outlines it")
+ok(st.chapter(book, 7).status == "outlined", "the row says outlined")
+local p7 = sd.load_plan(sbk.load(B), 7)
+ok(p7 and p7.meta.title == "The Vault", "the plan takes the chapter's title from its card, not its first scene")
+ok(p7 and p7.preamble[1] == "Card: Vera opens the vault and finds it empty.", "and the card line")
+has(A{ noun = "chapter", action = "card", n = 7, status = "drafted" }, "no prose in chapters/07.md",
+  "a chapter is not drafted until there is a draft")
+local fh = io.open(B .. "/chapters/07.md", "w"); fh:write("# The Vault\n\nThe door swung open on nothing.\n"); fh:close()
+has(A{ noun = "chapter", action = "card", n = 7, status = "done" }, "chapter 7 [done]", "with prose it can be signed off")
+ok(st.chapter(book, 7).title == "The Vault", "a status change keeps the title")
+has(A{ noun = "scene", action = "add", chapter = 7, title = "Late", pov = "vera", place = "archive", t = 13 },
+  "chapter 7 is done; reopen it first", "a done chapter refuses a new scene at plan time")
+has(A{ noun = "scene", action = "add", chapter = 7, title = "Late", pov = "vera", place = "archive", t = 13, force = true },
+  "scene added", "force=true lets a deliberate one through")
+has(Mdl{ noun = "chapter", action = "card", n = 8, title = "Aftermath", card = "Moth counts the cost." }, "Proposed",
+  "the model's chapter card is a proposal")
+ok(st.chapter(book, 8) == nil, "and is not applied until the author accepts it")
+local cards = A{ noun = "chapter", action = "cards" }
+has(cards, "7  [done    ] The Vault: Vera opens the vault and finds it empty.  -- 2 scenes", "chapter cards lists each row")
+has(cards, "1 chapter: 1 done", "with a tally by status")
+has(A{ noun = "chapter", action = "get", n = 1 }, "held breath", "the book's own chapter get still reads the prose")
+ok(sys.stat(B .. "/.boggart/story/chapters.jsonl") == "file", "chapter rows are mirrored into the book")
+sm.drop_book(book)
+bog.store.kv_del("story.mirror." .. book)
+has(A{ noun = "chapter", action = "cards" }, "7  [done    ] The Vault", "and restored from the mirror")
 
 io.write(string.format("story_structure: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end
