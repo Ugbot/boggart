@@ -572,6 +572,9 @@ function M.new_agent(p)
     -- must produce (deliverables) and how it is checked (verify).
     run_id = p.run_id or p.parent_id or id,
     deliverables = p.deliverables, verify = p.verify,
+    -- The tracker task this child is closing: with a declared manifest in
+    -- its checkout, its tests run in gate mode, not quick (testrun.contract).
+    task_key = (type(p.task_key) == "string" and p.task_key ~= "") and p.task_key or nil,
     -- The shape this agent must answer in, if the coordinator asked for one.
     -- Checked by the exit contract, so a prose answer is a retryable failure
     -- rather than something the parent has to notice.
@@ -764,7 +767,23 @@ local function check_exit_contract(rec, stop)
       end
     end
   end
-  if rec.verify then
+  -- The project's declared tests, through the runner (testrun.contract): a
+  -- child is not done while they fail, whatever it says. The run's id and
+  -- the verdict's digest go on the record, so the completion can be checked
+  -- against the run that allowed it.
+  local tc = require("testrun.contract")
+  local tw = tc.want(rec)
+  local tool_verify = rec.verify
+  if tw then
+    local r = tc.check(rec, tw)
+    rec.testrun = { status = r.status, kind = r.kind, profile = r.profile, mode = r.mode,
+                    run_id = r.run_id, digest = r.digest, failing = r.failing }
+    if not r.ok then return true, false, r.reason end
+    -- a verify that only asked for the runner has had its answer
+    if tc.asked(rec.verify) and not (type(rec.verify) == "table" and rec.verify.tool) then tool_verify = nil end
+    if not tool_verify then return true, true, nil end
+  end
+  if tool_verify then
     local vtool = (type(rec.verify) == "table" and rec.verify.tool) or rec.verify
     local vargs = (type(rec.verify) == "table" and rec.verify.args) or {}
     if not next(vargs) and rec.deliverables and rec.deliverables[1] then
@@ -1104,7 +1123,8 @@ function M._run(rec, task)
   if bog.telemetry then
     bog.telemetry.agent_exit(
       { run_id = rec.run_id or rec.id, agent_id = rec.id, parent_id = rec.parent_id },
-      { delivered = delivered, verified = verified, reason = why, stop = stop })
+      { delivered = delivered, verified = verified, reason = why, stop = stop,
+        testrun = rec.testrun })
   end
   bog.store.thread_save(rec.id, { messages = rec.session.messages, status = status })
   if bog.sessionlog then pcall(bog.sessionlog.sync, rec.id, rec.id, rec.session.messages) end
@@ -1130,6 +1150,8 @@ function M._run(rec, task)
       -- the parsed object when the child was spawned with a schema, so the
       -- coordinator branches on a value instead of re-reading prose
       result = rec.result,
+      -- the test run that judged it (status, run_id, verdict digest), when one did
+      testrun = rec.testrun,
       -- the child thread, its branch and what it changed, when it has one
       thread = kinfo and kinfo.thread_id or nil, branch = kinfo and kinfo.branch or nil,
       commit = kinfo and kinfo.commit or nil, diff_stat = kinfo and kinfo.diff_stat or nil,

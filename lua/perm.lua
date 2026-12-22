@@ -48,6 +48,13 @@ M.GATED_IF = {
   -- one; a tracker another MCP server serves is shared with whoever else
   -- reads it, so a call that changes it asks like any other outside write.
   -- Reads (query, get, list) still run.
+  -- test_run runs only what the checkout's committed boggart.tests.lua
+  -- declares (the model names a profile, never an argv), so that runs
+  -- unasked, headless too; a manifest the agent changed, an inferred one,
+  -- one outside the workspace, and init ask (lua/testrun/tool.lua, M.asks).
+  test_run = function(input, st)
+    return require("testrun.tool").asks(input, st)
+  end,
   tracker = function(input)
     local ok, tc = pcall(require, "tracker_core")
     if not ok then return true end

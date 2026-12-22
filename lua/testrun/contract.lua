@@ -1,0 +1,144 @@
+-- testrun/contract.lua -- the test runner's part of an agent's exit contract
+-- (docs/testrun.md, "In the exit contract").
+--
+--   local c = require("testrun.contract")
+--   local want = c.want(rec)          -- nil, or { kind, root } when the runner should judge rec
+--   local r = c.check(rec)            -- { ok, status, reason, run_id, digest, profile, mode, failing }
+--
+-- A child that says it is done is not believed on its word when the project
+-- declares its tests: the runner runs them and its verdict decides. Only pass
+-- lets the child complete; fail, inconclusive and infra block it with the
+-- runner's reasons, failing tests named, so the retry knows what to fix.
+--
+-- When it runs:
+--   * rec.verify = { testrun = "gate" | "quick" | <profile> } (or the string
+--     "testrun" / "testrun:<kind>") asks for it outright;
+--   * otherwise it runs by default when the child's checkout (rec.testrun_root,
+--     else rec.workdir) holds boggart.tests.lua: "gate" for a record with a
+--     task key (it is closing tracked work), "quick" for any other child.
+-- A child with no checkout of its own is not judged by default: the process
+-- directory is whatever the host was started in, and a manifest found there
+-- would test the host's project, not the child's work.
+local M = {}
+
+-- The kind a verify value asks for, or nil when it is not a runner request.
+local function asked(verify)
+  if type(verify) == "table" and verify.testrun ~= nil then
+    local k = verify.testrun
+    if k == true then return "gate" end
+    return tostring(k)
+  end
+  if type(verify) == "string" then
+    if verify == "testrun" then return "gate" end
+    local k = verify:match("^testrun:([%w_%-]+)$")
+    if k then return k end
+  end
+  return nil
+end
+M.asked = asked
+
+local function has_manifest(root)
+  return root ~= nil and sys.stat(root .. "/" .. require("testrun.load").MANIFEST) ~= nil
+end
+
+local function root_of(rec)
+  local r = rec.testrun_root or rec.workdir or (rec.foreign and rec.foreign.cwd)
+  if type(r) == "string" and r ~= "" then return (r:gsub("/+$", "")) end
+  return nil
+end
+
+-- want(rec) -> { kind, root, explicit } | nil
+function M.want(rec)
+  if type(rec) ~= "table" then return nil end
+  local kind = asked(rec.verify)
+  local root = root_of(rec)
+  if kind then
+    -- Asked for outright: with no checkout named, the nearest manifest up
+    -- from the process directory, as `boggart test` would find it.
+    root = root or require("testrun.cli").find_root(require("uv").cwd())
+    return { kind = kind, root = root, explicit = true }
+  end
+  if not has_manifest(root) then return nil end
+  return { kind = (rec.task_key ~= nil and rec.task_key ~= "") and "gate" or "quick", root = root }
+end
+
+-- The failing tests, as suite::id, then any failing suite that named none.
+local MAX_IDS = 10
+local function failing_of(v)
+  local ids, seen = {}, {}
+  for _, t in ipairs(v.tests or {}) do
+    if t.status == "fail" or t.status == "error" or t.status == "timeout" then
+      local id = tostring(t.suite) .. "::" .. tostring(t.id)
+      if not seen[id] then seen[id] = true; ids[#ids + 1] = id end
+    end
+  end
+  for _, s in ipairs(v.suites or {}) do
+    if s.verdict ~= "pass" and not seen[s.name] then
+      local named = false
+      for _, id in ipairs(ids) do if id:sub(1, #s.name + 2) == s.name .. "::" then named = true break end end
+      if not named then seen[s.name] = true; ids[#ids + 1] = tostring(s.name) end
+    end
+  end
+  return ids
+end
+
+local function reason_of(kind, status, failing, reasons)
+  local parts = { string.format("testrun %s: %s", kind, status) }
+  if #failing > 0 then
+    local shown = {}
+    for i = 1, math.min(#failing, MAX_IDS) do shown[i] = failing[i] end
+    local more = #failing > MAX_IDS and string.format(" (and %d more)", #failing - MAX_IDS) or ""
+    parts[#parts + 1] = "failing: " .. table.concat(shown, ", ") .. more
+  end
+  for i = 1, math.min(#(reasons or {}), 3) do parts[#parts + 1] = tostring(reasons[i]) end
+  return table.concat(parts, "; ")
+end
+
+-- run(want, opts) -> verdict, info | raises
+local function run(w, opts)
+  local testrun = require("testrun")
+  if not w.root then error("no " .. testrun.MANIFEST .. " here or in any parent directory", 0) end
+  local m, lerr, lkind = testrun.load(w.root)
+  if not m then return nil, string.format("manifest (%s): %s", tostring(lkind), tostring(lerr)) end
+  local mode = (w.kind == "gate") and "gate" or "loop"
+  -- gate and quick are the conventional names: a manifest that does not
+  -- declare one gets its default selection under that mode. Any other name
+  -- is a profile the caller expects to exist.
+  local profile = w.kind
+  local p, perr = testrun.plan(m, { profile = profile })
+  if not p and (w.kind == "gate" or w.kind == "quick") and tostring(perr):find("no profile", 1, true) then
+    profile = nil
+    p, perr = testrun.plan(m, {})
+  end
+  if not p then return nil, tostring(perr) end
+  local ro = { mode = mode }
+  for k, v in pairs(opts or {}) do ro[k] = v end
+  local v, info = testrun.test(p, ro)
+  return v, info, profile, mode
+end
+
+-- check(rec[, w]) -> result
+-- result = { ok, status, reason, run_id, digest, kind, profile, mode, failing }
+-- Never raises: a runner that crashes is status infra, and blocks.
+function M.check(rec, w)
+  w = w or M.want(rec)
+  if not w then return nil end
+  local ok, v, info, profile, mode = pcall(run, w, rec.testrun_opts)
+  if not ok then
+    return { ok = false, status = "infra", kind = w.kind, failing = {},
+             reason = string.format("testrun %s: infra; the runner crashed: %s", w.kind, tostring(v)) }
+  end
+  if not v then
+    -- No manifest to run, or one that does not load or plan: nothing was
+    -- proven either way.
+    return { ok = false, status = "inconclusive", kind = w.kind, failing = {},
+             reason = string.format("testrun %s: inconclusive; %s", w.kind, tostring(info)) }
+  end
+  local failing = (v.status == "pass") and {} or failing_of(v)
+  local r = { ok = v.status == "pass", status = v.status, kind = w.kind, profile = profile, mode = mode,
+              run_id = v.run_id, digest = require("testrun").digest(v, info), failing = failing }
+  if not r.ok then r.reason = reason_of(w.kind, v.status, failing, v.reasons) end
+  return r
+end
+
+return M

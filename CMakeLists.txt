@@ -2056,6 +2056,8 @@ list(APPEND BOGGART_LUA_SUITES testrun_enforce)
 list(APPEND BOGGART_LUA_SUITES testrun_cli)
 list(APPEND BOGGART_LUA_SUITES testrun_infer)
 list(APPEND BOGGART_LUA_SUITES swarmbench)
+# BTEST-10: the runner in the exit contract, the test_run permission class, testrun.remote
+list(APPEND BOGGART_LUA_SUITES testrun_contract)
 # BSWARM-70: the watchdog names stalled latch/io waits and CPU spins
 list(APPEND BOGGART_LUA_SUITES watchdog_liveness)
 # BSWARM-71: Phase 5 prove-it bench -- spin, never-answered wait, stalled worker

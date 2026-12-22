@@ -23,7 +23,9 @@ Built so far:
 - the `test_run` agent tool (`lua/testrun/tool.lua`): the same runner for a model, and `test_run{criterion=N}`,
   which proves one tracker criterion;
 - inferred manifests (`lua/testrun/infer.lua`): a manifest guessed for a project that declares none, and
-  `boggart test --init` and `test_run{init=true}`, which write it out as a draft.
+  `boggart test --init` and `test_run{init=true}`, which write it out as a draft;
+- the `test_run` permission class, the runner's verdict in a spawned child's exit contract
+  (`lua/testrun/contract.lua`) and the `testrun.remote` backend registry (`lua/testrun/remote.lua`).
 
 ## Spawn: `proc.start`
 
@@ -844,9 +846,76 @@ a strict close accepts it. `criterion` picks its own tests, so it refuses `suite
 model can review it. It never overwrites a manifest, runs nothing, and refuses `criterion`, `suites`, `labels` and
 `list` beside it.
 
-The tool runs whatever the checkout's manifest declares, so its effect is `exec`: smart mode asks before each call,
-as it does for `bash`, and headless runs follow `BOGGART_HEADLESS_POLICY`. Not built yet: a permission class that
-lets the manifest's own argv run without an ask, the exit contract reading `verdict.status`, and a remote backend.
+`remote = true` hands the run to a registered remote backend instead (see "Remote backends" below) and returns its
+verdict the same way: `status: <status> (exit N)`, then the backend, its run id and verdict digest, and its reasons.
+`backend = NAME` picks one; the default is the most recently registered. With none registered it is
+`status: infra (exit 3)`, `no remote backend`. `remote` refuses `criterion`: a criterion's result is recorded as this
+machine's runner's.
+
+### Permission class
+
+The model names a profile, suites or labels, never an argv, so the tool can only run what the manifest declares and
+the adapters it names. Its effect stays `exec`, but smart mode gives it a class of its own (`perm.GATED_IF.test_run`,
+`testrun.tool.asks`): it runs without an ask, headless included and with no `BOGGART_HEADLESS_POLICY`, when the
+manifest it would run is
+
+- inside the workspace (the thread's worktree, else the working directory and the project's roots),
+- a regular file, not a link,
+- tracked by git and unchanged from `HEAD` (`git status --porcelain` on it is empty).
+
+A manifest the agent wrote or edited, an untracked one, one outside the workspace, no manifest at all (the run would
+use an inferred guess) and `init` (it writes a file) ask, as any `exec` tool does; headless, that is
+`BOGGART_HEADLESS_POLICY`. `remote = true` runs nothing on this machine and does not ask. Manual mode still asks and
+auto mode still allows, as for every tool. `bash` keeps its own policy: a test command run through it asks as
+before, and its result carries no verdict.
+
+What a committed manifest declares still runs the project's own code: a suite's test files and scripts are as the
+agent left them. The class keeps the argv to the declared set; it does not sandbox what those commands execute (see
+"Limits").
+
+### In the exit contract
+
+A spawned child is not done because it says so. `testrun.contract` runs the project's declared tests when the
+child's exit contract is checked (`thread.check_exit_contract`, after its deliverables) and the verdict's `status`
+decides: `pass` completes; `fail`, `inconclusive` and `infra` block it. The block reason is
+`testrun <kind>: <status>; failing: <suite>::<test id>, ...; <the verdict's first reasons>`, and the child's bounded
+retry is fed that reason, so the next attempt knows which test to fix. A runner that raises is `infra` and blocks.
+
+It runs when
+
+- the spawn asks for it: `verify = "testrun:gate"` (or `"testrun:quick"`, `"testrun"` for gate) on the `spawn`
+  tool, `verify = { testrun = "gate" | "quick" | <profile> }` on a spawn spec, optionally with `tool` for a checker
+  that runs after a pass; or
+- by default, when the child's own checkout (`rec.testrun_root`, else its worktree) holds `boggart.tests.lua`: in
+  `gate` mode when the child carries a tracker task key (`spawn{task_key=...}`), in `quick` (loop mode) otherwise.
+
+`gate` and `quick` are profile names: a manifest that declares them gets that profile, one that does not gets its
+default selection in that mode. Any other name must be a declared profile. A child with no checkout of its own is
+not judged by default: the process directory is the host's, and its manifest would test the host's project.
+
+The completion record carries the run: `rec.testrun = { status, kind, profile, mode, run_id, digest, failing }` on
+the child, in its `agent:exit` telemetry record and in the result message its parent receives. `digest` is the
+sha256 of the run's `verdict.json` (`testrun.digest`), as `tracker prove` records it.
+
+### Remote backends
+
+`testrun.remote` is the seam a backend that runs tests elsewhere plugs into. Core ships the registry and nothing
+behind it.
+
+```lua
+local remote = require("testrun.remote")
+remote.register("ci", function(req, opts) return verdict end)   -- or { run = function(req, opts) ... end }
+remote.call{ profile = "gate" }                                 -- -> verdict, never nil, never raises
+remote.list(); remote.unregister("ci")
+```
+
+`req` is `{ profile, suites, labels, mode, root, list, backend }`; a backend fills in what it needs (the commit, the
+clone URL, the plan) from the checkout at `root`. It returns a table with `status` one of `pass`, `fail`,
+`inconclusive`, `infra` (or `planned` for `list`), `reasons`, and whatever else it has (`run_id`, `digest`, counts).
+`call` sets `exit` from `status` (0 to 3) and `backend` to the name. With nothing registered, an unknown
+`req.backend`, a backend that raises, returns a non-table or a status outside that set, the verdict is `infra` with
+the reason: a remote run that did not happen, or whose answer cannot be read, proves nothing and never reads as a
+pass. Registering a name again replaces it.
 
 ## Limits
 

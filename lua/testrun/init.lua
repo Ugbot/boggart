@@ -97,6 +97,21 @@ end
 
 M.report = report
 
+-- digest(v, info) -> sha256 hex of the verdict.json test() wrote, else of the
+-- record itself (a run stopped before it made a dir). What a tracker result
+-- or a completion record cites, so anyone can check it names this run.
+function M.digest(v, info)
+  local hash = require("hash_c")
+  local path = info and info.paths and info.paths.verdict
+  local f = path and io.open(path, "rb")
+  if f then
+    local d = hash.sha256(f:read("a"))
+    f:close()
+    return d
+  end
+  return hash.sha256(require("json").encode(v))
+end
+
 -- Size classes in seconds, and the timeout a step gets under a multiplier.
 M.SIZES = sched.SIZES
 M.timeout_for = sched.timeout_for

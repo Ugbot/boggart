@@ -147,16 +147,8 @@ function M.run(opts)
   local ro = {}
   for k, v in pairs(opts.run or {}) do ro[k] = v end
   local v, info = testrun.test(p, ro)
-  local digest
+  local digest = testrun.digest(v, info)
   local path = info.paths and info.paths.verdict
-  local f = path and io.open(path, "rb")
-  if f then
-    digest = require("hash_c").sha256(f:read("a"))
-    f:close()
-  else
-    -- No file (a run stopped before it made a dir): hash the record itself.
-    digest = require("hash_c").sha256(require("json").encode(v))
-  end
 
   local out = { key = key, run_id = v.run_id, verdict_status = v.status, digest = digest, verdict_path = path,
                 junit_path = info.paths and info.paths.junit, criteria = {} }

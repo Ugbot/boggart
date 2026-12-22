@@ -172,7 +172,7 @@ ok(code == 1 and text:find("needs a task key", 1, true), "cli prove: no key is a
 local trt = require("testrun.tool")
 trt.register()
 ok(bog.tools.registry.test_run ~= nil, "test_run is registered")
-ok(bog.tools.declared_effect("test_run") == "exec", "test_run is an exec tool: it asks like bash")
+ok(bog.tools.declared_effect("test_run") == "exec", "test_run is an exec tool (its permission class admits a committed manifest unasked)")
 T{ noun = "task", action = "create", project = "PRV", title = "Tool-proved" }        -- PRV-4
 T{ noun = "criteria", action = "add", key = "PRV-4", text = "adds", test_ref = "unit::adds" }
 local tid = tonumber(T{ noun = "criteria", action = "list", key = "PRV-4" }:match("#(%d+)"))

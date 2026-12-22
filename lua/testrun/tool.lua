@@ -12,9 +12,14 @@
 -- close believes (the `tracker` tool, where the model only says a result,
 -- records source=agent).
 --
--- The tool runs the commands a checkout's boggart.tests.lua declares, so it is
--- an exec tool and asks like bash does. A permission class that admits just
--- the manifest's argv without an ask is a separate piece of work.
+-- The tool runs the commands a checkout's boggart.tests.lua declares and no
+-- others: the model picks a profile, suites or labels, never an argv. So it
+-- has a permission class of its own (M.asks, read by perm.GATED_IF): it runs
+-- without an ask, headless included, when the manifest it would run is one
+-- a person let in -- tracked by git and unchanged from HEAD, inside the
+-- workspace. A manifest the agent wrote or edited, one outside the
+-- workspace, an inferred one (no manifest: the commands are a guess) and
+-- init (it writes a file) ask as any exec tool does.
 local M = {}
 
 -- "a,b" or { "a", "b" } -> { "a", "b" } | nil
@@ -35,6 +40,37 @@ local function root_of(a, ctx)
   if a.root and a.root ~= "" then return (tostring(a.root):gsub("/+$", "")) end
   local cwd = ctx.cwd or require("uv").cwd()
   return require("testrun.cli").find_root(cwd) or cwd, cwd
+end
+
+-- asks(input, st) -> true when this call needs a yes, false when the
+-- manifest's own argv is all it can run (see the header). Called by perm in
+-- smart mode; st.workspace, when set, is the workspace.
+function M.asks(a, st)
+  if type(a) ~= "table" then return true end
+  if a.init then return true end
+  -- remote runs nothing here: a registered backend tests the pushed commit
+  if a.remote and (a.criterion == nil or a.criterion == "") then return false end
+  local perm = require("perm")
+  local ws = type(st) == "table" and st.workspace or nil
+  local root
+  if a.root ~= nil and a.root ~= "" then
+    root = (tostring(a.root):gsub("/+$", ""))
+    if perm.outside_workspace(root, ws) then return true end
+    root = perm.target_of(root, ws) or root
+  else
+    local from = (type(ws) == "string" and ws ~= "") and ws or require("uv").cwd()
+    root = require("testrun.cli").find_root(from)
+    if not root or perm.outside_workspace(root, ws) then return true end
+  end
+  local MANIFEST = require("testrun.load").MANIFEST
+  local lst = require("uv").fs_lstat(root .. "/" .. MANIFEST)
+  -- a link's target could be any file the agent can write
+  if not lst or lst.type ~= "file" then return true end
+  local ship = require("ship")
+  local _, tracked = ship.git_any(root, { "ls-files", "--error-unmatch", "--", MANIFEST })
+  if tracked ~= 0 then return true end
+  local out, code = ship.git_any(root, { "status", "--porcelain", "--", MANIFEST })
+  return code ~= 0 or (out or "") ~= ""
 end
 
 -- run(args, ctx) -> text
@@ -62,6 +98,15 @@ function M.run(a, ctx)
     -- The draft goes back to the model so it can review it in the same turn:
     -- an inferred guess is weaker than a declaration until someone checks it.
     return "wrote " .. path .. ": a draft inferred from what is at the root; review it, then commit it\n" .. text
+  end
+
+  if a.remote then
+    if a.criterion ~= nil and a.criterion ~= "" then
+      -- a criterion's result is recorded as the runner's; a remote verdict
+      -- is a backend's word about a pushed commit, not this checkout's run
+      return "Error: remote runs a profile on a remote backend; drop criterion"
+    end
+    return M.remote_text(M.remote(a, ctx))
   end
 
   if a.criterion ~= nil and a.criterion ~= "" then
@@ -95,6 +140,39 @@ function M.run(a, ctx)
   return string.format("status: %s (exit %d)\n%s", status, code, text)
 end
 
+-- remote(args, ctx) -> verdict table from testrun.remote.call: status, exit,
+-- reasons, and whatever the backend adds (run_id, digest, counts). With no
+-- backend registered it is infra 'no remote backend'.
+function M.remote(a, ctx)
+  a, ctx = a or {}, ctx or {}
+  local req = {
+    profile = (a.profile ~= nil and a.profile ~= "") and tostring(a.profile) or nil,
+    suites = list_of(a.suites), labels = list_of(a.labels),
+    root = (root_of(a, ctx)), list = a.list and true or nil,
+    mode = (a.mode ~= nil and a.mode ~= "") and tostring(a.mode) or nil,
+    backend = (a.backend ~= nil and a.backend ~= "") and tostring(a.backend) or nil,
+  }
+  return require("testrun.remote").call(req, ctx.remote_opts)
+end
+
+-- The model's view of a remote verdict: the same first line as a local run,
+-- then where it ran and why it is what it is.
+function M.remote_text(v)
+  if v.status == "planned" then
+    return string.format("status: planned (remote %s, run %s): nothing was sent", tostring(v.backend), tostring(v.run_id))
+  end
+  local lines = { string.format("status: %s (exit %d)", v.status, v.exit) }
+  local where = "remote" .. (v.backend and (" " .. tostring(v.backend)) or "")
+  if v.run_id then where = where .. ", run " .. tostring(v.run_id) end
+  if v.digest then where = where .. ", verdict " .. tostring(v.digest):sub(1, 16) end
+  lines[#lines + 1] = where
+  for i, r in ipairs(v.reasons or {}) do
+    if i > 20 then lines[#lines + 1] = string.format("... and %d more", #v.reasons - 20) break end
+    lines[#lines + 1] = "  " .. tostring(r)
+  end
+  return table.concat(lines, "\n")
+end
+
 M.tool = {
   description = "Run this project's declared builds and test suites (boggart.tests.lua) through Boggart's "
     .. "test runner and get its verdict: pass, fail, inconclusive or infra, with the failing tests named. "
@@ -114,9 +192,12 @@ M.tool = {
       criterion = { type = "integer", description = "tracker criterion id: run its test_ref and record the result" },
       init = { type = "boolean", description = "write a draft boggart.tests.lua at root (default: the working directory) inferred from its files; runs nothing" },
       root = { type = "string", description = "project root (default: nearest boggart.tests.lua upward)" },
+      remote = { type = "boolean", description = "run on a registered remote backend instead of this machine (it tests the pushed commit); infra when none is registered" },
+      backend = { type = "string", description = "with remote: which registered backend (default: the most recent)" },
     },
   },
-  -- It runs the manifest's commands: exec, asked like bash.
+  -- It runs the manifest's commands: exec. Smart mode admits a committed
+  -- manifest's argv without an ask (M.asks via perm.GATED_IF).
   effect = "exec",
   run = function(a) return M.run(a) end,
 }

@@ -197,6 +197,10 @@ The built-ins, as `tools.EFFECTS` and their own registrations declare them
 | destructive | ask | `remove_tool`, `restore` |
 <!-- tool-effects:end -->
 
+`test_run` is `exec`, but smart mode runs it without an ask when the manifest
+it would run is committed and unchanged inside the workspace: the model picks a
+profile, never an argv (docs/testrun.md, "Permission class").
+
 `spawn` is `mediated` because a Boggart child runs at most at its parent's
 mode and its own calls are gated one by one; a foreign agent (`backend=claude`
 or `codex`), which is not, is judged separately and asks. `kv` and `sql` are
