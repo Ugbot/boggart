@@ -214,5 +214,51 @@ put(B .. "/chapters/01.md", (ch():gsub("Vera lifted the brass key[^\n]*\n\n", ""
 A{ noun = "anchor", action = "list", n = 1 }
 has(A{ noun = "detect", action = "run", kind = "orphan-link" }, "orphan-link:A2", "a link to a paragraph that is gone")
 
+-- ---- detectors: Chekhov items and stalled threads (on the model) --------------------------------------------
+A{ noun = "entity", action = "add", kind = "item", name = "Lamp" }
+A{ noun = "entity", action = "add", kind = "place", name = "Dock" }
+A{ noun = "event", action = "add", t = 6, pos = 6, summary = "Vera picks up a lamp", deltas = "vera acquires lamp" }
+hasnt(A{ noun = "detect", action = "run", kind = "chekhov" }, "chekhov:lamp", "an item in the latest event is not yet forgotten")
+A{ noun = "event", action = "add", t = 7, pos = 7, summary = "Vera goes to the dock", deltas = "move vera to dock" }
+local ck = A{ noun = "detect", action = "run", kind = "chekhov" }
+has(ck, "chekhov:lamp", "an item brought in once and never used again")
+has(ck, "brought in at E", "anchored to the event that brought it in")
+has(A{ noun = "detect", action = "fix", key = "chekhov:lamp" }, "Lamp is a planted gun", "the remedy plants it as a promise")
+local qk = A{ noun = "proposal", action = "list" }:match("(Q%d+)[^\n]*planted gun")
+has(A{ noun = "proposal", action = "accept", ids = qk }, "accepted", "the author accepts the planted gun")
+hasnt(A{ noun = "detect", action = "run", kind = "chekhov" }, "chekhov:lamp", "a planted gun is not reported")
+has(A{ noun = "thread", action = "add", title = "Who sent the letter", kind = "mystery", pos = 1 }, "T1", "a thread")
+local sids = {}
+for c = 2, 4 do
+  sids[c] = A{ noun = "scene", action = "add", chapter = c, title = "S" .. c, pov = "vera", t = 10 + c }:match("scene added: (S%d+)")
+end
+local stl = A{ noun = "detect", action = "run", kind = "stalled-thread" }
+has(stl, "stalled-thread:T1", "a thread no beat has advanced for three scenes")
+has(stl, "has not moved for 3 scenes (no beat since it opened)", "and how long")
+A{ noun = "beat", action = "add", scene = sids[3], text = "A second letter arrives.", threads = "T1" }
+hasnt(A{ noun = "detect", action = "run", kind = "stalled-thread" }, "stalled-thread:T1", "a beat on the thread moves it again")
+
+-- ---- detectors: the prose (clichés, the book's repeated phrases, exposition) ------------------------------------
+put(B .. "/chapters/02.md", "# Two\n\n"
+  .. "The dead of night came down over the dock. She counted the crates by the gate.\n\n"
+  .. "Moth said nothing. She counted the crates by the gate again.\n\n"
+  .. "\u{201C}Time stood still,\u{201D} she said, and laughed. Later she counted the crates by the gate a third time.\n\n"
+  .. "Vera had grown up on the dock. Her mother had worked the cranes, and her father had kept the ledgers "
+  .. "until the Guild had taken them. She had learned to count before she could read, and she had never "
+  .. "stopped counting since the night the ledgers burned.\n\n"
+  .. "\"As you know, the Guild owns the dock,\" Vera said.\n")
+local pr = A{ noun = "detect", action = "run", kind = "cliche,repeated-phrase,exposition" }
+has(pr, "cliche:A", "a cliché in the narration")
+has(pr, "\"dead of night\"", "naming the phrase")
+hasnt(pr, "time-stood-still", "a cliché inside dialogue is the character's, not flagged")
+has(pr, "repeated-phrase:she-counted-the-crates", "the book's own repeated run, mined across paragraphs")
+local _, nrep = pr:gsub("repeated%-phrase:", "")
+ok(nrep == 1, "overlapping runs over the same paragraphs are one finding -- got " .. nrep)
+has(pr, "past-perfect verbs in", "a backstory dump in the past perfect")
+has(pr, "\"as you know\"", "and the as-you-know speech")
+local ck2 = pr:match("(cliche:A%d+:dead%-of%-night)")
+A{ noun = "exemption", action = "add", target = ck2, reason = "the narrator's phrase, on purpose" }
+hasnt(A{ noun = "detect", action = "run", kind = "cliche" }, "dead-of-night", "an exemption on the key silences a prose finding")
+
 io.write(string.format("story_edit: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end

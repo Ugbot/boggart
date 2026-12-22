@@ -96,9 +96,10 @@ local function kinds_of(fs)
   return by
 end
 
--- The detectors that run on the model alone: orphan-link and extraction read
--- the anchor store beside a book's chapter files, which the fixture has none of.
-local NEEDS_FILES = { ["orphan-link"] = true, extraction = true }
+-- The detectors that run on the model alone: orphan-link, extraction and the
+-- prose detectors read a book's chapter files, which the fixture has none of.
+local NEEDS_FILES = { ["orphan-link"] = true, extraction = true, cliche = true, ["repeated-phrase"] = true,
+                      exposition = true }
 local function detect(book)
   local det = require("story.detect")
   local ks = {}

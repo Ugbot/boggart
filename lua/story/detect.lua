@@ -16,6 +16,11 @@
 --   unpaid-promise     an open promise past its due position
 --   hygiene            TBD / TODO / ??? left in canon text
 --   orphan-link        an event linked to a paragraph anchor that no chapter has any more
+--   chekhov            an item brought into one event and never used again while the story goes on
+--   stalled-thread     an open thread no beat has advanced for STALL_SCENES scenes
+--   cliche             a stock phrase in a paragraph (the book can exempt the key)
+--   repeated-phrase    the same four-word run in three or more paragraphs of the book
+--   exposition         a backstory dump: a long paragraph run on the past perfect, or "as you know"
 --   extraction         what reading the prose back found (story/extract.lua): plan-missing,
 --                      contradicts-canon, retconned-on-page, reader-early, knows-early,
 --                      ambiguous-name -- while the paragraph is as it was when read
@@ -233,6 +238,167 @@ M.DETECTORS["orphan-link"] = function(book, out, b)
   end
 end
 
+-- An item the story brings in and then forgets: it appears in exactly one
+-- canon event, and the story has gone on past it. (An item that only exists
+-- as backstory, in no event, is not a gun on the wall.)
+M.DETECTORS["chekhov"] = function(book, out)
+  local last = sm.q("SELECT MAX(pos) AS p FROM st_event WHERE book = ? AND status = 'canon'", { book })[1]
+  local now = last and tonumber(last.p)
+  if not now then return end
+  for _, it in ipairs(sm.q([[SELECT en.id AS id, en.name AS name, COUNT(DISTINCT e.id) AS n, MIN(e.id) AS ev, MAX(e.pos) AS pos
+      FROM st_entity en JOIN st_delta d ON d.book = en.book AND (d.entity = en.id OR d.target = en.id)
+      JOIN st_event e ON e.book = d.book AND e.id = d.event AND e.status = 'canon'
+      WHERE en.book = ? AND en.kind = 'item' AND en.status = 'canon' GROUP BY en.id ORDER BY en.id]], { book })) do
+    local paid = sm.q("SELECT id FROM st_promise WHERE book = ? AND status = 'open' AND kind = 'chekhov' AND body LIKE ?",
+      { book, "%" .. it.name .. "%" })[1]
+    if it.n == 1 and tonumber(it.pos) < now and not paid then
+      find(out, { kind = "chekhov", key = "chekhov:" .. it.id, target = it.id, severity = "warning",
+        message = string.format("%s (%s) is brought in at %s (pos %s) and never used again; the story is at pos %s",
+          it.id, it.name, it.ev, tostring(it.pos), tostring(now)),
+        remedy = "use it later, cut it, or mark it a planted gun (promise add kind=chekhov body= naming it)",
+        proposal = { kind = "promise", action = "add", summary = "detector: " .. it.name .. " is a planted gun",
+          payload = { kind = "chekhov", body = it.name .. " must matter later", setup = it.ev } } })
+    end
+  end
+end
+
+-- A thread the story has stopped following: open, and STALL_SCENES or more
+-- planned scenes since the last beat that advanced it (or since it opened).
+M.STALL_SCENES = 3
+M.DETECTORS["stalled-thread"] = function(book, out)
+  local ok, st = pcall(require, "story.structure")
+  if not ok then return end
+  local scenes = sm.q("SELECT id, pos FROM st_scene WHERE book = ? AND status != 'retconned' ORDER BY pos, id", { book })
+  if #scenes == 0 then return end
+  for _, th in ipairs(st.threads(book, "open")) do
+    local bs = st.thread_beats(book, th.id)
+    local since = bs[#bs] and tonumber(bs[#bs].pos) or (tonumber(th.opened_pos) or 0)
+    local quiet = 0
+    for _, sc in ipairs(scenes) do if tonumber(sc.pos) > since then quiet = quiet + 1 end end
+    if quiet >= M.STALL_SCENES then
+      find(out, { kind = "stalled-thread", key = "stalled-thread:" .. th.id, target = th.id, severity = "warning",
+        message = string.format("%s \"%s\" has not moved for %d scenes (%s)", th.id, th.title, quiet,
+          bs[#bs] and ("last " .. bs[#bs].id .. " at pos " .. tostring(bs[#bs].pos)) or "no beat since it opened"),
+        remedy = "plan a beat on it (beat add threads=" .. th.id .. ") or close it (thread close id=" .. th.id .. ")" })
+    end
+  end
+end
+
+-- ---- prose quality: read from the chapters, anchored to paragraphs -------------------------------------
+-- Every paragraph of every chapter, with its anchor id.
+local function anchored_paragraphs(b)
+  local an = require("story.anchor")
+  local st = an.load(b)
+  local out = {}
+  local ok, chs = pcall(sb.chapters, b)
+  if not ok or not chs then return out end
+  for _, c in ipairs(chs) do
+    local paras = an.anchored(b, c.path, st)
+    for _, p in ipairs(paras or {}) do out[#out + 1] = { id = p.id, text = p.text, path = c.path } end
+  end
+  return out
+end
+
+-- Stock phrases a reader has met too often. Prose only: dialogue may be a
+-- character's cliché on purpose, so quoted speech is skipped.
+M.CLICHES = { "dead of night", "heart pounded", "heart pounding", "blood ran cold", "time stood still",
+  "calm before the storm", "in the nick of time", "deafening silence", "at the end of the day", "cold as ice",
+  "quiet as a mouse", "pale as a ghost", "white as a sheet", "frozen in place", "frozen in fear", "eyes went wide",
+  "let out a breath", "let out the breath", "a chill ran down", "chill down her spine", "chill down his spine",
+  "only time would tell", "all hell broke loose", "against all odds", "out of nowhere", "without a moment's hesitation",
+  "a deafening roar", "fell on deaf ears", "every fiber of her being", "every fiber of his being", "piercing gaze",
+  "jaw dropped", "stomach dropped", "stomach churned", "mind raced", "her mind raced", "his mind raced" }
+
+local function narration(text)
+  return (text:gsub("\u{201C}.-\u{201D}", " "):gsub('"[^"]-"', " "))
+end
+
+local function slugify(s) return (s:lower():gsub("[^%w]+", "-"):gsub("^%-+", ""):gsub("%-+$", "")) end
+
+M.DETECTORS["cliche"] = function(book, out, b)
+  if not b or not b.root then return end
+  for _, p in ipairs(anchored_paragraphs(b)) do
+    local low = narration(p.text):lower():gsub("\u{2019}", "'")
+    for _, c in ipairs(M.CLICHES) do
+      local pat = c:gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0")
+      if low:find("%f[%w]" .. pat .. "%f[%W]") then
+        find(out, { kind = "cliche", key = "cliche:" .. p.id .. ":" .. slugify(c), target = p.id, severity = "warning",
+          message = string.format("%s %s: \"%s\"", p.path, p.id, c),
+          remedy = "say what this scene's version of it is (story edit run op=fix span=" .. p.id .. ")" })
+      end
+    end
+  end
+end
+
+-- The book's own tics, mined from the book: a four-word run (not all
+-- function words) in REPEAT_MIN or more paragraphs. Overlapping runs over
+-- the same paragraphs are one finding, reported by their first run.
+M.REPEAT_MIN = 3
+M.DETECTORS["repeated-phrase"] = function(book, out, b)
+  if not b or not b.root then return end
+  local stop = require("story.slop").STOP
+  local where, order = {}, {}
+  for _, p in ipairs(anchored_paragraphs(b)) do
+    local ws = {}
+    for w in narration(p.text):lower():gsub("\u{2019}", "'"):gmatch("[%a']+") do ws[#ws + 1] = w end
+    local seen = {}
+    for i = 1, #ws - 3 do
+      local g = table.concat(ws, " ", i, i + 3)
+      local content = 0
+      for k = i, i + 3 do if not stop[ws[k]] then content = content + 1 end end
+      if content >= 2 and not seen[g] then
+        seen[g] = true
+        if not where[g] then where[g] = {}; order[#order + 1] = g end
+        table.insert(where[g], p)
+      end
+    end
+  end
+  local said = {}
+  for _, g in ipairs(order) do
+    local ps = where[g]
+    if #ps >= M.REPEAT_MIN then
+      local ids = {}
+      for _, p in ipairs(ps) do ids[#ids + 1] = p.id end
+      local sig = table.concat(ids, ",")
+      if not said[sig] then
+        said[sig] = true
+        find(out, { kind = "repeated-phrase", key = "repeated-phrase:" .. slugify(g), target = ids[1], severity = "warning",
+          message = string.format("\"%s\" in %d paragraphs (%s)", g, #ps, sig),
+          remedy = "keep it where it earns the echo and vary the rest (story edit run op=fix span=" .. ids[#ids] .. ")" })
+      end
+    end
+  end
+end
+
+-- Backstory told instead of shown: a long paragraph leaning on the past
+-- perfect ("had been", "had told"), or a character telling another what both
+-- know ("as you know").
+M.EXPOSITION_MIN_WORDS, M.EXPOSITION_HADS = 40, 4
+local NOT_PERFECT = { a = true, an = true, the = true, to = true, no = true, his = true, her = true, their = true,
+  my = true, your = true, its = true, our = true, some = true, any = true, one = true, two = true, nothing = true }
+M.DETECTORS["exposition"] = function(book, out, b)
+  if not b or not b.root then return end
+  for _, p in ipairs(anchored_paragraphs(b)) do
+    local low = p.text:lower():gsub("\u{2019}", "'")
+    local why
+    if low:find("%f[%w]as you know%f[%W]") or low:find("%f[%w]as you well know%f[%W]") then
+      why = "\"as you know\": a character telling another what both already know"
+    else
+      local words, hads = 0, 0
+      for _ in low:gmatch("[%a']+") do words = words + 1 end
+      for nxt in low:gmatch("%f[%w]had%s+([%a']+)") do if not NOT_PERFECT[nxt] then hads = hads + 1 end end
+      if words >= M.EXPOSITION_MIN_WORDS and hads >= M.EXPOSITION_HADS then
+        why = string.format("%d past-perfect verbs in %d words: backstory told, not shown", hads, words)
+      end
+    end
+    if why then
+      find(out, { kind = "exposition", key = "exposition:" .. p.id, target = p.id, severity = "warning",
+        message = p.path .. " " .. p.id .. ": " .. why,
+        remedy = "move it into a scene, or cut to what this moment needs (story edit run op=tighten span=" .. p.id .. ")" })
+    end
+  end
+end
+
 -- The prose's own findings, filed on its anchors by the last extraction. A
 -- paragraph changed since then is not reported: it has to be read again.
 M.DETECTORS["extraction"] = function(book, out, b)
@@ -258,7 +424,8 @@ M.DETECTORS["extraction"] = function(book, out, b)
 end
 
 M.ORDER = { "two-holders", "lose-unheld", "after-end", "two-places", "before-introduced", "knows-early",
-            "reader-early", "stale-knowledge", "unpaid-promise", "hygiene", "orphan-link", "extraction" }
+            "reader-early", "stale-knowledge", "unpaid-promise", "hygiene", "chekhov", "stalled-thread",
+            "orphan-link", "extraction", "cliche", "repeated-phrase", "exposition" }
 
 local function exempt(book)
   local x = {}
@@ -333,7 +500,8 @@ M.ACTIONS = { detect = { run = detect_run, fix = detect_fix } }
 M.DEFAULT = { detect = "run" }
 M.DESCRIPTION = "detect run [kind=two-holders,...] (plot-hole detectors on the model: two holders, effect without "
   .. "cause, acting after death, two places at once, used before introduced, knowledge and reader leaks, stale "
-  .. "knowledge after a retcon, unpaid promises, TBDs, orphaned links) | detect fix key= (queues the remedy as a proposal)."
+  .. "knowledge after a retcon, unpaid promises, TBDs, unused Chekhov items, stalled threads, orphaned links; on the "
+  .. "prose: clichés, the book's own repeated phrases, exposition dumps) | detect fix key= (queues the remedy as a proposal)."
 M.PROPS = {
   key = { type = "string", description = "detect fix: the finding key, e.g. two-holders:E3" },
 }
