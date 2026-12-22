@@ -166,6 +166,82 @@ do
   eq(rep and table.concat(rep.servers, ","), "ghsrv", "export writes the role's mcp: server and no other")
 end
 
+-- ---- team tags: a role for a team is that team's alone (BTEAM-69/70) -----------------
+do
+  local A = require("access")
+  assert(A.join("human:ana", "eng")); assert(A.join("human:bo", "ops"))
+  local r = assert(R.create({ name = "engonly", teams = "eng", members = { "tool:read" } }))
+  eq(table.concat(r.teams or {}, ","), "eng", "the role carries its team")
+  ck(R.visible(r, "human:ana"), "a member of eng sees the eng role")
+  ck(not R.visible(r, "human:bo"), "a principal only in ops does not")
+  ck(R.visible(R.get("reader"), "human:bo"), "a role with no teams stays everyone's")
+  local function names(list) local t = {} for _, x in ipairs(list) do t[#t + 1] = x.name end return ","
+    .. table.concat(t, ",") .. "," end
+  ck(names(R.list({ principal = "human:ana" })):find(",engonly,", 1, true), "listed for ana")
+  ck(not names(R.list({ principal = "human:bo" })):find(",engonly,", 1, true), "not listed for bo")
+  ck(names(R.list({ all = true })):find(",engonly,", 1, true), "all lists it")
+  local sess = { id = 9202, messages = {} }
+  local okb, berr = R.use(sess, "engonly", { principal = "human:bo" })
+  ck(not okb and tostring(berr):find("eng", 1, true), "bo cannot run as it (" .. tostring(berr) .. ")")
+  eq(sess.role, nil, "and the session is left without a role")
+  ck(R.use(sess, "engonly", { principal = "human:ana" }), "ana can")
+  -- per turn, against whoever is acting: the local principal is in no team
+  -- here, so the turn refuses rather than widening or running
+  local okt, terr = pcall(thread.session_agent, sess, nil, "hi")
+  ck(not okt and tostring(terr):find("teams", 1, true), "a turn by a non-member is refused (" .. tostring(terr) .. ")")
+  sess.role = nil
+  -- set --teams moves it; an empty value clears it back to everyone's
+  local v0 = R.get("engonly").version
+  local moved = assert(R.set("engonly", "teams", "ops, eng"))
+  eq(table.concat(moved.teams, ","), "eng,ops", "set teams, sorted")
+  eq(moved.version, v0 + 1, "a team change bumps the version")
+  ck(R.visible(moved, "human:bo"), "now bo sees it")
+  local cleared = assert(R.set("engonly", "teams", ""))
+  eq(cleared.teams, nil, "an empty value clears the teams")
+  ck(R.visible(cleared, "human:zed"), "and the role is everyone's again")
+  ck(R.create({ name = "badteams", teams = "_private" }) == nil, "a reserved name is not a team")
+  -- the CLI: --teams on create, and a hidden role is not there by name
+  local out, code = R.main({ "create", "opsrole", "--teams", "ops", "tool:read" })
+  eq(code, 0, "role create --teams [" .. oneline(out) .. "]")
+  out, code = R.main({ "show", "opsrole", "--json" })
+  eq(code, 1, "the local principal (in no team) cannot show an ops role [" .. oneline(out) .. "]")
+  out, code = R.main({ "delete", "opsrole" })
+  eq(code, 1, "nor delete it")
+  ck(R.get("opsrole") ~= nil, "it is still there")
+  ck(R.as_spec("opsrole") == nil, "nor export it")
+  A.join(require("principals").local_id(), "ops")
+  out, code = R.main({ "show", "opsrole", "--json" })
+  local okj, j = pcall(json.decode, out)
+  ck(code == 0 and okj and j.teams and j.teams[1] == "ops", "after joining ops it shows, with teams (" .. oneline(out) .. ")")
+  A.leave(require("principals").local_id(), "ops")
+end
+
+-- ---- memory scopes as members -------------------------------------------------------
+do
+  local r = assert(R.create({ name = "rememberer", members = { "tool:read", "memory:proj-a" } }))
+  eq(table.concat(r.memory, ","), "proj-a", "a memory scope is a member")
+  ck(R.has(r, "memory:proj-a"), "held by its bit")
+  local sess = { id = 9303, messages = {} }
+  assert(R.use(sess, "rememberer"))
+  local auth = R.memory_authorizer(sess)
+  eq(auth("proj-a", "read"), true, "the role's scope may be opened")
+  eq(auth("proj-b", "read"), false, "another scope may not")
+  local denied = R.memory_authorizer(sess, function() return false end)
+  eq(denied("proj-a", "write"), false, "the host's own check still applies inside the role")
+  -- the real store: open{authorize=} refuses a scope outside the role
+  local mem = require("memory")
+  local okA = pcall(mem.open, { scope = "proj-a", authorize = R.memory_authorizer(sess) })
+  ck(okA, "memory.open of the role's scope works")
+  local h = select(2, pcall(mem.open, { scope = "proj-b", authorize = R.memory_authorizer(sess) }))
+  local okq, qerr = pcall(function() return h:search("x") end)
+  ck(not okq and tostring(qerr):find("memory_scope_denied", 1, true),
+     "a query of a scope outside the role is denied (" .. tostring(qerr) .. ")")
+  R.change("rememberer", { "memory:proj-a" }, false)
+  eq(auth("proj-a", "read"), false, "a member removed mid-session is refused from then on")
+  sess.role = nil
+  eq(R.memory_authorizer(sess)("proj-b", "read"), true, "outside a role, no base: allowed")
+end
+
 -- ---- end to end: the binary ---------------------------------------------------------------
 local bin = os.getenv("BOGGART_TEST_BIN")
 local function has_python()

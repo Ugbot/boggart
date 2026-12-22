@@ -355,6 +355,12 @@ function M.role_agent(sess)
   if not role then
     error("role '" .. tostring(sess.role) .. "' no longer exists (/role off, or boggart role list)", 0)
   end
+  -- Checked per turn, against whoever is acting: a role moved to other teams
+  -- (or a principal that left one) stops here rather than running.
+  local vis, why = R.visible(role)
+  if not vis then
+    error("role '" .. role.name .. "' is " .. tostring(why) .. " (/role off, or boggart role list)", 0)
+  end
   local skills, allow, prefix = R.resolve(role)
   local instructions, _, unknown = bog.skills.resolve(skills)
   if #unknown > 0 then

@@ -13,29 +13,38 @@
 --   kv role.catalog      JSON array of "kind:name"; position = bit. Append
 --                        only: an entry keeps its bit for good, so a role
 --                        written before the catalog grew decodes the same.
---   kv role.def.<name>   JSON { name, version, bits, model?, agent?, created, updated }
+--   kv role.def.<name>   JSON { name, version, bits, model?, agent?, teams?, created, updated }
 --                        bits = the bitset as hex, 8 digits per 32-bit word.
 --
 -- Kinds: skill:<name>, tool:<name> (a trailing * matches a prefix, as an
--- agent allow set does), mcp:<server> (every tool of that server).
+-- agent allow set does), mcp:<server> (every tool of that server),
+-- memory:<scope> (a scoped memory store, lua/memory.lua, the role may open:
+-- see memory_authorizer).
+--
+-- Teams: a role may carry teams (lua/access.lua, BTEAM-70). It is then
+-- visible -- listed, usable, runnable -- only to a principal in one of them.
+-- A role with no teams is everyone's on this machine, as roles were before
+-- teams: a role has no owner, so "no teams" cannot mean "the owner's alone"
+-- the way it does for a shared artifact.
 local json = require("json")
 local M = {}
 
-M.KINDS = { skill = true, tool = true, mcp = true }
+M.KINDS = { skill = true, tool = true, mcp = true, memory = true }
 local CATALOG_KEY = "role.catalog"
 local DEF_PREFIX = "role.def."
 
 M.USAGE = [[
 usage: boggart role list [--json]
        boggart role show ROLE [--json]
-       boggart role create ROLE [--model M] [--agent A] [MEMBER...]
+       boggart role create ROLE [--model M] [--agent A] [--teams T,U] [MEMBER...]
        boggart role add ROLE MEMBER...
        boggart role remove ROLE MEMBER...
-       boggart role set ROLE --model M | --agent A   (an empty value clears it)
+       boggart role set ROLE --model M | --agent A | --teams T,U   (empty clears)
        boggart role delete ROLE
 
-  MEMBER is skill:NAME, tool:NAME (tool:mcp__srv__* allowed) or mcp:SERVER.
-  A bare NAME is a skill when one of that name exists, else a tool.
+  MEMBER is skill:NAME, tool:NAME (tool:mcp__srv__* allowed), mcp:SERVER or
+  memory:SCOPE. A bare NAME is a skill when one of that name exists, else a
+  tool. A role with --teams is visible only to members of one of them.
   Run as a role with `boggart -p --role ROLE "..."` or `/role ROLE`.]]
 
 -- ---- bitsets ----------------------------------------------------------------------
@@ -133,6 +142,7 @@ function M.parse_member(word)
   end
   if name == "" or name:find("[%s%c]") then return nil, "not a member: '" .. word .. "'" end
   if kind == "mcp" and not name:match("^[%w_%-]+$") then return nil, "not an MCP server name: '" .. name .. "'" end
+  if kind == "memory" and #name > 128 then return nil, "not a memory scope: '" .. name .. "'" end
   if kind == "skill" and not skill_exists(name) then return nil, "no skill named '" .. name .. "'" end
   return kind .. ":" .. name
 end
@@ -160,27 +170,43 @@ local function write_rec(rec)
   return true
 end
 
--- get(name) -> role | nil. A role: { name, version, model, agent, members =
--- { "kind:name", ... } sorted, skills, tools, mcp (lists), bits (array) }.
+-- A team list as stored: sorted valid names, or nil for none.
+local function team_field(v)
+  local list = require("access").team_list(v)
+  return #list > 0 and list or nil
+end
+
+-- get(name) -> role | nil. A role: { name, version, model, agent, teams,
+-- members = { "kind:name", ... } sorted, skills, tools, mcp, memory (lists),
+-- bits (array) }. Found whoever asks: visibility is visible()'s question.
 function M.get(name)
   if not valid_name(name) then return nil end
   local rec = read_rec(name)
   if not rec then return nil end
   local bits = M.decode_bits(rec.bits)
   local role = { name = rec.name, version = rec.version or 1, model = rec.model, agent = rec.agent,
-                 created = rec.created, updated = rec.updated, bits = bits,
-                 members = {}, skills = {}, tools = {}, mcp = {} }
+                 teams = team_field(rec.teams), created = rec.created, updated = rec.updated, bits = bits,
+                 members = {}, skills = {}, tools = {}, mcp = {}, memory = {} }
   for i, key in ipairs(M.catalog()) do
     if bit_test(bits, i - 1) then
       role.members[#role.members + 1] = key
       local kind, n = key:match("^(%a+):(.+)$")
       if kind == "skill" then role.skills[#role.skills + 1] = n
       elseif kind == "tool" then role.tools[#role.tools + 1] = n
-      elseif kind == "mcp" then role.mcp[#role.mcp + 1] = n end
+      elseif kind == "mcp" then role.mcp[#role.mcp + 1] = n
+      elseif kind == "memory" then role.memory[#role.memory + 1] = n end
     end
   end
   table.sort(role.members); table.sort(role.skills); table.sort(role.tools); table.sort(role.mcp)
+  table.sort(role.memory)
   return role
+end
+
+-- visible(role, principal?) -> bool, why. The access rule (lua/access.lua)
+-- over the role's teams; principal nil = whoever is acting now.
+function M.visible(role, principal)
+  if not (role and role.teams) then return true end
+  return require("access").visible(principal, { teams = role.teams })
 end
 
 -- has(role, "kind:name") -> bool: one AND against the member's bit.
@@ -189,13 +215,16 @@ function M.has(role, key)
   return i ~= nil and bit_test(role.bits or {}, i)
 end
 
-function M.list()
+-- list(opts?) -> the roles the acting principal (opts.principal) may see;
+-- opts.all lists every role.
+function M.list(opts)
+  opts = opts or {}
   local st = store()
   local out = {}
   for _, row in ipairs(st and st.kv_list and st.kv_list(DEF_PREFIX) or {}) do
     local n = row.key:sub(#DEF_PREFIX + 1)
     local r = M.get(n)
-    if r then out[#out + 1] = r end
+    if r and (opts.all or M.visible(r, opts.principal)) then out[#out + 1] = r end
   end
   table.sort(out, function(a, b) return a.name < b.name end)
   return out
@@ -215,7 +244,9 @@ function M.create(o)
     local key, err = M.parse_member(w)
     if not key then return nil, err end
   end
-  local rec = { name = o.name, version = 1, bits = "", created = os.time(),
+  local teams = team_field(o.teams)
+  if o.teams and o.teams ~= "" and not teams then return nil, "not a team list: '" .. tostring(o.teams) .. "'" end
+  local rec = { name = o.name, version = 1, bits = "", created = os.time(), teams = teams,
                 model = (o.model ~= "" and o.model) or nil, agent = (o.agent ~= "" and o.agent) or nil }
   local ok, err = write_rec(rec)
   if not ok then return nil, err end
@@ -250,12 +281,21 @@ end
 function M.set(name, field, value)
   local rec = read_rec(name)
   if not rec then return nil, "no role named '" .. tostring(name) .. "'" end
-  if field ~= "model" and field ~= "agent" then return nil, "only model and agent can be set" end
+  if field ~= "model" and field ~= "agent" and field ~= "teams" then
+    return nil, "only model, agent and teams can be set"
+  end
   if value == "" then value = nil end
   if field == "agent" and value and not require("agents").load(value) then
     return nil, "no agent spec named '" .. tostring(value) .. "'"
   end
-  if rec[field] ~= value then
+  local changed = rec[field] ~= value
+  if field == "teams" then
+    local t = team_field(value)
+    if value and not t then return nil, "not a team list: '" .. tostring(value) .. "'" end
+    value = t
+    changed = table.concat(rec.teams or {}, ",") ~= table.concat(t or {}, ",")
+  end
+  if changed then
     rec[field] = value
     rec.version = (rec.version or 1) + 1
   end
@@ -295,11 +335,30 @@ function M.resolve(role)
   return skills, allow, prefix
 end
 
+-- memory_authorizer(sess, base?) -> authorize(scope, operation) for
+-- lua/memory.lua's open{authorize=...}. A session running as a role may open
+-- only the role's memory:<scope> members; outside a role, base decides (no
+-- base: allowed). A role deleted since it was chosen opens nothing, as its
+-- turn runs nothing. Read at each call, so a member removed mid-session is
+-- refused from then on.
+function M.memory_authorizer(sess, base)
+  return function(scope, operation)
+    local name = sess and sess.role
+    if name then
+      local role = M.get(name)
+      if not (role and M.visible(role) and M.has(role, "memory:" .. tostring(scope))) then return false end
+    end
+    if base then return base(scope, operation) == true end
+    return true
+  end
+end
+
 -- The role as an agent spec { system?, model?, skills, mcp } for
--- `boggart export --role` (lua/portable.lua). nil when no such role.
+-- `boggart export --role` (lua/portable.lua). nil when no such role, or it
+-- is for teams the acting principal is not in.
 function M.as_spec(name)
   local role = M.get(name)
-  if not role then return nil end
+  if not (role and M.visible(role)) then return nil end
   local skills, _, system = M.resolve(role)
   return { system = system, model = role.model, skills = skills, mcp = role.mcp, role_version = role.version }
 end
@@ -315,6 +374,9 @@ function M.use(sess, name, opts)
   end
   local role = M.get(name)
   if not role then return nil, "no role named '" .. tostring(name) .. "' (boggart role list)" end
+  -- A role for other teams is refused as an unknown one would be, with why.
+  local vis, why = M.visible(role, opts.principal)
+  if not vis then return nil, "role '" .. role.name .. "' is " .. tostring(why) end
   sess.role = role.name
   if role.model and not opts.keep_model then
     sess.model = role.model
@@ -329,9 +391,11 @@ function M.describe(role)
   local out = { string.format("%s  v%d", role.name, role.version) }
   if role.model then out[#out + 1] = "  model   " .. role.model end
   if role.agent then out[#out + 1] = "  agent   " .. role.agent end
+  if role.teams then out[#out + 1] = "  teams   " .. table.concat(role.teams, ", ") end
   out[#out + 1] = "  skills  " .. (#role.skills > 0 and table.concat(role.skills, ", ") or "-")
   out[#out + 1] = "  tools   " .. (#role.tools > 0 and table.concat(role.tools, ", ") or "-")
   out[#out + 1] = "  mcp     " .. (#role.mcp > 0 and table.concat(role.mcp, ", ") or "-")
+  if #role.memory > 0 then out[#out + 1] = "  memory  " .. table.concat(role.memory, ", ") end
   return table.concat(out, "\n")
 end
 
@@ -339,8 +403,8 @@ local function arr(t) return #t > 0 and t or json.array end
 
 local function public(role)
   return { name = role.name, version = role.version, model = role.model or json.null,
-           agent = role.agent or json.null, skills = arr(role.skills), tools = arr(role.tools),
-           mcp = arr(role.mcp), members = arr(role.members) }
+           agent = role.agent or json.null, teams = role.teams or json.array, skills = arr(role.skills),
+           tools = arr(role.tools), mcp = arr(role.mcp), memory = arr(role.memory), members = arr(role.members) }
 end
 M.public = public
 
@@ -352,11 +416,11 @@ function M.main(args)
   while i <= #args do
     local a = args[i]
     if a == "--json" then flags.json = true
-    elseif a == "--model" or a == "--agent" then
+    elseif a == "--model" or a == "--agent" or a == "--teams" then
       i = i + 1
       if args[i] == nil then return M.USAGE, 2 end
       flags[a:sub(3)] = args[i]
-    elseif a:match("^%-%-model=") or a:match("^%-%-agent=") then
+    elseif a:match("^%-%-model=") or a:match("^%-%-agent=") or a:match("^%-%-teams=") then
       local k, v = a:match("^%-%-(%a+)=(.*)$")
       flags[k] = v
     elseif a == "-h" or a == "--help" then return M.USAGE, 0
@@ -387,20 +451,26 @@ function M.main(args)
   end
   local name = table.remove(rest, 1)
   if not name then return M.USAGE, 2 end
+  -- A role for teams the caller is not in is not there for them: no show,
+  -- change or delete by name.
+  if verb ~= "create" and M.get(name) and not M.visible(M.get(name)) then
+    return "role: no role named '" .. name .. "'", 1
+  end
   local r, err
   if verb == "show" then
     r = M.get(name)
     if not r then return "role: no role named '" .. name .. "'", 1 end
     return show(r)
   elseif verb == "create" then
-    r, err = M.create({ name = name, model = flags.model, agent = flags.agent, members = rest })
+    r, err = M.create({ name = name, model = flags.model, agent = flags.agent, teams = flags.teams, members = rest })
   elseif verb == "add" or verb == "remove" or verb == "rm" then
     if #rest == 0 then return M.USAGE, 2 end
     r, err = M.change(name, rest, verb == "add")
   elseif verb == "set" then
     if flags.model then r, err = M.set(name, "model", flags.model) end
     if not err and flags.agent then r, err = M.set(name, "agent", flags.agent) end
-    if not (flags.model or flags.agent) then return M.USAGE, 2 end
+    if not err and flags.teams then r, err = M.set(name, "teams", flags.teams) end
+    if not (flags.model or flags.agent or flags.teams) then return M.USAGE, 2 end
   elseif verb == "delete" then
     local ok, derr = M.delete(name)
     if not ok then return "role: " .. derr, 1 end
