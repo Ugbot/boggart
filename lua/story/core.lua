@@ -508,6 +508,10 @@ for noun, act in pairs(sdt.DEFAULT) do DEFAULT[noun] = act end
 local sbn = require("story.bench")
 for noun, acts in pairs(sbn.ACTIONS) do M.ACTIONS[noun] = acts end
 for noun, act in pairs(sbn.DEFAULT) do DEFAULT[noun] = act end
+-- play a planned scene: one character is the author's, the model plays the rest (lua/story/play.lua)
+local spl = require("story.play")
+for noun, acts in pairs(spl.ACTIONS) do M.ACTIONS[noun] = acts end
+for noun, act in pairs(spl.DEFAULT) do DEFAULT[noun] = act end
 
 function M.call(a)
   a = a or {}
@@ -596,7 +600,7 @@ M.tool = {
 }
 M.tool.description = M.tool.description .. " " .. sw.DESCRIPTION .. " " .. sg.DESCRIPTION .. " " .. sk.DESCRIPTION
   .. " " .. scn.DESCRIPTION .. " " .. sps.DESCRIPTION .. " " .. sdl.DESCRIPTION .. " " .. sed.DESCRIPTION
-  .. " " .. sdt.DESCRIPTION .. " " .. sst.DESCRIPTION .. " " .. sbn.DESCRIPTION .. " " .. sx.DESCRIPTION
+  .. " " .. sdt.DESCRIPTION .. " " .. sst.DESCRIPTION .. " " .. sbn.DESCRIPTION .. " " .. sx.DESCRIPTION .. " " .. spl.DESCRIPTION
 for k, v in pairs(sst.PROPS) do
   if not M.tool.input_schema.properties[k] then M.tool.input_schema.properties[k] = v end
 end
@@ -612,14 +616,14 @@ end
 for k, v in pairs(sps.PROPS) do
   if not M.tool.input_schema.properties[k] then M.tool.input_schema.properties[k] = v end
 end
-for _, props in ipairs({ sdl.PROPS, sed.PROPS, sdt.PROPS, sbn.PROPS, sx.PROPS }) do
+for _, props in ipairs({ sdl.PROPS, sed.PROPS, sdt.PROPS, sbn.PROPS, sx.PROPS, spl.PROPS }) do
   for k, v in pairs(props) do
     if not M.tool.input_schema.properties[k] then M.tool.input_schema.properties[k] = v end
   end
 end
 M.tool.input_schema.properties.noun.description = "book|asset|search|character|chapter|style|plan|draft|"
   .. "entity|event|fact|knows|promise|exemption|proposal|interview|rule|invariant|lore|model|geo|check|kb|canon|pass|dialogue|anchor|edit|detect|"
-  .. "scene|beat|context|line|bench|extract"
+  .. "scene|beat|context|line|bench|extract|play"
 
 function M.register()
   if bog and bog.tools and bog.tools.register then bog.tools.register("story", M.tool) end

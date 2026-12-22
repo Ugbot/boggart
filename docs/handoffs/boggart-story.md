@@ -90,6 +90,9 @@ proposed story/world changes for incorporation. It exercises the writing UX,
 swarm, capability-based plugin boundary, optional Gestalt memory and safe
 canon handling without attempting all of SE3 at once.
 
+The first slice is built: see [story-play.md](../story-play.md) for what it
+covers and what is still to come.
+
 ## Open questions for the next agent
 
 1. What concrete workflows/features are necessary for Boggart to meet the

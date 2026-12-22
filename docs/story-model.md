@@ -540,6 +540,8 @@ straight onto facts and knowledge.
   - `geo` and `check`: code-only world lookups (where is X, is X inside Y, can they
     get there in time, is this claim true) — see [story-world-tools.md](story-world-tools.md)
   - `kb`: the optional, read-only shared knowledge base — see [story-kb.md](story-kb.md)
+  - `play`: play a planned scene as one character while the model plays the rest;
+    its world changes reach canon only as a proposal. See [story-play.md](story-play.md)
 
   Queries take `as_of=` (a chapter, scene or ord).
 - **TUI `/story` views** (`lua/story/view.lua`; built M6 except where the

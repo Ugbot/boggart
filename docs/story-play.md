@@ -1,0 +1,62 @@
+# Play this scene
+
+Status: first slice built (`lua/story/play.lua`, `tests/story_play.lua`).
+
+The author opens a planned scene, takes one character's part, and a model
+plays everyone else. The session can be read back as prose or as a
+visual-novel script. It is saved after every turn and can be resumed. When
+it ends, the changes it made to the world are offered as proposals, the same
+way any other model write is.
+
+## Why it is shaped this way
+
+- **Canon stays isolated.** Live play in other story engines writes item
+  ownership and location straight into the world (take/drop). Here a session
+  keeps its own copy of the world: who is where, who holds what, and fields
+  set during play. Canon changes only when the author accepts the proposal
+  the session makes at the end.
+- **Code decides what is possible, the model decides what happens.** Each
+  model turn is a JSON reply. Code checks it before anything is kept:
+  - a speaker must be in the scene's cast, and no line may be spoken for the
+    player's character;
+  - a change must use the story model's delta grammar (`move X to Y`,
+    `X acquires Y`, `X loses Y`, `X field=value`) and name entities that
+    exist;
+  - a change must fit the session's world (an item someone else holds
+    cannot simply be taken).
+
+  A refused change is kept on the turn with the reason, so the review shows
+  it.
+- **One session, two renderings.** Text mode reads as a transcript in prose.
+  VN mode is a script (`show`, `say`, `menu`) that a visual-novel front end
+  can play. Both are rendered from the same saved turns.
+- **The scene's context is the drafter's context.** The model gets
+  `story context show` for the scene (tiers 1-6, leak guard included). So
+  play can't reveal a secret that the POV hasn't learned, for the same
+  reason a draft can't.
+
+## Commands
+
+```
+story play start scene=S1 as=vera [model=]   open a session; the scene opens with choices
+story play turn id=P1 choice=2               take an offered choice
+story play turn id=P1 say="I keep the key."  or act freely
+story play show id=P1 [mode=text|vn]         the transcript, as prose or a VN script
+story play list                              sessions, with their status
+story play review id=P1                      what changed in the session's world, and what was refused
+story play end id=P1                         stop taking turns
+story play propose id=P1                     the session's changes as ONE event proposal for the author
+```
+
+Sessions are files under `<book>/.boggart/story/play/<id>.json`. They're in
+the book's repo, so they can be committed or ignored like any other working
+file.
+
+## Not in this slice
+
+- One model voice per cast member (a swarm, one actor per character). The
+  first slice has one model call that plays the whole cast.
+- Branching (several futures from one turn) and replaying from a turn.
+- A graphical VN player. The VN script is the contract it would read.
+- Turning a session's transcript into manuscript prose (a draft from play).
+- Knowledge changes (`X learns F`) as play proposals. Only deltas are kept.
