@@ -17,10 +17,12 @@
 -- boggart_run takes timeout_s (default the server's --timeout), git calls 30 s.
 --
 -- Over `boggart mcp` (stdio) boggart_run runs the turn in this process and
--- answers when it ends. Over serve's HTTP /mcp a handler cannot wait for a turn
+-- answers when it ends. Over serve's HTTP /mcp a handler cannot run a turn
 -- (it runs on the serve loop), so boggart_run queues the turn like POST /prompt
--- and answers {accepted, job_id} at once; boggart_sessions / boggart_transcript
--- follow it.
+-- and answers {accepted, job_id}; the /mcp route (lua/control.lua) then holds
+-- the reply until the job ends, up to wait_s, and answers with the turn's
+-- answer instead (BTEAM-67). Past wait_s the caller gets the job id, and
+-- boggart_sessions / boggart_transcript follow it.
 local json = require("json")
 local M = {}
 
@@ -155,7 +157,9 @@ tool {
     prompt = { type = "string" },
     session_id = { type = "integer", description = "continue this session (default: a new one)" },
     model = { type = "string" },
-    timeout_s = { type = "integer", description = "deadline for the whole turn in seconds" } } },
+    timeout_s = { type = "integer", description = "deadline for the whole turn in seconds" },
+    wait_s = { type = "integer", description = "over serve's HTTP /mcp: seconds to wait for the answer "
+      .. "(default 50); past it the reply is the job id to follow. 0 answers with the job id at once" } } },
   run = function(a, env)
     if type(a.prompt) ~= "string" or a.prompt == "" then return tool_error("validation_error", "prompt is required") end
     local ctx = env and env.ctx or {}

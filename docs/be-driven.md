@@ -106,12 +106,18 @@ serve's bearer token like every other route (401 without it). `GET /mcp` is
 405: the server sends no stream of its own. The allow-list is the default plus
 `BOGGART_MCP_ALLOW` and `config.mcp_serve.allow`.
 
-The serve loop cannot wait for a whole turn inside a request, so there
-`boggart_run` queues the turn (as `POST /prompt` does) and answers
-`{accepted, job_id}`. `session_id` must be an integer, and a thread's
-session goes through that thread the same way (one turn at a time, none
-during a commit or push; the reply carries `thread_id`). Follow it with `boggart_sessions` and
-`boggart_transcript`. `boggart_approve` answers the serve's approval inbox. A call over HTTP runs
+The serve loop cannot run a whole turn inside a request, so there
+`boggart_run` queues the turn (as `POST /prompt` does) and the reply waits
+for it, off the loop, up to `wait_s` seconds (default 50,
+`BOGGART_MCP_RUN_WAIT_S`): one call returns the remote answer
+(`{ok, answer, job_id, session_id}`), so one boggart can delegate a turn to
+another and see the result in its own turn (BTEAM-67). The default stays
+under the 60 s a boggart MCP client gives one request. A turn that outlives
+the wait answers `{accepted, job_id, still_running}` and says how to follow
+it; `wait_s: 0` answers that at once. `session_id` must be an integer, and a
+thread's session goes through that thread the same way (one turn at a time,
+none during a commit or push; the reply carries `thread_id`). Follow a job
+with `boggart_sessions` and `boggart_transcript`. `boggart_approve` answers the serve's approval inbox. A call over HTTP runs
 inline on the serve's loop, which cannot wait for a child process from inside
 one of its own callbacks, so a tool that needs a subprocess (`bash` under an
 allow policy, `boggart_diff`, searches that shell out) is refused there with a

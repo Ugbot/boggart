@@ -20,7 +20,9 @@ local F = dofile("tests/serve_fixture.lua")("mcp_serve")
 local ck, eq, q = F.ck, F.eq, F.q
 
 local function body()
-  F.start_model({ { text = "ran it" } })
+  -- one reply per model request, in order: the stdio boggart_run, then the
+  -- two HTTP boggart_run turns (the second outlives its wait); "done" after
+  F.start_model({ { text = "ran it" }, { text = "remote answer" }, { wait = 3, text = "late answer" } })
   local root = F.root
   -- `boggart mcp` with no headless policy at all (the fixture sets deny)
   local menv = F.env:gsub("BOGGART_HEADLESS_POLICY=deny ", "") .. " BOGGART_MCP_TEST=1"
@@ -236,6 +238,37 @@ local function body()
      "a subprocess over HTTP /mcp is refused with a reason [" .. F.oneline(json.encode(b)) .. "]")
   s, b = F.http("GET", "/health")
   eq(s, 200, "the serve still answers after the refused subprocess")
+  -- BTEAM-67: one boggart_run call over HTTP returns the remote answer
+  s, b = F.http("POST", "/mcp", { jsonrpc = "2.0", id = 6, method = "tools/call",
+    params = { name = "boggart_run", arguments = { prompt = "answer me", wait_s = 60 } } }, 70)
+  local rsc = type(b) == "table" and b.result and b.result.structuredContent or {}
+  eq(s, 200, "boggart_run over HTTP answers")
+  eq(rsc.answer, "remote answer", "boggart_run over HTTP returns the turn's answer [" .. F.oneline(json.encode(b)) .. "]")
+  eq(rsc.ok, true, "boggart_run over HTTP: ok")
+  ck(rsc.job_id ~= nil and rsc.job_id ~= json.null, "boggart_run over HTTP names its job")
+  ck(math.type(rsc.session_id) == "integer", "boggart_run over HTTP names the session it ran in")
+  eq(b.result and b.result.content and b.result.content[1].text, "remote answer", "the text content is the answer")
+  -- a turn that outlives the wait answers with the job id and how to follow it
+  s, b = F.http("POST", "/mcp", { jsonrpc = "2.0", id = 7, method = "tools/call",
+    params = { name = "boggart_run", arguments = { prompt = "take your time", wait_s = 1 } } })
+  rsc = type(b) == "table" and b.result and b.result.structuredContent or {}
+  eq(rsc.accepted, true, "past wait_s: accepted [" .. F.oneline(json.encode(b)) .. "]")
+  eq(rsc.still_running, true, "past wait_s: still_running")
+  ck(rsc.answer == nil and rsc.job_id ~= nil, "past wait_s: the job id, no answer")
+  ck(tostring(b.result and b.result.content[1].text):find("boggart_transcript", 1, true) ~= nil,
+     "past wait_s: says how to follow the job")
+  -- wait_s = 0 is the old contract: queued at once
+  s, b = F.http("POST", "/mcp", { jsonrpc = "2.0", id = 8, method = "tools/call",
+    params = { name = "boggart_run", arguments = { prompt = "queued only", wait_s = 0 } } })
+  rsc = type(b) == "table" and b.result and b.result.structuredContent or {}
+  ck(rsc.accepted == true and rsc.still_running == nil and rsc.job_id ~= nil,
+     "wait_s = 0 answers the job id at once [" .. F.oneline(json.encode(b)) .. "]")
+  -- the queue is serial: a waited call behind both returns once they ended,
+  -- so the thread checks below find it empty
+  s, b = F.http("POST", "/mcp", { jsonrpc = "2.0", id = 9, method = "tools/call",
+    params = { name = "boggart_run", arguments = { prompt = "after them", wait_s = 60 } } }, 70)
+  rsc = type(b) == "table" and b.result and b.result.structuredContent or {}
+  eq(rsc.answer, "done", "a waited call behind queued turns answers once they ended [" .. F.oneline(json.encode(b)) .. "]")
   -- boggart_run over HTTP takes the same door POST /prompt does: a session id
   -- must be an integer, and a thread's session queues through the thread
   s, b = F.http("POST", "/mcp", { jsonrpc = "2.0", id = 4, method = "tools/call",
@@ -261,7 +294,7 @@ local function body()
   ck(tsid ~= nil, "the thread has a session after its first turn [" .. F.oneline(json.encode(tid and thread_now() or th)) .. "]")
   if tsid then
     s, b = F.http("POST", "/mcp", { jsonrpc = "2.0", id = 5, method = "tools/call",
-      params = { name = "boggart_run", arguments = { prompt = "say it", session_id = tsid } } })
+      params = { name = "boggart_run", arguments = { prompt = "say it", session_id = tsid } } }, 70)
     local scx = type(b) == "table" and b.result and b.result.structuredContent or {}
     ck(type(b) == "table" and b.result and not b.result.isError, "boggart_run on a thread's session queues ["
        .. F.oneline(json.encode(b)) .. "]")

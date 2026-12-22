@@ -912,7 +912,8 @@ require("usage").install(M)
 -- 401 first). The allow-list is the read-only default plus
 -- BOGGART_MCP_ALLOW and config.mcp_serve.allow; gated tools follow the
 -- headless rules of this serve process. boggart_run queues a turn here
--- (the loop cannot wait for one) and boggart_approve answers the inbox.
+-- (the loop cannot run one inside a request) and the route below waits for
+-- it off the loop; boggart_approve answers the inbox.
 local mcp_ctx
 local function mcp_context()
   if not mcp_ctx then
@@ -923,9 +924,63 @@ local function mcp_context()
   return mcp_ctx
 end
 
+-- boggart_run over HTTP answers with the turn's answer (BTEAM-67). The tool
+-- queues the job (the loop cannot run a turn inside a request); this route
+-- then holds the reply (src/lserve.c "defer") until serve:done names the job,
+-- or until the wait runs out, when it answers the queued result: the job id
+-- and how to follow it. The default wait is under the 60 s an MCP client
+-- (src/lmcp.c) gives one request, so a boggart delegating to another gets the
+-- answer or the job id, never its own timeout. wait_s = 0 answers at once.
+M.MCP_RUN_WAIT_S = tonumber(os.getenv("BOGGART_MCP_RUN_WAIT_S") or "") or 50
+M.MCP_RUN_WAIT_MAX_S = 3600
+
+local function run_wait_s(msg)
+  if type(msg) ~= "table" or msg.method ~= "tools/call" or type(msg.params) ~= "table"
+    or msg.params.name ~= "boggart_run" then return nil end
+  local a = type(msg.params.arguments) == "table" and msg.params.arguments or {}
+  local w = tonumber(a.wait_s) or M.MCP_RUN_WAIT_S
+  return math.max(0, math.min(w, M.MCP_RUN_WAIT_MAX_S))
+end
+
+local function await_run(reply, r, sc, wait)
+  local uv = require("uv")
+  local sub, timer
+  local function finish(msg)
+    if sub then pcall(bog.events.off, sub); sub = nil end
+    if timer then pcall(uv.timer_stop, timer); pcall(uv.close, timer); timer = nil end
+    pcall(reply.send, reply, 200, json.encode(msg), { content_type = "application/json" })
+  end
+  sub = bog.events.on("serve:done", function(_, d)
+    if type(d) ~= "table" or d.id ~= sc.job_id then return end
+    local done = d.ok == true
+    local answer = type(d.text) == "string" and d.text or ""
+    local why = not done and (d.cancelled and "cancelled" or tostring(d.result or "the turn failed")) or nil
+    local out = { ok = done, answer = answer, job_id = sc.job_id,
+      session_id = d.session_id or sc.session_id or json.null, thread_id = sc.thread_id,
+      cancelled = d.cancelled or nil, error = why }
+    finish({ jsonrpc = "2.0", id = r.id, result = {
+      content = { { type = "text", text = done and (answer ~= "" and answer or "(no text)") or ("Tool error: " .. why) } },
+      structuredContent = out, isError = not done } })
+  end, { desc = "POST /mcp boggart_run waits for job " .. tostring(sc.job_id), source = "control" })
+  timer = uv.new_timer()
+  uv.timer_start(timer, math.max(1, math.floor(wait * 1000)), 0, function()
+    sc.still_running, sc.waited_s = true, wait
+    r.result.content = { { type = "text", text = "still running after " .. tostring(wait) .. "s as job "
+      .. tostring(sc.job_id) .. "; follow it with boggart_sessions and boggart_transcript" } }
+    finish(r)
+  end)
+  return "defer"
+end
+
 M.route("POST", "/mcp", function(req)
   local r = require("mcpserve").handle_line(req.body or "", mcp_context(), nil)
   if r == nil then return 202, "", { content_type = "application/json" } end
+  local sc = type(r.result) == "table" and not r.result.isError and r.result.structuredContent
+  if type(sc) == "table" and sc.accepted and sc.job_id and type(req.reply) == "userdata" then
+    local okm, msg = pcall(json.decode, req.body or "")
+    local wait = okm and run_wait_s(msg)
+    if wait and wait > 0 then return await_run(req.reply, r, sc, wait) end
+  end
   return 200, json.encode(r), { content_type = "application/json" }
 end, "MCP (Streamable HTTP): one JSON-RPC message per POST; the allow-listed tools and boggart_*")
 

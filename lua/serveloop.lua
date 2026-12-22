@@ -302,6 +302,7 @@ function M.start(opts)
         bog.events.emit("serve:done", { id = job.id, ok = okr == true, cancelled = cancelled or nil,
                                         interrupted = (cancelled and h.stopping and h.stop_reason) or nil,
                                         thread_id = job.thread_id, steer_left = steer_left,
+                                        session_id = S and S.id or nil,
                                         text = table.concat(out),
                                         result = okr and res or tostring(res) })
       else
