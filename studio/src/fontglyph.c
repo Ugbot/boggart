@@ -8,6 +8,7 @@
 #include FT_FREETYPE_H
 #include FT_LCD_FILTER_H
 #include FT_OUTLINE_H
+#include "fontcolr.h"
 #include "fontglyph.h"
 #include "fontshape.h"
 #include "glyphcache.h"
@@ -427,6 +428,22 @@ static float glyph_advance(RenFont *font, FT_Face face, FT_UInt gid) {
 static int render_glyph(RenFont *font, FT_Face face, FT_UInt gid, int phase,
                         RawGlyph *g) {
   memset(g, 0, sizeof *g);
+  /* A COLRv1 glyph is a paint graph FreeType will not draw (fontcolr.c). It
+   * is a picture, so the synthetic bold and italic below do not apply. */
+  if (FT_HAS_COLOR(face)) {
+    FontColrBitmap colr;
+    int drawn = fontcolr_render(face, gid, (double) phase / SUBPIXEL_BITMAPS, &colr);
+    if (drawn < 0) { return drawn; }
+    if (drawn > 0) {
+      g->bits = colr.bgra;
+      g->w = colr.w;
+      g->h = colr.h;
+      g->left = colr.left;
+      g->top = colr.top;
+      g->colored = 1;
+      return 1;
+    }
+  }
   if (FT_Load_Glyph(face, gid, load_flags(font)|FT_LOAD_COLOR) != 0) { return -2; }
 
   FT_GlyphSlot slot = face->glyph;

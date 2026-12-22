@@ -1,8 +1,8 @@
 # Color emoji rendering
 
 The native terminal/grid renderer can preserve color glyphs from installed
-sbix (Apple Color Emoji), CBDT/CBLC (Noto Color Emoji) and FreeType's COLRv0
-path. Native cell records remain the source of cursor advance: an emoji sequence
+sbix (Apple Color Emoji), CBDT/CBLC (Noto Color Emoji), FreeType's COLRv0
+path and COLRv1 paint graphs (below). Native cell records remain the source of cursor advance: an emoji sequence
 does not move its following character when the fallback font has a wider em.
 
 Emoji presentation prefers a color face. VS16 selects that presentation; VS15
@@ -79,7 +79,28 @@ grayscale; opacity comparisons establish that it has real glyph ink.
 The focused renderer suite passes 4/4 in normal and ASAN/UBSAN builds; the
 color suite also passes directly on SDL's Metal backend (640×240 readback).
 
-This does not establish universal font coverage. SVG and COLRv1 paint graphs,
+## COLRv1
+
+FreeType decodes a COLRv1 glyph's paint graph but leaves drawing it to the
+client; loaded with `FT_LOAD_COLOR` such a glyph is only its, usually empty,
+base outline. `studio/src/fontcolr.c` draws it, and `render_glyph` in
+`fontglyph.c` asks it first for every glyph of a colour face, falling back to
+FreeType when the glyph has no v1 paint. It sizes the bitmap from the glyph's
+ClipBox, or else from the outlines the graph clips to, then paints in float
+premultiplied RGBA: outlines are masked with FreeType's own antialiasing
+rasteriser through the current transform, gradients (linear, radial
+two-point conical, sweep; pad, repeat and reflect) interpolate in
+premultiplied space, and `PaintComposite` implements all 28 modes (Porter-Duff,
+separable and HSL blends). Palette 0 is used and the foreground colour is
+opaque black, as FreeType draws COLRv0. The output is premultiplied BGRA like
+FreeType's colour bitmaps, so atlas upload is unchanged. Synthetic bold and
+italic do not apply to colour glyphs.
+
+`font_colr` (tests/c/font_colr.c) checks pixels of every paint format against a
+generated fixture (`tests/fixtures/fonts/make_colrv1_font.py`) and that the
+renderer's glyph path stores the result as a colour glyph.
+
+This does not establish universal font coverage. SVG glyphs,
 paragraph bidi, shaping between separate terminal cells, generic editor grapheme
 motion and generic editor-text cluster policy remain separate work. TUI and
 Studio AgentView composers already use native grapheme boundaries; see

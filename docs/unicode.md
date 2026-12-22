@@ -105,8 +105,10 @@ level of each scalar, the drawing order and the paragraph level.
 
 The renderers do not call it yet: text is still drawn in logical order, line
 breaking does not re-run L1 per wrapped line, and glyphs are not mirrored.
-COLRv1 colour emoji is not implemented; glyphs come from whatever the font
-backend supplies.
+COLRv1 colour glyphs are drawn by `studio/src/fontcolr.c`, which runs the
+paint graph FreeType decodes but does not rasterise (every paint format and
+composite mode, palette 0, foreground black as FreeType draws COLRv0); see
+[colour emoji](terminal-color-emoji.md#colrv1).
 
 The separate terminal width-effect kernel ports selected behavior from the pinned
 Ghostty `src/unicode/grapheme.zig`: valid VS16/VS15 request two/one cells; invalid

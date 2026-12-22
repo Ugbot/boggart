@@ -45,3 +45,13 @@ The renderer uses the installed native emoji font at runtime.
 substitution, `->` to a two-cell arrow whose shaft crosses the cell seam.
 `studio_terminal_ligatures` uses it to tell shaped from unshaped rows by pixel.
 It is original test data with no third-party outlines.
+
+## COLRv1 fixture
+
+`colrv1-test.ttf` is generated, not downloaded: `make_colrv1_font.py`
+(fontTools) builds a 1.4 KB font whose Private Use Area glyphs (U+E000 on)
+each exercise one COLRv1 paint on a 1000-unit square: solid, linear (pad and
+reflect), radial and sweep gradients, layers, translate, rotate, scale, skew,
+a nested colour glyph, src-in and multiply composites and the foreground
+colour. Half carry a clip box. `font_colr` checks pixels of each against what
+the paint must draw. It is original test data with no third-party outlines.

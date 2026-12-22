@@ -1288,7 +1288,7 @@ target_include_directories(boggart_core PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 if(TARGET boggart-studio)
   target_include_directories(boggart-studio PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
   set(_renderer_source_header "/* Generated renderer build identity. */\nstatic const struct { const char *path, *sha256; } terminalrender_source_files[] = {\n")
-  foreach(_source CMakeLists.txt cmake/EmojiDependencies.cmake studio/src/renderer.c studio/src/renderer.h studio/src/fontglyph.c studio/src/fontglyph.h studio/src/fontfallback.c studio/src/fontfallback.h
+  foreach(_source CMakeLists.txt cmake/EmojiDependencies.cmake studio/src/renderer.c studio/src/renderer.h studio/src/fontglyph.c studio/src/fontglyph.h studio/src/fontcolr.c studio/src/fontcolr.h studio/src/fontfallback.c studio/src/fontfallback.h
       studio/src/gridtext.c studio/src/clusterdraw.c studio/src/fontshape.c studio/src/fontshape.h studio/src/fontcluster.c studio/src/fontcluster.h studio/src/glyphcache.c studio/src/glyphcache.h studio/src/rencache.c studio/src/rencache.h
       studio/src/termgrid.c studio/src/termgrid.h studio/src/termrender.c studio/src/termrender.h studio/src/fontatlas.c studio/src/fontatlas.h studio/src/boxdraw.c studio/src/boxdraw.h
       studio/src/api/renderer.c studio/src/api/renderer_font.c studio/src/api/terminalrender.c
@@ -1392,7 +1392,7 @@ if(TARGET boggart-studio)
     target_link_directories(termcache_test PRIVATE ${SDL3_LIBRARY_DIRS})
   endif()
   add_test(NAME termcache COMMAND termcache_test)
-  add_executable(renderer_fonts_test tests/c/renderer_fonts.c studio/src/gridtext.c studio/src/clusterdraw.c studio/src/fontshape.c studio/src/fontcluster.c studio/src/glyphcache.c studio/src/fontfallback.c studio/src/fontatlas.c studio/src/termgrid.c studio/src/termrender.c studio/src/boxdraw.c)
+  add_executable(renderer_fonts_test tests/c/renderer_fonts.c studio/src/fontcolr.c studio/src/gridtext.c studio/src/clusterdraw.c studio/src/fontshape.c studio/src/fontcluster.c studio/src/glyphcache.c studio/src/fontfallback.c studio/src/fontatlas.c studio/src/termgrid.c studio/src/termrender.c studio/src/boxdraw.c)
   target_include_directories(renderer_fonts_test PRIVATE studio/src ${SDL3_INCLUDE_DIRS})
   target_link_libraries(renderer_fonts_test PRIVATE boggart_vt freetype boggart_harfbuzz uv_a)
   if(UNIX)
@@ -1410,7 +1410,7 @@ if(TARGET boggart-studio)
     target_link_libraries(renderer_fonts_test PRIVATE "-framework CoreText" "-framework CoreFoundation")
   endif()
   add_test(NAME renderer_fonts COMMAND renderer_fonts_test ${CMAKE_CURRENT_SOURCE_DIR}/studio/data/fonts/monospace.ttf ${CMAKE_CURRENT_BINARY_DIR}/renderer_fonts_styles)
-  add_executable(renderer_clusters_test tests/c/renderer_clusters.c studio/src/gridtext.c studio/src/clusterdraw.c studio/src/fontshape.c studio/src/fontcluster.c studio/src/glyphcache.c studio/src/fontfallback.c studio/src/fontatlas.c studio/src/termgrid.c studio/src/termrender.c studio/src/boxdraw.c)
+  add_executable(renderer_clusters_test tests/c/renderer_clusters.c studio/src/fontcolr.c studio/src/gridtext.c studio/src/clusterdraw.c studio/src/fontshape.c studio/src/fontcluster.c studio/src/glyphcache.c studio/src/fontfallback.c studio/src/fontatlas.c studio/src/termgrid.c studio/src/termrender.c studio/src/boxdraw.c)
   target_include_directories(renderer_clusters_test PRIVATE studio/src ${SDL3_INCLUDE_DIRS})
   target_link_libraries(renderer_clusters_test PRIVATE boggart_vt freetype boggart_harfbuzz uv_a)
   if(UNIX)
@@ -1429,7 +1429,7 @@ if(TARGET boggart-studio)
   endif()
   add_test(NAME renderer_clusters COMMAND ${CMAKE_COMMAND} -E env SDL_VIDEODRIVER=dummy $<TARGET_FILE:renderer_clusters_test> ${CMAKE_CURRENT_SOURCE_DIR}/studio/data/fonts/monospace.ttf ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/fonts/NotoSansDevanagari.ttf)
   add_test(NAME renderer_emoji COMMAND ${CMAKE_COMMAND} -E env SDL_VIDEODRIVER=dummy BOGGART_STUDIO_FONTS=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/fonts/NotoColorEmoji-subset.ttf $<TARGET_FILE:renderer_clusters_test> ${CMAKE_CURRENT_SOURCE_DIR}/studio/data/fonts/monospace.ttf ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/fonts/NotoSansDevanagari.ttf ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/fonts/NotoColorEmoji-subset.ttf)
-  add_executable(renderer_atlas_test tests/c/renderer_atlas.c studio/src/fontshape.c studio/src/fontcluster.c studio/src/fontfallback.c)
+  add_executable(renderer_atlas_test tests/c/renderer_atlas.c studio/src/fontcolr.c studio/src/fontshape.c studio/src/fontcluster.c studio/src/fontfallback.c)
   target_include_directories(renderer_atlas_test PRIVATE studio/src ${SDL3_INCLUDE_DIRS})
   target_link_libraries(renderer_atlas_test PRIVATE boggart_vt freetype boggart_harfbuzz uv_a)
   if(BOGGART_SDL_TARGET)
@@ -1447,6 +1447,26 @@ if(TARGET boggart-studio)
     target_link_libraries(renderer_atlas_test PRIVATE "-framework CoreText" "-framework CoreFoundation")
   endif()
   add_test(NAME renderer_atlas COMMAND ${CMAKE_COMMAND} -E env SDL_VIDEODRIVER=dummy $<TARGET_FILE:renderer_atlas_test> ${CMAKE_CURRENT_SOURCE_DIR}/studio/data/fonts/monospace.ttf)
+  # BMUX-332: COLRv1 colour glyphs drawn from their paint graph, pixel by pixel
+  # against a generated fixture (tests/fixtures/fonts/make_colrv1_font.py).
+  add_executable(font_colr_test tests/c/font_colr.c studio/src/fontcolr.c studio/src/gridtext.c studio/src/clusterdraw.c studio/src/fontshape.c studio/src/fontcluster.c studio/src/glyphcache.c studio/src/fontfallback.c studio/src/fontatlas.c studio/src/termgrid.c studio/src/termrender.c studio/src/boxdraw.c)
+  target_include_directories(font_colr_test PRIVATE studio/src ${SDL3_INCLUDE_DIRS})
+  target_link_libraries(font_colr_test PRIVATE boggart_vt freetype boggart_harfbuzz uv_a)
+  if(UNIX)
+    target_link_libraries(font_colr_test PRIVATE m)
+  endif()
+  if(BOGGART_SDL_TARGET)
+    target_link_libraries(font_colr_test PRIVATE ${BOGGART_SDL_TARGET})
+  elseif(TARGET SDL3::SDL3)
+    target_link_libraries(font_colr_test PRIVATE SDL3::SDL3)
+  else()
+    target_link_libraries(font_colr_test PRIVATE ${SDL3_LIBRARIES})
+    target_link_directories(font_colr_test PRIVATE ${SDL3_LIBRARY_DIRS})
+  endif()
+  if(APPLE)
+    target_link_libraries(font_colr_test PRIVATE "-framework CoreText" "-framework CoreFoundation")
+  endif()
+  add_test(NAME font_colr COMMAND font_colr_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/fonts/colrv1-test.ttf)
 endif()
 add_executable(page_layout_test tests/c/page_layout.c)
 target_link_libraries(page_layout_test PRIVATE boggart_vt)
@@ -3001,7 +3021,7 @@ endif()
 # Sanitizers on boggart's own code and the C tests (BOG-10); the vendored
 # interpreter and JSON lib too, so a misuse inside them is attributed.
 boggart_apply_sanitizer(boggart_core boggart boggart-extra-test boggart-studio auth_threads_test assert_trap_test crash_handler_test
-                        termctl_smoke lua_vendor cjson_vendor luv_lua boggart_vt boggart_pty pty_transport_test studio_uvbridge_test termgrid_test termcache_test renderer_fonts_test renderer_clusters_test renderer_atlas_test freetype png_static zlibstatic vt_parser_test page_storage_test page_resize_test page_marks_test page_layout_test bitmap_test idmap_test idmap_scalar_test resize_failure_test
+                        termctl_smoke lua_vendor cjson_vendor luv_lua boggart_vt boggart_pty pty_transport_test studio_uvbridge_test termgrid_test termcache_test renderer_fonts_test renderer_clusters_test renderer_atlas_test font_colr_test freetype png_static zlibstatic vt_parser_test page_storage_test page_resize_test page_marks_test page_layout_test bitmap_test idmap_test idmap_scalar_test resize_failure_test
                         terminal_dispatch_test osc_commands_test terminal_events_test terminal_links_test mouse_encode_test terminal_mouse_test key_encode_test terminal_key_test paste_encode_test terminal_input_test boggart_unicode unicode_test wide_cells_test grapheme_cells_test terminal_unicode_test terminal_text_width_test terminal_image_media_test)
 
 # Extra test directories (docs/extending.md, "Extra test directories").

@@ -22,9 +22,10 @@
  * all gets an empty chain and renders exactly what it rendered before this
  * file existed. Nothing here can stop the editor starting.
  *
- * Color emoji uses FreeType bitmap/COLRv0 decoding and preserves intrinsic
- * colors in the SDL atlas. SVG/COLRv1 paint graphs remain unsupported and
- * are checked by the glyph raster path before a cluster accepts that face.
+ * Color emoji uses FreeType bitmap/COLRv0 decoding, or fontcolr.c for COLRv1
+ * paint graphs, and preserves intrinsic colors in the SDL atlas. SVG glyphs
+ * remain unsupported and are checked by the glyph raster path before a
+ * cluster accepts that face.
  */
 #include <stdio.h>
 #include <string.h>
