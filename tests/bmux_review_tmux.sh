@@ -35,9 +35,10 @@ fail() { echo "FAIL bmux_review_tmux: $*"; echo "---- screen"; screen; echo "---
 screen() { tmux -L "$TMUX_L" capture-pane -p -t t3 2>/dev/null; }
 keys() { tmux -L "$TMUX_L" send-keys -t t3 "$@"; }
 text() { tmux -L "$TMUX_L" send-keys -t t3 -l "$1"; }
-# wait_for <fixed text> [seconds]
+# wait_for <fixed text> [seconds]; the bounds are for a loaded machine (a
+# ctest -j8 beside other work), not for how long a step takes here
 wait_for() {
-  n=0; lim=$(( ${2:-20} * 10 ))
+  n=0; lim=$(( ${2:-30} * 10 ))
   while [ $n -lt $lim ]; do
     screen | grep -qF -- "$1" && return 0
     sleep 0.1; n=$((n + 1))
@@ -67,9 +68,9 @@ json.dump([
     {"text": "addressed the comment"},
 ], open(sys.argv[1], "w"))
 PY
-python3 "$SRC/tests/fixtures/http/messages_server.py" "$ROOT/requests.jsonl" 120 "$ROOT/script.json" > "$ROOT/model.port" &
+python3 "$SRC/tests/fixtures/http/messages_server.py" "$ROOT/requests.jsonl" 170 "$ROOT/script.json" > "$ROOT/model.port" &
 MODEL_PID=$!
-n=0; while [ ! -s "$ROOT/model.port" ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+n=0; while [ ! -s "$ROOT/model.port" ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n + 1)); done
 MPORT=$(head -1 "$ROOT/model.port")
 [ -n "$MPORT" ] || fail "stand-in model did not start"
 
@@ -77,7 +78,7 @@ MPORT=$(head -1 "$ROOT/model.port")
     BOGGART_HEADLESS_POLICY=deny ANTHROPIC_API_KEY=test-key ANTHROPIC_BASE_URL="http://127.0.0.1:$MPORT" \
     "$BIN" serve --socket "$SOCK" --model claude-test-local >> "$ROOT/serve.log" 2>&1 < /dev/null ) &
 SERVE_PID=$!
-n=0; while [ ! -S "$SOCK" ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n + 1)); done
+n=0; while [ ! -S "$SOCK" ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n + 1)); done
 [ -S "$SOCK" ] || fail "serve socket did not appear"
 tmux -L "$TMUX_L" -f /dev/null new-session -d -s t3 -x 150 -y 42 \
   "env HOME=$ROOT/home BOGGART_HOME=$ROOT/home/.boggart $BIN bmux --socket $SOCK"
@@ -93,13 +94,15 @@ text "$ROOT/repo"; keys Enter
 wait_for "New thread: base"
 keys Enter
 wait_for "boggart/review-"
+# the branch shows before the thread view takes keys; p sent then is lost
+wait_for "Press p to prompt this thread."
 
 keys p; wait_for "Prompt review"
 text "edit big"; keys Enter
-wait_for "approval: write" 30
+wait_for "approval: write" 60
 keys a
-wait_for "edited big" 30
-wait_for "turn done" 30
+wait_for "edited big" 60
+wait_for "turn done" 60
 WT=$(ls -d "$ROOT"/home/.boggart/worktrees/*/t_* 2>/dev/null | head -1)
 [ -n "$WT" ] && grep -qx X2 "$WT/big.txt" && grep -qx X19 "$WT/big.txt" || fail "the turn did not edit big.txt"
 
@@ -124,27 +127,25 @@ screen | grep -qF -- "+X2" && fail "the diff still shows +X2"
 wait_for "+X19"
 [ -n "${T3_SHOW:-}" ] && screen
 
-# back to the top, then ctrl-e a line at a time until C offers big.txt:19
-# on the new side
+# back to the top, } onto the one hunk left, then ctrl-e down its lines:
+# line 16, 17, 18, -line 19 (old side), +X19. Keys are read in order, so this
+# needs no sleeps; the old walk pressed C and read the screen after a fixed
+# 0.15 s, which a loaded machine outran (BTEST-33).
 keys K; keys K; keys K
-k=0
-while [ $k -lt 40 ]; do
-  keys C; sleep 0.15
-  # the new side: -line 19 (old) comes first and is passed over
-  if screen | grep -qE "^Comment on big.txt:19 *$"; then break; fi
-  screen | grep -qF "Enter submits" && keys Escape && sleep 0.1
-  keys C-e; sleep 0.1; k=$((k + 1))
-done
-screen | grep -qE "^Comment on big.txt:19 *$" || fail "the cursor never reached big.txt:19 (new)"
+keys "}"
+for _ in 1 2 3 4 5; do keys C-e; done
+keys C
+wait_for "Enter submits"
+screen | grep -qE "^Comment on big.txt:19 *$" || fail "the cursor did not reach big.txt:19 (new)"
 text "why X19?"; keys Enter
 wait_for "Comment on big.txt:19 added (1 pending"
 keys S
-wait_for "Sent 1 comment(s)" 20
+wait_for "Sent 1 comment(s)"
 grep -q 'big.txt:19: why X19?' "$ROOT/requests.jsonl" || {
   n=0; while ! grep -q 'big.txt:19: why X19?' "$ROOT/requests.jsonl" && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
 }
 grep -q 'big.txt:19: why X19?' "$ROOT/requests.jsonl" || fail "the model did not get the anchored comment"
 keys Tab; keys Tab
-wait_for "addressed the comment" 30
+wait_for "addressed the comment" 60
 [ -n "${T3_SHOW:-}" ] && screen
 echo "ok  bmux_review_tmux: discard a hunk and send an anchored comment from the diff panel"

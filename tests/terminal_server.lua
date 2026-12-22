@@ -4,12 +4,14 @@ local Stream=dofile('tests/fixtures/terminal_stream_client.lua')
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end
 local dir=assert(uv.fs_mkdtemp('/tmp/bmux-server-XXXXXX'));local socket=dir..'/control.sock'
 local input=dir..'/request.json'
+-- Deadlines here bound a hang, not a step's speed: a loaded machine (ctest -j8
+-- beside other work) stretches every request and spawn (BTEST-33).
 local function request(method,path,body,token)
   local file=assert(io.open(input,'w'));file:write(type(body)=='string' and body or json.encode(body or {}));file:close()
-  local command='curl -sS --max-time 5 --unix-socket '..q(socket)..' -X '..method..' '
+  local command='curl -sS --max-time 30 --unix-socket '..q(socket)..' -X '..method..' '
     ..(body~=nil and '--data-binary @'..q(input)..' ' or '')..(token and "-H "..q('Authorization: Bearer '..token)..' ' or '')
     ..q('http://localhost'..path).." -w '\n%{http_code}'"
-  local result=proc.run(command,8);assert(result.code==0,result.out)
+  local result=proc.run(command,35);assert(result.code==0,result.out)
   local text,status=result.out:match('^(.*)\n(%d+)$');status=tonumber(status)
   local decoded,body=pcall(json.decode,text)
   assert(decoded or status>=400,text);return status,decoded and body or {error=text}
@@ -40,16 +42,16 @@ assert(request('POST','/terminals/'..one.id..'/resize',{generation=1,cols=0,rows
 assert(request('GET','/terminals?limit=1000')==400 and request('GET','/terminals/'..one.id..'/screen?count=1000')==400)
 assert(request('POST','/terminals/'..one.id..'/close',{generation=2})==409)
 local pid=one.pid;control.stop();uv.run('nowait')
-local deadline=uv.hrtime()+5e9
+local deadline=uv.hrtime()+30e9
 while uv.kill(pid,0)and uv.hrtime()<deadline do uv.run('nowait');uv.sleep(1)end
 assert(not uv.kill(pid,0),'control shutdown retires the actual owned child')
 
 -- A distinct real daemon proves ownership does not depend on this client.
 assert(uv.fs_mkdir(dir..'/home',448))
 local daemon=proc.start('exec env HOME='..q(dir..'/home')..' BOGGART_HOME='..q(dir..'/home/.boggart')
-  ..' '..q(uv.exepath())..' serve --socket '..q(socket),30)
+  ..' '..q(uv.exepath())..' serve --socket '..q(socket),150)
 local function await(check)
-  local until_at=uv.hrtime()+8e9
+  local until_at=uv.hrtime()+30e9
   repeat uv.run('nowait');if check()then return end;uv.sleep(2)until uv.hrtime()>until_at
   error('server terminal deadline: '..daemon:result().out)
 end

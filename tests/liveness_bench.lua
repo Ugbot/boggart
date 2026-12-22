@@ -61,78 +61,103 @@ local function run_until(pred, cap_ms)
   sched.run({ should_stop = function() return pred() or sched.now_ms() - t0 > cap_ms end })
 end
 
-local function report(name, detected, recovered)
-  local lag = max_lag
-  ok(lag <= BUDGET[name], string.format("%s: loop lag %.0f ms within budget %d ms", name, lag, BUDGET[name]))
-  io.write(string.format("liveness-bench: %-15s detected=%s recovered=%s lag=%.0fms budget=%dms\n",
-    name, tostring(detected and true or false), tostring(recovered and true or false), lag, BUDGET[name]))
+-- The functional checks (detected, recovered) must hold on every attempt.
+-- The timing checks (loop lag, report latency) are wall-clock: a loaded
+-- machine (ctest -j8 beside other work) can deschedule this process for
+-- hundreds of ms in any window, which is the machine, not the scheduler
+-- (BTEST-33). A real hold happens on every run, so a timing miss reruns the
+-- three scenarios, up to ATTEMPTS times, and the timing checks pass if one
+-- whole attempt is inside every budget.
+local ATTEMPTS = 3
+local function attempt(k)
+  local misses = {}
+  local function timed(cond, name) if not cond then misses[#misses + 1] = name end end
+  local function report(name, detected, recovered)
+    local lag = max_lag
+    timed(lag <= BUDGET[name], string.format("%s: loop lag %.0f ms within budget %d ms", name, lag, BUDGET[name]))
+    io.write(string.format("liveness-bench: %-15s detected=%s recovered=%s lag=%.0fms budget=%dms (attempt %d)\n",
+      name, tostring(detected and true or false), tostring(recovered and true or false), lag, BUDGET[name], k))
+  end
+  local function id(name) return name .. "-" .. k end
+
+  -- ---- spin -----------------------------------------------------------------
+  lag_reset()
+  local bystander_ran = false
+  sched.add(id("bench-spinner"), coroutine.create(function() local x = 0; while true do x = x + 1 end end))
+  sched.add(id("bench-bystander"), coroutine.create(function()
+    for _ = 1, 3 do coroutine.yield() end
+    bystander_ran = true
+  end))
+  run_until(function() return not sched.alive(id("bench-spinner")) and not sched.alive(id("bench-bystander")) end, 3000)
+  -- let the probe observe the loop after the spin, so the lag it caused counts
+  run_until(function() return false end, 3 * PROBE)
+  local spin = saw("agent:spin", function(d) return d.id == id("bench-spinner") end)
+  local unwound = saw("swarm:actor_stopped", function(d)
+    return d.id == id("bench-spinner") and d.reason == "crashed" and tostring(d.detail):find("spinning", 1, true) ~= nil
+  end)
+  ok(spin and spin.data.live, "spin: reported from inside the spin, naming the agent")
+  ok(unwound, "spin: the safepoint kill unwound the spinner")
+  ok(bystander_ran, "spin: the other agent ran to completion")
+  report("spin", spin, unwound and bystander_ran)
+
+  -- ---- never-answered wait --------------------------------------------------
+  -- A provider call that parks on io forever. The recovery policy under test:
+  -- a stalled agent is killed, and killing it cancels its in-flight call.
+  lag_reset()
+  local cancelled = {}
+  assert(cap.register({ id = id("bench.provider"), version = "1", effect = "read",
+    cancel = function(args, execution) cancelled[#cancelled + 1] = execution.reason end },
+    function() while true do coroutine.yield("io", "never") end end))
+  local ctx = invoke.context{ state = { mode = "auto", guards = false } }
+  local policy = events.on("agent:stalled", function(_, d)
+    if d.id == id("bench-waiter") then sched.kill(d.id) end
+  end)
+  local w0 = sched.now_ms()
+  sched.add(id("bench-waiter"), coroutine.create(function() return cap.call(ctx, id("bench.provider"), "1", {}) end))
+  run_until(function() return not sched.alive(id("bench-waiter")) end, 3000)
+  events.off(policy)
+  local stalled = saw("agent:stalled", function(d) return d.id == id("bench-waiter") end)
+  ok(stalled and stalled.data.wait == "io", "never-answered: the stall names the agent and the io wait")
+  timed(stalled and stalled.at - w0 <= 150 + 4 * INTERVAL + 100,
+    "never-answered: reported within threshold + a sweep (took " .. tostring(stalled and math.floor(stalled.at - w0)) .. " ms)")
+  local killed = saw("swarm:actor_stopped", function(d) return d.id == id("bench-waiter") and d.reason == "killed" end)
+  ok(killed, "never-answered: the stalled agent was killed")
+  ok(#cancelled == 1 and cancelled[1] == "killed", "never-answered: the in-flight call's cancel ran exactly once")
+  report("never_answered", stalled, killed and #cancelled == 1)
+
+  -- ---- stalled worker -------------------------------------------------------
+  -- One item of a parallel map spins forever on its worker thread. The waiting
+  -- agent is reported stalled on a worker wait; the map's timeout kills the
+  -- spinning worker (it would otherwise hang the join forever) and returns.
+  -- The timeout is the time the other two items get to finish, worker start
+  -- included, so it allows for a loaded machine.
+  lag_reset()
+  local map_out
+  sched.add(id("bench-mapper"), coroutine.create(function()
+    local res, errs, got = workers.map(
+      "return function(v) if v == 2 then while true do end end return v * 10 end",
+      { 1, 2, 3 }, { slots = 3, timeout = 5 })
+    map_out = { res = res, errs = errs, got = got }
+  end))
+  run_until(function() return not sched.alive(id("bench-mapper")) end, 20000)
+  local wstall = saw("agent:stalled", function(d) return d.id == id("bench-mapper") end)
+  ok(wstall and wstall.data.wait == "worker", "stalled-worker: the stall names the agent and the worker wait")
+  ok(map_out and map_out.got == 2 and map_out.res[1] == 10 and map_out.res[3] == 30 and map_out.res[2] == nil,
+    "stalled-worker: the map returned the finished items (got " .. tostring(map_out and map_out.got) .. ")")
+  local wkill = saw("worker:killed")
+  ok(wkill, "stalled-worker: the spinning worker was killed, and the bus shows it")
+  report("stalled_worker", wstall, map_out and wkill)
+  return misses
 end
 
--- ---- spin -------------------------------------------------------------------
-lag_reset()
-local bystander_ran = false
-sched.add("bench-spinner", coroutine.create(function() local x = 0; while true do x = x + 1 end end))
-sched.add("bench-bystander", coroutine.create(function()
-  for _ = 1, 3 do coroutine.yield() end
-  bystander_ran = true
-end))
-run_until(function() return not sched.alive("bench-spinner") and not sched.alive("bench-bystander") end, 3000)
--- let the probe observe the loop after the spin, so the lag it caused counts
-run_until(function() return false end, 3 * PROBE)
-local spin = saw("agent:spin", function(d) return d.id == "bench-spinner" end)
-local unwound = saw("swarm:actor_stopped", function(d)
-  return d.id == "bench-spinner" and d.reason == "crashed" and tostring(d.detail):find("spinning", 1, true) ~= nil
-end)
-ok(spin and spin.data.live, "spin: reported from inside the spin, naming the agent")
-ok(unwound, "spin: the safepoint kill unwound the spinner")
-ok(bystander_ran, "spin: the other agent ran to completion")
-report("spin", spin, unwound and bystander_ran)
-
--- ---- never-answered wait ----------------------------------------------------
--- A provider call that parks on io forever. The recovery policy under test:
--- a stalled agent is killed, and killing it cancels its in-flight call.
-lag_reset()
-local cancelled = {}
-assert(cap.register({ id = "bench.provider", version = "1", effect = "read",
-  cancel = function(args, execution) cancelled[#cancelled + 1] = execution.reason end },
-  function() while true do coroutine.yield("io", "never") end end))
-local ctx = invoke.context{ state = { mode = "auto", guards = false } }
-local policy = events.on("agent:stalled", function(_, d)
-  if d.id == "bench-waiter" then sched.kill(d.id) end
-end)
-local w0 = sched.now_ms()
-sched.add("bench-waiter", coroutine.create(function() return cap.call(ctx, "bench.provider", "1", {}) end))
-run_until(function() return not sched.alive("bench-waiter") end, 3000)
-events.off(policy)
-local stalled = saw("agent:stalled", function(d) return d.id == "bench-waiter" end)
-ok(stalled and stalled.data.wait == "io", "never-answered: the stall names the agent and the io wait")
-ok(stalled and stalled.at - w0 <= 150 + 4 * INTERVAL + 100,
-  "never-answered: reported within threshold + a sweep (took " .. tostring(stalled and math.floor(stalled.at - w0)) .. " ms)")
-local killed = saw("swarm:actor_stopped", function(d) return d.id == "bench-waiter" and d.reason == "killed" end)
-ok(killed, "never-answered: the stalled agent was killed")
-ok(#cancelled == 1 and cancelled[1] == "killed", "never-answered: the in-flight call's cancel ran exactly once")
-report("never_answered", stalled, killed and #cancelled == 1)
-
--- ---- stalled worker ---------------------------------------------------------
--- One item of a parallel map spins forever on its worker thread. The waiting
--- agent is reported stalled on a worker wait; the map's timeout kills the
--- spinning worker (it would otherwise hang the join forever) and returns.
-lag_reset()
-local map_out
-sched.add("bench-mapper", coroutine.create(function()
-  local res, errs, got = workers.map(
-    "return function(v) if v == 2 then while true do end end return v * 10 end",
-    { 1, 2, 3 }, { slots = 3, timeout = 1 })
-  map_out = { res = res, errs = errs, got = got }
-end))
-run_until(function() return not sched.alive("bench-mapper") end, 10000)
-local wstall = saw("agent:stalled", function(d) return d.id == "bench-mapper" end)
-ok(wstall and wstall.data.wait == "worker", "stalled-worker: the stall names the agent and the worker wait")
-ok(map_out and map_out.got == 2 and map_out.res[1] == 10 and map_out.res[3] == 30 and map_out.res[2] == nil,
-  "stalled-worker: the map returned the finished items (got " .. tostring(map_out and map_out.got) .. ")")
-local wkill = saw("worker:killed")
-ok(wkill, "stalled-worker: the spinning worker was killed, and the bus shows it")
-report("stalled_worker", wstall, map_out and wkill)
+local misses
+for k = 1, ATTEMPTS do
+  misses = attempt(k)
+  if #misses == 0 then break end
+  for _, m in ipairs(misses) do io.write("  timing miss (attempt ", k, "): ", m, "\n") end
+end
+for _, m in ipairs(misses) do ok(false, m) end
+if #misses == 0 then passed = passed + 1 end
 
 bus.unsubscribe(worker_sub)
 probe:stop(); probe:close()

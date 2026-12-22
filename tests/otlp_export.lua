@@ -231,7 +231,12 @@ do
 end
 
 -- down ------------------------------------------------------------------------
-do
+-- The lag check is wall-clock: a loaded machine (ctest -j8 beside other work)
+-- can deschedule this process past 50 ms in any window, which is the machine,
+-- not the exporter (BTEST-33). An exporter that held the loop would do so on
+-- every run, so a lag miss reruns the scenario, up to three times; every
+-- other check must hold on each run.
+local function down_run()
   otlp.reset()
   -- a port that was free a moment ago: nothing listens there
   local probe = uv.new_tcp()
@@ -259,11 +264,20 @@ do
   uv.run("default")
   tick:stop(); tick:close(); stopper:close()
   st = otlp.status()
-  ok(max_lag < 50, string.format("down: loop never held 50 ms (max %.1f ms)", max_lag))
   ok(st.dropped > before, "down: failed batches count as dropped (" .. st.dropped .. ")")
   ok(st.failed >= 1, "down: failed posts counted")
   ok(st.last_error ~= nil, "down: last error kept")
   eq(st.exported, 0, "down: nothing exported")
+  return max_lag
+end
+do
+  local lag, seen = nil, {}
+  for _ = 1, 3 do
+    lag = down_run()
+    seen[#seen + 1] = string.format("%.1f", lag)
+    if lag < 50 then break end
+  end
+  ok(lag < 50, "down: loop never held 50 ms (max per run: " .. table.concat(seen, ", ") .. " ms)")
 end
 
 otlp.reset()

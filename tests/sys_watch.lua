@@ -28,13 +28,25 @@ local function wait_for(pred, ms)
   uv.timer_stop(t); uv.close(t)
   return (uv.hrtime() - t0) / 1e6
 end
+-- Turn the loop until fn has not been called for quiet_ms. wait_for(calls > 0)
+-- returns on the first call, and a loaded machine can deliver the rest of
+-- that change later (a split debounce, a late kernel event); a check that
+-- resets calls next must not count them as its own (BTEST-33).
+local calls = 0
+local function settle(quiet_ms)
+  local seen, since = calls, uv.hrtime()
+  wait_for(function()
+    if calls ~= seen then seen, since = calls, uv.hrtime() end
+    return (uv.hrtime() - since) / 1e6 >= quiet_ms
+  end, 5000)
+end
 
-local calls, last = 0, nil
+local last
 local wt, err = sys.watch(target, function(p, ev) calls = calls + 1; last = { p = p, ev = ev } end)
 ok(wt ~= nil, "a watcher opens -- " .. tostring(err))
 ok(watch.count() == 1, "one watcher open")
 -- some kernels deliver the event for the creation above late; let it pass
-wait_for(function() return false end, 150)
+settle(150)
 calls = 0
 
 -- an in-place write
@@ -46,6 +58,7 @@ ok(last and last.p == target, "fn gets the watched path")
 ok(last and type(last.ev) == "table", "and the merged events")
 
 -- a burst of writes is debounced, not one call per kernel event
+settle(200)
 calls = 0
 for i = 1, 5 do w(target, '{"b":' .. i .. '}') end
 wait_for(function() return false end, 300)
@@ -53,18 +66,21 @@ wait_for(function() return false end, 300)
 ok(calls >= 1 and calls < 5, "a burst of five writes is coalesced -- got " .. calls)
 
 -- a save by rename (temp file, then rename over): the inode changes
+settle(200)
 calls = 0
 w(target .. ".tmp", '{"c":1}')
 os.rename(target .. ".tmp", target)
 wait_for(function() return calls > 0 end, 2000)
 ok(calls >= 1, "a save by rename calls fn")
 -- and the watch survives it
+settle(200)
 calls = 0
 w(target, '{"d":1}')
 wait_for(function() return calls > 0 end, 2000)
 ok(calls >= 1, "a write after the rename still calls fn")
 
 -- a sibling in the same directory does not
+settle(200)
 calls = 0
 w(dir .. "/other.txt", "x")
 wait_for(function() return false end, 300)
@@ -78,6 +94,7 @@ ok(true, "an error in fn did not escape uv.run")
 bad:close()
 
 -- close: no more calls, nothing left open
+settle(200)
 wt:close()
 wt:close()   -- idempotent
 ok(watch.count() == 0, "closed watchers are gone")
@@ -87,10 +104,17 @@ wait_for(function() return false end, 300)
 ok(calls == 0, "after close fn is not called")
 
 -- an unref'd watcher does not hold the loop: uv.run with nothing else returns
+-- A watcher that held the loop would keep uv.run from ever returning; an
+-- unreferenced stop timer bounds that without keeping the loop up itself,
+-- so the check does not depend on how fast a loaded machine gets there.
 local w2 = assert(sys.watch(target, function() end))
-local t0 = uv.hrtime()
+local held = false
+local guard = uv.new_timer()
+uv.timer_start(guard, 5000, 0, function() held = true; uv.stop() end)
+uv.unref(guard)
 uv.run("default")
-ok((uv.hrtime() - t0) / 1e6 < 200, "a watcher alone does not keep uv.run running")
+uv.timer_stop(guard); uv.close(guard)
+ok(not held, "a watcher alone does not keep uv.run running")
 w2:close()
 
 local nw, nerr = sys.watch(dir .. "/no/such/dir/file", function() end)

@@ -8,11 +8,13 @@ local uv=require 'uv';local proc=require 'proc';local json=require 'json'
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end
 local dir=assert(uv.fs_mkdtemp('/tmp/bmux-ctl-XXXXXX'));local socket=dir..'/control.sock'
 local input=dir..'/request.json';local exe=uv.exepath()
+-- Deadlines here bound a hang, not a step's speed: a loaded machine (ctest -j8
+-- beside other work) stretches every request and spawn (BTEST-33).
 assert(uv.fs_mkdir(dir..'/home',448));assert(uv.fs_mkdir(dir..'/work',448))
 local function curl(sock,method,path,body)
   local file=assert(io.open(input,'w'));file:write(type(body)=='string' and body or json.encode(body or {}));file:close()
-  local result=proc.run('curl -sS --max-time 5 --unix-socket '..q(sock)..' -X '..method..' '
-    ..(body~=nil and '--data-binary @'..q(input)..' ' or '')..q('http://localhost'..path).." -w '\n%{http_code}'",8)
+  local result=proc.run('curl -sS --max-time 30 --unix-socket '..q(sock)..' -X '..method..' '
+    ..(body~=nil and '--data-binary @'..q(input)..' ' or '')..q('http://localhost'..path).." -w '\n%{http_code}'",35)
   assert(result.code==0,result.out)
   local text,status=result.out:match('^(.*)\n(%d+)$');status=tonumber(status)
   local decoded,value=pcall(json.decode,text)
@@ -20,9 +22,9 @@ local function curl(sock,method,path,body)
 end
 local function request(method,path,body)return curl(socket,method,path,body)end
 local daemon=proc.start('exec env HOME='..q(dir..'/home')..' BOGGART_HOME='..q(dir..'/home/.boggart')
-  ..' SHELL=/bin/sh '..q(exe)..' serve --socket '..q(socket),60)
+  ..' SHELL=/bin/sh '..q(exe)..' serve --socket '..q(socket),150)
 local function await(check,label)
-  local until_at=uv.hrtime()+20e9
+  local until_at=uv.hrtime()+40e9
   repeat uv.run('nowait');if check()then return end;uv.sleep(5)until uv.hrtime()>until_at
   error((label or 'server ctl deadline')..': '..daemon:result().out)
 end

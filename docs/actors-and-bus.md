@@ -388,6 +388,10 @@ These are load-bearing; the pool must respect them:
    - **Loop-lag budgets** (worst lateness of a 10 ms probe timer): spin
      `spin_kill_ms` + 150 ms (the spin holds the loop until it is unwound);
      never-answered wait and stalled worker 100 ms. The bench fails past them.
+     They are wall-clock, so a loaded machine can miss one by being descheduled;
+     a timing miss reruns the three scenarios (up to three attempts) and the
+     budgets pass if one whole attempt is inside all of them. A real hold
+     misses every attempt. Detection and recovery must hold on every attempt.
 
 ## Risks / open
 

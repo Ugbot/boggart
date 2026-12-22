@@ -4,6 +4,7 @@
 -- The headline test is the last one: with the old blocking sys.exec, a peer
 -- actor got exactly zero resumes while another actor sat in a shell command.
 local proc = require("proc")
+local uv_hrtime = require("uv").hrtime
 
 -- The bash tool runs commands through the platform shell, so these tests have
 -- to speak whichever one they are on. That fact comes from sys.caps(), like
@@ -76,11 +77,11 @@ if caps.signals then
 end
 
 -- ---- timeout kills the child and says so ----
-local t0 = os.time()
+local t0 = uv_hrtime()
 local slow = proc.run(SLEEP(10), 1)
-local took = os.time() - t0
+local took = (uv_hrtime() - t0) / 1e9
 ok(slow.timed_out, "timeout flagged")
-ok(took < 6, "timeout actually fired early (took " .. took .. "s)")
+ok(took < 6, string.format("timeout actually fired early (took %.1fs)", took))
 
 -- a timeout must take the whole process tree, not just the direct child:
 -- the shell's own child (`sleep`) has to die too, or we leak processes.
@@ -90,8 +91,9 @@ ok(took < 6, "timeout actually fired early (took " .. took .. "s)")
 -- Object that libuv does not expose. Documented there; asserted here.
 if caps.process_groups then
   local marker = bog.userdir .. "/orphan_marker"
-  proc.run(string.format("(sleep 3; echo alive > %q) & sleep 10", marker), 1)
-  sys.exec("sleep 4", 10) -- outlive the orphan's write, if it survived
+  -- the orphan's 5 s leaves room for a loaded machine to be slow killing it
+  proc.run(string.format("(sleep 5; echo alive > %q) & sleep 10", marker), 1)
+  sys.exec("sleep 6", 10) -- outlive the orphan's write, if it survived
   eq(sys.stat(marker), nil, "timeout killed the grandchild too (no orphan)")
 end
 
@@ -100,7 +102,9 @@ local bad = proc.run("this-command-definitely-does-not-exist-xyz", 10)
 ok(bad.code ~= 0, "unknown command yields non-zero exit")
 
 -- ---- handle-level API ----
-local h = proc.start(CMD and "ping -n 2 127.0.0.1 >NUL & echo late" or "sleep 0.3; echo late", 10)
+-- 2 s, not a fraction: a loaded machine can deschedule this process past a
+-- short child's whole life before the first poll (BTEST-33)
+local h = proc.start(CMD and "ping -n 3 127.0.0.1 >NUL & echo late" or "sleep 2; echo late", 10)
 local polls, deadline = 0, os.time() + 15
 -- Bound by wall clock, not by iteration count: poll() never blocks, so a
 -- fixed iteration cap can easily expire before a 0.3s child has finished.
@@ -139,8 +143,10 @@ do
   -- returns to ~0, the stall is back.
   local via_proc = trial(function() proc.run(SLEEP(1), 30) end)
   local via_exec = trial(function() sys.exec(SLEEP(1), 30) end)
-  ok(via_proc > 500, "proc.run keeps peers running (" .. via_proc .. " resumes)")
-  ok(via_exec > 500, "sys.exec keeps peers running too (" .. via_exec .. " resumes)")
+  -- An idle machine gives ~20000 resumes in the second; a loaded one far
+  -- fewer, so the bar is set well clear of the stall (0), not near the norm.
+  ok(via_proc > 100, "proc.run keeps peers running (" .. via_proc .. " resumes)")
+  ok(via_exec > 100, "sys.exec keeps peers running too (" .. via_exec .. " resumes)")
 end
 
 if bog.db then bog.db:close() end

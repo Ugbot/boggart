@@ -4,6 +4,8 @@ local uv=require 'uv';local proc=require 'proc';local json=require 'json'
 local function quote(s)return "'"..s:gsub("'","'\\''").."'"end
 local dir=assert(uv.fs_mkdtemp('/tmp/bmux-control-XXXXXX'))
 local path=dir..'/control.sock';local reached=0
+-- Deadlines here bound a hang, not a step's speed: a loaded machine (ctest -j8
+-- beside other work) stretches every request and spawn (BTEST-33).
 local function handler(req)
   reached=reached+1
   assert(req.authenticated and req.remote=='unix')
@@ -15,7 +17,7 @@ local server=assert(serve.listen{socket=path,body_limit=64,handler=handler})
 assert(server:socket()==path and server:port()==nil)
 assert(uv.fs_stat(path).mode%512==384,'socket permissions are 0600')
 local function request(extra)
-  local r=proc.run('curl -sS --max-time 3 --unix-socket '..quote(path)..' '..(extra or '')..' http://localhost/health',5)
+  local r=proc.run('curl -sS --max-time 30 --unix-socket '..quote(path)..' '..(extra or '')..' http://localhost/health',35)
   assert(r.code==0,r.out);return r.out
 end
 assert(json.decode(request()).ok,'UDS request reaches Lua with authenticated local peer')
@@ -27,7 +29,7 @@ assert(request("-H 'Content-Length: 65' -d x -o /dev/null -w '%{http_code}'")=='
 assert(json.decode(request("-X POST -d 'hello' ")).body=='hello')
 assert(request("--request-target /error -o /dev/null -w '%{http_code}'")=='500','long Lua error is bounded')
 local cli=quote(uv.exepath())..' ctl --socket '..quote(path)
-local health=proc.run(cli..' health',5);assert(health.code==0 and json.decode(health.out).ok,health.out)
+local health=proc.run(cli..' health',30);assert(health.code==0 and json.decode(health.out).ok,health.out)
 local collision=serve.listen{socket=path,handler=handler};assert(not collision and uv.fs_stat(path),'live socket is never replaced')
 local public=assert(uv.fs_mkdtemp('/tmp/bmux-public-XXXXXX'));assert(uv.fs_chmod(public,493))
 assert(not serve.listen{socket=public..'/unsafe.sock',handler=handler},'public parent refused')
@@ -55,8 +57,8 @@ assert(uv.fs_lstat(lock_path).type=='link');assert(uv.fs_unlink(lock_path))
 -- between bind and chmod would leave a 0755 socket nobody may recover: the
 -- path must only ever appear already private. (Startup is slow under a loaded
 -- ctest run, hence the long wait.)
-local stale=proc.start('BOGGART_TEST_SOCKET='..quote(path)..' '..quote(uv.exepath())..' --eval tests/fixtures/control_stale.lua',15)
-local until_stale=uv.hrtime()+12e9
+local stale=proc.start('BOGGART_TEST_SOCKET='..quote(path)..' '..quote(uv.exepath())..' --eval tests/fixtures/control_stale.lua',40)
+local until_stale=uv.hrtime()+35e9
 repeat uv.run('nowait');if uv.fs_lstat(path)then break end;uv.sleep(1)until uv.hrtime()>until_stale
 local first=assert(uv.fs_lstat(path));stale:kill('sigkill');stale:wait()
 assert(first.mode%512==384,'the socket path is never visible before it is 0600')
@@ -71,7 +73,7 @@ assert(not serve.listen{socket=path,handler=handler},'a file at the side name is
 file=assert(io.open(path..'~'));assert(file:read('*a')=='user file');file:close();assert(uv.fs_unlink(path..'~'))
 
 local function await(check)
-  local deadline=uv.hrtime()+2e9
+  local deadline=uv.hrtime()+20e9
   repeat uv.run('nowait');if check()then return end;uv.sleep(1)until uv.hrtime()>deadline
   error('UDS callback deadline')
 end
@@ -144,14 +146,14 @@ local control=require 'control';server=assert(control.start{socket=path})
 assert(json.decode(request()).ok);control.stop();uv.run('nowait')
 
 -- Application shutdown must close retained listeners before luv finalization.
-local r=proc.run('BOGGART_TEST_SOCKET='..quote(path)..' '..quote(uv.exepath())..' --eval tests/fixtures/control_shutdown.lua',5)
+local r=proc.run('BOGGART_TEST_SOCKET='..quote(path)..' '..quote(uv.exepath())..' --eval tests/fixtures/control_shutdown.lua',30)
 assert(r.code==0,r.out);assert(not uv.fs_stat(path),'application shutdown removes retained socket')
 local w=worker.spawn(string.format([[
   rawset(_G,'retained_control_listener',assert(serve.listen{socket=%q,
     handler=function()return 200,'{}'end}))
   worker.post('worker owns control listener')
 ]],path))
-assert(worker.recv(w,5000)=='worker owns control listener');assert(worker.join(w))
+assert(worker.recv(w,30000)=='worker owns control listener');assert(worker.join(w))
 assert(not uv.fs_stat(path),'worker shutdown removes retained socket')
 assert(uv.fs_rmdir(dir));print('control_unix: permissions, real requests, native ctl, ownership, GC and shutdown pass')
 return 0
