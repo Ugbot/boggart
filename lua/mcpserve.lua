@@ -29,6 +29,11 @@
 -- tools resolve by BOGGART_HEADLESS_POLICY / BOGGART_PERM_MODE (unset policy
 -- refuses), so `--allow bash` lists bash but does not make it run. A refusal
 -- is an isError result that says so.
+--
+-- --code-mode (BBONE-108) swaps the whole list for exec, wait, cancel and
+-- end_task (lua/mcpcode.lua): the client sends programs, not tool calls, and
+-- the allow-list does not apply because nothing else is listed. Programs
+-- still reach gated tools only as the headless rules allow.
 local json = require("json")
 local TR = require("toolresult")
 local M = {}
@@ -78,9 +83,22 @@ function M.context(o)
     local ok, v = pcall(bog.store.kv_get, "config.mcp_serve.allow")
     if ok and type(v) == "string" then split_list(v, allow) end
   end
+  local agent = o.agent
+  if o.code_mode then
+    -- Only the code-mode tools: the registry is reached from inside programs.
+    allow = {}
+    agent = require("mcpcode")
+    for _, n in ipairs(agent.NAMES) do allow[n] = true end
+  end
   return { protocol = o.protocol or "auto", allow = allow, transport = o.transport or "stdio",
            deadline_s = tonumber(o.deadline_s) or M.CALL_DEADLINE,
-           agent = o.agent, legacy_ready = false }
+           agent = agent, code_mode = o.code_mode and true or nil, legacy_ready = false }
+end
+
+local INSTRUCTIONS = "boggart: allow-listed tools; gated tools follow the headless permission rules."
+local function instructions(ctx)
+  if ctx.code_mode then return require("mcpcode").INSTRUCTIONS end
+  return INSTRUCTIONS
 end
 
 local function allowed(ctx, name)
@@ -107,7 +125,7 @@ end
 function M.list_tools(ctx)
   local out = {}
   local seen = {}
-  for _, name in ipairs(bog.tools.names()) do
+  for _, name in ipairs(ctx.code_mode and {} or bog.tools.names()) do
     local d = bog.tools.registry[name]
     if d and not d.graph_only and name:sub(1, 7) ~= "skill__" and allowed(ctx, name) then
       seen[name] = true
@@ -119,7 +137,8 @@ function M.list_tools(ctx)
   for _, t in ipairs(agent_tools(ctx)) do
     if not seen[t.name] and allowed(ctx, t.name) then
       out[#out + 1] = { name = t.name, description = t.description,
-                        inputSchema = t.input_schema, annotations = annotations(t.name) }
+                        inputSchema = t.input_schema, annotations = annotations(t.name),
+                        _meta = t.meta }
     end
   end
   return out
@@ -210,7 +229,7 @@ function M.call_tool(ctx, name, args, notify)
     if res == nil then return failed(err, data) end
     return TR.complete(res, data)
   end
-  if not bog.tools.registry[name] then
+  if ctx.code_mode or not bog.tools.registry[name] then
     return nil, { code = E_PARAMS, message = "tool not available: " .. name }
   end
   -- Through perm, with no approver: the headless rules decide gated tools.
@@ -277,7 +296,7 @@ function M.dispatch(msg, ctx, notify)
     ctx.era, ctx.version = "legacy", v
     return reply(id, { protocolVersion = v, capabilities = { tools = { listChanged = false } },
                        serverInfo = server_info(),
-                       instructions = "boggart: allow-listed tools; gated tools follow the headless permission rules." })
+                       instructions = instructions(ctx) })
   end
 
   if method == "server/discover" then
@@ -285,7 +304,7 @@ function M.dispatch(msg, ctx, notify)
     ctx.era = "modern"
     return reply(id, modern_result({ supportedVersions = versions_list(),
       capabilities = { tools = { listChanged = false } },
-      instructions = "boggart: allow-listed tools; gated tools follow the headless permission rules." }))
+      instructions = instructions(ctx) }))
   end
 
   if method:sub(1, 14) == "notifications/" then
@@ -345,6 +364,7 @@ function M.handle_line(line, ctx, notify)
 end
 
 local USAGE = [==[usage: boggart mcp [--protocol auto|legacy|modern] [--allow name[,name...]] [--timeout SECONDS]
+                   [--code-mode]
 
 Serve boggart's tools over MCP on stdin/stdout (newline-delimited JSON-RPC).
 Read-only tools are offered by default; --allow (repeatable, `*` wildcards) or
@@ -353,6 +373,10 @@ the permission gate with nobody to ask: gated tools (write, edit, bash, ...)
 follow BOGGART_HEADLESS_POLICY and BOGGART_PERM_MODE, so with neither set they
 are refused and the result says so. boggart_run (run a whole agent turn) and
 boggart_approve are opt-in the same way.
+
+--code-mode lists exec, wait, cancel and end_task instead: the client sends a
+Lua program that calls boggart's tools (tools.call) and follows the run by its
+run_id. Runs progress while an exec or wait call is in progress.
 
   claude mcp add boggart -- boggart mcp
 ]==]
@@ -381,6 +405,8 @@ function M.parse_args(args)
       o.allow[#o.allow + 1] = args[i + 1]; i = i + 1
     elseif a:match("^%-%-allow=") then
       o.allow[#o.allow + 1] = a:match("=(.*)$")
+    elseif a == "--code-mode" then
+      o.code_mode = true
     elseif a == "--timeout" then
       local n = tonumber(args[i + 1])
       if not n or n <= 0 then return nil, "--timeout needs a positive number of seconds" end
@@ -411,6 +437,7 @@ function M.stdio_main(args)
       local r = M.handle_line(line, ctx, send)
       if r ~= nil then send(r) end
     end
+    if ctx.code_mode then require("mcpcode").shutdown(ctx) end
     return 0
   end)
 end

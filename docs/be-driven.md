@@ -56,7 +56,7 @@ claude mcp add boggart -- boggart mcp
 claude mcp add boggart-agent -- boggart mcp --allow boggart_run
 ```
 
-`boggart mcp [--protocol auto|legacy|modern] [--allow name[,name]] [--timeout S]`
+`boggart mcp [--protocol auto|legacy|modern] [--allow name[,name]] [--timeout S] [--code-mode]`
 serves newline-delimited JSON-RPC on stdin/stdout until stdin closes. Before
 this, `boggart mcp` was a one-shot prompt with the text "mcp".
 
@@ -97,6 +97,35 @@ Agent tools:
 | `boggart_transcript` | listed | a session's messages, flattened and bounded |
 | `boggart_diff` | listed | `git status` and the patch of the working tree, or of a thread's worktree |
 | `boggart_approve` | opt-in | answer a pending approval (serve only) |
+
+### Code mode (`--code-mode`, BBONE-108)
+
+```sh
+claude mcp add boggart-code -- boggart mcp --code-mode
+```
+
+`--code-mode` replaces the whole list with four tools, and the allow-list does
+not apply. The client sends a Lua program instead of picking tools one call at a
+time. The program runs in the same sandbox and under the same budgets as the
+`lua` tool, with `tools.call`, `tools.search`, `tools.describe` and `json` in
+scope. Gated tools inside it follow the headless permission rules.
+
+| tool | what |
+|---|---|
+| `exec` | `program` (at most 64 KiB), `intent` (required), `goal`, `task_id`, `run_timeout_ms` (wall clock, at most 900000, default 300000), `wait_ms` (at most 30000, default 10000), `page_bytes` (at most 65536, default 16384). Answers with a run: `status` is `running`, `done`, `failed`, `cancelled` or `timeout`, plus `run_id`, `task_id`, `elapsed_ms` and one page of output |
+| `wait` | `run_id`, `cursor`, `wait_ms`, `page_bytes`. Waits for the run, or returns the output page from `cursor` |
+| `cancel` | `run_id`. Stops a running run |
+| `end_task` | `task_id`. Stops the task's running runs and forgets all of its runs |
+
+- Output is paged by bytes and never cut inside a UTF-8 sequence. Each page
+  has `has_more`, and `next_cursor` when there is more. A failed run's
+  `error` (`{kind, status, message}`) comes with the last page.
+- `exec` and `wait` carry `_meta["anthropic/alwaysLoad"]`. The server
+  instructions are under 2 KB.
+- A run is a scheduler actor. It only makes progress while an `exec` or
+  `wait` call is in flight, because the server reads stdin between calls.
+  `run_timeout_ms` is wall clock, so it includes that idle time. Code mode is
+  stdio only; serve's `POST /mcp` does not offer it.
 
 ## 3. `POST /mcp` on `boggart serve` (BTEAM-58)
 
