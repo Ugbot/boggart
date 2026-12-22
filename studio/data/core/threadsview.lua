@@ -20,6 +20,9 @@
 --             answered with Allow or Deny (POST /approvals/:id). "Always" is
 --             not offered here: it widens a tool for the whole serve, which
 --             the cTUI guards with a second keypress
+--   BSTUD-97  Most-recently-used switching: Cmd/Ctrl+1..9 in this view go to
+--             the Nth most recently focused thread (1 is the one shown, so
+--             Cmd+2 flips between the last two); each row shows its number
 --
 -- Every call goes to the serve routes the bmux cTUI uses
 -- (lua/bmux/threadclient.lua) and every line is shaped by
@@ -75,6 +78,7 @@ end
 
 function ThreadsView:select(id)
   self.selected_id = id
+  store.touch(id)
   self.confirm = nil
   if id then self:load_tab(id) end
   core.redraw = true
@@ -711,10 +715,16 @@ function ThreadsView:draw()
   if #store.rows == 0 then
     common.draw_text(code, style.dim, "No threads. New thread opens one.", "left", x0, ly, listw, lh); ly = ly + lh
   end
+  -- each row's place in the recent order: the N of Cmd/Ctrl+N (BSTUD-97)
+  local rank = {}
+  for i, id in ipairs(store.recent()) do if i <= 9 then rank[id] = i end end
   for _, r in ipairs(store.rows) do
     local sel = r.id == self.selected_id
     if sel then renderer.draw_rect(x0, ly, listw, lh * 2, style.selection) end
     local cols = math.max(8, math.floor(listw / charw))
+    if rank[r.id] then
+      common.draw_text(code, style.dim, tostring(rank[r.id]), "right", x0, ly + lh, listw - charw, lh)
+    end
     common.draw_text(code, style.text, TV.clean_text(TV.row_text(r, cols)), "left", x0, ly, listw, lh)
     common.draw_text(code, style.dim, TV.clean_text(TV.detail_text(r, cols)), "left", x0, ly + lh, listw, lh)
     local id = r.id
@@ -892,11 +902,33 @@ function ThreadsView:try_close(do_close)
   return ThreadsView.super.try_close(self, do_close)
 end
 
+-- Switch to the Nth most recently focused thread. Returns the id, or nil
+-- when there are fewer than n threads.
+function ThreadsView:switch_recent(n)
+  local id = store.recent()[n]
+  if not id then return nil end
+  if id ~= self.selected_id then self:select(id) end
+  return id
+end
+
 local command = require "core.command"
 command.add(nil, {
   ["threads:open"] = function() ThreadsView.open() end,
   ["threads:new"] = function() ThreadsView.open():new_thread() end,
   ["threads:from-ticket"] = function() ThreadsView.open():from_ticket() end,
 })
+
+-- mod+1..9 (BSTUD-97). Scoped to this view: elsewhere the same chords jump to
+-- bookmarks (plugins/bookmarks.lua), and a thread list is where "the Nth
+-- thread" means something. keymap.add puts these in front, so here they win.
+local keymap = require "core.keymap"
+local recent_cmds, recent_keys = {}, {}
+for i = 1, 9 do
+  recent_cmds["threads:switch-to-recent-" .. i] = function() core.active_view:switch_recent(i) end
+  recent_keys["cmd+" .. i] = "threads:switch-to-recent-" .. i
+  recent_keys["ctrl+" .. i] = "threads:switch-to-recent-" .. i
+end
+command.add(ThreadsView, recent_cmds)
+keymap.add(recent_keys)
 
 return ThreadsView

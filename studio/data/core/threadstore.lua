@@ -11,10 +11,13 @@
 --   M.tick()          called from update(): re-read every POLL seconds
 --   M.rows, M.error   the last answer (rows cleaned of control bytes)
 --   M.find(id)        one row
+--   M.touch(id)       a thread was focused: it becomes the most recent
+--   M.recent()        thread ids, most recently focused first (BSTUD-97)
 local core = require "core"
 local View = require "bmux.threadview"
 
-local M = { rows = {}, error = nil, stamp = -math.huge, revision = 0 }
+local M = { rows = {}, error = nil, stamp = -math.huge, revision = 0, mru = {} }
+M.MRU_MAX = 64
 M.POLL = 2.0
 M.TIMEOUT_MS = 10000
 
@@ -83,6 +86,33 @@ end
 
 function M.find(id)
   for _, r in ipairs(M.rows) do if r.id == id then return r end end
+end
+
+-- Most-recently-used order (BSTUD-97). Kept as ids, not rows, because rows are
+-- replaced on every poll; a thread the serve no longer lists simply drops out
+-- of recent() without being forgotten here, so it keeps its place if it comes
+-- back (a restarted serve lists the same ids).
+function M.touch(id)
+  if id == nil then return end
+  local mru = M.mru
+  if mru[1] == id then return end
+  for i = #mru, 1, -1 do if mru[i] == id then table.remove(mru, i) end end
+  table.insert(mru, 1, id)
+  while #mru > M.MRU_MAX do table.remove(mru) end
+end
+
+-- Thread ids, most recently focused first; threads never focused follow in
+-- list order, so every listed thread has a place and mod+N reaches it.
+function M.recent()
+  local listed, out, seen = {}, {}, {}
+  for _, r in ipairs(M.rows) do listed[r.id] = true end
+  for _, id in ipairs(M.mru) do
+    if listed[id] and not seen[id] then out[#out + 1] = id; seen[id] = true end
+  end
+  for _, r in ipairs(M.rows) do
+    if not seen[r.id] then out[#out + 1] = r.id; seen[r.id] = true end
+  end
+  return out
 end
 
 return M
