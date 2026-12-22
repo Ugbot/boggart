@@ -124,7 +124,9 @@ return function(name, opts)
     F.socket = F.root .. '/s.sock'
     F.daemon = proc.start('cd ' .. q(F.root) .. ' && exec ' .. F.env .. ' ' .. q(launcher.boggart_command())
       .. ' serve --socket ' .. q(F.socket) .. ' --model claude-test-local >>' .. q(F.root .. '/serve.log') .. ' 2>&1', 170)
-    F.await(function() local i = uv.fs_lstat(F.socket); return i and i.type == 'socket' end, 'serve socket')
+    -- the serve binds, then makes the socket owner-only; the client refuses one
+    -- it can still see as group/world-accessible, so wait for both
+    F.await(function() local i = uv.fs_lstat(F.socket); return i and i.type == 'socket' and i.mode & 63 == 0 end, 'serve socket')
     F.admin = Native.new { socket = F.socket }
     local ready, probing = false, false
     F.await(function()
