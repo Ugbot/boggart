@@ -1,0 +1,94 @@
+# `boggart review`: a pull request reviewed on GitHub
+
+`boggart review <pr>` reads a GitHub pull request, asks a model for findings
+and posts them as one review: a finding on a changed line is a line comment on
+that line, everything else goes in the review's body. Code: `lua/prreview.lua`.
+Test: `tests/review_cmd.lua` (ctest `review_cmd`).
+
+```sh
+boggart review 123                 # review PR 123 of the current clone and post
+boggart review 123 --dry-run       # review and print; post nothing
+boggart review <url> --json        # print the review artifact as JSON
+boggart review 123 --model strong  # a model or preset other than the current one
+```
+
+It needs `gh` signed in (or `GH_TOKEN` set) and a clone of the repository as
+the current directory. `BOGGART_GH` names another gh binary.
+
+## What it does
+
+1. `gh pr view` gives the PR's number, URL, base branch, title and description.
+2. `git fetch <remote>` (default `origin`) brings the base branch and
+   `refs/pull/N/head` into `refs/boggart/review/N/{base,head}`. No local
+   branch is created or moved, so a PR from a fork works the same way.
+3. A detached worktree at the fetched head. The review reads the PR's own
+   standards files (`CONTRIBUTING.md`, `CODING_STANDARDS.md`, `AGENTS.md`,
+   `CLAUDE.md`, `CONTEXT.md`) from there, never from the caller's checkout.
+4. The diff from the merge-base to the head goes to the model with each line
+   numbered as it is in the new file, so the line a finding names is the line
+   the model read. The PR's text is the author's: the prompt says to treat it
+   as data.
+5. The model answers JSON: `file`, `line`, `severity`
+   (`critical|high|medium|low|nit`), `title`, `body`, and optionally `fix` and
+   `replacement` (the new text of that one line, posted as a GitHub
+   suggestion). Findings are sorted by severity and cut to `--max-findings`
+   (default 30).
+6. A finding on an added line becomes a line comment. A finding on a context
+   line, in a file the PR does not touch or with no line goes in the review
+   body. Nothing is dropped, and GitHub never refuses the review because a
+   comment sits outside the diff.
+7. The review artifact is written (`--out FILE`, default
+   `<data dir>/reviews/<owner>-<repo>-pr<N>-<sha>.json`). It is
+   `{kind = "boggart.review", version = 1, pr, model, at, summary, findings}`
+   and each finding carries its `placement` (`line` or `body`). The review
+   that is posted is rendered from the artifact, so someone reading the
+   artifact sees the same findings as the PR.
+8. One `POST repos/<owner>/<repo>/pulls/N/reviews` with event `COMMENT` on the
+   reviewed commit. A bot review never approves or requests changes.
+
+The worktree and the fetched refs are removed on every exit, including errors.
+Exit status: 0 reviewed, 1 an error (nothing posted), 2 a usage error.
+
+## In CI
+
+A workflow that reviews each PR when it is opened or pushed to. It assumes a
+`boggart` binary is on the runner and a model key is in the repository's
+secrets:
+
+```yaml
+name: boggart review
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: boggart review ${{ github.event.pull_request.number }} --out review.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: boggart-review
+          path: review.json
+```
+
+## Not built yet
+
+- One model pass reviews the whole diff. The planned version fans out to
+  specialised reviewers (correctness, security, performance, standards) as
+  swarm actors, and each finding is checked by a second agent before it is
+  posted.
+- A review of a later push does not yet reply to or resolve the comments of
+  an earlier review.
+- There is no packaged GitHub Action yet: the workflow above runs the binary
+  directly.

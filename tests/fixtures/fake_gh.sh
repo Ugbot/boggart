@@ -11,7 +11,9 @@
 # meanwhile. `pr comment` appends its arguments to comment.log and prints a
 # comment URL; `api` prints inline.json for a GET of a PR's line comments, and
 # for a POST (a reply) appends its arguments to reply.log and prints a reply
-# object (tests/thread_pr.lua, BMUX-333).
+# object (tests/thread_pr.lua, BMUX-333). A POST to a PR's /reviews appends
+# its arguments to review.log, copies its --input file to review.N.json and
+# prints a review object (tests/review_cmd.lua, BTEAM-13).
 D="${FAKEGH_DIR:?FAKEGH_DIR is not set}"
 echo "$*" >> "$D/calls.log"
 case "$1 $2" in
@@ -34,6 +36,17 @@ case "$1 $2" in
     ;;
   "api "*)
     case "$*" in
+      *"--method POST"*"/reviews"*)
+        printf '%s\n' "$*" >> "$D/review.log"
+        n=$(wc -l < "$D/review.log" | tr -d ' ')
+        input=""; prev=""
+        for a in "$@"; do
+          if [ "$prev" = "--input" ]; then input="$a"; fi
+          prev="$a"
+        done
+        if [ -n "$input" ]; then cp "$input" "$D/review.$n.json"; fi
+        echo '{"id": 950, "html_url": "https://github.com/o/r/pull/7#pullrequestreview-950"}'
+        ;;
       *"--method POST"*)
         printf '%s\n' "$*" >> "$D/reply.log"
         echo '{"id": 901, "html_url": "https://github.com/o/r/pull/7#discussion_r901"}'

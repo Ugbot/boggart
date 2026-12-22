@@ -166,6 +166,7 @@ echo "task" | ./boggart --headless   # scriptable: prompt on stdin, reply on std
 ./boggart init            # copy the default Lua into the data dir to edit
 ./boggart --reset [file]  # revert an overlay file (or all) to the baked-in default
 ./boggart doctor          # check the install and say, in plain words, what is wrong
+./boggart review 123      # review a GitHub PR; findings posted as line comments (docs/review.md)
 ./boggart --help          # every flag, subcommand and environment variable
 
 ./boggart-studio          # the desktop app; ./boggart-studio <dir> opens a project

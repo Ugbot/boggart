@@ -2057,6 +2057,20 @@ if(NOT WIN32)
     set_tests_properties(${_tlc} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
   endforeach()
 endif()
+# review_cmd: `boggart review <pr>` against a bare origin carrying
+# refs/pull/7/head, a fake gh and a fixture model -- findings on added lines
+# as line comments, one COMMENT review, nothing left behind (BTEAM-13).
+if(NOT WIN32)
+  set(_rc_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/review_cmd)
+  set(_rc_tmp ${CMAKE_CURRENT_BINARY_DIR}/testtmp/review_cmd)
+  file(MAKE_DIRECTORY ${_rc_home} ${_rc_tmp})
+  add_test(NAME review_cmd
+    COMMAND ${CMAKE_COMMAND} -E env HOME=${_rc_home} BOGGART_HOME=${_rc_home} TMPDIR=${_rc_tmp}
+      GIT_CONFIG_NOSYSTEM=1 GIT_CEILING_DIRECTORIES=${_rc_tmp} BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+      $<TARGET_FILE:boggart> --eval tests/review_cmd.lua
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(review_cmd PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+endif()
 
 # runjob: a headless coding job on a managed thread -- worktree, agent child
 # against a stand-in model, verify, collect, commit, cancel (lua/runjob.lua).
