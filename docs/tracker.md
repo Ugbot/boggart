@@ -61,14 +61,30 @@ model uses one vocabulary whichever store answers. Errors are returned as
 ## Backends
 
 ```
-/tracker backend native     boggart.db (trk_* tables) — the default
-/tracker backend station    LLM Station's tracker, over the ZMQ link
+/tracker backend native          boggart.db (trk_* tables) — the default
+/tracker backend station         LLM Station's tracker, over the ZMQ link
+/tracker backend mcp <server>    a tracker another MCP server serves
 ```
 
 With `station`, a call is passed through unchanged. If the link is down the
 call is an **error**, never a quiet write to the native store: they are
 separate stores, and a ticket filed in the wrong one is lost to whoever looks
 in the right one. `backend=` on a single call overrides the setting.
+
+With `mcp`, the server is any configured MCP server (see `/mcp`) that offers
+the `tracker_<noun>` tool family — `tracker_project`, `tracker_task`,
+`tracker_status`, `tracker_criteria`, `tracker_tag`, `tracker_commits`,
+`tracker_deps`, `tracker_issue`, `tracker_query` — each taking `action` and the
+same flat parameters as this tool. A call on noun N goes to `tracker_N`
+(`status` and `query` without an action; breakdown titles as a list). The
+server name is kept in `config.tracker.mcp_server`, so switching to native and
+back keeps it. A server that is down is an error, as with station.
+
+That store is shared with whoever else uses it, so in smart mode a call that
+changes it (anything but `query`, `get` and `list`-style reads) asks first,
+like any other outside write, and a headless run whose policy denies asks is
+refused before the server sees the call. Writes to the native store are
+boggart's own working record and still run unasked.
 
 ## Reading tickets
 
@@ -209,5 +225,5 @@ jobs:
   import (each is its own store; the committed file is how a repository shares
   one).
 - The file-claim collaboration layer from ai-grind.
-- The studio tab always shows the native store; with the station backend it
-  says so rather than drawing station's.
+- The studio tab always shows the native store; with the station or mcp
+  backend it says so rather than drawing theirs.

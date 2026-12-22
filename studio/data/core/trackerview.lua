@@ -210,8 +210,8 @@ function TrackerView:draw_toolbar(x, y, w)
     local counts = string.format("open %d · done %d · next %s", self.model.open, self.model.done, self.model.next)
     common.draw_text(font, style.dim, counts, "right", x, y, w, lh + style.padding.y)
   end
-  if tc.backend() == "station" then
-    common.draw_text(font, style.warn or style.dim, "backend: station (this view shows the native store)",
+  if tc.backend() ~= "native" then
+    common.draw_text(font, style.warn or style.dim, "backend: " .. tc.backend_label() .. " (this view shows the native store)",
       "left", cx + pad, y, w - (cx - x) - 200, lh + style.padding.y)
   end
   return lh + style.padding.y * 2

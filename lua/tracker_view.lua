@@ -425,20 +425,21 @@ function M.command(args, width)
   width = width or 80
   local a, b = args:match("^(%S*)%s*(.*)$")
   if a == "backend" then
-    if b == "" then return "tracker backend: " .. tc.backend() end
-    local v, e = tc.set_backend(b)
-    return v and ("tracker backend = " .. v) or ("tracker: " .. e)
+    if b == "" then return "tracker backend: " .. tc.backend_label() end
+    local which, server = b:match("^(%S+)%s*(%S*)")
+    local v, e = tc.set_backend(which, server ~= "" and server or nil)
+    return v and ("tracker backend = " .. tc.backend_label()) or ("tracker: " .. e)
   elseif a == "import" then
     return tc.native{ noun = "import", path = b ~= "" and b or nil }
   elseif a == "help" then
     return "/tracker                 projects\n/tracker <PROJECT>       what's next\n"
       .. "/tracker <PROJECT> done  finished tickets\n/tracker <PROJECT> tree  the hierarchy\n"
       .. "/tracker <KEY-123>       one ticket (add `full` for the whole description)\n"
-      .. "/tracker backend native|station\n/tracker import [path]"
+      .. "/tracker backend native|station|mcp <server>\n/tracker import [path]"
   end
   -- The station backend holds its own store; its tool's own rendering is the
   -- honest view of it (these models read the native store).
-  if tc.backend() == "station" then
+  if tc.backend() == "station" or tc.backend() == "mcp" then
     if a == "" then return tc.call{ noun = "project", action = "list" } end
     if a:match("%-%d+$") then return tc.call{ noun = "task", action = "get", key = a } end
     return tc.call{ noun = "query", view = (b == "tree" and "tree" or "tasks"), project = a }

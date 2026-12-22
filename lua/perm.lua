@@ -44,6 +44,15 @@ M.GATED_IF = {
     end
     return true
   end,
+  -- The tracker's native store is boggart's own working record and runs as
+  -- one; a tracker another MCP server serves is shared with whoever else
+  -- reads it, so a call that changes it asks like any other outside write.
+  -- Reads (query, get, list) still run.
+  tracker = function(input)
+    local ok, tc = pcall(require, "tracker_core")
+    if not ok then return true end
+    return tc.remote_write(input)
+  end,
 }
 
 -- What smart mode does with a tool by its declared effect. Effects that only

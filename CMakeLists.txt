@@ -1579,6 +1579,10 @@ list(APPEND BOGGART_LUA_SUITES workflow_novel)
 list(APPEND BOGGART_LUA_SUITES workflow_triggers)
 list(APPEND BOGGART_LUA_SUITES searchroute)
 list(APPEND BOGGART_LUA_SUITES tracker)
+# tracker_mcp: the `mcp` tracker backend against tests/mock_tracker_mcp.py --
+# pass-through, down is an error, remote writes ask in smart; and the tracker
+# views drawn from the server's tables (BPROJ-16, BPROJ-17)
+list(APPEND BOGGART_LUA_SUITES tracker_mcp)
 # fleet_roster: one GET /fleet over Fleet processes, the serve session and the
 # scheduler's actors, with thread ids and parents; registered sources (BMUX-161)
 list(APPEND BOGGART_LUA_SUITES fleet_roster)

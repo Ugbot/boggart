@@ -13,6 +13,7 @@
 -- station backend selected, a call is passed through over ZMQ unchanged, so
 -- the model (and every skill) uses one vocabulary whichever store answers.
 --   /tracker backend native|station     (kv config.tracker.backend)
+--   /tracker backend mcp <server>       a tracker another MCP server serves
 -- The native store is SQLite in boggart.db (trk_* tables).
 --
 -- Error contract (upstream's): domain violations return "Error: <msg>"
@@ -1103,14 +1104,43 @@ end
 
 -- ---- backends ----------------------------------------------------------------------------------------
 M.BACKEND_KEY = "config.tracker.backend"
-M.BACKENDS = { native = true, station = true }
+M.MCP_SERVER_KEY = "config.tracker.mcp_server"
+M.BACKENDS = { native = true, station = true, mcp = true }
+
+local function kv_get(k)
+  return bog and bog.store and bog.store.kv_get and bog.store.kv_get(k)
+end
 
 function M.backend()
-  local v = bog and bog.store and bog.store.kv_get and bog.store.kv_get(M.BACKEND_KEY)
+  local v = kv_get(M.BACKEND_KEY)
   return M.BACKENDS[v] and v or "native"
 end
-function M.set_backend(b)
-  if not M.BACKENDS[b] then return nil, "backend must be native|station" end
+
+-- The MCP server the `mcp` backend talks to, by its configured name. Kept
+-- apart from the backend word so switching to native and back does not lose it.
+function M.mcp_server()
+  local v = kv_get(M.MCP_SERVER_KEY)
+  return (type(v) == "string" and v ~= "") and v or nil
+end
+
+-- "native", "station", or "mcp <server>": what /tracker backend and the
+-- integration status show, since "mcp" alone does not say which store answers.
+function M.backend_label()
+  local b = M.backend()
+  if b == "mcp" then return "mcp " .. (M.mcp_server() or "(no server set)") end
+  return b
+end
+
+function M.set_backend(b, server)
+  if not M.BACKENDS[b] then return nil, "backend must be native|station|mcp <server>" end
+  if b == "mcp" then
+    server = (server and server ~= "") and server or M.mcp_server()
+    if not server then return nil, "the mcp backend needs a server name: /tracker backend mcp <server>" end
+    -- the same rule mcphost holds a server name to; anything else could never
+    -- have been connected under that name
+    if server:find("[^%w_%-]") then return nil, "an MCP server name is [A-Za-z0-9_-]" end
+    bog.store.kv_set(M.MCP_SERVER_KEY, server)
+  end
   bog.store.kv_set(M.BACKEND_KEY, b)
   return b
 end
@@ -1138,10 +1168,106 @@ function M.station(a)
   return out
 end
 
+-- ---- the mcp backend: a tracker another MCP server serves ---------------------------------------
+-- A server exposing the tracker_<noun> family (tracker_project, tracker_task,
+-- tracker_status, tracker_criteria, tracker_tag, tracker_commits, tracker_deps,
+-- tracker_issue, tracker_query), each taking `action` plus the same flat
+-- parameters this tool takes -- the vocabulary LLM Station and ai-grind's
+-- tracker share. Which server is configuration (/tracker backend mcp <name>),
+-- never code. As with station, a server that is down is an error and never a
+-- write to the native store.
+M.MCP_NOUNS = { project = true, task = true, status = true, criteria = true, tag = true,
+  commits = true, deps = true, issue = true, query = true }
+
+-- The calls that only read. Everything else changes a store other people
+-- read, so the permission layer asks about it (perm.GATED_IF.tracker); a verb
+-- missing here is treated as a write, so a new one fails closed.
+M.READS = {
+  project = { list = true, get = true }, task = { get = true }, criteria = { list = true },
+  tag = { rule_list = true }, deps = { list = true, resolve = true },
+}
+function M.is_read(a)
+  if type(a) ~= "table" then return false end
+  if a.noun == "query" then return true end
+  local r = M.READS[a.noun]
+  return r ~= nil and r[a.action or ""] == true
+end
+
+-- Whether this call goes to a store outside boggart and changes it. Native
+-- writes are boggart's own working records (the tool's `record` effect); a
+-- write to a shared remote tracker is not.
+function M.remote_write(a)
+  if type(a) ~= "table" then return true end
+  local b = (a.backend and M.BACKENDS[a.backend]) and a.backend or M.backend()
+  return b == "mcp" and not M.is_read(a)
+end
+
+local function mcp_down(server, why)
+  return string.format("the mcp tracker backend (server '%s') is down: %s "
+    .. "(/mcp to see it, or /tracker backend native)", server, tostring(why or "not connected"))
+end
+
+-- One tracker_<noun> call on the configured server -> text | nil, why.
+-- Through the server's registered tool (lua/mcphost.lua), so a server that
+-- died is reconnected exactly as any MCP tool call would reconnect it.
+function M.mcp_tool(tool, args)
+  local server = M.mcp_server()
+  if not server then return nil, "no MCP server set for the tracker: /tracker backend mcp <server>" end
+  local okh, H = pcall(require, "mcphost")
+  if not okh then return nil, "MCP is not available in this build" end
+  -- a configured server that is not connected yet connects here; one added by
+  -- hand (H.specs) is revived by its tool's own run
+  if not H.conns[server] and not H.specs[server] then
+    local names, why = H.ensure(server)
+    if not names then return nil, mcp_down(server, why) end
+  end
+  local reg = bog.tools and bog.tools.registry
+  local t = reg and reg["mcp__" .. server .. "__" .. tool]
+  if not (t and t.run) then
+    return nil, string.format("MCP server '%s' has no %s tool: is it a tracker server?", server, tool)
+  end
+  local okr, out = pcall(t.run, args)
+  if not okr then return nil, tostring(out) end
+  out = tostring(out)
+  if out:find("^Tool error: mcp server ") then return nil, mcp_down(server, out:sub(13)) end
+  if out:find("^Tool error: ") then
+    out = out:sub(13)
+    return nil, (out:gsub("^Error:%s*", ""))
+  end
+  return out
+end
+
+function M.mcp(a)
+  local noun = a.noun
+  if not M.MCP_NOUNS[noun] then
+    return err("noun '" .. tostring(noun) .. "' is not available on the mcp backend "
+      .. "(project|task|status|criteria|tag|commits|deps|issue|query)")
+  end
+  local p = {}
+  for k, v in pairs(a) do
+    if k ~= "noun" and k ~= "backend" then p[k] = v end
+  end
+  -- status and query are tools of their own there, with no action
+  if noun == "status" or noun == "query" then p.action = nil end
+  -- this tool takes breakdown titles as one string; the remote takes a list
+  if type(p.subtasks) == "string" then
+    local list = {}
+    for raw in p.subtasks:gmatch("[^;\n]+") do
+      local t = raw:match("^%s*(.-)%s*$")
+      if t ~= "" then list[#list + 1] = t end
+    end
+    p.subtasks = list
+  end
+  local out, e = M.mcp_tool("tracker_" .. noun, p)
+  if not out then return err(e) end
+  return out
+end
+
 function M.call(a)
   a = a or {}
   local b = (a.backend and M.BACKENDS[a.backend]) and a.backend or M.backend()
   if b == "station" then return M.station(a) end
+  if b == "mcp" then return M.mcp(a) end
   return M.native(a)
 end
 
@@ -1186,7 +1312,7 @@ M.tool = {
       before = { type = "string" }, to_root = { type = "boolean" },
       subtasks = { type = "string", description = "newline/;-separated child titles (task breakdown)" },
       title_pattern = { type = "string" }, limit = { type = "integer" }, offset = { type = "integer" },
-      backend = { type = "string", description = "native|station for this call only (default: /tracker backend)" },
+      backend = { type = "string", description = "native|station|mcp for this call only (default: /tracker backend)" },
     },
     required = { "noun" },
   },

@@ -47,7 +47,9 @@ end
 local function tracker()
   local t = bog and bog.tracker
   local ok, b = pcall(function() return t and t.backend and t.backend() end)
-  return { backend = ok and b or nil }
+  -- the mcp backend's server is a configured name, never a command or URL
+  local oks, server = pcall(function() return b == "mcp" and t.mcp_server and t.mcp_server() or nil end)
+  return { backend = ok and b or nil, server = oks and server or nil }
 end
 
 function M.status()
@@ -64,7 +66,9 @@ function M.line(s)
   local st = s.station or {}
   local sword = st.up and "up" or ((st.built and st.enabled) and "down" or "off")
   local parts = { m, "station " .. sword }
-  if s.tracker and s.tracker.backend then parts[#parts + 1] = "tracker " .. s.tracker.backend end
+  if s.tracker and s.tracker.backend then
+    parts[#parts + 1] = "tracker " .. s.tracker.backend .. (s.tracker.server and (" " .. s.tracker.server) or "")
+  end
   return table.concat(parts, " \u{00B7} ")
 end
 
