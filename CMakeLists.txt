@@ -1176,6 +1176,10 @@ set_tests_properties(ctui_title PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOU
 # ctui_cards: thinking collapse, per-card expand and transcript search in the real cTUI (BMUX-324)
 add_test(NAME ctui_cards COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/ctui_cards $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/ctui_cards.lua)
 set_tests_properties(ctui_cards PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
+# ctui_signals: the real cTUI takes SIGWINCH/SIGTERM on its loop and exits 143
+# with the session saved; --background lowers the priority (BSWARM-90)
+add_test(NAME ctui_signals COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/ctui_signals $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/ctui_signals.lua)
+set_tests_properties(ctui_signals PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
 # ctui_paste_attach: a paste over 32 KiB in the real cTUI's composer is a file attachment chip (BMUX-219)
 add_test(NAME ctui_paste_attach COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/ctui_paste_attach $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/ctui_paste_attach.lua)
 set_tests_properties(ctui_paste_attach PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)

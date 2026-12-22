@@ -156,7 +156,7 @@ static const struct { const char *name; const char *arity; } CORE_FLAGS[] = {
   { "--bmux-session", "value" }, { "--output-format", "value" }, { "--tui", "none" },
   { "--role", "value" }, { "--sandbox", "value" }, { "--sandbox-network", "value" },
   { "--safe", "none" }, { "--plain", "none" }, { "--no-color", "none" },
-  { "--help", "none" }, { "-h", "none" }, { NULL, NULL }
+  { "--background", "none" }, { "--help", "none" }, { "-h", "none" }, { NULL, NULL }
 };
 
 #ifndef BOGGART_DEFAULT_EXTENSIONS
@@ -350,6 +350,10 @@ static void configure(lua_State *L, int argc, char **argv) {
        * (docs/tui-quality.md 10.2/10.7) -- for screenshots and logs. */
       uv_os_setenv("NO_COLOR", "1");
       if (a[2] == 'p') { uv_os_setenv("BOGGART_PLAIN", "1"); plain = 1; }
+    } else if (strcmp(a, "--background") == 0) {
+      /* Lower the process's scheduling priority at start-up (lua/priority.lua). */
+      lua_pushboolean(L, 1);
+      lua_setfield(L, -2, "background");
     } else if (strcmp(a, "--safe") == 0) {
       /* Boot with no overlay Lua and no extensions (lua/ext.lua, boot.lua).
        * Any mode: it is for recovering whichever one will not start. */
@@ -530,6 +534,8 @@ static void print_core_help(void) {
         "                             even on a terminal (as BOGGART_PLAIN=1)\n"
         "      --safe                 start with no overlay Lua and no extensions (also\n"
         "                             BOGGART_SAFE=1); doctor says when it is on\n"
+        "      --background           run at background OS priority (also\n"
+        "                             BOGGART_BACKGROUND=1); /perf says which\n"
         "      --port <n>             serve: port to listen on (0 = pick one)\n"
         "      --host <addr>          serve: bind address (loopback unless a token is set)\n"
         "      --token <secret>       serve: require this bearer token\n"

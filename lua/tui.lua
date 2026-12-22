@@ -476,10 +476,14 @@ local function edit_in_editor(st)
   local f = io.open(path, "w")
   if not f then return end
   f:write(st.box.line or ""); f:close()
+  -- tc.init puts termctl's sigaction handlers back over libuv's, so the
+  -- signal handles are taken down around the editor and made afresh after.
+  M.remove_signals(st.signals); st.signals = nil
   tc.shutdown()
   os.execute(vis .. " '" .. path:gsub("'", "'\\''") .. "'")
   if not (tc.init and tc.init()) then return end
   tc.attach()
+  st.signals = M.install_signals(st)
   local r = io.open(path, "r")
   if r then
     local body = r:read("*a") or ""
@@ -817,7 +821,8 @@ local function run_turn(st, text, shown)
     end
   end
   st.cur, st.think = nil, nil -- first answer/reasoning chunk opens a fresh entry
-  st.scroll, st.running, st.t0, st.abort = 0, true, os.time(), false
+  -- a signal that landed before the turn began still stops it
+  st.scroll, st.running, st.t0, st.abort = 0, true, os.time(), st.signal ~= nil
   if st.bridge then st.bridge:publish() end
   st.dirty, st.last_paint = true, 0
 
@@ -998,6 +1003,49 @@ end
 -- route) without racing a turn, so it is withheld while any foreground actor
 -- runs -- the bridge or a parked prompt can reach this loop mid-turn.
 -- Handlers must not block: the prompt is waiting on them.
+-- Signals reach the cTUI as uv_signal handles on the loop it sleeps in
+-- (BSWARM-90). termctl's own sigaction handlers could only set a flag: a resize
+-- while the cTUI slept in uv.run went unseen until some other event woke it,
+-- and SIGTERM/SIGHUP/SIGINT killed the process outright, losing the session.
+-- Now SIGWINCH wakes the loop and repaints at once, and a termination signal
+-- ends the turn and leaves through the normal exit, which saves the session
+-- and gives the terminal back; boot then exits 128+signal. A second signal
+-- before that exit is the person insisting: restore the terminal and go.
+local SIGNUM = { sighup = 1, sigint = 2, sigterm = 15 }
+M.SIGNUM = SIGNUM
+
+function M.install_signals(st)
+  local handles = {}
+  local function on_term(name)
+    if st.signal then
+      pcall(tc.shutdown)
+      os.exit(128 + SIGNUM[name])
+    end
+    st.signal, st.abort = name, true
+  end
+  for _, name in ipairs({ "sigwinch", "sigint", "sigterm", "sighup" }) do
+    local okh, h = pcall(uv.new_signal)
+    if okh and h then
+      local started = pcall(h.start, h, name, function()
+        if name == "sigwinch" then tc.request_resize() else on_term(name) end
+      end)
+      if started then handles[#handles + 1] = h else pcall(h.close, h) end
+    end
+  end
+  return handles
+end
+
+-- libuv puts the default disposition back when the last handle for a signal
+-- stops, so once the cTUI is gone a SIGTERM ends the process as it always did.
+function M.remove_signals(handles)
+  for _, h in ipairs(handles or {}) do pcall(function() h:stop(); h:close() end) end
+end
+
+-- The process exit code for how the cTUI ended: 128+signal after a signal.
+function M.exit_code()
+  return M.exit_signal and (128 + SIGNUM[M.exit_signal]) or 0
+end
+
 function M.idle_point()
   if bog.sched and bog.sched.count_foreground and bog.sched.count_foreground() > 0 then return false end
   bog.events.emit("tui:idle", {})
@@ -1045,6 +1093,7 @@ function M.run()
                scroll = 0, total = 0, running = false, wake = uv.new_timer(),
                mouse = false }
   if st.box.vim and vimmode.starts_normal() then st.box.edit_mode = "normal" end
+  st.signals = M.install_signals(st)
   -- Mouse tracking is off by default so terminal text selection works; opt into
   -- wheel scrolling with BOGGART_TUI_MOUSE=1 or the /mouse command.
   if os.getenv("BOGGART_TUI_MOUSE") then st.mouse = true; pcall(function() tc.mouse(true) end) end
@@ -1140,6 +1189,7 @@ function M.run()
     while not quit do
       local ev = tc.poll(0)
       while ev.type ~= "none" do
+        if st.signal then quit = true; break end
         if ev.type == "resize" then
           draw(st)
         elseif ev.type == "paste" then
@@ -1236,6 +1286,7 @@ function M.run()
         end
         ev = tc.poll(0)
       end
+      if st.signal then quit = true end
       if quit then break end
       if st.bridge then
         st.bridge:poll()
@@ -1270,6 +1321,8 @@ function M.run()
   if crash_sub and bog.events and bog.events.off then pcall(bog.events.off, crash_sub) end
   if st.wake then pcall(function() st.wake:stop(); st.wake:close() end) end
   if st.frame then pcall(st.frame.close, st.frame); st.frame = nil end
+  M.remove_signals(st.signals)
+  M.exit_signal = st.signal
   tc.shutdown()
   -- Save the conversation and print the one-liner to reopen it right where we
   -- left off. Runs on any clean exit (/exit, /wq, Ctrl-D), now that the alt

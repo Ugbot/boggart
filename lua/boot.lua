@@ -96,6 +96,10 @@ if not bog.safe_mode then
   package.path = bog.userdir .. "/lua/?.lua;" .. bog.userdir .. "/lua/?/init.lua;" .. package.path
 end
 
+-- `--background` / BOGGART_BACKGROUND: lower the OS priority before any real
+-- work starts (lua/priority.lua).
+require("priority").startup((rawget(_G, "boggart") or {}).background)
+
 -- The subcommand and flag registries extensions fill (lua/modes.lua, lua/ext.lua).
 bog.modes = require("modes").modes
 bog.flags = require("modes").flags
@@ -2535,7 +2539,7 @@ else
     local ok, tui = pcall(require, "tui")
     if ok and tui and tui.run() then
       require("sessionend").finish(require("sessionend").current_id(), "tui")
-      return 0
+      return tui.exit_code() -- 128+signal when a signal ended it
     end
   end
   local resumed = bog.resume_startup()
