@@ -69,10 +69,12 @@ echo "https://github.com/o/r/pull/7"
 EOF
 chmod 755 "$ROOT/bin/gh"
 
-# the stand-in model: one write, then text
+# the stand-in model: one write, then text; the third answer is the PR title
+# and body the utility model writes for the blank title (BMUX-193)
 cat > "$ROOT/script.json" <<'EOF'
 [{"tool_use": {"id": "toolu_w1", "name": "write", "input": {"path": "hello.txt", "content": "hi\n"}}},
  {"text": "made hello"},
+ {"text": "Add hello.txt\n\nWrites hello.txt."},
  {"tool_use": {"id": "toolu_w2", "name": "write", "input": {"path": "second.txt", "content": "two\n"}}},
  {"text": "made second"}]
 EOF
@@ -150,7 +152,7 @@ wait_for "Pull request https://github.com/o/r/pull/7" 30
 wait_for "#7"
 grep -qx -- "--head" "$ROOT/gh.argv" && grep -qx -- "$BR" "$ROOT/gh.argv" && grep -qx main "$ROOT/gh.argv" \
   || fail "gh argv: $(tr '\n' ' ' < "$ROOT/gh.argv")"
-grep -qx "feat: hello" "$ROOT/gh.argv" || fail "PR title is not the first commit subject"
+grep -qx "Add hello.txt" "$ROOT/gh.argv" || fail "PR title is not the one the utility model wrote"
 [ -n "${T3_SHOW:-}" ] && screen
 
 # restart serve and bmux: the thread, its transcript and its last turn come
