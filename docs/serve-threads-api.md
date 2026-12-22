@@ -962,8 +962,8 @@ response, an event or a prompt is redacted (GitHub token prefixes, bearer
 and basic headers, URL credentials, `*TOKEN*=`, `*SECRET*=`, `*PASSWORD*=`).
 
 **Status.** One `gh pr view <url|branch> --json
-number,url,state,isDraft,reviewDecision,mergeable,mergeStateStatus,headRefName,headRefOid,baseRefName,statusCheckRollup`
-gives the PR and its checks. `GET /threads/:id/pr` answers from the row
+number,url,state,isDraft,reviewDecision,mergeable,mergeStateStatus,headRefName,headRefOid,baseRefName,statusCheckRollup,comments,reviews`
+gives the PR, its checks and its review conversation (`pr.feedback`, below). `GET /threads/:id/pr` answers from the row
 (`meta.pr_status`, so it survives a restart):
 
 ```json
@@ -1005,6 +1005,27 @@ id, number, sha}`. With the watch on (`POST /threads/:id/pr/watch {on:
 true}`) the poll does the same by itself when it sees a failure, once per set
 of failing checks at a head, and only when the thread has no turn or op; it
 sends `thread:pr_fix_sent` with `auto: true`. The agent is told not to push.
+
+**Review feedback.** (BMUX-333.) The same read carries the PR's comments and
+reviews as `pr.feedback`: `[{id, kind: "comment"|"review", author, body,
+state?, at, url?}]`, oldest first, the newest 30, each body redacted and
+capped at 4 KiB. A review with no text is left out unless it requests
+changes, and anything the agent posted (it carries `<!-- boggart-thread -->`)
+is never read back. Each item the thread has not seen is sent once as
+`thread:pr_comment` (`{thread_id, number, url, comment}`), so it appears in the
+thread's event log. With the watch on, new feedback also goes to the agent as
+a turn (held while a turn or op runs, sent at the next poll after), and
+`thread:pr_feedback_sent` (`{thread_id, number, comments, turn, auto}`) says
+so.
+
+The agent works the review with two tools, in the thread its turn runs in:
+`pr_comments` (a read) returns the conversation and the line comments on the
+diff (`gh api repos/{owner}/{repo}/pulls/N/comments`: `{id, path, line,
+author, body, in_reply_to?}`); `pr_reply {body, to?}` (a write: smart mode
+asks, and perm decides the gh command it amounts to) answers in a line
+comment's thread (`to` = its id, `gh api --method POST
+.../comments/<id>/replies`) or with a comment on the PR (`gh pr comment`).
+A reply sends `thread:pr_replied` (`{thread_id, url, to?}`).
 
 **Merge.** `POST /threads/:id/merge {method: "squash"|"merge"|"rebase",
 confirm?, force?, sha?, cleanup?}`. perm is asked about `gh pr merge <number>
@@ -1640,7 +1661,8 @@ is running.
 - git: `thread:op_started`, `thread:committed`, `thread:pushed`,
   `thread:pr_opened`, `thread:op_failed`
 - the PR: `thread:pr_status`, `thread:pr_merged`, `thread:merged`,
-  `thread:pr_watch`, `thread:pr_fix_sent`
+  `thread:pr_watch`, `thread:pr_fix_sent`, `thread:pr_comment`,
+  `thread:pr_feedback_sent`, `thread:pr_replied`
 - `thread:settled` when the serve settles a thread itself (BMUX-191)
 - checkpoints: `thread:checkpoint` (`{thread_id, turn, sha, reused?}`) at each
   turn end, `thread:reverted` (the revert result) after a revert

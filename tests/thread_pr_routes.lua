@@ -16,6 +16,9 @@
 --     --match-head-commit, thread:pr_merged is logged and cleanup removes the
 --     worktree and branch (state landed)
 --   * a thread with no PR: GET /pr has pr null, merge is 404
+--   * review feedback (BMUX-333): a comment on the PR appears in the thread's
+--     events once and on GET /pr; with the watch on a new review goes to the
+--     agent as a turn
 --
 -- Needs BOGGART_TEST_BIN (set by CMake), git, python3, curl and a POSIX shell.
 local json = require("json")
@@ -187,7 +190,7 @@ local result_ok, err = xpcall(function()
     write_file(D .. "/view.json", json.encode({ number = 7, url = "https://github.com/o/r/pull/7",
       state = o.state or "OPEN", isDraft = false, reviewDecision = "APPROVED", mergeable = "MERGEABLE",
       mergeStateStatus = "CLEAN", headRefName = A.branch, headRefOid = head, baseRefName = "main",
-      statusCheckRollup = o.checks or { BUILD, LINT } }))
+      statusCheckRollup = o.checks or { BUILD, LINT }, comments = o.comments, reviews = o.reviews }))
   end
   view()
   write_file(D .. "/runlog.txt", "lint\tsrc/x.lua:3: unused variable 'y'\nlint\tGH_TOKEN=ghp_LEAKED999\n"
@@ -276,6 +279,52 @@ local result_ok, err = xpcall(function()
     local s2, b2 = http("GET", "/threads/" .. A.id)
     return s2 == 200 and b2.thread.active_turn == json.null
   end, 200)
+
+  -- ---- review feedback reaches the thread, and watched, the agent (BMUX-333) ----
+  local C1 = { id = "IC_1", author = { login = "rev" }, body = "Please rename y to count",
+    createdAt = "2026-12-20T10:00:00Z", url = "https://github.com/o/r/pull/7#issuecomment-1" }
+  view({ comments = { C1 } })
+  s, b = http("POST", "/threads/" .. A.id .. "/pr/refresh")
+  op = s == 202 and wait_op(A.id, b.op)
+  eq(op and op.state, "done", "refresh with a review comment")
+  local function comment_events()
+    local out = {}
+    for _, e in ipairs(events(A.id)) do if e.event == "thread:pr_comment" then out[#out + 1] = e end end
+    return out
+  end
+  local ce = wait_for(function() local c = comment_events(); return #c >= 1 and c end, 50) or {}
+  eq(#ce, 1, "the review comment appears in the thread's events")
+  local cdata = ce[1] and ce[1].data or {}
+  eq(type(cdata.comment) == "table" and cdata.comment.body, "Please rename y to count", "with its text")
+  eq(type(cdata.comment) == "table" and cdata.comment.author, "rev", "and its author")
+  s, b = http("GET", "/threads/" .. A.id .. "/pr")
+  ck(s == 200 and type(b.pr) == "table" and type(b.pr.feedback) == "table" and b.pr.feedback[1]
+    and b.pr.feedback[1].id == "IC_1", "GET /pr carries the feedback")
+  s, b = http("POST", "/threads/" .. A.id .. "/pr/refresh")
+  op = s == 202 and wait_op(A.id, b.op)
+  sleep(0.5)
+  eq(#comment_events(), 1, "the same comment is shown once")
+  -- watched: a new review goes to the agent as a turn
+  s = http("POST", "/threads/" .. A.id .. "/pr/watch", { on = true })
+  eq(s, 200, "watch on for feedback")
+  view({ comments = { C1 }, reviews = { { id = "PRR_2", author = { login = "lead" }, body = "Also add a test",
+    state = "CHANGES_REQUESTED", submittedAt = "2026-12-20T11:00:00Z" } } })
+  s, b = http("POST", "/threads/" .. A.id .. "/pr/refresh")
+  op = s == 202 and wait_op(A.id, b.op)
+  local fed = wait_for(function()
+    local log = read_file(reqlog) or ""
+    return log:find("New review feedback on pull request #7", 1, true) and log
+  end, 100)
+  ck(fed and fed:find("Also add a test", 1, true), "the new review reached the agent as a turn")
+  ck(fed and select(2, fed:gsub("Please rename y to count", "")) == 0 or false,
+    "the comment shown before the watch is not sent again")
+  ck(wait_for(function() return count_event(A.id, "thread:pr_feedback_sent") == 1 end, 50),
+    "thread:pr_feedback_sent once")
+  wait_for(function()
+    local s2, b2 = http("GET", "/threads/" .. A.id)
+    return s2 == 200 and b2.thread.active_turn == json.null
+  end, 200)
+  http("POST", "/threads/" .. A.id .. "/pr/watch", { on = false })
 
   -- ---- merge (BMUX-201) ----
   s, b = http("POST", "/threads/" .. A.id .. "/merge", { method = "octopus", confirm = true })

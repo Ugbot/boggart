@@ -2660,6 +2660,68 @@ M.register("push", {
   end,
 })
 
+-- pr_comments / pr_reply (BMUX-333): the review on the current thread's pull
+-- request, read and answered by the agent. The thread is the one this turn
+-- runs in (threadops.current); gh owns the GitHub login, and everything it
+-- returns is redacted (lua/threadpr.lua). Replying posts to GitHub, so it is
+-- a write: smart mode asks, and perm decides the `gh pr comment` it amounts to.
+local function pr_thread()
+  local id = require("threadops").current()
+  if not id then return nil, "pr tools work in a thread: this turn runs in none" end
+  local row = require("threadstore").get(id)
+  if not row then return nil, "no thread " .. tostring(id) end
+  if #require("threadops").prs(row) == 0 then return nil, "thread " .. id .. " has no pull request" end
+  return row
+end
+
+M.register("pr_comments", {
+  description = "Read the review on this thread's pull request: the conversation (comments and reviews, "
+    .. "with review state) and the line comments on the diff (path, line, id). Use a line comment's id "
+    .. "as `to` in pr_reply to answer it in place.",
+  effect = "read",
+  input_schema = { type = "object", properties = {} },
+  run = function()
+    local row, why = pr_thread()
+    if not row then return M.err(M.ERR.runtime, "pr_comments: %s", why) end
+    local r, code, w = require("threadpr").comments(row)
+    if not r then return M.err(M.ERR.runtime, "pr_comments: %s (%s)", tostring(w), tostring(code)) end
+    pcall(require("threadpr").ingest, row.id, r.status)
+    return json.encode({ number = r.number, url = r.url, review = r.review, feedback = r.feedback,
+      inline = r.inline, inline_error = r.inline_error })
+  end,
+})
+
+M.register("pr_reply", {
+  description = "Answer review feedback on this thread's pull request. With `to` (a line comment's id "
+    .. "from pr_comments) the reply goes in that comment's thread on the diff; without it, it is a "
+    .. "comment on the pull request. Say what you changed, or why you did not.",
+  effect = "write",
+  input_schema = {
+    type = "object",
+    properties = {
+      body = { type = "string", description = "the reply, Markdown" },
+      to = { type = "integer", description = "the id of the line comment being answered" },
+    },
+    required = { "body" },
+  },
+  run = function(a)
+    a = type(a) == "table" and a or {}
+    local row, why = pr_thread()
+    if not row then return M.err(M.ERR.runtime, "pr_reply: %s", why) end
+    local T = require("threadops")
+    local cmd = a.to ~= nil and ("gh api --method POST repos/{owner}/{repo}/pulls/comments/" .. tostring(a.to) .. "/replies")
+      or "gh pr comment"
+    -- a rule on the gh command holds here too; only a person's yes to this
+    -- very call confirms an ask (as integrate)
+    local okg, gcode, gwhy = T.gate({ cmd .. "  # thread " .. row.id }, require("invoke").approved())
+    if not okg then return M.err(M.ERR.runtime, "pr_reply: %s (%s)", tostring(gwhy), tostring(gcode)) end
+    local r, code, w = require("threadpr").reply(row, { body = a.body, to = a.to })
+    if not r then return M.err(M.ERR.runtime, "pr_reply: %s (%s)", tostring(w), tostring(code)) end
+    pcall(require("events").emit, "thread:pr_replied", { thread_id = row.id, url = r.url, to = r.to })
+    return json.encode(r)
+  end,
+})
+
 -- integrate (BSWARM-22): merge finished branches onto a base in a scratch
 -- worktree. The call is gated (perm.GATED.integrate) and its cwd is behind the
 -- workspace boundary (perm.CWD_TOOLS). Only a person's yes to this very call

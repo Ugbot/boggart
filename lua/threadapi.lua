@@ -962,6 +962,7 @@ end
 M.PR_POLL_TICK_S = 5           -- how often the poll looks for a PR that is due
 local poller, pr_timer          -- threadpr.Poller and its timer, while this serve polls
 local pr_fixing = {}            -- thread id -> true while a fix's logs are read
+local pr_feedback_due = {}      -- thread id -> review feedback waiting for the agent (BMUX-333)
 
 -- a status as a response carries it: lists stay lists when empty
 local function pr_out(st)
@@ -969,6 +970,7 @@ local function pr_out(st)
   local o = {}
   for k, v in pairs(st) do o[k] = v end
   o.checks = arr(st.checks)
+  o.feedback = arr(st.feedback)
   if type(st.summary) == "table" then
     local s = {}
     for k, v in pairs(st.summary) do s[k] = v end
@@ -1005,6 +1007,34 @@ local function apply_status(id, st, prev)
       pcall(auto_settle, id, "pr_merged")
       pcall(M.auto_tick)
     end
+  end
+  -- review feedback the thread has not shown yet (BMUX-333): each appears in
+  -- the thread's event log; with the watch on, it goes to the agent as a turn
+  -- (held while a turn or an op is running, sent at the next poll after)
+  local fresh = P().ingest(id, st)
+  for _, f in ipairs(fresh) do
+    pr_event("thread:pr_comment", id, { number = st.number, url = st.url, comment = f })
+  end
+  if st.state == "open" and P().watching(new) then
+    if #fresh > 0 then
+      local due = pr_feedback_due[id] or {}
+      for _, f in ipairs(fresh) do due[#due + 1] = f end
+      pr_feedback_due[id] = due
+    end
+    local due = pr_feedback_due[id]
+    if due and #due > 0 and not active[id] and not op_of[id] and not pr_fixing[id] then
+      pr_feedback_due[id] = nil
+      local status, body = M.prompt_thread(TS().get(id) or new, P().feedback_prompt(st, due), { source = "pr_watch" })
+      local okj, dec = pcall(json.decode, body or "")
+      dec = okj and type(dec) == "table" and dec or {}
+      if status == 202 then
+        pr_event("thread:pr_feedback_sent", id, { number = st.number, comments = #due, turn = dec.turn, auto = true })
+      else
+        pr_feedback_due[id] = due
+      end
+    end
+  elseif st.state ~= "open" then
+    pr_feedback_due[id] = nil
   end
   if st.state == "open" and P().watching(new) then
     local sig = P().fail_sig(st)

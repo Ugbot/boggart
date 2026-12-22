@@ -8,7 +8,10 @@
 # MERGED in view.json; `run view` prints runlog.txt; `issue view` prints
 # issue.json (exit code from issue.exit when present; tests/thread_from_issue.lua).
 # view.sleep (seconds) makes `pr view` slow, to show the serve keeps answering
-# meanwhile.
+# meanwhile. `pr comment` appends its arguments to comment.log and prints a
+# comment URL; `api` prints inline.json for a GET of a PR's line comments, and
+# for a POST (a reply) appends its arguments to reply.log and prints a reply
+# object (tests/thread_pr.lua, BMUX-333).
 D="${FAKEGH_DIR:?FAKEGH_DIR is not set}"
 echo "$*" >> "$D/calls.log"
 case "$1 $2" in
@@ -24,6 +27,21 @@ case "$1 $2" in
     echo "$*" >> "$D/merge.log"
     if [ -f "$D/merge.fail" ]; then cat "$D/merge.fail"; exit 1; fi
     sed 's/"OPEN"/"MERGED"/' "$D/view.json" > "$D/view.tmp" && mv "$D/view.tmp" "$D/view.json"
+    ;;
+  "pr comment")
+    printf '%s\n' "$*" >> "$D/comment.log"
+    echo "https://github.com/o/r/pull/7#issuecomment-900"
+    ;;
+  "api "*)
+    case "$*" in
+      *"--method POST"*)
+        printf '%s\n' "$*" >> "$D/reply.log"
+        echo '{"id": 901, "html_url": "https://github.com/o/r/pull/7#discussion_r901"}'
+        ;;
+      *)
+        if [ -f "$D/inline.json" ]; then cat "$D/inline.json"; else echo '[]'; fi
+        ;;
+    esac
     ;;
   "run view")
     cat "$D/runlog.txt"

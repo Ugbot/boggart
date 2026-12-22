@@ -15,6 +15,11 @@
 --             without calling gh pr merge, a merge passes --match-head-commit;
 --             perm decides `gh pr merge` (deny refuses, ask needs confirm)
 --             (BMUX-201 #6225/#6226)
+--   feedback  gh pr view's comments and reviews become the status's feedback
+--             (redacted, the agent's own replies left out); ingest returns each
+--             once; pr_comments reads the line comments too and pr_reply posts
+--             (a PR comment, or a reply in a line comment's thread), behind perm
+--             (BMUX-333)
 -- Skips (77) when git is not on PATH.
 local uv = require("uv")
 local F = dofile("tests/thread_fixture.lua")("thread_pr")
@@ -236,6 +241,80 @@ F.finish(xpcall(function()
   -- ---- watch flag ------------------------------------------------------------------------------
   ok(P.set_watch(A.id, true) and P.watching(ts.get(A.id)), "watch on")
   ok(P.set_watch(A.id, false) and not P.watching(ts.get(A.id)), "watch off")
+
+  -- ---- review feedback: ingest, the agent's tools (BMUX-333) -----------------------------
+  local fb = P.feedback_of(
+    { { id = "IC_1", author = { login = "rev" }, body = "Please rename y to count", createdAt = "2026-12-20T10:00:00Z",
+        url = url .. "#issuecomment-1" },
+      { id = "IC_own", author = { login = "bot" }, body = "Done.\n\n" .. P.REPLY_MARK, createdAt = "2026-12-20T10:05:00Z" },
+      { id = "IC_blank", author = { login = "rev" }, body = "  ", createdAt = "2026-12-20T10:06:00Z" } },
+    { { id = "PRR_1", author = { login = "rev" }, body = "", state = "APPROVED", submittedAt = "2026-12-20T09:00:00Z" },
+      { id = "PRR_2", author = { login = "lead" }, body = "token ghp_SECRET123 leaked; add a test",
+        state = "CHANGES_REQUESTED", submittedAt = "2026-12-20T11:00:00Z" } })
+  eq(#fb, 2, "the comment and the changes-requested review; not the agent's own, a blank one or an empty approval")
+  eq(fb[1] and fb[1].id, "IC_1", "oldest first"); eq(fb[2] and fb[2].state, "changes_requested", "review state")
+  ok(fb[2] and not fb[2].body:find("ghp_SECRET", 1, true), "a token in a review is redacted")
+  local vjson = { number = 7, url = url, state = "OPEN", isDraft = false, reviewDecision = "CHANGES_REQUESTED",
+    mergeable = "MERGEABLE", mergeStateStatus = "CLEAN", headRefName = A.branch, headRefOid = head,
+    baseRefName = "main", statusCheckRollup = { rollup[1] },
+    comments = { { id = "IC_1", author = { login = "rev" }, body = "Please rename y to count",
+      createdAt = "2026-12-20T10:00:00Z", url = url .. "#issuecomment-1" } } }
+  write(D .. "/view.json", json.encode(vjson))
+  local fs = assert(P.status(A))
+  eq(#fs.feedback, 1, "gh pr view's comments become the status's feedback")
+  ok(P.fingerprint(fs) ~= P.fingerprint(st), "new feedback is a change")
+  local n1 = P.ingest(A.id, fs)
+  eq(#n1, 1, "ingest: the comment is new"); eq(n1[1] and n1[1].author, "rev", "and names its author")
+  eq(#P.ingest(A.id, fs), 0, "ingest again: nothing new")
+  local fp = P.feedback_prompt(fs, n1)
+  ok(fp:find("Please rename y to count", 1, true) and fp:find("pr_reply", 1, true), "the feedback prompt names the comment and the tool")
+
+  -- the line comments, and replies
+  write(D .. "/inline.json", json.encode({
+    { id = 555, user = { login = "rev" }, body = "this loop is off by one", path = "f.txt", line = 1,
+      created_at = "2026-12-20T10:01:00Z", html_url = url .. "#discussion_r555" },
+    { id = 556, user = { login = "bot" }, body = "fixed\n\n" .. P.REPLY_MARK, path = "f.txt", line = 1, in_reply_to_id = 555 } }))
+  local cm = assert(P.comments(ts.get(A.id)))
+  eq(#cm.feedback, 1, "comments(): the conversation")
+  eq(#cm.inline, 1, "comments(): the line comments, without the agent's own reply")
+  eq(cm.inline[1] and cm.inline[1].id, 555, "a line comment's id"); eq(cm.inline[1] and cm.inline[1].path, "f.txt", "its path")
+  ok((read(D .. "/calls.log") or ""):find("api repos/{owner}/{repo}/pulls/7/comments", 1, true), "read with gh api")
+  local rp = assert(P.reply(ts.get(A.id), { body = "Renamed, thanks." }))
+  eq(rp.url, "https://github.com/o/r/pull/7#issuecomment-900", "a PR comment's URL")
+  local clog = read(D .. "/comment.log") or ""
+  ok(clog:find("pr comment " .. url .. " --body Renamed, thanks.", 1, true) and clog:find(P.REPLY_MARK, 1, true),
+    "gh pr comment got the body, marked as the agent's [" .. clog .. "]")
+  local ri = assert(P.reply(ts.get(A.id), { body = "Fixed the bound.", to = 555 }))
+  eq(ri.to, 555, "a reply in a line comment's thread"); eq(ri.id, 901, "the reply's id")
+  ok((read(D .. "/reply.log") or ""):find("--method POST repos/{owner}/{repo}/pulls/7/comments/555/replies -f body=Fixed the bound.", 1, true),
+    "the reply goes to that comment's replies")
+  eq(select(2, P.reply(ts.get(A.id), { body = " " })), "bad_request", "an empty reply is refused")
+  eq(select(2, P.reply(ts.get(A.id), { body = "x", to = "abc" })), "bad_request", "`to` must be an id")
+
+  -- the agent's tools, in the thread this turn runs in
+  local tools = require("tools")
+  ok(tools.registry.pr_comments and tools.registry.pr_reply, "pr_comments and pr_reply are tools")
+  eq(tools.registry.pr_comments.effect, "read", "reading the review is a read")
+  eq(tools.registry.pr_reply.effect, "write", "replying is a write (smart mode asks)")
+  local real_current = T.current
+  T.current = function() return nil end
+  ok(tostring(tools.registry.pr_comments.run({})):find("in a thread", 1, true), "outside a thread the tool says so")
+  T.current = function() return A.id end
+  local tj = json.decode(tools.registry.pr_comments.run({}))
+  eq(tj.number, 7, "pr_comments: the PR"); eq(#tj.inline, 1, "pr_comments: its line comment")
+  eq(tj.feedback[1] and tj.feedback[1].body, "Please rename y to count", "pr_comments: the conversation")
+  local perm = require("perm")
+  perm.state().mode = "auto"
+  perm.rules = { bash = { ["gh pr comment*"] = "deny" } }
+  ok(tostring(tools.registry.pr_reply.run({ body = "no" })):find("permission denied", 1, true),
+    "a deny rule on gh pr comment refuses the tool")
+  perm.rules = {}
+  local function posted() return select(2, (read(D .. "/comment.log") or ""):gsub("pr comment ", "")) end
+  local before = posted()
+  local rj = json.decode(tools.registry.pr_reply.run({ body = "All done." }))
+  eq(rj.url, "https://github.com/o/r/pull/7#issuecomment-900", "pr_reply posts and answers with the URL")
+  eq(posted(), before + 1, "one comment posted")
+  T.current = real_current
 
   uv.os_unsetenv("BOGGART_GH"); uv.os_unsetenv("FAKEGH_DIR")
 end, debug.traceback))

@@ -19,6 +19,19 @@
 --   save(id, st)            the status on the row (meta.pr_status), so a
 --                           restarted serve and every surface have it
 --
+-- Review feedback (BMUX-333): the same `gh pr view` carries the PR's
+-- conversation comments and reviews (st.feedback); ingest(id, st) marks the
+-- ones the thread has not seen and returns them, so the serve shows each in
+-- the thread (thread:pr_comment) and, with the watch on, hands them to the
+-- agent as a turn. The agent reads and answers them with two tools
+-- (tools.lua: pr_comments, pr_reply):
+--   comments(row)           -> {feedback, inline} | nil, code, why  the
+--                           conversation and the line comments on the diff
+--   reply(row, {body, to?}) -> {url, to?} | nil, code, why  a reply to a line
+--                           comment (to = its id), else a PR comment
+-- What the agent posts carries REPLY_MARK, so its own replies are never read
+-- back as new feedback.
+--
 -- The poll (Poller below) runs in `boggart serve`: one timer, at most one gh
 -- call in flight per PR, a global budget of CALLS_PER_MIN, backoff while
 -- nothing changes, and a deadline after which an idle PR is no longer polled
@@ -40,7 +53,13 @@ M.FIX_CHECKS_MAX = 3          -- failing checks whose logs go into one prompt
 M.METHODS = { squash = true, merge = true, rebase = true }
 
 M.FIELDS = "number,url,state,isDraft,reviewDecision,mergeable,mergeStateStatus,"
-  .. "headRefName,headRefOid,baseRefName,statusCheckRollup"
+  .. "headRefName,headRefOid,baseRefName,statusCheckRollup,comments,reviews"
+M.FEEDBACK_KEPT = 30          -- newest conversation items kept on a status
+M.FEEDBACK_BODY_MAX = 4000    -- bytes of one comment kept
+M.SEEN_KEPT = 300             -- feedback ids remembered as already shown
+M.INLINE_KEPT = 100           -- line comments one pr_comments call returns
+M.REPLY_MAX = 20000           -- bytes of a reply the agent may post
+M.REPLY_MARK = "<!-- boggart-thread -->"
 
 local function gh_bin() return require("threadops").gh_bin() end
 local function TS() return require("threadstore") end
@@ -116,6 +135,46 @@ end
 
 local function lower(v) return type(v) == "string" and v ~= "" and v:lower() or nil end
 
+-- one comment's text as it may reach a client and a prompt: escape codes and
+-- control bytes out, tokens redacted, capped
+local function body_of(s)
+  s = M.redact(clean((tostring(s or ""):gsub("\r", ""))))
+  if #s > M.FEEDBACK_BODY_MAX then s = s:sub(1, M.FEEDBACK_BODY_MAX) .. "\n[... cut]" end
+  return s
+end
+local function login(a) return type(a) == "table" and type(a.login) == "string" and clean(a.login):sub(1, 100) or "someone" end
+
+-- feedback_of(comments, reviews) -> {{id, kind = comment|review, author,
+-- body, state?, at, url?}}, oldest first, the newest FEEDBACK_KEPT. A review
+-- with no text is left out unless it asks for changes; anything carrying
+-- REPLY_MARK is the agent's own and left out.
+function M.feedback_of(comments, reviews)
+  local out = {}
+  for _, c in ipairs(type(comments) == "table" and comments or {}) do
+    if type(c) == "table" and type(c.body) == "string" and c.body:find("%S")
+      and not c.body:find(M.REPLY_MARK, 1, true) then
+      out[#out + 1] = { id = tostring(c.id or c.url or ""), kind = "comment", author = login(c.author),
+        body = body_of(c.body), at = type(c.createdAt) == "string" and c.createdAt or nil,
+        url = type(c.url) == "string" and c.url:sub(1, 500) or nil }
+    end
+  end
+  for _, r in ipairs(type(reviews) == "table" and reviews or {}) do
+    if type(r) == "table" then
+      local body = type(r.body) == "string" and r.body or ""
+      local st = lower(r.state)
+      if (body:find("%S") or st == "changes_requested") and not body:find(M.REPLY_MARK, 1, true) then
+        out[#out + 1] = { id = tostring(r.id or ""), kind = "review", author = login(r.author),
+          body = body_of(body), state = st, at = type(r.submittedAt) == "string" and r.submittedAt or nil }
+      end
+    end
+  end
+  for i = #out, 1, -1 do if out[i].id == "" then table.remove(out, i) end end
+  -- ISO-8601 times sort as text; an item with none goes first
+  table.sort(out, function(a, b) return (a.at or "") < (b.at or "") end)
+  while #out > M.FEEDBACK_KEPT do table.remove(out, 1) end
+  return out
+end
+
 -- normalize(gh json) -> status
 function M.normalize(v)
   local checks, summary = M.checks_of(v.statusCheckRollup)
@@ -130,6 +189,7 @@ function M.normalize(v)
     head_sha = type(v.headRefOid) == "string" and v.headRefOid:match("^%x+$") and v.headRefOid or nil,
     base = type(v.baseRefName) == "string" and v.baseRefName or nil,
     checks = checks, summary = summary, at = os.time(),
+    feedback = M.feedback_of(v.comments, v.reviews),
   }
 end
 
@@ -139,6 +199,8 @@ function M.fingerprint(st)
   local parts = { tostring(st.state), tostring(st.review), tostring(st.mergeable), tostring(st.head_sha),
     tostring(st.draft) }
   for _, c in ipairs(st.checks or {}) do parts[#parts + 1] = c.name .. "=" .. c.state end
+  -- a new review or comment is a change too (BMUX-333)
+  for _, f in ipairs(type(st.feedback) == "table" and st.feedback or {}) do parts[#parts + 1] = "f:" .. tostring(f.id) end
   return table.concat(parts, "|")
 end
 
@@ -230,6 +292,118 @@ function M.set_watch(id, on)
   meta.pr_watch = on and true or nil
   if not on then meta.pr_fixed = nil end
   return TS().set(id, { meta = meta })
+end
+
+-- ---- review feedback (BMUX-333) ------------------------------------------------------
+-- ingest(id, st) -> {new items}: the feedback on `st` the thread has not shown
+-- yet, now marked seen (meta.pr_feedback_seen, the newest SEEN_KEPT ids).
+function M.ingest(id, st)
+  local fb = type(st) == "table" and type(st.feedback) == "table" and st.feedback or {}
+  if #fb == 0 then return {} end
+  local row = TS().get(id)
+  if not row then return {} end
+  local meta = type(row.meta) == "table" and row.meta or {}
+  local seen_list = type(meta.pr_feedback_seen) == "table" and meta.pr_feedback_seen or {}
+  local seen = {}
+  for _, k in ipairs(seen_list) do seen[k] = true end
+  local new = {}
+  for _, f in ipairs(fb) do
+    if not seen[f.id] then
+      new[#new + 1] = f
+      seen[f.id] = true
+      seen_list[#seen_list + 1] = f.id
+    end
+  end
+  if #new == 0 then return new end
+  while #seen_list > M.SEEN_KEPT do table.remove(seen_list, 1) end
+  meta.pr_feedback_seen = seen_list
+  TS().set(id, { meta = meta })
+  return new
+end
+
+-- feedback_prompt(st, items) -> the turn that hands new review feedback to the agent
+function M.feedback_prompt(st, items)
+  local b = { string.format("New review feedback on pull request #%s (%s):",
+    tostring(st.number or "?"), tostring(st.url or "")) }
+  for _, f in ipairs(items) do
+    b[#b + 1] = string.format("\n## %s by %s%s%s", f.kind, tostring(f.author),
+      f.state and (" (" .. f.state .. ")") or "", f.at and (" at " .. f.at) or "")
+    b[#b + 1] = f.body ~= "" and f.body or "(no text)"
+  end
+  b[#b + 1] = "\nRead the line comments on the diff too with the pr_comments tool. Make the changes "
+    .. "asked for in this worktree, then answer each point with the pr_reply tool (`to` = a line "
+    .. "comment's id to reply in its thread). Do not push; the person reviews and pushes."
+  return table.concat(b, "\n")
+end
+
+local function pr_number(row)
+  local st = M.saved(row)
+  if type(st) == "table" and math.tointeger(st.number) then return math.tointeger(st.number) end
+  local _, link = M.target(row)
+  return link and math.tointeger(link.number) or nil
+end
+
+-- comments(row) -> {number, url, feedback, inline} | nil, code, why: the PR's
+-- conversation (one `gh pr view`) and its line comments
+-- (`gh api repos/{owner}/{repo}/pulls/N/comments`), both read now
+function M.comments(row)
+  local st, code, why = M.status(row)
+  if not st then return nil, code, why end
+  local inline, ierr = {}, nil
+  if math.tointeger(st.number) then
+    local r, c2, w2 = gh(row, { "api", string.format("repos/{owner}/{repo}/pulls/%d/comments?per_page=%d",
+      st.number, M.INLINE_KEPT) })
+    if not r then ierr = tostring(w2 or c2)
+    elseif r.code ~= 0 then ierr = "gh api failed: " .. M.redact(tostring(r.out or ""):sub(1, 300))
+    else
+      local okj, list = pcall(json.decode, tostring(r.out or ""))
+      for _, c in ipairs(okj and type(list) == "table" and list or {}) do
+        if type(c) == "table" and type(c.body) == "string" and not c.body:find(M.REPLY_MARK, 1, true) then
+          inline[#inline + 1] = { id = math.tointeger(tonumber(c.id)), kind = "inline", author = login(c.user),
+            body = body_of(c.body), path = type(c.path) == "string" and clean(c.path):sub(1, 500) or nil,
+            line = math.tointeger(tonumber(c.line or c.original_line)),
+            in_reply_to = math.tointeger(tonumber(c.in_reply_to_id)),
+            at = type(c.created_at) == "string" and c.created_at or nil,
+            url = type(c.html_url) == "string" and c.html_url:sub(1, 500) or nil }
+        end
+      end
+    end
+  end
+  return { number = st.number, url = st.url, review = st.review, feedback = st.feedback or {}, inline = inline,
+    inline_error = ierr, status = st }
+end
+
+-- reply(row, {body, to?}) -> {url, to?} | nil, code, why. `to` (a line
+-- comment's numeric id) replies in that comment's thread on the diff;
+-- without it the reply is a comment on the pull request. The body is sent as
+-- one argv entry (no shell) with REPLY_MARK appended.
+function M.reply(row, o)
+  o = o or {}
+  if type(o.body) ~= "string" or not o.body:find("%S") then return nil, "bad_request", "a reply needs a body" end
+  if #o.body > M.REPLY_MAX then return nil, "bad_request", "reply too long" end
+  local to = o.to
+  if to ~= nil then
+    to = math.tointeger(tonumber(to))
+    if not to or to < 1 then return nil, "bad_request", "`to` must be a line comment's numeric id" end
+  end
+  local body = clean(o.body:gsub("\r", "")) .. "\n\n" .. M.REPLY_MARK
+  local target, link = M.target(row)
+  if not link then return nil, "not_found", "the thread has no pull request" end
+  if to then
+    local n = pr_number(row)
+    if not n then return nil, "not_found", "the pull request's number is not known yet" end
+    local r, c, w = gh(row, { "api", "--method", "POST",
+      string.format("repos/{owner}/{repo}/pulls/%d/comments/%d/replies", n, to), "-f", "body=" .. body })
+    if not r then return nil, c, w end
+    if r.code ~= 0 then return nil, "gh_failed", "gh api failed: " .. M.redact(tostring(r.out or ""):sub(1, 500)) end
+    local okj, v = pcall(json.decode, tostring(r.out or ""))
+    return { url = okj and type(v) == "table" and type(v.html_url) == "string" and v.html_url or nil, to = to,
+      id = okj and type(v) == "table" and math.tointeger(tonumber(v.id)) or nil }
+  end
+  local r, c, w = gh(row, { "pr", "comment", target, "--body", body })
+  if not r then return nil, c, w end
+  if r.code ~= 0 then return nil, "gh_failed", "gh pr comment failed: " .. M.redact(tostring(r.out or ""):sub(1, 500)) end
+  return { url = tostring(r.out or ""):match("(https?://%S+)") }
 end
 
 -- ---- failing checks -> the agent ------------------------------------------------------
