@@ -341,6 +341,30 @@
         ]
       }
     },
+    "/fleet/seen": {
+      "post": {
+        "operationId": "post_fleet_seen",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "mark Fleet agents read: {agent_ids=[...]} or {all=true} -> {seen=[ids that were unread]}",
+        "tags": [
+          "fleet"
+        ]
+      }
+    },
     "/fleet/stream": {
       "get": {
         "operationId": "get_fleet_stream",
@@ -1393,7 +1417,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "POST /mcp/servers/:name/reconnect|approve|deny (approve: a repository's .mcp.json server)",
+        "summary": "POST /mcp/servers/:name/reconnect|approve|deny|auth|logout (approve: a repository's .mcp.json server; auth: OAuth sign-in, {\"device\":true} for a code)",
         "tags": [
           "mcp"
         ]
