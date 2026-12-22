@@ -363,7 +363,21 @@ function M.enable(opts)
   local ok, e = pcall(ensure_tables, db)
   if not ok then return nil, { code = "learning_database_unavailable", detail = tostring(e) } end
   local project = opts.project or "session"
-  local registry, why = require("learning.registry").open {
+  local registry, why = M.open_registry(db, project, opts.qualification)
+  if not registry then return nil, why end
+  local min = tonumber(opts.min_runs) or M.min_runs()
+  if min < 4 or min > MAX_RUNS or min % 1 ~= 0 then return nil, { code = "learning_invalid_min_runs" } end
+  state = { db = db, project = project, registry = registry, pending = {}, min_runs = min }
+  state.unsubscribe = require("workflow").observe(on_terminal)
+  return true
+end
+
+-- The registry for `project` with the session's own validation: every run a
+-- candidate was compiled from must still be retained. Shared with
+-- `boggart learning` (lua/learning/cli.lua), so an owner acting from the
+-- command line meets exactly the checks a live session applies.
+function M.open_registry(db, project, qualification)
+  return require("learning.registry").open {
     db = db, project = project,
     revisions = { policy = "session-replay-1" },
     validate = function(candidate)
@@ -376,15 +390,9 @@ function M.enable(opts)
       end
       return true, "evidence:retained"
     end,
-    qualification = opts.qualification or { id = "unqualified", revision = "1",
+    qualification = qualification or { id = "unqualified", revision = "1",
       check = function() return false end },
   }
-  if not registry then return nil, why end
-  local min = tonumber(opts.min_runs) or M.min_runs()
-  if min < 4 or min > MAX_RUNS or min % 1 ~= 0 then return nil, { code = "learning_invalid_min_runs" } end
-  state = { db = db, project = project, registry = registry, pending = {}, min_runs = min }
-  state.unsubscribe = require("workflow").observe(on_terminal)
-  return true
 end
 
 function M.disable()

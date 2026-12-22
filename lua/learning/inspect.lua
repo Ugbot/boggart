@@ -50,6 +50,61 @@ function M.costs(report)
  return out
 end
 
+-- Where the total comes from, one row per cost component (BRAIN-36). The
+-- learning rows are paid once (discovery .. evaluation); the execution rows
+-- are summed over the evaluated examples. Each side's rows add up to that
+-- side's total_known, which is the number the summary shows as total_cost, so
+-- the table explains the headline figure rather than competing with it. A
+-- component the evaluation could not price stays nil and is listed in
+-- `unknowns`, never shown as zero.
+M.LEARNING={'discovery','imports','mining','synthesis','evaluation'}
+M.EXECUTION={'execution','failed_runs','fallback','repairs'}
+function M.breakdown(report)
+ local c=report and report.costs
+ if not c then return nil end
+ local out={unit=c.unit,rows={},totals={}}
+ local function side_value(side,kind,key)
+  local s=c[side] or {}
+  if kind=='learning' then
+   local v=s.learning_components and s.learning_components[key]
+   return type(v)=='number' and v or nil
+  end
+  local total,known=0,false
+  for _,ex in pairs(s.execution_by_example or {})do
+   local v=ex.components and ex.components[key]
+   if type(v)=='number' then total=total+v;known=true end
+  end
+  return known and total or nil
+ end
+ for _,kind in ipairs({'learning','execution'})do
+  for _,key in ipairs(kind=='learning' and M.LEARNING or M.EXECUTION)do
+   local cand,base=side_value('candidate',kind,key),side_value('baseline',kind,key)
+   out.rows[#out.rows+1]={kind=kind,component=key,candidate=cand,baseline=base,
+    delta=(cand and base) and (cand-base) or nil}
+  end
+ end
+ out.totals={candidate=c.candidate and c.candidate.total_known,baseline=c.baseline and c.baseline.total_known}
+ return out
+end
+
+-- Why each evaluated example did or did not run the candidate, and what came
+-- of it: the per-run applicability answer behind the version's eligibility.
+function M.examples(report)
+ local out={}
+ for _,o in ipairs(report and report.outcomes or {})do
+  local status=o.status or (o.observation and o.observation.status) or 'not run'
+  local failed={}
+  for _,v in ipairs(o.verifiers or {})do if not v.passed then failed[#failed+1]=v.id end end
+  out[#out+1]={id=o.id,split=o.split,mode=o.mode,selected=o.selected==true,status=status,
+   verified=o.verified==true,failed_verifiers=#failed>0 and failed or nil,
+   reason=not o.selected and 'applicability check declined it'
+    or status=='uncertain' and 'remote effect outcome unknown'
+    or (#failed>0 and ('failed '..table.concat(failed,', ')))
+    or (o.verified and 'verified') or status}
+ end
+ return out
+end
+
 -- Lines of the candidate source that are steps: each ctx:step/ctx:call is a
 -- place a run can stop or have an effect, which is what "where did it do that"
 -- has to land on.
@@ -95,7 +150,8 @@ function M.summary(r,id)
  for _,v in ipairs(versions)do
   s.versions[#s.versions+1]={version=v.version,state=v.state,active=v.version==head.version,
    source_hash=v.candidate.source_hash,compiler=v.candidate.manifest and v.candidate.manifest.compiler,
-   capabilities=v.candidate.manifest and v.candidate.manifest.capabilities,costs=M.costs(v.report)}
+   capabilities=v.candidate.manifest and v.candidate.manifest.capabilities,costs=M.costs(v.report),
+   breakdown=M.breakdown(v.report),examples=M.examples(v.report)}
  end
  -- Why it ran: each run is pinned to a version at admission; the activation
  -- that made that version current says on what evidence and authority.
@@ -158,6 +214,18 @@ function M.render(s)
   add('  v%s %-11s %s  total=%s %s  saved=%s  verified=%d failed=%d uncertain=%d%s',v.version,v.state,c.verdict,
    num(c.total_cost),c.unit or '',c.saved and num(c.saved) or 'n/a',c.outcomes.verified,c.outcomes.failed,c.outcomes.uncertain,
    v.active and '  <- active' or '')
+ end
+ for _,v in ipairs(s.versions)do
+  if v.active and v.breakdown then
+   add('  cost of v%s (%s)          candidate   baseline      delta',v.version,v.breakdown.unit or '?')
+   for _,row in ipairs(v.breakdown.rows)do
+    if row.candidate or row.baseline then
+     add('    %-9s %-12s %10s %10s %10s',row.kind,row.component,num(row.candidate),num(row.baseline),num(row.delta))
+    end
+   end
+   add('    %-22s %10s %10s',"total",num(v.breakdown.totals.candidate),num(v.breakdown.totals.baseline))
+   for _,e in ipairs(v.examples or {})do add('    example %s: %s',tostring(e.id),e.reason)end
+  end
  end
  for _,run in ipairs(s.runs)do add('  run %s pinned v%s',run.run_id,run.version)end
  return table.concat(out,'\n')

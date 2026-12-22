@@ -71,6 +71,40 @@ local d=I.compare(r,'followup','1','2')
 check(not d.unchanged and d.from=='1' and d.to=='2' and d.costs['2'].verdict=='amortized-negative','versions compare with their costs')
 check(I.render(s):find('amortized-negative',1,true) and I.render(s):find('uncertain=',1,true),'the text form carries the same verdicts')
 
+-- The cost table explains the headline total: each side's component rows add
+-- up to the total the summary shows, and nothing unpriced reads as zero.
+for v,report in pairs({['1']=saving,['2']=negative,['3']=uncertain})do
+ local b=by[v].breakdown
+ local sum={candidate=0,baseline=0}
+ for _,row in ipairs(b.rows)do
+  sum.candidate=sum.candidate+(row.candidate or 0);sum.baseline=sum.baseline+(row.baseline or 0)
+ end
+ check(b.totals.candidate==by[v].costs.total_cost and sum.candidate==b.totals.candidate,
+  'v'..v..' cost rows add up to the displayed total: '..json.encode(b))
+ check(sum.baseline==report.costs.baseline.total_known,'v'..v..' baseline rows add up too')
+end
+local synth;for _,row in ipairs(by['2'].breakdown.rows)do if row.component=='synthesis' then synth=row end end
+check(synth and synth.candidate==1000 and synth.kind=='learning','the dear learning component is the row that shows it')
+-- Per example: why it ran or did not, and what came of it.
+local ex=by['3'].examples
+local unsure_ex;for _,e in ipairs(ex)do if e.status=='uncertain' then unsure_ex=e end end
+check(#ex>0 and unsure_ex and not unsure_ex.verified and unsure_ex.reason:find('unknown',1,true),
+ 'an uncertain remote effect is named per example: '..json.encode(ex))
+local declined;for _,e in ipairs(by['1'].examples)do if not e.selected then declined=e end end
+check(not declined or declined.reason:find('applicability',1,true),'a declined example says the applicability check declined it')
+check(I.render(s):find('synthesis',1,true) and I.render(s):find('example ',1,true),'the text form carries the cost table and examples')
+
+-- `boggart learning`: the same rendering from a shell, and the owner actions.
+local cli=require('learning.cli')
+local out,code=cli.main({'show','followup','--project','process-bench'})
+check(code==0 and out==I.render(I.summary(r,'followup')),'CLI show is the shared rendering')
+out,code=cli.main({'list'})
+check(code==0 and out:find('followup',1,true) and out:find('amortized-negative',1,true),'CLI list: '..out)
+out,code=cli.main({'source','followup','--project','process-bench','--version','1'})
+check(code==0 and out:find(' S ',1,true) and out:find(' C ',1,true),'CLI source marks step and call lines: '..out)
+out,code=cli.main({'mode','followup','sideways','--project','process-bench'})
+check(code==1 and out:find('refused',1,true),'CLI refuses an unknown mode with exit 1: '..out)
+
 -- The control routes: same numbers, and actions without touching SQLite.
 local S=require('control')
 local function call(method,p,body,query)
@@ -125,6 +159,10 @@ check(st==200,'disable the active version')
 local blocked,why=r:resolve('followup',{run_id='after-disable'})
 check(not blocked and why.code=='version_blocked','a disabled version admits no new run')
 check(I.summary(r,'followup').versions[1].state=='disabled','and the summary says so')
+
+-- Last: opening a registry for a project that has none leaves one open.
+local out2,code2=cli.main({'show','followup','--project','nowhere-cli'})
+check(code2==1 and out2:find('no workflow',1,true),'CLI: a workflow the project lacks is an error: '..out2)
 
 pcall(db.close,db);os.remove(path)
 print('learning_inspect: '..count..' checks passed')

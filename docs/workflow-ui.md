@@ -90,6 +90,8 @@ A workflow's detail pane shows:
   - The total cost is the evaluation's `costs.candidate.total_known`, unchanged.
   - Per-task and amortized costs are set against the by-hand baseline.
   - Break-even is shown when it is known.
+- **Cost table.** One row per cost component, candidate against baseline. The learning rows (discovery, imports, mining, synthesis, evaluation) are paid once. The execution rows (execution, failed runs, fallback, repairs) are summed over the evaluated examples. Each side's rows add up to the total shown above. A component the evaluation could not price is left blank, not shown as zero.
+- **Examples.** For each evaluated example: whether the applicability check selected it, the outcome status, whether it verified, and which verifiers failed. An uncertain remote effect is named as such.
 - **Saved.** Saved work is `(baseline per task - candidate per task) x verified outcomes - learning cost`. Failed and uncertain outcomes are counted apart and are never included in it.
 - **Versions.** Each version's state, status and cost, and why it is not eligible when it is not.
 - **Why it ran.** The recent runs and the version each one pinned at admission, then the audit history (activate, rollback, control, disable), with the authority reference each activation was checked against.
@@ -114,6 +116,29 @@ or queued for review, the Library says so. It does not report that as success.
 | `POST /learning/<project>/<id>/mode` `{"mode":"auto"\|"review"\|"off"}` | Set the workflow's control |
 | `POST /learning/<project>/<id>/disable` `{"version":V,"reason":...}` | Block a version. New runs that would resolve to it are refused. |
 | `POST /learning/<project>/<id>/rollback` `{"version":V}` | Roll back. With no version, rolls back to the previous one. |
+
+### Command line
+
+`boggart learning` reads the same model and calls the same registry methods:
+
+```sh
+boggart learning                                   # every workflow: mode, active version, status, total
+boggart learning show <id> [--project P] [--json]  # the summary, cost table and examples
+boggart learning source <id> [--version V]         # source, step (S) and call (C) lines marked
+boggart learning compare <id> <a> <b>              # line diff with both versions' costs (JSON)
+boggart learning mode <id> auto|review|off
+boggart learning disable <id> <version> [reason]
+boggart learning rollback <id> [version]
+```
+
+The default project is `session`, the registry a session's learning switch
+writes to. `show` prints exactly the text that `?format=text` returns. A
+refusal from the registry exits 1 with the registry's code.
+
+Not built yet: navigating the source by syntax tree rather than by marked
+lines, the context provenance and delegated job state of each run, and mining
+controls separate from promotion controls. Mining today is the session-wide
+`/learn on|off` switch.
 
 Rollback and `mode=auto` widen what can run, so a scoped client is refused them,
 as it is for `/permissions`. Disable, `review` and `off` only narrow.
