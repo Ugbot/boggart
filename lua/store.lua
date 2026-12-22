@@ -675,6 +675,14 @@ function M.open(path_override)
     .. "ON memory(title, COALESCE(project,''))")
   -- after the rebuild above, which recreates memory with the columns it knew
   ensure_column(bog.db, "memory", "principal", "TEXT")
+  -- Recall scoring (lua/recall.lua, BTEAM-28): the tier sets how fast a
+  -- memory's recency decays, importance is the writer's weight, hits and
+  -- accessed are what recall promotes on. NULL tier is semantic: every memory
+  -- written before tiers was a durable fact saved on purpose.
+  ensure_column(bog.db, "memory", "tier", "TEXT")
+  ensure_column(bog.db, "memory", "importance", "REAL")
+  ensure_column(bog.db, "memory", "hits", "INTEGER")
+  ensure_column(bog.db, "memory", "accessed", "INTEGER")
   bog.db:run("INSERT OR REPLACE INTO meta(key,value) VALUES('schema_version',?)",
     { tostring(M.SCHEMA_VERSION) })
   require('evidence_retention').ensure(bog.db)
@@ -921,26 +929,65 @@ M.proj_or_global = proj_or_global
 -- what is meant.
 -- principal is the last writer's: a memory is a statement someone stands
 -- behind now, not a record of who first had the idea.
-function M.mem_put(title, body, project)
+-- opts.tier / opts.importance (lua/recall.lua) are kept as they are when an
+-- update leaves them out: rewording a memory does not reset what it weighs.
+-- '' and -1 stand in for "not given" (see the note on nil parameters above).
+function M.mem_put(title, body, project, opts)
+  opts = opts or {}
   local p = proj_or_global(project)
   local who = acting_principal()
+  local tier = type(opts.tier) == "string" and opts.tier or ""
+  local imp = tonumber(opts.importance) or -1
+  local set = "body=?, updated=?, principal=NULLIF(?,''), tier=COALESCE(NULLIF(?,''),tier), "
+    .. "importance=CASE WHEN ? < 0 THEN importance ELSE ? END"
   local upd
   if p then
-    upd = bog.db:run("UPDATE memory SET body=?, updated=?, principal=NULLIF(?,'') WHERE title=? AND project=?",
-      { body or "", now(), who, title, p })
+    upd = bog.db:run("UPDATE memory SET " .. set .. " WHERE title=? AND project=?",
+      { body or "", now(), who, tier, imp, imp, title, p })
   else
-    upd = bog.db:run("UPDATE memory SET body=?, updated=?, principal=NULLIF(?,'') WHERE title=? AND project IS NULL",
-      { body or "", now(), who, title })
+    upd = bog.db:run("UPDATE memory SET " .. set .. " WHERE title=? AND project IS NULL",
+      { body or "", now(), who, tier, imp, imp, title })
   end
   if (upd.changes or 0) > 0 then return upd end
+  local cols = "INSERT INTO memory(title,body,created,updated,project,principal,tier,importance,hits) "
+  local vals = "NULLIF(?,''),NULLIF(?,''),CASE WHEN ? < 0 THEN NULL ELSE ? END,0)"
   if p then
-    return bog.db:run(
-      "INSERT INTO memory(title,body,created,updated,project,principal) VALUES(?,?,?,?,?,NULLIF(?,''))",
-      { title, body or "", now(), now(), p, who })
+    return bog.db:run(cols .. "VALUES(?,?,?,?,?," .. vals,
+      { title, body or "", now(), now(), p, who, tier, imp, imp })
   end
-  return bog.db:run(
-    "INSERT INTO memory(title,body,created,updated,project,principal) VALUES(?,?,?,?,NULL,NULLIF(?,''))",
-    { title, body or "", now(), now(), who })
+  return bog.db:run(cols .. "VALUES(?,?,?,?,NULL," .. vals,
+    { title, body or "", now(), now(), who, tier, imp, imp })
+end
+
+-- The columns recall scores on, with every memory read.
+local MEM_COLS = "m.id AS id, m.title AS title, m.body AS body, m.project AS project, "
+  .. "m.tier AS tier, m.importance AS importance, m.hits AS hits, m.accessed AS accessed, "
+  .. "m.updated AS updated"
+M.MEM_COLS = MEM_COLS
+
+-- mem_touch(ids, at, promote) -- a recall used these memories: count the hit,
+-- stamp the time, and move a memory up a tier once its hits reach the
+-- threshold. promote = { [tier] = { hits = n, to = tier } } (lua/recall.lua).
+-- The hit count restarts in the new tier, so the next step up is earned there.
+function M.mem_touch(ids, at, promote)
+  for _, id in ipairs(ids or {}) do
+    bog.db:run("UPDATE memory SET hits=COALESCE(hits,0)+1, accessed=? WHERE id=?", { at, id })
+    for from, rule in pairs(promote or {}) do
+      local tier_sql = from == "semantic" and "COALESCE(tier,'semantic')=?" or "tier=?"
+      bog.db:run("UPDATE memory SET tier=?, hits=0 WHERE id=? AND " .. tier_sql .. " AND hits>=?",
+        { rule.to, id, from, rule.hits })
+    end
+  end
+end
+
+-- mem_sweep(tier, older_than, keep_importance) -> rows removed: forget the
+-- memories of a tier last written or used before `older_than`, unless their
+-- importance is at least keep_importance.
+function M.mem_sweep(tier, older_than, keep_importance)
+  local r = bog.db:run("DELETE FROM memory WHERE tier=? "
+    .. "AND MAX(COALESCE(updated,0), COALESCE(accessed,0)) < ? "
+    .. "AND COALESCE(importance,0.5) < ?", { tier, older_than, keep_importance })
+  return r.changes or 0
 end
 
 function M.mem_get(title, project)
@@ -982,11 +1029,11 @@ function M.mem_list(project)
   -- ranking rule expressed once, in SQL, rather than in every caller.
   if p then
     return bog.db:query(
-      "SELECT title,body,project FROM memory WHERE (project=? OR project IS NULL) "
-      .. "ORDER BY (project IS NULL), updated DESC", { p })
+      "SELECT " .. MEM_COLS .. " FROM memory m WHERE (m.project=? OR m.project IS NULL) "
+      .. "ORDER BY (m.project IS NULL), m.updated DESC", { p })
   end
   return bog.db:query(
-    "SELECT title,body,project FROM memory WHERE project IS NULL ORDER BY updated DESC")
+    "SELECT " .. MEM_COLS .. " FROM memory m WHERE m.project IS NULL ORDER BY m.updated DESC")
 end
 
 -- Turn free text into a safe FTS5 MATCH expression: quote each word token and
@@ -999,6 +1046,8 @@ local function fts_query(q)
   return table.concat(toks, " OR ")
 end
 
+-- Rows carry `rank` (FTS5 bm25: lower is a better match) when the query went
+-- through the index, so recall can weigh relevance against recency.
 function M.mem_search(query, project)
   local p = proj_or_global(project)
   if not query or query:match("^%s*$") then return M.mem_list(project) end
@@ -1007,28 +1056,28 @@ function M.mem_search(query, project)
     local like = "%" .. query .. "%"
     if p then
       return bog.db:query(
-        "SELECT title,body,project FROM memory WHERE (body LIKE ? OR title LIKE ?) "
-        .. "AND (project=? OR project IS NULL) ORDER BY (project IS NULL), updated DESC",
+        "SELECT " .. MEM_COLS .. " FROM memory m WHERE (m.body LIKE ? OR m.title LIKE ?) "
+        .. "AND (m.project=? OR m.project IS NULL) ORDER BY (m.project IS NULL), m.updated DESC",
         { like, like, p })
     end
     return bog.db:query(
-      "SELECT title,body,project FROM memory WHERE (body LIKE ? OR title LIKE ?) "
-      .. "AND project IS NULL ORDER BY updated DESC", { like, like })
+      "SELECT " .. MEM_COLS .. " FROM memory m WHERE (m.body LIKE ? OR m.title LIKE ?) "
+      .. "AND m.project IS NULL ORDER BY m.updated DESC", { like, like })
   end
   -- Rank own-project hits above global ones, and relevance within each. A
   -- global hit still surfaces (that is the point of global) but never outranks
   -- something this project actually knows.
   if p then
     return bog.db:query(
-      "SELECT m.title AS title, m.body AS body, m.project AS project FROM memory_fts f "
+      "SELECT " .. MEM_COLS .. ", f.rank AS rank FROM memory_fts f "
       .. "JOIN memory m ON m.id = f.rowid WHERE memory_fts MATCH ? "
-      .. "AND (m.project=? OR m.project IS NULL) ORDER BY (m.project IS NULL), rank",
+      .. "AND (m.project=? OR m.project IS NULL) ORDER BY (m.project IS NULL), f.rank",
       { fq, p })
   end
   return bog.db:query(
-    "SELECT m.title AS title, m.body AS body, m.project AS project FROM memory_fts f "
+    "SELECT " .. MEM_COLS .. ", f.rank AS rank FROM memory_fts f "
     .. "JOIN memory m ON m.id = f.rowid WHERE memory_fts MATCH ? AND m.project IS NULL "
-    .. "ORDER BY rank", { fq })
+    .. "ORDER BY f.rank", { fq })
 end
 
 -- ---- skill search (FTS5) ---------------------------------------------------

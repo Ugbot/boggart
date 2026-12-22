@@ -5,6 +5,40 @@ The existing `memory.list`, `index_text`, `remember`, `recall`, `forget`, and
 stored notes or private histories. The scoped index is a separate, explicit
 host-installed port over the same local database; local rows remain authoritative.
 
+## Recall scoring
+
+`recall` ranks what full-text search finds by a composite score
+(`lua/recall.lua`; tests: `tests/recall_scoring.lua`):
+
+    score = 0.5 * relevance + 0.3 * recency + 0.2 * importance
+
+- **relevance**: the FTS5 bm25 rank against the best match of the same recall
+  (0..1); every row scores 1 when there is no query.
+- **recency**: `0.5 ^ (age / half_life)`, age from the later of the last write
+  and the last recall that showed the memory.
+- **importance**: what `remember` was told (0..1, default 0.5).
+
+Each memory has a tier, which sets its half-life:
+
+| tier | half-life | for |
+|---|---|---|
+| working | 1 day | the task at hand |
+| episodic | 7 days | what happened |
+| semantic | 90 days | durable facts; the default, and every memory written before tiers |
+| procedural | 365 days | how things are done |
+
+A recall that shows a memory in full counts a hit (a skill's own probe passes
+`peek` and counts none). Three hits in working move a memory to episodic,
+three in episodic to semantic. Consolidation runs on each `remember`: working
+and episodic memories whose recency has fallen under 0.01 (about 6.6
+half-lives) are forgotten unless their importance is 0.8 or more. Semantic and
+procedural memories are never swept. The own-project-first rule still holds:
+scores order rows within the project and within global, never global above
+the project's own.
+
+Not built yet: scopes beyond project/global (crew, org), the vector arm
+(semantic search alongside FTS5), and shared memories as team artifacts.
+
 ## Host integration
 
 ```lua

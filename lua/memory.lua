@@ -42,20 +42,31 @@ end
 -- Writes land in the current project. Promotion to global is a separate,
 -- explicit act -- the opposite default would recreate exactly the bleed
 -- projects exist to stop.
-function M.remember(title, body) return bog.store.mem_put(title, body, here()) end
+-- opts.tier and opts.importance weigh it for recall (lua/recall.lua).
+function M.remember(title, body, opts)
+  local res = bog.store.mem_put(title, body, here(), opts)
+  -- Consolidation rides on writes: a store that is written to is a store in
+  -- use, and the sweep is two indexed deletes.
+  pcall(function() require("recall").sweep() end)
+  return res
+end
 
 -- Best matches whole, up to this many bytes; the rest by title, so a broad query
 -- costs a page and not the whole store.
 M.RECALL_BYTES = 12000
 
-function M.recall(query)
-  local rows = bog.store.mem_search(query, here())
+-- opts.peek: look without counting it as a use (a skill's own probe), so
+-- it neither promotes a memory nor keeps it fresh. opts.now: the clock (tests).
+function M.recall(query, opts)
+  opts = opts or {}
+  local R = require("recall")
+  local rows = R.rank(bog.store.mem_search(query, here()), opts.now)
   -- The memory.recall ladder site (opt-in) reranks the best matches by
   -- relevance; with it off or unsure the full-text order stands.
   local sites = bog.ladder_sites
   local reordered = sites and sites.recall_order and sites.recall_order(query, rows)
   if reordered then rows = reordered end
-  local parts, used, rest = {}, 0, {}
+  local parts, used, rest, shown = {}, 0, {}, {}
   for _, r in ipairs(rows) do
     local head = "# " .. r.title
     if r.project == nil and not (require("project").is_global()) then
@@ -64,10 +75,13 @@ function M.recall(query)
     local text = head .. "\n" .. (r.body or "")
     if #parts == 0 or used + #text <= M.RECALL_BYTES then
       parts[#parts + 1], used = text, used + #text
+      shown[#shown + 1] = r
     else
       rest[#rest + 1] = "- " .. r.title
     end
   end
+  -- Only what was shown in full was used; a title in the overflow list was not.
+  if not opts.peek then R.touch(shown, opts.now) end
   if #rest > 0 then
     parts[#parts + 1] = string.format("%d more matches, by title (recall a title for its text):\n%s",
       #rest, table.concat(rest, "\n"))
@@ -93,24 +107,37 @@ M.tools = {
       properties = {
         title = { type = "string", description = "Short unique title (the key)." },
         body = { type = "string", description = "The full note to store." },
+        tier = { type = "string", enum = { "working", "episodic", "semantic", "procedural" },
+          description = "How long it stays current: working (the task at hand, fades in days), "
+            .. "episodic (what happened), semantic (a durable fact, the default), "
+            .. "procedural (how things are done). Memories recalled often move up a tier." },
+        importance = { type = "number", description = "0..1, default 0.5. 0.8 or more is never "
+          .. "forgotten by consolidation." },
       },
       required = { "title", "body" },
     },
     run = function(a)
       if type(a.title) ~= "string" or a.title == "" then return "Tool error: remember requires a 'title'" end
-      M.remember(a.title, a.body or "")
+      if a.tier ~= nil and not require("recall").valid_tier(a.tier) then
+        return "Tool error: tier must be working, episodic, semantic or procedural"
+      end
+      local imp = a.importance ~= nil and tonumber(a.importance) or nil
+      if a.importance ~= nil and (not imp or imp < 0 or imp > 1) then
+        return "Tool error: importance must be a number from 0 to 1"
+      end
+      M.remember(a.title, a.body or "", { tier = a.tier, importance = imp })
       return "Remembered: " .. a.title
     end,
   },
   recall = {
-    description = "Search stored memories by full-text query (FTS5). With no query, returns all "
-      .. "of them, most-recent first.",
+    description = "Search stored memories by full-text query (FTS5), ranked by relevance, "
+      .. "recency and importance. With no query, returns all of them.",
     input_schema = {
       type = "object",
       properties = { query = { type = "string", description = "Optional full-text query." } },
     },
     run = function(a)
-      local text = M.recall(a.query)
+      local text = M.recall(a.query, { peek = a.peek == true })
       if text == "" then return "(no matching memories)" end
       return text
     end,
