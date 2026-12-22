@@ -20,6 +20,12 @@ end)
 local strict = require("strict")
 -- sys.view(path): a lazy view of a file of any size (src/lview.c, BOG-23)
 if package.loaded.fileview and sys then sys.view = package.loaded.fileview.open end
+-- sys.work(kind, ...): file reads, writes and hashes on libuv's threadpool,
+-- awaited by an actor without stopping the loop (lua/work.lua, src/lwork.c).
+if sys then
+  local work = require("work")
+  sys.work = work.run
+end
 
 -- ---- app context ----------------------------------------------------------
 -- Declared as a real global (strict-friendly) so every module can reach it.

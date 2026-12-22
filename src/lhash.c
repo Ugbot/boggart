@@ -69,6 +69,65 @@ static void sha256_portable(const unsigned char *s, size_t n, unsigned char out[
   }
 }
 
+/* Streaming SHA-256 for callers that hash a file without holding it whole
+ * (sys.work "sha256_file", src/lwork.c). No Lua: it runs on the threadpool. */
+#include "lhash.h"
+
+void bog_sha256_init(bog_sha256 *c) {
+#if defined(__APPLE__)
+  CC_SHA256_Init(&c->cc);
+#else
+  static const uint32_t iv[8] = { 0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19 };
+  memcpy(c->h, iv, sizeof iv);
+  c->blen = 0; c->total = 0;
+#endif
+}
+
+void bog_sha256_update(bog_sha256 *c, const void *data, size_t n) {
+  const unsigned char *p = (const unsigned char *)data;
+#if defined(__APPLE__)
+  while (n > 0) {
+    CC_LONG take = (CC_LONG)(n > 0x40000000u ? 0x40000000u : n);
+    CC_SHA256_Update(&c->cc, p, take);
+    p += take; n -= take;
+  }
+#else
+  c->total += n;
+  if (c->blen) {
+    size_t take = 64 - c->blen < n ? 64 - c->blen : n;
+    memcpy(c->buf + c->blen, p, take);
+    c->blen += take; p += take; n -= take;
+    if (c->blen < 64) return;
+    block(c->h, c->buf);
+    c->blen = 0;
+  }
+  while (n >= 64) { block(c->h, p); p += 64; n -= 64; }
+  memcpy(c->buf, p, n);
+  c->blen = n;
+#endif
+}
+
+void bog_sha256_final(bog_sha256 *c, unsigned char out[32]) {
+#if defined(__APPLE__)
+  CC_SHA256_Final(out, &c->cc);
+#else
+  unsigned char tail[128];
+  size_t rem = c->blen;
+  memcpy(tail, c->buf, rem);
+  tail[rem] = 0x80;
+  size_t tl = (rem < 56) ? 64 : 128;
+  memset(tail + rem + 1, 0, tl - rem - 1);
+  uint64_t bits = c->total * 8;
+  for (int i = 0; i < 8; i++) tail[tl - 1 - i] = (unsigned char)(bits >> (8 * i));
+  block(c->h, tail);
+  if (tl == 128) block(c->h, tail + 64);
+  for (int i = 0; i < 8; i++) {
+    out[4*i] = (unsigned char)(c->h[i] >> 24); out[4*i+1] = (unsigned char)(c->h[i] >> 16);
+    out[4*i+2] = (unsigned char)(c->h[i] >> 8); out[4*i+3] = (unsigned char)c->h[i];
+  }
+#endif
+}
+
 static void push_hex(lua_State *L, const unsigned char d[32]) {
   static const char *hx = "0123456789abcdef";
   char out[64];

@@ -644,6 +644,7 @@ add_library(boggart_core OBJECT
   src/ljson.c
   src/lhash.c
   src/lview.c
+  src/lwork.c
   src/lterminal.c src/lterminal_input.c
   src/lchannel.c src/bchannel.c
   src/lhttp.c
@@ -922,6 +923,7 @@ if(BOGGART_BUILD_APP AND SDL3_FOUND)
     src/ljson.c
     src/lhash.c
     src/lview.c
+    src/lwork.c
     src/lterminal.c src/lterminal_input.c
     src/lchannel.c src/bchannel.c
     ${STUDIO_ASSETS_C}
@@ -1716,6 +1718,8 @@ list(APPEND BOGGART_LUA_SUITES store_save)
 list(APPEND BOGGART_LUA_SUITES ldb_stmt_cache)
 list(APPEND BOGGART_LUA_SUITES hash_c)
 list(APPEND BOGGART_LUA_SUITES fileview)
+# BSWARM-49/72: sys.work -- file reads, writes and hashes on the threadpool
+list(APPEND BOGGART_LUA_SUITES sys_work)
 list(APPEND BOGGART_LUA_SUITES termbench)
 list(APPEND BOGGART_LUA_SUITES terminal)
 list(APPEND BOGGART_LUA_SUITES terminal_input_route)

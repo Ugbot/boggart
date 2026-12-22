@@ -166,7 +166,26 @@ function M.palette(on)
 end
 
 -- File helpers ----------------------------------------------------------------
+-- On a scheduler actor a large file is read or written on libuv's threadpool
+-- (sys.work, lua/work.lua) and the actor yields meanwhile, so a big read does
+-- not stop every other agent and the UI (docs/async.md step 6). Below
+-- ASYNC_MIN_BYTES the inline call is cheaper than the pool round trip, and
+-- staying inline keeps the many small config reads free of yields -- other
+-- actors running in the middle of them. The results and error messages are
+-- the same either way.
+M.ASYNC_MIN_BYTES = 64 * 1024
+
+local function offloop()
+  local w = package.loaded.work
+  return w and w.offloop_ok() and w or nil
+end
+
 function M.read_file(path)
+  local w = offloop()
+  if w then
+    local kind, _, size = sys.stat(path)
+    if kind == "file" and (size or 0) >= M.ASYNC_MIN_BYTES then return w.run("read_file", path) end
+  end
   local f, err = io.open(path, "rb")
   if not f then return nil, err end
   local data = f:read("*a")
@@ -175,6 +194,10 @@ function M.read_file(path)
 end
 
 function M.write_file(path, content)
+  if type(content) == "string" and #content >= M.ASYNC_MIN_BYTES then
+    local w = offloop()
+    if w then return w.run("write_file", path, content) end
+  end
   local f, err = io.open(path, "wb")
   if not f then return nil, err end
   f:write(content)

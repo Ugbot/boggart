@@ -68,8 +68,8 @@ freeze), or the loop driven by a bounded paint quantum (the throughput throttle)
   the `opts.async` branch; the cTUI's `sched.frame` bounded-poll hand-crank.
 - **New:** per-loop `CURLM` on uv; the scheduler's resume-first + unbounded
   `uv.run("once")` drive (`resume_ready`/`classify`); stdin on the loop
-  (`tc.attach` → `uv_poll` on fd 0) with a heartbeat `uv_timer`; async file IO via
-  the threadpool (still to do).
+  (`tc.attach` → `uv_poll` on fd 0) with a heartbeat `uv_timer`; blocking work
+  (large file IO, hashing) on the threadpool via `sys.work`.
 
 ## Sequence (each step ships and is checkable)
 
@@ -101,4 +101,14 @@ freeze), or the loop driven by a bounded paint quantum (the throughput throttle)
    scheduler coroutine on the unified loop. The offline turn-loop tests
    (`integration`, `events`) now stub `http.begin` and drive turns under the
    scheduler, matching production. (`http.request` C binding kept but unused.)
-6. **Blocking file IO → threadpool** (`util.read_file` → async `uv.fs`).
+6. ✅ **Blocking work → threadpool** (`src/lwork.c`, `lua/work.lua`). A C job
+   runs on libuv's pool and the actor yields `"io"` until it is done:
+   `sys.work(kind, ...)` for `read_file`, `write_file`, `sha256_file` and
+   `json_decode_file` (read on the pool, decoded on the loop thread, the only
+   place Lua tables can be made). `util.read_file`/`write_file` take that path
+   for files of `util.ASYNC_MIN_BYTES` (64 KiB) or more; smaller ones stay
+   inline, cheaper than the round trip and free of yields. Only a scheduler
+   actor's own coroutine yields; the top level, a loop callback and a
+   coroutine an actor made for itself run the work inline. Code that must not
+   let other actors run between two steps wraps them in `work.atomic`.
+   Test: `sys_work`.
