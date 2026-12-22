@@ -1622,6 +1622,9 @@ list(APPEND BOGGART_LUA_SUITES perm_holes)
 # BSWARM-25/59/61/62: tool-name globs in policies, config.* writes ask, wider
 # credential list, FIFOs refused and an ask's diff read from the thread's cwd
 list(APPEND BOGGART_LUA_SUITES perm_hardening)
+# perm_providers: approval providers for hookless turns, perm.gate/ungate,
+# and prompt frame contributors (BBONE-66, BBONE-184)
+list(APPEND BOGGART_LUA_SUITES perm_providers)
 # BBENCH-28: multi_edit and apply_patch are all or nothing, judged as edits
 # path by path, and ask once with every hunk
 list(APPEND BOGGART_LUA_SUITES multi_edit)

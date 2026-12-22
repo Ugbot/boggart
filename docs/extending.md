@@ -276,6 +276,17 @@ Generic places an extension can attach without patching core files:
   `placement` property is in spawn's schema only while a placer is
   registered, so without one the schema (and the prompt cache) is unchanged.
   `swarm.remove_placer(name)` undoes it.
+- **Gated tools**: `perm.gate(tool[, {when = function(input, st)}])` makes a
+  tool ask before it runs under smart mode (with `when`, only for the inputs
+  it returns true for); `perm.ungate(tool)` puts back exactly what was there
+  before, so a tool core already gates stays gated. Do not write
+  `perm.GATED` directly.
+- **Prompt frame**: `prompt.add_frame_contributor(name, fn[, {order}])` adds
+  text to the per-turn project frame. `fn(ctx)` gets `{project, frame}` and
+  returns text or nil. Contributors run by `order` (default 0, lower first),
+  then registration order; one that raises is skipped with one stderr line
+  and the frame builds without it. `prompt.remove_frame_contributor(name)`
+  undoes it. Do not replace `prompt.project_frame`.
 
 ## Test suites: core lists and extra directories
 

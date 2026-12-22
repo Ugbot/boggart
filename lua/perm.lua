@@ -94,6 +94,44 @@ local function smart_policy(name, input, st, effect)
 end
 M.smart_policy = smart_policy
 
+-- gate(name[, opts]) / ungate(name): the public way for an extension to make
+-- its own tool ask before it runs, in place of writing M.GATED itself. A
+-- direct write cannot be undone safely: the extension does not know whether
+-- core (or another extension) had gated the tool already, so removing the
+-- entry later could open a tool core meant to keep closed. gate remembers
+-- what was there and ungate puts exactly that back.
+--   opts.when = function(input, st) -> true to ask: ask only for some inputs
+--   (an M.GATED_IF entry); without it the tool always asks under smart mode.
+-- A second gate of the same name replaces the first but keeps the original
+-- prior, so one ungate restores the state from before any gate.
+local gate_prior = {}
+function M.gate(name, opts)
+  if type(name) ~= "string" or name == "" then error("perm.gate: tool name required", 2) end
+  opts = opts or {}
+  if opts.when ~= nil and type(opts.when) ~= "function" then
+    error("perm.gate: opts.when must be a function", 2)
+  end
+  if not gate_prior[name] then
+    gate_prior[name] = { gated = M.GATED[name], gated_if = M.GATED_IF[name] }
+  end
+  if opts.when then
+    M.GATED[name], M.GATED_IF[name] = nil, opts.when
+  else
+    M.GATED[name], M.GATED_IF[name] = true, nil
+  end
+  return true
+end
+function M.ungate(name)
+  local prior = gate_prior[name]
+  if not prior then return false end
+  M.GATED[name], M.GATED_IF[name] = prior.gated, prior.gated_if
+  gate_prior[name] = nil
+  return true
+end
+function M.gated(name)
+  return M.GATED[name] == true or M.GATED_IF[name] ~= nil
+end
+
 M.MODES = {
   { id = "auto",   label = "Autonomous",      help = "tools run without asking" },
   { id = "edits",  label = "Accept edits",    help = "edits in the workspace run; ask before commands" },

@@ -253,11 +253,52 @@ end
 -- a NAMED project: `global` is loose chat, today's behaviour, no framing needed.
 -- Not cached (no cache_control) so a mid-session /project switch takes effect the
 -- next turn rather than waiting out the head's TTL.
-function M.project_frame()
+--
+-- Extensions add to the frame with add_frame_contributor rather than
+-- replacing this function: two wrappers stack in load order and the second
+-- cannot tell what the first did, and an error in either takes the whole
+-- frame (and so the turn's system prompt) down with it.
+local contributors, contributor_seq = {}, 0
+local contributor_failed = {}
+
+-- add_frame_contributor(name, fn[, opts]): fn(ctx) -> text or nil, called each
+-- turn with ctx = {project = name or nil (global), frame = core's text or nil}.
+-- Contributors run in opts.order (default 0, lower first), then registration
+-- order. Re-adding a name replaces it in place. A contributor that raises is
+-- skipped for that turn, with one stderr line per distinct error, and the
+-- frame is built without it.
+function M.add_frame_contributor(name, fn, opts)
+  if type(name) ~= "string" or name == "" then error("prompt.add_frame_contributor: name required", 2) end
+  if type(fn) ~= "function" then error("prompt.add_frame_contributor: fn must be a function", 2) end
+  local order = tonumber(opts and opts.order) or 0
+  for _, c in ipairs(contributors) do
+    if c.name == name then c.fn, c.order = fn, order; return name end
+  end
+  contributor_seq = contributor_seq + 1
+  contributors[#contributors + 1] = { name = name, fn = fn, order = order, seq = contributor_seq }
+  table.sort(contributors, function(a, b)
+    if a.order ~= b.order then return a.order < b.order end
+    return a.seq < b.seq
+  end)
+  return name
+end
+function M.remove_frame_contributor(name)
+  for i, c in ipairs(contributors) do
+    if c.name == name then table.remove(contributors, i); contributor_failed[name] = nil; return true end
+  end
+  return false
+end
+function M.frame_contributors()
+  local out = {}
+  for i, c in ipairs(contributors) do out[i] = c.name end
+  return out
+end
+
+local function core_frame()
   local ok, proj = pcall(require, "project")
   if not ok or not proj then return nil end
   local name = proj.current()
-  if proj.is_global(name) then return nil end
+  if proj.is_global(name) then return nil, nil end
   local p = proj.get(name) or {}
   local title = (type(p.label) == "string" and p.label ~= "" and p.label) or name
   local lines = { "# Current project: " .. title .. " (`" .. name .. "`)" }
@@ -269,7 +310,31 @@ function M.project_frame()
     .. "to it, and bash and relative paths anchor to its root, so your files, "
     .. "decisions, and saved memory belong to it. Stay within it unless the user "
     .. "names another project or an absolute path outside it."
-  return table.concat(lines, "\n")
+  return table.concat(lines, "\n"), name
+end
+
+function M.project_frame()
+  local frame, name = core_frame()
+  if #contributors == 0 then return frame end
+  local parts = { frame }
+  local ctx = { project = name, frame = frame }
+  -- iterate a copy: a contributor may add or remove one while it runs
+  local list = {}
+  for i, c in ipairs(contributors) do list[i] = c end
+  for _, c in ipairs(list) do
+    local ok, text = pcall(c.fn, ctx)
+    if not ok then
+      local msg = tostring(text)
+      if contributor_failed[c.name] ~= msg then
+        contributor_failed[c.name] = msg
+        io.stderr:write("boggart: prompt frame contributor '", c.name, "' failed, skipped: ", msg, "\n")
+      end
+    elseif type(text) == "string" and text:match("%S") then
+      parts[#parts + 1] = text
+    end
+  end
+  if #parts == 0 then return nil end
+  return table.concat(parts, "\n\n")
 end
 
 -- The default agent's prompt. Same builder as a swarm actor's: the lone agent is
