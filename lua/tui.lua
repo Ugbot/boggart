@@ -26,6 +26,7 @@ local Input = require("tui.input")
 local help = require("tui.help")
 local gate = require("tui.gate")
 local pasteattach = require("tui.pasteattach")
+local Cards = require("tui.cards")
 local take = require("take")
 local mention = require("mention")
 local perm = require("perm")
@@ -158,14 +159,6 @@ local function entry_lines(e, width)
   return lines
 end
 
-local function transcript_lines(entries, width)
-  local out = {}
-  for i, e in ipairs(entries) do
-    if i > 1 then out[#out + 1] = {} end
-    for _, ln in ipairs(entry_lines(e, width)) do out[#out + 1] = ln end
-  end
-  return out
-end
 
 -- ---- the live agent roster -------------------------------------------------
 -- Every scheduler actor, joined with its thread record (for a human label) and
@@ -265,6 +258,10 @@ local function status_runs(st)
       bg = bg, attr = { bold = true } }
   end
   if st.help then runs[#runs + 1] = { text = "\u{00B7} ? ", fg = C.amber, bg = bg } end
+  -- first, not after the model and integrations: a narrow row would cut it
+  -- off, and it says what the keys do right now
+  local chip = Cards.status(st)
+  if chip then table.insert(runs, 1, { text = " " .. chip .. " ", fg = C.amber, bg = bg, attr = { bold = true } }) end
   if st.eof_arm then runs[#runs + 1] = { text = "\u{00B7} Ctrl-D again to quit ", fg = C.amber, bg = bg } end
   if st.voice and st.voice.active then
     runs[#runs + 1] = { text = "\u{00B7} \u{1F3A4} listening\u{2026} (Ctrl-V) ", fg = C.tool, bg = bg }
@@ -327,7 +324,8 @@ draw_impl = function(st)
   local tw = pw > 0 and (w - pw - 1) or w
 
   -- transcript, left column, pinned to newest unless scrolled up
-  local lines = transcript_lines(st.entries, tw)
+  -- cards (BMUX-324): per-card collapse, the selection and search highlights
+  local lines, starts = Cards.lines(st, st.entries, tw, entry_lines)
   -- A pending `choose` menu renders at the foot of the transcript (where the eye
   -- is), so a parked turn asks its question in view. Answered in the key loop.
   if bog.choice then
@@ -348,6 +346,8 @@ draw_impl = function(st)
     end
   end
   st.total = #lines
+  local follow = Cards.scroll(st, starts, #lines, body)
+  if follow then st.scroll = follow end
   local top = math.max(0, #lines - body - st.scroll)
   for i = 0, body - 1 do
     local ln = lines[top + i + 1]
@@ -446,14 +446,10 @@ local function jump_user(st, dir)
   st.user_i = cur
   -- Pin that entry near the bottom of the body: count lines from the start
   -- through it, then scroll so it sits in view.
+  -- counted as drawn: collapsed cards are one line (BMUX-324)
   local tw = select(1, tc.size())
-  local lines, target = 0, 0
-  for i, e in ipairs(st.entries) do
-    if i > 1 then lines = lines + 1 end
-    local n = #entry_lines(e, tw)
-    if i == idxs[cur] then target = lines end
-    lines = lines + n
-  end
+  local all, starts = Cards.lines(st, st.entries, tw, entry_lines)
+  local lines, target = #all, starts[idxs[cur]] - 1
   local _, h = tc.size()
   local body = math.max(1, h - 6)
   st.scroll = math.max(0, lines - body - target)
@@ -738,6 +734,15 @@ local function slash(st, line)
   -- and prints the resume one-liner (see M.run's teardown), so these are just the
   -- named door for it.
   if cmd == "exit" or cmd == "quit" or cmd == "wq" or cmd == "sq" then return "quit" end
+  -- /find TEXT: search the transcript's cards (BMUX-324); n/N step, Esc ends
+  if cmd == "find" then
+    local q = line:match("^/%S+%s+(.-)%s*$")
+    if not q or q == "" then
+      st.entries[#st.entries + 1] = { role = "system", text = "usage: /find TEXT (or Ctrl-T then /)" }
+    else Cards.open(st, st.entries, q) end
+    st.dirty = true
+    return
+  end
   -- /mouse toggles mouse tracking. Off (default) leaves click-drag to the
   -- terminal so you can select/copy text; on gives wheel scrolling instead.
   if cmd == "mouse" then
@@ -852,6 +857,8 @@ local function run_turn(st, text, shown)
       if not st.cur then
         st.cur = { role = "assistant", text = "" }
         st.entries[#st.entries + 1] = st.cur
+        -- the answer has started: that reasoning is finished, and collapses
+        st.think = nil
       end
       st.cur.text = st.cur.text .. chunk
       st.dirty = true
@@ -886,6 +893,7 @@ local function run_turn(st, text, shown)
       elseif ev.type == "key" then
       if gate.key(st, ev) then st.dirty = true
       elseif st.help then st.help = false; st.dirty = true
+      elseif Cards.key(st, st.entries, ev) then st.dirty = true
       elseif handle_choice_input(st, ev) then
         -- parked choose (mid-turn tool or after-turn capture) owns the keyboard
       elseif ptt_key(st, ev) then st.dirty = true
@@ -961,6 +969,7 @@ local function run_turn(st, text, shown)
     st.entries[#st.entries + 1] = { role = "error", text = tostring(turn_err) }
   end
   st.paused = false
+  st.think = nil -- no thinking card is live between turns (BMUX-324)
   -- On cancel, make only the IN-FLIGHT tool safe (finalize_pending: a tool that
   -- was mid-execution becomes interrupted so it is never blindly re-run). Tools
   -- that never started are left unanswered ON PURPOSE, so the turn stays
@@ -1058,6 +1067,7 @@ function M.run()
   end
   bog.clear_ui = function()
     st.entries = { { role = "art", text = require("logo").art } }
+    st.cards = nil
     st.activity = {}
     st.pending = nil
     st.dirty = true
@@ -1138,6 +1148,7 @@ function M.run()
           if gate.key(st, ev) then draw(st)
           elseif st.help then
             st.help = false; draw(st)
+          elseif Cards.key(st, st.entries, ev) then draw(st)
           elseif ev.key == "pageup" then
             st.scroll = math.min(st.total, st.scroll + page(st)); draw(st)
           elseif ev.key == "pagedown" then

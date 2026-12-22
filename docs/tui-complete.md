@@ -35,11 +35,15 @@ is the floor, and how Codex / Goose compare on the same surfaces, lives in
       the TUI and the studio. Composer history is the same file. `{` `}` jumps
       user prompts. Ctrl-O expands the TUI tool strip.
 
-## Next
-
-- [ ] **Transcript polish** — thinking-block collapse in the TUI (studio has
-      it), in-transcript search, Ctrl-O expand of a single tool card (TUI
-      currently toggles the activity strip height).
+- [x] **Transcript polish** (BMUX-324, `lua/tui/cards.lua`) — every entry is
+      a card. A thinking block collapses to one line once the answer starts
+      (the live one streams in full). Command output, notes and errors over 12
+      lines fold to their first 6. Ctrl-T selects cards: Up/Down or j/k move,
+      Enter / Space / Ctrl-O expand or collapse the selected card only, g/G
+      first/last, Escape leaves. `/` there (or `/find TEXT` from the composer)
+      searches the transcript: matches are highlighted, `n` steps older, `N`
+      newer, and a match in a folded card opens it. Tool calls stay in the
+      activity strip by design, so Ctrl-O outside card mode still sizes it.
 
 ## Notes
 

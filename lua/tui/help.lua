@@ -21,6 +21,8 @@ M.KEYS = {
   { "?",            "this overlay" },
   { "{  }",         "previous / next user prompt" },
   { "Ctrl-O",       "expand / collapse tool strip" },
+  { "Ctrl-T",       "select cards: Enter expands one, / finds" },
+  { "/find TEXT",   "search the transcript (n older, N newer)" },
   { "Ctrl-V",       "voice dictation on / off" },
   { "/voice",       "dictation (start/stop/status/download)" },
   { "/voice ptt",   "push-to-talk: hold space to speak" },

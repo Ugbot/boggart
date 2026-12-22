@@ -6,6 +6,7 @@
 # argv[3], optional, names a JSON file holding a script: a list of replies,
 # used one per POST in order. Each entry is one of
 #   {"text": "..."}                                   a text reply, end_turn
+#   {"text": "...", "thinking": "..."}                the same after a thinking block
 #   {"tool_use": {"id": "...", "name": "...", "input": {...}}}
 #                                                     a tool call, stop tool_use
 #   {"hang": true}                                    never answer (the client
@@ -56,16 +57,30 @@ STOP = threading.Event()
 def sse(event, data):
     return ("event: %s\ndata: %s\n\n" % (event, json.dumps(data))).encode()
 
-def text_reply(text):
+def text_reply(text, thinking=None):
+    # with thinking: a thinking block first (index 0), as extended thinking streams
+    think = []
+    if thinking is not None:
+        think = [
+            sse("content_block_start", {"type": "content_block_start", "index": 0,
+                                        "content_block": {"type": "thinking", "thinking": ""}}),
+            sse("content_block_delta", {"type": "content_block_delta", "index": 0,
+                                        "delta": {"type": "thinking_delta", "thinking": thinking}}),
+            sse("content_block_delta", {"type": "content_block_delta", "index": 0,
+                                        "delta": {"type": "signature_delta", "signature": "sig"}}),
+            sse("content_block_stop", {"type": "content_block_stop", "index": 0}),
+        ]
+    at = 1 if think else 0
     return b"".join([
         sse("message_start", {"type": "message_start", "message": {
             "id": "msg_test", "type": "message", "role": "assistant", "content": [],
             "usage": {"input_tokens": 100, "output_tokens": 0}}}),
-        sse("content_block_start", {"type": "content_block_start", "index": 0,
+    ] + think + [
+        sse("content_block_start", {"type": "content_block_start", "index": at,
                                     "content_block": {"type": "text", "text": ""}}),
-        sse("content_block_delta", {"type": "content_block_delta", "index": 0,
+        sse("content_block_delta", {"type": "content_block_delta", "index": at,
                                     "delta": {"type": "text_delta", "text": text}}),
-        sse("content_block_stop", {"type": "content_block_stop", "index": 0}),
+        sse("content_block_stop", {"type": "content_block_stop", "index": at}),
         sse("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn"},
                               "usage": {"output_tokens": 1}}),
         sse("message_stop", {"type": "message_stop"}),
@@ -219,7 +234,7 @@ class H(http.server.BaseHTTPRequestHandler):
         elif step and "tool_use" in step:
             reply = tool_reply(step["tool_use"])
         elif step and "text" in step:
-            reply = text_reply(step["text"])
+            reply = text_reply(step["text"], step.get("thinking"))
         else:
             reply = REPLY
         self.send_response(200)
