@@ -10,10 +10,13 @@ function M.enter()
   local ok, SwarmView = pcall(require, "core.swarmview")
   if not ok then return end
   local view = SwarmView.ensure()
-  local node = core.root_view:get_primary_node()
-  local found = false
-  for _, v in ipairs(node.views) do if v == view then found = true; break end end
-  if not found then node:add_view(view) end
+  -- The view may sit in any pane of a restored split, not only the first;
+  -- adding it to the first as well would put one view in two panes.
+  local node = core.root_view.root_node:get_node_for_view(view)
+  if not node then
+    node = core.root_view:get_primary_node()
+    node:add_view(view)
+  end
   node:set_active_view(view)
   core.set_active_view(view)
 end

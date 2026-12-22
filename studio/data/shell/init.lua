@@ -19,7 +19,7 @@ shell.current = nil -- set by the first shell.switch(); nil means "nothing enter
 
 local function primary() return core.root_view:get_primary_node() end
 
-shell._stash = {} -- workspace name -> { views, active, tree? }
+shell._stash = {} -- workspace name -> { views, active, tree? (BMUX), shape? (split) }
 
 -- Every NON-LOCKED leaf under the tree, in a/b traversal order. Locked leaves
 -- (the menu bar, the file tree) are docks -- excluded here so the walk sees only
@@ -35,7 +35,7 @@ local function each_content_leaf(node, t)
   return t
 end
 
--- Merge the primary sub-tree back down to a SINGLE content leaf after the user
+-- Merge the content sub-tree back down to a SINGLE content leaf after the user
 -- has split it (Ctrl-w s / v). We reuse the exact tree-merge close_active_view
 -- performs: consume the split node's OTHER child into the split node, which
 -- drops one content leaf per pass. `get_locked_size()` is truthy only for a
@@ -65,23 +65,22 @@ local function collapse_content_leaves(root)
 end
 
 -- Switch workspace WITH content isolation: each workspace keeps its own set of
--- views in the primary leaf, so EDIT is a clean editor and AGENT is a clean
+-- views in the content area, so EDIT is a clean editor and AGENT is a clean
 -- conversation -- not everything piled into one tab strip. The file tree and
 -- other docks are toggled by each workspace's enter()/leave().
 --
--- STRATEGY: legacy workspaces flatten splits into tabs. BMUX opts into preserving
--- its live content subtree (including zoom). If the user has split the
--- primary (Ctrl-w s / v) there are MULTIPLE content leaves; we collect every
--- view from all of them into the stash, then collapse back to one leaf. This
--- loses split *geometry* across a switch but never loses a view's content (the
--- old code stashed only the first leaf and stranded the rest -- a data-loss bug,
--- plus the orphaned sibling rendered stale content into the next workspace). To
--- upgrade to option A (preserve geometry), stash/rebuild the content sub-tree's
--- shape here instead of flattening -- see collapse_content_leaves above.
+-- Split geometry survives the round trip. BMUX keeps its live Node subtree
+-- (dividers, zoom, and the per-node state its terminals hang off). Every other
+-- workspace records the content subtree's SHAPE with its live views as tabs
+-- (shell/layout.lua, the same serializer per-project persistence uses) and is
+-- rebuilt from it on return. Either way the window is then collapsed to one
+-- content leaf, so the leaving workspace's panes cannot render stale content
+-- into the next one.
 function shell.switch(name)
   local ok, ws = pcall(require, "shell.workspaces." .. name)
   if not ok or type(ws) ~= "table" then return end
   local EmptyView = require("core.rootview").EmptyView
+  local layout = require "shell.layout"
   local node = primary()
   if not node then return end
 
@@ -97,10 +96,17 @@ function shell.switch(name)
   -- stash the current workspace's views, run its leave (hide its docks)
   if shell.current then
     local root = core.root_view.root_node
+    local preserve = shell.current_ws and shell.current_ws.preserve_layout
+    -- Zoom is a way of looking at the layout, not part of it: a recorded shape
+    -- is the full layout, so unzoom first (BMUX keeps its zoom in its tree).
+    if not preserve then
+      node:get_content_root(root):unzoom()
+      node = primary()
+    end
     local leaves = each_content_leaf(root, {})
-    -- Flatten every content leaf's views (in tree order, deduped, splash
-    -- placeholders dropped) so a split workspace stashes ALL its content, not
-    -- just the first leaf's.
+    -- Every content leaf's views (in tree order, deduped, splash placeholders
+    -- dropped): the flat list the focus fallback below and the persistence
+    -- code read.
     local views, seen = {}, {}
     for _, leaf in ipairs(leaves) do
       for _, v in ipairs(leaf.views) do
@@ -119,9 +125,9 @@ function shell.switch(name)
     if not active or not seen[active] then active = views[#views] end
     shell._stash[shell.current] = { views = views, active = active }
 
-    -- BMUX keeps its live Node subtree, including dividers and zoom state.
-    -- Detach it before collapsing so the live tree cannot mutate the stash.
-    if shell.current_ws and shell.current_ws.preserve_layout then
+    if preserve then
+      -- BMUX keeps its live Node subtree, including dividers and zoom state.
+      -- Detach it before collapsing so the live tree cannot mutate the stash.
       local content = node:get_content_root(root)
       local Node = getmetatable(content)
       local saved = Node._blank('leaf')
@@ -131,16 +137,14 @@ function shell.switch(name)
       content:consume(Base());setmetatable(content,Base)
       node = primary()
       leaves = each_content_leaf(root, {})
+    elseif #leaves > 1 then
+      shell._stash[shell.current].shape = layout.capture(node:get_content_root(root))
     end
 
     -- Collapse the extra split panes back to one leaf so the sibling can't
-    -- render stale content into the next workspace. Note once, since flattening
-    -- silently discards the user's split layout.
+    -- render stale content into the next workspace. Nothing is lost: the
+    -- views and the shape are in the stash.
     if #leaves > 1 then
-      if not shell._warned_flatten then
-        shell._warned_flatten = true
-        core.log("shell: split panes flattened into tabs on workspace switch (geometry not yet preserved)")
-      end
       collapse_content_leaves(root)
       node = primary() -- the tree changed under us; re-fetch the surviving leaf
       if not node then return end
@@ -152,11 +156,23 @@ function shell.switch(name)
   -- reset the leaf to the target's stashed views (or the splash placeholder)
   node.views = {}
   local st = shell._stash[name]
+  local rebuilt = st and (st.tree or st.shape)
   if st and st.tree then
     node:consume(st.tree)
     setmetatable(node,getmetatable(st.tree))
     if st.active and node:get_node_for_view(st.active) then
       core.set_active_view(st.active)
+    end
+    node = primary()
+  elseif st and st.shape then
+    layout.build(node, st.shape)
+    local root = core.root_view.root_node
+    local owner = st.active and root:get_node_for_view(st.active)
+    if owner then
+      owner:set_active_view(st.active)
+    else
+      node = primary()
+      if node and node.active_view then core.set_active_view(node.active_view) end
     end
     node = primary()
   elseif st and #st.views > 0 then
@@ -166,7 +182,7 @@ function shell.switch(name)
     node.views = { EmptyView() }
     node.active_view = node.views[1]
   end
-  if not (st and st.tree) and node.active_view then core.set_active_view(node.active_view) end
+  if not rebuilt and node.active_view then core.set_active_view(node.active_view) end
 
   shell.current, shell.current_ws = name, ws
   if ws.enter then pcall(ws.enter) end

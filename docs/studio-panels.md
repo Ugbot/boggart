@@ -108,14 +108,17 @@ The model is sound. The work is filling gaps, not replacing it.
   dock is never split into and never navigated onto (`root:switch-to-*` checks
   `get_locked_size()`). Nothing here changes that contract.
 
-### The workspace-switch geometry gap
+### Workspace switches keep split geometry
 
-`shell.switch` flattens all content leaves into one tab strip on an AGENT /
-EDIT / FLEET switch and logs "geometry not yet preserved"
-(`collapse_content_leaves`). For per-pane-group layouts to survive a workspace
-switch, stash the content subtree's **shape**, not just its views. This is
-"option A" the code comments already describe, and it shares its serializer with
-persistence (section 5). Do it once, use it twice.
+`shell.switch` used to flatten all content leaves into one tab strip on an
+AGENT / EDIT / FLEET switch. It now records the content subtree's **shape**
+(split kinds, ratios, each pane's tabs and active tab) with the live views as
+tabs, using `shell/layout.lua`, and rebuilds it through `Node:split` when you
+come back. The focused pane is focused again. A zoomed layout is unzoomed
+first, so the full split comes back. BMUX keeps its own live Node subtree
+(zoom included), as before. Persistence (section 5) maps the same shape to
+plain data rather than adding a second serializer. `tests/studio_layout.lua`
+covers it.
 
 ## 3. Embedded terminal
 
