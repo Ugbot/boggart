@@ -1,5 +1,5 @@
 -- browser.lua -- the headless browser over CDP and the agent's `browser` tool
--- (BMUX-7, first slice of BMUX-50).
+-- (BMUX-7, BMUX-50) and its route through a remote host over ssh -D (BMUX-52).
 --
 -- Three layers: the snapshot renderer on a canned accessibility tree (no
 -- browser), the pipe protocol against a stand-in browser (a boggart child that
@@ -60,6 +60,10 @@ ok(T.registry.browser ~= nil, "the browser tool is registered")
 ok((T.declared_effect("browser")) == "exec", "browser is an exec tool (smart mode asks)")
 has(B.run{ action = "snapshot", session = "nobody" }, "start one with action=open", "no session yet")
 has(B.run{ action = "dance" }, "unknown action", "unknown action")
+local r0, e0, c0 = B.act{ action = "snapshot", session = "nobody" }
+ok(r0 == nil and c0 == "not_found" and e0:find("start one", 1, true), "act: a missing session is not_found")
+local _, _, c1 = B.act{ action = "dance" }
+ok(c1 == "bad_request", "act: an unknown action is bad_request")
 local nf, nerr = B.find("/nonexistent/chrome")
 ok(nf == nil and nerr:find("not found", 1, true), "an explicit missing exe is reported")
 
@@ -69,69 +73,12 @@ local bin = os.getenv("BOGGART_TEST_BIN")
 local dir = sys.tmpdir() .. "/browser-test-" .. sys.pid()
 assert(sys.mkdir_p(dir))
 if bin and caps.process_groups then
-  local fake = dir .. "/fake_cdp.lua"
-  local f = assert(io.open(fake, "w"))
-  f:write([==[
-local uv = require("uv")
-local json = require("json")
-local r, w = uv.new_pipe(false), uv.new_pipe(false)
-assert(uv.pipe_open(r, 3)); assert(uv.pipe_open(w, 4))
-local function send(t) uv.write(w, json.encode(t) .. "\0") end
-local AX = { { nodeId = "1", role = { value = "RootWebArea" }, name = { value = "Fake" }, childIds = { "2" }, backendDOMNodeId = 1 },
-  { nodeId = "2", parentId = "1", role = { value = "button" }, name = { value = "Go" }, childIds = {}, backendDOMNodeId = 7 } }
-local buf = ""
-local function handle(m)
-  local p, sid = m.params or {}, m.sessionId
-  local function reply(res) send{ id = m.id, result = res or {}, sessionId = sid } end
-  if m.method == "Browser.getVersion" then reply{ product = "FakeChrome/1" }
-  elseif m.method == "Target.createTarget" then reply{ targetId = "T1" }
-  elseif m.method == "Target.attachToTarget" then
-    if p.flatten ~= true then send{ id = m.id, error = { code = -32000, message = "flatten required" } }
-    else reply{ sessionId = "S1" } end
-  elseif m.method:match("%.enable$") then
-    if sid ~= "S1" then send{ id = m.id, error = { code = -32001, message = "no session" } } else reply() end
-  elseif m.method == "Page.navigate" then
-    if p.url == "http://bad/" then reply{ frameId = "F", errorText = "net::ERR_NAME_NOT_RESOLVED" }
-    else
-      reply{ frameId = "F", loaderId = "L1" }
-      -- the console line and the load event come after the reply, as Chrome's do
-      send{ method = "Runtime.consoleAPICalled", sessionId = sid, params = { type = "warning", args = { { type = "string", value = "loaded " .. p.url } } } }
-      send{ method = "Network.requestWillBeSent", sessionId = sid, params = { requestId = "R1", type = "Document", request = { method = "GET", url = p.url } } }
-      send{ method = "Network.responseReceived", sessionId = sid, params = { requestId = "R1", response = { status = 200, mimeType = "text/html" } } }
-      send{ method = "Page.loadEventFired", sessionId = sid, params = {} }
-    end
-  elseif m.method == "Runtime.evaluate" then
-    if p.expression == "throw" then reply{ result = { type = "object" }, exceptionDetails = { text = "Uncaught", exception = { description = "Error: boom" } } }
-    elseif p.expression:find("location.href", 1, true) then reply{ result = { type = "object", value = { url = "http://fake/", title = "Fake" } } }
-    else reply{ result = { type = "number", value = 42 } } end
-  elseif m.method == "Accessibility.getFullAXTree" then reply{ nodes = AX }
-  elseif m.method == "DOM.scrollIntoViewIfNeeded" then reply()
-  elseif m.method == "DOM.getContentQuads" then
-    if p.backendNodeId ~= 7 then send{ id = m.id, error = { code = -32000, message = "wrong node " .. tostring(p.backendNodeId) } }
-    else reply{ quads = { { 10, 20, 30, 20, 30, 40, 10, 40 } } } end
-  elseif m.method == "Input.dispatchMouseEvent" then
-    if p.type == "mouseReleased" then
-      send{ method = "Runtime.consoleAPICalled", sessionId = sid, params = { type = "log", args = { { type = "string", value = "click at" }, { type = "number", value = p.x }, { type = "number", value = p.y } } } }
-    end
-    reply()
-  elseif m.method == "Browser.close" then reply(); uv.close(w); uv.stop()
-  else send{ id = m.id, error = { code = -32601, message = "'" .. m.method .. "' wasn't found" } } end
-end
-uv.read_start(r, function(err, d)
-  if not d then uv.stop(); return end
-  buf = buf .. d
-  while true do
-    local z = buf:find("\0", 1, true); if not z then break end
-    local frame = buf:sub(1, z - 1); buf = buf:sub(z + 1)
-    handle(json.decode(frame))
-  end
-end)
-uv.run()
-]==])
-  f:close()
+  local fake = assert(uv.fs_realpath("tests/fixtures/browser_fake_cdp.lua"))
   local exe = dir .. "/fake-chrome"
-  f = assert(io.open(exe, "w"))
-  f:write("#!/bin/sh\nexec " .. string.format("%q", bin) .. " --eval " .. string.format("%q", fake) .. "\n")
+  local f = assert(io.open(exe, "w"))
+  -- it keeps its argv, so the remote test can see the proxy flags it was given
+  f:write("#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. string.format("%q", dir .. "/chrome-argv")
+    .. "\nexec " .. string.format("%q", bin) .. " --eval " .. string.format("%q", fake) .. "\n")
   f:close()
   sys.chmod(exe, tonumber("755", 8))
 
@@ -181,6 +128,60 @@ uv.run()
     has(derr, "not running", "a dead browser is reported, not waited on")
     b2:close()
   end
+
+  -- ---- BMUX-52: a session routed through a remote host over ssh -D -----------
+  -- The stand-in ssh keeps its argv and listens on the -D port, as ssh does
+  -- once its SOCKS proxy is up.
+  local listen = dir .. "/listen.lua"
+  f = assert(io.open(listen, "w"))
+  f:write([[local uv = require("uv")
+local s = uv.new_tcp(); assert(uv.tcp_bind(s, "127.0.0.1", tonumber(os.getenv("PORT"))))
+uv.listen(s, 16, function() local c = uv.new_tcp(); uv.accept(s, c); uv.close(c) end)
+uv.run()
+]])
+  f:close()
+  local ssh = dir .. "/fake-ssh"
+  f = assert(io.open(ssh, "w"))
+  f:write("#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. string.format("%q", dir .. "/ssh-argv") .. "\n"
+    .. "prev=; for a in \"$@\"; do [ \"$prev\" = -D ] && port=${a##*:}; prev=$a; done\n"
+    .. "PORT=$port exec " .. string.format("%q", bin) .. " --eval " .. string.format("%q", listen) .. "\n")
+  f:close()
+  sys.chmod(ssh, tonumber("755", 8))
+  local function lines(path)
+    local fh = io.open(path); local t = {}
+    if fh then for l in fh:lines() do t[#t + 1] = l end; fh:close() end
+    return t, table.concat(t, "\n")
+  end
+  local rb, rerr = B.open{ exe = exe, profile = dir .. "/profile-remote", timeout_s = 10, remote = "dev@box", ssh = ssh }
+  ok(rb ~= nil, "open through a remote host: " .. tostring(rerr))
+  if rb then
+    local port = rb.tunnel and rb.tunnel.port
+    ok(rb.remote == "dev@box" and port, "the browser records its route")
+    local sargv, sall = lines(dir .. "/ssh-argv")
+    has(sall, "-D\n127.0.0.1:" .. tostring(port), "ssh opens a SOCKS proxy on a loopback port")
+    has(sall, "BatchMode=yes", "ssh never prompts")
+    has(sall, "ExitOnForwardFailure=yes", "ssh fails rather than run without its proxy")
+    ok(sargv[#sargv] == "dev@box" and sargv[#sargv - 1] == "--", "the host comes after --, never as an option")
+    local _, call = lines(dir .. "/chrome-argv")
+    has(call, "--proxy-server=socks5://127.0.0.1:" .. tostring(port), "chrome sends everything through the proxy")
+    has(call, "--proxy-bypass-list=<-loopback>", "localhost goes through the proxy too, so it is the remote's")
+    local loc = rb:navigate("http://localhost:3000/")
+    ok(loc and loc.title == "Fake", "the routed browser still drives its page")
+    local tunnel = rb.tunnel
+    rb:close()
+    B._wait(function() return tunnel.dead end, 5)
+    ok(tunnel.dead, "closing the browser stops its ssh")
+  end
+  local _, herr = B.open{ exe = exe, remote = "-oProxyCommand=evil", ssh = ssh }
+  has(herr, "ssh destination", "a remote that ssh would read as an option is refused")
+  local bad = dir .. "/bad-ssh"
+  f = assert(io.open(bad, "w"))
+  f:write("#!/bin/sh\necho 'Permission denied (publickey).' >&2\nexit 255\n")
+  f:close()
+  sys.chmod(bad, tonumber("755", 8))
+  local _, serr = B.open{ exe = exe, remote = "dev@box", ssh = bad, timeout_s = 10 }
+  has(serr, "Permission denied (publickey)", "an ssh that cannot connect says why")
+  has(serr, "exited (255)", "and with its exit status")
 else
   io.write("browser: stand-in skipped (needs BOGGART_TEST_BIN and a POSIX shell)\n")
 end

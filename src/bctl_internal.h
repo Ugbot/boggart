@@ -14,4 +14,7 @@ void bctl_terminal_usage(void);
 /* Layout and launch verbs over the serve socket (BMUX-37); -1 when verb is not one of them. */
 int bctl_layout_verb(const char *socket,const char *verb,int argc,char **argv,int i);
 void bctl_layout_usage(void);
+/* Browser verbs over the serve socket (BMUX-50); -1 when verb is not "browser". */
+int bctl_browser_verb(const char *socket,const char *verb,int argc,char **argv,int i);
+void bctl_browser_usage(void);
 #endif

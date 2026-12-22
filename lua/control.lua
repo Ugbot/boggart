@@ -1016,6 +1016,8 @@ require("teamhub").install(M)
 require("slack").install(M)
 -- token usage and estimated cost (BMUX-212, lua/usage.lua)
 require("usage").install(M)
+-- the browser verbs on the control socket (BMUX-50, lua/browser.lua)
+require("browser").install(M)
 
 -- ---- MCP over Streamable HTTP (lua/mcpserve.lua, BTEAM-58) ----------------
 --

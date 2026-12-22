@@ -1,5 +1,6 @@
 -- browser.lua -- a headless Chromium driven over the DevTools protocol (CDP),
--- and the agent's `browser` tool on top of it (BMUX-7, first slice of BMUX-50).
+-- and the agent's `browser` tool on top of it (BMUX-7, BMUX-50), the same verbs as
+-- control routes (M.install), and routing through a remote host (BMUX-52).
 --
 -- Why a separate browser process and not a webview: boggart links no web
 -- engine and should not have to. Any installed Chrome, Chromium, Edge or Brave
@@ -15,7 +16,7 @@
 -- runs on a scheduler coroutine (so other agents keep turning) and by running
 -- the loop itself otherwise; a timer bounds every wait.
 --
---   local b = browser.open{ exe=, headless=true, profile=dir, timeout_s=n }
+--   local b = browser.open{ exe=, headless=true, profile=dir, timeout_s=n, remote=host }
 --   b:call(method, params[, timeout_s])  -> result | nil, err   (page session)
 --   b:navigate(url)                      -> { url=, title= } | nil, err
 --   b:snapshot{ interactive=bool }       -> text with [ref=eN] | nil, err
@@ -164,11 +165,93 @@ function Browser:_on_data(data)
   end
 end
 
+-- ---- routing a browser through a remote machine (BMUX-52) --------------------
+--
+-- A dev server on a remote machine listens on that machine's localhost, which
+-- a local browser cannot reach. `ssh -D` gives a SOCKS5 proxy whose far end is
+-- the remote host, and Chrome resolves names through a socks5 proxy on the far
+-- side, so "localhost" in the address bar means the remote machine's. Chrome
+-- normally sends loopback addresses direct whatever the proxy says;
+-- `<-loopback>` in the bypass list turns that off, which is the whole point
+-- here. The ssh client is $BOGGART_SSH (else ssh) with the user's own config
+-- and keys; BatchMode keeps it from prompting on a terminal nobody watches.
+
+local function free_port()
+  local t = uv.new_tcp()
+  local okb = t and uv.tcp_bind(t, "127.0.0.1", 0)
+  local addr = okb and uv.tcp_getsockname(t)
+  if t then uv.close(t) end
+  return addr and addr.port
+end
+
+local function port_open(port, timeout_s)
+  local done, ok = false, false
+  local c = uv.new_tcp()
+  uv.tcp_connect(c, "127.0.0.1", port, function(cerr) ok = cerr == nil; done = true end)
+  wait(function() return done end, timeout_s or 1)
+  if not uv.is_closing(c) then uv.close(c) end
+  return ok
+end
+
+-- tunnel(host, opts) -> { port=, handle=, pid= } | nil, err
+function M.tunnel(host, opts)
+  opts = opts or {}
+  if type(host) ~= "string" or host == "" or host:sub(1, 1) == "-" or host:find("[%s%c]") then
+    return nil, "remote must be an ssh destination (host or user@host)"
+  end
+  local ssh = opts.ssh or os.getenv("BOGGART_SSH") or "ssh"
+  local port = free_port()
+  if not port then return nil, "no free local port for the ssh proxy" end
+  local t = { port = port, host = host, err = {} }
+  local errpipe = uv.new_pipe(false)
+  local handle, pid = uv.spawn(ssh, { args = { "-N", "-o", "ExitOnForwardFailure=yes", "-o", "BatchMode=yes",
+    "-D", "127.0.0.1:" .. port, "--", host }, stdio = { nil, nil, errpipe } }, function(code)
+    t.dead, t.code = true, code
+  end)
+  if not handle then
+    pcall(uv.close, errpipe)
+    return nil, "could not start " .. ssh .. ": " .. tostring(pid)
+  end
+  t.handle, t.pid, t.errpipe = handle, pid, errpipe
+  uv.read_start(errpipe, function(_, d) if d and #t.err < 64 then t.err[#t.err + 1] = d end end)
+  local deadline = uv.hrtime() + (opts.timeout_s or M.TIMEOUT_S) * 1e9
+  while not t.dead and uv.hrtime() < deadline do
+    if port_open(port, 1) then return t end
+    wait(function() return t.dead end, 0.1)
+  end
+  M.untunnel(t)
+  local why = table.concat(t.err):gsub("%s+$", "")
+  return nil, "ssh -D to " .. host .. (t.code and (" exited (" .. tostring(t.code) .. ")") or " did not open its proxy in time")
+    .. (why ~= "" and (": " .. why) or "")
+end
+
+function M.untunnel(t)
+  if not t or t.closed then return end
+  t.closed = true
+  -- Waited for, not just signalled: closing the handle first would leave an
+  -- ssh nobody reaps holding the port.
+  if not t.dead and t.handle then
+    pcall(uv.process_kill, t.handle, "sigterm")
+    wait(function() return t.dead end, 2)
+    if not t.dead then pcall(uv.process_kill, t.handle, "sigkill"); wait(function() return t.dead end, 2) end
+  end
+  for _, h in ipairs{ t.errpipe, t.handle } do
+    if h and not uv.is_closing(h) then pcall(uv.close, h) end
+  end
+end
+
 -- open(opts) -> browser | nil, err
+-- opts.remote = "host": route every request, localhost included, through an
+-- ssh SOCKS proxy on that host (BMUX-52).
 function M.open(opts)
   opts = opts or {}
   local exe, err = M.find(opts.exe)
   if not exe then return nil, err end
+  local tunnel
+  if opts.remote then
+    tunnel, err = M.tunnel(opts.remote, { ssh = opts.ssh, timeout_s = opts.timeout_s })
+    if not tunnel then return nil, err end
+  end
   seq = seq + 1
   local profile, temp = opts.profile, false
   if not profile then
@@ -186,6 +269,10 @@ function M.open(opts)
     "--use-mock-keychain", "--password-store=basic",
   }
   if opts.headless ~= false then args[#args + 1] = "--headless=new" end
+  if tunnel then
+    args[#args + 1] = "--proxy-server=socks5://127.0.0.1:" .. tunnel.port
+    args[#args + 1] = "--proxy-bypass-list=<-loopback>"
+  end
   for _, a in ipairs(opts.args or {}) do args[#args + 1] = a end
   args[#args + 1] = "about:blank"
 
@@ -193,6 +280,7 @@ function M.open(opts)
     exe = exe, profile = profile, temp_profile = temp, buf = "", next_id = 0,
     replies = {}, events = {}, console_log = {}, network_log = {}, net_by_id = {},
     refs = {}, timeout_s = opts.timeout_s or M.TIMEOUT_S,
+    tunnel = tunnel, remote = tunnel and opts.remote or nil,
   }, Browser)
   self.to_browser, self.from_browser = uv.new_pipe(false), uv.new_pipe(false)
   -- fd 3 is what Chrome reads, fd 4 what it writes. Its stdout and stderr go
@@ -204,6 +292,7 @@ function M.open(opts)
   end)
   if not handle then
     pcall(uv.close, self.to_browser); pcall(uv.close, self.from_browser)
+    M.untunnel(tunnel)
     return nil, "could not start " .. exe .. ": " .. tostring(pid)
   end
   self.handle, self.pid = handle, pid
@@ -559,6 +648,7 @@ function Browser:close()
   for _, h in ipairs{ self.to_browser, self.from_browser, self.handle } do
     if h and not uv.is_closing(h) then pcall(uv.close, h) end
   end
+  M.untunnel(self.tunnel)
   if self.temp_profile then pcall(sys.rmtree, self.profile) end
 end
 
@@ -572,14 +662,30 @@ function M.close_all()
   for name, b in pairs(M.sessions) do pcall(b.close, b); M.sessions[name] = nil end
 end
 
+local opening = {}
+
 local function get(name, a, create)
   local b = M.sessions[name]
   if b and (b.dead or b.closed) then M.sessions[name] = nil; b = nil end
+  local remote = type(a.remote) == "string" and a.remote ~= "" and a.remote or nil
+  if b and remote and b.remote ~= remote then
+    return nil, "browser session " .. name .. " is already open"
+      .. (b.remote and (" through " .. b.remote) or " locally") .. ": close it first or use another session"
+  end
   if b or not create then return b end
+  -- The tool and the control routes share these sessions, and opening yields
+  -- to the loop: a second open of the same name meanwhile would start a
+  -- second browser and leak the first.
+  if opening[name] then return nil, "browser session " .. name .. " is still starting" end
+  opening[name] = true
   local err
   -- Which program runs is the user's choice ($BOGGART_BROWSER), never the
-  -- model's: the tool takes no exe.
-  b, err = M.open{}
+  -- model's: the tool takes no exe. The ssh client is the user's too
+  -- ($BOGGART_SSH); only the host is an argument.
+  local okp, ob, oerr = pcall(M.open, { remote = remote })
+  opening[name] = nil
+  if not okp then return nil, tostring(ob) end
+  b, err = ob, oerr
   if not b then return nil, err end
   M.sessions[name] = b
   return b
@@ -605,64 +711,94 @@ end
 
 local ACTIONS = { open = true, navigate = true, snapshot = true, click = true, fill = true,
   type = true, press = true, eval = true, console = true, network = true, screenshot = true, close = true }
+M.ACTIONS = ACTIONS
 
--- run(args) -> text. The tool's body, also usable from Lua scripts.
-function M.run(a)
+-- act(args) -> result | nil, err, code. One verb on a named session, as data:
+-- the agent tool (M.run) and the control routes (M.install) are two faces of
+-- this, so a script on the control socket and an agent in a turn see the same
+-- page, the same refs and the same answers. result.text is what the tool
+-- returns; the other fields are the same thing structured. code says why it
+-- failed: bad_request, not_found (no such session) or browser (the browser or
+-- the page refused).
+function M.act(a)
   a = type(a) == "table" and a or {}
   local action = a.action
   if not ACTIONS[action] then
-    return "Tool error: unknown action " .. tostring(action)
-      .. " (open, navigate, snapshot, click, fill, type, press, eval, console, network, screenshot, close)"
+    return nil, "unknown action " .. tostring(action)
+      .. " (open, navigate, snapshot, click, fill, type, press, eval, console, network, screenshot, close)",
+      "bad_request"
   end
   local name = type(a.session) == "string" and a.session ~= "" and a.session or "default"
   if action == "close" then
     local b = M.sessions[name]
-    if not b then return "no browser session " .. name end
+    if not b then return nil, "no browser session " .. name, "not_found" end
     b:close(); M.sessions[name] = nil
-    return "closed browser session " .. name
+    return { session = name, closed = true, text = "closed browser session " .. name }
   end
-  local b, err = get(name, a, action == "open" or action == "navigate")
+  local create = action == "open" or action == "navigate"
+  local b, err = get(name, a, create)
   if not b then
-    return "Tool error: " .. (err or ("no browser session " .. name .. ": start one with action=open"))
+    if err then return nil, err, create and "browser" or "bad_request" end
+    return nil, "no browser session " .. name .. ": start one with action=open", "not_found"
   end
-  local ok, res, rerr
+  local res, rerr
   if action == "open" or action == "navigate" then
     if not a.url then
-      return "browser session " .. name .. " ready (" .. tostring(b.product) .. ")"
+      return { session = name, product = b.product, remote = b.remote,
+        text = "browser session " .. name .. " ready (" .. tostring(b.product) .. ")"
+          .. (b.remote and (", routed through " .. b.remote) or "") }
     end
     res, rerr = b:navigate(a.url)
-    if res then return "navigated to " .. tostring(res.url) .. "\ntitle: " .. tostring(res.title) end
+    if res then
+      return { session = name, url = res.url, title = res.title,
+        text = "navigated to " .. tostring(res.url) .. "\ntitle: " .. tostring(res.title) }
+    end
   elseif action == "snapshot" then
     res, rerr = b:snapshot{ interactive = a.interactive == true }
-    if res then return res end
+    if res then return { session = name, snapshot = res, text = res } end
   elseif action == "click" then
-    ok, rerr = b:click(a.ref)
-    if ok then return "clicked " .. tostring(a.ref) end
+    res, rerr = b:click(a.ref)
+    if res then return { session = name, ref = a.ref, text = "clicked " .. tostring(a.ref) } end
   elseif action == "fill" then
-    ok, rerr = b:fill(a.ref, a.text)
-    if ok then return "filled " .. tostring(a.ref) end
+    res, rerr = b:fill(a.ref, a.text)
+    if res then return { session = name, ref = a.ref, text = "filled " .. tostring(a.ref) } end
   elseif action == "type" then
-    ok, rerr = b:type(a.text, a.ref)
-    if ok then return "typed " .. #tostring(a.text or "") .. " characters" end
+    res, rerr = b:type(a.text, a.ref)
+    if res then
+      return { session = name, typed = #tostring(a.text or ""),
+        text = "typed " .. #tostring(a.text or "") .. " characters" }
+    end
   elseif action == "press" then
-    ok, rerr = b:press(a.key)
-    if ok then return "pressed " .. tostring(a.key) end
+    res, rerr = b:press(a.key)
+    if res then return { session = name, key = a.key, text = "pressed " .. tostring(a.key) } end
   elseif action == "eval" then
     local v
     v, rerr = b:eval(a.js or a.expression or "")
     if not rerr then
-      if type(v) == "table" then return json.encode(v) end
-      return v == nil and "undefined" or tostring(v)
+      local text = type(v) == "table" and json.encode(v) or (v == nil and "undefined" or tostring(v))
+      return { session = name, value = v == nil and json.null or v, text = text }
     end
   elseif action == "console" then
-    return fmt_console(b:console{ clear = a.clear == true })
+    local list = b:console{ clear = a.clear == true }
+    return { session = name, entries = #list == 0 and json.array or list, text = fmt_console(list) }
   elseif action == "network" then
-    return fmt_network(b:network{ clear = a.clear == true })
+    local list = b:network{ clear = a.clear == true }
+    return { session = name, requests = #list == 0 and json.array or list, text = fmt_network(list) }
   elseif action == "screenshot" then
     res, rerr = b:screenshot(a.path)
-    if res then return "saved " .. res end
+    if res then return { session = name, path = res, text = "saved " .. res } end
   end
-  return "Tool error: " .. tostring(rerr)
+  -- A missing argument is the caller's mistake; anything else came from the page.
+  local code = (type(rerr) == "string" and (rerr:find(" needs ", 1, true) or rerr:find("is needed", 1, true)
+    or rerr:find("unknown ref", 1, true) or rerr:find("unknown key", 1, true))) and "bad_request" or "browser"
+  return nil, tostring(rerr), code
+end
+
+-- run(args) -> text. The tool's body, also usable from Lua scripts.
+function M.run(a)
+  local r, err = M.act(a)
+  if r then return r.text end
+  return "Tool error: " .. tostring(err)
 end
 
 M.tool = {
@@ -672,7 +808,8 @@ M.tool = {
     .. "(set a field's value) and type take a ref from the last snapshot; press sends a key "
     .. "(Enter, Tab, Escape...); eval runs JavaScript and returns the result; console and network "
     .. "return what the page logged and requested (clear=true empties them); screenshot saves a "
-    .. "PNG to path; close ends the session. Refs reset on every snapshot and navigation.",
+    .. "PNG to path; close ends the session. Refs reset on every snapshot and navigation. "
+    .. "open with remote=HOST routes the session through ssh so localhost means that host.",
   input_schema = {
     type = "object",
     properties = {
@@ -687,6 +824,8 @@ M.tool = {
       interactive = { type = "boolean", description = "snapshot: only interactive elements." },
       clear = { type = "boolean", description = "console/network: empty the log after reading it." },
       session = { type = "string", description = "Name of the browser session (default \"default\")." },
+      remote = { type = "string", description = "open: an ssh host (host or user@host) to route the "
+        .. "session through, so localhost URLs reach that machine's dev servers." },
     },
     required = { "action" },
   },
@@ -697,5 +836,50 @@ M.tool = {
   available = function() return M.find() ~= nil end,
   run = M.run,
 }
+
+-- ---- the control routes (BMUX-50) ---------------------------------------------
+--
+-- The same verbs on the control socket, so a script outside any agent turn
+-- (`boggart ctl browser ...`, curl on the serve socket) drives the same named
+-- sessions an agent does and can watch what it did. A browser call waits on
+-- the page, so the route runs it on a scheduler coroutine and answers later
+-- (threadapi.offloop_route): the serve loop keeps serving meanwhile.
+local STATUS = { bad_request = 400, not_found = 404, browser = 502 }
+
+local function respond(status, body)
+  return status, json.encode(body), { content_type = "application/json" }
+end
+
+function M.install(C)
+  C.route("GET", "/browser", function()
+    local list = {}
+    for name, b in pairs(M.sessions) do
+      if not (b.dead or b.closed) then
+        list[#list + 1] = { session = name, product = b.product, remote = b.remote }
+      end
+    end
+    table.sort(list, function(x, y) return x.session < y.session end)
+    return respond(200, { sessions = #list == 0 and json.array or list, available = M.find() ~= nil })
+  end, "browser sessions open in this process (BMUX-50)")
+  C.route("POST", "/browser/([%w_.-]+)/(%a+)", function(req, session, action)
+    local a = {}
+    if req.body and req.body ~= "" then
+      local okj, t = pcall(json.decode, req.body)
+      if not okj or type(t) ~= "table" then return respond(400, { error = "body must be a JSON object", code = "bad_request" }) end
+      a = t
+    end
+    a.action, a.session = action, session
+    if not ACTIONS[action] then
+      return respond(404, { error = "unknown browser action " .. action, code = "bad_request" })
+    end
+    return require("threadapi").offloop_route(req, "browser " .. action, function()
+      local r, err, code = M.act(a)
+      if not r then return respond(STATUS[code] or 500, { error = err, code = code or "browser" }) end
+      r.ok = true
+      return respond(200, r)
+    end)
+  end, "drive a browser session: open|navigate|snapshot|click|fill|type|press|eval|console|network|screenshot|close; "
+    .. "body = the tool's arguments ({url}, {ref}, {ref, text}, {key}, {js}, {interactive}, {clear}, {path}, {remote})")
+end
 
 return M

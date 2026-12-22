@@ -2,8 +2,9 @@
 
 `lua/browser.lua` gives an agent a real browser: an installed Chrome, Chromium,
 Edge or Brave, started headless and driven over the Chrome DevTools Protocol.
-It is the first slice of the embedded browser pane (BMUX-7): the agent-facing
-automation (BMUX-50) without the pane.
+It is the agent-facing half of the embedded browser pane (BMUX-7): the
+automation verbs (BMUX-50) for agents and for scripts on the control socket,
+and routing through a remote host over ssh (BMUX-52), without the pane.
 
 Nothing is linked into boggart for this, so there is no build flag. The tool is
 offered only where a browser is found; elsewhere a model never sees it.
@@ -63,6 +64,55 @@ Layout-only roles (`generic`, `none`, layout table parts) are left out and
 their children shown in their place; text that only repeats its parent's name
 is dropped. `interactive=true` lists only controls, flat.
 
+## On the control socket
+
+The same verbs are routes on `boggart serve`, so a script outside any agent
+turn drives the same named sessions an agent in that serve does, with the same
+refs and the same answers:
+
+| route | |
+|---|---|
+| `GET /browser` | `{sessions: [{session, product, remote}], available}` |
+| `POST /browser/<session>/<action>` | body = the tool's arguments; answers `{ok, text, ...}` |
+
+`text` is exactly what the agent's tool returns; the other fields are the same
+answer structured (`url`/`title`, `snapshot`, `value`, `entries`, `requests`,
+`path`). A missing argument, unknown ref or unknown key is 400, a session that
+is not open 404, and anything the browser or page refused 502, each with
+`{error, code}`. The call waits on the page on a scheduler coroutine, so the
+serve keeps answering other requests meanwhile.
+
+`boggart ctl browser` speaks these routes over the serve's private socket
+(`--socket` or `$BOGGART_SERVE_SOCKET`) and prints `text`, or the whole answer
+with `--json`:
+
+```
+boggart ctl browser open http://127.0.0.1:5173/
+boggart ctl browser snapshot -i
+boggart ctl browser fill e3 ada@example.com
+boggart ctl browser click e4
+boggart ctl browser console --clear
+boggart ctl browser --session docs --json eval 'document.title'
+boggart ctl browser close
+```
+
+Read-only tokens can list sessions but not drive them (every `POST` needs a
+write token).
+
+## A remote machine's localhost (`remote`)
+
+`open` with `remote=HOST` (`--remote HOST` on `ctl`) starts
+`ssh -N -D 127.0.0.1:PORT -o ExitOnForwardFailure=yes -o BatchMode=yes -- HOST`
+and points the browser at that SOCKS5 proxy with
+`--proxy-bypass-list=<-loopback>`. Chrome resolves names on the proxy's side
+for socks5, and the bypass rule stops it sending loopback addresses direct, so
+`http://localhost:3000/` is the remote machine's dev server. The ssh client is
+`$BOGGART_SSH` (else `ssh`) with your own config and keys; BatchMode means a
+host that needs a password fails with ssh's message instead of hanging. The
+host must not start with `-`. Closing the session stops its ssh. A session's
+route is fixed when it opens: asking an open session for a different `remote`
+is refused.
+
 ## Policy
 
 `browser` is an `exec` tool: it starts a program, and a click on a page can do
@@ -88,7 +138,4 @@ b:close()
   navigation and devtools (BMUX-49), and the decision on how to show it in the
   SDL window (BMUX-48). Headful mode (`headless = false`) opens a separate
   Chrome window today.
-- The same verbs on the control socket, so scripts outside an agent turn can
-  drive a pane (the rest of BMUX-50).
 - Importing a real browser profile's cookies and history (BMUX-51).
-- Routing a pane to a remote machine's localhost over SSH (BMUX-52).

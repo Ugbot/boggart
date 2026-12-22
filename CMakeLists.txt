@@ -564,6 +564,7 @@ add_library(boggart_core OBJECT
   src/bctl.c
   src/bctl_term.c
   src/bctl_layout.c
+  src/bctl_browser.c
   src/ljail.c
   src/bogcrash.c
   src/ljson.c
@@ -1166,6 +1167,10 @@ endforeach()
 # installed, runs the P6 gate flow against a local page.
 add_test(NAME browser COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/browser BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/browser.lua)
 set_tests_properties(browser PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
+# browser_ctl (BMUX-50): the browser verbs on the control socket, `boggart ctl
+# browser` and the /browser routes, against the stand-in browser.
+add_test(NAME browser_ctl COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/browser_ctl $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/browser_ctl.lua)
+set_tests_properties(browser_ctl PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
 # teamhub: a serve as a team hub (invitations, per-principal keys, artifact
 # push/pull by watermark) and session shares with followers (BTEAM-22,
 # BTEAM-31); members and followers are other boggart processes.

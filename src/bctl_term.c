@@ -384,7 +384,7 @@ static int completion(int argc,char **argv,int i) {
   if(argc-i!=1)return usage();
   static const char verbs[]="health agents run notify terminals send-text send-keys read-screen screenshot wait-for completion "
     "tree new-workspace select-workspace rename-workspace close-workspace new-surface select-surface rename-surface "
-    "close-surface new-split attach focus-pane zoom-pane swap-pane close-view rename-view balance launch";
+    "close-surface new-split attach focus-pane zoom-pane swap-pane close-view rename-view balance launch browser";
   static const char keys[]="Enter Escape Tab BSpace Space Up Down Left Right Home End PageUp PageDown Insert Delete "
     "F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12 C-c C-d C-z C-l";
   if(!strcmp(argv[i],"bash")) {
@@ -410,6 +410,7 @@ static int completion(int argc,char **argv,int i) {
       "    terminals|agents) COMPREPLY=($(compgen -W '--offset --limit' -- \"$cur\"));;\n"
       "    run) COMPREPLY=($(compgen -W '--best-effort --provider --name --' -- \"$cur\"));;\n"
       "    notify) COMPREPLY=($(compgen -W '--provider' -- \"$cur\"));;\n"
+      "    browser) COMPREPLY=($(compgen -W '--session --json --remote --clear -i list open navigate snapshot click fill type press eval console network screenshot close' -- \"$cur\"));;\n"
       "    completion) COMPREPLY=($(compgen -W 'bash zsh' -- \"$cur\"));;\n"
       "    tree) COMPREPLY=($(compgen -W '--json' -- \"$cur\"));;\n"
       "    new-split) COMPREPLY=($(compgen -W '-w -s -p --terminal --agent left right up down' -- \"$cur\"));;\n"
@@ -441,6 +442,7 @@ static int completion(int argc,char **argv,int i) {
       "    terminals|agents) compadd -- --offset --limit;;\n"
       "    run) compadd -- --best-effort --provider --name --;;\n"
       "    notify) compadd -- --provider;;\n"
+      "    browser) compadd -- --session --json --remote --clear -i list open navigate snapshot click fill type press eval console network screenshot close;;\n"
       "    completion) compadd -- bash zsh;;\n"
       "    tree) compadd -- --json;;\n"
       "    new-split) compadd -- -w -s -p --terminal --agent left right up down;;\n"
