@@ -181,7 +181,7 @@ for a local trial only.
 
 The macOS archives carry `Boggart Studio.app`, made by `tools/make_app.sh`:
 the self-contained studio in `Contents/MacOS`, an `Info.plist` with the
-microphone usage string, and the icon. It is signed with a fixed identifier
+microphone and system-audio usage strings, and the icon. It is signed with a fixed identifier
 (`dev.boggart.studio`), ad hoc unless `CODESIGN_IDENTITY` names an identity in
 the building machine's keychain. Notarization and the signing key are not in
 this repository or its CI: whoever holds them signs (`SIGNING_KEY`,

@@ -72,6 +72,9 @@ ok(plist:find("<key>CFBundleShortVersionString</key><string>0.9.2</string>", 1, 
   "short version is the plain x.y.z")
 ok(plist:find("<key>CFBundleVersion</key><string>0.9.2+ccccccc</string>", 1, true), "bundle version names the build")
 ok(plist:find("NSMicrophoneUsageDescription", 1, true), "the microphone usage string is there")
+-- voice.start{source="system"} uses a Core Audio process tap; without this
+-- key macOS never asks, and the tap just hands back silence.
+ok(plist:find("NSAudioCaptureUsageDescription", 1, true), "the system-audio usage string is there")
 if has("plutil") then
   local code, out = sh("plutil -lint " .. q(app .. "/Contents/Info.plist"))
   ok(code == 0, "Info.plist lints -- got " .. out)
