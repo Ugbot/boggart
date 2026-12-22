@@ -1954,6 +1954,8 @@ list(APPEND BOGGART_LUA_SUITES swarmbench)
 list(APPEND BOGGART_LUA_SUITES watchdog_liveness)
 # BSWARM-71: Phase 5 prove-it bench -- spin, never-answered wait, stalled worker
 list(APPEND BOGGART_LUA_SUITES liveness_bench)
+# BSWARM-83: Phase 4 first slice -- a coordinator turn on a worker actor, main loop stays responsive
+list(APPEND BOGGART_LUA_SUITES coordinator_actor)
 list(APPEND BOGGART_LUA_SUITES bench_control_unix)
 list(APPEND BOGGART_LUA_SUITES ctxgraph_fresh)
 list(APPEND BOGGART_LUA_SUITES provider_claude_loader)

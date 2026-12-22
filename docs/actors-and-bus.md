@@ -1,7 +1,8 @@
 # Actors, the bus, and control — a threaded runtime for boggart
 
-Status: **Phases 1, 2, 3 and 5 are built; Phase 4 and two Phase 1 folds are
-still design** (plan agreed in interview 2026-08-25). Built: the bus and its
+Status: **Phases 1, 2, 3 and 5 are built; Phase 4 has its first slice (a
+coordinator turn on an actor, `bog.worker.coordinator`); the rest of Phase 4
+and two Phase 1 folds are still design** (plan agreed in interview 2026-08-25). Built: the bus and its
 work queues, REQ/REP and the cross-thread drain (`src/lbus.c`,
 `tests/fabric.lua`), the `events.lua` mirror and `/trace` (`lua/trace.lua`),
 the worker pool with safepoint kill and pause (`src/lworker.c`) driven by the
@@ -275,6 +276,30 @@ These are load-bearing; the pool must respect them:
      same low value (its items are IO-bound; `map`/`agents` cover the rest).
 4. **Agent-free main.** Move the coordinator onto an actor; main becomes pure
    supervisor/UI/comms.
+   - **First slice shipped (BSWARM-83):** `bog.worker.coordinator(prompt,
+     opts)` runs one agent turn -- every model round trip and every tool it
+     calls -- on its own lworker actor. The main thread gets events only
+     (`text`, `tool`, `steered`, `done` with the transcript, `error`) through
+     the worker's out ring; `handle:steer(text)` lands in the actor's
+     `sess.inbox`, drained after every tool and before every request so it
+     rides the very next request; `kill/pause/resume` are the worker's
+     safepoint controls, so a tool spinning in Lua is preemptible. `opts.setup`
+     (Lua source, run on the actor) registers tools and may return run_on
+     options. Getting there fixed hook save/restore on workers: Lua that does
+     `local h, m, c = debug.gethook() ... debug.sethook(h, m, c)` (tool
+     budgets, evidence, invoke) saw the C safepoint as the uncallable string
+     "external hook", so every tool call on a worker failed and a restore
+     could drop the safepoint; a worker's `debug.gethook`/`sethook` now
+     present it as a callable C function and reinstall the raw hook.
+     Measured by `tests/coordinator_actor.lua`: a 600 ms CPU-bound tool on
+     the actor costs the main loop under 100 ms of lag (a few ms in practice;
+     the same spin on the main loop costs its full length).
+   - **Still to do:** the swarm tools (`spawn`/`await`, lswarm's journal and
+     mailboxes are main-thread globals, denied in workers) callable from an
+     actor coordinator; `swarmmode`, `serveloop` and the TUI/studio sessions
+     running their coordinator through this path; `supervisor.steer/inspect`
+     addressing actor coordinators by agent id; and a guard that no agent
+     turn runs on the main loop.
 5. **Prove it.** A deterministic bench (mock wire) that reproduces a Lua spin, a
    never-answered wait, and a stalled worker, and **asserts the safepoint kill
    fires** and the bus shows exactly where it stalled.

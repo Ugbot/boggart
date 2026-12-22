@@ -758,6 +758,65 @@ static void wk_safepoint_hook(lua_State *L, lua_Debug *ar) {
   }
 }
 
+/* The safepoint as Lua sees it. Boggart's Lua saves and restores hooks around
+ * budgets and storage calls (tools.lua's with_count_hook, evidence.lua,
+ * invoke.lua): `local h, m, c = debug.gethook() ... debug.sethook(h, m, c)`,
+ * and composed budgets call the saved hook on their own cadence. A raw C hook
+ * defeats both: debug.gethook reports it as the string "external hook",
+ * which cannot be called ("attempt to call a string value", so every tool
+ * call on a worker failed) and which debug.sethook refuses, so the restore
+ * either raised or, after a clear, left the worker unkillable.
+ *
+ * So in a worker state debug.gethook reports the safepoint as this C
+ * function, which is callable (a composed budget that calls it runs the same
+ * kill/pause check), and debug.sethook given this function puts the raw C
+ * hook back. The raw hook stays the installed form because coroutines inherit
+ * a C hook from the thread that creates them, and the debug library's own
+ * per-thread hook table would not follow them. */
+static int wk_safepoint_fn(lua_State *L) {
+  wk_safepoint_hook(L, NULL);
+  return 0;
+}
+
+static int wk_gethook(lua_State *L) {
+  lua_State *L1 = lua_isthread(L, 1) ? lua_tothread(L, 1) : L;
+  int n = lua_gettop(L);
+  lua_pushvalue(L, lua_upvalueindex(1));
+  lua_insert(L, 1);
+  lua_call(L, n, LUA_MULTRET);
+  if (lua_gethook(L1) == wk_safepoint_hook && lua_gettop(L) >= 1) {
+    lua_pushcfunction(L, wk_safepoint_fn);
+    lua_replace(L, 1);
+  }
+  return lua_gettop(L);
+}
+
+static int wk_sethook(lua_State *L) {
+  int arg = lua_isthread(L, 1) ? 1 : 0;
+  lua_State *L1 = arg ? lua_tothread(L, 1) : L;
+  if (lua_tocfunction(L, arg + 1) == wk_safepoint_fn) {
+    lua_sethook(L1, wk_safepoint_hook, LUA_MASKCOUNT, WK_HOOK_COUNT);
+    return 0;
+  }
+  int n = lua_gettop(L);
+  lua_pushvalue(L, lua_upvalueindex(1));
+  lua_insert(L, 1);
+  lua_call(L, n, 0);
+  return 0;
+}
+
+static void wk_bridge_hooks(lua_State *L) {
+  lua_getglobal(L, "debug");
+  if (!lua_istable(L, -1)) { lua_pop(L, 1); return; }
+  lua_getfield(L, -1, "gethook");
+  lua_pushcclosure(L, wk_gethook, 1);
+  lua_setfield(L, -2, "gethook");
+  lua_getfield(L, -1, "sethook");
+  lua_pushcclosure(L, wk_sethook, 1);
+  lua_setfield(L, -2, "sethook");
+  lua_pop(L, 1);
+}
+
 static void worker_main(void *arg) {
   worker *h = (worker *)arg;
 
@@ -810,6 +869,7 @@ static void worker_main(void *arg) {
    * without it this is just "a lua_State on a thread", not a boggart. */
   boggart_open_libs(L);
   wk_open_self(L, h);
+  wk_bridge_hooks(L);
 
   if (boggart_boot(L, "worker", h->version) != 0) {
     const char *e = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1)

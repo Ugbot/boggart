@@ -408,4 +408,159 @@ function Pool:close()
   while bus.pull(self.inq) do end -- jobs nobody took
 end
 
+-- ---- the coordinator on an actor (Phase 4, BSWARM-83) ----------------------
+--
+-- coordinator(prompt, opts) -> handle
+--
+-- One agent turn -- the model round trips AND every tool it calls -- run on
+-- its own worker thread, so the main thread only receives events. This is
+-- the agent-free-main shape from docs/actors-and-bus.md: a tool that spins
+-- the CPU for seconds, or a turn that wedges, costs the main loop nothing,
+-- and the worker's safepoint kill reaches it even mid-spin. (agents() runs
+-- turns on threads too, but as a batch that returns only text: no events,
+-- no steering, no transcript.)
+--
+-- opts:
+--   messages    transcript to continue (plain tables; crosses as JSON)
+--   model, effort, max_rounds   as run_on takes them
+--   setup       Lua SOURCE run on the worker before the turn; it may register
+--               tools, and may RETURN a table merged into run_on's opts (a
+--               scripted `stream` for a hermetic test). Source, not a
+--               function: nothing Lua crosses a thread.
+--   on_event(ev) called on this loop for each event:
+--               {kind="text", text=}  a streamed delta
+--               {kind="tool", name=}  a tool call starting
+--               {kind="steered"}      a steer reached the session inbox
+--               {kind="done", text=, messages=}  the turn finished
+--               {kind="error", error=}           the turn raised
+--   label       for the worker roster
+--
+-- handle:steer(text)   queue guidance; the actor folds it into its next model
+--                      request (the same sess.inbox supervisor.steer uses)
+-- handle:wait([timeout_s]) -> text, messages | nil, err
+--                      yields on a scheduler actor, pumps this loop otherwise
+-- handle:kill()        preempt at the next safepoint and join
+-- handle:pause() / handle:resume() / handle:status() / handle:close()
+local Coord = {}
+Coord.__index = Coord
+
+local COORD_SRC = [==[
+local json = require("json")
+local cfg = json.decode(worker.arg)
+-- one store connection per thread: the main state's bog.db cannot cross
+if bog.store and bog.store.open and not bog.db then pcall(bog.store.open) end
+local sess = { messages = cfg.messages or {}, inbox = {} }
+if cfg.model then sess.model = cfg.model end
+local run_opts = {}
+if cfg.setup then
+  local chunk = assert(load(cfg.setup, "=coordinator.setup"))
+  run_opts = chunk() or {}
+end
+if run_opts.effort == nil then run_opts.effort = cfg.effort end
+if run_opts.max_rounds == nil then run_opts.max_rounds = cfg.max_rounds end
+local function emit(ev) worker.post(json.encode(ev)) end
+local on_tool = run_opts.on_tool
+run_opts.on_tool = function(name, input)
+  emit({ kind = "tool", name = name })
+  if on_tool then on_tool(name, input) end
+end
+-- Steers are drained at the turn's own safepoints rather than by an
+-- onmessage callback: the callback only runs when the worker's loop turns,
+-- and a tool round followed by the next request need not turn it, so a steer
+-- sent during a long tool would miss the request it was meant for. Draining
+-- after every tool and before every request puts it in sess.inbox in time
+-- for run_on to fold it in.
+local function drain()
+  while true do
+    local m = worker.recv(0)
+    if m == nil then return end
+    local ok, msg = pcall(json.decode, m)
+    if ok and type(msg) == "table" and type(msg.steer) == "string" then
+      sess.inbox[#sess.inbox + 1] = msg.steer
+      emit({ kind = "steered" })
+    end
+  end
+end
+local run_tool = run_opts.run_tool
+  or (bog.perm and bog.perm.wrap_run(bog.tools.run, bog.perm.state()))
+  or bog.tools.run
+run_opts.run_tool = function(name, input)
+  local res = run_tool(name, input)
+  drain()
+  return res
+end
+local stream = run_opts.stream or bog.api.stream_async
+run_opts.stream = function(...) drain(); return stream(...) end
+drain()
+local out = {}
+local ok, err = pcall(require("sched").drive, function()
+  return bog.api.run_on(sess, cfg.prompt, function(t)
+    if t and t ~= "" then out[#out + 1] = t; emit({ kind = "text", text = t }) end
+  end, run_opts)
+end)
+if ok then
+  emit({ kind = "done", text = table.concat(out), messages = sess.messages })
+else
+  emit({ kind = "error", error = tostring(err) })
+end
+return ok and "done" or "error"
+]==]
+
+function M.coordinator(prompt, opts)
+  opts = opts or {}
+  assert(type(prompt) == "string", "workers.coordinator: prompt must be a string")
+  assert(opts.setup == nil or type(opts.setup) == "string",
+    "workers.coordinator: setup must be Lua source")
+  local json = require("json")
+  local self = setmetatable({ events = {}, finished = false }, Coord)
+  local cfg = json.encode({ prompt = prompt, messages = opts.messages, model = opts.model,
+    effort = opts.effort, max_rounds = opts.max_rounds, setup = opts.setup })
+  self.h = raw.spawn(COORD_SRC, {
+    arg = cfg, kind = "coordinator", label = opts.label or "coordinator",
+    on_message = function(m)
+      local ok, ev = pcall(json.decode, m)
+      if not ok or type(ev) ~= "table" then return end
+      self.events[#self.events + 1] = ev
+      if ev.kind == "done" then
+        self.finished, self.text, self.messages = true, ev.text, ev.messages
+      elseif ev.kind == "error" then
+        self.finished, self.err = true, ev.error
+      end
+      if opts.on_event then opts.on_event(ev) end
+    end,
+  })
+  return self
+end
+
+function Coord:steer(text)
+  assert(type(text) == "string" and text ~= "", "coordinator:steer needs text")
+  return raw.post(self.h, require("json").encode({ steer = text }))
+end
+
+function Coord:wait(timeout_s)
+  if not wait_until(function() return self.finished end, timeout_s) then return nil, "timeout" end
+  self:close()
+  if self.err then return nil, self.err end
+  return self.text, self.messages
+end
+
+function Coord:close()
+  if self.closed then return end
+  self.closed = true
+  raw.stop(self.h)
+  raw.join(self.h)
+end
+
+function Coord:kill()
+  if self.closed then return end
+  self.closed = true
+  raw.kill(self.h)
+  raw.join(self.h)
+  if not self.finished then self.finished, self.err = true, "killed" end
+end
+
+function Coord:pause() return raw.pause(self.h) end
+function Coord:resume() return raw.resume(self.h) end
+function Coord:status() return raw.status(self.h) end
+
 return M
