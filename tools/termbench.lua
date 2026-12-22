@@ -30,10 +30,15 @@ local function main(args)
         "  --json          JSON on stdout\n",
         "  --output PATH   also save the JSON report\n",
         "  --budgets PATH  JSON object: {scenario: {min_mbps: number}}\n",
-        "  --require-features  fail for any unsupported scenario feature\n")
+        "  --require-features  fail for any unsupported scenario feature\n",
+        "  --cpu-clock     time process CPU, not wall clock (gates on shared machines)\n",
+        "Environment: BOGGART_TERMBENCH_INJECT_DELAY_MS=N adds N ms to every timed\n",
+        "  sample (BOGGART_TERMBENCH_INJECT_SCENARIO=NAME limits it to one scenario),\n",
+        "  to prove the budgets fail on a slowed parser.\n")
       return
     elseif arg == "--json" then as_json = true
     elseif arg == "--require-features" then opts.require_features = true
+    elseif arg == "--cpu-clock" then opts.clock = "cpu"
     else
       local value = args[i + 1]
       assert(value, "missing value for " .. arg)
@@ -47,6 +52,12 @@ local function main(args)
       i = i + 1
     end
     i = i + 1
+  end
+  local delay = os.getenv("BOGGART_TERMBENCH_INJECT_DELAY_MS")
+  if delay and delay ~= "" then
+    opts.inject_delay_ms = assert(tonumber(delay), "invalid BOGGART_TERMBENCH_INJECT_DELAY_MS")
+    local only = os.getenv("BOGGART_TERMBENCH_INJECT_SCENARIO")
+    if only and only ~= "" then opts.inject_scenario = only end
   end
   local report = runner.run(require(backend_name), opts)
   local uv = require "uv"

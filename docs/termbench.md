@@ -166,8 +166,18 @@ a parser-only comparison.
 
 The `termbench` build target runs all five native scenarios with 1 MiB corpora,
 five timed samples, 4096-byte feeds and required feature coverage. It applies
-[`tools/termbench/ci-budgets.json`](../tools/termbench/ci-budgets.json) on
-Linux, macOS and Windows CI. The floors are about five to seven times below the
+[`tools/termbench/ci-budgets.json`](../tools/termbench/ci-budgets.json).
+The same run is the ctest `termbench_gate` (labels `gate;perf`, run serially),
+so the landing gate's ctest enforces the budgets. It adds `--cpu-clock`, which
+times process CPU instead of the wall clock: the parser is CPU-bound, and on a
+shared landing machine wall-clock throughput fell below the floors under load
+while CPU throughput did not. The report's `clock` field says which was used; its report goes to
+`build/termbench-gate-report.json`. `termbench_gate_trips` proves the gate can
+fail: `BOGGART_TERMBENCH_INJECT_DELAY_MS=N` adds N ms to every timed sample
+(`BOGGART_TERMBENCH_INJECT_SCENARIO=NAME` limits it to one scenario), and the
+test passes only when the run fails naming `scroll`. A slowed report records
+`injected_delay`. Both are registered only for non-Debug builds without a
+sanitizer, since the floors assume optimized code. The floors are about five to seven times below the
 recorded 2026-10-13 native C measurements in the development baseline below;
 they are a coarse guard against major throughput regressions, not a cmux or
 Ghostty parity claim. The target writes its machine-specific result to

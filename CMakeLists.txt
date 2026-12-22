@@ -1479,6 +1479,30 @@ add_custom_target(termbench
   COMMENT "Measuring terminal parse throughput and stream fragmentation"
   USES_TERMINAL)
 
+# The same budgets as a ctest gate (BMUX-12), so the landing run enforces them
+# rather than a manual target nobody runs. termbench_gate_trips proves the gate
+# can fail: a delay injected into one scenario's timed region must fail it,
+# naming that scenario (PASS_REGULAR_EXPRESSION ignores the exit code). Both
+# time CPU, not wall clock, so a loaded landing machine does not trip them. The
+# floors are for optimized code, so Debug and sanitizer builds skip both.
+if(BOGGART_SANITIZER STREQUAL "none" AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+  set(_termbench_args --eval tools/termbench.lua -- --bytes 1048576 --chunk 4096
+    --cols 80 --rows 24 --require-features --cpu-clock --budgets tools/termbench/ci-budgets.json)
+  add_test(NAME termbench_gate
+    COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/termbench_gate
+      $<TARGET_FILE:boggart> ${_termbench_args} --samples 5
+      --output ${CMAKE_CURRENT_BINARY_DIR}/termbench-gate-report.json
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  add_test(NAME termbench_gate_trips
+    COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/termbench_gate_trips
+      BOGGART_TERMBENCH_INJECT_DELAY_MS=1000 BOGGART_TERMBENCH_INJECT_SCENARIO=scroll
+      $<TARGET_FILE:boggart> ${_termbench_args} --samples 1
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(termbench_gate PROPERTIES TIMEOUT 120 LABELS "gate;perf" RUN_SERIAL TRUE)
+  set_tests_properties(termbench_gate_trips PROPERTIES TIMEOUT 120 LABELS "gate;perf"
+    PASS_REGULAR_EXPRESSION "scroll: [0-9.]+ MB/s below [0-9.]+ MB/s budget")
+endif()
+
 boggart_declare_lua_suites(termbench_pty termbench_measure)   # UNIX only
 if(UNIX)
   add_executable(termbench_pty tools/termbench/pty_fixture.c)

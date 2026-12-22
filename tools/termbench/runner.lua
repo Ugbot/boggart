@@ -47,13 +47,33 @@ function M.run(backend, opts)
   local chunk = positive(opts.chunk, 4096, "chunk", 64 * 1024 * 1024)
   local dims = { cols = positive(opts.cols, 80, "cols", 1000),
     rows = positive(opts.rows, 24, "rows", 1000) }
-  local clock = opts.clock or require("uv").hrtime
+  -- clock="cpu" times the process's CPU rather than the wall: the parser is
+  -- CPU-bound, and a gate on a shared machine must not fail because other
+  -- work held the core (wall-clock throughput there fell 7x under load).
+  local cpu = opts.clock == "cpu"
+  local clock = cpu and function() return os.clock() * 1e9 end
+    or opts.clock or require("uv").hrtime
+  -- A deliberate slowdown inside the timed region, so the gate can be shown to
+  -- fail (BMUX-12): a budget nobody has seen trip is not a gate. Opt-in only;
+  -- the report records it so a slowed run is never read as a measurement.
+  local inject = opts.inject_delay_ms
+  if inject ~= nil then
+    assert(type(inject) == "number" and inject > 0 and inject <= 60000,
+      "inject_delay_ms must be a number in (0, 60000]")
+  end
+  -- Under the CPU clock a sleep costs nothing, so the delay spins instead.
+  local sleep = opts.sleep or (cpu and function(ms)
+    local stop = os.clock() + ms / 1000
+    repeat until os.clock() >= stop
+  end) or function(ms) require("uv").sleep(math.ceil(ms)) end
   local cases, selected, known = scenarios.generate(bytes), {}, {}
   for _, case in ipairs(cases) do
     known[case.name] = true
     if not opts.scenario or opts.scenario == case.name then selected[#selected + 1] = case end
   end
   assert(#selected > 0, "unknown scenario: " .. tostring(opts.scenario))
+  assert(opts.inject_scenario == nil or known[opts.inject_scenario],
+    "unknown inject scenario: " .. tostring(opts.inject_scenario))
   for name, budget in pairs(opts.budgets or {}) do
     assert(known[name], "unknown budget scenario: " .. tostring(name))
     assert(not opts.scenario or name == opts.scenario,
@@ -65,7 +85,8 @@ function M.run(backend, opts)
   end
   local report = { schema = 1, backend = backend.name, backend_source = backend.source, target_bytes = bytes,
     chunk_bytes = chunk, cols = dims.cols, rows = dims.rows, samples = samples,
-    gc = "enabled", results = {} }
+    gc = "enabled", clock = cpu and "cpu" or "wall", results = {} }
+  if inject then report.injected_delay = { ms = inject, scenario = opts.inject_scenario or "all" } end
   local problems = {}
   for _, case in ipairs(selected) do
     local missing = {}
@@ -81,11 +102,13 @@ function M.run(backend, opts)
     local parts = chunks(case.data, chunk)
     with_terminal(backend, dims, function(t) feed(t, parts) end) -- warm caches
     local timings = {}
+    local slowed = inject and (opts.inject_scenario == nil or opts.inject_scenario == case.name)
     for i = 1, samples do
       collectgarbage("collect")
       timings[i] = with_terminal(backend, dims, function(t)
         local start = clock()
         feed(t, parts)
+        if slowed then sleep(inject) end
         local elapsed = clock() - start
         assert(elapsed > 0, "clock did not advance")
         return elapsed

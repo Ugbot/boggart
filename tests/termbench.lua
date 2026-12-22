@@ -83,6 +83,33 @@ check(#r.corpus_sha256 == 64, "report identifies the measured corpus")
 rejects(function() runner.run(fake, { bytes = 100, samples = 1,
   scenario = "plain", clock = function() tick = tick + 1000000; return tick end,
   budgets = { plain = { min_mbps = 1e9 } } }) end, "budget regression fails")
+-- The injected delay lands inside the timed region of the named scenario
+-- only, so a gate run with it fails on that scenario and no other (BMUX-12).
+local slept = 0
+local function fake_clock() tick = tick + 1000000; return tick end
+local slowed = runner.run(fake, { bytes = 100, samples = 2, chunk = 7, scenario = "plain",
+  clock = function() tick = tick + slept * 1000000; slept = 0; return fake_clock() end,
+  sleep = function(ms) slept = slept + ms end, inject_delay_ms = 5 })
+check(slowed.results[1].samples_ns[1] > 5000000, "injected delay is timed")
+check(slowed.injected_delay.ms == 5 and slowed.injected_delay.scenario == "all", "report records the injection")
+local ok_slow, slow_err = pcall(runner.run, fake, { bytes = 100, samples = 1, scenario = "plain",
+  clock = function() tick = tick + slept * 1000000; slept = 0; return fake_clock() end,
+  sleep = function(ms) slept = slept + ms end, inject_delay_ms = 50, inject_scenario = "plain",
+  budgets = { plain = { min_mbps = 0.01 } } })
+check(not ok_slow and tostring(slow_err):find("plain: [%d.]+ MB/s below", 1) ~= nil, "slowed scenario is named in the failure")
+local other = runner.run(fake, { bytes = 100, samples = 1, chunk = 7,
+  clock = fake_clock, sleep = function() error("slept outside the named scenario") end,
+  inject_delay_ms = 50, inject_scenario = "plain", scenario = "scroll" })
+check(other.results[1].scenario == "scroll", "other scenarios are not slowed")
+-- The gate times CPU so a loaded machine cannot fail it; a CPU-clock delay
+-- must spin, since sleeping costs no CPU and would never trip the budget.
+local cpu_report = runner.run(fake, { bytes = 100, samples = 1, scenario = "plain",
+  clock = "cpu", inject_delay_ms = 20 })
+check(cpu_report.clock == "cpu" and cpu_report.results[1].median_ns >= 20e6, "CPU clock counts a spun delay")
+check(report.clock == "wall", "wall clock is the default")
+rejects(function() runner.run(fake, { inject_delay_ms = 1, inject_scenario = "typo" }) end,
+  "unknown inject scenario rejected")
+rejects(function() runner.run(fake, { inject_delay_ms = -1 }) end, "negative injected delay rejected")
 rejects(function() runner.run(fake, { samples = 0 }) end, "zero samples rejected")
 rejects(function() runner.run(fake, { chunk = 0 }) end, "zero chunk rejected")
 rejects(function() runner.run(fake, { bytes = -1 }) end, "negative byte target rejected")
