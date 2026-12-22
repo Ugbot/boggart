@@ -33,7 +33,7 @@ One JSON object per version:
 | field | |
 |---|---|
 | `v` | format version, `1` |
-| `kind` | `skill`, `role`, `agent`, `mcp`, `handoff`, `memory`, `note` or `project` (a team project, [projects](projects.md#sync-and-team-projects)) |
+| `kind` | `skill`, `role`, `agent`, `mcp`, `handoff`, `memory`, `note`, `project` (a team project, [projects](projects.md#sync-and-team-projects)) or `review` (a `boggart review` result, [review](review.md)) |
 | `id` | the artifact's name within its kind: letters, digits, `_ . -`, at most 128. Versions with the same kind and id are one artifact |
 | `from` | the principal that wrote this version (`human:<name>`, `agent:<name>`; see [principals](team.md#principals)) |
 | `to` | who it is addressed to: a principal, `"*"` for anyone, or absent when it is not addressed (a skill) |
@@ -59,6 +59,17 @@ A body is JSON and is read as data, never run. A `skill` body has
 `verify` (a tool name). A skill whose instructions are a function, which
 provides tools with code, or whose verify is code cannot be shared this way:
 `boggart team share` refuses it rather than dropping the parts that are code.
+
+| kind | body | loaded by |
+|---|---|---|
+| `skill` | `description`, `instructions`, `tools`, `verify` | the skill loader, by name, after local skills |
+| `role` | `members` (`kind:name` strings), `model`, `agent` | `boggart role`, `--role`, `/role`, after stored roles ([roles](roles.md#roles-from-the-team-binding)) |
+| `agent` | `system`, `model`, `description`, `skills` | agent specs by name, after the built-in ones |
+| `review` | the `boggart.review` artifact | read with `boggart team artifacts`; written by `boggart review --team` |
+| `project` | see [projects](projects.md#sync-and-team-projects) | team projects |
+
+Each is read through the same access rule: a loader only ever sees what the
+acting principal may see.
 
 ## The file/git binding
 
@@ -95,6 +106,7 @@ A file over 1 MiB is ignored. Reads are cached for two seconds per root, so a
 ```sh
 boggart team join eng                       # the local principal joins eng
 boggart team share skill review_notes --team eng
+boggart team share role reviewer --team eng     # a stored role's members, model and agent
 boggart team share note runbook --team ops --file runbook.json
 boggart team move skill review_notes --private
 boggart team artifacts [--json]             # what you may see, with conflicts and ignored files
@@ -105,11 +117,34 @@ boggart team list | mine | leave TEAM
 binding loads by name like any other (`source` `team:<teams>` in the skill
 list); a local skill of the same name comes first.
 
+## Quickstart: two people, one repository
+
+```sh
+# ana, in her clone
+boggart team join eng
+boggart team share skill review_notes --team eng
+git add .boggart/team && git commit -m "team: review_notes" && git push
+
+# bo, in his clone (bo is in eng too)
+git pull
+boggart team artifacts          # skill  review_notes  eng  human:ana
+```
+
+From then on bo's sessions load `review_notes` by name (the skill list shows
+its source as `team:eng`).
+
+Had both edited `review_notes` before pulling, both versions would survive
+the merge: `boggart team artifacts` shows `conflicts: 1`, and the next
+`share` settles it. `tests/moot.lua` runs this drill with two clones of one
+bare repository, including the conflict, a move between folders, and roles
+and agent specs.
+
 ## Not yet
 
-- Roles, agent specs, MCP servers, handoffs and memory as artifacts are in
-  the format, but only skills are loaded from the binding. Handoffs still
-  live in the store ([handoffs](team.md#handoffs)).
+- MCP servers, handoffs and memory are in the format but have no loader
+  from the binding. An MCP server body would be a command to run, so it
+  waits for signed artifacts; handoffs still live in the store
+  ([handoffs](team.md#handoffs)).
 - Signatures (`sig`) are not checked, and tool bodies cannot travel.
 - A serve can be a hub for these artifacts over HTTP: push and pull by
   watermark, with the same files and the same rule
