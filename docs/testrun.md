@@ -19,7 +19,9 @@ Built so far:
 - the verdict (`lua/testrun/{verdict,report,redact}.lua`): the rules that turn raw step results into pass, fail,
   inconclusive or infra, the `verdict.json` record (schema 1), `merged.junit.xml`, `testlog.jsonl`, one evidence
   row and a bounded summary;
-- `boggart test` (`lua/testrun/cli.lua`): the runner from a shell or CI step, with the verdict as the exit code.
+- `boggart test` (`lua/testrun/cli.lua`): the runner from a shell or CI step, with the verdict as the exit code;
+- inferred manifests (`lua/testrun/infer.lua`): a manifest guessed for a project that declares none, and
+  `boggart test --init`, which writes it out as a draft.
 
 ## Spawn: `proc.start`
 
@@ -212,6 +214,43 @@ local testrun = require("testrun")
 local m, err, kind = testrun.load("/path/to/project")     -- reads boggart.tests.lua
 local p, perr = testrun.plan(m, { profile = "gate" })      -- also host = {os=}, cell = {os=, tier=}
 ```
+
+### Inferred manifests
+
+A project with no `boggart.tests.lua` still gets a run: `testrun.infer(root)` guesses a manifest from the files at
+the root and loads it through the same loader, with `source_kind = "inferred"`.
+
+```lua
+local m, err, kind = testrun.infer("/path/to/project")   -- kind "none": nothing to infer from
+local path, err = testrun.init("/path/to/project")       -- writes boggart.tests.lua; never overwrites one
+```
+
+The first match wins, in the order `verify_cmd.detect_test` uses:
+
+| At the root | Inferred |
+|---|---|
+| `CMakeLists.txt` | builds `configure` (`cmake -S . -B build`, only when there is no `build/`) and `build` (`cmake --build build`); suite `ctest` (`ctest --test-dir build`) needing both |
+| `Cargo.toml` | suite `cargo` (`cargo test`) |
+| `go.mod` | suite `go` (`go test`) |
+| `package.json` | suite `vitest` when it depends on vitest, `jest` when it depends on jest and jest-junit, else `npm test --silent` on the `exit` adapter |
+| `pyproject.toml`, `setup.py`, `pytest.ini` | suite `pytest` (`python3 -m pytest`) |
+| `Makefile` with a `test:` target | suite `make` (`make test`) on the `exit` adapter |
+| `tests/` | suite `pytest` (a guess) |
+
+Unlike `verify_cmd`, a Makefile without a `test` target infers nothing: `make test` there can only fail.
+
+An inferred manifest is a guess, so it proves less than a declared one:
+
+- the plan stamps every build and suite `trust = "inferred"`, the weakest level, so a profile with any
+  `require_trust` holds its passes back, and the verdict's `manifest_source` is `inferred`;
+- in gate mode it is **inconclusive** (exit 2) with the reason "no tests declared", and `testrun.test` runs
+  nothing. `testrun.verdict` applies the same rule to a run made some other way;
+- in loop mode it runs like any other plan.
+
+`testrun.init(root)` (and `boggart test --init`) writes the inferred text to `<root>/boggart.tests.lua`, with a
+header saying it is a draft to review. It checks the text loads first and never overwrites an existing manifest.
+The written file plans the same builds and suites as the inference; once committed, it is declared and counts in
+gate mode.
 
 ### Loading is data only
 
@@ -625,14 +664,15 @@ start is inconclusive.
 The overall `status`, first match:
 
 1. the run stopped before it started (`res.status = "infra"`, the disk floor): **infra**;
-2. the profile says `sandbox = "required"`: **infra**. Nothing is confined yet, so every record says
+2. gate mode with an inferred manifest: **inconclusive**, "no tests declared";
+3. the profile says `sandbox = "required"`: **infra**. Nothing is confined yet, so every record says
    `sandbox = "none"` and `network_enforced = false`;
-3. no suite was selected: **inconclusive**, with the reason "empty selection". A run that proves nothing never
+4. no suite was selected: **inconclusive**, with the reason "empty selection". A run that proves nothing never
    passes;
-4. any build or suite whose verdict is fail: **fail**;
-5. else any infra: **infra**;
-6. else any inconclusive (a skip, no tests, an unbelievable report, a trust floor, a ratchet drop): **inconclusive**;
-7. else **pass**.
+5. any build or suite whose verdict is fail: **fail**;
+6. else any infra: **infra**;
+7. else any inconclusive (a skip, no tests, an unbelievable report, a trust floor, a ratchet drop): **inconclusive**;
+8. else **pass**.
 
 | Status | Exit code |
 |---|---|
@@ -756,7 +796,9 @@ boggart test --list                   # the plan; nothing runs
 boggart test --explain-env            # each step's environment names and what was dropped
 ```
 
-The manifest is the nearest `boggart.tests.lua` at or above the current directory, or `--root DIR`. The run is
+The manifest is the nearest `boggart.tests.lua` at or above the current directory, or `--root DIR`. When there is
+none, the manifest is inferred at `--root DIR` or the current directory (see "Inferred manifests"): loop mode runs
+it and says so on the first line, gate mode exits 2. The run is
 `testrun.test` with the plan narrowed by `--profile`, `--suite` and `--label` (all repeatable but `--profile`), so
 it writes the same files and evidence row as any other run. Only the bare word `test` as the first argument is
 this command: `boggart "test the parser"` is still a prompt. No agent session, MCP server or model is started.
@@ -768,11 +810,12 @@ this command: `boggart "test the parser"` is still a prompt. No agent session, M
 | `--mode loop\|gate`, `--jobs N` | as in `testrun.run` |
 | `--root DIR` | the project root |
 | `--list` | print the plan, run nothing; with `--json`, `testrun.encode(plan)` |
+| `--init` | write `boggart.tests.lua` at `--root DIR` or the current directory from the inference; run nothing. Exit 2 when one exists or nothing can be inferred |
 | `--json` | print the verdict record instead of the summary |
 | `--explain-env` | print, per step, the names the child would get and every dropped name with its reason; values are never printed. Built by the code the scheduler uses, with run dirs shown as `<run>/...`; nothing is created or started |
 
 Without `--json` the output is the bounded summary. The exit code is the overall status: 0 pass, 1 fail,
-2 inconclusive, 3 infra. A usage error, a missing or broken manifest, and a plan error are 2: nothing was proven
+2 inconclusive, 3 infra. A usage error, a broken manifest, no manifest and nothing to infer one from, and a plan error are 2: nothing was proven
 either way.
 
 ## Limits

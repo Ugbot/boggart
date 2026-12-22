@@ -164,6 +164,13 @@ function M.make(m, opts)
       profiles[e.name] = flatten(e.kind, e.name, e.spec)
     end
   end
+  -- A guessed manifest proves no more than the guess: every step carries
+  -- trust "inferred", so a profile's require_trust and gate mode see it.
+  if m.source_kind == "inferred" then
+    for _, list in ipairs({ builds, suites }) do
+      for _, st in ipairs(list) do st.trust = adapters.weakest(st.trust, "inferred") end
+    end
+  end
 
   -- 4: checks on the whole set, before selection, so a broken suite is an
   -- error under every profile.

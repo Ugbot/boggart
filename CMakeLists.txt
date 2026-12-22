@@ -1928,6 +1928,7 @@ list(APPEND BOGGART_LUA_SUITES testrun_verdict)
 # BTEST-30: every manifest field is enforced or stamped unenforced in the verdict
 list(APPEND BOGGART_LUA_SUITES testrun_enforce)
 list(APPEND BOGGART_LUA_SUITES testrun_cli)
+list(APPEND BOGGART_LUA_SUITES testrun_infer)
 list(APPEND BOGGART_LUA_SUITES swarmbench)
 # BSWARM-70: the watchdog names stalled latch/io waits and CPU spins
 list(APPEND BOGGART_LUA_SUITES watchdog_liveness)
@@ -2907,6 +2908,9 @@ set_tests_properties(testrun_adapter_ctest PROPERTIES TIMEOUT 300)
 find_program(BOGGART_TEST_NODE NAMES node nodejs)
 set_property(TEST wasm_core APPEND PROPERTY ENVIRONMENT
   "BOGGART_WASM_CORE=${BOGGART_WASM_CORE}" "BOGGART_TEST_NODE=${BOGGART_TEST_NODE}")
+# testrun_infer runs `boggart test` on a clean CMake fixture with this build's cmake (BTEST-9).
+set_property(TEST testrun_infer APPEND PROPERTY ENVIRONMENT "BOGGART_TEST_CMAKE=${CMAKE_COMMAND}")
+set_tests_properties(testrun_infer PROPERTIES TIMEOUT 300)
 find_program(BOGGART_TEST_PYTHON3 NAMES python3)
 set(_pytest_path "")
 if(BOGGART_TEST_PYTHON3)

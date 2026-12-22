@@ -16,6 +16,7 @@
 --
 -- Loading runs the manifest as data only: see testrun.dsl and testrun.load.
 local load = require("testrun.load")
+local infer = require("testrun.infer")
 local dsl = require("testrun.dsl")
 local plan = require("testrun.plan")
 local sched = require("testrun.sched")
@@ -33,6 +34,16 @@ function M.load(root, opts) return load.file(root, opts) end
 
 -- Load a manifest from source text (opts.root names the project root).
 function M.load_source(src, opts) return load.source(src, opts) end
+
+-- A manifest guessed from the files at <root>, for a project that declares
+-- none (testrun.infer): source_kind "inferred", every step trust "inferred",
+-- and gate mode refuses it. Returns the manifest or nil, err, kind ("none":
+-- nothing to infer from).
+function M.infer(root, opts) return infer.load(root, opts) end
+
+-- Write the inferred manifest to <root>/boggart.tests.lua as a draft to
+-- review. Never overwrites one. Returns the path, spec or nil, err.
+function M.init(root, opts) return infer.init(root, opts) end
 
 -- Resolve a loaded manifest for a host, cell and profile.
 function M.plan(m, opts) return plan.make(m, opts) end
@@ -60,6 +71,15 @@ M.EXIT = verdict.EXIT
 --          evidence_id, evidence_error }
 function M.test(p, opts)
   opts = opts or {}
+  if opts.mode == "gate" and p.manifest_source == "inferred" then
+    -- The verdict is inconclusive whatever runs (testrun.verdict), so nothing
+    -- is started, and nothing is written: there is no run to point at.
+    local res = { mode = "gate", builds = {}, suites = {}, started = os.time(),
+                  run_id = opts.run_id or require("testrun.env").run_id(),
+                  cell = opts.cell or sched.cell_name(p.cell) }
+    local v = verdict.make(p, res, opts)
+    return v, { res = nil, summary = report.summary(v, nil) }
+  end
   local res = sched.run(p, opts)
   local v = verdict.make(p, res, opts)
   local info = { res = res }

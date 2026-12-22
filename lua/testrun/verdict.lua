@@ -422,6 +422,12 @@ function M.make(plan, res, opts)
   if res.status == "infra" then
     status = "infra"
     reason("run: " .. tostring(res.reason or "infra"))
+  elseif v.mode == "gate" and v.manifest_source == "inferred" then
+    -- A gate proves the project's own declared tests passed; a guessed
+    -- manifest declares nothing, so whatever it ran is not that proof.
+    status = "inconclusive"
+    reason("run: no tests declared: the manifest was inferred, and gate mode counts only a declared "
+      .. "boggart.tests.lua (boggart test --init writes a draft)")
   elseif profile.sandbox == "required" then
     status = "infra"
     reason("run: the profile requires a sandbox and none is available (sandbox = \"none\")")

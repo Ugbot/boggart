@@ -17,8 +17,10 @@ M.USAGE = [[usage: boggart test [options]
   --label LABEL     run only suites carrying this label (repeatable)
   --mode loop|gate  TERM->KILL grace and policies (default loop)
   --jobs N          suites at once (default 1)
-  --root DIR        the project root (default: nearest boggart.tests.lua upward)
+  --root DIR        the project root (default: nearest boggart.tests.lua upward,
+                    else the current directory with an inferred manifest)
   --list            print the plan and run nothing
+  --init            write boggart.tests.lua at the root from what is there; run nothing
   --json            print verdict.json (with --list: the plan) instead of the summary
   --explain-env     print each step's environment names and what was dropped; run nothing
 exit: 0 pass, 1 fail, 2 inconclusive (or a usage or manifest error), 3 infra]]
@@ -49,6 +51,7 @@ function M.parse(args)
     local v, err
     if a == "-h" or a == "--help" then o.help = true
     elseif a == "--list" then o.list = true
+    elseif a == "--init" then o.init = true
     elseif a == "--json" then o.json = true
     elseif a == "--explain-env" then o.explain_env = true
     elseif a == "--profile" then v, err = value(a); o.profile = v
@@ -108,6 +111,9 @@ end
 -- The plan as lines: what would run, and nothing is started to find out.
 local function list_text(p)
   local out = {}
+  if p.manifest_source == "inferred" then
+    out[#out + 1] = "manifest inferred (no boggart.tests.lua): every step is trust inferred; gate mode counts none"
+  end
   out[#out + 1] = string.format("plan %s profile %s cell %s%s", p.plan_digest:sub(1, 12),
     p.profile and p.profile.name or "-", tostring(p.cell and p.cell.os),
     p.cell and p.cell.tier and ("-" .. p.cell.tier) or "")
@@ -150,19 +156,37 @@ function M.main(args, ctx)
   if o.help then return M.USAGE, 0 end
   local testrun = require("testrun")
 
+  local MANIFEST = require("testrun.load").MANIFEST
+  local cwd = ctx.cwd or require("uv").cwd()
   local root = o.root
   if root then
     root = root:gsub("/+$", "")
     if root == "" then root = "/" end
-  else
-    local cwd = ctx.cwd or require("uv").cwd()
+  elseif not o.init then
     root = M.find_root(cwd)
-    if not root then
-      return "boggart test: no " .. require("testrun.load").MANIFEST .. " here or in any parent of " .. cwd, 2
-    end
   end
 
-  local m, lerr, kind = testrun.load(root)
+  if o.init then
+    local path, ierr = testrun.init(root or cwd)
+    if not path then return "boggart test --init: " .. tostring(ierr), 2 end
+    return "wrote " .. path .. ": a draft from what is at the root; review it, then commit it", 0
+  end
+
+  -- No manifest anywhere: guess one at the root asked for, or the current
+  -- directory. Loop mode runs it at trust inferred; gate mode refuses it in
+  -- the verdict (inconclusive), so a guess never passes a gate.
+  local m, lerr, kind
+  -- lstat too: a dangling manifest symlink is a broken declaration, not an
+  -- absent one, and the loader says so.
+  if root and (sys.stat(root .. "/" .. MANIFEST) or require("uv").fs_lstat(root .. "/" .. MANIFEST)) then
+    m, lerr, kind = testrun.load(root)
+  else
+    root = root or cwd
+    m, lerr, kind = testrun.infer(root)
+    if not m and kind == "none" then
+      return "boggart test: no " .. MANIFEST .. " here or in any parent of " .. cwd .. ", and " .. tostring(lerr), 2
+    end
+  end
   if not m then return string.format("boggart test: manifest (%s): %s", tostring(kind), tostring(lerr)), 2 end
   local p, plerr = testrun.plan(m, { profile = o.profile, suites = o.suites, labels = o.labels })
   if not p then return "boggart test: " .. tostring(plerr), 2 end
@@ -183,6 +207,10 @@ function M.main(args, ctx)
   local code = EXIT[v.status] or 2
   if o.json then return json.encode(v), code end
   local text = info.summary or ""
+  if p.manifest_source == "inferred" then
+    text = "no " .. MANIFEST .. (o.mode == "gate" and ": inferred one, which gate mode does not run"
+      or ": ran an inferred manifest") .. " (boggart test --init writes it for review)\n" .. text
+  end
   if info.write_error then text = text .. "\nverdict files not written: " .. tostring(info.write_error) end
   return text, code
 end

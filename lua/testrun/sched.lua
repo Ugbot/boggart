@@ -101,6 +101,7 @@ local function cell_name(cell)
   if cell.tier then n = n .. "-" .. tostring(cell.tier) end
   return n
 end
+M.cell_name = cell_name
 
 -- A step name as a path component. Names match [%w_][%w_.:-]*; ':' is not a
 -- legal file name character on Windows, and '~' can never be part of a name, so
