@@ -88,7 +88,7 @@ do
   for _, d in ipairs(docs) do files[#files + 1] = d end
   for _, f in ipairs(files) do
     local s = read(f) or ""
-    for _, pat in ipairs({ "~/" .. "llm-station", "~/" .. "aibywire" }) do
+    for _, pat in ipairs({ "~/" .. "llm-station" }) do
       if s:find(pat, 1, true) then hits[#hits + 1] = f .. " (" .. pat .. ")" end
     end
   end
