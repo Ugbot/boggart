@@ -53,7 +53,8 @@ local syntax={chunk=true,return_statement=true,expression_list=true,table_constr
  string=true,string_content=true,number=true,if_statement=true,elseif_statement=true,else_statement=true,
  binary_expression=true,unary_expression=true,dot_index_expression=true,bracket_index_expression=true,
  parenthesized_expression=true,for_statement=true,for_generic_clause=true,for_numeric_clause=true,empty_statement=true,
- ['true']=true,['false']=true,['nil']=true}
+ while_statement=true,repeat_statement=true,['true']=true,['false']=true,['nil']=true}
+local loop_kinds={for_statement=true,while_statement=true,repeat_statement=true}
 local function lower(alignment,options,ti,probe)
  local supplied=options.ast_indexes and options.ast_indexes[ti]
  local association=alignment.variants[ti].ast
@@ -98,6 +99,13 @@ local function lower(alignment,options,ti,probe)
   while n and n.id~=body.id do if n.kind==kind then return true end;n=nodes[n.parent] end
   return false
  end
+ local function in_loop(n)
+  while n and n.id~=body.id do if loop_kinds[n.kind] then return true end;n=nodes[n.parent] end
+  return false
+ end
+ -- Resolutions inside a loop are emitted through a per-run memo, so the
+ -- candidate resolves each such key once however many iterations run.
+ local memo_resolve=false
  for _,n in ipairs(nodes)do
   if n.named and not syntax[n.kind] then fail('unsupported_syntax') end
   if n.kind=='function_definition' and n.id~=fn.id then fail('unsupported_closure') end
@@ -134,12 +142,21 @@ local function lower(alignment,options,ti,probe)
    end
    loops[n.id]=#loops+1
   end
+  if n.kind=='while_statement' or n.kind=='repeat_statement' then
+   -- Same zero-or-more grammar as a for loop (repeat: one-or-more). The
+   -- condition is ordinary source under the literal and global rules, and the
+   -- emitted iteration limit stops a condition that never turns.
+   if not child(index,n,'condition') or not child(index,n,'body') then fail('unsupported_loop') end
+   loops[n.id]=#loops+1
+  end
   if n.kind=='function_call' then
    local m=method(n);local args=named(index,child(index,n,'arguments'))
    -- A loop may repeat a capability call: each observed occurrence is matched
-   -- to its lexical site below. Provider resolutions and observations in a loop
-   -- stay refused, since nothing ties their repetitions to observed evidence.
-   if m and m~='call' and within(n,'for_statement') then fail('effectful_loop_unsupported') end
+   -- to its lexical site below. Observations in a loop stay refused, since
+   -- nothing ties their repetitions to observed evidence. A resolution is
+   -- memoized per run instead (see memo_resolve), so it never repeats.
+   if m and m~='call' and m~='resolve' and in_loop(n) then fail('effectful_loop_unsupported') end
+   if m=='resolve' and in_loop(n) then memo_resolve=true end
    if m=='call' then
     if #args~=2 or not literal(index,args[1]) or not identifier(literal(index,args[1])) then fail('unsupported_call') end
     local declaration=nodes[n.parent] and nodes[nodes[n.parent].parent]
@@ -176,8 +193,8 @@ local function lower(alignment,options,ti,probe)
  for _,n in ipairs(nodes)do
   if parameters[n.id] then
    -- A replacement is an executable provider resolution, even though the
-   -- historical node was data. Apply the same pure-loop boundary as source calls.
-   if within(n,'for_statement') then fail('effectful_loop_unsupported') end
+   -- historical node was data; in a loop it goes through the same memo.
+   if in_loop(n) then memo_resolve=true end
    if allowed[n.id] then fail('invalid_parameter') end
    if parameters[n.id]==literal(index,n) then fail('invalid_parameter') end
    used[n.id]=true;require_key(parameters[n.id],n.id,'parameterized_literal')
@@ -224,9 +241,17 @@ local function lower(alignment,options,ti,probe)
    for _,arm in ipairs(arms)do if #arm>0 then return {{kind='branch',arms=arms}} end end
    return seq
   end
-  if n.kind=='for_statement' then
+  if n.kind=='for_statement' or n.kind=='while_statement' then
    local inner=grammar(child(index,n,'body'))
    return #inner>0 and {{kind='loop',body=inner}} or seq
+  end
+  if n.kind=='repeat_statement' then
+   -- The body always runs once, then zero or more times.
+   local inner=grammar(child(index,n,'body'))
+   if #inner==0 then return seq end
+   for _,item in ipairs(inner)do seq[#seq+1]=item end
+   seq[#seq+1]={kind='loop',body=inner}
+   return seq
   end
   for _,id in ipairs(n.children)do
    for _,item in ipairs(grammar(nodes[id]))do seq[#seq+1]=item end
@@ -321,7 +346,8 @@ local function lower(alignment,options,ti,probe)
     local rhs=deps(child(index,n,nil,'expression_list'))
     local ancestor=nodes[n.parent]
     while ancestor and ancestor.id~=body.id do
-     if ancestor.kind=='if_statement' or ancestor.kind=='elseif_statement' then union(rhs,deps(child(index,ancestor,'condition'))) end
+     -- A write under a branch or a conditional loop depends on its predicate.
+     if ancestor.kind=='if_statement' or ancestor.kind=='elseif_statement' or ancestor.kind=='while_statement' or ancestor.kind=='repeat_statement' then union(rhs,deps(child(index,ancestor,'condition'))) end
      ancestor=nodes[ancestor.parent]
     end
     for _,v in ipairs(named(index,child(index,n,nil,'variable_list')))do
@@ -348,6 +374,14 @@ local function lower(alignment,options,ti,probe)
    table.remove(path,1);return producers[n.binding],table.concat(path,'/')
   end
  end
+ local function shared_loop(a,b)
+  local outer={}
+  local n=nodes[a]
+  while n and n.id~=body.id do if loop_kinds[n.kind] then outer[n.id]=true end;n=nodes[n.parent] end
+  n=nodes[b]
+  while n and n.id~=body.id do if outer[n.id] then return true end;n=nodes[n.parent] end
+  return false
+ end
  local binding_map,unknowns={},{}
  local function validate_arg(n,consumer,input)
   local producer,output=direct(n)
@@ -372,8 +406,11 @@ local function lower(alignment,options,ti,probe)
    end
   else
    for origin in pairs(deps(n))do
-    if origin>=consumer then fail('binding_evidence_required') end
-    binding_map[#binding_map+1]={consumer=consumer,producer=origin,input=input,kind='source_transformation',node=n.id}
+    -- A later site can only reach an earlier one through a loop they share: the
+    -- value is the previous iteration's, so it is labelled loop_carried.
+    local carried=origin>=consumer and shared_loop(calls[origin].node,calls[consumer].node)
+    if origin>=consumer and not carried then fail('binding_evidence_required') end
+    binding_map[#binding_map+1]={consumer=consumer,producer=origin,input=input,kind='source_transformation',node=n.id,loop_carried=carried or nil}
     unknowns[#unknowns+1]={code='transformed_value_lineage_unobserved',node=n.id,producer=origin,consumer=consumer}
    end
   end
@@ -390,8 +427,16 @@ local function lower(alignment,options,ti,probe)
   local parts={};for _,id in ipairs(n.children)do parts[#parts+1]=emit(nodes[id]) end
   return table.concat(parts,n.kind=='block' and '\n' or ' ')
  end
+ local function resolve_key(n)
+  local m=n.kind=='function_call' and method(n)
+  if m=='resolve' then return literal(index,named(index,child(index,n,'arguments'))[1]) end
+ end
  emit=function(n)
-  if parameters[n.id] then return 'ctx:resolve('..string.format('%q',parameters[n.id])..')' end
+  if parameters[n.id] then
+   return (in_loop(n) and '_compiled_resolve(' or 'ctx:resolve(')..string.format('%q',parameters[n.id])..')'
+  end
+  local key=resolve_key(n)
+  if key and in_loop(n) then return '_compiled_resolve('..string.format('%q',key)..')' end
   local call=call_by_node[n.id]
   if call then
    local site='observed_call_'..call.occurrence
@@ -407,14 +452,31 @@ local function lower(alignment,options,ti,probe)
    local clause=child(index,n,'clause');local loop_body=child(index,n,'body');local counter='_compiled_loop_'..loops[n.id]
    return 'do local '..counter..'=0\nfor '..ordinary(clause)..' do\n'..counter..'='..counter..'+1\nif '..counter..'>1024 then error("compiled_loop_limit") end\n'..emit(loop_body)..'\nend end'
   end
+  if n.kind=='while_statement' or n.kind=='repeat_statement' then
+   local counter='_compiled_loop_'..loops[n.id]
+   local guard=counter..'='..counter..'+1\nif '..counter..'>1024 then error("compiled_loop_limit") end\n'
+   local cond,loop_body=emit(child(index,n,'condition')),emit(child(index,n,'body'))
+   if n.kind=='while_statement' then
+    return 'do local '..counter..'=0\nwhile '..cond..' do\n'..guard..loop_body..'\nend end'
+   end
+   -- The guard sits inside the repeat body so the until condition still sees the body's locals.
+   return 'do local '..counter..'=0\nrepeat\n'..guard..loop_body..'\nuntil '..cond..' end'
+  end
   return ordinary(n)
  end
- local source='return {run=function(ctx)\n'..emit(body)..'\nend}\n'
+ local main=emit(body)
+ local prelude=''
+ if memo_resolve then
+  -- nil is not memoized: an optional key that failed is asked again, as the source would.
+  prelude='local _compiled_resolved={}\nlocal function _compiled_resolve(key)\nlocal value=_compiled_resolved[key]\nif value==nil then value=ctx:resolve(key);_compiled_resolved[key]=value end\nreturn value\nend\n'
+ end
+ local source='return {run=function(ctx)\n'..prelude..main..'\nend}\n'
  if #source>262144 then fail('resource_limit') end
  for _,map in ipairs(maps)do
   local pos=assert(source:find(string.format('%q',map.site),1,true))
   local _,lines=source:sub(1,pos):gsub('\n','');map.generated_line=lines+1
  end
+ if memo_resolve then unknowns[#unknowns+1]={code='loop_resolution_once_per_run'} end
  return {source=source,required=required,maps=maps,calls=calls,bindings=binding_map,unknowns=unknowns,index=index,loops=loop_count,control=control}
 end
 function M.candidate(alignment,options)
@@ -460,9 +522,11 @@ function M.candidate(alignment,options)
   end
   local first=lowered[1]
   -- A call site under a branch or loop may be unobserved in some traces. Its
-  -- descriptor comes from the traces that did observe it, and they must agree;
-  -- a site no trace observed has no evidence to pin and is refused.
-  local site_traces={}
+  -- descriptor comes from the traces that did observe it, and they must agree.
+  -- A site no trace observed borrows the contract another site observed for the
+  -- same capability ID (one ID has one pin anyway); with no such site there is
+  -- no evidence to pin and it is refused.
+  local site_traces,unobserved={},{}
   for i,call in ipairs(first.calls)do
    local descriptor,evidence,counts=nil,nil,{}
    for ti,item in ipairs(lowered)do
@@ -476,11 +540,26 @@ function M.candidate(alignment,options)
      else descriptor,evidence=other.descriptor,{trace=ti,other.evidence[1],other.evidence[2]} end
     end
    end
-   if not descriptor then fail('unobserved_call_site') end
-   call.descriptor=descriptor;call.evidence=call.evidence or evidence;site_traces[i]=counts
+   if descriptor then call.descriptor=descriptor;call.evidence=call.evidence or evidence
+   else unobserved[#unobserved+1]=call end
+   site_traces[i]=counts
+  end
+  local pinned={}
+  for _,call in ipairs(unobserved)do
+   local donor
+   for _,other in ipairs(first.calls)do
+    if other.name==call.name and other.descriptor and not pinned[other] then donor=other;break end
+   end
+   if not donor then fail('unobserved_call_site') end
+   pinned[call]=donor.occurrence
+   call.descriptor=donor.descriptor
+   call.evidence={trace=donor.evidence.trace,donor.evidence[1],donor.evidence[2],borrowed_from_call=donor.occurrence}
   end
   for _,map in ipairs(first.maps)do
-   if map.call then map.evidence=first.calls[map.call].evidence;map.observed_occurrences=site_traces[map.call] end
+   if map.call then
+    map.evidence=first.calls[map.call].evidence;map.observed_occurrences=site_traces[map.call]
+    if pinned[first.calls[map.call]] then map.observation='call_site_unobserved_contract_borrowed' end
+   end
   end
   -- workflow.capabilities pins one version per ID, not one per call site. A
   -- repeated ID must have one consistent observed contract before constructing it.
@@ -511,6 +590,10 @@ function M.candidate(alignment,options)
   unknowns[#unknowns+1]={code='candidate_requires_held_out_evaluation'}
   unknowns[#unknowns+1]={code='current_source_authority_must_be_revalidated_by_host'}
   unknowns[#unknowns+1]={code='unobserved_paths'}
+  for _,call in ipairs(unobserved)do
+   -- The arm's code is lowered from source, but nothing shows it runs as written.
+   unknowns[#unknowns+1]={code='unobserved_call_site_pinned_by_capability',call=call.occurrence,capability=call.name,from_call=pinned[call]}
+  end
   if first.loops>0 then unknowns[#unknowns+1]={code='loop_limit_synthesized',limit=1024} end
   if first.control then
    manifest.control_flow='source_derived'

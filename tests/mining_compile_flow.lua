@@ -192,6 +192,108 @@ local function source_refusal(source,code)
  refused(nil,select(2,compile_traces(index,{two,none})),code)
 end
 source_refusal(flow_source:gsub("local sent={}","local sent={}\n local helper=function(x) return x end"),'unsupported_closure')
-source_refusal(flow_source:gsub("local receipt=ctx:call%('flow.notify',{to=person}%)","local receipt=ctx:call('flow.notify',{to=ctx:resolve('who')})"),'effectful_loop_unsupported')
-source_refusal(flow_source:gsub("for _,person in ipairs%(roster.result%) do","while true do local person=1"),'unsupported_syntax')
+source_refusal(flow_source:gsub("local logged=ctx:call","ctx:observe('dataflow',nil,{site='loop'})\n  local logged=ctx:call"),'effectful_loop_unsupported')
+source_refusal(flow_source:gsub("for _,person in ipairs%(roster.result%) do","while true do local person=1 if person then break end"),'unsupported_syntax')
+
+-- Replays a compiled candidate for each named roster shape and checks it makes
+-- exactly the observed calls; returns the snapshots for extra checks.
+local function replay(id,result,shapes,extra_context)
+ assert(workflow.register{id=id,version='1',source=result.source,source_hash=result.source_hash,capabilities=result.manifest.capabilities})
+ local runs={}
+ for name,shape in pairs(shapes)do
+  made={}
+  local context={team=teams[name]}
+  for k,v in pairs(extra_context or {})do context[k]=v end
+  local run=assert(workflow.start(id,{authority=authority,context=context})):snapshot()
+  check(run.status=='succeeded',id..' runs the '..name..' path: '..tostring(run.error and run.error.code))
+  check(#made==#shape,id..' '..name..' path makes as many calls as observed: '..#made)
+  for i,call in ipairs(shape)do check(made[i]==call[1],id..' '..name..' path call '..i..' is '..call[1]) end
+  runs[name]=run
+ end
+ return runs
+end
+local function has_unknown(result,code)
+ for _,u in ipairs(result.unknowns)do if u.code==code then return u end end
+end
+
+-- BRAIN-53: a while loop is the same zero-or-more grammar. The roster written
+-- as `while #sent<#roster.result` compiles from the same traces and replays.
+local while_source=flow_source:gsub("for _,person in ipairs%(roster.result%) do",
+ "while #sent<#roster.result do\n  local person=roster.result[#sent+1]")
+assert(while_source~=flow_source)
+local wi=assert(ast.index(while_source,'1'))
+local wc,wwhy=compile_traces(wi,{two,none,one})
+check(wc,'a while loop over effectful calls compiles: '..tostring(wwhy and wwhy.code))
+check(wc.source:find('while # sent < # roster . result do',1,true),'the while loop is lowered as written')
+check(wc.source:find('compiled_loop_limit',1,true),'and carries the iteration limit')
+-- notify reads roster.result[#sent+1], and sent is written by the later log
+-- site: that is the previous iteration's value, not a forward reference.
+local carried=false
+for _,b in ipairs(wc.manifest.bindings)do if b.consumer==2 and b.producer==3 and b.loop_carried then carried=true end end
+check(carried,'a later site read through the loop is labelled loop_carried')
+local while_runs=replay('compiled-flow-while',wc,observed)
+check(while_runs.two.result.sent[2]=='logged:sent:Bo','each while iteration reads its own entry')
+-- A while loop takes no fixed bound either.
+local while_fixed=while_source:gsub('#sent<#roster.result','#sent<5')
+refused(nil,select(2,compile_traces(assert(ast.index(while_fixed,'1')),{two,none})),'unsafe_literal')
+
+-- BRAIN-53: a repeat loop runs its body at least once, so traces of one and two
+-- iterations derive and an empty-roster trace (no loop call) does not.
+local repeat_source=[[return {run=function(ctx)
+ local roster=ctx:call('flow.roster',{team=ctx:resolve('team')})
+ local sent={}
+ repeat
+  local receipt=ctx:call('flow.notify',{to=roster.result[#sent+1]})
+  local logged=ctx:call('flow.log',{entry=receipt.result})
+  sent[#sent+1]=logged.result
+ until #sent>=#roster.result
+ return {sent=sent}
+end}]]
+local ri=assert(ast.index(repeat_source,'1'))
+local rc,rwhy=compile_traces(ri,{two,one})
+check(rc,'a repeat loop over effectful calls compiles: '..tostring(rwhy and rwhy.code))
+check(rc.source:find('until # sent >= # roster . result',1,true),'the repeat loop is lowered as written')
+local repeat_runs=replay('compiled-flow-repeat',rc,{two=two,one=one})
+check(repeat_runs.two.result.sent[2]=='logged:sent:Bo','each repeat iteration reads its own entry')
+refused(nil,select(2,compile_traces(ri,{two,none})),'source_correspondence_required')
+
+-- BRAIN-53: a resolution inside a loop compiles to a per-run memo, so however
+-- many iterations run, the key is resolved once.
+local resolve_source=flow_source:gsub("ctx:call%('flow.notify',{to=person}%)","ctx:call('flow.notify',{to=person,via=ctx:resolve('channel')})")
+assert(resolve_source~=flow_source)
+local rsi=assert(ast.index(resolve_source,'1'))
+local rsc,rswhy=compile_traces(rsi,{two,none,one})
+check(rsc,'a resolution inside a loop compiles: '..tostring(rswhy and rswhy.code))
+check(rsc.source:find('_compiled_resolve("channel")',1,true),'the loop resolution goes through the memo')
+check(rsc.source:find('ctx : resolve ( "team" )',1,true),'a resolution outside loops is left as written')
+check(has_unknown(rsc,'loop_resolution_once_per_run'),'the once-per-run resolution is an explicit unknown')
+local channel_required=false
+for _,r in ipairs(rsc.required_context)do if r.key=='channel' then channel_required=true end end
+check(channel_required,'the loop key is still required context')
+local resolve_runs=replay('compiled-flow-resolve',rsc,observed,{channel='email'})
+local function resolutions(run,key)
+ local n=0
+ for _,r in ipairs(run.resolutions)do if r.provenance and r.provenance.key==key then n=n+1 end end
+ return n
+end
+check(resolutions(resolve_runs.two,'channel')==1,'two iterations resolve the loop key once: '..resolutions(resolve_runs.two,'channel'))
+check(resolutions(resolve_runs.none,'channel')==0,'zero iterations never resolve it')
+
+-- BRAIN-53: an arm no trace took may still compile when another site observed
+-- the same capability ID: it borrows that contract and says so.
+local borrow_source=flow_source:gsub("local alert=ctx:call%('flow.alert',{team=roster.result}%)\n  return {sent=sent,alert=alert.result}",
+ "local alert=ctx:call('flow.log',{entry=#sent})\n  return {sent=sent,alert=alert.result}")
+assert(borrow_source~=flow_source)
+local bi=assert(ast.index(borrow_source,'1'))
+local bc,bwhy=compile_traces(bi,{two,one})
+check(bc,'an unobserved arm calling an observed capability compiles: '..tostring(bwhy and bwhy.code))
+local borrowed=has_unknown(bc,'unobserved_call_site_pinned_by_capability')
+check(borrowed and borrowed.capability=='flow.log' and borrowed.call==4 and borrowed.from_call==3,'the borrowed pin is an explicit unknown naming its source site')
+local borrowed_map=false
+for _,entry in ipairs(bc.source_map)do
+ if entry.call==4 then borrowed_map=entry.observation=='call_site_unobserved_contract_borrowed' and entry.evidence.borrowed_from_call==3 end
+end
+check(borrowed_map,'the source map marks the unobserved site and the evidence it borrowed')
+local borrow_runs=replay('compiled-flow-borrow',bc,{two=two,one=one,none={{'flow.roster'},{'flow.log'}}})
+check(borrow_runs.none.result.alert=='logged:0','the unobserved arm runs on the input that takes it')
 print('mining_compile_flow: '..count..' checks passed')

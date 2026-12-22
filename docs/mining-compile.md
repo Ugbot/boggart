@@ -133,22 +133,38 @@ including independent reads feeding a later join and whole-object binding.
 Source must return either `function(ctx) ... end` or `{run=function(ctx) ... end}`.
 The supported subset preserves local declarations, table constructors, field and
 index reads, scalar operators, conditions, returns, and `assert`/`type` guards.
-It supports `for ... in ipairs(value) do ... end` and counted `for i=a,b[,c] do ... end`
-loops with local table mutations, such as a replied-person set and a missing-person
-list. A counted loop's bounds follow the literal rules below (only `0` and `1` are
-retained), so its end is usually a length such as `#roster.result`; the counter is
-labelled as derived from whatever the bounds read. Each loop gets a synthesized
-1,024-iteration guard; nested loops also remain subject to the existing workflow
-instruction budget. Capability calls inside these loops are matched to observed
-occurrences (below). Provider resolutions and explicit observations inside loops
+It supports `for ... in ipairs(value) do ... end`, counted `for i=a,b[,c] do ... end`,
+`while cond do ... end` and `repeat ... until cond` loops with local table mutations,
+such as a replied-person set and a missing-person list. Bounds and conditions follow
+the literal rules below (only `0` and `1` are retained), so they usually read a
+length such as `#roster.result`. A counted loop's counter is labelled as derived from
+whatever its bounds read, and a write inside a `while`/`repeat` body depends on the
+loop condition, as a write inside an `if` arm depends on its predicate. Each loop gets
+a synthesized 1,024-iteration guard (inside a `repeat` body, so `until` still sees
+the body's locals); nested loops also remain subject to the existing workflow
+instruction budget. `break` and `goto` stay unsupported. Capability calls inside these
+loops are matched to observed occurrences (below). Explicit observations inside loops
 are refused: nothing ties their repetitions to observed evidence.
-Literal parameter substitutions inside loop bodies or iterators are also refused: a
-substitution emits a provider resolution and obeys the same effect boundary. Resolve
-a current collection before entering a loop instead.
+
+A provider resolution inside a loop, written as `ctx:resolve('key')` or emitted for a
+literal parameter substitution in a loop body or iterator, is lowered through a
+generated per-run memo (`_compiled_resolve`): the key is resolved the first time an
+iteration reaches it and reused afterwards, so provider effects never repeat per
+iteration and a loop that runs zero times resolves nothing. A failed (nil) resolution
+is not memoized. Resolutions outside loops are emitted as written. The candidate
+lists `loop_resolution_once_per_run` in `unknowns`: a provider whose value changes
+between calls in one run would behave differently from the source.
+
+A call argument that reads a value written by a later call site in the same loop
+(`roster.result[#sent+1]`, where `sent` is filled by a later `log` call) reads the
+previous iteration's value. It is labelled `source_transformation` with
+`loop_carried=true`; the same read outside a shared loop is still a forward reference
+and refused as `binding_evidence_required`.
 
 Capability calls must be direct `local outcome=ctx:call('capability', args)`
-declarations. They may be conditional or inside an `ipairs` or counted loop, but every
-source call site must have been observed in at least one selected trace. Each is wrapped in a generated `ctx:step` that
+declarations. They may be conditional or inside any supported loop. A call site no
+selected trace observed is accepted only when another site observed the same
+capability ID (see "Calls under branches and loops"). Each is wrapped in a generated `ctx:step` that
 checks the actual structured outcome's `status` and returns the outcome intact.
 This preserves `.result`, `.receipt`, and current policy mediation. Failures stop
 execution rather than trying another model or transport. The existing runtime's
@@ -166,22 +182,25 @@ eager requirement to resolve unused branch inputs.
 
 ## Calls under branches and loops
 
-When a capability call sits inside an `if`/`elseif`/`else` arm or an `ipairs`
-or counted loop, traces of one source legitimately differ: a branch call appears in some
+When a capability call sits inside an `if`/`elseif`/`else` arm or a loop, traces of one source legitimately differ: a branch call appears in some
 traces only, and a loop call repeats once per iteration. Pairwise alignment then
 reports `incomplete_alignment` or `ambiguous_alignment`, and the compiler sets that
 result aside. Instead, the source's calls are read as a grammar (sequence; at most
-one arm of each `if`, or none when there is no `else`; zero or more loop
-iterations), and each trace must be exactly one derivation of it. The derivation
+one arm of each `if`, or none when there is no `else`; zero or more iterations of a
+`for` or `while` loop, one or more of a `repeat` loop), and each trace must be exactly one derivation of it. The derivation
 maps every observed invocation to the lexical call site that made it:
 
 - A trace with no derivation is refused as `source_correspondence_required`.
 - A trace with two derivations that assign invocations to different sites, such as
   one call that either of two optional sites could have made, is refused as
   `ambiguous_source_correspondence`. The search is bounded (`resource_limit`).
-- Every call site must be observed in at least one trace, or the candidate is
-  refused as `unobserved_call_site`: an arm no trace took has no descriptor to pin.
-  All occurrences of one site, in every trace, must agree on version, target and
+- A call site no trace observed (an arm no trace took, or a loop no trace entered)
+  borrows the descriptor another site observed for the same capability ID: the
+  manifest pins one contract per ID in any case. Its source map entry is marked
+  `call_site_unobserved_contract_borrowed` with `evidence.borrowed_from_call`, and
+  `unobserved_call_site_pinned_by_capability` names both sites in `unknowns`. A site
+  whose capability no trace observed has nothing to pin and is refused as
+  `unobserved_call_site`. All occurrences of one site, in every trace, must agree on version, target and
   effect (`capability_evidence_required`).
 - A direct producer reference (`consumer{x=producer.result}`) needs an explicit
   annotation on every observed occurrence of the consumer, naming the producer
@@ -200,14 +219,18 @@ call in a `ctx:step`, so a loop call becomes one step per iteration.
 person, plus an alert branch for an empty roster, from traces of two, zero and one
 iterations, then replays each roster size and checks the candidate makes exactly
 the observed calls. It does the same for the roster written as a counted loop
-(`for i=1,#roster.result do local person=roster.result[i] ...`).
+(`for i=1,#roster.result do local person=roster.result[i] ...`) and as a `while`
+loop (`while #sent<#roster.result do ...`), compiles a `repeat` roster from one- and
+two-iteration traces (and refuses an empty-roster trace, which no `repeat` derives),
+replays a loop that resolves a context key once per run however many iterations run,
+and replays an alert arm no trace took that calls an observed capability.
 The same candidate also goes through `learning.evaluate`'s isolated interpreter
 on fresh rosters of two, three (a size no trace showed) and zero people; each
 run makes one notify/log pair per person, or the alert alone, and is verified.
 
 Source-free compilation (`trace-sequence-v1`) still refuses observed branches and
 repeated step sites (`trace_control_flow_unsupported`): with no source there is no
-predicate or loop to lower, and none is invented. Closures, `while`/`repeat` loops,
+predicate or loop to lower, and none is invented. Closures, `break`/`goto`,
 context aliases and local reassignment stay refused with their codes.
 
 Source `ctx:observe('branch', value, links)` and
@@ -276,7 +299,7 @@ and its variable/resource limits, or compilation is refused. Cycles, metatables,
 functions in analysis input, oversized data and excessive nesting are rejected.
 Source-backed globals are limited to direct `assert`, `type` and iterator `ipairs` calls;
 context aliases, extra closures, reassignment of local variables, outcome-table
-mutation, loops other than `ipairs` and counted `for`, provider resolution inside loops and arbitrary
+mutation, loops other than `ipairs`, counted `for`, `while` and `repeat`, `break`, observations inside loops and arbitrary
 Lua-to-DAG conversion are unsupported. Local names beginning `_compiled_` are reserved to avoid collisions.
 All selected traces must produce the same generated structural hash in either
 route. Source-free binding analysis is capped at 128 annotations per trace.

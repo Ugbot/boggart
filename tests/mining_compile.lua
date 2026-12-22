@@ -131,7 +131,14 @@ local function compile_source(source)
  return compile.candidate(assert(align.compare({ta,tb},{idx,idx})),{ast_indexes={idx,idx}})
 end
 check(compile_source(loop_source:gsub('for _,person in ipairs%(replies.result%) do','while true do'))==nil,'unsupported arbitrary loop refused')
-check(compile_source(loop_source:gsub('responded%[person%]=true','local effect=ctx:call("compile.followup.replies",{})'))==nil,'loop call site no trace observed is refused')
+-- An unobserved loop site whose capability another site observed borrows that
+-- contract (BRAIN-53); a capability no trace ever showed has nothing to pin.
+local borrowed=compile_source(loop_source:gsub('responded%[person%]=true','local effect=ctx:call("compile.followup.replies",{})'))
+local pinned=false
+for _,u in ipairs(borrowed and borrowed.unknowns or {})do if u.code=='unobserved_call_site_pinned_by_capability' then pinned=true end end
+check(pinned,'unobserved loop site of an observed capability compiles with the borrowed pin stated')
+local _,unseen=compile_source(loop_source:gsub('responded%[person%]=true','local effect=ctx:call("compile.followup.unseen",{})'))
+check(unseen and unseen.code=='unobserved_call_site','loop call site of a capability no trace observed is refused')
 check(compile_source(loop_source:gsub('local responded={}','local alias=ctx;local responded={}'))==nil,'context alias cannot bypass mediated call syntax')
 check(compile_source(loop_source:gsub('local responded={}','local _compiled_loop_1={};local responded={}'))==nil,'reserved generated identifiers cannot collide')
 print('mining_compile final: '..count..' checks passed')
@@ -156,7 +163,13 @@ refused(aligned,too_large,'resource_limit')
 print('mining_compile hardened: '..count..' checks passed')
 local incomplete=clone(aligned);incomplete.unknowns[#incomplete.unknowns+1]={code='incomplete_observation'}
 refused(incomplete,options,'incomplete_evidence')
-check(compile_source(loop_source:gsub('responded%[person%]=true','responded[person]=ctx:resolve("repeated")'))==nil,'provider effects cannot hide inside pure loop lowering')
+-- A provider resolution in a loop no longer repeats per iteration: it goes
+-- through a once-per-run memo, and the candidate states that (BRAIN-53).
+local memo=compile_source(loop_source:gsub('responded%[person%]=true','responded[person]=ctx:resolve("repeated")'))
+local memo_stated=false
+for _,u in ipairs(memo and memo.unknowns or {})do if u.code=='loop_resolution_once_per_run' then memo_stated=true end end
+check(memo and memo.source:find('_compiled_resolve("repeated")',1,true) and memo_stated,'provider effects in a loop resolve once per run, stated as an unknown')
+check(compile_source(loop_source:gsub('responded%[person%]=true',"ctx:observe('dataflow',nil,{site='loop'})"))==nil,'observations stay refused inside loops')
 print('mining_compile complete: '..count..' checks passed')
 -- Review regressions: one manifest pin must describe every occurrence of an ID.
 local function conflicting_pin(field)
@@ -197,15 +210,15 @@ local body_candidate,body_error=parameterized_loop(false)
 local iterator_candidate,iterator_error=parameterized_loop(true)
 -- Evaluate both regressions before asserting so failing-before output records
 -- both independent bypasses against the unmodified compiler.
-check(not pin_results[1].candidate and not body_candidate and not iterator_candidate,
- 'review regressions: conflicting pin accepted='..tostring(pin_results[1].candidate~=nil)..
- ', loop body provider accepted='..tostring(body_candidate~=nil)..
- ', loop iterator provider accepted='..tostring(iterator_candidate~=nil))
+check(not pin_results[1].candidate,'review regressions: conflicting pin accepted='..tostring(pin_results[1].candidate~=nil))
 for _,result in ipairs(pin_results)do
  check(result.candidate==nil and result.why.code=='capability_pin_conflict','refuse conflicting '..result.field..' for one capability ID')
 end
-check(body_error.code=='effectful_loop_unsupported','parameter injection cannot introduce provider effects in loop body')
-check(iterator_error.code=='effectful_loop_unsupported','parameter injection cannot introduce provider effects in loop iterator')
+-- A parameter in a loop is a provider resolution. It may not repeat its
+-- effects per iteration: it is emitted through the once-per-run memo (BRAIN-53).
+check(body_candidate and body_candidate.source:find('_compiled_resolve("loop_provider")',1,true),'parameter in a loop body resolves once per run: '..tostring(body_error and body_error.code))
+check(iterator_candidate and iterator_candidate.source:find('_compiled_resolve("loop_provider")',1,true),'parameter in a loop iterator resolves once per run: '..tostring(iterator_error and iterator_error.code))
+check(not body_candidate.source:find('ctx:resolve("loop_provider")',1,true) and not body_candidate.source:find('ctx : resolve ( "loop_provider"',1,true),'no direct per-iteration resolution is emitted')
 print('mining_compile reviewed: '..count..' checks passed')
 -- Initial crystallization from real native capability evidence: no workflow
 -- registration, Lua source, source hash or AST exists for the recorded sequence.
