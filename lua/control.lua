@@ -901,6 +901,7 @@ end,"roll back to a version (default: the previous one)")
 -- ---- threads: the shared thread contract (docs/serve-threads-api.md) ------
 require("threadapi").install(M)
 require("approvals").install(M)
+require("waitpoint").install(M)
 -- token usage and estimated cost (BMUX-212, lua/usage.lua)
 require("usage").install(M)
 

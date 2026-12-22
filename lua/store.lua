@@ -1431,7 +1431,8 @@ end
 -- Live (non-terminal) threads, or all with include_done.
 function M.thread_list(include_done)
   local sql = "SELECT id,title,model,parent_id,status,updated FROM sessions WHERE status IS NOT NULL"
-  if not include_done then sql = sql .. " AND status IN ('running','idle')" end
+  -- waiting: suspended on a waitpoint (lua/waitpoint.lua), still live
+  if not include_done then sql = sql .. " AND status IN ('running','idle','waiting')" end
   return bog.db:query(sql .. " ORDER BY id")
 end
 

@@ -44,3 +44,53 @@ What this does not do: it does not reconcile. An `outcome_unknown` call is not
 checked against the outside world; deciding whether it happened is left to the
 model or a human. Calls made outside a model turn (a Lua tool calling
 `tools.run`, the loop tool's per-item calls) are not keyed.
+
+## Durable waitpoints
+
+`lua/waitpoint.lua`. Work that has to wait for something outside the process
+(CI, a review, a timer, an outside system) suspends on a waitpoint: a row in
+the store, named by a random token, that outlives the process.
+
+```lua
+local wp = require("waitpoint")
+-- in a coroutine (an agent's turn, a scheduler actor):
+local resolution, row = wp.suspend{ kind = "ci", thread_id = id,
+  payload = { job = 7 }, expires_in = 3600,
+  on_token = function(token) --[[ hand the token to whoever answers ]] end }
+-- after a restart, whoever re-enters the work calls wait() with the token:
+local resolution, row = wp.wait(token)
+-- whoever answers:
+wp.resolve(token, { ok = true }, "ci-bot")
+```
+
+- **Kinds**: `ci`, `review`, `timer`, `external`, and `approval` for work that
+  waits on a decision made elsewhere. Approval asks themselves stay in
+  [approvals.md](approvals.md)'s waitpoints and are answered through
+  `/approvals`.
+- **States**: `waiting` -> `resolved` | `expired` -> `consumed`. Every change
+  from `waiting` is one guarded UPDATE, so of two answers exactly one lands and
+  the other gets `stale waitpoint`. The `wait()` that receives a settled answer
+  consumes it; a consumed or unknown token is stale.
+- **Parking**: `wait()` returns at once if the answer is in. Otherwise it
+  yields `"waitpoint"` to the scheduler, which resumes it on its next pass,
+  until the row is answered or expires. Outside a coroutine it returns
+  `nil, "waiting"`.
+- **Expiry**: `expires_in` seconds. A waiter past it gets `{expired = true}`.
+  A deadline that passed while no process ran is applied the moment the
+  table is first touched after the store opens, before anyone can answer it,
+  and serve sweeps deadlines every second.
+- **Threads**: a waitpoint with a `thread_id` (a session id or a `/threads`
+  id) lists its thread as `waiting`, which `thread_list` counts as live, and
+  puts back the status it had when the answer is consumed.
+- **HTTP** (behind the control server's authentication like every route):
+  `GET /waitpoints` (`?thread=`, `?kind=`) lists the pending non-approval
+  waitpoints; `POST /waitpoints/<token>` with `{resolution: {...}}` answers one
+  (`409 stale_waitpoint` when it is no longer waiting, `400` for an
+  approval). The token is a correlation id, not a credential; the answering
+  actor (`token:<id>` for a scoped token, `serve:<scope>` otherwise) is
+  recorded as `resolved_by`. Events: `waitpoint:new`, `waitpoint:resolved`.
+
+What this does not do yet: an agent turn does not suspend itself on a
+waitpoint through a tool, and nothing re-enters a suspended thread's turn on
+its own after a restart; the code that suspended is responsible for calling
+`wait()` with its token again.

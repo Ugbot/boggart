@@ -736,6 +736,15 @@ runs: another serve does not list it and answers `409 stale_request` to a
 decision on it. Of two serves answering an orphan, one wins and the other
 gets `409 stale_request` ([approvals.md](approvals.md)).
 
+Work waiting on something other than an approval (CI, a review, a timer,
+an outside system) waits on a general waitpoint
+([durability.md](durability.md#durable-waitpoints)): `GET /waitpoints`
+(`?thread=`, `?kind=`) lists the pending ones, and
+`POST /waitpoints/<token>` with `{resolution: {...}}` answers one (`409
+stale_waitpoint` once it is no longer waiting; an approval is refused with
+`400`: it is answered through `/approvals`). A thread waiting on one is listed with status
+`waiting`.
+
 ### Modes, plans and questions
 
 **Modes (BMUX-194).** A thread may have its own permission mode: `auto`,

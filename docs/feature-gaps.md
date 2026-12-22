@@ -136,7 +136,7 @@ Legend: ✅ have · ◐ partial · ❌ absent · — not applicable.
 | Background / resident agents | ◐ in-session fleet | ✅ | ✅ | ◐ | ✅ |
 | **Triggers**: cron, webhook, push, issue, chat | ❌ | ✅ channels | ✅ scheduling plugin | ❌ | ✅ automations (cron/RRULE, GitHub/GitLab, Jira, Linear, Slack, webhooks) |
 | **Cost / token budget per goal** | ◐ turn budgets, watchdog, telemetry | ✅ goal budgets | ✅ | ◐ | ✅ ACUs, priced per action |
-| Durable waitpoint (suspend days, survive restart) | ❌ | ❌ | ◐ | ❌ | ◐ |
+| Durable waitpoint (suspend days, survive restart) | ◐ `lua/waitpoint.lua`, [durability.md](durability.md) | ❌ | ◐ | ❌ | ◐ |
 | Live fleet UI | ✅ FLEET / swarm pane | ✅ workflow flowchart | ✅ web | ◐ | ✅ Agent Command Center |
 
 ### D. Extension and distribution
@@ -185,7 +185,7 @@ honest proxy for cost: Lua is a session, C is a project.
 | 9 | **MCP serve** — expose boggart's tools to other agents | Qwen, dsh, OpenCode | C (`lmcp.c` has the machinery) | M |
 | ~~10~~ | ~~Triggers + daemon~~ — **shipped** (`lua/triggers.lua`: interval/clock/event + webhooks through the C listener) | Qwen channels, Devin automations | C + Lua | done |
 | 11 | **Subprocess jail** — Landlock/seccomp/Seatbelt around `sys.exec` and MCP stdio (◐ macOS Seatbelt for bash + generated `sys.exec` shipped, [sandbox.md](sandbox.md); Linux and MCP stdio open) | Codex, dsh, Devin | C | L |
-| 12 | **Durable waitpoints + idempotency keys** (suspend to journal, resume on token) | Trigger.dev; Devin ◐ | Lua on the journal | M |
+| 12 | **Durable waitpoints + idempotency keys** (suspend to journal, resume on token) — ◐ **store, tokens, HTTP and effect keys shipped** ([durability.md](durability.md)); a tool for a turn to suspend itself is open | Trigger.dev; Devin ◐ | Lua on the journal | M |
 | 13 | **Profiles / packs** — a named, shareable composition of skills + tools + policy + model | dsh bundles, pi Packages | Lua + a manifest | M |
 | ~~14~~ | ~~Multi-hunk atomic patch~~ — **shipped** (`lua/patch.lua`: `multi_edit`, `apply_patch`; every hunk checked before any write, judged per path as an edit) | Codex, Qwen, OpenCode | Lua | done |
 | ~~15~~ | ~~LSP~~ — **not a gap: LLM Station supplies it** (§3.6) | Qwen, OpenCode, Devin | — | — |
