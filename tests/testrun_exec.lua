@@ -264,6 +264,11 @@ suite "flood" { adapter = "exit", size = "small", cmd = { "sh", "-c", "head -c 5
     yields = yields + 1
     kinds[tostring(kind)] = true
     local c = collectgarbage("count")
+    -- The raw count includes garbage the collector has not reached yet, and
+    -- that slack grows with the heap the process booted with, not with the
+    -- flood. Collect before taking a high reading so the bound is on what the
+    -- runner keeps alive: an unspooled 50 MB would still be counted.
+    if c > before + 4 * 1024 then collectgarbage("collect"); c = collectgarbage("count") end
     if c > peak then peak = c end
     uv.run("once")
   end
