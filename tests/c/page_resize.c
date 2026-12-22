@@ -102,7 +102,9 @@ static void heads(void) {
     if (op==4) {
       CHECK(lpage_scroll(s,0,1,1,true,0));
       CHECK(lpage_put(s,0,1,(lpage_cell){'Z',0,0,1,0,0}));
-      CHECK(!(lpage_history(s,0)->cells[3].flags&LP_CELL_WIDE_HEAD));
+      /* A print over the top row's continuation leaves the row already in
+       * scrollback alone, as Ghostty's printCell does (BMUX-23). */
+      CHECK(lpage_history(s,0)->cells[3].flags&LP_CELL_WIDE_HEAD);
     } else if (op==5) CHECK(lpage_append_grapheme(s,1,0,0xfe0e,1));
     if (op!=4) CHECK(!(lpage_get(s,0,3)->flags&LP_CELL_WIDE_HEAD));
     lpage_destroy(s);

@@ -39,8 +39,12 @@ bunicode_width_effect btunicode_effect(uint32_t previous, uint32_t cp) {
   return valid(cp) && (properties(cp) & 4) ? BU_WIDTH_UNCHANGED : BU_WIDTH_WIDE;
 }
 
+/* C0, DEL and C1 (U+0080..U+009F): the terminal never puts them in a cell
+ * (src/lvt.c drops a UTF-8 encoded C1), so text measured here must not
+ * count them either. */
+static bool text_control(uint32_t cp) { return cp<32 || (cp>=127 && cp<=0x9f); }
 static unsigned text_scalar_width(uint32_t cp) {
-  return cp<32 || cp==127 ? 0 : btunicode_width(cp);
+  return text_control(cp) ? 0 : btunicode_width(cp);
 }
 /* One effective native text cluster, including ignored source suffixes. The
  * stored DFA/previous scalar stop advancing at the page's retention cap. */
@@ -52,7 +56,7 @@ static const char *text_cluster(const char *p,const char *end,bool grapheme,unsi
   p=next;
   while(p<end) {
     uint32_t cp;next=bunicode_utf8_next(p,end,&cp);unsigned scalar=text_scalar_width(cp);
-    if(cp<32 || cp==127){p=next;continue;}
+    if(text_control(cp)){p=next;continue;}
     if(!grapheme) {
       if(scalar)break;
       if(retained<LG_LIMIT && !((cp==0xfe0e || cp==0xfe0f) && !btunicode_pictographic(previous))) {

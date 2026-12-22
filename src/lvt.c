@@ -106,7 +106,13 @@ void lvt_feed(lvt_parser *p, const uint8_t *data, size_t length, lvt_emit emit, 
         if (c >= p->utf8_low && c <= p->utf8_high) {
           p->utf8_acc = (p->utf8_acc << 6) | (c & 63);
           p->utf8_low = 0x80; p->utf8_high = 0xbf;
-          if (--p->utf8_need == 0) { print(emit, context, p->utf8_acc); p->utf8_acc = 0; }
+          /* A C1 control that arrives UTF-8 encoded (U+0080..U+009F) is
+           * dropped, as xterm and Ghostty do: it is neither a control nor a
+           * glyph, and printing it would put an invisible cell on screen. */
+          if (--p->utf8_need == 0) {
+            if (p->utf8_acc < 0x80 || p->utf8_acc > 0x9f) print(emit, context, p->utf8_acc);
+            p->utf8_acc = 0;
+          }
           continue;
         }
         /* Reject without consuming the offending byte: ESC/C0 must still

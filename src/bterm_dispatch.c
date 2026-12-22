@@ -31,7 +31,10 @@ static void mode(bterm *t, unsigned p, bool private_mode, bool enabled) {
     case 1036: t->alt_prefix = enabled; return;
     case 5: bit = BT_REVERSE_VIDEO; lpage_damage_all(bt_active(t)->screen); break;
     case 6: bit = BT_ORIGIN; break;
-    case 7: bit = BT_AUTOWRAP; bt_active(t)->cursor.pending_wrap = false; break;
+    /* DECAWM leaves a pending wrap alone: text printed up to the edge with
+     * wrap off still wraps on the next glyph once it is back on (Ghostty,
+     * xterm; BMUX-23 decawm_off). */
+    case 7: bit = BT_AUTOWRAP; break;
     case 25: bit = BT_CURSOR_VISIBLE; break;
     case 47: case 1047: case 1049: bt_alternate(t, enabled, p); return;
     case 1048: if (enabled) bt_save(t); else bt_restore(t); return;
@@ -431,7 +434,9 @@ void bt_csi(bterm *t, const lvt_event *e) {
         if (left < right) { t->left = left - 1; t->right = right - 1; bt_home(t); }
       } else if (!e->nparams) bt_save(t);
       break;
-    case 'u': if (!e->nparams) bt_restore(t); break;
+    /* SCORC ignores its parameters: Ghostty restores for any CSI u with no
+     * intermediate (the kitty forms all carry one, handled above). */
+    case 'u': bt_restore(t); break;
     case 'b': if (t->last_printed) for (int i = 0; i < n && !t->failed; i++) bt_print(t, t->last_printed); break;
     default: break;
   }

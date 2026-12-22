@@ -60,7 +60,7 @@ static void model_test(size_t rows, size_t limit) {
         visible[y].cells[i] = retained ? old.cells[op == 2 ? i - count : i + count]
           : (lpage_cell){0, style, 0, 1, 0, 0};
       }
-      visible[y].wrapped = false;
+      if (op == 3) visible[y].wrapped = false; /* DCH ends a soft wrap, ICH keeps it */
     } else if (op == 4 || op == 5) {
       size_t top = op == 4 ? 0 : y, bottom = op == 4 ? rows - 1 : y + random_next() % (rows - y);
       bool up = random_next() & 1, save = random_next() & 1;

@@ -523,8 +523,13 @@ const lpage_cell *lpage_get(const lpage_screen *s, size_t y, size_t x) {
   return y < s->rows && x < s->columns ? &at(s, y)->cells[x] : NULL;
 }
 static bool fill(lpage_screen *s, row *r, size_t x, size_t n, uint32_t style, bool release_old);
-static bool clear_previous_head(lpage_screen *s,size_t y,uint32_t style) {
-  row *previous=y ? at(s,y-1) : s->history_count
+/* history: whether row 0's predecessor in scrollback counts. A print does
+ * not reach into history: Ghostty's printCell repairs the spacer head only
+ * for cursor.y > 0, so overwriting the top row's continuation leaves the
+ * scrolled-off row as it was (BMUX-23 differential corpus). Erase and edit
+ * keep the reach the resize work relies on. */
+static bool clear_previous_head(lpage_screen *s,size_t y,uint32_t style,bool history) {
+  row *previous=y ? at(s,y-1) : history && s->history_count
     ? s->history[(s->history_head+s->history_count-1)%s->history_capacity] : NULL;
   if (previous && (previous->cells[s->columns-1].flags&LP_CELL_WIDE_HEAD))
     return fill(s,previous,s->columns-1,1,style,true);
@@ -570,7 +575,7 @@ static bool put_cell(lpage_screen *s, size_t y, size_t x, lpage_cell cell,bool r
       lpage_release_cell(s,cell); if (cell.width==2) lpage_release_cell(s,tail); return false;
     }
   }
-  if ((repair_head && x<=1 && r->cells[0].width==2 && !clear_previous_head(s,y,cell.style))
+  if ((repair_head && x<=1 && r->cells[0].width==2 && !clear_previous_head(s,y,cell.style,false))
       || !break_pair(s, r, x, cell.style) || (cell.width == 2 && !break_pair(s, r, x + 1, cell.style))) {
     lpage_release_cell(s, cell); if (cell.width == 2) lpage_release_cell(s, tail); return false;
   }
@@ -654,7 +659,7 @@ bool lpage_erase(lpage_screen *s, size_t y, size_t x, size_t n, uint32_t style) 
     if (r->cells[x].flags & LP_CELL_WIDE_TAIL) x--;
     if (end < s->columns && r->cells[end].flags & LP_CELL_WIDE_TAIL) end++;
     n = end - x;
-    if (x==0 && r->cells[0].width==2 && !clear_previous_head(s,y,style)) {
+    if (x==0 && r->cells[0].width==2 && !clear_previous_head(s,y,style,true)) {
       lstyle_release(s->styles,style); return false;
     }
   }
@@ -670,7 +675,7 @@ static bool edit(lpage_screen *s, size_t y, size_t x, size_t n, uint32_t style, 
   /* Splitting a glyph at either cut boundary erases that whole glyph before
    * ownership is transferred by memmove. Internal whole pairs move intact. */
   size_t boundary = insert ? s->columns - n : x + n;
-  if (n && ((x<=1 && r->cells[0].width==2 && !clear_previous_head(s,y,style))
+  if (n && ((x<=1 && r->cells[0].width==2 && !clear_previous_head(s,y,style,true))
        || (x < s->columns && r->cells[x].flags & LP_CELL_WIDE_TAIL && !break_pair(s, r, x, style))
        || (boundary < s->columns && r->cells[boundary].flags & LP_CELL_WIDE_TAIL && !break_pair(s, r, boundary, style)))) {
     lstyle_release(s->styles, style); return false;
@@ -683,7 +688,9 @@ static bool edit(lpage_screen *s, size_t y, size_t x, size_t n, uint32_t style, 
   bool ok = fill(s, r, insert ? x : s->columns - n, n, style, false);
   if (!insert && tail) r->cells[s->columns - n - 1].flags &= (uint8_t)~LP_CELL_WIDE_HEAD;
   r->cells[s->columns - 1].flags &= (uint8_t)~LP_CELL_WIDE_HEAD;
-  r->view.wrapped = false;
+  /* DCH ends the row's soft wrap; ICH keeps it (Ghostty's deleteChars resets
+   * it, insertBlanks does not, and the differential corpus holds us to both). */
+  if (!insert) r->view.wrapped = false;
   lstyle_release(s->styles, style); return ok;
 }
 bool lpage_insert_cells(lpage_screen *s, size_t y, size_t x, size_t n, uint32_t style) { return edit(s, y, x, n, style, true); }

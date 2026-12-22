@@ -53,6 +53,8 @@ int main(void) {
   CHECK(btunicode_text_width("👩‍💻",strlen("👩‍💻"),true)==2);
   CHECK(btunicode_text_width("👩‍💻",strlen("👩‍💻"),false)==4);
   CHECK(btunicode_text_width("\x80\xe2\x82",3,true)==3);
+  /* A UTF-8 encoded C1 (here CSI, U+009B) takes no cell (BMUX-23). */
+  CHECK(btunicode_text_width("a\xc2\x9b""b",4,true)==2 && cell_width("a\xc2\x9b""b",4,true,4)==2);
   int used=99;
   CHECK(btunicode_text_take("👩‍💻X",strlen("👩‍💻X"),2,true,&used)==strlen("👩‍💻") && used==2);
   CHECK(btunicode_text_take("🇬🇧X",strlen("🇬🇧X"),1,true,&used)==0 && used==0);

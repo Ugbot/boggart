@@ -73,31 +73,38 @@ recapture the fixture and update the record in the same change.
 
 ## State on 2026-12-22
 
-218 cases: 93 conformance, 5 sessions, 120 fuzz. 126 match the oracle exactly,
-including all five recorded sessions (vim twice, less, tmux, htop). 92 diverge
-and are recorded: 4 conformance cases and 88 fuzz streams.
+218 cases: 93 conformance, 5 sessions, 120 fuzz. 143 match the oracle exactly,
+including every conformance case and all five recorded sessions (vim twice,
+less, tmux, htop). 75 diverge and are recorded, all of them fuzz streams.
 
-This suite's first run found, and this change fixed, two rules where the
+This suite's first run found, and that change fixed, two rules where the
 native core kept a row's soft wrap and Ghostty drops it: an erase to the right
 edge (EL 0/2, ECH, ED 0 on the cursor row), and lines moved inside a region
 (IL, DL, SD, RI at the top margin, and an SU that cannot scroll into history).
 The tmux session diverged only because of the first.
 
-Causes identified so far for the recorded divergences (the fuzz entries are
-not all classified yet):
+A second pass fixed six more, which cleared the four conformance entries and
+13 fuzz streams:
+
+| Rule now matching Ghostty | Case |
+| --- | --- |
+| DECALN (`ESC # 8`): margins and origin reset, screen filled with `E`, cursor home | `decaln` |
+| A C1 control written as UTF-8 (U+0080..U+009F) is dropped, not printed (text measurement agrees) | `c1_8bit_ignored_as_utf8` |
+| `CSI ? 7 h/l` leaves a pending wrap alone | `decawm_off` |
+| ICH keeps the row's soft wrap (DCH still drops it) | `ich` |
+| `CSI <n> u` restores the cursor whatever its parameters (SCORC) | fuzz |
+| A print over the top row's continuation does not clear the spacer head of the row already in scrollback | fuzz |
+
+Causes identified so far for the remaining divergences (not all classified):
 
 | Cause | Example case |
 | --- | --- |
-| DEL (0x7f) in ground state: Ghostty prints it as a cell, native ignores it | many fuzz streams |
+| DEL (0x7f) in ground state: Ghostty prints it as a cell, native ignores it (as xterm does); matching it is a decision, not a fix | many fuzz streams |
 | The spacer head left at the right edge when a wide character wraps: Ghostty gives it the active hyperlink, native leaves it unlinked | fuzz |
-| ICH keeps the row's soft wrap in Ghostty; native drops it | `ich` |
-| DECALN (`ESC # 8`) not implemented natively | `decaln` |
-| A C1 control written as UTF-8 (U+009B): Ghostty drops it, native prints it as a cell | `c1_8bit_ignored_as_utf8` |
-| Re-enabling DECAWM (`CSI ? 7 h`) at the right edge: Ghostty keeps the pending wrap, native clears it | `decawm_off` |
 
 ## Not done yet
 
-- **Zero divergence.** The P1 gate requires an empty record; 92 entries remain.
+- **Zero divergence.** The P1 gate requires an empty record; 75 entries remain.
 - **vttest and esctest.** Neither is run. vttest is interactive and needs a
   terminal that answers its reports, and esctest drives a live terminal over a
   PTY. Running either against the core needs a PTY host that answers DA, DSR and

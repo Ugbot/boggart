@@ -370,7 +370,30 @@ static void protect(bterm *t, uint8_t mode) {
    * protection after EPA, until a DECSCA or soft/hard reset changes it. */
   if (mode != BT_PROTECT_OFF) bt_active(t)->protect_mode = mode;
 }
+/* DECALN (ESC # 8), the screen alignment test: margins reset, origin mode
+ * off, every cell of the active screen an 'E' in the pen's colours with its
+ * attributes cleared, protection ignored, cursor home. Ported from Ghostty's
+ * decaln: the pen keeps only fg/bg afterwards, as it does there. */
+static void decaln(bterm *t) {
+  bt_set_pen(t, (lpage_style){t->pen.fg, t->pen.bg, 0, 0});
+  t->top = 0; t->bottom = t->rows - 1; t->left = 0; t->right = t->columns - 1;
+  t->modes &= ~BT_ORIGIN;
+  bt_buffer *b = bt_active(t);
+  uint32_t id; if (!pen_id(t, &id)) return;
+  for (size_t y = 0; y < t->rows && !t->failed; y++) {
+    bt_erase(t, y, 0, t->columns);
+    lpage_mark(b->screen, y, LP_MARK_NONE);
+    lpage_wrap(b->screen, y, false);
+    for (size_t x = 0; x < t->columns && !t->failed; x++)
+      require(t, lpage_put(b->screen, y, x, (lpage_cell){'E', id, 0, 1, 0, 0}));
+  }
+  b->cursor = (bt_cursor){0, 0, false};
+}
 static void escape(bterm *t, const lvt_event *e) {
+  if (e->nintermediates == 1 && e->intermediates[0] == '#') {
+    if (e->final == '8') decaln(t);
+    return;
+  }
   if (e->nintermediates == 1) { designate(t, e); return; }
   if (e->nintermediates) return;
   switch (e->final) {
