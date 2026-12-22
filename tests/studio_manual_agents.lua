@@ -10,7 +10,9 @@ local function server_variant()
   local function tick()core.redraw=true;coroutine.yield(0)end
   local daemon,admin,dir,term
   local function await(check,label)
-    local deadline=system.get_time()+20
+    -- 45 s bounds a hang; each wait ends on its condition, so a loaded
+    -- machine only makes it slower, never fails it
+    local deadline=system.get_time()+45
     repeat tick();if check()then return end until system.get_time()>deadline
     error((label or 'server manual agent deadline')..'; daemon='..(daemon and daemon:result().out or 'none'))
   end
@@ -26,8 +28,8 @@ local function server_variant()
   local function read(path)local f=io.open(path);if not f then return end;local t=f:read('*a');f:close();return t end
   local function pane_call(sock,body)
     local file=dir..'/body.json';local f=assert(io.open(file,'w'));f:write(json.encode(body));f:close()
-    local r=proc.run('curl -sS --max-time 5 --unix-socket '..q(sock)..' -X POST --data-binary @'..q(file)
-      ..' -o /dev/null -w %{http_code} http://localhost/bmux/agents/list',8)
+    local r=proc.run('curl -sS --max-time 30 --unix-socket '..q(sock)..' -X POST --data-binary @'..q(file)
+      ..' -o /dev/null -w %{http_code} http://localhost/bmux/agents/list',35)
     os.remove(file);return tonumber(r.out)
   end
   local ok,why=xpcall(function()
@@ -36,8 +38,8 @@ local function server_variant()
     assert(uv.fs_mkdir(dir..'/home',448));assert(uv.fs_mkdir(dir..'/work',448))
     daemon=proc.start('exec env HOME='..q(dir..'/home')..' BOGGART_HOME='..q(dir..'/home/.boggart')
       ..' SHELL=/bin/sh '..q(launcher.boggart_command())..' serve --socket '..q(socket),90)
-    await(function()local info=uv.fs_lstat(socket);return info and info.type=='socket'end,'daemon socket')
-    admin=Native.new{socket=socket,timeout_ms=5000}
+    await(function()local info=uv.fs_lstat(socket);return info and info.type=='socket'and info.mode&63==0 end,'daemon socket')
+    admin=Native.new{socket=socket,timeout_ms=30000}
     config.bmux_server={socket=socket}
     shell.switch('edit');shell.switch('bmux')
     local joined
@@ -98,7 +100,7 @@ local ok,err=xpcall(function()
     core.redraw=true;registry:poll();coroutine.yield(0)
   end
   local function await(check)
-    local deadline=system.get_time()+7
+    local deadline=system.get_time()+30
     repeat frame();if check()then return end until system.get_time()>deadline
     error('manual agent deadline')
   end

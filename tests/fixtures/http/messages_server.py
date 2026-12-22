@@ -32,6 +32,11 @@
 #                                                     end_turn
 #   {"wait": 1.5, ...}                                any entry: sleep that many
 #                                                     seconds before answering
+#   {"wait_file": "/abs/path", ...}                   any entry: hold the answer
+#                                                     until that file exists (a
+#                                                     test releases a turn when
+#                                                     it is done with it running,
+#                                                     however slow the machine)
 #   {"drip": {"parts": ["a", "b"], "gap": 0.5}}       a text reply streamed one
 #                                                     delta per part, gap seconds
 #                                                     apart (a cancel lands mid-reply)
@@ -223,6 +228,10 @@ class H(http.server.BaseHTTPRequestHandler):
             step = SCRIPT[i] if i < len(SCRIPT) else None
         if step and step.get("wait"):
             time.sleep(float(step["wait"]))
+        if step and step.get("wait_file"):
+            import os
+            while not os.path.exists(step["wait_file"]) and not STOP.wait(0.02):
+                pass
         if step and step.get("hang"):
             STOP.wait(LIFE)
             return

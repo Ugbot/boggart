@@ -12,7 +12,8 @@ local function screen()
   return table.concat(out)
 end
 local function await(check,label)
-  local deadline=uv.hrtime()+10e9
+  -- bounds a hang: each wait ends on its condition (10 s ran out under load)
+  local deadline=uv.hrtime()+30e9
   repeat uv.run('nowait');if check()then return end;uv.sleep(1)until uv.hrtime()>deadline
   error((label or 'cTUI Fleet deadline')..'\n'..screen()..'\n'..
     (observed_id and require('json').encode(fleet:find(observed_id))or ''))
@@ -30,13 +31,19 @@ local function paste(text)write('\27[200~'..text..'\27[201~')end
 local function open_fleet()
   prefix('f');await(function()return screen():find('Bmux | Fleet | live',1,true)end)
 end
+-- Down moves one row, and the next Down is sent only once the screen shows
+-- the selection has moved. Pressing on a 50 ms clock overshot under load: a
+-- press still in flight when the target row appeared moved the cursor past
+-- it, and the next key acted on the wrong runtime.
+local function selected_row()return ('\n'..screen()):match('\n> (R%d+) ')end
 local function select_agent(id)
-  local next_at=0
+  local pressed_at
   await(function()
     local marker
     for i,r in ipairs(fleet:view().agents)do if r.id==id then marker='> R'..i..' '..r.name..' |';break end end
     if marker and screen():find(marker,1,true)then return true end
-    if uv.hrtime()>next_at then write('\27[B');next_at=uv.hrtime()+50e6 end
+    local now=selected_row()
+    if now and now~=pressed_at then pressed_at=now;write('\27[B')end
   end,'select Fleet runtime '..id)
 end
 local function start()
@@ -72,7 +79,8 @@ local ok,why=xpcall(function()
   daemon=proc.start('exec env HOME='..q(dir..'/server')..' BOGGART_HOME='..q(dir..'/server/.boggart')..' '
     ..q(uv.exepath())..' serve --socket '..q(socket),90)
   await(function()local info=uv.fs_lstat(socket);return info and info.type=='socket'and info.mode&63==0 end)
-  admin=Native.new{socket=socket};fleet=Fleet.new{socket=socket};layout=Layout.new{socket=socket}
+  admin=Native.new{socket=socket,timeout_ms=30000};fleet=Fleet.new{socket=socket,timeout_ms=30000}
+  layout=Layout.new{socket=socket,timeout_ms=30000}
   local ready,probing=false,false
   await(function()
     if not ready and not probing then probing=true;admin:request('GET','/health',nil,function(e,v)probing=false;ready=not e and v.ok end)end
@@ -187,7 +195,7 @@ local ok,why=xpcall(function()
   open_fleet();write('x');await(function()return screen():find('Cancel worker',1,true)and screen():find('y confirms',1,true)end)
   write('y');await(function()return fleet:find(worker.id).state=='stopped'end)
   local second_worker
-  for _,r in ipairs(fleet:view().agents)do if r.parent==id and r.capabilities.stop then second_worker=r;break end end
+  for _,r in ipairs(fleet:view().agents)do if r.parent==id and r.id~=worker.id and r.capabilities.stop then second_worker=r;break end end
   assert(second_worker);select_agent(second_worker.id);write('x')
   await(function()return screen():find('y confirms',1,true)end);write('y')
   await(function()return fleet:find(second_worker.id).state=='stopped'and fleet:find(id).state=='idle'end)

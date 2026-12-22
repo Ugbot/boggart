@@ -127,7 +127,9 @@ return function(name, opts)
     -- the serve binds, then makes the socket owner-only; the client refuses one
     -- it can still see as group/world-accessible, so wait for both
     F.await(function() local i = uv.fs_lstat(F.socket); return i and i.type == 'socket' and i.mode & 63 == 0 end, 'serve socket')
-    F.admin = Native.new { socket = F.socket }
+    -- 30 s: the deadline bounds a hang. POST /threads makes a worktree, and
+    -- the 5 s default ran out on a loaded machine (deadline exceeded).
+    F.admin = Native.new { socket = F.socket, timeout_ms = 30000 }
     local ready, probing = false, false
     F.await(function()
       if not ready and not probing then

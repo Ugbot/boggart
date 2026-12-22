@@ -109,22 +109,27 @@ do
   r = tools.run("lua", { code = SLOW, timeout_ms = 1e9 })
   ok(r:find("deadline", 1, true) ~= nil, "lua tool: timeout_ms cannot extend the default: " .. r)
   tools.LIMITS.wall_ms = saved
-  ok(tools.run("lua", { code = "return 6*7", timeout_ms = 1000 }) == "42", "a quick program is unaffected")
+  -- 10 s, not 1: the run includes starting an exec worker, which a loaded
+  -- machine can delay past a second; 6*7 itself takes microseconds.
+  local quick = tools.run("lua", { code = "return 6*7", timeout_ms = 10000 })
+  ok(quick == "42", "a quick program is unaffected: " .. quick)
 end
 
--- Time spent yielded (waiting on host work) does not count against it.
+-- Time spent yielded (waiting on host work) does not count against it. The
+-- body runs ~20k additions against a 1 s deadline, the host holds it for 1.5 s:
+-- only the yielded time can cross the deadline, and a preempted slice cannot
+-- (a 50 ms deadline was crossed by descheduling alone under ctest -j8).
 do
   local co = coroutine.create(function()
     return tools.bounded_call(sandboxed([[
       coroutine.yield("pause")
       local x = 0
-      for i = 1, 200000 do x = x + i end
-      return "done" ]]), { wall_ms = 50, check_every = 1000 }, {})
+      for i = 1, 20000 do x = x + i end
+      return "done" ]]), { wall_ms = 1000, check_every = 1000 }, {})
   end)
   local r1, v1 = coroutine.resume(co)
   ok(r1 and v1 == "pause", "body yields out of the bounded call")
-  local t0 = uv.hrtime()
-  while uv.hrtime() - t0 < 150e6 do end  -- the host is busy elsewhere for 150 ms
+  uv.sleep(1500)  -- the host is busy elsewhere for 1.5 s
   local r2, okc, v2 = coroutine.resume(co)
   ok(r2 and okc == true and v2 == "done", "yielded time is not charged to the deadline: " .. tostring(v2))
 end

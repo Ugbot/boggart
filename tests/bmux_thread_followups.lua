@@ -67,12 +67,14 @@ local ok, err = xpcall(function()
   eq(ui.selected_id, 't_bbb', 'Enter on a child ask opens the child thread')
   ui = nil
 
-  -- a repo and the stand-in model: the first turn takes its time
+  -- a repo and the stand-in model: the first turn runs until the test has
+  -- queued, edited and sent its follow-ups. A fixed wait (it was 6 s) let a
+  -- loaded machine finish the turn mid-test, and the queue drained into it.
   local repo = dir .. '/repo'
   sh('git init -q -b main ' .. q(repo))
   local G = 'git -C ' .. q(repo) .. ' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false '
   write_file(repo .. '/a.txt', 'one\n'); sh(G .. 'add -A'); sh(G .. 'commit -q -m init')
-  write_file(dir .. '/script.json', json.encode({ { wait = 6, text = 'first done' }, { text = 'ok' }, { text = 'ok' },
+  write_file(dir .. '/script.json', json.encode({ { wait_file = dir .. '/release', text = 'first done' }, { text = 'ok' }, { text = 'ok' },
     { text = 'ok' } }))
   model = io.popen(string.format('python3 %s %s 120 %s', q(uv.cwd() .. '/tests/fixtures/http/messages_server.py'),
     q(dir .. '/requests.jsonl'), q(dir .. '/script.json')), 'r')
@@ -140,10 +142,12 @@ local ok, err = xpcall(function()
   ck(ui.message and (ui.message:find('Steered', 1, true) or ui.message:find('Sent as the next turn', 1, true)),
     'send now reported [' .. tostring(ui.message) .. ']')
   key('q'); ck(ui.queue == nil, 'q leaves the queue')
+  write_file(dir .. '/release', '')
   client:close()
 end, debug.traceback)
 if not ok then fails = fails + 1; io.write('  FAIL: error: ', tostring(err), '\n') end
 if ui then pcall(ui.close, ui) end
+pcall(write_file, dir .. '/release', '')
 if daemon and not daemon.done then uv.kill(daemon.pid, 'sigterm'); daemon:wait() end
 if model then
   if mport then sh('curl -s --max-time 5 http://127.0.0.1:' .. mport .. '/quit >/dev/null 2>&1') end

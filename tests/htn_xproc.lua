@@ -105,6 +105,16 @@ local function world()
 end
 local function lead_dispatch(tool)
   local f = assert(io.open(lead_log, "a")); f:write("lead ", tool, "\n"); f:close()
+  -- The lead holds its item until a worker process has run one, so the
+  -- cross-process check below does not rest on the children polling within
+  -- the lead's 0.2 s per item: on a loaded machine they did not, and the lead
+  -- ran all four.
+  if tool:match("^part_") then
+    for _ = 1, 1200 do
+      if exists(dir .. "/kid1.log") or exists(dir .. "/kid2.log") then break end
+      sh("sleep 0.05")
+    end
+  end
   sh("sleep 0.2")
   if tool == "part_bad" then return "Tool error: [runtime_error] part_bad broke in lead" end
   return "ran " .. tool

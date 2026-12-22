@@ -2171,7 +2171,7 @@ add_test(NAME gitwatch
     GIT_CEILING_DIRECTORIES=${_gw_tmp}
     $<TARGET_FILE:boggart> --eval tests/gitwatch.lua
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-set_tests_properties(gitwatch PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+set_tests_properties(gitwatch PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 
 # thread_worktree: managed threads (worktree + branch + row + turn-0 + project
 # root) against a real throwaway repo (BMUX-138). Same isolation as gitws.
@@ -2819,6 +2819,9 @@ add_test(NAME control_unix_burst
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(control_unix_burst PROPERTIES TIMEOUT 15)
 set_tests_properties(bmux_ctui bmux_ctui_sidebar bmux_idle_cpu bmux_ctui_history bmux_palette bmux_ctui_panes bmux_ctui_rejoin bmux_ctui_resize bmux_ctui_sessions bmux_ctui_fleet bmux_agent_team bmux_ctui_tracker bmux_session_restart bmux_session_transfer PROPERTIES TIMEOUT 60)
+# its waits are 30 s hang bounds; 60 s was too short once a loaded machine
+# stretched the whole run (BTEST-33)
+set_tests_properties(bmux_ctui_fleet PROPERTIES TIMEOUT 120)
 set_tests_properties(bmux_server_agents PROPERTIES TIMEOUT 60)
 set_tests_properties(fleet_attach_tui PROPERTIES TIMEOUT 90)
 set_tests_properties(studio_fleet_attach PROPERTIES TIMEOUT 60)
@@ -2888,7 +2891,7 @@ if(TARGET boggart-studio)
         BOGGART_STUDIO_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/tools/termbench/studio_latency.lua
         $<TARGET_FILE:boggart-studio> .
       WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-    set_tests_properties(studio_termbench_latency PROPERTIES TIMEOUT 60)
+    set_tests_properties(studio_termbench_latency PROPERTIES TIMEOUT 120)
   endif()
   set(_process_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/terminal_process_studio)
   add_test(NAME terminal_process_studio
@@ -2961,7 +2964,7 @@ if(TARGET boggart-studio)
         BOGGART_STUDIO_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/tests/studio_manual_agents.lua
         $<TARGET_FILE:boggart-studio> .
       WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-    set_tests_properties(studio_manual_agents_server PROPERTIES TIMEOUT 90)
+    set_tests_properties(studio_manual_agents_server PROPERTIES TIMEOUT 180)
     # Optional real-application compatibility gate. Keep ordinary builds
     # independent of these packages, but exercise their actual PTYs when the
     # TUI programs are installed on a developer or CI host.

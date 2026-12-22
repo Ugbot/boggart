@@ -14,7 +14,8 @@ core.add_thread(function()
     local f=assert(io.open(path,'rb'));local bytes=f:read('a');f:close();return hash.sha256(bytes)
   end
   local function await(fn,label,seconds)
-    local deadline=uv.hrtime()+(seconds or 15)*1e9
+    -- a bound on a hang: every wait ends on its condition
+    local deadline=uv.hrtime()+(seconds or 30)*1e9
     repeat
       local v=fn();if v then return v end
       if daemon and daemon.done then error('benchmark server exited: '..daemon:result().out)end
@@ -49,7 +50,7 @@ core.add_thread(function()
     daemon=Proc.start('exec env HOME='..q(dir..'/home')..' BOGGART_HOME='..q(dir..'/home/.boggart')
       ..' SHELL=/bin/sh '..q(executable)..' serve --socket '..q(socket),60+(samples+warmups)*math.max(.2,5/config.fps))
     await(function()local st=uv.fs_lstat(socket);return st and st.type=='socket'and st.mode&63==0 end,'private socket')
-    admin=Client.new{socket=socket}
+    admin=Client.new{socket=socket,timeout_ms=30000}
     local health=request('GET','/health');assert(health.ok)
     local layout=request('GET','/layout')
     layout=request('POST','/layout/commands',{op='workspace_create',host_id=layout.host_id,revision=layout.revision,title='Latency benchmark'})

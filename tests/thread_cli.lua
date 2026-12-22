@@ -358,9 +358,9 @@ for _ in range(2):  # GET /health, then GET /threads
   -- a proxy, another service) is reported as refused (4), not unreachable (6)
   do
     write_file(root .. "/u401.py", [[
-import socket, sys
+import os, socket, sys
 s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(4)
-print(s.getsockname()[1], flush=True)
+print(s.getsockname()[1], os.getpid(), flush=True)
 s.settimeout(30)
 for _ in range(4):
     try:
@@ -376,10 +376,16 @@ for _ in range(4):
     c.close()
 ]])
     local u = io.popen("python3 " .. q(root .. "/u401.py"), "r")
-    local uport = tonumber(u:read("l"))
+    local uline = u:read("l") or ""
+    local uport, upid = uline:match("^(%d+) (%d+)$")
+    uport, upid = tonumber(uport), tonumber(upid)
     rc, out, e = cli("--url http://127.0.0.1:" .. tostring(uport) .. " --token wrong list")
     ck(rc == 4 and e:find("unauthorized", 1, true) and not e:find("invalid response length", 1, true),
       "a 401 with no Content-Length -> 4, unauthorized [" .. oneline(e) .. "]")
+    -- stop it now: closing the pipe waits for it to exit, and it would sit
+    -- out its 30 s accept timeout first, half this suite's run time (and
+    -- past ctest's limit once a loaded machine stretched the rest)
+    if upid then os.execute(string.format("kill %d 2>/dev/null", upid)) end
     pcall(function() u:close() end)
   end
   eq((cli("list --local --socket /tmp/x")), 2, "--local with --socket -> 2")
