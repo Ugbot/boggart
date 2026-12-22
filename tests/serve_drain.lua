@@ -21,6 +21,11 @@
 --      follow-up, and runs the second thread's prompt as its turn.
 --   C. a second signal during the drain exits at once and still kills the
 --      turn's bash child (it would outlive the serve otherwise).
+--
+-- Under a parallel ctest every step waits on the condition its check needs
+-- (the serve has logged that it is draining, the resume line is written),
+-- not on a fixed sleep, and the grace periods leave room for slow curls
+-- (BTEST-34).
 local json = require("json")
 local F = dofile("tests/serve_fixture.lua")("serve_drain")
 local q = F.q
@@ -30,6 +35,11 @@ local RUN = math.floor(require("uv").hrtime() / 1000) % 1000000
 local SLEEP, SLEEP_C, SLEEP_D = string.format("45.1%06d", RUN), string.format("45.2%06d", RUN), string.format("45.3%06d", RUN)
 
 local function alive(pid) return pid and os.execute(string.format("kill -0 %d 2>/dev/null", pid)) end
+
+-- how many times this serve has logged a drain: the signal handler writes it
+-- before anything else, so it is the point the serve has seen the signal (a
+-- loaded machine can take well over the old fixed 0.3-0.4 s to get there)
+local function drains() return select(2, (F.read(F.out) or ""):gsub("boggart serve: draining", "")) end
 
 -- SIGTERM, then the seconds until the process is gone (nil past 40 s)
 local function term_and_time()
@@ -80,7 +90,9 @@ local function body()
       { tool_use = { id = "toolu_c", name = "bash", input = { command = "echo c >> " .. count .. ".c; sleep " .. SLEEP_C } } },
       { text = "C" } } },
   }, default = { { text = "done" } } })
-  F.env = F.env .. " BOGGART_PERM_MODE=auto BOGGART_SERVE_DRAIN_GRACE=3 BOGGART_SERVE_PARK_TIMEOUT=600"
+  -- the grace is the window A's 503 checks run in: three curls must fit in it
+  -- on a loaded machine, and the serve leaves once it ends
+  F.env = F.env .. " BOGGART_PERM_MODE=auto BOGGART_SERVE_DRAIN_GRACE=6 BOGGART_SERVE_PARK_TIMEOUT=600"
   if not F.start_serve() then return end
 
   -- A: a running bash child
@@ -93,7 +105,7 @@ local function body()
   local pid = F.pid
   local t0 = require("uv").hrtime()
   os.execute(string.format("kill -TERM %d 2>/dev/null", pid))
-  F.sleep(0.4)
+  F.ck(F.wait_for(function() return drains() >= 1 end, 300), "the serve logged that it is draining")
   s, b = F.http("POST", "/prompt", { text = "late" })
   F.eq(s, 503, "POST /prompt while draining -> 503")
   F.eq(type(b) == "table" and b.error, "draining", "the error says draining")
@@ -116,12 +128,13 @@ local function body()
   local rt = type(meta.recent_turns) == "table" and meta.recent_turns[#meta.recent_turns] or {}
   F.eq(rt.state, "interrupted", "A's turn is stored interrupted")
   F.eq(rt.reason, "shutdown", "with reason shutdown")
-  F.ck(F.read(F.out):find("draining", 1, true), "the serve said it was draining")
 
   -- resume_on_start: same thread id, continued, the call not run again
   local nreq = select(2, (F.read(F.reqlog) or ""):gsub("\n", ""))
   if not restart("BOGGART_SERVE_RESUME_ON_START=1") then return end
-  F.ck((F.read(F.out) or ""):find("resumed on start: " .. A, 1, true), "the serve resumed A on start")
+  -- the resume line comes after the "serving on"/token lines start_serve waits for
+  F.ck(F.wait_for(function() return (F.read(F.out) or ""):find("resumed on start: " .. A, 1, true) end, 300),
+    "the serve resumed A on start")
   local fin = F.wait_for(function()
     local s2, b2 = F.http("GET", "/threads/" .. A)
     local t2 = type(b2) == "table" and (b2.thread or b2) or {}
@@ -159,7 +172,7 @@ local function body()
     for _, it in ipairs(type(b2) == "table" and (b2.approvals or b2.items) or {}) do
       if it.thread_id == B then return it end
     end
-  end, 100)
+  end, 300)
   F.ck(again, "the approval is listed after the restart")
   s, b = F.http("GET", "/threads/" .. B)
   local tb = type(b) == "table" and (b.thread or b) or {}
@@ -204,7 +217,10 @@ local function body()
     "D2 is marked interrupted, unstarted [" .. F.oneline(json.encode(m2.interrupted)) .. "]")
   F.ck(type(m2.queued) == "table" and m2.queued[1] and m2.queued[1].text == "queued D2 behind D",
     "D2's prompt is kept first in its queue")
-  if not restart("BOGGART_SERVE_RESUME_ON_START=1") then return end
+  -- this serve also runs C, whose second signal must be told apart from the
+  -- grace running out: a 10 s grace (the most a 20 s deadline allows) leaves
+  -- a wide margin for a loaded machine
+  if not restart("BOGGART_SERVE_RESUME_ON_START=1 BOGGART_SERVE_DRAIN_GRACE=10") then return end
   local function settled(id)
     return F.wait_for(function()
       local s2, b2 = F.http("GET", "/threads/" .. id)
@@ -234,9 +250,11 @@ local function body()
   F.eq((F.http("POST", "/threads/" .. C .. "/prompt", { text = "slow C" })), 202, "prompt C")
   F.ck(F.wait_for(function() return (F.read(count .. ".c") or ""):find("c") end, 600), "C's bash child started")
   pid = F.pid
-  os.execute(string.format("kill -TERM %d 2>/dev/null", pid))
-  F.sleep(0.3)
   t0 = require("uv").hrtime()
+  os.execute(string.format("kill -TERM %d 2>/dev/null", pid))
+  -- the second signal only means "now" once the first has started the drain;
+  -- sent earlier, the two can arrive as one and the serve just drains
+  F.ck(F.wait_for(function() return drains() >= 1 end, 300), "C's serve logged that it is draining")
   os.execute(string.format("kill -TERM %d 2>/dev/null", pid))
   waited = 0
   while waited < 400 and alive(pid) do F.sleep(0.05); waited = waited + 1 end
@@ -244,7 +262,7 @@ local function body()
   F.ck(not alive(pid), "the second signal ended the serve")
   if alive(pid) then os.execute(string.format("kill -KILL %d", pid)) end
   F.pid = nil
-  F.ck(secs < 2.5, string.format("before the 3 s grace ran out (%.1f s)", secs))
+  F.ck(secs < 8, string.format("before the 10 s grace ran out (%.1f s from the first signal)", secs))
   left = F.sh("pgrep -f 'sleep " .. SLEEP_C .. "' 2>/dev/null")
   F.ck(not left:find("%d"), "C's child process is gone after a second signal [" .. F.oneline(left) .. "]")
   F.sh("pkill -f 'sleep " .. SLEEP_C .. "' 2>/dev/null")

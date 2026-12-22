@@ -55,8 +55,11 @@ return function(name)
   function F.git(dir, args) return (F.sh("git -C " .. q(dir) .. " " .. args):gsub("%s+$", "")) end
 
   F.cwd = (io.popen("pwd"):read("l"))
+  -- mkdtemp, not a time-seeded random name: copies started in the same second
+  -- (two worktrees' ctest runs, --repeat) drew the same root, and one copy's
+  -- passing cleanup removed the other's serve mid-run
   math.randomseed(os.time() + math.floor(os.clock() * 1e6))
-  F.root = string.format("/tmp/t15-%s-%d", name:gsub("thread_from_", "tf"), math.random(1, 1e8))
+  F.root = assert(require("uv").fs_mkdtemp(string.format("/tmp/t15-%s-XXXXXX", name:gsub("thread_from_", "tf"))))
   local root = F.root
   sys.mkdir_p(root .. "/home"); sys.mkdir_p(root .. "/bh"); sys.mkdir_p(root .. "/gh")
   os.execute(string.format("chmod 700 %q %q %q", root, root .. "/home", root .. "/bh"))
