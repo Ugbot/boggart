@@ -37,9 +37,16 @@ Detected `claude` commands and **New agent → Claude Code** also receive a priv
 session-local plugin. Fleet shows reported working, idle, approval and question
 states, with `!` when attention is needed. **Focus pane** acknowledges attention
 and takes you to the provider's own controls. These observations do not grant
-Fleet approval, prompt or interrupt capabilities. Other foreign providers retain
-process-only status until their adapters are implemented. Explicit `ctl run`
-does not automatically add a provider plugin.
+Fleet approval, prompt or interrupt capabilities. Codex events are observed
+too, but Boggart does not install them: point Codex's hooks (SessionStart,
+UserPromptSubmit, PreToolUse, PermissionRequest, PostToolUse, Stop) at
+`boggart ctl notify --provider codex`, or set its legacy
+`notify = ["boggart", "ctl", "notify", "--provider", "codex"]`, which reports
+only finished turns (the JSON arrives as the last argument). Both map onto the
+same states as Claude's hooks, and a Codex end of turn checkpoints a thread
+terminal like Claude's Stop. Other foreign providers keep process-only status
+until their adapters are implemented. Explicit `ctl run` does not automatically
+add a provider plugin.
 
 Fleet actions also work from the keyboard: select an agent with Up/Down or j/k,
 Tab/Shift-Tab to a supported action, then Enter/Space to activate. Escape returns

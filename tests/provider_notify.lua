@@ -53,6 +53,16 @@ result=notify('{"hook_event_name":"Stop","session_id":"active"}\0trailing',activ
 assert(result.code==0 and active_rec.reported_event=='SessionStart','embedded NUL cannot truncate the input check')
 result=notify('{"hook_event_name":"Stop","session_id":"active","agent_id":123}',active_env)
 assert(result.code==0 and active_rec.reported_event=='SessionStart','invalid identity metadata cannot become a root event')
+-- Codex's legacy notify passes its payload as the last argument (BSWARM-76);
+-- the message text it carries is projected away like a Claude prompt
+local cx_code,cx_body=service:handle{authenticated=true,remote='unix',method='POST',path='/bmux/agents/register',
+  body=json.encode{pane=pane.id,pane_token=pane.token,provider='codex',name='Codex notify fixture'}}
+assert(cx_code==201);local cx=json.decode(cx_body);local cx_rec=registry.agents[cx.agent_id]
+local cx_env=context..'BOGGART_AGENT_ID='..q(cx.agent_id)..' BOGGART_AGENT_EVENT_TOKEN='..q(cx.event_token)..' '
+result=proc.run(cx_env..cli..'notify --provider codex '
+  ..q('{"type":"agent-turn-complete","thread-id":"codex-thread","last-assistant-message":"PRIVATE_PROMPT"}')..' </dev/null',8)
+assert(result.code==0 and result.out=='',result.out)
+assert(cx_rec.state=='idle' and cx_rec.attention and cx_rec.session_id=='codex-thread' and cx_rec.reported_event=='Stop')
 server:stop();uv.run('nowait');uv.fs_unlink(script);uv.fs_unlink(input);assert(uv.fs_rmdir(dir))
 print('provider_notify: native scoped events, environment replacement, privacy projection, heartbeat, finish, malformed/oversized input and empty stdout pass')
 return 0

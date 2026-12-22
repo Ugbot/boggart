@@ -23,6 +23,26 @@ assert(apply('SessionEnd',11,{session_id='two'}));assert(e.status.state=='alive'
 assert(not apply('Stop',12,{session_id='two'}),'ended session does not revive')
 for _,bad in ipairs{{},{hook_event_name='Stop',session_id='bad\0id'}}do assert(not e:apply(bad,13))end
 assert(not Events.new('custom'):apply({hook_event_name='Stop',session_id='x'},1))
+-- Codex: recorded hook and legacy notify payloads land on the same normalised
+-- states as Claude's (BSWARM-76)
+do
+  local json=require 'json';local cx=Events.new('codex');local seen={};local stamp=0
+  for line in io.lines('tests/fixtures/provider_events/codex.jsonl')do
+    stamp=stamp+1;local ok,name=cx:apply(json.decode(line),stamp)
+    assert(ok,'codex fixture line '..stamp..' rejected: '..tostring(name))
+    seen[#seen+1]=name..'='..cx.status.state..(cx.status.attention and '!' or '')
+  end
+  assert(table.concat(seen,' ')=='SessionStart=idle UserPromptSubmit=running PreToolUse=running '
+    ..'PermissionRequest=waiting_for_approval! PostToolUse=running Stop=idle! Stop=idle!',table.concat(seen,' '))
+  assert(cx.status.session_id=='019b2c4e-codex-root','legacy notify thread id is the session')
+  assert(not cx:apply({hook_event_name='Notification',notification_type='idle_prompt',session_id='019b2c4e-codex-root'},stamp+1),
+    'codex reports no Claude-only events')
+  assert(not cx:apply({type='approval-requested',['thread-id']='019b2c4e-codex-root'},stamp+2),'unknown notify types are refused')
+  assert(not cx:apply({type='agent-turn-complete'},stamp+3),'a notify without a thread id is refused')
+  local fresh=Events.new('codex')
+  assert(fresh:apply({type='agent-turn-complete',['thread-id']='t1'},1) and fresh.status.state=='idle' and fresh.status.attention,
+    'notify alone binds the session: Codex sends no SessionStart without hooks')
+end
 local Fleet=require 'fleet';local json=require 'json';local clock=0
 local registry=Fleet.new{prefix='events',max_records=8}
 local service=require('manualfleet').new{registry=registry,clock=function()return clock end}
@@ -44,6 +64,16 @@ assert(request('heartbeat',{agent_id=rec.id,lease=registered.event_token})==403,
 assert(request('finish',{agent_id=rec.id,lease=registered.event_token,exit_status=0,term_signal=0})==403)
 report.event_token=registered.lease;assert(request('notify',report)==403,'process lease is not an event capability')
 report.event_token=registered.event_token;report.provider='codex';assert(request('notify',report)==403)
+do -- a registered Codex agent's legacy notify checkpoints through the same Stop path
+  local cpane=service:pane{focus=function()return true end,alive=function()return true end,terminal={id='term-codex',generation=1}}
+  local stops={};service.on_stop=function(tid,provider,sid)stops[#stops+1]=tid..'/'..provider..'/'..sid;return {n=1}end
+  local c,reg=request('register',{provider='codex',name='Codex fixture'},cpane);assert(c==201)
+  local c2,out=request('notify',{agent_id=reg.agent_id,event_token=reg.event_token,provider='codex',stamp=1,
+    event={type='agent-turn-complete',['thread-id']='th-1'}},cpane)
+  assert(c2==200 and out.turn==1 and stops[1]=='term-codex/codex/th-1',tostring(stops[1]))
+  assert(registry.agents[reg.agent_id].state=='idle')
+  service.on_stop=nil
+end
 report.provider='claude';assert(request('notify',report)==409,'same stamp is rejected')
 report.stamp=2;report.event.hook_event_name='PermissionRequest';assert(request('notify',report)==200 and rec.attention)
 assert(registry:control(rec.id,1,'focus') and not rec.attention)

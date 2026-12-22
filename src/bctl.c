@@ -200,24 +200,29 @@ static int run(wrapper *w,const char *provider,const char *name,char **argv,int 
 /* Observational hooks always exit zero and never print decision JSON. */
 static int notify(wrapper *w,int argc,char **argv,int i) {
   uint64_t stamp=uv_hrtime()/1000;
-  if(argc-i!=2 || strcmp(argv[i],"--provider") || !*argv[i+1] || strlen(argv[i+1])>128) {
-    fputs("bmux: notify requires --provider NAME and JSON on stdin\n",stderr);return 0;
+  /* Codex's legacy `notify` program gets its JSON as the last argument, not stdin. */
+  if((argc-i!=2 && argc-i!=3) || strcmp(argv[i],"--provider") || !*argv[i+1] || strlen(argv[i+1])>128) {
+    fputs("bmux: notify requires --provider NAME and JSON on stdin or as one argument\n",stderr);return 0;
   }
+  const char *arg=argc-i==3 ? argv[i+2] : NULL;
   const char *id=getenv("BOGGART_AGENT_ID"),*token=getenv("BOGGART_AGENT_EVENT_TOKEN");
   if(!id || !*id || strlen(id)>=sizeof w->agent || !token || !*token || strlen(token)>=sizeof w->event_token
     || !w->pane || !*w->pane || strlen(w->pane)>128 || !w->token || !*w->token || strlen(w->token)>128 || !private_socket(w->socket)) {
     fputs("bmux: event reporting context unavailable\n",stderr);return 0;
   }
 #ifndef _WIN32
-  if(isatty(0)){fputs("bmux: notify expects piped hook JSON\n",stderr);return 0;}
+  if(!arg && isatty(0)){fputs("bmux: notify expects piped hook JSON\n",stderr);return 0;}
 #endif
   const size_t limit=256u*1024u;char *input=malloc(limit+1);if(!input)return 0;
-  size_t length=fread(input,1,limit+1,stdin);
-  if(ferror(stdin) || !length || length>limit || memchr(input,0,length)){free(input);fputs("bmux: invalid or oversized hook input\n",stderr);return 0;}
+  size_t length;
+  if(arg){length=strlen(arg);if(length<=limit)memcpy(input,arg,length);}
+  else length=fread(input,1,limit+1,stdin);
+  if((!arg && ferror(stdin)) || !length || length>limit || memchr(input,0,length)){free(input);fputs("bmux: invalid or oversized hook input\n",stderr);return 0;}
   input[length]=0;cJSON *raw=cJSON_ParseWithLengthOpts(input,length+1,NULL,1);free(input);
   cJSON *event=cJSON_CreateObject();int valid=cJSON_IsObject(raw) && event;
   const struct {const char *name;size_t limit;} fields[]={{"hook_event_name",64},{"session_id",128},{"agent_id",128},
-    {"tool_name",128},{"tool_use_id",128},{"notification_type",64},{"source",32},{"model",128}};
+    {"tool_name",128},{"tool_use_id",128},{"notification_type",64},{"source",32},{"model",128},
+    {"type",64},{"thread-id",128}};
   for(size_t n=0;valid && n<sizeof fields/sizeof *fields;n++) {
     cJSON *value=cJSON_GetObjectItemCaseSensitive(raw,fields[n].name);
     if(value && !cJSON_IsNull(value) && !cJSON_IsString(value)){valid=0;break;}
@@ -241,7 +246,7 @@ static int notify(wrapper *w,int argc,char **argv,int i) {
 static int usage(void) {
   fputs("usage: boggart ctl [--socket PATH] health|agents\n"
         "       boggart ctl [--socket PATH] agents [--offset N] [--limit N]\n"
-        "       boggart ctl [--socket PATH] notify --provider NAME < hook.json\n"
+        "       boggart ctl [--socket PATH] notify --provider NAME [JSON] < hook.json\n"
         "       boggart ctl [--socket PATH] run [--best-effort] [--provider NAME] [--name LABEL] -- COMMAND [ARG...]\n"
         "       boggart ctl hooks setup|remove [--dir DIR]   agent wrappers for shells Studio did not start\n",stderr);
   bctl_terminal_usage();return 2;

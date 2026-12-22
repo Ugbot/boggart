@@ -90,14 +90,17 @@ function Service:handle(req)
       or not label(body.event_token,128) or not self.verify(entry.event_token,body.event_token)then return answer(403,{error='invalid event capability'})end
     local applied,why=entry.events:apply(body.event,body.stamp)
     if not applied then return answer(409,{error=why})end
+    -- the observer's normalised name, so a provider's own end-of-turn shape
+    -- (Codex notify) checkpoints like Claude's Stop
+    local reported=why
     self.registry:update(entry.rec.id,entry.rec.generation,entry.events.status)
     if self.changed then self.changed()end
     -- the end of a turn in a thread's terminal is that thread's checkpoint
     -- (BMUX-153); an observation still grants nothing else
     local turn
-    if body.event.hook_event_name=='Stop' and pane.terminal and pane.terminal.id~=nil then
+    if reported=='Stop' and pane.terminal and pane.terminal.id~=nil then
       local stop=self.on_stop or function(...)return require('threadterm').provider_stop(...)end
-      local okc,r=pcall(stop,pane.terminal.id,entry.rec.provider,body.event.session_id)
+      local okc,r=pcall(stop,pane.terminal.id,entry.rec.provider,entry.events.status.session_id)
       if okc and type(r)=='table' and r.n then turn=r.n end
     end
     return answer(200,{ok=true,turn=turn})

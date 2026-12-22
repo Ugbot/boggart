@@ -1,0 +1,7 @@
+{"hook_event_name":"SessionStart","session_id":"019b2c4e-codex-root","source":"startup","model":"gpt-5-codex"}
+{"hook_event_name":"UserPromptSubmit","session_id":"019b2c4e-codex-root","turn_id":"1"}
+{"hook_event_name":"PreToolUse","session_id":"019b2c4e-codex-root","turn_id":"1","tool_name":"Bash","tool_use_id":"call_a1"}
+{"hook_event_name":"PermissionRequest","session_id":"019b2c4e-codex-root","turn_id":"1","tool_name":"Bash","tool_use_id":"call_a1"}
+{"hook_event_name":"PostToolUse","session_id":"019b2c4e-codex-root","turn_id":"1","tool_name":"Bash","tool_use_id":"call_a1"}
+{"hook_event_name":"Stop","session_id":"019b2c4e-codex-root","turn_id":"1"}
+{"type":"agent-turn-complete","thread-id":"019b2c4e-codex-root","turn-id":"2","cwd":"/work","input-messages":["fix it"],"last-assistant-message":"done"}
