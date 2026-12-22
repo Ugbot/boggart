@@ -473,6 +473,11 @@ end
 source_state.resources=source_state.resources or setmetatable({}, {__mode="k"})
 local restricted_limits,native_failure=source_state.limits,source_state.failures
 local native_resource=source_state.resources
+-- runs[co] is the run budget (see new_run) a sandboxed coroutine charges its
+-- tools.call crossings to. Children inherit it at create, so a program cannot
+-- start a fresh budget by moving its calls into a coroutine.
+source_state.runs=source_state.runs or setmetatable({}, {__mode="k"})
+local run_scopes=source_state.runs
 -- The last failure protected_timed raised, with whether it was a
 -- resource bound. Set by the host only, never by generated code.
 local last_source_failure
@@ -481,6 +486,7 @@ for k, v in pairs(coroutine) do SAFE_COROUTINE[k] = v end
 SAFE_COROUTINE.create = function(fn)
   local co = coroutine.create(fn)
   require("invoke").inherit(co)
+  run_scopes[co]=run_scopes[coroutine.running()]
   local parent=restricted_limits[coroutine.running()]
   if parent then restricted_limits[co]=sys.memlimit(M.LIMITS.memory_kb*1024,parent) end
   local hook, mask, count = debug.gethook()
@@ -975,6 +981,63 @@ local function isolated_json()
   facade.decode=function(v) M.check_restricted();string_bound(v);return translate(json.decode(v),false) end
   return facade
 end
+-- tools.call from generated code, charged to the run it is made from. A run
+-- may fan out by starting calls in coroutines that park mid-call (a tool that
+-- waits on a process yields), and every parked call holds what it holds -- a
+-- child process, a socket, a pending approval -- so the number in flight at
+-- once is capped. The bytes a call hands back into the program are bounded
+-- per call and in total: the program's memory cap counts only what it keeps,
+-- while a result is built, copied and decoded on the host's side first. Over a
+-- cap the call is not made and the program gets a Tool error to act on (wait
+-- for what is in flight, ask for less); the budget is the run's, so retrying
+-- inside the same run does not reset it. Outside a run (trusted callers) the
+-- call is unchanged.
+local function scoped_tool_call(name, args)
+  local run=run_scopes[coroutine.running()]
+  if not run then return M.run(name,args) end
+  if run.inflight>=run.fanout then
+    return M.err(M.ERR.resource,"tools.call fan-out cap: %d calls are already in flight in this run; "
+      .."finish those before starting more",run.fanout)
+  end
+  if run.calls>=run.max_calls then
+    return M.err(M.ERR.resource,"tools.call cap: this run has already made %d calls",run.max_calls)
+  end
+  if run.bytes>=run.total_bytes then
+    return M.err(M.ERR.too_large,"this run has taken in %d bytes of tool results, its whole budget; "
+      .."narrow the calls or split the work across runs",run.total_bytes)
+  end
+  run.inflight=run.inflight+1
+  run.calls=run.calls+1
+  -- A to-be-closed slot releases the fan-out slot on every exit: return, a
+  -- raised error, a budget abort, or the parked coroutine being closed.
+  local slot <close> = setmetatable({},{__close=function() run.inflight=run.inflight-1 end})
+  local r=M.run(name,args)
+  if type(r)=="string" then
+    local n=#r
+    if n>run.crossing_bytes then
+      return M.err(M.ERR.too_large,"%s returned %d bytes; one tools.call result may carry at most %d",
+        tostring(name),n,run.crossing_bytes)
+    end
+    if run.bytes+n>run.total_bytes then
+      run.bytes=run.total_bytes
+      return M.err(M.ERR.too_large,"%s returned %d bytes, past this run's %d-byte budget for tool results",
+        tostring(name),n,run.total_bytes)
+    end
+    run.bytes=run.bytes+n
+  end
+  return r
+end
+-- A fresh budget for one program run; `limits` may lower (or, for trusted
+-- callers, raise) any field of M.LIMITS it names.
+local function new_run(limits)
+  limits=limits or {}
+  local L=M.LIMITS
+  return {inflight=0,calls=0,bytes=0,
+    fanout=limits.fanout or L.fanout, max_calls=limits.calls or L.calls,
+    crossing_bytes=limits.crossing_bytes or L.crossing_bytes, total_bytes=limits.total_bytes or L.total_bytes}
+end
+M.new_run=new_run
+
 local function tool_env()
   local safe_sys = {}
   for _, name in ipairs({"read", "write", "listdir", "stat", "mkdir_p", "exec", "shell", "rmtree", "chmod", "glob", "cwd", "home", "tmpdir", "pid", "re_find", "re_gsub", "width", "wtake"}) do
@@ -995,7 +1058,7 @@ local function tool_env()
   local env = {
     sys=safe_sys, db=unavailable("db"), gold={re=nil,fs={read=safe_sys.read,write=safe_sys.write,glob=safe_sys.glob}}, data=unavailable("data"),
     json=isolated_json(),
-    tools={call=function(n,a) return M.run(n,a) end, names=function()
+    tools={call=scoped_tool_call, names=function()
       local result,err=require("invoke").call(nil,"registry.names",{})
       if err then error("Tool error: ["..err.code.."] "..err.message,0) end
       return result
@@ -1837,6 +1900,12 @@ M.LIMITS = {
   check_every  = 200000,    -- hook granularity
   wall_ms      = 30000,     -- running-time deadline; checked at hook cadence
   result_bytes = 1024 * 1024,
+  -- tools.call from one run (see scoped_tool_call): calls in flight at once,
+  -- calls in all, bytes one result may carry back, bytes of results in all.
+  fanout         = 32,
+  calls          = 1000,
+  crossing_bytes = 1024 * 1024,
+  total_bytes    = 8 * 1024 * 1024,
   -- Lua pattern match steps per string.find/match/gsub call (and per gmatch
   -- step); ~tens of ms of native matching. A 1 MB gsub("%s+", " ") is ~2M.
   pattern_steps = 20e6,
@@ -1993,10 +2062,13 @@ function M.deadline_ms(requested)
   if n and n==n and n>0 and n<cap then return math.max(1,math.floor(n)) end
   return cap
 end
-local function protected_timed(memory_kb,clock,fn,...)
+local function protected_timed(memory_kb,clock,run,fn,...)
   if not sys.memlimit or not sys.memresume or not sys.memcapable or not sys.memcapable() then error("restricted allocator unavailable",0) end
   local co=SAFE_COROUTINE.create(fn)
   M.restrict_coroutine(co,memory_kb)
+  -- A nested program (a generated tool called from another) gets its own
+  -- budget; with none given it charges the run it was started from.
+  if run then run_scopes[co]=run end
   local closer <close> = setmetatable({}, {__close=function()
     if coroutine.status(co)~="dead" then pcall(SAFE_COROUTINE.close,co) end
   end})
@@ -2019,14 +2091,15 @@ local function protected_timed(memory_kb,clock,fn,...)
     if clock then clock.paused=clock.paused+(clock.now()-parked) end
   end
 end
-local function protected_source(fn,...) return protected_timed(nil,nil,fn,...) end
+local function protected_source(fn,...) return protected_timed(nil,nil,nil,fn,...) end
 M.protected_source=protected_source
 
 -- Run fn(...) under an instruction and memory budget: the count hook and the
 -- protected native resume that generated tool bodies run under, shared with
 -- anything else that runs untrusted Lua (the testrun manifest loader).
--- `limits` = { instructions=, memory_kb=, check_every=, wall_ms= }; each
--- defaults to M.LIMITS. wall_ms is a running-time deadline checked at the same
+-- `limits` = { instructions=, memory_kb=, check_every=, wall_ms=, fanout=,
+-- calls=, crossing_bytes=, total_bytes= }; each defaults to M.LIMITS. The last
+-- four budget the body's tools.call crossings (scoped_tool_call). wall_ms is a running-time deadline checked at the same
 -- cadence: the instruction count does not see time spent inside one C call (a
 -- string.find over 16 MiB is a handful of instructions). Time the body spends
 -- yielded (proc.run, a tool call) is not counted, so a body that waits on a
@@ -2066,7 +2139,7 @@ function M.bounded_call(fn, limits, ...)
   -- pcall is yieldable in 5.4, so a body that yields through proc.run still
   -- reaches the scheduler; the hook is per-coroutine and survives the yield.
   last_source_failure = nil
-  local packed = table.pack(with_count_hook(guard, step, protected_timed, max_kb, clock, fn, ...))
+  local packed = table.pack(with_count_hook(guard, step, protected_timed, max_kb, clock, new_run(limits), fn, ...))
   local failure = last_source_failure
   last_source_failure = nil
 
@@ -2626,7 +2699,7 @@ local function tool_lua(a)
     if budget > 4000 then budget_failed=true;error("lua: instruction budget exceeded (possible runaway loop)", 0) end
     if clock_expired(clock) then late=true;error("lua: deadline exceeded", 0) end
   end
-  local packed = table.pack(with_count_hook(guard, 100000, protected_timed, nil, clock, chunk))
+  local packed = table.pack(with_count_hook(guard, 100000, protected_timed, nil, clock, new_run(), chunk))
 
   if budget_failed then return "Tool error: lua instruction budget exhausted" end
   if late then

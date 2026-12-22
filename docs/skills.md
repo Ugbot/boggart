@@ -158,3 +158,14 @@ native calls but cannot interrupt one blocking native call mid-way; those rely
 on the host operation's own timeout. The `lua` tool takes `timeout_ms`, which
 can shorten the deadline but never lengthen or remove it. Trusted built-ins and
 `/trust full` code remain outside this generated-body budget.
+
+Each run also budgets its `tools.call` crossings. A program can fan out by
+starting calls in coroutines that park mid-call, so at most
+`tools.LIMITS.fanout` (32) may be in flight at once, and `tools.LIMITS.calls`
+(1000) may be made in all. One result may carry at most
+`tools.LIMITS.crossing_bytes` (1 MiB) back into the program, and all results
+together `tools.LIMITS.total_bytes` (8 MiB). Over a cap the call is not made,
+or its result is withheld, and the program gets a `Tool error:
+[resource_limit]` or `[result_too_large]` to act on. The budget belongs to the
+run, so nested coroutines share it and retrying does not reset it; a generated
+tool called from another gets its own.
