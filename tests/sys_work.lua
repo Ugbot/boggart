@@ -84,6 +84,32 @@ r = on_actor(function() return util.write_file(out, expect) end)
 ok(r and r[1] == true, "util.write_file on an actor returns true")
 ok(slurp(out) == expect, "and wrote the same bytes")
 
+-- the size policy: on an actor, a file of util.ASYNC_MIN_BYTES or more goes
+-- to the pool and a smaller one is read or written inline, never yielding --
+-- the pool round trip costs more than the read, and the many small config
+-- reads stay free of other actors running in the middle of them
+do
+  local real_run, pooled = work.run, {}
+  work.run = function(kind, ...) pooled[#pooled + 1] = kind; return real_run(kind, ...) end
+  local small, edge = dir .. "/small.txt", dir .. "/edge.bin"
+  local edge_bytes = string.rep("e", util.ASYNC_MIN_BYTES)
+  r = on_actor(function()
+    ok(work.offloop_ok(), "the actor's own coroutine may go off the loop")
+    util.write_file(small, "tiny\n")
+    local got = util.read_file(small)
+    local small_pooled = #pooled
+    local wrote = util.write_file(edge, edge_bytes)
+    local back = util.read_file(edge)
+    return got, small_pooled, wrote, back == edge_bytes
+  end)
+  work.run = real_run
+  ok(r and r[1] == "tiny\n", "a small file round-trips on an actor")
+  ok(r and r[2] == 0, "a small read and write stay inline -- pool calls " .. tostring(r and r[2]))
+  ok(r and r[3] == true and r[4] == true, "a file of exactly ASYNC_MIN_BYTES round-trips")
+  ok(#pooled == 2 and pooled[1] == "write_file" and pooled[2] == "read_file",
+    "and both of its calls went to the pool -- " .. table.concat(pooled, ","))
+end
+
 -- errors have io.open's shape on either path
 local missing = dir .. "/nope.txt"
 local _, ioerr = io.open(missing, "rb")
