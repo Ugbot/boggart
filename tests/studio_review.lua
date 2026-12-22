@@ -7,6 +7,9 @@
 --   BMUX-160 Discard on a hunk keeps the other hunk; Discard on a file drops it
 --   #5753 Commit 'feat: x' shows the plan first; Yes commits with the
 --         thread's trailer; Push and Open PR go through the serve
+--   BSTUD-86 no POST reaches the serve before Yes (recorded, not inferred
+--         from git); the plan names only what is uncommitted, not files an
+--         earlier commit took; the cursor does not survive onto another hunk
 local application = require 'core'
 if package.config:sub(1, 1) == '\\' then application.quit(true); return end
 application.add_thread(function()
@@ -29,6 +32,19 @@ application.add_thread(function()
     F.write(t.cwd .. '/big.txt', table.concat(big1, '\n') .. '\n')
 
     local tv = TVmod.open(t.id)
+    -- every request the view sends, so "nothing before Yes" is checked on the
+    -- wire: the commit and discard ops are async 202s, and git alone cannot
+    -- show a request that was sent but has not run yet
+    local sent = {}
+    local client = assert(store.client(), 'joined')
+    local request = client.request
+    client.request = function(self, method, path, ...)
+      sent[#sent + 1] = method .. ' ' .. tostring(path):gsub('%?.*', '')
+      return request(self, method, path, ...)
+    end
+    local function posted(what)
+      for _, r in ipairs(sent) do if r:find('^POST ') and r:find(what, 1, true) then return r end end
+    end
     local function loaded(view)
       return F.await(function()
         local d = view.diffs[t.id]
@@ -99,9 +115,15 @@ application.add_thread(function()
     click_line(line_index('^@@ ', 2))
     button('Discard')
     assert(tv.confirm and tv.confirm.text:find('hunk 2 of big.txt', 1, true), 'Discard asks first')
+    assert(not posted('/reject'), 'no discard sent before Yes')
     button('Yes')
     F.await(function() return (F.read(t.cwd .. '/big.txt') or ''):find('line 19\n', 1, true) end, 'hunk 2 discarded')
     assert((F.read(t.cwd .. '/big.txt') or ''):find('X2\n', 1, true), 'hunk 1 kept')
+    -- the cursor sat on hunk 2, which is gone: it must not land on whatever
+    -- line now has that index (a second Discard would act on it unasked)
+    F.await(function() local dd = tv.diffs[t.id]; return dd and not dd.loading and not text(dd.lines):find('X19', 1, true) end, 'diff without hunk 2')
+    assert(tv.cursor[t.id] == nil, 'the discarded hunk\'s cursor is dropped, not moved to line '
+      .. tostring(tv.cursor[t.id]) .. ' (' .. tostring(tv.cursor[t.id] and tv.diffs[t.id].lines[tv.cursor[t.id]].text) .. ')')
     -- the whole new file
     F.await(function() local dd = tv.diffs[t.id]; return dd and not dd.loading and text(dd.lines):find('== new.txt', 1, true) end, 'diff reloaded')
     click_line(line_index('^== new%.txt$'))
@@ -111,11 +133,20 @@ application.add_thread(function()
 
     -- #5753: Commit shows the plan, Yes commits
     F.await(function() local dd = tv.diffs[t.id]; return dd and not dd.loading and not text(dd.lines):find('new.txt', 1, true) end, 'diff without new.txt')
+    -- an earlier commit on the branch: the review (the branch diff) still
+    -- lists its file, but a commit now would not take it
+    F.write(t.cwd .. '/early.txt', 'committed already\n')
+    F.git(t.cwd, 'add early.txt'); F.git(t.cwd, 'commit -q -m early')
+    tv:load_diff(t.id)
+    F.await(function() local dd = tv.diffs[t.id]; return dd and not dd.loading and text(dd.lines):find('early.txt', 1, true) end, 'the review lists early.txt')
     button('Commit')
     F.enter('feat: x', 'Commit message')
     F.await(function() return tv.confirm end, 'plan dialog')
     assert(tv.confirm.text:find('Commit "feat: x"', 1, true) and tv.confirm.text:find('M big.txt', 1, true),
       '#5753: the plan names the message and the files: ' .. tv.confirm.text)
+    assert(not tv.confirm.text:find('early.txt', 1, true),
+      'the plan names only uncommitted files, not one an earlier commit took: ' .. tv.confirm.text)
+    assert(not posted('/commit'), 'no commit sent before Yes')
     assert(F.git(t.cwd, 'log -1 --format=%s') ~= 'feat: x', 'nothing committed before Yes')
     button('Yes')
     F.await(function() return F.git(t.cwd, 'log -1 --format=%s') == 'feat: x' end, 'committed')

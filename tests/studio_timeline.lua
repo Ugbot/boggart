@@ -29,6 +29,18 @@ application.add_thread(function()
     assert(F.read(t.cwd .. '/t.txt') == 'three\n', 'three turns ran')
 
     local tv = require('core.threadsview').open(t.id)
+    -- BSTUD-86: record what the view sends, so "nothing before Yes" is checked
+    -- on the wire; the revert op is an async 202 the worktree shows only later
+    local sent = {}
+    local client = assert(require('core.threadstore').client(), 'joined')
+    local request = client.request
+    client.request = function(self, method, path, ...)
+      sent[#sent + 1] = method .. ' ' .. tostring(path)
+      return request(self, method, path, ...)
+    end
+    local function posted(what)
+      for _, r in ipairs(sent) do if r:find('^POST ') and r:find(what, 1, true) then return r end end
+    end
     local function hit(pred, label)
       return F.await(function() for _, h in ipairs(tv.hits) do if pred(h.item) then return h end end end, label)
     end
@@ -48,7 +60,9 @@ application.add_thread(function()
     F.click_rect(hit(function(i) return i.label == 'Restore' and i.turn == 1 end, 'Restore turn 1'))
     assert(tv.confirm and tv.confirm.text:find('to turn 1', 1, true), 'Restore asks first')
     assert(F.read(t.cwd .. '/t.txt') == 'three\n', 'nothing restored before Yes')
+    assert(not posted('/revert'), 'no revert sent before Yes')
     F.click_rect(hit(function(i) return i.label == 'Yes' end, 'Yes'))
+    F.await(function() return posted('/revert') end, 'Yes sends the revert')
     F.await(function() return F.read(t.cwd .. '/t.txt') == 'one\n' end, 'worktree restored', 60)
     -- the worktree equals checkpoint 1
     local ref = 'refs/boggart/' .. t.id .. '/turn-1'

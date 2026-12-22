@@ -79,7 +79,17 @@ function M.refresh(cb)
   c:list(function(why, value)
     M.loading = false
     M.stamp = system.get_time()
-    if c ~= M._client then return end
+    if c ~= M._client then
+      -- The server changed under the read: its answer describes the old one.
+      -- Everyone waiting still gets an answer -- a read of the new server, or
+      -- the reason there is none -- rather than hanging until some later
+      -- refresh happens to drain them (the resume picker waits on this).
+      local waiting = M.waiters or {}; M.waiters = nil; M.again = nil
+      if cb then table.insert(waiting, 1, cb) end
+      if #waiting == 0 then return end
+      for _, w in ipairs(waiting) do M.refresh(w) end
+      return
+    end
     if why then M.error = M.problem(why)
     else
       M.error = nil

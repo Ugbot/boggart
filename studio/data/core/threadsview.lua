@@ -151,14 +151,37 @@ function ThreadsView:load_diff(id, after)
     d.loading = false
     if why then d.error = store.problem(why)
     else
+      local was = d.lines
       d.error, d.data = nil, value
       d.lines, d.index = TV.diff_lines(value)
+      self.cursor[id] = ThreadsView.reanchor(was, d.lines, self.cursor[id])
     end
     if d.again then d.again = false; return self:load_diff(id, after) end
     if after then after(why, value) end
     core.redraw = true
   end
   c:diff(id, done, ThreadsView.MAX_DIFF, "branch")
+end
+
+-- The cursor is an index into the diff's lines, and a reload (a discard, a
+-- turn's edits) shifts them: the same index can name another hunk, and the
+-- next Discard would act on what the person never pointed at. Keep it only
+-- where the same file, hunk or line is still in the new diff; otherwise drop
+-- it, so an action asks for a fresh click rather than guessing.
+function ThreadsView.reanchor(was, now, i)
+  if not i or not was or not now then return nil end
+  local old = TV.line_at(was, i)
+  if not old then return nil end
+  local text = was[i].text
+  for k, l in ipairs(now) do
+    if l.text == text and l.kind == was[i].kind then
+      local at = TV.line_at(now, k)
+      if at and at.path == old.path and at.kind == old.kind and at.side == old.side and at.line == old.line then
+        return k
+      end
+    end
+  end
+  return nil
 end
 
 function ThreadsView:load_turns(id, after)
@@ -371,10 +394,11 @@ function ThreadsView:remove(row, after)
 end
 
 -- ---- BSTUD-82: commit, push, PR ---------------------------------------------
--- the plan: what a commit takes, from the diff the review shows
-function ThreadsView:plan_text(row, message)
-  local d = self.diffs[row.id]
-  local files = d and d.data and type(d.data.files) == "table" and d.data.files or {}
+-- the plan: what a commit takes. `diff` is the uncommitted diff (against
+-- HEAD) read just before asking: the review shows the branch diff, which also
+-- names files earlier commits already took, and may be stale besides.
+function ThreadsView:plan_text(row, message, diff)
+  local files = type(diff) == "table" and type(diff.files) == "table" and diff.files or {}
   local names = {}
   for i, f in ipairs(files) do
     if i > 6 then names[#names + 1] = "+" .. (#files - 6) .. " more"; break end
@@ -388,9 +412,19 @@ function ThreadsView:commit(message, after)
   local row = self:selected(); if not row then return end
   local function go(text)
     if not text:find("%S") then self:note("A commit needs a message", true); return end
-    self:ask(self:plan_text(row, store.clean(text)), function()
-      store.client():commit(row.id, text, accepted(self, row.id, "Commit", after))
-    end)
+    local c = store.client(); if not c then return end
+    self:note("Reading the uncommitted changes...")
+    c:diff(row.id, function(why, value)
+      if why then
+        self:note("Commit refused: could not list the uncommitted changes: " .. store.problem(why), true)
+        if after then after(why) end
+        return
+      end
+      self.message = nil
+      self:ask(self:plan_text(row, store.clean(text), value), function()
+        store.client():commit(row.id, text, accepted(self, row.id, "Commit", after))
+      end)
+    end, ThreadsView.MAX_DIFF, "uncommitted")
   end
   if message then go(message) else self:enter("Commit message for " .. row.branch, go) end
 end
