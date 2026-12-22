@@ -14,6 +14,7 @@
  *   sys.cell_width(s)            -> native on-mode plain-text cells
  *   sys.cell_take(s, cols)       -> whole effective-cluster prefix, used cells
  *   sys.word_bounds(s)           -> UAX #29 word segment offsets, word flags
+ *   sys.proc_tree({pid...})      -> per root: cwd, descendants, TCP listeners (src/lproctree.c)
  *
  * File read/write, os.getenv, os.tmpname, io.popen etc. are already provided by
  * the Lua standard library, so we do not re-bind them.
@@ -45,6 +46,8 @@
 #include "btunicode.h"
 #include "bogpaths.h"
 #include "ljail.h"
+
+int bog_sys_proc_tree(lua_State *L); /* src/lproctree.c */
 
 /* MSVC's <sys/stat.h> defines S_IFDIR/S_IFREG but not the S_IS* predicates,
  * so test the format bits directly. uv_stat_t fills st_mode portably. */
@@ -1250,6 +1253,7 @@ static const luaL_Reg sys_lib[] = {
   {"chmod", l_chmod},
   {"caps", l_caps},
   {"kill_tree", l_kill_tree},
+  {"proc_tree", bog_sys_proc_tree},
   {"marked_procs", l_marked_procs},
   {"uv_version", l_uv_version},
   {"width", l_width},

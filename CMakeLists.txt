@@ -648,7 +648,7 @@ add_library(boggart_core OBJECT
   src/lterminal.c src/lterminal_input.c
   src/lchannel.c src/bchannel.c
   src/lhttp.c
-  src/lsys.c
+  src/lsys.c src/lproctree.c
   src/ldb.c
   src/lrepo.c
   src/lmining_parser.c
@@ -930,7 +930,7 @@ if(BOGGART_BUILD_APP AND SDL3_FOUND)
     src/lchannel.c src/bchannel.c
     ${STUDIO_ASSETS_C}
     src/lhttp.c
-    src/lsys.c
+    src/lsys.c src/lproctree.c
     src/ljail.c
     src/ldb.c
     src/lrepo.c
@@ -1812,6 +1812,8 @@ list(APPEND BOGGART_LUA_SUITES sys_work)
 list(APPEND BOGGART_LUA_SUITES lgit_async)
 # BSWARM-51: sys.watch file watchers
 list(APPEND BOGGART_LUA_SUITES sys_watch)
+# BMUX-45: a pane shell's cwd, descendants and listening ports from the kernel
+list(APPEND BOGGART_LUA_SUITES proc_tree)
 list(APPEND BOGGART_LUA_SUITES termbench)
 list(APPEND BOGGART_LUA_SUITES terminal)
 list(APPEND BOGGART_LUA_SUITES terminal_input_route)
