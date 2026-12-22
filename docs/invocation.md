@@ -138,5 +138,19 @@ evidence; an annotation's outcome overrides it. With `path` the JSONL is also
 written to that file. Exported files are outside retention: expire them
 yourself. Coverage: `tests/invocation_log.lua`.
 
+Code-mode tasks (`boggart mcp --code-mode`, [be-driven](be-driven.md)) are
+recorded this way. All the `exec` runs of one `task_id` run under one evidence
+run id, so their invocations group together. The task's first `goal` (or, if
+none was given, its first `intent`) is annotated as the goal. `end_task`
+annotates `outcome` as `{reported, runs, cancelled}`: the client's own
+`outcome` word, a count of the task's runs by status, and how many runs it
+stopped. It also stores the client's `feedback`. The reply gives the run id
+as `log_run_id` and says whether the record was written (`recorded`). A log
+that cannot be written does not fail the runs. Coverage:
+`tests/exec_task_log.lua`.
+
+Invocations are also exported as OTLP spans when an OTLP endpoint is
+configured ([otlp](otlp.md)).
+
 Regression coverage lives in `tests/invoke.lua`, with Studio integration in
 `tests/studio.lua` and enclosing-hook checks in `tests/luatool.lua`.

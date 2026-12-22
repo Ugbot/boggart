@@ -1674,6 +1674,29 @@ local function record_call(tel, tctx, model, msg, stop, ttfb_ms, extra)
   if not u then d.usage_reported = false end
   for k, v in pairs(extra or {}) do d[k] = v end
   tel.turn(tctx, d)
+  -- The same call as an OTLP chat span under the turn's span, and its tokens
+  -- summed onto the turn (lua/otlp.lua). Only when export is on.
+  local parent = tctx and tctx.otlp
+  if parent then
+    local otlp = require("otlp")
+    local usage = {
+      ["gen_ai.usage.input_tokens"] = d.in_tokens, ["gen_ai.usage.output_tokens"] = d.out_tokens,
+      ["gen_ai.usage.cache_read.input_tokens"] = d.cache_read,
+      ["gen_ai.usage.cache_creation.input_tokens"] = d.cache_write,
+      ["gen_ai.usage.reasoning_tokens"] = d.reasoning_tokens,
+    }
+    local span = otlp.start{ name = "chat " .. tostring(model), parent = parent, kind = "client",
+      start_ns = tctx.call_start_ns, attrs = {
+        ["gen_ai.operation.name"] = "chat", ["gen_ai.request.model"] = model and tostring(model) or nil,
+        ["gen_ai.provider.name"] = d.provider and tostring(d.provider) or nil,
+        ["gen_ai.response.finish_reasons"] = stop and { tostring(stop) } or nil,
+        ["boggart.ttfb_ms"] = ttfb_ms, ["boggart.tool_calls"] = tc,
+        ["boggart.usage_reported"] = u ~= nil, ["boggart.cut"] = d.cut,
+        ["boggart.compaction"] = d.compaction } }
+    otlp.finish(span, usage)
+    otlp.add(parent, usage)
+    otlp.add(parent, { ["boggart.rounds"] = 1 })
+  end
 end
 
 -- Add one call's usage to sess.usage. Returns the table, or nil when the
@@ -2917,7 +2940,7 @@ M.append_user = append_user
 -- re-run, so a turn interrupted after tool 2 of 5 continues at tool 3 without
 -- repeating the first two (which may have had side effects). `idx` is the
 -- assistant message's index in sess.messages. Returns true if it had tools.
-local function run_tool_round(sess, msg, idx, run_tool, on_tool, checkpoint)
+local function run_tool_round(sess, msg, idx, run_tool, on_tool, checkpoint, tctx)
   local uses = {}
   for _, b in ipairs(msg.content) do
     if b.type == "tool_use" then uses[#uses + 1] = b end
@@ -2942,6 +2965,16 @@ local function run_tool_round(sess, msg, idx, run_tool, on_tool, checkpoint)
       checkpoint()
 
       if on_tool then on_tool(b.name, b.input) end
+      -- One tool span (span:tool, and OTLP when on). The OTLP span is the
+      -- coroutine's current one while the tool runs, so the gate's own
+      -- invocation spans (lua/invoke.lua) nest under it. Name and id only:
+      -- the input and result can hold anything.
+      local t0 = bog.telemetry and bog.telemetry.now_ms() or nil
+      local ospan = tctx and tctx.otlp and require("otlp").start{
+        name = "execute_tool " .. tostring(b.name), parent = tctx.otlp, attrs = {
+          ["gen_ai.operation.name"] = "execute_tool", ["gen_ai.tool.name"] = tostring(b.name),
+          ["gen_ai.tool.call.id"] = b.id and tostring(b.id) or nil } } or nil
+      local prev_span = ospan and require("otlp").push(ospan)
       -- Keyed by (thread, tool_use id, tool, input): a call that already ran
       -- returns its recorded result, and one that started and never recorded
       -- an outcome is not run again (lua/effects.lua).
@@ -2950,6 +2983,15 @@ local function run_tool_round(sess, msg, idx, run_tool, on_tool, checkpoint)
         run_tool, b.name, b.input)
       local content = ok and res or ("Tool error: " .. tostring(res))
       if type(content) ~= "string" then content = tostring(content) end
+      local tool_ok = content:sub(1, 11) ~= "Tool error:"
+      if ospan then
+        local otlp = require("otlp")
+        otlp.restore(prev_span)
+        otlp.finish(ospan, nil, (not tool_ok) and (content:match("^Tool error: (%[[%w_]+%])") or "tool error") or nil)
+      end
+      if tctx and bog.telemetry then
+        bog.telemetry.tool(tctx, { name = b.name, ok = tool_ok, ms = t0 and (bog.telemetry.now_ms() - t0) or nil })
+      end
       content = util.to_valid_utf8(content)
       -- an image a tool returned (read of a png: lua/images.lua) becomes an
       -- image block next to the text (BBENCH-29)
@@ -2960,7 +3002,7 @@ local function run_tool_round(sess, msg, idx, run_tool, on_tool, checkpoint)
       end
       -- result checkpoint: finalise the marker in place
       block.content = resolved
-      block.is_error = (content:sub(1, 11) == "Tool error:") or nil
+      block.is_error = (not tool_ok) or nil
       block.pending = nil
       checkpoint()
     end
@@ -3095,6 +3137,24 @@ function M.run_on(sess, user_text, on_text, opts)
   local tel = bog.telemetry
   local tctx = { run_id = opts.run_id or sess.id, agent_id = sess.id,
                  parent_id = opts.parent_id or sess.parent_id }
+  -- OTLP (lua/otlp.lua, off unless configured): one span for this user turn,
+  -- the model calls and tools under it. The trace is the run's, so every
+  -- agent of a fan-out shares it; a child's turn hangs under the tool span
+  -- that spawned it when that is on this coroutine.
+  do
+    local otlp = require("otlp")
+    if otlp.enabled() then
+      local agent = (sess.agent and sess.agent.role) or sess.role
+      tctx.otlp = otlp.start{ name = "invoke_agent " .. tostring(agent or "boggart"),
+        parent = otlp.current(), trace_key = tctx.run_id, attrs = {
+          ["gen_ai.operation.name"] = "invoke_agent", ["gen_ai.agent.id"] = tostring(sess.id),
+          ["gen_ai.agent.name"] = agent and tostring(agent) or nil,
+          ["gen_ai.request.model"] = sess.model and tostring(sess.model) or nil,
+          ["boggart.run_id"] = tostring(tctx.run_id), ["boggart.thread_id"] = tostring(sess.id),
+          ["boggart.parent_id"] = tctx.parent_id and tostring(tctx.parent_id) or nil,
+          ["boggart.resume"] = user_text == nil } }
+    end
+  end
   local ttfb_t0, ttfb_ms = nil, nil
 
   -- Scrub to valid UTF-8 at INGEST -- the moment content joins the transcript --
@@ -3116,7 +3176,7 @@ function M.run_on(sess, user_text, on_text, opts)
     local incomplete, idx = M.incomplete_turn(sess)
     if incomplete then
       finalize_pending(sess)
-      run_tool_round(sess, sess.messages[idx], idx, run_tool, on_tool, checkpoint)
+      run_tool_round(sess, sess.messages[idx], idx, run_tool, on_tool, checkpoint, tctx)
       checkpoint()
     end
   end
@@ -3140,6 +3200,10 @@ function M.run_on(sess, user_text, on_text, opts)
   -- not at all. Handlers must not assume every turn:start is paired.
   local stop_reason = nil
   local turn <close> = setmetatable({}, { __close = function(_, err)
+    if tctx.otlp then
+      require("otlp").finish(tctx.otlp, { ["boggart.stop"] = stop_reason and tostring(stop_reason) or nil },
+        err ~= nil and tostring(type(err) == "table" and (err.kind or err.message) or err) or nil)
+    end
     if err == nil then
       if sess.id ~= nil then pcall(require("effects").forget, sess.id) end
       events.emit("turn:end", { session = sess.id, stop = stop_reason })
@@ -3296,7 +3360,7 @@ function M.run_on(sess, user_text, on_text, opts)
         local amsg = bog.toolroute.synth(sess, rplan.skip, rounds)
         sess.messages[#sess.messages + 1] = amsg
         checkpoint()
-        run_tool_round(sess, amsg, #sess.messages, run_tool, on_tool, checkpoint)
+        run_tool_round(sess, amsg, #sess.messages, run_tool, on_tool, checkpoint, tctx)
         goto continue
       end
     end
@@ -3305,6 +3369,7 @@ function M.run_on(sess, user_text, on_text, opts)
     body.max_tokens = M.request_max_tokens(sess, route, body)
 
     ttfb_t0 = tel and tel.now_ms() or nil; ttfb_ms = nil
+    tctx.call_start_ns = tctx.otlp and require("otlp").now_ns() or nil
     -- on_think streams the model's reasoning live (reasoning models emit a long
     -- reasoning phase before any answer -- without this the UI is silent the
     -- whole time and looks hung). ttfb counts the first *reasoning* token too, so
@@ -3408,7 +3473,7 @@ function M.run_on(sess, user_text, on_text, opts)
     -- Run its tools with per-result checkpointing (see run_tool_round). Every
     -- tool_result is scrubbed to valid UTF-8 and refusals are surfaced there,
     -- so this is still the single ingest point for tool output.
-    local had_tools = run_tool_round(sess, msg, #sess.messages, run_tool, on_tool, checkpoint)
+    local had_tools = run_tool_round(sess, msg, #sess.messages, run_tool, on_tool, checkpoint, tctx)
     if had_tools then sess._tools = (sess._tools or 0) + 1 end
     -- Graph memory: file digests for versions, and the harness's own expansion
     -- of collapsed records this round names (lua/ctxgraph/tools.lua).

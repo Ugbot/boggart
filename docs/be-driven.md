@@ -122,7 +122,7 @@ scope. Gated tools inside it follow the headless permission rules.
 | `exec` | `program` (at most 64 KiB), `intent` (required), `goal`, `task_id`, `run_timeout_ms` (wall clock, at most 900000, default 300000), `wait_ms` (at most 30000, default 10000), `page_bytes` (at most 65536, default 16384). Answers with a run: `status` is `running`, `done`, `failed`, `cancelled` or `timeout`, plus `run_id`, `task_id`, `elapsed_ms` and one page of output |
 | `wait` | `run_id`, `cursor`, `wait_ms`, `page_bytes`. Waits for the run, or returns the output page from `cursor` |
 | `cancel` | `run_id`. Stops a running run |
-| `end_task` | `task_id`. Stops the task's running runs and forgets all of its runs |
+| `end_task` | `task_id`, `outcome`, `feedback`. Stops the task's running runs and forgets all of its runs. The task's goal, its tool calls, `outcome` and `feedback` are kept in the invocation log ([invocation](invocation.md)), and the reply names that record (`log_run_id`) |
 
 - Output is paged by bytes and never cut inside a UTF-8 sequence. Each page
   has `has_more`, and `next_cursor` when there is more. A failed run's

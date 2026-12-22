@@ -1831,6 +1831,10 @@ list(APPEND BOGGART_LUA_SUITES imports)
 list(APPEND BOGGART_LUA_SUITES evidence_retention)
 # BBONE-114: per-invocation args/results log, 30-day retention, training export
 list(APPEND BOGGART_LUA_SUITES invocation_log)
+# BBONE-156: code-mode exec tasks record goal, outcome and feedback
+list(APPEND BOGGART_LUA_SUITES exec_task_log)
+# BBENCH-35 / BBONE-158: opt-in OTLP/HTTP export of turn, tool, invocation and run spans
+list(APPEND BOGGART_LUA_SUITES otlp_export)
 list(APPEND BOGGART_LUA_SUITES secretscan)
 list(APPEND BOGGART_LUA_SUITES aibywire)
 list(APPEND BOGGART_LUA_SUITES memory)

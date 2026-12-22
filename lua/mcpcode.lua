@@ -65,11 +65,49 @@ local function now_ms() return require("uv").hrtime() / 1e6 end
 local function fail(kind, msg) return TR.mcp(TR.error_text(kind, msg)) end
 
 local function state(ctx)
-  ctx.code = ctx.code or { runs = {}, order = {}, seq = 0, tasks = 0 }
+  ctx.code = ctx.code or { runs = {}, order = {}, seq = 0, tasks = 0, task_log = {} }
   return ctx.code
 end
 
 local function terminal(run) return run.status ~= "running" end
+
+-- A task's record in the invocation log (lua/invocation_log.lua, BBONE-156).
+-- Every run of a task runs under one evidence run id, so the task's
+-- invocations, its goal and its outcome export as one training record. The
+-- goal is the first goal (else intent) the task was given; end_task writes
+-- the outcome and the client's feedback. A host with no evidence database
+-- still runs programs: the record is an observation, never a precondition.
+local function annotate(log_run, fields)
+  local ok, err = pcall(require("invocation_log").annotate, log_run, fields)
+  if not ok and bog and bog.log then bog.log("exec task record: " .. tostring(err)) end
+  return ok
+end
+
+local function task_of(st, task_id, a)
+  local t = st.task_log[task_id]
+  if not t then
+    t = { log_run = require("evidence").id("run"), runs = 0 }
+    st.task_log[task_id] = t
+  end
+  t.runs = t.runs + 1
+  if not t.goal then
+    local goal = type(a.goal) == "string" and a.goal ~= "" and a.goal or a.intent
+    if type(goal) == "string" and goal ~= "" then
+      t.goal = goal
+      annotate(t.log_run, { goal = goal })
+    end
+  end
+  return t
+end
+
+-- Close a run's OTLP span (lua/otlp.lua) once, with its final status.
+local function finish_span(run)
+  if not run.span then return end
+  local span = run.span
+  run.span = nil
+  require("otlp").finish(span, { ["boggart.exec.status"] = run.status },
+    run.status ~= "done" and (run.error and run.error.kind and tostring(run.error.kind) or run.status) or nil)
+end
 
 -- Stop a running run's actor and everything it started.
 local function stop(run, status, err)
@@ -81,6 +119,7 @@ local function stop(run, status, err)
   end
   run.status, run.ended_ms = status, now_ms()
   run.error = err
+  finish_span(run)
   return true
 end
 
@@ -114,6 +153,16 @@ local function trim(st)
     else
       i = i + 1
     end
+  end
+  -- A task whose runs have all been forgotten cannot be ended any more, so
+  -- its record goes too: the goal stays in the log, without an outcome.
+  local live = {}
+  for _, id in ipairs(st.order) do
+    local r = st.runs[id]
+    if r then live[r.task_id] = true end
+  end
+  for task_id in pairs(st.task_log) do
+    if not live[task_id] then st.task_log[task_id] = nil end
   end
 end
 
@@ -190,22 +239,34 @@ local function start(ctx, st, a)
   end
   local run_ms = clamp(a.run_timeout_ms, 1, M.MAX_RUN_MS, M.DEFAULT_RUN_MS)
   local t0 = now_ms()
+  local task = task_of(st, task_id, a)
   local run = { id = id, task_id = task_id, intent = a.intent,
                 goal = type(a.goal) == "string" and a.goal or nil,
                 status = "running", started_ms = t0, run_ms = run_ms, deadline_ms = t0 + run_ms,
                 actor = "exec:" .. id .. ":" .. tostring({}), output = "" }
   st.runs[id] = run
   st.order[#st.order + 1] = id
+  -- The run as an OTLP span in its task's trace; the program's tool calls
+  -- nest under it. The intent is client text, so it passes the credential
+  -- scanner before it leaves.
+  local otlp = require("otlp")
+  run.span = otlp.start{ name = "exec", trace_key = task.log_run, attrs = {
+    ["gen_ai.operation.name"] = "invoke_agent", ["boggart.exec.run_id"] = id,
+    ["boggart.exec.task_id"] = task_id, ["boggart.run_id"] = task.log_run,
+    ["boggart.exec.intent"] = require("secretscan").redact(tostring(a.intent)):sub(1, 200) } }
   local runner = perm.wrap_run(bog.tools.run, perm.state())
   local co = coroutine.create(function()
+    if run.span then otlp.push(run.span) end
     -- The lua tool's own running-time deadline is the shorter of its host cap
     -- and run_timeout_ms; the wall-clock one is reap's.
-    local okc, res = pcall(runner, "lua", { code = a.program, timeout_ms = run_ms })
+    local okc, res = pcall(require("invoke").with_correlation, { run_id = task.log_run },
+      runner, "lua", { code = a.program, timeout_ms = run_ms })
     if terminal(run) then return end -- cancelled while parked
     run.ended_ms = now_ms()
     if not okc then
       run.status = "failed"
       run.error = { kind = TR.UNTAGGED, status = TR.STATUS[TR.UNTAGGED], message = tostring(res) }
+      finish_span(run)
       return
     end
     res = type(res) == "string" and res or tostring(res)
@@ -216,6 +277,7 @@ local function start(ctx, st, a)
       run.status = p.kind == "timeout" and "timeout" or "failed"
       run.error = { kind = p.kind, status = p.status, message = p.message }
     end
+    finish_span(run)
   end)
   bog.sched = bog.sched or require("sched")
   bog.sched.add(run.actor, co)
@@ -318,27 +380,49 @@ local cancel = {
 local end_task = {
   name = "end_task",
   direct = true,
-  description = "End a task: stop its running runs and forget all of them.",
-  input_schema = { type = "object", properties = { task_id = { type = "string" } }, required = { "task_id" } },
+  description = "End a task: stop its running runs and forget all of them. outcome (succeeded, "
+    .. "failed, abandoned, or a few words) and feedback (what went well or wrong) are recorded "
+    .. "with the task's goal and tool calls.",
+  input_schema = { type = "object", properties = {
+    task_id = { type = "string" },
+    outcome = { type = "string", description = "how the task ended, in a word or a few" },
+    feedback = { type = "string", description = "what went well or wrong (optional)" } },
+    required = { "task_id" } },
   run = function(a, env)
     if type(a.task_id) ~= "string" or a.task_id == "" then return fail("validation_error", "end_task needs task_id") end
+    if a.outcome ~= nil and type(a.outcome) ~= "string" then return fail("validation_error", "outcome is a string") end
+    if a.feedback ~= nil and type(a.feedback) ~= "string" then return fail("validation_error", "feedback is a string") end
     local st = state(env.ctx)
     local cancelled, ended, keep = 0, 0, {}
+    local statuses = {}
     for _, id in ipairs(st.order) do
       local run = st.runs[id]
       if run and run.task_id == a.task_id then
+        local was = run.status
         if stop(run, "cancelled", { kind = "cancelled", status = 499, message = "task ended" }) then
           cancelled = cancelled + 1
         end
+        statuses[was] = (statuses[was] or 0) + 1
         st.runs[id] = nil
         ended = ended + 1
       else
         keep[#keep + 1] = id
       end
     end
-    if ended == 0 then return fail("not_found", "no runs for task " .. a.task_id) end
+    if ended == 0 and not st.task_log[a.task_id] then return fail("not_found", "no runs for task " .. a.task_id) end
     st.order = keep
-    return answer({ task_id = a.task_id, runs = ended, cancelled = cancelled })
+    -- The task's outcome: what the client said, beside what its runs did
+    -- (a run still going when the task ended counts as running).
+    local task = st.task_log[a.task_id]
+    st.task_log[a.task_id] = nil
+    local recorded = false
+    if task then
+      recorded = annotate(task.log_run, {
+        outcome = { reported = a.outcome, runs = statuses, cancelled = cancelled },
+        feedback = a.feedback })
+    end
+    return answer({ task_id = a.task_id, runs = ended, cancelled = cancelled,
+                    log_run_id = task and task.log_run or nil, recorded = recorded })
   end,
 }
 

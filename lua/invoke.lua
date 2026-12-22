@@ -358,7 +358,16 @@ function M.call(context, name, args, options)
   -- The call path is the chain of tool names from the outermost invocation on
   -- this coroutine (inherited coroutines share it), e.g. "lua/bash".
   local call_path=(prior_evidence and prior_evidence.path and prior_evidence.path..'/' or '')..tostring(name)
-  evidence_active[k]={run_id=span.run_id,scope=span.scope,invocation_id=id,path=call_path}
+  -- OTLP (lua/otlp.lua, off unless configured): one span per invocation,
+  -- under the enclosing invocation on this coroutine, else under whatever
+  -- span is current (a model's tool call, an exec run), else a root in the
+  -- run's trace. Name, path and status only: never arguments or results.
+  local otlp=require('otlp')
+  local ospan=otlp.enabled() and otlp.start{name='invoke '..tostring(name),
+    parent=(prior_evidence and prior_evidence.otlp) or otlp.current(),trace_key=span.run_id,
+    attrs={['gen_ai.operation.name']='execute_tool',['gen_ai.tool.name']=tostring(name),
+      ['boggart.invocation.id']=id,['boggart.call_path']=call_path,['boggart.run_id']=tostring(span.run_id)}} or nil
+  evidence_active[k]={run_id=span.run_id,scope=span.scope,invocation_id=id,path=call_path,otlp=ospan}
   local prior_approved=approved_calls[k]
   local receipt={invocation_id=id,operation_id=options.operation_id or id,id=name,dispatched=false,status="failed",usage={}}
   local execution_meta, dispatched_descriptor
@@ -786,6 +795,11 @@ function M.call(context, name, args, options)
     call_path=call_path,name=tostring(name),account=options.account or agent or session_id,
     args=observed_input,result=(not operator_route) and result or nil,status=receipt.status,error_code=err and err.code,
     started_at=started_at,duration_ns=evidence.now()-span.started}
+  if ospan then
+    otlp.finish(ospan,{['boggart.status']=receipt.status and tostring(receipt.status) or nil,
+      ['boggart.dispatched']=receipt.dispatched==true,['error.type']=err and err.code and tostring(err.code) or nil},
+      err and tostring(err.code or 'error') or nil)
+  end
   evidence_active[k]=prior_evidence
   approved_calls[k]=prior_approved
   -- Terminal observers keep the call's authority. A failed/budget-exhausted

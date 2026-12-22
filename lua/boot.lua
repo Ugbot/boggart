@@ -2575,6 +2575,9 @@ elseif bog.mode == "headless" or bog.mode == "oneshot" then
     run_one_turn(boggart.prompt or "")
   end
   require("sessionend").finish(require("sessionend").current_id(), "headless")
+  -- The loop stops with the process, so spans still queued for an OTLP
+  -- collector go now, bounded: a dead collector costs at most this wait.
+  pcall(function() require("otlp").drain(3000) end)
   pcall(bog.events.off, refused_h)
   -- BOGGART_HEADLESS_POLICY=inbox parks asks in serve's approval inbox; a run
   -- outside serve has no inbox, so its gated calls were refused. Say why
