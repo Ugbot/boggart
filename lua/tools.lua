@@ -89,6 +89,14 @@ local function special_path(path, tool)
   end
 end
 
+-- read_source(path) -> text | nil: where a read's text comes from when it is
+-- not the disk. An editor that drives Boggart over ACP holds the files the
+-- person has open, edits not yet saved included; lua/acp.lua sets this so a
+-- session's reads see what the editor sees. nil (the default, or the hook
+-- declining) reads the disk. The permission guard has judged the call before
+-- this runs, so the hook is only another place to read from.
+M.read_source = nil
+
 local function tool_read(a)
   local path = a.path
   if type(path) ~= "string" then return M.err(M.ERR.validation, "read requires 'path'") end
@@ -97,11 +105,16 @@ local function tool_read(a)
   -- The header calls the next chunk `continue_offset`, so models send `offset`
   -- back. Ignoring it re-read the first chunk and looked like an answer.
   local first = tonumber(a.start_line) or tonumber(a.offset) or 1
+  local sourced
+  if M.read_source then
+    local okh, t = pcall(M.read_source, path)
+    if okh and type(t) == "string" then sourced = t end
+  end
   -- Size FIRST (BOG-24): a whole-file read of something huge is refused before
   -- a byte is read, and a range of a big file goes through a lazy view
   -- (src/lview.c) that reads only the lines asked for.
   local kind, mtime, size = sys.stat(path)
-  if kind == "file" and sys.view and not a.whole then
+  if kind == "file" and sys.view and not a.whole and not sourced then
     local okv, out = pcall(function()
       local v = cached_view(path, size, mtime)
       if not v then return nil end
@@ -122,10 +135,11 @@ local function tool_read(a)
     end)
     if okv and out then return out end
   end
-  if kind == "file" and a.whole and (size or 0) > 16 * 1024 * 1024 then
+  if not sourced and kind == "file" and a.whole and (size or 0) > 16 * 1024 * 1024 then
     return M.err(M.ERR.too_large, "file too large (>16MiB) to read whole: read a range (start_line, max_lines)")
   end
-  local data, err = util.read_file(path)
+  local data, err = sourced, nil
+  if not data then data, err = util.read_file(path) end
   if not data then return M.err(M.ERR.capability, "cannot read " .. path .. ": " .. tostring(err)) end
   if #data > 16 * 1024 * 1024 then return M.err(M.ERR.too_large, "file too large (>16MiB)") end
 

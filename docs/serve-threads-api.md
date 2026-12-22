@@ -279,7 +279,7 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | POST | `/questions/:qid` | `{key\|index\|text\|cancel}` | as above |
 | GET | `/threads/:id/model` | | 200 `{api, thread_id, model, provider, effective, follows_serve, route:{model, wire, host, name}, handoff, serve_model}` |
 | POST | `/threads/:id/model` | `{model, provider?}` (`model: "serve"` follows the serve) | 200 the GET body plus `{changed, from, to, from_wire, to_wire}`; 409 while a turn runs |
-| POST | `/threads/:id/fork` | `{turn, title?, branch?}` | 202 `{accepted, op}` (kind `fork`); `GET /threads/open/:op` for the new thread |
+| POST | `/threads/:id/fork` | `{turn, title?, branch?}` (`turn` optional for an attached thread) | 202 `{accepted, op}` (kind `fork`); `GET /threads/open/:op` for the new thread |
 | POST | `/prompt` | `{text, thread}` | same as `POST /threads/:id/prompt` |
 
 ### Listing
@@ -1392,6 +1392,14 @@ actor; the reply is an op of kind `fork`, and `GET /threads/open/:op` gives
 new worktree's tree equals the checkpoint's). The op fails `compacted` when
 the conversation was compacted since turn n, `not_found` for a turn never
 recorded. `thread:forked` is emitted on the new thread.
+
+An attached thread (`POST /threads/attach`) has no worktree of its own, so
+its fork copies the conversation only (BTEAM-79): a new attached thread in
+the same `cwd`, with its own session holding the transcript cut at turn n,
+or the whole transcript when `turn` is omitted (it is optional for an
+attached thread). `parent_thread` is the source and `meta.forked_from` is
+`{thread, turn}`. The files are not copied: both threads work in the one
+directory. ACP's `session/fork` is this ([acp.md](acp.md)).
 
 ### Move a thread to another serve (BMUX-225)
 

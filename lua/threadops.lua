@@ -1280,14 +1280,82 @@ end
 -- Refused (compacted) when the transcript was compacted since turn n: the
 -- anchor then no longer counts the messages it did.
 M.FORK_TITLE_MAX = 200
+
+-- An attached thread (unmanaged, BTEAM-79) has no worktree or branch of its
+-- own to copy: its files are the directory's, shared with whoever else works
+-- there. Its fork is a conversation fork: a new thread attached to the same
+-- cwd, with its own session holding a copy of the transcript, cut at turn n's
+-- anchor when n is given and whole otherwise. ACP's session/fork is this.
+local function fork_attached(row, n, opts)
+  if type(row.cwd) ~= "string" or sys.stat(row.cwd) ~= "dir" then
+    return nil, "conflict", "the thread's directory is gone: " .. tostring(row.cwd)
+  end
+  local msgs = session_messages(row)
+  local kept = #msgs
+  if n ~= nil then
+    local turn = ts().turn(row.id, n)
+    if not turn then return nil, "not_found", "thread " .. row.id .. " has no recorded turn " .. n end
+    kept = math.tointeger(turn.msg_count) or 0
+    local compacted = #msgs < kept
+    if not compacted and kept > 0 and turn.msg_hash then compacted = msg_digest(msgs, kept) ~= turn.msg_hash end
+    if compacted then
+      return nil, "compacted", "the conversation was compacted since turn " .. n
+        .. "; its messages up to that turn no longer exist as they were"
+    end
+  end
+  local cut = {}
+  for i = 1, kept do cut[i] = msgs[i] end
+  local okc, copy = pcall(function() return json.decode(json.encode(cut)) end)
+  if not okc or type(copy) ~= "table" then return nil, "internal", "the transcript could not be copied" end
+  local smeta = type(row.meta) == "table" and row.meta or {}
+  local title = opts.title or (string.format("%s (fork)", tostring(row.title or row.id))):sub(1, M.FORK_TITLE_MAX)
+  local new, code, why = M.attach({ cwd = row.cwd, title = title, model = row.model, source = smeta.source })
+  if not new then return nil, code, why end
+  local sid
+  if kept > 0 then
+    local okl, src = pcall(bog.store.sess_load, row.session_id)
+    local project = okl and type(src) == "table" and src.project or nil
+    local model = require("threadmodel").effective(new)
+    local oks, s2 = pcall(bog.store.sess_create, title, model, project)
+    if not oks or not s2 then pcall(ts().remove, new.id, {}); return nil, "internal", "fork: the session could not be created" end
+    sid = s2
+    if not pcall(bog.store.sess_save, sid, title, model, copy) then
+      pcall(ts().remove, new.id, {})
+      return nil, "internal", "fork: the transcript could not be saved"
+    end
+  end
+  local cur = ts().get(new.id) or new
+  local m = type(cur.meta) == "table" and cur.meta or {}
+  m.forked_from = { thread = row.id, turn = n }
+  -- the source's own mode goes with it; a mode the project set was already
+  -- applied by attach
+  if smeta.perm_mode ~= nil and smeta.perm_mode_source ~= "project" then
+    m.perm_mode, m.perm_mode_source = smeta.perm_mode, smeta.perm_mode_source
+  end
+  local fields = { meta = m, parent_thread = row.id }
+  if sid then fields.session_id = sid end
+  local final = ts().set(new.id, fields) or cur
+  emit("thread:forked", { thread_id = final.id, from = row.id, turn = n, exact = true })
+  changed(final)
+  return M.public(final), { from = row.id, turn = n, messages = kept, exact = true }
+end
+
 function M.fork(id, n, opts)
   opts = opts or {}
   local row, code, why = get(id)
   if not row then return nil, code, why end
-  n = math.tointeger(n)
-  if not n or n < 0 then return nil, "bad_request", "turn must be an integer >= 0" end
-  if not row.managed or type(row.repo) ~= "string" or row.repo == "" then
-    return nil, "conflict", "only a managed thread (its own worktree and branch) can be forked"
+  if n ~= nil then
+    n = math.tointeger(n)
+    if not n or n < 0 then return nil, "bad_request", "turn must be an integer >= 0" end
+  end
+  if opts.title ~= nil and (type(opts.title) ~= "string" or not opts.title:find("%S")
+    or #opts.title > M.FORK_TITLE_MAX) then
+    return nil, "bad_request", "title must be 1.." .. M.FORK_TITLE_MAX .. " characters"
+  end
+  if not row.managed then return fork_attached(row, n, opts) end
+  if not n then return nil, "bad_request", "turn must be an integer >= 0" end
+  if type(row.repo) ~= "string" or row.repo == "" then
+    return nil, "conflict", "only a managed thread (its own worktree and branch) or an attached one can be forked"
   end
   if sys.stat(row.repo) ~= "dir" then return nil, "conflict", "the thread's repository is gone: " .. row.repo end
   if opts.title ~= nil and (type(opts.title) ~= "string" or not opts.title:find("%S")

@@ -2197,6 +2197,15 @@ if(NOT WIN32)
       python3 tests/acp_e2e.py
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(acp PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+  # `boggart acp` sessions (BTEAM-79/80/81): resume, fork and delete; the
+  # client's MCP servers, image and audio prompts, reads through the client's
+  # file system, and choose questions answered by the client
+  add_test(NAME acp_sessions
+    COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
+      BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+      python3 tests/acp_sessions_e2e.py
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(acp_sessions PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
   # the bmux thread client over serve --socket: diff, commit, PR through a
   # fake gh, protected-branch refusal, remove with discard (BMUX-158, BTEAM-54)
   add_test(NAME bmux_threads_client

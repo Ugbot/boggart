@@ -2415,13 +2415,18 @@ local function routes(C)
     if not row then return e1, e2, e3 end
     local b = body_table(req)
     if not b then return err(400, "bad_request", "body must be a JSON object") end
-    local n = math.tointeger(b.turn)
-    if not n or n < 0 then return err(400, "bad_request", "`turn` must be an integer >= 0") end
+    -- an attached thread may fork without a turn: its whole conversation
+    -- (it has no worktree for a turn's checkpoint to restore; BTEAM-79)
+    local n
+    if b.turn ~= nil or row.managed then
+      n = math.tointeger(b.turn)
+      if not n or n < 0 then return err(400, "bad_request", "`turn` must be an integer >= 0") end
+    end
     for _, k in ipairs({ "title", "branch" }) do
       if b[k] ~= nil and type(b[k]) ~= "string" then return err(400, "bad_request", "`" .. k .. "` must be a string") end
     end
-    if not TS().turn(row.id, n) then return err(404, "not_found", "thread " .. row.id .. " has no recorded turn " .. n) end
-    local key = row.id .. "\0fork:" .. n
+    if n and not TS().turn(row.id, n) then return err(404, "not_found", "thread " .. row.id .. " has no recorded turn " .. n) end
+    local key = row.id .. "\0fork:" .. tostring(n or "all")
     if opening[key] then
       return err(409, "busy", "that fork is already being made", { op = op_view(opening[key]) })
     end
@@ -2450,7 +2455,9 @@ local function routes(C)
     return ok({ accepted = true, op = op_view(o) }, 202)
   end, "fork the thread at the end of turn N: {turn, title?, branch?} -> 202 {op}; GET /threads/open/<op> for the "
     .. "new thread (parent_thread = this one, its worktree the turn's checkpoint, its transcript cut there). "
-    .. "The source is not touched. The op fails compacted when the conversation was compacted since turn N")
+    .. "The source is not touched. The op fails compacted when the conversation was compacted since turn N. "
+    .. "An attached thread forks its conversation only: a new thread attached to the same cwd, turn optional "
+    .. "(the whole transcript when omitted)")
 
   -- ---- move a thread to another serve (BMUX-225; lua/threadmove.lua) ----
   -- export here, import there, confirm here: the source is marked moved only

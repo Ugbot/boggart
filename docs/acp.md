@@ -40,13 +40,19 @@ the in-process serve core that `boggart thread` uses.
 
 | ACP | Boggart |
 |---|---|
-| `initialize` | Answers `protocolVersion: 1`. A client that asks for 2 (t3code does) gets 1, as the spec's negotiation rule requires. Advertises `loadSession`, `sessionCapabilities.list`, and `embeddedContext` prompts. |
+| `initialize` | Answers `protocolVersion: 1`. A client that asks for 2 (t3code does) gets 1, as the spec's negotiation rule requires. Advertises `loadSession`, `sessionCapabilities` `list`, `resume`, `fork` and `delete`, `image`, `audio` and `embeddedContext` prompts, and `http` and `sse` MCP servers. |
 | `session/new {cwd}` | `POST /threads/attach {cwd}`: an unmanaged thread working in `cwd`. The session id is the thread id (`t_…`). |
-| `session/prompt` | `POST /threads/:id/prompt {approvals: "park"}`. This is a turn on the serve loop, in the thread's session and directory. |
+| `session/prompt` | `POST /threads/:id/prompt {approvals: "park"}`. This is a turn on the serve loop, in the thread's session and directory. An `image` block, an `audio` block and a binary embedded resource go on the prompt as attachments (`attachments`, [serve-threads-api.md](serve-threads-api.md)): an image reaches the model as an image block; audio and other binary data are stored with the thread and the model is told their path (no model Boggart drives takes audio). |
 | `session/update` | Mapped from the thread's events (`GET /threads/:id/events`): `turn:text` becomes `agent_message_chunk`, `turn:thinking` becomes `agent_thought_chunk`, `tool:before` becomes `tool_call` (with `kind`, `locations`, `rawInput`, and the change as a `diff` for write and edit; see [What a diff shows](#what-a-diff-shows)), and `tool:result` and `tool:refused` become `tool_call_update`. |
 | `session/request_permission` | A gated call parks as an approval ask, and the client's choice is posted to `POST /threads/:id/approvals/:rid`. `allow_once` approves the call. `allow_always` is the thread's `always`, which covers this tool inside the workspace for this thread. `reject_once` denies the call. `reject_always` denies this call, and the adapter then denies that tool's later asks in this session without asking. A `cancelled` outcome, or any outcome the adapter does not recognise, is a deny. |
 | `session/cancel` | `POST /threads/:id/cancel`. The prompt answers `stopReason: "cancelled"` once the turn has ended, or 1.5 s after the cancel, whichever comes first. |
 | `session/load {sessionId, cwd}` | Replays the thread's transcript (`GET /threads/:id/history`) as `user_message_chunk`, `agent_message_chunk`, `agent_thought_chunk`, `tool_call` and `tool_call_update`, then answers. `cwd` must be the thread's directory. Any thread with that directory loads, including one bmux or `boggart thread` made (a worktree thread, whose directory is its worktree): the client then drives that thread, as `session/list` offers it. A replayed `tool_call` carries no diff. |
+| `session/resume {sessionId, cwd}` | As `session/load` without the replay: for a client that keeps its own copy of the conversation. |
+| `session/fork {sessionId, cwd}` | `POST /threads/:id/fork`: a new session that starts with a copy of the conversation. An ACP session is an attached thread, so the fork is attached to the same `cwd` and shares its files; the source is not changed. A managed thread (one bmux made) forks at its last turn into a worktree of its own. Answers `sessionId`, `modes`, `models` and `configOptions`. |
+| `session/delete {sessionId}` | `DELETE /threads/:id`: the session leaves `session/list` and `boggart thread list`. Files in `cwd` are not touched. A managed thread is refused: its worktree and branch are removed with `boggart thread remove`. |
+| `mcpServers` on `session/new`, `load`, `resume` and `fork` | Connected in the agent process (stdio, `http` and `sse`), with their tools registered as `mcp__<name>__<tool>` and gated like any tool. The process serves one client, so a server one session names is there for that client's other sessions too. A name Boggart's own MCP configuration already connects keeps that connection. They close when the client goes. At most 16 per connection; a server that fails to connect is logged on stderr and the session goes on. |
+| `fs/read_text_file` | When the client's `clientCapabilities.fs.readTextFile` is true, a `read` in one of its sessions' turns asks the client for the file (so the model sees unsaved editor buffers). A client error, or no answer in 10 s, reads the disk. |
+| `choose` questions | Go to the client as `session/request_permission`: the question is the tool call's title and content, each choice an option (`question:<key>`), and a last option (`skip_question`) skips it. The pick is the question's answer and the turn goes on. A cancelled outcome or an unknown option cancels the question, and the model is told so. A question that also takes typed text offers only its choices here. |
 | `session/list {cwd?, cursor?}` | Lists the active threads that have a directory, filtered by `cwd`, 50 per page. |
 | `models` on `session/new` and `session/load` | `{currentModelId, availableModels}`: the thread's model first, then presets, then the catalog (at most 100). This is the shape t3code reads. The same list also goes out as a `model` config option. |
 | `session/set_model {modelId}` and `session/set_config_option {configId: "model", value}` | `POST /threads/:id/model`. |
@@ -109,13 +115,7 @@ cancels what is running and exits 0.
 
 ## Not supported
 
-- **`mcpServers` on `session/new` and `session/load`.** They are accepted and
-  ignored, with a line on stderr. Use Boggart's own MCP configuration.
-  `mcpCapabilities` advertises neither `http` nor `sse`.
-- **Image and audio prompts.** `promptCapabilities.image` and `audio` are
-  false, and such a block is refused as invalid params.
-- **Client file system and terminal methods** (`fs/*`, `terminal/*`). The
-  agent works on disk itself.
-- **Questions from the `choose` tool.** ACP v1 has no way to put them to the
-  person. The question is shown as text and cancelled, so the turn goes on.
-- **`session/resume`, `session/fork`, `session/delete`.** Not offered.
+- **Client writes and terminals** (`fs/write_text_file`, `terminal/*`). The
+  agent writes files and runs commands itself: a turn's checkpoints and diffs
+  are taken from the disk, and `bash` keeps its own timeouts and output
+  handling.

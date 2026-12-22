@@ -225,12 +225,29 @@ local function get_thread(id)
 end
 
 -- ---- prompt text -------------------------------------------------------------------
--- ContentBlock[] -> the text of the turn. text blocks verbatim; an embedded
--- resource as its text under its uri; a resource link as its uri. Images and
--- audio are not offered (promptCapabilities), so they are refused.
+-- The file name an attached block is stored under: its own name when it has
+-- one (a uri's last part), else its kind and a number, with the extension its
+-- MIME type implies.
+local EXT = { ["image/png"] = "png", ["image/jpeg"] = "jpg", ["image/gif"] = "gif", ["image/webp"] = "webp",
+  ["audio/wav"] = "wav", ["audio/x-wav"] = "wav", ["audio/mpeg"] = "mp3", ["audio/mp4"] = "m4a",
+  ["audio/ogg"] = "ogg", ["audio/webm"] = "webm", ["audio/flac"] = "flac" }
+local function attach_name(kind, n, mime, uri)
+  local base = type(uri) == "string" and uri:match("([^/]+)$") or nil
+  if base and base:find("[%w]") then return base end
+  local ext = EXT[tostring(mime or ""):lower()] or (kind == "audio" and "audio" or "bin")
+  return string.format("%s-%d.%s", kind, n, ext)
+end
+
+-- ContentBlock[] -> the text of the turn, and the files that go with it
+-- (BTEAM-80). text blocks verbatim; an embedded text resource as its text
+-- under its uri; a resource link as its uri. An image, an audio clip and a
+-- binary resource become attachments on the thread prompt
+-- (lua/threadattach.lua): an image reaches the model as an image block, and
+-- the rest are stored files the model is told the path of (no model Boggart
+-- drives hears audio, so a clip is a file it can hand to a tool).
 function M.prompt_text(blocks)
   if type(blocks) ~= "table" then return nil, "prompt must be an array of content blocks" end
-  local parts = {}
+  local parts, files = {}, {}
   for _, b in ipairs(blocks) do
     if type(b) ~= "table" then return nil, "a content block must be an object" end
     if b.type == "text" then
@@ -239,18 +256,25 @@ function M.prompt_text(blocks)
       local r = b.resource
       if type(r.text) == "string" then
         parts[#parts + 1] = string.format('<resource uri="%s">\n%s\n</resource>', tostring(r.uri or ""), r.text)
+      elseif type(r.blob) == "string" then
+        files[#files + 1] = { name = attach_name("resource", #files + 1, r.mimeType, r.uri), content_base64 = r.blob }
       else
-        parts[#parts + 1] = "[resource " .. tostring(r.uri or "") .. " (binary, not included)]"
+        parts[#parts + 1] = "[resource " .. tostring(r.uri or "") .. " (no content)]"
       end
     elseif b.type == "resource_link" then
       parts[#parts + 1] = "[" .. tostring(b.name or b.title or "file") .. "](" .. tostring(b.uri or "") .. ")"
+    elseif b.type == "image" or b.type == "audio" then
+      if type(b.data) ~= "string" or b.data == "" then
+        return nil, "an " .. b.type .. " block needs its base64 `data`"
+      end
+      files[#files + 1] = { name = attach_name(b.type, #files + 1, b.mimeType, b.uri), content_base64 = b.data }
     else
       return nil, "content type " .. tostring(b.type) .. " is not supported by this agent"
     end
   end
   local text = table.concat(parts, "\n\n")
-  if not text:find("%S") then return nil, "the prompt is empty" end
-  return text
+  if not text:find("%S") and #files == 0 then return nil, "the prompt is empty" end
+  return text, nil, #files > 0 and files or nil
 end
 
 -- A slash command: the prompt is "/name args", or t3code's wrapping holds
@@ -381,6 +405,32 @@ local function call_client(method, params, opts)
   return rec.result
 end
 
+-- ---- the client's file system (BTEAM-80) ----------------------------------------------
+-- A client that offers fs.readTextFile (an editor) holds the files the
+-- person has open, unsaved edits included. A session's `read` asks it
+-- (fs/read_text_file) instead of the disk, through the hook lua/tools.lua
+-- gives (tools.read_source). Only a read made inside one of this
+-- connection's sessions' turns, from a coroutine that can wait for the
+-- answer; anything else, a client error or no answer in FS_READ_S, reads the
+-- disk. Writes still go to the disk: the turn's checkpoints and diffs are
+-- taken from it.
+M.FS_READ_S = 10
+function M.client_read(path)
+  local fs = type(client.caps) == "table" and type(client.caps.fs) == "table" and client.caps.fs or nil
+  if not (fs and fs.readTextFile == true) or type(path) ~= "string" or path == "" then return nil end
+  if not coroutine.isyieldable() then return nil end
+  local okT, T = pcall(require, "threadops")
+  local tid = okT and T.current() or nil
+  local s = tid and sessions[tid]
+  if not s or not s.prompting then return nil end
+  local res = call_client("fs/read_text_file", { sessionId = s.id, path = abs_in(s.cwd, path) },
+    { deadline = clock() + M.FS_READ_S })
+  if type(res) == "table" and type(res.content) == "string" then return res.content end
+  return nil
+end
+
+local ask_question               -- defined with the choose questions below
+
 -- ---- permission asks ------------------------------------------------------------------
 M.PERMISSION_OPTIONS = {
   { optionId = "allow_once", name = "Allow", kind = "allow_once" },
@@ -444,6 +494,69 @@ local function ask_client(s, p, ask)
   end), { background = true })
 end
 
+-- ---- choose questions (BTEAM-81) ------------------------------------------------------
+-- ACP v1 has no request for a question, but session/request_permission is a
+-- request for one of several options, shown as a picker, and its answer comes
+-- back while the turn waits. So a `choose` question goes out as one: the
+-- question is the tool call's title and content, each choice an option, and
+-- a last option skips it. The pick is posted as the question's answer and
+-- the turn goes on with it. A question that takes typed input still offers
+-- only its choices here (a permission request carries no text field); a
+-- client's cancelled outcome, or an option it made up, cancels the question,
+-- which the model is told.
+M.QUESTION_SKIP = "skip_question"   -- outside the question:<key> ids, so no key can be it
+function M.question_options(q)
+  local opts = {}
+  for _, o in ipairs(type(q.options) == "table" and q.options or {}) do
+    if type(o) == "table" and o.key ~= nil then
+      opts[#opts + 1] = { optionId = "question:" .. tostring(o.key),
+        name = tostring(o.label or o.key), kind = "allow_once" }
+    end
+  end
+  opts[#opts + 1] = { optionId = M.QUESTION_SKIP, name = "Skip the question", kind = "reject_once" }
+  return opts
+end
+
+-- answer_of(q, result) -> the /questions answer body for a request_permission
+-- answer: {key} for a known option, else {cancel = true}
+function M.question_answer(q, result)
+  local o = type(result) == "table" and result.outcome or nil
+  if type(o) ~= "table" or o.outcome ~= "selected" or type(o.optionId) ~= "string" then return { cancel = true } end
+  local key = o.optionId:match("^question:(.+)$")
+  if not key or o.optionId == M.QUESTION_SKIP then return { cancel = true } end
+  for _, opt in ipairs(type(q.options) == "table" and q.options or {}) do
+    if type(opt) == "table" and tostring(opt.key) == key then return { key = opt.key } end
+  end
+  return { cancel = true }
+end
+
+ask_question = function(s, p, q)
+  if p.asked[q.id] then return end
+  p.asked[q.id] = true
+  local actor = "acp:question:" .. q.id
+  bog.sched.add(actor, coroutine.create(function()
+    local lines = { tostring(q.prompt or "") }
+    for _, o in ipairs(type(q.options) == "table" and q.options or {}) do
+      lines[#lines + 1] = string.format("%s) %s", tostring(o.key), tostring(o.label or ""))
+    end
+    local call = "question_" .. tostring(q.id):gsub("[^%w_-]", "_")
+    local tc = { toolCallId = call, title = "Question: " .. tostring(q.prompt or ""):sub(1, 200),
+      kind = "think", status = "pending",
+      content = { { type = "content", content = { type = "text", text = table.concat(lines, "\n") } } } }
+    local deadline = (tonumber(q.deadline) and (clock() + math.max(1, q.deadline - os.time()) + 5))
+      or (clock() + park_seconds() + 5)
+    local res = call_client("session/request_permission",
+      { sessionId = s.id, toolCall = tc, options = M.question_options(q) },
+      { deadline = deadline, stop = function() return p.qdone[q.id] == true or p.finished end })
+    if p.qdone[q.id] or p.finished then return end   -- answered elsewhere, expired or the turn ended
+    local body = M.question_answer(q, res)
+    local st, b = api("POST", "/threads/" .. esc(s.id) .. "/questions/" .. esc(q.id), body)
+    if st ~= 200 then
+      log("answering question " .. q.id .. ": " .. tostring(st) .. " " .. tostring(type(b) == "table" and (b.error or b.code) or b))
+    end
+  end), { background = true })
+end
+
 -- ---- the prompt turn ----------------------------------------------------------------
 local function stop_reason_of(turn, last_stop)
   if turn.state == "cancelled" then return "cancelled" end
@@ -488,7 +601,7 @@ local function run_command(s, name, args)
 end
 
 local function prompt(s, params)
-  local text, why = M.prompt_text(params.prompt)
+  local text, why, files = M.prompt_text(params.prompt)
   if not text then fail(INVALID, why) end
   if s.prompting then fail(INVALID, "a prompt is already running in this session") end
   local cname, cargs = M.command_of(text)
@@ -496,7 +609,7 @@ local function prompt(s, params)
     run_command(s, cname, cargs)
     return { stopReason = "end_turn" }
   end
-  local p = { cancel = false, asked = {}, resolved = {}, calls = {}, open = {}, finished = false }
+  local p = { cancel = false, asked = {}, resolved = {}, calls = {}, open = {}, finished = false, qdone = {} }
   s.prompting = p
   local ok_, res = pcall(function()
     local tid = s.id
@@ -520,8 +633,12 @@ local function prompt(s, params)
     local deadline = clock() + M.TURN_RETRY_S
     while true do
       if p.cancel then return { stopReason = "cancelled" } end
-      local st, b = api("POST", "/threads/" .. esc(tid) .. "/prompt", { text = text, approvals = "park" })
+      local st, b = api("POST", "/threads/" .. esc(tid) .. "/prompt", { text = text, approvals = "park", attachments = files })
       if st == 202 then turn = b.turn; break end
+      if (st == 400 or st == 413) and type(b) == "table" then
+        -- an attachment refused (too big, too many, bad base64): the client's to fix
+        fail(INVALID, tostring(b.error or b.code), { status = st, code = b.code })
+      end
       if st == 409 and type(b) == "table" and b.code == "turn_active" and clock() < deadline then
         sleep(0.1)
       else
@@ -589,12 +706,11 @@ local function prompt(s, params)
         ask_client(s, p, d)
       elseif name == "permission:resolved" and type(d.request_id) == "string" then
         p.resolved[d.request_id] = true
-      elseif name == "question:asked" and d.id ~= nil then
-        -- ACP v1 has no way to put a question to the person: say what it
-        -- was and cancel it, so the turn goes on instead of waiting it out
-        update(s, { sessionUpdate = "agent_message_chunk", content = { type = "text",
-          text = "\n[question: " .. tostring(d.question or d.text or "") .. " -- this client cannot answer; cancelled]\n" } })
-        api("POST", "/threads/" .. esc(tid) .. "/questions/" .. esc(d.id), { cancel = true })
+      elseif name == "question:asked" and type(d.id) == "string" then
+        ask_question(s, p, d)
+      elseif (name == "question:answered" or name == "question:expired" or name == "question:resolved")
+        and type(d.id) == "string" then
+        p.qdone[d.id] = true
       end
     end
     local next_poll = clock() + M.APPROVAL_POLL_S
@@ -674,9 +790,9 @@ function H.initialize(params)
     protocolVersion = (asked and asked <= M.PROTOCOL_VERSION and asked >= 1) and asked or M.PROTOCOL_VERSION,
     agentCapabilities = {
       loadSession = true,
-      promptCapabilities = { image = false, audio = false, embeddedContext = true },
-      mcpCapabilities = { http = false, sse = false },
-      sessionCapabilities = { list = {} },
+      promptCapabilities = { image = true, audio = true, embeddedContext = true },
+      mcpCapabilities = { http = true, sse = true },
+      sessionCapabilities = { list = {}, resume = {}, fork = {}, delete = {} },
     },
     agentInfo = { name = "boggart", title = "Boggart", version = tostring(bog.version or "0") },
     authMethods = json.array,
@@ -685,12 +801,70 @@ end
 
 function H.authenticate() return {} end
 
+-- ---- the client's MCP servers (BTEAM-80) ---------------------------------------------
+-- session/new, load, resume and fork name MCP servers the client wants the
+-- session to have. They are connected in this process (lua/mcphost.lua), as
+-- the servers of Boggart's own configuration are, and their tools join the
+-- registry as mcp__<name>__<tool>, gated like any other tool. This process
+-- serves one client, so a server one of its sessions names is there for its
+-- other sessions too. A server Boggart's own configuration already connects
+-- under the same name is kept as it is. They are closed when the client goes.
+M.MCP_MAX = 16                  -- servers one connection may add
+local mcp_added = {}            -- name -> true, the servers this connection connected
+local function pairs_of(list)
+  -- ACP's [{name, value}] -> {name = value}
+  if type(list) ~= "table" then return nil end
+  local out = {}
+  for _, kv in ipairs(list) do
+    if type(kv) == "table" and type(kv.name) == "string" and type(kv.value) == "string" then out[kv.name] = kv.value end
+  end
+  return out
+end
+
+-- mcp_spec(server) -> the lua/mcphost.lua spec for an ACP McpServer | nil, why
+function M.mcp_spec(srv)
+  if type(srv) ~= "table" then return nil, "an MCP server must be an object" end
+  local C = require("mcpconfig")
+  local name = C.sanitize_name(srv.name)
+  if not name then return nil, "an MCP server needs a name" end
+  local kind = type(srv.type) == "string" and srv.type or (srv.url and "http" or "stdio")
+  local raw = { type = kind, command = srv.command, url = srv.url,
+    args = type(srv.args) == "table" and srv.args or nil,
+    env = pairs_of(srv.env), headers = pairs_of(srv.headers) }
+  return C.translate(name, raw, {})
+end
+
+local function connect_mcp(list)
+  if type(list) ~= "table" then return end
+  for _, srv in ipairs(list) do
+    local spec, why = M.mcp_spec(srv)
+    local H = require("mcphost")
+    if not spec then
+      log("MCP server " .. tostring(type(srv) == "table" and srv.name or "?") .. " not connected: " .. tostring(why))
+    elseif H.conns[spec.name] then
+      -- already connected: this connection's, or Boggart's own configuration's
+    else
+      local n = 0
+      for _ in pairs(mcp_added) do n = n + 1 end
+      if n >= M.MCP_MAX then
+        log("MCP server " .. spec.name .. " not connected: this connection already added " .. M.MCP_MAX)
+      else
+        local ok_, names, err = pcall(H.add, spec)
+        if ok_ and names then
+          mcp_added[spec.name] = true
+          log("MCP server " .. spec.name .. " connected (" .. #names .. " tools)")
+        else
+          log("MCP server " .. spec.name .. " not connected: " .. tostring(ok_ and err or names))
+        end
+      end
+    end
+  end
+end
+M.connect_mcp = connect_mcp
+
 local function check_cwd(params)
   local cwd = type(params) == "table" and params.cwd or nil
   if type(cwd) ~= "string" or cwd:sub(1, 1) ~= "/" then fail(INVALID, "cwd must be an absolute path") end
-  if type(params.mcpServers) == "table" and #params.mcpServers > 0 then
-    log("session mcpServers are not connected by this agent (" .. #params.mcpServers .. " ignored)")
-  end
   return cwd
 end
 
@@ -698,6 +872,7 @@ H["session/new"] = function(params)
   local cwd = check_cwd(params)
   local title = "acp: " .. (cwd:match("([^/]+)/*$") or cwd)
   local b = api_ok("POST", "/threads/attach", { cwd = cwd, title = title, source = "acp" }, 201)
+  connect_mcp(params.mcpServers)
   local th = b.thread
   local s = { id = th.id, cwd = th.cwd, reject_always = {} }
   sessions[s.id] = s
@@ -746,7 +921,9 @@ local function replay(s, th)
   end
 end
 
-H["session/load"] = function(params)
+-- The thread an existing session is, checked against the cwd the client
+-- names (load, resume and fork all name one).
+local function existing(params)
   local cwd = check_cwd(params)
   local sid = params.sessionId
   if type(sid) ~= "string" or not sid:match("^t_[2-7a-z]+$") then fail(NOT_FOUND, "no session " .. tostring(sid)) end
@@ -756,12 +933,99 @@ H["session/load"] = function(params)
   if real ~= th.cwd and cwd ~= th.cwd then
     fail(INVALID, "session " .. sid .. " works in " .. th.cwd .. ", not " .. cwd)
   end
+  return sid, th
+end
+
+local function adopt(sid, th)
   local s = sessions[sid] or { id = sid, cwd = th.cwd, reject_always = {} }
   if s.prompting then fail(INVALID, "session " .. sid .. " has a prompt running") end
   sessions[sid] = s
+  return s
+end
+
+H["session/load"] = function(params)
+  local sid, th = existing(params)
+  local s = adopt(sid, th)
+  connect_mcp(params.mcpServers)
   replay(s, th)
   s.after_reply = function() advertise_commands(s) end
   return setup_state(th)
+end
+
+-- session/resume (BTEAM-79): session/load without the replay. The client
+-- keeps its own copy of the conversation and only wants to go on with it.
+H["session/resume"] = function(params)
+  local sid, th = existing(params)
+  local s = adopt(sid, th)
+  connect_mcp(params.mcpServers)
+  s.after_reply = function() advertise_commands(s) end
+  return setup_state(th)
+end
+
+M.FORK_WAIT_S = 60              -- a fork's op is waited on this long
+
+-- session/fork (BTEAM-79): a new session that starts with a copy of this
+-- one's conversation (POST /threads/:id/fork). An ACP session is an attached
+-- thread, so the fork is attached to the same cwd and shares its files; a
+-- managed thread (one bmux made, which session/list also offers) forks at its
+-- last turn into a worktree of its own. The source is not changed.
+H["session/fork"] = function(params)
+  local sid, th = existing(params)
+  local src = sessions[sid]
+  if src and src.prompting then fail(INVALID, "session " .. sid .. " has a prompt running") end
+  local body = { title = type(params.title) == "string" and params.title ~= "" and params.title or nil }
+  if th.managed then
+    local tb = api_ok("GET", "/threads/" .. esc(sid) .. "/turns", nil, 200)
+    local last
+    for _, t in ipairs(type(tb.turns) == "table" and tb.turns or {}) do
+      local n = math.tointeger(t.n)
+      if n and (not last or n > last) then last = n end
+    end
+    if not last then fail(INVALID, "session " .. sid .. " has no turn to fork from") end
+    body.turn = last
+  end
+  local b = api_ok("POST", "/threads/" .. esc(sid) .. "/fork", body, 202)
+  local oid = type(b.op) == "table" and b.op.id or nil
+  if type(oid) ~= "string" then fail(INTERNAL, "the fork did not start") end
+  local deadline, op = clock() + M.FORK_WAIT_S, nil
+  while true do
+    local ob = api_ok("GET", "/threads/open/" .. esc(oid), nil, 200)
+    op = ob.op
+    if type(op) == "table" and op.state ~= "running" then break end
+    if clock() >= deadline then fail(INTERNAL, "the fork did not finish in " .. M.FORK_WAIT_S .. " s") end
+    sleep(0.05)
+  end
+  if op.state ~= "done" or type(op.result) ~= "table" or type(op.result.thread) ~= "table" then
+    fail(op.code == "not_found" and NOT_FOUND or (op.code == "internal" and INTERNAL or INVALID),
+      tostring(op.error or "the fork failed"), { code = op.code })
+  end
+  local nth = op.result.thread
+  local s = { id = nth.id, cwd = nth.cwd, reject_always = {} }
+  sessions[s.id] = s
+  connect_mcp(params.mcpServers)
+  local r = setup_state(get_thread(s.id))
+  r.sessionId = s.id
+  s.after_reply = function() advertise_commands(s) end
+  return r
+end
+
+-- session/delete (BTEAM-79): the session's thread is removed (DELETE
+-- /threads/:id), so it leaves session/list and `boggart thread list`. Only an
+-- attached thread: its files are the directory's and stay as they are. A
+-- managed thread has a worktree and a branch, which an editor's "delete
+-- conversation" must not take away; `boggart thread remove` does that.
+H["session/delete"] = function(params)
+  local sid = type(params) == "table" and params.sessionId or nil
+  if type(sid) ~= "string" or not sid:match("^t_[2-7a-z]+$") then fail(NOT_FOUND, "no session " .. tostring(sid)) end
+  local s = sessions[sid]
+  if s and s.prompting then fail(INVALID, "session " .. sid .. " has a prompt running") end
+  local th = get_thread(sid)
+  if th.managed then
+    fail(INVALID, "session " .. sid .. " is a thread with its own worktree; remove it with `boggart thread remove " .. sid .. "`")
+  end
+  api_ok("DELETE", "/threads/" .. esc(sid), nil, 200)
+  sessions[sid] = nil
+  return {}
 end
 
 H["session/list"] = function(params)
@@ -963,6 +1227,8 @@ function M.main(args, fd)
       local c, why = require("threadcli").start_local({})
       if not c then error("could not start the thread loop: " .. tostring(why), 0) end
       conn = c
+      -- a session's reads go to the client when it offers its file system
+      require("tools").read_source = M.client_read
       local eof, drain = false, false
       local close_stdin, serr = open_stdin(M.feed, function(from_file)
         -- the end of a file is the end of the script, not a client gone:
@@ -989,6 +1255,9 @@ function M.main(args, fd)
       local t0 = clock()
       while inflight > 0 and clock() - t0 < 5 do sleep(0.05) end
       for _, h in ipairs(sig) do pcall(function() h:stop(); h:close() end) end
+      require("tools").read_source = nil
+      -- the client's MCP servers were for its sessions; they go with it
+      for name in pairs(mcp_added) do pcall(require("mcphost").drop, name) end
       conn.close()
     end, debug.traceback)
     if not ok_ then
