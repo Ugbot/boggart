@@ -61,6 +61,13 @@ Prefer, never replace. Code is a preference with the model as fallback.
   and `verify` NAMES that tool. A code style pass then replaces a second model
   proofread turn. A skill with no checker and no `bash` puts the de-slop rule in
   its instructions prose, pulling the ban list live from style.lua.
+- **Perf** (perf_bisect, profile_change, worktree_bench, on lua/perfbench.lua):
+  the loop and its stop condition are arithmetic, so the whole procedure is a
+  code `run` (also offered as a provided tool for the model). `verify` holds
+  the answer to its evidence: the bisect's first bad commit was measured over
+  the threshold and its parent under, a change is not slower than its base by
+  more than the threshold, every worktree ran and none regressed. `finally`
+  removes any probe worktree a raise left behind.
 - **Reference / knowledge** (luadox-*, science_references, novel_project_layout):
   `before` loads the fixed doc/layout from disk as code and `{set}`s it, so the
   model is handed the reference instead of spending a turn fetching it. No

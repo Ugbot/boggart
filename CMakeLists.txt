@@ -1776,6 +1776,8 @@ list(APPEND BOGGART_LUA_SUITES ghostty_page_growth)
 list(APPEND BOGGART_LUA_SUITES ghostty_config_import)
 list(APPEND BOGGART_LUA_SUITES ghostty_bitmap)
 list(APPEND BOGGART_LUA_SUITES verify_cmd)
+# BCALL-5: the perf skills, run as units on a scratch repository
+list(APPEND BOGGART_LUA_SUITES perf_skills)
 list(APPEND BOGGART_LUA_SUITES perm_base)
 list(APPEND BOGGART_LUA_SUITES perm_thread_mode)
 # BMUX-243..247: bash always stays in the workspace, a thread's workspace is its
