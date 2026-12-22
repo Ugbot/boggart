@@ -256,7 +256,13 @@ function AgentView:stream(chunk)
   if last and last.role == "assistant" and last.open then
     last.text = last.text .. chunk
   else
-    self.entries[#self.entries + 1] = { role = "assistant", text = chunk, open = true }
+    last = { role = "assistant", text = chunk, open = true }
+    self.entries[#self.entries + 1] = last
+  end
+  -- The reply's entry is the reading's key, so its button shows Stop.
+  if self.read_token then
+    local spk = speak_mod()
+    if spk then spk.stream_feed(self.read_token, chunk, last) end
   end
   self.scroll_to_end = true
   core.redraw = true
@@ -568,6 +574,10 @@ function AgentView:submit(text, shown)
   self.busy, self.status = true, "thinking"
   self.busy_since = system.get_time()
   self.tool_running = nil
+  -- With Read aloud on, the reply is spoken as it streams: open the reading
+  -- now, before turn:start, so speak.lua knows this turn already has one.
+  local spk = speak_mod()
+  self.read_token = spk and spk.settings().enabled and spk.stream_begin() or nil
 
   local fn = function()
     local extra = {}
@@ -673,7 +683,8 @@ function AgentView:submit(text, shown)
       })
     self:close_stream()
     if not okrun then self:push_error(err) end
-    if okrun then self:auto_read() end
+    -- Always ends the read-aloud stream the turn opened, failed or not.
+    self:auto_read()
     self.busy, self.status, self.pending = false, "idle", nil
     self:clear_announce()
     self.turn_id = nil
@@ -931,6 +942,10 @@ function AgentView:cancel()
   self.co, self.turn_id, self.busy, self.status = nil, nil, false, "idle"
   self.busy_since, self.tool_running = nil, nil
   self:close_stream()
+  -- A cancelled reply stops being read, too.
+  local spk = speak_mod()
+  if spk and self.read_token then spk.cancel(self.read_token) end
+  self.read_token = nil
   self:push("system", "cancelled")
 end
 
@@ -3212,18 +3227,12 @@ function AgentView:read_aloud(e)
   core.redraw = true
 end
 
--- At the end of a turn, when Read aloud is on, speak the turn's final answer.
+-- At the end of a turn, close the reading the turn opened: what is still
+-- held back (the last sentence, text after a closed fence) is spoken too.
 function AgentView:auto_read()
-  local spk = speak_mod()
-  if not (spk and spk.settings().enabled) then return end
-  for i = #self.entries, 1, -1 do
-    local e = self.entries[i]
-    if e.role == "user" then return end
-    if e.role == "assistant" and (e.text or ""):find("%S") then
-      spk.speak(e.text, nil, e)
-      return
-    end
-  end
+  local spk, token = speak_mod(), self.read_token
+  self.read_token = nil
+  if spk and token then spk.stream_end(token) end
 end
 
 -- The action row under a finished reply: Read aloud / Stop, and Copy.

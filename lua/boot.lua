@@ -1785,8 +1785,8 @@ if not boggart.model then
   if m and m ~= "" then bog.session.model = m end
 end
 
--- Read replies aloud when /speak is on for the project (lua/speak.lua). Only
--- two event listeners; they do nothing until a project turns speech on.
+-- Read replies aloud when /speak is on for the project (lua/speak.lua). A few
+-- turn listeners; the per-delta one exists only while a reply is being read.
 pcall(function() require("speak").attach() end)
 
 bog.llmstation = require("llmstation")

@@ -213,6 +213,13 @@ M.tree = {
     { "Edit panel\u{2026}",     "studio:edit-panel" },
     M.SEP,
     { "Voice input (toggle)", "agent:voice-toggle" },
+    -- Read aloud is per project (lua/speak.lua); the row shows its state.
+    { "Read replies aloud", "agent:speak-toggle",
+      state = function()
+        local ok, spk = pcall(require, "speak")
+        return ok and spk.settings().enabled or false
+      end },
+    { "Stop reading", "agent:speak-stop" },
     { "Inline edit\u{2026}",    "agent:inline-edit" },
     { "Run command\u{2026}", "agent:run-command" },
   },
