@@ -144,6 +144,10 @@ rejected there. The immediate receipt includes the owner's `command_id` when an
 asynchronous command was queued. Later Fleet `control_result` reports acceptance
 or rejection. This does not mean the model turn or tool completed. Foreign
 programs initially expose native liveness/Stop with semantic activity unknown.
+A structured Claude Code row (`structured: true`) advertises `approve` while
+it has a live permission ask (its `request`), answered with `approve` here or
+from the approval inbox ([approvals.md](approvals.md)); a structured Codex row
+answers `approve` with 409 `unsupported by provider`.
 
 ## Retry contract
 

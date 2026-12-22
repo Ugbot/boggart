@@ -164,6 +164,9 @@ M.is_bypass = bypass
 --   o = { prompt, cwd, policy, model, mcp_config, budget_usd, resume, stream_input }
 -- stream_input (claude): a long-lived session reading user messages as
 -- stream-json on stdin (a structured Fleet row, BMUX-182); no prompt argument.
+-- Its permission prompts come back over the same pipes (--permission-prompt-tool
+-- stdio, BMUX-334): a person answers them from the approval inbox, so this
+-- grants nothing; a one-shot run has no one to ask and keeps its mode's denial.
 function M.argv(backend, o)
   local pol = o.policy or {}
   local argv
@@ -176,6 +179,7 @@ function M.argv(backend, o)
     if o.resume then argv[#argv + 1] = "--resume"; argv[#argv + 1] = o.resume end
     if o.stream_input then
       argv[#argv + 1] = "--input-format"; argv[#argv + 1] = "stream-json"
+      argv[#argv + 1] = "--permission-prompt-tool"; argv[#argv + 1] = "stdio"
     else
       argv[#argv + 1] = "--"
       argv[#argv + 1] = o.prompt

@@ -5,11 +5,19 @@
 --           line on its stdin.
 --   codex:  one `codex exec --json` per prompt; the second and later prompts
 --           `exec resume` the session the first one started.
--- Interrupt sends SIGINT to the agent's process group. Approve is never
--- offered: neither interface carries an approval channel back to Fleet, and
--- the agent runs read-only (plan / read-only sandbox) unless the launch asked
--- for edits (acceptEdits / workspace-write). No permission-bypass flag is ever
--- passed (lua/foreignagent.lua builds and checks every argv).
+-- Interrupt sends SIGINT to the agent's process group. The agent runs
+-- read-only (plan / read-only sandbox) unless the launch asked for edits
+-- (acceptEdits / workspace-write). No permission-bypass flag is ever passed
+-- (lua/foreignagent.lua builds and checks every argv).
+--
+-- Approvals (BMUX-334): claude is started with `--permission-prompt-tool
+-- stdio`, so a tool call its permission mode does not already allow arrives
+-- here as a `control_request` (subtype can_use_tool) on its stdout and waits
+-- for a `control_response` on its stdin. The oldest one becomes the row's
+-- `request` (tool, summary, a diff for an edit) and the row offers approve,
+-- which is how GET /approvals lists it and POST /approvals/:id answers it.
+-- codex exec has no such channel: approve stays unsupported for it, and its
+-- sandbox is the only gate.
 local uv=require 'uv';local json=require 'json'
 local FA=require 'foreignagent'
 local M={};local S={};S.__index=S
@@ -26,9 +34,12 @@ end
 function M.new(o)
   assert(M.PROVIDERS[o.provider],'structured Fleet agents are claude or codex')
   local self=setmetatable({provider=o.provider,cwd=o.cwd,cmd=o.cmd,pol=policy(o.mode),registry=o.registry,
-    rec=o.rec,changed=o.changed,revision=0,serial=0,closed=false},S)
+    rec=o.rec,changed=o.changed,revision=0,serial=0,closed=false,asks={}},S)
   return self
 end
+
+-- Only claude's stream-json session carries a permission channel back.
+function S:can_approve()return self.provider=='claude'end
 
 function S:_update(fields)
   if self.registry.agents[self.rec.id]~=self.rec then return end
@@ -39,7 +50,85 @@ end
 function S:_caps()
   local live=not self.closed
   local can_prompt=live and (self.provider=='claude' and self.handle~=nil or self.provider=='codex' and self.handle==nil)
-  return {prompt=can_prompt,interrupt=live and self.handle~=nil,approve=false}
+  return {prompt=can_prompt,interrupt=live and self.handle~=nil,approve=live and self.asks[1]~=nil}
+end
+
+-- ---- permission asks (BMUX-334) -----------------------------------------------
+local ASK_LINES=200   -- the most diff rows one ask carries; the inbox shows a hunk, not a file
+
+local function lines_of(s)
+  local out={}
+  if type(s)~='string'then return out end
+  for l in (s:sub(-1)=='\n' and s or s..'\n'):gmatch('(.-)\n')do out[#out+1]=l end
+  return out
+end
+
+-- What the inbox shows for one tool call: a one-line summary and, for an
+-- edit, the hunk it would write. Claude's own tool names and input fields.
+local function describe(tool,input)
+  input=type(input)=='table'and input or {}
+  local path=type(input.file_path)=='string'and input.file_path or type(input.notebook_path)=='string'and input.notebook_path or nil
+  local summary=type(input.command)=='string'and input.command or path or type(input.url)=='string'and input.url
+    or type(input.pattern)=='string'and input.pattern or nil
+  if not summary then local ok,e=pcall(json.encode,input);summary=ok and e or ''end
+  summary=summary:gsub('%s+',' '):sub(1,512)
+  local hunk,added,removed={},0,0
+  local function row(kind,text)
+    if #hunk>=ASK_LINES then return end
+    hunk[#hunk+1]={kind,text};if kind=='+'then added=added+1 else removed=removed+1 end
+  end
+  local edits=type(input.edits)=='table'and input.edits or {input}
+  for _,e in ipairs(edits)do
+    if type(e)=='table'then
+      for _,l in ipairs(lines_of(e.old_string))do row('-',l)end
+      for _,l in ipairs(lines_of(e.new_string))do row('+',l)end
+    end
+  end
+  for _,l in ipairs(lines_of(input.content))do row('+',l)end
+  local diff=(path and #hunk>0)and {path=path,hunk=hunk,added=added,removed=removed,start_line=1}or nil
+  return summary,diff
+end
+
+-- The head of the ask queue is the row's request; an empty queue clears it.
+function S:_show_ask()
+  local a=self.asks[1]
+  if a then
+    self:_update{state='waiting_for_approval',activity='waiting for approval: '..a.name..' '..a.summary:sub(1,120),
+      request={id=a.id,name=a.name,summary=a.summary,diff=a.diff,created=a.created},capabilities=self:_caps()}
+  else
+    self:_update{state=self.handle and 'running' or 'idle',request=false,capabilities=self:_caps()}
+  end
+end
+
+function S:_write(obj)
+  if not self.stdin or uv.is_closing(self.stdin)then return nil,'agent has ended'end
+  uv.write(self.stdin,json.encode(obj)..'\n')
+  return true
+end
+
+-- One line from claude that is part of its control protocol, not the
+-- transcript. Returns true when the line was one.
+function S:_control(ev)
+  if ev.type=='control_cancel_request' then
+    for i,a in ipairs(self.asks)do if a.id==ev.request_id then table.remove(self.asks,i);self:_show_ask();break end end
+    return true
+  end
+  if ev.type~='control_request'then return false end
+  local rid=ev.request_id;local req=type(ev.request)=='table'and ev.request or {}
+  if type(rid)~='string'and type(rid)~='number'then return true end
+  rid=tostring(rid)
+  if req.subtype=='can_use_tool'and type(req.tool_name)=='string'then
+    local summary,diff=describe(req.tool_name,req.input)
+    self.asks[#self.asks+1]={id=rid,name=req.tool_name,input=type(req.input)=='table'and req.input or {},
+      summary=summary,diff=diff,created=os.time()}
+    if #self.asks==1 then self:_show_ask()end
+  else
+    -- nothing else is asked of Fleet (no hooks or SDK MCP servers are
+    -- registered); answering keeps claude from waiting on it forever
+    self:_write{type='control_response',response={subtype='error',request_id=rid,
+      error='unsupported control request: '..tostring(req.subtype)}}
+  end
+  return true
 end
 
 function S:_argv(prompt)
@@ -70,7 +159,7 @@ function S:_spawn(argv)
     local caps=sys.caps();if caps.process_groups then pcall(sys.kill_tree,pid,caps.SIGKILL)end
     if self.closed then return end
     if self.provider=='claude' then
-      self.closed=true
+      self.closed=true;self.asks={}
       local ok=code==0 and (signal or 0)==0
       self:_update{state=ok and 'exited' or 'failed',activity='claude '..(ok and 'exited' or 'failed'),
         exit_status=code,term_signal=signal or 0,error=ok and nil or ('claude exited '..tostring(code))}
@@ -85,6 +174,10 @@ function S:_spawn(argv)
     return nil,'failed to start '..self.provider..': '..tostring(pid)
   end
   local function line(l)
+    if self.provider=='claude' and l:find('"control_',1,true)then
+      local okj,cev=pcall(json.decode,l)
+      if okj and type(cev)=='table'and self:_control(cev)then return end
+    end
     local ev=parser.feed(l)
     if parser.state.session_id and parser.state.session_id~=self.session then
       self.session=parser.state.session_id;self:_update{provider_session=self.session}
@@ -152,10 +245,28 @@ function S:interrupt()
   return true,'interrupt-'..self.serial
 end
 
-function S:approve()return nil,'unsupported by provider'end
+-- approve(payload{request_id, decision approve|reject}): answer the oldest
+-- ask, which is the one the row shows; the next one (if any) takes its place.
+function S:approve(payload)
+  if not self:can_approve()then return nil,'unsupported by provider'end
+  local a=self.asks[1]
+  payload=type(payload)=='table'and payload or {}
+  if not a or tostring(payload.request_id)~=a.id then return nil,'approval request changed'end
+  local allow=payload.decision=='approve'
+  if not allow and payload.decision~='reject'then return nil,'decision must be approve or reject'end
+  local body=allow and {behavior='allow',updatedInput=a.input}
+    or {behavior='deny',message='Denied from the Fleet approval inbox'}
+  local ok,why=self:_write{type='control_response',response={subtype='success',request_id=a.id,response=body}}
+  if not ok then return nil,why end
+  table.remove(self.asks,1)
+  self.serial=self.serial+1
+  self:_show_ask()
+  self:_update{activity=(allow and 'approved ' or 'denied ')..a.name}
+  return true,'approve-'..self.serial
+end
 
 function S:stop()
-  self.closed=true
+  self.closed=true;self.asks={}
   if self.stdin and not uv.is_closing(self.stdin)then pcall(uv.close,self.stdin);self.stdin=nil end
   if self.pid then
     local caps,pid,handle=sys.caps(),self.pid,self.handle

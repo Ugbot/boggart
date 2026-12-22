@@ -39,7 +39,13 @@ a process with no serve loop take allow or deny.
 - `source: "fleet"`: a Fleet agent (`fleet.lua` roster, bmux-launched agents
   included) waiting for approval. The decision goes to the agent's own
   `approve` capability; `thread_id` is set when the agent's session belongs to
-  a thread.
+  a thread. A structured Claude Code row (`POST /fleet/launch` with
+  `structured: true`, BMUX-334) runs with `--permission-prompt-tool stdio`:
+  each tool call its permission mode does not already allow is listed here,
+  oldest first, with the edit's hunk in `diff` for Edit/Write/MultiEdit, and
+  allow/deny is written back to the agent as its `control_response`. A
+  structured Codex row has no approval channel (`codex exec`): it lists
+  nothing here and its sandbox is the only gate.
 - `source: "waitpoint"`, `orphaned: true`: an ask a serve process parked and
   did not live to hear answered (BSWARM-43, below). An orphan with no
   `thread_id` (a plain serve job's ask) has nowhere to run any more, so its

@@ -13,6 +13,11 @@
 # The log line also lists "leaked": the provider endpoint/key and BOGGART_*
 # names in its environment, which the spawn must have dropped (BSWARM-65).
 #   SLOW           (structured Fleet sessions) take 30 s, for an interrupt
+#   ASK <name>     (structured claude with --permission-prompt-tool stdio)
+#                  ask to Edit <name> with a control_request can_use_tool,
+#                  wait for the control_response, log it as
+#                  {"control_response": ...} and say whether it was allowed;
+#                  ASK2 <name> asks twice, one after the other
 # With --input-format stream-json (claude) it reads one user message per
 # stdin line and answers each, logging {"prompt": ...}. SIGINT is logged as
 # {"signal": "SIGINT"} and otherwise ignored.
@@ -86,10 +91,35 @@ signal.signal(signal.SIGINT, on_sigint)
 if kind == "claude" and flag("--input-format") == "stream-json":
     # a structured Fleet session (BMUX-182): one user message per stdin line
     started = False
-    for raw in sys.stdin:
+    serial = [0]
+
+    def ask(name):
+        serial[0] += 1
+        rid = "req-%d-%d" % (os.getpid(), serial[0])
+        out({"type": "control_request", "request_id": rid, "request": {
+            "subtype": "can_use_tool", "tool_name": "Edit", "tool_use_id": "tu-%d" % serial[0],
+            "input": {"file_path": name, "old_string": "two\n", "new_string": "TWO %d\n" % serial[0]}}})
+        while True:
+            line = sys.stdin.readline()
+            if not line:
+                sys.exit(0)
+            try:
+                m = json.loads(line)
+            except ValueError:
+                continue
+            if m.get("type") == "control_response" and m.get("response", {}).get("request_id") == rid:
+                logline({"tool": kind, "control_response": m["response"], "pid": os.getpid()})
+                return m["response"].get("response", {}).get("behavior")
+
+    while True:
+        raw = sys.stdin.readline()
+        if not raw:
+            break
         try:
             msg = json.loads(raw)
         except ValueError:
+            continue
+        if msg.get("type") != "user":
             continue
         text = "".join(b.get("text", "") for b in msg.get("message", {}).get("content", []))
         logline({"tool": kind, "prompt": text, "pid": os.getpid()})
@@ -99,6 +129,12 @@ if kind == "claude" and flag("--input-format") == "stream-json":
         if "SLOW" in text:
             time.sleep(30)
         answer = "claude stub heard: " + text
+        words = text.split()
+        for word in ("ASK", "ASK2"):
+            if word in words and flag("--permission-prompt-tool") == "stdio":
+                name = words[words.index(word) + 1]
+                verdicts = [ask(name) for _ in range(2 if word == "ASK2" else 1)]
+                answer = "claude stub asked: " + " ".join(str(v) for v in verdicts)
         out({"type": "assistant", "session_id": sid, "message": {
             "content": [{"type": "text", "text": answer}], "usage": {"input_tokens": 3, "output_tokens": 4}}})
         out({"type": "result", "subtype": "success", "is_error": False, "session_id": sid, "result": answer})

@@ -7,8 +7,13 @@
 --     session and cwd reported; a prompt reaches the stub's stdin
 --   * a structured codex row: one `exec` for the first prompt, one
 --     `exec resume <session>` per later prompt
---   * approve -> 409 'unsupported by provider'; interrupt reaches the stub's
---     process group as SIGINT
+--   * claude's permission prompts (BMUX-334): `--permission-prompt-tool
+--     stdio` is passed; an ask becomes the row's request and an inbox item
+--     with the edit's diff; allow from POST /approvals/:id and reject from a
+--     Fleet approve command both reach the stub as control_responses, the
+--     second ask showing only once the first is answered
+--   * codex approve -> 409 'unsupported by provider'; a claude approve with
+--     no live ask -> 409; interrupt reaches the stub's process group as SIGINT
 --   * the snapshot a client validates accepts structured rows
 --   * no argv carries a permission-bypass flag
 if package.config:sub(1,1)=='\\'then return 0 end
@@ -79,7 +84,40 @@ local ok,why=xpcall(function()
   row=find(L.agent_id)
   assert(row.provider_session:match('^sess%-%d+$'),'claude session id reported: '..tostring(row.provider_session))
   local _,e=command(row,'approve',{request_id='r1',decision='approve'},409)
-  assert(e and e.response and e.response.error=='unsupported by provider','approve -> 409 unsupported by provider: '..json.encode(e and e.response or {}))
+  assert(e and e.response and e.response.error=='approval request changed','approve with no ask -> 409: '..json.encode(e and e.response or {}))
+
+  -- permission prompts (BMUX-334): two asks, answered from the inbox and from Fleet
+  local function responses()
+    local out={};for _,l in ipairs(lines())do if l.control_response then out[#out+1]=l.control_response end end;return out
+  end
+  command(row,'prompt',{text='ASK2 a.txt',input_revision=row.input_revision})
+  await(function()local r=find(L.agent_id);return r and type(r.request)=='table'and r.capabilities.approve end,'the first ask reaches the row')
+  row=find(L.agent_id)
+  assert(row.state=='waiting_for_approval','the row waits for approval: '..tostring(row.state))
+  assert(row.request.name=='Edit'and row.request.summary=='a.txt','the ask names the tool and file: '..json.encode(row.request))
+  local inbox=request(c,'GET','/approvals').approvals
+  assert(#inbox==1 and inbox[1].source=='fleet'and inbox[1].agent_id==L.agent_id,'one inbox item for the agent: '..json.encode(inbox))
+  local plus
+  for _,h in ipairs(inbox[1].diff.hunk)do if h[1]=='+'then plus=plus or h[2]end end
+  assert(inbox[1].diff.path=='a.txt'and plus=='TWO 1','the item carries the edit: '..json.encode(inbox[1].diff))
+  assert(table.concat(inbox[1].decisions,',')=='allow,deny','allow or deny')
+  request(c,'POST','/approvals/'..inbox[1].id:gsub(':','%%3A'),{decision='allow'})
+  await(function()return #responses()==1 end,'the allow reaches the stub')
+  local r1=responses()[1]
+  assert(r1.subtype=='success'and r1.response.behavior=='allow'and r1.response.updatedInput.file_path=='a.txt','allow carries the input: '..json.encode(r1))
+  await(function()local r=find(L.agent_id);return r and type(r.request)=='table'and r.request.id~=row.request.id end,'the second ask shows')
+  row=find(L.agent_id)
+  local stale=command(row,'approve',{request_id='nope',decision='approve'},409)
+  local _=stale
+  command(row,'approve',{request_id=row.request.id,decision='reject'})
+  await(function()return #responses()==2 end,'the reject reaches the stub')
+  assert(responses()[2].response.behavior=='deny','reject -> deny')
+  await(function()local r=find(L.agent_id);return r and r.state=='idle'and not r.request and not r.capabilities.approve end,'the turn ends with nothing pending')
+  assert(#request(c,'GET','/approvals').approvals==0,'the inbox is empty')
+  local asked
+  for _,l in ipairs(lines())do if l.tool=='claude'and l.argv then asked=table.concat(l.argv,' ')end end
+  assert(asked:find('--permission-prompt-tool stdio',1,true),'claude asks over stdio: '..asked)
+  row=find(L.agent_id)
   command(row,'prompt',{text='SLOW one',input_revision=row.input_revision})
   await(function()local r=find(L.agent_id);return r and r.capabilities.interrupt end,'interrupt offered while running')
   await(function()for _,l in ipairs(lines())do if l.prompt=='SLOW one'then return true end end end,'the slow prompt arrived')

@@ -261,7 +261,7 @@ function Host:_launch_structured(b)
     stop=function()return adapter:stop()end,
     prompt=function(r,payload)return adapter:prompt(r,payload)end,
     interrupt=function()return adapter:interrupt()end,
-    approve=function()return adapter:approve()end})
+    approve=function(_,payload)return adapter:approve(payload)end})
   local ok,why=adapter:start()
   if not ok then
     adapter.closed=true;self.registry:retire(rec.id,rec.generation,'failed',why)
@@ -390,7 +390,7 @@ function Host:_command(b)
   if not rec then return fail(404,'unknown Fleet agent')end
   if rec.generation~=b.generation then return fail(409,'stale agent runtime')end
   local s=self:_session(rec);if not s or not (s.entry or s.structured) then return fail(403,'agent execution is not owned by this server')end
-  if s.structured and b.action=='approve'then return fail(409,'unsupported by provider')end
+  if s.structured and b.action=='approve'and not s.structured:can_approve()then return fail(409,'unsupported by provider')end
   if s.entry then self:_refresh(s)end
   if b.action=='prompt'and rec.input_revision~=b.input_revision then return fail(409,'agent input revision changed')end
   if b.action=='approve'and (type(rec.request)~='table'or rec.request.id~=b.request_id)then return fail(409,'approval request changed')end
