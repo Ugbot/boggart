@@ -134,5 +134,89 @@ local statuses = {}
 for _, r in ipairs(bb.work("q2")) do statuses[r.id] = r.status end
 ok(statuses.hi == "claimed" and statuses.lo == "open", "work(queue) is the coordination view")
 
+-- queue housekeeping: prefix takes, give back, cancel, forget
+bb.add_work("p1", nil, { queue = "work/a" })
+bb.add_work("p2", nil, { queue = "work/b" })
+bb.add_work("p3", nil, { queue = "other" })
+local p = bb.take_work({ prefix = "work/", agent = "E" })
+ok(p and p.id == "p1", "a prefix take draws from any queue under the prefix")
+ok(bb.give_back(p) and bb.work_get("p1").status == "open", "give_back reopens the item at once")
+ok(bb.take_work({ prefix = "work/", agent = "E" }).id == "p1", "and it can be taken again")
+ok(bb.take_work({ prefix = "work/", agent = "E" }).id == "p2", "the prefix spans queues")
+ok(bb.take_work({ prefix = "work/", agent = "E" }) == nil, "but not queues outside it")
+ok(#bb.work(nil, "work/") == 2, "work(nil, prefix) lists under the prefix")
+bb.add_work("c1", nil, { queue = "cq" }); bb.add_work("c2", nil, { queue = "cq" })
+local held_c = bb.take_work({ queue = "cq", agent = "F" })
+ok(bb.cancel("cq") == 1 and bb.work_get("c2").status == "cancelled", "cancel stops the open items")
+ok(bb.take_work({ queue = "cq" }) == nil, "a cancelled item is not handed out")
+ok(bb.forget("cq") == 1 and bb.work_get("c2") == nil, "forget drops what nobody holds")
+ok(bb.work_get(held_c.id) ~= nil, "...and keeps the held item for its holder")
+ok(bb.forget("cq", true) == 1 and #bb.work("cq") == 0, "forget(all) drops held items too")
+
+-- ---- watch: pushed changes --------------------------------------------------
+local got_rows = {}
+local wt = bb.watch("cfg/", function(rows)
+  for _, r in ipairs(rows) do got_rows[#got_rows + 1] = r end
+end)
+bb.put("cfg/model", "opus")
+ok(#got_rows == 1 and got_rows[1].key == "cfg/model" and got_rows[1].value == "opus",
+  "an in-process put reaches the watcher before put returns")
+bb.put("other/key", 1)
+ok(#got_rows == 1, "writes outside the prefix are not delivered")
+bb.del("cfg/model")
+ok(#got_rows == 2 and got_rows[2].deleted, "a delete is delivered as deleted")
+-- a write that bypasses bb.put (another process does exactly this) is picked
+-- up by the next poll, not lost
+bog.repo:bb_put("cfg/remote", '"x"', nil, "elsewhere", bb.now())
+ok(#got_rows == 2, "a write from elsewhere is not pushed in-process")
+bb.poll_watches()
+ok(#got_rows == 3 and got_rows[3].key == "cfg/remote" and got_rows[3].writer == "elsewhere",
+  "the watch poll delivers another writer's change")
+-- a watcher that writes under its own prefix does not recurse forever
+local echoes = 0
+local we = bb.watch("echo/", function(rows)
+  for _, r in ipairs(rows) do
+    echoes = echoes + 1
+    if r.value == "ping" then bb.put("echo/b", "pong") end
+  end
+end)
+bb.put("echo/a", "ping")
+ok(echoes == 2, "a watcher's own write is delivered once, after its callback: " .. echoes)
+local boom = bb.watch("cfg/", function() error("bad watcher") end)
+bb.put("cfg/x", 1)
+ok(boom.errors == 1 and #got_rows == 4, "a failing watcher does not stop the others")
+wt:stop(); we:stop(); boom:stop()
+bb.put("cfg/y", 2)
+ok(#got_rows == 4, "a stopped watch hears nothing")
+local replay = {}
+local wr = bb.watch("cfg/", function(rows) for _, r in ipairs(rows) do replay[#replay + 1] = r.key end end,
+  { since = 0 })
+bb.poll_watches()
+ok(#replay >= 3, "since=0 replays the change log: " .. #replay)
+wr:stop()
+
+-- ---- the model's tools over facts, through the real registry ---------------
+local tools = require("tools")
+for _, n in ipairs({ "bb_get", "bb_put", "bb_facts", "bb_changes" }) do
+  ok(tools.registry[n] ~= nil, n .. " is registered")
+end
+local cur0 = tonumber(tools.run("bb_changes", {}):match("cursor (%d+)"))
+ok(cur0 ~= nil, "bb_changes without since reports the cursor")
+ok(tools.run("bb_put", { key = "team/lead", value = { name = "w3" } }):find("version 1"),
+  "bb_put writes a JSON value")
+local shown = tools.run("bb_get", { key = "team/lead" })
+ok(shown:find('"name":"w3"', 1, true) and shown:find("version 1"), "bb_get shows value and version: " .. shown)
+ok(tools.run("bb_put", { key = "team/lead", value = "w4", expect = 1 }):find("version 2"),
+  "bb_put with the read version succeeds")
+local clash = tools.run("bb_put", { key = "team/lead", value = "w5", expect = 1 })
+ok(clash:find("Tool error: [conflict]", 1, true) and clash:find("version 2"),
+  "a stale bb_put is a conflict naming the current version")
+ok(tools.run("bb_facts", { prefix = "team/" }):find("team/lead = w4", 1, true), "bb_facts lists the prefix")
+local ch = tools.run("bb_changes", { since = cur0, prefix = "team/" })
+ok(ch:find("team/lead = w4", 1, true) and ch:match("cursor (%d+)"), "bb_changes reports changes and a new cursor")
+ok(tools.run("bb_put", { key = "team/lead" }):find("deleted"), "bb_put without a value deletes")
+ok(tools.run("bb_get", { key = "team/lead" }) ~= shown, "...and bb_get sees the delete")
+ok(tools.run("bb_get", {}):find("Tool error"), "bb_get needs a key")
+
 io.write(string.format("bb: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end

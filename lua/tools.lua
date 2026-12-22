@@ -2491,6 +2491,8 @@ M.EFFECTS = {
   take_work = "record", work_done = "record", work_failed = "record", work_items = "read",
   -- the shared edit blackboard
   claim = "record", release = "record", claims = "read",
+  -- facts on the shared blackboard (lua/bb.lua)
+  bb_get = "read", bb_facts = "read", bb_changes = "read", bb_put = "record",
   -- handing work to another principal, and answering a handoff
   handoff = "record",
   -- durable plans and fleet supervision; plan_wave starts sub-agents, which
@@ -3729,6 +3731,9 @@ for name, def in pairs(require("goap").tools) do M.register(name, def) end
 -- lua/workitems.lua.
 for name, def in pairs(require("htn").tools) do M.register(name, def) end
 for name, def in pairs(require("workitems").tools) do M.register(name, def) end
+-- the shared blackboard's facts (bb_get/bb_put/bb_facts/bb_changes), shared by
+-- every agent and boggart process on the machine. See lua/bb.lua.
+for name, def in pairs(require("bb").tools) do M.register(name, def) end
 
 -- claims tools: the shared edit blackboard (claim/release/claims) so concurrent
 -- agents coordinate on files instead of colliding. See lua/claims.lua.

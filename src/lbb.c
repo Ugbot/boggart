@@ -15,13 +15,16 @@
  *   r:bb_get(key)                -> value|nil, version, writer, updated, seq
  *   r:bb_list(prefix)            -> { {key, value, version, writer, updated, seq} }
  *   r:bb_changes(since, prefix, limit) -> { rows incl. deletions }, last_seq
+ *   r:bb_seq()                   -> the latest change seq (a watcher's start)
  *   r:work_add(id, payload, queue, priority, deps, now) -> true | nil, "exists"
- *   r:work_take(owner, ttl, queue, now) -> item | nil
+ *   r:work_take(owner, ttl, queue, now, prefix) -> item | nil
  *   r:work_done(id, owner, result, now) -> true | nil
  *   r:work_fail(id, owner, why, retry, now) -> true | nil
  *   r:work_renew(id, owner, ttl, now) -> lease_until | nil
  *   r:work_get(id) -> item (with deps) | nil
- *   r:work_list(queue) -> { items }
+ *   r:work_list(queue, prefix) -> { items }
+ *   r:work_cancel(queue, now)    -> n  (open items of the queue -> cancelled)
+ *   r:work_forget(queue, all)    -> n  (delete its items nobody holds; all: every one)
  *
  * Values are opaque strings; lua/bb.lua encodes Lua values as JSON. `now` is
  * seconds and passed in so a test can step past a lease without sleeping.
@@ -48,7 +51,7 @@ static const char *BB_SCHEMA =
   "  id TEXT PRIMARY KEY,"
   "  queue TEXT NOT NULL DEFAULT '',"
   "  payload BLOB,"
-  "  status TEXT NOT NULL DEFAULT 'open'," /* open | claimed | done | failed */
+  "  status TEXT NOT NULL DEFAULT 'open'," /* open | claimed | done | failed | cancelled */
   "  priority INTEGER NOT NULL DEFAULT 0,"
   "  owner TEXT NOT NULL DEFAULT '',"
   "  lease_until INTEGER NOT NULL DEFAULT 0,"
@@ -259,6 +262,17 @@ static int bb_changes(lua_State *L) {
   return 2;
 }
 
+static int bb_seq(lua_State *L) {
+  RepoSqlite *r = bb_repo(L);
+  sqlite3_stmt *st = prep(L, r, "SELECT COALESCE(MAX(seq),0) FROM bb_facts", "bb_seq prepare");
+  int rc = sqlite3_step(st);
+  sqlite3_int64 v = rc == SQLITE_ROW ? sqlite3_column_int64(st, 0) : 0;
+  sqlite3_finalize(st);
+  if (rc != SQLITE_ROW) return bfail(L, r->h, "bb_seq step");
+  lua_pushinteger(L, (lua_Integer)v);
+  return 1;
+}
+
 /* ---- work items ---------------------------------------------------------- */
 
 static int savepoint(RepoSqlite *r, const char *sql) {
@@ -335,6 +349,7 @@ static int work_take(lua_State *L) {
     "WHERE id=(SELECT w.id FROM bb_work w "
     "  WHERE (w.status='open' OR (w.status='claimed' AND w.lease_until<=?2)) "
     "    AND (?4 IS NULL OR w.queue=?4) "
+    "    AND (?5 IS NULL OR substr(w.queue,1,length(?5))=?5) "
     "    AND NOT EXISTS (SELECT 1 FROM bb_work_deps d LEFT JOIN bb_work x ON x.id=d.dep "
     "                    WHERE d.id=w.id AND (x.status IS NULL OR x.status<>'done')) "
     "  ORDER BY w.priority DESC, w.created, w.rowid LIMIT 1) "
@@ -344,6 +359,7 @@ static int work_take(lua_State *L) {
   sqlite3_bind_int64(st, 2, now);
   sqlite3_bind_int64(st, 3, (sqlite3_int64)ttl);
   bind_opt(L, st, 4, 4);
+  bind_opt(L, st, 5, 6);
   return step_one(L, r, st, "work_take step");
 }
 
@@ -424,9 +440,60 @@ static int work_get(lua_State *L) {
 static int work_list(lua_State *L) {
   RepoSqlite *r = bb_repo(L);
   sqlite3_stmt *st = prep(L, r, "SELECT " WORK_COLS " FROM bb_work WHERE (?1 IS NULL OR queue=?1) "
+                                "AND (?2 IS NULL OR substr(queue,1,length(?2))=?2) "
                                 "ORDER BY created, rowid", "work_list prepare");
   bind_opt(L, st, 1, 2);
+  bind_opt(L, st, 2, 3);
   return collect(L, r, st, "work_list step");
+}
+
+/* A plan whose parent already failed must stop handing out its open items.
+ * Claimed ones run on; their holders' results are simply not waited for. */
+static int work_cancel(lua_State *L) {
+  RepoSqlite *r = bb_repo(L);
+  luaL_checkstring(L, 2);
+  sqlite3_stmt *st = prep(L, r, "UPDATE bb_work SET status='cancelled', updated=?2 "
+                                "WHERE queue=?1 AND status='open'", "work_cancel prepare");
+  bind_lstr(L, st, 1, 2);
+  sqlite3_bind_int64(st, 2, opt_now(L, 3));
+  int rc = sqlite3_step(st);
+  sqlite3_finalize(st);
+  if (rc != SQLITE_DONE) return bfail(L, r->h, "work_cancel step");
+  lua_pushinteger(L, sqlite3_changes(r->h));
+  return 1;
+}
+
+/* Drop a finished queue so the board does not keep every plan's history. An
+ * item still claimed stays (its holder may yet report); its dependency rows
+ * go with the items, in one savepoint so a crash leaves no orphans. */
+static int work_forget(lua_State *L) {
+  RepoSqlite *r = bb_repo(L);
+  luaL_checkstring(L, 2);
+  int all = lua_toboolean(L, 3);
+  if (savepoint(r, "SAVEPOINT bb_work_forget") != SQLITE_OK) return bfail(L, r->h, "work_forget begin");
+  sqlite3_stmt *st = NULL;
+  if (sqlite3_prepare_v2(r->h,
+        "DELETE FROM bb_work_deps WHERE id IN (SELECT id FROM bb_work WHERE queue=?1 AND (?2 OR status<>'claimed'))",
+        -1, &st, NULL) != SQLITE_OK) goto fail;
+  bind_lstr(L, st, 1, 2);
+  sqlite3_bind_int(st, 2, all);
+  if (sqlite3_step(st) != SQLITE_DONE) goto fail;
+  sqlite3_finalize(st); st = NULL;
+  if (sqlite3_prepare_v2(r->h, "DELETE FROM bb_work WHERE queue=?1 AND (?2 OR status<>'claimed')",
+                         -1, &st, NULL) != SQLITE_OK) goto fail;
+  bind_lstr(L, st, 1, 2);
+  sqlite3_bind_int(st, 2, all);
+  if (sqlite3_step(st) != SQLITE_DONE) goto fail;
+  sqlite3_finalize(st); st = NULL;
+  int n = sqlite3_changes(r->h);
+  if (savepoint(r, "RELEASE bb_work_forget") != SQLITE_OK) goto fail;
+  lua_pushinteger(L, n);
+  return 1;
+fail:
+  lua_pushfstring(L, "repo work_forget: %s", sqlite3_errmsg(r->h));
+  if (st) sqlite3_finalize(st);
+  savepoint(r, "ROLLBACK TO bb_work_forget"); savepoint(r, "RELEASE bb_work_forget");
+  return lua_error(L);
 }
 
 const luaL_Reg repo_bb_methods[] = {
@@ -434,6 +501,7 @@ const luaL_Reg repo_bb_methods[] = {
   {"bb_get", bb_get},
   {"bb_list", bb_list},
   {"bb_changes", bb_changes},
+  {"bb_seq", bb_seq},
   {"work_add", work_add},
   {"work_take", work_take},
   {"work_done", work_done},
@@ -441,5 +509,7 @@ const luaL_Reg repo_bb_methods[] = {
   {"work_renew", work_renew},
   {"work_get", work_get},
   {"work_list", work_list},
+  {"work_cancel", work_cancel},
+  {"work_forget", work_forget},
   {NULL, NULL},
 };

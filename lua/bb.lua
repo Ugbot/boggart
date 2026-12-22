@@ -48,6 +48,9 @@ function M.current() return claims.current() end
 local function worker_id(agent)
   return tostring(agent or M.current()) .. "@" .. tostring(sys.pid())
 end
+-- owner(agent) -> the owner string a take by `agent` in this process records,
+-- so a caller that kept only an item's id can still finish it.
+M.owner = worker_id
 
 local function enc(v)
   if v == nil then return nil end
@@ -65,10 +68,13 @@ end
 -- put(key, value, opts) -> version | nil, current_version
 -- opts.expect: the version the caller read (0 = must not exist yet); without
 -- it the write is unconditional. value nil deletes (the version still moves on).
+local notify
 function M.put(key, value, opts)
   assert(type(key) == "string" and key ~= "", "bb.put: key must be a non-empty string")
   opts = opts or {}
-  return store():bb_put(key, enc(value), opts.expect, tostring(opts.writer or M.current()), M.now())
+  local v, cur = store():bb_put(key, enc(value), opts.expect, tostring(opts.writer or M.current()), M.now())
+  if v then notify(key) end
+  return v, cur
 end
 M.post = M.put
 
@@ -106,6 +112,93 @@ function M.changes(since, prefix, limit)
   local rows, last = store():bb_changes(since or 0, prefix, limit)
   for _, r in ipairs(rows) do r.value = dec(r.value); r.deleted = r.value == nil end
   return rows, last
+end
+
+-- cursor() -> the latest change seq: changes(cursor()) is what happens next.
+function M.cursor() return store():bb_seq() end
+
+-- ---- watch -------------------------------------------------------------------
+-- watch(prefix, fn, opts) -> handle; handle:stop() ends it.
+-- fn(rows) is called with each batch of changes under `prefix` (rows as
+-- bb.changes returns them) made after the watch started, in change order.
+-- Writes through this process's bb.put reach watchers before put returns, so
+-- an in-process reader never polls. Other processes' writes have no way to
+-- signal this one, so one shared timer (opts.interval_ms, the smallest asked
+-- for wins) reads the change log while any watch is open; it is unref'd so a
+-- watch alone never keeps the loop, and so the process, alive.
+-- opts.since: start from that cursor instead of now (replay what was missed).
+M.WATCH_MS = 250
+local watches, nwatches = {}, 0
+local timer, timer_ms
+
+local function deliver(w)
+  -- A callback that writes under its own prefix would re-enter here; the outer
+  -- call's loop picks those rows up, so the inner call need do nothing.
+  if w.busy or w.stopped then return end
+  w.busy = true
+  while not w.stopped do
+    local rows, cur = M.changes(w.cursor, w.prefix)
+    if #rows == 0 then break end
+    w.cursor = cur
+    local ok, err = pcall(w.fn, rows)
+    if not ok then
+      w.errors = (w.errors or 0) + 1
+      w.last_error = tostring(err)
+    end
+  end
+  w.busy = false
+end
+
+function M.poll_watches()
+  local list = {}
+  for w in pairs(watches) do list[#list + 1] = w end
+  for _, w in ipairs(list) do deliver(w) end
+end
+
+local function stop_timer()
+  if timer then
+    local uv = require("uv")
+    pcall(uv.timer_stop, timer)
+    pcall(uv.close, timer)
+    timer, timer_ms = nil, nil
+  end
+end
+
+local function arm_timer(ms)
+  local okuv, uv = pcall(require, "uv")
+  if not okuv or not uv.new_timer then return end
+  if timer and timer_ms <= ms then return end
+  stop_timer()
+  timer, timer_ms = uv.new_timer(), ms
+  uv.timer_start(timer, ms, ms, function()
+    local ok, err = pcall(M.poll_watches)
+    if not ok and bog and bog.log then pcall(bog.log, "bb.watch: " .. tostring(err)) end
+  end)
+  if uv.unref then pcall(uv.unref, timer) end
+end
+
+function M.watch(prefix, fn, opts)
+  assert(type(fn) == "function", "bb.watch: fn must be a function")
+  opts = opts or {}
+  local w = { prefix = prefix, fn = fn, cursor = opts.since or M.cursor() }
+  function w:stop()
+    if self.stopped then return end
+    self.stopped = true
+    watches[self] = nil
+    nwatches = nwatches - 1
+    if nwatches == 0 then stop_timer() end
+  end
+  watches[w] = true
+  nwatches = nwatches + 1
+  arm_timer(opts.interval_ms or M.WATCH_MS)
+  return w
+end
+
+notify = function(key)
+  if nwatches == 0 then return end
+  for w in pairs(watches) do
+    if w.prefix == nil or key:sub(1, #w.prefix) == w.prefix then deliver(w) end
+  end
 end
 
 -- ---- claims (lua/claims.lua) -------------------------------------------------
@@ -161,9 +254,10 @@ end
 
 -- take_work(opts) -> item | nil: the highest-priority ready item, now ours
 -- until item.lease_until. opts: queue, ttl, agent.
+-- opts.prefix: take from any queue whose name starts with it.
 function M.take_work(opts)
   opts = opts or {}
-  local r = store():work_take(worker_id(opts.agent), opts.ttl or M.WORK_TTL_S, opts.queue, M.now())
+  local r = store():work_take(worker_id(opts.agent), opts.ttl or M.WORK_TTL_S, opts.queue, M.now(), opts.prefix)
   return item(r)
 end
 
@@ -185,12 +279,24 @@ function M.renew(it, ttl)
   return u
 end
 
+-- give_back(item) -> true | nil: hand a taken item back untouched, for a taker
+-- that finds it cannot do it. It is open again at once (no lease to wait out).
+function M.give_back(it)
+  return store():work_fail(it.id, it.owner, nil, true, M.now())
+end
+
+-- cancel(queue) -> n: no more takes of the queue's open items.
+function M.cancel(queue) return store():work_cancel(queue, M.now()) end
+
+-- forget(queue, all) -> n: delete the queue's items; held ones stay unless all.
+function M.forget(queue, all) return store():work_forget(queue, all and true or false) end
+
 function M.work_get(id) return item(store():work_get(tostring(id))) end
 
 -- work(queue) -> every item; a claimed item whose lease ran out shows
 -- status "expired", since the next take will hand it on.
-function M.work(queue)
-  local rows = store():work_list(queue)
+function M.work(queue, prefix)
+  local rows = store():work_list(queue, prefix)
   local t = M.now()
   for _, r in ipairs(rows) do
     item(r)
@@ -198,5 +304,103 @@ function M.work(queue)
   end
   return rows
 end
+
+-- ---- the tools a model is offered -------------------------------------------
+-- Facts only: claims have their own tools (claim/release/claims, lua/claims.lua)
+-- and work items theirs (take_work/work_done/..., lua/workitems.lua). A model
+-- cannot hold a watch open across turns, so bb_changes is its watch: it hands
+-- back a cursor to pass next time.
+
+local function show(v)
+  if v == nil then return "(none)" end
+  if type(v) == "string" then return v end
+  local ok, s = pcall(json.encode, v)
+  return ok and s or tostring(v)
+end
+
+local MAX_ROWS = 200
+
+M.tools = {
+  bb_get = {
+    description = "Read a fact from the shared blackboard (seen by every agent and "
+      .. "boggart process on this machine). Returns its value and version; pass "
+      .. "that version as 'expect' to bb_put to update it without clobbering a "
+      .. "concurrent writer.",
+    input_schema = { type = "object",
+      properties = { key = { type = "string" } }, required = { "key" } },
+    run = function(a)
+      if type(a.key) ~= "string" or a.key == "" then
+        return "Tool error: [validation_error] key must be a non-empty string"
+      end
+      local v, ver, writer = M.get(a.key)
+      if ver == 0 then return string.format("%s: (no such fact) version 0", a.key) end
+      return string.format("%s = %s\nversion %d%s", a.key, show(v), ver,
+        writer and writer ~= "" and (", written by " .. writer) or "")
+    end,
+  },
+
+  bb_put = {
+    description = "Write a fact to the shared blackboard. 'value' is any JSON value; "
+      .. "omit it to delete the fact. With 'expect' (the version you read; 0 = must "
+      .. "not exist yet) the write is a compare-and-set and is refused if someone "
+      .. "else wrote first: re-read with bb_get and decide again.",
+    input_schema = { type = "object",
+      properties = {
+        key = { type = "string" },
+        value = { description = "any JSON value; omit to delete" },
+        expect = { type = "integer", description = "the version you read" },
+      }, required = { "key" } },
+    run = function(a)
+      if type(a.key) ~= "string" or a.key == "" then
+        return "Tool error: [validation_error] key must be a non-empty string"
+      end
+      local v, cur = M.put(a.key, a.value, { expect = a.expect })
+      if not v then
+        return string.format("Tool error: [conflict] %s is at version %d, not %d; re-read it with bb_get",
+          a.key, cur or 0, a.expect or 0)
+      end
+      return string.format("%s %s, now version %d", a.key, a.value == nil and "deleted" or "written", v)
+    end,
+  },
+
+  bb_facts = {
+    description = "List the live facts on the shared blackboard under a key prefix "
+      .. "(all facts when no prefix), with their versions.",
+    input_schema = { type = "object",
+      properties = { prefix = { type = "string" } } },
+    run = function(a)
+      local rows = M.facts(a.prefix)
+      if #rows == 0 then return "(no facts)" end
+      local out = {}
+      for i, r in ipairs(rows) do
+        if i > MAX_ROWS then
+          out[#out + 1] = string.format("... %d more; narrow the prefix", #rows - MAX_ROWS)
+          break
+        end
+        out[#out + 1] = string.format("%s = %s  (v%d)", r.key, show(r.value), r.version)
+      end
+      return table.concat(out, "\n")
+    end,
+  },
+
+  bb_changes = {
+    description = "What changed on the shared blackboard since a cursor: writes and "
+      .. "deletes in order, and the cursor to pass next time. Start with since=0, "
+      .. "or omit it to get only the current cursor.",
+    input_schema = { type = "object",
+      properties = { since = { type = "integer" }, prefix = { type = "string" } } },
+    run = function(a)
+      if a.since == nil then return "cursor " .. M.cursor() end
+      local rows, cur = M.changes(a.since, a.prefix, MAX_ROWS)
+      local out = {}
+      for _, r in ipairs(rows) do
+        out[#out + 1] = string.format("%s %s  (v%d by %s)", r.key,
+          r.deleted and "deleted" or ("= " .. show(r.value)), r.version, r.writer or "?")
+      end
+      out[#out + 1] = "cursor " .. cur .. (#rows == MAX_ROWS and " (more: call again)" or "")
+      return table.concat(out, "\n")
+    end,
+  },
+}
 
 return M
