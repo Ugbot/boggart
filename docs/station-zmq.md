@@ -221,10 +221,11 @@ anything wants the link and never waits.
 
 Binary discovery (`llmstation.locate()`) prefers an installed binary:
 `BOGGART_LLM_STATION`/`LLM_STATION_BIN`, then `PATH`, then
-`~/.local/opt/llm-station/current/bin` and `~/.local/bin`, then the Homebrew
-and system bin dirs. Source-tree builds under `~/llm-station/build*` are
-considered only with kv `config.station.dev_builds = on` (or
-`BOGGART_STATION_DEV_BUILDS=1`), and then the NEWEST build wins (an old
+`.local/opt/llm-station/current/bin` and `.local/bin` under the home dir, then
+the Homebrew and system bin dirs. Source-tree builds (`build*` under an
+llm-station checkout) are considered only with kv `config.station.dev_builds`
+(or `BOGGART_STATION_DEV_BUILDS`) set: `on`/`1` searches a checkout named
+`llm-station` in the home dir, a path searches that checkout. The NEWEST build wins (an old
 build-mcp binary launched but did not speak the current protocol). The source
 (`env`, `path`, `installed`, `system`, `dev_build`) is shown by `/station`
 and `doctor`; with none found they say `llm-station not installed`.

@@ -15,23 +15,35 @@ M.SERVER = "llm-station"
 -- Locate the llm-station binary. An installed binary always beats a source
 -- build: a source tree accumulates stale build dirs, and a build that predates
 -- the current daemon protocol launches and then never answers a ZMQ ping.
--- Source builds are considered only when asked for (kv config.station.dev_builds
--- = on, or BOGGART_STATION_DEV_BUILDS=1), for people who develop llm-station.
+-- Source builds are considered only when asked for (kv config.station.dev_builds,
+-- or BOGGART_STATION_DEV_BUILDS), for people who develop llm-station. The
+-- setting is "on"/"1" for a checkout named llm-station in the home dir, or
+-- the checkout's path, since where a developer keeps it is theirs to say.
 --
 -- Order: an explicit override (env), PATH, the per-user install
--- (~/.local/opt/llm-station/current/bin, ~/.local/bin), Homebrew / system bin
--- dirs, then (dev builds only) ~/llm-station builds, newest first.
+-- (.local/opt/llm-station/current/bin and .local/bin under the home dir),
+-- Homebrew / system bin dirs, then (dev builds only) the checkout's builds,
+-- newest first.
 -- -> path, source | nil, why. `source` is env|path|installed|system|dev_build.
 -- `opts` injects the environment for tests: home, path_lookup(), system_dirs,
--- dev_builds, getenv.
+-- dev_builds (true, false or a checkout path), getenv.
 M.DEV_BUILDS_KEY = "config.station.dev_builds"
 
+-- The setting's value as the checkout to search: true (the default checkout),
+-- a path, or nil when dev builds are off.
+local function dev_value(v)
+  if v == true or v == "1" or v == "on" then return true end
+  if type(v) == "string" and (v:sub(1, 1) == "/" or v:sub(1, 1) == "~" or v:match("^%a:[/\\]")) then return v end
+  return nil
+end
+
 local function dev_builds_enabled(getenv)
-  if getenv("BOGGART_STATION_DEV_BUILDS") == "1" then return true end
+  local e = dev_value(getenv("BOGGART_STATION_DEV_BUILDS"))
+  if e then return e end
   local store = type(bog) == "table" and bog.store
-  if not (store and store.kv_get) then return false end
+  if not (store and store.kv_get) then return nil end
   local ok, v = pcall(store.kv_get, M.DEV_BUILDS_KEY)
-  return ok and v == "on"
+  return ok and dev_value(v) or nil
 end
 
 local function on_path()
@@ -69,16 +81,17 @@ function M.locate(opts)
   end
 
   local dev = opts.dev_builds
-  if dev == nil then dev = dev_builds_enabled(getenv) end
+  if dev == nil then dev = dev_builds_enabled(getenv) else dev = dev_value(dev) end
   if dev then
+    local src = dev == true and (home .. "/llm-station") or dev:gsub("^~", home):gsub("[/\\]+$", "")
     -- The NEWEST match wins, not the first: glob order is alphabetical, so
     -- "first" was an old build that no longer spoke the daemon protocol.
     local best, best_t = nil, -1
     for _, g in ipairs({
-      home .. "/llm-station/bin/llm-station",
-      home .. "/llm-station/build*/llm-station",
-      home .. "/llm-station/build*/bin/llm-station",
-      home .. "/llm-station/build*/*/llm-station",
+      src .. "/bin/llm-station",
+      src .. "/build*/llm-station",
+      src .. "/build*/bin/llm-station",
+      src .. "/build*/*/llm-station",
     }) do
       for _, c in ipairs(gold.fs.glob(g)) do
         local kind, mtime = sys.stat(c)

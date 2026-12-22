@@ -75,9 +75,25 @@ ok(#dead == 0, "no doc links to a removed file: " .. table.concat(dead, ", "))
 -- shipped Lua may reach for a personal overlay file by path.
 local loads = {}
 for _, f in ipairs(walk("lua", "%.lua$")) do
-  if (read(f) or ""):find(".boggart/lua/scrum", 1, true) then loads[#loads + 1] = f end
+  if (read(f) or ""):find(".boggart" .. "/lua/scrum", 1, true) then loads[#loads + 1] = f end
 end
 ok(#loads == 0, "no shipped Lua loads the private scrum overlay: " .. table.concat(loads, ", "))
+
+-- Nor does anything tracked name a checkout in somebody's home dir by its
+-- ~ path: where a developer keeps a sibling project is a setting
+-- (llmstation's dev_builds takes the path), not a literal in public files.
+do
+  local hits = {}
+  local files = walk("lua", "%.lua$")
+  for _, d in ipairs(docs) do files[#files + 1] = d end
+  for _, f in ipairs(files) do
+    local s = read(f) or ""
+    for _, pat in ipairs({ "~/" .. "llm-station", "~/" .. "aibywire" }) do
+      if s:find(pat, 1, true) then hits[#hits + 1] = f .. " (" .. pat .. ")" end
+    end
+  end
+  ok(#hits == 0, "no tracked file names a home-dir checkout: " .. table.concat(hits, ", "))
+end
 
 ---------------------------------------------------------------------------
 -- BTEAM-47: gap tables and status lines do not call shipped features missing.

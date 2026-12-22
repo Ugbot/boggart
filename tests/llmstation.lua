@@ -91,6 +91,15 @@ do
   local onp = home .. "/onpath/llm-station"; touch(onp)
   local pp, psrc = ls.locate(with{ path_lookup = function() return onp end, system_dirs = { sys_dir } })
   ok(pp == onp and psrc == "path", "PATH beats the per-user install")
+  -- the setting can name the checkout: a source tree kept anywhere is found
+  local other = home .. "/src/station-dev/build-x/llm-station"
+  touch(other)
+  local op, osrc = ls.locate(with{ home = home .. "/none", dev_builds = home .. "/src/station-dev" })
+  ok(op == other and osrc == "dev_build", "dev_builds given a path searches that checkout")
+  local gp = ls.locate(with{ home = home .. "/none",
+    getenv = function(n) if n == "BOGGART_STATION_DEV_BUILDS" then return home .. "/src/station-dev/" end end })
+  eq(gp, other, "BOGGART_STATION_DEV_BUILDS given a path searches that checkout")
+  ok(ls.locate(with{ home = home .. "/none", dev_builds = "off" }) == nil, "a word other than on is off")
   local ep, esrc = ls.locate(with{ getenv = function(n) if n == "BOGGART_LLM_STATION" then return build end end })
   ok(ep == build and esrc == "env", "the env override wins over everything")
   -- leave nothing behind: files, then their now-empty parent dirs
