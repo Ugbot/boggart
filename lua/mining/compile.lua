@@ -53,7 +53,7 @@ local syntax={chunk=true,return_statement=true,expression_list=true,table_constr
  string=true,string_content=true,number=true,if_statement=true,elseif_statement=true,else_statement=true,
  binary_expression=true,unary_expression=true,dot_index_expression=true,bracket_index_expression=true,
  parenthesized_expression=true,for_statement=true,for_generic_clause=true,for_numeric_clause=true,empty_statement=true,
- while_statement=true,repeat_statement=true,break_statement=true,['true']=true,['false']=true,['nil']=true}
+ while_statement=true,repeat_statement=true,break_statement=true,function_declaration=true,['true']=true,['false']=true,['nil']=true}
 local loop_kinds={for_statement=true,while_statement=true,repeat_statement=true}
 local function lower(alignment,options,ti,probe)
  local supplied=options.ast_indexes and options.ast_indexes[ti]
@@ -103,12 +103,56 @@ local function lower(alignment,options,ti,probe)
   while n and n.id~=body.id do if loop_kinds[n.kind] then return true end;n=nodes[n.parent] end
   return false
  end
- -- Resolutions inside a loop are emitted through a per-run memo, so the
- -- candidate resolves each such key once however many iterations run.
+ -- A helper closure is a pure local function: bound once by a local
+ -- declaration, called directly, and never handed on, so the only values it
+ -- can reach are its arguments and the upvalues it reads, which is what the
+ -- dependency analysis below charges its calls with. It may not touch ctx, so
+ -- every effect stays a lexical call site the derivation can match.
+ local closures,closure_of={},{}
+ for _,n in ipairs(nodes)do
+  local name
+  if n.kind=='function_declaration' then
+   local is_local=false
+   for _,id in ipairs(n.children)do if nodes[id].kind=='local' then is_local=true end end
+   name=child(index,n,'name')
+   if not is_local or not name or name.kind~='identifier' or not name.binding then fail('unsupported_closure') end
+  elseif n.kind=='function_definition' and n.id~=fn.id then
+   local list=nodes[n.parent];local assignment=list and nodes[list.parent]
+   local declaration=assignment and nodes[assignment.parent]
+   if not list or list.kind~='expression_list' or assignment.kind~='assignment_statement' or not declaration or declaration.kind~='variable_declaration' then fail('unsupported_closure') end
+   local targets=named(index,child(index,assignment,nil,'variable_list'))
+   if #targets~=1 or #named(index,list)~=1 or targets[1].kind~='identifier' then fail('unsupported_closure') end
+   name=targets[1]
+  end
+  if name then closures[name.binding]=n;closure_of[n.id]=name.binding end
+ end
+ local function enclosing(n)
+  n=nodes[n.parent]
+  while n and n.id~=body.id do if closure_of[n.id] then return n end;n=nodes[n.parent] end
+ end
+ for _,c in pairs(closures)do if enclosing(c) then fail('unsupported_closure') end end
+ local declared={}
+ for _,n in ipairs(nodes)do if n.kind=='identifier' and n.role=='declaration' and n.binding then declared[n.binding]=n end end
+ -- A closure may only fill a table it constructed itself: any other target
+ -- could be the caller's table, a write the dependency analysis would miss.
+ local function own_table(binding,closure)
+  local decl=declared[binding];local list=decl and nodes[decl.parent];local assignment=list and nodes[list.parent]
+  if not decl or enclosing(decl)~=closure or not list or list.kind~='variable_list' or assignment.kind~='assignment_statement' then return false end
+  local values=named(index,child(index,assignment,nil,'expression_list'))
+  return #named(index,list)==1 and #values==1 and values[1].kind=='table_constructor'
+ end
+ -- Resolutions inside a loop or a closure are emitted through a per-run memo,
+ -- so the candidate resolves each such key once however often that code runs.
+ local function deferred(n)return in_loop(n) or enclosing(n)~=nil end
  local memo_resolve=false
  for _,n in ipairs(nodes)do
   if n.named and not syntax[n.kind] then fail('unsupported_syntax') end
-  if n.kind=='function_definition' and n.id~=fn.id then fail('unsupported_closure') end
+  local closure=enclosing(n)
+  if closure and n.kind=='identifier' and (n.binding==ctx_binding or n.binding==closure_of[closure.id] and n.role~='declaration') then fail('unsupported_closure') end
+  if n.kind=='identifier' and closures[n.binding] and n.role~='declaration' then
+   local parent=nodes[n.parent]
+   if not parent or parent.kind~='function_call' or n.field~='name' then fail('unsupported_closure') end
+  end
   if n.kind=='identifier' and n.value:match('^_compiled_') then fail('reserved_identifier') end
   if n.kind=='identifier' and n.role=='declaration' and n.value=='ctx' and n.binding~=ctx_binding then fail('unsupported_alias') end
   if n.kind=='identifier' and n.binding==ctx_binding and n.id~=params[1].id then
@@ -123,6 +167,7 @@ local function lower(alignment,options,ti,probe)
     if target.kind~='bracket_index_expression' then fail('unsupported_assignment') end
     local table_node=child(index,target,'table')
     if not table_node or table_node.kind~='identifier' or not table_node.binding or table_node.binding==ctx_binding then fail('unsupported_assignment') end
+    if closure and not own_table(table_node.binding,closure) then fail('unsupported_closure') end
    end
   end
   if n.kind=='if_statement' or n.kind=='elseif_statement' then checks[#checks+1]=child(index,n,'condition') end
@@ -153,7 +198,7 @@ local function lower(alignment,options,ti,probe)
    -- A break makes every later write in its loop conditional on the branch
    -- predicates guarding it, so those conditions feed the dependency analysis.
    local up,guards=nodes[n.parent],{}
-   while up and up.id~=body.id and not loop_kinds[up.kind] do
+   while up and up.id~=body.id and not loop_kinds[up.kind] and not closure_of[up.id] do
     if up.kind=='if_statement' or up.kind=='elseif_statement' then guards[#guards+1]=child(index,up,'condition') end
     up=nodes[up.parent]
    end
@@ -163,6 +208,7 @@ local function lower(alignment,options,ti,probe)
   end
   if n.kind=='function_call' then
    local m=method(n);local args=named(index,child(index,n,'arguments'))
+   if m and closure then fail('unsupported_closure') end
    -- A loop may repeat a capability call: each observed occurrence is matched
    -- to its lexical site below. Observations in a loop stay refused, since
    -- nothing ties their repetitions to observed evidence. A resolution is
@@ -195,8 +241,9 @@ local function lower(alignment,options,ti,probe)
     end
    else
     local callee=child(index,n,'name')
-    if not callee or callee.kind~='identifier' or callee.binding then fail('unsupported_call') end
-    if callee.value=='ipairs' then
+    if not callee or callee.kind~='identifier' or (callee.binding and not closures[callee.binding]) then fail('unsupported_call') end
+    if callee.binding then
+    elseif callee.value=='ipairs' then
      if #args~=1 or not within(n,'for_generic_clause') then fail('unsupported_loop') end
     elseif callee.value~='type' and callee.value~='assert' then fail('unsupported_call') end
    end
@@ -206,7 +253,7 @@ local function lower(alignment,options,ti,probe)
   if parameters[n.id] then
    -- A replacement is an executable provider resolution, even though the
    -- historical node was data; in a loop it goes through the same memo.
-   if in_loop(n) then memo_resolve=true end
+   if deferred(n) then memo_resolve=true end
    if allowed[n.id] then fail('invalid_parameter') end
    if parameters[n.id]==literal(index,n) then fail('invalid_parameter') end
    used[n.id]=true;require_key(parameters[n.id],n.id,'parameterized_literal')
@@ -363,6 +410,10 @@ local function lower(alignment,options,ti,probe)
     local source={}
     for _,field in ipairs({'start','end','step'})do local e=child(index,n,field);if e then union(source,deps(e)) end end
     local v=child(index,n,'name');dependencies[v.binding]=union(dependencies[v.binding] or {},source);transformed[v.binding]=true
+   elseif n.kind=='function_declaration' then
+    -- A call to a helper depends on its arguments (read at the call) and on
+    -- every upvalue its body reads, charged here to its binding.
+    local v=child(index,n,'name');dependencies[v.binding]=union(dependencies[v.binding] or {},deps(child(index,n,'body')));transformed[v.binding]=true
    elseif n.kind=='assignment_statement' then
     local rhs=deps(child(index,n,nil,'expression_list'))
     local ancestor=nodes[n.parent]
@@ -455,7 +506,7 @@ local function lower(alignment,options,ti,probe)
  end
  emit=function(n)
   if parameters[n.id] then
-   return (in_loop(n) and '_compiled_resolve(' or 'ctx:resolve(')..string.format('%q',parameters[n.id])..')'
+   return (deferred(n) and '_compiled_resolve(' or 'ctx:resolve(')..string.format('%q',parameters[n.id])..')'
   end
   local key=resolve_key(n)
   if key and in_loop(n) then return '_compiled_resolve('..string.format('%q',key)..')' end

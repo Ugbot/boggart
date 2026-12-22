@@ -238,8 +238,40 @@ run makes one notify/log pair per person, or the alert alone, and is verified.
 
 Source-free compilation (`trace-sequence-v1`) still refuses observed branches and
 repeated step sites (`trace_control_flow_unsupported`): with no source there is no
-predicate or loop to lower, and none is invented. Closures, `goto`,
-context aliases and local reassignment stay refused with their codes.
+predicate or loop to lower, and none is invented. `goto`, context aliases,
+local reassignment and closures outside the helper subset below stay refused
+with their codes.
+
+## Helper closures
+
+A source may declare pure local helpers, as `local function name(...) ... end`
+or `local name=function(...) ... end`, and call them directly (`name(x)`). The
+body is lowered as written, under the same syntax, literal and global rules as
+the rest of the source; its loops get the same 1,024-iteration guard and its
+`if` conditions become source checks. Everything else about a closure is
+refused as `unsupported_closure`:
+
+- any use of `ctx` inside it (a call, resolution or observation): every effect
+  stays a lexical call site the derivation can match;
+- using the helper as a value (stored, passed, returned or aliased), so it can
+  only run where the source calls it;
+- a global `function name()`, an anonymous function anywhere else, and a closure
+  declared inside another closure;
+- recursion (a `local function` calling itself);
+- a table write whose target the helper did not construct itself
+  (`local out={}` in its own body): any other table could be the caller's, a
+  write the dependency analysis would not see.
+
+A call to a helper depends on its arguments and on every upvalue the helper's
+body reads, so an argument computed by one (`{entry=entry_for(receipt)}`) is
+labelled `source_transformation` from the calls it reads, and a helper that reads
+a call result through an upvalue carries that dependency to its callers. A
+historical literal inside a helper is a parameter, and since a helper may run any
+number of times its resolution goes through the same per-run memo as a loop's
+(`loop_resolution_once_per_run`). `tests/mining_compile_flow.lua` compiles the
+roster with three helpers (a size predicate, an argument builder and a list
+builder over an upvalue), replays every observed shape, checks a parameterized
+helper literal resolves once per run, and refuses each shape listed above.
 
 Source `ctx:observe('branch', value, links)` and
 `ctx:observe('dataflow', nil, links)` calls are retained in the supported bounded
@@ -306,7 +338,7 @@ ceilings; generated candidates must additionally satisfy the native Lua compiler
 and its variable/resource limits, or compilation is refused. Cycles, metatables,
 functions in analysis input, oversized data and excessive nesting are rejected.
 Source-backed globals are limited to direct `assert`, `type` and iterator `ipairs` calls;
-context aliases, extra closures, reassignment of local variables, outcome-table
+context aliases, closures outside the helper subset, reassignment of local variables, outcome-table
 mutation, loops other than `ipairs`, counted `for`, `while` and `repeat`, `goto`, observations inside loops and arbitrary
 Lua-to-DAG conversion are unsupported. Local names beginning `_compiled_` are reserved to avoid collisions.
 All selected traces must produce the same generated structural hash in either

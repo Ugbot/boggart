@@ -191,7 +191,8 @@ local function source_refusal(source,code)
  local index=assert(ast.index(source,'1'))
  refused(nil,select(2,compile_traces(index,{two,none})),code)
 end
-source_refusal(flow_source:gsub("local sent={}","local sent={}\n local helper=function(x) return x end"),'unsupported_closure')
+-- A closure that escapes as a value could run anywhere, so it is refused.
+source_refusal(flow_source:gsub("return {sent=sent}\n","return {sent=sent,later=function(x) return x end}\n"),'unsupported_closure')
 source_refusal(flow_source:gsub("local logged=ctx:call","ctx:observe('dataflow',nil,{site='loop'})\n  local logged=ctx:call"),'effectful_loop_unsupported')
 source_refusal(flow_source:gsub("local sent={}","local sent={}\n goto skip\n ::skip::"),'unsupported_syntax')
 
@@ -350,4 +351,79 @@ replay('compiled-flow-repeat-break',rbc,{all=all,stopped=stopped,first=first})
 local guarded=false
 for _,b in ipairs(rbc.manifest.bindings)do if b.consumer==2 and b.producer==2 and b.loop_carried then guarded=true end end
 check(guarded,'a write past a break depends on the predicate guarding the break')
+-- BRAIN-53: pure local helper closures. A helper reads its arguments and the
+-- upvalues it closes over, may build and fill a table of its own, and is
+-- called directly; the candidate lowers it as written, and every call site
+-- that reads a helper's result is labelled as derived from what it reads.
+local closure_source=[[return {run=function(ctx)
+ local roster=ctx:call('flow.roster',{team=ctx:resolve('team')})
+ local sent={}
+ local function size(list)
+  local seen={}
+  for _ in ipairs(list) do seen[#seen+1]=true end
+  return #seen
+ end
+ local entry_for=function(receipt) return receipt.result end
+ local function everyone()
+  local out={}
+  for _,person in ipairs(roster.result) do out[#out+1]=person end
+  return out
+ end
+ for _,person in ipairs(everyone()) do
+  local receipt=ctx:call('flow.notify',{to=person})
+  local logged=ctx:call('flow.log',{entry=entry_for(receipt)})
+  sent[#sent+1]=logged.result
+ end
+ if size(sent)==0 then
+  local alert=ctx:call('flow.alert',{team=roster.result})
+  return {sent=sent,alert=alert.result}
+ end
+ return {sent=sent}
+end}]]
+local cli=assert(ast.index(closure_source,'1'))
+local clc,clwhy=compile_traces(cli,{two,none,one})
+check(clc,'helper closures compile: '..tostring(clwhy and clwhy.code))
+check(clc.source:find('local function size ( list )',1,true),'a local function helper is lowered as written')
+check(clc.source:find('local entry_for = function ( receipt )',1,true),'a local closure value is lowered as written')
+check(select(2,clc.source:gsub('compiled_loop_limit',''))==3,'loops inside helpers keep the iteration limit')
+local through_helper,from_roster=false,false
+for _,b in ipairs(clc.manifest.bindings)do
+ if b.consumer==3 and b.producer==2 and b.kind=='source_transformation' then through_helper=true end
+ if b.consumer==2 and b.producer==1 and b.kind=='source_transformation' then from_roster=true end
+end
+check(through_helper,'an argument computed by a helper is derived from the call it was given')
+check(from_roster,'a helper that reads an upvalue carries that dependency to its callers')
+local closure_runs=replay('compiled-flow-closure',clc,observed)
+check(closure_runs.two.result.sent[2]=='logged:sent:Bo','helpers run per iteration with that iteration\'s values')
+check(closure_runs.none.result.alert==0,'a helper predicate picks the branch')
+-- A historical literal inside a helper is a parameter, and a helper may run
+-- any number of times, so its resolution goes through the per-run memo.
+local tagged_source=closure_source:gsub("return receipt.result end","return receipt.result..'-weekly' end")
+assert(tagged_source~=closure_source)
+local tagged_index=assert(ast.index(tagged_source,'1'))
+local tag_node
+for _,n in ipairs(tagged_index.nodes)do
+ if n.kind=='string' and tagged_source:sub(n.span.start_byte,n.span.end_byte-1)=="'-weekly'" then tag_node=n.id end
+end
+local tagged_params={};for i=1,3 do tagged_params[i]={[tag_node]='tag'} end
+local tgc,tgwhy=compile_traces(tagged_index,{two,none,one},{parameters=tagged_params})
+check(tgc,'a parameterized literal inside a helper compiles: '..tostring(tgwhy and tgwhy.code))
+check(tgc.source:find('receipt . result .. _compiled_resolve("tag")',1,true),'it resolves through the per-run memo')
+check(not tgc.source:find('weekly',1,true),'the historical literal is not retained')
+local tagged_runs=replay('compiled-flow-closure-tag',tgc,observed,{tag='-daily'})
+check(tagged_runs.two.result.sent[2]=='logged:sent:Bo-daily','the helper uses the current value, not the historical one')
+check(resolutions(tagged_runs.two,'tag')==1,'two helper calls resolve the key once: '..resolutions(tagged_runs.two,'tag'))
+check(resolutions(tagged_runs.none,'tag')==0,'an uncalled helper never resolves it')
+-- Shapes outside the pure-helper subset stay refused with a stated reason.
+local function closure_refusal(from,to,code,why)
+ local source=closure_source:gsub(from,to)
+ assert(source~=closure_source,why)
+ refused(nil,select(2,compile_traces(assert(ast.index(source,'1')),{two,none,one})),code)
+end
+closure_refusal("return receipt.result end","return ctx:call('flow.log',{entry=receipt.result}) end",'unsupported_closure','a helper that makes a call')
+closure_refusal("for _ in ipairs%(list%) do seen%[#seen%+1%]=true end","for _ in ipairs(list) do seen[#seen+1]=true end\n  sent[#sent+1]=n",'unsupported_closure','a helper that writes a table it did not build')
+closure_refusal("local function size%(list%)","local function size(list)\n  if not list then return size({}) end",'unsupported_closure','a recursive helper')
+closure_refusal("if size%(sent%)==0 then","local measure=size\n if measure(sent)==0 then",'unsupported_closure','a helper aliased as a value')
+closure_refusal("local function size%(list%)","function size(list)",'unsupported_closure','a global function')
+closure_refusal("local out={}","local out={}\n  local inner=function() return out end",'unsupported_closure','a closure inside a helper')
 print('mining_compile_flow: '..count..' checks passed')
