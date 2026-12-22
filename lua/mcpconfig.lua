@@ -341,7 +341,7 @@ function M.translate(name, raw, vars)
     -- sse is the legacy transport (GET event stream + POST endpoint); the
     -- same url and headers, a different conversation over them
     -- Claude's per-server OAuth settings ({"oauth": {"clientId", "callbackPort"}},
-    -- plus "scope"), for `boggart mcp auth` (lua/mcpoauth.lua). Not secrets:
+    -- plus "scope" and "clientMetadataUrl"), for `boggart mcp auth` (lua/mcpoauth.lua). Not secrets:
     -- a public client's id and a port.
     local oauth
     if type(raw.oauth) == "table" then
@@ -351,6 +351,10 @@ function M.translate(name, raw, vars)
       oauth = { client_id = type(cid) == "string" and M.clean(cid, 256) or nil,
         callback_port = port and port >= 1 and port <= 65535 and math.floor(port) or nil,
         scope = type(o.scope) == "string" and M.clean(o.scope, 512) or nil }
+      -- a client ID metadata document's https URL (CIMD), used as the
+      -- client id where the authorization server accepts one
+      local cmu = o.clientMetadataUrl or o.client_metadata_url
+      if type(cmu) == "string" and cmu:match("^https?://") then oauth.client_metadata_url = M.clean(cmu, 512) end
     end
     return { name = name, transport = kind == "sse" and "sse" or "http", url = url, headers = headers,
              oauth = oauth }

@@ -17,7 +17,17 @@
 --   * secrets: no token, code or device code the server issued appears in any
 --     output, doctor, the auth file, mcp-oauth.json or anything else under
 --     either home; doctor says how many servers are signed in
---   * --logout forgets the tokens
+--   * a live claim: two processes meet a revoked token at once; one refreshes
+--     (slowly, holding its claim), the other waits on the live claim and
+--     uses the token the first stored, so the rotating refresh token is
+--     spent once
+--   * WWW-Authenticate: with metadata only where the 401's resource_metadata
+--     points, sign-in still finds the authorization server
+--   * CIMD: with no registration endpoint and a server that takes client ID
+--     metadata documents, the configured document URL is the client id
+--   * --logout revokes the tokens at the server (RFC 7009) and forgets them
+--   * the async path seals: http.begin with seal and secret_body, run as a
+--     scheduler would, stores the answer's tokens and hands Lua "[sealed]"
 --
 -- Exits 77 without BOGGART_TEST_BIN or a POSIX shell; 1 without python3.
 local json = require("json")
@@ -47,6 +57,15 @@ ck(O.key("https://Example.com/mcp/") == O.key("https://example.com/mcp"), "the k
 ck(O.key("https://example.com/mcp") ~= O.key("https://example.org/mcp"), "another host is another key")
 ck(not O.endpoint_ok("http://auth.example.com/token") and O.endpoint_ok("http://127.0.0.1:9/token")
   and O.endpoint_ok("https://auth.example.com/token"), "tokens go over https, or plain http only to this machine")
+do
+  local c = O.parse_challenge('Bearer error="invalid_token", resource_metadata="https://x.example/prm", scope=mcp')
+  ck(c.resource_metadata == "https://x.example/prm" and c.scope == "mcp" and c.error == "invalid_token",
+    "a WWW-Authenticate challenge's params are read, quoted or not")
+  ck(next(O.parse_challenge('Basic realm="x"')) == nil, "a non-Bearer challenge gives nothing")
+  local d = O.client_metadata_document("https://example.com/boggart.json")
+  ck(d.client_id == "https://example.com/boggart.json" and d.token_endpoint_auth_method == "none"
+    and d.redirect_uris[1] == "http://127.0.0.1/callback", "the CIMD document names itself and a portless loopback redirect")
+end
 
 math.randomseed(os.time() + math.floor(os.clock() * 1e6))
 local root = string.format("/tmp/mcpoauth-%d", math.random(1, 1e8))
@@ -186,13 +205,129 @@ local function body()
   local _, _, _, mode = sys.stat(BH .. "/mcp-oauth.json")
   ck(mode and (mode & 0x3F) == 0, string.format("mcp-oauth.json is private (mode %o)", mode or 0))
 
-  -- logout
+  -- a live claim: two processes, one refresh
+  get("/control?revoke=access")
+  get("/control?token_delay=3")
+  local r0 = get("/stats").refreshes
+  local pa = io.popen("</dev/null " .. env .. " " .. q(bin) .. " mcp servers --probe 2>&1")
+  local pb = io.popen("</dev/null " .. env .. " " .. q(bin) .. " mcp servers --probe 2>&1")
+  local oa, ob = pa:read("a"), pb:read("a")
+  pa:close(); pb:close()
+  outputs[#outputs + 1] = oa; outputs[#outputs + 1] = ob
+  get("/control?token_delay=0")
+  local sa, sb = oa:match("remote%s+%S+%s+(%S+)"), ob:match("remote%s+%S+%s+(%S+)")
+  local s5 = get("/stats")
+  ck(sa == "connected" and sb == "connected", "both processes connect while one refreshes ("
+    .. tostring(sa) .. ", " .. tostring(sb) .. ") [" .. oneline(oa) .. " || " .. oneline(ob) .. "]")
+  ck(s5.refreshes == r0 + 1, "the waiter used the holder's token: one refresh (" .. tostring(r0)
+    .. " -> " .. tostring(s5.refreshes) .. ")")
+
+  -- logout revokes
+  local rv0 = #(get("/stats").revocations or {})
   out, code = boggart("mcp auth remote --logout")
   ck(code == 0 and out:find("signed out", 1, true), "--logout signs out [" .. oneline(out) .. "]")
+  ck(out:find("revoked the refresh", 1, true), "--logout says it revoked the tokens [" .. oneline(out) .. "]")
+  local rv = get("/stats").revocations or {}
+  ck(#rv - rv0 >= 1 and rv[rv0 + 1] == "rt", "the refresh token was revoked at the server ("
+    .. table.concat(rv, ",") .. ")")
   out = boggart("mcp secret list")
   ck(not out:find("MCPOAUTH_", 1, true), "--logout leaves no token in the store [" .. oneline(out) .. "]")
   out, state = probe()
   ck(state == "down", "after --logout the server is down again")
+
+  -- metadata only where WWW-Authenticate points
+  get("/control?hint_only=1")
+  out, code = boggart("mcp auth remote")
+  ck(code == 0 and out:find("remote: signed in", 1, true),
+    "sign-in follows the 401's resource_metadata [" .. oneline(out) .. "]")
+  local paths = get("/stats").prm_paths or {}
+  ck(paths[#paths] == "/meta/prm", "the hinted metadata was the one read (" .. tostring(paths[#paths]) .. ")")
+  out, state = probe()
+  ck(state == "connected", "signed in through the hint: the server connects [" .. oneline(out) .. "]")
+  boggart("mcp auth remote --logout")
+  get("/control?hint_only=0")
+
+  -- CIMD: no registration; the document URL is the client id
+  do
+    local f = assert(io.open(HOME .. "/.claude.json", "w"))
+    f:write(json.encode({ mcpServers = { remote = { type = "http", url = URL,
+      oauth = { clientMetadataUrl = base .. "/client.json" } } } }))
+    f:close()
+  end
+  get("/control?cimd=1&dcr=0")
+  local reg0 = get("/stats").registrations
+  out, code = boggart("mcp auth remote")
+  ck(code == 0 and out:find("remote: signed in", 1, true), "sign-in with a client metadata document ["
+    .. oneline(out) .. "]")
+  local s6 = get("/stats")
+  ck(s6.registrations == reg0, "CIMD registers no client")
+  ck(s6.authorize_clients[#s6.authorize_clients] == base .. "/client.json", "the document URL is the client id")
+  out, state = probe()
+  ck(state == "connected", "signed in by CIMD: the server connects [" .. oneline(out) .. "]")
+  out = boggart("mcp auth remote --logout")
+  ck(out:find("signed out", 1, true), "CIMD sign-out [" .. oneline(out) .. "]")
+  get("/control?cimd=0&dcr=1")
+
+  -- in-app sign-in (the TUI's /mcp auth, serve's auth route): start_auth
+  -- returns before the browser has answered, the loop finishes the sign-in,
+  -- and the server is reconnected in a background actor
+  do
+    local script = root .. "/inapp.lua"
+    local f = assert(io.open(script, "w"))
+    f:write([==[
+local json = require("json")
+local result
+local h, why = bog.mcphost.start_auth("remote", { on_done = function(n, e) result = { tools = n and #n, err = e } end })
+if not h then io.write(json.encode({ start = tostring(why) }), "\n"); os.exit(0) end
+local at_once = not h.done and type(h.authorize_url) == "string"
+require("mcpoauth").open_browser(h.authorize_url)
+local t0 = os.time()
+require("sched").drive(function()
+  while not result and os.time() - t0 < 30 do coroutine.yield("io") end
+end)
+io.write(json.encode({ at_once = at_once, result = result,
+  state = bog.mcphost.conns.remote and "connected" or "down" }), "\n")
+]==])
+    f:close()
+    local o3 = boggart("--eval " .. q(script))
+    local okd, r = pcall(json.decode, o3:match("{[^\n]*}%s*$") or "")
+    r = okd and type(r) == "table" and r or {}
+    ck(r.at_once == true, "start_auth returns before the sign-in finishes [" .. oneline(o3) .. "]")
+    ck(type(r.result) == "table" and r.result.tools == 1 and r.state == "connected",
+      "the in-app sign-in finishes from the loop and reconnects the server [" .. oneline(o3) .. "]")
+    boggart("mcp auth remote --logout")
+  end
+
+  -- the async (scheduler) path seals too: a field of the answer (here a
+  -- registration's client_id, which the stand-in always sends) is stored
+  -- and Lua sees "[sealed]". Run in a child boggart so the store it
+  -- writes is the private home's, not this runner's.
+  do
+    local script = root .. "/seal.lua"
+    local f = assert(io.open(script, "w"))
+    f:write(string.format([==[
+local json = require("json")
+local O = require("mcpoauth")
+local yielded = false
+local ok, st, b = pcall(require("sched").drive, function()
+  yielded = coroutine.isyieldable()
+  return O.request({ url = %q, method = "POST", timeout = 10,
+    headers = { "Content-Type: application/json" },
+    body = json.encode({ client_name = "seal-test", redirect_uris = { "http://127.0.0.1/cb" } }),
+    seal = { client_id = "MCPOAUTH_TESTSEAL_CS" } })
+end)
+io.write(json.encode({ ok = ok, status = st, body = b, yielded = yielded,
+  stored = auth.has_secret("MCPOAUTH_TESTSEAL_CS") }), "\n")
+]==], base .. "/as/register"))
+    f:close()
+    local o2 = boggart("--eval " .. q(script))
+    local okd, r = pcall(json.decode, o2:match("{.*}") or "")
+    r = okd and type(r) == "table" and r or {}
+    ck(r.ok and r.status == 201 and r.yielded, "under the scheduler a sealed request runs async and completes [" .. oneline(o2) .. "]")
+    local okb, t = pcall(json.decode, r.body or "")
+    ck(okb and type(t) == "table" and t.client_id == "[sealed]", "the async answer is sealed [" .. oneline(o2) .. "]")
+    ck(r.stored == true, "the sealed field was stored")
+  end
 end
 
 local ok, err = pcall(body)

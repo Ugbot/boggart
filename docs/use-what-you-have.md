@@ -99,18 +99,34 @@ show in `ps` or in a listing).
 boggart mcp auth NAME                 # browser sign-in through a loopback redirect
 boggart mcp auth NAME --device        # a code to enter on another machine
 boggart mcp auth NAME --status        # signed in, expires in 52m, refreshable | none
-boggart mcp auth NAME --logout
+boggart mcp auth NAME --logout        # revoke at the server, then forget
 ```
+
+In a session the same sign-in is `/mcp auth NAME [--device|--status|--logout]`,
+and under `boggart serve` it is `POST /mcp/servers/NAME/auth` (body
+`{"device": true}` for a code) and `POST /mcp/servers/NAME/logout`. Neither
+waits for the browser: the reply is the URL to open or the code to enter, the
+session keeps running, and when the sign-in finishes the server reconnects and
+an `mcp:auth` event says so. The loopback redirect only reaches a browser on
+the machine boggart runs on; from anywhere else use the device grant.
 
 An http server that answers 401 is shown as down with "requires
 authorization" and the command that signs in. `boggart mcp auth`
 (lua/mcpoauth.lua) finds the authorization server from the server's
-protected-resource metadata (RFC 9728, then RFC 8414; the 2025-03-26
-`/authorize` `/token` `/register` defaults for a server with neither),
-registers a public client (RFC 7591) unless the entry names one, and signs in
-with the authorization code grant and PKCE S256, or the device grant. Every
-request names the server as `resource` (RFC 8707). An entry can carry Claude's
-settings: `"oauth": {"clientId": "...", "callbackPort": 8765, "scope": "..."}`.
+protected-resource metadata (RFC 9728): first where the 401's
+`WWW-Authenticate: Bearer resource_metadata="..."` points, then the
+well-known paths; then RFC 8414. A server with neither gets the 2025-03-26
+`/authorize` `/token` `/register` defaults. The client is, in order: the
+`clientId` the entry names; a client ID metadata document (CIMD) where the
+authorization server says it accepts one and a document URL is configured
+(the entry's `"clientMetadataUrl"`, or `BOGGART_OAUTH_CLIENT_METADATA_URL`);
+else a public client registered on the spot (RFC 7591). The document to host
+at that https URL is what `mcpoauth.client_metadata_document(url)` returns: the
+URL as `client_id`, and a loopback redirect with no port. Sign-in is the
+authorization code grant with PKCE S256, or the device grant. Every request
+names the server as `resource` (RFC 8707). An entry can carry Claude's
+settings: `"oauth": {"clientId": "...", "callbackPort": 8765, "scope": "...",
+"clientMetadataUrl": "https://..."}`.
 
 The access and refresh tokens are sealed in the credential store under names
 bound to the server's URL (`MCPOAUTH_<hash>_AT`/`_RT`), and never enter Lua:
@@ -119,13 +135,18 @@ refresh token is put into the refresh request in C, and the access token into
 the `Authorization` header in C. `mcp-oauth.json` beside the auth file (0600)
 keeps the rest: endpoints, client id, scope, expiry. A token within 60 s of
 expiry is refreshed before a connect, and a 401 to a token gets one forced
-refresh and one retry. A refresh first takes a claim (a lock directory) so two
-processes do not both spend a rotating refresh token; one that finds the claim
-held waits and uses the holder's token, and a claim older than 60 s is a dead
-process's and is taken over. A refused refresh token is forgotten and the
-server asks for a sign-in again. A header the entry sets itself
-(`Authorization`) wins over a stored token. `boggart doctor` prints how many
-servers are signed in; `boggart mcp servers` prints each one's state.
+refresh and one retry. Inside a session the refresh request runs on the event
+loop and yields, so it does not hold up the other agents. A refresh first
+takes a claim (a lock directory) so two processes do not both spend a rotating
+refresh token; one that finds the claim held waits and uses the holder's
+token, and a claim older than 60 s is a dead process's and is taken over. A
+refused refresh token is forgotten and the server asks for a sign-in again.
+`--logout` revokes the refresh token and then the access token at the
+authorization server's revocation endpoint (RFC 7009) where it has one, and
+forgets them either way. A header the entry sets itself (`Authorization`)
+wins over a stored token. `boggart doctor` prints how many servers are signed
+in; `boggart mcp servers` prints each one's state. An access token longer than
+4095 bytes does not fit a secret slot.
 
 ### A GitHub token for boggart itself
 

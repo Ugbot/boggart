@@ -579,7 +579,7 @@ local function handle_command(line)
     do_reset()
     bog.reload()
   elseif cmd == "mcp" then
-    -- /mcp [list] | reconnect NAME | approve NAME | deny NAME (BPROJ-11/12):
+    -- /mcp [list] | reconnect NAME | approve NAME | deny NAME | auth NAME (BPROJ-11/12):
     -- the configured servers and their state, never env or header values.
     local what, val = rest:match("^(%S*)%s*(%S*)")
     if what == "" or what == "list" then
@@ -601,6 +601,37 @@ local function handle_command(line)
       elseif what == "deny" then io.write("denied '", val, "' for this repository\n")
       elseif names then io.write(string.format("approved '%s'; connected (%d tools)\n", val, #names))
       else io.write("approved '", val, "'; connect failed: ", tostring(why), "\n") end
+    elseif what == "auth" and val ~= "" then
+      -- OAuth sign-in without leaving the session (BBONE-151): the browser or
+      -- the device code finishes it while the session keeps running, and the
+      -- server reconnects when it does. --logout revokes and forgets.
+      local flags = rest:match("^%S+%s+%S+%s*(.*)$") or ""
+      if flags:find("%-%-logout") or flags:find("%-%-status") then
+        local cli = require("mcpcli")
+        local spec, why = cli.oauth_server(val)
+        if not spec then io.write("mcp auth: ", tostring(why), "\n")
+        elseif flags:find("%-%-status") then
+          io.write(val, ": ", require("mcpoauth").status(spec.url), "\n")
+        else
+          local had, revoked, failed = require("mcpoauth").logout(spec.url)
+          if had == nil then io.write("mcp auth: ", tostring(revoked), "\n")
+          else
+            pcall(bog.mcphost.drop, val)
+            io.write(cli.logout_line(val, had, revoked, failed), "\n")
+          end
+        end
+      else
+        local h, why = bog.mcphost.start_auth(val, { device = flags:find("%-%-device") ~= nil })
+        if not h then io.write("mcp auth: ", tostring(why), "\n")
+        elseif h.user_code then
+          io.write(string.format("To sign in to %s, open %s and enter the code %s\n"
+            .. "(the session keeps running; '%s' reconnects when you finish)\n", val, h.verification_uri, h.user_code, val))
+        else
+          io.write("To sign in to ", val, ", open this URL in a browser (trying to open it for you):\n  ",
+            h.authorize_url, "\n(the session keeps running; '", val, "' reconnects when you finish)\n")
+          require("mcpoauth").open_browser(h.authorize_url)
+        end
+      end
     elseif what == "prompts" and val ~= "" then
       -- a server's prompts, each run as /mcp:<server>:<prompt> key=value ...
       local list, err = bog.mcphost.prompts(val)
@@ -616,6 +647,7 @@ local function handle_command(line)
       end
     else
       io.write("usage: /mcp [list] | /mcp reconnect NAME | /mcp approve NAME | /mcp deny NAME"
+        .. " | /mcp auth NAME [--device|--status|--logout]"
         .. " | /mcp prompts NAME | /mcp:<server>:<prompt> key=value ...\n")
     end
   elseif cmd == "api" then

@@ -1088,9 +1088,33 @@ M.route("POST", "/mcp/servers/([%w_%-]+)/(%a+)", function(req, name, verb)
     return 200, json.encode({ name = name, state = st, tools = names and #names or nil,
       reason = (not names and verb == "approve") and tostring(why) or nil }),
       { content_type = "application/json" }
+  elseif verb == "auth" then
+    -- OAuth sign-in (BBONE-151), answered at once: the URL to open, or with
+    -- {"device": true} the code to enter. The loopback redirect reaches only a
+    -- browser on the machine serve runs on; from elsewhere use the device
+    -- grant. The event "mcp:auth" says when it finished and whether the
+    -- server connected.
+    local okb, b = pcall(json.decode, req.body ~= "" and req.body or "{}")
+    b = okb and type(b) == "table" and b or {}
+    local h, why = bog.mcphost.start_auth(name, { device = b.device == true })
+    if not h then return err(400, tostring(why)) end
+    return 202, json.encode({ name = name, state = "signing-in", authorize_url = h.authorize_url,
+      user_code = h.user_code, verification_uri = h.verification_uri }),
+      { content_type = "application/json" }
+  elseif verb == "logout" then
+    local cli = require("mcpcli")
+    local spec, why = cli.oauth_server(name)
+    if not spec then return err(404, tostring(why)) end
+    local had, revoked, failed = require("mcpoauth").logout(spec.url)
+    if had == nil then return err(500, tostring(revoked)) end
+    pcall(bog.mcphost.drop, name)
+    return 200, json.encode({ name = name, state = "signed-out", was_signed_in = had,
+      revoked = revoked, revocation_failed = (#failed > 0) and failed or nil }),
+      { content_type = "application/json" }
   end
-  return err(404, "unknown verb: " .. verb .. " (reconnect, approve, deny)")
-end, "POST /mcp/servers/:name/reconnect|approve|deny (approve: a repository's .mcp.json server)")
+  return err(404, "unknown verb: " .. verb .. " (reconnect, approve, deny, auth, logout)")
+end, "POST /mcp/servers/:name/reconnect|approve|deny|auth|logout (approve: a repository's .mcp.json server;"
+  .. " auth: OAuth sign-in, {\"device\":true} for a code)")
 
 -- ---- the event stream -----------------------------------------------------
 

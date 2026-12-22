@@ -34,7 +34,10 @@ usage: boggart mcp <command> [args]
                           sealed in the credential store and refreshed before
                           they expire; nothing prints them.
   auth NAME --status      whether it is signed in, and until when
-  auth NAME --logout      forget its tokens
+  auth NAME --logout      revoke its tokens at the server (RFC 7009) and
+                          forget them
+  In a session the same sign-in is /mcp auth NAME [--device]; under serve it
+  is POST /mcp/servers/NAME/auth.
 
 --repo defaults to the current directory's project root.
 settings: boggart config set mcp.import off | mcp.exclude a,b | mcp.connect_timeout_s N]]
@@ -158,35 +161,56 @@ local function secret(o, pos)
   return M.USAGE, 2
 end
 
--- `mcp auth NAME ...`: the server is found by name in the configuration, so
--- its URL (what the token is bound to) is never typed by hand.
-local function oauth(o, name)
-  if not name then return M.USAGE, 2 end
+-- The configured HTTP server NAME, for a sign-in: found by name in the
+-- configuration, so its URL (what the token is bound to) is never typed by
+-- hand. Shared by the CLI, the TUI's /mcp auth and serve's auth route.
+-- -> spec | nil, why
+function M.oauth_server(name, root)
   local C = require("mcpconfig")
-  local O = require("mcpoauth")
-  local entries = C.collect({ root = root_for(o), settings = C.settings() })
+  local entries = C.collect({ root = root, settings = C.settings() })
   local e
   for _, x in ipairs(entries) do
     if x.name == name and x.state ~= "shadowed" then e = x; break end
   end
-  if not e then return "mcp auth: no configured server named '" .. name .. "'", 1 end
+  if not e then return nil, "no configured server named '" .. C.clean(tostring(name), 64) .. "'" end
   if e.state ~= "ready" or not e.spec then
-    return "mcp auth: '" .. name .. "' is " .. tostring(e.state) .. (e.reason and (": " .. e.reason) or ""), 1
+    return nil, "'" .. name .. "' is " .. tostring(e.state) .. (e.reason and (": " .. e.reason) or "")
   end
-  local spec = e.spec
-  if not (spec.transport == "http" or spec.transport == "sse") then
-    return "mcp auth: '" .. name .. "' is a stdio server; OAuth is for http servers", 1
+  if not (e.spec.transport == "http" or e.spec.transport == "sse") then
+    return nil, "'" .. name .. "' is a stdio server; OAuth is for http servers"
   end
+  return e.spec
+end
+
+-- The login options for a spec: its configured oauth block, overridden by
+-- what was asked for.
+function M.oauth_opts(spec, o)
+  local cfg = type(spec.oauth) == "table" and spec.oauth or {}
+  return { device = o.device, client_id = o.client_id or cfg.client_id, scope = o.scope or cfg.scope,
+    client_metadata_url = cfg.client_metadata_url, callback_port = cfg.callback_port }
+end
+
+-- "signed out" plus what the authorization server was told.
+function M.logout_line(name, had, revoked, failed)
+  local line = name .. ": " .. (had and "signed out" or "was not signed in")
+  if revoked and #revoked > 0 then line = line .. " (revoked the " .. table.concat(revoked, " and ") .. " token)" end
+  if failed and #failed > 0 then line = line .. "; revocation failed: " .. table.concat(failed, "; ") end
+  return line
+end
+
+-- `mcp auth NAME ...`
+local function oauth(o, name)
+  if not name then return M.USAGE, 2 end
+  local O = require("mcpoauth")
+  local spec, why = M.oauth_server(name, root_for(o))
+  if not spec then return "mcp auth: " .. why, 1 end
   if o.status then return name .. ": " .. O.status(spec.url), 0 end
   if o.logout then
-    local had, err = O.logout(spec.url)
-    if had == nil then return "mcp auth: " .. tostring(err), 1 end
-    return name .. ": " .. (had and "signed out" or "was not signed in"), 0
+    local had, revoked, failed = O.logout(spec.url)
+    if had == nil then return "mcp auth: " .. tostring(revoked), 1 end
+    return M.logout_line(name, had, revoked, failed), 0
   end
-  local cfg = type(spec.oauth) == "table" and spec.oauth or {}
-  local rec, err = O.login(name, spec.url, { device = o.device,
-    client_id = o.client_id or cfg.client_id, scope = o.scope or cfg.scope,
-    callback_port = cfg.callback_port })
+  local rec, err = O.login(name, spec.url, M.oauth_opts(spec, o))
   if not rec then return "mcp auth: " .. name .. ": " .. tostring(err), 1 end
   return name .. ": " .. O.status(spec.url), 0
 end

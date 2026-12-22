@@ -15,11 +15,19 @@
 #   /as/token      authorization_code (PKCE checked), refresh_token (rotated:
 #                  the old one dies) and the device grant
 #   /as/device     the device grant: the first poll is authorization_pending
+#   /as/revoke     token revocation (RFC 7009): the token dies, 200 either way
+#   /client.json   a client ID metadata document (CIMD); with /control?cimd=1
+#                  the authorization server advertises CIMD support and takes
+#                  this URL as a client_id without any registration
 #
 # Test controls: GET /stats (counters and every token, code and secret ever
 # issued, so the test can look for them where they must not be), GET
 # /control?expires=N (lifetime of tokens issued from now on), GET
-# /control?revoke=access|refresh (kill every live token of that kind).
+# /control?revoke=access|refresh (kill every live token of that kind),
+# /control?hint_only=1 (protected-resource metadata only at the URL the 401's
+# WWW-Authenticate names, not at the well-known path), /control?dcr=0 (no
+# registration endpoint), /control?token_delay=S (the token endpoint answers
+# after S seconds, so a refresh holds its claim that long).
 import base64
 import hashlib
 import json
@@ -27,6 +35,7 @@ import os
 import secrets
 import sys
 import time
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlparse
 
@@ -42,6 +51,13 @@ STATE = {
     "registrations": 0,
     "unauthorized": 0,
     "token_requests": [],
+    "revocations": [],      # token kinds revoked ("at", "rt")
+    "prm_paths": [],        # where protected-resource metadata was fetched
+    "hint_only": False,
+    "dcr": True,
+    "cimd": False,
+    "token_delay": 0,
+    "authorize_clients": [],
 }
 BASE = ""
 
@@ -88,21 +104,50 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
-        if u.path == "/.well-known/oauth-protected-resource/mcp":
+        if u.path in ("/.well-known/oauth-protected-resource/mcp", "/meta/prm"):
+            if STATE["hint_only"] and u.path != "/meta/prm":
+                return self._send(404, {"error": "not found"})
+            STATE["prm_paths"].append(u.path)
             return self._send(200, {"resource": BASE + "/mcp", "authorization_servers": [BASE + "/as"],
                                     "scopes_supported": ["mcp"]})
+        if u.path == "/client.json":
+            return self._send(200, {"client_id": BASE + "/client.json", "client_name": "boggart",
+                                    "redirect_uris": ["http://127.0.0.1/callback"],
+                                    "grant_types": ["authorization_code", "refresh_token"],
+                                    "response_types": ["code"], "token_endpoint_auth_method": "none"})
         if u.path == "/.well-known/oauth-authorization-server/as":
-            return self._send(200, {
+            meta = {
                 "issuer": BASE + "/as",
                 "authorization_endpoint": BASE + "/as/authorize",
                 "token_endpoint": BASE + "/as/token",
                 "registration_endpoint": BASE + "/as/register",
                 "device_authorization_endpoint": BASE + "/as/device",
                 "code_challenge_methods_supported": ["S256"],
+                "revocation_endpoint": BASE + "/as/revoke",
                 "grant_types_supported": ["authorization_code", "refresh_token",
-                                          "urn:ietf:params:oauth:grant-type:device_code"]})
+                                          "urn:ietf:params:oauth:grant-type:device_code"]}
+            if not STATE["dcr"]:
+                del meta["registration_endpoint"]
+            if STATE["cimd"]:
+                meta["client_id_metadata_document_supported"] = True
+            return self._send(200, meta)
         if u.path == "/as/authorize":
+            STATE["authorize_clients"].append(q.get("client_id"))
             c = STATE["clients"].get(q.get("client_id"))
+            if not c and STATE["cimd"] and (q.get("client_id") or "").startswith(BASE + "/"):
+                # CIMD: the client_id is the document's URL; fetch it, check it
+                # names itself, and match the redirect ignoring a loopback port
+                # (RFC 8252 7.3)
+                with urllib.request.urlopen(q["client_id"], timeout=5) as r:
+                    doc = json.loads(r.read())
+                if doc.get("client_id") != q["client_id"]:
+                    return self._send(400, {"error": "invalid_client"})
+                ru = urlparse(q.get("redirect_uri") or "")
+                portless = "%s://%s%s" % (ru.scheme, ru.hostname, ru.path)
+                if portless not in doc.get("redirect_uris", []):
+                    return self._send(400, {"error": "invalid_request", "error_description": "redirect_uri"})
+                c = {"redirect_uris": [q["redirect_uri"]]}
+                STATE["clients"][q["client_id"]] = c
             if not c or q.get("redirect_uri") not in c.get("redirect_uris", []):
                 return self._send(400, {"error": "invalid_client"})
             if q.get("code_challenge_method") != "S256" or not q.get("code_challenge"):
@@ -116,7 +161,8 @@ class H(BaseHTTPRequestHandler):
             return self._send(302, None, {"Location": loc})
         if u.path == "/stats":
             return self._send(200, {k: STATE[k] for k in ("issued", "refreshes", "registrations",
-                                                           "unauthorized", "token_requests")})
+                                                           "unauthorized", "token_requests", "revocations",
+                                                           "prm_paths", "authorize_clients")})
         if u.path == "/control":
             if "expires" in q:
                 STATE["expires"] = int(q["expires"])
@@ -124,6 +170,11 @@ class H(BaseHTTPRequestHandler):
                 STATE["access"].clear()
             if q.get("revoke") == "refresh":
                 STATE["refresh"].clear()
+            for k in ("hint_only", "dcr", "cimd"):
+                if k in q:
+                    STATE[k] = q[k] == "1"
+            if "token_delay" in q:
+                STATE["token_delay"] = float(q["token_delay"])
             return self._send(200, {})
         if u.path == "/quit":
             self._send(200, {})
@@ -134,7 +185,15 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         u = urlparse(self.path)
         raw = self._body()
-        if u.path == "/as/register":
+        if u.path == "/as/revoke":
+            f = {k: v[0] for k, v in parse_qs(raw).items()}
+            tok = f.get("token", "")
+            if STATE["access"].pop(tok, None) is not None:
+                STATE["revocations"].append("at")
+            elif STATE["refresh"].pop(tok, None) is not None:
+                STATE["revocations"].append("rt")
+            return self._send(200, None)
+        if u.path == "/as/register" and STATE["dcr"]:
             reg = json.loads(raw or "{}")
             cid = "client-" + secrets.token_hex(4)
             reg["client_id"] = cid
@@ -154,6 +213,8 @@ class H(BaseHTTPRequestHandler):
             f = {k: v[0] for k, v in parse_qs(raw).items()}
             g = f.get("grant_type")
             STATE["token_requests"].append(g)
+            if STATE["token_delay"]:
+                time.sleep(STATE["token_delay"])
             if f.get("resource") != BASE + "/mcp":
                 return self._send(400, {"error": "invalid_target"})
             if g == "authorization_code":
@@ -186,9 +247,9 @@ class H(BaseHTTPRequestHandler):
             tok = auth[7:] if auth.startswith("Bearer ") else None
             if not tok or STATE["access"].get(tok, 0) < time.time():
                 STATE["unauthorized"] += 1
+                prm = "/meta/prm" if STATE["hint_only"] else "/.well-known/oauth-protected-resource/mcp"
                 return self._send(401, {"error": "invalid_token"}, {
-                    "WWW-Authenticate": 'Bearer resource_metadata="%s/.well-known/oauth-protected-resource/mcp"'
-                                        % BASE})
+                    "WWW-Authenticate": 'Bearer resource_metadata="%s%s", scope="mcp"' % (BASE, prm)})
             msg = json.loads(raw or "{}")
             m, mid = msg.get("method"), msg.get("id")
             if mid is None:

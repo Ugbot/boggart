@@ -229,6 +229,50 @@ function M.oauth_for(spec)
   return O
 end
 
+-- An in-app sign-in (the TUI's /mcp auth, serve's POST /mcp/servers/NAME/auth).
+-- Returns as soon as there is a URL to open or a code to enter; the sign-in
+-- finishes from the event loop, then the server is reconnected in a
+-- background actor (mcp.connect would run the loop itself if called from a
+-- loop callback, and the loop is not re-entrant) and "mcp:auth" says how it
+-- went. One sign-in per server at a time: a new one replaces the old.
+-- opts: root, device, client_id, scope, on_done(names | nil, why)
+-- -> handle (see mcpoauth.start_login) | nil, why
+M.auth_pending = {}
+function M.start_auth(name, opts)
+  opts = opts or {}
+  local cli = require("mcpcli")
+  local spec, why = cli.oauth_server(name, opts.root)
+  if not spec then return nil, why end
+  local O = require("mcpoauth")
+  if M.auth_pending[name] then pcall(M.auth_pending[name].cancel) end
+  local function report(names, err)
+    emit("mcp:auth", { server = name, ok = names ~= nil, tools = names and #names or nil,
+      reason = err and tostring(err) or nil })
+    bog.log(names and string.format("mcp: signed in to '%s'; connected (%d tools)", name, #names)
+      or string.format("mcp: sign-in to '%s' did not connect: %s", name, tostring(err)))
+    if opts.on_done then pcall(opts.on_done, names, err) end
+  end
+  local h, err
+  h, err = O.start_login(name, spec.url, cli.oauth_opts(spec, opts), function(rec, e)
+    if M.auth_pending[name] == h then M.auth_pending[name] = nil end
+    if not rec then return report(nil, e) end
+    local function connect()
+      local ok, names, cerr = pcall(M.reconnect, name, { root = opts.root })
+      if not ok then names, cerr = nil, names end
+      report(names, cerr)
+    end
+    local sched = bog.sched
+    if sched and sched.add then
+      sched.add("mcp:auth:" .. name, coroutine.create(connect), { background = true })
+    else
+      connect()
+    end
+  end)
+  if not h then return nil, err end
+  if not h.done then M.auth_pending[name] = h end
+  return h
+end
+
 function M.with_oauth_header(headers, line)
   local out = {}
   for _, h in ipairs(type(headers) == "table" and headers or {}) do out[#out + 1] = h end

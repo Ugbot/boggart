@@ -3,13 +3,19 @@
 -- An HTTP MCP server that answers 401 wants a bearer token from its
 -- authorization server. This module gets one, keeps it, and keeps it fresh:
 --
---   discover   RFC 9728 protected-resource metadata (path-inserted, then the
---              root), then RFC 8414 / OpenID authorization-server metadata.
---              A server with neither gets the 2025-03-26 MCP defaults
---              (/authorize, /token, /register on the server's origin).
+--   discover   RFC 9728 protected-resource metadata: first where the
+--              server's 401 WWW-Authenticate says (resource_metadata=), then
+--              the well-known path (path-inserted, then the root); then
+--              RFC 8414 / OpenID authorization-server metadata. A server with
+--              neither gets the 2025-03-26 MCP defaults (/authorize, /token,
+--              /register on the server's origin).
 --   client     a configured client id ({"oauth": {"clientId": ...}} in the
---              server's entry, or --client-id), else RFC 7591 dynamic
---              registration as a public client
+--              server's entry, or --client-id); else a client ID metadata
+--              document (CIMD: the https URL of a JSON document describing
+--              this client, from "clientMetadataUrl" or
+--              BOGGART_OAUTH_CLIENT_METADATA_URL) when the authorization
+--              server says it accepts one; else RFC 7591 dynamic registration
+--              as a public client
 --   sign-in    authorization code + PKCE (S256) through a loopback redirect
 --              (RFC 8252: 127.0.0.1, an ephemeral port unless callbackPort is
 --              set), or the device grant (RFC 8628) where no browser can reach
@@ -22,7 +28,15 @@
 --              of them holding a token the server has already retired. A
 --              process that finds the claim held waits for the holder and uses
 --              what it stored; a claim older than CLAIM_STALE_S belongs to a
---              process that died and is taken over.
+--              process that died and is taken over. Under the scheduler the
+--              token request and the wait for a claim yield instead of
+--              blocking, so a refresh does not stall the other actors.
+--   sign out   RFC 7009 revocation of the refresh and access tokens at the
+--              authorization server, then forget them here.
+--   in-app     start_login() begins a sign-in and returns at once; the
+--              loopback redirect or the device poll finishes it from the
+--              event loop. The TUI's /mcp auth and serve's POST
+--              /mcp/servers/NAME/auth use it; the CLI waits on it.
 --
 -- Where things live. The access token, the refresh token and any client
 -- secret are sealed secrets in the credential store (src/lauth.c), named
@@ -52,6 +66,10 @@ M.CLIENT_NAME = "boggart"
 M.PROTOCOL_VERSION = "2025-06-18"
 
 local function uv() return require("uv") end
+local function bog_log(m)
+  local b = rawget(_G, "bog")
+  if b and b.log then pcall(b.log, m) end
+end
 local function now() return os.time() end
 
 -- ---- small helpers ---------------------------------------------------------------
@@ -191,6 +209,33 @@ local function put_record(url, rec)
 end
 
 -- ---- HTTP -------------------------------------------------------------------------
+-- One request to the authorization server. Inside a scheduler actor it runs on
+-- the event loop and yields until done, so a refresh in the middle of a turn
+-- (mcphost connects under the scheduler) does not stop every other actor for
+-- up to TIMEOUT seconds; anywhere else (the CLI, a loop callback) it is the
+-- plain blocking request. seal and secret_body work the same on both paths
+-- (src/lhttp.c). -> status, body | nil, why
+function M.request(spec)
+  if coroutine.isyieldable() and http.begin then
+    local okb, req = pcall(http.begin, spec)
+    if not okb then return nil, tostring(req) end
+    local parts = {}
+    while true do
+      local st, code = req:status()
+      if st ~= "running" then
+        parts[#parts + 1] = req:take()
+        req:close()
+        if st == "error" then return nil, tostring(code) end
+        return code, table.concat(parts)
+      end
+      coroutine.yield("io", req)
+    end
+  end
+  local ok, status, body = pcall(http.request, spec)
+  if not ok then return nil, tostring(status) end
+  return status, body
+end
+
 local function get_json(url)
   if not (http and http.request) then return nil end
   local ok, status, body = pcall(http.request, { url = url, method = "GET", timeout = M.TIMEOUT,
@@ -212,13 +257,54 @@ local function oauth_error(status, body)
 end
 
 -- ---- discovery --------------------------------------------------------------------
+-- The parameters of a WWW-Authenticate challenge (RFC 6750 / RFC 9728 5.1):
+-- auth-params of the Bearer scheme, quoted or not. -> table (lower-case keys)
+function M.parse_challenge(h)
+  local t = {}
+  if type(h) ~= "string" then return t end
+  local rest = h:match("^%s*[Bb][Ee][Aa][Rr][Ee][Rr]%s+(.*)$")
+  if not rest then return t end
+  local i = 1
+  while i <= #rest do
+    local k, v, e = rest:match('^[%s,]*([%w_%-]+)%s*=%s*"([^"]*)"()', i)
+    if not k then k, v, e = rest:match("^[%s,]*([%w_%-]+)%s*=%s*([^%s,]*)()", i) end
+    if not k then break end
+    t[k:lower()] = v
+    i = e
+  end
+  return t
+end
+
+-- What the server itself says when asked without a token: its 401's
+-- WWW-Authenticate. Asked with an initialize, as any client would open.
+-- -> challenge table (maybe empty)
+function M.challenge_of(url)
+  if not (http and http.request) then return {} end
+  local ok, status, _, hdr = pcall(http.request, { url = url, method = "POST", timeout = M.TIMEOUT,
+    want_header = "WWW-Authenticate",
+    headers = { "Content-Type: application/json", "Accept: application/json, text/event-stream",
+      "MCP-Protocol-Version: " .. M.PROTOCOL_VERSION },
+    body = json.encode({ jsonrpc = "2.0", id = 0, method = "initialize", params = {
+      protocolVersion = M.PROTOCOL_VERSION, capabilities = {},
+      clientInfo = { name = M.CLIENT_NAME, version = "1" } } }) })
+  if not ok or (status ~= 401 and status ~= 403) then return {} end
+  return M.parse_challenge(hdr)
+end
+
 -- discover(url) -> meta | nil, why. meta = { resource, issuer,
 -- authorization_endpoint, token_endpoint, device_authorization_endpoint,
--- registration_endpoint, scopes_supported }
+-- registration_endpoint, revocation_endpoint, scopes_supported, cimd }
 function M.discover(url)
   local origin, path = split(url)
   if not origin then return nil, "not an http(s) url" end
-  local prm = (path ~= "" and get_json(origin .. "/.well-known/oauth-protected-resource" .. path))
+  -- The 401's resource_metadata wins (MCP 2025-06-18): a server whose
+  -- metadata is not at the well-known path is found only through it.
+  local hint = M.challenge_of(url)
+  local prm
+  if type(hint.resource_metadata) == "string" and hint.resource_metadata:match("^https?://") then
+    prm = get_json(hint.resource_metadata)
+  end
+  prm = prm or (path ~= "" and get_json(origin .. "/.well-known/oauth-protected-resource" .. path))
     or get_json(origin .. "/.well-known/oauth-protected-resource")
   local issuer = origin
   local resource = M.canonical(url)
@@ -229,6 +315,11 @@ function M.discover(url)
     end
     if type(prm.resource) == "string" and prm.resource ~= "" then resource = prm.resource end
     if type(prm.scopes_supported) == "table" then scopes = prm.scopes_supported end
+  end
+  -- the scope the challenge asks for is the one this server wants now
+  if type(hint.scope) == "string" and hint.scope ~= "" then
+    scopes = {}
+    for sc in hint.scope:gmatch("%S+") do scopes[#scopes + 1] = sc end
   end
   local io_, ip = split(issuer)
   if not io_ then return nil, "the authorization server is not an http(s) url" end
@@ -253,6 +344,8 @@ function M.discover(url)
     meta.token_endpoint = as.token_endpoint
     meta.device_authorization_endpoint = as.device_authorization_endpoint
     meta.registration_endpoint = as.registration_endpoint
+    meta.revocation_endpoint = as.revocation_endpoint
+    meta.cimd = as.client_id_metadata_document_supported == true
     meta.scopes_supported = scopes or as.scopes_supported
     -- PKCE S256 is mandatory for MCP; a server that lists methods without it
     -- is one this client cannot sign in to safely
@@ -273,7 +366,8 @@ function M.discover(url)
   if not endpoint_ok(meta.token_endpoint) then
     return nil, "the token endpoint is missing or not https"
   end
-  for _, f in ipairs({ "authorization_endpoint", "device_authorization_endpoint", "registration_endpoint" }) do
+  for _, f in ipairs({ "authorization_endpoint", "device_authorization_endpoint", "registration_endpoint",
+      "revocation_endpoint" }) do
     if meta[f] ~= nil and not endpoint_ok(meta[f]) then meta[f] = nil end
   end
   return meta
@@ -312,6 +406,42 @@ function M.register(meta, names, redirect_uri, device)
     auth_method = secret and (t.token_endpoint_auth_method or "client_secret_post") or "none" }
 end
 
+-- ---- client ID metadata documents (CIMD) ---------------------------------------------
+-- The document to host at a client metadata URL: the client_id is the URL
+-- itself, and the redirect is loopback with no port (RFC 8252 7.3: the
+-- authorization server matches a loopback redirect whatever port it uses).
+function M.client_metadata_document(url)
+  return { client_id = url, client_name = M.CLIENT_NAME,
+    redirect_uris = { "http://127.0.0.1/callback", "http://localhost/callback" },
+    grant_types = { "authorization_code", "refresh_token" }, response_types = { "code" },
+    token_endpoint_auth_method = "none" }
+end
+
+-- The configured client metadata URL, if it is one a server could fetch.
+local function cimd_url(opts)
+  local u = opts.client_metadata_url
+  if not u or u == "" then u = os.getenv("BOGGART_OAUTH_CLIENT_METADATA_URL") end
+  if type(u) ~= "string" or u == "" then return nil end
+  -- a CIMD client_id must be an https URL with a path; loopback http is
+  -- allowed only so the flow can be tested against a local server
+  if not endpoint_ok(u) or not u:match("^https?://[^/]+/.") then return nil end
+  return u
+end
+
+-- client_for(meta, names, opts, redirect, device) -> client | nil, why.
+-- Order (MCP 2025-11-25): a configured id, then CIMD where the server takes
+-- it, then dynamic registration. The device grant needs no redirect, so a
+-- CIMD document (which names one) is not used there.
+local function client_for(meta, names, opts, redirect, device)
+  if opts.client_id then return { client_id = opts.client_id, auth_method = "none" } end
+  local cu = not device and meta.cimd and cimd_url(opts)
+  if cu then return { client_id = cu, auth_method = "none", cimd = true } end
+  local c, rerr = M.register(meta, names, redirect, device)
+  if not c then return nil, rerr end
+  c.registered = true
+  return c
+end
+
 -- ---- the token endpoint ------------------------------------------------------------------
 -- token_request(rec, names, fields, refresh) -> answer | nil, why, code.
 -- fields are { {k, v}, ... } sent as written; the refresh token and client
@@ -322,11 +452,10 @@ local function token_request(rec, names, fields, use_refresh)
   if rec.client_secret and rec.auth_method == "client_secret_post" then
     body = body .. "&client_secret=${" .. names.cs .. "}"
   end
-  local ok, status, resp = pcall(http.request, { url = rec.token_endpoint, method = "POST",
+  local status, resp = M.request({ url = rec.token_endpoint, method = "POST",
     timeout = M.TIMEOUT, body = body, secret_body = true,
     headers = { "Content-Type: application/x-www-form-urlencoded", "Accept: application/json" },
     seal = { access_token = names.at, refresh_token = names.rt } })
-  if not ok then return nil, "the token request failed" end
   if status == nil then return nil, "cannot reach the token endpoint: " .. tostring(resp) end
   if status < 200 or status >= 300 then
     local why, code = oauth_error(status, resp)
@@ -369,13 +498,14 @@ end
 local PAGE_OK = "<!doctype html><title>boggart</title><p>Signed in. You can close this tab and return to the terminal.</p>"
 local PAGE_FAIL = "<!doctype html><title>boggart</title><p>Sign-in failed. Return to the terminal for details.</p>"
 
--- listen(port) -> server, port, wait(timeout) -> query table | nil, why
-local function listen(port, state)
+-- listen(port, state, on_result) -> server, port | nil, why. on_result(query)
+-- runs once, from the event loop, for the redirect that carries our state.
+local function listen(port, state, on_result)
   local U = uv()
   local server = U.new_tcp()
   local okb, be = server:bind("127.0.0.1", port or 0)
   if not okb then server:close(); return nil, "cannot listen on 127.0.0.1:" .. tostring(port or 0) .. ": " .. tostring(be) end
-  local result
+  local fired = false
   server:listen(16, function(err)
     if err then return end
     local c = U.new_tcp()
@@ -390,37 +520,27 @@ local function listen(port, state)
       local target = buf:match("^GET (%S+) HTTP/")
       local q = target and target:match("^/callback%?(.*)$")
       local code, page = "404 Not Found", "not found"
+      local result
       if q then
         local t = parse_query(q)
         -- a request without our state is not the redirect we are waiting
         -- for (a stale tab, a probe): answer it and keep waiting
-        if t.state == state then
+        if t.state == state and not fired then
           result = t
           if t.error then code, page = "400 Bad Request", PAGE_FAIL else code, page = "200 OK", PAGE_OK end
         else
           code, page = "400 Bad Request", PAGE_FAIL
         end
       end
+      -- the page is queued before the code exchange, so the browser has its
+      -- answer as soon as the loop turns
       c:write("HTTP/1.1 " .. code .. "\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: "
         .. #page .. "\r\nConnection: close\r\n\r\n" .. page, function() c:close() end)
+      if result then fired = true; on_result(result) end
     end)
   end)
   local addr = server:getsockname()
-  local function wait(timeout_s)
-    local timer = U.new_timer()
-    timer:start(100, 100, function() end)   -- so run("once") returns to check the clock
-    local deadline = U.hrtime() + timeout_s * 1e9
-    while not result and U.hrtime() < deadline do U.run("once") end
-    -- one more turn so the browser gets its page before the socket closes
-    local flush = U.hrtime() + 2e8
-    while U.hrtime() < flush do U.run("once") end
-    timer:stop(); timer:close()
-    server:close()
-    U.run("nowait")
-    if not result then return nil, "no answer from the browser within " .. timeout_s .. " s" end
-    return result
-  end
-  return server, addr and addr.port, wait
+  return server, addr and addr.port
 end
 
 local function say(opts, s)
@@ -431,8 +551,10 @@ local function base_record(name, url, meta, client)
   return { server = name, url = M.canonical(url), resource = meta.resource, issuer = meta.issuer,
     authorization_endpoint = meta.authorization_endpoint, token_endpoint = meta.token_endpoint,
     device_authorization_endpoint = meta.device_authorization_endpoint,
+    revocation_endpoint = meta.revocation_endpoint,
     client_id = client.client_id, client_secret = client.secret or nil,
-    auth_method = client.auth_method or "none", registered = client.registered or nil }
+    auth_method = client.auth_method or "none", registered = client.registered or nil,
+    cimd = client.cimd or nil }
 end
 
 local function scope_for(opts, meta)
@@ -443,9 +565,16 @@ local function scope_for(opts, meta)
   return nil
 end
 
--- login(name, url, opts) -> record | nil, why.
--- opts: device, client_id, scope, callback_port, timeout_s, say(fn), open(fn)
-function M.login(name, url, opts)
+-- start_login(name, url, opts, on_done) -> handle | nil, why.
+-- Begins a sign-in and returns without waiting for it: the loopback redirect
+-- or the device poll finishes it from the event loop, then on_done(record |
+-- nil, why) runs. So the TUI and serve keep running while the user is in the
+-- browser. Discovery and registration happen before it returns (a few short
+-- requests, each bounded by TIMEOUT).
+-- handle = { authorize_url | user_code + verification_uri, done, record,
+--            error, cancel() }
+-- opts: device, client_id, client_metadata_url, scope, callback_port, timeout_s
+function M.start_login(name, url, opts, on_done)
   opts = opts or {}
   if not (http and http.request) then return nil, "http is unavailable" end
   local names = M.secret_names(url)
@@ -454,91 +583,146 @@ function M.login(name, url, opts)
   if not meta then return nil, why end
   local scope = scope_for(opts, meta)
   local timeout = opts.timeout_s or M.LOGIN_TIMEOUT_S
+  local U = uv()
+  local h = { server = name, done = false }
+  local handles = {}
+  local function finish(rec, err)
+    if h.done then return end
+    h.done, h.record, h.error = true, rec, err
+    for _, x in ipairs(handles) do
+      pcall(function() if x.stop then x:stop() end; if not x:is_closing() then x:close() end end)
+    end
+    if on_done then
+      local ok, e = pcall(on_done, rec, err)
+      if not ok then bog_log("mcp auth: " .. tostring(e)) end
+    end
+  end
+  h.cancel = function() finish(nil, "cancelled") end
+  local function store(rec, answer)
+    settle(rec, answer)
+    local okp, perr = put_record(url, rec)
+    if not okp then return finish(nil, "signed in, but cannot write " .. M.meta_path() .. ": " .. tostring(perr)) end
+    finish(rec)
+  end
+  local deadline = U.new_timer()
+  handles[#handles + 1] = deadline
 
   if opts.device then
     if not meta.device_authorization_endpoint then
+      deadline:close()
       return nil, "the authorization server offers no device sign-in; try without --device"
     end
-    local client = opts.client_id and { client_id = opts.client_id, auth_method = "none" }
-    if not client then
-      local c, rerr = M.register(meta, names, nil, true)
-      if not c then return nil, rerr end
-      client = c; client.registered = true
-    end
+    local client, cerr = client_for(meta, names, opts, nil, true)
+    if not client then deadline:close(); return nil, cerr end
     local rec = base_record(name, url, meta, client)
     local ok, status, resp = pcall(http.request, { url = meta.device_authorization_endpoint, method = "POST",
       timeout = M.TIMEOUT, headers = { "Content-Type: application/x-www-form-urlencoded", "Accept: application/json" },
       body = form({ { "client_id", client.client_id }, { "scope", scope }, { "resource", meta.resource } }) })
     if not ok or status ~= 200 then
+      deadline:close()
       return nil, "device sign-in refused: " .. (ok and oauth_error(status, resp) or "the request failed")
     end
     local okj, d = pcall(json.decode, resp or "")
     if not (okj and type(d) == "table" and type(d.device_code) == "string" and type(d.user_code) == "string") then
+      deadline:close()
       return nil, "the device endpoint answered no device_code"
     end
-    local uri = d.verification_uri_complete or d.verification_uri or d.verification_url
-    say(opts, string.format("To sign in to %s, open %s and enter the code %s", name, tostring(uri), d.user_code))
+    h.user_code = d.user_code
+    h.verification_uri = tostring(d.verification_uri_complete or d.verification_uri or d.verification_url)
     local interval = math.max(1, tonumber(d.interval) or 5)
-    local deadline = now() + math.min(timeout, tonumber(d.expires_in) or timeout)
+    local life = math.min(timeout, tonumber(d.expires_in) or timeout)
     local device_code = d.device_code
     d = nil
-    while true do
-      if now() > deadline then return nil, "the device code expired before sign-in finished" end
-      uv().sleep(interval * 1000)
-      local answer, terr, code = token_request(rec, names, {
+    deadline:start(math.floor(life * 1000), 0, function()
+      finish(nil, "the device code expired before sign-in finished")
+    end)
+    local poll = U.new_timer()
+    handles[#handles + 1] = poll
+    local function tick()
+      if h.done then return end
+      local okr, answer, terr, code = pcall(token_request, rec, names, {
         { "grant_type", "urn:ietf:params:oauth:grant-type:device_code" },
         { "device_code", device_code }, { "client_id", client.client_id }, { "resource", meta.resource } })
-      if answer then
-        device_code = nil
-        settle(rec, answer)
-        local okp, perr = put_record(url, rec)
-        if not okp then return nil, "signed in, but cannot write " .. M.meta_path() .. ": " .. tostring(perr) end
-        return rec
-      end
-      if code == "slow_down" then interval = interval + 5
+      if not okr then return finish(nil, "device sign-in failed: " .. tostring(answer)) end
+      if answer then device_code = nil; return store(rec, answer) end
+      if code == "slow_down" then
+        interval = interval + 5
+        poll:stop(); poll:start(interval * 1000, interval * 1000, tick)
       elseif code ~= "authorization_pending" then
-        return nil, "device sign-in failed: " .. tostring(terr)
+        finish(nil, "device sign-in failed: " .. tostring(terr))
       end
     end
+    poll:start(interval * 1000, interval * 1000, tick)
+    return h
   end
 
-  if not meta.authorization_endpoint then return nil, "the authorization server has no authorization endpoint" end
-  if meta.no_s256 then return nil, "the authorization server does not support PKCE S256" end
+  if not meta.authorization_endpoint then deadline:close(); return nil, "the authorization server has no authorization endpoint" end
+  if meta.no_s256 then deadline:close(); return nil, "the authorization server does not support PKCE S256" end
   local state = random_b64url(16)
-  local server, port, wait = listen(opts.callback_port, state)
-  if not server then return nil, port end
-  local redirect = "http://127.0.0.1:" .. tostring(port) .. "/callback"
-  local client = opts.client_id and { client_id = opts.client_id, auth_method = "none" }
-  if not client then
-    local c, rerr = M.register(meta, names, redirect, false)
-    if not c then server:close(); uv().run("nowait"); return nil, rerr end
-    client = c; client.registered = true
-  end
-  local rec = base_record(name, url, meta, client)
   local verifier, challenge = M.pkce()
+  local rec, client, redirect
+  local server, port = listen(opts.callback_port, state, function(q)
+    -- no more redirects: this one is ours
+    pcall(function() if not h.listener:is_closing() then h.listener:close() end end)
+    if q.error then
+      return finish(nil, "the authorization server refused: " .. tostring(q.error)
+        .. (q.error_description and (": " .. q.error_description:sub(1, 200)) or ""))
+    end
+    if type(q.code) ~= "string" or q.code == "" then return finish(nil, "the redirect carried no code") end
+    local okr, answer, terr = pcall(token_request, rec, names, {
+      { "grant_type", "authorization_code" }, { "code", q.code }, { "redirect_uri", redirect },
+      { "client_id", client.client_id }, { "code_verifier", verifier }, { "resource", meta.resource } })
+    q, verifier = nil, nil
+    if not okr then return finish(nil, "the code exchange failed: " .. tostring(answer)) end
+    if not answer then return finish(nil, "the code exchange failed: " .. tostring(terr)) end
+    store(rec, answer)
+  end)
+  if not server then deadline:close(); return nil, port end
+  h.listener = server
+  handles[#handles + 1] = server
+  redirect = "http://127.0.0.1:" .. tostring(port) .. "/callback"
+  local cerr
+  client, cerr = client_for(meta, names, opts, redirect, false)
+  if not client then
+    server:close(); deadline:close()
+    return nil, cerr
+  end
+  rec = base_record(name, url, meta, client)
   local sep = meta.authorization_endpoint:find("?", 1, true) and "&" or "?"
-  local authorize = meta.authorization_endpoint .. sep .. form({
+  h.authorize_url = meta.authorization_endpoint .. sep .. form({
     { "response_type", "code" }, { "client_id", client.client_id }, { "redirect_uri", redirect },
     { "code_challenge", challenge }, { "code_challenge_method", "S256" }, { "state", state },
     { "scope", scope }, { "resource", meta.resource } })
-  say(opts, "To sign in to " .. name .. ", open this URL in a browser (trying to open it for you):\n  " .. authorize)
-  ;(opts.open or M.open_browser)(authorize)
-  local q, werr = wait(timeout)
-  if not q then return nil, werr end
-  if q.error then
-    return nil, "the authorization server refused: " .. tostring(q.error)
-      .. (q.error_description and (": " .. q.error_description:sub(1, 200)) or "")
+  deadline:start(math.floor(timeout * 1000), 0, function()
+    finish(nil, "no answer from the browser within " .. timeout .. " s")
+  end)
+  return h
+end
+
+-- login(name, url, opts) -> record | nil, why. The CLI's sign-in: start it,
+-- say where to go, and run the loop until it ends.
+-- opts: as start_login, plus say(fn), open(fn)
+function M.login(name, url, opts)
+  opts = opts or {}
+  local h, why = M.start_login(name, url, opts, nil)
+  if not h then return nil, why end
+  if h.user_code then
+    say(opts, string.format("To sign in to %s, open %s and enter the code %s", name, h.verification_uri, h.user_code))
+  else
+    say(opts, "To sign in to " .. name .. ", open this URL in a browser (trying to open it for you):\n  " .. h.authorize_url)
+    ;(opts.open or M.open_browser)(h.authorize_url)
   end
-  if type(q.code) ~= "string" or q.code == "" then return nil, "the redirect carried no code" end
-  local answer, terr = token_request(rec, names, {
-    { "grant_type", "authorization_code" }, { "code", q.code }, { "redirect_uri", redirect },
-    { "client_id", client.client_id }, { "code_verifier", verifier }, { "resource", meta.resource } })
-  q, verifier = nil, nil
-  if not answer then return nil, "the code exchange failed: " .. tostring(terr) end
-  settle(rec, answer)
-  local okp, perr = put_record(url, rec)
-  if not okp then return nil, "signed in, but cannot write " .. M.meta_path() .. ": " .. tostring(perr) end
-  return rec
+  local U = uv()
+  local tick = U.new_timer()
+  tick:start(100, 100, function() end)   -- so run("once") returns to check
+  while not h.done do U.run("once") end
+  -- one more turn so the browser gets its page before the process ends
+  local flush = U.hrtime() + 2e8
+  while U.hrtime() < flush do U.run("once") end
+  tick:stop(); tick:close()
+  U.run("nowait")
+  if not h.record then return nil, h.error end
+  return h.record
 end
 
 -- ---- refresh, under a claim -------------------------------------------------------------
@@ -578,7 +762,10 @@ function M.refresh(url, force)
     -- another process is refreshing: its answer is ours too
     local U = uv()
     local deadline = now() + M.CLAIM_WAIT_S
-    while now() < deadline and U.fs_stat(lock) do U.sleep(100) end
+    while now() < deadline and U.fs_stat(lock) do
+      -- under the scheduler, wait without stopping the other actors
+      if coroutine.isyieldable() then coroutine.yield("io") else U.sleep(100) end
+    end
     local r2 = M.record(url)
     if r2 and r2.obtained_at ~= seen and fresh(r2) then return r2 end
     if not claim(lock) then return nil, "another process holds the refresh claim" end
@@ -680,17 +867,54 @@ function M.summary()
   return n .. (n == 1 and " server" or " servers") .. " signed in"
 end
 
--- logout(url): forget the tokens, the client secret and the record.
+-- revoke(url) -> list of the kinds revoked ("refresh", "access"), list of
+-- why not. RFC 7009: the refresh token first, since revoking it also ends
+-- the access tokens it minted at most servers; then the access token, for
+-- the servers where it does not. Best effort: sign-out goes on either way.
+function M.revoke(url)
+  local names = M.secret_names(url)
+  local rec = M.record(url)
+  local done, failed = {}, {}
+  if not (names and rec) then return done, failed end
+  local endpoint = rec.revocation_endpoint
+  if not endpoint and (has_secret(names.rt) or has_secret(names.at)) then
+    -- a record made before revocation was looked for
+    local meta = M.discover(url)
+    endpoint = meta and meta.revocation_endpoint
+  end
+  if not endpoint or not endpoint_ok(endpoint) then return done, failed end
+  for _, t in ipairs({ { "refresh", names.rt, "refresh_token" }, { "access", names.at, "access_token" } }) do
+    if has_secret(t[2]) then
+      local body = form({ { "token_type_hint", t[3] }, { "client_id", rec.client_id } })
+        .. "&token=${" .. t[2] .. "}"
+      if rec.client_secret and rec.auth_method == "client_secret_post" then
+        body = body .. "&client_secret=${" .. names.cs .. "}"
+      end
+      local status, resp = M.request({ url = endpoint, method = "POST", timeout = M.TIMEOUT,
+        body = body, secret_body = true,
+        headers = { "Content-Type: application/x-www-form-urlencoded", "Accept: application/json" } })
+      -- 200 whether or not the token was live (RFC 7009 2.2)
+      if status == 200 then done[#done + 1] = t[1]
+      else failed[#failed + 1] = t[1] .. ": " .. (status and (oauth_error(status, resp)) or tostring(resp)) end
+    end
+  end
+  return done, failed
+end
+
+-- logout(url) -> had, revoked, failed: revoke the tokens at the server, then
+-- forget them, the client secret and the record here.
 function M.logout(url)
   local names = M.secret_names(url)
   if not names then return nil, "not an http(s) url" end
+  local okr, revoked, failed = pcall(M.revoke, url)
+  if not okr then revoked, failed = {}, { tostring(revoked) } end
   clear_secret(names.at); clear_secret(names.rt); clear_secret(names.cs)
   local all = M.read_all()
   local had = all[M.key(url)] ~= nil
   all[M.key(url)] = nil
   local ok, e = write_all(all)
   if not ok then return nil, e end
-  return had
+  return had, revoked, failed
 end
 
 return M
