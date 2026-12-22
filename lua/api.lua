@@ -3123,19 +3123,51 @@ function M.on_main_thread()
   return not (type(w) == "table" and w.stopped ~= nil)
 end
 
--- The guard: with agent_free_main on, an agent turn that starts on the main
--- thread is refused rather than run, so a path that still runs turns there
+-- Main-thread turns cross to an actor. A turn run_on is asked for on the main
+-- thread, from a scheduler actor (the REPL's, the cTUI's, the studio's,
+-- turnevents', a loop worker's, the serve loop's), runs its model loop on a
+-- worker actor through workers.session_turn: tool calls, asks and the front
+-- end's hooks come back here and run in the caller's coroutine, so the turn
+-- reads the same to its caller while main only does IO and UI. One that
+-- cannot cross (an in-process transport, a model handoff's request view,
+-- learned routing, a caller outside the scheduler) runs here as before.
+-- BOGGART_ACTOR_TURNS=0 (or actor_turns = false) keeps every turn on main;
+-- opts.on_main keeps one there.
+M.actor_turns = os.getenv("BOGGART_ACTOR_TURNS") ~= "0"
+-- Lua source run on each crossing turn's actor before its turn (a test's
+-- scripted model); nil in normal use.
+M.actor_setup = nil
+
+-- transport_patched() -> true when this thread's http.begin is no longer the
+-- one boot installed (a test's offline stub): a turn on an actor would make
+-- its requests with the actor's own http, past the stub.
+local HTTP_BEGIN = type(rawget(_G, "http")) == "table" and http.begin or nil
+function M.transport_patched()
+  local h = rawget(_G, "http")
+  return HTTP_BEGIN ~= nil and not (type(h) == "table" and h.begin == HTTP_BEGIN)
+end
+
+-- The guard: with agent_free_main on, an agent turn that would still run on
+-- the main thread is refused rather than run, so a path that keeps turns there
 -- fails loudly instead of quietly costing the UI loop its latency. Off by
--- default while the REPL, TUI and studio still run their turns on main (serve
--- jobs already run on actors: serveloop.run_turn, workers.session_turn);
--- BOGGART_AGENT_FREE_MAIN=1 turns it on for a process. main_turns
--- counts turns that did start on main, guard or not.
+-- default while some turns cannot cross (see actor_turns: tests and a few
+-- callers drive turns with an in-process transport, and a model handoff's
+-- view is read per request); BOGGART_AGENT_FREE_MAIN=1 turns it on for a
+-- process. main_turns counts turns that did run on main, guard or not.
 M.agent_free_main = os.getenv("BOGGART_AGENT_FREE_MAIN") == "1"
 M.main_turns = 0
 
 function M.run_on(sess, user_text, on_text, opts)
   opts = opts or {}
   if M.on_main_thread() then
+    if M.actor_turns and not opts.on_main then
+      local okw, W = pcall(require, "workers")
+      if okw and W.session_turn then
+        local crossed, msg, stop = W.session_turn(sess, user_text, on_text, opts,
+          M.actor_setup and { setup = M.actor_setup } or nil)
+        if crossed then return msg, stop end
+      end
+    end
     M.main_turns = M.main_turns + 1
     if M.agent_free_main then
       error("agent turn refused on the main thread (agent_free_main is on): run it on an actor"

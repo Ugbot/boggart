@@ -999,11 +999,13 @@ local function attempts(rec, task)
       end)
       if okp then ran, _msg, _stop = r1, r2, r3 else ran, _msg = false, r1 end
     else
+      -- Kept on main by the choice above (child_actors), so run_on must not
+      -- cross it to an actor on its own (api.actor_turns is for top-level turns).
       ran, _msg, _stop = pcall(bog.api.run_on, rec.session, task,
         function(s)
           buf[#buf + 1] = s
           if rec.on_text then pcall(rec.on_text, s) end -- a remote caller's progress stream
-        end, rec.opts)
+        end, setmetatable({ on_main = true }, { __index = rec.opts }))
     end
     stop = _stop
     text = table.concat(buf)

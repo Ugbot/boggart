@@ -1,0 +1,186 @@
+-- actor_front_turns.lua -- a front end's turn off the main thread
+-- (actors-and-bus Phase 4; BSWARM-83).
+--
+-- The REPL, the cTUI, the studio, turnevents, loop and the cost ledger all
+-- call api.run_on on the main thread from a scheduler actor. run_on now
+-- crosses such a turn to a worker actor (workers.session_turn), main-gated:
+--   * the model loop runs on the actor; no agent turn runs on main;
+--   * each tool call runs on main through the caller's run_tool;
+--   * the caller's hooks (on_text, on_tool with its input, on_think) run in
+--     the caller's own coroutine, so sched.current() names its actor (the
+--     studio attributes output that way), in the order the model produced
+--     them, each tool's marker before the call it marks;
+--   * the system prompt and tool list are built on main for every request, so
+--     a tool offered only after a call (load_tools) reaches the next request;
+--   * what run_on keeps on the session (messages, usage) comes back;
+--   * a turn with an in-process transport (opts.stream) still runs on main;
+--   * an actor that dies before it reports ends the turn with an error instead
+--     of leaving its caller waiting forever.
+-- Before this, every one of these turns ran on main.
+-- Run: boggart --eval tests/actor_front_turns.lua
+local passed, failed = 0, 0
+local function ok(c, n) if c then passed = passed + 1 else failed = failed + 1; io.write("  FAIL: ", n, "\n") end end
+
+if not bog.db then bog.store.open() end
+swarm.attach(bog.db)
+bog.sched = require("sched")
+auth.set("api_key", "test-key")
+local perm = require("perm")
+perm.state().mode = "auto"
+perm.state().headless = "allow"
+bog.log_tool = function() end
+local json = require("json")
+
+ok(os.getenv("BOGGART_ACTOR_TURNS") ~= nil or bog.api.actor_turns == true,
+  "main turns cross to actors by default")
+-- the rest is about a crossing turn even where the environment opts out
+bog.api.actor_turns = true
+
+local TOOLS = [=[
+bog.tools.register("probe", { description = "fixture", effect = "read",
+  input_schema = { type = "object", properties = { tag = { type = "string" } } },
+  run = function(input)
+    local w = rawget(_G, "worker")
+    local where = (type(w) == "table" and w.stopped ~= nil) and "actor" or "main"
+    return "PROBE-RAN " .. tostring(input and input.tag) .. " " .. where
+  end })
+]=]
+assert(load(TOOLS))()
+
+-- The model on its actor. Round 1: think, then call probe. Round 2: report
+-- where it ran, what it saw and the tool names each request offered.
+bog.api.actor_setup = TOOLS .. [=[
+local json = require("json")
+local round, offered = 0, {}
+return {
+  stream = function(body, sink, think)
+    round = round + 1
+    local names = {}
+    for _, t in ipairs(body.tools or {}) do names[#names + 1] = t.name end
+    table.sort(names)
+    offered[#offered + 1] = table.concat(names, ",")
+    if round == 1 then
+      if think then think("pondering the probe") end
+      return { role = "assistant", content = { { type = "tool_use", id = "c1",
+        name = "probe", input = { tag = "one" } } }, usage = { input_tokens = 5, output_tokens = 2 } }, "tool_use"
+    end
+    local w = rawget(_G, "worker")
+    local where = (type(w) == "table" and w.stopped ~= nil) and "on-actor" or "on-main"
+    local seen = {}
+    for _, m in ipairs(body.messages) do
+      for _, b in ipairs(type(m.content) == "table" and m.content or {}) do
+        if b.type == "tool_result" then seen[#seen + 1] = "[" .. tostring(b.content) .. "]" end
+      end
+    end
+    local text = string.format("model %s seen=%s offers=%s", where, table.concat(seen),
+      table.concat(offered, "|"))
+    if sink then sink(text) end
+    return { role = "assistant", content = { { type = "text", text = text } },
+      usage = { input_tokens = 7, output_tokens = 3 } }, "end_turn"
+  end,
+}
+]=]
+
+-- ---- a front end's turn: hooks, tools, offers, session ------------------------
+bog.new_session(); local S = bog.session
+local main0 = bog.api.main_turns
+local log, owner_seen = {}, {}
+local OWNER = "front:test"
+local granted = false
+local result, terr
+local function note(kind, v)
+  log[#log + 1] = kind .. ":" .. tostring(v)
+  owner_seen[#owner_seen + 1] = bog.sched.current()
+end
+bog.sched.add(OWNER, coroutine.create(function()
+  local okr, msg, stop = pcall(bog.api.run_on, S, "use the probe", function(t) note("text", t) end, {
+    system = function() return "you are a test" end,
+    -- what this front end offers changes once probe has run (a tool loaded
+    -- mid-turn): the second request must carry it
+    tools = function()
+      local list = { { name = "probe", description = "fixture",
+        input_schema = { type = "object", properties = { tag = { type = "string" } } } } }
+      if granted then
+        list[#list + 1] = { name = "later", description = "loaded mid-turn",
+          input_schema = { type = "object", properties = {} } }
+      end
+      return list
+    end,
+    run_tool = function(name, input)
+      note("run", name)
+      local r = bog.tools.run(name, input)
+      granted = true
+      return r
+    end,
+    on_tool = function(name, input) note("tool", name .. "/" .. tostring(input and input.tag)) end,
+    on_think = function(t) note("think", t) end,
+  })
+  if okr then result = { msg = msg, stop = stop } else terr = msg end
+end))
+bog.sched.run({ should_stop = function() return bog.sched.by_id[OWNER] == nil end })
+
+ok(terr == nil, "the turn finished (" .. tostring(terr) .. ")")
+local text = ""
+for _, l in ipairs(log) do if l:sub(1, 5) == "text:" then text = text .. l:sub(6) end end
+ok(text:find("model on-actor", 1, true), "its model loop ran on a worker actor (" .. text .. ")")
+ok(text:find("[PROBE-RAN one main]", 1, true), "its tool ran on main through the caller's run_tool")
+ok(bog.api.main_turns == main0, "no agent turn ran on the main thread")
+ok(text:find("offers=probe|later,probe", 1, true),
+  "the tool list is built on main for each request (" .. text .. ")")
+local order = table.concat(log, " ")
+ok(order:find("think:pondering the probe", 1, true), "on_think got the model's reasoning (" .. order .. ")")
+local i_think = order:find("think:", 1, true)
+local i_tool = order:find("tool:probe/one", 1, true)
+local i_run = order:find("run:probe", 1, true)
+local i_text = order:find("text:", 1, true)
+ok(i_tool ~= nil, "on_tool got the call's name and input (" .. order .. ")")
+ok(i_think and i_tool and i_run and i_text and i_think < i_tool and i_tool < i_run and i_run < i_text,
+  "hooks ran in the order of the turn: think, tool marker, the call, then the answer (" .. order .. ")")
+local all_owner = #owner_seen > 0
+for _, id in ipairs(owner_seen) do if id ~= OWNER then all_owner = false end end
+ok(all_owner, "every hook ran in the caller's own coroutine")
+ok(result and result.stop == "end_turn", "run_on returns the stop reason (" .. tostring(result and result.stop) .. ")")
+ok(result and type(result.msg) == "table" and result.msg.role == "assistant", "and the last assistant message")
+local last = S.messages[#S.messages]
+ok(#S.messages == 4 and last.role == "assistant", "the transcript came back into the session (" .. #S.messages .. ")")
+ok(S.usage and S.usage.input == 12 and S.usage.output == 5,
+  "the turn's token usage came back to the session (" .. json.encode(S.usage or {}) .. ")")
+
+-- ---- an in-process transport stays on main --------------------------------------
+bog.new_session(); local S2 = bog.session
+local main1 = bog.api.main_turns
+local where2
+bog.sched.add("front:stream", coroutine.create(function()
+  pcall(bog.api.run_on, S2, "hello", nil, {
+    tools = function() return {} end,
+    stream = function(_, sink)
+      local w = rawget(_G, "worker")
+      where2 = (type(w) == "table" and w.stopped ~= nil) and "actor" or "main"
+      if sink then sink("hi") end
+      return { role = "assistant", content = { { type = "text", text = "hi" } } }, "end_turn"
+    end,
+  })
+end))
+bog.sched.run({ should_stop = function() return bog.sched.by_id["front:stream"] == nil end })
+ok(where2 == "main", "a turn with its own transport runs on main (" .. tostring(where2) .. ")")
+ok(bog.api.main_turns == main1 + 1, "and is counted as a main turn")
+
+-- ---- an actor that dies before it reports ---------------------------------------
+bog.api.actor_setup = 'error("setup blew up")'
+bog.new_session(); local S3 = bog.session
+local err3, done3
+local t0 = os.time()
+bog.sched.add("front:dies", coroutine.create(function()
+  local okr, e = pcall(bog.api.run_on, S3, "hello", nil, { tools = function() return {} end })
+  done3, err3 = true, (not okr) and e or nil
+end))
+bog.sched.run({ should_stop = function()
+  return bog.sched.by_id["front:dies"] == nil or os.time() - t0 > 20
+end })
+ok(done3 == true, "a turn whose actor died ends instead of waiting forever")
+ok(tostring(err3):find("setup blew up", 1, true) ~= nil,
+  "and raises the actor's error (" .. tostring(err3) .. ")")
+bog.api.actor_setup = nil
+
+io.write(string.format("actor_front_turns: %d passed, %d failed\n", passed, failed))
+if failed > 0 then os.exit(1) end

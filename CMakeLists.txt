@@ -2083,6 +2083,8 @@ list(APPEND BOGGART_LUA_SUITES coordinator_approvals)
 list(APPEND BOGGART_LUA_SUITES coordinator_offmain)
 # BSWARM-83: serve jobs run their turn on a worker actor, main-gated
 list(APPEND BOGGART_LUA_SUITES serve_actor_turns)
+# BSWARM-83: REPL/cTUI/studio/loop turns cross to a worker actor; hooks relayed
+list(APPEND BOGGART_LUA_SUITES actor_front_turns)
 list(APPEND BOGGART_LUA_SUITES bench_control_unix)
 list(APPEND BOGGART_LUA_SUITES ctxgraph_fresh)
 list(APPEND BOGGART_LUA_SUITES provider_claude_loader)

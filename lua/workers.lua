@@ -505,6 +505,9 @@ end
 --               prompt so far), so the owner's copy follows the turn
 --   relay       event names the actor posts back for on_event as
 --               { kind = "event", name =, data = } (session_turn re-emits them)
+--   tool_input  true: each { kind = "tool" } event carries the call's input
+--   think       true: the model's reasoning comes back as { kind = "think", text = }
+--   on_compact  true: a compaction comes back as { kind = "compact", summary = }
 --   allow       list of tool names: the only ones offered and run
 --   perm        plain permission state the actor's gate decides with
 --   perm_chain  a whole chain of them ({state=, allow=, ask=}, invoke.portable),
@@ -617,7 +620,16 @@ local function main_tool_specs(list)
     local d = reg[name]
     if d then
       allowed[name] = true
-      specs[name] = { description = d.description, input_schema = d.input_schema, effect = d.effect }
+      -- defer decided here, where the tool's backing is configured: the
+      -- actor's tool_search reads it to keep the tool out of the deferred set
+      local defer = d.defer
+      if type(defer) == "function" then
+        local ok, v = pcall(defer)
+        if ok then defer = v else defer = nil end
+      end
+      if type(defer) ~= "boolean" then defer = nil end
+      specs[name] = { description = d.description, input_schema = d.input_schema, effect = d.effect,
+        defer = defer }
     end
   end
   return specs, allowed
@@ -701,6 +713,7 @@ for name, d in pairs(cfg.main_tools or {}) do
     description = own and own.description or d.description or name,
     input_schema = own and own.input_schema or d.input_schema or { type = "object" },
     effect = own and own.effect or d.effect,
+    defer = d.defer,
     run = function(input) return call_main(name, input) end,
   }
   bog.tools.register(name, def)
@@ -722,6 +735,22 @@ end
 -- plan mode, chat mode), not this state's registry read again.
 if run_opts.tools == nil and type(cfg.offer) == "table" then
   run_opts.tools = function() return cfg.offer end
+end
+-- cfg.live_offer: the owner builds the system prompt and the tool list for
+-- every request, as run_on does on main, so a tool loaded mid-turn (load_tools,
+-- a profile, a graph tool) and a prompt that changed are the ones sent.
+if cfg.live_offer then
+  local sys0, tools0 = run_opts.system, run_opts.tools
+  run_opts.system = function()
+    local r = ask_main("offer", { what = "system" })
+    if type(r) == "table" and r.value ~= nil then return r.value end
+    return sys0 and sys0() or nil
+  end
+  run_opts.tools = function()
+    local r = ask_main("offer", { what = "tools" })
+    if type(r) == "table" and type(r.value) == "table" then return r.value end
+    return tools0 and tools0() or {}
+  end
 end
 -- Events the main thread's listeners need from this turn (turn:start/end,
 -- model:usage, ...): posted back to be emitted there under the main session.
@@ -761,8 +790,22 @@ if workdir then
 end
 local on_tool = run_opts.on_tool
 run_opts.on_tool = function(name, input)
-  emit({ kind = "tool", name = name })
+  -- cfg.tool_input: the owner runs its own on_tool hook with the input (a
+  -- front end's tool marker), as run_on would call it on main
+  emit({ kind = "tool", name = name, input = cfg.tool_input and input or nil })
   if on_tool then on_tool(name, input) end
+end
+-- The owner's reasoning sink and compaction notice are code on its thread:
+-- what they would be called with goes back to it instead.
+if cfg.think and run_opts.on_think == nil then
+  run_opts.on_think = function(t)
+    if t and t ~= "" then emit({ kind = "think", text = t }) end
+  end
+end
+if cfg.on_compact and run_opts.on_compact == nil then
+  run_opts.on_compact = function(summary)
+    emit({ kind = "compact", summary = type(summary) == "string" and summary or nil })
+  end
 end
 -- Steers are drained at the turn's own safepoints rather than by an
 -- onmessage callback: the callback only runs when the worker's loop turns,
@@ -857,6 +900,16 @@ run_opts.run_tool = function(name, input)
   drain()
   return res
 end
+-- What run_on keeps on the session besides its messages (tokens spent, turn
+-- and tool-round counts, a context window learned from a served request, the
+-- tools tool_search selected, which a fork inherits):
+-- the owner's session is the one a status line, a cost report or the next
+-- turn reads, so it goes back with the transcript.
+local function sess_state()
+  return { usage = sess.usage, _turns = sess._turns, _tools = sess._tools,
+    context_limit = sess.context_limit, _compacted_n = sess._compacted_n,
+    _tool_select = sess._tool_select }
+end
 -- cfg.live_transcript: the owner keeps the transcript as the turn goes
 -- (session_turn), so every checkpoint run_on makes posts what changed: the
 -- messages from the first one that may have changed (the last one sent can
@@ -868,7 +921,7 @@ if cfg.live_transcript then
     local from = math.max(1, math.min(sent, #sess.messages))
     local tail = {}
     for i = from, #sess.messages do tail[#tail + 1] = sess.messages[i] end
-    emit({ kind = "transcript", from = from, tail = tail, save = save or nil })
+    emit({ kind = "transcript", from = from, tail = tail, save = save or nil, state = sess_state() })
     sent = #sess.messages
   end
   run_opts.checkpoint = function()
@@ -898,11 +951,11 @@ if ok then
   -- stop is what the caller's exit contract reads (max_rounds, token_budget,
   -- deadline are failures there, not successes)
   emit({ kind = "done", text = table.concat(out), messages = sess.messages,
-    stop = type(stop) == "string" and stop or nil })
+    stop = type(stop) == "string" and stop or nil, state = sess_state() })
 else
   -- what the turn got to (at least the user's message), so an owner that
   -- keeps the transcript (session_turn) stores it as run_on would on main
-  emit({ kind = "error", error = tostring(err), messages = sess.messages })
+  emit({ kind = "error", error = tostring(err), messages = sess.messages, state = sess_state() })
 end
 return ok and "done" or "error"
 ]==]
@@ -928,12 +981,18 @@ function M.coordinator(prompt, opts)
   self.thread_row = opts.thread_row ~= false
   self.inline, self.main_run, self.approve = opts.inline == true, opts.main_run, opts.approve
   self.image_sess = opts.image_session
+  -- offer: fn(what) -> the system prompt ("system") or tool list ("tools")
+  -- for the next request, built here (live_offer). main_any: with main_gate,
+  -- main_run admits every name, so one loaded mid-turn comes back here too.
+  self.offer, self.main_any = opts.offer_fn, opts.main_any == true
   if self.inline then self.calls = {} end
   local cfg = json.encode({ prompt = prompt, messages = opts.messages, model = opts.model,
     effort = opts.effort, max_rounds = opts.max_rounds, setup = opts.setup,
     main_tools = next(specs) and specs or nil,
     system = opts.system, allow = opts.allow, perm = opts.perm, perm_chain = opts.perm_chain,
     offer = opts.offer, relay = opts.relay, live_transcript = opts.live_transcript,
+    live_offer = opts.offer_fn ~= nil or nil,
+    tool_input = opts.tool_input or nil, think = opts.think or nil, on_compact = opts.on_compact or nil,
     inbox = opts.inbox, workdir = opts.workdir, main_gate = opts.main_gate == true or nil,
     floor = perm_floor(),
     child_roots = opts.workdir and package.loaded.perm and package.loaded.perm.child_roots or nil,
@@ -949,10 +1008,14 @@ function M.coordinator(prompt, opts)
       if self.closed then return end
       local ok, ev = pcall(json.decode, m)
       if not ok or type(ev) ~= "table" then return end
-      if ev.kind == "call" or ev.kind == "approve" or ev.kind == "provider" then return self:serve(ev) end
+      if ev.kind == "call" or ev.kind == "approve" or ev.kind == "provider" or ev.kind == "offer" then
+        return self:serve(ev)
+      end
       -- relayed events and transcript tails are the owner's to keep, not a
       -- log to hold for the life of the turn
-      if ev.kind ~= "event" and ev.kind ~= "transcript" then self.events[#self.events + 1] = ev end
+      if ev.kind ~= "event" and ev.kind ~= "transcript" and ev.kind ~= "think" and ev.kind ~= "compact" then
+        self.events[#self.events + 1] = ev
+      end
       if ev.kind == "tool" then
         self.step.tool_rounds = self.step.tool_rounds + 1
         self.step.tool = ev.name
@@ -962,6 +1025,7 @@ function M.coordinator(prompt, opts)
       elseif ev.kind == "text" then
         self.step.tool = nil
       end
+      if type(ev.state) == "table" then self.state = ev.state end
       if ev.kind == "done" then
         self.finished, self.text, self.messages, self.stop = true, ev.text, ev.messages, ev.stop
       elseif ev.kind == "error" then
@@ -1033,6 +1097,11 @@ local function run_call(self, ev)
     end
     return reply(self, ev.cid, { approved = yes, reason = type(why) == "string" and why or nil })
   end
+  if ev.kind == "offer" then
+    local okf, v = pcall(self.offer, ev.what)
+    if not okf then io.stderr:write("boggart: building the next request failed: ", tostring(v), "\n") end
+    return reply(self, ev.cid, { value = okf and v or nil })
+  end
   if ev.kind == "provider" then
     -- An ask the actor's gate had no approver for: this thread's approval
     -- providers see it as they would a call here (they may park, hence a
@@ -1064,6 +1133,8 @@ function Coord:serve(ev)
     return reply(self, ev.cid, { none = true })
   end
   if ev.kind ~= "approve" and ev.kind ~= "provider"
+    and not (ev.kind == "offer" and self.offer)
+    and not (self.main_any and type(ev.name) == "string")
     and not (type(ev.name) == "string" and self.main_allowed and self.main_allowed[ev.name]) then
     return reply(self, ev.cid, "Tool error: " .. tostring(ev.name) .. " is not a main-thread tool for this coordinator")
   end
@@ -1165,6 +1236,25 @@ function Coord:pause() return raw.pause(self.h) end
 function Coord:resume() return raw.resume(self.h) end
 function Coord:status() return raw.status(self.h) end
 
+-- check_exit() -> true once the turn has an outcome. An actor that dies
+-- before it reports (an error while it boots or sets the turn up) posts no
+-- done or error event, and an owner waiting for one would wait forever. Its
+-- join hands over whatever it did post; if that was no outcome, its error is.
+function Coord:check_exit()
+  if self.finished or self.closed then return self.finished end
+  local st = raw.status(self.h)
+  if st == "done" or st == "error" or st == "killed" then
+    local _, res = raw.join(self.h)
+    if not self.finished then
+      self.finished = true
+      self.err = "the turn's actor ended without an outcome: " .. tostring(res or st)
+      self.step.tool = nil
+      self:release()
+    end
+  end
+  return self.finished
+end
+
 -- ---- a main session's turn on an actor --------------------------------------
 
 -- Events a front end listens for on the main thread that run_on emits during a
@@ -1174,13 +1264,39 @@ M.RELAY_EVENTS = { "turn:start", "turn:end", "turn:error", "model:usage",
   "context:compacted", "tool:refused" }
 
 -- What session_turn cannot carry to an actor. A caller with any of these runs
--- on main (session_turn returns nil, why): a streaming transport or thinking
--- sink is code on this thread, and a request view (a model handoff) is read
--- per request.
-local MAIN_ONLY = { "stream", "on_think", "messages_view" }
+-- on main (session_turn returns nil, why): a streaming transport is code on
+-- this thread that the actor would have to call for every token, a request
+-- view (a model handoff) is read per request, and learned routing keeps a
+-- live handle on the session. The front ends' hooks (on_tool, on_think,
+-- on_compact, on_text, checkpoint, run_tool) do cross: the actor posts what
+-- they would be called with, and they run here, in the turn's coroutine.
+local MAIN_ONLY = { "stream", "messages_view", "learning", "context" }
 
 local session_turns = {}
 local session_kill_hooked = false
+
+-- A copy of v with no code in it, for a message to an actor.
+local function plain(v, depth)
+  if type(v) ~= "table" then
+    local t = type(v)
+    return (t == "string" or t == "number" or t == "boolean") and v or nil
+  end
+  depth = (depth or 0) + 1
+  if depth > 32 then return nil end
+  local out = {}
+  for k, x in pairs(v) do
+    if type(k) == "string" or type(k) == "number" then out[k] = plain(x, depth) end
+  end
+  return out
+end
+
+-- The actor's session state (sess_state in COORD_SRC) onto the owner's.
+local function take_state(S, st)
+  if type(st) ~= "table" then return end
+  for _, k in ipairs({ "usage", "_turns", "_tools", "context_limit", "_compacted_n", "_tool_select" }) do
+    if st[k] ~= nil then S[k] = st[k] end
+  end
+end
 
 -- session_turn(S, text, on_text, opts[, wopts]) -> true, msg, stop | nil, why
 -- Runs one turn of a MAIN-thread session (the serve loop's, a front end's)
@@ -1189,15 +1305,30 @@ local session_kill_hooked = false
 -- hooks, parked asks and thread mode), in the CALLING coroutine, so an ask
 -- parks exactly as it would in run_on. Call it from a scheduler actor.
 -- opts is what the caller would pass run_on: system/tools are evaluated here
--- and their results cross; model must be a string. The transcript comes back
--- into S.messages and opts.checkpoint runs; turn events are re-emitted here
--- under S.id. A kill of the calling scheduler actor kills the turn's actor.
+-- for every request and their results cross; model must be a string; the
+-- caller's on_text/on_tool/on_think/on_compact run here, in this coroutine,
+-- as the actor reports them. api.run_on calls this itself for a main-thread
+-- turn (api.actor_turns). The transcript and run_on's session state come back
+-- into S and opts.checkpoint runs; turn events are re-emitted here under S.id.
+-- A kill of the calling scheduler actor kills the turn's actor.
 -- wopts.setup: Lua source for the actor (a test's scripted model).
 -- Returns nil, why without running anything when the turn cannot cross.
 function M.session_turn(S, text, on_text, opts, wopts)
   opts, wopts = opts or {}, wopts or {}
   for _, k in ipairs(MAIN_ONLY) do
     if opts[k] ~= nil then return nil, "opts." .. k .. " stays on the main thread" end
+  end
+  if S.learning ~= nil then return nil, "a learned-routing session stays on the main thread" end
+  -- Specialist dispatch (opt-in) hands a new turn to other agents from inside
+  -- run_on; that fan-out is main's to run.
+  if text ~= nil and bog.dispatch and bog.dispatch.enabled and bog.dispatch.depth == 0 then
+    local okd, on = pcall(bog.dispatch.enabled)
+    if okd and on then return nil, "specialist dispatch runs on the main thread" end
+  end
+  -- A transport replaced on this thread (a test's http stub) is one the
+  -- actor's own http would not use.
+  if bog.api.transport_patched and bog.api.transport_patched() then
+    return nil, "the http transport is replaced on the main thread"
   end
   local model = opts.route or opts.model
   if model ~= nil and type(model) ~= "string" then return nil, "the model is not a plain spec" end
@@ -1209,16 +1340,32 @@ function M.session_turn(S, text, on_text, opts, wopts)
   local owner = sched.current()
   if owner == nil then return nil, "not on a scheduler actor" end
   if bog.ensure_session then pcall(bog.ensure_session, S) end
-  local system = opts.system and opts.system() or (bog.prompt and bog.prompt.system()) or nil
-  local tools = opts.tools and opts.tools() or bog.tools.offered(S)
-  local offer, names = {}, {}
-  for _, t in ipairs(tools or {}) do
-    if type(t) == "table" and type(t.name) == "string" then
-      names[#names + 1] = t.name
-      offer[#offer + 1] = { name = t.name, description = t.description or "",
-        input_schema = t.input_schema or { type = "object", properties = {} } }
-    end
+  -- where the turn goes, for a status line, as run_on records it on main
+  pcall(function() S.resolved_route = require("route").resolve(model) end)
+  local events = require("events")
+  -- The system prompt and the tool list, built here for every request as
+  -- run_on builds them on main (a tool loaded mid-turn is offered from the
+  -- next request on), bound to the session as run_on binds its own. A tool
+  -- entry crosses whole but for code (a server tool's type and max_uses too).
+  local function build(what)
+    local prev = events.bind_session(S.id)
+    local okb, v = pcall(function()
+      if what == "system" then
+        return opts.system and opts.system() or (bog.prompt and bog.prompt.system()) or nil
+      end
+      local out = {}
+      for _, t in ipairs(opts.tools and opts.tools() or bog.tools.offered(S) or {}) do
+        if type(t) == "table" and type(t.name) == "string" then out[#out + 1] = plain(t) end
+      end
+      return out
+    end)
+    events.bind_session(prev)
+    if not okb then error(v, 0) end
+    return v
   end
+  local system, offer = build("system"), build("tools")
+  local names = {}
+  for _, t in ipairs(offer) do names[#names + 1] = t.name end
   if not session_kill_hooked and sched.on_kill then
     session_kill_hooked = true
     sched.on_kill(function(id)
@@ -1232,7 +1379,6 @@ function M.session_turn(S, text, on_text, opts, wopts)
       end)
     end
   end
-  local events = require("events")
   local run_tool = opts.run_tool
     or (bog.perm and bog.perm.wrap_run(bog.tools.run, bog.perm.state()))
     or bog.tools.run
@@ -1245,25 +1391,62 @@ function M.session_turn(S, text, on_text, opts, wopts)
   for _, t in ipairs(inbox) do
     for _, sha in ipairs(I.claim(t, S)) do imgs[#imgs + 1] = sha end
   end
+  -- Hooks a front end gave the turn run here, in this coroutine, in the order
+  -- the actor reported them: sched.current() names the turn's own actor (the
+  -- studio attributes text and tool lines by it), and a tool's marker lands
+  -- before the call it marks, which arrives after it on the same channel.
+  local think_ev = events.any("turn:thinking")
+  local hooks = {}
+  local function run_hooks()
+    while hooks[1] do
+      local h = table.remove(hooks, 1)
+      local okh, herr = pcall(h)
+      if not okh then io.stderr:write("boggart: turn hook failed: ", tostring(herr), "\n") end
+    end
+  end
   local c = M.coordinator(text, {
+    tool_input = opts.on_tool ~= nil, think = (opts.on_think ~= nil or think_ev) or nil,
+    on_compact = opts.on_compact ~= nil,
     images = imgs, image_session = S,
     label = "session " .. tostring(S.id),
     messages = S.messages or {}, setup = wopts.setup,
     model = model, effort = opts.effort, max_rounds = opts.max_rounds,
-    system = system, offer = offer, allow = names, main_tools = names,
+    -- what the model is offered is decided here, and main_run admits every
+    -- call (main_any): no allow-set on the actor to fall out of step with it
+    system = system, offer = offer, main_tools = names, offer_fn = build, main_any = true,
     -- the whole permission story stays here: no gate on the actor
     main_gate = true, main_run = run_tool, inline = true, thread_row = false,
     inbox = inbox, relay = M.RELAY_EVENTS, live_transcript = true,
     -- the session's own id, so the actor's run_on finds the row it belongs
     -- to instead of creating an empty one (ensure_session)
-    session = { id = S.id, token_budget = S.token_budget, deadline_at = S.deadline_at,
+    session = { id = S.id, token_budget = opts.token_budget or S.token_budget, deadline_at = S.deadline_at,
       effort = S.effort, max_tokens = S.max_tokens, context_limit = S.context_limit,
-      max_rounds = S.max_rounds },
+      max_rounds = S.max_rounds, usage = S.usage, _turns = S._turns, _tools = S._tools,
+      _compacted_n = S._compacted_n, _tool_select = S._tool_select,
+      -- what run_on reads for telemetry, compaction and accounting
+      role = type(S.role) == "string" and S.role or nil, parent_id = S.parent_id,
+      task_shape = type(S.task_shape) == "string" and S.task_shape or nil,
+      compact_effort = S.compact_effort, compact_ratio = S.compact_ratio },
     run_id = opts.run_id, parent_id = opts.parent_id,
     on_event = function(ev)
       if ev.kind == "text" and ev.text then
-        if on_text then on_text(ev.text) end
-        if events.any("turn:text") then events.emit("turn:text", { session = S.id, text = ev.text }) end
+        local t = ev.text
+        hooks[#hooks + 1] = function()
+          if on_text then on_text(t) end
+          if events.any("turn:text") then events.emit("turn:text", { session = S.id, text = t }) end
+        end
+      elseif ev.kind == "tool" and opts.on_tool then
+        local name, input = ev.name, type(ev.input) == "table" and ev.input or {}
+        hooks[#hooks + 1] = function() opts.on_tool(name, input) end
+      elseif ev.kind == "think" and type(ev.text) == "string" then
+        local t = ev.text
+        hooks[#hooks + 1] = function()
+          if opts.on_think then opts.on_think(t) end
+          if events.any("turn:thinking") then events.emit("turn:thinking", { session = S.id, text = t }) end
+        end
+      elseif ev.kind == "compact" and opts.on_compact then
+        local summary = ev.summary
+        hooks[#hooks + 1] = function() opts.on_compact(summary) end
       elseif ev.kind == "transcript" and type(ev.tail) == "table" and math.type(ev.from) == "integer" then
         -- the session follows the turn, so a cancel or a drain mid-turn
         -- repairs and stores what was really said, and the owner's own
@@ -1272,6 +1455,7 @@ function M.session_turn(S, text, on_text, opts, wopts)
         for i = #msgs, ev.from, -1 do msgs[i] = nil end
         for _, m in ipairs(ev.tail) do msgs[#msgs + 1] = m end
         S.messages = msgs
+        take_state(S, ev.state)
         if ev.save and opts.checkpoint then pcall(opts.checkpoint) end
       elseif ev.kind == "event" and type(ev.name) == "string" then
         local data = type(ev.data) == "table" and ev.data or {}
@@ -1287,8 +1471,11 @@ function M.session_turn(S, text, on_text, opts, wopts)
   local ok, err = pcall(function()
     while not c.finished do
       while S.inbox and #S.inbox > 0 do c:steer(table.remove(S.inbox, 1)) end
-      if not c:serve_pending() then coroutine.yield("io", nil) end
+      run_hooks()
+      if not c:serve_pending() and not c:check_exit() then coroutine.yield("io", nil) end
     end
+    -- what the actor said before it reported done
+    run_hooks()
   end)
   events.bind_session(prev)
   session_turns[owner] = nil
@@ -1296,6 +1483,7 @@ function M.session_turn(S, text, on_text, opts, wopts)
   if not ok then error(err, 0) end
   -- a failed turn keeps what it got to as well, as run_on's does on main
   if type(c.messages) == "table" then S.messages = c.messages end
+  take_state(S, c.state)
   if opts.checkpoint then pcall(opts.checkpoint) end
   if c.err then error(c.err, 0) end
   -- run_on's own result: the turn's last assistant message and stop reason

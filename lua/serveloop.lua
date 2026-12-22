@@ -427,7 +427,9 @@ function M.run_turn(S, text, on_text, opts)
     if not r[1] then error(r[2], 0) end
     if r[2] then return r[3], r[4] end
   end
-  return bog.api.run_on(S, text, on_text, opts)
+  -- It could not cross, or serve opted out: on_main, so run_on (which crosses
+  -- main turns itself, api.actor_turns) neither asks again nor overrides it.
+  return bog.api.run_on(S, text, on_text, setmetatable({ on_main = true }, { __index = opts }))
 end
 
 -- Cancel or stop (BMUX-229): drop the turn's actor AND everything it started

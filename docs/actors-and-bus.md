@@ -5,8 +5,8 @@ coordinator turn on an actor, `bog.worker.coordinator`, which the supervisor
 addresses by agent id and which can call spawn/await and MCP tools back on
 the main thread; spawned children on actors; a guard that refuses agent turns
 on the main thread; worktree children and pack tools from actors; approvals,
-main-gated chains and swarm mode's coordinator on actors; serve turns on
-actors, opt-in); the rest of Phase 4
+main-gated chains and swarm mode's coordinator on actors; serve and
+front-end turns on actors by default); the rest of Phase 4
 and one Phase 1 fold are still design** (plan agreed in interview 2026-08-25). Built: the bus and its
 work queues, REQ/REP and the cross-thread drain (`src/lbus.c`,
 `tests/fabric.lua`), the `events.lua` mirror and `/trace` (`lua/trace.lua`),
@@ -457,13 +457,39 @@ These are load-bearing; the pool must respect them:
      actors; `serveloop.actor_turns` is now on by default and
      `BOGGART_SERVE_ACTOR_TURNS=0` keeps serve turns on main. Tested in
      `tests/serve_actor_turns.lua`.
-   - **Still to do:** the REPL, TUI, studio (`turnevents`), `loop` and
-     `costledger` turns move through `session_turn` (they pass `on_think`,
-     `stream` or front-end `on_tool` hooks that need relaying), after which
-     `api.agent_free_main` can default on. A serve turn with a model handoff
-     view still runs on main. Foreign-agent children still run on main;
-     their turn is a subprocess the main loop only reads, so it costs IO, not
-     a model loop.
+   - **Eleventh slice shipped (BSWARM-83):** front-end turns on actors.
+     `api.run_on`, asked for a turn on the main thread from a scheduler actor,
+     crosses it to an actor through `workers.session_turn` itself, so the
+     REPL (`boot.lua`), the cTUI, the studio (its engine wraps `run_on`, and
+     `turnevents`), `loop`, `costledger` and swarm mode's coordinator need no
+     change of their own. The caller's hooks cross: `on_text`, `on_tool` (with
+     the call's input), `on_think` (and `turn:thinking`) and `on_compact` are
+     posted back and run in the caller's own coroutine, in the order the
+     model produced them, so `sched.current()` attributes them as before and
+     a tool's marker lands before its call. The system prompt and tool list
+     are built on main for every request (a tool loaded mid-turn reaches the
+     next request; a tool's `defer` is decided on main), the actor's
+     allow-set is gone (main gates every call), and what `run_on` keeps on
+     the session besides the transcript (usage, turn and tool counts, a
+     learned context window, tool_search's selection, which a fork inherits)
+     comes back. An actor that dies before it reports ends the turn with its
+     error instead of leaving the caller waiting. On by default;
+     `BOGGART_ACTOR_TURNS=0` (`api.actor_turns = false`) keeps turns on main,
+     and `opts.on_main` keeps one there (the serve loop's opt-out and a
+     child `thread` keeps on main use it). Still on main: a turn with an
+     in-process transport (`opts.stream`, or an `http.begin` stub), a model
+     handoff's request view, learned routing, specialist dispatch, and a
+     caller outside the scheduler. The kill raise now repeats at every
+     instruction until the actor's outermost call has unwound
+     (`src/lworker.c`), so a `pcall` around a pure-Lua loop no longer
+     swallows a kill. Tested in `tests/actor_front_turns.lua` and
+     `tests/worker.lua`.
+   - **Still to do:** `api.agent_free_main` stays off by default: the turns
+     listed above still run on main (tests drive many turns through
+     `opts.stream`, and a model handoff is a real feature), and the guard
+     would refuse them. Foreign-agent children still run on main; their turn
+     is a subprocess the main loop only reads, so it costs IO, not a model
+     loop.
 5. **Prove it.** A deterministic bench (mock wire) that reproduces a Lua spin, a
    never-answered wait, and a stalled worker, and **asserts the safepoint kill
    fires** and the bus shows exactly where it stalled.
