@@ -1639,6 +1639,8 @@ list(APPEND BOGGART_LUA_SUITES jwriter)
 list(APPEND BOGGART_LUA_SUITES worker)
 # BSWARM-94: per-thread observation rings, drained by the journal writer
 list(APPEND BOGGART_LUA_SUITES obsring)
+# BSWARM-95: actor lifecycle (init/tick/stop) and a jobs pool on lworker
+list(APPEND BOGGART_LUA_SUITES worker_actor)
 list(APPEND BOGGART_LUA_SUITES proc)
 list(APPEND BOGGART_LUA_SUITES sandbox)
 list(APPEND BOGGART_LUA_SUITES scopes)

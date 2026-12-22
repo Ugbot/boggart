@@ -291,8 +291,13 @@ struct worker {
 
   /* worker-thread-only while running; readable by main after exit_sem/join */
   lua_State *L;
-  int want_loop;             /* worker registered onmessage */
+  int want_loop;             /* worker registered onmessage or tick */
   int wcbref;                /* worker-side onmessage ref, in the worker state */
+  /* Actor lifecycle (worker.tick / worker.onstop), worker-thread only. */
+  uv_timer_t tick;
+  int tick_on, tick_closed;
+  int tickref, stopref;      /* registry refs in the worker state, or LUA_NOREF */
+  lua_Integer ticks;
   int stopped;               /* worker-local latch of stop_sem */
   int killed;                /* worker-local latch: the safepoint hook fired */
   int paused;                /* worker-local: set while blocked in the pause gate */
@@ -514,6 +519,94 @@ static int wl_stopped(lua_State *L) {
   return 1;
 }
 
+/* ---- actor lifecycle: tick + onstop (BSWARM-95) ---------------------------
+ * venus_actor's shape -- init, a fixed-rate tick, a stop hook -- on an lworker
+ * thread. init is just the source running; worker.tick(ms, fn) arms a
+ * repeating timer on the worker's OWN loop and keeps the worker alive after
+ * the source returns (like onmessage), so the actor runs until stop()/kill().
+ * worker.onstop(fn) runs once on the worker thread after its loop ends and
+ * before its state is torn down -- on a clean stop and after a tick error
+ * alike -- so an actor can flush and post a last message. */
+
+static void wk_capture_result(lua_State *L, worker *h, int ok);
+
+static void tick_cb(uv_timer_t *t) {
+  worker *h = (worker *)t->data;
+  if (wk_check_stop(h)) { uv_timer_stop(t); uv_stop(luv_loop(h->L)); return; }
+  lua_State *L = h->L;
+  h->ticks++;
+  lua_pushcfunction(L, traceback);
+  int mh = lua_gettop(L);
+  lua_rawgeti(L, LUA_REGISTRYINDEX, h->tickref);
+  lua_pushinteger(L, h->ticks);
+  if (lua_pcall(L, 1, 0, mh) != LUA_OK) {
+    /* A failing tick ends the actor: ticking on into the same error forever
+     * would hide it. The error becomes the worker's result (ok=0). */
+    free(h->result_str);
+    h->result_str = NULL;
+    wk_capture_result(L, h, 0);
+    lua_pop(L, 1);
+    uv_timer_stop(t);
+    uv_stop(luv_loop(L));
+  }
+  lua_pop(L, 1); /* traceback fn */
+}
+
+static void tick_closed_cb(uv_handle_t *hd) { ((worker *)hd->data)->tick_closed = 1; }
+
+/* worker.tick(ms, fn): call fn(n) every ms milliseconds, n = 1, 2, ... */
+static int wl_tick(lua_State *L) {
+  worker *h = wk_self(L);
+  lua_Integer ms = luaL_checkinteger(L, 1);
+  luaL_checktype(L, 2, LUA_TFUNCTION);
+  luaL_argcheck(L, ms >= 1, 1, "tick interval must be at least 1 ms");
+  if (h->tickref != LUA_NOREF) luaL_unref(L, LUA_REGISTRYINDEX, h->tickref);
+  lua_pushvalue(L, 2);
+  h->tickref = luaL_ref(L, LUA_REGISTRYINDEX);
+  if (!h->tick_on) {
+    uv_timer_init(luv_loop(L), &h->tick);
+    h->tick.data = h;
+    h->tick_on = 1;
+  }
+  uv_timer_start(&h->tick, tick_cb, (uint64_t)ms, (uint64_t)ms);
+  /* The tick timer holds the loop open; the wakeup must too, or a stop()
+   * would have nothing to deliver it while the timer sleeps. */
+  h->want_loop = 1;
+  uv_ref((uv_handle_t *)&h->async_in);
+  return 0;
+}
+
+static int wl_onstop(lua_State *L) {
+  worker *h = wk_self(L);
+  luaL_checktype(L, 1, LUA_TFUNCTION);
+  if (h->stopref != LUA_NOREF) luaL_unref(L, LUA_REGISTRYINDEX, h->stopref);
+  lua_pushvalue(L, 1);
+  h->stopref = luaL_ref(L, LUA_REGISTRYINDEX);
+  return 0;
+}
+
+/* After the loop: stop and close the tick timer, then run the stop hook. */
+static void wk_actor_wind_down(worker *h) {
+  lua_State *L = h->L;
+  if (h->tick_on) {
+    uv_timer_stop(&h->tick);
+    uv_close((uv_handle_t *)&h->tick, tick_closed_cb);
+    while (!h->tick_closed) uv_run(luv_loop(L), UV_RUN_ONCE);
+    h->tick_on = 0;
+  }
+  if (h->stopref != LUA_NOREF) {
+    lua_pushcfunction(L, traceback);
+    int mh = lua_gettop(L);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, h->stopref);
+    lua_pushinteger(L, h->ticks);
+    if (lua_pcall(L, 1, 0, mh) != LUA_OK) {
+      fprintf(stderr, "worker onstop error: %s\n", lua_tostring(L, -1));
+      lua_pop(L, 1);
+    }
+    lua_pop(L, 1);
+  }
+}
+
 /* The worker's wakeup. With an onmessage callback it drains the in ring and
  * dispatches; without one it deliberately does NOT touch the ring -- those
  * messages belong to recv(), and a wakeup that fired while the source was
@@ -566,6 +659,8 @@ static void wk_open_self(lua_State *L, worker *h) {
   lua_pushcfunction(L, wl_recv);      lua_setfield(L, -2, "recv");
   lua_pushcfunction(L, wl_onmessage); lua_setfield(L, -2, "onmessage");
   lua_pushcfunction(L, wl_stopped);   lua_setfield(L, -2, "stopped");
+  lua_pushcfunction(L, wl_tick);      lua_setfield(L, -2, "tick");
+  lua_pushcfunction(L, wl_onstop);    lua_setfield(L, -2, "onstop");
   /* one level of workers only: a worker spawning workers would need a
    * spawner registry that is no longer main-thread-owned. Denied, in C. */
   lua_pushliteral(L, "worker.spawn"); lua_pushcclosure(L, l_denied, 1);
@@ -689,6 +784,8 @@ static void worker_main(void *arg) {
   }
   h->L = L;
   h->wcbref = LUA_NOREF;
+  h->tickref = LUA_NOREF;
+  h->stopref = LUA_NOREF;
   luaL_openlibs(L);
 
   /* Hard part 2, done exactly here: open luv BEFORE anything else can, so
@@ -756,6 +853,7 @@ static void worker_main(void *arg) {
    * it exits via uv_stop when stop() arrives. */
   if (!(h->want_loop && !h->ok)) /* an errored source gets no message loop */
     uv_run(loop, UV_RUN_DEFAULT);
+  wk_actor_wind_down(h); /* the tick timer and onstop hook, if any */
 
   /* Teardown. Order matters and each step is load-bearing:
    * 1. close the gate so the main thread stops uv_async_send-ing a handle

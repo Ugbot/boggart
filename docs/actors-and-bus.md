@@ -210,10 +210,20 @@ These are load-bearing; the pool must respect them:
        pause. `worker.pause/resume`, status `paused`, `worker:paused/resumed` on
        the bus, `supervisor.pause_worker/resume_worker`. The control set is now
        complete: **stop / kill / pause / resume**.
-   - **Remaining:** dressing `lworker` with `venus_actor`'s lifecycle/tick + a
-     `jobs` primitive is infra ahead of a consumer (the existing spawn/post/recv/
-     onmessage + `workers.map` cover today's needs); revisit when something wants
-     periodic ticks or a persistent actor.
+   - **Shipped (BSWARM-95): actor lifecycle + jobs.** On the worker side,
+     `worker.tick(ms, fn)` arms a repeating timer on the worker's own loop and
+     keeps the worker alive until stop/kill; `worker.onstop(fn)` runs once on
+     the worker thread after the loop ends, before teardown, and the tick timer
+     is closed there. A raising tick ends the actor with the error as its
+     result. `bog.worker.actor(def_source, {rate_ms, arg, on_message})` builds
+     venus_actor's shape on that: the source returns `{init, tick, message,
+     stop}`; `actor:post/recv/stop/kill/status`. `bog.worker.jobs{slots}` is a
+     persistent pool (venus `job_submit`/`job_wait_all`): `pool:submit(fn_source,
+     arg)` returns a job (`done()`/`result()`, so `work.await(job)` yields "io"
+     on an actor), `pool:wait(job)`, `pool:wait_all()`, `pool:stats()`,
+     `pool:close()`. Jobs share one fabric queue; each submit wakes a worker
+     and completions come back through the on_message async, which also wakes a
+     sleeping scheduler. Test: `tests/worker_actor.lua`.
 3. **Move a workload onto the pool.**
    - **Shipped (2026-08-25):** `bog.worker.map(fn_source, items, opts)` — a real
      parallel-for (N threads, N cores) built entirely on the fabric's work queues

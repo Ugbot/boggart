@@ -207,4 +207,205 @@ end
   return M.map(src, prompts, opts)
 end
 
+-- ---- actors: init / tick / stop on a worker thread (BSWARM-95) ------------
+--
+-- actor(def_source, opts) -> actor
+--
+-- venus_actor's lifecycle on an OS worker thread. `def_source` is Lua source
+-- that RETURNS a table of handlers, compiled on the worker (nothing Lua crosses
+-- threads):
+--   init(arg)       once, before the first tick; arg = opts.arg (string/number)
+--   tick(n)         every opts.rate_ms milliseconds (default 100), n = 1, 2, ...
+--   message(msg)    each actor:post(msg)
+--   stop(ticks)     once, after the last tick, on the worker thread
+-- Any handler may worker.post(msg) back; those arrive at opts.on_message(msg)
+-- on this loop, or at actor:recv(). A tick that raises ends the actor, and
+-- actor:stop() returns false plus that error.
+--
+-- actor:stop() is cooperative: the current tick finishes, stop(ticks) runs,
+-- the thread joins and every handle it owned is closed.
+local Actor = {}
+Actor.__index = Actor
+
+function M.actor(def_source, opts)
+  opts = opts or {}
+  assert(type(def_source) == "string", "workers.actor: def_source must be a Lua source string")
+  local rate = math.max(1, math.floor(tonumber(opts.rate_ms) or 100))
+  local src = ([=[
+local def = (function() %s end)()
+assert(type(def) == "table", "actor definition must return a table of handlers")
+if def.init then def.init(worker.arg) end
+if def.message then worker.onmessage(def.message) end
+if def.stop then worker.onstop(def.stop) end
+if def.tick then worker.tick(%d, def.tick)
+elseif not def.message then
+  -- no tick and no message handler: still an actor that lives until stopped
+  worker.tick(%d, function() end)
+end
+return "actor"
+]=]):format(def_source, rate, rate)
+  local h = raw.spawn(src, { arg = opts.arg, on_message = opts.on_message,
+                             label = opts.label or "actor", kind = "actor" })
+  return setmetatable({ h = h, rate_ms = rate }, Actor)
+end
+
+function Actor:post(msg) return raw.post(self.h, msg) end
+function Actor:recv(timeout_ms) return raw.recv(self.h, timeout_ms) end
+function Actor:status() return raw.status(self.h) end
+function Actor:kill() raw.kill(self.h); return raw.join(self.h) end
+function Actor:stop()
+  raw.stop(self.h)
+  return raw.join(self.h)
+end
+
+-- ---- jobs: a persistent pool that runs submitted functions (BSWARM-95) ----
+--
+-- jobs(opts) -> pool                     opts.slots (default_slots()), opts.label
+--   pool:submit(fn_source, arg) -> job   fn_source RETURNS a function; it is
+--                                        called with arg on some worker thread
+--   job:done() -> bool                   job:result() -> ok, value | false, err
+--   pool:wait(job[, timeout_s]) -> ok, value   | nil, "timeout"
+--   pool:wait_all([timeout_s])  -> true        | nil, "timeout"
+--   pool:stats() -> { slots, submitted, completed, pending }
+--   pool:close()                         stop and join every worker
+--
+-- venus's job_submit/job_wait_all on lworker threads, where map() is a one-shot
+-- parallel-for. Jobs go onto one shared fabric queue, so an idle worker takes
+-- the next job whichever worker was woken; each submit wakes one worker in turn
+-- and a woken worker drains the queue, so no job waits behind a busy worker
+-- while another sleeps. Completions come back as worker posts, delivered on
+-- this loop by the pool's on_message async -- the same async wakes a scheduler
+-- sleeping in uv.run, so on an actor `work.await(job)` and pool:wait() yield
+-- "io" instead of blocking the loop. Off an actor they pump the loop.
+--
+-- Args and results cross as JSON: strings, numbers, booleans and plain tables.
+local Pool = {}
+Pool.__index = Pool
+local Job = {}
+Job.__index = Job
+
+function Job:done() return self.pool.results[self.id] ~= nil end
+function Job:result()
+  local r = self.pool.results[self.id]
+  if r == nil then return nil, "pending" end
+  if r.ok then return true, r.r end
+  return false, r.r
+end
+
+function M.jobs(opts)
+  opts = opts or {}
+  local json = require("json")
+  local slots = math.max(1, math.floor(tonumber(opts.slots) or M.default_slots()))
+  M._seq = (M._seq or 0) + 1
+  local inq = "workers.jobs." .. M._seq .. ".in"
+  local pool = setmetatable({ inq = inq, slots = slots, workers = {}, results = {},
+                              next_id = 0, submitted = 0, completed = 0, rr = 0 }, Pool)
+  local wsrc = ([=[
+local json = require("json")
+local cache = {}
+local function compile(src)
+  local f = cache[src]
+  if f then return f end
+  local chunk, err = load(src, "=job")
+  if not chunk then error(err, 0) end
+  f = chunk()
+  if type(f) ~= "function" then error("job source must return a function", 0) end
+  cache[src] = f
+  return f
+end
+while true do
+  local v = worker.recv()
+  if v == nil then return "stopped" end -- stop() wakes a blocked recv
+  while true do
+    local m = bus.pull(%q)
+    if not m then break end
+    local j = json.decode(m)
+    local ok, r = pcall(function() return compile(j.src)(j.arg) end)
+    worker.post(json.encode({ id = j.id, ok = ok, r = ok and r or tostring(r) }))
+  end
+end
+]=]):format(inq)
+  local function on_message(m)
+    local ok, r = pcall(json.decode, m)
+    if ok and type(r) == "table" and r.id and pool.results[r.id] == nil then
+      pool.results[r.id] = { ok = r.ok, r = r.r }
+      pool.completed = pool.completed + 1
+    end
+  end
+  for i = 1, slots do
+    pool.workers[i] = raw.spawn(wsrc, { on_message = on_message, kind = "jobs",
+                                        label = (opts.label or "jobs") .. " " .. i })
+  end
+  return pool
+end
+
+function Pool:submit(fn_source, arg)
+  assert(not self.closed, "jobs: pool is closed")
+  assert(type(fn_source) == "string", "jobs.submit: fn_source must be a Lua source string")
+  self.next_id = self.next_id + 1
+  local id = self.next_id
+  bus.push(self.inq, require("json").encode({ id = id, src = fn_source, arg = arg }))
+  self.submitted = self.submitted + 1
+  self.rr = self.rr % #self.workers + 1
+  raw.post(self.workers[self.rr], 1)
+  return setmetatable({ id = id, pool = self }, Job)
+end
+
+-- Wait until pred() holds: yield "io" on a scheduler actor (the completion
+-- async wakes the loop the scheduler sleeps in), else pump this loop.
+local function wait_until(pred, timeout_s)
+  local uv = require("uv")
+  local deadline = timeout_s and (uv.hrtime() + timeout_s * 1e9) or nil
+  local work = require("work")
+  local yield = work.offloop_ok()
+  local timer
+  while not pred() do
+    if deadline and uv.hrtime() >= deadline then
+      if timer then timer:close() end
+      return false
+    end
+    if yield then
+      -- bound the sleep, so a timeout is noticed with no completion to wake us
+      if deadline and not timer then
+        timer = uv.new_timer()
+        timer:start(math.max(1, math.floor((deadline - uv.hrtime()) / 1e6)), 0, function() end)
+      end
+      coroutine.yield("io", nil)
+    else
+      if deadline and not timer then
+        timer = uv.new_timer()
+        timer:start(math.max(1, math.floor((deadline - uv.hrtime()) / 1e6)), 0, function() end)
+      end
+      uv.run("once")
+    end
+  end
+  if timer then timer:close() end
+  return true
+end
+
+function Pool:wait(job, timeout_s)
+  if not wait_until(function() return job:done() end, timeout_s) then return nil, "timeout" end
+  return job:result()
+end
+
+function Pool:wait_all(timeout_s)
+  if not wait_until(function() return self.completed >= self.submitted end, timeout_s) then
+    return nil, "timeout"
+  end
+  return true
+end
+
+function Pool:stats()
+  return { slots = self.slots, submitted = self.submitted, completed = self.completed,
+           pending = self.submitted - self.completed }
+end
+
+function Pool:close()
+  if self.closed then return end
+  self.closed = true
+  for _, h in ipairs(self.workers) do raw.stop(h) end
+  for _, h in ipairs(self.workers) do raw.join(h) end
+  while bus.pull(self.inq) do end -- jobs nobody took
+end
+
 return M
