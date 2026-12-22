@@ -504,7 +504,7 @@ straight onto facts and knowledge.
 - **One `story` tool** with these nouns:
   - `book`, `chapter`, `scene`, `beat`, `line`
   - `thread`, `entity`, `fact`, `event`, `knows`
-  - `promise`, `proposal`, `finding`
+  - `promise`, `proposal`, `finding`, `rule`, `invariant`
   - `interview`, `draft`, `edit`, `extract`, `search`
   - `geo` and `check`: code-only world lookups (where is X, is X inside Y, can they
     get there in time, is this claim true) — see [story-world-tools.md](story-world-tools.md)
@@ -544,7 +544,7 @@ A `story bench` harness keeps the design honest:
 | Phase | Delivers |
 |---|---|
 | M1 ✓ | **Built 2026-09-27** (`lua/story/model.lua`, `lua/story/world.lua`, `tests/story_model.lua`, 84 checks). Model core (two clocks, reader as a knowledge holder, promises, exemptions): the tables, alias resolution, deltas and state as of `ord`, facts/knowledge with status and modality, FTS5, the JSONL mirror, and the `story` nouns for them. Tests port SE3's state-as-of and knowledge tests plus SE2's lost-update and duplicate-alias cases. |
-| M2 | Invent: the interview ledger, proposals, invariants and rules, and canon import from your planning docs (canon import built: `lua/story/canon.lua`). |
+| M2 (part) | **Built 2026-12-22** (`lua/story/model.lua`, `lua/story/world.lua`, `tests/story_model.lua`). The interview ledger: `st_dimension` (premise, tone, cast, world, structure, stakes, or your own → unknown, vague, solid, locked, open_by_design), `st_ledger` (every answer, kept), `st_assumption` (pending until the author confirms or refuses). `story interview next` asks one question: a pending assumption first, then the weakest unsettled dimension; a locked or open-by-design one is never re-asked or answered over. Rules and invariants: `st_rule` (kind rule or invariant, an optional test `forbid w1, w2` / `field F in a\|b` / `field F range lo..hi`, severity error or warning). Every model write is checked at write time: the author's write that breaks an error rule is refused (an exemption with `target=<rule id>`, or `force=true`, lets it through); the model's is proposed with the breach on the proposal, and accepting it is blocked the same way. Invariants and rules go into every drafting packet as plain statements, and a drafted paragraph is checked against the forbid rules. The model's answers, rules and invariants arrive as proposals like everything else. **Still open:** canon import from planning docs (built separately: `lua/story/canon.lua`), and turning interview answers into proposed entities, facts and threads. |
 | M3 | Structure → expansion: scenes, beats, planned events and promises, checked against state at plan time; tiered context selection with the inspector; the cache-friendly layout; beat-level writing (paragraph as an option); prose anchors. |
 | M4 | Write-back: anchored extraction after each write; the diff against plan and canon; proposals and findings; import of the three existing books. |
 | M5 | Edit and lengthen as span operations with constraints; the detectors; remediation. |

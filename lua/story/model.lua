@@ -55,7 +55,8 @@ M.READER = "reader"
 
 -- ---- schema ------------------------------------------------------------------------------
 M.TABLES = { "st_entity", "st_alias", "st_event", "st_delta", "st_fact", "st_knows", "st_promise",
-             "st_exemption", "st_proposal", "st_change", "st_seq", "st_fts" }
+             "st_exemption", "st_proposal", "st_change", "st_seq", "st_fts",
+             "st_dimension", "st_ledger", "st_assumption", "st_rule" }
 local ready = false
 function M.ensure_schema()
   if ready then return true end
@@ -86,6 +87,16 @@ function M.ensure_schema()
         result TEXT, PRIMARY KEY (book, id))]],
     [[CREATE TABLE IF NOT EXISTS st_change (book TEXT, seq INTEGER, kind TEXT, target TEXT, before TEXT,
         after TEXT, via TEXT, PRIMARY KEY (book, seq))]],
+    -- M2: the interview ledger (a state per dimension, every answer kept, and
+    -- the assumptions awaiting the author) and the book's rules/invariants
+    [[CREATE TABLE IF NOT EXISTS st_dimension (book TEXT, id TEXT, state TEXT, note TEXT, source TEXT,
+        PRIMARY KEY (book, id))]],
+    [[CREATE TABLE IF NOT EXISTS st_ledger (book TEXT, id TEXT, dimension TEXT, question TEXT, answer TEXT,
+        state TEXT, source TEXT, PRIMARY KEY (book, id))]],
+    [[CREATE TABLE IF NOT EXISTS st_assumption (book TEXT, id TEXT, dimension TEXT, body TEXT, status TEXT,
+        source TEXT, PRIMARY KEY (book, id))]],
+    [[CREATE TABLE IF NOT EXISTS st_rule (book TEXT, id TEXT, kind TEXT, body TEXT, test TEXT, severity TEXT,
+        status TEXT, source TEXT, PRIMARY KEY (book, id))]],
     [[CREATE VIRTUAL TABLE IF NOT EXISTS st_fts USING fts5(book UNINDEXED, kind UNINDEXED, id UNINDEXED,
         text, tokenize = 'porter unicode61')]],
   } do run(sql) end
@@ -99,7 +110,8 @@ function M.drop_book(book)
 end
 
 -- ---- ids, names -----------------------------------------------------------------------
-local PREFIX = { fact = "F", event = "E", knows = "K", promise = "P", exemption = "X", proposal = "Q", change = "" }
+local PREFIX = { fact = "F", event = "E", knows = "K", promise = "P", exemption = "X", proposal = "Q", change = "",
+                 ledger = "L", assumption = "A", rule = "R" }
 local function next_id(book, kind)
   local r = one("SELECT n FROM st_seq WHERE book = ? AND kind = ?", { book, kind })
   local n = (r and r.n or 0) + 1
@@ -573,6 +585,307 @@ function M.add_exemption(book, x, via)
   return id
 end
 
+-- ---- the interview ledger (M2) ---------------------------------------------------------------------
+-- The interview asks one question at a time, aimed at the weakest dimension
+-- that is not settled. A dimension's state only says how far the author has
+-- pinned it down; the answers themselves stay in st_ledger, oldest first, so
+-- "what did I say about the tone" is a query, not a scroll through chat.
+-- Vague answers become explicit assumptions the author confirms or refuses,
+-- never silent inventions (docs/story-model.md, "1. Invent").
+M.DIMENSIONS = { "premise", "tone", "cast", "world", "structure", "stakes" }
+M.DIM_RANK = { unknown = 0, vague = 1, solid = 2, locked = 3, open_by_design = 3 }
+M.QUESTIONS = {
+  premise = "In one or two sentences: what is this book about, and what happens to whom?",
+  tone = "How should it feel to read: what is the register, the humour, the darkness, the pace?",
+  cast = "Who are the people who matter, and what does each one want?",
+  world = "Where and when is it set, and what is true there that is not true here?",
+  structure = "How is it told: whose point of view, what tense, how many parts, in what order?",
+  stakes = "What is lost if they fail, and who pays for it?",
+}
+
+local function settled(state) return state == "locked" or state == "open_by_design" end
+
+function M.dimension(book, id)
+  return one("SELECT * FROM st_dimension WHERE book = ? AND id = ?", { book, id })
+    or { book = book, id = id, state = "unknown", note = "", source = "" }
+end
+
+-- Every dimension in interview order: the six fixed ones, then any the author added.
+function M.dimensions(book)
+  local out, seen = {}, {}
+  for _, d in ipairs(M.DIMENSIONS) do out[#out + 1] = M.dimension(book, d); seen[d] = true end
+  for _, r in ipairs(q("SELECT * FROM st_dimension WHERE book = ? ORDER BY id", { book })) do
+    if not seen[r.id] then out[#out + 1] = r end
+  end
+  return out
+end
+
+local function dim_name(d)
+  d = tostring(d or ""):lower():gsub("%s+", "_")
+  if not d:match("^[%w_]+$") then return nil, "dimension= must be a word (" .. table.concat(M.DIMENSIONS, "|") .. " or your own)" end
+  return d
+end
+
+function M.set_dimension(book, dim, state, note, via)
+  local d, de = dim_name(dim)
+  if not d then return nil, de end
+  if not M.DIM_RANK[state or ""] then return nil, "state must be unknown|vague|solid|locked|open_by_design" end
+  local cur = M.dimension(book, d)
+  run("INSERT OR REPLACE INTO st_dimension(book, id, state, note, source) VALUES(?,?,?,?,?)",
+    { book, d, state, note or cur.note or "", via or "author" })
+  log_change(book, "dimension", d, { state = cur.state }, { state = state }, via)
+  return d .. " " .. state
+end
+
+-- An answer: recorded in the ledger and the dimension raised to `state`
+-- (solid by default; vague when the author was not sure). A settled
+-- dimension is never re-asked, so it cannot be answered over either.
+function M.answer(book, a, via)
+  local d, de = dim_name(a.dimension)
+  if not d then return nil, de end
+  if not a.answer or not tostring(a.answer):match("%S") then return nil, "an answer needs answer=" end
+  local state = a.state or "solid"
+  if not (state == "vague" or state == "solid" or state == "locked") then return nil, "an answer's state is vague|solid|locked" end
+  local cur = M.dimension(book, d)
+  if settled(cur.state) then
+    return nil, d .. " is " .. cur.state .. " -- unlock it first (interview unlock dimension=" .. d .. ")"
+  end
+  local id = next_id(book, "ledger")
+  run("INSERT INTO st_ledger(book, id, dimension, question, answer, state, source) VALUES(?,?,?,?,?,?,?)",
+    { book, id, d, a.question or M.QUESTIONS[d] or "", tostring(a.answer), state, a.source or via or "author" })
+  fts_put(book, "ledger", id, tostring(a.answer))
+  -- a later vague answer does not undo an earlier solid one
+  if M.DIM_RANK[state] >= M.DIM_RANK[cur.state] then M.set_dimension(book, d, state, nil, via) end
+  log_change(book, "ledger", id, nil, { dimension = d, answer = a.answer, state = state }, via)
+  return id
+end
+
+function M.ledger(book, dim)
+  if dim then return q("SELECT * FROM st_ledger WHERE book = ? AND dimension = ? ORDER BY CAST(SUBSTR(id, 2) AS INTEGER)", { book, dim }) end
+  return q("SELECT * FROM st_ledger WHERE book = ? ORDER BY CAST(SUBSTR(id, 2) AS INTEGER)", { book })
+end
+
+-- "I assumed X": recorded pending, whoever makes it -- it is not canon, it is
+-- the record that something was filled in, so the author can see and decide.
+function M.assume(book, a, via)
+  local d, de = dim_name(a.dimension)
+  if not d then return nil, de end
+  if not a.body or not tostring(a.body):match("%S") then return nil, "an assumption needs body=" end
+  local cur = M.dimension(book, d)
+  if settled(cur.state) then return nil, d .. " is " .. cur.state .. ": nothing to assume" end
+  local id = next_id(book, "assumption")
+  run("INSERT INTO st_assumption(book, id, dimension, body, status, source) VALUES(?,?,?,?,'pending',?)",
+    { book, id, d, tostring(a.body), a.source or via or "model" })
+  log_change(book, "assumption", id, nil, { dimension = d, body = a.body }, via)
+  return id
+end
+
+function M.assumptions(book, status)
+  return q("SELECT * FROM st_assumption WHERE book = ? AND status = ? ORDER BY CAST(SUBSTR(id, 2) AS INTEGER)",
+    { book, status or "pending" })
+end
+
+-- Confirming makes the assumption an answer (vague: the author agreed, they
+-- did not say it); refusing keeps the row so it is never assumed again unseen.
+function M.decide_assumption(book, id, confirm, via)
+  id = tostring(id or ""):upper()
+  local r = one("SELECT * FROM st_assumption WHERE book = ? AND id = ?", { book, id })
+  if not r then return nil, "no assumption " .. id end
+  if r.status ~= "pending" then return nil, id .. " is already " .. r.status end
+  if confirm then
+    local cur = M.dimension(book, r.dimension)
+    if not settled(cur.state) then
+      local lid, le = M.answer(book, { dimension = r.dimension, question = "assumed", answer = r.body,
+        state = M.DIM_RANK[cur.state] >= M.DIM_RANK.vague and cur.state or "vague", source = "assumption:" .. id }, via)
+      if not lid then return nil, le end
+    end
+  end
+  local st = confirm and "confirmed" or "refused"
+  run("UPDATE st_assumption SET status = ? WHERE book = ? AND id = ?", { st, book, id })
+  log_change(book, "assumption", id, { status = "pending" }, { status = st }, via)
+  return id .. " " .. st
+end
+
+-- The next thing to ask: a pending assumption first (it is cheap to settle and
+-- something may already lean on it), then the weakest unsettled dimension.
+-- nil when every dimension is locked or open by design.
+function M.next_question(book)
+  local pend = M.assumptions(book, "pending")[1]
+  if pend then
+    return { kind = "assumption", id = pend.id, dimension = pend.dimension,
+             question = "I assumed: " .. pend.body .. " -- is that right?" }
+  end
+  local best
+  for i, d in ipairs(M.dimensions(book)) do
+    if not settled(d.state) then
+      local r = M.DIM_RANK[d.state] or 0
+      if not best or r < best.rank then best = { rank = r, d = d, i = i } end
+    end
+  end
+  if not best then return nil end
+  local d = best.d
+  local said = M.ledger(book, d.id)
+  local qn = M.QUESTIONS[d.id] or ("Tell me about the " .. d.id:gsub("_", " ") .. ".")
+  if d.state == "vague" and #said > 0 then
+    qn = "You said: \"" .. said[#said].answer .. "\". Pin it down: " .. qn
+  end
+  return { kind = "question", dimension = d.id, state = d.state, question = qn, said = said }
+end
+
+-- ---- rules and invariants (M2) --------------------------------------------------------------------
+-- A rule is a truth of the world ("magic costs blood"); an invariant is a
+-- truth of the telling ("close third, past tense"). Both go to the drafter as
+-- written. A rule MAY carry a test the model can check at write time:
+--   forbid gun, pistol           -- none of these words in what is written
+--   field status in alive|dead   -- a `X status=...` delta takes one of these
+--   field age range 0..120       -- a `X age=...` delta is a number in range
+-- An exemption whose target is the rule's id lets a deliberate break through.
+M.RULE_KINDS = { rule = true, invariant = true }
+M.SEVERITY = { error = true, warning = true }
+
+local function trim(s) return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
+
+function M.parse_test(s)
+  s = trim(s)
+  if s == "" then return nil end
+  local words = s:match("^forbid%s+(.+)$")
+  if words then
+    local out = {}
+    for raw in words:gmatch("[^,]+") do local w = trim(raw):lower(); if w ~= "" then out[#out + 1] = w end end
+    if #out == 0 then return nil, "forbid needs words: forbid gun, pistol" end
+    return { op = "forbid", words = out }
+  end
+  local f, vals = s:match("^field%s+([%w_]+)%s+in%s+(.+)$")
+  if f then
+    local set = {}
+    for raw in vals:gmatch("[^|,]+") do local v = trim(raw):lower(); if v ~= "" then set[v] = true end end
+    return { op = "in", field = f, values = set, text = vals }
+  end
+  local lo, hi
+  f, lo, hi = s:match("^field%s+([%w_]+)%s+range%s+(%-?[%d%.]+)%s*%.%.%s*(%-?[%d%.]+)$")
+  if f then return { op = "range", field = f, lo = tonumber(lo), hi = tonumber(hi) } end
+  return nil, "cannot read test '" .. s .. "' (forbid w1, w2 | field F in a|b | field F range lo..hi)"
+end
+
+function M.add_rule(book, r, via)
+  local kind = r.kind or "rule"
+  if not M.RULE_KINDS[kind] then return nil, "kind must be rule|invariant" end
+  if not r.body or not tostring(r.body):match("%S") then return nil, "a " .. kind .. " needs body=" end
+  local test = trim(r.test)
+  if test ~= "" then
+    local _, te = M.parse_test(test)
+    if te then return nil, te end
+  end
+  local sev = r.severity or "error"
+  if not M.SEVERITY[sev] then return nil, "severity must be error|warning" end
+  local id = r.id or next_id(book, "rule")
+  run("INSERT INTO st_rule(book, id, kind, body, test, severity, status, source) VALUES(?,?,?,?,?,?,?,?)",
+    { book, id, kind, tostring(r.body), test, sev, r.status or "canon", r.source or via or "author" })
+  fts_put(book, "rule", id, tostring(r.body))
+  log_change(book, "rule", id, nil, r, via)
+  return id
+end
+
+function M.retire_rule(book, id, via)
+  id = tostring(id or ""):upper()
+  local r = one("SELECT * FROM st_rule WHERE book = ? AND id = ?", { book, id })
+  if not r then return nil, "no rule " .. id end
+  if r.status ~= "canon" then return nil, id .. " is already " .. r.status end
+  run("UPDATE st_rule SET status = 'retconned' WHERE book = ? AND id = ?", { book, id })
+  log_change(book, "rule", id, { status = r.status }, { status = "retconned" }, via)
+  return id .. " retired"
+end
+
+function M.rules(book, kind)
+  if kind then return q("SELECT * FROM st_rule WHERE book = ? AND status = 'canon' AND kind = ? ORDER BY CAST(SUBSTR(id, 2) AS INTEGER)", { book, kind }) end
+  return q("SELECT * FROM st_rule WHERE book = ? AND status = 'canon' ORDER BY kind, CAST(SUBSTR(id, 2) AS INTEGER)", { book })
+end
+
+-- What a write would put into the world: its words, and the field values it sets.
+local function write_content(kind, action, p)
+  local texts, sets = {}, {}
+  local function t(x) if type(x) == "string" and x:match("%S") then texts[#texts + 1] = x end end
+  if kind == "fact" then t(p.body)
+  elseif kind == "event" then
+    t(p.summary)
+    for _, line in ipairs(type(p.deltas) == "table" and p.deltas or M.split_deltas(p.deltas)) do
+      local d = type(line) == "table" and line or M.parse_delta(line)
+      if d and d.op == "set" then sets[#sets + 1] = d; t(tostring(d.value)) end
+    end
+  elseif kind == "entity" then t(p.name); t(p.body); t(p.alias)
+    for _, a in ipairs(type(p.aliases) == "table" and p.aliases or {}) do t(a) end
+  elseif kind == "knows" then t(p.version)
+  elseif kind == "promise" then t(p.body); t(p.payoff)
+  elseif kind == "interview" then t(p.answer)
+  end
+  return texts, sets
+end
+
+local function word_at(text, w)
+  local pat = w:gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0")
+  return text:lower():find("%f[%w]" .. pat .. "%f[%W]") ~= nil
+end
+
+local function exempted(book, rule_id)
+  return one("SELECT id FROM st_exemption WHERE book = ? AND upper(target) = ?", { book, rule_id }) ~= nil
+end
+
+-- The canon rules a write would break -> { {rule=, severity=, body=, why=} }.
+-- Rules, invariants, exemptions and the interview's own bookkeeping are not
+-- world content and are never checked (a rule naming its forbidden word
+-- must not trip itself).
+function M.violations(book, kind, action, payload)
+  local out = {}
+  if kind == "rule" or kind == "exemption" or (kind == "interview" and action ~= "answer") then return out end
+  local texts, sets = write_content(kind, action, payload or {})
+  for _, r in ipairs(M.rules(book)) do
+    local test = r.test ~= "" and M.parse_test(r.test)
+    if test and not exempted(book, r.id) then
+      local why
+      if test.op == "forbid" then
+        for _, w in ipairs(test.words) do
+          for _, tx in ipairs(texts) do if not why and word_at(tx, w) then why = "uses '" .. w .. "'" end end
+        end
+      else
+        for _, d in ipairs(sets) do
+          if not why and d.field == test.field then
+            local v = trim(d.value)
+            if test.op == "in" and not test.values[v:lower()] then
+              why = d.field .. "=" .. v .. " is not one of " .. test.text
+            elseif test.op == "range" then
+              local n = tonumber(v)
+              if not n or n < test.lo or n > test.hi then
+                why = d.field .. "=" .. v .. " is outside " .. test.lo .. ".." .. test.hi
+              end
+            end
+          end
+        end
+      end
+      if why then out[#out + 1] = { rule = r.id, severity = r.severity, body = r.body, why = why } end
+    end
+  end
+  return out
+end
+
+-- Forbid rules against free prose (a draft paragraph): the same words, the same exemptions.
+function M.check_text(book, text)
+  return M.violations(book, "fact", "add", { body = text })
+end
+
+function M.format_violations(vs)
+  local out = {}
+  for _, v in ipairs(vs) do
+    out[#out + 1] = string.format("rule %s (%s) \"%s\": %s", v.rule, v.severity, v.body, v.why)
+  end
+  return table.concat(out, "; ")
+end
+
+function M.split_violations(vs)
+  local errs, warns = {}, {}
+  for _, v in ipairs(vs) do if v.severity == "error" then errs[#errs + 1] = v else warns[#warns + 1] = v end end
+  return errs, warns
+end
+
 -- ---- proposals: the only way the model changes canon ------------------------------------------------
 -- kind + action + payload is exactly a call that would be made directly;
 -- accepting runs it (via "proposal:Qn"). `evidence` = { path, line, quote }:
@@ -599,9 +912,9 @@ function M.propose(book, pr, root)
   end
   local id = next_id(book, "proposal")
   run([[INSERT INTO st_proposal(book,id,grp,kind,action,payload,summary,evidence,origin,plan_match,status,result)
-        VALUES(?,?,?,?,?,?,?,?,?,?,'pending','')]],
+        VALUES(?,?,?,?,?,?,?,?,?,?,'pending',?)]],
     { book, id, pr.grp or "", pr.kind, pr.action or "add", json.encode(pr.payload or {}), pr.summary or "",
-      ev and json.encode(ev) or "", pr.origin or "model", pr.plan_match and 1 or 0 })
+      ev and json.encode(ev) or "", pr.origin or "model", pr.plan_match and 1 or 0, pr.result or "" })
   return id
 end
 
@@ -624,14 +937,23 @@ end
 
 -- Accept: apply each (in id order, so an entity proposed before a fact about
 -- it lands first), recording what happened. One failing does not stop the rest.
-function M.accept(book, rows)
+-- A proposal that would break an error-severity rule is not applied unless
+-- opts.force (or an exemption for that rule has been added since).
+function M.accept(book, rows, opts)
+  opts = opts or {}
   local out = {}
   for _, r in ipairs(rows) do
+    local payload = r.status == "pending" and json.decode(r.payload)
+    local errs = payload and not opts.force and M.split_violations(M.violations(book, r.kind, r.action, payload)) or {}
     if r.status ~= "pending" then
       out[#out + 1] = r.id .. ": already " .. r.status
+    elseif #errs > 0 then
+      local why = "breaks " .. M.format_violations(errs) .. " (exempt the rule or accept with force=true)"
+      run("UPDATE st_proposal SET result = ? WHERE book = ? AND id = ?", { why, book, r.id })
+      out[#out + 1] = r.id .. ": NOT applied -- " .. why
     else
       local fn = M.APPLY[r.kind .. "." .. r.action]
-      local ok, res, e = pcall(fn, book, json.decode(r.payload), "proposal:" .. r.id)
+      local ok, res, e = pcall(fn, book, payload, "proposal:" .. r.id)
       if ok and res then
         run("UPDATE st_proposal SET status = 'accepted', result = ? WHERE book = ? AND id = ?", { tostring(res), book, r.id })
         out[#out + 1] = r.id .. ": accepted -> " .. tostring(res)
@@ -677,6 +999,10 @@ M.APPLY["knows.add"] = function(book, p, via) return M.add_knows(book, p, via) e
 M.APPLY["promise.add"] = function(book, p, via) return M.add_promise(book, p, via) end
 M.APPLY["promise.pay"] = function(book, p, via) return M.pay_promise(book, p.id, p.payoff, via) end
 M.APPLY["exemption.add"] = function(book, p, via) return M.add_exemption(book, p, via) end
+M.APPLY["rule.add"] = function(book, p, via) return M.add_rule(book, p, via) end
+M.APPLY["rule.retire"] = function(book, p, via) return M.retire_rule(book, p.id, via) end
+M.APPLY["interview.answer"] = function(book, p, via) return M.answer(book, p, via) end
+M.APPLY["interview.state"] = function(book, p, via) return M.set_dimension(book, p.dimension, p.state, p.note, via) end
 
 -- ---- search --------------------------------------------------------------------------------------------
 function M.search(book, query, kinds, mode)
@@ -702,6 +1028,10 @@ M.MIRROR = {
   { file = "promises", tbl = "st_promise", key = "id" },
   { file = "exemptions", tbl = "st_exemption", key = "id" },
   { file = "proposals", tbl = "st_proposal", key = "id" },
+  { file = "dimensions", tbl = "st_dimension", key = "id" },
+  { file = "ledger", tbl = "st_ledger", key = "id" },
+  { file = "assumptions", tbl = "st_assumption", key = "id" },
+  { file = "rules", tbl = "st_rule", key = "id" },
   { file = "seq", tbl = "st_seq", key = "kind" },
 }
 
@@ -784,6 +1114,8 @@ function M.import(book, root)
   for _, e in ipairs(q("SELECT id, summary FROM st_event WHERE book = ?", { book })) do fts_put(book, "event", e.id, e.summary) end
   for _, p in ipairs(q("SELECT id, body FROM st_promise WHERE book = ?", { book })) do fts_put(book, "promise", p.id, p.body) end
   for _, k in ipairs(q("SELECT id, version FROM st_knows WHERE book = ?", { book })) do fts_put(book, "knows", k.id, k.version) end
+  for _, r in ipairs(q("SELECT id, body FROM st_rule WHERE book = ?", { book })) do fts_put(book, "rule", r.id, r.body) end
+  for _, l in ipairs(q("SELECT id, answer FROM st_ledger WHERE book = ?", { book })) do fts_put(book, "ledger", l.id, l.answer) end
   bog.store.kv_set("story.mirror." .. book, require("workflow").hash(table.concat(all, "\0")))
   return counts
 end

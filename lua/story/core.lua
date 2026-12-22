@@ -591,7 +591,7 @@ for k, v in pairs(sdl.PROPS) do
   if not M.tool.input_schema.properties[k] then M.tool.input_schema.properties[k] = v end
 end
 M.tool.input_schema.properties.noun.description = "book|asset|search|character|chapter|style|plan|draft|"
-  .. "entity|event|fact|knows|promise|exemption|proposal|lore|model|geo|check|kb|canon|pass|dialogue"
+  .. "entity|event|fact|knows|promise|exemption|proposal|interview|rule|invariant|lore|model|geo|check|kb|canon|pass|dialogue"
 
 function M.register()
   if bog and bog.tools and bog.tools.register then bog.tools.register("story", M.tool) end

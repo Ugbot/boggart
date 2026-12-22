@@ -338,6 +338,21 @@ function M.packet(book, n, p, task, opts)
   end
   add("Voice", voice, 1600, true)
 
+  -- 1b. the book's invariants and world rules (story model, M2): what the
+  -- author settled about how it is told and what is true there. Only their
+  -- plain statements -- a rule's test (its forbidden words) stays with the
+  -- checker, where naming a word cannot prime it.
+  local okr, settled = pcall(function()
+    local sm = require("story.model")
+    if not sm.ensure_schema() then return nil end
+    sm.sync_in(book.name, book.root)
+    local ls = {}
+    for _, r in ipairs(sm.rules(book.name, "invariant")) do ls[#ls + 1] = "- " .. r.body end
+    for _, r in ipairs(sm.rules(book.name, "rule")) do ls[#ls + 1] = "- " .. r.body end
+    return table.concat(ls, "\n")
+  end)
+  if okr and settled then add("Settled for this book", settled, 1200, true) end
+
   -- 2. the plan as the chapter's running summary
   local plan_lines = { "Chapter " .. n .. (p.meta.title and (": " .. p.meta.title) or "") }
   if p.card then plan_lines[#plan_lines + 1] = "Card: " .. p.card end
@@ -497,6 +512,14 @@ function M.style_lines(book, p, prose, label)
       out[#out + 1] = string.format("style: %d warning(s) -- story style check", r.warnings)
     end
   end
+  -- the story model's forbid rules, on the prose as written (reported, never
+  -- blocking: the paragraph is already on disk and redo is the fix)
+  local okr, vs = pcall(function()
+    local sm = require("story.model")
+    if not sm.ensure_schema() then return {} end
+    return sm.check_text(book.name, prose)
+  end)
+  if okr and vs and #vs > 0 then out[#out + 1] = "RULE: breaks " .. require("story.model").format_violations(vs) end
   local B = bl.load(book.root)
   if B then
     local d = bl.drift(prose, B)

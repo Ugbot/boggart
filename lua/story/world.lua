@@ -1,6 +1,6 @@
 -- story/world.lua -- the `story` tool's nouns over the story model
 -- (lua/story/model.lua): entity, event, fact, knows, promise, exemption,
--- proposal, lore, model.
+-- proposal, lore, model, and (M2) interview, rule, invariant.
 --
 -- WHO IS ASKING decides what a write does (docs/story-model.md, decision 3):
 --   * the author, typing /story ... or `boggart story ...`  -> canon, directly;
@@ -35,24 +35,44 @@ end
 
 -- A write: applied (author) or proposed (model). `summary` is what the author
 -- reads in the proposal list.
+-- The book's rules are checked here, at write time, on both paths: the
+-- author's write that breaks an error rule is refused (force=true, or an
+-- exemption for the rule, lets a deliberate break through); the model's is
+-- still proposed, with the breach on the proposal for the author to judge.
+-- -> refusal | nil, note to append (may be "")
+local function rule_gate(b, a, kind, action, payload)
+  local vs = sm.violations(b.name, kind, action, payload)
+  local errs = sm.split_violations(vs)
+  if #errs > 0 and a.force ~= true then
+    return E("refused: breaks " .. sm.format_violations(errs) .. " -- add an exemption (exemption add target="
+      .. errs[1].rule .. " reason=...) or pass force=true")
+  end
+  return nil, #vs > 0 and ("\nRULE WARNING: " .. sm.format_violations(vs)) or ""
+end
+
 local function write(b, a, kind, action, payload, summary)
   if a._author then
+    local refused, note = rule_gate(b, a, kind, action, payload)
+    if refused then return refused end
     local fn = sm.APPLY[kind .. "." .. action]
     local res, err = fn(b.name, payload, "author")
     if not res then return E(tostring(err)) end
     sm.export(b.name, b.root)
-    return string.format("%s %s: %s", kind, action == "add" and "added" or action, tostring(res))
+    return string.format("%s %s: %s", kind, action == "add" and "added" or action, tostring(res)) .. note
   end
+  local vs = sm.violations(b.name, kind, action, payload)
+  local breach = #vs > 0 and ("breaks " .. sm.format_violations(vs)) or nil
   local ev
   if a.evidence_path or a.quote then
     ev = { path = a.evidence_path, line = tonumber(a.evidence_line), quote = a.quote }
   end
   local id, e = sm.propose(b.name, { kind = kind, action = action, payload = payload, summary = summary,
-    evidence = ev, origin = a.origin or "model", grp = a.group, plan_match = a.plan_match == true }, b.root)
+    evidence = ev, origin = a.origin or "model", grp = a.group, plan_match = a.plan_match == true,
+    result = breach }, b.root)
   if not id then return E(tostring(e)) end
   sm.export(b.name, b.root)
-  return string.format("Proposed %s: %s\n(Canon changes only when the author accepts it: /story proposal accept ids=%s)",
-    id, summary, id)
+  return string.format("Proposed %s: %s\n(Canon changes only when the author accepts it: /story proposal accept ids=%s)%s",
+    id, summary, id, breach and ("\nRULE: this " .. breach) or "")
 end
 
 local function as_of(a) return tonumber(a.as_of or a.t) end
@@ -200,10 +220,12 @@ local function event_add(a)
     if d.target then local _, te = sm.resolve1(b.name, d.target); if te then return E(te) end end
   end
   if a._author then
+    local refused, note = rule_gate(b, a, "event", "add", p)
+    if refused then return refused end
     local id, w = sm.add_event(b.name, p, "author")
     if not id then return E(tostring(w)) end
     sm.export(b.name, b.root)
-    return "event added: " .. id .. ((#w > 0) and ("\nWARNING: " .. table.concat(w, "\nWARNING: ")) or "")
+    return "event added: " .. id .. ((#w > 0) and ("\nWARNING: " .. table.concat(w, "\nWARNING: ")) or "") .. note
   end
   return write(b, a, "event", "add", p, string.format("t=%s %s%s", tostring(p.t), p.summary or "",
     #p.deltas > 0 and (" [" .. table.concat(p.deltas, "; ") .. "]") or ""))
@@ -416,9 +438,123 @@ local function proposal_decide(a, accept)
   local b, e = open(a); if not b then return E(e) end
   local rows = sm.select_proposals(b.name, { ids = a.ids or a.id, group = a.group, all = a.all == true })
   if #rows == 0 then return E("no matching proposals (ids=, group= or all=true)") end
-  local res = accept and sm.accept(b.name, rows) or sm.reject(b.name, rows, a.reason)
+  local res = accept and sm.accept(b.name, rows, { force = a.force == true }) or sm.reject(b.name, rows, a.reason)
   sm.export(b.name, b.root)
   return table.concat(res, "\n")
+end
+
+-- ---- interview (M2): the ledger, one question at a time -----------------------------------------------
+local function dim_of(a) return a.dimension or a.dim end
+
+local function interview_status(a)
+  local b, e = open(a); if not b then return E(e) end
+  local out = { "Interview ledger for " .. b.name .. ":" }
+  for _, d in ipairs(sm.dimensions(b.name)) do
+    local said = sm.ledger(b.name, d.id)
+    out[#out + 1] = string.format("  %-14s %-15s %d answer%s", d.id, d.state, #said, #said == 1 and "" or "s")
+    if #said > 0 then out[#out + 1] = "      latest " .. said[#said].id .. ": " .. said[#said].answer:sub(1, 140) end
+  end
+  local pend = sm.assumptions(b.name, "pending")
+  if #pend > 0 then
+    out[#out + 1] = "Assumptions awaiting the author:"
+    for _, r in ipairs(pend) do out[#out + 1] = string.format("  %s [%s] %s", r.id, r.dimension, r.body) end
+  end
+  return table.concat(out, "\n")
+end
+
+local function interview_next(a)
+  local b, e = open(a); if not b then return E(e) end
+  local nq = sm.next_question(b.name)
+  if not nq then return "Every dimension is locked or open by design: nothing left to ask." end
+  if nq.kind == "assumption" then
+    return string.format("%s [%s] %s\n(the author settles it: /story interview confirm id=%s | refuse id=%s)",
+      nq.id, nq.dimension, nq.question, nq.id, nq.id)
+  end
+  local out = { string.format("Ask about %s (now %s): %s", nq.dimension, nq.state, nq.question) }
+  for _, l in ipairs(nq.said or {}) do out[#out + 1] = string.format("  said %s (%s): %s", l.id, l.state, l.answer:sub(1, 140)) end
+  out[#out + 1] = "Record it: interview answer dimension=" .. nq.dimension .. " answer=\"...\" [state=vague|solid|locked]"
+  return table.concat(out, "\n")
+end
+
+local function interview_answer(a)
+  local b, e = open(a); if not b then return E(e) end
+  local d = dim_of(a)
+  if not d then return E("interview answer needs dimension=") end
+  local p = { dimension = d, answer = a.answer or a.text or a.body, state = a.state, question = a.question }
+  if not p.answer then return E("interview answer needs answer=") end
+  return write(b, a, "interview", "answer", p, string.format("%s (%s): %s", d, p.state or "solid", tostring(p.answer)))
+end
+
+local function interview_set(state)
+  return function(a)
+    local b, e = open(a); if not b then return E(e) end
+    local d = dim_of(a)
+    if not d then return E("needs dimension=") end
+    return write(b, a, "interview", "state", { dimension = d, state = state, note = a.note }, d .. " -> " .. state)
+  end
+end
+
+local function interview_assume(a)
+  local b, e = open(a); if not b then return E(e) end
+  local id, err = sm.assume(b.name, { dimension = dim_of(a), body = a.body or a.text }, a._author and "author" or "model")
+  if not id then return E(tostring(err)) end
+  sm.export(b.name, b.root)
+  return "Assumption " .. id .. " recorded (pending: /story interview confirm id=" .. id .. " | refuse id=" .. id .. ")"
+end
+
+local function interview_decide(confirm)
+  return function(a)
+    if not a._author then return E("only the author confirms or refuses an assumption") end
+    local b, e = open(a); if not b then return E(e) end
+    local res, err = sm.decide_assumption(b.name, a.id or a.ids, confirm, "author")
+    if not res then return E(tostring(err)) end
+    sm.export(b.name, b.root)
+    return res
+  end
+end
+
+-- ---- rules and invariants (M2) ---------------------------------------------------------------------------
+local function rule_add_kind(kind)
+  return function(a)
+    local b, e = open(a); if not b then return E(e) end
+    local r = { kind = kind or a.kind or "rule", body = a.body or a.text, test = a.test, severity = a.severity,
+                source = a.source }
+    if not r.body then return E(r.kind .. " add needs body=") end
+    return write(b, a, "rule", "add", r, r.kind .. ": " .. r.body .. (r.test and (" [" .. r.test .. "]") or ""))
+  end
+end
+
+local function rule_list_kind(kind)
+  return function(a)
+    local b, e = open(a); if not b then return E(e) end
+    local rows = sm.rules(b.name, kind or a.kind)
+    if #rows == 0 then return "No " .. (kind or a.kind or "rule") .. "s." end
+    local out = {}
+    for _, r in ipairs(rows) do
+      out[#out + 1] = string.format("%s [%s%s] %s%s", r.id, r.kind, r.test ~= "" and (", " .. r.severity) or "", r.body,
+        r.test ~= "" and ("  -- checks: " .. r.test) or "")
+    end
+    return table.concat(out, "\n")
+  end
+end
+
+local function rule_retire(a)
+  local b, e = open(a); if not b then return E(e) end
+  local id = tostring(a.id or ""):upper()
+  return write(b, a, "rule", "retire", { id = id }, "retire " .. id)
+end
+
+-- Prose against the rules' forbidden words: text= directly or path= a file in the book.
+local function rule_check(a)
+  local b, e = open(a); if not b then return E(e) end
+  local text = a.text
+  if not text and a.path then text = sb.read(b.root .. "/" .. a.path) end
+  if not text then return E("rule check needs text= or path=") end
+  local vs = sm.check_text(b.name, text)
+  if #vs == 0 then return "No rule broken." end
+  local out = {}
+  for _, v in ipairs(vs) do out[#out + 1] = string.format("%s (%s) %s: %s", v.rule, v.severity, v.body, v.why) end
+  return table.concat(out, "\n")
 end
 
 -- ---- lore search, model ---------------------------------------------------------------------------------
@@ -439,9 +575,12 @@ local function model_status(a)
   local b, e = open(a); if not b then return E(e) end
   local function n(t, w) return ((sm.q("SELECT count(*) AS n FROM " .. t .. " WHERE book = ?" .. (w or ""), { b.name }) or {})[1] or {}).n or 0 end
   return string.format("%s: %d entities, %d events, %d canon facts (%d retconned), %d knowledge rows, "
-    .. "%d open promises, %d pending proposals\nmirror: %s/.boggart/story/", b.name, n("st_entity"), n("st_event"),
+    .. "%d open promises, %d pending proposals, %d rules, %d invariants, %d interview answers, %d pending assumptions"
+    .. "\nmirror: %s/.boggart/story/", b.name, n("st_entity"), n("st_event"),
     n("st_fact", " AND status = 'canon'"), n("st_fact", " AND status = 'retconned'"), n("st_knows"),
-    n("st_promise", " AND status = 'open'"), n("st_proposal", " AND status = 'pending'"), b.root)
+    n("st_promise", " AND status = 'open'"), n("st_proposal", " AND status = 'pending'"),
+    n("st_rule", " AND status = 'canon' AND kind = 'rule'"), n("st_rule", " AND status = 'canon' AND kind = 'invariant'"),
+    n("st_ledger"), n("st_assumption", " AND status = 'pending'"), b.root)
 end
 
 local function model_export(a)
@@ -471,9 +610,14 @@ M.ACTIONS = {
   proposal = { list = proposal_list, accept = function(a) return proposal_decide(a, true) end,
                reject = function(a) return proposal_decide(a, false) end },
   lore = { search = lore_search },
+  interview = { status = interview_status, next = interview_next, answer = interview_answer,
+                assume = interview_assume, confirm = interview_decide(true), refuse = interview_decide(false),
+                lock = interview_set("locked"), open = interview_set("open_by_design"), unlock = interview_set("solid") },
+  rule = { add = rule_add_kind(nil), list = rule_list_kind(nil), retire = rule_retire, check = rule_check },
+  invariant = { add = rule_add_kind("invariant"), list = rule_list_kind("invariant"), retire = rule_retire },
   model = { status = model_status, export = model_export, import = model_import },
 }
-M.DEFAULT = { lore = "search", model = "status", proposal = "list" }
+M.DEFAULT = { lore = "search", model = "status", proposal = "list", interview = "next", rule = "list", invariant = "list" }
 
 M.DESCRIPTION = "THE STORY MODEL (what is true, when, and who knows it; writes by the model become PROPOSALS the "
   .. "author accepts): entity add (kind=character|place|item|faction, name=, aliases=, parent=, body=)|alias|update|"
@@ -484,7 +628,12 @@ M.DESCRIPTION = "THE STORY MODEL (what is true, when, and who knows it; writes b
   .. "valid_from=, valid_to=, withhold_until=pos)|retcon (id=, body=)|list|get; "
   .. "knows add (holder=character|reader, fact=, t= or pos=, how=witnessed|told|read|inferred|rumour, from=, version=)|"
   .. "what (holder=, as_of=)|who (fact=); promise add (kind=promise|question|clue|chekhov, body=, due_pos=)|pay|list; "
-  .. "exemption add|list; proposal list; lore search (query=); model status|export. "
+  .. "exemption add (target= a rule id to let a deliberate break through, reason=)|list; proposal list; "
+  .. "interview next (the one question to ask now)|status|answer (dimension=premise|tone|cast|world|structure|stakes, "
+  .. "answer=, state=vague|solid|locked)|assume (dimension=, body=: say what you assumed instead of inventing it); "
+  .. "rule add (body=, test=\"forbid w1, w2\"|\"field F in a|b\"|\"field F range lo..hi\", severity=error|warning)|list|"
+  .. "retire|check (text=); invariant add (body=: how the book is written, e.g. close third past tense)|list; "
+  .. "lore search (query=); model status|export. "
   .. "Give evidence for anything read from the text: evidence_path=, evidence_line=, quote= (must appear verbatim)."
 
 M.PROPS = {
@@ -506,6 +655,11 @@ M.PROPS = {
   evidence_path = { type = "string" }, evidence_line = { type = "integer" },
   quote = { type = "string", description = "verbatim text from evidence_path supporting the proposal" },
   plan_match = { type = "boolean" }, source = { type = "string" }, origin = { type = "string" },
+  dimension = { type = "string", description = "interview: premise|tone|cast|world|structure|stakes (or your own)" },
+  answer = { type = "string", description = "interview answer: what the author said" },
+  question = { type = "string" }, state = { type = "string", description = "interview: vague|solid|locked" },
+  test = { type = "string", description = "rule: forbid w1, w2 | field F in a|b | field F range lo..hi" },
+  severity = { type = "string", description = "rule: error (refused) | warning (reported)" },
 }
 
 return M

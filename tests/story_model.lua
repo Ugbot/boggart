@@ -2,10 +2,12 @@
 -- alias resolution before insert, event-sourced state as of story time,
 -- facts with status / modality / withholding, knowledge for characters (t) and
 -- the reader (pos), retcons, proposals (the model proposes, the author
--- decides), and the committed JSONL mirror.
+-- decides), the interview ledger and rules/invariants checked at write time
+-- (M2), and the committed JSONL mirror.
 -- ctest reuses HOME per suite: start from empty st_* tables.
 for _, t in ipairs{ "st_entity", "st_alias", "st_event", "st_delta", "st_fact", "st_knows", "st_promise",
-                    "st_exemption", "st_proposal", "st_change", "st_seq", "st_fts" } do
+                    "st_exemption", "st_proposal", "st_change", "st_seq", "st_fts",
+                    "st_dimension", "st_ledger", "st_assumption", "st_rule" } do
   bog.db:run("DROP TABLE IF EXISTS " .. t)
 end
 local sm, sc, sv = require("story.model"), require("story.core"), require("story.view")
@@ -154,6 +156,91 @@ has(A{ noun = "exemption", action = "add", kind = "leak", target = "ch05", reaso
 has(A{ noun = "lore", query = "vault" }, "F5", "lore search finds facts (BM25)")
 has(A{ noun = "lore", query = "counter" }, "vera-lind", "and entities by alias")
 
+-- ---- M2: the interview ledger --------------------------------------------------------------------------------
+local nx = A{ noun = "interview" }
+has(nx, "Ask about premise (now unknown)", "the interview starts with the first unknown dimension")
+local ans = Mdl{ noun = "interview", action = "answer", dimension = "premise", answer = "A counter on Titan finds a key that opens the past." }
+has(ans, "Proposed Q", "the model's record of an answer is a proposal")
+local aq = ans:match("Proposed (Q%d+)")
+has(A{ noun = "interview", action = "next" }, "premise", "an unaccepted answer does not move the ledger")
+has(A{ noun = "proposal", action = "accept", ids = aq }, aq .. ": accepted -> L1", "the author accepts it into the ledger")
+has(A{ noun = "interview", action = "next" }, "Ask about tone (now unknown)", "then the next weakest dimension")
+has(A{ noun = "interview", action = "answer", dimension = "tone", answer = "dry, a bit sad", state = "vague" }, "L2",
+  "an author's answer goes straight into the ledger")
+for _, d in ipairs{ "cast", "world", "structure", "stakes" } do
+  A{ noun = "interview", action = "answer", dimension = d, answer = "settled " .. d }
+end
+nx = A{ noun = "interview", action = "next" }
+has(nx, "Ask about tone (now vague)", "a vague dimension is the weakest once the rest are solid")
+has(nx, "You said: \"dry, a bit sad\"", "and the follow-up quotes what was said")
+has(A{ noun = "interview", action = "answer", dimension = "tone", answer = "maybe funny?", state = "vague" }, "L", "a second answer")
+has(A{ noun = "interview", action = "status" }, "tone           vague", "a later vague answer keeps the state")
+has(Mdl{ noun = "interview", action = "assume", dimension = "tone", body = "No slapstick." }, "Assumption A1", "the model says what it assumed")
+has(A{ noun = "interview", action = "next" }, "I assumed: No slapstick.", "a pending assumption is asked first")
+iserr(Mdl{ noun = "interview", action = "confirm", id = "A1" }, "only the author confirms an assumption")
+has(A{ noun = "interview", action = "confirm", id = "A1" }, "A1 confirmed", "the author confirms it")
+has(A{ noun = "interview", action = "status" }, "No slapstick.", "a confirmed assumption is in the ledger")
+A{ noun = "interview", action = "assume", dimension = "world", body = "Titan has a breathable dome." }
+has(A{ noun = "interview", action = "refuse", id = "A2" }, "A2 refused", "an assumption can be refused")
+hasnt(A{ noun = "interview", action = "status" }, "breathable", "a refused assumption is not an answer")
+for _, d in ipairs{ "premise", "cast", "world", "structure" } do A{ noun = "interview", action = "lock", dimension = d } end
+A{ noun = "interview", action = "open", dimension = "stakes" }
+has(A{ noun = "interview", action = "next" }, "Ask about tone", "only the unsettled dimension is left")
+iserr(A{ noun = "interview", action = "answer", dimension = "premise", answer = "changed my mind" },
+  "a locked dimension is never answered over")
+iserr(A{ noun = "interview", action = "assume", dimension = "stakes", body = "x" }, "nothing is assumed about an open-by-design dimension")
+A{ noun = "interview", action = "lock", dimension = "tone" }
+has(A{ noun = "interview", action = "next" }, "nothing left to ask", "never re-asks a locked or open-by-design dimension")
+has(A{ noun = "interview", action = "unlock", dimension = "premise" }, "premise solid", "unlock reopens a dimension")
+has(A{ noun = "interview", action = "next" }, "Ask about premise (now solid)", "and it is asked again")
+ok(#sm.ledger(book) == 8, "every answer is kept in the ledger, oldest first -- got " .. #sm.ledger(book))
+
+-- ---- M2: rules and invariants, checked at write time --------------------------------------------------------------
+has(A{ noun = "invariant", action = "add", body = "Close third person, past tense." }, "rule added: R1", "an invariant")
+has(A{ noun = "rule", action = "add", body = "There are no firearms on Titan.", test = "forbid gun, pistol, rifle" }, "R2",
+  "a checkable world rule")
+has(A{ noun = "rule", action = "add", body = "Nobody is ever merely fine.", test = "field status in calm|wounded|dead",
+  severity = "warning" }, "R3", "a warning-severity rule")
+iserr(A{ noun = "rule", action = "add", body = "x", test = "maybe guns" }, "an unreadable test is refused")
+has(A{ noun = "invariant", action = "list" }, "R1 [invariant] Close third person", "invariants listed")
+hasnt(A{ noun = "invariant", action = "list" }, "firearms", "invariant list is invariants only")
+local refused = A{ noun = "fact", action = "add", body = "Vera keeps a pistol under the counter.", subject = "vera-lind" }
+iserr(refused, "an author write that breaks an error rule is refused")
+has(refused, "rule R2", "and the refusal names the rule")
+hasnt(A{ noun = "fact", action = "list", subject = "vera-lind" }, "pistol", "nothing was written")
+has(A{ noun = "fact", action = "add", body = "Vera keeps a pistolet of brandy.", subject = "vera-lind" }, "fact added",
+  "forbidden words match whole words only")
+local warned = A{ noun = "event", action = "add", t = 8, summary = "Vera rests", deltas = "vera-lind status=fine" }
+has(warned, "event added", "a warning rule does not refuse")
+has(warned, "RULE WARNING: rule R3", "but the breach is reported at write time")
+has(A{ noun = "fact", action = "add", body = "Moth once saw a rifle in a museum.", subject = "moth", force = true },
+  "RULE WARNING: rule R2", "force=true lets a deliberate break through, still reported")
+local prop = Mdl{ noun = "fact", action = "add", body = "Moth hides a gun.", subject = "moth" }
+has(prop, "Proposed", "a model write that breaks a rule is still proposed")
+has(prop, "RULE: this breaks rule R2", "with the breach reported at write time")
+local qid = prop:match("Proposed (Q%d+)")
+has(A{ noun = "proposal", action = "list" }, "breaks rule R2", "the breach is on the proposal the author reviews")
+has(A{ noun = "proposal", action = "accept", ids = qid }, "NOT applied -- breaks rule R2", "accepting it is blocked by the rule")
+has(A{ noun = "exemption", action = "add", kind = "rule", target = "R2", reason = "Moth's gun is the twist" }, "exemption",
+  "the author exempts the rule")
+has(A{ noun = "proposal", action = "accept", ids = qid }, "accepted", "an exempted rule lets the proposal through")
+has(A{ noun = "rule", action = "check", text = "She lifted the rifle." }, "No rule broken", "an exempted rule is not reported")
+has(A{ noun = "rule", action = "retire", id = "R2" }, "R2 retired", "a rule can be retired")
+hasnt(A{ noun = "rule", action = "list" }, "firearms", "a retired rule is no longer in force")
+A{ noun = "rule", action = "add", body = "No phones.", test = "forbid phone" }
+has(A{ noun = "rule", action = "check", text = "Her phone buzzed." }, "R4 (error) No phones.: uses 'phone'", "rule check on prose")
+has(Mdl{ noun = "rule", action = "add", body = "Magic costs blood." }, "Proposed", "the model's rules are proposals")
+-- invariants and rules reach the drafter as plain statements; a rule's test does not
+has(A{ noun = "plan", action = "set", n = 1, title = "One", unit = "line",
+  beats = "- Vera counts the steps.\n- Her phone buzzes." }, "Saved .boggart/plans/ch01.md", "a plan for the packet")
+local packet = A{ noun = "draft", action = "next", n = 1 }
+has(packet, "## Settled for this book", "the packet carries the settled rules")
+has(packet, "- Close third person, past tense.", "invariants are in every drafting packet")
+has(packet, "- No phones.", "and world rules")
+hasnt(packet, "forbid", "but never a rule's test")
+hasnt(packet, "firearms", "nor a retired rule")
+has(A{ noun = "model", action = "status" }, "2 rules, 1 invariants, 8 interview answers", "status counts the M2 rows")
+
 -- ---- the mirror: in the book, canonical, and it survives a wiped store -------------------------------------------
 ok(sys.stat(B .. "/.boggart/story/facts.jsonl") == "file", "the mirror is written into the book")
 local function snapshot()
@@ -171,6 +258,8 @@ bog.store.kv_del("story.mirror." .. book)
 ok(sm.state(book, "vera-lind", 9).place == nil, "the store is empty")
 has(A{ noun = "entity", action = "get", name = "the counter", as_of = 7 }, "at: archive", "the next read restores the model from the mirror")
 ok(snapshot() == before, "and the mirror is untouched by the restore")
+has(A{ noun = "interview", action = "status" }, "No slapstick.", "the interview ledger is restored from the mirror")
+has(A{ noun = "rule", action = "check", text = "a phone" }, "R4", "and so are the rules")
 -- a hand edit (or git pull) of the mirror wins over the store
 local fl = require("story.book").read(B .. "/.boggart/story/facts.jsonl")
 f = io.open(B .. "/.boggart/story/facts.jsonl", "w"); f:write((fl:gsub("Moth hums when nervous%.", "Moth whistles when nervous."))); f:close()
