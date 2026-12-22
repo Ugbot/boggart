@@ -83,7 +83,16 @@
 --                                       best first. Ranking is the backend's.
 --   record_claim(sid, claim) -> id, created   add a claim record unless one with
 --                                       its id exists (claims only add)
---   set_claim_state(sid, id, state) -> true | nil, err
+--   set_claim_state(sid, id, state, change?) -> true | nil, err
+--                                       change = { actor, evidence }, both
+--                                       optional strings: who moved the
+--                                       claim (a person, a policy, a test
+--                                       run) and what showed it (a record
+--                                       id, a command, a run id). Stored as
+--                                       frontmatter `state_actor` and
+--                                       `state_evidence`, replacing the
+--                                       previous change's; an unknown state
+--                                       is refused. M.claim_change checks it.
 --   meta(sid, key, value?) -> value    small per-session state; with a value,
 --                                       stores it (strings only). Values are
 --                                       opaque to a backend. Keys core uses:
@@ -107,8 +116,10 @@
 --   export_bundle(sid) -> { records = {record...} }   the whole graph, for a
 --                                       LOKF bundle (lua/ctxgraph/export.lua)
 --
--- Optional: `name` (string), `available() -> bool, why` (false when its
--- substrate is missing; the tier is then refused rather than half-run), and
+-- Optional: `name` (string), `available() -> bool, why, state` (false when its
+-- substrate is missing; the tier is then refused rather than half-run; a
+-- third result "unconfigured" says it is installed but lacks configuration,
+-- such as an endpoint or key, and the refusal says so), and
 --   search_project(sid, project, query, opts) -> {hit}   the one call that
 --                                       reads OTHER sessions: text search over
 --                                       the graphs whose meta "project" equals
@@ -130,6 +141,23 @@ M.OPS = { "put_nodes", "put_edges", "get", "children", "referrers", "versions",
 M.EVENT_TYPES = { step = true, reasoning = true, span = true, thread = true, compaction = true }
 M.ENTITY_TYPES = { file = true, version = true, package = true, command = true, test = true, error = true }
 M.CLAIM_STATES = { unverified = true, reproduced = true, refuted = true }
+
+-- claim_change(state, change) -> frontmatter fields | nil, why. The shared
+-- check for set_claim_state, so every backend refuses the same inputs and
+-- names the fields the same way. A state change with no actor clears the
+-- previous one's actor rather than leaving it to describe the new state.
+function M.claim_change(state, change)
+  if not M.CLAIM_STATES[state or ""] then return nil, "claim state " .. tostring(state) end
+  if change ~= nil and type(change) ~= "table" then return nil, "change must be a table" end
+  change = change or {}
+  local out = {}
+  for _, k in ipairs({ "actor", "evidence" }) do
+    local v = change[k]
+    if v ~= nil and (type(v) ~= "string" or v == "" or #v > 1024) then return nil, "claim " .. k end
+    out["state_" .. k] = v or false
+  end
+  return out
+end
 
 -- Does `impl` implement the port? -> true | nil, "missing: a, b"
 function M.check(impl)

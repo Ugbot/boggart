@@ -90,6 +90,20 @@ local function contract(be, label)
   ck(be.set_claim_state(sid, "claim/1", "refuted"), L("set_claim_state"))
   eq(be.get(sid, "claim/1").state, "refuted", L("state changed"))
   ck(not be.set_claim_state(sid, "file/a.py", "refuted"), L("set_claim_state refuses a non-claim"))
+  -- who moved the claim and on what evidence travel with the state (BBENCH-19 P5)
+  ck(be.set_claim_state(sid, "claim/1", "reproduced", { actor = "user", evidence = "s/9/step/4" }),
+     L("set_claim_state with actor and evidence"))
+  local cl = be.get(sid, "claim/1")
+  ck(cl.state == "reproduced" and cl.frontmatter.state_actor == "user" and cl.frontmatter.state_evidence == "s/9/step/4",
+     L("actor and evidence recorded"))
+  ck(cl.title == "a.py parses", L("...without touching the claim itself"))
+  ck(be.set_claim_state(sid, "claim/1", "refuted", { actor = "policy:tests" }), L("a later change"))
+  cl = be.get(sid, "claim/1")
+  ck(cl.frontmatter.state_actor == "policy:tests" and cl.frontmatter.state_evidence == nil,
+     L("a later change replaces, never mixes, the earlier change's fields"))
+  ck(not be.set_claim_state(sid, "claim/1", "maybe"), L("an unknown state is refused"))
+  ck(not be.set_claim_state(sid, "claim/1", "refuted", { actor = 7 }), L("a non-string actor is refused"))
+  eq(be.get(sid, "claim/1").state, "refuted", L("a refused change leaves the state alone"))
   -- meta
   eq(be.meta(sid, "steps"), nil, L("meta unset is nil"))
   be.meta(sid, "steps", "41")

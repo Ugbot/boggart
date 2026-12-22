@@ -96,7 +96,8 @@ end
 
 -- resolve(value, getenv) -> { memory, mode, backend } | nil, err, kind
 -- `value` is the memory setting (nil: read BOGGART_MEMORY, then the
--- lower-level overrides). kind is "unknown" or "not_installed".
+-- lower-level overrides). kind is "unknown", "not_installed", or
+-- "unconfigured" (the backend is there; its available() said what it lacks).
 function M.resolve(value, getenv)
   getenv = getenv or os.getenv
   local from = "--memory"
@@ -131,8 +132,17 @@ function M.resolve(value, getenv)
   end
   local impl = M.get_backend(out.backend or "")
   if out.backend and impl and impl.available then
-    local ok, why = impl.available()
-    if not ok then return nil, from .. ": graph backend '" .. out.backend .. "' is unavailable: " .. tostring(why), "not_installed" end
+    local ok, why, state = impl.available()
+    if not ok then
+      -- A backend that is present but lacks its endpoint, key or store says
+      -- so with a third result, so the message points at configuration
+      -- rather than installation; both stop a headless run the same way.
+      if state == "unconfigured" then
+        return nil, from .. ": graph backend '" .. out.backend .. "' is installed but not configured: "
+          .. tostring(why), "unconfigured"
+      end
+      return nil, from .. ": graph backend '" .. out.backend .. "' is unavailable: " .. tostring(why), "not_installed"
+    end
   end
   -- the lower-level switches lose to the tier, loudly
   local disagree = (low_mode and low_mode ~= out.mode)

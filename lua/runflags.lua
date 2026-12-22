@@ -66,7 +66,7 @@ local function check_tools(raw)
     raw, table.concat(names, "|"))
 end
 
--- -> tier | nil, err, kind  (kind: "unknown" | "not_installed")
+-- -> tier | nil, err, kind  (kind: "unknown" | "not_installed" | "unconfigured")
 local function check_memory(flags, getenv)
   local raw = flags.memory
   if raw == "" then raw = nil end
@@ -103,7 +103,7 @@ function M.read(flags, getenv, mode)
   if not tier then
     -- Interactive: say so plainly and carry on with prose summaries. An
     -- unattended run has nobody to read that, so it stops instead.
-    if mkind == "not_installed" and mode == "repl" then
+    if (mkind == "not_installed" or mkind == "unconfigured") and mode == "repl" then
       io.stderr:write("boggart: ", merr, "; using memory tier 'summary'\n")
       out.memory = "summary"
     else

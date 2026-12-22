@@ -315,9 +315,17 @@ function M.record_claim(sid, claim)
   return claim.id, true
 end
 
-function M.set_claim_state(sid, id, state)
+function M.set_claim_state(sid, id, state, change)
+  local fields, why = require("ctxgraph.backend").claim_change(state, change)
+  if not fields then return nil, why end
   local c = conn()
-  local r = c:run("UPDATE ctx_nodes SET state=? WHERE session=? AND id=? AND type='claim'", { state, sid, id })
+  local row = c:query("SELECT frontmatter FROM ctx_nodes WHERE session=? AND id=? AND type='claim'", { sid, id })[1]
+  if not row then return nil, "no claim " .. tostring(id) end
+  local ok, fm = pcall(json.decode, row.frontmatter or "")
+  if not ok or type(fm) ~= "table" then fm = {} end
+  for k, v in pairs(fields) do fm[k] = v or nil end
+  local r = c:run("UPDATE ctx_nodes SET state=?, frontmatter=? WHERE session=? AND id=? AND type='claim'",
+    { state, json.encode(fm), sid, id })
   if not r or r.changes == 0 then return nil, "no claim " .. tostring(id) end
   return true
 end

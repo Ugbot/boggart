@@ -113,10 +113,14 @@ return function()
     B.put_nodes(sid, { claim })
     return claim.id, true
   end
-  function B.set_claim_state(sid, id, state)
+  function B.set_claim_state(sid, id, state, change)
+    local fields, why = require("ctxgraph.backend").claim_change(state, change)
+    if not fields then return nil, why end
     local r = g(sid).nodes[id]
     if not r or r.type ~= "claim" then return nil, "no claim " .. tostring(id) end
     r.state = state
+    r.frontmatter = r.frontmatter or {}
+    for k, v in pairs(fields) do r.frontmatter[k] = v or nil end
     return true
   end
   function B.meta(sid, key, value)

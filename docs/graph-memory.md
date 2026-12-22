@@ -20,8 +20,11 @@ BOGGART_MEMORY=local ./boggart --headless < task.txt
 
 A value that is neither built in nor an installed backend ("memory tier
 '<x>' is not built in (summary, local) and no backend named '<x>' is
-installed") stops a headless or one-shot run with exit 2 before any request. The REPL prints why and stays on
-`summary`. `BOGGART_COMPACT=summary|graph` and `BOGGART_GRAPH_BACKEND=<name>`
+installed") stops a headless or one-shot run with exit 2 before any request, and
+so does a backend whose `available()` answers false: "is unavailable: <why>",
+or "is installed but not configured: <why>" when it returns the third result
+`"unconfigured"` (present, but missing an endpoint, key or store). The REPL
+prints why and stays on `summary`. `BOGGART_COMPACT=summary|graph` and `BOGGART_GRAPH_BACKEND=<name>`
 are lower-level overrides for experiments; `BOGGART_MEMORY` wins when they
 disagree, and the conflict is logged. Sub-agents and forks inherit the tier.
 
@@ -92,7 +95,7 @@ transcript has it.
 | tool | does |
 |---|---|
 | `expand{id}` | a record in full: a span's steps, a step's messages and saved output, a file's versions and the steps that touched it |
-| `graph_recall{query, limit?}` | text search over the records, then earlier conversations of the same project; stub lines with ids, newest first |
+| `graph_recall{query, limit?}` | text search over the records, then earlier conversations of the same project; stub lines with ids, best first by the backend's ranking (the SQLite one ranks newest first), plus one `coverage:` line per distinct report when the backend attaches `coverage` to its hits (what ran, what was missing, why) |
 | `note{text, about?}` | an unverified claim, linked to a record or file path when given |
 
 Offered only on a graph tier, after the base tool list (and in the `coding`
@@ -148,7 +151,9 @@ Storage sits behind a port, `lua/ctxgraph/backend.lua`: `put_nodes`,
 `put_edges`, `get`, `children`, `referrers`, `versions`, `scan`, `search`,
 `record_claim`, `set_claim_state`, `meta`, `export_bundle`. Records are
 LOKF-shaped (id, type, title, stub, typed links, frontmatter, body or
-body_ref, digest, claim state). A backend is registered with
+body_ref, digest, claim state). `set_claim_state(sid, id, state, change?)`
+takes an optional `{ actor, evidence }` and stores it on the claim as
+frontmatter `state_actor` and `state_evidence`. A backend is registered with
 `require("ctxgraph").register_backend(name, impl)`, or shipped as a module
 `ctxgraph.backends.<name>` on the Lua path (`~/.boggart/lua/ctxgraph/backends/<name>.lua`)
 that registers itself or returns its implementation. `tests/ctxgraph_backend.lua`

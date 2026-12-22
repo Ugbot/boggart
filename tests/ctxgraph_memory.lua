@@ -73,6 +73,26 @@ eq(#require("ctxgraph.sqlite").scan("601"), 0, "nothing went to the sqlite backe
 ck(#g.scan("601", { "span" }) > 0, "spans are in the registered backend")
 cg.unregister_backend("example")
 
+-- ---- installed but not configured (BBENCH-19 P6) --------------------------------------------
+-- available() can say the backend is there and what it lacks; the refusal
+-- then points at configuration, not installation, and the REPL still falls
+-- back to summary.
+do
+  local h = fake()
+  h.available = function() return false, "no endpoint set", "unconfigured" end
+  cg.register_backend("halfset", h)
+  local _, why, kind = cg.resolve("halfset", env{})
+  eq(kind, "unconfigured", "an unconfigured backend is its own kind")
+  ck(why and why:find("installed but not configured: no endpoint set", 1, true), "...named as such: " .. tostring(why))
+  _, why = RF.read({}, env{ BOGGART_MEMORY = "halfset" }, "headless")
+  ck(why and why:find("not configured", 1, true), "headless stops on an unconfigured backend")
+  eq(assert(RF.read({}, env{ BOGGART_MEMORY = "halfset" }, "repl")).memory, "summary", "...the REPL falls back")
+  h.available = function() return false, "substrate gone" end
+  _, why, kind = cg.resolve("halfset", env{})
+  ck(kind == "not_installed" and why:find("is unavailable: substrate gone", 1, true), "no state keeps the old refusal")
+  cg.unregister_backend("halfset")
+end
+
 -- ---- a backend module loaded at runtime from the Lua path --------------------------------
 local dir = bog.userdir .. "/extlua"
 sys.mkdir_p(dir .. "/ctxgraph/backends")
