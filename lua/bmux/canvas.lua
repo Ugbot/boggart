@@ -2,6 +2,7 @@
 local Snapshot=require 'bmux.snapshot'
 local Tree=require 'bmux.tree'
 local terminal=require 'terminal'
+local Copy=require 'bmux.copymode'
 local M={};local Class=Tree.class{divider=1}
 local palette={'000000','cd0000','00cd00','cdcd00','0000ee','cd00cd','00cdcd','e5e5e5',
   '7f7f7f','ff0000','00ff00','ffff00','5c5cff','ff00ff','00ffff','ffffff'}
@@ -49,7 +50,7 @@ local function label(tc,x,y,text,width,fg,bg,attr)
   if width<=0 then return end
   tc.puts(x,y,sys.cell_take(text,width),fg,bg,attrs[attr or 0])
 end
-local function cell(tc,x,y,c,width,cursor,reverse,mark)
+local function cell(tc,x,y,c,width,cursor,reverse,mark,selected)
   local style=c.style;local attr=0
   if style.attrs&terminal.BOLD~=0 then attr=attr|1 end
   if style.attrs&terminal.FAINT~=0 then attr=attr|2 end
@@ -59,6 +60,7 @@ local function cell(tc,x,y,c,width,cursor,reverse,mark)
   if (style.attrs&terminal.INVERSE~=0)~=reverse then attr=attr|8 end
   if cursor then attr=attr~8 end
   if mark then attr=(attr~8)|4 end -- a find match (BMUX-27): reversed and underlined
+  if selected then attr=attr~8 end -- a copy-mode selection (BMUX-323)
   if c.width==2 and width<2 then tc.set(x,y,32,color(style.fg),color(style.bg),attrs[attr]);return end
   if style.attrs&terminal.INVISIBLE~=0 then
     for i=0,c.width-1 do tc.set(x+i,y,32,color(style.fg),color(style.bg),attrs[attr])end
@@ -75,13 +77,15 @@ function M.draw(tc,scene,remotes,state)
   for _,p in ipairs(scene.leaves)do
     if p.w>0 and p.h>0 then
       local v=p.view;local remote=v and remotes[v.id];local focused=p.node.remote_id==scene.surface.focused_pane_id
-      local status=remote and remote:status()or v and v.kind=='agent' and 'agent adapter unavailable' or 'empty'
+      local detached=v and state.detached and state.detached[v.id]
+      local status=detached and 'detached' or remote and remote:status()or v and v.kind=='agent' and 'agent adapter unavailable' or 'empty'
       label(tc,p.x,p.y,(focused and '> 'or '  ')..(v and (v.title or v.terminal_id or tostring(v.agent_id))or 'New terminal: Ctrl-B t')
         ..' ['..status..'] '..#p.node.views..' tabs',p.w,focused and '7fb77e'or '6b6b72',nil,1)
       local snapshot=remote and remote.snapshot
       if snapshot then
         local offset=state.scroll[v.id]or 0;local history=snapshot.scrollback.rows;local count=#history
         local found=state.find and state.find.view==v.id and state.find.match
+        local copy=state.copy and state.copy.view==v.id and state.copy.state
         offset=math.min(offset,count)
         for y=1,math.min(p.h-1,snapshot.rows)do
           local index=count+y-offset
@@ -92,15 +96,22 @@ function M.draw(tc,scene,remotes,state)
               local cursor=focused and offset==0 and snapshot.state.row==y and snapshot.state.col>=x
                 and snapshot.state.col<x+c.width and snapshot.state.modes&4~=0
               local mark=found and found.line==index and x>=found.first and x<=found.last
-              cell(tc,p.x+x-1,p.y+y,c,p.w-x+1,cursor,snapshot.state.modes&512~=0,mark)
+                or copy and copy.line==index and copy.col==x
+              local selected=copy and Copy.selected(copy,index,x)
+              cell(tc,p.x+x-1,p.y+y,c,p.w-x+1,cursor and not copy,snapshot.state.modes&512~=0,mark,selected)
             end
           end end
         end
+      elseif p.h>1 and detached then label(tc,p.x,p.y+1,'Detached: the terminal keeps running. Ctrl-B D reattaches',p.w,'6b6b72')
       elseif p.h>1 then label(tc,p.x,p.y+1,remote and 'Attaching...'or v and 'Observation unavailable' or 'Ctrl-B t creates a server terminal',p.w,'6b6b72')end
     end
   end
   if h>1 then label(tc,0,h-2,state.message or '',w,'ffa94d')end
-  if h>2 and state.find then
+  if h>2 and state.copy then
+    local c=state.copy.state
+    label(tc,0,h-1,'Copy: '..(c.anchor and (c.mode=='line' and 'lines' or 'characters')..' selected' or 'move')
+      ..'  hjkl/arrows move  v/V select  y or Enter yank  Escape done',w,'ffd43b')
+  elseif h>2 and state.find then
     local f=state.find
     label(tc,0,h-1,f.editing and ('Find: '..f.text..'_  (Enter search, Escape cancel)')
       or f.asking and ('Find: '..f.text..'  (searching the server history...)')
@@ -122,6 +133,10 @@ function M.draw(tc,scene,remotes,state)
       '/ find in the pane\'s history (older than the tail: on the server): Enter, n older, N newer, / edit, Escape',
       '{/} previous/next shell prompt (OSC 133 marks; older than the tail: on the server)',
       'C clear the pane\'s scrollback (needs control)',
+      'y copy mode: hjkl move, v/V select, y yank (clipboard + bmux buffer)   P paste the yank',
+      ', rename tab   . rename surface   $ rename workspace   & remove surface',
+      'o/O swap with next/previous pane   < > - + move the divider   X kill the terminal',
+      'D detach this pane only (others keep streaming); D again reattaches',
       ': command palette: every action by name   keys.json in BOGGART_HOME/bmux rebinds keys',
       'q detach (server terminals keep running)   Ctrl-B Ctrl-B sends Ctrl-B',
       'Mouse click focuses pane; wheel reports to controlled app or scrolls history.',

@@ -14,7 +14,7 @@ local function describe(why)
   return why.message..' ('..why.status..(reason and ': '..reason or '')..')'
 end
 function M.new(opts)
-  local self=setmetatable({opts=opts,remotes={},scroll={},inputs={},input_bytes=0,dirty=true,status='connecting'},App)
+  local self=setmetatable({opts=opts,remotes={},scroll={},detached={},inputs={},input_bytes=0,dirty=true,status='connecting'},App)
   self.client=Layout.new{socket=opts.socket,token=opts.token,on_change=function(c)
     self.status=c.status;self.dirty=true
     if c.status=='disconnected' or c.uncertain then self.inputs={};self.input_bytes=0;self.prefix=false end
@@ -43,6 +43,7 @@ function App:reload_keys(force)
 end
 function App:run_action(id)
   if id=='reload_config' then self:reload_keys(true);return end
+  if self['act_'..id]then self.message=nil;self['act_'..id](self);return end
   local a=Palette.BY_ID[id]
   if a and a.key then self:_default_action(a.key)end
 end
@@ -88,6 +89,8 @@ function App:arrange(w,h)
     local id,generation,runtime
     if v and v.kind=='terminal'then id,generation=v.terminal_id,v.generation
     elseif v and v.kind=='agent'then id,generation,runtime=self.fleet:resolve(v.agent_id)end
+    -- a pane detached on its own (BMUX-325) keeps its layout slot, not its stream
+    if v and self.detached[v.id]then id=nil end
     if id and p.w>0 and p.h>1 and count<32 then
       count=count+1;wanted[v.id]=true
       local binding=id..':'..generation..':'..(runtime or 0)
@@ -116,7 +119,8 @@ function App:command(op,args,done)
   if self.closed then return end
   return self.client:command(op,args,function(why,snapshot)
     if why then self.inputs={};self.input_bytes=0;self.prefix=false end
-    self.message=why and why.message or nil;self.dirty=true
+    -- the server's reason, not only "control request refused" (BMUX-323)
+    self.message=why and describe(why) or nil;self.dirty=true
     if done then done(why,snapshot)end
   end)
 end
@@ -405,6 +409,7 @@ end
 function App:_input(e)
   self.dirty=true
   if self.palette and self.palette.mode then self.palette:input(e);return end
+  if self.copy then self:copy_input(e);return end
   if self.sessions.mode then self.sessions:input(e);return end
   if self.threads.mode then self.threads:input(e);return end
   if self.tracker.mode then self.tracker:input(e);return end
@@ -469,10 +474,139 @@ function App:draw(canvas)
   -- the highlight follows its row as output moves it, or goes (BMUX-289)
   local f=self.finder;local fr=f and f.match and self.remotes[f.view]
   if fr and fr.snapshot then f.match=Find.revalidate(fr.snapshot,f.match);f.lost=f.match==nil end
+  -- the outcome of the last action wins over a pane's older, sticky error:
+  -- every action clears self.message, so the pane error shows again after
   local remote=self:active();local message=remote and remote.error and remote.error.message
-  Canvas.draw(canvas,self.scene,self.remotes,{status=self.status,message=message or self.message,prefix=self.prefix,
-    help=self.help,scroll=self.scroll,find=self.finder,overlay=self.palette and self.palette.mode and self.palette or self.sessions.mode and self.sessions or self.threads.mode and self.threads or self.tracker.mode and self.tracker or self.fleet.mode and self.fleet or nil})
+  Canvas.draw(canvas,self.scene,self.remotes,{status=self.status,message=self.message or message,prefix=self.prefix,
+    help=self.help,scroll=self.scroll,find=self.finder,copy=self.copy,detached=self.detached,overlay=self.palette and self.palette.mode and self.palette or self.sessions.mode and self.sessions or self.threads.mode and self.threads or self.tracker.mode and self.tracker or self.fleet.mode and self.fleet or nil})
   self.dirty=false
+end
+-- ---- pane and session actions by name (BMUX-323, BMUX-325) --------------------
+-- Each is an act_<id> for an action id in bmux.palette, reached from its key
+-- or the palette. Rename and remove go through the server's layout commands;
+-- the server keeps the last surface of a workspace and validates every title.
+local Copy=require 'bmux.copymode'
+function App:ask(title,initial,submit)
+  self.palette=Palette.prompt(title,initial,submit,function()self.palette=nil;self.dirty=true end);self.dirty=true
+end
+function App:confirm(question,yes)
+  self.palette=Palette.confirm(question,yes,function()self.palette=nil;self.dirty=true end);self.dirty=true
+end
+function App:act_rename_tab()
+  local s=self.scene;local pane=s and s.focused;local v=pane and pane.active_view
+  if not v then self.message='No tab to rename';return end
+  self:ask('Rename tab',v.title or '',function(title)
+    self:command('view_rename',self:where{pane_id=pane.remote_id,view_id=v.id,title=title})
+  end)
+end
+function App:act_rename_surface()
+  local s=self.scene;if not s or not s.surface then self.message='No surface to rename';return end
+  local w,surface=s.workspace.id,s.surface.id
+  self:ask('Rename surface',s.surface.title or '',function(title)
+    self:command('surface_rename',{workspace_id=w,surface_id=surface,title=title})
+  end)
+end
+function App:act_rename_workspace()
+  local s=self.scene;if not s or not s.workspace then self.message='No workspace to rename';return end
+  local w=s.workspace.id
+  self:ask('Rename workspace',s.workspace.title or '',function(title)
+    self:command('workspace_rename',{workspace_id=w,title=title})
+  end)
+end
+function App:act_remove_surface()
+  local s=self.scene;if not s or not s.surface then self.message='No surface to remove';return end
+  local w,surface=s.workspace.id,s.surface.id
+  -- terminals keep running: removing a surface drops layout, not processes
+  self:confirm('Remove surface "'..Palette.clean(s.surface.title)..'"? (its terminals keep running)',function()
+    self:command('surface_remove',{workspace_id=w,surface_id=surface})
+  end)
+end
+function App:act_remove_workspace()
+  local s=self.scene;if not s or not s.workspace then self.message='No workspace to remove';return end
+  local w=s.workspace.id
+  self:confirm('Remove workspace "'..Palette.clean(s.workspace.title)..'"? (its terminals keep running)',function()
+    self:command('workspace_remove',{workspace_id=w})
+  end)
+end
+function App:swap(step)
+  local s=self.scene;local pane=s and s.focused;if not pane then return end
+  local leaves=(s.root.zoomed or s.root):get_leaves()
+  if #leaves<2 then self.message='Swap needs two panes';return end
+  for i,leaf in ipairs(leaves)do if leaf.remote_id==pane.remote_id then
+    local target=leaves[(i-1+step)%#leaves+1]
+    -- the server moves the focus with the content
+    self:command('pane_swap',self:where{pane_id=pane.remote_id,target_pane_id=target.remote_id});return
+  end end
+end
+function App:act_swap_next()self:swap(1)end
+function App:act_swap_prev()self:swap(-1)end
+-- Move the nearest divider on the focused pane's axis by a twentieth.
+function App:resize(axis,delta)
+  local s=self.scene;local node=s and s.focused;if not node then return end
+  local root=s.root;local kind=axis=='x' and 'hsplit' or 'vsplit'
+  local parent=node:get_parent_node(root)
+  while parent and parent.type~=kind do parent=parent:get_parent_node(root)end
+  if not parent then self.message='No '..(axis=='x' and 'side-by-side' or 'stacked')..' split to resize';return end
+  local ratio=math.max(0.05,math.min(0.95,(parent.divider or 0.5)+delta))
+  self:command('split_resize',self:where{split_id=parent.remote_id,ratio=ratio})
+end
+function App:act_resize_left()self:resize('x',-0.05)end
+function App:act_resize_right()self:resize('x',0.05)end
+function App:act_resize_up()self:resize('y',-0.05)end
+function App:act_resize_down()self:resize('y',0.05)end
+-- Kill the focused terminal: its process ends on the server, then the tab
+-- reference goes. Ctrl-B x only drops the reference.
+function App:act_kill_pane()
+  local s=self.scene;local pane=s and s.focused;local v=pane and pane.active_view
+  if not v or v.kind~='terminal'then self.message='Kill needs a terminal pane';return end
+  local where=self:where{pane_id=pane.remote_id,view_id=v.id}
+  self:confirm('Kill terminal '..Palette.clean(v.title or v.terminal_id)..'? (its process ends)',function()
+    self.client.transport:request('POST','/terminals/'..v.terminal_id..'/close',{generation=v.generation},function(why)
+      if self.closed then return end
+      if why then self.message='Kill failed: '..tostring(why.message);self.dirty=true;return end
+      self:command('view_close',where,function(error)
+        if not error then self.message='Killed '..v.terminal_id end
+      end)
+    end)
+  end)
+end
+-- Per-pane detach (BMUX-325): stop streaming the focused pane while the rest
+-- keep theirs; the terminal keeps running on the server. Again reattaches.
+function App:act_detach_pane()
+  local _,v=self:active()
+  if not v then local s=self.scene;v=s and s.focused and s.focused.active_view end
+  if not v then self.message='No pane to detach';return end
+  if self.detached[v.id]then self.detached[v.id]=nil;self.message='Pane reattached'
+  else self.detached[v.id]=true;self.message='Pane detached (Ctrl-B D reattaches)'end
+  if self.width then self:arrange(self.width,self.height)end
+end
+-- Copy mode (BMUX-323): see bmux.copymode for the keys.
+function App:act_copy_mode()
+  local remote,v=self:active()
+  if not remote or not remote.snapshot then self.message='Copy mode needs an attached terminal pane';return end
+  local rows=1
+  for _,p in ipairs(self.scene and self.scene.leaves or {})do if p.view and p.view.id==v.id then rows=math.max(1,p.h-1)end end
+  self.copy={view=v.id,state=Copy.start(remote.snapshot,self.scroll[v.id]or 0,rows)}
+end
+function App:yank(text)
+  self.buffer=text
+  local ok=tc.clipboard and tc.clipboard(require('b64').encode(text))
+  local lines=select(2,text:gsub('\n',''))+1
+  self.message='Copied '..lines..' line'..(lines==1 and '' or 's')..(ok and '' or ' (to the bmux buffer; Ctrl-B P pastes)')
+end
+function App:copy_input(e)
+  local c=self.copy;local remote=self.remotes[c.view]
+  if not remote or not remote.snapshot then self.copy=nil;return end
+  if e.type~='key'then return end
+  local r=Copy.key(c.state,remote.snapshot,e)
+  if r=='yank'then self:yank(Copy.text(c.state,remote.snapshot));self.copy=nil;self.scroll[c.view]=0;return end
+  if r=='exit'then self.copy=nil;self.scroll[c.view]=0;return end
+  self.scroll[c.view]=Copy.offset(c.state,remote.snapshot,self.scroll[c.view]or 0)
+end
+function App:act_paste_buffer()
+  local remote=self:active()
+  if not self.buffer then self.message='Nothing yanked yet: Ctrl-B y';return end
+  if not remote or not remote:event('paste',self.buffer)then self.message='Paste needs input control: Ctrl-B c'end
 end
 function App:close()
   if self.closed then return end;self.closed=true

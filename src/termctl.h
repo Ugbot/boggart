@@ -153,6 +153,10 @@ void tc_shutdown(void);
  * works); enable for wheel-scroll events. Always reset off at shutdown. */
 void tc_mouse(int on);
 void tc_title(const char *s, size_t n);
+/* Put base64 text on the outer terminal's clipboard (OSC 52, selection c).
+ * Returns 0 when the text is not plain base64 or is over TC_CLIPBOARD_MAX. */
+#define TC_CLIPBOARD_MAX (4u * 1024u * 1024u)
+int tc_clipboard(const char *b64, size_t n);
 
 /* ---- geometry ----------------------------------------------------------- */
 

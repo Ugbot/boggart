@@ -72,6 +72,7 @@ All commands include `host_id`, `revision` and `op`. Optional fields below use
 | `view_move` | scope, `pane_id`, `view_id`, `target_pane_id`, `index?` | Move/reorder a tab and follow it |
 | `pane_split` | scope, `pane_id`, `direction`, `view?` | Split with an empty pane or referenced view |
 | `pane_focus` | scope, `pane_id`, `view_id?` | Select pane and optionally one of its tabs |
+| `view_rename` | scope, `pane_id`, `view_id?`, `title` | Retitle the named or active tab (the terminal is untouched) |
 | `pane_swap` | scope, `pane_id`, `target_pane_id` | Exchange contents and follow the moved selection |
 | `pane_zoom` | scope, `pane_id` | Toggle zoom, or zoom a different pane |
 | `split_resize` | scope, `split_id`, `ratio` | Set split ratio in `[0.01, 0.99]` |

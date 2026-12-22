@@ -26,6 +26,7 @@ local schemas = {
   view_move={pane_id='integer',view_id='id',target_pane_id='integer',index='integer?'},
   pane_split={pane_id='integer',direction='direction',view='view?'},
   pane_focus={pane_id='integer',view_id='id?'},
+  view_rename={pane_id='integer',view_id='id?',title='title'},
   pane_swap={pane_id='integer',target_pane_id='integer'},
   pane_zoom={pane_id='integer'}, split_resize={split_id='integer',ratio='ratio'},
   balance={},
@@ -162,6 +163,11 @@ local function pane_effect(host, c, surface, node, depth)
   end
   if c.op=='pane_focus' or c.op=='pane_zoom' then
     return function(tree) tree:find_node(c.pane_id):set_active_view(view) end
+  end
+  -- a tab's title is layout, not the process: the terminal is untouched
+  if c.op=='view_rename' then
+    if view==nil or view.empty then return failure(400,'no tab to rename') end
+    return function() view.title=c.title end
   end
   if c.op=='view_close' then return function(tree) tree:find_node(c.pane_id):close_view(view,tree) end end
   local target = host:_canonical(surface):find_node(c.target_pane_id)

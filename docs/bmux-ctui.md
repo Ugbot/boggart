@@ -40,6 +40,14 @@ Press **Ctrl-B**, release it, then a command:
 | `/` | Find in the focused pane's history (BMUX-27): type, Enter searches newest first; then `n` older, `N` newer, `/` edits, Escape ends. Matches are reversed and underlined; keys go to the finder, not the application, until it ends. It searches the history this client holds (the attached tail and the screen) first; going older than the tail asks the server (`GET /terminals/:id/find`) and shows that match's line number and text in the find line, since the client cannot scroll to rows it does not hold. Before each step the match is re-validated against the current rows, so output that moved it never makes `n`/`N` step from a shifted row (BMUX-289) |
 | `{` `}` | Jump to the previous / next shell prompt (BMUX-27). A shell that marks its prompts with OSC 133 (`ESC ] 133 ; A`) gets a mark on that grid row; the server keeps it on the row through history and reflow and sends it with the replicated row (`mark: "prompt"`). `{` scrolls the pane to the prompt above the top line, `}` to the next one, and past the newest prompt back to the live screen. Older than the attached tail, the server is asked (`GET /terminals/:id/find?mark=prompt`) and the prompt's line and text are shown on the message line. Studio terminal panes jump the same way with cmd+up / cmd+down; a remote Studio pane also asks the server past its attached tail, shows that prompt's line and text in the status bar and keeps stepping there until cmd+down comes back into the tail |
 | `C` | Clear the focused terminal's scrollback on the server (`POST /terminals/:id/clear`); needs input control (`c`) |
+| `y` | Copy mode (BMUX-323): a cursor on the pane's history and screen. `h j k l`/arrows move, `0`/`$` line start/end, `g`/`G` top/bottom, PageUp/PageDown or Ctrl-U/Ctrl-D half a pane; `v` selects characters, `V` whole lines; `y` or Enter yanks, Escape or `q` leaves. The yank goes to the outer terminal's clipboard (OSC 52) and to the cTUI's own buffer |
+| `P` | Paste the last yank into the pane (needs input control) |
+| `,` / `.` / `$` | Rename the focused tab / the surface / the workspace (`view_rename`, `surface_rename`, `workspace_rename`); Escape cancels |
+| `&` | Remove the surface after a `y`; its terminals keep running. The server keeps a workspace's last surface. "Remove the workspace" is in the palette |
+| `o` / `O` | Swap the pane's contents with the next / previous pane; focus moves with them |
+| `<` `>` / `-` `+` | Move the nearest side-by-side / stacked divider by a twentieth |
+| `X` | Kill the focused terminal after a `y`: the server ends its process, then the tab goes (`x` only drops the reference) |
+| `D` | Detach this pane only (BMUX-325): its stream closes and the pane says so, the terminal keeps running and the other panes keep streaming; `D` again reattaches |
 | `q` | Detach; server terminals keep running |
 | Ctrl-B | Send a literal Ctrl-B to the controlled application |
 

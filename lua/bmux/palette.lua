@@ -49,6 +49,21 @@ M.ACTIONS = {
   { id = 'refresh', key = 'r', text = 'Refresh and reconnect' },
   { id = 'help', key = '?', text = 'Help' },
   { id = 'detach', key = 'q', text = 'Detach (server terminals keep running)' },
+  { id = 'copy_mode', key = 'y', text = "Copy mode: select the pane's history and yank it" },
+  { id = 'paste_buffer', key = 'P', text = 'Paste the last yank into the pane' },
+  { id = 'rename_tab', key = ',', text = 'Rename the focused tab' },
+  { id = 'rename_surface', key = '.', text = 'Rename the surface' },
+  { id = 'rename_workspace', key = '$', text = 'Rename the workspace' },
+  { id = 'remove_surface', key = '&', text = 'Remove the surface (asks first)' },
+  { id = 'remove_workspace', text = 'Remove the workspace (asks first)' },
+  { id = 'swap_next', key = 'o', text = 'Swap the pane with the next one' },
+  { id = 'swap_prev', key = 'O', text = 'Swap the pane with the previous one' },
+  { id = 'resize_left', key = '<', text = 'Move the divider left (resize)' },
+  { id = 'resize_right', key = '>', text = 'Move the divider right (resize)' },
+  { id = 'resize_up', key = '-', text = 'Move the divider up (resize)' },
+  { id = 'resize_down', key = '+', text = 'Move the divider down (resize)' },
+  { id = 'kill_pane', key = 'X', text = "Kill the pane's terminal (asks first)" },
+  { id = 'detach_pane', key = 'D', text = 'Detach this pane only (others keep streaming); again reattaches' },
   { id = 'reload_config', text = 'Reload config (keybindings)' },
 }
 M.BY_ID = {}
@@ -203,6 +218,52 @@ function Palette:draw(tc, w, h)
     put(0, y, (sel and '> ' or '  ') .. key .. M.clean(it.label), w, sel and 'ffffff' or 'c8c8d0', sel and '2a3b4c' or nil)
   end
   put(0, h - 1, 'type to filter | Up/Down select | Enter runs | Escape closes', w, '6b6b72')
+end
+
+-- ---- one-line prompt and yes/no confirmation (BMUX-323) -----------------------
+-- Rename asks for a title; remove and kill ask before they act. Both are
+-- overlays like the palette: input goes to them until they close.
+local Prompt = {}; Prompt.__index = Prompt
+
+-- prompt(title, initial, submit, on_close) -> overlay. submit(text) runs on
+-- Enter with a non-empty line; Escape runs nothing.
+function M.prompt(title, initial, submit, on_close)
+  return setmetatable({ mode = true, title = title, text = initial or '', submit = submit, on_close = on_close }, Prompt)
+end
+-- confirm(question, yes, on_close) -> overlay: y runs yes, anything else cancels
+function M.confirm(question, yes, on_close)
+  return setmetatable({ mode = true, title = question, confirm = true, submit = yes, on_close = on_close }, Prompt)
+end
+function Prompt:close() self.mode = nil; if self.on_close then self.on_close() end end
+function Prompt:input(e)
+  if e.type ~= 'key' then return end
+  if self.confirm then
+    local yes = e.char == 'y' or e.char == 'Y'
+    self:close()
+    if yes then self.submit() end
+    return
+  end
+  if e.key == 'esc' or (e.key == 'ctrl' and e.char == 'c') then self:close(); return end
+  if e.key == 'enter' then
+    local text = self.text
+    if text == '' then return end
+    self:close(); self.submit(text); return
+  end
+  if e.key == 'backspace' then self.text = self.text:gsub('[%z\1-\127\194-\244][\128-\191]*$', ''); return end
+  if e.key == 'char' and e.char and #self.text + #e.char <= 256 and not e.char:find('[%z\1-\31\127]') then
+    self.text = self.text .. e.char
+  end
+end
+function Prompt:draw(tc, w, h)
+  tc.clear()
+  if w < 1 or h < 1 then return end
+  local function put(y, text, fg, attrs) tc.puts(0, y, sys.cell_take(text, w), fg, nil, attrs) end
+  put(0, ' Bmux | ' .. M.clean(self.title), '93ddfa', { bold = true })
+  if self.confirm then put(2, 'y confirms; any other key cancels', 'ffd43b')
+  else
+    put(2, '> ' .. M.clean(self.text) .. '_', 'ffd43b')
+    if h > 4 then put(h - 1, 'Enter saves | Escape cancels', '6b6b72') end
+  end
 end
 
 return M

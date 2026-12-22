@@ -168,6 +168,14 @@ static int l_title(lua_State *L) {
   return 0;
 }
 
+/* tc.clipboard(base64) -> ok: OSC 52 to the outer terminal (BMUX-323) */
+static int l_clipboard(lua_State *L) {
+  size_t n;
+  const char *s = luaL_checklstring(L, 1, &n);
+  lua_pushboolean(L, tc_clipboard(s, n));
+  return 1;
+}
+
 /* tc.truecolor([on]) -> on: query, or force truecolor output on/off. */
 static int l_truecolor(lua_State *L) {
   int on = lua_isnoneornil(L, 1) ? -1 : lua_toboolean(L, 1);
@@ -360,6 +368,7 @@ static const luaL_Reg tc_lib[] = {
   {"shutdown", l_shutdown},
   {"mouse",    l_mouse},
   {"title",    l_title},
+  {"clipboard", l_clipboard},
   {"snapshot", l_snapshot},
   {"size",     l_size},
   {"truecolor", l_truecolor},

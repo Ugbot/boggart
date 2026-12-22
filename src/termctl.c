@@ -1295,6 +1295,21 @@ void tc_title(const char *s, size_t n) {
     raw_write(buf, o);
 }
 
+/* OSC 52 for copy-mode yank (BMUX-323). The caller encodes; only the base64
+ * alphabet passes, so a yank cannot smuggle an escape sequence out. */
+int tc_clipboard(const char *b64, size_t n) {
+    if (!T.tty_out || n > TC_CLIPBOARD_MAX) return 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)b64[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+              || c == '+' || c == '/' || c == '=')) return 0;
+    }
+    raw_str("\x1b]52;c;");
+    raw_write(b64, n);
+    raw_str("\x07");
+    return 1;
+}
+
 void tc_shutdown(void) {
     if (!T.inited) return;
     tc_detach_loop();
