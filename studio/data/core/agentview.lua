@@ -179,8 +179,7 @@ function AgentView:new()
 
   self:push("system", "boggart " .. (bog and bog.version or "?")
     .. "   model " .. self:model())
-  self:push("system",
-    "enter sends · !cmd runs a shell · shift+enter / ctrl+j newline · tab completes · /commands · esc cancels · shift+tab cycles approval · ? shortcuts")
+  self:push("system", AgentView.KEY_HINT)
   if bog and not self:has_creds() then
     -- Tag these so welcomeview can retract them once credentials arrive without
     -- matching on their English text (which drifts the moment the copy changes).
@@ -194,6 +193,13 @@ function AgentView:new()
       { hint = "no-creds" })
   end
 end
+
+-- The keys worth knowing on day one, and the door to the rest. It used to list
+-- eight shortcuts in one grey run, at the moment the reader had the least
+-- context to sort them; the cheatsheet (shell/shortcuts.lua) already holds the
+-- full set. F1 rather than "?": "?" opens it only when not typing, and the
+-- composer has focus when this line is read, so "?" there types a question mark.
+AgentView.KEY_HINT = "enter sends \u{00B7} /commands \u{00B7} F1 all shortcuts"
 
 function AgentView:model()
   return (bog and bog.session and bog.session.model) or "?"
