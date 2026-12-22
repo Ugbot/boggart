@@ -1309,6 +1309,11 @@ static int bind_socket(Server *s) {
   int error=0,bound=0;
   if(fcntl(fd,F_SETFD,FD_CLOEXEC)<0 || bind(fd,(struct sockaddr *)&side_address,sizeof side_address)<0)error=uv_translate_sys_error(errno);
   else if((bound=1),chmod(side,0600)<0)error=uv_translate_sys_error(errno);
+  /* Listen before the link: a client that waits for the path to appear and
+   * then connects must find a listener, not ECONNREFUSED in the gap before
+   * uv_listen (seen under load, BTEST-33). uv_listen's own listen() on this
+   * fd later only restates the backlog. */
+  else if(listen(fd,MAX_CONNS)<0)error=uv_translate_sys_error(errno);
   else if(link(side,s->socket_path)<0)error=uv_translate_sys_error(errno);
   else if(lstat(s->socket_path,&info)<0)error=uv_translate_sys_error(errno);
   else if(!S_ISSOCK(info.st_mode) || info.st_uid!=geteuid())error=UV_EACCES;

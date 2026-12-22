@@ -94,6 +94,51 @@ for i=1,12 do
   assert(not uv.fs_stat(path),'GC removes only owned socket')
 end
 
+-- The path appears only once it accepts. Clients (ctl, bmux, the test
+-- harnesses) wait for the socket path and then connect; a path linked into
+-- place before listen() refused them in that gap, which a loaded machine
+-- widens enough to fail suites (BTEST-33). A worker thread connects as fast
+-- as it can whenever the path exists while this thread listens and stops 200
+-- times; before the fix it saw 150-200 refusals a run, now none.
+do
+  local done=dir..'/race.done'
+  local w=worker.spawn(string.format([[
+    local uv=require 'uv';local path,done=%q,%q;local refused,accepted,served=0,0,nil
+    worker.post('ready')
+    while not uv.fs_stat(done) do
+      local before=uv.fs_lstat(path)
+      -- One connection per listener: the main thread does not accept while
+      -- it sleeps, and a full backlog refuses for a reason of its own.
+      if before and before.ino~=served then
+        local p=uv.new_pipe(false);local res
+        p:connect(path,function(err)res=err or true end)
+        while res==nil do uv.run('once') end
+        p:close();uv.run('nowait')
+        if res==true then accepted=accepted+1;served=before.ino
+        elseif tostring(res):find('ECONNREFUSED',1,true) then
+          -- A connect that overlaps stop() is refused rightly; only a path
+          -- that was there before and is the same socket after counts.
+          local after=uv.fs_lstat(path)
+          if after and after.ino==before.ino then refused=refused+1 end
+        end
+      end
+    end
+    worker.post(refused..' '..accepted)
+  ]],path,done))
+  assert(worker.recv(w,30000)=='ready')
+  local failure
+  for _=1,200 do
+    local listener,err=serve.listen{socket=path,handler=handler}
+    if not listener then failure=err;break end
+    uv.sleep(1);listener:stop();uv.run('nowait')
+  end
+  file=assert(io.open(done,'w'));file:close()
+  local counts=worker.recv(w,30000);assert(worker.join(w));assert(uv.fs_unlink(done))
+  assert(not failure,'listen during the race: '..tostring(failure))
+  local refused,accepted=tostring(counts):match('^(%d+) (%d+)$')
+  assert(tonumber(refused)==0 and tonumber(accepted)>0,'a visible socket path refused connections ('..tostring(counts)..' refused/accepted)')
+end
+
 -- High-level routes share this transport; no bearer is needed for private UDS.
 local control=require 'control';server=assert(control.start{socket=path})
 assert(json.decode(request()).ok);control.stop();uv.run('nowait')
