@@ -123,14 +123,46 @@ reconcile that operation. It does not infer process death from missing evidence.
 Owner checks and operation identity prevent an older surviving handle from
 advancing to new effects after takeover.
 
-There are no automatic retries or compensation dispatches. At most eight executions
-(initial plus seven reconstruction attempts) are allowed. Each attempt's instruction
-ceiling is the minimum of its requested and original ceiling; replay consumes that
-attempt's budget again. This is a bounded per-attempt instruction limit, not a
-persisted cumulative VM counter or wall-clock timeout. Cancellation is terminal
-for future reconstruction and does not undo external effects. Compensation, if
-needed, must be an explicitly registered/pinned capability invoked in an ordinary
-step, so it receives the same admission and evidence treatment.
+At most eight executions (initial plus seven reconstruction attempts) are
+allowed. Each run has two run-wide limits, both persisted with it:
+
+- **Cumulative instructions.** `instructions` on the first start is the run's
+  whole budget, not a per-attempt one. Every executed instruction counts,
+  replay included, and the journal charges the running total at each journal
+  write and at finish (`durable_runs.instructions_used`), so a crash loses at
+  most the work since the last write. A resume gets what is left (or less, if
+  it asks for less); a run with nothing left is refused with
+  `run_budget_exhausted` before any replay.
+- **Wall clock.** `workflow.start(id,{wall_clock=seconds})` fixes a deadline at
+  the first start and stores it in the package; a resume never extends it. A
+  live run past it stops with `workflow_deadline` (checked at the instruction
+  hook and at every context operation), and a resume after it is refused with
+  `run_deadline`. Time spent in an adapter or while the process is down counts.
+
+Cancellation is terminal for future reconstruction and does not undo external
+effects.
+
+### Retries and compensation
+
+`ctx:step(site, fn, {retry={attempts=n}, compensate=function(ctx, error) ... end})`
+declares a step's policy (`attempts` 1..10, default 1). A step attempt fails when
+`fn` raises or one of its required calls fails. An ordinary failure runs `fn`
+again, immediately, up to `attempts` times; each later attempt is journaled
+(`step.retry`) and its nested steps get their own occurrence ids
+(`<step>~<attempt>`). A step that still fails runs `compensate` once, as an
+ordinary sibling step (`<site>:compensate`), so its calls are gated, journaled
+and evidenced like any other. The step's failure stands whatever the
+compensation does; `steps[i].attempts` and `steps[i].compensation`
+(`succeeded`|`failed`) record what happened.
+
+Nothing is retried or compensated when the outcome of an effect is unknown: an
+uncertain call, or an adapter that raised mid-call. Run-level stops (budget,
+deadline, cancellation, lost ownership, nondeterminism, denial) are not
+retried either. A recorded failed call replays as the same failure on
+resume, so a run that recovered after a retry re-walks its failed attempts
+from the journal without dispatching them again. Retries are immediate: source
+replay has no clock, so a backoff belongs in the adapter. A host's process-wide
+stuck-loop guard may still ask before a third identical call.
 
 ## Result cache
 

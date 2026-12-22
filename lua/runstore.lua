@@ -13,7 +13,11 @@ local function connection()
 CREATE TABLE IF NOT EXISTS durable_runs (id TEXT PRIMARY KEY, body TEXT NOT NULL, status TEXT NOT NULL, owner TEXT NOT NULL, attempts INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS durable_steps (run_id TEXT NOT NULL, seq INTEGER NOT NULL, operation_id TEXT UNIQUE NOT NULL, request TEXT NOT NULL, outcome TEXT, invocation_id TEXT, PRIMARY KEY(run_id,seq));
 CREATE TABLE IF NOT EXISTS durable_cache (key TEXT PRIMARY KEY, expires REAL NOT NULL, body TEXT NOT NULL);
-]]));require('evidence_retention').ensure(db);initialized[db]=true
+]]))
+    -- Additive: a store made before the cumulative budget keeps its runs, which
+    -- start from zero spent. The error for an existing column is expected.
+    db:exec('ALTER TABLE durable_runs ADD COLUMN instructions_used INTEGER NOT NULL DEFAULT 0')
+    require('evidence_retention').ensure(db);initialized[db]=true
   end
   return db
 end
@@ -78,7 +82,15 @@ function M.open_run(id,package,authority,resume)
     checked(connection():run('UPDATE durable_runs SET owner=?,attempts=attempts+1 WHERE id=? AND status NOT IN (?,?) AND attempts<8',{owner,id,'succeeded','cancelled'}))
   end
   local rows=checked(connection():query('SELECT seq,operation_id,request,outcome FROM durable_steps WHERE run_id=? ORDER BY seq',{id}))
-  local session={id=id,cursor=0,rows=rows,authority=authority}
+  local spent=checked(connection():query('SELECT instructions_used FROM durable_runs WHERE id=?',{id}))[1]
+  local session={id=id,cursor=0,rows=rows,authority=authority,spent=spent and spent.instructions_used or 0}
+  -- Every attempt's instructions, replay included, count against the run's one
+  -- budget. Charged at each journal write, so a crash loses at most the work
+  -- since the last one.
+  local function charge()
+    if not session.ticks then return end
+    checked(connection():run('UPDATE durable_runs SET instructions_used=? WHERE id=? AND owner=?',{session.spent+session.ticks(),id,owner}))
+  end
   function session:check()
     if self.fault then error(self.fault,0) end
     require('evidence_retention').assert_run(connection(),id)
@@ -88,6 +100,7 @@ function M.open_run(id,package,authority,resume)
   session:check()
   function session:entry(kind,input)
     self:check()
+    charge()
     local _,request=M.snapshot({kind=kind,input=input})
     self.cursor=self.cursor+1
     local row=self.rows[self.cursor]
@@ -129,6 +142,10 @@ function M.open_run(id,package,authority,resume)
       if row.outcome then
         self.last_reused=true
         outcome=decode(row.outcome)
+        -- A recorded failure replays as that failure: it carries no result to
+        -- reauthorize, and a step retried after it must see it again to stay
+        -- on the journal.
+        if outcome.status=='failed' then return M.snapshot(outcome) end
         if outcome.status~='succeeded' then fail('replay_outcome_unavailable') end
         local admitted=require('capability').reuse(self.authority,cap,version,args,outcome,'resume')
         if admitted.status~='succeeded' then fail(admitted.error and admitted.error.code or 'replay_denied') end
@@ -156,6 +173,7 @@ function M.open_run(id,package,authority,resume)
     local current=checked(connection():query('SELECT owner FROM durable_runs WHERE id=?',{id}))[1]
     if not current or current.owner~=owner then fail('run_ownership_lost') end
     if status=='succeeded' and self.cursor<#self.rows then fail('replay_diverged') end
+    charge()
     checked(connection():run('UPDATE durable_runs SET status=? WHERE id=? AND owner=?',{status,id,owner}))
   end
   for name,fn in pairs(session) do
@@ -208,11 +226,14 @@ function M.resume(id,options)
   if not options.authority then return nil,{code='current_authority_required'} end
   local ok,result,why=pcall(function()
     require('evidence_retention').assert_run(connection(),id)
-    local row=checked(connection():query('SELECT body,status,attempts FROM durable_runs WHERE id=?',{id}))[1]
+    local row=checked(connection():query('SELECT body,status,attempts,instructions_used FROM durable_runs WHERE id=?',{id}))[1]
     if not row then return nil,{code='workflow_non_resumable'} end
     if row.attempts>=8 then return nil,{code='resume_limit'} end
     if row.status=='succeeded' or row.status=='cancelled' then return nil,{code='run_terminal'} end
     local package=M.snapshot(decode(row.body))
+    local remaining=package.instructions-row.instructions_used
+    if remaining<1 then return nil,{code='run_budget_exhausted'} end
+    if package.deadline and require('workflow').clock()>=package.deadline then return nil,{code='run_deadline'} end
     if options.expected_root and (package.root~=options.expected_root or package.version~=options.expected_version) then return nil,{code='recovery_identity_mismatch'} end
     if encode(package.runtime)~=encode(M.runtime()) then return nil,{code='runtime_changed'} end
     local workflow=require('workflow')
@@ -233,7 +254,7 @@ function M.resume(id,options)
     end
     local authority=require('invoke').restrict_durable(options.authority,package.restrictions)
     return workflow.start(package.root,{version=package.version,scope=package.scope,context=package.context,source_revisions=package.source_revisions,
-      authority=authority,instructions=math.min(options.instructions or package.instructions,package.instructions),
+      authority=authority,instructions=math.min(options.instructions or remaining,remaining),
       learning=options.learning,admit=options.admit,on_terminal=options.on_terminal,
       _durable_resume={id=id,package=package}})
   end)

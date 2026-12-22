@@ -11,6 +11,8 @@ local function copy(v, seen)
   local t={}; seen[v]=t; for k,x in pairs(v) do t[k]=copy(x,seen) end; return t
 end
 function M.current() return copy(current[coroutine.running()]) end
+-- Wall-clock deadlines read this; tests replace it to move time without waiting.
+M.clock=os.time
 function M.inherit(co) current[co]=M.current() end
 local function err(code) return {code=code,message=code,retryable=false} end
 local function text(v) return type(v)=='string' and #v>0 end
@@ -151,6 +153,9 @@ function M.start(id, options)
   end
   local recovery=options._durable_resume
   if recovery and not root.durable then return nil,err('workflow_non_resumable') end
+  local wall=options.wall_clock
+  if wall~=nil and (type(wall)~='number' or wall~=wall or wall<=0 or wall==math.huge) then return nil,err('workflow_invalid_budget') end
+  local deadline=wall and M.clock()+wall
   local durable,run_package
   if root.durable then
     local ok,result=pcall(function()
@@ -164,7 +169,8 @@ function M.start(id, options)
       if not options.authority then error(err('current_authority_required'),0) end
       injected=rs.snapshot(injected)
       local package={scope=scope,runtime=rs.runtime(),root=root.id,version=root.version,sources=sources,context=injected,source_revisions=source_revisions,
-        capabilities=manifest.capabilities,instructions=options.instructions or tools.LIMITS.instructions,restrictions=invoke.durable_restrictions(authority)}
+        capabilities=manifest.capabilities,instructions=options.instructions or tools.LIMITS.instructions,restrictions=invoke.durable_restrictions(authority),
+        deadline=deadline}
       if recovery then
         for _,field in ipairs({'sources','capabilities'}) do
           local _,old=rs.snapshot(recovery.package[field]);local _,now=rs.snapshot(package[field])
@@ -172,6 +178,8 @@ function M.start(id, options)
         end
         package=recovery.package
       end
+      -- The deadline is the run's, fixed at its first start: a resume never extends it.
+      deadline=package.deadline
       return package
     end)
     if not ok then return nil,type(result)=='table' and result or err('workflow_non_resumable') end
@@ -192,7 +200,9 @@ function M.start(id, options)
     durable=value
   end
   local safe=tools.tool_env().coroutine
-  local fatal, cancelled, budget_failed, ticks=nil,false,false,0
+  local fatal, cancelled, budget_failed, deadline_failed, ticks=nil,false,false,false,0
+  -- The journal charges executed instructions against the run's cumulative budget.
+  if durable then durable.ticks=function() return ticks end end
   local deadline_hit=false
   -- Sticky like the budget: source that catches the error meets it again.
   local function overdue()
@@ -211,6 +221,9 @@ function M.start(id, options)
     if overdue() then error(err('workflow_deadline'),0) end
     ticks=ticks+1000
     if ticks>budget then budget_failed=true;error(err('workflow_budget'),0) end
+    if deadline and M.clock()>=deadline then
+      deadline_failed=true;mark('failed',err('workflow_deadline'));error(err('workflow_deadline'),0)
+    end
   end
   local execute
   execute=function(d,values,path)
@@ -283,6 +296,40 @@ function M.start(id, options)
       if not pcall(evidence.assert_run,state.id) then mark('failed',err('retention_scope_unavailable'));error(err('retention_scope_unavailable'),0) end
       if durable then durable:check() end
       if budget_failed then error(err('workflow_budget'),0) end
+      if deadline and (deadline_failed or M.clock()>=deadline) then
+        deadline_failed=true;mark('failed',err('workflow_deadline'));error(err('workflow_deadline'),0)
+      end
+    end
+    -- A step attempt that failed for an ordinary reason may run again or be
+    -- compensated. Run-level stops (budget, deadline, cancellation, lost
+    -- ownership, nondeterminism) and uncertain or denied effects never are:
+    -- repeating an effect whose outcome is unknown could do it twice.
+    local final_codes={workflow_budget=true,workflow_deadline=true,workflow_cancelled=true,workflow_not_running=true,
+      workflow_nondeterministic=true,durable_step_required=true,capability_unpinned=true,retention_scope_unavailable=true,
+      workflow_admission_denied=true,workflow_unversioned_effect=true}
+    local function ordinary_failure(failure,raised,first_invocation)
+      if cancelled or budget_failed or deadline_failed or deadline_hit or (durable and durable.fault) then return false end
+      -- An adapter that raised mid-call leaves its record running: whether its
+      -- effect happened is unknown, which is the same as uncertain.
+      for i=first_invocation or #state.invocations+1,#state.invocations do
+        local status=state.invocations[i].status
+        if status=='running' or status=='uncertain' then return false end
+      end
+      if failure and (failure.status~='failed' or final_codes[type(failure.error)=='table' and failure.error.code or '']) then return false end
+      if type(raised)=='table' and final_codes[raised.code or ''] then return false end
+      return true
+    end
+    local function step_policy(opts)
+      if opts==nil then return 1,nil end
+      if type(opts)~='table' or getmetatable(opts) then error(err('workflow_step_invalid'),0) end
+      local attempts=1
+      if opts.retry~=nil then
+        local r=opts.retry
+        if type(r)~='table' or getmetatable(r) or math.type(r.attempts)~='integer' or r.attempts<1 or r.attempts>10 then error(err('workflow_step_invalid'),0) end
+        attempts=r.attempts
+      end
+      if opts.compensate~=nil and type(opts.compensate)~='function' then error(err('workflow_step_invalid'),0) end
+      return attempts,opts.compensate
     end
     function ctx:resolve(key,request,opts)
       if d.source then tools.restricted_data(request);tools.restricted_data(opts) end
@@ -335,22 +382,50 @@ function M.start(id, options)
       if outcome.status=='uncertain' or outcome.status~='succeeded' and not (opts and opts.required==false) then mark(outcome.status,outcome.error) end
       return outcome
     end
-    function ctx:step(site,fn)
+    function ctx:step(site,fn,opts)
       alive()
       if not text(site) or type(fn)~='function' then error(err('workflow_step_invalid'),0) end
+      local attempts,compensate=step_policy(opts)
       local co=coroutine.running();local parent=frame();local previous_correlation=current[co]
       parent.counts[site]=(parent.counts[site] or 0)+1
       local occurrence=parent.path..'/'..segment(site)..'#'..parent.counts[site]
-      if durable then durable:boundary('step.start',{id=occurrence,site=site}) end
+      if durable then durable:boundary('step.start',opts and {id=occurrence,site=site,attempts=attempts,compensate=compensate~=nil} or {id=occurrence,site=site}) end
       local record={id=occurrence,site=site,parent_id=parent.path,status='running',workflow=identity(d)}
-      state.steps[#state.steps+1]=record;frames[co]={path=occurrence,counts={}}
+      state.steps[#state.steps+1]=record
       current[co]={run_id=state.id,scope=scope,workflow_id=d.id,version=d.version,step_id=occurrence,attempt=1}
       local span=evidence.begin("step",{run_id=state.id,step_id=occurrence,parent_id=parent.path,correlation_id=occurrence},{site=site,workflow=identity(d)})
-      durable_depth=durable_depth+1
-      local packed=table.pack(pcall(fn,ctx))
-      durable_depth=durable_depth-1
-      evidence.finish(span,{status=not packed[1] and "failed" or (fatal and fatal.status or "succeeded"),results=packed[1] and {table.unpack(packed,2,packed.n)} or nil})
+      local packed,failed,attempt,before,settled
+      repeat
+        attempt=(attempt or 0)+1
+        if attempt>1 then
+          record.attempts=attempt
+          -- Journaled so a replay re-walks the same attempts in the same order.
+          if durable then durable:boundary('step.retry',{id=occurrence,attempt=attempt}) end
+        end
+        frames[co]={path=attempt==1 and occurrence or occurrence..'~'..attempt,counts={}}
+        before=fatal
+        local first_invocation=#state.invocations+1
+        durable_depth=durable_depth+1
+        packed=table.pack(pcall(fn,ctx))
+        durable_depth=durable_depth-1
+        failed=not packed[1] or fatal~=before
+        settled=not failed or ordinary_failure(fatal~=before and fatal or nil,not packed[1] and packed[2] or nil,first_invocation)
+        local again=failed and attempt<attempts and settled
+        if again then fatal=before end
+      until not again
+      evidence.finish(span,{status=failed and "failed" or (fatal and fatal.status or "succeeded"),results=packed[1] and {table.unpack(packed,2,packed.n)} or nil,attempts=attempt})
       frames[co]=parent;current[co]=previous_correlation
+      if failed and compensate and settled then
+        -- The compensation is an ordinary sibling step, so its calls are gated,
+        -- journaled and evidenced like any other. The step's failure stands
+        -- whatever the compensation does.
+        local failure=fatal~=before and fatal or {status='failed',error=type(packed[2])=='table' and copy(packed[2]) or err('workflow_step_error')}
+        local because=copy(failure.error)
+        fatal=before
+        local compensated=pcall(self.step,self,site..':compensate',function(c) return compensate(c,because) end)
+        record.compensation=compensated and fatal==before and 'succeeded' or 'failed'
+        fatal=failure
+      end
       if not packed[1] then record.status='failed';record.error=err('workflow_step_error');mark('failed',record.error);error(record.error,0) end
       record.status=fatal and fatal.status or 'succeeded'
       if durable then durable:boundary('step.terminal',{id=occurrence,results={n=packed.n-1,table.unpack(packed,2,packed.n)}}) end
@@ -458,7 +533,7 @@ function M.start(id, options)
       -- (a step reports workflow_step_error), but never hides uncertainty.
       state.status='deadline';state.error=err('workflow_deadline');state.verified=false
     elseif not result[1] then
-      state.status=fatal and fatal.status or 'failed';state.error=fatal and fatal.error or err(budget_failed and 'workflow_budget' or 'workflow_runtime_error')
+      state.status=fatal and fatal.status or 'failed';state.error=fatal and fatal.error or err(deadline_failed and 'workflow_deadline' or budget_failed and 'workflow_budget' or 'workflow_runtime_error')
     elseif coroutine.status(co)=='dead' then
       state.status=fatal and fatal.status or 'succeeded';state.error=fatal and fatal.error
       state.result=result[2];state.verified=state.status=='succeeded' and result[3]==true
