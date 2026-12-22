@@ -2628,7 +2628,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "open a thread: {repo|project, title|task, base?, branch?, model?, provider?, mode?, prompt?, run?, setup?, trust_setup?} -> 201, a managed worktree on a new branch; a repo bootstrap runs as its first op (`setup` in the reply). {models: [a, b, ...]} fans out: one thread and worktree per model, each running the prompt, -> 201 {fanout, threads}; GET /threads?fanout=<id> lists them. {task_key} starts from a tracker ticket (branch <key>-<slug>, `seed` the first prompt; it runs with prompt or run). {pr: N} works on an open pull request's head branch, {issue: N} on a GitHub issue: both answer 202 {op}, GET /threads/open/<op> for the result",
+        "summary": "open a thread: {repo|project, title|task, base?, branch?, model?, provider?, mode?, prompt?, run?, setup?, trust_setup?} or {reuse_worktree_of: <id>, title?, model?, mode?, prompt?}: a new thread in that thread's worktree and branch (409 while a turn runs there) -> 201, a managed worktree on a new branch; a repo bootstrap runs as its first op (`setup` in the reply). {models: [a, b, ...]} fans out: one thread and worktree per model, each running the prompt, -> 201 {fanout, threads}; GET /threads?fanout=<id> lists them. {task_key} starts from a tracker ticket (branch <key>-<slug>, `seed` the first prompt; it runs with prompt or run). {pr: N} works on an open pull request's head branch, {issue: N} on a GitHub issue: both answer 202 {op}, GET /threads/open/<op> for the result",
         "tags": [
           "threads"
         ]
@@ -3455,7 +3455,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "commit everything in the worktree with a Boggart-Thread trailer: {message, confirm?, repo?} -> 202 {op}; a multi-repo thread commits `repo`, or every repository with changes (result.repos, partial when one failed)",
+        "summary": "commit everything in the worktree with a Boggart-Thread trailer: {message?, confirm?, repo?} -> 202 {op}; with no message the utility model writes one from the diff (result.generated names it); a multi-repo thread commits `repo`, or every repository with changes (result.repos, partial when one failed)",
         "tags": [
           "threads"
         ]
@@ -4266,7 +4266,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "push the thread's branch and open a pull request with gh: {title?, body?, base?, remote?, confirm?, repo?} -> 202 {op}; a multi-repo thread opens one per repository with commits, or in `repo` (result.repos, partial when one failed)",
+        "summary": "push the thread's branch and open a pull request with gh: {title?, body?, base?, remote?, confirm?, repo?} -> 202 {op}; a missing title or body is written by the utility model from the branch's commits; a multi-repo thread opens one per repository with commits, or in `repo` (result.repos, partial when one failed)",
         "tags": [
           "threads"
         ]
