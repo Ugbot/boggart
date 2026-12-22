@@ -554,7 +554,7 @@ bool lpage_retain_cell(lpage_screen *s, lpage_cell cell) {
   }
   return true;
 }
-static bool put_cell(lpage_screen *s, size_t y, size_t x, lpage_cell cell,bool repair_head) {
+static bool put_cell(lpage_screen *s, size_t y, size_t x, lpage_cell cell,bool repair_head,uint32_t blank) {
   if (y >= s->rows || x >= s->columns || cell.width < 1 || cell.width > 2
       || (cell.flags & ~(LP_CELL_PROTECTED | LP_CELL_WIDE_HEAD | LP_CELL_GRAPHEME))
       || (cell.width == 2 && x + 1 == s->columns)) return false;
@@ -575,8 +575,21 @@ static bool put_cell(lpage_screen *s, size_t y, size_t x, lpage_cell cell,bool r
       lpage_release_cell(s,cell); if (cell.width==2) lpage_release_cell(s,tail); return false;
     }
   }
-  if ((repair_head && x<=1 && r->cells[0].width==2 && !clear_previous_head(s,y,cell.style,false))
-      || !break_pair(s, r, x, cell.style) || (cell.width == 2 && !break_pair(s, r, x + 1, cell.style))) {
+  /* Ghostty's writeCell decides from the cell under the cursor alone: a wide
+   * head overwritten by anything narrower, or a tail overwritten at all,
+   * near the left edge (x <= 1) drops the previous row's spacer head; a wide
+   * glyph over a wide glyph keeps it. The spacer itself only loses its flag,
+   * keeping its style. (BMUX-23 differential fuzz.) */
+  bool unhead = repair_head && y && x <= 1
+    && ((r->cells[x].width == 2 && cell.width != 2) || (r->cells[x].flags & LP_CELL_WIDE_TAIL)
+        || (cell.width == 2 && x == 0 && r->cells[1].width == 2));
+  if (unhead) {
+    row *previous = at(s, y - 1);
+    if (previous->cells[s->columns - 1].flags & LP_CELL_WIDE_HEAD) {
+      previous->cells[s->columns - 1].flags &= (uint8_t)~LP_CELL_WIDE_HEAD; row_changed(previous);
+    }
+  }
+  if (!break_pair(s, r, x, blank) || (cell.width == 2 && !break_pair(s, r, x + 1, blank))) {
     lpage_release_cell(s, cell); if (cell.width == 2) lpage_release_cell(s, tail); return false;
   }
   logical_page *g=NULL;
@@ -612,7 +625,8 @@ static bool put_cell(lpage_screen *s, size_t y, size_t x, lpage_cell cell,bool r
   }
   return true;
 }
-bool lpage_put(lpage_screen *s,size_t y,size_t x,lpage_cell cell) { return put_cell(s,y,x,cell,true); }
+bool lpage_put(lpage_screen *s,size_t y,size_t x,lpage_cell cell) { return put_cell(s,y,x,cell,true,cell.style); }
+bool lpage_put_over(lpage_screen *s,size_t y,size_t x,lpage_cell cell,uint32_t blank) { return put_cell(s,y,x,cell,true,blank); }
 bool lpage_append_grapheme(lpage_screen *s,size_t y,size_t x,uint32_t cp,unsigned width) {
   const lpage_cell *old=lpage_get(s,y,x);
   if (!old || !lpage_codepoint(s,old) || (old->flags & LP_CELL_WIDE_TAIL) || width<1 || width>2
@@ -630,7 +644,7 @@ bool lpage_append_grapheme(lpage_screen *s,size_t y,size_t x,uint32_t cp,unsigne
   }
   cell.codepoint=id; cell.flags|=LP_CELL_GRAPHEME; cell.width=(uint8_t)width;
   s->grapheme_pending=old;
-  bool ok=put_cell(s,y,x,cell,width!=old->width); s->grapheme_pending=NULL;
+  bool ok=put_cell(s,y,x,cell,width!=old->width,cell.style); s->grapheme_pending=NULL;
   grapheme_finish(&reserved,ok); lgrapheme_release(s->graphemes,id); return ok;
 }
 static bool fill(lpage_screen *s, row *r, size_t x, size_t n, uint32_t style, bool release_old) {
@@ -650,7 +664,7 @@ static bool fill(lpage_screen *s, row *r, size_t x, size_t n, uint32_t style, bo
   row_changed(r);
   return true;
 }
-bool lpage_erase(lpage_screen *s, size_t y, size_t x, size_t n, uint32_t style) {
+static bool erase(lpage_screen *s, size_t y, size_t x, size_t n, uint32_t style, bool reach) {
   if (y >= s->rows || x > s->columns || !lstyle_retain(s->styles, style)) return false;
   if (n > s->columns - x) n = s->columns - x;
   row *r = at(s, y);
@@ -659,7 +673,7 @@ bool lpage_erase(lpage_screen *s, size_t y, size_t x, size_t n, uint32_t style) 
     if (r->cells[x].flags & LP_CELL_WIDE_TAIL) x--;
     if (end < s->columns && r->cells[end].flags & LP_CELL_WIDE_TAIL) end++;
     n = end - x;
-    if (x==0 && r->cells[0].width==2 && !clear_previous_head(s,y,style,true)) {
+    if (reach && x==0 && r->cells[0].width==2 && !clear_previous_head(s,y,style,true)) {
       lstyle_release(s->styles,style); return false;
     }
   }
@@ -667,6 +681,8 @@ bool lpage_erase(lpage_screen *s, size_t y, size_t x, size_t n, uint32_t style) 
   if (x == 0 && n == s->columns) r->view.wrapped = false;
   lstyle_release(s->styles, style); return ok;
 }
+bool lpage_erase(lpage_screen *s, size_t y, size_t x, size_t n, uint32_t style) { return erase(s, y, x, n, style, true); }
+bool lpage_clear(lpage_screen *s, size_t y, size_t x, size_t n, uint32_t style) { return erase(s, y, x, n, style, false); }
 static bool edit(lpage_screen *s, size_t y, size_t x, size_t n, uint32_t style, bool insert) {
   if (y >= s->rows || x > s->columns || !lstyle_retain(s->styles, style)) return false;
   if (n > s->columns - x) n = s->columns - x;
@@ -675,7 +691,9 @@ static bool edit(lpage_screen *s, size_t y, size_t x, size_t n, uint32_t style, 
   /* Splitting a glyph at either cut boundary erases that whole glyph before
    * ownership is transferred by memmove. Internal whole pairs move intact. */
   size_t boundary = insert ? s->columns - n : x + n;
-  if (n && ((x<=1 && r->cells[0].width==2 && !clear_previous_head(s,y,style,true))
+  /* Only DCH reaches back to the previous row's spacer head (Ghostty's
+   * splitCellBoundary); ICH leaves a wide glyph at column 0 joined to it. */
+  if (n && ((!insert && x<=1 && r->cells[0].width==2 && !clear_previous_head(s,y,style,true))
        || (x < s->columns && r->cells[x].flags & LP_CELL_WIDE_TAIL && !break_pair(s, r, x, style))
        || (boundary < s->columns && r->cells[boundary].flags & LP_CELL_WIDE_TAIL && !break_pair(s, r, boundary, style)))) {
     lstyle_release(s->styles, style); return false;
@@ -742,14 +760,19 @@ static bool scroll_one(lpage_screen *s, size_t top, size_t bottom, bool up, bool
   }
   /* Appending a default blank to history keeps every retained row in its
    * logical group. fill already invalidated changed evicted style counts. */
-  if (!(up && history && s->history_limit && !style)) { styles_dirty(s); graphemes_dirty(s); }
+  /* A partial region shifts only some rows past history, so the rows below
+   * it change logical index and their counts must be rebuilt. */
+  if (!(up && history && s->history_limit && !style && bottom + 1 == s->rows)) { styles_dirty(s); graphemes_dirty(s); }
   return true;
 }
 bool lpage_scroll(lpage_screen *s, size_t top, size_t bottom, int count, bool history, uint32_t style) {
   if (top > bottom || bottom >= s->rows || !lstyle_retain(s->styles, style)) return false;
   size_t n = (size_t)(count < 0 ? -(int64_t)count : count);
   if (n > bottom - top + 1) n = bottom - top + 1;
-  history = history && top == 0 && bottom + 1 == s->rows;
+  /* A region that starts at the top row feeds history even when its bottom
+   * margin is above the screen's: the rows under it stay where they are
+   * (Ghostty's index/scrollUp; xterm does the same on the primary screen). */
+  history = history && top == 0;
   bool ok = true;
   for (size_t i = 0; i < n && ok; i++) ok = scroll_one(s, top, bottom, count > 0, history, style);
   if (n) s->damage_all = true;

@@ -75,7 +75,9 @@ static void terminal_test(void) {
   uri(t,id(t,0,9),"https://alt.com"); feed(t,"L"); CHECK(id(t,0,9)==0);
   feed(t,"\033[?47l\033[2K"); CHECK(lpage_usage(bterm_screen(t)).links==0);
   CHECK(bterm_state(t).x==10);
-  feed(t,"\033]8;;https://save.com\aA\0337B\0338C"); CHECK(id(t,0,11)==0);
+  /* DECRC restores no hyperlink and ends none: C is still linked (Ghostty's
+   * restoreCursor leaves the cursor's link alone; BMUX-23). */
+  feed(t,"\033]8;;https://save.com\aA\0337B\0338C"); uri(t,id(t,0,11),"https://save.com");
   feed(t,"\033[?1049h\033]8;;https://active.com\a\033c"); CHECK(!bterm_state(t).alternate && !lpage_usage(bterm_screen(t)).links);
   feed(t,"\033[?47h"); CHECK(!lpage_usage(bterm_screen(t)).links); bterm_destroy(t);
   t=bterm_create(3,2,1,NULL,NULL); CHECK(t);

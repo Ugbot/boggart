@@ -80,6 +80,8 @@ void bt_erase(bterm *t, size_t row, size_t column, size_t count);
 /* Erase as ED/EL/ECH do: skip protected cells when selective is requested
  * (DECSED/DECSEL) or when ISO protection was the last mode used. */
 void bt_erase_cells(bterm *t, size_t row, size_t column, size_t count, bool selective);
+/* ECH: bt_erase_cells that may also clear the previous row's spacer head. */
+void bt_erase_chars(bterm *t, size_t row, size_t column, size_t count);
 bool bt_erase_protects(bterm *t, bool selective);
 void bt_soft_reset(bterm *t);
 void bt_dcs_hook(bterm *t, const lvt_event *event);

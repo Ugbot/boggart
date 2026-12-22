@@ -64,10 +64,13 @@ static void wipe(bterm *t, size_t y, bool selective) {
 }
 /* An erase that reaches the right edge ends the line there: the row no longer
  * continues onto the next, or a later resize would reflow erased space into
- * it. Ghostty resets the soft wrap for EL 0/2, ECH and ED 0's cursor row,
+ * it. Ghostty resets the soft wrap for EL 0/2, ECH, DCH and ED 0's cursor row,
  * protected cells or not, and the differential corpus (BMUX-23) holds us to
  * it. EL 1 keeps it: the row's tail still runs on. */
 static void end_line(bterm *t, size_t y) {
+  /* A spacer head left at the edge is erased with the pen's background, as
+   * Ghostty's cursorResetWrap clears it, not just unflagged. */
+  if (lpage_get(bt_active(t)->screen, y, t->columns - 1)->flags & LP_CELL_WIDE_HEAD) bt_erase(t, y, t->columns - 1, 1);
   lpage_wrap(bt_active(t)->screen, y, false);
   bt_active(t)->cursor.pending_wrap = false;
 }
@@ -379,42 +382,62 @@ void bt_csi(bterm *t, const lvt_event *e) {
   if (e->final == 'S' && prefix == '?' && !e->separators) { graphics_attributes(t, e); return; }
   if (e->nintermediates) return;
   if (e->final == 't') { if (!e->separators) window_op(t, e); return; }
+  /* SCORC ignores its parameters, however many: Ghostty restores for any
+   * CSI u with no intermediate (the kitty forms all carry one, handled above),
+   * so "CSI ; 4 u" restores too and must not fall to the count check below. */
+  if (e->final == 'u') { bt_restore(t); return; }
   bt_cursor *c = &bt_active(t)->cursor;
   int n = (int)parameter(e, 0, 1);
+  /* An explicit 0 is not always 1. Ghostty clamps it up for cursor motion,
+   * ICH and ECH, but passes it through to IL, DL, SU, SD, DCH, CHT, CBT, HPR
+   * and VPR, where it does nothing (BMUX-23 differential fuzz). */
+  size_t raw = e->nparams ? e->params[0] : 1;
   /* CUP/margins take at most two values, other commands at most one. */
   bool pair = e->final == 'H' || e->final == 'f' || e->final == 'r' || e->final == 's';
   if (e->nparams > (pair ? 2u : 1u)) return;
   switch (e->final) {
     case 'A': case 'k': bt_move(t, -n, 0); break;
-    case 'B': case 'e': bt_move(t, n, 0); break;
-    case 'C': case 'a': bt_move(t, 0, n); break;
+    case 'B': bt_move(t, n, 0); break;
+    case 'C': bt_move(t, 0, n); break;
     case 'D': case 'j': bt_move(t, 0, -n); break;
     case 'E': bt_move(t, n, 0); c->x = 0; break;
     case 'F': bt_move(t, -n, 0); c->x = 0; break;
-    case 'G': case '`': c->x = (size_t)n < t->columns ? (size_t)n - 1 : t->columns - 1; c->pending_wrap = false; break;
+    /* CHA, HPA, HPR, VPR and VPA all go through Ghostty's setCursorPos with
+     * the cursor's absolute row or column as the other coordinate, so in
+     * origin mode that coordinate is offset by the margin again, and VPR/HPR
+     * are clamped to the screen (or the origin region), not the scroll
+     * region the cursor is in. Odd, but it is what the reference does. */
+    case 'G': case '`': bt_position(t, c->y, (size_t)n - 1); break;
+    case 'a': bt_position(t, c->y, c->x + raw); break;
+    case 'e': bt_position(t, c->y + raw, c->x); break;
     case 'd': bt_position(t, (size_t)n - 1, c->x); break;
     case 'H': case 'f': bt_position(t, parameter(e, 0, 1) - 1, parameter(e, 1, 1) - 1); break;
     case 'J': display_erase(t, e->nparams ? e->params[0] : 0, false); break;
     case 'K': line_erase(t, e->nparams ? e->params[0] : 0, false); break;
-    case 'X': end_line(t, c->y); bt_erase_cells(t, c->y, c->x, (size_t)n, false); break;
-    case '@': bt_edit(t, (size_t)n, true); c->pending_wrap = false; break;
-    case 'P': bt_edit(t, (size_t)n, false); c->pending_wrap = false; break;
+    case 'X': end_line(t, c->y); bt_erase_chars(t, c->y, c->x, (size_t)n); break;
+    case '@': c->pending_wrap = false; bt_edit(t, (size_t)n, true); break;
+    /* DCH outside the side margins leaves even a pending wrap alone. */
+    case 'P':
+      if (raw && c->x >= t->left && c->x <= t->right) { end_line(t, c->y); bt_edit(t, raw, false); }
+      break;
     case 'L': case 'M':
-      if (c->y >= t->top && c->y <= t->bottom && c->x >= t->left && c->x <= t->right) {
-        bt_shift_lines(t, c->y, t->bottom, e->final == 'L' ? -n : n);
+      if (raw && c->y >= t->top && c->y <= t->bottom && c->x >= t->left && c->x <= t->right) {
+        bt_shift_lines(t, c->y, t->bottom, e->final == 'L' ? -(int)raw : (int)raw);
         c->x = t->left; c->pending_wrap = false;
       }
       break;
+    /* SU and SD restore the cursor afterwards, pending wrap included. */
     case 'S':
+      if (!raw) break;
       /* Only a region starting at the top on the primary screen, or a full
        * alternate screen, scrolls into history like LF; anything else moves
        * lines in place. */
-      if (t->top == 0 && (!t->active || t->bottom + 1 == t->rows)) bt_scroll(t, t->top, t->bottom, n, true);
-      else bt_shift_lines(t, t->top, t->bottom, n);
-      c->pending_wrap = false; break;
-    case 'T': bt_shift_lines(t, t->top, t->bottom, -n); c->pending_wrap = false; break;
-    case 'I': bt_tab(t, (size_t)n, false); break;
-    case 'Z': bt_tab(t, (size_t)n, true); break;
+      if (t->top == 0 && (!t->active || t->bottom + 1 == t->rows)) bt_scroll(t, t->top, t->bottom, (int)raw, true);
+      else bt_shift_lines(t, t->top, t->bottom, (int)raw);
+      break;
+    case 'T': if (raw) bt_shift_lines(t, t->top, t->bottom, -(int)raw); break;
+    case 'I': bt_tab(t, raw, false); break;
+    case 'Z': bt_tab(t, raw, true); break;
     case 'g': {
       unsigned p = e->nparams ? e->params[0] : 0;
       if (p == 0) t->tabs[c->x] = false;
@@ -434,9 +457,6 @@ void bt_csi(bterm *t, const lvt_event *e) {
         if (left < right) { t->left = left - 1; t->right = right - 1; bt_home(t); }
       } else if (!e->nparams) bt_save(t);
       break;
-    /* SCORC ignores its parameters: Ghostty restores for any CSI u with no
-     * intermediate (the kitty forms all carry one, handled above). */
-    case 'u': bt_restore(t); break;
     case 'b': if (t->last_printed) for (int i = 0; i < n && !t->failed; i++) bt_print(t, t->last_printed); break;
     default: break;
   }

@@ -152,6 +152,35 @@ CONFORMANCE = [
     ('csi_private_unknown', CSI + '>1;2;3uX' + CSI + '?1234hY' + CSI + '=5cZ'),
     ('csi_many_params', CSI + ';'.join(['1'] * 40) + 'mX'),
     ('csi_huge_param', CSI + '99999999999A' + CSI + '1;99999999999HX'),
+    # Rules the BMUX-23 fuzz streams exposed, one per case, minimised from
+    # divergent streams with tools/ghostty/minimize_divergence.py.
+    ('scorc_ignores_params', CSI + '3;4H' + ESC + '7' + CSI + 'H' + CSI + ';4uX'),
+    ('il_dl_zero_count', filled() + CSI + '3;3H' + CSI + '0L' + CSI + '0MX'),
+    ('su_sd_zero_count', filled() + CSI + '0S' + CSI + '0TX'),
+    ('ich_dch_zero_count', filled() + CSI + '2;3H' + CSI + '0@' + CSI + '0PX'),
+    ('cht_cbt_hpr_vpr_zero_count', CSI + '2;3H' + CSI + '0IA' + CSI + '0ZB' + CSI + '0aC' + CSI + '0eD'),
+    ('su_sd_keep_pending_wrap', 'x' * 24 + CSI + 'S' + CSI + 'TY'),
+    ('tab_keeps_pending_wrap', 'x' * 24 + '\tY'),
+    ('cbt_keeps_pending_wrap', 'x' * 24 + CSI + 'ZY'),
+    ('ri_at_top_keeps_pending_wrap', 'x' * 24 + ESC + 'MY'),
+    ('c1_byte_after_esc', b'\x1b\x96P\x1b\x97Q' + CSI.encode() + b'3;1H\x1b\x8dR\x1b\x88'),
+    ('osc8_survives_decrc', OSC + '8;;https://example.com/c' + ESC + '\\' + ESC + '7' + CSI + '2;2H' + ESC + '8X'),
+    ('wide_overwrite_blank_has_bg_only', CSI + '4;41m' + '日' + CSI + '1;1Ha' + CSI + '2m' + '本' + CSI + 'Db'),
+    ('wide_over_wide_keeps_spacer_head', 'x' * 23 + '日' + CSI + '2;1H' + '本'),
+    ('spacer_head_protected', CSI + '1"q' + 'x' * 23 + '日' + CSI + '0"q' + CSI + 'H' + CSI + '?2J'),
+    ('el_keeps_previous_spacer_head', 'x' * 23 + '日' + CSI + '2;1H' + CSI + '2K'),
+    ('ich_keeps_previous_spacer_head', 'x' * 23 + '日' + CSI + '2;1H' + CSI + '@'),
+    ('ech_clears_spacer_head', 'x' * 23 + CSI + '9m' + '日' + CSI + '0m' + CSI + '1;5H' + CSI + 'X'),
+    ('dch_clears_spacer_head', 'x' * 23 + CSI + '9m' + '日' + CSI + '0m' + CSI + '1;5H' + CSI + 'P'),
+    ('decaln_keeps_scrollback_spacer_head', 'x' * 23 + '日' + CSI + '8;1H\n' + ESC + '#8'),
+    ('region_from_top_feeds_scrollback', filled() + CSI + '1;4r' + CSI + '4;1H\n\n' + CSI + 'S'),
+    ('alt_1049_reset_restores_on_primary', CSI + '3;3H' + ESC + '7' + CSI + 'H' + CSI + '?1049lX'),
+    ('alt_1049_clear_without_pen_bg', CSI + '42m' + CSI + '?1049hX' + CSI + '?1049h'),
+    ('cursor_motion_margin_sides', CSI + '3;6r' + CSI + 'H' + CSI + '10EA' + CSI + '8;1H' + CSI + '10AB' + CSI + 'r'
+     + CSI + '?69h' + CSI + '3;10s' + CSI + '1;5H' + CSI + '9DC'),
+    ('cha_hpr_vpr_origin_offset', CSI + '2;5r' + CSI + '?6h' + CSI + '3GX' + CSI + '2aY' + CSI + '9eZ'),
+    ('insert_mode_wide_at_edge', 'x' * 20 + 'abc' + CSI + '2;1Hdefg' + CSI + '1;24H' + CSI + '4h' + '日' + CSI + '4l'),
+    ('pending_wrap_off_edge_no_row_wrap', 'x' * 24 + CSI + 'Z' + 'Y'),
 ]
 
 

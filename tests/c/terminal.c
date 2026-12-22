@@ -123,10 +123,14 @@ static void alternate_and_replies(void) {
   replies r = {0}; bterm *t = bterm_create(6, 3, 2, reply, &r); CHECK(t);
   feed(t, "normal\033[2;3H\033[32m\033[?1049hALT\r\n1\r\n2\r\n3");
   CHECK(bterm_state(t).alternate && !lpage_history_count(bterm_screen(t)));
-  feed(t, "\033[?1049h"); row_text(t, 2, "3     "); /* Repeated set must not clear or overwrite the save. */
+  /* A repeated set clears the alternate screen again and saves into the
+   * alternate screen's own slot, so the primary's save survives (xterm,
+   * Ghostty; BMUX-23). */
+  feed(t, "\033[?1049h"); row_text(t, 2, "      ");
   feed(t, "\033[?1049l"); row_text(t, 0, "normal"); CHECK(!bterm_state(t).alternate);
   CHECK(bterm_state(t).x == 2 && bterm_state(t).y == 1 && bterm_state(t).pen.fg == (LP_COLOR_INDEXED | 2));
-  feed(t, "\033[?47h"); row_text(t, 2, "3     "); feed(t, "\033[?1047l\033[?47h"); row_text(t, 2, "      ");
+  feed(t, "\033[?47h\0337\033[3;1H3\0338\033[?47l\033[?47h"); row_text(t, 2, "3     ");
+  feed(t, "\033[?1047l\033[?47h"); row_text(t, 2, "      ");
   feed(t, "\033[?47l\033[?1048h\033[H\033[?1048l"); CHECK(bterm_state(t).x == 2 && bterm_state(t).y == 1);
   feed(t, "\033[c\033[>c\033[5n\033[6n\033[?6n\033[2;3r\033[?6h\033[6n");
   const char *expected = "\033[?62;4;22c\033[>0;1;0c\033[0n\033[2;3R\033[?2;3R\033[1;1R";
@@ -236,7 +240,9 @@ static void side_margins(void) {
   CHECK(!lpage_visible(bterm_screen(t), 0)->wrapped); /* a margin wrap does not join rows */
   feed(t, "\r"); CHECK(bterm_state(t).x == 2);
   feed(t, "\033[2;1H\r"); CHECK(bterm_state(t).x == 0); /* left of the margin: column 0 */
-  feed(t, "\033[2;9H\033[9D"); CHECK(bterm_state(t).x == 2); /* CUB stops at the left margin from its right */
+  /* CUB ignores the left margin: without reverse wrap Ghostty's cursorLeft
+   * stops only at column 0 (the BMUX-23 differential holds us to it). */
+  feed(t, "\033[2;9H\033[9D"); CHECK(bterm_state(t).x == 0);
   feed(t, "\033[9C"); CHECK(bterm_state(t).x == 4);
   feed(t, "\033[2;9H\033[9C"); CHECK(bterm_state(t).x == 9); /* CUF beyond the right margin: screen edge */
   feed(t, "\033[?6h\033[1;1H\033[6n\033[1;9H"); expect_replies(&r, "\033[1;1R");

@@ -69,7 +69,8 @@ static void model_test(size_t rows, size_t limit) {
       if (n > bottom - top + 1) n = bottom - top + 1;
       for (size_t i = 0; i < n; i++) {
         if (up) {
-          if (save && !top && bottom + 1 == rows && limit) {
+          /* Any region from the top row feeds history (BMUX-23). */
+          if (save && !top && limit) {
             if (history_count == limit) {
               for (size_t j = 1; j < history_count; j++) history[j - 1] = history[j];
               history_count--;

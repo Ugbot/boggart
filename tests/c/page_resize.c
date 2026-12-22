@@ -106,7 +106,10 @@ static void heads(void) {
        * scrollback alone, as Ghostty's printCell does (BMUX-23). */
       CHECK(lpage_history(s,0)->cells[3].flags&LP_CELL_WIDE_HEAD);
     } else if (op==5) CHECK(lpage_append_grapheme(s,1,0,0xfe0e,1));
-    if (op!=4) CHECK(!(lpage_get(s,0,3)->flags&LP_CELL_WIDE_HEAD));
+    /* ICH breaks the pair in its own row only; Ghostty's insertBlanks never
+     * reaches the previous row's spacer head (BMUX-23). */
+    if (op==2) CHECK(lpage_get(s,0,3)->flags&LP_CELL_WIDE_HEAD);
+    else if (op!=4) CHECK(!(lpage_get(s,0,3)->flags&LP_CELL_WIDE_HEAD));
     lpage_destroy(s);
   }
 }

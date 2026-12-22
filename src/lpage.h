@@ -79,10 +79,19 @@ const lpage_cell *lpage_get(const lpage_screen *screen, size_t row, size_t colum
  * WIDE_HEAD is a blank at the last column of a wrapped row, preceding a wide
  * glyph on the next row. Erase/edit repair every pair crossing their bounds. */
 bool lpage_put(lpage_screen *screen, size_t row, size_t column, lpage_cell cell);
+/* lpage_put, but the half of a broken pair left behind takes blank_style
+ * rather than the new cell's: a terminal print clears it the way an erase
+ * would, with the pen's background only. */
+bool lpage_put_over(lpage_screen *screen, size_t row, size_t column, lpage_cell cell, uint32_t blank_style);
 bool lpage_erase(lpage_screen *screen, size_t row, size_t column, size_t count, uint32_t blank_style);
+/* lpage_erase confined to its row: a wide glyph wrapped onto column 0 loses
+ * its pair but the previous row keeps its spacer head. Ghostty's EL, ED and
+ * DECALN clear that way; only ECH and DCH reach back (BMUX-23). */
+bool lpage_clear(lpage_screen *screen, size_t row, size_t column, size_t count, uint32_t blank_style);
 bool lpage_insert_cells(lpage_screen *screen, size_t row, size_t column, size_t count, uint32_t blank_style);
 bool lpage_delete_cells(lpage_screen *screen, size_t row, size_t column, size_t count, uint32_t blank_style);
-/* Positive count scrolls up. Only full-screen upward scroll may save history. */
+/* Positive count scrolls up. Only an upward scroll of a region starting at row 0
+ * may save history; rows below the region stay put. */
 bool lpage_scroll(lpage_screen *screen, size_t top, size_t bottom, int count,
                   bool save_history, uint32_t blank_style);
 size_t lpage_history_count(const lpage_screen *screen);
