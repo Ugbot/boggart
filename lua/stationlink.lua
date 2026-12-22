@@ -43,6 +43,113 @@ M.fast_tools = {
   code_search = true,
 }
 
+-- ---- in-flight requests: cancel, status, reconcile -------------------------
+-- Every tool request in flight is tracked so the host can act on it:
+--  * cancel: a cancelled turn kills its actor, and a killed actor's coroutine
+--    is dropped without unwinding (lua/sched.lua), so its pending reply would
+--    hold a native slot until the timeout and the daemon would keep working.
+--    The scheduler's kill hook cancels the actor's handles instead: the slot is
+--    freed and the daemon is sent a best-effort cancel for that correlation id.
+--  * status: by local operation id, in flight or a bounded record of how it
+--    ended. Station has no durable operation identity, so this is local truth.
+--  * reconcile: the daemon's correlation state is RAM, so after a reconnect no
+--    reply for a request sent on the old connection can arrive. Those requests
+--    are settled as uncertain (effects not proven absent) and reported.
+M.MAX_OUTCOMES = 64
+M.generation = 0               -- bumps on every successful (re)connect
+M.inflight = {}                -- seq -> record
+M.outcomes = {}                -- operation key -> finished record (bounded)
+M.stats = { cancelled = 0, reconciled = 0, uncertain = 0 }
+local seq, outcome_order = 0, {}
+
+local function op_key(rec) return rec.operation_id or ("req-" .. rec.seq) end
+
+local function settle(rec, status, reason)
+  if rec.status ~= "in_flight" then return end
+  M.inflight[rec.seq] = nil
+  rec.status, rec.reason, rec.finished = status, reason, os.time()
+  rec.handle = nil
+  if status == "uncertain" then M.stats.uncertain = M.stats.uncertain + 1 end
+  local k = op_key(rec)
+  if M.outcomes[k] == nil then outcome_order[#outcome_order + 1] = k end
+  M.outcomes[k] = rec
+  while #outcome_order > M.MAX_OUTCOMES do M.outcomes[table.remove(outcome_order, 1)] = nil end
+end
+
+local function cancel_record(rec, reason)
+  if rec.status ~= "in_flight" then return false end
+  if rec.handle and rec.handle.cancel then pcall(rec.handle.cancel, rec.handle) end
+  M.stats.cancelled = M.stats.cancelled + 1
+  -- the daemon may already have acted: a cancel is a request, not a rollback
+  settle(rec, "cancelled", reason or "cancelled")
+  return true
+end
+
+local function cancel_actor(aid)
+  for _, rec in pairs(M.inflight) do
+    if rec.actor == aid then cancel_record(rec, "turn cancelled") end
+  end
+end
+
+local hooked_sched
+local function track_kills()
+  local sched = (type(bog) == "table" and bog.sched) or package.loaded.sched
+  if sched and sched.on_kill and hooked_sched ~= sched then
+    hooked_sched = sched; sched.on_kill(cancel_actor)
+  end
+  return sched
+end
+
+-- Cancel an in-flight request by operation id (or "req-<seq>").
+-- -> true | nil, why
+function M.cancel(key, reason)
+  for _, rec in pairs(M.inflight) do
+    if op_key(rec) == key then return cancel_record(rec, reason) end
+  end
+  if M.outcomes[key] then return nil, "not in flight (" .. M.outcomes[key].status .. ")" end
+  return nil, "unknown operation"
+end
+
+local function public(rec)
+  return { seq = rec.seq, operation_id = rec.operation_id, tool = rec.tool,
+    msg_type = rec.msg_type, status = rec.status, reason = rec.reason,
+    generation = rec.generation, started = rec.started, finished = rec.finished }
+end
+
+-- -> record | nil. Live requests first, then remembered outcomes.
+function M.operation(key)
+  for _, rec in pairs(M.inflight) do
+    if op_key(rec) == key then return public(rec) end
+  end
+  local rec = M.outcomes[key]
+  return rec and public(rec) or nil
+end
+
+function M.pending()
+  local out = {}
+  for _, rec in pairs(M.inflight) do out[#out + 1] = public(rec) end
+  table.sort(out, function(a, b) return a.seq < b.seq end)
+  return out
+end
+
+-- Settle every request sent on an older connection as uncertain. Runs on each
+-- reconnect; callable by hand. -> list of settled records.
+function M.reconcile()
+  local settled = {}
+  for _, rec in pairs(M.inflight) do
+    if rec.generation < M.generation then
+      if rec.handle and rec.handle.cancel then pcall(rec.handle.cancel, rec.handle) end
+      settle(rec, "uncertain", "connection reset; the daemon lost its correlation state")
+      settled[#settled + 1] = public(rec)
+    end
+  end
+  M.stats.reconciled = M.stats.reconciled + #settled
+  if #settled > 0 and type(bog) == "table" and bog.log then
+    bog.log(string.format("station: reconciled %d request(s) orphaned by a reconnect as uncertain", #settled))
+  end
+  return settled
+end
+
 local function emit(topic, why)
   if rawget(_G, "bus") and bus.publish then
     pcall(bus.publish, topic, string.format('{"why":%q}', tostring(why or "")))
@@ -137,6 +244,8 @@ local function try_connect(workspace)
   end
   for _, t in ipairs(M.topics) do pcall(function() conn:subscribe(t) end) end
   M.state, M.why = "up", ""
+  M.generation = M.generation + 1
+  pcall(M.reconcile)
   -- The first answer after our own launch is the daemon we started: record
   -- its pid so stop/restart can tell ours from someone else's.
   if pending_claim then
@@ -217,19 +326,44 @@ function M.request(tool, params, opts)
   if not called then mark_down(h); return fail("transport_error",h,false) end
   -- Native request returns nil only before allocation/send (pending slots full).
   if not h then return fail("request_refused",request_error,true) end
+  -- Protocol queries (ping, hello, schema) carry no effects worth tracking.
+  local rec
+  -- A coroutine closed mid-wait (a deadline, a sandbox teardown) never
+  -- returns here; the guard cancels what it left behind.
+  local _guard <close> = setmetatable({}, { __close = function()
+    if rec and rec.status == "in_flight" then cancel_record(rec, "abandoned") end
+  end })
+  if msg_type == "tool_exec" then
+    local sched = track_kills()
+    seq = seq + 1
+    rec = { seq = seq, operation_id = opts.operation_id, tool = tool, msg_type = msg_type,
+      status = "in_flight", handle = h, generation = M.generation, started = os.time(),
+      actor = sched and sched.current and sched.current() }
+    M.inflight[seq] = rec
+    receipt.request = op_key(rec)
+  end
   local waited,p,kind,ch = pcall(function() return h:wait() end)
+  if rec and rec.status == "cancelled" then
+    receipt.dispatch = "unknown"
+    return nil, {status="cancelled", effect_disproven=false,
+      error={code="cancelled",message=tostring(rec.reason),retryable=false}, receipt=receipt}
+  end
   if not waited or not p then
     if not M.ping() then mark_down(waited and kind or p) end
+    if rec then settle(rec, "uncertain", tostring(waited and kind or p)) end
     return fail("reply_unavailable",waited and kind or p,false)
   end
   if type(p) ~= "table" or (msg_type == "tool_exec" and p.ok ~= "true" and p.ok ~= "false"
     and not p.error and ch ~= "error") then
+    if rec then settle(rec, "uncertain", "invalid response") end
     return fail("invalid_response", "missing Station tool outcome", false)
   end
   receipt.dispatch="replied"; receipt.remote=p; receipt.message_type=kind; receipt.channel=ch
   if ch == "error" or p.error or p.ok == "false" then
+    if rec then settle(rec, "uncertain", "remote error") end
     return nil, {status="uncertain",error={code="remote_error",message=tostring(p.error or p.err or p.data or "failed"),retryable=false},receipt=receipt}
   end
+  if rec then settle(rec, "succeeded") end
   return p.data or "", {status="succeeded",receipt=receipt}
 end
 
@@ -369,6 +503,8 @@ function M.status()
     up = M.up(), endpoint = M.up() and M.conn:endpoint() or nil,
     why_down = (not M.up()) and M.why or nil,
     binary = bin, source = source, autostart = M.autostart_enabled(),
+    inflight = #M.pending(), cancelled = M.stats.cancelled,
+    uncertain = M.stats.uncertain, reconciled = M.stats.reconciled,
     daemon = okp and type(daemon) == "table" and daemon or nil,
   }
 end

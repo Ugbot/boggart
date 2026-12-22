@@ -58,8 +58,13 @@ function M.new(options)
   end
   local self={}
   function self:features()
-    local info={transport=transport,encoding="flat-string-integer-15digits",cancel=false,status=false,
-      reconcile=false,remote_policy=false,remote_correlation=false,capability_version=false,
+    -- Over ZMQ the host tracks each request (lua/stationlink.lua): cancel is
+    -- best effort (the daemon is asked, never confirms), status and
+    -- reconciliation are local truth. MCP exposes none of these.
+    local zmq=transport=="zmq"
+    local info={transport=transport,encoding="flat-string-integer-15digits",
+      cancel=zmq and "best_effort" or false,status=zmq and "local" or false,
+      reconcile=zmq and "local" or false,remote_policy=false,remote_correlation=false,capability_version=false,
       protocol=false,version_negotiation=false}
     if transport=="mcp" then
       local c=mcp_conn()
@@ -114,7 +119,8 @@ function M.new(options)
     local correlation=require("invoke").correlation()
     local result,meta
     if transport=="zmq" then
-      result,meta=link.request(name,args,{workspace=workspace,timeout_ms=options.timeout_ms})
+      result,meta=link.request(name,args,{workspace=workspace,timeout_ms=options.timeout_ms,
+        operation_id=execution.operation_id or execution.invocation_id})
     else
       local c=mcp_conn()
       if not c then meta={status="failed",effect_disproven=true,error={code="transport_unavailable",message="MCP is not attached"},receipt={dispatch="not_sent"}}
@@ -150,6 +156,14 @@ function M.new(options)
       target="station:"..transport..":"..tostring(workspace or "default"),resources=host.resources,
       requires_approval=host.requires_approval,input_schema=copy(source.input_schema),output_schema={type="string"},
       station={tool=name,transport=transport,workspace=workspace,discovery=copy(source),features=self:features()}}
+    -- A cancelled turn (its actor killed) or an abandoned call reaches this
+    -- through the capability layer; stationlink's own kill hook covers the
+    -- same request, and cancelling twice is a no-op.
+    if transport=="zmq" and link.cancel then
+      descriptor.cancel=function(_,execution)
+        link.cancel(execution.operation_id or execution.invocation_id,execution.reason)
+      end
+    end
     local d,err=capability.register(descriptor,function(args,execution)
       -- Transport validation is also required for allowed additional properties.
       local valid,why=link.validate_params(args)
@@ -163,9 +177,31 @@ function M.new(options)
     if not registered[tostring(id).."@"..tostring(version)] then return {status="failed",error={code="version_unavailable"}} end
     return capability.call(context,id,version,args,opts)
   end
-  function self:cancel() return unsupported("cancellation") end
-  function self:status() return unsupported("operation status") end
-  function self:reconcile() return unsupported("reconciliation") end
+  local function local_only(operation)
+    return transport~="zmq" or not link.operation, unsupported(operation)
+  end
+  -- Ask the daemon to stop an in-flight request and free its slot. The
+  -- outcome stays "cancelled", never "proven not executed".
+  function self:cancel(operation_id)
+    local no,why=local_only("cancellation"); if no then return why end
+    local ok,err=link.cancel(operation_id,"cancelled by host")
+    if not ok then return {status="failed",error={code="not_cancellable",message=tostring(err),retryable=false}} end
+    return {status="cancelled",remote_confirmed=false,operation=link.operation(operation_id)}
+  end
+  function self:status(operation_id)
+    local no,why=local_only("operation status"); if no then return why end
+    local op=link.operation(operation_id)
+    if not op then return {status="failed",error={code="unknown_operation",message="no record of "..tostring(operation_id),retryable=false}} end
+    return {status=op.status,operation=op}
+  end
+  -- Settle requests orphaned by a reconnect, then report the operation (or
+  -- every settled one when no id is given).
+  function self:reconcile(operation_id)
+    local no,why=local_only("reconciliation"); if no then return why end
+    local settled=link.reconcile()
+    if operation_id==nil then return {status="succeeded",settled=settled} end
+    return self:status(operation_id)
+  end
   return self
 end
 return M

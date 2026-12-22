@@ -947,6 +947,8 @@ local function handle_command(line)
           d.owner == "boggart" and "Boggart-owned" or "external (not stopped or restarted by boggart)",
           d.pid, d.cmdline and ("  " .. d.cmdline) or ""))
       end
+      io.write(string.format("  requests: %d in flight, %d cancelled, %d uncertain, %d reconciled\n",
+        s.inflight or 0, s.cancelled or 0, s.uncertain or 0, s.reconciled or 0))
       local st = require("searchroute").stats
       io.write(string.format("  searches this session: %d via station, %d fell back\n", st.routed, st.failed))
     end

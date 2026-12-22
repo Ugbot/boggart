@@ -179,7 +179,10 @@ do
     lost=true; writes=0
     out=z:invoke(ctx,d.id,d.version,args)
     ok(out.status=="uncertain" and writes==1 and mcp_calls==0,"lost write reply never retries through MCP")
-    ok(z:cancel("stable-write").error.code=="unsupported" and z:status("stable-write").error.code=="unsupported", "unsupported operation status and cancellation explicit")
+    -- BSTAT-35: status is local truth over ZMQ; a finished operation is not cancellable.
+    ok(z:status("stable-write").status=="succeeded" and z:status("stable-write").operation.tool=="fixture_write", "ZMQ operation status reported from the host's record")
+    ok(z:cancel("stable-write").error.code=="not_cancellable", "a finished operation cannot be cancelled")
+    ok(z:status("never-sent").error.code=="unknown_operation", "an unknown operation is reported as such")
     lost=false
     os.getenv=function(k) if k=="BOGGART_STATION_FORCE_MCP" then return "1" end return saved_env(k) end
     local m=adapter.new{link=link,mcp=fake_mcp,workspace="fixture"}
@@ -187,6 +190,8 @@ do
     out=m:invoke(ctx,md.id,md.version,args,{operation_id="mcp-operation"})
     ok(out.status=="succeeded" and out.result==args.text and mcp_calls==1 and out.receipt.execution.operation_id=="mcp-operation", "explicit MCP parity and correlation")
     ok(m:features().protocol=="fixture-protocol" and not z:features().remote_policy, "only negotiated MCP version advertised; remote policy unverified")
+    ok(m:cancel("mcp-operation").error.code=="unsupported" and m:status("mcp-operation").error.code=="unsupported", "MCP transport keeps cancel/status explicitly unsupported")
+    ok(z:features().cancel=="best_effort" and z:features().status=="local" and not m:features().cancel, "features advertise what each transport can do")
     os.getenv=function(k) if k=="BOGGART_STATION_FORCE_MCP" then return "0" end return saved_env(k) end
     link.ensure=function() return nil,"not built" end
     out=z:invoke(ctx,d.id,d.version,args)
@@ -207,6 +212,63 @@ do
     out=z:invoke(ctx,d.id,d.version,args)
     ok(out.status=="uncertain" and out.error.code=="invalid_response","missing native tool outcome is not success")
     conn.request=old_request
+    -- BSTAT-35: a cancelled turn kills its actor mid-wait; the kill hook
+    -- cancels the native handle (freeing the slot, asking the daemon to stop)
+    -- and the call ends "cancelled", never "proven not executed".
+    do
+      local hooks, handle_cancels = {}, 0
+      local fake_sched={current=function() return 77 end,on_kill=function(fn) hooks[#hooks+1]=fn end}
+      local saved_sched=bog.sched; bog.sched=fake_sched
+      conn.request=function()
+        return {cancel=function() handle_cancels=handle_cancels+1 end,
+          wait=function()
+            ok(#link.pending()==1 and link.pending()[1].operation_id=="turn-op", "request is in flight while waiting")
+            for _,h in ipairs(hooks) do h(77) end -- the turn is cancelled now
+            return nil,"cancelled"
+          end}
+      end
+      local before=link.stats.cancelled
+      out=z:invoke(ctx,d.id,d.version,args,{operation_id="turn-op"})
+      -- a dispatched write that was cancelled is still uncertain to the host
+      ok(out.status=="uncertain" and out.error.code=="cancelled" and handle_cancels>=1 and link.stats.cancelled==before+1, "turn cancel cancels the in-flight station request")
+      ok(z:status("turn-op").status=="cancelled" and #link.pending()==0, "cancelled operation is recorded and no longer in flight")
+      -- Direct callers (search routing) have no capability layer; the
+      -- transport's own kill hook still cancels their request.
+      conn.request=function()
+        return {cancel=function() handle_cancels=handle_cancels+1 end,
+          wait=function() for _,h in ipairs(hooks) do h(77) end; return nil,"cancelled" end}
+      end
+      local direct_before=handle_cancels
+      local value,meta=link.request("code_search",{query="x"})
+      ok(value==nil and meta.status=="cancelled" and handle_cancels==direct_before+1, "kill hook cancels a direct stationlink request")
+      -- An explicit host cancel of an in-flight request by operation id.
+      conn.request=function()
+        return {cancel=function() handle_cancels=handle_cancels+1 end,
+          wait=function()
+            local r=z:cancel("host-op")
+            ok(r.status=="cancelled" and r.remote_confirmed==false, "host cancel by operation id, not claimed confirmed")
+            return nil,"cancelled"
+          end}
+      end
+      out=z:invoke(ctx,d.id,d.version,args,{operation_id="host-op"})
+      ok(out.status=="uncertain" and out.error.code=="cancelled", "host-cancelled write ends cancelled, effects uncertain")
+      -- A reconnect while a request is in flight: the daemon's correlation
+      -- state is gone, so the request is settled as uncertain on reconcile.
+      conn.request=function()
+        return {wait=function()
+          link.generation=link.generation+1   -- what a successful reconnect does
+          local r=z:reconcile()
+          ok(#r.settled==1 and r.settled[1].operation_id=="orphan-op", "reconcile settles the orphaned request")
+          return nil,"connection reset"
+        end}
+      end
+      local rec_before=link.stats.reconciled
+      out=z:invoke(ctx,d.id,d.version,args,{operation_id="orphan-op"})
+      ok(out.status=="uncertain" and link.stats.reconciled==rec_before+1, "orphaned request ends uncertain")
+      ok(z:status("orphan-op").status=="uncertain" and z:status("orphan-op").operation.reason:match("connection reset"), "reconciled status says why")
+      bog.sched=saved_sched
+      conn.request=old_request
+    end
     -- No claimed encoding support for non-string keys, booleans, tables,
     -- nonfinite/fractional or unsafe integers, even outside the capability API.
     local count_before=sends

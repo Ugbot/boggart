@@ -606,6 +606,14 @@ function M.doctor()
     end
     kv("rule", "ZMQ when up; native tiers when down; MCP only for unbuilt binaries "
       .. "or BOGGART_STATION_FORCE_MCP=1")
+    if stn and stn.pending then
+      local st = stn.stats or {}
+      kv("requests", string.format("%d in flight, %d cancelled, %d uncertain, %d reconciled after reconnect",
+        #stn.pending(), st.cancelled or 0, st.uncertain or 0, st.reconciled or 0))
+      if (st.uncertain or 0) > 0 then
+        warn("some station requests ended without a reply; their effects are not proven absent")
+      end
+    end
   end
 
   -- voice --------------------------------------------------------------------

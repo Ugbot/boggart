@@ -396,12 +396,31 @@ The adapter therefore marks remote correlation unavailable and does not insert
 unsupported correlation/policy fields into tool arguments.
 
 `:features()` reports the MCP client's actually negotiated protocol version when
-available. ZMQ protocol negotiation, remote capability versions, generic tool
-cancellation, per-operation status, reconciliation and remote policy enforcement
-are unsupported. `:cancel()`, `:status()` and `:reconcile()` return explicit
-`unsupported` errors; daemon health `status` and chat-specific `chat_stop` do not
-provide these guarantees. Local admission remains enforced, but remote policy
-and usage ceilings are not claimed.
+available. ZMQ protocol negotiation, remote capability versions, remote
+operation identity and remote policy enforcement are unsupported.
+
+Over ZMQ the host tracks every `tool_exec` request in `stationlink`
+(`pending()`, `operation(id)`, `cancel(id)`, `reconcile()`), keyed by the local
+operation id (or invocation id), so the adapter's `:cancel()`, `:status()` and
+`:reconcile()` work from local truth (`features()` says `cancel="best_effort"`,
+`status="local"`, `reconcile="local"`):
+
+- Cancel. A cancelled turn kills its actor. The scheduler's kill hook cancels
+  that actor's native handles, for adapter calls and for direct callers such as
+  search routing. Cancelling frees the pending slot and sends the daemon a
+  `cancel` for the correlation id. The daemon never confirms it, so a
+  dispatched write that was cancelled stays `uncertain` to the host. A
+  coroutine closed mid-wait is cancelled the same way.
+- Status. Returns the in-flight record, or one of the last 64 outcomes
+  (`succeeded`, `uncertain`, `cancelled`) with the reason.
+- Reconcile. Runs on every reconnect. The daemon's correlation state is RAM,
+  so a request sent on an older connection will never get a reply. It is
+  settled as `uncertain` and logged.
+
+`/station` and `doctor` show the counts (in flight, cancelled, uncertain,
+reconciled). Over MCP these three calls still return explicit `unsupported`
+errors. Local admission remains enforced, but remote policy and usage ceilings
+are not claimed.
 
 A missing connection or native nil request handle proves pre-send refusal. A
 request exception, failed send, timeout, malformed reply or remote tool error
