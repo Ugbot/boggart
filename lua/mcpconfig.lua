@@ -438,7 +438,10 @@ function M.collect(opts)
     for _, raw_name in ipairs(names) do
       local raw = map[raw_name]
       local name = M.sanitize_name((extra and extra.prefix or "") .. raw_name)
-      local e = { name = name, raw_name = M.clean(raw_name, 80), source = source, path = path }
+      -- raw is the entry as its file wrote it, ${VAR} references unexpanded:
+      -- export (lua/portable.lua) writes that, never the expanded spec.
+      local e = { name = name, raw_name = M.clean(raw_name, 80), source = source, path = path,
+                  raw = raw, vars = extra and extra.vars }
       if not name then
         e.state, e.reason = "skipped", "the name has no usable characters"
       elseif extra and extra.dedupe_station and type(raw) == "table" and is_station(raw, raw_name) then

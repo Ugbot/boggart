@@ -1971,9 +1971,10 @@ if(NOT WIN32)
   # mcp_project_approval: a repository's .mcp.json behind a one-time approval,
   # nothing spawned before it, -p included; project.json switches a server
   # off for that project's turns (BPROJ-12, BMUX-224); skills_claude_discovery:
-  # Claude Code skills from ~/.claude/skills, .claude/skills and plugins (BPROJ-19).
-  # Each has its own HOME.
-  foreach(_mcpi mcp_config_import mcp_project_approval skills_claude_discovery)
+  # Claude Code skills from ~/.claude/skills, .claude/skills and plugins (BPROJ-19);
+  # export_round_trip: `boggart export --role` writes SKILL.md, AGENTS.md and a
+  # secret-free .mcp.json that import back (BTEAM-71). Each has its own HOME.
+  foreach(_mcpi mcp_config_import mcp_project_approval skills_claude_discovery export_round_trip)
     add_test(NAME ${_mcpi}
       COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/${_mcpi}
         --unset=BOGGART_HOME --unset=CLAUDE_CONFIG_DIR GIT_CONFIG_NOSYSTEM=1

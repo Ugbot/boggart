@@ -4,7 +4,7 @@ Boggart connects the MCP servers and offers the skills you already set up for
 Claude Code, with no second config to keep in step. Tickets: BPROJ-11
 (user-scope MCP import), BPROJ-12 (a repository's `.mcp.json` behind an
 approval), BPROJ-19 (Claude Code skills), BMUX-224 (per-project switch-off and
-`${VAR}` secrets).
+`${VAR}` secrets), BTEAM-71 (exporting a role the other way).
 
 ## MCP servers
 
@@ -113,3 +113,31 @@ an agent to only part of what it asked for. Command patterns such as
 `Bash(git:*)` are not enforced by the allow-list; the permission gate decides
 which commands run. A name a native skill already has is listed as `claude:<name>`.
 `boggart config set skills.import_claude off` turns this off.
+
+## Export: a role in the same formats
+
+`boggart export --role ROLE [--dir DIR] [--json]` (lua/portable.lua) writes a
+role (an agent spec such as `coder` or `researcher`, or one of your own under
+`~/.boggart/lua/agents/`) in the formats Claude Code and AGENTS.md agents read:
+
+- each of its skills as `DIR/.claude/skills/<name>/SKILL.md`: the description,
+  the instructions (a computed one rendered as an agent would get it), the
+  allow-list as `allowed-tools` in Claude's names where Claude has one,
+  `disable-model-invocation: true` for a user-only skill, `verify`, and each
+  sandboxed provided tool as a `## Tools` section that imports back as code.
+  A provided tool written as a Lua function cannot travel and is listed as
+  skipped.
+- the role as a section of `DIR/AGENTS.md`, between
+  `<!-- boggart:role ROLE -->` markers, so a second export replaces it and
+  the rest of the file is kept.
+- only the MCP servers its skills grant (`mcp__<server>__*`) in
+  `DIR/.mcp.json`, merged into any servers already there. No secret value is
+  written: every env and header value becomes a `${VAR}` reference (one the
+  source already wrote as a reference keeps its name, any other is named
+  `${<SERVER>_<KEY>}`), as does the value of a flag or query parameter whose
+  name says token, key, secret, password or auth. The variables to set are
+  printed.
+
+These are the paths boggart reads, so a role exported into a repository is
+imported again there: the skills through the rules above, the servers behind
+the repository approval.

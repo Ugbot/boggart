@@ -260,6 +260,10 @@ static void configure(lua_State *L, int argc, char **argv) {
     else if (strcmp(argv[i], "thread") == 0 || strcmp(argv[i], "threads") == 0) {
       mode = "thread"; consumed = ++i; i = argc;
     }
+    /* `boggart export --role R [--dir D]` -- a role as SKILL.md files, an
+     * AGENTS.md section and a .mcp.json (lua/portable.lua, BTEAM-71). Its
+     * flags are the verb's. */
+    else if (strcmp(argv[i], "export") == 0) { mode = "export"; consumed = ++i; i = argc; }
     /* `boggart acp` -- an Agent Client Protocol agent on stdio (lua/acp.lua,
      * BTEAM-59). Its words are its own, like thread's. */
     else if (strcmp(argv[i], "acp") == 0) { mode = "acp"; consumed = ++i; i = argc; }
