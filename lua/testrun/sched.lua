@@ -275,7 +275,11 @@ local function step_env(ctx, kind, step, run)
   set.TEST_PREMATURE_EXIT_FILE = run.report .. "/premature_exit"
   set.TEST_UNDECLARED_OUTPUTS_DIR = run.out
   set.SOURCE_DATE_EPOCH = set.SOURCE_DATE_EPOCH or tostring(ctx.source_date_epoch)
-  local marker = ctx.run_id .. "/" .. ctx.cell .. "/" .. (kind == "build" and "+build/" or "") .. path_name(step.name)
+  -- The step's own dir, not <run_id>/<cell>/<suite>: two runs at once in
+  -- different bases can share a run id (a fixed one, two checkouts gating
+  -- together), and the stray sweep of the first to finish then SIGKILLed the
+  -- other's step. Run dirs are unique, so the marker is too (BTEST-33).
+  local marker = run.dir
   set.BOGGART_RUN_MARKER = marker
 
   local allow = {}

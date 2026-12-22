@@ -415,7 +415,7 @@ The environment is the one `testrun.env.build` gives (above), with the adapter's
 | `TEST_PREMATURE_EXIT_FILE` | `<step>/report/premature_exit` |
 | `TEST_UNDECLARED_OUTPUTS_DIR` | `<step>/out` |
 | `SOURCE_DATE_EPOCH` | `opts.source_date_epoch`, default `315532800` (1980-01-01) |
-| `BOGGART_RUN_MARKER` | `<run_id>/<cell>/<suite>`, the only `BOGGART_*` name a step sees |
+| `BOGGART_RUN_MARKER` | the step's own dir, `<base>/<run_id>/<cell>/<suite>`, the only `BOGGART_*` name a step sees; unique per run, so two runs at once that share a run id never sweep each other's steps |
 
 A step's `env` cannot set the run-dir paths or these variables; such names are listed in `env_dropped` with
 reason `reserved`. It may set `TZ` and `LANG`.

@@ -114,7 +114,8 @@ suite "probe" {
   ok(val("SDE") and val("SDE"):match("^%d+$") ~= nil, "SOURCE_DATE_EPOCH is set")
   ok(val("PEF") == dir .. "/report/premature_exit", "TEST_PREMATURE_EXIT_FILE is under report/")
   ok(val("GCN") == "1", "GIT_CONFIG_NOSYSTEM=1")
-  ok(val("MARK") == "envrun/c1/probe", "BOGGART_RUN_MARKER names the run, cell and suite: " .. tostring(val("MARK")))
+  ok(val("MARK") == dir and dir:sub(-#"/envrun/c1/probe") == "/envrun/c1/probe",
+    "BOGGART_RUN_MARKER is the step's own dir (<base>/<run>/<cell>/<suite>): " .. tostring(val("MARK")))
   ok(val("PWD") == proj or val("PWD") == uv.fs_realpath(proj), "the suite runs in the project root")
   ok(val("KEY") == "unset", "a secret-looking name is refused even when env_allow lists it")
   ok(val("LEAK") == "unset", "BOGGART_* is stripped")
@@ -242,6 +243,44 @@ suite "esc" { adapter = "exit", size = "small", cmd = { "sh", "-c", %q } }
   end
   ok(control_pid and alive(control_pid), "a sleeper started outside the run survives the sweep")
   if control then uv.process_kill(control, caps.SIGKILL); uv.close(control) end
+end
+
+-- ---- a concurrent run with the same run id is not swept (BTEST-33) --------------------
+-- Two runs at once, in different bases, with the same run id, cell and suite
+-- name: two checkouts gating together, or two ctest runs of the same suite.
+-- The marker used to be <run_id>/<cell>/<suite>, the same for both, so the
+-- one that finished first SIGKILLed the other's step (exit 137). The marker
+-- is now the step's own dir. Here the other run is a second boggart process
+-- whose step sleeps; this one runs the same id and suite to the end and
+-- sweeps while that sleep is in flight. The sleeper is boggart, not sleep:
+-- macOS hides a platform binary's environment, so only a non-platform one
+-- (go, here boggart) is found by its marker.
+if caps.process_groups then
+  local started, twin_base = proj .. "/twin.started", base .. "/twin_runs"
+  local suite = [[suite "twin" { adapter = "exit", size = "small", cmd = { "sh", "-c", %q } }]]
+  local script, sleeper = proj .. "/twin.lua", proj .. "/twin_sleep.lua"
+  local f = assert(io.open(sleeper, "wb"))
+  f:write('require("uv").sleep(3000)\n')
+  f:close()
+  f = assert(io.open(script, "wb"))
+  f:write(string.format([[
+local testrun = require("testrun")
+local m = assert(testrun.load_source(%q, { root = %q }))
+local p = assert(testrun.plan(m, { host = { os = "linux" } }))
+local s = testrun.run(p, { base = %q, run_id = "twin", mode = "loop" }).suites[1]
+io.write("TWIN ", tostring(s.status), " ", tostring(s.code), "\n")
+]], string.format(suite, string.format("touch '%s'; exec '%s' --eval '%s'", started, uv.exepath(), sleeper)), proj, twin_base))
+  f:close()
+  local other = require("proc").start({ argv = { uv.exepath(), "--eval", script } }, 120)
+  local until_at = uv.hrtime() + 60e9
+  while not sys.stat(started) and uv.hrtime() < until_at do uv.run("nowait"); uv.sleep(20) end
+  ok(sys.stat(started) ~= nil, "twin: the other run's step started")
+  local res = testrun.run(plan_of(string.format(suite, "true"), { host = { os = "linux" } }),
+    { base = runs, run_id = "twin", mode = "loop" })
+  ok(by_name(res, "twin").status == "pass", "twin: this run's step passes")
+  local out = other:wait()
+  ok(out.out:find("TWIN pass 0", 1, true) ~= nil,
+    "twin: the other run's step was not killed by this run's sweep (" .. tostring(out.out:match("TWIN[^\n]*")) .. ")")
 end
 
 -- ---- criterion 4: 50 MB of stdout is spooled to a capped file ------------------------
