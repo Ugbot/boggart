@@ -55,5 +55,24 @@ assert(bridge:take_prompt()==nil and not st.coord.session.inbox)
 assert(command('prompt',{text='fresh steering'}).accepted and st.coord.session.inbox[1]=='fresh steering')
 revision=bridge.revision;st.coord.session.model='other model';bridge:poll()
 assert(bridge.revision==revision,'informational model changes do not expire input')
+-- BMUX-159: allow-listed git verbs run as commands, never as model turns;
+-- anything else (including session-changing commands) stays literal input.
+st.running=false;bridge:poll()
+assert(command('prompt',{text='/status'}).accepted)
+assert(bridge:take_prompt()==nil and bridge:take_slash()=='/status','/status is a command, not a turn')
+assert(command('prompt',{text='/commit feat: C'}).accepted and bridge:take_slash()=='/commit feat: C')
+for _,literal in ipairs{'/model x','/unknownthing','/statusx','/auth key k','/exit'} do
+  assert(command('prompt',{text=literal}).accepted,literal)
+  assert(bridge:take_slash()==nil and bridge:take_prompt()==literal,literal..' must stay model input')
+end
+assert(command('prompt',{text='/diff'}).accepted)
+assert(not command('prompt',{text='/push'}).accepted,'a queued command owns the session until it runs')
+assert(bridge:take_slash()=='/diff')
+st.running=true
+local busy=command('prompt',{text='/push'})
+assert(not busy.accepted and busy.error=='commands run between turns')
+local inbox=#(st.coord.session.inbox or {})
+assert(command('prompt',{text='/model y'}).accepted and st.coord.session.inbox[inbox+1]=='/model y')
+st.running=false;bridge:poll()
 print('TUI bridge: draft/conversation revision guards, prompt/steer, generation/replay checks, interrupt and exact approval identity pass')
 return 0

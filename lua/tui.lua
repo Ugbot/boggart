@@ -1159,6 +1159,17 @@ function M.run()
       if quit then break end
       if st.bridge then
         st.bridge:poll()
+        -- An allow-listed remote slash command takes the same path as a typed
+        -- one; only its { run = prompt } fallback becomes a model turn.
+        local line=st.bridge:take_slash()
+        if line then
+          local s=slash(st,line)
+          if type(s)=='table' and s.run then
+            local reply=run_turn(st,s.run)
+            while reply do reply=run_turn(st,reply)end
+          end
+          gate.sync(st);draw(st)
+        end
         local prompt=st.bridge:take_prompt()
         if prompt then
           local reply=run_turn(st,prompt)

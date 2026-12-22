@@ -62,8 +62,14 @@ The TUI polls commands after buffered keyboard input drains. A prompt must
 match the current input revision, find an empty draft and no owned dialog,
 help/voice input or queued idle prompt. It starts `run_turn` on the existing
 coordinator, or appends literal steering text to that session's bounded inbox
-(32 messages/256KiB). Slash and shell syntax in a structured prompt remains
-literal model input. Interrupt uses the existing turn-cancellation path.
+(32 messages/256KiB). A prompt that is one of the allow-listed slash commands
+(`/status`, `/diff`, `/commit`, `/push`, `/sync`) runs through the TUI's own
+command handler between turns, its output shown as a system note, and becomes
+a model turn only through that command's own failure hand-off; mid-turn it is
+rejected with `commands run between turns`. Every other slash command
+(`/model`, `/auth`, `/exit`, ...) and shell syntax remains literal model input,
+so a remote caller cannot reconfigure the session it may only prompt.
+Interrupt uses the existing turn-cancellation path.
 The input revision advances when the draft changes, the coordinator's session
 object is replaced, or that session's ID changes. The owner observes those
 changes before reading commands, so a prompt prepared for an older conversation

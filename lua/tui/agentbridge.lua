@@ -2,6 +2,18 @@
 -- or synthetic keys: the event loop calls poll after draining human input.
 local json=require 'json'
 local M={};local Bridge={};Bridge.__index=Bridge
+-- Remote prompts are model input, except these slash verbs, which run through
+-- the TUI's own command handler (BMUX-159). They are the git verbs that do
+-- their work directly and only hand a failure to the model. Anything that
+-- changes who answers or what the session is (/model, /auth, /reset, /exit,
+-- /trust ...) stays literal text: a remote caller must not reconfigure the
+-- session it was only allowed to prompt.
+M.SLASH_ALLOW={status=true,diff=true,commit=true,push=true,sync=true}
+function M.allowed_slash(s)
+  if type(s)~='string' then return false end
+  local verb=s:match('^/(%a+)$') or s:match('^/(%a+)%s')
+  return verb~=nil and M.SLASH_ALLOW[verb]==true
+end
 local function text(s,max)
   return type(s)=='string' and #s>0 and #s<=max and not s:find('\0',1,true) and utf8.len(s)~=nil
 end
@@ -35,7 +47,7 @@ function Bridge:publish()
   if not self.id then return end
   self:observe();local st=self.st
   local phase=self.pending and 'waiting_for_approval' or bog.choice and 'waiting_for_answer'
-    or (st.running or self.prompt) and 'running' or 'idle'
+    or (st.running or self.prompt or self.slash) and 'running' or 'idle'
   local value={type='state',session_id=st.coord.session.id,model=st.coord.session.model,
     state=phase,input_revision=self.revision,draft_bytes=#self.draft,
     capabilities={prompt=true,interrupt=st.running==true,approve=self.pending~=nil,worker_stop=self.workers~=nil}}
@@ -60,9 +72,14 @@ function Bridge:command(cmd)
   self.command_seq=cmd.command_seq
   if cmd.action=='prompt' then
     if cmd.input_revision~=self.revision then return nil,'draft changed' end
-    if #self.draft>0 or st.help or bog.choice or self.pending or st.voice or st.ptt_rec or self.prompt then return nil,'human input or dialog owns the session' end
+    if #self.draft>0 or st.help or bog.choice or self.pending or st.voice or st.ptt_rec or self.prompt or self.slash then return nil,'human input or dialog owns the session' end
     if not text(cmd.text,16384) or not cmd.text:match('%S') then return nil,'invalid prompt' end
-    if st.running then
+    local command=M.allowed_slash(cmd.text)
+    -- A git command mid-turn would race the model's own tool calls on the
+    -- same tree, and steering text it is not; the caller retries when idle.
+    if command and st.running then return nil,'commands run between turns' end
+    if command then self.slash=cmd.text
+    elseif st.running then
       st.coord.session.inbox=st.coord.session.inbox or {}
       local bytes=0;for _,value in ipairs(st.coord.session.inbox)do bytes=bytes+#value end
       if #st.coord.session.inbox>=32 or bytes+#cmd.text>262144 then return nil,'steering inbox full' end
@@ -102,5 +119,6 @@ function Bridge:poll()
   self:publish()
 end
 function Bridge:take_prompt()local prompt=self.prompt;self.prompt=nil;return prompt end
+function Bridge:take_slash()local line=self.slash;self.slash=nil;return line end
 function Bridge:close()if self.workers then self.workers:close()end;self.channel:close()end
 return M
