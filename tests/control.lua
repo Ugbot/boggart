@@ -124,6 +124,36 @@ eq(require("perm").decide("bash", { command = "git log" }, require("perm").state
    "the rule posted over the wire is the rule the tool loop enforces")
 require("perm").set_mode("smart")
 
+-- ---- POST /projects/<name>/adopt (BPROJ-29) --------------------------------
+do
+  local proj = require "project"
+  local pname = "adopt-fixture-" .. tostring(os.time())
+  local dir = (os.getenv("TMPDIR") or "/tmp"):gsub("/+$", "") .. "/" .. pname
+  sys.mkdir_p(dir)
+  proj.create(pname, {})
+  local function code(path, body)
+    return tonumber(proc.run(string.format(
+      "curl -sS --max-time 5 %s -o /dev/null -w '%%{http_code}' -X POST -H 'Content-Type: application/json' -d '%s' '%s%s'",
+      default_auth, body or "{}", base, path), 10).out)
+  end
+  local r = json.decode(POST("/projects/" .. pname .. "/adopt", json.encode({ path = dir })))
+  eq(r.project, pname, "adopt names the project")
+  eq(#(r.roots or {}), 1, "adopt returns the updated roots")
+  eq(r.roots and r.roots[1], proj.canon(dir), "the adopted root is the canonical path")
+  eq(proj.roots(pname)[1], proj.canon(dir), "and it is stored on the project")
+  r = json.decode(POST("/projects/" .. pname .. "/adopt", json.encode({ path = dir })))
+  eq(#(r.roots or {}), 1, "adopting the same root twice keeps one")
+  r = json.decode(POST("/projects/" .. pname .. "/adopt", "{}"))
+  local cwd = proj.canon(sys.cwd())
+  ok(r.roots and r.roots[2] == cwd, "with no path the serve's cwd is adopted: " .. tostring(r.roots and r.roots[2]))
+  eq(code("/projects/no-such-project-xyz/adopt", "{}"), 404, "an unknown project is a 404")
+  eq(code("/projects/" .. pname .. "/adopt", json.encode({ path = dir .. "/missing" })), 400,
+     "a path that is not a directory is a 400")
+  eq(code("/projects/global/adopt", "{}"), 400, "global has no roots")
+  proj.delete(pname)
+  pcall(sys.rmtree, dir)
+end
+
 -- ---- webhooks: the inbound trigger ---------------------------------------
 local fired = nil
 local h = bog.events.on("hook:deploy", function(_, d) fired = d end)

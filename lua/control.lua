@@ -516,6 +516,22 @@ M.route("POST", "/projects/([%w_%-%.]+)/switch", function(req, name)
   return ok({ current = proj.current(), roots = p.roots })
 end, "switch the current project")
 
+-- Adopt a directory as one of the project's roots: the body's `path`, or the
+-- serve's own working directory, which is the "this checkout belongs to that
+-- project" a client means when it names no path. It does not switch: adopting
+-- a root and changing what the running session is scoped to are separate asks.
+M.route("POST", "/projects/([%w_%-%.]+)/adopt", function(req, name)
+  local proj = require "project"
+  local body = body_table(req)
+  if body.path ~= nil and (type(body.path) ~= "string" or body.path == "") then
+    return err(400, "`path` must be a directory path")
+  end
+  if not proj.get(name) then return err(404, "no project called '" .. name .. "'") end
+  local roots, why = proj.add_root(name, body.path or sys.cwd())
+  if not roots then return err(400, tostring(why)) end
+  return ok({ project = name, roots = roots })
+end, "adopt a directory (body `path`, default the serve's cwd) as a root of the project")
+
 -- ---- the fleet ------------------------------------------------------------
 
 -- The scheduler's agents: the swarm rows of the Fleet roster (GET /fleet,

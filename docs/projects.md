@@ -125,7 +125,14 @@ engine remains the thing that refuses. No new C.
 | REPL | `/project` (list), `/project <name>`, `/project new <name> [root…]` | the prompt line |
 | cTUI | the same `/project`, plus the footer | footer segment |
 | studio | a status-bar element opening the **anchored dropdown** (`core/menu.lua`, with headings + hints — already built) | status bar; the recents rail filters to the project |
-| control plane | `GET /projects`, `POST /projects`, `POST /projects/<name>/adopt` | — |
+| control plane | `GET /projects`, `POST /projects`, `POST /projects/<name>/switch`, `POST /projects/<name>/adopt` | — |
+
+`POST /projects/<name>/adopt` makes a directory one of the project's roots:
+the body's `path`, or the serve's working directory when it names none. It
+answers `{project, roots}` with the updated roots (an existing root is not
+added twice), 404 for an unknown project, and 400 for a path that is not a
+directory or for `global`, which has no roots. It does not switch the current
+project.
 
 **Open decision (proposed):** when `cd` lands inside exactly one project's
 roots, switch to it automatically; when it matches several or none, stay put and
