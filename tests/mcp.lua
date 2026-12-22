@@ -190,6 +190,24 @@ do
   ok(res == nil and tostring(e):find("mcp error"), "server error surfaces via client")
 end
 
+-- ---- error text is owned per message, not a shared static buffer ----
+-- (BSWARM-91) The client formatted errors into two static 512-byte buffers:
+-- a long message was cut at 511 bytes, and a third error reused the first
+-- one's bytes. Each held error must come back whole and distinct.
+do
+  local conn = bog.mcphost.conns["mock"]
+  local held = {}
+  for i = 1, 3 do
+    local name = string.rep(string.char(96 + i), 900) .. "_tail" .. i
+    local _, e = conn:call(name, "{}")
+    held[i] = { name = name, err = tostring(e) }
+  end
+  for i, h in ipairs(held) do
+    ok(h.err:find(h.name, 1, true) ~= nil,
+      "error " .. i .. " is intact (" .. #h.err .. " bytes, ends " .. h.err:sub(-12) .. ")")
+  end
+end
+
 -- ---- mcp tool + list ----
 do
   local listed = bog.tools.run("mcp", {})

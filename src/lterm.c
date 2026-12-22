@@ -9,9 +9,9 @@
  * One interpreter, one thread. The CLI REPL calls ic_readline() from Lua, and
  * isocline calls straight back into that same lua_State when Tab is pressed. So
  * the completer reuses the REPL's state (handed to it as the completer arg via
- * ic_completion_arg) and a single static buffer for the current line -- there is
- * no second thread to race with, and nothing here is reached from the studio,
- * which has no isocline REPL.
+ * ic_completion_arg) and borrows the line isocline hands the completer for the
+ * length of that one call. Nothing here is reached from the studio, which has
+ * no isocline REPL.
  */
 #include <stdbool.h>
 #include <stdio.h>
@@ -26,10 +26,14 @@
 #include "lauxlib.h"
 #include "isocline.h"
 
-/* The input up to the cursor, stashed by the outer completer so the inner word
- * handler -- which isocline only hands the current token -- can send the whole
- * line to bog.complete for context: is this the command, or one of its args? */
-static char g_line[4096];
+/* The input up to the cursor, lent by the outer completer to the inner word
+ * handler -- which isocline only hands the current token -- so it can send the
+ * whole line to bog.complete for context: is this the command, or one of its
+ * args? It points at isocline's own copy and is cleared when the completer
+ * returns, so nothing outlives the call. It used to be copied into a static
+ * 4 KiB buffer, which cut long lines (a completion at the end of a long pasted
+ * line saw only its first 4095 bytes) and was shared by every thread. */
+static _Thread_local const char *t_line;
 
 /* Everything that is not whitespace is part of a "word", so "/model" and
  * "@lua/api.lua" each stay a single token that a completion replaces whole
@@ -40,7 +44,7 @@ static bool word_char(const char *s, long len) {
   return !(c == ' ' || c == '\t' || c == '\n' || c == '\r');
 }
 
-/* Ask bog.complete(g_line) and feed each {text, display?, help?} to the menu.
+/* Ask bog.complete(t_line) and feed each {text, display?, help?} to the menu.
  * isocline (via ic_complete_word) replaces the current word with `text`, so
  * `text` is a full-token replacement. Any Lua error is swallowed: a completer
  * runs inside a keystroke and must never raise. */
@@ -52,7 +56,7 @@ static void add_candidates(ic_completion_env_t *cenv, const char *word) {
   lua_getglobal(L, "bog");
   lua_getfield(L, -1, "complete");
   if (!lua_isfunction(L, -1)) { lua_settop(L, top); return; }
-  lua_pushstring(L, g_line);
+  lua_pushstring(L, t_line ? t_line : "");
   if (lua_pcall(L, 1, 1, 0) != LUA_OK) { lua_settop(L, top); return; }
   if (lua_istable(L, -1)) {
     lua_Integer n = luaL_len(L, -1);
@@ -81,8 +85,10 @@ static void add_candidates(ic_completion_env_t *cenv, const char *word) {
  * isocline peel the current word (and re-attach the chosen replacement) around
  * add_candidates. */
 static void completer(ic_completion_env_t *cenv, const char *prefix) {
-  snprintf(g_line, sizeof g_line, "%s", prefix ? prefix : "");
+  const char *outer = t_line; /* restored, should a completer ever nest */
+  t_line = prefix ? prefix : "";
   ic_complete_word(cenv, prefix, add_candidates, word_char);
+  t_line = outer;
 }
 
 /* The syntax highlighter isocline runs as the line is edited. Like the

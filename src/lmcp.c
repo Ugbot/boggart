@@ -128,20 +128,6 @@ enum { ERA_LEGACY, ERA_MODERN };
 static const char *MODERN_VERSIONS[] = { MCP_PROTO_MODERN };
 #define N_MODERN_VERSIONS ((int)(sizeof(MODERN_VERSIONS) / sizeof(MODERN_VERSIONS[0])))
 
-/* Transient error text handed to Lua; copied by lua_pushstring immediately.
- * Two buffers alternately, so wrapping one message inside another
- * (seterr("...: %s", previous_seterr_result)) never copies onto itself. */
-static char g_err[2][512];
-static int g_err_slot = 0;
-static const char *seterr(const char *fmt, ...) {
-  va_list ap;
-  g_err_slot ^= 1;
-  va_start(ap, fmt);
-  vsnprintf(g_err[g_err_slot], sizeof(g_err[0]), fmt, ap);
-  va_end(ap);
-  return g_err[g_err_slot];
-}
-
 /* ---- the event loop -------------------------------------------------------
  * boggart has exactly one uv loop: the one luv creates for this lua_State.
  *
@@ -289,6 +275,7 @@ typedef struct {
    * imported config is marked down within it instead of holding load() for
    * the probe's 10 s plus the handshake's 60 (BPROJ-11). */
   uint64_t connect_deadline;
+  char *errtext; /* the last error's text, see seterr */
 } mcpconn;
 
 /* An in-flight (or finished) request. Mirrors the httpreq handle in lhttp.c so
@@ -303,6 +290,27 @@ typedef struct {
   char *out; /* result JSON (owned) */
   char *err; /* error text (owned) */
 } mcpcall;
+
+/* Error text for `c`, kept on the connection until its next error or its
+ * teardown. It used to live in a static pair of buffers shared by every
+ * connection in the process, so a third error overwrote the first while a
+ * caller still held it, and two states on two threads wrote the same bytes.
+ * The new text is formatted before the old is freed, so wrapping the previous
+ * message (seterr(c, "...: %s", c->errtext)) is safe. */
+static const char *seterr(mcpconn *c, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  int n = vsnprintf(NULL, 0, fmt, ap);
+  va_end(ap);
+  char *text = n >= 0 ? (char *)malloc((size_t)n + 1) : NULL;
+  if (!text) return "out of memory formatting an MCP error";
+  va_start(ap, fmt);
+  vsnprintf(text, (size_t)n + 1, fmt, ap);
+  va_end(ap);
+  free(c->errtext);
+  c->errtext = text;
+  return text;
+}
 
 /* The uv handles live *inside* mcpio, and libuv keeps walking its closing /
  * endgame list after invoking a close callback -- so a struct whose last
@@ -820,12 +828,12 @@ static cJSON *http_transact(mcpconn *c, const char *method, int id, cJSON *param
    * the user to sign in) instead of "no JSON-RPC response". */
   if (status == 401 || status == 403) {
     free(g.buf);
-    *err = seterr("the server requires authorization (HTTP %ld)", status);
+    *err = seterr(c, "the server requires authorization (HTTP %ld)", status);
     return NULL;
   }
   if (may_defer && status >= 400) {
     free(g.buf);
-    *err = seterr("the server refused the message (HTTP %ld)", status);
+    *err = seterr(c, "the server refused the message (HTTP %ld)", status);
     return NULL;
   }
   if (status == 202 || g.len == 0) {
@@ -1035,7 +1043,7 @@ static void join_strings(cJSON *arr, char *buf, size_t n) {
 /* Human-readable text for a JSON-RPC error object. UnsupportedProtocolVersion
  * carries the versions the server does support, and that list is the whole
  * diagnosis, so it goes into the message rather than being dropped. */
-static const char *rpc_error_text(cJSON *errobj) {
+static const char *rpc_error_text(mcpconn *c, cJSON *errobj) {
   cJSON *msg = cJSON_GetObjectItem(errobj, "message");
   cJSON *code = cJSON_GetObjectItem(errobj, "code");
   const char *m = cJSON_IsString(msg) ? msg->valuestring : "unknown";
@@ -1044,9 +1052,9 @@ static const char *rpc_error_text(cJSON *errobj) {
   if (cJSON_IsNumber(code) && code->valueint == MCP_E_BAD_VERSION && cJSON_IsArray(sup)) {
     char list[256];
     join_strings(sup, list, sizeof(list));
-    return seterr("mcp error: %s (server supports: %s)", m, list);
+    return seterr(c, "mcp error: %s (server supports: %s)", m, list);
   }
-  return seterr("mcp error: %s", m);
+  return seterr(c, "mcp error: %s", m);
 }
 
 /* Whether a result may be handed to the caller as the answer, or the reason it
@@ -1085,12 +1093,12 @@ static const char *bad_result_type(mcpconn *c, cJSON *result) {
       if (w < 0 || (size_t)w >= sizeof(asked) - used) break;
       used += (size_t)w;
     }
-    return seterr("mcp: the server asked for more input (%s) before it can answer; "
+    return seterr(c, "mcp: the server asked for more input (%s) before it can answer; "
                   "boggart does not implement MRTR, so nothing was completed",
                   used ? asked : "no requests given");
   }
   /* An unrecognized resultType MUST be treated as invalid, not guessed at. */
-  return seterr("mcp: unrecognized resultType '%s'", rt->valuestring);
+  return seterr(c, "mcp: unrecognized resultType '%s'", rt->valuestring);
 }
 
 static void call_finish(mcpcall *h, cJSON *resp /*owned*/) {
@@ -1103,7 +1111,7 @@ static void call_finish(mcpcall *h, cJSON *resp /*owned*/) {
   }
   cJSON *errobj = cJSON_GetObjectItem(resp, "error");
   if (errobj) {
-    h->err = strdup(rpc_error_text(errobj));
+    h->err = strdup(rpc_error_text(h->c, errobj));
   } else {
     cJSON *result = cJSON_GetObjectItem(resp, "result");
     capture_server_info(h->c, result);
@@ -1177,7 +1185,7 @@ static cJSON *transact_sync(mcpconn *c, const char *method, cJSON *params, const
   if (!resp) return NULL;
   cJSON *errobj = cJSON_GetObjectItem(resp, "error");
   if (errobj) {
-    *err = rpc_error_text(errobj);
+    *err = rpc_error_text(c, errobj);
     cJSON_Delete(resp);
     return NULL;
   }
@@ -1357,7 +1365,7 @@ static int probe_discover(mcpconn *c, const char **err) {
       if (has_legacy_version(sup)) { cJSON_Delete(resp); return PROBE_LEGACY; }
       char list[256];
       join_strings(sup, list, sizeof(list));
-      *err = seterr("server speaks no protocol version boggart supports "
+      *err = seterr(c, "server speaks no protocol version boggart supports "
                     "(it offers: %s; boggart speaks %s and %s or earlier)",
                     list[0] ? list : "nothing it would name",
                     MCP_PROTO_MODERN, MCP_PROTO_LEGACY);
@@ -1378,7 +1386,7 @@ static int probe_discover(mcpconn *c, const char **err) {
     if (has_legacy_version(sup)) { cJSON_Delete(resp); return PROBE_LEGACY; }
     char list[256];
     join_strings(sup, list, sizeof(list));
-    *err = seterr("server speaks no protocol version boggart supports "
+    *err = seterr(c, "server speaks no protocol version boggart supports "
                   "(it offers: %s; boggart speaks %s and %s or earlier)",
                   list[0] ? list : "nothing it would name",
                   MCP_PROTO_MODERN, MCP_PROTO_LEGACY);
@@ -1413,10 +1421,11 @@ static mcpcall *new_call(lua_State *L, int conn_idx, mcpconn *c, int id, int wan
 static void conn_teardown(mcpconn *c);
 
 static int connect_fail(lua_State *L, mcpconn *c, const char *err) {
-  c->dead = 1;
-  conn_teardown(c);
+  /* err may be c->errtext, which the teardown frees: copy it out first */
   lua_pushnil(L);
   lua_pushstring(L, err ? err : "MCP negotiation failed");
+  c->dead = 1;
+  conn_teardown(c);
   return 2;
 }
 
@@ -1492,7 +1501,7 @@ static int connect_cont(lua_State *L, int status, lua_KContext phase) {
           else {
             char list[256];
             join_strings(sup, list, sizeof(list));
-            err = seterr("server speaks no protocol version boggart supports "
+            err = seterr(c, "server speaks no protocol version boggart supports "
                           "(it offers: %s; boggart speaks %s and %s or earlier)",
                           list[0] ? list : "nothing it would name",
                           MCP_PROTO_MODERN, MCP_PROTO_LEGACY);
@@ -1511,7 +1520,7 @@ static int connect_cont(lua_State *L, int status, lua_KContext phase) {
           else {
             char list[256];
             join_strings(sup, list, sizeof(list));
-            err = seterr("server speaks no protocol version boggart supports "
+            err = seterr(c, "server speaks no protocol version boggart supports "
                           "(it offers: %s; boggart speaks %s and %s or earlier)",
                           list[0] ? list : "nothing it would name",
                           MCP_PROTO_MODERN, MCP_PROTO_LEGACY);
@@ -1536,7 +1545,7 @@ static int connect_cont(lua_State *L, int status, lua_KContext phase) {
   if (!resp) return connect_fail(L, c, h->err ? h->err : "initialize failed");
   cJSON *errobj = cJSON_GetObjectItem(resp, "error");
   if (errobj) {
-    err = rpc_error_text(errobj);
+    err = rpc_error_text(c, errobj);
     cJSON_Delete(resp);
     return connect_fail(L, c, err);
   }
@@ -1761,13 +1770,13 @@ static int connect_stdio(mcpconn *c, lua_State *L, int spec_idx, const char **er
     walkfind wf = { (uv_handle_t *)&io->proc, 0 };
     uv_walk(g_loop, walk_find, &wf);
     if (wf.found) { io->have_proc = 1; io->refs++; }
-    *err = seterr("spawn failed: %s", uv_strerror(rc));
+    *err = seterr(c, "spawn failed: %s", uv_strerror(rc));
     return -1;
   }
   io->have_proc = 1; io->proc_spawned = 1; io->refs++;
 
   rc = uv_read_start((uv_stream_t *)&io->cout, io_alloc, io_read);
-  if (rc != 0) { *err = seterr("uv_read_start failed: %s", uv_strerror(rc)); return -1; }
+  if (rc != 0) { *err = seterr(c, "uv_read_start failed: %s", uv_strerror(rc)); return -1; }
   return 0;
 }
 
@@ -1834,7 +1843,7 @@ static int connect_sse(mcpconn *c, lua_State *L, int spec_idx, const char **err)
   if (io->sse_bad) { *err = "the SSE server named an endpoint on another origin"; return -1; }
   if (!io->endpoint) {
     if (io->eof && io->sse_result)
-      *err = seterr("the SSE stream failed: %s", curl_easy_strerror((CURLcode)io->sse_result));
+      *err = seterr(c, "the SSE stream failed: %s", curl_easy_strerror((CURLcode)io->sse_result));
     else
       *err = io->eof ? "the SSE stream ended before it named an endpoint"
                      : "the SSE stream named no endpoint in time";
@@ -1884,6 +1893,7 @@ static void conn_teardown(mcpconn *c) {
   free(c->proto); c->proto = NULL;
   free(c->caps); c->caps = NULL;
   free(c->instructions); c->instructions = NULL;
+  free(c->errtext); c->errtext = NULL;
 }
 
 /* ---- Lua entry points ----------------------------------------------------- */
@@ -1928,11 +1938,11 @@ static int l_connect(lua_State *L) {
          : (transport == T_SSE)   ? connect_sse(c, L, 1, &err)
                                   : connect_http(c, L, 1, &err);
   if (rc != 0) {
-    const char *msg = seterr("failed to start MCP transport: %s", err ? err : "unknown");
+    const char *msg = seterr(c, "failed to start MCP transport: %s", err ? err : "unknown");
+    lua_pushnil(L);
+    lua_pushstring(L, msg); /* before the teardown frees it */
     c->dead = 1;
     conn_teardown(c);
-    lua_pushnil(L);
-    lua_pushstring(L, msg);
     return 2;
   }
 
@@ -2015,7 +2025,7 @@ static cJSON *next_sreq(lua_State *L, mcpconn *c, int conn_idx) {
     if (!push_handler(L, conn_idx)) {
       cJSON *m = cJSON_GetObjectItem(rq, "method");
       reply_error(c, cJSON_GetObjectItem(rq, "id"), RPC_E_NO_METHOD,
-                  seterr("boggart does not handle %s", cJSON_IsString(m) ? m->valuestring : "that"));
+                  seterr(c, "boggart does not handle %s", cJSON_IsString(m) ? m->valuestring : "that"));
       cJSON_Delete(rq);
       continue;
     }
