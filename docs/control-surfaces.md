@@ -180,6 +180,30 @@ Plus the two rules that must not be Lua:
 | `GET,POST,DELETE /triggers…` | schedules and event bindings |
 | `GET /events` | SSE: every event on the bus, live |
 
+**Static mounts.** `control.static(prefix, dir, {public=, index=})` serves the
+files under `dir` at `prefix` (`/ui` covers `/ui` and `/ui/...`, never `/uix`);
+`control.unstatic(prefix)` removes it. GET and HEAD only (anything else is
+405). The bare prefix redirects to `prefix/`, a path ending in `/` serves
+`index` (default `index.html`, `false` for none) with `Cache-Control:
+no-store`, and a file is served only if its real path lies inside the mount's
+real directory, so `..` (encoded or not) and symlinks out of it are 404. A
+mount owns its prefix: routes under it are not reached. A **public** mount is
+the one exception to the token rule, and C draws it: Lua hands the listener
+the public prefixes (`srv:set_public`), and C lets a tokenless GET/HEAD under
+one through as `req.authenticated = false`; such a request reaches the
+mount's files and no route. With no public mount every tokenless request is
+401 as before. `GET /routes` lists mounts (prefix, public, index; never the
+directory).
+
+**Lifecycle events.** `serve:starting {control, server, url}` fires after the
+socket is bound and before any request is answered, so a handler can add
+routes and mounts that exist for the first request (the payload holds live
+objects; it is for in-process handlers). `serve:started {url,
+authenticated}` follows. `serve:stopping {url}` fires when stop begins, while
+routes, streams and the token still exist; `serve:stopped {}` after the
+listener closes. `serve:revoked {binding}` fires once per serving session when
+the control client's authority is revoked.
+
 ### 3.4 `boggart serve` — the daemon
 
 The always-on mode every comparison study kept naming as the missing piece.

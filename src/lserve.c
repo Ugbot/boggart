@@ -50,10 +50,17 @@
  *   srv:ws_revoke(token_id)     close (1008) every socket a scoped token opened
  *   srv:ws_clients()            how many WebSockets are open
  *   srv:stop()                  open WebSockets are sent a 1001 close first
+ *   srv:set_public{prefix,...}  GET/HEAD at or under these paths reach the
+ *                               handler without a token, as
+ *                               req.authenticated=false (static mounts,
+ *                               lua/control.lua control.static); every other
+ *                               request still needs the token
  *   serve.token(n)              n bytes of real entropy, hex (uv_random)
  *
  * The handler is called as handler(req) and returns either
  *   status:number, body:string, headers:table   -- an ordinary response
+ *     (headers: content_type, and optionally location, cache_control,
+ *     content_type_options; a value holding CR or LF is dropped)
  * or the string "stream"                        -- keep it open as SSE
  * or the string "defer"                         -- answer later (below)
  * or "websocket", fn                            -- RFC 6455 upgrade (below)
@@ -111,6 +118,8 @@ extern uv_loop_t *luv_loop(lua_State *L);
 #define MAX_BODY_BYTES   (8 * 1024 * 1024)
 #define MAX_CONNS        256
 #define MAX_WRITE_QUEUE (8u * 1024u * 1024u)
+#define MAX_PUBLIC_PREFIXES 16
+#define MAX_PUBLIC_PREFIX_LEN 128
 #define UDS_SOCKET_BUFFER (256 * 1024)
 #define WS_MAX_MESSAGE   (1024 * 1024)        /* default; listen{ws_max_message=} */
 #define WS_MAX_MESSAGE_CAP (16 * 1024 * 1024)
@@ -170,6 +179,11 @@ struct Server {
   size_t body_limit;
   size_t ws_max;
   uint64_t ws_next;
+  /* Public static prefixes (srv:set_public): a tokenless GET or HEAD under one
+   * of these reaches the handler with req.authenticated=false. Fixed storage,
+   * so there is nothing to free and nothing a caller can grow without bound. */
+  char public_prefix[MAX_PUBLIC_PREFIXES][MAX_PUBLIC_PREFIX_LEN];
+  int npublic;
 };
 typedef struct { Server *native; } ServerOwner;
 static _Thread_local Server *servers;
@@ -331,10 +345,13 @@ static void respond(Conn *c, int status, const char *ctype,
   const char *reason = status == 200 ? "OK"
                      : status == 201 ? "Created"
                      : status == 204 ? "No Content"
+                     : status == 301 ? "Moved Permanently"
+                     : status == 302 ? "Found"
                      : status == 400 ? "Bad Request"
                      : status == 401 ? "Unauthorized"
                      : status == 403 ? "Forbidden"
                      : status == 404 ? "Not Found"
+                     : status == 405 ? "Method Not Allowed"
                      : status == 413 ? "Payload Too Large"
                      : status == 426 ? "Upgrade Required"
                      : status == 500 ? "Internal Server Error"
@@ -823,9 +840,9 @@ static void ws_upgrade(Conn *c, const char *accept, int ref, const char *token_i
 
 /* ---- dispatch into Lua ---------------------------------------------------- */
 
-static void push_request(lua_State *L, Conn *c, Req *r) {
+static void push_request(lua_State *L, Conn *c, Req *r, int authenticated) {
   lua_newtable(L);
-  lua_pushboolean(L, 1); lua_setfield(L, -2, "authenticated");
+  lua_pushboolean(L, authenticated); lua_setfield(L, -2, "authenticated");
   if (ws_is_upgrade(r)) { lua_pushliteral(L, "websocket"); lua_setfield(L, -2, "upgrade"); }
   lua_pushstring(L, r->host); lua_setfield(L, -2, "host");
   if (r->origin) { lua_pushstring(L, r->origin); lua_setfield(L, -2, "origin"); }
@@ -850,10 +867,23 @@ static void push_request(lua_State *L, Conn *c, Req *r) {
   }
 }
 
+/* Is this a GET or HEAD for a path at or under a public prefix? "/ui" covers
+ * "/ui" and "/ui/...", never "/uix". No upgrade: a WebSocket is never public. */
+static int public_read(const Server *s, const Req *r) {
+  if (!r->method || !r->path || ws_is_upgrade(r)) return 0;
+  if (strcmp(r->method,"GET")!=0 && strcmp(r->method,"HEAD")!=0) return 0;
+  for (int i=0;i<s->npublic;i++) {
+    const char *p=s->public_prefix[i]; size_t n=strlen(p);
+    if (strncmp(r->path,p,n)==0 && (r->path[n]==0 || r->path[n]=='/')) return 1;
+  }
+  return 0;
+}
+
 static void handle_request(Conn *c, Req *r) {
   Server *s = c->srv;
   lua_State *L = s->L;
   char scoped_id[65]={0}, scoped_scope[17]={0};
+  int authenticated=1;
 
   /* Compare the actual authority against this listener's bound host/port.
    * A browser Origin, when supplied, must be exactly this HTTP origin. */
@@ -938,7 +968,11 @@ static void handle_request(Conn *c, Req *r) {
         }
         lua_settop(L,vtop);
       }
-      if (!scoped_ok) {
+      /* A public static mount is the one exception, and only for a read:
+       * the request goes on marked unauthenticated, and Lua serves files
+       * under that mount and nothing else (every route still answers 401). */
+      if (!scoped_ok && public_read(s, r)) authenticated=0;
+      else if (!scoped_ok) {
         free(query_token);
         respond(c, 401, "text/plain; charset=utf-8", "unauthorized\n", 13, NULL);
         return;
@@ -960,7 +994,7 @@ static void handle_request(Conn *c, Req *r) {
     respond(c, 500, "text/plain; charset=utf-8", "no handler\n", 11, NULL);
     return;
   }
-  push_request(L, c, r);
+  push_request(L, c, r, authenticated);
   lua_pushvalue(L, top + 1); lua_setfield(L, -2, "reply");
   if (scoped_id[0]) {
     lua_pushstring(L, scoped_id);    lua_setfield(L, -2, "token_id");
@@ -1031,6 +1065,23 @@ static void handle_request(Conn *c, Req *r) {
     lua_getfield(L, -1, "content_type");
     if (lua_isstring(L, -1)) ctype = lua_tostring(L, -1);
     lua_pop(L, 1);
+    /* The few response headers a route may set, each by name: a value with a
+     * CR or LF would split the response, so it is dropped, not sanitised. */
+    static const struct { const char *field, *name; } allowed[] = {
+      { "location", "Location" }, { "cache_control", "Cache-Control" },
+      { "content_type_options", "X-Content-Type-Options" } };
+    size_t used = 0;
+    for (size_t i = 0; i < sizeof allowed / sizeof allowed[0]; i++) {
+      lua_getfield(L, -1, allowed[i].field);
+      size_t vl = 0;
+      const char *v = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &vl) : NULL;
+      if (v && vl > 0 && vl < 256 && !memchr(v, '\r', vl) && !memchr(v, '\n', vl) && !memchr(v, 0, vl)) {
+        int n = snprintf(extra + used, sizeof extra - used, "%s: %s\r\n", allowed[i].name, v);
+        if (n > 0 && (size_t)n < sizeof extra - used) used += (size_t)n;
+        else extra[used] = 0;
+      }
+      lua_pop(L, 1);
+    }
   }
   /* copy the body out before settop lets Lua collect it */
   char *bcopy = malloc(blen ? blen : 1);
@@ -1529,6 +1580,28 @@ static int l_ws_revoke(lua_State *L) {
   lua_pushinteger(L, count);
   return 1;
 }
+/* srv:set_public{ "/prefix", ... } replaces the public static prefixes. Each
+ * starts with "/", is not "/" itself, has no trailing slash and no "..". */
+static int l_set_public(lua_State *L) {
+  Server *s = check_server(L, 1);
+  luaL_checktype(L, 2, LUA_TTABLE);
+  lua_Integer n = luaL_len(L, 2);
+  luaL_argcheck(L, n >= 0 && n <= MAX_PUBLIC_PREFIXES, 2, "too many public prefixes");
+  char tmp[MAX_PUBLIC_PREFIXES][MAX_PUBLIC_PREFIX_LEN];
+  for (lua_Integer i = 1; i <= n; i++) {
+    lua_rawgeti(L, 2, i);
+    size_t l = 0; const char *p = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &l) : NULL;
+    if (!p || l < 2 || l >= MAX_PUBLIC_PREFIX_LEN || p[0] != '/' || p[l-1] == '/' || memchr(p, 0, l)
+        || strstr(p, "..") || strpbrk(p, "?#\r\n "))
+      return luaL_error(L, "invalid public prefix #%d", (int)i);
+    memcpy(tmp[i-1], p, l + 1);
+    lua_pop(L, 1);
+  }
+  memcpy(s->public_prefix, tmp, sizeof tmp);
+  s->npublic = (int)n;
+  return 0;
+}
+
 static int l_ws_clients(lua_State *L) {
   Server *s = check_server(L, 1);
   int n = 0;
@@ -1547,6 +1620,7 @@ static const luaL_Reg server_methods[] = {
   { "broadcast", l_broadcast },
   { "clients",   l_clients },
   { "close_streams",l_close_streams },
+  { "set_public", l_set_public },
   { "stop",      l_stop },
   { NULL, NULL }
 };

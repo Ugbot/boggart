@@ -83,6 +83,114 @@ function M.route(method, pattern, fn, desc, opts)
   return M
 end
 
+-- ---------------------------------------------------------------------------
+-- static mounts
+-- ---------------------------------------------------------------------------
+--
+-- control.static(prefix, dir, {public=, index=}) serves the files under dir at
+-- prefix. A public mount is reachable without the token, and only it: C lets a
+-- tokenless GET/HEAD through for a public prefix and nothing else
+-- (srv:set_public), and that request reaches no route. A file is served only
+-- if its real path is inside the mount's real directory, so neither ".." nor a
+-- symlink can lead out of it.
+M.mounts = {}
+local STATIC_MAX = 4 * 1024 * 1024   -- one response under C's write-queue cap
+local TYPES = {
+  html = "text/html; charset=utf-8", htm = "text/html; charset=utf-8",
+  js = "text/javascript; charset=utf-8", mjs = "text/javascript; charset=utf-8",
+  css = "text/css; charset=utf-8", json = "application/json", map = "application/json",
+  txt = "text/plain; charset=utf-8", md = "text/plain; charset=utf-8",
+  svg = "image/svg+xml", png = "image/png", jpg = "image/jpeg", jpeg = "image/jpeg",
+  gif = "image/gif", webp = "image/webp", ico = "image/x-icon", wasm = "application/wasm",
+  woff = "font/woff", woff2 = "font/woff2",
+}
+
+local function public_prefixes()
+  local out = {}
+  for _, m in ipairs(M.mounts) do if m.public then out[#out + 1] = m.prefix end end
+  return out
+end
+local function sync_public()
+  if M.server then M.server:set_public(public_prefixes()) end
+end
+
+function M.static(prefix, dir, opts)
+  opts = opts or {}
+  assert(type(prefix) == "string" and prefix:match("^/[%w_%-%./]*[%w_%-]$") and not prefix:find("..", 1, true)
+    and not prefix:find("//", 1, true), "control.static: prefix must look like /name (no trailing slash, no ..)")
+  assert(type(dir) == "string" and dir ~= "", "control.static: dir required")
+  local real = require("uv").fs_realpath(dir)
+  assert(real, "control.static: no such directory " .. dir)
+  local index = opts.index == nil and "index.html" or opts.index
+  assert(index == false or (type(index) == "string" and not index:find("[/\\]")), "control.static: index is a file name or false")
+  local m = { prefix = prefix, dir = real, public = opts.public == true, index = index }
+  for i, old in ipairs(M.mounts) do
+    if old.prefix == prefix then M.mounts[i] = m; sync_public(); return m end
+  end
+  if m.public and #public_prefixes() >= 16 then error("control.static: at most 16 public mounts", 2) end
+  M.mounts[#M.mounts + 1] = m
+  sync_public()
+  return m
+end
+
+function M.unstatic(prefix)
+  for i, m in ipairs(M.mounts) do
+    if m.prefix == prefix then table.remove(M.mounts, i); sync_public(); return true end
+  end
+  return false
+end
+
+local function mount_for(path)
+  for _, m in ipairs(M.mounts) do
+    if path == m.prefix or path:sub(1, #m.prefix + 1) == m.prefix .. "/" then return m end
+  end
+end
+
+local function plain(status, text, headers)
+  headers = headers or {}
+  headers.content_type = "text/plain; charset=utf-8"
+  return status, text, headers
+end
+
+local function serve_static(m, req)
+  if req.method ~= "GET" and req.method ~= "HEAD" then return plain(405, "method not allowed\n") end
+  if not req.authenticated and not m.public then return err(401, "authentication required") end
+  if req.scope == "pair" then return err(403, "a pairing code can only be redeemed (POST /pair)") end
+  local rest = req.path:sub(#m.prefix + 1)
+  -- the bare prefix: redirect, so relative links in the index resolve under it
+  if rest == "" then return plain(301, "", { location = m.prefix .. "/" }) end
+  local decoded = rest:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end)
+  for seg in decoded:gmatch("[^/]+") do
+    if seg == ".." or seg == "." then return plain(404, "not found\n") end
+  end
+  if decoded:find("[%z\\]") then return plain(404, "not found\n") end
+  local is_index = decoded:sub(-1) == "/"
+  if is_index then
+    if not m.index then return plain(404, "not found\n") end
+    decoded = decoded .. m.index
+  end
+  local uv = require("uv")
+  local real = uv.fs_realpath(m.dir .. decoded)
+  if not real or real:sub(1, #m.dir + 1) ~= m.dir .. "/" then return plain(404, "not found\n") end
+  local st = uv.fs_stat(real)
+  if not st then return plain(404, "not found\n") end
+  if st.type == "directory" then return plain(301, "", { location = req.path .. "/" }) end
+  if st.type ~= "file" then return plain(404, "not found\n") end
+  if st.size > STATIC_MAX then return plain(413, "file too large to serve\n") end
+  local f = io.open(real, "rb")
+  if not f then return plain(404, "not found\n") end
+  local body = f:read("a") or ""
+  f:close()
+  local ext = real:match("%.([%w]+)$")
+  local headers = { content_type = TYPES[ext and ext:lower() or ""] or "application/octet-stream",
+    content_type_options = "nosniff" }
+  -- the index names the current build's assets; a cached one pins a stale build
+  if is_index or real:sub(-#("/" .. tostring(m.index))) == "/" .. tostring(m.index) then
+    headers.cache_control = "no-store"
+  end
+  return 200, req.method == "HEAD" and "" or body, headers
+end
+
 local invocation = require "invoke"
 local route_registry = {}
 local route_by_id = {}
@@ -138,6 +246,11 @@ function M.mode_changing(req)
 end
 
 local function dispatch(req)
+  -- A mount owns every path under its prefix, so a tokenless request let
+  -- through for a public one can never reach a route.
+  local m = mount_for(req.path or "")
+  if m then return serve_static(m, req) end
+  if not req.authenticated then return err(401, "authentication required") end
   for _, r in ipairs(M.routes) do
     if r.method == req.method then
       local caps = { req.path:match(r.pattern) }
@@ -256,7 +369,11 @@ M.route("GET", "/routes", function()
   for _, r in ipairs(M.routes) do
     out[#out + 1] = { method = r.method, path = r.pattern:sub(2, -2), desc = r.desc }
   end
-  return ok({ routes = out })
+  local mounts = {}
+  for _, m in ipairs(M.mounts) do
+    mounts[#mounts + 1] = { prefix = m.prefix, public = m.public, index = m.index or nil }
+  end
+  return ok({ routes = out, mounts = mounts })
 end, "this list")
 
 M.route("GET", "/tools", function()
@@ -795,6 +912,8 @@ function M.start(opts)
   -- they exist for the first request. The payload carries live objects, not
   -- data: it is for in-process handlers, and the SSE bridge is not up yet.
   bog.events.emit("serve:starting", { control = M, server = srv, url = url })
+  -- after serve:starting, which may have added mounts
+  srv:set_public(public_prefixes())
   M.terminals=terminals
   M.layout=require('bmux.server').new(terminals,srv)
   M.server, client_token = srv, token
