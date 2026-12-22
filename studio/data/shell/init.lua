@@ -261,6 +261,7 @@ function shell.attach()
 
   -- engine + look, without the old composition
   core.try(function() require("core.uitools").register(studio) end)
+  core.try(function() require("core.agentpanes").register() end)
   core.try(function()
     local problems = require("core.fonts").apply()
     for _, p2 in ipairs(problems or {}) do core.log("%s", p2) end

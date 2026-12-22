@@ -363,6 +363,15 @@ function M.summarise(name, input)
     if #runs > 0 then return "a menu whose options run " .. table.concat(runs, "; ") end
   end
   if name == "write" or name == "edit" or name == "multi_edit" then return tostring(input.path or "(no path)") end
+  -- the studio's pane tool: the action is the point of the ask (a terminal
+  -- pane runs its command, a close drops a pane), so it leads
+  if name == "workspace" then
+    local parts = { tostring(input.action or "?") }
+    for _, k in ipairs { "dir", "kind", "pane", "path", "command", "name" } do
+      if input[k] ~= nil then parts[#parts + 1] = k .. "=" .. tostring(input[k]) end
+    end
+    return table.concat(parts, " ")
+  end
   if name == "apply_patch" then
     local ts = M.patch_targets(input)
     return ts and (#ts .. " file(s): " .. table.concat(ts, ", ")) or "(a patch that does not parse)"

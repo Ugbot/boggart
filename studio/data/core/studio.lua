@@ -99,6 +99,7 @@ end
 -- pump, resume the last session, and (on a first run) the welcome surface.
 local function attach_common(view)
   core.try(uitools.register, studio)
+  core.try(function() require("core.agentpanes").register() end)
   core.try(function()
     local problems = fonts.apply()
     for _, p2 in ipairs(problems or {}) do core.log("%s", p2) end

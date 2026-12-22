@@ -782,7 +782,7 @@ function AgentView:submit(text, shown)
           -- a real diff rather than a guess. Captured here and not from `rec`
           -- because `rec` only exists when the call was gated: an approved-by-
           -- policy write deserves the same annotation as one you clicked.
-          local was = (name == "write" or name == "edit") and input.path
+          local was = (name == "write" or name == "edit" or name == "multi_edit") and input.path
             and bog.util.read_file(input.path) or nil
 
           -- pcall so a raising tool still records its error inline on the entry
@@ -809,6 +809,15 @@ function AgentView:submit(text, shown)
           end
           if (name == "write" or name == "edit") and input.path then
             self:queue_dirty(input.path, was)
+          end
+          -- Route the result into a pane beside the chat (docs/studio-panels.md
+          -- phase 5): the edited file, scrolled to the change, or the command's
+          -- output in the agent shell pane. Presentation only, so a failure
+          -- here never becomes the tool's result.
+          local okp, panes = pcall(require, "core.agentpanes")
+          if okp then
+            local okpull, perr = pcall(panes.pull, name, input, out, was)
+            if not okpull then core.log_quiet("agent pull: %s", tostring(perr)) end
           end
           return out
         end,

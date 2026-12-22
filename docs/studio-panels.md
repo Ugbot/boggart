@@ -428,6 +428,33 @@ result: a user can hand the agent a task and watch it open the file on the left,
 a terminal running the test on the lower right, and the diff in the middle --
 then take the keyboard and drive the same panes itself.
 
+### What is built (phases 5 and 6)
+
+`studio/data/core/agentpanes.lua` holds both directions.
+
+- **Pull.** After a coordinator tool returns, `AgentView`'s `run_tool` calls
+  `agentpanes.pull`. A successful `write`/`edit`/`multi_edit` opens the file in
+  the *pull pane* beside the chat, scrolled to the first changed line. The pull
+  pane is the pane the last pull used, then any content pane that is not the
+  chat's; only when the chat is alone is its pane split to the right, once. A
+  `bash` result is appended to one read-only **agent shell** pane (a
+  `TerminalView` over a parser-only `terminal.new`, so the captured output keeps
+  its colours and scrollback). Focus stays in the chat. Turn either half off
+  with `config.agent_pull_files = false` / `config.agent_pull_shell = false`.
+  Diff panes and handing a long-running command to a live PTY are not routed yet:
+  the edited doc carries the change marks, and the live PTY case is the drive
+  side's `terminal` action.
+- **Drive.** One `workspace` tool (tool names cannot contain dots) with an
+  `action`: `list`, `split` (dir, kind `file`/`terminal`/`empty`, path, line,
+  command, cwd, pane), `open`, `focus`, `close`, `read` (a terminal's output or a
+  file's buffer), `terminal` (run a command in a new PTY pane and read it back)
+  and `workspace` (`shell.switch`). Panes are named by the id `list` prints or by
+  a path/name fragment. The chat pane and a doc with unsaved changes are never
+  closed by the agent. It is gated with `perm.gate`: under smart and manual
+  approval every action except `list` and `read` asks, and the ask reads
+  `terminal command=... dir=down`. `layout.save`/`layout.load` wait for the
+  phase-4 serializer.
+
 ## 7. Build order
 
 Each phase ships on its own.
