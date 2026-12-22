@@ -43,8 +43,8 @@
  *   mcp.connect{transport=, command=, args=, env=, url=, headers=} -> conn | nil,err
  *   mcp.pump(ms)                       -> advance all MCP connections once
  *   conn:tools()               -> tools_json_string | nil,err   (tools/list)
- *   conn:call(name, args_json) -> result_json_string | nil,err  (tools/call)
- *   conn:begin(name, args_json)-> handle                        (async tools/call)
+ *   conn:call(name, args_json[, meta_json]) -> result_json_string | nil,err  (tools/call)
+ *   conn:begin(name, args_json[, meta_json])-> handle                        (async tools/call)
  *     handle:status()          -> "running" | "done", result | "error", msg
  *     handle:take()            -> result_json_string ("" until done)
  *     handle:close()
@@ -392,11 +392,16 @@ static cJSON *client_caps(mcpconn *c) {
  * forget: a request missing _meta is malformed and the server MUST reject it. */
 static cJSON *with_meta(mcpconn *c, cJSON *params) {
   if (!params) params = cJSON_CreateObject();
-  cJSON *meta = cJSON_CreateObject();
+  /* A caller's own keys (an idempotency key) ride along; the reserved ones
+   * are always ours. */
+  cJSON *meta = cJSON_DetachItemFromObject(params, "_meta");
+  if (!cJSON_IsObject(meta)) { cJSON_Delete(meta); meta = cJSON_CreateObject(); }
+  cJSON_DeleteItemFromObject(meta, META_PROTOCOL);
+  cJSON_DeleteItemFromObject(meta, META_CLIENT_INFO);
+  cJSON_DeleteItemFromObject(meta, META_CLIENT_CAPS);
   cJSON_AddStringToObject(meta, META_PROTOCOL, c->proto ? c->proto : MCP_PROTO_MODERN);
   cJSON_AddItemToObject(meta, META_CLIENT_INFO, client_info());
   cJSON_AddItemToObject(meta, META_CLIENT_CAPS, client_caps(c));
-  cJSON_DeleteItemFromObject(params, "_meta"); /* ours wins over any caller's */
   cJSON_AddItemToObject(params, "_meta", meta);
   return params;
 }
@@ -2128,10 +2133,16 @@ static int l_list_tools(lua_State *L) {
 static cJSON *call_params(lua_State *L) {
   const char *name = luaL_checkstring(L, 2);
   const char *args_json = luaL_optstring(L, 3, "{}");
+  const char *meta_json = luaL_optstring(L, 4, NULL);
   cJSON *params = cJSON_CreateObject();
   cJSON_AddStringToObject(params, "name", name);
   cJSON *args = cJSON_Parse(args_json);
   cJSON_AddItemToObject(params, "arguments", args ? args : cJSON_CreateObject());
+  /* Request metadata from the caller (an idempotency key): kept on both
+   * protocol generations; a modern request adds its reserved keys to it. */
+  cJSON *meta = meta_json ? cJSON_Parse(meta_json) : NULL;
+  if (cJSON_IsObject(meta)) cJSON_AddItemToObject(params, "_meta", meta);
+  else cJSON_Delete(meta);
   return params;
 }
 

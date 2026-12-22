@@ -2942,7 +2942,12 @@ local function run_tool_round(sess, msg, idx, run_tool, on_tool, checkpoint)
       checkpoint()
 
       if on_tool then on_tool(b.name, b.input) end
-      local ok, res = pcall(run_tool, b.name, b.input)
+      -- Keyed by (thread, tool_use id, tool, input): a call that already ran
+      -- returns its recorded result, and one that started and never recorded
+      -- an outcome is not run again (lua/effects.lua).
+      local ok, res = pcall(require("effects").run,
+        { thread_id = sess.id, round = idx, tool_use_id = b.id, name = b.name, input = b.input },
+        run_tool, b.name, b.input)
       local content = ok and res or ("Tool error: " .. tostring(res))
       if type(content) ~= "string" then content = tostring(content) end
       content = util.to_valid_utf8(content)
@@ -3136,6 +3141,7 @@ function M.run_on(sess, user_text, on_text, opts)
   local stop_reason = nil
   local turn <close> = setmetatable({}, { __close = function(_, err)
     if err == nil then
+      if sess.id ~= nil then pcall(require("effects").forget, sess.id) end
       events.emit("turn:end", { session = sess.id, stop = stop_reason })
     else
       events.emit("turn:error", {

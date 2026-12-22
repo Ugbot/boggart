@@ -1,0 +1,46 @@
+# Durability: effect keys and waitpoints
+
+What survives a crash or a restart, besides the transcript and the swarm
+journal. Durable Lua workflow runs have their own replay contract, in
+[runstore.md](runstore.md).
+
+## Idempotency keys for effectful tool calls
+
+`lua/effects.lua`. A model's tool call that may change something (any tool
+whose registered effect is not `read` or `pure`, an unknown tool included) runs
+under a key:
+
+    sha256(thread id, round, tool_use id, tool name, canonical input)
+
+`round` is the assistant message's index in the transcript. Some servers send
+no tool_use id and the wire adapter numbers them per message (`call_1`, ...),
+so the id alone would make the same command in a later round look like a
+repeat of the first.
+
+The `tool_effects` table holds one row per key:
+
+| state  | written                     | a call with this key again                       |
+|--------|-----------------------------|--------------------------------------------------|
+| intent | before the tool runs        | refused: `Tool error: [outcome_unknown] ...`     |
+| done   | after, with the result text | gets the recorded result; the tool does not run  |
+
+So a turn resumed after a crash never runs a write twice. If the crash came
+after the tool finished and before the transcript was saved, the resumed turn
+gets the recorded result. If it came while the tool was running, the model is
+told the outcome is unknown and has to look before trying again. A tool that
+raised is recorded too, as its error: the call returned.
+
+Reads and pure tools write no rows. A turn that finishes normally drops its
+thread's rows, since every result is then in the saved transcript; a turn that
+crashed never gets there, which is what keeps its keys for the resume. Rows
+older than 30 days are pruned when the table opens.
+
+While a keyed call runs, `effects.current()` names its key. An MCP tool passes
+it on as `_meta.idempotency_key` on `tools/call`, on both protocol generations
+(on the modern one, beside the reserved `_meta` keys), so a server that
+deduplicates can do so too. Read-only MCP tools send no key.
+
+What this does not do: it does not reconcile. An `outcome_unknown` call is not
+checked against the outside world; deciding whether it happened is left to the
+model or a human. Calls made outside a model turn (a Lua tool calling
+`tools.run`, the loop tool's per-item calls) are not keyed.

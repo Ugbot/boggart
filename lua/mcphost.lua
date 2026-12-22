@@ -367,7 +367,11 @@ function M.register_tools(server, tools)
         run = function(a)
           local c, why = M.conn_for(server)
           if not c then return "Tool error: " .. why end
-          local res, e = c:call(remote, json.encode(a or {}))
+          -- An effectful call made under an idempotency key (lua/effects.lua)
+          -- passes it on, so a server that deduplicates can do so too.
+          local key = require("effects").current()
+          local res, e = c:call(remote, json.encode(a or {}),
+            key and json.encode({ idempotency_key = key }) or nil)
           if not res then
             if c.alive and not c:alive() then
               M.mark_down(server, e)

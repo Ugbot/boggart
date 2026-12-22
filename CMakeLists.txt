@@ -1555,6 +1555,7 @@ list(APPEND BOGGART_LUA_SUITES spawn_placers)
 list(APPEND BOGGART_LUA_SUITES spawn_deadline)
 list(APPEND BOGGART_LUA_SUITES spawn_budget_usd)
 list(APPEND BOGGART_LUA_SUITES mcp)
+list(APPEND BOGGART_LUA_SUITES effect_idempotency)
 # BPROJ-13: a dead MCP server reconnects (backoff 1/5/30 s), tools/list_changed
 # re-lists; BSWARM-75: server instructions in the prompt; BSWARM-79: legacy SSE
 list(APPEND BOGGART_LUA_SUITES mcp_reconnect)
