@@ -452,6 +452,7 @@ static void print_core_help(void) {
         "  boggart --headless         read the prompt from stdin\n"
         "  boggart swarm \"<task>\"     swarm mode (coordinator; --tui adds a dashboard)\n"
         "  boggart serve              run as a service: control plane + webhooks\n"
+        "                             (boggart serve --help)\n"
         "  boggart thread <command>   threads on their own worktrees: list, new,\n"
         "                             prompt, diff, approve, commit, push, ...\n"
         "                             (boggart thread --help)\n"
@@ -460,6 +461,7 @@ static void print_core_help(void) {
         "  boggart connect <url|sock> <verb>  drive a running serve: health, sessions,\n"
         "                             transcript, prompt, model, events, hook\n"
         "  boggart bmux --socket PATH  attach the Bmux terminal workspace\n"
+        "                             (boggart bmux --help)\n"
         "  boggart ctl [args]         native BMUX shell control (`ctl --help`)\n"
         "  boggart models [cmd]       the model catalog: list, import, export, refresh\n"
         "  boggart sessions [cmd]     stored sessions: list, export [id] [--format md|json] [--out f]\n"
@@ -548,6 +550,71 @@ static int l_core_help(lua_State *L) {
   return 0;
 }
 
+/* `boggart serve --help` and `boggart bmux --help` (BMUX-176): each mode's own
+ * options, not the whole manual. Static text for the same reason as the core
+ * help: it must answer on a machine whose data directory is missing or
+ * unwritable, which is when someone is reading it. */
+static void print_serve_help(void) {
+  printf(
+    "usage: boggart serve [--port N] [--host ADDR] [--token SECRET] [--socket PATH]\n"
+    "                     [--bmux-session NAME]\n"
+    "       boggart serve pair | tokens [list | rm ID]\n\n"
+    "Run as a service: the HTTP control plane, webhooks, threads and the Bmux\n"
+    "workspace host, until stopped. GET /routes lists every route the listener\n"
+    "answers (docs/control-surfaces.md, docs/serve-threads-api.md).\n\n"
+    "options:\n"
+    "  --port <n>             TCP port (default 0: pick a free one and print it)\n"
+    "  --host <addr>          bind address (default 127.0.0.1)\n"
+    "  --token <secret>       require this bearer token; without one a TCP\n"
+    "                         listener generates its own\n"
+    "  --socket <path>        listen on a private Unix-domain socket instead of\n"
+    "                         TCP; no token is generated (the file mode guards it)\n"
+    "  --bmux-session <name>  the saved Bmux session to restore and journal\n"
+    "                         (default: the socket path)\n\n"
+    "token file:\n"
+    "  A generated token is printed and written to $BOGGART_HOME/serve/<port>.token\n"
+    "  (0600, deleted on stop) so a local `boggart connect` can find it. A token\n"
+    "  given by --token or BOGGART_SERVE_TOKEN is never written to disk.\n\n"
+    "subcommands:\n"
+    "  pair                   print a one-time pairing link for a new client\n"
+    "  tokens [list | rm ID]  scoped, revocable tokens\n\n"
+    "environment:\n"
+    "  BOGGART_SERVE_PORT, BOGGART_SERVE_HOST, BOGGART_SERVE_TOKEN   as the flags\n"
+    "  BOGGART_SERVE_TOKEN_FILE   read the token from this file (16+ characters)\n"
+    "  BOGGART_SERVE_TRACE_ROUTES 1: log each request's route\n"
+    "  BOGGART_HEADLESS_POLICY    gated tools with nobody to ask: allow | queue | inbox\n");
+  fflush(stdout);
+}
+
+static void print_bmux_help(void) {
+  printf(
+    "usage: boggart bmux --socket PATH [--token SECRET]\n"
+    "       boggart bmux ls | rename OLD NEW | kill NAME\n\n"
+    "Attach the Bmux terminal workspace to a running `boggart serve`.\n\n"
+    "options:\n"
+    "  --socket <path>        the serve's Unix-domain socket (boggart serve --socket)\n"
+    "  --token <secret>       bearer token, when the serve requires one\n"
+    "                         (default: BOGGART_SERVE_TOKEN)\n\n"
+    "saved sessions (no server needed):\n"
+    "  ls                     every saved session: name, live or saved, size\n"
+    "  rename OLD NEW         rename a saved session no live server owns\n"
+    "  kill NAME              delete a saved session no live server owns\n");
+  fflush(stdout);
+}
+
+/* The mode whose own help answers this argv, or NULL. `serve pair` and `serve
+ * tokens` are commands of their own and keep the general help. */
+typedef void (*help_fn)(void);
+static help_fn mode_help(int argc, char **argv) {
+  if (argc < 2) return NULL;
+  if (strcmp(argv[1], "bmux") == 0) return print_bmux_help;
+  if (strcmp(argv[1], "serve") == 0) {
+    if (argc > 2 && (strcmp(argv[2], "pair") == 0 || strcmp(argv[2], "tokens") == 0)) return NULL;
+    return print_serve_help;
+  }
+  return NULL;
+}
+
 /* 0: run normally. 1: answered here, exit 0. 2: help was asked for and the
  * Lua help pass runs next (lua/modes.lua): it adds the commands extensions
  * register, and answers `boggart <extension-mode> --help`. The core text is
@@ -559,6 +626,8 @@ static int early_exit_flags(int argc, char **argv) {
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--") == 0) break;
     if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+      help_fn own = mode_help(argc, argv);
+      if (own) { own(); return 1; }
       int maybe_ext = argc > 1 && argv[1][0] != '-' && !is_builtin_subcommand(argv[1]);
       if (!maybe_ext) print_core_help();
       const char *off = getenv("BOGGART_NO_EXTENSIONS");
