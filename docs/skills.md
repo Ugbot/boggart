@@ -168,4 +168,6 @@ together `tools.LIMITS.total_bytes` (8 MiB). Over a cap the call is not made,
 or its result is withheld, and the program gets a `Tool error:
 [resource_limit]` or `[result_too_large]` to act on. The budget belongs to the
 run, so nested coroutines share it and retrying does not reset it; a generated
-tool called from another gets its own.
+tool called from another gets its own. `tests/sandbox_escape.lua` is the
+escape suite both surfaces are held to (bytecode, loaders, metatables, `debug`,
+coroutine hooks, allocator exhaustion); a newly found hole is added there.
