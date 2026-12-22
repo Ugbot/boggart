@@ -1632,8 +1632,12 @@ list(APPEND BOGGART_LUA_SUITES spawn_skill_unit)
 list(APPEND BOGGART_LUA_SUITES spawn_budget_usd)
 list(APPEND BOGGART_LUA_SUITES mcp)
 list(APPEND BOGGART_LUA_SUITES effect_idempotency)
-# BBONE-113: OpenAPI import as tools, provider generations, recipe catalog
+# BBONE-113: OpenAPI import as tools, provider generations, recipe catalog;
+# YAML, basic/query/OAuth auth, multipart, MCP recipes, tools across a reload
 list(APPEND BOGGART_LUA_SUITES api_import)
+# BBONE-113: basic and query credentials and multipart bodies on the wire,
+# against tests/fixtures/http/echo_server.py
+list(APPEND BOGGART_LUA_SUITES api_import_http)
 # BPROJ-13: a dead MCP server reconnects (backoff 1/5/30 s), tools/list_changed
 # re-lists; BSWARM-75: server instructions in the prompt; BSWARM-79: legacy SSE
 list(APPEND BOGGART_LUA_SUITES mcp_reconnect)

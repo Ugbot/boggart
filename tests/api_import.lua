@@ -9,7 +9,13 @@
 --   4. generations: a re-import of the same document writes nothing, a changed
 --      one writes gen 2 and leaves gen 1 byte for byte, UPDATE is refused by
 --      the store, `use` rolls the tools back;
---   5. the recipes validate; an MCP recipe yields a server entry; /api works.
+--   5. the recipes validate; an MCP recipe yields a server entry; /api works;
+--   6. YAML documents import like JSON ones (lua/yaml.lua);
+--   7. basic, query and OAuth-discovery credentials are named for C / sealed;
+--   8. multipart bodies, OpenAPI 3 and Swagger 2 formData with a file;
+--   9. an MCP recipe is added as a configured MCP server, not printed;
+--  10. imported tools come back after bog.reload().
+-- (tests/api_import_http.lua sends basic, query and multipart over a socket.)
 local json = require("json")
 bog.userdir = os.tmpname() .. "_boggart_api"
 sys.mkdir_p(bog.userdir)
@@ -227,13 +233,32 @@ ck(not recipes.validate({ name = "x", title = "x", source = { kind = "openapi", 
 local spec = recipes.mcp_spec(recipes.get("linear"))
 ck(spec.url == "https://mcp.linear.app/mcp" and spec.headers[1] == "Authorization: Bearer ${LINEAR_API_KEY}",
   "an MCP recipe yields a server entry with the secret as a reference")
+ck(recipes.mcp_spec(recipes.get("linear"), { type = "oauth_discovery" }).headers == nil,
+  "an OAuth MCP entry carries no header: the host signs in on the 401")
+ck(recipes.mcp_spec(recipes.get("linear"), { type = "bearer", env = "X" }) == nil,
+  "an MCP credential must be a sealed secret, never an env value written into the entry")
+for _, r0 in ipairs(recipes.list) do ck(type(r0.icon) == "string" and r0.icon:match("^https://"), r0.name .. " has an icon") end
+ck(not recipes.validate({ name = "x", title = "x", icon = "javascript:alert(1)", source = { kind = "openapi", url = "https://a" } }),
+  "an icon that is not an https URL is refused")
+ck(not recipes.validate({ name = "x", title = "x", source = { kind = "openapi", url = "https://a" },
+  auth = { methods = { "query" }, default = { type = "query", secret = "S" } } }),
+  "query auth must name its parameter")
+ck(recipes.validate({ name = "x", title = "x", source = { kind = "openapi", url = "https://a" },
+  auth = { methods = { "oauth_discovery" }, default = { type = "oauth_discovery" } } }),
+  "an oauth_discovery default needs no secret")
 local out = prov.cli("recipes")
 ck(out:find("github", 1, true) and out:find("cloudflare", 1, true), "/api recipes lists the catalog")
-out = prov.cli("import linear")
-ck(out:find("mcp_servers.lua", 1, true) and out:find("LINEAR_API_KEY", 1, true), "/api import linear prints the server entry")
 eq(prov.parse_auth("header:X-Key:env:K").env, "K", "--auth header:NAME:env:VAR")
 eq(prov.parse_auth("bearer:slot:github").slot, "github", "--auth bearer:slot:SLOT")
-ck(prov.parse_auth("basic:S") == nil, "--auth basic is refused until it can be attached in C")
+local pa = prov.parse_auth("basic:S")
+ck(pa and pa.type == "basic" and pa.secret == "S", "--auth basic:SECRET")
+pa = prov.parse_auth("query:api_key:env:K")
+ck(pa and pa.type == "query" and pa.name == "api_key" and pa.env == "K", "--auth query:NAME:env:VAR")
+pa = prov.parse_auth("oauth")
+ck(pa and pa.type == "oauth_discovery" and pa.url == nil, "--auth oauth")
+pa = prov.parse_auth("oauth:https://auth.example/api")
+ck(pa and pa.url == "https://auth.example/api", "--auth oauth:URL names the resource")
+ck(prov.parse_auth("digest:S") == nil, "an unknown auth type is refused")
 -- a recipe imported from a file stands in for the network: the include list is the recipe's
 local path = bog.userdir .. "/slack.json"
 local f = assert(io.open(path, "w"))
@@ -248,9 +273,176 @@ out = prov.cli("list")
 ck(out:find("slack2", 1, true) and out:find("gen 1 of 1", 1, true), "/api list: " .. out)
 out = prov.cli("generations slack2")
 ck(out:find("*1", 1, true), "/api generations marks the current one: " .. out)
-local yaml = bog.userdir .. "/x.yaml"
-f = assert(io.open(yaml, "w")); f:write("openapi: 3.0.0\n"); f:close()
-ck(prov.cli("import y " .. yaml):find("YAML", 1, true), "a YAML document is refused with a reason")
+
+-- ---- 6. YAML ----------------------------------------------------------------------------
+local Y = require("yaml")
+local yaml_doc = [[
+# a petstore, as most API descriptions are published
+openapi: 3.1
+info:
+  title: Pets (YAML)
+  description: |
+    Pets.
+    Two lines.
+servers:
+  - url: https://{region}.pets.example/v1
+    variables:
+      region: {default: eu}
+components:
+  parameters:
+    Limit: &limit
+      name: limit
+      in: query
+      schema: {type: integer, maximum: 100}
+paths:
+  /pets:
+    get:
+      operationId: listPets
+      summary: >-
+        List the
+        pets
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - name: tag
+          in: query
+          schema:
+            type: array
+            items: {type: string}
+      responses:
+        200:
+          description: ok
+  "/pets/{petId}":
+    delete:
+      operationId: deletePet
+      parameters: [{name: petId, in: path, required: true, schema: {type: string}}]
+      responses:
+        '204': {description: gone}
+]]
+local yd = assert(Y.decode(yaml_doc))
+eq(yd.paths["/pets"].get.responses["200"].description, "ok", "a numeric YAML key reads as the string JSON would have")
+eq(yd.paths["/pets"].get.summary, "List the pets", "a folded scalar folds")
+eq(yd.info.description, "Pets.\nTwo lines.\n", "a literal scalar keeps its lines")
+local yn = assert(imp.normalize(yd, { prefix = "api__ypets__" }))
+eq(yn.base_url, "https://eu.pets.example/v1", "YAML: server variables from a flow mapping")
+eq(#yn.ops, 2, "YAML: an unquoted 'openapi: 3.1' (a number) is still OpenAPI 3")
+local ylist = find(yn.ops, "api__ypets__listPets")
+ck(ylist and ylist.input_schema.properties.limit.maximum == 100, "YAML: a $ref in a quoted scalar resolves")
+eq(find(yn.ops, "api__ypets__deletePet").effect, "destructive", "YAML: the effect is still the method's")
+ck(select(2, Y.decode("a: 1\n  b: 2\n")):find("line 2", 1, true), "bad YAML names its line")
+ck(select(2, Y.decode("a: [1, 2\n")) ~= nil, "an unterminated flow is an error")
+eq(Y.decode("a: &x {k: 1}\nb:\n  <<: *x\n  j: 2\n").b.k, 1, "anchors, aliases and merge keys")
+eq(Y.decode("on: yes\n").on, "yes", "yes/no stay strings (YAML 1.2 core)")
+eq(Y.decode('s: "a\\u00e9\\tb"\n').s, "a\u{e9}\tb", "double-quoted escapes")
+eq(Y.decode("s: 'it''s'\n").s, "it's", "single-quoted '' is a quote")
+local yaml = bog.userdir .. "/pets.yaml"
+f = assert(io.open(yaml, "w")); f:write(yaml_doc); f:close()
+out = prov.cli("import ypets " .. yaml)
+ck(out:find("generation 1 (new), 2 tools", 1, true), "/api import of a YAML file: " .. out)
+f = assert(io.open(bog.userdir .. "/bad.yaml", "w")); f:write("<html>\n  <body>nope</body>\n</html>\n"); f:close()
+out = prov.cli("import bad " .. bog.userdir .. "/bad.yaml")
+ck(out:find("import failed", 1, true), "a page that is neither JSON nor an API mapping is refused: " .. out)
+
+-- ---- 7. basic, query and OAuth credentials ---------------------------------------------
+answer(200, "[]")
+r = imp.call(ylist, { base_url = "https://h.example", auth = { type = "basic", secret = "PETS" } }, {})
+ck(sent.auth_style == "basic" and sent.auth_secret == "PETS", "basic auth names its secret for C: " .. r)
+local qop = assert(imp.normalize({ openapi = "3.0.0", paths = { ["/q"] = { get = { operationId = "q",
+  parameters = { { name = "api_key", ["in"] = "query", schema = { type = "string" } },
+    { name = "n", ["in"] = "query", schema = { type = "integer" } } },
+  responses = { ["200"] = { description = "ok" } } } } } })).ops[1]
+r = imp.call(qop, { base_url = "https://h.example", auth = { type = "query", name = "api_key", secret = "PETS" } },
+  { api_key = "chosen-by-the-model", n = 2 })
+eq(sent.auth_query, "api_key", "query auth names the parameter C fills")
+eq(sent.auth_secret, "PETS", "and the secret, not its value")
+eq(sent.url, "https://h.example/q?n=2", "an argument cannot set the credential's own query parameter")
+ck(sent.auth_style == nil, "query auth adds no header")
+r = imp.call(qop, { base_url = "https://h.example", auth = { type = "query", secret = "PETS" } }, {})
+ck(r:find("[auth]", 1, true), "query auth without a parameter name is refused: " .. r)
+-- OAuth discovery: the token mcpoauth keeps, by name, refreshed before use
+local real_oauth = package.loaded.mcpoauth
+local fresh_for
+package.loaded.mcpoauth = {
+  secret_names = function(u) return { at = "MCPOAUTH_T_AT", rt = "MCPOAUTH_T_RT" } end,
+  has_token = function(u) return u == "https://h.example" end,
+  ensure_fresh = function(u) fresh_for = u; return true end,
+  login = function(name, u, o) return { name = name, url = u } end,
+}
+r = imp.call(ylist, { base_url = "https://h.example", auth = { type = "oauth_discovery" } }, {})
+ck(sent.auth_secret == "MCPOAUTH_T_AT" and sent.auth_style == "bearer", "an OAuth token is attached by its sealed name")
+eq(fresh_for, "https://h.example", "and refreshed for the provider's base URL first")
+r = imp.call(ylist, { base_url = "https://other.example", auth = { type = "oauth_discovery" } }, {})
+ck(r:find("/api login", 1, true), "not signed in says how to sign in: " .. r)
+assert(prov.import("opets", { doc = yd, base_url = "https://h.example", auth = { type = "oauth_discovery" } }))
+local lg = prov.login("opets", {})
+ck(lg and lg.url == "https://h.example", "/api login signs in to the provider's base URL")
+ck(select(2, prov.login("ypets")):find("does not use OAuth", 1, true), "login on a non-OAuth provider says so")
+package.loaded.mcpoauth = real_oauth
+
+-- ---- 8. multipart ------------------------------------------------------------------------
+imp.boundary = function() return "BOUNDARY" end
+local mp = assert(imp.normalize({ openapi = "3.0.0", paths = { ["/upload"] = { post = { operationId = "upload",
+  requestBody = { content = { ["multipart/form-data"] = { schema = { type = "object", properties = {
+    note = { type = "string" }, file = { type = "string", format = "binary" } } } } } },
+  responses = { ["200"] = { description = "ok" } } } } } })).ops[1]
+local fprop = mp.input_schema.properties.body.properties.file
+ck(fprop.anyOf and fprop.description:find("content_base64", 1, true), "a binary property is offered as a file part")
+answer(200, "{}")
+imp.call(mp, { base_url = "https://h.example" }, { body = { note = "hi", file = { filename = "a.txt",
+  content_type = "text/plain", content = "hello\n" } } })
+local mct = table.concat(sent.headers, "|")
+ck(mct:find("Content-Type: multipart/form-data; boundary=BOUNDARY", 1, true), "the multipart content type carries the boundary")
+eq(sent.body, '--BOUNDARY\r\nContent-Disposition: form-data; name="file"; filename="a.txt"\r\nContent-Type: text/plain\r\n\r\n'
+  .. 'hello\n\r\n--BOUNDARY\r\nContent-Disposition: form-data; name="note"\r\n\r\nhi\r\n--BOUNDARY--\r\n',
+  "a multipart body: a file part and a text part")
+imp.call(mp, { base_url = "https://h.example" }, { body = { file = { filename = "b.bin", content_base64 = "AAEC/w==" } } })
+ck(sent.body:find("\0\1\2\255", 1, true) and sent.body:find("application/octet-stream", 1, true),
+  "content_base64 sends the bytes")
+local r8 = imp.call(mp, { base_url = "https://h.example" }, { body = { file = { filename = 'x"\r\ny', content = "z" } } })
+ck(not sent.body:find('x"\r\n', 1, true), "a file name cannot break out of its header: " .. r8)
+local nb = 0
+imp.boundary = function() nb = nb + 1; return nb == 1 and "CLASH" or "OTHER" end
+imp.call(mp, { base_url = "https://h.example" }, { body = { note = "contains CLASH" } })
+ck(sent.body:find("--OTHER--", 1, true), "a boundary that occurs in the content is drawn again")
+imp.boundary = function() return "BOUNDARY" end
+local s2f = assert(imp.normalize({ swagger = "2.0", host = "h.example", paths = { ["/files"] = { post = {
+  operationId = "files_upload", parameters = { { name = "file", ["in"] = "formData", type = "file" },
+    { name = "channels", ["in"] = "formData", type = "string" } },
+  responses = { ["200"] = { description = "ok" } } } } } })).ops[1]
+eq(s2f.form, "multipart", "a Swagger 2 file parameter makes the form multipart")
+imp.call(s2f, { base_url = "https://h.example" }, { file = "text body", channels = "C1" })
+ck(sent.body:find('name="file"\r\n\r\ntext body', 1, true) and sent.body:find('name="channels"', 1, true),
+  "Swagger 2 multipart formData: " .. tostring(sent.body))
+
+-- ---- 9. an MCP recipe becomes a configured MCP server ---------------------------------------
+local real_host = bog.mcphost
+local reconnected, dropped
+bog.mcphost = { reconnect = function(name) reconnected = name; return { "mcp__linear__a", "mcp__linear__b" } end,
+  drop = function(name) dropped = name end }
+out = prov.cli("import linear")
+ck(out:find("added as an MCP server", 1, true) and out:find("connected, 2 tools", 1, true), "/api import linear adds it: " .. out)
+ck(out:find("boggart mcp secret set LINEAR_API_KEY", 1, true), "and says which secret it needs: " .. out)
+eq(reconnected, "linear", "and connects it now")
+local entries, by_name = require("mcpconfig").collect({ overlay = {}, settings = { import = false, exclude = {} } })
+ck(by_name.linear and by_name.linear.source == "api" and by_name.linear.spec.url == "https://mcp.linear.app/mcp",
+  "the server is in the MCP configuration (source api), for later processes too")
+local shadow = select(2, require("mcpconfig").collect({ overlay = { { name = "linear", transport = "http",
+  url = "https://mine.example/mcp" } }, settings = { import = false, exclude = {} } }))
+eq(shadow.linear.source, "overlay", "the user's own mcp_servers.lua entry of the same name wins")
+out = prov.cli("import linear --auth oauth")
+ck(out:find("boggart mcp auth linear", 1, true), "an OAuth MCP recipe points at the sign-in: " .. out)
+ck(prov.mcp_spec("linear").headers == nil, "and stores no header")
+ck(prov.cli("list"):find("linear", 1, true), "/api list shows the MCP provider")
+ck(select(2, prov.import("linear", { doc = petstore() })):find("MCP provider", 1, true),
+  "an OpenAPI import cannot take an MCP provider's name")
+ck(prov.forget("linear") and prov.mcp_spec("linear") == nil and dropped == "linear", "forget removes and disconnects it")
+bog.mcphost = real_host
+
+-- ---- 10. bog.reload() keeps imported tools ----------------------------------------------------
+ck(bog.tools.registry["api__slack2__chat_postMessage"] ~= nil, "before the reload: registered")
+local okr, rerr = bog.reload()
+ck(okr, "bog.reload: " .. tostring(rerr))
+ck(bog.tools.registry["api__slack2__chat_postMessage"] ~= nil, "after bog.reload() the imported API's tools are registered again")
+ck(bog.tools.registry["api__ypets__deletePet"] ~= nil, "every provider's")
 
 io.write(string.format("api_import: %d checks, %d failed\n", count, fails))
 os.exit(fails == 0 and 0 or 1)

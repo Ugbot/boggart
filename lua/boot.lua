@@ -411,6 +411,12 @@ function bog.reload()
     if event_state and snap_events then restore(event_state, snap_events) end
     return false, err
   end
+  -- The new tools module starts with an empty registry, so imported APIs'
+  -- tools (lua/apiproviders.lua) are registered into it again, from the same
+  -- stored generations. Only when this process had them: a mode that never
+  -- registered them at boot does not gain them by reloading.
+  local apis = package.loaded.apiproviders
+  if apis then bog.try(apis.register_all) end
   return true
 end
 

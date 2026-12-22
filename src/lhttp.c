@@ -63,6 +63,8 @@ const char *boggart_auth_header_with(const char *key, const char *secret,
 #include "cJSON.h"
 
 int boggart_auth_secret(const char *name, char *out, size_t n);
+int boggart_auth_value(const char *key, const char *secret, const char *url,
+                       const char *slot, char *out, size_t n);
 int boggart_auth_put_secret(const char *name, const char *v, size_t vlen,
                             char *err, size_t errn);
 
@@ -213,6 +215,12 @@ static int read_seal(lua_State *L, char field[][SEAL_NAME], char name[][SEAL_NAM
 static const char *request_auth_header(lua_State *L) {
   const char *ah = NULL;
   int top = lua_gettop(L);
+  /* auth_query puts the credential in the URL instead (url_with_query_auth);
+   * sending it as a header as well would hand it to the server twice. */
+  lua_getfield(L, 1, "auth_query");
+  int in_query = !lua_isnil(L, -1);
+  lua_pop(L, 1);
+  if (in_query) return NULL;
   lua_getfield(L, 1, "auth_key");
   const char *akey = lua_tostring(L, -1);
   lua_getfield(L, 1, "auth_secret");
@@ -237,6 +245,68 @@ static const char *request_auth_header(lua_State *L) {
    * popping the fields does not invalidate it. */
   lua_settop(L, top);
   return ah;
+}
+
+/* auth_query = "NAME": the request's credential (auth_key, auth_secret, or
+ * auth + key_slot, chosen as for a header) appended to the URL as
+ * NAME=<percent-encoded value>, for the APIs that take a key only in the
+ * query string. Built here so the value never enters the Lua state; the
+ * returned malloc'd URL holds it and is wiped by the caller (*outlen is its
+ * size). -> NULL with err filled when the name is not a plain query token or
+ * there is no usable credential: sending the request without one would only
+ * earn a 401 that says less than this. */
+static char *url_with_query_auth(lua_State *L, const char *url, const char *name,
+                                 size_t *outlen, char *err, size_t errn) {
+  size_t nl = strlen(name);
+  if (nl == 0 || nl > 64) { snprintf(err, errn, "auth_query: a bad parameter name"); return NULL; }
+  for (size_t i = 0; i < nl; i++) {
+    char c = name[i];
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+          || c == '-' || c == '_' || c == '.')) {
+      snprintf(err, errn, "auth_query: a bad parameter name");
+      return NULL;
+    }
+  }
+  int top = lua_gettop(L);
+  lua_getfield(L, 1, "auth_key");
+  const char *akey = lua_tostring(L, -1);
+  lua_getfield(L, 1, "auth_secret");
+  const char *asecret = lua_tostring(L, -1);
+  lua_getfield(L, 1, "auth");
+  int use_slot = lua_toboolean(L, -1);
+  lua_getfield(L, 1, "key_slot");
+  const char *aslot = use_slot ? lua_tostring(L, -1) : NULL;
+  char val[4096];
+  int ok = boggart_auth_value(akey, asecret, url, aslot, val, sizeof(val));
+  lua_settop(L, top);
+  if (!ok) {
+    snprintf(err, errn, "auth_query: no credential is available for this request");
+    return NULL;
+  }
+  static const char hex[] = "0123456789ABCDEF";
+  size_t ul = strlen(url), vl = strlen(val);
+  size_t cap = ul + 1 + nl + 1 + vl * 3 + 1;
+  char *out = malloc(cap);
+  if (!out) { memset(val, 0, sizeof(val)); snprintf(err, errn, "out of memory"); return NULL; }
+  size_t o = 0;
+  memcpy(out, url, ul); o = ul;
+  /* before any #fragment is not a case worth handling: request URLs have none */
+  out[o++] = strchr(url, '?') ? '&' : '?';
+  memcpy(out + o, name, nl); o += nl;
+  out[o++] = '=';
+  for (size_t k = 0; k < vl; k++) {
+    unsigned char c = (unsigned char)val[k];
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+        || c == '-' || c == '.' || c == '_' || c == '~') {
+      out[o++] = (char)c;
+    } else {
+      out[o++] = '%'; out[o++] = hex[c >> 4]; out[o++] = hex[c & 15];
+    }
+  }
+  out[o] = 0;
+  memset(val, 0, sizeof(val));
+  *outlen = cap;
+  return out;
 }
 
 /* luv gives each interpreter state its own uv loop; async HTTP lives on it. */
@@ -346,6 +416,23 @@ static int l_http_request(lua_State *L) {
     if (!xbody) { lua_pushnil(L); lua_pushstring(L, xerr); return 2; }
   }
 
+  /* auth_query: the URL curl is given is an owned copy carrying the
+   * credential; the Lua url string stays pinned and unused. */
+  char *qurl = NULL;
+  size_t qurl_len = 0;
+  lua_getfield(L, 1, "auth_query");
+  if (lua_isstring(L, -1)) {
+    char qerr[128];
+    qurl = url_with_query_auth(L, url, lua_tostring(L, -1), &qurl_len, qerr, sizeof(qerr));
+    if (!qurl) {
+      lua_pop(L, 1);
+      wipe_free(xbody, xbody_len);
+      lua_pushnil(L); lua_pushstring(L, qerr); return 2;
+    }
+    url = qurl;
+  }
+  lua_pop(L, 1);
+
   struct curl_slist *hdrs = NULL;
   lua_getfield(L, 1, "headers");
   if (lua_istable(L, -1)) {
@@ -383,6 +470,7 @@ static int l_http_request(lua_State *L) {
   CURL *curl = curl_easy_init();
   if (!curl) {
     wipe_free(xbody, xbody_len);
+    wipe_free(qurl, qurl_len);
     if (hdrs) curl_slist_free_all(hdrs);
     if (ctx.on_chunk_ref != LUA_NOREF)
       luaL_unref(L, LUA_REGISTRYINDEX, ctx.on_chunk_ref);
@@ -427,6 +515,7 @@ static int l_http_request(lua_State *L) {
     luaL_unref(L, LUA_REGISTRYINDEX, ctx.on_chunk_ref);
   curl_easy_cleanup(curl);
   wipe_free(xbody, xbody_len);
+  wipe_free(qurl, qurl_len);
 
   if (ctx.cb_error) {
     /* the callback raised; surface it as a normal Lua error */
@@ -840,6 +929,11 @@ static int l_http_begin(lua_State *L) {
 
   lua_getfield(L, 1, "url");
   curl_easy_setopt(r->easy, CURLOPT_URL, luaL_checkstring(L, -1)); /* curl copies */
+  lua_pop(L, 1);
+  /* The streaming path has no use for a query-string credential, and quietly
+   * sending the request without one would look like the server's fault. */
+  lua_getfield(L, 1, "auth_query");
+  if (!lua_isnil(L, -1)) return luaL_error(L, "http.begin: auth_query is supported by http.request only");
   lua_pop(L, 1);
 
   lua_getfield(L, 1, "method");

@@ -4,23 +4,26 @@
 -- down once: where its machine-readable description lives, how it is reached,
 -- how it authenticates, and which operations are worth offering by default.
 -- `/api import <recipe>` turns one into a provider generation
--- (lua/apiproviders.lua); an MCP-sourced recipe instead prints the server
--- entry to add, since its tools come from the server itself (lua/mcphost.lua).
+-- (lua/apiproviders.lua); an MCP-sourced recipe is instead added as an MCP
+-- server, since its tools come from the server itself (lua/mcphost.lua).
 --
 -- Format (every field but name, title and source is optional):
 --   name      [a-z0-9_-]+; the provider name and the tool prefix api__<name>__
 --   title     one line for /api recipes
 --   docs      a human page about the API
---   source    { kind = "openapi", url = <JSON OpenAPI 3 / Swagger 2 document> }
+--   icon      an https URL of the service's icon, for a front end's catalog
+--   source    { kind = "openapi", url = <OpenAPI 3 / Swagger 2 document, JSON or YAML> }
 --             { kind = "mcp", url = <streamable-HTTP MCP endpoint> }
 --   base_url  where operations are sent; overrides the document's servers
---   auth      { methods = { ... }, default = { type, secret | env | slot, name } }
+--   auth      { methods = { ... }, default = { type, secret | env | slot, name, url } }
 --             methods are what the service accepts: none | bearer | basic |
 --             header | query | oauth_discovery. default is what an import uses
---             unless --auth says otherwise; only none, bearer and header (by
---             secret, env or a host-bound key slot) can be attached today --
---             basic and query would need the value in Lua, and OAuth discovery
---             is the MCP OAuth work (BBONE-112).
+--             unless --auth says otherwise. bearer, basic, header and query
+--             take a secret, env or host-bound key slot, attached in C (basic's
+--             secret holds user:password; header and query name their
+--             parameter); oauth_discovery signs in through the service's
+--             authorization server (lua/mcpoauth.lua) with `/api login`, or
+--             `boggart mcp auth` for an MCP recipe.
 --   defaults  { include = { "METHOD /path" | operationId, ... },
 --               headers = { Name = value }, drop_params = { name, ... } }
 --             include keeps a starter set small: GitHub's document has ~1000
@@ -32,13 +35,14 @@
 local M = {}
 
 M.AUTH_METHODS = { none = true, bearer = true, basic = true, header = true, query = true, oauth_discovery = true }
-M.ATTACHABLE = { none = true, bearer = true, header = true }
+M.ATTACHABLE = M.AUTH_METHODS
 M.SOURCE_KINDS = { openapi = true, mcp = true }
 
 M.list = {
   {
     name = "github", title = "GitHub REST API (repositories, issues, pull requests, search)",
     docs = "https://docs.github.com/rest",
+    icon = "https://github.githubassets.com/favicons/favicon.svg",
     source = { kind = "openapi",
       url = "https://raw.githubusercontent.com/github/rest-api-description/main/descriptions/api.github.com/api.github.com.json" },
     base_url = "https://api.github.com",
@@ -63,6 +67,7 @@ M.list = {
   {
     name = "linear", title = "Linear (issues, projects, cycles) through its hosted MCP server",
     docs = "https://linear.app/docs/mcp",
+    icon = "https://linear.app/static/apple-touch-icon.png",
     -- Linear's public API is GraphQL; its own MCP server is the tool surface.
     source = { kind = "mcp", url = "https://mcp.linear.app/mcp" },
     auth = { methods = { "oauth_discovery", "bearer" }, default = { type = "bearer", secret = "LINEAR_API_KEY" } },
@@ -70,6 +75,7 @@ M.list = {
   {
     name = "slack", title = "Slack Web API (post messages, read channels and users)",
     docs = "https://api.slack.com/web",
+    icon = "https://a.slack-edge.com/80588/marketing/img/meta/favicon-32.png",
     source = { kind = "openapi",
       url = "https://raw.githubusercontent.com/slackapi/slack-api-specs/master/web-api/slack_web_openapi_v2.json" },
     base_url = "https://slack.com/api",
@@ -89,6 +95,7 @@ M.list = {
   {
     name = "cloudflare", title = "Cloudflare API (zones, DNS records, Workers scripts)",
     docs = "https://developers.cloudflare.com/api/",
+    icon = "https://developers.cloudflare.com/favicon.png",
     source = { kind = "openapi", url = "https://raw.githubusercontent.com/cloudflare/api-schemas/main/openapi.json" },
     base_url = "https://api.cloudflare.com/client/v4",
     auth = { methods = { "bearer", "header" }, default = { type = "bearer", secret = "CLOUDFLARE_API_TOKEN" } },
@@ -121,6 +128,9 @@ function M.validate(r)
   if r.base_url ~= nil and (type(r.base_url) ~= "string" or not r.base_url:match("^https://")) then
     return nil, r.name .. ": base_url must be https"
   end
+  if r.icon ~= nil and (type(r.icon) ~= "string" or not r.icon:match("^https://[^%s]+$")) then
+    return nil, r.name .. ": icon must be an https URL"
+  end
   local a = r.auth
   if a ~= nil then
     if type(a) ~= "table" or type(a.methods) ~= "table" or #a.methods == 0 then
@@ -136,8 +146,11 @@ function M.validate(r)
       if type(d) ~= "table" or not listed[d.type] then
         return nil, r.name .. ": auth.default.type must be one of auth.methods"
       end
-      if d.type ~= "none" and not (d.secret or d.env or d.slot) then
+      if d.type ~= "none" and d.type ~= "oauth_discovery" and not (d.secret or d.env or d.slot) then
         return nil, r.name .. ": auth.default needs a secret, env or slot name"
+      end
+      if (d.type == "header" or d.type == "query") and type(d.name) ~= "string" then
+        return nil, r.name .. ": " .. d.type .. " auth names its parameter (auth.default.name)"
       end
     end
   end
@@ -149,13 +162,26 @@ function M.validate(r)
   return true
 end
 
--- The overlay entry (~/.boggart/lua/mcp_servers.lua) that connects an
--- MCP-sourced recipe; a ${NAME} secret in a header is substituted in C.
-function M.mcp_spec(r)
+-- The MCP server entry that connects an MCP-sourced recipe, with auth a (the
+-- recipe's default when nil). A credential is a ${NAME} reference to a
+-- sealed secret, substituted in C (src/lmcp.c), so only a secret will do
+-- here: an env value or a key slot would have to be written into the entry.
+-- oauth_discovery needs no header: the host signs in on the server's 401
+-- (`boggart mcp auth NAME`). -> spec | nil, err
+function M.mcp_spec(r, a)
   local spec = { name = r.name, transport = "http", url = r.source.url }
-  local d = r.auth and r.auth.default
-  if d and d.type == "bearer" and d.secret then
+  local d = a
+  if d == nil then d = r.auth and r.auth.default end
+  if d == nil or d.type == "none" or d.type == "oauth_discovery" then return spec end
+  if not d.secret then
+    return nil, r.name .. ": an MCP server's credential must be a stored secret (bearer:NAME), not env or slot"
+  end
+  if d.type == "bearer" then
     spec.headers = { "Authorization: Bearer ${" .. d.secret .. "}" }
+  elseif d.type == "header" and type(d.name) == "string" and d.name:match("^[%w_-]+$") then
+    spec.headers = { d.name .. ": ${" .. d.secret .. "}" }
+  else
+    return nil, r.name .. ": an MCP server takes bearer, header or oauth auth (not " .. tostring(d.type) .. ")"
   end
   return spec
 end

@@ -1105,7 +1105,8 @@ static const char *format_header(const char *key, const char *wire,
   /* A key with CR/LF in it would end the header line and start another:
    * refuse it rather than let a provider smuggle a header in. */
   if (strpbrk(key, "\r\n") || strlen(key) > AUTH_MAX) return NULL;
-  static BOG_TLS char hdr[AUTH_MAX + 96];
+  /* Room for "authorization: Basic " and the base64 of a key with ':' added. */
+  static BOG_TLS char hdr[(AUTH_MAX + 2) / 3 * 4 + 96];
   /* OpenAI-shaped wires (chat-completions and the Responses API) authenticate
    * with a Bearer token; Anthropic uses x-api-key. A wire named by the request
    * wins; otherwise the env override, then the stored value -- matching
@@ -1116,6 +1117,27 @@ static const char *format_header(const char *key, const char *wire,
   if (style && *style) {
     if (strcmp(style, "bearer") == 0) {
       snprintf(hdr, sizeof(hdr), "authorization: Bearer %s", key);
+    } else if (strcmp(style, "basic") == 0) {
+      /* HTTP Basic (RFC 7617): the stored value is "user:password". A value
+       * without a ':' is a bare API key used as the user name with an empty
+       * password, the way several payment and email APIs take theirs. */
+      static const char b64[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+      size_t kl = strlen(key);
+      int colon = strchr(key, ':') != NULL;
+      size_t n = kl + (colon ? 0 : 1);
+      size_t o = (size_t)snprintf(hdr, sizeof(hdr), "authorization: Basic ");
+      for (size_t i = 0; i < n; i += 3) {
+        unsigned char c[3];
+        for (size_t k = 0; k < 3; k++)
+          c[k] = (i + k < kl) ? (unsigned char)key[i + k] : (i + k == kl && !colon) ? ':' : 0;
+        size_t have = n - i < 3 ? n - i : 3;
+        hdr[o++] = b64[c[0] >> 2];
+        hdr[o++] = b64[((c[0] & 3) << 4) | (c[1] >> 4)];
+        hdr[o++] = have > 1 ? b64[((c[1] & 15) << 2) | (c[2] >> 6)] : '=';
+        hdr[o++] = have > 2 ? b64[c[2] & 63] : '=';
+      }
+      hdr[o] = 0;
     } else if (strcmp(style, "xi-api-key") == 0) {
       /* ElevenLabs (lua/speak.lua) names its key header after itself. */
       snprintf(hdr, sizeof(hdr), "xi-api-key: %s", key);
@@ -1218,6 +1240,38 @@ const char *boggart_auth_header_with(const char *key, const char *secret,
   }
   AUTH_UNLOCK();
   return h;
+}
+
+/* The credential VALUE for one request, for a service that takes it in the
+ * query string rather than a header (src/lhttp.c `auth_query`). Chosen the
+ * way a header would be: the key the caller supplied, a sealed secret by
+ * name, or a key slot -- the slot only when the registry binds it to the
+ * request's host. Copied into out (the caller wipes it); -> 1, or 0 when
+ * there is no usable credential. Lua never receives the value. */
+int boggart_auth_value(const char *key, const char *secret, const char *url,
+                       const char *slot, char *out, size_t n) {
+  if (!out || n == 0) return 0;
+  out[0] = '\0';
+  const char *v = NULL;
+  AUTH_LOCK();
+  if (secret && *secret) {
+    if (secret_name_ok(secret)) { auth_load(); v = secret_slot(secret, 0); }
+  } else if (key && *key) {
+    v = key;
+  } else if (slot && *slot) {
+    char host[256];
+    host_of(url, host, sizeof(host));
+    auth_load();
+    if (slot_registered_for_host(slot, host)) {
+      const char *env = env_key_for(slot);
+      const char *stored = key_slot(slot, 0);
+      v = env ? env : ((stored && stored[0]) ? stored : NULL);
+    }
+  }
+  int ok = v && v[0] && strlen(v) < n && !strpbrk(v, "\r\n");
+  if (ok) snprintf(out, n, "%s", v);
+  AUTH_UNLOCK();
+  return ok;
 }
 
 /* The configured endpoint's credential -- the old behaviour, unchanged, for

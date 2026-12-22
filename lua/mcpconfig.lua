@@ -7,6 +7,8 @@
 --
 --   overlay   ~/.boggart/lua/mcp_servers.lua (a Lua array of specs): the
 --             user's own, used as written
+--   api       servers added by `/api import <mcp recipe>` (lua/apiproviders.lua,
+--             the store's api_mcp table), used as written
 --   project   <root>/.mcp.json, the repository's: a file in a clone naming a
 --             command is code execution, so each server needs a one-time
 --             approval per (root, name, sha256 of its spec); a changed spec
@@ -516,6 +518,18 @@ function M.collect(opts)
       add({ source = "overlay", state = "skipped", reason = "malformed entry (no name)" })
     else
       add({ name = spec.name, raw_name = spec.name, source = "overlay", spec = spec, state = "ready" })
+    end
+  end
+  -- servers /api import added for an MCP-sourced recipe (lua/apiproviders.lua):
+  -- boggart's own configuration, like the overlay, so read with import off
+  local api_specs = opts.api_mcp
+  if api_specs == nil then
+    local ok, specs = pcall(function() return require("apiproviders").mcp_specs() end)
+    api_specs = ok and type(specs) == "table" and specs or {}
+  end
+  for _, spec in ipairs(api_specs) do
+    if type(spec) == "table" and type(spec.name) == "string" then
+      add({ name = spec.name, raw_name = spec.name, source = "api", spec = spec, state = "ready" })
     end
   end
   if not cfg.import then
