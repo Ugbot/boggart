@@ -1372,6 +1372,21 @@ local function handle_command(line)
   elseif cmd == "ledger" then
     -- model calls per task shape and the shapes ready to compile (BCALL-3)
     local CL = require("costledger")
+    local target = rest:match("^compile%s+(%S+)")
+    if target then
+      -- draft code for one ready shape now, with the built-in model drafter
+      -- unless an extension set its own, and check it before it answers
+      local okd, c, why = pcall(drive, function() return CL.draft(target) end)
+      if not okd then io.write("ledger compile: ", tostring(c), "\n")
+      elseif not c then io.write("ledger compile: ", tostring(why), "\n")
+      elseif c.promoted then
+        io.write(string.format("compiled %s: matches the model on %d recorded inputs; code answers it from now on\n",
+          target, c.report.total))
+      else
+        io.write("compiled ", target, ": not promoted: ", tostring(c.report and c.report.reason), "\n")
+      end
+      return
+    end
     local l, why = CL.ledger({ range = rest:match("^(%S+)") })
     if not l then io.write("ledger: ", tostring(why), "\n")
     else io.write(CL.render(l, CL.candidates({ ledger = l })), "\n") end

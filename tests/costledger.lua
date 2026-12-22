@@ -11,6 +11,12 @@
 --   4. end to end through the real spawn tool: a unit child's model calls are
 --      tagged with its shape, its answers become samples, the shape qualifies,
 --      a drafter compiles it, and the next run makes no model call at all
+--   5. code promoted from source outlives its process: a new ledger over the
+--      same store reloads it, re-checks it first, and drops it when the
+--      model's recorded answers have moved on; a bare function does not persist
+--   6. the built-in drafter: one real api.run_on turn with no tools, the
+--      ```lua block of the reply compiled and promoted; /ledger compile's
+--      draft() runs it on demand; auto-drafting is off unless asked for
 -- Run: boggart --eval tests/costledger.lua
 local json = require("json")
 
@@ -276,6 +282,92 @@ do
   eq(s.last_run_calls, 1, "the declined run cost one call")
   eq(s.prev_run_calls, 0, "the compiled run cost none")
   CL.drafter = nil
+end
+
+-- ===== 5. promotion persists with its source ===============================
+do
+  -- eq:word was promoted from source in section 3, into `store`
+  local led2 = equivalence.new({ store = store })
+  local code = led2:promoted_code("eq:word")
+  ok(code ~= nil, "a new ledger over the same store reloads the promoted source")
+  eq(code and code({ word = "hippo" }), "long", "and the reloaded code answers")
+  ok(led2:stats("eq:word").promoted, "stats call the shape promoted")
+  local calls_before = model_calls
+  eq(led2:step("eq:word", function() model_calls = model_calls + 1; return "?" end)({ word = "zebra" }), "long",
+     "a step on the new ledger is answered by the reloaded code")
+  eq(model_calls, calls_before, "without a model call")
+
+  -- the model's answers move on: the persisted code no longer matches
+  led2:record("eq:word", { word = "cat" }, "tiny")
+  local led3 = equivalence.new({ store = store })
+  eq(led3:promoted_code("eq:word"), nil, "persisted code that no longer matches is not trusted")
+  local st = led3:stats("eq:word")
+  ok(not st.promoted and not st.promoted_before, "and the promotion is dropped from the store")
+  ok(#led3:failures("eq:word") > 0, "with the input it got wrong kept for the next draft")
+
+  -- a bare function promotion lives only in its process
+  local kv2 = {}
+  local st2 = { get = function(k) return kv2[k] end, set = function(k, v) kv2[k] = v end }
+  local a = equivalence.new({ store = st2 })
+  for _, w in ipairs({ "a", "bb", "ccc" }) do a:record("eq:len", { w = w }, #w) end
+  ok(a:promote("eq:len", function(x) return #x.w end), "a function is promoted")
+  eq(equivalence.new({ store = st2 }):promoted_code("eq:len"), nil, "but has no source to persist")
+  -- demote is persistent too
+  a = equivalence.new({ store = st2 })
+  ok(a:promote("eq:len", function(x) return #x.w end, { source = "return function(x) return #x.w end" }),
+     "promoted with its source")
+  ok(equivalence.new({ store = st2 }):promoted_code("eq:len") ~= nil, "which persists")
+  a:demote("eq:len")
+  eq(equivalence.new({ store = st2 }):promoted_code("eq:len"), nil, "until it is demoted")
+end
+
+-- ===== 6. the built-in drafter =============================================
+do
+  eq(CL.extract_source("Here:\n```lua\nreturn function(a) return 1 end\n```\n"),
+     "return function(a) return 1 end\n", "the lua block is the source")
+  eq(CL.extract_source("```lua\nreturn 1\n```\nfixed:\n```lua\nreturn 2\n```"), "return 2\n",
+     "the last block wins")
+  eq((CL.extract_source("I cannot do that")), nil, "no block, no source")
+
+  require("uv").os_setenv("BOGGART_COMPILE_DRAFT", "")
+  eq(CL.auto_draft(), false, "auto-drafting is off by default")
+  require("uv").os_setenv("BOGGART_COMPILE_DRAFT", "1")
+  eq(CL.auto_draft(), true, "BOGGART_COMPILE_DRAFT=1 turns it on")
+  require("uv").os_setenv("BOGGART_COMPILE_DRAFT", "")
+
+  local kv3 = {}
+  local led4 = equivalence.new({ store = { get = function(k) return kv3[k] end, set = function(k, v) kv3[k] = v end } })
+  local up = led4:step("eq:upper", function(a) return a.s:upper() end)
+  for _, w in ipairs({ "ab", "cd", "ef" }) do up({ s = w }) end
+
+  local seen = {}
+  local function stream(body, sink)
+    seen.n = (seen.n or 0) + 1
+    seen.tools = body.tools
+    seen.system = body.system
+    seen.prompt = text_of(body.messages[#body.messages] or {})
+    local reply = "```lua\nreturn function(a) if type(a.s) ~= 'string' then return nil end return a.s:upper() end\n```"
+    if sink then sink(reply) end
+    return { role = "assistant", content = { { type = "text", text = reply } },
+             usage = { input_tokens = 20, output_tokens = 10 } }, "end_turn"
+  end
+  local c, why
+  require("sched").drive(function()
+    c, why = CL.draft("eq:upper", { equivalence = led4, min_runs = 3, model_opts = { stream = stream } })
+  end)
+  ok(c ~= nil, "draft ran: " .. tostring(why))
+  eq(seen.n, 1, "the built-in drafter made one model call")
+  ok(seen.tools == nil or #seen.tools == 0, "with no tools offered")
+  ok(tostring(type(seen.system) == "table" and json.encode(seen.system) or seen.system):find("pure Lua", 1, true),
+     "under the drafting system prompt")
+  ok(tostring(seen.prompt):find("Compile task shape eq:upper", 1, true), "and the proposal as its task")
+  ok(c and c.promoted, "the drafted source was promoted: " .. tostring(c and c.report and c.report.reason))
+  ok(c and c.report.persisted, "and persisted with its source")
+  eq(led4:step("eq:upper", function() return "MODEL" end)({ s = "xy" }), "XY", "the drafted code answers")
+  local s = shape_of(assert(CL.ledger({ range = "24h" })), "eq:upper")
+  eq(s and s.draft_calls, 1, "the ledger counts what drafting cost")
+  local none, why2 = CL.draft("eq:nothing", { equivalence = led4 })
+  ok(none == nil and tostring(why2):find("not a compile candidate", 1, true), "an unknown shape is refused")
 end
 
 io.write(string.format("costledger: %d passed, %d failed\n", passed, failed))

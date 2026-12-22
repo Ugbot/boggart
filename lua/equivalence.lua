@@ -18,8 +18,12 @@
 -- model, which records it as one more sample.
 --
 -- Samples are JSON values: an input that cannot be stored cannot be replayed,
--- so it is not recorded. Promotion lives in this process (code is a function);
--- the samples and the failures persist when a store is given.
+-- so it is not recorded. The samples and the failures persist when a store is
+-- given. A promotion persists too when the code came as Lua source
+-- (promote(shape, fn, { source })): a later process reloads the source and
+-- replays the recorded inputs again before it trusts it, so code that no
+-- longer matches what the model answers is dropped, not run. A promotion of
+-- a bare function lives only in the process that made it.
 local json = require("json")
 
 local M = {}
@@ -61,7 +65,11 @@ function M.new(opts)
     min_samples = opts.min_samples or M.MIN_SAMPLES,
     max_samples = opts.max_samples or M.MAX_SAMPLES,
     compare = opts.compare,
+    -- loader(source, shape) -> function | nil, why: how persisted source
+    -- becomes code again (costledger.load_code: sandboxed and bounded)
+    loader = opts.loader or function(src, shape) return require("costledger").load_code(src, shape) end,
     promoted = {},
+    reloaded = {},  -- shape -> true once this process tried the persisted source
   }, Ledger)
 end
 
@@ -113,13 +121,15 @@ end
 
 -- stats(shape) -> { samples, repeats, conflicts, failures, promoted }:
 -- how much evidence the shape has and whether it looks deterministic.
--- promoted is this process's (code is a function); promoted_before says a
--- candidate passed once, in this or an earlier process.
+-- promoted: code answers for the shape now (promoted here, or persisted
+-- source reloaded and re-checked); promoted_before: a promotion is on record.
 function Ledger:stats(shape)
+  -- first: reloading persisted code may demote it, which rewrites the record
+  local promoted = shape_ok(shape) and self:promoted_code(shape) ~= nil or false
   local rec = shape_ok(shape) and self:load(shape) or { samples = {}, failures = {} }
   return { samples = #rec.samples, repeats = tonumber(rec.repeats) or 0,
            conflicts = tonumber(rec.conflicts) or 0, failures = #rec.failures,
-           promoted = self.promoted[shape] ~= nil,
+           promoted = promoted,
            promoted_before = type(rec.promoted) == "table" }
 end
 
@@ -169,13 +179,15 @@ end
 -- promote(shape, code) -> true, report | false, report. Only a candidate that
 -- matches the model on every recorded input replaces it; otherwise the model
 -- step stays and the failing inputs are kept for the next attempt.
-function Ledger:promote(shape, code)
+function Ledger:promote(shape, code, opts)
   local report = self:check(shape, code)
   local rec = self:load(shape)
   if report.ok then
     self.promoted[shape] = code
+    self.reloaded[shape] = true
     rec.failures = {}
-    rec.promoted = { samples = report.total }
+    local src = opts and opts.source
+    rec.promoted = { samples = report.total, source = type(src) == "string" and src or nil }
   else
     rec.failures = {}
     for i = 1, math.min(#report.failures, M.MAX_FAILURES) do
@@ -188,8 +200,46 @@ function Ledger:promote(shape, code)
   return report.ok, report
 end
 
-function Ledger:demote(shape) self.promoted[shape] = nil end
-function Ledger:promoted_code(shape) return self.promoted[shape] end
+-- demote(shape): the code stops answering, here and in later processes.
+function Ledger:demote(shape)
+  self.promoted[shape] = nil
+  self.reloaded[shape] = true
+  if not shape_ok(shape) then return end
+  local rec = self:load(shape)
+  if rec.promoted then rec.promoted = nil; self:save(shape, rec) end
+end
+
+-- promoted_code(shape) -> the code answering for the shape, or nil. The first
+-- ask in a process reloads source an earlier process promoted, and replays
+-- the recorded inputs through it: the samples may have moved on since (newer
+-- answers replace older ones), and code that no longer matches is demoted
+-- with the inputs it got wrong kept, as a rejected draft's are.
+function Ledger:promoted_code(shape)
+  local code = self.promoted[shape]
+  if code or self.reloaded[shape] or not shape_ok(shape) then return code end
+  self.reloaded[shape] = true
+  local rec = self:load(shape)
+  local src = type(rec.promoted) == "table" and rec.promoted.source
+  if type(src) ~= "string" then return nil end
+  local fn, why = self.loader(src, shape)
+  local report
+  if fn then report = self:check(shape, fn)
+  else report = { ok = false, failures = {}, reason = "persisted code does not load: " .. tostring(why) } end
+  if report.ok then
+    self.promoted[shape] = fn
+    return fn
+  end
+  rec.promoted = nil
+  rec.failures = {}
+  for i = 1, math.min(#report.failures, M.MAX_FAILURES) do
+    local f = report.failures[i]
+    rec.failures[i] = { input = f.input, expected = f.expected,
+                        got = encode(f.got) and f.got or nil, error = f.error }
+  end
+  rec.stale = report.reason
+  self:save(shape, rec)
+  return nil
+end
 
 -- step(shape, model) -> a Callable for the step. Until a candidate is
 -- promoted it is the model, recording each answer as a sample; once promoted
@@ -205,7 +255,7 @@ function Ledger:step(shape, model)
     name = shape,
     prefer = true,
     before = function(ctx)
-      local code = ledger.promoted[shape]
+      local code = ledger:promoted_code(shape)
       if not code then return nil end
       local v = code(ctx.args)
       if v ~= nil then ctx.__eq_via = "code"; return { done = v } end

@@ -22,8 +22,12 @@
 -- inputs (equivalence promote) and only then lets it answer ahead of the
 -- model, as first(code, model): code that declines or fails a skill's verify
 -- still reaches the model. notice() runs after each unit run, so a shape is
--- proposed the moment it qualifies, and compiled at once if a drafter is set
--- (M.drafter, a function(candidate) -> function | Lua source).
+-- proposed the moment it qualifies, and compiled at once if a drafter is set:
+-- M.drafter (an extension's function(candidate, proposal) -> function | Lua
+-- source), or the built-in model drafter when BOGGART_COMPILE_DRAFT=1. The
+-- built-in one asks the model once, with no tools, for the source; /ledger
+-- compile <shape> runs it on demand. Code promoted from source is kept with
+-- the shape's samples, so a later process reloads it (re-checked first).
 local json = require("json")
 
 local M = {}
@@ -95,7 +99,7 @@ end
 -- { shapes = { {shape, runs, code_runs, model_runs, failed_runs,
 --   model_calls, in_tokens, out_tokens, cache_read, cache_write,
 --   calls_per_run, last_run_calls, prev_run_calls, trend, early_cpr,
---   late_cpr, unclosed_calls, compiles, promoted} ... },
+--   late_cpr, unclosed_calls, compiles, draft_calls, promoted} ... },
 --   curve = { {start, runs, model_calls, shapes, calls_per_run} ... },
 --   flywheel = { shapes_down, shapes_up, reach_first, reach_last, turning },
 --   totals = { shapes, runs, model_calls, calls_per_run } } | nil, why
@@ -121,7 +125,7 @@ function M.ledger(opts)
     if not s then
       s = { shape = name, runs = 0, code_runs = 0, model_runs = 0, failed_runs = 0,
             model_calls = 0, in_tokens = 0, out_tokens = 0, cache_read = 0, cache_write = 0,
-            unclosed_calls = 0, compiles = 0, promoted = false, _runs = {} }
+            unclosed_calls = 0, compiles = 0, draft_calls = 0, promoted = false, _runs = {} }
       by[name] = s
     end
     return s
@@ -151,6 +155,8 @@ function M.ledger(opts)
     elseif r.kind == "shape:compile" and type(p.shape) == "string" then
       local s = shape(p.shape)
       s.compiles = s.compiles + 1
+      -- what drafting the code cost: spent on the shape, though not in a run
+      s.draft_calls = s.draft_calls + num(p.draft_calls)
       if p.ok then s.promoted = true end
     end
   end
@@ -331,7 +337,9 @@ end
 function M.compile(shape, code, opts)
   opts = opts or {}
   local eq = opts.equivalence or require("equivalence").shared()
+  local source
   if type(code) == "string" then
+    source = code
     local fn, why = M.load_code(code, shape)
     if not fn then
       local report = { ok = false, total = 0, matched = 0, failures = {}, reason = "draft does not load: " .. tostring(why) }
@@ -343,7 +351,9 @@ function M.compile(shape, code, opts)
   if type(code) ~= "function" and not (type(code) == "table" and getmetatable(code)) then
     return false, { ok = false, total = 0, matched = 0, failures = {}, reason = "code must be a function or Lua source" }
   end
-  local ok, report = eq:promote(shape, code)
+  local ok, report = eq:promote(shape, code, { source = source })
+  report.persisted = ok and source ~= nil
+  report.draft_calls = opts.draft_calls
   M.compiled(shape, report)
   return ok, report
 end
@@ -352,14 +362,90 @@ function M.compiled(shape, report)
   local tel = rawget(_G, "bog") and bog.telemetry
   if tel and tel.shape_compile then
     tel.shape_compile({}, { shape = shape, ok = report.ok, total = report.total,
-      matched = report.matched, reason = report.reason })
+      matched = report.matched, reason = report.reason, draft_calls = report.draft_calls })
   end
 end
 
 -- M.drafter: function(candidate, proposal_text) -> function | Lua source |
--- nil. Unset by default: drafting with a model is an extension's choice.
+-- nil. An extension's own drafter wins over the built-in one.
 M.drafter = nil
 local announced = {}
+
+-- ---- the built-in drafter ---------------------------------------------------
+
+M.DRAFT_SYSTEM = "You write small, pure Lua 5.4 functions that reproduce recorded "
+  .. "answers exactly. Reply with one ```lua fenced block and nothing else. The "
+  .. "block is a chunk that returns the function: `return function(args) ... end`. "
+  .. "Only string, table, math and utf8 are available; no io, os, require or pcall."
+
+-- extract_source(reply) -> the Lua chunk in a model's reply, or nil, why.
+-- The last ```lua block wins (a model that corrects itself writes the fixed
+-- one last); a reply that is bare code starting with `return` is taken whole.
+function M.extract_source(reply)
+  if type(reply) ~= "string" then return nil, "no reply" end
+  local last
+  for body in reply:gmatch("```[Ll]ua[ \t]*\r?\n(.-)```") do last = body end
+  if not last then
+    for body in reply:gmatch("```[ \t]*\r?\n(.-)```") do last = body end
+  end
+  if not last and reply:match("^%s*return%s") then last = reply end
+  if not last then return nil, "the reply has no ```lua block" end
+  return last
+end
+
+-- auto_draft() -> true when the built-in drafter runs on its own as shapes
+-- qualify. Off by default: it spends model calls nobody asked for.
+function M.auto_draft()
+  local v = os.getenv("BOGGART_COMPILE_DRAFT")
+  return v ~= nil and v ~= "" and v ~= "0" and v ~= "off" and v ~= "false"
+end
+
+-- model_drafter{ model?, stream?, api? } -> function(candidate, proposal) ->
+-- Lua source | nil, why. One model turn, no tools, the proposal as the task;
+-- what it costs is recorded on the shape's compile record (draft_calls).
+function M.model_drafter(opts)
+  opts = opts or {}
+  return function(c, text)
+    local api = opts.api or (rawget(_G, "bog") and bog.api)
+    if not (api and api.run_on) then return nil, "no model API" end
+    local sess = { messages = {}, title = "compile " .. tostring(c.shape) }
+    local out = {}
+    api.run_on(sess, text, function(t) if t then out[#out + 1] = t end end, {
+      system = function() return M.DRAFT_SYSTEM end,
+      tools = function() return {} end,
+      run_tool = function() return "Tool error: [permission_error] no tools while drafting" end,
+      max_rounds = 1, model = opts.model, stream = opts.stream,
+    })
+    c.draft_calls = (c.draft_calls or 0) + 1
+    return M.extract_source(table.concat(out))
+  end
+end
+
+-- drafter_for(opts) -> the drafter notice() and draft() use, or nil
+local function drafter_for(opts)
+  if opts and opts.drafter then return opts.drafter end
+  if M.drafter then return M.drafter end
+  if opts and opts.auto == false then return nil end
+  if (opts and opts.auto) or M.auto_draft() then return M.model_drafter(opts and opts.model_opts) end
+end
+
+-- draft(shape, { drafter?, equivalence?, min_runs? }) -> candidate | nil, why:
+-- draft and compile one shape now, whatever the auto setting (/ledger compile).
+function M.draft(shape, opts)
+  opts = opts or {}
+  local list, why = M.candidates({ equivalence = opts.equivalence, min_runs = opts.min_runs })
+  if not list then return nil, why end
+  local c
+  for _, x in ipairs(list) do if x.shape == shape then c = x end end
+  if not c then return nil, "'" .. tostring(shape) .. "' is not a compile candidate (see /ledger)" end
+  if c.status ~= "ready" then return nil, c.status .. ": " .. c.reason end
+  local draft = drafter_for({ drafter = opts.drafter, auto = true, model_opts = opts.model_opts })
+  local okd, code, derr = pcall(draft, c, M.proposal(c, opts.equivalence))
+  if not okd then return nil, "drafting failed: " .. tostring(code) end
+  if code == nil then return nil, "no draft: " .. tostring(derr) end
+  c.promoted, c.report = M.compile(shape, code, { equivalence = opts.equivalence, draft_calls = c.draft_calls })
+  return c
+end
 
 -- notice(shape) -> candidate | nil: after a run of `shape`, check whether it
 -- has just qualified; if so, announce it once (event compile:candidate) and,
@@ -372,14 +458,14 @@ function M.notice(shape, opts)
   local eq = opts.equivalence or require("equivalence").shared()
   local st = eq:stats(shape)
   if st.promoted or st.conflicts > 0 or st.samples < eq.min_samples then return nil end
-  if announced[shape] and not (opts.drafter or M.drafter) then return nil end
+  local draft = drafter_for(opts)
+  if announced[shape] and not draft then return nil end
   local l = M.ledger({ range = "30d" })
   if not l then return nil end
   local list = M.candidates({ ledger = l, equivalence = opts.equivalence, min_runs = opts.min_runs })
   local c
   for _, x in ipairs(list or {}) do if x.shape == shape then c = x end end
   if not (c and c.status == "ready") then return nil end
-  local draft = opts.drafter or M.drafter
   if not announced[shape] then
     announced[shape] = true
     local ok, ev = pcall(require, "events")
@@ -389,7 +475,8 @@ function M.notice(shape, opts)
   if draft then
     local okd, code = pcall(draft, c, M.proposal(c, opts.equivalence))
     if okd and code ~= nil then
-      c.promoted, c.report = M.compile(shape, code, { equivalence = opts.equivalence })
+      c.promoted, c.report = M.compile(shape, code, { equivalence = opts.equivalence,
+        draft_calls = c.draft_calls })
     elseif not okd then
       c.draft_error = tostring(code)
     end

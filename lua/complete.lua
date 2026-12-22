@@ -178,7 +178,7 @@ M.commands = {
   { name = "cost",     help = "show estimated token spend for this conversation" },
   { name = "usage",    help = "tokens and estimated cost by provider, model and thread: /usage [24h|7d|30d]",
                        args = { "24h", "7d", "30d" } },
-  { name = "ledger",   help = "model calls per task shape, their trend, and shapes ready to compile: /ledger [24h|7d|30d|all]",
+  { name = "ledger",   help = "model calls per task shape, their trend, and shapes ready to compile: /ledger [24h|7d|30d|all], /ledger compile <shape>",
                        args = { "24h", "7d", "30d", "all" } },
   { name = "copy",     help = "copy the last assistant reply" },
   { name = "imagine",  help = "generate a picture into ~/ConceptArt: /imagine <prompt> | provider openai|comfyui | status",

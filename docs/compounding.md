@@ -176,7 +176,15 @@ self-driving flywheel:
   for code (a function, or Lua source run with no host access and a bounded
   instruction count) and promotes it through the equivalence check. The
   promoted code then answers the next unit run ahead of the model. A model
-  drafter is not built in: writing the code is an extension's choice.
+  drafter is built in (`costledger.model_drafter`): one model turn with no
+  tools, the proposal as the task, the last ```` ```lua ```` block of the reply
+  as the source. It runs on its own as shapes qualify only when
+  `BOGGART_COMPILE_DRAFT=1`, since it spends model calls nobody asked for;
+  `/ledger compile <shape>` runs it on demand. What drafting cost is kept on
+  the shape's `shape:compile` record (`draft_calls` in the ledger). Code
+  promoted from source is stored with the shape's samples, so a later process
+  reloads it; it replays the recorded inputs first and drops code that no
+  longer matches. Code promoted as a bare function lasts only for its process.
 - **The equivalence check.** Replacing a model step with code should be verified
   — run both on real inputs, confirm the code matches the model's behaviour,
   then trust the code. Built as `lua/equivalence.lua`: a ledger records each
