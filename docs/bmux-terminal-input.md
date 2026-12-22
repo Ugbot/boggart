@@ -3,7 +3,8 @@
 BMUX-74 adds semantic input for attached views. The server's native terminal
 encodes keys, paste, focus and mouse events using its current negotiated modes.
 The client does not need a second VT parser. Connecting Studio's SDL/IME
-controller and native renderer to attachments remains BMUX-34 work.
+controller and native renderer to attachments landed with BMUX-34
+([attached Studio terminals](bmux-studio-attachment.md)).
 
 The existing controlled `POST /terminals/:id/input` accepts **either** `text`
 (unchanged raw bytes) **or** `events`, plus generation, attachment/controller

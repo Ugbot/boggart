@@ -4,10 +4,9 @@ The native `bterm_resize` and Lua `t:resize(columns, rows)` APIs now prepare
 and commit both screens transactionally. The current fixture has 46 cases /
 215 snapshots, all passing after logical page spans replaced physical-chunk
 membership in the cached-grow head scan. The extended 11-case/79-snapshot
-gate has two grapheme-capacity growth failures. Live cell-backed style
-references fix the style-capacity case. The separate pinned SDK
-Unicode profile fixes the mixed-script feed mismatches.
-BMUX-20 acceptance remains open as described below.
+gate (`terminal_resize_large`) now matches all 79 snapshots with no
+mismatches, and BMUX-20 has closed. The dated checkpoints below record how it
+got there; their open items were true on their day and are not current.
 
 The [SDK page diagnostic](benchmarks/2026-10-13-sdk-page-topology.md) records
 actual page boundaries and managed-capacity growth. Its 59 frames agree with
@@ -203,8 +202,8 @@ right-edge prints record pending wrap even in nowrap mode, and screen switches
 copy cursor positions. Overwriting either half of a wrapped wide glyph now
 clears its previous-row padding head (including a head in history); appending
 a combining scalar with unchanged width keeps that head. Repeated alternate
-mode sets retain the existing Boggart no-op policy; complete terminal protocol
-conformance remains BMUX-16/23 work.
+mode sets retain the existing Boggart no-op policy; Ghostty differential
+conformance is the BMUX-23 gate.
 
 ## Cached-capacity checkpoint
 
@@ -305,7 +304,8 @@ allocation-free commit checks pass. Fault injection covers 340 allocations in
 private screen/page state and exact pool refs/values. Four new SDK vectors bring
 the complete comparison to 43 cases / 203 snapshots: 42 cases / 202 match.
 The existing page-grouping observation remains the only mismatch and still
-fails the registered `terminal_resize` gate. BMUX-20 remains open.
+fails the registered `terminal_resize` gate. (BMUX-20 was open at this
+checkpoint.)
 
 
 Height-transfer checkpoint verification: both products build; strict C99 and attribution checks pass;
@@ -330,7 +330,8 @@ tests and reproduce the same three `terminal_resize_large` capacity failures
 (4.30 s / 14.19 s). Small SDK parity remains 46 cases / 215 snapshots; the large
 gate remains 76/79 snapshots matching. Live page-local ownership and allocator
 accounting are still required before this calculation can drive page growth.
-BMUX-20 remains in progress; these checks make no performance improvement claim.
+BMUX-20 was in progress at this checkpoint; these checks make no performance
+improvement claim.
 
 ## Live cell-backed style checkpoint (2026-10-14)
 

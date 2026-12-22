@@ -333,6 +333,16 @@ truecolor (`COLORTERM=truecolor` or `24bit`) and as the nearest of termctl's
 256-color palette otherwise (`tc.truecolor(on)` overrides the detection).
 SDL shaping and color glyph rendering remain Studio features.
 
+What a cTUI pane cannot show: the terminal core keeps overline, blink, the
+underline styles (double, curly, dotted, dashed) and an underline colour, but
+termctl's cell has only bold, faint, underline, inverse, italic and strike
+(`src/termctl.h`). Overline and blink are dropped, every underline style is
+drawn as a plain underline, and the underline colour is ignored. Hidden text
+(SGR 8) is drawn as blanks. Inline images (kitty graphics, sixel, iTerm2) are
+not drawn in the cTUI: the canvas has no image path and the attachment
+protocol does not carry them. Only a local Studio terminal pane draws them
+([terminal-core.md](terminal-core.md#inline-images-bmux-330)).
+
 Agent references without a published terminal show an unavailable notice.
 [Server restart restore](bmux-journal.md) now reconstructs saved sessions with
 fresh native owners. Sessions supplies file import/export, inspection and

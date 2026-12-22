@@ -191,7 +191,7 @@ recorded 200 RGB-validated key/presentation samples after 20 warmups: p50
 2.844 ms, p95 19.167 ms, p99 23.127 ms. Subsequent validation readback was
 0.701 ms median / 11.719 ms p99. Its controlling viewport was 172x34; the resource
 scenario above intentionally retains read-only 80x24 fixtures. The earlier
-BMUX-101 capture remains in the ledger as historical data. Single-run tail
+BMUX-101 capture stays in the ledger as historical data. Single-run tail
 variation does not establish a causal regression or improvement.
 
 These measurements establish no cmux/Ghostty advantage. First-use startup and

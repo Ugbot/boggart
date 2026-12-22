@@ -3,9 +3,11 @@
 `boggart serve` now owns native PTY/grid objects independently of HTTP clients.
 Closing a client connection leaves its terminals running. A later client uses
 the same opaque terminal ID and runtime generation to read or control the same
-process. This is BMUX-30's server foundation; Studio's existing Bmux panes still
-own their local terminals. Thin Studio/cTUI attachment, live replay and layout
-recovery remain BMUX-32/34/35 and BMUX-31/33.
+process. This is BMUX-30's server foundation. Studio's local Bmux panes still
+own their local terminals; thin Studio/cTUI attachment, live replay and layout
+recovery are built on it (BMUX-32/34/35 and BMUX-31/33, landed): see
+[terminal attachments](bmux-terminal-attachments.md), [the cTUI](bmux-ctui.md)
+and [recovery](bmux-recovery.md).
 
 Start a dedicated host on an owned private directory's Unix socket:
 
@@ -87,9 +89,12 @@ PTYs; durable restore is separate from live client disconnect survival.
 
 The [product native attachment client](bmux-terminal-client.md) and snapshot/
 replay transport now exist, including the measured normal-build reconnect gate.
-Server-side Fleet/provider-hook attachment, native terminal CLI verbs and
-automatic Studio reconnect remain roadmap work. The existing Studio manual
-registrar remains separate. The Windows ConPTY transport exists but is not yet
+Server-owned agents and their Fleet ([bmux-server-agents.md](bmux-server-agents.md)),
+terminal CLI verbs such as `boggart ctl send-text` and `read-screen`
+([bmux-manual-agents.md](bmux-manual-agents.md)) and Studio's reconnect to the
+persistent session ([bmux-studio-layout.md](bmux-studio-layout.md)) are built on
+it. Server panes get the same pane context as Studio's manual registrar
+(BMUX-179). The Windows ConPTY transport exists but is not yet
 qualified on Windows (see [terminal-process](terminal-process.md)).
 
 See [the persistent-host design](tmux.md),

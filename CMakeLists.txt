@@ -1979,6 +1979,8 @@ list(APPEND BOGGART_LUA_SUITES context_hook)
 list(APPEND BOGGART_LUA_SUITES pack_share)
 # BBONE-76 / BTEAM-47: public docs match the code; removed plan docs stay removed
 list(APPEND BOGGART_LUA_SUITES docs_truth)
+# BMUX-114: bmux docs call no landed ticket remaining and state the real limits
+list(APPEND BOGGART_LUA_SUITES bmux_docs)
 # skillpack: skill packs exported from the skills table, signed per
 # principal, capability manifest held at activation (BTEAM-18)
 list(APPEND BOGGART_LUA_SUITES skillpack)

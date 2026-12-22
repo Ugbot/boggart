@@ -11,8 +11,9 @@ class. Split/close, tab movement, swaps, direction, resizing, dock bounds and
 zoom share that implementation. Studio retains rendering and leaf presentation.
 See [the current model contract](bmux-layout.md) and
 [Studio Join layout](bmux-studio-layout.md) for the server-owned hierarchy and
-actual Studio client. The cTUI consumer remains open BMUX-31/BMUX-35 work;
-persistence remains BMUX-33.
+actual Studio client. The native [cTUI](bmux-ctui.md) consumes the same tree
+(BMUX-31/BMUX-35) and layouts persist and restore (BMUX-33); all three have
+landed.
 
 ## Context
 
@@ -190,8 +191,8 @@ owned by Studio. **Attach** (also **Ctrl-Alt-A**) connects a thin pane to a
 server-owned terminal over a trusted private UDS, with read-only observation,
 explicit controller actions and same-process detach/reattach. See
 [attached Studio terminals](bmux-studio-attachment.md). Persistent restoration,
-the shared layout and the cTUI attached view remain BMUX-31/33/35 work. The
-remaining cmux roadmap still has separate tracker gates.
+the shared layout and the cTUI attached view have landed (BMUX-31/33/35). The
+rest of the cmux roadmap has its own tracker gates.
 
 ### Selection, search, links and zoom
 
@@ -330,7 +331,9 @@ v1 (a usable shell that runs `git`, `ls`, `make`, and the boggart CLI):
 - UTF-8 with wide-char cells; a fixed scrollback ring.
 - Keyboard input, block cursor, focus follows the pane.
 
-Deferred, called out so v1 is honest about what breaks:
+Deferred, called out so v1 is honest about what breaks (all of these have
+since landed in the native core; see "Current implementation" above and
+[terminal-core.md](terminal-core.md)):
 
 - Full 256-colour and truecolor (v1 approximates to the theme's 16).
 - Alternate-screen apps (vim, htop, tmux). v1 may render them wrong or refuse

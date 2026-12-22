@@ -40,8 +40,8 @@ does, for iTerm2 inline images) instead gets each byte past the buffer as
 terminator (0x18/0x1a when cancelled). This deliberately separates the mechanism from
 typed OSC handling (BMUX-17). The callback must not treat an OSC event as proof
 that a command is valid. Title, cwd, hyperlinks, notifications and shell marks
-need their own validation and dispatch. Grid semantics and Ghostty differential
-conformance remain BMUX-16/23 gates.
+need their own validation and dispatch. Grid semantics landed with BMUX-16;
+Ghostty differential conformance is the BMUX-23 gate.
 
 Verification:
 
@@ -69,14 +69,14 @@ row. Region scrolling moves only pointers within that region. History pointer
 capacity grows lazily to its configured limit. Clearing history releases cell
 styles/links and frees empty pages. `lpage_usage` reports owned capacity bytes, not
 process RSS or allocator overhead. Geometry is limited to 1–4096 rows/columns;
-resize/reflow belongs to BMUX-20.
+resize/reflow is [terminal-resize.md](terminal-resize.md) (BMUX-20).
 
 Cells preserve codepoint, style ID, hyperlink ID and width/flags. The page layer
 now owns wide pairs: putting a width-two glyph creates a width-zero tail;
 overwriting or erasing either half clears the pair, and insert/delete repairs
 glyphs crossing a cut or the right edge. Whole pairs move with their references.
 A WIDE_HEAD blank at a wrapped row's right edge records a wide glyph that starts
-on the next row. Native printing remains BMUX-19. Rows expose wrapped and
+on the next row. The native printer (BMUX-19) writes these pairs. Rows expose wrapped and
 damage state and a durable content revision. `lpage_ack_damage` acknowledges visible damage after a renderer
 consumes it; scrolling conservatively damages the whole visible screen.
 Borrowed rows/cells can move or recycle on any mutation, so renderers must not
@@ -116,10 +116,10 @@ region scrolling and damage. It compares 30,000 mixed operations against a
 simple shifting reference screen with exact cell, wrap, history and reference
 counts, including multiple page allocations, ring growth and history clearing.
 The test and library use the existing sanitizer build option.
-Lua/PTY consumers remain subsequent work; this storage API does not establish
-terminal compatibility by itself.
+The Lua terminal object and live PTYs sit above it; this storage API does not
+establish terminal compatibility by itself.
 
-## Headless dispatch (BMUX-16, application gate pending)
+## Headless dispatch (BMUX-16)
 
 `src/bterm.h` exposes a terminal with one owner thread, fixed geometry, a
 primary screen with history, a lazily allocated alternate screen without
@@ -139,9 +139,9 @@ Dispatch includes cursor movement/position, tab stops, erase, insert/delete
 cells and lines, scrolling, top/bottom margins, saved cursors, alternate
 screen modes 47/1047/1048/1049 and primary/secondary DA plus DSR/CPR replies.
 Origin, autowrap, cursor visibility, insert/newline, application cursor/keypad,
-focus, bracketed paste and reverse-video modes are represented. Focus/paste
-and keyboard encoding consumers follow in BMUX-18/21. Reply bytes reach the
-provided sink; writing them to an actual PTY is BMUX-21 work.
+focus, bracketed paste and reverse-video modes are represented. Their consumers
+are the key/mouse/paste encoders (BMUX-18) and the live PTY (BMUX-21). Reply
+bytes reach the provided sink, which a live terminal writes to its PTY.
 
 SGR preserves indexed colours and supports semicolon and colon RGB forms,
 optional colon colour-space fields, underline colour/styles, and standard
@@ -169,7 +169,7 @@ supports DECSET/DECRST and `CSI ? 2027 $ p` queries (1 = set, 2 = reset). RIS
 restores the default. Width effects can grow or shrink an existing cell. A wide
 glyph at the last column writes a spacer head before wrapping; a one-column
 terminal writes a blank. Disabled autowrap ignores a wide glyph that cannot fit.
-Resize/reflow remains BMUX-20.
+Resize and reflow are covered in [terminal-resize.md](terminal-resize.md) (BMUX-20).
 
 Mode 2026 (synchronized output) is tracked as `terminal.SYNC`; attachment
 readers, and so the cTUI and Studio, hold the last complete frame while it is
@@ -196,17 +196,18 @@ after SPA so do ED, EL and ECH until a DECSCA or reset. DCS answers DECRQSS
 (`m`, ` q`, `r`, and `s` with DECLRMM; anything else gets `ESC P 0 $ r`) and
 XTGETTCAP for `TN`, `Co`, `colors` and `RGB`; DCS `q` is sixel (below); other
 DCS strings, and APC strings other than kitty graphics, are consumed without a
-reply. DA1 answers `CSI ? 62 ; 4 ; 22 c`: the 4 announces sixel. Live PTY
-consumers are not yet implemented. The pinned Ghostty differential suite
-(BMUX-23) is described in [terminal-differential.md](terminal-differential.md).
-Keep BMUX-16 open until vim, htop, less and tmux rendering is verified
-through the integrated terminal; these C tests do not satisfy that app gate.
+reply. DA1 answers `CSI ? 62 ; 4 ; 22 c`: the 4 announces sixel. The pinned
+Ghostty differential suite (BMUX-23) is described in
+[terminal-differential.md](terminal-differential.md). These C tests cover
+dispatch; they are not by themselves evidence that a given application renders
+correctly.
 
 Native `terminal:width(text)` and `terminal:take(text, columns)` now expose the
 pinned profile and current mode for plain-text layout, with bounded cluster
 prefixes. They do not interpret VT cursor/escape behavior or change existing
-cell widths. See [native text measurement](terminal-text-layout.md). Rendering
-and general string-helper migration remain required before BMUX-19 closes.
+cell widths. See [native text measurement](terminal-text-layout.md). The general
+`sys.width`/`sys.wtake` helpers keep their Unicode 16 scalar policy
+([unicode.md](unicode.md)).
 
 ## Lua terminal object
 
@@ -235,8 +236,8 @@ text, remaps cursor/save positions, resets margins and width-dependent tabs,
 damages all rows, and invalidates mouse motion. Parser fragments, replies/events,
 input modes and host policies survive. Shared pools preserve held style/link IDs
 while unpublished geometry retains copied cells. See
-[terminal-resize.md](terminal-resize.md) for verified ownership, cached-capacity growth, and the remaining
-wide-head page-grouping mismatch; BMUX-20 acceptance is still pending.
+[terminal-resize.md](terminal-resize.md) for verified ownership, cached-capacity growth and the
+SDK comparison (BMUX-20).
 
 Rows and cursor/margin coordinates are one-based in Lua. Each copied cell has
 base `codepoint`, complete UTF-8 `text`, `width`, `flags`, `hyperlink` and a copied
@@ -256,8 +257,9 @@ a changed-terminal error. Copies stay independent after feeds, reset and close.
 Raw pending
 intermediate/OSC bytes use numeric arrays so snapshots remain JSON-compatible
 even during invalid UTF-8 or NUL-containing strings. Snapshot and damage queries
-do not acknowledge damage or drain replies. Full persisted session/attach state
-is subsequent server work.
+do not acknowledge damage or drain replies. Persisted sessions and attachment
+live in the server ([bmux-journal.md](bmux-journal.md),
+[bmux-terminal-attachments.md](bmux-terminal-attachments.md)).
 
 `replies()` returns and drains the bounded 64 KiB reply queue. Overflow raises
 a Lua error and leaves the core failed; `reset()` clears queued replies and
@@ -275,8 +277,9 @@ checkout and rejects a stale executable.
 `tests/terminal.lua` covers copies, coordinates, colour tags, pending UTF-8/OSC,
 damage, alt-screen isolation, reply draining/overflow/reset, invalid inputs,
 explicit/scope close and garbage collection. `tools/fingerprint.lua` verifies
-the same API, grid snapshot and reply bytes in CLI and studio. Live shells and
-removing the Lua parser from studio's data path remain BMUX-21.
+the same API, grid snapshot and reply bytes in CLI and studio. Live shells run on
+it and Studio no longer has a Lua byte parser (BMUX-21,
+[terminal-process.md](terminal-process.md)).
 
 
 ## Typed OSC events (BMUX-17 increment)
@@ -395,8 +398,8 @@ screen-local numeric `hyperlink` IDs; Lua rows/snapshots additionally copy
 `link = {id = explicit_id_or_empty_string, uri = uri}` for linked cells. These
 copies survive eviction and ID reuse. Consumers must not hold numeric IDs across
 mutations without owning a reference. C accessors `bterm_link` / `lpage_link`
-borrow the active screen's value; rendering follows BMUX-24/25, and opening a
-URI remains a separate host decision.
+borrow the active screen's value. Studio renders and opens links (BMUX-26,
+[studio-panels.md](studio-panels.md)); the core itself never opens a URI.
 
 `usage().links` counts live links in the active screen, including its cursor.
 `link_bytes` counts its pool metadata capacity and live string bytes, included
@@ -610,11 +613,9 @@ capacity failure, alternate screens, reset and 1–17-byte stream chunks. Lua te
 cover binary replacement, large pastes, strict validation and closed objects.
 CLI/studio parity fingerprints paste output and focus output/replies.
 
-Studio key/mouse/paste/focus routing remains BMUX-18 work. The studio still has
-its fixed key table and old parser; native resize/reflow and the libuv PTY path
-must replace that path before negotiated input can become authoritative without
-duplicating parsing or grid ownership. These native APIs do not claim live
-Studio input integration.
+Studio's terminal panes route keys, mouse, paste and focus through these
+encoders (BMUX-18) over the libuv PTY path (BMUX-21); see
+[process-backed terminals](terminal-process.md).
 
 ### Unicode printing and copied text (BMUX-19)
 

@@ -99,7 +99,7 @@ and `sys.wtake` continue to measure scalar units, matching the current Studio
 renderer. A ZWJ emoji still measures four cells there; the explicit grapheme API
 measures two. The renderer, native cells and consumers must migrate together.
 
-Initial Unicode integration verification: full serial CTest passed 116/116 (110.93 s); focused normal and ASan/UBSan tests passed 18/18; CLI/Studio parity passed with 31 identical fields, including width and prefix vectors. Generator reproducibility, malformed-input checks and pinned Ghostty attribution passed. BMUX-19 remains in progress for printer and renderer integration.
+Initial Unicode integration verification: full serial CTest passed 116/116 (110.93 s); focused normal and ASan/UBSan tests passed 18/18; CLI/Studio parity passed with 31 identical fields, including width and prefix vectors. Generator reproducibility, malformed-input checks and pinned Ghostty attribution passed. (BMUX-19 was then in progress for printer and renderer integration; it has since closed.)
 
 Page ownership integration verification: full serial CTest passed 118/118 (111.43 s), focused normal and ASan/UBSan checks passed 20/20, CLI/Studio parity passed with 31 identical fields, and pinned attribution passed for 40 modules / 26 ported files. Tests exercise copy-on-write, the 64-suffix cap, exact refs after 30,000 mutations and steady memory through history recycling. This checkpoint preceded native printing and copied cluster text.
 
@@ -111,7 +111,8 @@ Generator reproducibility and four validation tests passed; attribution passed
 for 40 modules / 26 ported files; strict C99 warning and diff checks passed.
 The original GC-close snapshot probe failed under ASan before the immutable
 image change and passed afterward. Compiled identity remains 29 files.
-BMUX-19 remains in progress for renderer/measurement agreement.
+BMUX-19 was then in progress for renderer/measurement agreement; it has since
+closed.
 
 ## Pinned terminal profile (BMUX-20, 2026-10-13)
 
@@ -129,7 +130,7 @@ string/rendering helpers. In particular, U+05C8/U+05C9 are combining marks in
 the SDK; treating them as new cells caused mixed-script feed snapshots to
 diverge before any resize. The profile follows the pinned dependency rather
 than claiming a released Unicode 18 standard. Renderer/measurement alignment
-remains BMUX-19 work. Existing Unicode 16 APIs and their official test vectors
+landed with BMUX-19. Existing Unicode 16 APIs and their official test vectors
 remain unchanged.
 
 `tools/ghostty/probe_unicode_profile.py` builds in an isolated source copy after
@@ -152,9 +153,9 @@ python3 tests/ghostty_unicode_profile_test.py
 
 The small C-ABI SDK corpus adds combining-mark, legacy attachment and
 Indic-linker regressions: 46 cases / 215 snapshots pass. Byte-split tests include
-the new marks and linker. The unchanged large corpus now matches 76 of 79
-snapshots; all three remaining failures are the final managed-page-capacity
-growth step. This is a narrower compatibility result, not complete terminal,
+the new marks and linker. The unchanged large corpus matched 76 of 79
+snapshots at this checkpoint (the three failures were the final
+managed-page-capacity growth step); `terminal_resize_large` now matches all 79. This is a narrower compatibility result, not complete terminal,
 renderer or application parity.
 
 Checkpoint verification: normal CLI/Studio builds pass; full serial CTest passes

@@ -5,8 +5,8 @@ instances of this model, with UI methods added to the adapter class. There is
 no second mutable pane tree alongside RootView. This completes the structural
 extraction in BMUX-78. The server hierarchy and revisioned API are documented
 in [server-owned layout](bmux-layout-host.md). Studio's actual
-[Join layout](bmux-studio-layout.md) consumes that hierarchy. The cTUI consumer
-remains required by BMUX-31/BMUX-35.
+[Join layout](bmux-studio-layout.md) consumes that hierarchy, and so does the
+native [cTUI](bmux-ctui.md) (BMUX-31/BMUX-35, landed).
 
 ## Model and adapter
 

@@ -10,7 +10,8 @@ at least one surface.
 The server/API increment is BMUX-80. Studio's
 [Join layout](bmux-studio-layout.md) now attaches to this hierarchy. The cTUI
 [consumer](bmux-ctui.md) also attaches to the shared hierarchy. Server restart
-persistence is implemented; client import/recovery controls remain BMUX-33 work.
+persistence is implemented; client import/recovery controls landed with BMUX-33
+([recovery](bmux-recovery.md)).
 
 ## Control protocol
 

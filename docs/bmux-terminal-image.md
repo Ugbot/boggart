@@ -1,7 +1,11 @@
 # Native attached terminal images
 
 Studio can render a validated `terminal.client` replica through the same C
-glyph, shaping, color emoji and retained row pipeline as a local terminal:
+glyph, shaping, color emoji and retained row pipeline as a local terminal.
+"Image" here means a snapshot of the replica's cells, not inline graphics:
+kitty, sixel and iTerm2 pictures are not part of the replica, so an attached
+pane does not show them (see
+[terminal-core.md](terminal-core.md#inline-images-bmux-330)).
 
 ```lua
 local image = renderer.terminal_image()

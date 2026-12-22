@@ -59,13 +59,13 @@ core parity: **33 identical fields**. The existing attribution verifier passes
 44 modules/34 ported files. C11 warning and diff checks pass. A real SDL3 pane
 run also passes the new methods and existing input/shell checks.
 
-## Work still required for BMUX-19
+## BMUX-19 closing scope
 
 The measurement foundation is followed by native cell shaping below. General
 `sys.width`/`sys.wtake`, termctl and generic font measurement keep their documented
 Unicode-16 scalar policy. The native terminal cell printer uses the pinned SDK
-profile. BMUX-19 criterion 1500 remains open until terminal cluster painting,
-measurement and corresponding prefix/render consumers agree across fragmented
+profile. BMUX-19 has closed; its criterion 1500 asked that terminal cluster
+painting, measurement and the prefix/render consumers agree across fragmented
 input, fonts, edits/history/resize and deferred lifetime.
 
 The font raster/cache ownership now lives in `studio/src/fontglyph.c`, separate
@@ -147,8 +147,9 @@ The full suite passes **149/149**, 135.74s at the native-shaping checkpoint.
 Final literal-cell policy checks pass in normal and ASan/UBSan builds, including
 the reproduced soft-hyphen regression and native pane tests.
 
-General helper/renderer migration, remaining BMUX-25 typography and full
-BMUX-3/28 frame/input gates are still required. Criterion 1500 remains open.
+Remaining typography (BMUX-25) and the frame/input gates (BMUX-3/28) are still
+open. (At this checkpoint criterion 1500 was also open; BMUX-19 has since
+closed.)
 
 ## Whole-string Studio grid consumers
 

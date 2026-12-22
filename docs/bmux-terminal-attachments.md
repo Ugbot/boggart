@@ -10,7 +10,7 @@ BMUX-71 adds native-driven targeted SSE delivery. BMUX-72 supplies the
 [native Lua/libuv client](bmux-terminal-client.md). BMUX-73 removes the small-UDS-
 buffer transfer bottleneck and passes the BMUX-32 kill-client/sub-50ms gate in
 [eight serial normal samples](benchmarks/2026-10-15-reconnect-latency.md).
-Attached Studio/cTUI views remain BMUX-34/35.
+Attached Studio and cTUI views consume it (BMUX-34/35, landed).
 
 ## Attach, update and detach
 

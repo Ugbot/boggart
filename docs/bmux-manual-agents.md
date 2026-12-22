@@ -189,8 +189,9 @@ reach 100µs while three commits stay on the path. Meeting the target needs a
 decision on how read-only control routes are recorded (for example one record
 written after a pure read, or none for liveness probes), which is a change to
 the evidence contract rather than to the socket. BMUX-39 still needs the broader hot verbs
-and shell completion. Additional provider hooks, foreign semantic controls, and
-server-owned persistent/reconnectable terminals remain separate roadmap work.
+and shell completion. Additional provider hooks and approving foreign agents
+from Fleet (BMUX-334) remain roadmap work; server-owned persistent terminals are built
+([bmux-server-terminals.md](bmux-server-terminals.md)).
 Commands reached through the installed wrappers or explicit wrapping register
 through this manual-shell path. Arbitrary unknown programs, external absolute
 paths and existing background/daemon agents are not automatically discovered.
