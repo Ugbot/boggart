@@ -13,6 +13,7 @@
  *   sys.wtake(s, cols)           -> prefix fitting in cols, columns used
  *   sys.cell_width(s)            -> native on-mode plain-text cells
  *   sys.cell_take(s, cols)       -> whole effective-cluster prefix, used cells
+ *   sys.word_bounds(s)           -> UAX #29 word segment offsets, word flags
  *
  * File read/write, os.getenv, os.tmpname, io.popen etc. are already provided by
  * the Lua standard library, so we do not re-bind them.
@@ -982,6 +983,40 @@ static int l_cell_next(lua_State *L) {
   size_t bytes=btunicode_text_next(text+start,remaining,true,NULL);
   lua_pushinteger(L,pos+(lua_Integer)bytes);return 1;
 }
+/* sys.word_bounds(s) -> offsets, words
+ *
+ * UAX #29 word segmentation of s. offsets holds the 1-based byte position of
+ * each segment start followed by #s+1; words[i] says whether segment i holds
+ * a letter, digit or connector (what Alt-b/Alt-f stop on) rather than space,
+ * punctuation or emoji. One call returns the whole line so an editor can
+ * binary-search both directions; boundaries need lookahead and lookbehind,
+ * which a byte-at-a-time iterator would have to redo on every call.
+ * Malformed UTF-8 bytes are segments of their own. */
+static int l_word_bounds(lua_State *L) {
+  size_t length;const char *text=luaL_checklstring(L,1,&length);
+  luaL_argcheck(L,length<(size_t)LUA_MAXINTEGER && length<=SIZE_MAX/(sizeof(uint32_t)+sizeof(size_t)),1,"text too long");
+  /* One scalar per byte at most; rooted userdata so a Lua error mid-build
+   * leaks nothing. */
+  size_t *starts=lua_newuserdatauv(L,length*(sizeof(uint32_t)+sizeof(size_t))+1,0);
+  uint32_t *cps=(uint32_t *)(starts+length);size_t n=0;
+  for(const char *p=text,*end=text+length;p<end;) {
+    uint32_t cp;const char *next=bunicode_utf8_next(p,end,&cp);
+    /* A decoded U+FFFD that was not spelled EF BF BD is a bad byte: give it
+     * an invalid scalar so segmentation isolates it. */
+    if(cp==0xfffd && (next-p!=3 || memcmp(p,"\xef\xbf\xbd",3)))cp=UINT32_MAX;
+    starts[n]=(size_t)(p-text);cps[n++]=cp;p=next;
+  }
+  lua_createtable(L,0,0);lua_createtable(L,0,0);
+  lua_Integer count=0;
+  for(size_t at=0;at<n;) {
+    size_t next=bunicode_word_next(cps,n,at);
+    lua_pushinteger(L,(lua_Integer)starts[at]+1);lua_rawseti(L,-3,++count);
+    lua_pushboolean(L,bunicode_word_like(cps,at,next));lua_rawseti(L,-2,count);
+    at=next;
+  }
+  lua_pushinteger(L,(lua_Integer)length+1);lua_rawseti(L,-3,count+1);
+  return 2;
+}
 typedef struct { size_t start,length,owner; } cell_span;
 /* Partition whole text by native clusters and the token owning each head.
  * End offsets and ranges live in rooted userdata before any result allocation;
@@ -1223,6 +1258,7 @@ static const luaL_Reg sys_lib[] = {
   {"cell_take", l_cell_take},
   {"cell_first", l_cell_first},
   {"cell_next", l_cell_next},
+  {"word_bounds", l_word_bounds},
   {"cell_partition", l_cell_partition},
   {NULL, NULL},
 };

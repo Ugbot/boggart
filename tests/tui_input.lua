@@ -225,6 +225,39 @@ do
   check(box.line == "hello ", "Ctrl-W kills the last word")
 end
 
+-- ---- word motions follow UAX #29, not ASCII [%w_] ---------------------------
+do
+  local offsets, words = sys.word_bounds("can't 3.5 naïve, 日本 👩‍💻 x")
+  -- Segments: can't|_|3.5|_|naïve|,|_|日|本|_|👩‍💻|_|x
+  check(#words == 13 and #offsets == 14, "word_bounds segments a mixed line")
+  check(words[1] and not words[2] and words[3] and words[5] and not words[6]
+    and words[8] and words[9] and not words[11] and words[13],
+    "word_bounds flags letters/digits/ideographs, not spaces/punct/emoji")
+  local o2 = sys.word_bounds("")
+  check(#o2 == 1 and o2[1] == 1, "empty text has only the end offset")
+  local o3, w3 = sys.word_bounds("a\xffb")
+  check(#w3 == 3 and o3[2] == 2 and o3[3] == 3 and not w3[2], "a bad byte is its own segment")
+
+  local box = Input.new()
+  box:paste("naïve café-au-lait")
+  box:key({ key = "char", char = "b", alt = true })
+  check(box.cursor == 14, "Alt-B lands on the start of 'lait'")
+  box:key({ key = "left", alt = true }); box:key({ key = "left", alt = true })
+  check(box.cursor == 6, "Alt-Left crosses hyphens to 'café'")
+  box:key({ key = "left", alt = true })
+  check(box.cursor == 0, "Alt-Left keeps 'naïve' whole")
+  box:key({ key = "char", char = "f", alt = true })
+  check(box.cursor == 5, "Alt-F stops after 'naïve', not at the ï")
+  box:_set("say привет мир")
+  box:key({ key = "ctrl", char = "w" })
+  check(box.line == "say привет ", "Ctrl-W kills a whole Cyrillic word")
+  box:_set("x 日本語"); box:key({ key = "ctrl", char = "a" })
+  box:key({ key = "char", char = "d", alt = true })
+  check(box.line == " 日本語", "Alt-D kills the word after the cursor")
+  box:key({ key = "right", alt = true })
+  check(box.cursor == 2, "an ideograph is a word of its own (UAX #29)")
+end
+
 -- ---- completion menu: several candidates open an overlay -------------------
 do
   local saved = bog.complete

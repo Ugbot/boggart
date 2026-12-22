@@ -14,6 +14,15 @@ spec.loader.exec_module(gen)
 class GeneratorTests(unittest.TestCase):
     def test_pinned_output(self):
         self.assertEqual(gen.generate(), (ROOT / "src/bunicode_data.h").read_text())
+        self.assertEqual(gen.generate_word(), (ROOT / "src/bunicode_word_data.h").read_text())
+
+    def test_word_properties(self):
+        values = gen.word_properties(ROOT / "THIRD_PARTY/unicode")
+        self.assertEqual(len(values), gen.LIMIT)
+        self.assertEqual(values[ord("a")], gen.WB["ALetter"] | gen.WB_ALNUM)
+        self.assertEqual(values[ord("'")], gen.WB["Single_Quote"])
+        self.assertEqual(values[0x65E5], gen.WB_ALNUM)  # ideograph: WB Other, Lo
+        self.assertEqual(values[0x200D], gen.WB["ZWJ"])
 
     def test_ranges_reject_invalid_data(self):
         self.assertEqual(list(gen.span("0010..0012")), [16, 17, 18])

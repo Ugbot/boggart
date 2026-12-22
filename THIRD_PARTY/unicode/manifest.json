@@ -31,6 +31,16 @@
       "sha256": "ee2b9354d270ac061b29f09662cafea06341d77e704b8cc6bd72aaeeda363cb5"
     },
     {
+      "path": "16.0.0/auxiliary/WordBreakProperty.txt",
+      "source": "https://www.unicode.org/Public/16.0.0/ucd/auxiliary/WordBreakProperty.txt",
+      "sha256": "476464e71a4b7b779b8ba7c5671f4338fea77da8e6b6b05fb82b3fdd14603779"
+    },
+    {
+      "path": "16.0.0/auxiliary/WordBreakTest.txt",
+      "source": "https://www.unicode.org/Public/16.0.0/ucd/auxiliary/WordBreakTest.txt",
+      "sha256": "ad985d5721f3fa6b45495663dfe44180f2f68976100dee0ea7451ef1a8f838e8"
+    },
+    {
       "path": "16.0.0/emoji/emoji-data.txt",
       "source": "https://www.unicode.org/Public/16.0.0/ucd/emoji/emoji-data.txt",
       "sha256": "f1365a5173eee18e1f98b240cdc492e84a25f1ce7e0c9d1094eb29c41a22696a"

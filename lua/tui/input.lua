@@ -175,17 +175,29 @@ function Input:_eol()
   while i < n and cp_at(self.line, i) ~= 10 do i = i + 1 end
   return i
 end
+-- Word motions stop on UAX #29 word segments (sys.word_bounds), so
+-- "naïve", "can't", "3.5", 日本 and Cyrillic words move as words instead of
+-- splitting at every non-ASCII letter. Spaces, punctuation and emoji are
+-- skipped over, as the ASCII scan here did before.
 function Input:_word_left()
-  local i = self.cursor
-  while i > 0 and not is_word(cp_at(self.line, i - 1)) do i = i - 1 end
-  while i > 0 and is_word(cp_at(self.line, i - 1)) do i = i - 1 end
-  return grapheme.snap_cp(self.line,i)
+  local b = byteat(self.line, self.cursor)
+  local offsets, words = sys.word_bounds(self.line)
+  for i = #words, 1, -1 do
+    if words[i] and offsets[i] < b then
+      return grapheme.snap_cp(self.line, grapheme.cp_at(self.line, offsets[i]))
+    end
+  end
+  return 0
 end
 function Input:_word_right()
-  local i, n = self.cursor, ulen(self.line)
-  while i < n and not is_word(cp_at(self.line, i)) do i = i + 1 end
-  while i < n and is_word(cp_at(self.line, i)) do i = i + 1 end
-  return grapheme.snap_cp(self.line,i,true)
+  local b = byteat(self.line, self.cursor)
+  local offsets, words = sys.word_bounds(self.line)
+  for i = 1, #words do
+    if words[i] and offsets[i + 1] > b then
+      return grapheme.snap_cp(self.line, grapheme.cp_at(self.line, offsets[i + 1]), true)
+    end
+  end
+  return ulen(self.line)
 end
 function Input:_kill(from, to)
   if to <= from then return end
@@ -646,8 +658,8 @@ end
 
 -- UTF-8-safe codepoint helpers. cp_at/ulen are exported so tui/vim.lua's
 -- buffer adapter (docs/vim-unify.md) can walk the same {lines,cy,cx} shape
--- without a second copy of this arithmetic; is_word backs this file's own
--- Alt-b/Alt-f word motions.
+-- without a second copy of this arithmetic. is_word is the ASCII class the
+-- vim adapter still uses; Alt-b/Alt-f here use sys.word_bounds.
 M.is_word = is_word
 M.cp_at = cp_at
 M.ulen = ulen

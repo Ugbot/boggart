@@ -7,7 +7,7 @@
 #ifndef BOGGART_BUNICODE_DATA_H
 #define BOGGART_BUNICODE_DATA_H
 #include <stdint.h>
-/* Manifest SHA-256: 6b7c8081750fefaf12025e74147f5f90505dce4d067de655529b5997cd639dbb */
+/* Manifest SHA-256: 8355c84211649fea78626b96fbeadd92193b0ca5c690842367187eff9aef12c8 */
 static const uint16_t bunicode_page_index[] = {
   0, 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
   15, 16, 1, 17, 1, 1, 1, 18, 19, 20, 21, 22, 23, 24, 1, 1,

@@ -51,6 +51,31 @@ bunicode_width_effect bunicode_grapheme_width_effect(uint32_t previous, uint32_t
  * consumes ignored selectors too. This measures terminal cells, not pixels. */
 int bunicode_grapheme_width(const uint32_t *cps, size_t length, size_t *consumed);
 
+/* UAX #29 word boundaries (Unicode 16, WB1-WB999). Word_Break lives in a
+ * separate byte table (bunicode_word_data.h) because the packed grapheme
+ * word above has no room for 19 more classes. */
+enum bunicode_wb {
+  BU_WB_OTHER, BU_WB_CR, BU_WB_LF, BU_WB_NEWLINE, BU_WB_EXTEND, BU_WB_ZWJ, BU_WB_RI,
+  BU_WB_FORMAT, BU_WB_KATAKANA, BU_WB_HEBREW_LETTER, BU_WB_ALETTER, BU_WB_SINGLE_QUOTE,
+  BU_WB_DOUBLE_QUOTE, BU_WB_MIDNUMLET, BU_WB_MIDLETTER, BU_WB_MIDNUM, BU_WB_NUMERIC,
+  BU_WB_EXTENDNUMLET, BU_WB_WSEGSPACE
+};
+#define BU_WB_MASK 0x1fu
+/* General_Category L* or N*: ideographs and most scripts are WB Other, so
+ * Word_Break alone cannot tell a CJK word from punctuation. */
+#define BU_WB_ALNUM 0x20u
+/* Word_Break class in the low five bits plus BU_WB_ALNUM; invalid => 0. */
+uint8_t bunicode_word_properties(uint32_t cp);
+/* Next word boundary after start in a scalar array. start must itself be a
+ * boundary (0 or an earlier result); returns length at the end of text and
+ * start when start >= length. Linear in the segment, no allocation. Invalid
+ * scalars are segments of their own, as in grapheme segmentation. */
+size_t bunicode_word_next(const uint32_t *cps, size_t length, size_t start);
+/* Whether cps[from, to) holds a letter, digit, Katakana or connector such as
+ * '_': the segments an editor's word motions stop on, as opposed to spaces,
+ * punctuation and emoji. */
+bool bunicode_word_like(const uint32_t *cps, size_t from, size_t to);
+
 /* Decode one scalar. end may be NULL for NUL-terminated input. An invalid or
  * truncated encoding yields U+FFFD and consumes exactly one byte. At an empty
  * bounded input (or a NUL terminator without end), returns p and sets cp to 0. */

@@ -5,7 +5,9 @@
  */
 #include "bunicode.h"
 #include "bunicode_data.h"
+#include "bunicode_word_data.h"
 #include <limits.h>
+#include <stdint.h>
 
 static bool valid(uint32_t cp) {
   return cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff);
@@ -141,4 +143,94 @@ size_t bunicode_utf8_put(uint32_t cp,char *out) {
   if(cp<0x800){out[0]=(char)(0xc0|(cp>>6));out[1]=(char)(0x80|(cp&63));return 2;}
   if(cp<0x10000){out[0]=(char)(0xe0|(cp>>12));out[1]=(char)(0x80|((cp>>6)&63));out[2]=(char)(0x80|(cp&63));return 3;}
   out[0]=(char)(0xf0|(cp>>18));out[1]=(char)(0x80|((cp>>12)&63));out[2]=(char)(0x80|((cp>>6)&63));out[3]=(char)(0x80|(cp&63));return 4;
+}
+
+
+uint8_t bunicode_word_properties(uint32_t cp) {
+  if (!valid(cp)) return 0;
+  return bunicode_word_pages[bunicode_word_page_index[cp >> 8]][cp & 255];
+}
+static unsigned wb(uint32_t cp) { return bunicode_word_properties(cp) & BU_WB_MASK; }
+/* WB4 makes Extend/Format/ZWJ invisible to every later rule. */
+static bool wb_ignored(unsigned c) { return c == BU_WB_EXTEND || c == BU_WB_FORMAT || c == BU_WB_ZWJ; }
+static bool wb_newline(unsigned c) { return c == BU_WB_CR || c == BU_WB_LF || c == BU_WB_NEWLINE; }
+static bool ahletter(unsigned c) { return c == BU_WB_ALETTER || c == BU_WB_HEBREW_LETTER; }
+static bool midnumletq(unsigned c) { return c == BU_WB_MIDNUMLET || c == BU_WB_SINGLE_QUOTE; }
+
+/* Effective class of the scalar ending just before i: WB4 skips ignorables
+ * back to their base, whose index goes to *at (SIZE_MAX at start of text).
+ * After start of text or a newline, which WB4 does not extend, an ignorable
+ * run has no base and keeps its own class. */
+static unsigned wb_before(const uint32_t *cps, size_t i, size_t *at) {
+  size_t j = i;
+  while (j > 0 && wb_ignored(wb(cps[j - 1]))) j--;
+  if (j == i) {
+    if (!i) { *at = SIZE_MAX; return BU_WB_OTHER; }
+    *at = i - 1; return wb(cps[i - 1]);
+  }
+  if (j > 0 && !wb_newline(wb(cps[j - 1]))) { *at = j - 1; return wb(cps[j - 1]); }
+  *at = j; return wb(cps[j]);
+}
+/* Effective class of the first non-ignorable scalar at or after i. */
+static unsigned wb_after(const uint32_t *cps, size_t length, size_t i) {
+  while (i < length && wb_ignored(wb(cps[i]))) i++;
+  return i < length ? wb(cps[i]) : BU_WB_OTHER;
+}
+
+/* Boundary before cps[i], 0 < i < length. ri_odd: an odd number of effective
+ * Regional_Indicators precede i since the last boundary (WB15/16). */
+static bool word_break_at(const uint32_t *cps, size_t length, size_t i, bool ri_odd) {
+  uint32_t left = cps[i - 1], right = cps[i];
+  if (!valid(left) || !valid(right)) return true;
+  unsigned rawa = wb(left), b = wb(right);
+  if (rawa == BU_WB_CR && b == BU_WB_LF) return false; /* WB3 */
+  if (wb_newline(rawa) || wb_newline(b)) return true; /* WB3a/3b */
+  if (rawa == BU_WB_ZWJ && (bunicode_properties(right) & BU_PICTOGRAPHIC)) return false; /* WB3c */
+  if (rawa == BU_WB_WSEGSPACE && b == BU_WB_WSEGSPACE) return false; /* WB3d */
+  if (wb_ignored(b)) return false; /* WB4 */
+  size_t at; unsigned a = wb_before(cps, i, &at);
+  if (ahletter(a) && ahletter(b)) return false; /* WB5 */
+  unsigned c = wb_after(cps, length, i + 1);
+  if (ahletter(a) && (b == BU_WB_MIDLETTER || midnumletq(b)) && ahletter(c)) return false; /* WB6 */
+  if (a == BU_WB_HEBREW_LETTER && b == BU_WB_SINGLE_QUOTE) return false; /* WB7a */
+  if (a == BU_WB_HEBREW_LETTER && b == BU_WB_DOUBLE_QUOTE && c == BU_WB_HEBREW_LETTER) return false; /* WB7b */
+  if (a == BU_WB_NUMERIC && b == BU_WB_NUMERIC) return false; /* WB8 */
+  if (ahletter(a) && b == BU_WB_NUMERIC) return false; /* WB9 */
+  if (a == BU_WB_NUMERIC && ahletter(b)) return false; /* WB10 */
+  if (a == BU_WB_NUMERIC && (b == BU_WB_MIDNUM || midnumletq(b)) && c == BU_WB_NUMERIC) return false; /* WB12 */
+  if (at != SIZE_MAX && at > 0) {
+    size_t before; unsigned z = wb_before(cps, at, &before);
+    if (ahletter(z) && (a == BU_WB_MIDLETTER || midnumletq(a)) && ahletter(b)) return false; /* WB7 */
+    if (z == BU_WB_HEBREW_LETTER && a == BU_WB_DOUBLE_QUOTE && b == BU_WB_HEBREW_LETTER) return false; /* WB7c */
+    if (z == BU_WB_NUMERIC && (a == BU_WB_MIDNUM || midnumletq(a)) && b == BU_WB_NUMERIC) return false; /* WB11 */
+  }
+  if (a == BU_WB_KATAKANA && b == BU_WB_KATAKANA) return false; /* WB13 */
+  if ((ahletter(a) || a == BU_WB_NUMERIC || a == BU_WB_KATAKANA || a == BU_WB_EXTENDNUMLET)
+      && b == BU_WB_EXTENDNUMLET) return false; /* WB13a */
+  if (a == BU_WB_EXTENDNUMLET && (ahletter(b) || b == BU_WB_NUMERIC || b == BU_WB_KATAKANA)) return false; /* WB13b */
+  if (a == BU_WB_RI && b == BU_WB_RI && ri_odd) return false; /* WB15/16 */
+  return true; /* WB999 */
+}
+
+size_t bunicode_word_next(const uint32_t *cps, size_t length, size_t start) {
+  if (start >= length) return start;
+  /* At a boundary the RI count since the previous one is even, so parity
+   * restarts here; carrying it forward keeps long flag runs linear. */
+  bool ri_odd = valid(cps[start]) && wb(cps[start]) == BU_WB_RI;
+  for (size_t i = start + 1; i < length; i++) {
+    if (word_break_at(cps, length, i, ri_odd)) return i;
+    unsigned c = wb(cps[i]);
+    if (c == BU_WB_RI) ri_odd = !ri_odd;
+    else if (!wb_ignored(c)) ri_odd = false;
+  }
+  return length;
+}
+
+bool bunicode_word_like(const uint32_t *cps, size_t from, size_t to) {
+  for (size_t i = from; i < to; i++) {
+    uint8_t p = bunicode_word_properties(cps[i]); unsigned c = p & BU_WB_MASK;
+    if ((p & BU_WB_ALNUM) || ahletter(c) || c == BU_WB_NUMERIC || c == BU_WB_KATAKANA
+        || c == BU_WB_EXTENDNUMLET) return true;
+  }
+  return false;
 }

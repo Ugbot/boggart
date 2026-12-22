@@ -36,6 +36,74 @@ static void conformance(const char *path) {
   printf("Unicode %s: %zu official cases, %zu boundaries\n", BUNICODE_VERSION, cases, boundaries);
 }
 
+/* WordBreakTest.txt: same ÷/× notation; boundaries come from iterating
+ * bunicode_word_next across the whole line, the way callers use it. */
+static void word_conformance(const char *path) {
+  FILE *f = fopen(path, "rb"); CHECK(f);
+  char line[4096]; size_t number = 0, cases = 0, boundaries = 0;
+  while (fgets(line, sizeof line, f)) {
+    number++; CHECK(strchr(line, '\n') || feof(f));
+    char *comment = strchr(line, '#'); if (comment) *comment = 0;
+    uint32_t cps[256]; bool expected[257]; size_t n = 0; char *p = line;
+    while (*p) {
+      while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+      if (!*p) break;
+      if (!strncmp(p, "\xc3\xb7", 2)) expected[n] = true;
+      else { CHECK(!strncmp(p, "\xc3\x97", 2)); expected[n] = false; }
+      p += 2;
+      while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+      if (!*p) break;
+      char *end; unsigned long cp = strtoul(p, &end, 16);
+      CHECK(end != p && cp <= 0x10ffff && n < 256); p = end; cps[n++] = (uint32_t)cp;
+    }
+    if (!n) continue;
+    CHECK(expected[0] && expected[n]);
+    bool actual[257] = {0}; actual[0] = true;
+    for (size_t at = 0; at < n;) {
+      size_t next = bunicode_word_next(cps, n, at);
+      CHECK(next > at && next <= n); actual[next] = true; at = next;
+    }
+    for (size_t i = 0; i <= n; i++) {
+      if (actual[i] != expected[i]) {
+        fprintf(stderr, "%s:%zu: word boundary at scalar %zu: expected %d got %d\n",
+                path, number, i, expected[i], actual[i]); exit(1);
+      }
+    }
+    cases++; boundaries += n + 1;
+  }
+  CHECK(!ferror(f)); fclose(f); CHECK(cases > 1800);
+  printf("Unicode %s words: %zu official cases, %zu positions\n", BUNICODE_VERSION, cases, boundaries);
+}
+
+static void words(void) {
+  CHECK(bunicode_word_next(NULL, 0, 0) == 0);
+  const uint32_t text[] = {'c','a','n','\'','t',' ',' ','3','.','5',',','x','_','y','!',0x65e5,0x672c};
+  const size_t n = sizeof text / sizeof *text;
+  const size_t want[] = {5, 7, 10, 11, 14, 15, 16, 17};
+  size_t at = 0;
+  for (size_t i = 0; i < sizeof want / sizeof *want; i++) {
+    size_t next = bunicode_word_next(text, n, at); CHECK(next == want[i]); at = next;
+  }
+  CHECK(bunicode_word_next(text, n, n) == n);
+  CHECK(bunicode_word_like(text, 0, 5) && !bunicode_word_like(text, 5, 7));
+  CHECK(bunicode_word_like(text, 7, 10) && !bunicode_word_like(text, 10, 11));
+  CHECK(bunicode_word_like(text, 11, 14) && !bunicode_word_like(text, 14, 15));
+  CHECK(bunicode_word_like(text, 15, 16)); /* ideograph: WB Other, but Lo */
+  const uint32_t emoji[] = {0x1f469, 0x200d, 0x1f4bb};
+  CHECK(bunicode_word_next(emoji, 3, 0) == 3 && !bunicode_word_like(emoji, 0, 3));
+  /* Invalid scalars stand alone even before an Extend. */
+  const uint32_t bad[] = {'a', 0xd800, 0x301, 'b'};
+  CHECK(bunicode_word_next(bad, 4, 0) == 1 && bunicode_word_next(bad, 4, 1) == 2);
+  /* Flags pair up across a long run without quadratic rescans. */
+  static uint32_t flags[20000];
+  for (size_t i = 0; i < 20000; i++) flags[i] = 0x1f1ec;
+  at = 0;
+  for (size_t i = 0; i < 10000; i++) { at = bunicode_word_next(flags, 20000, at); CHECK(at == 2 * i + 2); }
+  for (uint32_t cp = 0; cp <= 0x10ffff; cp++)
+    CHECK((bunicode_word_properties(cp) & BU_WB_MASK) <= BU_WB_WSEGSPACE);
+  CHECK(bunicode_word_properties(UINT32_MAX) == 0);
+}
+
 static void width(const uint32_t *cps, size_t length, int expected, size_t count) {
   size_t consumed = 999; CHECK(bunicode_grapheme_width(cps, length, &consumed) == expected);
   CHECK(consumed == count);
@@ -85,7 +153,7 @@ int main(int argc, char **argv) {
     char encoded[4];size_t n=bunicode_utf8_put(cp,encoded);uint32_t decoded;
     CHECK(n>=1 && n<=4 && bunicode_utf8_next(encoded,encoded+n,&decoded)==encoded+n && decoded==cp);
   }
-  CHECK(argc == 2); conformance(argv[1]);
+  CHECK(argc == 3); conformance(argv[1]); word_conformance(argv[2]); words();
   CHECK(bunicode_width('a') == 1 && bunicode_width(0) == 0);
   CHECK(bunicode_width(0x301) == 0 && bunicode_width(0x200d) == 0);
   CHECK(bunicode_width(0xad) == 1 && bunicode_width(0x4e00) == 2);

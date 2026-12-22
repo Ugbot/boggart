@@ -40,6 +40,34 @@ boundary before the scalar. A logical end of text is always a boundary. Invalid
 scalars force boundaries and occupy one replacement cell. Standard segmentation
 does not discard variation selectors.
 
+## Word boundaries (BMUX-332)
+
+`bunicode_word_next` implements Unicode 16 UAX #29 word boundaries, WB1–WB999,
+including the WB4 Extend/Format/ZWJ skip, the MidLetter/MidNum lookahead and
+lookbehind rules (WB6/7/11/12), the Hebrew quote rules, and RI pairing. It works
+on a scalar array: give it a boundary (0 or an earlier result) and it returns
+the next one. RI parity restarts at each boundary, so a long run of flags is
+linear. Invalid scalars are segments of their own.
+
+Word_Break has 19 classes, more than the packed grapheme table has room for, so
+`tools/genwidth.py` also emits `src/bunicode_word_data.h`: one byte per scalar,
+with the Word_Break class in the low five bits and an L*/N* General_Category
+bit (`BU_WB_ALNUM`). That bit exists because ideographs and many scripts have
+Word_Break Other, so the class alone cannot tell a word from punctuation.
+`bunicode_word_like` uses it to mark the segments an editor's word motions stop on.
+
+The `unicode` test runs all 1,826 official WordBreakTest cases (8,030
+positions) alongside the grapheme cases. Lua gets `sys.word_bounds(s)`, which
+returns the 1-based byte start of each segment plus `#s+1`, and a word flag per
+segment. Malformed UTF-8 bytes stand alone. The cTUI composer's Alt-B/Alt-F/
+Alt-D, Alt-Left/Right and Ctrl-W use it, so "naïve", "can't", "3.5" and
+Cyrillic words move as one word, and each ideograph is a word of its own as
+UAX #29 specifies. The vim adapter still uses its ASCII word classes.
+
+Not implemented yet: bidirectional text (UAX #9), normalization (UAX #15) and
+COLRv1 colour emoji. Text is laid out in logical order, compared byte for byte
+and drawn with whatever glyphs the font backend supplies.
+
 The separate terminal width-effect kernel ports selected behavior from the pinned
 Ghostty `src/unicode/grapheme.zig`: valid VS16/VS15 request two/one cells; invalid
 selectors are consumed but ignored and preserve the prior break state and scalar.
