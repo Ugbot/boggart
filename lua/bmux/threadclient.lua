@@ -77,6 +77,17 @@ function Client:tracker_task(key, callback)
   end
   return self:request('GET', '/tracker/tasks/' .. key, nil, callback)
 end
+-- goals (BSWARM-15): the stored goals, and the one selection over a goal
+-- that every surface shares (GET/POST /goals/:id/nav)
+function Client:goals(callback) return self:request('GET', '/goals', nil, callback) end
+function Client:goal_nav(id, callback)
+  if need(id, callback) then return self:request('GET', '/goals/' .. id .. '/nav', nil, callback) end
+end
+function Client:goal_nav_op(id, op, callback)
+  if not need(id, callback) then return end
+  if type(op) ~= 'table' or type(op.op) ~= 'string' then callback({ kind = 'request', message = 'invalid nav op' }); return end
+  return self:request('POST', '/goals/' .. id .. '/nav', op, callback)
+end
 function Client:open_op(op, callback)
   if type(op) ~= 'string' or not op:match('^[%w_]+$') then callback({ kind = 'request', message = 'invalid op id' }); return end
   return self:request('GET', '/threads/open/' .. op, nil, callback)

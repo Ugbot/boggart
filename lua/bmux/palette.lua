@@ -17,6 +17,7 @@ local M = {}
 M.ACTIONS = {
   { id = 'threads', key = 'T', text = 'Threads: sidebar, turn, diff, approvals, commit/push/PR' },
   { id = 'tracker', key = 'K', text = 'Tracker: projects, tickets, criteria (read-only)' },
+  { id = 'goals', key = 'G', text = 'Goals: a goal\'s workers, the input they need, their review evidence' },
   { id = 'fleet', key = 'f', text = 'Fleet: focus, prompt, interrupt, approvals' },
   { id = 'agent', key = 'a', text = 'Launch a server agent' },
   { id = 'attention_next', key = 'A', text = 'Jump to the next agent that needs you (bell, notification, ask)' },

@@ -679,6 +679,8 @@ function core.init()
     core.try(require, "core.storyview")
     -- inbox:open, the cross-agent approval inbox (BMUX-164)
     core.try(require, "core.inboxview")
+    -- goals:open, a goal's workers, asks and review evidence (BSWARM-15)
+    core.try(require, "core.goalsview")
     local function attach_legacy()
       if core.studio then core.try(core.studio.attach_legacy) end
     end

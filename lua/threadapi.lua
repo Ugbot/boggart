@@ -2102,6 +2102,28 @@ local function routes(C)
     return ok({ api = M.API, goal_id = at.goal_id, worker = at.worker, review = w })
   end, "the goal a worker thread serves, and that worker's review evidence")
 
+  -- the one selection every surface shares over a goal (goalnav.lua): bmux
+  -- and Studio read and move it here, the REPL through /goal nav
+  local function nav_view(st)
+    st.rows = arr(st.rows)
+    return ok({ api = M.API, nav = st })
+  end
+  R("GET", "/goals/([^/]+)/nav", function(_, raw)
+    local st, why = require("goalnav").state(raw)
+    if not st then return err(404, "not_found", tostring(why)) end
+    return nav_view(st)
+  end, "a goal as keyed rows (goal, workers, attention, review evidence) with the selection every surface shares")
+
+  R("POST", "/goals/([^/]+)/nav", function(req, raw)
+    local b = body_table(req)
+    if type(b) ~= "table" then return err(400, "bad_request", "body must be a JSON object") end
+    if not require("goalstore").status_of(raw) then return err(404, "not_found", "no such goal: " .. tostring(raw)) end
+    local st, why = require("goalnav").act(raw, { op = b.op, delta = b.delta, key = b.key, surface = b.surface })
+    if not st then return err(409, "conflict", tostring(why)) end
+    return nav_view(st)
+  end, "move the shared selection: {op: move, delta} | {op: select, key} | {op: jump} (to the next input needed) "
+    .. "| {op: back} (to the review evidence jump left); {surface} names who moved it")
+
   R("GET", "/goals/([^/]+)", function(_, raw)
     local s, why = require("goalstore").status(raw)
     if not s then return err(404, "not_found", tostring(why)) end

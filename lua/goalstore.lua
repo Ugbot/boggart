@@ -360,6 +360,22 @@ function M.review(goal_id, worker_id)
   return nil
 end
 
+-- nav(id) -> the selection every surface shares over this goal (goalnav.lua),
+-- or nil. set_nav(id, nav) replaces it; it is not a transition and does not
+-- touch the goal's status.
+function M.nav(id)
+  local row, g = load(id)
+  if not row then return nil end
+  return type(g.nav) == "table" and g.nav or nil
+end
+function M.set_nav(id, nav)
+  local row, g = load(id)
+  if not row then return nil, g end
+  g.nav = nav
+  save(row, g)
+  return true
+end
+
 -- ---- the human's choices ----------------------------------------------------------
 
 local RESUMABLE = { interrupted = true, unmet = true, stopped = true, replanning = true }
@@ -505,6 +521,8 @@ end
 --   /goal status <id>                       one goal, its workers and evidence
 --   /goal resume <id> [rerun N...] [turns N] continue it
 --   /goal replan <id> [step; step; ...]     stop it with a new plan
+--   /goal nav <id> [next|prev|select KEY|N|jump|back]
+--                                           the selection bmux and Studio share
 function M.command(rest, run)
   rest = tostring(rest or ""):match("^%s*(.-)%s*$")
   local sub, id, tail = rest:match("^(%S+)%s+(%S+)%s*(.*)$")
@@ -518,7 +536,9 @@ function M.command(rest, run)
     return table.concat(L, "\n")
   end
   if not sub then sub, id, tail = "status", rest, "" end
-  if sub == "status" then
+  if sub == "nav" then
+    return require("goalnav").command(id, tail)
+  elseif sub == "status" then
     local s, err = M.status(id)
     return s and M.render(s) or tostring(err)
   elseif sub == "replan" then
@@ -543,6 +563,7 @@ function M.command(rest, run)
     return s and M.render(s) or ""
   end
   return "usage: /goal | /goal status <id> | /goal resume <id> [rerun N...] [turns N] | /goal replan <id> [steps]"
+    .. " | /goal nav <id> [next|prev|select KEY|jump|back]"
 end
 
 return M

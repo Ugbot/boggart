@@ -756,6 +756,21 @@ N]`, `/goal replan <id> [step; step]`). A resumed goal keeps its turn count, is
 told which effects are uncertain, and the identical call (same tool, same
 input) is refused unless the person chose that effect with `rerun N`.
 
+Every surface moves one selection over a goal (`lua/goalnav.lua`), stored
+with the goal (`meta.goal.nav`), so the REPL, the bmux Goals pane (Ctrl-B `G`)
+and Studio's Goals tab (`goals:open`) never disagree on what is selected.
+`GET /goals/:id/nav` returns the goal as keyed rows, in drawing order (`goal`,
+`worker:<thread>`, `attention:<kind>:<id>`, `evidence:<thread>`, each with
+`kind`, `depth`, `text` and the `thread_id` it opens), with `selected`,
+`return_to`, `surface` (who moved it last) and `revision`. `POST
+/goals/:id/nav` moves it: `{op: "move", delta}` (keys), `{op: "select", key}`
+(a click), `{op: "jump"}` (the next ask after the selection, remembering that
+worker's review evidence as `return_to`) and `{op: "back"}` (to that
+evidence). A move that cannot apply (no ask, nowhere to go back to, an unknown
+row) is `409`; an unknown goal `404`. Each move emits `goal:nav`. A selected
+row that disappears (an ask answered) falls back to the goal row. The REPL's
+form is `/goal nav <id> [next|prev|select KEY|N|jump|back]`.
+
 ### Approvals
 
 An ask is `{request_id, session, tool, summary, why?, agent_id?, diff?}`. A

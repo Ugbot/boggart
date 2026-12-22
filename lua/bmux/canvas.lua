@@ -153,6 +153,7 @@ function M.draw(tc,scene,remotes,state)
       'T Threads: sidebar, turn, diff, approve, commit/push/pull request',
       'f Fleet: focus/prompt/interrupt/approval/Stop/diff/commit/push, t open team   a new server agent',
       'K Tracker: projects, tickets, a ticket with its criteria (read-only)',
+      'G Goals: workers, input needed (a), back to review evidence (b); selection shared with Studio and /goal nav',
       'e Sessions: status, export/import checkpoint files, inspect saved sessions',
       't new terminal   % split right   " split down   x close tab reference',
       'n/p next/previous pane   h/j/k/l directional focus   [/] previous/next tab',

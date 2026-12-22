@@ -481,6 +481,72 @@
         ]
       }
     },
+    "/goals/{goal_id}/nav": {
+      "get": {
+        "operationId": "get_goals_goal_id_nav",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "goal_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "a goal as keyed rows (goal, workers, attention, review evidence) with the selection every surface shares",
+        "tags": [
+          "goals"
+        ]
+      },
+      "post": {
+        "operationId": "post_goals_goal_id_nav",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "goal_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "move the shared selection: {op: move, delta} | {op: select, key} | {op: jump} (to the next input needed) | {op: back} (to the review evidence jump left); {surface} names who moved it",
+        "tags": [
+          "goals"
+        ]
+      }
+    },
     "/handoffs": {
       "get": {
         "operationId": "get_handoffs",

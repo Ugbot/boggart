@@ -1719,6 +1719,8 @@ list(APPEND BOGGART_LUA_SUITES termtheme)
 list(APPEND BOGGART_LUA_SUITES goal)
 # BSWARM-13/15: a stored goal resumes, replans and navigates to its workers
 list(APPEND BOGGART_LUA_SUITES goal_resume)
+# BSWARM-15: one selection over a goal across the REPL, the bmux pane and Studio
+list(APPEND BOGGART_LUA_SUITES goal_nav)
 list(APPEND BOGGART_LUA_SUITES loop)
 list(APPEND BOGGART_LUA_SUITES tui_input)
 list(APPEND BOGGART_LUA_SUITES tui_edit)
@@ -2776,8 +2778,10 @@ set(_pane_suites_tail studio_bmux_sidebar studio_chooser studio_present_probe st
 # studio_thread_asks: the Asks tab, a thread's and its children's approvals (BMUX-206)
 # studio_inbox: the cross-agent approval Inbox, two structured Claude Code
 # stand-ins' asks and a local one (BMUX-164, BMUX-334)
+# studio_goals: the Goals tab moves a goal's shared selection by key and click,
+# and follows a move made in bmux (BSWARM-15)
 set(_thread_suites studio_threads studio_review studio_timeline studio_thread_from_ticket studio_thread_followups
-  studio_thread_asks studio_inbox)
+  studio_thread_asks studio_inbox studio_goals)
 boggart_declare_lua_suites(${_pane_suites} ${_pane_suites_tail} studio_terminal_vim
   terminal_process_studio studio_terminal_apps studio_bmux_autostart ${_thread_suites})
 if(TARGET boggart-studio)
