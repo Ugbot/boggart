@@ -204,6 +204,67 @@ static int f_image_from_file(lua_State *L) {
   return 1;
 }
 
+unsigned char *stbi_load_from_memory(const unsigned char *buffer, int len, int *x, int *y,
+                                     int *comp, int req_comp);
+
+/* renderer.image_from_bytes(bytes [, max_w, max_h]) -> Image | nil, err.
+ * Decodes an in-memory PNG/JPEG/GIF (a pasted screenshot, an image block of
+ * the transcript) and, given a box, shrinks it to fit by averaging. The
+ * shrink is why this exists beside image_from_file: draw_image uploads the
+ * whole RenImage every frame, so a 4000px screenshot drawn as a thumbnail
+ * would push 64 MB to the GPU per frame. Never enlarges. */
+static int f_image_from_bytes(lua_State *L) {
+  size_t len;
+  const char *bytes = luaL_checklstring(L, 1, &len);
+  lua_Integer max_w = luaL_optinteger(L, 2, 0);
+  lua_Integer max_h = luaL_optinteger(L, 3, 0);
+  if (len == 0 || len > 0x7fffffff) {
+    lua_pushnil(L); lua_pushstring(L, "no image bytes"); return 2;
+  }
+  int w, h, comp;
+  unsigned char *data = stbi_load_from_memory((const unsigned char *) bytes, (int) len, &w, &h, &comp, 4);
+  if (!data) {
+    const char *why = stbi_failure_reason();
+    lua_pushnil(L);
+    lua_pushstring(L, why ? why : "could not decode image");
+    return 2;
+  }
+  int tw = w, th = h;
+  if (max_w > 0 && tw > max_w) { th = (int) ((double) th * max_w / tw); tw = (int) max_w; }
+  if (max_h > 0 && th > max_h) { tw = (int) ((double) tw * max_h / th); th = (int) max_h; }
+  if (tw < 1) { tw = 1; }
+  if (th < 1) { th = 1; }
+  RenImage **ud = lua_newuserdata(L, sizeof(RenImage *));
+  *ud = NULL;
+  luaL_setmetatable(L, API_TYPE_IMAGE);
+  RenImage *img = ren_new_image(tw, th);
+  for (int ty = 0; ty < th; ty++) {
+    int y0 = (int) ((long long) ty * h / th), y1 = (int) ((long long) (ty + 1) * h / th);
+    if (y1 <= y0) { y1 = y0 + 1; }
+    for (int tx = 0; tx < tw; tx++) {
+      int x0 = (int) ((long long) tx * w / tw), x1 = (int) ((long long) (tx + 1) * w / tw);
+      if (x1 <= x0) { x1 = x0 + 1; }
+      unsigned long long acc[4] = { 0, 0, 0, 0 }, n = 0;
+      for (int sy = y0; sy < y1; sy++) {
+        const unsigned char *p = data + ((size_t) sy * w + x0) * 4;
+        for (int sx = x0; sx < x1; sx++, p += 4, n++) {
+          acc[0] += p[0]; acc[1] += p[1]; acc[2] += p[2]; acc[3] += p[3];
+        }
+      }
+      RenColor *out = &img->pixels[ty * tw + tx];
+      out->r = (unsigned char) (acc[0] / n);
+      out->g = (unsigned char) (acc[1] / n);
+      out->b = (unsigned char) (acc[2] / n);
+      out->a = (unsigned char) (acc[3] / n);
+    }
+  }
+  stbi_image_free(data);
+  *ud = img;
+  lua_pushinteger(L, w);
+  lua_pushinteger(L, h);
+  return 3;
+}
+
 static int f_image_gc(lua_State *L) {
   RenImage **ud = luaL_checkudata(L, 1, API_TYPE_IMAGE);
   if (*ud) { ren_free_image(*ud); *ud = NULL; }
@@ -248,6 +309,7 @@ static const luaL_Reg lib[] = {
   { "draw_grid",       f_draw_grid       },
   { "image_from_rgba", f_image_from_rgba },
   { "image_from_file", f_image_from_file },
+  { "image_from_bytes", f_image_from_bytes },
   { "draw_image",      f_draw_image      },
   { NULL,              NULL              }
 };

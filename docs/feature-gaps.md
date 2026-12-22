@@ -99,7 +99,7 @@ Legend: ✅ have · ◐ partial · ❌ absent · — not applicable.
 | Repo index / code search | ✅ `code_index` / `code_search`, **+ LLM Station** (BM25, AST, call graphs) | ✅ | ◐ | ✅ | ◐ | ✅ Wiki/DeepWiki |
 | **LSP** | ✅ **via LLM Station** (`mcp__llm-station__*`, auto-detected) | ✅ (2026-02-03) | ◐ plugin | ✅ | ❌ | ✅ |
 | **Web search / fetch** | ✅ `web_fetch` (text, links, private-address guard) + `web_search` (Brave / SearXNG / any JSON API, `/websearch`) | ✅ | ✅ | ✅ | ◐ | ✅ + MCP search |
-| Image input / display | ❌ | ✅ in-terminal | ✅ | ◐ | ◐ | ✅ |
+| Image input / display | ✅ images on every wire (`read`, `/image`, attachments); Studio pastes, drops and previews them and shows thumbnails in the chat | ✅ in-terminal | ✅ | ◐ | ◐ | ✅ |
 | Voice input | ✅ opt-in (whisper) | ❌ | ❌ | ❌ | ❌ | ◐ |
 | Session export | ✅ md/json (`/export`, `boggart sessions export`) | ✅ md/jsonl/html | ✅ | ✅ + share links | ✅ JSONL | ✅ API |
 | Mid-turn steering | ◐ Ctrl-C / pause / kill | ✅ inject mid-stream | ✅ | ✅ | ✅ | ✅ |
@@ -189,7 +189,7 @@ honest proxy for cost: Lua is a session, C is a project.
 | 13 | **Profiles / packs** — a named, shareable composition of skills + tools + policy + model — ◐ **versioned packs shipped** (`lua/extensions/loader.lua`, [extensions.md](extensions.md): skills, tools, workflows, hooks, deps, pinned runs); applying a pack's profile (model, policy, MCP) is open | dsh bundles, pi Packages | Lua + a manifest | M |
 | ~~14~~ | ~~Multi-hunk atomic patch~~ — **shipped** (`lua/patch.lua`: `multi_edit`, `apply_patch`; every hunk checked before any write, judged per path as an edit) | Codex, Qwen, OpenCode | Lua | done |
 | ~~15~~ | ~~LSP~~ — **not a gap: LLM Station supplies it** (§3.6) | Qwen, OpenCode, Devin | — | — |
-| 16 | **Images** (send + studio display) | Qwen, Devin | Lua (send) + C (studio) | M |
+| ~~16~~ | ~~**Images** (send + studio display)~~ — **shipped**: `lua/images.lua` on the wires; Studio paste/drop, attachment previews and transcript thumbnails (`studio/data/core/chatimages.lua`) | Qwen, Devin | Lua (send) + C (studio) | done |
 | 17 | **Chat channels** (Slack/Telegram/DingTalk) — now cheap: they are webhook adapters onto the shipped listener | Qwen, Devin | Lua | M |
 
 > **Shipped 2026-09-04.** Seven of the seventeen closed in one pass; see

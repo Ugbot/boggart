@@ -43,6 +43,11 @@ local vimmode = require "vimmode"
 -- so normal/visual-mode keys run the SAME engine the cTUI composer uses.
 local vim = require "vim"
 local grapheme = require "grapheme"
+-- Images in the chat (BSTUD-89), maths in replies and the composer's
+-- Markdown colouring (BSTUD-99).
+local chatimages = require "core.chatimages"
+local composermd = require "core.composermd"
+local texmath = require "texmath"
 
 local AgentView = View:extend()
 
@@ -344,11 +349,28 @@ end
 
 function AgentView:repaint(messages)
   self.entries = {}
+  local tool_names = {}
   for _, m in ipairs(messages or {}) do
     local c = m.content
     if type(c) == "string" then
       self:push(m.role == "user" and "user" or "assistant", c)
     elseif type(c) == "table" then
+      -- Image blocks whose text names them by marker show from the store;
+      -- the rest (a transcript from another machine) from the block itself.
+      local marked = false
+      for _, b in ipairs(c) do
+        if type(b) == "table" and b.type == "text" and #chatimages.refs(b.text) > 0 then marked = true end
+      end
+      if not marked then
+        local blocks = {}
+        for _, b in ipairs(c) do
+          if type(b) == "table" and b.type == "image" then blocks[#blocks + 1] = b end
+        end
+        local refs = chatimages.from_blocks(blocks)
+        if #refs > 0 then
+          self:push(m.role == "user" and "user" or "assistant", "[image]", { images = refs })
+        end
+      end
       for _, b in ipairs(c) do
         if type(b) ~= "table" then
           -- nothing to render
@@ -365,7 +387,8 @@ function AgentView:repaint(messages)
             self:push("thinking", b.thinking, { collapsed = true })
           end
         elseif b.type == "tool_use" then
-          self:push("tool", (b.name or "?") .. " " .. brief(b.input), b.name)
+          if b.id then tool_names[b.id] = b.name end
+          self:push("tool", (b.name or "?") .. " " .. brief(b.input), { tool_name = b.name })
         elseif b.type == "tool_result" then
           local text = b.content
           if type(text) == "table" then
@@ -376,11 +399,21 @@ function AgentView:repaint(messages)
             text = table.concat(parts, "\n")
           end
           text = tostring(text or "")
+          -- what an image tool saved, and the pictures a result carries,
+          -- before the text is cut to its preview
+          local imgs = {}
+          for _, r in ipairs(chatimages.refs(text)) do imgs[#imgs + 1] = r end
+          if tool_names[b.tool_use_id or ""] == "generate_image" then
+            for _, r in ipairs(chatimages.paths(text)) do imgs[#imgs + 1] = r end
+          end
+          if #imgs == 0 and type(b.content) == "table" then imgs = chatimages.from_blocks(b.content) end
           if #text > RESULT_PREVIEW then
             text = text:sub(1, RESULT_PREVIEW)
               .. string.format("\n... (%d more bytes)", #text - RESULT_PREVIEW)
           end
-          if text:match("%S") then self:push("system", text) end
+          if text:match("%S") or #imgs > 0 then
+            self:push("system", text, #imgs > 0 and { images = imgs } or nil)
+          end
         end
       end
     end
@@ -511,6 +544,70 @@ function AgentView:attach_paste(text)
   core.redraw = true
 end
 
+-- Images and dropped files (BSTUD-89/99). An image rides on the prompt as an
+-- image block: threadattach stores it, puts its marker in the prompt, and
+-- the wire carries the block (lua/images.lua). Its cap is the wire's (5 MB),
+-- not the 1 MiB a text attachment may be.
+local IMAGE_EXT = { ["image/png"] = "png", ["image/jpeg"] = "jpg", ["image/gif"] = "gif", ["image/webp"] = "webp" }
+
+function AgentView:attach_image(data, name)
+  local A = require("threadattach")
+  local I = require("images")
+  self.attachments = self.attachments or {}
+  local mt = I.media_type(data)
+  if not mt then
+    self:push("error", "not a png, jpeg, gif or webp image; not attached")
+  elseif #data > I.MAX then
+    self:push("error", "image of " .. kib(#data) .. " is over the " .. kib(I.MAX) .. " image limit; not attached")
+  elseif #self.attachments >= A.FILES_MAX then
+    self:push("error", "at most " .. A.FILES_MAX .. " attachments on one prompt")
+  else
+    self.image_seq = (self.image_seq or 0) + 1
+    name = name or ("image-" .. self.image_seq .. "." .. IMAGE_EXT[mt])
+    self.attachments[#self.attachments + 1] = { name = name, data = data, media_type = mt }
+    if core.status_view and core.status_view.show_message then
+      core.status_view:show_message("i", style.dim, "image attached as " .. name .. " (" .. kib(#data) .. ")")
+    end
+    core.redraw = true
+    return true
+  end
+  core.redraw = true
+  return false
+end
+
+-- attach_file(path) -> true when the file joined the prompt. An image goes
+-- as an image; any other regular file as a text attachment, like a paste.
+function AgentView:attach_file(path)
+  local info = system.get_file_info(path)
+  if not info or info.type ~= "file" then return false end
+  local name = path:match("([^/\\]+)$") or path
+  local I = require("images")
+  local A = require("threadattach")
+  local limit = I.is_image_path(path) and I.MAX or A.FILE_MAX
+  if (info.size or 0) > limit then
+    self:push("error", name .. " is " .. kib(info.size) .. ", over the " .. kib(limit) .. " limit; not attached")
+    return true
+  end
+  local f = io.open(path, "rb")
+  if not f then self:push("error", "cannot read " .. path); return true end
+  local data = f:read("a"); f:close()
+  if I.media_type(data) then return self:attach_image(data, name) end
+  self.attachments = self.attachments or {}
+  if #self.attachments >= A.FILES_MAX then
+    self:push("error", "at most " .. A.FILES_MAX .. " attachments on one prompt")
+    return true
+  end
+  self.attachments[#self.attachments + 1] = { name = name, data = data }
+  core.redraw = true
+  return true
+end
+
+-- A file dropped on the chat joins the next prompt instead of opening in an
+-- editor tab (core's filedropped asks the view under the pointer first).
+function AgentView:on_file_dropped(path)
+  return self:attach_file(path)
+end
+
 function AgentView:remove_attachment(i)
   if self.attachments and self.attachments[i] then table.remove(self.attachments, i) end
   core.redraw = true
@@ -600,7 +697,12 @@ function AgentView:submit(text, shown)
   self.history[#self.history + 1] = shown or text
   self.hpos = 0
   self:_save_history()
-  self:push("user", shown or text)
+  local ue = self:push("user", shown or text)
+  -- the pictures the prompt carries, shown under it (BSTUD-89)
+  if shown and shown ~= text then
+    local refs = chatimages.refs(text)
+    if #refs > 0 then ue.images = refs end
+  end
   self.busy, self.status = true, "thinking"
   self.busy_since = system.get_time()
   self.tool_running = nil
@@ -661,7 +763,7 @@ function AgentView:submit(text, shown)
           end
           -- Keep the entry: run_tool hangs the tool's OUTPUT on it the moment
           -- the call returns, so a live turn shows what happened, not just a name.
-          self.live_tool = self:push("tool", name .. hint)
+          self.live_tool = self:push("tool", name .. hint, { tool_name = name })
         end,
 
         -- The approval gate. Yielding here suspends the whole turn mid-tool,
@@ -841,7 +943,11 @@ function AgentView:send()
   end
   if self.busy then return end
   local t = self:input_text():gsub("^%s+", ""):gsub("%s+$", "")
-  if t == "" and #(self.attachments or {}) > 0 then t = "See the attached paste." end
+  if t == "" and #(self.attachments or {}) > 0 then
+    local only_images = true
+    for _, a in ipairs(self.attachments) do if not a.media_type then only_images = false end end
+    t = only_images and "Look at the attached image." or "See the attached paste."
+  end
   if t == "" then return end
   self:set_input("")
   self.sel_anchor = nil
@@ -1978,6 +2084,16 @@ function AgentView:on_key_pressed(key)
 
   elseif key == "ctrl+v" or key == "cmd+v" then
     local text = system.get_clipboard()
+    -- A copied screenshot or picture offers no text. Text wins when both are
+    -- there: a word processor's copy carries a PNG rendering of the words too,
+    -- and the words are what was meant.
+    if not text or text == "" then
+      local data = chatimages.clipboard()
+      if data then
+        self:attach_image(data)
+        return true
+      end
+    end
     if text and #text > AgentView.PASTE_INLINE_MAX then
       -- a large paste joins as a file attachment chip, not composer text (BMUX-219)
       self:attach_paste(text)
@@ -2443,8 +2559,16 @@ local SPANS = {
   { pat = "%*([^*]+)%*",                  kind = "italic" },
 }
 
+-- Maths ($x^2$, \(..\)) is found by texmath.spans rather than a pattern:
+-- "costs $5 and $10" is prose, and telling the two apart needs Pandoc's
+-- neighbour rules, which a Lua pattern cannot say. A span is drawn as its
+-- Unicode rendering (x²), in the maths colour.
+local function math_color() return (style.syntax and style.syntax["number"]) or style.accent end
+
 local function inline(text, base)
   local toks, i = {}, 1
+  local maths = text:find("[$\\]") and texmath.spans(text) or {}
+  local mi = 1
   while i <= #text do
     local best
     for _, sp in ipairs(SPANS) do
@@ -2452,6 +2576,13 @@ local function inline(text, base)
       if s1 and (not best or s1 < best.s) then
         best = { s = s1, e = e1, cap = cap, kind = sp.kind }
       end
+    end
+    while maths[mi] and maths[mi].s < i do mi = mi + 1 end
+    local m = maths[mi]
+    -- maths wins a tie and an overlap that starts first: "$a*b*c$" is maths,
+    -- not an italic b
+    if m and (not best or m.s <= best.s) then
+      best = { s = m.s, e = m.e, cap = m.src, kind = "math" }
     end
     if not best then
       toks[#toks + 1] = { base, text:sub(i) }
@@ -2464,6 +2595,8 @@ local function inline(text, base)
       toks[#toks + 1] = { base, best.cap, bold = true }
     elseif best.kind == "italic" then
       toks[#toks + 1] = { style.dim, best.cap }
+    elseif best.kind == "math" then
+      toks[#toks + 1] = { math_color(), texmath.render(best.cap) }
     else
       toks[#toks + 1] = { style.link or style.accent, best.cap, link = true }
     end
@@ -2580,7 +2713,9 @@ function AgentView:layout(e, cols)
 
   local r = ROLE[e.role] or ROLE.assistant
   local base = style[r.color] or style.text
-  local text = e.text
+  -- an image marker is for the wire; the reader gets a label and, below the
+  -- entry, the picture (BSTUD-89)
+  local text = chatimages.display(e.text)
 
   -- Incremental layout for the append-only common case: a streaming reply grows
   -- one chunk at a time, and re-tokenising + re-wrapping the whole entry every
@@ -2598,10 +2733,12 @@ function AgentView:layout(e, cols)
 
   local rows, startpos
   local in_code, syn, state, fence_len, first, code_lines, code_first
+  local in_math = false
   if inc then
     rows = inc.rows
     for i = #rows, inc.nrows + 1, -1 do rows[i] = nil end   -- drop the stale tail
     in_code, syn, state = inc.in_code, inc.syn, inc.state
+    in_math = inc.in_math or false
     fence_len, first = inc.fence_len, inc.first
     code_lines, code_first = inc.code_lines, inc.code_first
     startpos = inc.bytes + 1
@@ -2632,6 +2769,8 @@ function AgentView:layout(e, cols)
     local terminated = nl ~= nil
     local line = text:sub(pos, terminated and nl - 1 or #text)
     local fence, lang = line:match("^%s*(```+)%s*([%w_+#%-]*)")
+    local mdelim, mbody
+    if not in_code then mdelim, mbody = texmath.block_delim(line) end
     -- A fence only closes one at least as long as the one that opened it,
     -- which is how a ````-fenced markdown block can contain a ``` block. Any
     -- fence closing any other ate the inner block's contents: they rendered as
@@ -2674,6 +2813,28 @@ function AgentView:layout(e, cols)
         row.code = true
         if code_lines and not code_first then code_first = row end
         rows[#rows + 1] = row
+      end
+    elseif in_math or mdelim then
+      -- Display maths ($$ .. $$, \[ .. \]): the delimiters are markup and
+      -- draw nothing; each line of the block is rendered and indented, in
+      -- the maths colour, the way a typeset equation sits apart from prose.
+      local body
+      if in_math then
+        if mdelim == "toggle" or mdelim == "close" then in_math = false
+        else body = line end
+      elseif mdelim == "oneline" then body = mbody
+      elseif mdelim == "toggle" or mdelim == "open" then in_math = true end
+      if body and body:match("%S") then
+        -- \\ ends a row of an aligned block; & is alignment, already spacing
+        for part in (body .. "\\\\"):gmatch("(.-)\\\\") do
+          if part:match("%S") then
+            for _, row in ipairs(wrap_tokens({ { math_color(), texmath.render(part) } }, cols,
+                { base, "    " })) do
+              row.math = true
+              rows[#rows + 1] = row
+            end
+          end
+        end
       end
     elseif line:match("^%s*[-*_][-*_ ]*$") and #line:gsub("%s", "") >= 3 then
       -- A horizontal rule, drawn as one.
@@ -2724,10 +2885,10 @@ function AgentView:layout(e, cols)
     -- A completed line (real newline) with no open code block is a safe cut:
     -- every row so far is final. Snapshot the parser state and how far we got so
     -- the next frame resumes from here instead of re-parsing the whole entry.
-    if terminated and not in_code then
+    if terminated and not in_code and not in_math then
       commit_bytes, commit_rows = nl, #rows
       commit_state = {
-        in_code = in_code, syn = syn, state = state, fence_len = fence_len,
+        in_code = in_code, in_math = in_math, syn = syn, state = state, fence_len = fence_len,
         first = first, code_lines = code_lines, code_first = code_first,
       }
     end
@@ -2739,7 +2900,7 @@ function AgentView:layout(e, cols)
     cols = cols, role = e.role, collapsed = e.collapsed, base = base,
     rows = rows, bytes = commit_bytes, nrows = commit_rows,
     prefix = text:sub(1, commit_bytes),
-    in_code = commit_state.in_code, syn = commit_state.syn,
+    in_code = commit_state.in_code, in_math = commit_state.in_math, syn = commit_state.syn,
     state = commit_state.state, fence_len = commit_state.fence_len,
     first = commit_state.first,
     code_lines = commit_state.code_lines, code_first = commit_state.code_first,
@@ -2771,7 +2932,7 @@ function AgentView:layout(e, cols)
   if e.role == "tool" and e.output and e.output ~= "" and not e.collapsed then
     local MAX = 24
     local out_col = (e.tool_ok == false) and style.error or style.dim
-    local body = e.output:gsub("\r\n", "\n"):gsub("\n$", "")
+    local body = chatimages.display(e.output):gsub("\r\n", "\n"):gsub("\n$", "")
     local total = 0
     for line in (body .. "\n"):gmatch("(.-)\n") do
       total = total + 1
@@ -2789,8 +2950,135 @@ function AgentView:layout(e, cols)
     end
   end
 
+  self:image_rows(e, cols, rows)
+
   e._layout = { cols = cols, text = e.text, out = e.output, collapsed = e.collapsed, rows = rows }
   return rows
+end
+
+-- ---- the composer's Markdown (BSTUD-99) ---------------------------------------
+local MD_COLOR = {
+  marker  = function() return style.dim end,
+  heading = function() return style.accent end,
+  quote   = function() return style.dim end,
+  list    = function() return style.accent end,
+  code    = function() return style.inline_code or (style.syntax and style.syntax["string"]) or style.text end,
+  fence   = function() return style.dim end,
+  bold    = function() return style.text end,
+  italic  = function() return (style.syntax and style.syntax["comment"]) or style.dim end,
+  link    = function() return style.link or style.accent end,
+  math    = function() return math_color() end,
+}
+
+-- composer_runs() -> composermd.runs over the draft, recomputed only when the
+-- draft changes (the composer redraws every caret blink)
+function AgentView:composer_runs()
+  local src = table.concat(self.lines, "\n")
+  if self._md_src ~= src then
+    self._md_src, self._md_runs = src, composermd.runs(self.lines)
+  end
+  return self._md_runs
+end
+
+-- ---- attachment previews (BSTUD-99) ------------------------------------------
+--
+-- One card per attachment above the draft: an image shows its thumbnail, a
+-- text file its first lines, each under its name with an x that drops it.
+AgentView.PREVIEW_ROWS = 4
+AgentView.PREVIEW_COLS = 26
+
+function AgentView:draw_attachment_previews(x, y, w, h, font, lh)
+  local charw = font:get_grid_width("0")
+  local gy = function(row) return common.round(y + (row - 1) * lh + (lh - font:get_height()) / 2) end
+  local cx = x
+  for i, a in ipairs(self.attachments or {}) do
+    if cx >= x + w then break end
+    local img, iw, ih
+    if a.media_type then
+      a.ref = a.ref or { data = a.data }
+      img, iw, ih = chatimages.thumb(a.ref, self.THUMB_W * SCALE, h - lh - 4)
+    end
+    local cw = img and math.max(iw, 12 * charw) or (self.PREVIEW_COLS * charw)
+    cw = math.min(cw, x + w - cx)
+    renderer.draw_rect(cx, y, cw, h, style.background)
+    renderer.draw_rect(cx, y, cw, 1, style.divider)
+    renderer.draw_rect(cx, y + h - 1, cw, 1, style.divider)
+    renderer.draw_rect(cx, y, 1, h, style.divider)
+    renderer.draw_rect(cx + cw - 1, y, 1, h, style.divider)
+    local inner = math.max(1, math.floor(cw / charw) - 3)
+    local name = (split(a.name, inner))
+    renderer.draw_grid(font, name, cx + charw / 2, gy(1), style.dim)
+    -- the x: a hit over the card's top-right cell
+    local xr = { x = cx + cw - charw * 2, y = y, w = charw * 2, h = lh }
+    local hov = self.mouse and widgets.inside(xr, self.mouse.x, self.mouse.y)
+    renderer.draw_grid(font, "\u{00D7}", xr.x + charw / 2, gy(1), hov and style.error or style.dim)
+    xr.item = { label = "remove " .. a.name, attachment = i, action = function() self:remove_attachment(i) end }
+    self.hits[#self.hits + 1] = xr
+    local kind
+    if img then
+      kind = "image"
+      renderer.draw_image(img, cx + (cw - iw) / 2, y + lh + 2, iw, ih)
+    else
+      kind = "text"
+      local row = 2
+      for line in (a.data:sub(1, 4096) .. "\n"):gmatch("(.-)\n") do
+        if row > self.PREVIEW_ROWS then break end
+        local shown = line:gsub("\t", "  "):gsub("[%c]", "")
+        if utf8.len(shown) == nil then shown = "(binary)" end
+        renderer.draw_grid(font, (split(shown, inner + 2)), cx + charw / 2, gy(row), style.text)
+        row = row + 1
+      end
+    end
+    self.preview_cards[#self.preview_cards + 1] = { attachment = i, kind = kind, x = cx, y = y, w = cw, h = h }
+    cx = cx + cw + charw
+  end
+end
+
+-- ---- images in the transcript (BSTUD-89) -------------------------------------
+--
+-- The pictures an entry carries: those attached to it (e.images), those its
+-- text or tool output names by marker (an attachment, `read` of a png), and
+-- the files an image tool reports it saved. Each becomes a thumbnail under the
+-- entry, a block of blank rows the draw loop paints the image over, so the
+-- fixed-row-height scrolling and culling keep working unchanged.
+AgentView.THUMB_W = 320
+AgentView.THUMB_H = 200
+local IMAGE_TOOLS = { generate_image = true }
+
+function AgentView:entry_images(e)
+  local refs, seen = {}, {}
+  local function add(list)
+    for _, r in ipairs(list) do
+      local k = r.sha or r.path or r
+      if not seen[k] then seen[k] = true; refs[#refs + 1] = r end
+    end
+  end
+  add(e.images or {})
+  add(chatimages.refs(e.text))
+  if e.output then
+    add(chatimages.refs(e.output))
+    if IMAGE_TOOLS[e.tool_name or ""] and e.tool_ok ~= false then add(chatimages.paths(e.output)) end
+  end
+  return refs
+end
+
+function AgentView:image_rows(e, cols, rows)
+  if e.collapsed and e.role == "tool" then return end
+  local refs = self:entry_images(e)
+  if #refs == 0 then return end
+  local font = style.code_font
+  local lh = font:get_height() * config.line_height
+  local charw = font:get_grid_width("0")
+  local max_w = math.min(cols * charw, self.THUMB_W * SCALE)
+  local max_h = self.THUMB_H * SCALE
+  for _, ref in ipairs(refs) do
+    local img, w, h = chatimages.thumb(ref, max_w, max_h)
+    if img then
+      local n = math.max(1, math.ceil((h + 4) / lh))
+      rows[#rows + 1] = { image = img, img_w = w, img_h = h, img_rows = n, img_ref = ref }
+      for _ = 2, n do rows[#rows + 1] = { image_pad = true } end
+    end
+  end
 end
 
 -- ---------------------------------------------------------------------------
@@ -3654,7 +3942,10 @@ function AgentView:draw()
   -- One shared row when everything fits; otherwise pickers wrap and Send
   -- sits on a row of its own so the two never share pixels.
   local control_rows = controls_wrap and (wrap_rows + 1) or 1
-  local composer_h = lh * input_lines + vpad * 4
+  -- Attachments preview above the draft (BSTUD-99): what will go with the
+  -- prompt, seen before it is sent rather than named by a chip alone.
+  local preview_h = (#(self.attachments or {}) > 0) and (lh * AgentView.PREVIEW_ROWS + vpad) or 0
+  local composer_h = lh * input_lines + vpad * 4 + preview_h
     + control_rows * bh + (control_rows - 1) * gap
   local pending_h = self.pending
     and (lh + widgets.height(font) + vpad * 3) or 0
@@ -3696,6 +3987,7 @@ function AgentView:draw()
     if not pos_le(sel_lo, sel_hi) then sel_lo, sel_hi = sel_hi, sel_lo end
   end
   self.rows_drawn = {}
+  self.images_drawn = {}
   self.char_w = charw
 
   -- Find hits by (entry, row), so each drawn row looks up only its own.
@@ -3767,6 +4059,7 @@ function AgentView:draw()
           for _, row in ipairs(rows) do
             local n = 0
             for _, t in ipairs(row) do n = n + cols_of(t[2]) end
+            if row.image then n = math.ceil(row.img_w / charw) end
             widest = math.max(widest, n)
           end
           local bw = math.min(w, widest * charw + pad)
@@ -3780,6 +4073,16 @@ function AgentView:draw()
 
         local cmap = (e.choices and not self.busy) and choice_rows(rows, e.choices) or nil
         for ri, row in ipairs(rows) do
+          -- A thumbnail spans img_rows rows; it is painted from its first row
+          -- whenever any of them is in the band, so one scrolled half off the
+          -- top is cut by the clip rect rather than vanishing.
+          if row.image and y + row.img_rows * lh > body_top and y < body_bottom then
+            local iy0 = y + 2
+            renderer.draw_rect(ex - 1, iy0 - 1, row.img_w + 2, row.img_h + 2, style.divider)
+            renderer.draw_image(row.image, ex, iy0, row.img_w, row.img_h)
+            self.images_drawn[#self.images_drawn + 1] = { e = ei, ref = row.img_ref,
+              x = ex, y = iy0, w = row.img_w, h = row.img_h }
+          end
           if visible(y) then
             if row.code then
               renderer.draw_rect(x - pad / 2, y, w + pad, lh, style.background2)
@@ -4024,12 +4327,18 @@ function AgentView:draw()
     #vis_rows - input_lines + 1))
 
   local ty = iy + vpad * 2
+  self.preview_cards = {}
+  if preview_h > 0 then
+    self:draw_attachment_previews(x, ty, w, lh * AgentView.PREVIEW_ROWS, font, lh)
+    ty = ty + preview_h
+  end
   local empty_composer = (#self.lines == 1 and self.lines[1] == "")
+  local md_runs = (not empty_composer) and self:composer_runs() or nil
   for vr = top_row, math.min(#vis_rows, top_row + input_lines - 1) do
     local r = vis_rows[vr]
     local i, byte0, slice = r.i, r.byte0, r.text
-    self.composer_rows[#self.composer_rows + 1] =
-      { i = i, byte0 = byte0, x = x, y = ty, h = lh, line = slice }
+    local crow_rec = { i = i, byte0 = byte0, x = x, y = ty, h = lh, line = slice }
+    self.composer_rows[#self.composer_rows + 1] = crow_rec
 
     -- Highlight before the text. Selection is logical (line, byte); clip it to
     -- this slice's byte span so a wrapped selection paints across its rows.
@@ -4083,9 +4392,30 @@ function AgentView:draw()
         placeholder = "Reply to boggart..."
       end
       common.draw_grid(font, style.dim, placeholder, "left", x, ty, w, lh)
-    else
+    elseif not composing or not md_runs then
       common.draw_grid(font, (not composing) and style.dim or style.text,
         shown, "left", x, ty, w, lh)
+    else
+      -- Markdown colouring: the slice's bytes cut along the line's runs.
+      -- Nothing is hidden or moved, so cells still line up with the caret.
+      local gy = common.round(ty + (lh - font:get_height()) / 2)
+      local gx = x
+      local kinds = {}
+      local last = byte0 + #slice - 1
+      for _, run in ipairs(md_runs[i] or {}) do
+        local a, b = math.max(run.from, byte0), math.min(run.to, last)
+        if a <= b then
+          local piece = (self.lines[i] or ""):sub(a, b)
+          local col = MD_COLOR[run.kind] and MD_COLOR[run.kind]() or style.text
+          local nx = renderer.draw_grid(font, piece, gx, gy, col)
+          if run.kind == "bold" or run.kind == "heading" then
+            renderer.draw_grid(font, piece, gx + math.max(1, SCALE * 0.5), gy, col)
+          end
+          kinds[#kinds + 1] = { kind = run.kind, text = piece }
+          gx = nx
+        end
+      end
+      crow_rec.kinds = kinds
     end
     -- The insert-mode bar sits on top of the text, between glyphs, and blinks.
     if caret_col and not caret_block and self.blink_timer < blink_period / 2 then

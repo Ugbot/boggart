@@ -1802,6 +1802,8 @@ list(APPEND BOGGART_LUA_SUITES threads_search)
 # an image block; a provider without images gets a placeholder; over 5 MB refused
 list(APPEND BOGGART_LUA_SUITES wire_images)
 list(APPEND BOGGART_LUA_SUITES images_store)
+# BSTUD-99: LaTeX maths rendered as Unicode for the chat transcript
+list(APPEND BOGGART_LUA_SUITES texmath)
 # BMUX-214: triggers target a thread, a new thread per firing, or a thread-less session
 list(APPEND BOGGART_LUA_SUITES triggers_target)
 # BTEST-32: cmake_minimum_required covers the newest CMake feature the build uses
@@ -2432,7 +2434,8 @@ set_tests_properties(bmux_server_ctl PROPERTIES TIMEOUT 90)
 set_tests_properties(bmux_ctl_terminal PROPERTIES TIMEOUT 90)
 
 set(_pane_suites studio_ghostty_import studio_terminal_image studio_terminal_prompts studio_terminal_select studio_title studio_paste_attach studio_mcp_servers studio_library_actions studio_terminal_remote studio_terminal_attached studio_terminal_native studio_terminal_shutdown studio_terminal_render studio_terminal_clusters studio_grid_text studio_box_glyphs studio_text_blend studio_agent_clusters studio_color_emoji studio_grapheme_edit studio_composer_motion studio_dictation studio_voice_settings studio_bmux studio_bmux_tree studio_bmux_layout studio_bmux_sessions studio_server_agents studio_fleet_agents studio_agent_control studio_fleet_workers studio_manual_agents studio_agent_hooks studio_provider_events studio_fleet_keyboard)
-set(_pane_suites_tail studio_chooser studio_present_probe studio_transport_shutdown studio_project_scan studio_onboarding studio_chat_find studio_review_find studio_thread_mru)
+set(_pane_suites_tail studio_chooser studio_present_probe studio_transport_shutdown studio_project_scan studio_onboarding studio_chat_find studio_review_find studio_thread_mru
+  studio_chat_images studio_composer_markdown)
 # Studio suites exist only when boggart-studio builds; some need UNIX, vim or
 # htop/less/tmux too. Declared so the registration check accepts them anyway.
 # Studio over the serve's threads (BSTUD-81/82/85, BMUX-160/211/167): each

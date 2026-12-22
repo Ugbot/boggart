@@ -496,6 +496,28 @@ static int f_get_clipboard(lua_State *L) {
 }
 
 
+/* system.get_clipboard_image() -> bytes, mime | nil. A screenshot copied to
+ * the clipboard, or an image copied in a browser, offers no text at all, so
+ * the text getter alone made pasting a picture into the chat a no-op. Only
+ * the formats the model wires and stb_image both take are asked for; the
+ * caller checks the bytes' magic number before trusting the mime. */
+static int f_get_clipboard_image(lua_State *L) {
+  static const char *const kinds[] = { "image/png", "image/jpeg", "image/gif", "image/webp" };
+  for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
+    if (!SDL_HasClipboardData(kinds[i])) { continue; }
+    size_t size = 0;
+    void *data = SDL_GetClipboardData(kinds[i], &size);
+    if (!data) { continue; }
+    if (size == 0) { SDL_free(data); continue; }
+    lua_pushlstring(L, (const char *) data, size);
+    SDL_free(data);
+    lua_pushstring(L, kinds[i]);
+    return 2;
+  }
+  return 0;
+}
+
+
 static int f_set_clipboard(lua_State *L) {
   const char *text = luaL_checkstring(L, 1);
   SDL_SetClipboardText(text);
@@ -669,6 +691,7 @@ static const luaL_Reg lib[] = {
   { "get_file_info",       f_get_file_info       },
   { "get_clipboard",       f_get_clipboard       },
   { "set_clipboard",       f_set_clipboard       },
+  { "get_clipboard_image", f_get_clipboard_image },
   { "get_time",            f_get_time            },
   { "sleep",               f_sleep               },
   { "exec",                f_exec                },

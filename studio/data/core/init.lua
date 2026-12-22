@@ -955,7 +955,14 @@ function core.on_event(type, ...)
   elseif type == "filedropped" then
     local filename, mx, my = ...
     local info = system.get_file_info(filename)
-    if info and info.type == "dir" then
+    -- The view under the pointer may take the file itself: the chat attaches
+    -- it to the next prompt rather than opening it in an editor tab.
+    local target = core.root_view.root_node:get_child_overlapping_point(mx, my)
+    local tview = target and target.active_view
+    if info and info.type == "file" and tview and tview.on_file_dropped
+       and tview:on_file_dropped(filename) then
+      core.redraw = true
+    elseif info and info.type == "dir" then
       system.exec(string.format("%q %q", EXEFILE, filename))
     else
       local ok, doc = core.try(core.open_doc, filename)
