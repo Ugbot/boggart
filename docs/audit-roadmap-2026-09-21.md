@@ -2,7 +2,7 @@
 
 Date: 21 September 2026. Working-tree audit, including the in-progress TypeSafe/judge additions. Base commit: `c5cde86`; reported application version: `0.2.0`.
 
-**Direction revised after user clarification:** the central goal is process mining LLM-driven steps into executable code, with Boggart as the brain over existing LLM Station and AIbyWire capabilities. Read [the ecosystem and process-compilation roadmap](ecosystem-brain-roadmap-2026-09-21.md) for the updated ownership model and delivery sequence. The reproduced technical findings below remain applicable; the earlier standalone product framing and roadmap are superseded where they differ.
+**Direction revised after user clarification:** the central goal is process mining LLM-driven steps into executable code, with Boggart as the brain over existing capabilities. The ecosystem and process-compilation roadmap that set out the ownership model and delivery sequence is no longer kept in this repository; its last public copy is at the tag `before-removal/2026-12-22/plan-docs` (`docs/ecosystem-brain-roadmap-2026-09-21.md`). The reproduced technical findings below remain applicable; the earlier standalone product framing and roadmap are superseded where they differ.
 
 **Recommendation: build the coding workbench that turns successful work into tested, reusable capabilities.** The compelling promise is “teach it your repository once; reuse the procedure, checks and interface next time.” Self-modification is the mechanism. Less repeated explanation, faster verified work and control over what runs are the customer benefits.
 

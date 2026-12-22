@@ -1949,6 +1949,8 @@ list(APPEND BOGGART_LUA_SUITES gestalt_optin)
 list(APPEND BOGGART_LUA_SUITES context_hook)
 # BBONE-13: one versioned pack skill shared with worker threads by pin
 list(APPEND BOGGART_LUA_SUITES pack_share)
+# BBONE-76 / BTEAM-47: public docs match the code; removed plan docs stay removed
+list(APPEND BOGGART_LUA_SUITES docs_truth)
 foreach(suite IN LISTS BOGGART_LUA_SUITES)
   set(_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/${suite})
   if(WIN32)

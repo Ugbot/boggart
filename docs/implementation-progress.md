@@ -1,6 +1,8 @@
 # Process-learning implementation progress
 
-The active programme is [the full implementation plan](superpowers/plans/2026-09-21-boggart-process-learning.md),
+The active programme is the full process-learning implementation plan (no longer kept in this
+repository; its last public copy is `docs/superpowers/plans/2026-09-21-boggart-process-learning.md`
+at the tag `before-removal/2026-12-22/plan-docs`),
 tracked in devtools as **BRAIN-1**. This record contains verified implementation
 work, not future promises. Tracker criteria and commit links are the execution
 status authority.
