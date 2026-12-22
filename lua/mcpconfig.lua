@@ -36,6 +36,11 @@
 --                          tools and connect it on first use; auto = one-shot
 --                          runs only (BOGGART_MCP_LAZY overrides; mcphost.lua)
 --
+-- An http server that answers 401 is signed in to with `boggart mcp auth
+-- NAME` (lua/mcpoauth.lua, BBONE-151); its token is then sent on every
+-- connect and refreshed before it expires. An entry's "oauth" object
+-- ({clientId, callbackPort, scope}) sets the client id and callback port.
+--
 -- A project's .boggart/project.json can switch a server off for that project
 -- (BMUX-224): {"mcp": {"servers": {"<name>": {"enabled": false}}}}. The
 -- server still connects for the process; its tools are not offered to, and
@@ -276,7 +281,20 @@ function M.translate(name, raw, vars)
     end
     -- sse is the legacy transport (GET event stream + POST endpoint); the
     -- same url and headers, a different conversation over them
-    return { name = name, transport = kind == "sse" and "sse" or "http", url = url, headers = headers }
+    -- Claude's per-server OAuth settings ({"oauth": {"clientId", "callbackPort"}},
+    -- plus "scope"), for `boggart mcp auth` (lua/mcpoauth.lua). Not secrets:
+    -- a public client's id and a port.
+    local oauth
+    if type(raw.oauth) == "table" then
+      local o = raw.oauth
+      local cid = o.clientId or o.client_id
+      local port = tonumber(o.callbackPort or o.callback_port)
+      oauth = { client_id = type(cid) == "string" and M.clean(cid, 256) or nil,
+        callback_port = port and port >= 1 and port <= 65535 and math.floor(port) or nil,
+        scope = type(o.scope) == "string" and M.clean(o.scope, 512) or nil }
+    end
+    return { name = name, transport = kind == "sse" and "sse" or "http", url = url, headers = headers,
+             oauth = oauth }
   end
   return nil, "unknown transport '" .. M.clean(kind, 32) .. "'"
 end

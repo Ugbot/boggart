@@ -176,7 +176,7 @@ Signature pieces (2026):
 | Tools, streaming, sessions, git, web | Same idea: `bog.*`, `run_tool`, `api.run_on` |
 | Skills (`SKILL.md`) | First-class **Lua** skills + `SKILL.md` **import** (compile, not native markdown runtime) |
 | Subagents / Task / Explore | **Swarm** + FLEET + `subagent` / `task` / `explore` / `plan` tools |
-| MCP | `bog.mcp`, `/mcp`, `mcp_add` / `mcp_auth` |
+| MCP | `bog.mcp`, `/mcp`, `mcp_add`; OAuth via `boggart mcp auth` (auth code + PKCE, device grant, sealed tokens, refresh) |
 | `CLAUDE.md` | `lua/claudemd.lua` + `/init` |
 | Worktrees | `git_worktree` skill + `worktree` tool |
 | Hooks | `lua/events.lua` + `on_event` — **nvim-style globs**, not CC's JSON + exit-2 gate |

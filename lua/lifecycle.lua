@@ -396,6 +396,12 @@ function M.doctor()
     local okg, gs = pcall(function() return require("githubauth").status() end)
     kv("github", okg and gs or "unknown")
   end
+  -- MCP OAuth (BBONE-151): how many http servers hold a token; which ones
+  -- and until when is `boggart mcp servers`. Never a token.
+  do
+    local oko, os_ = pcall(function() return require("mcpoauth").summary() end)
+    kv("mcp oauth", oko and os_ or "unknown")
+  end
   local base = auth.base_url()
   local envbase = os.getenv("ANTHROPIC_BASE_URL")
   kv("endpoint", (bog.api and bog.api.endpoint() or (base or "https://api.anthropic.com/v1/messages"))

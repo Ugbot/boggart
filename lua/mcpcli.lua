@@ -1,5 +1,6 @@
--- mcpcli.lua -- `boggart mcp servers|approve|deny|secret` (BPROJ-11, BPROJ-12,
--- BMUX-224): the MCP servers boggart connects as a client, from a shell.
+-- mcpcli.lua -- `boggart mcp servers|approve|deny|secret|auth` (BPROJ-11,
+-- BPROJ-12, BMUX-224, BBONE-151): the MCP servers boggart connects as a
+-- client, from a shell.
 -- `boggart mcp` with no verb (or any other) is still the stdio MCP server
 -- (lua/mcpserve.lua). See lua/mcpconfig.lua for where servers come from.
 local json = require("json")
@@ -22,6 +23,14 @@ usage: boggart mcp <command> [args]
                           server's env or headers use it as ${NAME}
   secret rm NAME          remove it
   secret list             the stored names (never values)
+  auth NAME [--device] [--client-id ID] [--scope S] [--repo PATH]
+                          sign in to an http server that needs OAuth: a
+                          browser and a loopback redirect, or with --device a
+                          code to enter on another machine. The tokens are
+                          sealed in the credential store and refreshed before
+                          they expire; nothing prints them.
+  auth NAME --status      whether it is signed in, and until when
+  auth NAME --logout      forget its tokens
 
 --repo defaults to the current directory's project root.
 settings: boggart config set mcp.import off | mcp.exclude a,b | mcp.connect_timeout_s N]]
@@ -35,6 +44,11 @@ local function parse(args)
     elseif a:match("^%-%-repo=") then o.repo = a:match("^%-%-repo=(.*)$")
     elseif a == "--json" then o.json = true
     elseif a == "--probe" then o.probe = true
+    elseif a == "--device" then o.device = true
+    elseif a == "--status" then o.status = true
+    elseif a == "--logout" then o.logout = true
+    elseif a == "--client-id" then i = i + 1; o.client_id = args[i]
+    elseif a == "--scope" then i = i + 1; o.scope = args[i]
     elseif a == "-h" or a == "--help" then o.help = true
     else pos[#pos + 1] = a end
     i = i + 1
@@ -56,6 +70,10 @@ local function servers(o)
   for _, e in ipairs(entries) do
     local row = { name = e.name, source = e.source, state = e.state, reason = e.reason,
                   where = C.describe(e), review = e.review }
+    if e.spec and type(e.spec.url) == "string" then
+      local O = require("mcpoauth")
+      if O.record(e.spec.url) then row.oauth = O.status(e.spec.url) end
+    end
     if o.probe and e.state == "ready" then
       local spec = {}
       for k, v in pairs(e.spec) do spec[k] = v end
@@ -77,6 +95,7 @@ local function servers(o)
       tostring(r.state) .. (r.tools and (" " .. r.tools .. " tools") or ""), r.where or "")
     out[#out + 1] = line
     if r.reason then out[#out + 1] = "      " .. r.reason end
+    if r.oauth then out[#out + 1] = "      oauth: " .. r.oauth end
     if r.review and r.state ~= "connected" then out[#out + 1] = "      " .. r.review end
   end
   return table.concat(out, "\n"), 0
@@ -112,6 +131,39 @@ local function secret(pos)
   return M.USAGE, 2
 end
 
+-- `mcp auth NAME ...`: the server is found by name in the configuration, so
+-- its URL (what the token is bound to) is never typed by hand.
+local function oauth(o, name)
+  if not name then return M.USAGE, 2 end
+  local C = require("mcpconfig")
+  local O = require("mcpoauth")
+  local entries = C.collect({ root = root_for(o), settings = C.settings() })
+  local e
+  for _, x in ipairs(entries) do
+    if x.name == name and x.state ~= "shadowed" then e = x; break end
+  end
+  if not e then return "mcp auth: no configured server named '" .. name .. "'", 1 end
+  if e.state ~= "ready" or not e.spec then
+    return "mcp auth: '" .. name .. "' is " .. tostring(e.state) .. (e.reason and (": " .. e.reason) or ""), 1
+  end
+  local spec = e.spec
+  if not (spec.transport == "http" or spec.transport == "sse") then
+    return "mcp auth: '" .. name .. "' is a stdio server; OAuth is for http servers", 1
+  end
+  if o.status then return name .. ": " .. O.status(spec.url), 0 end
+  if o.logout then
+    local had, err = O.logout(spec.url)
+    if had == nil then return "mcp auth: " .. tostring(err), 1 end
+    return name .. ": " .. (had and "signed out" or "was not signed in"), 0
+  end
+  local cfg = type(spec.oauth) == "table" and spec.oauth or {}
+  local rec, err = O.login(name, spec.url, { device = o.device,
+    client_id = o.client_id or cfg.client_id, scope = o.scope or cfg.scope,
+    callback_port = cfg.callback_port })
+  if not rec then return "mcp auth: " .. name .. ": " .. tostring(err), 1 end
+  return name .. ": " .. O.status(spec.url), 0
+end
+
 function M.main(args)
   local o, pos = parse(args or {})
   if o.help or #pos == 0 then return M.USAGE, o.help and 0 or 2 end
@@ -119,7 +171,8 @@ function M.main(args)
   if cmd == "servers" then return servers(o)
   elseif cmd == "approve" then return decide(o, pos[2], "approve")
   elseif cmd == "deny" then return decide(o, pos[2], "deny")
-  elseif cmd == "secret" then return secret(pos) end
+  elseif cmd == "secret" then return secret(pos)
+  elseif cmd == "auth" then return oauth(o, pos[2]) end
   return M.USAGE, 2
 end
 

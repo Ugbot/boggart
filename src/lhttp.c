@@ -10,12 +10,25 @@
  *     body     = "…",                    -- request body (optional)
  *     on_chunk = function(s) ... end,    -- optional: called per received chunk (SSE)
  *     timeout  = 600,                     -- seconds, optional
+ *     secret_body = true,                 -- ${NAME} in body = a sealed secret
+ *     seal     = { access_token = "NAME" }, -- store answer fields as secrets
  *   }  ->  status:int, body:string            (on success)
  *      ->  nil, errmsg:string                 (on transport failure)
  *
  * The full response body is always accumulated and returned; on_chunk lets the
  * caller stream Server-Sent Events as they arrive. The C side knows nothing
  * about the Anthropic API -- request shaping and SSE parsing live in Lua.
+ *
+ * secret_body and seal exist for OAuth token endpoints (lua/mcpoauth.lua): a
+ * refresh token has to be SENT, and the tokens a grant answers with have to be
+ * KEPT, and neither should pass through the Lua state, where a debug print,
+ * a log line or an error message could carry it off. secret_body replaces
+ * each ${NAME} in the body with that sealed secret (src/lauth.c), form-encoded;
+ * a name the store does not hold fails the request unsent. seal maps fields of
+ * a 2xx JSON object answer to secret names: each string field is stored there
+ * and comes back to Lua as "[sealed]". A 2xx answer that is not a JSON object
+ * is refused rather than handed over, since it may hold the tokens in a shape
+ * this cannot redact.
  */
 #include <curl/curl.h>
 #include <string.h>
@@ -45,6 +58,84 @@ const char *boggart_auth_header_with(const char *key, const char *secret,
 #include "lua.h"
 #include "lauxlib.h"
 #include "bogassert.h"
+#include "cJSON.h"
+
+int boggart_auth_secret(const char *name, char *out, size_t n);
+int boggart_auth_put_secret(const char *name, const char *v, size_t vlen,
+                            char *err, size_t errn);
+
+/* Free a buffer that may hold a credential: zero it first, so the value does
+ * not linger in freed heap for a later allocation (or a core file) to show. */
+static void wipe_free(char *p, size_t n) {
+  if (!p) return;
+  volatile char *v = p;
+  while (n--) *v++ = 0;
+  free(p);
+}
+
+/* body with each ${NAME} replaced by the sealed secret NAME, percent-encoded
+ * for an application/x-www-form-urlencoded body (RFC 3986 unreserved bytes
+ * pass). A ${...} that is not a stored secret's name fails: sending the
+ * literal reference to a token endpoint would only earn an invalid_grant, and
+ * the name in the error is what the caller needs. -> malloc'd string (*outlen
+ * set) or NULL with err filled. */
+static char *expand_body_secrets(const char *s, size_t n, size_t *outlen,
+                                 char *err, size_t errn) {
+  size_t cap = n + 1, len = 0;
+  char *out = malloc(cap);
+  if (!out) { snprintf(err, errn, "out of memory"); return NULL; }
+  static const char hex[] = "0123456789ABCDEF";
+  size_t i = 0;
+  while (i < n) {
+    if (s[i] == '$' && i + 1 < n && s[i + 1] == '{') {
+      const char *end = memchr(s + i + 2, '}', n - i - 2);
+      size_t nl = end ? (size_t)(end - (s + i + 2)) : 0;
+      char name[64], val[4096];
+      if (!end || nl == 0 || nl >= sizeof(name)) {
+        snprintf(err, errn, "a malformed ${...} in the body");
+        wipe_free(out, cap); return NULL;
+      }
+      memcpy(name, s + i + 2, nl); name[nl] = 0;
+      if (!boggart_auth_secret(name, val, sizeof(val))) {
+        snprintf(err, errn, "the secret %s is not in the store", name);
+        wipe_free(out, cap); return NULL;
+      }
+      size_t vl = strlen(val);
+      if (len + vl * 3 + 1 > cap) {
+        size_t ncap = (len + vl * 3 + 1) * 2 + (n - i);
+        char *g = malloc(ncap);
+        if (!g) { memset(val, 0, sizeof(val)); wipe_free(out, cap); snprintf(err, errn, "out of memory"); return NULL; }
+        memcpy(g, out, len);
+        wipe_free(out, cap);
+        out = g; cap = ncap;
+      }
+      for (size_t k = 0; k < vl; k++) {
+        unsigned char c = (unsigned char)val[k];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+            || c == '-' || c == '.' || c == '_' || c == '~') {
+          out[len++] = (char)c;
+        } else {
+          out[len++] = '%'; out[len++] = hex[c >> 4]; out[len++] = hex[c & 15];
+        }
+      }
+      memset(val, 0, sizeof(val));
+      i += nl + 3;
+      continue;
+    }
+    if (len + 2 > cap) {
+      size_t ncap = cap * 2;
+      char *g = malloc(ncap);
+      if (!g) { wipe_free(out, cap); snprintf(err, errn, "out of memory"); return NULL; }
+      memcpy(g, out, len);
+      wipe_free(out, cap);
+      out = g; cap = ncap;
+    }
+    out[len++] = s[i++];
+  }
+  out[len] = 0;
+  *outlen = len;
+  return out;
+}
 
 /* The credential header for the request table at index 1, or NULL.
  *
@@ -161,6 +252,43 @@ static int l_http_request(lua_State *L) {
   long timeout = (long)luaL_optinteger(L, -1, 600);
   lua_pop(L, 1); /* timeout is a scalar; safe to drop */
 
+  /* seal is read into a C array now, before any C resource is owned. */
+  enum { SEAL_MAX = 8 };
+  char seal_field[SEAL_MAX][64], seal_name[SEAL_MAX][64];
+  int nseal = 0;
+  lua_getfield(L, 1, "seal");
+  if (lua_istable(L, -1)) {
+    lua_pushnil(L);
+    while (lua_next(L, -2)) {
+      const char *f = lua_type(L, -2) == LUA_TSTRING ? lua_tostring(L, -2) : NULL;
+      const char *nm = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : NULL;
+      if (!f || !nm || strlen(f) >= 64 || strlen(nm) >= 64 || nseal == SEAL_MAX) {
+        lua_pop(L, 3);
+        lua_pushnil(L);
+        lua_pushliteral(L, "http.request: seal maps at most 8 field names to secret names");
+        return 2;
+      }
+      snprintf(seal_field[nseal], 64, "%s", f);
+      snprintf(seal_name[nseal], 64, "%s", nm);
+      nseal++;
+      lua_pop(L, 1);
+    }
+  }
+  lua_pop(L, 1);
+
+  /* secret_body: the body curl sends is an owned, expanded copy; the Lua body
+   * string (which holds only ${NAME} references) stays pinned and unused. */
+  char *xbody = NULL;
+  size_t xbody_len = 0;
+  lua_getfield(L, 1, "secret_body");
+  int secret_body = lua_toboolean(L, -1);
+  lua_pop(L, 1);
+  if (secret_body && body) {
+    char xerr[128];
+    xbody = expand_body_secrets(body, body_len, &xbody_len, xerr, sizeof(xerr));
+    if (!xbody) { lua_pushnil(L); lua_pushstring(L, xerr); return 2; }
+  }
+
   struct curl_slist *hdrs = NULL;
   lua_getfield(L, 1, "headers");
   if (lua_istable(L, -1)) {
@@ -197,6 +325,7 @@ static int l_http_request(lua_State *L) {
 
   CURL *curl = curl_easy_init();
   if (!curl) {
+    wipe_free(xbody, xbody_len);
     if (hdrs) curl_slist_free_all(hdrs);
     if (ctx.on_chunk_ref != LUA_NOREF)
       luaL_unref(L, LUA_REGISTRYINDEX, ctx.on_chunk_ref);
@@ -208,7 +337,10 @@ static int l_http_request(lua_State *L) {
   curl_easy_setopt(curl, CURLOPT_URL, url);
   curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method);
   if (hdrs) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
-  if (body) {
+  if (xbody) {
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, xbody);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, (long)xbody_len);
+  } else if (body) {
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, (long)body_len);
   }
@@ -227,6 +359,7 @@ static int l_http_request(lua_State *L) {
   if (ctx.on_chunk_ref != LUA_NOREF)
     luaL_unref(L, LUA_REGISTRYINDEX, ctx.on_chunk_ref);
   curl_easy_cleanup(curl);
+  wipe_free(xbody, xbody_len);
 
   if (ctx.cb_error) {
     /* the callback raised; surface it as a normal Lua error */
@@ -248,9 +381,45 @@ static int l_http_request(lua_State *L) {
     return 2;
   }
 
+  if (nseal > 0 && status >= 200 && status < 300) {
+    cJSON *j = ctx.body ? cJSON_ParseWithLength(ctx.body, ctx.len) : NULL;
+    wipe_free(ctx.body, ctx.cap);
+    ctx.body = NULL;
+    if (!cJSON_IsObject(j)) {
+      cJSON_Delete(j);
+      lua_pushnil(L);
+      lua_pushliteral(L, "http.request: the answer to seal is not a JSON object");
+      return 2;
+    }
+    char serr[600];
+    serr[0] = 0;
+    for (int k = 0; k < nseal && !serr[0]; k++) {
+      cJSON *it = cJSON_GetObjectItemCaseSensitive(j, seal_field[k]);
+      if (!cJSON_IsString(it) || !it->valuestring) continue;
+      const char *v = it->valuestring;
+      if (boggart_auth_put_secret(seal_name[k], v, strlen(v), serr, sizeof(serr)) != 0) break;
+      size_t vl = strlen(v);
+      volatile char *w = it->valuestring;
+      while (vl--) *w++ = 0;
+      cJSON_SetValuestring(it, "[sealed]");
+    }
+    if (serr[0]) {
+      cJSON_Delete(j);
+      lua_pushnil(L);
+      lua_pushfstring(L, "http.request: cannot seal the answer: %s", serr);
+      return 2;
+    }
+    char *out = cJSON_PrintUnformatted(j);
+    cJSON_Delete(j);
+    lua_pushinteger(L, status);
+    lua_pushstring(L, out ? out : "{}");
+    free(out);
+    return 2;
+  }
+
   lua_pushinteger(L, status);
   lua_pushlstring(L, ctx.body ? ctx.body : "", ctx.len);
-  free(ctx.body);
+  if (nseal > 0) wipe_free(ctx.body, ctx.cap); else free(ctx.body);
   return 2;
 }
 

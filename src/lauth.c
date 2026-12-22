@@ -1263,22 +1263,21 @@ int boggart_auth_secret(const char *name, char *out, size_t n) {
   return found;
 }
 
-/* auth.set_secret(name, value) -> true | nil, err. An empty value clears. */
-static int l_set_secret(lua_State *L) {
-  const char *name = luaL_checkstring(L, 1);
-  size_t vlen = 0;
-  const char *v = luaL_checklstring(L, 2, &vlen);
+/* Store (or, with vlen 0, clear) one named secret and save the file. -> 0, or
+ * -1 with err filled. Shared by auth.set_secret and by src/lhttp.c, which
+ * seals a token endpoint's answer here without the value entering Lua. */
+int boggart_auth_put_secret(const char *name, const char *v, size_t vlen,
+                            char *err, size_t errn) {
+  if (errn) err[0] = '\0';
   if (!secret_name_ok(name)) {
-    lua_pushnil(L);
-    lua_pushliteral(L, "a secret name is [A-Za-z_][A-Za-z0-9_]* (at most 63 characters)");
-    return 2;
+    snprintf(err, errn, "a secret name is [A-Za-z_][A-Za-z0-9_]* (at most 63 characters)");
+    return -1;
   }
   if (vlen >= AUTH_MAX || strlen(v) != vlen || strpbrk(v, "\r\n")) {
-    lua_pushnil(L);
-    lua_pushliteral(L, "a secret value is one line of at most 4095 bytes");
-    return 2;
+    snprintf(err, errn, "a secret value is one line of at most 4095 bytes");
+    return -1;
   }
-  int full = 0;
+  int full = 0, rc = 0;
   AUTH_LOCK();
   g_loaded = 0;
   auth_load();
@@ -1292,12 +1291,23 @@ static int l_set_secret(lua_State *L) {
     if (!dst) full = 1;
     else snprintf(dst, AUTH_MAX, "%s", v);
   }
-  char err[sizeof(g_save_err)];
-  err[0] = '\0';
-  if (!full && auth_save() != 0) snprintf(err, sizeof(err), "%s", g_save_err);
+  if (full) { snprintf(err, errn, "no free secret slot"); rc = -1; }
+  else if (auth_save() != 0) { snprintf(err, errn, "%s", g_save_err); rc = -1; }
   AUTH_UNLOCK();
-  if (full) { lua_pushnil(L); lua_pushliteral(L, "no free secret slot"); return 2; }
-  if (err[0]) { lua_pushnil(L); lua_pushstring(L, err); return 2; }
+  return rc;
+}
+
+/* auth.set_secret(name, value) -> true | nil, err. An empty value clears. */
+static int l_set_secret(lua_State *L) {
+  const char *name = luaL_checkstring(L, 1);
+  size_t vlen = 0;
+  const char *v = luaL_checklstring(L, 2, &vlen);
+  char err[sizeof(g_save_err) + 64];
+  if (boggart_auth_put_secret(name, v, vlen, err, sizeof(err)) != 0) {
+    lua_pushnil(L);
+    lua_pushstring(L, err);
+    return 2;
+  }
   lua_pushboolean(L, 1);
   return 1;
 }

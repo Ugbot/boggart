@@ -73,6 +73,40 @@ or the header line, so the value never enters Lua, the store, a listing or a
 log. A stored secret named in `command`, `args` or `url` is refused (it would
 show in `ps` or in a listing).
 
+### Servers that need OAuth
+
+```
+boggart mcp auth NAME                 # browser sign-in through a loopback redirect
+boggart mcp auth NAME --device        # a code to enter on another machine
+boggart mcp auth NAME --status        # signed in, expires in 52m, refreshable | none
+boggart mcp auth NAME --logout
+```
+
+An http server that answers 401 is shown as down with "requires
+authorization" and the command that signs in. `boggart mcp auth`
+(lua/mcpoauth.lua) finds the authorization server from the server's
+protected-resource metadata (RFC 9728, then RFC 8414; the 2025-03-26
+`/authorize` `/token` `/register` defaults for a server with neither),
+registers a public client (RFC 7591) unless the entry names one, and signs in
+with the authorization code grant and PKCE S256, or the device grant. Every
+request names the server as `resource` (RFC 8707). An entry can carry Claude's
+settings: `"oauth": {"clientId": "...", "callbackPort": 8765, "scope": "..."}`.
+
+The access and refresh tokens are sealed in the credential store under names
+bound to the server's URL (`MCPOAUTH_<hash>_AT`/`_RT`), and never enter Lua:
+the token endpoint's answer is stored in C and Lua sees `[sealed]`, the
+refresh token is put into the refresh request in C, and the access token into
+the `Authorization` header in C. `mcp-oauth.json` beside the auth file (0600)
+keeps the rest: endpoints, client id, scope, expiry. A token within 60 s of
+expiry is refreshed before a connect, and a 401 to a token gets one forced
+refresh and one retry. A refresh first takes a claim (a lock directory) so two
+processes do not both spend a rotating refresh token; one that finds the claim
+held waits and uses the holder's token, and a claim older than 60 s is a dead
+process's and is taken over. A refused refresh token is forgotten and the
+server asks for a sign-in again. A header the entry sets itself
+(`Authorization`) wins over a stored token. `boggart doctor` prints how many
+servers are signed in; `boggart mcp servers` prints each one's state.
+
 ### A GitHub token for boggart itself
 
 ```

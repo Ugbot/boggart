@@ -243,11 +243,12 @@ static void configure(lua_State *L, int argc, char **argv) {
      * BTEAM-57). Its --protocol/--allow/--timeout are the verb's. Before this,
      * `boggart mcp` was a one-shot prompt reading "mcp". */
     else if (strcmp(argv[i], "mcp") == 0) {
-      /* `boggart mcp servers|approve|deny|secret ...` -- the MCP
+      /* `boggart mcp servers|approve|deny|secret|auth ...` -- the MCP
        * servers boggart connects as a client (lua/mcpcli.lua, BPROJ-11/12,
        * BMUX-224): a command, not the stdio server. */
       if (i + 1 < argc && (strcmp(argv[i + 1], "servers") == 0 || strcmp(argv[i + 1], "approve") == 0
-          || strcmp(argv[i + 1], "deny") == 0 || strcmp(argv[i + 1], "secret") == 0)) {
+          || strcmp(argv[i + 1], "deny") == 0 || strcmp(argv[i + 1], "secret") == 0
+          || strcmp(argv[i + 1], "auth") == 0)) {
         mode = "mcpconfig"; consumed = ++i; i = argc;
       } else { mode = "mcp"; consumed = ++i; i = argc; }
     }

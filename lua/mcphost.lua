@@ -119,9 +119,30 @@ function M.add(spec)
   local cspec = {}
   for k, v in pairs(spec) do cspec[k] = v end
   cspec.client_caps = M.client_caps(spec)
+  -- An HTTP server signed in to with `boggart mcp auth` (lua/mcpoauth.lua)
+  -- gets its bearer token as a ${NAME} header the C client fills in. Also a
+  -- copy-only change: whether we hold a token is not part of the server's
+  -- identity, and must not churn the tool cache.
+  local oauth = M.oauth_for(spec)
+  if oauth then
+    oauth.ensure_fresh(spec.url)
+    cspec.headers = M.with_oauth_header(spec.headers, oauth.header(spec.url))
+  end
   local okc, conn, err = pcall(function()
     return mcp.connect(cspec)
   end)
+  -- A 401 to a token we hold: it may have been revoked or rotated early. One
+  -- forced refresh and one more try; a second 401 is the user's to fix.
+  if okc and not conn and oauth and M.needs_auth(err) and oauth.can_refresh(spec.url) then
+    local r = oauth.refresh(spec.url, true)
+    if r then
+      cspec.headers = M.with_oauth_header(spec.headers, oauth.header(spec.url))
+      okc, conn, err = pcall(function() return mcp.connect(cspec) end)
+    end
+  end
+  if okc and not conn and M.needs_auth(err) and (spec.transport == "http" or spec.transport == "sse") then
+    err = tostring(err) .. "; sign in with `boggart mcp auth " .. spec.name .. "`"
+  end
   M.connecting[spec.name] = nil
   if not okc then return nil, conn end
   if not conn then return nil, err end
@@ -151,6 +172,37 @@ function M.add(spec)
   local names = M.register_tools(spec.name, tools)
   M.cache_put(spec, tools, M.instructions[spec.name])
   return names
+end
+
+-- ---- OAuth (BBONE-151) -------------------------------------------------------------
+-- The error src/lmcp.c gives for a 401 or 403.
+function M.needs_auth(err)
+  return type(err) == "string" and err:find("requires authorization", 1, true) ~= nil
+end
+
+local function has_authorization(headers)
+  for _, h in ipairs(type(headers) == "table" and headers or {}) do
+    if type(h) == "string" and h:lower():match("^%s*authorization%s*:") then return true end
+  end
+  return false
+end
+
+-- The OAuth module for a spec that may use it: an HTTP server with a token
+-- stored for its URL and no Authorization header of its own (a configured
+-- header is the user's explicit choice and wins).
+function M.oauth_for(spec)
+  if not (spec.transport == "http" or spec.transport == "sse") or type(spec.url) ~= "string" then return nil end
+  if has_authorization(spec.headers) then return nil end
+  local ok, O = pcall(require, "mcpoauth")
+  if not ok or not O.has_token(spec.url) then return nil end
+  return O
+end
+
+function M.with_oauth_header(headers, line)
+  local out = {}
+  for _, h in ipairs(type(headers) == "table" and headers or {}) do out[#out + 1] = h end
+  if line then out[#out + 1] = line end
+  return out
 end
 
 -- ---- a server that goes away (BPROJ-13) ------------------------------------------

@@ -815,6 +815,14 @@ static cJSON *http_transact(mcpconn *c, const char *method, int id, cJSON *param
     *err = "the server no longer knows this session (HTTP 404)";
     return NULL;
   }
+  /* 401/403 is the server asking for credentials, not a broken server: say
+   * so in words lua/mcphost.lua can act on (refresh an OAuth token, or tell
+   * the user to sign in) instead of "no JSON-RPC response". */
+  if (status == 401 || status == 403) {
+    free(g.buf);
+    *err = seterr("the server requires authorization (HTTP %ld)", status);
+    return NULL;
+  }
   if (may_defer && status >= 400) {
     free(g.buf);
     *err = seterr("the server refused the message (HTTP %ld)", status);
