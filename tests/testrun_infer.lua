@@ -114,6 +114,32 @@ do
   ok(again == nil and tostring(aerr):find("already exists", 1, true), "init never overwrites a manifest")
 end
 
+-- ---- the agent tool: test_run{init=true} ----------------------------------------------
+do
+  local tool = require("testrun.tool")
+  ok(tool.tool.input_schema.properties.init ~= nil, "test_run declares an init argument")
+  local dir = project("py_tool", { ["pyproject.toml"] = "[project]\nname = \"t\"\n",
+                                   ["tests/test_a.py"] = "def test_a():\n    assert True\n" })
+  local out = tool.run({ init = true }, { cwd = dir })
+  ok(out:find("wrote " .. dir .. "/boggart.tests.lua", 1, true), "test_run{init=true} writes at the working directory: " .. out)
+  ok(out:find("adapter = \"pytest\"", 1, true), "the reply carries the draft for review: " .. out)
+  local mf, ferr = testrun.load(dir)
+  ok(mf ~= nil and mf.source_kind == "file", "the tool's draft loads via the loader: " .. tostring(ferr))
+  local want = assert(infer.source(dir))
+  local f = assert(io.open(dir .. "/boggart.tests.lua", "rb"))
+  ok(f:read("a") == want, "the tool wrote exactly what init infers")
+  f:close()
+
+  out = tool.run({ init = true }, { cwd = dir })
+  ok(out:find("^Error:") and out:find("already exists", 1, true), "the tool never overwrites a manifest: " .. out)
+  out = tool.run({ init = true, list = true }, { cwd = dir })
+  ok(out:find("^Error:") and out:find("runs nothing", 1, true), "init with a selection is refused: " .. out)
+
+  local other = project("py_root", { ["pyproject.toml"] = "" })
+  out = tool.run({ init = true, root = other .. "/" }, { cwd = dir })
+  ok(sys.stat(other .. "/boggart.tests.lua") == "file", "root= picks where init writes: " .. out)
+end
+
 -- ---- loop runs it at trust inferred; gate refuses it --------------------------------
 do
   local dir = project("mk", { Makefile = "test:\n\ttouch ran_by_suite\n" })

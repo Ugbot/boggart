@@ -3,6 +3,7 @@
 --
 --   test_run{ profile, suites, labels, mode, jobs, list }   run the manifest
 --   test_run{ criterion = N }                              prove one criterion
+--   test_run{ init = true }                                write a draft manifest
 --
 -- The same runner `boggart test` and `boggart tracker prove` drive, so what the
 -- model is told is the runner's verdict, not its own reading of a log. With
@@ -45,6 +46,24 @@ function M.run(a, ctx)
     return "Error: mode is loop or gate, not '" .. tostring(a.mode) .. "'"
   end
 
+  if a.init then
+    if (a.criterion ~= nil and a.criterion ~= "") or list_of(a.suites) or list_of(a.labels) or a.list then
+      -- init runs nothing; a selection beside it would read as if it had.
+      return "Error: init writes a manifest and runs nothing; drop criterion, suites, labels and list"
+    end
+    -- The working directory, not the nearest manifest upward: init is for a
+    -- project that has none, and a parent's manifest is not this project's.
+    local root = (a.root and a.root ~= "") and (tostring(a.root):gsub("/+$", "")) or ctx.cwd or require("uv").cwd()
+    local path, err = require("testrun").init(root)
+    if not path then return "Error: " .. tostring(err) end
+    local f = io.open(path, "rb")
+    local text = f and f:read("a") or ""
+    if f then f:close() end
+    -- The draft goes back to the model so it can review it in the same turn:
+    -- an inferred guess is weaker than a declaration until someone checks it.
+    return "wrote " .. path .. ": a draft inferred from what is at the root; review it, then commit it\n" .. text
+  end
+
   if a.criterion ~= nil and a.criterion ~= "" then
     local id = math.tointeger(tonumber(a.criterion))
     if not id then return "Error: criterion is a criterion id (a whole number), not '" .. tostring(a.criterion) .. "'" end
@@ -81,7 +100,8 @@ M.tool = {
     .. "test runner and get its verdict: pass, fail, inconclusive or infra, with the failing tests named. "
     .. "Prefer this to running tests through bash: the verdict is the runner's, and only it can prove a "
     .. "tracker criterion. `criterion` runs that acceptance criterion's test_ref and records the result "
-    .. "on the tracker as the runner's. `list` shows the plan and runs nothing.",
+    .. "on the tracker as the runner's. `list` shows the plan and runs nothing. "
+    .. "`init` writes a draft boggart.tests.lua inferred from the project's files (never over an existing one).",
   input_schema = {
     type = "object",
     properties = {
@@ -92,6 +112,7 @@ M.tool = {
       jobs = { type = "integer", description = "suites at once (default 1)" },
       list = { type = "boolean", description = "print the plan and run nothing" },
       criterion = { type = "integer", description = "tracker criterion id: run its test_ref and record the result" },
+      init = { type = "boolean", description = "write a draft boggart.tests.lua at root (default: the working directory) inferred from its files; runs nothing" },
       root = { type = "string", description = "project root (default: nearest boggart.tests.lua upward)" },
     },
   },

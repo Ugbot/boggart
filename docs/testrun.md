@@ -23,7 +23,7 @@ Built so far:
 - the `test_run` agent tool (`lua/testrun/tool.lua`): the same runner for a model, and `test_run{criterion=N}`,
   which proves one tracker criterion;
 - inferred manifests (`lua/testrun/infer.lua`): a manifest guessed for a project that declares none, and
-  `boggart test --init`, which writes it out as a draft.
+  `boggart test --init` and `test_run{init=true}`, which write it out as a draft.
 
 ## Spawn: `proc.start`
 
@@ -255,7 +255,7 @@ An inferred manifest is a guess, so it proves less than a declared one:
   nothing. `testrun.verdict` applies the same rule to a run made some other way;
 - in loop mode it runs like any other plan.
 
-`testrun.init(root)` (and `boggart test --init`) writes the inferred text to `<root>/boggart.tests.lua`, with a
+`testrun.init(root)` (and `boggart test --init`, and the `test_run{init=true}` tool call) writes the inferred text to `<root>/boggart.tests.lua`, with a
 header saying it is a draft to review. It checks the text loads first and never overwrites an existing manifest.
 The written file plans the same builds and suites as the inference; once committed, it is declared and counts in
 gate mode.
@@ -839,6 +839,11 @@ either way.
 (docs/tracker.md) and records the result with `source = runner` and the sha256 of the verdict.json it came from, so
 a strict close accepts it. `criterion` picks its own tests, so it refuses `suites`, `labels` and `list`.
 
+`init = true` writes the inferred draft `boggart.tests.lua` (`testrun.init`, as `boggart test --init` does) at
+`root`, or else the working directory, not the nearest manifest upward, and returns the path and the text so the
+model can review it. It never overwrites a manifest, runs nothing, and refuses `criterion`, `suites`, `labels` and
+`list` beside it.
+
 The tool runs whatever the checkout's manifest declares, so its effect is `exec`: smart mode asks before each call,
 as it does for `bash`, and headless runs follow `BOGGART_HEADLESS_POLICY`. Not built yet: a permission class that
 lets the manifest's own argv run without an ask, the exit contract reading `verdict.status`, and a remote backend.
@@ -846,8 +851,9 @@ lets the manifest's own argv run without an ask, the exit contract reading `verd
 ## Limits
 
 This is not a sandbox. A child can still read any file the user can, reach the network, and start processes that
-leave its process group (`setsid`, a double fork); `testrun.run` kills what is left in the group, but nothing yet
-finds a process that left it. A child started in the background (`cmd &`) keeps running after `verify_cmd.run` returns
+leave its process group (`setsid`, a double fork); `testrun.run` kills what is left in the group and the stray
+sweep (above) finds most that left it, but not a daemon that clears its environment, leaves the run dir and drops
+its fds, and Windows has no sweep. A child started in the background (`cmd &`) keeps running after `verify_cmd.run` returns
 and its run dir is removed. The environment keeps credentials held in environment variables out of the child, and
 the private HOME keeps the child's dotfiles away from the user's own. Files on disk that hold credentials are not
 protected yet.
