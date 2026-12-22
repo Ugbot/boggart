@@ -68,8 +68,12 @@ actually hit either streams or parks, so it's catchable with the design below.
     the broker, and a peer's empty `bus.pull` asks for the next item (it
     arrives for a later pull). Same drop policy as in-process: publications
     are shed and counted when a connection backs up, work items never are.
-    Shared queue items are at-most-once (a peer that dies loses the item it
-    was handed). POSIX only. Test: `tests/bus_ipc.lua`.
+    Limits, each a decision rather than a missing piece: shared queue items
+    are at-most-once (a peer that dies loses the item it was handed); a queue
+    item's tag does not cross the socket; the connection is unref'd, so it
+    never keeps a finished process alive and the host must drive its own loop
+    for delivery; POSIX only (no Windows named-pipe transport). Test:
+    `tests/bus_ipc.lua`.
 - **Out-of-band control.** The supervisor sends pause/kill/steer/inspect over the
   fabric, delivered two ways: the **message** rides the ring (steer/inbox,
   consumed at safepoints) *and* an atomic **control flag** is polled by each
@@ -328,7 +332,8 @@ These are load-bearing; the pool must respect them:
   measured.
 - `lua_sethook` overhead: a count hook every N instructions has a cost; N is
   tunable, and only worker states need it (the main state carries no agent).
-- Cross-process (`ipc://`, the Aeron URIs) is Phase-6+; v1 is `inproc://` threads.
+- Cross-process: `ipc://` between processes on one host is built (above); the
+  Aeron URIs across hosts are not.
 - Deciding what a supervisor "kill" does to in-flight work (checkpoint vs discard)
   — reuse the exit-contract / checkpoint machinery already in `thread.lua`.
 
