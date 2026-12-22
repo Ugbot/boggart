@@ -1229,6 +1229,11 @@ foreach(suite jail_macos jail_linux exec_jail)
   add_test(NAME ${suite} COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/${suite} BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/${suite}.lua)
   set_tests_properties(${suite} PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
 endforeach()
+# browser (BMUX-7): the CDP browser tool. A stand-in browser (this binary on
+# fds 3/4) covers the pipe everywhere; a real Chrome/Chromium/Edge/Brave, where
+# installed, runs the P6 gate flow against a local page.
+add_test(NAME browser COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/browser BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/browser.lua)
+set_tests_properties(browser PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
 # claims_xproc: file claims shared between processes through the store
 # (BSWARM-53); it backgrounds a second boggart, so it gets the binary's path.
 add_test(NAME claims_xproc COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/claims_xproc BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/claims_xproc.lua)

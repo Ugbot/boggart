@@ -4,7 +4,9 @@ A model that can name a URL can point the agent at anything the agent's
 machine can reach: a loopback admin port, a cloud metadata address, a box on
 the LAN. `lua/egress.lua` is the policy for HTTP requests whose URL the model
 chose. Today that is `web_fetch`; any new tool that takes a URL from the model
-should build its request through `egress.request_opts`.
+should build its request through `egress.request_opts`. The `browser` tool is
+the exception: the pages it loads make their own requests, so it is gated as an
+`exec` tool instead ([browser.md](browser.md)).
 
 Endpoints the user configured (model providers, the `web_search` provider, MCP
 servers) are not model-chosen and do not go through it. Commands run by the

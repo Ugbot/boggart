@@ -1,0 +1,701 @@
+-- browser.lua -- a headless Chromium driven over the DevTools protocol (CDP),
+-- and the agent's `browser` tool on top of it (BMUX-7, first slice of BMUX-50).
+--
+-- Why a separate browser process and not a webview: boggart links no web
+-- engine and should not have to. Any installed Chrome, Chromium, Edge or Brave
+-- already speaks CDP, so the agent gets a real browser (JS, layout, a11y tree)
+-- for the price of a pipe.
+--
+-- Why --remote-debugging-pipe and not the WebSocket port: the pipe needs no
+-- WebSocket client, opens no TCP port another local process could drive, and
+-- closes when boggart dies, which makes Chrome exit with it. Chrome reads
+-- NUL-terminated JSON on fd 3 and writes it on fd 4; luv's spawn hands it those.
+--
+-- Everything is on the one uv loop. A call waits by yielding "proc" when it
+-- runs on a scheduler coroutine (so other agents keep turning) and by running
+-- the loop itself otherwise; a timer bounds every wait.
+--
+--   local b = browser.open{ exe=, headless=true, profile=dir, timeout_s=n }
+--   b:call(method, params[, timeout_s])  -> result | nil, err   (page session)
+--   b:navigate(url)                      -> { url=, title= } | nil, err
+--   b:snapshot{ interactive=bool }       -> text with [ref=eN] | nil, err
+--   b:click(ref) / b:fill(ref, text) / b:type(text[, ref]) / b:press(key)
+--   b:eval(js)                           -> value | nil, err
+--   b:console{ clear=bool } / b:network{ clear=bool }  -> list of entries
+--   b:screenshot(path)                   -> path | nil, err
+--   b:close()
+--
+-- Element refs come from the last snapshot: e1, e2, ... name accessibility
+-- nodes, mapped to their DOM node, the way agent-browser scripts address them.
+local uv = require("uv")
+local json = require("json")
+
+local M = {}
+
+M.TIMEOUT_S = 30          -- one CDP call or one page load
+M.MAX_LOG = 500           -- console and network entries kept per browser
+M.MAX_TEXT = 200          -- longest name or value shown in a snapshot line
+
+-- ---- finding a browser ------------------------------------------------------
+
+local function is_file(p)
+  local st = p and sys.stat(p)
+  return st ~= nil and st ~= false
+end
+
+local MAC_APPS = {
+  "Google Chrome.app/Contents/MacOS/Google Chrome",
+  "Chromium.app/Contents/MacOS/Chromium",
+  "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+  "Brave Browser.app/Contents/MacOS/Brave Browser",
+}
+local PATH_NAMES = { "google-chrome", "google-chrome-stable", "chromium", "chromium-browser",
+  "microsoft-edge", "brave-browser", "chrome" }
+
+-- find([exe]) -> path | nil, err. An explicit exe, then $BOGGART_BROWSER, then
+-- the usual install places, then $PATH.
+function M.find(exe)
+  exe = exe or os.getenv("BOGGART_BROWSER")
+  if exe and exe ~= "" then
+    if is_file(exe) then return exe end
+    return nil, "browser not found at " .. exe
+  end
+  local home = sys.home and sys.home() or os.getenv("HOME") or ""
+  for _, root in ipairs{ "/Applications/", home .. "/Applications/" } do
+    for _, app in ipairs(MAC_APPS) do
+      if is_file(root .. app) then return root .. app end
+    end
+  end
+  local sep = package.config:sub(1, 1) == "\\" and ";" or ":"
+  for dir in (os.getenv("PATH") or ""):gmatch("[^" .. sep .. "]+") do
+    for _, name in ipairs(PATH_NAMES) do
+      local p = dir .. "/" .. name
+      if is_file(p) then return p end
+    end
+  end
+  return nil, "no Chrome, Chromium, Edge or Brave found (set BOGGART_BROWSER to its executable)"
+end
+
+-- ---- waiting on the loop ----------------------------------------------------
+
+-- Wait until done() is true or timeout_s passes. The timer is what guarantees
+-- uv.run("once") returns even when the browser says nothing.
+local function wait(done, timeout_s)
+  if done() then return true end
+  local fired = false
+  local t = uv.new_timer()
+  uv.timer_start(t, math.floor((timeout_s or M.TIMEOUT_S) * 1000), 0, function() fired = true end)
+  local tick = uv.new_timer()
+  -- a short repeating tick so a coroutine waiter is resumed promptly
+  uv.timer_start(tick, 20, 20, function() end)
+  while not done() and not fired do
+    if coroutine.isyieldable() then coroutine.yield("proc", t) else uv.run("once") end
+  end
+  pcall(uv.timer_stop, t); pcall(uv.close, t)
+  pcall(uv.timer_stop, tick); pcall(uv.close, tick)
+  return done()
+end
+M._wait = wait
+
+-- ---- the browser ------------------------------------------------------------
+
+local Browser = {}
+Browser.__index = Browser
+
+local seq = 0
+
+local function push_capped(list, entry)
+  list[#list + 1] = entry
+  if #list > M.MAX_LOG then table.remove(list, 1) end
+end
+
+local function remote_value(o)
+  if type(o) ~= "table" then return tostring(o) end
+  if o.value ~= nil and o.value ~= json.null then
+    return type(o.value) == "table" and json.encode(o.value) or tostring(o.value)
+  end
+  return o.description or o.unserializableValue or o.type or "?"
+end
+
+-- Events the browser keeps for the agent. Everything else is counted only.
+function Browser:_event(msg)
+  local m, p = msg.method, msg.params or {}
+  self.events[m] = (self.events[m] or 0) + 1
+  if m == "Runtime.consoleAPICalled" then
+    local parts = {}
+    for i, a in ipairs(p.args or {}) do parts[i] = remote_value(a) end
+    push_capped(self.console_log, { level = p.type or "log", text = table.concat(parts, " ") })
+  elseif m == "Runtime.exceptionThrown" then
+    local d = p.exceptionDetails or {}
+    local text = d.exception and d.exception.description or d.text or "exception"
+    push_capped(self.console_log, { level = "error", text = text })
+  elseif m == "Log.entryAdded" then
+    local e = p.entry or {}
+    push_capped(self.console_log, { level = e.level or "info", text = (e.text or "")
+      .. (e.url and e.url ~= "" and (" (" .. e.url .. ")") or "") })
+  elseif m == "Network.requestWillBeSent" then
+    local r = { id = p.requestId, method = p.request and p.request.method, url = p.request and p.request.url,
+      type = p.type }
+    self.net_by_id[p.requestId] = r
+    push_capped(self.network_log, r)
+  elseif m == "Network.responseReceived" then
+    local r = self.net_by_id[p.requestId]
+    if r and p.response then r.status = p.response.status; r.mime = p.response.mimeType end
+  elseif m == "Network.loadingFailed" then
+    local r = self.net_by_id[p.requestId]
+    if r then r.failed = p.errorText or "failed" end
+  elseif m == "Target.detachedFromTarget" and p.sessionId == self.session_id then
+    self.session_id = nil
+  end
+end
+
+function Browser:_on_data(data)
+  self.buf = self.buf .. data
+  while true do
+    local z = self.buf:find("\0", 1, true)
+    if not z then break end
+    local frame = self.buf:sub(1, z - 1)
+    self.buf = self.buf:sub(z + 1)
+    local ok, msg = pcall(json.decode, frame)
+    if ok and type(msg) == "table" then
+      if msg.id then self.replies[msg.id] = msg
+      elseif msg.method then self:_event(msg) end
+    end
+  end
+end
+
+-- open(opts) -> browser | nil, err
+function M.open(opts)
+  opts = opts or {}
+  local exe, err = M.find(opts.exe)
+  if not exe then return nil, err end
+  seq = seq + 1
+  local profile, temp = opts.profile, false
+  if not profile then
+    profile = sys.tmpdir() .. "/boggart-browser-" .. sys.pid() .. "-" .. seq
+    temp = true
+  end
+  local args = {
+    "--remote-debugging-pipe",
+    "--user-data-dir=" .. profile,
+    "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
+    "--disable-sync", "--disable-component-update", "--mute-audio",
+    -- A throwaway profile has no business in the user's keychain: without
+    -- these, macOS Chrome can block its network service on a keychain prompt
+    -- nobody will answer, and Linux Chrome asks the desktop's secret store.
+    "--use-mock-keychain", "--password-store=basic",
+  }
+  if opts.headless ~= false then args[#args + 1] = "--headless=new" end
+  for _, a in ipairs(opts.args or {}) do args[#args + 1] = a end
+  args[#args + 1] = "about:blank"
+
+  local self = setmetatable({
+    exe = exe, profile = profile, temp_profile = temp, buf = "", next_id = 0,
+    replies = {}, events = {}, console_log = {}, network_log = {}, net_by_id = {},
+    refs = {}, timeout_s = opts.timeout_s or M.TIMEOUT_S,
+  }, Browser)
+  self.to_browser, self.from_browser = uv.new_pipe(false), uv.new_pipe(false)
+  -- fd 3 is what Chrome reads, fd 4 what it writes. Its stdout and stderr go
+  -- nowhere: headless Chrome is chatty and none of it is for the agent.
+  local handle, pid = uv.spawn(exe, { args = args,
+    stdio = { nil, nil, nil, self.to_browser, self.from_browser } }, function(code, signal)
+    self.dead = true
+    self.exit_code, self.exit_signal = code, signal
+  end)
+  if not handle then
+    pcall(uv.close, self.to_browser); pcall(uv.close, self.from_browser)
+    return nil, "could not start " .. exe .. ": " .. tostring(pid)
+  end
+  self.handle, self.pid = handle, pid
+  uv.read_start(self.from_browser, function(rerr, data)
+    if data then self:_on_data(data)
+    else self.eof = true end
+  end)
+
+  local version, verr = self:call_browser("Browser.getVersion", {})
+  if not version then self:close(); return nil, "browser did not answer: " .. tostring(verr) end
+  self.product = version.product
+  local target, terr = self:call_browser("Target.createTarget", { url = "about:blank" })
+  if not target then self:close(); return nil, terr end
+  self.target_id = target.targetId
+  local att, aerr = self:call_browser("Target.attachToTarget", { targetId = target.targetId, flatten = true })
+  if not att then self:close(); return nil, aerr end
+  self.session_id = att.sessionId
+  for _, domain in ipairs{ "Page", "Runtime", "Network", "Log" } do
+    local ok, derr = self:call(domain .. ".enable", {})
+    if not ok then self:close(); return nil, derr end
+  end
+  return self
+end
+
+function Browser:_send(method, params, session, timeout_s)
+  if self.dead or self.closed then return nil, "browser is not running" end
+  self.next_id = self.next_id + 1
+  local id = self.next_id
+  local msg = { id = id, method = method, params = params or {} }
+  if session then msg.sessionId = session end
+  uv.write(self.to_browser, json.encode(msg) .. "\0")
+  local got = wait(function() return self.replies[id] ~= nil or self.dead or self.eof end,
+    timeout_s or self.timeout_s)
+  local reply = self.replies[id]
+  self.replies[id] = nil
+  if not got or not reply then
+    if self.dead or self.eof then return nil, method .. ": browser exited" end
+    return nil, method .. ": no answer within " .. tostring(timeout_s or self.timeout_s) .. "s"
+  end
+  if reply.error then
+    return nil, method .. ": " .. tostring(reply.error.message or json.encode(reply.error))
+  end
+  return reply.result or {}
+end
+
+-- A browser-level command (Target.*, Browser.*).
+function Browser:call_browser(method, params, timeout_s) return self:_send(method, params, nil, timeout_s) end
+
+-- A command to the page this browser drives.
+function Browser:call(method, params, timeout_s)
+  if not self.session_id then return nil, "the page is gone (its tab was closed)" end
+  return self:_send(method, params, self.session_id, timeout_s)
+end
+
+function Browser:eval(expr)
+  local r, err = self:call("Runtime.evaluate", { expression = expr, returnByValue = true,
+    awaitPromise = true, userGesture = true })
+  if not r then return nil, err end
+  if r.exceptionDetails then
+    local d = r.exceptionDetails
+    return nil, "page threw: " .. tostring(d.exception and d.exception.description or d.text)
+  end
+  local v = r.result and r.result.value
+  if v == json.null then v = nil end
+  return v, nil, r.result
+end
+
+function Browser:location()
+  local v = self:eval("({url: location.href, title: document.title})")
+  return type(v) == "table" and v or { url = "?", title = "" }
+end
+
+function Browser:navigate(url)
+  if type(url) ~= "string" or url == "" then return nil, "navigate needs a url" end
+  -- Counted before the command goes: the load event can come right behind the
+  -- reply and must not be missed.
+  local loads = self.events["Page.loadEventFired"] or 0
+  local r, err = self:call("Page.navigate", { url = url })
+  if not r then return nil, err end
+  if r.errorText and r.errorText ~= "" then return nil, "navigate " .. url .. ": " .. r.errorText end
+  -- No loaderId means a same-document navigation (a #fragment): no load event.
+  if r.loaderId then
+    if not wait(function() return (self.events["Page.loadEventFired"] or 0) > loads or self.dead end,
+        self.timeout_s) then
+      return nil, "navigate " .. url .. ": page did not finish loading within " .. self.timeout_s .. "s"
+    end
+  end
+  self.refs = {}
+  return self:location()
+end
+
+-- ---- snapshot ---------------------------------------------------------------
+
+-- Roles that are layout, not content: their children are shown in their place.
+local TRANSPARENT = { generic = true, none = true, presentation = true, LineBreak = true,
+  InlineTextBox = true, LayoutTable = true, LayoutTableRow = true, LayoutTableCell = true }
+local TEXT = { StaticText = true }
+M.INTERACTIVE = { button = true, link = true, textbox = true, searchbox = true, checkbox = true,
+  radio = true, combobox = true, listbox = true, option = true, menuitem = true,
+  menuitemcheckbox = true, menuitemradio = true, tab = true, switch = true, slider = true,
+  spinbutton = true, treeitem = true }
+
+local function clip(s)
+  s = tostring(s or ""):gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
+  if #s > M.MAX_TEXT then s = s:sub(1, M.MAX_TEXT) .. "..." end
+  return s
+end
+
+local function axval(v)
+  if type(v) ~= "table" then return nil end
+  local x = v.value
+  if x == nil or x == json.null then return nil end
+  return x
+end
+
+-- render(nodes, opts) -> text, refs. Pure: takes Accessibility.getFullAXTree's
+-- node list, so it is tested without a browser. refs maps "eN" to the node's
+-- backendDOMNodeId.
+function M.render(nodes, opts)
+  opts = opts or {}
+  local by_id, root = {}, nil
+  for _, n in ipairs(nodes or {}) do
+    by_id[n.nodeId] = n
+    if not root and (n.parentId == nil or n.parentId == json.null) then root = n end
+  end
+  local lines, refs, count = {}, {}, 0
+  local function walk(n, depth, parent_name)
+    local role = axval(n.role) or ""
+    local name = clip(axval(n.name))
+    local show = not n.ignored and not TRANSPARENT[role] and role ~= ""
+    if show and TEXT[role] then
+      -- text that only repeats its parent's accessible name says nothing new
+      if name ~= "" and name ~= parent_name and not opts.interactive then
+        lines[#lines + 1] = string.rep("  ", depth) .. "- text: " .. json.encode(name)
+      end
+      return
+    end
+    if show and opts.interactive and not M.INTERACTIVE[role] then show = false end
+    local child_depth = depth
+    if show then
+      local line = string.rep("  ", opts.interactive and 0 or depth) .. "- " .. role
+      if name ~= "" then line = line .. " " .. json.encode(name) end
+      local props = {}
+      for _, p in ipairs(n.properties or {}) do
+        local v = axval(p.value)
+        if p.name == "level" and v then props[#props + 1] = "level=" .. tostring(v)
+        elseif (p.name == "checked" or p.name == "pressed") and (v == true or v == "true" or v == "mixed") then
+          props[#props + 1] = v == "mixed" and p.name .. "=mixed" or p.name
+        elseif (p.name == "disabled" or p.name == "focused" or p.name == "required") and v == true then
+          props[#props + 1] = p.name
+        elseif p.name == "expanded" and v ~= nil then props[#props + 1] = "expanded=" .. tostring(v)
+        end
+      end
+      if n.backendDOMNodeId and n.backendDOMNodeId ~= json.null then
+        count = count + 1
+        local ref = "e" .. count
+        refs[ref] = n.backendDOMNodeId
+        props[#props + 1] = "ref=" .. ref
+      end
+      for _, p in ipairs(props) do line = line .. " [" .. p .. "]" end
+      local value = axval(n.value)
+      if value ~= nil and value ~= "" then line = line .. ": " .. json.encode(clip(value)) end
+      lines[#lines + 1] = line
+      child_depth = depth + 1
+    end
+    for _, cid in ipairs(n.childIds or {}) do
+      local c = by_id[cid]
+      if c then walk(c, child_depth, show and name or parent_name) end
+    end
+  end
+  if root then walk(root, 0, nil) end
+  return table.concat(lines, "\n"), refs
+end
+
+function Browser:snapshot(opts)
+  local r, err = self:call("Accessibility.getFullAXTree", {})
+  if not r then return nil, err end
+  local text, refs = M.render(r.nodes, opts)
+  self.refs = refs
+  local loc = self:location()
+  return string.format("page: %s\ntitle: %s\n%s", tostring(loc.url), tostring(loc.title),
+    text ~= "" and text or "(empty page)")
+end
+
+-- ---- acting on elements -----------------------------------------------------
+
+function Browser:_node(ref)
+  if type(ref) ~= "string" then return nil, "a ref (e.g. e3) from the last snapshot is needed" end
+  ref = ref:gsub("^@", ""):gsub("^ref=", "")
+  local id = self.refs[ref]
+  if not id then return nil, "unknown ref " .. ref .. ": take a new snapshot (refs reset on each one and on navigate)" end
+  return id
+end
+
+function Browser:_object(ref)
+  local id, err = self:_node(ref)
+  if not id then return nil, err end
+  local r, rerr = self:call("DOM.resolveNode", { backendNodeId = id })
+  if not r then return nil, rerr end
+  local obj = r.object and r.object.objectId
+  if not obj then return nil, "element is gone: take a new snapshot" end
+  return obj
+end
+
+function Browser:_on(ref, fn, ...)
+  local obj, err = self:_object(ref)
+  if not obj then return nil, err end
+  local args = {}
+  for i, v in ipairs{ ... } do args[i] = { value = v } end
+  local r, cerr = self:call("Runtime.callFunctionOn", { objectId = obj, functionDeclaration = fn,
+    arguments = args, returnByValue = true, awaitPromise = true, userGesture = true })
+  if not r then return nil, cerr end
+  if r.exceptionDetails then
+    local d = r.exceptionDetails
+    return nil, "page threw: " .. tostring(d.exception and d.exception.description or d.text)
+  end
+  return r.result and r.result.value
+end
+
+-- A click is real mouse input at the element's centre, so handlers that check
+-- isTrusted or hit-testing behave as they do for a person. When the element
+-- has no box (hidden, zero-size) the DOM click is the fallback.
+function Browser:click(ref)
+  local id, err = self:_node(ref)
+  if not id then return nil, err end
+  self:call("DOM.scrollIntoViewIfNeeded", { backendNodeId = id })
+  local q = self:call("DOM.getContentQuads", { backendNodeId = id })
+  local quad = q and q.quads and q.quads[1]
+  if quad and #quad >= 8 then
+    local x = (quad[1] + quad[3] + quad[5] + quad[7]) / 4
+    local y = (quad[2] + quad[4] + quad[6] + quad[8]) / 4
+    for _, kind in ipairs{ "mouseMoved", "mousePressed", "mouseReleased" } do
+      local ok, merr = self:call("Input.dispatchMouseEvent", { type = kind, x = x, y = y,
+        button = kind == "mouseMoved" and "none" or "left", clickCount = kind == "mouseMoved" and 0 or 1 })
+      if not ok then return nil, merr end
+    end
+    return true
+  end
+  local ok, cerr = self:_on(ref, "function(){ this.click(); return true }")
+  if ok == nil then return nil, cerr end
+  return true
+end
+
+-- fill sets the value through the element's own prototype setter and fires
+-- input and change, which is what frameworks that track the value (React's
+-- controlled inputs) listen for; assigning .value alone is invisible to them.
+local FILL = [[function(v){
+  this.scrollIntoView({block: 'center'}); this.focus();
+  if (this.isContentEditable) { this.textContent = v; }
+  else {
+    const d = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(this), 'value');
+    if (d && d.set) d.set.call(this, v); else this.value = v;
+  }
+  this.dispatchEvent(new Event('input', {bubbles: true}));
+  this.dispatchEvent(new Event('change', {bubbles: true}));
+  return true }]]
+
+function Browser:fill(ref, text)
+  local ok, err = self:_on(ref, FILL, tostring(text or ""))
+  if ok == nil then return nil, err end
+  return true
+end
+
+-- type inserts text at the focus (after focusing ref when given), as typing would.
+function Browser:type(text, ref)
+  if ref then
+    local ok, err = self:_on(ref, "function(){ this.focus(); return true }")
+    if ok == nil then return nil, err end
+  end
+  local ok, err = self:call("Input.insertText", { text = tostring(text or "") })
+  if not ok then return nil, err end
+  return true
+end
+
+local KEYS = {
+  Enter = { code = "Enter", vk = 13, text = "\r" }, Tab = { code = "Tab", vk = 9 },
+  Escape = { code = "Escape", vk = 27 }, Backspace = { code = "Backspace", vk = 8 },
+  Delete = { code = "Delete", vk = 46 }, Space = { key = " ", code = "Space", vk = 32, text = " " },
+  ArrowUp = { code = "ArrowUp", vk = 38 }, ArrowDown = { code = "ArrowDown", vk = 40 },
+  ArrowLeft = { code = "ArrowLeft", vk = 37 }, ArrowRight = { code = "ArrowRight", vk = 39 },
+  Home = { code = "Home", vk = 36 }, End = { code = "End", vk = 35 },
+  PageUp = { code = "PageUp", vk = 33 }, PageDown = { code = "PageDown", vk = 34 },
+}
+
+function Browser:press(key)
+  if type(key) ~= "string" or key == "" then return nil, "press needs a key (Enter, Tab, Escape, a letter...)" end
+  local k = KEYS[key]
+  local down
+  if k then
+    down = { key = k.key or key, code = k.code, windowsVirtualKeyCode = k.vk, text = k.text }
+  elseif #key == 1 then
+    down = { key = key, text = key, windowsVirtualKeyCode = key:upper():byte() }
+  else
+    return nil, "unknown key " .. key
+  end
+  down.type = down.text and "keyDown" or "rawKeyDown"
+  local ok, err = self:call("Input.dispatchKeyEvent", down)
+  if not ok then return nil, err end
+  ok, err = self:call("Input.dispatchKeyEvent", { type = "keyUp", key = down.key, code = down.code,
+    windowsVirtualKeyCode = down.windowsVirtualKeyCode })
+  if not ok then return nil, err end
+  return true
+end
+
+local function take(list, clear)
+  local out = {}
+  for i, e in ipairs(list) do out[i] = e end
+  if clear then for i = #list, 1, -1 do list[i] = nil end end
+  return out
+end
+
+-- A page logs asynchronously: the message from a click's handler can still be
+-- on its way when the click's own reply lands. Replies and events share one
+-- ordered pipe, so the answer to a no-op evaluated in the page arrives after
+-- everything the page said before it.
+function Browser:_flush()
+  self:call("Runtime.evaluate", { expression = "0", returnByValue = true }, 5)
+end
+
+function Browser:console(opts)
+  self:_flush()
+  return take(self.console_log, opts and opts.clear)
+end
+
+function Browser:network(opts)
+  self:_flush()
+  local out = take(self.network_log, opts and opts.clear)
+  if opts and opts.clear then self.net_by_id = {} end
+  return out
+end
+
+function Browser:screenshot(path)
+  if type(path) ~= "string" or path == "" then return nil, "screenshot needs a path" end
+  local r, err = self:call("Page.captureScreenshot", { format = "png" })
+  if not r then return nil, err end
+  local f, ferr = io.open(path, "wb")
+  if not f then return nil, ferr end
+  f:write(require("b64").decode(r.data or ""))
+  f:close()
+  return path
+end
+
+function Browser:close()
+  if self.closed then return end
+  if not self.dead then
+    -- Browser.close lets Chrome flush the profile; the kill is the backstop.
+    pcall(self._send, self, "Browser.close", {}, nil, 5)
+    wait(function() return self.dead end, 5)
+    if not self.dead and self.handle then pcall(uv.process_kill, self.handle, "sigkill") end
+    wait(function() return self.dead end, 2)
+  end
+  self.closed = true
+  for _, h in ipairs{ self.to_browser, self.from_browser, self.handle } do
+    if h and not uv.is_closing(h) then pcall(uv.close, h) end
+  end
+  if self.temp_profile then pcall(sys.rmtree, self.profile) end
+end
+
+-- ---- the agent tool -----------------------------------------------------------
+
+-- One browser per name, kept between tool calls so a sequence of calls drives
+-- the same page.
+M.sessions = {}
+
+function M.close_all()
+  for name, b in pairs(M.sessions) do pcall(b.close, b); M.sessions[name] = nil end
+end
+
+local function get(name, a, create)
+  local b = M.sessions[name]
+  if b and (b.dead or b.closed) then M.sessions[name] = nil; b = nil end
+  if b or not create then return b end
+  local err
+  -- Which program runs is the user's choice ($BOGGART_BROWSER), never the
+  -- model's: the tool takes no exe.
+  b, err = M.open{}
+  if not b then return nil, err end
+  M.sessions[name] = b
+  return b
+end
+
+local function fmt_console(list)
+  if #list == 0 then return "(no console output)" end
+  local lines = {}
+  for i, e in ipairs(list) do lines[i] = "[" .. tostring(e.level) .. "] " .. tostring(e.text) end
+  return table.concat(lines, "\n")
+end
+
+local function fmt_network(list)
+  if #list == 0 then return "(no requests)" end
+  local lines = {}
+  for i, r in ipairs(list) do
+    lines[i] = string.format("%s %s %s%s", tostring(r.method or "?"),
+      r.failed and ("FAILED(" .. r.failed .. ")") or tostring(r.status or "..."),
+      tostring(r.url), r.type and (" (" .. r.type .. ")") or "")
+  end
+  return table.concat(lines, "\n")
+end
+
+local ACTIONS = { open = true, navigate = true, snapshot = true, click = true, fill = true,
+  type = true, press = true, eval = true, console = true, network = true, screenshot = true, close = true }
+
+-- run(args) -> text. The tool's body, also usable from Lua scripts.
+function M.run(a)
+  a = type(a) == "table" and a or {}
+  local action = a.action
+  if not ACTIONS[action] then
+    return "Tool error: unknown action " .. tostring(action)
+      .. " (open, navigate, snapshot, click, fill, type, press, eval, console, network, screenshot, close)"
+  end
+  local name = type(a.session) == "string" and a.session ~= "" and a.session or "default"
+  if action == "close" then
+    local b = M.sessions[name]
+    if not b then return "no browser session " .. name end
+    b:close(); M.sessions[name] = nil
+    return "closed browser session " .. name
+  end
+  local b, err = get(name, a, action == "open" or action == "navigate")
+  if not b then
+    return "Tool error: " .. (err or ("no browser session " .. name .. ": start one with action=open"))
+  end
+  local ok, res, rerr
+  if action == "open" or action == "navigate" then
+    if not a.url then
+      return "browser session " .. name .. " ready (" .. tostring(b.product) .. ")"
+    end
+    res, rerr = b:navigate(a.url)
+    if res then return "navigated to " .. tostring(res.url) .. "\ntitle: " .. tostring(res.title) end
+  elseif action == "snapshot" then
+    res, rerr = b:snapshot{ interactive = a.interactive == true }
+    if res then return res end
+  elseif action == "click" then
+    ok, rerr = b:click(a.ref)
+    if ok then return "clicked " .. tostring(a.ref) end
+  elseif action == "fill" then
+    ok, rerr = b:fill(a.ref, a.text)
+    if ok then return "filled " .. tostring(a.ref) end
+  elseif action == "type" then
+    ok, rerr = b:type(a.text, a.ref)
+    if ok then return "typed " .. #tostring(a.text or "") .. " characters" end
+  elseif action == "press" then
+    ok, rerr = b:press(a.key)
+    if ok then return "pressed " .. tostring(a.key) end
+  elseif action == "eval" then
+    local v
+    v, rerr = b:eval(a.js or a.expression or "")
+    if not rerr then
+      if type(v) == "table" then return json.encode(v) end
+      return v == nil and "undefined" or tostring(v)
+    end
+  elseif action == "console" then
+    return fmt_console(b:console{ clear = a.clear == true })
+  elseif action == "network" then
+    return fmt_network(b:network{ clear = a.clear == true })
+  elseif action == "screenshot" then
+    res, rerr = b:screenshot(a.path)
+    if res then return "saved " .. res end
+  end
+  return "Tool error: " .. tostring(rerr)
+end
+
+M.tool = {
+  description = "Drive a headless browser (an installed Chrome, Chromium, Edge or Brave). "
+    .. "action=open|navigate with url loads a page; snapshot returns the page's accessibility "
+    .. "tree with element refs like [ref=e3] (interactive=true lists only controls); click, fill "
+    .. "(set a field's value) and type take a ref from the last snapshot; press sends a key "
+    .. "(Enter, Tab, Escape...); eval runs JavaScript and returns the result; console and network "
+    .. "return what the page logged and requested (clear=true empties them); screenshot saves a "
+    .. "PNG to path; close ends the session. Refs reset on every snapshot and navigation.",
+  input_schema = {
+    type = "object",
+    properties = {
+      action = { type = "string", enum = { "open", "navigate", "snapshot", "click", "fill", "type",
+        "press", "eval", "console", "network", "screenshot", "close" } },
+      url = { type = "string", description = "open/navigate: the page to load." },
+      ref = { type = "string", description = "click/fill/type: element ref from the last snapshot, e.g. e3." },
+      text = { type = "string", description = "fill/type: the text." },
+      key = { type = "string", description = "press: Enter, Tab, Escape, Backspace, ArrowDown, a letter..." },
+      js = { type = "string", description = "eval: a JavaScript expression; promises are awaited." },
+      path = { type = "string", description = "screenshot: where to write the PNG." },
+      interactive = { type = "boolean", description = "snapshot: only interactive elements." },
+      clear = { type = "boolean", description = "console/network: empty the log after reading it." },
+      session = { type = "string", description = "Name of the browser session (default \"default\")." },
+    },
+    required = { "action" },
+  },
+  -- It starts a program and acts on web pages for the user, so smart mode asks.
+  effect = "exec",
+  -- Offered only where a browser is installed, so a model never sees a tool
+  -- that can only fail.
+  available = function() return M.find() ~= nil end,
+  run = M.run,
+}
+
+return M

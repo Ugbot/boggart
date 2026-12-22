@@ -188,7 +188,7 @@ The built-ins, as `tools.EFFECTS` and their own registrations declare them
 | mediated | allow | `goap`, `htn`, `loop`, `lua`, `plan_wave`, `run_plan`, `spawn` |
 | record | allow | `blackboard`, `claim`, `define_action`, `define_htn`, `define_task`, `forget`, `handoff`, `load_tools`, `plan_assign`, `plan_finish`, `plan_new`, `plan_step`, `publish`, `release`, `remember`, `send`, `subscribe`, `take_work`, `tracker`, `work_done`, `work_failed` |
 | write | ask | `apply_patch`, `checkpoint`, `code_index`, `commit`, `define_skill`, `define_tool`, `edit`, `generate_image`, `gestalt_graph`, `gestalt_query`, `import_skill`, `integrate`, `kv`, `multi_edit`, `on_event`, `panel_refresh`, `pr_reply`, `push`, `sql`, `story`, `worktree`, `write` |
-| exec | ask | `bash`, `mcp_add`, `reload`, `reload_tools` |
+| exec | ask | `bash`, `browser`, `mcp_add`, `reload`, `reload_tools` |
 | destructive | ask | `restore` |
 <!-- tool-effects:end -->
 

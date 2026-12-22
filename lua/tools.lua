@@ -3200,6 +3200,10 @@ M.register("generate_image", require("imagegen").tool)
 M.register("web_fetch", require("web").fetch_tool)
 M.register("web_search", require("web").search_tool)
 
+-- A headless browser over the DevTools protocol (lua/browser.lua), offered
+-- only where Chrome, Chromium, Edge or Brave is installed.
+M.register("browser", require("browser").tool)
+
 M.register("reload_tools", {
   description = "Rescan the on-disk tool dirs (~/.boggart/lua/tools and this project's "
     .. "tools/) and re-materialize skill tools, so a tool file you just wrote becomes "
