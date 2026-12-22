@@ -70,9 +70,16 @@ modes, explicit tool policies, rules, agent rules and live host revocations rema
 restrictive. A required approval is refused by this background API; it is never
 silently treated as approval. Ordinary allowed auto contexts remain supported.
 Inherited policy capability/resource rules and hard limits are
-evaluated against the mining read as well. Inherited quota scopes are explicitly
-refused (`mining_inherited_quotas_unsupported`); they are not dropped or reassigned
-to the dedicated mining ledger. The separate mining policy must grant `mining.analyze`; the
+evaluated against the mining read as well. Inherited quota scopes are charged to
+the parent's own ledger, as a nested invocation would be: each admission reserves
+the pair's `analysis_ms` deadline (plus one call, zero tokens and zero cost) on the
+parent's ledger before the mining ledger, so a child job spends only what the
+parent has left. A spent parent quota answers `quota_denied` with
+`inherited=true`. The ledger is found again in the current host authority from
+its durable identity (`invoke.durable_ledger`); it is never reassigned to the
+dedicated mining ledger. An inherited quota on any other metric is refused
+(`mining_inherited_quota_metric_unsupported`), as are quota scopes spread over
+two parent ledgers. The separate mining policy must grant `mining.analyze`; the
 original exact policy scope snapshot must remain available. Policy changes fail
 closed, including narrowing changes: create a new explicitly authorized job.
 
@@ -112,12 +119,17 @@ Schema version 1 uses `mining_jobs`, `mining_pairs`, `mining_candidates` and
 `mining_slot` on the evidence connection. SQLite is configured with zero busy
 wait. Transactions contain only bounded local metadata work, never worker
 execution or waits. A singleton atomic claim allows one active miner per shared
-SQLite store. Claims carry a random fencing token and owner PID. An alive owner
-cannot be displaced by elapsed time. A dead owner permits pure analysis to be
-recomputed; stale results cannot commit against a different token. PID reuse or
-inability to establish death conservatively blocks reclamation. Shared storage
-across machines is unsupported because local PID liveness is not distributed
-ownership. A paused worker retains its claim; no replacement is started.
+SQLite store. Claims read `host/pid/token`: a machine identity (`options.host`,
+default the OS hostname), owner PID and a random fencing token. On the claiming
+host, an alive owner cannot be displaced by elapsed time; a dead owner permits
+pure analysis to be recomputed. PID reuse or inability to establish death
+conservatively blocks reclamation. A claim from another host cannot be probed,
+so it holds a lease (`options.lease_seconds`, default 30) that its owner renews
+while its worker runs; another host takes the slot over only after the lease
+lapses. Either way stale results cannot commit against a different token: the
+displaced host's completion answers `superseded`. A paused worker retains its
+claim; no replacement is started. Lease takeover assumes the hosts' clocks
+roughly agree (`options.clock` replaces `os.time`).
 
 The pair key includes engine version, scope and both immutable source revisions,
 independent of mode/objective. Candidate admission uniquely keys scope, actual generated source hash and the
@@ -172,6 +184,7 @@ not an OS CPU-priority or real-time scheduling guarantee.
 pair coverage, overlapping candidate admission, cancellation/reopen, current
 scope/policy revocation, changed retained bytes, SQLite lock contention and
 foreground invocation quotas with a live uv heartbeat during worker analysis,
+inherited parent quotas, lease takeover between two hosts on one store,
 source-backed lowering/registry revisions, and settlement retry after an actual
 SQLite writer lock. A joined result is retained until accounting and admission
 commit, so transient database failures do not lose a live owner’s completion.

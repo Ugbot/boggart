@@ -194,12 +194,67 @@ for _,version in ipairs({'1','2'})do
 end
 check(versions[1].source_hash==versions[2].source_hash,'versioned fixture emits equal Lua')
 check(versions[1].id~=versions[2].id and versions[2].candidate.manifest.capabilities['jobs.versioned']=='2','equal source cannot erase a different capability pin')
--- Inherited accounting obligations are refused instead of silently dropped.
-local restricted_policy=assert(require('policy').compile{{id='inherited-mining',revision=1,capabilities={allow={'mining.analyze'}},quotas={{id='q',metric='calls',limit=1,window_seconds=60}}}})
+-- Inherited accounting obligations are charged to the parent's ledger: a child
+-- job spends only what the parent has left (BBONE-199).
+local restricted_policy=assert(require('policy').compile{{id='inherited-mining',revision=1,capabilities={allow={'mining.analyze'}},
+ quotas={{id='q',metric='calls',limit=1,window_seconds=3600},{id='t',metric='analysis_ms',limit=100000,window_seconds=3600}}}})
 local restricted_authority=invoke.context{state={mode='auto',guards=false},ledger=fgledger,policy=restricted_policy}
 local restricted=assert(jobs.open{db=db,authority=restricted_authority,scopes=options.scopes,ledger=ledger,policy=policy})
-local denied,denied_error=restricted:start{scope='jobs-fixture',range={range[1],range[2]},objective='restricted',mode='directed'}
-check(not denied and denied_error.code:find('mining_inherited_quotas_unsupported',1,true),'inherited quotas cannot be erased')
+local function inherited_job(tag)
+ local id,e=restricted:start{scope='jobs-fixture',range={record(tag..'-a'),record(tag..'-b')},objective='restricted',mode='directed',budget={wall_ms=1000}}
+ check(id,'inherited quotas accepted: '..tostring(e and e.code));return id
+end
+local first_child=inherited_job('inherit-1')
+check(assert(restricted:tick(first_child)).status=='running','child admitted within the parent quota')
+for _=1,2000 do
+ assert(restricted:tick(first_child))
+ if assert(restricted:status(first_child)).status~='queued' then break end
+ require('uv').sleep(1)
+end
+check(assert(restricted:status(first_child)).status=='completed','child completes under the inherited quota')
+local parent_used=assert(fgdb:query("SELECT SUM(used) AS n FROM quota_buckets WHERE bucket LIKE '%inherited-mining%'"))[1].n
+check(parent_used and parent_used>=1,'parent ledger charged for the child analysis')
+local second_child=inherited_job('inherit-2')
+local spent=assert(restricted:tick(second_child))
+check(spent.status=='quota_denied' and spent.inherited==true,'parent remaining quota bounds the child')
+check(assert(db:query('SELECT owner FROM mining_slot WHERE id=1'))[1].owner=='','refused child releases the slot')
+local multi_metric=assert(require('policy').compile{{id='inherited-bytes',revision=1,capabilities={allow={'mining.analyze'}},quotas={{id='b',metric='bytes',limit=10,window_seconds=60}}}})
+local unsupported=assert(jobs.open{db=db,authority=invoke.context{state={mode='auto',guards=false},ledger=fgledger,policy=multi_metric},scopes=options.scopes,ledger=ledger,policy=policy})
+local refused_metric,metric_error=unsupported:start{scope='jobs-fixture',range={range[1],range[2]},objective='bytes',mode='directed'}
+check(not refused_metric and metric_error.code:find('mining_inherited_quota_metric_unsupported',1,true),'unaccountable inherited metric refused, not dropped')
+-- Cross-machine ownership: another host's claim is honoured until its lease
+-- lapses, even when its PID means nothing here (BBONE-199).
+local lease_now=1000000
+local function lease_clock() return lease_now end
+local alpha=assert(jobs.open{db=db,authority=authority,scopes=options.scopes,ledger=ledger,policy=policy,host='alpha',clock=lease_clock,lease_seconds=30})
+local held=assert(alpha:start{scope='jobs-fixture',range={record('lease-a'),record('lease-b')},objective='lease',mode='directed',budget={wall_ms=1000}})
+assert(db:run('UPDATE mining_slot SET owner=?,expires=? WHERE id=1',{'beta/999999/mining-claim:remote',lease_now+30}))
+lease_now=lease_now+10
+check(assert(alpha:tick(held)).status=='busy','remote claim with an unprobeable PID is not reclaimed before its lease ends')
+lease_now=lease_now+21
+check(assert(alpha:tick(held)).status=='running','expired remote lease is taken over')
+check(assert(db:query('SELECT owner FROM mining_slot WHERE id=1'))[1].owner:match('^alpha/%d+/'),'new claim carries this host')
+-- Two live engines on two hosts sharing one store.
+local beta_db=assert(require('db').open(dbpath))
+local beta=assert(jobs.open{db=beta_db,authority=authority,scopes=options.scopes,ledger=assert(require('quota').open(beta_db)),policy=policy,host='beta',clock=lease_clock,lease_seconds=30})
+lease_now=lease_now+29
+check(assert(beta:tick(held)).status=='busy','second host waits while the first host holds a live lease')
+lease_now=lease_now+2
+check(assert(beta:tick(held)).status=='running','second host takes the job once the lease expires')
+local stale
+for _=1,2000 do
+ stale=assert(alpha:tick(held))
+ if stale.status~='running' then break end
+ require('uv').sleep(1)
+end
+check(stale.status=='superseded','first host result is fenced after takeover')
+for _=1,2000 do
+ assert(beta:tick(held))
+ if assert(beta:status(held)).status~='queued' then break end
+ require('uv').sleep(1)
+end
+check(assert(beta:status(held)).status=='completed' and assert(beta:status(held)).cursor==1,'taking host completes the pair once')
+beta_db:close()
 -- A missed cancellation deadline rejects the result, retains cursor, accounts
 -- actual elapsed usage and blocks only the dedicated mining ledger.
 local budgetdb=assert(require('db').open(os.tmpname()))

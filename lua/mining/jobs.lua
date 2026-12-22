@@ -6,6 +6,9 @@ local hash=require('workflow').hash
 local M={}
 local VERSION=1
 local MAX_RUNS,MAX_EVENTS,MAX_BYTES=32,64,32768
+-- Metrics a pair analysis can honestly report: it makes no model or capability
+-- call, so tokens and cost are zero and each admission is one call.
+local INHERITED_METRICS={analysis_ms=true,tokens=true,cost=true,calls=true}
 local WORKER=[[
  local p=json.decode(worker.arg)
  local ok,result=pcall(function()
@@ -59,8 +62,18 @@ local function canonical(v)
  local out={};for _,key in ipairs(keys)do out[#out+1]=canonical(key)..':'..canonical(v[key]) end
  return '{'..table.concat(out,',')..'}'
 end
-local function owner_alive(owner)
- local pid=tonumber(owner:match('^(%d+)/'))
+-- Claims read host/pid/token. A claim from this host is live while its PID is
+-- (an alive local owner is never displaced by elapsed time). A claim from any
+-- other host cannot be probed, so it is live until its lease lapses; its owner
+-- renews the lease while its worker runs. Old pid/token claims are local.
+local function claim_owner(owner)
+ local host,pid=owner:match('^(.*)/(%d+)/[^/]+$')
+ if not host then return nil,tonumber(owner:match('^(%d+)/')) end
+ return host,tonumber(pid)
+end
+local function owner_alive(owner,expires,host,now)
+ local claimed,pid=claim_owner(owner)
+ if claimed and claimed~=host then return expires>now end
  if not pid then return true end
  local ok,err=uv.kill(pid,0)
  return ok~=nil or not tostring(err):find('ESRCH',1,true)
@@ -75,6 +88,14 @@ function M.open(o)
  return protect(function()
   assert(type(o)=='table' and o.db and o.ledger and o.policy and o.authority,'mining_configuration_required')
   local db=o.db
+  -- Machine identity and lease length for cross-machine slot ownership. A
+  -- host can name itself (two engines on one store in tests, or a stable id
+  -- that survives a hostname change); otherwise the OS hostname is used.
+  local host=o.host or uv.os_gethostname()
+  assert(text(host,256) and not host:find('/',1,true),'mining_invalid_host')
+  local lease=o.lease_seconds or 30
+  assert(integer(lease,1,3600),'mining_invalid_lease')
+  local clock=o.clock or os.time
   checked(db:exec('PRAGMA busy_timeout=0'))
   retention.ensure(db)
   checked(db:exec([[
@@ -100,6 +121,9 @@ INSERT OR IGNORE INTO mining_slot VALUES(1,'',0);
   end
   local function release_pending()
    local claim=pending
+   if claim.inherited and not claim.inherited.settled then
+    checked(claim.inherited.ledger:settle(claim.inherited.id,nil,'uncertain'));claim.inherited.settled=true
+   end
    if claim.reserved then checked(o.ledger:settle(claim.owner,nil,'uncertain')) end
    transaction(db,function()
     run("UPDATE mining_slot SET owner='',expires=0 WHERE id=1 AND owner=?",{claim.owner})
@@ -125,18 +149,36 @@ INSERT OR IGNORE INTO mining_slot VALUES(1,'',0);
    local d={id='mining.analyze',version='1',target='local',effect='read',resources=function()return {scope=j.scope}end}
    local usage={analysis_ms=j.budget.wall_ms,tokens=0,cost=0,calls=1}
    assert(policy.decide(effective,d,{},usage).verdict=='allow','mining_policy_denied')
+   -- Inherited quota scopes are charged to the parent's own ledger, exactly as
+   -- a nested invoke would be, so the job can spend only what the parent has
+   -- left. They are never dropped, nor moved onto the dedicated mining ledger.
+   local quota_scopes,seen,parent_ledger={},{},nil
    for _,restrictions in ipairs({invoke.durable_restrictions(authority)})do
     for _,r in ipairs(restrictions)do
      assert(not r.allow or require('tools').allowed(r.allow,d.id),'mining_inherited_allow_denied')
      assert(require('perm').decide(d.id,{scope=j.scope},r.state,d.effect)=='allow','mining_inherited_permission_denied')
      if r.scopes then
       local inherited=assert(policy.compile(r.scopes))
-      assert(#assert(policy.describe(inherited)).quotas==0,'mining_inherited_quotas_unsupported')
+      local described=assert(policy.describe(inherited))
       assert(policy.decide(inherited,d,{},usage).verdict=='allow','mining_inherited_policy_denied')
+      if #described.quotas>0 then
+       assert(r.ledger,'mining_inherited_quota_ledger_unavailable')
+       assert(not parent_ledger or equal(parent_ledger,r.ledger),'mining_inherited_quota_ledgers_conflict')
+       parent_ledger=r.ledger
+       for _,q in ipairs(described.quotas)do assert(INHERITED_METRICS[q.metric],'mining_inherited_quota_metric_unsupported') end
+       for _,scope in ipairs(described.scopes)do
+        assert(not seen[scope.id] or equal(seen[scope.id],scope),'mining_inherited_quota_conflict')
+        if not seen[scope.id] then seen[scope.id]=scope;quota_scopes[#quota_scopes+1]=scope end
+       end
+      end
      end
     end
    end
-   return effective
+   local inherited
+   if parent_ledger then
+    inherited={ledger=invoke.durable_ledger(authority,parent_ledger),policy=assert(policy.compile(quota_scopes))}
+   end
+   return effective,inherited
   end
   local function registered(code,scope)
    local registered=(o.sources or {})[code.hash]
@@ -260,6 +302,14 @@ INSERT OR IGNORE INTO mining_slot VALUES(1,'',0);
       local state=worker.status(live.handle)
       if state=='running' or state=='paused' then
        if uv.hrtime()>=live.deadline then worker.kill(live.handle);live.timed_out=true end
+       -- Keep the lease ahead of other hosts while the worker runs. Renewal is
+       -- fenced on the claim token, so a host that already took the slot over
+       -- is not pushed back; this result then commits as superseded.
+       local now=clock()
+       if live.renew_at<=now then
+        db:run('UPDATE mining_slot SET expires=? WHERE id=1 AND owner=?',{now+lease,live.owner})
+        live.renew_at=now+math.max(1,lease//2)
+       end
        return {status='running',job_id=live.job}
       end
       local ok,body=worker.join(live.handle)
@@ -268,9 +318,16 @@ INSERT OR IGNORE INTO mining_slot VALUES(1,'',0);
      local work=live
      local ok,body,elapsed=work.finished.ok,work.finished.body,work.finished.elapsed
      local overrun=elapsed>work.wall_ms
-     local settlement=checked(o.ledger:settle(work.owner,{analysis_ms=math.max(work.wall_ms,elapsed),tokens=0,cost=0},overrun and 'failure' or 'success'))
+     local actual={analysis_ms=math.max(work.wall_ms,elapsed),tokens=0,cost=0}
+     -- Settled first and only once, so a retried tick after a database error
+     -- cannot charge the parent twice.
+     if work.inherited and not work.inherited.settled then
+      local parent=checked(work.inherited.ledger:settle(work.inherited.id,actual,overrun and 'failure' or 'success'))
+      work.inherited.settled=true;work.inherited.overrun=parent.overrun
+     end
+     local settlement=checked(o.ledger:settle(work.owner,actual,overrun and 'failure' or 'success'))
      local result=ok and json.decode(body) or {error=work.timed_out and 'mining_time_limit' or 'mining_worker_failed'}
-     if overrun or settlement.overrun then result={error='mining_time_limit'} end
+     if overrun or settlement.overrun or (work.inherited and work.inherited.overrun) then result={error='mining_time_limit'} end
      local response=transaction(db,function()
       local slot=rows('SELECT owner FROM mining_slot WHERE id=1')[1]
       if slot.owner~=work.owner then return {status='superseded'} end
@@ -325,13 +382,14 @@ INSERT OR IGNORE INTO mining_slot VALUES(1,'',0);
      authorized(j);source(a);source(b)
      advance(j,json.decode(cached.body));return {status=j.status,job_id=id,cursor=j.cursor}
     end)end
-    local owner=tostring(sys.pid())..'/'..evidence.id('mining-claim')
+    local owner=host..'/'..tostring(sys.pid())..'/'..evidence.id('mining-claim')
+    local now=clock()
     local claim=transaction(db,function()
      local slot=rows('SELECT owner,expires FROM mining_slot WHERE id=1')[1]
-     if slot.owner~='' and owner_alive(slot.owner) then return false end
+     if slot.owner~='' and owner_alive(slot.owner,slot.expires,host,now) then return false end
      j=get(id);if j.status~='queued' then return false end
      if j.cursor~=selected_cursor or (j.generation or 0)~=selected_generation or pair(j)~=key then return 'superseded' end
-     run('UPDATE mining_slot SET owner=?,expires=? WHERE id=1',{owner,os.time()+30})
+     run('UPDATE mining_slot SET owner=?,expires=? WHERE id=1',{owner,now+lease})
      j.attempts=j.attempts+1;save(j);return true
     end)
     if claim=='superseded' then return {status='superseded',job_id=id} end
@@ -341,8 +399,25 @@ INSERT OR IGNORE INTO mining_slot VALUES(1,'',0);
     arm_timer()
     -- Conservative CPU reservation survives interruption; no model/capability
     -- invocation is issued by analysis, preserving foreground effect quotas.
-    local receipt,why=o.ledger:reserve(authorized(j),owner,{analysis_ms=wall_ms,tokens=0,cost=0})
+    local effective,inherited=authorized(j)
+    local estimate={analysis_ms=wall_ms,tokens=0,cost=0}
+    -- The parent's remaining quota is reserved first: if it is spent, nothing
+    -- is charged to the mining ledger at all.
+    if inherited then
+     local parent,refused=inherited.ledger:reserve(inherited.policy,owner..'/inherited',estimate)
+     if not parent then
+      pending.response={status='quota_denied',error=refused,job_id=id,inherited=true}
+      return release_pending()
+     end
+     pending.inherited={ledger=inherited.ledger,id=owner..'/inherited'}
+    end
+    local receipt,why=o.ledger:reserve(effective,owner,estimate)
     if not receipt then
+     -- Nothing ran: hand the parent back its analysis time (a call stays spent).
+     if pending.inherited then
+      checked(pending.inherited.ledger:settle(pending.inherited.id,{analysis_ms=0,tokens=0,cost=0},'failure'))
+      pending.inherited.settled=true
+     end
      pending.response={status='quota_denied',error=why,job_id=id}
      return release_pending()
     end
@@ -354,7 +429,8 @@ INSERT OR IGNORE INTO mining_slot VALUES(1,'',0);
      pending.response={status='failed',error=pending.failure,job_id=id}
      return release_pending()
     end
-    live={handle=h,job=id,cursor=selected_cursor,generation=j.generation or 0,pair=key,owner=owner,refs={a,b},deadline=started+wall_ms*1000000,started=started,wall_ms=wall_ms}
+    live={handle=h,job=id,cursor=selected_cursor,generation=j.generation or 0,pair=key,owner=owner,refs={a,b},deadline=started+wall_ms*1000000,started=started,wall_ms=wall_ms,
+     inherited=pending.inherited,renew_at=now+math.max(1,lease//2)}
     pending=nil
     arm_timer()
     return {status='running',job_id=id}

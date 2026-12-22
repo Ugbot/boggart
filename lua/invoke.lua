@@ -289,18 +289,21 @@ function M.durable_restrictions(context)
   end
   return out
 end
+-- The live ledger object behind a durable ledger identity, found only in the
+-- current host authority: a stored identity never conjures a ledger by itself.
+-- Trusted host API (mining jobs reserve an inherited quota against it).
+function M.durable_ledger(current, identity)
+  assert(contexts[current], 'current host authority required')
+  for _,s in ipairs(chain(current)) do
+    if s.ledger and same(require('quota').identity(s.ledger),identity) then return s.ledger end
+  end
+  error('durable ledger identity unavailable',0)
+end
 function M.restrict_durable(current, restrictions)
   assert(contexts[current], 'current host authority required')
   local authority=current
-  local states=chain(current)
   for _,r in ipairs(restrictions) do
-    local ledger
-    if r.ledger then
-      for _,s in ipairs(states) do
-        if s.ledger and same(require('quota').identity(s.ledger),r.ledger) then ledger=s.ledger;break end
-      end
-      assert(ledger,'durable ledger identity unavailable')
-    end
+    local ledger=r.ledger and M.durable_ledger(current,r.ledger)
     authority=M.context({state=r.state,allow=r.allow,policy_scopes=r.scopes,ledger=ledger},authority)
   end
   return authority
