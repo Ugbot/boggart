@@ -78,13 +78,16 @@ function perform(eff) {
   switch (eff.kind) {
     case 'store.get': {
       const p = bucketPath(args.bucket, eff.key);
-      return fs.existsSync(p) ? { ok: true, value: fs.readFileSync(p, 'utf8') } : { ok: true };
+      if (!fs.existsSync(p)) return { ok: true };
+      // The session image is binary; it crosses the JSON boundary as base64
+      // and is kept as the raw database file, which any SQLite can open.
+      return { ok: true, value: fs.readFileSync(p).toString(eff.encoding === 'base64' ? 'base64' : 'utf8') };
     }
     case 'store.put': {
       const p = bucketPath(args.bucket, eff.key);
       fs.mkdirSync(path.dirname(p), { recursive: true });
       // Write then rename, so a host killed mid-write leaves the old state.
-      fs.writeFileSync(p + '.tmp', eff.body);
+      fs.writeFileSync(p + '.tmp', eff.encoding === 'base64' ? Buffer.from(eff.body, 'base64') : eff.body);
       fs.renameSync(p + '.tmp', p);
       host.puts.push(eff.key);
       return { ok: true, value: true };

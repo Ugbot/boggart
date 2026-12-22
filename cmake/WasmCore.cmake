@@ -87,9 +87,11 @@ endif()
 # codec the same way the native binary wires it.
 set(_wasm_lua_modules
   "json=${CMAKE_CURRENT_SOURCE_DIR}/lua/json.lua"
+  "b64=${CMAKE_CURRENT_SOURCE_DIR}/lua/b64.lua"
   "stepcore=${CMAKE_CURRENT_SOURCE_DIR}/lua/stepcore.lua")
 set(_wasm_lua_files
   ${CMAKE_CURRENT_SOURCE_DIR}/lua/json.lua
+  ${CMAKE_CURRENT_SOURCE_DIR}/lua/b64.lua
   ${CMAKE_CURRENT_SOURCE_DIR}/lua/stepcore.lua)
 set(_wasm_embed_c ${CMAKE_CURRENT_BINARY_DIR}/wasm/stepcore_modules.c)
 # '|' and not ';' between entries: a ';' in a custom command splits the shell line.
@@ -105,7 +107,14 @@ add_custom_command(OUTPUT ${_wasm_embed_c}
 # io/os/linit are replaced by stepcore_wasm.c (no files, no processes).
 file(GLOB _wasm_lua_c CONFIGURE_DEPENDS ${LUA_SRC}/*.c)
 list(FILTER _wasm_lua_c EXCLUDE REGEX "/(lua|luac|onelua|linit|liolib|loslib)\\.c$")
+# A session's state is a SQLite image (lua/stepcore.lua), so the module
+# carries the vendored SQLite and the same `db` binding as the native binary.
+# SQLITE_OS_OTHER drops the unix VFS for the file-less one in
+# sqlite_wasm_os.c; temp storage stays in memory for the same reason.
 set(_wasm_sources ${_wasm_lua_c}
+  ${VENDOR}/sqlite/sqlite3.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/ldb.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/wasm/sqlite_wasm_os.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/ljson.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/wasm/stepcore_wasm.c
   ${_wasm_embed_c})
@@ -117,7 +126,9 @@ add_custom_command(OUTPUT ${BOGGART_WASM_CORE}
   COMMAND ${BOGGART_WASM_CC} ${_wasm_flags} --sysroot=${BOGGART_WASI_SYSROOT}
     -mexec-model=reactor
     -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_SIGNAL
-    -I${LUA_SRC} -w
+    -DSQLITE_OS_OTHER=1 -DSQLITE_THREADSAFE=0 -DSQLITE_TEMP_STORE=3
+    -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_WAL -DSQLITE_DQS=0
+    -I${LUA_SRC} -I${VENDOR}/sqlite -I${CMAKE_CURRENT_SOURCE_DIR}/src -w
     ${_wasm_sources}
     -lsetjmp -lwasi-emulated-process-clocks -lwasi-emulated-signal
     -Wl,--strip-debug

@@ -11,11 +11,13 @@
  *   bog_result_len()     -> n       byte length of the last result
  *
  * A result stays valid until the next bog_init/bog_step call; the host copies
- * it out before calling again. The only imports are WASI preview1 (stderr and
- * the clock), so any WASI host -- node:wasi, a worker shim -- can run it
+ * it out before calling again. The only imports are WASI preview1 (stderr,
+ * the clock and random_get), so any WASI host -- node:wasi, a worker shim -- can run it
  * without boggart-specific glue.
  *
  * The Lua it runs is baked in by cmake/EmbedLua.cmake as bog_wasm_modules[].
+ * It also carries SQLite and the native `db` binding (src/ldb.c), with the
+ * file-less OS layer in sqlite_wasm_os.c; WASI random_get seeds SQLite.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -32,6 +34,7 @@ extern const bog_wasm_module bog_wasm_modules[];
 extern const size_t bog_wasm_module_count;
 
 int luaopen_boggart_json(lua_State *L);
+int luaopen_boggart_db(lua_State *L);
 
 static lua_State *L_core;
 static char *last_result;
@@ -87,6 +90,9 @@ static int boot(void) {
     lua_pop(L, 1);
   }
   luaL_requiref(L, "json_c", luaopen_boggart_json, 0);
+  lua_pop(L, 1);
+  /* the session store: an in-memory SQLite the host keeps as an image */
+  luaL_requiref(L, "db", luaopen_boggart_db, 0);
   lua_pop(L, 1);
   lua_getglobal(L, "package");
   lua_getfield(L, -1, "preload");

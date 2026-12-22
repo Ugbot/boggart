@@ -11,6 +11,7 @@ below lists the gaps.
 |---|---|
 | Step driver and agent turn (pure Lua) | `lua/stepcore.lua` |
 | WASM entry (exports, embedded Lua, `os` subset) | `src/wasm/stepcore_wasm.c` |
+| SQLite's OS layer inside the module (no files) | `src/wasm/sqlite_wasm_os.c` |
 | Build target `boggart_wasm_core` producing `build/boggart-core.wasm` | `cmake/WasmCore.cmake`, `cmake/EmbedLua.cmake` |
 | Node host | `tools/wasm/node_host.mjs` |
 | Tests | `tests/stepcore.lua` (native), `tests/wasm_core.lua` (the module under node) |
@@ -39,23 +40,38 @@ never enters it: the host attaches credentials when it makes the call.
 
 | Kind | Request | Completion value |
 |---|---|---|
-| `store.get` | `key` | the stored body, or absent |
-| `store.put` | `key`, `body` | `true` |
+| `store.get` | `key`, `encoding` | the stored body, or absent |
+| `store.put` | `key`, `body`, `encoding` | `true` |
 | `model.call` | `request`: an Anthropic Messages body (`model`, `system`, `tools`, `messages`) | the Messages response |
 
 A completion is `{ id, ok, value }` or `{ id, ok = false, error }`. A failed
 effect ends the turn with the reason, and nothing is persisted.
 
-Session state lives under `sessions/<id>/state.json`: the transcript (Anthropic
-blocks, as on the native wires), the turn count and the session's files. The
-`read` and `write` tools work on those files, so the core has no filesystem.
-The state is written once, at the end of a turn, so a turn lost part-way leaves
-the last whole one.
+Session state lives under `sessions/<id>/state.db`, and it is a SQLite
+database: `meta` (version, session, turn count), `messages` (the transcript,
+one row per message, content as Anthropic blocks in JSON, as on the native
+wires) and `files` (the session's files). The module carries the vendored
+SQLite and the same `db` binding as the native binary (`src/ldb.c`). At the
+start of a turn the core loads the stored image with `db.deserialize`; the
+`read` and `write` tools are queries on `files`, so the core has no
+filesystem; at the end of the turn it commits and hands the image back with
+`conn:serialize()`.
+
+The image is binary and effects are JSON, so both state effects carry
+`encoding = "base64"` and the body is base64. The node host decodes it and
+keeps the raw database file in the bucket, which any SQLite can open
+(`tests/wasm_core.lua` opens it with the native binary).
+
+A turn is one transaction, and the image is stored once, at its end. A turn
+lost part-way leaves the last whole one in the bucket, and it is rolled back
+in the core's own copy too.
 
 ## Module interface
 
-The module is a WASI preview1 reactor. Its only imports are WASI (stderr and
-the clock); there is no boggart-specific import. After `_initialize`:
+The module is a WASI preview1 reactor. Its only imports are WASI (stderr, the
+clock, and `random_get`, which seeds SQLite); there is no boggart-specific
+import. SQLite is built with `SQLITE_OS_OTHER` and a VFS that refuses to open
+files, so a database can only be in memory. After `_initialize`:
 
 | Export | |
 |---|---|
@@ -106,7 +122,6 @@ non-zero when the turn reported errors.
   Moving `sched.lua` onto this step driver needs its wait behind a function
   and the remaining blocking calls (synchronous HTTP, `uv.sleep` backoff)
   moved to the yielding path.
-- The session store is a JSON state document, not a serialised SQLite image.
 - The node host answers model calls from recordings only; a live HTTP call
   with a host-held key is the next host feature.
 - Tools are `read` and `write` on session files. There is no `edit`, no

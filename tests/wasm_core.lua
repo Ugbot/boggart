@@ -6,6 +6,8 @@
 --     persists the session to the host's bucket directory
 --   * turn 2, a fresh node process and a fresh module instance, resumes that
 --     session from the bucket and reads what turn 1 wrote
+--   * the bucket holds the session as a SQLite database file, written by the
+--     SQLite inside the module and readable by the native one
 --   * a session id the core refuses fails the host with the reason
 --
 -- Skips (77) when this build has no WASM core (no wasm clang or WASI sysroot;
@@ -49,9 +51,25 @@ if res then
   ok(table.concat(res.host.effects, ",") == "store.get,model.call,model.call,model.call,store.put",
     "turn 1 effects: " .. table.concat(res.host.effects, ","))
 end
-local f = io.open(bucket .. "/sessions/w1/state.json", "rb")
-local st = f and json.decode(f:read("a")); if f then f:close() end
-ok(st and st.files["notes/today.txt"] == "hello from the step core", "the bucket holds the written file")
+-- The stored session, opened as the database file it is.
+local function state_of(session)
+  local path = bucket .. "/sessions/" .. session .. "/state.db"
+  local f = io.open(path, "rb")
+  if not f then return nil end
+  f:close()
+  local conn = assert(db.open(path))
+  local st = { files = {}, messages = {} }
+  for _, r in ipairs(conn:query("SELECT key, value FROM meta")) do st[r.key] = r.value end
+  for _, r in ipairs(conn:query("SELECT path, body FROM files")) do st.files[r.path] = r.body end
+  for _, r in ipairs(conn:query("SELECT role, content FROM messages ORDER BY seq")) do
+    st.messages[#st.messages + 1] = { role = r.role, content = json.decode(r.content) }
+  end
+  conn:close()
+  return st
+end
+local st = state_of("w1")
+ok(st and st.files["notes/today.txt"] == "hello from the step core", "the bucket's database holds the written file")
+ok(st and st.version == "2" and st.turns == "1", "and the session's version and turn count")
 
 res, code, out = host("w1", "what does it say", "tests/fixtures/stepcore/turn2.json")
 ok(code == 0 and res, "turn 2 host exits 0: " .. out)
@@ -59,8 +77,7 @@ if res then
   ok(res.turns == 2, "turn 2 resumed the stored session")
   ok(res.reply == "It says hello.", "turn 2 reply")
 end
-f = io.open(bucket .. "/sessions/w1/state.json", "rb")
-st = f and json.decode(f:read("a")); if f then f:close() end
+st = state_of("w1")
 local r2 = st and st.messages[9] and st.messages[9].content[1]
 ok(r2 and r2.content == "hello from the step core", "turn 2's read saw turn 1's write")
 

@@ -9,8 +9,26 @@
 --     workspace, a missing file, a runaway tool loop, a bad session id and a
 --     stored state for another session are each reported, not swallowed
 --   * nothing in the state or the requests carries a key: the host owns those
+--   * the stored state is a SQLite image (base64 on the effect), and a turn
+--     that fails leaves neither the bucket nor the core's copy changed
 local json = require("json")
+local b64 = require("b64")
 local sc = require("stepcore")
+
+-- What a stored session holds, read back the way any SQLite reader would.
+local function state_of(bucket, session)
+  local body = bucket["sessions/" .. session .. "/state.db"]
+  if not body then return nil end
+  local conn = assert(db.deserialize(assert(b64.decode(body))))
+  local st = { files = {}, messages = {} }
+  for _, r in ipairs(conn:query("SELECT key, value FROM meta")) do st[r.key] = r.value end
+  for _, r in ipairs(conn:query("SELECT path, body FROM files")) do st.files[r.path] = r.body end
+  for _, r in ipairs(conn:query("SELECT role, content FROM messages ORDER BY seq")) do
+    st.messages[#st.messages + 1] = { role = r.role, content = json.decode(r.content) }
+  end
+  conn:close()
+  return st
+end
 
 local passed, failed = 0, 0
 local function ok(c, n)
@@ -67,9 +85,12 @@ ok(res.reply == "Saved notes/today.txt.", "turn 1 reply is the last assistant te
 ok(res.turns == 1, "turn count 1")
 ok(#res.tool_calls == 2 and res.tool_calls[1].name == "write" and res.tool_calls[2].name == "read",
   "write then read ran")
-local st = json.decode(bucket["sessions/s1/state.json"] or "null")
+local st = state_of(bucket, "s1")
 ok(type(st) == "table" and st.files["notes/today.txt"] == "hello from the step core",
   "the written file is in the persisted state")
+ok(st and st.version == "2" and st.session == "s1" and st.turns == "1", "the image carries version, session and turns")
+local raw = assert(b64.decode(bucket["sessions/s1/state.db"]))
+ok(raw:sub(1, 16) == "SQLite format 3\0", "the stored body is a SQLite database image")
 -- the read went through ./ and still found the file: the tool_result holds it
 local read_result = st and st.messages[5] and st.messages[5].content[1]
 ok(read_result and read_result.type == "tool_result" and read_result.content == "hello from the step core"
@@ -77,14 +98,14 @@ ok(read_result and read_result.type == "tool_result" and read_result.content == 
 ok(#reqs == 3 and reqs[1].tools[1].name == "read" and #reqs[1].messages == 1,
   "the first model request carries the tools and the user prompt")
 ok(#reqs[3].messages == 5, "the third request carries both tool rounds")
-local all = json.encode(reqs) .. (bucket["sessions/s1/state.json"] or "")
+local all = json.encode(reqs) .. raw
 ok(not all:find("api_key", 1, true) and not all:find("x-api-key", 1, true), "no key field anywhere in core output")
 
 -- ---- turn 2 hydrates from the bucket -----------------------------------------
 res, kinds = run_turn(bucket, "s1", "what does it say", fixture("turn2.json"))
 ok(res.done and #res.errors == 0, "turn 2 finishes cleanly: " .. json.encode(res.errors))
 ok(res.turns == 2, "turn 2 continues the stored count")
-st = json.decode(bucket["sessions/s1/state.json"])
+st = state_of(bucket, "s1")
 ok(#st.messages == 10, "turn 2 appended to the stored transcript (" .. #st.messages .. ")")
 local r2 = st.messages[9].content[1]
 ok(r2.type == "tool_result" and r2.content == "hello from the step core", "turn 2 read sees turn 1's write")
@@ -94,7 +115,35 @@ local b2 = {}
 res = run_turn(b2, "s2", "x", fixture("turn1.json"), { fail_kind = "model.call" })
 ok(res.done and #res.errors == 1 and res.errors[1]:find("model.call failed: injected", 1, true),
   "a failed effect ends the turn with the reason")
-ok(b2["sessions/s2/state.json"] == nil, "a failed turn persists nothing")
+ok(b2["sessions/s2/state.db"] == nil, "a failed turn persists nothing")
+
+-- a turn that fails after its first round rolls back in the core as well:
+-- the next turn on the same core sees only the turns that finished
+do
+  local c = sc.new({ session = "s2b" })
+  local function drive(prompt, replies)
+    c:submit(prompt)
+    local ix, comps, r = 0, {}, nil
+    for _ = 1, 50 do
+      r = c:step(comps)
+      if r.done then break end
+      comps = {}
+      for _, eff in ipairs(r.pending) do
+        local cpl = { id = eff.id, ok = true }
+        if eff.kind == "model.call" then
+          ix = ix + 1
+          if replies[ix] then cpl.value = replies[ix] else cpl.ok, cpl.error = false, "gone" end
+        elseif eff.kind == "store.put" then cpl.value = true end
+        comps[#comps + 1] = cpl
+      end
+    end
+    return r
+  end
+  local r1 = drive("write", { fixture("turn1.json")[1] })   -- a write, then the model is gone
+  ok(#r1.errors == 1 and r1.errors[1]:find("gone", 1, true), "the half turn fails")
+  local rows = c.state.conn:query("SELECT count(*) AS n FROM files")[1].n
+  ok(rows == 0 and #c.state.messages == 0, "its write and its messages were rolled back (" .. rows .. ")")
+end
 
 res = run_turn({}, "s3", "x", {
   { stop_reason = "tool_use", content = {
@@ -118,9 +167,16 @@ ok(bad.ok == false and bad.error:find("plain id", 1, true), "a session id with a
 bad = json.decode(sc.host_init("not json"))
 ok(bad.ok == false, "a malformed config is refused")
 
-local b5 = { ["sessions/s5/state.json"] = json.encode({ version = 1, session = "other", turns = 3 }) }
+-- another session's image, and a version 1 JSON document, are both refused
+local other = {}
+run_turn(other, "other", "write a note", fixture("turn1.json"))
+local b5 = { ["sessions/s5/state.db"] = other["sessions/other/state.db"] }
 res = run_turn(b5, "s5", "x", fixture("turn2.json"))
 ok(res.done and res.errors[1] and res.errors[1]:find("not a version", 1, true), "another session's state is refused")
+b5 = { ["sessions/s5/state.db"] = b64.encode(json.encode({ version = 1, session = "s5", turns = 3 })) }
+res = run_turn(b5, "s5", "x", fixture("turn2.json"))
+ok(res.done and res.errors[1] and res.errors[1]:find("not a SQLite image", 1, true),
+  "a stored body that is not a database is refused: " .. tostring(res.errors[1]))
 
 -- a completion for an effect nobody is waiting on
 assert(json.decode(sc.host_init(json.encode({ session = "s6", prompt = "p" }))).ok)

@@ -16,9 +16,16 @@
 -- effect the host performs, so one module serves every host and the model key
 -- never enters the core. Effect kinds:
 --
---   store.get  { key }               -> body string, or nil when absent
---   store.put  { key, body }         -> true
+--   store.get  { key, encoding }     -> body string, or nil when absent
+--   store.put  { key, body, encoding } -> true
 --   model.call { request }           -> an Anthropic Messages response table
+--
+-- A session's state is a SQLite database (meta, messages, files) that the
+-- core runs in memory: loaded from the stored image with db.deserialize at
+-- the start of a turn, written as the turn goes, and handed back with
+-- conn:serialize at its end. The image is binary and effects travel as JSON,
+-- so its body crosses as base64 (encoding = "base64"); a host decodes it and
+-- keeps the real database file, which any SQLite can open.
 --
 -- An actor asks for one with coroutine.yield("effect", req), the counterpart of
 -- sched.lua's "io"/"proc" yields. Transcripts stay Anthropic blocks, the same
@@ -27,11 +34,19 @@
 -- The host side is two JSON-string calls (host_init, host_step) so the WASM
 -- export and a native test drive the identical path.
 local json = require("json")
+local db = require("db")
+local b64 = require("b64")
 
 local M = {}
 
 M.MAX_ROUNDS = 8            -- model calls per turn before the turn gives up
-M.STATE_VERSION = 1
+M.STATE_VERSION = 2         -- 2: a SQLite image (1 was a JSON document)
+
+M.SCHEMA = [[
+CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE messages(seq INTEGER PRIMARY KEY, role TEXT NOT NULL, content TEXT NOT NULL);
+CREATE TABLE files(path TEXT PRIMARY KEY, body TEXT NOT NULL);
+]]
 
 -- Tools the model sees. They work on the session's virtual files, which live
 -- in the persisted state: the core has no filesystem.
@@ -61,17 +76,25 @@ local function norm_path(p)
   return table.concat(parts, "/")
 end
 
-local function run_tool(state, name, input)
+local function must(ok, err)
+  if not ok then error("session store: " .. tostring(err), 2) end
+  return ok
+end
+
+-- The files live in the session database: a tool call is a row read or
+-- written, so the image a turn saves holds exactly what the model wrote.
+local function run_tool(st, name, input)
   input = type(input) == "table" and input or {}
   local path, perr = norm_path(input.path)
   if not path then return perr, true end
   if name == "read" then
-    local body = state.files[path]
-    if body == nil then return "no such file: " .. path, true end
-    return body, false
+    local rows = must(st.conn:query("SELECT body FROM files WHERE path = ?", { path }))
+    if not rows[1] then return "no such file: " .. path, true end
+    return rows[1].body, false
   elseif name == "write" then
     if type(input.content) ~= "string" then return "content must be a string", true end
-    state.files[path] = input.content
+    must(st.conn:run("INSERT INTO files(path, body) VALUES (?, ?) "
+      .. "ON CONFLICT(path) DO UPDATE SET body = excluded.body", { path, input.content }))
     return ("wrote %d bytes to %s"):format(#input.content, path), false
   end
   return "unknown tool: " .. tostring(name), true
@@ -84,60 +107,104 @@ local function effect(req)
   return res.value
 end
 
-local function state_key(session) return "sessions/" .. session .. "/state.json" end
+local function state_key(session) return "sessions/" .. session .. "/state.db" end
 
-local function fresh_state(session)
-  return { version = M.STATE_VERSION, session = session, turns = 0, messages = {}, files = {} }
+local function meta(conn, key)
+  local rows = must(conn:query("SELECT value FROM meta WHERE key = ?", { key }))
+  return rows[1] and rows[1].value
+end
+
+-- A session from its stored image, or a fresh one. The transcript is read
+-- once into memory as well: every model call sends all of it.
+local function open_state(session, image)
+  local st = { session = session, messages = {} }
+  if image == nil then
+    st.conn = must(db.deserialize(""))
+    must(st.conn:exec(M.SCHEMA))
+    must(st.conn:run("INSERT INTO meta(key, value) VALUES ('version', ?), ('session', ?), ('turns', '0')",
+      { tostring(M.STATE_VERSION), session }))
+    st.turns = 0
+    return st
+  end
+  local conn, err = db.deserialize(image)
+  if not conn then error("stored state for " .. session .. " is not a SQLite image: " .. tostring(err)) end
+  local okv, version = pcall(meta, conn, "version")
+  local oks, owner = pcall(meta, conn, "session")
+  if not (okv and oks) or version ~= tostring(M.STATE_VERSION) or owner ~= session then
+    conn:close()
+    error("stored state for " .. session .. " is not a version " .. M.STATE_VERSION .. " state of this session")
+  end
+  st.conn = conn
+  st.turns = tonumber(meta(conn, "turns")) or 0
+  for _, r in ipairs(must(conn:query("SELECT role, content FROM messages ORDER BY seq"))) do
+    st.messages[#st.messages + 1] = { role = r.role, content = json.decode(r.content) }
+  end
+  return st
+end
+
+local function append(st, msg)
+  must(st.conn:run("INSERT INTO messages(role, content) VALUES (?, ?)", { msg.role, json.encode(msg.content) }))
+  st.messages[#st.messages + 1] = msg
 end
 
 -- One turn: hydrate if needed, call the model, run its tool calls, repeat
--- until it stops asking for tools, then persist. The state is written once at
--- the end of the turn, so a turn lost mid-way leaves the last whole one.
+-- until it stops asking for tools, then persist. The turn is one transaction
+-- and the image is stored once, at its end, so a turn lost mid-way leaves the
+-- last whole one -- in the bucket and in this core's own copy.
 local function turn(core, prompt)
   if not core.state then
-    local body = effect({ kind = "store.get", key = state_key(core.session) })
+    local body = effect({ kind = "store.get", key = state_key(core.session), encoding = "base64" })
+    local image = nil
     if body ~= nil and body ~= json.null then
-      local st = json.decode(body)
-      if type(st) ~= "table" or st.version ~= M.STATE_VERSION or st.session ~= core.session then
-        error("stored state for " .. core.session .. " is not a version " .. M.STATE_VERSION .. " state of this session")
-      end
-      st.messages, st.files = st.messages or {}, st.files or {}
-      core.state = st
-    else
-      core.state = fresh_state(core.session)
+      if type(body) ~= "string" then error("store.get returned a " .. type(body) .. ", not an image") end
+      image = b64.decode(body)
+      if not image then error("stored state for " .. core.session .. " is not valid base64") end
     end
+    core.state = open_state(core.session, image)
   end
   local st = core.state
-  st.messages[#st.messages + 1] = { role = "user", content = { { type = "text", text = prompt } } }
-  local rounds, stop = 0, nil
-  repeat
-    rounds = rounds + 1
-    if rounds > M.MAX_ROUNDS then error("turn exceeded " .. M.MAX_ROUNDS .. " model rounds") end
-    local resp = effect({ kind = "model.call", request = {
-      model = core.model, max_tokens = core.max_tokens, system = core.system,
-      tools = M.TOOLS, messages = st.messages } })
-    if type(resp) ~= "table" or type(resp.content) ~= "table" then
-      error("model.call returned no content")
-    end
-    st.messages[#st.messages + 1] = { role = "assistant", content = resp.content }
-    stop = resp.stop_reason
-    local results = {}
-    for _, b in ipairs(resp.content) do
-      if b.type == "tool_use" then
-        local out, is_err = run_tool(st, b.name, b.input)
-        core.tool_calls[#core.tool_calls + 1] = { name = b.name, is_error = is_err }
-        results[#results + 1] = { type = "tool_result", tool_use_id = b.id, content = out,
-                                  is_error = is_err or nil }
+  local mark = #st.messages
+  must(st.conn:exec("BEGIN"))
+  local ok, err = pcall(function()
+    append(st, { role = "user", content = { { type = "text", text = prompt } } })
+    local rounds = 0
+    repeat
+      rounds = rounds + 1
+      if rounds > M.MAX_ROUNDS then error("turn exceeded " .. M.MAX_ROUNDS .. " model rounds", 0) end
+      local resp = effect({ kind = "model.call", request = {
+        model = core.model, max_tokens = core.max_tokens, system = core.system,
+        tools = M.TOOLS, messages = st.messages } })
+      if type(resp) ~= "table" or type(resp.content) ~= "table" then
+        error("model.call returned no content", 0)
       end
-    end
-    if #results > 0 then
-      st.messages[#st.messages + 1] = { role = "user", content = results }
-    elseif stop == "tool_use" then
-      error("model stopped for tool_use but sent no tool_use block")
-    end
-  until #results == 0
-  st.turns = st.turns + 1
-  effect({ kind = "store.put", key = state_key(core.session), body = json.encode(st) })
+      append(st, { role = "assistant", content = resp.content })
+      local results = {}
+      for _, b in ipairs(resp.content) do
+        if b.type == "tool_use" then
+          local out, is_err = run_tool(st, b.name, b.input)
+          core.tool_calls[#core.tool_calls + 1] = { name = b.name, is_error = is_err }
+          results[#results + 1] = { type = "tool_result", tool_use_id = b.id, content = out,
+                                    is_error = is_err or nil }
+        end
+      end
+      if #results > 0 then
+        append(st, { role = "user", content = results })
+      elseif resp.stop_reason == "tool_use" then
+        error("model stopped for tool_use but sent no tool_use block", 0)
+      end
+    until #results == 0
+    st.turns = st.turns + 1
+    must(st.conn:run("UPDATE meta SET value = ? WHERE key = 'turns'", { tostring(st.turns) }))
+    must(st.conn:exec("COMMIT"))
+  end)
+  if not ok then
+    st.conn:exec("ROLLBACK")
+    for k = #st.messages, mark + 1, -1 do st.messages[k] = nil end
+    error(err, 0)
+  end
+  -- Serialized between steps, after COMMIT: the image is the committed state.
+  local image = must(st.conn:serialize())
+  effect({ kind = "store.put", key = state_key(core.session), body = b64.encode(image), encoding = "base64" })
   local last = st.messages[#st.messages]
   local text = {}
   for _, b in ipairs(last.content) do if b.type == "text" then text[#text + 1] = b.text end end
