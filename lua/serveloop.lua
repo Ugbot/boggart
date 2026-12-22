@@ -196,7 +196,7 @@ function M.start(opts)
             -- handoff view (BMUX-204, lua/threadmodel.lua)
             require("threadmodel").turn_opts(job, S, opts)
             return require("trigger_authority").execute(job,function()
-              return bog.api.run_on(S, (not job.resume) and job.text or nil,
+              return M.run_turn(S, (not job.resume) and job.text or nil,
                 function(chunk) out[#out + 1] = chunk end, opts)
             end)
           end)
@@ -415,6 +415,26 @@ end
 -- them has running (a bash tool call, a build) -- so nothing keeps writing
 -- into the worktree after the turn is reported cancelled, and no late ask is
 -- attributed to the next job. Returns how many actors and processes went.
+-- Serve turns off the main thread (actors-and-bus Phase 4): the job's model
+-- loop runs on a worker actor and each tool call comes back to the turn's
+-- actor here, through the gated run_tool perm.turn_opts built, so parked asks,
+-- thread modes and the trigger authority apply as before. On when
+-- M.actor_turns is set, BOGGART_SERVE_ACTOR_TURNS=1, or api.agent_free_main
+-- (which would refuse the turn on main). A turn whose options cannot cross
+-- (a model handoff's request view) still runs on main. M.actor_setup: Lua
+-- source for the actor (a test's scripted model).
+M.actor_turns = os.getenv("BOGGART_SERVE_ACTOR_TURNS") == "1"
+M.actor_setup = nil
+function M.run_turn(S, text, on_text, opts)
+  if M.actor_turns or (bog.api and bog.api.agent_free_main) then
+    local r = table.pack(pcall(require("workers").session_turn, S, text, on_text, opts,
+      { setup = M.actor_setup }))
+    if not r[1] then error(r[2], 0) end
+    if r[2] then return r[3], r[4] end
+  end
+  return bog.api.run_on(S, text, on_text, opts)
+end
+
 function M.kill_turn(turn_actor)
   local sched = bog.sched or require("sched")
   local ids = { turn_actor }

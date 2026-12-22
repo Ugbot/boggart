@@ -2081,6 +2081,8 @@ list(APPEND BOGGART_LUA_SUITES coordinator_worktree)
 list(APPEND BOGGART_LUA_SUITES coordinator_approvals)
 # BSWARM-83: swarm-mode coordinator, main-gated chains and approval providers off main
 list(APPEND BOGGART_LUA_SUITES coordinator_offmain)
+# BSWARM-83: serve jobs run their turn on a worker actor, main-gated
+list(APPEND BOGGART_LUA_SUITES serve_actor_turns)
 list(APPEND BOGGART_LUA_SUITES bench_control_unix)
 list(APPEND BOGGART_LUA_SUITES ctxgraph_fresh)
 list(APPEND BOGGART_LUA_SUITES provider_claude_loader)

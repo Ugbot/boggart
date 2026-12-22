@@ -3120,8 +3120,8 @@ end
 -- The guard: with agent_free_main on, an agent turn that starts on the main
 -- thread is refused rather than run, so a path that still runs turns there
 -- fails loudly instead of quietly costing the UI loop its latency. Off by
--- default while swarmmode, serveloop and the TUI still run their coordinator
--- on main; BOGGART_AGENT_FREE_MAIN=1 turns it on for a process. main_turns
+-- default while the REPL, TUI and studio still run their turns on main (serve
+-- jobs move to actors under it: serveloop.run_turn, workers.session_turn); BOGGART_AGENT_FREE_MAIN=1 turns it on for a process. main_turns
 -- counts turns that did start on main, guard or not.
 M.agent_free_main = os.getenv("BOGGART_AGENT_FREE_MAIN") == "1"
 M.main_turns = 0

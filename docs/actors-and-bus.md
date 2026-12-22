@@ -5,7 +5,8 @@ coordinator turn on an actor, `bog.worker.coordinator`, which the supervisor
 addresses by agent id and which can call spawn/await and MCP tools back on
 the main thread; spawned children on actors; a guard that refuses agent turns
 on the main thread; worktree children and pack tools from actors; approvals,
-main-gated chains and swarm mode's coordinator on actors); the rest of Phase 4
+main-gated chains and swarm mode's coordinator on actors; serve turns on
+actors, opt-in); the rest of Phase 4
 and one Phase 1 fold are still design** (plan agreed in interview 2026-08-25). Built: the bus and its
 work queues, REQ/REP and the cross-thread drain (`src/lbus.c`,
 `tests/fabric.lua`), the `events.lua` mirror and `/trace` (`lua/trace.lua`),
@@ -421,13 +422,36 @@ These are load-bearing; the pool must respect them:
      loop moves. An ask on an actor with no approver now reaches main's
      approval providers (`perm.add_provider`) as a `provider` message, then
      the actor's headless policy if no provider takes it, the order
-     `invoke.call` keeps on main; providers are looked up when the
-     coordinator starts. Tested in `tests/coordinator_offmain.lua`.
-   - **Still to do:** `serveloop` and the TUI/studio sessions running their
-     turn through `workers.coordinator` (serve jobs carry `perm.turn_opts`
-     hooks, thread modes and parked asks that would cross as the eighth
-     slice's main gate), after which the guard can default on. Foreign-agent
-     children still run on main.
+     `invoke.call` keeps on main. Tested in `tests/coordinator_offmain.lua`.
+   - **Ninth slice shipped (BSWARM-83):** providers per ask, serve turns.
+     Main's approval providers are looked up when each ask is made, not when
+     the coordinator starts: a reviewer registered mid-turn takes the next
+     ask, one removed is no longer asked, and with none main answers at once
+     (`tests/coordinator_offmain.lua`). `workers.session_turn` runs one turn
+     of a main-thread session (the serve loop's) with its model loop on an
+     actor, main-gated: every tool call comes back through the gated
+     `run_tool` `perm.turn_opts` built, in the turn's own scheduler actor, so
+     parked asks, thread modes and trigger authority apply as before. The
+     offered tools and system prompt are built on main and cross as data;
+     `turn:start`/`turn:end`/`model:usage`/`context:compacted`/`tool:refused`
+     are relayed and re-emitted under the session id, `turn:text` rebuilt from
+     the stream; each checkpoint posts the transcript's changed tail back, so
+     the session follows the turn and a failed turn keeps the user message. A
+     cancel kills the actor. `serveloop.run_turn` uses it when
+     `serveloop.actor_turns`, `BOGGART_SERVE_ACTOR_TURNS=1` or
+     `api.agent_free_main` is set; a turn with a model handoff view still runs
+     on main. Tested in `tests/serve_actor_turns.lua`.
+   - **Still to do:** serve actor turns are opt-in because, with
+     `BOGGART_SERVE_ACTOR_TURNS=1`, `serve_drain`, `serve_inbox_security` and
+     `serve_perm_holes` still fail (resumed and replayed turns after an
+     approval, a drain's "outcome unknown" answer, per-thread `always`
+     approvals and the target-changed notice); those must pass before serve
+     turns go on actors by default. Then the REPL, TUI, studio
+     (`turnevents`), `loop` and `costledger` turns move through
+     `session_turn` (they pass `on_think`, `stream` or front-end `on_tool`
+     hooks that need relaying), after which `api.agent_free_main` can default
+     on. Foreign-agent children still run on main; their turn is a
+     subprocess the main loop only reads, so it costs IO, not a model loop.
 5. **Prove it.** A deterministic bench (mock wire) that reproduces a Lua spin, a
    never-answered wait, and a stalled worker, and **asserts the safepoint kill
    fires** and the bus shows exactly where it stalled.
