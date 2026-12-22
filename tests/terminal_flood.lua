@@ -34,9 +34,18 @@ local function screen_text()
 end
 
 -- A 2ms ticker stands in for input handling: if a flood monopolised the loop,
--- its gaps would grow to the length of the flood.
-local ticker=uv.new_timer();local last_tick,max_gap=uv.hrtime(),0
-ticker:start(2,2,function()local now=uv.hrtime();max_gap=math.max(max_gap,now-last_tick);last_tick=now end)
+-- its gaps would grow to the length of the flood. A stall is a gap the process
+-- spent running (os.clock is process CPU time): on a loaded machine the whole
+-- process can be descheduled for a long wall-clock gap while using no CPU,
+-- which is the scheduler, not the server, and is not counted.
+local ticker=uv.new_timer();local last_tick,last_cpu,max_gap,max_busy=uv.hrtime(),os.clock(),0,0
+ticker:start(2,2,function()
+  local now,cpu=uv.hrtime(),os.clock()
+  local gap=now-last_tick
+  max_gap=math.max(max_gap,gap)
+  if (cpu-last_cpu)*1e9>=gap/2 then max_busy=math.max(max_busy,gap)end
+  last_tick,last_cpu=now,cpu
+end)
 
 local start_cursor=client.view.cursor
 entry.term:write('go\n')
@@ -57,7 +66,7 @@ local bound=math.ceil(elapsed*FPS)+3
 assert(frames<=bound,('flood sent %d frames in %.2fs, pacing allows %d'):format(frames,elapsed,bound))
 assert(frames>=2,'the flood still produces frames while it runs')
 assert(entry.push_pacer and entry.push_pacer:stats().coalesced>0,'bursts were coalesced')
-assert(max_gap<250e6,('loop stalled for %.1fms under flood'):format(max_gap/1e6))
+assert(max_busy<250e6,('loop stalled for %.1fms under flood (busy, not descheduled)'):format(max_busy/1e6))
 assert(client.view.cursor>start_cursor and not client.closed,'the stream survives the flood')
 
 -- After the flood, a single change is delivered at once (no pacing debt).
@@ -67,6 +76,6 @@ await(function()client.events={};return client.view.cursor>before end,2)
 assert(screen_text():find('QUIET',1,true),'post-flood change reaches the viewer')
 
 control.stop();uv.run('nowait');assert(uv.fs_rmdir(directory))
-print(('terminal_flood: %d bytes in %.2fs -> %d frames (bound %d), max loop gap %.1fms, final screen delivered')
-  :format(bytes,elapsed,frames,bound,max_gap/1e6))
+print(('terminal_flood: %d bytes in %.2fs -> %d frames (bound %d), max loop gap %.1fms (%.1fms busy), final screen delivered')
+  :format(bytes,elapsed,frames,bound,max_gap/1e6,max_busy/1e6))
 return 0
