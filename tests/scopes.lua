@@ -142,6 +142,22 @@ eq(by2["flaky"].calls, 3, "a failing tool still counts its calls")
 eq(by2["flaky"].failures, 3, "failures are counted separately -- this is the health signal")
 ok(by2["p_tool"].last_used > 0, "last_used is stamped")
 
+-- Time is wall time (BSWARM-84). A generated tool that waits -- here on a
+-- trusted helper that blocks for 200 ms without using the CPU -- has to be
+-- charged for the wait: most real tools spend their time on IO, and CPU time
+-- (os.clock) would record them as nearly free.
+T.register("_nap", { description = "blocks 200 ms", effect = "read",
+  input_schema = { type = "object", properties = {} },
+  run = function() require("uv").sleep(200); return "rested" end })
+T.run("define_tool", { name = "sleeper", description = "waits on a helper",
+                       lua = "return tools.call('_nap', {})" })
+eq(T.run("sleeper", {}), "rested", "the generated tool reached its helper")
+local slept
+for _, r in ipairs(bog.store.tool_stats(root)) do if r.name == "sleeper" then slept = r end end
+ok(slept and slept.total_ms >= 200,
+   "a tool that waits 200 ms is charged >= 200 ms (got " .. tostring(slept and slept.total_ms) .. ")")
+T.registry["_nap"] = nil
+
 -- Re-defining a tool must not wipe its history: the counters describe the
 -- procedure, and losing them on every edit would defeat the measurement.
 local before = by2["p_tool"].calls

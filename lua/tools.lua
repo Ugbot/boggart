@@ -2092,7 +2092,11 @@ local function raw_run(name, input)
   -- on their fast path. Only model-authored bodies carry a `body` string.
   local res
   if d.body then
-    local t0 = os.clock()
+    -- Wall time, not os.clock: os.clock is this process's CPU time, so a
+    -- tool that mostly waits on a subprocess, the network or the disk would
+    -- be recorded as nearly free.
+    local hrtime = require("uv").hrtime
+    local t0 = hrtime()
     res = run_bounded(d, input or {})
     -- Usage accounting (paper §24): calls, failures and cumulative time are
     -- what turn "was this tool worth its cost" from a rhetorical question into
@@ -2100,7 +2104,7 @@ local function raw_run(name, input)
     local failed = type(res) == "string" and res:sub(1, 11) == "Tool error:"
     if bog.db and bog.store and bog.store.tool_used then
       pcall(bog.store.tool_used, name, d.scope or "global", d.project or "",
-            (os.clock() - t0) * 1000, failed)
+            (hrtime() - t0) / 1e6, failed)
     end
     -- A failure is the moment the staleness hint is worth spending tokens on:
     -- it tells the model to suspect the *procedure* rather than only its own
