@@ -64,6 +64,42 @@ local pt, n8 = mention.expand("check @problems")
 check(n8[1].ok and pt:find("E42", 1, true) ~= nil, "registered @problems attaches")
 mention.sources.problems = nil
 
+-- With no front source, @problems answers from the shared records: the
+-- diagnostics a front reported, and failed tool calls in the conversation.
+mention.report_problems("/w/a.lua", {
+  { line = 4, col = 2, severity = "error", message = "undefined global 'x'" } })
+local dt, n9 = mention.expand("fix @problems")
+check(n9[1].ok and dt:find("/w/a.lua:5:3: error: undefined global 'x'", 1, true) ~= nil,
+  "reported diagnostics attach through @problems (1-based line:col)")
+mention.report_problems("/w/a.lua", {})
+local _, n10 = mention.expand("fix @problems")
+check(not n10[1].ok, "an empty report clears that file's problems")
+check(mention.miss_text(n10[1]):find("nothing to attach", 1, true) ~= nil,
+  "an empty ambient mention is not called a missing file")
+
+local prior_active = bog.active_session
+bog.active_session = function() return { messages = {
+  { role = "assistant", content = { { type = "tool_use", id = "t1", name = "edit", input = {} } } },
+  { role = "user", content = { { type = "tool_result", tool_use_id = "t1", is_error = true,
+    content = "old_string not found in lua/x.lua" } } },
+} } end
+local et, n11 = mention.expand("why @problems")
+bog.active_session = prior_active
+check(n11[1].ok and et:find("- edit: old_string not found", 1, true) ~= nil,
+  "a failed tool call in the conversation is a problem")
+
+-- A front's own source wins; when it has nothing the shared default answers.
+mention.report_problems("/w/b.lua", { { line = 0, col = 0, severity = "warning", message = "w1" } })
+mention.sources.problems = function() return nil end
+local ft2, n12 = mention.expand("see @problems")
+check(n12[1].ok and ft2:find("w1", 1, true) ~= nil, "an empty front source falls back to the default")
+mention.sources.problems = nil
+mention.report_problems("/w/b.lua", nil)
+
+-- @terminal: nothing run yet is unresolved; !bash output then attaches.
+local _, n13 = mention.expand("see @terminal")
+check(#n13 == 1 and not n13[1].ok, "@terminal with no !bash run is unresolved")
+
 -- ---- take.parse ------------------------------------------------------------
 check(take.parse("").kind == "empty", "blank line is empty")
 check(take.parse("  ").kind == "empty", "whitespace is empty")
@@ -80,6 +116,14 @@ local okb, out = take.run_bash("echo front-ok")
 perm.state().headless = prior_headless
 check(okb and tostring(out):find("front-ok", 1, true),
   "!bash runs through the bash tool (got " .. tostring(out):sub(1, 60) .. ")")
+local tt, n14 = mention.expand("explain @terminal")
+check(n14[1].ok and tt:find("$ echo front-ok", 1, true) and tt:find("front-ok\n", 1, true),
+  "@terminal attaches the !bash command and its output")
+for i = 1, mention.TERMINAL_KEEP + 3 do mention.record_terminal("echo " .. i, tostring(i), true) end
+check(#mention.terminal_log == mention.TERMINAL_KEEP, "the terminal record is bounded")
+mention.record_terminal("big", string.rep("y", mention.TERMINAL_BYTES + 10), true)
+check(#mention.terminal_log[#mention.terminal_log].output < mention.TERMINAL_BYTES + 100,
+  "one huge output is cut to its tail")
 
 -- ---- permission wrap -------------------------------------------------------
 perm.set_mode("chat")

@@ -27,6 +27,7 @@ local help = require("tui.help")
 local gate = require("tui.gate")
 local pasteattach = require("tui.pasteattach")
 local take = require("take")
+local mention = require("mention")
 local perm = require("perm")
 local uv = require("uv")
 local vimmode = require("vimmode")
@@ -486,7 +487,7 @@ local function note_mentions(st, notes)
       st.entries[#st.entries + 1] = { role = "system",
         text = string.format("attached %s (%d bytes)", n.path, n.bytes) }
     else
-      st.entries[#st.entries + 1] = { role = "error", text = "no such file: " .. n.path }
+      st.entries[#st.entries + 1] = { role = "error", text = mention.miss_text(n) }
     end
   end
 end

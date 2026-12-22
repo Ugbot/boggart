@@ -52,6 +52,15 @@ local ok,err=xpcall(function()
   feed('\27[2J\27[Hone two three\r\nalpha beta-gamma (delta)\r\n')
   assert(t:input_state().mouse_mode=='none','the shell has not asked for the mouse')
 
+  -- BSTAT-33: the focused pane is what @terminal attaches in the agent composer
+  assert(View.last_focused()==view,'the active pane is remembered as focused')
+  local tail=view:tail_text(50)
+  assert(tail and tail:find('one two three\nalpha beta-gamma (delta)',1,true),'tail_text reads the pane: '..tostring(tail))
+  require 'core.agentview'
+  local mention=require 'mention'
+  local mt,mn=mention.expand('explain @terminal')
+  assert(mn[1].ok and mt:find('alpha beta-gamma (delta)',1,true),'@terminal attaches the focused pane: '..tostring(mt))
+
   -- drag selects; Cmd-C copies; nothing reached the PTY
   drag(screen(1),5,screen(1),7)
   assert(view.selection,'a drag made a selection')

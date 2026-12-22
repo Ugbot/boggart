@@ -270,6 +270,17 @@ function AgentView:close_stream()
   if last then last.open = nil end
 end
 
+-- @terminal in the studio is the pane the user last worked in; with no pane
+-- open it falls back to the shared !bash record (mention.defaults.terminal).
+mention.sources.terminal = function()
+  local ok, TerminalView = pcall(require, "core.terminalview")
+  local view = ok and TerminalView.last_focused and TerminalView.last_focused()
+  if not view then return nil end
+  local okt, text = pcall(view.tail_text, view, 200)
+  if okt and text then return "terminal: " .. view:get_name() .. "\n" .. text end
+  return nil
+end
+
 -- @-mentions: "explain @src/lauth.c" attaches the file. Expanded at send
 -- time via lua/mention.lua so the cTUI and the studio attach the same files.
 function AgentView:expand_mentions(text)
@@ -278,7 +289,7 @@ function AgentView:expand_mentions(text)
     if n.ok then
       self:push("system", string.format("attached %s (%d bytes)", n.path, n.bytes))
     else
-      self:push("error", "no such file: " .. n.path)
+      self:push("error", mention.miss_text(n))
     end
   end
   return expanded
@@ -788,7 +799,7 @@ function AgentView:send()
     if n.ok then
       self:push("system", string.format("attached %s (%d bytes)", n.path, n.bytes))
     else
-      self:push("error", "no such file: " .. n.path)
+      self:push("error", mention.miss_text(n))
     end
   end
   local full, shown = self:prompt_with_attachments(p.text)

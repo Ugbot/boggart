@@ -28,8 +28,14 @@ local function active_doc()
   return av and getmetatable(av) == DocView and av.doc or nil
 end
 
+local mention = require "mention"
+
 local function publish(doc, rows)
   marks.clear_group(doc, GROUP)
+  -- The same rows answer @problems in the agent composer.
+  if doc.filename then
+    pcall(mention.report_problems, system.absolute_path(doc.filename) or doc.filename, rows)
+  end
   local by_line = {}
   for _, d in ipairs(rows) do
     local line = (tonumber(d.line) or 0) + 1

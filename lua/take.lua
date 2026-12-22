@@ -25,6 +25,9 @@ function M.run_bash(command)
     return false, "bash is unavailable"
   end
   local ok, out = pcall(bog.tools.run, "bash", { command = command })
+  -- Every front's !bash comes through here, so this is where @terminal's
+  -- shared record is kept.
+  mention.record_terminal(command, tostring(out), ok)
   if not ok then return false, tostring(out) end
   return true, tostring(out)
 end

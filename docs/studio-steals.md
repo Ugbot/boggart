@@ -148,6 +148,10 @@ Cheap because the substrate exists. Any order; all parallelizable.
   `@folder:`, `@url:`, `@git:`) and its conservative preceded-by rule;
   resolvers hit station over ZMQ when up, native tiers when down. The
   "expansion rides the payload, not the bubble" contract already holds.
+  The ambient kinds resolve (BSTAT-33): `@terminal` is the studio's focused
+  terminal pane, else the recent `!bash` commands and output (recorded in
+  `take.run_bash`, so every front shares them); `@problems` is the diagnostics
+  `stationdiag` publishes plus the conversation's recent failed tool calls.
 
 ## Explicitly not taken
 

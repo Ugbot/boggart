@@ -208,8 +208,13 @@ function TerminalView:sync(force)
   if force or geometry_changed or #damaged>0 or process then core.redraw=true end
   if was_bottom or (state.alternate and geometry_changed) then self:scroll_to_bottom() end
 end
+-- The pane the user last had focus in, for @terminal (lua/mention.lua). Weak,
+-- so a closed pane is not kept alive by being remembered.
+local focused=setmetatable({},{__mode='v'})
+function TerminalView.last_focused() return focused[1] end
 function TerminalView:update()
   TerminalView.super.update(self)
+  if core.active_view==self then focused[1]=self end
   local header=self:header_height()
   if self.size.x~=self.last_size.x or self.size.y~=self.last_size.y or header~=self.last_header_height then
     self.last_size.x,self.last_size.y=self.size.x,self.size.y
@@ -528,6 +533,22 @@ function TerminalView:resolve_colors(cell)
   if (pen.attrs&terminal.INVERSE)~=0 then fg,bg=bg or style.background,fg end
   if (pen.attrs&terminal.FAINT)~=0 then fg={math.floor(fg[1]/2),math.floor(fg[2]/2),math.floor(fg[3]/2),fg[4] or 255} end
   return fg,bg,color(pen.underline,false) or fg
+end
+-- The newest `max_lines` lines of the pane (scrollback included), trailing
+-- blank lines dropped: what @terminal attaches.
+function TerminalView:tail_text(max_lines)
+  if not self.terminal then return nil end
+  local total=self.history_rows+self.rows
+  local first=math.max(1,total-(max_lines or 200)+1)
+  local out={}
+  for line=first,total do
+    local ok,row=pcall(self.visible_row,self,line)
+    local text=ok and row and Selection.line_string(row) or ''
+    out[#out+1]=(text:gsub('%s+$',''))
+  end
+  while #out>0 and out[#out]=='' do out[#out]=nil end
+  if #out==0 then return nil end
+  return table.concat(out,'\n')
 end
 function TerminalView:visible_row(index)
   -- Inspection only; rendering captures and caches rows entirely in C.
