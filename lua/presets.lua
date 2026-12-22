@@ -6,7 +6,8 @@
 -- ds4` (or `/model <name>`) is one command. The API KEY is deliberately NOT part
 -- of a preset -- keys live per-provider in the C store, matched by endpoint, and
 -- must never land in a plain JSON file the model could read. Presets are stored
--- as JSON next to the credential store (same directory, same owner-only intent).
+-- as JSON next to the credential store, owner-only (0600) like it: the names,
+-- URLs and models still map out which private endpoints a user talks to.
 local json = require("json")
 
 local M = {}
@@ -26,10 +27,25 @@ function M.load()
   return (ok and type(t) == "table") and t or {}
 end
 
+-- Written to a temp file made 0600 before anything is in it, then renamed
+-- over the old one: io.open alone follows the umask (0644 on most systems),
+-- and a rename also replaces a file an older build left world-readable, so
+-- one save tightens it. A crash mid-write leaves the old file intact.
 function M.save(t)
-  local f = io.open(path(), "w")
+  local p = path()
+  local tmp = string.format("%s.tmp.%d.%d", p, sys.pid and sys.pid() or 0, math.random(1, 1e9))
+  local f = io.open(tmp, "w")
   if not f then return false end
-  f:write(json.encode(t)); f:close()
+  local ok, done = pcall(sys.chmod, tmp, 384) -- 0600
+  if not (ok and done) then f:close(); os.remove(tmp); return false end
+  local wrote = f:write(json.encode(t))
+  local closed = f:close()                     -- a full disk shows up here
+  if not (wrote and closed) then os.remove(tmp); return false end
+  if not os.rename(tmp, p) then
+    -- Windows' rename will not replace an existing file
+    os.remove(p)
+    if not os.rename(tmp, p) then os.remove(tmp); return false end
+  end
   return true
 end
 

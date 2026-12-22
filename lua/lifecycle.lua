@@ -331,6 +331,18 @@ function M.doctor()
     warn("The credential file " .. apath .. string.format(" is mode %04o.", amode) ..
       " It should be 0600; run `chmod 600 " .. apath .. "`.")
   end
+  -- The endpoint presets sit beside it. No keys, but the URLs and models map
+  -- out the private endpoints a user talks to, and a build before presets
+  -- were written 0600 left them at the umask's 0644.
+  local ppath = (apath:match("^(.*)/[^/]*$") or ".") .. "/presets.json"
+  local pkind, _, _, pmode = sys.stat(ppath)
+  if pkind == "file" then
+    kv("presets", ppath .. string.format("  (mode %04o)", pmode or 0))
+    if pmode and (pmode & 0x3F) ~= 0 then
+      warn("The endpoint presets file " .. ppath .. string.format(" is mode %04o.", pmode) ..
+        " It should be 0600; run `chmod 600 " .. ppath .. "` (the next preset save also fixes it).")
+    end
+  end
   -- Credentials are per provider now, and so is this: reporting "the key"
   -- when there are several would answer a question nobody asked. The provider
   -- is derived from the endpoint, so this is the key that would actually be
