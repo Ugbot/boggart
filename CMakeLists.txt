@@ -2072,6 +2072,8 @@ list(APPEND BOGGART_LUA_SUITES coordinator_children)
 list(APPEND BOGGART_LUA_SUITES coordinator_grandchildren)
 # BSWARM-83: worktree and pack-pinned children on actors
 list(APPEND BOGGART_LUA_SUITES coordinator_worktree)
+# BSWARM-83: children with an interactive approver or policy scopes on actors; asks cross to main
+list(APPEND BOGGART_LUA_SUITES coordinator_approvals)
 list(APPEND BOGGART_LUA_SUITES bench_control_unix)
 list(APPEND BOGGART_LUA_SUITES ctxgraph_fresh)
 list(APPEND BOGGART_LUA_SUITES provider_claude_loader)

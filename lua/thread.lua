@@ -847,15 +847,17 @@ local kill_hooked = false
 M.actor_turns = actor_turns
 
 -- Whether this child's turn runs on an actor. Its whole permission chain
--- crosses as plain states (invoke.portable); a child whose chain holds
--- something that cannot (an interactive approver, live authority, policy
--- scopes) stays on main, since dropping a link would let it do more.
+-- crosses as plain states (invoke.portable): policy scopes as their plain
+-- scopes, an interactive approver as asks sent back here as messages
+-- (actor_turn's approve). A child whose chain holds something that cannot
+-- (live authority, a follow hook, a quota ledger, a code-mode floor) stays on
+-- main, since dropping a link would let it do more.
 function M.on_actor(rec)
   if rec.foreign then return false end
   local want = rec.on_actor
   if want == nil then want = M.child_actors or (bog.api and bog.api.agent_free_main) or false end
   if not (want and rec.opts) then return false end
-  return require("invoke").portable(rec.opts.invocation_context) ~= nil
+  return require("invoke").portable(rec.opts.invocation_context, { approver = true }) ~= nil
 end
 
 -- One run of the child's turn on a worker actor, in the shape attempts()
@@ -925,7 +927,12 @@ local function actor_turn(rec, task, sink)
     workdir = rec.workdir,
     -- the child's main-side run_tool: its pack pin and MCP project filters
     inline = yieldable, main_run = o.run_tool,
-    perm_chain = plain(require("invoke").portable(o.invocation_context)), inbox = inbox,
+    perm_chain = plain(require("invoke").portable(o.invocation_context, { approver = true })),
+    -- an ask on the actor comes back here: the child's own approver answers
+    -- it, from this scheduler actor (serve_pending), so it can park on the
+    -- approval bar exactly as it would on main
+    approve = require("invoke").approver(o.invocation_context),
+    inbox = inbox,
     session = plain({ token_budget = s.token_budget, deadline_at = s.deadline_at,
       effort = s.effort, max_tokens = s.max_tokens, context_limit = s.context_limit,
       max_rounds = s.max_rounds, task_shape = s.task_shape }),

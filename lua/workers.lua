@@ -498,8 +498,16 @@ end
 --   system      the system prompt TEXT (built on this thread)
 --   allow       list of tool names: the only ones offered and run
 --   perm        plain permission state the actor's gate decides with
---   perm_chain  a whole chain of them ({state=, allow=}, invoke.portable): one
---               gate per state, so the strictest verdict wins as on main
+--   perm_chain  a whole chain of them ({state=, allow=, ask=}, invoke.portable),
+--               rebuilt on the actor as one chain of contexts, so the
+--               strictest verdict wins as on main; policy scopes ride in a
+--               state's policy_scopes
+--   approve     fn(name, input, why) -> approved, reason: the agent's
+--               interactive approver (invoke.approver). A chain link marked
+--               ask sends each ask the actor's gate raises back here as a
+--               message; this runs it (in a scheduler coroutine, or from
+--               serve_pending when inline, so it may park on an approval
+--               bar) and posts the answer back. Without it an ask is refused.
 --   workdir     a worktree child's directory: each tool's paths are made
 --               absolute under it (perm.in_workdir) before the gate judges
 --               them, and bash starts there, as the child's main-side
@@ -629,14 +637,18 @@ end
 -- wait is a Lua loop over a short recv, so a kill or pause still reaches it
 -- at a safepoint.
 local call_n = 0
-local function call_main(name, input)
+local function ask_main(kind, fields)
   call_n = call_n + 1
   local cid = call_n
-  emit({ kind = "call", cid = cid, name = name, input = input })
+  local ev = { kind = kind, cid = cid }
+  for k, v in pairs(fields) do ev[k] = v end
+  emit(ev)
   while true do
     local m, why = worker.recv(50)
     if m == nil then
-      if why == "stop" then error("coordinator stopped while " .. name .. " ran on the main thread", 0) end
+      if why == "stop" then
+        error("coordinator stopped while " .. tostring(fields.name) .. " waited on the main thread", 0)
+      end
     else
       local ok, msg = pcall(json.decode, m)
       if ok and type(msg) == "table" and msg.reply == cid then return msg.result end
@@ -644,6 +656,7 @@ local function call_main(name, input)
     end
   end
 end
+local function call_main(name, input) return ask_main("call", { name = name, input = input }) end
 for name, d in pairs(cfg.main_tools or {}) do
   local own = bog.tools.registry[name]
   local def = {
@@ -717,21 +730,36 @@ local function drain()
 end
 -- cfg.perm: the agent's own permission state (mode, rules, workspace), so
 -- the actor is gated as the agent would be on main, not by this thread's
--- default. Its interactive approver cannot cross; an ask resolves headless.
+-- default.
 local run_tool = run_opts.run_tool
 if not run_tool and bog.perm and type(cfg.perm_chain) == "table" and cfg.perm_chain[1] then
-  -- every state of the agent's chain is a gate of its own, nested, so a call
-  -- runs only if each one lets it (and an allow-set in any link narrows)
-  run_tool = bog.tools.run
+  -- The agent's chain rebuilt as one chain of contexts, root first, decided
+  -- in one admission as invoke.call decides it on main: every state, the
+  -- strictest verdict, and at most one ask. (Gates nested one per link would
+  -- re-decide the outer states inside the inner call and ask twice.)
+  -- A chain whose agent has an interactive approver on main (link.ask,
+  -- invoke.portable) sends each ask there as a message and waits for the
+  -- answer; the approver runs as the agent, parking on the same approval bar.
+  local invoke = require("invoke")
+  local approve = function(name, input, why)
+    local r = ask_main("approve", { name = name, input = input, why = why })
+    if type(r) ~= "table" then return false, "no answer from the main thread" end
+    return r.approved == true, type(r.reason) == "string" and r.reason or nil
+  end
+  local ctx
   for _, link in ipairs(cfg.perm_chain) do
-    local inner, set = run_tool, link.allow
-    local gated = bog.perm.wrap_run(inner, link.state or {})
-    run_tool = function(name, input)
+    local set = type(link.allow) == "table" and next(link.allow) and link.allow or nil
+    ctx = invoke.context({ state = link.state or {}, allow = set,
+      approve = link.ask and approve or nil }, ctx)
+  end
+  run_tool = function(name, input)
+    for _, link in ipairs(cfg.perm_chain) do
+      local set = link.allow
       if type(set) == "table" and next(set) and not bog.tools.allowed(set, name) then
         return "Tool error: " .. tostring(name) .. " is not one of this agent's tools"
       end
-      return gated(name, input)
     end
+    return invoke.string(ctx, name, input)
   end
 end
 run_tool = run_tool
@@ -787,7 +815,7 @@ function M.coordinator(prompt, opts)
   local specs
   specs, self.main_allowed = main_tool_specs(opts.main_tools or default_main_tools())
   self.thread_row = opts.thread_row ~= false
-  self.inline, self.main_run = opts.inline == true, opts.main_run
+  self.inline, self.main_run, self.approve = opts.inline == true, opts.main_run, opts.approve
   if self.inline then self.calls = {} end
   local cfg = json.encode({ prompt = prompt, messages = opts.messages, model = opts.model,
     effort = opts.effort, max_rounds = opts.max_rounds, setup = opts.setup,
@@ -802,7 +830,7 @@ function M.coordinator(prompt, opts)
     on_message = function(m)
       local ok, ev = pcall(json.decode, m)
       if not ok or type(ev) ~= "table" then return end
-      if ev.kind == "call" then return self:serve(ev) end
+      if ev.kind == "call" or ev.kind == "approve" then return self:serve(ev) end
       self.events[#self.events + 1] = ev
       if ev.kind == "tool" then
         self.step.tool_rounds = self.step.tool_rounds + 1
@@ -869,6 +897,18 @@ end
 -- Run one call to completion in the CURRENT coroutine and post its result.
 local function run_call(self, ev)
   local input = type(ev.input) == "table" and ev.input or {}
+  if ev.kind == "approve" then
+    -- An ask from the actor's gate, answered by the agent's own approver as
+    -- on main. It may park (the TUI bar yields "approve" until a key), which
+    -- is why it runs here, in a scheduler coroutine, and not in on_message.
+    -- No approver, or one that raises, is a refusal: an ask fails closed.
+    local yes, why = false, "no approver on the main thread for this agent"
+    if self.approve then
+      local ok, v, r = pcall(self.approve, ev.name, input, ev.why)
+      if ok then yes, why = v == true, r else why = "approver failed: " .. tostring(v) end
+    end
+    return reply(self, ev.cid, { approved = yes, reason = type(why) == "string" and why or nil })
+  end
   local ok, res = pcall(self.main_run or bog.tools.run, ev.name, input)
   if not ok then res = "Tool error: " .. tostring(res) end
   if type(res) ~= "string" then res = require("json").encode(res) end
@@ -876,7 +916,8 @@ local function run_call(self, ev)
 end
 
 function Coord:serve(ev)
-  if not (type(ev.name) == "string" and self.main_allowed and self.main_allowed[ev.name]) then
+  if ev.kind ~= "approve"
+    and not (type(ev.name) == "string" and self.main_allowed and self.main_allowed[ev.name]) then
     return reply(self, ev.cid, "Tool error: " .. tostring(ev.name) .. " is not a main-thread tool for this coordinator")
   end
   if self.inline then

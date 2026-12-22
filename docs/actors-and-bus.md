@@ -336,13 +336,14 @@ These are load-bearing; the pool must respect them:
      data: its system prompt text, the names of the tools it is offered (the
      actor offers and runs only those; swarm and MCP tools run back on main,
      see the fifth slice), its session limits (token budget, deadline, effort), and
-     its whole permission chain as plain states (`invoke.portable`), each one
-     a gate of its own on the actor so the strictest verdict still wins.
+     its whole permission chain as plain states (`invoke.portable`), rebuilt
+     on the actor as one chain of contexts so the strictest verdict still wins.
      Steers queued on the child's session are forwarded to the actor; a
      scheduler kill of the child kills its actor. A child whose chain holds
-     something that cannot cross (an interactive approver, live authority,
-     compiled policy scopes) and a foreign-agent child stay on main (a
-     worktree child moved off main in the sixth slice). The guard: `api.agent_free_main` (`BOGGART_AGENT_FREE_MAIN=1`)
+     something that cannot cross (live authority, a follow hook, a quota
+     ledger, a code-mode floor) and a foreign-agent child stay on main (a
+     worktree child moved off main in the sixth slice, and a child with an
+     interactive approver or policy scopes in the seventh). The guard: `api.agent_free_main` (`BOGGART_AGENT_FREE_MAIN=1`)
      makes `api.run_on` refuse to start a turn on the main thread, and
      `api.main_turns` counts the turns that did. Tested in
      `tests/coordinator_children.lua`: an actor coordinator spawns and awaits a
@@ -384,11 +385,27 @@ These are load-bearing; the pool must respect them:
      through the child's own `run_tool`: a pack tool runs at the revision the
      child started on (its skill pin), still under its memory and time
      limits. Tested in `tests/coordinator_worktree.lua`.
+   - **Seventh slice shipped (BSWARM-83):** approvals cross as messages. In
+     the TUI every spawned child's chain holds an interactive approver (the
+     approval bar, `bog.approve`), so until now every such child stayed on
+     main. `invoke.portable(ctx, { approver = true })` lets that link cross:
+     every link is marked `ask`, and the actor's gate sends each ask back to
+     main as an `approve` message. There the child's own approver
+     (`invoke.approver(ctx)`, passed as `workers.coordinator` `approve`)
+     answers it from the child's parked scheduler actor, so it can park on
+     the approval bar as it would on main; the yes or no (with its reason)
+     goes back and decides the call on the actor. An ask with no approver,
+     or an approver that raises, is a refusal. Compiled policy scopes cross
+     as their plain scopes (`state.policy_scopes`) and are compiled again on
+     the actor; a policy with a quota ledger or a usage estimator still
+     keeps the child on main. The chain is now rebuilt on the actor as one
+     chain of contexts decided in a single admission, as `invoke.call` does
+     on main; the old gate-per-link nesting would re-decide the outer states
+     in the inner call and ask twice. Tested in
+     `tests/coordinator_approvals.lua`.
    - **Still to do:** `swarmmode`, `serveloop` and the TUI/studio sessions
      running their coordinator through `workers.coordinator`, after which the
-     guard can default on; children whose permission chain holds an
-     interactive approver or policy scopes (they stay on main, since those
-     links cannot cross as plain data).
+     guard can default on.
 5. **Prove it.** A deterministic bench (mock wire) that reproduces a Lua spin, a
    never-answered wait, and a stalled worker, and **asserts the safepoint kill
    fires** and the bus shows exactly where it stalled.

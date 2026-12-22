@@ -214,29 +214,54 @@ local function chain(context)
   add(M.current()); add(context)
   return out
 end
--- portable(context) -> { {state=, allow=}, ... } | nil, why
+-- portable(context[, opts]) -> { {state=, allow=, ask=}, ... } | nil, why
 -- The whole chain of a context as plain data, for a turn that runs on a
--- worker actor (thread.actor_turn): there each state becomes one gate and the
--- strictest verdict still wins. Only a chain made of plain states crosses. A
--- link that is code or live (an interactive approver, a follow hook, live
--- authority, compiled policy scopes, a code-mode floor, a ledger) has no
--- plain form, and dropping it would let the turn do more, so it says no.
-function M.portable(context)
+-- worker actor (thread.actor_turn): there the states become one chain of
+-- contexts again and the strictest verdict still wins. Compiled policy scopes
+-- cross as their plain scopes (state.policy_scopes), which the actor compiles
+-- back to the same decision. opts.approver: the caller will answer asks on
+-- this thread (invoke.approver), so a link holding an interactive approver
+-- crosses too, and every link is marked ask=true for the actor to send its
+-- asks back as messages. A link that is code or live and has no plain form (a
+-- follow hook, live authority, a code-mode floor, a quota ledger or usage
+-- estimator) still says no: dropping it would let the turn do more.
+function M.portable(context, opts)
   local ok, states = pcall(chain, context)
   if not ok then return nil, tostring(states) end
-  local out = {}
+  local out, approver = {}, nil
   for _, s in ipairs(states) do
-    if s.live or s.follow or s.policy or s.code_mode or s.ledger or s.approve
-      or s.estimate or s.actual or s.blocked or s.invalid then
+    if s.live or s.follow or s.code_mode or s.ledger or s.estimate or s.actual
+      or s.blocked or s.invalid or (s.approve and not (opts and opts.approver)) then
       return nil, "the permission chain holds more than plain states"
     end
+    -- the same rule M.call applies: a base link drops an enclosing approver
+    if s.base then approver = nil elseif s.approve then approver = s.approve end
     local st = copy(s.state) or {}
     if type(s.source) == "table" and type(s.source.workspace) == "string" then
       st.workspace = s.source.workspace
     end
+    if s.policy then
+      local described = require("policy").describe(s.policy)
+      if not described then return nil, "the permission chain holds an invalid policy" end
+      st.policy_scopes = described.scopes
+    end
     out[#out + 1] = { state = st, allow = copy(s.allow) }
   end
+  if approver then for _, link in ipairs(out) do link.ask = true end end
   return out
+end
+-- approver(context) -> fn(name, input, why) -> approved, reason | nil
+-- The interactive approver M.call would ask for a call under this context
+-- (the leaf-most one, unless a base link after it drops it), so an actor's
+-- asks (thread.actor_turn) reach the same person or bar they would on main.
+function M.approver(context)
+  local ok, states = pcall(chain, context)
+  if not ok then return nil end
+  local approver
+  for _, s in ipairs(states) do
+    if s.base then approver = nil elseif s.approve then approver = s.approve end
+  end
+  return approver
 end
 -- permits(name) -> false when the current authority turns `name` off before
 -- any argument is seen: an enclosing set that failed, an agent allow set that
