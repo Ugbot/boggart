@@ -30,6 +30,13 @@ local ok,err=xpcall(function()
 
   local dir=assert(os.getenv('BOGGART_HOME'))..'/agentpanes'
   os.execute('mkdir -p '..dir)
+  -- The stubbed turns below write and page files here in auto mode. ctest runs
+  -- this from the source dir while BOGGART_HOME sits under the build dir, so
+  -- the files are inside the workspace only when the build dir is inside the
+  -- source tree; an out-of-tree build (cmake -B /elsewhere) made every write
+  -- ask "outside the workspace" and the turn waited for approval forever.
+  -- The boundary is not what this suite tests: put the dir inside it.
+  assert(perm.add_child_root(nil,dir),'the scratch dir joins the workspace')
   local function put(path,text) local f=assert(io.open(path,'wb')); f:write(text); f:close() end
   local lines={}; for i=1,60 do lines[i]='line '..i end
   local was=table.concat(lines,'\n')..'\n'
@@ -217,6 +224,7 @@ local ok,err=xpcall(function()
   local s=perm.summarise('workspace',{action='terminal',command='make test',dir='down'})
   assert(s:find('^terminal') and s:find('command=make test',1,true),'the ask says what it does: '..s)
 
+  perm.remove_child_root(nil,dir)
   print('Studio agent panes: pull file/shell beside the chat, workspace tool drive, gate asks for layout changes pass')
 end,debug.traceback)
 if not ok then io.stderr:write(tostring(err),'\n'); rawset(_G,'STUDIO_BOOT_FAILED',true) end
