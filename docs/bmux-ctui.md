@@ -66,6 +66,7 @@ expansion.
 
 ```
 ▸ 1 Checkout
+   ! 1 needs you: Build done
    ⎇ side/x ● 2 ↑1 +12 -3
    ~/src/app
    ⇄ :3000 :5173
@@ -77,7 +78,11 @@ short sha and says "(detached)"), `● n` the files git reports changed or
 untracked, `↑`/`↓` commits ahead of / behind the upstream, `+a -r` the lines
 changed against HEAD, `⇄` the TCP ports the workspace's processes listen on.
 The focused pane speaks for its workspace's path and git state; ports are
-every terminal's in the workspace. A long path keeps its end.
+every terminal's in the workspace. A long path keeps its end. An agent pane
+counts as the terminal its Fleet record runs in; `! n` says how many of the
+workspace's agents need you, followed by the last OS notification one of them
+posted (one that needs you wins), and `✉` shows that notification once they
+are all seen.
 
 Where it comes from: the server's terminal list gives each pane's shell pid.
 `sys.proc_tree` (src/lproctree.c) reads that shell's current directory, its
@@ -90,7 +95,9 @@ misses. The process scan runs when the sidebar draws (a pane's output, a
 layout change, a git change), at most once a second, so idle panes cost
 nothing; closing the sidebar drops every watch. The rows come from one view
 model, `lua/bmux/workspaceview.lua`, which also draws a one-line horizontal
-tab variant (`tabs`), so another front end can draw the same rows.
+tab variant (`tabs`). **Ctrl-B B** shows that line in the title row instead of
+the title (`▸1 Checkout ⎇side/x● !1   2 Docs`), so the panes keep every
+column; a click on a tab selects its workspace. The two toggle independently.
 
 The studio draws the same rows. In its BMUX workspace, joined to a server
 layout, **Ctrl-Alt-S** (or the toolbar's **Sidebar**, or
@@ -195,7 +202,10 @@ its pane, click its dot (or Space) to toggle read/unread.
 `attention:jump-to-unread` (Cmd-Shift-U) focuses the newest unread pane and
 `attention:mark-all-read` clears them all; looking at a pane marks it read
 (`studio/data/core/attention.lua` over `lua/terminal/attention.lua`). This is
-Studio-local state: the server-side per-pane state machine is BMUX-41.
+Studio-local state: the server-side per-pane state machine is BMUX-41. When the
+pane read is a joined server's agent view (by looking, jumping, the panel's
+toggle or mark-all-read), Studio also sends `POST /fleet/seen` for that agent,
+so the cTUI and other clients stop flagging it.
 
 Worker Focus reveals its owning TUI. Ordinary foreign executables expose process
 observations and Stop; Bmux does not infer prompt/approval semantics from text.

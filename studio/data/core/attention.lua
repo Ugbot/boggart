@@ -5,6 +5,12 @@
 --
 -- The state is lua/terminal/attention.lua; this file is the Studio surface:
 -- the ring, the tab hook, the panel and the commands.
+--
+-- A pane that shows a server agent (a joined layout's agent view) has a
+-- second, server-side unread state: the Fleet's needs-you. When the person
+-- reads such a pane here (looks at it, jumps to it, marks it read in the
+-- panel, or marks all read) the server is told through POST /fleet/seen, so
+-- the cTUI and other clients stop flagging an agent the person has seen.
 --   attention:notifications       open the panel
 --   attention:jump-to-unread      focus the pane of the newest unread one
 --   attention:mark-all-read
@@ -29,6 +35,36 @@ local function looking(view)
 end
 M.looking = looking
 
+-- report(views): tell each joined server which of its agents were read.
+-- A view names its agent with bmux_agent_id and its layout session with
+-- bmux_layout (core/bmuxlayout.lua); the session's agents hold the Fleet
+-- client. Best effort: a failed call leaves the server's flag set, which the
+-- server's own focus rule or the next read clears.
+local function report(views)
+  local by_client, order = {}, {}
+  for _, view in ipairs(views) do
+    local id = view.bmux_agent_id
+    local agents = view.bmux_layout and view.bmux_layout.agents
+    local client = agents and agents.client
+    if id and client and client.mark_seen then
+      if not by_client[client] then by_client[client] = {}; order[#order + 1] = client end
+      local ids = by_client[client]
+      local dup = false
+      for _, have in ipairs(ids) do if have == id then dup = true end end
+      if not dup then ids[#ids + 1] = id end
+    end
+  end
+  for _, client in ipairs(order) do client:mark_seen(by_client[client]) end
+end
+M.report = report
+
+-- mark_read(view) -> count; reports the agent pane when anything changed
+local function mark_read(view)
+  local n = M.state:mark_read(view)
+  if n > 0 then report({ view }) end
+  return n
+end
+
 -- signal(view, event): a terminal event from view's pane. Only bells and
 -- notifications ask for attention, and never from the pane in front of you.
 function M.signal(view, event)
@@ -42,7 +78,7 @@ end
 
 -- seen(view): called every frame by a pane; clears it while it is looked at
 function M.seen(view)
-  if looking(view) and M.state:mark_read(view) > 0 then core.redraw = true end
+  if looking(view) and mark_read(view) > 0 then core.redraw = true end
 end
 
 function M.unread(view) return M.state:unread(view) > 0 end
@@ -61,7 +97,7 @@ function M.focus(view)
   local node = view and core.root_view.root_node:get_node_for_view(view)
   if not node then return false end
   node:set_active_view(view); core.set_active_view(view)
-  M.state:mark_read(view); core.redraw = true
+  mark_read(view); core.redraw = true
   return true
 end
 
@@ -71,7 +107,12 @@ function M.jump_to_unread()
 end
 
 function M.mark_all_read()
-  if M.state:mark_all_read() > 0 then core.redraw = true end
+  local views, seen = {}, {}
+  for _, item in ipairs(M.state:list()) do
+    local pane = M.state:pane(item)
+    if not item.read and pane and not seen[pane] then seen[pane] = true; views[#views + 1] = pane end
+  end
+  if M.state:mark_all_read() > 0 then core.redraw = true; report(views) end
 end
 
 local function label(item)
@@ -112,7 +153,12 @@ function Panel:open(i)
 end
 function Panel:toggle(i)
   local item = self:rows()[i]; if not item then return end
-  M.state:toggle(item.id); core.redraw = true
+  if M.state:toggle(item.id) then
+    -- the last unread item of an agent pane read: the server hears of it
+    local pane = M.state:pane(item)
+    if pane and M.state:unread(pane) == 0 then report({ pane }) end
+  end
+  core.redraw = true
 end
 function Panel:on_mouse_pressed(button, x, y, clicks)
   if Panel.super.on_mouse_pressed(self, button, x, y, clicks) then return true end

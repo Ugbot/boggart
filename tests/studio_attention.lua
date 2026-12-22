@@ -1,7 +1,8 @@
 -- Studio terminal-pane attention (BMUX-42): an OSC 9 from a background pane
 -- lights its ring and tab, lands unread in the notification panel, and
 -- jump-to-latest-unread focuses it; the pane in front never flags; read and
--- unread toggle from the panel; mark-all-read clears everything.
+-- unread toggle from the panel; mark-all-read clears everything; reading a
+-- joined server's agent pane tells the server (POST /fleet/seen).
 local ok,err=xpcall(function()
   local core=require 'core';local command=require 'core.command';local style=require 'core.style'
   local terminal=require 'terminal';local View=require 'core.terminalview'
@@ -68,7 +69,37 @@ local ok,err=xpcall(function()
   local _,t2=Attention.label(latest);assert(t2=='Tests: all passed','newest first: '..tostring(t2))
   assert(command.perform('attention:mark-all-read'))
   assert(Attention.state:unread()==0 and not b:needs_attention(),'mark all read clears every pane')
-  print('studio attention: ring, tab, panel read/unread, jump-to-unread, focused never flags, mark-all-read')
+
+  -- an agent pane of a joined server layout: reading it here tells the
+  -- server (POST /fleet/seen through the session's Fleet client), so other
+  -- clients stop flagging the agent. A fake client records the calls.
+  local calls={}
+  local fake={mark_seen=function(_,ids)calls[#calls+1]=table.concat(ids,',')end}
+  local tc <close> =terminal.new(30,5,50)
+  local c=View{terminal=tc,send=function()return true end}
+  c.bmux_agent_id='agent-7';c.bmux_layout={agents={client=fake}}
+  core.root_view:open_view_in('down',c);frame()
+  local function background()
+    local node=core.root_view.root_node:get_node_for_view(a);node:set_active_view(a);core.set_active_view(a);frame()
+    assert(core.active_view==a,'a in front')
+  end
+  background()
+  tc:feed('\27]9;Agent asks\7');c:sync(true);frame()
+  assert(c:needs_attention()and #calls==0,'unread agent pane, server not told yet')
+  assert(command.perform('attention:jump-to-unread'));frame()
+  assert(core.active_view==c and calls[1]=='agent-7','jumping to an agent pane marks it seen on the server: '..tostring(calls[1]))
+  -- read from the panel's toggle
+  background();tc:feed('\27]9;Again\7');c:sync(true);frame()
+  local p2=Attention.open_panel();local r2=p2:rows()
+  assert(not r2[1].read and Attention.state:pane(r2[1])==c,'newest row is the agent pane')
+  p2:toggle(1);assert(calls[2]=='agent-7','toggling its last unread row read tells the server')
+  p2:toggle(1);assert(#calls==2,'toggling back to unread does not')
+  -- mark all read reports every agent pane that had unread, once; plain panes are not reported
+  background();tb:feed('\7');b:sync(true);frame()
+  assert(command.perform('attention:mark-all-read'))
+  assert(#calls==3 and calls[3]=='agent-7','mark all read reports the agent once: '..tostring(calls[3]))
+  assert(command.perform('attention:mark-all-read')and #calls==3,'nothing unread: no call')
+  print('studio attention: ring, tab, panel read/unread, jump-to-unread, focused never flags, mark-all-read, agent panes reported seen')
 end,debug.traceback)
 if not ok then io.stderr:write(tostring(err),'\n');rawset(_G,'STUDIO_BOOT_FAILED',true)end
 require('core').quit(true)
