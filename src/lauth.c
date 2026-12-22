@@ -59,6 +59,8 @@
 #include "mbedtls/gcm.h"
 #include "mbedtls/base64.h"
 #include "mbedtls/platform_util.h"
+#include "mbedtls/ecdsa.h"
+#include "mbedtls/sha256.h"
 #endif
 #if defined(AUTH_CRYPTO) && defined(__APPLE__)
 #define AUTH_KEYCHAIN 1
@@ -142,6 +144,40 @@ static struct { char name[AUTH_SECRET_NAME_MAX]; char value[AUTH_MAX]; }
 #define AUTH_TEAMS_MAX 512
 static struct { char name[AUTH_SECRET_NAME_MAX]; char teams[AUTH_TEAMS_MAX]; char value[AUTH_MAX]; }
   g_tsecrets[AUTH_MAX_TSECRETS];
+
+/* Signing keys (BTEAM-18): one ECDSA P-256 private key per principal, for
+ * signing skill packs. Kept here, sealed like the other values, so the key
+ * never leaves C: Lua asks for a principal's public key and for a signature
+ * over a message, never for the private scalar. Stored as 64 hex digits. */
+#define AUTH_MAX_SKEYS 16
+#define AUTH_SKEY_HEX 64
+static struct { char name[64]; char value[AUTH_SKEY_HEX + 1]; } g_skeys[AUTH_MAX_SKEYS];
+
+/* A principal id as a record name: "human:ana", "agent:reviewer". */
+static int skey_name_ok(const char *n) {
+  size_t len = n ? strlen(n) : 0;
+  if (len == 0 || len >= 64) return 0;
+  for (size_t i = 0; i < len; i++) {
+    char c = n[i];
+    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ':' || c == '.' || c == '_' || c == '-'))
+      return 0;
+  }
+  return 1;
+}
+
+static int skey_index(const char *name, int create) {
+  for (int i = 0; i < AUTH_MAX_SKEYS; i++) {
+    if (g_skeys[i].name[0] && strcmp(g_skeys[i].name, name) == 0) return i;
+  }
+  if (!create) return -1;
+  for (int i = 0; i < AUTH_MAX_SKEYS; i++) {
+    if (g_skeys[i].name[0] == '\0') {
+      snprintf(g_skeys[i].name, sizeof(g_skeys[i].name), "%s", name);
+      return i;
+    }
+  }
+  return -1;
+}
 
 static int secret_name_ok(const char *n) {
   if (!n || !*n) return 0;
@@ -303,6 +339,7 @@ static void auth_reset(void) {
   memset(g_keys, 0, sizeof(g_keys));
   memset(g_secrets, 0, sizeof(g_secrets));
   memset(g_tsecrets, 0, sizeof(g_tsecrets));
+  memset(g_skeys, 0, sizeof(g_skeys));
   g_base_url[0] = g_model[0] = g_wire[0] = '\0';
 }
 
@@ -378,7 +415,7 @@ static char g_save_err[512];         /* why the last auth_save refused, for Lua 
 
 static int is_secret_record(const char *k) {
   return strcmp(k, "api_key") == 0 || (strncmp(k, "key.", 4) == 0 && k[4])
-      || strncmp(k, "secret.", 7) == 0 || strncmp(k, "tsecret.", 8) == 0;
+      || strncmp(k, "secret.", 7) == 0 || strncmp(k, "tsecret.", 8) == 0 || strncmp(k, "skey.", 5) == 0;
 }
 
 static void set_field(const char *k, const char *v) {
@@ -408,6 +445,10 @@ static void set_field(const char *k, const char *v) {
       }
     }
   }
+  else if (strncmp(k, "skey.", 5) == 0 && skey_name_ok(k + 5) && strlen(v) == AUTH_SKEY_HEX) {
+    int i = skey_index(k + 5, 1);
+    if (i >= 0) snprintf(g_skeys[i].value, sizeof(g_skeys[i].value), "%s", v);
+  }
   else if (strcmp(k, "base_url") == 0) snprintf(g_base_url, AUTH_MAX, "%s", v);
   else if (strcmp(k, "model") == 0) snprintf(g_model, AUTH_MAX, "%s", v);
   else if (strcmp(k, "wire") == 0) snprintf(g_wire, AUTH_MAX, "%s", v);
@@ -423,10 +464,12 @@ static void wipe_secrets(void) {
   mbedtls_platform_zeroize(g_keys, sizeof(g_keys));
   mbedtls_platform_zeroize(g_secrets, sizeof(g_secrets));
   mbedtls_platform_zeroize(g_tsecrets, sizeof(g_tsecrets));
+  mbedtls_platform_zeroize(g_skeys, sizeof(g_skeys));
 #else
   memset(g_keys, 0, sizeof(g_keys));
   memset(g_secrets, 0, sizeof(g_secrets));
   memset(g_tsecrets, 0, sizeof(g_tsecrets));
+  memset(g_skeys, 0, sizeof(g_skeys));
 #endif
 }
 
@@ -879,6 +922,19 @@ static int auth_save(void) {
     memset(joined, 0, sizeof(joined));
 #endif
   }
+  for (int i = 0; i < AUTH_MAX_SKEYS; i++) {
+    if (!g_skeys[i].name[0] || !g_skeys[i].value[0]) continue;
+    char srec[80];
+    snprintf(srec, sizeof(srec), "skey.%s", g_skeys[i].name);
+#if defined(AUTH_CRYPTO)
+    if (sealed) {
+      if (seal(key, srec, g_skeys[i].value, sbuf, sizeof(sbuf)) != 0) bad = 1;
+      else fprintf(f, "%s=%s\n", srec, sbuf);
+      continue;
+    }
+#endif
+    fprintf(f, "%s=%s\n", srec, g_skeys[i].value);
+  }
 #if defined(AUTH_CRYPTO)
   if (sealed) mbedtls_platform_zeroize(key, sizeof(key));
   mbedtls_platform_zeroize(sbuf, sizeof(sbuf));
@@ -911,6 +967,7 @@ static int auth_save(void) {
   for (int i = 0; i < AUTH_MAX_PROVIDERS; i++) if (g_keys[i].name[0] && g_keys[i].value[0]) n++;
   for (int i = 0; i < AUTH_MAX_SECRETS; i++) if (g_secrets[i].name[0] && g_secrets[i].value[0]) n++;
   for (int i = 0; i < AUTH_MAX_TSECRETS; i++) if (g_tsecrets[i].name[0] && g_tsecrets[i].value[0]) n++;
+  for (int i = 0; i < AUTH_MAX_SKEYS; i++) if (g_skeys[i].name[0] && g_skeys[i].value[0]) n++;
 #if defined(AUTH_CRYPTO)
   g_sealed_records = sealed ? n : 0;
   g_plain_records = sealed ? 0 : n;
@@ -1557,6 +1614,183 @@ static int l_has_team_secret(lua_State *L) {
   return 1;
 }
 
+/* ---- signing keys (BTEAM-18) ----------------------------------------------- */
+
+#if defined(AUTH_CRYPTO)
+static int hex_decode(const char *h, unsigned char *out, size_t n) {
+  if (!h || strlen(h) != 2 * n) return -1;
+  for (size_t i = 0; i < n; i++) {
+    int a = hexval(h[2 * i]), b = hexval(h[2 * i + 1]);
+    if (a < 0 || b < 0) return -1;
+    out[i] = (unsigned char)(a << 4 | b);
+  }
+  return 0;
+}
+
+static void hex_encode(const unsigned char *in, size_t n, char *out) {
+  static const char *hx = "0123456789abcdef";
+  for (size_t i = 0; i < n; i++) { out[2 * i] = hx[in[i] >> 4]; out[2 * i + 1] = hx[in[i] & 15]; }
+  out[2 * n] = '\0';
+}
+
+static int sign_rng(void *ctx, unsigned char *buf, size_t n) {
+  (void)ctx;
+  return uv_random(NULL, NULL, buf, n, 0, NULL) == 0 ? 0 : -1;
+}
+
+/* The message a signature covers is hashed here, so Lua passes the bytes. */
+static void sign_digest(const char *msg, size_t n, unsigned char d[32]) {
+  mbedtls_sha256((const unsigned char *)msg, n, d, 0);
+}
+
+/* The private scalar of `name` -> d (and the public point -> pub, 65 bytes
+ * uncompressed), creating and saving a key when create and there is none.
+ * Called under the lock. -> 0, or -1 with err. */
+static int skey_load(const char *name, int create, mbedtls_ecp_group *grp, mbedtls_mpi *d,
+                     unsigned char pub[65], char *err, size_t errn) {
+  auth_load();
+  if (g_locked) { snprintf(err, errn, "the credential store is locked: %s", g_lock_reason); return -1; }
+  int i = skey_index(name, 0);
+  unsigned char raw[32];
+  mbedtls_ecp_point Q;
+  mbedtls_ecp_point_init(&Q);
+  int rc = -1;
+  if (i >= 0 && hex_decode(g_skeys[i].value, raw, sizeof(raw)) == 0) {
+    if (mbedtls_mpi_read_binary(d, raw, sizeof(raw)) == 0
+        && mbedtls_ecp_check_privkey(grp, d) == 0
+        && mbedtls_ecp_mul(grp, &Q, d, &grp->G, sign_rng, NULL) == 0) rc = 0;
+    else snprintf(err, errn, "the signing key for %s is damaged", name);
+  } else if (!create) {
+    snprintf(err, errn, "no signing key for %s", name);
+  } else {
+    i = skey_index(name, 1);
+    if (i < 0) snprintf(err, errn, "no free signing key slot");
+    else if (mbedtls_ecp_gen_keypair(grp, d, &Q, sign_rng, NULL) != 0
+             || mbedtls_mpi_write_binary(d, raw, sizeof(raw)) != 0) {
+      memset(&g_skeys[i], 0, sizeof(g_skeys[i]));
+      snprintf(err, errn, "could not make a signing key");
+    } else {
+      hex_encode(raw, sizeof(raw), g_skeys[i].value);
+      if (auth_save() != 0) {
+        mbedtls_platform_zeroize(&g_skeys[i], sizeof(g_skeys[i]));
+        snprintf(err, errn, "%s", g_save_err);
+      } else rc = 0;
+    }
+  }
+  mbedtls_platform_zeroize(raw, sizeof(raw));
+  size_t olen = 0;
+  if (rc == 0 && (mbedtls_ecp_point_write_binary(grp, &Q, MBEDTLS_ECP_PF_UNCOMPRESSED, &olen, pub, 65) != 0
+                  || olen != 65)) {
+    snprintf(err, errn, "could not write the public key");
+    rc = -1;
+  }
+  mbedtls_ecp_point_free(&Q);
+  return rc;
+}
+#endif
+
+/* auth.signing_key(principal) -> public key hex (130 digits, uncompressed
+ * P-256) | nil, err. Makes the principal's key on first use. */
+static int l_signing_key(lua_State *L) {
+  const char *name = luaL_checkstring(L, 1);
+  if (!skey_name_ok(name)) { lua_pushnil(L); lua_pushstring(L, "not a principal id"); return 2; }
+#if defined(AUTH_CRYPTO)
+  char err[600] = "";
+  char hex[131];
+  unsigned char pub[65];
+  mbedtls_ecp_group grp; mbedtls_mpi d;
+  mbedtls_ecp_group_init(&grp); mbedtls_mpi_init(&d);
+  int rc = mbedtls_ecp_group_load(&grp, MBEDTLS_ECP_DP_SECP256R1);
+  AUTH_LOCK();
+  if (rc == 0) rc = skey_load(name, 1, &grp, &d, pub, err, sizeof(err));
+  else snprintf(err, sizeof(err), "P-256 is not in this build");
+  AUTH_UNLOCK();
+  mbedtls_mpi_free(&d); mbedtls_ecp_group_free(&grp);
+  if (rc != 0) { lua_pushnil(L); lua_pushstring(L, err); return 2; }
+  hex_encode(pub, sizeof(pub), hex);
+  lua_pushstring(L, hex);
+  return 1;
+#else
+  lua_pushnil(L);
+  lua_pushstring(L, "this build has no ECDSA; packs cannot be signed here");
+  return 2;
+#endif
+}
+
+/* auth.sign(principal, message) -> signature hex (r||s, 128 digits) | nil,
+ * err. Never makes a key: signing as someone who has none is a mistake. */
+static int l_sign(lua_State *L) {
+  const char *name = luaL_checkstring(L, 1);
+  size_t mlen = 0;
+  const char *msg = luaL_checklstring(L, 2, &mlen);
+  if (!skey_name_ok(name)) { lua_pushnil(L); lua_pushstring(L, "not a principal id"); return 2; }
+#if defined(AUTH_CRYPTO)
+  char err[600] = "";
+  unsigned char pub[65], digest[32], sig[64];
+  sign_digest(msg, mlen, digest);
+  mbedtls_ecp_group grp; mbedtls_mpi d, r, sv;
+  mbedtls_ecp_group_init(&grp); mbedtls_mpi_init(&d); mbedtls_mpi_init(&r); mbedtls_mpi_init(&sv);
+  int rc = mbedtls_ecp_group_load(&grp, MBEDTLS_ECP_DP_SECP256R1);
+  AUTH_LOCK();
+  if (rc == 0) rc = skey_load(name, 0, &grp, &d, pub, err, sizeof(err));
+  AUTH_UNLOCK();
+  if (rc == 0) {
+    if (mbedtls_ecdsa_sign(&grp, &r, &sv, &d, digest, sizeof(digest), sign_rng, NULL) != 0
+        || mbedtls_mpi_write_binary(&r, sig, 32) != 0 || mbedtls_mpi_write_binary(&sv, sig + 32, 32) != 0) {
+      snprintf(err, sizeof(err), "signing failed");
+      rc = -1;
+    }
+  } else if (!err[0]) snprintf(err, sizeof(err), "P-256 is not in this build");
+  mbedtls_mpi_free(&d); mbedtls_mpi_free(&r); mbedtls_mpi_free(&sv); mbedtls_ecp_group_free(&grp);
+  if (rc != 0) { lua_pushnil(L); lua_pushstring(L, err); return 2; }
+  char hex[129];
+  hex_encode(sig, sizeof(sig), hex);
+  lua_pushstring(L, hex);
+  return 1;
+#else
+  (void)msg;
+  lua_pushnil(L);
+  lua_pushstring(L, "this build has no ECDSA; packs cannot be signed here");
+  return 2;
+#endif
+}
+
+/* auth.verify(public_hex, message, signature_hex) -> bool [, why]. Needs no
+ * store: anyone can check a signature. */
+static int l_verify(lua_State *L) {
+  const char *pubhex = luaL_checkstring(L, 1);
+  size_t mlen = 0;
+  const char *msg = luaL_checklstring(L, 2, &mlen);
+  const char *sighex = luaL_checkstring(L, 3);
+#if defined(AUTH_CRYPTO)
+  unsigned char pub[65], sig[64], digest[32];
+  if (hex_decode(pubhex, pub, sizeof(pub)) != 0) {
+    lua_pushboolean(L, 0); lua_pushstring(L, "the public key is not 130 hex digits"); return 2;
+  }
+  if (hex_decode(sighex, sig, sizeof(sig)) != 0) {
+    lua_pushboolean(L, 0); lua_pushstring(L, "the signature is not 128 hex digits"); return 2;
+  }
+  sign_digest(msg, mlen, digest);
+  mbedtls_ecp_group grp; mbedtls_ecp_point Q; mbedtls_mpi r, sv;
+  mbedtls_ecp_group_init(&grp); mbedtls_ecp_point_init(&Q); mbedtls_mpi_init(&r); mbedtls_mpi_init(&sv);
+  int ok = mbedtls_ecp_group_load(&grp, MBEDTLS_ECP_DP_SECP256R1) == 0
+    && mbedtls_ecp_point_read_binary(&grp, &Q, pub, sizeof(pub)) == 0
+    && mbedtls_ecp_check_pubkey(&grp, &Q) == 0
+    && mbedtls_mpi_read_binary(&r, sig, 32) == 0
+    && mbedtls_mpi_read_binary(&sv, sig + 32, 32) == 0
+    && mbedtls_ecdsa_verify(&grp, digest, sizeof(digest), &Q, &r, &sv) == 0;
+  mbedtls_mpi_free(&r); mbedtls_mpi_free(&sv); mbedtls_ecp_point_free(&Q); mbedtls_ecp_group_free(&grp);
+  lua_pushboolean(L, ok);
+  if (!ok) { lua_pushstring(L, "the signature does not verify with this key"); return 2; }
+  return 1;
+#else
+  (void)pubhex; (void)msg; (void)sighex; (void)mlen;
+  lua_pushboolean(L, 0);
+  lua_pushstring(L, "this build has no ECDSA; signatures cannot be checked here");
+  return 2;
+#endif
+}
+
 /* ---- the sealed store, from Lua (BBONE-148) -------------------------------- */
 
 /* auth.storage() -> { format, crypto, keystore, key, locked, reason,
@@ -1665,6 +1899,9 @@ static const luaL_Reg auth_lib[] = {
   {"set_team_secret", l_set_team_secret},
   {"team_secrets", l_team_secrets},
   {"has_team_secret", l_has_team_secret},
+  {"signing_key", l_signing_key},
+  {"sign", l_sign},
+  {"verify", l_verify},
   {"set", l_set},
   {"clear", l_clear},
   {"has_key", l_has_key},

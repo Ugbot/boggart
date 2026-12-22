@@ -34,6 +34,8 @@ old code finish on it.
                     mcp = { "github" } },
       entry     = "init",             -- optional: a boot extension (see below)
       files     = { "util.lua" },     -- optional: modules the entry requires
+      capabilities = { tools = { "read", "grep" }, mcp = { "github" },
+                       exec = false, write = false, network = true },
     }
 
 Every path is relative to the pack and ends in `.lua`; `..` is refused.
@@ -45,6 +47,7 @@ Every path is relative to the pack and ends in `.lua`; `..` is refused.
 | `workflows` | ordinary workflow source (`lua/workflow.lua`) | the workflow sandbox; registered at the pack's version |
 | `hooks` | `return { body = "..." }` | the tool sandbox, bounded, with `args = { event, data }`; an error is logged, never raised into the emitter |
 | `profile` | data | applied to agents run under the pack (below) |
+| `capabilities` | data | what the pack's skills may reach; held at activation (below) |
 | `entry` | a boot extension (`lua/ext.lua`) | host authority; only when the pack is named as an extension, never by `activate` |
 
 Version ranges are space-separated comparators that must all hold: `^1.2`
@@ -52,6 +55,39 @@ Version ranges are space-separated comparators that must all hold: `^1.2`
 bare version (exact), `*`. The host API is `loader.HOST_API` (now `1.0.0`);
 its major changes when the manifest, the tool file format, the hook payload or
 the workflow contract changes shape.
+
+## Capabilities and signatures
+
+`capabilities` says what the pack's skills may reach: the tools they name
+(`tools`), the MCP servers whose tools they name (`mcp`), and whether any of
+those run programs (`exec`), write (`write`) or go to the network
+(`network`). Tools the pack brings itself are always within reach. A pack
+that declares capabilities is held to them when it activates: a skill naming
+a tool outside them, or a tool that needs a flag the manifest leaves false,
+refuses the whole pack (`capability_exceeded`). A pack without the field is
+not checked.
+
+A skill pack is made from the skills table with `lua/skillpack.lua`:
+
+    local SP = require("skillpack")
+    local out = SP.export("triage")              -- pack dir, signed as you
+    SP.verify(out.dir)                           -- { principal, key, trusted }
+    SP.trust("human:bo", "04ab...")              -- record a colleague's key
+
+Export writes the skill as a data skill file, each tool it `provides` as a
+pack tool, and capabilities derived from its tool list. A skill with
+functions in it (a built-in) cannot be exported.
+
+The signature (`pack.sig`, JSON) is ECDSA P-256 over the pack hash install
+records, which covers `pack.lua` (capabilities included) and every file it
+names. Each principal's private key is made on first use and kept sealed in
+the credential store; Lua only sees the public key and the signature. Install
+checks a signed pack before writing anything and refuses one whose files
+changed after signing, whose signature does not verify, or that names a
+principal whose recorded key is a different one. An unsigned pack, or one by
+a signer with no recorded key, installs; its record says so (`signature` is
+absent, or `trusted = false`). Signing needs ECDSA from mbedTLS, so a
+Windows build cannot sign or check.
 
 ## Lifecycle
 
@@ -177,5 +213,8 @@ as it is. [extending.md](extending.md) has the extension side.
 - No CLI or Studio surface; packs are driven from Lua.
 - An agent's pin is not retained: removing a version an agent pinned makes
   that agent's calls to its tools fail (closed) rather than blocking removal.
-- No signatures or trust tiers (BTEAM-18/19); a pack is code the user chose
-  to install, and runs in the same sandboxes as model-written tools.
+- No trust tiers (BTEAM-19): whether an unsigned or untrusted pack may
+  install, and what sandbox it runs in, is not decided by its signature yet.
+  A pack is code the user chose to install, and runs in the same sandboxes as
+  model-written tools.
+- No CLI to export, sign or trust; it is Lua (`lua/skillpack.lua`).

@@ -1979,6 +1979,9 @@ list(APPEND BOGGART_LUA_SUITES context_hook)
 list(APPEND BOGGART_LUA_SUITES pack_share)
 # BBONE-76 / BTEAM-47: public docs match the code; removed plan docs stay removed
 list(APPEND BOGGART_LUA_SUITES docs_truth)
+# skillpack: skill packs exported from the skills table, signed per
+# principal, capability manifest held at activation (BTEAM-18)
+list(APPEND BOGGART_LUA_SUITES skillpack)
 foreach(suite IN LISTS BOGGART_LUA_SUITES)
   set(_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/${suite})
   if(WIN32)

@@ -211,6 +211,8 @@ function M.validate(m)
   for i, rel in ipairs(m.files or {}) do
     if not safe_rel(rel) then return "files[" .. i .. "] must be a relative .lua path inside the pack" end
   end
+  local cwhy = M.validate_capabilities(m.capabilities)
+  if cwhy then return cwhy end
   local p = m.profile
   if p ~= nil then
     if p.model ~= nil and type(p.model) ~= "string" then return "profile.model must be a string" end
@@ -226,6 +228,92 @@ function M.validate(m)
       for i, n in pairs(p.mcp) do
         if math.type(i) ~= "integer" or type(n) ~= "string" or n == "" then
           return "profile.mcp must be a list of MCP server names"
+        end
+      end
+    end
+  end
+  return nil
+end
+
+-- ---- the capability manifest (BTEAM-18) ----------------------------------------
+-- `capabilities` says, before anything is installed, what the pack's skills
+-- may reach: the tools they name, the MCP servers whose tools they name, and
+-- whether among those are tools that run programs, write, or go to the
+-- network. A signature (lua/skillpack.lua) covers it with the rest of the
+-- manifest, so what a reviewer read is what activates. A pack that declares
+-- capabilities is held to them at activation: a skill naming a tool outside
+-- them refuses the whole pack. A pack without the field is not checked (packs
+-- written before it), and says so in its record.
+M.CAPABILITY_KEYS = { tools = true, mcp = true, exec = true, write = true, network = true }
+
+local function string_list(v)
+  if type(v) ~= "table" then return false end
+  for k, x in pairs(v) do
+    if math.type(k) ~= "integer" or type(x) ~= "string" or x == "" then return false end
+  end
+  return true
+end
+
+function M.validate_capabilities(c)
+  if c == nil then return nil end
+  if type(c) ~= "table" then return "capabilities must be a table" end
+  for k in pairs(c) do
+    if not M.CAPABILITY_KEYS[k] then
+      return "capabilities." .. tostring(k) .. " is not a capability (tools, mcp, exec, write, network)"
+    end
+  end
+  for _, f in ipairs({ "tools", "mcp" }) do
+    if c[f] ~= nil and not string_list(c[f]) then return "capabilities." .. f .. " must be a list of names" end
+  end
+  for _, f in ipairs({ "exec", "write", "network" }) do
+    if c[f] ~= nil and type(c[f]) ~= "boolean" then return "capabilities." .. f .. " must be true or false" end
+  end
+  return nil
+end
+
+-- The MCP server a namespaced tool name belongs to ("mcp__srv__tool",
+-- "mcp__srv__*"), or nil.
+local function mcp_server_of(name) return name:match("^mcp__(.-)__") end
+
+-- What a tool name needs declared beyond its name: { exec, write, network }.
+function M.tool_needs(name)
+  local need = {}
+  local srv = mcp_server_of(name)
+  if srv then need.network = true; need.exec = true; return need end
+  if name:match("^web_") or name:match("^http") then need.network = true end
+  local ok, T = pcall(require, "tools")
+  local e = ok and T.EFFECTS and T.EFFECTS[name]
+  if e == "exec" or e == "mediated" then need.exec = true end
+  if e == "write" or e == "destructive" then need.write = true end
+  return need
+end
+
+-- check_capabilities(manifest, skills) -> nil | reason. skills: name -> skill
+-- table. Tools the pack itself brings are always within reach.
+function M.check_capabilities(m, skills)
+  local c = m.capabilities
+  if c == nil then return nil end
+  local tools, servers = {}, {}
+  for _, t in ipairs(c.tools or {}) do tools[t] = true end
+  for _, srv in ipairs(c.mcp or {}) do servers[srv] = true end
+  for t in pairs(m.tools or {}) do tools[t] = true end
+  for _, name in ipairs(sorted_keys(skills)) do
+    for _, t in ipairs(skills[name].tools or {}) do
+      if type(t) == "string" then
+        local srv = mcp_server_of(t)
+        if srv then
+          if not servers[srv] then
+            return "skill " .. name .. " names " .. t .. " but capabilities.mcp does not list " .. srv
+          end
+        elseif not tools[t] then
+          return "skill " .. name .. " names tool " .. t .. " but capabilities.tools does not list it"
+        end
+        if not (m.tools or {})[t] then
+          for flag in pairs(M.tool_needs(t)) do
+            if c[flag] ~= true then
+              return "skill " .. name .. " names " .. t .. ", which needs capabilities." .. flag .. " = true"
+            end
+          end
         end
       end
     end
@@ -308,6 +396,19 @@ function M.read_manifest(dir)
   return copy(pack.manifest)
 end
 
+-- pack_hash(dir) -> hash, manifest | nil, err: the hash install records and
+-- a signature covers (lua/skillpack.lua): the manifest bytes and every file
+-- the manifest names. pack.sig is not among them, so signing does not change
+-- what is signed.
+function M.pack_hash(dir)
+  local pack, err = read_pack(dir)
+  if not pack then return nil, err end
+  return pack.hash, copy(pack.manifest)
+end
+
+-- The signature file beside pack.lua. Read by lua/skillpack.lua.
+M.SIG_FILE = "pack.sig"
+
 -- Does the manifest declare anything activate() registers?
 function M.declares(m)
   return next(m.skills or {}) ~= nil or next(m.tools or {}) ~= nil
@@ -318,7 +419,8 @@ local function record_of(id, version, v)
   local file_hashes = {}
   for rel, f in pairs(v.files) do file_hashes[rel] = f.hash end
   return { id = id, version = version, hash = v.hash, dir = v.dir, files = file_hashes,
-           active = active[id] == version }
+           active = active[id] == version, signature = v.signature,
+           capabilities = v.manifest and copy(v.manifest.capabilities) or nil }
 end
 
 -- ---- install -----------------------------------------------------------------------
@@ -350,6 +452,12 @@ local function load_installed(id, version, root)
   if pack.manifest.id ~= id or pack.manifest.version ~= version then
     return E("manifest_invalid", dir .. " holds " .. tostring(pack.manifest.id) .. "@" .. tostring(pack.manifest.version))
   end
+  local sig_text = util.read_file(dir .. "/" .. M.SIG_FILE)
+  if sig_text then
+    local v, verr = require("skillpack").check(sig_text, pack.manifest, pack.hash)
+    if not v then return E("signature_invalid", id .. "@" .. version .. ": " .. tostring(verr)) end
+    pack.signature = v
+  end
   pack.dir = dir
   cache[id] = cache[id] or {}
   cache[id][version] = pack
@@ -362,6 +470,16 @@ function M.install(path)
   local pack, err = read_pack(path)
   if not pack then return nil, err end
   local m = pack.manifest
+  -- A signed pack is checked before anything is written: a signature that
+  -- does not match these bytes means they are not what was signed. An
+  -- unsigned pack installs as before; whether it may (trust tiers) is the
+  -- caller's decision, made with record.signature.
+  local sig_text = util.read_file(path .. "/" .. M.SIG_FILE)
+  if sig_text then
+    local v, verr = require("skillpack").check(sig_text, m, pack.hash)
+    if not v then return E("signature_invalid", m.id .. "@" .. m.version .. ": " .. tostring(verr)) end
+    pack.signature, pack.sig_text = v, sig_text
+  end
   local base = M.root() .. "/" .. m.id
   local dest = base .. "/" .. m.version
   if sys.stat(dest) == "dir" then
@@ -386,6 +504,7 @@ function M.install(path)
     sys.mkdir_p(stage)
     put("pack.lua", pack.text)
     for rel, f in pairs(pack.files) do put(rel, f.text) end
+    if pack.sig_text then put(M.SIG_FILE, pack.sig_text) end
     put(".pack-hash", pack.hash .. "\n")
   end)
   if ok then
@@ -464,6 +583,12 @@ local function build(id, version, pack)
     -- the manifest instead.
     if s.provides ~= nil then return E("stage_failed", tag .. " skill " .. name .. ": packs list tools in the manifest, not in provides") end
     art.skills[name] = { skill = s, hash = pack.files[rel].hash }
+  end
+  do
+    local by_name = {}
+    for name, a in pairs(art.skills) do by_name[name] = a.skill end
+    local why = M.check_capabilities(m, by_name)
+    if why then return E("capability_exceeded", tag .. ": " .. why) end
   end
   for _, wid in ipairs(sorted_keys(m.workflows)) do
     local rel = m.workflows[wid]
