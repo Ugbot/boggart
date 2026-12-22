@@ -544,6 +544,9 @@ local function handle_command(line)
       io.write("usage: /mcp [list] | /mcp reconnect NAME | /mcp approve NAME | /mcp deny NAME"
         .. " | /mcp prompts NAME | /mcp:<server>:<prompt> key=value ...\n")
     end
+  elseif cmd == "api" then
+    -- /api: imported OpenAPI providers and the recipe catalog (BBONE-113).
+    io.write(require("apiproviders").cli(rest), "\n")
   elseif cmd:match("^mcp:") then
     -- An MCP prompt (BPROJ-14): the server expands it, and the expansion is
     -- the next user message -- prompts are the user's to pick, not the model's.
@@ -1851,6 +1854,9 @@ if bog.mode ~= "eval" and bog.mode ~= "embedded" and bog.mode ~= "bmux" and bog.
   -- Best-effort: if a Gestalt daemon answers, expose graph/SQL/lineage tools so
   -- deep data questions are computed, not guessed. A no-op when it is down.
   bog.try(bog.gestalt.register)
+  -- Imported APIs (/api import, lua/apiproviders.lua): each provider's tools
+  -- from the generation it points at. Store reads only; nothing is fetched.
+  bog.try(function() require("apiproviders").register_all() end)
 end
 
 -- The agent layer, in every mode: everything is a swarm, and a lone agent is a

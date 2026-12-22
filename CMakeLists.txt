@@ -1568,6 +1568,8 @@ list(APPEND BOGGART_LUA_SUITES spawn_deadline)
 list(APPEND BOGGART_LUA_SUITES spawn_budget_usd)
 list(APPEND BOGGART_LUA_SUITES mcp)
 list(APPEND BOGGART_LUA_SUITES effect_idempotency)
+# BBONE-113: OpenAPI import as tools, provider generations, recipe catalog
+list(APPEND BOGGART_LUA_SUITES api_import)
 # BPROJ-13: a dead MCP server reconnects (backoff 1/5/30 s), tools/list_changed
 # re-lists; BSWARM-75: server instructions in the prompt; BSWARM-79: legacy SSE
 list(APPEND BOGGART_LUA_SUITES mcp_reconnect)

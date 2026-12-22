@@ -116,6 +116,8 @@ M.commands = {
   { name = "doctor",   help = "check the install: paths, store, credentials, overlays" },
   { name = "mcp",      help = "MCP servers: list, reconnect, approve or deny a repository's .mcp.json server; prompts NAME",
                        args = { "list", "reconnect", "approve", "deny" } },
+  { name = "api",      help = "imported OpenAPI providers: recipes, import, list, generations, use, forget",
+                       args = { "recipes", "import", "list", "generations", "use", "forget" } },
   { name = "memory",   help = "list stored memories" },
   { name = "sessions", help = "list recent saved sessions" },
   { name = "resume",   help = "resume a saved session", args = session_items },
