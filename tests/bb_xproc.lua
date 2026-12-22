@@ -93,6 +93,38 @@ ok(count == ITEMS and ver == ITEMS, "no CAS increment was lost across processes:
 local _, stale = bb.put("xp.count", 0, { expect = 1 })
 ok(stale == ITEMS, "a write at a version another process overwrote is refused")
 
+-- ---- many processes posting at once: no post is refused --------------------
+-- work_add once read the board inside its transaction before writing, and in
+-- WAL that upgrade fails at once with "database is locked" when another
+-- process committed meanwhile, instead of waiting for the lock (BTEST-38:
+-- htn_xproc lost a post under load; 6 posters lost up to 241 of 400).
+local POSTS, POSTERS = 300, 4
+local go2 = dir .. "/go2"
+for k = 1, POSTERS do
+  run_child("poster" .. k, string.format([[
+bog.store.open()
+local bb = require("bb")
+local go, out, ready = %q, %q, %q
+local r = assert(io.open(ready, "w")); r:close()
+while not io.open(go, "r") do os.execute("sleep 0.01") end
+local posted, why = 0, nil
+for i = 1, %d do
+  local okp, err = pcall(bb.add_work, nil, { i = i }, { queue = "post" .. %d })
+  if okp then posted = posted + 1 else why = err end
+end
+local f = assert(io.open(out, "w")); f:write(posted, " ", tostring(why)); f:close()
+]], go2, dir .. "/poster" .. k .. ".out", dir .. "/poster" .. k .. ".ready", POSTS, k))
+end
+for k = 1, POSTERS do wait_for(dir .. "/poster" .. k .. ".ready", "poster " .. k .. " to start") end
+g = assert(io.open(go2, "w")); g:close()
+for k = 1, POSTERS do
+  local out = dir .. "/poster" .. k .. ".out"
+  wait_for(out, "poster " .. k)
+  local f = io.open(out); local line = f:read("a"); f:close()
+  ok(tonumber(line:match("^%d+")) == POSTS and #bb.work("post" .. k) == POSTS,
+    "poster " .. k .. " posted all " .. POSTS .. " items: " .. line)
+end
+
 -- ---- a TTL claim outlives the process that made it, then expires ------------
 local fin = dir .. "/claimer.fin"
 run_child("claimer", string.format([[

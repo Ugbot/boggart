@@ -348,12 +348,19 @@ static int work_add(lua_State *L) {
   lua_Integer prio = luaL_optinteger(L, 5, 0);
   if (!lua_isnoneornil(L, 6)) luaL_checktype(L, 6, LUA_TTABLE);
   sqlite3_int64 now = opt_now(L, 7);
+  /* Probed before the transaction opens, as sweep_gone does: a read inside
+   * it would make the first write an upgrade, and in WAL an upgrade after
+   * another process committed fails at once with "database is locked",
+   * without waiting out the busy timeout (several processes posting work
+   * lost items under load, BTEST-38). Opened with a write, the transaction
+   * waits for the lock like any single write. */
+  int gone = !lua_isnoneornil(L, 4) && has_gone(r);
   /* item and its dependencies land together or not at all */
   if (savepoint(r, "SAVEPOINT bb_work_add") != SQLITE_OK) return bfail(L, r->h, "work_add begin");
   sqlite3_stmt *st = NULL;
   /* Posting to a forgotten queue's name starts a new group: the old group's
    * leftover held items would otherwise count as part of it. */
-  if (has_gone(r) && !lua_isnoneornil(L, 4)) {
+  if (gone) {
     if (exec_id(r, "DELETE FROM bb_work_deps WHERE id IN (SELECT w.id FROM bb_work w "
                    "JOIN bb_work_gone g ON g.queue=w.queue WHERE w.queue=?1)", L, 4) != SQLITE_OK ||
         exec_id(r, "DELETE FROM bb_work WHERE queue=?1 AND queue IN (SELECT queue FROM bb_work_gone)",
