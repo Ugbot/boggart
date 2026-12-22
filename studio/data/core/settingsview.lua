@@ -63,7 +63,7 @@ function SettingsView:get_name() return "Settings" end
 -- cannot disagree about what exists.
 function SettingsView:fields()
   local masked, source = key_summary()
-  return {
+  local fields = {
     {
       key = "api_key",
       label = "API key",
@@ -171,6 +171,17 @@ function SettingsView:fields()
       end,
     },
   }
+  -- Dictation and read aloud. The fields come from lua/voiceprefs.lua, the
+  -- same rules /voice and /speak apply, and each value is read again at the
+  -- next dictation or reading, so a change needs no restart.
+  local okp, prefs = pcall(require, "voiceprefs")
+  if okp and type(prefs) == "table" then
+    local okf, extra = pcall(prefs.settings_fields)
+    if okf and type(extra) == "table" then
+      for _, f in ipairs(extra) do fields[#fields + 1] = f end
+    end
+  end
+  return fields
 end
 
 -- The result of a set or a clear, in the form pcall leaves it. A field that
@@ -220,6 +231,8 @@ function SettingsView:commit()
 end
 
 function SettingsView:edit(i)
+  local f = self:fields()[i]
+  if f and f.readonly then return end   -- a status line, nothing to type
   self.focus = i
   self.field = ui.textfield("")
   core.set_active_view(self)
@@ -240,8 +253,12 @@ function SettingsView:on_key_pressed(key)
   elseif key == "return" then
     self:commit()
   elseif key == "tab" then
-    local n = #self:fields()
+    local fields = self:fields()
+    local n = #fields
     local next_i = (self.focus % n) + 1
+    while fields[next_i] and fields[next_i].readonly and next_i ~= self.focus do
+      next_i = (next_i % n) + 1
+    end
     self:commit()
     self:edit(next_i)
   else
@@ -344,7 +361,9 @@ function SettingsView:draw()
       local colour = (f.value == NOT_SET) and style.dim or style.accent
       common.draw_text(font, colour, elide(font, f.value, tw), "left", tx, y, w - pad, boxh)
     end
-    add({ x = x, y = y, w = w, h = boxh }, "field" .. i, function() self:edit(i) end)
+    if not f.readonly then
+      add({ x = x, y = y, w = w, h = boxh }, "field" .. i, function() self:edit(i) end)
+    end
     y = y + boxh + vpad / 2
 
     local hint = editing and "enter to save, esc to cancel, tab for the next field" or f.hint

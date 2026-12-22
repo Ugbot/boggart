@@ -1632,6 +1632,9 @@ list(APPEND BOGGART_LUA_SUITES ship)
 list(APPEND BOGGART_LUA_SUITES choose)
 list(APPEND BOGGART_LUA_SUITES front)
 list(APPEND BOGGART_LUA_SUITES voice)
+# voiceprefs: /voice device|language and the Settings fields for dictation
+# and read aloud (BVOICE-4, BVOICE-12)
+list(APPEND BOGGART_LUA_SUITES voiceprefs)
 list(APPEND BOGGART_LUA_SUITES codesearch)
 list(APPEND BOGGART_LUA_SUITES perm)
 # tool_effects: every built-in declares its effect; docs/policy.md's table
@@ -2386,7 +2389,7 @@ endif()
 set_tests_properties(bmux_server_ctl PROPERTIES TIMEOUT 90)
 set_tests_properties(bmux_ctl_terminal PROPERTIES TIMEOUT 90)
 
-set(_pane_suites studio_ghostty_import studio_terminal_image studio_terminal_prompts studio_terminal_select studio_title studio_paste_attach studio_mcp_servers studio_library_actions studio_terminal_remote studio_terminal_attached studio_terminal_native studio_terminal_shutdown studio_terminal_render studio_terminal_clusters studio_grid_text studio_agent_clusters studio_color_emoji studio_grapheme_edit studio_composer_motion studio_dictation studio_bmux studio_bmux_tree studio_bmux_layout studio_bmux_sessions studio_server_agents studio_fleet_agents studio_agent_control studio_fleet_workers studio_manual_agents studio_agent_hooks studio_provider_events studio_fleet_keyboard)
+set(_pane_suites studio_ghostty_import studio_terminal_image studio_terminal_prompts studio_terminal_select studio_title studio_paste_attach studio_mcp_servers studio_library_actions studio_terminal_remote studio_terminal_attached studio_terminal_native studio_terminal_shutdown studio_terminal_render studio_terminal_clusters studio_grid_text studio_agent_clusters studio_color_emoji studio_grapheme_edit studio_composer_motion studio_dictation studio_voice_settings studio_bmux studio_bmux_tree studio_bmux_layout studio_bmux_sessions studio_server_agents studio_fleet_agents studio_agent_control studio_fleet_workers studio_manual_agents studio_agent_hooks studio_provider_events studio_fleet_keyboard)
 set(_pane_suites_tail studio_chooser studio_present_probe studio_transport_shutdown studio_project_scan studio_onboarding studio_chat_find studio_review_find studio_thread_mru)
 # Studio suites exist only when boggart-studio builds; some need UNIX, vim or
 # htop/less/tmux too. Declared so the registration check accepts them anyway.

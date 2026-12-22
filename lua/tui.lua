@@ -579,7 +579,8 @@ local function toggle_voice(st)
   end
   -- Anchor the dictated span at the cursor; the box keeps taking keystrokes.
   st.voice = { active = true, start = st.box.cursor, len = 0 }
-  local ok, err = voice.start{ on_event = function(kind, text)
+  -- the saved microphone and language (/voice device, /voice language)
+  local ok, err = voice.start(require("voiceprefs").start_opts{ on_event = function(kind, text)
     if not (st.voice and st.voice.active) then return end
     if kind == "notice" then                -- a message for the user, not transcript
       st.voice.lost_said = true
@@ -596,7 +597,7 @@ local function toggle_voice(st)
       if voice.listening() then voice.stop() end
     end
     draw(st)
-  end }
+  end })
   if not ok then
     st.voice = nil
     voice_note(st, "error", "voice: " .. tostring(err))
@@ -685,7 +686,7 @@ local function voice_download(st)
   end)
 end
 
--- /voice [toggle|start|stop|ptt|status|download [cancel]]
+-- /voice [toggle|start|stop|ptt|status|devices|device|language|download [cancel]]
 local function voice_command(st, rest)
   rest = (rest or ""):gsub("^%s+", ""):gsub("%s+$", "")
   if rest == "" or rest == "toggle" then toggle_voice(st)
@@ -704,21 +705,13 @@ local function voice_command(st, rest)
         "push-to-talk on: hold space to talk, release to insert. Space no "
         .. "longer types; `/voice ptt` again to turn it off.")
     end
-  elseif rest == "status" then
-    local msg
-    if not (voice and voice.built and voice.built()) then
-      msg = "voice: not built (configure with -DBOGGART_VOICE=ON)"
-    elseif voice.available() then
-      msg = "voice: ready \u{2014} model " .. (voice.model_path() or "?")
-    else
-      msg = "voice: built, but no model at " .. (voice.model_path() or "?")
-    end
-    voice_note(st, "system", msg)
   elseif rest == "download" then voice_download(st)
   elseif rest == "download cancel" then
     if st.voice_dl then st.voice_dl:cancel() else voice_note(st, "system", "voice: no download running") end
   else
-    voice_note(st, "system", "usage: /voice [toggle|start|stop|ptt|status|download [cancel]]")
+    -- status, devices, device, language: shared with the studio
+    local prefs = require("voiceprefs")
+    voice_note(st, "system", prefs.command(rest) or ("usage: " .. prefs.USAGE))
   end
 end
 
@@ -754,7 +747,7 @@ local function slash(st, line)
     st.dirty = true
     return
   end
-  -- /voice [toggle|start|stop|ptt|status|download] -- dictation, same as Ctrl-V.
+  -- /voice [toggle|start|stop|ptt|status|devices|device|language|download] -- dictation, same as Ctrl-V.
   if cmd == "voice" then
     voice_command(st, line:match("^/%S+%s*(.*)$"))
     return

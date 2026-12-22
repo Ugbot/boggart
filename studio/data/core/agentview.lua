@@ -1272,7 +1272,8 @@ function AgentView:voice_toggle()
   self.voice = { active = true, pos = flat_offset(self.lines, self.cy, self.cx), len = 0,
                  text = "", snap = table.concat(self.lines, "\n") }
   local view = self
-  local ok, err = voice.start{ on_event = function(kind, text)
+  -- the saved microphone and language (/voice device, /voice language)
+  local ok, err = voice.start(require("voiceprefs").start_opts{ on_event = function(kind, text)
     if not (view.voice and view.voice.active) then return end
     if kind == "notice" then                -- a message for the user, not transcript
       view.voice.lost_said = true
@@ -1286,7 +1287,7 @@ function AgentView:voice_toggle()
       view.voice = nil
       if voice.listening() then voice.stop() end
     end
-  end }
+  end })
   if not ok then
     self.voice = nil
     self:push("error", "voice: " .. tostring(err))
@@ -1418,21 +1419,13 @@ function AgentView:voice_command(rest)
       self:push("system", "push-to-talk on: hold space to talk, release to insert. Space no "
         .. "longer types; `/voice ptt` again to turn it off.")
     end
-  elseif rest == "status" then
-    local msg
-    if not (voice and voice.built and voice.built()) then
-      msg = "voice: not built (configure with -DBOGGART_VOICE=ON)"
-    elseif voice.available() then
-      msg = "voice: ready \u{2014} model " .. (voice.model_path() or "?")
-    else
-      msg = "voice: built, but no model at " .. (voice.model_path() or "?")
-    end
-    self:push("system", msg)
   elseif rest == "download" then self:voice_download()
   elseif rest == "download cancel" then
     if self.voice_dl then self.voice_dl:cancel() else self:push("system", "voice: no download running") end
   else
-    self:push("system", "usage: /voice [toggle|start|stop|ptt|status|download [cancel]]")
+    -- status, devices, device, language: shared with the cTUI
+    local prefs = require("voiceprefs")
+    self:push("system", prefs.command(rest) or ("usage: " .. prefs.USAGE))
   end
   core.redraw = true
 end

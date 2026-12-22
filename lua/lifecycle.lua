@@ -615,6 +615,9 @@ function M.doctor()
     local sil = os.getenv("BOGGART_VOICE_SILENCE_MS")
     kv("auto-stop", (sil and tonumber(sil) and tonumber(sil) > 0)
       and (sil .. " ms of silence") or "off (toggle to stop; set BOGGART_VOICE_SILENCE_MS to enable)")
+    local okp, prefs = pcall(require, "voiceprefs")
+    local dev = okp and prefs.settings().device or os.getenv("BOGGART_VOICE_DEVICE")
+    kv("microphone", dev or "system default (choose with /voice device)")
   end
 
   -- extensions (lua/ext.lua) ------------------------------------------------
