@@ -1905,7 +1905,7 @@ if bog.store.state and bog.store.state.first_run
    and bog.mode ~= "tracker" and bog.mode ~= "test" and bog.mode ~= "story" and bog.mode ~= "models" and bog.mode ~= "sessions" and bog.mode ~= "bmux"
    and bog.mode ~= "thread" and bog.mode ~= "mcp" and bog.mode ~= "connect" and bog.mode ~= "acp"
    and bog.mode ~= "servetokens" and bog.mode ~= "service" and bog.mode ~= "mcpconfig"
-   and bog.mode ~= "hooks" and bog.mode ~= "export" and bog.mode ~= "role" and bog.mode ~= "team" and bog.mode ~= "authcli" and bog.mode ~= "review" and bog.mode ~= "extension" then
+   and bog.mode ~= "hooks" and bog.mode ~= "export" and bog.mode ~= "role" and bog.mode ~= "team" and bog.mode ~= "authcli" and bog.mode ~= "review" and bog.mode ~= "extension" and bog.mode ~= "ssh" then
   io.stderr:write(bog.lifecycle.welcome(), "\n")
 end
 
@@ -1980,7 +1980,7 @@ end
 local SCRIPTED_MCP = { tracker = true, story = true, models = true, config = true, mcpconfig = true,
   extension = not (bog.extension_mode and bog.modes.get(bog.extension_mode).mcp) }
 if bog.mode ~= "eval" and bog.mode ~= "embedded" and bog.mode ~= "bmux" and bog.mode ~= "mcp"
-   and bog.mode ~= "connect" and bog.mode ~= "servetokens" and bog.mode ~= "service"
+   and bog.mode ~= "ssh" and bog.mode ~= "connect" and bog.mode ~= "servetokens" and bog.mode ~= "service"
    and bog.mode ~= "hooks" and bog.mode ~= "mcpconfig" and bog.mode ~= "export" and bog.mode ~= "role" and bog.mode ~= "team"
    and bog.mode ~= "authcli" and bog.mode ~= "test" and bog.mode ~= "review" then
   if not SCRIPTED_MCP[bog.mode] then bog.try(bog.mcphost.load) end
@@ -2309,6 +2309,20 @@ elseif bog.mode == "hooks" then
   local w = (code or 0) == 0 and io.stdout or io.stderr
   w:write(out or "", "\n")
   w:flush()
+  os.exit(code or 0)
+elseif bog.mode == "ssh" then
+  -- `boggart ssh HOST` (lua/sshroute.lua, BMUX-56): ensure a serve on HOST,
+  -- forward its socket, attach bmux. Exit 2 on a usage error.
+  local okc, out, code = pcall(function()
+    return require("sshroute").cli(boggart.args or {}, {
+      home = bog.userdir, exe = require("uv").exepath(),
+      out = function(s) io.stdout:write(s); io.stdout:flush() end,
+      err = function(s) io.stderr:write(s); io.stderr:flush() end,
+    })
+  end)
+  if not okc then out, code = "boggart ssh: " .. tostring(out) .. "\n", 1 end
+  if out then ((code or 0) == 0 and io.stdout or io.stderr):write(out) end
+  io.stdout:flush(); io.stderr:flush()
   os.exit(code or 0)
 elseif bog.mode == "service" then
   -- `boggart service install|status|uninstall` (lua/service.lua, BMUX-218):

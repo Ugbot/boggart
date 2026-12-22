@@ -1270,6 +1270,10 @@ set_tests_properties(help PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DI
 # BOGGART_HOME itself, since help must answer without a data directory.
 add_test(NAME cli_help COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/cli_help BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/cli_help BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_help.lua)
 set_tests_properties(cli_help PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+# `boggart ssh HOST` (BMUX-56): the whole route against tests/fixtures/fake_ssh.py
+# (this machine with another HOME), so no sshd; it starts a real serve.
+add_test(NAME ssh_route COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/ssh_route BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/ssh_route BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/ssh_route.lua)
+set_tests_properties(ssh_route PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 180)
 # Extension hooks (lua/ext.lua, lua/modes.lua): run the real binary with
 # private homes, so they need BOGGART_TEST_BIN like help above.
 foreach(suite ext_boot modes_registry ext_lifecycle ext_packs)

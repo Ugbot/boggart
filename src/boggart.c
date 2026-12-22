@@ -136,7 +136,7 @@ static void acp_isolate_stdout(void) {
 static const char *const BUILTIN_SUBCOMMANDS[] = {
   "init", "swarm", "doctor", "serve", "bmux", "models", "tracker", "story",
   "config", "mcp", "connect", "service", "thread", "threads", "acp", "ctl", "review",
-  "update", "uninstall", NULL
+  "update", "uninstall", "ssh", NULL
 };
 
 static int is_builtin_subcommand(const char *w) {
@@ -264,6 +264,9 @@ static void configure(lua_State *L, int argc, char **argv) {
     /* `boggart connect <url|socket> <verb>` -- a client of a running serve
      * (lua/connect.lua, BTEAM-21). Its flags are the verb's. */
     else if (strcmp(argv[i], "connect") == 0) { mode = "connect"; consumed = ++i; i = argc; }
+    /* `boggart ssh HOST` -- a remote serve's Bmux workspace over an ssh
+     * socket forward (lua/sshroute.lua, BMUX-56). Its flags are the verb's. */
+    else if (strcmp(argv[i], "ssh") == 0) { mode = "ssh"; consumed = ++i; i = argc; }
     /* `boggart service install|status|uninstall` -- serve as a launchd or
      * systemd user service (lua/service.lua, BMUX-218). Its flags are the verb's. */
     else if (strcmp(argv[i], "service") == 0) { mode = "service"; consumed = ++i; i = argc; }
@@ -520,6 +523,9 @@ static void print_core_help(void) {
         "                             transcript, prompt, model, events, hook\n"
         "  boggart bmux --socket PATH  attach the Bmux terminal workspace\n"
         "                             (boggart bmux --help)\n"
+        "  boggart ssh HOST           attach a serve's Bmux workspace on HOST over ssh,\n"
+        "                             starting the serve there if none answers\n"
+        "                             (boggart ssh --help)\n"
         "  boggart ctl [args]         native BMUX shell control (`ctl --help`)\n"
         "  boggart models [cmd]       the model catalog: list, import, export, refresh\n"
         "  boggart sessions [cmd]     stored sessions: list, export [id] [--format md|json] [--out f]\n"
@@ -737,7 +743,7 @@ int main(int argc, char **argv) {
                                  || !strcmp(argv[1], "mcp") || !strcmp(argv[1], "connect")
                                  || !strcmp(argv[1], "acp") || !strcmp(argv[1], "service")
                                  || !strcmp(argv[1], "review") || !strcmp(argv[1], "update")
-                                 || !strcmp(argv[1], "uninstall")
+                                 || !strcmp(argv[1], "uninstall") || !strcmp(argv[1], "ssh")
                                  || ctl_hooks);
   int early = thread_verb ? 0 : early_exit_flags(argc, argv);
   if (early == 1) return 0;

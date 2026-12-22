@@ -212,6 +212,8 @@ is not installed stops a headless run with exit 2 (the REPL stays on
 
 Bmux's [terminal client](docs/bmux-ctui.md) and Studio **Join layout** share a
 server's panes and PTYs. Press Ctrl-B then `?` for terminal workspace controls.
+`boggart ssh HOST` attaches the workspace of a serve on another machine over
+ssh, starting one there if none answers ([docs/bmux-ssh.md](docs/bmux-ssh.md)).
 
 The studio's composer shares the cTUI's engines: **Tab** completes `/` commands and skills and `@` file mentions (typing `@` opens a filterable file menu), a leading `/command` runs the same handler the REPL uses (`/help`, `/tdd`, `/clear`, `/mode`, …), **`!command`** runs a shell command, and **Shift-Tab** cycles the shared permission modes (auto / edits / smart / manual / chat). Both surfaces persist composer history to the same file.
 
