@@ -102,7 +102,10 @@ to their effectful aliases. `gold.re` remains available as pure helpers;
 `tools.search(q, {limit, offset})` and `tools.describe(name | {names})` enter
 `registry.search` and `registry.describe` the same way. They rank with the
 hybrid index in `lua/toolindex.lua` and return one-line signatures and
-schemas. A tool the caller's authority turns off before any argument is seen
+schemas. A tool a model saved carries a `saved` block (scope, revision, calls,
+failures, staleness); see [workflow-ui](workflow-ui.md). `tools.save{name, fn,
+...}` keeps a function the program wrote as a tool through `define_tool`, so it
+is admitted as that write. A tool the caller's authority turns off before any argument is seen
 (an allow set that leaves it out, a tool policy deny) is left out of results,
 and describing it answers `not found` (`invoke.permits`). That is a listing
 filter: each call is still admitted in full. `db`, `data`

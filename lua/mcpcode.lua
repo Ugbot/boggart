@@ -42,6 +42,7 @@ M.INSTRUCTIONS = table.concat({
   "boggart code mode. Do work by sending a Lua program to exec, not by calling tools one at a time.",
   "In the program: tools.call(name, args) runs a boggart tool and returns its text;",
   "tools.search(query) and tools.describe(name) find tools and their schemas;",
+  "tools.save{name=, fn=<the function>, description=, input_schema=} keeps a function as a tool;",
   "json.encode/decode; print() and the returned value become the run's output.",
   "exec answers with a run: status running|done|failed|cancelled|timeout, run_id, task_id, and a page",
   "of output (has_more, next_cursor). While status is running, call wait(run_id) until it is not.",

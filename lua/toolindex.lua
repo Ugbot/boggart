@@ -289,9 +289,38 @@ local function bounded_int(v, default, lo, hi)
   return v
 end
 
+-- What a caller choosing between a saved tool and a provider tool needs to
+-- know about the saved one (BBONE-141): where it lives, which revision is
+-- live, how often it ran and failed, and whether the repository has moved
+-- since it was written. nil for every tool that is not model-authored.
+local function saved_info(name, d, stats)
+  if not d or not d.body then return nil end
+  local info = { scope = d.scope or "session", revision = d.revision, calls = 0, failures = 0 }
+  local st = stats and stats[name .. "\0" .. info.scope]
+  if st then
+    info.calls, info.failures = st.calls or 0, st.failures or 0
+    info.last_used = st.last_used
+  end
+  local okn, note = pcall(bog.tools.stale_note, name, d)
+  if okn and note then info.stale = note end
+  return info
+end
+
+local function usage_stats()
+  local store = bog.store
+  if not bog.db or not store or not store.tool_stats then return nil end
+  local okq, rows = pcall(store.tool_stats, bog.tools.project_root and bog.tools.project_root() or "")
+  if not okq or type(rows) ~= "table" then return nil end
+  local by = {}
+  for _, r in ipairs(rows) do by[r.name .. "\0" .. (r.scope or "")] = r end
+  return by
+end
+
 -- search(query, opts, visible) -> { query=, total=, offset=, results = {
---   { name=, signature=, score= }, ... } }
--- opts.limit (default 10, at most 50), opts.offset (default 0).
+--   { name=, signature=, score=, saved=? }, ... } }
+-- opts.limit (default 10, at most 50), opts.offset (default 0). `saved` is
+-- set on tools a model wrote (saved_info above), so they rank in the same list
+-- as provider tools but are told apart.
 function M.search(query, opts, visible)
   opts = type(opts) == "table" and opts or {}
   if type(query) ~= "string" or not query:find("%S") then
@@ -304,10 +333,13 @@ function M.search(query, opts, visible)
   for _, c in ipairs(cat) do by[c.name] = c end
   local ranked = M.rank(cat, query)
   local results = {}
+  local stats
   for i = offset + 1, math.min(#ranked, offset + limit) do
     local r = ranked[i]
+    local d = bog.tools.registry[r.name]
+    if d and d.body and stats == nil then stats = usage_stats() or false end
     results[#results + 1] = { name = r.name, signature = M.signature(r.name, by[r.name]),
-      score = math.floor(r.score * 10000 + 0.5) / 10000 }
+      score = math.floor(r.score * 10000 + 0.5) / 10000, saved = saved_info(r.name, d, stats or nil) }
   end
   return { query = query, total = #ranked, offset = offset, results = results }
 end

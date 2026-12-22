@@ -22,9 +22,58 @@ A generated tool's detail pane has these actions:
 
 The detail pane lists the revisions, newest first, and marks the one that is live.
 
-This is the file-level history. Immutable published revisions pinned at run
-admission (BBONE-138) and the private/shared publish step (BBONE-139) are
-still open.
+### Saving from a run, revisions and pins
+
+A program (the `lua` tool, a code-mode `exec`, or another generated tool) can
+save a function it wrote with `tools.save`. It passes the function itself,
+not its source as a string (`lua/toolsave.lua`):
+
+```lua
+local UNIT = "ms"
+local function fmt(n) return string.format("%d %s", n, UNIT) end
+local r = tools.save{ name = "elapsed", fn = function(args) return fmt(args.n) end,
+  description = "format a duration", scope = "project",
+  input_schema = { type = "object", properties = { n = { type = "integer" } } },
+  example = { n = 5 } }
+-- r = { ok = true, revision = "3f2a...", warnings = { ... }, source = "..." }
+```
+
+The host recovers the function's source from the text the program was
+compiled from. It also brings along the locals the function reaches: helper
+functions from the same program, and plain-data constants written out as
+literals. An upvalue that is neither, such as a coroutine or a table holding
+functions, makes the save fail, and the error names that upvalue. The save
+goes through `define_tool` under the program's own policy. The default scope is
+`project`. The stored body re-creates those locals on every call, so state a
+helper mutates does not carry over between calls.
+
+Validation is advisory. A missing description, a schema that is not an object
+schema, untyped properties, `required` names that are not properties, a
+function that does not take one `args` table, and an `example` call that raises
+or returns something other than a string or JSON data all come back as
+`warnings`. None of them stops the save.
+
+Every saved tool has a revision: the first 12 hex digits of its tool file's
+hash, the same id the revision list uses. `define_tool` reports it
+(`revision=...`). `tools.save` returns it, and `tools.search` shows it. An
+update can pass `expected_revision`. If the tool has moved on, the save is
+refused with `revision conflict` and the live revision. `"none"` means
+"create only".
+
+A run pins the saved tools as they were when it was admitted. A tool redefined
+or rolled back while a run is going changes only the runs admitted after it.
+Nested runs (a saved tool's own body) keep their parent's pins. The exception
+is a tool the run saves itself: `tools.call` after `tools.save` gets the new
+revision.
+
+`tools.search` results for saved tools carry a `saved` block: scope, live
+revision, calls, failures, last use and, for a project tool written against an
+older HEAD, a staleness note. Provider and built-in tools have none, so the two
+kinds rank in one list but can still be told apart.
+
+Still open: the private/shared publish step through the harden evidence gate
+(BBONE-139), and protecting a shared tool from removal while another shared
+tool calls it (BBONE-140).
 
 ## Workflows: inspect, mode, disable, roll back, compare
 

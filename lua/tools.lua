@@ -1046,16 +1046,30 @@ local function scoped_tool_call(name, args)
 end
 -- A fresh budget for one program run; `limits` may lower (or, for trusted
 -- callers, raise) any field of M.LIMITS it names.
+-- pins: the saved tools (model-authored bodies) as they stood when the run
+-- was admitted (BBONE-138). A tool redefined or rolled back while the run is
+-- going changes only runs admitted after it; a nested run (a saved tool's
+-- own body) keeps its parent's pins, so one run sees one version throughout.
+local function pin_saved()
+  local p={}
+  for n,d in pairs(M.registry) do if d.body then p[n]=d end end
+  return p
+end
 local function new_run(limits)
   limits=limits or {}
   local L=M.LIMITS
-  return {inflight=0,calls=0,bytes=0,
+  local parent=run_scopes[coroutine.running()]
+  return {inflight=0,calls=0,bytes=0,pins=parent and parent.pins or pin_saved(),
     fanout=limits.fanout or L.fanout, max_calls=limits.calls or L.calls,
     crossing_bytes=limits.crossing_bytes or L.crossing_bytes, total_bytes=limits.total_bytes or L.total_bytes}
 end
 M.new_run=new_run
 
-local function tool_env()
+-- sources: chunk name -> the text that chunk was compiled from, filled by
+-- whoever loads a program into this environment. tools.save reads it to turn
+-- a function value back into source (lua/toolsave.lua).
+local function tool_env(sources)
+  sources = sources or {}
   local safe_sys = {}
   for _, name in ipairs({"read", "write", "listdir", "stat", "mkdir_p", "exec", "shell", "rmtree", "chmod", "glob", "cwd", "home", "tmpdir", "pid", "re_find", "re_gsub", "width", "wtake"}) do
     local id = "sys." .. name
@@ -1094,6 +1108,19 @@ local function tool_env()
       local result,err=require("invoke").call(nil,"registry.describe",{paths=paths})
       if err then error("Tool error: ["..err.code.."] "..err.message,0) end
       return result
+    end,
+    -- save{name=, fn=, description=, input_schema=, scope=, expected_revision=,
+    -- example=} keeps fn (the function, not a string) as a tool through
+    -- define_tool, under this program's policy. Returns {ok, revision,
+    -- warnings, ...}; warnings never block (lua/toolsave.lua).
+    save=function(spec)
+      M.check_restricted()
+      local r=require("toolsave").save(spec,sources,scoped_tool_call)
+      -- The saving run sees what it saved: its pins were taken at admission,
+      -- and a program that saves a tool and then calls it means this one.
+      local run=run_scopes[coroutine.running()]
+      if r.ok and run and run.pins then run.pins[r.name]=M.registry[r.name] end
+      return r
     end},
     events={notify=function(...) M.check_restricted();return events.notify(...) end},
     string=clone(safe_strings), table=bounded_tables(), math=clone(math), utf8=clone(utf8), os=clone(SAFE_OS),
@@ -1149,9 +1176,11 @@ local function build_def(name, description, input_schema, body)
   assert(type(body)=="string" and #body<=1024*1024,"restricted source exceeds 1 MiB")
   -- "t" = text chunks only (no precompiled bytecode, which bypasses the
   -- verifier), and an explicit _ENV so the body cannot reach _G.
-  local chunk, err = load("return function(args)\n" .. body .. "\nend",
-                          "@tool:" .. name, "t", tool_env())
+  local sources = {}
+  local text = "return function(args)\n" .. body .. "\nend"
+  local chunk, err = load(text, "@tool:" .. name, "t", tool_env(sources))
   if not chunk then error("tool body compile error: " .. err) end
+  sources["@tool:" .. name] = text
   local runner = chunk()
   return {
     description = description,
@@ -1359,6 +1388,22 @@ end
 
 M.render_tool_file = render_tool_file -- export writes the same data file
 
+-- A saved tool's revision id: the hash of its tool file, the same id
+-- lua/toolrevisions.lua names archived copies by, so "the live revision" and
+-- "a revision in the list" compare as equal strings.
+local function revision_of(text) return require("workflow").hash(text):sub(1, 12) end
+M.revision_of = revision_of
+
+-- The revision now saved under (scope, name), or "none".
+function M.current_revision(scope, name)
+  if scope == "session" then
+    local d = M.registry[name]
+    return (d and d.body and d.scope == "session" and d.revision) or "none"
+  end
+  local text = util.read_file(tools_dir(scope) .. "/" .. name .. ".lua")
+  return text and revision_of(text) or "none"
+end
+
 local function load_scope(scope)
   local dir = tools_dir(scope)
   if sys.stat(dir) ~= "dir" then return end
@@ -1369,8 +1414,11 @@ local function load_scope(scope)
       local ok, def = pcall(function()
         -- Text mode and an EMPTY environment: the file is data, so it needs no
         -- globals at all, and a tool file that has grown code cannot run it.
-        local chunk = assert(loadfile(dir .. "/" .. fname, "t", {}))
-        return chunk()
+        local text = assert(util.read_file(dir .. "/" .. fname))
+        local chunk = assert(load(text, "@" .. dir .. "/" .. fname, "t", {}))
+        local def = chunk()
+        if type(def) == "table" then def.revision = revision_of(text) end
+        return def
       end)
       -- Compile through build_def so the body picks up the capability
       -- environment. This is the only route from a stored body to a callable
@@ -1379,7 +1427,7 @@ local function load_scope(scope)
         local bok, built = pcall(build_def, name, def.description or name,
                                  def.input_schema, def.body)
         if bok then
-          built.scope, built.project = scope, project
+          built.scope, built.project, built.revision = scope, project, def.revision
           M.registry[name] = built
         else bog.log("skipping tool " .. name .. ": " .. tostring(built)) end
       elseif ok and type(def) == "table" and type(def.run) == "function" then
@@ -1561,12 +1609,26 @@ local function tool_define(a)
   end
   def.scope = scope
   def.project = (scope == "project") and M.project_root() or ""
+  local text = render_tool_file(name, a.description, schema, a.lua)
+  def.revision = revision_of(text)
+  -- expected_revision (BBONE-138): an update says which revision it read, so
+  -- two writers working from the same one cannot silently overwrite each
+  -- other; the second is told what is there now. "none" means "create only".
+  local expected = a.expected_revision
+  if expected ~= nil and expected ~= json.null then
+    local cur = M.current_revision(scope, name)
+    if tostring(expected) ~= cur and not (expected == "" and cur == "none") then
+      return M.err(M.ERR.validation, "revision conflict: %s (scope=%s) is at revision %s, not %s; "
+        .. "read it again and save against that", name, scope, cur, tostring(expected))
+    end
+  end
 
   if scope == "session" then
     -- Nothing on disk: it exists for this process and no longer.
     M.registry[name] = def
     M.record_provenance(name, def)
-    return string.format("Defined tool '%s' (scope=session; it will not persist).", name)
+    return string.format("Defined tool '%s' (scope=session, revision=%s; it will not persist).",
+      name, def.revision)
   end
 
   local dir = tools_dir(scope)
@@ -1574,16 +1636,15 @@ local function tool_define(a)
   -- Keep the body being replaced: a redefinition that breaks the tool must be
   -- something the owner can roll back from the Library (lua/toolrevisions.lua).
   require("toolrevisions").archive(dir, name)
-  local fileok, ferr = util.write_file(dir .. "/" .. name .. ".lua",
-    render_tool_file(name, a.description, schema, a.lua))
+  local fileok, ferr = util.write_file(dir .. "/" .. name .. ".lua", text)
   if not fileok then return M.err(M.ERR.capability, "could not save tool: " .. tostring(ferr)) end
 
   M.registry[name] = def
   M.record_provenance(name, def)
-  return string.format("Defined tool '%s' (scope=%s%s). Available now; persisted to %s/%s.lua",
+  return string.format("Defined tool '%s' (scope=%s%s, revision=%s). Available now; persisted to %s/%s.lua",
     name, scope,
     scope == "project" and (", project=" .. def.project) or "",
-    dir, name)
+    def.revision, dir, name)
 end
 
 local function tool_reload(a)
@@ -2243,6 +2304,11 @@ end
 -- and names the registry lacks, pay for the check.
 local function lookup(name)
   local d = M.registry[name]
+  if d == nil or d.body then
+    local run = run_scopes[coroutine.running()]
+    local p = run and run.pins and run.pins[name]
+    if p then return p end
+  end
   local packs = package.loaded["extensions.loader"]
   if packs and (d == nil or d.pack) then
     local pd, why = packs.pinned_tool(name, d)
@@ -2823,7 +2889,8 @@ local function tool_lua(a)
     return "Tool error: lua expects { code = \"<lua source>\" }"
   end
   local out,output_bytes = {},0
-  local env = tool_env()
+  local sources = {}
+  local env = tool_env(sources)
   local function append_output(value)
     output_bytes=output_bytes+#value
     if output_bytes>M.LIMITS.result_bytes then native_limit("printed output bound exceeded") end
@@ -2840,7 +2907,8 @@ local function tool_lua(a)
   -- Accept either an expression ("gold.fs.glob('*.c')") or a statement block;
   -- try the expression form first so a bare value is returned without `return`.
   local chunk, err = load("return " .. code, "@lua", "t", env)
-  if not chunk then chunk, err = load(code, "@lua", "t", env) end
+  sources["@lua"] = "return " .. code
+  if not chunk then chunk, err = load(code, "@lua", "t", env); sources["@lua"] = code end
   if not chunk then return "Tool error: lua compile: " .. tostring(err) end
 
   local budget, budget_failed, late = 0, false, false
@@ -2983,6 +3051,9 @@ M.register("define_tool", {
       scope = { type = "string", enum = { "session", "project", "global" },
         description = "session = this process only; project (default) = this repository, "
           .. "available to future sessions here; global = every project, use sparingly" },
+      expected_revision = { type = "string",
+        description = "the revision you read (from the last define_tool reply or tool_search); "
+          .. "the save is refused if the tool has moved on since. \"none\" = must not exist yet" },
     },
     required = { "name", "description", "lua" },
   },
