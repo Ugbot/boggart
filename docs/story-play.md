@@ -1,7 +1,8 @@
 # Play this scene
 
 Status: built: sessions, choices, checked world changes, knowledge changes,
-branching and replay (`lua/story/play.lua`, `tests/story_play.lua`).
+branching and replay, and a prose draft from a session (`lua/story/play.lua`,
+`tests/story_play.lua`).
 
 The author opens a planned scene, takes one character's part, and a model
 plays everyone else. The session can be read back as prose or as a
@@ -43,6 +44,12 @@ way any other model write is.
   moved since the parent was played (an accepted proposal, say); a kept
   change that no longer fits is refused on its turn, marked "on replay". The
   parent session is left as it was.
+- **A draft from play is a working file, not manuscript.** `play draft`
+  sends the whole transcript (kept lines and changes only: refused and
+  dropped ones did not happen) with the scene's context and asks for the
+  scene told once as prose from the played character's point of view. The
+  prose is saved beside the session as `<id>.draft.md`. It never goes into
+  the manuscript by itself; the author places it.
 - **The scene's context is the drafter's context.** The model gets
   `story context show` for the scene (tiers 1-6, leak guard included). So
   play can't reveal a secret that the POV hasn't learned, for the same
@@ -59,6 +66,7 @@ story play list                              sessions, with their status
 story play review id=P1                      what changed in the session's world, and what was refused
 story play end id=P1                         stop taking turns
 story play branch id=P1 turn=2               a new session keeping turns 1..2, to play another future
+story play draft id=P1 [model=]              the transcript as manuscript prose, saved to P1.draft.md
 story play propose id=P1                     the session's changes as ONE event proposal, plus one
                                              knowledge proposal per learning, in group play-P1
 ```
@@ -72,5 +80,4 @@ file.
 - One model voice per cast member (a swarm, one actor per character). The
   first slice has one model call that plays the whole cast.
 - A graphical VN player. The VN script is the contract it would read.
-- Turning a session's transcript into manuscript prose (a draft from play).
 - A TUI or studio view for play. Today it is the `story` tool's text.

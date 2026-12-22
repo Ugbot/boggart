@@ -566,13 +566,77 @@ local function play_branch(a)
     name_of(b.name, s.as)) .. after_turn(b.name, s, s.turns[#s.turns])
 end
 
+-- ---- draft: the transcript as manuscript prose -----------------------------------------------------
+-- A session is a record of choices, not prose: it has a player's moves in the
+-- second person, bare narration from a model playing a table, and state lines.
+-- A draft asks the model to tell the same scene once, in the book's voice from
+-- the POV, keeping to what the transcript says happened. Only kept lines and
+-- changes go in (refused and dropped ones did not happen). The draft is a
+-- working file beside the session, never written into the manuscript: the
+-- author decides where, if anywhere, it goes.
+M.DRAFT_SYSTEM = "You turn a played scene into manuscript prose for a novel. The transcript below is what happened; "
+  .. "tell it once, as finished prose in the book's voice and from the scene's point of view. Keep every event, "
+  .. "spoken line and change of the world it records, in order; add nothing that changes what happened, and reveal "
+  .. "nothing the context says the point of view does not know. The PLAYER moves are what that character did or said. "
+  .. "Answer with the prose alone: no headings, notes or commentary."
+
+local function full_transcript(book, s)
+  local out = {}
+  for _, t in ipairs(s.turns) do
+    local bits = {}
+    if t.player then bits[#bits + 1] = string.format("PLAYER (%s): %s", name_of(book, s.as), t.player) end
+    if t.narration and t.narration ~= "" then bits[#bits + 1] = t.narration end
+    for _, l in ipairs(t.lines or {}) do bits[#bits + 1] = string.format("%s: \"%s\"", name_of(book, l.speaker), l.text) end
+    for _, c in ipairs(t.changes or {}) do bits[#bits + 1] = "[what changed] " .. c end
+    for _, l in ipairs(t.learns or {}) do bits[#bits + 1] = "[what was learned] " .. l end
+    out[#out + 1] = string.format("Turn %d\n%s", t.n, table.concat(bits, "\n"))
+  end
+  return table.concat(out, "\n\n")
+end
+
+function M.draft_path(b, id) return dir_of(b) .. "/" .. id .. ".draft.md" end
+
+local function play_draft(a)
+  local b, e = open(a); if not b then return E(e) end
+  local s, le = M.load(b, a.id)
+  if not s then return E(le) end
+  local spoken = 0
+  for _, t in ipairs(s.turns) do
+    spoken = spoken + #(t.lines or {}) + ((t.player and 1) or 0) + ((t.narration or "") ~= "" and 1 or 0)
+  end
+  if spoken == 0 then return E("session " .. s.id .. " has nothing played to draft from") end
+  local ctx = st.context(b.name, s.scene)
+  local user = table.concat({
+    "## The scene and its world (as the plan has them)", ctx and st.context_text(ctx) or "",
+    "## Point of view", string.format("%s (%s), the character the author played.", s.as, name_of(b.name, s.as)),
+    "## What happened (play session " .. s.id .. ")", full_transcript(b.name, s),
+  }, "\n\n")
+  local okc, text = pcall(M.model_impl, M.DRAFT_SYSTEM, user,
+    { model = a.model or s.model, max_tokens = tonumber(a.max_tokens) or 4000 })
+  if not okc then return E("the model call failed: " .. tostring(text)) end
+  local prose = require("story.draft").clean_prose(text)
+  if prose == "" then return E("the model returned no prose for " .. s.id) end
+  sys.mkdir_p(dir_of(b))
+  local path = M.draft_path(b, s.id)
+  local f = assert(io.open(path, "wb"))
+  f:write(prose, "\n")
+  f:close()
+  s.draft = ".boggart/story/play/" .. s.id .. ".draft.md"
+  M.save(b, s)
+  local words = select(2, prose:gsub("%S+", ""))
+  return string.format("Draft of %s (scene %s, %d words) saved to %s.\nIt is not in the manuscript: place it with "
+    .. "story draft write, or edit it there first.\n\n%s", s.id, s.scene, words, s.draft, prose)
+end
+
 M.ACTIONS = { play = { start = play_start, turn = play_turn, show = play_show, list = play_list, ["end"] = play_end,
-                       review = play_review, propose = play_propose, branch = play_branch } }
+                       review = play_review, propose = play_propose, branch = play_branch,
+                       draft = play_draft } }
 M.DEFAULT = { play = "list" }
 M.DESCRIPTION = "PLAY a planned scene (docs/story-play.md): play start scene=S1 as=<character> (the model plays the "
   .. "rest of the cast and offers choices); play turn id=P1 choice=N | say=\"...\"; play show id= mode=text|vn "
   .. "(prose transcript or a visual-novel script); play list|review|end id=; play branch id= turn=N (a new session "
-  .. "keeping turns 1..N, replayed, to play another future); play propose id= (the session's world changes as ONE "
+  .. "keeping turns 1..N, replayed, to play another future); play draft id= [model=] (the transcript told once as "
+  .. "manuscript prose from the POV, saved beside the session, not into the manuscript); play propose id= (the session's world changes as ONE "
   .. "event proposal plus a knowledge proposal per thing learned -- play never writes canon itself)."
 M.PROPS = {
   as = { type = "string", description = "play start: the character you play (default the scene's POV)" },

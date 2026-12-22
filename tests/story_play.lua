@@ -181,5 +181,29 @@ replies[1] = json.encode({ narration = "Again.", learns = { "vera learns F1" } }
 has(A{ noun = "play", action = "turn", id = "P3", say = "Tell me again." }, "vera-lind already knows F1", "what canon now has is not learned again")
 has(A{ noun = "play", action = "branch", id = "P3", turn = 3 }, "already knows F1", "a replay against newer canon refuses what is now known")
 
+-- ---- draft: the transcript told once as manuscript prose, outside the manuscript ----------------------------
+local drafted
+sp.model_impl = function(system, user)
+  drafted = { system = system, user = user }
+  return "```\n# Scene\nVera opened her hand. The key lay there, brass and warm.\n```", "end_turn"
+end
+local dr = A{ noun = "play", action = "draft", id = "P1" }
+has(dr, "Draft of P1 (scene S1, 11 words) saved to .boggart/story/play/P1.draft.md", "a session drafts to a file")
+has(dr, "Vera opened her hand.", "the prose is shown, cleaned of fences and headings")
+hasnt(dr, "# Scene", "headings are stripped")
+has(drafted.system, "manuscript prose", "the model is asked for prose")
+has(drafted.user, "PLAYER (Vera Lind): Show Moth the key", "the whole transcript goes in, the player's moves included")
+has(drafted.user, "Moth: \"You said you had something.\"", "with the lines the cast spoke")
+has(drafted.user, "[what changed] moth acquires brass-key", "and the kept world changes")
+hasnt(drafted.user, "I do.", "but not lines that were dropped")
+hasnt(drafted.user, "create dragon", "or changes that were refused")
+has(drafted.user, "does NOT yet know", "with the scene's leak guard")
+local df = io.open(B .. "/.boggart/story/play/P1.draft.md"):read("a")
+has(df, "brass and warm.", "the draft file holds the prose")
+ok(sp2.load(sbk.load(B), "P1").draft == ".boggart/story/play/P1.draft.md", "the session records its draft")
+iserr(A{ noun = "play", action = "draft", id = "P9" }, "an unknown session cannot be drafted")
+sp.model_impl = function() return "  ", "end_turn" end
+iserr(A{ noun = "play", action = "draft", id = "P1" }, "an empty reply is not a draft")
+
 io.write(string.format("story_play: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end
