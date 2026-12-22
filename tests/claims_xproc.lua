@@ -24,8 +24,19 @@ assert(sys.mkdir_p(dir))
 local function sh(cmd) return os.execute(cmd) end
 local function q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
 
+-- The two-agent trace (BSWARM-4's evidence): one line per step, so a run's
+-- output shows who held the file, who was refused, and the recovery.
+local uv = require("uv")
+local t0 = uv.hrtime()
+local function trace(fmt, ...)
+  local ms = (uv.hrtime() - t0) // 1000000
+  io.write(string.format("trace +%5dms  ", ms), string.format(fmt, ...), "\n")
+end
+
 -- A child that opens the same store, claims `path` as `agent`, says so, then
--- waits to be killed. Its pid comes back through the ready file.
+-- waits to be killed. Its pid comes back through the ready file. It waits in
+-- short sleeps, and gives up once the test directory is gone or after two
+-- minutes, so neither it nor a sleep it started outlives the test.
 local function spawn(agent, path)
   local tag = agent .. "-" .. tostring(math.random(1e9))
   local script, ready = dir .. "/" .. tag .. ".lua", dir .. "/" .. tag .. ".ready"
@@ -35,8 +46,13 @@ bog.store.open()
 local C = require("claims")
 assert(C.claim(%q, "write", %q))
 local f = assert(io.open(%q, "w")); f:write(tostring(sys.pid())); f:close()
-os.execute("sleep 120")
-]], path, agent, ready))
+for _ = 1, 1200 do
+  local alive = io.open(%q, "r")
+  if not alive then break end
+  alive:close()
+  os.execute("sleep 0.1")
+end
+]], path, agent, ready, ready))
   f:close()
   sh(q(bin) .. " --eval " .. q(script) .. " >" .. q(dir .. "/" .. tag .. ".log") .. " 2>&1 &")
   for _ = 1, 200 do
@@ -63,7 +79,9 @@ local real_now = C.now
 
 -- ---- a claim in A is seen by B, naming A -----------------------------------
 local a = spawn("A", "xproc/a.txt")
+trace("agent A (pid %d) claims xproc/a.txt for write", a)
 local got, held = C.claim("xproc/a.txt", "write", "B")
+trace("agent B (pid %d) claims xproc/a.txt: %s", sys.pid(), got and "granted" or ("refused, " .. tostring(held)))
 ok(got == nil and held and held:find("write by A", 1, true), "B is refused, told A holds a.txt: " .. tostring(held))
 ok(held and held:find("pid " .. a, 1, true), "...and which process A is")
 got, held = C.claim("./xproc/a.txt", "read", "B")
@@ -84,15 +102,21 @@ C.now = real_now
 
 -- ---- once A is killed, B's claim succeeds -------------------------------------
 ok(kill(a), "child A is gone")
+trace("agent A stops (kill -9 pid %d, no release)", a)
 got, held = C.claim("xproc/a.txt", "write", "B")
+trace("agent B claims xproc/a.txt: %s", got and "granted (A's dead claim freed)" or ("refused, " .. tostring(held)))
 ok(got == true, "after A dies B's claim succeeds: " .. tostring(held))
 C.release("xproc/a.txt", "B")
 
 -- ---- a live owner whose lease ran out frees its file -------------------------
 local c2 = spawn("C", "xproc/b.txt")
+trace("agent C (pid %d) claims xproc/b.txt for write, then goes quiet", c2)
 ok(C.claim("xproc/b.txt", "write", "B") == nil, "C holds b.txt")
+trace("agent B claims xproc/b.txt: refused while C's lease runs")
 C.now = function() return real_now() + C.LEASE_S + 5 end
 got, held = C.claim("xproc/b.txt", "write", "B")
+trace("with the clock stepped %ds on (lease %ds, never renewed) agent B claims xproc/b.txt: %s", C.LEASE_S + 5, C.LEASE_S,
+  got and "granted" or ("refused, " .. tostring(held)))
 ok(got == true, "past C's lease (never renewed) B takes b.txt: " .. tostring(held))
 C.now = real_now
 C.release("xproc/b.txt", "B")
