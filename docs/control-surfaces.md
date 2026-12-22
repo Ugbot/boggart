@@ -348,7 +348,10 @@ transcript is bookkeeping, not judgement, so if a `cheap` (or `fast`) preset
 exists the summary goes there while the conversation stays put — the one place
 per-call routing pays for itself on every long session. And `GET /models` on the
 control plane reports the current destination, the utility route and every named
-one, so a client can see where each agent is pointed.
+one, so a client can see where each agent is pointed. It reads `presets.json`
+on every call, so an edit to that file shows at once; a running serve watches
+the file and sends `models:changed` on the event stream, so a client knows to
+ask again.
 
 Precedence, once, because it is the whole contract: **what this call asked for**
 (`opts.model` / `opts.route`) → **what this agent was given** (`sess.route` /

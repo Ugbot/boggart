@@ -1930,6 +1930,9 @@ list(APPEND BOGGART_LUA_SUITES sys_work)
 list(APPEND BOGGART_LUA_SUITES lgit_async)
 # BSWARM-51: sys.watch file watchers
 list(APPEND BOGGART_LUA_SUITES sys_watch)
+# BSWARM-51: presets.json edits show in a running serve's GET /models and
+# reach clients as models:changed, from a watcher the serve closes on stop.
+list(APPEND BOGGART_LUA_SUITES serve_models_live)
 # BMUX-45: a pane shell's cwd, descendants and listening ports from the kernel
 list(APPEND BOGGART_LUA_SUITES proc_tree)
 list(APPEND BOGGART_LUA_SUITES termbench)

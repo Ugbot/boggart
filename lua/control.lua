@@ -1474,6 +1474,18 @@ function M.start(opts)
     M.panes = panes
     if not panes then bog.events.emit("serve:panes_unavailable", { error = tostring(perr) }) end
   end
+  -- presets.json is read on every GET /models, so an edit (by hand, or an
+  -- /endpoint save in another boggart) is already live; what a client cannot
+  -- know is when to ask again. models:changed tells attached clients, from a
+  -- watcher on the file rather than a timer that stats it (BSWARM-51).
+  if sys.watch and not M.presets_watch then
+    local okp, ppath = pcall(function() return require("presets").path() end)
+    if okp and ppath then
+      M.presets_watch = sys.watch(ppath, function()
+        bog.events.emit("models:changed", { source = "presets.json" })
+      end)
+    end
+  end
   bog.events.emit("serve:started", { url = url, authenticated=token~=nil })
   return srv, url
 end
@@ -1498,6 +1510,7 @@ function M.stop()
   if M.panes then M.panes:close();M.panes=nil end
   if M.terminals then M.terminals:shutdown();M.terminals=nil end
   M.layout=nil
+  if M.presets_watch then M.presets_watch:close(); M.presets_watch = nil end
   M.server:stop()
   M.server, client_token, client_context = nil, nil, nil
   M.stopping, M.served_url = false, nil

@@ -119,4 +119,5 @@ freeze), or the loop driven by a bounded paint quantum (the throughput throttle)
    let other actors run between two steps wraps them in `work.atomic`
    (`threadops.begin_turn`/`end_turn` do). Tests: `sys_work`, `lgit_async`.
    File watchers are on the loop too: `sys.watch(path, fn)` (`lua/watch.lua`,
-   test `sys_watch`).
+   test `sys_watch`); the serve uses one on `presets.json` to send
+   `models:changed`, closed when it stops (test `serve_models_live`).
