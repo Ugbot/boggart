@@ -9,7 +9,8 @@
 --   * turn:start / turn:end / turn:text reach main's listeners under the
 --     serve session's id, and serve:done carries the streamed text;
 --   * the transcript comes back into the serve session;
---   * cancelling the job kills the actor running its turn;
+--   * cancelling the job kills the actor running its turn and keeps its
+--     prompt in the session;
 --   * an image the prompt names (put on main) reaches the model on the actor;
 --   * a cancel while a call waits on main cuts the turn off: no result for
 --     the call, no further model request, its effect key left an intent.
@@ -55,8 +56,14 @@ return {
     for i = #body.messages, 1, -1 do
       local m = body.messages[i]
       if m.role == "user" then
+        -- the last text block: a cancelled turn's prompt stays in the
+        -- session, merged into the same user message as the next one
         local c = m.content
-        if type(c) == "table" then c = c[1] and c[1].type == "text" and c[1].text or nil end
+        if type(c) == "table" then
+          local t
+          for _, b in ipairs(c) do if b.type == "text" then t = b.text end end
+          c = t
+        end
         if type(c) == "string" then prompt = c; break end
       end
     end
@@ -157,10 +164,23 @@ workers.wait_until(function()
   return live
 end, 10, true)
 ok(live, "the sleeping turn's actor is live")
+-- The prompt is the session's as soon as the model is asked, as on main,
+-- where a cancel during the reply leaves it in the transcript. Before, the
+-- actor posted it only with the reply, and the kill dropped that post.
+local S3 = bog.active_session()
+local function has_sleep()
+  for _, m in ipairs(S3 and S3.messages or {}) do
+    if m.role == "user" and require("json").encode(m.content):find("sleep", 1, true) then return true end
+  end
+  return false
+end
+workers.wait_until(has_sleep, 10, true)
+ok(has_sleep(), "the sleeping turn's prompt reached the session before its reply")
 control.cancelled["j3"] = true
 local d3
 workers.wait_until(function() d3 = done_for("j3"); return d3 ~= nil end, 10, true)
 ok(d3 and d3.cancelled == true, "the job was cancelled")
+ok(has_sleep(), "and the cancelled turn's prompt stayed in the session")
 local left = 0
 for _, c in pairs(workers.coordinators) do if not c.closed then left = left + 1 end end
 ok(left == 0, "and its actor was killed with it (" .. left .. " live)")

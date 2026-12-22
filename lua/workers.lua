@@ -500,8 +500,9 @@ end
 --               would ({name, description, input_schema} each); default the
 --               allow-set read from the actor's registry
 --   live_transcript  true: each run_on checkpoint on the actor posts
---               { kind = "transcript", from =, tail = } to on_event, so the
---               owner's copy of the transcript follows the turn
+--               { kind = "transcript", from =, tail =, save = true } to
+--               on_event, and each model call posts one without save (the
+--               prompt so far), so the owner's copy follows the turn
 --   relay       event names the actor posts back for on_event as
 --               { kind = "event", name =, data = } (session_turn re-emits them)
 --   allow       list of tool names: the only ones offered and run
@@ -860,19 +861,32 @@ end
 -- (session_turn), so every checkpoint run_on makes posts what changed: the
 -- messages from the first one that may have changed (the last one sent can
 -- gain tool results) to the end.
+local post_tail
 if cfg.live_transcript then
   local sent, checkpoint = 0, run_opts.checkpoint
-  run_opts.checkpoint = function()
+  post_tail = function(save)
     local from = math.max(1, math.min(sent, #sess.messages))
     local tail = {}
     for i = from, #sess.messages do tail[#tail + 1] = sess.messages[i] end
-    emit({ kind = "transcript", from = from, tail = tail })
+    emit({ kind = "transcript", from = from, tail = tail, save = save or nil })
     sent = #sess.messages
+  end
+  run_opts.checkpoint = function()
+    post_tail(true)
     if checkpoint then checkpoint() end
   end
 end
 local stream = run_opts.stream or bog.api.stream_async
-run_opts.stream = function(...) drain(); return stream(...) end
+run_opts.stream = function(...)
+  drain()
+  -- run_on checkpoints only once the reply is in, so the prompt it just
+  -- appended would reach the owner only then. A cancel during the reply
+  -- kills this actor and the owner drops what it posts on the way out, so
+  -- the prompt would be lost; on main it stays in the session. Post it now,
+  -- unsaved, as main would hold it in memory.
+  if post_tail then post_tail(false) end
+  return stream(...)
+end
 drain()
 local out = {}
 local ok, err, stop = pcall(require("sched").drive, function()
@@ -1258,7 +1272,7 @@ function M.session_turn(S, text, on_text, opts, wopts)
         for i = #msgs, ev.from, -1 do msgs[i] = nil end
         for _, m in ipairs(ev.tail) do msgs[#msgs + 1] = m end
         S.messages = msgs
-        if opts.checkpoint then pcall(opts.checkpoint) end
+        if ev.save and opts.checkpoint then pcall(opts.checkpoint) end
       elseif ev.kind == "event" and type(ev.name) == "string" then
         local data = type(ev.data) == "table" and ev.data or {}
         data.session = S.id
