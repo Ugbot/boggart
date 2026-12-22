@@ -1441,6 +1441,7 @@ list(APPEND BOGGART_LUA_SUITES ctxgraph_threads)
 list(APPEND BOGGART_LUA_SUITES ctxgraph_live)
 list(APPEND BOGGART_LUA_SUITES spawntools)
 list(APPEND BOGGART_LUA_SUITES forkspawn)
+list(APPEND BOGGART_LUA_SUITES spawn_placers)
 # BSWARM-46/47: wall-clock deadline and estimated-USD budget per native spawn
 # and per goal (lua/limits.lua)
 list(APPEND BOGGART_LUA_SUITES spawn_deadline)

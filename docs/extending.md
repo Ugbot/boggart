@@ -250,6 +250,33 @@ if the extension pass fails it is still printed. In that pass (`bog.mode ==
 "help"`) nothing is wired and the store is not opened, so an init should
 register its modes and flags before it touches anything else.
 
+## Core hooks for extensions
+
+Generic places an extension can attach without patching core files:
+
+- **Control plane lifecycle**: `serve:starting` (add routes or static mounts
+  before the first request), `serve:started`, `serve:stopping`,
+  `serve:stopped`, `serve:revoked`. Payloads are in `events.EVENTS` and
+  [control-surfaces.md](control-surfaces.md) 3.3.
+- **Static files**: `require("control").static(prefix, dir, {public, index})`
+  publishes a directory on the control plane; see control-surfaces.md 3.3.
+- **TUI safe point**: `tui:idle` fires when the full-screen TUI is between
+  turns and about to wait for input, never while a turn runs. Handlers must
+  return quickly: the prompt waits on them.
+- **Spawn placement**: `swarm.add_placer(name, {accepts, spawn, description})`
+  lets `spawn` run a child somewhere other than this process. When a spawn
+  carries `placement`, placers are asked in registration order
+  (`accepts(placement, args)`) and the first that accepts gets
+  `spawn(ctx)`: `ctx.placement`, `ctx.task`, `ctx.args` (without placement),
+  `ctx.id` (the child's agent id, a thread row already made), `ctx.parent_id`,
+  `ctx.mailbox`, and `ctx.report(ok, text, extra)`, called once when the
+  child ends. It returns true, or nil and a reason. The caller gets
+  `{spawned=id, placer=name}` and awaits the id like a local child. No placer
+  accepts: "no placer for this placement"; with `fork`: refused. The
+  `placement` property is in spawn's schema only while a placer is
+  registered, so without one the schema (and the prompt cache) is unchanged.
+  `swarm.remove_placer(name)` undoes it.
+
 ## Test suites: core lists and extra directories
 
 A core Lua suite is `tests/<name>.lua`, run by ctest as

@@ -127,6 +127,12 @@ local function wire()
   for _, m in ipairs(CORE) do package.loaded[m] = nil end
   bog.events = require("events")
   bog.json = require("json")
+  -- The placer registry (lua/tools_swarm.lua) is reachable from boot, before
+  -- the agent runtime loads that module, so an extension's init can register.
+  if type(swarm) == "table" then
+    swarm.add_placer = function(...) return require("tools_swarm").add_placer(...) end
+    swarm.remove_placer = function(...) return require("tools_swarm").remove_placer(...) end
+  end
   bog.util = require("util")
   bog.lifecycle = require("lifecycle")
   bog.store = require("store")

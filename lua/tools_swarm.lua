@@ -45,6 +45,109 @@ end
 
 local defs = {}
 
+-- ---------------------------------------------------------------------------
+-- placers: where else a child may run
+-- ---------------------------------------------------------------------------
+--
+-- spawn runs a child here. A placer (swarm.add_placer) runs it somewhere else
+-- -- another machine, a container, a queue -- and is chosen by the call's
+-- `placement`. The core knows nothing about any such place; it only asks
+-- each placer in registration order whether it accepts the placement, and the
+-- first that does gets the child. What comes back is shaped like a local
+-- child: an agent id, and one {kind="result"} message to the caller's mailbox
+-- when it ends (ctx.report), so await, inbox and the verdict work unchanged.
+-- Kept on bog so a harness reload does not drop what extensions registered.
+M.placers = bog.__placers or {}
+bog.__placers = M.placers
+
+-- The schema property exists only while a placer does: with none, spawn's
+-- schema is byte-for-byte what it always was and the prompt cache holds.
+local function sync_placement_schema()
+  local props = defs.spawn and defs.spawn.input_schema.properties
+  if not props then return end
+  if #M.placers == 0 then props.placement = nil; return end
+  local names = {}
+  for _, p in ipairs(M.placers) do
+    names[#names + 1] = p.description and (p.name .. " (" .. p.description .. ")") or p.name
+  end
+  props.placement = { description = "where this child runs; omit to run it here. Understood by: "
+    .. table.concat(names, "; ") .. ". Cannot be combined with fork." }
+end
+
+-- add_placer(name, { accepts = fn(placement, args) -> bool,
+--                    spawn = fn(ctx) -> true | nil, err,
+--                    description = "..." })
+-- ctx: placement, task, args (the spawn arguments without placement), id (the
+-- child's agent id, a thread row already made), parent_id, mailbox,
+-- report(ok, text, extra) -- call exactly once when the child ends.
+-- Re-adding a name replaces that placer in place.
+function M.add_placer(name, spec)
+  assert(type(name) == "string" and name ~= "", "add_placer: name required")
+  assert(type(spec) == "table" and type(spec.accepts) == "function" and type(spec.spawn) == "function",
+    "add_placer: spec needs accepts and spawn functions")
+  local p = { name = name, accepts = spec.accepts, spawn = spec.spawn,
+    description = type(spec.description) == "string" and spec.description or nil }
+  local replaced = false
+  for i, old in ipairs(M.placers) do
+    if old.name == name then M.placers[i] = p; replaced = true; break end
+  end
+  if not replaced then M.placers[#M.placers + 1] = p end
+  sync_placement_schema()
+  return p
+end
+
+function M.remove_placer(name)
+  for i, p in ipairs(M.placers) do
+    if p.name == name then table.remove(M.placers, i); sync_placement_schema(); return true end
+  end
+  return false
+end
+
+-- Hand a spawn to the first placer that accepts its placement. -> json | "Tool error: ..."
+local function place(a)
+  local placer
+  for _, p in ipairs(M.placers) do
+    local okp, yes = pcall(p.accepts, a.placement, a)
+    if okp and yes then placer = p; break end
+  end
+  if not placer then return "Tool error: [validation_error] no placer for this placement" end
+  local args = {}
+  for k, v in pairs(a) do if k ~= "placement" then args[k] = v end end
+  local parent = bog.sched.current()
+  local mailbox = M.mailbox()
+  local db_parent = math.type(parent) == "integer" and parent or nil
+  if not db_parent then
+    local S = (bog.active_session and bog.active_session()) or bog.session
+    db_parent = S and math.tointeger(S.id) or nil
+  end
+  -- a real thread row, so the id is unique among local agents and the child
+  -- shows in `threads` like any other
+  local id = bog.store.thread_create{ parent_id = db_parent,
+    title = type(a.name) == "string" and a.name or ("placed: " .. placer.name),
+    status = "running", spec = { placer = placer.name } }
+  local reported = false
+  local ctx = { placement = a.placement, task = a.task, args = args, id = id,
+    parent_id = parent, mailbox = mailbox, placer = placer.name }
+  function ctx.report(ok, text, extra)
+    if reported then return false end
+    reported = true
+    pcall(bog.store.thread_set_status, id, ok and "done" or "error")
+    local msg = { kind = "result", from = id, agent = placer.name, ok = ok and true or false,
+      text = tostring(text or "") }
+    if type(extra) == "table" then
+      for k, v in pairs(extra) do if msg[k] == nil then msg[k] = v end end
+    end
+    swarm.send(id, mailbox, json.encode(msg))
+    return true
+  end
+  local okc, res, why = pcall(placer.spawn, ctx)
+  if not okc or not res then
+    if not reported then reported = true; pcall(bog.store.thread_set_status, id, "error") end
+    return "Tool error: [validation_error] placer " .. placer.name .. ": " .. tostring(okc and why or res)
+  end
+  return json.encode{ spawned = id, placer = placer.name }
+end
+
 defs.spawn = {
   description = "Spawn a sub-agent (its own conversation thread) to work on a task in parallel; "
     .. "returns its id. Optionally name a standard agent (researcher/coder/critic) and/or skills. "
@@ -86,6 +189,14 @@ defs.spawn = {
       return string.format(
         "Tool error: [validation_error] agent cap reached (%d): cannot spawn more agents. "
         .. "Do this work yourself.", bog.thread.max_agents)
+    end
+    if a.placement ~= nil then
+      -- a fork is a copy of this process's conversation; it cannot be elsewhere
+      if a.fork == true then
+        return "Tool error: [validation_error] placement cannot be combined with fork: "
+          .. "a fork copies your conversation in this process"
+      end
+      return place(a)
     end
     local FA = require("foreignagent")
     local berr = FA.check_backend(a.backend)
@@ -400,4 +511,6 @@ function M.register()
 end
 
 M.defs = defs
+-- placers registered before a reload re-required this module
+sync_placement_schema()
 return M
