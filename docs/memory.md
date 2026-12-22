@@ -36,8 +36,20 @@ procedural memories are never swept. The own-project-first rule still holds:
 scores order rows within the project and within global, never global above
 the project's own.
 
-Not built yet: scopes beyond project/global (crew, org), the vector arm
-(semantic search alongside FTS5), and shared memories as team artifacts.
+**The vector arm.** Full text finds a memory only by the words it shares
+with the query. An extension can register a vector arm,
+`require("recall").set_arm(function(query, project, limit) ... end, name)`,
+answering `{ {id, similarity}, ... }` by meaning. Its hits join the full-text
+candidates, fetched by id within the same project scope, and a row's
+relevance becomes the larger of its bm25 relevance and its similarity. An arm
+that errors or answers nothing leaves recall as full text alone. Test:
+`tests/recall_scoring.lua` (section 8).
+
+Not built yet: an arm that ships with boggart. LLM Station's
+`semantic_search` indexes a workspace's code, not memory rows, so it cannot
+score memories until it can embed arbitrary text or index the memory table.
+Also open: scopes beyond project/global (crew, org) and shared memories as
+team artifacts.
 
 ## Host integration
 

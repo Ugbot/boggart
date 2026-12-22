@@ -1,6 +1,7 @@
 -- recall_scoring.lua -- recall ranks by relevance, recency and importance,
--- with per-tier decay, promotion by use and consolidation (BTEAM-28, BTEAM-29;
--- lua/recall.lua). Headless and deterministic: the clock is passed in.
+-- with per-tier decay, promotion by use and consolidation, and a vector arm
+-- that adds hits by meaning (BTEAM-28, BTEAM-29; lua/recall.lua). Headless and
+-- deterministic: the clock is passed in.
 local fails, count = 0, 0
 local function ck(c, msg) count = count + 1; if not c then fails = fails + 1; io.write("  FAIL: ", msg, "\n") end; return c end
 local function eq(a, b, msg) return ck(a == b, string.format("%s (got %s, want %s)", msg, tostring(a), tostring(b))) end
@@ -102,6 +103,41 @@ T.run({ title = "t1", body = "reworded" })
 eq(row("t1").tier, "working", "rewording keeps the tier")
 ck(T.run({ title = "t2", body = "b", tier = "forever" }):find("Tool error", 1, true), "an unknown tier is refused")
 ck(T.run({ title = "t3", body = "b", importance = 2 }):find("Tool error", 1, true), "importance over 1 is refused")
+
+-- 8. The vector arm: hits by meaning join the full-text ones, within scope.
+bog.db:run("DELETE FROM memory")
+put("strong", "rollback rollback rollback procedure for the rollback", "semantic", 3)
+put("weak", "a passing note that mentions rollback once among many other words here", "semantic", 2)
+put("meaning", "to undo a bad deploy, redeploy the previous build", "semantic", 2)
+bog.store.mem_put("elsewhere", "revert steps for another project", "other-project", {})
+local function id_of(title) return bog.db:query("SELECT id FROM memory WHERE title=?", { title })[1].id end
+local arm_calls = 0
+R.set_arm(function(query, project, limit)
+  arm_calls = arm_calls + 1
+  ck(type(limit) == "number" and limit > 0, "the arm is given a limit")
+  return { { id = id_of("meaning"), similarity = 0.9 }, { id = id_of("weak"), similarity = 1.0 },
+           { id = id_of("elsewhere"), similarity = 1.0 }, { id = "junk" } }
+end, "test")
+eq(R.arm_name(), "test", "the arm is registered")
+local ranked = R.rank(R.candidates("rollback", nil), NOW)
+local titles = {}
+for _, r in ipairs(ranked) do titles[#titles + 1] = r.title end
+local joined = "," .. table.concat(titles, ",") .. ","
+ck(joined:find(",meaning,", 1, true), "a memory sharing no words with the query is found by the arm: " .. joined)
+ck(not joined:find(",elsewhere,", 1, true), "but not one from another project: " .. joined)
+eq(titles[1], "weak", "the arm's similarity lifts a weak full-text match above a strong one")
+local m
+for _, r in ipairs(ranked) do if r.title == "meaning" then m = r end end
+ck(m and math.abs(m.score - R.score(m, 0.9, NOW)) < 1e-9, "an arm-only hit's relevance is its similarity")
+local text = mem.recall("rollback", { now = NOW, peek = true })
+ck(text:find("redeploy the previous build", 1, true), "recall shows the arm's hit")
+R.set_arm(function() error("index down") end, "broken")
+eq(R.rank(R.candidates("rollback", nil), NOW)[1].title, "strong", "an arm that fails leaves full-text ranking as it was")
+ck(mem.recall("rollback", { now = NOW, peek = true }):find("rollback procedure", 1, true), "and recall still answers")
+R.set_arm(nil)
+eq(R.arm_name(), nil, "the arm is removed")
+ck(not mem.recall("rollback", { now = NOW, peek = true }):find("redeploy", 1, true), "without it, full text alone")
+ck(arm_calls >= 2, "the arm was asked")
 
 io.write(string.format("recall_scoring: %d/%d passed\n", count - fails, count))
 os.exit(fails == 0 and 0 or 1)

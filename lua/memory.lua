@@ -60,7 +60,7 @@ M.RECALL_BYTES = 12000
 function M.recall(query, opts)
   opts = opts or {}
   local R = require("recall")
-  local rows = R.rank(bog.store.mem_search(query, here()), opts.now)
+  local rows = R.rank(R.candidates(query, here()), opts.now)
   -- The memory.recall ladder site (opt-in) reranks the best matches by
   -- relevance; with it off or unsure the full-text order stands.
   local sites = bog.ladder_sites

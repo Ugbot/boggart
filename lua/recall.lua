@@ -7,7 +7,10 @@
 --   score = w.relevance * relevance + w.recency * recency + w.importance * importance
 --
 --   relevance   the FTS5 bm25 rank against the best match of this recall (0..1);
---               1 for every row when there is no full-text query
+--               1 for every row when there is no full-text query. With a
+--               vector arm (below), the larger of that and the row's
+--               similarity to the query, so a memory that says the same thing
+--               in other words is not scored as no match at all
 --   recency     0.5 ^ (age / half_life of the row's tier), age measured from
 --               the later of its last write and its last use by a recall
 --   importance  what the writer said it weighs (0..1, default 0.5)
@@ -29,8 +32,21 @@
 -- The own-project-first rule of lua/store.lua still holds: scores order rows
 -- within the current project and within global, never global above own.
 --
+-- The vector arm. Full text finds a memory only by the words it shares with
+-- the query. An arm is a function an extension registers (M.set_arm) that
+-- answers, for a query and project, memories by meaning:
+--
+--   arm(query, project, limit) -> { { id = <memory id>, similarity = 0..1 }, ... }
+--
+-- Its hits join the full-text candidates (fetched by id, within the same
+-- project scope, so an arm cannot surface another project's memories) and its
+-- similarity feeds relevance. An arm that errors, is slow to load or answers
+-- nothing leaves recall as full text alone: the arm can only add.
+--
 -- Everything takes `now` so a test can move the clock without sleeping.
 local M = {}
+
+M.ARM_LIMIT = 20
 
 local DAY = 86400
 
@@ -71,7 +87,9 @@ end
 local function clamp01(x) return math.max(0, math.min(1, x)) end
 
 -- relevance of each row against the best rank in the set. bm25 ranks are
--- negative, more negative being better; a set with no ranks is all 1.
+-- negative, more negative being better; a set with no ranks is all 1. In a
+-- ranked set, a row with no rank came from the vector arm only: no words in
+-- common, so its relevance is its similarity alone.
 local function relevances(rows)
   local best
   for _, r in ipairs(rows) do
@@ -81,10 +99,54 @@ local function relevances(rows)
   local out = {}
   for i, r in ipairs(rows) do
     local k = tonumber(r.rank)
-    if not k or not best or best >= 0 then out[i] = 1
+    if not best or best >= 0 then out[i] = 1
+    elseif not k then out[i] = 0
     else out[i] = clamp01(k / best) end
+    local sim = tonumber(r.similarity)
+    if sim then out[i] = math.max(out[i], clamp01(sim)) end
   end
   return out
+end
+
+-- ---- the vector arm ------------------------------------------------------------
+
+local arm, arm_name
+
+-- set_arm(fn, name?): register the vector arm (nil to remove it).
+function M.set_arm(fn, name)
+  if fn ~= nil and type(fn) ~= "function" then error("recall.set_arm: a function or nil", 2) end
+  arm, arm_name = fn, fn and (name or "vector") or nil
+end
+
+function M.arm_name() return arm_name end
+
+-- candidates(query, project) -> rows: full-text matches, plus what the arm
+-- found, each row carrying .similarity when the arm scored it.
+function M.candidates(query, project)
+  local rows = bog.store.mem_search(query, project)
+  if not arm or type(query) ~= "string" or query:match("^%s*$") then return rows end
+  local ok, hits = pcall(arm, query, project, M.ARM_LIMIT)
+  if not ok or type(hits) ~= "table" then return rows end
+  local sim, missing = {}, {}
+  for _, h in ipairs(hits) do
+    local id = type(h) == "table" and math.tointeger(tonumber(h.id))
+    local s = type(h) == "table" and tonumber(h.similarity)
+    if id and s and (sim[id] == nil or s > sim[id]) then sim[id] = s end
+  end
+  local have = {}
+  for _, r in ipairs(rows) do
+    have[r.id] = true
+    if sim[r.id] then r.similarity = sim[r.id] end
+  end
+  for id in pairs(sim) do if not have[id] then missing[#missing + 1] = id end end
+  if #missing > 0 then
+    table.sort(missing)
+    for _, r in ipairs(bog.store.mem_by_ids(missing, project)) do
+      r.similarity = sim[r.id]
+      rows[#rows + 1] = r
+    end
+  end
+  return rows
 end
 
 -- score(row, relevance, now) -> number

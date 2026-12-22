@@ -1072,6 +1072,27 @@ end
 
 -- Rows carry `rank` (FTS5 bm25: lower is a better match) when the query went
 -- through the index, so recall can weigh relevance against recency.
+-- mem_by_ids(ids, project) -> rows: the memories with these ids that a
+-- recall in project may see (its own and global), for hits the vector arm of
+-- recall (lua/recall.lua) found that full-text search did not.
+function M.mem_by_ids(ids, project)
+  local p = proj_or_global(project)
+  local want = {}
+  for _, id in ipairs(ids or {}) do
+    local n = math.tointeger(tonumber(id))
+    if n then want[#want + 1] = n end
+  end
+  if #want == 0 then return {} end
+  local marks = string.rep("?,", #want):sub(1, -2)
+  if p then
+    want[#want + 1] = p
+    return bog.db:query("SELECT " .. MEM_COLS .. " FROM memory m WHERE m.id IN (" .. marks .. ") "
+      .. "AND (m.project=? OR m.project IS NULL)", want)
+  end
+  return bog.db:query("SELECT " .. MEM_COLS .. " FROM memory m WHERE m.id IN (" .. marks .. ") "
+    .. "AND m.project IS NULL", want)
+end
+
 function M.mem_search(query, project)
   local p = proj_or_global(project)
   if not query or query:match("^%s*$") then return M.mem_list(project) end
