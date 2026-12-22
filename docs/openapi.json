@@ -2031,6 +2031,308 @@
         ]
       }
     },
+    "/team/artifacts": {
+      "get": {
+        "operationId": "get_team_artifacts",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "pull: the artifact versions the caller may see that arrived after ?since= (a watermark); ?limit= -> {versions:[{seq, scope, art}], watermark, more}",
+        "tags": [
+          "team"
+        ]
+      },
+      "post": {
+        "operationId": "post_team_artifacts",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "push: {versions:[{scope, art}]}; each is written as the caller, into its teams or _private -> {accepted, have, rejected}",
+        "tags": [
+          "team"
+        ]
+      }
+    },
+    "/team/follow": {
+      "post": {
+        "operationId": "post_team_follow",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "accept a share invitation (the code as the bearer): -> {token, share, session_id, cursor}",
+        "tags": [
+          "team"
+        ]
+      }
+    },
+    "/team/invites": {
+      "post": {
+        "operationId": "post_team_invites",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "owner: a one-time invitation for a principal into teams: {principal, teams?, ttl_s?, url?} -> {code, url (#join=), expires_at}",
+        "tags": [
+          "team"
+        ]
+      }
+    },
+    "/team/join": {
+      "post": {
+        "operationId": "post_team_join",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "accept a join invitation (the code as the bearer): -> {token, id, principal, teams}, the principal's own key",
+        "tags": [
+          "team"
+        ]
+      }
+    },
+    "/team/principals": {
+      "get": {
+        "operationId": "get_team_principals",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the hub's principal registry: id, kind, name, teams",
+        "tags": [
+          "team"
+        ]
+      },
+      "post": {
+        "operationId": "post_team_principals",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "owner: record a principal and its teams: {id, name?, email?, teams?}",
+        "tags": [
+          "team"
+        ]
+      }
+    },
+    "/team/shares": {
+      "get": {
+        "operationId": "get_team_shares",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "owner: the session shares, live and ended",
+        "tags": [
+          "team"
+        ]
+      },
+      "post": {
+        "operationId": "post_team_shares",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "owner: share a session read-only: {session_id, from_now?, ttl_s?, label?} -> the invitation {share, cursor, code, url (#follow=)}",
+        "tags": [
+          "team"
+        ]
+      }
+    },
+    "/team/shares/{share_id}": {
+      "delete": {
+        "operationId": "delete_team_shares_share_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "share_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "owner: end a share; its followers' tokens stop working",
+        "tags": [
+          "team"
+        ]
+      }
+    },
+    "/team/shares/{share_id}/events": {
+      "get": {
+        "operationId": "get_team_shares_share_id_events",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "share_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "a share's events after ?cursor= (a message index): -> {events:[{seq, role, text, content}], cursor, more, status}",
+        "tags": [
+          "team"
+        ]
+      }
+    },
+    "/team/whoami": {
+      "get": {
+        "operationId": "get_team_whoami",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the principal this key acts as, and its teams",
+        "tags": [
+          "team"
+        ]
+      }
+    },
     "/terminals": {
       "get": {
         "operationId": "get_terminals",

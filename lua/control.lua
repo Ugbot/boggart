@@ -156,6 +156,11 @@ local function serve_static(m, req)
   if req.method ~= "GET" and req.method ~= "HEAD" then return plain(405, "method not allowed\n") end
   if not req.authenticated and not m.public then return err(401, "authentication required") end
   if req.scope == "pair" then return err(403, "a pairing code can only be redeemed (POST /pair)") end
+  -- a team key, a follower's token or an invitation reaches its own routes
+  -- only, and a mounted page is none of them
+  if req.scope == "invite" or req.scope == "team" or req.scope == "follow" then
+    return err(403, "this token does not reach mounted pages")
+  end
   local rest = req.path:sub(#m.prefix + 1)
   -- the bare prefix: redirect, so relative links in the index resolve under it
   if rest == "" then return plain(301, "", { location = m.prefix .. "/" }) end
@@ -276,6 +281,22 @@ local function dispatch(req)
           elseif scope == "pair" then
             if not (req.method == "POST" and req.path == "/pair") then
               return err(403, "a pairing code can only be redeemed (POST /pair)")
+            end
+          elseif scope == "invite" then
+            -- an invitation (lua/teamhub.lua) proves only that its holder was
+            -- invited: it may be accepted, once, and do nothing else
+            if not (req.method == "POST" and (req.path == "/team/join" or req.path == "/team/follow")) then
+              return err(403, "an invitation can only be accepted (POST /team/join or /team/follow)")
+            end
+          elseif scope == "team" then
+            -- a principal's own key: the team routes, which decide per route
+            -- what that principal may see, and nothing else on this serve
+            if not req.path:match("^/team/") then
+              return err(403, "a team key reaches only /team/ routes")
+            end
+          elseif scope == "follow" then
+            if not (req.method == "GET" and req.path:match("^/team/shares/[^/]+/events$")) then
+              return err(403, "a follower's token can only read its share's events")
             end
           elseif scope == "read" then
             if req.method ~= "GET" and req.method ~= "HEAD" then
@@ -943,6 +964,7 @@ require("threadapi").install(M)
 require("approvals").install(M)
 require("waitpoint").install(M)
 require("handoff").install(M)
+require("teamhub").install(M)
 -- token usage and estimated cost (BMUX-212, lua/usage.lua)
 require("usage").install(M)
 

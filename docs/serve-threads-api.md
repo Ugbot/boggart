@@ -62,6 +62,11 @@ breaking change gets a new version string, documented here.
   constant time, re-read whenever the file changes, and never logged or
   recorded (the `/pair` answer is kept out of the invocation record). They
   work on any listener of that home that has a token of its own.
+  Three more kinds live in the same file for a team hub
+  ([team](team.md#the-hub)): an invitation (`#join=` or `#follow=`, one use,
+  a bearer for `POST /team/join` or `POST /team/follow` only), a `team` key
+  bound to one principal that reaches `/team/` routes only, and a `follow`
+  token that reads one shared session's events and nothing else.
 - While a serve drains (SIGTERM or SIGINT, BSWARM-55) every write answers
   `503 {"error": "draining"}` except cancels, approval and question answers;
   `GET` still answers.

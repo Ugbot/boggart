@@ -267,8 +267,9 @@ function M.main(args)
   local i = 1
   while i <= #args do
     local a = args[i]
-    if a == "--json" or a == "--private" then flags[a:sub(3)] = true
-    elseif a == "--team" or a == "--principal" or a == "--file" then
+    if a == "--json" or a == "--private" or a == "--once" or a == "--from-now" then flags[a:sub(3)] = true
+    elseif a == "--team" or a == "--principal" or a == "--file" or a == "--ttl" or a == "--url"
+      or a == "--label" or a == "--timeout" then
       i = i + 1
       if args[i] == nil then return M.USAGE, 2 end
       flags[a:sub(3)] = args[i]
@@ -277,7 +278,7 @@ function M.main(args)
     i = i + 1
   end
   local verb = table.remove(rest, 1)
-  if verb == nil or verb == "help" then return M.USAGE, verb and 0 or 2 end
+  if verb == nil or verb == "help" then return M.USAGE .. "\n\n" .. require("teamhub").USAGE, verb and 0 or 2 end
   if not db() then return "team: the store is not open", 1 end
   local P = require("principals")
   if verb == "list" or verb == "ls" then
@@ -305,6 +306,9 @@ function M.main(args)
     if flags.json then return json.encode({ principal = norm(who), teams = #ts > 0 and ts or json.array }), 0 end
     return (norm(who) or "?") .. ": " .. (#ts > 0 and table.concat(ts, ", ") or "no teams"), 0
   end
+  -- a hub and its members (lua/teamhub.lua, BTEAM-22, BTEAM-31)
+  local out, code = require("teamhub").cli(verb, rest, flags)
+  if out ~= nil then return out, code end
   return require("moot").cli(verb, rest, flags)
 end
 

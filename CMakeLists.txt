@@ -1144,6 +1144,11 @@ endforeach()
 # installed, runs the P6 gate flow against a local page.
 add_test(NAME browser COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/browser BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/browser.lua)
 set_tests_properties(browser PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
+# teamhub: a serve as a team hub (invitations, per-principal keys, artifact
+# push/pull by watermark) and session shares with followers (BTEAM-22,
+# BTEAM-31); members and followers are other boggart processes.
+add_test(NAME teamhub COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/teamhub BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/teamhub.lua)
+set_tests_properties(teamhub PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 180)
 # claims_xproc: file claims shared between processes through the store
 # (BSWARM-53); it backgrounds a second boggart, so it gets the binary's path.
 add_test(NAME claims_xproc COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/claims_xproc BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/claims_xproc.lua)

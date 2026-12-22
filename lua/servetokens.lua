@@ -33,6 +33,13 @@ local json = require "json"
 M.PAIR_TTL = 600            -- seconds a pairing code lives by default
 M.PAIR_TTL_MAX = 24 * 3600
 M.SCOPES = { read = true, write = true }
+-- Scopes a token can hold but a pairing code cannot grant: they only make
+-- sense with a record that says whose they are (lua/teamhub.lua, BTEAM-22,
+-- BTEAM-31). "team" is a principal's own key, reaching /team/ routes only;
+-- "follow" reads one shared session's events and nothing else.
+M.TOKEN_SCOPES = { read = true, write = true, team = true, follow = true }
+M.INVITE_TTL = 24 * 3600
+M.INVITE_TTL_MAX = 30 * 24 * 3600
 
 local override_dir
 -- Tests point the store somewhere else.
@@ -99,7 +106,7 @@ function M.save(list)
   local now = os.time()
   local keep = {}
   for _, r in ipairs(list) do
-    if not (r.kind == "pair" and (r.expires_at or 0) <= now) then keep[#keep + 1] = r end
+    if not ((r.kind == "pair" or r.kind == "invite") and (r.expires_at or 0) <= now) then keep[#keep + 1] = r end
   end
   local p = M.path()
   local tmp = p .. ".tmp." .. secret(4)
@@ -126,13 +133,13 @@ end
 local function public(r)
   return { id = r.id, kind = r.kind or "token", scope = r.scope, label = r.label,
     created_at = r.created_at, expires_at = r.expires_at, grants = r.grants,
-    paired_from = r.paired_from }
+    paired_from = r.paired_from, principal = r.principal, share = r.share, invite = r.invite }
 end
 M.public = public
 
 -- mint(scope, label) -> secret, record. The secret is returned once.
 function M.mint(scope, label, extra)
-  if not M.SCOPES[scope] then return nil, "scope must be read or write" end
+  if not M.TOKEN_SCOPES[scope] then return nil, "scope must be read, write, team or follow" end
   local list = M.load()
   local s = secret(24)
   local r = { id = new_id(list), kind = "token", scope = scope, hash = sha256(s),
@@ -159,6 +166,65 @@ function M.pair(scope, ttl, label)
   local ok, why = M.save(list)
   if not ok then return nil, why end
   return code, public(r)
+end
+
+-- invite(what, ttl, label) -> code, record: a one-time invitation. `what`
+-- says what accepting it gives (lua/teamhub.lua reads it): {principal,
+-- teams} to join a hub, {share} to follow a session. Like a pairing code it
+-- is only a bearer for the one route that takes it, it works once, and every
+-- one has a deadline.
+function M.invite(what, ttl, label)
+  if type(what) ~= "table" then return nil, "an invitation says what it grants" end
+  ttl = tonumber(ttl) or M.INVITE_TTL
+  if ttl ~= ttl or ttl < 1 then ttl = M.INVITE_TTL end
+  ttl = math.min(math.floor(ttl), M.INVITE_TTL_MAX)
+  local list = M.load()
+  local code = secret(16)
+  local now = os.time()
+  local r = { id = new_id(list), kind = "invite", scope = "invite", invite = what,
+    hash = sha256(code), label = label, created_at = now, expires_at = now + ttl }
+  list[#list + 1] = r
+  local ok, why = M.save(list)
+  if not ok then return nil, why end
+  return code, public(r)
+end
+
+-- take(id, kind) -> record | nil, why: remove a one-time record and hand it
+-- back, in one save, so of two acceptances only one finds it.
+function M.take(id, kind)
+  local list = M.load()
+  local idx
+  for i, r in ipairs(list) do
+    if r.id == id and r.kind == kind then idx = i end
+  end
+  if not idx then return nil, "the invitation was already used or revoked" end
+  local r = table.remove(list, idx)
+  local ok, why = M.save(list)
+  if not ok then return nil, why end
+  if (r.expires_at or 0) <= os.time() then return nil, "the invitation has expired" end
+  return public(r)
+end
+
+-- get(id) -> the public record of a token or code, never its hash.
+function M.get(id)
+  for _, r in ipairs(M.load()) do
+    if r.id == id then return public(r) end
+  end
+  return nil
+end
+
+-- remove_where(pred) -> n: revoke every record pred(public record) accepts
+-- (a revoked share takes its followers' tokens with it).
+function M.remove_where(pred)
+  local list, keep, n = M.load(), {}, 0
+  for _, r in ipairs(list) do
+    if pred(public(r)) then n = n + 1 else keep[#keep + 1] = r end
+  end
+  if n > 0 then
+    local ok, why = M.save(keep)
+    if not ok then return nil, why end
+  end
+  return n
 end
 
 -- The verifier's view of the store, kept while the file is unchanged: a flood
@@ -197,11 +263,11 @@ function M.verify(bearer)
     if ct_equal(r.hash, h) and not hit then hit = r end
   end
   if not hit then return nil end
-  if hit.kind == "pair" then
+  if hit.kind == "pair" or hit.kind == "invite" then
     if (hit.expires_at or 0) <= now then return nil end
-    return hit.id, "pair"
+    return hit.id, hit.kind
   end
-  if not M.SCOPES[hit.scope] then return nil end
+  if not M.TOKEN_SCOPES[hit.scope] then return nil end
   return hit.id, hit.scope
 end
 
@@ -232,7 +298,7 @@ end
 function M.list()
   local out, now = {}, os.time()
   for _, r in ipairs(M.load()) do
-    if not (r.kind == "pair" and (r.expires_at or 0) <= now) then out[#out + 1] = public(r) end
+    if not ((r.kind == "pair" or r.kind == "invite") and (r.expires_at or 0) <= now) then out[#out + 1] = public(r) end
   end
   table.sort(out, function(a, b) return (a.created_at or 0) < (b.created_at or 0) end)
   return out
@@ -272,6 +338,9 @@ local function find_listener()
   if #found == 1 then return found[1] end
   return nil, #found
 end
+
+-- The listener's URL, when exactly one serve on this machine wrote one.
+function M.listener_url() return (find_listener()) end
 
 local USAGE = [[
 usage: boggart serve pair [--scope read|write] [--ttl SECONDS] [--label TEXT] [--url URL]

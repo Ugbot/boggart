@@ -111,5 +111,6 @@ list); a local skill of the same name comes first.
   the format, but only skills are loaded from the binding. Handoffs still
   live in the store ([handoffs](team.md#handoffs)).
 - Signatures (`sig`) are not checked, and tool bodies cannot travel.
-- The hub's sync of the same artifacts over HTTP, and its routes, are separate
-  work; `moot.read` is what it will serve.
+- A serve can be a hub for these artifacts over HTTP: push and pull by
+  watermark, with the same files and the same rule
+  ([the hub](team.md#the-hub)).

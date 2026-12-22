@@ -8,7 +8,8 @@ this repository. See [control surfaces](control-surfaces.md) for the current API
 What is built so far is below: who did something, which teams they are in
 and what that lets them see, and passing work from one of them to another.
 Team artifacts and the `.boggart/team/` folder that carries them through git
-are in [moot](moot.md).
+are in [moot](moot.md); a serve that carries them over HTTP instead is
+[the hub](#the-hub).
 
 ## Principals
 
@@ -127,3 +128,82 @@ Where it shows:
 Over HTTP the caller acts as the principal bound to its token on the `token`
 surface, else as the serve's own principal. Events: `handoff:new`,
 `handoff:accepted`, `handoff:declined`, `handoff:expired`.
+
+## The hub
+
+Any `boggart serve` can be a team hub (`lua/teamhub.lua`): the place members
+push their `.boggart/team` versions to and pull the others' from, without a
+shared git remote. The person running it is the **owner**; everyone else
+gets a key of their own through an invitation.
+
+```sh
+# on the hub
+boggart team hub invite bo --team eng          # prints http://hub:port/#join=CODE
+# on bo's machine
+boggart team hub join 'http://hub:port/#join=CODE'
+boggart team sync                              # push what is new here, pull what is new there
+```
+
+- **Invitations** are one-time codes in a URL fragment, with a deadline
+  (`--ttl`, default a day). The code is only a bearer for `POST /team/join`.
+  Accepting it records the principal, puts it in the invited teams, and
+  answers a **key**: a token of scope `team`, bound to that principal on the
+  `token` surface. The serve's own bearer is never given out; `boggart serve
+  tokens rm <id>` shuts out one person.
+- **A key** reaches `/team/` routes and nothing else on the serve (`403`).
+  Inviting, registering and sharing sessions are the owner's.
+- **Push** (`POST /team/artifacts`) writes each version as the file the git
+  binding would hold. A member writes only as itself (`from` is its
+  principal) and only into its own teams or `_private`; anything else comes
+  back in `rejected`. A version already there is `have`.
+- **Pull** (`GET /team/artifacts?since=W`) answers the versions the caller
+  may see that arrived after the watermark `W`, and the next watermark. The
+  watermark is the hub's arrival number, not a version's clock, so a version
+  written offline last week still reaches everyone who pulled yesterday. A
+  version in a team folder goes to that team's members, one in `_private` to
+  its author.
+- **Teams** are the hub's to give: the member's machine mirrors the teams the
+  hub lists for it on join and on every sync, so what it pulled is visible
+  there by the same rule.
+- `team sync` pushes only this principal's own versions that did not come
+  from the hub, and keeps both watermarks per repository in
+  `$BOGGART_HOME/team/hub.json` (0600, with the key).
+
+| route | who | |
+|---|---|---|
+| `GET /team/whoami` | any key | `{principal, owner, teams}` |
+| `GET /team/principals` | any key | the registry: `{id, kind, name, teams}` |
+| `POST /team/principals` | owner | `{id, name?, email?, teams?}` |
+| `POST /team/invites` | owner | `{principal, teams?, ttl_s?, url?}` -> `{code, url, expires_at}` |
+| `POST /team/join` | an invitation | -> `{token, id, principal, teams}`, once |
+| `GET /team/artifacts` | any key | `?since= ?limit=` -> `{versions:[{seq, scope, art}], watermark, more}` |
+| `POST /team/artifacts` | any key | `{versions:[{scope, art}]}` -> `{accepted, have, rejected}` |
+
+Events: `team:joined`, `team:pushed`.
+
+### Session shares
+
+The owner can let someone watch a session, read-only:
+
+```sh
+boggart team share-session 42 [--from-now] [--ttl S]   # prints http://hub:port/#follow=CODE
+boggart team follow 'http://hub:port/#follow=CODE'      # polls, printing each new message
+boggart team follow sh_... --once --json                # later, from where it stopped
+boggart team shares | unshare sh_...
+```
+
+A share is an invitation plus a **cursor**: the message index following
+starts at, `0` or (with `--from-now`) the session's current end. A follower
+never reads before it. Accepting the link (`POST /team/follow`) attaches a
+follower: a token of scope `follow` that can read that share's events and
+nothing else. `GET /team/shares/<id>/events?cursor=N` answers the messages
+after `N` (`{seq, role, text, content}`), the next cursor, and the session's
+status. The follower's machine keeps its token and cursor, so the next poll
+continues where the last stopped. A share whose TTL has run out answers
+`410`; ending one (`DELETE /team/shares/<id>`, `boggart team unshare`) also
+revokes its followers' tokens. Events: `share:created`, `share:attached`,
+`share:revoked`.
+
+Not yet: events arrive as saved messages (a turn's messages show once the
+turn saves them, not token by token), the follower polls rather than holding
+a stream, and a hub serves one repository's `.boggart/team`.
