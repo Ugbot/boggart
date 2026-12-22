@@ -33,8 +33,8 @@
 --               same detector Studio makes clickable), [] when it offers none: a
 --               caller can answer with a label instead of parsing prose
 --   error       the error message, or null
---   exit_code   what the process exits with: 0 ok, 1 failed, 2 bad flags, 3 refused
---               (BOGGART_HEADLESS_POLICY=inbox outside serve)
+--   exit_code   what the process exits with: 0 ok, 1 failed, 2 bad flags, 3 a
+--               gated call was refused (the same as text -p/--headless, BSWARM-30)
 --
 -- Everything that is not the contract goes to stderr while a structured run is
 -- in progress (io.output and print are pointed there), so stdout is only
@@ -338,7 +338,7 @@ function M.run(S, text, c, o)
   if type(turn_err) == "table" and turn_err.boggart_error then err_text = tostring(turn_err) end
   local exit_code = 0
   if err_text ~= nil then exit_code = 1
-  elseif perm.headless_policy() == "inbox" and #perm.refused > refused_before then exit_code = 3 end
+  elseif #c.refused > 0 then exit_code = 3 end
   return c.finish({
     ok = err_text == nil, stop = stop, error = err_text,
     usage = usage_delta(u0, usage_of(S)),

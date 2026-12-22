@@ -134,6 +134,7 @@ for _, mode in ipairs({ { "headless", headless }, { "-p", oneshot } }) do
   eq(code, 0, name .. " with policy allow exits 0 [" .. oneline(out) .. "]")
   eq(read_file(sc.work .. "/out.txt"), "hello from the model\n",
      name .. " with policy allow: the gated write ran")
+  ck(not out:find("refused:", 1, true), name .. " with policy allow: nothing said refused")
   local reqs = sc.requests()
   eq(#reqs, 2, name .. ": the tool result went back to the model")
   local res = tool_result(reqs[2], "toolu_w1")
@@ -141,10 +142,13 @@ for _, mode in ipairs({ { "headless", headless }, { "-p", oneshot } }) do
      name .. " allow: the model saw the write succeed (" .. oneline(res) .. ")")
   sc.stop()
 
-  -- unset: fail closed, and the model is told
+  -- unset: fail closed, the model is told, and so is the caller: a refusal
+  -- line on stderr and exit 3 (BSWARM-30)
   sc = scenario(WRITE)
   out, code = runner(sc, "", "write the file")
-  eq(code, 0, name .. " with no policy still finishes the turn [" .. oneline(out) .. "]")
+  eq(code, 3, name .. " with no policy finishes the turn and exits 3 [" .. oneline(out) .. "]")
+  ck(out:find("\nrefused: write (", 1, true) or out:find("^refused: write %("),
+     name .. " with no policy: a line says refused: write (why) [" .. oneline(out) .. "]")
   eq(read_file(sc.work .. "/out.txt"), nil, name .. " with no policy: the gated write was refused")
   reqs = sc.requests()
   eq(#reqs, 2, name .. " no policy: the refusal went back to the model")
@@ -153,6 +157,31 @@ for _, mode in ipairs({ { "headless", headless }, { "-p", oneshot } }) do
      name .. " no policy: the model's tool result is the permission refusal (" .. oneline(res) .. ")")
   ck(not out:find("[y]es", 1, true), name .. " no policy: nobody was asked on stdin")
   sc.stop()
+end
+
+-- ---- a refused bash says so and exits 3; allowed, it runs and exits 0 (BSWARM-30) --
+do
+  local BASH = { { tool_use = { id = "toolu_r1", name = "bash", input = { command = "touch MARK" } } },
+                 { text = "tried" } }
+  for _, mode in ipairs({ { "headless", headless }, { "-p", oneshot } }) do
+    local name, runner = mode[1], mode[2]
+    local sc = scenario(BASH)
+    local out, code = runner(sc, "", "touch the mark")
+    eq(code, 3, name .. " refused bash: exit 3 [" .. oneline(out) .. "]")
+    ck(out:find("\nrefused: bash (", 1, true) or out:find("^refused: bash %("),
+       name .. " refused bash: a line starts refused: bash [" .. oneline(out) .. "]")
+    eq(sys.stat(sc.work .. "/MARK"), nil, name .. " refused bash: no MARK")
+    sc.stop()
+    sc = scenario(BASH)
+    out, code = runner(sc, "BOGGART_HEADLESS_POLICY=allow", "touch the mark")
+    eq(code, 0, name .. " allowed bash: exit 0 [" .. oneline(out) .. "]")
+    ck(not out:find("refused:", 1, true), name .. " allowed bash: nothing said refused")
+    eq(sys.stat(sc.work .. "/MARK"), "file", name .. " allowed bash: MARK exists")
+    sc.stop()
+  end
+  local p = io.popen(string.format("%q --help 2>&1", bin), "r")
+  local help = p:read("a"); p:close()
+  ck(help:find("3 a tool call was refused", 1, true) ~= nil, "--help documents exit code 3")
 end
 
 -- ---- the persisted interactive mode does not reach an unattended run (BSWARM-29) --
@@ -168,16 +197,18 @@ do
   local set = pp:read("a"); pp:close()
   ck(set:find("auto", 1, true), "the home's persisted mode is auto [" .. oneline(set) .. "]")
   local out, code = headless(sc, "", "touch the mark")
-  eq(code, 0, "persisted auto: the run finishes [" .. oneline(out) .. "]")
+  eq(code, 3, "persisted auto: the run finishes refused, exit 3 [" .. oneline(out) .. "]")
   eq(sys.stat(sc.work .. "/MARK"), nil, "persisted auto: the gated bash call did not run")
   local res = tool_result(sc.requests()[2], "toolu_m1")
   ck(res ~= nil and res:find("permission_error", 1, true) ~= nil,
      "persisted auto: the model's tool result is the permission refusal (" .. oneline(res) .. ")")
+  ck(out:find("refused: bash (", 1, true) ~= nil, "persisted auto: refused: bash on stderr [" .. oneline(out) .. "]")
   ck(out:find("persisted mode auto ignored", 1, true) ~= nil, "persisted auto: it says so on stderr")
   sc.stop()
   sc = scenario(BASH)
   out, code = headless(sc, "BOGGART_PERM_MODE=auto", "touch the mark")
   eq(code, 0, "BOGGART_PERM_MODE=auto: the run finishes [" .. oneline(out) .. "]")
+  ck(not out:find("refused:", 1, true), "BOGGART_PERM_MODE=auto: nothing said refused")
   eq(sys.stat(sc.work .. "/MARK"), "file", "BOGGART_PERM_MODE=auto: the bash call ran")
   sc.stop()
 end
@@ -200,7 +231,9 @@ elseif sys.caps().jail then
   local sc = scenario(ESCAPE)
   local envs = "BOGGART_HEADLESS_POLICY=allow GIT_CEILING_DIRECTORIES=" .. sc.dir
   local out, code = oneshot(sc, envs, "write outside")
-  eq(code, 0, "jail: the -p run finishes [" .. oneline(out) .. "]")
+  -- the jail's refusal is a refused call like any other: said, and exit 3
+  eq(code, 3, "jail: the -p run finishes refused [" .. oneline(out) .. "]")
+  ck(out:find("refused: bash (sandbox", 1, true) ~= nil, "jail: refused: bash (sandbox ...) on stderr")
   eq(sys.stat(sc.dir .. "/escape"), nil, "jail: the write outside the workspace did not land")
   local res = tool_result(sc.requests()[2], "toolu_j1")
   ck(res ~= nil and res:find("sandbox", 1, true) ~= nil,
@@ -227,7 +260,7 @@ do
                 { text = "tried" } }
   local sc = scenario(ADD)
   local out, code = headless(sc, "", "add the server")
-  eq(code, 0, "mcp_add, no policy: the run finishes [" .. oneline(out) .. "]")
+  eq(code, 3, "mcp_add, no policy: the run finishes refused, exit 3 [" .. oneline(out) .. "]")
   eq(sys.stat(sc.work .. "/MARK"), nil, "mcp_add, no policy: the command never ran")
   local res = tool_result(sc.requests()[2], "toolu_a1")
   ck(res ~= nil and res:find("permission_error", 1, true) ~= nil,
@@ -367,7 +400,7 @@ do -- #6040: stream-json, a write that runs and a bash that is refused
     { text = "finished" } })
   local out, code, err = structured(sc, "BOGGART_PERM_MODE=edits",
     "--headless --output-format stream-json", "do the work")
-  eq(code, 0, "stream-json: exits 0 [" .. oneline(err) .. "]")
+  eq(code, 3, "stream-json: a refused call exits 3 [" .. oneline(err) .. "]")
   local ls = lines_of(out)
   local objs, bad = {}, 0
   for _, l in ipairs(ls) do

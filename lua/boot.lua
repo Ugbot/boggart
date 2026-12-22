@@ -2443,6 +2443,17 @@ elseif (bog.mode == "headless" or bog.mode == "oneshot") and output_format ~= "t
 
 elseif bog.mode == "headless" or bog.mode == "oneshot" then
   bog.new_session()
+  -- A denied call printed nothing, so a script saw a clean run that never did
+  -- what it asked. Say each refusal on stderr as it happens and exit 3 at the
+  -- end, the same contract as --output-format json (BSWARM-30).
+  local refusals = 0
+  local refused_h = bog.events.on("tool:refused", function(_, d)
+    if type(d) ~= "table" then return end
+    refusals = refusals + 1
+    local why = tostring(d.reason or "refused"):gsub("^Tool error: %[permission_error%]%s*", "")
+    why = why:match("^[^\n]*"):sub(1, 200)
+    io.stderr:write("refused: " .. tostring(d.name) .. " (" .. (why ~= "" and why or "refused") .. ")\n")
+  end)
   if bog.mode == "headless" then
     local input = io.read("*a") or ""
     input = input:gsub("%s+$", "")
@@ -2451,16 +2462,18 @@ elseif bog.mode == "headless" or bog.mode == "oneshot" then
     run_one_turn(boggart.prompt or "")
   end
   require("sessionend").finish(require("sessionend").current_id(), "headless")
+  pcall(bog.events.off, refused_h)
   -- BOGGART_HEADLESS_POLICY=inbox parks asks in serve's approval inbox; a run
-  -- outside serve has no inbox, so its gated calls were refused. Say so and
-  -- exit 3 rather than report a run that did not do what was asked (BMUX-165).
+  -- outside serve has no inbox, so its gated calls were refused. Say why
+  -- (BMUX-165).
   local perm = require("perm")
   if perm.headless_policy() == "inbox" and #perm.refused > 0 then
     io.stderr:write("boggart: refused: " .. table.concat(perm.refused, ", ")
       .. " needed approval and only `boggart serve` has an approval inbox\n")
     return 3
   end
-  return last_turn_failed and 1 or 0
+  if last_turn_failed then return 1 end
+  return refusals > 0 and 3 or 0
 
 else
   -- `boggart --tui` (no subcommand) opens the full-screen chat cTUI. It manages

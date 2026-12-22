@@ -42,8 +42,10 @@ session, cwd, model, version, tools, role) first, then `text_delta`, `tool_call`
 `tool_result` (bounded preview) and `approval_refused` lines, and the
 `result` object last.
 
-Exit codes: 0 ok, 1 failed, 2 bad flags, 3 refused under
-`BOGGART_HEADLESS_POLICY=inbox` (only `boggart serve` has an inbox).
+Exit codes: 0 ok, 1 failed, 2 bad flags, 3 a gated call was refused (by
+the permission gate, the headless policy or the sandbox). A text `-p` or
+`--headless` run exits the same way and prints each refusal to stderr as
+`refused: <tool> (<why>)` when it happens.
 
 `--role ROLE` runs the turn as a role bundle (see [roles](roles.md)): only
 the role's tools are offered, a call to any other is refused and listed in

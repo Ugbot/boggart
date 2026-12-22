@@ -168,7 +168,8 @@ deny). The park deadlines apply: an ask expires after
 expired ask counts as a deny. A timeout that is not a positive finite number
 falls back to the default, and one above a week is clamped to a week, so every
 deadline can be computed and stored. Outside serve there is no inbox: `-p` and
-`--headless` refuse those calls and exit 3 with `refused` on stderr.
+`--headless` refuse those calls and exit 3 with `refused` on stderr, as they do
+for any refused call.
 
 An extension can answer these asks before the headless policy does by
 registering an approval provider (`perm.add_provider`, see
