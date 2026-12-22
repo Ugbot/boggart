@@ -763,6 +763,100 @@ function M.next_question(book)
   return { kind = "question", dimension = d.id, state = d.state, question = qn, said = said }
 end
 
+-- ---- from answers to the model (M2) ---------------------------------------------------------------------
+-- What an answer says, as proposals for the author: the interview only
+-- RECORDS answers, and nothing the author said becomes canon by being said.
+-- The reading is deliberately literal -- a segment (split on ; and new lines)
+-- is only an entity when it is led by a Name and a colon or dash, exactly as
+-- a person writes "Vera: a counter who wants out" -- so nothing is guessed
+-- out of prose. Per dimension:
+--   cast       "Name: profile"  -> a character; "... wants X" also a fact about them
+--   world      "Name: profile"  -> a place; any other segment a fact
+--   premise    the answer       -> the main plot thread
+--   tone, structure             -> invariants (how the book is written)
+--   stakes and the author's own -> facts
+-- Vague answers are skipped: they are not settled enough to build on.
+local function trim(s) return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
+
+local function title_case_name(s)
+  local words = {}
+  for w in s:gmatch("%S+") do words[#words + 1] = w end
+  if #words == 0 or #words > 4 then return false end
+  for i, w in ipairs(words) do
+    local small = (w == "of" or w == "the" or w == "de" or w == "van") and i > 1
+    if not small and not w:match("^[%u][%w'%-%.]*$") then return false end
+  end
+  return true
+end
+
+local function segments(text)
+  local out = {}
+  for raw in (tostring(text) .. "\n"):gmatch("([^;\n]*)[;\n]") do
+    local seg = trim(raw:gsub("^%s*[%-%*]%s+", ""))
+    if seg ~= "" then out[#out + 1] = seg end
+  end
+  return out
+end
+
+local function sentence(s)
+  s = trim(s)
+  s = s:sub(1, 1):upper() .. s:sub(2)
+  if not s:match("[%.!?]$") then s = s .. "." end
+  return s
+end
+
+local ENTITY_DIM = { cast = "character", world = "place" }
+
+-- -> { {kind=, action=, payload=, summary=} } for one ledger row
+function M.harvest(book, row)
+  local out = {}
+  local d, src = row.dimension, "interview:" .. row.id
+  local function fact(body, subject)
+    local nb = M.norm(body)
+    for _, f in ipairs(q("SELECT body FROM st_fact WHERE book = ? AND status = 'canon'", { book })) do
+      if M.norm(f.body) == nb then return end
+    end
+    out[#out + 1] = { kind = "fact", action = "add", summary = "fact: " .. body,
+                      payload = { body = body, subject = subject, source = src } }
+  end
+  if d == "premise" then
+    local title = trim(tostring(row.answer):match("^[^%.!?]+") or row.answer)
+    if #title > 80 then title = title:sub(1, 77) .. "..." end
+    out[#out + 1] = { kind = "thread", action = "add", summary = "thread [plot] " .. title,
+                      payload = { title = title, kind = "plot", body = row.answer, source = src } }
+    return out
+  end
+  if d == "tone" or d == "structure" then
+    for _, seg in ipairs(segments(row.answer)) do
+      out[#out + 1] = { kind = "rule", action = "add", summary = "invariant: " .. sentence(seg),
+                        payload = { kind = "invariant", body = sentence(seg), source = src } }
+    end
+    return out
+  end
+  local ek = ENTITY_DIM[d]
+  for _, seg in ipairs(segments(row.answer)) do
+    local name, body
+    if ek then
+      name, body = seg:match("^([^:]-)%s*:%s*(.+)$")
+      if not name then name, body = seg:match("^(.-)%s+[%-\u{2013}\u{2014}]+%s+(.+)$") end
+      if name and not title_case_name(name) then name = nil end
+    end
+    if name then
+      local present
+      for _, r in ipairs(M.resolve(book, name)) do if r.kind == ek then present = r end end
+      if not present then
+        out[#out + 1] = { kind = "entity", action = "add", summary = ek .. " " .. name .. ": " .. body,
+                          payload = { kind = ek, name = name, body = sentence(body), source = src } }
+      end
+      local want = body:match("%f[%w]wants?%s+(.+)$")
+      if ek == "character" and want then fact(sentence(name .. " wants " .. want:gsub("[%.!?]+$", "")), name) end
+    else
+      fact(sentence(seg))
+    end
+  end
+  return out
+end
+
 -- ---- rules and invariants (M2) --------------------------------------------------------------------
 -- A rule is a truth of the world ("magic costs blood"); an invariant is a
 -- truth of the telling ("close third, past tense"). Both go to the drafter as
@@ -770,11 +864,14 @@ end
 --   forbid gun, pistol           -- none of these words in what is written
 --   field status in alive|dead   -- a `X status=...` delta takes one of these
 --   field age range 0..120       -- a `X age=...` delta is a number in range
+--   relation trust range -5..5   -- a `relate X Y trust ...` leaves the pair in range
+--   holds max 3                  -- nobody holds more than 3 things after an acquire
+-- The last two are state rules: they are checked against the world as of the
+-- write's story time (canon, plus the plan for a beat), not the delta alone.
 -- An exemption whose target is the rule's id lets a deliberate break through.
 M.RULE_KINDS = { rule = true, invariant = true }
 M.SEVERITY = { error = true, warning = true }
 
-local function trim(s) return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
 
 function M.parse_test(s)
   s = trim(s)
@@ -795,7 +892,12 @@ function M.parse_test(s)
   local lo, hi
   f, lo, hi = s:match("^field%s+([%w_]+)%s+range%s+(%-?[%d%.]+)%s*%.%.%s*(%-?[%d%.]+)$")
   if f then return { op = "range", field = f, lo = tonumber(lo), hi = tonumber(hi) } end
-  return nil, "cannot read test '" .. s .. "' (forbid w1, w2 | field F in a|b | field F range lo..hi)"
+  f, lo, hi = s:match("^relation%s+([%w_]+)%s+range%s+(%-?[%d%.]+)%s*%.%.%s*(%-?[%d%.]+)$")
+  if f then return { op = "relation", field = f, lo = tonumber(lo), hi = tonumber(hi) } end
+  local n = s:match("^holds%s+max%s+(%d+)$")
+  if n then return { op = "holds", max = tonumber(n) } end
+  return nil, "cannot read test '" .. s .. "' (forbid w1, w2 | field F in a|b | field F range lo..hi | "
+    .. "relation F range lo..hi | holds max N)"
 end
 
 function M.add_rule(book, r, via)
@@ -834,13 +936,14 @@ end
 
 -- What a write would put into the world: its words, and the field values it sets.
 local function write_content(kind, action, p)
-  local texts, sets = {}, {}
+  local texts, sets, deltas = {}, {}, {}
   local function t(x) if type(x) == "string" and x:match("%S") then texts[#texts + 1] = x end end
   if kind == "fact" then t(p.body)
   elseif kind == "event" then
     t(p.summary)
     for _, line in ipairs(type(p.deltas) == "table" and p.deltas or M.split_deltas(p.deltas)) do
       local d = type(line) == "table" and line or M.parse_delta(line)
+      if d then deltas[#deltas + 1] = d end
       if d and d.op == "set" then sets[#sets + 1] = d; t(tostring(d.value)) end
     end
   elseif kind == "entity" then t(p.name); t(p.body); t(p.alias)
@@ -854,10 +957,77 @@ local function write_content(kind, action, p)
     t(p.text); t(p.promise)
     for _, line in ipairs(type(p.deltas) == "table" and p.deltas or M.split_deltas(p.deltas)) do
       local d = type(line) == "table" and line or M.parse_delta(line)
+      if d then deltas[#deltas + 1] = d end
       if d and d.op == "set" then sets[#sets + 1] = d; t(tostring(d.value)) end
     end
   end
-  return texts, sets
+  return texts, sets, deltas
+end
+
+-- The story time a write's deltas happen at, and whether the plan counts:
+-- an event says t=; a beat happens at its scene's t, in the planned world.
+local function write_time(book, kind, p)
+  if kind == "event" then return tonumber(p.t), false end
+  if kind == "beat" and p.scene then
+    local sc = one("SELECT t FROM st_scene WHERE book = ? AND id = ?", { book, tostring(p.scene):upper() })
+    return sc and tonumber(sc.t), true
+  end
+end
+
+-- The deltas' names as entity ids (nil when a name does not resolve: the
+-- write itself refuses that, so a state rule has nothing to say about it).
+local function resolved(book, name)
+  if not name then return nil end
+  if M.entity(book, name) then return name end
+  local e = M.resolve1(book, name)
+  return e and e.id
+end
+
+-- State rules: replay the write's deltas over the world as of its time.
+-- -> why | nil
+local function state_breach(book, test, deltas, t, planned)
+  if not t then return nil end
+  if test.op == "relation" then
+    local cur = {}
+    for _, d in ipairs(deltas) do
+      if d.op == "relate" and d.field == test.field then
+        local a, b = resolved(book, d.entity), resolved(book, d.target)
+        if a and b then
+          local k = a < b and (a .. "|" .. b) or (b .. "|" .. a)
+          if cur[k] == nil then
+            local r = M.state(book, a, t, { planned = planned }).relations[b] or {}
+            cur[k] = r[test.field] or 0
+          end
+          local sign, num = tostring(d.value):match("^([%+%-=]?)(%-?[%d%.]+)$")
+          num = tonumber(num) or 0
+          if sign == "=" then cur[k] = num elseif sign == "-" then cur[k] = cur[k] - num else cur[k] = cur[k] + num end
+          if cur[k] < test.lo or cur[k] > test.hi then
+            return string.format("%s between %s and %s would be %s, outside %s..%s", test.field, a, b,
+              tostring(cur[k]), tostring(test.lo), tostring(test.hi))
+          end
+        end
+      end
+    end
+  elseif test.op == "holds" then
+    local held = {}
+    for _, d in ipairs(deltas) do
+      if d.op == "acquire" or d.op == "lose" then
+        local who, item = resolved(book, d.entity), resolved(book, d.target)
+        if who and item then
+          if not held[who] then
+            held[who] = {}
+            for _, it in ipairs(M.state(book, who, t, { planned = planned }).items) do held[who][it] = true end
+          end
+          held[who][item] = d.op == "acquire" or nil
+          local n = 0
+          for _ in pairs(held[who]) do n = n + 1 end
+          if d.op == "acquire" and n > test.max then
+            return string.format("%s would hold %d things (at most %d)", who, n, test.max)
+          end
+        end
+      end
+    end
+  end
 end
 
 local function word_at(text, w)
@@ -876,12 +1046,16 @@ end
 function M.violations(book, kind, action, payload)
   local out = {}
   if kind == "rule" or kind == "exemption" or (kind == "interview" and action ~= "answer") then return out end
-  local texts, sets = write_content(kind, action, payload or {})
+  payload = payload or {}
+  local texts, sets, deltas = write_content(kind, action, payload)
+  local t, planned = write_time(book, kind, payload)
   for _, r in ipairs(M.rules(book)) do
     local test = r.test ~= "" and M.parse_test(r.test)
     if test and not exempted(book, r.id) then
       local why
-      if test.op == "forbid" then
+      if test.op == "relation" or test.op == "holds" then
+        why = state_breach(book, test, deltas, t, planned)
+      elseif test.op == "forbid" then
         for _, w in ipairs(test.words) do
           for _, tx in ipairs(texts) do if not why and word_at(tx, w) then why = "uses '" .. w .. "'" end end
         end

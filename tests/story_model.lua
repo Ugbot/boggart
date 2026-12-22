@@ -7,7 +7,8 @@
 -- ctest reuses HOME per suite: start from empty st_* tables.
 for _, t in ipairs{ "st_entity", "st_alias", "st_event", "st_delta", "st_fact", "st_knows", "st_promise",
                     "st_exemption", "st_proposal", "st_change", "st_seq", "st_fts",
-                    "st_dimension", "st_ledger", "st_assumption", "st_rule" } do
+                    "st_dimension", "st_ledger", "st_assumption", "st_rule", "st_scene", "st_beat",
+                    "st_thread", "st_beat_thread" } do
   bog.db:run("DROP TABLE IF EXISTS " .. t)
 end
 local sm, sc, sv = require("story.model"), require("story.core"), require("story.view")
@@ -239,7 +240,76 @@ has(packet, "- Close third person, past tense.", "invariants are in every drafti
 has(packet, "- No phones.", "and world rules")
 hasnt(packet, "forbid", "but never a rule's test")
 hasnt(packet, "firearms", "nor a retired rule")
+-- the forbid rules are checked on prose as it is written and rewritten
+A{ noun = "plan", action = "expand", n = 1, id = "1", lines = "Vera counts the steps." }
+A{ noun = "plan", action = "expand", n = 1, id = "2", lines = "Her phone buzzes." }
+has(A{ noun = "draft", action = "write", n = 1, text = "Vera counted the steps." }, "Wrote", "a clean paragraph")
+hasnt(A{ noun = "draft", action = "redo", n = 1, text = "Vera counted the steps twice." }, "RULE:", "a clean redo reports no rule")
+has(A{ noun = "draft", action = "write", n = 1, text = "Her phone buzzed against the rail." }, "RULE: breaks rule R4",
+  "a drafted paragraph that breaks a forbid rule is reported at write time")
+has(A{ noun = "draft", action = "redo", n = 1, text = "The phone again, louder." }, "RULE: breaks rule R4", "and so is a redo")
+hasnt(A{ noun = "draft", action = "redo", n = 1, text = "The buzzing again, louder." }, "RULE:", "a redo that drops the word is clean")
 has(A{ noun = "model", action = "status" }, "2 rules, 1 invariants, 8 interview answers", "status counts the M2 rows")
+
+-- ---- M2: answers become proposals for the model ---------------------------------------------------------------
+A{ noun = "interview", action = "unlock", dimension = "cast" }
+has(A{ noun = "interview", action = "answer", dimension = "cast",
+       answer = "Vera Lind: a counter who wants out; Hollis Crane: a fixer who wants the brass key\nMoth - a smuggler" },
+  "interview answer", "a cast answer")
+local hv = A{ noun = "interview", action = "harvest", dimension = "cast" }
+has(hv, "character Hollis Crane: a fixer who wants the brass key", "a named cast member becomes a proposed character")
+has(hv, "fact: Hollis Crane wants the brass key.", "what they want becomes a proposed fact about them")
+has(hv, "fact: Vera Lind wants out.", "a known character's want too")
+hasnt(hv, "character Vera Lind", "a character already in the model is not proposed again")
+hasnt(hv, "character Moth", "nor is one named by an alias")
+hasnt(A{ noun = "entity", action = "resolve", name = "Hollis" }, "hollis-crane", "a harvest changes no canon")
+has(A{ noun = "interview", action = "harvest", dimension = "cast" }, "already harvested", "an answer is harvested once")
+has(A{ noun = "proposal", action = "accept", group = "interview" }, "accepted -> hollis-crane", "the author accepts the group")
+has(A{ noun = "fact", action = "list", subject = "hollis crane" }, "Hollis Crane wants the brass key.",
+  "the want lands as a fact about the new character")
+A{ noun = "interview", action = "unlock", dimension = "world" }
+A{ noun = "interview", action = "answer", dimension = "world", answer = "The Undercity: flooded tunnels under the dome; water is rationed" }
+A{ noun = "interview", action = "answer", dimension = "world", answer = "Somewhere: maybe a moon?", state = "vague" }
+local hw = A{ noun = "interview", action = "harvest", dimension = "world" }
+has(hw, "place The Undercity: flooded tunnels under the dome", "a named world segment becomes a proposed place")
+has(hw, "fact: Water is rationed.", "any other segment a proposed fact")
+has(hw, "skipped (vague", "a vague answer is not built on")
+A{ noun = "interview", action = "answer", dimension = "premise", answer = "A counter on Titan finds the door the Guild buried. She opens it." }
+has(A{ noun = "interview", action = "harvest", dimension = "premise" }, "thread [plot] A counter on Titan finds the door the Guild buried",
+  "the premise becomes the proposed plot thread")
+A{ noun = "interview", action = "unlock", dimension = "structure" }
+local lid = A{ noun = "interview", action = "answer", dimension = "structure", answer = "close third on Vera; past tense" }:match("(L%d+)")
+local hs = A{ noun = "interview", action = "harvest", id = lid }
+has(hs, "invariant: Close third on Vera.", "how the book is told becomes proposed invariants")
+has(hs, "invariant: Past tense.", "one per segment")
+has(Mdl{ noun = "interview", action = "harvest" }, "already harvested", "the model can harvest; it only ever proposes")
+
+-- ---- M2: state rules (relations and holdings), checked at write time ------------------------------------------
+has(A{ noun = "rule", action = "add", body = "Trust never goes past five either way.", test = "relation trust range -5..5" },
+  "rule added", "a relation rule")
+iserr(A{ noun = "rule", action = "add", body = "x", test = "relation trust range high" }, "an unreadable relation test")
+local tr = A{ noun = "event", action = "add", t = 20, summary = "Vera trusts Moth completely", deltas = "relate vera-lind moth trust =9" }
+iserr(tr, "a relation pushed out of range is refused")
+has(tr, "trust between", "naming the pair and the value")
+has(A{ noun = "event", action = "add", t = 20, summary = "Vera warms to Moth", deltas = "relate vera-lind moth trust =4" },
+  "event added", "a relation inside the range is fine")
+iserr(A{ noun = "event", action = "add", t = 21, summary = "More", deltas = "relate moth vera-lind trust +2" },
+  "the state rule replays the world as of t (4 + 2 > 5), from either side")
+A{ noun = "entity", action = "add", kind = "item", name = "Lamp" }
+A{ noun = "entity", action = "add", kind = "item", name = "Rope" }
+has(A{ noun = "rule", action = "add", body = "Hollis travels light: one thing at a time.", test = "holds max 1" }, "rule added", "a holdings rule")
+has(A{ noun = "event", action = "add", t = 22, summary = "Hollis takes the lamp", deltas = "hollis-crane acquires lamp" }, "event added",
+  "holding one thing is within the rule")
+local two = A{ noun = "event", action = "add", t = 23, summary = "Hollis takes the rope", deltas = "hollis-crane acquires rope" }
+iserr(two, "an acquire past the holdings limit is refused")
+has(two, "hollis-crane would hold 2 things (at most 1)", "with the count")
+has(A{ noun = "event", action = "add", t = 23, summary = "Hollis swaps the lamp for the rope",
+       deltas = "hollis-crane loses lamp; hollis-crane acquires rope" }, "event added", "a swap in one event replays in order")
+local mp = Mdl{ noun = "event", action = "add", t = 24, summary = "Hollis grabs the lamp too", deltas = "hollis-crane acquires lamp" }
+has(mp, "RULE: this breaks rule", "the model's breach is reported on its proposal")
+for _, r in ipairs(sm.rules(book)) do
+  if r.test:match("^relation") or r.test:match("^holds") then A{ noun = "rule", action = "retire", id = r.id } end
+end
 
 -- ---- the mirror: in the book, canonical, and it survives a wiped store -------------------------------------------
 ok(sys.stat(B .. "/.boggart/story/facts.jsonl") == "file", "the mirror is written into the book")

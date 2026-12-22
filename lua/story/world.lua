@@ -513,6 +513,46 @@ local function interview_decide(confirm)
   end
 end
 
+-- Answers into proposed entities, facts, threads and invariants (sm.harvest).
+-- Always proposals, whoever asks: an answer is the author's words about the
+-- book, and the author still decides what of it is canon. A ledger entry is
+-- harvested once (its proposals carry origin interview:Ln).
+local function interview_harvest(a)
+  local b, e = open(a); if not b then return E(e) end
+  local rows
+  if a.id then
+    local r = sm.q("SELECT * FROM st_ledger WHERE book = ? AND id = ?", { b.name, tostring(a.id):upper() })[1]
+    if not r then return E("no ledger entry " .. tostring(a.id)) end
+    rows = { r }
+  else
+    rows = sm.ledger(b.name, dim_of(a))
+  end
+  local out, n = {}, 0
+  for _, r in ipairs(rows) do
+    local origin = "interview:" .. r.id
+    if r.state == "vague" then
+      out[#out + 1] = r.id .. ": skipped (vague -- pin it down first)"
+    elseif sm.q("SELECT id FROM st_proposal WHERE book = ? AND origin = ? LIMIT 1", { b.name, origin })[1] then
+      out[#out + 1] = r.id .. ": already harvested"
+    else
+      local items = sm.harvest(b.name, r)
+      if #items == 0 then out[#out + 1] = r.id .. ": nothing new" end
+      for _, it in ipairs(items) do
+        local vs = sm.violations(b.name, it.kind, it.action, it.payload)
+        local id, pe = sm.propose(b.name, { kind = it.kind, action = it.action, payload = it.payload,
+          summary = it.summary, origin = origin, grp = "interview",
+          result = #vs > 0 and ("breaks " .. sm.format_violations(vs)) or nil }, b.root)
+        if id then n = n + 1; out[#out + 1] = string.format("%s: proposed %s %s", r.id, id, it.summary)
+        else out[#out + 1] = string.format("%s: NOT proposed (%s): %s", r.id, tostring(pe), it.summary) end
+      end
+    end
+  end
+  if #out == 0 then return "No answers to harvest." end
+  sm.export(b.name, b.root)
+  out[#out + 1] = string.format("%d proposal(s) in group interview (/story proposal accept group=interview)", n)
+  return table.concat(out, "\n")
+end
+
 -- ---- rules and invariants (M2) ---------------------------------------------------------------------------
 local function rule_add_kind(kind)
   return function(a)
@@ -614,7 +654,8 @@ M.ACTIONS = {
   lore = { search = lore_search },
   interview = { status = interview_status, next = interview_next, answer = interview_answer,
                 assume = interview_assume, confirm = interview_decide(true), refuse = interview_decide(false),
-                lock = interview_set("locked"), open = interview_set("open_by_design"), unlock = interview_set("solid") },
+                lock = interview_set("locked"), open = interview_set("open_by_design"), unlock = interview_set("solid"),
+                harvest = interview_harvest },
   rule = { add = rule_add_kind(nil), list = rule_list_kind(nil), retire = rule_retire, check = rule_check },
   invariant = { add = rule_add_kind("invariant"), list = rule_list_kind("invariant"), retire = rule_retire },
   model = { status = model_status, export = model_export, import = model_import },
@@ -632,8 +673,11 @@ M.DESCRIPTION = "THE STORY MODEL (what is true, when, and who knows it; writes b
   .. "what (holder=, as_of=)|who (fact=); promise add (kind=promise|question|clue|chekhov, body=, due_pos=)|pay|list; "
   .. "exemption add (target= a rule id to let a deliberate break through, reason=)|list; proposal list; "
   .. "interview next (the one question to ask now)|status|answer (dimension=premise|tone|cast|world|structure|stakes, "
-  .. "answer=, state=vague|solid|locked)|assume (dimension=, body=: say what you assumed instead of inventing it); "
-  .. "rule add (body=, test=\"forbid w1, w2\"|\"field F in a|b\"|\"field F range lo..hi\", severity=error|warning)|list|"
+  .. "answer=, state=vague|solid|locked)|assume (dimension=, body=: say what you assumed instead of inventing it)|"
+  .. "harvest (id=Ln or dimension=: settled answers into proposed characters, places, facts, the plot thread and "
+  .. "invariants); "
+  .. "rule add (body=, test=\"forbid w1, w2\"|\"field F in a|b\"|\"field F range lo..hi\"|\"relation F range lo..hi\"|"
+  .. "\"holds max N\", severity=error|warning)|list|"
   .. "retire|check (text=); invariant add (body=: how the book is written, e.g. close third past tense)|list; "
   .. "lore search (query=); model status|export. "
   .. "Give evidence for anything read from the text: evidence_path=, evidence_line=, quote= (must appear verbatim)."
@@ -660,7 +704,7 @@ M.PROPS = {
   dimension = { type = "string", description = "interview: premise|tone|cast|world|structure|stakes (or your own)" },
   answer = { type = "string", description = "interview answer: what the author said" },
   question = { type = "string" }, state = { type = "string", description = "interview: vague|solid|locked" },
-  test = { type = "string", description = "rule: forbid w1, w2 | field F in a|b | field F range lo..hi" },
+  test = { type = "string", description = "rule: forbid w1, w2 | field F in a|b | field F range lo..hi | relation F range lo..hi | holds max N" },
   severity = { type = "string", description = "rule: error (refused) | warning (reported)" },
 }
 
