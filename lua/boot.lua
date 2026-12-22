@@ -2007,6 +2007,18 @@ if bog.mode == "update" or bog.mode == "uninstall" then
   return code or 0
 end
 
+-- `store snapshots | restore` (lua/storesnap.lua, BMUX-171) before the store
+-- opens too: a restore must not race this process's own connection, and the
+-- snapshot it brings back may be one this build would migrate on open.
+if bog.mode == "store" then
+  local okc, out, code = pcall(require("storesnap").cli, boggart.args or {})
+  if not okc then out, code = "store: " .. tostring(out), 1 end
+  local w = (code or 0) == 0 and io.stdout or io.stderr
+  w:write(out or "", "\n")
+  w:flush()
+  return code or 0
+end
+
 -- Open the local SQLite store (memory, sessions, kv, metadata), creating the
 -- directory, the database and the schema if this is a new machine. A damaged
 -- store is moved aside and recreated here, loudly; anything

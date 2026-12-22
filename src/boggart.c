@@ -136,7 +136,7 @@ static void acp_isolate_stdout(void) {
 static const char *const BUILTIN_SUBCOMMANDS[] = {
   "init", "swarm", "doctor", "serve", "bmux", "models", "tracker", "story",
   "config", "mcp", "connect", "service", "thread", "threads", "acp", "ctl", "review", "build",
-  "keys", "update", "uninstall", "ssh", NULL
+  "keys", "update", "uninstall", "ssh", "store", NULL
 };
 
 static int is_builtin_subcommand(const char *w) {
@@ -308,6 +308,14 @@ static void configure(lua_State *L, int argc, char **argv) {
              && (i + 1 >= argc || argv[i + 1][0] == '-')) {
       mode = argv[i][0] == 'u' && argv[i][1] == 'p' ? "update" : "uninstall";
       consumed = ++i; i = argc;
+    }
+    /* `boggart store snapshots | restore <file>` -- the copies taken before a
+     * schema migration (lua/storesnap.lua, BMUX-171). Only alone, before one
+     * of its verbs or a flag: `boggart store this in memory` is a prompt. */
+    else if (strcmp(argv[i], "store") == 0
+             && (i + 1 >= argc || argv[i + 1][0] == '-' || strcmp(argv[i + 1], "snapshots") == 0
+                 || strcmp(argv[i + 1], "restore") == 0 || strcmp(argv[i + 1], "help") == 0)) {
+      mode = "store"; consumed = ++i; i = argc;
     }
     /* `boggart build <issue>` -- an issue worked to a pull request with green
      * CI: worktree, agent, verify, PR, CI fix rounds (lua/build.lua,
@@ -551,6 +559,8 @@ static void print_core_help(void) {
         "  boggart update [--check]   install the newest release from the feed;\n"
         "                             --rollback, --list (boggart update --help)\n"
         "  boggart uninstall          remove the install, keep BOGGART_HOME (--purge --yes)\n"
+        "  boggart store snapshots    store copies taken before a schema migration;\n"
+        "                             store restore <file> brings one back\n"
         "  boggart build <issue>      work a GitHub issue to a PR with green CI\n"
         "                             (boggart build --help)\n"
         "  boggart keys list          every bound key, studio and bmux cTUI (--json)\n"
@@ -761,7 +771,7 @@ int main(int argc, char **argv) {
                                  || !strcmp(argv[1], "acp") || !strcmp(argv[1], "service")
                                  || !strcmp(argv[1], "review") || !strcmp(argv[1], "update")
                                  || !strcmp(argv[1], "uninstall") || !strcmp(argv[1], "ssh")
-                                 || !strcmp(argv[1], "build")
+                                 || !strcmp(argv[1], "build") || !strcmp(argv[1], "store")
                                  || (!strcmp(argv[1], "keys") && (argc < 3 || argv[2][0] == '-'
                                                                   || !strcmp(argv[2], "list")))
                                  || ctl_hooks);

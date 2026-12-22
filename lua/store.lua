@@ -604,6 +604,30 @@ function M.open(path_override)
       "Nothing has been changed. Upgrade boggart, or set BOGGART_HOME to a\n" ..
       "different directory to start fresh.")
   end
+  -- An older store is about to be migrated in place, after which the build
+  -- that wrote it refuses it. Copy it first (lua/storesnap.lua) so going back
+  -- is `boggart store restore`, not data loss. Not for a new database (nothing
+  -- to keep) nor a current one (nothing will change). A store with no version
+  -- but with tables predates the version key and is migrated too.
+  if found ~= M.SCHEMA_VERSION and M.state and not M.state.first_run
+     and not M.state.recovered and not M.state.snapshot then
+    local tables = bog.db:query("SELECT count(*) AS n FROM sqlite_master WHERE type='table'")
+    if found or (tables and tables[1] and (tables[1].n or 0) > 0) then
+      local path = M.state.path or M.path()
+      local snap, serr = require("storesnap").take(bog.db, path, found)
+      if not snap then
+        bog.db:close()
+        bog.db = nil
+        lifecycle.fail(
+          "the store at " .. path .. " needs migrating from schema " .. tostring(found or 0) ..
+          " to " .. M.SCHEMA_VERSION .. ", and the copy taken first failed: " .. tostring(serr) .. ".",
+          "Nothing has been changed. Make room or fix the permissions on\n" ..
+          require("storesnap").dir(path) .. ", then start boggart again.")
+      end
+      M.state.snapshot = snap
+      bog.log("store snapshot before migration: " .. snap)
+    end
+  end
   assert(bog.db:exec(SCHEMA))
   -- migrate older DBs to the agent/thread columns
   ensure_column(bog.db, "sessions", "parent_id", "INTEGER")

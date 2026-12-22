@@ -1,0 +1,135 @@
+-- store_snapshot.lua -- store.open() copies an older store before migrating
+-- it in place (lua/storesnap.lua, BMUX-171). Without the copy, the build that
+-- wrote the store refuses it after the migration and its rows as they were
+-- are gone.
+--
+-- Run: boggart --eval tests/store_snapshot.lua
+local passed, failed = 0, 0
+local function ok(c, n) if c then passed = passed + 1 else failed = failed + 1; io.write("FAIL: ", n, "\n") end end
+local function eq(a, b, n) ok(a == b, n .. " (" .. tostring(a) .. " ~= " .. tostring(b) .. ")") end
+
+local store, snap = bog.store, require("storesnap")
+local ROOT = os.tmpname() .. "_store_snapshot"
+sys.mkdir_p(ROOT)
+
+-- A store as schema 1 left it: version stamped 1, memory titles still
+-- globally UNIQUE, no project/principal columns.
+local function schema1(dir)
+  sys.mkdir_p(dir)
+  local c = db.open(dir .. "/boggart.db")
+  c:exec([[
+    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE sessions (id INTEGER PRIMARY KEY, title TEXT, model TEXT,
+      created INTEGER, updated INTEGER, messages TEXT);
+    CREATE TABLE memory (id INTEGER PRIMARY KEY, title TEXT NOT NULL UNIQUE,
+      body TEXT NOT NULL, created INTEGER, updated INTEGER);
+  ]])
+  c:run("INSERT INTO meta(key,value) VALUES('schema_version','1')")
+  c:run("INSERT INTO sessions(title,messages) VALUES('kept from v1','[]')")
+  c:run("INSERT INTO memory(title,body) VALUES('archive','the eleven-minute kettle')")
+  c:close()
+  return dir .. "/boggart.db"
+end
+
+local function open_at(path)
+  if bog.db then bog.db:close() end
+  bog.db = nil
+  bog.store_path = path
+  return bog.try(store.open)
+end
+
+local function count_snaps(path)
+  return #snap.list(path)
+end
+
+-- ---- an older store is copied first, then migrated --------------------------
+do
+  local path = schema1(ROOT .. "/v1")
+  local good, err = open_at(path)
+  ok(good, "a schema-1 store opens (" .. tostring(err) .. ")")
+  local s = store.state and store.state.snapshot
+  ok(type(s) == "string", "open() reports the snapshot it took")
+  if s then
+    local kind, _, _, perm = sys.stat(s)
+    eq(kind, "file", "the snapshot is on disk")
+    ok(s:find("/snapshots/boggart%.db%.v1%.%d%d%d%d%d%d%d%dT%d%d%d%d%d%dZ%.") ~= nil,
+       "named boggart.db.v<found>.<UTC>.<build> in snapshots/ (" .. s .. ")")
+    if sys.caps().shell_kind ~= "cmd" then -- Windows has no mode bits to check
+      eq(perm, 0x180, "the snapshot is owner-only (0600)")
+    end
+    local c = db.open(s)
+    eq(store.schema_version(c), 1, "the snapshot is still schema 1")
+    eq(#c:query("SELECT id FROM sessions WHERE title='kept from v1'"), 1, "...with the original session row")
+    eq((c:query("SELECT body FROM memory WHERE title='archive'")[1] or {}).body,
+       "the eleven-minute kettle", "...and the original memory row")
+    local cols = {}
+    for _, r in ipairs(c:query("PRAGMA table_info(sessions)")) do cols[r.name] = true end
+    ok(not cols.project, "...untouched by the migration")
+    c:close()
+  end
+  eq(store.schema_version(bog.db), store.SCHEMA_VERSION, "the live store is migrated to the current schema")
+  eq(#bog.db:query("SELECT id FROM sessions WHERE title='kept from v1'"), 1, "...keeping its rows")
+
+  -- A current store is not copied again.
+  local good2 = open_at(path)
+  ok(good2 and not store.state.snapshot, "reopening a current store takes no snapshot")
+  eq(count_snaps(path), 1, "...so there is still exactly one")
+end
+
+-- ---- a new store gets none --------------------------------------------------
+do
+  local dir = ROOT .. "/fresh"
+  sys.mkdir_p(dir)
+  local good = open_at(dir .. "/boggart.db")
+  ok(good and store.state.first_run, "a new store opens as a first run")
+  ok(not store.state.snapshot, "...with no snapshot")
+  eq(sys.stat(dir .. "/snapshots"), nil, "...and no snapshots directory")
+end
+
+-- ---- a store from before the version key counts as v0 -----------------------
+do
+  local dir = ROOT .. "/unversioned"
+  sys.mkdir_p(dir)
+  local c = db.open(dir .. "/boggart.db")
+  c:exec("CREATE TABLE sessions (id INTEGER PRIMARY KEY, title TEXT, model TEXT," ..
+         " created INTEGER, updated INTEGER, messages TEXT);")
+  c:close()
+  local good = open_at(dir .. "/boggart.db")
+  local s = good and store.state.snapshot
+  ok(s and s:find("boggart%.db%.v0%.") ~= nil, "an unversioned store with tables is snapshotted as v0")
+end
+
+-- ---- only the newest KEEP are kept ------------------------------------------
+do
+  local path = schema1(ROOT .. "/keep")
+  for _ = 1, snap.KEEP + 2 do
+    open_at(path)
+    bog.db:run("UPDATE meta SET value='1' WHERE key='schema_version'")
+  end
+  eq(count_snaps(path), snap.KEEP, "at most KEEP snapshots are kept")
+end
+
+-- ---- no copy, no migration --------------------------------------------------
+do
+  local dir = ROOT .. "/nocopy"
+  local path = schema1(dir)
+  bog.util.write_file(dir .. "/snapshots", "a file where the directory should be")
+  local good, err = open_at(path)
+  ok(not good, "a store whose snapshot cannot be taken is not opened")
+  ok(type(err) == "table" and err.boggart_error and tostring(err):find("Nothing has been changed", 1, true),
+     "...with a diagnosed error saying nothing changed (" .. tostring(err) .. ")")
+  ok(bog.db == nil, "...and no half-open connection")
+  local c = db.open(path)
+  eq(store.schema_version(c), 1, "...and the store is still schema 1")
+  local cols = {}
+  for _, r in ipairs(c:query("PRAGMA table_info(sessions)")) do cols[r.name] = true end
+  ok(not cols.project, "...with no migration applied")
+  c:close()
+end
+
+bog.store_path = nil
+if bog.db then bog.db:close() end
+bog.db = nil
+sys.rmtree(ROOT)
+io.write(string.format("store_snapshot: %d passed, %d failed\n", passed, failed))
+os.exit(failed == 0 and 0 or 1)

@@ -1171,6 +1171,12 @@ set_tests_properties(browser PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE
 # BTEAM-31); members and followers are other boggart processes.
 add_test(NAME teamhub COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/teamhub BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/teamhub.lua)
 set_tests_properties(teamhub PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 180)
+# BMUX-171: store.open() copies an older store before migrating it in place
+# (store_snapshot, with the Lua suites), and `boggart store snapshots | restore` brings one back,
+# refused while another process holds the store (store_restore).
+add_test(NAME store_restore COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/store_restore BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/store_restore.lua)
+set_tests_properties(store_restore PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120 SKIP_RETURN_CODE 77)
+
 # claims_xproc: file claims shared between processes through the store
 # (BSWARM-53); it backgrounds a second boggart, so it gets the binary's path.
 add_test(NAME claims_xproc COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/claims_xproc BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/claims_xproc.lua)
@@ -1924,6 +1930,8 @@ list(APPEND BOGGART_LUA_SUITES retry_after)
 list(APPEND BOGGART_LUA_SUITES model_hooks)
 list(APPEND BOGGART_LUA_SUITES json_c)
 list(APPEND BOGGART_LUA_SUITES store_save)
+# BMUX-171: store.open() copies an older store before migrating it in place
+list(APPEND BOGGART_LUA_SUITES store_snapshot)
 # BSWARM-50: ldb.c keeps prepared statements per connection, keyed by SQL text
 list(APPEND BOGGART_LUA_SUITES ldb_stmt_cache)
 # BBONE-191: store path, ldb serialize, toolfs seam, persisted swarm stash

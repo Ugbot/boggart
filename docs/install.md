@@ -73,6 +73,26 @@ rollback stops and names the snapshot taken at the upgrade.
 `BOGGART_HOME/backups/boggart.db.<version>.rolled-back.<time>`, so what was
 written since the upgrade is kept, not lost.
 
+## Store snapshots without `update`
+
+A binary started some other way (a hand-unpacked release, a source build)
+also migrates an older store in place on its first start. Before it writes
+anything, `store.open()` copies the store to
+`<store dir>/snapshots/boggart.db.v<old schema>.<UTC time>.<build>` (0600; the
+newest five are kept). If the copy fails, the store is not opened and nothing
+is changed. A new store or one already at the current schema is not copied.
+
+```sh
+boggart store snapshots [--json]     # the copies, newest first, with their schema
+boggart store restore <snapshot>     # a name from that list, or a path
+```
+
+`restore` checks the snapshot is a sound database, refuses while another
+process has the store open (quit boggart, `boggart serve` and the studio
+first), and moves the store it replaces to
+`snapshots/boggart.db.replaced.<time>`. Exit codes: 0 done, 1 refused or
+failed, 2 a usage error.
+
 ## The feed
 
 A JSON file, served over HTTPS or read from `file://` or a path:
