@@ -292,7 +292,7 @@ the Ghostty or cmux apps.
 | Cold start | Below 100 ms (provisional) | Pending matched cmux/Ghostty capture |
 | Idle RSS at 1/10/100 panes | Below one quarter of cmux (provisional) | Pending matched cmux capture |
 | Control socket RTT | Below 100 µs (provisional) | Pending matched cmux capture |
-| Keypress-to-pixel p99 | Below 8 ms with 120 fps flood scrolling (provisional) | Pending matched capture |
+| Keypress-to-pixel p99 | Below 8 ms with 120 fps flood scrolling (provisional) | Pending matched capture. Boggart alone, idle pane: 16.4 ms at 60 fps, 28.6 ms at 120 fps, so unmet; whether the renderer is the cause is [undecided](#metal-backend-decision-gate-bmux-29) |
 
 The parse target is final because both sides are measured through the same
 harness and boundary. The others stay provisional until cmux and Ghostty are
