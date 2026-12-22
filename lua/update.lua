@@ -29,6 +29,7 @@ local json = require("json")
 
 M.NAMESPACE = "boggart-release" -- the ssh-keygen -Y namespace a release is signed under
 M.KEEP = 3                      -- releases kept on disk, the current one included
+M.APP = "Boggart Studio.app"     -- the macOS bundle a release may carry (tools/make_app.sh)
 
 -- ---- small helpers ----------------------------------------------------------
 
@@ -162,7 +163,10 @@ function M.config(o)
   -- A private feed's token is named, never stored: the settings file says
   -- which variable holds it, so the token itself stays in the environment.
   c.token_env = saved.token_env or "BOGGART_UPDATE_TOKEN"
-  c.platform = o.platform or saved.platform or platform()
+  -- Filled in by main(): uname is two processes, and launch_check runs on
+  -- every interactive start without needing it.
+  c.platform = o.platform or saved.platform
+  c.check = saved.check or "never"
   c.data = os.getenv("BOGGART_HOME") or (home .. "/.boggart")
   return c
 end
@@ -258,8 +262,11 @@ function M.latest(c, f)
   for _, rel in ipairs(list) do
     for _, want in ipairs({ c.platform, c.platform .. "-static" }) do
       for _, a in ipairs(rel.artifacts or {}) do
-        if a.platform == want and safe_version(rel.version) then
-          return { version = rel.version, schema_version = tonumber(rel.schema_version),
+        -- An artifact may carry its own version: the one its binary was
+        -- stamped with, when that differs from the release's.
+        local version = a.version or rel.version
+        if a.platform == want and safe_version(version) then
+          return { version = version, schema_version = tonumber(rel.schema_version),
             notes = rel.notes, url = resolve(c.feed, a.url),
             sha256 = a.sha256, sig = a.sig and resolve(c.feed, a.sig) }
         end
@@ -414,6 +421,22 @@ local function link_bins(c, notes)
       notes[#notes + 1] = link .. " exists and is not a link; left as it is"
     elseif kind(c.prefix .. "/current/bin/" .. exe) == "file" or have then
       relink(link, target)
+    end
+  end
+  -- macOS: the release's app bundle, linked into ~/Applications through
+  -- `current` like the binaries, so Finder and Spotlight launch whichever
+  -- release is current.
+  local app_target = c.prefix .. "/current/" .. M.APP
+  if kind(app_target) == "dir" then
+    local link = c.app_dir .. "/" .. M.APP
+    local have = readlink(link)
+    if have ~= app_target then
+      if lkind(link) and not have then
+        notes[#notes + 1] = link .. " exists and is not a link; left as it is"
+      else
+        sys.mkdir_p(c.app_dir)
+        relink(link, app_target)
+      end
     end
   end
 end
@@ -653,6 +676,7 @@ function M.main(args)
     return "boggart update is for macOS and Linux installs; on Windows, unpack the new release's zip", 1
   end
   local c = M.config(o)
+  c.platform = c.platform or platform()
   if not c.platform and not o.list and not o.rollback then return "cannot tell this machine's platform; pass --platform", 1 end
   local n = (o.check and 1 or 0) + (o.rollback and 1 or 0) + (o.list and 1 or 0)
   if n > 1 then return "--check, --rollback and --list are separate commands", 2 end
@@ -660,6 +684,39 @@ function M.main(args)
   if o.rollback then return rollback(c, o) end
   if o.list then return list(c, o) end
   return install(c, o)
+end
+
+-- ---- the check at launch -----------------------------------------------------
+
+-- Opt-in, and never on the launch's own time: update.json's "check" is
+-- "daily", "launch" or "never" (the default, which makes no network call at
+-- all). When a check is due, the installed binary runs `update --check
+-- --json` in the background into <prefix>/last-check.json; this launch says
+-- what the previous check found. Only an install made by `boggart update`
+-- checks: a build from a checkout has no release to update.
+--
+-- Returns the line to show, or nil.
+function M.launch_check(o)
+  if package.config:sub(1, 1) == "\\" then return nil end
+  local c = M.config(o or {})
+  if c.check ~= "daily" and c.check ~= "launch" then return nil end
+  local cur = M.current(c)
+  local self = c.prefix .. "/current/bin/boggart"
+  if not cur or kind(self) ~= "file" then return nil end
+  local path = c.prefix .. "/last-check.json"
+  local _, mtime = sys.stat(path)
+  local okd, last = pcall(json.decode, read(path) or "")
+  last = (okd and type(last) == "table") and last or nil
+  if not mtime or c.check == "launch" or os.time() - mtime >= 86400 then
+    local tmp = path .. ".tmp"
+    os.execute("(" .. q(self) .. " update --check --json --prefix " .. q(c.prefix) ..
+      " > " .. q(tmp) .. " 2>/dev/null && mv " .. q(tmp) .. " " .. q(path) .. ") >/dev/null 2>&1 &")
+  end
+  if last and last.available == true and type(last.latest) == "string" and last.latest ~= cur
+     and M.compare(last.latest, cur) >= 0 then
+    return "boggart " .. last.latest .. " is available (you have " .. cur .. "): boggart update"
+  end
+  return nil
 end
 
 -- What --purge would take, named, so a confirmation says what it means.
@@ -687,10 +744,10 @@ function M.uninstall(args)
       os.remove(link); out[#out + 1] = "removed link " .. link
     end
   end
-  local app = c.app_dir .. "/Boggart Studio.app"
-  local marker = read(app .. "/Contents/Resources/boggart-prefix")
-  if marker and marker:gsub("%s+$", "") == c.prefix then
-    local d = to_trash(app); if d then out[#out + 1] = "moved " .. app .. " to " .. d end
+  local app = c.app_dir .. "/" .. M.APP
+  local t = readlink(app)
+  if t and t:sub(1, #c.prefix) == c.prefix then
+    os.remove(app); out[#out + 1] = "removed link " .. app
   end
   if not o.keep_releases and lkind(c.prefix) then
     local d, err = to_trash(c.prefix)

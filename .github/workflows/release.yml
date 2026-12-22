@@ -14,8 +14,9 @@ name: release
 # Release, or by hand from the Actions tab, which builds and uploads the
 # archives without releasing anything.
 #
-# ONE FILE. Each archive holds two executables and nothing else -- no data
-# directory, no SDL3.dll, no "install SDL3 first". Two things make that true:
+# ONE FILE. Each archive holds two executables (and, on macOS, the studio again
+# as Boggart Studio.app) and nothing they need besides -- no data directory,
+# no SDL3.dll, no "install SDL3 first". Two things make that true:
 #
 #   studio/data (sixty-odd Lua files and three fonts) is baked into
 #   boggart-studio by tools/bake_assets.cmake, so it has no tree to find.
@@ -36,6 +37,9 @@ name: release
 # architecture, Alpine and older distributions included. It is the CLI alone;
 # the studio needs the machine's display libraries. Each static archive gets a
 # .sha256 beside it, so a script can pin a download. See docs/static-build.md.
+#
+# The publish job adds SHA256SUMS, feed.json (what `boggart update` reads)
+# and boggart.rb (a Homebrew cask) for the whole release: docs/install.md.
 
 on:
   push:
@@ -225,7 +229,16 @@ jobs:
           cp LICENSE "dist/$name/"
           cp -R THIRD_PARTY "dist/$name/"
           cp studio/LICENSE-lite studio/LICENSE-rough "dist/$name/" 2>/dev/null || true
+          # macOS: the studio as an app bundle too, which the Homebrew cask
+          # installs and `boggart update` links into ~/Applications. Signed
+          # ad hoc with a fixed identifier; there is no signing identity here.
+          if [ "$RUNNER_OS" = macOS ]; then
+            tools/make_app.sh ./boggart-studio "dist/$name" "${{ github.ref_name }}"
+          fi
           tar -C dist -czf "$name.tar.gz" "$name"
+          # The binary's own word on its version, for the update feed:
+          # `boggart update` checks the installed binary against it.
+          ./boggart --version --json > "$name.tar.gz.version.json"
           echo "ARCHIVE=$name.tar.gz" >> "$GITHUB_ENV"
 
       - name: Package (windows)
@@ -312,7 +325,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
-          path: ${{ env.ARCHIVE }}
+          path: |
+            ${{ env.ARCHIVE }}
+            ${{ env.ARCHIVE }}.version.json
           if-no-files-found: error
 
   # Fully static (musl) CLI, built in Alpine by tools/build_static.sh -- the
@@ -376,6 +391,8 @@ jobs:
           tar -C dist -czf "$name.tar.gz" "$name"
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
           cat "$name.tar.gz.sha256"
+          docker run --rm --platform ${{ matrix.platform }} -v "$PWD/out:/b:ro" alpine:3.20 \
+            /b/boggart --version --json > "$name.tar.gz.version.json"
           echo "ARCHIVE=$name.tar.gz" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@v4
@@ -384,6 +401,7 @@ jobs:
           path: |
             ${{ env.ARCHIVE }}
             ${{ env.ARCHIVE }}.sha256
+            ${{ env.ARCHIVE }}.version.json
           if-no-files-found: error
 
   # Separate job so a release is only cut once every platform has built and
@@ -401,6 +419,24 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+
+      # SHA256SUMS over every archive, the feed `boggart update` reads
+      # (docs/install.md) and a Homebrew cask (boggart.rb) for the macOS
+      # archives -- tools/release_pack.lua, run by the static Linux CLI just
+      # built. Unsigned here: no signing key is given to CI. A signature
+      # (<archive>.sig, ssh-keygen -Y sign) is added by whoever holds the key,
+      # with the same tool and SIGNING_KEY, before the feed is served.
+      - uses: actions/checkout@v5
+        with:
+          path: src
+      - name: Checksums, feed and cask
+        run: |
+          set -eu
+          tar -xzf artifacts/boggart-${{ github.ref_name }}-linux-x86_64-static.tar.gz -C "$RUNNER_TEMP"
+          bin=$(echo "$RUNNER_TEMP"/boggart-*-linux-x86_64-static/boggart)
+          DIST=artifacts TAG=${{ github.ref_name }} REPO=${{ github.repository }} CHANNEL=stable \
+            HOME="$RUNNER_TEMP" "$bin" --eval src/tools/release_pack.lua
+          (cd artifacts && sha256sum -c SHA256SUMS)
 
       - name: Create the release
         uses: softprops/action-gh-release@v2

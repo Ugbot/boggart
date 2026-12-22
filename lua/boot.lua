@@ -1909,6 +1909,14 @@ if bog.store.state and bog.store.state.first_run
   io.stderr:write(bog.lifecycle.welcome(), "\n")
 end
 
+-- "Update available", for an interactive start of an install made by
+-- `boggart update` whose update.json opted in (lua/update.lua). Never in
+-- scripted modes: their output is someone else's input.
+if bog.mode == "repl" then
+  local okn, notice = bog.try(function() return require("update").launch_check() end)
+  if okn and notice then io.stderr:write(notice, "\n") end
+end
+
 -- Expose json and the gold stdlib as real globals so define_tool bodies can use
 -- them (the system prompt tells the model they may) without tripping strict.
 declare{ json = bog.json, gold = require("gold") }

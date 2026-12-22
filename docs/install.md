@@ -116,6 +116,56 @@ or per run with `--feed`/`--channel` (`BOGGART_UPDATE_FEED`,
 `token_env` names (default `BOGGART_UPDATE_TOKEN`) and sent as a bearer header
 from a private temporary file, never on a command line.
 
+## Checking for updates at launch
+
+Off unless you turn it on. In `<prefix>/update.json`:
+
+```json
+{ "feed": "https://example.org/boggart/feed.json", "check": "daily" }
+```
+
+`"daily"` or `"launch"`; `"never"` (the default) makes no network call. When a
+check is due, an interactive `boggart` start runs `boggart update --check
+--json` in the background into `<prefix>/last-check.json` and carries on; the
+next start prints `boggart X is available (you have Y): boggart update` when
+there is something newer. Nothing installs itself. Only an install made by
+`boggart update` checks: a build from a checkout has no release to move.
+
+## Packaging a release
+
+`release.yml` builds the archives; its publish job then runs
+`tools/release_pack.lua` over them:
+
+```sh
+DIST=dist TAG=v0.3.0 REPO=owner/boggart [CHANNEL=stable] [BASE_URL=...] \
+  [PREVIOUS_FEED=old/feed.json] [SIGNING_KEY=/path/to/key] \
+  boggart --eval tools/release_pack.lua
+```
+
+which writes, beside the archives:
+
+- `SHA256SUMS` — `sha256sum -c` / `shasum -a 256 -c` format.
+- `feed.json` — this release first on the channel, with each archive's
+  checksum, its `.sig` when there is one, and the version its binary reported
+  (`<archive>.version.json`, written by `release.yml`). `PREVIOUS_FEED` keeps
+  the releases of an earlier feed after it.
+- `boggart.rb` — a Homebrew cask for the macOS archives: it installs
+  `Boggart Studio.app` and links `boggart` and `boggart-studio`. Brew owns a
+  copy it installed (`auto_updates false`); `boggart update` manages only its
+  own prefix.
+
+The macOS archives carry `Boggart Studio.app`, made by `tools/make_app.sh`:
+the self-contained studio in `Contents/MacOS`, an `Info.plist` with the
+microphone usage string, and the icon. It is signed with a fixed identifier
+(`dev.boggart.studio`), ad hoc unless `CODESIGN_IDENTITY` names an identity in
+the building machine's keychain. Notarization and the signing key are not in
+this repository or its CI: whoever holds them signs (`SIGNING_KEY`,
+`CODESIGN_IDENTITY`) and serves the feed.
+
+With no `BASE_URL`, the feed's URLs are relative, so a feed attached to a
+GitHub release resolves its archives from the same release:
+`--feed https://github.com/<owner>/<repo>/releases/latest/download/feed.json`.
+
 ## Signing a release
 
 Any ssh key works; the private half never goes near the repository:

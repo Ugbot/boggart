@@ -1178,6 +1178,11 @@ set_tests_properties(headless PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURC
 # BMUX-173): install, check, refuse tampered releases, update, roll back.
 add_test(NAME update_e2e COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/update_e2e BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/update_e2e.lua)
 set_tests_properties(update_e2e PROPERTIES TIMEOUT 300)
+# Packaging (BMUX-58): the app bundle, SHA256SUMS, feed and cask from
+# tools/release_pack.lua, `boggart update` installing that feed, and the
+# opt-in check at launch.
+add_test(NAME release_pack COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/release_pack BOGGART_TEST_BIN=$<TARGET_FILE:boggart> BOGGART_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR} $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/release_pack.lua)
+set_tests_properties(release_pack PROPERTIES TIMEOUT 300)
 # BTEAM-55: `boggart auth github` checks a token from stdin against a stand-in
 # GitHub API, stores it sealed in the "github" slot bound to that API, and
 # doctor names the login; a 401 stores nothing and no output carries the token.
