@@ -26,6 +26,10 @@
 --   * CIMD: with no registration endpoint and a server that takes client ID
 --     metadata documents, the configured document URL is the client id
 --   * --logout revokes the tokens at the server (RFC 7009) and forgets them
+--   * 6000-byte access and refresh tokens are stored, sent and refreshed
+--   * serve's POST /mcp/servers/NAME/auth and .../logout over real HTTP: the
+--     202 carries the URL (or the device code), the serve's loop finishes
+--     the sign-in, logout revokes and the row reads down; no token in the log
 --   * the async path seals: http.begin with seal and secret_body, run as a
 --     scheduler would, stores the answer's tokens and hands Lua "[sealed]"
 --
@@ -267,6 +271,106 @@ local function body()
   out = boggart("mcp auth remote --logout")
   ck(out:find("signed out", 1, true), "CIMD sign-out [" .. oneline(out) .. "]")
   get("/control?cimd=0&dcr=1")
+
+  -- tokens of several KiB (identity providers that issue fat JWTs): they
+  -- are stored, sent as the bearer header, refreshed and sent again
+  do
+    local first = #(get("/stats").issued or {})
+    get("/control?token_len=6000")
+    out, code = boggart("mcp auth remote")
+    ck(code == 0 and out:find("remote: signed in", 1, true), "sign-in with 6000-byte tokens ["
+      .. oneline(out) .. "]")
+    out, state = probe()
+    ck(state == "connected", "a 6000-byte access token connects [" .. oneline(out) .. "]")
+    get("/control?revoke=access")
+    local r0 = get("/stats").refreshes
+    out, state = probe()
+    ck(state == "connected" and get("/stats").refreshes == r0 + 1,
+      "a 6000-byte refresh token is spent and its successor connects [" .. oneline(out) .. "]")
+    local issued = get("/stats").issued or {}
+    local long, leaked = 0, 0
+    local blob = table.concat(outputs, "\n")
+    for i = first + 1, #issued do
+      if #issued[i] >= 6000 then long = long + 1 end
+      if blob:find(issued[i], 1, true) then leaked = leaked + 1 end
+    end
+    ck(long >= 4, "the server did issue long tokens (" .. long .. ")")
+    ck(leaked == 0, "no long token reaches any output (" .. leaked .. ")")
+    boggart("mcp auth remote --logout")
+    get("/control?token_len=0")
+  end
+
+  -- serve's routes over real HTTP: POST /mcp/servers/NAME/auth answers 202
+  -- with the URL at once, the serve's own loop finishes the sign-in and
+  -- reconnects the server, and POST .../logout revokes and drops it
+  do
+    local log = root .. "/serve.log"
+    local p = io.popen(string.format("(exec %s %q serve --port 0 >>%q 2>&1 </dev/null) & echo $!",
+      env, bin, log), "r")
+    local pid = tonumber(p:read("l")); p:close()
+    local sbase, stok
+    for _ = 1, 200 do
+      local f = io.open(log, "r"); local s = f and f:read("a") or ""; if f then f:close() end
+      sbase = s:match("serving on (http://127%.0%.0%.1:%d+)")
+      stok = s:match("\ntoken: (%x+)") or s:match("^token: (%x+)")
+      if sbase and stok then break end
+      os.execute("sleep 0.1")
+    end
+    local function call(method, path, b)
+      local data = b and ("-H 'content-type: application/json' --data-binary " .. q(json.encode(b))) or ""
+      local raw = run(string.format("curl -s --max-time 10 -X %s -H %s %s -w '\\n%%{http_code}' %s",
+        method, q("Authorization: Bearer " .. tostring(stok)), data, q(tostring(sbase) .. path)))
+      local text, c = raw:match("^(.*)\n(%d%d%d)$")
+      outputs[#outputs + 1] = text
+      local okj, dec = pcall(json.decode, text or "")
+      return tonumber(c), okj and type(dec) == "table" and dec or {}
+    end
+    local function remote_state()
+      local _, b = call("GET", "/mcp/servers")
+      for _, row in ipairs(b.servers or {}) do if row.name == "remote" then return row.state end end
+    end
+    if ck(sbase and stok, "serve came up for the auth route") then
+      local c, b = call("POST", "/mcp/servers/remote/auth", {})
+      ck(c == 202 and b.state == "signing-in" and type(b.authorize_url) == "string"
+        and b.authorize_url:find("code_challenge_method=S256", 1, true),
+        "POST /mcp/servers/remote/auth answers 202 with the authorize URL (" .. tostring(c) .. ")")
+      if type(b.authorize_url) == "string" then
+        run("curl -s -L -o /dev/null --max-time 10 " .. q(b.authorize_url))
+      end
+      local st
+      for _ = 1, 100 do st = remote_state(); if st == "connected" then break end; os.execute("sleep 0.1") end
+      ck(st == "connected", "serve's loop finishes the sign-in and connects the server (" .. tostring(st) .. ")")
+      -- the device grant through the route: the serve polls on its own and
+      -- stores the pair the stand-in issues once the code is "entered"
+      local n0 = #(get("/stats").issued or {})
+      c, b = call("POST", "/mcp/servers/remote/auth", { device = true })
+      ck(c == 202 and b.user_code == "WDJB-MJHT" and b.verification_uri == base .. "/device",
+        "with {device: true} the route answers the code to enter (" .. tostring(c) .. ")")
+      local n1 = n0
+      for _ = 1, 100 do
+        n1 = #(get("/stats").issued or {})
+        if n1 >= n0 + 3 then break end   -- the device code, then the access and refresh tokens
+        os.execute("sleep 0.1")
+      end
+      ck(n1 >= n0 + 3, "the serve's device sign-in was granted tokens (" .. (n1 - n0) .. " issued)")
+      for _ = 1, 50 do st = remote_state(); if st == "connected" then break end; os.execute("sleep 0.1") end
+      ck(st == "connected", "after the device sign-in the server is connected (" .. tostring(st) .. ")")
+      local rv0 = #(get("/stats").revocations or {})
+      c, b = call("POST", "/mcp/servers/remote/logout")
+      ck(c == 200 and b.state == "signed-out" and b.was_signed_in == true,
+        "POST /mcp/servers/remote/logout signs out (" .. tostring(c) .. ")")
+      ck(#(get("/stats").revocations or {}) > rv0, "the serve logout revoked at the server")
+      ck(remote_state() ~= "connected", "after the serve logout the server is not connected")
+      c = call("POST", "/mcp/servers/nosuch/logout")
+      ck(c == 404, "logout of an unknown server is a 404 (" .. tostring(c) .. ")")
+    end
+    if pid then os.execute(string.format("kill -TERM %d 2>/dev/null", pid)) end
+    local s = io.open(log, "r"); local slog = s and s:read("a") or ""; if s then s:close() end
+    local issued = get("/stats").issued or {}
+    local leaked = 0
+    for _, tok in ipairs(issued) do if slog:find(tok, 1, true) then leaked = leaked + 1 end end
+    ck(leaked == 0, "no issued token reaches the serve log (" .. leaked .. ")")
+  end
 
   -- in-app sign-in (the TUI's /mcp auth, serve's auth route): start_auth
   -- returns before the browser has answered, the loop finishes the sign-in,

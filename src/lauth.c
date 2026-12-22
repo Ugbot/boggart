@@ -51,6 +51,7 @@
 #include "bogassert.h"
 #include "bogpaths.h"
 #include "ldb.h"      /* boggart_db_handle: the providers table is the slot registry */
+#include "lauth.h"    /* BOGGART_SECRET_MAX */
 
 /* mbedTLS is built for every target but Windows (see CMakeLists.txt), where
  * the file stays as it was. */
@@ -130,7 +131,7 @@ static struct { char name[AUTH_NAME_MAX]; char value[AUTH_MAX]; }
  * store, GET /mcp, or a log line. Names are [A-Za-z_][A-Za-z0-9_]*. */
 #define AUTH_MAX_SECRETS 64
 #define AUTH_SECRET_NAME_MAX 64
-static struct { char name[AUTH_SECRET_NAME_MAX]; char value[AUTH_MAX]; }
+static struct { char name[AUTH_SECRET_NAME_MAX]; char value[BOGGART_SECRET_MAX]; }
   g_secrets[AUTH_MAX_SECRETS];
 
 /* Team secrets (BTEAM-75): a named secret that belongs to teams rather than
@@ -402,8 +403,11 @@ static void auth_path(void) {
 #define AUTH_NONCE 12
 #define AUTH_TAG 16
 #define AUTH_MKEY 32
-/* Room for a sealed AUTH_MAX-byte value: base64 of value + nonce + tag. */
-#define AUTH_SEALED_MAX (8 + 4 * ((AUTH_MAX + AUTH_NONCE + AUTH_TAG + 2) / 3) + 1)
+/* The longest value any record holds: a named secret (an OAuth token can be
+ * several KiB); keys and settings stay within AUTH_MAX. */
+#define AUTH_VALUE_MAX (BOGGART_SECRET_MAX > AUTH_MAX ? BOGGART_SECRET_MAX : AUTH_MAX)
+/* Room for a sealed AUTH_VALUE_MAX-byte value: base64 of value + nonce + tag. */
+#define AUTH_SEALED_MAX (8 + 4 * ((AUTH_VALUE_MAX + AUTH_NONCE + AUTH_TAG + 2) / 3) + 1)
 
 enum { STORE_LEGACY = 0, STORE_ENCRYPTED = 1, STORE_PLAINTEXT = 2 };
 static int g_store_mode = STORE_LEGACY;
@@ -429,7 +433,7 @@ static void set_field(const char *k, const char *v) {
   }
   else if (strncmp(k, "secret.", 7) == 0 && secret_name_ok(k + 7)) {
     char *slot = secret_slot(k + 7, 1);
-    if (slot) snprintf(slot, AUTH_MAX, "%s", v);
+    if (slot) snprintf(slot, BOGGART_SECRET_MAX, "%s", v);
   }
   else if (strncmp(k, "tsecret.", 8) == 0 && secret_name_ok(k + 8)) {
     /* "teams|value"; a record whose team list is not one is dropped rather
@@ -692,8 +696,8 @@ static void record_aad(const char *rec, char *out, size_t n) {
 static int seal(const unsigned char key[AUTH_MKEY], const char *rec, const char *val,
                 char *out, size_t outn) {
   size_t vlen = strlen(val);
-  if (vlen >= AUTH_MAX) return -1;
-  unsigned char raw[AUTH_NONCE + AUTH_MAX + AUTH_TAG];
+  if (vlen >= AUTH_VALUE_MAX) return -1;
+  unsigned char raw[AUTH_NONCE + AUTH_VALUE_MAX + AUTH_TAG];
   if (uv_random(NULL, NULL, raw, AUTH_NONCE, 0, NULL) != 0) return -1;
   char aad[128];
   record_aad(rec, aad, sizeof(aad));
@@ -720,7 +724,7 @@ static int seal(const unsigned char key[AUTH_MKEY], const char *rec, const char 
  * does not authenticate. */
 static int unseal(const unsigned char key[AUTH_MKEY], const char *rec, const char *b64,
                   char *out, size_t outn) {
-  unsigned char raw[AUTH_NONCE + AUTH_MAX + AUTH_TAG];
+  unsigned char raw[AUTH_NONCE + AUTH_VALUE_MAX + AUTH_TAG];
   size_t rlen = 0;
   if (mbedtls_base64_decode(raw, sizeof(raw), &rlen, (const unsigned char *)b64, strlen(b64)) != 0
       || rlen < AUTH_NONCE + AUTH_TAG) return -1;
@@ -768,7 +772,7 @@ static void auth_load(void) {
   /* Static: a sealed line is longer than the old buffer, and this runs under
    * the lock, so one buffer is never shared by two loads. */
   static char line[AUTH_SEALED_MAX + 256];
-  static char clear[AUTH_MAX];
+  static char clear[AUTH_VALUE_MAX];
   /* Pass 1: the store's mode and key store, wherever their lines are. */
   while (fgets(line, sizeof(line), f)) {
     char *nl = strpbrk(line, "\r\n");
@@ -1105,9 +1109,10 @@ static const char *format_header(const char *key, const char *wire,
   if (!key || !*key) return NULL;
   /* A key with CR/LF in it would end the header line and start another:
    * refuse it rather than let a provider smuggle a header in. */
-  if (strpbrk(key, "\r\n") || strlen(key) > AUTH_MAX) return NULL;
-  /* Room for "authorization: Basic " and the base64 of a key with ':' added. */
-  static BOG_TLS char hdr[(AUTH_MAX + 2) / 3 * 4 + 96];
+  if (strpbrk(key, "\r\n") || strlen(key) >= AUTH_VALUE_MAX) return NULL;
+  /* Room for "authorization: Basic " and the base64 of a key with ':' added.
+   * A sealed secret can be a provider's credential, so its limit applies. */
+  static BOG_TLS char hdr[(AUTH_VALUE_MAX + 2) / 3 * 4 + 96];
   /* OpenAI-shaped wires (chat-completions and the Responses API) authenticate
    * with a Bearer token; Anthropic uses x-api-key. A wire named by the request
    * wins; otherwise the env override, then the stored value -- matching
@@ -1493,8 +1498,8 @@ int boggart_auth_put_secret(const char *name, const char *v, size_t vlen,
     snprintf(err, errn, "a secret name is [A-Za-z_][A-Za-z0-9_]* (at most 63 characters)");
     return -1;
   }
-  if (vlen >= AUTH_MAX || strlen(v) != vlen || strpbrk(v, "\r\n")) {
-    snprintf(err, errn, "a secret value is one line of at most 4095 bytes");
+  if (vlen >= BOGGART_SECRET_MAX || strlen(v) != vlen || strpbrk(v, "\r\n")) {
+    snprintf(err, errn, "a secret value is one line of at most %d bytes", BOGGART_SECRET_MAX - 1);
     return -1;
   }
   int full = 0, rc = 0;
@@ -1509,7 +1514,7 @@ int boggart_auth_put_secret(const char *name, const char *v, size_t vlen,
   } else {
     char *dst = secret_slot(name, 1);
     if (!dst) full = 1;
-    else snprintf(dst, AUTH_MAX, "%s", v);
+    else snprintf(dst, BOGGART_SECRET_MAX, "%s", v);
   }
   if (full) { snprintf(err, errn, "no free secret slot"); rc = -1; }
   else if (auth_save() != 0) { snprintf(err, errn, "%s", g_save_err); rc = -1; }

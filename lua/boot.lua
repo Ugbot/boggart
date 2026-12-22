@@ -622,7 +622,7 @@ local function handle_command(line)
           local had, revoked, failed = require("mcpoauth").logout(spec.url)
           if had == nil then io.write("mcp auth: ", tostring(revoked), "\n")
           else
-            pcall(bog.mcphost.drop, val)
+            pcall(bog.mcphost.signed_out, val)
             io.write(cli.logout_line(val, had, revoked, failed), "\n")
           end
         end

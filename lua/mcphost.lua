@@ -910,6 +910,18 @@ function M.drop(name)
   M.specs[name] = nil
 end
 
+-- After an OAuth sign-out: drop the connection AND say so in the status row.
+-- drop() alone leaves the row as it was, so GET /mcp/servers and /mcp would
+-- go on reporting "connected" for a server that has no token any more.
+function M.signed_out(name)
+  M.drop(name)
+  local st = M.status[name]
+  if st then
+    st.state, st.tools = "down", nil
+    st.reason = "signed out; sign in with `boggart mcp auth " .. name .. "`"
+  end
+end
+
 local function cfg() return require("mcpconfig") end
 
 -- Connect one configured entry (lua/mcpconfig.lua) and record its state.

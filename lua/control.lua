@@ -1182,7 +1182,7 @@ M.route("POST", "/mcp/servers/([%w_%-]+)/(%a+)", function(req, name, verb)
     if not spec then return err(404, tostring(why)) end
     local had, revoked, failed = require("mcpoauth").logout(spec.url)
     if had == nil then return err(500, tostring(revoked)) end
-    pcall(bog.mcphost.drop, name)
+    pcall(bog.mcphost.signed_out, name)
     return 200, json.encode({ name = name, state = "signed-out", was_signed_in = had,
       revoked = revoked, revocation_failed = (#failed > 0) and failed or nil }),
       { content_type = "application/json" }

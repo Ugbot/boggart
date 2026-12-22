@@ -27,7 +27,9 @@
 # /control?hint_only=1 (protected-resource metadata only at the URL the 401's
 # WWW-Authenticate names, not at the well-known path), /control?dcr=0 (no
 # registration endpoint), /control?token_delay=S (the token endpoint answers
-# after S seconds, so a refresh holds its claim that long).
+# after S seconds, so a refresh holds its claim that long),
+# /control?token_len=N (access and refresh tokens issued from now on are N
+# characters long; some identity providers issue JWTs of several KiB).
 import base64
 import hashlib
 import json
@@ -56,6 +58,7 @@ STATE = {
     "hint_only": False,
     "dcr": True,
     "cimd": False,
+    "token_len": 0,
     "token_delay": 0,
     "authorize_clients": [],
 }
@@ -68,6 +71,8 @@ def b64url(b):
 
 def mint(kind):
     v = kind + "-" + secrets.token_urlsafe(24)
+    if kind in ("at", "rt") and STATE["token_len"] > len(v):
+        v += "." + secrets.token_urlsafe(STATE["token_len"])[:STATE["token_len"] - len(v) - 1]
     STATE["issued"].append(v)
     return v
 
@@ -175,6 +180,8 @@ class H(BaseHTTPRequestHandler):
                     STATE[k] = q[k] == "1"
             if "token_delay" in q:
                 STATE["token_delay"] = float(q["token_delay"])
+            if "token_len" in q:
+                STATE["token_len"] = int(q["token_len"])
             return self._send(200, {})
         if u.path == "/quit":
             self._send(200, {})

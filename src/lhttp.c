@@ -61,8 +61,8 @@ const char *boggart_auth_header_with(const char *key, const char *secret,
 #include "lauxlib.h"
 #include "bogassert.h"
 #include "cJSON.h"
+#include "lauth.h"   /* BOGGART_SECRET_MAX */
 
-int boggart_auth_secret(const char *name, char *out, size_t n);
 int boggart_auth_value(const char *key, const char *secret, const char *url,
                        const char *slot, char *out, size_t n);
 int boggart_auth_put_secret(const char *name, const char *v, size_t vlen,
@@ -94,7 +94,7 @@ static char *expand_body_secrets(const char *s, size_t n, size_t *outlen,
     if (s[i] == '$' && i + 1 < n && s[i + 1] == '{') {
       const char *end = memchr(s + i + 2, '}', n - i - 2);
       size_t nl = end ? (size_t)(end - (s + i + 2)) : 0;
-      char name[64], val[4096];
+      char name[64], val[BOGGART_SECRET_MAX];
       if (!end || nl == 0 || nl >= sizeof(name)) {
         snprintf(err, errn, "a malformed ${...} in the body");
         wipe_free(out, cap); return NULL;
@@ -276,7 +276,7 @@ static char *url_with_query_auth(lua_State *L, const char *url, const char *name
   int use_slot = lua_toboolean(L, -1);
   lua_getfield(L, 1, "key_slot");
   const char *aslot = use_slot ? lua_tostring(L, -1) : NULL;
-  char val[4096];
+  char val[BOGGART_SECRET_MAX];
   int ok = boggart_auth_value(akey, asecret, url, aslot, val, sizeof(val));
   lua_settop(L, top);
   if (!ok) {

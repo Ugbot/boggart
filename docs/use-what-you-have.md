@@ -145,8 +145,11 @@ refused refresh token is forgotten and the server asks for a sign-in again.
 authorization server's revocation endpoint (RFC 7009) where it has one, and
 forgets them either way. A header the entry sets itself (`Authorization`)
 wins over a stored token. `boggart doctor` prints how many servers are signed
-in; `boggart mcp servers` prints each one's state. An access token longer than
-4095 bytes does not fit a secret slot.
+in; `boggart mcp servers` prints each one's state. A token can be up to
+16383 bytes, so the several-KiB JWTs some identity providers issue fit. From
+serve, `POST /mcp/servers/NAME/auth` (with `{"device": true}` for a code)
+answers 202 at once and the serve finishes the sign-in itself; `POST
+/mcp/servers/NAME/logout` revokes, and the server's row then reads `down`.
 
 ### A GitHub token for boggart itself
 

@@ -79,6 +79,7 @@
 #include "cJSON.h"
 #include "lua.h"
 #include "lauxlib.h"
+#include "lauth.h"   /* BOGGART_SECRET_MAX */
 
 #define API_TYPE_MCP "boggart.mcp"
 #define API_TYPE_CALL "boggart.mcpcall"
@@ -1596,9 +1597,8 @@ static int env_key_eq(const char *entry, const char *key, size_t klen) {
  * NAME the store holds is replaced; anything else is left as written (Lua has
  * already expanded environment variables, lua/mcpconfig.lua). Returns a
  * malloc'd string, or NULL on allocation failure. */
-int boggart_auth_secret(const char *name, char *out, size_t n);
 int boggart_auth_team_secret(const char *name, const char *member_teams, char *out, size_t n);
-#define SECRET_MAX 4096
+#define SECRET_MAX BOGGART_SECRET_MAX
 /* `teams` is the comma-separated team list of the principal starting the
  * server (spec.principal_teams, set by lua/mcphost.lua). A name that is not
  * this user's own secret may be a team secret (BTEAM-75): it is filled in
