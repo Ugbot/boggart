@@ -112,15 +112,20 @@ function M.ensure_schema()
     -- A thread is a line of the story the reader follows (a plot, a subplot,
     -- an arc, a mystery); beats advance threads, many to many. A thread opens
     -- at a narrative position and is closed by the author when it resolves.
+    -- owner/conflict/stakes say whose line it is and what it costs to lose;
+    -- a beat's effect on a thread (establishes, complicates, ...) is what the
+    -- arc-plateau detector reads, so "advances" alone means nothing changed.
     [[CREATE TABLE IF NOT EXISTS st_thread (book TEXT, id TEXT, title TEXT, kind TEXT, body TEXT, status TEXT,
-        opened_pos REAL, closed_pos REAL, source TEXT, PRIMARY KEY (book, id))]],
-    [[CREATE TABLE IF NOT EXISTS st_beat_thread (book TEXT, beat TEXT, thread TEXT, PRIMARY KEY (book, beat, thread))]],
+        opened_pos REAL, closed_pos REAL, source TEXT, owner TEXT, conflict TEXT, stakes TEXT, PRIMARY KEY (book, id))]],
+    [[CREATE TABLE IF NOT EXISTS st_beat_thread (book TEXT, beat TEXT, thread TEXT, effect TEXT,
+        PRIMARY KEY (book, beat, thread))]],
     [[CREATE VIRTUAL TABLE IF NOT EXISTS st_fts USING fts5(book UNINDEXED, kind UNINDEXED, id UNINDEXED,
         text, tokenize = 'porter unicode61')]],
   } do run(sql) end
-  -- columns M3 added to M1 tables: a store made before them is upgraded in
+  -- columns added after their table was first made: a store made before them is upgraded in
   -- place (CREATE IF NOT EXISTS leaves an existing table as it was)
-  for _, c in ipairs{ { "st_event", "beat" }, { "st_knows", "beat" } } do
+  for _, c in ipairs{ { "st_event", "beat" }, { "st_knows", "beat" }, { "st_thread", "owner" }, { "st_thread", "conflict" },
+                      { "st_thread", "stakes" }, { "st_beat_thread", "effect" } } do
     local have = false
     for _, r in ipairs(db():query("PRAGMA table_info(" .. c[1] .. ")", {}) or {}) do
       if r.name == c[2] then have = true end

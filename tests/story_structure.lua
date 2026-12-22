@@ -212,6 +212,39 @@ iserr(late, "a beat on a thread closed before its scene is refused at plan time"
 has(late, "T2 \"Vera and the Guild\" is closed at pos 3, before this scene (pos 4)", "with the reason")
 iserr(A{ noun = "thread", action = "close", id = "T1", pos = 1 }, "a thread cannot close before a beat that advances it")
 
+-- ---- threads: whose line, what stands in the way, and what each beat does to it -----------------------------
+local arc = A{ noun = "thread", action = "add", title = "Moth finds his nerve", kind = "arc", owner = "Moth",
+               conflict = "He owes the Guild and fears Vera", stakes = "His place on the station" }
+local TA = arc:match("thread added: (T%d+)")
+ok(TA ~= nil, "an arc with an owner, conflict and stakes -- got " .. tostring(arc))
+has(A{ noun = "thread", action = "add", title = "x2", owner = "titan-station" }, "is a place, not a character",
+  "a thread's owner must be a character")
+iserr(A{ noun = "thread", action = "add", title = "x3", owner = "Nobody At All" }, "an unknown owner is refused")
+local ag = A{ noun = "thread", action = "get", id = TA }
+has(ag, "owner: moth", "thread get: the owner")
+has(ag, "conflict: He owes the Guild and fears Vera", "the conflict")
+has(ag, "stakes: His place on the station", "and the stakes")
+has(A{ noun = "beat", action = "add", scene = s_below, text = "Moth refuses to go below.", threads = TA .. ":establishes" },
+  "establishes " .. TA, "a beat establishes the arc")
+iserr(A{ noun = "beat", action = "add", scene = s_below, text = "x", threads = TA .. ":wobbles" }, "an unknown effect is refused")
+local re = A{ noun = "beat", action = "add", scene = s_later, text = "Moth starts over.", threads = TA .. ":establishes" }
+iserr(re, "establishing a thread already under way is refused at plan time")
+has(re, "is already under way", "with the reason")
+has(A{ noun = "beat", action = "add", scene = s_later, text = "The Guild calls in Moth's debt.", threads = TA .. ":complicates" },
+  "complicates " .. TA, "a later beat complicates it")
+local early = A{ noun = "beat", action = "add", scene = s_below, text = "Moth is suddenly brave.", threads = TA .. ":resolves" }
+iserr(early, "resolving a thread before a beat that still advances it is refused")
+has(early, "advances it later", "with the reason")
+has(A{ noun = "beat", action = "add", scene = s_later, text = "Moth goes below alone.", threads = TA .. ":resolves" },
+  "resolves " .. TA, "the arc resolves")
+local s_after = A{ noun = "scene", action = "add", chapter = 5, title = "After", pov = "vera", place = "archive", t = 7 }:match("scene added: (S%d+)")
+local dangling = A{ noun = "beat", action = "add", scene = s_after, text = "Moth is afraid again.", threads = TA }
+iserr(dangling, "a beat after the thread's resolving beat is refused at plan time")
+has(dangling, "is resolved by", "with the reason")
+local ag2 = A{ noun = "thread", action = "get", id = TA }
+has(ag2, "[beat] establishes: Moth refuses to go below.", "thread get: each beat's effect")
+has(ag2, "complicates: The Guild calls in Moth's debt.", "in order")
+
 -- ---- the mirror carries the structure ------------------------------------------------------------------------
 ok(sys.stat(B .. "/.boggart/story/scenes.jsonl") == "file" and sys.stat(B .. "/.boggart/story/beats.jsonl") == "file",
   "scenes and beats are mirrored into the book")
@@ -221,6 +254,9 @@ local back = A{ noun = "scene", action = "get", id = "S1" }
 has(back, "B2 [decision] Vera hands Moth the key.", "a wiped store is restored from the mirror")
 has(back, "planned K2: moth learns F1 from vera-lind", "with the planned learning")
 has(A{ noun = "thread", action = "get", id = "T1" }, "Vera finds a second door", "threads and their beats are restored too")
+local ag3 = A{ noun = "thread", action = "get", id = TA }
+has(ag3, "owner: moth", "a thread's owner is restored from the mirror")
+has(ag3, "complicates: The Guild calls in Moth's debt.", "and each beat's effect")
 iserr(A{ noun = "beat", action = "add", scene = "S2", text = "Moth again.", deltas = "move moth to archive" },
   "plan-time checks work on the restored model")
 
