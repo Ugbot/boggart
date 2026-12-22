@@ -2,8 +2,8 @@
 
 `boggart build <issue>` takes an open issue, has an agent change the code in a
 worktree of its own until the test command passes, opens a pull request that
-closes the issue, then watches the PR's checks and hands any failure back to
-the agent until they pass. Code: `lua/build.lua`. Test: `tests/build_cmd.lua`
+closes the issue, then watches the PR's checks and reviews and hands any
+failure or requested change back to the agent until they pass. Code: `lua/build.lua`. Test: `tests/build_cmd.lua`
 (ctest `build_cmd`).
 
 ```sh
@@ -11,6 +11,7 @@ boggart build 42 --verify "make test"              # the whole loop
 boggart build <issue-url> --verify "make test" --no-watch   # stop once the PR is open
 boggart build 42 --verify "make test" --dry-run    # stop after the commit: no push, no PR
 boggart build 42 --verify "make test" --json       # print the result as JSON
+boggart build 42 --verify "make test" --await-review 7200   # wait for a reviewer once green
 ```
 
 It needs `gh` signed in (or `GH_TOKEN` set) and a clone of the repository as
@@ -45,6 +46,15 @@ required: nothing is pushed that was not tested.
    the checks pass. If the PR still shows no checks after a few polls, the repo
    has no CI and the build ends there too. `--watch-timeout` (default 3600 s)
    bounds the wait.
+10. **review**: a new review on the PR that asks for changes (or comments) is
+   a fix round too. The review's text and the line comments under it
+   (`gh api .../pulls/N/comments`) go to the agent, quoted as data, then
+   verify, commit and push follow and the build posts a marked reply on the
+   PR. CI is then watched again for the new head. Up to `--review-fixes`
+   rounds (default 2; 0 leaves reviews to a person). Conversation comments do
+   not start a round: bots post there. Once CI is green the build ends unless
+   `--await-review S` is given, which keeps it polling up to S seconds for a
+   review; an approval ends it at once.
 
 Exit status: 0 when the PR is open and its checks pass, or the run stopped
 where `--dry-run` or `--no-watch` told it to. 1 when the build failed. 2 for a
@@ -58,7 +68,8 @@ one JSON object per step: `{seq, at, build, step, principal, ...}`. The steps
 are `start`, `issue`, `plan`, `worktree`, `agent` (with the prompt sent),
 `agent_done`, `verify` (verdict, command, exit, the output's tail), `commit`,
 `push`, `pr`, `ci` (the head polled, the check state, the failing checks),
-`ci_fix`, and then `done` or `failed` (the stage and the reason). The principal
+`ci_fix`, `review_fix` (the review ids and authors answered), `review_reply`,
+and then `done` or `failed` (the stage and the reason). The principal
 is who the build acts for (`lua/principals.lua`). Each line is written and
 closed as it happens, so a build that dies still leaves every step before
 that point. The journal has every input to every decision, so a failed build
@@ -78,5 +89,5 @@ journal.
   wired in yet.
 - The CI home (BTEAM-15): a workflow file that runs `boggart build` as an
   ephemeral job and keeps the journal as an artifact.
-- Review comments on the PR are not fed back. The serve's PR watch does that
-  for threads (`docs/serve-threads-api.md`).
+- Line comments are answered with one PR comment per round, not one reply in
+  each comment's thread.
