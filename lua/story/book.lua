@@ -265,7 +265,14 @@ end
 
 -- The body of a chapter as the reader sees it: drop_sections cut (a "## Canon
 -- flags" heading and everything after it, as book.json's EPUB build does).
+-- Prose anchors (`<!-- l:3.2 B4 -->`, story/draft.lua) are bookkeeping, not
+-- the story: gone from word counts, reads and anything a model is shown.
+function M.strip_anchors(text)
+  return (tostring(text or ""):gsub("[ \t]*<!%-%- l:[%d%.]+[^>]*%-%->", ""))
+end
+
 function M.drop_sections(text, sections)
+  text = M.strip_anchors(text)
   if not sections or #sections == 0 then return text end
   local out = {}
   for line in (text .. "\n"):gmatch("(.-)\n") do
@@ -285,7 +292,7 @@ end
 -- Words of prose: heading lines and horizontal rules are not the story.
 function M.word_count(text)
   local n = 0
-  for line in (tostring(text or "") .. "\n"):gmatch("(.-)\n") do
+  for line in (M.strip_anchors(text) .. "\n"):gmatch("(.-)\n") do
     if not line:match("^%s*#") and not line:match("^%s*[%-%*_][%-%*_%s]*$") then
       for _ in line:gmatch("%S+") do n = n + 1 end
     end

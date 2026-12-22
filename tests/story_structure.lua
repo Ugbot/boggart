@@ -1,0 +1,200 @@
+-- story/structure.lua (story model M3): scenes and beats whose planned deltas,
+-- learning and payoffs are checked against the world as of that point while
+-- they are still lines; the tiered, deterministic context a scene is drafted
+-- from and the inspector that says why each item is there; and prose anchors
+-- from written paragraphs back to plan lines and model beats.
+-- ctest reuses HOME per suite: start from empty st_* tables.
+for _, t in ipairs{ "st_entity", "st_alias", "st_event", "st_delta", "st_fact", "st_knows", "st_promise",
+                    "st_exemption", "st_proposal", "st_change", "st_seq", "st_fts",
+                    "st_dimension", "st_ledger", "st_assumption", "st_rule", "st_scene", "st_beat" } do
+  bog.db:run("DROP TABLE IF EXISTS " .. t)
+end
+local sm, sc, st, sd = require("story.model"), require("story.core"), require("story.structure"), require("story.draft")
+local sbk = require("story.book")
+local passed, failed = 0, 0
+local function ok(c, n) if c then passed = passed + 1 else failed = failed + 1; io.write("FAIL: ", n, "\n") end end
+local function has(s, needle, n) ok(type(s) == "string" and s:find(needle, 1, true) ~= nil, n .. " -- got: " .. tostring(s)) end
+local function hasnt(s, needle, n) ok(type(s) == "string" and s:find(needle, 1, true) == nil, n .. " -- got: " .. tostring(s)) end
+local function iserr(s, n) ok(type(s) == "string" and s:find("^Error:") ~= nil, n .. " -- got: " .. tostring(s)) end
+
+local base = os.getenv("HOME") .. "/sts-book-" .. tostring(os.time())
+local B, i = base, 0
+while sys.stat(B) do i = i + 1; B = base .. "-" .. i end
+sys.mkdir_p(B .. "/.boggart")
+local f = io.open(B .. "/.boggart/story.json", "w"); f:write('{"title":"Structure Test"}'); f:close()
+local book = sbk.load(B).name
+
+local function A(a) a.book = B; a._author = true; return sc.call(a) end
+local function Mdl(a) a.book = B; return sc.tool.run(a) end
+
+-- ---- the world the plan is checked against ------------------------------------------------------------
+A{ noun = "entity", action = "add", kind = "character", name = "Vera Lind", aliases = "Vera" }
+A{ noun = "entity", action = "add", kind = "character", name = "Moth" }
+A{ noun = "entity", action = "add", kind = "character", name = "Guild Master" }
+A{ noun = "entity", action = "add", kind = "place", name = "Titan Station", aliases = "the station" }
+A{ noun = "entity", action = "add", kind = "place", name = "The Archive" }
+A{ noun = "entity", action = "add", kind = "item", name = "Brass Key", aliases = "the key" }
+A{ noun = "event", action = "add", t = 1, summary = "Arrivals",
+   deltas = "move vera-lind to titan-station; move moth to archive; relate vera-lind guild-master trust -3" }
+A{ noun = "event", action = "add", t = 2, summary = "Vera pockets the key", deltas = "vera-lind acquires brass-key" }
+A{ noun = "fact", action = "add", body = "The brass key opens the red door.", subject = "brass-key", visibility = "secret" } -- F1
+A{ noun = "fact", action = "add", body = "Vera is the Guild's agent.", subject = "vera-lind", visibility = "secret", withhold_until = 10 } -- F2
+A{ noun = "fact", action = "add", body = "Moth hums when nervous.", subject = "moth" } -- F3
+A{ noun = "fact", action = "add", body = "Moth owes the Guild a fortune.", subject = "moth", visibility = "secret" } -- F4
+A{ noun = "fact", action = "add", body = "The red door is on the lowest level." } -- F5
+A{ noun = "knows", action = "add", holder = "vera", fact = "F1", t = 2 }
+A{ noun = "invariant", action = "add", body = "Close third person, past tense." }
+A{ noun = "rule", action = "add", body = "No phones.", test = "forbid phone" }
+
+-- ---- scenes --------------------------------------------------------------------------------------------
+local s1 = A{ noun = "scene", action = "add", chapter = 1, title = "The Red Door", summary = "Vera shows Moth the red door.",
+              pov = "vera", place = "titan-station", cast = "moth", t = 3 }
+has(s1, "scene added: S1", "a scene is added")
+has(s1, "moth is at archive at t=3, not titan-station", "a cast member the plan has elsewhere is a warning")
+iserr(A{ noun = "scene", action = "add", title = "x", pov = "vera" }, "a scene needs chapter=")
+iserr(A{ noun = "scene", action = "add", chapter = 1, pov = "Nobody" }, "an unknown POV is refused")
+has(A{ noun = "scene", action = "add", chapter = 1, pov = "titan-station" }, "is a place, not a character", "the POV must be a character")
+local sr = st.scene(book, "S1")
+ok(sr.pos == 1 and sr.t == 3 and st.cast_of(sr)[1] == "moth", "pos defaults from the chapter; t and cast stored")
+
+-- ---- beats: planned deltas checked against the planned world ---------------------------------------------
+has(A{ noun = "beat", action = "add", scene = "S1", text = "Moth arrives at the station.", deltas = "move moth to the station" },
+  "beat added: B1 [planned E3]", "a beat plans a delta")
+local took = A{ noun = "beat", action = "add", scene = "S1", text = "Moth takes the key.", deltas = "moth acquires the key" }
+iserr(took, "taking an item someone else holds is refused at plan time")
+has(took, "moth cannot acquire brass-key at t=3: vera-lind holds it", "with the reason")
+hasnt(A{ noun = "scene", action = "get", id = "S1" }, "Moth takes the key", "a refused beat writes nothing")
+has(A{ noun = "beat", action = "add", scene = "S1", text = "Vera hands Moth the key.", kind = "decision",
+       deltas = "vera loses the key; moth acquires the key", promise = "Who sent the key?" },
+  "beat added: B2", "a hand-over in one beat replays in order")
+ok(sm.holder(book, "brass-key", 9) == "vera-lind", "canon is untouched by the plan")
+ok(sm.holder(book, "brass-key", 9, { planned = true }) == "moth", "the planned world has moved the key")
+iserr(A{ noun = "beat", action = "add", scene = "S1", text = "Vera takes it back.", deltas = "vera loses the key" },
+  "losing an item already handed over is refused")
+-- planned learning against knowledge
+has(A{ noun = "beat", action = "add", scene = "S1", text = "Vera tells Moth what the key opens.", learns = "moth learns F1 from vera" },
+  "planned K2", "telling a fact the teller knows is planned")
+local leak = A{ noun = "beat", action = "add", scene = "S1", text = "Vera confides in Moth.", learns = "moth learns F2 from vera" }
+iserr(leak, "telling a fact the teller does not know is refused")
+has(leak, "vera-lind cannot tell moth F2 at t=3: vera-lind does not know it yet", "with the reason")
+ok(#sm.known(book, "moth", 9) == 0 and #sm.known(book, "moth", 9, { planned = true }) == 1, "planned learning is not canon knowledge")
+-- the rules apply to a plan's words too
+local ph = A{ noun = "beat", action = "add", scene = "S1", text = "Her phone rings." }
+iserr(ph, "a beat that breaks an error rule is refused")
+has(ph, "rule R2", "and names the rule")
+has(A{ noun = "beat", action = "add", scene = "S1", text = "Moth falls from the gantry.", kind = "climax", deltas = "end moth" },
+  "B4", "a death is planned")
+
+-- a later scene sees what the earlier one planned
+local s2 = A{ noun = "scene", action = "add", chapter = 2, title = "After", pov = "vera", cast = "moth", t = 4 }
+iserr(s2, "a character the plan has killed cannot be in a later scene")
+has(s2, "moth has ended (at t=3)", "with the reason")
+has(A{ noun = "scene", action = "add", chapter = 2, title = "Alone", pov = "vera", place = "archive", t = 4 }, "S2", "scene 2")
+local walk = A{ noun = "beat", action = "add", scene = "S2", text = "Moth walks in.", deltas = "move moth to archive" }
+has(walk, "'move moth archive': moth has ended (at t=3) before this scene at t=4", "a dead man walking is refused")
+has(A{ noun = "beat", action = "add", scene = "S2", text = "Moth's ghost walks in.", deltas = "move moth to archive", force = true },
+  "forced past: 'move moth archive'", "force=true lets a deliberate break through, and says so")
+-- one person, two places at once
+local twice = A{ noun = "scene", action = "add", chapter = 2, title = "Meanwhile", pov = "vera", place = "titan-station", t = 4 }
+iserr(twice, "one person in two places at the same story time is refused")
+has(twice, "vera-lind is already in S2 at archive at t=4", "naming the other scene")
+-- a payoff before its setup
+has(A{ noun = "promise", action = "list" }, "P1 [promise] Who sent the key?", "a beat's promise is registered")
+has(A{ noun = "scene", action = "add", chapter = 0, title = "Prologue", pov = "vera", t = 0.5 }, "S3", "an earlier scene")
+local early = A{ noun = "beat", action = "add", scene = "S3", text = "The sender is revealed.", pays = "P1" }
+iserr(early, "paying a promise in a scene before its setup is refused")
+has(early, "P1 is set up in B2 (pos 1), after this scene (pos 0)", "with the reason")
+has(A{ noun = "beat", action = "add", scene = "S2", text = "Vera finds the sender's letter.", kind = "revelation", pays = "P1" },
+  "B6", "paying it later is fine")
+
+-- the model proposes structure; a plan-time contradiction is refused before it queues
+iserr(Mdl{ noun = "beat", action = "add", scene = "S2", text = "Moth hums.", deltas = "moth status=calm" },
+  "the model's contradictory beat is refused, not proposed")
+local prop = Mdl{ noun = "beat", action = "add", scene = "S2", text = "Vera reads the letter twice." }
+has(prop, "Proposed Q", "the model's beat is a proposal")
+hasnt(A{ noun = "scene", action = "get", id = "S2" }, "reads the letter", "not in the plan until accepted")
+has(A{ noun = "proposal", action = "accept", all = true }, "accepted -> B7", "the author accepts it")
+
+-- ---- the context inspector --------------------------------------------------------------------------------
+local ins = A{ noun = "context", action = "show", scene = "S1", beat = "B2" }
+has(ins, "Context for S1 \"The Red Door\" -- chapter 1, pos 1, t 3, POV vera-lind, at titan-station", "inspector header")
+has(ins, "tier 1 always", "tiers are listed")
+has(ins, "invariant R1 -- always: an invariant", "tier 1: invariants, with the reason")
+has(ins, "planned E4 -- planned in B2: cover it, invent no other change", "tier 2: the beat's planned delta")
+has(ins, "promise P1 -- set up in B2", "tier 2: the promise this scene sets up")
+has(ins, "state vera-lind -- the POV character", "tier 3: the POV's state")
+has(ins, "fact F3 -- about moth", "tier 3: facts about the cast")
+has(ins, "unknown to vera-lind -- leak guard", "tier 3: the POV's leak guard")
+has(ins, "fact F2 -- about vera-lind", "a withheld twist is listed")
+has(ins, "(withheld until pos 10)", "as withheld")
+has(ins, "state brass-key -- named as 'the key'", "tier 4: an entity named by alias in a beat")
+has(ins, "entity guild-master -- related to vera-lind", "tier 5: one hop of relations")
+has(ins, "fact F5 -- matched the scene's words", "tier 6: BM25 retrieval")
+local txt = A{ noun = "context", action = "show", scene = "S1", beat = "B2", text = true }
+has(txt, "THIS B2 [decision] Vera hands Moth the key.", "the drafter sees the beat being written")
+has(txt, "vera-lind (Vera Lind, character): at titan-station; holds brass-key", "state as the scene opens")
+has(txt, "- F4 Moth owes the Guild a fortune.", "the secret the POV has not learned is in the guard")
+hasnt(txt, "Guild's agent", "the withheld twist is never shown")
+local secret_lines = 0
+for _ in txt:gmatch("Moth owes the Guild") do secret_lines = secret_lines + 1 end
+ok(secret_lines == 1, "an unknown secret appears only in the leak guard, not as a plain fact")
+local again = A{ noun = "context", action = "show", scene = "S1", beat = "B2", text = true }
+ok(again == txt, "selection is deterministic")
+local ctx2 = st.context(book, "S2")
+local first = st.context_text(ctx2):match("^[^\n]*")
+ok(first == "- Close third person, past tense.", "the stable tier comes first in every scene's text (cache-friendly)")
+local tight = A{ noun = "context", action = "show", scene = "S1", budget = 60 }
+has(tight, "DROPPED", "an item over its tier's budget is dropped")
+has(tight, "over the tier's 60-char budget", "and the inspector says why")
+iserr(A{ noun = "context", action = "show", scene = "S99" }, "an unknown scene")
+
+-- ---- plan from the model, beat-level drafting, prose anchors ---------------------------------------------------
+has(A{ noun = "scene", action = "plan", chapter = 1 }, "Wrote .boggart/plans/ch01.md: 4 beats from 1 scene", "the plan file from the model")
+local p = sd.load_plan(sbk.load(B), 1)
+ok(p.beats[1].ref == "B1" and p.beats[2].ref == "B2" and p.beats[2].text == "Vera hands Moth the key.", "plan beats carry their model ids")
+ok(sd.render(p):find("- Vera hands Moth the key. [B2]", 1, true) ~= nil, "and render them back")
+has(A{ noun = "scene", action = "plan", chapter = 1 }, "Updated .boggart/plans/ch01.md: 0 beats", "re-planning adds nothing twice")
+A{ noun = "plan", action = "expand", n = 1, id = "1", lines = "Moth climbs the last ladder.\nThe station hums around him." }
+local packet = A{ noun = "draft", action = "next", n = 1 }
+has(packet, "## This scene, from the story model", "the packet carries the scene's selected context")
+has(packet, "THIS B1 [beat] Moth arrives at the station.", "with the beat being written marked")
+has(packet, "does NOT yet know", "and the POV's leak guard")
+hasnt(packet, "Guild's agent", "never the withheld twist")
+local w1 = A{ noun = "draft", action = "write", n = 1, text = "Moth climbed the last ladder, hand over hand.\n\nThe station hummed around him like a held breath." }
+has(w1, "Wrote 1 to chapters/01.md: 17 words; chapter 0 -> 17 words", "anchors are not counted as words")
+local chap = sbk.read(B .. "/chapters/01.md")
+has(chap, "hand over hand. <!-- l:1.1 B1 -->", "each paragraph is anchored to its plan line and model beat")
+has(chap, "held breath. <!-- l:1.2 B1 -->", "the second paragraph to the second line")
+hasnt(A{ noun = "chapter", action = "get", n = 1 }, "<!--", "reading the chapter does not show the anchors")
+local lg = A{ noun = "line", action = "get", n = 1, id = "1.2" }
+has(lg, "line 1.2: The station hums around him.", "line get: the plan line")
+has(lg, "The station hummed around him like a held breath.", "and the paragraph written from it")
+hasnt(lg, "<!--", "without the anchor")
+has(lg, "model beat B1 (scene S1): Moth arrives at the station.", "and the model beat behind it")
+has(A{ noun = "line", action = "list", n = 1 }, "1.1    B1    Moth climbed the last ladder", "line list")
+-- a beat whose prose does not come back one paragraph per line is anchored to the beat
+A{ noun = "plan", action = "expand", n = 1, id = "2", lines = "Vera holds out the key.\nMoth takes it." }
+A{ noun = "draft", action = "write", n = 1, text = "Vera held out the key.\n\nHe looked at it.\n\nThen he took it." }
+chap = sbk.read(B .. "/chapters/01.md")
+has(chap, "Then he took it. <!-- l:2 B2 -->", "a mismatched count anchors to the beat, not a guessed line")
+has(A{ noun = "line", action = "get", n = 1, id = "2" }, "He looked at it.", "line get by beat finds all its paragraphs")
+-- redo keeps the anchors of what it replaces
+A{ noun = "draft", action = "redo", n = 1, text = "Vera offered the key.\n\nHe waited.\n\nHe took it." }
+chap = sbk.read(B .. "/chapters/01.md")
+has(chap, "He took it. <!-- l:2 B2 -->", "redo re-anchors the new prose")
+hasnt(chap, "Then he took it.", "and the old prose is gone")
+ok(sbk.word_count(chap) == sbk.word_count(sbk.strip_anchors(chap)), "word_count ignores anchors")
+
+-- ---- the mirror carries the structure ------------------------------------------------------------------------
+ok(sys.stat(B .. "/.boggart/story/scenes.jsonl") == "file" and sys.stat(B .. "/.boggart/story/beats.jsonl") == "file",
+  "scenes and beats are mirrored into the book")
+sm.drop_book(book)
+bog.store.kv_del("story.mirror." .. book)
+local back = A{ noun = "scene", action = "get", id = "S1" }
+has(back, "B2 [decision] Vera hands Moth the key.", "a wiped store is restored from the mirror")
+has(back, "planned K2: moth learns F1 from vera-lind", "with the planned learning")
+iserr(A{ noun = "beat", action = "add", scene = "S2", text = "Moth again.", deltas = "move moth to archive" },
+  "plan-time checks work on the restored model")
+
+io.write(string.format("story_structure: %d passed, %d failed\n", passed, failed))
+if failed > 0 then os.exit(1) end

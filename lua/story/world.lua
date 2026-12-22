@@ -599,6 +599,8 @@ local function model_import(a)
   return "Imported: " .. table.concat(parts, ", ")
 end
 
+M.write = write
+
 M.ACTIONS = {
   entity = { add = entity_add, alias = entity_alias, update = entity_update, resolve = entity_resolve,
              list = entity_list, get = entity_get },

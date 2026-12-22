@@ -26,7 +26,9 @@
 --     - [ ] Moth waits below with the lamp, humming.
 --   - The door does not open.
 --
--- Beats are top-level bullets; paragraph lines are indented checkboxes. The
+-- Beats are top-level bullets; paragraph lines are indented checkboxes. A
+-- beat ending in [B4] is tied to that st_beat row of the story model (story
+-- scene plan writes them; lua/story/structure.lua). The
 -- next step is always the FIRST unfinished thing in reading order: a beat with
 -- no lines is outlined (expanded into paragraph lines), else its first
 -- unchecked line is written. So the outline never runs far ahead of the prose,
@@ -83,7 +85,10 @@ function M.parse(text)
     local beat = l:match("^%- (.*)$")
     if beat then
       beat = beat:gsub("^%[[ xX]%]%s*", "")
-      cur = { text = beat, lines = {}, notes = {} }
+      -- a trailing [B4] ties the plan beat to its st_beat row (story model, M3)
+      local bt, ref = beat:match("^(.-)%s*%[(B%d+)%]%s*$")
+      if bt then beat = bt end
+      cur = { text = beat, ref = ref, lines = {}, notes = {} }
       p.beats[#p.beats + 1] = cur
     elseif cur then
       local box, t = l:match("^%s+%- %[([ xX])%]%s*(.*)$")
@@ -129,7 +134,7 @@ function M.render(p)
   for _, l in ipairs(p.preamble) do out[#out + 1] = l end
   if #p.preamble > 0 then out[#out + 1] = "" end
   for _, b in ipairs(p.beats) do
-    out[#out + 1] = "- " .. b.text
+    out[#out + 1] = "- " .. b.text .. (b.ref and (" [" .. b.ref .. "]") or "")
     for _, l in ipairs(b.lines) do out[#out + 1] = "  - [" .. (l.done and "x" or " ") .. "] " .. l.text end
     for _, nt in ipairs(b.notes) do out[#out + 1] = nt end
   end
@@ -377,6 +382,20 @@ function M.packet(book, n, p, task, opts)
   end
   add("Chapter plan", table.concat(plan_lines, "\n"), nil, true)
 
+  -- 2b. a plan beat tied to the story model ([B4]) brings its scene's
+  -- selected context: what the beat plans, where everyone is and what they
+  -- hold, and what the POV must not let slip. Tier 1 (the rules) is already
+  -- in "Settled for this book".
+  if task.beat.ref then
+    local okc, scene_ctx = pcall(function()
+      local st = require("story.structure")
+      local sid = st.scene_of_beat(book.name, task.beat.ref)
+      local ctx = sid and st.context(book.name, sid, { beat = task.beat.ref })
+      return ctx and st.context_text(ctx, { [1] = true })
+    end)
+    if okc and scene_ctx then add("This scene, from the story model", scene_ctx, math.floor(budget * 0.15), false, 3) end
+  end
+
   -- 3-4. who is here, and what the canon says about it
   local here = task.beat.text
   for _, l in ipairs(task.lines or {}) do here = here .. " " .. l.text end
@@ -533,6 +552,47 @@ function M.style_lines(book, p, prose, label)
   return out, r
 end
 
+-- ---- prose anchors -----------------------------------------------------------------------------
+-- Each written paragraph ends with an invisible anchor back to the plan line
+-- it was written from: `<!-- l:3.2 -->`, plus the beat's story-model id when
+-- the plan beat has one (`<!-- l:3.2 B4 -->`). When a beat's prose does not
+-- come back one paragraph per line, every paragraph is anchored to the beat
+-- (`<!-- l:3 -->`) rather than guessing which paragraph is which line.
+-- Word counts, the packet's tail and chapter reads drop them (book.strip_anchors).
+local function paragraphs(text)
+  local out, pos = {}, 1
+  while true do
+    local s, e = text:find("\n[ \t]*\n%s*", pos)
+    local para = text:sub(pos, (s or #text + 1) - 1):gsub("^%s+", ""):gsub("%s+$", "")
+    if para ~= "" then out[#out + 1] = para end
+    if not s then break end
+    pos = e + 1
+  end
+  return out
+end
+M.paragraphs = paragraphs
+
+function M.anchor_tag(id, ref) return "<!-- l:" .. id .. (ref and (" " .. ref) or "") .. " -->" end
+
+-- prose + the line ids it covers (+ beat id, + the beat's model ref) -> anchored prose
+function M.anchor(prose, ids, beat_id, ref)
+  local paras = paragraphs(prose)
+  for i, para in ipairs(paras) do
+    paras[i] = para .. " " .. M.anchor_tag(#paras == #ids and ids[i] or beat_id, ref)
+  end
+  return table.concat(paras, "\n\n")
+end
+
+-- -> { {id=, ref=, text= (anchor stripped), n= paragraph number} } in file order
+function M.anchors(text)
+  local out = {}
+  for i, para in ipairs(paragraphs(tostring(text or ""))) do
+    local id, ref = para:match("<!%-%- l:([%d%.]+)%s*(B?%d*)%s*%-%->")
+    if id then out[#out + 1] = { id = id, ref = ref ~= "" and ref or nil, n = i, text = sb.strip_anchors(para) } end
+  end
+  return out
+end
+
 -- Append the prose for the next write task (a beat, or a line with unit=line).
 -- -> report text, info | nil, err
 function M.write(book, n, p, id, text, opts)
@@ -559,13 +619,16 @@ function M.write(book, n, p, id, text, opts)
   end
   local before_words = existing and chapter_words(book, target) or 0
   local new
+  local ids = {}
+  for _, l in ipairs(task.lines) do ids[#ids + 1] = l.id end
+  local anchored = M.anchor(prose, ids, task.beat.id, task.beat.ref)
   if not existing or not existing:match("%S") then
-    new = "# " .. (p.meta.title or ("Chapter " .. n)) .. "\n\n" .. prose .. "\n"
+    new = "# " .. (p.meta.title or ("Chapter " .. n)) .. "\n\n" .. anchored .. "\n"
     p.last_off = 0
   else
     local base = existing:gsub("%s+$", "")
     p.last_off = #base
-    new = base .. "\n\n" .. prose .. "\n"
+    new = base .. "\n\n" .. anchored .. "\n"
   end
   local okw, we = write_file(full, new)
   if not okw then return nil, "could not write " .. target .. ": " .. tostring(we) end
@@ -612,10 +675,19 @@ function M.redo(book, n, p, text, opts)
   if prose == "" then return nil, "empty prose" end
   local old = existing:sub(p.last_off + 1):gsub("^%s+", ""):gsub("%s+$", "")
   if p.last_off == 0 then old = old:gsub("^#[^\n]*\n+", "") end
+  -- the rewrite keeps the anchors of what it replaces
+  local was = M.anchors(old)
+  old = sb.strip_anchors(old)
+  local anchored = prose
+  if #was > 0 then
+    local ids = {}
+    for _, x in ipairs(was) do ids[#ids + 1] = x.id end
+    anchored = M.anchor(prose, ids, tostring(p.last_id):match("^(%d+)"), was[1].ref)
+  end
   local head = existing:sub(1, p.last_off)
   local new
-  if p.last_off == 0 then new = "# " .. (p.meta.title or ("Chapter " .. n)) .. "\n\n" .. prose .. "\n"
-  else new = head .. "\n\n" .. prose .. "\n" end
+  if p.last_off == 0 then new = "# " .. (p.meta.title or ("Chapter " .. n)) .. "\n\n" .. anchored .. "\n"
+  else new = head .. "\n\n" .. anchored .. "\n" end
   local okw, we = write_file(full, new)
   if not okw then return nil, tostring(we) end
   checkpoint(book, n, tostring(p.last_id):match("^(%d+)"))

@@ -56,7 +56,7 @@ M.READER = "reader"
 -- ---- schema ------------------------------------------------------------------------------
 M.TABLES = { "st_entity", "st_alias", "st_event", "st_delta", "st_fact", "st_knows", "st_promise",
              "st_exemption", "st_proposal", "st_change", "st_seq", "st_fts",
-             "st_dimension", "st_ledger", "st_assumption", "st_rule" }
+             "st_dimension", "st_ledger", "st_assumption", "st_rule", "st_scene", "st_beat" }
 local ready = false
 function M.ensure_schema()
   if ready then return true end
@@ -97,9 +97,27 @@ function M.ensure_schema()
         source TEXT, PRIMARY KEY (book, id))]],
     [[CREATE TABLE IF NOT EXISTS st_rule (book TEXT, id TEXT, kind TEXT, body TEXT, test TEXT, severity TEXT,
         status TEXT, source TEXT, PRIMARY KEY (book, id))]],
+    -- M3: the structure the prose is expanded from. A scene has a narrative
+    -- position (pos) and a story time (t) of its own -- a flashback is a scene
+    -- whose t is earlier than its neighbours'. A beat is one line of what the
+    -- scene does; its planned deltas are st_event rows with status 'planned'
+    -- and its planned learning st_knows rows with status 'planned'.
+    [[CREATE TABLE IF NOT EXISTS st_scene (book TEXT, id TEXT, chapter INTEGER, pos REAL, t REAL, title TEXT,
+        summary TEXT, pov TEXT, place TEXT, cast_ids TEXT, goal TEXT, status TEXT, source TEXT, PRIMARY KEY (book, id))]],
+    [[CREATE TABLE IF NOT EXISTS st_beat (book TEXT, id TEXT, scene TEXT, ord INTEGER, kind TEXT, importance INTEGER,
+        body TEXT, pays TEXT, status TEXT, source TEXT, PRIMARY KEY (book, id))]],
     [[CREATE VIRTUAL TABLE IF NOT EXISTS st_fts USING fts5(book UNINDEXED, kind UNINDEXED, id UNINDEXED,
         text, tokenize = 'porter unicode61')]],
   } do run(sql) end
+  -- columns M3 added to M1 tables: a store made before them is upgraded in
+  -- place (CREATE IF NOT EXISTS leaves an existing table as it was)
+  for _, c in ipairs{ { "st_event", "beat" }, { "st_knows", "beat" } } do
+    local have = false
+    for _, r in ipairs(db():query("PRAGMA table_info(" .. c[1] .. ")", {}) or {}) do
+      if r.name == c[2] then have = true end
+    end
+    if not have then run("ALTER TABLE " .. c[1] .. " ADD COLUMN " .. c[2] .. " TEXT") end
+  end
   ready = true
   return true
 end
@@ -111,7 +129,7 @@ end
 
 -- ---- ids, names -----------------------------------------------------------------------
 local PREFIX = { fact = "F", event = "E", knows = "K", promise = "P", exemption = "X", proposal = "Q", change = "",
-                 ledger = "L", assumption = "A", rule = "R" }
+                 ledger = "L", assumption = "A", rule = "R", scene = "S", beat = "B" }
 local function next_id(book, kind)
   local r = one("SELECT n FROM st_seq WHERE book = ? AND kind = ?", { book, kind })
   local n = (r and r.n or 0) + 1
@@ -323,10 +341,10 @@ function M.add_event(book, ev, via)
     end
   end
   local id = ev.id or next_id(book, "event")
-  run([[INSERT INTO st_event(book,id,t,pos,scene,kind,summary,secret,status,source,confidence)
-        VALUES(?,?,?,?,NULLIF(?,''),?,?,?,?,?,?)]],
+  run([[INSERT INTO st_event(book,id,t,pos,scene,kind,summary,secret,status,source,confidence,beat)
+        VALUES(?,?,?,?,NULLIF(?,''),?,?,?,?,?,?,NULLIF(?,''))]],
     { book, id, t, pos, S(ev.scene), ev.kind or "event", ev.summary or "", ev.secret and 1 or 0,
-      ev.status or "canon", ev.source or via or "author", tonumber(ev.confidence) or 1 })
+      ev.status or "canon", ev.source or via or "author", tonumber(ev.confidence) or 1, S(ev.beat) })
   for i, d in ipairs(deltas) do
     run([[INSERT INTO st_delta(book,event,n,op,entity,field,value,target) VALUES(?,?,?,?,?,NULLIF(?,''),NULLIF(?,''),NULLIF(?,''))]],
       { book, id, i, d.op, d.entity, S(d.field), S(d.value), S(d.target) })
@@ -337,20 +355,23 @@ function M.add_event(book, ev, via)
 end
 
 -- ---- state as of t: the replay ----------------------------------------------------------------------
-local function canon_deltas(book, upto_t, entity)
+-- `planned` also replays the plan's own deltas (st_event status 'planned'):
+-- the world as the plan will have made it, which is what a new beat is
+-- checked against. Without it, only canon counts.
+local function canon_deltas(book, upto_t, entity, planned)
   local sql = [[SELECT d.*, e.t AS t, e.id AS ev FROM st_delta d JOIN st_event e ON e.book = d.book AND e.id = d.event
-                WHERE d.book = ? AND e.status = 'canon' AND e.t <= ?]]
-  local p = { book, upto_t }
+                WHERE d.book = ? AND e.status IN ('canon', ?) AND e.t <= ?]]
+  local p = { book, planned and "planned" or "canon", upto_t }
   if entity then sql = sql .. " AND (d.entity = ? OR d.target = ?)"; p[#p + 1] = entity; p[#p + 1] = entity end
   return q(sql .. " ORDER BY e.t, e.id, d.n", p)
 end
 
 -- -> { id, place, ended, fields = {k=v}, holds = {item=true}, relations = {other={field=n}},
 --      history = { {t, event, op, ...} } }
-function M.state(book, id, t)
+function M.state(book, id, t, opts)
   t = tonumber(t) or math.huge
   local st = { id = id, fields = {}, holds = {}, relations = {}, history = {} }
-  for _, d in ipairs(canon_deltas(book, t, id)) do
+  for _, d in ipairs(canon_deltas(book, t, id, opts and opts.planned)) do
     if d.entity == id then
       if d.op == "move" then st.place = d.target
       elseif d.op == "acquire" then st.holds[d.target] = true
@@ -388,9 +409,9 @@ function M.state(book, id, t)
 end
 
 -- Who holds an item at t (the last acquire not followed by a lose).
-function M.holder(book, item, t)
+function M.holder(book, item, t, opts)
   local h
-  for _, d in ipairs(canon_deltas(book, tonumber(t) or math.huge, item)) do
+  for _, d in ipairs(canon_deltas(book, tonumber(t) or math.huge, item, opts and opts.planned)) do
     if d.target == item and d.op == "acquire" then h = d.entity
     elseif d.target == item and d.op == "lose" and d.entity == h then h = nil end
   end
@@ -398,9 +419,9 @@ function M.holder(book, item, t)
 end
 
 -- Who is at a place at t (their last move).
-function M.present(book, place, t)
+function M.present(book, place, t, opts)
   local where = {}
-  for _, d in ipairs(canon_deltas(book, tonumber(t) or math.huge)) do
+  for _, d in ipairs(canon_deltas(book, tonumber(t) or math.huge, nil, opts and opts.planned)) do
     if d.op == "move" then where[d.entity] = d.target end
     if d.op == "end" then where[d.entity] = nil end
   end
@@ -512,22 +533,23 @@ function M.add_knows(book, k, via)
   end
   local id = k.id or next_id(book, "knows")
   run([[INSERT INTO st_knows(book,id,holder,fact,learned_t,learned_pos,how,from_entity,confidence,version,
-        superseded_by,status,source) VALUES(?,?,?,?,NULLIF(?,-1),NULLIF(?,-1),?,NULLIF(?,''),?,?,NULL,?,?)]],
+        superseded_by,status,source,beat) VALUES(?,?,?,?,NULLIF(?,-1),NULLIF(?,-1),?,NULLIF(?,''),?,?,NULL,?,?,NULLIF(?,''))]],
     { book, id, holder, f.id, N(lt), N(lp), how, S(from), tonumber(k.confidence) or 1, k.version or "",
-      k.status or "canon", k.source or via or "author" })
+      k.status or "canon", k.source or via or "author", S(k.beat) })
   if k.version and k.version ~= "" then fts_put(book, "knows", id, k.version) end
   log_change(book, "knows", id, nil, { holder = holder, fact = f.id, t = lt, pos = lp, how = how }, via)
   return id
 end
 
 -- What `holder` knows as of t (a character) or pos (the reader).
-function M.known(book, holder, at)
+-- opts.planned also counts what the plan has them learn.
+function M.known(book, holder, at, opts)
   at = tonumber(at) or math.huge
   local col = holder == M.READER and "learned_pos" or "learned_t"
   return q([[SELECT k.*, f.body AS fact_body, f.subject AS subject, f.status AS fact_status, f.visibility AS visibility
              FROM st_knows k JOIN st_fact f ON f.book = k.book AND f.id = k.fact
-             WHERE k.book = ? AND k.holder = ? AND k.status = 'canon' AND k.]] .. col .. [[ <= ?
-             ORDER BY k.]] .. col .. ", k.id", { book, holder, at })
+             WHERE k.book = ? AND k.holder = ? AND k.status IN ('canon', ?) AND k.]] .. col .. [[ <= ?
+             ORDER BY k.]] .. col .. ", k.id", { book, holder, (opts and opts.planned) and "planned" or "canon", at })
 end
 
 -- Facts `holder` does NOT know as of `at`: canon SECRET facts (and, with
@@ -817,6 +839,13 @@ local function write_content(kind, action, p)
   elseif kind == "knows" then t(p.version)
   elseif kind == "promise" then t(p.body); t(p.payoff)
   elseif kind == "interview" then t(p.answer)
+  elseif kind == "scene" then t(p.title); t(p.summary); t(p.goal)
+  elseif kind == "beat" then
+    t(p.text); t(p.promise)
+    for _, line in ipairs(type(p.deltas) == "table" and p.deltas or M.split_deltas(p.deltas)) do
+      local d = type(line) == "table" and line or M.parse_delta(line)
+      if d and d.op == "set" then sets[#sets + 1] = d; t(tostring(d.value)) end
+    end
   end
   return texts, sets
 end
@@ -1002,6 +1031,8 @@ M.APPLY["exemption.add"] = function(book, p, via) return M.add_exemption(book, p
 M.APPLY["rule.add"] = function(book, p, via) return M.add_rule(book, p, via) end
 M.APPLY["rule.retire"] = function(book, p, via) return M.retire_rule(book, p.id, via) end
 M.APPLY["interview.answer"] = function(book, p, via) return M.answer(book, p, via) end
+M.fts_put = fts_put
+M.log_change = log_change
 M.APPLY["interview.state"] = function(book, p, via) return M.set_dimension(book, p.dimension, p.state, p.note, via) end
 
 -- ---- search --------------------------------------------------------------------------------------------
@@ -1032,6 +1063,8 @@ M.MIRROR = {
   { file = "ledger", tbl = "st_ledger", key = "id" },
   { file = "assumptions", tbl = "st_assumption", key = "id" },
   { file = "rules", tbl = "st_rule", key = "id" },
+  { file = "scenes", tbl = "st_scene", key = "id" },
+  { file = "beats", tbl = "st_beat", key = "id" },
   { file = "seq", tbl = "st_seq", key = "kind" },
 }
 
@@ -1116,6 +1149,10 @@ function M.import(book, root)
   for _, k in ipairs(q("SELECT id, version FROM st_knows WHERE book = ?", { book })) do fts_put(book, "knows", k.id, k.version) end
   for _, r in ipairs(q("SELECT id, body FROM st_rule WHERE book = ?", { book })) do fts_put(book, "rule", r.id, r.body) end
   for _, l in ipairs(q("SELECT id, answer FROM st_ledger WHERE book = ?", { book })) do fts_put(book, "ledger", l.id, l.answer) end
+  for _, s in ipairs(q("SELECT id, title, summary FROM st_scene WHERE book = ?", { book })) do
+    fts_put(book, "scene", s.id, (s.title or "") .. "\n" .. (s.summary or ""))
+  end
+  for _, bt in ipairs(q("SELECT id, body FROM st_beat WHERE book = ?", { book })) do fts_put(book, "beat", bt.id, bt.body) end
   bog.store.kv_set("story.mirror." .. book, require("workflow").hash(table.concat(all, "\0")))
   return counts
 end
