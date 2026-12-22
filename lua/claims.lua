@@ -1,8 +1,8 @@
 -- claims.lua -- a shared "blackboard" of which agent is editing which file, so
--- concurrent agents coordinate instead of colliding. In a swarm the actors are
--- coroutines sharing this one process, so this in-memory registry is
--- shared between them; a coordinator hands out work, and agents claim the files
--- they touch.
+-- concurrent agents coordinate instead of colliding. The registry is a table in
+-- the local store, so the coroutines of one swarm and every other boggart
+-- process on the machine read the same claims; a coordinator hands out work,
+-- and agents claim the files they touch.
 --
 -- It is ADVISORY: a claim warns and coordinates, it does not physically lock a
 -- file. The strong isolation is a git worktree per agent (see
@@ -32,13 +32,11 @@ function M.mode()
   return M.MODE == "refuse" and "refuse" or "warn"
 end
 
--- path -> { writer = agent|nil, readers = { [agent] = true, ... } }
-local reg = {}
-
+-- A string, since it is stored and compared as one; a session id is a number.
 function M.current()
-  return (bog and bog.current_agent)
+  return tostring((bog and bog.current_agent)
     or (bog and bog.session and bog.session.id)
-    or "main"
+    or "main")
 end
 
 -- Light normalisation so "./a" and "a" are the same claim. Not a realpath (sys
@@ -55,87 +53,347 @@ local function norm(path)
   return path
 end
 
-local function entry(path)
-  local e = reg[path]
-  if not e then
-    local n = 0
-    for _ in pairs(reg) do n = n + 1 end
-    assert(n < M.LIMITS.claims, "claim table budget exhausted")
-    e = { writer = nil, readers = {} }
-    reg[path] = e
+-- ---- where claims live -------------------------------------------------------
+-- In the local store (bog.db), so every boggart process on this machine --
+-- bmux server agents, Studio, workers, a CLI -- sees the same claims, not just
+-- the coroutines of one process (BSWARM-53). A row is one holder's claim on one
+-- path. Two kinds of owner:
+--
+--   attached  owner_pid/owner_host/owner_started name the process that took it.
+--             It lives while that process does AND its lease is unexpired; the
+--             process renews the lease on every tool call (M.touch), so a
+--             crash frees its files at once on this host (pid probe) and within
+--             one lease elsewhere (no probe across hosts).
+--   detached  owner_pid 0: a claim that outlives the process that made it,
+--             e.g. `tracker claim` from the CLI linking paths to a ticket
+--             (BPROJ-30). It lives until its lease runs out or it is released,
+--             and belongs to its holder name in any process.
+--
+-- Dead and expired rows are deleted when a claim, list or holder query meets
+-- them, so nothing has to sweep. Before the store is open (a bare --eval
+-- script) a private in-memory database stands in: claims are then
+-- process-local, exactly what they were before the store held them.
+M.LEASE_S = 60          -- an attached claim's lease, renewed per tool call
+M.RENEW_EVERY_S = 5     -- at most one renewal write per this many seconds
+
+function M.lease_s()
+  local v = tonumber(os.getenv("BOGGART_CLAIMS_LEASE") or "")
+  if v and v > 0 then return math.floor(v) end
+  return M.LEASE_S
+end
+
+-- Seconds. Replaceable so a test can step past a lease without sleeping.
+M.now = os.time
+
+local SCHEMA = [[
+CREATE TABLE IF NOT EXISTS file_claims (
+  path TEXT NOT NULL,
+  holder TEXT NOT NULL,                  -- agent id or a name the claimer gave
+  mode TEXT NOT NULL,                    -- write | read
+  ticket TEXT NOT NULL DEFAULT '',       -- tracker key the work is for, or ''
+  owner_pid INTEGER NOT NULL DEFAULT 0,  -- 0: detached (lease only)
+  owner_host TEXT NOT NULL DEFAULT '',
+  owner_started TEXT,
+  lease_until INTEGER NOT NULL,          -- seconds
+  created INTEGER,
+  PRIMARY KEY (path, holder, owner_host, owner_pid)
+);
+CREATE INDEX IF NOT EXISTS file_claims_owner ON file_claims(owner_host, owner_pid);
+CREATE INDEX IF NOT EXISTS file_claims_ticket ON file_claims(ticket);
+]]
+
+local private, ready_for
+local function conn()
+  local c = bog and bog.db
+  if not c then
+    if not private then private = assert(db.open(":memory:")) end
+    c = private
   end
+  if ready_for ~= c then
+    assert(c:exec(SCHEMA))
+    ready_for = c
+  end
+  return c
+end
+
+-- This process as an owner. The host is the machine id when there is one,
+-- since macOS renames the host on a network change and a dead owner on this
+-- machine must not start looking remote (and so unprobeable).
+local me
+local function owner()
+  if me then return me end
+  local TS = require("threadstore")
+  local pid = sys.pid()
+  local host = (sys.machine_id and sys.machine_id()) or TS.hostname()
+  me = { pid = pid, host = host, started = TS.pid_started(pid) or "" }
+  return me
+end
+
+-- Is row r still held? Our own rows are, without a lease check: we are alive,
+-- and a row under our pid but another start token is a dead predecessor's.
+local function live(r, t)
+  local o = owner()
+  if r.owner_pid ~= 0 and r.owner_host == o.host and r.owner_pid == o.pid then
+    return (r.owner_started or "") == o.started
+  end
+  if r.lease_until <= t then return false end
+  if r.owner_pid == 0 or r.owner_host ~= o.host then return true end
+  local TS = require("threadstore")
+  if not TS.pid_alive(r.owner_pid) then return false end
+  if r.owner_started and r.owner_started ~= "" then
+    local tok = TS.pid_started(r.owner_pid)
+    if tok and tok ~= r.owner_started then return false end
+  end
+  return true
+end
+
+-- Does row r belong to `agent` here? An attached row only in this process; a
+-- detached row by its holder name wherever the agent runs.
+local function mine(r, agent)
+  if r.holder ~= agent then return false end
+  if r.owner_pid == 0 then return true end
+  local o = owner()
+  return r.owner_pid == o.pid and r.owner_host == o.host
+end
+
+local function describe(kind, r)
+  local s = "held for " .. kind .. " by " .. r.holder
+  if r.ticket ~= "" then s = s .. " for " .. r.ticket end
+  local o = owner()
+  if r.owner_pid ~= 0 and not (r.owner_pid == o.pid and r.owner_host == o.host) then
+    s = s .. " (pid " .. r.owner_pid .. (r.owner_host ~= o.host and (" on " .. r.owner_host) or "") .. ")"
+  end
+  return s
+end
+
+-- One write transaction. BEGIN IMMEDIATE takes the write lock before the read,
+-- so two processes deciding on the same free path cannot both take it. Inside
+-- a caller's transaction that is not allowed, and a savepoint nests instead.
+local function atomic(c, fn)
+  local sp = false
+  local ok, e = c:exec("BEGIN IMMEDIATE")
+  if not ok then
+    if not tostring(e):find("within a transaction", 1, true) then error(e, 0) end
+    assert(c:exec("SAVEPOINT claims")); sp = true
+  end
+  local res = table.pack(pcall(fn))
+  if res[1] then
+    assert(c:exec(sp and "RELEASE claims" or "COMMIT"))
+  else
+    if sp then c:exec("ROLLBACK TO claims"); c:exec("RELEASE claims") else c:exec("ROLLBACK") end
+    error(res[2], 0)
+  end
+  return table.unpack(res, 2, res.n)
+end
+
+-- The live rows on `path` (deleting the dead ones met on the way).
+local function rows_for(c, path, t)
+  local out = {}
+  for _, r in ipairs(c:query("SELECT rowid AS rid, * FROM file_claims WHERE path=? ORDER BY created, holder",
+                             { path }) or {}) do
+    if live(r, t) then out[#out + 1] = r
+    else c:run("DELETE FROM file_claims WHERE rowid=?", { r.rid }) end
+  end
+  return out
+end
+
+local have_attached = false
+local last_touch = 0
+
+local function claim_one(c, path, mode, agent, opts, t)
+  local others, own = {}, false
+  local o = owner()
+  local pid, host = 0, ""
+  if not opts.detached then pid, host = o.pid, o.host end
+  for _, r in ipairs(rows_for(c, path, t)) do
+    if not mine(r, agent) then others[#others + 1] = r
+    elseif r.owner_pid == pid and r.owner_host == host then own = true end
+  end
+  for _, r in ipairs(others) do
+    if r.mode == "write" then return nil, describe("write", r) end
+  end
+  if mode == "write" then
+    for _, r in ipairs(others) do
+      if r.mode == "read" then return nil, describe("read", r) end
+    end
+  end
+  if not own then
+    local n = c:query("SELECT COUNT(*) AS n FROM file_claims")[1].n
+    assert(n < M.LIMITS.claims, "claim table budget exhausted")
+  end
+  local lease = opts.detached and (tonumber(opts.lease) or M.lease_s()) or M.lease_s()
+  -- an upgrade to write sticks; a read claim never downgrades a write
+  assert(c:run("INSERT INTO file_claims(path, holder, mode, ticket, owner_pid, owner_host, owner_started, "
+    .. "lease_until, created) VALUES (?,?,?,?,?,?,?,?,?) "
+    .. "ON CONFLICT(path, holder, owner_host, owner_pid) DO UPDATE SET "
+    .. "mode = CASE WHEN file_claims.mode='write' THEN 'write' ELSE excluded.mode END, "
+    .. "ticket = CASE WHEN excluded.ticket<>'' THEN excluded.ticket ELSE file_claims.ticket END, "
+    .. "lease_until = excluded.lease_until",
+    { path, agent, mode, opts.ticket or "", pid, host, pid ~= 0 and o.started or "", t + lease, t }))
+  if pid ~= 0 then have_attached = true end
+  return true
+end
+
+-- claim(path, mode, agent, opts) -> true | nil, holder_description
+-- mode "write" is exclusive; "read" is shared with other readers but not a writer.
+-- opts: { ticket = "KEY" } links the claim to a tracker ticket; { detached =
+-- true, lease = seconds } makes it outlive this process (see above).
+function M.claim(path, mode, agent, opts)
+  path = norm(path)
+  agent = tostring(agent or M.current())
+  mode = mode == "read" and "read" or "write"
+  opts = opts or {}
+  local c = conn()
+  local t = M.now()
+  local ok, held = atomic(c, function() return claim_one(c, path, mode, agent, opts, t) end)
+  M.touch()
+  return ok, held
+end
+
+-- claim_many(paths, mode, agent, opts) -> true | nil, path, holder_description
+-- All or none: the first contested path undoes the rest of the batch.
+function M.claim_many(paths, mode, agent, opts)
+  agent = tostring(agent or M.current())
+  mode = mode == "read" and "read" or "write"
+  opts = opts or {}
+  local c = conn()
+  local t = M.now()
+  local ok, bad, held = pcall(atomic, c, function()
+    for _, p in ipairs(paths) do
+      local got, why = claim_one(c, norm(p), mode, agent, opts, t)
+      if not got then error({ path = norm(p), held = why }, 0) end
+    end
+    return true
+  end)
+  if ok then return true end
+  if type(bad) == "table" then return nil, bad.path, bad.held end
+  error(bad, 0)
+end
+
+-- touch() renews this process's attached leases. Called on every tool call
+-- (lua/invoke.lua); throttled, and free when this process holds nothing.
+function M.touch()
+  if not have_attached then return end
+  local t = M.now()
+  -- a clock that stepped back (or a test's) renews rather than waiting it out
+  if t >= last_touch and t - last_touch < M.RENEW_EVERY_S then return end
+  last_touch = t
+  local o = owner()
+  local r = conn():run("UPDATE file_claims SET lease_until=? WHERE owner_pid=? AND owner_host=?",
+                       { t + M.lease_s(), o.pid, o.host })
+  if r and r.changes == 0 then have_attached = false end
+end
+
+-- release(path, agent, opts): this process's claim by `agent`; with opts.detached
+-- the agent's detached claim on the path instead.
+function M.release(path, agent, opts)
+  path = norm(path)
+  agent = tostring(agent or M.current())
+  local c = conn()
+  if opts and opts.detached then
+    c:run("DELETE FROM file_claims WHERE path=? AND holder=? AND owner_pid=0", { path, agent })
+  else
+    local o = owner()
+    c:run("DELETE FROM file_claims WHERE path=? AND holder=? AND owner_pid=? AND owner_host=?",
+          { path, agent, o.pid, o.host })
+  end
+end
+
+-- Drop everything an agent holds in this process -- wired to the scheduler's
+-- actor exit so a dead agent does not hold files hostage. Detached claims stay:
+-- they were made to outlive whoever made them.
+function M.release_all(agent)
+  agent = tostring(agent or M.current())
+  local o = owner()
+  conn():run("DELETE FROM file_claims WHERE holder=? AND owner_pid=? AND owner_host=?", { agent, o.pid, o.host })
+end
+
+-- release_ticket(key, paths?) -> n: drop the detached claims linked to a
+-- ticket (all of them, or only these paths).
+function M.release_ticket(key, paths)
+  local c = conn()
+  local n = 0
+  if paths and #paths > 0 then
+    for _, p in ipairs(paths) do
+      local r = c:run("DELETE FROM file_claims WHERE ticket=? AND owner_pid=0 AND path=?", { key, norm(p) })
+      n = n + (r and r.changes or 0)
+    end
+  else
+    local r = c:run("DELETE FROM file_claims WHERE ticket=? AND owner_pid=0", { key })
+    n = r and r.changes or 0
+  end
+  return n
+end
+
+local function shape(path, rows)
+  local e = { path = path, writer = nil, readers = {}, ticket = nil, holders = {} }
+  local seen = {}
+  for _, r in ipairs(rows) do
+    e.holders[#e.holders + 1] = { holder = r.holder, mode = r.mode, ticket = r.ticket ~= "" and r.ticket or nil,
+      pid = r.owner_pid ~= 0 and r.owner_pid or nil, host = r.owner_host ~= "" and r.owner_host or nil,
+      lease_until = r.lease_until }
+    if r.mode == "write" then
+      e.writer = e.writer or r.holder
+      if r.ticket ~= "" then e.ticket = e.ticket or r.ticket end
+    elseif not seen[r.holder] then
+      seen[r.holder] = true
+      e.readers[#e.readers + 1] = r.holder
+    end
+  end
+  table.sort(e.readers)
   return e
 end
 
-local function other_readers(e, agent)
-  for a in pairs(e.readers) do if a ~= agent then return a end end
-  return nil
-end
-
--- claim(path, mode, agent) -> true | nil, holder_description
--- mode "write" is exclusive; "read" is shared with other readers but not a writer.
-function M.claim(path, mode, agent)
-  path = norm(path)
-  agent = agent or M.current()
-  mode = mode or "write"
-  local e = entry(path)
-
-  if mode == "write" then
-    if e.writer and e.writer ~= agent then
-      return nil, "held for write by " .. e.writer
-    end
-    local r = other_readers(e, agent)
-    if r then return nil, "held for read by " .. r end
-    e.writer = agent
-    e.readers[agent] = nil
-    return true
-  else -- read
-    if e.writer and e.writer ~= agent then
-      return nil, "held for write by " .. e.writer
-    end
-    e.readers[agent] = true
-    return true
-  end
-end
-
-function M.release(path, agent)
-  path = norm(path)
-  agent = agent or M.current()
-  local e = reg[path]
-  if not e then return end
-  if e.writer == agent then e.writer = nil end
-  e.readers[agent] = nil
-  if not e.writer and not next(e.readers) then reg[path] = nil end
-end
-
--- Drop everything an agent holds -- wire to swarm:actor_stopped so a dead agent
--- does not hold files hostage.
-function M.release_all(agent)
-  agent = agent or M.current()
-  for path, e in pairs(reg) do
-    if e.writer == agent then e.writer = nil end
-    e.readers[agent] = nil
-    if not e.writer and not next(e.readers) then reg[path] = nil end
-  end
-end
-
+-- holder(path) -> { writer, readers, ticket, holders } | nil
 function M.holder(path)
-  local e = reg[norm(path)]
-  if not e then return nil end
-  return { writer = e.writer, readers = (function()
-    local rs = {}; for a in pairs(e.readers) do rs[#rs + 1] = a end; table.sort(rs); return rs
-  end)() }
+  path = norm(path)
+  local c = conn()
+  local rows = atomic(c, function() return rows_for(c, path, M.now()) end)
+  if #rows == 0 then return nil end
+  return shape(path, rows)
 end
 
-function M.list()
+-- list(filter) -> { {path, writer, readers, ticket, holders} }, every live claim
+-- in the store; filter.ticket keeps those linked to one ticket.
+function M.list(filter)
+  local c = conn()
+  local t = M.now()
+  return atomic(c, function()
+    local paths = {}
+    local sql, p = "SELECT DISTINCT path FROM file_claims ORDER BY path", {}
+    if filter and filter.ticket then
+      sql, p = "SELECT DISTINCT path FROM file_claims WHERE ticket=? ORDER BY path", { filter.ticket }
+    end
+    for _, r in ipairs(c:query(sql, p) or {}) do paths[#paths + 1] = r.path end
+    local out = {}
+    for _, path in ipairs(paths) do
+      local rows = rows_for(c, path, t)
+      if filter and filter.ticket then
+        local keep = {}
+        for _, r in ipairs(rows) do if r.ticket == filter.ticket then keep[#keep + 1] = r end end
+        rows = keep
+      end
+      if #rows > 0 then out[#out + 1] = shape(path, rows) end
+    end
+    return out
+  end)
+end
+
+-- One line per claimed path: who writes, who reads, and for which ticket, with
+-- the pid when the holder is another process.
+function M.lines(rows)
+  local o = owner()
   local out = {}
-  for path, e in pairs(reg) do
-    local rs = {}
-    for a in pairs(e.readers) do rs[#rs + 1] = a end
-    table.sort(rs)
-    out[#out + 1] = { path = path, writer = e.writer, readers = rs }
+  for _, r in ipairs(rows) do
+    local parts = {}
+    for _, h in ipairs(r.holders) do
+      local s = h.mode .. ":" .. h.holder
+      if h.ticket then s = s .. "[" .. h.ticket .. "]" end
+      if h.pid and not (h.pid == o.pid and h.host == o.host) then s = s .. "(pid " .. h.pid .. ")" end
+      parts[#parts + 1] = s
+    end
+    out[#out + 1] = string.format("%-40s %s", r.path, table.concat(parts, "  "))
   end
-  table.sort(out, function(a, b) return a.path < b.path end)
   return out
 end
 
@@ -173,20 +431,13 @@ M.tools = {
   },
 
   claims = {
-    description = "Show which agent is editing which file (the shared edit blackboard).",
+    description = "Show which agent is editing which file (the shared edit blackboard), "
+      .. "across every boggart process on this machine.",
     input_schema = { type = "object", properties = {} },
     run = function()
       local rows = M.list()
       if #rows == 0 then return "(no files claimed)" end
-      local out = {}
-      for _, r in ipairs(rows) do
-        local who = r.writer and ("write:" .. r.writer) or ""
-        if #r.readers > 0 then
-          who = who .. (who ~= "" and "  " or "") .. "read:" .. table.concat(r.readers, ",")
-        end
-        out[#out + 1] = string.format("%-40s %s", r.path, who)
-      end
-      return table.concat(out, "\n")
+      return table.concat(M.lines(rows), "\n")
     end,
   },
 }

@@ -1177,6 +1177,10 @@ foreach(suite jail_macos exec_jail)
   add_test(NAME ${suite} COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/${suite} BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/${suite}.lua)
   set_tests_properties(${suite} PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
 endforeach()
+# claims_xproc: file claims shared between processes through the store
+# (BSWARM-53); it backgrounds a second boggart, so it gets the binary's path.
+add_test(NAME claims_xproc COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/claims_xproc BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/claims_xproc.lua)
+set_tests_properties(claims_xproc PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
 # Graph memory: these two run the binary again (the export helper, a headless
 # run that must stop on an uninstalled memory backend), so they get its path.
 foreach(suite ctxgraph_export ctxgraph_memory)

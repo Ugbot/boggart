@@ -1,0 +1,113 @@
+-- claims_xproc.lua -- file claims are shared between boggart processes through
+-- the local store (BSWARM-53). A child process A claims a file; this process
+-- (B) is refused, told A holds it; a live A's lease keeps it within the lease
+-- and frees it past it; once A is killed, B's claim goes through.
+-- Run: BOGGART_TEST_BIN=build/boggart build/boggart --eval tests/claims_xproc.lua
+if package.config:sub(1, 1) == "\\" then
+  io.write("claims_xproc: skipped (POSIX shell needed to background a child)\n")
+  os.exit(77)
+end
+bog.store.open()
+local C = require("claims")
+local TS = require("threadstore")
+
+local passed, failed = 0, 0
+local function ok(cond, name)
+  if cond then passed = passed + 1
+  else failed = failed + 1; io.write("FAIL: ", name, "\n") end
+end
+
+local bin = os.getenv("BOGGART_TEST_BIN") or "./boggart"
+local dir = sys.tmpdir() .. "/claims-xproc-" .. sys.pid()
+assert(sys.mkdir_p(dir))
+
+local function sh(cmd) return os.execute(cmd) end
+local function q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+
+-- A child that opens the same store, claims `path` as `agent`, says so, then
+-- waits to be killed. Its pid comes back through the ready file.
+local function spawn(agent, path)
+  local tag = agent .. "-" .. tostring(math.random(1e9))
+  local script, ready = dir .. "/" .. tag .. ".lua", dir .. "/" .. tag .. ".ready"
+  local f = assert(io.open(script, "w"))
+  f:write(string.format([[
+bog.store.open()
+local C = require("claims")
+assert(C.claim(%q, "write", %q))
+local f = assert(io.open(%q, "w")); f:write(tostring(sys.pid())); f:close()
+os.execute("sleep 120")
+]], path, agent, ready))
+  f:close()
+  sh(q(bin) .. " --eval " .. q(script) .. " >" .. q(dir .. "/" .. tag .. ".log") .. " 2>&1 &")
+  for _ = 1, 200 do
+    local r = io.open(ready, "r")
+    if r then
+      local pid = tonumber(r:read("a")); r:close()
+      if pid then return pid end
+    end
+    sh("sleep 0.05")
+  end
+  error("child " .. agent .. " never claimed " .. path)
+end
+
+local function kill(pid)
+  sh("kill -9 " .. pid .. " 2>/dev/null")
+  for _ = 1, 200 do
+    if not TS.pid_alive(pid) then return true end
+    sh("sleep 0.05")
+  end
+  return false
+end
+
+local real_now = C.now
+
+-- ---- a claim in A is seen by B, naming A -----------------------------------
+local a = spawn("A", "xproc/a.txt")
+local got, held = C.claim("xproc/a.txt", "write", "B")
+ok(got == nil and held and held:find("write by A", 1, true), "B is refused, told A holds a.txt: " .. tostring(held))
+ok(held and held:find("pid " .. a, 1, true), "...and which process A is")
+got, held = C.claim("./xproc/a.txt", "read", "B")
+ok(got == nil and held and held:find("write by A", 1, true), "B cannot read it either")
+-- the same agent name in another process is another holder
+got = C.claim("xproc/a.txt", "write", "A")
+ok(got == nil, "an agent named A in this process is not the A in the child")
+local h = C.holder("xproc/a.txt")
+ok(h and h.writer == "A" and h.holders[1].pid == a, "holder reports the child's claim")
+local listed = false
+for _, r in ipairs(C.list()) do if r.path == "xproc/a.txt" and r.writer == "A" then listed = true end end
+ok(listed, "list shows the other process's claim")
+
+-- ---- within the lease a live owner keeps it ----------------------------------
+C.now = function() return real_now() + C.LEASE_S // 2 end
+ok(C.claim("xproc/a.txt", "write", "B") == nil, "half a lease later A still holds it")
+C.now = real_now
+
+-- ---- once A is killed, B's claim succeeds -------------------------------------
+ok(kill(a), "child A is gone")
+got, held = C.claim("xproc/a.txt", "write", "B")
+ok(got == true, "after A dies B's claim succeeds: " .. tostring(held))
+C.release("xproc/a.txt", "B")
+
+-- ---- a live owner whose lease ran out frees its file -------------------------
+local c2 = spawn("C", "xproc/b.txt")
+ok(C.claim("xproc/b.txt", "write", "B") == nil, "C holds b.txt")
+C.now = function() return real_now() + C.LEASE_S + 5 end
+got, held = C.claim("xproc/b.txt", "write", "B")
+ok(got == true, "past C's lease (never renewed) B takes b.txt: " .. tostring(held))
+C.now = real_now
+C.release("xproc/b.txt", "B")
+kill(c2)
+
+-- ---- this process's own claims renew on use -----------------------------------
+ok(C.claim("xproc/mine.txt", "write", "B") == true, "B claims mine.txt")
+local row = bog.db:query("SELECT lease_until FROM file_claims WHERE path='xproc/mine.txt'")[1]
+C.now = function() return real_now() + 30 end
+C.touch()
+local row2 = bog.db:query("SELECT lease_until FROM file_claims WHERE path='xproc/mine.txt'")[1]
+ok(row and row2 and row2.lease_until >= row.lease_until + 25, "touch renews this process's leases")
+C.now = real_now
+C.release_all("B")
+
+sys.rmtree(dir)
+io.write(string.format("claims_xproc: %d passed, %d failed\n", passed, failed))
+if failed > 0 then os.exit(1) end

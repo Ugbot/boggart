@@ -316,6 +316,10 @@ function M.call(context, name, args, options)
   if loaded_tools and loaded_tools.check_restricted then
     loaded_tools.check_restricted();loaded_tools.restricted_arguments(args)
   end
+  -- A tool call shows this process is still at work, so its file claims keep
+  -- their leases (lua/claims.lua); throttled there, and a no-op holding none.
+  local claims=package.loaded.claims
+  if claims and claims.touch then pcall(claims.touch) end
   options = options or {}
   -- options.observed_input: what tool:before and tool:authorize show in place
   -- of the arguments. Control routes pass a summary, because their arguments

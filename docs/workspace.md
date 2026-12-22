@@ -28,16 +28,30 @@ git semantics; the non-coder gets the same safety and never sees a commit.
 
 ## 1. Collision-avoidance — the shared edit blackboard (built)
 
-`lua/claims.lua` ships now, with `tests/claims.lua`. It is the backend-agnostic
-piece, so it was built first: a shared, in-process registry of which agent is
-editing which file. In a swarm the actors are coroutines in one process, so the
-registry is genuinely shared between them.
+`lua/claims.lua` ships now, with `tests/claims.lua` and `tests/claims_xproc.lua`.
+It is the backend-agnostic piece, so it was built first: a registry of which
+agent is editing which file, kept in the local store (`file_claims` in
+`boggart.db`), so the coroutines of one swarm and every other boggart process on
+the machine (bmux server agents, Studio, workers, the CLI) read the same claims.
 
 - `claim(path, mode)` — `write` is exclusive, `read` is shared; a conflict
   returns the current holder so the agent picks other work instead of colliding.
 - `release(path)` / `release_all(agent)` — the latter wired to
   `swarm:actor_stopped` so a dead agent never holds a file hostage.
 - Paths are normalised so `./src/a` and `src/a` are the same claim.
+- A claim records its owner process (pid, host, start token) and a lease
+  (`BOGGART_CLAIMS_LEASE`, default 60 s) that the process renews on every tool
+  call. A claim whose owner died (probed on the same host) or whose lease ran
+  out is free; the next claim, list or holder query that meets it deletes it.
+  The same agent name in two processes is two holders, and a refusal names the
+  other process's pid. Claims take the store's write lock (`BEGIN IMMEDIATE`)
+  before reading, so two processes cannot both take a free path.
+- A *detached* claim (`claim(path, mode, agent, { detached = true, lease = s,
+  ticket = KEY })`) outlives the process that made it and belongs to its holder
+  name in any process; `tracker claim add` makes these, linked to a ticket
+  (docs/tracker.md).
+- Before the store is open (a bare `--eval` script) a private in-memory
+  database stands in, and claims are process-local.
 
 It is **advisory** — it coordinates, it does not physically lock. Physical
 isolation is a worktree (§2). Claims cover what worktrees do not: agents
@@ -46,8 +60,8 @@ to hand out** — which is exactly the non-coder case. This is the shared siblin
 of the per-agent blackboard (`lua/blackboard.lua`): that one holds an agent's
 private beliefs, this one holds the shared truth every agent reads.
 
-*Next:* have the `edit`/`write` tools auto-claim (write) the path and warn on a
-foreign holder, and refresh on the `file:write`/`file:edit` events.
+The `edit`/`write` tools take the write claim themselves and warn on a foreign
+holder (or refuse, with `BOGGART_CLAIMS=refuse`).
 
 ---
 

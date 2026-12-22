@@ -27,7 +27,7 @@ plan:
   reads them, the dashboard renders them; there is exactly one truth.
 
 There is no supervisor process and no background loop. Supervision is
-on-demand reads over the same store (plus the in-memory claims registry).
+on-demand reads over the same store (claims included: `file_claims`, lua/claims.lua).
 
 ## Schema
 
