@@ -2368,7 +2368,8 @@ if(NOT WIN32)
   # thread_reuse_worktree: POST /threads {base} on the prefixed branch, and
   # {reuse_worktree_of} in another thread's worktree, 409 while it runs (BMUX-208)
   # tracker_routes: GET /tracker/projects, /tracker/tasks?project&status and
-  # /tracker/tasks/:key with its criteria, read-only (BMUX-166)
+  # /tracker/tasks/:key with its criteria, read-only (BMUX-166); under the mcp
+  # backend the same routes from the tracker server, 503 when it is down (BPROJ-17)
   # fleet_actions: Fleet diff, commit (Boggart-Agent trailer, perm gate, no
   # model call) and push run by the server in the agent's cwd; busy and
   # scoped-token refusals (BMUX-158)
@@ -2707,7 +2708,8 @@ set_tests_properties(bmux_ctl_terminal PROPERTIES TIMEOUT 90)
 
 set(_pane_suites studio_ghostty_import studio_terminal_image studio_terminal_inline_images studio_terminal_prompts studio_terminal_select studio_title studio_paste_attach studio_mcp_servers studio_library_actions studio_terminal_remote studio_terminal_attached studio_terminal_native studio_terminal_shutdown studio_terminal_render studio_terminal_clusters studio_grid_text studio_box_glyphs studio_text_blend studio_agent_clusters studio_color_emoji studio_grapheme_edit studio_composer_motion studio_dictation studio_voice_settings studio_bmux studio_bmux_tree studio_bmux_layout studio_bmux_sessions studio_server_agents studio_fleet_agents studio_agent_control studio_fleet_workers studio_manual_agents studio_agent_hooks studio_provider_events studio_fleet_keyboard)
 set(_pane_suites_tail studio_chooser studio_present_probe studio_transport_shutdown studio_project_scan studio_onboarding studio_chat_find studio_review_find studio_thread_mru studio_thread_popout
-  studio_chat_images studio_composer_markdown studio_agent_panes studio_layout studio_worker_panes studio_service_url studio_story)
+  studio_chat_images studio_composer_markdown studio_agent_panes studio_layout studio_worker_panes studio_service_url studio_story
+  studio_tracker_mcp)
 # Studio suites exist only when boggart-studio builds; some need UNIX, vim or
 # htop/less/tmux too. Declared so the registration check accepts them anyway.
 # Studio over the serve's threads (BSTUD-81/82/85, BMUX-160/211/167): each

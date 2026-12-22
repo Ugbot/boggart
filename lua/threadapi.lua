@@ -1675,20 +1675,34 @@ local function routes(C)
     return ok({ api = M.API, op = op_view(o) })
   end, "an integrate operation: its state and report")
 
+  -- Where the /tracker routes read: the native store, or, with the `mcp`
+  -- backend, the MCP server the `tracker` tool talks to (lua/tracker_source.lua
+  -- builds the same shapes from its tables). A client of the serve then sees the
+  -- tickets the agent works on, not an empty local store.
+  -- -> Tk, reader | nil, status, code, why
+  local function tracker_reader()
+    local okt, Tk = pcall(require, "tracker_core")
+    if not okt or type(Tk) ~= "table" then return nil, 503, "unavailable", "the tracker is not available" end
+    if Tk.backend() == "mcp" then return Tk, require("tracker_source") end
+    local okd, why = Tk.ensure_schema()
+    if not okd then return nil, 503, "unavailable", "the tracker store is not open: " .. tostring(why) end
+    return Tk, Tk
+  end
+
   -- the tracker's tickets for a ticket picker (BMUX-166, read-only)
   R("GET", "/tracker/tasks", function(req)
     local q = query(req)
-    local okt, Tk = pcall(require, "tracker_core")
-    if not okt or type(Tk) ~= "table" then return err(503, "unavailable", "the tracker is not available") end
-    local okd = Tk.ensure_schema()
-    if not okd then return err(503, "unavailable", "the tracker store is not open") end
+    local Tk, rd, rcode, rwhy = tracker_reader()
+    if not Tk then return err(rd, rcode, rwhy) end
     local status = q.status
     if status ~= nil and status ~= "" and not Tk.STATUSES[status] then
       return err(400, "bad_request", "unknown status " .. tostring(status))
     end
-    local okq, rows = pcall(Tk.query_tasks, { project = q.project, status = status, kind = q.kind, tag = q.tag,
+    local okq, rows, qwhy = pcall(rd.query_tasks, { project = q.project, status = status, kind = q.kind, tag = q.tag,
       title_pattern = q.q, limit = q.limit, offset = q.offset })
     if not okq then return err(400, "bad_request", tostring(rows)) end
+    -- only the remote reader returns nil: its server did not answer
+    if not rows then return err(503, "unavailable", "tracker: " .. tostring(qwhy)) end
     local out = {}
     for _, t in ipairs(rows) do
       if q.open ~= "1" or not Tk.CLOSED[t.status] then
@@ -1696,31 +1710,33 @@ local function routes(C)
           priority = math.tointeger(t.priority), title = t.title, parent = t.parent }
       end
     end
-    return ok({ api = M.API, tasks = arr(out) })
+    return ok({ api = M.API, backend = Tk.backend_label(), tasks = arr(out) })
   end, "tracker tickets, read-only: ?project=&status=&kind=&tag=&q=<title text>&open=1&limit=&offset=")
 
-  -- the tracker's projects and one ticket in full (BMUX-166, read-only): the
-  -- serve's own store, the same one GET /tracker/tasks reads
+  -- the tracker's projects and one ticket in full (BMUX-166, read-only), from
+  -- the same reader GET /tracker/tasks uses
   R("GET", "/tracker/projects", function()
-    local okt, Tk = pcall(require, "tracker_core")
-    if not okt or type(Tk) ~= "table" then return err(503, "unavailable", "the tracker is not available") end
-    local rows, why = Tk.projects()
-    if not rows then return err(503, "unavailable", "the tracker store is not open: " .. tostring(why)) end
-    return ok({ api = M.API, backend = Tk.backend(), projects = arr(rows) })
+    local Tk, rd, rcode, rwhy = tracker_reader()
+    if not Tk then return err(rd, rcode, rwhy) end
+    local rows, why = rd.projects()
+    if not rows then return err(503, "unavailable", "tracker: " .. tostring(why)) end
+    return ok({ api = M.API, backend = Tk.backend_label(), projects = arr(rows) })
   end, "tracker projects, read-only: key, name, policy, next key, ticket counts by status")
 
   R("GET", "/tracker/tasks/([^/]+)", function(req, key)
     if #key > 64 or not key:match("^[%w]+%-%d+$") then return err(400, "bad_request", "a ticket key is PROJECT-N") end
-    local okt, Tk = pcall(require, "tracker_core")
-    if not okt or type(Tk) ~= "table" then return err(503, "unavailable", "the tracker is not available") end
-    local okd, dwhy = Tk.ensure_schema()
-    if not okd then return err(503, "unavailable", "the tracker store is not open: " .. tostring(dwhy)) end
-    local t, why = Tk.task_detail(key)
-    if not t then return err(404, "not_found", tostring(why)) end
+    local Tk, rd, rcode, rwhy = tracker_reader()
+    if not Tk then return err(rd, rcode, rwhy) end
+    local t, why, wcode = rd.task_detail(key)
+    if not t then
+      -- the native store only fails on a missing ticket; the remote also when its server does not answer
+      if rd == Tk or wcode == "not_found" then return err(404, "not_found", tostring(why)) end
+      return err(503, "unavailable", "tracker: " .. tostring(why))
+    end
     for _, k in ipairs({ "criteria", "children", "depends_on", "tags", "commits" }) do t[k] = arr(t[k]) end
     t.parent = t.parent or json.null
     t.issue = t.issue or json.null
-    return ok({ api = M.API, task = t })
+    return ok({ api = M.API, backend = Tk.backend_label(), task = t })
   end, "one tracker ticket, read-only: description, criteria (text, test, last result), children, deps, tags, commits, issue")
 
   R("GET", "/threads/([^/]+)", function(req, raw)

@@ -1058,8 +1058,9 @@ end
 
 -- ---- structured reads for the serve's /tracker routes (BMUX-166) --------------------------
 -- These return plain tables (not the tool's markdown), from the native store,
--- read-only. The station backend has its own server; a serve reads its own
--- store whichever backend the `tracker` tool routes to.
+-- read-only. With the `mcp` backend the serve reads lua/tracker_source.lua's
+-- functions of the same names instead; the station backend has its own
+-- server, and a serve on it reads its own store.
 
 -- projects() -> {{key, name, description, close_policy, next_key, counts = {status = n}, open}...}
 function M.projects()

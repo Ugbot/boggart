@@ -8,6 +8,9 @@
 --     last result), children and tags (#5874)
 --   * an unknown key is 404, a malformed one 400, a write method is 404
 --   * a read-scoped token may read every route
+--   * under the mcp backend (BPROJ-17) the three routes answer from the
+--     tracker server (tests/mock_tracker_mcp.py) in the same shapes, filters
+--     applied; a server that is down is 503, never the native store's rows
 local json = require("json")
 local F = dofile("tests/serve_fixture.lua")("tracker_routes")
 local ck, eq = F.ck, F.eq
@@ -82,5 +85,75 @@ local result_ok, err = xpcall(function()
     eq((F.http("POST", "/threads", { repo = F.repo })), 403, "but writes nothing")
     F.token = admin
   end
+
+  -- ---- the mcp backend (BPROJ-17): the routes read the server the tracker
+  -- tool talks to (tests/mock_tracker_mcp.py), in the same shapes
+  local trace = F.root .. "/trk_trace.jsonl"
+  sys.mkdir_p(F.root .. "/bh/lua")
+  F.write(F.root .. "/bh/lua/mcp_servers.lua", string.format(
+    "return { { name = 'trk', command = 'python3', args = { %q, '--trace', %q } } }\n",
+    F.cwd .. "/tests/mock_tracker_mcp.py", trace))
+  out, code = F.eval([[
+    if not bog.db then bog.store.open() end
+    print("SET=" .. tostring(require("tracker_core").set_backend("mcp", "trk")))
+  ]])
+  ck(code == 0 and out:find("SET=mcp", 1, true), "backend set to mcp trk [" .. F.oneline(out) .. "]")
+
+  s, b = F.http("GET", "/tracker/projects")
+  eq(s, 200, "mcp: GET /tracker/projects [" .. F.oneline(json.encode(b)) .. "]")
+  eq(type(b) == "table" and b.backend, "mcp trk", "mcp: the reply names the server")
+  local mp = type(b) == "table" and b.projects or {}
+  eq(#mp, 2, "mcp: the server's two projects, not the native one")
+  eq(mp[1] and mp[1].key, "MOCK", "mcp: MOCK first")
+  eq(mp[1] and mp[1].next_key, "MOCK-6", "mcp: its next key")
+  eq(mp[1] and mp[1].close_policy, "advisory", "mcp: its policy")
+  eq(mp[1] and mp[1].open, 4, "mcp: open count from the rollup")
+  eq(mp[1] and mp[1].counts and mp[1].counts.done, 1, "mcp: counts by status")
+
+  s, b = F.http("GET", "/tracker/tasks?project=MOCK")
+  eq(s, 200, "mcp: GET /tracker/tasks?project=MOCK")
+  local keys = {}
+  for _, r in ipairs(type(b) == "table" and b.tasks or {}) do keys[#keys + 1] = r.key end
+  eq(table.concat(keys, " "), "MOCK-1 MOCK-2 MOCK-3 MOCK-4 MOCK-5", "mcp: every ticket in key order")
+  eq(b.tasks and b.tasks[1] and b.tasks[1].title, "Epic | with a bar", "mcp: an escaped bar is a bar")
+  eq(b.tasks and b.tasks[2] and b.tasks[2].parent, "MOCK-1", "mcp: with its parent")
+  s, b = F.http("GET", "/tracker/tasks?project=MOCK&status=open&open=1&limit=2")
+  keys = {}
+  for _, r in ipairs(type(b) == "table" and b.tasks or {}) do keys[#keys + 1] = r.key end
+  eq(table.concat(keys, " "), "MOCK-1 MOCK-3", "mcp: ?status and ?limit apply")
+  s, b = F.http("GET", "/tracker/tasks?tag=alpha&q=FIRST")
+  keys = {}
+  for _, r in ipairs(type(b) == "table" and b.tasks or {}) do keys[#keys + 1] = r.key end
+  eq(table.concat(keys, " "), "MOCK-2", "mcp: ?tag and ?q (any case) apply across projects")
+
+  s, b = F.http("GET", "/tracker/tasks/mock-2")
+  eq(s, 200, "mcp: GET /tracker/tasks/mock-2 [" .. F.oneline(json.encode(b)) .. "]")
+  t = type(b) == "table" and b.task or {}
+  eq(t.key, "MOCK-2", "mcp: the ticket")
+  eq(t.parent, "MOCK-1", "mcp: its parent")
+  eq(#(t.criteria or {}), 2, "mcp: both criteria")
+  eq(t.criteria and t.criteria[1] and t.criteria[1].last_result, "pass", "mcp: a criterion's last result")
+  eq(t.children and t.children[1] and t.children[1].key, "MOCK-4", "mcp: its child")
+  eq(t.tags and t.tags[1], "alpha", "mcp: its tag")
+  s, b = F.http("GET", "/tracker/tasks/MOCK-1")
+  eq(type(b) == "table" and b.task and b.task.description, "The epic.\nSecond line of it.", "mcp: a description keeps its newline")
+  s, b = F.http("GET", "/tracker/tasks/MOCK-3")
+  eq(type(b) == "table" and b.task and b.task.depends_on and b.task.depends_on[1], "MOCK-2", "mcp: its dependency")
+  eq((F.http("GET", "/tracker/tasks/MOCK-99")), 404, "mcp: an unknown key is 404")
+  eq((F.http("GET", "/tracker/tasks/T-1")), 404, "mcp: a native-only key is not served from the native store")
+  local tf = F.read(trace) or ""
+  ck(tf:find('"tracker_query"', 1, true) ~= nil, "mcp: the server was asked")
+
+  -- a server that is not there: 503 naming it, never the native store's rows
+  out, code = F.eval([[
+    if not bog.db then bog.store.open() end
+    print("SET=" .. tostring(require("tracker_core").set_backend("mcp", "ghost")))
+  ]])
+  ck(out:find("SET=mcp", 1, true), "backend set to mcp ghost")
+  s, b = F.http("GET", "/tracker/tasks?project=T")
+  eq(s, 503, "mcp down: GET /tracker/tasks is 503 [" .. F.oneline(json.encode(b)) .. "]")
+  ck(F.oneline(json.encode(b)):find("ghost", 1, true) ~= nil, "mcp down: the error names the server")
+  eq((F.http("GET", "/tracker/projects")), 503, "mcp down: GET /tracker/projects is 503")
+  eq((F.http("GET", "/tracker/tasks/T-1")), 503, "mcp down: GET /tracker/tasks/T-1 is 503, not the native ticket")
 end, debug.traceback)
 F.finish(result_ok, err)

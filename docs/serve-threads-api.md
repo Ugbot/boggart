@@ -229,9 +229,9 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | GET | `/threads/:id/commands` | | 200 `{api, thread_id, commands:[{name, run, trusted}], problems}` (BMUX-53) |
 | POST | `/threads/:id/commands/run` | `{name, trust?, confirm?, cols?, rows?}` | 201 `{api, thread_id, terminal, command}`; 409 `untrusted`, 428 `confirm_required`, 403 (BMUX-53) |
 | GET | `/usage` | `?range=24h\|7d\|30d` | 200 `{range, since, until, estimate, note, truncated, totals, by_provider, by_model, by_thread}` (BMUX-212) |
-| GET | `/tracker/tasks` | `?project=&status=&kind=&tag=&q=&open=1&limit=&offset=` | 200 `{api, tasks:[{key, project, kind, status, priority, title, parent}]}` |
+| GET | `/tracker/tasks` | `?project=&status=&kind=&tag=&q=&open=1&limit=&offset=` | 200 `{api, backend, tasks:[{key, project, kind, status, priority, title, parent}]}` |
 | GET | `/tracker/projects` | | 200 `{api, backend, projects:[{key, name, description, close_policy, next_key, counts:{status: n}, open}]}` |
-| GET | `/tracker/tasks/:key` | | 200 `{api, task:{key, project, kind, status, priority, depth, title, description, parent, created, updated, closed, criteria:[{id, text, test_ref, last_result, last_run_at}], children:[{key, kind, status, title}], depends_on, tags, commits:[{hash, repo, message}], issue}}`; 404 unknown, 400 malformed key |
+| GET | `/tracker/tasks/:key` | | 200 `{api, backend, task:{key, project, kind, status, priority, depth, title, description, parent, created, updated, closed, criteria:[{id, text, test_ref, last_result, last_run_at}], children:[{key, kind, status, title}], depends_on, tags, commits:[{hash, repo, message}], issue}}`; 404 unknown, 400 malformed key |
 | POST | `/integrate` | `{repo, base, branches?, threads?, strategy?, keep?, approve?, confirm?}` | 202 `{accepted, op}` (kind `integrate` or `integrate_apply`) |
 | GET | `/integrate/:op` | | 200 `{api, op}` (the report in `op.result`) |
 | GET | `/threads/:id` | | 200 `{api, thread}` |
@@ -466,11 +466,15 @@ alone, and later `POST /threads/:id/prompt {seed: true, text?}` sends it.
 `GET /tracker/tasks` lists tickets for a picker (read-only; `open=1` leaves out
 done and cancelled ones, `q` matches the title).
 `GET /tracker/projects` and `GET /tracker/tasks/:key` (BMUX-166) are read-only
-too: the serve's own native tracker store (`backend` says which backend the
-`tracker` tool routes to), the projects with ticket counts by status, and one
-ticket with its acceptance criteria (text, linked test, last result), children,
-dependencies, tags, linked commits and GitHub issue. A read-scoped token may
-call all three. The cTUI tracker pane reads them.
+too: the projects with ticket counts by status, and one ticket with its
+acceptance criteria (text, linked test, last result), children, dependencies,
+tags, linked commits and GitHub issue. All three read the serve's native
+tracker store, except under the `mcp` backend (docs/tracker.md), where they
+read the MCP server the `tracker` tool talks to and return the same shapes,
+leaving out what that server does not print (commits, issue, timestamps); a
+server that does not answer is 503. Each reply's `backend` says which store
+answered (`native`, `station` or `mcp <server>`). A read-scoped token may call
+all three. The cTUI tracker pane reads them.
 
 ### Integrate
 

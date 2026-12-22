@@ -198,7 +198,10 @@ the server's tickets (lua/tracker_source.lua): the rows come from its
 criteria lines, and are cached for 15 seconds. `/tracker refresh` (or `r`, or
 the tab's Refresh button) re-reads at once. The views only read; changes go
 through the `tracker` tool, which asks first. Tickets carry no close time
-there, so *done* lists the newest keys first.
+there, so *done* lists the newest keys first. A serve's read-only
+`GET /tracker/projects`, `/tracker/tasks` and `/tracker/tasks/:key`
+(docs/serve-threads-api.md) read the same server, so the cTUI pane and other
+clients see the tickets the agent works on.
 
 ## Importing from ai-grind
 

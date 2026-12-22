@@ -101,7 +101,8 @@ function M.parse_projects(text)
       local name, meta = rest:match("^(.-)%s*%(([^()]*)%)%s*$")
       name = name or rest
       local nxt = meta and meta:match("next=`?([%w]+%-%d+)`?")
-      out[#out + 1] = { key = key, name = name, next = nxt }
+      local policy = meta and meta:match("policy=`?([%w_]+)`?")
+      out[#out + 1] = { key = key, name = name, next = nxt, policy = policy }
     end
   end
   return out
@@ -129,7 +130,9 @@ local function now() return os.time() end
 -- One cached remote call -> text | nil, why. Errors are not cached: a server
 -- that comes back should be seen at once.
 local function fetch(tool, args)
-  local parts = { tool }
+  -- the server is part of the key: after a switch to another server (or to
+  -- one that is down) its predecessor's answers must not be served
+  local parts = { tostring(tc.mcp_server()), tool }
   local keys = {}
   for k in pairs(args) do keys[#keys + 1] = k end
   table.sort(keys)
@@ -167,7 +170,7 @@ local function task_of(r)
   return { key = r.key, project = r.project, parent = (r.parent ~= "" and r.parent) or nil,
            kind = r.kind ~= "" and r.kind or "task", status = r.status ~= "" and r.status or "open",
            priority = tonumber(r.priority) or 3, title = r.title or "", description = r.description or "",
-           tags = r.tags or "", n_criteria = tonumber(r.n_criteria) or 0, n_passed = tonumber(r.n_passed) or 0,
+           depth = tonumber(r.depth), tags = r.tags or "", n_criteria = tonumber(r.n_criteria) or 0, n_passed = tonumber(r.n_passed) or 0,
            seq = seq_of(r.key) }
 end
 
@@ -393,6 +396,105 @@ end
 function M.has_task(key)
   local c = M.card_model(key)
   return c ~= nil
+end
+
+-- ---- structured reads for the serve's /tracker routes ------------------------------
+-- GET /tracker/projects, /tracker/tasks and /tracker/tasks/<KEY> return the
+-- plain tables tracker_core.projects/query_tasks/task_detail build from the
+-- native store. With the mcp backend the serve answers from the server the
+-- `tracker` tool talks to, so a client sees the same tickets in either place;
+-- the shapes match, and what the server's tools do not print (commits, an
+-- issue link, timestamps) is left out rather than invented.
+
+-- projects() -> {{key, name, description, close_policy, next_key, counts, open}...} | nil, why
+function M.projects()
+  local text, why = fetch("tracker_project", { action = "list" })
+  if not text then return nil, why end
+  local rollup, rwhy = query_all{ view = "rollup" }
+  if not rollup then return nil, rwhy end
+  local counts = {}
+  for _, r in ipairs(rollup) do
+    local c = counts[r.project] or {}
+    for s in pairs(LABEL) do
+      local n = tonumber(r[s])
+      if n and n > 0 then c[s] = (c[s] or 0) + math.tointeger(n) end
+    end
+    counts[r.project] = c
+  end
+  local out = {}
+  for _, p in ipairs(M.parse_projects(text)) do
+    local c, open = counts[p.key] or {}, 0
+    for s, n in pairs(c) do if not CLOSED[s] then open = open + n end end
+    out[#out + 1] = { key = p.key, name = p.name, description = "", close_policy = p.policy or "",
+                      next_key = p.next or (p.key .. "-?"), counts = c, open = open }
+  end
+  table.sort(out, function(a, b) return a.key < b.key end)
+  return out
+end
+
+-- query_tasks{project, status, kind, tag, title_pattern, limit, offset} -> rows | nil, why
+-- The server is asked for the project's rows and the rest is filtered here, so
+-- every filter behaves as the native one does whatever the server supports.
+function M.query_tasks(a)
+  local project = (a.project and a.project ~= "") and a.project:upper() or nil
+  local tasks, why = M.tasks(project)
+  if not tasks then return nil, why end
+  local needle = (a.title_pattern and a.title_pattern ~= "") and a.title_pattern:lower() or nil
+  local rows = {}
+  for _, t in ipairs(tasks) do
+    local keep = (not a.status or a.status == "" or t.status == a.status)
+      and (not a.kind or a.kind == "" or t.kind == a.kind)
+      and (not needle or t.title:lower():find(needle, 1, true) ~= nil)
+    if keep and a.tag and a.tag ~= "" then
+      keep = false
+      for g in tostring(t.tags):gmatch("[^,%s]+") do if g == a.tag then keep = true end end
+    end
+    if keep then rows[#rows + 1] = t end
+  end
+  table.sort(rows, function(x, y)
+    if x.project ~= y.project then return tostring(x.project) < tostring(y.project) end
+    return x.seq < y.seq
+  end)
+  local limit = math.max(1, math.min(math.tointeger(tonumber(a.limit)) or tc.DEFAULT_LIMIT, tc.MAX_LIMIT))
+  local offset = math.max(0, math.tointeger(tonumber(a.offset)) or 0)
+  local out = {}
+  for i = offset + 1, math.min(#rows, offset + limit) do out[#out + 1] = rows[i] end
+  return out
+end
+
+-- task_detail(key) -> the native detail shape | nil, why ("no ticket KEY" when
+-- the server has no such ticket, so the route can tell 404 from a server down)
+function M.task_detail(key)
+  key = tostring(key or ""):upper()
+  local project = key:match("^([%w]+)%-%d+$")
+  if not project then return nil, "no ticket " .. key end
+  local pl, why = plan(project)
+  if not pl then return nil, why end
+  local t = pl.by[key]
+  if not t then return nil, "no ticket " .. key, "not_found" end
+  local crit = {}
+  if t.n_criteria > 0 then
+    local text, cwhy = fetch("tracker_criteria", { action = "list", key = key })
+    if not text then return nil, cwhy end
+    for _, c in ipairs(M.parse_criteria(text)) do
+      crit[#crit + 1] = { id = c.id, text = c.text, test_ref = c.test_ref, last_result = c.result }
+    end
+  end
+  local kids = {}
+  for _, k in ipairs(pl.tasks) do if k.parent == key then kids[#kids + 1] = k end end
+  table.sort(kids, function(a, b) return a.seq < b.seq end)
+  for i, k in ipairs(kids) do kids[i] = { key = k.key, kind = k.kind, status = k.status, title = k.title } end
+  local deps = {}
+  for _, d in ipairs(M.deps(project) or {}) do
+    if d.task == key then deps[#deps + 1] = d.depends_on end
+  end
+  table.sort(deps)
+  local tags = {}
+  for g in tostring(t.tags):gmatch("[^,%s]+") do tags[#tags + 1] = g end
+  table.sort(tags)
+  return { key = t.key, project = t.project, kind = t.kind, status = t.status, priority = math.tointeger(t.priority),
+    depth = t.depth and math.tointeger(t.depth) or nil, title = t.title, description = t.description,
+    parent = t.parent, criteria = crit, children = kids, depends_on = deps, tags = tags, commits = {} }
 end
 
 return M
