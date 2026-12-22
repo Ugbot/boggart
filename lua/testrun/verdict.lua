@@ -264,6 +264,7 @@ local function step_entry(kind, spec, step, j, lits, redact)
     min_tests = tonumber(spec.min_tests) or (kind == "suite" and 1 or 0),
     dir = step.dir or json.null, log = step.log or json.null,
     out_truncated = step.out_truncated == true, group_killed = step.group_killed == true,
+    stray_killed = arr(step.stray_killed),
     env_digest = step.env_digest or json.null,
     attempts = #(step.attempts or {}) + 1, flaky = step.flaky == true,
   }

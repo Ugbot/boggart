@@ -388,9 +388,33 @@ On timeout the step's process group gets SIGTERM, then SIGKILL after the grace (
 mode). A step that times out is `timeout`, never `pass`. When any step ends, a process still left in its group
 (a backgrounded child, a daemon) is killed and `group_killed` is set.
 
+**Stray sweep.** A process that left the group (`setsid`, a double fork, a daemon) survives the group kill, so
+after it the runner looks for this user's processes that still belong to the step: ones whose environment holds
+the step's `BOGGART_RUN_MARKER`, whose working directory is under the step's dir, or that hold a file under it
+open, or (macOS) that holds the other end of the step's stdout or stderr, which a backgrounded child inherits.
+Each is killed with SIGKILL and listed in the step's `stray_killed` (`{ pid, name, via, in_group }`, `via` being
+`marker`, `cwd`, `fd` or `stdio`; one still in the group is
+named there too and dies with it). In gate mode a step that left anything running, in its group or out of it, is
+`error` whatever it exited with (a timeout stays `timeout`): a suite that leaves a daemon behind has not finished. A process started outside the run
+is never touched. `sys.marked_procs(marker, dir)` (src/lsys.c) does the finding:
+
+- Linux reads `/proc/<pid>/environ`, `/proc/<pid>/cwd` and `/proc/<pid>/fd`.
+- macOS uses `proc_listallpids`, `sysctl(KERN_PROCARGS2)` for the environment, `PROC_PIDVNODEPATHINFO` for the
+  cwd and `PROC_PIDLISTFDS` + `PROC_PIDFDVNODEPATHINFO` for open files. Spike result (macOS 26.6, Apple
+  silicon): all of these answer for the caller's own processes without root, but `KERN_PROCARGS2` leaves the
+  environment out for Apple platform binaries (`/bin/sleep`, `/usr/bin/perl`), so the marker finds a Homebrew
+  `python3` and misses `/bin/sleep`. The step's stdout and stderr are libuv socketpairs, and
+  `PROC_PIDFDSOCKETINFO` gives each socket's peer, so a child still holding the step's end is found that way; the
+  cwd and open-file checks catch the rest.
+- Windows has no sweep.
+
+Known gap: a daemon that clears its environment, `chdir`s out of the run dir and closes or redirects its fds is
+not found. cgroup v2 on Linux would close it.
+
 **Results.** `res` holds `run_id`, `dir`, `cell`, `mode`, `jobs`, `seed`, `disk_floor`, `disk_free`, `status`
 (`ok` or `infra`), `reason`, `ms`, and `builds` and `suites` in declaration order. Each step has `name`, `kind`,
-`status`, `reason`, `dir`, `log`, `argv`, `trust`, `timeout_s`, `code`, `timed_out`, `pgid`, `group_killed`, `ms`,
+`status`, `reason`, `dir`, `log`, `argv`, `trust`, `timeout_s`, `code`, `timed_out`, `pgid`, `group_killed`,
+`stray_killed`, `ms`,
 `out_bytes`, `out_truncated`, `env_dropped`, `premature_exit`, `marker` and, when removal failed,
 `cleanup_error`. A suite its adapter read also has `tests`, `counts` and `parse` (see Adapters). Step statuses
 are raw facts:
@@ -711,7 +735,8 @@ The table between the markers is read by `tests/testrun_verdict.lua`, which chec
 A step entry (`builds[]`, `suites[]`) has `name`, `kind` (`suite` or `build`), `adapter` (null for a build),
 `status` (`pass`, `fail`, `error`, `timeout`, `no_tests`, `skip`, `infra`, `not_run`), `verdict`, `rule`,
 `reasons`, `raw_status` (the scheduler's), `trust`, `trust_reasons`, `code` (null when it did not exit), `timed_out`,
-`ms`, `counts`, `expect`, `min_tests`, `dir`, `log`, `out_truncated`, `group_killed`, `env_digest`, `attempts`
+`ms`, `counts`, `expect`, `min_tests`, `dir`, `log`, `out_truncated`, `group_killed`, `stray_killed` (the stray
+sweep's `{ pid, name, via, in_group }`), `env_digest`, `attempts`
 (how many times it ran, 1 without a retry), `flaky` and, when it did not pass, `tail`. A test entry has `suite`, `id`, `status` (`pass`, `fail`, `skip`, `error`), `ms` and `message`.
 
 `env_digest` per step is the sha256 of the child's environment as sorted `NAME=value` lines, with the step's

@@ -30,7 +30,7 @@ M.DEFAULT_ALLOW = { "PATH", "USER", "LOGNAME", "SHELL", "TERM",
                     "SystemRoot", "ComSpec", "PATHEXT", "WINDIR" }
 
 -- The one BOGGART_* name a child may see: it marks the run's processes for the
--- stray sweep (later work); everything else BOGGART_* would point a nested
+-- stray sweep (testrun/sched.lua M.sweep); everything else BOGGART_* would point a nested
 -- boggart at the parent's store.
 M.BOGGART_KEEP = { BOGGART_RUN_MARKER = true }
 

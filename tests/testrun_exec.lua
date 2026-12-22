@@ -183,6 +183,67 @@ suite "leaver" { adapter = "exit", size = "small", cmd = { "sh", "-c", "sleep 30
   ok(group_gone(s.pgid), "and killed")
 end
 
+-- ---- the stray sweep (BTEST-12) ------------------------------------------------------
+-- A daemon that leaves the process group survives the group kill; the sweep
+-- finds it by its run marker, cwd or an open file under the step's dir (here
+-- test.log, its inherited stdout), kills it and lists it. In gate mode the
+-- suite is then error. A process started outside the run is never touched.
+local function alive(pid)
+  -- a killed orphan is a zombie until init reaps it; give that a moment
+  for _ = 1, 40 do
+    if not uv.kill(pid, 0) then return false end
+    uv.sleep(50)
+  end
+  return true
+end
+do
+  local escapers = {}
+  local which = require("proc").run({ argv = { "sh", "-c", "command -v setsid" } })
+  if which.code == 0 then
+    escapers[#escapers + 1] = { name = "setsid", cmd = "setsid sleep 600 & sleep 0.5; echo started" }
+  end
+  -- perl is on macOS and most Linux images: fork, setsid, exec, as a daemon does
+  local perl = require("proc").run({ argv = { "sh", "-c", "command -v perl" } })
+  if perl.code == 0 then
+    escapers[#escapers + 1] = { name = "daemon",
+      cmd = [[perl -e 'use POSIX; fork and exit; POSIX::setsid(); exec "sleep", "600"'; sleep 0.5; echo started]] }
+  end
+  escapers[#escapers + 1] = { name = "nohup", cmd = "nohup sleep 600 & echo started", in_group = true }
+
+  -- (each waits half a second before exiting, so the daemon has left the
+-- group by then: a suite racing its own fork is not what is under test)
+
+  -- the control: a sleeper of ours, outside any run
+  local control = uv.spawn("sleep", { args = { "600" }, cwd = base }, function() end)
+  local control_pid = control and uv.process_get_pid(control)
+
+  for _, e in ipairs(escapers) do
+    for _, mode in ipairs({ "loop", "gate" }) do
+      local p = plan_of(string.format([[
+suite "esc" { adapter = "exit", size = "small", cmd = { "sh", "-c", %q } }
+]], e.cmd), { host = { os = "linux" } })
+      local res = testrun.run(p, { base = runs, run_id = "stray-" .. e.name .. "-" .. mode, mode = mode })
+      local s = by_name(res, "esc")
+      local pids = {}
+      for _, k in ipairs(s.stray_killed or {}) do pids[#pids + 1] = k.pid end
+      if e.in_group then
+        ok(s.group_killed == true or #pids > 0, e.name .. "/" .. mode .. ": the leftover is killed")
+      else
+        ok(#pids > 0, e.name .. "/" .. mode .. ": the escaped sleeper is swept (stray_killed)")
+        for _, pid in ipairs(pids) do ok(not alive(pid), e.name .. "/" .. mode .. ": pid " .. pid .. " is dead") end
+      end
+      if mode == "gate" then
+        ok(s.status == "error" and tostring(s.reason):find("left processes running", 1, true),
+          e.name .. ": in gate mode the suite is error (" .. tostring(s.status) .. ": " .. tostring(s.reason) .. ")")
+      else
+        ok(s.status == "pass", e.name .. ": in loop mode the suite still passes (" .. tostring(s.status) .. ")")
+      end
+    end
+  end
+  ok(control_pid and alive(control_pid), "a sleeper started outside the run survives the sweep")
+  if control then uv.process_kill(control, caps.SIGKILL); uv.close(control) end
+end
+
 -- ---- criterion 4: 50 MB of stdout is spooled to a capped file ------------------------
 do
   local p = plan_of([[

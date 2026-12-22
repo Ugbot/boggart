@@ -562,6 +562,229 @@ static int l_pid_started(lua_State *L) {
   return 1;
 }
 
+/* sys.marked_procs(marker, dir[, fd...]) -> { {pid=, pgid=, via=, name=}... }
+ *
+ * The processes of this user, other than this one, that carry
+ * BOGGART_RUN_MARKER=<marker> in their environment, whose working directory
+ * is <dir> or below it, or that hold a file under <dir> open (the step's
+ * test.log, which a backgrounded child inherits as stdout): what a test step
+ * left running after its process group was killed (a `setsid` or
+ * double-forked daemon leaves the group). The test runner kills and reports
+ * them (lua/testrun/sched.lua, BTEST-12).
+ *
+ * Linux reads /proc/<pid>/environ, /proc/<pid>/cwd and /proc/<pid>/fd. macOS
+ * reads the environment with sysctl(KERN_PROCARGS2), which carries argv and
+ * then envp, the cwd with proc_pidinfo(PROC_PIDVNODEPATHINFO) and open files
+ * with PROC_PIDLISTFDS + PROC_PIDFDVNODEPATHINFO; all answer for the caller's
+ * own processes without root. On macOS 26 KERN_PROCARGS2 leaves the
+ * environment out for Apple platform binaries (/bin/sleep, /usr/bin/perl),
+ * which is why the cwd and open-file checks exist, and why on macOS the
+ * caller may pass its own ends of the step's stdout/stderr (libuv makes them
+ * socketpairs): a process holding the other end is the step's ("stdio").
+ * via is "marker", "cwd", "fd" or "stdio". A process none of the
+ * three reach (another user's, a zombie, a daemon that clears its
+ * environment, chdirs to / and closes its fds) is not matched: this finds what
+ * a step left behind, it is not a security boundary. dir may be nil. */
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#elif defined(__linux__)
+#include <dirent.h>
+#include <unistd.h>
+#endif
+
+#if !defined(_WIN32)
+/* Does a block of NUL-separated "NAME=value" strings hold want exactly? */
+static int env_block_has(const char *p, size_t n, const char *want, size_t wn) {
+  size_t i = 0;
+  while (i < n) {
+    size_t len = strnlen(p + i, n - i);
+    if (len == wn && memcmp(p + i, want, wn) == 0) return 1;
+    i += len + 1;
+  }
+  return 0;
+}
+
+static int path_under(const char *path, const char *dir, size_t dn) {
+  return dn > 0 && strncmp(path, dir, dn) == 0 && (path[dn] == 0 || path[dn] == '/');
+}
+
+static void push_proc(lua_State *L, int *n, int pid, const char *via, const char *name) {
+  lua_createtable(L, 0, 4);
+  lua_pushinteger(L, pid); lua_setfield(L, -2, "pid");
+  /* the caller tells a process it already killed with the group from one
+   * that left it */
+  lua_pushinteger(L, (lua_Integer)getpgid(pid)); lua_setfield(L, -2, "pgid");
+  lua_pushstring(L, via); lua_setfield(L, -2, "via");
+  if (name && name[0]) { lua_pushstring(L, name); lua_setfield(L, -2, "name"); }
+  lua_rawseti(L, -2, ++*n);
+}
+#endif
+
+static int l_marked_procs(lua_State *L) {
+  const char *marker = luaL_checkstring(L, 1);
+  const char *dir_in = luaL_optstring(L, 2, NULL);
+  int nargs = lua_gettop(L); /* fds from 3 on; macOS reads them */
+  (void)nargs;
+  lua_newtable(L);
+#if !defined(_WIN32)
+  char want[PATH_MAX + 32];
+  int wn = snprintf(want, sizeof want, "BOGGART_RUN_MARKER=%s", marker);
+  if (wn <= 0 || (size_t)wn >= sizeof want || marker[0] == 0) return 1;
+  char dir[PATH_MAX] = "";
+  if (dir_in && dir_in[0]) {
+    /* the kernel reports a resolved cwd (/private/var on macOS) */
+    if (!realpath(dir_in, dir)) snprintf(dir, sizeof dir, "%s", dir_in);
+  }
+  size_t dn = strlen(dir);
+  while (dn > 1 && dir[dn - 1] == '/') dir[--dn] = 0;
+  int self = (int)getpid(), n = 0;
+  uid_t uid = getuid();
+#if defined(__APPLE__)
+  int cap = proc_listallpids(NULL, 0);
+  if (cap <= 0) return 1;
+  cap += 64;
+  pid_t *pids = malloc(sizeof(pid_t) * (size_t)cap);
+  if (!pids) return 1;
+  int count = proc_listallpids(pids, (int)(sizeof(pid_t) * (size_t)cap));
+  int argmax = 0;
+  size_t amsz = sizeof argmax;
+  int mib_am[2] = { CTL_KERN, KERN_ARGMAX };
+  if (sysctl(mib_am, 2, &argmax, &amsz, NULL, 0) != 0 || argmax <= 0) argmax = 1 << 20;
+  char *buf = malloc((size_t)argmax);
+  /* the kernel's (permuted, but stable) address of each of our stdio ends */
+  uint64_t ours[8];
+  int n_ours = 0;
+  for (int a = 3; a <= nargs && n_ours < 8; a++) {
+    struct socket_fdinfo si;
+    int fd = (int)luaL_checkinteger(L, a);
+    if (proc_pidfdinfo(self, fd, PROC_PIDFDSOCKETINFO, &si, (int)sizeof si) == (int)sizeof si &&
+        si.psi.soi_kind == SOCKINFO_UN)
+      ours[n_ours++] = si.psi.soi_pcb;
+  }
+  for (int i = 0; buf && i < count; i++) {
+    int pid = pids[i];
+    if (pid <= 0 || pid == self) continue;
+    struct proc_bsdinfo bi;
+    if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bi, (int)sizeof bi) != (int)sizeof bi) continue;
+    if (bi.pbi_uid != uid) continue;
+    const char *via = NULL;
+    int mib[3] = { CTL_KERN, KERN_PROCARGS2, pid };
+    size_t sz = (size_t)argmax;
+    if (sysctl(mib, 3, buf, &sz, NULL, 0) == 0 && sz > sizeof(int)) {
+      /* argc, the exec path, padding NULs, argv[argc], then envp */
+      int argc;
+      memcpy(&argc, buf, sizeof argc);
+      size_t off = sizeof argc;
+      off += strnlen(buf + off, sz - off);
+      while (off < sz && buf[off] == 0) off++;
+      for (int a = 0; a < argc && off < sz; a++) off += strnlen(buf + off, sz - off) + 1;
+      if (off < sz && env_block_has(buf + off, sz - off, want, (size_t)wn)) via = "marker";
+    }
+    if (!via && dn > 0) {
+      struct proc_vnodepathinfo vpi;
+      if (proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &vpi, (int)sizeof vpi) == (int)sizeof vpi &&
+          path_under(vpi.pvi_cdir.vip_path, dir, dn))
+        via = "cwd";
+    }
+    if (!via && (dn > 0 || n_ours > 0)) {
+      int fsz = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, NULL, 0);
+      struct proc_fdinfo *fds = fsz > 0 ? malloc((size_t)fsz) : NULL;
+      if (fds) {
+        fsz = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds, fsz);
+        int nf = fsz > 0 ? fsz / (int)sizeof(struct proc_fdinfo) : 0;
+        for (int k = 0; k < nf && !via; k++) {
+          if (fds[k].proc_fdtype == PROX_FDTYPE_SOCKET && n_ours > 0) {
+            struct socket_fdinfo si;
+            if (proc_pidfdinfo(pid, fds[k].proc_fd, PROC_PIDFDSOCKETINFO, &si, (int)sizeof si) == (int)sizeof si &&
+                si.psi.soi_kind == SOCKINFO_UN)
+              for (int o = 0; o < n_ours; o++)
+                if (si.psi.soi_proto.pri_un.unsi_conn_pcb == ours[o]) via = "stdio";
+            continue;
+          }
+          if (fds[k].proc_fdtype != PROX_FDTYPE_VNODE || dn == 0) continue;
+          struct vnode_fdinfowithpath vi;
+          if (proc_pidfdinfo(pid, fds[k].proc_fd, PROC_PIDFDVNODEPATHINFO, &vi, (int)sizeof vi) == (int)sizeof vi &&
+              path_under(vi.pvip.vip_path, dir, dn))
+            via = "fd";
+        }
+        free(fds);
+      }
+    }
+    if (via) push_proc(L, &n, pid, via, bi.pbi_name[0] ? bi.pbi_name : bi.pbi_comm);
+  }
+  free(buf);
+  free(pids);
+#elif defined(__linux__)
+  DIR *d = opendir("/proc");
+  if (!d) return 1;
+  struct dirent *e;
+  char path[64], *buf = NULL;
+  size_t bcap = 0;
+  while ((e = readdir(d)) != NULL) {
+    char *end;
+    long pid = strtol(e->d_name, &end, 10);
+    if (*end || pid <= 0 || pid == self) continue;
+    struct stat st;
+    snprintf(path, sizeof path, "/proc/%ld", pid);
+    if (stat(path, &st) != 0 || st.st_uid != uid) continue;
+    const char *via = NULL;
+    snprintf(path, sizeof path, "/proc/%ld/environ", pid);
+    FILE *f = fopen(path, "rb");
+    if (f) {
+      size_t len = 0, r;
+      for (;;) {
+        if (len + 4096 > bcap) {
+          size_t nc = bcap ? bcap * 2 : 65536;
+          char *nb = realloc(buf, nc);
+          if (!nb) break;
+          buf = nb; bcap = nc;
+        }
+        r = fread(buf + len, 1, bcap - len, f);
+        if (r == 0) break;
+        len += r;
+      }
+      fclose(f);
+      if (buf && env_block_has(buf, len, want, (size_t)wn)) via = "marker";
+    }
+    if (!via && dn > 0) {
+      char cwd[PATH_MAX];
+      snprintf(path, sizeof path, "/proc/%ld/cwd", pid);
+      ssize_t k = readlink(path, cwd, sizeof cwd - 1);
+      if (k > 0) { cwd[k] = 0; if (path_under(cwd, dir, dn)) via = "cwd"; }
+    }
+    if (!via && dn > 0) {
+      char fdp[64];
+      snprintf(fdp, sizeof fdp, "/proc/%ld/fd", pid);
+      DIR *fd = opendir(fdp);
+      struct dirent *fe;
+      while (fd && !via && (fe = readdir(fd)) != NULL) {
+        if (fe->d_name[0] == '.') continue;
+        char lp[96], target[PATH_MAX];
+        snprintf(lp, sizeof lp, "%s/%s", fdp, fe->d_name);
+        ssize_t k = readlink(lp, target, sizeof target - 1);
+        if (k > 0) { target[k] = 0; if (path_under(target, dir, dn)) via = "fd"; }
+      }
+      if (fd) closedir(fd);
+    }
+    if (via) {
+      char comm[64] = "";
+      snprintf(path, sizeof path, "/proc/%ld/comm", pid);
+      FILE *c = fopen(path, "r");
+      if (c) { if (fgets(comm, sizeof comm, c)) comm[strcspn(comm, "\n")] = 0; fclose(c); }
+      push_proc(L, &n, (int)pid, via, comm);
+    }
+  }
+  free(buf);
+  closedir(d);
+#else
+  (void)dn; (void)self; (void)uid; (void)n;
+#endif
+#else
+  (void)marker; (void)dir_in;
+#endif
+  return 1;
+}
+
 /* sys.machine_id() -> string | nil. A stable id for this machine that, unlike
  * the hostname, does not change when macOS renames the host on a network
  * change (BMUX-235 (c)): a process owner recorded with it is recognised as
@@ -990,6 +1213,7 @@ static const luaL_Reg sys_lib[] = {
   {"chmod", l_chmod},
   {"caps", l_caps},
   {"kill_tree", l_kill_tree},
+  {"marked_procs", l_marked_procs},
   {"uv_version", l_uv_version},
   {"width", l_width},
   {"wtake", l_wtake},

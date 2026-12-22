@@ -18,7 +18,11 @@
 -- group and a timeout from its size class. On timeout the group gets TERM, then
 -- KILL after the grace (1 s in loop mode, 10 s in gate mode). Output goes to
 -- <step>/test.log, capped. When a step ends, anything left in its group is
--- killed, and home, tmp and xdg are removed; out, report and the log stay.
+-- killed; then the stray sweep kills what left the group (setsid, a double
+-- fork) but still carries the step's BOGGART_RUN_MARKER, works under its dir or
+-- holds a file there open, and lists it in stray_killed (in gate mode the
+-- step is then an error). Then home, tmp and xdg are removed; out, report and
+-- the log stay.
 --
 -- Step statuses are raw execution facts: pass (exit 0), skip (77), fail (other
 -- exit), timeout, error (could not start, no runnable command), infra (the
@@ -321,8 +325,35 @@ local function start_step(ctx, kind, step, parent)
   return h
 end
 
+-- sweep(marker, dir, pgid, stdio) -> { {pid, name, via, in_group}... }: this user's
+-- processes that still belong to a step after its main process exited
+-- (sys.marked_procs says how each was found). Called before the group kill so
+-- a leftover in the group is named too; one outside it (setsid, a double
+-- fork) is killed here, since the group kill cannot reach it.
+function M.sweep(marker, dir, pgid, stdio)
+  if not (sys.marked_procs and marker) then return {} end
+  local found = {}
+  -- our ends of the step's stdout/stderr: on macOS a platform binary hides its
+  -- environment, and a backgrounded child still holds the other end
+  local fds = {}
+  for _, hnd in ipairs(stdio or {}) do
+    local okf, fd = pcall(uv.fileno, hnd)
+    if okf and type(fd) == "number" then fds[#fds + 1] = fd end
+  end
+  for _, p in ipairs(sys.marked_procs(marker, dir, table.unpack(fds)) or {}) do
+    local in_group = pgid ~= nil and p.pgid == pgid
+    if not in_group then pcall(uv.kill, p.pid, caps.SIGKILL) end
+    found[#found + 1] = { pid = p.pid, name = p.name, via = p.via, in_group = in_group }
+  end
+  table.sort(found, function(a, b) return a.pid < b.pid end)
+  return found
+end
+
 local function finish_step(ctx, kind, step, h)
   local r = ctx.results[kind][step.name]
+  -- Escaped processes are found before anything is killed or removed: their
+  -- cwd and open files are part of how they are found.
+  local strays = (caps.process_groups and not ctx.no_sweep) and M.sweep(r.marker, r.run.dir, h.pid, { h.stdout, h.stderr }) or {}
   -- A process still in the group (a daemon, a backgrounded child) dies with
   -- the step. Before the handle closes, so its pipes reach EOF.
   if h.pid and caps.process_groups and sys.kill_tree(h.pid, 0) then
@@ -348,6 +379,19 @@ local function finish_step(ctx, kind, step, h)
   end
   r.premature_exit = sys.stat(r.run.report .. "/premature_exit") ~= nil
   if kind == "suite" then M.read_results(r, step, res) end
+  -- A suite that leaves processes behind has not finished, whatever it
+  -- exited with: in gate mode it does not count.
+  if #strays > 0 then r.stray_killed = strays end
+  if ctx.mode == "gate" and (#strays > 0 or r.group_killed) and r.status ~= "error" and r.status ~= "timeout" then
+    local names = {}
+    for _, p in ipairs(strays) do
+      names[#names + 1] = string.format("%s (pid %d, by %s%s)", tostring(p.name or "?"), p.pid, p.via,
+        p.in_group and ", in its group" or "")
+    end
+    if #names == 0 then names[1] = "its process group" end
+    r.status = "error"
+    r.reason = "left processes running after it exited, killed: " .. table.concat(names, ", ")
+  end
   if not ctx.keep_dirs then
     for _, p in ipairs({ r.run.home, r.run.tmp, r.run.dir .. "/xdg" }) do
       local ok, err = tenv.rmrun(p)
@@ -538,8 +582,8 @@ end
 -- tests, counts, parse (suites whose adapter read a result), trust_reasons
 -- (why the adapter lowered the suite's trust: an argument or variable it
 -- cannot vouch for),
--- timed_out, pgid, group_killed, ms, out_bytes, out_truncated, env_dropped,
--- premature_exit, marker, cleanup_error; after a retry, `attempt` (this one's
+-- timed_out, pgid, group_killed, stray_killed, ms, out_bytes, out_truncated,
+-- env_dropped, premature_exit, marker, cleanup_error; after a retry, `attempt` (this one's
 -- number), `attempts` (the earlier ones: status, reason, code, ms, dir, log,
 -- counts) and `flaky`. res.order lists the suites in the order they started
 -- when the profile shuffled them.
