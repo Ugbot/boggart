@@ -2,14 +2,15 @@
 
 Status: **Phases 1, 2, 3 and 5 are built; Phase 4 has its first slice (a
 coordinator turn on an actor, `bog.worker.coordinator`); the rest of Phase 4
-and two Phase 1 folds are still design** (plan agreed in interview 2026-08-25). Built: the bus and its
+and one Phase 1 fold are still design** (plan agreed in interview 2026-08-25). Built: the bus and its
 work queues, REQ/REP and the cross-thread drain (`src/lbus.c`,
 `tests/fabric.lua`), the `events.lua` mirror and `/trace` (`lua/trace.lua`),
 the worker pool with safepoint kill and pause (`src/lworker.c`) driven by the
 supervisor (`lua/supervisor.lua`), `bog.worker.map`/`agents` on the pool, and
-the liveness bench (`tests/liveness_bench.lua`). Still design: folding the
-swarm bus (`lswarm.c` mailboxes, BSWARM-54) and `jwriter` with per-worker obs
-rings onto the bus, and Phase 4, moving the coordinator off the main thread.
+the liveness bench (`tests/liveness_bench.lua`), and the swarm mailboxes
+folded onto the bus (BSWARM-54). Still design: folding `jwriter` with
+per-worker obs rings onto the bus, and Phase 4, moving the coordinator off the
+main thread.
 "Phased build" below marks each step **Shipped** or deferred.
 This is the plan of record for making the agent runtime always-observable,
 always-controllable, and unable to hang the whole process.
@@ -174,7 +175,9 @@ These are load-bearing; the pool must respect them:
      message that lands in an inbox is also published on `agent.<id>.inbox`, so
      `/trace agent.*` shows agent traffic. The journal stays in `lswarm.c`.
      Mailboxes stay unbounded (the journal holds every message; dropping one
-     loses work, not telemetry). Test: `tests/bus.lua`.
+     loses work, not telemetry). Test: `tests/bus.lua`. `tests/swarmbench.lua`
+     output is identical before and after the fold (3/14 delivered, 3 done,
+     11 error, against 73c07377).
    - **Shipped (BSWARM-94): per-thread obs rings.** `src/obsring.c`: every
      thread (main and each `lworker` thread, labelled `main` / `worker-N`) gets
      its own bounded ring through a thread-local pointer; `obs.emit(kind, name
