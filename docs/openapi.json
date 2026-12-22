@@ -2489,6 +2489,30 @@
         ]
       }
     },
+    "/team/secrets": {
+      "post": {
+        "operationId": "post_team_secrets",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the team secrets the caller's teams may use, each sealed to its {box_key} -> {secrets:[{name, teams, blob}]}; no value is readable on the way",
+        "tags": [
+          "team"
+        ]
+      }
+    },
     "/team/shares": {
       "get": {
         "operationId": "get_team_shares",
@@ -2597,7 +2621,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "a share's events after ?cursor= (a message index): -> {events:[{seq, role, text, content}], cursor, more, status}",
+        "summary": "a share's events after ?cursor= (a message index); ?wait=S holds the request (up to 25 s) until there is one: -> {events:[{seq, role, text, content}], cursor, more, status}",
         "tags": [
           "team"
         ]
