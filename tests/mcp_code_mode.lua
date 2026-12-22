@@ -12,7 +12,16 @@
 --   cancel    stops a running run; its later waits say cancelled
 --   timeout   run_timeout_ms stops a run that outlives it
 --   end_task  stops and forgets every run of a task
---   perm      a program reaches a gated tool only as the headless rules allow
+--   perm      a program reaches a gated tool only as the headless rules allow,
+--             and show_required_actions names the refusal
+--   declared  a tool failure raises in the program: uncaught it fails the run
+--             with the tool's kind, caught (pcall) the run goes on (BBONE-108)
+--   shapes    a failed run's error.data.result_shapes has the keys and types
+--             of what its tool calls returned, never the values (BBONE-128)
+--   cancelled notifications/cancelled on an exec request cancels its run (BBONE-125)
+--   profile   --profile code is the code-mode surface; an unknown one is refused
+--   stdio     over a pipe, a run goes on between calls (BBONE-124), and a
+--             notifications/cancelled reaches an exec while it holds its reply
 local json = require("json")
 local S = require("mcpserve")
 
@@ -38,6 +47,16 @@ bog.tools.register("_sleep", { description = "sleeps ms", effect = "pure",
     return "slept"
   end })
 
+-- A tool that answers JSON with values a reply must never carry.
+bog.tools.register("_json", { description = "json", effect = "pure",
+  input_schema = { type = "object", properties = {} },
+  run = function()
+    return json.encode({ id = 7, items = { { name = "SECRET-A" }, { name = "SECRET-B", extra = true } } })
+  end })
+bog.tools.register("_fails", { description = "always fails", effect = "pure",
+  input_schema = { type = "object", properties = {} },
+  run = function() return "Tool error: [not_found] no such record" end })
+
 local ctx = S.context({ code_mode = true, config_allow = false })
 local seq = 0
 local function rpc(method, params)
@@ -60,8 +79,10 @@ do
   local tools = rpc("tools/list", {}).result.tools
   local by = {}
   for _, t in ipairs(tools) do by[t.name] = t end
-  eq(#tools, 4, "exactly four tools listed")
-  for _, n in ipairs({ "exec", "wait", "cancel", "end_task" }) do ok(by[n] ~= nil, n .. " is listed") end
+  eq(#tools, 5, "exactly five tools listed")
+  for _, n in ipairs({ "exec", "wait", "cancel", "end_task", "show_required_actions" }) do
+    ok(by[n] ~= nil, n .. " is listed")
+  end
   ok(by.read == nil and by.lua == nil, "registry tools are not listed")
   eq(by.exec and by.exec._meta and by.exec._meta["anthropic/alwaysLoad"], true, "exec is alwaysLoad")
   eq(by.wait and by.wait._meta and by.wait._meta["anthropic/alwaysLoad"], true, "wait is alwaysLoad")
@@ -182,11 +203,159 @@ if os.getenv("BOGGART_HEADLESS_POLICY") == nil and os.getenv("BOGGART_PERM_MODE"
   local mark = os.tmpname()
   os.remove(mark)
   local v = call("exec", { program = string.format("return tools.call('bash', { command = 'touch %s' })", mark),
-                           intent = "gated" }).structuredContent or {}
+                           intent = "gated", task_id = "gated-task" }).structuredContent or {}
   local f = io.open(mark, "r")
   if f then f:close(); os.remove(mark) end
   ok(f == nil, "perm: a gated tool is refused with no headless policy")
-  ok(tostring(v.output) .. tostring(v.error and v.error.message) ~= "", "perm: the run says what happened")
+  eq(v.status, "failed", "perm: an uncaught refusal fails the run")
+  eq(v.error and v.error.kind, "permission_error", "perm: with the refusal's kind")
+  local acts = call("show_required_actions", { task_id = "gated-task" }).structuredContent or {}
+  eq(acts.count, 1, "perm: show_required_actions lists the refusal")
+  local a1 = (acts.actions or {})[1] or {}
+  eq(a1.tool, "bash", "perm: the action names the tool")
+  eq(a1.run_id, v.run_id, "perm: and the run")
+  ok(type(a1.resolve) == "string" and a1.resolve:find("bash", 1, true), "perm: and says how to allow it")
+  local none = call("show_required_actions", { task_id = "nothing-here" }).structuredContent or {}
+  eq(none.count, 0, "perm: another task has no actions")
+end
+
+-- declared successes ----------------------------------------------------------
+do
+  local v = call("exec", { program = "local r = tools.call('_fails', {}); print('carried on'); return r",
+                           intent = "uncaught" }).structuredContent or {}
+  eq(v.status, "failed", "declared: an uncaught tool failure fails the run")
+  eq(v.error and v.error.kind, "not_found", "declared: with the tool's own kind")
+  ok(v.error and tostring(v.error.message):find("no such record", 1, true), "declared: and its message")
+  v = call("exec", { program = "local ok, e = pcall(tools.call, '_fails', {}); "
+                       .. "return ok and 'no' or ('handled: ' .. tostring(e):match('%[(.-)%]'))",
+                     intent = "caught" }).structuredContent or {}
+  eq(v.status, "done", "declared: a caught failure leaves the run done")
+  eq(v.output, "handled: not_found", "declared: the program saw the typed error")
+  v = call("exec", { program = "return tools.call('_json', {})", intent = "ok" }).structuredContent or {}
+  eq(v.status, "done", "declared: a success is returned as before")
+end
+
+-- result shapes ---------------------------------------------------------------
+do
+  local v = call("exec", { program = "local r = json.decode(tools.call('_json', {})); "
+                       .. "tools.call('_json', {}); return r.results[1].name",
+                     intent = "wrong key" }).structuredContent or {}
+  eq(v.status, "failed", "shapes: indexing a missing key fails the run")
+  local rs = v.error and v.error.data and v.error.data.result_shapes or {}
+  local s1 = (rs.shapes or {})[1] or {}
+  eq(s1.tool, "_json", "shapes: names the tool")
+  eq(s1.calls, 2, "shapes: two calls of one shape are one entry")
+  eq(s1.shape, "{ id: number; items: Array<{ name: string; extra?: boolean }> }", "shapes: keys and types")
+  local raw = json.encode(v)
+  ok(not raw:find("SECRET", 1, true), "shapes: no value reaches the reply")
+  local done = call("exec", { program = "return tools.call('_json', {})", intent = "fine" }).structuredContent or {}
+  ok(done.error == nil, "shapes: a successful run carries none")
+
+  local RS = require("resultshape")
+  eq(RS.shape({ ["/a/b.c"] = { n = 1 }, ["/d.e"] = { n = 2 } }), "Record<string, { n: number }>",
+     "shapes: an object keyed by data is a Record")
+  local deep = { v = 1 }
+  for _ = 1, 10 do deep = { d = deep } end
+  ok(RS.shape(deep):find("{…}", 1, true) ~= nil, "shapes: depth is bounded")
+  local wide = {}
+  for i = 1, 40 do wide["k" .. i] = i end
+  ok(RS.shape(wide):find("…24 more", 1, true) ~= nil, "shapes: keys shown are bounded")
+  local many = {}
+  for i = 1, 200 do
+    local o = {}
+    for j = 1, 16 do o["f" .. i .. "_" .. j] = { x = { y = { z = j } } } end
+    many[#many + 1] = { tool = "t" .. i, text = json.encode(o) }
+  end
+  local sk = RS.sketch(many, 0)
+  local bytes = 0
+  for _, sh in ipairs(sk.shapes) do bytes = bytes + #sh.tool + #sh.shape + 16 end
+  ok(bytes <= RS.MAX_BYTES, "shapes: one failure's shapes fit in 4 KiB (" .. bytes .. ")")
+  ok(sk.unsketched > 0, "shapes: what did not fit is counted")
+  eq(RS.sketch({ { tool = "x", text = "Tool error: [timeout] slow" } }).shapes[1].shape,
+     "Tool error [timeout]", "shapes: a failure shows its kind only")
+end
+
+-- notifications/cancelled -----------------------------------------------------
+do
+  seq = seq + 1
+  local rid = seq
+  local r = json.decode(json.encode(S.dispatch({ jsonrpc = "2.0", id = rid, method = "tools/call",
+    params = { name = "exec", arguments = { program = "return tools.call('_sleep', { ms = 5000 })",
+                                            intent = "to cancel", wait_ms = 0 } } }, ctx)))
+  local v = r.result.structuredContent or {}
+  eq(v.status, "running", "cancelled: running first")
+  local note = S.dispatch({ jsonrpc = "2.0", method = "notifications/cancelled",
+                            params = { requestId = rid, reason = "user stopped it" } }, ctx)
+  eq(note, nil, "cancelled: a notification gets no reply")
+  local w = call("wait", { run_id = v.run_id, wait_ms = 0 }).structuredContent or {}
+  eq(w.status, "cancelled", "cancelled: the exec's run is cancelled")
+  ok(w.error and tostring(w.error.message):find("user stopped it", 1, true), "cancelled: with the reason")
+  S.dispatch({ jsonrpc = "2.0", method = "notifications/cancelled", params = { requestId = "never-sent" } }, ctx)
+  ok(true, "cancelled: an unknown request id is ignored")
+end
+
+-- profile ---------------------------------------------------------------------
+do
+  local o = S.parse_args({ "--profile", "code" })
+  eq(o and o.code_mode, true, "profile: --profile code is code mode")
+  eq(S.context(o).profile, "code", "profile: the context names it")
+  local bad, err = S.parse_args({ "--profile=nope" })
+  ok(bad == nil and tostring(err):find("unknown profile", 1, true), "profile: an unknown one is refused")
+  local d = S.parse_args({ "--profile", "default" })
+  ok(d and not d.code_mode, "profile: default is the allow-list")
+end
+
+-- stdio: runs go on between calls; cancel reaches a held exec -----------------
+do
+  local uv = require("uv")
+  local dir = os.tmpname()
+  os.remove(dir)
+  sys.mkdir_p(dir)
+  local function put(name, s) local f = assert(io.open(dir .. "/" .. name, "w")); f:write(s); f:close() end
+  -- The child registers the same sleeping tool, then serves stdio.
+  put("child.lua", [[
+    bog.tools.register("_sleep", { description = "sleeps ms", effect = "pure",
+      input_schema = { type = "object", properties = { ms = { type = "integer" } } },
+      run = function(a)
+        local uv = require("uv")
+        local done = false
+        local t = uv.new_timer()
+        t:start(tonumber(a.ms) or 0, 0, function() done = true; t:close() end)
+        while not done do coroutine.yield("io", t) end
+        return "slept"
+      end })
+    return require("mcpserve").stdio_main({ "--code-mode" })
+  ]])
+  local function line(id, name, args)
+    return json.encode({ jsonrpc = "2.0", id = id, method = "tools/call", params = { name = name, arguments = args } }) .. "\n"
+  end
+  -- six sleeps in a row: done only if the run moves while nobody is calling
+  put("l1", line(1, "exec", { program = "for i = 1, 6 do tools.call('_sleep', { ms = 120 }) end return 'six'",
+                              intent = "background", wait_ms = 0 }))
+  put("l2", line(2, "wait", { run_id = "run-1", wait_ms = 0 }))
+  put("l3", line(3, "exec", { program = "return tools.call('_sleep', { ms = 20000 })", intent = "held",
+                              wait_ms = 20000 }))
+  put("l4", json.encode({ jsonrpc = "2.0", method = "notifications/cancelled", params = { requestId = 3 } }) .. "\n")
+  local cmd = string.format("cd %q && (cat l1; sleep 1.5; cat l2; cat l3; sleep 0.5; cat l4; sleep 0.5) | "
+    .. "env -u BOGGART_HEADLESS_POLICY %q --eval child.lua 2>/dev/null", dir, uv.exepath())
+  local t0 = uv.hrtime()
+  local p = io.popen(cmd)
+  local out = p:read("a")
+  p:close()
+  local took = (uv.hrtime() - t0) / 1e9
+  local by = {}
+  for l in out:gmatch("[^\n]+") do
+    local okj, m = pcall(json.decode, l)
+    if okj and type(m) == "table" and m.id then by[m.id] = m end
+  end
+  local sc = function(id) return by[id] and by[id].result and by[id].result.structuredContent or {} end
+  eq(sc(1).status, "running", "stdio: the first exec answers running")
+  eq(sc(2).status, "done", "stdio: the run finished while nobody was calling")
+  eq(sc(2).output, "six", "stdio: with its output")
+  eq(sc(3).status, "cancelled", "stdio: notifications/cancelled reached the held exec")
+  ok(took < 10, "stdio: the held exec answered at the cancel, not its wait_ms (" .. string.format("%.1f", took) .. " s)")
+  for _, n in ipairs({ "child.lua", "l1", "l2", "l3", "l4" }) do os.remove(dir .. "/" .. n) end
+  os.remove(dir)
 end
 
 local idle = 0

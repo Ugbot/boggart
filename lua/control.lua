@@ -991,14 +991,32 @@ require("usage").install(M)
 -- headless rules of this serve process. boggart_run queues a turn here
 -- (the loop cannot run one inside a request) and the route below waits for
 -- it off the loop; boggart_approve answers the inbox.
-local mcp_ctx
+--
+-- POST /mcp serves the profile BOGGART_MCP_PROFILE names (default: the
+-- allow-list above); POST /mcp/code always serves the code profile (exec,
+-- wait, cancel, end_task, show_required_actions; BBONE-108), so one serve
+-- offers both without a restart. A code-mode run is an actor on this loop,
+-- so it goes on between requests; an exec or wait whose run is still going
+-- holds its reply up to wait_ms (lua/mcpcode.lua http_hold).
+local mcp_ctx, mcp_code_ctx
 local function mcp_context()
   if not mcp_ctx then
+    local S = require("mcpserve")
     local env_allow = os.getenv("BOGGART_MCP_ALLOW")
-    mcp_ctx = require("mcpserve").context({ transport = "http",
-      allow = (env_allow and env_allow ~= "") and { env_allow } or {} })
+    local o = { transport = "http", allow = (env_allow and env_allow ~= "") and { env_allow } or {} }
+    local prof = os.getenv("BOGGART_MCP_PROFILE")
+    if prof and prof ~= "" and not S.apply_profile(o, prof) then
+      bog.log("BOGGART_MCP_PROFILE=" .. prof .. " is not a profile; serving the default on /mcp")
+    end
+    mcp_ctx = S.context(o)
   end
   return mcp_ctx
+end
+local function mcp_code_context()
+  if not mcp_code_ctx then
+    mcp_code_ctx = require("mcpserve").context(require("mcpserve").apply_profile({ transport = "http" }, "code"))
+  end
+  return mcp_code_ctx
 end
 
 -- boggart_run over HTTP answers with the turn's answer (BTEAM-67). The tool
@@ -1049,8 +1067,28 @@ local function await_run(reply, r, sc, wait)
   return "defer"
 end
 
+-- One code-mode POST: answered at once, or held while its run goes on.
+local function mcp_code_post(req, ctx)
+  local r = require("mcpserve").handle_line(req.body or "", ctx, nil)
+  if r == nil then return 202, "", { content_type = "application/json" } end
+  if type(req.reply) == "userdata" then
+    local okm, msg = pcall(json.decode, req.body or "")
+    local reply = req.reply
+    if okm and require("mcpcode").http_hold(ctx, msg, r, function(held)
+      pcall(reply.send, reply, 200, json.encode(held), { content_type = "application/json" })
+    end) then return "defer" end
+  end
+  return 200, json.encode(r), { content_type = "application/json" }
+end
+
+M.route("POST", "/mcp/code", function(req)
+  return mcp_code_post(req, mcp_code_context())
+end, "MCP code mode (Streamable HTTP): exec, wait, cancel, end_task, show_required_actions")
+
 M.route("POST", "/mcp", function(req)
-  local r = require("mcpserve").handle_line(req.body or "", mcp_context(), nil)
+  local ctx = mcp_context()
+  if ctx.code_mode then return mcp_code_post(req, ctx) end
+  local r = require("mcpserve").handle_line(req.body or "", ctx, nil)
   if r == nil then return 202, "", { content_type = "application/json" } end
   local sc = type(r.result) == "table" and not r.result.isError and r.result.structuredContent
   if type(sc) == "table" and sc.accepted and sc.job_id and type(req.reply) == "userdata" then

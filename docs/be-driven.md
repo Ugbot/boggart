@@ -63,7 +63,7 @@ claude mcp add boggart -- boggart mcp
 claude mcp add boggart-agent -- boggart mcp --allow boggart_run
 ```
 
-`boggart mcp [--protocol auto|legacy|modern] [--allow name[,name]] [--timeout S] [--code-mode]`
+`boggart mcp [--protocol auto|legacy|modern] [--allow name[,name]] [--timeout S] [--profile default|code] [--code-mode]`
 serves newline-delimited JSON-RPC on stdin/stdout until stdin closes. Before
 this, `boggart mcp` was a one-shot prompt with the text "mcp".
 
@@ -105,16 +105,18 @@ Agent tools:
 | `boggart_diff` | listed | `git status` and the patch of the working tree, or of a thread's worktree |
 | `boggart_approve` | opt-in | answer a pending approval (serve only) |
 
-### Code mode (`--code-mode`, BBONE-108)
+### Code mode (`--profile code`, BBONE-108)
 
 ```sh
-claude mcp add boggart-code -- boggart mcp --code-mode
+claude mcp add boggart-code -- boggart mcp --profile code
 ```
 
 The Claude Code plugin, the Codex snippet and other clients' config are in
 [code-mode-clients.md](code-mode-clients.md).
 
-`--code-mode` replaces the whole list with four tools, and the allow-list does
+A profile names what the server offers in one word: `default` is the
+allow-list above, `code` is code mode (`--code-mode` is the same thing).
+`code` replaces the whole list with five tools, and the allow-list does
 not apply. The client sends a Lua program instead of picking tools one call at a
 time. The program runs in the same sandbox and under the same budgets as the
 `lua` tool, with `tools.call`, `tools.search`, `tools.describe` and `json` in
@@ -126,16 +128,36 @@ scope. Gated tools inside it follow the headless permission rules.
 | `wait` | `run_id`, `cursor`, `wait_ms`, `page_bytes`. Waits for the run, or returns the output page from `cursor` |
 | `cancel` | `run_id`. Stops a running run |
 | `end_task` | `task_id`, `outcome`, `feedback`. Stops the task's running runs and forgets all of its runs. The task's goal, its tool calls, `outcome` and `feedback` are kept in the invocation log ([invocation](invocation.md)), and the reply names that record (`log_run_id`) |
+| `show_required_actions` | `task_id` (optional). Lists the tool calls the headless permission rules refused, with the run, the task and how to allow the tool |
+
+- **Declared successes only.** Inside a run, `tools.call` returns a tool's
+  answer only when the tool succeeded. A failure is raised into the program
+  as its `Tool error: [kind] ...` text, so a program cannot carry a failure on
+  as if it were data. Uncaught, it fails the run with the tool's own kind
+  (`permission_error`, `not_found`, ...). A program that expects a failure
+  catches it with `pcall`, and the run can still end `done`.
+- **Result-shape hints.** A `failed` or `timeout` run's `error.data.result_shapes`
+  holds the keys and types of what the program's tool calls returned, never
+  the values. Example: `{tool: "_json", calls: 2, shape: "{ id: number; items: Array<{ name: string; extra?: boolean }> }"}`.
+  An array shows the union of its elements, and a key that some elements lack
+  is marked `?`. An object keyed by data (ids, paths) shows as
+  `Record<string, V>`. Objects nest 6 levels deep, each shows at most 16 keys,
+  and all of one failure's shapes fit in 4 KiB. `unsketched` counts the
+  results that did not fit (lua/resultshape.lua).
 
 - Output is paged by bytes and never cut inside a UTF-8 sequence. Each page
   has `has_more`, and `next_cursor` when there is more. A failed run's
   `error` (`{kind, status, message}`) comes with the last page.
 - `exec` and `wait` carry `_meta["anthropic/alwaysLoad"]`. The server
   instructions are under 2 KB.
-- A run is a scheduler actor. It only makes progress while an `exec` or
-  `wait` call is in flight, because the server reads stdin between calls.
-  `run_timeout_ms` is wall clock, so it includes that idle time. Code mode is
-  stdio only; serve's `POST /mcp` does not offer it.
+- A run is a scheduler actor, and it keeps going between calls. Over stdio
+  the server reads stdin on the event loop and runs the scheduler while it
+  waits for the next line, so a long run finishes by itself and `wait` only
+  collects it. `run_timeout_ms` is wall clock from `exec`.
+- `notifications/cancelled` naming an `exec` request cancels that run, even
+  after its reply went or while the reply is still held. Naming a `wait`
+  that is in flight, it ends that wait at once and the run goes on.
+- serve offers code mode on `POST /mcp/code` (below).
 
 ## 3. `POST /mcp` on `boggart serve` (BTEAM-58)
 
@@ -143,7 +165,14 @@ The same dispatcher over Streamable HTTP: one JSON-RPC message per POST,
 answered as `application/json` (202 for a notification). It sits behind the
 serve's bearer token like every other route (401 without it). `GET /mcp` is
 405: the server sends no stream of its own. The allow-list is the default plus
-`BOGGART_MCP_ALLOW` and `config.mcp_serve.allow`.
+`BOGGART_MCP_ALLOW` and `config.mcp_serve.allow`. `BOGGART_MCP_PROFILE=code`
+makes `POST /mcp` serve code mode instead.
+
+`POST /mcp/code` always serves the code profile, so one serve offers both
+surfaces. A run is an actor on the serve's loop and goes on between requests.
+When an `exec` or `wait` finds its run still going, the reply is held off the
+loop until the run ends or `wait_ms` passes, so `wait_ms` means the same over
+HTTP as it does over stdio.
 
 The serve loop cannot run a whole turn inside a request, so there
 `boggart_run` queues the turn (as `POST /prompt` does) and the reply waits

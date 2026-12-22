@@ -30,10 +30,16 @@
 -- refuses), so `--allow bash` lists bash but does not make it run. A refusal
 -- is an isError result that says so.
 --
--- --code-mode (BBONE-108) swaps the whole list for exec, wait, cancel and
--- end_task (lua/mcpcode.lua): the client sends programs, not tool calls, and
--- the allow-list does not apply because nothing else is listed. Programs
--- still reach gated tools only as the headless rules allow.
+-- --profile code (or --code-mode, BBONE-108) swaps the whole list for exec,
+-- wait, cancel, end_task and show_required_actions (lua/mcpcode.lua): the
+-- client sends programs, not tool calls, and the allow-list does not apply
+-- because nothing else is listed. Programs still reach gated tools only as
+-- the headless rules allow. serve offers the code profile on POST /mcp/code.
+--
+-- Over stdio the server turns the scheduler while it waits for the next line
+-- (stdin is read on the loop, not with a blocking read), so code-mode runs
+-- keep going between calls and a notifications/cancelled that arrives while
+-- an exec or wait is being held is seen at once.
 local json = require("json")
 local TR = require("toolresult")
 local M = {}
@@ -59,6 +65,29 @@ M.READ_ONLY = { read = true, list = true, code_search = true, code_index = true,
 
 -- Seconds one tools/call may take before it is abandoned (--timeout).
 M.CALL_DEADLINE = 300
+
+-- Named headless profiles: what a server offers, chosen by one word rather
+-- than a set of flags. `default` is the read-only allow-list; `code` is the
+-- code-mode surface. A profile sets only what it names; --allow still adds
+-- to the default list.
+M.PROFILES = {
+  default = {},
+  code = { code_mode = true },
+}
+
+-- Apply profile `name` onto context options `o`. -> o | nil, err
+function M.apply_profile(o, name)
+  local p = M.PROFILES[name]
+  if not p then
+    local names = {}
+    for k in pairs(M.PROFILES) do names[#names + 1] = k end
+    table.sort(names)
+    return nil, "unknown profile " .. tostring(name) .. " (have: " .. table.concat(names, ", ") .. ")"
+  end
+  for k, v in pairs(p) do o[k] = v end
+  o.profile = name
+  return o
+end
 
 local function server_info()
   return { name = "boggart", version = tostring(bog and bog.version or "?") }
@@ -92,7 +121,8 @@ function M.context(o)
   end
   return { protocol = o.protocol or "auto", allow = allow, transport = o.transport or "stdio",
            deadline_s = tonumber(o.deadline_s) or M.CALL_DEADLINE,
-           agent = agent, code_mode = o.code_mode and true or nil, legacy_ready = false }
+           agent = agent, code_mode = o.code_mode and true or nil, legacy_ready = false,
+           profile = o.profile or (o.code_mode and "code") or "default" }
 end
 
 local INSTRUCTIONS = "boggart: allow-listed tools; gated tools follow the headless permission rules."
@@ -192,7 +222,7 @@ end
 -- always been (a model reads it); structuredContent carries the same answer
 -- typed: the tool's JSON on success, { kind, message, status, data } on
 -- failure (lua/toolresult.lua).
-function M.call_tool(ctx, name, args, notify)
+function M.call_tool(ctx, name, args, notify, request_id)
   if type(name) ~= "string" or name == "" then
     return nil, { code = E_PARAMS, message = "tools/call needs params.name" }
   end
@@ -220,7 +250,7 @@ function M.call_tool(ctx, name, args, notify)
   end
   local at = agent_tool(ctx, name)
   if at then
-    local env = { ctx = ctx, notify = notify }
+    local env = { ctx = ctx, notify = notify, request_id = request_id, inline = inline }
     local ok, res, err
     if inline then ok, res, err = inline_call(at.run, args, env)
     elseif at.direct then ok, res, err = pcall(at.run, args, env)
@@ -309,6 +339,10 @@ function M.dispatch(msg, ctx, notify)
 
   if method:sub(1, 14) == "notifications/" then
     if method == "notifications/initialized" then ctx.legacy_ready = true end
+    if method == "notifications/cancelled" and ctx.code_mode then
+      local p = type(msg.params) == "table" and msg.params or {}
+      pcall(require("mcpcode").cancel_request, ctx, p.requestId, p.reason)
+    end
     return nil
   end
   if is_note then return nil end
@@ -346,7 +380,7 @@ function M.dispatch(msg, ctx, notify)
                       params = { progressToken = token, progress = progress,
                                  message = message and tostring(message):sub(1, 200) or nil } })
     end
-    local res, err = M.call_tool(ctx, p.name, p.arguments, note)
+    local res, err = M.call_tool(ctx, p.name, p.arguments, note, id)
     if not res then return fail(id, err.code, err.message) end
     return reply(id, wrap(res))
   end
@@ -364,7 +398,7 @@ function M.handle_line(line, ctx, notify)
 end
 
 local USAGE = [==[usage: boggart mcp [--protocol auto|legacy|modern] [--allow name[,name...]] [--timeout SECONDS]
-                   [--code-mode]
+                   [--profile default|code] [--code-mode]
 
 Serve boggart's tools over MCP on stdin/stdout (newline-delimited JSON-RPC).
 Read-only tools are offered by default; --allow (repeatable, `*` wildcards) or
@@ -374,9 +408,11 @@ follow BOGGART_HEADLESS_POLICY and BOGGART_PERM_MODE, so with neither set they
 are refused and the result says so. boggart_run (run a whole agent turn) and
 boggart_approve are opt-in the same way.
 
---code-mode lists exec, wait, cancel and end_task instead: the client sends a
-Lua program that calls boggart's tools (tools.call) and follows the run by its
-run_id. Runs progress while an exec or wait call is in progress.
+--profile code (or --code-mode) lists exec, wait, cancel, end_task and
+show_required_actions instead: the client sends a Lua program that calls
+boggart's tools (tools.call) and follows the run by its run_id. Runs keep
+going between calls; notifications/cancelled on an exec cancels its run.
+`boggart serve` offers the same surface on POST /mcp/code.
 
   claude mcp add boggart -- boggart mcp
 ]==]
@@ -406,7 +442,12 @@ function M.parse_args(args)
     elseif a:match("^%-%-allow=") then
       o.allow[#o.allow + 1] = a:match("=(.*)$")
     elseif a == "--code-mode" then
-      o.code_mode = true
+      M.apply_profile(o, "code")
+    elseif a == "--profile" or a:match("^%-%-profile=") then
+      local v = a == "--profile" and args[i + 1] or a:match("=(.*)$")
+      if a == "--profile" then i = i + 1 end
+      local okp, perr = M.apply_profile(o, v)
+      if not okp then return nil, perr end
     elseif a == "--timeout" then
       local n = tonumber(args[i + 1])
       if not n or n <= 0 then return nil, "--timeout needs a positive number of seconds" end
@@ -431,15 +472,93 @@ function M.stdio_main(args)
   end
   local ctx = M.context(o)
   return require("turnevents").with_protocol_stdout(function()
-    while true do
-      local line = io.stdin:read("l")
-      if line == nil then break end
-      local r = M.handle_line(line, ctx, send)
-      if r ~= nil then send(r) end
+    if not M.serve_loop(ctx, send) then
+      -- stdin is a file (a script, a test): nothing arrives later, so a
+      -- blocking read loses nothing
+      while true do
+        local line = io.stdin:read("l")
+        if line == nil then break end
+        local r = M.handle_line(line, ctx, send)
+        if r ~= nil then send(r) end
+      end
     end
     if ctx.code_mode then require("mcpcode").shutdown(ctx) end
     return 0
   end)
+end
+
+-- Is this line a notifications/cancelled? Cheap test first: most lines are not.
+local function cancel_note(line)
+  if not line:find("notifications/cancelled", 1, true) then return nil end
+  local ok, msg = pcall(json.decode, line)
+  if ok and type(msg) == "table" and msg.method == "notifications/cancelled" and msg.id == nil then return msg end
+end
+
+-- Serve stdin from the event loop: lines are read by a uv handle and queued,
+-- and between messages the scheduler turns, so code-mode runs go on while
+-- the client is quiet (BBONE-124). A notifications/cancelled is acted on as
+-- it arrives, even while an exec or wait is holding its reply (BBONE-125);
+-- every other message is handled in order. -> false when stdin is not a pipe
+-- or terminal (the caller reads it with a blocking loop instead).
+function M.serve_loop(ctx, send, fd)
+  local uv = require("uv")
+  fd = fd or 0
+  local kind = uv.guess_handle(fd)
+  if kind ~= "pipe" and kind ~= "tty" then return false end
+  local h = kind == "tty" and uv.new_tty(fd, true) or uv.new_pipe(false)
+  if kind ~= "tty" then
+    local okp, e = pcall(h.open, h, fd)
+    if not okp or e == nil then pcall(h.close, h); return false end
+  end
+  local queue, buf, eof = {}, "", false
+  local function take(line)
+    line = line:gsub("\r$", "")
+    local note = cancel_note(line)
+    if note then pcall(M.dispatch, note, ctx, send) else queue[#queue + 1] = line end
+  end
+  h:read_start(function(err, data)
+    if err or not data then
+      eof = true
+      pcall(h.read_stop, h)
+      if buf ~= "" then take(buf); buf = "" end
+      return
+    end
+    buf = buf .. data
+    while true do
+      local nl = buf:find("\n", 1, true)
+      if not nl then break end
+      take(buf:sub(1, nl - 1))
+      buf = buf:sub(nl + 1)
+    end
+  end)
+  bog.sched = bog.sched or require("sched")
+  local code = ctx.code_mode and require("mcpcode") or nil
+  local wake = uv.new_timer()
+  while true do
+    if #queue > 0 then
+      local r = M.handle_line(table.remove(queue, 1), ctx, send)
+      if r ~= nil then send(r) end
+    elseif eof then
+      break
+    else
+      -- Nothing to answer: let running work go on until a line arrives or
+      -- the next run deadline, which the wake timer turns into an event.
+      local next_ms = code and code.poll(ctx)
+      if next_ms then wake:start(math.floor(next_ms) + 1, 0, function() end) end
+      local stepped = false
+      if #bog.sched.actors > 0 then
+        if type(bog.activate_agents) == "function" then pcall(bog.activate_agents) end
+        local okst, more = pcall(bog.sched.step, true)
+        stepped = okst and more
+      end
+      -- No actor can move (none, or all wedged): sleep until stdin or the timer.
+      if not stepped and #queue == 0 and not eof then uv.run("once") end
+      pcall(wake.stop, wake)
+    end
+  end
+  pcall(wake.close, wake)
+  pcall(h.close, h)
+  return true
 end
 
 return M

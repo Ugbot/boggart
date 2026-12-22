@@ -1,7 +1,8 @@
--- mcpcode.lua -- the code-mode MCP surface: exec, wait, cancel, end_task
--- (BBONE-108, BBONE-123).
+-- mcpcode.lua -- the code-mode MCP surface: exec, wait, cancel, end_task,
+-- show_required_actions (BBONE-108, BBONE-123).
 --
--- `boggart mcp --code-mode` lists these four tools and nothing else. A client
+-- `boggart mcp --code-mode` (the `code` profile) lists these five tools and
+-- nothing else; serve offers the same surface on POST /mcp/code. A client
 -- does not pick tools one call at a time; it sends a program (Lua, run in the
 -- same sandbox as the `lua` tool, with tools.call/search/describe in scope)
 -- and gets back a run. A run that finishes inside wait_ms answers in the exec
@@ -10,9 +11,22 @@
 --
 -- Why a run is a scheduler actor and not a plain call: a program whose
 -- tools.call waits on a process yields, and the wait has to be bounded by the
--- caller's wait_ms without abandoning the run. The actor parks between calls
--- and resumes on the next exec or wait; while the server sits reading stdin
--- nothing runs, so run_timeout_ms is wall-clock and counts that idle time too.
+-- caller's wait_ms without abandoning the run. Between calls the run keeps
+-- going: the stdio server turns the scheduler while it waits for the next
+-- line (lua/mcpserve.lua), and serve's loop runs it like any other actor, so
+-- a long run finishes on its own and wait only collects it (BBONE-124).
+-- run_timeout_ms is wall-clock, from exec.
+--
+-- Declared successes only: inside a run, tools.call returns a tool's answer
+-- only when the tool succeeded; a failure is raised into the program as its
+-- typed "Tool error: [kind] ..." (lua/tools.lua deliver). A program that does
+-- not catch it fails the run with that kind, so a run reports done only when
+-- every failure it met was handled on purpose. A failed or timed-out run
+-- carries result_shapes in error.data: the keys and types of what its tool
+-- calls returned, never the values (lua/resultshape.lua, BBONE-128).
+--
+-- notifications/cancelled naming an exec request cancels the run it started;
+-- naming a wait in flight, it ends that wait early (BBONE-125).
 --
 -- Output is paged by bytes: each reply carries at most page_bytes of the
 -- run's output from its cursor, with has_more and next_cursor; the run's
@@ -35,7 +49,7 @@ M.PAGE_BYTES = 16 * 1024         -- default bytes of output per reply
 M.MAX_PAGE_BYTES = 64 * 1024
 M.KEEP_DONE = 64                 -- finished runs kept for wait before the oldest go
 
-M.NAMES = { "exec", "wait", "cancel", "end_task" }
+M.NAMES = { "exec", "wait", "cancel", "end_task", "show_required_actions" }
 
 -- Kept under 2 KB: clients truncate or drop longer server instructions.
 M.INSTRUCTIONS = table.concat({
@@ -48,8 +62,10 @@ M.INSTRUCTIONS = table.concat({
   "of output (has_more, next_cursor). While status is running, call wait(run_id) until it is not.",
   "Page through long output with wait(run_id, cursor=next_cursor).",
   "cancel(run_id) stops one run; end_task(task_id) stops and forgets every run of a task.",
-  "Gated tools (write, edit, bash, ...) follow the server's headless permission rules;",
-  "a refusal comes back as a typed error inside the program's output.",
+  "Runs keep going between calls. A failed tools.call raises its typed error in the program;",
+  "catch it with pcall to carry on. A failed run's error.data.result_shapes shows the keys and",
+  "types its tool calls returned. Gated tools (write, edit, bash, ...) follow the server's",
+  "headless permission rules; show_required_actions lists the refusals and approvals waiting.",
 }, " ")
 
 local function clamp(n, lo, hi, default)
@@ -66,7 +82,8 @@ local function now_ms() return require("uv").hrtime() / 1e6 end
 local function fail(kind, msg) return TR.mcp(TR.error_text(kind, msg)) end
 
 local function state(ctx)
-  ctx.code = ctx.code or { runs = {}, order = {}, seq = 0, tasks = 0, task_log = {} }
+  ctx.code = ctx.code or { runs = {}, order = {}, seq = 0, tasks = 0, task_log = {},
+                           by_request = {}, interrupted = {} }
   return ctx.code
 end
 
@@ -110,6 +127,31 @@ local function finish_span(run)
     run.status ~= "done" and (run.error and run.error.kind and tostring(run.error.kind) or run.status) or nil)
 end
 
+-- A run that has just ended: take what its program report saw, close the
+-- report, and say so to anyone holding a reply for it (serve's /mcp/code).
+-- A run that did not succeed gets the shapes of the results its program
+-- received, which is what a program that crashed on a result needs to fix
+-- itself; a cancelled one does not (nobody is fixing it).
+local function finalize(run)
+  if run.report_token then
+    local T = require("tools")
+    local rep = T.program_reports[run.report_token]
+    T.close_report(run.report_token)
+    run.report_token = nil
+    if rep then
+      run.refused = rep.refused
+      if (run.status == "failed" or run.status == "timeout") and run.error and not rep.results:empty() then
+        run.error.data = run.error.data or {}
+        run.error.data.result_shapes = rep.results:sketch()
+      end
+    end
+  end
+  finish_span(run)
+  if bog and bog.events and bog.events.emit then
+    pcall(bog.events.emit, "mcpcode:run_end", { run_id = run.id, status = run.status })
+  end
+end
+
 -- Stop a running run's actor and everything it started.
 local function stop(run, status, err)
   if terminal(run) then return false end
@@ -120,7 +162,7 @@ local function stop(run, status, err)
   end
   run.status, run.ended_ms = status, now_ms()
   run.error = err
-  finish_span(run)
+  finalize(run)
   return true
 end
 
@@ -134,6 +176,14 @@ local function reap(st)
         message = string.format("run passed its %d ms run_timeout_ms and was stopped", run.run_ms) })
     end
   end
+end
+
+function M.tick(st) reap(st) end
+
+-- JSON-RPC ids are numbers or strings; 5 and "5" are different requests.
+local function request_key(id)
+  if id == nil then return nil end
+  return type(id) .. ":" .. tostring(id)
 end
 
 -- Forget the oldest finished runs past KEEP_DONE, so a long session's memory
@@ -165,11 +215,16 @@ local function trim(st)
   for task_id in pairs(st.task_log) do
     if not live[task_id] then st.task_log[task_id] = nil end
   end
+  for k, id in pairs(st.by_request) do
+    if not st.runs[id] then st.by_request[k] = nil end
+  end
 end
 
 -- Turn the scheduler until `run` ends, wait_ms passes or its deadline does.
 -- Other runs' actors progress too: they share the loop.
-local function pump(st, run, wait_ms)
+local function pump(st, run, wait_ms, request)
+  if terminal(run) then return end
+  M.tick(st)
   if terminal(run) then return end
   if type(bog.activate_agents) == "function" then pcall(bog.activate_agents) end
   local sched = bog.sched or require("sched")
@@ -186,10 +241,12 @@ local function pump(st, run, wait_ms)
   else
     pcall(sched.run, { should_stop = function()
       return terminal(run) or (fired and now_ms() >= until_ms)
+        or (request ~= nil and st.interrupted[request] == true)
     end })
   end
   pcall(function() timer:stop(); timer:close() end)
-  reap(st)
+  if request ~= nil then st.interrupted[request] = nil end
+  M.tick(st)
 end
 
 -- Cut `text` at most `max` bytes from `from`, never inside a UTF-8 sequence.
@@ -255,19 +312,23 @@ local function start(ctx, st, a)
     ["gen_ai.operation.name"] = "invoke_agent", ["boggart.exec.run_id"] = id,
     ["boggart.exec.task_id"] = task_id, ["boggart.run_id"] = task.log_run,
     ["boggart.exec.intent"] = require("secretscan").redact(tostring(a.intent)):sub(1, 200) } }
+  -- The program's report (lua/tools.lua open_report): declared successes
+  -- only, its results logged for shapes, its refusals noted.
+  run.report_token = "exec:" .. id .. ":" .. tostring(run)
+  require("tools").open_report(run.report_token, { declared_only = true })
   local runner = perm.wrap_run(bog.tools.run, perm.state())
   local co = coroutine.create(function()
     if run.span then otlp.push(run.span) end
     -- The lua tool's own running-time deadline is the shorter of its host cap
     -- and run_timeout_ms; the wall-clock one is reap's.
     local okc, res = pcall(require("invoke").with_correlation, { run_id = task.log_run },
-      runner, "lua", { code = a.program, timeout_ms = run_ms })
+      runner, "lua", { code = a.program, timeout_ms = run_ms, _report = run.report_token })
     if terminal(run) then return end -- cancelled while parked
     run.ended_ms = now_ms()
     if not okc then
       run.status = "failed"
       run.error = { kind = TR.UNTAGGED, status = TR.STATUS[TR.UNTAGGED], message = tostring(res) }
-      finish_span(run)
+      finalize(run)
       return
     end
     res = type(res) == "string" and res or tostring(res)
@@ -278,7 +339,7 @@ local function start(ctx, st, a)
       run.status = p.kind == "timeout" and "timeout" or "failed"
       run.error = { kind = p.kind, status = p.status, message = p.message }
     end
-    finish_span(run)
+    finalize(run)
   end)
   bog.sched = bog.sched or require("sched")
   bog.sched.add(run.actor, co)
@@ -292,6 +353,17 @@ local function get_run(ctx, id)
   return run
 end
 
+-- The output offset a wait cursor names. -> offset | nil, error result
+local function cursor_offset(run, cursor)
+  if cursor == nil then return 0 end
+  local rid, off = tostring(cursor):match("^(.-)@(%d+)$")
+  off = tonumber(off)
+  if rid ~= run.id or not off or off > #(run.output or "") then
+    return nil, fail("validation_error", "cursor " .. tostring(cursor) .. " is not a cursor of " .. run.id)
+  end
+  return off
+end
+
 -- --------------------------------------------------------------------------
 local exec = {
   name = "exec",
@@ -301,7 +373,8 @@ local exec = {
     .. "tools.call(name, args) (text back), tools.search(query), tools.describe(name), json.*; "
     .. "print() and the returned value are its output. intent says in a few words what it is for. "
     .. "Answers within wait_ms with status done|failed|timeout and the first page of output, "
-    .. "or status running and a run_id to follow with wait. Pass task_id to group runs.",
+    .. "or status running and a run_id to follow with wait. Pass task_id to group runs. "
+    .. "A failed tools.call raises its typed error (catch it with pcall).",
   input_schema = { type = "object", properties = {
     program = { type = "string", description = "Lua source, at most 64 KiB" },
     intent = { type = "string", description = "what this run is for, a few words" },
@@ -325,7 +398,11 @@ local exec = {
     local ctx = env.ctx
     local st = state(ctx)
     local run = start(ctx, st, a)
-    pump(st, run, clamp(a.wait_ms, 0, M.MAX_WAIT_MS, M.DEFAULT_WAIT_MS))
+    local key = request_key(env.request_id)
+    if key then st.by_request[key] = run.id end
+    -- On serve's loop the run is an actor the loop already turns, and the
+    -- reply is held off the loop instead (M.http_hold).
+    if not env.inline then pump(st, run, clamp(a.wait_ms, 0, M.MAX_WAIT_MS, M.DEFAULT_WAIT_MS), key) end
     trim(st)
     return answer(view(run, 0, clamp(a.page_bytes, 1, M.MAX_PAGE_BYTES, M.PAGE_BYTES)))
   end,
@@ -346,17 +423,12 @@ local wait = {
   run = function(a, env)
     local run, e = get_run(env.ctx, a.run_id)
     if not run then return e end
-    local offset = 0
-    if a.cursor ~= nil then
-      local rid, off = tostring(a.cursor):match("^(.-)@(%d+)$")
-      off = tonumber(off)
-      if rid ~= run.id or not off or off > #(run.output or "") then
-        return fail("validation_error", "cursor " .. tostring(a.cursor) .. " is not a cursor of " .. run.id)
-      end
-      offset = off
-    end
+    local offset, ce = cursor_offset(run, a.cursor)
+    if not offset then return ce end
     local st = state(env.ctx)
-    pump(st, run, clamp(a.wait_ms, 0, M.MAX_WAIT_MS, M.DEFAULT_WAIT_MS))
+    if not env.inline then
+      pump(st, run, clamp(a.wait_ms, 0, M.MAX_WAIT_MS, M.DEFAULT_WAIT_MS), request_key(env.request_id))
+    end
     return answer(view(run, offset, clamp(a.page_bytes, 1, M.MAX_PAGE_BYTES, M.PAGE_BYTES)))
   end,
 }
@@ -427,7 +499,124 @@ local end_task = {
   end,
 }
 
-M.TOOLS = { exec, wait, cancel, end_task }
+-- What a person has to do before the task can go further. In headless code
+-- mode nobody is asked mid-run: a gated tool the rules refuse comes back to
+-- the program as a permission_error, and is noted here against its run, so a
+-- client can show the operator what to allow rather than retrying blind.
+local show_required_actions = {
+  name = "show_required_actions",
+  direct = true,
+  description = "List what needs a person before runs can go further: tool calls the headless "
+    .. "permission rules refused, by run and task, and how to allow them. Pass task_id to narrow.",
+  input_schema = { type = "object", properties = {
+    task_id = { type = "string", description = "only this task's runs (optional)" } } },
+  run = function(a, env)
+    if a.task_id ~= nil and type(a.task_id) ~= "string" then
+      return fail("validation_error", "task_id is a string")
+    end
+    local st = state(env.ctx)
+    local T = require("tools")
+    local actions = {}
+    for _, id in ipairs(st.order) do
+      local run = st.runs[id]
+      if run and (a.task_id == nil or run.task_id == a.task_id) then
+        -- a live run's refusals are in its open report; an ended one kept them
+        local refused = run.refused
+        if run.report_token and T.program_reports[run.report_token] then
+          refused = T.program_reports[run.report_token].refused
+        end
+        for _, r in ipairs(refused or {}) do
+          actions[#actions + 1] = { kind = "permission", run_id = run.id, task_id = run.task_id,
+            run_status = run.status, tool = r.tool, message = r.message,
+            resolve = "allow " .. r.tool .. " for this server (BOGGART_HEADLESS_POLICY, or a perm rule "
+              .. "for the tool), then run the program again" }
+        end
+      end
+    end
+    return answer({ actions = #actions > 0 and actions or json.array, count = #actions })
+  end,
+}
+
+M.TOOLS = { exec, wait, cancel, end_task, show_required_actions }
+
+-- notifications/cancelled (BBONE-125). The request it names is an exec (its
+-- run is cancelled, whether the reply already went or is still being held)
+-- or a wait still in flight (that wait answers now; the run goes on). An id
+-- this server never saw is ignored, as the protocol asks.
+function M.cancel_request(ctx, request_id, reason)
+  local st = ctx.code
+  local key = request_key(request_id)
+  if not st or not key then return false end
+  st.interrupted[key] = true
+  local run = st.runs[st.by_request[key] or ""]
+  if not run then return false end
+  return stop(run, "cancelled", { kind = "cancelled", status = 499,
+    message = "cancelled by the client (notifications/cancelled" .. (type(reason) == "string" and reason ~= ""
+      and (": " .. reason:sub(1, 200)) or "") .. ")" })
+end
+
+-- For a transport that turns the loop between requests (stdio): reap runs
+-- past their deadline, and say how many ms until the next deadline (nil when
+-- nothing is running) so the transport can wake for it.
+function M.poll(ctx)
+  local st = ctx.code
+  if not st then return nil end
+  reap(st)
+  local next_ms
+  local t = now_ms()
+  for _, id in ipairs(st.order) do
+    local run = st.runs[id]
+    if run and not terminal(run) then
+      local left = math.max(0, run.deadline_ms - t)
+      if not next_ms or left < next_ms then next_ms = left end
+    end
+  end
+  return next_ms
+end
+
+-- serve's POST /mcp/code: an exec or wait whose run is still going when the
+-- inline call answers is held (lua/control.lua "defer") until the run ends or
+-- wait_ms passes, then answered with the run as it is then, so a client sees
+-- the same wait_ms behaviour over HTTP as over stdio. `msg` is the request,
+-- `r` the reply built inline, `send(reply)` delivers the held reply.
+-- -> true when held (the caller answers "defer"), false to answer r now.
+function M.http_hold(ctx, msg, r, send)
+  if type(msg) ~= "table" or msg.method ~= "tools/call" or type(msg.params) ~= "table" then return false end
+  local name = msg.params.name
+  if name ~= "exec" and name ~= "wait" then return false end
+  local sc = type(r) == "table" and type(r.result) == "table" and r.result.structuredContent
+  if type(sc) ~= "table" or sc.status ~= "running" or type(sc.run_id) ~= "string" then return false end
+  local a = type(msg.params.arguments) == "table" and msg.params.arguments or {}
+  local wait_ms = clamp(a.wait_ms, 0, M.MAX_WAIT_MS, M.DEFAULT_WAIT_MS)
+  local st = state(ctx)
+  local run = st.runs[sc.run_id]
+  if wait_ms <= 0 or not run then return false end
+  local offset = name == "wait" and (cursor_offset(run, a.cursor) or 0) or 0
+  local page = clamp(a.page_bytes, 1, M.MAX_PAGE_BYTES, M.PAGE_BYTES)
+  local function refresh()
+    reap(st)
+    local fresh = answer(view(run, offset, page))
+    for k, v in pairs(fresh) do r.result[k] = v end
+  end
+  if terminal(run) then refresh(); return false end
+  local uv = require("uv")
+  local sub, timer, sent = nil, nil, false
+  local function finish()
+    if sent then return end
+    sent = true
+    if sub then pcall(bog.events.off, sub); sub = nil end
+    if timer then pcall(uv.timer_stop, timer); pcall(uv.close, timer); timer = nil end
+    refresh()
+    pcall(send, r)
+  end
+  sub = bog.events.on("mcpcode:run_end", function(_, d)
+    if type(d) == "table" and d.run_id == run.id then finish() end
+  end, { desc = "POST /mcp/code holds " .. run.id, source = "mcpcode.lua" })
+  timer = uv.new_timer()
+  local left = math.min(wait_ms, math.max(1, math.ceil(run.deadline_ms - now_ms()) + 1))
+  uv.timer_start(timer, math.max(1, left), 0, finish)
+  return true
+end
 
 -- Stop every running run (the server is going away).
 function M.shutdown(ctx)

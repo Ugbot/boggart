@@ -1009,19 +1009,39 @@ end
 -- for what is in flight, ask for less); the budget is the run's, so retrying
 -- inside the same run does not reset it. Outside a run (trusted callers) the
 -- call is unchanged.
+-- What a host-opened program report (M.open_report) sees of one tools.call:
+-- the result is logged for result-shape hints on failure, a refusal is noted
+-- as an action someone must take, and under declared_only a failure is raised
+-- into the program instead of handed back as text. Declared successes only:
+-- a "Tool error:" string is a value a program can carry on with by mistake
+-- (print it, return it, index the json.decode of it), and then the run looks
+-- done when its work was not; raised, it fails the run with the tool's own
+-- typed kind unless the program catches it on purpose.
+local function deliver(run,name,r)
+  local rep=run.report
+  if not rep then return r end
+  if rep.results then rep.results:add(name,r) end
+  if type(r)=="string" and r:sub(1,11)=="Tool error:" then
+    if r:find("^Tool error:%s*%[permission_error%]") and #rep.refused<32 then
+      rep.refused[#rep.refused+1]={tool=tostring(name),message=r:sub(1,300)}
+    end
+    if rep.declared_only then error(r,0) end
+  end
+  return r
+end
 local function scoped_tool_call(name, args)
   local run=run_scopes[coroutine.running()]
   if not run then return M.run(name,args) end
   if run.inflight>=run.fanout then
-    return M.err(M.ERR.resource,"tools.call fan-out cap: %d calls are already in flight in this run; "
-      .."finish those before starting more",run.fanout)
+    return deliver(run,name,M.err(M.ERR.resource,"tools.call fan-out cap: %d calls are already in flight in this run; "
+      .."finish those before starting more",run.fanout))
   end
   if run.calls>=run.max_calls then
-    return M.err(M.ERR.resource,"tools.call cap: this run has already made %d calls",run.max_calls)
+    return deliver(run,name,M.err(M.ERR.resource,"tools.call cap: this run has already made %d calls",run.max_calls))
   end
   if run.bytes>=run.total_bytes then
-    return M.err(M.ERR.too_large,"this run has taken in %d bytes of tool results, its whole budget; "
-      .."narrow the calls or split the work across runs",run.total_bytes)
+    return deliver(run,name,M.err(M.ERR.too_large,"this run has taken in %d bytes of tool results, its whole budget; "
+      .."narrow the calls or split the work across runs",run.total_bytes))
   end
   run.inflight=run.inflight+1
   run.calls=run.calls+1
@@ -1032,17 +1052,17 @@ local function scoped_tool_call(name, args)
   if type(r)=="string" then
     local n=#r
     if n>run.crossing_bytes then
-      return M.err(M.ERR.too_large,"%s returned %d bytes; one tools.call result may carry at most %d",
-        tostring(name),n,run.crossing_bytes)
+      return deliver(run,name,M.err(M.ERR.too_large,"%s returned %d bytes; one tools.call result may carry at most %d",
+        tostring(name),n,run.crossing_bytes))
     end
     if run.bytes+n>run.total_bytes then
       run.bytes=run.total_bytes
-      return M.err(M.ERR.too_large,"%s returned %d bytes, past this run's %d-byte budget for tool results",
-        tostring(name),n,run.total_bytes)
+      return deliver(run,name,M.err(M.ERR.too_large,"%s returned %d bytes, past this run's %d-byte budget for tool results",
+        tostring(name),n,run.total_bytes))
     end
     run.bytes=run.bytes+n
   end
-  return r
+  return deliver(run,name,r)
 end
 -- A fresh budget for one program run; `limits` may lower (or, for trusted
 -- callers, raise) any field of M.LIMITS it names.
@@ -1064,6 +1084,22 @@ local function new_run(limits)
     crossing_bytes=limits.crossing_bytes or L.crossing_bytes, total_bytes=limits.total_bytes or L.total_bytes}
 end
 M.new_run=new_run
+
+-- Program reports (BBONE-108): a host that runs a program through the lua
+-- tool and needs more than its text back (the code-mode MCP server) opens a
+-- report under a token and passes the token as the lua tool's `_report`
+-- argument. Only a host opens one, so a model naming a token gets nothing:
+-- an unknown token is ignored. opts.declared_only raises tool failures into
+-- the program (see deliver). The host closes the report when it is done.
+M.program_reports=M.program_reports or {}
+function M.open_report(token,opts)
+  opts=opts or {}
+  local rep={declared_only=opts.declared_only and true or false,
+    results=require("resultshape").recorder(),refused={}}
+  M.program_reports[token]=rep
+  return rep
+end
+function M.close_report(token) M.program_reports[token]=nil end
 
 -- sources: chunk name -> the text that chunk was compiled from, filled by
 -- whoever loads a program into this environment. tools.save reads it to turn
@@ -2918,7 +2954,9 @@ local function tool_lua(a)
     if budget > 4000 then budget_failed=true;error("lua: instruction budget exceeded (possible runaway loop)", 0) end
     if clock_expired(clock) then late=true;error("lua: deadline exceeded", 0) end
   end
-  local packed = table.pack(with_count_hook(guard, 100000, protected_timed, nil, clock, new_run(), chunk))
+  local run = new_run()
+  run.report = type(a._report) == "string" and M.program_reports[a._report] or nil
+  local packed = table.pack(with_count_hook(guard, 100000, protected_timed, nil, clock, run, chunk))
 
   if budget_failed then return "Tool error: lua instruction budget exhausted" end
   if late then
@@ -2926,6 +2964,9 @@ local function tool_lua(a)
   end
   if not packed[1] then
     if tostring(packed[2]):find("allocation budget",1,true) then return M.err(M.ERR.resource,tostring(packed[2])) end
+    -- A typed failure the program let through (a declared-success tools.call
+    -- raised it) keeps its kind rather than becoming a runtime error about it.
+    if run.report and type(packed[2]) == "string" and packed[2]:sub(1, 11) == "Tool error:" then return packed[2] end
     return "Tool error: " .. tostring(packed[2])
   end
   local rets = {}

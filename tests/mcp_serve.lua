@@ -238,6 +238,34 @@ local function body()
      "a subprocess over HTTP /mcp is refused with a reason [" .. F.oneline(json.encode(b)) .. "]")
   s, b = F.http("GET", "/health")
   eq(s, 200, "the serve still answers after the refused subprocess")
+  -- BBONE-108: POST /mcp/code is the code profile. A run is an actor on
+  -- serve's loop; an exec holds its reply until the run ends (wait_ms).
+  s, b = F.http("POST", "/mcp/code", { jsonrpc = "2.0", id = 11, method = "tools/list" })
+  local code_names = {}
+  for _, t in ipairs(type(b) == "table" and b.result and b.result.tools or {}) do code_names[#code_names + 1] = t.name end
+  table.sort(code_names)
+  eq(table.concat(code_names, ","), "cancel,end_task,exec,show_required_actions,wait",
+     "POST /mcp/code lists the code-mode tools [" .. F.oneline(json.encode(b)) .. "]")
+  s, b = F.http("POST", "/mcp/code", { jsonrpc = "2.0", id = 12, method = "tools/call",
+    params = { name = "exec", arguments = { program = "return 40 + 2", intent = "add over http" } } }, 40)
+  local xsc = type(b) == "table" and b.result and b.result.structuredContent or {}
+  eq(xsc.status, "done", "exec over HTTP: the held reply says done [" .. F.oneline(json.encode(b)) .. "]")
+  eq(xsc.output, "42", "exec over HTTP: with the output")
+  s, b = F.http("POST", "/mcp/code", { jsonrpc = "2.0", id = 13, method = "tools/call",
+    params = { name = "exec", arguments = { program = "return tools.call('read', { path = 'no/such/file' })",
+                                            intent = "declared", wait_ms = 0 } } }, 40)
+  xsc = type(b) == "table" and b.result and b.result.structuredContent or {}
+  ck(type(xsc.run_id) == "string", "exec over HTTP with wait_ms 0 names its run")
+  s, b = F.http("POST", "/mcp/code", { jsonrpc = "2.0", id = 14, method = "tools/call",
+    params = { name = "wait", arguments = { run_id = xsc.run_id, wait_ms = 20000 } } }, 40)
+  xsc = type(b) == "table" and b.result and b.result.structuredContent or {}
+  eq(xsc.status, "failed", "wait over HTTP: a failed read fails the run [" .. F.oneline(json.encode(b)) .. "]")
+  ck(type(xsc.error) == "table" and xsc.error.kind ~= "runtime_error",
+     "wait over HTTP: with the read's own kind [" .. F.oneline(json.encode(xsc.error)) .. "]")
+  s, b = F.http("POST", "/mcp", { jsonrpc = "2.0", id = 15, method = "tools/list" })
+  local still = {}
+  for _, t in ipairs(type(b) == "table" and b.result and b.result.tools or {}) do still[t.name] = true end
+  ck(still.read and not still.exec, "POST /mcp keeps its own profile beside /mcp/code")
   -- BTEAM-67: one boggart_run call over HTTP returns the remote answer
   s, b = F.http("POST", "/mcp", { jsonrpc = "2.0", id = 6, method = "tools/call",
     params = { name = "boggart_run", arguments = { prompt = "answer me", wait_s = 60 } } }, 70)
