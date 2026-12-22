@@ -3056,7 +3056,7 @@ function AgentView:toolbar_items()
         command = "studio:toggle-sidebar" },
       { label = "New chat", command = "agent:new-session" },
       { label = "Chats",    command = "agent:resume-session" },
-      { label = "Prompts",  command = "agent:run-recipe" },
+      { label = "Automations", command = "agent:run-recipe" },
       { label = "Files",    command = "studio:toggle-files" },
       { label = "Open",     command = "studio:open-folder" },
       { label = "Tools",    command = "agent:show-tools" },
@@ -3076,16 +3076,24 @@ function AgentView:toolbar_items()
   -- The shell already has a menu bar and a sidebar; this row repeated both
   -- (nine buttons, four of them also in the sidebar), so it said everything
   -- and nothing stood out. It keeps what a conversation needs within reach:
-  -- start one, find one, the files, and Stop. Prompts, Open, Tools, MCP and
+  -- start one, find one, the files, and Stop. Automations, Open, Tools, MCP and
   -- Settings are in the menus (shell/registry.lua) and the sidebar.
-  local rest = {
-    { label = "New chat", command = "agent:new-session" },
+  --
+  -- New chat only while the rail is hidden: the rail's "+ New" is the same
+  -- command, and two equal buttons for one act on one screen made the row read
+  -- as a list of everything rather than of what matters (docs/ux-review.md 2.2).
+  -- Hide the rail and this becomes the only visible way in, so it comes back.
+  local rest = {}
+  if not (sidebar and sidebar.visible) then
+    rest[#rest + 1] = { label = "New chat", command = "agent:new-session" }
+  end
+  for _, it in ipairs({
     { label = "Chats",    command = "agent:resume-session" },
     { label = "Files",    command = "studio:toggle-files" },
     { label = busy and "Stop" or "Compact",
       command = busy and "agent:cancel" or "agent:compact-now",
       tone = busy and (style.warn or style.accent) or nil },
-  }
+  }) do rest[#rest + 1] = it end
   for i = 1, #rest do items[#items + 1] = rest[i] end
   return items
 end

@@ -336,7 +336,7 @@ function SidebarView:draw()
     return
   end
 
-  -- ---- New / Prompts ------------------------------------------------------
+  -- ---- New / Automations ---------------------------------------------------
   local gap = style.padding.x * widgets.GAP
   local halfw = (w - gap) / 2
   local hovered = self.mouse and widgets.inside(
@@ -347,9 +347,12 @@ function SidebarView:draw()
   local rx = x + halfw + gap
   local rhov = self.mouse and widgets.inside(
     { x = rx, y = y, w = halfw, h = bh }, self.mouse.x, self.mouse.y)
-  add(widgets.button(font, "Prompts", rx, y,
+  -- "Automations", not "Prompts": that is what the store calls them and what
+  -- the Run menu's pickers say (shell/automations.lua). "Prompts" read as the
+  -- system prompt or a history, and nobody could say which.
+  add(widgets.button(font, "Automations", rx, y,
         { w = halfw, hover = rhov }),
-      { label = "Prompts", command = "agent:run-recipe",
+      { label = "Automations", command = "agent:run-recipe",
         action = function() command.perform("agent:run-recipe") end })
   y = y + bh + vpad * 1.5
 
