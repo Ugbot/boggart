@@ -69,11 +69,17 @@ whole.
 - **Model tools + skill** — `lua/gittools.lua` + `lua/skills/git_worktree.lua`.
   **Built, tools tested (15/15).**
 - **Shared edit blackboard** — `lua/claims.lua`: agents claim files so they
-  coordinate instead of colliding. **Built, tested (14/14).**
+  coordinate instead of colliding. **Built, tested (14/14).** The
+  `write`/`edit`/`multi_edit`/`apply_patch` tools take the write claim
+  themselves (`claim_note` in `lua/tools.lua`). **Built.**
+- **Per-turn checkpoint** — a plain session checkpoints the tree at every
+  top-level `turn:end` (`lua/gittools.lua`, `BOGGART_AUTO_CHECKPOINT=0` turns
+  it off). **Built.**
 - **git for coders, the same safety without it** — the four capabilities
   (isolation, checkpoint/undo, review, collision-avoidance) with a git backend
   *and* a git-free snapshot backend, so non-coders get versioned, undoable,
-  collision-safe editing of an ordinary folder. **Snapshot backend specced.**
+  collision-safe editing of an ordinary folder. **Snapshot backend built
+  (`lua/snapshot.lua`), picked by capability detection.**
 
 ## Other coding-agent work
 
@@ -85,18 +91,19 @@ whole.
 
 | Built + verified | Specced (needs a build/runtime) |
 |---|---|
-| `plan.lua` (23), `goap.lua`+`blackboard.lua` (20), `claims.lua` (14), `lgit.c` (compiles) + `gittools.lua` (15), project-instructions (9) | the C planner; the git-free snapshot backend; auto-workspace wiring (auto-checkpoint on `turn:end`, auto-claim on `edit`/`write`); the studio renderer borrows; a `review` mode; the daemon/inbound layer |
+| `plan.lua` (23), `goap.lua`+`blackboard.lua` (20), `claims.lua` (14), `lgit.c` + `gittools.lua` (15), project-instructions (9); the git-free snapshot backend (`lua/snapshot.lua`); auto-checkpoint on `turn:end` and auto-claim on `edit`/`write`; the serve control server (`src/lserve.c`, `lua/control.lua`); triggers (`lua/triggers.lua`) | the C planner; the studio renderer borrows; a `review` mode |
 
-Verification note: Lua verified on the vendored Lua 5.5 (81 assertions), `lgit.c`
-compiles clean under `-Wall -Wextra`; the in-binary ctest suites and the studio
-need the CLI/SDL to build, which the authoring environment lacked (no
-libcurl-dev / SDL).
+`tests/docs_truth.lua` holds this table, `workspace.md` and the gap tables in
+`feature-gaps.md` and `comparisons.md` to the code: it fails when a row calls
+something missing that the tree ships.
 
-## The blocker that recurs everywhere
+## The blocker that used to recur (historical)
 
-Nearly every direction here — business-process work (§4), CodeRabbit-style
-review (§7), t3code-style remote control (§8) — is gated on the **always-on
-daemon + inbound transport** boggart does not have. The cheapest first step is a
-**CI Action wrapper** (`boggart review`, `boggart run` triggered by CI); the
-fuller answer is a `boggart serve` control protocol on the vendored libuv loop,
-which doubles as the substrate all three need.
+Business-process work (§4), CodeRabbit-style review (§7) and t3code-style
+remote control (§8) were all gated on an always-on process with an inbound
+transport. That has shipped: `boggart serve` is the control server (HTTP + SSE
+on the libuv loop, `src/lserve.c` + `lua/control.lua`), triggers fire
+interval, clock, event and webhook runs through it (`lua/triggers.lua`,
+`lua/serveloop.lua`), and `boggart acp` and `boggart mcp` expose the same
+sessions to editors and other agents. What is still open on that front is in
+`feature-gaps.md` §3 (chat channels, a generated SDK).

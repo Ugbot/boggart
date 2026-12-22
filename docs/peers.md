@@ -177,7 +177,7 @@ Signature pieces (2026):
 | Skills (`SKILL.md`) | First-class **Lua** skills + `SKILL.md` **import** (compile, not native markdown runtime) |
 | Subagents / Task / Explore | **Swarm** + FLEET + `subagent` / `task` / `explore` / `plan` tools |
 | MCP | `bog.mcp`, `/mcp`, `mcp_add`; OAuth via `boggart mcp auth` (auth code + PKCE, device grant, sealed tokens, refresh) |
-| `CLAUDE.md` | `lua/claudemd.lua` + `/init` |
+| `CLAUDE.md` | `BOGGART.md` / `AGENTS.md` / `CLAUDE.md` (`lua/prompt.lua`) + `boggart init` |
 | Worktrees | `git_worktree` skill + `worktree` tool |
 | Hooks | `lua/events.lua` + `on_event` — **nvim-style globs**, not CC's JSON + exit-2 gate |
 | Permissions | `lua/perm.lua` — **both surfaces**; TUI gates `run_tool` and draws the bar |
@@ -190,21 +190,23 @@ UI). Claude Code is **more productized**.
 
 **Shipped (matches CC well enough).** Readline, multiline (Shift-Enter /
 Ctrl-J), history, Ctrl-R, paste, Tab / `@` / `/`, files+skills+MCP in `@`,
-slash registry.
+slash registry. The old [`tui-complete.md`](./tui-complete.md) "Next" list has
+since landed too (the key list is `lua/tui/help.lua`):
 
-**Still missing** (the [`tui-complete.md`](./tui-complete.md) "Next" list,
-still accurate):
+- **Permission bar + Shift-Tab**; Studio and TUI share `perm.lua`.
+- **Status footer**: mode on the status row, tokens via `/cost` and `/usage`.
+- **`?` shortcuts overlay** and **too-small terminal** handling (`lua/tui/help.lua`).
+- **Esc interrupts a turn** (or clears the draft).
+- **`/clear` `/compact` `/cost` `/copy`**, **`!` shell commands**, **Ctrl-G**
+  edits the prompt in `$VISUAL`.
+- **Transcript as cards** (`lua/tui/cards.lua`): tool cards that fold,
+  thinking cards that collapse, `/find` search, `{` `}` to step between prompts.
 
-1. **Permission bar + Shift-Tab** — wired. Studio and TUI share `perm.lua`.
-2. **Status footer** — mode is on the TUI status row (tokens via `/cost`).
-3. **`?` shortcuts overlay**
-4. **Esc = interrupt generation** (CC; vim Esc is skipped by design)
-5. **`/clear` `/compact` `/cost` `/copy`**
-6. **`!` bash mode**
-7. **Ctrl-G external editor**
-8. **Transcript**: tool cards, diffs, thinking, search, `{` `}` blocks
-9. **Too-small terminal** handling
-10. **Plan mode** as a permission/UX mode (CC `plan`), not only a `plan` tool
+**Still open:**
+
+1. **Plan mode** is a thread's mode (`perm.PLAN`, read-only turn ending in a
+   plan), not a process-wide Shift-Tab mode as in CC.
+2. **Diffs in the transcript**: an edit's diff is not drawn as its own card.
 
 ### Studio vs Claude Code desktop
 

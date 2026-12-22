@@ -51,14 +51,14 @@ What the field converged on, in rough order of how often it appeared:
 
 | Convergence | Who shipped it | boggart |
 |---|---|---|
-| **Permission *policy engines*** — glob rules, deny > ask > allow, per-agent overrides | OpenCode, Qwen (fork-profiles), Codex, Claude Code, dsh | mode enum only |
+| **Permission *policy engines*** — glob rules, deny > ask > allow, per-agent overrides | OpenCode, Qwen (fork-profiles), Codex, Claude Code, dsh | ✅ `lua/perm.lua` (glob rules, deny > ask > allow, agent narrowing) |
 | **Sub-agents with scoped permissions + worktree isolation** | Qwen, Devin, OpenCode, Grok Build | swarm ✅, scoping ◐, worktrees ◐ |
-| **Background / scheduled / triggered agents** | Qwen (background, channels), Devin (automations: cron/RRULE, webhook, Jira, Linear, Slack) | ❌ |
+| **Background / scheduled / triggered agents** | Qwen (background, channels), Devin (automations: cron/RRULE, webhook, Jira, Linear, Slack) | ◐ `lua/triggers.lua` under `boggart serve`: interval, daily clock, event and webhook; no cron/RRULE |
 | **A client/server control plane** (HTTP + SSE + OpenAPI + generated SDK) | OpenCode, dsh (web-first) | ◐ `boggart serve`, OpenAPI 3.1 (docs/openapi.json), a minimal Python client; no generated SDK |
 | **ACP** (Agent Client Protocol) as the editor-interop standard | 25+ agents, JetBrains/Zed/Neovim, dsh ships an `acp` profile | ✅ `boggart acp` (docs/acp.md) |
 | **Skills as a first-class artifact, plus a loop that writes them** | Qwen `/learn`, Claude Code, OpenCode | ✅ skills, ◐ the loop |
 | **Explicit cost/token budgets per goal or session** | Qwen goal budgets, Devin ACUs | ◐ turn budgets |
-| **Structured output from a session** | Devin (output schemas), dsh (session-log invariant) | ❌ |
+| **Structured output from a session** | Devin (output schemas), dsh (session-log invariant) | ✅ `spawn{schema=…}`, enforced by the exit contract |
 | **Chat-platform channels as an inbound surface** | Qwen (Telegram/WeChat/DingTalk/GitHub/GitLab), Devin (Slack) | ❌ |
 | **Session export / fork / replay discipline** | Qwen (`/export` md·jsonl·html), dsh ("model-visible means logged"), OpenCode (share) | ◐ |
 
@@ -114,14 +114,14 @@ Legend: ✅ have · ◐ partial · ❌ absent · — not applicable.
 
 | Capability | boggart | Qwen Code | dsh | OpenCode | Devin |
 |---|---|---|---|---|---|
-| Permission model | ◐ 4-mode enum + per-tool table | ✅ per-subagent profiles (`.qwen/fork-profiles/`) | ✅ approval-policy plugin in `dsh-base` | ✅ **glob policy engine**, last-match-wins, agent overrides | ✅ security profiles |
-| Deny-capable hook | ❌ `events` observe only | ✅ | ✅ `agent/*` lifecycle events | ✅ | ✅ |
-| Pattern rules (allow `git *`, deny destructive commands) | ❌ | ◐ | ✅ | ✅ | ✅ |
-| External-directory guard | ❌ | ◐ worktrees | ✅ | ✅ first-class | ✅ VM |
-| Secret-file guard (`.env` denied by default) | ◐ `getenv` refuses secret-ish names | ◐ | ✅ | ✅ | ✅ |
-| **Doom-loop guard** (same call 3×) | ❌ | ❌ | ❌ | ✅ | ◐ |
+| Permission model | ✅ modes + glob policy engine (`lua/perm.lua`), agent narrowing | ✅ per-subagent profiles (`.qwen/fork-profiles/`) | ✅ approval-policy plugin in `dsh-base` | ✅ **glob policy engine**, last-match-wins, agent overrides | ✅ security profiles |
+| Deny-capable hook | ✅ `events.ask`, `tool:authorize` veto | ✅ | ✅ `agent/*` lifecycle events | ✅ | ✅ |
+| Pattern rules (allow `git *`, deny destructive commands) | ✅ glob rules in `lua/perm.lua` | ◐ | ✅ | ✅ | ✅ |
+| External-directory guard | ✅ outside-workspace guard (`perm.outside_workspace`) | ◐ worktrees | ✅ | ✅ first-class | ✅ VM |
+| Secret-file guard (`.env` denied by default) | ✅ credential-file guard in `lua/perm.lua`; `getenv` refuses secret-ish names | ◐ | ✅ | ✅ | ✅ |
+| **Doom-loop guard** (same call 3×) | ✅ `perm.DOOM_LIMIT` | ❌ | ❌ | ✅ | ◐ |
 | In-VM capability boundary for agent-written code | ✅ **unique** | ❌ | ❌ (plugins are full Node) | ❌ | — |
-| **OS sandbox for the subprocess tier** | ◐ Seatbelt jail for bash + `sys.exec` on macOS ([sandbox.md](sandbox.md)); Linux next | ◐ | ✅ sandbox plugin | ◐ | ✅ VM per session |
+| **OS sandbox for the subprocess tier** | ✅ Seatbelt (macOS) and Landlock + seccomp (Linux) around bash, generated `sys.exec`, MCP stdio and spawned agents ([sandbox.md](sandbox.md)); none on Windows | ◐ | ✅ sandbox plugin | ◐ | ✅ VM per session |
 | Network policy per session | ◐ agent fetches: private denied, allow list, per-session override ([egress.md](egress.md)); bash via the jail | ◐ | ✅ | ◐ | ✅ |
 
 ### C. Multi-agent and autonomy
@@ -132,9 +132,9 @@ Legend: ✅ have · ◐ partial · ❌ absent · — not applicable.
 | Per-sub-agent permission scope | ◐ skill allowlists | ✅ reusable templates | ✅ | ✅ agent-level rules | ✅ |
 | Instruction isolation between siblings | ◐ | ✅ explicit | ◐ | ◐ | ✅ |
 | Worktree isolation as the default | ◐ tool + skill, opt-in | ✅ | ◐ | ◐ | ✅ VMs |
-| **Structured output from a run** | ❌ text | ◐ | ✅ session log | ◐ | ✅ output schemas |
+| **Structured output from a run** | ✅ `spawn{schema=…}` | ◐ | ✅ session log | ◐ | ✅ output schemas |
 | Background / resident agents | ◐ in-session fleet | ✅ | ✅ | ◐ | ✅ |
-| **Triggers**: cron, webhook, push, issue, chat | ❌ | ✅ channels | ✅ scheduling plugin | ❌ | ✅ automations (cron/RRULE, GitHub/GitLab, Jira, Linear, Slack, webhooks) |
+| **Triggers**: cron, webhook, push, issue, chat | ◐ interval / clock / event / webhook (`lua/triggers.lua`); no cron, no chat | ✅ channels | ✅ scheduling plugin | ❌ | ✅ automations (cron/RRULE, GitHub/GitLab, Jira, Linear, Slack, webhooks) |
 | **Cost / token budget per goal** | ◐ turn budgets, watchdog, telemetry | ✅ goal budgets | ✅ | ◐ | ✅ ACUs, priced per action |
 | Durable waitpoint (suspend days, survive restart) | ◐ `lua/waitpoint.lua`, [durability.md](durability.md) | ❌ | ◐ | ❌ | ◐ |
 | Live fleet UI | ✅ FLEET / swarm pane | ✅ workflow flowchart | ✅ web | ◐ | ✅ Agent Command Center |
@@ -149,7 +149,7 @@ Legend: ✅ have · ◐ partial · ❌ absent · — not applicable.
 | Package format (manifest, version, deps) | ✅ packs ([extensions.md](extensions.md)) | ✅ | ✅ bundles | ✅ plugins | ✅ Pi Packages |
 | **Named composition / profile** | ✅ pack `profile` applied to `spawn{pack=}` runs (model, policy, MCP) | ◐ | ✅ profiles stack bundles | ◐ | ◐ |
 | Registry / marketplace | ❌ *(correctly)* | ✅ | ✅ hub | ✅ | ✅ |
-| MCP consume / serve | ✅ / ❌ | ✅ / ✅ | ✅ / ✅ | ✅ / ✅ | ❌ by design |
+| MCP consume / serve | ✅ / ✅ `boggart mcp` and `/mcp` on serve (`lua/mcpserve.lua`) | ✅ / ✅ | ✅ / ✅ | ✅ / ✅ | ❌ by design |
 
 ### E. Surfaces and interop
 
@@ -160,7 +160,7 @@ Legend: ✅ have · ◐ partial · ❌ absent · — not applicable.
 | Web / mobile | ❌ | ✅ | ✅ | ✅ | ✅ |
 | IDE extension | ❌ | ✅ VS Code, Zed, JetBrains | ◐ | ✅ | ✅ |
 | **Control server** (HTTP + SSE + OpenAPI + SDK) | ◐ serve + OpenAPI, minimal SDK | ◐ | ✅ | ✅ **the design to copy** | ✅ API v3 + PATs |
-| **ACP** (editor interop standard) | ❌ | ◐ | ✅ `acp` profile | ◐ | — |
+| **ACP** (editor interop standard) | ✅ `boggart acp` (`lua/acp.lua`) | ◐ | ✅ `acp` profile | ◐ | — |
 | CI / GitHub Action | ◐ headless | ✅ | ✅ headless profile | ✅ | ✅ |
 | Chat channels (Slack/Telegram/DingTalk/…) | ❌ | ✅ | ◐ | ❌ | ✅ Slack |
 | **Agent-authored UI panels** | ✅ **unique** (`draw_panel`) | ❌ fixed flowchart view | ❌ | ❌ | ❌ |
@@ -179,12 +179,12 @@ honest proxy for cost: Lua is a session, C is a project.
 | ~~3~~ | ~~Loop / external-dir / secret guards~~ — **shipped** (doom-loop, outside-workspace, credential files) | OpenCode | Lua | done |
 | ~~4~~ | ~~Per-sub-agent permission profiles~~ — **shipped** (`spawn{perms=…}`, narrow-only) | Qwen (fork-profiles) | Lua | done |
 | ~~5~~ | ~~Structured returns + budgets~~ — **shipped** (`spawn{schema=…, budget=…}`, enforced by the exit contract) | Devin, Qwen | Lua | done |
-| 6 | **Parity filler pack**: ~~`web_search`/`web_fetch`~~ (shipped, lua/web.lua), `/export`, ~~cheap-model compaction~~ (shipped, the `utility` role), mid-turn steering, worktree-by-default fan-out | everyone | Lua | S each |
+| 6 | **Parity filler pack**: ~~`web_search`/`web_fetch`~~ (shipped, lua/web.lua), ~~`/export`~~ (shipped, lua/sessexport.lua), ~~cheap-model compaction~~ (shipped, the `utility` role), mid-turn steering, worktree-by-default fan-out | everyone | Lua | S each |
 | ~~7~~ | ~~Control server~~ — **shipped** (`src/lserve.c` + `lua/control.lua`, HTTP + SSE, `boggart serve`) | OpenCode, dsh, Devin | C + Lua | done |
 | ~~8~~ | ~~ACP endpoint~~ — **shipped** (`boggart acp`, lua/acp.lua, docs/acp.md: sessions are threads) | dsh, 25+ agents | Lua over C stdio | done |
-| 9 | **MCP serve** — expose boggart's tools to other agents | Qwen, dsh, OpenCode | C (`lmcp.c` has the machinery) | M |
+| ~~9~~ | ~~MCP serve~~ — **shipped** (`lua/mcpserve.lua`: `boggart mcp` on stdio, `/mcp` on serve; read-only allow-list by default) | Qwen, dsh, OpenCode | Lua | done |
 | ~~10~~ | ~~Triggers + daemon~~ — **shipped** (`lua/triggers.lua`: interval/clock/event + webhooks through the C listener) | Qwen channels, Devin automations | C + Lua | done |
-| 11 | **Subprocess jail** — Landlock/seccomp/Seatbelt around `sys.exec` and MCP stdio (◐ macOS Seatbelt for bash + generated `sys.exec` shipped, [sandbox.md](sandbox.md); Linux and MCP stdio open) | Codex, dsh, Devin | C | L |
+| 11 | **Subprocess jail** — Landlock/seccomp/Seatbelt around `sys.exec` and MCP stdio (◐ Seatbelt on macOS and Landlock + seccomp on Linux shipped for bash, generated `sys.exec`, MCP stdio and spawned agents, `src/ljail.c`, [sandbox.md](sandbox.md); Windows open) | Codex, dsh, Devin | C | L |
 | 12 | **Durable waitpoints + idempotency keys** (suspend to journal, resume on token) — ◐ **store, tokens, HTTP and effect keys shipped** ([durability.md](durability.md)); a tool for a turn to suspend itself is open | Trigger.dev; Devin ◐ | Lua on the journal | M |
 | 13 | **Profiles / packs** — a named, shareable composition of skills + tools + policy + model — ◐ **versioned packs shipped** (`lua/extensions/loader.lua`, [extensions.md](extensions.md): skills, tools, workflows, hooks, deps, pinned runs); its profile (model, policy, MCP) applies to `spawn{pack=}` runs, and pack tools are pinned per call; a CLI/Studio surface is open | dsh bundles, pi Packages | Lua + a manifest | M |
 | ~~14~~ | ~~Multi-hunk atomic patch~~ — **shipped** (`lua/patch.lua`: `multi_edit`, `apply_patch`; every hunk checked before any write, judged per path as an edit) | Codex, Qwen, OpenCode | Lua | done |
@@ -234,6 +234,9 @@ and before dispatch — one seam, one place to trace.
 Together #1–#4 are a few hundred lines of Lua and they change what boggart *is*
 allowed to do unattended. Nothing else on this list has that ratio.
 
+*Status:* #1–#4 have shipped (`lua/perm.lua`, `events.ask`); the analysis above
+is kept as the reasoning behind them.
+
 ### 3.2 The interop unlock: a control server and ACP (#7–#9)
 
 [`comparisons.md` §8](./comparisons.md) already reached this conclusion from
@@ -257,6 +260,10 @@ control server, webhooks and channels.
 both protocol generations as a client, and boggart's tool registry is exactly
 the thing an MCP server exposes.
 
+*Status:* all three have shipped: the control server (`boggart serve`,
+`src/lserve.c` + `lua/control.lua`), ACP (`boggart acp`, `lua/acp.lua`) and MCP
+serve (`boggart mcp`, `lua/mcpserve.lua`).
+
 ### 3.3 Triggers are no longer optional (#10)
 
 Both `comparisons.md` §1 and §4 flagged "always-on daemon + inbound" as the
@@ -273,6 +280,10 @@ inbound transport, a supervisor, and a scheduler that does not exit at
 quiescence. Note the security coupling — an inbound channel means
 attacker-controlled text reaching a tool loop, so #10 must not land before #1
 and should not land before #11.
+
+*Status:* the inbound transport and scheduler have shipped (`boggart serve`,
+`lua/triggers.lua`, `lua/serveloop.lua`): interval, clock, event and webhook
+triggers. Cron/RRULE schedules and chat channels (#17) are still open.
 
 ### 3.4 Making fan-out programmable (#5)
 

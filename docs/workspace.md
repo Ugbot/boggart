@@ -241,6 +241,28 @@ being git-first, simply do not offer.
 
 ---
 
+## Running the loop today
+
+What a session does with no setup, in a repo or a plain folder:
+
+1. **Every turn is checkpointed.** At each top-level `turn:end` the tree is
+   saved to `refs/boggart/sessions/<sid>/turn-<n>` (git) or the snapshot store
+   (no repo). Set `BOGGART_AUTO_CHECKPOINT=0` to turn it off.
+2. **Edits take a claim.** `write`, `edit`, `multi_edit` and `apply_patch`
+   claim the file for the calling agent; a file another agent holds gets a
+   note (`warn`) or is refused (`BOGGART_CLAIMS=refuse`). The `claim`,
+   `release` and `claims` tools do the same by hand.
+3. **Review and undo.** `history` lists the checkpoints (filter by `path` or
+   `session`), `git_diff` shows what changed since one, `restore` puts the
+   tree back after checkpointing the tree it replaces.
+4. **Isolate when it matters.** `checkpoint` names a point before a risky
+   step; `worktree` (and the `git_worktree` skill) gives a child agent its own
+   checkout in a repo.
+
+`boggart doctor` prints the backend in use under "workspace".
+
+---
+
 ## 6. Status and phasing
 
 - **Built:** the **`git` C capability** (`src/lgit.c`, via `uv_spawn`; compiles

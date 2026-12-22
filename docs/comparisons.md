@@ -144,19 +144,19 @@ Front-end snapshot (composer vs permission bar vs studio): [`peers.md` §1](./pe
 | Terminal coding agent, streaming tool loop | ✅ | ✅ | same shape (`api.lua`) |
 | File read / write / edit | ✅ (`apply_patch`, multi-file hunks) | ✅ (`edit` = unique-match replace; `multi_edit`; `apply_patch` takes Codex's envelope or a unified diff) | parity: all hunks checked before any write |
 | Shell execution | ✅ | ✅ (`bash`) | see sandbox row |
-| **OS sandboxing + approvals** | ✅ Seatbelt / Landlock+seccomp, modes + approval policy + escalation | ❌ none (per-agent tool allowlists only) | **the critical gap** |
+| **OS sandboxing + approvals** | ✅ Seatbelt / Landlock+seccomp, modes + approval policy + escalation | ✅ Seatbelt / Landlock+seccomp jail (`src/ljail.c`, [sandbox.md](sandbox.md)), modes + glob policy (`lua/perm.lua`) | *was the critical gap*; Windows has no jail backend |
 | Sessions + resume | ✅ rollout JSONL | ✅ SQLite sessions + journalled bus + `--resume` | boggart's is arguably richer |
 | Headless / CI | ✅ `codex exec` | ✅ `--headless` / oneshot | parity |
-| Project instructions file | ✅ `AGENTS.md` | ❌ (system prompt only) | easy Lua add |
-| MCP (consume + serve) | ✅ | ◐ consume ✅ (C client, stdio + Streamable HTTP + legacy SSE), serve ❌ | boggart connects MCP servers; their tools register as ordinary tools, scoped per-agent by skill allowlists |
+| Project instructions file | ✅ `AGENTS.md` | ✅ `BOGGART.md` / `AGENTS.md` / `CLAUDE.md` (`lua/prompt.lua`) | parity |
+| MCP (consume + serve) | ✅ | ✅ consume (C client, stdio + Streamable HTTP + legacy SSE), serve (`boggart mcp`, `lua/mcpserve.lua`) | boggart connects MCP servers; their tools register as ordinary tools, scoped per-agent by skill allowlists |
 | Model providers | OpenAI + OpenAI-compatible + ChatGPT auth | ✅ anthropic / openai / responses wires + presets | *(was "Anthropic only"; the wire adapters have since landed — no longer a gap)* |
 | Config | `config.toml` + profiles | env/flags + Lua overlay | boggart more mutable, less declarative |
-| Image / multimodal input | ✅ | ❌ (Anthropic supports it; not wired) | additive |
-| Plan tool / web search | ✅ `update_plan`, web search | ❌ (could be a `define_tool`) | additive |
+| Image / multimodal input | ✅ | ✅ images on every wire (`lua/images.lua`) | parity |
+| Plan tool / web search | ✅ `update_plan`, web search | ✅ `plan` tool (`lua/plan.lua`), `web_search` / `web_fetch` (`lua/web.lua`) | parity |
 | **Runtime self-modification** | ❌ tools are fixed | ✅ overlay + `define_tool` + `reload` | boggart's signature |
 | **Native multi-agent** | ❌ single agent | ✅ swarm: actors + pub/sub + journal | boggart ahead |
 | Durable cross-session memory | partial (history) | ✅ SQLite + FTS5 | boggart ahead |
-| IDE ext / SDK / desktop / cloud | ✅ | ❌ terminal only | ecosystem gap |
+| IDE ext / SDK / desktop / cloud | ✅ | ◐ desktop (studio), editors over ACP (`boggart acp`), `boggart serve` + OpenAPI; no IDE extension or cloud | ecosystem gap |
 | Language / footprint | Rust + Bazel, larger binary | C + Lua, ~1.8 MB single exe | different philosophy |
 | Maturity / backing | funded OpenAI product, wide use | from-scratch experiment | — |
 
@@ -780,14 +780,14 @@ it architecturally. boggart is behind it on *ship count*.
 | Self-written capability | ✅ `/learn` → a Skill (markdown prompt bundle) | ✅ `define_tool` → executable, capability-scoped Lua, live this turn | **boggart deeper**: theirs is a prompt, ours is code with provenance |
 | Sub-agents | ✅ + worktrees + per-task permission templates | ✅ swarm actors, C bus, journal; allowlists per skill | boggart's substrate is stronger, their *scoping* is finer |
 | Sibling instruction isolation | ✅ explicit | ◐ | small Lua fix |
-| Background / resident agents | ✅ | ◐ in-session fleet only | needs §4's daemon |
-| **Inbound channels** | ✅ Telegram / WeChat / DingTalk / GitHub / GitLab | ❌ | the §1+§4 gap, shipped by a peer |
+| Background / resident agents | ✅ | ◐ in-session fleet; `boggart serve` runs queued and triggered turns | the daemon has shipped (`boggart serve`) |
+| **Inbound channels** | ✅ Telegram / WeChat / DingTalk / GitHub / GitLab | ❌ | webhook adapters onto the shipped serve listener |
 | Goal mode + token budget | ✅ | ◐ `/until`, `/react`, watchdog | additive Lua |
 | LSP | ✅ forked into the core | ✅ via **LLM Station** — native ZMQ transport when built (opt-in, ~1ms query-channel calls; docs/station-zmq.md), MCP mount otherwise (auto-detected, `mcp__llm-station__*`) | boggart buys the same capability without growing the core |
-| Web search | ✅ | ❌ | trivial Lua add |
-| Session export | ✅ md/jsonl/html | ❌ | trivial |
-| Images | ✅ rendered in-terminal | ❌ | C/front-end work |
-| Cheap-model compaction | ✅ | ❌ | trivial, real cost win |
+| Web search | ✅ | ✅ `web_search` / `web_fetch` (`lua/web.lua`) | parity |
+| Session export | ✅ md/jsonl/html | ✅ md/json (`/export`, `lua/sessexport.lua`) | parity |
+| Images | ✅ rendered in-terminal | ✅ on every wire; Studio thumbnails; kitty / sixel / iTerm2 in terminal panes | parity |
+| Cheap-model compaction | ✅ | ✅ the `utility` role | parity |
 | Real-time steering | ✅ inject mid-stream | ◐ Ctrl-C / pause / kill | small |
 | Workflow visualisation | ✅ fixed flowchart view | ✅ **`draw_panel`, agent-authored** | different kind of thing; boggart's is stranger and better |
 | Desktop | ✅ | ✅ studio | peer |
@@ -1041,8 +1041,10 @@ design, not code you would port.
 
 ### What to take
 
-1. **The permission schema, near-verbatim.** `perm.lua`'s four modes are a UX
-   layer over a policy engine boggart does not have. OpenCode's is data: three
+1. **The permission schema, near-verbatim.** *(Taken: `lua/perm.lua` now has
+   the glob policy engine, the doom-loop and outside-workspace guards and the
+   credential-file guard; the rest of this item is the original reasoning.)*
+   `perm.lua`'s four modes were a UX layer over a policy engine boggart did not have. OpenCode's is data: three
    verdicts, glob rules over tool inputs, last-match-wins, agent-level narrowing.
    `doom_loop` and `external_directory` are both real safety wins boggart lacks
    entirely, and `.env`-deny-by-default is the kind of default that costs nothing
