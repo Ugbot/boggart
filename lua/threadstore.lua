@@ -433,9 +433,10 @@ local function unique_name(taken, repo)
   return cand
 end
 
--- add_extra(id, spec, branch, taken) -> entry | nil, why: one more worktree for
--- thread id, on branch, with its turn-0 checkpoint. spec = {repo, base?}.
-local function add_extra(id, spec, branch, taken)
+-- add_extra(id, spec, branch, taken, modes) -> entry | nil, why: one more
+-- worktree for thread id, on branch, with its turn-0 checkpoint. spec =
+-- {repo, base?}; modes = {cow?, submodules?} (sparse names the primary's dirs).
+local function add_extra(id, spec, branch, taken, modes)
   local top, tcode = gitrun(spec.repo, { "rev-parse", "--show-toplevel" })
   if tcode ~= 0 or not top or top == "" then return nil, "not a git repository: " .. tostring(spec.repo) end
   local repo = canon(top)
@@ -448,7 +449,8 @@ local function add_extra(id, spec, branch, taken)
   if sys.stat(path) then return nil, "path exists: " .. path end
   local parent = path:match("^(.*)/[^/]+$")
   if parent and parent ~= "" and not sys.stat(parent) then sys.mkdir_p(parent) end
-  local added, aerr = require("ship").worktree_add_any(repo, path, sha, branch)
+  local added, aerr = require("ship").worktree_open(repo, path, sha, branch,
+    { cow = modes.cow, submodules = modes.submodules, source = repo })
   if not added then return nil, tostring(aerr) .. " (in " .. repo .. ")" end
   path = canon(path)
   local entry = { name = unique_name(taken, repo), repo = repo, cwd = path, branch = branch,
@@ -462,15 +464,21 @@ local function add_extra(id, spec, branch, taken)
 end
 
 -- create_worktree{repo, title?, base='HEAD', branch?, branch_prefix?, path?, model?,
--- provider?, session_id?, parent_thread?, repos?} -> row, warning|nil | nil, why
+-- provider?, session_id?, parent_thread?, repos?, cow?, sparse?, submodules?}
+--   -> row, warning|nil | nil, why
 -- repos: more repositories for a multi-repo thread (BMUX-221), each a path or
 -- {repo, base?}; all or nothing with the first.
+-- cow, sparse, submodules: checkout modes (BSWARM-89, ship.worktree_open);
+-- what happened is meta.checkout = {mode = "clone"|"worktree", fallback?,
+-- sparse?, submodules?}.
 function M.create_worktree(o)
   o = o or {}
   if type(_G.git) ~= "table" or type(git.worktree_add) ~= "function" then
     return nil, "git capability unavailable"
   end
   if type(o.repo) ~= "string" or o.repo == "" then return nil, "create_worktree needs a repo" end
+  local okm, mwhy = require("ship").check_worktree_modes(o)
+  if not okm then return nil, mwhy end
 
   local top, tcode = gitrun(o.repo, { "rev-parse", "--show-toplevel" })
   if tcode ~= 0 or not top or top == "" then return nil, "not a git repository: " .. o.repo end
@@ -517,7 +525,8 @@ function M.create_worktree(o)
 
   -- The C capability refuses a malformed or existing branch before git
   -- touches the filesystem ("invalid branch name:" / "branch exists:").
-  local added, aerr = require("ship").worktree_add_any(o.repo, path, sha, branch)
+  local added, aerr = require("ship").worktree_open(o.repo, path, sha, branch,
+    { cow = o.cow, sparse = o.sparse, submodules = o.submodules, source = repo })
   if not added then return nil, tostring(aerr) end
   path = canon(path)
 
@@ -533,6 +542,8 @@ function M.create_worktree(o)
     title = title, repo = repo, cwd = path, branch = branch, base = base, base_sha = sha,
     model = o.model, provider = o.provider, session_id = o.session_id,
     parent_thread = o.parent_thread, managed = true, state = "draft",
+    meta = { checkout = { mode = added.checkout, fallback = added.fallback, sparse = added.sparse,
+      submodules = added.submodules } },
   }, id)
   if not row then return rollback("thread row: " .. tostring(ierr)) end
 
@@ -549,7 +560,7 @@ function M.create_worktree(o)
     local taken = { [(repo:match("([^/]+)/*$") or "repo")] = true }
     local made = {}
     for _, spec in ipairs(extras) do
-      local entry, eerr = add_extra(id, spec, branch, taken)
+      local entry, eerr = add_extra(id, spec, branch, taken, { cow = o.cow, submodules = o.submodules })
       if not entry then
         for _, m in ipairs(made) do undo_worktree(m.repo, m.cwd, m.branch, id) end
         return rollback(eerr)
@@ -576,7 +587,11 @@ function M.create_worktree(o)
     if okl and type(life) == "table" then
       local okb, b = pcall(life.prepare, { id = id, repo = repo, cwd = path })
       if okb and type(b) == "table" then
-        pcall(M.set, id, { meta = { bootstrap = b } })
+        -- merged: meta already holds the checkout mode and any repos
+        local cur = M.get(id)
+        local m = cur and type(cur.meta) == "table" and cur.meta or {}
+        m.bootstrap = b
+        pcall(M.set, id, { meta = m })
       elseif not okb and bog.log then
         bog.log("threadstore: bootstrap copy failed: " .. tostring(b))
       end

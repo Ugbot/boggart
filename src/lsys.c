@@ -6,6 +6,7 @@
  *   sys.home()                   -> $HOME (or ".")
  *   sys.paths()                  -> { data, source, home, legacy } | nil, err
  *   sys.diskfree(path)           -> free_bytes, total_bytes | nil, err
+ *   sys.clonefile(src, dst)      -> true | nil, why, "unsupported"|"failed"
  *   sys.exec                     -- installed by boot.lua from lua/proc.lua
  *   sys.readline(prompt)         -> line:string | nil (EOF/^D)
  *   sys.add_history(line)        -> (void)
@@ -34,6 +35,10 @@
 #ifndef _WIN32
 #include <regex.h>
 #include <glob.h>
+#endif
+#ifdef __APPLE__
+#include <errno.h>
+#include <sys/clonefile.h>
 #endif
 
 #include "uv.h"
@@ -423,6 +428,31 @@ static int l_rmtree(lua_State *L) {
   }
   lua_pushboolean(L, 1);
   return 1;
+}
+
+/* sys.clonefile(src, dst) -> true | nil, why, code
+ * A copy-on-write clone of a file or a whole directory tree (APFS
+ * clonefile(2), one call however large the tree): no data is copied until
+ * either side is written. dst must not exist. code is "unsupported" where the
+ * platform or filesystem cannot clone (not macOS, not APFS, across volumes),
+ * so a caller can fall back to a real copy; any other failure is "failed". */
+static int l_clonefile(lua_State *L) {
+  const char *src = luaL_checkstring(L, 1);
+  const char *dst = luaL_checkstring(L, 2);
+#ifdef __APPLE__
+  if (clonefile(src, dst, CLONE_NOFOLLOW) == 0) { lua_pushboolean(L, 1); return 1; }
+  int e = errno;
+  lua_pushnil(L);
+  lua_pushfstring(L, "clonefile %s: %s", src, strerror(e));
+  lua_pushstring(L, (e == ENOTSUP || e == EXDEV) ? "unsupported" : "failed");
+  return 3;
+#else
+  (void)src; (void)dst;
+  lua_pushnil(L);
+  lua_pushstring(L, "clonefile: not supported on this platform");
+  lua_pushstring(L, "unsupported");
+  return 3;
+#endif
 }
 
 /* sys.chmod(path, mode) -> true | nil, err
@@ -1251,6 +1281,7 @@ static const luaL_Reg sys_lib[] = {
   {"tmpdir", l_tmpdir},
   {"cwd", l_cwd},
   {"chmod", l_chmod},
+  {"clonefile", l_clonefile},
   {"caps", l_caps},
   {"kill_tree", l_kill_tree},
   {"proc_tree", bog_sys_proc_tree},

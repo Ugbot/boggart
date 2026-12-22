@@ -105,6 +105,11 @@ function M.public(row)
     worktree_of = type(row.meta) == "table" and row.meta.worktree_of or nil,
     issue = type(row.meta) == "table" and type(row.meta.issue) == "table"
       and { number = row.meta.issue.number, url = row.meta.issue.url } or nil,
+    -- how the worktree was made (BSWARM-89); absent for a plain checkout
+    checkout = type(row.meta) == "table" and type(row.meta.checkout) == "table"
+      and row.meta.checkout.mode ~= nil
+      and (row.meta.checkout.mode ~= "worktree" or row.meta.checkout.fallback or row.meta.checkout.sparse
+        or row.meta.checkout.submodules) and row.meta.checkout or nil,
     created = row.created, updated = row.updated,
     current = row.id == current or nil,
     repos = M.public_repos(row),
@@ -149,8 +154,8 @@ function M.list(filter)
   return out
 end
 
--- open{repo, title?, base?, branch?, model?, perm_mode?, pr? | issue? | task_key?}
---   -> public row, warning | nil, code, why
+-- open{repo, title?, base?, branch?, model?, perm_mode?, pr? | issue? | task_key?,
+--   cow?, sparse?, submodules?} -> public row, warning | nil, code, why
 -- A managed thread: worktree + branch + row + turn-0 checkpoint, all or
 -- nothing (threadstore.create_worktree). It is not bound; bind it to run turns
 -- in it. Its permission mode is perm_mode, else the repository's
@@ -211,7 +216,8 @@ function M.open(o)
     o.repos = #list > 0 and list or nil
   end
   local spec = { repo = o.repo, title = o.title, base = o.base, branch = o.branch, model = model,
-    provider = provider, branch_prefix = C.resolve("thread.branch_prefix", o.repo), repos = o.repos }
+    provider = provider, branch_prefix = C.resolve("thread.branch_prefix", o.repo), repos = o.repos,
+    cow = o.cow, sparse = o.sparse, submodules = o.submodules }
   if o.repos ~= nil and (o.pr ~= nil or o.issue ~= nil) then
     return nil, "bad_request", "a thread from a pull request or an issue works in one repository; drop repos"
   end
@@ -314,7 +320,8 @@ function M.open(o)
   if not row then
     warn = tostring(warn)
     local code = (warn:find("^invalid branch name:") or warn:find("^base does not resolve:")
-      or warn:find("^not a git repository:") or warn:find("^repos%[")) and "bad_request"
+      or warn:find("^not a git repository:") or warn:find("^repos%[") or warn:find("^sparse")
+      or warn:find("^cow ") or warn:find("^submodules must")) and "bad_request"
       or (warn:find("^branch exists:") or warn:find("^path exists:")) and "conflict" or "internal"
     return nil, code, warn
   end

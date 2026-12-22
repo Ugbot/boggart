@@ -138,6 +138,160 @@ function M.worktree_add_any(dir, path, ref, branch)
   return true
 end
 
+-- ---- checkout modes for a new worktree (BSWARM-89) --------------------------
+
+-- check_worktree_modes(opts) -> true | nil, why: the shape of {cow, sparse,
+-- submodules}, before anything touches the filesystem.
+function M.check_worktree_modes(o)
+  if o.cow ~= nil and type(o.cow) ~= "boolean" then return nil, "cow must be true or false" end
+  if o.submodules ~= nil and type(o.submodules) ~= "boolean" then return nil, "submodules must be true or false" end
+  if o.sparse ~= nil then
+    if type(o.sparse) ~= "table" or #o.sparse == 0 or #o.sparse > 256 then
+      return nil, "sparse must be a list of 1 to 256 directories"
+    end
+    for i, d in ipairs(o.sparse) do
+      -- cone mode takes directories relative to the top; a leading '-' would
+      -- read as an option, '..' or '/' would leave the tree
+      if type(d) ~= "string" or d == "" or d:sub(1, 1) == "-" or d:sub(1, 1) == "/"
+        or d:find("%.%.") or d:find("[%z\n\r\\]") then
+        return nil, "sparse[" .. i .. "] must be a directory relative to the repository top"
+      end
+    end
+    -- a sparse tree wants fewer files; cloning the whole checkout is the opposite
+    if o.cow then return nil, "cow and sparse cannot be combined" end
+  end
+  return true
+end
+
+local function git_ok(dir, args, timeout_s)
+  local out, code = M.git_any(dir, args, timeout_s)
+  if code ~= 0 then return nil, "git " .. args[1] .. " failed: " .. tostring(out) end
+  return out
+end
+
+-- Fill a --no-checkout worktree by cloning the source checkout's files
+-- (copy-on-write: no file data is written) and then making it exactly the
+-- base commit: tracked files the source changed or deleted are restored from
+-- the index, untracked files are removed. Ignored files (build outputs,
+-- dependency folders) are kept: they are why a clone is worth having.
+local function clone_fill(source, path)
+  if type(sys) ~= "table" or type(sys.clonefile) ~= "function" then
+    return nil, "clonefile unavailable", "unsupported"
+  end
+  local names, lerr = sys.listdir(source)
+  if not names then return nil, "list " .. source .. ": " .. tostring(lerr), "failed" end
+  local made = {}
+  for _, name in ipairs(names) do
+    if name ~= ".git" then
+      -- clonefile is one syscall per entry however deep the tree; it blocks
+      -- for that call only, as the C git calls on this path already do
+      local ok, why, code = sys.clonefile(source .. "/" .. name, path .. "/" .. name)
+      if not ok then
+        for _, m in ipairs(made) do pcall(sys.rmtree, m) end
+        return nil, why, code
+      end
+      made[#made + 1] = path .. "/" .. name
+    end
+  end
+  -- A submodule's checkout in the source points at the source's .git/modules;
+  -- cloned here it would be a broken repository, so it goes. The submodules
+  -- option initializes it properly.
+  local tree = git_ok(path, { "ls-tree", "-r", "-z", "HEAD" })
+  if not tree then return nil, "list the base tree", "failed" end
+  for entry in tree:gmatch("[^%z]+") do
+    local mode, p = entry:match("^(%d+) %a+ %x+\t(.+)$")
+    if mode == "160000" and p then
+      pcall(sys.rmtree, path .. "/" .. p)
+      sys.mkdir_p(path .. "/" .. p)
+    end
+  end
+  local ok, why = git_ok(path, { "read-tree", "HEAD" })
+  if not ok then return nil, why, "failed" end
+  -- exit 1 just means files differ from the base; checkout below fixes them
+  M.git_any(path, { "update-index", "-q", "--refresh" })
+  -- path checkout writes only entries whose stat does not match the index,
+  -- so the cloned files stay shared
+  ok, why = git_ok(path, { "checkout", "-q", "--", "." })
+  if not ok then return nil, why, "failed" end
+  -- -ff: an untracked nested repository the source held goes too
+  ok, why = git_ok(path, { "clean", "-ffdq" })
+  if not ok then return nil, why, "failed" end
+  return true
+end
+
+-- worktree_open(dir, path, ref, branch?, opts?) -> info | nil, why
+-- worktree_add_any with checkout modes. opts:
+--   cow = true         clone the source checkout (opts.source, its top) copy-on-write
+--                      (APFS); where cloning is unsupported, a normal checkout,
+--                      with the reason in info.fallback
+--   sparse = {dirs}    a cone-mode sparse checkout of those directories (the
+--                      setting is this worktree's own; the source is untouched)
+--   submodules = true  submodules initialized and checked out, recursively
+-- info = {checkout = "clone"|"worktree", fallback?, sparse?, submodules?}.
+-- On failure after git made the worktree, it and the new branch are removed.
+function M.worktree_open(dir, path, ref, branch, opts)
+  opts = opts or {}
+  local okm, mwhy = M.check_worktree_modes(opts)
+  if not okm then return nil, mwhy end
+  local info = { checkout = "worktree" }
+  local no_checkout = opts.cow or opts.sparse ~= nil
+  if not no_checkout then
+    local added, aerr = M.worktree_add_any(dir, path, ref, branch)
+    if not added then return nil, aerr end
+  else
+    -- the same branch policy as git.worktree_add, then --no-checkout, which
+    -- the C call does not offer
+    ref = ref or "HEAD"
+    if branch then
+      local _, c1 = M.git_any(dir, { "check-ref-format", "--branch", branch })
+      if branch == "" or branch:sub(1, 1) == "-" or c1 ~= 0 then return nil, "invalid branch name: " .. branch end
+      local _, c2 = M.git_any(dir, { "show-ref", "--verify", "--quiet", "refs/heads/" .. branch })
+      if c2 == 0 then return nil, "branch exists: " .. branch end
+    end
+    local args = { "worktree", "add", "--no-checkout" }
+    if branch then args[#args + 1] = "-b"; args[#args + 1] = branch end
+    args[#args + 1] = path; args[#args + 1] = ref
+    local out, code = M.git_any(dir, args)
+    if code ~= 0 then return nil, "worktree add failed: " .. tostring(out) end
+  end
+  local function undo(why)
+    pcall(M.worktree_remove_any, dir, path)
+    pcall(M.git_any, dir, { "worktree", "prune" })
+    if branch then pcall(M.git_any, dir, { "branch", "-D", branch }) end
+    return nil, why
+  end
+  if opts.cow then
+    local ok, why = clone_fill(opts.source or dir, path)
+    if ok then info.checkout = "clone"
+    else
+      info.fallback = tostring(why)
+      local filled, ferr = git_ok(path, { "read-tree", "-mu", "HEAD" })
+      if not filled then return undo(ferr) end
+    end
+  elseif opts.sparse then
+    local args = { "sparse-checkout", "set", "--cone" }
+    for _, d in ipairs(opts.sparse) do args[#args + 1] = d end
+    local ok, why = git_ok(path, args)
+    if not ok then return undo(why) end
+    -- one-way merge into the empty index: writes only what the cone holds
+    ok, why = git_ok(path, { "read-tree", "-mu", "HEAD" })
+    if not ok then return undo(why) end
+    info.sparse = opts.sparse
+  end
+  if opts.submodules then
+    -- may fetch: the network deadline off the loop, as push does
+    local out, code
+    if M.is_offloop() then
+      out, code = M.run_git(path, { "submodule", "update", "--init", "--recursive" }, M.NET_TIMEOUT_S, {})
+    else
+      out, code = git.run(path, { "submodule", "update", "--init", "--recursive" })
+    end
+    if code ~= 0 then return undo("submodule update failed: " .. tostring(out)) end
+    info.submodules = true
+  end
+  return info
+end
+
 -- worktree_remove_any(dir, path) -> true | nil, why (forced, as git.worktree_remove)
 function M.worktree_remove_any(dir, path)
   if not M.is_offloop() then return git.worktree_remove(dir, path) end

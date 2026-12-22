@@ -1986,6 +1986,24 @@ add_test(NAME thread_worktree
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(thread_worktree PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 
+# thread_worktree_modes (BSWARM-89): copy-on-write clone, sparse and
+# submodule checkouts of a thread's worktree. Same isolation as thread_worktree.
+set(_twm_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/thread_worktree_modes)
+set(_twm_tmp ${CMAKE_CURRENT_BINARY_DIR}/testtmp/thread_worktree_modes)
+file(MAKE_DIRECTORY ${_twm_home} ${_twm_tmp})
+if(WIN32)
+  set(_twm_env HOME=${_twm_home} USERPROFILE=${_twm_home}
+               LOCALAPPDATA=${_twm_home}/AppData/Local TMP=${_twm_tmp} TEMP=${_twm_tmp})
+else()
+  set(_twm_env HOME=${_twm_home} TMPDIR=${_twm_tmp})
+endif()
+add_test(NAME thread_worktree_modes
+  COMMAND ${CMAKE_COMMAND} -E env ${_twm_env} GIT_CONFIG_NOSYSTEM=1
+    GIT_CEILING_DIRECTORIES=${_twm_tmp}
+    $<TARGET_FILE:boggart> --eval tests/thread_worktree_modes.lua
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(thread_worktree_modes PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+
 # thread_remove (BMUX-139), thread_landed (BMUX-151), thread_bootstrap
 # (BMUX-152): the ends of a managed thread's life, against throwaway repos
 # with a bare origin (tests/thread_fixture.lua). thread_lifehard: the slice 2

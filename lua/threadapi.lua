@@ -1502,7 +1502,9 @@ local function routes(C)
     local spec = { repo = repo, title = title, base = b.base, branch = b.branch, model = b.model, provider = b.provider,
       repos = repos, project = b.project,
       perm_mode = b.mode, pr = b.pr and math.tointeger(b.pr), issue = b.issue and math.tointeger(b.issue),
-      task_key = b.task_key, remote = b.remote }
+      task_key = b.task_key, remote = b.remote, cow = b.cow, sparse = b.sparse, submodules = b.submodules }
+    local okm, mwhy = require("ship").check_worktree_modes(spec)
+    if not okm then return err(400, "bad_request", mwhy) end
     -- multi-model fan-out (BMUX-207): one thread and worktree per model, each
     -- running the same prompt, grouped under one fanout id
     if b.models ~= nil then
@@ -1581,7 +1583,8 @@ local function routes(C)
       if not row then return op_err(code, why) end
       return ok(opened(row, code, b), 201)
     end)
-  end, "open a thread: {repo|project, title|task, base?, branch?, model?, provider?, mode?, prompt?, run?, setup?, trust_setup?} "
+  end, "open a thread: {repo|project, title|task, base?, branch?, model?, provider?, mode?, prompt?, run?, setup?, trust_setup?, "
+    .. "cow?, sparse?, submodules?} "
     .. "or {reuse_worktree_of: <id>, title?, model?, mode?, prompt?}: a new thread in that thread's worktree and branch "
     .. "(409 while a turn runs there) "
     .. "-> 201, a managed worktree on a new branch; a repo bootstrap runs as its first op (`setup` in the reply). "
@@ -1589,7 +1592,9 @@ local function routes(C)
     .. "-> 201 {fanout, threads}; GET /threads?fanout=<id> lists them. "
     .. "{task_key} starts from a tracker ticket (branch <key>-<slug>, `seed` the first prompt; it runs with "
     .. "prompt or run). {pr: N} works on an open pull request's head branch, {issue: N} on a GitHub issue: "
-    .. "both answer 202 {op}, GET /threads/open/<op> for the result")
+    .. "both answer 202 {op}, GET /threads/open/<op> for the result. "
+    .. "cow: true clones the source checkout copy-on-write (APFS), else a normal checkout; sparse: [dirs] a cone "
+    .. "sparse checkout; submodules: true initializes submodules. meta.checkout says which happened")
 
   R("GET", "/threads/open/([%w_]+)", function(req, oid)
     local o = open_ops[oid]

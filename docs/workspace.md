@@ -114,6 +114,26 @@ line:
   anything is made, and a dirty source checkout is a warning (its changes are
   not carried). The `worktree` tool's `op=add` goes through it unless
   `detach=true`; `op=remove` marks the thread removed and drops the root.
+- Checkout modes (BSWARM-89, `ship.worktree_open`), options of
+  `create_worktree` and of `POST /threads`; the row's `meta.checkout` records
+  what happened:
+  - `cow = true` clones the source checkout copy-on-write (`sys.clonefile`,
+    APFS `clonefile(2)`, one call per top-level entry) into a `--no-checkout`
+    worktree, then makes it exactly the base commit: tracked files the source
+    changed or deleted are restored from the index (only those are written),
+    untracked files removed. Ignored files (build outputs, dependency folders)
+    stay, which is the point. Cloned submodule checkouts are dropped (they
+    would point at the source's `.git/modules`). Where cloning is unsupported
+    (not macOS, not APFS, another volume) it is a normal checkout and
+    `meta.checkout.fallback` says why. Reflink copies on Linux are not
+    implemented.
+  - `sparse = {dirs}` is a cone-mode sparse checkout of those directories;
+    the setting lives in the worktree's own config, so the source checkout
+    is untouched. Checkpoints and restores respect the cone: absent files are
+    not deletions. Not combined with `cow`.
+  - `submodules = true` runs `git submodule update --init --recursive` in the
+    new worktree (off the loop with the network deadline when opened from an
+    actor).
 - Paths have one identity: repo, cwd and project roots are stored canonical
   (`project.canon`: absolute, symlinks resolved, a missing tail kept as
   written) and compared that way, so a worktree made as `/tmp/x` is removed as
