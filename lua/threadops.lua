@@ -102,6 +102,7 @@ function M.public(row)
     perm_mode_source = type(row.meta) == "table" and row.meta.perm_mode ~= nil
       and row.meta.perm_mode_source or nil,
     task_key = type(row.meta) == "table" and row.meta.task_key or nil,
+    worktree_of = type(row.meta) == "table" and row.meta.worktree_of or nil,
     issue = type(row.meta) == "table" and type(row.meta.issue) == "table"
       and { number = row.meta.issue.number, url = row.meta.issue.url } or nil,
     created = row.created, updated = row.updated,
@@ -173,6 +174,7 @@ end
 --                 a GitHub issue linked to the ticket gives "Fixes #N".
 function M.open(o)
   o = o or {}
+  if o.reuse_worktree_of ~= nil then return M.open_in(o) end
   if type(o.repo) ~= "string" or o.repo == "" then return nil, "bad_request", "repo required" end
   if sys.stat(o.repo) ~= "dir" then return nil, "not_found", "no directory " .. o.repo end
   local nsrc = (o.pr ~= nil and 1 or 0) + (o.issue ~= nil and 1 or 0) + (o.task_key ~= nil and 1 or 0)
@@ -329,6 +331,82 @@ function M.open(o)
   if mode then row = TM.set(row.id, mode, { quiet = true, source = source }) or row end
   changed(row)
   return M.public(row), warn
+end
+
+-- open_in{reuse_worktree_of = id, title?, model?, provider?, perm_mode?}
+--   -> public row | nil, code, why
+-- A new thread in an existing thread's worktree (BMUX-208): a second
+-- conversation on the same checkout and branch, say a review beside the work,
+-- or a fresh context once the first has grown long. It is unmanaged: it owns
+-- neither the worktree nor the branch, so removing it never touches them
+-- (the source thread's removal still does). Its base is the source's, so its
+-- diff and its per-turn checkpoints read against the same point. Refused
+-- while the source thread is running a turn: two agents editing one checkout
+-- at once would each see the other's half-made changes.
+function M.open_in(o)
+  local src_id = o.reuse_worktree_of
+  if type(src_id) ~= "string" or src_id == "" then return nil, "bad_request", "reuse_worktree_of must be a thread id" end
+  if o.pr ~= nil or o.issue ~= nil or o.task_key ~= nil or o.repos ~= nil or o.base ~= nil or o.branch ~= nil then
+    return nil, "bad_request", "a thread in another thread's worktree takes its branch and base: "
+      .. "drop pr, issue, task_key, repos, base and branch"
+  end
+  local src, code, why = get(src_id)
+  if not src then return nil, code, why end
+  if src.state == "removed" or src.state == "archived" or src.state == "landed" or src.state == "moved" then
+    return nil, "conflict", "thread " .. src.id .. " is " .. src.state
+  end
+  if type(src.cwd) ~= "string" or sys.stat(src.cwd) ~= "dir" then
+    return nil, "conflict", "thread " .. src.id .. " has no worktree"
+  end
+  if ts().multi_repo(src) then
+    return nil, "bad_request", "thread " .. src.id .. " works in several repositories; open a new thread for them"
+  end
+  if src.state == "running" or (busy and current == src.id) then
+    return nil, "busy", "thread " .. src.id .. " is running a turn in that worktree"
+  end
+  if o.perm_mode ~= nil and not require("perm").valid_mode(o.perm_mode, true) then
+    return nil, "bad_request", "unknown mode " .. tostring(o.perm_mode)
+  end
+  if o.model ~= nil and (type(o.model) ~= "string" or #o.model > 200) then
+    return nil, "bad_request", "model must be a string"
+  end
+  if o.provider ~= nil and o.provider ~= "" and not require("threadmodel").known_provider(o.provider) then
+    return nil, "bad_request", "unknown provider " .. tostring(o.provider) .. " (a preset or a catalog provider)"
+  end
+  local C = require("threadconfig")
+  local repo = src.repo or src.cwd
+  -- the model as for any new thread in this repository (BMUX-215, BMUX-336)
+  local model, provider = o.model, o.provider
+  if model == nil or model == "" then
+    local layer
+    model, layer = C.resolve("thread.model", repo)
+    local last = layer ~= "project" and C.last(repo, "model") or nil
+    if last then
+      model = last.model
+      if provider == nil or provider == "" then provider = last.provider end
+    end
+  end
+  local title = (type(o.title) == "string" and o.title ~= "") and o.title:sub(1, 200)
+    or ((src.title or "thread") .. " (2)"):sub(1, 200)
+  local row, cwhy = ts().create({ title = title, repo = src.repo, cwd = src.cwd, branch = src.branch,
+    base = src.base, base_sha = src.base_sha, managed = false, state = "idle", model = model,
+    provider = provider, meta = { worktree_of = src.id } })
+  if not row then return nil, "internal", tostring(cwhy) end
+  -- the mode: the client's, else the source thread's own (the same checkout
+  -- keeps the same rules), capped at the process mode as any stored mode is
+  local TM = require("threadmode")
+  local mode, source = o.perm_mode, nil
+  if mode == nil then
+    local sm = TM.get(src)
+    if sm ~= nil and sm ~= "plan" then
+      local P = require("perm")
+      mode = P.cap_mode(sm, P.state().mode or "smart")
+      source = TM.source(src) == "project" and "project" or nil
+    end
+  end
+  if mode then row = TM.set(row.id, mode, { quiet = true, source = source }) or row end
+  changed(row)
+  return M.public(row)
 end
 
 -- project_repos(name, primary) -> {path...} | nil, why: the git repositories

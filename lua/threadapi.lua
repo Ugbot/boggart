@@ -1315,7 +1315,9 @@ local function routes(C)
     local full = TS().get(row.id)
     -- a fresh worktree is its base: nothing changed yet (the refresh below
     -- confirms it off the loop); a PR thread's diff is the PR's, counted there
-    if not (type(full.meta) == "table" and full.meta.pr_source) then
+    -- (a thread in another's worktree, BMUX-208, starts with that checkout's
+    -- state: the refresh counts it)
+    if not (type(full.meta) == "table" and (full.meta.pr_source or full.meta.worktree_of)) then
       dirty[row.id] = { dirty = false, files = 0, at = os.time() }
       diffsum[row.id] = { files = 0, added = 0, removed = 0, base_sha = full.base_sha or full.base,
         merge_base = full.base_sha, at = os.time() }
@@ -1388,6 +1390,39 @@ local function routes(C)
   R("POST", "/threads", function(req)
     local b = body_table(req)
     if not b then return err(400, "bad_request", "body must be a JSON object") end
+    -- a new thread in an existing thread's worktree (BMUX-208): its repo,
+    -- branch and base are the other thread's
+    if b.reuse_worktree_of ~= nil then
+      if type(b.reuse_worktree_of) ~= "string" then
+        return err(400, "bad_request", "`reuse_worktree_of` must be a thread id")
+      end
+      for _, k in ipairs({ "base", "branch", "pr", "issue", "task_key", "repos" }) do
+        if b[k] ~= nil then
+          return err(400, "bad_request", "`" .. k .. "` does not go with `reuse_worktree_of`: the thread works on "
+            .. "the other thread's branch and base")
+        end
+      end
+      for _, k in ipairs({ "title", "task", "model", "provider", "prompt", "mode" }) do
+        if b[k] ~= nil and type(b[k]) ~= "string" then return err(400, "bad_request", "`" .. k .. "` must be a string") end
+      end
+      if b.mode ~= nil and not require("perm").valid_mode(b.mode, true) then
+        return err(400, "bad_request", "unknown mode " .. b.mode .. " (auto, edits, smart, manual, chat or plan)")
+      end
+      local src = TS().get(b.reuse_worktree_of)
+      if not src then return err(404, "not_found", "no thread " .. b.reuse_worktree_of) end
+      -- a turn queued or running in it (the serve's own view, which knows
+      -- about a queued turn before the row says running)
+      if active[src.id] then
+        return err(409, "turn_active", "a turn is " .. tostring(active[src.id].state)
+          .. " in thread " .. src.id .. "; its worktree is in use")
+      end
+      return offloop(req, "open", function()
+        local row, code, why = T().open({ reuse_worktree_of = src.id, title = b.title or (b.task and b.task:sub(1, 80)),
+          model = b.model, provider = b.provider, perm_mode = b.mode })
+        if not row then return op_err(code, why) end
+        return ok(opened(row, nil, b), 201)
+      end)
+    end
     local repo = b.repo
     if repo == nil and b.project ~= nil then
       if type(b.project) ~= "string" then return err(400, "bad_request", "`project` must be a name") end
@@ -1517,6 +1552,8 @@ local function routes(C)
       return ok(opened(row, code, b), 201)
     end)
   end, "open a thread: {repo|project, title|task, base?, branch?, model?, provider?, mode?, prompt?, run?, setup?, trust_setup?} "
+    .. "or {reuse_worktree_of: <id>, title?, model?, mode?, prompt?}: a new thread in that thread's worktree and branch "
+    .. "(409 while a turn runs there) "
     .. "-> 201, a managed worktree on a new branch; a repo bootstrap runs as its first op (`setup` in the reply). "
     .. "{models: [a, b, ...]} fans out: one thread and worktree per model, each running the prompt, "
     .. "-> 201 {fanout, threads}; GET /threads?fanout=<id> lists them. "

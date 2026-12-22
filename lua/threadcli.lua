@@ -61,7 +61,9 @@ commands:
                             seeds the first prompt, the PR says Fixes #N),
                             --task KEY (a tracker ticket: branch <key>-<slug>,
                             title, description and criteria seed the prompt);
-                            --run sends the seed as the first turn (streamed)
+                            --run sends the seed as the first turn (streamed);
+                            --in ID opens it in thread ID's worktree and
+                            branch instead (refused while ID runs a turn)
   show <id>                 one thread, with its recent turns
   prompt <id> [text|-]      run a turn and stream it until it ends
                             (text from the arguments, or stdin with - or a pipe;
@@ -201,7 +203,7 @@ local VALUE = { view = true, repo = true, state = true, limit = true, project = 
   before = true, since = true, socket = true, url = true, token = true, approvals = true,
   body = true, ["older-than"] = true, mode = true, question = true, hunk = true, to = true,
   line = true, side = true, method = true, sha = true, pr = true, issue = true, task = true,
-  provider = true, ["to-url"] = true, ["to-token"] = true, ["to-token-file"] = true, ["to-repo"] = true,
+  provider = true, ["in"] = true, ["to-url"] = true, ["to-token"] = true, ["to-token-file"] = true, ["to-repo"] = true,
   ["to-socket"] = true, q = true, attach = true, repos = true }
 local FLAG = { json = true, stat = true, ["local"] = true, yes = true, y = true,
   detach = true, discard = true, help = true, h = true, force = true, ["discard-foreign"] = true, ["delete-branch"] = true,
@@ -1019,12 +1021,22 @@ function C.new(ctx, pos)
     end
   end
   if o.task then b.task_key = o.task end
+  -- --in <id>: a new thread in that thread's worktree and branch (BMUX-208)
+  if o["in"] then
+    if b.base or b.branch or o.pr or o.issue or o.task or o.repos or o.repo or o.project then
+      errw("boggart thread: --in takes the other thread's repository, branch and base; drop "
+        .. "--repo, --project, --base, --branch, --repos, --pr, --issue and --task\n")
+      return M.EXIT.usage
+    end
+    b = { reuse_worktree_of = o["in"], title = b.title, model = b.model, provider = b.provider, mode = b.mode }
+  end
   if (b.pr and 1 or 0) + (b.issue and 1 or 0) + (b.task_key and 1 or 0) > 1 then
     errw("boggart thread: one of --pr, --issue or --task\n"); return M.EXIT.usage
   end
   -- the seed runs as the first turn with --run (streamed below, not here)
   local run_seed = o.run and (b.issue or b.task_key) and true or false
-  if o.project then b.project = o.project
+  if b.reuse_worktree_of then -- its repository is the other thread's
+  elseif o.project then b.project = o.project
   else
     local repo = o.repo or "."
     if repo:sub(1, 1) ~= "/" then repo = (uv.cwd() .. "/" .. repo):gsub("/%.$", "") end

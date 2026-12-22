@@ -2179,6 +2179,8 @@ if(NOT WIN32)
   # usage_route: GET /usage and /usage over a seeded store and a live turn (BMUX-212)
   # thread_tool_output: a thread bash call streams tool:output and reports its exit code (BMUX-223)
   # thread_commands: project commands through the trust gate and perm, in a worktree terminal (BMUX-53)
+  # thread_reuse_worktree: POST /threads {base} on the prefixed branch, and
+  # {reuse_worktree_of} in another thread's worktree, 409 while it runs (BMUX-208)
   # tracker_routes: GET /tracker/projects, /tracker/tasks?project&status and
   # /tracker/tasks/:key with its criteria, read-only (BMUX-166)
   # fleet_actions: Fleet diff, commit (Boggart-Agent trailer, perm gate, no
@@ -2186,7 +2188,8 @@ if(NOT WIN32)
   # scoped-token refusals (BMUX-158)
   foreach(_tfs thread_from_pr thread_from_issue thread_from_ticket serve_thread_children spawn_worktree
           thread_resume serve_drain serve_pair mcp_serve openapi_spec connect thread_move service_cli spawn_foreign_backend
-          spawn_foreign_ask usage_route thread_tool_output thread_commands tracker_routes fleet_actions)
+          spawn_foreign_ask usage_route thread_tool_output thread_commands tracker_routes fleet_actions
+          thread_reuse_worktree)
     add_test(NAME ${_tfs}
       COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
         BOGGART_TEST_BIN=$<TARGET_FILE:boggart>

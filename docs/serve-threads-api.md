@@ -218,6 +218,7 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | GET | `/threads` | `?view=active\|all\|archived\|settled\|removed&repo=&state=&limit=&q=` | 200 `{api, threads:[thread]}` |
 | POST | `/threads` | `{repo\|project, title?, task?, base?, branch?, model?, mode?, prompt?, run?, approvals?, setup?, trust_setup?, task_key?}` | 201 `{api, thread, warning?, seed?, turn?, turn_error?, setup?, turn_deferred?}` |
 | POST | `/threads` | `{repo\|project, pr\|issue, title?, model?, mode?, prompt?, run?, approvals?, remote?}` | 202 `{accepted, op}` (kind `open`) |
+| POST | `/threads` | `{reuse_worktree_of, title?, model?, provider?, mode?, prompt?}` | 201 `{api, thread}`: a new thread in that thread's worktree, on its branch and base (`worktree_of`, unmanaged); 409 `turn_active` while a turn runs there |
 | GET | `/threads/open/:op` | | 200 `{api, op}`; on success `op.result` is the 201 body above and `op.thread_id` the thread |
 | POST | `/threads/attach` | `{cwd, title?, model?, source?}` | 201 `{api, thread}` (unmanaged: no worktree or branch of its own) |
 | GET | `/threads/:id/commands` | | 200 `{api, thread_id, commands:[{name, run, trusted}], problems}` (BMUX-53) |
