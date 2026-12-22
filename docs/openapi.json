@@ -2828,7 +2828,31 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "import a thread moved from another serve: {bundle (absolute path of the move bundle), sha256 (its manifest hash), repo (this machine's clone), title?, branch?} -> 202 {op}; GET /threads/open/<op> for the new thread and its diff_sha256. Verified by hash; undone unless its diff equals the source's",
+        "summary": "import a thread moved from another serve: {bundle (absolute path of the move bundle) or staged: true (the copy uploaded with POST /threads/import/upload; dropped after the import), sha256 (its manifest hash), repo (this machine's clone), title?, branch?} -> 202 {op}; GET /threads/open/<op> for the new thread and its diff_sha256. Verified by hash; undone unless its diff equals the source's",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/import/upload": {
+      "post": {
+        "operationId": "post_threads_import_upload",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "stage one chunk of a move bundle sent from another serve: {sha256 (the manifest hash), file (manifest.json, branch.bundle, uncommitted.patch, transcript.json or thread.json), offset (where the staged file ends; 0 starts it over), data_base64} -> {bytes staged}. Then POST /threads/import {staged: true, sha256, repo}",
         "tags": [
           "threads"
         ]
@@ -3991,6 +4015,40 @@
           }
         },
         "summary": "export the thread for a move to another serve -> 202 {op}; the op's result is {dir, sha256, manifest}: a bundle under this serve's home (git bundle of the branch, a patch of the uncommitted edits, the transcript, hashed in manifest.json). The thread is not changed and stays usable",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/move/bundle": {
+      "get": {
+        "operationId": "get_threads_thread_id_move_bundle",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "read the thread's newest move export, one chunk at a time: ?sha256 (the export's hash)&file&offset -> {file, offset, size, eof, data_base64}; for carrying the bundle to a serve on another machine",
         "tags": [
           "threads"
         ]

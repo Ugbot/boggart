@@ -1534,9 +1534,26 @@ confirmed an equal copy (lua/threadmove.lua):
   answers `409 moved` to a prompt, a resume and an archive change, and is
   listed under `?view=archived`. Its worktree and branch are left as they were.
 
-The bundle is a directory of plain files so that something else can carry it
-between machines later; the import only needs a path it can read and the
-manifest hash.
+The bundle is a directory of plain files, so the two serves need not share a
+filesystem: whoever runs the move carries it (BMUX-315).
+
+- `GET /threads/:id/move/bundle?sha256=&file=&offset=` on the source -> `200
+  {file, offset, size, eof, data_base64}`: up to 4 MiB of one bundle file
+  (`manifest.json` or a file the manifest lists). Only the thread's newest
+  export is served (`409 conflict` for another hash).
+- `POST /threads/import/upload {sha256, file, offset, data_base64}` on the
+  target -> `200 {sha256, file, bytes}`: appends the chunk to a staged copy
+  under the target's home, `moves/in-<sha256>/` (0700). `offset` 0 starts the
+  file over; any other offset must be where the staged file ends (`409
+  conflict` otherwise), so a lost or repeated chunk cannot make a different
+  file unnoticed. Files over 512 MiB are refused (413).
+- `POST /threads/import {staged: true, sha256, repo, ...}` imports the staged
+  copy, checked against the manifest hash as a path would be, and drops it
+  afterwards whether the import worked or not.
+
+`boggart thread move` always carries the bundle this way, so a move works
+between two machines with no shared storage. `POST /threads/import {bundle}`
+with a path the target can read still works for a local move.
 
 ### Thread defaults (BMUX-215)
 

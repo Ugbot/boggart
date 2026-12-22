@@ -16,6 +16,15 @@
 --      it, but the confirm is refused ("changed") and the source stays usable.
 --      Its bundle holds neither serve's token; a bundle whose transcript was
 --      edited is refused on import (hash_mismatch).
+--   D. no shared filesystem (BMUX-315): a bundle carried over HTTP alone. A
+--      thread with an unpushed commit and a binary file bigger than one chunk
+--      is exported; its files are read from the source with GET
+--      /threads/<id>/move/bundle and staged on the target with POST
+--      /threads/import/upload, and the source's bundle directory is moved
+--      away before the target imports, so the target cannot have read the
+--      source's path. The import equals the source's diff and drops the
+--      staged copy. An out-of-order chunk is refused (409) and a staged copy
+--      with an altered byte is refused on import (hash_mismatch).
 local json = require("json")
 local F = dofile("tests/serve_fixture.lua")("thread_move")
 local G = dofile("tests/serve_fixture.lua")("thread_move_b")
@@ -41,6 +50,18 @@ end
 local function diff(S, id)
   local s, b = S.http("GET", "/threads/" .. id .. "/diff?max_bytes=1048576")
   return s == 200 and b or nil
+end
+
+-- a chunk is megabytes of base64: too long for a curl argument, so it goes from a file
+local function upload(S, body)
+  local path = S.root .. "/upload.json"
+  S.write(path, json.encode(body))
+  local raw = S.sh(string.format("curl -s --max-time 60 -X POST -H %s -H 'content-type: application/json' "
+    .. "--data-binary @%s -w '\\n%%{http_code}' %s", q("Authorization: Bearer " .. tostring(S.token)), q(path),
+    q(S.base .. "/threads/import/upload")))
+  local text, code = raw:match("^(.*)\n(%d%d%d)$")
+  local okj, dec = pcall(json.decode, text or "")
+  return tonumber(code), okj and dec or text
 end
 
 local function finish(okr, e)
@@ -82,12 +103,15 @@ local function body()
   local status_before = F.sh("git -C " .. q(wt) .. " status --porcelain")
   local hist_before = select(2, F.http("GET", "/threads/" .. A .. "/history?limit=500"))
 
-  local out, code = F.shout(string.format("cd %q && %s BOGGART_THREAD_OP_WAIT=120 %q thread --url %q --token %q "
-    .. "move %s --to-url %q --to-token %q --to-repo %q </dev/null",
-    F.repo, F.env, F.bin, F.base, F.token, A, G.base, G.token, G.clone))
+  local errf = F.root .. "/move-a.err"
+  local out, code = F.shout(string.format("(cd %q && %s BOGGART_THREAD_OP_WAIT=120 %q thread --url %q --token %q "
+    .. "move %s --to-url %q --to-token %q --to-repo %q </dev/null 2>%q)",
+    F.repo, F.env, F.bin, F.base, F.token, A, G.base, G.token, G.clone, errf))
+  local aerr = F.read(errf) or ""
   F.eq(code, 0, "thread move exits 0 [" .. F.oneline(out) .. "]")
   local B = out:match("(t_[2-7a-z]+)")
   F.ck(B, "the move prints the target thread id")
+  F.ck(aerr:find("sent %d+ byte%(s%) to"), "the bundle went to the target over HTTP [" .. F.oneline(aerr) .. "]")
   if not B then return end
 
   local tb = thread(G, B)
@@ -186,6 +210,85 @@ io.write("MV", require("json").encode(r.meta.moved or {}), "\n")]], A))
   s, b = G.http("POST", "/threads/import", { bundle = ex.dir, sha256 = ex.sha256, repo = G.clone, branch = "d-two" })
   local top = type(b) == "table" and b.op and G.wait_op("/threads/open/" .. b.op.id)
   F.eq(top and top.code, "hash_mismatch", "an edited bundle is refused")
+
+  -- ---- D: carried over HTTP, no shared path ----
+  s, b = F.http("POST", "/threads", { repo = F.repo, title = "over http" })
+  local E = type(b) == "table" and b.thread and b.thread.id
+  if not E then F.ck(false, "open E"); return end
+  F.eq((prompt(F, E, "hi")), 202, "prompt E")
+  local te = wait_idle(F, E)
+  if not F.ck(te, "E's turn finished") then return end
+  local GE = "git -C " .. q(te.cwd) .. " -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "
+  F.write(te.cwd .. "/e.txt", "unpushed on E\n")
+  F.sh(GE .. "add e.txt && " .. GE .. "commit -q -m 'e: unpushed'")
+  -- random bytes do not deflate, so the binary patch spans several chunks
+  F.sh("head -c 6000000 /dev/urandom > " .. q(te.cwd .. "/big.bin"))
+  local ebefore = diff(F, E)
+  s, b = F.http("POST", "/threads/" .. E .. "/move", {})
+  F.eq(s, 202, "export E")
+  op = type(b) == "table" and b.op and F.wait_op("/threads/" .. E .. "/ops/" .. b.op.id)
+  F.eq(op and op.state, "done", "E's export finished [" .. F.oneline(op and op.error) .. "]")
+  local eex = op and op.result or {}
+  if type(eex.dir) ~= "string" then return end
+
+  local function carry(sha, tamper)
+    local names = { "manifest.json" }
+    for n in pairs(eex.manifest and eex.manifest.files or {}) do names[#names + 1] = n end
+    local chunks = 0
+    for _, name in ipairs(names) do
+      local off = 0
+      repeat
+        local cs, cb = F.http("GET", "/threads/" .. E .. "/move/bundle?sha256=" .. sha .. "&file=" .. name
+          .. "&offset=" .. off)
+        if not F.eq(cs, 200, "read " .. name .. " at " .. off .. " [" .. F.oneline(json.encode(cb)) .. "]") then return end
+        local data = cb.data_base64
+        if tamper and name == "transcript.json" and off == 0 then
+          local raw = require("b64").decode(data)
+          data = require("b64").encode(raw:sub(1, -2) .. (raw:sub(-1) == " " and "\n" or " "))
+        end
+        local us, ub = upload(G, { sha256 = sha, file = name, offset = off, data_base64 = data })
+        if not F.eq(us, 200, "stage " .. name .. " at " .. off .. " [" .. F.oneline(json.encode(ub)) .. "]") then return end
+        off = ub.bytes
+        chunks = chunks + 1
+      until cb.eof == true
+    end
+    return chunks, #names
+  end
+
+  local chunks, nfiles = carry(eex.sha256)
+  F.ck(chunks and chunks > nfiles, string.format("the big file took more than one chunk (%s chunks, %s files)",
+    tostring(chunks), tostring(nfiles)))
+  -- the source's copy is out of reach: only the staged one can be imported
+  local hidden = eex.dir .. ".away"
+  os.rename(eex.dir, hidden)
+  s, b = G.http("POST", "/threads/import", { staged = true, sha256 = eex.sha256, repo = G.clone, branch = "e-http" })
+  F.eq(s, 202, "import the staged E on the target [" .. F.oneline(json.encode(b)) .. "]")
+  local eop = type(b) == "table" and b.op and G.wait_op("/threads/open/" .. b.op.id)
+  F.eq(eop and eop.state, "done", "E imported from the staged copy [" .. F.oneline(eop and eop.error) .. "]")
+  os.rename(hidden, eex.dir)
+  local EB = eop and eop.result and eop.result.thread and eop.result.thread.id
+  local eafter = EB and diff(G, EB)
+  F.ck(eafter and ebefore and eafter.patch == ebefore.patch, "the target's diff equals the source's")
+  F.eq(eafter and eafter.head_sha, ebefore and ebefore.head_sha, "the unpushed commit came along")
+  F.eq(G.sh("ls -A " .. q(G.root .. "/bh/moves") .. " | grep '^in-' || true"):gsub("%s+$", ""), "",
+    "the staged copy is dropped after the import")
+
+  -- an out-of-order chunk is refused; a staged copy with a changed byte is refused on import
+  s, b = G.http("POST", "/threads/import/upload", { sha256 = eex.sha256, file = "thread.json", offset = 5,
+    data_base64 = require("b64").encode("x") })
+  F.eq(s, 409, "a chunk past the staged end is refused [" .. F.oneline(json.encode(b)) .. "]")
+  s, b = G.http("POST", "/threads/import/upload", { sha256 = eex.sha256, file = "../escape", offset = 0,
+    data_base64 = "" })
+  F.eq(s, 400, "a file outside the bundle is refused")
+  F.ck(carry(eex.sha256, true), "stage a tampered copy")
+  s, b = G.http("POST", "/threads/import", { staged = true, sha256 = eex.sha256, repo = G.clone, branch = "e-bad" })
+  local bop = type(b) == "table" and b.op and G.wait_op("/threads/open/" .. b.op.id)
+  F.eq(bop and bop.code, "hash_mismatch", "a tampered upload is refused on import")
+  s, b = G.http("POST", "/threads/import", { staged = true, sha256 = eex.sha256, repo = G.clone, branch = "e-none" })
+  local nop = type(b) == "table" and b.op and G.wait_op("/threads/open/" .. b.op.id)
+  F.eq(nop and nop.code, "not_found", "nothing staged after the failed import either")
+  s = F.http("GET", "/threads/" .. E .. "/move/bundle?sha256=" .. string.rep("0", 64) .. "&file=thread.json")
+  F.eq(s, 409, "only the newest export is served")
 end
 
 finish(xpcall(body, debug.traceback))

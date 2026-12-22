@@ -2617,16 +2617,50 @@ local function routes(C)
   -- ---- move a thread to another serve (BMUX-225; lua/threadmove.lua) ----
   -- export here, import there, confirm here: the source is marked moved only
   -- once the target holds an equal copy, and stays usable until then
+  -- the bundle carried over HTTP (BMUX-315): the client reads it from the
+  -- source in chunks and stages it here, so the two serves need no shared
+  -- filesystem; POST /threads/import {staged = true} then imports the copy
+  R("POST", "/threads/import/upload", function(req)
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    for _, k in ipairs({ "sha256", "file", "data_base64" }) do
+      if type(b[k]) ~= "string" then return err(400, "bad_request", "`" .. k .. "` must be a string") end
+    end
+    local okd, data = pcall(require("b64").decode, b.data_base64)
+    if not okd or type(data) ~= "string" then return err(400, "bad_request", "`data_base64` is not base64") end
+    local n, c, w = require("threadmove").stage_chunk(b.sha256, b.file, b.offset or 0, data)
+    if not n then
+      if c == "too_large" then return err(413, c, w) end
+      return op_err(c, w)
+    end
+    return ok({ sha256 = b.sha256:lower(), file = b.file, bytes = n })
+  end, "stage one chunk of a move bundle sent from another serve: {sha256 (the manifest hash), file "
+    .. "(manifest.json, branch.bundle, uncommitted.patch, transcript.json or thread.json), offset (where the "
+    .. "staged file ends; 0 starts it over), data_base64} -> {bytes staged}. Then POST /threads/import "
+    .. "{staged: true, sha256, repo}")
+
+  R("GET", "/threads/([^/]+)/move/bundle", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local q = query(req)
+    local r, c, w = require("threadmove").read_chunk(row.id, q.sha256, q.file, tonumber(q.offset or "0"))
+    if not r then return op_err(c, w) end
+    return ok({ file = r.file, offset = r.offset, size = r.size, eof = r.eof,
+      data_base64 = require("b64").encode(r.data) })
+  end, "read the thread's newest move export, one chunk at a time: ?sha256 (the export's hash)&file&offset "
+    .. "-> {file, offset, size, eof, data_base64}; for carrying the bundle to a serve on another machine")
+
   R("POST", "/threads/import", function(req)
     local b = body_table(req)
     if not b then return err(400, "bad_request", "body must be a JSON object") end
-    for _, k in ipairs({ "bundle", "sha256", "repo" }) do
+    local staged = b.staged == true
+    for _, k in ipairs(staged and { "sha256", "repo" } or { "bundle", "sha256", "repo" }) do
       if type(b[k]) ~= "string" or b[k] == "" then return err(400, "bad_request", "`" .. k .. "` must be a string") end
     end
     for _, k in ipairs({ "title", "branch" }) do
       if b[k] ~= nil and type(b[k]) ~= "string" then return err(400, "bad_request", "`" .. k .. "` must be a string") end
     end
-    if b.bundle:sub(1, 1) ~= "/" or b.repo:sub(1, 1) ~= "/" then
+    if (not staged and b.bundle:sub(1, 1) ~= "/") or b.repo:sub(1, 1) ~= "/" then
       return err(400, "bad_request", "`bundle` and `repo` must be absolute paths")
     end
     local key = "import\0" .. b.sha256
@@ -2639,7 +2673,7 @@ local function routes(C)
     open_order[#open_order + 1] = o.id
     while #open_order > 50 do open_ops[table.remove(open_order, 1)] = nil end
     require("threadlife").async(function()
-      return require("threadmove").import({ bundle = b.bundle, sha256 = b.sha256, repo = b.repo,
+      return require("threadmove").import({ bundle = b.bundle, staged = staged, sha256 = b.sha256, repo = b.repo,
         title = b.title, branch = b.branch })
     end, function(pub, c, w)
       opening[key] = nil
@@ -2657,7 +2691,8 @@ local function routes(C)
       end
     end, "import")
     return ok({ accepted = true, op = op_view(o) }, 202)
-  end, "import a thread moved from another serve: {bundle (absolute path of the move bundle), sha256 (its "
+  end, "import a thread moved from another serve: {bundle (absolute path of the move bundle) or staged: true "
+    .. "(the copy uploaded with POST /threads/import/upload; dropped after the import), sha256 (its "
     .. "manifest hash), repo (this machine's clone), title?, branch?} -> 202 {op}; GET /threads/open/<op> for "
     .. "the new thread and its diff_sha256. Verified by hash; undone unless its diff equals the source's")
 

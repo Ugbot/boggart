@@ -18,8 +18,8 @@
 --      and refuses prompts from then on. Its worktree and branch stay as they
 --      were, as a copy, until the person removes them.
 --
--- The bundle is self-contained so that something else could carry it later
--- (the private fabric, or a copy between machines): every file is listed in
+-- The bundle is self-contained so that it can be carried between machines
+-- (the move client copies it over HTTP, BMUX-315): every file is listed in
 -- manifest.json with its sha256 and size, and the manifest's own sha256 is
 -- the bundle's identity. Files:
 --   manifest.json       format, ids, branch, base, head, merge base, counts
@@ -316,10 +316,98 @@ function M.verify(dir, want)
   return man
 end
 
+-- ---- carrying a bundle over HTTP (BMUX-315) ---------------------------------------------
+-- Two serves on two machines share no filesystem, so the bundle path the
+-- source exported means nothing to the target. The client that runs the move
+-- reads the bundle from the source in chunks and stages it on the target,
+-- under the target's own home; import then reads the staged copy. Nothing is
+-- trusted on the way: import verifies every file against the manifest hash
+-- exactly as it does for a path, so a short or altered upload is refused.
+M.CHUNK_BYTES = 4 * 1024 * 1024        -- raw bytes per chunk; base64 stays under the serve's 8 MiB body cap
+M.BUNDLE_FILES = { ["manifest.json"] = true, ["branch.bundle"] = true, ["uncommitted.patch"] = true,
+  ["transcript.json"] = true, ["thread.json"] = true }
+
+local function hex64(s) return type(s) == "string" and #s == 64 and s:match("^%x+$") ~= nil end
+
+-- read_chunk(id, sha256, file, offset) -> {file, offset, size, eof, data} | nil, code, why
+-- Only the thread's newest export is served, and only its own files.
+function M.read_chunk(id, sha, file, offset)
+  local row = TS().get(id)
+  if not row then return nil, "not_found", "no thread " .. tostring(id) end
+  local ex = type(row.meta) == "table" and type(row.meta.move_export) == "table" and row.meta.move_export or nil
+  if not ex or type(ex.dir) ~= "string" then return nil, "not_found", "thread " .. id .. " has no export" end
+  if not hex64(sha) or sha:lower() ~= ex.sha256 then return nil, "conflict", "that is not this thread's newest export" end
+  if not M.BUNDLE_FILES[file] then return nil, "bad_request", "not a bundle file: " .. tostring(file) end
+  offset = math.tointeger(offset) or 0
+  if offset < 0 then return nil, "bad_request", "`offset` must be >= 0" end
+  local f = io.open(ex.dir .. "/" .. file, "rb")
+  if not f then return nil, "not_found", file .. " is not in the export" end
+  local size = f:seek("end")
+  if offset > size then f:close(); return nil, "bad_request", "`offset` is past the end of " .. file end
+  f:seek("set", offset)
+  local data = f:read(M.CHUNK_BYTES) or ""
+  f:close()
+  return { file = file, offset = offset, size = size, eof = offset + #data >= size, data = data }
+end
+
+local function staged_dir(sha) return moves_root() .. "/in-" .. sha:lower() end
+M.staged_dir = staged_dir
+
+-- stage_chunk(sha256, file, offset, data) -> bytes now staged | nil, code, why
+-- Chunks are appended in order: offset 0 starts the file over, any other
+-- offset must be where the staged file ends, so a resent or skipped chunk is
+-- refused instead of silently making a different file.
+function M.stage_chunk(sha, file, offset, data)
+  if not hex64(sha) then return nil, "bad_request", "`sha256` must be the bundle's 64-hex manifest hash" end
+  if not M.BUNDLE_FILES[file] then return nil, "bad_request", "not a bundle file: " .. tostring(file) end
+  offset = math.tointeger(offset)
+  if not offset or offset < 0 then return nil, "bad_request", "`offset` must be an integer >= 0" end
+  if type(data) ~= "string" then return nil, "bad_request", "no data" end
+  if offset + #data > M.MAX_FILE_BYTES then return nil, "too_large", file .. " is over " .. M.MAX_FILE_BYTES .. " bytes" end
+  local dir = staged_dir(sha)
+  if not sys.mkdir_p(dir) then return nil, "internal", "cannot create " .. dir end
+  pcall(sys.chmod, dir, 448)             -- 0700
+  local path = dir .. "/" .. file
+  local f
+  if offset == 0 then
+    f = io.open(path, "wb")
+  else
+    local cur = io.open(path, "rb")
+    local have = cur and cur:seek("end") or 0
+    if cur then cur:close() end
+    if have ~= offset then
+      return nil, "conflict", string.format("%s has %d byte(s) staged, not %d", file, have, offset)
+    end
+    f = io.open(path, "ab")
+  end
+  if not f then return nil, "internal", "cannot write " .. path end
+  f:write(data); f:close()
+  pcall(sys.chmod, path, 384)            -- 0600
+  return offset + #data
+end
+
+-- drop_staged(sha256): the staged copy is only needed by one import
+function M.drop_staged(sha)
+  if hex64(sha) and sys.stat(staged_dir(sha)) == "dir" then rmtree_flat(staged_dir(sha)) end
+end
+
 -- ---- 2. import -------------------------------------------------------------------------
--- import{bundle, sha256, repo, branch?, title?} -> public row, info | nil, code, why
+-- import{bundle | staged, sha256, repo, branch?, title?} -> public row, info | nil, code, why
+-- `staged = true` imports the copy uploaded with stage_chunk, and drops it
+-- afterwards whatever the outcome.
 function M.import(o)
   o = o or {}
+  if o.staged then
+    if not hex64(o.sha256) then return nil, "bad_request", "`sha256` must be the bundle's 64-hex manifest hash" end
+    if sys.stat(staged_dir(o.sha256)) ~= "dir" then
+      return nil, "not_found", "nothing is staged for bundle " .. o.sha256:sub(1, 12) .. "; upload it first"
+    end
+    local r = table.pack(pcall(M.import, { bundle = staged_dir(o.sha256), sha256 = o.sha256, repo = o.repo,
+      title = o.title, branch = o.branch }))
+    M.drop_staged(o.sha256)
+    if not r[1] then error(r[2], 0) end
+    return table.unpack(r, 2, r.n)
+  end
   local man, code, why = M.verify(o.bundle, o.sha256)
   if not man then return nil, code, why end
   if type(o.repo) ~= "string" or o.repo:sub(1, 1) ~= "/" then return nil, "bad_request", "`repo` must be an absolute path" end

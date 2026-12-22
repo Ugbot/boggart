@@ -100,7 +100,9 @@ commands:
                             same diff before this one is marked moved (it then
                             refuses prompts). --to-token T, --to-token-file F
                             or BOGGART_MOVE_TO_TOKEN for the target's token
-                            (--to-socket PATH instead of --to-url); --branch,
+                            (--to-socket PATH instead of --to-url). The bundle
+                            travels through this client over HTTP, so the two
+                            serves need no shared filesystem; --branch,
                             --title rename it there. Prints the new thread id
   plan <id> [text|-]        run a read-only plan turn and print the plan; with
                             no text, print the thread's newest plan
@@ -1350,6 +1352,40 @@ local function op_failed(ctx, what, op)
   return codes[op.code] or M.EXIT.failed
 end
 
+-- carry_bundle: copy every file of the export from the source serve to the
+-- target's staging area, chunk by chunk -> bytes sent | nil, exit code. The
+-- target verifies the staged copy against the manifest hash on import, so
+-- this only has to move bytes in order.
+local function carry_bundle(ctx, tctx, id, ex)
+  local man = type(ex.manifest) == "table" and ex.manifest or {}
+  local names = {}
+  for name in pairs(type(man.files) == "table" and man.files or {}) do names[#names + 1] = name end
+  table.sort(names)
+  table.insert(names, 1, "manifest.json")
+  local total = 0
+  for _, name in ipairs(names) do
+    local offset = 0
+    repeat
+      local ch, c1 = api(ctx, "GET", "/threads/" .. esc(id) .. "/move/bundle?sha256=" .. esc(ex.sha256)
+        .. "&file=" .. esc(name) .. "&offset=" .. offset, nil, 200)
+      if not ch then return nil, c1 end
+      local up, c2 = api(tctx, "POST", "/threads/import/upload", { sha256 = ex.sha256, file = name,
+        offset = offset, data_base64 = ch.data_base64 or "" }, 200)
+      if not up then return nil, c2 end
+      local n = math.tointeger(up.bytes) or -1
+      -- a chunk that adds nothing before the end would loop for ever
+      if n < offset or (n == offset and ch.eof ~= true) then
+        errw("boggart thread move: the target staged " .. tostring(up.bytes) .. " byte(s) of " .. name .. "\n")
+        return nil, M.EXIT.failed
+      end
+      total = total + (n - offset)
+      offset = n
+    until ch.eof == true
+  end
+  if not ctx.o.json then errw("sent " .. total .. " byte(s) to " .. tostring(tctx.conn.where) .. "\n") end
+  return total
+end
+
 function C.move(ctx, pos)
   local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
   local repo = ctx.o["to-repo"]
@@ -1373,8 +1409,15 @@ function C.move(ctx, pos)
   local ex = op.result or {}
   if not ctx.o.json then errw("exported " .. id .. " to " .. tostring(ex.dir) .. " (sha256 " .. tostring(ex.sha256):sub(1, 12) .. ")\n") end
 
-  -- 2. import on the target
-  local idec, c3 = api(tctx, "POST", "/threads/import", { bundle = ex.dir, sha256 = ex.sha256, repo = repo,
+  -- 2. carry the bundle to the target over HTTP and import it there. The
+  -- export's dir is a path on the source's machine; the target may be on
+  -- another one, so the bytes go through this client (BMUX-315).
+  local sent, c3a = carry_bundle(ctx, tctx, id, ex)
+  if not sent then
+    errw("boggart thread move: the bundle did not reach the target; " .. id .. " is unchanged here\n")
+    return c3a
+  end
+  local idec, c3 = api(tctx, "POST", "/threads/import", { staged = true, sha256 = ex.sha256, repo = repo,
     title = ctx.o.title, branch = ctx.o.branch }, 202)
   if not idec then
     errw("boggart thread move: the target did not import it; " .. id .. " is unchanged here\n")
