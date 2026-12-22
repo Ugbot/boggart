@@ -118,6 +118,42 @@ local text = require("mcpcli").main({ "secret", "list" })
 ck(text:find("OPS_TOKEN", 1, true) and text:find("team: ops", 1, true), "`mcp secret list` names it and its team")
 ck(not text:find(VALUE, 1, true), "and not its value")
 
+-- Between machines: sealed to a member's box key, opened straight into a
+-- store (what a hub's /team/secrets and `team sync` do; tests/teamhub.lua
+-- runs it over HTTP).
+if TS.can_travel() then
+  local anakey = assert(TS.box_key("human:ana"))
+  ck(#anakey == 130 and anakey:match("^04"), "ana has a box key")
+  ck(anakey ~= select(1, auth.signing_key("human:ana")), "apart from her signing key")
+  local items = TS.sealed_for("human:ana", anakey)
+  eq(#items, 1, "one team secret is sealed for ana")
+  local it = items[1] or {}
+  eq(it.name, "OPS_TOKEN", "the ops one")
+  eq(it.teams, "ops", "with its teams")
+  ck(type(it.blob) == "string" and not it.blob:find(VALUE, 1, true), "the blob does not carry the value in the clear")
+  local hexval = VALUE:gsub(".", function(ch) return string.format("%02x", ch:byte()) end)
+  ck(not it.blob:find(hexval, 1, true), "nor in hex")
+  eq(#TS.sealed_for("human:bo", assert(TS.box_key("human:bo"))), 0, "nothing is sealed for bo, who is not in ops")
+  local nb, nerr = auth.seal_team_secret("OPS_TOKEN", anakey, "design")
+  ck(nb == nil and tostring(nerr):find("not for those teams", 1, true), "C refuses to seal for other teams: " .. tostring(nerr))
+  local again = TS.sealed_for("human:ana", anakey)[1]
+  ck(again and again.blob ~= it.blob, "two seals of one value differ (a fresh key each)")
+  -- what opens it: only ana's key, only as the secret and teams it was sealed as
+  TS.remove("OPS_TOKEN")
+  ck(not TS.exists("OPS_TOKEN"), "removed before delivery")
+  ck(TS.open("human:bo", it) == nil, "bo's box key does not open ana's blob")
+  ck(TS.open("human:ana", { name = "OTHER", teams = "ops", blob = it.blob }) == nil, "nor under another name")
+  ck(TS.open("human:ana", { name = "OPS_TOKEN", teams = "ops,design", blob = it.blob }) == nil, "nor with its teams widened")
+  local flipped = it.blob:sub(1, -3) .. (it.blob:sub(-2) == "00" and "01" or "00")
+  ck(TS.open("human:ana", { name = "OPS_TOKEN", teams = "ops", blob = flipped }) == nil, "nor changed on the way")
+  ck(not TS.exists("OPS_TOKEN"), "none of those stored anything")
+  local okd, derr = TS.open("human:ana", it)
+  ck(okd == true, "ana's key opens it into the store (" .. tostring(derr) .. ")")
+  eq(table.concat(TS.list()[1] and TS.list()[1].teams or {}, ","), "ops", "as a team secret for ops")
+  as("ana")
+  ck(started_with("ana_delivered") == VALUE, "and ana's MCP server gets the delivered value")
+end
+
 -- Removing it: a member's server then gets nothing.
 ck(TS.remove("OPS_TOKEN"), "remove the team secret")
 ck(not TS.exists("OPS_TOKEN"), "gone")

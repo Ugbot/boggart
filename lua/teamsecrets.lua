@@ -11,6 +11,14 @@
 --
 -- A personal secret of the same name wins: someone who has their own token
 -- for a service uses it.
+--
+-- Between machines (lua/teamhub.lua): each member has a box key (P-256, made
+-- in C, kept in its credential store). On `team sync` the member hands the
+-- hub its public box key; the hub seals every team secret whose teams meet
+-- the member's to that key (auth.seal_team_secret) and the member opens each
+-- blob straight into its own store (auth.open_team_secret). Lua and HTTP
+-- carry only blobs that open for that one member; a secret for a team the
+-- member is not in is never sealed for it.
 local M = {}
 
 local function auth_c() return rawget(_G, "auth") end
@@ -63,6 +71,48 @@ function M.may_use(name, principal)
     end
   end
   return false
+end
+
+function M.can_travel()
+  local a = auth_c()
+  return a ~= nil and a.box_key ~= nil and a.seal_team_secret ~= nil and a.open_team_secret ~= nil
+end
+
+-- box_key(principal) -> public key hex | nil, err: what a hub seals to.
+function M.box_key(principal)
+  if not M.can_travel() then return nil, "this build cannot carry team secrets" end
+  local id = require("principals").normalize(principal)
+  if not id then return nil, "not a principal id" end
+  return auth_c().box_key(id)
+end
+
+-- sealed_for(principal, box_key) -> { { name, teams, blob }, ... }: every
+-- team secret this principal may use, each sealed to its box key. The team
+-- check happens again in C, next to the value.
+function M.sealed_for(principal, key)
+  local out = {}
+  if not M.can_travel() then return out end
+  local mine = require("access").teams(principal)
+  if #mine == 0 then return out end
+  local csv = table.concat(mine, ",")
+  for _, r in ipairs(M.list()) do
+    local blob, teams = auth_c().seal_team_secret(r.name, key, csv)
+    if blob then out[#out + 1] = { name = r.name, teams = teams, blob = blob } end
+  end
+  return out
+end
+
+-- open(principal, item) -> true | nil, err: store a delivered blob.
+function M.open(principal, it)
+  if not M.can_travel() then return nil, "this build cannot carry team secrets" end
+  local id = require("principals").normalize(principal)
+  if not id then return nil, "not a principal id" end
+  if type(it) ~= "table" or type(it.name) ~= "string" or type(it.blob) ~= "string" then
+    return nil, "a delivered secret is {name, teams, blob}"
+  end
+  local teams = it.teams
+  if type(teams) == "table" then teams = table.concat(teams, ",") end
+  return auth_c().open_team_secret(id, it.name, tostring(teams or ""), it.blob)
 end
 
 -- The team list src/lmcp.c checks a team secret against, for the principal

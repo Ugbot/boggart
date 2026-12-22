@@ -61,6 +61,7 @@
 #include "mbedtls/platform_util.h"
 #include "mbedtls/ecdsa.h"
 #include "mbedtls/sha256.h"
+#include "mbedtls/ecdh.h"
 #endif
 #if defined(AUTH_CRYPTO) && defined(__APPLE__)
 #define AUTH_KEYCHAIN 1
@@ -1845,6 +1846,261 @@ static int l_verify(lua_State *L) {
 #endif
 }
 
+/* ---- team secrets between machines (BTEAM-75) ------------------------------
+ *
+ * A hub hands a member each team secret it may use, and the value must not
+ * pass through Lua, the HTTP layer, or the member's disk in the clear. So the
+ * hub seals it here, in C, to the member's box key, and the member opens it
+ * here, straight into its own sealed store:
+ *
+ *   blob = eph_pub(65) || nonce(12) || AES-256-GCM(value) || tag(16), as hex
+ *   key  = SHA-256("boggart-team-secret/1" || ECDH(eph, member) || eph_pub || member_pub)
+ *   aad  = "boggart-team-secret/1:" name "|" teams
+ *
+ * ECDH P-256 with a fresh ephemeral key per blob, so two deliveries of one
+ * value do not look alike and a blob opens only for the member it was made
+ * for. The name and team list are bound as associated data: a hub (or a
+ * man in the middle) cannot relabel a blob as another secret or widen its
+ * teams. The box key is the principal's own P-256 key under the record
+ * "box.<principal>", apart from its signing key: one key, one use. */
+#define BOX_INFO "boggart-team-secret/1"
+#define BOX_HEAD (65 + AUTH_NONCE)
+
+#if defined(AUTH_CRYPTO)
+static int box_name(const char *principal, char *out, size_t n) {
+  int w = snprintf(out, n, "box.%s", principal ? principal : "");
+  return (w > 0 && (size_t)w < n && skey_name_ok(principal) && skey_name_ok(out)) ? 0 : -1;
+}
+
+static void box_derive(const unsigned char z[32], const unsigned char eph[65], const unsigned char rcp[65],
+                       unsigned char key[32]) {
+  mbedtls_sha256_context c;
+  mbedtls_sha256_init(&c);
+  mbedtls_sha256_starts(&c, 0);
+  mbedtls_sha256_update(&c, (const unsigned char *)BOX_INFO, strlen(BOX_INFO));
+  mbedtls_sha256_update(&c, z, 32);
+  mbedtls_sha256_update(&c, eph, 65);
+  mbedtls_sha256_update(&c, rcp, 65);
+  mbedtls_sha256_finish(&c, key);
+  mbedtls_sha256_free(&c);
+}
+
+static void box_aad(const char *name, const char *teams, char *out, size_t n) {
+  snprintf(out, n, "%s:%s|%s", BOX_INFO, name, teams);
+}
+
+/* z = x(d * Q) as 32 bytes. -> 0 | -1 */
+static int box_shared(mbedtls_ecp_group *grp, const mbedtls_mpi *d, const mbedtls_ecp_point *Q,
+                      unsigned char z[32]) {
+  mbedtls_mpi zm;
+  mbedtls_mpi_init(&zm);
+  int rc = mbedtls_ecdh_compute_shared(grp, &zm, Q, d, sign_rng, NULL) == 0
+        && mbedtls_mpi_write_binary(&zm, z, 32) == 0 ? 0 : -1;
+  mbedtls_mpi_free(&zm);
+  return rc;
+}
+#endif
+
+/* auth.box_key(principal) -> public key hex (130 digits) | nil, err. The key
+ * a hub seals team secrets to; made on first use. */
+static int l_box_key(lua_State *L) {
+  const char *principal = luaL_checkstring(L, 1);
+#if defined(AUTH_CRYPTO)
+  char name[64];
+  if (box_name(principal, name, sizeof(name)) != 0) {
+    lua_pushnil(L); lua_pushstring(L, "not a principal id"); return 2;
+  }
+  char err[600] = "";
+  char hex[131];
+  unsigned char pub[65];
+  mbedtls_ecp_group grp; mbedtls_mpi d;
+  mbedtls_ecp_group_init(&grp); mbedtls_mpi_init(&d);
+  int rc = mbedtls_ecp_group_load(&grp, MBEDTLS_ECP_DP_SECP256R1);
+  AUTH_LOCK();
+  if (rc == 0) rc = skey_load(name, 1, &grp, &d, pub, err, sizeof(err));
+  else snprintf(err, sizeof(err), "P-256 is not in this build");
+  AUTH_UNLOCK();
+  mbedtls_mpi_free(&d); mbedtls_ecp_group_free(&grp);
+  if (rc != 0) { lua_pushnil(L); lua_pushstring(L, err); return 2; }
+  hex_encode(pub, sizeof(pub), hex);
+  lua_pushstring(L, hex);
+  return 1;
+#else
+  (void)principal;
+  lua_pushnil(L);
+  lua_pushstring(L, "this build has no ECDH; team secrets cannot travel");
+  return 2;
+#endif
+}
+
+/* auth.seal_team_secret(name, recipient_pub_hex, recipient_teams) -> blob
+ * hex, teams | nil, err. Only when the secret's teams meet the recipient's:
+ * the check is here, beside the value, so no caller can get a blob for a
+ * secret its principal may not use. */
+static int l_seal_team_secret(lua_State *L) {
+  const char *name = luaL_checkstring(L, 1);
+  const char *pubhex = luaL_checkstring(L, 2);
+  const char *rteams = luaL_checkstring(L, 3);
+#if defined(AUTH_CRYPTO)
+  unsigned char rpub[65];
+  if (!secret_name_ok(name)) { lua_pushnil(L); lua_pushstring(L, "not a secret name"); return 2; }
+  if (hex_decode(pubhex, rpub, sizeof(rpub)) != 0) {
+    lua_pushnil(L); lua_pushstring(L, "the box key is not 130 hex digits"); return 2;
+  }
+  char *val = malloc(AUTH_MAX);
+  unsigned char *raw = malloc(BOX_HEAD + AUTH_MAX + AUTH_TAG);
+  char *hex = malloc(2 * (BOX_HEAD + AUTH_MAX + AUTH_TAG) + 1);
+  char teams[AUTH_TEAMS_MAX];
+  char err[160] = "";
+  if (!val || !raw || !hex) snprintf(err, sizeof(err), "out of memory");
+  if (!err[0]) {
+    AUTH_LOCK();
+    auth_load();
+    int i = tsecret_index(name, 0);
+    if (g_locked) snprintf(err, sizeof(err), "the credential store is locked");
+    else if (i < 0 || !g_tsecrets[i].value[0]) snprintf(err, sizeof(err), "no team secret %s", name);
+    else if (!teams_meet(g_tsecrets[i].teams, rteams)) snprintf(err, sizeof(err), "%s is not for those teams", name);
+    else {
+      snprintf(val, AUTH_MAX, "%s", g_tsecrets[i].value);
+      snprintf(teams, sizeof(teams), "%s", g_tsecrets[i].teams);
+    }
+    AUTH_UNLOCK();
+  }
+  size_t vlen = err[0] ? 0 : strlen(val);
+  if (!err[0]) {
+    mbedtls_ecp_group grp; mbedtls_mpi e; mbedtls_ecp_point E, Q;
+    mbedtls_ecp_group_init(&grp); mbedtls_mpi_init(&e); mbedtls_ecp_point_init(&E); mbedtls_ecp_point_init(&Q);
+    unsigned char z[32], key[32];
+    size_t olen = 0;
+    char aad[AUTH_SECRET_NAME_MAX + AUTH_TEAMS_MAX + 32];
+    box_aad(name, teams, aad, sizeof(aad));
+    int ok = mbedtls_ecp_group_load(&grp, MBEDTLS_ECP_DP_SECP256R1) == 0
+      && mbedtls_ecp_point_read_binary(&grp, &Q, rpub, sizeof(rpub)) == 0
+      && mbedtls_ecp_check_pubkey(&grp, &Q) == 0;
+    if (!ok) snprintf(err, sizeof(err), "the box key is not a P-256 point");
+    else {
+      ok = mbedtls_ecp_gen_keypair(&grp, &e, &E, sign_rng, NULL) == 0
+        && mbedtls_ecp_point_write_binary(&grp, &E, MBEDTLS_ECP_PF_UNCOMPRESSED, &olen, raw, 65) == 0 && olen == 65
+        && box_shared(&grp, &e, &Q, z) == 0
+        && uv_random(NULL, NULL, raw + 65, AUTH_NONCE, 0, NULL) == 0;
+      if (ok) {
+        box_derive(z, raw, rpub, key);
+        mbedtls_gcm_context g;
+        mbedtls_gcm_init(&g);
+        ok = mbedtls_gcm_setkey(&g, MBEDTLS_CIPHER_ID_AES, key, 256) == 0
+          && mbedtls_gcm_crypt_and_tag(&g, MBEDTLS_GCM_ENCRYPT, vlen, raw + 65, AUTH_NONCE,
+               (const unsigned char *)aad, strlen(aad), (const unsigned char *)val,
+               raw + BOX_HEAD, AUTH_TAG, raw + BOX_HEAD + vlen) == 0;
+        mbedtls_gcm_free(&g);
+      }
+      if (!ok) snprintf(err, sizeof(err), "sealing failed");
+    }
+    mbedtls_platform_zeroize(z, sizeof(z));
+    mbedtls_platform_zeroize(key, sizeof(key));
+    mbedtls_mpi_free(&e); mbedtls_ecp_point_free(&E); mbedtls_ecp_point_free(&Q); mbedtls_ecp_group_free(&grp);
+  }
+  if (!err[0]) hex_encode(raw, BOX_HEAD + vlen + AUTH_TAG, hex);
+  if (val) { mbedtls_platform_zeroize(val, AUTH_MAX); free(val); }
+  if (raw) { mbedtls_platform_zeroize(raw, BOX_HEAD + AUTH_MAX + AUTH_TAG); free(raw); }
+  if (err[0]) { free(hex); lua_pushnil(L); lua_pushstring(L, err); return 2; }
+  lua_pushstring(L, hex);
+  free(hex);
+  lua_pushstring(L, teams);
+  return 2;
+#else
+  (void)name; (void)pubhex; (void)rteams;
+  lua_pushnil(L);
+  lua_pushstring(L, "this build has no ECDH; team secrets cannot travel");
+  return 2;
+#endif
+}
+
+/* auth.open_team_secret(principal, name, teams, blob_hex) -> true | nil, err.
+ * Opens a blob sealed to the principal's box key and stores the value as the
+ * team secret name for teams; the value goes from the blob to the sealed
+ * store without coming back to Lua. */
+static int l_open_team_secret(lua_State *L) {
+  const char *principal = luaL_checkstring(L, 1);
+  const char *name = luaL_checkstring(L, 2);
+  const char *teams = luaL_checkstring(L, 3);
+  size_t hlen = 0;
+  const char *blobhex = luaL_checklstring(L, 4, &hlen);
+#if defined(AUTH_CRYPTO)
+  char bname[64];
+  char err[600] = "";
+  if (box_name(principal, bname, sizeof(bname)) != 0) snprintf(err, sizeof(err), "not a principal id");
+  else if (!secret_name_ok(name)) snprintf(err, sizeof(err), "not a secret name");
+  else if (!teams_ok(teams)) snprintf(err, sizeof(err), "teams must be a comma-separated list of team names");
+  else if (hlen % 2 || hlen / 2 < BOX_HEAD + AUTH_TAG + 1 || hlen / 2 > BOX_HEAD + AUTH_MAX - 1 + AUTH_TAG)
+    snprintf(err, sizeof(err), "not a team secret blob");
+  if (err[0]) { lua_pushnil(L); lua_pushstring(L, err); return 2; }
+  size_t rlen = hlen / 2, clen = rlen - BOX_HEAD - AUTH_TAG;
+  unsigned char *raw = malloc(rlen);
+  char *val = malloc(AUTH_MAX);
+  if (!raw || !val || hex_decode(blobhex, raw, rlen) != 0) snprintf(err, sizeof(err), "not a team secret blob");
+  unsigned char mypub[65], z[32], key[32];
+  mbedtls_ecp_group grp; mbedtls_mpi d; mbedtls_ecp_point E;
+  mbedtls_ecp_group_init(&grp); mbedtls_mpi_init(&d); mbedtls_ecp_point_init(&E);
+  if (!err[0] && mbedtls_ecp_group_load(&grp, MBEDTLS_ECP_DP_SECP256R1) != 0)
+    snprintf(err, sizeof(err), "P-256 is not in this build");
+  if (!err[0]) {
+    AUTH_LOCK();
+    int rc = skey_load(bname, 0, &grp, &d, mypub, err, sizeof(err));
+    AUTH_UNLOCK();
+    if (rc != 0 && !err[0]) snprintf(err, sizeof(err), "no box key for %s", principal);
+  }
+  if (!err[0]) {
+    char aad[AUTH_SECRET_NAME_MAX + AUTH_TEAMS_MAX + 32];
+    box_aad(name, teams, aad, sizeof(aad));
+    int ok = mbedtls_ecp_point_read_binary(&grp, &E, raw, 65) == 0
+      && mbedtls_ecp_check_pubkey(&grp, &E) == 0
+      && box_shared(&grp, &d, &E, z) == 0;
+    if (ok) {
+      box_derive(z, raw, mypub, key);
+      mbedtls_gcm_context g;
+      mbedtls_gcm_init(&g);
+      ok = mbedtls_gcm_setkey(&g, MBEDTLS_CIPHER_ID_AES, key, 256) == 0
+        && mbedtls_gcm_auth_decrypt(&g, clen, raw + 65, AUTH_NONCE, (const unsigned char *)aad, strlen(aad),
+             raw + BOX_HEAD + clen, AUTH_TAG, raw + BOX_HEAD, (unsigned char *)val) == 0;
+      mbedtls_gcm_free(&g);
+    }
+    if (ok) {
+      val[clen] = '\0';
+      ok = strlen(val) == clen && !strpbrk(val, "\r\n") && clen + strlen(teams) + 2 < AUTH_MAX;
+    }
+    if (!ok) snprintf(err, sizeof(err), "the blob does not open with %s's box key (made for someone else, "
+                      "or changed on the way)", principal);
+  }
+  if (!err[0]) {
+    AUTH_LOCK();
+    g_loaded = 0;
+    auth_load();
+    int i = tsecret_index(name, 1);
+    if (g_locked) snprintf(err, sizeof(err), "the credential store is locked");
+    else if (i < 0) snprintf(err, sizeof(err), "no free team secret slot");
+    else {
+      snprintf(g_tsecrets[i].teams, AUTH_TEAMS_MAX, "%s", teams);
+      snprintf(g_tsecrets[i].value, AUTH_MAX, "%s", val);
+      if (auth_save() != 0) snprintf(err, sizeof(err), "%s", g_save_err);
+    }
+    AUTH_UNLOCK();
+  }
+  mbedtls_platform_zeroize(z, sizeof(z));
+  mbedtls_platform_zeroize(key, sizeof(key));
+  mbedtls_mpi_free(&d); mbedtls_ecp_point_free(&E); mbedtls_ecp_group_free(&grp);
+  if (val) { mbedtls_platform_zeroize(val, AUTH_MAX); free(val); }
+  if (raw) { mbedtls_platform_zeroize(raw, rlen); free(raw); }
+  if (err[0]) { lua_pushnil(L); lua_pushstring(L, err); return 2; }
+  lua_pushboolean(L, 1);
+  return 1;
+#else
+  (void)principal; (void)name; (void)teams; (void)blobhex; (void)hlen;
+  lua_pushnil(L);
+  lua_pushstring(L, "this build has no ECDH; team secrets cannot travel");
+  return 2;
+#endif
+}
+
 /* ---- the sealed store, from Lua (BBONE-148) -------------------------------- */
 
 /* auth.storage() -> { format, crypto, keystore, key, locked, reason,
@@ -1956,6 +2212,9 @@ static const luaL_Reg auth_lib[] = {
   {"signing_key", l_signing_key},
   {"sign", l_sign},
   {"verify", l_verify},
+  {"box_key", l_box_key},
+  {"seal_team_secret", l_seal_team_secret},
+  {"open_team_secret", l_open_team_secret},
   {"set", l_set},
   {"clear", l_clear},
   {"has_key", l_has_key},
