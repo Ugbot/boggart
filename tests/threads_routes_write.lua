@@ -76,7 +76,12 @@ write_file(root .. "/script.json", json.encode({
   { text = "x two" },
   { text = "grown" },
   { tool_use = { id = "toolu_s", name = "spawn", input = { task = "child task: say hello" } } },
-  -- the rest (the parent's reply after the spawn, the child's) get "done"
+  -- held until the test has seen the child's first request: the parent's
+  -- turn ending stops a child it never awaited (BMUX-206), and a child's
+  -- turn runs on a worker actor that takes a moment to start. Whichever of
+  -- the two asks first gets this reply; the other gets "done".
+  { wait_file = root .. "/release-spawner", text = "spawned" },
+  -- the rest get "done"
 }))
 local srv = io.popen(string.format("python3 %q %q 150 %q",
   cwd .. "/tests/fixtures/http/messages_server.py", reqlog, root .. "/script.json"), "r")
@@ -223,7 +228,6 @@ local result_ok, err = xpcall(function()
   s, b = http("POST", "/threads", { repo = repo, title = "spawner", base = "main", prompt = "spawn a child" })
   eq(s, 201, "a thread whose turn spawns a child")
   local C = type(b) == "table" and b.thread or {}
-  ck(approve_all(C.id) ~= nil, "C's turn ends")
   -- the child's own conversation opens with its task (the parent's later
   -- requests only carry it inside the spawn call)
   local function child_ran()
@@ -233,7 +237,9 @@ local result_ok, err = xpcall(function()
       if m1 and m1.role == "user" and json.encode(m1.content):find("child task: say hello", 1, true) then return true end
     end
   end
-  ck(wait_for(child_ran, 100), "the child agent ran (a request opens with its task)")
+  ck(wait_for(child_ran, 200), "the child agent ran (a request opens with its task)")
+  write_file(root .. "/release-spawner", "")
+  ck(approve_all(C.id) ~= nil, "C's turn ends")
   sleep(1)
   local tc = turns_of(C.id)
   eq(#tc, 2, "turns 0 and 1 only: the child's turn added no checkpoint row")

@@ -126,6 +126,9 @@ do
   events.on("model:request", function() return false, "cap" end)
   local before = nreq()
   local sess = { id = 9101, model = "m", messages = {} }
+  -- the turn's model loop runs on a worker actor (agent_free_main); the
+  -- hooks registered here still decide its requests
+  local main0 = api.main_turns
   local okc, err = pcall(sched.drive, function()
     return api.run_on(sess, "hello", nil, { route = RT,
       system = function() return "" end, tools = function() return {} end })
@@ -133,6 +136,7 @@ do
   ok(not okc, "the turn stops")
   ok(tostring(err):find("cap", 1, true), "with the veto's reason (" .. tostring(err) .. ")")
   eq(nreq(), before, "a vetoed turn sends 0 requests")
+  eq(api.main_turns, main0, "the vetoed turn ran on a worker actor, not on main")
 end
 
 -- ---- model:usage: one per response, with the endpoint's counts ----------------

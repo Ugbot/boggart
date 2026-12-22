@@ -2085,6 +2085,8 @@ list(APPEND BOGGART_LUA_SUITES coordinator_offmain)
 list(APPEND BOGGART_LUA_SUITES serve_actor_turns)
 # BSWARM-83: REPL/cTUI/studio/loop turns cross to a worker actor; hooks relayed
 list(APPEND BOGGART_LUA_SUITES actor_front_turns)
+# BSWARM-83: agent_free_main on by default; handoff views, dispatch, plain callers cross; exemptions
+list(APPEND BOGGART_LUA_SUITES agent_free_main)
 list(APPEND BOGGART_LUA_SUITES bench_control_unix)
 list(APPEND BOGGART_LUA_SUITES ctxgraph_fresh)
 list(APPEND BOGGART_LUA_SUITES provider_claude_loader)

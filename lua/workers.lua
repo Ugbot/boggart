@@ -726,6 +726,15 @@ if run_opts.effort == nil then run_opts.effort = cfg.effort end
 if run_opts.max_rounds == nil then run_opts.max_rounds = cfg.max_rounds end
 if run_opts.run_id == nil then run_opts.run_id = cfg.run_id end
 if run_opts.parent_id == nil then run_opts.parent_id = cfg.parent_id end
+-- A model handoff (threadmodel.view) as data: the same request view main
+-- would apply, rebuilt here, so each request sends the summary in place of
+-- the messages before the switch.
+if run_opts.messages_view == nil and type(cfg.handoff) == "table" then
+  run_opts.messages_view = require("threadmodel").view(cfg.handoff)
+end
+-- Specialist dispatch was decided on main before the turn came here (an
+-- actor has no swarm to hand it to).
+run_opts.no_dispatch = true
 -- The system prompt is built on the main thread, where the agent's record
 -- lives; only its text crosses.
 if run_opts.system == nil and (type(cfg.system) == "string" or type(cfg.system) == "table") then
@@ -751,6 +760,35 @@ if cfg.live_offer then
     if type(r) == "table" and type(r.value) == "table" then return r.value end
     return tools0 and tools0() or {}
   end
+end
+-- The processes this turn's tools start (bash, a build) are in this
+-- state's proc registry, out of reach of the main thread's. Each start and
+-- exit is reported, so a kill of this actor, or a stopping process
+-- (proc.kill_all), takes them down with it.
+require("proc").on_live = function(pid, on)
+  pcall(emit, { kind = "proc", pid = pid, on = on or nil })
+end
+-- cfg.model_gate: the owner's model:request hooks (a budget cap, a policy)
+-- and credential providers decide each request this turn makes, as they
+-- would on main. Registered
+-- only on this state, which no other code shares; a hook that fails on main
+-- refuses, fail-closed.
+if cfg.model_gate then
+  require("events").on("model:request", function(_, data)
+    local r = ask_main("gate", { data = data })
+    if type(r) == "table" and r.deny then return { deny = true, reason = r.reason } end
+    return nil
+  end, { desc = "coordinator: model:request decided on the main thread" })
+  -- and the owner's credential providers choose each request's key: with
+  -- auth.exclusive there, this state's environment or store is never read
+  require("credentials").add(function(req)
+    local r = ask_main("gate", { cred = req })
+    if type(r) ~= "table" then return nil, "no answer from the main thread's credential providers" end
+    if r.err then return nil, r.err end
+    if type(r.key) == "string" then return { key = r.key } end
+    if type(r.secret) == "string" then return { secret = r.secret } end
+    return nil
+  end, "main thread")
 end
 -- Events the main thread's listeners need from this turn (turn:start/end,
 -- model:usage, ...): posted back to be emitted there under the main session.
@@ -874,7 +912,8 @@ if not run_tool and bog.perm and type(cfg.perm_chain) == "table" and cfg.perm_ch
   for _, link in ipairs(cfg.perm_chain) do
     local set = type(link.allow) == "table" and next(link.allow) and link.allow or nil
     ctx = invoke.context({ state = link.state or {}, allow = set,
-      approve = link.ask and approve or nil }, ctx)
+      approve = link.ask and approve or nil, base = link.base == true,
+      owns_mode = link.owns_mode == true }, ctx)
   end
   run_tool = function(name, input)
     for _, link in ipairs(cfg.perm_chain) do
@@ -981,6 +1020,7 @@ function M.coordinator(prompt, opts)
   self.thread_row = opts.thread_row ~= false
   self.inline, self.main_run, self.approve = opts.inline == true, opts.main_run, opts.approve
   self.image_sess = opts.image_session
+  self.gate_session = opts.gate_session
   -- offer: fn(what) -> the system prompt ("system") or tool list ("tools")
   -- for the next request, built here (live_offer). main_any: with main_gate,
   -- main_run admits every name, so one loaded mid-turn comes back here too.
@@ -997,7 +1037,7 @@ function M.coordinator(prompt, opts)
     floor = perm_floor(),
     child_roots = opts.workdir and package.loaded.perm and package.loaded.perm.child_roots or nil,
     session = opts.session, run_id = opts.run_id, parent_id = opts.parent_id,
-    images = opts.images })
+    images = opts.images, handoff = opts.handoff, model_gate = opts.model_gate ~= false or nil })
   self.h = raw.spawn(COORD_SRC, {
     arg = cfg, kind = "coordinator", label = opts.label or id,
     on_message = function(m)
@@ -1005,10 +1045,20 @@ function M.coordinator(prompt, opts)
       -- joins the thread, and the join delivers what it posted on its way
       -- out (a transcript tail, a model reply it was reading); taken, that
       -- would be saved as the turn the cancel or drain had already ended.
-      if self.closed then return end
       local ok, ev = pcall(json.decode, m)
       if not ok or type(ev) ~= "table" then return end
-      if ev.kind == "call" or ev.kind == "approve" or ev.kind == "provider" or ev.kind == "offer" then
+      -- a process the actor's tools started or saw exit: kept even once
+      -- closed, so a kill can still stop what is left running
+      if ev.kind == "proc" then
+        if math.type(ev.pid) == "integer" then
+          self.procs = self.procs or {}
+          self.procs[ev.pid] = ev.on == true or nil
+        end
+        return
+      end
+      if self.closed then return end
+      if ev.kind == "call" or ev.kind == "approve" or ev.kind == "provider" or ev.kind == "offer"
+        or ev.kind == "gate" then
         return self:serve(ev)
       end
       -- relayed events and transcript tails are the owner's to keep, not a
@@ -1082,6 +1132,39 @@ local function reply(self, cid, res, imgs)
   end
 end
 
+-- model:request from the actor's turn: decided by this thread's hooks (a
+-- budget, a policy), fail-closed as on main, under the owner's session id so
+-- a per-session cap counts the turn it belongs to. Handlers may not yield,
+-- so it is answered at once, from the delivery itself.
+local function serve_gate(self, ev)
+  if type(ev.cred) == "table" then
+    -- the credential for one of the actor's requests: this thread's
+    -- providers choose it (a broker, auth.exclusive), as they would here
+    local C = require("credentials")
+    if not C.active() then return reply(self, ev.cid, {}) end
+    local req = ev.cred
+    if self.gate_session ~= nil then req.session = self.gate_session end
+    local okr, cred, err = pcall(C.resolve, req)
+    if not okr then return reply(self, ev.cid, { err = tostring(cred) }) end
+    if err then return reply(self, ev.cid, { err = tostring(err) }) end
+    if cred then return reply(self, ev.cid, { key = cred.key, secret = cred.secret }) end
+    return reply(self, ev.cid, {})
+  end
+  local events = require("events")
+  if not events.any("model:request") then return reply(self, ev.cid, {}) end
+  local data = type(ev.data) == "table" and ev.data or {}
+  if self.gate_session ~= nil then data.session = self.gate_session end
+  local okv, veto = pcall(events.ask, "model:request", data, { fail_closed = true, false_denies = true })
+  if not okv then
+    return reply(self, ev.cid, { deny = true, reason = "a model:request hook failed: " .. tostring(veto) })
+  end
+  if veto == "deny" or (type(veto) == "table" and veto.deny) then
+    local why = type(veto) == "table" and veto.reason or nil
+    return reply(self, ev.cid, { deny = true, reason = why ~= nil and tostring(why) or nil })
+  end
+  return reply(self, ev.cid, {})
+end
+
 -- Run one call to completion in the CURRENT coroutine and post its result.
 local function run_call(self, ev)
   local input = type(ev.input) == "table" and ev.input or {}
@@ -1126,6 +1209,7 @@ local function run_call(self, ev)
 end
 
 function Coord:serve(ev)
+  if ev.kind == "gate" then return serve_gate(self, ev) end
   -- No provider on main right now: nothing could take the ask, and nothing
   -- may park, so the actor's headless policy decides without waiting for a
   -- scheduler sweep (or, inline, for the owner's serve_pending).
@@ -1211,6 +1295,19 @@ function Coord:release()
   end
 end
 
+-- Signal the processes the actor's tools still have running, each with its
+-- process group (sys.kill_tree). -> how many.
+local function kill_procs(self, sig)
+  local n = 0
+  local caps = sys.caps()
+  local signum = (sig == "sigterm") and caps.SIGTERM or caps.SIGKILL
+  for pid in pairs(self.procs or {}) do
+    if pcall(sys.kill_tree, pid, signum) then n = n + 1 end
+    self.procs[pid] = nil
+  end
+  return n
+end
+
 function Coord:close()
   if self.closed then return end
   self.closed = true
@@ -1219,6 +1316,8 @@ function Coord:close()
   stop_serving(self)
   raw.stop(self.h)
   raw.join(self.h)
+  -- closed mid-tool (a cancel): its processes go with it
+  kill_procs(self)
 end
 
 function Coord:kill()
@@ -1229,7 +1328,18 @@ function Coord:kill()
   stop_serving(self)
   raw.kill(self.h)
   raw.join(self.h)
+  -- a kill unwinds the turn, not the processes its tools started: those run
+  -- in their own process groups and would outlive it
+  kill_procs(self)
   if not self.finished then self.finished, self.err = true, "killed" end
+end
+
+-- kill_actor_procs(sig) -> n: every process a live coordinator's turn has
+-- running (proc.kill_all calls this, so a stopping process leaves none).
+function M.kill_actor_procs(sig)
+  local n = 0
+  for _, c in pairs(M.coordinators) do n = n + kill_procs(c, sig) end
+  return n
 end
 
 function Coord:pause() return raw.pause(self.h) end
@@ -1265,12 +1375,13 @@ M.RELAY_EVENTS = { "turn:start", "turn:end", "turn:error", "model:usage",
 
 -- What session_turn cannot carry to an actor. A caller with any of these runs
 -- on main (session_turn returns nil, why): a streaming transport is code on
--- this thread that the actor would have to call for every token, a request
--- view (a model handoff) is read per request, and learned routing keeps a
--- live handle on the session. The front ends' hooks (on_tool, on_think,
--- on_compact, on_text, checkpoint, run_tool) do cross: the actor posts what
--- they would be called with, and they run here, in the turn's coroutine.
-local MAIN_ONLY = { "stream", "messages_view", "learning", "context" }
+-- this thread that the actor would have to call for every token, and learned
+-- routing keeps a live handle on the session. A request view crosses only as
+-- a model handoff's data (threadmodel.spec_of): the actor builds the same
+-- view from it. The front ends' hooks (on_tool, on_think, on_compact,
+-- on_text, checkpoint, run_tool) do cross: the actor posts what they would be
+-- called with, and they run here, in the turn's coroutine.
+local MAIN_ONLY = { "stream", "learning", "context" }
 
 local session_turns = {}
 local session_kill_hooked = false
@@ -1319,9 +1430,16 @@ function M.session_turn(S, text, on_text, opts, wopts)
     if opts[k] ~= nil then return nil, "opts." .. k .. " stays on the main thread" end
   end
   if S.learning ~= nil then return nil, "a learned-routing session stays on the main thread" end
+  local handoff
+  if opts.messages_view ~= nil then
+    handoff = require("threadmodel").spec_of(opts.messages_view)
+    if handoff == nil then return nil, "opts.messages_view is not a model handoff's view" end
+  end
   -- Specialist dispatch (opt-in) hands a new turn to other agents from inside
-  -- run_on; that fan-out is main's to run.
-  if text ~= nil and bog.dispatch and bog.dispatch.enabled and bog.dispatch.depth == 0 then
+  -- run_on; that fan-out is main's to run. api.run_on decides it before the
+  -- turn gets here (opts.no_dispatch), so only a direct caller meets this.
+  if text ~= nil and not opts.no_dispatch and bog.dispatch and bog.dispatch.enabled
+    and bog.dispatch.depth == 0 then
     local okd, on = pcall(bog.dispatch.enabled)
     if okd and on then return nil, "specialist dispatch runs on the main thread" end
   end
@@ -1331,7 +1449,14 @@ function M.session_turn(S, text, on_text, opts, wopts)
     return nil, "the http transport is replaced on the main thread"
   end
   local model = opts.route or opts.model
-  if model ~= nil and type(model) ~= "string" then return nil, "the model is not a plain spec" end
+  -- a spec or an inline route table (url, wire, model, headers) crosses as
+  -- data; route.resolve reads either the same on the actor
+  if type(model) == "table" then
+    model = plain(model)
+    if model == nil or next(model) == nil then return nil, "the model is not a plain spec" end
+  elseif model ~= nil and type(model) ~= "string" then
+    return nil, "the model is not a plain spec"
+  end
   if model == nil then
     model = (type(S.route) == "string" and S.route) or (type(S.model) == "string" and S.model) or nil
   end
@@ -1411,6 +1536,7 @@ function M.session_turn(S, text, on_text, opts, wopts)
     label = "session " .. tostring(S.id),
     messages = S.messages or {}, setup = wopts.setup,
     model = model, effort = opts.effort, max_rounds = opts.max_rounds,
+    handoff = handoff and plain(handoff) or nil, gate_session = S.id,
     -- what the model is offered is decided here, and main_run admits every
     -- call (main_any): no allow-set on the actor to fall out of step with it
     system = system, offer = offer, main_tools = names, offer_fn = build, main_any = true,

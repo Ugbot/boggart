@@ -72,10 +72,22 @@ end
 -- through kill_all. Weak keys: a handle dropped without cleanup is collected.
 M.live = setmetatable({}, { __mode = "k" })
 
+-- on_live(pid, running): told when a child starts (true) and exits (false).
+-- A worker actor's coordinator sets it, so the main thread knows the
+-- processes a turn on that actor has running (workers.kill_actor_procs).
+M.on_live = nil
+
 function M.kill_all(sig)
   local n = 0
   for h in pairs(M.live) do
     if not h.done then h:kill(sig); n = n + 1 end
+  end
+  -- and those started by turns on worker actors: each state has its own
+  -- registry, and a stopping process takes all of them down
+  local W = package.loaded["workers"]
+  if W and W.kill_actor_procs then
+    local okw, m = pcall(W.kill_actor_procs, sig)
+    if okw and type(m) == "number" then n = n + m end
   end
   return n
 end
@@ -317,6 +329,7 @@ function M.start(cmd, timeout_sec)
     -- Signal deaths reported as 128+signum, matching the old sys.exec contract.
     self.code = (signal and signal ~= 0) and (128 + signal) or code
     self.done = true
+    if M.on_live and self.pid then pcall(M.on_live, self.pid, false) end
     if self.timer and not uv.is_closing(self.timer) then pcall(uv.timer_stop, self.timer) end
   end)
 
@@ -339,6 +352,7 @@ function M.start(cmd, timeout_sec)
 
   self.handle, self.pid = handle, pid
   M.live[self] = true
+  if M.on_live then pcall(M.on_live, pid, true) end
   -- which actor started it, so cancelling a turn can stop its processes
   local sched = package.loaded["sched"]
   self.owner = sched and sched.current and sched.current() or nil

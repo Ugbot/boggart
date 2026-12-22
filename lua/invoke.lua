@@ -245,7 +245,11 @@ function M.portable(context, opts)
       if not described then return nil, "the permission chain holds an invalid policy" end
       st.policy_scopes = described.scopes
     end
-    out[#out + 1] = { state = st, allow = copy(s.allow) }
+    -- base (a profile's own authority) and owns_mode (a thread turn's mode)
+    -- decide how the process floor binds (M.call): without them the actor
+    -- would hold the agent to the human session's mode as well
+    out[#out + 1] = { state = st, allow = copy(s.allow), base = s.base or nil,
+      owns_mode = s.owns_mode or nil }
   end
   if approver then for _, link in ipairs(out) do link.ask = true end end
   return out

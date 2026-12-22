@@ -33,7 +33,8 @@ M.default_effort = "medium"
 -- child's turn -- its model round trips and its tools -- runs through
 -- workers.coordinator on a thread of its own, and the child's scheduler
 -- actor on main only waits for the result. On with BOGGART_CHILD_ACTORS=1,
--- and whenever api.agent_free_main is on (a child on main would be refused).
+-- and whenever api.agent_free_main is on (the default; a child on main would
+-- be refused) unless the child's model is in-process (api.in_process).
 -- child_actor_setup: Lua SOURCE each child's actor runs before its turn (as
 -- workers.coordinator's setup; a hermetic test scripts the model with it).
 M.child_actors = os.getenv("BOGGART_CHILD_ACTORS") == "1"
@@ -858,7 +859,14 @@ M.actor_turns = actor_turns
 function M.on_actor(rec)
   if rec.foreign then return false end
   local want = rec.on_actor
-  if want == nil then want = M.child_actors or (bog.api and bog.api.agent_free_main) or false end
+  if want == nil then
+    -- agent_free_main moves every child that has a real model to an actor; one
+    -- whose model is code here (a scripted transport, an http stub, a stubbed
+    -- run_on: api.in_process) stays, as its top-level turn would
+    local api = bog.api
+    want = M.child_actors or (api and api.agent_free_main
+      and not (api.in_process and api.in_process(rec.opts))) or false
+  end
   if not (want and rec.opts) then return false end
   local invoke = require("invoke")
   local ctx = rec.opts.invocation_context
@@ -947,10 +955,20 @@ local function actor_turn(rec, task, sink)
     inbox = inbox,
     session = plain({ token_budget = s.token_budget, deadline_at = s.deadline_at,
       effort = s.effort, max_tokens = s.max_tokens, context_limit = s.context_limit,
-      max_rounds = s.max_rounds, task_shape = s.task_shape }),
+      max_rounds = s.max_rounds, task_shape = s.task_shape,
+      -- the tool selection it inherited (toolsearch.inherit; a fork's is
+      -- frozen), so the actor offers what the child would be offered here
+      _tool_select = s._tool_select }),
     run_id = o.run_id, parent_id = o.parent_id,
+    -- the child's tool marker (a log line, a job's progress event), with the
+    -- call's input, as run_on calls it on main
+    tool_input = o.on_tool ~= nil or nil,
     on_event = function(ev)
-      if ev.kind == "text" and ev.text then sink(ev.text) end
+      if ev.kind == "text" and ev.text then sink(ev.text)
+      elseif ev.kind == "tool" and o.on_tool and type(ev.name) == "string" then
+        local okh, herr = pcall(o.on_tool, ev.name, type(ev.input) == "table" and ev.input or {})
+        if not okh then io.stderr:write("boggart: agent tool hook failed: ", tostring(herr), "\n") end
+      end
     end,
   })
   actor_turns[rec.id] = c

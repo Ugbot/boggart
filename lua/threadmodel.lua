@@ -184,11 +184,24 @@ end
 -- view(h) -> function(messages) -> the messages a request sends, or nil when
 -- the handoff does not apply (no handoff, or the transcript no longer starts
 -- with the messages it summarised: a revert cut it, or a compaction rewrote it).
+-- The handoff each view was made from (weak: a view dies with its turn), so
+-- a turn that crosses to a worker actor carries the view as data (spec_of)
+-- and the actor builds the same view (workers.session_turn).
+local view_specs = setmetatable({}, { __mode = "k" })
+
+-- spec_of(view) -> the plain handoff a view from M.view was made from, or nil
+-- for any other function.
+function M.spec_of(v)
+  local h = view_specs[v]
+  if not h then return nil end
+  return { summary = h.summary, at = h.at, digest = h.digest }
+end
+
 function M.view(h)
   if type(h) ~= "table" or type(h.summary) ~= "string" then return nil end
   local at = math.tointeger(h.at) or 0
   if at < 1 then return nil end
-  return function(msgs)
+  local function view(msgs)
     if type(msgs) ~= "table" or #msgs <= at then return msgs end
     if h.digest and digest(msgs, at) ~= h.digest then return msgs end
     local out = {}
@@ -216,6 +229,8 @@ function M.view(h)
     for i = at + 2, #msgs do out[#out + 1] = msgs[i] end
     return out
   end
+  view_specs[view] = h
+  return view
 end
 
 -- turn_opts(job, S, opts): a thread job's turn runs on its thread's model.

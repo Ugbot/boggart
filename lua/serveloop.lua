@@ -415,9 +415,12 @@ end
 -- actor here, through the gated run_tool perm.turn_opts built, so parked asks,
 -- thread modes and the trigger authority apply as before. On by default;
 -- BOGGART_SERVE_ACTOR_TURNS=0 (or M.actor_turns = false) keeps serve turns on
--- main unless api.agent_free_main is on (which would refuse them there). A
--- turn whose options cannot cross (a model handoff's request view) still runs
--- on main. M.actor_setup: Lua source for the actor (a test's scripted model).
+-- main unless api.agent_free_main is on (the default; it would refuse them
+-- there). A model handoff's request view crosses as its data. A turn that
+-- cannot cross here (specialist dispatch, which api.run_on decides first, or
+-- one of api.main_exempt's turns) goes to api.run_on, which crosses what it
+-- can and lets only the exempt ones run on main.
+-- M.actor_setup: Lua source for the actor (a test's scripted model).
 M.actor_turns = os.getenv("BOGGART_SERVE_ACTOR_TURNS") ~= "0"
 M.actor_setup = nil
 function M.run_turn(S, text, on_text, opts)
@@ -426,9 +429,10 @@ function M.run_turn(S, text, on_text, opts)
       { setup = M.actor_setup }))
     if not r[1] then error(r[2], 0) end
     if r[2] then return r[3], r[4] end
+    return bog.api.run_on(S, text, on_text, opts)
   end
-  -- It could not cross, or serve opted out: on_main, so run_on (which crosses
-  -- main turns itself, api.actor_turns) neither asks again nor overrides it.
+  -- Serve opted out: on_main, so run_on (which crosses main turns itself,
+  -- api.actor_turns) does not override it.
   return bog.api.run_on(S, text, on_text, setmetatable({ on_main = true }, { __index = opts }))
 end
 

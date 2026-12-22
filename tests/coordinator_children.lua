@@ -30,8 +30,10 @@ bog.thread.max_agents = 4
 -- ---- the guard -----------------------------------------------------------------
 ok(bog.api.on_main_thread() == true, "the test runs on the main thread")
 bog.api.agent_free_main = true
-local okr, gerr = pcall(bog.api.run_on, { messages = {} }, "hi", nil, {
-  stream = function() error("the model must not be called") end })
+-- held on main with a real model (an in-process transport would be exempt:
+-- api.main_exempt); refused before any request is made
+local okr, gerr = pcall(bog.api.run_on, { messages = {} }, "hi", nil, { on_main = true,
+  system = function() return "" end, tools = function() return {} end })
 ok(not okr and tostring(gerr):find("refused on the main thread", 1, true),
   "with agent_free_main on, a turn on main is refused (" .. tostring(gerr) .. ")")
 

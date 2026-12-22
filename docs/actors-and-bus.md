@@ -1,21 +1,17 @@
 # Actors, the bus, and control — a threaded runtime for boggart
 
-Status: **Phases 1, 2, 3 and 5 are built; Phase 4 has its first slices (a
-coordinator turn on an actor, `bog.worker.coordinator`, which the supervisor
-addresses by agent id and which can call spawn/await and MCP tools back on
-the main thread; spawned children on actors; a guard that refuses agent turns
-on the main thread; worktree children and pack tools from actors; approvals,
-main-gated chains and swarm mode's coordinator on actors; serve and
-front-end turns on actors by default); the rest of Phase 4
-and one Phase 1 fold are still design** (plan agreed in interview 2026-08-25). Built: the bus and its
+Status: **Phases 1, 2, 3, 4 and 5 are built (Phase 4: every agent turn and
+coordinator runs on a worker actor, and `api.agent_free_main`, on by
+default, refuses one on the main thread except the exemptions listed under
+Phase 4); one Phase 1 fold is still design** (plan agreed in interview 2026-08-25). Built: the bus and its
 work queues, REQ/REP and the cross-thread drain (`src/lbus.c`,
 `tests/fabric.lua`), the `events.lua` mirror and `/trace` (`lua/trace.lua`),
 the worker pool with safepoint kill and pause (`src/lworker.c`) driven by the
 supervisor (`lua/supervisor.lua`), `bog.worker.map`/`agents` on the pool, and
 the liveness bench (`tests/liveness_bench.lua`), and the swarm mailboxes
-folded onto the bus (BSWARM-54). Still design: folding `jwriter` with
-per-worker obs rings onto the bus, and Phase 4, moving the coordinator off the
-main thread.
+folded onto the bus (BSWARM-54), and Phase 4, the coordinator and agent
+turns off the main thread (BSWARM-83). Still design: folding `jwriter` with
+per-worker obs rings onto the bus.
 "Phased build" below marks each step **Shipped** or deferred.
 This is the plan of record for making the agent runtime always-observable,
 always-controllable, and unable to hang the whole process.
@@ -484,12 +480,41 @@ These are load-bearing; the pool must respect them:
      (`src/lworker.c`), so a `pcall` around a pure-Lua loop no longer
      swallows a kill. Tested in `tests/actor_front_turns.lua` and
      `tests/worker.lua`.
-   - **Still to do:** `api.agent_free_main` stays off by default: the turns
-     listed above still run on main (tests drive many turns through
-     `opts.stream`, and a model handoff is a real feature), and the guard
-     would refuse them. Foreign-agent children still run on main; their turn
-     is a subprocess the main loop only reads, so it costs IO, not a model
-     loop.
+   - **Twelfth slice shipped (BSWARM-83): no agent turn on main by
+     default.** `api.agent_free_main` is on (`BOGGART_AGENT_FREE_MAIN=0` turns
+     it off): a turn that would run its model loop on the main thread is
+     refused, and the error says why it could not cross. What used to stay
+     on main now crosses: a model handoff's request view goes as its data
+     (`threadmodel.spec_of`) and the actor builds the same view; specialist
+     dispatch is decided on main before the turn crosses (a delegated turn is
+     answered by its specialist, which is a child on an actor of its own);
+     an inline route table crosses as data; a caller outside the scheduler
+     gets a one-shot scheduler actor (`sched.drive`) and crosses from there;
+     and a spawned child with a real model goes on an actor without
+     `BOGGART_CHILD_ACTORS`. Every actor coordinator now asks main for what
+     only main holds: its `model:request` hooks (a budget cap, a policy;
+     fail-closed) and its credential providers (`auth.add_credential_provider`,
+     `auth.exclusive`) decide each request the actor makes; a profile's
+     `base` link and a thread turn's `owns_mode` link cross with the chain
+     (`invoke.portable`), so the process floor binds on the actor as it does
+     on main; a child's tool marker (`on_tool`) and its inherited tool
+     selection (`_tool_select`, a fork's frozen one) cross; and the processes
+     the actor's tools start are reported to main, so killing the actor or
+     stopping the process (`proc.kill_all`) takes them down.
+     **Exempt by design** (`api.main_exempt`, counted in
+     `api.main_exempt_turns`): a turn whose model is code on the main thread
+     (`opts.stream`, an `http.begin` stub, a stubbed `api.run_on`: test and
+     bench seams; there is no remote round trip to move, and an actor would
+     bypass the code with its own transport), and learned routing (the turn
+     is a learned workflow run, `learning.route`, with no model call, and its
+     binding holds live Lua providers that have no plain form). A child whose
+     model is in-process stays on main with its turn. A foreign-agent child
+     is a subprocess (`foreignagent.run`), not a model loop: main only reads
+     its IO, so it never reaches the guard. Tested in
+     `tests/agent_free_main.lua`, `tests/model_hooks.lua` (a veto and a
+     credential broker on main decide a crossed turn), `tests/runjob.lua`
+     (a profile child writes, reports its tool calls, and a cancel stops its
+     bash) and `tests/fork_repl.lua`.
 5. **Prove it.** A deterministic bench (mock wire) that reproduces a Lua spin, a
    never-answered wait, and a stalled worker, and **asserts the safepoint kill
    fires** and the bus shows exactly where it stalled.

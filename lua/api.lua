@@ -3128,9 +3128,11 @@ end
 -- turnevents', a loop worker's, the serve loop's), runs its model loop on a
 -- worker actor through workers.session_turn: tool calls, asks and the front
 -- end's hooks come back here and run in the caller's coroutine, so the turn
--- reads the same to its caller while main only does IO and UI. One that
--- cannot cross (an in-process transport, a model handoff's request view,
--- learned routing, a caller outside the scheduler) runs here as before.
+-- reads the same to its caller while main only does IO and UI. A model
+-- handoff's request view crosses as its data (threadmodel.spec_of), and
+-- specialist dispatch is decided here before the turn crosses (its specialist
+-- is a child, which runs on an actor of its own). The turns that stay on main
+-- are listed under main_exempt below.
 -- BOGGART_ACTOR_TURNS=0 (or actor_turns = false) keeps every turn on main;
 -- opts.on_main keeps one there.
 M.actor_turns = os.getenv("BOGGART_ACTOR_TURNS") ~= "0"
@@ -3147,31 +3149,114 @@ function M.transport_patched()
   return HTTP_BEGIN ~= nil and not (type(h) == "table" and h.begin == HTTP_BEGIN)
 end
 
--- The guard: with agent_free_main on, an agent turn that would still run on
--- the main thread is refused rather than run, so a path that keeps turns there
--- fails loudly instead of quietly costing the UI loop its latency. Off by
--- default while some turns cannot cross (see actor_turns: tests and a few
--- callers drive turns with an in-process transport, and a model handoff's
--- view is read per request); BOGGART_AGENT_FREE_MAIN=1 turns it on for a
--- process. main_turns counts turns that did run on main, guard or not.
-M.agent_free_main = os.getenv("BOGGART_AGENT_FREE_MAIN") == "1"
+-- The guard: with agent_free_main on (the default), an agent turn that would
+-- still run on the main thread is refused rather than run, so a path that
+-- keeps turns there fails loudly instead of quietly costing the UI loop its
+-- latency. BOGGART_AGENT_FREE_MAIN=0 turns it off for a process, and so does
+-- BOGGART_ACTOR_TURNS=0 (which asks for turns on main) unless the guard is
+-- asked for by name. main_turns counts every turn that ran on main, exempt
+-- or not; main_exempt_turns counts them by the exemption that let them.
+do
+  local v = os.getenv("BOGGART_AGENT_FREE_MAIN")
+  if v == nil or v == "" then v = M.actor_turns and "1" or "0" end
+  M.agent_free_main = v ~= "0"
+end
 M.main_turns = 0
+M.main_exempt_turns = {}
+
+-- in_process(opts) -> true when the turn's model is code on this thread: a
+-- scripted transport (opts.stream), an http.begin stub, or a replaced
+-- api.run_on (a test's stubbed turn). There is no remote round trip to move
+-- off main, and an actor would bypass the code: it has its own http and its
+-- own run_on. These are test and bench seams, not a user's agent.
+local RUN_ON -- the real run_on, set below
+function M.in_process(opts)
+  return (type(opts) == "table" and opts.stream ~= nil) or M.transport_patched()
+    or (RUN_ON ~= nil and M.run_on ~= RUN_ON)
+end
+
+-- main_exempt(sess, opts) -> why | nil: the turns that run on main by design,
+-- so the guard lets them through.
+--   "in-process transport": in_process above.
+--   "learned routing": the turn is answered by a learned workflow run
+--     (learning.route), not a model loop: no model call is made, and its
+--     binding holds live Lua providers and the session's authority objects,
+--     which have no plain form to cross with.
+-- Anything else that cannot cross (a caller outside the scheduler, opts.on_main
+-- on a turn with a real transport, an unknown messages_view) is refused.
+function M.main_exempt(sess, opts)
+  if M.in_process(opts) then return "in-process transport" end
+  if (opts and opts.learning) or (type(sess) == "table" and sess.learning) then
+    return "learned routing"
+  end
+  return nil
+end
+
+-- The specialist-dispatch step of a turn (lua/dispatch.lua, opt-in): when the
+-- fresh request is "different enough" from what this agent does, a child
+-- specialist answers it. -> msg, "delegated" | nil (answer it here). A
+-- scripted transport means "answer here, with this mock", so it never
+-- dispatches; nor does a resumed turn (user_text == nil), a delegated child
+-- (dispatch.depth > 0, which would recurse) or a turn already past this step
+-- (opts.no_dispatch: decided on main before the turn crossed to an actor).
+local function dispatch_turn(sess, user_text, opts, sink)
+  if user_text == nil or opts.stream or opts.no_dispatch then return nil end
+  if not (bog.dispatch and bog.dispatch.enabled() and bog.dispatch.depth == 0) then return nil end
+  local cur_skills = (sess.agent and sess.agent.skills) or sess.skills or {}
+  local a = bog.dispatch.assess(user_text, cur_skills, sess)
+  if not (a.delegate and #a.skills > 0) then return nil end
+  sink("[dispatch] routing to a " .. tostring(a.match) .. " specialist (" .. a.reason .. ")\n")
+  local text = bog.dispatch.delegate(user_text, a.skills, nil)
+  -- delegation unavailable/failed: answer locally
+  if not text then return nil end
+  sink(text)
+  local msg = { role = "assistant", content = { { type = "text", text = text } } }
+  sess.messages[#sess.messages + 1] = msg
+  return msg, "delegated"
+end
 
 function M.run_on(sess, user_text, on_text, opts)
   opts = opts or {}
   if M.on_main_thread() then
+    -- A caller outside the scheduler (a main chunk, a plain function call):
+    -- a real model call yields "io", so the turn becomes a one-shot scheduler
+    -- actor (sched.drive) and crosses from there like any other.
+    if not coroutine.isyieldable() and M.actor_turns and not opts.on_main
+      and not M.in_process(opts) then
+      local sched = (bog and bog.sched) or require("sched")
+      return sched.drive(function() return M.run_on(sess, user_text, on_text, opts) end)
+    end
+    local why = opts.on_main and "opts.on_main" or "actor_turns is off"
     if M.actor_turns and not opts.on_main then
+      -- dispatch is decided here, where the specialist can be spawned (an
+      -- actor has no swarm); the rest of the turn crosses without it
+      if user_text ~= nil and not opts.stream and not opts.no_dispatch then
+        if bog.ensure_session then pcall(bog.ensure_session, sess) end
+        local msg, stop = dispatch_turn(sess, user_text, opts, function(t)
+          if on_text then on_text(t) end
+          if events.any("turn:text") then events.emit("turn:text", { session = sess.id, text = t }) end
+        end)
+        if msg then
+          if opts.checkpoint then pcall(opts.checkpoint) end
+          return msg, stop
+        end
+        opts = setmetatable({ no_dispatch = true }, { __index = opts })
+      end
       local okw, W = pcall(require, "workers")
       if okw and W.session_turn then
         local crossed, msg, stop = W.session_turn(sess, user_text, on_text, opts,
           M.actor_setup and { setup = M.actor_setup } or nil)
         if crossed then return msg, stop end
+        why = msg
       end
     end
     M.main_turns = M.main_turns + 1
-    if M.agent_free_main then
-      error("agent turn refused on the main thread (agent_free_main is on): run it on an actor"
-        .. " (workers.coordinator)", 0)
+    local exempt = M.main_exempt(sess, opts)
+    if exempt then
+      M.main_exempt_turns[exempt] = (M.main_exempt_turns[exempt] or 0) + 1
+    elseif M.agent_free_main then
+      error("agent turn refused on the main thread (agent_free_main is on): " .. tostring(why)
+        .. "; run it on an actor (workers.session_turn, workers.coordinator)", 0)
     end
   end
   -- Learn a local server's real context window / slot count once (a fast
@@ -3374,30 +3459,10 @@ function M.run_on(sess, user_text, on_text, opts)
     return msg, stop_reason
   end
 
-  -- OPTIONAL auto-dispatch: if this fresh request is "different enough" from what
-  -- this agent does (see lua/dispatch.lua), hand the whole turn to a specialist
-  -- sub-agent and return its answer, instead of answering here. Off by default,
-  -- and never for a resumed turn (user_text == nil) or a delegated child
-  -- (dispatch.depth > 0), which would recurse.
-  -- `not opts.stream`: a deterministic run must never hand the turn to a
-  -- specialist (assess + delegate are real model calls). The scripted transport
-  -- means "answer here, with this mock" -- so dispatch is off in that mode.
-  if user_text ~= nil and not opts.stream and bog.dispatch and bog.dispatch.enabled()
-     and bog.dispatch.depth == 0 then
-    local cur_skills = (sess.agent and sess.agent.skills) or sess.skills or {}
-    local a = bog.dispatch.assess(user_text, cur_skills, sess)
-    if a.delegate and #a.skills > 0 then
-      sink("[dispatch] routing to a " .. tostring(a.match) .. " specialist (" .. a.reason .. ")\n")
-      local text, ok = bog.dispatch.delegate(user_text, a.skills, nil)
-      if text then
-        sink(text)
-        local msg = { role = "assistant", content = { { type = "text", text = text } } }
-        sess.messages[#sess.messages + 1] = msg
-        stop_reason = "delegated"
-        return msg, "delegated"
-      end
-      -- delegation unavailable/failed: fall through and answer locally
-    end
+  -- OPTIONAL auto-dispatch (dispatch_turn above)
+  do
+    local msg, stop = dispatch_turn(sess, user_text, opts, sink)
+    if msg then stop_reason = stop; return msg, stop end
   end
 
   while true do
@@ -3703,4 +3768,5 @@ M._new_decoder = new_decoder
 M._to_openai_body = to_openai_body
 M._to_anthropic_body = to_anthropic_body
 
+RUN_ON = M.run_on
 return M
