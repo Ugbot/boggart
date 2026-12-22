@@ -53,7 +53,9 @@
 # match appears in its FIRST user message (a sub-agent's task, a turn's first
 # prompt), and each route plays its own replies in order. Concurrent
 # conversations (a parent and the children it spawned) then each get their
-# own script whatever order their requests arrive in.
+# own script whatever order their requests arrive in. A route with "repeat":
+# true answers with its last reply once its list runs out, so a call the
+# client retries, or makes again, still gets the route's answer and not "done".
 #
 # A GET /quit stops it; any other GET (a /props probe) is a 404. Exits on its
 # own after argv[2] seconds in case the test died before asking.
@@ -215,14 +217,16 @@ class H(http.server.BaseHTTPRequestHandler):
                         break
             except Exception:
                 pass
-            key, replies = "default", SCRIPT.get("default") or []
+            key, replies, repeat = "default", SCRIPT.get("default") or [], False
             for r in SCRIPT.get("routes") or []:
                 if r.get("match") and r["match"] in first:
-                    key, replies = r["match"], r.get("replies") or []
+                    key, replies, repeat = r["match"], r.get("replies") or [], bool(r.get("repeat"))
                     break
             with LOCK:
                 k = STATE.setdefault("route:" + key, 0)
                 STATE["route:" + key] = k + 1
+            if repeat and replies and k >= len(replies):
+                k = len(replies) - 1
             step = replies[k] if k < len(replies) else None
         else:
             step = SCRIPT[i] if i < len(SCRIPT) else None

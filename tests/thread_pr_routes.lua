@@ -88,11 +88,19 @@ sh(G .. "remote add origin " .. q(origin)); sh(G .. "push -q -u origin main"); s
 
 local reqlog = root .. "/requests.jsonl"
 -- the commit's message and the PR's title and body are written by the model
--- when the caller gives none (BMUX-193): the first two replies
+-- when the caller gives none (BMUX-193). Each reply is keyed by the prompt it
+-- answers, not by arrival order: under a loaded ctest another call (a retry,
+-- a turn) can reach the stand-in first and took the commit's reply (BTEST-35).
+-- The commit prompt opens with the repository's recent subjects, the PR
+-- prompt with the thread; anything else (the CI and review turns) is default.
 write_file(root .. "/script.json", json.encode({
-  { text = "Add b so the thing is fixed" },
-  { text = "Fix the thing by adding b\n\nThe thing needed a b file; this adds one." },
-  { text = "looking at the lint failure" } }))
+  routes = {
+    { match = "RECENT SUBJECTS IN THIS REPOSITORY:", ["repeat"] = true,
+      replies = { { text = "Add b so the thing is fixed" } } },
+    { match = "THREAD: fix the thing", ["repeat"] = true,
+      replies = { { text = "Fix the thing by adding b\n\nThe thing needed a b file; this adds one." } } },
+  },
+  default = { { text = "looking at the lint failure" } } }))
 local srv = io.popen(string.format("python3 %q %q 150 %q",
   cwd .. "/tests/fixtures/http/messages_server.py", reqlog, root .. "/script.json"), "r")
 local mport = tonumber(srv:read("l"))
@@ -177,6 +185,12 @@ local result_ok, err = xpcall(function()
   eq(s, 201, "POST /threads")
   local A = type(b) == "table" and b.thread or {}
   write_file(A.cwd .. "/b.txt", "b\n")
+  -- another conversation's call reaches the model first, as one can under
+  -- load: the commit and the PR must still get their own replies (BTEST-35)
+  sh(string.format("curl -s --max-time 10 -X POST -H 'content-type: application/json' --data-binary %s "
+    .. "http://127.0.0.1:%d/v1/messages >/dev/null",
+    q(json.encode({ model = "claude-test-local", max_tokens = 16, stream = true,
+      messages = { { role = "user", content = "another thread's turn, arriving first" } } })), mport or 0))
   -- no message: the model writes it from the diff (BMUX-193 #6209)
   s, b = http("POST", "/threads/" .. A.id .. "/commit", { confirm = true })
   eq(s, 202, "commit accepted")
