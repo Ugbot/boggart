@@ -116,6 +116,16 @@ function M.owned_mode(handle)
   end
   return find(handle or M.current())
 end
+-- A code-mode floor (BBONE-119): a context that admits nothing a code-mode
+-- program may not reach (tools.code_mode_refusal: shells, agent starters,
+-- full-authority skill bodies), on top of whatever its ancestors decide. Its
+-- own state is the neutral one, so it only ever narrows. Children inherit it
+-- like any ancestor, so a nested program or a coroutine cannot shed it.
+function M.code_mode_context(parent)
+  local handle={}
+  contexts[handle]={parent=parent or M.current(),state={mode="auto",guards=false,rules={}},code_mode=true}
+  return handle
+end
 -- Trusted host callback only. The initial floor remains an ancestor forever;
 -- current authority is resolved again for every admission (including providers).
 function M.live_context(resolve, initial)
@@ -217,6 +227,7 @@ function M.permits(name)
   for _,s in ipairs(states) do
     if s.blocked or s.invalid then return false end
     if s.allow and not require('tools').allowed(s.allow,name) then return false end
+    if s.code_mode and require('tools').code_mode_refusal(name) then return false end
     if perm.tool_denied(s.state,name) or perm.tool_denied(s.source,name) then return false end
   end
   return not perm.tool_denied(perm.state(),name)
@@ -507,6 +518,12 @@ function M.call(context, name, args, options)
       if s.base then approver=nil;base_ask=true elseif s.approve then approver=s.approve;base_ask=false end
       if s.blocked then return nil,failure("permission_error","enclosing invocation failed") end
       if s.invalid then return nil, failure('permission_error',s.invalid) end
+      if s.code_mode then
+        local reg=options.registry or require('tools')
+        local why=reg.code_mode_refusal and reg.code_mode_refusal(name,descriptor)
+          or (not reg.code_mode_refusal and 'code mode: this registry cannot say what is safe')
+        if why then return nil,failure('permission_error',why) end
+      end
       if s.allow and not require('tools').allowed(s.allow,name) then
         return nil, failure('permission_error','tool is not permitted for this agent')
       end

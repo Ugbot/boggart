@@ -1241,7 +1241,8 @@ function M.register_body(name, description, input_schema, body, scope, trusted)
     if not chunk then error("tool body compile error: " .. tostring(err)) end
     def = { description = description,
             input_schema = input_schema or { type = "object", properties = {} },
-            run = chunk() } -- no .body: full authority, no budget
+            run = chunk(), -- no .body: full authority, no budget
+            full_authority = true } -- code mode refuses it (code_mode_refusal)
   else
     def = build_def(name, description, input_schema, body) -- sandboxed + budgeted
   end
@@ -2599,6 +2600,41 @@ function M.declared_effect(name)
   if e ~= nil then return DECLARED[e] and e or "unknown", DECLARED[e] == true end
   if d.body then return "mediated", false end
   return "unknown", false
+end
+-- What a program run in code mode (`boggart mcp --code-mode`, lua/mcpcode.lua)
+-- can never reach, whatever the permission rules say (BBONE-119). Over MCP the
+-- program is the client's, and a headless policy written for one-call-at-a-time
+-- tool use ("allow bash in this repo") was not written for a program that can
+-- loop over it. So the floor is by what a tool does, fail-closed:
+--   * anything that declares effect exec (bash, reload, mcp_add, a browser),
+--     and sys.exec/sys.shell, which reach the shell under bash's name;
+--   * tools that start agents (spawn, plan_wave): a child agent has a shell of
+--     its own, and a foreign one (codex, claude) is not gated call by call;
+--   * a skill body compiled against the full _G (skill trust "full",
+--     register_body's trusted path): it runs outside the sandbox and budget.
+-- invoke.code_mode_context puts the floor in a run's authority; invoke.call and
+-- invoke.permits ask here. Returns the refusal, or nil when the call may go on
+-- to the ordinary rules.
+M.CODE_MODE_REFUSED = { bash = true, spawn = true, plan_wave = true }
+function M.code_mode_refusal(name, desc)
+  if desc == nil then
+    local ok, d = pcall(descriptor, name)
+    desc = ok and d or nil
+  end
+  local legacy = desc and desc.legacy_name or name
+  if M.CODE_MODE_REFUSED[name] or M.CODE_MODE_REFUSED[legacy] then
+    return string.format("code mode: %s is not reachable from an exec program", tostring(name))
+  end
+  if M.declared_effect(name) == "exec" then
+    return string.format("code mode: %s runs programs (effect exec) and is not reachable from an exec program",
+      tostring(name))
+  end
+  local entry = desc and desc._entry
+  if type(entry) == "table" and entry.full_authority then
+    return string.format("code mode: %s is a full-authority skill body and is not reachable from an exec program",
+      tostring(name))
+  end
+  return nil
 end
 -- Explicit host adaptation stays scoped to this tools generation. Loading a
 -- candidate module never publishes capabilities into the live registry.

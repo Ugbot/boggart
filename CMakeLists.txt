@@ -1737,6 +1737,8 @@ list(APPEND BOGGART_LUA_SUITES luatool)
 # revisions, runs pinned at admission, saved tools in tools.search (BBONE-110)
 list(APPEND BOGGART_LUA_SUITES toolsave)
 list(APPEND BOGGART_LUA_SUITES codemode_floor)
+# BBONE-119: no shell, agent start or full-trust skill body from code mode
+list(APPEND BOGGART_LUA_SUITES codemode_noexec)
 list(APPEND BOGGART_LUA_SUITES exec_budgets)
 list(APPEND BOGGART_LUA_SUITES sandbox_escape)
 # mcp_code_mode: `boggart mcp --profile code` exec/wait/cancel/end_task/show_required_actions,

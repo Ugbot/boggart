@@ -36,6 +36,9 @@
 -- A program reaches nothing the headless permission rules refuse: the run
 -- goes through perm like any other tools/call, and every tools.call inside it
 -- is admitted one by one (lua/invoke.lua), under the run budgets of BBONE-121.
+-- Under that sits the code-mode floor (BBONE-119, tools.code_mode_refusal): no
+-- shell (bash, sys.exec, sys.shell, any effect-exec tool), no agent starts and
+-- no full-authority skill body, whatever the headless rules allow.
 local json = require("json")
 local TR = require("toolresult")
 local M = {}
@@ -64,8 +67,9 @@ M.INSTRUCTIONS = table.concat({
   "cancel(run_id) stops one run; end_task(task_id) stops and forgets every run of a task.",
   "Runs keep going between calls. A failed tools.call raises its typed error in the program;",
   "catch it with pcall to carry on. A failed run's error.data.result_shapes shows the keys and",
-  "types its tool calls returned. Gated tools (write, edit, bash, ...) follow the server's",
-  "headless permission rules; show_required_actions lists the refusals and approvals waiting.",
+  "types its tool calls returned. No shell: bash, sys.exec/sys.shell and agent spawns are refused here.",
+  "Gated tools (write, edit, ...) follow the server's headless permission rules;",
+  "show_required_actions lists the refusals and approvals waiting.",
 }, " ")
 
 local function clamp(n, lo, hi, default)
@@ -316,7 +320,12 @@ local function start(ctx, st, a)
   -- only, its results logged for shapes, its refusals noted.
   run.report_token = "exec:" .. id .. ":" .. tostring(run)
   require("tools").open_report(run.report_token, { declared_only = true })
-  local runner = perm.wrap_run(bog.tools.run, perm.state())
+  -- The code-mode floor (BBONE-119) rides in the run's authority, so every
+  -- call the program makes -- through a coroutine or a nested lua run too --
+  -- is refused a shell, an agent start or a full-authority skill body before
+  -- the headless rules are asked.
+  local runner = perm.wrap_run(bog.tools.run, perm.state(),
+    { context = require("invoke").code_mode_context() })
   local co = coroutine.create(function()
     if run.span then otlp.push(run.span) end
     -- The lua tool's own running-time deadline is the shorter of its host cap

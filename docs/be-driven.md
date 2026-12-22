@@ -122,6 +122,14 @@ time. The program runs in the same sandbox and under the same budgets as the
 `lua` tool, with `tools.call`, `tools.search`, `tools.describe` and `json` in
 scope. Gated tools inside it follow the headless permission rules.
 
+Under those rules sits a floor that no rule opens (BBONE-119): a program
+reaches no shell (`bash`, `sys.exec`, `sys.shell`, or any tool that declares
+effect `exec`), starts no agent (`spawn`, `plan_wave`), and runs no skill body
+compiled with full trust. Such a call fails with a `permission_error` naming
+code mode, and `tools.search` does not list those tools. The floor holds inside
+coroutines and nested `lua` runs too (`invoke.code_mode_context`,
+`tools.code_mode_refusal`).
+
 | tool | what |
 |---|---|
 | `exec` | `program` (at most 64 KiB), `intent` (required), `goal`, `task_id`, `run_timeout_ms` (wall clock, at most 900000, default 300000), `wait_ms` (at most 30000, default 10000), `page_bytes` (at most 65536, default 16384). Answers with a run: `status` is `running`, `done`, `failed`, `cancelled` or `timeout`, plus `run_id`, `task_id`, `elapsed_ms` and one page of output |
