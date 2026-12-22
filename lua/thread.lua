@@ -109,36 +109,9 @@ function M.perm_base_state(base)
   return st
 end
 
--- in_workdir(dir, name, input) -> input with the paths a tool takes made
--- absolute under `dir`: a path tool's `path` (list defaults to the root), a
--- git tool's `cwd` (defaults to the root). bash starts in the agent's root
--- through tools.bash_dir. A child working in a worktree of its own (BMUX-148)
--- reads and writes there, never in the process's directory; the permission
--- guard then judges the absolute path it will really open.
-function M.in_workdir(dir, name, input)
-  if type(input) ~= "table" or type(dir) ~= "string" or dir == "" then return input end
-  local P = require("perm")
-  local function abs(p)
-    if type(p) ~= "string" or p == "" then return dir end
-    if p:sub(1, 1) == "/" or p:sub(1, 1) == "~" then return p end
-    if p == "." then return dir end
-    return dir .. "/" .. p:gsub("^%./", "")
-  end
-  local out
-  local function set(k, v)
-    if not out then out = {}; for a, b in pairs(input) do out[a] = b end end
-    out[k] = v
-  end
-  if name == "apply_patch" then
-    -- its paths are inside the patch, relative to cwd: anchor cwd instead
-    set("cwd", abs(input.cwd))
-  elseif P.PATH_TOOLS[name] then
-    if input.path ~= nil or name == "list" then set("path", abs(input.path)) end
-  elseif P.CWD_TOOLS[name] then
-    set("cwd", abs(input.cwd))
-  end
-  return out or input
-end
+-- in_workdir(dir, name, input): perm.in_workdir, where a worker actor's
+-- gate can reach it too.
+function M.in_workdir(dir, name, input) return require("perm").in_workdir(dir, name, input) end
 
 -- The tool/prompt policy an agent runs under. Shared by the lone agent and every
 -- swarm actor: they run the identical turn loop on the identical (async) transport
@@ -859,9 +832,7 @@ M.actor_turns = actor_turns
 -- something that cannot (an interactive approver, live authority, policy
 -- scopes) stays on main, since dropping a link would let it do more.
 function M.on_actor(rec)
-  -- a worktree child's tool inputs are rewritten into its directory by its
-  -- main-side run_tool (in_workdir), which the actor does not have yet
-  if rec.foreign or rec.workdir then return false end
+  if rec.foreign then return false end
   local want = rec.on_actor
   if want == nil then want = M.child_actors or (bog.api and bog.api.agent_free_main) or false end
   if not (want and rec.opts) then return false end
@@ -902,12 +873,21 @@ local function actor_turn(rec, task, sink)
   -- run them on, the swarm tools are left out.
   local yieldable = coroutine.isyieldable()
   local allow, main = {}, {}
+  local reg = bog.tools and bog.tools.registry or {}
   for _, t in ipairs(o.tools and o.tools() or {}) do
     local n = type(t) == "table" and t.name
     local swarm = type(n) == "string" and swarm_tools[n] ~= nil
     if type(n) == "string" and (yieldable or not swarm) then
       allow[#allow + 1] = n
-      if swarm or n:sub(1, 5) == "mcp__" then main[#main + 1] = n end
+      -- Code tools (a pack's or a model-authored tool's body, and `lua`) run
+      -- only under the restricted allocator, which a worker state lacks
+      -- (invoke refuses them there), and a pack tool must resolve at the
+      -- revision the child started on (under_pin). So they come back here
+      -- with the swarm and MCP tools, through the child's own run_tool,
+      -- still bounded by their memory and time limits.
+      local d = reg[n]
+      local code = n == "lua" or (type(d) == "table" and (d.body or d.pack))
+      if swarm or code or n:sub(1, 5) == "mcp__" then main[#main + 1] = n end
     end
   end
   local inbox = rec.session.inbox or {}
@@ -922,6 +902,8 @@ local function actor_turn(rec, task, sink)
     model = (type(s.route) == "string" and s.route) or (type(s.model) == "string" and s.model) or nil,
     system = o.system and o.system() or nil,
     allow = allow, main_tools = main, thread_row = false,
+    -- a worktree child's paths and bash land in its worktree on the actor too
+    workdir = rec.workdir,
     -- the child's main-side run_tool: its pack pin and MCP project filters
     inline = yieldable, main_run = o.run_tool,
     perm_chain = plain(require("invoke").portable(o.invocation_context)), inbox = inbox,

@@ -645,6 +645,37 @@ end
 -- base branch, so it sits behind the same boundary as commit and push.
 M.CWD_TOOLS = { commit = true, push = true, integrate = true }
 
+-- in_workdir(dir, name, input) -> input with the paths a tool takes made
+-- absolute under `dir`: a path tool's `path` (list defaults to the root), a
+-- git tool's `cwd` (defaults to the root). bash starts in the agent's root
+-- through tools.bash_dir. A child working in a worktree of its own (BMUX-148)
+-- reads and writes there, never in the process's directory; the permission
+-- guard then judges the absolute path it will really open. Here rather than
+-- in thread.lua so a worker actor running such a child's turn can apply it.
+function M.in_workdir(dir, name, input)
+  if type(input) ~= "table" or type(dir) ~= "string" or dir == "" then return input end
+  local function abs(p)
+    if type(p) ~= "string" or p == "" then return dir end
+    if p:sub(1, 1) == "/" or p:sub(1, 1) == "~" then return p end
+    if p == "." then return dir end
+    return dir .. "/" .. p:gsub("^%./", "")
+  end
+  local out
+  local function set(k, v)
+    if not out then out = {}; for a, b in pairs(input) do out[a] = b end end
+    out[k] = v
+  end
+  if name == "apply_patch" then
+    -- its paths are inside the patch, relative to cwd: anchor cwd instead
+    set("cwd", abs(input.cwd))
+  elseif M.PATH_TOOLS[name] then
+    if input.path ~= nil or name == "list" then set("path", abs(input.path)) end
+  elseif M.CWD_TOOLS[name] then
+    set("cwd", abs(input.cwd))
+  end
+  return out or input
+end
+
 function M.glob(pattern, subject, segmented)
   if pattern == nil or subject == nil then return false end
   if segmented == nil then segmented = true end

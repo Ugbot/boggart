@@ -4,7 +4,7 @@ Status: **Phases 1, 2, 3 and 5 are built; Phase 4 has its first slices (a
 coordinator turn on an actor, `bog.worker.coordinator`, which the supervisor
 addresses by agent id and which can call spawn/await and MCP tools back on
 the main thread; spawned children on actors; a guard that refuses agent turns
-on the main thread); the rest of Phase 4
+on the main thread; worktree children and pack tools from actors); the rest of Phase 4
 and one Phase 1 fold are still design** (plan agreed in interview 2026-08-25). Built: the bus and its
 work queues, REQ/REP and the cross-thread drain (`src/lbus.c`,
 `tests/fabric.lua`), the `events.lua` mirror and `/trace` (`lua/trace.lua`),
@@ -341,8 +341,8 @@ These are load-bearing; the pool must respect them:
      Steers queued on the child's session are forwarded to the actor; a
      scheduler kill of the child kills its actor. A child whose chain holds
      something that cannot cross (an interactive approver, live authority,
-     compiled policy scopes), a worktree child and a foreign-agent child stay
-     on main. The guard: `api.agent_free_main` (`BOGGART_AGENT_FREE_MAIN=1`)
+     compiled policy scopes) and a foreign-agent child stay on main (a
+     worktree child moved off main in the sixth slice). The guard: `api.agent_free_main` (`BOGGART_AGENT_FREE_MAIN=1`)
      makes `api.run_on` refuse to start a turn on the main thread, and
      `api.main_turns` counts the turns that did. Tested in
      `tests/coordinator_children.lua`: an actor coordinator spawns and awaits a
@@ -368,11 +368,27 @@ These are load-bearing; the pool must respect them:
      of the child's scheduler actor (`supervisor.pause`, `pause_fleet`) park
      the worker running its turn at its next safepoint, and resume it with
      the actor. Tested in `tests/coordinator_grandchildren.lua`.
+   - **Sixth slice shipped (BSWARM-83):** worktree children and pack tools.
+     A child with a worktree of its own now runs on an actor:
+     `workers.coordinator` `workdir` rewrites each tool's paths into the
+     worktree on the actor (`perm.in_workdir`, moved out of `thread.lua` so a
+     worker can use it) before the gate judges them, starts bash there, and
+     carries the worktrees main has registered (`perm.child_roots`) so the
+     workspace guard on the actor judges the child's tree as main's would.
+     Every actor coordinator now also takes main's process permission state
+     (mode, rules, tool policy, guards) as its floor; before, the worker's
+     own fresh non-interactive `smart` floor refused writes that main
+     allowed. Code tools (a pack's or a model-authored tool's body, and
+     `lua`) need the restricted allocator, which a worker state lacks, so a
+     child's actor sends them back to main with the swarm and MCP tools,
+     through the child's own `run_tool`: a pack tool runs at the revision the
+     child started on (its skill pin), still under its memory and time
+     limits. Tested in `tests/coordinator_worktree.lua`.
    - **Still to do:** `swarmmode`, `serveloop` and the TUI/studio sessions
      running their coordinator through `workers.coordinator`, after which the
-     guard can default on; and the main-side hooks for tools the actor runs
-     itself (skill-pin resolution of an actor-local tool, worktree input
-     rewriting), so worktree children can move off main.
+     guard can default on; children whose permission chain holds an
+     interactive approver or policy scopes (they stay on main, since those
+     links cannot cross as plain data).
 5. **Prove it.** A deterministic bench (mock wire) that reproduces a Lua spin, a
    never-answered wait, and a stalled worker, and **asserts the safepoint kill
    fires** and the bus shows exactly where it stalled.

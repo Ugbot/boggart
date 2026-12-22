@@ -2068,6 +2068,8 @@ list(APPEND BOGGART_LUA_SUITES coordinator_swarm)
 list(APPEND BOGGART_LUA_SUITES coordinator_children)
 # BSWARM-83: grandchildren from a child on an actor; pause/resume reach its actor
 list(APPEND BOGGART_LUA_SUITES coordinator_grandchildren)
+# BSWARM-83: worktree and pack-pinned children on actors
+list(APPEND BOGGART_LUA_SUITES coordinator_worktree)
 list(APPEND BOGGART_LUA_SUITES bench_control_unix)
 list(APPEND BOGGART_LUA_SUITES ctxgraph_fresh)
 list(APPEND BOGGART_LUA_SUITES provider_claude_loader)

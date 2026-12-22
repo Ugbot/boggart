@@ -500,6 +500,13 @@ end
 --   perm        plain permission state the actor's gate decides with
 --   perm_chain  a whole chain of them ({state=, allow=}, invoke.portable): one
 --               gate per state, so the strictest verdict wins as on main
+--   workdir     a worktree child's directory: each tool's paths are made
+--               absolute under it (perm.in_workdir) before the gate judges
+--               them, and bash starts there, as the child's main-side
+--               run_tool and tools.bash_dir do on main. The worktrees this
+--               thread has registered under their parents' workspaces
+--               (perm.child_roots, threadkids.claim_root) go along, so the
+--               actor's guards judge the child's tree as main's would
 --   session     plain session fields run_on enforces (token_budget,
 --               deadline_at, effort, max_tokens, ...)
 --   inbox       steers already queued for the first request
@@ -522,6 +529,36 @@ Coord.__index = Coord
 -- turn still inspects as "done" until its owner lets it go.
 M.coordinators = {}
 local coord_n = 0
+
+-- The plain part of this thread's permission state (the floor every chain is
+-- decided against), for the actor to stand on. If any key holds code there is
+-- no plain form, and the actor keeps its own fresh (non-interactive) state.
+local FLOOR_KEYS = { "mode", "approve_all", "tool_policy", "rules", "guards", "headless" }
+local function plain_copy(v, depth)
+  local t = type(v)
+  if t == "string" or t == "number" or t == "boolean" then return v end
+  if t ~= "table" or depth > 8 then return nil end
+  local out = {}
+  for k, x in pairs(v) do
+    if type(k) == "string" or math.type(k) == "integer" then
+      local c = plain_copy(x, depth + 1)
+      if c == nil and x ~= nil then return nil end   -- part of it is code: not portable
+      out[k] = c
+    end
+  end
+  return out
+end
+local function perm_floor()
+  local P = package.loaded.perm
+  if not (P and P.state) then return nil end
+  local st, out = P.state(), {}
+  for _, k in ipairs(FLOOR_KEYS) do
+    local c = plain_copy(st[k], 0)
+    if c == nil and st[k] ~= nil then return nil end
+    out[k] = c
+  end
+  return out
+end
 
 -- The default main_tools: what a worker state cannot run itself.
 local function default_main_tools()
@@ -564,6 +601,17 @@ for k, v in pairs(cfg.session or {}) do
   if sess[k] == nil then sess[k] = v end
 end
 if cfg.model then sess.model = cfg.model end
+-- The process's permission state is the floor of every chain (invoke.call
+-- decides it as well as the agent's own states). This state's own would be a
+-- fresh non-interactive "smart", stricter than the floor the same turn has
+-- on main, so a write main allows would be refused here. It takes main's
+-- instead: the same floor, never a wider one. process_local keeps it from
+-- being persisted as the user's mode.
+if bog.perm and type(cfg.floor) == "table" then
+  local g = bog.perm.state()
+  for k, v in pairs(cfg.floor) do g[k] = v end
+  g.hydrated, g.process_local = true, true
+end
 local run_opts = {}
 local function emit(ev) worker.post(json.encode(ev)) end
 local function take(msg)
@@ -639,6 +687,15 @@ if type(cfg.allow) == "table" then
     end
   end
 end
+-- A worktree child works in its own directory. On main its run_tool rewrites
+-- paths and tools.bash_dir finds its record; this state has neither, and
+-- runs only this one turn, so its bash starts in the worktree outright.
+local workdir = type(cfg.workdir) == "string" and cfg.workdir ~= "" and cfg.workdir or nil
+if workdir then
+  local T = require("tools")
+  T.bash_dir = function() return workdir end
+  if bog.perm and type(cfg.child_roots) == "table" then bog.perm.child_roots = cfg.child_roots end
+end
 local on_tool = run_opts.on_tool
 run_opts.on_tool = function(name, input)
   emit({ kind = "tool", name = name })
@@ -685,6 +742,8 @@ run_opts.run_tool = function(name, input)
     drain()
     return "Tool error: " .. tostring(name) .. " is not one of this agent's tools"
   end
+  -- before the gate, so it judges the absolute path the tool will open
+  if workdir and bog.perm and bog.perm.in_workdir then input = bog.perm.in_workdir(workdir, name, input) end
   local res = run_tool(name, input)
   drain()
   return res
@@ -734,7 +793,9 @@ function M.coordinator(prompt, opts)
     effort = opts.effort, max_rounds = opts.max_rounds, setup = opts.setup,
     main_tools = next(specs) and specs or nil,
     system = opts.system, allow = opts.allow, perm = opts.perm, perm_chain = opts.perm_chain,
-    inbox = opts.inbox,
+    inbox = opts.inbox, workdir = opts.workdir,
+    floor = perm_floor(),
+    child_roots = opts.workdir and package.loaded.perm and package.loaded.perm.child_roots or nil,
     session = opts.session, run_id = opts.run_id, parent_id = opts.parent_id })
   self.h = raw.spawn(COORD_SRC, {
     arg = cfg, kind = "coordinator", label = opts.label or id,
