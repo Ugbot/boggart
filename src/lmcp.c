@@ -48,11 +48,23 @@
  *     handle:status()          -> "running" | "done", result | "error", msg
  *     handle:take()            -> result_json_string ("" until done)
  *     handle:close()
+ *   conn:request(method, params_json) -> result_json | nil,err
+ *                              any other request (resources, prompts, ...)
  *   conn:info()                -> json: {era, protocol, transport, serverInfo?,
  *                                       capabilities?, instructions?}
  *   conn:alive()               -> false once the server is gone (reconnect)
  *   conn:notifications()       -> { method, ... } the server sent; drains
+ *   conn:on_request(fn | nil)  -> answer server-to-client requests with
+ *                                 fn(method, params_json) -> result_json |
+ *                                 nil, message[, code]
+ *   conn:requests()            -> { {id=, method=, params=}, ... } queued and
+ *                                 unanswered; drains (answer with respond)
+ *   conn:respond(id, result_json | nil, message?, code?)
  *   conn:close()
+ *
+ * mcp.connect's spec.client_caps = {roots=, sampling=, elicitation=} says
+ * which client capabilities to declare. The caller declares only what its
+ * on_request handler answers: a server is entitled to rely on a declared one.
  */
 #include <signal.h>
 #include <stdarg.h>
@@ -84,6 +96,16 @@
 #define MCP_YIELD_MS 2  /* loop wait before yielding to the scheduler */
 #define MCP_MAX_PENDING 128 /* cap on undelivered responses per connection */
 #define MCP_MAX_NOTES 32    /* cap on undelivered server notifications */
+#define MCP_MAX_SREQS 32    /* cap on unanswered server-to-client requests */
+
+/* Client capabilities a connection may declare (spec.client_caps). */
+#define CC_ROOTS 1
+#define CC_SAMPLING 2
+#define CC_ELICIT 4
+
+/* JSON-RPC errors this client answers server requests with. */
+#define RPC_E_NO_METHOD -32601
+#define RPC_E_INTERNAL -32603
 
 /* The reserved _meta keys the modern revision carries on every message. */
 #define META_PROTOCOL "io.modelcontextprotocol/protocolVersion"
@@ -228,6 +250,12 @@ typedef struct mcpio {
    * through conn:notifications(); tools/list_changed is the one that matters. */
   char *notes[MCP_MAX_NOTES];
   int nnotes;
+  /* Requests the server sent us (sampling, elicitation, roots, ping), whole
+   * messages, oldest first. The libuv callbacks only park them: answering
+   * one may need Lua (a model call, a person), which a callback must not
+   * touch. call_wait and conn:requests() take them off. */
+  cJSON *sreqs[MCP_MAX_SREQS];
+  int nsreqs;
   /* legacy SSE transport: the GET stream and the event being assembled */
   CURL *sse;
   struct curl_slist *sse_hdrs;
@@ -255,6 +283,7 @@ typedef struct {
   char *url;
   struct curl_slist *user_headers;
   char *session; /* Mcp-Session-Id -- legacy only: modern MCP has no session */
+  int ccaps; /* CC_* bits: the client capabilities this connection declares */
   /* spec.timeout_s: one deadline for the whole connect (probe + handshake),
    * 0 = the per-request defaults. Cleared once connected. A down server in an
    * imported config is marked down within it instead of holding load() for
@@ -295,6 +324,7 @@ static void reap_dead(void) {
     g_dead = io->dead_next;
     while (io->pend) { pending *p = io->pend; io->pend = p->next; cJSON_Delete(p->msg); free(p); }
     for (int i = 0; i < io->nnotes; i++) free(io->notes[i]);
+    for (int i = 0; i < io->nsreqs; i++) cJSON_Delete(io->sreqs[i]);
     free(io->rbuf);
     free(io->sse_url);
     free(io->endpoint);
@@ -327,14 +357,31 @@ static cJSON *client_info(void) {
   return ci;
 }
 
-/* Client capabilities, in both generations: deliberately empty.
+/* Client capabilities, in both generations: exactly the ones the caller asked
+ * for (spec.client_caps), and empty by default.
  *
- * boggart implements no roots, no sampling and no elicitation, and saying so
- * is load-bearing rather than merely honest. A modern server MUST NOT ask for
- * a capability the client did not declare -- it has to fail the request with
- * MissingRequiredClientCapability instead -- so an empty object is what keeps
- * a server from handing us an input request we have no way to satisfy. */
-static cJSON *client_caps(void) { return cJSON_CreateObject(); }
+ * Declaring one is a promise. A server MUST NOT ask for a capability the
+ * client did not declare, so an undeclared one is what keeps a server from
+ * sending a request nobody here will answer; a declared one it may rely on.
+ * So the C client declares nothing by itself: only the Lua host, which
+ * installs the on_request handler that answers them, knows what it can keep.
+ *
+ * Only the handshake generation declares them. In 2026-07-28 a server does
+ * not send requests of its own; it asks through an input_required result
+ * (MRTR), which this client does not implement -- so there, declaring a
+ * capability would invite a request it cannot complete. */
+static cJSON *client_caps(mcpconn *c) {
+  cJSON *o = cJSON_CreateObject();
+  int f = (c && c->era == ERA_LEGACY) ? c->ccaps : 0;
+  if (f & CC_ROOTS) {
+    cJSON *r = cJSON_AddObjectToObject(o, "roots");
+    /* the roots are the project's and do not change under a connection */
+    cJSON_AddBoolToObject(r, "listChanged", 0);
+  }
+  if (f & CC_SAMPLING) cJSON_AddObjectToObject(o, "sampling");
+  if (f & CC_ELICIT) cJSON_AddObjectToObject(o, "elicitation"); /* {} = form mode */
+  return o;
+}
 
 /* Attach the per-request metadata a modern request must carry.
  *
@@ -348,7 +395,7 @@ static cJSON *with_meta(mcpconn *c, cJSON *params) {
   cJSON *meta = cJSON_CreateObject();
   cJSON_AddStringToObject(meta, META_PROTOCOL, c->proto ? c->proto : MCP_PROTO_MODERN);
   cJSON_AddItemToObject(meta, META_CLIENT_INFO, client_info());
-  cJSON_AddItemToObject(meta, META_CLIENT_CAPS, client_caps());
+  cJSON_AddItemToObject(meta, META_CLIENT_CAPS, client_caps(c));
   cJSON_DeleteItemFromObject(params, "_meta"); /* ours wins over any caller's */
   cJSON_AddItemToObject(params, "_meta", meta);
   return params;
@@ -414,14 +461,37 @@ static void push_note(mcpio *io, const char *method) {
   io->notes[io->nnotes++] = dup;
 }
 
+static void push_sreq(mcpio *io, cJSON *msg /*owned*/) {
+  if (io->nsreqs == MCP_MAX_SREQS) {
+    /* A server that floods requests without waiting for answers is broken;
+     * the oldest goes unanswered rather than memory growing without bound. */
+    cJSON_Delete(io->sreqs[0]);
+    memmove(io->sreqs, io->sreqs + 1, (MCP_MAX_SREQS - 1) * sizeof(cJSON *));
+    io->nsreqs--;
+  }
+  io->sreqs[io->nsreqs++] = msg;
+}
+
+static cJSON *take_sreq(mcpio *io) {
+  if (!io || io->nsreqs == 0) return NULL;
+  cJSON *m = io->sreqs[0];
+  memmove(io->sreqs, io->sreqs + 1, (size_t)(io->nsreqs - 1) * sizeof(cJSON *));
+  io->nsreqs--;
+  return m;
+}
+
 /* One message from the server, whichever transport carried it. Responses go
  * to the pending list for their waiter; notifications are queued for Lua so a
- * server can say its tool list changed. Requests from the server (ping,
- * sampling) are dropped: boggart declares no client capabilities. */
+ * server can say its tool list changed; requests (a method and an id) are
+ * queued to be answered by whoever next waits on this connection. */
 static void io_incoming(mcpio *io, cJSON *msg /*owned*/) {
   cJSON *idf = cJSON_GetObjectItem(msg, "id");
   if (is_response(msg) && cJSON_IsNumber(idf)) { push_pending(io, idf->valueint, msg); return; }
   cJSON *m = cJSON_GetObjectItem(msg, "method");
+  if (cJSON_IsString(m) && idf && (cJSON_IsNumber(idf) || cJSON_IsString(idf))) {
+    push_sreq(io, msg);
+    return;
+  }
   if (cJSON_IsString(m) && !idf) push_note(io, m->valuestring);
   cJSON_Delete(msg);
 }
@@ -979,10 +1049,11 @@ static const char *rpc_error_text(cJSON *errobj) {
  * plausible object, and passing it up as though it were the tool's output would
  * hand the model an interim protocol artefact and call it an answer.
  *
- * boggart does not implement MRTR. It declares no client capabilities, so a
- * conforming server has no legal input request to make of it, and the honest
- * response to one is a tool error naming what was asked for -- not silence, and
- * not a fabricated answer. */
+ * boggart does not implement MRTR yet: it answers sampling, elicitation and
+ * roots requests only as JSON-RPC requests on a connection that carries them
+ * (stdio, legacy SSE). Until it does, the honest response to an input_required
+ * result is a tool error naming what was asked for -- not silence, and not a
+ * fabricated answer. */
 static const char *bad_result_type(mcpconn *c, cJSON *result) {
   if (!result || c->era != ERA_MODERN) return NULL;
   cJSON *rt = cJSON_GetObjectItem(result, "resultType");
@@ -1102,10 +1173,11 @@ static cJSON *transact_sync(mcpconn *c, const char *method, cJSON *params, const
   return result ? result : cJSON_CreateObject();
 }
 
-/* Fire-and-forget notification (no id, no response awaited). Legacy only: the
- * modern revision defines no client-to-server notification we send. */
-static void notify(mcpconn *c, const char *method) {
-  cJSON *req = build_request(method, -1, NULL);
+/* Send one message that expects no answer: a notification, or our response
+ * to a request the server made. Over HTTP it is a POST whose body (a 202, or
+ * nothing) is ignored. */
+static void post_json(mcpconn *c, cJSON *req /*owned*/) {
+  if (c->dead || !c->io) { cJSON_Delete(req); return; }
   if (c->transport == T_STDIO) {
     stdio_send(c, req);
     cJSON_Delete(req);
@@ -1138,6 +1210,43 @@ static void notify(mcpconn *c, const char *method) {
   free(s);
 }
 
+/* Fire-and-forget notification (no id, no response awaited). Legacy only: the
+ * modern revision defines no client-to-server notification we send. */
+static void notify(mcpconn *c, const char *method) {
+  post_json(c, build_request(method, -1, NULL));
+}
+
+/* Our answer to a request the server made: id echoed as the server sent it
+ * (a number or a string), and either a result or an error. */
+static void reply_result(mcpconn *c, cJSON *id /*borrowed*/, cJSON *result /*owned*/) {
+  cJSON *o = cJSON_CreateObject();
+  cJSON_AddStringToObject(o, "jsonrpc", "2.0");
+  cJSON_AddItemToObject(o, "id", cJSON_Duplicate(id, 1));
+  cJSON_AddItemToObject(o, "result", result ? result : cJSON_CreateObject());
+  post_json(c, o);
+}
+
+static void reply_error(mcpconn *c, cJSON *id /*borrowed*/, int code, const char *msg) {
+  cJSON *o = cJSON_CreateObject();
+  cJSON_AddStringToObject(o, "jsonrpc", "2.0");
+  cJSON_AddItemToObject(o, "id", cJSON_Duplicate(id, 1));
+  cJSON *e = cJSON_AddObjectToObject(o, "error");
+  cJSON_AddNumberToObject(e, "code", code);
+  cJSON_AddStringToObject(e, "message", msg ? msg : "error");
+  post_json(c, o);
+}
+
+/* Answer what needs no Lua: ping (every client MUST answer it, capability or
+ * not). Returns 1 when the request was answered here. */
+static int sreq_builtin(mcpconn *c, cJSON *rq) {
+  cJSON *m = cJSON_GetObjectItem(rq, "method");
+  if (cJSON_IsString(m) && strcmp(m->valuestring, "ping") == 0) {
+    reply_result(c, cJSON_GetObjectItem(rq, "id"), NULL);
+    return 1;
+  }
+  return 0;
+}
+
 /* ---- version negotiation --------------------------------------------------
  * Legacy: initialize, then notifications/initialized. The version the server
  * answers with is the one in force from then on -- it may be older than the one
@@ -1149,7 +1258,7 @@ static int do_initialize(mcpconn *c, const char **err) {
 
   cJSON *params = cJSON_CreateObject();
   cJSON_AddStringToObject(params, "protocolVersion", MCP_PROTO_LEGACY);
-  cJSON_AddItemToObject(params, "capabilities", client_caps());
+  cJSON_AddItemToObject(params, "capabilities", client_caps(c));
   cJSON_AddItemToObject(params, "clientInfo", client_info());
 
   cJSON *result = transact_sync(c, "initialize", params, err);
@@ -1321,7 +1430,7 @@ static int start_initialize(lua_State *L, mcpconn *c, const char **err) {
   set_str(&c->proto, MCP_PROTO_LEGACY);
   cJSON *params = cJSON_CreateObject();
   cJSON_AddStringToObject(params, "protocolVersion", MCP_PROTO_LEGACY);
-  cJSON_AddItemToObject(params, "capabilities", client_caps());
+  cJSON_AddItemToObject(params, "capabilities", client_caps(c));
   cJSON_AddItemToObject(params, "clientInfo", client_info());
   return start_raw_call(L, c, "initialize", params, MCP_TIMEOUT, err);
 }
@@ -1773,7 +1882,8 @@ static int l_connect(lua_State *L) {
   lua_pop(L, 1);
 
   lua_settop(L, 1);
-  mcpconn *c = (mcpconn *)lua_newuserdatauv(L, sizeof(mcpconn), 0);
+  /* uservalue 1: the on_request handler */
+  mcpconn *c = (mcpconn *)lua_newuserdatauv(L, sizeof(mcpconn), 1);
   memset(c, 0, sizeof(*c));
   c->transport = transport;
   c->next_id = 1;
@@ -1782,6 +1892,17 @@ static int l_connect(lua_State *L) {
   if (lua_isnumber(L, -1)) {
     lua_Number t = lua_tonumber(L, -1);
     if (t > 0 && t <= 3600) c->connect_deadline = now_ms() + (uint64_t)(t * 1000.0);
+  }
+  lua_pop(L, 1);
+  lua_getfield(L, 1, "client_caps");
+  if (lua_istable(L, -1)) {
+    static const struct { const char *k; int bit; } CC[] = {
+      { "roots", CC_ROOTS }, { "sampling", CC_SAMPLING }, { "elicitation", CC_ELICIT } };
+    for (size_t i = 0; i < sizeof(CC) / sizeof(CC[0]); i++) {
+      lua_getfield(L, -1, CC[i].k);
+      if (lua_toboolean(L, -1)) c->ccaps |= CC[i].bit;
+      lua_pop(L, 1);
+    }
   }
   lua_pop(L, 1);
 
@@ -1849,6 +1970,98 @@ static int call_cont(lua_State *L, int status, lua_KContext ctx) {
   return call_wait(L);
 }
 
+/* ---- requests from the server ---------------------------------------------
+ * A server may ask the client something in the middle of answering us -- a
+ * tools/call that needs a model turn (sampling/createMessage), a person's
+ * input (elicitation/create) or the roots it may work in (roots/list) -- and
+ * it will not answer our request until we answer its. So whoever is waiting on
+ * a connection answers its queued requests first; a waiter that only polled
+ * would sit out the full timeout with the server sitting on the other side.
+ *
+ * The answer comes from the Lua handler installed by conn:on_request. It runs
+ * under lua_pcallk with a continuation, so a handler that yields (a sampling
+ * request is a model call, which yields "io" under the scheduler) suspends the
+ * wait instead of failing with a yield across the C boundary. */
+
+/* Push the connection's handler (uservalue 1 of the conn userdata at idx). */
+static int push_handler(lua_State *L, int conn_idx) {
+  lua_getiuservalue(L, conn_idx, 1);
+  if (lua_isfunction(L, -1)) return 1;
+  lua_pop(L, 1);
+  return 0;
+}
+
+/* The next request that needs the handler, or NULL. ping is answered here,
+ * and with no handler installed everything else is refused at once: an
+ * unanswered request would hold the server until one of us times out. */
+static cJSON *next_sreq(lua_State *L, mcpconn *c, int conn_idx) {
+  for (;;) {
+    cJSON *rq = take_sreq(c->io);
+    if (!rq) return NULL;
+    if (sreq_builtin(c, rq)) { cJSON_Delete(rq); continue; }
+    if (!push_handler(L, conn_idx)) {
+      cJSON *m = cJSON_GetObjectItem(rq, "method");
+      reply_error(c, cJSON_GetObjectItem(rq, "id"), RPC_E_NO_METHOD,
+                  seterr("boggart does not handle %s", cJSON_IsString(m) ? m->valuestring : "that"));
+      cJSON_Delete(rq);
+      continue;
+    }
+    lua_pop(L, 1);
+    return rq;
+  }
+}
+
+/* Send the handler's answer. Stack: base = the request id (as JSON text),
+ * then either the handler's three results or (status not OK) its error. */
+static void sreq_answer(lua_State *L, mcpconn *c, int base, int status) {
+  cJSON *id = cJSON_Parse(lua_tostring(L, base));
+  if (!id) id = cJSON_CreateNull();
+  if (status != LUA_OK && status != LUA_YIELD) {
+    const char *e = lua_tostring(L, -1);
+    reply_error(c, id, RPC_E_INTERNAL, e ? e : "the request handler failed");
+  } else if (lua_type(L, base + 1) == LUA_TSTRING) {
+    cJSON *res = cJSON_Parse(lua_tostring(L, base + 1));
+    if (res && cJSON_IsObject(res)) reply_result(c, id, res);
+    else {
+      cJSON_Delete(res);
+      reply_error(c, id, RPC_E_INTERNAL, "the request handler returned no JSON object");
+    }
+  } else {
+    const char *e = lua_tostring(L, base + 2);
+    int code = lua_isinteger(L, base + 3) ? (int)lua_tointeger(L, base + 3) : RPC_E_INTERNAL;
+    reply_error(c, id, code, e ? e : "declined");
+  }
+  cJSON_Delete(id);
+  lua_settop(L, base - 1);
+}
+
+/* Call the handler for one request: (method, params_json). The request id is
+ * left at base so the continuation can answer it. */
+static int sreq_call(lua_State *L, cJSON *rq /*owned*/, int conn_idx, lua_KFunction k) {
+  char *ids = cJSON_PrintUnformatted(cJSON_GetObjectItem(rq, "id"));
+  lua_pushstring(L, ids ? ids : "null");
+  free(ids);
+  push_handler(L, conn_idx);
+  cJSON *m = cJSON_GetObjectItem(rq, "method");
+  lua_pushstring(L, cJSON_IsString(m) ? m->valuestring : "");
+  cJSON *p = cJSON_GetObjectItem(rq, "params");
+  char *ps = p ? cJSON_PrintUnformatted(p) : NULL;
+  lua_pushstring(L, ps ? ps : "{}");
+  free(ps);
+  cJSON_Delete(rq);
+  int st = lua_pcallk(L, 2, 3, 0, 0, k);
+  return k(L, st, 0);
+}
+
+/* call_wait's continuation once a handler has answered (or failed). */
+static int call_sreq_cont(lua_State *L, int status, lua_KContext ctx) {
+  (void)ctx;
+  mcpcall *h = (mcpcall *)luaL_checkudata(L, HANDLE_IDX, API_TYPE_CALL);
+  sreq_answer(L, h->c, HANDLE_IDX + 2, status);
+  lua_settop(L, HANDLE_IDX);
+  return call_wait(L);
+}
+
 /* Wait for the response. Under the swarm scheduler this yields ("io", handle)
  * -- the same protocol lua/sched.lua already uses for async HTTP -- so other
  * agents keep running (and http.pump keeps their streams alive) while an MCP
@@ -1857,6 +2070,13 @@ static int call_wait(lua_State *L) {
   mcpcall *h = (mcpcall *)luaL_checkudata(L, HANDLE_IDX, API_TYPE_CALL);
   for (;;) {
     if (h->done) return call_push(L, h);
+    if (h->c->io && h->c->io->nsreqs > 0) {
+      lua_settop(L, HANDLE_IDX);
+      lua_getiuservalue(L, HANDLE_IDX, 1); /* HANDLE_IDX+1: the conn the handle pins */
+      cJSON *rq = next_sreq(L, h->c, HANDLE_IDX + 1);
+      if (rq) return sreq_call(L, rq, HANDLE_IDX + 1, call_sreq_cont);
+      lua_settop(L, HANDLE_IDX);
+    }
     if (lua_isyieldable(L)) {
       call_poll(h, MCP_YIELD_MS);
       if (h->done) return call_push(L, h);
@@ -1918,6 +2138,88 @@ static cJSON *call_params(lua_State *L) {
 static int l_call(lua_State *L) {
   mcpconn *c = check_conn(L);
   return start_and_wait(L, c, "tools/call", call_params(L), 0);
+}
+
+/* Any request by method name, for what has no dedicated entry point:
+ * resources/list, resources/read, resources/templates/list, prompts/list,
+ * prompts/get. Returns the whole result; the Lua host pages and unwraps. */
+static int l_request(lua_State *L) {
+  mcpconn *c = check_conn(L);
+  const char *method = luaL_checkstring(L, 2);
+  const char *pj = luaL_optstring(L, 3, NULL);
+  cJSON *params = NULL;
+  if (pj && *pj) {
+    params = cJSON_Parse(pj);
+    if (!params || !cJSON_IsObject(params)) {
+      cJSON_Delete(params);
+      lua_pushnil(L);
+      lua_pushstring(L, "mcp request params must be a JSON object");
+      return 2;
+    }
+  }
+  lua_settop(L, 3);
+  return start_and_wait(L, c, method, params, 0);
+}
+
+/* Install (or with nil, remove) the handler for server-to-client requests. */
+static int l_on_request(lua_State *L) {
+  check_conn(L);
+  if (!lua_isnoneornil(L, 2)) luaL_checktype(L, 2, LUA_TFUNCTION);
+  lua_settop(L, 2);
+  lua_setiuservalue(L, 1, 1);
+  return 0;
+}
+
+/* Drain the requests the server sent while nobody was waiting on this
+ * connection: { {id = <id as JSON text>, method =, params = <JSON text>} }.
+ * ping is answered here. The caller answers the rest with conn:respond. */
+static int l_requests(lua_State *L) {
+  mcpconn *c = check_conn(L);
+  mcp_pump(0);
+  lua_newtable(L);
+  int n = 0;
+  cJSON *rq;
+  while (c->io && (rq = take_sreq(c->io)) != NULL) {
+    if (sreq_builtin(c, rq)) { cJSON_Delete(rq); continue; }
+    lua_createtable(L, 0, 3);
+    char *ids = cJSON_PrintUnformatted(cJSON_GetObjectItem(rq, "id"));
+    lua_pushstring(L, ids ? ids : "null");
+    free(ids);
+    lua_setfield(L, -2, "id");
+    cJSON *m = cJSON_GetObjectItem(rq, "method");
+    lua_pushstring(L, cJSON_IsString(m) ? m->valuestring : "");
+    lua_setfield(L, -2, "method");
+    cJSON *p = cJSON_GetObjectItem(rq, "params");
+    char *ps = p ? cJSON_PrintUnformatted(p) : NULL;
+    lua_pushstring(L, ps ? ps : "{}");
+    free(ps);
+    lua_setfield(L, -2, "params");
+    lua_rawseti(L, -2, ++n);
+    cJSON_Delete(rq);
+  }
+  return 1;
+}
+
+/* conn:respond(id_json, result_json | nil, message?, code?) */
+static int l_respond(lua_State *L) {
+  mcpconn *c = check_conn(L);
+  const char *ids = luaL_checkstring(L, 2);
+  cJSON *id = cJSON_Parse(ids);
+  if (!id) return luaL_argerror(L, 2, "the request id, as conn:requests() gave it");
+  if (lua_type(L, 3) == LUA_TSTRING) {
+    cJSON *res = cJSON_Parse(lua_tostring(L, 3));
+    if (!res || !cJSON_IsObject(res)) {
+      cJSON_Delete(res);
+      reply_error(c, id, RPC_E_INTERNAL, "the request handler returned no JSON object");
+    } else {
+      reply_result(c, id, res);
+    }
+  } else {
+    int code = lua_isinteger(L, 5) ? (int)lua_tointeger(L, 5) : RPC_E_INTERNAL;
+    reply_error(c, id, code, luaL_optstring(L, 4, "declined"));
+  }
+  cJSON_Delete(id);
+  return 0;
 }
 
 /* Async tools/call: returns a handle to poll, in the shape of an http.begin
@@ -2042,6 +2344,10 @@ static const luaL_Reg conn_methods[] = {
   {"tools", l_tools},
   {"list_tools", l_list_tools},
   {"call", l_call},
+  {"request", l_request},
+  {"on_request", l_on_request},
+  {"requests", l_requests},
+  {"respond", l_respond},
   {"begin", l_begin},
   {"info", l_info},
   {"alive", l_alive},

@@ -114,13 +114,24 @@ function M.add(spec)
     spec = copy
   end
   M.connecting[spec.name] = true
+  -- The client capabilities go on a copy: the stored spec is what the tool
+  -- cache digests, and what the client declares is ours, not the server's.
+  local cspec = {}
+  for k, v in pairs(spec) do cspec[k] = v end
+  cspec.client_caps = M.client_caps(spec)
   local okc, conn, err = pcall(function()
-    return mcp.connect(spec)
+    return mcp.connect(cspec)
   end)
   M.connecting[spec.name] = nil
   if not okc then return nil, conn end
   if not conn then return nil, err end
   M.conns[spec.name] = conn
+  if conn.on_request then
+    local server = spec.name
+    conn:on_request(function(method, params_json)
+      return M.handle_request(server, method, params_json)
+    end)
+  end
   -- kept so a server that dies can be brought back as it was first connected,
   -- including one added by hand (mcp_add) that no configuration names
   M.specs[spec.name] = spec
@@ -232,6 +243,7 @@ function M.poll()
     if c and c.alive and not c:alive() then
       M.mark_down(name, "the server went away")
     elseif c and c.notifications then
+      if c.requests then M.serve_idle(name, c) end
       local changed = false
       for _, m in ipairs(c:notifications()) do
         if m == "notifications/tools/list_changed" then changed = true end
@@ -316,6 +328,22 @@ function M.effect_from_annotations(a)
   return "unknown"
 end
 
+-- The live connection to a server, reconnecting it first when it is down or
+-- was offered from the cache. Found dead before a request went out:
+-- reconnecting and sending is safe, nothing was sent. -> conn | nil, reason
+function M.conn_for(server)
+  local c = M.conns[server]
+  if c and c.alive and not c:alive() then
+    M.mark_down(server, "the server went away")
+    c = nil
+  end
+  if c then return c end
+  local _, why = M.revive(server)
+  c = M.conns[server]
+  if not c then return nil, "mcp server '" .. tostring(server) .. "' could not connect: " .. tostring(why) end
+  return c
+end
+
 -- Register a server's tools (from a live tools/list or from the cache) as
 -- mcp__<server>__<tool>. A tool whose server is not connected yet connects it
 -- on its first call (M.ensure), which is what lets a one-shot run offer a
@@ -337,20 +365,8 @@ function M.register_tools(server, tools)
         annotations = type(t.annotations) == "table" and t.annotations or nil,
         effect = M.effect_from_annotations(t.annotations),
         run = function(a)
-          local c = M.conns[server]
-          -- found dead before the call went out: reconnecting and calling is
-          -- safe, nothing was sent
-          if c and c.alive and not c:alive() then
-            M.mark_down(server, "the server went away")
-            c = nil
-          end
-          if not c then
-            local _, why = M.revive(server)
-            c = M.conns[server]
-            if not c then
-              return "Tool error: mcp server '" .. server .. "' could not connect: " .. tostring(why)
-            end
-          end
+          local c, why = M.conn_for(server)
+          if not c then return "Tool error: " .. why end
           local res, e = c:call(remote, json.encode(a or {}))
           if not res then
             if c.alive and not c:alive() then
@@ -426,6 +442,325 @@ function M.cache_get(spec)
   local okd, c = pcall(json.decode, raw)
   if not okd or type(c) ~= "table" or c.digest ~= digest or type(c.tools) ~= "table" then return nil end
   return c.tools, type(c.instructions) == "string" and c.instructions or nil
+end
+
+-- ---- resources and prompts (BPROJ-14) ----------------------------------------
+-- Servers offer more than tools: resources (context the client reads by URI)
+-- and prompts (templates a person picks, expanded by the server). Resources
+-- reach the model through one generic tool, mcp_resource; prompts are the
+-- user's, so they are slash commands (/mcp:<server>:<prompt>) whose expansion
+-- becomes the next user message -- the model never picks one itself.
+
+-- A connected server that says it offers `cap` ("resources" | "prompts").
+-- What it says is in its capabilities, from initialize or server/discover.
+local function with_cap(server, cap)
+  if type(server) ~= "string" or server == "" then return nil, "name an MCP server" end
+  if not (M.conns[server] or M.specs[server] or M.tools[server] or M.status[server]) then
+    return nil, "no MCP server named '" .. server .. "'"
+  end
+  local c, why = M.conn_for(server)
+  if not c then return nil, why end
+  local caps = (M.info[server] or {}).capabilities
+  if type(caps) ~= "table" or caps[cap] == nil then
+    return nil, "server " .. server .. " does not offer " .. cap
+  end
+  return c
+end
+
+-- Every page of a cursor-paginated list method, its `key` array concatenated.
+local function list_all(c, method, key)
+  local out, cursor, seen = {}, nil, {}
+  for _ = 1, MAX_PAGES do
+    local raw, err = c:request(method, cursor and json.encode({ cursor = cursor }) or nil)
+    if not raw then return nil, method .. " failed: " .. tostring(err) end
+    local ok, r = pcall(json.decode, raw)
+    if not ok or type(r) ~= "table" then return nil, method .. " returned something that is not an object" end
+    for _, v in ipairs(type(r[key]) == "table" and r[key] or {}) do out[#out + 1] = v end
+    cursor = r.nextCursor
+    if type(cursor) ~= "string" or cursor == "" then return out end
+    if seen[cursor] then return nil, method .. " repeated the cursor " .. cursor .. " -- refusing to loop" end
+    seen[cursor] = true
+  end
+  return nil, string.format("%s did not finish in %d pages", method, MAX_PAGES)
+end
+
+-- -> { {uri, name, mimeType?, description?}, ... } | nil, reason
+function M.resources(server)
+  local c, why = with_cap(server, "resources")
+  if not c then return nil, why end
+  return list_all(c, "resources/list", "resources")
+end
+
+-- The resource's contents as text. A binary part (blob) is named, not
+-- inlined: base64 is no use to a model and can be very large.
+function M.read_resource(server, uri)
+  local c, why = with_cap(server, "resources")
+  if not c then return nil, why end
+  if type(uri) ~= "string" or uri == "" then return nil, "resources/read needs a uri" end
+  local raw, err = c:request("resources/read", json.encode({ uri = uri }))
+  if not raw then return nil, "resources/read failed: " .. tostring(err) end
+  local ok, r = pcall(json.decode, raw)
+  if not ok or type(r) ~= "table" or type(r.contents) ~= "table" then
+    return nil, "resources/read returned no contents"
+  end
+  local parts = {}
+  for _, ct in ipairs(r.contents) do
+    if type(ct) == "table" and type(ct.text) == "string" then
+      parts[#parts + 1] = ct.text
+    elseif type(ct) == "table" and type(ct.blob) == "string" then
+      parts[#parts + 1] = string.format("[binary %s, %d bytes: %s]", tostring(ct.mimeType or "data"),
+        math.floor(#ct.blob * 3 / 4), tostring(ct.uri or uri))
+    end
+  end
+  return table.concat(parts, "\n")
+end
+
+-- -> { {name, description?, arguments? = { {name, description?, required?} }} }
+function M.prompts(server)
+  local c, why = with_cap(server, "prompts")
+  if not c then return nil, why end
+  return list_all(c, "prompts/list", "prompts")
+end
+
+-- Expand a prompt: prompts/get, its messages' text joined. -> text | nil, reason
+function M.prompt_text(server, name, args)
+  local c, why = with_cap(server, "prompts")
+  if not c then return nil, why end
+  local a = {}
+  for k, v in pairs(args or {}) do a[tostring(k)] = tostring(v) end
+  -- an empty table encodes as {}, which is what an argument-less prompt wants
+  local raw, err = c:request("prompts/get", json.encode({ name = name, arguments = a }))
+  if not raw then return nil, "prompts/get failed: " .. tostring(err) end
+  local ok, r = pcall(json.decode, raw)
+  if not ok or type(r) ~= "table" or type(r.messages) ~= "table" then
+    return nil, "prompts/get returned no messages"
+  end
+  local parts = {}
+  for _, m in ipairs(r.messages) do
+    local ct = type(m) == "table" and m.content or nil
+    if type(ct) == "table" and ct.type == nil and ct[1] then ct = ct[1] end
+    if type(ct) == "table" and ct.type == "text" and type(ct.text) == "string" then
+      parts[#parts + 1] = ct.text
+    elseif type(ct) == "table" and ct.type == "resource" and type(ct.resource) == "table" then
+      parts[#parts + 1] = tostring(ct.resource.text or ("[resource " .. tostring(ct.resource.uri) .. "]"))
+    end
+  end
+  if #parts == 0 then return nil, "prompt '" .. tostring(name) .. "' expanded to nothing" end
+  return table.concat(parts, "\n\n")
+end
+
+-- Arguments as a person types them after the command: key=value pairs, a
+-- value in double quotes may hold spaces.
+function M.parse_prompt_args(s)
+  local out, i = {}, 1
+  s = s or ""
+  while i <= #s do
+    local _, e1 = s:find("^%s+", i)
+    if e1 then i = e1 + 1 end
+    if i > #s then break end
+    local k, e2 = s:match("^([%w_%-]+)=()", i)
+    if not k then return nil, "prompt arguments are key=value (got: " .. s:sub(i) .. ")" end
+    i = e2
+    local v
+    if s:sub(i, i) == '"' then
+      local close = s:find('"', i + 1, true)
+      if not close then return nil, "unterminated quote in the value of " .. k end
+      v, i = s:sub(i + 1, close - 1), close + 1
+    else
+      local e3 = s:find("%s", i) or (#s + 1)
+      v, i = s:sub(i, e3 - 1), e3
+    end
+    out[k] = v
+  end
+  return out
+end
+
+-- "/mcp:<server>:<prompt> k=v ..." -> the text of the next user message.
+function M.prompt_command(line)
+  local server, name, rest = tostring(line or ""):match("^/?mcp:([%w_%-]+):(%S+)%s*(.*)$")
+  if not server then return nil, "usage: /mcp:<server>:<prompt> [key=value ...]" end
+  local args, aerr = M.parse_prompt_args(rest)
+  if not args then return nil, aerr end
+  return M.prompt_text(server, name, args)
+end
+
+-- ---- requests from the server (BSWARM-80) -------------------------------------
+-- A server may ask the client for the roots it should work in, for a model
+-- turn (sampling) or for a person's answer (elicitation). The client declares
+-- each only because it answers each:
+--   roots        the project's root directory;
+--   sampling     a model call on this session's route, after an approval like
+--                any other gated action -- a server must not spend the user's
+--                tokens unseen; refused where nobody can approve;
+--   elicitation  put to the person through M.ui.elicit (the REPL installs
+--                one); declined when nobody is there to ask, never left to hang.
+M.ui = M.ui or {}
+
+function M.client_caps(spec)
+  local want = type(spec) == "table" and spec.client_caps or nil
+  if type(want) == "table" then return want end
+  return { roots = true, sampling = true, elicitation = true }
+end
+
+-- The roots a server may work in: the project's directory, as a file:// URI.
+function M.roots()
+  local dir = (sys and sys.cwd and sys.cwd()) or "."
+  local uri = "file://" .. (dir:sub(1, 1) == "/" and "" or "/") .. dir:gsub("\\", "/")
+  return { { uri = uri, name = dir:match("([^/\\]+)[/\\]*$") or dir } }
+end
+
+local function perm_mod()
+  local ok, p = pcall(require, "perm")
+  return ok and p or nil
+end
+
+-- Whether this sampling request may run: the same verdicts as a tool call
+-- named mcp_sampling, so a rule, a tool_policy or the mode decide it, and an
+-- ask goes to a person (M.ui.confirm) or, with nobody there, to the headless
+-- policy -- which fails closed.
+function M.sampling_allowed(server, summary)
+  local perm = perm_mod()
+  if not perm then return false, "no permission layer" end
+  local st = perm.state()
+  local v, why = perm.decide("mcp_sampling", { server = server }, st, "exec")
+  if v == "ask" then
+    if perm.noninteractive() then
+      v = perm.headless_decision("mcp_sampling", st) == "allow" and "allow" or "deny"
+      why = "nobody here can approve it"
+    elseif M.ui.confirm then
+      local okc, yes = pcall(M.ui.confirm, server, summary)
+      v = (okc and yes) and "allow" or "deny"
+      why = "the user declined"
+    else
+      v, why = "deny", "nobody here can approve it"
+    end
+  end
+  return v == "allow", why
+end
+
+-- Anthropic content blocks from MCP sampling content (one block or a list).
+local function sampling_blocks(content)
+  local list = (type(content) == "table" and content.type) and { content } or content
+  local out = {}
+  for _, b in ipairs(type(list) == "table" and list or {}) do
+    if type(b) == "table" and b.type == "text" then
+      out[#out + 1] = { type = "text", text = tostring(b.text or "") }
+    elseif type(b) == "table" and b.type == "image" and type(b.data) == "string" then
+      out[#out + 1] = { type = "image", source = { type = "base64",
+        media_type = tostring(b.mimeType or "image/png"), data = b.data } }
+    end
+  end
+  return out
+end
+
+M.SAMPLING_MAX_TOKENS = 4096
+
+-- The model call itself; replaceable (tests, a host with its own model).
+-- -> text, model | nil, reason
+function M.sample_impl(body, route)
+  local api = require("api")
+  local msg = api.stream_async(body, nil, nil, route)
+  return api.msg_text(msg), route and route.model
+end
+
+function M.sample(server, p)
+  p = type(p) == "table" and p or {}
+  local messages = {}
+  for _, m in ipairs(type(p.messages) == "table" and p.messages or {}) do
+    if type(m) == "table" and (m.role == "user" or m.role == "assistant") then
+      local blocks = sampling_blocks(m.content)
+      if #blocks > 0 then messages[#messages + 1] = { role = m.role, content = blocks } end
+    end
+  end
+  if #messages == 0 then return nil, "sampling/createMessage carried no messages", -32602 end
+  local first = messages[1].content[1]
+  local summary = string.format("%s asks for a model turn (%d message(s)): %s", server, #messages,
+    first.type == "text" and first.text:sub(1, 120) or "[image]")
+  local allowed, why = M.sampling_allowed(server, summary)
+  if not allowed then
+    emit("mcp:sampling", { server = server, decision = "deny" })
+    -- -1 is the code the spec gives a request the user rejected
+    return nil, "sampling refused: " .. tostring(why or "denied"), -1
+  end
+  local sess = bog.active_session and select(2, pcall(bog.active_session)) or bog.session
+  local okr, route = pcall(function()
+    local s = type(sess) == "table" and sess or {}
+    return require("route").resolve(s.route or s.model)
+  end)
+  route = okr and route or nil
+  local maxt = math.min(tonumber(p.maxTokens) or 1024, M.SAMPLING_MAX_TOKENS)
+  local body = { model = route and route.model, max_tokens = maxt, messages = messages, stream = true,
+    system = type(p.systemPrompt) == "string" and p.systemPrompt ~= "" and p.systemPrompt or nil,
+    temperature = tonumber(p.temperature),
+    stop_sequences = type(p.stopSequences) == "table" and #p.stopSequences > 0 and p.stopSequences or nil }
+  local ok, text, model = pcall(M.sample_impl, body, route)
+  if not ok or type(text) ~= "string" then
+    return nil, "the model call failed: " .. tostring(ok and model or text)
+  end
+  emit("mcp:sampling", { server = server, decision = "allow" })
+  return { role = "assistant", content = { type = "text", text = text },
+           model = tostring(model or "unknown"), stopReason = "endTurn" }
+end
+
+-- -> { action = "accept", content = {...} } | { action = "decline" | "cancel" }
+function M.elicit(server, p)
+  p = type(p) == "table" and p or {}
+  local perm = perm_mod()
+  -- only form mode was declared; a URL request is refused, not followed
+  if p.mode == "url" or (perm and perm.noninteractive()) or not M.ui.elicit then
+    return { action = "decline" }
+  end
+  local ok, content = pcall(M.ui.elicit, server, p)
+  if not ok or content == nil or content == "decline" then return { action = "decline" } end
+  if content == "cancel" then return { action = "cancel" } end
+  if type(content) ~= "table" then return { action = "decline" } end
+  -- what the schema asks for, and only that: flat primitives, required ones present
+  local schema = type(p.requestedSchema) == "table" and p.requestedSchema or {}
+  local props = type(schema.properties) == "table" and schema.properties or {}
+  local out = {}
+  for k, def in pairs(props) do
+    local v = content[k]
+    local t = type(def) == "table" and def.type or "string"
+    if v ~= nil then
+      if t == "number" or t == "integer" then v = tonumber(v)
+      elseif t == "boolean" then v = (v == true or v == "true" or v == "yes" or v == "y")
+      else v = tostring(v) end
+      out[k] = v
+    end
+  end
+  for _, k in ipairs(type(schema.required) == "table" and schema.required or {}) do
+    if out[k] == nil then return { action = "decline" } end
+  end
+  return { action = "accept", content = out }
+end
+
+-- conn:on_request's handler: (method, params_json) -> result_json | nil, msg, code
+function M.handle_request(server, method, params_json)
+  local ok, p = pcall(json.decode, params_json or "{}")
+  if not ok or type(p) ~= "table" then p = {} end
+  local res, err, code
+  if method == "roots/list" then
+    res = { roots = M.roots() }
+  elseif method == "sampling/createMessage" then
+    res, err, code = M.sample(server, p)
+  elseif method == "elicitation/create" then
+    res = M.elicit(server, p)
+  else
+    return nil, "boggart does not handle " .. tostring(method), -32601
+  end
+  if not res then return nil, err, code end
+  return json.encode(res)
+end
+
+-- Answer what a server asked while nobody was waiting on it (between calls).
+function M.serve_idle(name, c)
+  local ok, reqs = pcall(c.requests, c)
+  if not ok or type(reqs) ~= "table" then return end
+  for _, r in ipairs(reqs) do
+    local okh, res, err, code = pcall(M.handle_request, name, r.method, r.params)
+    if not okh then res, err, code = nil, tostring(res), -32603 end
+    pcall(c.respond, c, r.id, res, err, code)
+  end
 end
 
 -- Drop a server: close the connection and unregister its tools.

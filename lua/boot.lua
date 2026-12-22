@@ -517,9 +517,29 @@ local function handle_command(line)
       elseif what == "deny" then io.write("denied '", val, "' for this repository\n")
       elseif names then io.write(string.format("approved '%s'; connected (%d tools)\n", val, #names))
       else io.write("approved '", val, "'; connect failed: ", tostring(why), "\n") end
+    elseif what == "prompts" and val ~= "" then
+      -- a server's prompts, each run as /mcp:<server>:<prompt> key=value ...
+      local list, err = bog.mcphost.prompts(val)
+      if not list then io.write(tostring(err), "\n")
+      elseif #list == 0 then io.write("(server ", val, " offers no prompts)\n") end
+      for _, pr in ipairs(list or {}) do
+        local args = {}
+        for _, a in ipairs(type(pr.arguments) == "table" and pr.arguments or {}) do
+          args[#args + 1] = tostring(a.name) .. (a.required and "=" or "=?")
+        end
+        io.write(string.format("  /mcp:%s:%s %s  %s\n", val, tostring(pr.name), table.concat(args, " "),
+          tostring(pr.description or "")))
+      end
     else
-      io.write("usage: /mcp [list] | /mcp reconnect NAME | /mcp approve NAME | /mcp deny NAME\n")
+      io.write("usage: /mcp [list] | /mcp reconnect NAME | /mcp approve NAME | /mcp deny NAME"
+        .. " | /mcp prompts NAME | /mcp:<server>:<prompt> key=value ...\n")
     end
+  elseif cmd:match("^mcp:") then
+    -- An MCP prompt (BPROJ-14): the server expands it, and the expansion is
+    -- the next user message -- prompts are the user's to pick, not the model's.
+    local text, err = bog.mcphost.prompt_command(line)
+    if not text then io.write(tostring(err), "\n")
+    else return { run = text } end
   elseif cmd == "auth" then
     local what, val = rest:match("^(%S*)%s*(.*)$")
     local MAP = { key = "api_key", url = "base_url", model = "model", wire = "wire" }
@@ -1524,6 +1544,30 @@ local function do_repl()
   bog.activate_agents()
   -- The REPL's synchronous resolver for the `choose` tool: print the menu, read
   -- one line (a letter picks; anything else is a typed answer). See lua/choose.lua.
+  -- An MCP server's requests that need a person (BSWARM-80): approving a
+  -- sampling turn, and answering an elicitation form field by field. An empty
+  -- answer to a required field declines the whole form.
+  bog.mcphost.ui.confirm = function(server, summary)
+    io.write("\n", tostring(summary), "\n")
+    local a = sys.readline("allow this model call for " .. tostring(server) .. "? [y/N] ")
+    return a ~= nil and a:lower():match("^%s*y") ~= nil
+  end
+  bog.mcphost.ui.elicit = function(server, p)
+    io.write("\n[", tostring(server), "] ", tostring(p.message or "the server asks for input"), "\n")
+    local schema = type(p.requestedSchema) == "table" and p.requestedSchema or {}
+    local names = {}
+    for k in pairs(type(schema.properties) == "table" and schema.properties or {}) do names[#names + 1] = k end
+    table.sort(names)
+    local out = {}
+    for _, k in ipairs(names) do
+      local def = schema.properties[k]
+      local hint = type(def) == "table" and (def.description or def.title) or nil
+      local a = sys.readline(k .. (hint and (" (" .. tostring(hint) .. ")") or "") .. ": ")
+      if a == nil then return "cancel" end
+      if a ~= "" then out[k] = a end
+    end
+    return out
+  end
   bog.choose_ask = function(rec)
     local choose = require("choose")
     local tty = term and term.istty and term.istty()

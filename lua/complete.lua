@@ -114,7 +114,7 @@ M.commands = {
   { name = "auth",     help = "show or set stored credentials (key / url / model)",
                        args = { "show", "key", "url", "model", "clear" } },
   { name = "doctor",   help = "check the install: paths, store, credentials, overlays" },
-  { name = "mcp",      help = "MCP servers: list, reconnect, approve or deny a repository's .mcp.json server",
+  { name = "mcp",      help = "MCP servers: list, reconnect, approve or deny a repository's .mcp.json server; prompts NAME",
                        args = { "list", "reconnect", "approve", "deny" } },
   { name = "memory",   help = "list stored memories" },
   { name = "sessions", help = "list recent saved sessions" },

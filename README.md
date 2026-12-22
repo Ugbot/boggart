@@ -411,8 +411,25 @@ fails waits 1, 5, then 30 s before the next attempt. A server that sends
 These raise the events `mcp:down`, `mcp:up` and `mcp:tools_changed`. What a
 server's `initialize` (or `server/discover`) says in `instructions` goes into
 the system prompt, after the cached head, in server-name order and capped per
-server and in total. v1 is tools-only (resources/prompts, OAuth, and exposing
-boggart *as* an MCP server are future work).
+server and in total.
+
+Beyond tools, a server's **resources** reach the model through one generic
+tool, `mcp_resource` (`op="list"` or `op="read"` with a `uri`), and its
+**prompts** are the user's: `/mcp prompts NAME` lists them with their
+arguments, and `/mcp:<server>:<prompt> key=value ...` has the server expand one
+into the next user message. A server that does not offer the capability says
+so (`server mock does not offer resources`) and is asked nothing.
+
+On the handshake generation the client declares **roots**, **sampling** and
+**elicitation**, and answers each request a server sends mid-call (stdio and
+SSE): `roots/list` with the project directory; `sampling/createMessage` with a
+model call on the session's route, behind the same approval a gated tool gets
+(allowed in auto mode or by a person, refused where nobody can approve, with
+the spec's user-rejected code); `elicitation/create` by asking the person (the
+REPL asks field by field), or declined in a headless run rather than left to
+hang. `ping` is always answered, and with no handler installed anything else is
+refused at once. OAuth, and the studio's own sampling and elicitation prompts,
+are future work.
 
 ### Two protocol generations, negotiated per server
 
@@ -443,9 +460,9 @@ Results in the new generation are polymorphic: `resultType` is `"complete"` or
 `"input_required"`. An older server sends none, which clients must read as
 `"complete"`. **boggart does not implement MRTR** (multi round-trip requests —
 the server asking for an elicitation, a sampling turn or the roots list before
-it can answer). It declares no client capabilities, so a conforming server has
-no legal input request to make of it; if one arrives anyway the call fails with
-a tool error naming what was asked for. It is never passed off as the answer —
+it can answer). On this generation it declares no client capabilities, so a
+conforming server has no legal input request to make of it; if one arrives
+anyway the call fails with a tool error naming what was asked for. It is never passed off as the answer —
 an `input_required` result carries content blocks that read like a real reply,
 and handing those to the model would be a fabrication. The `x-mcp-header`
 extension (mirroring nominated tool *parameters* into `Mcp-Param-*` headers) is

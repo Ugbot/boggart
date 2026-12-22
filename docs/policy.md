@@ -148,6 +148,12 @@ Two ask only for some arguments (`perm.GATED_IF`): `define_tool` unless
 and `worktree` for `op=remove` and for `op=add` outside the workspace. Asked
 about by name alone, with no arguments, both ask.
 
+An MCP server's sampling request (a model turn it asks the client for) is
+judged as a call named `mcp_sampling` with the effect `exec`, input
+`{server=...}`: a rule or a `tool_policy` entry for that name decides it, auto
+mode allows it, and otherwise it asks a person -- or, with nobody to ask, takes
+the headless policy, which refuses unless it is `allow`.
+
 An MCP tool's effect comes from the server's annotations: `readOnlyHint: true`
 is `read`, `destructiveHint: false` is `write`, a tool that is not read-only is
 otherwise `destructive` (the spec's default), and no annotations is `unknown`.
@@ -172,7 +178,7 @@ The built-ins, as `tools.EFFECTS` and their own registrations declare them
 <!-- tool-effects:begin -->
 | effect | smart | tools |
 |---|---|---|
-| read | allow | `await`, `choose`, `claims`, `code_search`, `expand`, `find_references`, `find_skill`, `fleet_status`, `gestalt_lineage`, `gestalt_schema`, `git_diff`, `graph_recall`, `history`, `inbox`, `judge`, `list`, `mcp`, `note`, `plan_audit`, `plan_report`, `plan_status`, `read`, `recall`, `skills`, `swarm_report`, `symbol_search`, `tasks`, `threads`, `tool_search`, `tools`, `web_fetch`, `web_search` |
+| read | allow | `await`, `choose`, `claims`, `code_search`, `expand`, `find_references`, `find_skill`, `fleet_status`, `gestalt_lineage`, `gestalt_schema`, `git_diff`, `graph_recall`, `history`, `inbox`, `judge`, `list`, `mcp`, `mcp_resource`, `note`, `plan_audit`, `plan_report`, `plan_status`, `read`, `recall`, `skills`, `swarm_report`, `symbol_search`, `tasks`, `threads`, `tool_search`, `tools`, `web_fetch`, `web_search` |
 | mediated | allow | `goap`, `loop`, `lua`, `plan_wave`, `run_plan`, `spawn` |
 | record | allow | `blackboard`, `claim`, `define_action`, `define_task`, `forget`, `load_tools`, `plan_assign`, `plan_finish`, `plan_new`, `plan_step`, `publish`, `release`, `remember`, `send`, `subscribe`, `tracker` |
 | write | ask | `apply_patch`, `checkpoint`, `code_index`, `commit`, `define_skill`, `define_tool`, `edit`, `generate_image`, `gestalt_graph`, `gestalt_query`, `import_skill`, `integrate`, `kv`, `multi_edit`, `on_event`, `panel_refresh`, `push`, `sql`, `story`, `worktree`, `write` |

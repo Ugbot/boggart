@@ -1467,6 +1467,10 @@ list(APPEND BOGGART_LUA_SUITES mcp_sse)
 # BBONE-127: MCP tool results carry structuredContent; failures are typed
 # {kind, message, status, data} with the "Tool error:" text unchanged
 list(APPEND BOGGART_LUA_SUITES mcp_tool_result)
+# BPROJ-14: a server's resources (mcp_resource) and prompts (/mcp:<server>:<prompt>);
+# BSWARM-80: the client's roots, sampling (behind an approval) and elicitation
+list(APPEND BOGGART_LUA_SUITES mcp_resources_prompts)
+list(APPEND BOGGART_LUA_SUITES mcp_client_requests)
 list(APPEND BOGGART_LUA_SUITES ltui)
 list(APPEND BOGGART_LUA_SUITES sysfs)
 list(APPEND BOGGART_LUA_SUITES bus)

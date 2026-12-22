@@ -45,6 +45,16 @@
 #                           instead of "add" and say notifications/tools/
 #                           list_changed
 #   --instructions TEXT     the instructions initialize answers with
+#
+# For the client's resources, prompts and client capabilities (BPROJ-14,
+# BSWARM-80):
+#   --resources             offer two resources (mem://a, mem://b), one per
+#                           page, and resources/read for them
+#   --prompts               offer one prompt, greet(arg), and prompts/get
+#   --ask M[,M]             stdio only: tools/call of "echo" first sends each
+#                           of these server-to-client requests (sampling,
+#                           elicitation, roots, ping), waits for the client's
+#                           answer, and echoes the answers back as the result
 import sys, os, json, argparse, threading, queue
 
 MODERN = "2026-07-28"
@@ -146,6 +156,14 @@ def tools_call(mid, msg):
     CALLS += 1
     if args.die_after is not None and CALLS > args.die_after:
         os._exit(3)  # mid-call, nothing answered: the client must not hang
+    if args.ask and (msg.get("params") or {}).get("name") == "echo":
+        answers = {}
+        for n, kind in enumerate(args.ask, 1):
+            method, params = ASK[kind]
+            r = ask_client(n, method, params)
+            answers[kind] = r.get("result") if "result" in r else {"error": r.get("error")}
+        ok(mid, {"content": [{"type": "text", "text": json.dumps(answers, sort_keys=True)}]})
+        return
     tools_call_answer(mid, msg)
     if args.list_changed_after is not None and CALLS == args.list_changed_after:
         CHANGED = True
@@ -186,6 +204,84 @@ def tools_call_answer(mid, msg):
         fail(mid, -32601, "unknown tool: %s" % name)
 
 
+RESOURCES = [
+    {"uri": "mem://a", "name": "a", "mimeType": "text/plain"},
+    {"uri": "mem://b", "name": "b", "mimeType": "text/plain"},
+]
+PROMPTS = [
+    {"name": "greet", "description": "Greet someone.",
+     "arguments": [{"name": "arg", "description": "who to greet", "required": True}]},
+]
+ASK = {
+    "sampling": ("sampling/createMessage",
+                 {"messages": [{"role": "user", "content": {"type": "text", "text": "What is 2+2?"}}],
+                  "systemPrompt": "Answer briefly.", "maxTokens": 50}),
+    "elicitation": ("elicitation/create",
+                    {"message": "Who are you?",
+                     "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}},
+                                         "required": ["name"]}}),
+    "roots": ("roots/list", {}),
+    "ping": ("ping", {}),
+}
+
+
+def server_caps():
+    caps = {"tools": {"listChanged": True}}
+    if args.resources:
+        caps["resources"] = {}
+    if args.prompts:
+        caps["prompts"] = {}
+    return caps
+
+
+def ask_client(n, method, params):
+    # A request of our own, then read until its answer comes back. String ids,
+    # because a client that only correlates numeric ids is a client bug.
+    rid = "srv-%d" % n
+    send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        msg = json.loads(line)
+        trace(msg)
+        if msg.get("id") == rid and "method" not in msg:
+            return msg
+    return {"error": {"message": "stdin closed"}}
+
+
+def other_method(msg, method, mid):
+    # resources and prompts, shared by both generations. -> handled?
+    p = msg.get("params") or {}
+    if method == "resources/list" and args.resources:
+        i = int(p.get("cursor") or 0)
+        result = {"resources": RESOURCES[i:i + 1]}
+        if i + 1 < len(RESOURCES):
+            result["nextCursor"] = str(i + 1)
+        ok(mid, result)
+    elif method == "resources/read" and args.resources:
+        uri = p.get("uri")
+        if uri not in [r["uri"] for r in RESOURCES]:
+            fail(mid, -32002, "Resource not found", {"uri": uri})
+        else:
+            ok(mid, {"contents": [{"uri": uri, "mimeType": "text/plain", "text": "contents of " + uri}]})
+    elif method == "prompts/list" and args.prompts:
+        ok(mid, {"prompts": PROMPTS})
+    elif method == "prompts/get" and args.prompts:
+        if p.get("name") != "greet":
+            fail(mid, -32602, "unknown prompt")
+            return True
+        who = (p.get("arguments") or {}).get("arg")
+        if not who:
+            fail(mid, -32602, "missing required argument: arg")
+            return True
+        ok(mid, {"description": "a greeting",
+                 "messages": [{"role": "user", "content": {"type": "text", "text": "Say hello to " + who}}]})
+    else:
+        return False
+    return True
+
+
 def version_of(msg):
     return ((msg.get("params") or {}).get("_meta") or {}).get(META_PROTO)
 
@@ -193,7 +289,7 @@ def version_of(msg):
 def handle_v1(msg, method, mid):
     if method == "initialize":
         result = {"protocolVersion": LEGACY,
-                  "capabilities": {"tools": {"listChanged": True}},
+                  "capabilities": server_caps(),
                   "serverInfo": SERVER_INFO}
         if args.instructions:
             result["instructions"] = args.instructions
@@ -204,6 +300,8 @@ def handle_v1(msg, method, mid):
         ok(mid, tools_page(msg))
     elif method == "tools/call":
         tools_call(mid, msg)
+    elif mid is not None and other_method(msg, method, mid):
+        pass
     elif mid is not None:
         # server/discover lands here, which is the whole point: a legacy server
         # does not know the method and says so, and that is the client's cue to
@@ -233,13 +331,15 @@ def handle_v2(msg, method, mid):
 
     if method == "server/discover":
         ok(mid, {"supportedVersions": args.supported,
-                 "capabilities": {"tools": {}},
+                 "capabilities": server_caps(),
                  "instructions": "mock server, two tools",
                  "ttlMs": 3600000, "cacheScope": "public"})
     elif method == "tools/list":
         ok(mid, tools_page(msg))
     elif method == "tools/call":
         tools_call(mid, msg)
+    elif other_method(msg, method, mid):
+        pass
     else:
         fail(mid, -32601, "method not found")
 
@@ -405,8 +505,12 @@ def main():
     ap.add_argument("--list-changed-after", type=int, default=None)
     ap.add_argument("--instructions", default=None)
     ap.add_argument("--endpoint", default=None, help="--sse: the endpoint to name (default /messages)")
+    ap.add_argument("--resources", action="store_true")
+    ap.add_argument("--prompts", action="store_true")
+    ap.add_argument("--ask", default="", help="comma-separated: sampling,elicitation,roots,ping")
     args = ap.parse_args()
     args.supported = [v for v in args.supported.split(",") if v]
+    args.ask = [a for a in args.ask.split(",") if a]
 
     if args.sse:
         args.era = "v1"

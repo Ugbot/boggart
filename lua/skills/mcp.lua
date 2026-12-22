@@ -19,8 +19,9 @@ return {
     local servers = ctx and ctx.servers
     local head = (servers and servers ~= "") and ("Connected MCP servers:\n" .. servers .. "\n\n") or ""
     return head .. "Use `mcp_add` to connect an MCP server (stdio or http) and `mcp` to list "
-      .. "connected servers. A server's tools appear as mcp__<server>__<tool>; a skill grants "
+      .. "connected servers; `mcp_resource` lists and reads a server's resources. A server's "
+      .. "tools appear as mcp__<server>__<tool>; a skill grants "
       .. "them with a wildcard like \"mcp__<server>__*\"."
   end,
-  tools = { "mcp_add", "mcp" },
+  tools = { "mcp_add", "mcp", "mcp_resource" },
 }

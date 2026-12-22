@@ -2275,6 +2275,8 @@ M.EFFECTS = {
   sql = "write", kv = "write",
   -- MCP: mcp_add spawns the command it is given
   mcp_add = "exec", mcp = "read",
+  -- resources/list and resources/read: the server's context, read by URI
+  mcp_resource = "read",
   -- model-facing helpers that act only through calls that are gated themselves
   loop = "mediated", choose = "read",
   -- making pictures calls a paid API and writes files
@@ -3336,6 +3338,41 @@ M.register("mcp", {
       end
     end
     return #out > 0 and table.concat(out, "\n") or "(no MCP servers connected)"
+  end,
+})
+
+M.register("mcp_resource", {
+  description = "Read an MCP server's resources (context it exposes by URI). "
+    .. "op='list' lists a server's resources; op='read' returns one resource's contents by uri.",
+  input_schema = {
+    type = "object",
+    properties = {
+      op = { type = "string", enum = { "list", "read" } },
+      server = { type = "string", description = "the MCP server's name (see the mcp tool)" },
+      uri = { type = "string", description = "op=read: the resource's URI, from op=list" },
+    },
+    required = { "op", "server" },
+  },
+  run = function(a)
+    local H = bog.mcphost
+    if not H then return M.err(M.ERR.capability, "MCP host unavailable") end
+    if a.op == "list" then
+      local list, err = H.resources(a.server)
+      if not list then return M.err(M.ERR.runtime, tostring(err)) end
+      if #list == 0 then return "(server " .. tostring(a.server) .. " lists no resources)" end
+      local out = {}
+      for _, r in ipairs(list) do
+        out[#out + 1] = tostring(r.uri) .. "  " .. tostring(r.name or "")
+          .. (r.mimeType and ("  (" .. tostring(r.mimeType) .. ")") or "")
+          .. (type(r.description) == "string" and r.description ~= "" and ("  -- " .. r.description) or "")
+      end
+      return table.concat(out, "\n")
+    elseif a.op == "read" then
+      local text, err = H.read_resource(a.server, a.uri)
+      if not text then return M.err(M.ERR.runtime, tostring(err)) end
+      return text
+    end
+    return M.err(M.ERR.validation, "mcp_resource op must be list or read")
   end,
 })
 
