@@ -66,13 +66,35 @@ tag       add | remove | rule_add | rule_list | rule_remove
 commits   link | scan            (scan: close_keywords=true)
 deps      add | remove | list | resolve
 issue     create | link | sync | close
-query     view=tasks|tree|rollup|criteria|commits|tags|deps|issues
+claim     add | release | list   (file claims linked to a ticket)
+query     view=tasks|tree|rollup|criteria|commits|tags|deps|issues|claims
 import    one-shot import from ai-grind (path=, project=)
 ```
 
 The names and parameters are LLM Station's `tracker` tool's, so a skill or a
 model uses one vocabulary whichever store answers. Errors are returned as
 `Error: …` strings, never raised.
+
+### File claims
+
+`claim` says who is changing which files for which ticket:
+
+```
+boggart tracker claim add key=BOG-12 paths=src/parser.c,src/parser.h holder=ana lease=7200
+boggart tracker claim list key=BOG-12        (or query view=claims key=BOG-12)
+boggart tracker claim release key=BOG-12 [paths=src/parser.h]
+```
+
+A ticket claim is a row in the shared claims table (lua/claims.lua,
+docs/workspace.md §1), so it is advisory exactly as an agent's edit claim is:
+another agent's `edit`/`write` on a claimed path is told "held for write by ana
+for BOG-12" and warns or refuses by `BOGGART_CLAIMS`. It belongs to its holder
+name (default: the calling agent), not to the process that made it, so a CLI
+call can make one. `add` is all or nothing: a path someone else holds refuses
+the batch. A claim lives until its `lease` (seconds, default 4 hours) runs out,
+it is released, or the ticket moves to done or cancelled. Claims are about this
+machine's files, so the noun always answers from the local store, whichever
+backend holds the tickets.
 
 ## Backends
 
@@ -265,7 +287,6 @@ jobs:
 - Replication between boggart, ai-grind and LLM Station after the one-shot
   import (each is its own store; the committed file is how a repository shares
   one).
-- The file-claim collaboration layer from ai-grind.
 - The studio tab shows the native store under the station backend, and says
   so rather than drawing station's. (Under the mcp backend it draws the
   server's tickets, read-only, with a Refresh button.)

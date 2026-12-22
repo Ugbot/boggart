@@ -529,7 +529,77 @@ function M.set_status(a)
   if M.CLOSED[s] then
     local freed = newly_unblocked(t.id)
     if #freed > 0 then out[#out + 1] = "now unblocked: " .. table.concat(freed, ", ") end
+    -- closed work changes no more files: its claims would only block others
+    local okc, n = pcall(function() return require("claims").release_ticket(t.key) end)
+    if okc and n > 0 then out[#out + 1] = string.format("released %d file claim(s)", n) end
   end
+  return table.concat(out, "\n")
+end
+
+-- ---- file claims: who is changing which files for which ticket (BPROJ-30) --------------
+-- Advisory, like every claim (lua/claims.lua): a ticket claim is a detached
+-- row in the shared claims table, so the edit tools of any agent in any
+-- process see it ("held for write by ana for BOG-12") and warn or refuse by
+-- claims mode. It belongs to its holder name, not to the process that made it
+-- (a CLI call exits at once), and lives until its lease runs out, it is
+-- released, or the ticket closes.
+local L = {}
+M.CLAIM_LEASE_S = 4 * 3600
+
+local function path_list(v)
+  local out = {}
+  if type(v) == "table" then
+    for _, p in ipairs(v) do if type(p) == "string" and p ~= "" then out[#out + 1] = p end end
+  elseif type(v) == "string" then
+    for raw in v:gmatch("[^,;\n]+") do
+      local p = raw:match("^%s*(.-)%s*$")
+      if p ~= "" then out[#out + 1] = p end
+    end
+  end
+  return out
+end
+
+local function claim_lines(rows)
+  local C = require("claims")
+  local out = {}
+  for _, l in ipairs(C.lines(rows)) do out[#out + 1] = "- " .. l end
+  return out
+end
+
+function L.add(a)
+  local t = task_row(a.key)
+  if not t then return err("no such task '" .. tostring(a.key) .. "'") end
+  if M.CLOSED[t.status] then return err(t.key .. " is " .. t.status .. "; claim files for open work") end
+  local paths = path_list(a.paths or a.path)
+  if #paths == 0 then return err("claim add needs `paths` (comma- or newline-separated)") end
+  local lease = int(a.lease, M.CLAIM_LEASE_S)
+  if lease < 1 then return err("lease is seconds, at least 1") end
+  local C = require("claims")
+  local holder = (type(a.holder) == "string" and a.holder ~= "") and a.holder or C.current()
+  local mode = a.mode == "read" and "read" or "write"
+  local ok, path, held = C.claim_many(paths, mode, holder, { ticket = t.key, detached = true, lease = lease })
+  if not ok then return err(path .. " is " .. held .. "; nothing was claimed") end
+  return string.format("Claimed %d path(s) for `%s` by %s (%s, lease %ds):\n- %s",
+    #paths, t.key, holder, mode, lease, table.concat(paths, "\n- "))
+end
+
+function L.release(a)
+  local t = task_row(a.key)
+  if not t then return err("no such task '" .. tostring(a.key) .. "'") end
+  local n = require("claims").release_ticket(t.key, path_list(a.paths or a.path))
+  return string.format("Released %d claim(s) on `%s`", n, t.key)
+end
+
+function L.list(a)
+  local key
+  if a.key then
+    local t = task_row(a.key)
+    if not t then return err("no such task '" .. tostring(a.key) .. "'") end
+    key = t.key
+  end
+  local rows = require("claims").list(key and { ticket = key } or nil)
+  local out = { string.format("**Claims%s (%d)**", key and (" on " .. key) or "", #rows) }
+  for _, l in ipairs(claim_lines(rows)) do out[#out + 1] = l end
   return table.concat(out, "\n")
 end
 
@@ -1117,8 +1187,10 @@ function M.query(a)
       out[#out + 1] = string.format("- `%s` (%s) → %s#%d %s %s", r.key, r.status, r.repo, r.number, r.state, r.url)
     end
     return table.concat(out, "\n")
+  elseif view == "claims" then
+    return L.list(a)
   end
-  return err("view must be tasks|tree|rollup|criteria|commits|tags|deps|issues")
+  return err("view must be tasks|tree|rollup|criteria|commits|tags|deps|issues|claims")
 end
 
 -- ---- dispatch --------------------------------------------------------------------------------------
@@ -1130,6 +1202,7 @@ local NOUNS = {
   commits = { link = K.link, scan = K.scan },
   deps = { add = D.add, remove = D.remove, list = D.list, resolve = D.resolve },
   issue = { create = I.create, link = I.link, sync = I.sync, close = I.close },
+  claim = { add = L.add, release = L.release, list = L.list },
 }
 
 local function valid_actions(noun)
@@ -1153,7 +1226,7 @@ function M.native(a)
     fn = NOUNS[noun][action or ""]
     if not fn then return err("unknown " .. tostring(noun) .. " action '" .. tostring(action) .. "' (" .. valid_actions(noun) .. ")") end
   else
-    return err("unknown noun '" .. tostring(noun) .. "' (project|task|status|criteria|tag|commits|deps|issue|query|import)")
+    return err("unknown noun '" .. tostring(noun) .. "' (project|task|status|criteria|tag|commits|deps|issue|claim|query|import)")
   end
   local okc, out = pcall(fn, a)
   if not okc then return err(tostring(out)) end
@@ -1242,7 +1315,7 @@ M.MCP_NOUNS = { project = true, task = true, status = true, criteria = true, tag
 -- missing here is treated as a write, so a new one fails closed.
 M.READS = {
   project = { list = true, get = true }, task = { get = true }, criteria = { list = true },
-  tag = { rule_list = true }, deps = { list = true, resolve = true },
+  tag = { rule_list = true }, deps = { list = true, resolve = true }, claim = { list = true },
 }
 function M.is_read(a)
   if type(a) ~= "table" then return false end
@@ -1323,6 +1396,9 @@ end
 
 function M.call(a)
   a = a or {}
+  -- File claims are about this machine's files, whichever store holds the
+  -- tickets, so they always go to the local claims table.
+  if a.noun == "claim" then return M.native(a) end
   local b = (a.backend and M.BACKENDS[a.backend]) and a.backend or M.backend()
   if b == "station" then return M.station(a) end
   if b == "mcp" then return M.mcp(a) end
@@ -1338,11 +1414,13 @@ M.tool = {
     .. "task create|get|update|move|breakdown; status (key, status[, override]); criteria add|update|record|remove|list; "
     .. "tag add|remove|rule_add|rule_list|rule_remove; commits link|scan; deps add|remove|list|resolve; "
     .. "issue create|link|sync|close (GitHub, via the gh CLI; repo defaults to this checkout's); "
-    .. "query (view=tasks|tree|rollup|criteria|commits|tags|deps). Same vocabulary as LLM Station's tracker.",
+    .. "claim add|release|list (advisory file claims linked to a ticket: key, paths, lease seconds, holder; "
+    .. "released when the ticket closes); "
+    .. "query (view=tasks|tree|rollup|criteria|commits|tags|deps|claims). Same vocabulary as LLM Station's tracker.",
   input_schema = {
     type = "object",
     properties = {
-      noun = { type = "string", description = "project|task|status|criteria|tag|commits|deps|issue|query|import" },
+      noun = { type = "string", description = "project|task|status|criteria|tag|commits|deps|issue|claim|query|import" },
       action = { type = "string", description = "verb within the noun (see description)" },
       project = { type = "string", description = "project key (e.g. BOG)" },
       key = { type = "string", description = "task key (PROJ-N), or project key for the project noun" },
@@ -1366,7 +1444,11 @@ M.tool = {
       max_commits = { type = "integer" },
       close_keywords = { type = "boolean", description = "commits scan: 'Fixes KEY'/'Closes KEY' mark the ticket done" },
       depends_on = { type = "string" }, goal = { type = "string" }, format = { type = "string", description = "json for deps resolve" },
-      view = { type = "string", description = "tasks|tree|rollup|criteria|commits|tags|deps|issues" },
+      view = { type = "string", description = "tasks|tree|rollup|criteria|commits|tags|deps|issues|claims" },
+      paths = { type = "string", description = "claim: comma/newline-separated file paths" },
+      lease = { type = "integer", description = "claim add: seconds the claim lasts (default 4 h)" },
+      holder = { type = "string", description = "claim add: who holds it (default: the calling agent)" },
+      mode = { type = "string", description = "claim add: write (default) | read" },
       before = { type = "string" }, to_root = { type = "boolean" },
       subtasks = { type = "string", description = "newline/;-separated child titles (task breakdown)" },
       title_pattern = { type = "string" }, limit = { type = "integer" }, offset = { type = "integer" },

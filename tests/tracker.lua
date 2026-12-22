@@ -377,5 +377,52 @@ do
      "board columns follow the status workflow")
 end
 
+-- ---- file claims linked to tickets (BPROJ-30) ----------------------------------------
+do
+  local C = require("claims")
+  pcall(function() bog.db:run("DELETE FROM file_claims") end)
+  T{ noun = "project", action = "create", key = "CLM", name = "Claims" }
+  T{ noun = "task", action = "create", project = "CLM", title = "Parser rewrite" }
+  T{ noun = "task", action = "create", project = "CLM", title = "Lexer fix" }
+  has(T{ noun = "claim", action = "add", key = "CLM-1", paths = "src/parser.c, src/parser.h", holder = "ana", lease = 600 },
+      "Claimed 2 path(s) for `CLM-1` by ana", "claim add links paths to a ticket")
+  iserr(T{ noun = "claim", action = "add", key = "CLM-1" }, "claim add needs paths")
+  iserr(T{ noun = "claim", action = "add", key = "CLM-99", paths = "x" }, "claim add needs a real ticket")
+  iserr(T{ noun = "claim", action = "add", key = "CLM-1", paths = "x", lease = 0 }, "lease must be positive")
+  -- another holder for another ticket is refused, all or nothing
+  local out = T{ noun = "claim", action = "add", key = "CLM-2", paths = "src/lexer.c\nsrc/parser.h", holder = "bo" }
+  iserr(out, "a contested path refuses the whole claim")
+  has(out, "held for write by ana for CLM-1", "...naming holder and ticket")
+  ok(C.holder("src/lexer.c") == nil, "...and the uncontested path was not taken either")
+  has(T{ noun = "claim", action = "add", key = "CLM-2", paths = "src/lexer.c", holder = "bo" }, "Claimed 1 path(s) for `CLM-2`",
+      "a free path claims for the other ticket")
+  -- the query lists active claims per ticket
+  out = T{ noun = "claim", action = "list", key = "CLM-1" }
+  has(out, "**Claims on CLM-1 (2)**", "claim list counts a ticket's claims")
+  has(out, "src/parser.c", "...and names the paths")
+  ok(not out:find("lexer", 1, true), "...only that ticket's")
+  has(T{ noun = "query", view = "claims", key = "CLM-2" }, "write:bo[CLM-2]", "query view=claims shows holder and ticket")
+  ok(tc.is_read{ noun = "claim", action = "list" } and not tc.is_read{ noun = "claim", action = "add" }, "list reads, add writes")
+  -- an agent's edit claim sees the ticket claim; the holder itself is not blocked by it
+  local got, held = C.claim("src/parser.c", "write", "someone")
+  ok(got == nil and held:find("for CLM-1", 1, true), "an edit claim by another agent names the ticket")
+  ok(C.claim("src/parser.c", "write", "ana") == true, "the ticket's holder edits freely")
+  C.release_all("ana")
+  -- expiry: past the lease the ticket's claims are gone
+  local real = C.now
+  C.now = function() return real() + 601 end
+  has(T{ noun = "claim", action = "list", key = "CLM-1" }, "**Claims on CLM-1 (0)**", "an expired claim is not listed")
+  ok(C.claim("src/parser.c", "write", "someone") == true, "...and the path is free to others")
+  C.release_all("someone")
+  C.now = real
+  -- release, and closing the ticket releases what is left
+  has(T{ noun = "claim", action = "add", key = "CLM-1", paths = "src/a.c,src/b.c", holder = "ana" }, "Claimed 2", "claim again")
+  has(T{ noun = "claim", action = "release", key = "CLM-1", paths = "src/a.c" }, "Released 1 claim(s) on `CLM-1`", "release one path")
+  has(T{ noun = "status", key = "CLM-1", status = "done" }, "released 1 file claim(s)", "closing a ticket releases its claims")
+  ok(C.holder("src/b.c") == nil, "...so the path is free")
+  iserr(T{ noun = "claim", action = "add", key = "CLM-1", paths = "src/c.c" }, "a closed ticket takes no claims")
+  has(T{ noun = "claim", action = "release", key = "CLM-2" }, "Released 1", "release every claim on a ticket")
+end
+
 io.write(string.format("tracker: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end
