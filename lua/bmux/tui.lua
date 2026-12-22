@@ -33,10 +33,11 @@ function M.new(opts)
   return self
 end
 local Palette=require 'bmux.palette'
--- Re-read the keys file when it changed (or always, `force`). A file that
+-- Re-read the keys file and the keybindings overlay (docs/keybindings.md)
+-- when either changed (or always, `force`). A file that
 -- does not parse keeps the bindings in use; problems are shown, not fatal.
 function App:reload_keys(force)
-  local map,problems,stamp=Palette.load(self.opts.keys_path,self.keymap)
+  local map,problems,stamp=Palette.load_all(self.opts.keys_path,self.keymap,self.opts.keyfile_path)
   if not force and self.keymap and stamp==self.key_stamp then return end
   self.keymap,self.key_stamp=map,stamp
   if #problems>0 then self.message='Keybindings: '..table.concat(problems,'; ')

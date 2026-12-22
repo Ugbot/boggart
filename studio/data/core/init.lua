@@ -694,6 +694,20 @@ function core.init()
   -- config.vim_mode is true. Loaded before plugins so a plugin can override it.
   core.try(require, "core.vim")
   local got_plugin_error = not core.load_plugins()
+  -- The user's key bindings (docs/keybindings.md, lua/keyfile.lua): after the
+  -- plugins so they win over plugin defaults, before the user module so that
+  -- still has the last word. A bad entry or file is logged and skipped; the
+  -- defaults stay. Re-read on demand by core:reload-keybindings.
+  if bog then
+    local function apply_keybindings()
+      local kf = require "keyfile"
+      local spec, problems = kf.load()
+      for _, p in ipairs(kf.apply_studio(spec, keymap, command)) do problems[#problems + 1] = p end
+      for _, p in ipairs(problems) do core.error("keybindings: %s", p) end
+    end
+    core.try(apply_keybindings)
+    command.add(nil, { ["core:reload-keybindings"] = function() core.try(apply_keybindings) end })
+  end
   local got_user_error = not core.try(require, "user")
   local got_project_error = not core.load_project_module()
 

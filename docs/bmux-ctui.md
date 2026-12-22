@@ -193,6 +193,10 @@ entry keeps its default. A file that does not parse keeps the bindings in use.
 Opening the palette re-reads a changed file, and the palette's "Reload config"
 re-reads it on demand: no restart.
 
+The `bmux` table of the keybindings overlay file
+(`~/.boggart/lua/keybindings.lua`, docs/keybindings.md) uses the same names and
+rules and is applied on top of keys.json; it is reloaded the same way.
+
 ## Threads
 
 **Ctrl-B T** opens Threads, the home for the thread loop: each thread is a

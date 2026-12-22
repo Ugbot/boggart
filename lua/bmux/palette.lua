@@ -135,6 +135,24 @@ function M.load(path, previous)
   return map, problems, stamp
 end
 
+-- load_all(path, previous, keyfile_path) -> map, problems, stamp: keys.json,
+-- then the bmux table of the keybindings overlay file (lua/keyfile.lua,
+-- docs/keybindings.md) on top. The stamp covers both, so an edit to either
+-- is picked up by the same reload-on-change check.
+function M.load_all(path, previous, keyfile_path)
+  local map, problems, stamp = M.load(path, previous)
+  local kf = require('keyfile')
+  local spec, kproblems, kstamp = kf.load(keyfile_path)
+  local over = kf.bmux_overrides(spec)
+  if next(over) then
+    local p2
+    map, p2 = M.apply(map, over)
+    for _, p in ipairs(p2) do kproblems[#kproblems + 1] = 'keybindings.lua: ' .. p end
+  end
+  for _, p in ipairs(kproblems) do problems[#problems + 1] = p end
+  return map, problems, stamp .. '\0' .. kstamp
+end
+
 -- key_of(map, id) -> the key bound to an action, or nil
 function M.key_of(map, id)
   local best
