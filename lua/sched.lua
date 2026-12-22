@@ -105,6 +105,13 @@ end
 local kill_hooks = {}
 function M.on_kill(fn) kill_hooks[#kill_hooks + 1] = fn; return fn end
 
+-- Pause hooks: called with (id, paused) on every M.pause of a live actor. Not
+-- resuming a coroutine stops only the work it does itself; an actor whose
+-- turn runs on another thread (a spawned child on a worker actor) has to be
+-- told, or it keeps running while it shows as paused.
+local pause_hooks = {}
+function M.on_pause(fn) pause_hooks[#pause_hooks + 1] = fn; return fn end
+
 -- Spin probe. Every agent shares this loop, so an agent spinning in Lua holds
 -- everyone, timers included: the watchdog's timer cannot fire to notice. The
 -- probe is a count hook on the resumed coroutine that looks at the clock every
@@ -232,6 +239,7 @@ function M.pause(id, on)
   local a = M.by_id[id]
   if not a then return false end
   a.paused = (on ~= false) or nil
+  for _, fn in ipairs(pause_hooks) do pcall(fn, id, a.paused == true) end
   return true
 end
 

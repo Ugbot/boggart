@@ -848,10 +848,11 @@ local function plain(v, depth)
   return out
 end
 
--- Live actor handles by child id, so a scheduler kill of the child reaches
--- the thread actually running its turn.
+-- Live actor handles by child id, so a scheduler kill or pause of the child
+-- reaches the thread actually running its turn.
 local actor_turns = {}
 local kill_hooked = false
+M.actor_turns = actor_turns
 
 -- Whether this child's turn runs on an actor. Its whole permission chain
 -- crosses as plain states (invoke.portable); a child whose chain holds
@@ -879,20 +880,34 @@ local function actor_turn(rec, task, sink)
       local c = actor_turns[id]
       if c then actor_turns[id] = nil; c:kill() end
     end)
+    -- Pausing the child's scheduler actor alone would only stop its parked
+    -- wait; the turn itself would run on. The worker parks at its next
+    -- safepoint instead, and resumes with the scheduler actor.
+    if bog.sched.on_pause then
+      bog.sched.on_pause(function(id, on)
+        local c = actor_turns[id]
+        if c and not c.closed then if on then c:pause() else c:resume() end end
+      end)
+    end
   end
   local o = rec.opts or {}
   local swarm_tools = {}
   local okS, ts = pcall(require, "tools_swarm")
   if okS and type(ts) == "table" and ts.defs then swarm_tools = ts.defs end
-  -- offer what the child would be offered on main, minus the swarm tools: a
-  -- worker state has no swarm, and spawning under a child from its actor is
-  -- not wired yet. MCP tools run back on main (workers.coordinator main_tools).
+  -- Offer what the child would be offered on main. A worker state has no
+  -- swarm and no MCP, so those tools are stubs on the actor that call back
+  -- here, where the child's own scheduler actor runs them (inline, below):
+  -- a spawn from the child parents the grandchild under the child's id and
+  -- await receives on its mailbox, as on main. Without a scheduler actor to
+  -- run them on, the swarm tools are left out.
+  local yieldable = coroutine.isyieldable()
   local allow, main = {}, {}
   for _, t in ipairs(o.tools and o.tools() or {}) do
     local n = type(t) == "table" and t.name
-    if type(n) == "string" and not swarm_tools[n] then
+    local swarm = type(n) == "string" and swarm_tools[n] ~= nil
+    if type(n) == "string" and (yieldable or not swarm) then
       allow[#allow + 1] = n
-      if n:sub(1, 5) == "mcp__" then main[#main + 1] = n end
+      if swarm or n:sub(1, 5) == "mcp__" then main[#main + 1] = n end
     end
   end
   local inbox = rec.session.inbox or {}
@@ -907,6 +922,8 @@ local function actor_turn(rec, task, sink)
     model = (type(s.route) == "string" and s.route) or (type(s.model) == "string" and s.model) or nil,
     system = o.system and o.system() or nil,
     allow = allow, main_tools = main, thread_row = false,
+    -- the child's main-side run_tool: its pack pin and MCP project filters
+    inline = yieldable, main_run = o.run_tool,
     perm_chain = plain(require("invoke").portable(o.invocation_context)), inbox = inbox,
     session = plain({ token_budget = s.token_budget, deadline_at = s.deadline_at,
       effort = s.effort, max_tokens = s.max_tokens, context_limit = s.context_limit,
@@ -922,11 +939,14 @@ local function actor_turn(rec, task, sink)
     while s.inbox and #s.inbox > 0 do c:steer(table.remove(s.inbox, 1)) end
     return c.finished
   end
-  if coroutine.isyieldable() then
+  if yieldable then
     -- On the child's scheduler actor: park as io. The scheduler resumes io
     -- actors every sweep and otherwise sleeps in the loop, which the actor's
-    -- out-ring async wakes when an event arrives.
-    while not settled() do coroutine.yield("io", nil) end
+    -- out-ring async wakes when an event arrives. A swarm or MCP call from
+    -- the actor runs here, in this coroutine, as the child.
+    while not settled() do
+      if not c:serve_pending() then coroutine.yield("io", nil) end
+    end
   else
     workers.wait_until(settled, nil, true)
   end

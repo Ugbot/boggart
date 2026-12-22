@@ -2066,6 +2066,8 @@ list(APPEND BOGGART_LUA_SUITES coordinator_actor)
 list(APPEND BOGGART_LUA_SUITES coordinator_swarm)
 # BSWARM-83: spawned children on actors; the no-turn-on-main guard
 list(APPEND BOGGART_LUA_SUITES coordinator_children)
+# BSWARM-83: grandchildren from a child on an actor; pause/resume reach its actor
+list(APPEND BOGGART_LUA_SUITES coordinator_grandchildren)
 list(APPEND BOGGART_LUA_SUITES bench_control_unix)
 list(APPEND BOGGART_LUA_SUITES ctxgraph_fresh)
 list(APPEND BOGGART_LUA_SUITES provider_claude_loader)

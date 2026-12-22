@@ -176,6 +176,48 @@ worker.stop(h10)
 local ok10 = worker.join(h10)
 eq(ok10, true, "onmessage worker stopped and joined")
 
+-- ---- on_message from a coroutine: deliveries run on the MAIN thread ----
+-- A scheduler actor (a spawned child's turn) spawns its worker from inside a
+-- coroutine. That coroutine is suspended whenever the loop delivers and may
+-- finish and be collected while the worker still posts, so delivery must not
+-- call into it. Before the fix the callback ran on the spawning coroutine's
+-- state: coroutine.running() there named the coroutine, not main.
+local on_main, delivered = {}, 0
+local co = coroutine.create(function()
+  local hc = worker.spawn([[
+    worker.onmessage(function(v) worker.post(v + 1) end)
+  ]], { on_message = function(v)
+    local _, ismain = coroutine.running()
+    on_main[#on_main + 1] = ismain
+    delivered = delivered + v
+  end })
+  coroutine.yield(hc)          -- suspended while the loop delivers
+  return hc
+end)
+local _, hco = coroutine.resume(co)
+worker.post(hco, 1)
+local dl2, poll2 = uv.new_timer(), uv.new_timer()
+dl2:start(5000, 0, function() uv.stop() end)
+poll2:start(5, 5, function() if #on_main >= 1 then uv.stop() end end)
+uv.run()
+-- Finish the spawning coroutine and drop it, then deliver again: the
+-- callback must still land, on main, with nothing of the coroutine left.
+coroutine.resume(co)
+co = nil
+collectgarbage("collect"); collectgarbage("collect")
+worker.post(hco, 10)
+poll2:start(5, 5, function() if #on_main >= 2 then uv.stop() end end)
+dl2:start(5000, 0, function() uv.stop() end)
+uv.run()
+dl2:close(); poll2:close()
+uv.run("nowait")
+eq(#on_main, 2, "both posts delivered to the coroutine-spawned worker's callback")
+eq(on_main[1], true, "delivery ran on the main thread while the spawner was suspended")
+eq(on_main[2], true, "delivery ran on the main thread after the spawner finished")
+eq(delivered, 13, "each message was handled once")
+worker.stop(hco)
+eq((worker.join(hco)), true, "coroutine-spawned worker stopped and joined")
+
 -- ---- many workers: 50 threads, real parallel compute, all joined ----
 local t0 = uv.hrtime()
 local hs = {}

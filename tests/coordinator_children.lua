@@ -120,7 +120,7 @@ ok(text and text:find("AWAITED", 1, true), "the coordinator spawned and awaited 
 ok(text and text:find("child on-actor", 1, true), "the child's turn ran on a worker actor")
 ok(text and text:find("1 of 1 agents succeeded", 1, true), "and the child succeeded")
 ok(text and text:find("sys=yes", 1, true), "the child's system prompt (built on main) reached its actor")
-ok(text and not text:find("offered=[^ ]*spawn"), "swarm tools are not offered on a child's actor")
+ok(text and text:find("offered=[^ ]*spawn"), "spawn is offered on a child's actor (it runs back on main)")
 ok(bog.api.main_turns == main0, "no agent turn started on the main thread ("
   .. (bog.api.main_turns - main0) .. ")")
 local kid

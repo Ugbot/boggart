@@ -334,8 +334,8 @@ These are load-bearing; the pool must respect them:
      `workers.coordinator` on its own thread; its scheduler actor on main only
      parks until the actor reports. What the child needs crosses as plain
      data: its system prompt text, the names of the tools it is offered (the
-     actor offers and runs only those; swarm tools are left out, MCP tools run
-     back on main), its session limits (token budget, deadline, effort), and
+     actor offers and runs only those; swarm and MCP tools run back on main,
+     see the fifth slice), its session limits (token budget, deadline, effort), and
      its whole permission chain as plain states (`invoke.portable`), each one
      a gate of its own on the actor so the strictest verdict still wins.
      Steers queued on the child's session are forwarded to the actor; a
@@ -354,13 +354,25 @@ These are load-bearing; the pool must respect them:
      nothing else referenced (`sched.run` with only parked actors) saw a dead
      loop and never delivered an event; and `lworker.c` runs `on_message`
      callbacks on the main thread rather than on the state that called spawn,
-     which may be a suspended or finished coroutine.
+     which may be a suspended or finished coroutine (`tests/worker.lua`
+     spawns from a coroutine, finishes and collects it, then delivers; the
+     old code crashed there).
+   - **Fifth slice shipped (BSWARM-83):** grandchildren and pause. A child on
+     an actor is offered the swarm tools too. Its calls to them (and to MCP
+     tools) come back to main and run *inside the child's own parked
+     scheduler actor* (`workers.coordinator` `inline`, drained by
+     `handle:serve_pending()`), through the child's main-side `run_tool`, so
+     its pack pin and MCP project filters apply as on main. A `spawn` there
+     parents the grandchild under the child's id and `await` receives on the
+     child's mailbox, exactly as on main. `sched.on_pause` hooks let a pause
+     of the child's scheduler actor (`supervisor.pause`, `pause_fleet`) park
+     the worker running its turn at its next safepoint, and resume it with
+     the actor. Tested in `tests/coordinator_grandchildren.lua`.
    - **Still to do:** `swarmmode`, `serveloop` and the TUI/studio sessions
      running their coordinator through `workers.coordinator`, after which the
-     guard can default on; a child on an actor spawning children of its own;
-     pause/resume of a child reaching its actor; and the main-side tool hooks
-     a child on an actor does not get yet (skill-pin tool resolution,
-     worktree input rewriting).
+     guard can default on; and the main-side hooks for tools the actor runs
+     itself (skill-pin resolution of an actor-local tool, worktree input
+     rewriting), so worktree children can move off main.
 5. **Prove it.** A deterministic bench (mock wire) that reproduces a Lua spin, a
    never-answered wait, and a stalled worker, and **asserts the safepoint kill
    fires** and the bus shows exactly where it stalled.

@@ -485,8 +485,16 @@ end
 --               receives their results. They need a driver: handle:wait, or
 --               a scheduler this thread is already running.
 --   thread_row  false: run main tools under a synthetic (negative) mailbox
---               instead of a new thread row. For a spawned child on an actor,
---               which already has its own row and offers no spawn.
+--               instead of a new thread row.
+--   inline      true: do not start a scheduler actor per main-tool call;
+--               queue it for the owner to run with handle:serve_pending()
+--               inside a scheduler actor of its own. A spawned child on an
+--               actor does this from its parked scheduler actor, so a spawn
+--               from the child parents the grandchild under the child's own
+--               id and await receives on the child's own mailbox.
+--   main_run    fn(name, input) that runs a main-thread tool (default
+--               bog.tools.run): a child passes its main-side run_tool, so
+--               its pack pin and MCP project filters apply as on main.
 --   system      the system prompt TEXT (built on this thread)
 --   allow       list of tool names: the only ones offered and run
 --   perm        plain permission state the actor's gate decides with
@@ -720,6 +728,8 @@ function M.coordinator(prompt, opts)
   local specs
   specs, self.main_allowed = main_tool_specs(opts.main_tools or default_main_tools())
   self.thread_row = opts.thread_row ~= false
+  self.inline, self.main_run = opts.inline == true, opts.main_run
+  if self.inline then self.calls = {} end
   local cfg = json.encode({ prompt = prompt, messages = opts.messages, model = opts.model,
     effort = opts.effort, max_rounds = opts.max_rounds, setup = opts.setup,
     main_tools = next(specs) and specs or nil,
@@ -791,26 +801,44 @@ end
 -- scheduler actor, not an inline call, because await yields "recv" until the
 -- children's results arrive and spawn's children are actors too; inline, in
 -- this on_message callback, neither could make progress.
+local function reply(self, cid, res)
+  if not self.closed then raw.post(self.h, require("json").encode({ reply = cid, result = res })) end
+end
+
+-- Run one call to completion in the CURRENT coroutine and post its result.
+local function run_call(self, ev)
+  local input = type(ev.input) == "table" and ev.input or {}
+  local ok, res = pcall(self.main_run or bog.tools.run, ev.name, input)
+  if not ok then res = "Tool error: " .. tostring(res) end
+  if type(res) ~= "string" then res = require("json").encode(res) end
+  reply(self, ev.cid, res)
+end
+
 function Coord:serve(ev)
-  local json = require("json")
-  local function reply(res)
-    if not self.closed then raw.post(self.h, json.encode({ reply = ev.cid, result = res })) end
-  end
   if not (type(ev.name) == "string" and self.main_allowed and self.main_allowed[ev.name]) then
-    return reply("Tool error: " .. tostring(ev.name) .. " is not a main-thread tool for this coordinator")
+    return reply(self, ev.cid, "Tool error: " .. tostring(ev.name) .. " is not a main-thread tool for this coordinator")
+  end
+  if self.inline then
+    -- the owner runs it from its own scheduler actor (serve_pending)
+    self.calls[#self.calls + 1] = ev
+    return
   end
   local sched = require("sched")
   local mbox = self:mailbox()
   if sched.by_id[mbox] then
-    return reply("Tool error: a main-thread tool is already running for this coordinator")
+    return reply(self, ev.cid, "Tool error: a main-thread tool is already running for this coordinator")
   end
-  local input = type(ev.input) == "table" and ev.input or {}
-  sched.add(mbox, coroutine.create(function()
-    local ok, res = pcall(bog.tools.run, ev.name, input)
-    if not ok then res = "Tool error: " .. tostring(res) end
-    if type(res) ~= "string" then res = json.encode(res) end
-    reply(res)
-  end))
+  sched.add(mbox, coroutine.create(function() run_call(self, ev) end))
+end
+
+-- serve_pending() -> true if it ran a queued main-thread call (inline mode).
+-- Runs in the caller's coroutine, which may yield inside the tool (await
+-- yields "recv"), so call it from a scheduler actor.
+function Coord:serve_pending()
+  local ev = self.calls and table.remove(self.calls, 1)
+  if not ev then return false end
+  run_call(self, ev)
+  return true
 end
 
 -- Stop the main-thread tool still running for a killed or closed actor
