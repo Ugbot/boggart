@@ -226,6 +226,22 @@ function AgentView:push(role, text, extra)
   return e
 end
 
+-- A failed turn, as one line with the rest folded away. api.summarize decides
+-- the split: "API key rejected (HTTP 401)." is what most people can act on,
+-- and the request id and the provider's JSON are for whoever fixes it --
+-- kept, and copyable once opened, but not in the face of everyone else.
+function AgentView:push_error(err)
+  local head, detail = tostring(err), nil
+  if bog and bog.api and bog.api.summarize then
+    local ok, h, d = pcall(bog.api.summarize, err)
+    if ok and h then head, detail = h, d end
+  end
+  if detail and detail ~= "" then
+    return self:push("error", head, { details = detail, collapsed = true })
+  end
+  return self:push("error", head)
+end
+
 function AgentView:stream(chunk)
   -- The answer has started, so a reasoning model's live thinking is done: tuck
   -- it away collapsed rather than leaving it open above the reply.
@@ -650,7 +666,7 @@ function AgentView:submit(text, shown)
         end,
       })
     self:close_stream()
-    if not okrun then self:push("error", tostring(err)) end
+    if not okrun then self:push_error(err) end
     if okrun then self:auto_read() end
     self.busy, self.status, self.pending = false, "idle", nil
     self:clear_announce()
@@ -2661,6 +2677,24 @@ function AgentView:layout(e, cols)
   -- session resume). Rendered in the code band, monospace; capped so a huge log
   -- or file read can't flood the transcript, with a tail note of what was elided.
   -- Error output (a raised or "Tool error:" result) draws in the error colour.
+  -- An error's detail sits under a toggle row (push_error). Drawn in the code
+  -- band, like tool output, so a raw body reads as quoted rather than as prose.
+  if e.role == "error" and e.details then
+    local head = e.collapsed and "\u{25b8} details" or "\u{25be} details"
+    for _, row in ipairs(wrap_tokens({ { style.dim, head } }, cols)) do
+      row.details_head = true
+      rows[#rows + 1] = row
+    end
+    if not e.collapsed then
+      for line in (e.details:gsub("\r\n", "\n") .. "\n"):gmatch("(.-)\n") do
+        for _, row in ipairs(fit({ { style.dim, line } }, cols)) do
+          row.code = true
+          rows[#rows + 1] = row
+        end
+      end
+    end
+  end
+
   if e.role == "tool" and e.output and e.output ~= "" and not e.collapsed then
     local MAX = 24
     local out_col = (e.tool_ok == false) and style.error or style.dim
@@ -3493,6 +3527,16 @@ function AgentView:draw()
                 core.redraw = true
               end }
               self.hits[#self.hits + 1] = rct
+            end
+            if row.details_head then
+              self.hits[#self.hits + 1] = {
+                x = ex, y = y, w = w, h = lh,
+                item = { label = "toggle-details", action = function()
+                  e.collapsed = not e.collapsed
+                  e._layout, e._inc = nil, nil
+                  core.redraw = true
+                end },
+              }
             end
             if row.thinking_head then
               -- The whole header row toggles the thought open/closed.

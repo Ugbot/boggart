@@ -162,7 +162,16 @@ function M.forget_auth() cached_headers = nil; props_cache = {} end
 
 -- Turn an HTTP status into one of the kinds above, with the server's body as
 -- the detail (it usually says exactly what is wrong).
+local classify_status_kind
 local function classify_status(status, body)
+  -- The status rides on the error so a GUI can quote it in a one-line headline
+  -- (M.summarize) without parsing the English message for a number.
+  local kind, message, opts = classify_status_kind(status, body)
+  opts.status = status
+  return kind, message, opts
+end
+
+function classify_status_kind(status, body)
   body = tostring(body or "")
   local detail = body:sub(1, 400):gsub("%s+$", "")
   if status == 401 or status == 403 then
@@ -231,6 +240,41 @@ end
 
 M.classify_status = classify_status
 M.transport_error = transport_error
+
+-- A failure as two parts: one line someone who has never read a provider's API
+-- docs can act on, and the rest -- status line, request id, the raw body, the
+-- CLI hint -- for whoever is going to fix it. tostring(err) stays the whole
+-- thing for the CLI and logs; a GUI shows the headline and keeps the detail
+-- behind a toggle, because raw provider JSON in the face of someone who cannot
+-- act on it reads as the application breaking.
+--
+-- Only the HTTP kinds get new wording. An endpoint, stream or context-window
+-- message is already written for a person (it names the address, or says what
+-- broke off), so it is its own headline and the hint is the detail.
+local HEADLINE = {
+  auth        = "API key rejected",
+  model       = "Model or endpoint not found",
+  bad_request = "The provider refused the request",
+  rate_limit  = "Rate limited by the provider -- try again shortly",
+  overloaded  = "The provider is overloaded -- try again shortly",
+  server      = "The provider had a server error -- not your configuration",
+}
+
+function M.summarize(err)
+  if not M.is_error(err) then
+    local s = tostring(err)
+    local first, rest = s:match("^([^\n]*)\n+(.+)$")
+    if first and first ~= "" then return first, rest end
+    return s, nil
+  end
+  local head = HEADLINE[err.kind]
+  if head then
+    if err.status then head = head .. " (HTTP " .. tostring(err.status) .. ")" end
+    return head .. ".", tostring(err)
+  end
+  local hint = err.hint and err.hint ~= "" and err.hint or nil
+  return err.message, hint
+end
 
 -- Retry policy. Deliberately short and few: a coding agent waiting two minutes
 -- on a wedged endpoint is worse than being told promptly. retry_after_max_ms

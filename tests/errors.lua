@@ -50,6 +50,34 @@ for _, c in ipairs(cases) do
 end
 
 -- the server's own explanation is usually the useful part; keep it
+-- ---- a person-sized headline, the raw body behind it (BSTUD-92) -------------
+do
+  local raw = '{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"},"request_id":"req_011abc"}'
+  local kind, msg, opts = api.classify_status(401, raw)
+  eq(opts.status, 401, "the status rides on the classified error")
+  local e = select(2, pcall(api.fail, kind, msg, opts))
+  local head, detail = api.summarize(e)
+  eq(head, "API key rejected (HTTP 401).", "a 401 reads as a rejected key")
+  ok(not head:find("{", 1, true) and not head:find("req_", 1, true),
+     "no JSON and no request id in the headline: " .. head)
+  ok(detail and detail:find("req_011abc", 1, true) and detail:find("invalid x-api-key", 1, true),
+     "the raw body is kept in the detail")
+  local _, _, o429 = api.classify_status(429, "slow down")
+  local h429 = api.summarize(select(2, pcall(api.fail, api.ERR.rate_limit, "Rate limited (HTTP 429).", o429)))
+  ok(h429:find("^Rate limited by the provider") and h429:find("HTTP 429", 1, true), "429: " .. h429)
+  local _, _, o500 = api.classify_status(502, "<html>bad gateway</html>")
+  local h500 = api.summarize(select(2, pcall(api.fail, api.ERR.server, "Server error (HTTP 502).", o500)))
+  ok(h500:find("server error", 1, true) and not h500:find("<html>", 1, true), "5xx: " .. h500)
+  -- An endpoint message is already plain words: it stays, the curl hint goes underneath.
+  local ee = select(2, pcall(api.fail, api.ERR.endpoint, "Cannot reach x (connect).", { hint = "curl -s x/v1/models" }))
+  local eh, ed = api.summarize(ee)
+  eq(eh, "Cannot reach x (connect).", "endpoint headline is its own message")
+  eq(ed, "curl -s x/v1/models", "endpoint detail is the hint")
+  local ph, pd = api.summarize("plain failure\nwith a second line")
+  eq(ph, "plain failure", "a plain string's first line is the headline")
+  eq(pd, "with a second line", "and the rest is the detail")
+end
+
 local _, _, o400 = api.classify_status(400, "max_tokens: 999999 exceeds the limit")
 ok(tostring(o400.hint):find("max_tokens", 1, true) ~= nil,
    "the server's explanation is preserved in the hint")
