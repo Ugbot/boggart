@@ -24,8 +24,8 @@ local M = {}
 
 M.DEFAULT_FILE = ".boggart/tracker.jsonl"
 local NOUNS = { project = 1, task = 1, status = 1, criteria = 1, tag = 1, commits = 1, deps = 1,
-                issue = 1, query = 1, import = 1 }
-local NO_ACTION = { status = true, query = true, import = true }
+                issue = 1, query = 1, import = 1, sync = 1 }
+local NO_ACTION = { status = true, query = true, import = true, sync = true }
 
 local function kv(args, from)
   local a = {}

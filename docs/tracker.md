@@ -15,9 +15,10 @@ subcommand for scripts and CI.
 
 Code: `lua/tracker_core.lua` (store, rules, tool), `lua/tracker_view.lua`
 (what tickets look like — shared by TUI and studio), `lua/tracker_import.lua`
-(ai-grind import), `lua/tracker_file.lua` (the committed file + JUnit),
+(ai-grind import), `lua/tracker_sync.lua` (two-way sync with a peer tracker),
+`lua/tracker_file.lua` (the committed file + JUnit),
 `lua/tracker_cli.lua`, `studio/data/core/trackerview.lua`. Tests:
-`tests/tracker.lua`.
+`tests/tracker.lua`, `tests/tracker_sync.lua`.
 
 ## Model
 
@@ -40,6 +41,7 @@ priority 1–5 and a status: `open`, `in_progress`, `blocked`, `in_review`,
   | `human` | `boggart tracker criteria record ...` at a terminal | yes |
   | `agent` | the `tracker` tool (whatever source a model passes) | no: shown as `[agent]`, and the close names it |
   | `legacy` | results recorded before provenance existed | yes, with a warning |
+  | `peer` | `tracker sync`, copying a result from another tracker | no: proven, if at all, over there |
 
   A model checking its own work cannot mark it proven; it can run
   `tracker prove`, whose result is the runner's. A tracker made before this
@@ -69,11 +71,46 @@ issue     create | link | sync | close
 claim     add | release | list   (file claims linked to a ticket)
 query     view=tasks|tree|rollup|criteria|commits|tags|deps|issues|claims
 import    one-shot import from ai-grind (path=, project=)
+sync      two-way sync of a project with a peer tracker (project=, prefer=, dry_run=, server=)
 ```
 
 The names and parameters are LLM Station's `tracker` tool's, so a skill or a
 model uses one vocabulary whichever store answers. Errors are returned as
 `Error: …` strings, never raised.
+
+### Sync with a peer tracker
+
+`import` copies a project once. `sync` keeps it in step afterwards with the
+same project on another tracker: the MCP server named by
+`/tracker backend mcp <server>` (or `server=` for one call), such as ai-grind's
+devtools-mcp tracker. The native store stays the backend; sync reads the peer
+through its `tracker_query` tables and writes through its `tracker_status`,
+`tracker_task` and `tracker_criteria` tools, never its database file.
+
+```
+tracker sync project=AIG [dry_run=true] [prefer=native|peer]
+boggart tracker sync project=AIG
+```
+
+- **What moves:** status, title, priority, description; acceptance criteria
+  (matched by text within a ticket) and their pass/fail results; tickets made
+  on either side.
+- **Three-way merge.** `trk_sync_base` keeps, per peer, the value both sides
+  last agreed on. Changed on one side: copied to the other. Changed on both to
+  the same value: agreement. Changed on both differently: a **conflict**,
+  reported and left alone on both sides (every run reports it again) until
+  `prefer=native` or `prefer=peer` picks a side. A ticket's first sync has no
+  base, so unequal values are conflicts.
+- **Refusals** are reported and retried: a close the native strict gate
+  refuses, a status the peer lacks (`in_review` on ai-grind). A result copied
+  from the peer is stamped `source=peer` and does not satisfy a strict close.
+- **New tickets** keep their key on both sides. One made on the peer is
+  created here and native keys continue after it. One made here is created on
+  the peer only when the peer's next key is the same; otherwise sync says so
+  and leaves it, since the key would name two tickets.
+- Writes land on the other side before the base moves, so a sync cut off half
+  way is finished by the next run. `dry_run=true` writes nothing; any other
+  sync is a remote write and asks in smart mode like the mcp backend's writes.
 
 ### File claims
 
@@ -284,9 +321,13 @@ jobs:
   `require("tracker_prove").run{ criterion = N }` the call such a tool makes.
 - `prove` narrows a run to suites, not to the single tests a ref names.
 
-- Replication between boggart, ai-grind and LLM Station after the one-shot
-  import (each is its own store; the committed file is how a repository shares
-  one).
+- Sync is run by hand (`tracker sync`); nothing schedules it. It does not
+  carry dependencies, tags, commit links, parent moves or deletions (a ticket
+  or criterion gone from one side is reported, not deleted on the other), and
+  it has no LLM Station (ZMQ) peer yet. Neither tracker has comments to carry.
+- Two tickets made under the same key on both sides between syncs are seen as
+  one ticket with conflicting fields; the peer's rows carry no uid to tell
+  them apart.
 - The studio tab shows the native store under the station backend, and says
   so rather than drawing station's. (Under the mcp backend it draws the
   server's tickets, read-only, with a Refresh button.)

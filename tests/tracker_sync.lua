@@ -1,0 +1,249 @@
+-- tracker_sync.lua -- two-way sync between the native tracker and a peer
+-- tracker after the import (BPROJ-28, lua/tracker_sync.lua).
+--
+-- Two stores: boggart's native trk_* tables, and an in-process stand-in for
+-- an MCP tracker server (the peer) answering tracker_<noun> calls in the
+-- shapes such a server prints -- markdown tables for tracker_query, a bullet
+-- list for projects -- so the sync reads the peer exactly as it reads a real
+-- one, through tracker_core.mcp_tool.
+--
+--   both ways   status, title, priority, description and criterion results
+--               changed on one side reach the other
+--   conflicts   changed on both sides to different values: reported, nothing
+--               written, reported again; prefer= picks a side
+--   new         a ticket made on either side is created on the other under
+--               the same key, or refused when the peer would hand out another
+--   refusals    a close the native strict gate refuses is reported and retried;
+--               a result copied from the peer (source=peer) proves nothing here
+--   dry_run     says what would move and writes nothing
+--   gate        sync is a remote write unless dry_run
+local passed, failed = 0, 0
+local function ok(c, n) if c then passed = passed + 1 else failed = failed + 1; io.write("FAIL: ", n, "\n") end end
+local function eq(a, b, n)
+  if a == b then passed = passed + 1
+  else failed = failed + 1; io.write("FAIL: ", n, " (", tostring(a), " ~= ", tostring(b), ")\n") end
+end
+local function has(s, needle, n) ok(type(s) == "string" and s:find(needle, 1, true) ~= nil, n .. " -- got: " .. tostring(s)) end
+local function iserr(s, n) ok(type(s) == "string" and s:find("^Error:") ~= nil, n .. " -- got: " .. tostring(s)) end
+
+bog.userdir = os.tmpname() .. "_boggart_tracker_sync"
+sys.mkdir_p(bog.userdir)
+if bog.db then bog.db:close() end
+bog.db = nil
+bog.store.open()
+bog.store.kv_del("config.tracker.backend")
+
+local tc = require("tracker_core")
+local ts = require("tracker_sync")
+tc.ensure_schema()
+
+-- ---- the peer: a second store behind tracker_<noun> calls ------------------------------
+local peer = { next = 3, tasks = {}, crit = {}, crit_seq = 100, calls = {} }
+local PEER_STATUSES = { open = true, in_progress = true, blocked = true, done = true, cancelled = true }
+local function ptask(key, title, status, priority, parent)
+  peer.tasks[key] = { key = key, title = title, status = status or "open", priority = priority or 3,
+                      description = "", kind = "task", parent = parent or "" }
+  peer.crit[key] = peer.crit[key] or {}
+end
+local function padd_crit(key, text, test_ref)
+  peer.crit_seq = peer.crit_seq + 1
+  table.insert(peer.crit[key], { id = peer.crit_seq, text = text, test_ref = test_ref or "", result = "" })
+  return peer.crit_seq
+end
+local function pcrit(id)
+  for _, list in pairs(peer.crit) do for _, c in ipairs(list) do if c.id == id then return c end end end
+end
+local function esc(v) return (tostring(v):gsub("|", "\\|")) end
+local function table_text(cols, rows)
+  local out = { "**Tracker**", "", "| " .. table.concat(cols, " | ") .. " |" }
+  local sep = {}
+  for i = 1, #cols do sep[i] = "---" end
+  out[#out + 1] = "| " .. table.concat(sep, " | ") .. " |"
+  for _, r in ipairs(rows) do
+    local cells = {}
+    for i, c in ipairs(cols) do cells[i] = esc(r[c] or "") end
+    out[#out + 1] = "| " .. table.concat(cells, " | ") .. " |"
+  end
+  out[#out + 1] = ""
+  out[#out + 1] = string.format("*Rows 1-%d of %d*", #rows, #rows)
+  return table.concat(out, "\n")
+end
+local function sorted_keys()
+  local ks = {}
+  for k in pairs(peer.tasks) do ks[#ks + 1] = k end
+  table.sort(ks, function(a, b) return tonumber(a:match("%d+$")) < tonumber(b:match("%d+$")) end)
+  return ks
+end
+local function serve(tool, a)
+  peer.calls[#peer.calls + 1] = { tool = tool, args = a }
+  if tool == "tracker_project" and a.action == "list" then
+    return "**Projects (1):**\n- **SYN** Synced (policy=advisory, next=SYN-" .. peer.next .. ")"
+  elseif tool == "tracker_query" and a.view == "tasks" then
+    local rows = {}
+    for _, k in ipairs(sorted_keys()) do
+      local t = peer.tasks[k]
+      rows[#rows + 1] = { key = k, project = "SYN", parent = t.parent, kind = t.kind, status = t.status,
+                          priority = t.priority, title = t.title, description = t.description }
+    end
+    return table_text({ "key", "project", "parent", "depth", "kind", "status", "priority", "title", "description" }, rows)
+  elseif tool == "tracker_query" and a.view == "criteria" then
+    local rows = {}
+    for _, k in ipairs(sorted_keys()) do
+      for _, c in ipairs(peer.crit[k]) do
+        rows[#rows + 1] = { task = k, id = c.id, text = c.text, test_ref = c.test_ref, last_result = c.result }
+      end
+    end
+    return table_text({ "task", "id", "text", "test_ref", "last_result", "last_run_at" }, rows)
+  elseif tool == "tracker_status" then
+    local t = peer.tasks[a.key]
+    if not t then return nil, "no such task" end
+    if not PEER_STATUSES[a.status] then return nil, "status must be open/in_progress/blocked/done/cancelled" end
+    t.status = a.status
+    return "Status `" .. a.key .. "` -> " .. a.status
+  elseif tool == "tracker_task" and a.action == "update" then
+    local t = peer.tasks[a.key]
+    for _, f in ipairs{ "title", "priority", "description" } do if a[f] ~= nil then t[f] = a[f] end end
+    return "Updated `" .. a.key .. "`"
+  elseif tool == "tracker_task" and a.action == "create" then
+    local key = "SYN-" .. peer.next
+    peer.next = peer.next + 1
+    ptask(key, a.title, "open", a.priority, a.parent)
+    peer.tasks[key].description = a.description or ""
+    return "Created `" .. key .. "` [task/open] P3 " .. a.title
+  elseif tool == "tracker_criteria" and a.action == "record" then
+    local c = pcrit(a.criterion_id)
+    if not c then return nil, "no such criterion" end
+    c.result = a.result
+    return "Recorded"
+  elseif tool == "tracker_criteria" and a.action == "add" then
+    return "Added criterion #" .. padd_crit(a.key, a.text, a.test_ref)
+  end
+  return nil, "mock has no " .. tool .. " " .. tostring(a.action)
+end
+tc.mcp_tool = serve
+bog.store.kv_set(tc.MCP_SERVER_KEY, "peer")
+
+local function S(a) a = a or {}; a.noun = "sync"; a.project = a.project or "SYN"; return tc.call(a) end
+local function native(key) return tc.task_row(key) end
+local function writes()
+  local n = 0
+  for _, c in ipairs(peer.calls) do
+    if c.tool ~= "tracker_query" and not (c.tool == "tracker_project" and c.args.action == "list") then n = n + 1 end
+  end
+  return n
+end
+
+-- ---- the same project on both sides, as an import leaves it ----------------------------------
+tc.native{ noun = "project", action = "create", key = "SYN", name = "Synced", close_policy = "strict" }
+tc.native{ noun = "task", action = "create", project = "SYN", title = "First" }
+tc.native{ noun = "task", action = "create", project = "SYN", title = "Second" }
+tc.native{ noun = "criteria", action = "add", key = "SYN-2", text = "it works", test_ref = "tests/x::works" }
+ptask("SYN-1", "First"); ptask("SYN-2", "Second"); padd_crit("SYN-2", "it works", "tests/x::works")
+
+iserr(S{ project = "NOPE" }, "an unknown native project is an error")
+local out = S()
+has(out, "Synced SYN with mcp:peer: 0 to the peer, 0 from the peer", "a first sync of equal stores moves nothing")
+has(out, "0 conflict(s)", "and finds no conflict")
+eq(writes(), 0, "and writes nothing to the peer")
+
+-- ---- one side changed: it reaches the other --------------------------------------------------
+tc.native{ noun = "status", key = "SYN-1", status = "in_progress" }
+tc.native{ noun = "task", action = "update", key = "SYN-1", description = "now with detail" }
+peer.tasks["SYN-2"].title = "Second, renamed there"
+peer.tasks["SYN-2"].priority = 1
+local before = writes()
+out = S{ dry_run = true }
+has(out, "Would sync SYN", "dry_run says what it would do")
+eq(writes(), before, "dry_run writes nothing to the peer")
+eq(native("SYN-2").title, "Second", "nor here")
+out = S()
+eq(peer.tasks["SYN-1"].status, "in_progress", "a native status change reaches the peer")
+eq(peer.tasks["SYN-1"].description, "now with detail", "so does a description")
+eq(native("SYN-2").title, "Second, renamed there", "a title changed on the peer reaches native")
+eq(native("SYN-2").priority, 1, "so does a priority")
+has(out, "2 to the peer, 2 from the peer", "the counts say so")
+out = S()
+has(out, "0 to the peer, 0 from the peer", "a second run finds nothing left to move")
+
+-- ---- criteria results ------------------------------------------------------------------------
+peer.crit["SYN-2"][1].result = "pass"
+out = S()
+local c = bog.db:query("SELECT * FROM trk_criteria WHERE text = 'it works'")[1]
+eq(c.last_result, "pass", "a result recorded on the peer reaches native")
+eq(c.source, "peer", "stamped as copied from the peer")
+has(tc.native{ noun = "criteria", action = "list", key = "SYN-2" }, "[peer]", "and shown so")
+tc.native{ noun = "criteria", action = "add", key = "SYN-2", text = "it is fast", test_ref = "tests/x::fast" }
+local fast = bog.db:query("SELECT id FROM trk_criteria WHERE text = 'it is fast'")[1].id
+tc.record_result(fast, "fail", "runner")
+out = S()
+eq(#peer.crit["SYN-2"], 2, "a criterion added natively is added on the peer")
+eq(peer.crit["SYN-2"][2].result, "fail", "with its result")
+padd_crit("SYN-1", "peer-side check")
+S()
+has(tc.native{ noun = "criteria", action = "list", key = "SYN-1" }, "peer-side check", "a criterion added on the peer is added here")
+
+-- ---- refusals: the strict close gate still holds ----------------------------------------------
+peer.tasks["SYN-2"].status = "done"
+out = S()
+has(out, "SYN-2 status: this tracker refused", "a peer close the strict gate refuses is reported")
+has(out, "copied from another tracker", "and says the peer's pass proves nothing here")
+eq(native("SYN-2").status, "open", "the ticket stays open")
+out = S()
+has(out, "SYN-2 status: this tracker refused", "and it is retried, not forgotten")
+tc.native{ noun = "status", key = "SYN-1", status = "in_review" }
+out = S()
+has(out, "SYN-1 status: the peer refused", "a status the peer does not have is refused there and reported")
+tc.native{ noun = "status", key = "SYN-1", status = "in_progress" }
+
+-- ---- conflicts ------------------------------------------------------------------------------
+tc.native{ noun = "task", action = "update", key = "SYN-1", priority = 2 }
+peer.tasks["SYN-1"].priority = 5
+before = writes()
+out = S()
+has(out, "SYN-1 priority: CONFLICT native='2' peer='5' (was '3')", "both changed differently is a conflict")
+eq(native("SYN-1").priority, 2, "nothing written here")
+eq(peer.tasks["SYN-1"].priority, 5, "nor there")
+out = S()
+has(out, "CONFLICT", "it is reported again until someone picks")
+out = S{ prefer = "peer" }
+eq(native("SYN-1").priority, 5, "prefer=peer takes the peer's value")
+has(S(), "0 conflict(s)", "and the conflict is gone")
+iserr(S{ prefer = "both" }, "an unknown prefer is an error")
+
+-- ---- new tickets on either side --------------------------------------------------------------
+ptask("SYN-3", "Made on the peer", "blocked", 2, "SYN-1"); peer.next = 4
+out = S()
+has(out, "SYN-3: new on the peer, created here", "a ticket new on the peer is created here")
+eq(native("SYN-3").status, "blocked", "with its status")
+has(tc.native{ noun = "task", action = "get", key = "SYN-3" }, "parent: `SYN-1`", "and its parent")
+has(tc.native{ noun = "task", action = "create", project = "SYN", title = "Made here" }, "`SYN-4`",
+    "native keys continue after the peer's")
+tc.native{ noun = "status", key = "SYN-4", status = "in_progress" }
+out = S()
+has(out, "SYN-4: new here, created on the peer", "a ticket new here is created on the peer")
+eq(peer.tasks["SYN-4"] and peer.tasks["SYN-4"].title, "Made here", "under the same key")
+eq(peer.tasks["SYN-4"].status, "in_progress", "and its status follows")
+-- the peer hands out SYN-5 to something of its own first: a native SYN-5 must not be sent
+ptask("SYN-5", "Peer's own five"); peer.next = 6
+tc.native{ noun = "task", action = "create", project = "SYN", title = "Also five?" }
+-- the native SYN-5 was taken before the sync saw the peer's: same key, two tickets
+has(S(), "SYN-5 title: CONFLICT", "the same key made on both sides is a conflict, not a merge")
+tc.native{ noun = "task", action = "create", project = "SYN", title = "Seven here" }
+tc.native{ noun = "task", action = "create", project = "SYN", title = "Eight here" }
+peer.next = 9
+out = S()
+has(out, "SYN-6: new here, not created on the peer: its next key is SYN-9",
+    "a ticket is not created on a peer that would give it another key")
+ok(peer.tasks["SYN-6"] == nil, "and the peer got nothing")
+
+-- ---- the gate ---------------------------------------------------------------------------------
+ok(tc.remote_write{ noun = "sync", project = "SYN" }, "sync is a remote write")
+ok(not tc.remote_write{ noun = "sync", project = "SYN", dry_run = true }, "a dry run is a read")
+ok(ts.decide(nil, "a", "a") == "agree" and ts.decide("a", "a", "b") == "pull" and ts.decide("a", "b", "a") == "push"
+   and ts.decide("a", "b", "c") == "conflict" and ts.decide(nil, "b", "c", "native") == "push", "decide's table")
+
+if failed == 0 then
+  io.write(string.format("ok  tracker_sync: %d checks\n", passed))
+else
+  io.write(string.format("FAILED: %d assertion(s), %d passed\n", failed, passed)); os.exit(1)
+end

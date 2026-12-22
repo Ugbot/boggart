@@ -91,8 +91,10 @@ end
 -- own test runner), ci (a CI job's JUnit) and human (the CLI at a terminal);
 -- an agent's own say-so is shown but never closes a strict task, since the
 -- agent is the party whose work the criterion checks. legacy marks results
--- recorded before provenance existed: still counted, with a warning.
-M.SOURCES = { runner = true, ci = true, human = true, agent = true, legacy = true }
+-- recorded before provenance existed: still counted, with a warning. peer
+-- marks a result copied from another tracker by `tracker sync`: whatever
+-- proved it did so over there, so a strict close here does not believe it.
+M.SOURCES = { runner = true, ci = true, human = true, agent = true, legacy = true, peer = true }
 M.PROOF_SOURCES = { runner = true, ci = true, human = true }
 
 -- Add source and verdict_digest to a trk_criteria made before they existed.
@@ -414,7 +416,7 @@ function M.criterion_line(c)
   local mark = c.last_result == "pass" and "[x]" or (c.last_result == "fail" and "[!]" or "[ ]")
   -- Name the source only where the close gate treats it differently.
   local by = ""
-  if c.last_result ~= "" and (c.source == "agent" or c.source == "legacy") then by = "  [" .. c.source .. "]" end
+  if c.last_result ~= "" and (c.source == "agent" or c.source == "legacy" or c.source == "peer") then by = "  [" .. c.source .. "]" end
   return string.format("- %s #%d %s%s%s", mark, c.id, c.text, c.test_ref ~= "" and ("  (" .. c.test_ref .. ")") or "", by)
 end
 
@@ -504,6 +506,7 @@ function M.set_status(a)
       local why = {}
       if c.last_result ~= "pass" then why[#why + 1] = "unmet"
       elseif c.source == "agent" then why[#why + 1] = "pass recorded by an agent, not a runner, CI or a human"
+      elseif c.source == "peer" then why[#why + 1] = "pass copied from another tracker, not proven here"
       elseif not M.PROOF_SOURCES[c.source or ""] and c.source ~= "legacy" then
         why[#why + 1] = "pass has no recorded source"
       end
@@ -1222,11 +1225,12 @@ function M.native(a)
   if noun == "status" then fn = M.set_status
   elseif noun == "query" then fn = M.query
   elseif noun == "import" then fn = function(x) return require("tracker_import").run(x) end
+  elseif noun == "sync" then fn = function(x) return (require("tracker_sync").run(x)) end
   elseif NOUNS[noun] then
     fn = NOUNS[noun][action or ""]
     if not fn then return err("unknown " .. tostring(noun) .. " action '" .. tostring(action) .. "' (" .. valid_actions(noun) .. ")") end
   else
-    return err("unknown noun '" .. tostring(noun) .. "' (project|task|status|criteria|tag|commits|deps|issue|claim|query|import)")
+    return err("unknown noun '" .. tostring(noun) .. "' (project|task|status|criteria|tag|commits|deps|issue|claim|query|import|sync)")
   end
   local okc, out = pcall(fn, a)
   if not okc then return err(tostring(out)) end
@@ -1320,6 +1324,7 @@ M.READS = {
 function M.is_read(a)
   if type(a) ~= "table" then return false end
   if a.noun == "query" then return true end
+  if a.noun == "sync" then return a.dry_run == true or a.dry_run == "true" end
   local r = M.READS[a.noun]
   return r ~= nil and r[a.action or ""] == true
 end
@@ -1329,6 +1334,8 @@ end
 -- write to a shared remote tracker is not.
 function M.remote_write(a)
   if type(a) ~= "table" then return true end
+  -- sync writes to its peer whichever backend answers ordinary calls
+  if a.noun == "sync" then return not M.is_read(a) end
   local b = (a.backend and M.BACKENDS[a.backend]) and a.backend or M.backend()
   return b == "mcp" and not M.is_read(a)
 end
@@ -1399,6 +1406,8 @@ function M.call(a)
   -- File claims are about this machine's files, whichever store holds the
   -- tickets, so they always go to the local claims table.
   if a.noun == "claim" then return M.native(a) end
+  -- sync is between the native store and a peer, so it always starts here
+  if a.noun == "sync" then return M.native(a) end
   local b = (a.backend and M.BACKENDS[a.backend]) and a.backend or M.backend()
   if b == "station" then return M.station(a) end
   if b == "mcp" then return M.mcp(a) end
@@ -1416,11 +1425,13 @@ M.tool = {
     .. "issue create|link|sync|close (GitHub, via the gh CLI; repo defaults to this checkout's); "
     .. "claim add|release|list (advisory file claims linked to a ticket: key, paths, lease seconds, holder; "
     .. "released when the ticket closes); "
-    .. "query (view=tasks|tree|rollup|criteria|commits|tags|deps|claims). Same vocabulary as LLM Station's tracker.",
+    .. "query (view=tasks|tree|rollup|criteria|commits|tags|deps|claims); "
+    .. "sync (project[, prefer=native|peer][, dry_run]: two-way sync of an imported project with the MCP tracker "
+    .. "server set by /tracker backend mcp, conflicts reported). Same vocabulary as LLM Station's tracker.",
   input_schema = {
     type = "object",
     properties = {
-      noun = { type = "string", description = "project|task|status|criteria|tag|commits|deps|issue|claim|query|import" },
+      noun = { type = "string", description = "project|task|status|criteria|tag|commits|deps|issue|claim|query|import|sync" },
       action = { type = "string", description = "verb within the noun (see description)" },
       project = { type = "string", description = "project key (e.g. BOG)" },
       key = { type = "string", description = "task key (PROJ-N), or project key for the project noun" },
@@ -1453,6 +1464,9 @@ M.tool = {
       subtasks = { type = "string", description = "newline/;-separated child titles (task breakdown)" },
       title_pattern = { type = "string" }, limit = { type = "integer" }, offset = { type = "integer" },
       backend = { type = "string", description = "native|station|mcp for this call only (default: /tracker backend)" },
+      prefer = { type = "string", description = "sync: native|peer takes that side for every conflict" },
+      dry_run = { type = "boolean", description = "sync: say what would move, write nothing" },
+      server = { type = "string", description = "sync: the peer MCP server (default: the mcp backend's)" },
     },
     required = { "noun" },
   },
