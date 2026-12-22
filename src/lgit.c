@@ -430,6 +430,18 @@ static int snapshot_tree(const char *dir, char tree[80], char *err, size_t errle
   rc = uv_fs_copyfile(NULL, &req, realidx, idx, 0, NULL);
   uv_fs_req_cleanup(&req);
   seeded = (rc == 0);
+  /* git trusts a cached stat only for files modified before the index was
+   * written ("racy git"). A fresh copy is stamped now, which would make a file
+   * rewritten in the same second as the last commit, at the same size, look
+   * clean and drop its change from the snapshot. Give the copy the real
+   * index's mtime, rounded down so the comparison can only err towards
+   * rehashing. */
+  if (seeded && uv_fs_stat(NULL, &req, realidx, NULL) == 0) {
+    double t = (double)req.statbuf.st_mtim.tv_sec;
+    uv_fs_req_cleanup(&req);
+    uv_fs_utime(NULL, &req, idx, t, t, NULL);
+  }
+  uv_fs_req_cleanup(&req);
 
   /* (c) stage everything, then write the tree */
   for (;;) {
