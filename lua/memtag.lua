@@ -48,10 +48,23 @@ end
 local function mb(b) return string.format("%.1f MB", b / 1048576) end
 
 -- Lines for /perf.
+-- Native allocations outside the Lua heap that can be counted: SQLite keeps
+-- its own byte counters. Shown whether or not Lua tagging is on, since they
+-- cost nothing to read.
+local function native_lines()
+  local okd, db = pcall(require, "db")
+  if not (okd and type(db) == "table" and db.memory) then return {} end
+  local used, peak = db.memory()
+  return { string.format("  %-12s %10s  (peak %s, native)", "sqlite", mb(used), mb(peak)) }
+end
+M.native_lines = native_lines
+
 function M.report_lines()
   local rows, total = M.snapshot()
   if not rows then
-    return { "memory by subsystem: off (start boggart with BOGGART_MEMTAGS=1 to tag Lua allocations)" }
+    local out = { "memory by subsystem: off (start boggart with BOGGART_MEMTAGS=1 to tag Lua allocations)" }
+    for _, l in ipairs(native_lines()) do out[#out + 1] = l end
+    return out
   end
   local out, sum = { string.format("memory by subsystem (Lua heap %s):", mb(total)) }, 0
   for _, r in ipairs(rows) do
@@ -59,6 +72,7 @@ function M.report_lines()
     out[#out + 1] = string.format("  %-12s %10s  (peak %s)", r.name, mb(r.live), mb(r.peak))
   end
   if sum ~= total then out[#out + 1] = string.format("  (tags sum to %d bytes, allocator says %d)", sum, total) end
+  for _, l in ipairs(native_lines()) do out[#out + 1] = l end
   return out
 end
 

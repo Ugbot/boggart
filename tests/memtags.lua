@@ -74,6 +74,25 @@ ok(not pcall(sys.memtag, string.rep("n", 40)), "an over-long name is refused")
 local report = require("looplag").report()
 ok(report:find("memory by subsystem", 1, true) and report:find("agents", 1, true), "/perf lists tags:\n" .. report)
 
+-- SQLite's native bytes are counted beside the Lua tags: they grow with a
+-- database's cache and show in /perf as "sqlite ... native"
+do
+  local db = require("db")
+  local used0 = db.memory()
+  local c = assert(db.open(":memory:"))
+  assert(c:exec("CREATE TABLE t(v TEXT)"))
+  assert(c:exec("BEGIN"))
+  for i = 1, 2000 do c:run("INSERT INTO t(v) VALUES (?)", { string.rep("s", 200) .. i }) end
+  assert(c:exec("COMMIT"))
+  local used, peak = db.memory()
+  ok(used > used0 + 2000 * 200, string.format("db.memory() grows with a database (%d -> %d)", used0, used))
+  ok(peak >= used, "and reports a peak at or above it")
+  local rep = require("looplag").report()
+  ok(rep:find("sqlite", 1, true) and rep:find("native", 1, true), "/perf lists SQLite's bytes:\n" .. rep)
+  c:close()
+  ok(db.memory() < used, "closing the database gives them back")
+end
+
 -- and with the switch off, nothing is tagged
 local bin = assert(os.getenv("BOGGART_TEST_BIN"), "BOGGART_TEST_BIN")
 local script = debug.getinfo(1, "S").source:sub(2)

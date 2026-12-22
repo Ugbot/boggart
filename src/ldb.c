@@ -8,6 +8,7 @@
  *   conn:close()                -> true | nil, err          (idempotent)
  *   conn:serialize([schema])    -> bytes | nil, err         (the database as one string)
  *   db.deserialize(bytes)       -> conn | nil, err          (a private in-memory copy)
+ *   db.memory()                 -> used, peak               (SQLite's bytes, process-wide)
  *
  * serialize/deserialize let a host that has no local disk of its own keep the
  * store somewhere else (an object store, a request body) and still run it as
@@ -508,8 +509,18 @@ static const luaL_Reg conn_methods[] = {
   {NULL, NULL},
 };
 
+/* db.memory() -> used, peak: bytes SQLite holds across every connection in
+ * the process (its own allocator counters), for /perf's memory by
+ * subsystem. The Lua heap tags cannot see these: SQLite mallocs natively. */
+static int l_memory(lua_State *L) {
+  lua_pushinteger(L, (lua_Integer)sqlite3_memory_used());
+  lua_pushinteger(L, (lua_Integer)sqlite3_memory_highwater(0));
+  return 2;
+}
+
 static const luaL_Reg db_lib[] = {
   {"open", l_open},
+  {"memory", l_memory},
   {"deserialize", l_deserialize},
   {NULL, NULL},
 };
