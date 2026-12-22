@@ -1325,7 +1325,10 @@ M.READS = {
 function M.is_read(a)
   if type(a) ~= "table" then return false end
   if a.noun == "query" then return true end
-  if a.noun == "sync" then return a.dry_run == true or a.dry_run == "true" end
+  if a.noun == "sync" then
+    return (a.every == nil or a.every == "") and (a.dry_run == true or a.dry_run == "true"
+      or a.scheduled == true or a.scheduled == "true")
+  end
   local r = M.READS[a.noun]
   return r ~= nil and r[a.action or ""] == true
 end
@@ -1442,7 +1445,8 @@ M.tool = {
     .. "released when the ticket closes); "
     .. "query (view=tasks|tree|rollup|criteria|commits|tags|deps|claims); "
     .. "sync (project[, prefer=native|peer][, dry_run]: two-way sync of an imported project with the MCP tracker "
-    .. "server set by /tracker backend mcp, conflicts reported). Same vocabulary as LLM Station's tracker.",
+    .. "server set by /tracker backend mcp: fields, criteria, tags, deps, commit links, moves, deletions; conflicts "
+    .. "reported; every=SECONDS|off schedules it, scheduled=true lists schedules). Same vocabulary as LLM Station's tracker.",
   input_schema = {
     type = "object",
     properties = {
@@ -1482,6 +1486,8 @@ M.tool = {
       prefer = { type = "string", description = "sync: native|peer takes that side for every conflict" },
       dry_run = { type = "boolean", description = "sync: say what would move, write nothing" },
       server = { type = "string", description = "sync: the peer MCP server (default: the mcp backend's)" },
+      every = { type = "string", description = "sync: seconds between automatic syncs of `project`, or off" },
+      scheduled = { type = "boolean", description = "sync: list the automatic syncs" },
     },
     required = { "noun" },
   },

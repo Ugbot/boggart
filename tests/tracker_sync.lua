@@ -16,6 +16,12 @@
 --   refusals    a close the native strict gate refuses is reported and retried;
 --               a result copied from the peer (source=peer) proves nothing here
 --   dry_run     says what would move and writes nothing
+--   same key    one key made on both sides between syncs is two tickets: the
+--               native one moves to a fresh key, both are kept
+--   moves/sets  parent moves, tags, dependencies and commit links both ways
+--   deletions   a ticket or criterion deleted on one side and untouched on the
+--               other goes from both (the peer cancels: it has no delete)
+--   automatic   every= puts the sync on the trigger clock; restore re-arms it
 --   gate        sync is a remote write unless dry_run
 local passed, failed = 0, 0
 local function ok(c, n) if c then passed = passed + 1 else failed = failed + 1; io.write("FAIL: ", n, "\n") end end
@@ -38,11 +44,11 @@ local ts = require("tracker_sync")
 tc.ensure_schema()
 
 -- ---- the peer: a second store behind tracker_<noun> calls ------------------------------
-local peer = { next = 3, tasks = {}, crit = {}, crit_seq = 100, calls = {} }
+local peer = { next = 3, tasks = {}, crit = {}, crit_seq = 100, calls = {}, deps = {}, commits = {} }
 local PEER_STATUSES = { open = true, in_progress = true, blocked = true, done = true, cancelled = true }
 local function ptask(key, title, status, priority, parent)
   peer.tasks[key] = { key = key, title = title, status = status or "open", priority = priority or 3,
-                      description = "", kind = "task", parent = parent or "" }
+                      description = "", kind = "task", parent = parent or "", tags = {}, created_at = "" }
   peer.crit[key] = peer.crit[key] or {}
 end
 local function padd_crit(key, text, test_ref)
@@ -82,10 +88,59 @@ local function serve(tool, a)
     local rows = {}
     for _, k in ipairs(sorted_keys()) do
       local t = peer.tasks[k]
+      local tags = {}
+      for g in pairs(t.tags) do tags[#tags + 1] = g end
+      table.sort(tags)
       rows[#rows + 1] = { key = k, project = "SYN", parent = t.parent, kind = t.kind, status = t.status,
-                          priority = t.priority, title = t.title, description = t.description }
+                          priority = t.priority, title = t.title, description = t.description,
+                          tags = table.concat(tags, ","), created_at = t.created_at }
     end
-    return table_text({ "key", "project", "parent", "depth", "kind", "status", "priority", "title", "description" }, rows)
+    return table_text({ "key", "project", "parent", "depth", "kind", "status", "priority", "title", "description",
+                        "tags", "created_at" }, rows)
+  elseif tool == "tracker_query" and a.view == "deps" then
+    local rows = {}
+    for _, k in ipairs(sorted_keys()) do
+      for _, d in ipairs(peer.deps[k] or {}) do rows[#rows + 1] = { task = k, depends_on = d } end
+    end
+    return table_text({ "task", "depends_on", "depends_on_status", "created_at" }, rows)
+  elseif tool == "tracker_query" and a.view == "commits" then
+    local rows = {}
+    for _, k in ipairs(sorted_keys()) do
+      for _, c in ipairs(peer.commits[k] or {}) do
+        rows[#rows + 1] = { task = k, commit = c.commit, repo = c.repo, message = c.message }
+      end
+    end
+    return table_text({ "task", "commit", "repo", "message", "linked_at" }, rows)
+  elseif tool == "tracker_task" and a.action == "move" then
+    local t = peer.tasks[a.key]
+    if not t then return nil, "no such task" end
+    if a.to_root then t.parent = ""
+    else
+      if not peer.tasks[a.parent] then return nil, "no such parent" end
+      t.parent = a.parent
+    end
+    return "Moved `" .. a.key .. "`"
+  elseif tool == "tracker_tag" then
+    local t = peer.tasks[a.key]
+    if not t then return nil, "no such task" end
+    t.tags[a.tag] = (a.action == "add") or nil
+    return "Tag " .. a.action
+  elseif tool == "tracker_deps" and (a.action == "add" or a.action == "remove") then
+    if not peer.tasks[a.depends_on] then return nil, "no such task " .. tostring(a.depends_on) end
+    local l = peer.deps[a.key] or {}
+    peer.deps[a.key] = l
+    for i, d in ipairs(l) do if d == a.depends_on then table.remove(l, i); break end end
+    if a.action == "add" then l[#l + 1] = a.depends_on end
+    return "Deps " .. a.action
+  elseif tool == "tracker_commits" and a.action == "link" then
+    peer.commits[a.key] = peer.commits[a.key] or {}
+    table.insert(peer.commits[a.key], { commit = a.commit, repo = a.repo, message = a.message })
+    return "Linked"
+  elseif tool == "tracker_criteria" and a.action == "remove" then
+    for _, list in pairs(peer.crit) do
+      for i, c in ipairs(list) do if c.id == a.criterion_id then table.remove(list, i); return "Removed" end end
+    end
+    return nil, "no such criterion"
   elseif tool == "tracker_query" and a.view == "criteria" then
     local rows = {}
     for _, k in ipairs(sorted_keys()) do
@@ -225,20 +280,135 @@ eq(peer.tasks["SYN-4"] and peer.tasks["SYN-4"].title, "Made here", "under the sa
 eq(peer.tasks["SYN-4"].status, "in_progress", "and its status follows")
 -- the peer hands out SYN-5 to something of its own first: a native SYN-5 must not be sent
 ptask("SYN-5", "Peer's own five"); peer.next = 6
+peer.tasks["SYN-5"].created_at = "2026-01-01T00:00:00.123456+00:00"
 tc.native{ noun = "task", action = "create", project = "SYN", title = "Also five?" }
--- the native SYN-5 was taken before the sync saw the peer's: same key, two tickets
-has(S(), "SYN-5 title: CONFLICT", "the same key made on both sides is a conflict, not a merge")
+-- the native SYN-5 was made before the sync saw the peer's: same key, two
+-- tickets, told apart by when each was made
+out = S()
+has(out, "SYN-5: made on both sides as two tickets; the native one moved to SYN-6",
+    "the same key made on both sides is two tickets, not a conflict")
+ok(not out:find("CONFLICT", 1, true), "and nothing is reported as a conflict")
+eq(native("SYN-6").title, "Also five?", "the native one keeps its content under the new key")
+eq(native("SYN-5").title, "Peer's own five", "the peer's one is taken under its key")
+eq(peer.tasks["SYN-6"] and peer.tasks["SYN-6"].title, "Also five?", "and the moved one reaches the peer")
+has(S(), "0 re-keyed", "a second run moves nothing")
 tc.native{ noun = "task", action = "create", project = "SYN", title = "Seven here" }
 tc.native{ noun = "task", action = "create", project = "SYN", title = "Eight here" }
 peer.next = 9
 out = S()
-has(out, "SYN-6: new here, not created on the peer: its next key is SYN-9",
+has(out, "SYN-7: new here, not created on the peer: its next key is SYN-9",
     "a ticket is not created on a peer that would give it another key")
-ok(peer.tasks["SYN-6"] == nil, "and the peer got nothing")
+ok(peer.tasks["SYN-7"] == nil, "and the peer got nothing")
+
+-- ---- parent moves ----------------------------------------------------------------------------
+tc.native{ noun = "task", action = "move", key = "SYN-2", parent = "SYN-1" }
+out = S()
+eq(peer.tasks["SYN-2"].parent, "SYN-1", "a parent move here reaches the peer")
+peer.tasks["SYN-3"].parent = ""
+S()
+ok(native("SYN-3").parent_id == nil, "a move to the root on the peer reaches native")
+has(S(), "0 to the peer, 0 from the peer", "moves settle")
+
+-- ---- tags ------------------------------------------------------------------------------------
+tc.native{ noun = "tag", action = "add", key = "SYN-1", tag = "ui" }
+peer.tasks["SYN-2"].tags.perf = true
+S()
+ok(peer.tasks["SYN-1"].tags.ui, "a tag added here is added on the peer")
+has(tc.native{ noun = "task", action = "get", key = "SYN-2" }, "tags: perf", "a tag added on the peer is added here")
+peer.tasks["SYN-1"].tags.ui = nil
+tc.native{ noun = "tag", action = "remove", key = "SYN-2", tag = "perf" }
+S()
+ok(not tc.native{ noun = "task", action = "get", key = "SYN-1" }:find("tags: ui", 1, true),
+   "a tag removed on the peer is removed here")
+ok(not peer.tasks["SYN-2"].tags.perf, "a tag removed here is removed on the peer")
+has(S(), "0 to the peer, 0 from the peer", "tags settle")
+
+-- ---- dependencies ------------------------------------------------------------------------------
+tc.native{ noun = "deps", action = "add", key = "SYN-4", depends_on = "SYN-1" }
+peer.deps["SYN-3"] = { "SYN-2" }
+S()
+eq(peer.deps["SYN-4"] and peer.deps["SYN-4"][1], "SYN-1", "a dependency added here reaches the peer")
+has(tc.native{ noun = "task", action = "get", key = "SYN-3" }, "depends on: `SYN-2`",
+    "a dependency added on the peer is added here")
+peer.deps["SYN-4"] = {}
+S()
+ok(not tc.native{ noun = "task", action = "get", key = "SYN-4" }:find("depends on", 1, true),
+   "a dependency removed on the peer is removed here")
+has(S(), "0 to the peer, 0 from the peer", "dependencies settle")
+
+-- ---- commit links ------------------------------------------------------------------------------
+tc.native{ noun = "commits", action = "link", key = "SYN-1", repo = "/r", commit = "abcdef1234567890", message = "fix" }
+peer.commits["SYN-2"] = { { commit = "1234567", repo = "/r", message = "peer fix" } }
+S()
+eq(peer.commits["SYN-1"] and peer.commits["SYN-1"][1].commit, "abcdef1234567890", "a commit linked here is linked on the peer")
+has(tc.native{ noun = "task", action = "get", key = "SYN-2" }, "1234567 peer fix", "a commit linked on the peer is linked here")
+peer.commits["SYN-1"][1].commit = "abcdef12"   -- the peer prints an abbreviated hash
+has(S(), "0 to the peer, 0 from the peer", "links settle, matched by hash prefix")
+
+-- ---- deletions -------------------------------------------------------------------------------
+-- a criterion removed on one side, unchanged on the other, goes from both
+local function crit_texts(key)
+  local t = {}
+  for _, c in ipairs(peer.crit[key] or {}) do t[#t + 1] = c.text end
+  return table.concat(t, ";")
+end
+for i, c in ipairs(peer.crit["SYN-1"]) do if c.text == "peer-side check" then table.remove(peer.crit["SYN-1"], i) end end
+local fast_id = bog.db:query("SELECT id FROM trk_criteria WHERE text = 'it is fast'")[1].id
+tc.native{ noun = "criteria", action = "remove", criterion_id = fast_id }
+out = S()
+ok(not tc.native{ noun = "criteria", action = "list", key = "SYN-1" }:find("peer-side check", 1, true),
+   "a criterion removed on the peer is removed here")
+eq(crit_texts("SYN-2"), "it works", "a criterion removed here is removed on the peer")
+-- a ticket deleted on the peer, untouched here, is deleted here with what hangs off it
+peer.tasks["SYN-3"] = nil; peer.crit["SYN-3"] = nil; peer.deps["SYN-3"] = nil
+out = S()
+has(out, "SYN-3: deleted on the peer, deleted here", "a ticket deleted on the peer is reported")
+ok(native("SYN-3") == nil, "and deleted here")
+eq(bog.db:query("SELECT count(*) AS n FROM trk_deps d LEFT JOIN trk_tasks t ON t.id = d.task_id WHERE t.id IS NULL")[1].n, 0,
+   "its dependencies went with it")
+-- one changed here since is kept: the edit wins
+tc.native{ noun = "task", action = "update", key = "SYN-6", title = "Edited here" }
+peer.tasks["SYN-6"] = nil
+out = S()
+has(out, "SYN-6: deleted on the peer, changed here since (left as it is)", "an edited ticket is not deleted")
+ok(native("SYN-6") ~= nil, "and is still here")
+-- a ticket deleted here: the peer has no delete, so it is cancelled there, once
+local four = native("SYN-4")
+bog.db:run("DELETE FROM trk_deps WHERE task_id = ? OR depends_on = ?", { four.id, four.id })
+bog.db:run("DELETE FROM trk_tasks WHERE id = ?", { four.id })
+out = S()
+has(out, "SYN-4: deleted here; the peer has no delete, so it is cancelled there", "a ticket deleted here is reported")
+eq(peer.tasks["SYN-4"].status, "cancelled", "and cancelled on the peer")
+ok(not S():find("SYN-4", 1, true), "and not reported again")
+
+-- ---- automatic sync --------------------------------------------------------------------------
+local trig = require("triggers")
+iserr(S{ every = "5" }, "a schedule faster than the floor is an error")
+iserr(S{ project = "NOPE", every = "60" }, "a schedule needs a native project")
+has(S{ every = "60" }, "Automatic sync of SYN with mcp:peer every 60s", "every= sets a schedule")
+ok(trig.list["tracker-sync:SYN"] ~= nil, "on the trigger clock")
+ok(tc.remote_write{ noun = "sync", project = "SYN", every = "60" }, "setting a schedule is a remote write")
+ok(not tc.remote_write{ noun = "sync", scheduled = true }, "listing them is a read")
+peer.tasks["SYN-1"].title = "Renamed while nobody watched"
+local saved_sched = bog.sched
+bog.sched = nil   -- run inline, so the test sees the result now
+trig.tick(os.time() + 61)
+bog.sched = saved_sched
+eq(native("SYN-1").title, "Renamed while nobody watched", "the trigger clock runs the sync")
+has(S{ scheduled = true }, "SYN with mcp:peer every 60s -- last", "and the listing shows its last run")
+trig.remove("tracker-sync:SYN", true)
+eq(ts.restore(), 1, "a restart re-arms the saved schedule")
+ok(trig.list["tracker-sync:SYN"] ~= nil, "on the clock again")
+has(S{ every = "off" }, "Automatic sync of SYN is off", "every=off clears it")
+ok(trig.list["tracker-sync:SYN"] == nil, "and takes it off the clock")
+eq(ts.restore(), 0, "and it stays off after a restart")
 
 -- ---- the gate ---------------------------------------------------------------------------------
 ok(tc.remote_write{ noun = "sync", project = "SYN" }, "sync is a remote write")
 ok(not tc.remote_write{ noun = "sync", project = "SYN", dry_run = true }, "a dry run is a read")
+local ms = ts.merge_set({ a = true, b = true }, { a = true, c = true }, { b = true, d = true })
+ok(table.concat(ms.add_there, ",") == "c" and table.concat(ms.rm_there, ",") == "b"
+   and table.concat(ms.add_here, ",") == "d" and table.concat(ms.rm_here, ",") == "a", "merge_set's table")
 ok(ts.decide(nil, "a", "a") == "agree" and ts.decide("a", "a", "b") == "pull" and ts.decide("a", "b", "a") == "push"
    and ts.decide("a", "b", "c") == "conflict" and ts.decide(nil, "b", "c", "native") == "push", "decide's table")
 

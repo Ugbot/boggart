@@ -2341,6 +2341,13 @@ elseif bog.mode == "serve" then
   local restored = triggers.load()
   triggers.start()
   if restored > 0 then io.write("triggers: " .. restored .. " restored\n") end
+  -- Automatic tracker syncs (lua/tracker_sync.lua) ride the trigger clock;
+  -- their runs are functions, which the trigger table does not persist, so
+  -- they are re-armed from their own saved schedule.
+  do
+    local oks, n = pcall(function() return require("tracker_sync").restore() end)
+    if oks and n > 0 then io.write("tracker sync: " .. n .. " automatic sync(s) armed\n") end
+  end
   -- Declared workflow bindings (lua/workflow_bindings.lua) are rebound here,
   -- once the learning registries and the control client's authority exist;
   -- one that cannot be stays unavailable and is named rather than skipped.

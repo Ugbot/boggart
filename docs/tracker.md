@@ -71,7 +71,8 @@ issue     create | link | sync | close
 claim     add | release | list   (file claims linked to a ticket)
 query     view=tasks|tree|rollup|criteria|commits|tags|deps|issues|claims
 import    one-shot import from ai-grind (path=, project=)
-sync      two-way sync of a project with a peer tracker (project=, prefer=, dry_run=, server=)
+sync      two-way sync of a project with a peer tracker (project=, prefer=, dry_run=, server=;
+          every=SECONDS|off schedules it, scheduled=true lists schedules)
 ```
 
 The names and parameters are LLM Station's `tracker` tool's, so a skill or a
@@ -90,17 +91,45 @@ ticket is still created.
 same project on another tracker: the MCP server named by
 `/tracker backend mcp <server>` (or `server=` for one call), such as ai-grind's
 devtools-mcp tracker. The native store stays the backend; sync reads the peer
-through its `tracker_query` tables and writes through its `tracker_status`,
-`tracker_task` and `tracker_criteria` tools, never its database file.
+through its `tracker_query` tables (tasks, criteria, deps, commits) and writes
+through its `tracker_status`, `tracker_task`, `tracker_criteria`, `tracker_tag`,
+`tracker_deps` and `tracker_commits` tools, never its database file.
 
 ```
 tracker sync project=AIG [dry_run=true] [prefer=native|peer]
 boggart tracker sync project=AIG
+tracker sync project=AIG every=600 [prefer=] [server=]    (every=off stops it)
+tracker sync scheduled=true
 ```
 
-- **What moves:** status, title, priority, description; acceptance criteria
-  (matched by text within a ticket) and their pass/fail results; tickets made
-  on either side.
+- **What moves:** status, title, priority, description, parent (a move);
+  acceptance criteria (matched by text within a ticket) and their pass/fail
+  results; tags; dependencies; commit links; tickets made on either side;
+  deletions.
+- **Tags and dependencies** are sets merged per element against the last
+  agreed set: added on one side is added on the other, removed on one side is
+  removed on the other. They never conflict. A dependency the other side
+  refuses (a cycle) is reported and retried.
+- **Commit links** only accumulate (neither tracker unlinks), so each side gets
+  the other's. Hashes match by prefix, since the peer may print them short.
+- **Deletions.** A ticket or criterion gone from one side that both had agreed
+  on is deleted on the other side, unless that side changed it since (the edit
+  wins and it is reported) or, for a ticket, it still has children here. A
+  ticket deleted here is cancelled on the peer, which has no delete, and is
+  reported once.
+- **The same key made on both sides** between syncs is two tickets, not one:
+  an imported ticket keeps the peer's creation time to the second, so a pair
+  with no agreed base whose creation times differ is told apart. The native
+  one moves to a key neither side has handed out (reported as re-keyed) and is
+  then created on the peer like any new ticket. A peer that does not print
+  creation times leaves such a pair as a conflict.
+- **Automatic sync.** `every=SECONDS` (at least 30) saves a schedule for the
+  project and puts it on the trigger clock (lua/triggers.lua), which runs in
+  `boggart serve`; the serve re-arms saved schedules at start. Setting a
+  schedule is gated like a sync, since it consents to the writes each run
+  makes; the runs do not ask again. Each run is a background actor and emits
+  `tracker:synced` with its summary line; `scheduled=true` lists schedules and
+  the last run in this process.
 - **Three-way merge.** `trk_sync_base` keeps, per peer, the value both sides
   last agreed on. Changed on one side: copied to the other. Changed on both to
   the same value: agreement. Changed on both differently: a **conflict**,
@@ -328,13 +357,10 @@ jobs:
 
 - `prove` narrows a run to suites, not to the single tests a ref names.
 
-- Sync is run by hand (`tracker sync`); nothing schedules it. It does not
-  carry dependencies, tags, commit links, parent moves or deletions (a ticket
-  or criterion gone from one side is reported, not deleted on the other), and
-  it has no LLM Station (ZMQ) peer yet. Neither tracker has comments to carry.
-- Two tickets made under the same key on both sides between syncs are seen as
-  one ticket with conflicting fields; the peer's rows carry no uid to tell
-  them apart.
+- Sync has no LLM Station (ZMQ) peer yet; its peer is an MCP tracker server.
+  Neither tracker has comments to carry, and sibling order (`before=`) is not
+  synced. Automatic sync runs only in `boggart serve`, where the trigger clock
+  ticks.
 - The studio tab shows the native store under the station backend, and says
   so rather than drawing station's. (Under the mcp backend it draws the
   server's tickets, read-only, with a Refresh button.)
