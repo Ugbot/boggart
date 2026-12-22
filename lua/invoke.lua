@@ -297,6 +297,11 @@ function M.call(context, name, args, options)
     loaded_tools.check_restricted();loaded_tools.restricted_arguments(args)
   end
   options = options or {}
+  -- options.observed_input: what tool:before and tool:authorize show in place
+  -- of the arguments. Control routes pass a summary, because their arguments
+  -- are the HTTP request -- prompt text, webhook bodies -- and those events
+  -- reach every /events client (BTEAM-24). The call itself still gets args.
+  local observed_input = options.observed_input or args
   if sys.memcapable and not sys.memcapable() then
     local binding=bindings[options.registry or loaded_tools]
     local descriptor=binding and binding.resolve(name)
@@ -336,7 +341,7 @@ function M.call(context, name, args, options)
     if not span.event_id and span.error~="evidence_disabled" and evidence.status().failure_policy=='stop' then return nil,failure("evidence_unavailable","Durable invocation start could not be recorded") end
     local joined={}; contexts[joined]={parent=context,extra=old,state={mode="auto",guards=false,rules={}}}
     active[k]=joined
-    events.emit('tool:before', {session=session_id, name=name, input=copy(args), invocation_id=id})
+    events.emit('tool:before', {session=session_id, name=name, input=copy(observed_input), invocation_id=id})
     states = chain(joined)
     -- A following context (see M.context) is rebased on the live state before
     -- anything is decided, so its snapshot is now, not when it was made.
@@ -503,7 +508,7 @@ function M.call(context, name, args, options)
     end
     local has_live=false;for _,s in ipairs(states) do if s.live then has_live=true;break end end
     local live_signature=has_live and admission_signature(chain(joined))
-    local veto = events.ask('tool:authorize',{session=session_id,name=name,tool=name,input=copy(args),invocation_id=id},{fail_closed=true})
+    local veto = events.ask('tool:authorize',{session=session_id,name=name,tool=name,input=copy(observed_input),invocation_id=id},{fail_closed=true})
     if veto == 'deny' or type(veto)=='table' and veto.deny then
       return nil,failure('permission_error',type(veto)=='table' and veto.reason or 'authorization hook refused call')
     end

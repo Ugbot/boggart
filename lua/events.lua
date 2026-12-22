@@ -197,6 +197,9 @@ local function compile(pattern)
   local lit = (pattern:gsub("[%^%$%(%)%%%.%[%]%+%-%?]", "%%%0"))
   return "^" .. (lit:gsub("%*", ".*")) .. "$"
 end
+-- the same glob -> anchored Lua pattern, for filters outside the bus (the
+-- /events topic filter, lua/control.lua)
+M.glob = compile
 
 local function resolve(name)
   local hs = {}

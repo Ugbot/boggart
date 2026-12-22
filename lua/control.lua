@@ -294,7 +294,8 @@ local function dispatch(req)
         withheld = slot
         local route_was = M.in_route
         M.in_route = r.method .. " " .. r.pattern:sub(2, -2)
-        local okc,result,why=pcall(invocation.call,client_context,id,{req=req,captures=caps},{registry=route_registry})
+        local okc,result,why=pcall(invocation.call,client_context,id,{req=req,captures=caps},{registry=route_registry,
+          observed_input={method=req.method,path=req.path,bytes=req.body and #req.body or 0}})
         M.in_route = route_was
         withheld = outer
         if not okc then error(result, 0) end
@@ -889,9 +890,88 @@ end, "POST /mcp/servers/:name/reconnect|approve|deny (approve: a repository's .m
 
 -- ---- the event stream -----------------------------------------------------
 
-M.route("GET", "/events", function()
-  return "stream"
-end, "server-sent events: everything on the bus, live")
+--
+-- Every frame carries `id: <epoch>-<seq>`. The last RING frames are kept, so
+-- a client that reconnects with Last-Event-ID (an EventSource does this on
+-- its own; ?last_event_id= works too) gets what it missed. When the id is
+-- older than the ring, or from an earlier serve (another epoch), it first
+-- gets `event: gap` and then everything still held. ?topics=a:*,b:x keeps
+-- only events matching one of the comma-separated globs (BTEAM-24).
+--
+-- A client with neither stays on the shared global channel. A client with
+-- either gets a channel of its own: the bridge sends to it separately, and
+-- its replay runs one loop turn after the stream opens (it cannot be written
+-- before C has upgraded the connection). Until then it is "pending": live
+-- events only go to the ring, and the replay sends them in order.
+M.RING, M.RING_BYTES = 1024, 8 * 1024 * 1024   -- frames, and bytes held at most
+local ring, ring_seq, ring_bytes, epoch = {}, 0, 0, nil
+local filtered = {}            -- channel -> { rx = {patterns}|nil, pending = bool }
+local next_channel = 0
+
+local function topics_rx(spec)
+  if type(spec) ~= "string" or spec == "" then return nil end
+  local rx = {}
+  for raw in spec:gmatch("[^,]+") do
+    local g = raw:match("^%s*(.-)%s*$")
+    if g ~= "" then rx[#rx + 1] = bog.events.glob(g) end
+  end
+  return #rx > 0 and rx or nil
+end
+
+local function wanted(rx, name)
+  if not rx then return true end
+  for _, p in ipairs(rx) do if name:match(p) then return true end end
+  return false
+end
+
+local function send(channel, rec)
+  pcall(function() M.server:broadcast(rec.name, rec.payload, channel, epoch .. "-" .. rec.seq) end)
+end
+
+-- One loop turn after the stream opened: send what the client missed.
+local function replay(channel, last)
+  local c = filtered[channel]
+  if not c or not M.server then return end
+  if M.server:clients(channel) == 0 then filtered[channel] = nil; return end
+  local oldest = ring[1] and ring[1].seq or ring_seq + 1
+  local from = c.from_seq
+  if last then
+    local le, ls = last:match("^(%x+)%-(%d+)$")
+    ls = tonumber(ls)
+    if le ~= epoch or not ls or ls > ring_seq then
+      local okg, gap = pcall(json.encode, { event = "gap", reason = "unknown or earlier-serve id",
+        last_event_id = last, resumed_from = epoch .. "-" .. oldest })
+      if okg then pcall(function() M.server:broadcast("gap", gap, channel) end) end
+      from = oldest - 1
+    elseif ls < oldest - 1 then
+      local okg, gap = pcall(json.encode, { event = "gap", reason = "older than the replay ring",
+        last_event_id = last, missed = oldest - 1 - ls, resumed_from = epoch .. "-" .. oldest })
+      if okg then pcall(function() M.server:broadcast("gap", gap, channel) end) end
+      from = oldest - 1
+    else
+      from = ls
+    end
+  end
+  for _, rec in ipairs(ring) do
+    if rec.seq > from and wanted(c.rx, rec.name) then send(channel, rec) end
+  end
+  c.pending = false
+end
+
+M.route("GET", "/events", function(req)
+  local q = parse_query(req.query)
+  local rx = topics_rx(q.topics)
+  local last = (req.headers and req.headers["last-event-id"]) or q.last_event_id
+  if last == "" then last = nil end
+  if not rx and not last then return "stream" end
+  if type(last) == "string" and #last > 64 then return err(400, "Last-Event-ID too long") end
+  next_channel = next_channel + 1
+  local channel = "events:" .. next_channel
+  filtered[channel] = { rx = rx, pending = true, from_seq = ring_seq }
+  local t = require("uv").new_timer()
+  t:start(0, 0, function() t:close(); replay(channel, last) end)
+  return "stream", channel
+end, "server-sent events: everything on the bus, live; ?topics=glob,glob filters, Last-Event-ID (or ?last_event_id=) replays")
 
 -- ---------------------------------------------------------------------------
 -- the bridge: bus/events -> SSE
@@ -900,18 +980,41 @@ end, "server-sent events: everything on the bus, live")
 -- One subscription, forwarded to every attached client. Registered once and
 -- kept for the life of the server so a reconnecting client does not multiply
 -- handlers.
+--
+-- Control routes run as invocations named control:<METHOD>:<path>, so every
+-- poll of /fleet or /health would put a tool:* frame on every stream. Those
+-- stay off the stream unless start{trace_routes=true} or
+-- BOGGART_SERVE_TRACE_ROUTES=1 asks for them (BTEAM-24).
 local bridge_handle = nil
 
 local function install_bridge()
   if bridge_handle then return end
+  ring, ring_seq, ring_bytes, filtered = {}, 0, 0, {}
+  epoch = serve.token(4)
   bridge_handle = bog.events.on("*", function(name, data)
     if not M.server then return end
+    if not M.trace_routes and name:sub(1, 5) == "tool:" and type(data) == "table"
+      and type(data.name) == "string" and data.name:sub(1, 8) == "control:" then return end
     local okj, payload = pcall(json.encode, {
       event = name,
       at = os.time(),
       data = (type(data) == "table") and data or { value = tostring(data) },
     })
-    if okj then pcall(function() M.server:broadcast(name, payload) end) end
+    if not okj then return end
+    ring_seq = ring_seq + 1
+    local rec = { seq = ring_seq, name = name, payload = payload }
+    ring[#ring + 1] = rec
+    ring_bytes = ring_bytes + #payload
+    while #ring > M.RING or (ring_bytes > M.RING_BYTES and #ring > 1) do
+      ring_bytes = ring_bytes - #table.remove(ring, 1).payload
+    end
+    send("", rec)
+    for channel, c in pairs(filtered) do
+      if not c.pending then
+        if M.server:clients(channel) == 0 then filtered[channel] = nil
+        elseif wanted(c.rx, name) then send(channel, rec) end
+      end
+    end
   end, { desc = "serve: mirror events to SSE clients", source = "serve.lua" })
 end
 
@@ -954,6 +1057,7 @@ function M.start(opts)
   end
 
   M.hook_secrets = opts.hook_secrets
+  M.trace_routes = opts.trace_routes == true or os.getenv("BOGGART_SERVE_TRACE_ROUTES") == "1"
   local capabilities=opts.capabilities or {"*"}
   local policy,policy_error=require("policy").compile{{id="control-client",revision=1,
     capabilities={allow=capabilities}}}

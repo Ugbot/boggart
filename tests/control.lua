@@ -141,6 +141,82 @@ ok(bad.error ~= nil, "a prompt with no text is refused")
 local queued = json.decode(POST("/prompt", '{"text":"hello"}'))
 eq(queued.accepted, true, "a well-formed prompt is accepted")
 
+-- ---- /events: topic filters, quiet control routes, replay (BTEAM-24) -----
+local function frames(out)
+  local fs = {}
+  for block in (out or ""):gsub("\r", ""):gmatch("(.-)\n\n") do
+    local f = {}
+    for line in block:gmatch("[^\n]+") do
+      local k, v = line:match("^(%a+): ?(.*)$")
+      if k then f[k] = v end
+    end
+    if f.event then fs[#fs + 1] = f end
+  end
+  return fs
+end
+local function stream(query, extra, secs)
+  return proc.start(string.format("curl -sS -N --max-time %s %s %s '%s/events%s'",
+    secs or 3, default_auth, extra or "", base, query or ""))
+end
+local function settle() proc.run("sleep 0.4", 5) end
+local filtered_s, plain_s = stream("?topics=serve:*"), stream("")
+settle()
+for _ = 1, 3 do GET("/health") end
+POST("/hooks/quiet", '{"note":"HOOK_BODY_SECRET"}')
+POST("/prompt", '{"text":"PROMPT_TEXT_SECRET"}')
+bog.events.emit("serve:marker", { n = 1 })
+bog.events.emit("other:thing", { n = 2 })
+local f_out, p_out = filtered_s:wait().out or "", plain_s:wait().out or ""
+local ff, pf = frames(f_out), frames(p_out)
+local f_names, bad = {}, 0
+for _, f in ipairs(ff) do f_names[f.event] = true; if not f.event:match("^serve:") then bad = bad + 1 end end
+eq(bad, 0, "?topics=serve:* carries only serve:* frames")
+ok(f_names["serve:marker"] and f_names["serve:prompt"], "and does carry them")
+local control_frames, leaked, marker_id = 0, 0, nil
+for _, f in ipairs(pf) do
+  if f.event:match("^tool:") then
+    if f.data:find('"name":"control:', 1, true) then control_frames = control_frames + 1 end
+    if f.data:find("HOOK_BODY_SECRET", 1, true) or f.data:find("PROMPT_TEXT_SECRET", 1, true) then leaked = leaked + 1 end
+  end
+  if f.event == "serve:marker" then marker_id = f.id end
+end
+eq(control_frames, 0, "control-route polls put no tool:* frames on the stream")
+eq(leaked, 0, "a /prompt or /hooks body never rides a tool:* frame")
+ok(p_out:find("other:thing", 1, true) and p_out:find("hook:quiet", 1, true), "the unfiltered stream has everything else")
+ok(marker_id and marker_id:match("^%x+%-%d+$"), "frames carry an id: " .. tostring(marker_id))
+
+-- the same poll with route tracing asked for does show the route (and only a summary of it)
+local observed
+local oh = bog.events.on("tool:before", function(_, d)
+  if type(d.name) == "string" and d.name:find("/hooks", 1, true) then observed = d.input end end)
+POST("/hooks/quiet", '{"note":"HOOK_BODY_SECRET"}')
+bog.events.off(oh)
+ok(observed and observed.path == "/hooks/quiet" and observed.bytes > 0 and observed.req == nil,
+  "tool:before for a route shows method, path and size, not the request")
+S.trace_routes = true
+local traced_s = stream("", "", 2); settle(); GET("/health")
+ok((traced_s:wait().out or ""):find('"name":"control:', 1, true), "trace_routes shows control routes")
+S.trace_routes = false
+
+-- replay: everything after the id, through the same filter
+bog.events.emit("replay:one", {}); bog.events.emit("replay:two", {})
+local r_out = stream("?topics=replay:*", "-H 'Last-Event-ID: " .. tostring(marker_id) .. "'", 1):wait().out or ""
+local rf = frames(r_out)
+ok(#rf == 2 and rf[1].event == "replay:one" and rf[2].event == "replay:two", "Last-Event-ID replays missed frames, in order, filtered")
+local all_out = stream("?last_event_id=" .. tostring(marker_id), "", 1):wait().out or ""
+ok(all_out:find("other:thing", 1, true) and all_out:find("replay:two", 1, true)
+  and not all_out:find("serve:marker", 1, true), "?last_event_id= replays from after that id")
+local saved_ring = S.RING
+S.RING = 3
+for i = 1, 5 do bog.events.emit("fill:" .. i, {}) end
+local g_out = stream("", "-H 'Last-Event-ID: " .. tostring(marker_id) .. "'", 1):wait().out or ""
+local gf = frames(g_out)
+ok(gf[1] and gf[1].event == "gap" and g_out:find("fill:5", 1, true) and not g_out:find("replay:one", 1, true),
+  "an id older than the ring gets event: gap, then what is held")
+S.RING = saved_ring
+local e_out = stream("", "-H 'Last-Event-ID: 0000-1'", 1):wait().out or ""
+ok(frames(e_out)[1] and frames(e_out)[1].event == "gap", "an id from another serve gets event: gap")
+
 S.stop()
 
 -- ---- C: the token check --------------------------------------------------

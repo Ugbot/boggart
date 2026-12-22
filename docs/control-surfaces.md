@@ -184,7 +184,7 @@ Plus the two rules that must not be Lua:
 | `/threads…` | the thread loop every client shares: open, prompt, approve, cancel, diff, commit, push, archive, remove; contract in [serve-threads-api.md](serve-threads-api.md) (threads/1) |
 | `POST /hooks/<name>` | **an outside event becomes `hook:<name>`**; a GitHub delivery also becomes `hook:github.<event>` |
 | `GET,POST,DELETE /triggers…` | schedules and event bindings |
-| `GET /events` | SSE: every event on the bus, live |
+| `GET /events` | SSE: every event on the bus, live; `?topics=` globs filter, `Last-Event-ID` replays ([events.md](events.md)) |
 
 **Static mounts.** `control.static(prefix, dir, {public=, index=})` serves the
 files under `dir` at `prefix` (`/ui` covers `/ui` and `/ui/...`, never `/uix`);

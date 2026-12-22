@@ -48,7 +48,9 @@
  *     req.headers holds the request's headers by lowercased name, minus
  *     Authorization, Proxy-Authorization and Cookie.
  *   srv:port()                  the bound port (0 asks the OS to choose)
- *   srv:broadcast(event, data)  push one SSE frame to every attached stream
+ *   srv:broadcast(event, data[, channel[, id]])  push one SSE frame to every
+ *                               stream on the channel ("" = global), with an
+ *                               `id:` line when id is given
  *   srv:clients()               how many streams are attached
  *   srv:ws_send(id, data[, binary])  one WebSocket message -> true | false
  *   srv:ws_close(id[, code, reason]) start the closing handshake -> true | false
@@ -395,14 +397,20 @@ static void stream_read(uv_stream_t *stream,ssize_t nread,const uv_buf_t *buf) {
   Conn *c=stream->data;free(buf->base);
   if(nread!=0)conn_close(c); /* EOF or unexpected client input after upgrade. */
 }
-static int stream_write(Conn *c,const char *event,size_t event_length,const char *data,size_t length) {
+/* id (may be NULL) becomes the frame's `id:` line, which a reconnecting
+ * EventSource sends back as Last-Event-ID (BTEAM-24). */
+static int stream_write_id(Conn *c,const char *event,size_t event_length,const char *data,size_t length,const char *id) {
   if(length>MAX_WRITE_QUEUE-256){conn_close(c);return -1;}
-  size_t capacity=length+event_length+32;char *frame=malloc(capacity);
+  size_t idl=id ? strlen(id) : 0;
+  size_t capacity=length+event_length+idl+40;char *frame=malloc(capacity);
   if(!frame){conn_close(c);return -1;}
-  int prefix=snprintf(frame,capacity,"event: %s\ndata: ",event);
+  int prefix=id ? snprintf(frame,capacity,"id: %s\nevent: %s\ndata: ",id,event) : snprintf(frame,capacity,"event: %s\ndata: ",event);
   if(prefix<0 || (size_t)prefix+length+2>capacity){free(frame);conn_close(c);return -1;}
   memcpy(frame+prefix,data,length);frame[prefix+length]='\n';frame[prefix+length+1]='\n';
   return conn_write(c,frame,(size_t)prefix+length+2);
+}
+static int stream_write(Conn *c,const char *event,size_t event_length,const char *data,size_t length) {
+  return stream_write_id(c,event,event_length,data,length,NULL);
 }
 /* Upgrade only after Lua has authorized the exact channel and initial frame. */
 static void respond_stream(Conn *c,const char *initial,size_t initial_length) {
@@ -1448,10 +1456,12 @@ static int l_broadcast(lua_State *L) {
   size_t dlen = 0;
   const char *data = luaL_optlstring(L, 3, "", &dlen);
   const char *channel=lua_isnoneornil(L,4) ? "" : channel_argument(L,4);
+  size_t id_length=0;const char *id=lua_isnoneornil(L,5) ? NULL : luaL_checklstring(L,5,&id_length);
+  luaL_argcheck(L,!id || (id_length<=128 && strlen(id)==id_length && !strchr(id,'\r') && !strchr(id,'\n')),5,"invalid SSE id");
   int sent = 0;
   for (Conn *c = s->conns; c; c = c->next) {
     if (!c->is_stream || c->closing || strcmp(c->channel,channel)) continue;
-    if(stream_write(c,event,event_length,data,dlen)==0)sent++;
+    if(stream_write_id(c,event,event_length,data,dlen,id)==0)sent++;
   }
   lua_pushinteger(L, sent);
   return 1;
