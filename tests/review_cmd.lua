@@ -16,6 +16,11 @@
 --             someone outside eng cannot read it (#115)
 --   cleanup   no review worktree or fetched ref is left after a run, a model
 --             failure, unparseable output or an error thrown mid-review (#5757)
+--   swarm     --swarm: one reviewer per lens, duplicates on a line merged,
+--             each finding checked by a refuting reader; refuted ones kept in
+--             the artifact and not posted; a failed lens fails the review
+--   follow-up a re-review replies once under each earlier boggart line
+--             comment whose finding it no longer makes
 --   usage     --help prints the verb's own usage, from the real binary too
 -- Skips (77) when git is not on PATH.
 local uv = require("uv")
@@ -233,6 +238,123 @@ F.finish(xpcall(function()
   out, code = P.main({ "7" })
   eq(code, 1, "gh pr view failing exits 1")
   os.remove(D .. "/view.exit")
+
+  -- ---- the swarm: lenses, merge, refuting check (BTEAM-13 remainder 1) -----------------------
+  out, code = P.main({ "7", "--lenses", "correctness,nope" })
+  eq(code, 2, "an unknown lens is a usage error")
+  local o1 = P.parse({ "7", "--swarm" })
+  eq(#o1.lenses, 4, "--swarm is every lens"); eq(o1.verify, true, "the swarm checks by default")
+  eq(P.parse({ "7", "--swarm", "--no-verify" }).verify, false, "--no-verify turns the check off")
+  eq(P.parse({ "7" }).verify, false, "a single pass is not checked unless asked")
+
+  local function finding(file, line, sev, title)
+    return { file = file, line = line, severity = sev, title = title, body = title .. " because" }
+  end
+  local lens_answers = {
+    correctness = { finding("b.lua", 2, "high", "expression split over two lines"),
+                    finding("a.txt", 2, "low", "speculative race on two") },
+    security = { finding("b.lua", 2, "medium", "dangling operator lets input through"),
+                 finding("b.lua", 4, "medium", "garbled return check") },
+    performance = {},
+    standards = { finding("a.txt", 1, "low", "no test for the change") },
+  }
+  local calls = { lens = {}, verify = {} }
+  P.chat_impl = function(system, user)
+    if system == P.VERIFY_SYSTEM then
+      calls.verify[#calls.verify + 1] = user
+      if user:find("speculative", 1, true) then return '{"verdict": "refuted", "why": "two is a constant"}' end
+      if user:find("garbled", 1, true) then return "I am not sure." end
+      return '{"verdict": "confirmed", "why": "real"}'
+    end
+    local lens = system:match("Yours is (%a+):")
+    calls.lens[#calls.lens + 1] = lens
+    if lens == "security" and calls.fail_security then error("security reviewer down") end
+    return json.encode({ summary = lens .. " looked", findings = lens_answers[lens] })
+  end
+  local posts0 = lines(D .. "/review.log")
+  out, code = P.main({ "7", "--swarm", "--json" })
+  eq(code, 0, "the swarm review exits 0: " .. tostring(out))
+  local rs = json.decode(out)
+  eq(table.concat(calls.lens, ","), "correctness,security,performance,standards", "one reviewer per lens, in order")
+  eq(#calls.verify, 4, "one check per merged finding (the duplicate on b.lua:2 is checked once)")
+  eq(#rs.findings, 3, "the refuted finding is not among the findings")
+  eq(#rs.refuted, 1, "and is kept in the artifact as refuted")
+  eq(rs.refuted[1].title, "speculative race on two", "the refuted one")
+  eq(rs.refuted[1].verdict_why, "two is a constant", "with the checker's reason")
+  local sby = {}
+  for _, f in ipairs(rs.findings) do sby[f.file .. ":" .. tostring(f.line)] = f end
+  eq(sby["b.lua:2"].lens, "correctness,security", "two lenses on one line are one finding naming both")
+  eq(sby["b.lua:2"].severity, "high", "the more severe wording kept")
+  eq(sby["b.lua:2"].verdict, "confirmed", "a confirmed finding")
+  eq(sby["b.lua:4"].verdict, "unverified", "a checker with no verdict keeps the finding, marked")
+  eq(sby["a.txt:1"].lens, "standards", "the standards finding")
+  local vb
+  for _, u in ipairs(calls.verify) do if u:find("dangling", 1, true) or u:find("expression split", 1, true) then vb = u end end
+  ok(vb and vb:find("+++ b/b.lua", 1, true) and not vb:find("+++ b/a.txt", 1, true),
+    "the checker of a b.lua finding sees b.lua's diff only")
+  eq(lines(D .. "/review.log"), posts0 + 1, "the swarm posts one review")
+  local sp = json.decode(read(D .. "/review." .. (posts0 + 1) .. ".json") or "null")
+  ok(not (sp.body .. json.encode(sp.comments)):find("speculative", 1, true), "a refuted finding is not posted")
+  ok(sp.body:find("Reviewed by lens (correctness, security, performance, standards)", 1, true)
+    and sp.body:find("1 refuted and not posted", 1, true), "the body says how it was reviewed")
+  local sb4
+  for _, c in ipairs(sp.comments) do if c.line == 4 then sb4 = c end end
+  ok(sb4 and sb4.body:find("not checked", 1, true), "an unchecked finding says so on the PR")
+  local sa = json.decode(read(rs.artifact_path) or "null")
+  local sre = P.render(sa)
+  eq(sre.body, sp.body, "the swarm artifact renders the posted body")
+  eq(json.encode(sre.comments), json.encode(sp.comments), "and the posted comments")
+  leftovers("swarm")
+
+  calls.fail_security = true
+  out, code = P.main({ "7", "--swarm" })
+  eq(code, 1, "a lens that fails fails the review")
+  ok(out:find("security reviewer", 1, true) ~= nil, "and names the lens: " .. out)
+  eq(lines(D .. "/review.log"), posts0 + 1, "nothing posted when a lens failed")
+  leftovers("lens failure")
+
+  -- ---- follow-ups on an earlier review (BTEAM-13 remainder 2) ---------------------------------
+  P.chat_impl = function() return answer end
+  answer = json.encode({ summary = "s", findings = {
+    { file = "b.lua", line = 2, severity = "high", title = "expression split over two lines", body = "x" } } })
+  local still = P.finding_key({ file = "b.lua", title = "Expression split over two lines!" })
+  local gone = P.finding_key({ file = "a.txt", title = "added line" })
+  local function mark(k) return "text\n\n<!-- " .. P.FINDING_MARK .. k .. " -->" end
+  -- the slurped shape: one list per page
+  write(D .. "/inline.json", json.encode({
+    { { id = 501, body = mark(gone), commit_id = "0ld", path = "a.txt" },
+      { id = 502, body = mark(still), commit_id = "0ld", path = "b.lua" },
+      { id = 503, body = mark("00000000000000aa"), commit_id = "0ld", path = "a.txt" } },
+    { { id = 504, in_reply_to_id = 503, body = "done\n\n" .. P.FOLLOW_MARK },
+      { id = 505, body = mark("00000000000000bb"), commit_id = head, path = "b.lua" },
+      { id = 506, body = "a person's comment", commit_id = "0ld", path = "b.lua" } } }))
+  out, code = P.main({ "7", "--json" })
+  eq(code, 0, "a re-review exits 0: " .. tostring(out))
+  local rf = json.decode(out)
+  eq(json.encode(rf.followups), "[501]", "only the earlier finding no longer made, not yet answered, on another commit")
+  -- a reply body spans lines in the log, so count the calls, not the lines
+  local function replies() local n = 0; for _ in (read(D .. "/reply.log") or ""):gmatch("/replies") do n = n + 1 end; return n end
+  eq(replies(), 1, "one reply posted")
+  local rl = read(D .. "/reply.log") or ""
+  ok(rl:find("repos/o/r/pulls/7/comments/501/replies", 1, true) and rl:find("no longer finds this", 1, true)
+    and rl:find(P.FOLLOW_MARK, 1, true), "a marked reply under comment 501: " .. rl)
+  local fp = json.decode(read(D .. "/review." .. lines(D .. "/review.log") .. ".json") or "null")
+  ok(fp.comments[1].body:find(P.FINDING_MARK .. still, 1, true) ~= nil, "a line comment carries its finding key")
+  ok((read(D .. "/calls.log") or ""):find("--slurp", 1, true) ~= nil, "every page of comments is read")
+  -- the reply from this run now sits under 501 in what GitHub would return
+  write(D .. "/inline.json", json.encode({
+    { id = 501, body = mark(gone), commit_id = "0ld", path = "a.txt" },
+    { id = 507, in_reply_to_id = 501, body = "x\n\n" .. P.FOLLOW_MARK } }))
+  out, code = P.main({ "7", "--json" })
+  eq(code, 0, "a third review exits 0")
+  eq(#json.decode(out).followups, 0, "an answered comment is not answered again")
+  eq(replies(), 1, "still one reply")
+  write(D .. "/inline.json", "not json")
+  out, code = P.main({ "7", "--json" })
+  eq(code, 0, "a follow-up that cannot read the comments does not fail the review")
+  ok(json.decode(out).followup_error ~= nil, "but says so")
+  os.remove(D .. "/inline.json")
+  leftovers("follow-ups")
 
   -- ---- the real binary's --help ----------------------------------------------------------------
   local bin = os.getenv("BOGGART_TEST_BIN")

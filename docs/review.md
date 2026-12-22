@@ -11,6 +11,7 @@ boggart review 123 --dry-run       # review and print; post nothing
 boggart review <url> --json        # print the review artifact as JSON
 boggart review 123 --model strong  # a model or preset other than the current one
 boggart review 123 --team eng      # also share the review with team eng (see below)
+boggart review 123 --swarm         # one reviewer per lens, each finding checked (see below)
 ```
 
 It needs `gh` signed in (or `GH_TOKEN` set) and a clone of the repository as
@@ -51,6 +52,34 @@ the current directory. `BOGGART_GH` names another gh binary.
    the PR shows; `boggart team artifacts` lists it.
 8. One `POST repos/<owner>/<repo>/pulls/N/reviews` with event `COMMENT` on the
    reviewed commit. A bot review never approves or requests changes.
+9. Follow-ups. Each line comment carries a hidden key for its finding (a hash
+   of the file and the title, not the line, so it survives lines moving).
+   Before posting, the PR's line comments are read (every page); after
+   posting, each earlier boggart comment on another commit whose finding this
+   review no longer makes gets one reply, "boggart review of <sha> no longer
+   finds this". A comment already answered is not answered again. A failure
+   here is reported (`followup_error`) and does not undo the review.
+
+## The swarm
+
+`--swarm` replaces the single pass of step 4 with one reviewer per lens:
+`correctness`, `security`, `performance` and `standards`, each told to stay in
+its area. `--lenses correctness,security` picks some. Every lens must answer:
+a lens that fails fails the review and nothing is posted, because a review
+missing one area would read as clean.
+
+The answers are merged: two reviewers on the same line are one finding, the
+more severe wording kept, and `lens` names both (`correctness,security`).
+After the cut to `--max-findings`, each finding goes to a checker whose job is
+to refute it, with that file's diff. A refuted finding is kept in the
+artifact's `refuted` list with the checker's reason and is not posted. A
+checker that gives no verdict leaves the finding in, marked
+`verdict = "unverified"`, and the comment says it was not checked. The
+review's body says which lenses ran and how many findings were refuted.
+
+`--no-verify` runs the swarm without the check; `--verify` adds the check to
+a single pass. The reviewers run one after another, so a swarm review costs
+one model call per lens plus one per finding kept.
 
 The worktree and the fetched refs are removed on every exit, including errors.
 Exit status: 0 reviewed, 1 an error (nothing posted), 2 a usage error.
@@ -90,11 +119,8 @@ jobs:
 
 ## Not built yet
 
-- One model pass reviews the whole diff. The planned version fans out to
-  specialised reviewers (correctness, security, performance, standards) as
-  swarm actors, and each finding is checked by a second agent before it is
-  posted.
-- A review of a later push does not yet reply to or resolve the comments of
-  an earlier review.
+- A review of a later push replies under the comments it no longer makes but
+  does not mark their threads resolved (that is GitHub's GraphQL
+  `resolveReviewThread`, not called).
 - There is no packaged GitHub Action yet: the workflow above runs the binary
   directly.
