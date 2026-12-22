@@ -17,6 +17,15 @@ contract. It talks to a running serve, or runs the same serve core in its own
 process. `boggart acp` ([acp.md](acp.md)), the Agent Client Protocol agent, is
 another: each ACP session is a thread attached to the session's directory.
 
+The whole HTTP surface, these routes and the rest of serve's, is published as
+an OpenAPI 3.1 document: [openapi.json](openapi.json), generated from the
+route table by `boggart --eval tools/openapi.lua > docs/openapi.json`
+(`lua/openapi.lua`), and served live as `GET /openapi.json`. The ctest
+`openapi_spec` fails when a route and the document disagree.
+[`sdk/python/boggart_serve.py`](../sdk/python/boggart_serve.py) is a minimal
+client (one file, the standard library): health, `/prompt`, threads and their
+turns, and `boggart_run` over `/mcp`.
+
 ## Versioning
 
 The contract is `threads/1`. Every JSON body the API returns carries

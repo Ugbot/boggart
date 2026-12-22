@@ -54,7 +54,7 @@ What the field converged on, in rough order of how often it appeared:
 | **Permission *policy engines*** — glob rules, deny > ask > allow, per-agent overrides | OpenCode, Qwen (fork-profiles), Codex, Claude Code, dsh | mode enum only |
 | **Sub-agents with scoped permissions + worktree isolation** | Qwen, Devin, OpenCode, Grok Build | swarm ✅, scoping ◐, worktrees ◐ |
 | **Background / scheduled / triggered agents** | Qwen (background, channels), Devin (automations: cron/RRULE, webhook, Jira, Linear, Slack) | ❌ |
-| **A client/server control plane** (HTTP + SSE + OpenAPI + generated SDK) | OpenCode, dsh (web-first) | ❌ |
+| **A client/server control plane** (HTTP + SSE + OpenAPI + generated SDK) | OpenCode, dsh (web-first) | ◐ `boggart serve`, OpenAPI 3.1 (docs/openapi.json), a minimal Python client; no generated SDK |
 | **ACP** (Agent Client Protocol) as the editor-interop standard | 25+ agents, JetBrains/Zed/Neovim, dsh ships an `acp` profile | ✅ `boggart acp` (docs/acp.md) |
 | **Skills as a first-class artifact, plus a loop that writes them** | Qwen `/learn`, Claude Code, OpenCode | ✅ skills, ◐ the loop |
 | **Explicit cost/token budgets per goal or session** | Qwen goal budgets, Devin ACUs | ◐ turn budgets |
@@ -159,7 +159,7 @@ Legend: ✅ have · ◐ partial · ❌ absent · — not applicable.
 | Desktop | ✅ studio | ✅ (2026-08-06) | ✅ web-first | ✅ | ✅ Devin Desktop |
 | Web / mobile | ❌ | ✅ | ✅ | ✅ | ✅ |
 | IDE extension | ❌ | ✅ VS Code, Zed, JetBrains | ◐ | ✅ | ✅ |
-| **Control server** (HTTP + SSE + OpenAPI + SDK) | ❌ | ◐ | ✅ | ✅ **the design to copy** | ✅ API v3 + PATs |
+| **Control server** (HTTP + SSE + OpenAPI + SDK) | ◐ serve + OpenAPI, minimal SDK | ◐ | ✅ | ✅ **the design to copy** | ✅ API v3 + PATs |
 | **ACP** (editor interop standard) | ❌ | ◐ | ✅ `acp` profile | ◐ | — |
 | CI / GitHub Action | ◐ headless | ✅ | ✅ headless profile | ✅ | ✅ |
 | Chat channels (Slack/Telegram/DingTalk/…) | ❌ | ✅ | ◐ | ❌ | ✅ Slack |

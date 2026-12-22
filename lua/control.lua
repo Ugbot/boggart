@@ -388,6 +388,13 @@ M.route("GET", "/routes", function()
   return ok({ routes = out, mounts = mounts })
 end, "this list")
 
+-- The OpenAPI document of this table, built from it on each call so it can
+-- never describe routes this serve does not have (lua/openapi.lua, BTEAM-83).
+M.route("GET", "/openapi.json", function()
+  local api = require("openapi")
+  return 200, api.render(api.spec(M.routes)), { content_type = "application/json" }
+end, "the OpenAPI 3.1 document of these routes, generated from the route table")
+
 M.route("GET", "/tools", function()
   local names = {}
   for name, def in pairs(bog.tools.registry or {}) do

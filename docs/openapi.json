@@ -1,0 +1,4979 @@
+{
+  "components": {
+    "schemas": {
+      "Thread": {
+        "description": "a thread (docs/serve-threads-api.md)",
+        "properties": {
+          "active_turn": {
+            "description": "the running or queued turn, null when idle"
+          },
+          "base": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "sid": {
+            "description": "its session",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              }
+            ]
+          },
+          "state": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "description": "The HTTP control surface of `boggart serve`, generated from its route table (lua/openapi.lua). Every route needs the serve's bearer token unless a static mount makes it public.",
+    "title": "boggart serve",
+    "version": "1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/agents": {
+      "get": {
+        "operationId": "get_agents",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the live fleet roster: the scheduler's agents, as GET /fleet's swarm rows",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/approvals": {
+      "get": {
+        "operationId": "get_approvals",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "every pending approval (serve turns, Fleet agents, asks parked before a restart); ?thread=",
+        "tags": [
+          "approvals"
+        ]
+      }
+    },
+    "/approvals/{request_id}": {
+      "post": {
+        "operationId": "post_approvals_request_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "answer a pending approval: {decision: allow|deny|always}; 409 stale_request when it is no longer pending",
+        "tags": [
+          "approvals"
+        ]
+      }
+    },
+    "/cancel": {
+      "post": {
+        "operationId": "post_cancel",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "cancel the running turn / fleet",
+        "tags": [
+          "cancel"
+        ]
+      }
+    },
+    "/events": {
+      "get": {
+        "operationId": "get_events",
+        "parameters": [
+          {
+            "description": "comma-separated event globs",
+            "in": "query",
+            "name": "topics",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "last_event_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Last-Event-ID",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "server-sent events"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "server-sent events: everything on the bus, live; ?topics=glob,glob filters, Last-Event-ID (or ?last_event_id=) replays",
+        "tags": [
+          "events"
+        ]
+      }
+    },
+    "/fleet": {
+      "get": {
+        "operationId": "get_fleet",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "read copied server Fleet metadata and actual runtime capabilities",
+        "tags": [
+          "fleet"
+        ]
+      }
+    },
+    "/fleet/commands": {
+      "post": {
+        "operationId": "post_fleet_commands",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "route a sequence-checked action to the exact live agent runtime",
+        "tags": [
+          "fleet"
+        ]
+      }
+    },
+    "/fleet/launch": {
+      "post": {
+        "operationId": "post_fleet_launch",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "launch a single server-owned native agent with literal argv",
+        "tags": [
+          "fleet"
+        ]
+      }
+    },
+    "/fleet/ops": {
+      "post": {
+        "operationId": "post_fleet_ops",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "diff, commit or push in a Fleet agent's working directory: {agent_id, generation, action=diff|commit|push, message?, remote?, mode?, confirm?} -> 202 {op}",
+        "tags": [
+          "fleet"
+        ]
+      }
+    },
+    "/fleet/ops/{op}": {
+      "get": {
+        "operationId": "get_fleet_ops_op",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "op",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "a Fleet diff, commit or push operation: its state and result",
+        "tags": [
+          "fleet"
+        ]
+      }
+    },
+    "/fleet/stream": {
+      "get": {
+        "operationId": "get_fleet_stream",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "observe server Fleet snapshots on a dedicated native channel",
+        "tags": [
+          "fleet"
+        ]
+      }
+    },
+    "/health": {
+      "get": {
+        "operationId": "get_health",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "agents": {
+                      "type": "integer"
+                    },
+                    "build": {
+                      "type": "string"
+                    },
+                    "clients": {
+                      "type": "integer"
+                    },
+                    "integrations": {
+                      "type": "object"
+                    },
+                    "mode": {
+                      "type": "string"
+                    },
+                    "model": {
+                      "type": "string"
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "session": {
+                      "type": "integer"
+                    },
+                    "version": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "the serve is up"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "liveness, version, current model, fleet size and integration status",
+        "tags": [
+          "health"
+        ]
+      }
+    },
+    "/hooks/{name}": {
+      "post": {
+        "operationId": "post_hooks_name",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "deliver an external event as hook:<name> (and hook:github.<event> for a GitHub delivery); a hook with a secret needs X-Hub-Signature-256",
+        "tags": [
+          "hooks"
+        ]
+      }
+    },
+    "/integrate": {
+      "post": {
+        "operationId": "post_integrate",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "merge branches (or threads' branches) onto a base in a scratch worktree: {repo, base, branches?, threads?, strategy?=merge, keep?, approve?, confirm?} -> 202 {op}; GET /integrate/<op> for the report (per branch: merged|up_to_date|conflict with paths|missing). approve moves the base only when every branch merged clean (ff-only where it is checked out and clean, else update-ref with the old sha)",
+        "tags": [
+          "integrate"
+        ]
+      }
+    },
+    "/integrate/{op}": {
+      "get": {
+        "operationId": "get_integrate_op",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "op",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "an integrate operation: its state and report",
+        "tags": [
+          "integrate"
+        ]
+      }
+    },
+    "/integrations": {
+      "get": {
+        "operationId": "get_integrations",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "integration status: MCP servers (name, source, state, tools), station link, tracker backend",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/layout": {
+      "get": {
+        "operationId": "get_layout",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "read the bounded server-owned workspace/surface/pane hierarchy",
+        "tags": [
+          "layout"
+        ]
+      }
+    },
+    "/layout/checkpoint": {
+      "get": {
+        "operationId": "get_layout_checkpoint",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "export bounded layout, cwd and plain history without execution credentials",
+        "tags": [
+          "layout"
+        ]
+      }
+    },
+    "/layout/checkpoints/{host_id}/{name}": {
+      "get": {
+        "operationId": "get_layout_checkpoints_host_id_name",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "host_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "read a named checkpoint to inspect an uncertain import without replaying it",
+        "tags": [
+          "layout"
+        ]
+      },
+      "post": {
+        "operationId": "post_layout_checkpoints_host_id_name",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "host_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "create a new inactive named checkpoint; existing sessions are never overwritten",
+        "tags": [
+          "layout"
+        ]
+      }
+    },
+    "/layout/commands": {
+      "post": {
+        "operationId": "post_layout_commands",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "apply a validated layout command against an exact host identity and revision",
+        "tags": [
+          "layout"
+        ]
+      }
+    },
+    "/layout/session": {
+      "get": {
+        "operationId": "get_layout_session",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "inspect named SQLite checkpoint/recovery status without execution credentials",
+        "tags": [
+          "layout"
+        ]
+      }
+    },
+    "/layout/session/recover": {
+      "post": {
+        "operationId": "post_layout_session_recover",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "archive original bytes and resume saving the current layout under an exact owner and recovery preview",
+        "tags": [
+          "layout"
+        ]
+      }
+    },
+    "/layout/session/recovery": {
+      "get": {
+        "operationId": "get_layout_session_recovery",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "preview explicit recovery of an owned blocked checkpoint without writing or starting processes",
+        "tags": [
+          "layout"
+        ]
+      }
+    },
+    "/layout/session/recovery/status": {
+      "get": {
+        "operationId": "get_layout_session_recovery_status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "observe recovery completion and archive metadata without changing a preview or replaying a write",
+        "tags": [
+          "layout"
+        ]
+      }
+    },
+    "/layout/stream": {
+      "get": {
+        "operationId": "get_layout_stream",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "observe initial and committed layout snapshots on a dedicated native channel",
+        "tags": [
+          "layout"
+        ]
+      }
+    },
+    "/mcp": {
+      "get": {
+        "operationId": "get_mcp",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "MCP: no server-initiated stream (405, as the transport allows)",
+        "tags": [
+          "mcp"
+        ]
+      },
+      "post": {
+        "operationId": "post_mcp",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "description": "one JSON-RPC 2.0 message (MCP Streamable HTTP)",
+                "properties": {
+                  "id": {
+                    "oneOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "integer"
+                      }
+                    ]
+                  },
+                  "jsonrpc": {
+                    "const": "2.0"
+                  },
+                  "method": {
+                    "type": "string"
+                  },
+                  "params": {
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "jsonrpc",
+                  "method"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "the JSON-RPC response; boggart_run waits for the answer up to wait_s"
+          },
+          "202": {
+            "description": "a notification: no response"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "MCP (Streamable HTTP): one JSON-RPC message per POST; the allow-listed tools and boggart_*",
+        "tags": [
+          "mcp"
+        ]
+      }
+    },
+    "/mcp/servers": {
+      "get": {
+        "operationId": "get_mcp_servers",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "MCP servers boggart is a client of: name, source, state, tools, reason (no env/header values)",
+        "tags": [
+          "mcp"
+        ]
+      }
+    },
+    "/mcp/servers/{name}/{verb}": {
+      "post": {
+        "operationId": "post_mcp_servers_name_verb",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "verb",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "POST /mcp/servers/:name/reconnect|approve|deny (approve: a repository's .mcp.json server)",
+        "tags": [
+          "mcp"
+        ]
+      }
+    },
+    "/model": {
+      "get": {
+        "operationId": "get_model",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the model this serve's turns use",
+        "tags": [
+          "model"
+        ]
+      },
+      "post": {
+        "operationId": "post_model",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "set the model for this serve's turns: {model}; a thread with its own model keeps it",
+        "tags": [
+          "model"
+        ]
+      }
+    },
+    "/models": {
+      "get": {
+        "operationId": "get_models",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the catalog: current destination, roles, providers (keyed or not), models",
+        "tags": [
+          "models"
+        ]
+      }
+    },
+    "/models/refresh": {
+      "post": {
+        "operationId": "post_models_refresh",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "pull a provider's published catalog",
+        "tags": [
+          "models"
+        ]
+      }
+    },
+    "/models/role": {
+      "post": {
+        "operationId": "post_models_role",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "bind a role to a model (or an ordered fallback list)",
+        "tags": [
+          "models"
+        ]
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "operationId": "get_openapi_json",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "this document"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the OpenAPI 3.1 document of these routes, generated from the route table",
+        "tags": [
+          "openapi.json"
+        ]
+      }
+    },
+    "/pair": {
+      "post": {
+        "operationId": "post_pair",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "redeem a one-time pairing code (as the bearer) for a scoped token: {label?} -> {token, id, scope}",
+        "tags": [
+          "pair"
+        ]
+      }
+    },
+    "/permissions": {
+      "get": {
+        "operationId": "get_permissions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the current permission mode and rules",
+        "tags": [
+          "permissions"
+        ]
+      },
+      "post": {
+        "operationId": "post_permissions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "set the mode and/or the rule table",
+        "tags": [
+          "permissions"
+        ]
+      }
+    },
+    "/projects": {
+      "get": {
+        "operationId": "get_projects",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the projects, and which one is current",
+        "tags": [
+          "projects"
+        ]
+      },
+      "post": {
+        "operationId": "post_projects",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "create a project",
+        "tags": [
+          "projects"
+        ]
+      }
+    },
+    "/projects/{name}/switch": {
+      "post": {
+        "operationId": "post_projects_name_switch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "switch the current project",
+        "tags": [
+          "projects"
+        ]
+      }
+    },
+    "/prompt": {
+      "post": {
+        "operationId": "post_prompt",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "approvals": {
+                    "enum": [
+                      "park",
+                      "headless"
+                    ],
+                    "type": "string"
+                  },
+                  "prompt": {
+                    "description": "alias of text",
+                    "type": "string"
+                  },
+                  "sid": {
+                    "description": "run in this session",
+                    "oneOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "integer"
+                      }
+                    ]
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "thread": {
+                    "description": "run in this thread (as POST /threads/{thread_id}/prompt)",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "accepted": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "queued; serve:running and serve:done on /events follow it"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "accepted": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "thread_id": {
+                      "type": "string"
+                    },
+                    "turn": {
+                      "type": "object"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "queued in a thread"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "no text, or a bad field"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "queue a prompt as a turn (async; watch /events for the result); `sid` picks the session, `thread` a thread",
+        "tags": [
+          "prompt"
+        ]
+      }
+    },
+    "/questions": {
+      "get": {
+        "operationId": "get_questions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "every open agent question (choose) on this serve, threads' and other serve jobs'",
+        "tags": [
+          "questions"
+        ]
+      }
+    },
+    "/questions/{question_id}": {
+      "post": {
+        "operationId": "post_questions_question_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "question_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "answer any open question: {key|index|text|cancel}",
+        "tags": [
+          "questions"
+        ]
+      }
+    },
+    "/routes": {
+      "get": {
+        "operationId": "get_routes",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "mounts": {
+                      "items": {
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "routes": {
+                      "items": {
+                        "properties": {
+                          "desc": {
+                            "type": "string"
+                          },
+                          "method": {
+                            "type": "string"
+                          },
+                          "path": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "every route"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "this list",
+        "tags": [
+          "routes"
+        ]
+      }
+    },
+    "/sessions": {
+      "get": {
+        "operationId": "get_sessions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "recent sessions",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/terminals": {
+      "get": {
+        "operationId": "get_terminals",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "list bounded server terminal metadata",
+        "tags": [
+          "terminals"
+        ]
+      },
+      "post": {
+        "operationId": "post_terminals",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "create a server-owned terminal with literal argv/env/cwd",
+        "tags": [
+          "terminals"
+        ]
+      }
+    },
+    "/terminals/{terminal_id}": {
+      "get": {
+        "operationId": "get_terminals_terminal_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "terminal_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "terminal native lifecycle and geometry",
+        "tags": [
+          "terminals"
+        ]
+      }
+    },
+    "/terminals/{terminal_id}/attachments": {
+      "post": {
+        "operationId": "post_terminals_terminal_id_attachments",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "terminal_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "attach a read-only client with a frozen grid/tail and independent cursor",
+        "tags": [
+          "terminals"
+        ]
+      }
+    },
+    "/terminals/{terminal_id}/attachments/{attachment_id}/control": {
+      "post": {
+        "operationId": "post_terminals_terminal_id_attachments_attachment_id_control",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "terminal_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "attachment_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "explicitly acquire, renew or take over the input/resize lease",
+        "tags": [
+          "terminals"
+        ]
+      }
+    },
+    "/terminals/{terminal_id}/attachments/{attachment_id}/detach": {
+      "post": {
+        "operationId": "post_terminals_terminal_id_attachments_attachment_id_detach",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "terminal_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "attachment_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "detach a viewer without closing the terminal",
+        "tags": [
+          "terminals"
+        ]
+      }
+    },
+    "/terminals/{terminal_id}/attachments/{attachment_id}/stream": {
+      "post": {
+        "operationId": "post_terminals_terminal_id_attachments_attachment_id_stream",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "terminal_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "attachment_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "authorize attachment cursor replay and targeted native-change SSE frames",
+        "tags": [
+          "terminals"
+        ]
+      }
+    },
+    "/terminals/{terminal_id}/attachments/{attachment_id}/updates": {
+      "post": {
+        "operationId": "post_terminals_terminal_id_attachments_attachment_id_updates",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "terminal_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "attachment_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "read independent terminal deltas or retry the last immutable frame",
+        "tags": [
+          "terminals"
+        ]
+      }
+    },
+    "/terminals/{terminal_id}/clear": {
+      "post": {
+        "operationId": "post_terminals_terminal_id_clear",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "terminal_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "clear a terminal's scrollback (the screen stays); a controlled terminal takes it from its controller",
+        "tags": [
+          "terminals"
+        ]
+      }
+    },
+    "/terminals/{terminal_id}/close": {
+      "post": {
+        "operationId": "post_terminals_terminal_id_close",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "terminal_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "close a terminal using its exact runtime generation",
+        "tags": [
+          "terminals"
+        ]
+      }
+    },
+    "/terminals/{terminal_id}/find": {
+      "get": {
+        "operationId": "get_terminals_terminal_id_find",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "terminal_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "find text (q) or OSC 133 prompt rows (mark=prompt) in the whole retained history and screen (lines from the oldest history row), past any attachment tail",
+        "tags": [
+          "terminals"
+        ]
+      }
+    },
+    "/terminals/{terminal_id}/input": {
+      "post": {
+        "operationId": "post_terminals_terminal_id_input",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "terminal_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "input a terminal using its exact runtime generation",
+        "tags": [
+          "terminals"
+        ]
+      }
+    },
+    "/terminals/{terminal_id}/resize": {
+      "post": {
+        "operationId": "post_terminals_terminal_id_resize",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "terminal_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "resize a terminal using its exact runtime generation",
+        "tags": [
+          "terminals"
+        ]
+      }
+    },
+    "/terminals/{terminal_id}/screen": {
+      "get": {
+        "operationId": "get_terminals_terminal_id_screen",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "terminal_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "non-destructive bounded visible cell-grid page",
+        "tags": [
+          "terminals"
+        ]
+      }
+    },
+    "/threads": {
+      "get": {
+        "operationId": "get_threads",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "view",
+            "schema": {
+              "enum": [
+                "active",
+                "all",
+                "archived",
+                "settled",
+                "removed"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "repo",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "threads": {
+                      "items": {
+                        "$ref": "#/components/schemas/Thread"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "threads, newest first"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "list threads: ?view=active|all|archived|settled|removed&repo=&state=&limit=&q= (q searches title, branch, linked PR number and message text; \"a phrase\" matches exactly, every term must match)",
+        "tags": [
+          "threads"
+        ]
+      },
+      "post": {
+        "operationId": "post_threads",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "approvals": {
+                    "enum": [
+                      "park",
+                      "headless"
+                    ],
+                    "type": "string"
+                  },
+                  "base": {
+                    "type": "string"
+                  },
+                  "branch": {
+                    "type": "string"
+                  },
+                  "issue": {
+                    "type": "integer"
+                  },
+                  "mode": {
+                    "type": "string"
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "pr": {
+                    "type": "integer"
+                  },
+                  "project": {
+                    "type": "string"
+                  },
+                  "prompt": {
+                    "type": "string"
+                  },
+                  "provider": {
+                    "type": "string"
+                  },
+                  "repo": {
+                    "type": "string"
+                  },
+                  "run": {
+                    "type": "boolean"
+                  },
+                  "setup": {
+                    "type": "boolean"
+                  },
+                  "task": {
+                    "type": "string"
+                  },
+                  "task_key": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "trust_setup": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "thread": {
+                      "$ref": "#/components/schemas/Thread"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "the thread, a managed worktree on a new branch"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "op": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "{pr} or {issue}: an operation; GET /threads/open/{op} for the thread"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "open a thread: {repo|project, title|task, base?, branch?, model?, provider?, mode?, prompt?, run?, setup?, trust_setup?} -> 201, a managed worktree on a new branch; a repo bootstrap runs as its first op (`setup` in the reply). {task_key} starts from a tracker ticket (branch <key>-<slug>, `seed` the first prompt; it runs with prompt or run). {pr: N} works on an open pull request's head branch, {issue: N} on a GitHub issue: both answer 202 {op}, GET /threads/open/<op> for the result",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/attach": {
+      "post": {
+        "operationId": "post_threads_attach",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "attach a thread to a directory: {cwd, title?, model?, source?} -> 201 {thread}; unmanaged (no worktree or branch of its own), its turns' workspace is cwd",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/auto_cleanup": {
+      "get": {
+        "operationId": "get_threads_auto_cleanup",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "whether landed threads are cleaned up automatically, and the last pass",
+        "tags": [
+          "threads"
+        ]
+      },
+      "post": {
+        "operationId": "post_threads_auto_cleanup",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "switch the auto cleanup of landed threads: {on} (stored as config.threads.auto_cleanup; BOGGART_THREADS_AUTO_CLEANUP overrides it)",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/events": {
+      "get": {
+        "operationId": "get_threads_events",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "SSE: every thread's events; ?since=<seq> replays what was missed first",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/events/log": {
+      "get": {
+        "operationId": "get_threads_events_log",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "every thread's events since ?since=<seq>, as JSON",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/gc": {
+      "post": {
+        "operationId": "post_threads_gc",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "clean up landed threads and old job worktrees: {older_than_days?=7, dry_run?, gh?, fetch?, discard?, orphans?} -> 202 {op}; GET /threads/gc/<op> for the report",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/gc/{op}": {
+      "get": {
+        "operationId": "get_threads_gc_op",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "op",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "a gc operation's state and report",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/import": {
+      "post": {
+        "operationId": "post_threads_import",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "import a thread moved from another serve: {bundle (absolute path of the move bundle), sha256 (its manifest hash), repo (this machine's clone), title?, branch?} -> 202 {op}; GET /threads/open/<op> for the new thread and its diff_sha256. Verified by hash; undone unless its diff equals the source's",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/interrupted": {
+      "get": {
+        "operationId": "get_threads_interrupted",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "threads whose last turn a shutdown or crash cut off, newest first",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/open/{op}": {
+      "get": {
+        "operationId": "get_threads_open_op",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "op",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "a POST /threads {pr|issue} or POST /threads/:id/fork operation: its state, and on success the thread it opened",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}": {
+      "delete": {
+        "operationId": "delete_threads_thread_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "remove a thread's worktree after a final checkpoint (refs/boggart/<id>/final, always kept); the branch is kept unless ?delete_branch=1, the pre-revert refs unless ?discard=1. 409 dirty unless ?discard=1, 409 unpushed unless ?force=1, 409 in_use while another process drives it, 403 when the worktree is outside $BOGGART_HOME/worktrees",
+        "tags": [
+          "threads"
+        ]
+      },
+      "get": {
+        "operationId": "get_threads_thread_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "thread": {
+                      "$ref": "#/components/schemas/Thread"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "the thread"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "no such thread"
+          }
+        },
+        "summary": "one thread (with `seed`, the first prompt of an issue or ticket thread)",
+        "tags": [
+          "threads"
+        ]
+      },
+      "patch": {
+        "operationId": "patch_threads_thread_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "rename, pin, settle, archive/unarchive, set the mode: {title?, pinned?, settled?, archived?, mode?}",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/answer": {
+      "post": {
+        "operationId": "post_threads_thread_id_answer",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "answer the thread's open question (the only one unless `question` names it): {question?, key|index|text|cancel}",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/approvals": {
+      "get": {
+        "operationId": "get_threads_thread_id_approvals",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the thread's pending approval asks",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/approvals/{request_id}": {
+      "post": {
+        "operationId": "post_threads_thread_id_approvals_request_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "answer a pending ask: {decision: approve|deny}",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/cancel": {
+      "post": {
+        "operationId": "post_threads_thread_id_cancel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "cancel the thread's active turn (queued or running): {turn?}",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/children": {
+      "get": {
+        "operationId": "get_threads_thread_id_children",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the child threads a turn of this thread spawned, with their state (running, done, idle, interrupted), outcome, branch and diff stat",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/cleanup": {
+      "post": {
+        "operationId": "post_threads_thread_id_cleanup",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "after landing: archive the thread, remove its worktree, delete its branch, collapse its refs (only once its commits are in the default branch or its PR merged): {gh?, fetch?, discard?, dry_run?} -> 202 {op}",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/commands": {
+      "get": {
+        "operationId": "get_threads_thread_id_commands",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the repository's project commands (.boggart/project.json commands): [{name, run, trusted}]",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/commands/run": {
+      "post": {
+        "operationId": "post_threads_thread_id_commands_run",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "run a project command in a terminal in the worktree: {name, trust?, confirm?, cols?, rows?}; 409 untrusted until a person trusts its exact text (trust: true), 428 when perm asks (confirm: true), 403 when perm denies or the thread is in chat or plan mode",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/comments": {
+      "get": {
+        "operationId": "get_threads_thread_id_comments",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the thread's pending review comments: {comments: [{id, path, line, side, text, created}]}",
+        "tags": [
+          "threads"
+        ]
+      },
+      "post": {
+        "operationId": "post_threads_thread_id_comments",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "add a pending review comment on a diff line: {path, line, side?: new|old, text} -> 201 {comment}",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/comments/send": {
+      "post": {
+        "operationId": "post_threads_thread_id_comments_send",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "send every pending comment to the agent as one prompt with path:line anchors, then clear them: {text?, approvals?} -> 202 {turn, sent}; 409 with none pending or while a turn runs",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/comments/{comment_id}": {
+      "delete": {
+        "operationId": "delete_threads_thread_id_comments_comment_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "comment_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "drop one pending review comment",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/commit": {
+      "post": {
+        "operationId": "post_threads_thread_id_commit",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "commit everything in the worktree with a Boggart-Thread trailer: {message, confirm?, repo?} -> 202 {op}; a multi-repo thread commits `repo`, or every repository with changes (result.repos, partial when one failed)",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/commits": {
+      "get": {
+        "operationId": "get_threads_thread_id_commits",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the thread's own commits (merge-base..HEAD), newest first: {commits:[{sha, subject, author, at}], more}",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/commits/{sha}/diff": {
+      "get": {
+        "operationId": "get_threads_thread_id_commits_sha_diff",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sha",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "one of the thread's commits against its parent: ?format=stat|patch&max_bytes=",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/diff": {
+      "get": {
+        "operationId": "get_threads_thread_id_diff",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the worktree (untracked included) against the thread's base, or ?mode=uncommitted against HEAD: ?mode=branch|uncommitted&format=stat|patch&max_bytes=",
+        "tags": [
+          "threads"
+        ]
+      },
+      "post": {
+        "operationId": "post_threads_thread_id_diff",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the diff of GET /threads/:id/diff computed off the loop: {mode?, format?, max_bytes?} -> 202 {op}; GET /threads/:id/ops/:op has the result",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/events": {
+      "get": {
+        "operationId": "get_threads_thread_id_events",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "SSE: this thread's events (turn text, tool calls, approvals, git ops); ?since=<seq> replays first",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/events/log": {
+      "get": {
+        "operationId": "get_threads_thread_id_events_log",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "this thread's events since ?since=<seq>, as JSON",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/files/{path}": {
+      "get": {
+        "operationId": "get_threads_thread_id_files_path",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "the rest of the path; may hold '/'",
+            "in": "path",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "one file's patch against the thread's base",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/fork": {
+      "post": {
+        "operationId": "post_threads_thread_id_fork",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "fork the thread at the end of turn N: {turn, title?, branch?} -> 202 {op}; GET /threads/open/<op> for the new thread (parent_thread = this one, its worktree the turn's checkpoint, its transcript cut there). The source is not touched. The op fails compacted when the conversation was compacted since turn N",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/history": {
+      "get": {
+        "operationId": "get_threads_thread_id_history",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the thread's transcript: ?before=<message index>&limit=",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/merge": {
+      "post": {
+        "operationId": "post_threads_thread_id_merge",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "merge the thread's pull request with gh: {method: squash|merge|rebase, confirm?, force?, sha?, cleanup?} -> 202 {op}; refused when the PR head is not the reviewed sha (head_moved), conflicts (not_mergeable), or, unless force, checks fail or pend, changes were requested or it is a draft; cleanup runs the landed cleanup",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/mode": {
+      "get": {
+        "operationId": "get_threads_thread_id_mode",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the thread's permission mode (null: it follows the serve), the mode its turns run in, and the modes",
+        "tags": [
+          "threads"
+        ]
+      },
+      "post": {
+        "operationId": "post_threads_thread_id_mode",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "set the thread's permission mode: {mode: auto|edits|smart|manual|chat|plan|process}; a running turn sees it at its next tool call",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/model": {
+      "get": {
+        "operationId": "get_threads_thread_id_model",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the thread's model (null: it follows the serve's), the model and wire its turns use, and the handoff summary of its last switch",
+        "tags": [
+          "threads"
+        ]
+      },
+      "post": {
+        "operationId": "post_threads_thread_id_model",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "switch the thread's model: {model, provider?} (model \"serve\" follows the serve); the next turn runs on it, and when the conversation has messages its requests carry a handoff summary (capped at thread.handoff_tokens) in place of the messages before the switch; the history keeps them all. 409 while a turn runs",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/move": {
+      "post": {
+        "operationId": "post_threads_thread_id_move",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "export the thread for a move to another serve -> 202 {op}; the op's result is {dir, sha256, manifest}: a bundle under this serve's home (git bundle of the branch, a patch of the uncommitted edits, the transcript, hashed in manifest.json). The thread is not changed and stays usable",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/move/confirm": {
+      "post": {
+        "operationId": "post_threads_thread_id_move_confirm",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "after the target imported the bundle: {sha256, diff_sha256 (the target's), to: {thread_id, url?}} -> 202 {op}. Marks the thread moved (it refuses prompts from then on) only while its diff, HEAD and conversation are still the exported ones and the target's diff equals them",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/ops/{op}": {
+      "get": {
+        "operationId": "get_threads_thread_id_ops_op",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "op",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "a commit or push operation's state and result",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/plan": {
+      "get": {
+        "operationId": "get_threads_thread_id_plan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the thread's newest plan: {text, turn, state: proposed|accepted|rejected, created, decided}",
+        "tags": [
+          "threads"
+        ]
+      },
+      "post": {
+        "operationId": "post_threads_thread_id_plan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "run a read-only plan turn: the thread enters plan mode and the turn's last message becomes its plan: {text} -> 202 {turn}",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/plan/accept": {
+      "post": {
+        "operationId": "post_threads_thread_id_plan_accept",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "accept the proposed plan: the thread returns to the mode it had before plan and runs a turn carrying the plan -> 202 {turn}",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/plan/reject": {
+      "post": {
+        "operationId": "post_threads_thread_id_plan_reject",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "drop the proposed plan: the thread returns to the mode it had before plan",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/pr": {
+      "get": {
+        "operationId": "get_threads_thread_id_pr",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the thread's pull request as last read: {pr: {number, url, state, draft, review, mergeable, head_sha, checks[{name, state: pass|fail|pending|skipped, url}], summary}, prs, watch, poll}; ?refresh=1 polls it now",
+        "tags": [
+          "threads"
+        ]
+      },
+      "post": {
+        "operationId": "post_threads_thread_id_pr",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "push the thread's branch and open a pull request with gh: {title?, body?, base?, remote?, confirm?, repo?} -> 202 {op}; a multi-repo thread opens one per repository with commits, or in `repo` (result.repos, partial when one failed)",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/pr/fix": {
+      "post": {
+        "operationId": "post_threads_thread_id_pr_fix",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "send the failing checks (all, or `checks` by name) with the tail of their logs to the agent as a turn: {checks?} -> 202 {op}; the op's result names the turn",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/pr/refresh": {
+      "post": {
+        "operationId": "post_threads_thread_id_pr_refresh",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "read the thread's pull request and its checks through gh now (its linked PR, else one on its branch) -> 202 {op}",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/pr/watch": {
+      "post": {
+        "operationId": "post_threads_thread_id_pr_watch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "send a failing check to the agent as a follow-up turn, once per failure at a head: {on}",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/prompt": {
+      "post": {
+        "operationId": "post_threads_thread_id_prompt",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "approvals": {
+                    "enum": [
+                      "park",
+                      "headless"
+                    ],
+                    "type": "string"
+                  },
+                  "attachments": {
+                    "items": {
+                      "properties": {
+                        "content": {
+                          "type": "string"
+                        },
+                        "content_base64": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "delivery": {
+                    "enum": [
+                      "queue",
+                      "steer"
+                    ],
+                    "type": "string"
+                  },
+                  "seed": {
+                    "type": "boolean"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "text"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "accepted": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "thread_id": {
+                      "type": "string"
+                    },
+                    "turn": {
+                      "type": "object"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "the turn is queued"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "a turn is active and no delivery was given"
+          }
+        },
+        "summary": "run a turn in the thread's worktree: {text, approvals?=park|headless, seed?, delivery?=queue|steer, attachments?=[{name, content|content_base64}]} -> 202 {turn}; 409 while one is active unless delivery is given: queue holds it for the next turn, steer folds it into the running turn's next request (queued if the turn has not started); seed: true sends the thread's seed prompt (issue or ticket) with text after it",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/push": {
+      "post": {
+        "operationId": "post_threads_thread_id_push",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "push the thread's branch (never the default branch): {remote?, confirm?, repo?} -> 202 {op}; a multi-repo thread pushes `repo`, or every repository with commits (result.repos, partial when one failed)",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/questions": {
+      "get": {
+        "operationId": "get_threads_thread_id_questions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the thread's open agent questions (choose): {id, prompt, options[{key,label}], allow_input, deadline}",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/questions/{question_id}": {
+      "post": {
+        "operationId": "post_threads_thread_id_questions_question_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "question_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "answer an open question: {key|index|text|cancel}",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/queue": {
+      "get": {
+        "operationId": "get_threads_thread_id_queue",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the follow-ups queued for the thread's next turns, oldest first",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/queue/{item_id}": {
+      "delete": {
+        "operationId": "delete_threads_thread_id_queue_item_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "drop a queued follow-up",
+        "tags": [
+          "threads"
+        ]
+      },
+      "patch": {
+        "operationId": "patch_threads_thread_id_queue_item_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "edit a queued follow-up's text: {text}",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/queue/{item_id}/send-now": {
+      "post": {
+        "operationId": "post_threads_thread_id_queue_item_id_send_now",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "send a queued follow-up now: steered into the running turn, or the next turn when none is active",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/reject": {
+      "post": {
+        "operationId": "post_threads_thread_id_reject",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "files or hunks back to the base or to turn N: {paths?, hunks?: [{path, hunk}], to?: base|turn:N, confirm, force?} -> 202 {op}; worktree only (index and branch unchanged), a pre-reject ref keeps the state before; 428 without confirm; 409 while a turn runs unless force",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/resume": {
+      "post": {
+        "operationId": "post_threads_thread_id_resume",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "pick a thread back up: unarchive if archived, resume its session, enter its worktree; a turn cut off by a shutdown or crash is continued -> {turn, continued} ({continue: false} only binds)",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/revert": {
+      "post": {
+        "operationId": "post_threads_thread_id_revert",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "files and conversation back to turn N together: {turn, confirm, force?, discard_foreign?, files_only?} -> 202 {op}; 428 without confirm; 409 while a turn or run job runs, while another process holds the thread's lease, or when unpushed commits would be dropped (force); the op fails tree_changed (edits no turn made; discard_foreign) or compacted (files_only)",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/setup": {
+      "post": {
+        "operationId": "post_threads_thread_id_setup",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "run the repo's setup command once: {confirm?, trust?, retry?} -> 202 {op}",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/terminals": {
+      "get": {
+        "operationId": "get_threads_thread_id_terminals",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the thread's server terminals",
+        "tags": [
+          "threads"
+        ]
+      },
+      "post": {
+        "operationId": "post_threads_thread_id_terminals",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "open a server terminal in the thread's worktree: {cols?, rows?}",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/turns": {
+      "get": {
+        "operationId": "get_threads_thread_id_turns",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the thread's per-turn checkpoints, turn 0 (its start) first: {n, sha, head, messages, created}",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/turns/{turn}/diff": {
+      "get": {
+        "operationId": "get_threads_thread_id_turns_turn_diff",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "turn",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "one turn's change: checkpoint turn-(n-1) .. turn-n; ?repo= for another repository of a multi-repo thread",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/tools": {
+      "get": {
+        "operationId": "get_tools",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the live tool registry",
+        "tags": [
+          "tools"
+        ]
+      }
+    },
+    "/tracker/projects": {
+      "get": {
+        "operationId": "get_tracker_projects",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "tracker projects, read-only: key, name, policy, next key, ticket counts by status",
+        "tags": [
+          "tracker"
+        ]
+      }
+    },
+    "/tracker/tasks": {
+      "get": {
+        "operationId": "get_tracker_tasks",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "tracker tickets, read-only: ?project=&status=&kind=&tag=&q=<title text>&open=1&limit=&offset=",
+        "tags": [
+          "tracker"
+        ]
+      }
+    },
+    "/tracker/tasks/{key}": {
+      "get": {
+        "operationId": "get_tracker_tasks_key",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "one tracker ticket, read-only: description, criteria (text, test, last result), children, deps, tags, commits, issue",
+        "tags": [
+          "tracker"
+        ]
+      }
+    },
+    "/triggers": {
+      "get": {
+        "operationId": "get_triggers",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "scheduled and event-bound triggers",
+        "tags": [
+          "triggers"
+        ]
+      },
+      "post": {
+        "operationId": "post_triggers",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "create or replace a trigger: {name, when, run, enabled?, target?={thread=id}|{new_thread={repo, title?, base?, model?}}}; no target runs in the trigger's own thread-less session",
+        "tags": [
+          "triggers"
+        ]
+      }
+    },
+    "/triggers/{name}": {
+      "delete": {
+        "operationId": "delete_triggers_name",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "delete a trigger",
+        "tags": [
+          "triggers"
+        ]
+      }
+    },
+    "/triggers/{name}/fire": {
+      "post": {
+        "operationId": "post_triggers_name_fire",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "fire a trigger now, by hand",
+        "tags": [
+          "triggers"
+        ]
+      }
+    },
+    "/usage": {
+      "get": {
+        "operationId": "get_usage",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "token usage and estimated cost by provider, model and thread: ?range=24h|7d|30d (default 24h)",
+        "tags": [
+          "usage"
+        ]
+      }
+    },
+    "/workflows": {
+      "get": {
+        "operationId": "get_workflows",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "host workflow bindings and durable occurrence status",
+        "tags": [
+          "workflows"
+        ]
+      }
+    },
+    "/workflows/{name}/cancel": {
+      "post": {
+        "operationId": "post_workflows_name_cancel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "cancel a queued or executing workflow occurrence",
+        "tags": [
+          "workflows"
+        ]
+      }
+    },
+    "/workflows/{name}/pause": {
+      "post": {
+        "operationId": "post_workflows_name_pause",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "pause or resume future workflow admissions",
+        "tags": [
+          "workflows"
+        ]
+      }
+    },
+    "/workflows/{name}/preview": {
+      "get": {
+        "operationId": "get_workflows_name_preview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "effect-free schedule preview",
+        "tags": [
+          "workflows"
+        ]
+      }
+    },
+    "/workflows/{name}/run": {
+      "post": {
+        "operationId": "post_workflows_name_run",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "queue a named workflow using current pinned registry admission",
+        "tags": [
+          "workflows"
+        ]
+      }
+    }
+  },
+  "security": [
+    {
+      "bearer": []
+    }
+  ],
+  "servers": [
+    {
+      "url": "http://127.0.0.1:{port}",
+      "variables": {
+        "port": {
+          "default": "7777"
+        }
+      }
+    }
+  ]
+}
