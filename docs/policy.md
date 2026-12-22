@@ -202,6 +202,35 @@ mutates the `kv` table) asks in every mode, even after an "always" for `kv` or
 worktree runs trusted. Only a rule naming the key (`kv = { ["config.*"] =
 "allow" }`) lets one run unasked.
 
+### The persisted per-tool table (Allow / Ask / Block)
+
+A session's `tool_policy` ends with the process. Standing choices ("never run
+this server's delete tools", "read-only GitHub tools run unasked in this
+project") live in a persisted table (`lua/toolpolicy.lua`), stored as JSON in
+the kv key `config.perm.tool_table`, which the model cannot write without a
+yes. Each entry is keyed `(scope, provider, tool)`:
+
+- `scope`: `global`, or a project name (applies only while that project is
+  current).
+- `provider`: `builtin`, `mcp:<server>`, `skill:<skill>`, or `*`.
+- `tool`: the name within the provider (`create_issue` for
+  `mcp__github__create_issue`), a glob over it, or `*`.
+- `verdict`: `allow`, `ask` or `block` (perm's deny).
+
+The current project's entries are read first, and only when none matches are
+the global ones read. Within a scope a named provider beats `*`, an exact tool
+beats a glob, a longer glob beats a shorter one, and equal matches give the
+stricter verdict. The session's `tool_policy` beats the table, except that it
+cannot reopen a persisted block. An `allow` here is like an "always": it does
+not widen the workspace boundary or the config guard. Control-plane routes
+(`control:*`) are not governed by the table.
+
+Editors: `/toolpolicy [project] allow|ask|block|clear <[provider/]tool>` and
+`/toolpolicy check <tool>` in the TUI and REPL; the studio's
+`agent:tool-permission` (scope: this session, this project, or everywhere);
+and `GET`/`POST`/`PUT /permissions/tools` over the control API (writes count
+as authority-changing for a scoped client).
+
 ### Tool-name globs
 
 `tool_policy`, `rules` and `agent_rules` are keyed by tool name, and a key may

@@ -1611,6 +1611,74 @@
         ]
       }
     },
+    "/permissions/tools": {
+      "get": {
+        "operationId": "get_permissions_tools",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the persisted per-tool Allow/Ask/Block table",
+        "tags": [
+          "permissions"
+        ]
+      },
+      "post": {
+        "operationId": "post_permissions_tools",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "set or clear one per-tool Allow/Ask/Block entry",
+        "tags": [
+          "permissions"
+        ]
+      },
+      "put": {
+        "operationId": "put_permissions_tools",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "replace the whole per-tool Allow/Ask/Block table",
+        "tags": [
+          "permissions"
+        ]
+      }
+    },
     "/projects": {
       "get": {
         "operationId": "get_projects",

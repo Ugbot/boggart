@@ -830,22 +830,41 @@ command.add(nil, {
   end,
 
   -- Per-tool overrides, because a mode alone cannot say "ask about everything
-  -- except read".
+  -- except read". The pick is kept for this session (the agent's own
+  -- tool_policy) or written to the persisted table (lua/toolpolicy.lua) for
+  -- this project or everywhere, so a standing choice outlives the restart.
   ["agent:tool-permission"] = function()
     local v = studio.open_agent()
+    local tp = require "toolpolicy"
     local names = {}
     for _, t in ipairs(bog.tools.schemas()) do names[#names + 1] = t.name end
     table.sort(names)
     core.command_view:enter("Tool:", function(text, item)
       local name = item or text
       if name == "" then return end
-      local choices = { "ask", "allow", "deny", "default (follow the mode)" }
-      core.command_view:enter("Permission for " .. name .. ":", function(t2, i2)
-        local pick = i2 or t2
-        v.tool_policy[name] = (pick ~= "default (follow the mode)") and pick or nil
-        v:push("system", string.format("%s: %s", name, v:policy_for(name)))
-        core.log("%s -> %s", name, v:policy_for(name))
-      end, function(t2) return common.fuzzy_match(choices, t2) end)
+      local okp, P = pcall(require, "project")
+      local project = okp and P.current() or tp.GLOBAL
+      local scopes = { "this session", "everywhere (saved)" }
+      if project ~= tp.GLOBAL then table.insert(scopes, 2, "project " .. project .. " (saved)") end
+      core.command_view:enter("Applies to:", function(s1, j1)
+        local where = j1 or s1
+        if where == "" then return end
+        local choices = { "allow", "ask", "block", "default (follow the mode)" }
+        core.command_view:enter("Permission for " .. name .. ":", function(t2, i2)
+          local pick = i2 or t2
+          local verdict = (pick ~= "default (follow the mode)") and pick or nil
+          if where == "this session" then
+            v.tool_policy[name] = verdict == "block" and "deny" or verdict
+          else
+            local provider, short = tp.provider_of(name)
+            local scope = where:match("^project ") and project or tp.GLOBAL
+            local e, why = tp.set({ scope = scope, provider = provider, tool = short, verdict = verdict })
+            if not e then studio.say("tool policy: %s", tostring(why)); return end
+          end
+          v:push("system", string.format("%s: %s", name, v:policy_for(name)))
+          core.log("%s -> %s", name, v:policy_for(name))
+        end, function(t2) return common.fuzzy_match(choices, t2) end)
+      end, function(s1) return common.fuzzy_match(scopes, s1) end)
     end, function(text) return common.fuzzy_match(names, text) end)
   end,
 
@@ -854,7 +873,11 @@ command.add(nil, {
     core.log_quiet("mode: %s", v:mode_label())
     local any = false
     for name, p in pairs(v.tool_policy) do
-      core.log_quiet("  %s = %s", name, p); any = true
+      core.log_quiet("  session %s = %s", name, p); any = true
+    end
+    local saved = require("toolpolicy").list()
+    for _, e in ipairs(saved) do
+      core.log_quiet("  %s %s/%s = %s", e.scope, e.provider, e.tool, e.verdict); any = true
     end
     studio.say("Permission mode: %s%s", v:mode_label(),
       any and ", with per-tool overrides" or "")

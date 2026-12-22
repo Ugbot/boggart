@@ -1,0 +1,155 @@
+-- toolpolicy.lua -- the persisted per-tool Allow/Ask/Block table (BBONE-142):
+-- entries keyed (scope, provider, tool) survive a restart, change what
+-- perm decides, and are editable from the TUI command, the studio and the
+-- control routes. A persisted block outranks a session's "always"; a project
+-- entry outranks a global one; a named provider and an exact tool outrank
+-- "*" and globs.
+local passed, failed = 0, 0
+local function ok(c, what) if c then passed = passed + 1 else failed = failed + 1; io.write("FAIL: ", what, "\n") end end
+local function eq(a, b, what)
+  if a == b then passed = passed + 1
+  else failed = failed + 1; io.write("FAIL: ", what, " (", tostring(a), " ~= ", tostring(b), ")\n") end
+end
+
+local perm = require "perm"
+local tp = require "toolpolicy"
+local json = require "json"
+
+local saved_raw = bog.store.kv_get(tp.KEY)
+local saved_project = bog.project
+bog.store.kv_set(tp.KEY, "")
+tp.invalidate()
+bog.project = "global"
+
+local function smart() return { mode = "smart", approve_all = false, tool_policy = {} } end
+local function auto() return { mode = "auto", approve_all = false, tool_policy = {} } end
+
+-- ---- providers ----------------------------------------------------------------
+local p, t = tp.provider_of("mcp__github__create_issue")
+eq(p, "mcp:github", "an MCP tool's provider is its server"); eq(t, "create_issue", "and its short name")
+p, t = tp.provider_of("skill__deploy__ship")
+eq(p, "skill:deploy", "a skill tool's provider is its skill"); eq(t, "ship", "skill short name")
+p, t = tp.provider_of("bash")
+eq(p, "builtin", "a plain name is boggart's own"); eq(t, "bash", "builtin short name")
+
+-- ---- an empty table changes nothing -----------------------------------------------
+eq(perm.policy_for("bash", smart()), "ask", "empty table: smart still asks about bash")
+eq(perm.policy_for("read", smart()), "allow", "empty table: smart still allows read")
+eq(perm.policy_for("mcp__github__delete_repo", auto()), "allow", "empty table: auto allows")
+
+-- ---- validation -----------------------------------------------------------------
+ok(not tp.set({ tool = "bash", verdict = "maybe" }), "an unknown verdict is refused")
+ok(not tp.set({ provider = "nowhere", tool = "bash", verdict = "allow" }), "an unknown provider kind is refused")
+ok(not tp.set({ verdict = "allow" }), "a tool is required")
+
+-- ---- block, allow, ask ------------------------------------------------------------
+assert(tp.set({ provider = "mcp:github", tool = "delete_*", verdict = "block" }))
+eq(perm.policy_for("mcp__github__delete_repo", auto()), "deny", "a global block denies even in auto mode")
+eq((perm.decide("mcp__github__delete_repo", {}, auto())), "deny", "decide denies the blocked tool")
+ok(perm.tool_denied(auto(), "mcp__github__delete_repo"), "a blocked tool is denied whatever its arguments")
+eq(perm.policy_for("mcp__gitlab__delete_repo", auto()), "allow", "the block names one provider only")
+eq(perm.policy_for("mcp__github__create_issue", auto()), "allow", "the glob covers only matching tools")
+local st = auto(); st.tool_policy["mcp__github__delete_repo"] = "allow"
+eq(perm.policy_for("mcp__github__delete_repo", st), "deny", "a session 'always' does not reopen a persisted block")
+
+assert(tp.set({ provider = "builtin", tool = "bash", verdict = "allow" }))
+eq(perm.policy_for("bash", smart()), "allow", "a persisted allow runs bash without asking in smart mode")
+st = smart(); st.tool_policy.bash = "ask"
+eq(perm.policy_for("bash", st), "ask", "the session's own word beats a persisted allow")
+local ws = os.getenv("PWD") or "."
+local v, why = perm.decide("bash", { command = "cat /etc/hosts" }, { mode = "smart", tool_policy = {}, workspace = ws })
+eq(v, "ask", "a persisted allow for bash still asks about a path outside the workspace")
+
+-- the table can be turned off for a state that judges one call on its own
+st = smart(); st.tool_table = false
+eq(perm.policy_for("bash", st), "ask", "tool_table=false leaves the stored table out")
+
+-- ---- specificity ------------------------------------------------------------------
+assert(tp.set({ provider = "*", tool = "*", verdict = "ask" }))
+assert(tp.set({ provider = "mcp:docs", tool = "*", verdict = "allow" }))
+eq(perm.policy_for("mcp__docs__search", smart()), "allow", "a named provider beats the */* catch-all")
+eq(perm.policy_for("read", smart()), "ask", "the catch-all reaches tools nothing else names")
+eq(perm.policy_for("bash", smart()), "allow", "an exact builtin entry beats the catch-all")
+assert(tp.set({ provider = "mcp:docs", tool = "search", verdict = "block" }))
+eq(perm.policy_for("mcp__docs__search", auto()), "deny", "an exact tool beats its provider's *")
+assert(tp.set({ provider = "mcp:docs", tool = "search", verdict = "default" }))
+eq(perm.policy_for("mcp__docs__search", smart()), "allow", "clearing an entry falls back to the next match")
+eq(perm.policy_for("control:GET:/fleet", auto()), "allow", "control routes are not governed by the table")
+
+-- ---- scopes -----------------------------------------------------------------------
+assert(tp.set({ scope = "alpha", provider = "builtin", tool = "bash", verdict = "block" }))
+eq(perm.policy_for("bash", smart()), "allow", "a project entry does not apply outside that project")
+bog.project = "alpha"
+eq(perm.policy_for("bash", auto()), "deny", "the current project's entry beats the global one")
+eq(perm.policy_for("mcp__docs__x", smart()), "allow", "global entries still apply inside a project")
+bog.project = "global"
+
+-- ---- persistence --------------------------------------------------------------------
+local raw = bog.store.kv_get(tp.KEY)
+ok(type(raw) == "string" and raw:find("delete_*", 1, true) ~= nil, "the table is stored under " .. tp.KEY)
+local before = tp.list()
+tp.invalidate()
+local after = tp.list()
+eq(#after, #before, "the table reads back from the store")
+eq(json.encode(after), json.encode(before), "the same entries, in the same order")
+-- a bad entry in a hand-edited value drops that entry only
+local decoded, bad = tp.decode(json.encode({ entries = { { tool = "x", verdict = "allow" }, { tool = "y", verdict = "nope" } } }))
+eq(#decoded, 1, "a bad entry is dropped"); eq(bad, 1, "and counted")
+-- replace is all or nothing
+ok(not tp.replace({ { tool = "a", verdict = "allow" }, { tool = "b", verdict = "never" } }), "replace refuses a bad entry")
+eq(#tp.list(), #before, "a refused replace writes nothing")
+-- the model cannot write the table itself without a yes
+ok(perm.writes_config("kv", { op = "set", key = tp.KEY, value = "[]" }), "the stored table is a config.* key")
+
+-- ---- the TUI command ----------------------------------------------------------------
+assert(tp.replace({}))
+local out = tp.command("block mcp:shell/run_*")
+ok(out:find("global mcp:shell/run_*: block", 1, true) ~= nil, "/toolpolicy block writes an entry: " .. out)
+eq(perm.policy_for("mcp__shell__run_cmd", auto()), "deny", "and it binds")
+out = tp.command("check mcp__shell__run_cmd")
+ok(out:find("block", 1, true) ~= nil, "/toolpolicy check names the verdict: " .. out)
+out = tp.command("allow mcp__shell__status")
+ok(out:find("mcp:shell/status: allow", 1, true) ~= nil, "a full MCP name is split into provider and tool: " .. out)
+out = tp.command("project allow bash")
+ok(out:find("no project", 1, true) ~= nil, "a project entry needs a current project")
+bog.project = "alpha"
+out = tp.command("project ask bash")
+ok(out:find("alpha builtin", 1, true) == nil and out:find("alpha */bash: ask", 1, true) ~= nil, "project scope uses the current project: " .. out)
+bog.project = "global"
+out = tp.command("")
+ok(out:find("alpha", 1, true) and out:find("mcp:shell", 1, true), "/toolpolicy lists the table")
+out = tp.command("clear mcp:shell/run_*")
+ok(out:find("cleared", 1, true) ~= nil, "/toolpolicy clear removes an entry")
+eq(perm.policy_for("mcp__shell__run_cmd", auto()), "allow", "and the tool follows the mode again")
+ok(tp.command("bogus"):find("usage", 1, true) ~= nil, "a bad command prints usage")
+
+-- ---- the control routes -------------------------------------------------------------
+local control = require "control"
+local function route(method, path)
+  for _, r in ipairs(control.routes) do
+    if r.method == method and path:match(r.pattern) then return r.fn end
+  end
+end
+local post = assert(route("POST", "/permissions/tools"), "POST /permissions/tools exists")
+local code, body = post({ method = "POST", path = "/permissions/tools",
+  body = json.encode({ provider = "mcp:jira", tool = "*", verdict = "ask" }) })
+eq(code, 200, "POST sets an entry")
+eq(perm.policy_for("mcp__jira__get", auto()), "ask", "the posted entry binds")
+code = post({ method = "POST", path = "/permissions/tools", body = json.encode({ tool = "x", verdict = "sometimes" }) })
+eq(code, 400, "POST refuses a bad verdict")
+code, body = assert(route("GET", "/permissions/tools"))({ method = "GET", path = "/permissions/tools" })
+eq(code, 200, "GET reads the table")
+ok(body:find("mcp:jira", 1, true) ~= nil, "GET lists the posted entry")
+code = assert(route("PUT", "/permissions/tools"))({ method = "PUT", path = "/permissions/tools", body = json.encode({ entries = {} }) })
+eq(code, 200, "PUT replaces the table")
+eq(#tp.list(), 0, "PUT {entries=[]} empties it")
+ok(control.mode_changing({ method = "POST", path = "/permissions/tools" }), "writing the table is authority-changing for a scoped client")
+ok(not control.mode_changing({ method = "GET", path = "/permissions/tools" }), "reading it is not")
+
+-- restore
+bog.store.kv_set(tp.KEY, saved_raw or "")
+tp.invalidate()
+bog.project = saved_project
+
+io.write(string.format("toolpolicy: %d passed, %d failed\n", passed, failed))
+if failed > 0 then os.exit(1) end

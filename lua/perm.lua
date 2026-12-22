@@ -290,7 +290,8 @@ function M.set_mode(id)
 end
 
 -- What should happen when the model calls `name`: "allow", "ask" or "deny".
--- st may carry approve_all and tool_policy[name] = "allow"|"ask"|"deny".
+-- st may carry approve_all and tool_policy[name] = "allow"|"ask"|"deny"; the
+-- persisted per-tool table applies too (explicit_entry).
 -- input is optional: a tool that asks only for some arguments (M.GATED_IF)
 -- asks when it is missing. effect is optional too (see smart_policy).
 function M.policy_for(name, st, input, effect)
@@ -299,7 +300,7 @@ function M.policy_for(name, st, input, effect)
   if mode == "chat" then return "deny" end
   -- plan mode reads; not even an explicit allow widens it
   if mode == "plan" then return M.PLAN_TOOLS[name] and "allow" or "deny" end
-  local explicit = M.tool_entry(st.tool_policy, name)
+  local explicit = M.explicit_entry(st, name)
   if explicit then
     return (explicit == "allow" or explicit == "ask") and explicit or "deny"
   end
@@ -581,8 +582,10 @@ end
 --   }
 --
 -- Resolution, in order, with the FIRST answer winning:
---   1. an explicit runtime tool_policy entry (the "always allow" a human just
---      gave in this session)
+--   1. an explicit per-tool entry: the runtime tool_policy (the "always
+--      allow" a human just gave in this session), then the persisted
+--      Allow/Ask/Block table (lua/toolpolicy.lua), whose block no session
+--      grant overrides (see explicit_entry)
 --   2. a guard verdict (doom loop / outside the workspace / a secret file)
 --   3. a rule match, last match wins within a tool's table, the tool's own
 --      table beating the "*" catch-all
@@ -714,6 +717,32 @@ function M.tool_entry(tbl, name)
   return tbl["*"]
 end
 
+-- explicit_entry(st, name) -> the standing per-tool verdict for name, or nil
+-- when the mode decides. Two sources: st.tool_policy, what a person said in
+-- this session ("always", the studio's picker, POST /permissions), and the
+-- persisted table (lua/toolpolicy.lua, BBONE-142), what they said for good.
+-- The session's word wins, except over a persisted block: a block is a tool
+-- turned off on purpose, and an "always" given to some other ask must not
+-- turn it back on. st.tool_table = false leaves the table out (a state built
+-- to judge one call in isolation); a table on st is used in place of the
+-- stored one.
+function M.explicit_entry(st, name)
+  if type(st) ~= "table" then return nil end
+  local session = M.tool_entry(st.tool_policy, name)
+  local stored
+  if st.tool_table ~= false then
+    local ok, tp = pcall(require, "toolpolicy")
+    if ok then
+      local entries = type(st.tool_table) == "table" and st.tool_table or nil
+      local okv, v = pcall(tp.lookup, name, st.project, entries)
+      stored = okv and v or nil
+    end
+  end
+  if stored == "deny" then return "deny" end
+  if session ~= nil then return session end
+  return stored
+end
+
 -- tool_denied(st, name) -> true when st's tool policy turns `name` off
 -- whatever its arguments: an explicit deny (exact or glob), an invalid entry
 -- (decide_one denies those), or edit turned off for an edit-class tool. Rules
@@ -721,10 +750,10 @@ end
 -- listing can hide without knowing the call (tools.search, tool_search).
 function M.tool_denied(st, name)
   if type(st) ~= "table" or type(name) ~= "string" then return false end
-  local e = M.tool_entry(st.tool_policy, name)
+  local e = M.explicit_entry(st, name)
   if e ~= nil and e ~= "allow" and e ~= "ask" then return true end
   return name ~= "edit" and M.EDIT_CLASS[name] == true
-    and M.tool_entry(st.tool_policy, "edit") == "deny"
+    and M.explicit_entry(st, "edit") == "deny"
 end
 
 -- What a rule matches against, per tool: the thing a human would name when
@@ -1670,12 +1699,12 @@ function decide_one(name, input, st, effect)
   if st.mode == "plan" and not M.PLAN_TOOLS[name] then
     return "deny", "plan mode is read-only: put the change in your plan instead"
   end
-  local explicit = M.tool_entry(st.tool_policy, name)
+  local explicit = M.explicit_entry(st, name)
   if explicit and explicit ~= "allow" and explicit ~= "ask" and explicit ~= "deny" then
     return "deny", "invalid tool policy"
   end
   -- edit turned off is every edit-class tool turned off
-  if name ~= "edit" and M.EDIT_CLASS[name] and M.tool_entry(st.tool_policy, "edit") == "deny" then
+  if name ~= "edit" and M.EDIT_CLASS[name] and M.explicit_entry(st, "edit") == "deny" then
     explicit = "deny"
   end
 
@@ -1767,7 +1796,7 @@ function M.mcp_unjailed(input, st)
   if type(input) ~= "table" or input.sandbox ~= "off" then return nil end
   if input.url ~= nil or input.transport == "http" or input.transport == "sse" then return nil end
   if st.mode == "auto" or st.approve_all == true then return nil end
-  if M.tool_entry(st.tool_policy, "mcp_add") == "allow" then return nil end
+  if M.explicit_entry(st, "mcp_add") == "allow" then return nil end
   return "ask", "mcp_add sandbox='off' runs the server outside the OS jail, with your full rights"
 end
 
@@ -1807,7 +1836,7 @@ function M.foreign_spawn(input, st)
         .. "spawn it read-only: perms={edit={[\"*\"]=\"deny\"},bash={[\"*\"]=\"deny\"}}", backend, n)
     end
   end
-  if st.mode == "auto" or st.approve_all or M.tool_entry(st.tool_policy, "spawn") == "allow" then
+  if st.mode == "auto" or st.approve_all or M.explicit_entry(st, "spawn") == "allow" then
     return nil
   end
   return "ask", string.format("a %s agent that can edit and run commands in its directory, "

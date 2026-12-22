@@ -221,7 +221,7 @@ end,nil,nil,true)
 function M.mode_changing(req)
   local method, path = req.method, req.path or ""
   if method == "GET" or method == "HEAD" then return false end
-  if path == "/permissions" then return true end
+  if path == "/permissions" or path == "/permissions/tools" then return true end
   -- a process-wide deletion policy (BMUX-258), not a per-thread action
   if path == "/threads/auto_cleanup" then return true end
   if path:match("^/threads/[^/]+/mode$") or path:match("^/threads/[^/]+/plan$") then return true end
@@ -434,6 +434,35 @@ M.route("POST", "/permissions", function(req)
   if type(body.tool_policy) == "table" then st.tool_policy = body.tool_policy end
   return ok({ mode = st.mode, rules = st.rules or {} })
 end, "set the mode and/or the rule table")
+
+-- The persisted per-tool table (lua/toolpolicy.lua, BBONE-142): GET reads it,
+-- POST sets or clears one entry ({scope, provider, tool, verdict}; a verdict
+-- of "default" or none clears), PUT replaces the whole table, all or nothing.
+-- Writing it changes what runs without asking, so for a scoped client these
+-- are authority-changing like POST /permissions (mode_changing).
+M.route("GET", "/permissions/tools", function()
+  local tp = require "toolpolicy"
+  local list = tp.list()
+  return ok({ entries = #list == 0 and json.array or list })
+end, "the persisted per-tool Allow/Ask/Block table")
+
+M.route("POST", "/permissions/tools", function(req)
+  local tp = require "toolpolicy"
+  local body = body_table(req)
+  local e, why = tp.set({ scope = body.scope, provider = body.provider, tool = body.tool, verdict = body.verdict })
+  if not e then return err(400, tostring(why)) end
+  local list = tp.list()
+  return ok({ entry = e, entries = #list == 0 and json.array or list })
+end, "set or clear one per-tool Allow/Ask/Block entry")
+
+M.route("PUT", "/permissions/tools", function(req)
+  local tp = require "toolpolicy"
+  local body = body_table(req)
+  local done, why = tp.replace(body.entries or {})
+  if not done then return err(400, tostring(why)) end
+  local list = tp.list()
+  return ok({ entries = #list == 0 and json.array or list })
+end, "replace the whole per-tool Allow/Ask/Block table")
 
 -- ---- models ---------------------------------------------------------------
 

@@ -32,6 +32,7 @@ M.KEYS = {
   { "/usage",       "tokens and est. cost, 24h/7d/30d" },
   { "/copy",        "copy last reply" },
   { "/mode",        "approval mode" },
+  { "/toolpolicy",  "standing per-tool allow/ask/block" },
   { "/vim",         "toggle the modal composer" },
   { "/edit [PATH]", "edit a file or scratch buffer (:w :q)" },
 }

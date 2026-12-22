@@ -95,7 +95,8 @@ permissions = {
 }
 ```
 
-Resolution, first answer wins: an explicit runtime `tool_policy` entry → a guard
+Resolution, first answer wins: an explicit per-tool entry (the runtime
+`tool_policy`, then the persisted Allow/Ask/Block table below) → a guard
 verdict → a rule match (last match wins; a tool's own table beats a tool-name
 glob such as `mcp__panel__*`, which beats `"*"`) → the mode enum, unchanged.
 Tool names in `tool_policy` and rules may be globs (see docs/policy.md). Three
@@ -179,6 +180,7 @@ Plus the two rules that must not be Lua:
 | `GET /tools` | the live registry |
 | `GET /sessions` | recent sessions |
 | `GET,POST /permissions` | read or set the mode **and the rule table**, over the wire |
+| `GET,POST,PUT /permissions/tools` | read, set one entry of, or replace the persisted per-tool Allow/Ask/Block table |
 | `GET /agents`, `POST /cancel` | the live fleet; stop it |
 | `POST /prompt` | queue a turn (async — watch `/events`); `thread` runs it in a thread |
 | `/threads…` | the thread loop every client shares: open, prompt, approve, cancel, diff, commit, push, archive, remove; contract in [serve-threads-api.md](serve-threads-api.md) (threads/1) |

@@ -1835,6 +1835,9 @@ list(APPEND BOGGART_LUA_SUITES web)
 # BBONE-152: fetches a model chose: private addresses refused, allow list,
 # per-session override, proxy variables ignored, optional run header
 list(APPEND BOGGART_LUA_SUITES egress)
+# BBONE-142: the persisted per-tool Allow/Ask/Block table keyed
+# (scope, provider, tool), its precedence in perm, and its editors
+list(APPEND BOGGART_LUA_SUITES toolpolicy)
 # voice_download: `/voice download` against the local server (BVOICE-11)
 list(APPEND BOGGART_LUA_SUITES voice_download)
 list(APPEND BOGGART_LUA_SUITES stream_timeouts)

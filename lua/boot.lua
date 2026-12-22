@@ -1299,6 +1299,8 @@ local function handle_command(line)
     io.write(require("web").command(rest), "\n")
   elseif cmd == "egress" then
     io.write(require("egress").command(rest), "\n")
+  elseif cmd == "toolpolicy" then
+    io.write(require("toolpolicy").command(rest), "\n")
   elseif cmd == "mode" then
     local id = rest:match("^(%S*)") or ""
     if id == "" then
