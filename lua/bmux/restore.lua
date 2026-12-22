@@ -47,8 +47,19 @@ function M.apply(control,doc)
         end
       else
         local why=a.launch=='boggart'and 'Saved session or directory is unavailable'or nil
+        -- a structured claude/codex agent that was live (BMUX-335): its
+        -- provider CLI resumes the session under the same id with no click.
+        -- If that cannot start, the row comes back stopped and resumable.
+        if a.launch=='structured'then
+          local r,e
+          if directory(a.cwd)then
+            r,e=fleet:_launch_structured{provider=a.provider,name=a.name,cwd=a.cwd,mode=a.mode,session=a.provider_session,identity=identity}
+          end
+          if r then rec=fleet.registry:get(r.agent_id)
+          else why='saved agent; restart failed: '..tostring(e and e.message or 'directory is unavailable')end
+        end
         if t then entry=preview(t,why)end
-        rec=fleet:saved(a,entry,why)
+        if not rec then rec=fleet:saved(a,entry,why)end
       end
       agents[a.id]=rec;if t then terminals[t.id]=entry end
     end

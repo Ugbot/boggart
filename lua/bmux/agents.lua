@@ -271,7 +271,10 @@ function Host:_launch_structured(b)
   if not registered then return fail(503,'Fleet capacity reached')end
   local adapter=require('bmux.structured').new{provider=b.provider,cwd=cwd,mode=b.mode,cmd=b.cmd,session=b.session,
     registry=self.registry,rec=rec,changed=function()self:_changed()end}
-  local s={rec=rec,structured=adapter};self.sessions[rec.id]=s
+  -- its resume recipe from the start (BMUX-335): once it stops or ends, the
+  -- same row resumes its provider session without waiting for a restart
+  local s={rec=rec,structured=adapter,recipe={structured=true,provider=b.provider,cwd=cwd,mode=adapter:mode(),session=b.session}}
+  self.sessions[rec.id]=s
   self.registry:bind(rec.id,rec.generation,{evictable_history=true,
     stop=function()return adapter:stop()end,
     prompt=function(r,payload)return adapter:prompt(r,payload)end,
@@ -463,7 +466,9 @@ function Host:_resume(rec,s)
   if not directory(r.cwd)then return fail(409,"the saved agent's directory is gone")end
   local out,why
   if r.structured then
-    out,why=self:_launch_structured{provider=r.provider,name=rec.name,cwd=r.cwd,mode=r.mode,session=r.session,identity=identity}
+    -- the session it last reported, else the one it was started on
+    local session=require('bmux.structured').session_id(rec.provider_session)and rec.provider_session or r.session
+    out,why=self:_launch_structured{provider=r.provider,name=rec.name,cwd=r.cwd,mode=r.mode,session=session,identity=identity}
   else
     local thread=r.thread_id and require('threadstore').get(r.thread_id)
     if not bog.store.thread_load(r.resume_id)then return fail(409,'saved Boggart session is gone')end

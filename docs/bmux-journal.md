@@ -49,8 +49,10 @@ and unavailable directories/sessions/executables return as inactive parser
 previews. These can be viewed but cannot acquire an input lease. Existing agent
 entries return to the common Fleet with their resume reference and supported
 capabilities. The stored informational program string is never executed.
-Structured Claude/Codex agents and stopped Boggart agents return `stopped`
-with a `resume` capability that restarts them under the same id; see
+A structured Claude/Codex agent that was live restarts on its own, resuming
+its provider session. Stopped structured agents and stopped Boggart agents
+return `stopped` with a `resume` capability that restarts them under the same
+id; see
 [server agents](bmux-server-agents.md) (BMUX-335).
 
 History is best effort: the newest 256 physical rows, up to 256 output lines and

@@ -77,6 +77,10 @@ function M.collect(control,cache)
       a.structured=true;a.mode=recipe.mode
       if type(recipe.cwd)=='string'and clean(recipe.cwd,4096)==recipe.cwd and recipe.cwd:sub(1,1)=='/'then a.cwd=recipe.cwd end
       if require('bmux.structured').session_id(recipe.session)then a.provider_session=recipe.session end
+      -- live at capture: a restart starts it again on its own, as a running
+      -- Boggart agent is. One the person stopped (or that ended) waits for
+      -- an explicit resume.
+      if s.structured and not s.structured.closed and not ended[rec.state]and a.cwd then a.launch='structured'end
     elseif rec and type(rec.cwd)=='string'and clean(rec.cwd,4096)==rec.cwd and rec.cwd:sub(1,1)=='/'then a.cwd=rec.cwd end
     if s and s.entry then
       local entry=s.entry;local t=terminal(entry.id,entry.generation,entry);t.launch='saved'

@@ -1,10 +1,11 @@
 -- bmux_fleet_resume: server agents come back after a daemon restart with
 -- their ids and can be resumed (BMUX-335).
 --   * a structured claude agent's provider session, mode and cwd are saved in
---     the session checkpoint; after a restart its row is back under the same
---     id, stopped, with a resume capability
---   * `resume` starts it again under that id one generation on, and the
---     provider CLI is started with --resume <its session>; a prompt reaches it
+--     the session checkpoint; one that was live comes back on its own after a
+--     restart, under the same id one generation on, its provider CLI started
+--     with --resume <its session>, and a prompt reaches it
+--   * one the person stopped before the restart is resumable at once, comes
+--     back stopped (not started), and `resume` starts it under its id
 --   * an agent with no resume recipe (a literal command) refuses resume, a
 --     running agent refuses it, and a client accepts the snapshot
 --   * the checkpoint never carries a structured recipe on a terminal agent
@@ -53,6 +54,9 @@ local ok,why=xpcall(function()
     assert(not C.validate(doc{provider_session='sess-1'}),'a provider session needs a structured agent')
     assert(not C.validate(doc{structured=true,provider_session='--evil'}),'a session id that reads as an option is refused')
     assert(not C.validate(doc{structured=true,provider='custom'}),'structured agents are claude or codex')
+    assert(C.validate(doc{structured=true,launch='structured',cwd='/tmp'}),'a live structured agent restarts at startup')
+    assert(not C.validate(doc{structured=true,launch='structured'}),'a startup restart needs its directory')
+    assert(not C.validate(doc{launch='structured',cwd='/tmp'}),'only a structured agent restarts as one')
   end
 
   assert(control.start{socket=socket,session=name})
@@ -69,14 +73,23 @@ local ok,why=xpcall(function()
     for k,v in pairs(extra or {})do b[k]=v end
     return request(c,'POST','/fleet/commands',b,wanted)
   end
+  local function ready(id,label)
+    await(function()return find(id)and find(id).input_revision end,label)
+    local row=find(id)
+    command(row,'prompt',{text='before restart',input_revision=row.input_revision})
+    await(function()local r=find(id);return r and r.provider_session and r.state=='idle'end,label..': the session is reported')
+    return find(id)
+  end
   local L=launch{provider='claude',structured=true,cwd=work,mode='edit'}
-  await(function()return find(L.agent_id)and find(L.agent_id).input_revision end,'claude row ready')
-  local row=find(L.agent_id)
-  command(row,'prompt',{text='before restart',input_revision=row.input_revision})
-  await(function()local r=find(L.agent_id);return r and r.provider_session and r.state=='idle'end,'the session is reported')
-  local session=find(L.agent_id).provider_session
-  local _,refused=command(find(L.agent_id),'resume',nil,409)
+  local row=ready(L.agent_id,'claude row ready')
+  local session=row.provider_session
+  local _,refused=command(row,'resume',nil,409)
   assert(refused.response.error=='agent is running','a running agent is not resumed: '..json.encode(refused.response))
+  -- a second one the person stops: resumable at once, no restart needed
+  local P=launch{provider='claude',structured=true,cwd=work,mode='read-only',name='Parked'}
+  local parked_session=ready(P.agent_id,'parked row ready').provider_session
+  command(find(P.agent_id),'stop')
+  await(function()local r=find(P.agent_id);return r and r.state=='stopped'and r.capabilities.resume end,'a stopped structured agent offers resume')
   local marker=dir..'/marker'
   local T=launch{provider='custom',name='Literal',cmd='/bin/sh',args={'-c','printf x >> '..marker..'; IFS= read -r line'}}
   await(function()local m=io.open(marker);if m then m:close();return true end end,'the literal command ran')
@@ -97,11 +110,29 @@ local ok,why=xpcall(function()
   c=Native.new{socket=socket};clients[#clients+1]=c
   host=request(c,'GET','/fleet').host_id
   seq=0
-  local saved=find(L.agent_id)
-  assert(saved,'the structured agent is back in Fleet under its id')
-  assert(saved.state=='stopped'and saved.generation==old_generation+1,'saved, one generation on: '..json.encode(saved))
-  assert(saved.capabilities.resume==true and saved.provider_session==session,'resumable with its session: '..json.encode(saved))
-  assert(saved.cwd==work,'its directory is kept')
+  local function resumed_with(sess)
+    for _,l in ipairs(lines())do
+      if l.tool=='claude'and l.argv then
+        for i,a in ipairs(l.argv)do if a=='--resume'and l.argv[i+1]==sess then return l end end
+      end
+    end
+  end
+  -- the live one came back on its own, under its id, on its session
+  await(function()local r=find(L.agent_id);return r and r.state=='idle'and r.capabilities.prompt end,'the live agent restarts on its own')
+  local back=find(L.agent_id)
+  assert(back.generation==old_generation+1 and back.provider_session==session,'same id, one generation on: '..json.encode(back))
+  assert(back.cwd==work,'its directory is kept')
+  local resumed;await(function()resumed=resumed_with(session);return resumed end,'claude was started with --resume '..session)
+  assert(resumed.cwd==work,'in its directory: '..tostring(resumed.cwd))
+  local mode;for i,a in ipairs(resumed.argv)do if a=='--permission-mode'then mode=resumed.argv[i+1]end end
+  assert(mode=='acceptEdits','the saved edit mode is kept: '..tostring(mode))
+  command(back,'prompt',{text='after restart',input_revision=back.input_revision})
+  await(function()for _,l in ipairs(lines())do if l.prompt=='after restart'then return true end end end,'the prompt reaches the restarted agent')
+  -- the parked one waits for an explicit resume
+  local saved=find(P.agent_id)
+  assert(saved and saved.state=='stopped'and saved.capabilities.resume==true and saved.provider_session==parked_session,
+    'the stopped agent is back stopped and resumable: '..json.encode(saved or {}))
+  assert(not resumed_with(parked_session),'a stopped agent is not started at startup')
   local literal=find(T.agent_id)
   assert(literal and literal.state=='stopped'and not literal.capabilities.resume,'a literal command is not resumable')
   assert(require('bmux.fleetsnapshot').validate(control.fleet:snapshot()),'a client accepts the snapshot')
@@ -109,26 +140,18 @@ local ok,why=xpcall(function()
   assert(e.response.error=='saved agent has no resume recipe',json.encode(e.response))
   local m=assert(io.open(marker));assert(m:read('a')=='x','the literal command never ran again');m:close()
   -- a stale generation is refused like any other action
-  command({id=saved.id,generation=old_generation},'resume',nil,409)
+  command({id=saved.id,generation=saved.generation-1},'resume',nil,409)
 
   local R=command(saved,'resume')
-  assert(R.resumed==true and R.agent_id==L.agent_id and R.generation==old_generation+2,'resumed under its id: '..json.encode(R))
-  await(function()local r=find(L.agent_id);return r and r.state=='idle'and r.capabilities.prompt end,'the resumed agent is live')
-  local resumed
-  await(function()
-    for _,l in ipairs(lines())do
-      if l.tool=='claude'and l.argv then
-        for i,a in ipairs(l.argv)do if a=='--resume'and l.argv[i+1]==session then resumed=l end end
-      end
-    end
-    return resumed
-  end,'claude was started with --resume '..session)
-  assert(resumed.cwd==work,'in its directory: '..tostring(resumed.cwd))
-  local mode;for i,a in ipairs(resumed.argv)do if a=='--permission-mode'then mode=resumed.argv[i+1]end end
-  assert(mode=='acceptEdits','the saved edit mode is kept: '..tostring(mode))
-  local live=find(L.agent_id)
-  command(live,'prompt',{text='after restart',input_revision=live.input_revision})
-  await(function()for _,l in ipairs(lines())do if l.prompt=='after restart'then return true end end end,'the prompt reaches the resumed agent')
+  assert(R.resumed==true and R.agent_id==P.agent_id and R.generation==saved.generation+1,'resumed under its id: '..json.encode(R))
+  await(function()local r=find(P.agent_id);return r and r.state=='idle'and r.capabilities.prompt end,'the resumed agent is live')
+  local presumed;await(function()presumed=resumed_with(parked_session);return presumed end,'claude was started with --resume '..parked_session)
+  local pmode;for i,a in ipairs(presumed.argv)do if a=='--permission-mode'then pmode=presumed.argv[i+1]end end
+  assert(pmode=='plan','the saved read-only mode is kept: '..tostring(pmode))
+  local live=find(P.agent_id)
+  command(live,'prompt',{text='after resume',input_revision=live.input_revision})
+  await(function()for _,l in ipairs(lines())do if l.prompt=='after resume'then return true end end end,'the prompt reaches the resumed agent')
+  command(find(P.agent_id),'stop')
   command(find(L.agent_id),'resume',nil,409)
   command(find(L.agent_id),'stop')
   local sb=find(B.agent_id)

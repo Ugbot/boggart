@@ -55,20 +55,22 @@ local function validate(input)
     object(a,agent_keys)
     need(agent_id(a.id)and integer(a.generation,1),'invalid saved agent identity');unique(agents,a.id)
     need(plain(a.provider,128)and plain(a.name,256),'invalid saved agent label')
-    need(a.launch=='boggart'or a.launch=='saved','invalid agent restart recipe')
+    need(a.launch=='boggart'or a.launch=='structured'or a.launch=='saved','invalid agent restart recipe')
     need(a.resume_id==nil or integer(a.resume_id,1),'invalid saved agent resume identity')
     need(a.thread_id==nil or plain(a.thread_id,128)and a.thread_id:match('^[%w_-]+$'),'invalid saved agent thread')
     local copy={id=a.id,generation=a.generation,provider=a.provider,name=a.name,launch=a.launch,resume_id=a.resume_id,thread_id=a.thread_id}
     -- a structured claude/codex agent's resume recipe (BMUX-335): data only.
-    -- The provider's own CLI resumes its session on an explicit Fleet resume;
-    -- no command or argv is ever saved.
+    -- The provider's own CLI resumes its session: at startup when the agent
+    -- was live at capture (launch 'structured'), else on an explicit Fleet
+    -- resume (launch 'saved'). No command or argv is ever saved.
     need(a.structured==nil or a.structured==true,'invalid structured agent flag')
     need(a.mode==nil or a.mode=='read-only'or a.mode=='edit','invalid structured agent mode')
     need(a.provider_session==nil or plain(a.provider_session,256)and a.provider_session:match('^[%w][%w._:-]*$'),'invalid provider session')
     need(a.cwd==nil or absolute(a.cwd),'invalid saved agent directory')
     if a.structured then
-      need((a.provider=='claude'or a.provider=='codex')and a.terminal_id==nil and a.launch=='saved','invalid structured agent recipe')
-    else need(a.mode==nil and a.provider_session==nil,'structured fields on a terminal agent')end
+      need((a.provider=='claude'or a.provider=='codex')and a.terminal_id==nil
+        and(a.launch=='saved'or a.launch=='structured'and a.cwd~=nil),'invalid structured agent recipe')
+    else need(a.mode==nil and a.provider_session==nil and a.launch~='structured','structured fields on a terminal agent')end
     copy.structured,copy.mode,copy.provider_session,copy.cwd=a.structured,a.mode,a.provider_session,a.cwd
     if a.terminal_id~=nil then
       local t=terminals[a.terminal_id]
