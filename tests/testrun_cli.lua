@@ -159,6 +159,15 @@ do
   ok(out:find("credentials", 1, true) ~= nil, "\"test the parser\" goes to an agent session (" .. out:sub(1, 200) .. ")")
 end
 
+-- A deep build directory must not push the file name off the end of the line.
+do
+  local report = require("testrun.report")
+  local deep = "/" .. string.rep("d", 400) .. "/verdict.json"
+  local line = report._path_line("verdict: ", deep)
+  ok(#line <= report.MAX_LINE and line:sub(-#"/verdict.json") == "/verdict.json",
+     "a long verdict path keeps its file name (" .. #line .. " chars)")
+end
+
 pcall(sys.rmtree, base)
 io.write(string.format("testrun_cli: %d passed, %d failed\n", passed, failed))
 return failed == 0 and 0 or 1

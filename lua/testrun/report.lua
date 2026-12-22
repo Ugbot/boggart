@@ -201,6 +201,15 @@ local function line_of(s)
   return s
 end
 
+-- A path loses its head, not its tail: the file name is what the reader acts on,
+-- and a deep build directory (CI scratch dirs) pushed "verdict.json" off the end.
+local function path_line(label, path)
+  local s = label .. tostring(path):gsub("[\r\n]+", " ")
+  if #s <= M.MAX_LINE then return s end
+  return label .. "..." .. s:sub(#s - (M.MAX_LINE - #label - 3) + 1)
+end
+M._path_line = path_line
+
 -- summary(v, paths) -> text of at most MAX_LINES lines for an agent: the
 -- status and counts, the reasons, each suite that did not pass, the first
 -- failing tests, and where verdict.json is.
@@ -214,7 +223,7 @@ function M.summary(v, paths, max_lines)
   head[#head + 1] = line_of(string.format("suites: %d pass, %d fail, %d inconclusive, %d infra; tests: %d pass, %d fail, %d error, %d skip; sandbox %s",
     sc.pass or 0, sc.fail or 0, sc.inconclusive or 0, sc.infra or 0, tc.pass or 0, tc.fail or 0, tc.error or 0,
     tc.skip or 0, v.sandbox))
-  if paths and paths.verdict then tailv[#tailv + 1] = line_of("verdict: " .. paths.verdict) end
+  if paths and paths.verdict then tailv[#tailv + 1] = path_line("verdict: ", paths.verdict) end
 
   for _, r in ipairs(list(v.reasons)) do body[#body + 1] = { kind = "reason", text = "- " .. r } end
   local failing = {}
