@@ -508,6 +508,14 @@ end
 --               message; this runs it (in a scheduler coroutine, or from
 --               serve_pending when inline, so it may park on an approval
 --               bar) and posts the answer back. Without it an ask is refused.
+--               An ask with no approver on the actor goes to this thread's
+--               approval providers (perm.add_provider) when any are
+--               registered as the coordinator starts, then to the headless
+--               policy, the order invoke.call keeps on main.
+--   main_gate   true: the actor runs no gate of its own; every tool call
+--               (main_tools must name them all) comes back to main_run,
+--               which admits and runs it under the agent's full context.
+--               For a chain with no plain form (invoke.main_gated).
 --   workdir     a worktree child's directory: each tool's paths are made
 --               absolute under it (perm.in_workdir) before the gate judges
 --               them, and bash starts there, as the child's main-side
@@ -566,6 +574,14 @@ local function perm_floor()
     out[k] = c
   end
   return out
+end
+
+-- Whether this thread has approval providers (perm.add_provider) for an
+-- actor's asks to reach. Read when the coordinator starts: a provider added
+-- later is not offered to a turn already running.
+local function providers_live()
+  local P = package.loaded.perm
+  return P and type(P.providers) == "table" and next(P.providers) ~= nil
 end
 
 -- The default main_tools: what a worker state cannot run itself.
@@ -732,6 +748,35 @@ end
 -- the actor is gated as the agent would be on main, not by this thread's
 -- default.
 local run_tool = run_opts.run_tool
+if not run_tool and cfg.main_gate then
+  -- A chain only the main thread can decide (invoke.main_gated): no gate
+  -- here would be right, a fresh one would be wrong both ways, so every call
+  -- goes back and main admits and runs it under the agent's own context.
+  run_tool = call_main
+end
+-- Asks no approver answers reach main's approval providers (perm.add_provider)
+-- first, as they would on main: this state has none of its own. Main says
+-- whether one took the ask; if none did, this state's headless policy
+-- decides, as main's would. base: a profile agent's ask, which main gives
+-- only to providers that take those.
+if bog.perm and bog.perm.add_provider and cfg.providers then
+  local answers = setmetatable({}, { __mode = "k" })
+  bog.perm.add_provider("main-thread", {
+    base = true,
+    applies = function(rec)
+      local r = ask_main("provider", { name = rec.name or rec.tool, input = rec.input,
+        why = rec.why, base = rec.base == true })
+      if type(r) ~= "table" or r.none then return false end
+      answers[rec] = r
+      return true
+    end,
+    on_ask = function(rec)
+      local r = answers[rec] or {}
+      return { decision = r.approved == true and "approve" or "reject",
+        reason = type(r.reason) == "string" and r.reason or nil }
+    end,
+  })
+end
 if not run_tool and bog.perm and type(cfg.perm_chain) == "table" and cfg.perm_chain[1] then
   -- The agent's chain rebuilt as one chain of contexts, root first, decided
   -- in one admission as invoke.call decides it on main: every state, the
@@ -821,8 +866,8 @@ function M.coordinator(prompt, opts)
     effort = opts.effort, max_rounds = opts.max_rounds, setup = opts.setup,
     main_tools = next(specs) and specs or nil,
     system = opts.system, allow = opts.allow, perm = opts.perm, perm_chain = opts.perm_chain,
-    inbox = opts.inbox, workdir = opts.workdir,
-    floor = perm_floor(),
+    inbox = opts.inbox, workdir = opts.workdir, main_gate = opts.main_gate == true or nil,
+    floor = perm_floor(), providers = providers_live() or nil,
     child_roots = opts.workdir and package.loaded.perm and package.loaded.perm.child_roots or nil,
     session = opts.session, run_id = opts.run_id, parent_id = opts.parent_id })
   self.h = raw.spawn(COORD_SRC, {
@@ -830,7 +875,7 @@ function M.coordinator(prompt, opts)
     on_message = function(m)
       local ok, ev = pcall(json.decode, m)
       if not ok or type(ev) ~= "table" then return end
-      if ev.kind == "call" or ev.kind == "approve" then return self:serve(ev) end
+      if ev.kind == "call" or ev.kind == "approve" or ev.kind == "provider" then return self:serve(ev) end
       self.events[#self.events + 1] = ev
       if ev.kind == "tool" then
         self.step.tool_rounds = self.step.tool_rounds + 1
@@ -909,6 +954,19 @@ local function run_call(self, ev)
     end
     return reply(self, ev.cid, { approved = yes, reason = type(why) == "string" and why or nil })
   end
+  if ev.kind == "provider" then
+    -- An ask the actor's gate had no approver for: this thread's approval
+    -- providers see it as they would a call here (they may park, hence a
+    -- scheduler coroutine). { none = true } when no provider took it, so the
+    -- actor's headless policy decides, as main's would. A raise refuses.
+    local P = require("perm")
+    local okp, v, why = pcall(P.ask_providers, ev.name, input, ev.why, nil, { base = ev.base == true })
+    if not okp then
+      return reply(self, ev.cid, { approved = false, reason = "approval provider failed: " .. tostring(v) })
+    end
+    if v == P.NO_PROVIDER then return reply(self, ev.cid, { none = true }) end
+    return reply(self, ev.cid, { approved = v == true, reason = type(why) == "string" and why or nil })
+  end
   local ok, res = pcall(self.main_run or bog.tools.run, ev.name, input)
   if not ok then res = "Tool error: " .. tostring(res) end
   if type(res) ~= "string" then res = require("json").encode(res) end
@@ -916,7 +974,7 @@ local function run_call(self, ev)
 end
 
 function Coord:serve(ev)
-  if ev.kind ~= "approve"
+  if ev.kind ~= "approve" and ev.kind ~= "provider"
     and not (type(ev.name) == "string" and self.main_allowed and self.main_allowed[ev.name]) then
     return reply(self, ev.cid, "Tool error: " .. tostring(ev.name) .. " is not a main-thread tool for this coordinator")
   end

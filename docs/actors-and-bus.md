@@ -4,7 +4,8 @@ Status: **Phases 1, 2, 3 and 5 are built; Phase 4 has its first slices (a
 coordinator turn on an actor, `bog.worker.coordinator`, which the supervisor
 addresses by agent id and which can call spawn/await and MCP tools back on
 the main thread; spawned children on actors; a guard that refuses agent turns
-on the main thread; worktree children and pack tools from actors); the rest of Phase 4
+on the main thread; worktree children and pack tools from actors; approvals,
+main-gated chains and swarm mode's coordinator on actors); the rest of Phase 4
 and one Phase 1 fold are still design** (plan agreed in interview 2026-08-25). Built: the bus and its
 work queues, REQ/REP and the cross-thread drain (`src/lbus.c`,
 `tests/fabric.lua`), the `events.lua` mirror and `/trace` (`lua/trace.lua`),
@@ -342,8 +343,9 @@ These are load-bearing; the pool must respect them:
      scheduler kill of the child kills its actor. A child whose chain holds
      something that cannot cross (live authority, a follow hook, a quota
      ledger, a code-mode floor) and a foreign-agent child stay on main (a
-     worktree child moved off main in the sixth slice, and a child with an
-     interactive approver or policy scopes in the seventh). The guard: `api.agent_free_main` (`BOGGART_AGENT_FREE_MAIN=1`)
+     worktree child moved off main in the sixth slice, a child with an
+     interactive approver or policy scopes in the seventh, and a main-gated
+     chain in the eighth; a foreign agent still runs on main). The guard: `api.agent_free_main` (`BOGGART_AGENT_FREE_MAIN=1`)
      makes `api.run_on` refuse to start a turn on the main thread, and
      `api.main_turns` counts the turns that did. Tested in
      `tests/coordinator_children.lua`: an actor coordinator spawns and awaits a
@@ -403,9 +405,29 @@ These are load-bearing; the pool must respect them:
      on main; the old gate-per-link nesting would re-decide the outer states
      in the inner call and ask twice. Tested in
      `tests/coordinator_approvals.lua`.
-   - **Still to do:** `swarmmode`, `serveloop` and the TUI/studio sessions
-     running their coordinator through `workers.coordinator`, after which the
-     guard can default on.
+   - **Eighth slice shipped (BSWARM-83):** swarm mode, main-gated chains,
+     approval providers. `swarmmode.run_turn` runs the swarm coordinator's
+     turn through `thread.actor_turn` (so `workers.coordinator`) whenever
+     children go on actors (`thread.child_actors`, `api.agent_free_main`);
+     its spawn and await come back to its scheduler actor on main, so the
+     fleet is still parented under the coordinator and counted. A chain
+     with no plain form (a follow hook, live authority, a code-mode floor, a
+     quota ledger or usage estimator: `invoke.main_gated`) no longer keeps a
+     child on main: its model loop runs on an actor with `main_gate`, which
+     runs no gate there and sends every tool call back to the child's own
+     `run_tool`, so main admits and runs it under the full context (the
+     ledger reserves and settles, the follow hook is re-read per call, the
+     floor refuses). Those tools run on main by necessity; only the model
+     loop moves. An ask on an actor with no approver now reaches main's
+     approval providers (`perm.add_provider`) as a `provider` message, then
+     the actor's headless policy if no provider takes it, the order
+     `invoke.call` keeps on main; providers are looked up when the
+     coordinator starts. Tested in `tests/coordinator_offmain.lua`.
+   - **Still to do:** `serveloop` and the TUI/studio sessions running their
+     turn through `workers.coordinator` (serve jobs carry `perm.turn_opts`
+     hooks, thread modes and parked asks that would cross as the eighth
+     slice's main gate), after which the guard can default on. Foreign-agent
+     children still run on main.
 5. **Prove it.** A deterministic bench (mock wire) that reproduces a Lua spin, a
    never-answered wait, and a stalled worker, and **asserts the safepoint kill
    fires** and the bus shows exactly where it stalled.

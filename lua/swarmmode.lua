@@ -17,8 +17,19 @@ function M.run_turn(coord, text)
     coord._titled = true
     bog.store.thread_save(coord.id, { title = text:gsub("%s+", " "):sub(1, 60) })
   end
+  local sink = function(s) io.write(s); io.flush() end
   local co = coroutine.create(function()
-    bog.api.run_on(coord.session, text, function(s) io.write(s); io.flush() end, coord.opts)
+    -- Off main when children are (thread.child_actors, api.agent_free_main):
+    -- the coordinator's model loop runs on a worker actor through
+    -- workers.coordinator, as a spawned child's does. Its spawn, await and
+    -- MCP calls come back to this scheduler actor, so the fleet is still
+    -- parented under coord.id and the fleet verdict below counts it.
+    if bog.thread.on_actor and bog.thread.on_actor(coord) then
+      local ran, why = bog.thread.actor_turn(coord, text, sink)
+      if not ran then error(why, 0) end
+    else
+      bog.api.run_on(coord.session, text, sink, coord.opts)
+    end
   end)
   bog.sched.add(coord.id, co)
   local ok, err = pcall(bog.sched.run)

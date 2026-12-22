@@ -250,6 +250,24 @@ function M.portable(context, opts)
   if approver then for _, link in ipairs(out) do link.ask = true end end
   return out
 end
+-- main_gated(context) -> true when the chain is sound but holds a link only
+-- this thread can decide: live authority, a follow hook, a code-mode floor, a
+-- quota ledger or a usage estimator/accountant. Those are code or live
+-- objects here (a ledger reserves before and settles after each call), so
+-- they cannot cross to an actor. A turn under such a chain can still run on
+-- one if every tool call comes back here and is admitted and run under this
+-- very context (thread.actor_turn's main gate). A failed or invalid link is
+-- false: it refuses every call, and there is nothing to move.
+function M.main_gated(context)
+  local ok, states = pcall(chain, context)
+  if not ok then return false end
+  local held = false
+  for _, s in ipairs(states) do
+    if s.blocked or s.invalid then return false end
+    if s.live or s.follow or s.code_mode or s.ledger or s.estimate or s.actual then held = true end
+  end
+  return held
+end
 -- approver(context) -> fn(name, input, why) -> approved, reason | nil
 -- The interactive approver M.call would ask for a call under this context
 -- (the leaf-most one, unless a base link after it drops it), so an actor's

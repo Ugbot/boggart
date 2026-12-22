@@ -2074,6 +2074,8 @@ list(APPEND BOGGART_LUA_SUITES coordinator_grandchildren)
 list(APPEND BOGGART_LUA_SUITES coordinator_worktree)
 # BSWARM-83: children with an interactive approver or policy scopes on actors; asks cross to main
 list(APPEND BOGGART_LUA_SUITES coordinator_approvals)
+# BSWARM-83: swarm-mode coordinator, main-gated chains and approval providers off main
+list(APPEND BOGGART_LUA_SUITES coordinator_offmain)
 list(APPEND BOGGART_LUA_SUITES bench_control_unix)
 list(APPEND BOGGART_LUA_SUITES ctxgraph_fresh)
 list(APPEND BOGGART_LUA_SUITES provider_claude_loader)

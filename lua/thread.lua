@@ -850,14 +850,19 @@ M.actor_turns = actor_turns
 -- crosses as plain states (invoke.portable): policy scopes as their plain
 -- scopes, an interactive approver as asks sent back here as messages
 -- (actor_turn's approve). A child whose chain holds something that cannot
--- (live authority, a follow hook, a quota ledger, a code-mode floor) stays on
--- main, since dropping a link would let it do more.
+-- (live authority, a follow hook, a quota ledger or usage estimator, a
+-- code-mode floor: invoke.main_gated) runs on an actor too, but main-gated:
+-- its model loop is on the actor and every tool call comes back here, to be
+-- admitted and run under the child's own context, since dropping a link
+-- would let it do more.
 function M.on_actor(rec)
   if rec.foreign then return false end
   local want = rec.on_actor
   if want == nil then want = M.child_actors or (bog.api and bog.api.agent_free_main) or false end
   if not (want and rec.opts) then return false end
-  return require("invoke").portable(rec.opts.invocation_context, { approver = true }) ~= nil
+  local invoke = require("invoke")
+  local ctx = rec.opts.invocation_context
+  return invoke.portable(ctx, { approver = true }) ~= nil or invoke.main_gated(ctx)
 end
 
 -- One run of the child's turn on a worker actor, in the shape attempts()
@@ -893,6 +898,13 @@ local function actor_turn(rec, task, sink)
   -- await receives on its mailbox, as on main. Without a scheduler actor to
   -- run them on, the swarm tools are left out.
   local yieldable = coroutine.isyieldable()
+  local invoke = require("invoke")
+  local chain = invoke.portable(o.invocation_context, { approver = true })
+  -- No plain form (invoke.main_gated): every tool is a main tool, admitted
+  -- and run by the child's own run_tool under its full context here, so the
+  -- ledger reserves and settles, the follow hook re-reads, the code-mode
+  -- floor refuses, exactly as on main. Only the model loop is on the actor.
+  local gate_main = chain == nil
   local allow, main = {}, {}
   local reg = bog.tools and bog.tools.registry or {}
   for _, t in ipairs(o.tools and o.tools() or {}) do
@@ -908,7 +920,7 @@ local function actor_turn(rec, task, sink)
       -- still bounded by their memory and time limits.
       local d = reg[n]
       local code = n == "lua" or (type(d) == "table" and (d.body or d.pack))
-      if swarm or code or n:sub(1, 5) == "mcp__" then main[#main + 1] = n end
+      if gate_main or swarm or code or n:sub(1, 5) == "mcp__" then main[#main + 1] = n end
     end
   end
   local inbox = rec.session.inbox or {}
@@ -927,11 +939,11 @@ local function actor_turn(rec, task, sink)
     workdir = rec.workdir,
     -- the child's main-side run_tool: its pack pin and MCP project filters
     inline = yieldable, main_run = o.run_tool,
-    perm_chain = plain(require("invoke").portable(o.invocation_context, { approver = true })),
+    perm_chain = plain(chain), main_gate = gate_main,
     -- an ask on the actor comes back here: the child's own approver answers
     -- it, from this scheduler actor (serve_pending), so it can park on the
     -- approval bar exactly as it would on main
-    approve = require("invoke").approver(o.invocation_context),
+    approve = (not gate_main) and invoke.approver(o.invocation_context) or nil,
     inbox = inbox,
     session = plain({ token_budget = s.token_budget, deadline_at = s.deadline_at,
       effort = s.effort, max_tokens = s.max_tokens, context_limit = s.context_limit,
