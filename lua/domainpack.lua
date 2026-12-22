@@ -1,0 +1,356 @@
+-- domainpack.lua -- a domain modeled as executable capability, scoped to a
+-- project (BCALL-4, docs/compounding.md "widen").
+--
+-- Domain modeling used to end in a document. A domain-pack is the executable
+-- form of the same model, one JSON-able manifest:
+--
+--   { name = "k8s", description = "...",
+--     vocabulary = { { term = "rollout", meaning = "..." }, ... },
+--     actions   = { rollout_status = { description, input_schema?, body }, ... },
+--     verifiers = { rollout_healthy = { description, input_schema?, body }, ... },
+--     skills    = { deploy = { description, instructions, uses = { "rollout_status" },
+--                              verify = "rollout_healthy" }, ... } }
+--
+-- install(manifest, { project }) registers all four in the project:
+--   * vocabulary -> one project memory per term, so recall in that project
+--     finds the domain's words and nobody else's
+--   * actions and verifiers -> tools, compiled through the same sandbox as
+--     define_tool, carried by one skill `domain_<name>` so they are granted as
+--     a set (skill__domain_<name>__<tool>)
+--   * skills -> `<name>_<skill>` skills over those tools; `verify` names a
+--     verifier, so the domain's own check is the skill's check
+--   * every skill is keyed to the project: other projects do not list them
+-- Everything is checked before anything is written, so a manifest with one
+-- bad body installs nothing. Installing a pack again replaces it.
+--
+-- export() gives back the manifest as installed, which is what moves a domain
+-- between machines or into a shared team area.
+local json = require("json")
+
+local M = {}
+M.MAX_TERMS = 200
+M.MAX_TOOLS = 64
+M.MAX_SKILLS = 32
+
+local IDENT = "^[%a_][%w_]*$"
+local function ident(s, max) return type(s) == "string" and s:match(IDENT) and #s <= (max or 48) end
+local function str(s, max) return type(s) == "string" and s ~= "" and #s <= (max or 4096) end
+
+local function kv_key(project, name) return "domainpack:" .. project .. ":" .. name end
+function M.carrier(name) return "domain_" .. name end
+function M.skill_name(name, skill) return name .. "_" .. skill end
+function M.tool_name(name, tool) return "skill__" .. M.carrier(name) .. "__" .. tool end
+
+local function count(t) local n = 0; for _ in pairs(t or {}) do n = n + 1 end; return n end
+local function sorted_keys(t)
+  local ks = {}
+  for k in pairs(t or {}) do ks[#ks + 1] = k end
+  table.sort(ks)
+  return ks
+end
+
+-- validate(manifest) -> nil | why. Compiles every body.
+function M.validate(m)
+  if type(m) ~= "table" then return "a domain-pack must be an object" end
+  if not (ident(m.name, 32) and m.name:match("^%l")) then
+    return "name must be lower-case letters, digits and _ (at most 32), starting with a letter"
+  end
+  if m.description ~= nil and not str(m.description, 2000) then return "description must be a string" end
+  local vocab = m.vocabulary or {}
+  if type(vocab) ~= "table" then return "vocabulary must be a list of { term, meaning }" end
+  if #vocab > M.MAX_TERMS then return "at most " .. M.MAX_TERMS .. " vocabulary terms" end
+  for i, v in ipairs(vocab) do
+    if type(v) ~= "table" or not str(v.term, 120) or not str(v.meaning, 4000) then
+      return "vocabulary[" .. i .. "] needs a term and a meaning"
+    end
+  end
+  local T = require("tools")
+  local all = {}
+  for _, kind in ipairs({ "actions", "verifiers" }) do
+    local group = m[kind] or {}
+    if type(group) ~= "table" then return kind .. " must be an object keyed by tool name" end
+    for tname, d in pairs(group) do
+      if not ident(tname) then return kind .. " key '" .. tostring(tname) .. "' must match [A-Za-z_][A-Za-z0-9_]*" end
+      if all[tname] then return "'" .. tname .. "' is both an action and a verifier" end
+      all[tname] = kind
+      if type(d) ~= "table" or not str(d.body, 256 * 1024) then
+        return kind .. "." .. tname .. " needs a Lua body"
+      end
+      if d.description ~= nil and not str(d.description, 2000) then
+        return kind .. "." .. tname .. ".description must be a string"
+      end
+      if d.input_schema ~= nil and type(d.input_schema) ~= "table" then
+        return kind .. "." .. tname .. ".input_schema must be a JSON object"
+      end
+      local ok, err = pcall(T.build_def, tname, d.description or tname, d.input_schema, d.body)
+      if not ok then
+        return kind .. "." .. tname .. ": " .. (tostring(err):gsub("^.-tool body compile error: ", ""))
+      end
+    end
+  end
+  if count(all) > M.MAX_TOOLS then return "at most " .. M.MAX_TOOLS .. " actions and verifiers" end
+  local skills = m.skills or {}
+  if type(skills) ~= "table" then return "skills must be an object keyed by skill name" end
+  if count(skills) > M.MAX_SKILLS then return "at most " .. M.MAX_SKILLS .. " skills" end
+  for sname, s in pairs(skills) do
+    if not ident(sname, 32) then return "skills key '" .. tostring(sname) .. "' must match [A-Za-z_][A-Za-z0-9_]*" end
+    if type(s) ~= "table" or not str(s.instructions, 32 * 1024) then
+      return "skills." .. sname .. " needs instructions"
+    end
+    if s.uses ~= nil and type(s.uses) ~= "table" then return "skills." .. sname .. ".uses must be a list" end
+    for _, u in ipairs(s.uses or {}) do
+      if not all[u] then return "skills." .. sname .. " uses '" .. tostring(u) .. "', which this pack does not define" end
+    end
+    if s.verify ~= nil and all[s.verify] ~= "verifiers" then
+      return "skills." .. sname .. ".verify must name one of this pack's verifiers"
+    end
+  end
+  return nil
+end
+
+local function need_store()
+  if not (rawget(_G, "bog") and bog.db and bog.store and bog.store.kv_set) then
+    return "the store is not open"
+  end
+end
+
+local function project_of(opts)
+  local P = require("project")
+  local project = (opts and opts.project) or P.current()
+  if project == P.GLOBAL then
+    return nil, "a domain-pack belongs to a project; switch to one (or name it) first"
+  end
+  if not P.get(project) then return nil, "no project called '" .. tostring(project) .. "'" end
+  return project
+end
+
+local function glossary(m)
+  local lines = {}
+  for _, v in ipairs(m.vocabulary or {}) do lines[#lines + 1] = "- " .. v.term .. ": " .. v.meaning end
+  return table.concat(lines, "\n")
+end
+
+-- get(project, name) -> the installed record { manifest, skills, tools, terms }
+function M.get(project, name)
+  if need_store() then return nil end
+  local raw = bog.store.kv_get(kv_key(project, name))
+  local ok, rec = pcall(json.decode, raw or "")
+  if ok and type(rec) == "table" and type(rec.manifest) == "table" then return rec end
+end
+
+-- The packs installed in a project, by name: kept as one key per project so
+-- listing does not depend on how the key-value store is laid out.
+local function index_key(project) return "domainpacks:" .. project end
+function M.names(project)
+  if need_store() then return {} end
+  local ok, list = pcall(json.decode, bog.store.kv_get(index_key(project)) or "")
+  return (ok and type(list) == "table") and list or {}
+end
+local function index_set(project, name, present)
+  local list, out = M.names(project), {}
+  for _, n in ipairs(list) do if n ~= name then out[#out + 1] = n end end
+  if present then out[#out + 1] = name; table.sort(out) end
+  bog.store.kv_set(index_key(project), json.encode(out))
+end
+
+-- list(project?) -> { { name, description, terms, tools, skills }, ... }
+function M.list(project)
+  project = project or require("project").current()
+  local out = {}
+  if need_store() then return out end
+  for _, name in ipairs(M.names(project)) do
+    local rec = M.get(project, name)
+    if rec then
+      out[#out + 1] = { name = name, description = rec.manifest.description,
+        terms = #rec.terms, tools = #rec.tools, skills = #rec.skills }
+    end
+  end
+  return out
+end
+
+-- The other projects whose install of pack `name` holds skill `sn`. Skill
+-- names are global, so one pack installed in two projects shares its skills:
+-- each project keys them, and they go only when the last project drops them.
+local function holders(sn, name, except)
+  local out = {}
+  for _, p in ipairs(require("project").list()) do
+    local pn = p.name
+    if pn ~= except then
+      local rec = M.get(pn, name)
+      for _, x in ipairs(rec and rec.skills or {}) do
+        if x == sn then out[#out + 1] = pn; break end
+      end
+    end
+  end
+  return out
+end
+
+local function remove(project, rec)
+  local skills = require("skills")
+  local name = rec.manifest.name
+  for _, sn in ipairs(rec.skills) do
+    local others = holders(sn, name, project)
+    if #others > 0 then
+      pcall(bog.store.skill_projects_put, sn, others)
+    else
+      bog.store.kv_del("skill:" .. sn)
+      if skills._dbcache then skills._dbcache[sn] = nil end
+      package.loaded["skills." .. sn] = nil
+      pcall(bog.store.skill_projects_put, sn, {})
+      -- a removed skill provides nothing: this prunes its tools from the registry
+      pcall(require("tools").materialize_skill, sn)
+    end
+  end
+  for _, title in ipairs(rec.terms) do pcall(bog.store.mem_del, title, project) end
+  bog.store.kv_del(kv_key(project, name))
+  index_set(project, name, false)
+end
+
+-- uninstall(name, { project }) -> true | nil, why
+function M.uninstall(name, opts)
+  local why = need_store(); if why then return nil, why end
+  local project, perr = project_of(opts); if not project then return nil, perr end
+  local rec = M.get(project, name)
+  if not rec then return nil, "no domain-pack '" .. tostring(name) .. "' in project " .. project end
+  remove(project, rec)
+  return true
+end
+
+-- install(manifest | json, { project }) -> report | nil, why
+--   report = { name, project, skills = {...}, tools = {...}, terms = n, replaced }
+function M.install(m, opts)
+  local why = need_store(); if why then return nil, why end
+  if type(m) == "string" then
+    local ok, d = pcall(json.decode, m)
+    if not ok or type(d) ~= "table" then return nil, "the manifest is not JSON" end
+    m = d
+  end
+  why = M.validate(m); if why then return nil, why end
+  local project, perr = project_of(opts); if not project then return nil, perr end
+  local skills = require("skills")
+  local carrier = M.carrier(m.name)
+  -- a pack does not take over a skill it did not create
+  local prev = M.get(project, m.name)
+  local own = {}
+  for _, sn in ipairs(prev and prev.skills or {}) do own[sn] = true end
+  local names = { carrier }
+  for _, sn in ipairs(sorted_keys(m.skills)) do names[#names + 1] = M.skill_name(m.name, sn) end
+  for _, sn in ipairs(names) do
+    if not own[sn] and skills.load(sn) and #holders(sn, m.name, project) == 0 then
+      return nil, "a skill called '" .. sn .. "' already exists and is not this pack's"
+    end
+  end
+  if prev then remove(project, prev) end
+
+  local rec = { manifest = m, skills = {}, tools = {}, terms = {} }
+  local function rollback(err)
+    pcall(remove, project, rec)
+    return nil, err
+  end
+
+  -- the carrier: every action and verifier, granted together, and the
+  -- glossary as its instructions so an agent given it speaks the domain
+  local provides = {}
+  for _, kind in ipairs({ "actions", "verifiers" }) do
+    for tname, d in pairs(m[kind] or {}) do
+      provides[tname] = { description = (kind == "verifiers" and "[verifier] " or "") .. (d.description or tname),
+        input_schema = d.input_schema, body = d.body }
+      rec.tools[#rec.tools + 1] = M.tool_name(m.name, tname)
+    end
+  end
+  table.sort(rec.tools)
+  local voc = glossary(m)
+  local ok, err = skills.save(carrier, {
+    description = "The " .. m.name .. " domain" .. (m.description and (": " .. m.description) or "")
+      .. " Its actions and verifiers as tools, and its vocabulary.",
+    instructions = "You are working in the " .. m.name .. " domain."
+      .. (voc ~= "" and ("\n\nVocabulary:\n" .. voc) or ""),
+    tools = {}, provides = provides, invocation = "model",
+  }, "domainpack:" .. m.name, "db")
+  if not ok then return rollback("carrier skill: " .. tostring(err)) end
+  rec.skills[#rec.skills + 1] = carrier
+
+  for _, sn in ipairs(sorted_keys(m.skills)) do
+    local s = m.skills[sn]
+    local qual = M.skill_name(m.name, sn)
+    local tools = {}
+    for _, u in ipairs(s.uses or {}) do tools[#tools + 1] = M.tool_name(m.name, u) end
+    if s.verify then
+      local vt = M.tool_name(m.name, s.verify)
+      local have = false
+      for _, t in ipairs(tools) do if t == vt then have = true end end
+      if not have then tools[#tools + 1] = vt end
+    end
+    local oks, serr = skills.save(qual, {
+      description = s.description or (m.name .. ": " .. sn),
+      instructions = s.instructions .. (voc ~= "" and ("\n\nVocabulary of the " .. m.name .. " domain:\n" .. voc) or ""),
+      tools = tools, verify = s.verify and M.tool_name(m.name, s.verify) or nil,
+      invocation = "model",
+    }, "domainpack:" .. m.name, "db")
+    if not oks then return rollback("skill " .. qual .. ": " .. tostring(serr)) end
+    rec.skills[#rec.skills + 1] = qual
+  end
+  for _, sn in ipairs(rec.skills) do skills.key_to_project(sn, project) end
+
+  for _, v in ipairs(m.vocabulary or {}) do
+    local title = v.term .. " (" .. m.name .. ")"
+    local okm, merr = pcall(bog.store.mem_put, title, v.meaning, project)
+    if not okm then return rollback("vocabulary: " .. tostring(merr)) end
+    rec.terms[#rec.terms + 1] = title
+  end
+
+  bog.store.kv_set(kv_key(project, m.name), json.encode(rec))
+  index_set(project, m.name, true)
+  if rawget(_G, "bog") and bog.events and bog.events.emit then
+    pcall(bog.events.emit, "domainpack:installed", { name = m.name, project = project })
+  end
+  return { name = m.name, project = project, skills = rec.skills, tools = rec.tools,
+           terms = #rec.terms, replaced = prev ~= nil }
+end
+
+-- export(name, { project }) -> manifest | nil, why: what was installed, to
+-- install somewhere else.
+function M.export(name, opts)
+  local why = need_store(); if why then return nil, why end
+  local project, perr = project_of(opts); if not project then return nil, perr end
+  local rec = M.get(project, name)
+  if not rec then return nil, "no domain-pack '" .. tostring(name) .. "' in project " .. project end
+  return rec.manifest
+end
+
+-- The model-facing entry point: the domain_modeling skill provides it as a
+-- tool, so it is only offered to an agent doing domain modeling.
+function M.tool(a)
+  a = a or {}
+  local action = a.action or "list"
+  local opts = { project = a.project }
+  local function err(s) return "Tool error: [validation_error] " .. tostring(s) end
+  if action == "install" then
+    local r, why = M.install(a.manifest, opts)
+    if not r then return err(why) end
+    return string.format("%s domain-pack '%s' in project %s: %d skills (%s), %d tools, %d vocabulary terms.",
+      r.replaced and "Replaced" or "Installed", r.name, r.project, #r.skills,
+      table.concat(r.skills, ", "), #r.tools, r.terms)
+  elseif action == "list" then
+    local P = require("project")
+    local rows = M.list(a.project or P.current())
+    if #rows == 0 then return "No domain-packs in this project." end
+    local out = {}
+    for _, r in ipairs(rows) do
+      out[#out + 1] = string.format("%s: %d skills, %d tools, %d terms%s", r.name, r.skills, r.tools, r.terms,
+        r.description and (" -- " .. r.description) or "")
+    end
+    return table.concat(out, "\n")
+  elseif action == "export" then
+    local m, why = M.export(a.name, opts)
+    if not m then return err(why) end
+    return json.encode(m)
+  elseif action == "uninstall" then
+    local ok, why = M.uninstall(a.name, opts)
+    if not ok then return err(why) end
+    return "Removed domain-pack '" .. tostring(a.name) .. "'."
+  end
+  return err("action must be install, list, export or uninstall")
+end
+
+return M

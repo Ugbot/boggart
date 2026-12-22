@@ -90,9 +90,7 @@ modeling one means giving that project an *executable* model, not a document:
 
 - **Vocabulary** — the domain's entities and relations, the ubiquitous language
   (DDD). Named once, in project memory, so every skill and prompt in the domain
-  refers to the same things by the same names and cannot drift. (The existing
-  `domain-modeling` skill produces this today as prose; the widen move is to
-  make it also produce the executable parts below.)
+  refers to the same things by the same names and cannot drift.
 - **Actions** — the domain's verbs, as tools (Callables). `rollout_status` and
   `scale` for a kubernetes domain; `save_chapter` and `check_canon` for a novel.
   Drafted by the model via `define_tool`, scoped to the project.
@@ -108,6 +106,27 @@ Modeling a domain is therefore itself a compile: a bootstrap pass (the
 description plus some sources into vocabulary + actions + skills + verifiers,
 registered scoped to the project. The output is a **domain-pack**: vocabulary,
 actions, skills, and verifiers that the runtime can reuse for that domain.
+
+Built (BCALL-4): `lua/domainpack.lua` and the `domain_modeling` skill. The
+skill reads the sources and installs one JSON manifest through the tool it
+provides, `skill__domain_modeling__domain_pack`. Install checks the whole
+manifest, compiling every body, before it writes anything. It then puts:
+
+- each vocabulary term into the project's memory, as `<term> (<pack>)`;
+- the actions and verifiers into one carrier skill, `domain_<pack>`, as tools
+  compiled in the `define_tool` sandbox. They are granted together as
+  `skill__domain_<pack>__<tool>`, and the vocabulary is the carrier's
+  instructions;
+- each skill in as `<pack>_<skill>` over those tools. Its `verify` names one
+  of the pack's verifiers, and its instructions end with the vocabulary.
+
+Every skill is keyed to the project, so other projects do not list it.
+Installing again replaces the pack. `export` returns the manifest, and
+installing that manifest in another project shares the skills: each project
+keys them, and they are deleted only when the last project uninstalls the
+pack. Still open: verifiers are tools the model is told to run, not code
+gates on a unit run (a stored skill cannot carry a verify function yet), and
+packs are not yet published through moot (docs/team.md).
 
 Once a domain is modeled, the three loops turn inside it: its skills compile
 their slices to code (deepen), its memory accrues and decays (know), its
