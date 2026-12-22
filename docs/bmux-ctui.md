@@ -106,12 +106,13 @@ tab variant (`tabs`). **Ctrl-B B** shows that line in the title row instead of
 the title (`▸1 Checkout ⎇side/x● !1   2 Docs`), so the panes keep every
 column; a click on a tab selects its workspace. The two toggle independently.
 
-The studio draws the same rows. In its BMUX workspace, joined to a server
-layout, **Ctrl-Alt-S** (or the toolbar's **Sidebar**, or
+The studio draws the same rows. In its BMUX workspace, **Ctrl-Alt-S** (or the toolbar's **Sidebar**, or
 `bmux:toggle-workspace-sidebar`) docks the column on the left;
 `studio/data/core/workspacesidebar.lua` lays out `workspaceview.lines` in cells
 of the code font and computes nothing itself, and a click on a line selects
-that workspace on the server. **Ctrl-Alt-Shift-S** (or the toolbar's **Tabs**,
+that workspace on the server. With no server layout joined (the project
+server off or unreachable) it lists the window's own terminals as one
+workspace, "This window", with the same cwd, git and ports fields. **Ctrl-Alt-Shift-S** (or the toolbar's **Tabs**,
 or `bmux:toggle-workspace-tabs`) shows the horizontal variant, the same
 `workspaceview.tabs` line the cTUI's Ctrl-B B draws, as one row over the panes
 (`studio/data/core/workspacetabs.lua`); a click on a tab selects that

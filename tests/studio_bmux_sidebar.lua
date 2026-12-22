@@ -7,7 +7,8 @@
 -- it off gives the width back. The horizontal variant (Ctrl-Alt-Shift-S) is
 -- workspaceview's tabs line at every width, a click on a tab selects, and
 -- it shares the sidebar's metadata source, which sleeps only when both are
--- hidden.
+-- hidden. Before any server layout is joined the sidebar lists the window's
+-- own terminals as one workspace, with the checkout's branch.
 local application=require 'core'
 if package.config:sub(1,1)=='\\'then application.quit(true);return end
 application.add_thread(function()
@@ -69,6 +70,21 @@ application.add_thread(function()
 
     ws.suppress_initial=true;shell.switch('bmux');ws.suppress_initial=nil
     assert(ws.sidebar and not ws.sidebar.visible,'the sidebar is docked, hidden until asked')
+    -- no server layout joined: the window's own terminals, as one workspace
+    local mine=ws.open(nil,{cwd=repo,title='Local',cmd='/bin/sh',args={'-c','printf READY; IFS= read -r line'}})
+    assert(mine and mine.terminal,'a local terminal in the checkout')
+    command.perform('bmux:toggle-workspace-sidebar')
+    await(function()return has('▸ 1 This window')and has('⎇ side/x ● 1')end,
+      'without a server layout the sidebar lists this window with the checkout\'s branch')
+    assert(has('checkout'),'the local path')
+    local lmodel=ws.sidebar:model()
+    for cols=0,60 do
+      for i,l in ipairs(ws.sidebar:layout(cols))do
+        assert(l.text==WV.lines(lmodel,cols)[i].text,'local line '..i..' at width '..cols..' differs from the view model')
+      end
+    end
+    command.perform('bmux:toggle-workspace-sidebar')
+    await(function()return not ws.sidebar.visible end,'the local sidebar closes')
     joined=require('core.bmuxlayout').join(socket)
     await(function()return ws.session==joined and joined.applied_revision~=nil end,'joined the server layout')
     command.perform('bmux:toggle-workspace-sidebar')

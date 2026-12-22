@@ -17,7 +17,7 @@ function Tabs:get_name() return "Workspace tabs" end
 -- layout(cols) -> line, spans: workspaceview's tabs at that width
 function Tabs:layout(cols)
   local model = self:model()
-  if not model then return WV.take("Join a server layout to list its workspaces", cols), {} end
+  if not model then return WV.take("No terminals: open one, or join a server layout", cols), {} end
   return WV.tabs(model, cols)
 end
 

@@ -1,6 +1,7 @@
--- core/workspacesidebar.lua -- the studio's workspace sidebar for a joined
--- server layout (BMUX-43): each server workspace with its git branch, dirty
--- count, path and listening ports, the selected one marked, a click selects.
+-- core/workspacesidebar.lua -- the studio's workspace sidebar (BMUX-43): for
+-- a joined server layout each server workspace with its git branch, dirty
+-- count, path and listening ports, the selected one marked, a click selects;
+-- without one, this window's own terminals as one workspace.
 --
 -- It draws bmux.workspaceview's lines and computes nothing of its own: the
 -- rows come from the same view model the cTUI's Ctrl-B b sidebar draws, fed
@@ -55,18 +56,74 @@ function Sidebar:cols()
   return math.max(0, math.floor((self.size.x - style.padding.x * 2) / cw))
 end
 
--- model() -> the workspaceview model, or nil when no server layout is joined
+Sidebar.LOCAL_SCAN_MS = 1000
+
+-- the studio's own terminals when no server layout is joined (the project
+-- server is off or unreachable): one workspace, this window, with a pane per
+-- terminal. Its cwd is the shell's, from the kernel; git comes from the same
+-- watcher the server rows use; ports from the process tree, scanned at most
+-- once a second and only while the sidebar draws, as for the server rows.
+function Sidebar:local_snapshot()
+  local TerminalView = require "core.terminalview"
+  local leaves, views, focused = {}, {}, nil
+  local active = self.workspace.focused or core.active_view
+  for _, node in ipairs(core.root_view.root_node:get_leaves()) do
+    for _, view in ipairs(node.views) do
+      if view:is(TerminalView) and view.terminal and not view.remote and not view.dead then
+        local n = #leaves + 1
+        views[view.pane_id] = view
+        leaves[n] = { id = "pane-" .. n, type = "leaf", active_view_id = "view-" .. n,
+                      views = { { id = "view-" .. n, kind = "terminal", terminal_id = view.pane_id } } }
+        if view == active then focused = leaves[n].id end
+      end
+    end
+  end
+  if #leaves == 0 then return nil end
+  local tree = leaves[#leaves]
+  for i = #leaves - 1, 1, -1 do tree = { id = "split-" .. i, type = "hsplit", a = leaves[i], b = tree } end
+  return { selected_workspace_id = "local", workspaces = { { id = "local", title = "This window",
+    selected_surface_id = "local", surfaces = { { id = "local", focused_pane_id = focused, tree = tree } } } } }, views
+end
+
+function Sidebar:local_meta(views)
+  local now = system.get_time()
+  if not self.local_scanned or now - self.local_scanned >= self.LOCAL_SCAN_MS / 1000 then
+    self.local_scanned = now
+    local pids = {}
+    for _, view in pairs(views) do
+      local st = view.terminal:process_state()
+      if st and not st.exited and st.pid then pids[#pids + 1] = st.pid end
+    end
+    self.local_procs = (sys.proc_tree and #pids > 0) and sys.proc_tree(pids) or {}
+  end
+  return function(id)
+    local view = views[id]
+    if not view then return nil end
+    local st = view.terminal:process_state()
+    local proc = st and st.pid and self.local_procs[st.pid]
+    local cwd = (proc and proc.cwd) or view.terminal:working_directory() or view.bmux_cwd
+    local ports = {}
+    for _, l in ipairs(proc and proc.listen or {}) do ports[#ports + 1] = l.port end
+    return { cwd = cwd, git = cwd and self.meta.git:get(cwd), ports = ports }
+  end
+end
+
+-- model() -> the workspaceview model: the joined server layout's, else this
+-- window's own terminals, else nil
 function Sidebar:model()
   local s = self.workspace.session
-  if not (s and s.client and s.client:view()) then return nil end
-  return self.meta:model()
+  if s and s.client and s.client:view() then return self.meta:model() end
+  if s then return nil end
+  local snapshot, views = self:local_snapshot()
+  if not snapshot then return nil end
+  return WV.model(snapshot, self:local_meta(views))
 end
 
 -- layout(cols) -> the lines drawn at that width: workspaceview's, unchanged
 function Sidebar:layout(cols)
   local model = self:model()
   if not model then
-    return { { text = WV.take("Join a server layout to list its workspaces", cols), kind = "empty" } }
+    return { { text = WV.take("No terminals: open one, or join a server layout", cols), kind = "empty" } }
   end
   return WV.lines(model, cols)
 end
