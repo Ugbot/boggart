@@ -234,9 +234,11 @@ Each phase ships alone; each is useful before the next.
    cTUI can reattach to a multi-pane session.
 6. **Shared sessions** (team.md M5 falls out): two clients on one session id.
 
-Deferred: named-session management sugar (rename, kill, `ls`), copy-mode/scroll
-parity across clients, per-pane detach (detaching one pane while watching
-another).
+Named-session sugar is `boggart bmux ls | rename | kill` (BMUX-325,
+[bmux-journal.md](bmux-journal.md)); the cTUI has copy mode (Ctrl-B y, yank
+over OSC 52) and per-pane detach (Ctrl-B D) (BMUX-323/325,
+[bmux-ctui.md](bmux-ctui.md)). Deferred: copy-mode parity in Studio, and
+`kill` of a session a live server owns (stop that server first).
 
 ### The three hard problems
 

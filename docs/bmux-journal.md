@@ -15,6 +15,19 @@ as the name. TCP servers persist only with an explicit name. Embedded/test
 also disables it. A name belongs to one live daemon at a time, even when two
 daemons use different sockets in the same store.
 
+Saved sessions have tmux-style verbs (BMUX-325). They work on the store in
+`BOGGART_HOME` and need no server:
+
+```sh
+boggart bmux ls                # name, live (pid) or saved, size
+boggart bmux rename OLD NEW    # refused onto an existing name
+boggart bmux kill NAME         # delete the saved session
+```
+
+Rename and kill take the same owner claim a starting server takes, so a session
+a live server owns is refused: stop that server first, then rename or kill it.
+Per-pane detach is **Ctrl-B D** in the cTUI ([bmux-ctui.md](bmux-ctui.md)).
+
 ## What returns after restart
 
 The shared workspace/surface/split/tab hierarchy, custom titles, selected tabs,

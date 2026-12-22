@@ -56,6 +56,73 @@ function M.import(name,raw,store)
   if not written then return nil,{status=409,message='Saved session already exists or ownership changed; choose a new name'}end
   return {name=name,inactive=true,restart_required=true}
 end
+-- ---- named-session verbs (BMUX-325): boggart bmux ls | rename | kill ----------
+-- Each takes the same exclusive owner claim daemon startup takes, so a saved
+-- session that a live server owns is never renamed or deleted under it.
+local PREFIX='bmux.session.v1:'
+local function owner_pid(store,name)
+  local raw=store.kv_get('bmux.owner.v1:'..name)
+  local ok,owner=pcall(json.decode,raw or '')
+  return ok and type(owner)=='table'and math.tointeger(owner.pid)or nil
+end
+-- list(store) -> {{name, bytes, live, pid}} sorted by name. live: a process
+-- that is still running holds the owner claim.
+function M.list(store)
+  store=store or bog.store
+  local out={}
+  for _,row in ipairs(store.kv_list(PREFIX)or {})do
+    -- LIKE treats _ as a wildcard: keep only the exact prefix
+    if row.key:sub(1,#PREFIX)==PREFIX then
+      local name=row.key:sub(#PREFIX+1);local pid=owner_pid(store,name);local live=false
+      if pid then
+        -- as _claim judges it: anything but "no such process" is owned
+        local alive,why=uv.kill(pid,0);live=alive and true or not tostring(why):find('ESRCH',1,true)
+      end
+      out[#out+1]={name=name,bytes=#row.value,live=live,pid=live and pid or nil}
+    end
+  end
+  table.sort(out,function(a,b)return a.name<b.name end)
+  return out
+end
+local function refused(lease,fallback)
+  return nil,{status=lease.storage_error and 503 or 409,message=lease.error or fallback}
+end
+-- rename(old, new, store) -> {name=new} | nil, why. Refused while a live
+-- server owns either name or when new already exists.
+function M.rename(old,new,store)
+  if not name_valid(old)or not name_valid(new)then return nil,{status=400,message='Invalid saved session name'}end
+  if old==new then return nil,{status=400,message='The new name is the old name'}end
+  local from,to=owner(old,store),owner(new,store)
+  if not from.store.is_open()then return nil,{status=503,message='Checkpoint store is not open'}end
+  local text=from:_call('kv_get',from.key)
+  if from.blocked then return refused(from)end
+  if not text then return nil,{status=404,message='No saved session named '..old}end
+  from:_claim();if from.blocked then return refused(from)end
+  to:_claim();if to.blocked then from:_release();return refused(to)end
+  local written=to:_call('kv_compare_set',to.key,nil,text,to.owner_key,to.owner)
+  local removed=written and from:_call('kv_compare_set',from.key,text,nil,from.owner_key,from.owner)
+  -- the copy goes again if the original could not be removed: one name, never two
+  if written and not removed then to:_call('kv_compare_set',to.key,text,nil,to.owner_key,to.owner)end
+  to:_release();from:_release()
+  if not written then return nil,{status=409,message=to.error or 'A saved session named '..new..' already exists'}end
+  if not removed then return nil,{status=409,message=from.error or 'The saved session changed during the rename; retry'}end
+  return {name=new}
+end
+-- remove(name, store) -> {name} | nil, why: delete a saved session that no
+-- live server owns (a running server must be stopped first).
+function M.remove(name,store)
+  if not name_valid(name)then return nil,{status=400,message='Invalid saved session name'}end
+  local lease=owner(name,store)
+  if not lease.store.is_open()then return nil,{status=503,message='Checkpoint store is not open'}end
+  local text=lease:_call('kv_get',lease.key)
+  if lease.blocked then return refused(lease)end
+  if not text then return nil,{status=404,message='No saved session named '..name}end
+  lease:_claim();if lease.blocked then return refused(lease)end
+  local removed=lease:_call('kv_compare_set',lease.key,text,nil,lease.owner_key,lease.owner)
+  lease:_release()
+  if not removed then return nil,{status=409,message=lease.error or 'The saved session changed; retry'}end
+  return {name=name}
+end
 function Journal:changed()
   if self.closed or self.blocked then return end
   self.dirty=true

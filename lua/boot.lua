@@ -1959,6 +1959,9 @@ elseif bog.mode == "swarm" then
   return require("swarmmode").run() -- "swarm" is the C bus global; the mode lives in swarmmode.lua
 
 elseif bog.mode == "bmux" then
+  -- the named-session verbs need no server and no terminal (BMUX-325)
+  local words = boggart.args or {}
+  if require('bmux.named').VERBS[words[1]] then return require('bmux.named').run(words) end
   return require('bmux.tui').run{socket=boggart.socket,token=boggart.token or os.getenv('BOGGART_SERVE_TOKEN')}
 
 elseif bog.mode == "serve" then

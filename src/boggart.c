@@ -211,7 +211,9 @@ static void configure(lua_State *L, int argc, char **argv) {
         mode = "servetokens"; consumed = ++i; i = argc;
       } else { mode = "serve"; i++; }
     }
-    else if (strcmp(argv[i], "bmux") == 0) { mode = "bmux"; i++; }
+    /* `boggart bmux [ls | rename OLD NEW | kill NAME]` (BMUX-325): the words
+     * after it go to Lua in boggart.args; --socket/--token are still read here. */
+    else if (strcmp(argv[i], "bmux") == 0) { mode = "bmux"; consumed = ++i; }
     /* `boggart models [list|import|export|refresh] [arg]` -- the model catalog.
      * Everything after the subcommand is handed to Lua verbatim in
      * boggart.args, because what those words MEAN is lua/catalog.lua's
