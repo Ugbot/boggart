@@ -69,6 +69,15 @@ function M.collect(control,cache)
     if rec and type(rec.session_id)=='number'and rec.session_id>0 then a.resume_id=rec.session_id end
     -- the thread it works in (BMUX-142), so a restart keeps the thread:<id> alias
     if rec and type(rec.thread_id)=='string'and rec.thread_id:match('^[%w_-]+$')and #rec.thread_id<=128 then a.thread_id=rec.thread_id end
+    -- a structured claude/codex agent (BMUX-335): what an explicit resume
+    -- needs, from the live adapter or from the saved recipe a restart left
+    local recipe=s and(s.structured and{cwd=s.structured.cwd,mode=s.structured:mode(),session=rec.provider_session or s.structured.session}
+      or s.recipe and s.recipe.structured and s.recipe)
+    if recipe then
+      a.structured=true;a.mode=recipe.mode
+      if type(recipe.cwd)=='string'and clean(recipe.cwd,4096)==recipe.cwd and recipe.cwd:sub(1,1)=='/'then a.cwd=recipe.cwd end
+      if require('bmux.structured').session_id(recipe.session)then a.provider_session=recipe.session end
+    elseif rec and type(rec.cwd)=='string'and clean(rec.cwd,4096)==rec.cwd and rec.cwd:sub(1,1)=='/'then a.cwd=rec.cwd end
     if s and s.entry then
       local entry=s.entry;local t=terminal(entry.id,entry.generation,entry);t.launch='saved'
       a.terminal_id,a.terminal_generation=entry.id,entry.generation

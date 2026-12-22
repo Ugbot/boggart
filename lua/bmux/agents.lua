@@ -125,6 +125,8 @@ function Host:_record(rec)
     -- no control capability comes with it
     out.terminal_id=rec.terminal_id;out.terminal_generation=rec.terminal_generation
   end
+  -- a saved agent a restart brought back (BMUX-335) can be resumed under its id
+  if owner and owner.recipe and owner.rec==rec and(ended[rec.state]or rec.retired)then out.capabilities.resume=true end
   if type(rec.request)=='table'then
     out.request={id=safe(rec.request.id,128),kind='approval',name=safe(rec.request.name,256),summary=safe(rec.request.summary,2048)}
   end
@@ -252,9 +254,10 @@ function Host:_launch_structured(b)
   local cwd=b.cwd or uv.cwd()
   local info=uv.fs_stat(cwd)
   if not info or info.type~='directory'then return fail(400,'agent working directory does not exist')end
-  local registered,rec=pcall(self.registry.register,self.registry,{provider=b.provider,name=b.name or b.provider,cwd=cwd})
+  local registered,rec=pcall(self.registry.register,self.registry,{provider=b.provider,name=b.name or b.provider,cwd=cwd,
+    identity=b.identity})
   if not registered then return fail(503,'Fleet capacity reached')end
-  local adapter=require('bmux.structured').new{provider=b.provider,cwd=cwd,mode=b.mode,cmd=b.cmd,
+  local adapter=require('bmux.structured').new{provider=b.provider,cwd=cwd,mode=b.mode,cmd=b.cmd,session=b.session,
     registry=self.registry,rec=rec,changed=function()self:_changed()end}
   local s={rec=rec,structured=adapter};self.sessions[rec.id]=s
   self.registry:bind(rec.id,rec.generation,{evictable_history=true,
@@ -389,6 +392,12 @@ function Host:_command(b)
   if tid then rec=self:_by_thread(tid)else rec=self.registry.agents[b.agent_id]end
   if not rec then return fail(404,'unknown Fleet agent')end
   if rec.generation~=b.generation then return fail(409,'stale agent runtime')end
+  if b.action=='resume'then
+    local s=self.sessions[rec.id]
+    if not s or s.rec~=rec then return fail(403,'agent execution is not owned by this server')end
+    local out,why=self:_resume(rec,s);if not out then return nil,why end
+    self:_changed();return out
+  end
   local s=self:_session(rec);if not s or not (s.entry or s.structured) then return fail(403,'agent execution is not owned by this server')end
   if s.structured and b.action=='approve'and not s.structured:can_approve()then return fail(409,'unsupported by provider')end
   if s.entry then self:_refresh(s)end
@@ -404,12 +413,51 @@ function Host:rebind(host_id)
   self.host_id=host_id;self.channel='fleet:'..host_id
   self.registry:watch(self.channel,function()self:_changed()end);self:_changed()
 end
+-- A saved agent a restart brought back without a process (BMUX-335). It keeps
+-- its id; `resume` starts it again when it has a recipe: a Boggart session to
+-- --resume, or a structured claude/codex agent's provider session.
+function M.resumable(record)
+  if record.structured then return record.cwd~=nil end
+  return record.provider=='boggart'and record.resume_id~=nil
+end
 function Host:saved(record,entry,why)
-  local rec=self.registry:register{provider=record.provider,name=record.name,cwd=entry and entry.cwd,session_id=record.resume_id,
-    thread_id=record.thread_id,identity=record.identity}
-  self.sessions[rec.id]={rec=rec,entry=entry}
-  self.registry:update(rec.id,rec.generation,{state='stopped',activity='saved agent; process is inactive',error=why or 'Launch explicitly to start this saved agent'})
+  local rec=self.registry:register{provider=record.provider,name=record.name,cwd=record.cwd or entry and entry.cwd,
+    session_id=record.resume_id,thread_id=record.thread_id,identity=record.identity}
+  local s={rec=rec,entry=entry}
+  if record.structured then
+    s.recipe={structured=true,provider=record.provider,cwd=record.cwd,mode=record.mode,session=record.provider_session}
+    rec.provider_session=record.provider_session
+  elseif M.resumable(record)then
+    s.recipe={provider='boggart',resume_id=record.resume_id,thread_id=record.thread_id,
+      cwd=entry and entry.cwd or record.cwd,cols=entry and entry.cols,rows=entry and entry.rows,history=entry and entry.history}
+  end
+  self.sessions[rec.id]=s
+  self.registry:update(rec.id,rec.generation,{state='stopped',activity='saved agent; process is inactive',
+    error=why or(s.recipe and 'Resume to start this saved agent'or 'Launch explicitly to start this saved agent'),
+    capabilities={resume=s.recipe~=nil}})
+  rec.capabilities.resume=s.recipe~=nil
   return rec
+end
+-- resume: start a saved agent again under its id, one generation on. The
+-- recipe is the restart's own data; nothing saved is run as a command.
+function Host:_resume(rec,s)
+  if not(ended[rec.state]or rec.retired)then return fail(409,'agent is running')end
+  local r=s.recipe
+  if not r then return fail(409,'saved agent has no resume recipe')end
+  local identity={id=rec.id,generation=rec.generation+1}
+  if not directory(r.cwd)then return fail(409,"the saved agent's directory is gone")end
+  local out,why
+  if r.structured then
+    out,why=self:_launch_structured{provider=r.provider,name=rec.name,cwd=r.cwd,mode=r.mode,session=r.session,identity=identity}
+  else
+    local thread=r.thread_id and require('threadstore').get(r.thread_id)
+    if not bog.store.thread_load(r.resume_id)then return fail(409,'saved Boggart session is gone')end
+    out,why=self:_launch{provider='boggart',name=rec.name,resume_id=r.resume_id,cwd=r.cwd,cols=r.cols,rows=r.rows,history=r.history,
+      thread_id=thread and thread.state~='removed'and r.thread_id or nil,identity=identity}
+  end
+  if not out then return nil,why end
+  out.resumed=true
+  return out
 end
 function Host:submit(route,b)
   local valid,why=Shape.validate(route,b);if not valid then return fail(400,why)end

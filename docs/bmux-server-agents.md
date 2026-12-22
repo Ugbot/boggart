@@ -135,6 +135,7 @@ this server (BMUX-143), the same agent across relaunches and restarts.
 | `interrupt` | none | Existing turn cancellation, preserving the process |
 | `approve` | exact `request_id`, `decision` (`approve` or `reject`) | Existing live permission decision |
 | `stop` | none | Release the owned process, or route exact worker cancellation |
+| `resume` | none | Start a saved agent again under its id (below) |
 
 The owner must advertise the action. Prompt revisions and live request identity
 are checked at the host and again by the receiving TUI after human input drains.
@@ -181,6 +182,25 @@ journal restores keeps its id at `generation + 1` (a request naming the old
 generation is 409 `stale agent runtime`), and so does a later launch on the
 same thread once its agent here has ended. The saved checkpoint records each
 agent's `thread_id`.
+
+**Resuming after a restart (BMUX-335).** Every server agent comes back in
+Fleet under its id after a restart of a saved session. One that cannot
+restart on its own comes back `stopped`. If it has a resume recipe, its row
+carries the `resume` capability, and `resume` starts it again under the same id
+at the next generation. The recipe is one of:
+
+- a Boggart agent with a saved session id (one that had ended before the
+  restart, or whose restart failed). It reopens in a new terminal with
+  `--resume`, on its thread if the thread is still open.
+- a structured Claude or Codex agent (BMUX-182). The checkpoint keeps its
+  provider session id, its mode and its directory. Claude starts again with
+  `--resume <session>`; Codex's next prompt is an `exec resume`.
+
+A recipe is data only. Resume runs the provider's own CLI (`BOGGART_CLAUDE_BIN`
+/ `BOGGART_CODEX_BIN`, else `claude` / `codex` on PATH), never a saved command,
+so agents launched with literal `cmd`/`args` have no recipe and `resume` is 409
+`saved agent has no resume recipe`. A running agent is 409 `agent is running`,
+and a stale generation is 409 as for any action.
 
 See [server-agent plan](superpowers/plans/2026-10-16-bmux-server-agents.md) and
 [verification](benchmarks/2026-10-16-server-agents-verification.md). Rich foreign

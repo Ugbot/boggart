@@ -30,13 +30,23 @@ local function policy(mode)
     sandbox=edit and 'workspace-write' or 'read-only'}
 end
 
--- new{provider, cwd, mode?, cmd?, registry, rec, changed?} -> adapter (not started)
+-- new{provider, cwd, mode?, cmd?, session?, registry, rec, changed?} -> adapter (not started)
+-- session resumes a provider session the agent had before (BMUX-335): claude
+-- starts with --resume, codex's first prompt is already an `exec resume`.
 function M.new(o)
   assert(M.PROVIDERS[o.provider],'structured Fleet agents are claude or codex')
+  assert(o.session==nil or M.session_id(o.session),'invalid provider session')
   local self=setmetatable({provider=o.provider,cwd=o.cwd,cmd=o.cmd,pol=policy(o.mode),registry=o.registry,
-    rec=o.rec,changed=o.changed,revision=0,serial=0,closed=false,asks={}},S)
+    rec=o.rec,changed=o.changed,revision=0,serial=0,closed=false,asks={},session=o.session},S)
   return self
 end
+-- A provider session id as Claude and Codex print them. It goes into an argv
+-- after a flag, so nothing that could read as an option or a path is taken.
+function M.session_id(v)
+  return type(v)=='string'and #v>0 and #v<=256 and v:match('^[%w][%w._:-]*$')~=nil
+end
+-- the mode a launch asked for, as the launch names it
+function S:mode()return self.pol.read_only and 'read-only' or 'edit'end
 
 -- Only claude's stream-json session carries a permission channel back.
 function S:can_approve()return self.provider=='claude'end
@@ -133,7 +143,8 @@ end
 
 function S:_argv(prompt)
   local argv,why=FA.argv(self.provider,{prompt=prompt,cwd=self.cwd,policy=self.pol,
-    mcp_config=self.mcp,resume=self.provider=='codex' and self.session or nil,stream_input=self.provider=='claude'})
+    mcp_config=self.mcp,resume=(self.provider=='codex' or self.resume_on_start) and self.session or nil,
+    stream_input=self.provider=='claude'})
   if not argv then return nil,why end
   if self.cmd then argv[1]=self.cmd end
   return argv
@@ -209,11 +220,13 @@ function S:start()
   if self.provider=='claude' then
     self.mcp=FA.empty_mcp_config()
     if not self.mcp then return nil,'cannot write the empty MCP config'end
-    local argv,why=self:_argv(nil);if not argv then return nil,why end
+    self.resume_on_start=self.session~=nil
+    local argv,why=self:_argv(nil);self.resume_on_start=nil
+    if not argv then return nil,why end
     local ok,serr=self:_spawn(argv);if not ok then return nil,serr end
   end
-  self:_update{state='idle',activity='waiting for a prompt',pid=self.pid,input_revision=self.revision,
-    capabilities=self:_caps()}
+  self:_update{state='idle',activity=self.session and 'resumed; waiting for a prompt' or 'waiting for a prompt',
+    pid=self.pid,input_revision=self.revision,provider_session=self.session,capabilities=self:_caps()}
   return true
 end
 

@@ -36,7 +36,7 @@ function M.sandbox(t)
   end
   return true
 end
-local actions={prompt={text=true,input_revision=true},interrupt={},approve={request_id=true,decision=true},stop={}}
+local actions={prompt={text=true,input_revision=true},interrupt={},approve={request_id=true,decision=true},stop={},resume={}}
 for k in pairs(envelope)do launch[k]=true end
 function M.validate(route,b)
   if not object(b)or not label(b.host_id,128)or not label(b.client_id,64)or not b.client_id:match('^[%w_-]+$')or not M.integer(b.command_seq)then return nil,'invalid Fleet command envelope'end

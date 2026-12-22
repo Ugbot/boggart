@@ -27,7 +27,8 @@ local function absolute(s)
 end
 local function unique(set,id)need(not set[id],'duplicate checkpoint identity');set[id]=true end
 local terminal_keys={id=true,generation=true,cwd=true,cols=true,rows=true,history=true,launch=true,program=true,lines=true}
-local agent_keys={id=true,generation=true,provider=true,name=true,terminal_id=true,terminal_generation=true,launch=true,resume_id=true,thread_id=true}
+local agent_keys={id=true,generation=true,provider=true,name=true,terminal_id=true,terminal_generation=true,launch=true,resume_id=true,thread_id=true,
+  structured=true,mode=true,provider_session=true,cwd=true}
 local function validate(input)
   object(input,{v=true,layout=true,terminals=true,agents=true});need(input.v==1,'unsupported checkpoint version')
   local layout,why=Snapshot.validate(input.layout);need(layout,why and why.message)
@@ -58,6 +59,17 @@ local function validate(input)
     need(a.resume_id==nil or integer(a.resume_id,1),'invalid saved agent resume identity')
     need(a.thread_id==nil or plain(a.thread_id,128)and a.thread_id:match('^[%w_-]+$'),'invalid saved agent thread')
     local copy={id=a.id,generation=a.generation,provider=a.provider,name=a.name,launch=a.launch,resume_id=a.resume_id,thread_id=a.thread_id}
+    -- a structured claude/codex agent's resume recipe (BMUX-335): data only.
+    -- The provider's own CLI resumes its session on an explicit Fleet resume;
+    -- no command or argv is ever saved.
+    need(a.structured==nil or a.structured==true,'invalid structured agent flag')
+    need(a.mode==nil or a.mode=='read-only'or a.mode=='edit','invalid structured agent mode')
+    need(a.provider_session==nil or plain(a.provider_session,256)and a.provider_session:match('^[%w][%w._:-]*$'),'invalid provider session')
+    need(a.cwd==nil or absolute(a.cwd),'invalid saved agent directory')
+    if a.structured then
+      need((a.provider=='claude'or a.provider=='codex')and a.terminal_id==nil and a.launch=='saved','invalid structured agent recipe')
+    else need(a.mode==nil and a.provider_session==nil,'structured fields on a terminal agent')end
+    copy.structured,copy.mode,copy.provider_session,copy.cwd=a.structured,a.mode,a.provider_session,a.cwd
     if a.terminal_id~=nil then
       local t=terminals[a.terminal_id]
       need(t and a.terminal_generation==t.generation,'dangling saved agent terminal')

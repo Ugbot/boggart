@@ -2549,6 +2549,14 @@ if(NOT WIN32)
       $<TARGET_FILE:boggart> --eval tests/bmux_fleet_foreign_structured.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(bmux_fleet_foreign_structured PROPERTIES TIMEOUT 90)
+  # BMUX-335: a server agent comes back after a restart with its id and resumes
+  add_test(NAME bmux_fleet_resume
+    COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/bmux_fleet_resume
+      BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/bmux_fleet_resume/.boggart
+      FOREIGN_STUB_LOG=${CMAKE_CURRENT_BINARY_DIR}/testhome/bmux_fleet_resume.stub.jsonl
+      $<TARGET_FILE:boggart> --eval tests/bmux_fleet_resume.lua
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(bmux_fleet_resume PROPERTIES TIMEOUT 90)
 endif()
 set_tests_properties(bmux_server_ctl PROPERTIES TIMEOUT 90)
 set_tests_properties(bmux_ctl_terminal PROPERTIES TIMEOUT 90)

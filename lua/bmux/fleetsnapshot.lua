@@ -52,6 +52,13 @@ local function record(r)
     out.capabilities[k]=r.capabilities[k]==true
     need(not out.capabilities[k]or out.terminal_id or out.structured,'capability has no execution reference')
   end
+  -- a saved agent a restart brought back (BMUX-335): resumable under its id,
+  -- which only an agent with no process can be
+  need(r.capabilities.resume==nil or type(r.capabilities.resume)=='boolean','invalid Fleet capability')
+  if r.capabilities.resume==true then
+    need(out.state=='exited'or out.state=='failed'or out.state=='stopped','a running agent cannot be resumed')
+    out.capabilities.resume=true
+  end
   if r.request~=nil then
     local v=object(r.request);need(v.kind=='approval','unsupported Fleet request')
     out.request={id=text(v.id,128),kind=v.kind,name=text(v.name,256,true),summary=text(v.summary,2048,true)}
