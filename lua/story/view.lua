@@ -542,7 +542,7 @@ M.HELP = table.concat({
   "    /story dialogue check              /story dialogue lines name=vera",
   "    /story anchor list n=7             /story edit run op=expand n=7 span=A3-A4",
   "    /story edit apply id=ED1           /story detect run    /story detect fix key=two-holders:E3",
-  "    /story bench run suite=detect|slop|degrade|all [compare=\"beat=a.md;para=b.md\"]",
+  "    /story bench run suite=detect|prose|slop|degrade|all|judge [compare=\"beat=a.md;para=b.md\"]",
   "    /story extract run n=7             /story extract import   /story proposal accept group=ch07",
 }, "\n")
 

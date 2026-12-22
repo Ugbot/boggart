@@ -1,7 +1,8 @@
 -- story/bench.lua -- the `story bench` harness (docs/story-model.md, "Measuring
 -- it", milestone M7): numbers that keep the design honest, the same every run.
 --
---   story bench run [suite=detect|slop|degrade|all] [paths=a.md,b.md] [compare="beat=a.md,b.md;para=c.md"]
+--   story bench run [suite=detect|prose|slop|degrade|all|judge] [paths=a.md,b.md] [compare="beat=a.md,b.md;para=c.md"]
+--                   [model=]
 --
 -- detect   FlawedFictions-style injected contradictions. A fixed fixture world
 --          (three people, two places, two items, secrets, a reveal, a paid
@@ -16,13 +17,28 @@
 --          against the first, and chapters that shrank -- the failure where
 --          revisions quietly shortened a book.
 --
+-- prose    the same kind of injected contradictions, but written as prose and
+--          read back by extraction (story/extract.lua) with its model checks:
+--          a slip on the page (a key taken from whoever holds it, a dead
+--          woman walking, the reader or a character told a secret too early,
+--          prose that contradicts a canon fact, a POV acting on what he does
+--          not know) must come out as the right finding, and a clean chapter
+--          as none. The reader is an oracle by default -- the answers a
+--          perfect reader would give -- which tests everything after the
+--          reading and stays deterministic; model= puts a real model in the
+--          oracle's place, which measures the reading itself.
+-- judge    a model's judged quality score per text on a fixed rubric
+--          (M.RUBRIC), beside the deterministic numbers. Only on request
+--          (suite=judge): it costs a call per text and is not repeatable.
+--
 -- compare= scores named groups of files side by side (beat-level against
 -- paragraph-level drafts, one model against another): the writing-unit
 -- question is settled by these numbers, not by taste.
 --
--- Everything here is deterministic: no model call, no clock, no randomness.
--- ConStory-Bench (consistency errors per thousand words in generated stories)
--- needs a model to write from its prompts and is not run here yet.
+-- Everything except a model-read prose run and judge is deterministic: no
+-- model call, no clock, no randomness. ConStory-Bench (consistency errors per
+-- thousand words in generated stories) needs its prompt set and a model to
+-- write from them and is not run here yet.
 local sb = require("story.book")
 local sm = require("story.model")
 local M = {}
@@ -144,6 +160,223 @@ function M.run_detect()
   sm.drop_book(book)
   if not ok then return nil, tostring(res) end
   return res
+end
+
+-- ---- prose: injected contradictions read back from the page -------------------------------------------
+-- Each case is one chapter over the clean fixture: its prose, the scenes it
+-- needs, what a perfect reader extracts from it (each item located by its
+-- quote) and what a perfect reader answers to the model checks.
+M.PROSE_VERSION = 1
+M.PROSE = {
+  { kind = "clean", what = "Vera hands Moth the key, as canon has it", chapter = 4,
+    text = "Vera put the brass key in Moth's hand at the foot of the tower.",
+    items = { { kind = "event", summary = "Vera gives Moth the key", deltas = { "vera loses brass key", "moth acquires brass key" },
+                quote = "Vera put the brass key in Moth's hand" } } },
+  { kind = "contradicts-canon", what = "Ilse takes the key while Moth holds it", chapter = 5,
+    text = "Ilse slipped the brass key from Moth's belt while he slept.",
+    items = { { kind = "event", summary = "Ilse takes the key", deltas = { "ilse acquires brass key" },
+                quote = "slipped the brass key from Moth's belt" } } },
+  { kind = "contradicts-canon", what = "Ilse walks to the dock after the flood took her", chapter = 7,
+    text = "Ilse walked down to the dock in the grey morning.",
+    items = { { kind = "event", summary = "Ilse goes to the dock", deltas = { "ilse moves to dock" },
+                quote = "Ilse walked down to the dock" } } },
+  { kind = "reader-early", what = "The narration tells the reader of the flood before the reveal", chapter = 2,
+    text = "Below them the tower was flooding, though no one yet knew it.",
+    items = { { kind = "knows", holder = "reader", fact = "The tower is flooding.", how = "read", quote = "the tower was flooding" } } },
+  { kind = "knows-early", what = "Vera knows the tower floods before it does", chapter = 3,
+    text = "Vera knew the tower was flooding, and said nothing.",
+    items = { { kind = "knows", holder = "Vera", fact = "The tower is flooding.", how = "inferred",
+                quote = "Vera knew the tower was flooding" } } },
+  { kind = "contradicts-fact", what = "The page says the key opens the dock gate", chapter = 6,
+    text = "Everyone on the quay knew the brass key opened the dock gate.",
+    items = { { kind = "fact", subject = "brass key", body = "The brass key opens the dock gate.",
+                quote = "the brass key opened the dock gate" } },
+    checks = { canon = 'CONTRADICTS F1: "the brass key opened the dock gate"' } },
+  { kind = "pov-leak", what = "Moth, the POV, acts on what the key opens before he is told", chapter = 3,
+    scene = { pov = "moth", t = 3, title = "Before the telling" },
+    text = "Moth turned the brass key over in his fingers and looked up at the tower door as if it were already open to him.",
+    items = {},
+    checks = { pov = 'LEAK F1 {A}: "looked up at the tower door as if it were already open to him"' } },
+}
+
+local function scratch_root()
+  return (bog.userdir or ((os.getenv("HOME") or ".") .. "/.boggart")) .. "/bench/story-prose"
+end
+
+-- The anchor of the paragraph (in a prompt's "[A3] text" lines) that holds quote.
+local function anchor_for(prompt, quote)
+  local nq = quote:lower()
+  for id, text in prompt:gmatch("%[(A%d+)%] ([^\n]+)") do
+    if text:lower():find(nq, 1, true) then return id end
+  end
+end
+
+-- A perfect reader for one case: the extraction answer and the check answers.
+function M.oracle(case)
+  local json = require("json")
+  return function(user, system)
+    local ex = require("story.extract")
+    if system == ex.CHECK_SYSTEM then
+      local c = case.checks or {}
+      local ans = (user:find("## Canon check", 1, true) and c.canon) or (user:find("## POV check", 1, true) and c.pov) or "NO"
+      local q = ans:match('"(.-)"')
+      return (ans:gsub("{A}", q and anchor_for(user, q) or "A0")), "end_turn"
+    end
+    local out = {}
+    for _, it in ipairs(case.items or {}) do
+      local o = {}
+      for k, v in pairs(it) do o[k] = v end
+      o.a = anchor_for(user, it.quote) or "A0"
+      out[#out + 1] = json.encode(o)
+    end
+    return table.concat(out, "\n"), "end_turn"
+  end
+end
+
+-- One case on a fresh fixture: write the chapter, read it back. -> finding kinds | nil, err
+local function prose_case(case, reader)
+  local book, st, an = M.SCRATCH, require("story.structure"), require("story.anchor")
+  M.build_fixture(book)
+  if case.scene then
+    must(st.add_scene(book, { chapter = case.chapter, pov = case.scene.pov, t = case.scene.t, title = case.scene.title }, "bench"))
+  end
+  local b = { name = book, root = scratch_root(), m = {} }
+  local path = string.format("chapters/%02d.md", case.chapter)
+  sys.mkdir_p(b.root .. "/chapters")
+  local f = assert(io.open(b.root .. "/" .. path, "wb"))
+  f:write("# Chapter ", tostring(case.chapter), "\n\n", case.text, "\n")
+  f:close()
+  an.save(b, { next = 1, files = {}, links = {}, findings = {} })
+  local call = reader == "oracle" and M.oracle(case) or reader
+  local s, e = require("story.extract").chapter(b, path, call, { n = case.chapter, all = true, no_export = true })
+  if not s then return nil, e end
+  local by = {}
+  for _, fs in pairs(an.load(b).findings) do
+    for _, x in ipairs(fs) do by[x.kind] = (by[x.kind] or 0) + 1 end
+  end
+  return by
+end
+
+-- reader: "oracle" or a call(user, system) -> { cases, found, total, recall, false_alarms, clean }
+function M.run_prose(reader)
+  sm.ensure_schema()
+  reader = reader or "oracle"
+  local ok, res = pcall(function()
+    local out = { cases = {}, found = 0, total = 0, false_alarms = 0, clean = 0 }
+    for _, case in ipairs(M.PROSE) do
+      local by = assert(prose_case(case, reader))
+      local extra, n = {}, 0
+      for k, c in pairs(by) do if k ~= case.kind then extra[k] = c; n = n + c end end
+      local found = case.kind ~= "clean" and (by[case.kind] or 0) > 0
+      if case.kind == "clean" then out.clean = n
+      else
+        out.total = out.total + 1
+        if found then out.found = out.found + 1 end
+      end
+      out.false_alarms = out.false_alarms + n
+      out.cases[#out.cases + 1] = { kind = case.kind, what = case.what, found = found, false_alarms = extra, extra = n }
+    end
+    out.recall = out.total > 0 and out.found / out.total or 0
+    return out
+  end)
+  sm.drop_book(M.SCRATCH)
+  if not ok then return nil, tostring(res) end
+  return res
+end
+
+function M.report_prose(r, reader_name)
+  local out = { string.format("prose  (injected contradictions on the page, read back by extraction; reader: %s, cases v%d)",
+      reader_name or "oracle", M.PROSE_VERSION),
+    string.format("  recall %d/%d (%.0f%%)  false alarms %d  clean chapter findings %d",
+      r.found, r.total, r.recall * 100, r.false_alarms, r.clean) }
+  for _, c in ipairs(r.cases) do
+    local extra = {}
+    for k, n in pairs(c.false_alarms) do extra[#extra + 1] = k .. " x" .. n end
+    table.sort(extra)
+    local mark = c.kind == "clean" and (c.extra == 0 and "✓" or "✗") or (c.found and "✓" or "✗")
+    out[#out + 1] = string.format("  %s %-18s %s%s", mark, c.kind, c.what,
+      #extra > 0 and ("  (also: " .. table.concat(extra, ", ") .. ")") or "")
+  end
+  return table.concat(out, "\n")
+end
+
+-- ---- judge: a model's quality score on a fixed rubric ------------------------------------------------
+M.RUBRIC_VERSION = 1
+M.RUBRIC = {
+  { "coherence", "events follow from each other; nothing contradicts what came before" },
+  { "specificity", "concrete, particular detail rather than generic description" },
+  { "voice", "a distinct, consistent narrative voice; not the flattened voice of a model" },
+  { "pacing", "time spent matches importance; no padding, no rushing" },
+  { "dialogue", "speech sounds like the people saying it and does work (or there is no dialogue to judge: score 5)" },
+  { "restraint", "subtext left as subtext; no over-explaining, no stock phrases" },
+}
+M.JUDGE_SYSTEM = "You are a strict fiction editor. You score prose on a fixed rubric and answer only in the format asked."
+M.JUDGE_MAX = 24000
+
+function M.judge_prompt(text)
+  local rows, keys = {}, {}
+  for _, r in ipairs(M.RUBRIC) do rows[#rows + 1] = "- " .. r[1] .. ": " .. r[2]; keys[#keys + 1] = '"' .. r[1] .. '":0-10' end
+  local cut = #text > M.JUDGE_MAX
+  return "## Rubric (v" .. M.RUBRIC_VERSION .. ")\nScore the passage from 0 (worst) to 10 (best) on each:\n"
+    .. table.concat(rows, "\n") .. "\n\n## Answer\nOne JSON object on one line, nothing else: {" .. table.concat(keys, ",")
+    .. ',"worst":"<a short exact quote of its weakest sentence>"}\n\n## Passage' .. (cut and " (its opening)" or "") .. "\n"
+    .. text:sub(1, M.JUDGE_MAX)
+end
+
+-- -> { scores = {k = n}, mean, worst } | nil, why
+function M.parse_judgement(ans)
+  local obj = tostring(ans or ""):match("%b{}")
+  local ok, v = pcall(require("json").decode, obj or "")
+  if not ok or type(v) ~= "table" then return nil, "no JSON object in the answer" end
+  local scores, sum = {}, 0
+  for _, r in ipairs(M.RUBRIC) do
+    local n = tonumber(v[r[1]])
+    if not n then return nil, "no score for " .. r[1] end
+    n = math.max(0, math.min(10, n))
+    scores[r[1]] = n
+    sum = sum + n
+  end
+  return { scores = scores, mean = sum / #M.RUBRIC, worst = type(v.worst) == "string" and v.worst or nil }
+end
+
+-- texts = { {label, text} } -> { rows = { {label, scores, mean, worst | err} }, mean, by = {k = mean} }
+function M.judge(texts, call)
+  local rows, by, total, n = {}, {}, 0, 0
+  for _, t in ipairs(texts) do
+    local body = tostring(t.text or ""):gsub("<!%-%-.-%-%->", "")
+    local okc, ans = pcall(call, M.judge_prompt(body))
+    local j, e
+    if okc then j, e = M.parse_judgement(ans) else e = tostring(ans) end
+    if j then
+      rows[#rows + 1] = { label = t.label, scores = j.scores, mean = j.mean, worst = j.worst }
+      for k, v in pairs(j.scores) do by[k] = (by[k] or 0) + v end
+      total, n = total + j.mean, n + 1
+    else
+      rows[#rows + 1] = { label = t.label, err = e }
+    end
+  end
+  for k, v in pairs(by) do by[k] = v / n end
+  return { rows = rows, mean = n > 0 and total / n or nil, by = by, judged = n }
+end
+
+local function report_judge(title, r, with_rows)
+  local out = { string.format("%s  judged %d text(s): mean %s/10", title, r.judged, r.mean and string.format("%.1f", r.mean) or "-") }
+  local parts = {}
+  for _, k in ipairs(M.RUBRIC) do
+    if r.by[k[1]] then parts[#parts + 1] = string.format("%s %.1f", k[1], r.by[k[1]]) end
+  end
+  local ind = title:match("^(%s*)") .. "  "
+  if #parts > 0 then out[#out + 1] = ind .. table.concat(parts, "  ") end
+  if with_rows then
+    for _, row in ipairs(r.rows) do
+      if row.err then out[#out + 1] = string.format("%s%-14s not judged: %s", ind, row.label, row.err)
+      else
+        out[#out + 1] = string.format("%s%-14s %4.1f%s", ind, row.label, row.mean,
+          row.worst and ("  weakest: \"" .. row.worst:sub(1, 80) .. "\"") or "")
+      end
+    end
+  end
+  return out
 end
 
 -- ---- prose scores ---------------------------------------------------------------------------------
@@ -321,18 +554,54 @@ function M.report_degrade(s)
   return table.concat(out, "\n")
 end
 
+local function model_call(a, system, max_tokens)
+  return function(user, sys_override)
+    return require("story.draft").model_impl(sys_override or system, user, { model = a.model, max_tokens = max_tokens })
+  end
+end
+
+local function bench_judge(a)
+  local b = sb.resolve(a.book)
+  local call = model_call(a, M.JUDGE_SYSTEM, 400)
+  local who = a.model or "the session model"
+  local out = { string.format("judge  (rubric v%d, judged by %s; a model's opinion: run it more than once)", M.RUBRIC_VERSION, who) }
+  if a.compare and a.compare ~= "" then
+    local gs, e = groups_of(b, a.compare)
+    if not gs then return E(e) end
+    for _, g in ipairs(gs) do
+      for _, l in ipairs(report_judge("  " .. g.name, M.judge(g.texts, call), false)) do out[#out + 1] = l end
+    end
+    return table.concat(out, "\n")
+  end
+  local texts, e
+  if a.paths and a.paths ~= "" then texts, e = files_of(b, a.paths)
+  elseif b then texts = chapters_of(b)
+  else e = "no book here, and no paths= to judge" end
+  if not texts then return E(e) end
+  for _, l in ipairs(report_judge("", M.judge(texts, call), true)) do out[#out + 1] = l end
+  return table.concat(out, "\n")
+end
+
 local function bench_run(a)
   local suite = a.suite or "all"
-  if not ({ all = true, detect = true, slop = true, degrade = true })[suite] then
-    return E("suite must be detect|slop|degrade|all")
+  if not ({ all = true, detect = true, prose = true, slop = true, degrade = true, judge = true })[suite] then
+    return E("suite must be detect|prose|slop|degrade|all|judge")
   end
+  if suite == "judge" then return bench_judge(a) end
   local out = {}
   if suite == "all" or suite == "detect" then
     local r, e = M.run_detect()
     if not r then return E("detect: " .. e) end
     out[#out + 1] = M.report_detect(r)
   end
-  if suite == "detect" then return table.concat(out, "\n\n") end
+  if suite == "all" or suite == "prose" then
+    -- the oracle unless a model is named: `all` stays deterministic
+    local reader = a.model and model_call(a, require("story.extract").SYSTEM, 4000) or "oracle"
+    local r, e = M.run_prose(reader)
+    if not r then return E("prose: " .. e) end
+    out[#out + 1] = M.report_prose(r, a.model or "oracle")
+  end
+  if suite == "detect" or suite == "prose" then return table.concat(out, "\n\n") end
   local b = sb.resolve(a.book)
   if a.compare and a.compare ~= "" then
     local gs, e = groups_of(b, a.compare)
@@ -366,11 +635,13 @@ end
 
 M.ACTIONS = { bench = { run = bench_run } }
 M.DEFAULT = { bench = "run" }
-M.DESCRIPTION = "bench run [suite=detect|slop|degrade|all] [paths=a.md,b.md] [compare=\"beat=a.md;para=b.md\"] "
-  .. "(the story bench: detector recall on injected contradictions in a fixed fixture, slop tells per 1k words, "
-  .. "chapter-over-chapter degradation and shrinkage; deterministic, no model call)."
+M.DESCRIPTION = "bench run [suite=detect|prose|slop|degrade|all|judge] [paths=a.md,b.md] [compare=\"beat=a.md;para=b.md\"] "
+  .. "[model=] (the story bench: detector recall on injected contradictions in a fixed fixture, the same written as "
+  .. "prose and read back by extraction (an oracle reader, or model= to measure a model's reading), slop tells per 1k "
+  .. "words, chapter-over-chapter degradation and shrinkage -- deterministic, no model call -- and judge: a model's "
+  .. "score on a fixed rubric, only when asked)."
 M.PROPS = {
-  suite = { type = "string", description = "bench run: detect|slop|degrade|all" },
+  suite = { type = "string", description = "bench run: detect|prose|slop|degrade|all|judge" },
   compare = { type = "string", description = "bench run: named groups of files, name=a.md,b.md;name2=c.md" },
 }
 

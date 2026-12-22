@@ -828,7 +828,7 @@ function M.chapter(b, path, call, opts)
   if not paras then return nil, err end
   local todo, pe = pick(paras, opts)
   if not todo then return nil, pe end
-  local n = chapter_of(b, path)
+  local n = opts.n or chapter_of(b, path)
   local ctx = { b = b, path = path, n = n, call = call, known = opts.known or known_names(b.name), all_paras = paras }
   -- the model checks ask in a fresh context with their own system prompt
   if opts.checks ~= false then ctx.check = function(user) return call(user, M.CHECK_SYSTEM) end end
@@ -843,7 +843,7 @@ function M.chapter(b, path, call, opts)
       if type(v) == "number" then total[k] = (total[k] or 0) + v elseif v then total[k] = v end
     end
   end
-  sm.export(b.name, b.root)
+  if not opts.no_export then sm.export(b.name, b.root) end
   return total, ctx
 end
 
