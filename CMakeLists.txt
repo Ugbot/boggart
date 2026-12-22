@@ -665,7 +665,7 @@ add_library(boggart_core OBJECT
   src/ltermctl.c
   src/bogembed.c
   src/lmem.c
-  src/lbus.c
+  src/lbus.c src/lbus_ipc.c
   src/lserve.c
   src/lvoice.c
   src/lstation.c
@@ -945,7 +945,7 @@ if(BOGGART_BUILD_APP AND SDL3_FOUND)
     src/lworker.c
     src/bogembed.c
   src/lmem.c
-  src/lbus.c
+  src/lbus.c src/lbus_ipc.c
   src/lserve.c
   src/lvoice.c
   src/lstation.c
@@ -1634,6 +1634,8 @@ list(APPEND BOGGART_LUA_SUITES ltui)
 list(APPEND BOGGART_LUA_SUITES sysfs)
 list(APPEND BOGGART_LUA_SUITES bus)
 list(APPEND BOGGART_LUA_SUITES fabric)
+# BSWARM-102: ipc:// cross-process bus transport (spawns peer boggart processes)
+list(APPEND BOGGART_LUA_SUITES bus_ipc)
 list(APPEND BOGGART_LUA_SUITES trace)
 list(APPEND BOGGART_LUA_SUITES supervisor)
 list(APPEND BOGGART_LUA_SUITES supervisor_steer)

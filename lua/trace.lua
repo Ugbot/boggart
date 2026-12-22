@@ -4,9 +4,9 @@
 -- mirror (events.emit only mirrors when bus.has(name) is true), so starting a
 -- trace makes the whole event stream flow onto the fabric with no other wiring.
 --
--- In-process only, by design: the bus lives in this process (cross-process IPC
--- is a later phase), so a trace watches the turns/tools/swarm running in THIS
--- boggart -- the REPL, a one-shot, or a swarm run -- live.
+-- A trace watches the turns/tools/swarm running in THIS boggart -- the REPL, a
+-- one-shot, or a swarm run -- live, plus whatever other processes publish on
+-- shared topics once this one has joined them with bus.connect("ipc://...").
 local M = {}
 M._subs = nil
 M._n = 0

@@ -49,6 +49,16 @@ actually hit either streams or parks, so it's catchable with the design below.
   **REQ/REP** (control/RPC). Transports `inproc://` (rings) and `ipc://` (unix
   sockets → MCP servers, a daemon, llm-station later). Everything — turns, tools,
   loops, the supervisor — is publish/subscribe. Bytes only across the boundary.
+  - **`ipc://` shipped (BSWARM-102):** `bus.connect("ipc:///path", {topics=,
+    queues=})` joins boggart processes on one host (`src/lbus_ipc.c`). One
+    process is broker (decided by an `flock` on `<path>.lock`, so a dead
+    broker's lock frees itself and exactly one survivor takes over); the rest
+    are peers. Shared topics fan out to every process; shared queues live on
+    the broker, and a peer's empty `bus.pull` asks for the next item (it
+    arrives for a later pull). Same drop policy as in-process: publications
+    are shed and counted when a connection backs up, work items never are.
+    Shared queue items are at-most-once (a peer that dies loses the item it
+    was handed). POSIX only. Test: `tests/bus_ipc.lua`.
 - **Out-of-band control.** The supervisor sends pause/kill/steer/inspect over the
   fabric, delivered two ways: the **message** rides the ring (steer/inbox,
   consumed at safepoints) *and* an atomic **control flag** is polled by each

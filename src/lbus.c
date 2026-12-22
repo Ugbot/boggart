@@ -25,6 +25,9 @@
  * deferred while a dispatch is in flight (a `dead` flag + compaction at depth 0),
  * exactly as lua/events.lua does.
  *
+ * Cross-process: bus.connect("ipc:///path") joins other boggart processes on
+ * one host to this bus (src/lbus_ipc.c).
+ *
  * Payloads are BYTES (Lua strings). Nothing Lua crosses a thread here; a
  * cross-thread publisher hands over bytes and the main state dispatches -- that
  * routing is Phase 2 (uv_async drain), not built yet.
@@ -383,9 +386,10 @@ static void bus_drain_cb(uv_async_t *a) {
   while (list) {
     PItem *p = list; list = p->next;
     if (p->reply_to) offer(B.L, p->topic, p->data, p->len, p->reply_to);
-    else deliver(p->topic, p->data, p->len);
+    else { deliver(p->topic, p->data, p->len); ipc__pub_hook(p->topic, p->data, p->len); }
     free(p->topic); free(p->data); free(p->reply_to); free(p);
   }
+  ipc__service();
 }
 
 /* bus.publish(topic, data?) -> delivered_count (0 for a cross-thread publish,
@@ -409,7 +413,9 @@ static int l_publish(lua_State *L) {
     return 1;
   }
 
-  lua_pushinteger(L, deliver(topic, data, dlen));
+  int n = deliver(topic, data, dlen);
+  ipc__pub_hook(topic, data, dlen);
+  lua_pushinteger(L, n);
   return 1;
 }
 
@@ -426,7 +432,10 @@ void bus_emit(const char *topic, const char *data, size_t len) {
   B.published++;
   uv_mutex_unlock(&B.mu);
   if (cross) enqueue_cross(topic, data ? data : "", len, NULL);
-  else deliver(topic, data ? data : "", len);
+  else {
+    deliver(topic, data ? data : "", len);
+    ipc__pub_hook(topic, data ? data : "", len);
+  }
 }
 
 /* ---- work queues (push/pull) --------------------------------------------- */
@@ -445,7 +454,7 @@ static Queue *find_queue_locked(const char *name, int create) {
   return &B.qs[B.nq++];
 }
 
-int bus_qpush(const char *qn, const char *d, size_t n, int64_t tag) {
+int bus__qpush_local(const char *qn, const char *d, size_t n, int64_t tag) {
   ensure_init();
   QItem *it = malloc(sizeof(QItem) + n);
   if (!it) return 0;
@@ -460,7 +469,23 @@ int bus_qpush(const char *qn, const char *d, size_t n, int64_t tag) {
   return 1;
 }
 
+/* A queue the ipc transport shares goes to the broker when this process is a
+ * peer; everywhere else it is a local push (and, on the broker, may satisfy a
+ * peer's outstanding pull). */
+int bus_qpush(const char *qn, const char *d, size_t n, int64_t tag) {
+  if (ipc__push_hook(qn, d, n)) return 1;
+  if (!bus__qpush_local(qn, d, n, tag)) return 0;
+  ipc__pushed_local(qn);
+  return 1;
+}
+
 int bus_qpull(const char *qn, char **data, size_t *len, int64_t *tag) {
+  if (bus__qpull_local(qn, data, len, tag)) return 1;
+  ipc__want_hook(qn); /* empty here: ask the broker for the next shared item */
+  return 0;
+}
+
+int bus__qpull_local(const char *qn, char **data, size_t *len, int64_t *tag) {
   ensure_init();
   uv_mutex_lock(&B.mu);
   Queue *Q = find_queue_locked(qn, 0);
@@ -687,6 +712,27 @@ static void attach(lua_State *L) {
   if (first) bus_drain_cb(&B.drain); /* flush any pre-attach backlog */
 }
 
+/* ---- internals the ipc transport (lbus_ipc.c) builds on ------------------ */
+int bus__glob(const char *p, const char *s) { return glob_match(p, s); }
+
+int bus__deliver(const char *topic, const char *data, size_t len) {
+  ensure_init();
+  return deliver(topic, data, len);
+}
+
+int bus__on_main(void) {
+  ensure_init();
+  uv_thread_t self = uv_thread_self();
+  return !B.main_thread_set || uv_thread_equal(&B.main_thread, &self);
+}
+
+void bus__wake(void) { wake_main(); }
+
+uv_loop_t *bus__attach(lua_State *L) {
+  attach(L);
+  return B.loop;
+}
+
 /* bus.attach_main() -- called once on the main thread (from activate_agents),
  * after its uv loop exists. Idempotent. */
 static int l_attach_main(lua_State *L) {
@@ -837,6 +883,9 @@ static const luaL_Reg bus_lib[] = {
   { "unbind",      l_unbind },
   { "route",       l_route },
   { "stats",       l_stats },
+  { "connect",     ipc__l_connect },
+  { "disconnect",  ipc__l_disconnect },
+  { "ipc",         ipc__l_info },
   { NULL, NULL }
 };
 

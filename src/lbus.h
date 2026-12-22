@@ -37,4 +37,24 @@ int bus_unbind(const char *topic, const char *queue);
  * held (fn may push, bind or unbind). Returns how many queues it visited. */
 int bus_bound(const char *topic, void (*fn)(const char *queue, void *ud), void *ud);
 
+/* ---- internal: shared by lbus.c and lbus_ipc.c only ---------------------- */
+struct lua_State;
+struct uv_loop_s;
+int  bus__glob(const char *pattern, const char *s);
+int  bus__deliver(const char *topic, const char *data, size_t len); /* main thread */
+int  bus__qpush_local(const char *queue, const char *data, size_t len, int64_t tag);
+int  bus__qpull_local(const char *queue, char **data, size_t *len, int64_t *tag);
+int  bus__on_main(void);
+void bus__wake(void);  /* run the main-loop drain soon, from any thread */
+struct uv_loop_s *bus__attach(struct lua_State *L);
+
+int  ipc__push_hook(const char *queue, const char *data, size_t len);
+void ipc__pushed_local(const char *queue);
+void ipc__want_hook(const char *queue);
+void ipc__pub_hook(const char *topic, const char *data, size_t len); /* main thread */
+void ipc__service(void);                                             /* main thread */
+int  ipc__l_connect(struct lua_State *L);
+int  ipc__l_disconnect(struct lua_State *L);
+int  ipc__l_info(struct lua_State *L);
+
 #endif
