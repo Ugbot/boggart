@@ -573,7 +573,69 @@ target_link_libraries(mining_parser_vendor PRIVATE boggart_quiet)
 # shim, wired in here by a glob. Vendoring libuv + luv replaced it: uv_spawn
 # and uv_pipe_t already provide spawn, non-blocking pipe reads and the Win32
 # overlapped-I/O handling, so the shim and its glob are gone.)
-add_executable(boggart
+# Out-of-tree C modules (docs/extending.md, "Out-of-tree C modules").
+# BOGGART_EXTRA_SOURCES lists C files compiled into boggart and the studio;
+# BOGGART_EXTRA_MODULES lists name=luaopen_symbol pairs. Both executables walk
+# the one generated table, so a module is added without patching
+# src/boggart.c and src/bogembed.c in step. Trusted and compile-time only: the
+# code runs in-process with everything boggart can do.
+set(BOGGART_EXTRA_SOURCES "" CACHE STRING
+  "C sources compiled into boggart and boggart-studio (see docs/extending.md)")
+set(BOGGART_EXTRA_MODULES "" CACHE STRING
+  "name=luaopen_symbol pairs registered in package.preload (see docs/extending.md)")
+
+# Writes OUT: boggart_open_extra_modules(L), which puts each module in
+# package.preload. Preload rather than an eager open, like luv: a module costs
+# nothing until something requires it. With no modules the function is empty.
+function(boggart_gen_extra_modules OUT)
+  set(_decls "")
+  set(_regs "")
+  set(_seen "")
+  foreach(_spec IN LISTS ARGN)
+    if(NOT _spec MATCHES "^([A-Za-z_][A-Za-z0-9_.]*)=([A-Za-z_][A-Za-z0-9_]*)$")
+      message(FATAL_ERROR "BOGGART_EXTRA_MODULES: '${_spec}' is not name=luaopen_symbol")
+    endif()
+    set(_name ${CMAKE_MATCH_1})
+    set(_sym ${CMAKE_MATCH_2})
+    if(_name IN_LIST _seen)
+      message(FATAL_ERROR "BOGGART_EXTRA_MODULES: module '${_name}' named twice")
+    endif()
+    list(APPEND _seen ${_name})
+    string(APPEND _decls "int ${_sym}(lua_State *L);\n")
+    string(APPEND _regs "  lua_pushcfunction(L, ${_sym}); lua_setfield(L, -2, \"${_name}\");\n")
+  endforeach()
+  set(_body "")
+  if(_regs)
+    set(_body "  lua_getglobal(L, \"package\");\n  lua_getfield(L, -1, \"preload\");\n${_regs}  lua_pop(L, 2);\n")
+  endif()
+  file(CONFIGURE OUTPUT "${OUT}" CONTENT
+"/* Generated from BOGGART_EXTRA_MODULES; do not edit. */
+#include \"lua.h\"
+${_decls}
+void boggart_open_extra_modules(lua_State *L) {
+  (void)L;
+${_body}}
+" @ONLY)
+endfunction()
+
+# Paths in the lists resolve against the core source directory, like
+# BOGGART_EXTRA_TESTS.
+set(BOGGART_EXTRA_C ${CMAKE_CURRENT_BINARY_DIR}/bog_extra_modules.c)
+boggart_gen_extra_modules(${BOGGART_EXTRA_C} ${BOGGART_EXTRA_MODULES})
+set(BOGGART_EXTRA_SOURCE_FILES "")
+foreach(_src IN LISTS BOGGART_EXTRA_SOURCES)
+  get_filename_component(_abs "${_src}" ABSOLUTE BASE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
+  if(NOT EXISTS "${_abs}")
+    message(FATAL_ERROR "BOGGART_EXTRA_SOURCES: ${_abs} does not exist")
+  endif()
+  list(APPEND BOGGART_EXTRA_SOURCE_FILES "${_abs}")
+endforeach()
+
+# The core is an object library so a second executable can link the same
+# objects with a different module table (the extra_c_module test) without
+# compiling boggart twice. Every executable built from it supplies
+# boggart_open_extra_modules.
+add_library(boggart_core OBJECT
   src/boggart.c
   src/bctl.c
   src/bctl_term.c
@@ -608,12 +670,13 @@ add_executable(boggart
   src/ltypesafe.c
   ${EMBEDDED_C})
 
-target_include_directories(boggart PRIVATE src)
-target_link_libraries(boggart PRIVATE
-  boggart_warnings
+target_include_directories(boggart_core PUBLIC src)
+# Warnings stay PRIVATE: out-of-tree sources are not held to our flags.
+target_link_libraries(boggart_core PRIVATE boggart_warnings)
+target_link_libraries(boggart_core PUBLIC
   lua_vendor mining_parser_vendor sqlite_vendor cjson_vendor ltui_curses luv_lua uv_a
   isocline_vendor CURL::libcurl ${VOICE_LIBS} ${STATION_LIBS})
-target_compile_definitions(boggart PRIVATE ${VOICE_DEFS} ${STATION_DEFS})
+target_compile_definitions(boggart_core PRIVATE ${VOICE_DEFS} ${STATION_DEFS})
 # Extensions a build loads by default (lua/ext.lua, source "default"): module
 # names, ","- or ";"-separated, required at boot like BOGGART_EXTENSIONS. A
 # packager that layers its own Lua over the core names its entry points here
@@ -621,26 +684,34 @@ target_compile_definitions(boggart PRIVATE ${VOICE_DEFS} ${STATION_DEFS})
 set(BOGGART_DEFAULT_EXTENSIONS "" CACHE STRING
   "Lua extension modules every run of this build loads (see docs/extending.md)")
 string(REPLACE ";" "," _boggart_default_ext "${BOGGART_DEFAULT_EXTENSIONS}")
-target_compile_definitions(boggart PRIVATE "BOGGART_DEFAULT_EXTENSIONS=\"${_boggart_default_ext}\"")
+target_compile_definitions(boggart_core PRIVATE "BOGGART_DEFAULT_EXTENSIONS=\"${_boggart_default_ext}\"")
 if(APPLE)
-  target_link_libraries(boggart PRIVATE proc)
-endif()
-if(BOGGART_VOICE OR BOGGART_ZMQ)
-  # C executable, C++ static deps (whisper/ggml, libzmq): link with the C++
-  # driver so libc++/libstdc++ comes along.
-  set_target_properties(boggart PROPERTIES LINKER_LANGUAGE CXX)
+  target_link_libraries(boggart_core PUBLIC proc)
 endif()
 if(NOT WIN32)
-  target_link_libraries(boggart PRIVATE mbedtls mbedx509 mbedcrypto)
+  target_link_libraries(boggart_core PUBLIC mbedtls mbedx509 mbedcrypto)
 endif()
 if(APPLE)
   # src/lauth.c keeps the credential store's master key in the Keychain when
   # asked to (BBONE-148).
-  target_link_libraries(boggart PRIVATE "-framework Security" "-framework CoreFoundation")
+  target_link_libraries(boggart_core PUBLIC "-framework Security" "-framework CoreFoundation")
 endif()
-if(BOGGART_STATIC)
-  target_link_options(boggart PRIVATE -static)
-endif()
+
+# Link-time settings every executable built from boggart_core needs.
+function(boggart_cli_link_settings t)
+  target_link_libraries(${t} PRIVATE boggart_core)
+  if(BOGGART_VOICE OR BOGGART_ZMQ)
+    # C executable, C++ static deps (whisper/ggml, libzmq): link with the C++
+    # driver so libc++/libstdc++ comes along.
+    set_target_properties(${t} PROPERTIES LINKER_LANGUAGE CXX)
+  endif()
+  if(BOGGART_STATIC)
+    target_link_options(${t} PRIVATE -static)
+  endif()
+endfunction()
+
+add_executable(boggart ${BOGGART_EXTRA_C} ${BOGGART_EXTRA_SOURCE_FILES})
+boggart_cli_link_settings(boggart)
 
 # Keep ./boggart at the repo root, as the README documents. The per-config
 # properties matter only for multi-config generators (Visual Studio, Xcode),
@@ -874,7 +945,8 @@ if(BOGGART_BUILD_APP AND SDL3_FOUND)
   src/lstation.c
   src/lzmq.c src/bmsgpack.c
   src/ltypesafe.c
-    ${EMBEDDED_C})
+    ${EMBEDDED_C}
+    ${BOGGART_EXTRA_C} ${BOGGART_EXTRA_SOURCE_FILES})
 
   target_include_directories(boggart-studio PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -1035,6 +1107,22 @@ enable_testing()
 # Lua suites get LABELS and SKIP_RETURN_CODE 77: boggart_finish_lua_suites at
 # the end of this file (BTEST-3, docs/testrun.md).
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/TestRegistration.cmake)
+# BBONE-70: the out-of-tree C module hook, end to end. boggart-extra-test is
+# boggart_core plus a table generated from a fixture module, the way a
+# packager's BOGGART_EXTRA_SOURCES/BOGGART_EXTRA_MODULES build would be; the
+# suite also checks the default binary carries no such module.
+set(_extra_test_c ${CMAKE_CURRENT_BINARY_DIR}/bog_extra_modules_test.c)
+boggart_gen_extra_modules(${_extra_test_c} "hello=luaopen_hello")
+add_executable(boggart-extra-test ${_extra_test_c}
+  ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/extra_c/hello.c)
+boggart_cli_link_settings(boggart-extra-test)
+if(APPLE)
+  add_custom_command(TARGET boggart-extra-test POST_BUILD
+    COMMAND codesign -f -s - $<TARGET_FILE:boggart-extra-test>
+    COMMENT "Ad-hoc signing boggart-extra-test")
+endif()
+add_test(NAME extra_c_module COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/extra_c_module BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart-extra-test> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/extra_c_module.lua)
+set_tests_properties(extra_c_module PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME cell_partition COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/cell_partition $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/cell_partition.lua)
 set_tests_properties(cell_partition PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME fleet COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/fleet $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/fleet.lua)
@@ -1149,7 +1237,7 @@ foreach(_source IN LISTS BMUX_TERMINAL_SOURCE_FILES)
 endforeach()
 string(APPEND _terminal_source_header "};\n")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/terminal-source.h" CONTENT "${_terminal_source_header}" @ONLY)
-target_include_directories(boggart PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+target_include_directories(boggart_core PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 if(TARGET boggart-studio)
   target_include_directories(boggart-studio PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
   set(_renderer_source_header "/* Generated renderer build identity. */\nstatic const struct { const char *path, *sha256; } terminalrender_source_files[] = {\n")
@@ -1175,7 +1263,7 @@ target_link_libraries(boggart_pty PUBLIC boggart_vt uv_a)
 if(UNIX AND NOT APPLE)
   target_link_libraries(boggart_pty PUBLIC util)
 endif()
-target_link_libraries(boggart PRIVATE boggart_pty)
+target_link_libraries(boggart_core PUBLIC boggart_pty)
 if(TARGET boggart-studio)
   target_link_libraries(boggart-studio PRIVATE boggart_pty)
 endif()
@@ -1200,7 +1288,7 @@ if(TARGET boggart-studio AND UNIX)
   add_test(NAME studio_uvbridge COMMAND studio_uvbridge_test)
   set_tests_properties(studio_uvbridge PROPERTIES TIMEOUT 10)
 endif()
-target_link_libraries(boggart PRIVATE boggart_vt)
+target_link_libraries(boggart_core PUBLIC boggart_vt)
 if(TARGET boggart-studio)
   target_link_libraries(boggart-studio PRIVATE boggart_vt)
 endif()
@@ -2418,7 +2506,7 @@ endif()
 
 # Sanitizers on boggart's own code and the C tests (BOG-10); the vendored
 # interpreter and JSON lib too, so a misuse inside them is attributed.
-boggart_apply_sanitizer(boggart boggart-studio auth_threads_test assert_trap_test crash_handler_test
+boggart_apply_sanitizer(boggart_core boggart boggart-extra-test boggart-studio auth_threads_test assert_trap_test crash_handler_test
                         termctl_smoke lua_vendor cjson_vendor luv_lua boggart_vt boggart_pty pty_transport_test studio_uvbridge_test termgrid_test termcache_test renderer_fonts_test renderer_clusters_test renderer_atlas_test freetype png_static zlibstatic vt_parser_test page_storage_test page_resize_test page_marks_test page_layout_test bitmap_test idmap_test idmap_scalar_test resize_failure_test
                         terminal_dispatch_test osc_commands_test terminal_events_test terminal_links_test mouse_encode_test terminal_mouse_test key_encode_test terminal_key_test paste_encode_test terminal_input_test boggart_unicode unicode_test wide_cells_test grapheme_cells_test terminal_unicode_test terminal_text_width_test)
 

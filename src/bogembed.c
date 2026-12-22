@@ -41,6 +41,7 @@ int luaopen_boggart_fileview(lua_State *L); /* src/lview.c: lazy file views */  
 int luaopen_boggart_typesafe(lua_State *L); /* src/ltypesafe.c: TypeSafe System One codec */
 int luaopen_boggart_serve(lua_State *L); /* src/lserve.c: the inbound control surface (HTTP+SSE) */
 int luaopen_luv(lua_State *L);
+void boggart_open_extra_modules(lua_State *L); /* generated: BOGGART_EXTRA_MODULES */
 void boggart_open_mem(lua_State *L);
 
 /* Cancel outgoing terminal/Fleet/layout sockets while Lua userdata are alive.
@@ -147,6 +148,9 @@ void boggart_open_libs(lua_State *L) {
   lua_pushcfunction(L, luaopen_luv);
   lua_setfield(L, -2, "uv");
   lua_pop(L, 2);
+  /* Same table as src/boggart.c, so worker states and the studio see the
+   * same out-of-tree modules as the CLI's main state. */
+  boggart_open_extra_modules(L);
 
   boggart_open_mem(L); /* sys.membytes(), for the tool memory limit */
 }

@@ -66,6 +66,9 @@ lua_State *boggart_newstate(void);       /* src/lmem.c: counts real bytes */
 void boggart_open_mem(lua_State *L);
 int luaopen_ltui_lcurses(lua_State *L); /* vendored ltui curses binding */
 int luaopen_luv(lua_State *L);          /* vendored luv: libuv bindings for Lua */
+/* Generated from BOGGART_EXTRA_MODULES (CMakeLists.txt): out-of-tree C
+ * modules, put in package.preload. Empty in a default build. */
+void boggart_open_extra_modules(lua_State *L);
 
 /* boggart.embedded(name) -> source string | nil */
 static int l_embedded(lua_State *L) {
@@ -405,6 +408,7 @@ static void register_boggart(lua_State *L, int argc, char **argv) {
   lua_pushcfunction(L, luaopen_luv);
   lua_setfield(L, -2, "uv");
   lua_pop(L, 2);
+  boggart_open_extra_modules(L);
 
   /* the boggart table */
   lua_newtable(L);

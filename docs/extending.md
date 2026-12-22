@@ -328,6 +328,38 @@ Generic places an extension can attach without patching core files:
   name: `credentials.env(...)`, `credentials.store(...)`,
   `credentials.command(cmd, ttl)`. A key with a CR or LF in it is never sent.
 
+## Out-of-tree C modules
+
+Lua covers most extensions. When one needs C (a codec, a binding to a system
+library), a build compiles it in without patching `src/boggart.c` and
+`src/bogembed.c`:
+
+```sh
+cmake -S . -B build \
+  -DBOGGART_EXTRA_SOURCES="/path/to/hello.c;/path/to/more.c" \
+  -DBOGGART_EXTRA_MODULES="hello=luaopen_hello;acme.codec=luaopen_acme_codec"
+```
+
+- **`BOGGART_EXTRA_SOURCES`** (cache, `;`-separated, empty by default;
+  relative paths resolve against the core source directory): C files
+  compiled into `boggart` and `boggart-studio`. They see the Lua headers and
+  `src/`, not boggart's warning flags. A missing file stops the configure.
+- **`BOGGART_EXTRA_MODULES`** (cache, `;`-separated `name=luaopen_symbol`):
+  each pair becomes `package.preload[name] = luaopen_symbol` in every
+  interpreter boggart builds: the CLI's main state, worker states and the
+  studio. A malformed pair or a name given twice stops the configure.
+
+The table is generated into `<build>/bog_extra_modules.c`. Modules are
+preloaded, not opened, so one costs nothing until `require(name)`; a default
+build generates an empty function. This is a compile-time hook for trusted
+code: the module runs in-process with everything boggart can do, and there is
+no stable binary ABI between boggart versions.
+
+The fixture `tests/fixtures/extra_c/hello.c` and the `extra_c_module` suite
+check it end to end: CMake links `boggart-extra-test` from the same core
+objects with a table for that fixture, and the suite requires the module from
+the main state and a worker, then checks the default `boggart` has none.
+
 ## Test suites: core lists and extra directories
 
 A core Lua suite is `tests/<name>.lua`, run by ctest as
