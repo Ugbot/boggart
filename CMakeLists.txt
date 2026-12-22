@@ -1241,14 +1241,16 @@ add_test(NAME thread_reap COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_B
 set_tests_properties(thread_reap PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
 add_test(NAME fork_repl COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/fork_repl BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/fork_repl BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/fork_repl.lua)
 set_tests_properties(fork_repl PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
-add_library(boggart_unicode STATIC src/bunicode.c src/bunorm.c)
+add_library(boggart_unicode STATIC src/bunicode.c src/bunorm.c src/bubidi.c)
 target_include_directories(boggart_unicode PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 add_executable(unicode_test tests/c/unicode.c)
 target_link_libraries(unicode_test PRIVATE boggart_unicode)
 add_test(NAME unicode COMMAND unicode_test
   ${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY/unicode/16.0.0/auxiliary/GraphemeBreakTest.txt
   ${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY/unicode/16.0.0/auxiliary/WordBreakTest.txt
-  ${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY/unicode/16.0.0/NormalizationTest.txt)
+  ${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY/unicode/16.0.0/NormalizationTest.txt
+  ${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY/unicode/16.0.0/BidiTest.txt
+  ${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY/unicode/16.0.0/BidiCharacterTest.txt)
 if(UNIX)
   add_executable(agent_channel_test tests/c/agent_channel.c src/bchannel.c)
   target_include_directories(agent_channel_test PRIVATE src)
@@ -1261,7 +1263,7 @@ endif()
 set(BMUX_TERMINAL_SOURCE_FILES src/bchannel.c src/bchannel.h src/lchannel.c src/lchannel.h src/bpty.c src/bpty.h src/lvt.c src/vt_table.h src/lstyle.c src/llink.c src/lpage.c src/lpage_resize.c src/lpage_layout.c src/lpage_layout.h src/lidmap.c src/lidmap.h src/lbitmap.c src/lbitmap.h
   src/bterm.c src/bterm_input_batch.c src/bterm_dispatch.c src/bterm_sgr.c src/bosc.c src/bmouse.c src/bkey.c src/bpaste.c src/bterm_osc.c src/bterm_image.c src/binflate.c src/binflate.h src/lterminal.c src/lterminal_input.c src/lterminal.h
   src/lvt.h src/lstyle.h src/llink.h src/lpage.h src/lpage_internal.h src/bosc.h src/bmouse.h src/bkey.h src/bpaste.h src/bterm.h src/bterm_internal.h
-  src/bunicode.c src/bunorm.c src/bunicode.h src/bunicode_data.h src/bunicode_word_data.h src/bunicode_norm_data.h src/btunicode.c src/btunicode.h src/btunicode_data.h src/lgrapheme.c src/lgrapheme.h)
+  src/bunicode.c src/bunorm.c src/bubidi.c src/bunicode.h src/bunicode_data.h src/bunicode_word_data.h src/bunicode_norm_data.h src/bunicode_bidi_data.h src/btunicode.c src/btunicode.h src/btunicode_data.h src/lgrapheme.c src/lgrapheme.h)
 set(_terminal_source_header "/* Generated build identity; do not edit. */\nstatic const struct { const char *path, *sha256; } terminal_source_files[] = {\n")
 foreach(_source IN LISTS BMUX_TERMINAL_SOURCE_FILES)
   file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/${_source}" _sha)
@@ -1729,8 +1731,8 @@ list(APPEND BOGGART_LUA_SUITES agentbridge)
 list(APPEND BOGGART_LUA_SUITES agentcontrol)
 list(APPEND BOGGART_LUA_SUITES fleetworkers)
 list(APPEND BOGGART_LUA_SUITES grapheme_edit)
-# BMUX-332: sys.normalize (UAX #15) and sys.word_class
-list(APPEND BOGGART_LUA_SUITES unicode_normalize)
+# BMUX-332: sys.normalize (UAX #15), sys.word_class and sys.bidi (UAX #9)
+list(APPEND BOGGART_LUA_SUITES unicode_normalize unicode_bidi)
 list(APPEND BOGGART_LUA_SUITES vim)
 # BMUX-326: macros, marks and the jumplist in the shared grammar (lua/vim.lua)
 list(APPEND BOGGART_LUA_SUITES vim_core)

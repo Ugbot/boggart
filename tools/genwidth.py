@@ -2,8 +2,9 @@
 """Generate the shared C Unicode table from hash-pinned official UCD inputs.
 
 python3 tools/genwidth.py          # regenerate src/bunicode_data.h,
-                                   # src/bunicode_word_data.h and
-                                   # src/bunicode_norm_data.h offline
+                                   # src/bunicode_word_data.h,
+                                   # src/bunicode_norm_data.h and
+                                   # src/bunicode_bidi_data.h offline
 python3 tools/genwidth.py --check  # fail on data/license drift or stale output
 
 Builds compile the checked-in result and never run Python or fetch data.
@@ -24,6 +25,8 @@ FILES = {
     "emoji/emoji-data.txt", "emoji/emoji-variation-sequences.txt",
     "auxiliary/GraphemeBreakProperty.txt", "auxiliary/GraphemeBreakTest.txt",
     "auxiliary/WordBreakProperty.txt", "auxiliary/WordBreakTest.txt",
+    "extracted/DerivedBidiClass.txt", "BidiBrackets.txt", "BidiMirroring.txt",
+    "BidiTest.txt", "BidiCharacterTest.txt",
 }
 # Public bit layout and enum order in src/bunicode.h.
 GCB = {name: i for i, name in enumerate((
@@ -36,6 +39,19 @@ WB = {name: i for i, name in enumerate((
     "Format", "Katakana", "Hebrew_Letter", "ALetter", "Single_Quote",
     "Double_Quote", "MidNumLet", "MidLetter", "MidNum", "Numeric",
     "ExtendNumLet", "WSegSpace"))}
+# Bidi_Class enum order in src/bunicode.h (UAX #9 table 4); short names as
+# DerivedBidiClass.txt lists them, long names as its @missing lines do.
+BIDI = {name: i for i, name in enumerate((
+    "L", "R", "AL", "EN", "ES", "ET", "AN", "CS", "NSM", "BN", "B", "S", "WS", "ON",
+    "LRE", "LRO", "RLE", "RLO", "PDF", "LRI", "RLI", "FSI", "PDI"))}
+BIDI_LONG = dict(zip((
+    "Left_To_Right", "Right_To_Left", "Arabic_Letter", "European_Number",
+    "European_Separator", "European_Terminator", "Arabic_Number", "Common_Separator",
+    "Nonspacing_Mark", "Boundary_Neutral", "Paragraph_Separator", "Segment_Separator",
+    "White_Space", "Other_Neutral", "Left_To_Right_Embedding", "Left_To_Right_Override",
+    "Right_To_Left_Embedding", "Right_To_Left_Override", "Pop_Directional_Format",
+    "Left_To_Right_Isolate", "Right_To_Left_Isolate", "First_Strong_Isolate",
+    "Pop_Directional_Isolate"), BIDI.values()))
 # Above the 5-bit Word_Break value: General_Category L* or N*. Word
 # navigation needs it because ideographs and many scripts are WB Other.
 WB_ALNUM = 0x20
@@ -273,6 +289,69 @@ def generate_norm(data_root=ROOT / "THIRD_PARTY/unicode"):
     return out
 
 
+def bidi(data_root):
+    """Bidi_Class for every scalar, the paired brackets with a matching key,
+    and Bidi_Mirroring_Glyph."""
+    root = data_root / VERSION
+    path = root / "extracted/DerivedBidiClass.txt"
+    classes = bytearray(LIMIT)
+    # Unassigned scalars in right-to-left and currency blocks default to R,
+    # AL or ET; the file states those defaults only as @missing comments,
+    # later lines overriding earlier ones.
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("# @missing:"):
+            fields = [f.strip() for f in line[len("# @missing:"):].split(";")]
+            value = BIDI_LONG[fields[1]]
+            for cp in span(fields[0]):
+                classes[cp] = value
+    for _, fields in records(path):
+        value = BIDI[fields[1]]
+        for cp in span(fields[0]):
+            classes[cp] = value
+    brackets = {}
+    for _, fields in records(root / "BidiBrackets.txt"):
+        cp, pair, kind = int(fields[0], 16), int(fields[1], 16), fields[2]
+        if kind not in ("o", "c") or classes[cp] != BIDI["ON"]:
+            raise ValueError("bad paired bracket U+%04X" % cp)
+        brackets[cp] = (pair, kind)
+    # BD16 matches brackets up to canonical equivalence (U+2329 and U+3008
+    # both open the pair U+232A/U+3009), so each bracket carries the
+    # canonical form of its opening bracket as the key to compare.
+    _, decompositions, _ = normalization(data_root)
+    def canonical(cp):
+        compat, mapping = decompositions.get(cp, (True, None))
+        return mapping[0] if not compat and len(mapping) == 1 else cp
+    table = []
+    for cp in sorted(brackets):
+        pair, kind = brackets[cp]
+        if brackets.get(pair, (None, None))[0] != cp:
+            raise ValueError("unpaired bracket U+%04X" % cp)
+        opener = cp if kind == "o" else pair
+        table.append((cp, canonical(opener), 1 if kind == "o" else 2))
+    mirrors = []
+    for _, fields in records(root / "BidiMirroring.txt"):
+        mirrors.append((int(fields[0], 16), int(fields[1], 16)))
+    mirrors.sort()
+    return classes, table, mirrors
+
+
+def generate_bidi(data_root=ROOT / "THIRD_PARTY/unicode"):
+    verify(data_root)
+    classes, brackets, mirrors = bidi(data_root)
+    pages, index = compress(classes)
+    out = header(data_root, "BOGGART_BUNICODE_BIDI_DATA_H", "bunicode_bidi", "uint8_t", 1, 2,
+                 pages, index, "Bidi_Class, paired brackets, mirroring.")
+    out = out[:-len("#endif\n")]
+    out += "/* Bidi_Paired_Bracket by scalar: key is the canonical opening bracket; type 1 open, 2 close. */\n"
+    out += "static const struct { uint32_t cp, key; uint8_t type; } bunicode_bidi_brackets[] = {\n"
+    out += "\n".join("  {0x%05x, 0x%05x, %d}," % b for b in brackets) + "\n};\n"
+    out += "/* Bidi_Mirroring_Glyph by scalar. */\n"
+    out += "static const struct { uint32_t cp, mirror; } bunicode_bidi_mirrors[] = {\n"
+    out += "\n".join("  {0x%05x, 0x%05x}," % m for m in mirrors) + "\n};\n"
+    out += "#endif\n"
+    return out
+
+
 def generate(data_root=ROOT / "THIRD_PARTY/unicode"):
     verify(data_root)
     values = properties(data_root)
@@ -286,12 +365,14 @@ def main():
     parser.add_argument("--output", type=Path, default=ROOT / "src/bunicode_data.h")
     parser.add_argument("--word-output", type=Path, default=ROOT / "src/bunicode_word_data.h")
     parser.add_argument("--norm-output", type=Path, default=ROOT / "src/bunicode_norm_data.h")
+    parser.add_argument("--bidi-output", type=Path, default=ROOT / "src/bunicode_bidi_data.h")
     parser.add_argument("--data-dir", type=Path, default=ROOT / "THIRD_PARTY/unicode")
     args = parser.parse_args()
     try:
         outputs = ((args.output, generate(args.data_dir)),
                    (args.word_output, generate_word(args.data_dir)),
-                   (args.norm_output, generate_norm(args.data_dir)))
+                   (args.norm_output, generate_norm(args.data_dir)),
+                   (args.bidi_output, generate_bidi(args.data_dir)))
         for path, output in outputs:
             if args.check:
                 if not path.exists() or path.read_text() != output:

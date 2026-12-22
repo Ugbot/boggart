@@ -244,14 +244,122 @@ static void decoding(void) {
   CHECK(bunicode_str_take(NULL, 0, 0, &used) == 0 && used == 0);
   CHECK(bunicode_str_take("e\xcc\x81x", 4, 1, &used) == 3 && used == 1);
 }
+
+/* Bidi (UAX #9): compare resolved levels, skipping X9-removed characters
+ * ('x'), and the L2 visual order with those characters dropped. */
+static const char *bidi_names[] = {
+  "L", "R", "AL", "EN", "ES", "ET", "AN", "CS", "NSM", "BN", "B", "S", "WS", "ON",
+  "LRE", "LRO", "RLE", "RLO", "PDF", "LRI", "RLI", "FSI", "PDI"};
+
+/* Parses "1 x 2" into levels (255 for x); returns the count. */
+static size_t parse_levels(char *p, uint8_t *out, size_t cap) {
+  size_t n = 0;
+  for (char *tok = strtok(p, " \t\r\n"); tok; tok = strtok(NULL, " \t\r\n")) {
+    CHECK(n < cap); out[n++] = !strcmp(tok, "x") ? 255 : (uint8_t)atoi(tok);
+  }
+  return n;
+}
+
+static void bidi_check(const char *path, size_t number, const uint8_t *classes, const uint32_t *cps,
+                       size_t n, bunicode_bidi_direction dir, int want_para,
+                       const uint8_t *want, size_t nwant, const size_t *want_order, size_t norder) {
+  uint8_t levels[256]; size_t order[256], visible[256], nvis = 0;
+  int para = bunicode_bidi_levels(classes, cps, n, dir, levels);
+  bool ok = (want_para < 0 || para == want_para) && nwant == n;
+  for (size_t i = 0; ok && i < n; i++)
+    if (want[i] != 255 && want[i] != levels[i]) ok = false;
+  bunicode_bidi_reorder(levels, n, order);
+  for (size_t v = 0; v < n; v++) if (!bunicode_bidi_removed(classes[order[v]])) visible[nvis++] = order[v];
+  ok = ok && nvis == norder;
+  for (size_t v = 0; ok && v < nvis; v++) if (visible[v] != want_order[v]) ok = false;
+  if (!ok) {
+    fprintf(stderr, "%s:%zu: direction %d: got para %d levels", path, number, dir, para);
+    for (size_t i = 0; i < n; i++) fprintf(stderr, " %d", levels[i]);
+    fprintf(stderr, " order");
+    for (size_t v = 0; v < nvis; v++) fprintf(stderr, " %zu", visible[v]);
+    fprintf(stderr, "\n"); exit(1);
+  }
+}
+
+static void bidi_conformance(const char *path) {
+  FILE *f = fopen(path, "rb"); CHECK(f);
+  static char line[8192];
+  uint8_t want[256]; size_t nwant = 0, want_order[256], norder = 0, number = 0, cases = 0;
+  while (fgets(line, sizeof line, f)) {
+    number++; CHECK(strchr(line, '\n') || feof(f));
+    char *comment = strchr(line, '#'); if (comment) *comment = 0;
+    if (!strncmp(line, "@Levels:", 8)) { nwant = parse_levels(line + 8, want, 256); continue; }
+    if (!strncmp(line, "@Reorder:", 9)) {
+      uint8_t tmp[256]; norder = parse_levels(line + 9, tmp, 256);
+      for (size_t i = 0; i < norder; i++) want_order[i] = tmp[i];
+      continue;
+    }
+    if (line[0] == '@') continue;
+    char *semi = strchr(line, ';'); if (!semi) continue;
+    *semi = 0; unsigned bits = (unsigned)strtoul(semi + 1, NULL, 16);
+    uint8_t classes[256]; size_t n = 0;
+    for (char *tok = strtok(line, " \t"); tok; tok = strtok(NULL, " \t")) {
+      size_t k = 0;
+      while (k < sizeof bidi_names / sizeof *bidi_names && strcmp(bidi_names[k], tok)) k++;
+      CHECK(k < sizeof bidi_names / sizeof *bidi_names && n < 256); classes[n++] = (uint8_t)k;
+    }
+    if (!n) continue;
+    static const bunicode_bidi_direction dirs[] = {BU_BIDI_AUTO, BU_BIDI_LTR, BU_BIDI_RTL};
+    for (int b = 0; b < 3; b++)
+      if (bits & (1u << b)) { bidi_check(path, number, classes, NULL, n, dirs[b], -1, want, nwant, want_order, norder); cases++; }
+  }
+  CHECK(!ferror(f)); fclose(f); CHECK(cases > 400000);
+  printf("Unicode %s BidiTest: %zu cases\n", BUNICODE_VERSION, cases);
+}
+
+static void bidi_character_conformance(const char *path) {
+  FILE *f = fopen(path, "rb"); CHECK(f);
+  static char line[8192]; size_t number = 0, cases = 0;
+  while (fgets(line, sizeof line, f)) {
+    number++; CHECK(strchr(line, '\n') || feof(f));
+    if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') continue;
+    char *field[5]; char *p = line;
+    for (int k = 0; k < 5; k++) { field[k] = p; p = strchr(p, ';'); if (k < 4) { CHECK(p); *p++ = 0; } }
+    uint32_t cps[256]; uint8_t classes[256]; size_t n = 0;
+    for (char *tok = strtok(field[0], " "); tok; tok = strtok(NULL, " ")) {
+      CHECK(n < 256); cps[n] = (uint32_t)strtoul(tok, NULL, 16); classes[n] = bunicode_bidi_class(cps[n]); n++;
+    }
+    int dir = atoi(field[1]), para = atoi(field[2]);
+    uint8_t want[256], tmp[256]; size_t want_order[256];
+    size_t nwant = parse_levels(field[3], want, 256);
+    size_t norder = parse_levels(field[4], tmp, 256);
+    for (size_t i = 0; i < norder; i++) want_order[i] = tmp[i];
+    bidi_check(path, number, classes, cps, n, dir == 2 ? BU_BIDI_AUTO : dir ? BU_BIDI_RTL : BU_BIDI_LTR,
+               para, want, nwant, want_order, norder);
+    cases++;
+  }
+  CHECK(!ferror(f)); fclose(f); CHECK(cases > 90000);
+  printf("Unicode %s BidiCharacterTest: %zu cases\n", BUNICODE_VERSION, cases);
+}
+
+static void bidi_edges(void) {
+  CHECK(bunicode_bidi_class('a') == BU_BIDI_L && bunicode_bidi_class(0x5d0) == BU_BIDI_R);
+  CHECK(bunicode_bidi_class(0x627) == BU_BIDI_AL && bunicode_bidi_class(0x2029) == BU_BIDI_B);
+  CHECK(bunicode_bidi_class(UINT32_MAX) == BU_BIDI_L);
+  CHECK(bunicode_bidi_mirror('(') == ')' && bunicode_bidi_mirror('a') == 'a');
+  CHECK(bunicode_bidi_mirror(0x2329) == 0x232a);
+  CHECK(bunicode_bidi_levels(NULL, NULL, 0, BU_BIDI_RTL, NULL) == 1);
+  /* P1: each paragraph finds its own direction under AUTO. */
+  uint8_t classes[] = {BU_BIDI_R, BU_BIDI_B, BU_BIDI_L, BU_BIDI_R}, levels[4]; size_t order[4];
+  CHECK(bunicode_bidi_levels(classes, NULL, 4, BU_BIDI_AUTO, levels) == 1);
+  CHECK(levels[0] == 1 && levels[1] == 1 && levels[2] == 0 && levels[3] == 1);
+  bunicode_bidi_reorder(levels + 2, 2, order);
+  CHECK(order[0] == 0 && order[1] == 1);
+}
 int main(int argc, char **argv) {
   for(uint32_t cp=0;cp<=0x10ffff;cp++) {
     if(cp>=0xd800 && cp<=0xdfff)continue;
     char encoded[4];size_t n=bunicode_utf8_put(cp,encoded);uint32_t decoded;
     CHECK(n>=1 && n<=4 && bunicode_utf8_next(encoded,encoded+n,&decoded)==encoded+n && decoded==cp);
   }
-  CHECK(argc == 4); conformance(argv[1]); word_conformance(argv[2]); words();
+  CHECK(argc == 6); conformance(argv[1]); word_conformance(argv[2]); words();
   normalization_conformance(argv[3]); normalization_edges();
+  bidi_edges(); bidi_conformance(argv[4]); bidi_character_conformance(argv[5]);
   CHECK(bunicode_width('a') == 1 && bunicode_width(0) == 0);
   CHECK(bunicode_width(0x301) == 0 && bunicode_width(0x200d) == 0);
   CHECK(bunicode_width(0xad) == 1 && bunicode_width(0x4e00) == 2);

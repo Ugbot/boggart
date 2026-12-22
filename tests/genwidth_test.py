@@ -16,6 +16,20 @@ class GeneratorTests(unittest.TestCase):
         self.assertEqual(gen.generate(), (ROOT / "src/bunicode_data.h").read_text())
         self.assertEqual(gen.generate_word(), (ROOT / "src/bunicode_word_data.h").read_text())
         self.assertEqual(gen.generate_norm(), (ROOT / "src/bunicode_norm_data.h").read_text())
+        self.assertEqual(gen.generate_bidi(), (ROOT / "src/bunicode_bidi_data.h").read_text())
+
+    def test_bidi(self):
+        classes, brackets, mirrors = gen.bidi(ROOT / "THIRD_PARTY/unicode")
+        self.assertEqual(classes[ord("a")], gen.BIDI["L"])
+        self.assertEqual(classes[0x05D0], gen.BIDI["R"])
+        self.assertEqual(classes[0x0627], gen.BIDI["AL"])
+        self.assertEqual(classes[0x05FF], gen.BIDI["R"])   # unassigned, @missing in Hebrew
+        self.assertEqual(classes[0x20CF], gen.BIDI["ET"])  # unassigned currency symbol
+        self.assertEqual(classes[0x2067], gen.BIDI["RLI"])
+        by_cp = {cp: (key, kind) for cp, key, kind in brackets}
+        self.assertEqual(by_cp[0x29], (0x28, 2))
+        self.assertEqual(by_cp[0x2329][0], by_cp[0x3009][0])  # canonically equivalent pair
+        self.assertIn((0x28, 0x29), mirrors)
 
     def test_normalization(self):
         ccc, decompositions, compositions = gen.normalization(ROOT / "THIRD_PARTY/unicode")

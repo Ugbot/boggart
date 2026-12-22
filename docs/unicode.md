@@ -9,7 +9,7 @@ CLI, Studio and termctl string helpers share this library through CMake.
 The native terminal printer uses the separate pinned SDK profile described below.
 `src/utf8width.h` retains compatibility names without embedding another table;
 `tc_wcwidth` delegates to the same lookup. Terminal build identity includes the
-kernel, interface, generated table and cell grapheme pool (29 compiled source/header hashes).
+kernel, interface, generated table and cell grapheme pool (57 compiled source/header hashes).
 
 The version is deliberately Unicode **16.0.0**, matching the existing Boggart
 width table. `THIRD_PARTY/unicode/manifest.json` records the official source URL
@@ -85,9 +85,28 @@ outside its Part 1 is unchanged by all four forms. Lua gets
 `sys.normalize(s[, form])` (NFC by default); malformed UTF-8 is an error rather
 than being replaced.
 
-Not implemented yet: bidirectional text (UAX #9) and COLRv1 colour emoji. Text
-is laid out in logical order and drawn with whatever glyphs the font backend
-supplies.
+## Bidirectional text (BMUX-332)
+
+`src/bubidi.c` implements the Unicode Bidirectional Algorithm (UAX #9) through
+rule L2: `bunicode_bidi_levels` resolves paragraphs (P1-P3, each paragraph
+separator starts one), explicit embeddings, overrides and isolates to depth
+125 (X1-X10), weak and neutral types (W1-W7, N1-N2), paired brackets with
+canonical equivalence and the 63-entry BD16 stack (N0), implicit levels
+(I1-I2) and L1's separator and trailing-whitespace reset, treating each
+paragraph as one line. `bunicode_bidi_reorder` is L2. `bunicode_bidi_class`
+and `bunicode_bidi_mirror` (Bidi_Mirroring_Glyph, for L4) read
+`src/bunicode_bidi_data.h`, which `tools/genwidth.py` generates from the
+pinned DerivedBidiClass.txt (with its `@missing` defaults for unassigned
+right-to-left and currency blocks), BidiBrackets.txt and BidiMirroring.txt.
+The `unicode` test runs all 770,241 BidiTest.txt cases (every listed paragraph
+direction) and all 91,707 BidiCharacterTest.txt cases, comparing levels and
+visual order. Lua gets `sys.bidi(s[, "auto"|"ltr"|"rtl"])`, which returns the
+level of each scalar, the drawing order and the paragraph level.
+
+The renderers do not call it yet: text is still drawn in logical order, line
+breaking does not re-run L1 per wrapped line, and glyphs are not mirrored.
+COLRv1 colour emoji is not implemented; glyphs come from whatever the font
+backend supplies.
 
 The separate terminal width-effect kernel ports selected behavior from the pinned
 Ghostty `src/unicode/grapheme.zig`: valid VS16/VS15 request two/one cells; invalid

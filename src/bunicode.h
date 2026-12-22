@@ -98,6 +98,38 @@ size_t bunicode_normalize_bound(bunicode_form form, const uint32_t *in, size_t l
  * over 32 combining marks. in and out must not overlap. */
 size_t bunicode_normalize(bunicode_form form, const uint32_t *in, size_t length, uint32_t *out, size_t capacity);
 
+/* Bidirectional text (UAX #9). Bidi_Class values in the order of UAX #9
+ * table 4. */
+enum bunicode_bidi_class {
+  BU_BIDI_L, BU_BIDI_R, BU_BIDI_AL, BU_BIDI_EN, BU_BIDI_ES, BU_BIDI_ET, BU_BIDI_AN,
+  BU_BIDI_CS, BU_BIDI_NSM, BU_BIDI_BN, BU_BIDI_B, BU_BIDI_S, BU_BIDI_WS, BU_BIDI_ON,
+  BU_BIDI_LRE, BU_BIDI_LRO, BU_BIDI_RLE, BU_BIDI_RLO, BU_BIDI_PDF,
+  BU_BIDI_LRI, BU_BIDI_RLI, BU_BIDI_FSI, BU_BIDI_PDI
+};
+/* Bidi_Class of a scalar, including the R/AL/ET/BN defaults for unassigned
+ * code points; invalid values are L. */
+uint8_t bunicode_bidi_class(uint32_t cp);
+/* Bidi_Mirroring_Glyph (rule L4), or cp itself when it has none. */
+uint32_t bunicode_bidi_mirror(uint32_t cp);
+/* Whether a scalar is X9-removed: embeddings, overrides, PDF and BN. Their
+ * levels from bunicode_bidi_levels are only a placeholder (the previous
+ * character's), so a renderer draws them nowhere. */
+bool bunicode_bidi_removed(uint8_t bidi_class);
+typedef enum { BU_BIDI_AUTO = -1, BU_BIDI_LTR = 0, BU_BIDI_RTL = 1 } bunicode_bidi_direction;
+/* Resolve the embedding level of each of n characters (P1-P3, X1-X10,
+ * W1-W7, N0-N2, I1-I2, then L1 treating each paragraph as one line).
+ * classes holds each character's Bidi_Class, usually from
+ * bunicode_bidi_class, so a caller may override some; cps (may be NULL)
+ * supplies the scalars N0 needs to pair brackets. A B character ends a
+ * paragraph; with BU_BIDI_AUTO each paragraph takes its own direction from
+ * its first strong character (LTR if none). Returns the first paragraph's
+ * level, 0 or 1, or -1 when scratch memory cannot be allocated. */
+int bunicode_bidi_levels(const uint8_t *classes, const uint32_t *cps, size_t n,
+                         bunicode_bidi_direction direction, uint8_t *levels);
+/* Rule L2 over one line: order[v] is the logical index drawn at visual
+ * position v, left to right. */
+void bunicode_bidi_reorder(const uint8_t *levels, size_t n, size_t *order);
+
 /* Decode one scalar. end may be NULL for NUL-terminated input. An invalid or
  * truncated encoding yields U+FFFD and consumes exactly one byte. At an empty
  * bounded input (or a NUL terminator without end), returns p and sets cp to 0. */

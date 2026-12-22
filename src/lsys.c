@@ -17,6 +17,7 @@
  *   sys.word_bounds(s)           -> UAX #29 word segment offsets, word flags
  *   sys.word_class(cp)           -> vim word class of a scalar (bunicode_word_class)
  *   sys.normalize(s[, form])     -> s in NFC (default), NFD, NFKC or NFKD | nil, err
+ *   sys.bidi(s[, dir])           -> UAX #9 levels, visual order, paragraph level
  *   sys.proc_tree({pid...})      -> per root: cwd, descendants, TCP listeners (src/lproctree.c)
  *
  * File read/write, os.getenv, os.tmpname, io.popen etc. are already provided by
@@ -1090,6 +1091,42 @@ static int l_normalize(lua_State *L) {
   }
   luaL_pushresult(&b);return 1;
 }
+/* sys.bidi(s[, dir]) -> levels, order, paragraph_level
+ *
+ * UAX #9 over one line of UTF-8 (each paragraph separator starts a new
+ * paragraph). dir is "auto" (the default: first strong character, LTR if
+ * none), "ltr" or "rtl". levels[i] is the embedding level of the i-th scalar;
+ * order lists scalar indices (1-based) left to right as they are drawn, with
+ * the invisible formatting characters X9 removes left out. Malformed bytes
+ * decode as U+FFFD, one per byte, as the renderer draws them. */
+static int l_bidi(lua_State *L) {
+  size_t length;const char *text=luaL_checklstring(L,1,&length);
+  static const char *const names[]={"auto","ltr","rtl",NULL};
+  static const bunicode_bidi_direction dirs[]={BU_BIDI_AUTO,BU_BIDI_LTR,BU_BIDI_RTL};
+  bunicode_bidi_direction dir=dirs[luaL_checkoption(L,2,"auto",names)];
+  size_t unit=sizeof(uint32_t)+2+sizeof(size_t);
+  luaL_argcheck(L,length<=SIZE_MAX/unit-1,1,"text too long");
+  /* Widest element first so every array stays aligned. */
+  size_t *order=lua_newuserdatauv(L,(length+1)*unit,0);
+  uint32_t *cps=(uint32_t *)(order+length+1);
+  uint8_t *classes=(uint8_t *)(cps+length+1),*levels=classes+length+1;
+  size_t n=0;
+  for(const char *p=text,*end=text+length;p<end;n++) {
+    p=bunicode_utf8_next(p,end,&cps[n]);classes[n]=bunicode_bidi_class(cps[n]);
+  }
+  int para=bunicode_bidi_levels(classes,cps,n,dir,levels);
+  if(para<0) return luaL_error(L,"sys.bidi: out of memory");
+  bunicode_bidi_reorder(levels,n,order);
+  lua_createtable(L,(int)(n<INT_MAX?n:INT_MAX),0);
+  for(size_t i=0;i<n;i++){lua_pushinteger(L,levels[i]);lua_rawseti(L,-2,(lua_Integer)i+1);}
+  lua_createtable(L,(int)(n<INT_MAX?n:INT_MAX),0);
+  lua_Integer k=0;
+  for(size_t v=0;v<n;v++) if(!bunicode_bidi_removed(classes[order[v]])) {
+    lua_pushinteger(L,(lua_Integer)order[v]+1);lua_rawseti(L,-2,++k);
+  }
+  lua_pushinteger(L,para);
+  return 3;
+}
 typedef struct { size_t start,length,owner; } cell_span;
 /* Partition whole text by native clusters and the token owning each head.
  * End offsets and ranges live in rooted userdata before any result allocation;
@@ -1336,6 +1373,7 @@ static const luaL_Reg sys_lib[] = {
   {"word_bounds", l_word_bounds},
   {"word_class", l_word_class},
   {"normalize", l_normalize},
+  {"bidi", l_bidi},
   {"cell_partition", l_cell_partition},
   {NULL, NULL},
 };
