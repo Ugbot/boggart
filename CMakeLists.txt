@@ -1817,6 +1817,8 @@ list(APPEND BOGGART_LUA_SUITES story_kb)
 # story_views: the bible, a character as of t, timeline, scenes, findings and
 # proposals as one view model for /story and the studio's Story tab (BSTORY-7, M6)
 list(APPEND BOGGART_LUA_SUITES story_views)
+# story_bench: detector recall on injected contradictions, slop and degradation (BSTORY-8, M7)
+list(APPEND BOGGART_LUA_SUITES story_bench)
 # story_canon: planning docs -> entities and facts with file:line, idempotent (BSTORY-5)
 list(APPEND BOGGART_LUA_SUITES story_canon)
 # story_pass: named edit passes, a reviewable diff, apply + log (BSTORY-6)

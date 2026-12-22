@@ -500,6 +500,10 @@ for noun, act in pairs(sed.DEFAULT) do DEFAULT[noun] = act end
 local sdt = require("story.detect")
 for noun, acts in pairs(sdt.ACTIONS) do M.ACTIONS[noun] = acts end
 for noun, act in pairs(sdt.DEFAULT) do DEFAULT[noun] = act end
+-- the story bench: detector recall, slop and degradation, deterministic (lua/story/bench.lua, M7)
+local sbn = require("story.bench")
+for noun, acts in pairs(sbn.ACTIONS) do M.ACTIONS[noun] = acts end
+for noun, act in pairs(sbn.DEFAULT) do DEFAULT[noun] = act end
 
 function M.call(a)
   a = a or {}
@@ -588,7 +592,7 @@ M.tool = {
 }
 M.tool.description = M.tool.description .. " " .. sw.DESCRIPTION .. " " .. sg.DESCRIPTION .. " " .. sk.DESCRIPTION
   .. " " .. scn.DESCRIPTION .. " " .. sps.DESCRIPTION .. " " .. sdl.DESCRIPTION .. " " .. sed.DESCRIPTION
-  .. " " .. sdt.DESCRIPTION .. " " .. sst.DESCRIPTION
+  .. " " .. sdt.DESCRIPTION .. " " .. sst.DESCRIPTION .. " " .. sbn.DESCRIPTION
 for k, v in pairs(sst.PROPS) do
   if not M.tool.input_schema.properties[k] then M.tool.input_schema.properties[k] = v end
 end
@@ -604,14 +608,14 @@ end
 for k, v in pairs(sps.PROPS) do
   if not M.tool.input_schema.properties[k] then M.tool.input_schema.properties[k] = v end
 end
-for _, props in ipairs({ sdl.PROPS, sed.PROPS, sdt.PROPS }) do
+for _, props in ipairs({ sdl.PROPS, sed.PROPS, sdt.PROPS, sbn.PROPS }) do
   for k, v in pairs(props) do
     if not M.tool.input_schema.properties[k] then M.tool.input_schema.properties[k] = v end
   end
 end
 M.tool.input_schema.properties.noun.description = "book|asset|search|character|chapter|style|plan|draft|"
   .. "entity|event|fact|knows|promise|exemption|proposal|interview|rule|invariant|lore|model|geo|check|kb|canon|pass|dialogue|anchor|edit|detect|"
-  .. "scene|beat|context|line"
+  .. "scene|beat|context|line|bench"
 
 function M.register()
   if bog and bog.tools and bog.tools.register then bog.tools.register("story", M.tool) end
