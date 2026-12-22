@@ -155,9 +155,10 @@ commands:
   setup <id>                run the repo's setup command (worktree.setup)
                             (--yes to run it, --trust to remember the yes,
                             --retry after a failure)
-  pr <id>                   push the branch and open a pull request with gh
+  pr [open] <id>            push the branch and open a pull request with gh
                             (--title T, --body B|- (stdin), --base REF,
-                            --remote R; --yes as for commit)
+                            --remote R; --yes as for commit); without --title
+                            or --body the model writes them from the commits
   pr status <id>            the PR's state, review, mergeability and checks,
                             read through gh now (--cached: the last read)
   pr checks <id>            each CI check; exits 1 when one fails
@@ -1866,7 +1867,8 @@ end
 
 -- pr: POST /threads/:id/pr, which pushes the branch and runs `gh pr create`
 -- in the serve; confirm semantics as commit and push (428 -> --yes).
--- pr status|checks|watch|fix (BMUX-46, BMUX-199): the PR after it is opened.
+-- pr status|checks|watch|fix (BMUX-46, BMUX-199): the PR after it is opened;
+-- pr open is `pr` spelled out (BMUX-278).
 local PR_SUB = { status = true, checks = true, watch = true, fix = true, open = true }
 
 local function check_line(c)
@@ -1988,6 +1990,8 @@ function C.pr(ctx, pos)
     elseif sub == "checks" then return pr_checks(ctx, id)
     elseif sub == "watch" then return pr_watch(ctx, id, pos[2])
     elseif sub == "fix" then return pr_fix(ctx, id, { table.unpack(pos, 2) }) end
+    -- `pr open <id>` is the spelled-out form of `pr <id>` (BMUX-278): the id
+    -- is now pos[1], and it opens the pull request below
   end
   local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
   local body = o.body

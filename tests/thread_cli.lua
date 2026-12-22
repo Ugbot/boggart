@@ -210,6 +210,12 @@ local result_ok, err = xpcall(function()
   rc, j, out = cli_json("pr " .. A.id .. " --yes", GH)
   ck(rc == 0 and j and j.op and j.op.state == "done" and j.op.result.url == "https://github.com/e2e/repo/pull/42",
     "pr --json gives {api, op} with op.result.url [" .. oneline(out) .. "]")
+  -- BMUX-278: `pr open <id>` is the documented alias of `pr <id>`
+  rc, j, out = cli_json("pr open " .. A.id .. " --yes", GH)
+  ck(rc == 0 and j and j.op and j.op.kind == "pr" and j.op.state == "done"
+    and j.op.result.url == "https://github.com/e2e/repo/pull/42", "pr open <id> opens (here: updates) the PR [" .. oneline(out) .. "]")
+  rc, out = cli("help", LOCAL)
+  ck(out:find("pr [open] <id>", 1, true), "help documents `pr open` [" .. oneline(out):sub(1, 200) .. "]")
   eq((cli("archive " .. A.id, LOCAL)), 0, "archive")
   eq((cli("prompt " .. A.id .. " hi", LOCAL)), 5, "prompting an archived thread -> 5")
   rc, out = cli("list --view archived", LOCAL)
