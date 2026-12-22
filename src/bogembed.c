@@ -38,6 +38,7 @@ int luaopen_boggart_hash(lua_State *L);
 int luaopen_boggart_terminal(lua_State *L);
 int luaopen_boggart_channel(lua_State *L);
 int luaopen_boggart_work(lua_State *L);     /* src/lwork.c: C work on the threadpool */
+int luaopen_boggart_obs(lua_State *L);      /* src/obsring.c: per-thread observation rings */
 int luaopen_boggart_fileview(lua_State *L); /* src/lview.c: lazy file views */    /* src/lhash.c: SHA-256 in C */    /* src/ljson.c: JSON + UTF-8 in C */
 int luaopen_boggart_typesafe(lua_State *L); /* src/ltypesafe.c: TypeSafe System One codec */
 int luaopen_boggart_serve(lua_State *L); /* src/lserve.c: the inbound control surface (HTTP+SSE) */
@@ -137,6 +138,7 @@ void boggart_open_libs(lua_State *L) {
   luaL_requiref(L, "hash_c", luaopen_boggart_hash, 0); lua_pop(L, 1);   /* src/lhash.c: sha256 */
   luaL_requiref(L, "fileview", luaopen_boggart_fileview, 0); lua_pop(L, 1);   /* src/lview.c: lazy file views */
   luaL_requiref(L, "work_c", luaopen_boggart_work, 0); lua_pop(L, 1);       /* src/lwork.c: sys.work's C side */
+  luaL_requiref(L, "obs", luaopen_boggart_obs, 0); lua_setglobal(L, "obs"); /* src/obsring.c */
   luaL_requiref(L, "terminal", luaopen_boggart_terminal, 0); lua_pop(L, 1);
   luaL_requiref(L, "agent_channel", luaopen_boggart_channel, 0); lua_pop(L, 1);
   luaL_requiref(L, "zmq", luaopen_boggart_zmq, 0); lua_setglobal(L, "zmq");

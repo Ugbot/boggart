@@ -7,6 +7,7 @@
 #include "sqlite3.h"
 #include "jwriter.h"
 #include "bogtsan.h"   /* the semaphore hand-offs below, made visible to TSan */
+#include "obsring.h"   /* the per-thread observation rings this thread drains */
 
 /* ---- why there are no atomics here ----------------------------------------
  * This is a bounded SPSC buffer, and the two counting semaphores provide all
@@ -155,6 +156,55 @@ static void drain_batch(int *saw_stop, int *saw_flush) {
   }
 }
 
+/* ---- observation rings (BSWARM-94) -----------------------------------------
+ * Every thread's obs ring is drained here, on the writer thread, so emitting
+ * an observation never waits on SQLite. Records are copied out first and
+ * written after obs_drain returns: the rings' locks are never held across a
+ * write. Drains ride the journal's own wakeups -- every batch, every flush and
+ * the final stop -- so swarm.flush() also means "every observation recorded
+ * before it is in the obs table". */
+typedef struct { obs_rec *v; size_t n, cap; } obs_buf;
+
+static void obs_collect(const obs_rec *r, void *ud) {
+  obs_buf *b = (obs_buf *)ud;
+  if (b->n == b->cap) {
+    size_t nc = b->cap ? b->cap * 2 : 256;
+    obs_rec *nv = (obs_rec *)realloc(b->v, nc * sizeof *nv);
+    if (!nv) return; /* lost under memory pressure; obs is best effort */
+    b->v = nv; b->cap = nc;
+  }
+  b->v[b->n++] = *r;
+}
+
+static void drain_obs(void) {
+  obs_buf b = { NULL, 0, 0 };
+  obs_drain(obs_collect, &b, 0);
+  if (b.n && g_wdb) {
+    sqlite3_stmt *st = NULL;
+    sqlite3_exec(g_wdb, "BEGIN IMMEDIATE", NULL, NULL, NULL);
+    if (sqlite3_prepare_v2(g_wdb,
+          "INSERT INTO obs(ts,thread,seq,kind,name,value,text) VALUES(?,?,?,?,?,?,?)",
+          -1, &st, NULL) == SQLITE_OK) {
+      for (size_t i = 0; i < b.n; i++) {
+        const obs_rec *r = &b.v[i];
+        sqlite3_reset(st);
+        sqlite3_bind_int64(st, 1, r->ts_ms);
+        sqlite3_bind_text(st, 2, r->thread, -1, SQLITE_STATIC);
+        sqlite3_bind_int64(st, 3, (sqlite3_int64)r->seq);
+        sqlite3_bind_text(st, 4, r->kind, -1, SQLITE_STATIC);
+        sqlite3_bind_text(st, 5, r->name, -1, SQLITE_STATIC);
+        if (r->has_value) sqlite3_bind_double(st, 6, r->value); else sqlite3_bind_null(st, 6);
+        if (r->text[0]) sqlite3_bind_text(st, 7, r->text, -1, SQLITE_STATIC);
+        else sqlite3_bind_null(st, 7);
+        sqlite3_step(st);
+      }
+      sqlite3_finalize(st);
+    }
+    sqlite3_exec(g_wdb, "COMMIT", NULL, NULL, NULL);
+  }
+  free(b.v);
+}
+
 static void writer_main(void *arg) {
   (void)arg;
   /* The writer's own connection: legal alongside the Lua thread's because the
@@ -164,6 +214,9 @@ static void writer_main(void *arg) {
     sqlite3_busy_timeout(g_wdb, 5000);
     sqlite3_exec(g_wdb, "PRAGMA journal_mode=WAL", NULL, NULL, NULL);
     sqlite3_exec(g_wdb, "PRAGMA synchronous=NORMAL", NULL, NULL, NULL);
+    sqlite3_exec(g_wdb,
+      "CREATE TABLE IF NOT EXISTS obs(ts INTEGER, thread TEXT, seq INTEGER,"
+      " kind TEXT, name TEXT, value REAL, text TEXT)", NULL, NULL, NULL);
   }
 
   /* No uv_loop here on purpose: with nothing to multiplex, blocking on a
@@ -174,6 +227,7 @@ static void writer_main(void *arg) {
     BOG_TSAN_ACQUIRE(&g_items);
     int stop = 0, flush = 0;
     drain_batch(&stop, &flush);
+    drain_obs();
     if (flush) { BOG_TSAN_RELEASE(&g_flush_done); uv_sem_post(&g_flush_done); }
     if (stop) break;
   }

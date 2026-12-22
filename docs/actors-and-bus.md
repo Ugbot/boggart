@@ -152,6 +152,17 @@ These are load-bearing; the pool must respect them:
      whose O(1)-middle-removal mailbox semantics differ from pub/sub) and
      **`jwriter`/`thread_local_rings`** (per-worker obs rings have no per-worker to
      live on until the pool exists). `thread_local_rings` is a Phase-2 port.
+   - **Shipped (BSWARM-94): per-thread obs rings.** `src/obsring.c`: every
+     thread (main and each `lworker` thread, labelled `main` / `worker-N`) gets
+     its own bounded ring through a thread-local pointer; `obs.emit(kind, name
+     [, value] [, text])` copies a fixed-size record in under that ring's own
+     short mutex and never waits on a consumer. A full ring **drops the oldest**
+     record and counts it (`obs.stats().dropped`). The `jwriter` thread drains
+     every ring into the `obs` table on each batch, flush and stop, copying
+     records out before it writes, so `swarm.flush()` also flushes observations;
+     `obs.drain()` pulls them on the calling thread when there is no store. A
+     mutex rather than a lock-free SPSC because drop-oldest has the producer move
+     the consumer's tail. Test: `tests/obsring.lua`.
 2. **Actor pool + safepoint control.** Port `venus_actor` + `jobs`; give each
    actor a `lua_State` (from `lworker`); add the `lua_sethook` control flag and
    the supervisor's pause/kill/steer/inspect over the bus.

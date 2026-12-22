@@ -656,6 +656,7 @@ add_library(boggart_core OBJECT
   src/lmcp.c
   src/lgit.c
   src/jwriter.c
+  src/obsring.c
   src/lauth.c
   src/lworker.c
   src/lterm.c
@@ -937,6 +938,7 @@ if(BOGGART_BUILD_APP AND SDL3_FOUND)
     src/lmcp.c
     src/lgit.c
     src/jwriter.c
+    src/obsring.c
     src/lauth.c
     src/lworker.c
     src/bogembed.c
@@ -1635,6 +1637,8 @@ list(APPEND BOGGART_LUA_SUITES openai_reasoning)
 list(APPEND BOGGART_LUA_SUITES responses_reasoning)
 list(APPEND BOGGART_LUA_SUITES jwriter)
 list(APPEND BOGGART_LUA_SUITES worker)
+# BSWARM-94: per-thread observation rings, drained by the journal writer
+list(APPEND BOGGART_LUA_SUITES obsring)
 list(APPEND BOGGART_LUA_SUITES proc)
 list(APPEND BOGGART_LUA_SUITES sandbox)
 list(APPEND BOGGART_LUA_SUITES scopes)

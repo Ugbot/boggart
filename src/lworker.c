@@ -135,6 +135,7 @@
 #include "lualib.h"
 
 #include "lworker.h"
+#include "obsring.h"
 
 /* bogembed.c -- how a boggart interpreter is assembled. No header exists for
  * these (the other callers declare them the same way). */
@@ -665,6 +666,12 @@ static void wk_safepoint_hook(lua_State *L, lua_Debug *ar) {
 static void worker_main(void *arg) {
   worker *h = (worker *)arg;
 
+  /* Name this thread's observation ring before any library can make one under
+   * a default name; h->id was set before the thread was created. */
+  char oname[32];
+  snprintf(oname, sizeof oname, "worker-%llu", (unsigned long long)h->id);
+  obs_set_thread(oname);
+
   /* Third argument: Lua 5.5's hashing seed, same choice lmem.c makes. */
   lua_State *L = lua_newstate(wk_alloc, &h->mem, luaL_makeseed(NULL));
   if (!L) {
@@ -776,6 +783,8 @@ static void worker_main(void *arg) {
   lua_close(L);
   h->L = NULL;
 
+  /* Retire the ring: what is still in it is drained later, then freed. */
+  obs_thread_exit();
   bog_sem_post(&h->exit_sem); /* result fields are now readable via status() */
   wk_slot s; memset(&s, 0, sizeof s); s.kind = WKS_EXIT;
   ring_push(&h->out, &s);    /* join()'s wait target; may block, join drains */
