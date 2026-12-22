@@ -2,7 +2,8 @@
 
 Status: **Phases 1, 2, 3 and 5 are built; Phase 4 has its first slices (a
 coordinator turn on an actor, `bog.worker.coordinator`, which the supervisor
-addresses by agent id); the rest of Phase 4
+addresses by agent id and which can call spawn/await and MCP tools back on
+the main thread); the rest of Phase 4
 and one Phase 1 fold are still design** (plan agreed in interview 2026-08-25). Built: the bus and its
 work queues, REQ/REP and the cross-thread drain (`src/lbus.c`,
 `tests/fabric.lua`), the `events.lua` mirror and `/trace` (`lua/trace.lua`),
@@ -312,11 +313,24 @@ These are load-bearing; the pool must respect them:
      flight, `queue.steer` the steers posted but not yet folded into the
      actor's inbox), since the actor's session lives on its own thread.
      Tested in `tests/coordinator_actor.lua`.
-   - **Still to do:** the swarm tools (`spawn`/`await`, lswarm's journal and
-     mailboxes are main-thread globals, denied in workers) callable from an
-     actor coordinator; `swarmmode`, `serveloop` and the TUI/studio sessions
-     running their coordinator through this path; and a guard that no agent
-     turn runs on the main loop.
+   - **Third slice shipped (BSWARM-83):** an actor coordinator can fan out.
+     A worker state has no `swarm` or `mcp`, so `workers.coordinator` takes
+     `opts.main_tools` (default: every swarm tool and `mcp__*` tool the main
+     thread has registered) and gives the actor a stub for each that posts a
+     `call` event and blocks, in a short-recv Lua loop that kill and pause
+     still reach, for the reply. The actor's own gate decides each call
+     first; the main thread runs only names on the list, as one scheduler
+     actor whose id is the coordinator's mailbox (a thread row made on the
+     first call). So `spawn` parents its children on that mailbox and `await`
+     receives their results there. `handle:wait` resumes those scheduler
+     actors while it pumps; a caller already on the scheduler drives them as
+     it drives any actor. Tested in `tests/coordinator_swarm.lua` (spawn and
+     await a real swarm child, an `mcp__*` stand-in offered and run on main,
+     a name off the list refused). The children still run on the main loop.
+   - **Still to do:** spawned children running on actors too;
+     `swarmmode`, `serveloop` and the TUI/studio sessions running their
+     coordinator through this path; and a guard that no agent turn runs on
+     the main loop.
 5. **Prove it.** A deterministic bench (mock wire) that reproduces a Lua spin, a
    never-answered wait, and a stalled worker, and **asserts the safepoint kill
    fires** and the bus shows exactly where it stalled.

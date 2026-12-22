@@ -2038,6 +2038,8 @@ list(APPEND BOGGART_LUA_SUITES watchdog_liveness)
 list(APPEND BOGGART_LUA_SUITES liveness_bench)
 # BSWARM-83: Phase 4 first slice -- a coordinator turn on a worker actor, main loop stays responsive
 list(APPEND BOGGART_LUA_SUITES coordinator_actor)
+# BSWARM-83: swarm/MCP tools from an actor coordinator run back on the main thread
+list(APPEND BOGGART_LUA_SUITES coordinator_swarm)
 list(APPEND BOGGART_LUA_SUITES bench_control_unix)
 list(APPEND BOGGART_LUA_SUITES ctxgraph_fresh)
 list(APPEND BOGGART_LUA_SUITES provider_claude_loader)

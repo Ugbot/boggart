@@ -375,7 +375,11 @@ end
 
 -- Wait until pred() holds: yield "io" on a scheduler actor (the completion
 -- async wakes the loop the scheduler sleeps in), else pump this loop.
-local function wait_until(pred, timeout_s)
+-- drive: also resume ready scheduler actors while pumping. An actor
+-- coordinator's swarm tools run as scheduler actors on this thread (spawn's
+-- children, await's mailbox wait); a caller that is not itself on the
+-- scheduler is then the only thing that would ever resume them.
+local function wait_until(pred, timeout_s, drive)
   local uv = require("uv")
   local deadline = timeout_s and (uv.hrtime() + timeout_s * 1e9) or nil
   local work = require("work")
@@ -398,7 +402,16 @@ local function wait_until(pred, timeout_s)
         timer = uv.new_timer()
         timer:start(math.max(1, math.floor((deadline - uv.hrtime()) / 1e6)), 0, function() end)
       end
-      uv.run("once")
+      if drive then
+        local sched = require("sched")
+        sched.resume_ready()
+        if pred() then break end
+        -- someone still runnable (fresh mail, a plain yield): drain IO without
+        -- sleeping, or a ready actor would wait for an unrelated wakeup
+        if sched.count() > 0 and sched.classify() then uv.run("nowait") else uv.run("once") end
+      else
+        uv.run("once")
+      end
     end
   end
   if timer then timer:close() end
@@ -459,6 +472,16 @@ end
 --   id          the agent id the control plane knows it by (default
 --               "coordinator-N"); supervisor.steer/inspect/kill/pause/resume
 --               address the actor by it, as they do a swarm agent
+--   main_tools  names of tools the actor calls back to THIS thread to run:
+--               the swarm tools (spawn, await, send, ...) and MCP tools live
+--               only here. Default: every swarm tool and mcp__* tool this
+--               thread has registered; {} for none. The actor's own gate
+--               (perm.wrap_run) decides each call first; this side runs only
+--               names on the list. They run as one scheduler actor whose id
+--               is the coordinator's mailbox (a thread row, made on the
+--               first call), so spawn parents its children there and await
+--               receives their results. They need a driver: handle:wait, or
+--               a scheduler this thread is already running.
 --
 -- handle:steer(text)   queue guidance; the actor folds it into its next model
 --                      request (the same sess.inbox supervisor.steer uses)
@@ -476,6 +499,35 @@ Coord.__index = Coord
 M.coordinators = {}
 local coord_n = 0
 
+-- The default main_tools: what a worker state cannot run itself.
+local function default_main_tools()
+  local names = {}
+  local okS, ts = pcall(require, "tools_swarm")
+  local reg = bog and bog.tools and bog.tools.registry or {}
+  if okS and type(ts) == "table" and ts.defs then
+    for name in pairs(ts.defs) do if reg[name] then names[#names + 1] = name end end
+  end
+  for name in pairs(reg) do
+    if type(name) == "string" and name:sub(1, 5) == "mcp__" then names[#names + 1] = name end
+  end
+  return names
+end
+
+-- The plain-data half of each main tool's descriptor, for the actor to offer
+-- the model when its own registry has no such tool (an MCP tool).
+local function main_tool_specs(list)
+  local reg = bog and bog.tools and bog.tools.registry or {}
+  local specs, allowed = {}, {}
+  for _, name in ipairs(list) do
+    local d = reg[name]
+    if d then
+      allowed[name] = true
+      specs[name] = { description = d.description, input_schema = d.input_schema, effect = d.effect }
+    end
+  end
+  return specs, allowed
+end
+
 local COORD_SRC = [==[
 local json = require("json")
 local cfg = json.decode(worker.arg)
@@ -484,13 +536,53 @@ if bog.store and bog.store.open and not bog.db then pcall(bog.store.open) end
 local sess = { messages = cfg.messages or {}, inbox = {} }
 if cfg.model then sess.model = cfg.model end
 local run_opts = {}
+local function emit(ev) worker.post(json.encode(ev)) end
+local function take(msg)
+  if type(msg) == "table" and type(msg.steer) == "string" then
+    sess.inbox[#sess.inbox + 1] = msg.steer
+    emit({ kind = "steered" })
+  end
+end
+-- Tools the main thread owns (spawn/await and the rest of the swarm set, MCP
+-- tools): this state has no `swarm` or `mcp` (lworker.c denies them), so
+-- each is a stub that asks the main thread to run it and blocks for the
+-- reply. Calls are strictly one at a time -- the turn waits on each -- which
+-- is what lets the main side run them all as one scheduler actor whose id is
+-- this coordinator's mailbox. Steers that arrive meanwhile are kept. The
+-- wait is a Lua loop over a short recv, so a kill or pause still reaches it
+-- at a safepoint.
+local call_n = 0
+local function call_main(name, input)
+  call_n = call_n + 1
+  local cid = call_n
+  emit({ kind = "call", cid = cid, name = name, input = input })
+  while true do
+    local m, why = worker.recv(50)
+    if m == nil then
+      if why == "stop" then error("coordinator stopped while " .. name .. " ran on the main thread", 0) end
+    else
+      local ok, msg = pcall(json.decode, m)
+      if ok and type(msg) == "table" and msg.reply == cid then return msg.result end
+      if ok then take(msg) end
+    end
+  end
+end
+for name, d in pairs(cfg.main_tools or {}) do
+  local own = bog.tools.registry[name]
+  local def = {
+    description = own and own.description or d.description or name,
+    input_schema = own and own.input_schema or d.input_schema or { type = "object" },
+    effect = own and own.effect or d.effect,
+    run = function(input) return call_main(name, input) end,
+  }
+  bog.tools.register(name, def)
+end
 if cfg.setup then
   local chunk = assert(load(cfg.setup, "=coordinator.setup"))
   run_opts = chunk() or {}
 end
 if run_opts.effort == nil then run_opts.effort = cfg.effort end
 if run_opts.max_rounds == nil then run_opts.max_rounds = cfg.max_rounds end
-local function emit(ev) worker.post(json.encode(ev)) end
 local on_tool = run_opts.on_tool
 run_opts.on_tool = function(name, input)
   emit({ kind = "tool", name = name })
@@ -507,10 +599,7 @@ local function drain()
     local m = worker.recv(0)
     if m == nil then return end
     local ok, msg = pcall(json.decode, m)
-    if ok and type(msg) == "table" and type(msg.steer) == "string" then
-      sess.inbox[#sess.inbox + 1] = msg.steer
-      emit({ kind = "steered" })
-    end
+    if ok then take(msg) end
   end
 end
 local run_tool = run_opts.run_tool
@@ -551,13 +640,17 @@ function M.coordinator(prompt, opts)
   -- the actor's session lives on another thread, so it is kept from events.
   local self = setmetatable({ id = id, events = {}, finished = false, steers = 0, steered = 0,
     step = { turn = 1, tool_rounds = 0 } }, Coord)
+  local specs
+  specs, self.main_allowed = main_tool_specs(opts.main_tools or default_main_tools())
   local cfg = json.encode({ prompt = prompt, messages = opts.messages, model = opts.model,
-    effort = opts.effort, max_rounds = opts.max_rounds, setup = opts.setup })
+    effort = opts.effort, max_rounds = opts.max_rounds, setup = opts.setup,
+    main_tools = next(specs) and specs or nil })
   self.h = raw.spawn(COORD_SRC, {
     arg = cfg, kind = "coordinator", label = opts.label or id,
     on_message = function(m)
       local ok, ev = pcall(json.decode, m)
       if not ok or type(ev) ~= "table" then return end
+      if ev.kind == "call" then return self:serve(ev) end
       self.events[#self.events + 1] = ev
       if ev.kind == "tool" then
         self.step.tool_rounds = self.step.tool_rounds + 1
@@ -580,6 +673,55 @@ function M.coordinator(prompt, opts)
   self.label = opts.label or id
   M.coordinators[id] = self
   return self
+end
+
+-- The mailbox the actor's main-thread tools run under: a thread row, so it
+-- is an integer swarm id no agent already holds. A process with no store
+-- gets a negative id (rows are positive), enough for spawn/await in memory.
+local synthetic_mbox = 0
+function Coord:mailbox()
+  if self.mbox then return self.mbox end
+  local ok, id = pcall(function() return bog.store.thread_create{ title = self.label, status = "running" } end)
+  if ok and math.type(id) == "integer" then
+    self.mbox = id
+  else
+    synthetic_mbox = synthetic_mbox - 1
+    self.mbox = synthetic_mbox
+  end
+  return self.mbox
+end
+
+-- Run one main-thread tool call from the actor and post the result back. A
+-- scheduler actor, not an inline call, because await yields "recv" until the
+-- children's results arrive and spawn's children are actors too; inline, in
+-- this on_message callback, neither could make progress.
+function Coord:serve(ev)
+  local json = require("json")
+  local function reply(res)
+    if not self.closed then raw.post(self.h, json.encode({ reply = ev.cid, result = res })) end
+  end
+  if not (type(ev.name) == "string" and self.main_allowed and self.main_allowed[ev.name]) then
+    return reply("Tool error: " .. tostring(ev.name) .. " is not a main-thread tool for this coordinator")
+  end
+  local sched = require("sched")
+  local mbox = self:mailbox()
+  if sched.by_id[mbox] then
+    return reply("Tool error: a main-thread tool is already running for this coordinator")
+  end
+  local input = type(ev.input) == "table" and ev.input or {}
+  sched.add(mbox, coroutine.create(function()
+    local ok, res = pcall(bog.tools.run, ev.name, input)
+    if not ok then res = "Tool error: " .. tostring(res) end
+    if type(res) ~= "string" then res = json.encode(res) end
+    reply(res)
+  end))
+end
+
+-- Stop the main-thread tool still running for a killed or closed actor
+-- (an await nobody will read).
+local function stop_serving(self)
+  local sched = package.loaded["sched"]
+  if self.mbox and sched and sched.by_id[self.mbox] then sched.kill(self.mbox) end
 end
 
 function Coord:steer(text)
@@ -613,7 +755,7 @@ function Coord:inspect()
 end
 
 function Coord:wait(timeout_s)
-  if not wait_until(function() return self.finished end, timeout_s) then return nil, "timeout" end
+  if not wait_until(function() return self.finished end, timeout_s, true) then return nil, "timeout" end
   self:close()
   if self.err then return nil, self.err end
   return self.text, self.messages
@@ -623,6 +765,7 @@ function Coord:close()
   if self.closed then return end
   self.closed = true
   if M.coordinators[self.id] == self then M.coordinators[self.id] = nil end
+  stop_serving(self)
   raw.stop(self.h)
   raw.join(self.h)
 end
@@ -631,6 +774,7 @@ function Coord:kill()
   if self.closed then return end
   self.closed = true
   if M.coordinators[self.id] == self then M.coordinators[self.id] = nil end
+  stop_serving(self)
   raw.kill(self.h)
   raw.join(self.h)
   if not self.finished then self.finished, self.err = true, "killed" end
