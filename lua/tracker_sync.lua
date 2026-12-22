@@ -5,9 +5,11 @@
 --   tracker{ noun = "sync", project = "KEY", every = 600 | "off" }   -- automatic
 --   tracker{ noun = "sync", scheduled = true }                        -- list them
 --
--- The peer is the MCP server the `mcp` backend names (/tracker backend mcp
--- <server>, or `server=` for this call): ai-grind's devtools-mcp tracker or
--- any server speaking the same tracker_<noun> family. Its rows are read from
+-- The peer is LLM Station's tracker over ZMQ (`peer=station`, or the station
+-- backend selected and no `server=`; see M.station_peer), or the MCP server
+-- the `mcp` backend names (/tracker backend mcp <server>, or `server=` for
+-- this call): ai-grind's devtools-mcp tracker or
+-- any server speaking the same tracker_<noun> family. For an MCP peer: Its rows are read from
 -- what it prints (tracker_query's tasks, criteria, deps and commits tables,
 -- project list); its writes go through tracker_status, tracker_task,
 -- tracker_criteria, tracker_tag, tracker_deps and tracker_commits. The peer's
@@ -241,6 +243,211 @@ function M.mcp_peer(server)
   return P
 end
 
+-- ---- the peer: LLM Station's tracker over ZMQ ------------------------------------------
+-- Station serves one `tracker` tool (noun + action, the vocabulary this tool
+-- shares) and prints markdown lists, not tables. Its list views leave fields
+-- out: `query view=tasks` has no description, parent or tags and stops at 200
+-- rows with no offset. So the peer reads `query view=tree` (every key, its
+-- status and its parent, unbounded) and then `task get` and `criteria list`
+-- per ticket, which between them print every field the merge needs. Station
+-- prints no creation time, so a same-key pair is never split against it: it
+-- goes through the ordinary first-sync rule (unequal fields are conflicts).
+-- Commit hashes come back cut to 10 characters, which the prefix match takes.
+--
+-- `call(params) -> text | nil, why` is injectable for tests; by default it is
+-- tracker_core.station, the same pass-through the station backend uses, so a
+-- link that is down is an error and never a silent empty peer.
+local function station_call_default(p)
+  local out = tc.station(p)
+  if type(out) ~= "string" then return nil, "no reply" end
+  if out:find("^Error:") then return nil, (out:gsub("^Error:%s*", "")) end
+  return out
+end
+
+local function lines_of(text)
+  local out = {}
+  for l in (tostring(text) .. "\n"):gmatch("([^\n]*)\n") do out[#out + 1] = l end
+  return out
+end
+
+-- The sections `task get` prints after the description, each opened by a
+-- blank line except "depends on:", which follows the line before it.
+local function get_header(l)
+  return l ~= nil and (l:match("^%*%*Children %(%d+%):%*%*$") or l == "**Criteria:**"
+    or l == "**Commits:**" or l:match("^tags: ")) ~= nil
+end
+
+-- Parse Station's `task get`. Exposed for tests.
+function M.parse_station_task(text)
+  local L = lines_of(text)
+  local key, title = (L[1] or ""):match("^%*%*`([%w]+%-%d+)` (.-)%*%*$")
+  if not key then return nil end
+  local status = (L[2] or ""):match("^status: ([%w_]+)")
+  local kind = (L[2] or ""):match("kind: ([%w_]+)")
+  local prio = (L[2] or ""):match("priority: (%-?%d+)")
+  local t = { key = key, title = title, status = status, kind = kind, priority = tostring(tonumber(prio) or 3),
+              description = "", tags = {}, deps = {}, commits = {} }
+  local i = 3
+  if L[i] and L[i]:match("^recipe: ") then i = i + 1 end
+  -- where the description stops: a blank line opening a section, or a
+  -- "depends on:" line with nothing after it but the commits section
+  local function deps_tail(j)
+    if not L[j]:match("^depends on: ") then return false end
+    for k = j + 1, #L do
+      if L[k] == "**Commits:**" then return L[k - 1] == "" end
+      if L[k] ~= "" then return false end
+    end
+    return true
+  end
+  local stop = #L + 1
+  if L[i] == "" and not get_header(L[i + 1]) then
+    local j = i + 1
+    while j <= #L do
+      if (L[j] == "" and get_header(L[j + 1])) or deps_tail(j) then break end
+      j = j + 1
+    end
+    local d = {}
+    for k = i + 1, j - 1 do d[#d + 1] = L[k] end
+    t.description = (table.concat(d, "\n"):gsub("\n+$", ""))
+    stop = j
+  else
+    stop = i
+  end
+  local section
+  for k = stop, #L do
+    local l = L[k]
+    if l == "**Commits:**" then section = "commits"
+    elseif l == "**Criteria:**" or l:match("^%*%*Children ") then section = "skip"
+    elseif l:match("^tags: ") then t.tags = split(l:sub(7), ","); section = nil
+    elseif l:match("^depends on: ") then t.deps = split(l:sub(13), ","); section = nil
+    elseif section == "commits" then
+      local h, msg = l:match("^%- (%x+)%s?(.*)$")
+      if h then t.commits[#t.commits + 1] = { hash = h, repo = "", message = msg or "" } end
+    end
+  end
+  return t
+end
+
+-- Parse Station's `criteria list`. Exposed for tests.
+function M.parse_station_criteria(text)
+  local out = {}
+  for _, l in ipairs(lines_of(text)) do
+    local mark, id, rest = l:match("^%[(.)%] #(%d+) (.*)$")
+    if mark then
+      local txt, ref = rest, ""
+      if rest:sub(-11) == " (unlinked)" then txt = rest:sub(1, -12)
+      else
+        -- the test ref follows the LAST arrow; criterion text may hold one
+        local a, b = rest:find(".* → ")
+        if a then txt, ref = rest:sub(1, b - #" → "), rest:sub(b + 1) end
+      end
+      out[#out + 1] = { id = tonumber(id), text = txt, test_ref = ref,
+                        result = mark == "x" and "pass" or (mark == "!" and "fail" or "") }
+    end
+  end
+  return out
+end
+
+function M.station_peer(call)
+  call = call or station_call_default
+  local P = { id = "station" }
+  P.call = call
+  local loaded, cache = nil, nil
+  local function load(project)
+    if loaded == project then return cache end
+    local tree, why = call({ noun = "query", view = "tree", project = project })
+    if not tree then return nil, why end
+    local tasks, crit, deps, commits, stack = {}, {}, {}, {}, {}
+    for _, l in ipairs(lines_of(tree)) do
+      local ind, key = l:match("^(%s*)%- `([%w]+%-%d+)` %[")
+      if key then
+        local depth = #ind // 2
+        stack[depth + 1] = key
+        for k = depth + 2, #stack do stack[k] = nil end
+        local text, e = call({ noun = "task", action = "get", key = key })
+        if not text then return nil, e end
+        local t = M.parse_station_task(text)
+        if not t then return nil, "unreadable task " .. key end
+        t.parent = depth > 0 and stack[depth] or ""
+        local ctext, e2 = call({ noun = "criteria", action = "list", key = key })
+        if not ctext then return nil, e2 end
+        tasks[#tasks + 1] = t
+        crit[key] = M.parse_station_criteria(ctext)
+        if #t.deps > 0 then deps[key] = t.deps end
+        if #t.commits > 0 then commits[key] = t.commits end
+      end
+    end
+    loaded, cache = project, { tasks = tasks, crit = crit, deps = deps, commits = commits }
+    return cache
+  end
+  local function part(name)
+    return function(project)
+      local c, why = load(project)
+      if not c then return nil, why end
+      return c[name]
+    end
+  end
+  P.tasks, P.criteria, P.deps, P.commits = part("tasks"), part("crit"), part("deps"), part("commits")
+  function P.has_project(project)
+    local text, why = call({ noun = "project", action = "list" })
+    if not text then return nil, why end
+    for _, l in ipairs(lines_of(text)) do
+      local k, nx = l:match("^%- `([%w]+)` .-next=`([%w]+%-%d+)`")
+      if k == project then return true, nx end
+    end
+    return false
+  end
+  -- every write changes what load() read
+  local function w(p) loaded = nil; return call(p) end
+  function P.set(key, field, value)
+    if field == "status" then return w({ noun = "status", key = key, status = value }) end
+    if field == "parent" then
+      if value == "" then return w({ noun = "task", action = "move", key = key, to_root = "true" }) end
+      return w({ noun = "task", action = "move", key = key, parent = value })
+    end
+    local p = { noun = "task", action = "update", key = key }
+    p[field] = field == "priority" and math.tointeger(tonumber(value)) or value
+    return w(p)
+  end
+  function P.record(id, result)
+    return w({ noun = "criteria", action = "record", criterion_id = id, result = result })
+  end
+  function P.add_criterion(key, text, test_ref)
+    local p = { noun = "criteria", action = "add", key = key, text = text }
+    if test_ref and test_ref ~= "" then p.test_ref = test_ref end
+    local out, why = w(p)
+    if not out then return nil, why end
+    return tonumber(out:match("#(%d+)")) or true
+  end
+  function P.remove_criterion(id) return w({ noun = "criteria", action = "remove", criterion_id = id }) end
+  function P.tag(key, tag, on) return w({ noun = "tag", action = on and "add" or "remove", key = key, tag = tag }) end
+  function P.dep(key, on_key, on)
+    return w({ noun = "deps", action = on and "add" or "remove", key = key, depends_on = on_key })
+  end
+  function P.link(key, c)
+    return w({ noun = "commits", action = "link", key = key, commit = c.hash, repo = c.repo or "",
+               message = c.message or "" })
+  end
+  function P.create(project, t, parent)
+    local p = { noun = "task", action = "create", project = project, title = t.title, kind = t.kind,
+                priority = math.tointeger(tonumber(t.priority)) or 3 }
+    if t.description and t.description ~= "" then p.description = t.description end
+    if parent then p.parent = parent end
+    local out, why = w(p)
+    if not out then return nil, why end
+    return out:match("`([%w]+%-%d+)`")
+  end
+  return P
+end
+
+-- Which peer a sync or a schedule talks to: `peer=station`, or with no
+-- `server=` given and the station backend selected, LLM Station; otherwise
+-- the MCP server.
+local function wants_station(a)
+  if a.peer ~= nil and a.peer ~= "" then return a.peer == "station" end
+  return (a.server == nil or a.server == "") and tc.backend() == "station"
+end
+
 -- ---- the native side -------------------------------------------------------------------
 local function native_tasks(project)
   local out = {}
@@ -375,9 +582,15 @@ function M.run(a, peer)
   end
   local dry = truthy(a.dry_run)
   local why
+  if a.peer ~= nil and a.peer ~= "" and a.peer ~= "station" and a.peer ~= "mcp" then
+    return err("peer must be station|mcp")
+  end
   if not peer then
-    peer, why = M.mcp_peer(a.server)
-    if not peer then return err(why) end
+    if wants_station(a) then peer = M.station_peer()
+    else
+      peer, why = M.mcp_peer(a.server)
+      if not peer then return err(why) end
+    end
   end
   local has, nxt = peer.has_project(project)
   if has == nil then return err("the peer could not be read: " .. tostring(nxt)) end
@@ -772,7 +985,8 @@ function M.fire(project)
   if not spec or M.running[project] then return false end
   local function go()
     M.running[project] = true
-    local okr, out = pcall(M.run, { project = project, server = spec.server, prefer = spec.prefer })
+    local okr, out = pcall(M.run, { project = project, server = spec.server, prefer = spec.prefer,
+                                    peer = spec.peer or "mcp" })
     M.running[project] = nil
     local head = okr and tostring(out):match("^[^\n]*") or ("Error: " .. tostring(out))
     M.last[project] = { at = os.time(), result = head }
@@ -824,19 +1038,26 @@ function M.schedule(a)
   if not tc.project_row(project) then
     return err("no native project '" .. project .. "' (import it first: tracker import)")
   end
+  if a.peer ~= nil and a.peer ~= "" and a.peer ~= "station" and a.peer ~= "mcp" then
+    return err("peer must be station|mcp")
+  end
+  local station = wants_station(a)
   local server = (a.server and a.server ~= "") and a.server or tc.mcp_server()
-  if not server then return err("no peer: set one with /tracker backend mcp <server>, or pass server=") end
+  if station then server = nil
+  elseif not server then return err("no peer: set one with /tracker backend mcp <server>, or pass server=") end
   local prefer = a.prefer
   if prefer == "remote" then prefer = "peer" end
   if prefer ~= nil and prefer ~= "" and prefer ~= "native" and prefer ~= "peer" then
     return err("prefer must be native|peer")
   end
-  local spec = { every = math.floor(every), server = server, prefer = (prefer ~= "" and prefer) or nil }
+  local spec = { every = math.floor(every), server = server, prefer = (prefer ~= "" and prefer) or nil,
+                 peer = station and "station" or nil }
   auto[project] = spec
   save_auto(auto)
   arm(project, spec)
-  return string.format("Automatic sync of %s with mcp:%s every %ds%s (runs on the trigger clock in `boggart serve`)",
-    project, server, spec.every, spec.prefer and (", prefer=" .. spec.prefer) or "")
+  return string.format("Automatic sync of %s with %s every %ds%s (runs on the trigger clock in `boggart serve`)",
+    project, station and "station" or ("mcp:" .. server), spec.every,
+    spec.prefer and (", prefer=" .. spec.prefer) or "")
 end
 
 function M.scheduled_text()
@@ -848,7 +1069,8 @@ function M.scheduled_text()
   local out = { "**Automatic syncs (" .. #keys .. ")**" }
   for _, k in ipairs(keys) do
     local s, l = auto[k], M.last[k]
-    out[#out + 1] = string.format("- %s with mcp:%s every %ss%s%s", k, tostring(s.server), tostring(s.every),
+    out[#out + 1] = string.format("- %s with %s every %ss%s%s", k,
+      s.peer == "station" and "station" or ("mcp:" .. tostring(s.server)), tostring(s.every),
       s.prefer and (", prefer=" .. s.prefer) or "",
       l and (" -- last " .. os.date("%Y-%m-%d %H:%M", l.at) .. ": " .. l.result) or " -- not run yet in this process")
   end

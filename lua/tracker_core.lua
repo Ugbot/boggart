@@ -1444,8 +1444,8 @@ M.tool = {
     .. "claim add|release|list (advisory file claims linked to a ticket: key, paths, lease seconds, holder; "
     .. "released when the ticket closes); "
     .. "query (view=tasks|tree|rollup|criteria|commits|tags|deps|claims); "
-    .. "sync (project[, prefer=native|peer][, dry_run]: two-way sync of an imported project with the MCP tracker "
-    .. "server set by /tracker backend mcp: fields, criteria, tags, deps, commit links, moves, deletions; conflicts "
+    .. "sync (project[, prefer=native|peer][, dry_run]: two-way sync of an imported project with a peer tracker: "
+    .. "the MCP server set by /tracker backend mcp, or LLM Station with peer=station: fields, criteria, tags, deps, commit links, moves, deletions; conflicts "
     .. "reported; every=SECONDS|off schedules it, scheduled=true lists schedules). Same vocabulary as LLM Station's tracker.",
   input_schema = {
     type = "object",
@@ -1486,6 +1486,7 @@ M.tool = {
       prefer = { type = "string", description = "sync: native|peer takes that side for every conflict" },
       dry_run = { type = "boolean", description = "sync: say what would move, write nothing" },
       server = { type = "string", description = "sync: the peer MCP server (default: the mcp backend's)" },
+      peer = { type = "string", description = "sync: station|mcp (default: station when the station backend is set and no server is given, else mcp)" },
       every = { type = "string", description = "sync: seconds between automatic syncs of `project`, or off" },
       scheduled = { type = "boolean", description = "sync: list the automatic syncs" },
     },

@@ -18,7 +18,7 @@ Code: `lua/tracker_core.lua` (store, rules, tool), `lua/tracker_view.lua`
 (ai-grind import), `lua/tracker_sync.lua` (two-way sync with a peer tracker),
 `lua/tracker_file.lua` (the committed file + JUnit),
 `lua/tracker_cli.lua`, `studio/data/core/trackerview.lua`. Tests:
-`tests/tracker.lua`, `tests/tracker_sync.lua`.
+`tests/tracker.lua`, `tests/tracker_sync.lua`, `tests/tracker_sync_station.lua`.
 
 ## Model
 
@@ -95,10 +95,20 @@ through its `tracker_query` tables (tasks, criteria, deps, commits) and writes
 through its `tracker_status`, `tracker_task`, `tracker_criteria`, `tracker_tag`,
 `tracker_deps` and `tracker_commits` tools, never its database file.
 
+The peer can also be LLM Station's tracker over the ZMQ link: `peer=station`,
+or the station backend selected (`/tracker backend station`) and no `server=`.
+Station prints markdown lists rather than tables and its list views leave
+fields out, so sync reads `query view=tree` for every key, status and parent,
+then `task get` and `criteria list` per ticket for the rest, and writes through
+the same `tracker` tool with the same nouns. Station prints no creation time,
+so a key made on both sides between syncs is not split against it: it goes
+through the first-sync rule and its differing fields are conflicts. A link that
+is down is an error, never an empty peer.
+
 ```
-tracker sync project=AIG [dry_run=true] [prefer=native|peer]
+tracker sync project=AIG [dry_run=true] [prefer=native|peer] [peer=station|mcp]
 boggart tracker sync project=AIG
-tracker sync project=AIG every=600 [prefer=] [server=]    (every=off stops it)
+tracker sync project=AIG every=600 [prefer=] [server=] [peer=]    (every=off stops it)
 tracker sync scheduled=true
 ```
 
@@ -362,7 +372,8 @@ jobs:
   `test(~name)`), which can run a few same-named tests besides the one a ref
   names; tap, vitest, jest, busted, cargo and exit suites run whole.
 
-- Sync has no LLM Station (ZMQ) peer yet; its peer is an MCP tracker server.
+- Sync with a Station peer reads two calls per ticket (Station's list views
+  carry too few fields), and cannot split a same-key pair (no creation time).
   Neither tracker has comments to carry, and sibling order (`before=`) is not
   synced. Automatic sync runs only in `boggart serve`, where the trigger clock
   ticks.

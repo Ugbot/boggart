@@ -1879,6 +1879,9 @@ list(APPEND BOGGART_LUA_SUITES tracker_provenance)
 # tracker_sync: two-way sync of an imported project with a peer tracker --
 # both ways, conflicts, new tickets, the close gate kept (BPROJ-28)
 list(APPEND BOGGART_LUA_SUITES tracker_sync)
+# tracker_sync_station: the same sync with LLM Station's tracker as the peer,
+# read and written in the text Station prints, over the ZMQ link (BPROJ-28)
+list(APPEND BOGGART_LUA_SUITES tracker_sync_station)
 # fleet_roster: one GET /fleet over Fleet processes, the serve session and the
 # scheduler's actors, with thread ids and parents; registered sources (BMUX-161)
 list(APPEND BOGGART_LUA_SUITES fleet_roster)
