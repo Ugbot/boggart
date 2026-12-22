@@ -206,6 +206,44 @@ end
 bog.telemetry.agent_exit = real_exit
 bog.tools.registry.stub_verify = nil
 
+-- 6. The OS jail mode only narrows down the tree (BSWARM-36): a child of a
+--    read-only agent that asks for "off" is still read-only, and its commands
+--    see read-only when they ask the jail.
+local seen_mode = {}
+bog.tools.register("probe_sandbox", {
+  description = "test: the jail mode this agent's commands would run under",
+  effect = "read",
+  input_schema = { type = "object", properties = {} },
+  run = function()
+    local s = require("jail").settings()
+    seen_mode[bog.sched.current()] = s and s.mode or "?"
+    return tostring(s and s.mode)
+  end,
+})
+local grandkids = {}
+bog.thread.spawn = function(p)
+  local id = real_spawn(p)
+  grandkids[#grandkids + 1] = id
+  script[id] = { tool_use("p1", "probe_sandbox", {}) }
+  return id
+end
+local ro_parent = real_spawn({ task = "read-only parent", sandbox = "read-only" })
+ck(bog.thread.live_recs[ro_parent] and bog.thread.live_recs[ro_parent].sandbox == "read-only",
+  "spawn{sandbox='read-only'} records read-only")
+script[ro_parent] = { tool_use("s1", "spawn", { task = "child asking for off", sandbox = "off" }),
+                      tool_use("p0", "probe_sandbox", {}) }
+bog.sched.run()
+local child = grandkids[1]
+ck(child ~= nil, "the read-only parent spawned a child")
+ck(child and seen_mode[child] == "read-only",
+  "a child of a read-only parent asking 'off' stays read-only (its commands see " .. tostring(child and seen_mode[child]) .. ")")
+ck(seen_mode[ro_parent] == "read-only", "the parent's own commands are read-only (" .. tostring(seen_mode[ro_parent]) .. ")")
+local okbad, bad = pcall(real_spawn, { task = "typo", sandbox = "read_only" })
+ck(not okbad and tostring(bad):find("unknown mode", 1, true), "an unknown sandbox mode refuses the spawn")
+ck(require("thread").child_sandbox({ sandbox = "workspace-write" }, "read-only") == "read-only",
+  "a child may narrow its parent's workspace-write to read-only")
+bog.tools.registry.probe_sandbox = nil
+
 bog.thread.agent_opts = real_opts
 bog.thread.spawn = real_spawn
 bog.approve = real_approve

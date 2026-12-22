@@ -167,6 +167,7 @@ defs.spawn = {
       verify = { type = "string", description = "a checker tool run (trusted) on the deliverable to confirm success" },
       effort = { type = "string", description = "reasoning effort for this child: minimal|low|medium|high, or none (default: the parent's, else medium). Use low for simple tasks, high for hard ones. none sends no effort setting at all, so the endpoint's own default applies (which on some models is high, not no reasoning)." },
       schema = { type = "object", description = "a JSON Schema the child MUST answer with (its reply ends with a matching JSON object). Its `required` keys are enforced by the exit contract, so a prose-only answer is retried. Use this whenever you intend to branch on the result rather than read it." },
+      sandbox = { type = "string", enum = { "off", "workspace-write", "read-only" }, description = "the OS jail for this child's commands (bash, sys.exec). It can only NARROW: the child gets the stricter of this and what you run under, so asking for off under a read-only parent stays read-only." },
       perms = { type = "object", description = "a permission profile for this child alone: {bash={[\"git *\"]=\"allow\",[\"*\"]=\"deny\"}, edit={[\"src/**\"]=\"allow\"}}. It can only NARROW what this run already permits, never widen it -- use it to make a reviewer read-only." },
       budget = { type = "integer", description = "output-token budget for this child. Exceeding it stops the child and reports failure, so a runaway worker cannot spend the whole run." },
       fork = { type = "boolean", description = "start the child from a copy of your conversation (your system prompt, tools, model, effort, limits and permission profile) instead of a blank one; it gets `task` as its next message. Default false. Cannot be combined with `agent` or `skills` (they would change the prompt), and a forked child cannot fork again." },
@@ -254,7 +255,7 @@ defs.spawn = {
       unit_skills = type(a.skills) == "table" and a.skills or nil,
       foreign = foreign,
       deliverables = a.deliverables, verify = a.verify, effort = a.effort,
-      schema = a.schema, budget = a.budget, perms = a.perms, fork = fork or nil,
+      schema = a.schema, budget = a.budget, perms = a.perms, fork = fork or nil, sandbox = a.sandbox,
       parent_id = bog.sched.current(), mailbox = (M.mailbox()), worktree = worktree == true or nil,
       name = type(a.name) == "string" and a.name or nil,
       deadline_s = tonumber(a.deadline_s), budget_usd = tonumber(a.budget_usd),
@@ -263,11 +264,13 @@ defs.spawn = {
     if not okc then return "Tool error: [validation_error] " .. tostring(id) end
     local kid = require("threadkids").of_agent(id)
     local fmode = foreign and (foreign.backend == "claude" and foreign.policy.claude_mode or foreign.policy.sandbox) or nil
+    local crec = bog.thread.live_recs[id]
+    local sandbox = crec and crec.sandbox or nil
     if kid then
       return json.encode{ spawned = id, thread = kid.thread_id, branch = kid.branch, worktree = kid.workdir,
-        backend = foreign and foreign.backend or nil, permission = fmode }
+        backend = foreign and foreign.backend or nil, permission = fmode, sandbox = sandbox }
     end
-    return json.encode{ spawned = id, backend = foreign and foreign.backend or nil, permission = fmode }
+    return json.encode{ spawned = id, backend = foreign and foreign.backend or nil, permission = fmode, sandbox = sandbox }
   end,
 }
 

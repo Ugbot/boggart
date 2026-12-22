@@ -37,6 +37,25 @@ M.UNATTENDED = { serve = true, oneshot = true, headless = true }
 
 M.override = nil -- set by M.set
 
+-- How strict each mode is. An agent's own sandbox (a spawned child's, a
+-- thread's) only ever narrows the process's: the stricter of the two wins.
+M.RANK = { off = 0, ["workspace-write"] = 1, ["read-only"] = 2 }
+function M.stricter(a, b)
+  if a == nil then return b end
+  if b == nil then return a end
+  return (M.RANK[b] or 0) > (M.RANK[a] or 0) and b or a
+end
+
+-- The sandbox mode of the agent running now (lua/thread.lua rec.sandbox), or
+-- nil for the session's own agent and for code outside any agent.
+function M.agent_mode()
+  local B = rawget(_G, "bog")
+  if type(B) ~= "table" or type(B.thread) ~= "table" or type(B.thread.live_recs) ~= "table" then return nil end
+  local okc, id = pcall(function() return B.sched and B.sched.current() end)
+  local rec = okc and id and B.thread.live_recs[id]
+  return rec and rec.sandbox or nil
+end
+
 function M.backend()
   local ok, caps = pcall(sys.caps)
   return ok and type(caps) == "table" and caps.jail or nil
@@ -67,6 +86,8 @@ function M.settings()
   if not M.MODES[mode] then
     return nil, string.format("sandbox: unknown mode %q from %s (off, workspace-write or read-only)", tostring(mode), source)
   end
+  local am = M.agent_mode()
+  if am and M.stricter(mode, am) ~= mode then mode, source = am, "agent" end
   local ports = {}
   for _, p in ipairs(o.ports or {}) do ports[#ports + 1] = math.tointeger(p) end
   for p in tostring(os.getenv("BOGGART_SANDBOX_PORTS") or ""):gmatch("[^,%s]+") do

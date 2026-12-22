@@ -13,6 +13,8 @@ what the policy says, in the kernel, whatever the text said.
 - `sys.exec` called by model-written Lua (a `define_tool` body, a skill's
   `provides` code)
 - MCP stdio servers (below)
+- a spawned agent's commands, at the stricter of its own `sandbox` and its
+  parent's, and Fleet agents launched with a `sandbox` (below)
 
 `proc.run` and the global `sys.exec` are also how trusted internals start
 programs (git probes, the test runner), and those keep the agent's reach. The
@@ -88,6 +90,28 @@ decide which can be created.
 
 Fetches the agent makes itself (`web_fetch`) are not jailed commands; they
 follow the egress policy in [egress.md](egress.md).
+
+### Spawned and Fleet agents
+
+`spawn{ sandbox = "read-only" | "workspace-write" | "off" }` sets the jail
+mode for that child's commands. It only narrows: the child runs at the
+stricter of what it asked for and what its parent runs under (`off` <
+`workspace-write` < `read-only`), so a child of a read-only agent that asks for
+`off` stays read-only, and its own children inherit the same floor. The mode
+is on the agent record (`rec.sandbox`), the spawn result says it, and the
+child's `bash` and `sys.exec` apply the stricter of it and the process's mode.
+An unknown mode refuses the spawn.
+
+`POST /fleet/launch` takes `sandbox = { mode, network, write_roots, tmp,
+ports }`. An unknown key or value is 400 and nothing starts. The terminal's
+program is started through `boggart jail`: with `workspace-write` and no
+`write_roots` it writes to its `cwd` (the thread's worktree), that worktree's
+git metadata, the temp dirs, and, for a Boggart agent, its data dir; never
+into another thread's worktree. A Boggart agent launched with its default
+arguments is also given `--sandbox` and `--sandbox-network`, so its own bash
+tool holds the model's commands to the same mode. The Fleet row carries
+`sandbox = { mode, network }`. Such an agent is not relaunched by session
+restore, which would start it without the jail.
 
 ## Choosing the mode
 
@@ -182,6 +206,6 @@ papering over them:
 ## Not covered yet
 
 - A Windows backend.
-- Spawned foreign agents and Fleet children are not jailed: they are started
-  by trusted code through `proc` and the pty layer.
-- A per-session or per-thread mode (today the mode is per process).
+- Spawned foreign agents (`backend = "claude" | "codex"`) keep their own
+  read-only/edit policy and are not run through `boggart jail`.
+- A Fleet agent launched without `sandbox` runs unconfined, as before.

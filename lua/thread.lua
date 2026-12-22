@@ -358,6 +358,19 @@ function M.adopt_session_agent(opts, S, text, st)
 end
 
 -- start a coroutine. p: { agent?, skills?, model?, title?, parent_id? }
+-- child_sandbox(prec, asked) -> mode | nil. A mode the jail does not know is
+-- an error, so a typo cannot read as "no narrowing".
+function M.child_sandbox(prec, asked)
+  local jail = require("jail")
+  if asked ~= nil and not jail.MODES[asked] then
+    error(string.format("sandbox: unknown mode %q (off, workspace-write or read-only)", tostring(asked)), 0)
+  end
+  local inherited = prec and prec.sandbox or nil
+  local mode = jail.stricter(inherited, asked)
+  if mode == "off" then return nil end
+  return mode
+end
+
 function M.new_agent(p)
   p = p or {}
   local spec = p.agent and (bog.agents.load(p.agent) or {}) or {}
@@ -503,6 +516,10 @@ function M.new_agent(p)
     -- A permission profile for this child alone (perm.lua rule tables). May
     -- only narrow what the run permits; see agent_opts.run_tool.
     perms = p.perms,
+    -- The OS jail mode for this agent's commands (lua/jail.lua): the stricter
+    -- of what it asked for and what its parent runs under, so a child of a
+    -- read-only agent that asks for "off" is still read-only.
+    sandbox = M.child_sandbox(prec, p.sandbox),
     -- A base permission state for this agent alone, in place of the shared
     -- global one (see agent_opts / perm_base_state). Set by the host that
     -- creates the agent, never by the model: the spawn tool does not pass it.

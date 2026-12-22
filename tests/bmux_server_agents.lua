@@ -84,6 +84,11 @@ local ok,why=xpcall(function()
   local host=page.host_id;local one,two=stream(a),stream(b);await(function()return one.snapshot and two.snapshot end)
   for _,raw in ipairs{'[]','null','false','{broken','{}',string.rep(' ',65536)..'{}'}do request(a,'POST','/fleet/launch',raw,400)end
   for _,bad in ipairs{
+    -- a sandbox the jail does not know (BSWARM-36): refused, never a weaker one
+    {provider='custom',cmd='/bin/sh',sandbox={mode='workspace-write',wrte_roots={'/'}}},
+    {provider='custom',cmd='/bin/sh',sandbox={mode='locked'}},
+    {provider='custom',cmd='/bin/sh',sandbox={write_roots={'relative'}}},
+    {provider='custom',cmd='/bin/sh',sandbox='read-only'},
     {provider='custom',cmd=''}, {provider='custom',cmd='/bin/sh',args={false}},
     {provider='custom',cmd='/bin/sh',rows=4097}, {provider='custom',cmd='/bin/sh',history=-1},
     {provider='boggart',resume_id='old',args={'--tui'}}, {provider='custom',cmd='/bin/sh',control=true},
@@ -195,6 +200,24 @@ local ok,why=xpcall(function()
   assert(not find(two,foreign.agent_id).capabilities.prompt and not find(two,foreign.agent_id).session_id)
   request(b,'POST','/fleet/commands',{host_id=host,client_id='foreign',command_seq=2,agent_id=foreign.agent_id,generation=foreign.generation,action='prompt',text='unsupported',input_revision=0},409)
   request(b,'POST','/fleet/commands',{host_id=host,client_id='foreign',command_seq=3,agent_id=foreign.agent_id,generation=foreign.generation,action='stop'})
+  -- An agent launched in the jail (BSWARM-36): the row says so, and where the
+  -- OS has a jail its shell cannot write into another thread's worktree.
+  -- tmp=false: these trees are under /tmp, which the jail otherwise leaves open.
+  local wsA,wsB=dir..'/threadA',dir..'/threadB'
+  assert(uv.fs_mkdir(wsA,448));assert(uv.fs_mkdir(wsB,448))
+  local jailed_ok=sys.caps().jail~=nil
+  local jailed=request(b,'POST','/fleet/launch',{host_id=host,client_id='jailed',command_seq=1,provider='custom',name='Jailed shell',
+    cmd='/bin/sh',args={'-c','echo in > '..q(wsA..'/in.txt')..'; echo out > '..q(wsB..'/escape.txt')..'; printf JAILED; IFS= read -r line'},
+    cwd=wsA,history=0,sandbox={mode='workspace-write',network='deny',tmp=false}},jailed_ok and 200 or 400)
+  if jailed_ok then
+    await(function()local r=find(two,jailed.agent_id);return r and r.sandbox end,'jailed agent row')
+    local jr=find(two,jailed.agent_id)
+    assert(jr.sandbox.mode=='workspace-write'and jr.sandbox.network=='deny','the row shows the sandbox: '..json.encode(jr.sandbox))
+    await(function()return uv.fs_stat(wsA..'/in.txt')end,'the jailed agent writes its own worktree')
+    uv.sleep(300)
+    assert(not uv.fs_stat(wsB..'/escape.txt'),'the jailed agent cannot write into another thread\'s worktree')
+    request(b,'POST','/fleet/commands',{host_id=host,client_id='jailed',command_seq=2,agent_id=jailed.agent_id,generation=jailed.generation,action='stop'})
+  end
   local remaining=request(b,'POST','/fleet/launch',{host_id=host,client_id='foreign',command_seq=4,provider='custom',cmd='/bin/sh',args={'-c','sleep 30'},history=0})
   await(function()return find(two,remaining.agent_id)and find(two,remaining.agent_id).pid end)
   local remaining_pid=find(two,remaining.agent_id).pid

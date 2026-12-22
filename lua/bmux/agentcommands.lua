@@ -7,8 +7,35 @@ local function object(t)return type(t)=='table'and getmetatable(t)==nil end
 local function only(t,keys)for k in pairs(t)do if not keys[k]then return false end end;return true end
 local envelope={host_id=true,client_id=true,command_seq=true}
 local launch={provider=true,name=true,cmd=true,args=true,cwd=true,cols=true,rows=true,history=true,resume_id=true,structured=true,mode=true,
-  worktree=true,model=true,effort=true,thread_id=true,title=true}
+  worktree=true,model=true,effort=true,thread_id=true,title=true,sandbox=true}
 local worktree_keys={base=true,branch=true,repo=true}
+-- The OS jail an agent's terminal runs in (lua/jail.lua M.policy keys): an
+-- unknown key or value is refused, so a misspelt policy never launches as a
+-- weaker one. Whether this host can apply it is the owner's question.
+local SANDBOX={mode=true,network=true,write_roots=true,tmp=true,ports=true}
+local MODES={off=true,['workspace-write']=true,['read-only']=true}
+local NETWORKS={allow=true,loopback=true,deny=true}
+function M.sandbox(t)
+  if not object(t)or not only(t,SANDBOX)then return nil,'invalid agent sandbox'end
+  if t.mode~=nil and not MODES[t.mode]then return nil,'invalid agent sandbox mode'end
+  if t.network~=nil and not NETWORKS[t.network]then return nil,'invalid agent sandbox network'end
+  if t.tmp~=nil and type(t.tmp)~='boolean'then return nil,'invalid agent sandbox'end
+  for _,k in ipairs{'write_roots','ports'}do
+    local v=t[k]
+    if v~=nil and v~=json.array then
+      if not object(v)or #v>64 then return nil,'invalid agent sandbox '..k end
+      local count=0
+      for i,x in pairs(v)do
+        count=count+1
+        if not M.integer(i)or i>#v then return nil,'invalid agent sandbox '..k end
+        if k=='ports'and not (M.integer(x)and x<=65535)then return nil,'invalid agent sandbox port'end
+        if k=='write_roots'and not (text(x,4096)and x:sub(1,1)=='/')then return nil,'invalid agent sandbox write root'end
+      end
+      if count~=#v then return nil,'invalid agent sandbox '..k end
+    end
+  end
+  return true
+end
 local actions={prompt={text=true,input_revision=true},interrupt={},approve={request_id=true,decision=true},stop={}}
 for k in pairs(envelope)do launch[k]=true end
 function M.validate(route,b)
@@ -34,6 +61,11 @@ function M.validate(route,b)
     if b.model~=nil and not label(b.model,256)then return nil,'invalid model'end
     if b.effort~=nil and not (label(b.effort,32)and b.effort:match('^[%w_-]+$'))then return nil,'invalid effort'end
     if (b.model~=nil or b.effort~=nil)and (b.provider~='boggart'or b.args~=nil)then return nil,'model and effort need a Boggart default profile'end
+    if b.sandbox~=nil then
+      local okb,why=M.sandbox(b.sandbox);if not okb then return nil,why end
+      if b.structured~=nil then return nil,'a structured agent takes its own mode, not a sandbox'end
+      if b.resume_id~=nil then return nil,'a resumed agent keeps the sandbox it was launched with'end
+    end
     -- a structured foreign agent (BMUX-182): claude or codex through its JSON
     -- interface, no terminal and no literal argv
     if b.structured~=nil or b.mode~=nil then

@@ -37,6 +37,8 @@ local function record(r)
   -- adapter, not a terminal; its provider session is the provider's string id
   if r.structured~=nil then need(r.structured==true,'invalid structured flag');out.structured=true end
   if r.provider_session~=nil then out.provider_session=text(r.provider_session,256)end
+  -- the OS jail a launched agent runs in (BSWARM-36)
+  if r.sandbox~=nil then local v=object(r.sandbox);out.sandbox={mode=text(v.mode,32),network=text(v.network,32)}end
   -- the one roster (BMUX-161): source, thread and the parent's thread
   if r.source~=nil then out.source=text(r.source,64)end
   if r.thread_id~=nil then out.thread_id=text(r.thread_id,256)end

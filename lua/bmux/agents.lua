@@ -112,6 +112,7 @@ function Host:_record(rec)
   if type(rec.parent_id)=='string'then out.parent_id=safe(rec.parent_id,256)end
   local owner=self:_session(rec)
   if type(rec.provider_session)=='string'then out.provider_session=safe(rec.provider_session,256)end
+  if owner and owner.sandbox then out.sandbox={mode=owner.sandbox.mode,network=owner.sandbox.network}end
   if owner and owner.structured then
     out.structured=true
     for _,action in ipairs{'stop','prompt','interrupt','approve'}do out.capabilities[action]=rec.capabilities[action]==true end
@@ -299,6 +300,44 @@ function Host:_launch(b)
   local function undo()if created then pcall(require('threadstore').discard,thread.id)end end
   local cwd=thread and thread.cwd or b.cwd
   local args=M.argv(b,thread)
+  -- An agent in the OS jail (BSWARM-36): its terminal's program is started
+  -- through `boggart jail`, so it and everything it runs write only to its
+  -- own working tree (and, for a Boggart agent, its data dir), never into
+  -- another thread's worktree. A Boggart agent is also told its mode, so its
+  -- own bash tool applies the same policy to what the model runs.
+  local sandbox
+  if b.sandbox then
+    local jcwd=cwd or uv.cwd()
+    local sb={}
+    for k,v in pairs(b.sandbox)do sb[k]=v end
+    local mode=sb.mode or 'workspace-write'
+    if mode=='workspace-write'and sb.write_roots==nil then
+      local jail=require 'jail'
+      local roots={jcwd}
+      for _,g in ipairs(jail.git_roots(jcwd))do roots[#roots+1]=g end
+      if b.provider=='boggart'then
+        local home=os.getenv('BOGGART_HOME')or (rawget(_G,'bog')and bog.userdir)
+        if type(home)=='string'and home:sub(1,1)=='/'then roots[#roots+1]=home end
+      end
+      sb.write_roots=roots
+      if sb.tmp==nil then sb.tmp=true end
+    end
+    local prof,info=require('jail').policy(sb,jcwd)
+    if not prof and info then undo();return fail(400,tostring(info))end
+    if prof then
+      local argv={command}
+      for _,a in ipairs(args)do argv[#argv+1]=a end
+      if b.provider=='boggart'and b.args==nil then
+        argv[#argv+1]='--sandbox';argv[#argv+1]=info.mode
+        argv[#argv+1]='--sandbox-network';argv[#argv+1]=info.network
+      end
+      argv=require('jail').argv(prof,argv)
+      command=table.remove(argv,1);args=argv
+      sandbox={mode=info.mode,network=info.network}
+    else
+      sandbox={mode='off',network='allow'}
+    end
+  end
   local model=b.model
   if not model and thread then
     local okm,em=pcall(function()return require('threadmodel').effective(thread)end)
@@ -319,7 +358,7 @@ function Host:_launch(b)
   local record,why=self.terminals:open({cmd=command,args=args,cwd=cwd,cols=b.cols,rows=b.rows,history=b.history},{control=b.provider=='boggart'})
   if not record then self.registry:retire(rec.id,rec.generation,'failed',why.message);undo();return nil,why end
   local entry=assert(self.terminals:find(record.id,record.generation))
-  local s={rec=rec,entry=entry,restore_boggart=b.provider=='boggart'and b.cmd==nil and b.args==nil};self.sessions[rec.id]=s
+  local s={rec=rec,entry=entry,sandbox=sandbox,restore_boggart=b.provider=='boggart'and b.cmd==nil and b.args==nil and sandbox==nil};self.sessions[rec.id]=s
   if thread then
     s.thread_id=thread.id
     local pid=self.terminals:status(entry).pid
