@@ -15,6 +15,10 @@ command.add(nil, {
   ['bmux:sessions']=function()require('core.bmuxsessions').show()end,
   ['bmux:refresh-layout']=function()require('core.bmuxlayoutui').refresh()end,
   ['bmux:disconnect-layout']=function()require('core.bmuxlayoutui').disconnect()end,
+  -- BMUX-54: copy font, colors and keybinds from ~/.config/ghostty/config.
+  ["terminal:import-ghostty-config"] = function()
+    for _, line in ipairs(require("core.ghosttyimport").import()) do core.log(line) end
+  end,
   ["terminal:open"] = function()
     local shell = package.loaded["shell"]
     if shell and shell.current == "bmux" then
@@ -44,3 +48,8 @@ keymap.add {
   ["ctrl+alt+c"] = "terminal:take-control",
   ["ctrl+alt+r"] = "terminal:reconnect",
 }
+
+-- Colors and keybinds from an earlier Ghostty import; a broken store must
+-- not stop the terminal plugin loading. Last, so an
+-- imported binding wins over the defaults above.
+pcall(function() require("core.ghosttyimport").apply_stored() end)

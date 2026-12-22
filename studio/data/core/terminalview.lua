@@ -24,6 +24,10 @@ local PALETTE={
   [6]={common.color '#f7c95c'},[14]={common.color '#ffe08a'},
   [7]={common.color '#e1e1e6'},[15]={common.color '#ffffff'},
 }
+-- Imported colors (BMUX-54, core/ghosttyimport.lua). Any one left nil falls
+-- back to the editor style, so a partial theme still reads as one theme.
+local COLORS={}
+local DEFAULT_PALETTE={}; for i=0,15 do DEFAULT_PALETTE[i]=PALETTE[i] end
 local cube={0,95,135,175,215,255}
 local function modifier_key(event)
   local key=event and event.key
@@ -80,7 +84,7 @@ function TerminalView:new(opts)
   end
   self.send_override=opts.send
   if self.terminal then
-    self.render_theme={foreground=style.text,background=style.background,palette=PALETTE}
+    self.render_theme={foreground=COLORS.foreground or style.text,background=COLORS.background or style.background,palette=PALETTE}
     self.render_source=self.remote and self.remote.image or self.terminal
     self.render_context=renderer.new_terminal(self.font,self.render_source,self.render_theme)
     self.input=Input.new(self.terminal,function(bytes) return self:send(bytes) end,system.get_clipboard,
@@ -441,7 +445,8 @@ function TerminalView:draw_selection(ox,oy,first,last)
   local sel=self.selection; if not sel then return end
   local ok,l1,c1,l2,c2,rect=pcall(Selection.range,self,sel)
   if not ok then return end
-  local color={style.selection[1],style.selection[2],style.selection[3],140}
+  local base=COLORS.selection_background or style.selection
+  local color={base[1],base[2],base[3],140}
   for line=math.max(first,l1),math.min(last,l2)do
     local a,b=Selection.span(l1,c1,l2,c2,rect,line,self.cols)
     if a then renderer.draw_rect(ox+(a-1)*self.cw,oy+(line-1)*self.lh,(b-a+1)*self.cw,self.lh,color)end
@@ -536,8 +541,8 @@ function TerminalView:set_zoom(zoom)
 end
 function TerminalView:resolve_colors(cell)
   local pen=cell.style; local bold=(pen.attrs&terminal.BOLD)~=0
-  local fg=color(pen.fg,bold) or (bold and PALETTE[15] or style.text); local bg=color(pen.bg,false)
-  if (pen.attrs&terminal.INVERSE)~=0 then fg,bg=bg or style.background,fg end
+  local fg=color(pen.fg,bold) or (bold and PALETTE[15] or COLORS.foreground or style.text); local bg=color(pen.bg,false)
+  if (pen.attrs&terminal.INVERSE)~=0 then fg,bg=bg or COLORS.background or style.background,fg end
   if (pen.attrs&terminal.FAINT)~=0 then fg={math.floor(fg[1]/2),math.floor(fg[2]/2),math.floor(fg[3]/2),fg[4] or 255} end
   return fg,bg,color(pen.underline,false) or fg
 end
@@ -563,7 +568,7 @@ function TerminalView:visible_row(index)
   return self.terminal:row(index-self.history_rows)
 end
 function TerminalView:draw()
-  self:draw_background(style.background); core.push_clip_rect(self.position.x,self.position.y,self.size.x,self.size.y)
+  self:draw_background(COLORS.background or style.background); core.push_clip_rect(self.position.x,self.position.y,self.size.x,self.size.y)
   local header=self:header_height()
   if self.remote_header then self.remote_header:draw(self.position.x,self.position.y,self.size.x)end
   core.push_clip_rect(self.position.x,self.position.y+header,self.size.x,self:body_height())
@@ -572,13 +577,15 @@ function TerminalView:draw()
     oy=oy+header
     local first=common.clamp(math.floor(self.scroll.y/self.lh)+1,1,count)
     local last=common.clamp(math.floor((self.scroll.y+self:body_height())/self.lh)+1,1,count)
-    self.render_theme.foreground,self.render_theme.background=style.text,style.background
+    self.render_theme.foreground=COLORS.foreground or style.text
+    self.render_theme.background=COLORS.background or style.background
     self.render_context:draw(ox,oy,self.cw,self.lh,first,last)
     self:draw_selection(ox,oy,first,last)
     local state=self.state; local cursor=state and self.history_rows+state.row
     if state and (state.modes&terminal.CURSOR_VISIBLE)~=0 and not self.dead and cursor>=first and cursor<=last then
       local x=ox+(state.col-1)*self.cw; local y=oy+(cursor-1)*self.lh
-      local caret={style.caret[1],style.caret[2],style.caret[3],core.active_view==self and 200 or 90}
+      local base=COLORS.cursor or style.caret
+      local caret={base[1],base[2],base[3],core.active_view==self and 200 or 90}
       if state.cursor_style==3 or state.cursor_style==4 then renderer.draw_rect(x,y+self.lh-2,self.cw,2,caret)
       elseif state.cursor_style==5 or state.cursor_style==6 then renderer.draw_rect(x,y,2,self.lh,caret)
       else renderer.draw_rect(x,y,self.cw,self.lh,caret) end
@@ -613,4 +620,11 @@ keymap.add{['cmd+up']='terminal:previous-prompt',['cmd+down']='terminal:next-pro
   ['cmd+g']='terminal:find-next',['cmd+shift+g']='terminal:find-previous',
   ['cmd+=']='terminal:zoom-in',['cmd+shift+=']='terminal:zoom-in',
   ['cmd+-']='terminal:zoom-out',['cmd+0']='terminal:zoom-reset'}
+-- colors: {foreground=,background=,cursor=,selection_background=,palette={[0..15]=}}
+-- as RGBA tables. Panes read these every frame, so open ones change at once.
+function TerminalView.set_colors(colors)
+  COLORS=colors or {}
+  for i=0,15 do PALETTE[i]=COLORS.palette and COLORS.palette[i] or DEFAULT_PALETTE[i] end
+  core.redraw=true
+end
 return TerminalView

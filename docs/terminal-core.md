@@ -355,6 +355,23 @@ the system clipboard under `write`, through `lua/terminal/viewsignals.lua`,
 which also publishes a local pane's events on the bus under its `studio-N`
 identity. `tests/terminal_signals.lua` covers all of this.
 
+Studio's `terminal:import-ghostty-config` (BMUX-54) copies a Ghostty config
+once; editing the Ghostty file later changes nothing until it runs again.
+`lua/ghosttyconfig.lua` reads `$XDG_CONFIG_HOME/ghostty/config` (then, on
+macOS, `~/Library/Application Support/com.mitchellh.ghostty/config`) with its
+`config-file` includes and `theme` (which sits beneath the config, picking
+`dark:` from a light/dark pair). It takes `font-family` (found by file name in
+the font folders), `font-size`, hex `foreground`, `background`, `cursor-color`,
+`selection-background` and `palette` 0-15, and keybinds whose action has a
+Studio command: copy, font size, `jump_to_prompt`, search and `new_split`.
+`core/ghosttyimport.lua` applies them. The font goes through the font
+settings; colors and keybinds are stored and applied again at every start.
+Keybinds are added in front of a stroke's existing commands, so an editor
+keeps its own Cmd-C. Every other key, global or sequence keybind, named color
+and missing include or theme is logged with its file and line.
+`tests/ghostty_config_import.lua` and `tests/studio_ghostty_import.lua` cover
+it.
+
 OSC 8 also changes the active cursor's link. `src/llink.c/h` owns copied key/URI
 strings in a pool per screen. An explicit ID interns the (ID, URI) pair; each
 open without an ID creates a distinct identity, even for the same URI. One
