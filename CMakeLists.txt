@@ -1761,6 +1761,8 @@ list(APPEND BOGGART_LUA_SUITES testrun_cli)
 list(APPEND BOGGART_LUA_SUITES swarmbench)
 # BSWARM-70: the watchdog names stalled latch/io waits and CPU spins
 list(APPEND BOGGART_LUA_SUITES watchdog_liveness)
+# BSWARM-71: Phase 5 prove-it bench -- spin, never-answered wait, stalled worker
+list(APPEND BOGGART_LUA_SUITES liveness_bench)
 list(APPEND BOGGART_LUA_SUITES bench_control_unix)
 list(APPEND BOGGART_LUA_SUITES ctxgraph_fresh)
 list(APPEND BOGGART_LUA_SUITES provider_claude_loader)

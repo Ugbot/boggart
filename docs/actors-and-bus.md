@@ -235,6 +235,18 @@ These are load-bearing; the pool must respect them:
 5. **Prove it.** A deterministic bench (mock wire) that reproduces a Lua spin, a
    never-answered wait, and a stalled worker, and **asserts the safepoint kill
    fires** and the bus shows exactly where it stalled.
+   - **Shipped:** `tests/liveness_bench.lua` (ctest `liveness_bench`). Spin: the
+     scheduler's spin probe reports `agent:spin` from inside the spin and
+     unwinds the agent at `spin_kill_ms`; a bystander agent then finishes.
+     Never-answered wait: a capability call parked on io forever is reported
+     as `agent:stalled` (wait `io`), killed, and its cancel callback runs once.
+     Stalled worker: one item of `workers.map` spins on its thread; the waiting
+     agent is reported stalled on a `worker` wait, and the map's timeout now
+     kills outstanding workers before joining (it used to hang in join), so the
+     map returns the finished items and `worker:killed` is on the bus.
+   - **Loop-lag budgets** (worst lateness of a 10 ms probe timer): spin
+     `spin_kill_ms` + 150 ms (the spin holds the loop until it is unwound);
+     never-answered wait and stalled worker 100 ms. The bench fails past them.
 
 ## Risks / open
 

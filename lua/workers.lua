@@ -124,9 +124,14 @@ end
     -- of blocking it. The timer wakes us (sets .decision) once the batch is in.
     -- labelled so a watchdog report says "worker", not a bare latch
     local latch = { decision = nil, wait_kind = "worker" }
+    local me = bog.sched.current and bog.sched.current()
     local timer = uv.new_timer()
     timer:start(1, 2, function()
+      local before = got
       while collect_one() do end
+      -- each result is progress: a long batch that keeps delivering is not a
+      -- stalled wait to the watchdog, a silent one is
+      if got > before and me ~= nil and bog.sched.progress then bog.sched.progress(me) end
       if got >= n or os.time() > deadline then
         timer:stop(); timer:close(); latch.decision = true
       end
@@ -141,6 +146,12 @@ end
     end
   end
 
+  -- Timed out with items outstanding: a worker still computing may never
+  -- finish (a spin, a wedged item), and join() would wait for it forever,
+  -- turning a bounded map into a hung turn. Kill lands at the worker's next
+  -- safepoint, so join() then returns; a worker that already finished
+  -- ignores it.
+  if got < n then for _, h in ipairs(pool) do raw.kill(h) end end
   for _, h in ipairs(pool) do raw.join(h) end
   return results, errors, got
 end
