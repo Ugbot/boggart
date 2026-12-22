@@ -251,7 +251,7 @@ be written in Lua nor handed to an external station?"** That list is short.
    `uv`/`http`/`swarm`/`mcp` are all *deliberately absent*. Generated code does
    not receive raw `sys`, `db`, `data`, or the tool registry. It receives
    mediated `sys.<name>` functions, `gold.re`, mediated
-   `gold.fs.read/write/glob`, and admitted `tools.call`/`tools.names` facades.
+   `gold.fs.read/write/glob`, and admitted `tools.call`/`names`/`search`/`describe` facades.
    Each effectful or registry facade crosses the common invocation gate, where
    inherited permission, policy, approval and call-quota restrictions are
    intersected before trusted host dispatch. Nested calls, fallbacks, child

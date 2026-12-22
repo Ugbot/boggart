@@ -204,6 +204,23 @@ local function chain(context)
   add(M.current()); add(context)
   return out
 end
+-- permits(name) -> false when the current authority turns `name` off before
+-- any argument is seen: an enclosing set that failed, an agent allow set that
+-- leaves it out, or a tool policy deny in any state of the chain or the global
+-- one. Listings (tools.search, tool_search) hide such tools so a caller is not
+-- shown what it cannot run. It is a filter, not the gate: M.call still decides
+-- every call in full, rules, guards and policy scopes included.
+function M.permits(name)
+  local perm=require('perm')
+  local ok,states=pcall(chain,nil)
+  if not ok then return false end
+  for _,s in ipairs(states) do
+    if s.blocked or s.invalid then return false end
+    if s.allow and not require('tools').allowed(s.allow,name) then return false end
+    if perm.tool_denied(s.state,name) or perm.tool_denied(s.source,name) then return false end
+  end
+  return not perm.tool_denied(perm.state(),name)
+end
 -- The tool_policy maps are kept apart from the rest of the signature: an
 -- entry that only WIDENED while a call waited on its approval (the "always" a
 -- human gave in answer to that very ask, BMUX-240) does not change what this

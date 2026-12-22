@@ -95,7 +95,9 @@ end
 -- Resolve a query against a list of candidate { name, description } entries.
 --   "select:a,b"  exact names, in the order given
 --   "+prefix rest" names must contain "prefix"; rest ranks
---   "words..."    ranked by term hits, name hits weighing more
+--   "words..."    hybrid ranking (lua/toolindex.lua): stemmed bm25 over name
+--                 words, description and parameters, fused with an embedding
+--                 list when one is configured, reranked on rare name words
 local function resolve(query, cands, max)
   query = tostring(query or ""):match("^%s*(.-)%s*$")
   max = tonumber(max) or M.DEFAULT_RESULTS
@@ -116,34 +118,38 @@ local function resolve(query, cands, max)
   for w in query:lower():gmatch("%S+") do
     if w:sub(1, 1) == "+" and #w > 1 then must = w:sub(2) else terms[#terms + 1] = w end
   end
-  local scored = {}
-  for _, c in ipairs(cands) do
-    local name, desc = c.name:lower(), tostring(c.description or ""):lower()
-    if not must or name:find(must, 1, true) then
-      local s = must and 1 or 0
-      for _, t in ipairs(terms) do
-        if name == t then s = s + 10
-        elseif name:find(t, 1, true) then s = s + 4 end
-        if desc:find(t, 1, true) then s = s + 1 end
-      end
-      if s > 0 then scored[#scored + 1] = { name = c.name, s = s } end
+  local pool = cands
+  if must then
+    pool = {}
+    for _, c in ipairs(cands) do
+      if c.name:lower():find(must, 1, true) then pool[#pool + 1] = c end
     end
   end
-  table.sort(scored, function(a, b)
-    if a.s ~= b.s then return a.s > b.s end
-    return a.name < b.name
-  end)
+  local names = {}
+  if #terms > 0 then
+    for _, r in ipairs(require("toolindex").rank(pool, table.concat(terms, " "))) do
+      names[#names + 1] = r.name
+    end
+  end
+  -- a bare "+prefix" (or one whose words matched nothing) lists the prefix's
+  -- tools by name
+  if must and #names == 0 then
+    for _, c in ipairs(pool) do names[#names + 1] = c.name end
+    table.sort(names)
+  end
   local out = {}
-  for i = 1, math.min(max, #scored) do out[i] = scored[i].name end
+  for i = 1, math.min(max, #names) do out[i] = names[i] end
   return out, {}
 end
+M.resolve = resolve
 
 local function registry_cands()
   local tools = bog.tools
   local out = {}
   for _, name in ipairs(tools.names()) do
     if name ~= M.NAME and not name:find("^skill__") then
-      out[#out + 1] = { name = name, description = tools.registry[name].description }
+      local d = tools.registry[name]
+      out[#out + 1] = { name = name, description = d.description, input_schema = d.input_schema }
     end
   end
   return out
@@ -452,7 +458,14 @@ function M.run(a)
     return "Tool error: [validation_error] tool_search needs a 'query' "
       .. "(\"select:name\" or keywords)"
   end
-  local names, missing = resolve(a.query, registry_cands(), a.max_results)
+  -- What the caller may not run is not offered (invoke.permits): an agent
+  -- with an allow set, or a tool policy deny, sees no schema for it.
+  local cands = {}
+  local permits = require("invoke").permits
+  for _, c in ipairs(registry_cands()) do
+    if permits(c.name) then cands[#cands + 1] = c end
+  end
+  local names, missing = resolve(a.query, cands, a.max_results)
   if #names == 0 then
     local msg = "No tools matched " .. string.format("%q", a.query) .. "."
     if #missing > 0 then msg = msg .. " Unknown: " .. table.concat(missing, ", ") .. "." end

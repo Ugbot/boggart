@@ -658,6 +658,19 @@ function M.tool_entry(tbl, name)
   return tbl["*"]
 end
 
+-- tool_denied(st, name) -> true when st's tool policy turns `name` off
+-- whatever its arguments: an explicit deny (exact or glob), an invalid entry
+-- (decide_one denies those), or edit turned off for an edit-class tool. Rules
+-- and guards judge arguments, so they are not consulted: this is what a
+-- listing can hide without knowing the call (tools.search, tool_search).
+function M.tool_denied(st, name)
+  if type(st) ~= "table" or type(name) ~= "string" then return false end
+  local e = M.tool_entry(st.tool_policy, name)
+  if e ~= nil and e ~= "allow" and e ~= "ask" then return true end
+  return name ~= "edit" and M.EDIT_CLASS[name] == true
+    and M.tool_entry(st.tool_policy, "edit") == "deny"
+end
+
 -- What a rule matches against, per tool: the thing a human would name when
 -- saying "not that one". Unknown tools match on a compact rendering of their
 -- input so a rule can still address them.

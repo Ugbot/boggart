@@ -999,6 +999,21 @@ local function tool_env()
       local result,err=require("invoke").call(nil,"registry.names",{})
       if err then error("Tool error: ["..err.code.."] "..err.message,0) end
       return result
+    end,
+    -- search(q, {limit=, offset=}) -> {query, total, offset, results={{name,
+    -- signature, score}}}; describe(name | {names}) -> {{name, description,
+    -- signature, input_schema} | {name, error}}. A program finds a tool by
+    -- what it does instead of guessing from names().
+    search=function(q,opts)
+      opts=type(opts)=="table" and opts or {}
+      local result,err=require("invoke").call(nil,"registry.search",{query=q,limit=opts.limit,offset=opts.offset})
+      if err then error("Tool error: ["..err.code.."] "..err.message,0) end
+      return result
+    end,
+    describe=function(paths)
+      local result,err=require("invoke").call(nil,"registry.describe",{paths=paths})
+      if err then error("Tool error: ["..err.code.."] "..err.message,0) end
+      return result
     end},
     events={notify=function(...) M.check_restricted();return events.notify(...) end},
     string=clone(safe_strings), table=bounded_tables(), math=clone(math), utf8=clone(utf8), os=clone(SAFE_OS),
@@ -2230,8 +2245,21 @@ local function closed_effect(name, d)
   if e then return CLOSED[e] or "unknown" end
   return d.body and "pure" or "unknown"
 end
+-- Program-facing registry search (lua/toolindex.lua): read-only capabilities
+-- of their own, like registry.names, so policy can deny them separately. Both
+-- list only what the caller's authority permits (invoke.permits).
+local function permitted(name) return require("invoke").permits(name) end
+local registry_reads = {
+  ["registry.search"] = function(a)
+    return require("toolindex").search(a.query, {limit=a.limit, offset=a.offset}, permitted)
+  end,
+  ["registry.describe"] = function(a)
+    return require("toolindex").describe(a.paths, permitted)
+  end,
+}
 local function descriptor(name)
   if name=="registry.names" then return {id=name,version="1",effect="read",declared_effect="read",legacy_name="tools",_entry=M,_runner=M.names} end
+  if registry_reads[name] then return {id=name,version="1",effect="read",declared_effect="read",legacy_name="tools",_entry=M,_runner=registry_reads[name]} end
   if primitive_runners[name] then
     local method=name:sub(5)
     local legacy=({read="read",write="write",listdir="list",stat="read",glob="list",mkdir_p="write",exec="bash",shell="bash",rmtree="write",chmod="write"})[method]
@@ -2274,6 +2302,7 @@ local function descriptor(name)
 end
 require("invoke").bind(M,descriptor,function(name,args)
   if name=="registry.names" then return M.names() end
+  if registry_reads[name] then return registry_reads[name](args) end
   if primitive_runners[name] then
     return table.pack(primitive_runners[name](table.unpack(args.values,1,args.values.n)))
   end
@@ -2296,7 +2325,7 @@ end
 local DECLARED = { read = true, pure = true, mediated = true, record = true, write = true,
   exec = true, destructive = true, unknown = true }
 function M.declared_effect(name)
-  if name == "registry.names" then return "read", true end
+  if name == "registry.names" or registry_reads[name] then return "read", true end
   if primitive_runners[name] then return primitive_effects[name:sub(5)] or "write", true end
   -- a built-in that is not registered in this run (the swarm tools outside a
   -- swarm) still has its audited effect, so a front end asking about the name

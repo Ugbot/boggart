@@ -31,8 +31,8 @@ The three patterns that make a skill trustworthy, in one line each:
   },
   body = [=[                     -- runs SANDBOXED: no require/load/io/package
     -- receives `args`; MUST return a string. Facades: mediated sys functions,
-    -- gold.re, gold.fs.read/write/glob, json, tools.call/names, events.notify,
-    -- safe os time/getenv, and copied string/table/math/utf8 libraries.
+    -- gold.re, gold.fs.read/write/glob, json, tools.call/names/search/describe,
+    -- events.notify, safe os time/getenv, and copied string/table/math/utf8 libraries.
     -- db, data, other gold facets and the raw registry are unavailable.
     -- Signal failure by returning "Tool error: [kind] …".
     if type(args.path) ~= "string" then return "Tool error: [invalid] need 'path'" end

@@ -152,5 +152,48 @@ end
 local r = bog.tools.run("tool_search", { query = "select:kv" })
 ok(type(r) == "string" and r:find("\"kv\""), "tool_search runs through the registry")
 
+-- ---- programs: tools.search / tools.describe inside the tool environment ----
+do
+  local invoke = require("invoke")
+  local auto = { mode = "auto", guards = false }
+  local function prog(code, allow)
+    return invoke.string(invoke.context({ state = auto, allow = allow }), "lua", { code = code })
+  end
+  local top = prog([[local r = tools.search("plan step", {limit = 3})
+    return r.results[1].name .. "|" .. #r.results .. "|" .. r.total .. "|" .. r.results[1].signature]])
+  local name, n, total, sig = tostring(top):match("^(.-)|(%d+)|(%d+)|(.*)$")
+  ok(name == "plan_step", "tools.search ranks inside a program (" .. tostring(top) .. ")")
+  ok(tonumber(n) == 3 and tonumber(total) >= 3, "tools.search honours limit and reports a total")
+  ok(sig and sig:find("^plan_step%(") and #sig <= 512, "results carry a one-line signature")
+  local second = prog([[local a = tools.search("plan", {limit = 2})
+    local b = tools.search("plan", {limit = 2, offset = 2})
+    return a.results[1].name ~= b.results[1].name and b.offset == 2 and "paged" or "same"]])
+  ok(second == "paged", "offset pages through the results")
+  local d = prog([[local r = tools.describe({"plan_step", "no_such_tool"})
+    return r[1].name .. "|" .. type(r[1].input_schema) .. "|" .. tostring(r[2].error)]])
+  ok(d == "plan_step|table|not found", "tools.describe returns schemas and says what is missing (" .. tostring(d) .. ")")
+  ok(prog([[return tools.describe("plan_step")[1].name]]) == "plan_step", "describe takes one name too")
+
+  -- policy: what the caller may not run is not listed or described
+  local st = require("perm").state()
+  local saved = st.tool_policy
+  st.tool_policy = { plan_step = "deny" }
+  local hidden = prog([[local r = tools.search("plan step", {limit = 50})
+    for _, x in ipairs(r.results) do if x.name == "plan_step" then return "listed" end end
+    return tools.describe("plan_step")[1].error or "described"]])
+  ok(hidden == "not found", "a tool policy deny hides the tool from search and describe (" .. tostring(hidden) .. ")")
+  ok(not ts.run({ query = "plan step" }):find("\"plan_step\""), "and from the model's tool_search")
+  st.tool_policy = saved
+
+  local allow = { lua = true, ["registry.search"] = true, ["registry.describe"] = true, plan_new = true }
+  local scoped = prog([[local seen = {}
+    for _, x in ipairs(tools.search("plan", {limit = 50}).results) do seen[#seen + 1] = x.name end
+    return table.concat(seen, ",")]], allow)
+  ok(scoped:find("plan_new") and not scoped:find("plan_step"),
+     "an agent's allow set narrows what search lists (" .. tostring(scoped) .. ")")
+  ok(tostring(prog([[return tools.search("plan")]], { lua = true })):find("not permitted"),
+     "search is a capability of its own: an allow set without it is refused")
+end
+
 io.write(string.format("toolsearch: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end

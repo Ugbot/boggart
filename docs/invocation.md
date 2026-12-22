@@ -98,7 +98,14 @@ metatables. `sys` compatibility functions enter individually named capabilities
 (`sys.read`, `sys.write`, `sys.exec`, etc.), with legacy write/bash guards applied
 to their effectful aliases. `gold.re` remains available as pure helpers;
 `gold.fs.read`, `write` and `glob` use the mediated facade. `tools.names` enters
-`registry.names`, so registry enumeration can be denied separately. `db`, `data`
+`registry.names`, so registry enumeration can be denied separately.
+`tools.search(q, {limit, offset})` and `tools.describe(name | {names})` enter
+`registry.search` and `registry.describe` the same way. They rank with the
+hybrid index in `lua/toolindex.lua` and return one-line signatures and
+schemas. A tool the caller's authority turns off before any argument is seen
+(an allow set that leaves it out, a tool policy deny) is left out of results,
+and describing it answers `not found` (`invoke.permits`). That is a listing
+filter: each call is still admitted in full. `db`, `data`
 and other `gold` features are deliberately unavailable pending explicit
 capability adapters. Trusted installed modules remain privileged. Lua hooks and
 these facades are not an OS sandbox.

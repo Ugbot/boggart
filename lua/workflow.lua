@@ -212,7 +212,7 @@ function M.start(id, options)
       -- Generated tool mediation alone does not pin its mutable legacy registry.
       -- All workflow-source effects must use declared versioned ctx:call adapters.
       for name in pairs(env.sys) do env.sys[name]=unversioned end
-      env.tools={call=unversioned,names=unversioned}
+      env.tools={call=unversioned,names=unversioned,search=unversioned,describe=unversioned}
       for name in pairs(env.gold.fs) do env.gold.fs[name]=unversioned end
       env.events={notify=unversioned}
       env.os.getenv=unversioned
