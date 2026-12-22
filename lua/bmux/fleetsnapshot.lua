@@ -32,6 +32,7 @@ local function record(r)
     if n.body~=nil then out.notification.body=text(n.body,1024,true)end
   end
   if r.attention~=nil then need(type(r.attention)=='boolean','invalid Fleet attention');out.attention=r.attention end
+  if r.discovered~=nil then need(r.discovered==true,'invalid discovered flag');out.discovered=true end
   if r.parent~=nil then out.parent=identity(r.parent);need(out.parent~=out.id,'self-parented Fleet record')end
   -- a structured foreign agent (BMUX-182) executes through the server's
   -- adapter, not a terminal; its provider session is the provider's string id

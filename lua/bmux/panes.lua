@@ -32,7 +32,8 @@ local function directory()
   return uv.fs_mkdtemp(template)
 end
 
--- new{terminals=, registry=, serve_socket=, serve_url=} -> host | nil, why
+-- new{terminals=, registry=, serve_socket=, serve_url=, owned=} -> host | nil, why
+-- owned(entry) says a terminal belongs to a Fleet launch, which discovery skips
 function M.new(opts)
   local terminals=assert(opts.terminals,'pane host needs a terminal registry')
   local dir,why=directory();if not dir then return nil,why end
@@ -47,9 +48,13 @@ function M.new(opts)
   self.server=server
   terminals:pane_context{names=NAMES,env=function(entry)return self:_open(entry)end,
     ended=function(entry)self:retire(entry)end}
-  -- One sweep for every pane: wrapper heartbeats and dead shells. No per-pane timer.
+  -- provider CLIs started in a pane without the wrapper (BMUX-337)
+  self.discover=require('bmux.discover').new{registry=self.service.registry,service=self.service,
+    owned=opts.owned,changed=opts.changed}
+  -- One sweep for every pane: wrapper heartbeats, dead shells and unwrapped
+  -- agents in the foreground. No per-pane timer.
   self.timer=uv.new_timer()
-  self.timer:start(1000,1000,function()if self.server then pcall(self.service.expire,self.service)end end)
+  self.timer:start(1000,1000,function()if self.server then self:sweep()end end)
   self.timer:unref()
   return self
 end
@@ -70,11 +75,17 @@ function Host:_open(entry)
   return env
 end
 
+function Host:sweep()
+  pcall(self.service.expire,self.service)
+  pcall(self.discover.sweep,self.discover,self.by_entry)
+end
+
 function Host:pane_of(entry)return self.by_entry[entry]end
 
 function Host:retire(entry)
   local id=self.by_entry[entry];if not id then return end
   self.by_entry[entry]=nil;self.service:revoke(id)
+  if self.discover then self.discover:_end(entry,'owning pane closed; exit status unknown')end
 end
 
 function Host:close()

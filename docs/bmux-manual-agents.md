@@ -133,6 +133,25 @@ overrides: at most 64 unique entries/64KiB, dense indexes and valid variable
 names. The native terminal controls TERM/COLORTERM and its inherited private
 agent-channel descriptor. No shell startup files are changed.
 
+## Agents started without the wrapper (BMUX-337)
+
+A provider CLI that bypasses the wrapper still appears in Fleet when it runs in
+a **server** pane (`boggart serve`). This covers an absolute path, an alias, or
+a shell that reset PATH. The pane host's one-second sweep reads each pane's
+foreground job from the kernel (`terminal:foreground_process()`: the process
+group leader's pid and first arguments, via `KERN_PROCARGS2` on macOS and
+`/proc/<pid>/cmdline` on Linux). It lists `claude`, `codex`, `gemini` or
+`opencode` it finds there, including one run by `node`/`python`, as a row
+marked `discovered`.
+
+A discovered row is an observation: pid, cwd and the pane's terminal (clients
+focus by terminal), with no stop, prompt or approval capability and no event
+token. When the job leaves the foreground the row ends `exited`, exit status
+unknown, and it also ends when its pane closes. A pane whose wrapper already
+registered an agent, and a terminal that a Fleet launch owns, are skipped, so
+nothing is listed twice. Studio's local panes still rely on the wrapper.
+`tests/bmux_fleet_discover.lua` covers it.
+
 ## Verification and remaining work
 
 `tests/control_unix.lua` exercises real requests, native health, permissions,

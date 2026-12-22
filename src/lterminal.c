@@ -16,8 +16,11 @@
 #include <stdio.h>
 #if defined(__APPLE__)
 #include <libproc.h>
+#include <sys/types.h>
+#include <sys/sysctl.h>
 #elif defined(__linux__)
 #include <unistd.h>
+#include <fcntl.h>
 #endif
 #include "terminal-source.h"
 #define TERMINAL_MT "boggart.terminal"
@@ -427,6 +430,50 @@ static int l_foreground_group(lua_State *L) {
   if (error) { lua_pushnil(L); lua_pushstring(L,uv_strerror(error)); return 2; }
   lua_pushinteger(L,group); return 1;
 }
+/* The foreground job of the terminal: its process group leader's pid and the
+ * first arguments of its command line, read from the kernel (macOS
+ * KERN_PROCARGS2, Linux /proc/<pid>/cmdline). Fleet discovery (BMUX-337) uses
+ * it to see a provider CLI started in a pane without a wrapper. Only this
+ * terminal's own foreground is readable, never an arbitrary pid. nil when the
+ * terminal has no live process or the platform cannot say. */
+#define FOREGROUND_ARGS 4
+#define FOREGROUND_ARG_BYTES 1024
+static void push_args(lua_State *L,const char *at,const char *end) {
+  lua_createtable(L,FOREGROUND_ARGS,0); int n=0;
+  while (at<end && n<FOREGROUND_ARGS) {
+    const char *stop=memchr(at,0,(size_t)(end-at)); size_t length=stop ? (size_t)(stop-at) : (size_t)(end-at);
+    lua_pushlstring(L,at,length<FOREGROUND_ARG_BYTES ? length : FOREGROUND_ARG_BYTES); lua_rawseti(L,-2,++n);
+    at+=length+1;
+  }
+}
+static int l_foreground_process(lua_State *L) {
+  terminal *t=check(L); int64_t group;
+  if (!t->process || bpty_foreground_group(t->process,&group) || group<=0) { lua_pushnil(L); return 1; }
+#if defined(__APPLE__)
+  int mib[3]={CTL_KERN,KERN_PROCARGS2,(int)group}; size_t size=0;
+  if (sysctl(mib,3,NULL,&size,NULL,0)<0 || size<sizeof(int) || size>(1u<<20)) { lua_pushnil(L); return 1; }
+  char *buffer=malloc(size); if (!buffer) { lua_pushnil(L); return 1; }
+  if (sysctl(mib,3,buffer,&size,NULL,0)<0 || size<sizeof(int)) { free(buffer); lua_pushnil(L); return 1; }
+  int argc; memcpy(&argc,buffer,sizeof argc);
+  /* argc, the exec path, NUL padding, then argv */
+  const char *at=buffer+sizeof argc,*end=buffer+size;
+  at=memchr(at,0,(size_t)(end-at)); if (!at) { free(buffer); lua_pushnil(L); return 1; }
+  while (at<end && !*at) at++;
+  /* argv ends after argc strings; the environment follows it */
+  const char *last=at; for (int i=0;i<argc && last<end;i++) { const char *z=memchr(last,0,(size_t)(end-last)); last=z ? z+1 : end; }
+  lua_createtable(L,0,2); lua_pushinteger(L,(lua_Integer)group); lua_setfield(L,-2,"pid");
+  push_args(L,at,last); lua_setfield(L,-2,"argv"); free(buffer); return 1;
+#elif defined(__linux__)
+  char path[64],buffer[FOREGROUND_ARGS*FOREGROUND_ARG_BYTES]; snprintf(path,sizeof path,"/proc/%lld/cmdline",(long long)group);
+  int fd=open(path,O_RDONLY|O_CLOEXEC); if (fd<0) { lua_pushnil(L); return 1; }
+  ssize_t n=read(fd,buffer,sizeof buffer); close(fd);
+  if (n<=0) { lua_pushnil(L); return 1; }
+  lua_createtable(L,0,2); lua_pushinteger(L,(lua_Integer)group); lua_setfield(L,-2,"pid");
+  push_args(L,buffer,buffer+n); lua_setfield(L,-2,"argv"); return 1;
+#else
+  lua_pushnil(L); return 1;
+#endif
+}
 static int l_close(lua_State *L) {
   lua_getiuservalue(L,1,1);boggart_channel_close(L,-1);lua_pop(L,1);
   terminal *t = luaL_checkudata(L, 1, TERMINAL_MT);
@@ -778,7 +825,7 @@ int luaopen_boggart_terminal(lua_State *L) {
   const luaL_Reg methods[] = { {"feed", l_feed}, {"finish", l_finish}, {"reset", l_reset}, {"resize", l_resize}, {"state", l_state},
     {"row", l_row}, {"plain_tail",l_plain_tail}, {"find",l_find}, {"prompts",l_prompts}, {"clear_history",l_clear_history}, {"row_versions",l_row_versions}, {"snapshot", l_snapshot}, {"damage", l_damage}, {"ack_damage", l_ack},
     {"replies", l_replies}, {"events", l_events}, {"clipboard_policy", l_clipboard_policy},
-    {"write",l_write}, {"process_state",l_process_state}, {"working_directory",l_working_directory}, {"foreground_group",l_foreground_group}, {"channel",l_channel},
+    {"write",l_write}, {"process_state",l_process_state}, {"working_directory",l_working_directory}, {"foreground_group",l_foreground_group}, {"foreground_process",l_foreground_process}, {"channel",l_channel},
     {"geometry",l_geometry}, {"process_revision",l_process_revision},
     {"watch",l_watch},{"watch_state",l_watch_state},
     {"width",l_width}, {"take",l_take},

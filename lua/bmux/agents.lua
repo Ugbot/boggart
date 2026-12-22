@@ -103,6 +103,8 @@ function Host:_record(rec)
     out.notification={title=safe(rec.notification.title,256),body=safe(rec.notification.body,1024)}
   end
   if rec.attention==true then out.attention=true end
+  -- found in a pane's foreground, not registered (BMUX-337)
+  if rec.discovered==true then out.discovered=true end
   -- the one roster (BMUX-161, lua/roster.lua): which source the row is from,
   -- the thread it works in (stable across a relaunch of the same session) and
   -- its parent's thread

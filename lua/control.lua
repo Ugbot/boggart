@@ -1301,7 +1301,14 @@ function M.start(opts)
     local sock = opts.socket
     if sock and sock:sub(1,1) ~= "/" then sock = uv_cwd() .. "/" .. sock end
     local panes, perr = require('bmux.panes').new{terminals=terminals,
-      serve_socket=sock, serve_url=not sock and url or nil}
+      serve_socket=sock, serve_url=not sock and url or nil,
+      -- a Fleet launch's own terminal is listed already (BMUX-337)
+      owned=function(entry)
+        local fleet = M.fleet
+        if not fleet then return false end
+        for _, s in pairs(fleet.sessions) do if s.entry == entry then return true end end
+        return false
+      end}
     M.panes = panes
     if not panes then bog.events.emit("serve:panes_unavailable", { error = tostring(perr) }) end
   end

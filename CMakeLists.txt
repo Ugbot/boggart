@@ -2468,6 +2468,8 @@ list(APPEND BOGGART_BMUX_SUITES bmux_scrollfind)
 list(APPEND BOGGART_BMUX_SUITES bmux_prompt_marks)
 list(APPEND BOGGART_BMUX_SUITES bmux_fleet_client)
 list(APPEND BOGGART_BMUX_SUITES bmux_fleet_source)
+# BMUX-337: a provider CLI started in a pane without the wrapper is listed
+list(APPEND BOGGART_BMUX_SUITES bmux_fleet_discover)
 list(APPEND BOGGART_BMUX_SUITES agent_channel_watch)
 list(APPEND BOGGART_BMUX_SUITES control_unix)
 list(APPEND BOGGART_BMUX_SUITES control_perm_mode)
