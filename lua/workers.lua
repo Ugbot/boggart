@@ -509,9 +509,9 @@ end
 --               serve_pending when inline, so it may park on an approval
 --               bar) and posts the answer back. Without it an ask is refused.
 --               An ask with no approver on the actor goes to this thread's
---               approval providers (perm.add_provider) when any are
---               registered as the coordinator starts, then to the headless
---               policy, the order invoke.call keeps on main.
+--               approval providers (perm.add_provider) as they stand when
+--               the ask is made, then to the headless policy, the order
+--               invoke.call keeps on main.
 --   main_gate   true: the actor runs no gate of its own; every tool call
 --               (main_tools must name them all) comes back to main_run,
 --               which admits and runs it under the agent's full context.
@@ -577,8 +577,9 @@ local function perm_floor()
 end
 
 -- Whether this thread has approval providers (perm.add_provider) for an
--- actor's asks to reach. Read when the coordinator starts: a provider added
--- later is not offered to a turn already running.
+-- actor's ask to reach. Read per ask, not when the coordinator starts: a
+-- reviewer that registers while a long turn runs takes that turn's next ask,
+-- as it would on main, and one removed meanwhile is no longer asked.
 local function providers_live()
   local P = package.loaded.perm
   return P and type(P.providers) == "table" and next(P.providers) ~= nil
@@ -758,8 +759,10 @@ end
 -- first, as they would on main: this state has none of its own. Main says
 -- whether one took the ask; if none did, this state's headless policy
 -- decides, as main's would. base: a profile agent's ask, which main gives
--- only to providers that take those.
-if bog.perm and bog.perm.add_provider and cfg.providers then
+-- only to providers that take those. Always installed, so main's providers
+-- are the ones registered when the ask is made; with none, main answers at
+-- once without queueing the ask behind anything.
+if bog.perm and bog.perm.add_provider then
   local answers = setmetatable({}, { __mode = "k" })
   bog.perm.add_provider("main-thread", {
     base = true,
@@ -867,7 +870,7 @@ function M.coordinator(prompt, opts)
     main_tools = next(specs) and specs or nil,
     system = opts.system, allow = opts.allow, perm = opts.perm, perm_chain = opts.perm_chain,
     inbox = opts.inbox, workdir = opts.workdir, main_gate = opts.main_gate == true or nil,
-    floor = perm_floor(), providers = providers_live() or nil,
+    floor = perm_floor(),
     child_roots = opts.workdir and package.loaded.perm and package.loaded.perm.child_roots or nil,
     session = opts.session, run_id = opts.run_id, parent_id = opts.parent_id })
   self.h = raw.spawn(COORD_SRC, {
@@ -975,6 +978,12 @@ local function run_call(self, ev)
 end
 
 function Coord:serve(ev)
+  -- No provider on main right now: nothing could take the ask, and nothing
+  -- may park, so the actor's headless policy decides without waiting for a
+  -- scheduler sweep (or, inline, for the owner's serve_pending).
+  if ev.kind == "provider" and not providers_live() then
+    return reply(self, ev.cid, { none = true })
+  end
   if ev.kind ~= "approve" and ev.kind ~= "provider"
     and not (type(ev.name) == "string" and self.main_allowed and self.main_allowed[ev.name]) then
     return reply(self, ev.cid, "Tool error: " .. tostring(ev.name) .. " is not a main-thread tool for this coordinator")

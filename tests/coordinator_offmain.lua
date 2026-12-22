@@ -11,7 +11,8 @@
 --     mid-turn revocation binds the next call), the code-mode floor refuses;
 --   * an ask on an actor with no approver reaches main's approval providers
 --     (perm.add_provider), a yes and a no with its reason, before the
---     headless policy.
+--     headless policy, as they stand at each ask (one registered mid-turn
+--     takes the next ask; one removed is no longer asked).
 -- Before this, all three ran their turn on main, which api.agent_free_main
 -- (on here) refuses, or (providers) fell to the actor's headless policy.
 -- Run: boggart --eval tests/coordinator_offmain.lua
@@ -158,6 +159,36 @@ perm.remove_provider("test-reviewer")
 -- with no provider the headless policy decides on the actor, as before
 local _, hout = run_child({ task = 'call:probe:{"tag":"headless"}' })
 ok(not hout:find("PROBE-RAN headless", 1, true), "no provider: headless deny refused the ask (" .. hout .. ")")
+-- Providers are looked up per ask, not when the turn starts: one registered
+-- by a tool mid-turn (on main) takes the next ask, and once it is removed the
+-- ask after that falls to the headless policy again.
+local late = {}
+local function reviewer_tool(name, fn)
+  bog.tools.register(name, { description = "fixture", effect = "read",
+    input_schema = { type = "object", properties = {} }, run = fn })
+end
+reviewer_tool("mcp__fixture__add_reviewer", function()
+  perm.add_provider("late-reviewer", { on_ask = function(rec)
+    late[#late + 1] = rec.input and rec.input.tag
+    return "approve"
+  end })
+  return "reviewer added"
+end)
+reviewer_tool("mcp__fixture__drop_reviewer", function()
+  perm.remove_provider("late-reviewer")
+  return "reviewer removed"
+end)
+local _, lout = run_child({ task = 'call:probe:{"tag":"before"} call:mcp__fixture__add_reviewer:{} '
+  .. 'call:probe:{"tag":"during"} call:mcp__fixture__drop_reviewer:{} call:probe:{"tag":"after"}' })
+ok(lout:find("model on-actor", 1, true), "the late-provider child ran on an actor (" .. lout .. ")")
+ok(lout:find("[reviewer added]", 1, true), "the reviewer was registered mid-turn on main")
+ok(not lout:find("PROBE-RAN before", 1, true), "before it: headless deny refused")
+ok(lout:find("[PROBE-RAN during actor]", 1, true), "a provider added mid-turn approved the next ask")
+ok(#late == 1 and late[1] == "during", "only the ask made while it was registered reached it ("
+  .. table.concat(late, ",") .. ")")
+ok(not lout:find("PROBE-RAN after", 1, true), "once removed, headless deny decided again")
+bog.tools.registry["mcp__fixture__add_reviewer"] = nil
+bog.tools.registry["mcp__fixture__drop_reviewer"] = nil
 perm.state().tool_policy = {}
 perm.state().headless = nil
 
