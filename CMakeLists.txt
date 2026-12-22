@@ -2459,6 +2459,15 @@ if(NOT WIN32)
       $<TARGET_FILE:boggart> --eval tests/serve_perm_mode.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(serve_perm_mode PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+  # approval providers in a live serve (BBONE-66): a headless thread turn's
+  # write is refused with no provider, runs with an approving extension, and a
+  # refusing one's reason reaches the tool_result
+  add_test(NAME serve_perm_provider
+    COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
+      BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+      $<TARGET_FILE:boggart> --eval tests/serve_perm_provider.lua
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(serve_perm_provider PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
   # `boggart thread` (BMUX-190): the CLI in-process, over a socket serve and
   # over a TCP serve found by its token file, with its exit codes
   add_test(NAME thread_cli
