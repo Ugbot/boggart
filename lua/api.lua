@@ -973,8 +973,40 @@ M._openai_decoder = new_openai_decoder -- test hook (tests/openai_reasoning.lua)
 -- event stream (response.output_text.delta, response.function_call_arguments.
 -- delta, response.completed, ...). We translate to/from the same Anthropic block
 -- shape as the other wires, so the agent loop is unchanged.
+-- Whether `model` reasons on the Responses wire (the o-series, gpt-5 and
+-- gpt-oss families): only those accept include=["reasoning.encrypted_content"].
+local function responses_reasons(model)
+  local id = tostring(model or ""):lower():match("([^/]*)$")
+  return id:match("^o%d") ~= nil or id:match("^gpt%-5") ~= nil or id:match("^gpt%-oss") ~= nil
+end
+
+-- The model's own reasoning items, to go back to it: with store=false the
+-- server keeps nothing between requests, so the encrypted reasoning it handed
+-- out is the only way the next request continues the same chain of thought
+-- (and keeps the cached prefix) instead of re-deriving the plan after every
+-- tool call. Only items from this same model: another model cannot decrypt
+-- them (a compaction or a per-call route may send this transcript elsewhere).
+local function responses_reasoning_of(content, model)
+  local items = {}
+  for _, b in ipairs(content) do
+    if b.type == "thinking" and type(b.responses_reasoning) == "table"
+       and (b.responses_model == nil or b.responses_model == model) then
+      for _, it in ipairs(b.responses_reasoning) do
+        if type(it) == "table" and type(it.encrypted_content) == "string" then
+          items[#items + 1] = { type = "reasoning", id = it.id,
+            encrypted_content = it.encrypted_content,
+            summary = type(it.summary) == "table" and it.summary or {} }
+        end
+      end
+    end
+  end
+  return items
+end
+
 local function to_responses_body(body, opts)
   local input = {}
+  local echo = not (opts and opts.reasoning_echo == false)
+  local replayed = false
   for _, m in ipairs(body.messages or {}) do
     if type(m.content) == "string" then
       input[#input + 1] = { role = m.role, content = m.content }
@@ -996,10 +1028,17 @@ local function to_responses_body(body, opts)
             tool_images[#tool_images + 1] = { type = "input_image", image_url = images.data_url(img) }
           end
         end
-        -- `thinking` blocks are dropped: no assistant-reasoning input item.
-        -- (A Responses reasoning item needs the server's own encrypted
-        -- content; a chat-completions block's text or reasoning_details is
-        -- not one, so a session that switches wire loses nothing it could send.)
+        -- `thinking` blocks go back only as this wire's own reasoning items
+        -- (responses_reasoning_of, below). A chat-completions block's text or
+        -- reasoning_details is not one, so it is dropped: a session that
+        -- switches wire loses nothing it could send.
+      end
+      -- A reasoning item goes first, as it came out: the server wants the
+      -- item it produced it with (the message or the function call) after it.
+      if echo and m.role == "assistant" then
+        for _, it in ipairs(responses_reasoning_of(m.content or {}, body.model)) do
+          input[#input + 1] = it; replayed = true
+        end
       end
       -- Order within a turn: the message text, then this turn's function calls,
       -- then (next turn) their outputs. Cross-turn order is preserved by walking
@@ -1023,6 +1062,13 @@ local function to_responses_body(body, opts)
     max_output_tokens = body.max_tokens,
     stream = body.stream and true or false, store = false,
   }
+  -- store=false keeps nothing server-side (no previous_response_id to chain
+  -- on), so ask for the reasoning back, encrypted, to send with the next
+  -- request. A model that does not reason refuses the include, hence the
+  -- family check; route.reasoning_echo = false withholds it altogether.
+  if echo and (replayed or body.reasoning_effort or responses_reasons(body.model)) then
+    out.include = { "reasoning.encrypted_content" }
+  end
   -- OpenAI routes a request to a cache shard by prefix hash; requests sharing
   -- prompt_cache_key land together, so a session's turns keep hitting the
   -- cache instead of being scattered across machines that never saw the prefix.
@@ -1053,6 +1099,7 @@ end
 -- from the data object (it carries its own `type`), so only `data:` lines matter.
 local function new_responses_decoder(on_text, on_think)
   local text, thinking, tool_acc, order = "", "", {}, {}
+  local reasoning = {}   -- the reasoning items, kept whole to send back
   local stop_reason, stream_err, buf = nil, nil, ""
   local usage = { input_tokens = 0, output_tokens = 0,
                   cache_read_input_tokens = 0, cache_creation_input_tokens = 0 }
@@ -1077,7 +1124,14 @@ local function new_responses_decoder(on_text, on_think)
       if acc then acc.args = acc.args .. (evt.delta or "") end
     elseif t == "response.output_item.done" then
       local it = evt.item
-      if type(it) == "table" and it.type == "function_call" then
+      if type(it) == "table" and it.type == "reasoning" then
+        -- Without encrypted_content (a server that ignored the include) the
+        -- item is only an id that store=false never kept: nothing to send.
+        if type(it.encrypted_content) == "string" and it.encrypted_content ~= "" then
+          reasoning[#reasoning + 1] = { id = it.id, encrypted_content = it.encrypted_content,
+            summary = type(it.summary) == "table" and it.summary or {} }
+        end
+      elseif type(it) == "table" and it.type == "function_call" then
         local acc = tool_acc[it.id or evt.item_id]
         if acc then
           acc.id = it.call_id or acc.id
@@ -1138,7 +1192,11 @@ local function new_responses_decoder(on_text, on_think)
 
   local function finish()
     local content = {}
-    if thinking ~= "" then content[#content + 1] = { type = "thinking", thinking = thinking } end
+    if thinking ~= "" or #reasoning > 0 then
+      local blk = { type = "thinking", thinking = thinking }
+      if #reasoning > 0 then blk.responses_reasoning = reasoning end
+      content[#content + 1] = blk
+    end
     if text ~= "" then content[#content + 1] = { type = "text", text = text } end
     local had_tool = false
     for _, id in ipairs(order) do
@@ -1475,6 +1533,10 @@ local function stream_async(body_tbl, on_text, on_think, rt)
           cache_creation_input_tokens = u and u.cache_creation_input_tokens or nil,
         })
       end
+      -- encrypted reasoning is only good for the model that wrote it
+      for _, b in ipairs(msg.content or {}) do
+        if b.responses_reasoning then b.responses_model = tbl.model end
+      end
       return msg, stop
     end
     if status == 401 or status == 403 then cached_headers = nil end
@@ -1498,7 +1560,7 @@ M.stream_async = stream_async
 -- Test hook: the exact wire-specific body a request would send, so the
 -- per-wire transforms (effort mapping, thinking-block cleanup, field renames)
 -- are checkable offline without a live endpoint. See tests/wire.lua. `rt` is
--- the route: its reasoning_echo = false withholds the OpenAI wire's reasoning
+-- the route: its reasoning_echo = false withholds the OpenAI and Responses wires' reasoning
 -- fields (tests/openai_reasoning.lua).
 function M._body_for_wire(w, body, rt)
   -- a provider without images gets a placeholder for each (BBENCH-29); the
@@ -1509,7 +1571,8 @@ function M._body_for_wire(w, body, rt)
     nb.messages = images.strip(body.messages)
     body = nb
   end
-  return (w == "responses" and to_responses_body(body, { cache_key = M.prompt_cache_key(body) }))
+  return (w == "responses" and to_responses_body(body, { cache_key = M.prompt_cache_key(body),
+                                                        reasoning_echo = rt and rt.reasoning_echo }))
     or (w == "openai" and to_openai_body(body, { reasoning_echo = rt and rt.reasoning_echo }))
     or to_anthropic_body(body, { cache_control = rt and rt.cache_control })
 end

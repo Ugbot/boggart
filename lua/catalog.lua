@@ -28,8 +28,9 @@ M.SOURCES = { seed = true, import = true, refresh = true, user = true }
 --
 -- `reasoning_echo` is the one flag whose ABSENCE means yes: the OpenAI wire
 -- sends a model's earlier reasoning back to it unless the model's row says
--- false (a route that rejects unknown message fields). Same shape as
--- `effort = false` withholding reasoning_effort.
+-- false (a route that rejects unknown message fields), and the Responses wire
+-- asks for and sends back its encrypted reasoning items under the same flag.
+-- Same shape as `effort = false` withholding reasoning_effort.
 --
 -- `cache_control` is a PROVIDER flag: whether its anthropic-wire endpoint
 -- honours Anthropic's cache_control. Absent means only claude-* model ids get
