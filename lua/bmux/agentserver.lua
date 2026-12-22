@@ -28,6 +28,29 @@ function M.install(control)
       return response(host:submit(name,body))
     end,name=='launch'and 'launch a single server-owned native agent with literal argv' or 'route a sequence-checked action to the exact live agent runtime')
   end
+  -- Mark agents read (BMUX-42): what a client sends when the person has seen
+  -- an agent somewhere the server cannot observe (a Studio panel, a phone),
+  -- or asks to mark everything read. Idempotent, so it is not sequence-checked:
+  -- an agent already read, gone or unknown is simply not in the answer.
+  route('POST','/fleet/seen',function(host,req)
+    local text=req.body or ''
+    if #text>65536 or not text:match('^%s*{')then return response(nil,{status=400,message='bounded Fleet seen object required'})end
+    local parsed,body=pcall(json.decode,text)
+    if not parsed or type(body)~='table'then return response(nil,{status=400,message='invalid Fleet seen JSON'})end
+    local ids=body.agent_ids
+    if body.all==true then
+      if ids~=nil then return response(nil,{status=400,message='seen takes agent_ids or all, not both'})end
+      ids={};for i,id in ipairs(host.registry.order)do ids[i]=id end
+    elseif type(ids)~='table'or #ids==0 or #ids>1024 then
+      return response(nil,{status=400,message='seen needs agent_ids (1..1024) or all=true'})
+    end
+    local seen={}
+    for _,id in ipairs(ids)do
+      if type(id)~='string'or #id>256 then return response(nil,{status=400,message='agent_ids are strings'})end
+    end
+    for _,id in ipairs(ids)do if host.registry:seen(id)then seen[#seen+1]=id end end
+    return response({seen=#seen>0 and seen or json.array})
+  end,'mark Fleet agents read: {agent_ids=[...]} or {all=true} -> {seen=[ids that were unread]}')
   -- Fleet diff, commit and push (BMUX-158, lua/fleetops.lua): run by the
   -- server against the agent's own cwd, off the loop; the op is polled. A
   -- scoped serve token (BMUX-217) may diff but never commit or push.

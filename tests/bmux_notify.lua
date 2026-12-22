@@ -93,5 +93,30 @@ clients=0;now=now+100
 reg2:update(back.id,back.generation,{attention=true,reported_at='k2'})
 assert(#sent2==2 and back.attention==true,'no viewer: the focused agent still needs you')
 att:close();assert(require('bmux.server').on_changed==nil and reg2.listeners.attention==nil)
+-- The explicit mark-read route (POST /fleet/seen): a client marks agents read
+-- that the server cannot see being looked at, one by one or all at once
+local routes={}
+require('bmux.agentserver').install{fleet={registry=reg2},
+  route=function(method,path,fn)routes[method..' '..path]=fn end}
+local seen_route=assert(routes['POST /fleet/seen'],'POST /fleet/seen is installed')
+local json=require 'json'
+local function post(body)
+  local status,text=seen_route({body=type(body)=='string'and body or json.encode(body)})
+  return status,json.decode(text)
+end
+reg2:update(front.id,front.generation,{attention=true,reported_at='f2'})
+reg2:update(back.id,back.generation,{attention=true,reported_at='k3'})
+assert(front.attention==true and back.attention==true,'both flagged with no viewer')
+local status,body=post{agent_ids={back.id,'no-such-agent'}}
+assert(status==200 and #body.seen==1 and body.seen[1]==back.id,'only the unread agent is reported seen')
+assert(back.attention==false and front.attention==true,'one agent marked read, the other untouched')
+reg2:update(back.id,back.generation,{attention=true,reported_at='k3'})
+assert(back.attention==false,'the event marked read stays read')
+reg2:update(back.id,back.generation,{attention=true,reported_at='k4'})
+status,body=post{all=true}
+assert(status==200 and #body.seen==2 and front.attention==false and back.attention==false,'mark all read')
+status,body=post{all=true}
+assert(status==200 and #body.seen==0,'marking again is a no-op')
+assert(post{}==400 and post{all=true,agent_ids={front.id}}==400 and post('nope')==400,'malformed seen bodies are refused')
 print('bmux_notify: one notification per needs-you edge, debounced, silent while focused, cleared on focus')
 return 0

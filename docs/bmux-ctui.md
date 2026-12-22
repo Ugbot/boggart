@@ -157,6 +157,21 @@ seconds at most, none for the focused pane. It uses `osascript` on macOS and
 `notify-send` where that is on `PATH`; `BOGGART_NOTIFY=off` turns it off (ctest
 sets this for every test). Studio's approval announcement uses the same sink.
 
+A client that knows the person has seen an agent somewhere the server cannot
+observe marks it read with `POST /fleet/seen` (`{"agent_ids": [...]}`, or
+`{"all": true}` for mark-all-read; `FleetClient:mark_seen`). It answers the ids
+that were unread; the same reported event cannot raise them again.
+
+In Studio, any terminal pane that rings the bell or posts an OSC 9/777
+notification while it is not the active view of a focused window gets a ring
+round its edge and a bar on its tab, and lands unread in the notification panel
+(`attention:notifications`, Cmd-Shift-I): newest first, click a row to go to
+its pane, click its dot (or Space) to toggle read/unread.
+`attention:jump-to-unread` (Cmd-Shift-U) focuses the newest unread pane and
+`attention:mark-all-read` clears them all; looking at a pane marks it read
+(`studio/data/core/attention.lua` over `lua/terminal/attention.lua`). This is
+Studio-local state: the server-side per-pane state machine is BMUX-41.
+
 Worker Focus reveals its owning TUI. Ordinary foreign executables expose process
 observations and Stop; Bmux does not infer prompt/approval semantics from text.
 An agent layout reference attaches to its published native terminal, initially

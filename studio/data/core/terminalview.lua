@@ -12,6 +12,7 @@ local Selection=require 'core.terminalselection'
 local config=require 'core.config'
 local Clipboard=require 'terminal.clipboard'
 local ViewSignals=require 'terminal.viewsignals'
+local Attention=require 'core.attention'
 local pane_serial=0
 local TerminalView=View:extend()
 local PALETTE={
@@ -99,6 +100,8 @@ function TerminalView:new(opts)
   end
 end
 function TerminalView:get_name() return self.title..(self.dead and ' [exited]' or '') end
+-- The tab is highlighted while the pane has unread bells or notifications.
+function TerminalView:needs_attention() return Attention.unread(self) end
 function TerminalView:is_text_input() return not self.dead and (not self.remote or self.remote:can_control()) end
 function TerminalView:try_close(close)
   if self.manual_pane then require('core.manualagents').revoke(self)end
@@ -227,6 +230,7 @@ function TerminalView:sync(force)
   if process then self.dead=process.exited and process.eof; if process.error then self.spawn_error=process.error end end
   local events,dropped=self.terminal:events(); self.dropped_events=(self.dropped_events or 0)+dropped
   -- An attached pane's server already published its events on the bus.
+  for _,event in ipairs(events)do Attention.signal(self,event)end
   ViewSignals.apply(self,self.terminal,events,{clipboard=self.clipboard,
     set_clipboard=system.set_clipboard,get_clipboard=system.get_clipboard,
     pane_id=not self.remote and self.owns_terminal and self.pane_id or nil})
@@ -240,6 +244,7 @@ function TerminalView.last_focused() return focused[1] end
 function TerminalView:update()
   TerminalView.super.update(self)
   if core.active_view==self then focused[1]=self end
+  Attention.seen(self)
   local header=self:header_height()
   if self.size.x~=self.last_size.x or self.size.y~=self.last_size.y or header~=self.last_header_height then
     self.last_size.x,self.last_size.y=self.size.x,self.size.y
@@ -639,6 +644,7 @@ function TerminalView:draw()
     end
   end
   core.pop_clip_rect();core.pop_clip_rect(); self:draw_scrollbar()
+  Attention.draw_ring(self)
   if self.spawn_error then common.draw_text(style.font,style.error,self.spawn_error,'left',self.position.x+style.padding.x,self.position.y+style.padding.y,self.size.x,self.font:get_height()) end
 end
 command.add(TerminalView,{

@@ -1,0 +1,74 @@
+-- Studio terminal-pane attention (BMUX-42): an OSC 9 from a background pane
+-- lights its ring and tab, lands unread in the notification panel, and
+-- jump-to-latest-unread focuses it; the pane in front never flags; read and
+-- unread toggle from the panel; mark-all-read clears everything.
+local ok,err=xpcall(function()
+  local core=require 'core';local command=require 'core.command';local style=require 'core.style'
+  local terminal=require 'terminal';local View=require 'core.terminalview'
+  local Attention=require 'core.attention'
+  core.window_focused=true
+  local function frame()core.frame_start=system.get_time();core.step()end
+  local ta <close> =terminal.new(30,5,50);local tb <close> =terminal.new(30,5,50)
+  local a=View{terminal=ta,send=function()return true end}
+  local b=View{terminal=tb,send=function()return true end}
+  local node=core.root_view:get_active_node();node:add_view(a);core.set_active_view(a)
+  core.root_view:open_view_in('right',b)
+  frame();frame()
+  assert(core.active_view==b,'b is in front')
+
+  -- the pane in front rings: nothing is flagged
+  tb:feed('\7');b:sync(true);frame()
+  assert(Attention.state:unread()==0,'the focused pane never asks for attention')
+
+  -- a background pane posts an OSC 9: ring, tab and an unread panel row
+  ta:feed('\27]9;Build done\7');a:sync(true);frame()
+  assert(Attention.unread(a)and a:needs_attention(),'background pane is unread')
+  assert(not b:needs_attention(),'the other pane is not')
+  local dir=assert(os.getenv('BMUX_RENDER_DIR'))
+  core.redraw=true;frame()
+  local path=dir..'/ring.bmp';assert(system.save_screenshot(path))
+  local f=assert(io.open(path,'rb'));local bmp=f:read('a');f:close()
+  local start=string.unpack('<I4',bmp,11);local bw,bh=string.unpack('<i4',bmp,19),string.unpack('<i4',bmp,23)
+  local bits=string.unpack('<I2',bmp,29);local size=bits//8;local stride=((bw*bits+31)//32)*4
+  local function px(x,y)
+    x,y=math.floor(x),math.floor(y)
+    local row=bh>0 and bh-1-y or y;local o=start+row*stride+x*size+1
+    local bl,g,r=bmp:byte(o,o+2);return r,g,bl
+  end
+  local ring=style.attention or style.caret
+  local function is_ring(x,y)local r,g,bl=px(x,y);return math.abs(r-ring[1])<8 and math.abs(g-ring[2])<8 and math.abs(bl-ring[3])<8 end
+  local mid=a.position.y+a.size.y/2
+  assert(is_ring(a.position.x,mid),'ring on the unread pane\'s left edge')
+  assert(is_ring(a.position.x+a.size.x-1,mid),'and its right edge')
+  assert(not is_ring(b.position.x+b.size.x-1,b.position.y+b.size.y/2),'no ring on the pane in front')
+
+  -- the notification panel lists it, newest first, unread
+  local panel=Attention.open_panel()
+  local rows=panel:rows()
+  assert(#rows==1 and not rows[1].read,'one unread row')
+  local name,text=Attention.label(rows[1])
+  assert(text=='Build done','panel row text: '..tostring(text)..' ('..tostring(name)..')')
+  assert(panel:get_name()=='Notifications (1)',panel:get_name())
+  frame()
+  -- toggles read and unread from the panel
+  panel:toggle(1);assert(rows[1].read and not a:needs_attention(),'toggled read')
+  panel:toggle(1);assert(not rows[1].read and a:needs_attention(),'toggled back to unread')
+
+  -- jump to latest unread focuses the pane and marks it read
+  assert(command.perform('attention:jump-to-unread'),'jump command runs')
+  frame()
+  assert(core.active_view==a,'jump focuses the unread pane')
+  assert(not a:needs_attention()and Attention.state:unread()==0,'and it is read')
+  assert(not command.perform('attention:jump-to-unread')or core.active_view==a,'nothing unread: stays put')
+
+  -- two more from b while a is in front, then mark all read
+  tb:feed('\7');b:sync(true);tb:feed('\27]777;notify;Tests;all passed\7');b:sync(true);frame()
+  assert(Attention.state:unread(b)==2,'bell and OSC 777 from the background pane: '..Attention.state:unread(b))
+  local latest=Attention.state:latest_unread()
+  local _,t2=Attention.label(latest);assert(t2=='Tests: all passed','newest first: '..tostring(t2))
+  assert(command.perform('attention:mark-all-read'))
+  assert(Attention.state:unread()==0 and not b:needs_attention(),'mark all read clears every pane')
+  print('studio attention: ring, tab, panel read/unread, jump-to-unread, focused never flags, mark-all-read')
+end,debug.traceback)
+if not ok then io.stderr:write(tostring(err),'\n');rawset(_G,'STUDIO_BOOT_FAILED',true)end
+require('core').quit(true)

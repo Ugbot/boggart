@@ -170,6 +170,25 @@ function Client:git_op(id,generation,action,fields,callback)
     poll(op.id)
   end)
 end
+-- Mark agents read on the server (BMUX-42, POST /fleet/seen): ids is a list
+-- of agent ids, or nil for every agent. Idempotent, so not sequence-checked.
+-- callback(problem|nil, seen_ids).
+function Client:mark_seen(ids,callback)
+  callback=callback or function()end
+  if self.closed then callback(problem('Fleet client closed'));return end
+  if ids~=nil and (type(ids)~='table'or #ids==0)then callback(problem('agent ids required'));return end
+  local body=ids and {agent_ids=ids}or {all=true}
+  return self.transport:request('POST','/fleet/seen',body,function(why,value)
+    if self.closed then return end
+    if why then
+      if why.response and label(why.response.error,1024)then why.message=why.response.error end
+      callback(why);return
+    end
+    local seen=type(value)=='table'and value.seen
+    if type(seen)~='table'then callback(problem('Invalid Fleet seen answer','protocol'));return end
+    callback(nil,seen)
+  end)
+end
 function Client:retry(callback)
   callback=callback or function()end
   if self.closed or self.busy or not self.pending then callback(problem('No uncertain Fleet command to retry'));return end

@@ -252,6 +252,13 @@ function Node:draw_tabs()
       renderer.draw_rect(x - ds, y, ds, h, style.divider)
     end
     if i == self.hovered_tab then color = style.text end
+    -- A view with unread notifications (core/attention.lua) marks its tab
+    -- with a bar along the top edge, so a background tab still asks.
+    local attention = view.needs_attention and view:needs_attention()
+    if attention then
+      color = style.attention or style.caret
+      renderer.draw_rect(x, y, w, math.max(2, math.floor(2 * SCALE + 0.5)), color)
+    end
     core.push_clip_rect(x, y, w, h)
     -- Close box (×), painted on the active or hovered tab; its hit region is
     -- consistent for every tab so a click there closes regardless of paint.
