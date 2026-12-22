@@ -54,7 +54,7 @@ local syntax={chunk=true,return_statement=true,expression_list=true,table_constr
  binary_expression=true,unary_expression=true,dot_index_expression=true,bracket_index_expression=true,
  parenthesized_expression=true,for_statement=true,for_generic_clause=true,empty_statement=true,
  ['true']=true,['false']=true,['nil']=true}
-local function lower(alignment,options,ti)
+local function lower(alignment,options,ti,probe)
  local supplied=options.ast_indexes and options.ast_indexes[ti]
  local association=alignment.variants[ti].ast
  if type(supplied)~='table' or type(supplied.source)~='string' or not association then fail('source_evidence_required') end
@@ -128,9 +128,11 @@ local function lower(alignment,options,ti)
   end
   if n.kind=='function_call' then
    local m=method(n);local args=named(index,child(index,n,'arguments'))
-   if m and within(n,'for_statement') then fail('effectful_loop_unsupported') end
+   -- A loop may repeat a capability call: each observed occurrence is matched
+   -- to its lexical site below. Provider resolutions and observations in a loop
+   -- stay refused, since nothing ties their repetitions to observed evidence.
+   if m and m~='call' and within(n,'for_statement') then fail('effectful_loop_unsupported') end
    if m=='call' then
-    if within(n,'for_statement') then fail('effectful_loop_unsupported') end
     if #args~=2 or not literal(index,args[1]) or not identifier(literal(index,args[1])) then fail('unsupported_call') end
     local declaration=nodes[n.parent] and nodes[nodes[n.parent].parent]
     if not declaration or declaration.kind~='assignment_statement' or nodes[declaration.parent].kind~='variable_declaration' then fail('call_binding_required') end
@@ -190,18 +192,98 @@ local function lower(alignment,options,ti)
  for id in pairs(parameters)do if not used[id] then fail('invalid_parameter') end end
  local trace=alignment.traces[ti]
  if #calls>128 then fail('resource_limit') end
- if #calls~=#trace.steps or #calls==0 then fail('source_correspondence_required') end
+ if #calls==0 then fail('source_correspondence_required') end
  local sites=options.call_sites and options.call_sites[ti]
- if sites and #sites~=#calls then fail('source_correspondence_required') end
- for i,call in ipairs(calls)do
-  local step=trace.steps[i]
-  if sites and sites[i]~=call.node then fail('source_correspondence_required') end
+ if sites then
+  if #sites~=#calls then fail('source_correspondence_required') end
+  for i,call in ipairs(calls)do if sites[i]~=call.node then fail('source_correspondence_required') end end
+ end
+ -- The source's calls form a grammar: sequence, one arm of an if (or none when
+ -- there is no else), and zero or more loop iterations. Each observed trace must
+ -- be exactly one derivation of it, which maps every invocation to the lexical
+ -- call site that made it. Straight-line source derives only the identity map.
+ local function grammar(n)
+  local seq={}
+  if not n then return seq end
+  if call_by_node[n.id] then return {{kind='call',call=call_by_node[n.id]}} end
+  if n.kind=='if_statement' then
+   local arms,has_else={grammar(child(index,n,'consequence'))},false
+   for _,alt in ipairs(children(index,n,'alternative'))do
+    if alt.kind=='else_statement' then has_else=true;arms[#arms+1]=grammar(child(index,alt,'body'))
+    else arms[#arms+1]=grammar(child(index,alt,'consequence')) end
+   end
+   if not has_else then arms[#arms+1]={} end
+   for _,arm in ipairs(arms)do if #arm>0 then return {{kind='branch',arms=arms}} end end
+   return seq
+  end
+  if n.kind=='for_statement' then
+   local inner=grammar(child(index,n,'body'))
+   return #inner>0 and {{kind='loop',body=inner}} or seq
+  end
+  for _,id in ipairs(n.children)do
+   for _,item in ipairs(grammar(nodes[id]))do seq[#seq+1]=item end
+  end
+  return seq
+ end
+ local top=grammar(body)
+ local control=false
+ for _,item in ipairs(top)do if item.kind~='call' then control=true end end
+ if probe then probe.control=control end
+ local steps=trace.steps
+ if #steps>128 then fail('resource_limit') end
+ local acc,mapping,mapping_key,budget={},nil,nil,0
+ local match
+ match=function(seq,k,pos,cont)
+  budget=budget+1;if budget>100000 then fail('resource_limit') end
+  if k>#seq then return cont(pos) end
+  local item=seq[k]
+  local function after(p)return match(seq,k+1,p,cont)end
+  if item.kind=='call' then
+   local step=steps[pos]
+   if step and step.descriptor and step.descriptor.id==item.call.name then
+    acc[pos]=item.call.occurrence;after(pos+1);acc[pos]=nil
+   end
+  elseif item.kind=='branch' then
+   for _,arm in ipairs(item.arms)do match(arm,1,pos,after) end
+  else
+   -- An iteration that makes no call is invisible, so only progress recurses.
+   local function iterate(p)
+    after(p)
+    match(item.body,1,p,function(q)if q>p then iterate(q) end end)
+   end
+   iterate(pos)
+  end
+ end
+ match(top,1,1,function(pos)
+  if pos~=#steps+1 then return end
+  local parts={};for i=1,#steps do parts[i]=acc[i] end
+  local key=table.concat(parts,',')
+  if mapping_key and mapping_key~=key then fail('ambiguous_source_correspondence') end
+  if not mapping_key then mapping_key=key;mapping={};for i=1,#steps do mapping[i]=acc[i] end end
+ end)
+ if not mapping then fail('source_correspondence_required') end
+ local known={}
+ for _,entry in ipairs(trace.evidence or {})do if entry.event_id then known[entry.event_id]=true end end
+ local occurrences={};for i=1,#calls do occurrences[i]={} end
+ for pos,step in ipairs(steps)do
+  local call=calls[mapping[pos]]
   if step.status~='succeeded' or not step.event_id or not step.output_event_id or not step.descriptor or step.descriptor.id~=call.name then fail('source_correspondence_required') end
   if type(step.descriptor.version)~='string' or not identifier(step.descriptor.id) or not identifier(step.descriptor.target) or not identifier(step.descriptor.effect) then fail('capability_evidence_required') end
-  local known={}
-  for _,entry in ipairs(trace.evidence or {})do if entry.event_id then known[entry.event_id]=true end end
   if not known[step.event_id] or not known[step.output_event_id] then fail('source_correspondence_required') end
-  call.evidence={step.event_id,step.output_event_id};call.descriptor=step.descriptor
+  if call.descriptor then
+   for _,field in ipairs({'version','target','effect'})do
+    if call.descriptor[field]~=step.descriptor[field] then fail('capability_evidence_required') end
+   end
+  else call.evidence={step.event_id,step.output_event_id};call.descriptor=step.descriptor end
+  occurrences[call.occurrence][#occurrences[call.occurrence]+1]=pos
+ end
+ for _,call in ipairs(calls)do call.observed=#occurrences[call.occurrence] end
+ -- A local bound by a call is lexically scoped and never reassigned, so the
+ -- value a consumer reads is the producer site's latest earlier occurrence.
+ local function reaching(site,before)
+  local found
+  for _,pos in ipairs(occurrences[site])do if pos<before then found=pos end end
+  return found
  end
  -- Lexically tracked source dependencies. Reassignment of locals is forbidden;
  -- allowed table mutations accumulate dependencies and are labelled transformed.
@@ -256,15 +338,18 @@ local function lower(alignment,options,ti)
  local function validate_arg(n,consumer,input)
   local producer,output=direct(n)
   if producer then
-   local found=0
-   for _,binding in ipairs(alignment.bindings[ti] or {})do
-    if binding.consumer==consumer and pointer(binding.input)==input then
-     local observed=false;for _,entry in ipairs(trace.evidence or {})do if entry.event_id==binding.evidence then observed=true end end
-     if binding.producer~=producer or pointer(binding.output)~=output or not observed or binding.provenance~='explicit_annotation' then fail('binding_evidence_required') end
-     found=found+1
+   -- Every observed occurrence of the consumer needs its own annotation naming
+   -- the reaching producer occurrence; one annotated iteration proves no other.
+   for _,occurrence in ipairs(occurrences[consumer])do
+    local expected,found=reaching(producer,occurrence),0
+    for _,binding in ipairs(alignment.bindings[ti] or {})do
+     if binding.consumer==occurrence and pointer(binding.input)==input then
+      if not expected or binding.producer~=expected or pointer(binding.output)~=output or not known[binding.evidence] or binding.provenance~='explicit_annotation' then fail('binding_evidence_required') end
+      found=found+1
+     end
     end
+    if found~=1 then fail('binding_evidence_required') end
    end
-   if found~=1 then fail('binding_evidence_required') end
    binding_map[#binding_map+1]={consumer=consumer,producer=producer,input=input,output=output,kind='direct_source_and_observation',node=n.id}
   elseif n.kind=='table_constructor' then
    for _,field in ipairs(children(index,n,nil,'field'))do
@@ -296,7 +381,7 @@ local function lower(alignment,options,ti)
   local call=call_by_node[n.id]
   if call then
    local site='observed_call_'..call.occurrence
-   maps[#maps+1]={site=site,kind=options.residual_capabilities and options.residual_capabilities[call.name] and 'residual_model' or 'capability',node=n.id,span=n.span,source_hash=index.source_hash,evidence=call.evidence}
+   maps[#maps+1]={site=site,kind=options.residual_capabilities and options.residual_capabilities[call.name] and 'residual_model' or 'capability',node=n.id,span=n.span,source_hash=index.source_hash,evidence=call.evidence,call=call.occurrence}
    return 'ctx:step('..string.format('%q',site)..', function()\nlocal _compiled_outcome = '..ordinary(n)..'\nif _compiled_outcome.status ~= "succeeded" then error("compiled_call_failed") end\nreturn _compiled_outcome\nend)'
   end
   if check_nodes[n.id] then
@@ -316,7 +401,7 @@ local function lower(alignment,options,ti)
   local pos=assert(source:find(string.format('%q',map.site),1,true))
   local _,lines=source:sub(1,pos):gsub('\n','');map.generated_line=lines+1
  end
- return {source=source,required=required,maps=maps,calls=calls,bindings=binding_map,unknowns=unknowns,index=index,loops=loop_count}
+ return {source=source,required=required,maps=maps,calls=calls,bindings=binding_map,unknowns=unknowns,index=index,loops=loop_count,control=control}
 end
 function M.candidate(alignment,options)
  local ok,result=pcall(function()
@@ -324,23 +409,65 @@ function M.candidate(alignment,options)
   if type(options)~='table' then fail('invalid_options') end
   for key in pairs(options)do if not ({ast_indexes=true,parameters=true,call_sites=true,residual_capabilities=true})[key] then fail('unsupported_option') end end
   if type(alignment)~='table' or type(alignment.traces)~='table' or #alignment.traces<2 or #alignment.traces>8 or type(alignment.variants)~='table' or type(alignment.bindings)~='table' or type(alignment.common_regions)~='table' then fail('invalid_alignment') end
-  if not alignment.ambiguity or alignment.ambiguity.mapping_possible~=false then fail('ambiguous_alignment') end
-  for i=2,#alignment.traces do
-   local variant=alignment.variants[i]
-   if not variant or not variant.coverage or variant.coverage.left~=1 or variant.coverage.right~=1 then fail('incomplete_alignment') end
-   if variant.relationships and variant.relationships.bindings.status=='different' then fail('binding_evidence_required') end
+  -- Pairwise alignment assumes every trace made the same calls in the same
+  -- order. Source with calls under branches or loops legitimately differs per
+  -- trace, so its pairing failure is held back: if lowering shows such control
+  -- flow, each trace is instead derived on its own from the source grammar.
+  local deferred
+  local ok_pairing,pairing_error=pcall(function()
+   if not alignment.ambiguity or alignment.ambiguity.mapping_possible~=false then fail('ambiguous_alignment') end
+   for i=2,#alignment.traces do
+    local variant=alignment.variants[i]
+    if not variant or not variant.coverage or variant.coverage.left~=1 or variant.coverage.right~=1 then fail('incomplete_alignment') end
+    if variant.relationships and variant.relationships.bindings.status=='different' then fail('binding_evidence_required') end
+   end
+  end)
+  if not ok_pairing then
+   if options.ast_indexes==nil then error(pairing_error,0) end
+   deferred=pairing_error
   end
   local incomplete={event_limit=true,step_limit=true,incomplete_observation=true,ambiguous_occurrence=true,unmatched_or_duplicate_terminal=true,imported_effect_and_revision_unavailable=true,effect_unavailable=true,outcome_not_proven=true}
   for _,unknown in ipairs(alignment.unknowns or {})do if incomplete[unknown.code] then fail('incomplete_evidence') end end
   local lowered,canonical={},nil
   for i=1,#alignment.traces do
-   if options.ast_indexes~=nil then lowered[i]=lower(alignment,options,i)
+   if options.ast_indexes~=nil then
+    -- A source refusal (unsupported syntax, or a control-flow trace that does
+    -- not derive) is the real reason. Only straight-line source, where pairing
+    -- was a valid requirement, reports the pairing failure instead.
+    local probe={}
+    local ok,result=pcall(lower,alignment,options,i,probe)
+    if not ok then error(probe.control==false and deferred or result,0) end
+    lowered[i]=result
+    if deferred and not result.control then error(deferred,0) end
    else lowered[i]=require('mining.compile_trace').lower(alignment,options,i) end
    local generated=assert(ast.index(lowered[i].source,'candidate'))
    if canonical and canonical~=generated.features.structure_hash then fail('source_structure_difference') end
    canonical=generated.features.structure_hash
   end
   local first=lowered[1]
+  -- A call site under a branch or loop may be unobserved in some traces. Its
+  -- descriptor comes from the traces that did observe it, and they must agree;
+  -- a site no trace observed has no evidence to pin and is refused.
+  local site_traces={}
+  for i,call in ipairs(first.calls)do
+   local descriptor,evidence,counts=nil,nil,{}
+   for ti,item in ipairs(lowered)do
+    local other=item.calls[i]
+    counts[ti]=other.observed or 1
+    if other.descriptor then
+     if descriptor then
+      for _,field in ipairs({'id','version','target','effect'})do
+       if descriptor[field]~=other.descriptor[field] then fail('capability_evidence_required') end
+      end
+     else descriptor,evidence=other.descriptor,{trace=ti,other.evidence[1],other.evidence[2]} end
+    end
+   end
+   if not descriptor then fail('unobserved_call_site') end
+   call.descriptor=descriptor;call.evidence=call.evidence or evidence;site_traces[i]=counts
+  end
+  for _,map in ipairs(first.maps)do
+   if map.call then map.evidence=first.calls[map.call].evidence;map.observed_occurrences=site_traces[map.call] end
+  end
   -- workflow.capabilities pins one version per ID, not one per call site. A
   -- repeated ID must have one consistent observed contract before constructing it.
   local pins={}
@@ -355,14 +482,6 @@ function M.candidate(alignment,options)
   for name,enabled in pairs(options.residual_capabilities or {})do
    local found=false;for _,call in ipairs(first.calls)do if call.name==name then found=true end end
    if enabled~=true or not found then fail('invalid_residual_capability') end
-  end
-  for ti=2,#lowered do
-   for i,call in ipairs(lowered[ti].calls)do
-    local base=first.calls[i].descriptor
-    for _,field in ipairs({'id','version','target','effect'})do
-     if base[field]~=call.descriptor[field] then fail('capability_evidence_required') end
-    end
-   end
   end
   local manifest={schema_version=1,kind='mined_lua_candidate',activation_eligible=false,evaluated=false,capabilities={},sources={},bindings=first.bindings,limits={source_bytes=262144,loop_iterations=1024},compiler=first.mode or 'source-subset-v1'}
   local unknowns={}
@@ -379,6 +498,10 @@ function M.candidate(alignment,options)
   unknowns[#unknowns+1]={code='current_source_authority_must_be_revalidated_by_host'}
   unknowns[#unknowns+1]={code='unobserved_paths'}
   if first.loops>0 then unknowns[#unknowns+1]={code='loop_limit_synthesized',limit=1024} end
+  if first.control then
+   manifest.control_flow='source_derived'
+   unknowns[#unknowns+1]={code='call_sites_matched_by_source_derivation',observed_occurrences=site_traces}
+  end
   return {source=first.source,source_hash=workflow.hash(first.source),manifest=manifest,source_map=first.maps,required_context=first.required,
    verifiers={{id='distinct_input_behavior',status='required'},{id='effect_safety',status='required'},{id='source_authority_and_revisions',status='required'}},unknowns=unknowns}
  end)

@@ -131,7 +131,7 @@ local function compile_source(source)
  return compile.candidate(assert(align.compare({ta,tb},{idx,idx})),{ast_indexes={idx,idx}})
 end
 check(compile_source(loop_source:gsub('for _,person in ipairs%(replies.result%) do','while true do'))==nil,'unsupported arbitrary loop refused')
-check(compile_source(loop_source:gsub('responded%[person%]=true','local effect=ctx:call("compile.followup.replies",{})'))==nil,'repeated effect loop refused')
+check(compile_source(loop_source:gsub('responded%[person%]=true','local effect=ctx:call("compile.followup.replies",{})'))==nil,'loop call site no trace observed is refused')
 check(compile_source(loop_source:gsub('local responded={}','local alias=ctx;local responded={}'))==nil,'context alias cannot bypass mediated call syntax')
 check(compile_source(loop_source:gsub('local responded={}','local _compiled_loop_1={};local responded={}'))==nil,'reserved generated identifiers cannot collide')
 print('mining_compile final: '..count..' checks passed')

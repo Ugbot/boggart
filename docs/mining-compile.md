@@ -40,10 +40,13 @@ Parameter values are never inferred from equal historical values. Optional
 `residual_capabilities` classifies existing calls for review; it creates neither
 calls nor authority. Unknown options are refused.
 
-The compiler requires 2–8 fully aligned traces with unique observed invocation
-mapping and matching known capability ID/version/target/effect descriptors. Every
-emitted capability call must have an observed successful occurrence in every trace,
-in lexical order, with start and terminal evidence references. Missing effect
+The compiler requires 2–8 traces with matching known capability
+ID/version/target/effect descriptors. For straight-line source and for
+source-free compilation the traces must be fully aligned with a unique observed
+invocation mapping, and every emitted capability call must have an observed
+successful occurrence in every trace, in lexical order, with start and terminal
+evidence references. Source with calls under branches or loops is matched per
+trace instead (see "Calls under branches and loops"). Missing effect
 observations, incomplete capture, truncation, and imported unverified effects are
 refused. This is deliberately stricter than recognition: a promising fragment is
 not automatically a compilable complete workflow.
@@ -133,15 +136,16 @@ index reads, scalar operators, conditions, returns, and `assert`/`type` guards.
 It supports `for ... in ipairs(value) do ... end` with local table mutations, such
 as a replied-person set and a missing-person list. Each loop gets a synthesized
 1,024-iteration guard; nested loops also remain subject to the existing workflow
-instruction budget. Provider resolutions, capability calls, and explicit
-observations inside these loops are refused, so repetition cannot conceal effects.
+instruction budget. Capability calls inside these loops are matched to observed
+occurrences (below). Provider resolutions and explicit observations inside loops
+are refused: nothing ties their repetitions to observed evidence.
 Literal parameter substitutions inside loop bodies or iterators are also refused: a
 substitution emits a provider resolution and obeys the same effect boundary. Resolve
 a current collection before entering a loop instead.
 
 Capability calls must be direct `local outcome=ctx:call('capability', args)`
-declarations. They may be conditional, but every source call must have been
-observed in the selected traces. Each is wrapped in a generated `ctx:step` that
+declarations. They may be conditional or inside an `ipairs` loop, but every
+source call site must have been observed in at least one selected trace. Each is wrapped in a generated `ctx:step` that
 checks the actual structured outcome's `status` and returns the outcome intact.
 This preserves `.result`, `.receipt`, and current policy mediation. Failures stop
 execution rather than trying another model or transport. The existing runtime's
@@ -156,6 +160,48 @@ resolved with the shipped `ctx:resolve` contract, including values, functions, a
 provider descriptors injected through `workflow.start(..., {context=...})`.
 `required_context` means required when the corresponding path executes, not an
 eager requirement to resolve unused branch inputs.
+
+## Calls under branches and loops
+
+When a capability call sits inside an `if`/`elseif`/`else` arm or an `ipairs`
+loop, traces of one source legitimately differ: a branch call appears in some
+traces only, and a loop call repeats once per iteration. Pairwise alignment then
+reports `incomplete_alignment` or `ambiguous_alignment`, and the compiler sets that
+result aside. Instead, the source's calls are read as a grammar (sequence; at most
+one arm of each `if`, or none when there is no `else`; zero or more loop
+iterations), and each trace must be exactly one derivation of it. The derivation
+maps every observed invocation to the lexical call site that made it:
+
+- A trace with no derivation is refused as `source_correspondence_required`.
+- A trace with two derivations that assign invocations to different sites, such as
+  one call that either of two optional sites could have made, is refused as
+  `ambiguous_source_correspondence`. The search is bounded (`resource_limit`).
+- Every call site must be observed in at least one trace, or the candidate is
+  refused as `unobserved_call_site`: an arm no trace took has no descriptor to pin.
+  All occurrences of one site, in every trace, must agree on version, target and
+  effect (`capability_evidence_required`).
+- A direct producer reference (`consumer{x=producer.result}`) needs an explicit
+  annotation on every observed occurrence of the consumer, naming the producer
+  site's latest earlier occurrence. Call locals are lexically scoped and never
+  reassigned, so that is the only value the consumer can read; an annotation
+  naming another iteration's producer is `binding_evidence_required`.
+
+Straight-line source derives only the identity mapping, so its behavior and
+refusal codes are unchanged. The manifest marks `control_flow='source_derived'`,
+the source map records each call site's observed occurrence counts per trace,
+and `call_sites_matched_by_source_derivation` stays in `unknowns`: matching a
+derivation shows the source could have produced each trace, not that the
+compiled branch predicates are what decided them. The generated code keeps each
+call in a `ctx:step`, so a loop call becomes one step per iteration.
+`tests/mining_compile_flow.lua` compiles a roster loop that notifies and logs each
+person, plus an alert branch for an empty roster, from traces of two, zero and one
+iterations, then replays each roster size and checks the candidate makes exactly
+the observed calls.
+
+Source-free compilation (`trace-sequence-v1`) still refuses observed branches and
+repeated step sites (`trace_control_flow_unsupported`): with no source there is no
+predicate or loop to lower, and none is invented. Closures, `while`/numeric loops,
+context aliases and local reassignment stay refused with their codes.
 
 Source `ctx:observe('branch', value, links)` and
 `ctx:observe('dataflow', nil, links)` calls are retained in the supported bounded
@@ -223,8 +269,8 @@ and its variable/resource limits, or compilation is refused. Cycles, metatables,
 functions in analysis input, oversized data and excessive nesting are rejected.
 Source-backed globals are limited to direct `assert`, `type` and iterator `ipairs` calls;
 context aliases, extra closures, reassignment of local variables, outcome-table
-mutation, arbitrary loops, effectful repetition and arbitrary Lua-to-DAG conversion
-are unsupported. Local names beginning `_compiled_` are reserved to avoid collisions.
+mutation, loops other than `ipairs`, provider resolution inside loops and arbitrary
+Lua-to-DAG conversion are unsupported. Local names beginning `_compiled_` are reserved to avoid collisions.
 All selected traces must produce the same generated structural hash in either
 route. Source-free binding analysis is capped at 128 annotations per trace.
 
@@ -235,6 +281,7 @@ Principal refusal codes include `unsafe_literal`, `invalid_parameter`,
 `capability_evidence_required`, `capability_pin_conflict`, `incomplete_evidence`,
 `incomplete_alignment`, `ambiguous_alignment`, `source_structure_difference`,
 `unsupported_syntax`, `unsupported_call`, `effectful_loop_unsupported`,
+`ambiguous_source_correspondence`, `unobserved_call_site`,
 `unsupported_option`, `resource_limit`, and `invalid_input`.
 
 This first compiler uses deterministic trace-sequence emission and source lowering. It does not invoke an LLM
