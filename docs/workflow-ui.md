@@ -71,9 +71,47 @@ revision, calls, failures, last use and, for a project tool written against an
 older HEAD, a staleness note. Provider and built-in tools have none, so the two
 kinds rank in one list but can still be told apart.
 
-Still open: the private/shared publish step through the harden evidence gate
-(BBONE-139), and protecting a shared tool from removal while another shared
-tool calls it (BBONE-140).
+### Private and shared tools: publish and removal
+
+`session`, `project` and `global` tools are private: only your own agent wrote
+them and only your own agent loads them. The `shared` scope is a tools directory
+that other people's sessions load too: `$BOGGART_SHARED_TOOLS` when it is set
+(a synced or mounted folder), else `~/.boggart/shared/tools`. Shared tools load
+first, so a private tool of the same name shadows a shared one.
+
+`define_tool` never writes to the shared scope. A tool gets there only through
+`publish_tool` (`lua/toolshare.lua`):
+
+```lua
+publish_tool{ name = "elapsed", expected_revision = "3f2a...",
+  cases = { { args = { n = 5 }, expect = "5 ms" } } }
+```
+
+- **Owner review.** The permission ask shows the exact source as a diff against
+  the shared copy it replaces. It asks in every mode below auto, even where a
+  rule would allow the call. Auto mode, approve-all and your own "always" for
+  `publish_tool` skip it.
+- **Expected revision.** `expected_revision` names the private revision you
+  reviewed. If the source has moved on, the publish is refused. Replacing a
+  shared tool also needs `shared_revision`, the shared revision being replaced.
+  The published file is byte-for-byte the reviewed one, so its revision id is
+  the same.
+- **Evidence gate.** `harden.tool_gate` needs one passing case, run against the
+  exact source at publish time, or enough recorded calls with no failure
+  (`HARDEN.min_obs`, overridable with `min_obs`). A failing case refuses the
+  publish.
+- **Dependencies.** A tool may call only shared or built-in tools. A call by
+  literal name to a private tool is refused with that tool named.
+- **Pinned at admission.** A run admitted before a publish keeps the revision it
+  pinned. Runs admitted afterwards get the shared one.
+
+Once published, the private copy is archived in its revisions and removed, so it
+does not shadow the shared tool for its owner.
+
+`remove_tool{name, scope}` and the Library's Delete both go through
+`toolshare.remove`, which archives the file first. A shared tool that another
+shared tool calls cannot be removed: the refusal names the callers. Removing a
+tool brings back any tool it shadowed.
 
 ## Workflows: inspect, mode, disable, roll back, compare
 

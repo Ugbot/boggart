@@ -1410,6 +1410,13 @@ local function tools_dir(scope)
   if scope == "project" then
     return bog.userdir .. "/projects/" .. project_slug(M.project_root()) .. "/tools"
   end
+  -- shared: loaded by everyone who points at the same folder (a synced or
+  -- mounted one), written only by publish_tool (lua/toolshare.lua)
+  if scope == "shared" then
+    local env = os.getenv("BOGGART_SHARED_TOOLS")
+    if env and env ~= "" then return (env:gsub("/+$", "")) end
+    return bog.userdir .. "/shared/tools"
+  end
   return bog.userdir .. "/lua/tools" -- global (and the pre-scope location)
 end
 M.tools_dir = tools_dir
@@ -1535,10 +1542,12 @@ local function load_scope(scope)
   end
 end
 
--- Global first, then project, so a project tool deliberately shadows a global
--- one of the same name: the more specific knowledge about *this* repository
--- should win over a general helper. Session tools are never on disk.
+-- Shared, then global, then project, so a project tool deliberately shadows a
+-- global one of the same name, and both shadow a shared one: the more specific
+-- knowledge about *this* repository should win over a general helper. Session
+-- tools are never on disk.
 local function load_user_tools()
+  load_scope("shared")
   load_scope("global")
   load_scope("project")
 end
@@ -1695,6 +1704,10 @@ local function tool_define(a)
   end
 
   local scope = a.scope or "project"
+  if scope == "shared" then
+    return M.err(M.ERR.validation, "a tool reaches the shared scope only through publish_tool: "
+      .. "define it in session, project or global scope, then publish the revision you reviewed")
+  end
   if not M.SCOPES[scope] then
     return M.err(M.ERR.validation, "scope must be session, project or global (got %q)", tostring(scope))
   end
@@ -2377,6 +2390,11 @@ local function run_bounded(d, args)
   return res
 end
 
+-- run_def(def, args): one call of a compiled body under the same budget a
+-- registry call gets, without the registry or the caller's pins. publish_tool
+-- uses it to test the exact revision under review (lua/toolshare.lua).
+function M.run_def(d, args) return run_bounded(d, args or {}) end
+
 -- Record who made a tool, when, and against which revision (paper §17).
 -- Best-effort: a store that is not open must never stop a tool working.
 function M.record_provenance(name, def)
@@ -2504,7 +2522,7 @@ M.EFFECTS = {
   -- Lua: the tool's own run is pure; every call it makes is admitted separately
   lua = "mediated",
   -- authoring and reloading code that runs later
-  define_tool = "write", load_tools = "record", reload_tools = "exec", reload = "exec",
+  define_tool = "write", publish_tool = "write", remove_tool = "destructive", load_tools = "record", reload_tools = "exec", reload = "exec",
   define_skill = "write", import_skill = "write", on_event = "write",
   -- the store: kv and sql can write any key, config.perm.mode among them
   sql = "write", kv = "write",
@@ -3196,6 +3214,52 @@ M.register("define_tool", {
     required = { "name", "description", "lua" },
   },
   run = tool_define,
+})
+
+-- publish_tool / remove_tool: the private -> shared step and its inverse
+-- (lua/toolshare.lua, BBONE-139/140).
+M.register("publish_tool", {
+  description = "Publish one of your private tools (session, project or global) to the shared "
+    .. "scope, which other people's sessions load. The owner reviews the exact source in the "
+    .. "permission ask; you pass the revision that was reviewed (from define_tool or tool_search). "
+    .. "The tool must pass the evidence gate: a passing case run now, or recorded calls without a "
+    .. "failure. It may call only shared or built-in tools. The private copy is removed once shared.",
+  input_schema = {
+    type = "object",
+    properties = {
+      name = { type = "string" },
+      from = { type = "string", enum = { "session", "project", "global" },
+        description = "the private scope to publish from; default: where the tool is" },
+      expected_revision = { type = "string", description = "the private revision you reviewed" },
+      shared_revision = { type = "string",
+        description = "required when replacing a shared tool: the shared revision being replaced" },
+      cases = { type = "array", description = "evidence: calls to run now against the exact source",
+        items = { type = "object", properties = {
+          args = { type = "object" },
+          expect = { type = "string", description = "text the result must contain" } } } },
+    },
+    required = { "name", "expected_revision" },
+  },
+  run = function(a) return require("toolshare").publish(a) end,
+})
+
+M.register("remove_tool", {
+  description = "Delete a saved tool from one scope (session, project, global or shared). The file "
+    .. "is archived in the tool's revisions first. A shared tool that another shared tool calls "
+    .. "cannot be removed.",
+  input_schema = {
+    type = "object",
+    properties = {
+      name = { type = "string" },
+      scope = { type = "string", enum = { "session", "project", "global", "shared" } },
+    },
+    required = { "name", "scope" },
+  },
+  run = function(a)
+    local ok, why = require("toolshare").remove(a.name, a.scope)
+    if not ok then return M.err(M.ERR.validation, "%s", why) end
+    return string.format("Removed the %s tool '%s'.", a.scope, a.name)
+  end,
 })
 
 -- choose: an interactive A/B/C/D (+ free input) menu, resolved by the live front

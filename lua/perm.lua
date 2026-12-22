@@ -458,6 +458,17 @@ function M.request(name, input, st)
                 summary = M.summarise(name, input) }
   local ws = type(st) == "table" and st.workspace or nil
   if name == "apply_patch" then return patch_request(rec, input or {}, ws) end
+  -- publish_tool: the ask carries the exact source being published, as a diff
+  -- against the shared copy it would replace (BBONE-139).
+  if name == "publish_tool" then
+    local okr, r = pcall(function() return require("toolshare").review(input) end)
+    if okr and r then
+      rec.summary, rec.path = r.summary, r.label
+      local diff = load_differ()
+      if diff then rec.diff = diff.compute(r.old, r.new) end
+    end
+    return rec
+  end
   if name == "write" or name == "edit" or name == "multi_edit" then
     local path = input and input.path
     rec.path = path
@@ -1752,6 +1763,10 @@ function decide_one(name, input, st, effect)
     local mv, mwhy = M.mcp_unjailed(input, st)
     if mv and RANK[mv] > (RANK[verdict or "allow"] or 1) then verdict, why = mv, mwhy end
   end
+  if name == "publish_tool" and verdict ~= "deny" then
+    local pv, pwhy = M.publish_review(st)
+    if pv and RANK[pv] > (RANK[verdict or "allow"] or 1) then verdict, why = pv, pwhy end
+  end
   if not verdict then
     verdict = M.policy_for(name, st, input or {}, effect)
     why = nil
@@ -1798,6 +1813,21 @@ function M.mcp_unjailed(input, st)
   if st.mode == "auto" or st.approve_all == true then return nil end
   if M.explicit_entry(st, "mcp_add") == "allow" then return nil end
   return "ask", "mcp_add sandbox='off' runs the server outside the OS jail, with your full rights"
+end
+
+-- publish_review(st) -> nil | "ask", why for publish_tool (BBONE-139). A
+-- published tool runs in other people's sessions, so its owner reads the
+-- exact source first (M.request puts it in the ask as a diff against what is
+-- shared now). It asks below auto mode whatever a rule says, the edits-only
+-- modes included. Auto mode and approve_all are a person's own "do not ask",
+-- and the invocation layers use auto for a context that does not own the call,
+-- so they skip it, as does the human's own "always" for publish_tool. With
+-- nobody to ask, the headless policy decides.
+function M.publish_review(st)
+  if st.mode == "auto" or st.approve_all == true then return nil end
+  if M.explicit_entry(st, "publish_tool") == "allow" then return nil end
+  return "ask", "publishing shares this exact source with every session that loads shared tools; "
+    .. "the owner reviews it first"
 end
 
 -- foreign_spawn(input, st) -> nil | verdict, why for a spawn whose backend is

@@ -142,4 +142,40 @@ function M.admit(candidate, report, registry, id, version)
   return true
 end
 
+-- ---- tools -------------------------------------------------------------------
+-- tool_gate(evidence) -> true | nil, { code=, detail= }
+-- The evidence gate a private tool passes before it is published to the shared
+-- scope (lua/toolshare.lua). A shared tool runs in sessions its author never
+-- sees, so "it compiled" is not enough; it must have been seen to work.
+--   evidence.cases = { { passed = bool, detail = str }... }  run now, against
+--     the exact revision being published
+--   evidence.stats = { calls = n, failures = n }  recorded use of the tool
+--   evidence.min_obs = recorded calls that count as evidence on their own
+--     (default: the ladder's HARDEN.min_obs)
+-- One failing case refuses outright: it is a regression seen on the very
+-- source under review. Otherwise one passing case, or min_obs recorded calls
+-- with no failure, is enough. Recorded use is per tool name, not per revision,
+-- so a failure on any earlier revision also holds a publish back until a case
+-- shows this revision works.
+function M.tool_gate(evidence)
+  evidence = type(evidence) == "table" and evidence or {}
+  local cases = type(evidence.cases) == "table" and evidence.cases or {}
+  local passed = 0
+  for i, c in ipairs(cases) do
+    if c.passed ~= true then
+      return nil, { code = "verifier_failed",
+        detail = string.format("case %d failed: %s", i, tostring(c.detail or "no detail")) }
+    end
+    passed = passed + 1
+  end
+  if passed > 0 then return true end
+  local s = type(evidence.stats) == "table" and evidence.stats or {}
+  local calls, failures = tonumber(s.calls) or 0, tonumber(s.failures) or 0
+  local min_obs = tonumber(evidence.min_obs) or ladder.HARDEN.min_obs
+  if calls >= min_obs and failures == 0 then return true end
+  return nil, { code = "evidence_missing", detail = string.format(
+    "no passing case and %d recorded call(s) with %d failure(s); publishing needs a passing "
+    .. "case, or %d calls without a failure", calls, failures, min_obs) }
+end
+
 return M

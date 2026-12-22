@@ -1747,6 +1747,9 @@ list(APPEND BOGGART_LUA_SUITES luatool)
 # toolsave: tools.save keeps a function a program wrote as a tool; expected
 # revisions, runs pinned at admission, saved tools in tools.search (BBONE-110)
 list(APPEND BOGGART_LUA_SUITES toolsave)
+# toolshare: private -> shared publish through owner review and the harden
+# evidence gate, pinned at admission; shared dependency protection (BBONE-139/140)
+list(APPEND BOGGART_LUA_SUITES toolshare)
 list(APPEND BOGGART_LUA_SUITES codemode_floor)
 # BBONE-119: no shell, agent start or full-trust skill body from code mode
 list(APPEND BOGGART_LUA_SUITES codemode_noexec)

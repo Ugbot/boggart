@@ -482,12 +482,12 @@ function LibraryView:delete_tool(e)
   for i, x in ipairs(self:list()) do if x.key == e.key then at = i; break end end
   local path = self:tool_path(e)
   if path then
-    -- Kept in the revision store first, so a deletion is not the one change
-    -- to a tool that cannot be undone.
-    pcall(require("toolrevisions").archive, path:match("^(.*)/[^/]+$"), e.name)
-    local ok, err = os.remove(path)
+    -- toolshare.remove archives the file first, so a deletion is not the one
+    -- change to a tool that cannot be undone, and refuses a shared tool that
+    -- another shared tool still calls (BBONE-140).
+    local ok, err = require("toolshare").remove(e.name, e.scope)
     if not ok and sys.stat(path) == "file" then
-      self.notice = { text = "could not delete " .. path .. ": " .. tostring(err),
+      self.notice = { text = "could not delete " .. short_path(path) .. ": " .. tostring(err),
                       bad = true }
       self.confirm = nil
       return
@@ -497,7 +497,10 @@ function LibraryView:delete_tool(e)
   else
     self.notice = { text = string.format("dropped the session tool '%s'", e.name) }
   end
-  bog.tools.registry[e.name] = nil
+  -- Only the entry for the scope deleted: toolshare.remove reloaded the
+  -- tools, and a tool the deleted one shadowed is the live one now.
+  local live = bog.tools.registry[e.name]
+  if live and (live == e.def or live.scope == e.scope) then bog.tools.registry[e.name] = nil end
   -- The provenance row goes with it. Those counts describe a procedure that no
   -- longer exists, and leaving them behind would silently attach this tool's
   -- history to the next tool that happens to take the name.

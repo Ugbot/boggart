@@ -154,6 +154,11 @@ Two ask only for some arguments (`perm.GATED_IF`): `define_tool` unless
 and `worktree` for `op=remove` and for `op=add` outside the workspace. Asked
 about by name alone, with no arguments, both ask.
 
+`publish_tool` asks in every mode below auto, whatever a rule says
+(`perm.publish_review`): a published tool runs in other people's sessions, so
+its owner reads the exact source first. The ask carries it as a diff. Auto mode,
+approve-all and the person's own "always" for `publish_tool` skip the ask.
+
 An MCP server's sampling request (a model turn it asks the client for) is
 judged as a call named `mcp_sampling` with the effect `exec`, input
 `{server=...}`: a rule or a `tool_policy` entry for that name decides it, auto
@@ -187,9 +192,9 @@ The built-ins, as `tools.EFFECTS` and their own registrations declare them
 | read | allow | `await`, `bb_changes`, `bb_facts`, `bb_get`, `choose`, `claims`, `code_search`, `expand`, `find_references`, `find_skill`, `fleet_status`, `gestalt_lineage`, `gestalt_schema`, `git_diff`, `graph_recall`, `history`, `inbox`, `judge`, `list`, `mcp`, `mcp_resource`, `note`, `plan_audit`, `plan_report`, `plan_status`, `pr_comments`, `read`, `recall`, `skills`, `swarm_report`, `symbol_search`, `tasks`, `threads`, `tool_search`, `tools`, `web_fetch`, `web_search`, `work_items` |
 | mediated | allow | `goap`, `htn`, `loop`, `lua`, `plan_wave`, `run_plan`, `spawn` |
 | record | allow | `bb_put`, `blackboard`, `claim`, `define_action`, `define_htn`, `define_task`, `forget`, `handoff`, `load_tools`, `plan_assign`, `plan_finish`, `plan_new`, `plan_step`, `publish`, `release`, `remember`, `send`, `subscribe`, `take_work`, `tracker`, `wait_for`, `work_done`, `work_failed` |
-| write | ask | `apply_patch`, `checkpoint`, `code_index`, `commit`, `define_skill`, `define_tool`, `edit`, `generate_image`, `gestalt_graph`, `gestalt_query`, `import_skill`, `integrate`, `kv`, `multi_edit`, `on_event`, `panel_refresh`, `pr_reply`, `push`, `sql`, `story`, `worktree`, `write` |
+| write | ask | `apply_patch`, `checkpoint`, `code_index`, `commit`, `define_skill`, `define_tool`, `edit`, `generate_image`, `gestalt_graph`, `gestalt_query`, `import_skill`, `integrate`, `kv`, `multi_edit`, `on_event`, `panel_refresh`, `pr_reply`, `publish_tool`, `push`, `sql`, `story`, `worktree`, `write` |
 | exec | ask | `bash`, `browser`, `mcp_add`, `reload`, `reload_tools`, `test_run` |
-| destructive | ask | `restore` |
+| destructive | ask | `remove_tool`, `restore` |
 <!-- tool-effects:end -->
 
 `spawn` is `mediated` because a Boggart child runs at most at its parent's
