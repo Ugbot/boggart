@@ -52,9 +52,17 @@ local function heuristic(state, goal)
   return h
 end
 
+-- The C core (src/lplanner.c), when this state has it. Worker threads open a
+-- bare state without it, and a domain over its atom cap is handed back, so the
+-- Lua search below stays the fallback as well as the specification.
+local ok_core, core = pcall(require, "planner_c")
+M.core = ok_core and core or nil
+
 -- start, goal: { atom = bool }. actions: an ordered list (sorted by the caller
 -- for determinism). Returns { action_name, ... }, cost  |  nil, reason.
-function M.search(start, goal, actions, limits)
+-- search_lua is the reference implementation; tests/planner_c.lua holds the C
+-- core to the same plans, costs and failure reasons.
+function M.search_lua(start, goal, actions, limits)
   limits = limits or M.LIMITS
   local startset = {}
   for atom, val in pairs(start) do if val then startset[atom] = true end end
@@ -96,6 +104,15 @@ function M.search(start, goal, actions, limits)
     end
   end
   return nil, "no plan reaches the goal"
+end
+
+function M.search(start, goal, actions, limits)
+  limits = limits or M.LIMITS
+  if M.core and M.use_core ~= false then
+    local plan, cost = M.core.goap(start, goal, actions, limits.expansions, limits.plan_len)
+    if plan ~= false then return plan, cost end
+  end
+  return M.search_lua(start, goal, actions, limits)
 end
 
 -- ---- action registry -------------------------------------------------------

@@ -19,11 +19,27 @@
 >   failed method and replans from the current state, and unordered subtasks run
 >   as claimable work items any worker may take.
 >
-> All three are covered by `tests/plan.lua`, `tests/goap.lua` and `tests/htn.lua`. This document remains
-> the fuller design for *if and when* planning needs to drop below the Lua line —
-> for performance, or for a raised atom cap, arenas, and unified HTN+GOAP in C.
-> The Lua version exists to tell us whether that is ever worth building. Read the
-> rest as the destination, not the next commit.
+> All three are covered by `tests/plan.lua`, `tests/goap.lua` and `tests/htn.lua`.
+>
+> - **C core, first slice (BSWARM-103, 2026-12)** — `src/lplanner.c`, loaded as
+>   `require("planner_c")`: GOAP A* (`goap`) and HTN decomposition with
+>   chronological backtracking (`htn`) over 256-atom bitsets, a heap frontier,
+>   an open-addressed best-g map and an explicit choice stack (no recursion).
+>   `goap.search` and `htn.plan` call it and keep their Lua signatures; the Lua
+>   code stays as `goap.search_lua` / `htn.plan_lua`, the reference the core is
+>   held to and the fallback when the core declines a domain (over 256 atoms, a
+>   non-number cost, a malformed entry) or is absent (worker states).
+>   `tests/planner_c.lua` checks 800 seeded random domains for identical plans,
+>   costs (subtype included), trees, final states and failure reasons, and
+>   benches a large domain of each kind (about 180x on a 60-step GOAP chain
+>   among 150 distractors, about 70x on a backtracking-heavy HTN domain).
+>   Execution, replanning and work items stay in Lua. Not yet built from §4
+>   below: the persistent `planner.new()` object with declared vocabulary and
+>   arena-owned names (domains are compiled per call from the Lua tables), the
+>   `p:describe()` surface, and moving execution's state checks onto the core.
+>
+> The rest of this document is the fuller design the first slice was cut from;
+> read it as the destination, not the next commit.
 
 A plan for a **from-scratch** planner in the C core: not a vendored library but
 our own small, arena-backed, assertion-heavy planner that unifies **HTN**

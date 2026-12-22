@@ -42,6 +42,7 @@ int luaopen_boggart_obs(lua_State *L);      /* src/obsring.c: per-thread observa
 int luaopen_boggart_frame(lua_State *L);    /* src/lframe.c: frame scheduling on uv_check */
 int luaopen_boggart_fileview(lua_State *L); /* src/lview.c: lazy file views */    /* src/lhash.c: SHA-256 in C */    /* src/ljson.c: JSON + UTF-8 in C */
 int luaopen_boggart_typesafe(lua_State *L); /* src/ltypesafe.c: TypeSafe System One codec */
+int luaopen_boggart_planner(lua_State *L);  /* src/lplanner.c: GOAP + HTN planner core */
 int luaopen_boggart_serve(lua_State *L); /* src/lserve.c: the inbound control surface (HTTP+SSE) */
 int luaopen_luv(lua_State *L);
 int luaopen_boggart_extension(lua_State *L); /* src/lextension.c: native extensions */
@@ -140,6 +141,7 @@ void boggart_open_libs(lua_State *L) {
   luaL_requiref(L, "hash_c", luaopen_boggart_hash, 0); lua_pop(L, 1);   /* src/lhash.c: sha256 */
   luaL_requiref(L, "fileview", luaopen_boggart_fileview, 0); lua_pop(L, 1);   /* src/lview.c: lazy file views */
   luaL_requiref(L, "work_c", luaopen_boggart_work, 0); lua_pop(L, 1);       /* src/lwork.c: sys.work's C side */
+  luaL_requiref(L, "planner_c", luaopen_boggart_planner, 0); lua_pop(L, 1); /* src/lplanner.c */
   luaL_requiref(L, "obs", luaopen_boggart_obs, 0); lua_setglobal(L, "obs"); /* src/obsring.c */
   luaL_requiref(L, "frame", luaopen_boggart_frame, 0); lua_pop(L, 1);      /* src/lframe.c: require("frame") */
   luaL_requiref(L, "terminal", luaopen_boggart_terminal, 0); lua_pop(L, 1);

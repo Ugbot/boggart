@@ -55,10 +55,12 @@ whole.
   decomposition, replan from the current state on a failed step, and unordered
   subtasks posted as work items that parallel workers claim. **Built, tested
   (`tests/htn.lua`).**
-- **The C planner** — `planner.md`: the from-scratch HTN+GOAP core with arenas
-  and TigerStyle discipline, unified over one world-state. **The destination if
-  and when planning must drop below the Lua line** (performance, GOAP search at
-  scale); the Lua prototypes exist to tell us whether it is worth building.
+- **The C planner** — `planner.md`: the from-scratch HTN+GOAP core.
+  **First slice built** (`src/lplanner.c`, BSWARM-103): GOAP A* and HTN
+  backtracking decomposition in C behind the unchanged `goap.search` /
+  `htn.plan`, held to the Lua planner on random domains and benched faster
+  (`tests/planner_c.lua`). Still design: the persistent planner object with a
+  declared vocabulary and arenas (`planner.md` §4).
 
 ## Workspace & git (`workspace.md`)
 

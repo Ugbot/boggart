@@ -596,6 +596,7 @@ add_library(boggart_core OBJECT
   src/lzmq.c src/bmsgpack.c
   src/ltypesafe.c
   src/bext.c src/lextension.c
+  src/lplanner.c
   ${EMBEDDED_C})
 
 # include/ holds the stable plugin ABI (boggart_extension.h); src/ is private.
@@ -880,6 +881,7 @@ if(BOGGART_BUILD_APP AND SDL3_FOUND)
   src/lzmq.c src/bmsgpack.c
   src/ltypesafe.c
   src/bext.c src/lextension.c
+  src/lplanner.c
     ${EMBEDDED_C}
     ${BOGGART_EXTRA_C} ${BOGGART_EXTRA_SOURCE_FILES})
 
@@ -1661,6 +1663,8 @@ list(APPEND BOGGART_LUA_SUITES plan)
 list(APPEND BOGGART_LUA_SUITES goap)
 # BSWARM-81/82: HTN methods, backtracking, replan, unordered work items
 list(APPEND BOGGART_LUA_SUITES htn)
+# BSWARM-103: the C planner core (src/lplanner.c) matches the Lua planner, and is faster
+list(APPEND BOGGART_LUA_SUITES planner_c)
 list(APPEND BOGGART_LUA_SUITES plansup)
 list(APPEND BOGGART_LUA_SUITES claims)
 # BSWARM-74: the shared blackboard (versioned facts, TTL claims, work items)

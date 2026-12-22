@@ -242,7 +242,8 @@ end
 
 -- Plan `root` from `state`. opts: banned = {["task/method"]=true}, actions =
 -- inline GOAP action list. Returns tree, final_state | nil, reason.
-function M.plan(root, state, opts)
+-- plan_lua is the reference; M.plan runs the C core when it can (below).
+function M.plan_lua(root, state, opts)
   opts = opts or {}
   local ctx = { expansions = 0, banned = opts.banned or {}, actions = opts.actions }
   local start = {}
@@ -254,6 +255,62 @@ function M.plan(root, state, opts)
   end)
   if not found then return nil, ctx.why or "no method applies" end
   return tree, final
+end
+
+-- The C core returns the decomposition as preorder records naming the domain
+-- entries it chose; the tree is rebuilt here from the same tables (and the
+-- same leaf()) the Lua planner uses, so callers cannot tell which one ran.
+local function rebuild(recs, actions, start)
+  local pos, state = 0, {}
+  for atom, val in pairs(start or {}) do if val then state[atom] = true end end
+  local node
+  node = function()
+    pos = pos + 1
+    local r = recs[pos]
+    local m = M.tasks[r[2]].methods[r[3]]
+    local key = r[2] .. "/" .. m.name
+    if r[1] == "task" then
+      local children = {}
+      for i = 1, #m.subtasks do children[i] = node() end
+      return { kind = "task", name = r[2], method = m.name, key = key,
+               order = m.order, children = children }
+    end
+    local sub = m.subtasks[r[4]]
+    if r[1] == "achieve" then
+      local children = {}
+      for i, nm in ipairs(r[5]) do
+        local a = action_named(nm, actions)
+        children[i] = leaf(nm, a.tool, a.args, a.pre, a.effect, key)
+        state = apply_effect(state, a.effect)
+      end
+      return { kind = "task", name = "achieve", method = "goap", key = key,
+               order = "ordered", children = children }
+    end
+    local l
+    if sub.action then
+      local a = action_named(sub.action, actions)
+      l = leaf(a.name, a.tool, sub.args or a.args, a.pre, a.effect, key)
+    else
+      l = leaf(sub.tool, sub.tool, sub.args, sub.pre, sub.effect, key)
+    end
+    state = apply_effect(state, l.effect)
+    return l
+  end
+  local tree = node()
+  return tree, state
+end
+
+function M.plan(root, state, opts)
+  local core = goap.core
+  if core and M.use_core ~= false and type(root) == "string" then
+    opts = opts or {}
+    local ok, recs = core.htn(root, state or {}, M.tasks, opts.banned, opts.actions,
+      goap.actions, action_list(opts.actions), M.LIMITS.depth, M.LIMITS.expansions,
+      goap.LIMITS.expansions, goap.LIMITS.plan_len)
+    if ok then return rebuild(recs, opts.actions, state) end
+    if ok == nil then return nil, recs end
+  end
+  return M.plan_lua(root, state, opts)
 end
 
 -- ---- execution --------------------------------------------------------------
