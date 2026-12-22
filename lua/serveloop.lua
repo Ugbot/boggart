@@ -410,20 +410,15 @@ function M.drain(h, control, opts)
   return d
 end
 
--- Cancel or stop (BMUX-229): drop the turn's actor AND everything it started
--- -- the sub-agents it spawned (and theirs), and every child process any of
--- them has running (a bash tool call, a build) -- so nothing keeps writing
--- into the worktree after the turn is reported cancelled, and no late ask is
--- attributed to the next job. Returns how many actors and processes went.
 -- Serve turns off the main thread (actors-and-bus Phase 4): the job's model
 -- loop runs on a worker actor and each tool call comes back to the turn's
 -- actor here, through the gated run_tool perm.turn_opts built, so parked asks,
--- thread modes and the trigger authority apply as before. On when
--- M.actor_turns is set, BOGGART_SERVE_ACTOR_TURNS=1, or api.agent_free_main
--- (which would refuse the turn on main). A turn whose options cannot cross
--- (a model handoff's request view) still runs on main. M.actor_setup: Lua
--- source for the actor (a test's scripted model).
-M.actor_turns = os.getenv("BOGGART_SERVE_ACTOR_TURNS") == "1"
+-- thread modes and the trigger authority apply as before. On by default;
+-- BOGGART_SERVE_ACTOR_TURNS=0 (or M.actor_turns = false) keeps serve turns on
+-- main unless api.agent_free_main is on (which would refuse them there). A
+-- turn whose options cannot cross (a model handoff's request view) still runs
+-- on main. M.actor_setup: Lua source for the actor (a test's scripted model).
+M.actor_turns = os.getenv("BOGGART_SERVE_ACTOR_TURNS") ~= "0"
 M.actor_setup = nil
 function M.run_turn(S, text, on_text, opts)
   if M.actor_turns or (bog.api and bog.api.agent_free_main) then
@@ -435,6 +430,11 @@ function M.run_turn(S, text, on_text, opts)
   return bog.api.run_on(S, text, on_text, opts)
 end
 
+-- Cancel or stop (BMUX-229): drop the turn's actor AND everything it started
+-- -- the sub-agents it spawned (and theirs), and every child process any of
+-- them has running (a bash tool call, a build) -- so nothing keeps writing
+-- into the worktree after the turn is reported cancelled, and no late ask is
+-- attributed to the next job. Returns how many actors and processes went.
 function M.kill_turn(turn_actor)
   local sched = bog.sched or require("sched")
   local ids = { turn_actor }

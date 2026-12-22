@@ -367,6 +367,33 @@ local function marked(text, sess)
   return out
 end
 
+-- claim(text, sess) -> {sha...}: the images a marker in `text` names that
+-- `sess` may have, claimed for it as resolve() would claim them. grant(sess,
+-- sha) records one as that session's. A session whose turn runs on a worker
+-- actor (workers.session_turn) has its claims made here, where the put that
+-- made them fresh happened (an attachment, a `read` run on main), and granted
+-- to its copy of the session in the actor's state, which saw no put.
+function M.claim(text, sess)
+  local out = {}
+  if type(text) ~= "string" or not text:find("[image sha256=", 1, true) then return out end
+  local seen = {}
+  for hex in text:gmatch("%[image sha256=(%x+) [^%]\n]*%]") do
+    local sha = hex:lower()
+    if not seen[sha] and #out < M.MARKERS_MAX and #sha == 64 then
+      seen[sha] = true
+      if sys.stat(M.dir() .. "/" .. sha) == "file" and may(sess, sha) then out[#out + 1] = sha end
+    end
+  end
+  return out
+end
+
+function M.grant(sess, sha)
+  if type(sess) ~= "table" or type(sha) ~= "string" then return end
+  local mine = owned[sess]
+  if not mine then mine = {}; owned[sess] = mine end
+  mine[sha:lower()] = true
+end
+
 -- resolve(text, sess?) -> text unchanged, or {text block, image blocks...}.
 -- Only images `sess` produced are resolved; with no session, only a put this
 -- process made that nothing has claimed.

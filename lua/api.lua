@@ -3036,6 +3036,12 @@ local function run_tool_round(sess, msg, idx, run_tool, on_tool, checkpoint, tct
       local ok, res = pcall(require("effects").run,
         { thread_id = sess.id, round = idx, tool_use_id = b.id, name = b.name, input = b.input },
         run_tool, b.name, b.input)
+      -- cut off, not returned: the turn ends here as a killed one would,
+      -- with the call's pending block and no result
+      if not ok and require("effects").is_cut_off(res) then
+        if ospan then require("otlp").restore(prev_span) end
+        error(res, 0)
+      end
       local content = ok and res or ("Tool error: " .. tostring(res))
       if type(content) ~= "string" then content = tostring(content) end
       local tool_ok = content:sub(1, 11) ~= "Tool error:"
@@ -3121,7 +3127,8 @@ end
 -- thread is refused rather than run, so a path that still runs turns there
 -- fails loudly instead of quietly costing the UI loop its latency. Off by
 -- default while the REPL, TUI and studio still run their turns on main (serve
--- jobs move to actors under it: serveloop.run_turn, workers.session_turn); BOGGART_AGENT_FREE_MAIN=1 turns it on for a process. main_turns
+-- jobs already run on actors: serveloop.run_turn, workers.session_turn);
+-- BOGGART_AGENT_FREE_MAIN=1 turns it on for a process. main_turns
 -- counts turns that did start on main, guard or not.
 M.agent_free_main = os.getenv("BOGGART_AGENT_FREE_MAIN") == "1"
 M.main_turns = 0

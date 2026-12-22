@@ -634,6 +634,14 @@ for k, v in pairs(cfg.session or {}) do
   if sess[k] == nil then sess[k] = v end
 end
 if cfg.model then sess.model = cfg.model end
+-- Images main claimed for this session (images.claim): the put that made
+-- them claimable happened on main, so this state could not claim them itself.
+local function grant(list)
+  if type(list) ~= "table" or not list[1] then return end
+  local I = require("images")
+  for _, sha in ipairs(list) do I.grant(sess, sha) end
+end
+grant(cfg.images)
 -- The process's permission state is the floor of every chain (invoke.call
 -- decides it as well as the agent's own states). This state's own would be a
 -- fresh non-interactive "smart", stricter than the floor the same turn has
@@ -672,11 +680,15 @@ local function ask_main(kind, fields)
     local m, why = worker.recv(50)
     if m == nil then
       if why == "stop" then
-        error("coordinator stopped while " .. tostring(fields.name) .. " waited on the main thread", 0)
+        -- the owner stopped or killed the turn while the call was out on
+        -- main: its outcome is not this turn's to report, so the turn ends
+        -- as a killed one would (effects.cut_off), recording nothing more
+        error(require("effects").cut_off("coordinator stopped while " .. tostring(fields.name)
+          .. " waited on the main thread"), 0)
       end
     else
       local ok, msg = pcall(json.decode, m)
-      if ok and type(msg) == "table" and msg.reply == cid then return msg.result end
+      if ok and type(msg) == "table" and msg.reply == cid then grant(msg.images); return msg.result end
       if ok then take(msg) end
     end
   end
@@ -901,6 +913,7 @@ function M.coordinator(prompt, opts)
   specs, self.main_allowed = main_tool_specs(opts.main_tools or default_main_tools())
   self.thread_row = opts.thread_row ~= false
   self.inline, self.main_run, self.approve = opts.inline == true, opts.main_run, opts.approve
+  self.image_sess = opts.image_session
   if self.inline then self.calls = {} end
   local cfg = json.encode({ prompt = prompt, messages = opts.messages, model = opts.model,
     effort = opts.effort, max_rounds = opts.max_rounds, setup = opts.setup,
@@ -910,10 +923,16 @@ function M.coordinator(prompt, opts)
     inbox = opts.inbox, workdir = opts.workdir, main_gate = opts.main_gate == true or nil,
     floor = perm_floor(),
     child_roots = opts.workdir and package.loaded.perm and package.loaded.perm.child_roots or nil,
-    session = opts.session, run_id = opts.run_id, parent_id = opts.parent_id })
+    session = opts.session, run_id = opts.run_id, parent_id = opts.parent_id,
+    images = opts.images })
   self.h = raw.spawn(COORD_SRC, {
     arg = cfg, kind = "coordinator", label = opts.label or id,
     on_message = function(m)
+      -- Closed or killed: nothing more the actor says is the owner's. A kill
+      -- joins the thread, and the join delivers what it posted on its way
+      -- out (a transcript tail, a model reply it was reading); taken, that
+      -- would be saved as the turn the cancel or drain had already ended.
+      if self.closed then return end
       local ok, ev = pcall(json.decode, m)
       if not ok or type(ev) ~= "table" then return end
       if ev.kind == "call" or ev.kind == "approve" or ev.kind == "provider" then return self:serve(ev) end
@@ -978,8 +997,11 @@ end
 -- scheduler actor, not an inline call, because await yields "recv" until the
 -- children's results arrive and spawn's children are actors too; inline, in
 -- this on_message callback, neither could make progress.
-local function reply(self, cid, res)
-  if not self.closed then raw.post(self.h, require("json").encode({ reply = cid, result = res })) end
+local function reply(self, cid, res, imgs)
+  if not self.closed then
+    raw.post(self.h, require("json").encode({ reply = cid, result = res,
+      images = imgs and imgs[1] and imgs or nil }))
+  end
 end
 
 -- Run one call to completion in the CURRENT coroutine and post its result.
@@ -1014,7 +1036,10 @@ local function run_call(self, ev)
   local ok, res = pcall(self.main_run or bog.tools.run, ev.name, input)
   if not ok then res = "Tool error: " .. tostring(res) end
   if type(res) ~= "string" then res = require("json").encode(res) end
-  reply(self, ev.cid, res)
+  -- an image the tool put (read of a png) is claimed for the owner's session
+  -- here, where the put is, and granted to the actor's copy with the result
+  local imgs = self.image_sess and require("images").claim(res, self.image_sess) or nil
+  reply(self, ev.cid, res, imgs)
 end
 
 function Coord:serve(ev)
@@ -1199,7 +1224,15 @@ function M.session_turn(S, text, on_text, opts, wopts)
     or bog.tools.run
   local inbox = S.inbox or {}
   S.inbox = {}
+  -- images the prompt names (an attachment) are claimed for S here, where
+  -- they were put; the actor is granted them
+  local I = require("images")
+  local imgs = I.claim(text, S)
+  for _, t in ipairs(inbox) do
+    for _, sha in ipairs(I.claim(t, S)) do imgs[#imgs + 1] = sha end
+  end
   local c = M.coordinator(text, {
+    images = imgs, image_session = S,
     label = "session " .. tostring(S.id),
     messages = S.messages or {}, setup = wopts.setup,
     model = model, effort = opts.effort, max_rounds = opts.max_rounds,

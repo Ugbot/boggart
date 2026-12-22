@@ -441,17 +441,29 @@ These are load-bearing; the pool must respect them:
      `serveloop.actor_turns`, `BOGGART_SERVE_ACTOR_TURNS=1` or
      `api.agent_free_main` is set; a turn with a model handoff view still runs
      on main. Tested in `tests/serve_actor_turns.lua`.
-   - **Still to do:** serve actor turns are opt-in because, with
-     `BOGGART_SERVE_ACTOR_TURNS=1`, `serve_drain`, `serve_inbox_security` and
-     `serve_perm_holes` still fail (resumed and replayed turns after an
-     approval, a drain's "outcome unknown" answer, per-thread `always`
-     approvals and the target-changed notice); those must pass before serve
-     turns go on actors by default. Then the REPL, TUI, studio
-     (`turnevents`), `loop` and `costledger` turns move through
-     `session_turn` (they pass `on_think`, `stream` or front-end `on_tool`
-     hooks that need relaying), after which `api.agent_free_main` can default
-     on. Foreign-agent children still run on main; their turn is a
-     subprocess the main loop only reads, so it costs IO, not a model loop.
+   - **Tenth slice shipped (BSWARM-83):** serve turns on actors by default.
+     A cancel or drain that stops the actor while a call waits on main used
+     to come back as a raise the turn recorded as the call's outcome
+     (`tool_effects` said "coordinator stopped", so a resume never said
+     "outcome unknown"), handed to the model, which was asked again, and the
+     kill's join delivered that tail into the session. Now the stop is an
+     `effects.cut_off` raise: `effects` leaves the intent standing, `run_on`
+     re-raises it instead of making it a tool result, and a closed or killed
+     coordinator's late messages are dropped. Images put on main (an
+     attachment, a `read` of a png) are claimed there for the session and
+     granted to the actor's copy (`images.claim`/`images.grant`), so the
+     model gets the image block. `serve_drain`, `serve_inbox_security`,
+     `serve_perm_holes` and `threads_breadth` pass with serve turns on
+     actors; `serveloop.actor_turns` is now on by default and
+     `BOGGART_SERVE_ACTOR_TURNS=0` keeps serve turns on main. Tested in
+     `tests/serve_actor_turns.lua`.
+   - **Still to do:** the REPL, TUI, studio (`turnevents`), `loop` and
+     `costledger` turns move through `session_turn` (they pass `on_think`,
+     `stream` or front-end `on_tool` hooks that need relaying), after which
+     `api.agent_free_main` can default on. A serve turn with a model handoff
+     view still runs on main. Foreign-agent children still run on main;
+     their turn is a subprocess the main loop only reads, so it costs IO, not
+     a model loop.
 5. **Prove it.** A deterministic bench (mock wire) that reproduces a Lua spin, a
    never-answered wait, and a stalled worker, and **asserts the safepoint kill
    fires** and the bus shows exactly where it stalled.

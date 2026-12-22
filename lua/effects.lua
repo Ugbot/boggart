@@ -124,6 +124,18 @@ M.UNKNOWN = "Tool error: [outcome_unknown] this exact call (same tool, input and
   .. "was started before and never recorded an outcome, so it may or may not have taken effect. "
   .. "It was not run again: check whether it did before calling it again."
 
+-- A call cut off rather than returned: the turn running it was killed while
+-- the call was out of its hands (an actor's tool waiting on the main thread
+-- when the turn is cancelled or the process drains). On main such a kill
+-- closes the coroutine and nothing after the call runs; an actor's turn only
+-- learns of it as a raise, which would otherwise be recorded as the call's
+-- outcome and given to the model. cut_off(msg) is that raise: keyed leaves
+-- the intent standing (a replay says outcome unknown) and run_on re-raises it
+-- instead of turning it into a tool result.
+local CUT = { __tostring = function(e) return e.msg end }
+function M.cut_off(msg) return setmetatable({ cut_off = true, msg = tostring(msg) }, CUT) end
+function M.is_cut_off(e) return type(e) == "table" and getmetatable(e) == CUT end
+
 -- run(ctx, fn, ...) -> fn's result, or the recorded one, or the refusal.
 -- ctx = {thread_id, round, tool_use_id, name, input}. Without a thread, a tool_use
 -- id or a store, or for a read/pure tool, fn just runs.
@@ -164,6 +176,7 @@ function keyed(ctx, fn, ...)
   running[co] = key
   local res = table.pack(pcall(fn, ...))
   running[co] = outer
+  if not res[1] and M.is_cut_off(res[2]) then error(res[2], 0) end
   -- A raise is an outcome too: the call returned, with an error, and a replay
   -- of the same call should say the same thing rather than run it again.
   local recorded = res[1] and res[2] or ("Tool error: " .. tostring(res[2]))

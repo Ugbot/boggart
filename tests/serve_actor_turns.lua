@@ -9,7 +9,10 @@
 --   * turn:start / turn:end / turn:text reach main's listeners under the
 --     serve session's id, and serve:done carries the streamed text;
 --   * the transcript comes back into the serve session;
---   * cancelling the job kills the actor running its turn.
+--   * cancelling the job kills the actor running its turn;
+--   * an image the prompt names (put on main) reaches the model on the actor;
+--   * a cancel while a call waits on main cuts the turn off: no result for
+--     the call, no further model request, its effect key left an intent.
 -- Before this, the serve loop called api.run_on on main, which
 -- agent_free_main refuses.
 -- Run: boggart --eval tests/serve_actor_turns.lua
@@ -74,21 +77,27 @@ return {
     end
     local w = rawget(_G, "worker")
     local where = (type(w) == "table" and w.stopped ~= nil) and "on-actor" or "on-main"
-    local seen = {}
+    local seen, imgs = {}, 0
     for _, m in ipairs(body.messages) do
       for _, b in ipairs(type(m.content) == "table" and m.content or {}) do
+        if b.type == "image" then imgs = imgs + 1 end
         if b.type == "tool_result" then
           seen[#seen + 1] = "[" .. (type(b.content) == "string" and b.content or json.encode(b.content)) .. "]"
         end
       end
     end
-    local text = string.format("model %s seen=%s", where, table.concat(seen, ""))
+    local text = string.format("model %s images=%d seen=%s", where, imgs, table.concat(seen, ""))
     if sink then sink(text) end
     return { role = "assistant", content = { { type = "text", text = text } },
       usage = { input_tokens = 1, output_tokens = 1 } }, "end_turn"
   end,
 }
 ]=]
+
+-- serve turns run on actors by default; BOGGART_SERVE_ACTOR_TURNS=0 keeps
+-- them on main
+ok(os.getenv("BOGGART_SERVE_ACTOR_TURNS") ~= nil or serveloop.actor_turns == true,
+  "serve turns go on actors by default")
 
 bog.api.agent_free_main = true
 local main0 = bog.api.main_turns
@@ -155,6 +164,58 @@ ok(d3 and d3.cancelled == true, "the job was cancelled")
 local left = 0
 for _, c in pairs(workers.coordinators) do if not c.closed then left = left + 1 end end
 ok(left == 0, "and its actor was killed with it (" .. left .. " live)")
+
+-- ---- an image the prompt names reaches the model on the actor -----------------
+-- An attachment is put on main, so only main may claim it for the session;
+-- the actor is granted the claim (images.claim/grant). Before, the actor
+-- could not claim it and the model got the marker text with no image.
+local png = assert(io.open("tests/fixtures/x.png", "rb")):read("a")
+local I = require("images")
+local sha, mt = I.put(png)
+ok(sha ~= nil, "the image was stored")
+d = run_job("j5", "look at this\n" .. I.marker(sha, mt, #png)) or {}
+ok(d.ok == true, "the image job finished (" .. tostring(d.result) .. ")")
+ok(tostring(d.text):find("images=1", 1, true), "the model on the actor got the image block (" .. tostring(d.text) .. ")")
+
+-- ---- a cancel while a call waits on main cuts the turn off -----------------------
+-- A tool parked on main (an approval, a slow capability) when the turn is
+-- cancelled: on main the turn's coroutine just ends. The actor learns of it as
+-- a stop; before, that raise became the call's result: recorded as its
+-- outcome (so a resume said "coordinator stopped", not "outcome unknown"),
+-- given to the model, which was asked again, and the new tail was taken into
+-- the session while the kill joined the actor.
+local holding = false
+bog.tools.register("hold", { description = "fixture: parks until killed", effect = "write",
+  input_schema = { type = "object", properties = {} },
+  run = function()
+    holding = true
+    while true do coroutine.yield("io", nil) end
+  end })
+bog.events.emit("serve:prompt", { id = "j4", text = 'call:hold:{}', source = "test" })
+workers.wait_until(function() return holding end, 10, true)
+ok(holding, "the held call is running on main")
+local S4 = bog.active_session()
+control.cancelled["j4"] = true
+local d4
+workers.wait_until(function() d4 = done_for("j4"); return d4 ~= nil end, 10, true)
+ok(d4 and d4.cancelled == true, "the held job was cancelled")
+local enc = require("json").encode(S4 and S4.messages or {})
+ok(not enc:find("coordinator stopped", 1, true), "the cut-off call has no result in the session")
+local at, after = nil, 0
+for i, m in ipairs(S4 and S4.messages or {}) do
+  for _, b in ipairs(type(m.content) == "table" and m.content or {}) do
+    if b.type == "tool_use" and b.name == "hold" then at = i end
+  end
+  if at and i > at and m.role == "assistant" then after = after + 1 end
+end
+ok(at ~= nil and after == 0, "and the model was not asked again after it (" .. tostring(at) .. ", " .. after .. ")")
+local row = bog.db:query("SELECT state, result FROM tool_effects WHERE tool = 'hold'")[1]
+ok(row ~= nil and row.state == "intent",
+  "its effect key stays an intent, so a resume answers outcome unknown (" .. tostring(row and row.state)
+  .. " " .. tostring(row and row.result) .. ")")
+left = 0
+for _, c in pairs(workers.coordinators) do if not c.closed then left = left + 1 end end
+ok(left == 0, "the held turn's actor was killed (" .. left .. " live)")
 
 loop:stop()
 workers.wait_until(function() return loop:done() end, 5, true)
