@@ -68,6 +68,8 @@ M.RULES = {
     text = "a pass whose trust is below the profile's require_trust" },
   { id = "ratchet", status = nil, verdict = "inconclusive",
     text = "fewer tests than the last green run of the same suite" },
+  { id = "flaky", status = nil, verdict = "flaky",
+    text = "failed, then passed on a retry: by the profile's flaky (default inconclusive)" },
 }
 
 local RULE = {}
@@ -94,7 +96,9 @@ local function apply(out, id, reason)
   local r = RULE[id]
   out.rule = id
   if r.status then out.status = r.status end
-  out.verdict = r.verdict == "no_tests" and out.no_tests_verdict or r.verdict
+  if r.verdict == "no_tests" then out.verdict = out.no_tests_verdict
+  elseif r.verdict == "flaky" then out.verdict = out.flaky_verdict
+  else out.verdict = r.verdict end
   out.reasons[#out.reasons + 1] = reason or r.text
   return out
 end
@@ -103,10 +107,12 @@ end
 --   spec    the plan's suite (expect, min_tests, adapter)
 --   step    the scheduler's result for it
 --   policy  { no_tests = "fail"|"inconclusive", require_trust = level,
+--             flaky = "fail"|"inconclusive",
 --             last_green = number|nil (tests in the last green run) }
 function M.judge(spec, step, policy)
   spec, step, policy = spec or {}, step or {}, policy or {}
-  local out = { status = step.status, reasons = {}, no_tests_verdict = no_tests_verdict(policy) }
+  local out = { status = step.status, reasons = {}, no_tests_verdict = no_tests_verdict(policy),
+                flaky_verdict = policy.flaky == "fail" and "fail" or "inconclusive" }
   local raw = step.status
   local ad = adapters.get(spec.adapter or step.adapter)
   local why = step.reason
@@ -157,7 +163,13 @@ function M.judge(spec, step, policy)
   end
   if out.verdict == "pass" then
     local floor = policy.require_trust
-    if floor and step.trust and adapters.TRUST[floor] and adapters.TRUST[step.trust] < adapters.TRUST[floor] then
+    if step.flaky then
+      -- First, so flaky = "fail" is a fail even when a weaker rule would
+      -- also have held the pass back.
+      local tries = #(step.attempts or {}) + 1
+      apply(out, "flaky", string.format("passed on attempt %d after failing: flaky (profile flaky = %s)",
+        tries, policy.flaky or "inconclusive"))
+    elseif floor and step.trust and adapters.TRUST[floor] and adapters.TRUST[step.trust] < adapters.TRUST[floor] then
       apply(out, "trust_floor", string.format("trust %s is below the profile's require_trust %s", step.trust, floor))
     elseif tonumber(policy.last_green) and n < tonumber(policy.last_green) then
       apply(out, "ratchet", string.format("%d tests ran; the last green run had %d", n, tonumber(policy.last_green)))
@@ -253,11 +265,43 @@ local function step_entry(kind, spec, step, j, lits, redact)
     dir = step.dir or json.null, log = step.log or json.null,
     out_truncated = step.out_truncated == true, group_killed = step.group_killed == true,
     env_digest = step.env_digest or json.null,
+    attempts = #(step.attempts or {}) + 1, flaky = step.flaky == true,
   }
   if j.verdict ~= "pass" and step.log then
     e.tail = redact.text(M.tail(step.log), lits)
   end
   return e
+end
+
+-- unenforced(plan) -> { {decl, name, field, value, reason} }: every field the
+-- plan's project, builds, suites and profile declare that the runner did not
+-- act on (testrun.dsl.ENFORCEMENT), so the record never claims a setting it
+-- did not apply.
+function M.unenforced(plan)
+  local dsl = require("testrun.dsl")
+  local out = {}
+  local function scan(kind, name, decl)
+    if type(decl) ~= "table" then return end
+    local fields = {}
+    for f in pairs(dsl.FIELDS[kind] or {}) do fields[#fields + 1] = f end
+    table.sort(fields)
+    for _, f in ipairs(fields) do
+      local v = decl[f]
+      if f == "cmd" then v = decl.argv end
+      if v ~= nil then
+        local why = dsl.unenforced(kind, f, v)
+        if why then
+          out[#out + 1] = { decl = kind, name = name or json.null, field = f,
+                            value = type(v) == "table" and json.null or v, reason = why }
+        end
+      end
+    end
+  end
+  scan("project", plan.project and plan.project.name, plan.project)
+  for _, b in ipairs(plan.builds or {}) do scan("build", b.name, b) end
+  for _, s in ipairs(plan.suites or {}) do scan("suite", s.name, s) end
+  if plan.profile then scan("profile", plan.profile.name, plan.profile) end
+  return out
 end
 
 local function sorted_keys(t)
@@ -277,7 +321,7 @@ function M.make(plan, res, opts)
   local redact = require("testrun.redact")
   local lits = opts.literals or redact.literals(require("testrun.env").parent())
   local profile = plan.profile or {}
-  local policy = { no_tests = profile.no_tests, require_trust = profile.require_trust }
+  local policy = { no_tests = profile.no_tests, require_trust = profile.require_trust, flaky = profile.flaky }
 
   local v = {
     schema = M.SCHEMA,
@@ -344,7 +388,7 @@ function M.make(plan, res, opts)
   end
   for _, s in ipairs(res.suites or {}) do
     local spec = specs.suite[s.name] or {}
-    local p = { no_tests = policy.no_tests, require_trust = policy.require_trust,
+    local p = { no_tests = policy.no_tests, require_trust = policy.require_trust, flaky = policy.flaky,
                 last_green = opts.last_green and opts.last_green[s.name] }
     local j = M.judge(spec, s, p)
     suites[#suites + 1] = step_entry("suite", spec, s, j, lits, redact)
@@ -367,6 +411,9 @@ function M.make(plan, res, opts)
   v.env_dropped = arr(dropped)
   v.secret_ok = next(secret_ok) and secret_ok or {}
   v.env_digest = hash.sha256(table.concat(env_digests, "\n"))
+  v.unenforced = arr(M.unenforced(plan))
+  -- The order suites started in, when the profile shuffled them.
+  if res.order then v.selection.order = res.order end
 
   -- overall
   local status, reasons = nil, {}
@@ -430,6 +477,7 @@ M.FIELDS = {
   { "harness", "object" },
   { "sandbox", "enum:none,best,required" },
   { "network_enforced", "boolean" },
+  { "unenforced", "array" },
   { "env_digest", "string" },
   { "env_dropped", "array" },
   { "secret_ok", "object" },

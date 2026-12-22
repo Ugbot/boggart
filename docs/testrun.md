@@ -254,6 +254,31 @@ checkout.
 `size` is `small`, `medium`, `large` or `enormous`. An unknown field, a wrong type, a name declared twice or a verb
 left without its body (`suite "x"` alone) is a load error.
 
+### What the runner applies
+
+No field is accepted and then ignored. Each is either acted on, or, when a manifest declares it, listed in the
+verdict's `unenforced` with the reason (`testrun.dsl.ENFORCEMENT`; `tests/testrun_enforce.lua` checks every field
+has a rule):
+
+| Field | What happens |
+|---|---|
+| `project.env_allow` | passed through to every step (Running a plan) |
+| `project.protect` | **unenforced**: the tamper guard is not built |
+| `build.cmd`, `size`, `env`, `timeout_s` | run as described under Running a plan |
+| `build.inputs`, `build.outputs` | **unenforced**: no build cache or affected selection reads them |
+| `suite.adapter`, `cmd`, `args`, `needs`, `size`, `env`, `timeout_s`, `locks` | the scheduler |
+| `suite.labels` | profile and `--label` selection |
+| `suite.min_tests`, `expect` | the verdict rules |
+| `suite.retries`, `profile.retries`, `profile.flaky` | retries and the `flaky` rule |
+| `suite.network` | `any` is what every suite gets; `none` and `localhost` are **unenforced**: there is no network sandbox yet, and `network_enforced` stays `false` |
+| `suite.files` | **unenforced**: affected selection is not built |
+| `profile.labels` | selection |
+| `profile.select` | `all` is what every run does; `affected` is **unenforced** and every selected suite runs |
+| `profile.no_tests`, `require_trust` | the verdict rules |
+| `profile.shuffle` | the seeded start order |
+| `profile.sandbox` | `required` makes the run infra (nothing is confined yet); `best` falls back to none, which the record's `sandbox` says; `none` is what runs |
+| `profile.timeout_mult`, `when` `timeout_mult` | the timeout multiplier |
+
 **Commands.** A list is an argv and runs the program directly. A string runs under `sh -c` and the plan stamps it
 `trust = "shell"`, because what it does depends on a shell's parsing.
 
@@ -309,7 +334,16 @@ local res = testrun.run(p, {
 2. **Builds** run one at a time, in declaration order.
 3. **Suites** run in declaration order, up to `jobs` at once. A suite starts only when every name in its `locks`
    is free: a lock is held by one suite at a time, so two suites with `locks = { "port:5432" }` never overlap. A
-   suite whose `needs` names a build that did not pass is `not_run`, and its reason names the build.
+   suite whose `needs` names a build that did not pass is `not_run`, and its reason names the build. When the
+   profile sets `shuffle = true`, suites start in a permutation of declaration order drawn from the run's seed
+   (the same seed gives the same order, so `--seed` replays it), recorded in `res.order`.
+4. **Retries.** A suite that ends `fail` or `timeout` runs again, up to its retries: the profile's `retries` when
+   it sets one, else the suite's, else 0. A suite with `expect = "fail"` is not retried, nor is an `error`,
+   `skip` or `no_tests` (running the same thing again does not cure them). Each attempt gets its own dir,
+   `<suite>+2`, `<suite>+3`, ..., so the failed attempts' logs and reports stay. The step keeps the last
+   attempt's result, the earlier ones in `attempts` (`attempt`, `status`, `reason`, `code`, `ms`, `dir`, `log`,
+   `counts`), and `flaky = true` when it passed after failing; the verdict judges a flake by the profile's
+   `flaky` and never as a plain pass.
 
 Each step runs in its own directory, `<base>/<run_id>/<cell>/<suite>` (builds: `<cell>/+build/<name>`), with the
 cell `os` or `os-tier` and `:` in a name written as `~`:
@@ -526,6 +560,7 @@ Then, on a suite that reached `pass` or `fail`:
 |---|---|---|
 | `expect_fail_passed` | `expect = "fail"` and the suite passed | `fail`, fail |
 | `expect_fail_failed` | `expect = "fail"` and the suite failed | `pass`, pass |
+| `flaky` | a pass that came on a retry after a failed attempt (checked first) | verdict by the profile's `flaky`: inconclusive (the default) or fail |
 | `trust_floor` | a pass whose trust is weaker than the profile's `require_trust` | verdict inconclusive |
 | `ratchet` | a pass with fewer tests than `opts.last_green[suite]` | verdict inconclusive |
 
@@ -555,8 +590,8 @@ The overall `status`, first match:
 
 `reasons` names every build and suite that did not pass, with its status and why (at most 50, then a count).
 
-Not applied yet: flakes (a failed test that passes when rerun alone) and the ratchet's history come with the flake
-work, F2P/P2P with the baseline proof, the tamper guard later; until then `f2p`, `p2p` and `tamper` are `null` and
+Not applied yet: test-level flakes (one failed test that passes when rerun alone; retries rerun the whole suite)
+and the ratchet's history come with the flake work, F2P/P2P with the baseline proof, the tamper guard later; until then `f2p`, `p2p` and `tamper` are `null` and
 `review` is `false`. There are no shards yet, so no merge check.
 
 ### Files
@@ -614,7 +649,7 @@ The table between the markers is read by `tests/testrun_verdict.lua`, which chec
 | `base_sha` | `string\|null` | the baseline commit for F2P/P2P; null until that is built |
 | `profile` | `string\|null` | the selected profile |
 | `mode` | `enum:loop,gate` | the run's mode |
-| `selection` | `object` | `labels` (the profile's), `suites` and `builds` (names in the plan) and, when the caller narrowed the plan, `requested` (`suites`, `labels`) |
+| `selection` | `object` | `labels` (the profile's), `suites` and `builds` (names in the plan), when the caller narrowed the plan, `requested` (`suites`, `labels`), and, when the profile shuffled the suites, `order` (the order they started in) |
 | `seed` | `integer` | `TEST_RANDOM_SEED` |
 | `manifest_digest` | `string` | sha256 of the manifest source |
 | `manifest_source` | `enum:file,inline,inferred` | where the manifest came from: `boggart.tests.lua`, source text, or guessed |
@@ -623,6 +658,7 @@ The table between the markers is read by `tests/testrun_verdict.lua`, which chec
 | `harness` | `object` | `name`, `version` (Boggart's), `lua`, `golden` (false until golden mode) |
 | `sandbox` | `enum:none,best,required` | the confinement achieved: always `none` for now |
 | `network_enforced` | `boolean` | whether the network was cut off: always `false` for now |
+| `unenforced` | `array` | `{ decl, name, field, value, reason }` for each declared manifest field the run did not apply (see "What the runner applies"); `value` is null for a list |
 | `env_digest` | `string` | sha256 over the steps' `env_digest`s, in order |
 | `env_dropped` | `array` | `{ name, reason }` for every parent variable kept from a step, once per name and reason; names only |
 | `secret_ok` | `object` | secret-looking names admitted on purpose, name to reason |
@@ -646,8 +682,8 @@ The table between the markers is read by `tests/testrun_verdict.lua`, which chec
 A step entry (`builds[]`, `suites[]`) has `name`, `kind` (`suite` or `build`), `adapter` (null for a build),
 `status` (`pass`, `fail`, `error`, `timeout`, `no_tests`, `skip`, `infra`, `not_run`), `verdict`, `rule`,
 `reasons`, `raw_status` (the scheduler's), `trust`, `trust_reasons`, `code` (null when it did not exit), `timed_out`,
-`ms`, `counts`, `expect`, `min_tests`, `dir`, `log`, `out_truncated`, `group_killed`, `env_digest` and, when it did
-not pass, `tail`. A test entry has `suite`, `id`, `status` (`pass`, `fail`, `skip`, `error`), `ms` and `message`.
+`ms`, `counts`, `expect`, `min_tests`, `dir`, `log`, `out_truncated`, `group_killed`, `env_digest`, `attempts`
+(how many times it ran, 1 without a retry), `flaky` and, when it did not pass, `tail`. A test entry has `suite`, `id`, `status` (`pass`, `fail`, `skip`, `error`), `ms` and `message`.
 
 `env_digest` per step is the sha256 of the child's environment as sorted `NAME=value` lines, with the step's
 own dir written as `<step>` and `TEST_RANDOM_SEED` and `BOGGART_RUN_MARKER` left out: the same step in the same

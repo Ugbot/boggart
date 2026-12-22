@@ -215,6 +215,56 @@ M.FIELDS = {
   settings = { timeout_mult = positive },
 }
 
+-- What the runner does with each field in M.FIELDS. A manifest field must
+-- either change what runs or be named in the verdict as not applied: a
+-- declaration that is accepted and then quietly ignored reads as a promise the
+-- run did not keep (`network = "none"` with the network wide open).
+--   true                 the plan, scheduler or verdict acts on it
+--   function(value)      nil when this value is acted on, else the reason it
+--                        is not; the verdict lists it under `unenforced`
+-- tests/testrun_enforce.lua checks every field in M.FIELDS has an entry.
+local NO_SELECT = "affected selection is not built, so it does not narrow the run"
+M.ENFORCEMENT = {
+  project = {
+    env_allow = true,
+    protect = function() return "the tamper guard is not built: protected paths are not checked" end,
+  },
+  build = {
+    cmd = true, size = true, env = true, timeout_s = true,
+    inputs = function() return "no build cache or " .. NO_SELECT .. " reads inputs" end,
+    outputs = function() return "no build cache reads outputs" end,
+  },
+  suite = {
+    adapter = true, cmd = true, args = true, needs = true, size = true, labels = true, min_tests = true,
+    retries = true, locks = true, expect = true, env = true, timeout_s = true,
+    files = function() return NO_SELECT end,
+    network = function(v)
+      if v == "any" then return nil end
+      return "there is no network sandbox yet: the suite ran with the host's network"
+    end,
+  },
+  profile = {
+    labels = true, retries = true, flaky = true, no_tests = true, require_trust = true, shuffle = true,
+    timeout_mult = true,
+    -- none and required are acted on (required makes the run infra); best
+    -- falls back to none, and the verdict's `sandbox` says so.
+    sandbox = true,
+    select = function(v)
+      if v == "all" then return nil end
+      return NO_SELECT .. ": every selected suite ran"
+    end,
+  },
+  settings = { timeout_mult = true },
+}
+
+-- unenforced(kind, field, value) -> reason | nil
+function M.unenforced(kind, field, value)
+  local e = (M.ENFORCEMENT[kind] or {})[field]
+  if type(e) == "function" then return e(value) end
+  if e == nil then return "the runner has no rule for this field" end
+  return nil
+end
+
 -- Check a spec table against a kind's fields. Returns the normalized spec or
 -- nil, err. `cmd` is stored as `command` ({argv, trust}).
 function M.check_spec(kind, label, spec)

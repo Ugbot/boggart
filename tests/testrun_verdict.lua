@@ -83,6 +83,14 @@ local CASES = {
   { rule = "ratchet", spec = tap_s, policy = { last_green = 5 },
     step = { status = "pass", code = 0, counts = { pass = 3 }, trust = "parsed" }, status = "pass",
     verdict = "inconclusive" },
+  { rule = "flaky", spec = tap_s,
+    step = { status = "pass", code = 0, counts = { pass = 3 }, trust = "parsed", flaky = true,
+             attempts = { { attempt = 1, status = "fail", code = 1 } } },
+    status = "pass", verdict = "inconclusive" },
+  { rule = "flaky", label = "flaky under flaky = fail", spec = tap_s, policy = { flaky = "fail" },
+    step = { status = "pass", code = 0, counts = { pass = 3 }, trust = "parsed", flaky = true,
+             attempts = { { attempt = 1, status = "fail", code = 1 } } },
+    status = "pass", verdict = "fail" },
 }
 
 local covered = {}

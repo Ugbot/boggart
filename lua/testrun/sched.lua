@@ -5,10 +5,13 @@
 -- 1. Disk floor first: less free space under the run base than opts.disk_floor
 --    (default 2 GiB) is status "infra" and nothing runs or is created.
 -- 2. Builds, one at a time, in declaration order.
--- 3. Suites, up to `jobs` at once, in declaration order as slots free up. A
---    suite starts only when every named lock in its `locks` is free (each lock
---    is a semaphore of one) and every build it needs passed; a suite whose build
---    did not pass is "not_run".
+-- 3. Suites, up to `jobs` at once, in declaration order as slots free up (a
+--    seeded shuffle of it when the profile sets `shuffle`). A suite starts only
+--    when every named lock in its `locks` is free (each lock is a semaphore of
+--    one) and every build it needs passed; a suite whose build did not pass is
+--    "not_run". A suite that fails or times out is run again, up to its
+--    retries (the profile's `retries` over the suite's), each attempt in its
+--    own dir; one that passes after failing is marked `flaky`.
 -- Each step gets <base>/<run_id>/<cell>/<suite> (builds: <cell>/+build/<name>)
 -- holding home, tmp, xdg/*, out and report, an environment built from scratch
 -- (testrun.env plus the test variables below), stdin /dev/null, its own process
@@ -252,7 +255,11 @@ end
 
 local function start_step(ctx, kind, step, parent)
   local r = ctx.results[kind][step.name]
-  local run, derr = make_dirs(parent, step.name)
+  -- A retry gets a dir of its own (<suite>+2, ...): the failed attempt's log
+  -- and report are the evidence that the suite is flaky, so they stay. '+'
+  -- cannot appear in a step name, so the dir cannot be another step's.
+  local dname = (r.attempt or 1) > 1 and (step.name .. "+" .. r.attempt) or step.name
+  local run, derr = make_dirs(parent, dname)
   if not run then
     r.status, r.reason = "error", "run dir: " .. tostring(derr)
     return nil
@@ -384,6 +391,52 @@ local function wait_any(ctx)
   end
 end
 
+-- retries_for(plan, step) -> how many times a failed suite is run again: the
+-- profile's `retries` when it sets one (a gate profile can say 0 for every
+-- suite), else the suite's own, else 0.
+function M.retries_for(plan, step)
+  local p = plan and plan.profile
+  local n = p and tonumber(p.retries) or tonumber(step.retries) or 0
+  return math.max(0, math.floor(n))
+end
+
+-- Would this attempt's result be a failure worth another try? Only a plain
+-- fail or a timeout: an error, skip or no_tests is not cured by running the
+-- same thing again, and a suite that expects to fail has not failed.
+local function retryable(r, step)
+  if step.expect == "fail" then return false end
+  return r.status == "fail" or r.status == "timeout"
+end
+
+-- Keep what an attempt showed in r.attempts and clear r for the next one.
+local KEEP = { name = true, kind = true, size = true, adapter = true, attempts = true, attempt = true }
+local function archive_attempt(r)
+  r.attempts = r.attempts or {}
+  r.attempts[#r.attempts + 1] = {
+    attempt = r.attempt or 1, status = r.status, reason = r.reason, code = r.code, timed_out = r.timed_out,
+    ms = r.ms, dir = r.dir, log = r.log, counts = r.counts,
+  }
+  for k in pairs(r) do if not KEEP[k] then r[k] = nil end end
+  r.status = "not_run"
+  r.attempt = (r.attempt or 1) + 1
+end
+
+-- A seeded Fisher-Yates over a copy of `list`, so a shuffled order is the
+-- same for the same seed (a failure that depends on order can be replayed
+-- with --seed) and math.random's own state is left alone.
+function M.shuffled(list, seed)
+  local out = {}
+  for i, v in ipairs(list) do out[i] = v end
+  local x = math.floor(tonumber(seed) or 1) % 2147483647
+  if x <= 0 then x = x + 2147483646 end
+  for i = #out, 2, -1 do
+    x = (x * 48271) % 2147483647          -- Park-Miller minimal standard
+    local j = x % i + 1
+    out[i], out[j] = out[j], out[i]
+  end
+  return out
+end
+
 local function run_steps(ctx, kind, steps, parent, jobs, can_start)
   local pending = {}
   for _, s in ipairs(steps) do pending[#pending + 1] = s end
@@ -428,6 +481,18 @@ local function run_steps(ctx, kind, steps, parent, jobs, can_start)
           finish_step(ctx, kind, e.step, e.h)
           for _, l in ipairs(e.step.locks or {}) do held[l] = nil end
           table.remove(running, j)
+          local r = ctx.results[kind][e.step.name]
+          if kind == "suite" then
+            if retryable(r, e.step) and (r.attempt or 1) <= M.retries_for(ctx.plan, e.step) then
+              archive_attempt(r)
+              -- Next in line, so a retry runs while its failure is fresh.
+              table.insert(pending, 1, e.step)
+            elseif r.attempts and r.status == "pass" then
+              -- Failed, then passed with nothing changed: a flake, which the
+              -- verdict judges by the profile's `flaky`, never a plain pass.
+              r.flaky = true
+            end
+          end
         else
           j = j + 1
         end
@@ -457,7 +522,10 @@ end
 -- (why the adapter lowered the suite's trust: an argument or variable it
 -- cannot vouch for),
 -- timed_out, pgid, group_killed, ms, out_bytes, out_truncated, env_dropped,
--- premature_exit, marker, cleanup_error.
+-- premature_exit, marker, cleanup_error; after a retry, `attempt` (this one's
+-- number), `attempts` (the earlier ones: status, reason, code, ms, dir, log,
+-- counts) and `flaky`. res.order lists the suites in the order they started
+-- when the profile shuffled them.
 function M.run(plan, opts)
   opts = opts or {}
   assert(type(plan) == "table" and plan.suites and plan.builds, "testrun.run: not a plan")
@@ -523,8 +591,15 @@ function M.run(plan, opts)
   local ok, err = pcall(function()
     -- 2. builds, one at a time
     run_steps(ctx, "build", plan.builds, cell_dir .. "/+build", 1, function() return true end)
-    -- 3. suites
-    run_steps(ctx, "suite", plan.suites, cell_dir, res.jobs, function(s)
+    -- 3. suites, in a seeded order when the profile asks for shuffle, so a
+    -- suite that only passes after another one has run shows up.
+    local order = plan.suites
+    if plan.profile and plan.profile.shuffle then
+      order = M.shuffled(plan.suites, ctx.seed)
+      res.order = {}
+      for i, s in ipairs(order) do res.order[i] = s.name end
+    end
+    run_steps(ctx, "suite", order, cell_dir, res.jobs, function(s)
       for _, n in ipairs(s.needs or {}) do
         local b = ctx.results.build[n]
         if not b or b.status ~= "pass" then

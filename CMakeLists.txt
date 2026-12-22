@@ -1787,6 +1787,8 @@ list(APPEND BOGGART_LUA_SUITES testrun_adapters)
 list(APPEND BOGGART_LUA_SUITES testrun_adapter_ctest)
 list(APPEND BOGGART_LUA_SUITES testrun_adapter_pytest)
 list(APPEND BOGGART_LUA_SUITES testrun_verdict)
+# BTEST-30: every manifest field is enforced or stamped unenforced in the verdict
+list(APPEND BOGGART_LUA_SUITES testrun_enforce)
 list(APPEND BOGGART_LUA_SUITES testrun_cli)
 list(APPEND BOGGART_LUA_SUITES swarmbench)
 # BSWARM-70: the watchdog names stalled latch/io waits and CPU spins
