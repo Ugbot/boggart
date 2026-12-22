@@ -1979,6 +1979,8 @@ list(APPEND BOGGART_LUA_SUITES ctxgraph_fresh)
 list(APPEND BOGGART_LUA_SUITES provider_claude_loader)
 # BRAIN-37 / BSWARM-12: versioned packs; runs and skills pinned by revision
 list(APPEND BOGGART_LUA_SUITES extensions)
+# BTEST-31: the platform qualification record (scripts/qualify/)
+list(APPEND BOGGART_LUA_SUITES qualify)
 foreach(suite IN LISTS BOGGART_LUA_SUITES)
   set(_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/${suite})
   if(WIN32)

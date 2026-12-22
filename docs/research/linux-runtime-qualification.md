@@ -36,6 +36,9 @@ The build emitted one unused-function warning in `src/lvoice.c:85`
 (`file_readable`, voice disabled). This remains a whole-branch review item.
 Windows, Studio window interaction and final end-to-end qualification remain
 open programme work. Changes after this revision require their own validation.
+Later runs use `scripts/qualify.sh` (Linux, macOS) and `scripts/qualify.ps1`
+(Windows), which record a fresh build, full CTest, a scripted agent session
+and Studio window interaction under [qualification/](qualification/README.md).
 
 ## Reproduction
 
