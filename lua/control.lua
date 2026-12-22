@@ -787,8 +787,14 @@ function M.hook_signature_ok(req, secret)
 end
 
 -- lserve.c's signed_hook: may this bearer-less POST /hooks/<name> in?
+-- A hook a module owns (lua/slack.lua): its own verify and handler, for a
+-- sender that signs some other way than GitHub's.
+M.hook_handlers = M.hook_handlers or {}
+
 function M.hook_signed(req)
   local name = type(req.path) == "string" and req.path:match("^/hooks/([%w_%-%.]+)$")
+  local own = name and M.hook_handlers[name]
+  if own then return (own.verify(req)) == true end
   local secret = name and M.hook_secret(name)
   return secret ~= nil and M.hook_signature_ok(req, secret)
 end
@@ -810,6 +816,12 @@ local function github_event(req, body, name, verified)
 end
 
 M.route("POST", "/hooks/([%w_%-%.]+)", function(req, name)
+  local own = M.hook_handlers[name]
+  if own then
+    local good, why = own.verify(req)
+    if not good then return err(401, "hook:" .. name .. ": " .. tostring(why)) end
+    return own.handle(req)
+  end
   local secret = M.hook_secret(name)
   if secret and not M.hook_signature_ok(req, secret) then
     return err(401, "hook:" .. name .. " needs a valid X-Hub-Signature-256")
@@ -965,6 +977,8 @@ require("approvals").install(M)
 require("waitpoint").install(M)
 require("handoff").install(M)
 require("teamhub").install(M)
+-- Slack's Events API on /hooks/slack (BTEAM-33, lua/slack.lua)
+require("slack").install(M)
 -- token usage and estimated cost (BMUX-212, lua/usage.lua)
 require("usage").install(M)
 

@@ -162,7 +162,7 @@ Legend: ✅ have · ◐ partial · ❌ absent · — not applicable.
 | **Control server** (HTTP + SSE + OpenAPI + SDK) | ◐ serve + OpenAPI, minimal SDK | ◐ | ✅ | ✅ **the design to copy** | ✅ API v3 + PATs |
 | **ACP** (editor interop standard) | ✅ `boggart acp` (`lua/acp.lua`) | ◐ | ✅ `acp` profile | ◐ | — |
 | CI / GitHub Action | ◐ headless | ✅ | ✅ headless profile | ✅ | ✅ |
-| Chat channels (Slack/Telegram/DingTalk/…) | ❌ | ✅ | ◐ | ❌ | ✅ Slack |
+| Chat channels (Slack/Telegram/DingTalk/…) | ◐ Slack ([slack.md](slack.md)) | ✅ | ◐ | ❌ | ✅ Slack |
 | **Agent-authored UI panels** | ✅ **unique** (`draw_panel`) | ❌ fixed flowchart view | ❌ | ❌ | ❌ |
 
 ---
@@ -190,7 +190,7 @@ honest proxy for cost: Lua is a session, C is a project.
 | ~~14~~ | ~~Multi-hunk atomic patch~~ — **shipped** (`lua/patch.lua`: `multi_edit`, `apply_patch`; every hunk checked before any write, judged per path as an edit) | Codex, Qwen, OpenCode | Lua | done |
 | ~~15~~ | ~~LSP~~ — **not a gap: LLM Station supplies it** (§3.6) | Qwen, OpenCode, Devin | — | — |
 | ~~16~~ | ~~**Images** (send + studio display)~~ — **shipped**: `lua/images.lua` on the wires; Studio paste/drop, attachment previews and transcript thumbnails (`studio/data/core/chatimages.lua`) | Qwen, Devin | Lua (send) + C (studio) | done |
-| 17 | **Chat channels** (Slack/Telegram/DingTalk) — now cheap: they are webhook adapters onto the shipped listener | Qwen, Devin | Lua | M |
+| 17 | **Chat channels** (Slack/Telegram/DingTalk) — ◐ **Slack shipped** (`lua/slack.lua`, [slack.md](slack.md): signed Events API deliveries on `/hooks/slack`, bot identity from the bindings table, summons in threads, progress posts, handoff accept); Telegram and DingTalk are open | Qwen, Devin | Lua | M |
 
 > **Shipped 2026-09-04.** Seven of the seventeen closed in one pass; see
 > [`control-surfaces.md`](./control-surfaces.md) for the design and, more
