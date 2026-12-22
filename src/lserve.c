@@ -1475,6 +1475,19 @@ static int l_clients(lua_State *L) {
   lua_pushinteger(L, n);
   return 1;
 }
+/* Bytes a channel's slowest stream has not yet handed to the kernel. A sender
+ * that keeps producing while this is non-zero only grows the queue until the
+ * MAX_WRITE_QUEUE cap closes the stream (BMUX-313), so terminal push waits
+ * for it to drain and sends one newer frame instead. */
+static int l_backlog(lua_State *L) {
+  Server *s=check_server(L,1);const char *channel=channel_argument(L,2);size_t most=0;
+  for(Conn *c=s->conns;c;c=c->next){
+    if(!c->is_stream || c->closing || strcmp(channel,c->channel))continue;
+    size_t pending=uv_stream_get_write_queue_size(conn_stream(c));
+    if(pending>most)most=pending;
+  }
+  lua_pushinteger(L,(lua_Integer)most);return 1;
+}
 static int l_close_streams(lua_State *L) {
   Server *s=check_server(L,1);const char *channel=lua_isnoneornil(L,2) ? NULL : channel_argument(L,2);int count=0;
   for(Conn *c=s->conns;c;c=c->next)if(c->is_stream && !c->closing && (!channel || !strcmp(channel,c->channel))){conn_close(c);count++;}
@@ -1695,6 +1708,7 @@ static const luaL_Reg server_methods[] = {
   { "socket",    l_socket },
   { "broadcast", l_broadcast },
   { "clients",   l_clients },
+  { "backlog",   l_backlog },
   { "close_streams",l_close_streams },
   { "set_public", l_set_public },
   { "stop",      l_stop },

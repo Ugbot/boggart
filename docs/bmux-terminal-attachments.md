@@ -170,7 +170,18 @@ Generic SSE handlers may return `"stream", channel, initial_json`.
 `server:broadcast(event,data,channel)` targets one channel; omitted channel
 targets global streams. `clients()` counts all streams, `clients(channel)`
 counts one channel, and `close_streams(channel)` closes it (omitted channel closes
-all). Channel/event names are bounded and reject NUL/newlines.
+all). `backlog(channel)` is the most bytes any stream on the channel has not yet
+handed to the kernel. Channel/event names are bounded and reject NUL/newlines.
+
+Terminal push never queues a frame behind one a reader has not drained
+(BMUX-313). A scroll at 120 columns with a 256-row tail resends a ~3.5MB
+history window, so a 400-line burst used to stack frames until the 8MB write
+cap closed the stream and the client saw `stream disconnected`. A backlogged
+reader is skipped, its cursor unchanged, and the pane's pacer retries at the
+next frame boundary; once drained it gets one delta from what it really holds.
+A stalled viewer costs one queued frame, never its stream.
+`entry.push_deferred` counts the skips. `tests/terminal_burst` covers a live
+and a stalled reader.
 
 See [cursor verification](benchmarks/2026-10-15-attachment-cursors-verification.md)
 and [push/lifetime evidence](benchmarks/2026-10-15-terminal-push-verification.md).

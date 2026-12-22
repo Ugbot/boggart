@@ -31,15 +31,21 @@ end
 function Client:close()
   if not self.pipe:is_closing()then self.pipe:close()end;self.closed=true
 end
-function M.connect(socket,path,body,snapshot)
+function Client:resume()
+  if self.reading or self.closed then return end;self.reading=true
+  self.pipe:read_start(function(why,data)
+    if data then self:read(data)else self.error=why;self:close()end
+  end)
+end
+-- opts.paused: send the request but read nothing until client:resume(), a
+-- viewer too busy to drain its socket.
+function M.connect(socket,path,body,snapshot,opts)
   local client=setmetatable({pipe=uv.new_pipe(false),buffer='',events={},view={cursor=0,screen={}}},Client)
   if snapshot then client:apply(snapshot)end
   local encoded=body and json.encode(body)
   client.pipe:connect(socket,function(error)
     assert(not error,error)
-    client.pipe:read_start(function(why,data)
-      if data then client:read(data)else client.error=why;client:close()end
-    end)
+    if not(opts and opts.paused)then client:resume()end
     client.pipe:write((body and 'POST ' or 'GET ')..path..' HTTP/1.1\r\nHost: localhost\r\n'
       ..(body and 'Content-Type: application/json\r\nContent-Length: '..#encoded..'\r\n' or '')..'\r\n'..(encoded or ''))
   end)

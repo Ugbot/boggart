@@ -29,10 +29,20 @@ function Push:send(reader,frame)
     reader.channel=nil;self:unwatch_if_idle(reader.entry)
   end
 end
+-- A reader whose stream still holds unsent bytes is skipped, not sent to: a
+-- scroll resends the whole history window (megabytes at 120 columns), and
+-- piling frames behind a reader that has not drained the last one hit the
+-- write-queue cap, which closes the stream (BMUX-313). Its cursor stays put,
+-- so the frame it gets once drained is a delta from what it really has.
+function Push:backlogged(reader)
+  return self.server.backlog~=nil and self.server:backlog(reader.channel)>0
+end
 function Push:changed(entry)
   self.host:expire()
+  local waiting=false
   for _,reader in pairs(self.host.readers)do if reader.entry==entry and reader.channel then
     if not self:connected(reader)then reader.channel=nil
+    elseif self:backlogged(reader)then waiting=true;entry.push_deferred=(entry.push_deferred or 0)+1
     else
       local frame,why=self.host:capture(reader)
       if frame then self:send(reader,frame)
@@ -42,6 +52,9 @@ function Push:changed(entry)
     end
   end end
   self:unwatch_if_idle(entry)
+  -- Retry at the next frame boundary; a quiet pane would otherwise leave the
+  -- skipped reader on a stale screen.
+  if waiting and entry.push_pacer then entry.push_pacer:request()end
   -- A synchronized frame held back with no further output would otherwise
   -- wait for the next change; wake when the hold lapses (BMUX-322).
   local wait=entry.push_watch and entry.term and self.host:holding(entry,entry.term:state())
