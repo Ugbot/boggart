@@ -1174,6 +1174,10 @@ add_test(NAME headless COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURR
 # waiting on its subprocess; the jail cases (BSWARM-34) and mcp_add (BSWARM-24)
 # each add more, so 120 and then 180 s left no room.
 set_tests_properties(headless PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 240)
+# `boggart update` / `uninstall` against a file:// feed (lua/update.lua,
+# BMUX-173): install, check, refuse tampered releases, update, roll back.
+add_test(NAME update_e2e COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/update_e2e BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/update_e2e.lua)
+set_tests_properties(update_e2e PROPERTIES TIMEOUT 300)
 # BTEAM-55: `boggart auth github` checks a token from stdin against a stand-in
 # GitHub API, stores it sealed in the "github" slot bound to that API, and
 # doctor names the login; a 401 stores nothing and no output carries the token.

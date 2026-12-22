@@ -135,7 +135,8 @@ static void acp_isolate_stdout(void) {
  * strcmp chain in configure() and the special cases in main(). */
 static const char *const BUILTIN_SUBCOMMANDS[] = {
   "init", "swarm", "doctor", "serve", "bmux", "models", "tracker", "story",
-  "config", "mcp", "connect", "service", "thread", "threads", "acp", "ctl", "review", NULL
+  "config", "mcp", "connect", "service", "thread", "threads", "acp", "ctl", "review",
+  "update", "uninstall", NULL
 };
 
 static int is_builtin_subcommand(const char *w) {
@@ -296,6 +297,15 @@ static void configure(lua_State *L, int argc, char **argv) {
      * as one GitHub review (lua/prreview.lua, BTEAM-13). Its --model, --json
      * and --help are the verb's. */
     else if (strcmp(argv[i], "review") == 0) { mode = "review"; consumed = ++i; i = argc; }
+    /* `boggart update [--check|--rollback|--list]` and `boggart uninstall`
+     * -- releases from a feed, switched atomically (lua/update.lua, BMUX-173).
+     * Only alone or followed by a flag: `boggart update the readme` is a
+     * prompt, as `boggart "test the parser"` is. Their flags are the verb's. */
+    else if ((strcmp(argv[i], "update") == 0 || strcmp(argv[i], "uninstall") == 0)
+             && (i + 1 >= argc || argv[i + 1][0] == '-')) {
+      mode = argv[i][0] == 'u' && argv[i][1] == 'p' ? "update" : "uninstall";
+      consumed = ++i; i = argc;
+    }
   }
   for (; i < argc; i++) {
     const char *a = argv[i];
@@ -520,6 +530,9 @@ static void print_core_help(void) {
         "  boggart acp                an Agent Client Protocol agent on stdio (Zed, t3code)\n"
         "  boggart review <pr>        review a GitHub PR, post the findings as line comments\n"
         "                             (boggart review --help)\n"
+        "  boggart update [--check]   install the newest release from the feed;\n"
+        "                             --rollback, --list (boggart update --help)\n"
+        "  boggart uninstall          remove the install, keep BOGGART_HOME (--purge --yes)\n"
         "  boggart doctor             check the install and say what is wrong\n"
         "  boggart init               copy the built-in Lua into the data dir to edit\n"
         "  boggart --reset [file]     drop overlay Lua (all, or one module)\n\n"
@@ -723,7 +736,8 @@ int main(int argc, char **argv) {
   int thread_verb = argc > 1 && (!strcmp(argv[1], "thread") || !strcmp(argv[1], "threads")
                                  || !strcmp(argv[1], "mcp") || !strcmp(argv[1], "connect")
                                  || !strcmp(argv[1], "acp") || !strcmp(argv[1], "service")
-                                 || !strcmp(argv[1], "review")
+                                 || !strcmp(argv[1], "review") || !strcmp(argv[1], "update")
+                                 || !strcmp(argv[1], "uninstall")
                                  || ctl_hooks);
   int early = thread_verb ? 0 : early_exit_flags(argc, argv);
   if (early == 1) return 0;

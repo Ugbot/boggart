@@ -1857,6 +1857,20 @@ end
 -- install -- and a diagnosis that repairs what it is diagnosing is not one.
 if bog.mode == "doctor" then return bog.lifecycle.main() end
 
+-- `update` and `uninstall` (lua/update.lua, BMUX-173) also run before the
+-- store opens: they must work when this binary would refuse the store (after
+-- a rollback, say), and they must not hold it open while a preflight copies
+-- it. Exit 1 on an error, 2 on a usage error.
+if bog.mode == "update" or bog.mode == "uninstall" then
+  local u = require("update")
+  local okc, out, code = pcall(bog.mode == "update" and u.main or u.uninstall, boggart.args or {})
+  if not okc then out, code = bog.mode .. ": " .. tostring(out), 1 end
+  local w = (code or 0) == 0 and io.stdout or io.stderr
+  w:write(out or "", "\n")
+  w:flush()
+  return code or 0
+end
+
 -- Open the local SQLite store (memory, sessions, kv, metadata), creating the
 -- directory, the database and the schema if this is a new machine. A damaged
 -- store is moved aside and recreated here, loudly; anything
