@@ -321,10 +321,16 @@ do
   local t0 = uv.now()
   while not saw_tool and uv.now() - t0 < 15000 do uv.run("once") end
   ok(saw_tool, "the agent reached the bash call")
-  -- give the tool a moment to start its process
-  local until_ = uv.now() + 500
-  while uv.now() < until_ do uv.run("nowait"); uv.sleep(20) end
-  ok(select(2, sh("pgrep -f " .. q(marker))) == 0, "the tool process is running")
+  -- wait for the tool to start its process: a fixed pause was too short on a
+  -- loaded machine, and the check below then failed with the job healthy
+  local running = false
+  local until_ = uv.now() + 15000
+  repeat
+    uv.run("nowait")
+    running = select(2, sh("pgrep -f " .. q(marker))) == 0
+    if not running then uv.sleep(20); uv.update_time() end
+  until running or uv.now() > until_
+  ok(running, "the tool process is running")
   local c0 = uv.now()
   job:cancel("cancelled by test")
   local res, why = job:wait()
@@ -410,13 +416,25 @@ end
 
 -- ---- a deadline bounds verify ------------------------------------------------------
 do
-  local srv = server(two_writes("d"))
-  local c0 = uv.now()
-  local res, why, partial = runjob.run(job_opts(srv, { verify = { cmd = "sleep 30; true", timeout_s = 900 },
-                                                     deadline_ms = runjob.now_ms() + 4000 }))
-  srv.stop()
+  -- The deadline has to fall during verify, so it has to outlast the agent
+  -- turn. On a loaded machine that turn can take longer than any fixed
+  -- budget, and the deadline then ends the job before verify (no result).
+  -- So start at 4 s and double while the deadline landed too early.
+  local budget, res, why, partial, took = 4000
+  repeat
+    local srv = server(two_writes("d"))
+    local c0 = uv.now()
+    res, why, partial = runjob.run(job_opts(srv, { verify = { cmd = "sleep 300; true", timeout_s = 900 },
+                                                 deadline_ms = runjob.now_ms() + budget }))
+    srv.stop()
+    uv.update_time(); took = uv.now() - c0
+    local before_verify = partial and partial.result == nil
+    if before_verify then budget = budget * 2 end
+  until not before_verify or budget > 32000
   ok(res == nil and why == "timeout", "past the deadline the job is a timeout: " .. tostring(why))
-  ok(uv.now() - c0 < 9000, "verify was capped at the time left (" .. (uv.now() - c0) .. " ms)")
+  -- the verify sleeps 300 s: ending anywhere near the budget means it was cut
+  -- off, and the slack leaves room for the teardown on a loaded machine
+  ok(took < budget + 60000, "verify was capped at the time left (" .. took .. " ms of " .. budget .. ")")
   eq(partial and partial.result and partial.result.commit_sha, json.null, "and nothing was committed")
 end
 

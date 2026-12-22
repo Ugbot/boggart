@@ -274,7 +274,10 @@ local result_ok, result_err = xpcall(function()
   sh("chmod +x " .. q(bindir .. "/git"))
   local oldpath = os.getenv("PATH")
   local saved_t, saved_s = T.REVERT_GIT_TIMEOUT_S, T.REVERT_LEASE_SLACK_S
-  T.REVERT_GIT_TIMEOUT_S, T.REVERT_LEASE_SLACK_S = 1, 1   -- a lease per step of 2 s
+  -- a lease per step of 3 s. Each git step is the shim's 0.4 s plus real git,
+  -- which on a loaded machine can take over a second, so the step deadline is
+  -- 2 s, not 1: the revert must outlast one step's lease, not race it.
+  T.REVERT_GIT_TIMEOUT_S, T.REVERT_LEASE_SLACK_S = 2, 1
   -- another live process on this host that would like the thread
   local sleeper_h, sleeper = uv.spawn("sleep", { args = { "60" } }, function() end)
   if sleeper then started[#started + 1] = sleeper end
@@ -299,7 +302,8 @@ local result_ok, result_err = xpcall(function()
   T.REVERT_GIT_TIMEOUT_S, T.REVERT_LEASE_SLACK_S = saved_t, saved_s
   if sleeper_h then pcall(uv.process_kill, sleeper_h, "sigkill") end
   ok(done and done.r ~= nil, "the slow revert finished (" .. tostring(done and done.c) .. " " .. tostring(done and done.w) .. ")")
-  ok(took_ms > 2500, "it ran longer than one step's lease (" .. took_ms .. " ms)")
+  io.write(string.format("thread_lifehard: slow revert took %d ms, %d lease probes\n", took_ms, polls))
+  ok(took_ms > 3000, "it ran longer than one step's lease (" .. took_ms .. " ms)")
   ok(polls > 5, "the lease was probed while it ran (" .. polls .. " probes)")
   ok(live_all, "the thread's lease stayed live for the whole revert")
   ok(refused_all, "another process trying to take the thread mid-revert was refused every time")
@@ -519,7 +523,13 @@ local result_ok, result_err = xpcall(function()
   local seenl, unhookl = mid_cleanup(L1)
   local cleaned = drive(30000, function() return ts.get(L1.id).state == "landed" end)
   ok(cleaned, "with auto cleanup on, the landed thread is cleaned without gc")
-  pause(600)    -- let a pass that was running finish
+  -- L1 turns "landed" mid-pass, so the pass that cleaned it may still be
+  -- running. Wait for the next pass to finish, not for a fixed time: on a
+  -- loaded machine a pass of slow git calls outlasts any sleep, and
+  -- last_auto would still be nil or an earlier pass.
+  local pass_then = api.last_auto
+  ok(drive(30000, function() return api.last_auto ~= nil and api.last_auto ~= pass_then end),
+    "an auto cleanup pass finished after L1 was cleaned")
   unhookl()
   ok(seenl.prompt ~= nil, "a prompt was sent while the auto pass was removing L1")
   check_mid(seenl, L1, "auto cleanup")

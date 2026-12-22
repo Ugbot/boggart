@@ -45,15 +45,17 @@ local ok,failure=xpcall(function()
   -- terminals lists the target so a script can find it.
   local c,out=ctl('terminals');assert(c==0,out);assert(out:find(term.id,1,true),out)
 
+  -- Positive waits end on their match; their timeouts only bound a hang, so
+  -- they are wide enough for a loaded machine (and inside ctl's 30 s cap).
   -- send-text writes exact bytes; wait-for sees the output on the screen.
   c,out=ctl('send-text'..T..q('echo hello-$((6*7))\n'));assert(c==0,out)
-  c,out=ctl('wait-for'..T..'--timeout 5000 hello-42');assert(c==0,'wait-for text: '..out)
+  c,out=ctl('wait-for'..T..'--timeout 20000 hello-42');assert(c==0,'wait-for text: '..out)
   c,out=ctl('read-screen'..T);assert(c==0 and out:find('\nhello%-42\n'),out)
   assert(not out:find('\27',1,true),'read-screen never passes escape bytes through')
 
   -- send-text - reads stdin.
   c,out=ctl('send-text'..T..'-','echo piped-$((1+1))\n');assert(c==0,out)
-  c,out=ctl('wait-for'..T..'--timeout 5000 piped-2');assert(c==0,out)
+  c,out=ctl('wait-for'..T..'--timeout 20000 piped-2');assert(c==0,out)
 
   -- A pattern that never appears times out with status 1, not a hang.
   local started=uv.hrtime()
@@ -62,15 +64,15 @@ local ok,failure=xpcall(function()
 
   -- send-keys: words are typed literally, names are keys.
   c,out=ctl('send-keys'..T..'echo Space '..q('x$((2+3))y')..' Enter');assert(c==0,out)
-  c,out=ctl('wait-for'..T..'--timeout 5000 --regex '..q('^x[0-9]y$'));assert(c==0,'regex: '..out)
+  c,out=ctl('wait-for'..T..'--timeout 20000 --regex '..q('^x[0-9]y$'));assert(c==0,'regex: '..out)
 
   -- C-c interrupts; --wait-prompt returns when the shell prompts again. The
   -- prompt counter is read before the keys go out, so no race.
   c,out=ctl('send-text'..T..q('sleep 30\n'));assert(c==0,out)
-  c,out=ctl('wait-for'..T..'--timeout 5000 '..q('$ sleep 30'));assert(c==0,out)
+  c,out=ctl('wait-for'..T..'--timeout 20000 '..q('$ sleep 30'));assert(c==0,out)
   started=uv.hrtime()
-  c,out=ctl('send-keys'..T..'--wait-prompt --timeout 5000 C-c');assert(c==0,'C-c then prompt: '..out)
-  assert(uv.hrtime()-started<5e9,'the sleep was interrupted')
+  c,out=ctl('send-keys'..T..'--wait-prompt --timeout 20000 C-c');assert(c==0,'C-c then prompt: '..out)
+  assert(uv.hrtime()-started<15e9,'the sleep was interrupted')
 
   -- read-screen --json: lines, cursor and the prompt counter.
   c,out=ctl('read-screen'..T..'--json');assert(c==0,out)
@@ -82,14 +84,14 @@ local ok,failure=xpcall(function()
   -- wait-for --prompt: --since the current count waits for a new one.
   c,out=ctl('wait-for'..T..'--timeout 300 --prompt --since '..page.prompts);assert(c==1,out)
   c,out=ctl('wait-for'..T..'--timeout 300 --prompt --since '..(page.prompts-1));assert(c==0,out)
-  c,out=ctl('send-keys'..T..'--wait-prompt --timeout 5000 Enter');assert(c==0,'Enter then prompt: '..out)
+  c,out=ctl('send-keys'..T..'--wait-prompt --timeout 20000 Enter');assert(c==0,'Enter then prompt: '..out)
 
   -- screenshot: the screen with its colours and attributes, no GUI needed.
   -- printf in the shell paints red, bold truecolour, inverse and an escape-y
   -- string; the SVG draws each as its own run and the ANSI form keeps SGR.
   c,out=ctl('send-text'..T..q([[printf '\033[31mRED\033[0m \033[1;38;2;1;2;3mRGB\033[0m \033[7mINV\033[0m <a&b>\n']]..'\n'))
   assert(c==0,out)
-  c,out=ctl('wait-for'..T..'--timeout 5000 '..q('RED RGB INV'));assert(c==0,out)
+  c,out=ctl('wait-for'..T..'--timeout 20000 '..q('RED RGB INV'));assert(c==0,out)
   c,out=ctl('screenshot'..T);assert(c==0,out)
   assert(out:find('^<svg xmlns="http://www.w3.org/2000/svg"'),out:sub(1,200))
   assert(out:find('</svg>\n$'),'a complete document')
@@ -108,7 +110,7 @@ local ok,failure=xpcall(function()
   -- A pane's own terminal is the default target (BOGGART_TERMINAL_ID).
   c,out=ctl('send-text'..T..q('B='..q(exe)..'\n'));assert(c==0,out)
   c,out=ctl('send-text'..T..q('"$B" ctl read-screen > own.txt; echo OWN2=$?\n'));assert(c==0,out)
-  c,out=ctl('wait-for'..T..'--timeout 5000 OWN2=0');assert(c==0,out)
+  c,out=ctl('wait-for'..T..'--timeout 20000 OWN2=0');assert(c==0,out)
   local own=read(dir..'/work/own.txt');assert(own and own:find('x5y',1,true),own)
 
   -- Refusals: no terminal, unknown key, a socket that is not private.

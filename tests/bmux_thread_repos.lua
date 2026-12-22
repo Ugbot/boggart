@@ -66,6 +66,16 @@ local ok, err = xpcall(function()
   await(function() local i = uv.fs_lstat(socket); return i and i.type == 'socket' end, 'socket')
 
   local client = Client.new { socket = socket }
+  -- The socket file appears at bind, before the serve listens: on a loaded
+  -- machine a request in that gap is refused. Wait for one to be answered.
+  local up, asked = false, false
+  await(function()
+    if not asked then
+      asked = true
+      client:list(function(e) asked = false; up = e == nil or e.kind ~= 'transport' end)
+    end
+    return up
+  end, 'the serve answers')
   local created
   client:create({ repo = A, repos = { B }, title = 'two', base = 'main' }, function(e, v) created = v or { error = e } end)
   await(function() return created end, 'create')
@@ -105,6 +115,11 @@ local ok, err = xpcall(function()
   key('y')
   await(function() return sh('git -C ' .. q(bcwd) .. ' log -1 --format=%s'):find('lib only', 1, true) end, 'lib has the commit')
   ck(sh('git -C ' .. q(acwd) .. ' log -1 --format=%s'):find('init', 1, true), 'app does not')
+  -- The commit lands in git before the op ends. Until thread:committed
+  -- arrives the thread is still busy, so a second commit started now is
+  -- refused, and on a loaded machine the late event then overwrites that
+  -- refusal in the message line.
+  await(function() return ui.message and ui.message:find('Committed', 1, true) end, 'the lib commit is reported')
 
   -- back to all; a commit that fails in lib is reported per repository
   key('b')

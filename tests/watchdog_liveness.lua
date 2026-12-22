@@ -59,6 +59,11 @@ sched.kill("latch-two")
 
 -- 2. an IO request that never answers, and one that streams for longer than
 -- the threshold but calls sched.progress on each chunk
+-- The io threshold is wider here: the stream's progress is wall-clock, and a
+-- loaded machine can hold the whole process off the CPU for more than 100 ms
+-- between two chunks. The stream still outlasts the threshold, so a stream
+-- judged without its progress would be reported.
+wd.wait_ms.io = 250
 local streaming_done = false
 sched.add("silent-io", coroutine.create(function() while true do coroutine.yield("io", "req") end end))
 sched.add("streaming-io", coroutine.create(function()
@@ -75,6 +80,7 @@ r = find("stall", "silent-io")
 ok(r and r.wait == "io", "a never-answered io wait is reported as io")
 ok(streaming_done and not find("stall", "streaming-io"), "a stream that keeps making progress is not reported")
 sched.kill("silent-io")
+wd.wait_ms.io = 100
 
 -- 3. a person's decision is not a stall
 sched.add("asks-human", coroutine.create(function()
@@ -98,6 +104,22 @@ end))
 run_until(function() return not sched.alive("parent") end, 2000)
 ok(not sched.alive("parent") and not find("stall", "parent"), "a parent waiting on a busy child is not reported")
 
+-- ... nor is a parent whose latch is already answered but not yet resumed:
+-- the child that answered it has exited, so no descendant covers it, and a
+-- sweep can land in that gap. Driven by hand so the gap is certain.
+local answered_latch = { decision = nil }
+sched.add("answered", coroutine.create(function()
+  while answered_latch.decision == nil do coroutine.yield("block", answered_latch) end
+end))
+sched.resume_ready()
+local ans = sched.by_id["answered"]
+ok(ans and ans.status == "blocked", "the answered-latch agent is parked on its latch")
+answered_latch.decision = true
+if ans then ans.wait_since = sched.now_ms() - 10 * wd.wait_ms.latch end
+wd.check_waits()
+ok(not find("stall", "answered"), "a latch that holds its decision is not reported before the resume")
+sched.kill("answered")
+
 -- 5. a CPU spin in Lua: reported from inside the spin, then unwound
 local function spin_forever() local x = 0; while true do x = x + 1 end end
 local bystander_ran = false
@@ -112,7 +134,11 @@ ok(stopped.spinner and stopped.spinner.reason == "crashed" and tostring(stopped.
   "past spin_kill_ms the spinner is unwound with a watchdog reason (" .. tostring(stopped.spinner and stopped.spinner.detail) .. ")")
 ok(bystander_ran, "the other agent runs once the spinner is gone")
 
--- normal think: many short resumes never add up to a spin
+-- normal think: many short resumes never add up to a spin. spin_ms is wider
+-- here for the same reason: one 5 ms resume preempted on a loaded machine
+-- reads as a long one on the wall clock. 300 ms of resumes still outlasts
+-- it, so resumes that were summed would be reported.
+wd.spin_ms = 250; wd.arm_spin()
 sched.add("thinker", coroutine.create(function()
   local t = sched.now_ms()
   while sched.now_ms() - t < 300 do
@@ -122,6 +148,7 @@ sched.add("thinker", coroutine.create(function()
 end))
 run_until(function() return not sched.alive("thinker") end, 2000)
 ok(not find("spin", "thinker"), "short resumes are not reported as a spin")
+wd.spin_ms = 80
 
 -- a spin the watchdog did not kill is still reported once it returns
 wd.spin_kill_ms = nil; wd.arm_spin()

@@ -25,15 +25,20 @@ local function exists(path) local f = io.open(path, "rb"); if f then f:close() r
 local function slurp(path) local f = io.open(path, "rb"); if not f then return nil end local s = f:read("a"); f:close(); return s end
 
 -- Step until the job ends, the way a front end's frame would: each step
--- returns at once, and the loop is pumped between steps.
+-- returns at once, and the loop is pumped between steps. The bound is wall
+-- time, not a step count: pump returns as soon as curl's own short timers
+-- fire, so on a loaded machine a slow local server can eat thousands of
+-- steps in under a second while the transfer is still healthy.
+local uv = require("uv")
 local function run(job)
   local steps, saw_total, st, err = 0, false, nil, nil
+  local give_up = uv.hrtime() + 60e9
   repeat
     http.pump(20)
     st, err = job:step()
     steps = steps + 1
     if job.total then saw_total = true end
-  until st ~= "running" or steps > 5000
+  until st ~= "running" or uv.hrtime() > give_up
   return st, err, steps, saw_total
 end
 

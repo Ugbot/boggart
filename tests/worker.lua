@@ -165,7 +165,7 @@ worker.post(h10, 2)
 worker.post(h10, 3)
 local deadline = uv.new_timer()
 local poll = uv.new_timer()
-deadline:start(5000, 0, function() uv.stop() end)
+deadline:start(30000, 0, function() uv.stop() end)   -- a cap; the poll stops it
 poll:start(5, 5, function() if #got >= 3 then uv.stop() end end)
 uv.run()
 deadline:close(); poll:close()
@@ -282,16 +282,20 @@ do
     local i = 0
     while true do i = i + 1; if i % 500000 == 0 then worker.post("beat") end end
   ]])
-  ok(worker.recv(w, 3000) == "beat", "pause: the worker is beating before the pause")
+  ok(worker.recv(w, 30000) == "beat", "pause: the worker is beating before the pause")
   worker.pause(w)
-  -- drain beats already in flight (posted before the pause landed)
+  -- The pause lands at the worker's next safepoint, which on a loaded machine
+  -- can be well after a quiet gap in the beats. Wait until the worker says it
+  -- is parked, then drain what it posted before: nothing can follow.
   local t = os.time()
-  while worker.recv(w, 50) == "beat" and os.time() - t < 3 do end
+  while worker.status(w) ~= "paused" and os.time() - t < 30 do worker.recv(w, 5) end
+  ok(worker.status(w) == "paused", "pause: the worker reports itself parked")
+  while worker.recv(w, 0) == "beat" do end
   -- parked now: no NEW beat should arrive in the window
   local v = worker.recv(w, 400)
   ok(v == nil, "pause: no beats arrive while parked (got " .. tostring(v) .. ")")
   worker.resume(w)
-  ok(worker.recv(w, 3000) == "beat", "resume: beats flow again after resume")
+  ok(worker.recv(w, 30000) == "beat", "resume: beats flow again after resume")
   worker.kill(w)
   local okc = worker.join(w)
   ok(okc == false, "kill after a pause still terminates (no teardown deadlock)")

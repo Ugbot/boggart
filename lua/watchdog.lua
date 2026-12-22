@@ -66,7 +66,12 @@ function M.check_waits()
     -- A parent parked on its children (a loop's pool, a fan-out) is not the
     -- stall: the children are checked on their own, and name the real wait.
     local waiting_on_kids = label == "latch" and sched.descendants and #sched.descendants(a.id) > 0
-    if limit and quiet >= limit and not a.stall_reported and not a.paused and not waiting_on_kids then
+    -- A block whose record already holds its decision is answered, only not
+    -- yet resumed: the child that answered it may have just exited, and a
+    -- sweep landing before the next resume_ready would name a finished wait.
+    local answered = a.status == "blocked" and type(a.wait) == "table" and a.wait.decision ~= nil
+    if limit and quiet >= limit and not a.stall_reported and not a.paused and not waiting_on_kids
+        and not answered then
       a.stall_reported = true
       report("stall", a.id, { wait = label, ms = quiet })
     end
