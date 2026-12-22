@@ -519,11 +519,33 @@ command.add(nil, {
     core.log("service: %s  %d event client(s)%s", control.url(),
       control.server:clients(), control.client_token and control.client_token() ~= nil and "  [token set]" or "")
   end,
+  -- A bare URL is useless to a client: every route but the public ones wants
+  -- the listener's token. The console link carries it in the fragment, which
+  -- a browser never sends to the server, so it stays out of request logs --
+  -- the same link `boggart serve` prints. The log line names the link without
+  -- the token, so the secret only ever lands on the clipboard.
   ["service:copy-url"] = function()
     local control = require "control"
+    local url = control.url()
+    if not url then core.log("service is off"); return end
+    local tok = control.client_token()
+    if tok then
+      system.set_clipboard(url .. "/console/#token=" .. tok)
+      core.log("copied %s/console/ with its token", url)
+    else
+      -- no token (a trusted-local listener): the bare URL is the whole key
+      system.set_clipboard(url)
+      core.log("copied %s", url)
+    end
+  end,
+  -- the token alone, for a client that takes it as a bearer header
+  ["service:copy-token"] = function()
+    local control = require "control"
     if not control.url() then core.log("service is off"); return end
-    system.set_clipboard(control.url())
-    core.log("copied %s", control.url())
+    local tok = control.client_token()
+    if not tok then core.log("service has no token"); return end
+    system.set_clipboard(tok)
+    core.log("copied the service token")
   end,
 })
 -- Register BMUX commands without spawning a shell; menu actions must exist

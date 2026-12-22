@@ -195,6 +195,7 @@ M.tree = {
     { "Stop control plane",    "service:stop" },
     { "Control plane status",  "service:status" },
     { "Copy service URL",      "service:copy-url" },
+    { "Copy service token",    "service:copy-token" },
   },
 
   Tools = {
