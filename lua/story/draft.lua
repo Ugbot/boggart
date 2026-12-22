@@ -159,7 +159,16 @@ function M.load_plan(book, n)
   return M.parse(text)
 end
 
-function M.save_plan(book, n, p) return write_file(M.plan_path(book, n), M.render(p)) end
+-- Every plan write refreshes the chapter's st_line rows, so the model never
+-- lags the file. Re-parsed first: lines added since the last parse have no
+-- ids yet. A book without a store still gets its plan file.
+function M.save_plan(book, n, p)
+  local text = M.render(p)
+  local ok, e = write_file(M.plan_path(book, n), text)
+  if not ok then return nil, e end
+  pcall(require("story.structure").sync_lines, book, n, M.parse(text))
+  return true
+end
 
 -- ---- what comes next ----------------------------------------------------------------------------
 function M.unit(p) return (p.meta.unit == "line") and "line" or M.DEFAULTS.unit end

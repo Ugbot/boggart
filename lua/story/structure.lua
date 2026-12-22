@@ -814,6 +814,99 @@ function M.plan_chapter(b, n)
     added, added == 1 and "" or "s", #scenes, #scenes == 1 and "" or "s", moved)
 end
 
+-- ---- st_line: the plan's paragraph lines as rows -------------------------------------------------------
+function M.lines(book, chapter, beat)
+  if beat then
+    return q("SELECT * FROM st_line WHERE book = ? AND beat = ? ORDER BY chapter, pb, ord", { book, tostring(beat):upper() })
+  end
+  return q("SELECT * FROM st_line WHERE book = ? AND chapter = ? ORDER BY pb, ord", { book, math.tointeger(tonumber(chapter)) })
+end
+
+-- Rebuild chapter n's st_line rows from its plan (p, else the file) and the
+-- anchor store. A paragraph tagged with a plan line belongs to that line; one
+-- tagged only with its plan beat ("l:3", the prose did not come back one
+-- paragraph per line) belongs to every line of the beat. Writes the mirror
+-- only when a row changed. -> rows, changed | nil, err
+function M.sync_lines(b, n, p)
+  if not (bog and bog.db) then return nil, "store not open" end
+  local ok, se = sm.ensure_schema()
+  if not ok then return nil, se end
+  n = math.tointeger(tonumber(n))
+  if not n then return nil, "a chapter number is needed" end
+  local dr = require("story.draft")
+  p = p or dr.load_plan(b, n)
+  local by_line, by_beat = {}, {}
+  local target = dr.target_of(b, n, p)
+  if sb.read(b.root .. "/" .. target) then
+    for _, x in ipairs(require("story.anchor").anchored(b, target) or {}) do
+      if x.line then
+        local into = x.line:find(".", 1, true) and by_line or by_beat
+        into[x.line] = into[x.line] or {}
+        table.insert(into[x.line], x.id)
+      end
+    end
+  end
+  local rows = {}
+  for bi, bt in ipairs(p and p.beats or {}) do
+    for li, l in ipairs(bt.lines) do
+      local id = l.id or (bi .. "." .. li)
+      rows[#rows + 1] = { chapter = n, id = id, pb = bi, ord = li, beat = bt.ref, body = l.text, done = l.done and 1 or 0,
+                          anchors = table.concat(by_line[id] or by_beat[tostring(bi)] or {}, ",") }
+    end
+  end
+  local cur = M.lines(b.name, n)
+  local changed = #cur ~= #rows
+  for k, r in ipairs(rows) do
+    local c = cur[k]
+    if not changed then
+      for _, f in ipairs{ "id", "pb", "ord", "beat", "body", "done", "anchors" } do
+        local cv, rv = c[f], r[f]
+        if f == "done" or f == "pb" or f == "ord" then cv, rv = tonumber(cv), tonumber(rv) end
+        if cv ~= rv then changed = true; break end
+      end
+    end
+  end
+  if not changed then return rows, false end
+  run("DELETE FROM st_line WHERE book = ? AND chapter = ?", { b.name, n })
+  for _, r in ipairs(rows) do
+    run("INSERT INTO st_line(book, chapter, id, pb, ord, beat, body, done, anchors) VALUES(?,?,?,?,?,NULLIF(?,''),?,?,?)",
+      { b.name, r.chapter, r.id, r.pb, r.ord, r.beat or "", r.body, r.done, r.anchors })
+  end
+  sm.export(b.name, b.root)
+  return rows, true
+end
+
+-- What is wrong with a chapter's lines as rows: a line marked done that no
+-- paragraph is anchored to (its prose was cut, or written outside the plan),
+-- and a paragraph anchored to a line the plan no longer has.
+function M.line_problems(b, n)
+  local out, have = {}, {}
+  local rows = M.lines(b.name, n)
+  for _, r in ipairs(rows) do
+    have[r.id] = true; have[tostring(r.pb)] = true
+    if tonumber(r.done) == 1 and (r.anchors or "") == "" then
+      out[#out + 1] = "line " .. r.id .. " is marked done but no paragraph is anchored to it"
+    end
+  end
+  local dr = require("story.draft")
+  local target = dr.target_of(b, n, dr.load_plan(b, n))
+  if #rows > 0 and sb.read(b.root .. "/" .. target) then
+    for _, x in ipairs(require("story.anchor").anchored(b, target) or {}) do
+      if x.line and not have[x.line] then
+        out[#out + 1] = "paragraph " .. x.id .. " is anchored to plan line " .. x.line .. ", which the plan no longer has"
+      end
+    end
+  end
+  return out
+end
+
+-- One st_line row as the line commands and scene get show it.
+local function line_row(r)
+  local mark = tonumber(r.done) == 1 and "done" or "todo"
+  return string.format("  %-6s %-5s %-4s %s%s", r.id, r.beat or "", mark, r.body,
+    (r.anchors or "") ~= "" and ("  <- " .. r.anchors) or "")
+end
+
 -- The scene a plan beat's [Bn] belongs to, for the drafting packet.
 function M.scene_of_beat(book, ref)
   local bt = M.beat(book, ref)
@@ -877,6 +970,7 @@ local function scene_get(a)
   local b, e = open(a); if not b then return E(e) end
   local sc = M.scene(b.name, a.id or a.scene)
   if not sc then return E("no scene " .. tostring(a.id or a.scene)) end
+  M.sync_lines(b, sc.chapter)
   local out = { scene_line(sc) }
   if sc.summary ~= "" then out[#out + 1] = sc.summary end
   local cast = cast_of(sc)
@@ -897,6 +991,7 @@ local function scene_get(a)
     for _, p in ipairs(q("SELECT * FROM st_promise WHERE book = ? AND setup = ? ORDER BY id", { b.name, bt.id })) do
       out[#out + 1] = string.format("      sets up %s [%s] %s", p.id, p.kind, p.body)
     end
+    for _, r in ipairs(M.lines(b.name, nil, bt.id)) do out[#out + 1] = "    " .. line_row(r) end
   end
   return table.concat(out, "\n")
 end
@@ -934,21 +1029,39 @@ end
 
 -- Both read the anchor store (story/anchor.lua): a paragraph keeps its plan
 -- line and beat there even after an edit rewrote it without the inline tag.
+-- list shows the anchored paragraphs, then the plan's lines as st_line rows
+-- (refreshed first: the plan file may have been edited by hand) with what is
+-- written of each and anything that does not add up.
 local function line_list(a)
   local b, e = open(a); if not b then return E(e) end
   local n = tonumber(a.chapter or a.n)
   if not n then return E("line list needs n= (a chapter)") end
+  M.sync_lines(b, n)
   local _, target = chapter_text(b, n)
   local paras = require("story.anchor").anchored(b, target)
-  if not paras then return E("no chapter file " .. target) end
-  local out = { target .. ":" }
-  for _, x in ipairs(paras) do
-    if x.line then
-      local t = x.text:gsub("%s+", " ")
-      out[#out + 1] = string.format("  %-6s %-5s %s  (%s)", x.line, x.beat or "", #t > 80 and (t:sub(1, 77) .. "...") or t, x.id)
+  local rows = M.lines(b.name, n)
+  if not paras and #rows == 0 then return E("no chapter file " .. target .. " and no plan lines for chapter " .. n) end
+  local out = {}
+  if paras then
+    out[1] = target .. ":"
+    for _, x in ipairs(paras) do
+      if x.line then
+        local t = x.text:gsub("%s+", " ")
+        out[#out + 1] = string.format("  %-6s %-5s %s  (%s)", x.line, x.beat or "", #t > 80 and (t:sub(1, 77) .. "...") or t, x.id)
+      end
     end
+    if #out == 1 then out = { "No anchored paragraphs in " .. target .. "." } end
   end
-  if #out == 1 then return "No anchored paragraphs in " .. target .. "." end
+  if #rows > 0 then
+    local done = 0
+    out[#out + 1] = "Plan lines:"
+    for _, r in ipairs(rows) do
+      out[#out + 1] = line_row(r)
+      if tonumber(r.done) == 1 then done = done + 1 end
+    end
+    out[#out + 1] = string.format("%d of %d line%s done", done, #rows, #rows == 1 and "" or "s")
+    for _, pr in ipairs(M.line_problems(b, n)) do out[#out + 1] = "  warning: " .. pr end
+  end
   return table.concat(out, "\n")
 end
 
@@ -967,6 +1080,12 @@ local function line_get(a)
       if bt.id == id then out[#out + 1] = "beat " .. bt.id .. ": " .. bt.text .. (bt.ref and (" [" .. bt.ref .. "]") or "") end
       for _, l in ipairs(bt.lines) do if l.id == id then out[#out + 1] = "line " .. l.id .. ": " .. l.text end end
     end
+  end
+  M.sync_lines(b, n, p)
+  local row = one("SELECT * FROM st_line WHERE book = ? AND chapter = ? AND id = ?", { b.name, math.tointeger(n), id })
+  if row then
+    out[#out + 1] = string.format("%s; written as %s", tonumber(row.done) == 1 and "done" or "not yet written",
+      (row.anchors or "") ~= "" and row.anchors or "nothing")
   end
   local hits = 0
   for k, x in ipairs(paras) do
@@ -1116,7 +1235,8 @@ M.DESCRIPTION = "STRUCTURE (checked against the world while it is still a plan):
   .. "holds, one person in two places, telling a fact the teller does not know, a payoff before its setup) is "
   .. "REFUSED with the reason. context show (scene= or beat=): what a drafter is given for the scene, tier by tier, "
   .. "with why each item is there and what it costs. line list|get (n= chapter, id=3.2): the paragraphs written from "
-  .. "a plan line, by their prose anchors. chapter card (n=, title=, card= one line, summary=, status=card|outlined|"
+  .. "a plan line, by their prose anchors, and each plan line with whether it is written (a line marked done with no "
+  .. "paragraph anchored to it is a warning). chapter card (n=, title=, card= one line, summary=, status=card|outlined|"
   .. "drafted|revised|done, file=): the chapter's row; outlined needs scenes or a plan, drafted and later need its prose, "
   .. "and a done chapter refuses new scenes|cards (every chapter row and where it stands)."
 

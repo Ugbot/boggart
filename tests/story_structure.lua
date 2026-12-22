@@ -7,7 +7,7 @@
 for _, t in ipairs{ "st_entity", "st_alias", "st_event", "st_delta", "st_fact", "st_knows", "st_promise",
                     "st_exemption", "st_proposal", "st_change", "st_seq", "st_fts",
                     "st_dimension", "st_ledger", "st_assumption", "st_rule", "st_scene", "st_beat",
-                    "st_thread", "st_beat_thread", "st_chapter" } do
+                    "st_thread", "st_beat_thread", "st_chapter", "st_line" } do
   bog.db:run("DROP TABLE IF EXISTS " .. t)
 end
 local sm, sc, st, sd = require("story.model"), require("story.core"), require("story.structure"), require("story.draft")
@@ -186,6 +186,38 @@ has(chap, "He took it. <!-- l:2 B2 -->", "redo re-anchors the new prose")
 hasnt(chap, "Then he took it.", "and the old prose is gone")
 ok(sbk.word_count(chap) == sbk.word_count(sbk.strip_anchors(chap)), "word_count ignores anchors")
 
+-- ---- st_line: the plan's paragraph lines as model rows -----------------------------------------------------
+local L1 = st.lines(book, 1)
+ok(#L1 == 4, "every plan line of chapter 1 is a row -- got " .. #L1)
+ok(L1[1].id == "1.1" and L1[1].beat == "B1" and L1[1].body == "Moth climbs the last ladder." and tonumber(L1[1].done) == 1,
+  "a row carries its plan id, model beat, text and done")
+ok(L1[1].anchors:match("^A%d+$") and L1[2].anchors:match("^A%d+$") and L1[1].anchors ~= L1[2].anchors,
+  "a line written one paragraph per line points at its own paragraph -- got " .. tostring(L1[1].anchors) .. "/" .. tostring(L1[2].anchors))
+local _, commas = L1[3].anchors:gsub(",", "")
+ok(L1[3].beat == "B2" and commas == 2 and L1[4].anchors == L1[3].anchors,
+  "a beat anchored as a whole gives each of its lines all three paragraphs -- got " .. tostring(L1[3].anchors))
+ok(#st.lines(book, nil, "B2") == 2, "the lines of a model beat")
+ok(sys.stat(B .. "/.boggart/story/lines.jsonl") == "file", "line rows are mirrored into the book")
+A{ noun = "plan", action = "expand", n = 1, id = "3", lines = "Moth turns the key over." }
+local L3 = st.lines(book, 1)
+ok(#L3 == 5 and L3[5].id == "3.1" and tonumber(L3[5].done) == 0 and L3[5].anchors == "", "expanding a beat adds an unwritten row")
+local ll = A{ noun = "line", action = "list", n = 1 }
+has(ll, "Plan lines:", "line list shows the plan's lines")
+has(ll, "3.1    B3    todo Moth turns the key over.", "with what is still to write")
+has(ll, "4 of 5 lines done", "and a tally")
+hasnt(ll, "warning:", "a plan and a chapter that agree raise nothing")
+has(A{ noun = "line", action = "get", n = 1, id = "1.2" }, "done; written as A", "line get says how a line was written")
+has(A{ noun = "scene", action = "get", id = "S1" }, "1.1    B1    done Moth climbs the last ladder.", "scene get shows each beat's lines")
+-- a hand edit to the plan is picked up on the next read, and a line ticked
+-- off with no prose behind it is called out
+local pf = sd.plan_path(sbk.load(B), 1)
+local ptxt = sbk.read(pf)
+local fh0 = io.open(pf, "w"); fh0:write((ptxt:gsub("%- %[ %] Moth turns the key over%.", "- [x] Moth turns the key over."))); fh0:close()
+ll = A{ noun = "line", action = "list", n = 1 }
+has(ll, "5 of 5 lines done", "the hand-edited plan is read back into the rows")
+has(ll, "warning: line 3.1 is marked done but no paragraph is anchored to it", "a done line with no prose is a warning")
+fh0 = io.open(pf, "w"); fh0:write(ptxt); fh0:close()
+
 -- ---- threads: the lines of the story that beats advance ---------------------------------------------------
 has(A{ noun = "thread", action = "add", title = "The red door", kind = "mystery", body = "What is behind it?" },
   "thread added: T1", "a thread is added")
@@ -323,6 +355,7 @@ ok(sys.stat(B .. "/.boggart/story/chapters.jsonl") == "file", "chapter rows are 
 sm.drop_book(book)
 bog.store.kv_del("story.mirror." .. book)
 has(A{ noun = "chapter", action = "cards" }, "7  [done    ] The Vault", "and restored from the mirror")
+ok(#st.lines(book, 1) == 5, "line rows are restored from the mirror too -- got " .. #st.lines(book, 1))
 
 io.write(string.format("story_structure: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end

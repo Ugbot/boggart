@@ -59,7 +59,7 @@ M.READER = "reader"
 M.TABLES = { "st_entity", "st_alias", "st_event", "st_delta", "st_fact", "st_knows", "st_promise",
              "st_exemption", "st_proposal", "st_change", "st_seq", "st_fts",
              "st_dimension", "st_ledger", "st_assumption", "st_rule", "st_scene", "st_beat",
-             "st_thread", "st_beat_thread", "st_chapter" }
+             "st_thread", "st_beat_thread", "st_chapter", "st_line" }
 local ready = false
 function M.ensure_schema()
   if ready then return true end
@@ -125,6 +125,14 @@ function M.ensure_schema()
     -- still open to new scenes.
     [[CREATE TABLE IF NOT EXISTS st_chapter (book TEXT, ord INTEGER, title TEXT, card TEXT, summary TEXT,
         status TEXT, file TEXT, source TEXT, PRIMARY KEY (book, ord))]],
+    -- A plan line: one paragraph the chapter's plan file asks for, under its
+    -- plan beat (pb) and, when that beat is tied to the model, its st_beat.
+    -- The plan file stays what the author edits; these rows are its
+    -- projection, refreshed on every plan save, so "which planned paragraphs
+    -- are unwritten, or marked done with no prose" is a query, not a parse.
+    -- anchors: the A-ids of the paragraphs written from it (comma-separated).
+    [[CREATE TABLE IF NOT EXISTS st_line (book TEXT, chapter INTEGER, id TEXT, pb INTEGER, ord INTEGER, beat TEXT,
+        body TEXT, done INTEGER, anchors TEXT, PRIMARY KEY (book, chapter, id))]],
     [[CREATE VIRTUAL TABLE IF NOT EXISTS st_fts USING fts5(book UNINDEXED, kind UNINDEXED, id UNINDEXED,
         text, tokenize = 'porter unicode61')]],
   } do run(sql) end
@@ -1279,6 +1287,7 @@ M.MIRROR = {
   { file = "threads", tbl = "st_thread", key = "id" },
   { file = "beat_threads", tbl = "st_beat_thread", key = "beat, thread" },
   { file = "chapters", tbl = "st_chapter", key = "ord" },
+  { file = "lines", tbl = "st_line", key = "chapter, pb, ord" },
   { file = "seq", tbl = "st_seq", key = "kind" },
 }
 
