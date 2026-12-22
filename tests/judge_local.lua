@@ -92,6 +92,68 @@ do
   ok(judge.set_local("ftp://x") == nil, "a non-http url is refused")
 end
 
+-- ---- a local server speaking the System One wire -------------------------------------
+-- lj.post is swapped for a stand-in that answers like System One: one request
+-- carrying every question, one reply with an answer per question id. The reply
+-- goes through the C codec, so a malformed one is an error, not a number.
+do
+  kv = {}
+  local posts, real_post = {}, lj.post
+  local reply_with = "code_bug"
+  lj.post = function(url, body, timeout)
+    local req = json.decode(body)
+    posts[#posts + 1] = { url = url, body = req }
+    if reply_with == "garbage" then return 200, "{\"answers\": {\"f\": {\"type\": \"choice\"}}}" end
+    local answers = {}
+    for id, q in pairs(req.questions) do
+      if q.type == "choice" then
+        local probs = {}
+        for name in pairs(q.criteria) do probs[name] = 0 end
+        probs[reply_with] = 0.97
+        local other = next(q.criteria)
+        if other == reply_with then other = next(q.criteria, other) end
+        probs[other] = 0.03
+        answers[id] = { type = "choice", choice = reply_with, confidence = 0.97, probabilities = probs }
+      elseif q.type == "noul" then
+        answers[id] = { type = "noul", noul = 0.9 }
+      end
+    end
+    return 200, json.encode{ model = "local-systemone", answers = answers }
+  end
+
+  judge.set_local("http://127.0.0.1:9/v1/systemone")
+  eq(lj.wire(), "systemone", "a /systemone url implies the System One wire")
+  eq(lj.endpoint(), "http://127.0.0.1:9/v1/systemone", "the url is the endpoint as given")
+  judge.set_local("http://127.0.0.1:9/v1", nil, "systemone")
+  eq(lj.wire(), "systemone", "the wire can be named explicitly")
+  eq(lj.endpoint(), "http://127.0.0.1:9/v1/systemone", "...and the endpoint follows it")
+  ok(judge.set_local("http://127.0.0.1:9/v1", nil, "grpc") == nil, "an unknown wire is refused")
+  ok(judge.describe():find("systemone", 1, true), "describe names the wire")
+
+  ladder.rand = function() return 1 end
+  ladder.set_enabled("coding.verify", true)
+  local a, m = judge.jev_only{ state = "x", questions = {
+    f = { kind = "choice", options = sites.FAILURES, instructions = "Why did this fail" },
+    g = { kind = "noul", instructions = "It is a test failure" } } }
+  ok(a and a.f.choice == "code_bug" and a.g.noul == 0.9, "both questions answered in one System One call")
+  eq(#posts, 1, "one request for every question")
+  eq(m and m.backend, "local", "meta.backend = local")
+  eq(m and m.wire, "systemone", "meta.wire = systemone")
+  ok(posts[1].body.state ~= nil and posts[1].body.questions.f.type == "choice", "the body is the System One request")
+
+  local cls, meta = sites.classify_failure("t", "[exit=1]\nassertion failed: expected 3 got 4")
+  eq(cls, "code_bug", "a ladder decision answered over the System One wire, with no key")
+  eq(meta and meta.tier, "jev", "...on the jev tier")
+
+  reply_with = "garbage"
+  cls = sites.classify_failure("t", "[exit=1]\nassertion failed: expected 3 got 4")
+  eq(cls, nil, "a reply the codec rejects falls through")
+
+  lj.post = real_post
+  judge.set_local("off")
+  eq(lj.wire(), "logprobs", "forgetting the judge forgets its wire")
+end
+
 -- ---- the stand-in server ------------------------------------------------------------
 local p = io.popen("command -v python3")
 local py = p and p:read("l")

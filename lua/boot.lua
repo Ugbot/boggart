@@ -1146,8 +1146,10 @@ local function handle_command(line)
       local v, e = jd.set_jev_backend(b)
       io.write(v and (jd.describe() .. "\n") or ("judge: " .. e .. "\n"))
     elseif a == "local" then
-      local url, model = b:match("^(%S*)%s*(%S*)")
-      local v, e = jd.set_local(url, model ~= "" and model or nil)
+      local url, model, wire = b:match("^(%S*)%s*(%S*)%s*(%S*)")
+      -- a lone wire name after the url is the wire, not a model called that
+      if wire == "" and (model == "logprobs" or model == "systemone") then model, wire = "", model end
+      local v, e = jd.set_local(url, model ~= "" and model or nil, wire ~= "" and wire or nil)
       io.write(v and (jd.describe() .. "\n") or ("judge: " .. e .. "\n"))
     else
       local v, e = jd.set_backend(a)

@@ -62,7 +62,7 @@
 -- picks (kv config.judge.jev_backend); auto prefers a configured local judge,
 -- then a keyed hosted one. meta.backend says which one answered, so the
 -- ladder can hold a threshold per backend (lua/ladder.lua).
---   /judge local <url> [model]  point the local backend at a server
+--   /judge local <url> [model] [logprobs|systemone]  point the local backend at a server
 --   /judge local off            forget it
 local M = {}
 
@@ -138,16 +138,22 @@ function M.set_jev_backend(b)
   return b
 end
 
--- /judge local <url> [model]; url "off" clears both.
-function M.set_local(url, model)
+-- /judge local <url> [model] [logprobs|systemone]; url "off" clears all three.
+-- No wire means "work it out from the URL" (judge_local.wire).
+function M.set_local(url, model, wire)
   if url == "off" or url == "" or url == nil then
     kv_set("config.judge.local_url", "")
     kv_set("config.judge.local_model", "")
+    kv_set("config.judge.local_wire", "")
     return "off"
   end
   if not tostring(url):match("^https?://") then return nil, "local judge url must start with http:// or https://" end
+  if wire ~= nil and wire ~= "" and not judge_local().WIRES[wire] then
+    return nil, "local judge wire must be logprobs or systemone"
+  end
   kv_set("config.judge.local_url", url)
   kv_set("config.judge.local_model", model or "")
+  kv_set("config.judge.local_wire", wire or "")
   return url
 end
 
@@ -571,6 +577,7 @@ function M.status()
     backend = M.backend(), min_confidence = M.min_confidence(),
     jev = M.jev_available(), jev_backend = M.jev_backend_setting(), jev_active = M.active_jev(),
     hosted = M.jev_backends.hosted.available(), local_url = lj.url(), local_model = lj.model(),
+    local_wire = lj.url() and lj.wire() or nil,
     effective = (M.backend() == "off" or M.backend() == "chat") and "chat"
       or (M.jev_available() and "jev" or (M.backend() == "jev" and "jev (no key)" or "chat")),
   }
@@ -580,7 +587,7 @@ function M.describe()
   local s = M.status()
   return string.format("judge: backend=%s (effective %s)  min_confidence=%.2f  jev=%s (%s)  key=%s  local=%s",
     s.backend, s.effective, s.min_confidence, s.jev_active or "none", s.jev_backend,
-    s.hosted and "yes" or "no", s.local_url and (s.local_url .. " " .. s.local_model) or "off")
+    s.hosted and "yes" or "no", s.local_url and (s.local_url .. " " .. s.local_model .. " " .. s.local_wire) or "off")
 end
 
 M.tool = {

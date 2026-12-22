@@ -1,20 +1,29 @@
 # A local judge (a Jev-shaped model you run yourself)
 
-Status: **built (logit form); calibration per backend built; System One-wire form not built.**
+Status: **built (logit form and System One-wire form); calibration per backend built.**
 The `jev` rung of the tier ladder ([jev-ladder.md](jev-ladder.md)) has two backends:
 `hosted` (TypeSafe's System One, needs a key) and `local` (`lua/judge_local.lua`): any
 OpenAI-compatible chat server on your machine that returns token log-probabilities
 (llama.cpp's server, vLLM, LM Studio). No key, no network beyond the loopback.
 
 ```
-/judge local http://127.0.0.1:8080/v1 [model]   point the local backend at a server
+/judge local http://127.0.0.1:8080/v1 [model] [logprobs|systemone]
+                                                point the local backend at a server
 /judge local off                                forget it
 /judge backend auto|hosted|local                which one answers as jev (default auto:
                                                 local if configured, else hosted if keyed)
 ```
 
-Settings: `config.judge.local_url`, `config.judge.local_model`, `config.judge.jev_backend`
-(`BOGGART_JUDGE_LOCAL_URL` / `BOGGART_JUDGE_LOCAL_MODEL` win over the kv values).
+Settings: `config.judge.local_url`, `config.judge.local_model`, `config.judge.local_wire`,
+`config.judge.jev_backend` (`BOGGART_JUDGE_LOCAL_URL` / `BOGGART_JUDGE_LOCAL_MODEL` /
+`BOGGART_JUDGE_LOCAL_WIRE` win over the kv values).
+
+Two wires. `logprobs` (the default) is described below. `systemone` is for a local server that
+speaks System One itself: one `POST <url>/systemone` (or the URL as given, when it already ends
+in `/systemone`, which also selects this wire) with every question, encoded and decoded by the
+same C codec as the hosted backend (`src/ltypesafe.c`), so a malformed reply is an error and
+falls through. No auth header is sent on either wire; a TypeSafe key never leaves for a local
+server. `meta.wire` says which wire answered.
 `meta.backend` on every jev answer says which backend answered, and the ladder holds it to that
 backend's threshold. Calibrate a local judge before trusting it at the default thresholds:
 `/ladder calibrate <site> <cases.jsonl>` sets `config.ladder.<site>.threshold.local` from a
@@ -29,7 +38,12 @@ label's share times the *coverage* (how much of the first-token mass fell on a l
 all), so a model half-minded to write prose reads as unsure. A reply without logprobs, or with
 no legal label among the top tokens, is an error and the ladder falls through; nothing is
 parsed out of prose. Tests: `tests/judge_local.lua` (a stand-in server,
-`tests/fixtures/http/logprobs_server.py`).
+`tests/fixtures/http/logprobs_server.py`, and a stand-in System One server for the
+`systemone` wire).
+
+kev and laya are not tested: their interfaces are still unknown. If either serves the System
+One wire, `/judge local <url> systemone` is the whole setup; if it exposes logits, the
+`logprobs` wire applies.
 
 The rest of this document is the original plan, kept for the parts still open.
 

@@ -13,6 +13,16 @@
 --                             (BOGGART_JUDGE_LOCAL_URL wins over it)
 --   config.judge.local_model  model name sent on the wire (default "local";
 --                             BOGGART_JUDGE_LOCAL_MODEL wins over it)
+--   config.judge.local_wire   "logprobs" (default) or "systemone"
+--                             (BOGGART_JUDGE_LOCAL_WIRE wins over it; a URL
+--                             ending in /systemone implies systemone)
+--
+-- The systemone wire is for a local server that speaks System One itself
+-- (POST {state, questions} -> {answers}): the request and the reply go through
+-- the same C codec as the hosted backend (src/ltypesafe.c), so a local
+-- System One server answers with exactly the hosted shape. No key is sent:
+-- the request carries no auth at all, which is what keeps a TypeSafe key from
+-- ever leaving for a loopback server that did not ask for one.
 --
 -- The answer shape is the hosted one (src/ltypesafe.c decode): choice ->
 -- { choice, confidence, probabilities, ranked }, score -> { score (0-based),
@@ -54,13 +64,27 @@ function M.model()
     or M.DEFAULT_MODEL
 end
 
+M.WIRES = { logprobs = true, systemone = true }
+
+function M.wire()
+  local w = nonempty(os.getenv("BOGGART_JUDGE_LOCAL_WIRE")) or nonempty(kv_get("config.judge.local_wire"))
+  if w and M.WIRES[w] then return w end
+  local url = M.url()
+  if url and url:gsub("/+$", ""):find("/systemone$") then return "systemone" end
+  return "logprobs"
+end
+
 -- "Configured" rather than "reachable": probing the server on every decision
 -- would cost a round trip per question, and an unreachable server already
 -- fails fast and falls through like any other jev error.
 function M.available() return M.url() ~= nil end
 
-function M.endpoint(base)
+function M.endpoint(base, wire)
   base = (base or M.url() or ""):gsub("/+$", "")
+  if (wire or M.wire()) == "systemone" then
+    if base:find("/systemone$") then return base end
+    return base .. "/systemone"
+  end
   if base:find("/chat/completions$") then return base end
   return base .. "/chat/completions"
 end
@@ -252,13 +276,37 @@ end
 --   -> answers, meta | nil, err   (the shape bog.typesafe.ask returns)
 -- One request per question: a one-token answer is the whole point, and a
 -- local server batches concurrent requests better than one long prompt.
+-- One request for every question, as the hosted service takes them: the
+-- server sees the same body TypeSafe would, and the C codec checks the reply
+-- (answer types, probabilities) before the ladder reads a number from it.
+local function ask_systemone(spec, endpoint)
+  local ts = rawget(_G, "typesafe")
+  if not ts then return nil, err("unavailable", "local judge: the System One codec is not built in") end
+  local body, e = ts.encode{ state = spec.state, state_json = spec.state_json,
+    model = spec.model and spec.model ~= "" and spec.model or M.model(), questions = spec.questions }
+  if not body then return nil, err("validation", "local judge: " .. tostring(e)) end
+  local status, raw = M.post(endpoint, body, spec.timeout)
+  if not status then return nil, raw end
+  local answers, meta = ts.decode(raw, status)
+  if not answers then
+    local m = meta
+    return nil, err(type(m) == "table" and m.kind or "parse", "local judge: " .. tostring(m), status)
+  end
+  meta = type(meta) == "table" and meta or {}
+  meta.backend, meta.wire, meta.url = "local", "systemone", endpoint
+  meta.model = meta.model or spec.model or M.model()
+  return answers, meta
+end
+
 function M.ask(spec)
   if type(spec) ~= "table" or type(spec.questions) ~= "table" then
     return nil, err("validation", "ask{} needs questions")
   end
   local url = M.url()
   if not url then return nil, err("unavailable", "no local judge configured (/judge local <url>)") end
-  local endpoint = M.endpoint(url)
+  local wire = M.wire()
+  local endpoint = M.endpoint(url, wire)
+  if wire == "systemone" then return ask_systemone(spec, endpoint) end
   local answers = {}
   for _, id in ipairs(sorted_keys(spec.questions)) do
     local q = spec.questions[id]
@@ -276,7 +324,7 @@ function M.ask(spec)
     if not a then return nil, de end
     answers[id] = a
   end
-  return answers, { backend = "local", model = spec.model or M.model(), url = endpoint }
+  return answers, { backend = "local", wire = "logprobs", model = spec.model or M.model(), url = endpoint }
 end
 
 return M
