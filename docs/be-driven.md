@@ -124,13 +124,16 @@ Verbs: `health`, `sessions [--limit N]`, `transcript <session id>`,
 /prompt and waits on /events for its `serve:done`), `model [ID]` (GET or
 POST /model; the serve's model, which the active session, new agents and
 every thread without its own model take; a thread with its own model keeps
-it), `events [--count N] [--timeout S]` (one JSON line per event),
+it), `events [--count N] [--timeout S]` (one JSON line per event; it follows
+the stream until N events, S seconds or an interrupt),
 `hook <name> [json]`.
 
-The token comes from `--token`, `BOGGART_SERVE_TOKEN`, or, for a loopback
-URL, the token file the serve on that port wrote under `$BOGGART_HOME/serve`
-(only when that listener wrote it, as for `boggart thread`). A socket needs
-none. `--output-format json` prints one object per verb; `prompt` prints the
+The token comes from `--token-file PATH`, `BOGGART_SERVE_TOKEN_FILE`,
+`BOGGART_SERVE_TOKEN`, or, for a loopback URL, the token file the serve on
+that port wrote under `$BOGGART_HOME/serve` (only when that listener wrote
+it, as for `boggart thread`). A named token file that cannot be read is an
+error, never a reason to try the next source. `--token T` still works but
+warns: argv is visible to every local user in `ps`. A socket needs none. `--output-format json` prints one object per verb; `prompt` prints the
 result-object shape of section 1 (fields the serve does not report, such as
 usage and diff, are null or empty). Exit codes: 0 ok, 1 failed (including
 `unauthorized` and an unreachable serve), 2 usage. Every request has a

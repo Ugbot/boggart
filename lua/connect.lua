@@ -9,10 +9,13 @@
 -- <text|-> [--sid N] [--timeout S], model [ID], events [--count N]
 -- [--timeout S], hook <name> [json].
 --
--- The token: --token, else BOGGART_SERVE_TOKEN, else (loopback URL only) the
--- token file the serve on that port wrote under $BOGGART_HOME/serve -- the
--- same rule as `boggart thread` (BMUX-228): a token file is never sent to a
--- host that is not the listener that wrote it. A socket needs no token.
+-- The token: --token-file PATH, else BOGGART_SERVE_TOKEN_FILE, else
+-- BOGGART_SERVE_TOKEN, else (loopback URL only) the token file the serve on
+-- that port wrote under $BOGGART_HOME/serve -- the same rule as `boggart
+-- thread` (BMUX-228): a token file is never sent to a host that is not the
+-- listener that wrote it. A socket needs no token. --token T still works but
+-- puts the bearer in argv, where `ps` shows it to every local user, so it
+-- warns (BTEAM-65); a file or the environment does not.
 --
 -- Output: text for people; --output-format json prints one object per verb
 -- (prompt prints the -p result object shape, lua/turnevents.lua). Exit codes:
@@ -22,7 +25,10 @@
 local json = require("json")
 local M = {}
 
-M.USAGE = [==[usage: boggart connect <url|socket> [--token T] [--output-format text|json] <verb> [args]
+M.USAGE = [==[usage: boggart connect <url|socket> [--token-file PATH] [--output-format text|json] <verb> [args]
+
+token: --token-file PATH, BOGGART_SERVE_TOKEN_FILE, BOGGART_SERVE_TOKEN, or the
+serve's own token file (loopback). --token T works but is visible in ps.
 
 verbs:
   health                     the serve's version, model and fleet size
@@ -32,7 +38,8 @@ verbs:
                              run a turn on the serve and print its answer
   model [ID]                 the serve's model, or set it
   events [--count N] [--timeout S]
-                             tail the serve's event stream (one JSON line each)
+                             follow the serve's event stream (one JSON line
+                             each) until N events, S seconds, or interrupted
   hook <name> [json]         deliver an event as hook:<name>
 ]==]
 
@@ -52,7 +59,8 @@ function M.parse(args)
   local ok, e = pcall(function()
     while i <= #args do
       local a = args[i]
-      if a == "--token" then o.token = val(a)
+      if a == "--token" then o.token = val(a); o.token_on_argv = true
+      elseif a == "--token-file" then o.token_file = val(a)
       elseif a == "--output-format" then o.format = val(a)
       elseif a == "--json" then o.format = "json"
       elseif a == "--sid" then o.sid = val(a)
@@ -78,6 +86,28 @@ function M.parse(args)
   return o, pos
 end
 
+local function read_token(path)
+  local f = io.open(path, "r")
+  if not f then return nil, "cannot read the token file " .. path end
+  local t = f:read("l"); f:close()
+  t = t and t:match("^%s*(%S+)%s*$")
+  if not t then return nil, "the token file " .. path .. " holds no token" end
+  return t
+end
+
+-- -> token | nil (none given), or nil, err for a named file that fails. A
+-- file someone named is never skipped in favour of a weaker source: a typo
+-- in the path should say so, not quietly try another token.
+function M.explicit_token(o)
+  if o.token and o.token ~= "" then return o.token end
+  local path = o.token_file
+  if not path or path == "" then path = os.getenv("BOGGART_SERVE_TOKEN_FILE") end
+  if path and path ~= "" then return read_token(path) end
+  local env = os.getenv("BOGGART_SERVE_TOKEN")
+  if env and env ~= "" then return env end
+  return nil
+end
+
 -- The connection: a socket path, or a URL with its token.
 local function open(target, o)
   local T = require("threadcli")
@@ -88,8 +118,8 @@ local function open(target, o)
   end
   local host, port = T.parse_url(target)
   if not host then return nil, "the target must be a socket path or http://127.0.0.1:PORT" end
-  local token = o.token or os.getenv("BOGGART_SERVE_TOKEN")
-  if token == "" then token = nil end
+  local token, terr = M.explicit_token(o)
+  if terr then return nil, terr end
   if not token and bog.userdir then
     local tok, bound = T.read_token_file(bog.userdir .. "/serve/" .. port .. ".token")
     if tok and T.token_file_matches(host, bound) then token = tok end
@@ -273,6 +303,10 @@ function M.main(args)
   local o, pos = M.parse(args or {})
   if not o then errw("boggart connect: " .. tostring(pos) .. "\n" .. M.USAGE); return 2 end
   if o.help then out(M.USAGE); return 0 end
+  if o.token_on_argv then
+    errw("boggart connect: warning: --token is visible to other local users in ps; "
+      .. "use --token-file PATH or BOGGART_SERVE_TOKEN\n")
+  end
   local target, verb = table.remove(pos, 1), table.remove(pos, 1)
   if not target or not verb then errw(M.USAGE); return 2 end
   local fn = V[verb]

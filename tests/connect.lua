@@ -58,6 +58,23 @@ local function body()
   eq(c2, 1, "a wrong token exits 1")
   ck(o2:find("unauthorized", 1, true) ~= nil, "a wrong token says unauthorized [" .. F.oneline(o2) .. "]")
   ck(not o2:find(F.token, 1, true), "the real token is never printed")
+  ck(o2:find("visible to other local users", 1, true) ~= nil, "--token on argv warns [" .. F.oneline(o2) .. "]")
+  -- BTEAM-65: the token from a file, not argv
+  local good_tf, bad_tf = root .. "/good.token", root .. "/bad.token"
+  local gf = assert(io.open(good_tf, "w")); gf:write(F.token, "\n"); gf:close()
+  local wf = assert(io.open(bad_tf, "w")); wf:write("wrongtoken\n"); wf:close()
+  local o5, c5 = connect(q(F.base) .. " --token-file " .. q(good_tf) .. " health")
+  eq(c5, 0, "--token-file authenticates [" .. F.oneline(o5) .. "]")
+  ck(not o5:find("warning", 1, true), "and does not warn")
+  local o6, c6 = connect(q(F.base) .. " --token-file " .. q(bad_tf) .. " health")
+  eq(c6, 1, "a wrong token in --token-file is used, not skipped for the serve's own file")
+  ck(o6:find("unauthorized", 1, true) ~= nil, "and refused [" .. F.oneline(o6) .. "]")
+  local o7, c7 = F.shc(string.format("cd %q && %s BOGGART_SERVE_TOKEN_FILE=%q %q connect %s health </dev/null",
+    root, F.env, bad_tf, F.bin, q(F.base)))
+  eq(c7, 1, "BOGGART_SERVE_TOKEN_FILE is read [" .. F.oneline(o7) .. "]")
+  local o8, c8 = connect(q(F.base) .. " --token-file " .. q(root .. "/missing.token") .. " health")
+  ck(c8 ~= 0 and o8:find("cannot read the token file", 1, true) ~= nil,
+     "a named token file that cannot be read says so [" .. F.oneline(o8) .. "]")
   local o3, c3 = connect("http://127.0.0.1:1 health")
   eq(c3, 1, "an unreachable serve exits 1 [" .. F.oneline(o3) .. "]")
   local _, c4 = connect(q(F.base) .. " frobnicate")

@@ -61,7 +61,7 @@ return function(name)
   sys.mkdir_p(root .. "/home"); sys.mkdir_p(root .. "/bh"); sys.mkdir_p(root .. "/gh")
   os.execute(string.format("chmod 700 %q %q %q", root, root .. "/home", root .. "/bh"))
   F.D = root .. "/gh"
-  F.env = string.format("env -u BOGGART_SERVE_TOKEN -u BOGGART_SERVE_URL -u BOGGART_SERVE_SOCKET HOME=%q "
+  F.env = string.format("env -u BOGGART_SERVE_TOKEN -u BOGGART_SERVE_TOKEN_FILE -u BOGGART_SERVE_URL -u BOGGART_SERVE_SOCKET HOME=%q "
     .. "BOGGART_HOME=%q GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid "
     .. "GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid BOGGART_HEADLESS_POLICY=deny "
     .. "ANTHROPIC_API_KEY=test-key BOGGART_GH=%q FAKEGH_DIR=%q",
