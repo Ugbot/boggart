@@ -16,7 +16,8 @@
  * unless the caller serializes it again.
  *
  * query and run keep a per-connection cache of prepared statements keyed by
- * the exact SQL text (least recently used out, DB_STMT_CACHE entries). The
+ * the exact SQL text (least recently used out, DB_STMT_CACHE entries, fewer
+ * or none with BOGGART_DB_STMT_CACHE=n). The
  * checkpoint, records and journal paths issue the same handful of statements
  * thousands of times, and parsing + planning each one again was most of the
  * cost of a small write. A cached statement is reset and its bindings cleared
@@ -53,6 +54,7 @@ typedef struct {
 typedef struct {
   sqlite3 *h; /* NULL once closed */
   int n;      /* slots in use, packed at the front of cache[] */
+  int cap;    /* slots this connection may use, 0..DB_STMT_CACHE */
   unsigned long long tick;
   lua_Integer prepares, hits;
   CachedStmt cache[DB_STMT_CACHE];
@@ -205,7 +207,8 @@ static int stmt_acquire(DBConn *c, const char *sql, size_t len, sqlite3_stmt **o
   *out = stmt;
   /* An empty or comment-only string prepares to NULL with SQLITE_OK. */
   if (!stmt || busy_hit) return SQLITE_OK;
-  if (c->n == DB_STMT_CACHE) {
+  if (c->cap == 0) return SQLITE_OK; /* caching off: run uncached */
+  if (c->n >= c->cap) {
     int victim = -1;
     for (int i = 0; i < c->n; i++)
       if (!c->cache[i].busy && (victim < 0 || c->cache[i].used < c->cache[victim].used))
@@ -246,6 +249,18 @@ static void cache_clear(DBConn *c) {
     if (!c->cache[i].busy) slot_free(c, i);
 }
 
+/* BOGGART_DB_STMT_CACHE=n caps each new connection's cache at n statements
+ * (0 turns it off). For measuring what the cache buys and for ruling it out
+ * when a store misbehaves; unset or out of range, the full DB_STMT_CACHE. */
+static int stmt_cache_cap(void) {
+  const char *v = getenv("BOGGART_DB_STMT_CACHE");
+  if (!v || !*v) return DB_STMT_CACHE;
+  char *end = NULL;
+  long n = strtol(v, &end, 10);
+  if (*end != '\0' || n < 0 || n > DB_STMT_CACHE) return DB_STMT_CACHE;
+  return (int)n;
+}
+
 /* Everything a connection gets however it was made, so a deserialized store
  * answers the same SQL (geo_km in a query) as one opened from a file. */
 static int push_conn(lua_State *L, sqlite3 *h) {
@@ -255,6 +270,7 @@ static int push_conn(lua_State *L, sqlite3 *h) {
   DBConn *c = (DBConn *)lua_newuserdatauv(L, sizeof(DBConn), 0);
   memset(c, 0, sizeof(*c));
   c->h = h;
+  c->cap = stmt_cache_cap();
   luaL_setmetatable(L, API_TYPE_DB);
   return 1;
 }

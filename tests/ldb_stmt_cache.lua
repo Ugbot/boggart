@@ -114,6 +114,63 @@ eq(closed, true, "close returns true with every cached statement finalized (" ..
 eq(c:close(), true, "close is idempotent")
 ok(not pcall(c.query, c, "SELECT 1"), "a closed connection raises")
 
+-- ---- 1,000 session checkpoints, with and without the cache ----
+-- Each child is a fresh boggart whose store saves one session 1,000 times
+-- (the per-turn checkpoint, store.sess_save) and reports the time and the
+-- prepares it took, best of three. BOGGART_DB_STMT_CACHE=0 is the before: every statement
+-- parsed and planned again. Timings vary by machine, so only the prepare
+-- counts are asserted; the times are printed for the record.
+local bin = os.getenv("BOGGART_TEST_BIN") or require("uv").exepath()
+if bin then
+  local probe = dir .. "/cp.lua"
+  local f = assert(io.open(probe, "wb"))
+  f:write([[
+local uv = require("uv")
+local store = bog.store
+local id = store.sess_create("bench", "m")
+local msgs = { { role = "user", content = { { type = "text", text = "checkpoint me" } } } }
+store.sess_save(id, "bench", "m", msgs)
+local conn = bog.db
+local p0 = conn and conn:stats().prepares
+local t0 = uv.hrtime()
+for i = 1, 1000 do
+  msgs[#msgs + 1] = { role = "assistant", content = { { type = "text", text = "turn " .. i } } }
+  if #msgs > 8 then table.remove(msgs, 1) end
+  store.sess_save(id, "bench", "m", msgs)
+end
+io.write(string.format("ms=%.1f prepares=%s\n", (uv.hrtime() - t0) / 1e6,
+  p0 and tostring(conn:stats().prepares - p0) or "?"))
+]])
+  f:close()
+  local runs = 0
+  local function run(cap)
+    runs = runs + 1
+    local home = dir .. "/home" .. runs
+    sys.mkdir_p(home)
+    local env = "BOGGART_HOME='" .. home .. "'" .. (cap and (" BOGGART_DB_STMT_CACHE=" .. cap) or "")
+    local p = io.popen(env .. " '" .. bin .. "' --eval '" .. probe .. "' 2>&1")
+    local out = p:read("a"); p:close()
+    return tonumber(out:match("ms=([%d%.]+)")), tonumber(out:match("prepares=(%d+)")), out
+  end
+  -- the commits' fsyncs make a single run noisy: best of three, alternating
+  local ms_off, prep_off, out_off, ms_on, prep_on, out_on
+  for _ = 1, 3 do
+    local m, p, o = run("0")
+    if m and (not ms_off or m < ms_off) then ms_off = m end
+    prep_off, out_off = p or prep_off, o
+    m, p, o = run(nil)
+    if m and (not ms_on or m < ms_on) then ms_on = m end
+    prep_on, out_on = p or prep_on, o
+  end
+  ok(ms_off and ms_on, "both checkpoint runs finished:\n" .. out_off .. out_on)
+  if prep_off and prep_on then
+    ok(prep_off >= 1000, "without the cache every checkpoint prepares (" .. prep_off .. ")")
+    ok(prep_on <= 20, "with it, 1,000 checkpoints prepare a handful of statements (" .. prep_on .. ")")
+  end
+  io.write(string.format("1,000 checkpoints, best of 3: %.0f ms with the cache (%s prepares), %.0f ms without (%s)\n",
+    ms_on or -1, tostring(prep_on), ms_off or -1, tostring(prep_off)))
+end
+
 sys.rmtree(dir)
 io.write(string.format("\n%d passed, %d failed\n", passed, failed))
 return failed == 0 and 0 or 1
