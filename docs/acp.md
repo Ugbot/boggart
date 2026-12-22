@@ -107,6 +107,23 @@ text as plain content, marked as not showing the current content, and not a
 `diff`, which would claim a new file. An edit's diff is the model's own
 `old`/`new` strings.
 
+The checks run on paths, and the file is opened after them. So the open file
+is checked again: its path is resolved again and must still land under `cwd`,
+and the file it names must be the one that was opened (same device and
+inode). A parent directory swapped for a link out of `cwd` between the checks
+and the open is therefore not followed. These reads are synchronous on the
+loop, bounded at 256 KB.
+
+A permission request comes after the guard has judged the call and decided to
+ask. By then the guard has read the target and computed a bounded hunk (40
+rows of at most 400 bytes; `perm.ask_diff`). The TUI, Studio and the serve's
+approvals show every approver that hunk. For a write whose old text the
+`tool_call` could not show (outside `cwd`, through a link), the request adds
+the hunk as a fenced `diff` text block after the new text. Then the person
+approving can see what the write replaces, not just what it writes. A
+credential file never gets a hunk, whether by its name or by where it lands.
+The guard refuses those writes before asking anyway.
+
 ## stdout
 
 stdout carries JSON-RPC messages and nothing else. Before any Lua runs, the

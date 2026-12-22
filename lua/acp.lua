@@ -313,13 +313,32 @@ function M.tool_title(name, input, cwd)
   return tostring(name)
 end
 
-local function read_bounded(path)
-  local f = io.open(path, "rb")
-  if not f then return nil end
-  local s = f:read(M.DIFF_TEXT_MAX + 1)
-  f:close()
-  if s and #s > M.DIFF_TEXT_MAX then return nil end
-  return s or ""
+-- read_bounded(path, cwd, root) -> text | nil. The checks in old_text ran on
+-- paths; the file is opened after them, and a parent directory swapped for a
+-- link in between would be followed out of cwd. So the open file is held and
+-- checked: the path is resolved again (it must still land under root) and
+-- what it names now must be the very file opened (same device and inode). A
+-- swap before the open is caught by the re-resolve, a swap back after it by
+-- the inode. (luv has no O_NOFOLLOW to open with; the same check covers the
+-- last component, since a link there resolves out of root or to another
+-- inode.)
+local function read_bounded(target, path, cwd, root)
+  local fd = uv.fs_open(target, "r", 0)
+  if not fd then return nil end
+  local okr, text = pcall(function()
+    local st = uv.fs_fstat(fd)
+    if not st or st.type ~= "file" or (tonumber(st.size) or 0) > M.DIFF_TEXT_MAX then return nil end
+    local perm = require("perm")
+    local again = perm.target_of(path, cwd)
+    if not again or (again ~= root and again:sub(1, #root + 1) ~= root .. "/") then return nil end
+    local now = uv.fs_stat(again)
+    if not now or now.dev ~= st.dev or now.ino ~= st.ino then return nil end
+    local s = uv.fs_read(fd, M.DIFF_TEXT_MAX + 1, 0)
+    if s and #s > M.DIFF_TEXT_MAX then return nil end
+    return s or ""
+  end)
+  uv.fs_close(fd)
+  return okr and text or nil
 end
 
 -- old_text(path, cwd) -> state, text. What a write's diff may show of the file
@@ -328,9 +347,10 @@ end
 -- read only when it is the session's own: its real path (links followed, as
 -- perm resolves a write's target) is under the session's real cwd, it is not
 -- a file the credential guard protects, and it is a regular file. Anything
--- else is never opened. state: "file" (text is the old content), "new" (no
--- such file inside cwd), or "hidden" (not shown: outside cwd, a credential,
--- not a regular file, too big, or unreadable).
+-- else is never opened, and what is opened is checked again once open
+-- (read_bounded). state: "file" (text is the old content), "new" (no such
+-- file inside cwd), or "hidden" (not shown: outside cwd, a credential, not a
+-- regular file, too big, unreadable, or moved while being read).
 function M.old_text(path, cwd)
   local okp, perm = pcall(require, "perm")
   if not okp or type(perm) ~= "table" or type(cwd) ~= "string" or cwd == "" then return "hidden" end
@@ -343,10 +363,15 @@ function M.old_text(path, cwd)
   local st = uv.fs_stat(target)
   if not st then return "new" end
   if st.type ~= "file" then return "hidden" end
-  local text = read_bounded(target)
+  if M.before_read then M.before_read(target) end
+  local text = read_bounded(target, path, cwd, root)
   if not text then return "hidden" end
   return "file", text
 end
+
+-- M.before_read(target): a test hook run between old_text's checks and its
+-- open, to swap a directory there (tests/acp_prompt.lua)
+M.before_read = nil
 
 -- tool_call fields for a call about to run: kind, title, locations, rawInput
 -- and, for a write or an edit, the change as an ACP diff. opts.no_read leaves
@@ -368,6 +393,7 @@ function M.tool_fields(name, input, cwd, opts)
         if #t > M.TOOL_TEXT_MAX then t = t:sub(1, M.TOOL_TEXT_MAX) .. "\n[...]" end
         f.content = { { type = "content", content = { type = "text",
           text = "write " .. p .. " (its current content is not shown):\n" .. t } } }
+        f.hidden = true
       else
         f.content = { { type = "diff", path = p, oldText = old or json.null, newText = input.content } }
       end
@@ -459,6 +485,31 @@ end
 
 -- One parked ask -> one session/request_permission, answered back to the
 -- thread. Runs as its own actor so the prompt keeps streaming meanwhile.
+-- ask_diff_text(diff, path, cwd) -> text | nil: perm's bounded ask hunk
+-- ({path, target, added, removed, hunk = {{kind, text}}, truncated}) as a
+-- fenced diff. Never for a credential file, by its name or where it lands
+-- (perm refuses those before asking; this is the second fence).
+function M.ask_diff_text(d, path, cwd)
+  if type(d) ~= "table" or type(d.hunk) ~= "table" or #d.hunk == 0 then return nil end
+  local okp, perm = pcall(require, "perm")
+  if not okp then return nil end
+  for _, p in ipairs({ path, d.path, d.target }) do
+    if type(p) == "string" and perm.is_credential(p, cwd) then return nil end
+  end
+  local rows = {}
+  for _, r in ipairs(d.hunk) do
+    if type(r) == "table" then
+      local k = tostring(r[1] or " "):sub(1, 1)
+      if k ~= "+" and k ~= "-" then k = " " end
+      rows[#rows + 1] = k .. tostring(r[2] or ""):gsub("[\r\n]", " ")
+    end
+  end
+  local where = type(d.target) == "string" and d.target or (type(d.path) == "string" and d.path) or tostring(path)
+  return string.format("the change to %s, as the permission check computed it (+%s -%s%s):\n```diff\n%s\n```",
+    where, tostring(d.added or "?"), tostring(d.removed or "?"), d.truncated and ", cut" or "",
+    table.concat(rows, "\n"))
+end
+
 local function ask_client(s, p, ask)
   local rid = ask.request_id or ask.id
   if type(rid) ~= "string" or p.asked[rid] then return end
@@ -480,6 +531,14 @@ local function ask_client(s, p, ask)
     local fields = M.tool_fields(tool, ask.input, s.cwd)
     local tc = { toolCallId = call, title = fields.title, kind = fields.kind, status = "pending",
       rawInput = fields.rawInput, locations = fields.locations, content = fields.content }
+    -- A write whose old text the client cannot be shown (outside cwd, through
+    -- a link) would ask with the new text alone. perm has read the target by
+    -- now, since it is asking, and every other approver sees its bounded
+    -- hunk: the client gets it too, so it can judge what is replaced.
+    local hunk = fields.hidden and M.ask_diff_text(ask.diff, ask.input and ask.input.path, s.cwd) or nil
+    if hunk then
+      tc.content[#tc.content + 1] = { type = "content", content = { type = "text", text = hunk } }
+    end
     if not tc.content and type(ask.summary) == "string" and ask.summary ~= "" then
       tc.content = { { type = "content", content = { type = "text", text = ask.summary } } }
     end
@@ -775,6 +834,11 @@ local function prompt(s, params)
   if not ok_ then error(res, 0) end
   return res
 end
+
+-- Test seams (tests/acp_prompt.lua): drive prompt() against a fake thread
+-- connection, without a serve.
+function M._set_conn(c) conn = c end
+M._prompt = prompt
 
 -- ---- methods ---------------------------------------------------------------------
 local H = {}

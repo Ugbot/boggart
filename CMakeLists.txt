@@ -2493,6 +2493,17 @@ if(NOT WIN32)
       WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     set_tests_properties(vscode_extension PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
   endif()
+  # acp prompt() in-process against a fake thread connection (BTEAM-66): the
+  # thread-row poll and CANCEL_GRACE_S fallbacks, a parent swapped for a link
+  # during a diff read, and the ask's forwarded hunk
+  set(_ap_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/acp_prompt)
+  set(_ap_tmp ${CMAKE_CURRENT_BINARY_DIR}/testtmp/acp_prompt)
+  file(MAKE_DIRECTORY ${_ap_home} ${_ap_tmp})
+  add_test(NAME acp_prompt
+    COMMAND ${CMAKE_COMMAND} -E env HOME=${_ap_home} BOGGART_HOME=${_ap_home} TMPDIR=${_ap_tmp}
+      $<TARGET_FILE:boggart> --eval tests/acp_prompt.lua
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(acp_prompt PROPERTIES TIMEOUT 60)
   # the bmux thread client over serve --socket: diff, commit, PR through a
   # fake gh, protected-branch refusal, remove with discard (BMUX-158, BTEAM-54)
   add_test(NAME bmux_threads_client

@@ -348,8 +348,13 @@ try:
     r, notes = prompt(a, sid_c, "probe the diffs")
     ck((r.get("result") or {}).get("stopReason") == "end_turn", "the probe turn ends end_turn: %s" % r)
     out = "\n".join(a.lines)
-    for word in ("SUPERSECRETKEY", "OUTSIDE_ORIG", "LINKED_ORIG"):
-        ck(word not in out, "no diff put %s on stdout" % word)
+    ck("SUPERSECRETKEY" not in out, "no diff put the credential on stdout")
+    # a tool_call goes out before the guard has judged the write: it never
+    # shows a file outside cwd. The ask comes after, and carries the hunk the
+    # guard computed, as every other approver sees it (BTEAM-66)
+    not_asks = "\n".join(l for l in a.lines if '"session/request_permission"' not in l)
+    for word in ("OUTSIDE_ORIG", "LINKED_ORIG"):
+        ck(word not in not_asks, "only a permission ask shows %s" % word)
     ck(open(SECRET).read() == "SUPERSECRETKEY\n" and open(OUTSIDE).read() == "OUTSIDE_ORIG\n"
        and open(LINKED).read() == "LINKED_ORIG\n" and open(REPO_C + "/keep.txt").read() == "KEEP_ORIG\n",
        "every probed write was refused")
@@ -371,6 +376,10 @@ try:
     if len(a.permission_asks) == 3:
         kc = (a.permission_asks[2]["toolCall"].get("content") or [{}])[0]
         ck(kc.get("oldText") == "KEEP_ORIG\n", "the ask for a file inside cwd shows its old text")
+        for i, word in ((0, "OUTSIDE_ORIG"), (1, "LINKED_ORIG")):
+            texts = [c.get("content", {}).get("text", "") for c in (a.permission_asks[i]["toolCall"].get("content") or [])]
+            ck(any(("-" + word) in t and "```diff" in t for t in texts),
+               "the ask for a write out of cwd shows the guard's hunk (%s): %s" % (word, texts))
 
     ck(not a.bad, "stdout carried only JSON-RPC 2.0 (%s)" % a.bad[:3])
     ck(any("ACP_E2E_STRAY_PRINT" in l for l in open(ROOT + "/p1.err")), "the overlay's stray print went to stderr")
