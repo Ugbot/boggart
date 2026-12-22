@@ -13,16 +13,21 @@
 # for a POST (a reply) appends its arguments to reply.log and prints a reply
 # object (tests/thread_pr.lua, BMUX-333). A POST to a PR's /reviews appends
 # its arguments to review.log, copies its --input file to review.N.json and
-# prints a review object (tests/review_cmd.lua, BTEAM-13).
+# prints a review object (tests/review_cmd.lua, BTEAM-13). When view.sh
+# exists, `pr view` runs it instead of printing view.json, so a test can answer
+# from live state (tests/build_cmd.lua: the checks of whatever head was
+# pushed); `pr create` appends its arguments to create.log, one call per line.
 D="${FAKEGH_DIR:?FAKEGH_DIR is not set}"
 echo "$*" >> "$D/calls.log"
 case "$1 $2" in
   "pr view")
     if [ -f "$D/view.sleep" ]; then sleep "$(cat "$D/view.sleep")"; fi
+    if [ -f "$D/view.sh" ]; then sh "$D/view.sh"; exit $?; fi
     cat "$D/view.json"
     if [ -f "$D/view.exit" ]; then exit "$(cat "$D/view.exit")"; fi
     ;;
   "pr create")
+    printf '%s\n' "$*" | tr '\n' ' ' >> "$D/create.log"; echo >> "$D/create.log"
     if [ -f "$D/create.url" ]; then cat "$D/create.url"; else echo "https://github.com/o/r/pull/7"; fi
     ;;
   "pr merge")

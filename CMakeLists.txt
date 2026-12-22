@@ -2128,6 +2128,20 @@ if(NOT WIN32)
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(review_cmd PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
 endif()
+# build_cmd: `boggart build <issue>` against a bare origin, a fake gh whose
+# CI answers for the pushed head and a scripted agent -- issue to PR, a failed
+# CI fixed without human input, every step journaled (BTEAM-14).
+if(NOT WIN32)
+  set(_bc_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/build_cmd)
+  set(_bc_tmp ${CMAKE_CURRENT_BINARY_DIR}/testtmp/build_cmd)
+  file(MAKE_DIRECTORY ${_bc_home} ${_bc_tmp})
+  add_test(NAME build_cmd
+    COMMAND ${CMAKE_COMMAND} -E env HOME=${_bc_home} BOGGART_HOME=${_bc_home} TMPDIR=${_bc_tmp}
+      GIT_CONFIG_NOSYSTEM=1 GIT_CEILING_DIRECTORIES=${_bc_tmp} BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+      $<TARGET_FILE:boggart> --eval tests/build_cmd.lua
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(build_cmd PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+endif()
 
 # runjob: a headless coding job on a managed thread -- worktree, agent child
 # against a stand-in model, verify, collect, commit, cancel (lua/runjob.lua).

@@ -167,6 +167,7 @@ echo "task" | ./boggart --headless   # scriptable: prompt on stdin, reply on std
 ./boggart doctor          # check the install and say, in plain words, what is wrong
 ./boggart review 123      # review a GitHub PR; findings posted as line comments (docs/review.md)
 ./boggart update --check  # a newer release on the feed? `update` installs it, `--rollback` undoes (docs/install.md)
+./boggart build 42 --verify "make test"  # issue to a PR with green CI (docs/build.md)
 ./boggart --help          # every flag, subcommand and environment variable
 
 ./boggart-studio          # the desktop app; ./boggart-studio <dir> opens a project

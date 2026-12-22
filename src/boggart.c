@@ -135,7 +135,7 @@ static void acp_isolate_stdout(void) {
  * strcmp chain in configure() and the special cases in main(). */
 static const char *const BUILTIN_SUBCOMMANDS[] = {
   "init", "swarm", "doctor", "serve", "bmux", "models", "tracker", "story",
-  "config", "mcp", "connect", "service", "thread", "threads", "acp", "ctl", "review",
+  "config", "mcp", "connect", "service", "thread", "threads", "acp", "ctl", "review", "build",
   "update", "uninstall", "ssh", NULL
 };
 
@@ -309,6 +309,10 @@ static void configure(lua_State *L, int argc, char **argv) {
       mode = argv[i][0] == 'u' && argv[i][1] == 'p' ? "update" : "uninstall";
       consumed = ++i; i = argc;
     }
+    /* `boggart build <issue>` -- an issue worked to a pull request with green
+     * CI: worktree, agent, verify, PR, CI fix rounds (lua/build.lua,
+     * BTEAM-14). Its --model, --json and --help are the verb's. */
+    else if (strcmp(argv[i], "build") == 0) { mode = "build"; consumed = ++i; i = argc; }
   }
   for (; i < argc; i++) {
     const char *a = argv[i];
@@ -534,6 +538,8 @@ static void print_core_help(void) {
         "  boggart update [--check]   install the newest release from the feed;\n"
         "                             --rollback, --list (boggart update --help)\n"
         "  boggart uninstall          remove the install, keep BOGGART_HOME (--purge --yes)\n"
+        "  boggart build <issue>      work a GitHub issue to a PR with green CI\n"
+        "                             (boggart build --help)\n"
         "  boggart doctor             check the install and say what is wrong\n"
         "  boggart init               copy the built-in Lua into the data dir to edit\n"
         "  boggart --reset [file]     drop overlay Lua (all, or one module)\n\n"
@@ -739,6 +745,7 @@ int main(int argc, char **argv) {
                                  || !strcmp(argv[1], "acp") || !strcmp(argv[1], "service")
                                  || !strcmp(argv[1], "review") || !strcmp(argv[1], "update")
                                  || !strcmp(argv[1], "uninstall") || !strcmp(argv[1], "ssh")
+                                 || !strcmp(argv[1], "build")
                                  || ctl_hooks);
   int early = thread_verb ? 0 : early_exit_flags(argc, argv);
   if (early == 1) return 0;

@@ -301,6 +301,11 @@ end
 --   o.repo      a path resolve_repo returned (required)
 --   o.prompt    the task (required)
 --   o.base      rev to branch from (default "HEAD"); o.branch, o.title
+--   o.thread_id continue on this managed thread instead of making a new one:
+--               the agent works in its worktree on top of what is there (a
+--               follow-up turn, such as a CI fix in lua/build.lua). The
+--               thread is never discarded on a failed start, since this job
+--               did not make it.
 --   o.branch_fallback  when o.branch exists already (a retry of a run that
 --               kept its branch), use <branch>-2, -3, ... instead of failing
 --   o.agent     { model, skills, effort, budget, agent, perms, perm_base }, or
@@ -318,7 +323,21 @@ function M.start(o)
   local title = o.title or o.prompt:gsub("%s+", " "):sub(1, 48)
   local wt = { repo = o.repo, base = o.base or "HEAD", branch = o.branch,
                title = title, model = type(o.agent) == "table" and o.agent.model or nil }
-  local row, werr = ts.create_worktree(wt)
+  local row, werr
+  local made = o.thread_id == nil
+  if not made then
+    row = ts.get(o.thread_id)
+    if not (row and row.managed and type(row.cwd) == "string" and sys.stat(row.cwd) == "dir") then
+      return nil, "runjob: no managed thread " .. tostring(o.thread_id) .. " with a worktree"
+    end
+    -- another process driving it (a serve, a second build) would have its
+    -- worktree written under it
+    if ts.lease_other(row.id, select(2, pcall(uv.os_getpid))) then
+      return nil, "runjob: thread " .. row.id .. " is held by another process"
+    end
+  else
+    row, werr = ts.create_worktree(wt)
+  end
   if not row and o.branch and o.branch_fallback then
     for n = 2, M.BRANCH_TRIES do
       if not tostring(werr):find("^branch exists") then break end
@@ -335,7 +354,7 @@ function M.start(o)
   if type(src) == "function" then
     local oka, a, aerr = pcall(src, row)
     if not oka or type(a) ~= "table" then
-      pcall(ts.discard, row.id)
+      if made then pcall(ts.discard, row.id) end
       return nil, "runjob: agent settings: " .. tostring(oka and aerr or a)
     end
     src = a
@@ -351,6 +370,9 @@ function M.start(o)
   pcall(ts.lease, row.id, select(2, pcall(uv.os_getpid)), M.LEASE_TTL)
   local dir = rundir(row.id)
   sys.mkdir_p(dir)
+  -- a continued thread's earlier job left its result here: a child that dies
+  -- before writing its own must not be read as having that one's outcome
+  os.remove(dir .. "/result.json")
   local agent = {}
   for k, v in pairs(src or {}) do agent[k] = v end
   if type(agent.perm_base) ~= "table" then agent.perm_base = M.DEFAULT_PERM_BASE end
@@ -385,7 +407,7 @@ function M.start(o)
   if not handle then
     pcall(uv.close, stdout); pcall(uv.close, stderr)
     if job.log then job.log:close(); job.log = nil end
-    pcall(ts.discard, row.id)
+    if made then pcall(ts.discard, row.id) else pcall(ts.release, row.id, select(2, pcall(uv.os_getpid))) end
     return nil, "runjob: cannot start the agent process: " .. tostring(pid)
   end
   job.handle, job.pid = handle, pid
@@ -707,7 +729,11 @@ function M.finish(job, o)
   end
   local policy = o.commit or "pass"
   local want = policy == "always" or (policy == "pass" and res.verdict == "PASS")
-  if want and col and col.diff_stat.files > 0 and not stop_now() then
+  -- on a continued thread the diff against the base includes earlier jobs'
+  -- commits: only what this job left uncommitted is its to commit
+  local dirty = col and col.diff_stat.files > 0
+    and trim(git_run(row.cwd, { "status", "--porcelain" }) or "") ~= ""
+  if want and dirty and not stop_now() then
     local sha, err = M.commit(row, { task_id = job.spec.task_id, message = o.message or ("boggart: " .. (row.title or "")),
                                      author_name = o.author_name, author_email = o.author_email })
     if sha then res.commit_sha = sha else res.commit_error = err end

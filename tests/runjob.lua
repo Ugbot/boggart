@@ -238,6 +238,36 @@ do
   ok(type(res.patch) == "string" and res.patch:find("+++ b/new.txt", 1, true), "the patch is still returned")
 end
 
+-- ---- a follow-up job continues a thread (thread_id) ----------------------------
+do
+  local s1 = server(two_writes("e"))
+  local r1 = runjob.run(job_opts(s1, { verify = "true" })) or {}
+  s1.stop()
+  ok(type(r1.commit_sha) == "string", "the first job committed")
+  local s2 = server({ { tool_use = { id = "w3", name = "write", input = { path = "third.txt", content = "3\n" } } },
+                      { text = "done" } })
+  local r2, e2 = runjob.run(job_opts(s2, { verify = "true", thread_id = r1.thread_id }))
+  s2.stop()
+  ok(r2 ~= nil, "the follow-up ran (" .. tostring(e2) .. ")")
+  r2 = r2 or {}
+  eq(r2.thread_id, r1.thread_id, "same thread")
+  eq(r2.worktree, r1.worktree, "same worktree")
+  eq(r2.branch, r1.branch, "same branch")
+  ok(type(r2.commit_sha) == "string" and r2.commit_sha ~= r1.commit_sha, "a second commit")
+  eq(r2.commit_sha and sh("git -C " .. q(r1.worktree) .. " rev-parse " .. r2.commit_sha .. "^"), r1.commit_sha,
+     "on top of the first")
+  eq(read_file(r1.worktree .. "/new.txt"), "new file e\n", "the first job's work is still there")
+  -- nothing new: the earlier commits are in the base diff, but there is
+  -- nothing of this job's to commit
+  local s3 = server({ { text = "nothing to change" } })
+  local r3 = runjob.run(job_opts(s3, { verify = "true", thread_id = r1.thread_id })) or {}
+  s3.stop()
+  eq(r3.commit_sha, json.null, "a follow-up that changed nothing commits nothing")
+  eq(r3.commit_error, nil, "and does not try to")
+  local r4, e4 = runjob.start(job_opts({ env = {} }, { thread_id = "t_nosuchthread" }))
+  ok(r4 == nil and tostring(e4):find("no managed thread", 1, true), "an unknown thread_id is refused: " .. tostring(e4))
+end
+
 -- ---- UNVERIFIED, and pwd is the worktree ---------------------------------------
 do
   local srv = server({ { text = "nothing to do" } })
