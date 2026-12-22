@@ -37,3 +37,11 @@ The original `NotoColorEmoji-OFL.txt` SHA-256 is
 `6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2`.
 This small fixture is for deterministic tests, not an installed/bundled fallback.
 The renderer uses the installed native emoji font at runtime.
+
+## Ligature fixture
+
+`LigatureTest.ttf` is generated, not downloaded: `make_ligature_font.py`
+(fontTools) builds a 1000-byte monospace font with `- > = a` and one `liga`
+substitution, `->` to a two-cell arrow whose shaft crosses the cell seam.
+`studio_terminal_ligatures` uses it to tell shaped from unshaped rows by pixel.
+It is original test data with no third-party outlines.

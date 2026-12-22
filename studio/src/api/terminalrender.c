@@ -33,12 +33,14 @@ static RenColor read_color(lua_State *L, int index) {
   return (RenColor){.r=rgba[0],.g=rgba[1],.b=rgba[2],.a=rgba[3]};
 }
 static tg_theme read_theme(lua_State *L,int index) {
-  tg_theme theme; index=lua_absindex(L,index); luaL_checktype(L,index,LUA_TTABLE);
+  tg_theme theme; memset(&theme,0,sizeof theme); index=lua_absindex(L,index); luaL_checktype(L,index,LUA_TTABLE);
   lua_pushliteral(L,"foreground"); lua_rawget(L,index); theme.foreground=read_color(L,-1); lua_pop(L,1);
   lua_pushliteral(L,"background"); lua_rawget(L,index); theme.background=read_color(L,-1); lua_pop(L,1);
   lua_pushliteral(L,"palette"); lua_rawget(L,index); luaL_checktype(L,-1,LUA_TTABLE);
   for(int i=0;i<16;i++){lua_rawgeti(L,-1,i); theme.palette[i]=read_color(L,-1); lua_pop(L,1);}
-  lua_pop(L,1); return theme;
+  lua_pop(L,1);
+  lua_pushliteral(L,"ligatures"); lua_rawget(L,index); theme.ligatures=lua_toboolean(L,-1)?1u:0u; lua_pop(L,1);
+  return theme;
 }
 static int dispose(lua_State *L) {
   TerminalRenderer *ctx=luaL_checkudata(L,1,TERMINAL_RENDER_MT);

@@ -84,7 +84,8 @@ function TerminalView:new(opts)
   end
   self.send_override=opts.send
   if self.terminal then
-    self.render_theme={foreground=COLORS.foreground or style.text,background=COLORS.background or style.background,palette=PALETTE}
+    self.render_theme={foreground=COLORS.foreground or style.text,background=COLORS.background or style.background,palette=PALETTE,
+      ligatures=config.terminal_ligatures==true}
     self.render_source=self.remote and self.remote.image or self.terminal
     self.render_context=renderer.new_terminal(self.font,self.render_source,self.render_theme)
     self.input=Input.new(self.terminal,function(bytes) return self:send(bytes) end,system.get_clipboard,

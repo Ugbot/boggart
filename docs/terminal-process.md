@@ -91,8 +91,7 @@ reports and fractional wheel input use the same native APIs. Fixed cell drawing
 preserves wide tails, clusters, RGB/256 colors, native cursor style and SGR
 decorations. One native row-context draw per pane feeds SDL3's existing glyph
 batcher; Lua no longer draws or snapshots individual cells. Shaping, selection,
-search, ligatures and the remaining atlas/instancing contract remain
-Phase 2. Native SGR bold/italic use the family's real faces when the font has
+search and the remaining atlas/instancing contract remain Phase 2. Native SGR bold/italic use the family's real faces when the font has
 them -- a matching subfont of the same collection (Menlo.ttc), or a sibling
 file (`Name-Regular.ttf` beside `Name-Bold.ttf`, `-Italic`/`-Oblique`,
 `-BoldItalic`) whose style bits say so -- drawn on the regular's cell metrics.
@@ -102,10 +101,17 @@ Box drawing (U+2500..U+257F), block elements (U+2580..U+259F) and the powerline
 separators U+E0B0..U+E0B3 are drawn from rectangles to the cell edges
 (`studio/src/boxdraw.c`), so borders join across cells and rows at any font,
 size or line height; `renderer.draw_grid` uses the same code.
+Programming-font ligatures are optional (`config.terminal_ligatures`, off by
+default): runs of single-cell printable ASCII with one style are shaped
+together with the style's primary face, and when the font substitutes
+anything (`liga`/`calt`, e.g. `->`, `=>`, `!=`) the run's glyphs are drawn,
+each anchored to the cell of the character it came from, so the grid never
+drifts. A style change, a wide or non-ASCII cell ends a run; runs the font
+leaves alone draw exactly as without ligatures (`tests/studio_terminal_ligatures.lua`).
 
 `renderer.new_terminal(font, terminal, theme)` roots its font, terminal and theme.
 The theme contains `foreground`, `background` and a zero-based 16-color
-`palette`, each an RGBA array. `context:draw(x, y, cell_width, cell_height,
+`palette`, each an RGBA array, and an optional boolean `ligatures`. `context:draw(x, y, cell_width, cell_height,
 first, last)` addresses the combined history/screen with inclusive one-based
 rows. It caches C rows and queues independent retained commands. `stats()`
 reports captures/submissions/cached rows; `renderer.terminal_sources()` reports

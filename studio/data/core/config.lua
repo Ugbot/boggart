@@ -32,5 +32,10 @@ config.large_file_mb = 8   -- files larger than this open read-only as lazy view
 -- choice falls to $BOGGART_TERMINAL_CLIPBOARD, then "terminal_clipboard" in
 -- config.json, then "write" (lua/terminal/clipboard.lua).
 config.terminal_clipboard = nil
+-- Programming-font ligatures in terminal panes (-> => != ...): runs of
+-- same-styled ASCII cells are shaped together and the font's liga/calt
+-- substitutions drawn across cells, still anchored to the cell grid. Off by
+-- default, as a ligature can hide which characters are really on screen.
+config.terminal_ligatures = false
 
 return config

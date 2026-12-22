@@ -45,12 +45,19 @@ bool fontshape_run(FontShape *shape,const uint32_t *scalars,unsigned count,FontS
   unsigned n=hb_buffer_get_length(buffer);if(n>FONT_SHAPE_GLYPHS)return false;
   const hb_glyph_info_t *info=hb_buffer_get_glyph_infos(buffer,NULL);
   const hb_glyph_position_t *pos=hb_buffer_get_glyph_positions(buffer,NULL);
-  FontShapeRun result={.count=n};int64_t x=0,y=0;
+  FontShapeRun result={.count=n};int64_t x=0,y=0,cluster_pen=0;
   for(unsigned i=0;i<n;i++) {
     if(!info[i].codepoint)return false;
-    result.glyphs[i]=(FontShapeGlyph){info[i].codepoint,(float)(x+pos[i].x_offset)/64,-(float)(y+pos[i].y_offset)/64};
+    if(!i || info[i].cluster!=info[i-1].cluster)cluster_pen=x;
+    result.glyphs[i]=(FontShapeGlyph){info[i].codepoint,(float)(x+pos[i].x_offset)/64,-(float)(y+pos[i].y_offset)/64,
+      info[i].cluster,(float)(x-cluster_pen+pos[i].x_offset)/64};
     if(fabsf(result.glyphs[i].x)>65536 || fabsf(result.glyphs[i].y)>65536)return false;
     x+=pos[i].x_advance;y+=pos[i].y_advance;
   }
   result.advance=(float)x/64;if(fabsf(result.advance)>65536)return false;*out=result;return true;
+}
+bool fontshape_nominal(FontShape *shape,uint32_t scalar,uint32_t *id) {
+  hb_codepoint_t glyph=0;
+  if(!shape || !shape->font || !id || !hb_font_get_nominal_glyph(shape->font,scalar,&glyph) || !glyph)return false;
+  *id=glyph;return true;
 }

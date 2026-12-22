@@ -8,7 +8,10 @@
 #define FONT_SHAPE_GLYPHS 256
 #define FONT_SHAPE_BYTES (FONT_SHAPE_SCALARS * 4)
 typedef struct FontShape FontShape;
-typedef struct { uint32_t id; float x, y; } FontShapeGlyph;
+/* cluster is the index of the first input scalar the glyph came from;
+ * cell_x is its x relative to the pen where that cluster began, so a caller
+ * can anchor each cluster to its own terminal cell (ligature runs). */
+typedef struct { uint32_t id; float x, y; uint32_t cluster; float cell_x; } FontShapeGlyph;
 typedef struct {
   unsigned count;
   float advance;
@@ -21,4 +24,6 @@ void fontshape_destroy(FontShape *shape);
 bool fontshape_allocation_ok(const FontShape *shape);
 /* Bounded complete result on success; output stays unchanged on failure. */
 bool fontshape_run(FontShape *shape,const uint32_t *scalars,unsigned count,FontShapeRun *out);
+/* The cmap glyph for one scalar, with no shaping; false when the face has none. */
+bool fontshape_nominal(FontShape *shape,uint32_t scalar,uint32_t *id);
 #endif
