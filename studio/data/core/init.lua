@@ -1019,17 +1019,25 @@ function core.step()
     mouse_moved=false;mouse.dx,mouse.dy=0,0
   end
 
+  local popout = require "core.popout"
   for type, a,b,c,d in system.poll_event do
+    -- An event of a pop-out window goes to that window's view (BSTUD-100);
+    -- its pointer is in that window's coordinates, so it is never coalesced
+    -- with the main window's motion.
+    local wid = system.event_window()
+    local pop = popout.owns(wid) and wid or nil
     -- Coalesce adjacent motions without moving them past a release or key.
-    if type~="mousemoved" then flush_mouse()end
-    if type == "mousemoved" then
+    if type~="mousemoved" or pop then flush_mouse()end
+    if type == "mousemoved" and not pop then
       mouse_moved = true
       mouse.x, mouse.y = a, b
       mouse.dx, mouse.dy = mouse.dx + c, mouse.dy + d
     elseif type == "textinput" and did_keymap then
       did_keymap = false
     else
-      local _, res = core.try(core.on_event, type, a, b, c, d)
+      local _, res
+      if pop then _, res = core.try(popout.on_event, pop, type, a, b, c, d)
+      else _, res = core.try(core.on_event, type, a, b, c, d) end
       if type=='keypressed' then did_keymap=res or false
       elseif type=='textinput' then did_keymap=false end
     end
@@ -1047,6 +1055,7 @@ function core.step()
   -- update
   core.root_view.size.x, core.root_view.size.y = width, height
   core.root_view:update()
+  popout.update()
   if not core.redraw then return false end
   core.redraw = false
 
@@ -1078,6 +1087,7 @@ function core.step()
   renderer.set_clip_rect(table.unpack(core.clip_rect_stack[1]))
   core.root_view:draw()
   renderer.end_frame()
+  popout.draw()
   return true
 end
 

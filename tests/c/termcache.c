@@ -14,6 +14,8 @@ static void *cache_realloc(void *p,size_t n){return allocation_fails ? NULL : re
 #undef realloc
 void ren_get_size(int *w,int *h){*w=320;*h=240;}
 void ren_reset_glyph_stats(void){}
+int ren_window_slot(void){return 0;}
+unsigned ren_target_generation(void){return 1;}
 RenGlyphStats ren_glyph_stats(void){return (RenGlyphStats){0};}
 void ren_set_clip_rect(RenRect r){(void)r;}
 void ren_update_rects(RenRect *r,int n){(void)r;CHECK(n>0);updates++;}

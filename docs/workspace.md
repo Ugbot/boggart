@@ -272,5 +272,13 @@ being git-first, simply do not offer.
   with comment, discard, commit, push and PR, and shows the per-turn checkpoint
   timeline with a turn's diff and Restore. It calls the same `/threads` routes
   as the bmux cTUI (`lua/bmux/threadclient.lua`).
+  Pop out (`threads:pop-out`, BSTUD-100) opens the shown thread in a second
+  OS window that holds that one thread's view, live on the same store; the
+  main view shows Bring back in its place, and closing the window puts the
+  thread back in the main view. The window draws through the main window's
+  renderer and is presented by a CPU readback (`studio/src/renderer.h`,
+  `studio/data/core/popout.lua`). Not yet: a pop-out has no command line of
+  its own, so Prompt, Comment and the other text entries still open in the
+  main window; window size and place are not remembered.
 - **Later:** a live view of the claims blackboard during a swarm run
   (`draw_panel`).

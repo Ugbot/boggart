@@ -40,6 +40,17 @@ static int f_get_size(lua_State *L) {
 }
 
 
+/* renderer.select_window(id) -> true | nil, err. Where the next frame draws:
+ * a pop-out's id (system.open_window), or 0 for the main window. */
+static int f_select_window(lua_State *L) {
+  if (!ren_window_select((SDL_WindowID)luaL_checkinteger(L, 1))) {
+    lua_pushnil(L); lua_pushstring(L, SDL_GetError()); return 2;
+  }
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
+
 static int f_begin_frame(lua_State *L) {
   rencache_begin_frame();
   return 0;
@@ -299,6 +310,7 @@ static int f_draw_image(lua_State *L) {
 static const luaL_Reg lib[] = {
   { "show_debug",      f_show_debug      },
   { "get_size",        f_get_size        },
+  { "select_window",   f_select_window   },
   { "begin_frame",     f_begin_frame     },
   { "end_frame",       f_end_frame       },
   { "terminal_replay_stats", f_terminal_replay_stats },

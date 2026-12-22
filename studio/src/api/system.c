@@ -125,6 +125,32 @@ static char* key_name(char *dst, size_t cap, SDL_Keycode sym) {
 }
 
 
+/* The window the last polled event belongs to (BSTUD-100). Its own call
+ * rather than one more value from poll_event, because every consumer of
+ * poll_event already destructures a fixed number of returns and an extra one
+ * would be dropped silently. 0 for events that belong to no window. */
+static SDL_WindowID last_event_window;
+
+static SDL_WindowID event_window(const SDL_Event *e) {
+  switch (e->type) {
+    case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: return e->key.windowID;
+    case SDL_EVENT_TEXT_EDITING: return e->edit.windowID;
+    case SDL_EVENT_TEXT_INPUT: return e->text.windowID;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: return e->button.windowID;
+    case SDL_EVENT_MOUSE_MOTION: return e->motion.windowID;
+    case SDL_EVENT_MOUSE_WHEEL: return e->wheel.windowID;
+    case SDL_EVENT_DROP_FILE: return e->drop.windowID;
+    default:
+      if (e->type >= SDL_EVENT_WINDOW_FIRST && e->type <= SDL_EVENT_WINDOW_LAST) { return e->window.windowID; }
+      return 0;
+  }
+}
+
+static int f_event_window(lua_State *L) {
+  lua_pushinteger(L, (lua_Integer)last_event_window);
+  return 1;
+}
+
 static int f_poll_event(lua_State *L) {
   char buf[64];
   float mx, my;
@@ -133,14 +159,30 @@ static int f_poll_event(lua_State *L) {
 
 top:
   if ( !SDL_PollEvent(&e) ) {
+    last_event_window = 0;
     return 0;
   }
+  last_event_window = event_window(&e);
   if (loop_bridge && e.type==uvbridge_event_type(loop_bridge)) { lua_pushliteral(L,"uv"); return 1; }
 
   switch (e.type) {
     case SDL_EVENT_QUIT:
       lua_pushstring(L, "quit");
       return 1;
+
+    /* SDL quits only once the LAST window closes. With a pop-out open, the
+     * main window's close button would otherwise just leave the pop-out
+     * behind, so the main window closing is the app quitting. Without one,
+     * SDL_EVENT_QUIT follows on its own and this would ask twice. A pop-out
+     * closing is Lua's to handle: its thread goes back to the main window. */
+    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+      if (ren_window_owns(e.window.windowID)) {
+        lua_pushliteral(L, "windowclosed");
+        lua_pushinteger(L, (lua_Integer)e.window.windowID);
+        return 2;
+      }
+      if (ren_window_count() > 0) { lua_pushstring(L, "quit"); return 1; }
+      goto top;
 
     case SDL_EVENT_WINDOW_RESIZED:
       /* Re-measure the backing scale: a window dragged between a Retina
@@ -340,10 +382,44 @@ static int f_set_window_size(lua_State *L) {
 }
 
 
+/* set_window_title(title [, window_id]): the main window unless an id names
+ * a pop-out. */
 static int f_set_window_title(lua_State *L) {
   const char *title = luaL_checkstring(L, 1);
-  SDL_SetWindowTitle(window, title);
+  SDL_Window *target = window;
+  if (!lua_isnoneornil(L, 2)) {
+    target = ren_window_handle((SDL_WindowID)luaL_checkinteger(L, 2));
+    if (!target) { return luaL_error(L, "no such window"); }
+  }
+  SDL_SetWindowTitle(target, title);
   return 0;
+}
+
+
+/* system.open_window(title) -> id | nil, err. A second OS window that draws
+ * through the main renderer (renderer.h); renderer.select_window(id) points the
+ * next frame at it. Its events carry its id (system.event_window). */
+static int f_open_window(lua_State *L) {
+  const char *title = luaL_optstring(L, 1, "");
+  SDL_WindowID id = ren_window_open(title, 0, 0);
+  if (!id) { lua_pushnil(L); lua_pushstring(L, SDL_GetError()); return 2; }
+  lua_pushinteger(L, (lua_Integer)id);
+  return 1;
+}
+
+
+static int f_close_window(lua_State *L) {
+  lua_pushboolean(L, ren_window_close((SDL_WindowID)luaL_checkinteger(L, 1)));
+  return 1;
+}
+
+
+/* system.raise_window(id): bring a pop-out to the front, for "pop out" on a
+ * thread that already has a window. */
+static int f_raise_window(lua_State *L) {
+  SDL_Window *w = ren_window_handle((SDL_WindowID)luaL_checkinteger(L, 1));
+  lua_pushboolean(L, w && SDL_RaiseWindow(w));
+  return 1;
 }
 
 
@@ -359,9 +435,12 @@ static int f_set_window_mode(lua_State *L) {
 }
 
 
+/* Any of the app's windows: typing into a pop-out is the app being in use,
+ * and the frame loop's idle wait must not stretch to the unfocused cap then. */
 static int f_window_has_focus(lua_State *L) {
-  SDL_WindowFlags flags = SDL_GetWindowFlags(window);
-  lua_pushboolean(L, (flags & SDL_WINDOW_INPUT_FOCUS) != 0);
+  SDL_Window *focus = SDL_GetKeyboardFocus();
+  bool popout = focus && ren_window_owns(SDL_GetWindowID(focus));
+  lua_pushboolean(L, popout || (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0);
   return 1;
 }
 
@@ -680,6 +759,10 @@ static const luaL_Reg lib[] = {
   { "wait_event",          f_wait_event          },
   { "set_cursor",          f_set_cursor          },
   { "set_window_title",    f_set_window_title    },
+  { "open_window",         f_open_window         },
+  { "close_window",        f_close_window        },
+  { "raise_window",        f_raise_window        },
+  { "event_window",        f_event_window        },
   { "set_window_size",     f_set_window_size     },
   { "set_window_mode",     f_set_window_mode     },
   { "window_has_focus",    f_window_has_focus    },

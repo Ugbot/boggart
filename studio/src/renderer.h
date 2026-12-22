@@ -58,6 +58,37 @@ typedef struct {
 
 
 void ren_init(SDL_Window *win);
+
+/* More than one window (BSTUD-100: a thread popped out into its own window).
+ *
+ * There is still one SDL_Renderer, the main window's. Glyph atlases and image
+ * textures belong to the renderer that made them, so a second renderer would
+ * need a second copy of every atlas and a second upload of every glyph. Instead
+ * each extra window gets its own retained target texture on the main renderer,
+ * and presenting it reads that target back and copies it to the window's
+ * surface. The readback costs a GPU sync per presented frame of that window --
+ * paid only on frames where the window's content changed -- and buys sharing
+ * every font cache with the main window.
+ *
+ * Slot 0 is always the main window. Drawing goes to the current window; select
+ * one before begin_frame and the main window again after end_frame. */
+#define REN_MAX_WINDOWS 8
+/* 0 when the window cannot be made (no free slot, or SDL refused). Points, as
+ * SDL sizes windows; w or h <= 0 means 60% of the main window. */
+SDL_WindowID ren_window_open(const char *title, int w, int h);
+/* Destroys the window and its target; selects the main window if it was the
+ * current one. False for the main window or an id that is not ours. */
+bool ren_window_close(SDL_WindowID id);
+/* 0, or the main window's id, selects the main window. */
+bool ren_window_select(SDL_WindowID id);
+SDL_WindowID ren_window_current(void);
+bool ren_window_owns(SDL_WindowID id);
+int ren_window_count(void);   /* extra windows open, the main one not counted */
+SDL_Window *ren_window_handle(SDL_WindowID id);
+/* For rencache: which damage grid is current, and whether its target has been
+ * recreated since that grid last saw it. */
+int ren_window_slot(void);
+unsigned ren_target_generation(void);
 void ren_update_rects(RenRect *rects, int count);
 void ren_set_clip_rect(RenRect rect);
 void ren_get_size(int *x, int *y);

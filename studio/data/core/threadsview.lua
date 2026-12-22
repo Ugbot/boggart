@@ -23,6 +23,10 @@
 --   BSTUD-97  Most-recently-used switching: Cmd/Ctrl+1..9 in this view go to
 --             the Nth most recently focused thread (1 is the one shown, so
 --             Cmd+2 flips between the last two); each row shows its number
+--   BSTUD-100 Pop out: the selected thread in its own OS window
+--             (core/popout.lua), the same view pinned to that one thread with
+--             no list. The main view shows that the thread is out there;
+--             closing the window (or Bring back) returns it to the main view
 --
 -- Every call goes to the serve routes the bmux cTUI uses
 -- (lua/bmux/threadclient.lua) and every line is shaped by
@@ -46,8 +50,11 @@ local ThreadsView = View:extend()
 ThreadsView.OP_DEADLINE = 120   -- seconds an op is followed before giving up
 ThreadsView.MAX_DIFF = 262144
 
-function ThreadsView:new()
+-- ThreadsView(pinned_id): the view a pop-out window holds (BSTUD-100). It shows
+-- only that thread and never selects another.
+function ThreadsView:new(pinned)
   ThreadsView.super.new(self)
+  self.pinned = pinned
   self.scrollable = true
   self.hits = {}
   self.tab = "review"
@@ -61,9 +68,14 @@ function ThreadsView:new()
   -- the shown queue and asks follow the event feed too (BSTUD-86)
   store.listen(self, function(e) self:on_thread_event(e) end)
   store.refresh()
+  if pinned then self.selected_id = pinned; self:load_tab(pinned) end
 end
 
-function ThreadsView:get_name() return "Threads" end
+function ThreadsView:get_name()
+  if not self.pinned then return "Threads" end
+  local row = store.find(self.pinned)
+  return "Thread: " .. (row and store.clean(row.title) or self.pinned) .. " - boggart"
+end
 
 function ThreadsView:note(text, bad)
   self.message = { text = store.clean(text), bad = bad }
@@ -80,6 +92,7 @@ function ThreadsView:load_tab(id)
 end
 
 function ThreadsView:select(id)
+  if self.pinned and id ~= self.pinned then return end
   self.selected_id = id
   store.touch(id)
   self.confirm = nil
@@ -113,7 +126,7 @@ end
 
 function ThreadsView:update()
   store.tick()
-  if self.selected_id == nil and store.rows[1] then self:select(store.rows[1].id) end
+  if not self.pinned and self.selected_id == nil and store.rows[1] then self:select(store.rows[1].id) end
   -- without a live feed nothing says when they change: re-read the shown
   -- queue and asks every POLL seconds instead
   if store.feed ~= "live" and self.tab == "queue" and self.selected_id then
@@ -641,11 +654,20 @@ end
 local KIND_COLOR = { add = "good", del = "error", hunk = "accent", file = "text", meta = "dim", note = "dim", ctx = "text" }
 
 function ThreadsView:actions(row)
-  local items = {
-    { label = "New thread", action = function() self:new_thread() end },
-    { label = "From ticket", action = function() self:from_ticket() end },
-    { label = "Refresh", action = function() store.refresh(); if row then self:select(row.id) end end },
-  }
+  local items = {}
+  if not self.pinned then
+    items[#items + 1] = { label = "New thread", action = function() self:new_thread() end }
+    items[#items + 1] = { label = "From ticket", action = function() self:from_ticket() end }
+  end
+  items[#items + 1] = { label = "Refresh", action = function() store.refresh(); if row then self:select(row.id) end end }
+  if row and not self.pinned and ThreadsView.popouts[row.id] then
+    -- the thread's controls are in its own window; here only the way back
+    items[#items + 1] = { label = "Bring back", action = function() ThreadsView.bring_back(row.id) end }
+    return items
+  end
+  if row and not self.pinned then
+    items[#items + 1] = { label = "Pop out", action = function() ThreadsView.pop_out(row.id) end }
+  end
   if row then
     if row.turn then
       -- a turn is queued or running: a prompt is a follow-up (BMUX-196)
@@ -727,18 +749,20 @@ function ThreadsView:draw()
   end
 
   core.push_clip_rect(self.position.x, y, self.size.x, math.max(0, self.position.y + self.size.y - y))
-  -- the thread list: the same rows the bmux cTUI paints
-  local listw = math.max(160 * SCALE, math.floor((right - x0) * 0.32))
+  -- the thread list: the same rows the bmux cTUI paints. A pinned view (a
+  -- pop-out window) has none: the window is the one thread.
+  local listw = self.pinned and -pad or math.max(160 * SCALE, math.floor((right - x0) * 0.32))
   local top = oy + head
   local ly = top
   local charw = code:get_width("m")
-  if #store.rows == 0 then
+  local rows = self.pinned and {} or store.rows
+  if #rows == 0 and not self.pinned then
     common.draw_text(code, style.dim, "No threads. New thread opens one.", "left", x0, ly, listw, lh); ly = ly + lh
   end
   -- each row's place in the recent order: the N of Cmd/Ctrl+N (BSTUD-97)
   local rank = {}
   for i, id in ipairs(store.recent()) do if i <= 9 then rank[id] = i end end
-  for _, r in ipairs(store.rows) do
+  for _, r in ipairs(rows) do
     local sel = r.id == self.selected_id
     if sel then renderer.draw_rect(x0, ly, listw, lh * 2, style.selection) end
     local cols = math.max(8, math.floor(listw / charw))
@@ -759,7 +783,13 @@ function ThreadsView:draw()
   local rx = x0 + listw + pad
   local rw = right - rx
   local ry = top
-  if row then
+  if self.pinned and not row then
+    common.draw_text(code, style.dim, "This thread is no longer listed by the server.", "left", rx, ry, rw, lh)
+    ry = ry + lh
+  elseif row and not self.pinned and ThreadsView.popouts[row.id] then
+    common.draw_text(code, style.dim, "This thread is open in its own window. Bring back returns it here.", "left", rx, ry, rw, lh)
+    ry = ry + lh
+  elseif row then
     if self.tab == "review" then ry = self:draw_diff(self.diffs[row.id], rx, ry, rw, lh, row.id, true)
     elseif self.tab == "queue" then ry = self:draw_queue(row, rx, ry, rw, lh)
     elseif self.tab == "asks" then ry = self:draw_asks(row, rx, ry, rw, lh)
@@ -917,6 +947,38 @@ function ThreadsView.open(id)
   return v
 end
 
+-- ---- BSTUD-100: pop out ------------------------------------------------------
+ThreadsView.popouts = {}   -- [thread id] = window id
+
+-- pop_out(id) -> window id | nil, err. A thread already out is raised, not
+-- opened twice.
+function ThreadsView.pop_out(id)
+  local popout = require "core.popout"
+  local wid = ThreadsView.popouts[id]
+  if wid and popout.owns(wid) then system.raise_window(wid); return wid end
+  local v = ThreadsView(id)
+  local err
+  wid, err = popout.open(v, { on_close = function(view)
+    ThreadsView.popouts[id] = nil
+    store.listeners[view] = nil
+    -- back where it came from: the main Threads view, showing that thread
+    ThreadsView.open(id)
+  end })
+  if not wid then
+    store.listeners[v] = nil
+    local main = ThreadsView.instance
+    if main then main:note("Pop out failed: " .. tostring(err), true) end
+    return nil, err
+  end
+  ThreadsView.popouts[id] = wid
+  return wid
+end
+
+function ThreadsView.bring_back(id)
+  local wid = ThreadsView.popouts[id]
+  if wid then require("core.popout").close(wid) end
+end
+
 function ThreadsView:try_close(do_close)
   if ThreadsView.instance == self then ThreadsView.instance = nil end
   return ThreadsView.super.try_close(self, do_close)
@@ -936,6 +998,14 @@ command.add(nil, {
   ["threads:open"] = function() ThreadsView.open() end,
   ["threads:new"] = function() ThreadsView.open():new_thread() end,
   ["threads:from-ticket"] = function() ThreadsView.open():from_ticket() end,
+})
+-- the thread shown, into a window of its own (BSTUD-100); in a pop-out, the
+-- same command puts it back
+command.add(function() return core.active_view:is(ThreadsView) and core.active_view.selected_id end, {
+  ["threads:pop-out"] = function()
+    local v = core.active_view
+    if v.pinned then ThreadsView.bring_back(v.pinned) else ThreadsView.pop_out(v.selected_id) end
+  end,
 })
 
 -- mod+1..9 (BSTUD-97). Scoped to this view: elsewhere the same chords jump to

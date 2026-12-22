@@ -9,11 +9,13 @@
 #include "fontglyph.h"
 #include "utf8width.h"
 
+typedef struct { int left, top, right, bottom; } RenClip;
+
 static SDL_Window *window;
 static SDL_Renderer *renderer;
 static SDL_Texture *target;
 static int target_w, target_h;
-static struct { int left, top, right, bottom; } clip;
+static RenClip clip;
 /* An EMPTY clip means "draw nothing", and must never be confused with "no clip".
  * rencache replays the whole command list once per dirty rect, intersecting each
  * SET_CLIP with that rect, so a view whose clip does not touch the rect legally
@@ -32,7 +34,25 @@ static RenGlyphStats glyph_stats;
 static void glyph_batch_flush(void);
 
 static bool target_undrawn;
+static bool window_shown;
+static unsigned target_generation;
 static RenPresentProbe present_probe;
+
+/* The statics above describe the CURRENT window. The others wait here and are
+ * swapped in by ren_window_select, which keeps every drawing path below exactly
+ * as it was for the single window. Slot 0 is the main window; its saved copy is
+ * stale while it is current. */
+typedef struct {
+  SDL_Window *window;
+  SDL_Texture *target;
+  int target_w, target_h;
+  RenClip clip;
+  bool clip_empty, target_undrawn, window_shown;
+  unsigned generation;
+} RenSurface;
+static RenSurface surfaces[REN_MAX_WINDOWS];
+static int current_slot;
+static unsigned generation_counter;
 
 bool ren_test_present_probe(bool enabled, int x, int y) {
   if (enabled && (x < 0 || y < 0 || x >= target_w || y >= target_h)) {
@@ -75,6 +95,7 @@ static void ensure_target(void) {
                              SDL_TEXTUREACCESS_TARGET, pw, ph);
   target_w = pw;
   target_h = ph;
+  target_generation = ++generation_counter;
   if (target) {
     SDL_SetTextureScaleMode(target, SDL_SCALEMODE_NEAREST);
     SDL_SetRenderTarget(renderer, target);
@@ -187,9 +208,38 @@ void ren_init(SDL_Window *win) {
 }
 
 
+/* A window other than the main one has no renderer of its own (see
+ * renderer.h): its pixels go from its target to its window surface by way of
+ * the CPU. Copied, not blended: the target is the whole opaque scene. */
+static bool present_to_window_surface(void) {
+  if (!SDL_SetRenderTarget(renderer, target)) { return false; }
+  SDL_SetRenderClipRect(renderer, NULL);
+  SDL_Surface *pixels = SDL_RenderReadPixels(renderer, NULL);
+  if (!pixels) { return false; }
+  SDL_Surface *dst = SDL_GetWindowSurface(window);
+  bool ok = dst != NULL;
+  if (ok) {
+    SDL_SetSurfaceBlendMode(pixels, SDL_BLENDMODE_NONE);
+    /* Equal unless the window was resized after this frame measured it; the
+       next frame redraws at the new size, so a stretched frame is the stopgap. */
+    ok = (pixels->w == dst->w && pixels->h == dst->h)
+      ? SDL_BlitSurface(pixels, NULL, dst, NULL)
+      : SDL_BlitSurfaceScaled(pixels, NULL, dst, NULL, SDL_SCALEMODE_NEAREST);
+    ok = ok && SDL_UpdateWindowSurface(window);
+  }
+  SDL_DestroySurface(pixels);
+  return ok;
+}
+
+
 void ren_update_rects(RenRect *rects, int count) {
   (void)rects;
   glyph_batch_flush();
+  if (current_slot != 0) {
+    if (count > 0 && renderer && target && !target_undrawn) { present_to_window_surface(); }
+    if (!window_shown) { SDL_ShowWindow(window); window_shown = true; }
+    return;
+  }
   /* A just-resized target is filled with chrome grey and has no scene yet.
      Presenting it is the black/smear flash on the first event after a drag. */
   if (count > 0 && renderer && target && !target_undrawn) {
@@ -202,11 +252,109 @@ void ren_update_rects(RenRect *rects, int count) {
       if (composed && presented) { sample_presented_pixel(); }
     }
   }
-  static bool initial_frame = true;
-  if (initial_frame) {
+  if (!window_shown) {
     SDL_ShowWindow(window);
-    initial_frame = false;
+    window_shown = true;
   }
+}
+
+
+static void save_current(void) {
+  surfaces[current_slot] = (RenSurface){
+    .window = window, .target = target, .target_w = target_w, .target_h = target_h,
+    .clip = clip, .clip_empty = clip_empty, .target_undrawn = target_undrawn,
+    .window_shown = window_shown, .generation = target_generation };
+}
+
+
+static void load_slot(int slot) {
+  const RenSurface *s = &surfaces[slot];
+  window = s->window; target = s->target;
+  target_w = s->target_w; target_h = s->target_h;
+  clip = s->clip; clip_empty = s->clip_empty;
+  target_undrawn = s->target_undrawn; window_shown = s->window_shown;
+  target_generation = s->generation;
+  current_slot = slot;
+}
+
+
+static int slot_of(SDL_WindowID id) {
+  if (id == 0) { return 0; }
+  for (int i = 0; i < REN_MAX_WINDOWS; i++) {
+    SDL_Window *w = i == current_slot ? window : surfaces[i].window;
+    if (w && SDL_GetWindowID(w) == id) { return i; }
+  }
+  return -1;
+}
+
+
+bool ren_window_select(SDL_WindowID id) {
+  int slot = slot_of(id);
+  if (slot < 0) { return SDL_SetError("no such studio window"); }
+  if (slot == current_slot) { return true; }
+  /* Glyphs queued so far belong to the window being left. */
+  glyph_batch_flush();
+  save_current();
+  load_slot(slot);
+  return true;
+}
+
+
+SDL_WindowID ren_window_open(const char *title, int w, int h) {
+  if (!renderer) { SDL_SetError("renderer not initialised"); return 0; }
+  int slot = 0;
+  for (int i = 1; i < REN_MAX_WINDOWS && !slot; i++) {
+    if (i != current_slot && !surfaces[i].window) { slot = i; }
+  }
+  if (!slot) { SDL_SetError("too many studio windows"); return 0; }
+  if (w <= 0 || h <= 0) {
+    SDL_Window *main_window = current_slot == 0 ? window : surfaces[0].window;
+    int mw = 800, mh = 600;
+    if (main_window) { SDL_GetWindowSize(main_window, &mw, &mh); }
+    w = mw * 6 / 10; h = mh * 6 / 10;
+    if (w < 320) { w = 320; }
+    if (h < 240) { h = 240; }
+  }
+  SDL_Window *win = SDL_CreateWindow(title ? title : "", w, h,
+    SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
+  if (!win) { return 0; }
+  /* As for the main window (main.c): no text input events without this. */
+  SDL_StartTextInput(win);
+  surfaces[slot] = (RenSurface){ .window = win };
+  return SDL_GetWindowID(win);
+}
+
+
+bool ren_window_close(SDL_WindowID id) {
+  int slot = slot_of(id);
+  if (slot <= 0) { return SDL_SetError("not a studio pop-out window"); }
+  if (slot == current_slot) { ren_window_select(0); }
+  RenSurface *s = &surfaces[slot];
+  if (s->target) { SDL_DestroyTexture(s->target); }
+  SDL_StopTextInput(s->window);
+  SDL_DestroyWindow(s->window);
+  *s = (RenSurface){0};
+  return true;
+}
+
+
+SDL_WindowID ren_window_current(void) { return window ? SDL_GetWindowID(window) : 0; }
+bool ren_window_owns(SDL_WindowID id) { return slot_of(id) > 0; }
+int ren_window_slot(void) { return current_slot; }
+unsigned ren_target_generation(void) { return target_generation; }
+
+int ren_window_count(void) {
+  int n = 0;
+  for (int i = 1; i < REN_MAX_WINDOWS; i++) {
+    if (i == current_slot ? window != NULL : surfaces[i].window != NULL) { n++; }
+  }
+  return n;
+}
+
+SDL_Window *ren_window_handle(SDL_WindowID id) {
+  int slot = slot_of(id);
+  if (slot < 0) { return NULL; }
+  return slot == current_slot ? window : surfaces[slot].window;
 }
 
 

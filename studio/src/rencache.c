@@ -61,15 +61,27 @@ typedef struct {
   char text[];
 } GridCommand;
 
-static unsigned cells_buf1[CELLS_X * CELLS_Y];
-static unsigned cells_buf2[CELLS_X * CELLS_Y];
-static unsigned *cells_prev = cells_buf1;
-static unsigned *cells = cells_buf2;
+/* One damage grid per window. Every window replays through the same command
+ * buffer (frames never interleave: a window's frame ends before the next one
+ * begins), but the hashes of what each window last showed are its own -- shared,
+ * a pop-out window's frame would read as "everything changed" to the main
+ * window and the main window would repaint in full on every frame. The grid
+ * follows the renderer's current window (ren_window_slot), and starts over
+ * whenever that window's retained target is recreated (ren_target_generation),
+ * because a fresh target holds none of the pixels the old hashes describe. */
+typedef struct {
+  unsigned buf1[CELLS_X * CELLS_Y];
+  unsigned buf2[CELLS_X * CELLS_Y];
+  unsigned *cells, *prev;
+  RenRect screen_rect;
+  unsigned generation;
+} CellGrid;
+static CellGrid grids[REN_MAX_WINDOWS];
+static CellGrid *grid = &grids[0];
 static RenRect rect_buf[CELLS_X * CELLS_Y / 2];
 static char *command_buf;
 static int command_buf_size;
 static int command_buf_idx;
-static RenRect screen_rect;
 static bool show_debug;
 static RenCacheStats last_frame;
 
@@ -176,12 +188,12 @@ void rencache_free_font(RenFont *font) {
 
 void rencache_set_clip_rect(RenRect rect) {
   Command *cmd = push_command(SET_CLIP, sizeof(Command));
-  if (cmd) { cmd->rect = intersect_rects(rect, screen_rect); }
+  if (cmd) { cmd->rect = intersect_rects(rect, grid->screen_rect); }
 }
 
 
 void rencache_draw_rect(RenRect rect, RenColor color) {
-  if (!rects_overlap(screen_rect, rect)) { return; }
+  if (!rects_overlap(grid->screen_rect, rect)) { return; }
   Command *cmd = push_command(DRAW_RECT, sizeof(Command));
   if (cmd) {
     cmd->rect = rect;
@@ -190,7 +202,7 @@ void rencache_draw_rect(RenRect rect, RenColor color) {
 }
 
 void rencache_draw_image(RenImage *image, RenRect sub, RenRect dst, RenColor color) {
-  if (!image || !rects_overlap(screen_rect, dst)) { return; }
+  if (!image || !rects_overlap(grid->screen_rect, dst)) { return; }
   Command *cmd = push_command(DRAW_IMAGE, sizeof(Command));
   if (cmd) {
     cmd->rect = dst;     /* dest, used by the damage/clip machinery like every cmd */
@@ -213,7 +225,7 @@ void rencache_draw_line(float x0, float y0, float x1, float y1,
   rect.y = (int) (y0 < y1 ? y0 : y1) - pad;
   rect.width  = (int) (x0 < x1 ? x1 - x0 : x0 - x1) + pad * 2;
   rect.height = (int) (y0 < y1 ? y1 - y0 : y0 - y1) + pad * 2;
-  if (!rects_overlap(screen_rect, rect)) { return; }
+  if (!rects_overlap(grid->screen_rect, rect)) { return; }
   Command *cmd = push_command(DRAW_LINE, sizeof(Command));
   if (cmd) {
     cmd->rect = rect;
@@ -231,7 +243,7 @@ int rencache_draw_text(RenFont *font, const char *text, int x, int y, RenColor c
   rect.width = ren_get_font_width(font, text);
   rect.height = ren_get_font_height(font);
 
-  if (rects_overlap(screen_rect, rect)) {
+  if (rects_overlap(grid->screen_rect, rect)) {
     size_t length = strlen(text);
     if (length > (size_t)INT_MAX - sizeof(Command) - 1) { return x + rect.width; }
     int sz = (int)length + 1;
@@ -254,7 +266,7 @@ bool rencache_draw_grid(RenFont *font,const char *text,size_t length,int x,int y
   if(!color.a || !length || !width)return true;
   RenRect bounds;if(!ren_get_grid_bounds(font,text,length,&bounds))return false;
   RenRect rect={x+bounds.x,y+bounds.y,bounds.width,bounds.height};
-  if(!rects_overlap(screen_rect,rect))return true;
+  if(!rects_overlap(grid->screen_rect,rect))return true;
   if(length>(size_t)INT_MAX-sizeof(GridCommand))return false;
   GridCommand *cmd=(GridCommand *)push_command(DRAW_GRID,(int)(sizeof(GridCommand)+length));
   if(!cmd)return false;
@@ -266,7 +278,7 @@ bool rencache_draw_row(tg_row *row, RenFont *font, const tg_theme *theme,
                       double x, int y, int cw, int ch, RenRect bounds) {
   if (!row || !font || !theme || cw < 1 || ch < 1 || row->columns > (unsigned)(INT_MAX - 1) / (unsigned)cw) { return false; }
   RenRect rect = {(int)floor(x)+bounds.x, y+bounds.y, bounds.width, bounds.height};
-  if (!rects_overlap(screen_rect, rect)) { return true; }
+  if (!rects_overlap(grid->screen_rect, rect)) { return true; }
   if (!tg_retain(row)) { return false; }
   Command *cmd = push_command(DRAW_ROW, sizeof(RowCommand));
   if (!cmd) { tg_release(row); return false; }
@@ -279,20 +291,33 @@ bool rencache_draw_row(tg_row *row, RenFont *font, const tg_theme *theme,
 }
 
 
+static void grid_reset(CellGrid *g) {
+  if (!g->cells) { g->cells = g->buf2; g->prev = g->buf1; }
+  memset(g->prev, 0xff, sizeof(g->buf1));
+}
+
+
+/* Every window's grid, not just the current one: an expose names no window to
+ * the caller, and repainting a window that did not need it costs one frame. */
 void rencache_invalidate(void) {
-  memset(cells_prev, 0xff, sizeof(cells_buf1));
+  for (int i = 0; i < REN_MAX_WINDOWS; i++) { grid_reset(&grids[i]); }
 }
 
 
 void rencache_begin_frame(void) {
   ren_reset_glyph_stats();
-  /* reset all cells if the screen width/height has changed */
+  grid = &grids[ren_window_slot()];
+  if (!grid->cells) { grid_reset(grid); }
+  /* reset all cells if the screen width/height or the target has changed */
   int w, h;
   ren_get_size(&w, &h);
-  if (screen_rect.width != w || h != screen_rect.height) {
-    screen_rect.width = w;
-    screen_rect.height = h;
-    rencache_invalidate();
+  unsigned generation = ren_target_generation();
+  if (grid->screen_rect.width != w || h != grid->screen_rect.height
+      || grid->generation != generation) {
+    grid->screen_rect.width = w;
+    grid->screen_rect.height = h;
+    grid->generation = generation;
+    grid_reset(grid);
   }
 }
 
@@ -315,7 +340,7 @@ static void update_overlapping_cells(RenRect r, unsigned h) {
   for (int y = y1; y <= y2; y++) {
     for (int x = x1; x <= x2; x++) {
       int idx = cell_idx(x, y);
-      hash(&cells[idx], &h, sizeof(h));
+      hash(&grid->cells[idx], &h, sizeof(h));
     }
   }
 }
@@ -339,7 +364,7 @@ void rencache_end_frame(void) {
   last_frame = (RenCacheStats){0};
   /* update cells from commands */
   Command *cmd = NULL;
-  RenRect cr = screen_rect;
+  RenRect cr = grid->screen_rect;
   while (next_command(&cmd)) {
     if (cmd->type == DRAW_ROW) { last_frame.rows_queued++; }
     if (cmd->type == SET_CLIP) { cr = cmd->rect; }
@@ -358,8 +383,8 @@ void rencache_end_frame(void) {
 
   /* push rects for all cells changed from last frame, reset cells */
   int rect_count = 0;
-  int max_x = screen_rect.width / CELL_SIZE + 1;
-  int max_y = screen_rect.height / CELL_SIZE + 1;
+  int max_x = grid->screen_rect.width / CELL_SIZE + 1;
+  int max_y = grid->screen_rect.height / CELL_SIZE + 1;
   /* Same clamp: never scan past the fixed cell grid on an oversized framebuffer. */
   if (max_x > CELLS_X) { max_x = CELLS_X; }
   if (max_y > CELLS_Y) { max_y = CELLS_Y; }
@@ -367,10 +392,10 @@ void rencache_end_frame(void) {
     for (int x = 0; x < max_x; x++) {
       /* compare previous and current cell for change */
       int idx = cell_idx(x, y);
-      if (cells[idx] != cells_prev[idx]) {
+      if (grid->cells[idx] != grid->prev[idx]) {
         push_rect((RenRect) { x, y, 1, 1 }, &rect_count);
       }
-      cells_prev[idx] = HASH_INITIAL;
+      grid->prev[idx] = HASH_INITIAL;
     }
   }
 
@@ -381,7 +406,7 @@ void rencache_end_frame(void) {
     r->y *= CELL_SIZE;
     r->width *= CELL_SIZE;
     r->height *= CELL_SIZE;
-    *r = intersect_rects(*r, screen_rect);
+    *r = intersect_rects(*r, grid->screen_rect);
   }
 
   /* redraw updated regions */
@@ -459,9 +484,9 @@ void rencache_end_frame(void) {
   }
 
   /* swap cell buffer and reset */
-  unsigned *tmp = cells;
-  cells = cells_prev;
-  cells_prev = tmp;
+  unsigned *tmp = grid->cells;
+  grid->cells = grid->prev;
+  grid->prev = tmp;
   command_buf_idx = 0;
   last_frame.glyphs=ren_glyph_stats();
 }

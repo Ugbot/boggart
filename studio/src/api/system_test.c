@@ -13,9 +13,13 @@ static int integer_field(lua_State *L,const char *field,int fallback) {
 }
 static int push_event(lua_State *L) {
   luaL_checktype(L,1,LUA_TTABLE); lua_getfield(L,1,"type"); const char *type=luaL_checkstring(L,-1); lua_pop(L,1);
-  SDL_Event event={0}; Uint32 id=SDL_GetWindowID(window);
+  /* {window=id} aims the event at a pop-out (BSTUD-100); the main window otherwise. */
+  SDL_Window *target=window; lua_getfield(L,1,"window");
+  if (!lua_isnil(L,-1)) { target=ren_window_handle((SDL_WindowID)luaL_checkinteger(L,-1)); if (!target) return luaL_error(L,"no such test window"); }
+  lua_pop(L,1);
+  SDL_Event event={0}; Uint32 id=SDL_GetWindowID(target);
   int width=0,height=0,pixels_w=0,pixels_h=0;
-  SDL_GetWindowSize(window,&width,&height); SDL_GetWindowSizeInPixels(window,&pixels_w,&pixels_h);
+  SDL_GetWindowSize(target,&width,&height); SDL_GetWindowSizeInPixels(target,&pixels_w,&pixels_h);
   float point_x=pixels_w>0 ? (float)width/pixels_w : 1,point_y=pixels_h>0 ? (float)height/pixels_h : 1;
   if (!strcmp(type,"keypressed") || !strcmp(type,"keyreleased")) {
     event.type=!strcmp(type,"keypressed") ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
@@ -49,6 +53,8 @@ static int push_event(lua_State *L) {
     else { event.edit.windowID=id; event.edit.text=storage; }
   } else if (!strcmp(type,"focus")) {
     event.type=integer_field(L,"focused",0) ? SDL_EVENT_WINDOW_FOCUS_GAINED : SDL_EVENT_WINDOW_FOCUS_LOST; event.window.windowID=id;
+  } else if (!strcmp(type,"close")) {
+    event.type=SDL_EVENT_WINDOW_CLOSE_REQUESTED; event.window.windowID=id;
   } else if (!strcmp(type,"mousepressed") || !strcmp(type,"mousereleased")) {
     event.type=!strcmp(type,"mousepressed") ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
     event.button.windowID=id; event.button.button=(Uint8)integer_field(L,"button",1); event.button.clicks=1;
@@ -93,7 +99,19 @@ static int present_probe(lua_State *L) {
 #undef FIELD
   return 1;
 }
+/* _test_window_pixel(id, x, y) -> r, g, b: what a pop-out's window surface
+ * holds, i.e. what was actually presented to that OS window, not what its
+ * retained target holds. */
+static int window_pixel(lua_State *L) {
+  SDL_Window *w=ren_window_handle((SDL_WindowID)luaL_checkinteger(L,1));
+  if (!w) return luaL_error(L,"no such test window");
+  SDL_Surface *surface=SDL_GetWindowSurface(w); Uint8 r=0,g=0,b=0,a=0;
+  if (!surface || !SDL_ReadSurfacePixel(surface,(int)luaL_checkinteger(L,2),(int)luaL_checkinteger(L,3),&r,&g,&b,&a))
+    return luaL_error(L,"window pixel: %s",SDL_GetError());
+  lua_pushinteger(L,r); lua_pushinteger(L,g); lua_pushinteger(L,b); return 3;
+}
 void system_test_open(lua_State *L) {
+  lua_pushcfunction(L,window_pixel); lua_setfield(L,-2,"_test_window_pixel");
   lua_pushcfunction(L,push_event); lua_setfield(L,-2,"_test_event");
   lua_pushcfunction(L,present_probe); lua_setfield(L,-2,"_test_present_probe");
 }
