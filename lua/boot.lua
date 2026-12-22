@@ -85,7 +85,16 @@ end
 -- ---- overlay module system -----------------------------------------------
 -- Highest priority: ~/.boggart/lua/?.lua (the model's / user's edits). The
 -- embedded fallback searcher was installed at the top of this file.
-package.path = bog.userdir .. "/lua/?.lua;" .. bog.userdir .. "/lua/?/init.lua;" .. package.path
+--
+-- Safe mode (`boggart --safe`, BOGGART_SAFE=1) skips it, and with it every
+-- piece of Lua from the data directory: overlay modules, extensions
+-- (lua/ext.lua), and the event files under lua/events (lua/events.lua). It is
+-- how to start a boggart that a broken overlay or extension stops from
+-- starting, and how to tell whether one is to blame. Doctor says when it is on.
+bog.safe_mode = require("ext").safe() or nil
+if not bog.safe_mode then
+  package.path = bog.userdir .. "/lua/?.lua;" .. bog.userdir .. "/lua/?/init.lua;" .. package.path
+end
 
 -- The subcommand and flag registries extensions fill (lua/modes.lua, lua/ext.lua).
 bog.modes = require("modes").modes
@@ -388,7 +397,7 @@ local function do_init()
   end
   local dir = bog.userdir .. "/lua"
   sys.mkdir_p(dir)
-  local n = 0
+  local n, written = 0, {}
   for _, name in ipairs(boggart.embedded_names()) do
     local src = boggart.embedded(name)
     local target = dir .. "/" .. name .. ".lua"
@@ -401,8 +410,12 @@ local function do_init()
       bog.util.write_file(target, src)
       io.write("wrote ", target, "\n")
       n = n + 1
+      written[#written + 1] = name
     end
   end
+  -- Which core these copies came from, so doctor can flag one whose built-in
+  -- changes in a later upgrade (lifecycle.stale_overlays).
+  if #written > 0 then require("lifecycle").record_overlay_base(dir, written) end
   io.write(string.format("boggart init: %d files materialized under %s\n", n, dir))
   return 0
 end
@@ -421,6 +434,7 @@ local function do_reset()
   else
     local p = dir .. "/" .. target .. ".lua"
     os.remove(p)
+    require("lifecycle").forget_overlay_base(dir, target)
     io.write("removed ", p, "\n")
   end
   return 0
@@ -485,6 +499,27 @@ local function handle_command(line)
   elseif cmd == "reload" then
     local ok, err = bog.reload()
     io.write(ok and "reloaded.\n" or ("reload failed:\n" .. err .. "\n"))
+  elseif cmd == "ext" then
+    -- /ext [list] | unload NAME | reload NAME (lua/ext.lua): an extension's
+    -- registrations go with it, and a reload that fails keeps the old copy.
+    local ext = require("ext")
+    local verb, name = rest:match("^(%S*)%s*(.-)%s*$")
+    if verb == "unload" or verb == "reload" then
+      local ok, err = ext[verb](name, bog)
+      io.write(ok and (verb .. "ed " .. name .. (err and (" (" .. err .. ")") or "") .. "\n")
+        or (verb .. " failed: " .. tostring(err) .. "\n"))
+    else
+      if bog.safe_mode then io.write("safe mode: no extensions are loaded this run\n") end
+      local any = false
+      for _, r in ipairs(bog.extensions or {}) do
+        any = true
+        io.write(string.format("  %-20s %s (%s)%s\n", r.name,
+          r.unloaded and "unloaded" or (r.ok and ("gen " .. tostring(r.generation)) or "FAILED"),
+          r.source, r.ok and not r.unloaded and ext.summary(r.name) and (": " .. ext.summary(r.name))
+            or (r.error and (": " .. r.error) or "")))
+      end
+      if not any then io.write("no extensions loaded\n") end
+    end
   elseif cmd == "trust" then
     -- /trust [sandboxed|full] -- how model-authored skill code runs.
     if rest == "full" or rest == "sandboxed" then

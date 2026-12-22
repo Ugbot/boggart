@@ -174,6 +174,11 @@ An entry is a module name (found on the overlay path `<BOGGART_HOME>/lua`,
 `LUA_PATH`, or embedded) or a path to a `.lua` file.
 
 - `BOGGART_NO_EXTENSIONS=1` loads none of them.
+- Safe mode (`boggart --safe`, or `BOGGART_SAFE=1`) loads none of them either,
+  and also leaves the overlay `<BOGGART_HOME>/lua` off the module path and
+  skips `<BOGGART_HOME>/lua/events/*.lua`: no Lua from the data directory runs.
+  Use it when an extension or overlay stops boggart from starting; `doctor`
+  says when it is on.
 - `boggart --eval` (the test runner) loads only what `BOGGART_EXTENSIONS`
   names, so a developer's own extensions never change a suite's result.
 - A worker thread's interpreter loads none.
@@ -182,8 +187,8 @@ An entry is a module name (found on the overlay path `<BOGGART_HOME>/lua`,
 
 ### The contract
 
-The module returns a function, called as `fn(bog)`, or a table with
-`init(bog)` (an optional `version` field is shown by doctor). In it, use the
+The module returns a function, called as `fn(bog, ctx)`, or a table with
+`init(bog, ctx)` (an optional `version` field is shown by doctor). In it, use the
 public surfaces: `bog.tools`, `bog.events`, `bog.modes`, `bog.flags`.
 
     -- <BOGGART_HOME>/lua/ext/hello.lua
@@ -209,6 +214,47 @@ stderr, `boggart: extension <name> (<source>) failed: <message>`, and boot
 carries on without it. Every run records what it loaded in `bog.extensions`
 (`name`, `source`, `path`, `version`, `ok`, `error`), and `boggart doctor`
 prints the same list under "extensions", with the modes they registered.
+
+### Lifecycle: what an extension owns
+
+Every tool (`bog.tools.register`), event handler (`bog.events.on`), control
+route (`control.route`), mode and global flag that an init adds is recorded
+against the extension. Nothing special is needed for this: boggart compares
+those registries before and after init. The init is called as
+`init(bog, ctx)`:
+
+- `ctx.name`, `ctx.generation`: which extension this is, and how many times it
+  has been loaded in this process.
+- `ctx.own(fn [, what])`: run `fn` on unload. For anything registered after
+  init returns (from a handler, a timer), which the before/after comparison
+  cannot see.
+
+A module may also export `dispose(bog)`, which runs first on unload.
+
+`require("ext").unload(name)` runs `dispose`, then takes back everything the
+extension owns, newest first. A registration that replaced an existing one
+(a tool of the same name) puts the old one back, unless something else has
+replaced it since. `require("ext").reload(name)` unloads and loads the module
+again from disk; if the new copy fails, the previous version is activated
+again, so a broken edit does not cost the extension. An init that raises half
+way has what it registered so far taken back. In the REPL, `/ext` lists the
+extensions with what each owns, and `/ext unload NAME` / `/ext reload NAME`
+do the same. Doctor shows what each extension owns.
+
+Modules an init requires for the first time are not unloaded with it, and
+anything they register while loading counts as the extension's. An init with
+external effects (a file written, a server started) has to clean them up in
+`dispose` or `ctx.own`; no registry can undo them.
+
+### Stale overlays
+
+`boggart init` copies the built-in modules into `<BOGGART_HOME>/lua` and
+records which core it copied each from, with its hash, in
+`<BOGGART_HOME>/lua/.overlay-base.json`. After an upgrade, doctor names every
+overlay whose built-in has changed since it was copied ("stale overlay
+<path>"), and whether it was edited. Merge the edits into the current module,
+or `boggart --reset <module>` to drop the copy. An overlay written by hand has
+no recorded base and is listed as shadowing a built-in, not judged.
 
 ### Subcommands and flags: bog.modes, bog.flags
 

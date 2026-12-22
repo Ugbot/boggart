@@ -20,9 +20,29 @@
 -- (bog.flags). In the --help pass (bog.mode == "help") only the mode and flag
 -- registries are meant to be touched. A failure is one line on stderr and a
 -- record with ok=false in bog.extensions; boot carries on without it.
+--
+-- Lifecycle. Every tool, event handler, control route, mode and global flag
+-- an init adds is recorded against the extension, so M.unload(name) can take
+-- all of them back and M.reload(name) can load a new copy without the old
+-- one's handlers still firing. The record is made by diffing the registries
+-- around init rather than by asking extensions to use a special API: an init
+-- written before this existed is covered too. Anything registered later (from
+-- a handler, a timer) goes through ctx.own(disposer); init is called as
+-- init(bog, ctx), and a module's optional dispose(bog) runs first on unload.
+--
+-- Safe mode (`boggart --safe`, BOGGART_SAFE=1) loads no extensions at all; see
+-- M.safe and lua/boot.lua for the rest of what it turns off.
 local M = {}
 
 local function truthy(v) return v ~= nil and v ~= "" and v ~= "0" end
+
+-- Is this run in safe mode? C sets boggart.safe for --safe; the env var is for
+-- a launcher (a desktop app, a service unit) that cannot change the argv.
+function M.safe(env)
+  env = env or os.getenv
+  local b = rawget(_G, "boggart")
+  return (type(b) == "table" and b.safe == true) or truthy(env("BOGGART_SAFE"))
+end
 
 local function split(s)
   local out = {}
@@ -45,6 +65,9 @@ function M.sources(opts)
   opts = opts or {}
   local env = opts.env or os.getenv
   local notes = {}
+  if opts.safe == nil and M.safe(env) or opts.safe then
+    return {}, { "disabled by safe mode (--safe / BOGGART_SAFE)" }
+  end
   if truthy(env("BOGGART_NO_EXTENSIONS")) then return {}, { "disabled by BOGGART_NO_EXTENSIONS" } end
   if opts.mode == "worker" then return {}, notes end
   local out, seen = {}, {}
@@ -97,7 +120,207 @@ local function first_line(e)
   return (tostring(e):match("^[^\n]*") or tostring(e))
 end
 
--- Load one entry. Returns ok, err.
+-- ---- ownership ---------------------------------------------------------------
+-- Each registry an init can write to: snap() before, added(before) after (what
+-- is new or replaced, with what it replaced), dispose(item) to take one back.
+-- A replaced entry is restored on dispose, and only if it is still the one the
+-- extension put there: a later registration by someone else is not undone.
+local REG = {}
+
+REG.tool = {
+  snap = function()
+    local t = package.loaded.tools
+    if not t then return nil end
+    local s = {}
+    for k, v in pairs(t.registry) do s[k] = v end
+    return s
+  end,
+  added = function(before)
+    local t = package.loaded.tools
+    if not t then return {} end
+    before = before or {}
+    local out = {}
+    for k, v in pairs(t.registry) do
+      if before[k] ~= v then out[#out + 1] = { key = k, cur = v, prev = before[k] } end
+    end
+    table.sort(out, function(a, b) return a.key < b.key end)
+    return out
+  end,
+  dispose = function(it)
+    local t = package.loaded.tools
+    if t and t.registry[it.key] == it.cur then t.registry[it.key] = it.prev end
+  end,
+}
+
+REG.event = {
+  snap = function()
+    local e = package.loaded.events
+    if not e then return nil end
+    local s = {}
+    for _, h in ipairs(e.list()) do s[h.id] = true end
+    return s
+  end,
+  added = function(before)
+    local e = package.loaded.events
+    if not e then return {} end
+    before = before or {}
+    local out = {}
+    for _, h in ipairs(e.list()) do
+      if not before[h.id] then out[#out + 1] = { key = h.pattern, id = h.id } end
+    end
+    return out
+  end,
+  dispose = function(it)
+    local e = package.loaded.events
+    if e then e.off(it.id) end
+  end,
+}
+
+REG.route = {
+  snap = function()
+    local c = package.loaded.control
+    if not c then return nil end
+    local s = {}
+    for _, r in ipairs(c.routes) do s[r] = true end
+    return s
+  end,
+  added = function(before)
+    local c = package.loaded.control
+    if not c then return {} end
+    before = before or {}
+    local out = {}
+    for _, r in ipairs(c.routes) do
+      if not before[r] then out[#out + 1] = { key = r.method .. " " .. r.pattern:sub(2, -2), cur = r } end
+    end
+    return out
+  end,
+  dispose = function(it)
+    local c = package.loaded.control
+    if not c then return end
+    for i = #c.routes, 1, -1 do
+      if c.routes[i] == it.cur then table.remove(c.routes, i) end
+    end
+  end,
+}
+
+REG.mode = {
+  snap = function()
+    local m = package.loaded.modes
+    if not m then return nil end
+    local s = {}
+    for _, spec in ipairs(m.list()) do s[spec.name] = spec end
+    return s
+  end,
+  added = function(before)
+    local m = package.loaded.modes
+    if not m then return {} end
+    before = before or {}
+    local out = {}
+    for _, spec in ipairs(m.list()) do
+      if before[spec.name] ~= spec then out[#out + 1] = { key = spec.name, cur = spec, prev = before[spec.name] } end
+    end
+    return out
+  end,
+  dispose = function(it)
+    local m = package.loaded.modes
+    if not m or m.get(it.key) ~= it.cur then return end
+    m.unregister(it.key)
+    if it.prev then
+      local p = it.prev
+      m.register(it.key, { run = p.run, help = p.help, usage = p.usage, flags = p.flags, mcp = p.mcp })
+    end
+  end,
+}
+
+REG.flag = {
+  snap = function()
+    local m = package.loaded.modes
+    if not m then return nil end
+    local s = {}
+    for k, v in pairs(m.flags.declared()) do s[k] = v end
+    return s
+  end,
+  added = function(before)
+    local m = package.loaded.modes
+    if not m then return {} end
+    before = before or {}
+    local out = {}
+    for k, v in pairs(m.flags.declared()) do
+      if before[k] ~= v then out[#out + 1] = { key = k, cur = v, prev = before[k] } end
+    end
+    table.sort(out, function(a, b) return a.key < b.key end)
+    return out
+  end,
+  dispose = function(it)
+    local m = package.loaded.modes
+    if not m then return end
+    local d = m.flags.declared()
+    if d[it.key] == it.cur then d[it.key] = it.prev end
+  end,
+}
+
+local KINDS = { "tool", "event", "route", "mode", "flag" }
+
+-- Live extensions by name: { name, path, source, generation, mod, owned }.
+-- owned is a list of { kind, key, ... } in registration order; unload walks it
+-- backwards so a later registration that replaced an earlier one is undone
+-- first.
+M.live = {}
+local generations = {}
+
+local function snapshot()
+  -- Routes are defined at control.lua's load. If an init's own require of
+  -- control were the first, every core route would look like the
+  -- extension's, and unload would take the control plane's routes away.
+  -- Not in the --help pass, where nothing is wired and only modes and flags
+  -- are meant to be registered.
+  local b = rawget(_G, "bog")
+  if not package.loaded.control and not (b and b.mode == "help") then pcall(require, "control") end
+  local s = {}
+  for _, k in ipairs(KINDS) do s[k] = REG[k].snap() end
+  return s
+end
+
+local function collect(before, owned)
+  for _, k in ipairs(KINDS) do
+    for _, it in ipairs(REG[k].added(before[k])) do
+      it.kind = k
+      owned[#owned + 1] = it
+    end
+  end
+end
+
+local function dispose_all(owned)
+  local errs = {}
+  for i = #owned, 1, -1 do
+    local it = owned[i]
+    local ok, err
+    if it.kind == "own" then ok, err = pcall(it.fn)
+    else ok, err = pcall(REG[it.kind].dispose, it) end
+    if not ok then errs[#errs + 1] = tostring(err) end
+    owned[i] = nil
+  end
+  return errs
+end
+
+-- What an init gets as its second argument.
+local function make_ctx(e, owned)
+  return {
+    name = e.name,
+    generation = e.generation,
+    -- own(fn [, what]): run fn when this extension is unloaded. For anything
+    -- registered after init returns, which the registry diff cannot see.
+    own = function(fn, what)
+      if type(fn) ~= "function" then error("ctx.own: needs a function", 2) end
+      owned[#owned + 1] = { kind = "own", key = what or "disposer", fn = fn }
+      return fn
+    end,
+  }
+end
+
+-- Load one entry. Returns ok, err; on success e.mod and e.owned are set. A
+-- failed init has what it registered so far disposed, so a half-initialised
+-- extension does not leave handlers behind.
 local function load_one(bog, e)
   local mod
   if is_path(e.name) then
@@ -114,11 +337,39 @@ local function load_one(bog, e)
   end
   local init = (type(mod) == "function" and mod) or (type(mod) == "table" and type(mod.init) == "function" and mod.init)
   if type(mod) == "table" then e.version = mod.version end
+  generations[e.name] = (generations[e.name] or 0) + 1
+  e.generation = generations[e.name]
+  local owned = {}
   if init then
-    local ok, err = xpcall(init, debug.traceback, bog)
-    if not ok then return false, err end
+    local before = snapshot()
+    local ok, err = xpcall(init, debug.traceback, bog, make_ctx(e, owned))
+    collect(before, owned)
+    if not ok then
+      dispose_all(owned)
+      return false, err
+    end
   end
+  e.mod, e.owned = mod, owned
   return true
+end
+
+local function record_of(e, ok, err)
+  local rec = { name = e.name, source = e.source, path = e.path, version = e.version, ok = ok,
+                generation = e.generation }
+  if not ok then
+    rec.error = first_line(err)
+    rec.trace = tostring(err)
+  end
+  return rec
+end
+
+local function set_record(bog, rec)
+  if not bog then return end
+  bog.extensions = bog.extensions or {}
+  for i, r in ipairs(bog.extensions) do
+    if r.name == rec.name then bog.extensions[i] = rec; return end
+  end
+  bog.extensions[#bog.extensions + 1] = rec
 end
 
 -- load(bog, opts) -> records; also sets bog.extensions. opts as sources(),
@@ -132,21 +383,108 @@ function M.load(bog, opts)
   end
   for _, e in ipairs(list) do
     local ok, err = load_one(bog, e)
-    local rec = { name = e.name, source = e.source, path = e.path, version = e.version, ok = ok }
-    if not ok then
-      rec.error = first_line(err)
-      rec.trace = tostring(err)
-      if not opts.quiet then
-        io.stderr:write("boggart: extension ", e.name, " (", e.source, ") failed: ", rec.error, "\n")
-      end
+    local rec = record_of(e, ok, err)
+    if ok then M.live[e.name] = e end
+    if not ok and not opts.quiet then
+      io.stderr:write("boggart: extension ", e.name, " (", e.source, ") failed: ", rec.error, "\n")
     end
     records[#records + 1] = rec
   end
   if bog then
     bog.extensions = records
     bog.extension_notes = notes
+    bog.safe_mode = M.safe(opts.env) or nil
   end
   return records
+end
+
+-- owned(name) -> { {kind=, key=}, ... } for a live extension, nil otherwise.
+function M.owned(name)
+  local e = M.live[name]
+  if not e then return nil end
+  local out = {}
+  for _, it in ipairs(e.owned) do out[#out + 1] = { kind = it.kind, key = it.key } end
+  return out
+end
+
+-- Counts by kind, for doctor: "2 tools, 1 route".
+function M.summary(name)
+  local e = M.live[name]
+  if not e or #e.owned == 0 then return nil end
+  local n = {}
+  for _, it in ipairs(e.owned) do n[it.kind] = (n[it.kind] or 0) + 1 end
+  local words = { tool = "tool", event = "event handler", route = "route", mode = "mode",
+                  flag = "flag", own = "disposer" }
+  local parts = {}
+  for _, k in ipairs({ "tool", "event", "route", "mode", "flag", "own" }) do
+    if n[k] then parts[#parts + 1] = n[k] .. " " .. words[k] .. (n[k] == 1 and "" or "s") end
+  end
+  return table.concat(parts, ", ")
+end
+
+-- unload(name) -> true, nil | false, err
+-- Runs the module's dispose(bog), then takes back everything it registered,
+-- newest first, and forgets the module so the next require reads it again.
+-- Errors from individual disposers are collected, not raised: one bad
+-- disposer must not leave the rest of the extension's handlers live.
+function M.unload(name, bog)
+  bog = bog or rawget(_G, "bog")
+  local e = M.live[name]
+  if not e then return false, "extension " .. tostring(name) .. " is not loaded" end
+  M.live[name] = nil
+  local errs = {}
+  if type(e.mod) == "table" and type(e.mod.dispose) == "function" then
+    local ok, err = pcall(e.mod.dispose, bog)
+    if not ok then errs[#errs + 1] = tostring(err) end
+  end
+  for _, x in ipairs(dispose_all(e.owned)) do errs[#errs + 1] = x end
+  if not is_path(name) then package.loaded[name] = nil end
+  if bog and bog.extensions then
+    for _, r in ipairs(bog.extensions) do
+      if r.name == name then r.unloaded = true end
+    end
+  end
+  if #errs > 0 then return false, table.concat(errs, "; ") end
+  return true
+end
+
+-- reload(name) -> true, nil | false, err
+-- Unload, then load the module again from disk. If the new copy fails, the
+-- old module is activated again from the copy still in memory, so a broken
+-- edit costs the edit and not the extension. (Its init runs a second time;
+-- an init with external effects has to be safe to repeat, the same as boot.)
+function M.reload(name, bog)
+  bog = bog or rawget(_G, "bog")
+  local old = M.live[name]
+  if not old then return false, "extension " .. tostring(name) .. " is not loaded" end
+  local uok, uerr = M.unload(name, bog)
+  local e = { name = old.name, source = old.source, path = old.path }
+  local ok, err = load_one(bog, e)
+  if ok then
+    M.live[name] = e
+    set_record(bog, record_of(e, true))
+    if not uok then return true, "unloaded with errors: " .. tostring(uerr) end
+    return true
+  end
+  -- Retain the previous generation.
+  local back = { name = old.name, source = old.source, path = old.path }
+  local init = (type(old.mod) == "function" and old.mod)
+    or (type(old.mod) == "table" and type(old.mod.init) == "function" and old.mod.init)
+  generations[name] = (generations[name] or 0) + 1
+  back.generation, back.version = generations[name], old.version
+  local owned = {}
+  if init then
+    local before = snapshot()
+    local rok = xpcall(init, debug.traceback, bog, make_ctx(back, owned))
+    collect(before, owned)
+    if not rok then dispose_all(owned); owned = nil end
+  end
+  if owned then
+    back.mod, back.owned = old.mod, owned
+    M.live[name] = back
+    if not is_path(name) then package.loaded[name] = old.mod end
+  end
+  return false, "reload failed, kept the previous version: " .. first_line(err)
 end
 
 return M

@@ -1214,7 +1214,7 @@ add_test(NAME cli_help COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINA
 set_tests_properties(cli_help PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 # Extension hooks (lua/ext.lua, lua/modes.lua): run the real binary with
 # private homes, so they need BOGGART_TEST_BIN like help above.
-foreach(suite ext_boot modes_registry)
+foreach(suite ext_boot modes_registry ext_lifecycle)
   add_test(NAME ${suite} COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/${suite} BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/${suite} BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/${suite}.lua)
   set_tests_properties(${suite} PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
 endforeach()

@@ -146,6 +146,86 @@ local function walk(dir, prefix, out)
   return out
 end
 
+-- ---- overlay base -----------------------------------------------------------
+-- `boggart init` copies built-in modules into the overlay. Which core it copied
+-- them from is recorded here (relative to the overlay dir), with each module's
+-- SHA-256 at the time, so doctor can later tell an overlay copied from an
+-- older core -- one whose built-in has changed since -- from one that merely
+-- overrides the current built-in. In the overlay dir so `--reset` drops it too.
+M.OVERLAY_BASE = ".overlay-base.json"
+
+local function sha256(s)
+  local ok, h = pcall(require, "hash_c")
+  if ok and type(h) == "table" and h.sha256 then return h.sha256(s) end
+end
+
+local function read_file(path)
+  local f = io.open(path, "rb")
+  if not f then return nil end
+  local s = f:read("a"); f:close()
+  return s
+end
+
+function M.read_overlay_base(dir)
+  local raw = read_file(dir .. "/" .. M.OVERLAY_BASE)
+  if not raw then return nil end
+  local ok, t = pcall(require("json").decode, raw)
+  if ok and type(t) == "table" and type(t.modules) == "table" then return t end
+end
+
+-- record_overlay_base(dir, names): note that `names` were just copied from
+-- this core. Merges into an existing record; a module copied again is
+-- re-based on the current core.
+function M.record_overlay_base(dir, names)
+  local base = M.read_overlay_base(dir) or { modules = {} }
+  local b = boggart and boggart.build
+  local core = tostring(bog.version) .. ((type(b) == "table" and b.core) and (" " .. b.core) or "")
+  for _, name in ipairs(names) do
+    local src = boggart.embedded(name)
+    local h = src and sha256(src)
+    if h then base.modules[name] = { sha256 = h, core = core } end
+  end
+  local f = io.open(dir .. "/" .. M.OVERLAY_BASE, "wb")
+  if not f then return false end
+  f:write(require("json").encode(base)); f:close()
+  return true
+end
+
+-- Drop one module's record (`boggart --reset <mod>`), so a later hand-made
+-- copy is not judged against a base it was never copied from.
+function M.forget_overlay_base(dir, name)
+  local base = M.read_overlay_base(dir)
+  if not base or base.modules[name] == nil then return end
+  base.modules[name] = nil
+  local f = io.open(dir .. "/" .. M.OVERLAY_BASE, "wb")
+  if f then f:write(require("json").encode(base)); f:close() end
+end
+
+-- stale_overlays(dir, modules) -> { {module=, path=, core=, edited=}, ... }
+-- An overlay is stale when it was recorded as copied from a built-in whose
+-- text has changed in this binary. An overlay with no record (written by
+-- hand, or by an init that predates the record) has no known base and is
+-- not judged.
+function M.stale_overlays(dir, modules)
+  local base = M.read_overlay_base(dir)
+  local out = {}
+  if not base then return out end
+  for _, name in ipairs(modules) do
+    local rec = base.modules[name]
+    local src = boggart.embedded(name)
+    if type(rec) == "table" and rec.sha256 and src then
+      local now = sha256(src)
+      if now and now ~= rec.sha256 then
+        local path = dir .. "/" .. name .. ".lua"
+        local body = read_file(path)
+        out[#out + 1] = { module = name, path = path, core = tostring(rec.core or "?"),
+                          edited = body ~= nil and sha256(body) ~= rec.sha256 }
+      end
+    end
+  end
+  return out
+end
+
 -- ---- doctor -----------------------------------------------------------------
 -- Deliberately read-only. Someone runs this *because* the program will not
 -- start, so it must not depend on a healthy install and must not try to repair
@@ -518,17 +598,24 @@ function M.doctor()
 
   -- overlays -----------------------------------------------------------------
   head("overlay files")
+  if bog.safe_mode then
+    kv("safe mode", "ON -- overlay Lua and extensions are not loaded this run")
+    warn("safe mode is on (--safe or BOGGART_SAFE): nothing under " .. overlay ..
+      " is loaded, and no extensions. Start without it to use them again.")
+  end
   if sys.stat(overlay) ~= "dir" then
     kv("files", "none  (" .. overlay .. " does not exist)")
   else
     local builtin = {}
     for _, name in ipairs(boggart.embedded_names()) do builtin[name] = true end
     local files, shadows = walk(overlay, "", {}), {}
+    local nfiles = 0
     for _, rel in ipairs(files) do
+      if rel ~= M.OVERLAY_BASE then nfiles = nfiles + 1 end
       local mod = rel:gsub("%.lua$", "")
       if builtin[mod] then shadows[#shadows + 1] = mod end
     end
-    kv("files", plural(#files, "file") .. " under " .. overlay)
+    kv("files", plural(nfiles, "file") .. " under " .. overlay)
     if #shadows > 0 then
       table.sort(shadows)
       kv("shadowing", plural(#shadows, "built-in module") ..
@@ -545,6 +632,21 @@ function M.doctor()
       -- the binary is the most confusing failure this program has.
       warn(plural(#shadows, "built-in module") .. " overridden by files in " .. overlay ..
         ".\n  If boggart misbehaves after an upgrade, `boggart --reset` drops them.")
+      -- Stale: the overlay was copied from a built-in that has changed since,
+      -- so it carries the old code plus whatever was edited. Each is named with
+      -- its path, since the fix is per file (diff, merge or `--reset <mod>`).
+      local stale = M.stale_overlays(overlay, shadows)
+      if #stale > 0 then
+        kv("stale", plural(#stale, "overlay") .. " copied from an older core:")
+        for _, st in ipairs(stale) do
+          line(string.format("               %s  (from core %s%s)", st.path, st.core,
+            st.edited and ", edited since" or ", unedited"))
+          warn("stale overlay " .. st.path .. ": copied from the built-in " .. st.module ..
+            " of core " .. st.core .. ", which has changed in this core (" .. tostring(bog.version) ..
+            ").\n  " .. (st.edited and "Merge your edits into the current module, or "
+              or "It is an unedited old copy: ") .. "`boggart --reset " .. st.module .. "` drops it.")
+        end
+      end
     end
   end
 
@@ -651,7 +753,10 @@ function M.doctor()
   for _, e in ipairs(exts) do
     local where = e.source .. (e.path and (", " .. e.path) or "")
     if e.ok then
-      kv(e.name, "loaded (" .. where .. ")")
+      local okx, extm = pcall(require, "ext")
+      local owns = okx and extm.summary and extm.summary(e.name)
+      kv(e.name, (e.unloaded and "unloaded" or "loaded") .. " (" .. where .. ")" ..
+        (owns and not e.unloaded and (": " .. owns) or ""))
     else
       kv(e.name, "FAILED (" .. where .. "): " .. tostring(e.error))
       warn("extension " .. e.name .. " failed to load: " .. tostring(e.error))

@@ -122,6 +122,18 @@ M.commands = {
   { name = "sessions", help = "list recent saved sessions" },
   { name = "resume",   help = "resume a saved session", args = session_items },
   { name = "reload",   help = "hot-reload the harness Lua" },
+  { name = "ext",      help = "extensions: list (with what each registered), unload NAME, reload NAME",
+                       args = function()
+                         local out = { "list", "unload", "reload" }
+                         local ok, ext = pcall(require, "ext")
+                         if ok then
+                           local names = {}
+                           for n in pairs(ext.live) do names[#names + 1] = n end
+                           table.sort(names)
+                           for _, n in ipairs(names) do out[#out + 1] = n end
+                         end
+                         return out
+                       end },
   { name = "trust",    help = "how model-authored skill code runs (sandboxed | full)",
                        args = { "sandboxed", "full" } },
   { name = "reset",    help = "delete an overlay file (or all with no arg), then reload",
@@ -217,7 +229,7 @@ M.GROUPS = {
   { title = "git",
     names = { "status", "diff", "commit", "push", "sync" } },
   { title = "the harness itself",
-    names = { "reload", "reset", "memory", "doctor", "help" } },
+    names = { "reload", "ext", "reset", "memory", "doctor", "help" } },
 }
 
 function M.help_text()

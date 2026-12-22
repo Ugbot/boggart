@@ -504,6 +504,7 @@ end
 -- as ~/.boggart/lua/boot.lua), unlike generated tool bodies, which get the
 -- capability environment because the model wrote them.
 local function load_user_files()
+  if bog.safe_mode then return end -- safe mode runs no Lua from the data dir
   local dir = bog.userdir .. "/lua/events"
   if sys.stat(dir) ~= "dir" then return end
   local names = sys.listdir(dir) or {}

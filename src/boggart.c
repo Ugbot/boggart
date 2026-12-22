@@ -151,7 +151,7 @@ static const struct { const char *name; const char *arity; } CORE_FLAGS[] = {
   { "--max-output", "value" }, { "--memory", "value" }, { "--port", "value" },
   { "--host", "value" }, { "--token", "value" }, { "--socket", "value" },
   { "--bmux-session", "value" }, { "--output-format", "value" }, { "--tui", "none" },
-  { "--help", "none" }, { "-h", "none" }, { NULL, NULL }
+  { "--safe", "none" }, { "--help", "none" }, { "-h", "none" }, { NULL, NULL }
 };
 
 #ifndef BOGGART_DEFAULT_EXTENSIONS
@@ -328,6 +328,11 @@ static void configure(lua_State *L, int argc, char **argv) {
       lua_setfield(L, -2, "output_format");
     } else if (strcmp(a, "--tui") == 0) {
       tui = 1;
+    } else if (strcmp(a, "--safe") == 0) {
+      /* Boot with no overlay Lua and no extensions (lua/ext.lua, boot.lua).
+       * Any mode: it is for recovering whichever one will not start. */
+      lua_pushboolean(L, 1);
+      lua_setfield(L, -2, "safe");
     } else if (strcmp(a, "--") == 0) {
       consumed = i + 1;
       break;
@@ -493,6 +498,8 @@ static void print_core_help(void) {
         "      --resume [id]          resume a saved session\n"
         "      --eval <file.lua>      run a Lua file in the harness\n"
         "      --tui                  full-screen UI (chat cTUI; swarm dashboard with swarm)\n"
+        "      --safe                 start with no overlay Lua and no extensions (also\n"
+        "                             BOGGART_SAFE=1); doctor says when it is on\n"
         "      --port <n>             serve: port to listen on (0 = pick one)\n"
         "      --host <addr>          serve: bind address (loopback unless a token is set)\n"
         "      --token <secret>       serve: require this bearer token\n"
