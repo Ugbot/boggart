@@ -1,6 +1,6 @@
 -- BMUX-38: `boggart ctl` drives and observes a serve's terminals with no GUI:
 -- send-text, send-keys (tmux-style names through the native key encoder),
--- read-screen (plain and --json), wait-for (text, --regex, --prompt on the
+-- read-screen (plain and --json), screenshot (SVG and ANSI), wait-for (text, --regex, --prompt on the
 -- OSC 133 prompt counter) and shell completion. Everything goes over the
 -- serve's private socket, as a script or an agent would use it.
 if package.config:sub(1,1)=='\\'then return 0 end
@@ -84,6 +84,27 @@ local ok,failure=xpcall(function()
   c,out=ctl('wait-for'..T..'--timeout 300 --prompt --since '..(page.prompts-1));assert(c==0,out)
   c,out=ctl('send-keys'..T..'--wait-prompt --timeout 5000 Enter');assert(c==0,'Enter then prompt: '..out)
 
+  -- screenshot: the screen with its colours and attributes, no GUI needed.
+  -- printf in the shell paints red, bold truecolour, inverse and an escape-y
+  -- string; the SVG draws each as its own run and the ANSI form keeps SGR.
+  c,out=ctl('send-text'..T..q([[printf '\033[31mRED\033[0m \033[1;38;2;1;2;3mRGB\033[0m \033[7mINV\033[0m <a&b>\n']]..'\n'))
+  assert(c==0,out)
+  c,out=ctl('wait-for'..T..'--timeout 5000 '..q('RED RGB INV'));assert(c==0,out)
+  c,out=ctl('screenshot'..T);assert(c==0,out)
+  assert(out:find('^<svg xmlns="http://www.w3.org/2000/svg"'),out:sub(1,200))
+  assert(out:find('</svg>\n$'),'a complete document')
+  assert(out:find('fill="#cd3131">RED</text>',1,true),'palette red: '..out:sub(1,400))
+  assert(out:find('fill="#010203" font-weight="bold">RGB</text>',1,true),'bold truecolour')
+  assert(out:find('<rect x="[%d.]+" y="[%d.]+" width="25.2" height="17.0" fill="#e1e1e6"/>'),'inverse paints the foreground as background')
+  assert(out:find('&lt;a&amp;b&gt;',1,true),'text is escaped for XML')
+  assert(not out:find('\27',1,true),'no escape bytes in an SVG')
+  c,out=ctl('screenshot'..T..'--format ansi');assert(c==0,out)
+  assert(out:find('\27[0;38;2;205;49;49mRED',1,true),'ANSI keeps the colour: '..out:sub(1,300))
+  assert(out:find('\27[0;1;38;2;1;2;3mRGB',1,true),'and bold truecolour')
+  c,out=ctl('screenshot'..T..'-o '..q(dir..'/work/shot.svg'));assert(c==0 and out=='',out)
+  local shot=read(dir..'/work/shot.svg');assert(shot and shot:find('RED</text>',1,true),'-o writes the file')
+  c,out=ctl('screenshot'..T..'--format png');assert(c==2,out)
+
   -- A pane's own terminal is the default target (BOGGART_TERMINAL_ID).
   c,out=ctl('send-text'..T..q('B='..q(exe)..'\n'));assert(c==0,out)
   c,out=ctl('send-text'..T..q('"$B" ctl read-screen > own.txt; echo OWN2=$?\n'));assert(c==0,out)
@@ -115,7 +136,7 @@ if not ok then
   if held then pcall(request,'POST','/terminals/'..held.id..'/close',{generation=1})end
   daemon:kill('sigkill');daemon:wait();error(failure)
 end
-for _,name in ipairs{'own.txt'}do os.remove(dir..'/work/'..name)end
+for _,name in ipairs{'own.txt','shot.svg'}do os.remove(dir..'/work/'..name)end
 os.remove(dir..'/completion.bash');os.remove(dir..'/completion.zsh')
 os.remove(input);uv.fs_rmdir(dir..'/work')
 print('bmux_ctl_terminal: send-text, send-keys, read-screen, wait-for (text/regex/prompt), pane default and completion pass')

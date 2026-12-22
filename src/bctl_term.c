@@ -9,6 +9,7 @@
 #include <curl/curl.h>
 #include "uv.h"
 #include <ctype.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,6 +26,7 @@ void bctl_terminal_usage(void) {
         "       boggart ctl [--socket SERVE] send-text [-t TERM] [--wait-prompt] [--timeout MS] TEXT|-\n"
         "       boggart ctl [--socket SERVE] send-keys [-t TERM] [--wait-prompt] [--timeout MS] KEY...\n"
         "       boggart ctl [--socket SERVE] read-screen [-t TERM] [--json]\n"
+        "       boggart ctl [--socket SERVE] screenshot [-t TERM] [--format svg|ansi] [-o FILE]\n"
         "       boggart ctl [--socket SERVE] wait-for [-t TERM] [--timeout MS] [--interval MS] [--regex] PATTERN\n"
         "       boggart ctl [--socket SERVE] wait-for [-t TERM] [--timeout MS] [--interval MS] --prompt [--since N]\n"
         "       boggart ctl completion bash|zsh\n",stderr);
@@ -152,6 +154,150 @@ static int read_screen(const target *t,int json) {
   } else fwrite(text.data,1,text.length,stdout);
   free(text.data);cJSON_Delete(page);return 0;
 }
+/* ---- screenshot ------------------------------------------------------------
+ * The screen as it looks, colours and attributes included, with no GUI and no
+ * font on the machine: SVG (a cell grid any browser or image viewer draws) or
+ * ANSI (truecolour SGR, what `tmux capture-pane -e` gives). Both come from the
+ * same cell grid read-screen reads, so a screenshot never disagrees with it. */
+static const unsigned char base16[16][3]={
+  {0x1e,0x1e,0x24},{0xcd,0x31,0x31},{0x0d,0xbc,0x79},{0xe5,0xe5,0x10},{0x24,0x72,0xc8},{0xbc,0x3f,0xbc},
+  {0x11,0xa8,0xcd},{0xe5,0xe5,0xe5},{0x66,0x66,0x66},{0xf1,0x4c,0x4c},{0x23,0xd1,0x8b},{0xf5,0xf5,0x43},
+  {0x3b,0x8e,0xea},{0xd6,0x70,0xd6},{0x29,0xb8,0xdb},{0xff,0xff,0xff}};
+#define SHOT_FG 0xe1e1e6u
+#define SHOT_BG 0x1e1e24u
+#define TAG_INDEXED 0x01000000u
+#define TAG_RGB 0x02000000u
+/* a style colour (lstyle.h: 0 default, tagged palette index or RGB) as RGB */
+static unsigned rgb_of(unsigned long colour,unsigned fallback) {
+  if((colour&0xff000000u)==TAG_RGB)return (unsigned)(colour&0xffffffu);
+  if((colour&0xff000000u)==TAG_INDEXED) {
+    unsigned i=(unsigned)(colour&0xffu);
+    if(i<16)return (unsigned)base16[i][0]<<16|(unsigned)base16[i][1]<<8|base16[i][2];
+    if(i<232){i-=16;static const unsigned v[6]={0,95,135,175,215,255};return v[i/36]<<16|v[i/6%6]<<8|v[i%6];}
+    unsigned g=8+(i-232)*10;return g<<16|g<<8|g;
+  }
+  return fallback;
+}
+typedef struct {unsigned long fg,bg,attrs,underline;} cell_style;
+static cell_style style_of(cJSON *cell) {
+  cJSON *st=cJSON_GetObjectItemCaseSensitive(cell,"style");cell_style out;
+  out.fg=(unsigned long)field(st,"fg",0);out.bg=(unsigned long)field(st,"bg",0);
+  out.attrs=(unsigned long)field(st,"attrs",0);out.underline=(unsigned long)field(st,"underline",0);
+  return out;
+}
+static int same_style(cell_style a,cell_style b){return a.fg==b.fg && a.bg==b.bg && a.attrs==b.attrs && a.underline==b.underline;}
+/* the cell's text, safe for output: control bytes replaced, concealed blanked */
+static const char *cell_text(cJSON *cell,cell_style st) {
+  cJSON *text=cJSON_GetObjectItemCaseSensitive(cell,"text");
+  if((st.attrs&32) || !cJSON_IsString(text) || !*text->valuestring)return " ";
+  for(const unsigned char *p=(const unsigned char *)text->valuestring;*p;p++)if(*p<32 || *p==127)return "\xEF\xBF\xBD";
+  return text->valuestring;
+}
+static int append_xml(buffer *b,const char *s) {
+  for(;*s;s++) {
+    const char *e=*s=='<' ? "&lt;" : *s=='>' ? "&gt;" : *s=='&' ? "&amp;" : *s=='"' ? "&quot;" : NULL;
+    if(e ? !append(b,e,strlen(e)) : !append(b,s,1))return 0;
+  }
+  return 1;
+}
+static int appendf(buffer *b,const char *fmt,...) {
+  char tmp[512];va_list ap;va_start(ap,fmt);int n=vsnprintf(tmp,sizeof tmp,fmt,ap);va_end(ap);
+  return n>=0 && (size_t)n<sizeof tmp && append(b,tmp,(size_t)n);
+}
+#define CELL_W 8.4
+#define CELL_H 17.0
+/* one row: background rects first, then text runs of one style, each run
+ * stretched to its cells (textLength) so the grid holds in any font */
+static int svg_row(cJSON *row,long y,buffer *out) {
+  buffer text={0};long x=0,run_x=0,run_cells=0;cell_style run={0};int have=0;
+  cJSON *cell;
+  #define FLUSH() do{ if(have && run_cells>0 && text.length) { \
+      unsigned fg=rgb_of(run.fg,SHOT_FG),bg=rgb_of(run.bg,SHOT_BG); if(run.attrs&16){unsigned t2=fg;fg=bg;bg=t2;} \
+      int blank=1;for(size_t k=0;k<text.length;k++)if(text.data[k]!=' ')blank=0; \
+      if(bg!=SHOT_BG && !appendf(out,"<rect x=\"%.1f\" y=\"%.1f\" width=\"%.1f\" height=\"%.1f\" fill=\"#%06x\"/>\n", \
+        run_x*CELL_W,y*CELL_H,run_cells*CELL_W,CELL_H,bg))goto fail; \
+      if(!blank) { \
+        if(!appendf(out,"<text x=\"%.1f\" y=\"%.1f\" textLength=\"%.1f\" lengthAdjust=\"spacingAndGlyphs\" fill=\"#%06x\"%s%s%s%s>", \
+          run_x*CELL_W,y*CELL_H+CELL_H*0.78,run_cells*CELL_W,fg,(run.attrs&1)?" font-weight=\"bold\"":"", \
+          (run.attrs&2)?" font-style=\"italic\"":"",(run.attrs&4)?" opacity=\"0.6\"":"", \
+          (run.attrs&64)?" text-decoration=\"line-through\"":((run.attrs&0x700)||run.underline)?" text-decoration=\"underline\"":"")) goto fail; \
+        if(!append_xml(out,text.data) || !append(out,"</text>\n",8))goto fail; \
+      } } text.length=0;if(text.data)text.data[0]=0;run_cells=0; }while(0)
+  cJSON_ArrayForEach(cell,cJSON_GetObjectItemCaseSensitive(row,"cells")) {
+    double width=field(cell,"width",1);if(width==0)continue;
+    cell_style st=style_of(cell);
+    if(!have || !same_style(st,run)){FLUSH();run=st;run_x=x;have=1;}
+    if(!append(&text,cell_text(cell,st),strlen(cell_text(cell,st))))goto fail;
+    run_cells+=width>1 ? (long)width : 1;x+=width>1 ? (long)width : 1;
+  }
+  FLUSH();
+  #undef FLUSH
+  free(text.data);return 1;
+fail:
+  free(text.data);return 0;
+}
+/* SGR for one style, truecolour, after a reset so runs never bleed */
+static int sgr(buffer *out,cell_style st) {
+  if(!append(out,"\x1b[0",3))return 0;
+  if((st.attrs&1) && !append(out,";1",2))return 0;if((st.attrs&4) && !append(out,";2",2))return 0;
+  if((st.attrs&2) && !append(out,";3",2))return 0;if(((st.attrs&0x700)||st.underline) && !append(out,";4",2))return 0;
+  if((st.attrs&16) && !append(out,";7",2))return 0;if((st.attrs&32) && !append(out,";8",2))return 0;
+  if((st.attrs&64) && !append(out,";9",2))return 0;
+  if(st.fg){unsigned c=rgb_of(st.fg,SHOT_FG);if(!appendf(out,";38;2;%u;%u;%u",c>>16,c>>8&255,c&255))return 0;}
+  if(st.bg){unsigned c=rgb_of(st.bg,SHOT_BG);if(!appendf(out,";48;2;%u;%u;%u",c>>16,c>>8&255,c&255))return 0;}
+  return append(out,"m",1);
+}
+static int ansi_row(cJSON *row,buffer *out) {
+  cJSON *cell;cell_style cur={0};int open=0;size_t keep=out->length;
+  cJSON_ArrayForEach(cell,cJSON_GetObjectItemCaseSensitive(row,"cells")) {
+    double width=field(cell,"width",1);if(width==0)continue;
+    cell_style st=style_of(cell);
+    if(!open || !same_style(st,cur)){if(!sgr(out,st))return 0;cur=st;open=1;}
+    const char *t=cell_text(cell,st);if(!append(out,t,strlen(t)))return 0;
+    if(*t!=' ' || st.bg || (st.attrs&16))keep=out->length;
+  }
+  out->length=keep;if(out->data)out->data[keep]=0;
+  return append(out,"\x1b[0m\n",5);
+}
+static int screenshot(const target *t,const char *format,const char *file) {
+  int svg=!strcmp(format,"svg");if(!svg && strcmp(format,"ansi"))return usage();
+  buffer body={0};char path[256];long rows=1,first=1,cols=80;cJSON *head=NULL;int ok=1;
+  while(ok && first<=rows) {
+    long count=64;
+    if(head) {
+      if(count*cols>32768)count=32768/cols;if(count<1)count=1;if(count>rows-first+1)count=rows-first+1;
+      snprintf(path,sizeof path,"/terminals/%s/screen?first=%ld&count=%ld",t->terminal,first,count);
+    } else snprintf(path,sizeof path,"/terminals/%s/screen?first=1",t->terminal);
+    cJSON *page=call(t,"GET",path,NULL,SCREEN_LIMIT,"screen read");if(!page){ok=0;break;}
+    if(!head){head=page;rows=(long)field(page,"rows",0);cols=(long)field(page,"cols",80);if(cols<1)cols=1;}
+    cJSON *row;long got=0;
+    cJSON_ArrayForEach(row,cJSON_GetObjectItemCaseSensitive(page,"screen")) {
+      if(!(svg ? svg_row(row,first+got-1,&body) : ansi_row(row,&body))){ok=0;break;}got++;
+    }
+    if(page!=head)cJSON_Delete(page);
+    if(!got)break;first+=got;
+  }
+  buffer out={0};
+  if(ok && svg) {
+    cJSON *st=cJSON_GetObjectItemCaseSensitive(head,"state");
+    long crow=(long)field(st,"row",1),ccol=(long)field(st,"col",1);
+    double w=cols*CELL_W,h=rows*CELL_H;
+    ok=appendf(&out,"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%.0f\" height=\"%.0f\" viewBox=\"0 0 %.1f %.1f\" "
+      "font-family=\"Menlo, Consolas, 'DejaVu Sans Mono', monospace\" font-size=\"14\" xml:space=\"preserve\">\n",w,h,w,h)
+      && append(&out,"<title>",7) && append_xml(&out,t->terminal) && append(&out,"</title>\n",9)
+      && appendf(&out,"<rect width=\"100%%\" height=\"100%%\" fill=\"#%06x\"/>\n",SHOT_BG)
+      && (body.length==0 || append(&out,body.data,body.length))
+      && appendf(&out,"<rect x=\"%.1f\" y=\"%.1f\" width=\"%.1f\" height=\"%.1f\" fill=\"#%06x\" opacity=\"0.5\"/>\n</svg>\n",
+        (ccol-1)*CELL_W,(crow-1)*CELL_H,CELL_W,CELL_H,SHOT_FG);
+  } else if(ok) ok=body.length==0 || append(&out,body.data,body.length);
+  if(ok) {
+    FILE *f=file ? fopen(file,"wb") : stdout;
+    if(!f){fprintf(stderr,"bmux: cannot write %s\n",file);ok=0;}
+    else{if(out.length && fwrite(out.data,1,out.length,f)!=out.length)ok=0;if(file && fclose(f))ok=0;}
+  }
+  free(body.data);free(out.data);cJSON_Delete(head);
+  return ok ? 0 : 1;
+}
 static int wait_prompt(const target *t,long long since,long timeout,long interval) {
   uint64_t deadline=uv_hrtime()+(uint64_t)timeout*1000000u;
   for(;;) {
@@ -236,7 +382,7 @@ static int match(const char *text,const char *pattern,int regex) {
 }
 static int completion(int argc,char **argv,int i) {
   if(argc-i!=1)return usage();
-  static const char verbs[]="health agents run notify terminals send-text send-keys read-screen wait-for completion";
+  static const char verbs[]="health agents run notify terminals send-text send-keys read-screen screenshot wait-for completion";
   static const char keys[]="Enter Escape Tab BSpace Space Up Down Left Right Home End PageUp PageDown Insert Delete "
     "F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12 C-c C-d C-z C-l";
   if(!strcmp(argv[i],"bash")) {
@@ -257,6 +403,7 @@ static int completion(int argc,char **argv,int i) {
       "    send-keys) COMPREPLY=($(compgen -W '-t --wait-prompt --timeout %s' -- \"$cur\"));;\n"
       "    send-text) COMPREPLY=($(compgen -W '-t --wait-prompt --timeout' -- \"$cur\"));;\n"
       "    read-screen) COMPREPLY=($(compgen -W '-t --json' -- \"$cur\"));;\n"
+      "    screenshot) COMPREPLY=($(compgen -W '-t --format -o svg ansi' -- \"$cur\"));;\n"
       "    wait-for) COMPREPLY=($(compgen -W '-t --timeout --interval --regex --prompt --since' -- \"$cur\"));;\n"
       "    terminals|agents) COMPREPLY=($(compgen -W '--offset --limit' -- \"$cur\"));;\n"
       "    run) COMPREPLY=($(compgen -W '--best-effort --provider --name --' -- \"$cur\"));;\n"
@@ -283,6 +430,7 @@ static int completion(int argc,char **argv,int i) {
       "    send-keys) compadd -- -t --wait-prompt --timeout %s;;\n"
       "    send-text) compadd -- -t --wait-prompt --timeout;;\n"
       "    read-screen) compadd -- -t --json;;\n"
+      "    screenshot) compadd -- -t --format -o svg ansi;;\n"
       "    wait-for) compadd -- -t --timeout --interval --regex --prompt --since;;\n"
       "    terminals|agents) compadd -- --offset --limit;;\n"
       "    run) compadd -- --best-effort --provider --name --;;\n"
@@ -296,20 +444,24 @@ static int completion(int argc,char **argv,int i) {
   return usage();
 }
 int bctl_terminal_verb(const char *socket,const char *verb,int argc,char **argv,int i) {
-  static const char *const verbs[]={"terminals","send-text","send-keys","read-screen","wait-for","completion",NULL};
+  static const char *const verbs[]={"terminals","send-text","send-keys","read-screen","screenshot","wait-for","completion",NULL};
   int known=0;for(int k=0;verbs[k];k++)if(!strcmp(verb,verbs[k]))known=1;
   if(!known)return -1;
   if(!strcmp(verb,"completion"))return completion(argc,argv,i);
   target t={socket,getenv("BOGGART_TERMINAL_ID")};
   long timeout=10000,interval=100,offset=0,limit=64;long long since=-1;
   int json=0,wait=0,regex=0,prompt=0;const char *positional[64];int count=0;
+  const char *format="svg",*file=NULL;
   while(i<argc) {
     const char *a=argv[i++];
     int takes=!strcmp(a,"-t") || !strcmp(a,"--terminal") || !strcmp(a,"--timeout") || !strcmp(a,"--interval")
-      || !strcmp(a,"--since") || !strcmp(a,"--offset") || !strcmp(a,"--limit");
+      || !strcmp(a,"--since") || !strcmp(a,"--offset") || !strcmp(a,"--limit")
+      || !strcmp(a,"--format") || !strcmp(a,"-o");
     if(count==0 && takes) {
       if(i>=argc)return usage();const char *v=argv[i++];long n;
       if(!strcmp(a,"-t") || !strcmp(a,"--terminal"))t.terminal=v;
+      else if(!strcmp(a,"--format"))format=v;
+      else if(!strcmp(a,"-o"))file=v;
       else if(!strcmp(a,"--timeout")){if(!number(v,0,86400000,&timeout))return usage();}
       else if(!strcmp(a,"--interval")){if(!number(v,10,60000,&interval))return usage();}
       else if(!strcmp(a,"--since")){if(!number(v,0,2147483647,&n))return usage();since=n;}
@@ -336,6 +488,7 @@ int bctl_terminal_verb(const char *socket,const char *verb,int argc,char **argv,
   }
   if(!valid_id(t.terminal)){fputs("bmux: no terminal: pass -t ID (see `boggart ctl terminals`)\n",stderr);return 2;}
   if(!strcmp(verb,"read-screen")){if(count)return usage();return read_screen(&t,json);}
+  if(!strcmp(verb,"screenshot")){if(count)return usage();return screenshot(&t,format,file);}
   if(!strcmp(verb,"send-text")) {
     if(count!=1)return usage();
     char *owned=NULL;const char *text=positional[0];

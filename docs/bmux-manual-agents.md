@@ -323,6 +323,8 @@ boggart ctl send-keys -t ID C-c             # tmux-style key names
 boggart ctl send-keys -t ID --wait-prompt 'ls' Space '-l' Enter
 boggart ctl read-screen -t ID               # visible screen as plain text
 boggart ctl read-screen -t ID --json        # {lines, cursor, prompts, ...}
+boggart ctl screenshot -t ID -o shot.svg    # the screen with colours, as SVG
+boggart ctl screenshot -t ID --format ansi  # or as truecolour ANSI text
 boggart ctl wait-for -t ID --timeout 5000 'PASS'
 boggart ctl wait-for -t ID --regex '^[0-9]+ passed$'
 boggart ctl wait-for -t ID --prompt         # the next OSC 133 prompt
@@ -337,7 +339,15 @@ through the terminal's own encoder, so `Up` honours application cursor mode
 and kitty keyboard flags; `M-` is always an ESC prefix.
 
 `read-screen` blanks concealed (SGR 8) text and replaces control bytes, so its
-output is safe to print. `wait-for` polls the visible screen (default every
+output is safe to print. `screenshot` reads the same cell grid with its styles:
+`--format svg` (the default, to stdout or `-o FILE`) draws each run of cells in
+one style as a background rect and a text run stretched to its cells, so the
+grid holds in whatever monospace font the viewer has, with palette and
+truecolour, bold, italic, faint, underline, strike and inverse, and the cursor;
+`--format ansi` writes the same runs as truecolour SGR lines, as
+`tmux capture-pane -e` does. Neither needs a GUI or a font on the machine. The
+16 base colours are the cTUI's palette; a palette the program changed with
+OSC 4 is not reflected. `wait-for` polls the visible screen (default every
 100 ms, `--interval`) until the text or POSIX extended regex appears, exiting
 0, or `--timeout` ms pass (default 10000), exiting 1.
 
