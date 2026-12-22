@@ -1736,6 +1736,8 @@ list(APPEND BOGGART_LUA_SUITES vim_core)
 list(APPEND BOGGART_LUA_SUITES vim_docview)
 # BMUX-216: the keybindings overlay file for the studio and bmux
 list(APPEND BOGGART_LUA_SUITES keyfile)
+# BMUX-216: `boggart keys list`, the studio snapshot and the bmux map
+list(APPEND BOGGART_LUA_SUITES keys_list)
 list(APPEND BOGGART_LUA_SUITES luatool)
 # toolsave: tools.save keeps a function a program wrote as a tool; expected
 # revisions, runs pinned at admission, saved tools in tools.search (BBONE-110)

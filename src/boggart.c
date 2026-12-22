@@ -136,7 +136,7 @@ static void acp_isolate_stdout(void) {
 static const char *const BUILTIN_SUBCOMMANDS[] = {
   "init", "swarm", "doctor", "serve", "bmux", "models", "tracker", "story",
   "config", "mcp", "connect", "service", "thread", "threads", "acp", "ctl", "review", "build",
-  "update", "uninstall", "ssh", NULL
+  "keys", "update", "uninstall", "ssh", NULL
 };
 
 static int is_builtin_subcommand(const char *w) {
@@ -313,6 +313,13 @@ static void configure(lua_State *L, int argc, char **argv) {
      * CI: worktree, agent, verify, PR, CI fix rounds (lua/build.lua,
      * BTEAM-14). Its --model, --json and --help are the verb's. */
     else if (strcmp(argv[i], "build") == 0) { mode = "build"; consumed = ++i; i = argc; }
+    /* `boggart keys list` -- every bound key for the studio and the bmux cTUI
+     * (lua/keyslist.lua, BMUX-216). Only alone, before "list" or before a
+     * flag: `boggart keys to the castle` stays a prompt. */
+    else if (strcmp(argv[i], "keys") == 0
+             && (i + 1 >= argc || argv[i + 1][0] == '-' || strcmp(argv[i + 1], "list") == 0)) {
+      mode = "keys"; consumed = ++i; i = argc;
+    }
   }
   for (; i < argc; i++) {
     const char *a = argv[i];
@@ -546,6 +553,7 @@ static void print_core_help(void) {
         "  boggart uninstall          remove the install, keep BOGGART_HOME (--purge --yes)\n"
         "  boggart build <issue>      work a GitHub issue to a PR with green CI\n"
         "                             (boggart build --help)\n"
+        "  boggart keys list          every bound key, studio and bmux cTUI (--json)\n"
         "  boggart doctor             check the install and say what is wrong\n"
         "  boggart init               copy the built-in Lua into the data dir to edit\n"
         "  boggart --reset [file]     drop overlay Lua (all, or one module)\n\n"
@@ -754,6 +762,8 @@ int main(int argc, char **argv) {
                                  || !strcmp(argv[1], "review") || !strcmp(argv[1], "update")
                                  || !strcmp(argv[1], "uninstall") || !strcmp(argv[1], "ssh")
                                  || !strcmp(argv[1], "build")
+                                 || (!strcmp(argv[1], "keys") && (argc < 3 || argv[2][0] == '-'
+                                                                  || !strcmp(argv[2], "list")))
                                  || ctl_hooks);
   int early = thread_verb ? 0 : early_exit_flags(argc, argv);
   if (early == 1) return 0;

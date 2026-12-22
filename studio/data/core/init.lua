@@ -708,10 +708,17 @@ function core.init()
       for _, p in ipairs(problems) do core.error("keybindings: %s", p) end
     end
     core.try(apply_keybindings)
-    command.add(nil, { ["core:reload-keybindings"] = function() core.try(apply_keybindings) end })
+    command.add(nil, { ["core:reload-keybindings"] = function()
+      core.try(apply_keybindings)
+      core.try(function() require("keyslist").write_snapshot(keymap) end)
+    end })
   end
   local got_user_error = not core.try(require, "user")
   local got_project_error = not core.load_project_module()
+  -- `boggart keys list` (lua/keyslist.lua) cannot build the studio's keymap
+  -- without a window, so record the finished one: after the user and project
+  -- modules, which can still bind keys.
+  if bog then core.try(function() require("keyslist").write_snapshot(keymap) end) end
 
   -- A scripted entry point, for driving the GUI without a human at the
   -- keyboard. The panel-attachment bug this exists to catch was invisible to

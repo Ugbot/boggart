@@ -42,6 +42,20 @@ the `:` palette lists) or `"none"`. The table is applied on top of
 re-reads both when either changes, the same way it already reloads keys.json:
 on opening the palette and on "Reload config".
 
+## Listing what is bound
+
+`boggart keys list` prints every bound command with its keys, for the studio
+and then the bmux cTUI. `--studio` or `--bmux` lists one; `--json` gives rows of
+`{command, keys}` for scripts.
+
+The bmux list is computed from the defaults, `keys.json` and this file, so it
+is what the next cTUI will bind. The studio's keymap is built by its modules and
+plugins as they load, which needs the GUI, so the studio records the finished
+keymap in `BOGGART_HOME/studio/keymap.json` when it starts and on
+`core:reload-keybindings`; the listing shows that record and says when it was
+taken. Until the studio has run once there is no record, and the listing says
+so.
+
 ## When something is wrong
 
 An entry that names an unknown command or action, or a malformed key, is
@@ -50,4 +64,5 @@ that key stays. A file that does not load or does not return a table changes
 nothing. Safe mode (`--safe`) skips the overlay directory, so it is how to start
 with the built-in bindings.
 
-The loader is `lua/keyfile.lua`; tests are in `tests/keyfile.lua`.
+The loader is `lua/keyfile.lua` and the listing `lua/keyslist.lua`; tests are
+in `tests/keyfile.lua` and `tests/keys_list.lua`.
