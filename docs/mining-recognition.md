@@ -55,8 +55,9 @@ Alternatively supply `retrieve(text, {scope, limit=32, mode='text'})` instead of
 port MUST partition retrieval by the admitted scope before querying, rather than
 returning cross-project hits to be filtered. It can call the shipped scoped
 `memory.search`/port search and map validated source references to trace sources.
-The callback options use the actual memory API's `mode='text'`; `mode='bm25'`
-would be unsupported. A concrete adapter maps memory hits to authoritative sources:
+The callback options use the actual memory API's `mode='text'`; the local
+`field`/`vector`/`graph` modes in docs/memory.md answer different questions and
+carry no remote BM25 score. A concrete adapter maps memory hits to authoritative sources:
 
 ```lua
 retrieve = function(text, options)

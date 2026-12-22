@@ -148,6 +148,10 @@ CREATE TABLE IF NOT EXISTS scoped_memory_identity(id INTEGER PRIMARY KEY CHECK(i
 CREATE TABLE IF NOT EXISTS scoped_memory_sync(scope TEXT PRIMARY KEY,token TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS scoped_memory_deleted_sources(scope TEXT NOT NULL,source_ref TEXT NOT NULL,PRIMARY KEY(scope,source_ref));
 CREATE TABLE IF NOT EXISTS scoped_memory_refs(scope TEXT NOT NULL,source_id TEXT NOT NULL,source_ref TEXT NOT NULL,PRIMARY KEY(scope,source_id,source_ref));
+CREATE TABLE IF NOT EXISTS scoped_memory_vectors(scope TEXT NOT NULL,source_id TEXT NOT NULL,revision INTEGER NOT NULL,model TEXT NOT NULL,vec TEXT NOT NULL,PRIMARY KEY(scope,source_id));
+CREATE TRIGGER IF NOT EXISTS scoped_memory_vector_drop AFTER UPDATE ON scoped_memory WHEN NEW.deleted<>0 OR NEW.revision<>OLD.revision BEGIN
+ DELETE FROM scoped_memory_vectors WHERE scope=NEW.scope AND source_id=NEW.source_id;
+END;
 CREATE TRIGGER IF NOT EXISTS scoped_memory_scope_delete AFTER UPDATE OF deleted_at ON retention_scopes WHEN NEW.deleted_at IS NOT NULL BEGIN
  UPDATE scoped_memory SET deleted=1,body='{}',revision=revision+1 WHERE scope=NEW.scope AND deleted=0;
  DELETE FROM scoped_memory_refs WHERE scope=NEW.scope;
@@ -270,6 +274,183 @@ function M.open(options)
     local doc=json.decode(row.body);doc.revision=row.revision;doc.scope=scope
     return doc
   end
+  -- Advanced modes run over authoritative local rows. Gestalt's ES layer only
+  -- ranks whole-document BM25, so sending these remotely would either fail or
+  -- answer a different question; computing them here keeps the hits hydrated
+  -- from the same revision-checked rows as every other path. Each mode works
+  -- or raises; none answers an empty page for a question it did not ask.
+  local CANDIDATES,FANOUT,MAX_HOPS=256,32,4
+  local function candidates(filters,coverage)
+    local list=rows(db,'SELECT * FROM scoped_memory WHERE scope=? AND deleted=0 ORDER BY source_id LIMIT ?',{scope,CANDIDATES+1})
+    coverage.local_truncated=#list>CANDIDATES
+    local out={}
+    for i,row in ipairs(list) do
+      if i>CANDIDATES then break end
+      local doc=hydrate(row)
+      if matches(doc,filters) then out[#out+1]=doc end
+    end
+    return out
+  end
+  local function terms(text)
+    local out={}
+    for word in tostring(text):lower():gmatch('[%w_\128-\255]+') do out[#out+1]=word end
+    return out
+  end
+  -- Okapi BM25 (k1=1.2, b=0.75) over ONE field, with corpus statistics from
+  -- the scoped candidate set, so a name match outranks the same word buried
+  -- in a long body. Non-string field values are not text and never match.
+  local function field_bm25(query,opts,filters,coverage)
+    local field=opts.field or 'text'
+    assert(type(field)=='string' and field:match('^[%a_][%w_]*$'),'invalid search field')
+    local qterms=terms(query);assert(#qterms>0,'field search requires query terms')
+    local docs,df,total={}, {},0
+    for _,doc in ipairs(candidates(filters,coverage)) do
+      if type(doc[field])=='string' then
+        local tf,ws={},terms(doc[field])
+        for _,w in ipairs(ws) do tf[w]=(tf[w] or 0)+1 end
+        for w in pairs(tf) do df[w]=(df[w] or 0)+1 end
+        docs[#docs+1]={doc=doc,tf=tf,len=#ws};total=total+#ws
+      end
+    end
+    local n=#docs;local avg=n>0 and total/n or 0
+    local scored={}
+    for _,d in ipairs(docs) do
+      local score=0
+      for _,w in ipairs(qterms) do
+        local f=d.tf[w]
+        if f then
+          local idf=math.log(1+(n-df[w]+0.5)/(df[w]+0.5))
+          score=score+idf*f*2.2/(f+1.2*(0.25+0.75*(avg>0 and d.len/avg or 0)))
+        end
+      end
+      if score>0 then d.doc.score=score;scored[#scored+1]=d.doc end
+    end
+    coverage.text='field_bm25';coverage.field=field;coverage.corpus=n
+    return scored
+  end
+  local function cosine(a,b)
+    local dot,na,nb=0,0,0
+    for i=1,#a do dot=dot+a[i]*b[i];na=na+a[i]*a[i];nb=nb+b[i]*b[i] end
+    if na==0 or nb==0 then return 0 end
+    return dot/math.sqrt(na*nb)
+  end
+  local function vectors(list,count,dims)
+    assert(type(list)=='table' and #list==count,'search_mode_unavailable: embedder returned the wrong number of vectors')
+    for _,v in ipairs(list) do
+      assert(type(v)=='table' and #v>0 and (dims==nil or #v==dims),'search_mode_unavailable: embedder returned a malformed vector')
+      dims=#v
+      for i=1,#v do assert(type(v[i])=='number' and v[i]==v[i],'search_mode_unavailable: embedder returned a malformed vector') end
+    end
+    return dims
+  end
+  -- Cosine similarity with the host's embedder. Vectors are cached per
+  -- (source, revision, model): a revision bump or deletion drops them by
+  -- trigger, so a stale or deleted text never answers through its embedding.
+  local function vector_search(query,_,filters,coverage)
+    local embed=options.embed
+    assert(type(embed)=='function','unsupported_search_mode: vector search needs a host embedder (open{embed=fn})')
+    assert(query~='','vector search requires a query')
+    local model=options.embed_model or 'host';scalar(model,'embed_model')
+    local docs=candidates(filters,coverage)
+    local cached,missing={}, {}
+    for _,doc in ipairs(docs) do
+      local row=rows(db,'SELECT vec FROM scoped_memory_vectors WHERE scope=? AND source_id=? AND revision=? AND model=?',{scope,doc.source_id,doc.revision,model})[1]
+      if row then cached[doc.source_id]=json.decode(row.vec) else missing[#missing+1]=doc end
+    end
+    local ok,qv=pcall(embed,{query})
+    assert(ok,'search_mode_unavailable: embedder failed')
+    local dims=vectors(qv,1);qv=qv[1]
+    if #missing>0 then
+      local texts={};for i,doc in ipairs(missing) do texts[i]=doc.text end
+      local fresh;ok,fresh=pcall(embed,texts)
+      assert(ok,'search_mode_unavailable: embedder failed')
+      vectors(fresh,#texts,dims)
+      transaction(db,function()
+        for i,doc in ipairs(missing) do
+          cached[doc.source_id]=fresh[i]
+          -- Only cache against the exact live revision read above; a row
+          -- removed meanwhile must not regain derived data.
+          checked(db:run('INSERT OR REPLACE INTO scoped_memory_vectors(scope,source_id,revision,model,vec) SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM scoped_memory WHERE scope=? AND source_id=? AND revision=? AND deleted=0)',
+            {scope,doc.source_id,doc.revision,model,json.encode(fresh[i]),scope,doc.source_id,doc.revision}))
+        end
+      end)
+    end
+    local scored={}
+    for _,doc in ipairs(docs) do
+      local v=cached[doc.source_id]
+      assert(#v==dims,'search_mode_unavailable: cached vectors disagree with the embedder; set a new embed_model')
+      local score=cosine(qv,v)
+      if score>0 then doc.score=score;scored[#scored+1]=doc end
+    end
+    coverage.text='vector_cosine';coverage.vector=true;coverage.embedded=#missing;coverage.model=model
+    return scored
+  end
+  local EDGE_FIELDS={target=true,dependency=true}
+  -- Breadth-first over relationship fields: a document's `target` or
+  -- `dependency` that names another document's source_id is an edge.
+  -- Bounded in hops, fan-out and visited set, and says when a bound cut it.
+  local function graph_search(query,opts,filters,coverage)
+    local hops=opts.hops or 2
+    assert(type(hops)=='number' and hops%1==0 and hops>=1 and hops<=MAX_HOPS,'invalid hops')
+    local direction=opts.direction or 'out'
+    assert(direction=='out' or direction=='in' or direction=='both','invalid direction')
+    local via=opts.via or {'target','dependency'}
+    assert(type(via)=='table' and #via>0,'invalid via')
+    for _,f in ipairs(via) do assert(EDGE_FIELDS[f],'unsupported edge field') end
+    local seeds={}
+    if opts.from then
+      assert(type(opts.from)=='table' and #opts.from>0 and #opts.from<=FANOUT,'invalid from')
+      for _,id in ipairs(opts.from) do
+        local row=get(scalar(id,'from'))
+        if row and row.deleted==0 then local doc=hydrate(row);if matches(doc,filters) then seeds[#seeds+1]=doc end end
+      end
+    else
+      assert(query~='','graph search requires a query or from')
+      for _,doc in ipairs(candidates(filters,coverage)) do
+        if doc.text:lower():find(query:lower(),1,true) then seeds[#seeds+1]=doc end
+      end
+    end
+    local seen,out,frontier={}, {}, {}
+    for _,doc in ipairs(seeds) do
+      if not seen[doc.source_id] then
+        seen[doc.source_id]=true;doc.hop=0;doc.path={doc.source_id};out[#out+1]=doc;frontier[#frontier+1]=doc
+      end
+    end
+    coverage.graph_truncated=false
+    local function reach(from,doc,field)
+      if seen[doc.source_id] then return end
+      if #out>=CANDIDATES then coverage.graph_truncated=true;return end
+      seen[doc.source_id]=true
+      local path={table.unpack(from.path)};path[#path+1]=doc.source_id
+      doc.hop=from.hop+1;doc.path=path;doc.via=field
+      out[#out+1]=doc
+      return doc
+    end
+    for _=1,hops do
+      local nextf={}
+      for _,node in ipairs(frontier) do
+        for _,field in ipairs(via) do
+          if direction~='in' and type(node[field])=='string' then
+            local row=get(node[field])
+            if row and row.deleted==0 then nextf[#nextf+1]=reach(node,hydrate(row),field) end
+          end
+          if direction~='out' then
+            local back=rows(db,"SELECT * FROM scoped_memory WHERE scope=? AND deleted=0 AND json_extract(body,'$.'||?)=? ORDER BY source_id LIMIT ?",{scope,field,node.source_id,FANOUT+1})
+            if #back>FANOUT then coverage.graph_truncated=true end
+            for i,row in ipairs(back) do if i<=FANOUT then nextf[#nextf+1]=reach(node,hydrate(row),field) end end
+          end
+        end
+      end
+      frontier=nextf
+      if #frontier==0 then break end
+    end
+    coverage.text='literal_substring';coverage.graph='multi_hop';coverage.hops=hops;coverage.seeds=#seeds
+    return out
+  end
+  local FIELD={name='field',fn=field_bm25,ranked=true}
+  local VECTOR={name='vector',fn=vector_search,ranked=true}
+  local GRAPH={name='graph',fn=graph_search}
+  local MODES={field=FIELD,bm25=FIELD,vector=VECTOR,semantic=VECTOR,graph=GRAPH,multi_hop=GRAPH}
   function self:search(query,opts)
     opts=opts or {};authorized(opts.scope)
     query=query or '';assert(type(query)=='string' and #query<=4096,'invalid query')
@@ -278,7 +459,26 @@ function M.open(options)
     for k,v in pairs(filters) do assert(filter_fields[k],'unsupported filter');scalar(v,k) end
     local coverage={pending=pending(),advanced='unavailable',vector=false,graph='relation_fields_only',stale_rejected=0}
     local out={hits={},provenance={},backend='local',coverage=coverage}
-    if opts.mode and opts.mode~='text' then coverage.reason='unsupported_search_mode';return out end
+    local function finish()
+      for _,doc in ipairs(out.hits) do out.provenance[#out.provenance+1]={source_id=doc.source_id,source_ref=doc.source_ref,source_span=doc.source_span,scope=scope,revision=doc.revision} end
+      coverage.complete=false -- no completeness claim for ranked/bounded retrieval
+      return out
+    end
+    local mode=opts.mode or 'text'
+    if mode~='text' then
+      local run=assert(MODES[mode],'unsupported_search_mode: '..tostring(mode))
+      local found=run.fn(query,opts,filters,coverage)
+      -- Ranked modes order by score; the graph keeps breadth-first order so a
+      -- seed always precedes what it reaches.
+      if run.ranked then
+        table.sort(found,function(x,y) if x.score~=y.score then return x.score>y.score end return x.source_id<y.source_id end)
+      end
+      for i=1,math.min(limit,#found) do out.hits[i]=found[i] end
+      coverage.mode=run.name;coverage.matched=#found;coverage.reason='local_only_mode'
+      -- Re-check authority after the embedder call, which may have taken time.
+      authorized(opts.scope)
+      return finish()
+    end
     if adapter and options.export==true then
       local clause=query=='' and {match_all={}} or {match={text=query}}
       local clauses={};for k,v in pairs(filters) do clauses[#clauses+1]={term={[k]=v}} end
@@ -309,9 +509,7 @@ function M.open(options)
         if matches(doc,filters) and (query=='' or doc.text:lower():find(query:lower(),1,true)) then out.hits[#out.hits+1]=doc end
       end
     end
-    for _,doc in ipairs(out.hits) do out.provenance[#out.provenance+1]={source_id=doc.source_id,source_ref=doc.source_ref,source_span=doc.source_span,scope=scope,revision=doc.revision} end
-    coverage.complete=false -- no completeness claim for ranked/bounded retrieval
-    return out
+    return finish()
   end
   function self:sync(cursor)
     authorized(cursor and cursor.scope,true,'sync')
@@ -353,7 +551,11 @@ function M.open(options)
     assert(type(options.confirm_stopped)=='function' and options.confirm_stopped(token)==true,'sync_owner_not_proven_stopped')
     checked(db:run('DELETE FROM scoped_memory_sync WHERE scope=? AND token=?',{scope,token}));return true
   end
-  function self:features() return adapter and adapter:features() or {advanced='unavailable',text='literal_substring'} end
+  function self:features()
+    local f=adapter and adapter:features() or {advanced='unavailable',text='literal_substring'}
+    f.modes={text=true,field=true,graph=true,vector=type(options.embed)=='function'}
+    return f
+  end
   return self
 end
 local installed

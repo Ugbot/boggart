@@ -78,7 +78,12 @@ check(not fallback_allowed,'revocation during failed remote request denies local
 outage=true
 result=port:search('ada',{filters={relation='knows',target='Bo'}})
 check(result.backend=='local' and #result.hits==1 and result.coverage.advanced=='unavailable','useful local relationship lookup on outage')
-check(#port:search('Ada',{mode='vector'}).hits==0,'no fabricated vector result')
+do -- an unsupported mode is an error, never an empty page that reads as "no matches"
+  local ok,err=pcall(port.search,port,'Ada',{mode='vector'})
+  check(not ok and tostring(err):find('unsupported_search_mode',1,true),'vector without an embedder is an explicit error')
+  ok,err=pcall(port.search,port,'Ada',{mode='telepathy'})
+  check(not ok and tostring(err):find('unsupported_search_mode',1,true),'unknown mode is an explicit error')
+end
 doc.text='Ada travels';check(port:put(doc)==2,'source revision advances')
 local unavailable=port:sync()
 check(unavailable.pending==1,'outage keeps retry pending')
@@ -140,5 +145,69 @@ check(port:sync().pending==0,'retention deletion remote propagation')
 for _,name in ipairs{'list','index_text','remember','recall','forget','promote'}do check(type(memory[name])=='function','legacy '..name)end
 memory.install(port)
 check(not pcall(memory.search,'x',{scope='forbidden'}),'module facade preserves host authority')
+-- Local advanced modes: field BM25, multi-hop relationships, host-embedder vectors.
+do
+  local concepts={cat='animal',kitten='animal',dog='animal',puppy='animal',car='vehicle',truck='vehicle',bread='food',soup='food'}
+  local axes={animal=1,vehicle=2,food=3}
+  local embedded=0
+  local fail=false
+  local function embed(texts)
+    if fail then error('embedder offline') end
+    local out={}
+    for i,text in ipairs(texts) do
+      local v={0,0,0}
+      for w in text:lower():gmatch('%a+') do local c=concepts[w];if c then v[axes[c]]=v[axes[c]]+1 end end
+      out[i]=v
+    end
+    if #texts>1 or texts[1]:find(' ') then embedded=embedded+#texts end
+    return out
+  end
+  local local_port=memory.open{db=db,scope='fixture-b',context=context,authorize=authority,embed=embed,embed_model='fixture-concepts'}
+  local_port:put{source_id='pet:a',source_ref='fixture:b',text='The cat sleeps',title='Cat notes',kind='note'}
+  local_port:put{source_id='pet:b',source_ref='fixture:b',text='A dog and another dog chase a cat',title='Dog notes',kind='note'}
+  local_port:put{source_id='car:c',source_ref='fixture:b',text='The truck needs a new car battery',title='Garage',kind='note'}
+  check(#local_port:search('kitten').hits==0,'literal lookup cannot bridge synonyms (baseline)')
+  local v=local_port:search('kitten',{mode='semantic',limit=5})
+  check(v.coverage.mode=='vector' and v.coverage.vector==true,'vector mode coverage')
+  check(#v.hits==2 and v.hits[1].source_id=='pet:a' and v.hits[2].source_id=='pet:b','semantic hits ranked by cosine, unrelated row excluded')
+  check(v.hits[1].score>0 and v.provenance[1].revision==1,'vector hits carry score and provenance')
+  check(embedded==3,'documents embedded once')
+  local_port:search('puppy',{mode='vector'})
+  check(embedded==3,'unchanged revisions reuse cached vectors')
+  local_port:put{source_id='pet:a',source_ref='fixture:b',text='The cat sleeps on bread',title='Cat notes',kind='note'}
+  local_port:search('puppy',{mode='vector'})
+  check(embedded==4,'a new revision is re-embedded, the rest stay cached')
+  local_port:remove('pet:a')
+  check(#assert(db:query("SELECT 1 FROM scoped_memory_vectors WHERE scope='fixture-b' AND source_id='pet:a'"))==0,'deletion drops derived vectors')
+  fail=true
+  local ok,err=pcall(local_port.search,local_port,'kitten',{mode='vector'})
+  check(not ok and tostring(err):find('search_mode_unavailable',1,true),'embedder failure is an error, not an empty page')
+  fail=false
+  -- Field BM25: the word in a short title outranks the same word in body text.
+  local_port:put{source_id='pet:a',source_ref='fixture:b',text='Notes about sleeping',title='Cat notes',kind='note'}
+  local f=local_port:search('cat',{mode='field',field='title'})
+  check(f.coverage.text=='field_bm25' and f.coverage.field=='title' and #f.hits==1 and f.hits[1].source_id=='pet:a','field BM25 scores only the named field')
+  f=local_port:search('dog cat',{mode='bm25'})
+  check(#f.hits==1 and f.hits[1].source_id=='pet:b' and f.hits[1].score>0,'text-field BM25 ranks term matches')
+  f=local_port:search('dog',{mode='field',field='title',filters={kind='other'}})
+  check(#f.hits==0 and f.coverage.mode=='field','filters bound the BM25 corpus')
+  check(not pcall(local_port.search,local_port,'x',{mode='field',field='bad-name'}),'field name validated')
+  -- Multi-hop: ada -> bo (target) -> ship (dependency); cy is unreachable.
+  local_port:put{source_id='char:ada',source_ref='fixture:b',text='Ada knows Bo',relation='knows',target='char:bo'}
+  local_port:put{source_id='char:bo',source_ref='fixture:b',text='Bo sails',dependency='place:ship'}
+  local_port:put{source_id='place:ship',source_ref='fixture:b',text='The ship'}
+  local_port:put{source_id='char:cy',source_ref='fixture:b',text='Cy waits',target='char:bo'}
+  local g=local_port:search('Ada knows',{mode='multi_hop',hops=2})
+  check(#g.hits==3 and g.hits[1].source_id=='char:ada' and g.hits[1].hop==0,'graph seeds first')
+  check(g.hits[2].source_id=='char:bo' and g.hits[2].via=='target' and g.hits[3].source_id=='place:ship' and g.hits[3].hop==2,'two hops followed in order')
+  check(table.concat(g.hits[3].path,'>')=='char:ada>char:bo>place:ship','hop path recorded')
+  g=local_port:search('Ada knows',{mode='graph',hops=1})
+  check(#g.hits==2 and g.coverage.hops==1,'hop bound respected')
+  g=local_port:search('',{mode='graph',from={'place:ship'},direction='in',hops=2})
+  local ids={};for _,h in ipairs(g.hits) do ids[#ids+1]=h.source_id end
+  check(table.concat(ids,',')=='place:ship,char:bo,char:ada,char:cy','inbound traversal finds every referrer')
+  check(not pcall(local_port.search,local_port,'Ada',{mode='graph',hops=9}),'hop limit enforced')
+  check(local_port:features().modes.vector==true and port:features().modes.vector==false,'features report available modes')
+end
 print('memory: '..count..' checks passed')
 db:close();os.remove(path)

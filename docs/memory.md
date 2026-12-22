@@ -97,10 +97,39 @@ one-hop metadata filtering; it is useful for steps/dependencies/character links,
 not an arbitrary graph language. Gestalt's actual ES compatibility implementation
 supports named-index BM25 and boolean term predicates. BM25 analyzes the whole
 JSON document, not just the `text` field, with the current engine's 4,096-token
-per-document and 64-byte per-token bounds. This port does not claim vector search,
-semantic similarity, multi-hop traversal, field-specific BM25, or automatic
-embedding generation. Unsupported search modes return empty hits and explicit
-coverage rather than invented advanced results.
+per-document and 64-byte per-token bounds.
+
+### Local search modes
+
+`opts.mode` selects the question. `text` (the default) is the path above. The
+others never go to Gestalt, whose ES layer cannot answer them; they run over the
+same authoritative local rows (at most 256 candidates after `filters`, ordered
+by `source_id`, with `coverage.local_truncated` when the bound cut the set) and
+report `coverage.mode`, `coverage.matched` and `coverage.reason='local_only_mode'`.
+
+- `field` (alias `bm25`): Okapi BM25 (k1=1.2, b=0.75) over one string field,
+  `opts.field` (default `text`), with corpus statistics from the candidate set.
+  Hits carry `score`; non-string values never match.
+- `vector` (alias `semantic`): cosine similarity using a host embedder passed
+  as `open{embed=fn, embed_model='name'}`, where `fn(texts)` returns one numeric
+  vector per text. Vectors are cached per source revision and model in
+  `scoped_memory_vectors`; a revision bump, deletion, or scope tombstone drops
+  them by trigger. They are derived local data and are never exported. The
+  embedder sees document text, so a host that points it at a remote model is
+  choosing to send that text there. No embedder is shipped.
+- `graph` (alias `multi_hop`): breadth-first over relationship fields. A
+  document's `target` or `dependency` naming another document's `source_id`
+  is an edge (`opts.via` limits which fields). Seeds are literal matches for
+  the query, or `opts.from` source ids; `opts.hops` is 1-4 (default 2) and
+  `opts.direction` is `out` (default), `in` or `both`. Hits come seeds first,
+  each with `hop`, `path` (source ids from its seed) and `via`. Fan-out per
+  node is 32 and the visited set 256; `coverage.graph_truncated` says when
+  either bound cut the walk.
+
+An unknown mode, `vector` without an embedder, or an embedder that fails or
+returns malformed vectors raises an error naming `unsupported_search_mode` or
+`search_mode_unavailable`. None returns an empty page that would read as "no
+matches". `port:features().modes` lists which modes this port can answer.
 
 A successful validated search response establishes live availability; no
 fictional discovery endpoint or Elasticsearch engine version is inferred.
