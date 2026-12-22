@@ -931,6 +931,58 @@ static int l_bind_store(lua_State *L) {
   return 1;
 }
 
+/* The header line that carries `key`, shaped for the wire/style. Shared by
+ * the store/env lookup and by a credential a provider supplied for one
+ * request, so both shape the header the same way. */
+static const char *format_header(const char *key, const char *wire,
+                                 const char *style) {
+  if (!key || !*key) return NULL;
+  /* A key with CR/LF in it would end the header line and start another:
+   * refuse it rather than let a provider smuggle a header in. */
+  if (strpbrk(key, "\r\n") || strlen(key) > AUTH_MAX) return NULL;
+  static BOG_TLS char hdr[AUTH_MAX + 96];
+  /* OpenAI-shaped wires (chat-completions and the Responses API) authenticate
+   * with a Bearer token; Anthropic uses x-api-key. A wire named by the request
+   * wins; otherwise the env override, then the stored value -- matching
+   * auth.wire()'s precedence. */
+  /* An explicit style wins. It has to be separate from the wire because the
+   * two genuinely come apart: Z.ai speaks the Anthropic wire and authenticates
+   * with a Bearer token, which no wire-derived rule can express. */
+  if (style && *style) {
+    if (strcmp(style, "bearer") == 0) {
+      snprintf(hdr, sizeof(hdr), "authorization: Bearer %s", key);
+    } else if (strcmp(style, "xi-api-key") == 0) {
+      /* ElevenLabs (lua/speak.lua) names its key header after itself. */
+      snprintf(hdr, sizeof(hdr), "xi-api-key: %s", key);
+    } else if (strncmp(style, "header:", 7) == 0) {
+      /* A service with its own header name (a search API's
+       * X-Subscription-Token, lua/web.lua). The name comes from Lua, so it is
+       * held to header-token characters: no ':' or CR/LF to smuggle a second
+       * header in next to the key. */
+      const char *name = style + 7;
+      size_t n = strlen(name);
+      if (n == 0 || n > 64) return NULL;
+      for (size_t i = 0; i < n; i++) {
+        char c = name[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+              || c == '-' || c == '_')) return NULL;
+      }
+      snprintf(hdr, sizeof(hdr), "%s: %s", name, key);
+    } else {
+      snprintf(hdr, sizeof(hdr), "x-api-key: %s", key);
+    }
+    return hdr;
+  }
+  if (!wire || !*wire) wire = getenv("ANTHROPIC_WIRE");
+  if (!wire || !*wire) wire = g_wire;
+  if (wire && (strcmp(wire, "openai") == 0 || strcmp(wire, "responses") == 0)) {
+    snprintf(hdr, sizeof(hdr), "authorization: Bearer %s", key);
+  } else {
+    snprintf(hdr, sizeof(hdr), "x-api-key: %s", key);
+  }
+  return hdr;
+}
+
 /* The credential for the endpoint a request is ACTUALLY going to.
  *
  * The single-endpoint version of this derived the provider from the globally
@@ -977,47 +1029,30 @@ static const char *header_for_locked(const char *url, const char *wire,
   const char *stored = key_slot(provider, 0);
   const char *key = env ? env : ((stored && stored[0]) ? stored : NULL);
   if (!key) return NULL;
-  static BOG_TLS char hdr[AUTH_MAX + 96];
-  /* OpenAI-shaped wires (chat-completions and the Responses API) authenticate
-   * with a Bearer token; Anthropic uses x-api-key. A wire named by the request
-   * wins; otherwise the env override, then the stored value -- matching
-   * auth.wire()'s precedence. */
-  /* An explicit style wins. It has to be separate from the wire because the
-   * two genuinely come apart: Z.ai speaks the Anthropic wire and authenticates
-   * with a Bearer token, which no wire-derived rule can express. */
-  if (style && *style) {
-    if (strcmp(style, "bearer") == 0) {
-      snprintf(hdr, sizeof(hdr), "authorization: Bearer %s", key);
-    } else if (strcmp(style, "xi-api-key") == 0) {
-      /* ElevenLabs (lua/speak.lua) names its key header after itself. */
-      snprintf(hdr, sizeof(hdr), "xi-api-key: %s", key);
-    } else if (strncmp(style, "header:", 7) == 0) {
-      /* A service with its own header name (a search API's
-       * X-Subscription-Token, lua/web.lua). The name comes from Lua, so it is
-       * held to header-token characters: no ':' or CR/LF to smuggle a second
-       * header in next to the key. */
-      const char *name = style + 7;
-      size_t n = strlen(name);
-      if (n == 0 || n > 64) return NULL;
-      for (size_t i = 0; i < n; i++) {
-        char c = name[i];
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
-              || c == '-' || c == '_')) return NULL;
-      }
-      snprintf(hdr, sizeof(hdr), "%s: %s", name, key);
-    } else {
-      snprintf(hdr, sizeof(hdr), "x-api-key: %s", key);
+  return format_header(key, wire, style);
+}
+
+/* A credential a provider supplied for ONE request (lua/credentials.lua):
+ * either the key itself, or the NAME of a sealed secret in this store, read
+ * here so its value still never enters Lua. Neither the slot registry nor
+ * <PROVIDER>_API_KEY nor the stored key is consulted: the provider has already
+ * decided, and an exclusive provider must not be second-guessed by the
+ * environment. NULL when the secret does not exist or the key is unusable. */
+const char *boggart_auth_header_with(const char *key, const char *secret,
+                                     const char *wire, const char *style) {
+  AUTH_LOCK();
+  const char *h = NULL;
+  if (secret && *secret) {
+    if (secret_name_ok(secret)) {
+      auth_load();
+      const char *v = secret_slot(secret, 0);
+      if (v && v[0]) h = format_header(v, wire, style);
     }
-    return hdr;
-  }
-  if (!wire || !*wire) wire = getenv("ANTHROPIC_WIRE");
-  if (!wire || !*wire) wire = g_wire;
-  if (wire && (strcmp(wire, "openai") == 0 || strcmp(wire, "responses") == 0)) {
-    snprintf(hdr, sizeof(hdr), "authorization: Bearer %s", key);
   } else {
-    snprintf(hdr, sizeof(hdr), "x-api-key: %s", key);
+    h = format_header(key, wire, style);
   }
-  return hdr;
+  AUTH_UNLOCK();
+  return h;
 }
 
 /* The configured endpoint's credential -- the old behaviour, unchanged, for

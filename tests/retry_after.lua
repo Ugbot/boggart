@@ -98,6 +98,7 @@ end
 os.remove(dir .. "/script.json")
 for i = 1, nserver do
   os.remove(dir .. "/requests" .. i .. ".jsonl"); os.remove(dir .. "/requests" .. i .. ".jsonl.paths")
+  os.remove(dir .. "/requests" .. i .. ".jsonl.auth")
 end
 uv.fs_rmdir(dir)
 

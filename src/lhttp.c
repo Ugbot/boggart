@@ -37,10 +37,50 @@ const char *boggart_auth_header(void);
  * names a url/wire; the key itself never crosses the boundary. */
 const char *boggart_auth_header_for(const char *url, const char *wire,
                                     const char *slot, const char *style);
+/* A credential chosen for this one request by a credential provider: the key
+ * itself (auth_key) or the name of a sealed secret (auth_secret). */
+const char *boggart_auth_header_with(const char *key, const char *secret,
+                                     const char *wire, const char *style);
 
 #include "lua.h"
 #include "lauxlib.h"
 #include "bogassert.h"
+
+/* The credential header for the request table at index 1, or NULL.
+ *
+ * auth_key / auth_secret win over `auth = true`: a credential provider
+ * (lua/credentials.lua) has picked the credential for this request, and
+ * falling back to <PROVIDER>_API_KEY or the stored key when it names one that
+ * cannot be used would send a credential the provider deliberately did not
+ * choose. So a provider's unusable credential means no header at all. */
+static const char *request_auth_header(lua_State *L) {
+  const char *ah = NULL;
+  int top = lua_gettop(L);
+  lua_getfield(L, 1, "auth_key");
+  const char *akey = lua_tostring(L, -1);
+  lua_getfield(L, 1, "auth_secret");
+  const char *asecret = lua_tostring(L, -1);
+  lua_getfield(L, 1, "wire");
+  const char *awire = lua_tostring(L, -1);
+  lua_getfield(L, 1, "auth_style");
+  const char *astyle = lua_tostring(L, -1);
+  if (akey || asecret) {
+    ah = boggart_auth_header_with(akey, asecret, awire, astyle);
+  } else {
+    lua_getfield(L, 1, "auth");
+    if (lua_toboolean(L, -1)) {
+      lua_getfield(L, 1, "url");
+      const char *aurl = lua_tostring(L, -1);
+      lua_getfield(L, 1, "key_slot");
+      const char *aslot = lua_tostring(L, -1);
+      ah = boggart_auth_header_for(aurl, awire, aslot, astyle);
+    }
+  }
+  /* The header is a thread-local buffer in lauth.c, not a Lua string, so
+   * popping the fields does not invalidate it. */
+  lua_settop(L, top);
+  return ah;
+}
 
 /* luv gives each interpreter state its own uv loop; async HTTP lives on it. */
 extern uv_loop_t *luv_loop(lua_State *L);
@@ -137,21 +177,10 @@ static int l_http_request(lua_State *L) {
   /* auth = true: attach the credential in C. Lua never holds the value.
    * The credential is chosen for the URL this request is actually going to,
    * so a fleet running two models on two endpoints sends each its own key. */
-  lua_getfield(L, 1, "auth");
-  if (lua_toboolean(L, -1)) {
-    lua_getfield(L, 1, "url");
-    const char *aurl = lua_tostring(L, -1);
-    lua_getfield(L, 1, "wire");
-    const char *awire = lua_tostring(L, -1);
-    lua_getfield(L, 1, "key_slot");
-    const char *aslot = lua_tostring(L, -1);
-    lua_getfield(L, 1, "auth_style");
-    const char *astyle = lua_tostring(L, -1);
-    const char *ah = boggart_auth_header_for(aurl, awire, aslot, astyle);
-    lua_pop(L, 4);
+  {
+    const char *ah = request_auth_header(L);
     if (ah) hdrs = curl_slist_append(hdrs, ah);
   }
-  lua_pop(L, 1);
 
   http_ctx ctx;
   ctx.L = L;
@@ -596,21 +625,10 @@ static int l_http_begin(lua_State *L) {
     }
   }
   lua_pop(L, 1);
-  lua_getfield(L, 1, "auth");
-  if (lua_toboolean(L, -1)) {
-    lua_getfield(L, 1, "url");
-    const char *aurl = lua_tostring(L, -1);
-    lua_getfield(L, 1, "wire");
-    const char *awire = lua_tostring(L, -1);
-    lua_getfield(L, 1, "key_slot");
-    const char *aslot = lua_tostring(L, -1);
-    lua_getfield(L, 1, "auth_style");
-    const char *astyle = lua_tostring(L, -1);
-    const char *ah = boggart_auth_header_for(aurl, awire, aslot, astyle);
-    lua_pop(L, 4);
+  {
+    const char *ah = request_auth_header(L);
     if (ah) r->hdrs = curl_slist_append(r->hdrs, ah);
   }
-  lua_pop(L, 1);
   if (r->hdrs) curl_easy_setopt(r->easy, CURLOPT_HTTPHEADER, r->hdrs);
 
   /* timeout: the whole transfer, in seconds; 0 means no limit on the total.

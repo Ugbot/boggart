@@ -1596,6 +1596,8 @@ list(APPEND BOGGART_LUA_SUITES egress)
 list(APPEND BOGGART_LUA_SUITES voice_download)
 list(APPEND BOGGART_LUA_SUITES stream_timeouts)
 list(APPEND BOGGART_LUA_SUITES retry_after)
+# model:request / model:usage / credential providers (BBONE-80, BBONE-149)
+list(APPEND BOGGART_LUA_SUITES model_hooks)
 list(APPEND BOGGART_LUA_SUITES json_c)
 list(APPEND BOGGART_LUA_SUITES store_save)
 # BSWARM-50: ldb.c keeps prepared statements per connection, keyed by SQL text

@@ -301,6 +301,32 @@ Generic places an extension can attach without patching core files:
   then registration order; one that raises is skipped with one stderr line
   and the frame builds without it. `prompt.remove_frame_contributor(name)`
   undoes it. Do not replace `prompt.project_frame`.
+- **Model request gate**: `model:request` is asked (`events.ask`) before every
+  model request any caller makes through `api.stream_async`, with `{session,
+  model, provider, route, url, wire, est_input_tokens}`. Return `false,
+  "reason"` or `{deny = true, reason = ...}` to stop it unsent; the call fails
+  with an error of kind `vetoed` carrying the reason. It is fail-closed: a
+  handler that throws or overruns its budget also stops the request. Asked
+  once per call, not per retry.
+- **Model usage**: `model:usage` is emitted once per response that came back,
+  retries included, with `{session, model, provider, route, attempt, stop,
+  input_tokens, output_tokens, cache_read_input_tokens,
+  cache_creation_input_tokens}`. A field the endpoint did not report is nil.
+- **Credential providers**: `auth.add_credential_provider(fn [, name])`
+  returns a handle; `auth.remove_credential_provider(handle or name)` undoes
+  it. Providers are asked in order before every model request attempt with
+  `{provider, model, url, wire, key_slot, session}`, ahead of
+  `<PROVIDER>_API_KEY` and the stored key. A provider answers nil (no opinion),
+  a key string, `{key=}`, `{secret = "NAME"}` (a sealed secret from
+  `auth.set_secret`, read in C so its value never enters Lua), `{env = "VAR"}`,
+  or `{command = "...", ttl = s}` (the last line of a command's output, cached
+  for `ttl` seconds, default 300). `nil, "reason"` or an error refuses: the
+  request fails with that reason, unsent. With `auth.exclusive = true` the
+  providers are the only source: no answer is a refusal, and neither the
+  environment nor the store is read. `require("credentials")` has
+  ready-made backends, each taking one value or a table keyed by provider
+  name: `credentials.env(...)`, `credentials.store(...)`,
+  `credentials.command(cmd, ttl)`. A key with a CR or LF in it is never sent.
 
 ## Test suites: core lists and extra directories
 

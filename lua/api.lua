@@ -14,6 +14,7 @@ local events = require("events")
 local util = require("util")
 local window = require("window")
 local images = require("images")
+local credentials = require("credentials")
 local M = {}
 
 local cached_headers = nil
@@ -132,6 +133,8 @@ M.ERR = {
   stream      = "stream",
   -- a request that cannot be made to fit the model's context window
   context_window = "context_window",
+  -- a model:request hook refused the request before it was sent
+  vetoed      = "vetoed",
 }
 
 local ERRMT = {
@@ -1338,7 +1341,33 @@ function M.request_timeouts()
            connect = env_seconds("BOGGART_CONNECT_TIMEOUT", d.connect) }
 end
 
-local function stream_async_once(body, on_text, w, on_think, rt)
+-- The provider a call went to, for usage grouping (BMUX-212): the route's own
+-- provider, "local" for a loopback endpoint, else the configured provider.
+local function call_provider(route)
+  if type(route) == "table" then
+    if type(route.provider) == "string" and route.provider ~= "" then return route.provider end
+    local host = type(route.url) == "string" and route.url:match("^%a[%w+.-]*://%[?([^/:%]]+)")
+    if host == "127.0.0.1" or host == "localhost" or host == "::1" then return "local" end
+  end
+  local ok, p = pcall(function() return auth.provider and auth.provider() end)
+  return (ok and type(p) == "string" and p ~= "") and p or "anthropic"
+end
+M._call_provider = call_provider
+
+-- The credential a provider chose for this request (lua/credentials.lua), or
+-- nil to let C pick one as before. Asked on every attempt, not once per call,
+-- so a provider handing out short-lived tokens can hand a fresh one to a retry.
+local function provider_credential(rt, w, url, model)
+  if not credentials.active() then return nil end
+  local cred, err = credentials.resolve({
+    provider = call_provider(rt), model = model, url = url, wire = w,
+    key_slot = rt and rt.key_slot or nil, session = events.session_id(),
+  })
+  if err then fail(M.ERR.auth, err, { fatal = true }) end
+  return cred
+end
+
+local function stream_async_once(body, on_text, w, on_think, rt, model)
   local flush_text, flush_think
   on_text, flush_text = utf8_carry(on_text)
   on_think, flush_think = utf8_carry(on_think)
@@ -1347,7 +1376,10 @@ local function stream_async_once(body, on_text, w, on_think, rt)
     or new_decoder(on_text, on_think)
   local raw = {}
   local url = endpoint(rt and rt.url, w)
-  local hdrs = auth_headers(rt)
+  local cred = provider_credential(rt, w, url, model)
+  -- With a provider's credential the pre-flight below has nothing to check
+  -- (and must not fall back to the `ant` CLI's token): only the wire headers.
+  local hdrs = cred and base_headers(w) or auth_headers(rt)
   -- A provider's own headers, from the catalog (OpenRouter's attribution pair,
   -- for instance). Appended rather than merged: these are additional, and a
   -- provider that needed to REPLACE content-type would be a different problem.
@@ -1362,7 +1394,11 @@ local function stream_async_once(body, on_text, w, on_think, rt)
   local tmo = M.request_timeouts()
   local req = http.begin{
     url = url, method = "POST",
-    headers = hdrs, auth = true,
+    headers = hdrs, auth = not cred,
+    -- A provider's choice, attached in C. A sealed secret goes by name, so
+    -- its value is read in C and never enters this state.
+    auth_key = cred and cred.key or nil,
+    auth_secret = cred and cred.secret or nil,
     -- These three tell C which credential to use and how to shape it. The key
     -- itself never comes back here: `key_slot` names a slot, and C refuses the
     -- pair unless the providers table registers that slot for this host. See
@@ -1404,9 +1440,43 @@ local function stream_async(body_tbl, on_text, on_think, rt)
   local w = (rt and rt.wire) or wire()
   local tbl = M._body_for_wire(w, body_tbl, rt)
   local body = util.to_valid_utf8(json.encode(tbl))
+  local model = (type(tbl) == "table" and tbl.model) or (rt and rt.model) or nil
+  local provider = call_provider(rt)
+  -- model:request: a fail-closed gate before anything is sent. A budget or
+  -- policy extension answers false (or {deny=true, reason=}) to stop the
+  -- request; a handler that errors or overruns its budget also stops it,
+  -- because a cost cap that silently fails open is not a cap. Asked once per
+  -- call, not per retry: a retry is the same request, already allowed.
+  if events.any("model:request") then
+    local veto = events.ask("model:request", {
+      session = events.session_id(), model = model, provider = provider,
+      route = rt and rt.name or nil, url = rt and rt.url or nil, wire = w,
+      est_input_tokens = math.ceil(#body / 4),
+    }, { fail_closed = true, false_denies = true })
+    if veto == "deny" or (type(veto) == "table" and veto.deny) then
+      local why = type(veto) == "table" and veto.reason or "refused by a model:request hook"
+      fail(M.ERR.vetoed, tostring(why), { fatal = true })
+    end
+  end
   for attempt = 1, M.RETRY.attempts do
-    local msg, stop, serr, status, terr, raw, retry_after = stream_async_once(body, on_text, w, on_think, rt)
-    if status == 200 and not serr then return msg, stop end
+    local msg, stop, serr, status, terr, raw, retry_after = stream_async_once(body, on_text, w, on_think, rt, model)
+    if status == 200 and not serr then
+      -- model:usage: one per response that came back, retries included, so a
+      -- ledger sees exactly what the provider will bill. Fields are nil (not 0)
+      -- when the endpoint reported no usage.
+      if events.any("model:usage") then
+        local u = msg and msg.usage
+        events.emit("model:usage", {
+          session = events.session_id(), model = model, provider = provider,
+          route = rt and rt.name or nil, attempt = attempt, stop = stop,
+          input_tokens = u and u.input_tokens or nil,
+          output_tokens = u and u.output_tokens or nil,
+          cache_read_input_tokens = u and u.cache_read_input_tokens or nil,
+          cache_creation_input_tokens = u and u.cache_creation_input_tokens or nil,
+        })
+      end
+      return msg, stop
+    end
     if status == 401 or status == 403 then cached_headers = nil end
 
     local kind, message, opts
@@ -1470,18 +1540,6 @@ end
 -- endpoint reported no usage, and usage_reported=false says so. `cut` keeps a
 -- reply that hit the reply limit visible even when the stop is tool_use.
 -- `extra` adds fields (compaction=true for a summary call).
--- The provider a call went to, for usage grouping (BMUX-212): the route's own
--- provider, "local" for a loopback endpoint, else the configured provider.
-local function call_provider(route)
-  if type(route) == "table" then
-    if type(route.provider) == "string" and route.provider ~= "" then return route.provider end
-    local host = type(route.url) == "string" and route.url:match("^%a[%w+.-]*://%[?([^/:%]]+)")
-    if host == "127.0.0.1" or host == "localhost" or host == "::1" then return "local" end
-  end
-  local ok, p = pcall(function() return auth.provider and auth.provider() end)
-  return (ok and type(p) == "string" and p ~= "") and p or "anthropic"
-end
-M._call_provider = call_provider
 
 local function record_call(tel, tctx, model, msg, stop, ttfb_ms, extra)
   if not tel then return end

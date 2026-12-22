@@ -29,7 +29,8 @@
 # A POST to .../chat/completions (the OpenAI wire) is answered in that wire's
 # stream shape: a text entry as content deltas, a tool_use as one tool call.
 # The path of every POST is appended to argv[1] + ".paths", one per line, so a
-# test can tell which wire each captured request came over.
+# test can tell which wire each captured request came over, and its credential
+# headers to argv[1] + ".auth" as one JSON object per line.
 #
 # The script may instead be an object {"routes": [{"match": "...", "replies":
 # [...]}, ...], "default": [...]}: a request goes to the first route whose
@@ -125,6 +126,11 @@ class H(http.server.BaseHTTPRequestHandler):
                 f.write(body.replace(b"\n", b" ") + b"\n")
             with open(OUT + ".paths", "a") as f:
                 f.write(self.path + "\n")
+            # The credential each request carried, one line per POST, so a
+            # test can tell which key went out (tests/model_hooks.lua).
+            with open(OUT + ".auth", "a") as f:
+                f.write(json.dumps({"x-api-key": self.headers.get("x-api-key"),
+                                    "authorization": self.headers.get("authorization")}) + "\n")
             i = STATE["n"]
             STATE["n"] = i + 1
         step = None

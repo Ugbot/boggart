@@ -144,6 +144,8 @@ M.EVENTS = {
   ["tool:result"]      = "{ session, invocation_id, name, ok, preview, bytes, truncated, exit_code? }  preview <= 2KB of the result (or error); exit_code for bash",
   ["tool:redacted"]    = "{ session, invocation_id, name, count }  credentials were found in a tool result and redacted (lua/secretscan.lua)",
   ["tool:output"]      = "{ session, name, text }  live output of a running bash call, batched, <= 64KB a call (only while observed)",
+  ["model:request"]    = "{ session, model, provider, route, url, wire, est_input_tokens }  ask (fail-closed): return false[, reason] or {deny=true, reason} to stop the request unsent",
+  ["model:usage"]      = "{ session, model, provider, route, attempt, stop, input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens }  one per model response; nil = not reported",
   ["tool:refused"]     = "{ session, name, reason }  a permission gate refused the call; it never ran",
   ["permission:ask"]   = "{ session, request_id, tool, summary, input, why, agent_id, diff? }  a gated call is parked on an approval",
   ["permission:resolved"] = "{ session, request_id, decision }  decision = approve | reject | expired",
@@ -411,8 +413,14 @@ function M.ask(name, data, opts)
       h.calls = h.calls + 1
       local old, old_mask, old_count = debug.gethook()
       local hook_control = handler_hook()
-      local ok, res = pcall(h.fn, name, data)
+      local ok, res, why = pcall(h.fn, name, data)
       debug.sethook(old, old_mask, old_count)
+      -- false_denies: `return false, "reason"` is the natural way to say no,
+      -- and for a gate that asks a yes/no question it must not read as "no
+      -- opinion". Opt-in, because tool:authorize has long ignored false.
+      if ok and res == false and opts and opts.false_denies then
+        res = { deny = true, reason = why ~= nil and tostring(why) or nil }
+      end
       if hook_control.outer_failure ~= nil then
         state.depth = state.depth - 1
         error(hook_control.outer_failure, 0)
