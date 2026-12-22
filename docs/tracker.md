@@ -29,6 +29,22 @@ priority 1–5 and a status: `open`, `in_progress`, `blocked`, `in_review`,
 - **Acceptance criteria** can link a test (`test_ref`). Closing to `done`
   checks them: a *strict* project refuses while any is unmet or unlinked
   (`override=true` closes anyway); an *advisory* one closes and warns.
+- **Provenance.** Every recorded result says who recorded it (`source`), and a
+  runner's result carries the sha256 of the `verdict.json` it came from
+  (`verdict_digest`):
+
+  | Source | Written by | Closes a strict task |
+  |---|---|---|
+  | `runner` | `boggart tracker prove` (Boggart's test runner) | yes |
+  | `ci` | `boggart tracker record-junit` | yes |
+  | `human` | `boggart tracker criteria record ...` at a terminal | yes |
+  | `agent` | the `tracker` tool (whatever source a model passes) | no: shown as `[agent]`, and the close names it |
+  | `legacy` | results recorded before provenance existed | yes, with a warning |
+
+  A model checking its own work cannot mark it proven; it can run
+  `tracker prove`, whose result is the runner's. A tracker made before this
+  gains the two columns on first open, keeps every row and stamps them
+  `legacy`; `import-file` does the same for a file without `source`.
 - **Dependencies** are cycle-checked and stay inside a project. The resolver
   sorts open tickets into ready / blocked (and on what) / waiting on subtasks,
   and orders them into layers that can run in parallel
@@ -168,7 +184,8 @@ byte-identical (tested).
 ```
 boggart tracker export-file [path] [project=K,…]   default .boggart/tracker.jsonl
 boggart tracker import-file [path]
-boggart tracker record-junit results.xml [project=K,…]
+boggart tracker record-junit results.xml [project=K,…]     source=ci
+boggart tracker prove KEY [root=DIR] [profile=P] [criterion=N]   source=runner
 boggart tracker commits scan repo=. close_keywords=true
 boggart tracker <noun> <action> key=value …        any tool call
 boggart tracker BRAIN | BRAIN-35                   the same text /tracker prints
@@ -181,6 +198,18 @@ tracker says no. No first-run banner is printed for this subcommand.
 runners emit, including `ctest --output-junit`. A criterion's `test_ref`
 matches a testcase by `name`, `classname::name` or `path::name`; any failing
 match fails it; skipped cases are ignored.
+
+`prove` runs a ticket's criteria (or one, `criterion=N`) through the project's
+`boggart.tests.lua` under `root` (default `.`, see docs/testrun.md) and records
+what the verdict shows, as `runner` with the verdict's digest. When every
+`test_ref` is written `<suite>::<test>` and names a declared suite, only those
+suites run; otherwise the whole plan does. A failed or errored matching test
+fails the criterion. A pass needs a passing match in a suite the verdict
+believed (pass or fail); a ref that matches no collected test, matches only
+skips, or sits in a suite judged inconclusive or infra is **inconclusive** and
+nothing is recorded. Exit 0 when every criterion passed, 1 on a failure, 2 when
+any is inconclusive. The run's `merged.junit.xml` also reads back through
+`record-junit`.
 
 `close_keywords=true` makes `commits scan` treat GitHub's closing keywords
 (`fix`/`fixes`/`fixed`, `close…`, `resolve…`, then a key) as a move to `done`
@@ -228,6 +257,10 @@ jobs:
 ```
 
 ## Not done yet
+
+- A `test_run` agent tool taking `criterion=N`: `prove` is the CLI and
+  `require("tracker_prove").run{ criterion = N }` the call such a tool makes.
+- `prove` narrows a run to suites, not to the single tests a ref names.
 
 - Replication between boggart, ai-grind and LLM Station after the one-shot
   import (each is its own store; the committed file is how a repository shares

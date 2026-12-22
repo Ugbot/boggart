@@ -13,8 +13,10 @@
 --   export(path[, projects])  -> summary | nil, err
 --   import(path)              -> summary | nil, err   (the file REPLACES the
 --                                projects it contains; others are untouched)
---   record_junit(path[, projects]) -> summary | nil, err   (criteria results from
---                                JUnit XML, e.g. `ctest --output-junit`)
+--   record_junit(path[, projects[, opts]]) -> summary | nil, err   (criteria
+--                                results from JUnit XML, e.g. `ctest
+--                                --output-junit`; opts.source, default ci,
+--                                and opts.digest are stored with each result)
 local tc = require("tracker_core")
 local M = {}
 
@@ -82,7 +84,8 @@ function M.records(projects)
     for _, t in ipairs(tasks) do
       for _, c in ipairs(q("SELECT * FROM trk_criteria WHERE task_id = ? ORDER BY id", { t.id })) do
         out[#out + 1] = { t = "criterion", task = t.key, uid = c.uid, text = c.text, test_ref = c.test_ref,
-                          result = c.last_result }
+                          result = c.last_result, source = (c.source or "") ~= "" and c.source or nil,
+                          verdict_digest = (c.verdict_digest or "") ~= "" and c.verdict_digest or nil }
       end
       for _, d in ipairs(q([[SELECT x.key FROM trk_deps d JOIN trk_tasks x ON x.id = d.depends_on
                              WHERE d.task_id = ? ORDER BY x.seq]], { t.id })) do
@@ -204,8 +207,15 @@ function M.import(path)
     for _, r in ipairs(recs) do
       local tid = r.task and ids[r.task]
       if r.t == "criterion" and tid then
-        run("INSERT INTO trk_criteria(uid,task_id,text,test_ref,last_result,created) VALUES(?,?,?,?,?,?)",
-          { v(r.uid) or "", tid, r.text, v(r.test_ref) or "", v(r.result) or "", os.time() })
+        -- A result from a file written before provenance has no source:
+        -- legacy, the same as a migrated row.
+        local result = v(r.result) or ""
+        local source = v(r.source) or ""
+        if source == "" and result ~= "" then source = "legacy" end
+        if source ~= "" and not tc.SOURCES[source] then source = "legacy" end
+        run([[INSERT INTO trk_criteria(uid,task_id,text,test_ref,last_result,created,source,verdict_digest)
+              VALUES(?,?,?,?,?,?,?,?)]],
+          { v(r.uid) or "", tid, r.text, v(r.test_ref) or "", result, os.time(), source, v(r.verdict_digest) or "" })
         counts.criteria = counts.criteria + 1
       elseif r.t == "dep" and tid and ids[r.depends_on] then
         run("INSERT OR IGNORE INTO trk_deps(task_id, depends_on) VALUES(?, ?)", { tid, ids[r.depends_on] })
@@ -326,7 +336,10 @@ function M.ref_matches(ref, c)
   return stem == c.classname or stem == cstem or (c.file ~= "" and c.file:sub(-#prefix) == prefix)
 end
 
-function M.record_junit(path, projects)
+function M.record_junit(path, projects, opts)
+  opts = opts or {}
+  local source = opts.source or "ci"
+  if not tc.SOURCES[source] or source == "legacy" then return nil, "source must be runner|ci|human|agent" end
   tc.ensure_schema()
   local f = io.open(path)
   if not f then return nil, "no JUnit file at " .. path end
@@ -350,7 +363,7 @@ function M.record_junit(path, projects)
       end
     end
     if result then
-      run("UPDATE trk_criteria SET last_result = ?, last_run_at = ? WHERE id = ?", { result, os.time(), c.id })
+      tc.record_result(c.id, result, source, opts.digest)
       if result == "pass" then pass = pass + 1 else fail = fail + 1 end
     else
       unmatched[#unmatched + 1] = c.test_ref

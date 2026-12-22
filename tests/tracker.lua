@@ -51,7 +51,8 @@ local cid = tonumber(T{ noun = "criteria", action = "list", key = "STR-1" }:matc
 iserr(T{ noun = "status", key = "STR-1", status = "done" }, "strict project refuses a close with unmet criteria")
 has(T{ noun = "status", key = "STR-1", status = "done", override = true }, "criteria warnings", "override closes and warns")
 has(T{ noun = "status", key = "STR-1", status = "open" }, "[task/open]", "reopen")
-has(T{ noun = "criteria", action = "record", criterion_id = cid, result = "pass" }, "Recorded pass", "record a pass")
+-- An agent's say-so does not close a strict task (BTEST-18, tests/tracker_provenance.lua); a human's does.
+has(T{ noun = "criteria", action = "record", criterion_id = cid, result = "pass", source = "human" }, "Recorded pass", "record a pass")
 local done = T{ noun = "status", key = "STR-1", status = "done" }
 ok(done:find("^Status") and not done:find("warnings"), "a met, linked criterion closes cleanly -- got: " .. done)
 has(T{ noun = "criteria", action = "list", key = "STR-1" }, "[x]", "passing criterion marked [x]")

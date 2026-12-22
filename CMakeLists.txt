@@ -1703,6 +1703,8 @@ list(APPEND BOGGART_LUA_SUITES tracker)
 # pass-through, down is an error, remote writes ask in smart; and the tracker
 # views drawn from the server's tables (BPROJ-16, BPROJ-17)
 list(APPEND BOGGART_LUA_SUITES tracker_mcp)
+# BTEST-18: criteria results carry who recorded them; strict closes ignore agents; tracker prove
+list(APPEND BOGGART_LUA_SUITES tracker_provenance)
 # fleet_roster: one GET /fleet over Fleet processes, the serve session and the
 # scheduler's actors, with thread ids and parents; registered sources (BMUX-161)
 list(APPEND BOGGART_LUA_SUITES fleet_roster)

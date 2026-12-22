@@ -64,7 +64,8 @@ function M.ensure_schema()
     [[CREATE INDEX IF NOT EXISTS trk_tasks_parent ON trk_tasks(parent_id)]],
     [[CREATE TABLE IF NOT EXISTS trk_criteria (
         id INTEGER PRIMARY KEY, uid TEXT, task_id INTEGER NOT NULL, text TEXT NOT NULL,
-        test_ref TEXT DEFAULT '', last_result TEXT DEFAULT '', last_run_at INTEGER, created INTEGER)]],
+        test_ref TEXT DEFAULT '', last_result TEXT DEFAULT '', last_run_at INTEGER, created INTEGER,
+        source TEXT DEFAULT '', verdict_digest TEXT DEFAULT '')]],
     [[CREATE INDEX IF NOT EXISTS trk_criteria_task ON trk_criteria(task_id)]],
     [[CREATE TABLE IF NOT EXISTS trk_deps (
         task_id INTEGER NOT NULL, depends_on INTEGER NOT NULL, PRIMARY KEY (task_id, depends_on))]],
@@ -81,7 +82,32 @@ function M.ensure_schema()
         task_id INTEGER NOT NULL, repo TEXT NOT NULL, commit_hash TEXT NOT NULL, message TEXT DEFAULT '',
         linked_at INTEGER, PRIMARY KEY (task_id, commit_hash))]],
   } do d:run(sql) end
+  M.migrate_provenance(d)
   ready = true
+  return true
+end
+
+-- Who recorded a criterion's result. A strict close believes runner (boggart's
+-- own test runner), ci (a CI job's JUnit) and human (the CLI at a terminal);
+-- an agent's own say-so is shown but never closes a strict task, since the
+-- agent is the party whose work the criterion checks. legacy marks results
+-- recorded before provenance existed: still counted, with a warning.
+M.SOURCES = { runner = true, ci = true, human = true, agent = true, legacy = true }
+M.PROOF_SOURCES = { runner = true, ci = true, human = true }
+
+-- Add source and verdict_digest to a trk_criteria made before they existed.
+-- Every row is kept; the ones already there are stamped legacy, because
+-- nothing says who recorded them.
+function M.migrate_provenance(d)
+  d = d or db()
+  local have = {}
+  for _, r in ipairs(d:query("PRAGMA table_info(trk_criteria)") or {}) do have[r.name] = true end
+  if have.source and have.verdict_digest then return false end
+  if not have.source then
+    d:run("ALTER TABLE trk_criteria ADD COLUMN source TEXT DEFAULT ''")
+    d:run("UPDATE trk_criteria SET source = 'legacy'")
+  end
+  if not have.verdict_digest then d:run("ALTER TABLE trk_criteria ADD COLUMN verdict_digest TEXT DEFAULT ''") end
   return true
 end
 
@@ -386,7 +412,23 @@ end
 -- ---- criteria ------------------------------------------------------------------------
 function M.criterion_line(c)
   local mark = c.last_result == "pass" and "[x]" or (c.last_result == "fail" and "[!]" or "[ ]")
-  return string.format("- %s #%d %s%s", mark, c.id, c.text, c.test_ref ~= "" and ("  (" .. c.test_ref .. ")") or "")
+  -- Name the source only where the close gate treats it differently.
+  local by = ""
+  if c.last_result ~= "" and (c.source == "agent" or c.source == "legacy") then by = "  [" .. c.source .. "]" end
+  return string.format("- %s #%d %s%s%s", mark, c.id, c.text, c.test_ref ~= "" and ("  (" .. c.test_ref .. ")") or "", by)
+end
+
+-- record_result(id, result, source, digest) -> true | nil, err
+-- The one write path for a criterion's result, so every result carries who
+-- recorded it (and, for a runner, the sha256 of the verdict it came from).
+function M.record_result(id, result, source, digest)
+  if result ~= "pass" and result ~= "fail" then return nil, "result must be pass|fail" end
+  if not M.SOURCES[source] or source == "legacy" then
+    return nil, "source must be runner|ci|human|agent"
+  end
+  run("UPDATE trk_criteria SET last_result = ?, last_run_at = ?, source = ?, verdict_digest = ? WHERE id = ?",
+    { result, now(), source, digest or "", id })
+  return true
 end
 
 local C = {}
@@ -413,9 +455,12 @@ function C.update(a)
 end
 function C.record(a)
   local c, e = crit(a); if not c then return e end
-  if a.result ~= "pass" and a.result ~= "fail" then return err("result must be pass|fail") end
-  run("UPDATE trk_criteria SET last_result = ?, last_run_at = ? WHERE id = ?", { a.result, now(), c.id })
-  return "Recorded " .. a.result .. " for criterion #" .. c.id
+  -- No source means an agent: only the CLI and the runner say otherwise, and
+  -- the tool strips any source a model passes (M.tool.run).
+  local source = a.source ~= nil and a.source ~= "" and a.source or "agent"
+  local okr, rerr = M.record_result(c.id, a.result, source, a.verdict_digest)
+  if not okr then return err(rerr) end
+  return "Recorded " .. a.result .. " for criterion #" .. c.id .. " (source " .. source .. ")"
 end
 function C.remove(a)
   local c, e = crit(a); if not c then return e end
@@ -454,13 +499,25 @@ function M.set_status(a)
   local warnings = {}
   if s == "done" then
     local p = project_row(t.project)
+    local blocking = 0
     for _, c in ipairs(q("SELECT * FROM trk_criteria WHERE task_id = ? ORDER BY id", { t.id })) do
       local why = {}
-      if c.last_result ~= "pass" then why[#why + 1] = "unmet" end
+      if c.last_result ~= "pass" then why[#why + 1] = "unmet"
+      elseif c.source == "agent" then why[#why + 1] = "pass recorded by an agent, not a runner, CI or a human"
+      elseif not M.PROOF_SOURCES[c.source or ""] and c.source ~= "legacy" then
+        why[#why + 1] = "pass has no recorded source"
+      end
       if c.test_ref == "" then why[#why + 1] = "unlinked" end
-      if #why > 0 then warnings[#warnings + 1] = string.format("#%d %s (%s)", c.id, c.text, table.concat(why, ", ")) end
+      if #why > 0 then
+        blocking = blocking + 1
+        warnings[#warnings + 1] = string.format("#%d %s (%s)", c.id, c.text, table.concat(why, ", "))
+      elseif c.source == "legacy" then
+        -- Counted, so existing trackers keep closing, but said out loud.
+        warnings[#warnings + 1] = string.format("#%d %s (legacy: recorded before provenance; rerun to prove it)",
+          c.id, c.text)
+      end
     end
-    if #warnings > 0 and p.close_policy == "strict" and not truthy(a.override) then
+    if blocking > 0 and p.close_policy == "strict" and not truthy(a.override) then
       return err("`" .. t.key .. "` cannot close: project " .. p.key .. " is strict and criteria are not met:\n- "
         .. table.concat(warnings, "\n- ") .. "\n(override=true closes anyway)")
     end
@@ -964,7 +1021,8 @@ function M.task_detail(key)
   local crit = {}
   for _, c in ipairs(q("SELECT * FROM trk_criteria WHERE task_id = ? ORDER BY id", { t.id })) do
     crit[#crit + 1] = { id = math.tointeger(c.id), text = c.text, test_ref = c.test_ref or "",
-      last_result = c.last_result or "", last_run_at = math.tointeger(c.last_run_at) }
+      last_result = c.last_result or "", last_run_at = math.tointeger(c.last_run_at),
+      source = c.source or "", verdict_digest = c.verdict_digest or "" }
   end
   local kids = {}
   for _, c in ipairs(q("SELECT key, kind, status, title FROM trk_tasks WHERE parent_id = ? ORDER BY sort_order", { t.id })) do
@@ -1316,7 +1374,14 @@ M.tool = {
     },
     required = { "noun" },
   },
-  run = function(a) return M.call(a) end,
+  -- A model cannot say who recorded a result: whatever it passes, a criterion
+  -- it records is source=agent.
+  run = function(a)
+    local b = {}
+    for k, v in pairs(a or {}) do b[k] = v end
+    b.source, b.verdict_digest = "agent", nil
+    return M.call(b)
+  end,
 }
 
 function M.register()

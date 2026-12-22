@@ -9,7 +9,14 @@
 --       boggart tracker issue sync project=BOG
 --   boggart tracker export-file [path] [project=K,...]   (default .boggart/tracker.jsonl)
 --   boggart tracker import-file [path]
---   boggart tracker record-junit <results.xml> [project=K,...]
+--   boggart tracker record-junit <results.xml> [project=K,...]   (source=ci)
+--   boggart tracker prove <TASK> [root=DIR] [profile=NAME] [criterion=N]
+--       run the criteria's tests with boggart.tests.lua under root (default
+--       .) and record the results as source=runner; exit 0 all pass, 1 a
+--       failure, 2 inconclusive (a ref that matches no test)
+--
+-- A result recorded here (criteria record) is source=human: someone at a
+-- terminal said so. The agent-facing tool records source=agent instead.
 --
 -- Exit status is 1 when the answer is an error, so a CI step fails on it.
 -- Values are strings (the tool coerces); `true`/`false` pass as booleans.
@@ -59,11 +66,24 @@ function M.run(args)
     if not out then return "Error: " .. tostring(err), 1 end
     return out, 0
   end
+  if first == "prove" then
+    local key = args[2]
+    local rest = 3
+    if key and key:find("=", 1, true) then key, rest = nil, 2 end
+    local a, e = kv(args, rest)
+    if not a then return "Error: " .. e, 1 end
+    if not key and not a.criterion then return "Error: prove needs a task key or criterion=N", 1 end
+    local prove = require("tracker_prove")
+    local r, perr = prove.run{ key = key, criterion = a.criterion, root = a.root, profile = a.profile }
+    if not r then return "Error: " .. tostring(perr), 1 end
+    return prove.text(r), r.exit_code
+  end
   if first and NOUNS[first] then
     local a, e = kv(args, NO_ACTION[first] and 2 or 3)
     if not a then return "Error: " .. e, 1 end
     a.noun = first
     if not NO_ACTION[first] then a.action = args[2] end
+    if first == "criteria" then a.source, a.verdict_digest = "human", nil end
     local out = tc.call(a)
     return out, (type(out) == "string" and out:find("^Error:")) and 1 or 0
   end
