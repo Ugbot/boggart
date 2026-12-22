@@ -35,7 +35,7 @@ local ok,why=xpcall(function()
   admin=Client.new{socket=socket};layout=Layout.new{socket=socket};good(function(cb)layout:start(cb)end)
   command('workspace_create',{title='Shared 🦊'})
   local w=layout:view().workspaces[1];local s=w.surfaces[1];local pane=s.tree.id
-  local script=[[stty -echo; printf 'READY é 👩‍💻 🇬🇧\r\n'; while IFS= read -r line; do printf 'ECHO:%s\r\n' "$line"; done]]
+  local script=[[stty -echo; printf 'READY é 👩‍💻 🇬🇧\r\n'; printf '\033[3mITAL\033[0m \033[9mSTRK\033[0m \033[38;2;1;2;3mRGB\033[0m\r\n'; while IFS= read -r line; do printf 'ECHO:%s\r\n' "$line"; done]]
   local record=request('POST','/terminals',{cmd='/bin/sh',args={'-c',script},cols=80,rows=24,history=32})
   command('view_add',{workspace_id=w.id,surface_id=s.id,pane_id=pane,view={kind='terminal',terminal_id=record.id,generation=record.generation,title='One 🦊'}})
   local scene=Canvas.layout(layout:view(),100,24)
@@ -43,9 +43,25 @@ local ok,why=xpcall(function()
   local command_line='before=$(stty -g); '..q(uv.exepath())..' bmux --socket '..q(socket)
     ..'; status=$?; after=$(stty -g); [ "$before" = "$after" ] || exit 91; exit "$status"'
   child=assert(terminal.open{cmd='/bin/sh',args={'-c',command_line},cols=100,rows=24,history=128,
-    env={'HOME='..dir..'/home','BOGGART_HOME='..dir..'/home/.boggart'}})
+    env={'HOME='..dir..'/home','BOGGART_HOME='..dir..'/home/.boggart','COLORTERM=truecolor'}})
   await(function()return screen():find('READY',1,true)and screen():find('[read-only]',1,true)end,'real CLI joins read-only')
   assert(screen():find('é',1,true)and screen():find('👩‍💻',1,true)and screen():find('🇬🇧',1,true),'actual emitted frame preserves complete clusters')
+  -- BMUX-320: the pane's italic, strike and 24-bit colour survive the cTUI's
+  -- own re-emission, read back from the outer terminal that parsed it.
+  local function styled(word)
+    local _,rows=child:geometry()
+    for y=1,rows do
+      local cells=child:row(y).cells;local text={}
+      for _,c in ipairs(cells)do text[#text+1]=c.text~='' and c.text or ' 'end
+      local at=table.concat(text):find(word,1,true)
+      if at then return cells[at].style end
+    end
+  end
+  await(function()return styled('RGB')end,'styled pane row painted')
+  assert(styled('ITAL').attrs&terminal.ITALIC~=0,'italic reaches the host terminal')
+  assert(styled('STRK').attrs&terminal.STRIKE~=0,'strikethrough reaches the host terminal')
+  local fg=styled('RGB').fg
+  assert(fg&terminal.COLOR_RGB~=0 and fg&0xffffff==0x010203,'truecolor host gets the exact 24-bit colour')
   assert(request('GET','/terminals/'..record.id).pid==record.pid)
   child:write('FORBIDDEN\r');uv.run('nowait')
   competitor=good(function(cb)admin:attach(record.id,record.generation,{tail=0},cb)end)

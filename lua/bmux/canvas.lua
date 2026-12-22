@@ -7,7 +7,7 @@ local palette={'000000','cd0000','00cd00','cdcd00','0000ee','cd00cd','00cdcd','e
   '7f7f7f','ff0000','00ff00','ffff00','5c5cff','ff00ff','00ffff','ffffff'}
 local cube={0,95,135,175,215,255}
 local attrs={}
-for n=0,15 do attrs[n]={bold=n&1~=0,dim=n&2~=0,underline=n&4~=0,reverse=n&8~=0}end
+for n=0,63 do attrs[n]={bold=n&1~=0,dim=n&2~=0,underline=n&4~=0,reverse=n&8~=0,italic=n&16~=0,strike=n&32~=0}end
 local function color(value)
   if value==0 then return nil end
   if value&terminal.COLOR_RGB~=0 then return string.format('%06x',value&0xffffff) end
@@ -54,6 +54,8 @@ local function cell(tc,x,y,c,width,cursor,reverse,mark)
   if style.attrs&terminal.BOLD~=0 then attr=attr|1 end
   if style.attrs&terminal.FAINT~=0 then attr=attr|2 end
   if style.attrs&terminal.UNDERLINE_MASK~=0 then attr=attr|4 end
+  if style.attrs&terminal.ITALIC~=0 then attr=attr|16 end
+  if style.attrs&terminal.STRIKE~=0 then attr=attr|32 end
   if (style.attrs&terminal.INVERSE~=0)~=reverse then attr=attr|8 end
   if cursor then attr=attr~8 end
   if mark then attr=(attr~8)|4 end -- a find match (BMUX-27): reversed and underlined

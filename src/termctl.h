@@ -66,12 +66,30 @@ extern "C" {
 #define TC_DIM        0x02
 #define TC_UNDERLINE  0x04
 #define TC_REVERSE    0x08
+#define TC_ITALIC     0x10
+#define TC_STRIKE     0x20
 
 /* ---- colours ------------------------------------------------------------
- * Colours are 256-colour palette indices (0..255), emitted as portable
- * 38;5;n / 48;5;n SGR. Pass -1 (TC_DEFAULT) for the terminal's default
- * foreground/background (SGR 39 / 49). */
+ * A colour is a 256-colour palette index (0..255), emitted as portable
+ * 38;5;n / 48;5;n SGR, or a 24-bit TC_RGB(r,g,b) value. RGB colours go out as
+ * 38;2;r;g;b when the host terminal takes truecolor (tc_truecolor) and are
+ * quantised to the nearest palette entry otherwise, so callers keep full
+ * colour and never need to know what the host supports. Pass -1
+ * (TC_DEFAULT) for the terminal's default foreground/background (SGR 39/49).
+ * Any other value degrades to the default. */
 #define TC_DEFAULT (-1)
+#define TC_RGB_FLAG 0x1000000
+#define TC_RGB(r, g, b) \
+    (TC_RGB_FLAG | (((r) & 0xff) << 16) | (((g) & 0xff) << 8) | ((b) & 0xff))
+
+/* Nearest xterm-256 index for an 8-bit RGB triple (colour cube or grey ramp,
+ * whichever is closer). */
+int  tc_rgb_to_256(int r, int g, int b);
+
+/* Truecolor output: on (1), off (0), or query only (-1). Returns the setting
+ * in force after the call. tc_init sets it from COLORTERM (truecolor/24bit);
+ * a change forces a full repaint on the next flush. */
+int  tc_truecolor(int on);
 
 /* ---- event model -------------------------------------------------------- */
 /* Modifier bits for .mods (xterm encoding minus one: shift=1, alt=2, ctrl=4). */

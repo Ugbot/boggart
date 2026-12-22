@@ -202,6 +202,50 @@ static void clusters(void) {
     close(saved); fclose(capture);
 }
 
+/* Read everything written to the capture since `from`. */
+static char *captured(FILE *capture, off_t from) {
+    off_t end = lseek(fileno(capture), 0, SEEK_CUR);
+    assert(end >= from);
+    char *text = calloc((size_t)(end - from) + 1, 1);
+    assert(text);
+    assert(pread(fileno(capture), text, (size_t)(end - from), from) == end - from);
+    return text;
+}
+
+/* BMUX-320: italic/strike SGR, 24-bit colour when the host takes it, and the
+ * nearest palette index when it does not. */
+static void styles(void) {
+    FILE *capture = tmpfile();
+    assert(capture);
+    int saved = dup(STDOUT_FILENO);
+    assert(saved >= 0 && dup2(fileno(capture), STDOUT_FILENO) >= 0);
+    tc_truecolor(0);
+    tc_clear();
+    tc_set(0, 0, 'S', TC_RGB(1, 2, 3), TC_RGB(250, 250, 250), TC_ITALIC | TC_STRIKE);
+    tc_flush();
+    char *out = captured(capture, 0);
+    assert(strstr(out, "\x1b[0;3;9;38;5;16;48;5;231mS"));
+    free(out);
+    off_t mark = lseek(fileno(capture), 0, SEEK_CUR);
+    assert(tc_truecolor(-1) == 0 && tc_truecolor(1) == 1);
+    tc_flush(); /* same cells: the switch alone must repaint */
+    out = captured(capture, mark);
+    assert(strstr(out, "\x1b[0;3;9;38;2;1;2;3;48;2;250;250;250mS"));
+    free(out);
+    /* Out-of-range values that are not RGB still fall back to the default. */
+    tc_set(0, 0, 'S', 0x2000000, 300, 0);
+    mark = lseek(fileno(capture), 0, SEEK_CUR);
+    tc_flush();
+    out = captured(capture, mark);
+    assert(strstr(out, "\x1b[0;39;49mS"));
+    free(out);
+    tc_truecolor(0);
+    tc_clear();
+    tc_flush();
+    assert(dup2(saved, STDOUT_FILENO) >= 0);
+    close(saved); fclose(capture);
+}
+
 int main(void) {
     /* Width regressions from the old partial termctl table, independent of
      * tty availability: Hebrew/Kawi marks, a flag component and an unassigned
@@ -221,6 +265,7 @@ int main(void) {
     }
 
     clusters();
+    styles();
     paint();
 
     /* The caller owns the loop: one poll + (re)paint per iteration. */

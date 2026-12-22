@@ -250,8 +250,11 @@ once with zero history. The screen must still fit the host's frame limit. This
 observation fallback never replays a terminal input or agent command.
 Clusters retain the native 65-scalar limit and authoritative cell width; terminal
 font and width-policy support still determines how an external terminal paints
-those bytes. RGB colors map to termctl's portable 256-color palette. SDL shaping
-and color glyph rendering remain Studio features.
+those bytes. Pane cells keep bold, faint, italic, underline, inverse and
+strikethrough. RGB colors go out as 24-bit SGR when the host terminal advertises
+truecolor (`COLORTERM=truecolor` or `24bit`) and as the nearest of termctl's
+256-color palette otherwise (`tc.truecolor(on)` overrides the detection).
+SDL shaping and color glyph rendering remain Studio features.
 
 Agent references without a published terminal show an unavailable notice.
 [Server restart restore](bmux-journal.md) now reconstructs saved sessions with

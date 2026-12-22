@@ -9,9 +9,9 @@
  * in:
  *
  *   colour   callers pass hex strings ("7fb77e") or nil; termctl wants a
- *            256-colour palette index (0..255) or -1 for the terminal default.
- *            hex_to_256 does the standard 6x6x6 colour-cube + grayscale-ramp
- *            nearest-match so no caller ever computes an xterm index by hand.
+ *            TC_RGB value or -1 for the terminal default. The full 24 bits go
+ *            through: termctl itself emits truecolor or quantises to the
+ *            xterm-256 palette at flush, depending on what the host takes.
  *
  *   event    tc_poll returns a flat C struct with overloaded fields (mx/my
  *            double as resize w/h); l_poll fans it out into the named Lua
@@ -39,47 +39,7 @@
  * lhttp.c). Declared after lua.h so lua_State is a known type. */
 extern uv_loop_t *luv_loop(lua_State *L);
 
-/* ---- colour: hex "rrggbb" -> nearest xterm-256 index -------------------- */
-
-/* The six component levels of the 6x6x6 colour cube (indices 16..231). Not
- * evenly spaced: xterm jumps 0->95 then steps by 40, so a nearest-match by
- * value (rather than v/51) is what actually lands on the right cube cell. */
-static const int CUBE[6] = {0, 95, 135, 175, 215, 255};
-
-static int nearest_cube(int v) {
-  int best = 0, bestd = 1 << 30;
-  for (int i = 0; i < 6; i++) {
-    int d = v - CUBE[i];
-    if (d < 0) d = -d;
-    if (d < bestd) { bestd = d; best = i; }
-  }
-  return best;
-}
-
-static int dist2(int r, int g, int b, int r2, int g2, int b2) {
-  int dr = r - r2, dg = g - g2, db = b - b2;
-  return dr * dr + dg * dg + db * db;
-}
-
-/* Map an 8-bit RGB triple to the closest palette index, choosing between the
- * best colour-cube cell and the best grayscale-ramp step (232..255, values
- * 8 + 10*i) by true RGB distance -- a near-grey that the cube would quantise
- * badly then reads correctly off the ramp, and vice versa. */
-static int rgb_to_256(int r, int g, int b) {
-  int ri = nearest_cube(r), gi = nearest_cube(g), bi = nearest_cube(b);
-  int cube_idx = 16 + 36 * ri + 6 * gi + bi;
-  int cube_d = dist2(r, g, b, CUBE[ri], CUBE[gi], CUBE[bi]);
-
-  int gi_ramp = (r + g + b) / 3 - 8;
-  gi_ramp = (gi_ramp + 5) / 10;            /* round to nearest of the 24 steps */
-  if (gi_ramp < 0) gi_ramp = 0;
-  if (gi_ramp > 23) gi_ramp = 23;
-  int gv = 8 + 10 * gi_ramp;
-  int gray_idx = 232 + gi_ramp;
-  int gray_d = dist2(r, g, b, gv, gv, gv);
-
-  return gray_d < cube_d ? gray_idx : cube_idx;
-}
+/* ---- colour: hex "rrggbb" -> TC_RGB -------------------------------------- */
 
 static int hexnib(int c) {
   if (c >= '0' && c <= '9') return c - '0';
@@ -89,7 +49,7 @@ static int hexnib(int c) {
 }
 
 /* A colour argument: nil -> TC_DEFAULT (-1); "rrggbb" (optional leading '#')
- * -> nearest palette index. A malformed string also degrades to the default
+ * -> TC_RGB. A malformed string also degrades to the default
  * rather than raising -- a paint call must not blow up the frame. */
 static int check_colour(lua_State *L, int idx) {
   if (lua_isnoneornil(L, idx)) return TC_DEFAULT;
@@ -106,11 +66,11 @@ static int check_colour(lua_State *L, int idx) {
   int r = v[0] * 16 + v[1];
   int g = v[2] * 16 + v[3];
   int b = v[4] * 16 + v[5];
-  return rgb_to_256(r, g, b);
+  return TC_RGB(r, g, b);
 }
 
-/* An attribute argument: nil -> 0; { bold=, dim=, underline=, reverse= } ->
- * the TC_* bitflags. Any truthy field sets its flag. */
+/* An attribute argument: nil -> 0; { bold=, dim=, italic=, underline=,
+ * reverse=, strike= } -> the TC_* bitflags. Any truthy field sets its flag. */
 static int check_attr(lua_State *L, int idx) {
   if (lua_isnoneornil(L, idx)) return 0;
   luaL_checktype(L, idx, LUA_TTABLE);
@@ -119,6 +79,8 @@ static int check_attr(lua_State *L, int idx) {
   lua_getfield(L, idx, "dim");       if (lua_toboolean(L, -1)) a |= TC_DIM;       lua_pop(L, 1);
   lua_getfield(L, idx, "underline"); if (lua_toboolean(L, -1)) a |= TC_UNDERLINE; lua_pop(L, 1);
   lua_getfield(L, idx, "reverse");   if (lua_toboolean(L, -1)) a |= TC_REVERSE;   lua_pop(L, 1);
+  lua_getfield(L, idx, "italic");    if (lua_toboolean(L, -1)) a |= TC_ITALIC;    lua_pop(L, 1);
+  lua_getfield(L, idx, "strike");    if (lua_toboolean(L, -1)) a |= TC_STRIKE;    lua_pop(L, 1);
   return a;
 }
 
@@ -204,6 +166,13 @@ static int l_title(lua_State *L) {
   const char *s = luaL_checklstring(L, 1, &n);
   tc_title(s, n);
   return 0;
+}
+
+/* tc.truecolor([on]) -> on: query, or force truecolor output on/off. */
+static int l_truecolor(lua_State *L) {
+  int on = lua_isnoneornil(L, 1) ? -1 : lua_toboolean(L, 1);
+  lua_pushboolean(L, tc_truecolor(on));
+  return 1;
 }
 
 /* tc.size() -> w, h */
@@ -393,6 +362,7 @@ static const luaL_Reg tc_lib[] = {
   {"title",    l_title},
   {"snapshot", l_snapshot},
   {"size",     l_size},
+  {"truecolor", l_truecolor},
   {"request_resize", l_request_resize},
   {"clear",    l_clear},
   {"set",      l_set},

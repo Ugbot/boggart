@@ -29,7 +29,8 @@
 
 /* ------------------------------------------------------------------ cell -- */
 /* Fields are compared explicitly (never memcmp) so struct padding cannot
- * produce phantom diffs. fg/bg are int16_t to carry the -1 "default" sentinel.
+ * produce phantom diffs. fg/bg are int32_t to carry the -1 "default" sentinel
+ * and 24-bit TC_RGB values alongside palette indices.
  * A cell with ch == 0 is a wide continuation owned by the cell to its left.
  * Single scalars are inline; longer clusters share an immutable payload
  * between front/back buffers until repaint, clear, resize or shutdown. */
@@ -40,8 +41,8 @@ typedef struct {
 typedef struct {
     uint32_t ch;    /* Unicode scalar; ' ' when blank; 0 = wide continuation */
     tc_cluster *cluster; /* shared immutable UTF-8 for multiple scalars */
-    int16_t  fg;    /* 0..255 palette index, or -1 = default                 */
-    int16_t  bg;
+    int32_t  fg;    /* 0..255 palette index, TC_RGB value, or -1 = default   */
+    int32_t  bg;
     uint8_t  attr;  /* TC_* bitflags                                         */
     uint8_t  width; /* explicit source width; 0 for continuation */
 } tc_cell;
@@ -105,6 +106,7 @@ static struct {
     int              attached;
     int              saved_infl;  /* infd's O_NONBLOCK state before we attached  */
     int              title_pushed; /* tc_title saved the terminal's title (XTWINOPS 22) */
+    int              truecolor;    /* emit TC_RGB as 38;2 rather than quantise   */
 } T;
 
 /* =====================================================================
@@ -415,6 +417,64 @@ static void erase_at(int x, int y) {
     blank_cell(&T.back[idx]);
 }
 
+/* ---- colour ---- */
+/* The six component levels of the xterm 6x6x6 colour cube (indices 16..231).
+ * Not evenly spaced: xterm jumps 0->95 then steps by 40, so a nearest match by
+ * value (rather than v/51) is what lands on the right cube cell. */
+static const int CUBE[6] = {0, 95, 135, 175, 215, 255};
+
+static int nearest_cube(int v) {
+    int best = 0, bestd = 1 << 30;
+    for (int i = 0; i < 6; i++) {
+        int d = v - CUBE[i];
+        if (d < 0) d = -d;
+        if (d < bestd) { bestd = d; best = i; }
+    }
+    return best;
+}
+
+static int dist2(int r, int g, int b, int r2, int g2, int b2) {
+    int dr = r - r2, dg = g - g2, db = b - b2;
+    return dr * dr + dg * dg + db * db;
+}
+
+/* Choose between the best cube cell and the best grey-ramp step (232..255,
+ * values 8 + 10*i) by true RGB distance: a near-grey the cube would quantise
+ * badly reads correctly off the ramp, and vice versa. */
+int tc_rgb_to_256(int r, int g, int b) {
+    int ri = nearest_cube(r), gi = nearest_cube(g), bi = nearest_cube(b);
+    int cube_idx = 16 + 36 * ri + 6 * gi + bi;
+    int cube_d = dist2(r, g, b, CUBE[ri], CUBE[gi], CUBE[bi]);
+    int ramp = ((r + g + b) / 3 - 8 + 5) / 10;
+    if (ramp < 0) ramp = 0;
+    if (ramp > 23) ramp = 23;
+    int gv = 8 + 10 * ramp;
+    return dist2(r, g, b, gv, gv, gv) < cube_d ? 232 + ramp : cube_idx;
+}
+
+static int valid_colour(int c) {
+    if (c >= -1 && c <= 255) return c;
+    if ((c & ~0xffffff) == TC_RGB_FLAG) return c;
+    return -1;
+}
+
+/* Front cells keep their colour values across a truecolor switch, so without
+ * this the diff would see nothing to repaint and the old encoding would stay
+ * on screen. */
+static void invalidate_front(void) {
+    if (!T.front) return;
+    size_t n = (size_t)T.w * (size_t)T.h;
+    for (size_t i = 0; i < n; i++) T.front[i].fg = -2;
+}
+
+int tc_truecolor(int on) {
+    if (on >= 0 && !!on != T.truecolor) {
+        T.truecolor = !!on;
+        invalidate_front();
+    }
+    return T.truecolor;
+}
+
 int tc_put_cluster(int x, int y, const char *text, size_t length, int width,
                    int fg, int bg, int attr) {
     if (!T.back || x < 0 || y < 0 || x >= T.w || y >= T.h) return 0;
@@ -451,8 +511,8 @@ int tc_put_cluster(int x, int y, const char *text, size_t length, int width,
         cluster->length = length;
         memcpy(cluster->text, text, length);
     }
-    if (fg < -1 || fg > 255) fg = -1;
-    if (bg < -1 || bg > 255) bg = -1;
+    fg = valid_colour(fg);
+    bg = valid_colour(bg);
     int idx = y * T.w + x;
     erase_at(x, y);
     int clipped = width == 2 && x + 1 == T.w;
@@ -461,14 +521,14 @@ int tc_put_cluster(int x, int y, const char *text, size_t length, int width,
     T.back[idx].ch = first;
     T.back[idx].cluster = cluster;
     T.back[idx].width = (uint8_t)width;
-    T.back[idx].fg = (int16_t)fg;
-    T.back[idx].bg = (int16_t)bg;
+    T.back[idx].fg = fg;
+    T.back[idx].bg = bg;
     T.back[idx].attr = (uint8_t)attr;
 
     if (width == 2) {
             T.back[idx + 1].ch = 0; /* continuation marker */
-            T.back[idx + 1].fg = (int16_t)fg;
-            T.back[idx + 1].bg = (int16_t)bg;
+            T.back[idx + 1].fg = fg;
+            T.back[idx + 1].bg = bg;
             T.back[idx + 1].attr = (uint8_t)attr;
             T.back[idx + 1].width = 0;
     }
@@ -528,25 +588,40 @@ static void ob_uint(unsigned v) {
     ob_mem(tmp + i, (size_t)(12 - i));
 }
 
+/* One colour parameter group. base is 38 (fg) or 48 (bg); default is base+1. */
+static void ob_colour(int c, unsigned base) {
+    ob_str(";");
+    if (c < 0) {
+        ob_uint(base + 1);
+        return;
+    }
+    ob_uint(base);
+    if (c & TC_RGB_FLAG) {
+        int r = (c >> 16) & 0xff, g = (c >> 8) & 0xff, b = c & 0xff;
+        if (T.truecolor) {
+            ob_str(";2;");
+            ob_uint((unsigned)r); ob_str(";");
+            ob_uint((unsigned)g); ob_str(";");
+            ob_uint((unsigned)b);
+            return;
+        }
+        c = tc_rgb_to_256(r, g, b);
+    }
+    ob_str(";5;");
+    ob_uint((unsigned)c);
+}
+
 /* Emit a full SGR for (fg,bg,attr): reset, then attrs, then colours. */
 static void ob_sgr(int fg, int bg, int attr) {
     ob_str("\x1b[0");
     if (attr & TC_BOLD) ob_str(";1");
     if (attr & TC_DIM) ob_str(";2");
+    if (attr & TC_ITALIC) ob_str(";3");
     if (attr & TC_UNDERLINE) ob_str(";4");
     if (attr & TC_REVERSE) ob_str(";7");
-    if (fg < 0) {
-        ob_str(";39");
-    } else {
-        ob_str(";38;5;");
-        ob_uint((unsigned)fg);
-    }
-    if (bg < 0) {
-        ob_str(";49");
-    } else {
-        ob_str(";48;5;");
-        ob_uint((unsigned)bg);
-    }
+    if (attr & TC_STRIKE) ob_str(";9");
+    ob_colour(fg, 38);
+    ob_colour(bg, 48);
     ob_str("m");
 }
 
@@ -1162,6 +1237,13 @@ int tc_init(void) {
         raw.c_cc[VTIME] = 0;
         if (tcsetattr(T.infd, TCSAFLUSH, &raw) == 0) T.raw_active = 1;
     }
+
+    /* COLORTERM is the de-facto truecolor advertisement (set by iTerm2, kitty,
+     * WezTerm, Ghostty, VTE, Windows Terminal, and forwarded by tmux when the
+     * outer terminal has it). Without it, quantising is the safe default. */
+    const char *colorterm = getenv("COLORTERM");
+    T.truecolor = colorterm && (!strcmp(colorterm, "truecolor") ||
+                                !strcmp(colorterm, "24bit"));
 
     query_size(&T.w, &T.h);
     if (alloc_grid(T.w, T.h) != 0) {
