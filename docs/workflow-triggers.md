@@ -99,14 +99,26 @@ policy. Status includes binding availability, last/next UTC time and occurrence
 outcomes. Missing current host bindings remain unavailable after restart.
 
 The TZif reader follows [RFC 8536 sections 3.1–3.3](https://www.rfc-editor.org/rfc/rfc8536.html#section-3).
-It reads `/usr/share/zoneinfo`; a trusted host can supply an installed database
-with `require('trigger_timezone').configure(directory)`. UTC needs no database.
-Explicit transitions and constant-offset POSIX footers are supported. Dates
-requiring future DST footer rules are refused as `timezone_horizon_exceeded`;
-leap-second tables are refused. There is no ambient process timezone mutation.
-Native Windows timezone lookup is not implemented: use UTC or an installed TZif
-database. OS database updates are an external dependency and should be monitored
-by the deploying host.
+It looks for the zone under `$TZDIR`, `/usr/share/zoneinfo`, `/usr/lib/zoneinfo`,
+`/usr/share/lib/zoneinfo` and `/etc/zoneinfo`; a trusted host can name one
+directory instead with `require('trigger_timezone').configure(directory)`
+(`configure(nil)` restores the search). UTC needs no database. After a file's
+last explicit transition its POSIX footer rule governs, DST included
+(`GMT0BST,M3.5.0/1,M10.5.0`: `Mm.w.d`, `Jn` and `n` dates, negative and
+extended transition times), so slim databases and dates past 2037 resolve. A
+footer that names DST without a rule is refused (`timezone_rule_unsupported`)
+rather than given an implementation's default, and instants past the last
+transition of such a file fail closed as `timezone_horizon_exceeded`.
+Leap-second tables are refused. There is no ambient process timezone mutation.
+
+Where no database holds the zone (Windows, slim containers), the bundled table
+`lua/trigger_timezone_rules.lua` gives each IANA zone in `zone.tab` (plus a few
+common aliases) its current POSIX rule. That rule describes the zone from now
+on, which is all a trigger asks; it does not reproduce historical offsets.
+Regenerate the table with `tools/gen_tz_rules.py` when tzdata changes. A name
+known to neither is refused as `timezone_unknown: <name>`; Windows zone names
+(`GMT Standard Time`) are not mapped. OS database updates are an external
+dependency and should be monitored by the deploying host.
 
 `recover(id, occurrence, quiescent)` can reconstruct a replay-v1 run with the
 original context/dependency pins and current registry/policy. The supervisor's

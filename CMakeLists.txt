@@ -1767,6 +1767,8 @@ list(APPEND BOGGART_LUA_SUITES workflow_novel)
 list(APPEND BOGGART_LUA_SUITES workflow_triggers)
 # BSWARM-73: cron, RRULE and weekday trigger schedules
 list(APPEND BOGGART_LUA_SUITES workflow_schedules)
+# BSWARM-99: DST from TZif footer rules; bundled rules where no zoneinfo exists
+list(APPEND BOGGART_LUA_SUITES trigger_timezone)
 # BSWARM-93: wall-clock deadlines stop running and parked workflows
 list(APPEND BOGGART_LUA_SUITES workflow_deadline)
 list(APPEND BOGGART_LUA_SUITES searchroute)
