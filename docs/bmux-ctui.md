@@ -106,9 +106,13 @@ layout, **Ctrl-Alt-S** (or the toolbar's **Sidebar**, or
 `bmux:toggle-workspace-sidebar`) docks the column on the left;
 `studio/data/core/workspacesidebar.lua` lays out `workspaceview.lines` in cells
 of the code font and computes nothing itself, and a click on a line selects
-that workspace on the server. `tests/studio_bmux_sidebar.lua` checks that at
-every width from 0 to 60 cells the studio's lines are exactly the view model's
-and fit.
+that workspace on the server. **Ctrl-Alt-Shift-S** (or the toolbar's **Tabs**,
+or `bmux:toggle-workspace-tabs`) shows the horizontal variant, the same
+`workspaceview.tabs` line the cTUI's Ctrl-B B draws, as one row over the panes
+(`studio/data/core/workspacetabs.lua`); a click on a tab selects that
+workspace. The two share one metadata source, which sleeps only when both are
+hidden. `tests/studio_bmux_sidebar.lua` checks that at every width from 0 to 60
+cells the studio's lines and tabs are exactly the view model's and fit.
 
 Idle costs nothing: with 100 idle panes and the sidebar open, the cTUI and
 `boggart serve` stay under 0.5% of a core (`tests/bmux_idle_cpu.lua`; measured

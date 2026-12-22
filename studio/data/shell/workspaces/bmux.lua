@@ -170,8 +170,13 @@ function M.enter()
   if not M.sidebar then
     M.sidebar = require("core.workspacesidebar")(M)
     core.root_view:get_primary_node():split("left", M.sidebar, true)
+    -- its one-row variant over the panes, the cTUI's Ctrl-B B
+    M.tabs = require("core.workspacetabs")(M, M.sidebar.meta)
+    core.root_view:get_primary_node():split("up", M.tabs, true)
+    M.sidebar.partner, M.tabs.partner = M.tabs, M.sidebar
   end
   M.sidebar.visible = M.sidebar_on == true
+  M.tabs.visible = M.tabs_on == true
   if M.session then M.session:apply();return end
   if M.suppress_initial then return end
   if connect_project_server()then return end
@@ -194,6 +199,7 @@ end
 function M.leave()
   if M.toolbar then M.toolbar.visible = false end
   if M.sidebar then M.sidebar.visible = false end
+  if M.tabs then M.tabs.visible = false end
   if M.local_connecting then
     M.local_connecting=false
     if M.local_pending then M.local_pending:disconnect();M.local_pending=nil end
@@ -233,6 +239,10 @@ command.add(in_bmux, {
     M.sidebar_on = not M.sidebar_on
     if M.sidebar then M.sidebar:toggle(M.sidebar_on) end
   end,
+  ["bmux:toggle-workspace-tabs"] = function()
+    M.tabs_on = not M.tabs_on
+    if M.tabs then M.tabs:toggle(M.tabs_on) end
+  end,
 })
 keymap.add {
   ["cmd+t"] = "bmux:new-terminal",
@@ -243,6 +253,7 @@ keymap.add {
   ["ctrl+alt+d"] = "bmux:split-right",
   ["ctrl+alt+shift+d"] = "bmux:split-down",
   ["ctrl+alt+s"] = "bmux:toggle-workspace-sidebar",
+  ["ctrl+alt+shift+s"] = "bmux:toggle-workspace-tabs",
 }
 
 return M

@@ -4,7 +4,10 @@
 -- workspace with the checkout's branch and dirty count; at every width its
 -- lines are exactly bmux.workspaceview's (the view model the cTUI draws) and
 -- fit; a click on the second workspace selects it on the server; toggling
--- it off gives the width back.
+-- it off gives the width back. The horizontal variant (Ctrl-Alt-Shift-S) is
+-- workspaceview's tabs line at every width, a click on a tab selects, and
+-- it shares the sidebar's metadata source, which sleeps only when both are
+-- hidden.
 local application=require 'core'
 if package.config:sub(1,1)=='\\'then application.quit(true);return end
 application.add_thread(function()
@@ -98,9 +101,40 @@ application.add_thread(function()
     await(function()return joined.client:view().selected_workspace_id==w2.id end,'a click selects the workspace on the server')
     await(function()return has('▸ 2 Second')end,'the sidebar follows the selection')
 
+    -- the horizontal variant: one row of workspaceview's tabs over the panes
+    local tabs=ws.tabs
+    assert(tabs and not tabs.visible,'the tabs row is docked, hidden until asked')
+    assert(tabs.meta==side.meta,'the tabs share the sidebar\'s metadata source')
+    command.perform('bmux:toggle-workspace-tabs')
+    await(function()return tabs.visible and tabs.size.y>0 and tabs.line
+      and tabs.line:find('▸2 Second',1,true)and tabs.line:find('1 Checkout ⎇side/x●',1,true)end,
+      'the tabs row shows both workspaces, the selected one marked, with the branch')
+    for cols=0,60 do
+      local line,spans=tabs:layout(cols)
+      local want,wspans=WV.tabs(side:model(),cols)
+      assert(line==want,'tabs differ from the view model at width '..cols)
+      assert(#spans==#wspans,'tab spans differ at width '..cols)
+      assert(WV.display_width(line)<=cols,'tabs overflow at width '..cols..': '..line)
+    end
+    -- a click on the first tab selects that workspace on the server
+    local first
+    for _,sp in ipairs(tabs.spans)do if sp.row==1 then first=sp end end
+    assert(first,'the first workspace has a tab')
+    local cw,tlh=tabs:cell()
+    local tx=math.floor(tabs.position.x+style.padding.x+(first.from+0.5)*cw)
+    local ty=math.floor(tabs.position.y+style.padding.y+tlh/2)
+    assert(tabs:tab_at(tx)==1,'the click lands on the first tab')
+    system._test_event{type='mousepressed',button=1,x=tx,y=ty};system._test_event{type='mousereleased',button=1,x=tx,y=ty}
+    await(function()return joined.client:view().selected_workspace_id==w1.id end,'a click on a tab selects the workspace on the server')
+    await(function()return tabs.line:find('▸1 Checkout',1,true)end,'the tabs follow the selection')
+
     command.perform('bmux:toggle-workspace-sidebar')
     await(function()return not side.visible and side.size.x==0 end,'toggled off, the width goes back')
-    print('studio_bmux_sidebar: server workspaces with branch and dirty count, one view model at every width, click selects, toggle')
+    assert(next(side.meta.records),'the tabs still shown keep the shared source awake')
+    command.perform('bmux:toggle-workspace-tabs')
+    await(function()return not tabs.visible and tabs.size.y==0 end,'tabs toggled off, the row goes back')
+    assert(not next(side.meta.records),'both hidden, the source sleeps')
+    print('studio_bmux_sidebar: server workspaces with branch and dirty count, one view model at every width, click selects, toggle; horizontal tabs likewise')
   end,debug.traceback)
   if ws.session then ws.session:disconnect()end
   if admin then admin:close()end

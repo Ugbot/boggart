@@ -25,6 +25,7 @@ function Toolbar:items()
     out[#out+1]={label='+ Local agent',command='bmux:new-local-agent'}
     out[#out+1]={label='Workspaces',command='bmux:server-workspaces'}
     out[#out+1]={label='Sidebar',command='bmux:toggle-workspace-sidebar'}
+    out[#out+1]={label='Tabs',command='bmux:toggle-workspace-tabs'}
     out[#out+1]={label='Surfaces',command='bmux:server-surfaces'}
     out[#out+1]={label='Sessions',command='bmux:sessions'}
     out[#out+1]={label='Refresh / reconnect',command='bmux:refresh-layout'}

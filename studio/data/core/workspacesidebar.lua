@@ -21,7 +21,9 @@ local Sidebar = View:extend()
 
 Sidebar.WIDTH = 34 -- cells
 
-function Sidebar:new(workspace)
+-- meta: a metadata source to share (the horizontal tabs take the sidebar's,
+-- so both shown cost one process scan and one set of git watches)
+function Sidebar:new(workspace, meta)
   Sidebar.super.new(self)
   self.workspace = workspace
   self.visible = false
@@ -37,7 +39,7 @@ function Sidebar:new(workspace)
     end,
     __newindex = function(_, k, v) if k == "dirty" and v then core.redraw = true end end,
   })
-  self.meta = Meta.new(app)
+  self.meta = meta or Meta.new(app)
 end
 
 function Sidebar:get_name() return "Workspaces" end
@@ -72,7 +74,9 @@ end
 function Sidebar:toggle(on)
   if on == nil then on = not self.visible end
   self.visible = on
-  if not on then self.meta:suspend() end
+  -- the source is shared with the other variant: it sleeps only when
+  -- neither is shown
+  if not on and not (self.partner and self.partner.visible) then self.meta:suspend() end
   core.redraw = true
 end
 
