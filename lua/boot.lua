@@ -166,6 +166,10 @@ local function wire()
   -- bog so Lua that is not the model can read them too.
   bog.claims = require("claims")
   bog.blackboard = require("blackboard")
+  -- What has been handed to the acting principal goes in front of the model
+  -- at the start of a turn (lua/handoff.lua); an empty inbox adds nothing.
+  bog.prompt.add_frame_contributor("handoffs", function() return require("handoff").frame() end,
+    { order = 50 })
   -- The completion engine. bog.complete is the *function* src/lterm.c calls on
   -- Tab (with the input up to the cursor); the module also owns /help's text and
   -- the command registry, so the three cannot drift.
@@ -464,10 +468,19 @@ local function handle_command(line)
     io.write((bog.lifecycle.doctor()))
   elseif cmd == "memory" then
     io.write(bog.memory.index_text(), "\n")
+  elseif cmd == "handoff" then
+    io.write(require("handoff").command(rest), "\n")
   elseif cmd == "sessions" then
     -- Grouped by project, the sidebar's shape: each chat appears once, the
     -- open one starred. Opening a chat switches to its project.
     local proj = require "project"
+    -- what is waiting to be taken comes first: it is work, not history
+    local okh, inbox = pcall(function() return require("handoff").inbox() end)
+    if okh and #inbox > 0 then
+      io.write("handoffs for you\n")
+      for _, h in ipairs(inbox) do io.write("  ", require("handoff").line(h), "\n") end
+      io.write("(`/handoff accept <id>` takes one)\n\n")
+    end
     local cur = (bog.active_session() or {}).id
     local function row(s)
       io.write(string.format("  %s%4d  %s  %s\n", s.id == cur and "*" or " ",

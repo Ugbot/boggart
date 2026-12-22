@@ -2332,6 +2332,8 @@ M.EFFECTS = {
   goap = "mediated", define_action = "record", blackboard = "record",
   -- the shared edit blackboard
   claim = "record", release = "record", claims = "read",
+  -- handing work to another principal, and answering a handoff
+  handoff = "record",
   -- durable plans and fleet supervision; plan_wave starts sub-agents, which
   -- run at most at this run's mode
   plan_new = "record", plan_step = "record", plan_assign = "record", plan_finish = "record",
@@ -3434,6 +3436,9 @@ for name, def in pairs(require("goap").tools) do M.register(name, def) end
 -- claims tools: the shared edit blackboard (claim/release/claims) so concurrent
 -- agents coordinate on files instead of colliding. See lua/claims.lua.
 for name, def in pairs(require("claims").tools) do M.register(name, def) end
+-- handoffs: passing work to another person or agent and answering what was
+-- passed to you (lua/handoff.lua)
+for name, def in pairs(require("handoff").tools) do M.register(name, def) end
 
 -- plansup tools: durable plans + fleet supervision (plan_new/plan_step/... and
 -- fleet_status/plan_status/swarm_report/panel_refresh). The shared SQLite plans

@@ -5,7 +5,8 @@ Remote and team support is coming. Local Boggart will remain usable on its own.
 Client connection code and documentation for supported integrations are part of
 this repository. See [control surfaces](control-surfaces.md) for the current API.
 
-What is built so far is below: who did something.
+What is built so far is below: who did something, and passing work from one
+of them to another.
 
 ## Principals
 
@@ -62,3 +63,32 @@ The committer stays the repository's identity, and a human principal's commit
 is left as the repository would make it. A sponsor with no email of its own
 uses the repository's `user.email`.
 
+## Handoffs
+
+A handoff passes a piece of work to another principal, or to anyone
+(`lua/handoff.lua`). It names who it is from, who it is for, a title, an
+optional body (what is done, what is left), and what it points at: a thread, a
+session, and free-form `refs`.
+
+- `open -> accepted | declined | expired`. Only the addressee answers; a
+  handoff to anyone can be taken by anyone but its sender. A decline needs a
+  reason. Of two answers, one lands.
+- Each has a TTL (default 7 days, at most 90). One nobody answers expires and
+  leaves the inbox, including a deadline that passed while nothing was running.
+- **The inbox** is the open handoffs for a principal: the ones addressed to
+  them first, then the ones to anyone.
+
+Where it shows:
+
+| surface | |
+|---|---|
+| `/handoff` | the inbox; `accept <id> [note]`, `decline <id> <reason>`, `to <principal\|*> <title>` |
+| `/sessions` | the inbox above the session list |
+| the `handoff` tool | `create`, `accept`, `decline`, `inbox`, `show` (effect `record`) |
+| the prompt frame | `# Handoffs waiting for you` at the start of a turn; nothing when the inbox is empty |
+| the thread sidebar | `h<n>` on a thread with open handoffs (`handoffs` in threads/1) |
+| serve | `GET /handoffs` (`?state= ?to= ?from= ?thread= ?inbox=1`), `POST /handoffs`, `POST /handoffs/:id/accept`, `POST /handoffs/:id/decline`; `GET /sessions` adds the caller's `handoffs` |
+
+Over HTTP the caller acts as the principal bound to its token on the `token`
+surface, else as the serve's own principal. Events: `handoff:new`,
+`handoff:accepted`, `handoff:declined`, `handoff:expired`.

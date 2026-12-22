@@ -120,6 +120,8 @@ M.commands = {
                        args = { "recipes", "import", "list", "generations", "use", "forget" } },
   { name = "memory",   help = "list stored memories" },
   { name = "sessions", help = "list recent saved sessions" },
+  { name = "handoff",  help = "handoffs: inbox, accept <id>, decline <id> <reason>, to <who> <title>",
+                       args = { "inbox", "accept", "decline", "to" } },
   { name = "resume",   help = "resume a saved session", args = session_items },
   { name = "reload",   help = "hot-reload the harness Lua" },
   { name = "ext",      help = "extensions: list (with what each registered), unload NAME, reload NAME",
@@ -219,7 +221,7 @@ M.aliases = { exit = "quit" }
 -- command can never be added and silently vanish from the help.
 M.GROUPS = {
   { title = "the conversation",
-    names = { "new", "clear", "compact", "cost", "usage", "copy", "export", "speak", "imagine", "fork", "turns", "revert", "sessions", "resume", "project" } },
+    names = { "new", "clear", "compact", "cost", "usage", "copy", "export", "speak", "imagine", "fork", "turns", "revert", "sessions", "handoff", "resume", "project" } },
   { title = "model and credentials",
     names = { "model", "models", "auth", "endpoint", "effort" } },
   { title = "what it may do",

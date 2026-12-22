@@ -152,6 +152,8 @@ function M.rows(threads)
         effective_model = str(t.effective_model) and clean(t.effective_model):sub(1, 48) or nil,
         plan = type(t.plan) == "table" and str(t.plan.state) or nil,
         questions = math.tointeger(num(t.pending_questions) or 0) or 0,
+        -- open handoffs pointing at it, waiting to be taken (BTEAM-20)
+        handoffs = math.tointeger(num(t.handoffs) or 0) or 0,
         -- the ticket the thread started from (BMUX-167), its issue (BMUX-202)
         task_key = str(t.task_key) and clean(t.task_key):sub(1, 32) or nil,
         issue = type(t.issue) == "table" and math.tointeger(num(t.issue.number)) or nil,
@@ -178,6 +180,7 @@ function M.rows(threads)
       if row.pending > 0 then b[#b + 1] = "!" .. row.pending end
       if row.questions > 0 then b[#b + 1] = "?" .. row.questions end
       if row.queued > 0 then b[#b + 1] = "q" .. row.queued end
+      if row.handoffs > 0 then b[#b + 1] = "h" .. row.handoffs end
       if row.plan == "proposed" then b[#b + 1] = "plan" end
       if row.files then b[#b + 1] = "+" .. (row.added or 0) .. " -" .. (row.removed or 0) end
       if row.dirty then b[#b + 1] = "*" end

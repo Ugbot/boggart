@@ -408,8 +408,12 @@ M.route("GET", "/sessions", function(req)
   local q = parse_query(req.query)
   local limit = tonumber(q.limit) or 20
   local list = bog.store.sess_list(limit)
-  return ok({ sessions = #list == 0 and json.array or list })
-end, "recent sessions")
+  -- the caller's open handoffs ride along: what is waiting to be taken is
+  -- the first thing a session list is read for
+  local okh, inbox = pcall(function() local H = require "handoff"; return H.inbox(H.http_actor(req)) end)
+  return ok({ sessions = #list == 0 and json.array or list,
+              handoffs = (okh and #inbox > 0) and inbox or json.array })
+end, "recent sessions, and the caller's open handoffs")
 
 -- ---- permissions: read and set the policy over the wire -------------------
 
@@ -909,6 +913,7 @@ end,"roll back to a version (default: the previous one)")
 require("threadapi").install(M)
 require("approvals").install(M)
 require("waitpoint").install(M)
+require("handoff").install(M)
 -- token usage and estimated cost (BMUX-212, lua/usage.lua)
 require("usage").install(M)
 

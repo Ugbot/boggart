@@ -137,6 +137,7 @@ dot segment gets `400`, never a file or another route.
   "effective_mode": "edits",
   "plan": null,
   "pending_questions": 0,
+  "handoffs": 0,
   "last_activity": 1797446591
 }
 ```
@@ -184,6 +185,8 @@ dot segment gets `400`, never a file or another route.
   `effective_mode` is the mode its turns run in. `plan` is the newest plan's
   `{state, turn, created}` or `null`. `pending_questions` counts the agent's
   open questions. See [Modes, plans and questions](#modes-plans-and-questions).
+- `handoffs` counts the open handoffs that point at the thread (see
+  [team](team.md#handoffs)); the sidebar shows them as `h<n>`.
 - `terminals` lists the thread's server terminals still held by this serve
   (BMUX-203): `{id, generation, state, closed, pid, cols, rows, cwd, busy}`.
   `busy` is true while something other than the shell owns the terminal's

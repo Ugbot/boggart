@@ -368,6 +368,8 @@ local function view(row)
   local plan = TM().plan(row)
   p.plan = plan and { state = plan.state, turn = plan.turn, created = plan.created } or json.null
   p.pending_questions = #Q().list({ thread_id = row.id })
+  -- open handoffs that point at it (BTEAM-20): the sidebar badges them
+  p.handoffs = require("handoff").open_for_thread(row.id)
   -- a child thread says whose it is and how it ended (BMUX-206)
   if K().is_child(row) then
     local c = K().view(row)

@@ -457,6 +457,120 @@
         ]
       }
     },
+    "/handoffs": {
+      "get": {
+        "operationId": "get_handoffs",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "handoffs: open ones by default; ?state=open|accepted|declined|expired|all ?to= ?from= ?thread= ?inbox=1 (the caller's own inbox)",
+        "tags": [
+          "handoffs"
+        ]
+      },
+      "post": {
+        "operationId": "post_handoffs",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "hand work to a principal: {to?, title, body?, thread_id?, session_id?, refs?, ttl_s?}",
+        "tags": [
+          "handoffs"
+        ]
+      }
+    },
+    "/handoffs/{handoff_id}/accept": {
+      "post": {
+        "operationId": "post_handoffs_handoff_id_accept",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "handoff_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "accept a handoff addressed to the caller: {note?}; 409 once it is answered or expired",
+        "tags": [
+          "handoffs"
+        ]
+      }
+    },
+    "/handoffs/{handoff_id}/decline": {
+      "post": {
+        "operationId": "post_handoffs_handoff_id_decline",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "handoff_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "decline a handoff addressed to the caller: {reason}; 409 once it is answered or expired",
+        "tags": [
+          "handoffs"
+        ]
+      }
+    },
     "/health": {
       "get": {
         "operationId": "get_health",
@@ -1843,7 +1957,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "recent sessions",
+        "summary": "recent sessions, and the caller's open handoffs",
         "tags": [
           "sessions"
         ]
