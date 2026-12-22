@@ -1217,6 +1217,40 @@
         ]
       }
     },
+    "/projects/{name}/adopt": {
+      "post": {
+        "operationId": "post_projects_name_adopt",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "adopt a directory (body `path`, default the serve's cwd) as a root of the project",
+        "tags": [
+          "projects"
+        ]
+      }
+    },
     "/projects/{name}/switch": {
       "post": {
         "operationId": "post_projects_name_switch",
