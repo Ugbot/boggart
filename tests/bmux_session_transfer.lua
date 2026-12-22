@@ -4,12 +4,17 @@ local control=require 'control';local Codec=require 'bmux.checkpoint';local Jour
 local Native=require 'terminal.client';local Transfer=require 'bmux.sessionclient'
 local fixture=assert(loadfile('tests/fixtures/bmux_checkpoint.lua'))()
 local dir=assert(uv.fs_mkdtemp('/tmp/bmux-transfer-XXXXXX'));local socket=dir..'/sock'
+-- The serve daemon's HOME: an inherited one can be the developer's, whose
+-- ~/.claude.json MCP servers it would connect before binding (BMUX-124).
+local home=dir..'/home';assert(uv.fs_mkdir(home,448))
 local name='transfer-'..serve.token(8);local store=bog.store;local clients={};local daemon;local archives={}
 local function key(n)return 'bmux.session.v1:'..(n or name)end
 local function owner(n)return 'bmux.owner.v1:'..(n or name)end
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end
+-- 30 s, not 8: under ctest -j8 a fresh `boggart serve` can take several
+-- seconds to bind its socket, and the deadline only costs time on a failure.
 local function await(fn)
-  local deadline=uv.hrtime()+8e9
+  local deadline=uv.hrtime()+30e9
   repeat uv.run('nowait');if fn()then return end;uv.sleep(1)until uv.hrtime()>deadline
   error('transfer deadline\n'..(daemon and daemon:result().out or ''))
 end
@@ -120,7 +125,7 @@ local ok,why=xpcall(function()
   -- Repeat after a real final save: imports never acquire trust by resaving.
   local last_host
   for iteration=1,2 do
-    daemon=proc.start('exec env BOGGART_HOME='..q(assert(os.getenv('BOGGART_HOME')))..' SHELL='..q(shell)..' '
+    daemon=proc.start('exec env HOME='..q(home)..' BOGGART_HOME='..q(assert(os.getenv('BOGGART_HOME')))..' SHELL='..q(shell)..' '
       ..q(uv.exepath())..' serve --socket '..q(socket)..' --bmux-session '..q(name),60)
     await(function()
       local info=uv.fs_lstat(socket)
@@ -176,7 +181,7 @@ if daemon then daemon:kill('sigkill');daemon:wait()end
 for _,n in ipairs{name,name..'-client',name..'-source'}do store.kv_del(key(n));store.kv_del(owner(n))end
 uv.run('nowait');os.remove(shell);os.remove(marker)
 for _,p in ipairs(archives)do uv.fs_unlink(p);uv.fs_unlink(p..'.json')end
-local removed,cleanup_error=uv.fs_rmdir(dir)
+sys.rmtree(home);local removed,cleanup_error=uv.fs_rmdir(dir)
 assert(ok,why);assert(removed,cleanup_error)
 print('Bmux transfer: bounded native routes/client, owner guards, no overwrite, inactive imports across actual daemon restart/resave pass')
 return 0

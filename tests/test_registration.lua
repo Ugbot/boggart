@@ -5,10 +5,13 @@
 --   1. this build tree: `ctest --show-only=json-v1` must list the once-orphaned
 --      suites, give every Lua suite exactly one label set from quick/gate/live/slow
 --      and SKIP_RETURN_CODE 77, and keep live probes out of `-L quick`;
+--      and run every non-live Lua suite with a throwaway HOME and
+--      CLAUDE_CONFIG_DIR empty, so none reads the host's MCP config (BMUX-124);
 --   2. a scratch CMake project that includes cmake/TestRegistration.cmake:
 --      an unlisted tests/dummy_unregistered.lua fails configure and the message
 --      names the file; listing it in tests/HELPERS.txt lets configure pass; a
---      suite that exits 77 is reported Skipped, not Passed or Failed.
+--      suite that exits 77 is reported Skipped, not Passed or Failed; with
+--      HOMES, a suite sees HOME=<HOMES>/<name>.
 -- Needs cmake and ctest (CMAKE_COMMAND, CTEST_COMMAND) and the build dir
 -- (BOGGART_BUILD_DIR); ctest sets them. Missing any of them: skip with 77.
 -- Run: boggart --eval tests/test_registration.lua
@@ -56,11 +59,39 @@ end
 local code, out = run({ ctest, "--test-dir", build, "--show-only=json-v1" })
 ok(code == 0, "ctest --show-only=json-v1 runs", out)
 local listing = (code == 0) and json.decode(out) or { tests = {} }
-local tests = {}
+local tests, commands = {}, {}
 for _, t in ipairs(listing.tests or {}) do
   local props = {}
   for _, p in ipairs(t.properties or {}) do props[p.name] = p.value end
   tests[t.name] = props
+  commands[t.name] = t.command or {}
+end
+
+-- The HOME a suite runs with: a `cmake -E env HOME=` in its command applies
+-- after ctest's ENVIRONMENT, so it wins; else the ENVIRONMENT entry.
+local function effective_env(name, var)
+  local prefix = var .. "="
+  for _, a in ipairs(commands[name] or {}) do
+    if a:sub(1, #prefix) == prefix then return a:sub(#prefix + 1) end
+  end
+  local env = tests[name] and tests[name].ENVIRONMENT
+  local val
+  for _, e in ipairs(type(env) == "table" and env or {}) do
+    if e:sub(1, #prefix) == prefix then val = e:sub(#prefix + 1) end
+  end
+  return val
+end
+-- Isolated means set and not the account's real home directory: most suites
+-- use testhome/<name> in the build tree, studio_bmux_autostart a short
+-- per-build /tmp path (a Unix socket path has to fit in 104 bytes).
+local function norm(p) return (p:gsub("\\\\", "/"):gsub("/+$", "")) end
+local pw = uv.os_get_passwd and uv.os_get_passwd()
+local real_home = pw and pw.homedir and norm(pw.homedir)
+local function isolated(path)
+  if path == nil or path == "" then return false end
+  local p = norm(path)
+  return real_home == nil or (p ~= real_home and p:sub(1, #real_home + 1) ~= real_home .. "/")
+      or p:sub(1, #norm(build) + 1) == norm(build) .. "/"
 end
 
 for _, name in ipairs({ "swarmbench", "bench_control_unix", "ctxgraph_fresh", "provider_claude_loader",
@@ -94,6 +125,15 @@ while true do
       if l == "slow" and #labels ~= 1 then good = false end
     end
     ok(good, stem .. " has LABELS from quick|gate|live|slow (live, slow alone)", "got " .. table.concat(labels, ","))
+    -- BMUX-124: bmux_session_transfer and bmux_ctui_sessions set only
+    -- BOGGART_HOME, read the developer's ~/.claude.json, and failed whenever
+    -- one of those MCP servers timed out.
+    if labels[1] ~= "live" then
+      local home = effective_env(stem, "HOME")
+      ok(isolated(home), stem .. " runs with a throwaway HOME, not the real one", "HOME=" .. tostring(home))
+      ok(effective_env(stem, "CLAUDE_CONFIG_DIR") == "", stem .. " runs with CLAUDE_CONFIG_DIR empty",
+        "CLAUDE_CONFIG_DIR=" .. tostring(effective_env(stem, "CLAUDE_CONFIG_DIR")))
+    end
   end
   if helpers[entry] then
     ok(tests[stem] == nil, entry .. " is a helper and not also a registered suite")
@@ -128,14 +168,21 @@ cmake_minimum_required(VERSION 3.20)
 project(treg NONE)
 include("%s/cmake/TestRegistration.cmake")
 enable_testing()
-foreach(suite ok skip)
+foreach(suite ok skip home)
   add_test(NAME ${suite} COMMAND "%s" --eval tests/${suite}.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 endforeach()
 boggart_finish_lua_suites(TESTS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/tests
-                          HELPERS ${CMAKE_CURRENT_SOURCE_DIR}/tests/HELPERS.txt)
+                          HELPERS ${CMAKE_CURRENT_SOURCE_DIR}/tests/HELPERS.txt
+                          HOMES ${CMAKE_CURRENT_BINARY_DIR}/homes)
 ]]):format(slash(src), slash(bin)))
 write(root .. "/tests/ok.lua", "return 0\n")
+write(root .. "/tests/home.lua", [[
+local h = (os.getenv("HOME") or ""):gsub("\\", "/")
+if not h:find("/homes/home$") then io.write("HOME=", h, "\n") return 1 end
+if (os.getenv("CLAUDE_CONFIG_DIR") or "") ~= "" then io.write("CLAUDE_CONFIG_DIR set\n") return 1 end
+return 0
+]])
 write(root .. "/tests/skip.lua", "io.write('skip: not here\\n')\nreturn 77\n")
 write(root .. "/tests/dummy_unregistered.lua", "return 0\n")
 
@@ -158,6 +205,7 @@ local c4, o4 = run({ ctest, "--test-dir", root .. "/b", "--output-on-failure" })
 ok(c4 == 0, "ctest exits 0 when one suite skips and the rest pass", o4)
 ok(o4:match("skip [ .]*%*+Skipped") ~= nil, "exit 77 is reported Skipped", o4)
 ok(o4:match("ok [ .]*Passed") ~= nil, "exit 0 is reported Passed", o4)
+ok(o4:match("home [ .]*Passed") ~= nil, "with HOMES a suite runs with HOME=<HOMES>/<name>", o4)
 ok(not o4:match("skip [ .]*Passed") and not o4:match("skip [ .]*%*+Failed"), "the skip is neither Passed nor Failed", o4)
 
 local _, j5 = run({ ctest, "--test-dir", root .. "/b", "--show-only=json-v1" })

@@ -290,6 +290,15 @@ do not conflict:
 - `BOGGART_BMUX_SUITES`: bmux and terminal-server suites, run with
   `BOGGART_HOME=testhome/<name>` and a 20 second default timeout.
 
+Every Lua suite that is not labelled `live` also gets `HOME=testhome/<name>`
+and an empty `CLAUDE_CONFIG_DIR` from `boggart_finish_lua_suites` (`HOMES`),
+unless its command sets `HOME` itself. A suite that set only `BOGGART_HOME`
+used to read the developer's `~/.claude.json`, connect their MCP servers, and
+fail when one of them was slow; `tests/test_registration.lua` now checks that
+no hermetic suite runs with the real home. A suite that starts its own
+`boggart serve` should pass that child a scratch `HOME` too, so the suite
+stays hermetic when run by hand.
+
 Per-suite timeouts stay as `set_tests_properties` lines after the loops.
 
 ### Extra test directories

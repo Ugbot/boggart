@@ -2476,6 +2476,7 @@ unset(BOGGART_EXTRA_SUITE_NAMES)
 boggart_finish_lua_suites(
   TESTS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/tests
   HELPERS ${CMAKE_CURRENT_SOURCE_DIR}/tests/HELPERS.txt
+  HOMES ${CMAKE_CURRENT_BINARY_DIR}/testhome
   LIVE provider_claude_loader testrun_adapter_pytest
   GATE bench_control_unix proc stream_timeouts retry_after
   SLOW testrun_exec_slow)
@@ -2483,8 +2484,10 @@ boggart_finish_lua_suites(
 set_tests_properties(testrun_exec_slow PROPERTIES TIMEOUT 400)
 # The ctest adapter runs this build's own cmake and ctest on fixture projects;
 # the pytest one exits 77 when pytest is not installed (BTEST-6).
-set_tests_properties(testrun_adapter_ctest PROPERTIES
-  ENVIRONMENT "BOGGART_TEST_CTEST=${CMAKE_CTEST_COMMAND};BOGGART_TEST_CMAKE=${CMAKE_COMMAND}" TIMEOUT 300)
+# APPEND, not set: boggart_finish_lua_suites already put the isolated HOME there.
+set_property(TEST testrun_adapter_ctest APPEND PROPERTY
+  ENVIRONMENT "BOGGART_TEST_CTEST=${CMAKE_CTEST_COMMAND}" "BOGGART_TEST_CMAKE=${CMAKE_COMMAND}")
+set_tests_properties(testrun_adapter_ctest PROPERTIES TIMEOUT 300)
 find_program(BOGGART_TEST_PYTHON3 NAMES python3)
 set(_pytest_path "")
 if(BOGGART_TEST_PYTHON3)

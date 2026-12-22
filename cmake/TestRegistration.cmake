@@ -11,7 +11,7 @@
 #       (Studio present, UNIX only, a program installed). A declared name
 #       counts as registered when this configure did not add it.
 #
-#   boggart_finish_lua_suites(TESTS_DIR <dir> [HELPERS <file>]
+#   boggart_finish_lua_suites(TESTS_DIR <dir> [HELPERS <file>] [HOMES <dir>]
 #                             [LIVE <name>...] [GATE <name>...] [SLOW <name>...])
 #       Call once, after every suite is added. For each <dir>/<name>.lua:
 #         - listed in HELPERS (one file name per line, '#' starts a comment):
@@ -21,6 +21,14 @@
 #           program; never in quick or gate), "gate" (GATE: correct but slow),
 #           "slow" (SLOW: minutes of wall time; never in quick or gate)
 #           or "quick;gate" (everything else: hermetic and fast);
+#         - not LIVE and HOMES given: runs with HOME=<HOMES>/<name> (and
+#           USERPROFILE, LOCALAPPDATA on Windows) unless it already sets HOME
+#           in its ENVIRONMENT property, and with CLAUDE_CONFIG_DIR empty.
+#           A suite whose command sets HOME itself (cmake -E env) still wins,
+#           since that env applies after ctest's. Without this, a suite that
+#           sets only BOGGART_HOME reads the developer's ~/.claude.json and
+#           plugins, connects their MCP servers, and fails when one of them is
+#           slow (BMUX-124): a hermetic suite must not see the host's config;
 #         - declared with boggart_declare_lua_suites: accepted;
 #         - otherwise: unregistered, and configure fails.
 #       A HELPERS, LIVE, GATE, SLOW or declared name with no file fails too, so the
@@ -30,8 +38,21 @@ function(boggart_declare_lua_suites)
   set_property(GLOBAL APPEND PROPERTY BOGGART_DECLARED_LUA_SUITES ${ARGN})
 endfunction()
 
+# Live probes are left alone: they may need the developer's keys and config.
+function(_boggart_isolate_home name home)
+  get_test_property("${name}" ENVIRONMENT _env)
+  set(_add "CLAUDE_CONFIG_DIR=")
+  if(NOT _env MATCHES "(^|;)HOME=")
+    list(APPEND _add "HOME=${home}")
+    if(WIN32)
+      list(APPEND _add "USERPROFILE=${home}" "LOCALAPPDATA=${home}/AppData/Local")
+    endif()
+  endif()
+  set_property(TEST "${name}" APPEND PROPERTY ENVIRONMENT ${_add})
+endfunction()
+
 function(boggart_finish_lua_suites)
-  cmake_parse_arguments(PARSE_ARGV 0 _bf "" "TESTS_DIR;HELPERS" "LIVE;GATE;SLOW")
+  cmake_parse_arguments(PARSE_ARGV 0 _bf "" "TESTS_DIR;HELPERS;HOMES" "LIVE;GATE;SLOW")
   if(NOT _bf_TESTS_DIR)
     message(FATAL_ERROR "boggart_finish_lua_suites: TESTS_DIR is required")
   endif()
@@ -90,6 +111,9 @@ function(boggart_finish_lua_suites)
         set(_labels quick gate)
       endif()
       set_tests_properties("${_name}" PROPERTIES SKIP_RETURN_CODE 77 LABELS "${_labels}")
+      if(_bf_HOMES AND NOT _labels STREQUAL "live")
+        _boggart_isolate_home("${_name}" "${_bf_HOMES}/${_name}")
+      endif()
     elseif(NOT _name IN_LIST _declared)
       list(APPEND _unregistered "${_file}")
     endif()

@@ -2,6 +2,9 @@ if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local terminal=require 'terminal';local control=require 'control';local Codec=require 'bmux.checkpoint'
 local Native=require 'terminal.client';local Layout=require 'bmux.client';local Files=require 'bmux.sessionfiles';local proc=require 'proc'
 local dir=assert(uv.fs_mkdtemp('/tmp/bmux-session-ui-XXXXXX'));assert(uv.fs_mkdir(dir..'/home',448))
+-- The serve daemon gets this HOME too: an inherited one can be the developer's,
+-- whose ~/.claude.json MCP servers it would connect before binding (BMUX-124).
+local home=dir..'/home'
 local socket=dir..'/sock';local name='ui-'..serve.token(8);local imported=name..'-imported'
 local path=dir..'/é👩‍💻🇬🇧.json';local marker=dir..'/marker';local shell=dir..'/marker-shell'
 local child,admin,layout,daemon,restored;local store=bog.store;local archives={}
@@ -12,8 +15,10 @@ local function screen()
   for y=1,rows do for _,c in ipairs(child:row(y).cells)do if c.width>0 then out[#out+1]=c.text end end;out[#out+1]='\n'end
   return table.concat(out)
 end
+-- 30 s, not 8: under ctest -j8 a fresh `boggart serve` can take several
+-- seconds to bind its socket, and the deadline only costs time on a failure.
 local function await(check)
-  local deadline=uv.hrtime()+8e9
+  local deadline=uv.hrtime()+30e9
   repeat uv.run('nowait');if check()then return end;uv.sleep(1)until uv.hrtime()>deadline
   error('Session cTUI deadline\n'..screen()..'\n'..(daemon and daemon:result().out or ''))
 end
@@ -91,7 +96,7 @@ local ok,why=xpcall(function()
   assert(uv.kill(record.pid,0),'detaching Sessions UI leaves server execution alive')
   f=assert(io.open(shell,'w'));f:write('#!/bin/sh\nprintf x >> '..q(marker)..'\nexec /bin/sh\n');f:close();assert(uv.fs_chmod(shell,448))
   local restored_socket=dir..'/restored.sock'
-  daemon=proc.start('exec env BOGGART_HOME='..q(assert(os.getenv('BOGGART_HOME')))..' SHELL='..q(shell)..' '..q(uv.exepath())
+  daemon=proc.start('exec env HOME='..q(home)..' BOGGART_HOME='..q(assert(os.getenv('BOGGART_HOME')))..' SHELL='..q(shell)..' '..q(uv.exepath())
     ..' serve --socket '..q(restored_socket)..' --bmux-session '..q(imported),30)
   await(function()local info=uv.fs_lstat(restored_socket);return info and info.type=='socket'and info.mode&63==0 end)
   restored=Native.new{socket=restored_socket};local ready,probing=false,false
