@@ -287,6 +287,13 @@ chosen once, in C (`src/bogpaths.h`, `sys.paths()`), by this order:
      i.e. things people grep, diff and back up, and a Finder-hidden path with a
      space in it is hostile to all three.
 
+The database alone can be put elsewhere with **`$BOGGART_STORE`** (a full
+path to the `.db` file), or by an embedder setting `bog.store_path` before boot;
+credentials and overlay stay in the directory above. Hosts with no lasting disk
+of their own can also snapshot the store with `conn:serialize()` and load it
+back with `db.deserialize(bytes)`, and can put their own file backend behind
+the read/write/edit/list tools with `require("toolfs").use(backend)`.
+
 Everything in it is created on demand, on every start — directories, database,
 schema. Missing pieces are the normal state of a new machine, not an error.
 A database that fails `PRAGMA integrity_check` is moved aside to a timestamped

@@ -5,13 +5,45 @@ local json = require("json")
 local M = {}
 
 -- Messages popped from a mailbox during await that aren't the awaited results
--- are stashed here so the `inbox` tool can still surface them (no loss).
+-- are stashed so the `inbox` tool can still surface them. await marks each one
+-- processed in the journal as it stashes it, so the stash is the only copy:
+-- held in memory, a crash or a step that ends between await and inbox lost
+-- them. It lives in the store (swarm_stash) so it outlasts the process, as
+-- the journal does. Agent ids are session row ids, unique across processes,
+-- so a later process reading a mailbox's stash reads that agent's mail only.
+-- The table is the fallback only when there is no store, or the write failed.
 local stash = {}
-local function stash_push(id, payload) stash[id] = stash[id] or {}; table.insert(stash[id], payload) end
-local function stash_take(id)
-  local s = stash[id]; stash[id] = nil
-  return s or {}
+local function mem_push(id, payload) stash[id] = stash[id] or {}; table.insert(stash[id], payload) end
+
+local function stash_push(id, payload)
+  local c = bog.db
+  if c then
+    local ok, r = pcall(c.run, c, "INSERT INTO swarm_stash(mailbox, payload, at) VALUES (?, ?, ?)",
+      { tostring(id), payload, os.time() })
+    if ok and r then return end
+  end
+  mem_push(id, payload)
 end
+
+local function stash_take(id)
+  local out = {}
+  local c = bog.db
+  if c then
+    local key = tostring(id)
+    local ok, rows = pcall(c.query, c, "SELECT id, payload FROM swarm_stash WHERE mailbox=? ORDER BY id", { key })
+    if ok and rows and #rows > 0 then
+      -- Delete up to the last row read, not the whole mailbox: nothing yields
+      -- between the two statements, but another process may append after the
+      -- select, and its rows belong to the next take.
+      pcall(c.run, c, "DELETE FROM swarm_stash WHERE mailbox=? AND id<=?", { key, rows[#rows].id })
+      for _, r in ipairs(rows) do out[#out + 1] = r.payload end
+    end
+  end
+  for _, p in ipairs(stash[id] or {}) do out[#out + 1] = p end
+  stash[id] = nil
+  return out
+end
+M.stash_push, M.stash_take = stash_push, stash_take
 
 -- A single child's result can be long; N of them concatenated into the
 -- coordinator's transcript floods its window (and then compaction summarizes the

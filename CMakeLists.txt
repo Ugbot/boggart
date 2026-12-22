@@ -1913,6 +1913,8 @@ list(APPEND BOGGART_LUA_SUITES json_c)
 list(APPEND BOGGART_LUA_SUITES store_save)
 # BSWARM-50: ldb.c keeps prepared statements per connection, keyed by SQL text
 list(APPEND BOGGART_LUA_SUITES ldb_stmt_cache)
+# BBONE-191: store path, ldb serialize, toolfs seam, persisted swarm stash
+list(APPEND BOGGART_LUA_SUITES core_seams)
 list(APPEND BOGGART_LUA_SUITES hash_c)
 list(APPEND BOGGART_LUA_SUITES fileview)
 # BSWARM-49/72: sys.work -- file reads, writes and hashes on the threadpool

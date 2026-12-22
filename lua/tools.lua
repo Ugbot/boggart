@@ -3,6 +3,9 @@
 -- and model-defined tools are plain .lua files under ~/.boggart/lua/tools/,
 -- loaded fresh every time this module initializes (so reload re-scans them).
 local util = require("util")
+-- read, write, edit and list reach files through toolfs, so a host can put
+-- something other than the local disk behind them (lua/toolfs.lua).
+local toolfs = require("toolfs")
 local json = require("json")
 local events = require("events")
 
@@ -84,7 +87,7 @@ end
 -- a device (BSWARM-61). perm's guard refuses these first; this holds when the
 -- guards are off or a tool is run directly.
 local function special_path(path, tool)
-  if sys.stat(path) == "other" then
+  if toolfs.stat(path) == "other" then
     return M.err(M.ERR.validation, "%s: %s is not a regular file (a FIFO, socket or device)", tool, path)
   end
 end
@@ -113,8 +116,8 @@ local function tool_read(a)
   -- Size FIRST (BOG-24): a whole-file read of something huge is refused before
   -- a byte is read, and a range of a big file goes through a lazy view
   -- (src/lview.c) that reads only the lines asked for.
-  local kind, mtime, size = sys.stat(path)
-  if kind == "file" and sys.view and not a.whole and not sourced then
+  local kind, mtime, size = toolfs.stat(path)
+  if kind == "file" and sys.view and toolfs.is_local() and not a.whole and not sourced then
     local okv, out = pcall(function()
       local v = cached_view(path, size, mtime)
       if not v then return nil end
@@ -139,7 +142,7 @@ local function tool_read(a)
     return M.err(M.ERR.too_large, "file too large (>16MiB) to read whole: read a range (start_line, max_lines)")
   end
   local data, err = sourced, nil
-  if not data then data, err = util.read_file(path) end
+  if not data then data, err = toolfs.read(path) end
   if not data then return M.err(M.ERR.capability, "cannot read " .. path .. ": " .. tostring(err)) end
   if #data > 16 * 1024 * 1024 then return M.err(M.ERR.too_large, "file too large (>16MiB)") end
 
@@ -198,10 +201,10 @@ local function tool_write(a)
   if special then return special end
   -- create parent dir
   local parent = a.path:match("^(.*)/[^/]+$")
-  if parent and parent ~= "" then sys.mkdir_p(parent) end
+  if parent and parent ~= "" then toolfs.mkdir_p(parent) end
   local note, refused = claim_note(a.path)
   if refused then return refused end
-  local ok, err = util.write_file(a.path, a.content)
+  local ok, err = toolfs.write(a.path, a.content)
   if not ok then return M.err(M.ERR.runtime, tostring(err)) end
   local n = select(2, a.content:gsub("\n", "\n")) + 1
   -- Only the write/edit tools announce themselves. A generated tool that
@@ -232,7 +235,7 @@ local function tool_edit(a)
   if type(a.new) ~= "string" then return M.err(M.ERR.validation, "edit requires 'new'") end
   local special = special_path(a.path, "edit")
   if special then return special end
-  local data, err = util.read_file(a.path)
+  local data, err = toolfs.read(a.path)
   if not data then return M.err(M.ERR.capability, "cannot read " .. a.path .. ": " .. tostring(err)) end
 
   -- count occurrences (plain, non-pattern)
@@ -246,7 +249,7 @@ local function tool_edit(a)
   local before = data:sub(1, first - 1)
   local after = data:sub(first + #a.old)
   local updated = before .. a.new .. after
-  local ok, werr = util.write_file(a.path, updated)
+  local ok, werr = toolfs.write(a.path, updated)
   if not ok then return M.err(M.ERR.runtime, tostring(werr)) end
   events.emit("file:edit", { path = a.path, bytes = #updated })
 
@@ -436,12 +439,12 @@ end
 
 local function tool_list(a)
   local path = a.path or "."
-  local names, err = sys.listdir(path)
+  local names, err = toolfs.listdir(path)
   if not names then return M.err(M.ERR.capability, "cannot list " .. path .. ": " .. tostring(err)) end
   table.sort(names)
   local out = {}
   for _, name in ipairs(names) do
-    local kind = sys.stat(path .. "/" .. name)
+    local kind = toolfs.stat(path .. "/" .. name)
     out[#out + 1] = (kind == "dir") and (name .. "/") or name
   end
   return string.format("%s (%d entries)\n%s", path, #names, table.concat(out, "\n"))

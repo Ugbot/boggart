@@ -6,6 +6,14 @@
  *   conn:run(sql [, params])    -> { changes=n, rowid=n } | nil, err   (INSERT/UPDATE/DELETE)
  *   conn:stats()                -> { prepares=n, hits=n, cached=n }
  *   conn:close()                -> true | nil, err          (idempotent)
+ *   conn:serialize([schema])    -> bytes | nil, err         (the database as one string)
+ *   db.deserialize(bytes)       -> conn | nil, err          (a private in-memory copy)
+ *
+ * serialize/deserialize let a host that has no local disk of its own keep the
+ * store somewhere else (an object store, a request body) and still run it as
+ * SQLite: snapshot the image after a step, load it before the next. The copy
+ * a deserialized connection works on is its own; nothing is written back
+ * unless the caller serializes it again.
  *
  * query and run keep a per-connection cache of prepared statements keyed by
  * the exact SQL text (least recently used out, DB_STMT_CACHE entries). The
@@ -238,6 +246,19 @@ static void cache_clear(DBConn *c) {
     if (!c->cache[i].busy) slot_free(c, i);
 }
 
+/* Everything a connection gets however it was made, so a deserialized store
+ * answers the same SQL (geo_km in a query) as one opened from a file. */
+static int push_conn(lua_State *L, sqlite3 *h) {
+  sqlite3_busy_timeout(h, 5000);
+  sqlite3_create_function(h, "geo_km", 4, SQLITE_UTF8 | SQLITE_DETERMINISTIC, NULL, sql_geo_km, NULL, NULL);
+  sqlite3_create_function(h, "geo_bearing", 4, SQLITE_UTF8 | SQLITE_DETERMINISTIC, NULL, sql_geo_bearing, NULL, NULL);
+  DBConn *c = (DBConn *)lua_newuserdatauv(L, sizeof(DBConn), 0);
+  memset(c, 0, sizeof(*c));
+  c->h = h;
+  luaL_setmetatable(L, API_TYPE_DB);
+  return 1;
+}
+
 static int l_open(lua_State *L) {
   const char *path = luaL_checkstring(L, 1);
   sqlite3 *h = NULL;
@@ -248,15 +269,83 @@ static int l_open(lua_State *L) {
     if (h) sqlite3_close(h);
     return 2;
   }
-  sqlite3_busy_timeout(h, 5000);
-  sqlite3_create_function(h, "geo_km", 4, SQLITE_UTF8 | SQLITE_DETERMINISTIC, NULL, sql_geo_km, NULL, NULL);
-  sqlite3_create_function(h, "geo_bearing", 4, SQLITE_UTF8 | SQLITE_DETERMINISTIC, NULL, sql_geo_bearing, NULL, NULL);
-  DBConn *c = (DBConn *)lua_newuserdatauv(L, sizeof(DBConn), 0);
   BOG_ASSERT(h != NULL, "sqlite3_open succeeded but returned no handle");
-  memset(c, 0, sizeof(*c));
-  c->h = h;
-  luaL_setmetatable(L, API_TYPE_DB);
+  return push_conn(L, h);
+}
+
+static int l_serialize(lua_State *L) {
+  DBConn *c = check_conn(L);
+  const char *schema = luaL_optstring(L, 2, "main");
+  /* The image is what this connection sees now: a write transaction the
+   * caller left open is captured as it stands, so snapshot between steps. */
+  sqlite3_int64 n = 0;
+  unsigned char *buf = sqlite3_serialize(c->h, schema, &n, 0);
+  if (!buf) {
+    /* NULL with n == 0 is an empty database, not a failure: a store that has
+     * never had a table written is a legitimate thing to snapshot. */
+    if (n == 0 && sqlite3_errcode(c->h) == SQLITE_OK) { lua_pushliteral(L, ""); return 1; }
+    lua_pushnil(L);
+    lua_pushfstring(L, "db serialize %s: %s", schema, sqlite3_errmsg(c->h));
+    return 2;
+  }
+  lua_pushlstring(L, (const char *)buf, (size_t)n);
+  sqlite3_free(buf);
   return 1;
+}
+
+static int l_deserialize(lua_State *L) {
+  size_t n = 0;
+  const char *bytes = luaL_checklstring(L, 1, &n);
+  sqlite3 *h = NULL;
+  int rc = sqlite3_open(":memory:", &h);
+  if (rc != SQLITE_OK) {
+    lua_pushnil(L);
+    lua_pushfstring(L, "db deserialize: %s", h ? sqlite3_errmsg(h) : "out of memory");
+    if (h) sqlite3_close(h);
+    return 2;
+  }
+  if (n == 0) return push_conn(L, h); /* the empty image serialize gives back */
+  if (n < 100) {
+    sqlite3_close(h);
+    lua_pushnil(L);
+    lua_pushliteral(L, "db deserialize: image shorter than a database header");
+    return 2;
+  }
+  /* SQLite owns the buffer from here (FREEONCLOSE), so it must come from its
+   * allocator; RESIZEABLE lets the copy grow as it is written to. */
+  unsigned char *buf = (unsigned char *)sqlite3_malloc64((sqlite3_uint64)n);
+  if (!buf) {
+    sqlite3_close(h);
+    lua_pushnil(L);
+    lua_pushliteral(L, "db deserialize: out of memory");
+    return 2;
+  }
+  memcpy(buf, bytes, n);
+  /* The store runs in WAL, and its header says so (bytes 18/19 == 2). An
+   * in-memory database cannot have a WAL, and SQLite refuses to read such an
+   * image ("unable to open database file"). The pages are complete -- serialize
+   * read them through the pager -- so marking the copy rollback-journal is
+   * exact, not lossy. */
+  if (buf[18] == 2) buf[18] = 1;
+  if (buf[19] == 2) buf[19] = 1;
+  rc = sqlite3_deserialize(h, "main", buf, (sqlite3_int64)n, (sqlite3_int64)n,
+                           SQLITE_DESERIALIZE_FREEONCLOSE | SQLITE_DESERIALIZE_RESIZEABLE);
+  if (rc != SQLITE_OK) {
+    lua_pushnil(L);
+    lua_pushfstring(L, "db deserialize: %s", sqlite3_errmsg(h));
+    sqlite3_close(h);
+    return 2;
+  }
+  /* deserialize does not read the image; a blob that is not a database would
+   * only fail at the first query. Fail here, where the caller asked. */
+  rc = sqlite3_exec(h, "SELECT count(*) FROM sqlite_schema", NULL, NULL, NULL);
+  if (rc != SQLITE_OK) {
+    lua_pushnil(L);
+    lua_pushfstring(L, "db deserialize: not a database image (%s)", sqlite3_errmsg(h));
+    sqlite3_close(h);
+    return 2;
+  }
+  return push_conn(L, h);
 }
 
 static int l_exec(lua_State *L) {
@@ -397,6 +486,7 @@ static const luaL_Reg conn_methods[] = {
   {"query", l_query},
   {"run", l_run},
   {"stats", l_stats},
+  {"serialize", l_serialize},
   {"close", l_close},
   {"__gc", l_close},
   {NULL, NULL},
@@ -404,6 +494,7 @@ static const luaL_Reg conn_methods[] = {
 
 static const luaL_Reg db_lib[] = {
   {"open", l_open},
+  {"deserialize", l_deserialize},
   {NULL, NULL},
 };
 

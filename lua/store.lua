@@ -20,6 +20,14 @@ CREATE TABLE IF NOT EXISTS kv (
   key TEXT PRIMARY KEY, value TEXT, updated INTEGER
 );
 
+-- Mail an agent's await took off its mailbox that was not what it was
+-- waiting for, kept for its next `inbox` (lua/tools_swarm.lua). The journal
+-- row is already marked processed by then, so this is the only copy.
+CREATE TABLE IF NOT EXISTS swarm_stash (
+  id INTEGER PRIMARY KEY, mailbox TEXT NOT NULL, payload TEXT NOT NULL, at INTEGER
+);
+CREATE INDEX IF NOT EXISTS swarm_stash_mailbox ON swarm_stash(mailbox, id);
+
 -- Titles are unique WITHIN a project, not globally: two stories both have a
 -- "protagonist", and a title that could only exist once in the whole store
 -- would make them overwrite each other -- exactly the collision projects exist
@@ -493,16 +501,29 @@ end
 --
 -- M.state records what this start actually did, for the first-run notice and
 -- for `doctor`: { path, first_run, recovered = <quarantined path> }.
-function M.open()
+-- Where the store lives. The data directory holds it by default, but a host
+-- that is not a desktop -- a container with one writable volume, a step
+-- runner that loads the store from elsewhere and hands over a scratch path --
+-- needs to put the database somewhere the rest of the data directory is not.
+-- In order: the path given to open(), bog.store_path (set by an embedder
+-- before boot), $BOGGART_STORE, then <data dir>/boggart.db.
+function M.path(explicit)
+  local function given(v) return type(v) == "string" and v ~= "" and v or nil end
+  return given(explicit) or given(bog.store_path) or given(os.getenv("BOGGART_STORE"))
+    or (bog.userdir .. "/boggart.db")
+end
+
+function M.open(path_override)
   if not bog.db then
-    local path = bog.userdir .. "/boggart.db"
-    lifecycle.ensure_dir(bog.userdir)
+    local path = M.path(path_override)
+    local dir = path:match("^(.*)[/\\][^/\\]+$")
+    lifecycle.ensure_dir((dir and dir ~= "") and dir or bog.userdir)
     local state = { path = path, first_run = sys.stat(path) ~= "file" }
     local c, err = db.open(path)
     if not c then
       lifecycle.fail("cannot open the local store at " .. path .. ": " .. tostring(err) .. ".",
-        "Check that " .. bog.userdir .. " is writable, or set BOGGART_HOME to a\n" ..
-        "directory boggart may use.")
+        "Check that " .. (dir or bog.userdir) .. " is writable, or set BOGGART_HOME\n" ..
+        "(or BOGGART_STORE, for the database alone) to somewhere boggart may use.")
     end
     if not state.first_run then
       local sound, why = integrity(c)
@@ -574,7 +595,7 @@ function M.open()
   -- store while they do it is not acceptable.
   local found = M.schema_version(bog.db)
   if found and found > M.SCHEMA_VERSION then
-    local path = M.state and M.state.path or (bog.userdir .. "/boggart.db")
+    local path = M.state and M.state.path or M.path()
     bog.db:close()
     bog.db = nil
     lifecycle.fail(

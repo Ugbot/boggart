@@ -281,7 +281,10 @@ function M.doctor()
   -- that reported the policy's answer instead would be describing a directory
   -- nothing is reading.
   local data = bog.userdir or p.data
-  local dbpath = data .. "/boggart.db"
+  -- The store can be moved on its own (store.path: BOGGART_STORE), and doctor
+  -- must look at the file the harness opens, not where it usually is.
+  local okp, spath = pcall(function() return bog.userdir and bog.store and bog.store.path() end)
+  local dbpath = (okp and spath) or (data .. "/boggart.db")
   local overlay = data .. "/lua"
   kv("path", data)
   kv("chosen by", data == p.data and p.source or "bog.userdir, set at run time")
