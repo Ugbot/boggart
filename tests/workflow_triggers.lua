@@ -7,14 +7,15 @@ local db=assert(require('db').open(os.tmpname()))
 local registry=assert(require('learning.registry').open{db=db,project='process-bench',validate=function()return true,'fixture:authority'end,
  qualification={id='fixture',revision='1',check=function()return true,'fixture:runtime'end,
  profiles={['replay-v1']=function(candidate,report,phase,ctx) return ctx.options.execution_profile=='replay-v1','fixture:replay-v1' end}}})
-assert(registry:register('followup','1',fixture.candidate(false)))
-local report=assert(registry:evaluate('followup','1',fixture.dataset(false),fixture.policy()))
-assert(registry:activate('followup','1',report,{expected_generation=0}))
 local state={mode='auto',guards=false};local effects=0;local lose_ack=false;local remote={}
 assert(require('capability').register({id='bench.send',version='1',effect='write',revision='fixture-send-v1',
  reconcile=function(args,execution)return remote[execution.operation_id],{status=remote[execution.operation_id] and 'succeeded' or 'uncertain'}end},
  function(args,execution)effects=effects+1;local value={recipient=args.recipient,text='All done'}
  if lose_ack then remote[execution.operation_id]=value;coroutine.yield('ack_lost')end;return value end))
+assert(registry:register('followup','1',fixture.candidate(false)))
+local report=assert(registry:evaluate('followup','1',fixture.dataset(false),fixture.policy()))
+fixture.qualify(registry,'followup','1')
+assert(registry:activate('followup','1',report,{expected_generation=0}))
 local now=1700000000;local queue={}
 local coordinator=T.open{db=db,now=function()return now end,enqueue=function(job)queue[#queue+1]=job end}
 local spec={id='followups',workflow='followup',project='process-bench',registry=registry,

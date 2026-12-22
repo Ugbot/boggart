@@ -4,17 +4,18 @@ local db=assert(require('db').open(os.tmpname()))
 assert(require('evidence').configure{db=db})
 local fixture=dofile('tests/fixtures/process_bench/followup.lua')
 local registry=assert(require('learning.registry').open{db=db,project='process-bench',validate=function()return true,'fixture:authority'end,qualification={id='fixture',revision='1',check=function()return true,'fixture:runtime'end}})
-for _,v in ipairs({'1','2','3'})do
- assert(registry:register('followup',v,fixture.candidate(false)))
- local report=assert(registry:evaluate('followup',v,fixture.dataset(false),fixture.policy()))
- if v~='3'then assert(registry:activate('followup',v,report,{expected_generation=tonumber(v)-1}))end
-end
-local count=0
-local function check(v,m)assert(v,m);count=count+1 end
 local calls,good,wait,stale=0,true,false,false
 assert(require('capability').register({id='bench.send',version='1',effect='write'},function(args)
  calls=calls+1;if wait then coroutine.yield('pending')end;return {recipient=args.recipient,text=good and 'All done' or 'Wrong'}
 end))
+for _,v in ipairs({'1','2','3'})do
+ assert(registry:register('followup',v,fixture.candidate(false)))
+ local report=assert(registry:evaluate('followup',v,fixture.dataset(false),fixture.policy()))
+ fixture.qualify(registry,'followup',v)
+ if v~='3'then assert(registry:activate('followup',v,report,{expected_generation=tonumber(v)-1}))end
+end
+local count=0
+local function check(v,m)assert(v,m);count=count+1 end
 local auth=require('invoke').context{ledger=assert(require('quota').open(db)),state={mode='auto',guards=false}}
 local assessed=0
 local function assess(s)

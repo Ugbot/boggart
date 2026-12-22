@@ -13,11 +13,6 @@ function M.open(o)
  local registry=assert(require('learning.registry').open{db=db,project='process-bench',validate=function()return true,'fixture:authority'end,
   qualification={id='trigger-fixture',revision='1',check=function()return true,'fixture:runtime'end,
    profiles={['replay-v1']=function(_,_,_,ctx)return ctx.options.execution_profile=='replay-v1','fixture:durable-source-contract'end}}})
- if not registry:get('followup','1')then
-  assert(registry:register('followup','1',fixture.candidate(false)))
-  local report=assert(registry:evaluate('followup','1',fixture.dataset(false),fixture.policy()))
-  assert(registry:activate('followup','1',report,{expected_generation=0}))
- end
  local cap=require('capability')
  local deployment=deployments[o.path]
  if not deployment then deployment={dispatches=0,reconciliations=0};deployments[o.path]=deployment end
@@ -35,6 +30,13 @@ function M.open(o)
    if deployment.interrupt then coroutine.yield('fixture_ack_lost')end
    return value
   end))
+ end
+ -- Promotion qualifies on the real runtime, so the adapter is registered first.
+ if not registry:get('followup','1')then
+  assert(registry:register('followup','1',fixture.candidate(false)))
+  local report=assert(registry:evaluate('followup','1',fixture.dataset(false),fixture.policy()))
+  fixture.qualify(registry,'followup','1')
+  assert(registry:activate('followup','1',report,{expected_generation=0}))
  end
  local mon
  if o.monitor then

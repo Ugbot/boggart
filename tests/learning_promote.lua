@@ -8,11 +8,34 @@ local allowed,qualified=true,true
 local options={db=db,project='process-bench',revisions={policy='1',resources='1'},validate=function()return allowed,'fixture:current' end,
  qualification={id='fixture-production-adapter',revision='1',check=function(c,r) return qualified,'fixture:runtime-qualification' end}}
 local r=assert(registry.open(options))
-local function add(version)
+-- The real write adapter: production qualification needs it registered, and
+-- must never dispatch it.
+local cap=require('capability');local calls=0
+assert(cap.register({id='bench.send',version='1',effect='write'},function(args)calls=calls+1;return {text='All done',recipient=args.recipient}end))
+local function add(version,skip_qualification)
  local c=fixture.candidate(false);c.source=c.source..'\n-- version '..version;c.source_hash=require('workflow').hash(c.source)
- assert(r:register('followup',version,c));return assert(r:evaluate('followup',version,fixture.dataset(false),fixture.policy()))
+ assert(r:register('followup',version,c));local report=assert(r:evaluate('followup',version,fixture.dataset(false),fixture.policy()))
+ if not skip_qualification then fixture.qualify(r,'followup',version) end
+ return report
 end
+-- BRAIN-52: the isolated report alone never admits a version.
+local unqualified=add('0',true)
+local refused,refusal=r:activate('followup','0',unqualified,{expected_generation=0})
+check(not refused and refusal.code=='production_qualification_missing','promotion refuses without a production qualification record')
+local failing_plan=fixture.qualification(false)
+failing_plan.cases[1].expect.calls={'bench.send','bench.send'}
+local failed=assert(r:qualify('followup','0',failing_plan))
+check(failed.qualified==false and failed.reasons[1].code=='case_failed','a case that diverges on the real runtime is recorded as failed')
+refused,refusal=r:activate('followup','0',unqualified,{expected_generation=0})
+check(not refused and refusal.code=='production_qualification_failed','promotion refuses a failed qualification record')
+local undoubled=fixture.qualification(false);undoubled.doubles=nil
+local unsafe=assert(r:qualify('followup','0',undoubled))
+check(unsafe.qualified==false and unsafe.reasons[1].code=='effect_double_required' and #unsafe.cases==0,'a write capability without a double is not run at all')
+check(calls==0,'qualification never dispatched the real write adapter')
 local first=add('1')
+check(r:get('followup','1').host_qualification.qualified==true,'qualification ran the candidate on the production runtime')
+check(r:get('followup','1').host_qualification.cases[1].calls[1].double==true,'the write call went to the recording double')
+check(calls==0,'qualification of version 1 made no real effect')
 check(first.eligibility,'real evaluator passes')
 check(first.coverage.production_runtime_qualified==false,'isolation label preserved')
 check(not r:resolve('followup',{run_id='before'}),'storage never activates')
@@ -23,6 +46,7 @@ check(not r:activate('followup','1',first,{expected_generation=0}),'runtime qual
 qualified=true
 local win,err=r:activate('followup','1',first,{expected_generation=0});assert(win,require('json').encode(err))
 check(win.generation==1 and win.action=='activate','default auto activates')
+check(win.checks.host_qualification.record_hash==r:get('followup','1').host_qualification_hash,'activation audit cites the qualification record')
 local pinned=assert(r:resolve('followup',{run_id='inflight'}))
 local second=add('2')
 local bad=require('json').decode(require('json').encode(second));bad.evidence_refs.dataset.revision='tampered'
@@ -53,8 +77,6 @@ assert(r:activate('followup','2',second,{expected_generation=3,percent=50}))
 local versions={}
 for i=1,20 do versions[assert(r:resolve('followup',{run_id='stage'..i})).version]=true end
 check(versions['1'] and versions['2'],'staged deterministic cohorts')
-local cap=require('capability');local calls=0
-assert(cap.register({id='bench.send',version='1',effect='write'},function(args)calls=calls+1;return {text='All done',recipient=args.recipient}end))
 local auth=require('invoke').context{state={mode='auto',guards=false}}
 local run=assert(r:start('followup',{run_id='real',authority=auth,context={call_1_args={recipient='fixture'}},defer=true}))
 check(run:snapshot().workflow.version=='1' or run:snapshot().workflow.version=='2','actual run selected version')
@@ -116,6 +138,7 @@ for _,blocked in ipairs({'disabled','quarantined'})do
  for _,version in ipairs({'1','2'})do
   assert(r:register(id,version,fixture.candidate(false)))
   reports[version]=assert(r:evaluate(id,version,fixture.dataset(false),fixture.policy()))
+  fixture.qualify(r,id,version)
  end
  assert(r:activate(id,'1',reports['1'],{expected_generation=0}))
  assert(r:set_state(id,'1',blocked,'fixture block'))

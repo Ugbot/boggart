@@ -45,4 +45,17 @@ function M.policy()
   end}},
   source_authority={id='fixture-authority',revision='1',check=function()return true,'fixture:authority' end}}
 end
+-- Production host qualification plan: the real workflow runtime runs the
+-- candidate, with bench.send (a write) routed to a recording double. The real
+-- bench.send adapter must already be registered; it is never dispatched here.
+function M.qualification(source_backed,authority)
+ local sent={}
+ return {id='followup-qualification',revision='1',
+  authority=authority or require('invoke').context{state={mode='auto',guards=false}},
+  doubles={['bench.send']={id='recording-send',revision='1',call=function(args)sent[#sent+1]=args.recipient;return {text='All done',recipient=args.recipient}end}},
+  cases={{id='current-person',context={[source_backed and 'args' or 'call_1_args']={recipient='qualification-person'}},expect={status='succeeded',calls={'bench.send'}}}}},sent
+end
+function M.qualify(registry,id,version,source_backed,authority)
+ return assert(registry:qualify(id,version,(M.qualification(source_backed,authority))))
+end
 return M

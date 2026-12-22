@@ -61,9 +61,13 @@ local ok,err=xpcall(function()
   local path=os.tmpname();local db=assert(require('db').open(path))
   local r=assert(require('learning.registry').open{db=db,project='library-bench',validate=function()return true,'fixture:owner'end,
     qualification={id='fixture',revision='1',check=function()return true,'fixture:runtime'end}})
+  if not require('capability').resolve('bench.send','1') then
+    assert(require('capability').register({id='bench.send',version='1',effect='write'},function()error('not dispatched in this suite')end))
+  end
   local function add(version,dataset)
     local c=fixture.candidate(false);c.source=c.source..'\n-- version '..version;c.source_hash=require('workflow').hash(c.source)
-    assert(r:register('followup',version,c));return assert(r:evaluate('followup',version,dataset or fixture.dataset(false),fixture.policy()))
+    assert(r:register('followup',version,c));local report=assert(r:evaluate('followup',version,dataset or fixture.dataset(false),fixture.policy()))
+    fixture.qualify(r,'followup',version);return report
   end
   local first=add('1');assert(r:activate('followup','1',first,{expected_generation=0}))
   local dear=fixture.dataset(false);dear.costs.candidate.synthesis=1000

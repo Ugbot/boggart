@@ -17,5 +17,17 @@ function M.check(candidate,report)
  require_gate(type(refs.verifiers)=='table' and #refs.verifiers>0,'verifier_missing')
  return true
 end
+-- The isolated report above cannot speak for the production runtime. Admission
+-- also needs a learning.qualify record for this exact candidate, unaltered
+-- since it was stored, in which every case ran and passed.
+function M.qualified(candidate,record,record_hash)
+ require_gate(type(record)=='table','production_qualification_missing')
+ require_gate(record_hash==identity.hash(record),'production_qualification_mismatch')
+ require_gate(record.schema_version==1 and record.kind=='host_qualification' and record.runtime==require('learning.qualify').RUNTIME,'production_qualification_mismatch')
+ require_gate(type(record.candidate)=='table' and record.candidate.contract_hash==identity.hash(candidate) and record.candidate.source_hash==candidate.source_hash,'production_qualification_mismatch')
+ require_gate(record.qualified==true and type(record.cases)=='table' and #record.cases>0,'production_qualification_failed')
+ for _,case in ipairs(record.cases)do require_gate(case.passed==true,'production_qualification_failed') end
+ return true
+end
 function M.activate(registry,...)return registry:activate(...)end
 return M

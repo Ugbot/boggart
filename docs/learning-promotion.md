@@ -29,6 +29,13 @@ local registry = assert(require('learning.registry').open {
 })
 assert(registry:register('followup','v1',candidate))
 local report = assert(registry:evaluate('followup','v1',dataset,evaluation_policy))
+local record = assert(registry:qualify('followup','v1',{
+  id='followup-qualification', revision='1', authority=current_authority,
+  doubles={['mail.send']={id='recording-send', revision='1',
+    call=function(args) return {queued=args.to} end}},
+  cases={{id='one-person', context=qualification_context,
+          expect={status='succeeded', calls={'mail.read','mail.send'}}}},
+}))
 local head = assert(registry:head('followup'))
 local activation = assert(registry:activate('followup','v1',report,{
   expected_generation=head.generation,
@@ -61,8 +68,9 @@ keys, integer/float distinctions and report floating-point values across restart
 The evaluator's shared identity serializer is used without changing its contract.
 
 An isolated report retains `coverage.production_runtime_qualified=false` and
-`runtime='isolated-compiler-subset-v1'`. A separate host qualification is mandatory
-at admission; activation audit records cite it separately. The registry supplies
+`runtime='isolated-compiler-subset-v1'`. Two further gates are mandatory at
+admission: a stored production host qualification record (below) and the host's
+`qualification.check` callback. Activation audit records cite both separately. The registry supplies
 no universal production qualification and does not certify arbitrary authored Lua,
 workers, asynchronous providers, backends or external services. Tests exercise
 synthetic local adapters and actual workflow suspension; they send no messages.
@@ -107,6 +115,45 @@ default runtime qualification refuses, so `activate` answers
 `runtime_unqualified` until a host passes `enable{qualification=...}` with a real
 check. `session.learning` routing (docs/learning-routing.md) is still a host
 configuration that the switch does not set.
+
+## Production host qualification
+
+`registry:qualify(id, version, plan)` runs an evaluated version through
+`learning.qualify`: the exact candidate source is registered (inactive, under
+`learning-qualification:<contract hash>`) and started with `workflow.start` in
+this process, so it runs on the shipped workflow runtime, with each pinned
+capability resolved from the real capability registry. Each `plan.cases` entry
+gives a current `context` and an `expect` (`status`, default `succeeded`, and
+optionally the ordered capability IDs `calls`). `plan.authority` is the current
+invocation authority, with its ordinary policy checks.
+
+Qualification makes no external effects. A pinned capability whose registered
+effect is not `pure` or `read` must have a `plan.doubles[id]` entry
+(`{id, revision, call}`); the double is registered under a distinct version
+(`qualification:<double id>:<revision>:<version>`) with the real descriptor's
+effect, target and schemas, and the qualification workflow pins that version, so
+the real write adapter is never dispatched. Every call's recorded version is
+checked against that pin. Reads and pure calls go to the real adapters. Bump a
+double's revision when its behavior changes. A pinned capability not registered
+in the process is `capability_unavailable`; a write without a double is
+`effect_double_required`, and no case runs.
+
+The returned record (`kind='host_qualification'`, `runtime='workflow-runtime-v1'`)
+names the plan, the candidate's contract and source hashes, each capability's
+adapter, effect and double, and per case the run status, calls and a result hash.
+`qualified` is true only when every case met its expectation. The registry stores
+the record and its hash on the version (failed records too), audits `qualify`, and
+`learning.promote.qualified` checks it at every admission (activate, rollback,
+rollout, resolve and effect): a missing record is
+`production_qualification_missing`, an edited record or one for other candidate
+bytes is `production_qualification_mismatch`, and an unqualified one is
+`production_qualification_failed`. Activation records cite its hash under
+`checks.host_qualification`. Only `evaluated` versions can be qualified.
+
+Qualification shows that these cases ran on this runtime with these adapters
+present; it does not prove behavior on other inputs, that a double matches its
+real adapter, or that a later process has the same adapters. The record is
+host-trusted storage like the rest of the ledger.
 
 ## Controls, lifecycle and rollout
 

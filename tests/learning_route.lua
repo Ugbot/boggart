@@ -9,10 +9,11 @@ local registry=assert(require('learning.registry').open{db=db,project='process-b
  qualification={id='fixture',revision='1',check=function()return true,'fixture:runtime'end}})
 assert(registry:register('followup','1',fixture.candidate(false)))
 local report=assert(registry:evaluate('followup','1',fixture.dataset(false),fixture.policy()))
-assert(registry:activate('followup','1',report,{expected_generation=0}))
 local cap=require('capability');local calls,plans=0,0
 local uncertain=false
 assert(cap.register({id='bench.send',version='1',effect='write'},function(args)calls=calls+1;if uncertain then return nil,{status='uncertain',error={code='fixture_timeout'}}end;return {recipient=args.recipient,text='All done'}end))
+fixture.qualify(registry,'followup','1')
+assert(registry:activate('followup','1',report,{expected_generation=0}))
 assert(cap.register({id='route.plan',version='1',effect='read',bounded={tokens=true},estimate=function()return {tokens=10}end},function(args)
  plans=plans+1;check(args.request~=nil and args.reason~=nil,'planning gets current request/reason');return {planned=args.request,context=args.context},{usage={tokens=10}}
 end))

@@ -14,7 +14,10 @@ map, without registering workflows or replacing process-global capabilities.
 this particular isolated evaluation passed; it does not certify a production
 backend, authorize effects, prove every unobserved path, or activate a version.
 A promotion consumer must check report identity, source authority, freshness,
-coverage, runtime compatibility, and its own policy before activation.
+coverage, runtime compatibility, and its own policy before activation. The
+production-runtime counterpart is `learning.qualify` (see
+[learning-promotion.md](learning-promotion.md#production-host-qualification)),
+which the registry requires before activation.
 
 ## Dataset and separation
 

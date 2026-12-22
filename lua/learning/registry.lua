@@ -88,6 +88,7 @@ CREATE TABLE IF NOT EXISTS learning_audit(sequence INTEGER PRIMARY KEY AUTOINCRE
    if monitor then local ok,why=monitor:admit(v.id,v.version,ctx and ctx.run_id);if not ok then error(why,0)end end
    if not v.report then fail('evaluation_missing')end
    require('learning.promote').check(v.candidate,v.report)
+   require('learning.promote').qualified(v.candidate,v.host_qualification,v.host_qualification_hash)
    if v.binding~=identity.hash({revisions=o.revisions or {},qualification={id=o.qualification.id,revision=o.qualification.revision}}) then fail('evaluation_stale')end
    local ok,ref=o.validate(copy(v.candidate),copy(v.report),phase,ctx)
    if ok~=true or not text(ref)then fail('authority_or_precondition_denied')end
@@ -102,7 +103,8 @@ CREATE TABLE IF NOT EXISTS learning_audit(sequence INTEGER PRIMARY KEY AUTOINCRE
     local admitted;admitted,profile_evidence=check(copy(v.candidate),copy(v.report),phase,ctx)
     if admitted~=true or not text(profile_evidence)then fail('runtime_profile_unqualified')end
    end
-   return {execution_profile=profile,profile_evidence=profile_evidence,authority=ref,runtime=evidence,qualification={id=o.qualification.id,revision=o.qualification.revision},evaluation_runtime=v.report.coverage.runtime}
+   return {execution_profile=profile,profile_evidence=profile_evidence,authority=ref,runtime=evidence,qualification={id=o.qualification.id,revision=o.qualification.revision},evaluation_runtime=v.report.coverage.runtime,
+    host_qualification={record_hash=v.host_qualification_hash,runtime=v.host_qualification.runtime,plan=copy(v.host_qualification.plan)}}
   end
   function r:register(id,version,candidate)
    return protect(function()return tx(function()
@@ -126,6 +128,24 @@ CREATE TABLE IF NOT EXISTS learning_audit(sequence INTEGER PRIMARY KEY AUTOINCRE
      v.binding=identity.hash({revisions=o.revisions or {},qualification={id=o.qualification.id,revision=o.qualification.revision}})
      run('UPDATE learning_versions SET state=?,body=? WHERE project=? AND id=? AND version=?',{'evaluated',encode(v),o.project,id,version})
      audit(id,{action='evaluate',version=version,report_hash=v.report_hash,eligible=report.eligibility});return report
+    end)
+   end)
+  end
+  -- Runs the candidate on this process's workflow runtime and registered
+  -- adapters (learning.qualify) and stores the record activation will cite.
+  -- A failed record is stored too: it is evidence, and it keeps refusing.
+  function r:qualify(id,version,plan)
+   return protect(function()
+    local v=get(id,version)
+    if v.state~='evaluated' then fail(v.state=='candidate' and 'evaluation_missing' or 'qualification_immutable')end
+    local record,why=require('learning.qualify').run(v.candidate,plan)
+    if not record then error(why,0)end
+    return tx(function()
+     v=get(id,version);if v.state~='evaluated' then fail('qualification_immutable')end
+     v.host_qualification=record;v.host_qualification_hash=identity.hash(record)
+     run('UPDATE learning_versions SET body=? WHERE project=? AND id=? AND version=?',{encode(v),o.project,id,version})
+     audit(id,{action='qualify',version=version,record_hash=v.host_qualification_hash,qualified=record.qualified,plan=copy(record.plan)})
+     return copy(record)
     end)
    end)
   end

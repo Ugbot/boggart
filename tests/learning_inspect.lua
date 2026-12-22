@@ -16,10 +16,16 @@ local r=assert(registry.open{db=db,project='process-bench',revisions={policy='1'
  qualification={id='fixture',revision='1',check=function()return true,'fixture:runtime'end}})
 check(registry.find('process-bench')==r,'an opened registry is findable by project')
 
+-- Production qualification resolves the real write adapter (and never calls it).
+if not require('capability').resolve('bench.send','1') then
+ assert(require('capability').register({id='bench.send',version='1',effect='write'},function()error('not dispatched in this suite')end))
+end
 local function add(version,dataset,policy)
  local c=fixture.candidate(false);c.source=c.source..'\n-- version '..version;c.source_hash=require('workflow').hash(c.source)
  assert(r:register('followup',version,c))
- return assert(r:evaluate('followup',version,dataset or fixture.dataset(false),policy or fixture.policy()))
+ local report=assert(r:evaluate('followup',version,dataset or fixture.dataset(false),policy or fixture.policy()))
+ fixture.qualify(r,'followup',version)
+ return report
 end
 local saving=add('1')
 assert(r:activate('followup','1',saving,{expected_generation=0}))
