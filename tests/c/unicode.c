@@ -102,8 +102,105 @@ static void words(void) {
   for (uint32_t cp = 0; cp <= 0x10ffff; cp++)
     CHECK((bunicode_word_properties(cp) & BU_WB_MASK) <= BU_WB_WSEGSPACE);
   CHECK(bunicode_word_properties(UINT32_MAX) == 0);
+  /* vim's classes for w/b/e */
+  CHECK(bunicode_word_class(' ') == BU_CLASS_BLANK && bunicode_word_class(0xa0) == BU_CLASS_BLANK);
+  CHECK(bunicode_word_class(0x3000) == BU_CLASS_BLANK && bunicode_word_class(0x2003) == BU_CLASS_BLANK);
+  CHECK(bunicode_word_class('a') == BU_CLASS_WORD && bunicode_word_class('_') == BU_CLASS_WORD);
+  CHECK(bunicode_word_class(0xe9) == BU_CLASS_WORD && bunicode_word_class(0x3b1) == BU_CLASS_WORD); /* é, α */
+  CHECK(bunicode_word_class(0x301) == BU_CLASS_WORD && bunicode_word_class(0x661) == BU_CLASS_WORD); /* mark, Arabic-Indic 1 */
+  CHECK(bunicode_word_class('-') == BU_CLASS_PUNCT && bunicode_word_class(0x2014) == BU_CLASS_PUNCT);
+  CHECK(bunicode_word_class(0xa9) == BU_CLASS_PUNCT && bunicode_word_class(0x1f642) == BU_CLASS_EMOJI);
+  CHECK(bunicode_word_class(0x3042) == 0x3040 && bunicode_word_class(0x30c6) == 0x30a0);
+  CHECK(bunicode_word_class(0x65e5) == 0x4e00 && bunicode_word_class(0x20000) == 0x4e00);
+  CHECK(bunicode_word_class(0xd55c) == 0xac00);
 }
 
+/* NormalizationTest.txt: every line's five columns c1..c5 must satisfy the
+ * file's invariants (NFC(c1..c3) == c2, NFC(c4..c5) == c4, and so on), and
+ * every scalar not in Part 1 must be unchanged by all four forms. */
+static size_t parse_scalars(char **p, uint32_t *out, size_t capacity) {
+  size_t n = 0;
+  while (**p && **p != ';') {
+    while (**p == ' ') (*p)++;
+    if (**p == ';') break;
+    char *end; unsigned long cp = strtoul(*p, &end, 16);
+    CHECK(end != *p && cp <= 0x10ffff && n < capacity); out[n++] = (uint32_t)cp; *p = end;
+  }
+  CHECK(**p == ';'); (*p)++;
+  return n;
+}
+static void expect_form(bunicode_form form, const uint32_t *in, size_t n, const uint32_t *want, size_t wn,
+                        const char *path, size_t number) {
+  uint32_t out[256];
+  size_t bound = bunicode_normalize_bound(form, in, n);
+  CHECK(bound <= sizeof out / sizeof out[0]);
+  CHECK(bound == 0 || bunicode_normalize(form, in, n, out, bound - 1) == SIZE_MAX);
+  size_t got = bunicode_normalize(form, in, n, out, bound);
+  if (got != wn || memcmp(out, want, wn * sizeof *want)) {
+    fprintf(stderr, "%s:%zu: NF%s mismatch\n", path, number,
+            form == BU_NFD ? "D" : form == BU_NFC ? "C" : form == BU_NFKD ? "KD" : "KC");
+    exit(1);
+  }
+}
+static void normalization_conformance(const char *path) {
+  FILE *f = fopen(path, "rb"); CHECK(f);
+  static bool part1[0x110000];
+  char line[4096]; size_t number = 0, cases = 0; int part = -1;
+  while (fgets(line, sizeof line, f)) {
+    number++;
+    if (line[0] == '@') { CHECK(sscanf(line, "@Part%d", &part) == 1); continue; }
+    char *comment = strchr(line, '#'); if (comment) *comment = 0;
+    char *p = line; while (*p == ' ') p++;
+    if (!*p || *p == '\n') continue;
+    uint32_t c[5][64]; size_t n[5];
+    for (int i = 0; i < 5; i++) n[i] = parse_scalars(&p, c[i], 64);
+    if (part == 1) { CHECK(n[0] == 1); part1[c[0][0]] = true; }
+    for (int i = 0; i < 3; i++) {
+      expect_form(BU_NFC, c[i], n[i], c[1], n[1], path, number);
+      expect_form(BU_NFD, c[i], n[i], c[2], n[2], path, number);
+    }
+    for (int i = 3; i < 5; i++) {
+      expect_form(BU_NFC, c[i], n[i], c[3], n[3], path, number);
+      expect_form(BU_NFD, c[i], n[i], c[4], n[4], path, number);
+    }
+    for (int i = 0; i < 5; i++) {
+      expect_form(BU_NFKC, c[i], n[i], c[3], n[3], path, number);
+      expect_form(BU_NFKD, c[i], n[i], c[4], n[4], path, number);
+    }
+    cases++;
+  }
+  CHECK(!ferror(f)); fclose(f); CHECK(cases > 15000 && part1[0xe9]);
+  size_t invariant = 0;
+  for (uint32_t cp = 0; cp <= 0x10ffff; cp++) {
+    if (part1[cp] || (cp >= 0xd800 && cp <= 0xdfff)) continue;
+    for (bunicode_form form = BU_NFD; form <= BU_NFKC; form++) expect_form(form, &cp, 1, &cp, 1, path, 0);
+    invariant++;
+  }
+  printf("Unicode %s: %zu normalization cases, %zu invariant scalars\n", BUNICODE_VERSION, cases, invariant);
+}
+static void normalization_edges(void) {
+  /* a leading mark, marks out of order, a long run, Hangul, values past U+10FFFF */
+  uint32_t out[4200];
+  const uint32_t lead[] = {0x301, 'e', 0x301};
+  CHECK(bunicode_normalize(BU_NFC, lead, 3, out, 3) == 2 && out[0] == 0x301 && out[1] == 0xe9);
+  const uint32_t marks[] = {'a', 0x301, 0x316, 0x300};
+  CHECK(bunicode_normalize(BU_NFD, marks, 4, out, 4) == 4 && out[1] == 0x316 && out[2] == 0x301 && out[3] == 0x300);
+  CHECK(bunicode_normalize(BU_NFC, marks, 4, out, 4) == 3 && out[0] == 0xe1 && out[1] == 0x316 && out[2] == 0x300);
+  static uint32_t run[4097];
+  run[0] = 'a';
+  for (size_t i = 1; i < 4097; i++) run[i] = i & 1 ? 0x301 : 0x316; /* 230 and 220 interleaved */
+  CHECK(bunicode_normalize(BU_NFD, run, 4097, out, 4200) == 4097);
+  for (size_t i = 1; i <= 2048; i++) CHECK(out[i] == 0x316);
+  for (size_t i = 2049; i < 4097; i++) CHECK(out[i] == 0x301);
+  const uint32_t hangul[] = {0x1100, 0x1161, 0x11a8, 0xd55c};
+  CHECK(bunicode_normalize(BU_NFC, hangul, 4, out, 8) == 2 && out[0] == 0xac01 && out[1] == 0xd55c);
+  CHECK(bunicode_normalize(BU_NFD, hangul + 3, 1, out, 8) == 3 && out[2] == 0x11ab);
+  const uint32_t bad[] = {UINT32_MAX, 0x301};
+  CHECK(bunicode_normalize(BU_NFC, bad, 2, out, 2) == 2 && out[0] == UINT32_MAX);
+  CHECK(bunicode_ccc(0x301) == 230 && bunicode_ccc('a') == 0 && bunicode_ccc(UINT32_MAX) == 0);
+  const uint32_t ligature[] = {0xfdfa};
+  CHECK(bunicode_normalize_bound(BU_NFKC, ligature, 1) == 18 && bunicode_normalize_bound(BU_NFC, ligature, 1) == 1);
+}
 static void width(const uint32_t *cps, size_t length, int expected, size_t count) {
   size_t consumed = 999; CHECK(bunicode_grapheme_width(cps, length, &consumed) == expected);
   CHECK(consumed == count);
@@ -153,7 +250,8 @@ int main(int argc, char **argv) {
     char encoded[4];size_t n=bunicode_utf8_put(cp,encoded);uint32_t decoded;
     CHECK(n>=1 && n<=4 && bunicode_utf8_next(encoded,encoded+n,&decoded)==encoded+n && decoded==cp);
   }
-  CHECK(argc == 3); conformance(argv[1]); word_conformance(argv[2]); words();
+  CHECK(argc == 4); conformance(argv[1]); word_conformance(argv[2]); words();
+  normalization_conformance(argv[3]); normalization_edges();
   CHECK(bunicode_width('a') == 1 && bunicode_width(0) == 0);
   CHECK(bunicode_width(0x301) == 0 && bunicode_width(0x200d) == 0);
   CHECK(bunicode_width(0xad) == 1 && bunicode_width(0x4e00) == 2);

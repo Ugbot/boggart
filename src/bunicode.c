@@ -234,3 +234,22 @@ bool bunicode_word_like(const uint32_t *cps, size_t from, size_t to) {
   }
   return false;
 }
+
+int bunicode_word_class(uint32_t cp) {
+  if (cp == 0 || cp == ' ' || cp == '\t' || cp == 0xa0 || cp == 0x3000) return BU_CLASS_BLANK;
+  uint8_t p = bunicode_word_properties(cp); unsigned c = p & BU_WB_MASK;
+  if (c == BU_WB_WSEGSPACE || c == BU_WB_CR || c == BU_WB_LF || c == BU_WB_NEWLINE) return BU_CLASS_BLANK;
+  /* Scripts written without spaces: each is a word of its own kind, so a
+   * motion stops where the script changes, as in vim. */
+  if (cp >= 0x3040 && cp <= 0x309f) return 0x3040;
+  if (c == BU_WB_KATAKANA || (cp >= 0x30a0 && cp <= 0x30ff)) return 0x30a0;
+  if (cp >= 0xac00 && cp <= 0xd7a3) return 0xac00;
+  if ((cp >= 0x3400 && cp <= 0x4dbf) || (cp >= 0x4e00 && cp <= 0x9fff) || (cp >= 0xf900 && cp <= 0xfaff)
+      || (cp >= 0x20000 && cp <= 0x3ffff)) return 0x4e00;
+  /* Latin-1 pictographs (U+00A9, U+00AE) stay punctuation, as in vim. */
+  if (cp > 0xff && (bunicode_properties(cp) & BU_PICTOGRAPHIC)) return BU_CLASS_EMOJI;
+  /* Marks and joiners belong to the letter they follow. */
+  if ((p & BU_WB_ALNUM) || ahletter(c) || c == BU_WB_NUMERIC || c == BU_WB_EXTENDNUMLET || c == BU_WB_EXTEND
+      || c == BU_WB_ZWJ || c == BU_WB_FORMAT) return BU_CLASS_WORD;
+  return BU_CLASS_PUNCT;
+}

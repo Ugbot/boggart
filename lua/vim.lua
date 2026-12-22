@@ -129,12 +129,18 @@ local function had_count(vs) return vs.count ~= nil or vs.opcount ~= nil end
 
 -- ---- word classing (w b e / W B E) -------------------------------------------
 -- Class 0 = blank or off-the-end-of-line, 1 = word (or, `big`, any non-blank),
--- 2 = punctuation. A char one past a line's end is "" from get_char, which
--- decodes to codepoint 0 and so falls into class 0 for free -- that is what
--- lets word motions step across line breaks without special-casing them.
-local function is_word(cp)
-  return (cp >= 48 and cp <= 57) or (cp >= 65 and cp <= 90)
-      or (cp >= 97 and cp <= 122) or cp == 95
+-- 2 = punctuation, anything else a class of its own (emoji, and each of
+-- Hiragana, Katakana, CJK ideographs and Hangul, which are written without
+-- spaces), as vim's utf_class has it. A char one past a line's end is "" from
+-- get_char, which decodes to codepoint 0 and so falls into class 0 for free --
+-- that is what lets word motions step across line breaks without
+-- special-casing them. The Unicode tables live in C (sys.word_class); a host
+-- without them (a bare Lua) falls back to ASCII words.
+local sys_word_class = rawget(_G, "sys") and sys.word_class
+local function ascii_class(cp)
+  if cp == 0 or cp == 32 or cp == 9 then return 0 end
+  if (cp >= 48 and cp <= 57) or (cp >= 65 and cp <= 90) or (cp >= 97 and cp <= 122) or cp == 95 then return 1 end
+  return 2
 end
 local function cp_of(ch)
   if ch == "" then return 0 end
@@ -143,10 +149,16 @@ local function cp_of(ch)
   return ok and cp or 0
 end
 local function class(cp, big)
-  if cp == 0 or cp == 32 or cp == 9 then return 0 end
+  if not sys_word_class then
+    local c = ascii_class(cp)
+    return (big and c ~= 0) and 1 or c
+  end
+  local c = sys_word_class(cp)
+  if c == 0 then return 0 end
   if big then return 1 end
-  if is_word(cp) then return 1 end
-  return 2
+  if c == 2 then return 1 end   -- vim's word
+  if c == 1 then return 2 end   -- vim's punctuation
+  return c
 end
 local function class_at(a, y, x, big) return class(cp_of(a:get_char(y, x)), big) end
 

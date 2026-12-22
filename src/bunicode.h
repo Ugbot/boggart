@@ -76,6 +76,28 @@ size_t bunicode_word_next(const uint32_t *cps, size_t length, size_t start);
  * punctuation and emoji. */
 bool bunicode_word_like(const uint32_t *cps, size_t from, size_t to);
 
+/* Editor word classes in vim's numbering (vim's utf_class): 0 blank, 1
+ * punctuation, 2 word, 3 emoji, and for Hiragana, Katakana, CJK ideographs
+ * and Hangul syllables the first scalar of the block (0x3040, 0x30a0,
+ * 0x4e00, 0xac00). w/b/e stop wherever the class changes. Built on the
+ * Word_Break and L* and N* data above rather than vim's hand-made range table. */
+enum { BU_CLASS_BLANK, BU_CLASS_PUNCT, BU_CLASS_WORD, BU_CLASS_EMOJI };
+int bunicode_word_class(uint32_t cp);
+
+/* Unicode normalization (UAX #15). Canonical_Combining_Class of a scalar, 0
+ * for starters and invalid values. */
+typedef enum { BU_NFD, BU_NFC, BU_NFKD, BU_NFKC } bunicode_form;
+uint8_t bunicode_ccc(uint32_t cp);
+/* The decomposed length of in: enough output for bunicode_normalize in any
+ * form of the same compatibility (composition only shortens). SIZE_MAX if it
+ * would overflow. */
+size_t bunicode_normalize_bound(bunicode_form form, const uint32_t *in, size_t length);
+/* Normalize in into out; returns the output length, or SIZE_MAX (writing
+ * part of out) when capacity is below the bound. Values that are not scalars
+ * pass through as starters. No allocation except a scratch copy for runs of
+ * over 32 combining marks. in and out must not overlap. */
+size_t bunicode_normalize(bunicode_form form, const uint32_t *in, size_t length, uint32_t *out, size_t capacity);
+
 /* Decode one scalar. end may be NULL for NUL-terminated input. An invalid or
  * truncated encoding yields U+FFFD and consumes exactly one byte. At an empty
  * bounded input (or a NUL terminator without end), returns p and sets cp to 0. */

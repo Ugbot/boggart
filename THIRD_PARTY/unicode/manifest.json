@@ -6,6 +6,11 @@
   "license_sha256": "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96",
   "files": [
     {
+      "path": "16.0.0/CompositionExclusions.txt",
+      "source": "https://www.unicode.org/Public/16.0.0/ucd/CompositionExclusions.txt",
+      "sha256": "89e83cf9cc8bef6c1f8bf77e42cf6f0341dfa42e66261f4dbe9b492e7a23c8ee"
+    },
+    {
       "path": "16.0.0/DerivedCoreProperties.txt",
       "source": "https://www.unicode.org/Public/16.0.0/ucd/DerivedCoreProperties.txt",
       "sha256": "39d35161f2954497f69e08bdb9e701493f476a3d30222de20028feda36c1dabd"
@@ -14,6 +19,11 @@
       "path": "16.0.0/EastAsianWidth.txt",
       "source": "https://www.unicode.org/Public/16.0.0/ucd/EastAsianWidth.txt",
       "sha256": "43adc76c0686a42cb370764eb8cfe2b2a45b10b855e5572a2db4a0eecce15d5b"
+    },
+    {
+      "path": "16.0.0/NormalizationTest.txt",
+      "source": "https://www.unicode.org/Public/16.0.0/ucd/NormalizationTest.txt",
+      "sha256": "d811971453e7075e1ad56fb1b301eece5aa80757b81f6156e74a1bfb3ae5ceb1"
     },
     {
       "path": "16.0.0/UnicodeData.txt",

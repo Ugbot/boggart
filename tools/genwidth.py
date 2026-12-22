@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Generate the shared C Unicode table from hash-pinned official UCD inputs.
 
-python3 tools/genwidth.py          # regenerate src/bunicode_data.h and
-                                   # src/bunicode_word_data.h offline
+python3 tools/genwidth.py          # regenerate src/bunicode_data.h,
+                                   # src/bunicode_word_data.h and
+                                   # src/bunicode_norm_data.h offline
 python3 tools/genwidth.py --check  # fail on data/license drift or stale output
 
 Builds compile the checked-in result and never run Python or fetch data.
@@ -19,6 +20,7 @@ VERSION = "16.0.0"
 LIMIT = 0x110000
 FILES = {
     "EastAsianWidth.txt", "DerivedCoreProperties.txt", "UnicodeData.txt",
+    "CompositionExclusions.txt", "NormalizationTest.txt",
     "emoji/emoji-data.txt", "emoji/emoji-variation-sequences.txt",
     "auxiliary/GraphemeBreakProperty.txt", "auxiliary/GraphemeBreakTest.txt",
     "auxiliary/WordBreakProperty.txt", "auxiliary/WordBreakTest.txt",
@@ -209,6 +211,68 @@ def generate_word(data_root=ROOT / "THIRD_PARTY/unicode"):
                   pages, index, "Word_Break + alnum.")
 
 
+def normalization(data_root):
+    """Canonical_Combining_Class, one-level decompositions and the primary
+    composites (UAX #15). Hangul syllables are algorithmic and not listed."""
+    root = data_root / VERSION
+    ccc = bytearray(LIMIT)
+    decompositions = {}
+    for number, fields in records(root / "UnicodeData.txt"):
+        cp = int(fields[0], 16)
+        ccc[cp] = int(fields[3])
+        mapping = fields[5].split()
+        if not mapping:
+            continue
+        compat = mapping[0].startswith("<")
+        if compat:
+            mapping = mapping[1:]
+        if not mapping or len(mapping) > 31:
+            raise ValueError("bad decomposition at UnicodeData.txt line %d" % number)
+        decompositions[cp] = (compat, [int(m, 16) for m in mapping])
+    excluded = set()
+    for _, fields in records(root / "CompositionExclusions.txt"):
+        excluded.update(span(fields[0]))
+    compositions = []
+    for cp, (compat, mapping) in decompositions.items():
+        # Full_Composition_Exclusion: listed, singletons, non-starter decompositions
+        if compat or len(mapping) != 2 or cp in excluded or ccc[cp] or ccc[mapping[0]]:
+            continue
+        compositions.append((mapping[0], mapping[1], cp))
+    compositions.sort()
+    pairs = [(a, b) for a, b, _ in compositions]
+    if len(set(pairs)) != len(pairs):
+        raise ValueError("ambiguous canonical composition")
+    return ccc, decompositions, compositions
+
+
+def generate_norm(data_root=ROOT / "THIRD_PARTY/unicode"):
+    verify(data_root)
+    ccc, decompositions, compositions = normalization(data_root)
+    pages, index = compress(ccc)
+    out = header(data_root, "BOGGART_BUNICODE_NORM_DATA_H", "bunicode_ccc", "uint8_t", 1, 2,
+                 pages, index, "Canonical_Combining_Class and normalization mappings.")
+    out = out[:-len("#endif\n")]
+    pool, lines = [], []
+    for cp in sorted(decompositions):
+        compat, mapping = decompositions[cp]
+        lines.append("  {0x%05x, %d, %d, %d}," % (cp, len(pool), len(mapping), compat))
+        pool.extend(mapping)
+    if len(pool) > 65535:
+        raise ValueError("decomposition pool exceeds uint16_t")
+    out += "/* One level of each decomposition, by scalar; a mapping may decompose further. */\n"
+    out += "static const struct { uint32_t cp; uint16_t offset; uint8_t length, compat; } bunicode_decompositions[] = {\n"
+    out += "\n".join(lines) + "\n};\n"
+    out += "static const uint32_t bunicode_decomposition_pool[] = {\n"
+    for start in range(0, len(pool), 8):
+        out += "  " + ", ".join("0x%05x" % v for v in pool[start:start + 8]) + ",\n"
+    out += "};\n"
+    out += "/* Primary composites by (first, second). */\n"
+    out += "static const struct { uint32_t first, second, composite; } bunicode_compositions[] = {\n"
+    out += "\n".join("  {0x%05x, 0x%05x, 0x%05x}," % c for c in compositions) + "\n};\n"
+    out += "#endif\n"
+    return out
+
+
 def generate(data_root=ROOT / "THIRD_PARTY/unicode"):
     verify(data_root)
     values = properties(data_root)
@@ -221,11 +285,13 @@ def main():
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--output", type=Path, default=ROOT / "src/bunicode_data.h")
     parser.add_argument("--word-output", type=Path, default=ROOT / "src/bunicode_word_data.h")
+    parser.add_argument("--norm-output", type=Path, default=ROOT / "src/bunicode_norm_data.h")
     parser.add_argument("--data-dir", type=Path, default=ROOT / "THIRD_PARTY/unicode")
     args = parser.parse_args()
     try:
         outputs = ((args.output, generate(args.data_dir)),
-                   (args.word_output, generate_word(args.data_dir)))
+                   (args.word_output, generate_word(args.data_dir)),
+                   (args.norm_output, generate_norm(args.data_dir)))
         for path, output in outputs:
             if args.check:
                 if not path.exists() or path.read_text() != output:

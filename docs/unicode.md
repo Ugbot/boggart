@@ -62,11 +62,32 @@ returns the 1-based byte start of each segment plus `#s+1`, and a word flag per
 segment. Malformed UTF-8 bytes stand alone. The cTUI composer's Alt-B/Alt-F/
 Alt-D, Alt-Left/Right and Ctrl-W use it, so "naïve", "can't", "3.5" and
 Cyrillic words move as one word, and each ideograph is a word of its own as
-UAX #29 specifies. The vim adapter still uses its ASCII word classes.
+UAX #29 specifies.
 
-Not implemented yet: bidirectional text (UAX #9), normalization (UAX #15) and
-COLRv1 colour emoji. Text is laid out in logical order, compared byte for byte
-and drawn with whatever glyphs the font backend supplies.
+The vim grammar (`lua/vim.lua`) compares vim's character classes rather than
+segments, because `w`/`b`/`e` stop wherever the class changes:
+`bunicode_word_class` (Lua `sys.word_class(cp)`) gives 0 for blanks (including
+NBSP and the ideographic space), 1 punctuation, 2 word (L*/N*, marks, joiners,
+`_`), 3 emoji, and a class each for Hiragana, Katakana, CJK ideographs and
+Hangul, as vim's `utf_class` does. So `dw` on "café über" deletes "café ", and
+"日本語テキスト" is two words.
+
+## Normalization (BMUX-332)
+
+`src/bunorm.c` implements UAX #15: `bunicode_normalize` produces NFD, NFC, NFKD
+or NFKC (full decomposition, canonical ordering, canonical composition, Hangul
+arithmetic), and `bunicode_ccc` gives Canonical_Combining_Class.
+`tools/genwidth.py` generates `src/bunicode_norm_data.h` from UnicodeData.txt
+and CompositionExclusions.txt: a paged class table, one-level decompositions
+and the primary composites. The `unicode` test runs every line of
+NormalizationTest.txt (all 20 invariants per line) and checks that each scalar
+outside its Part 1 is unchanged by all four forms. Lua gets
+`sys.normalize(s[, form])` (NFC by default); malformed UTF-8 is an error rather
+than being replaced.
+
+Not implemented yet: bidirectional text (UAX #9) and COLRv1 colour emoji. Text
+is laid out in logical order and drawn with whatever glyphs the font backend
+supplies.
 
 The separate terminal width-effect kernel ports selected behavior from the pinned
 Ghostty `src/unicode/grapheme.zig`: valid VS16/VS15 request two/one cells; invalid

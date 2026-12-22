@@ -15,6 +15,8 @@
  *   sys.cell_width(s)            -> native on-mode plain-text cells
  *   sys.cell_take(s, cols)       -> whole effective-cluster prefix, used cells
  *   sys.word_bounds(s)           -> UAX #29 word segment offsets, word flags
+ *   sys.word_class(cp)           -> vim word class of a scalar (bunicode_word_class)
+ *   sys.normalize(s[, form])     -> s in NFC (default), NFD, NFKC or NFKD | nil, err
  *   sys.proc_tree({pid...})      -> per root: cwd, descendants, TCP listeners (src/lproctree.c)
  *
  * File read/write, os.getenv, os.tmpname, io.popen etc. are already provided by
@@ -1050,6 +1052,44 @@ static int l_word_bounds(lua_State *L) {
   lua_pushinteger(L,(lua_Integer)length+1);lua_rawseti(L,-3,count+1);
   return 2;
 }
+/* sys.word_class(cp) -> integer: the class vim's w/b/e compare (see
+ * bunicode_word_class). Out-of-range values are punctuation, never an error:
+ * an editor asks about whatever is under the caret. */
+static int l_word_class(lua_State *L) {
+  lua_Integer cp=luaL_checkinteger(L,1);
+  lua_pushinteger(L,cp<0 || cp>0x10ffff ? BU_CLASS_PUNCT : bunicode_word_class((uint32_t)cp));
+  return 1;
+}
+/* sys.normalize(s[, form]) -> normalized | nil, err
+ *
+ * UAX #15 normalization: form is "NFC" (the default), "NFD", "NFKC" or
+ * "NFKD". Malformed UTF-8 is an error rather than silently replaced: a
+ * normalizer that changed bytes it could not read would make two different
+ * strings compare equal. */
+static int l_normalize(lua_State *L) {
+  size_t length;const char *text=luaL_checklstring(L,1,&length);
+  static const char *const names[]={"NFC","NFD","NFKC","NFKD",NULL};
+  static const bunicode_form forms[]={BU_NFC,BU_NFD,BU_NFKC,BU_NFKD};
+  bunicode_form form=forms[luaL_checkoption(L,2,"NFC",names)];
+  luaL_argcheck(L,length<=SIZE_MAX/sizeof(uint32_t)-1,1,"text too long");
+  uint32_t *cps=lua_newuserdatauv(L,(length+1)*sizeof *cps,0);size_t n=0;
+  for(const char *p=text,*end=text+length;p<end;) {
+    uint32_t cp;const char *next=bunicode_utf8_next(p,end,&cp);
+    if(cp==0xfffd && (next-p!=3 || memcmp(p,"\xef\xbf\xbd",3))) {
+      lua_pushnil(L);lua_pushfstring(L,"invalid UTF-8 at byte %d",(int)(p-text)+1);return 2;
+    }
+    cps[n++]=cp;p=next;
+  }
+  size_t bound=bunicode_normalize_bound(form,cps,n);
+  luaL_argcheck(L,bound<=SIZE_MAX/sizeof(uint32_t)/2,1,"text too long");
+  uint32_t *out=lua_newuserdatauv(L,(bound+1)*sizeof *out,0);
+  size_t count=bunicode_normalize(form,cps,n,out,bound);
+  luaL_Buffer b;luaL_buffinit(L,&b);
+  for(size_t i=0;i<count;i++) {
+    char encoded[4];size_t k=bunicode_utf8_put(out[i],encoded);luaL_addlstring(&b,encoded,k);
+  }
+  luaL_pushresult(&b);return 1;
+}
 typedef struct { size_t start,length,owner; } cell_span;
 /* Partition whole text by native clusters and the token owning each head.
  * End offsets and ranges live in rooted userdata before any result allocation;
@@ -1294,6 +1334,8 @@ static const luaL_Reg sys_lib[] = {
   {"cell_first", l_cell_first},
   {"cell_next", l_cell_next},
   {"word_bounds", l_word_bounds},
+  {"word_class", l_word_class},
+  {"normalize", l_normalize},
   {"cell_partition", l_cell_partition},
   {NULL, NULL},
 };

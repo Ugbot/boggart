@@ -15,6 +15,16 @@ class GeneratorTests(unittest.TestCase):
     def test_pinned_output(self):
         self.assertEqual(gen.generate(), (ROOT / "src/bunicode_data.h").read_text())
         self.assertEqual(gen.generate_word(), (ROOT / "src/bunicode_word_data.h").read_text())
+        self.assertEqual(gen.generate_norm(), (ROOT / "src/bunicode_norm_data.h").read_text())
+
+    def test_normalization(self):
+        ccc, decompositions, compositions = gen.normalization(ROOT / "THIRD_PARTY/unicode")
+        self.assertEqual(ccc[0x0301], 230)
+        self.assertEqual(decompositions[0x00E9], (False, [0x65, 0x301]))
+        self.assertEqual(decompositions[0xFB01], (True, [0x66, 0x69]))
+        firsts = {(a, b): c for a, b, c in compositions}
+        self.assertEqual(firsts[(0x65, 0x301)], 0xE9)
+        self.assertNotIn((0x915, 0x93C), firsts)  # U+0958 is a composition exclusion
 
     def test_word_properties(self):
         values = gen.word_properties(ROOT / "THIRD_PARTY/unicode")

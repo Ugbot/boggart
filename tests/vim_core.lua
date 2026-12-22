@@ -182,6 +182,45 @@ do
   check(box.line == "yz", "macros survive a submit: " .. box.line)
 end
 
+-- ---- Unicode word classes (BMUX-332) ------------------------------------------
+-- w/b/e/dw compare vim's classes (sys.word_class), not ASCII ones: accented
+-- letters are word characters, scripts without spaces and emoji are words of
+-- their own kind, and only real punctuation splits a word.
+do
+  local box = setup("café über")
+  keys(box, "dw")
+  check(box.line == "über", "an accented letter is part of its word: " .. box.line)
+end
+do
+  local box = setup("Straße naïve")
+  keys(box, "dw")
+  check(box.line == "naïve", "ß and ï are word characters too: " .. box.line)
+end
+do
+  local box = setup("日本語テキスト abc")
+  keys(box, "dw")
+  check(box.line == "テキスト abc", "kanji and katakana are different words: " .. box.line)
+  keys(box, "dw")
+  check(box.line == "abc", "then the katakana run and its space: " .. box.line)
+end
+do
+  local box = setup("go🙂🙂 x")
+  keys(box, "dw")
+  check(box.line == "🙂🙂 x", "emoji are a class of their own: " .. box.line)
+end
+do
+  local box = setup("naïve—test")
+  keys(box, "dw")
+  check(box.line == "—test", "an em dash is punctuation: " .. box.line)
+  keys(box, "dW")
+  check(box.line == "", "W still runs to the next blank: " .. box.line)
+end
+do
+  local box = setup("x\u{3000}y")
+  keys(box, "dw")
+  check(box.line == "y", "the ideographic space is blank: " .. box.line)
+end
+
 if fails == 0 then
   io.write("ok  vim_core: all assertions passed\n")
 else
