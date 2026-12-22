@@ -30,6 +30,15 @@ local function encode(v)return must(json.encode(pack(v)))end
 local function decode(v)return unpacked(json.decode(v))end
 local function copy(v)return unpacked(pack(v))end
 local ranks={auto=1,review=2,off=3}
+-- Registries this process has opened, by project, so read surfaces (Library,
+-- control routes) can find them without being handed one. Weak values: an
+-- inspector must never be what keeps a host's registry alive.
+local opened=setmetatable({},{__mode='v'})
+function M.opened()
+ local out={};for _,r in pairs(opened)do out[#out+1]=r end
+ table.sort(out,function(a,b)return a.project<b.project end);return out
+end
+function M.find(project)return opened[project] end
 function M.open(o)
  return protect(function()
   assert(type(o)=='table' and o.db and text(o.project) and type(o.validate)=='function' and type(o.qualification)=='table' and text(o.qualification.id) and text(o.qualification.revision) and type(o.qualification.check)=='function','registry_configuration_required')
@@ -41,7 +50,8 @@ CREATE TABLE IF NOT EXISTS learning_controls(project TEXT,id TEXT,mode TEXT NOT 
 CREATE TABLE IF NOT EXISTS learning_pins(project TEXT,id TEXT,run TEXT,version TEXT NOT NULL,PRIMARY KEY(project,id,run));
 CREATE TABLE IF NOT EXISTS learning_audit(sequence INTEGER PRIMARY KEY AUTOINCREMENT,project TEXT,id TEXT,body TEXT NOT NULL);
 ]]))
-  local r={}
+  local r={project=o.project}
+  opened[o.project]=r
   local monitor,monitor_error
   function r:monitor(instance)
    if type(instance)~='table' or instance.project~=o.project or type(instance.observe)~='function' or type(instance.admit)~='function' or type(instance.begin)~='function' or type(instance.abort)~='function' then return nil,{code='monitor_configuration_invalid'}end
@@ -119,6 +129,22 @@ CREATE TABLE IF NOT EXISTS learning_audit(sequence INTEGER PRIMARY KEY AUTOINCRE
     end)
    end)
   end
+  function r:ids()
+   return protect(function()
+    local out={};for _,row in ipairs(rows('SELECT DISTINCT id FROM learning_versions WHERE project=? ORDER BY id',{o.project}))do out[#out+1]=row.id end
+    return out
+   end)
+  end
+  -- Versions in registration order, so "previous" in a list means what it says.
+  function r:versions(id)
+   return protect(function()
+    local out={}
+    for _,row in ipairs(rows('SELECT version FROM learning_versions WHERE project=? AND id=? ORDER BY rowid',{o.project,id}))do out[#out+1]=get(id,row.version)end
+    return out
+   end)
+  end
+  -- The mode activation would apply, project and workflow controls combined.
+  function r:mode(id)return protect(function()return mode(id)end)end
   function r:get(id,version)return protect(function()return get(id,version)end)end
   function r:head(id)return protect(function()return head(id)end)end
   function r:control(id,value)

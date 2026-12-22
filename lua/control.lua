@@ -235,6 +235,11 @@ function M.mode_changing(req)
   -- command run now and on every later start: a lasting widening, like
   -- "always". Deny only narrows; reconnect only reaches what is approved.
   if method == "POST" and path:match("^/mcp/servers/[^/]+/approve$") then return true end
+  -- Learned workflows (BRAIN-36): rolling back puts code back into service, and
+  -- mode=auto lets promotions activate unreviewed. Both widen; disabling and
+  -- review/off only narrow.
+  if method == "POST" and path:match("^/learning/[^/]+/[^/]+/rollback$") then return true end
+  if method == "POST" and path:match("^/learning/[^/]+/[^/]+/mode$") then return body_table(req).mode == "auto" end
   -- Trusting a repository's project command (BMUX-53) lets that text run
   -- again without asking: the same lasting widening.
   if method == "POST" and path:match("^/threads/[^/]+/commands/run$") then return body_table(req).trust == true end
@@ -842,6 +847,56 @@ M.route("POST", "/workflows/([%w_%-%.]+)/cancel", function(req,name)
   if not value then return err(404,"occurrence unavailable") end
   return ok({cancel_requested=true})
 end,"cancel a queued or executing workflow occurrence")
+
+-- Learned workflows (BRAIN-36): the same read model the Library draws, so the
+-- CLI and Studio agree on status and cost. Actions call registry methods, which
+-- keep their own CAS, mode and authority checks; nothing here touches SQLite.
+local function learning(project)
+  local r=require("learning.inspect").find(project)
+  if not r then return nil,err(404,"no learning registry open for project "..project) end
+  return r
+end
+local function learning_result(value,why)
+  if not value then return err(409,why and why.code or "refused") end
+  return ok(value)
+end
+M.route("GET", "/learning", function()
+  return ok({workflows=require("learning.inspect").list()})
+end,"learned workflows: mode, active version, cost verdict")
+M.route("GET", "/learning/([%w_%-%.]+)/([%w_%-%.]+)", function(req,project,id)
+  local r,e=learning(project);if not r then return e end
+  local okv,s=pcall(require("learning.inspect").summary,r,id)
+  if not okv then return err(404,type(s)=="table" and s.code or tostring(s)) end
+  local q=parse_query(req.query)
+  if q.format=="text" then return 200,require("learning.inspect").render(s),{content_type="text/plain; charset=utf-8"} end
+  return ok(s)
+end,"one learned workflow: versions, costs, savings, pinned runs, history")
+M.route("GET", "/learning/([%w_%-%.]+)/([%w_%-%.]+)/source", function(req,project,id)
+  local r,e=learning(project);if not r then return e end
+  local q=parse_query(req.query)
+  local I=require("learning.inspect")
+  local okv,v=pcall(function()
+    if q.compare then return I.compare(r,id,q.compare,q.version) end
+    return I.source(r,id,q.version)
+  end)
+  if not okv then return err(404,type(v)=="table" and v.code or tostring(v)) end
+  return ok(v)
+end,"a version's Lua source with its steps, or ?compare=<a>&version=<b> for a diff")
+M.route("POST", "/learning/([%w_%-%.]+)/([%w_%-%.]+)/mode", function(req,project,id)
+  local r,e=learning(project);if not r then return e end
+  return learning_result(require("learning.inspect").set_mode(r,id,body_table(req).mode))
+end,"set mining/promotion mode: auto, review or off")
+M.route("POST", "/learning/([%w_%-%.]+)/([%w_%-%.]+)/disable", function(req,project,id)
+  local r,e=learning(project);if not r then return e end
+  local b=body_table(req)
+  if type(b.version)~="string" then return err(400,"version required") end
+  return learning_result(require("learning.inspect").disable(r,id,b.version,b.reason))
+end,"disable a version; runs that would resolve to it are refused")
+M.route("POST", "/learning/([%w_%-%.]+)/([%w_%-%.]+)/rollback", function(req,project,id)
+  local r,e=learning(project);if not r then return e end
+  local b=body_table(req)
+  return learning_result(require("learning.inspect").rollback(r,id,b.version))
+end,"roll back to a version (default: the previous one)")
 
 -- ---- threads: the shared thread contract (docs/serve-threads-api.md) ------
 require("threadapi").install(M)

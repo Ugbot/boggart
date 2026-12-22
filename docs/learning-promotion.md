@@ -102,6 +102,10 @@ The cohort hash includes project, workflow and logical run ID. Existing run IDs
 retain their recorded selection through rollout changes and rollback. A disabled
 or invalid fallback fails closed instead of silently rerouting the run.
 
+Owners inspect and drive these controls from the Studio Library's Workflows
+section or the `/learning` control routes, both built on `lua/learning/inspect.lua`
+([workflow-ui.md](workflow-ui.md)).
+
 ## Transactions and execution pins
 
 All pointer changes, CAS winner/conflict audit records, controls and pin selection
