@@ -33,17 +33,24 @@ end
 -- load(name, pin?) -> skill, provenance. `pin` (lua/extensions/loader.lua)
 -- names pack versions: a skill a pack provides comes from the pinned version,
 -- not whichever one is active now.
+-- A pin handed over from another interpreter (a worker thread) arrives
+-- before anything here loaded the pack loader, so a pin loads it.
 local function pack_skill(name, pin)
   local ext = package.loaded["extensions.loader"]
+  if not ext and pin and pin.packs then ext = require("extensions.loader") end
   if not ext then return nil end
   return ext.skill(name, pin)
 end
 
+-- load(name, pin?) -> skill, provenance | nil[, err]. err is set when a pinned
+-- pack revision was refused (missing, or no longer the pinned bytes) and no
+-- other source had the skill.
 function M.load(name, pin)
   local ok, mod = pcall(require, "skills." .. name)
   if ok and type(mod) == "table" then return mod, { source = "local" } end
   local ps, prov = pack_skill(name, pin)
   if ps then return ps, prov end
+  local refusal = prov
   -- Fall back to a DB-stored skill (store="db"). Its source is the SAME pure-data
   -- Lua as a file skill, so loading it is as safe as requiring a file. Positive-
   -- cache the compiled table; M.save drops the entry on edit.
@@ -75,7 +82,7 @@ function M.load(name, pin)
     local sk = require("claudeskills").compile(e)
     if sk then return sk, { source = "claude" } end
   end
-  return nil
+  return nil, refusal
 end
 
 -- The Claude skills on offer, by the name they are listed under.

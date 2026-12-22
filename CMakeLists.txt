@@ -2007,6 +2007,8 @@ list(APPEND BOGGART_LUA_SUITES stepcore wasm_core)
 list(APPEND BOGGART_LUA_SUITES gestalt_optin)
 # BBONE-48: plan_new and tracker create consult an installed context provider
 list(APPEND BOGGART_LUA_SUITES context_hook)
+# BBONE-13: one versioned pack skill shared with worker threads by pin
+list(APPEND BOGGART_LUA_SUITES pack_share)
 foreach(suite IN LISTS BOGGART_LUA_SUITES)
   set(_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/${suite})
   if(WIN32)

@@ -325,10 +325,21 @@ end
 
 -- Load an installed version from disk, checking its files still hash to what
 -- install recorded: a pack edited where it is stored is not that version any more.
-local function load_installed(id, version)
-  local cached = versions[id] and versions[id][version]
+-- `root` is another store's packs directory (a pin shared from another
+-- interpreter, see share()); its versions are cached apart from this store's,
+-- so the same id@version from two homes is never confused.
+local foreign = {}    -- foreign[root][id][version] = pack, for roots other than M.root()
+local function load_installed(id, version, root)
+  local cache = versions
+  if root and root ~= M.root() then
+    foreign[root] = foreign[root] or {}
+    cache = foreign[root]
+  else
+    root = M.root()
+  end
+  local cached = cache[id] and cache[id][version]
   if cached then return cached end
-  local dir = M.root() .. "/" .. id .. "/" .. version
+  local dir = root .. "/" .. id .. "/" .. version
   if sys.stat(dir) ~= "dir" then return E("not_installed", id .. "@" .. version) end
   local pack, err = read_pack(dir)
   if not pack then return nil, err end
@@ -340,8 +351,8 @@ local function load_installed(id, version)
     return E("manifest_invalid", dir .. " holds " .. tostring(pack.manifest.id) .. "@" .. tostring(pack.manifest.version))
   end
   pack.dir = dir
-  versions[id] = versions[id] or {}
-  versions[id][version] = pack
+  cache[id] = cache[id] or {}
+  cache[id][version] = pack
   return pack
 end
 
@@ -805,7 +816,7 @@ function M.pinned_tool(name, live)
   local pin = current_pins[coroutine.running()]
   if not (pin and pin.packs) then return nil end
   for id, p in pairs(pin.packs) do
-    local pack = (versions[id] and versions[id][p.version]) or load_installed(id, p.version)
+    local pack = load_installed(id, p.version, pin.root)
     if not pack or (p.hash and pack.hash ~= p.hash) then
       if live and live.pack and live.pack.id == id then
         return false, id .. "@" .. p.version .. ", which this run is pinned to, is no longer installed"
@@ -822,25 +833,82 @@ function M.pinned_tool(name, live)
   return nil
 end
 
--- skill(name, pin?) -> skill table, provenance | nil. With a pin, the version
--- the pin holds; without, the active one.
+-- skill(name, pin?) -> skill table, provenance | nil[, err]. With a pin, the
+-- version the pin holds; without, the active one.
+--
+-- A pinned version is read from the store when this interpreter has not
+-- loaded it -- a worker thread, or a version since deactivated -- and must
+-- still hash to what the pin recorded. Only the packs the pin names are
+-- looked in: the pin is the grant, so whoever holds it gets exactly those
+-- revisions and nothing else installed in the store. When the skill is not
+-- found and a pinned version could not be loaded or no longer matches, the
+-- reason is returned rather than a silent nil, so a bad revision is refused
+-- by name and never replaced by whatever is active.
 function M.skill(name, pin)
   local packs = pin and pin.packs
   if packs then
-    for id, p in pairs(packs) do
-      local v = versions[id] and versions[id][p.version]
-      if v and v.art and v.art.skills[name] then
-        local s = v.art.skills[name]
-        return s.skill, { source = "pack", pack = id, version = p.version, hash = s.hash }
+    local refusal
+    for _, id in ipairs(sorted_keys(packs)) do
+      local p = packs[id]
+      local pack, err = load_installed(id, p.version, pin.root)
+      if not pack then
+        refusal = refusal or err
+      elseif p.hash and pack.hash ~= p.hash then
+        refusal = refusal or select(2, E("hash_mismatch", id .. "@" .. p.version
+          .. " is not the revision this run was pinned to"))
+      elseif (pack.manifest.skills or {})[name] then
+        local art, berr = build(id, p.version, pack)
+        if not art then return nil, berr end
+        local s = art.skills[name]
+        return s.skill, { source = "pack", pack = id, version = p.version, hash = s.hash, pack_hash = pack.hash }
       end
     end
-    return nil
+    return nil, refusal
   end
   for id, ver in pairs(active) do
     local s = versions[id][ver].art and versions[id][ver].art.skills[name]
     if s then return s.skill, { source = "pack", pack = id, version = ver, hash = s.hash } end
   end
   return nil
+end
+
+-- ---- sharing a pin with another interpreter ----------------------------------
+-- A worker thread (src/lworker.c) is a separate Lua state: it has no loaded
+-- packs and does not restore the active set. share() turns a pin into text
+-- that crosses the thread boundary (worker.spawn's opts.arg), carrying the
+-- store it refers to; adopt() reads it back on the other side. A worker that
+-- resolves skills through the adopted pin gets the same revisions, checked
+-- against the same hashes, as the agent that handed it over, however the
+-- active set changes in between.
+
+-- share(pin?) -> text. The current pin when none is given.
+function M.share(pin)
+  pin = pin or M.pin()
+  local packs = {}
+  for id, p in pairs(pin.packs or {}) do packs[id] = { version = p.version, hash = p.hash } end
+  return json.encode({ root = pin.root or M.root(), packs = packs })
+end
+
+-- adopt(text) -> pin | nil, err. Refuses anything that is not a pin, so a
+-- worker never treats a malformed hand-over as "no pin" (which would mean
+-- whatever is active) or reads outside a packs store.
+function M.adopt(text)
+  local ok, t = pcall(json.decode, text)
+  if not ok or type(t) ~= "table" or type(t.packs) ~= "table" then
+    return E("pin_invalid", "not a shared pin")
+  end
+  if type(t.root) ~= "string" or not t.root:match("/packs$") then
+    return E("pin_invalid", "a shared pin names its packs store")
+  end
+  local packs = {}
+  for id, p in pairs(t.packs) do
+    if type(id) ~= "string" or not id:match(PACK_ID) or type(p) ~= "table"
+       or not M.parse_version(p.version) or type(p.hash) ~= "string" or not p.hash:match("^%x+$") then
+      return E("pin_invalid", "bad pin entry " .. tostring(id))
+    end
+    packs[id] = { version = p.version, hash = p.hash }
+  end
+  return { root = t.root, packs = packs }
 end
 
 -- Skill names the active packs provide, with their pack, for listings.

@@ -118,6 +118,32 @@ Errors come back as `nil, "<code>: <reason>"`, with code one of
   still the active version's.
 - `retain(pin, label)` / `release(ref)` hold a pin for any other kind of run.
 
+### Sharing a pin with a worker thread
+
+A worker thread (`worker.spawn`, src/lworker.c) is a separate Lua state: no
+packs are loaded in it and the active set is not restored there. To have it
+run the same skill revision as the agent that started it, hand it the pin:
+
+    local h = worker.spawn(src, { arg = packs.share(agent.skill_pin) })
+    -- in the worker:
+    local pin = assert(require("extensions.loader").adopt(worker.arg))
+    local instr, allow, unknown, prov = require("skills").resolve({ "review_notes" }, { pin = pin })
+
+- `share(pin?)` encodes the pin (the current one when omitted) with the
+  packs store it refers to; `adopt(text)` reads it back and refuses
+  anything malformed (`pin_invalid`) rather than treating it as no pin.
+- The worker reads each pinned version from the store and checks it still
+  hashes to what the pin recorded. A version that is gone (`not_installed`)
+  or whose bytes changed (`hash_mismatch`) is refused by name: `skill()` and
+  `skills.load` return the reason, and nothing falls through to the active
+  version.
+- The pin is the grant: only the packs it names are looked in, so a worker
+  sees no other pack's skills, whatever else is installed. Provenance gives
+  `pack`, `version`, the skill file's `hash` and the `pack_hash`.
+- An upgrade changes new pins only: a worker given an older pin keeps that
+  revision; activating an older version again (the rollback) is what new
+  pins then get.
+
 ## Profiles: what a run under a pack uses
 
 `spawn{ pack = "<id>" }` (or `thread.new_agent{ pack = }`, or `pack = ` in an
