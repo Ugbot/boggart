@@ -22,9 +22,9 @@
  * THREADING (phase 2, capture + streaming)
  * ----------------------------------------------------------------------------
  * miniaudio's capture callback runs on its own high-priority audio thread and
- * appends PCM to a preallocated, mutex-guarded utterance buffer (cap_mtx); a
- * dedicated transcription thread snapshots that buffer under the same mutex,
- * runs whisper over the whole utterance so far, and hands transcript deltas
+ * appends PCM to a preallocated, mutex-guarded buffer (cap_mtx); a dedicated
+ * transcription thread snapshots that buffer under the same mutex, runs
+ * whisper over the audio not yet committed, and hands transcript deltas
  * back to the main lua_State through a uv_async bound to the main loop -- the
  * exact discipline src/lworker.c uses for worker output. Nothing off the main
  * thread ever touches a lua_State.
@@ -119,6 +119,223 @@ static int l_available(lua_State *L) {
 #else
   lua_pushboolean(L, 0);
 #endif
+  return 1;
+}
+
+/* ---- utterance chunking (always compiled) ---------------------------------
+ * Live dictation keeps the audio not yet committed in one preallocated buffer
+ * and re-runs whisper over it as it grows. Left alone that buffer fills at
+ * VOICE_MAX_SECONDS and every pass costs more than the last, so once the
+ * buffer reaches VOICE_COMMIT_SECONDS the transcription thread commits a
+ * prefix: it recognises the audio up to the quietest moment in the last few
+ * seconds (a pause, so no word is cut in half), keeps that text, and shifts
+ * the rest of the audio down. Dictation then has no length limit, and each
+ * pass covers at most one whisper window.
+ *
+ * Audio is only dropped when recognition falls a whole buffer behind the mic;
+ * that is counted, and the front end is told, never silent.
+ *
+ * This part has no whisper or miniaudio in it, so the default build can test
+ * it: voice._chunk_selftest drives the same code with a synthetic signal and
+ * a fake recogniser. */
+
+/* 120 s bounds the buffer at ~7.7 MB so the audio callback never allocates. */
+#define VOICE_MAX_SECONDS 120
+#define VOICE_MAX_SAMPLES ((size_t)VOICE_SAMPLE_RATE * VOICE_MAX_SECONDS)
+/* Under whisper's 30 s window, so a partial pass is a single window. */
+#define VOICE_COMMIT_SECONDS 25
+#define VOICE_CUT_SEARCH ((size_t)VOICE_SAMPLE_RATE * 4)  /* look for a pause in the last 4 s */
+#define VOICE_CUT_FRAME  ((size_t)VOICE_SAMPLE_RATE / 50) /* 20 ms energy frames */
+
+typedef struct vchunk vchunk;
+struct vchunk {
+  float  *buf;              /* audio not yet committed; cap samples, preallocated */
+  size_t  len, cap;
+  size_t  dropped;          /* samples lost because buf was full */
+  float  *snap;             /* the recogniser's private copy, cap samples */
+  char   *committed;        /* text of the committed chunks, or NULL */
+  size_t  clen;
+  size_t  commit_at;        /* commit once len reaches this many samples; 0 = never */
+  void  (*lock)(vchunk *);
+  void  (*unlock)(vchunk *);
+  /* malloc'd text for pcm[0..n), or NULL if recognition failed */
+  char *(*recognize)(vchunk *, const float *pcm, size_t n);
+  void   *ud;
+};
+
+/* The capture side; the caller holds the lock. Never allocates. */
+static void vchunk_append(vchunk *c, const float *src, size_t n) {
+  size_t room = c->cap - c->len;
+  size_t take = n < room ? n : room;
+  if (take) {
+    memcpy(c->buf + c->len, src, take * sizeof(float));
+    c->len += take;
+  }
+  c->dropped += n - take;
+}
+
+/* Copy the pending audio into c->snap; returns its length and the drop count. */
+static size_t vchunk_snapshot(vchunk *c, size_t *dropped) {
+  c->lock(c);
+  size_t n = c->len;
+  if (n) memcpy(c->snap, c->buf, n * sizeof(float));
+  if (dropped) *dropped = c->dropped;
+  c->unlock(c);
+  return n;
+}
+
+/* Where to cut pcm[0..n): the middle of the quietest 20 ms frame in the last
+ * VOICE_CUT_SEARCH samples. Speech pauses between words often enough that
+ * 4 s nearly always holds one; if it does not, the quietest frame still
+ * splits a syllable rather than the middle of a loud vowel. */
+static size_t vchunk_cut_point(const float *pcm, size_t n) {
+  if (n < 2 * VOICE_CUT_FRAME) return n;
+  size_t from = n > VOICE_CUT_SEARCH ? n - VOICE_CUT_SEARCH : n / 2;
+  size_t best = n - VOICE_CUT_FRAME;
+  double best_e = -1.0;
+  for (size_t at = from; at + VOICE_CUT_FRAME <= n; at += VOICE_CUT_FRAME) {
+    double e = 0.0;
+    for (size_t i = at; i < at + VOICE_CUT_FRAME; i++) e += (double)pcm[i] * pcm[i];
+    if (best_e < 0.0 || e < best_e) { best_e = e; best = at; }
+  }
+  return best + VOICE_CUT_FRAME / 2;
+}
+
+/* Glue two pieces of transcript with one space between them. malloc'd. */
+static char *vchunk_join(const char *a, const char *b) {
+  if (!a) a = "";
+  if (!b) b = "";
+  while (*b == ' ') b++;
+  size_t la = strlen(a), lb = strlen(b);
+  int sep = la && lb && a[la - 1] != ' ';
+  char *out = (char *)malloc(la + (size_t)sep + lb + 1);
+  if (!out) return NULL;
+  memcpy(out, a, la);
+  if (sep) out[la] = ' ';
+  memcpy(out + la + (size_t)sep, b, lb + 1);
+  return out;
+}
+
+/* With n samples in c->snap (n >= commit_at), recognise a prefix ending at a
+ * pause, add its text to the committed transcript, and drop those samples
+ * from the buffer. Only this thread removes audio, and capture only appends,
+ * so buf[0..cut) is still what was snapshotted. Returns the samples
+ * committed, or 0 if recognition failed (the audio stays for the next try). */
+static size_t vchunk_commit(vchunk *c, size_t n) {
+  size_t cut = vchunk_cut_point(c->snap, n);
+  char *text = c->recognize(c, c->snap, cut);
+  if (!text) return 0;
+  char *joined = vchunk_join(c->committed, text);
+  free(text);
+  if (!joined) return 0;
+  free(c->committed);
+  c->committed = joined;
+  c->clen = strlen(joined);
+  c->lock(c);
+  memmove(c->buf, c->buf + cut, (c->len - cut) * sizeof(float));
+  c->len -= cut;
+  c->unlock(c);
+  return cut;
+}
+
+static void vchunk_reset(vchunk *c) {
+  c->len = 0;
+  c->dropped = 0;
+  free(c->committed);
+  c->committed = NULL;
+  c->clen = 0;
+}
+
+/* ---- voice._chunk_selftest -------------------------------------------------
+ * Feeds `seconds` of synthetic speech -- 0.9 s tone bursts with 0.3 s gaps --
+ * through vchunk in 10 ms blocks, with a tick of the transcription loop every
+ * `tick_ms`, the way the audio and transcription threads interleave. The
+ * recogniser is fake: it returns the sample count it was given and notes any
+ * cut that lands inside a burst. Returns { fed, recognized, dropped, commits,
+ * loud_cuts, text }. commit_s = 0 turns chunking off, to show the old cap. */
+typedef struct {
+  size_t recognized;
+  int    commits;
+  int    loud_cuts;
+  int    final_pass;
+} vselftest;
+
+static void st_nolock(vchunk *c) { (void)c; }
+
+static char *st_recognize(vchunk *c, const float *pcm, size_t n) {
+  vselftest *t = (vselftest *)c->ud;
+  if (t->final_pass || c->commit_at == 0) return vchunk_join("", "x");
+  if (n >= VOICE_CUT_FRAME) {
+    double e = 0.0;
+    for (size_t i = n - VOICE_CUT_FRAME / 2; i < n; i++) e += (double)pcm[i] * pcm[i];
+    if (sqrt(e / (VOICE_CUT_FRAME / 2)) > 0.05) t->loud_cuts++;
+  }
+  t->recognized += n;
+  t->commits++;
+  char num[32];
+  snprintf(num, sizeof num, "%zu", n);
+  return vchunk_join("", num);
+}
+
+static int l_chunk_selftest(lua_State *L) {
+  luaL_checktype(L, 1, LUA_TTABLE);
+  lua_getfield(L, 1, "seconds");  double seconds  = luaL_optnumber(L, -1, 300); lua_pop(L, 1);
+  lua_getfield(L, 1, "commit_s"); double commit_s = luaL_optnumber(L, -1, VOICE_COMMIT_SECONDS); lua_pop(L, 1);
+  lua_getfield(L, 1, "tick_ms");  lua_Integer tick_ms = luaL_optinteger(L, -1, 500); lua_pop(L, 1);
+  if (seconds <= 0 || seconds > 3600 || tick_ms <= 0) return luaL_error(L, "bad selftest arguments");
+
+  vselftest t = {0};
+  vchunk c = {0};
+  c.cap = VOICE_MAX_SAMPLES;
+  c.buf = (float *)malloc(c.cap * sizeof(float));
+  c.snap = (float *)malloc(c.cap * sizeof(float));
+  if (!c.buf || !c.snap) { free(c.buf); free(c.snap); return luaL_error(L, "out of memory"); }
+  c.commit_at = (size_t)(commit_s * VOICE_SAMPLE_RATE);
+  c.lock = c.unlock = st_nolock;
+  c.recognize = st_recognize;
+  c.ud = &t;
+
+  const size_t block = VOICE_SAMPLE_RATE / 100;
+  const size_t total = (size_t)(seconds * VOICE_SAMPLE_RATE);
+  const size_t tick = (size_t)tick_ms * (VOICE_SAMPLE_RATE / 1000);
+  const size_t period = VOICE_SAMPLE_RATE * 12 / 10, burst = VOICE_SAMPLE_RATE * 9 / 10;
+  float pcm[VOICE_SAMPLE_RATE / 100];
+  size_t fed = 0, since_tick = 0;
+  while (fed < total) {
+    size_t n = total - fed < block ? total - fed : block;
+    for (size_t i = 0; i < n; i++) {
+      size_t at = fed + i;
+      pcm[i] = (at % period) < burst ? (float)(0.3 * sin(2.0 * 3.14159265358979 * 220.0 * (double)at / VOICE_SAMPLE_RATE))
+                                     : 0.0f;
+    }
+    vchunk_append(&c, pcm, n);
+    fed += n;
+    since_tick += n;
+    if (since_tick >= tick) {
+      since_tick = 0;
+      size_t have = vchunk_snapshot(&c, NULL);
+      if (c.commit_at && have >= c.commit_at) vchunk_commit(&c, have);
+    }
+  }
+  /* the final pass covers what is left */
+  size_t rest = vchunk_snapshot(&c, NULL);
+  t.recognized += rest;
+  t.final_pass = 1;
+  char *tail = rest ? c.recognize(&c, c.snap, rest) : NULL;
+  char *text = vchunk_join(c.committed, tail);
+  free(tail);
+
+  lua_createtable(L, 0, 6);
+  lua_pushinteger(L, (lua_Integer)fed);          lua_setfield(L, -2, "fed");
+  lua_pushinteger(L, (lua_Integer)t.recognized); lua_setfield(L, -2, "recognized");
+  lua_pushinteger(L, (lua_Integer)c.dropped);    lua_setfield(L, -2, "dropped");
+  lua_pushinteger(L, t.commits);                 lua_setfield(L, -2, "commits");
+  lua_pushinteger(L, t.loud_cuts);               lua_setfield(L, -2, "loud_cuts");
+  lua_pushstring(L, text ? text : "");           lua_setfield(L, -2, "text");
+  free(text);
+  vchunk_reset(&c);
+  free(c.buf);
+  free(c.snap);
   return 1;
 }
 
@@ -298,15 +515,12 @@ static const char *transcribe_pcm(const char *model_path, const float *pcm, size
  *
  * Three threads, one lua_State. miniaudio's capture callback (its own audio
  * thread) appends f32 samples to a mutex-guarded buffer. A transcription thread
- * re-runs whisper over the whole utterance every ~0.5 s and posts the latest
- * partial. Neither touches Lua: they hand text to the main thread through a
- * uv_async, whose callback (on the main loop) calls the registered Lua handler.
- * The whisper context is loaded once and kept warm across start/stop. */
-
-/* 120 s is the cap on a single utterance -- ample for dictation, and it bounds
- * the capture buffer at ~7.7 MB so the audio callback never allocates. */
-#define VOICE_MAX_SECONDS 120
-#define VOICE_MAX_SAMPLES ((size_t)VOICE_SAMPLE_RATE * VOICE_MAX_SECONDS)
+ * re-runs whisper over the audio not yet committed every ~0.5 s and posts the
+ * committed text plus that partial; past VOICE_COMMIT_SECONDS it commits a
+ * prefix (see "utterance chunking" above). Neither touches Lua: they hand text
+ * to the main thread through a uv_async, whose callback (on the main loop)
+ * calls the registered Lua handler. The whisper context is loaded once and
+ * kept warm across start/stop. */
 
 typedef struct {
   /* warm model, reused across start/stop; reloaded only if the path changes */
@@ -314,11 +528,11 @@ typedef struct {
   char        model[1024];
   char        lang[16];
 
-  /* capture: miniaudio thread appends, transcription thread snapshots */
+  /* capture: miniaudio thread appends, transcription thread snapshots and
+   * commits (chunk.buf and chunk.snap are preallocated by voice.start) */
   ma_device   device;
   int         device_up;
-  float      *cap;          /* whole utterance, preallocated to VOICE_MAX_SAMPLES */
-  size_t      cap_len;
+  vchunk      chunk;
   uv_mutex_t  cap_mtx;
 
   /* transcription thread */
@@ -341,37 +555,57 @@ typedef struct {
   uv_mutex_t  ev_mtx;
   char       *pending_partial; /* coalesced: only the latest partial matters */
   char       *pending_final;
+  char       *pending_notice;  /* "some audio was not transcribed" */
 
   int         mtx_up;       /* the two mutexes are init'd once, lazily */
 } vstate;
 
 static vstate G = { .cbref = LUA_NOREF };
 
+static void chunk_lock(vchunk *c)   { uv_mutex_lock(&((vstate *)c->ud)->cap_mtx); }
+static void chunk_unlock(vchunk *c) { uv_mutex_unlock(&((vstate *)c->ud)->cap_mtx); }
+static char *chunk_recognize(vchunk *c, const float *pcm, size_t n) {
+  vstate *g = (vstate *)c->ud;
+  char *text = NULL;
+  if (whisper_run(g->ctx, pcm, n, g->lang, &text) != NULL) { free(text); return NULL; }
+  return text;
+}
+
 /* miniaudio capture callback -- its own high-priority thread. Append the f32
- * mono frames to the utterance buffer; never allocates (cap is preallocated) and
- * silently drops past the 120 s cap. */
+ * mono frames to the pending audio; never allocates. Frames that do not fit
+ * are counted in chunk.dropped, which the transcription thread reports. */
 static void capture_cb(ma_device *dev, void *out, const void *in, ma_uint32 frames) {
   (void)out;
   vstate *g = (vstate *)dev->pUserData;
   const float *src = (const float *)in;
-  if (!src || !g->cap) return;
+  if (!src || !g->chunk.buf) return;
   uv_mutex_lock(&g->cap_mtx);
-  size_t room = VOICE_MAX_SAMPLES - g->cap_len;
-  size_t take = frames < room ? frames : room;
-  if (take) {
-    memcpy(g->cap + g->cap_len, src, take * sizeof(float));
-    g->cap_len += take;
-  }
+  vchunk_append(&g->chunk, src, frames);
   uv_mutex_unlock(&g->cap_mtx);
 }
 
 /* Post the latest partial to the main thread (coalescing: a still-undelivered
- * partial is replaced, since the front end rewrites the whole dictated span). */
-static void emit_partial(vstate *g, const char *text) {
-  char *dup = text ? strdup(text) : NULL;
+ * partial is replaced, since the front end rewrites the whole dictated span).
+ * Takes ownership of text. */
+static void emit_partial(vstate *g, char *text) {
   uv_mutex_lock(&g->ev_mtx);
   free(g->pending_partial);
-  g->pending_partial = dup;
+  g->pending_partial = text;
+  uv_mutex_unlock(&g->ev_mtx);
+  uv_async_send(&g->async);
+}
+
+/* Tell the front end audio was lost. Coalesced like partials: the latest
+ * total is the one worth showing. */
+static void emit_dropped(vstate *g, size_t dropped) {
+  char msg[160];
+  snprintf(msg, sizeof msg,
+           "voice: transcription fell behind; %.1f s of audio was not transcribed",
+           (double)dropped / VOICE_SAMPLE_RATE);
+  char *dup = strdup(msg);
+  uv_mutex_lock(&g->ev_mtx);
+  free(g->pending_notice);
+  g->pending_notice = dup;
   uv_mutex_unlock(&g->ev_mtx);
   uv_async_send(&g->async);
 }
@@ -401,30 +635,44 @@ static void voice_async_cb(uv_async_t *a) {
   uv_mutex_lock(&g->ev_mtx);
   char *p = g->pending_partial; g->pending_partial = NULL;
   char *f = g->pending_final;   g->pending_final = NULL;
+  char *w = g->pending_notice;  g->pending_notice = NULL;
   uv_mutex_unlock(&g->ev_mtx);
+  deliver(g, "notice", w);
   deliver(g, "partial", p);
   deliver(g, "final", f);
 }
 
-/* The transcription thread: snapshot the utterance and re-run whisper every
- * ~0.5 s of new audio, posting the growing partial; on stop, one final pass. */
+/* The transcription thread: snapshot the pending audio and re-run whisper
+ * every ~0.5 s of new audio, posting committed text + the growing partial;
+ * commit a prefix whenever the pending audio passes chunk.commit_at; on stop,
+ * one final pass over what is left. */
 static void transcribe_thread(void *arg) {
   vstate *g = (vstate *)arg;
+  vchunk *c = &g->chunk;
   const size_t step = VOICE_SAMPLE_RATE / 2;      /* re-transcribe per 0.5 s */
   const size_t minn = VOICE_SAMPLE_RATE / 3;      /* need ~0.33 s before a pass */
-  float *snap = (float *)malloc(VOICE_MAX_SAMPLES * sizeof(float));
-  if (!snap) return;
-  size_t last_n = 0;
+  float *snap = c->snap;
+  size_t last_n = 0, reported = 0;
   /* energy-VAD bookkeeping (thread-local): scan newly-arrived samples for level,
-   * remember when speech was last heard, and end after a quiet gap. */
+   * remember when speech was last heard, and end after a quiet gap. Positions
+   * are in the pending buffer, so a commit shifts them down. */
   size_t vad_pos = 0, last_speech_n = 0;
   int seen_speech = 0, vad_done = 0;
 
   while (g->running) {
-    uv_mutex_lock(&g->cap_mtx);
-    size_t n = g->cap_len;
-    if (n) memcpy(snap, g->cap, n * sizeof(float));
-    uv_mutex_unlock(&g->cap_mtx);
+    size_t dropped = 0;
+    size_t n = vchunk_snapshot(c, &dropped);
+    if (dropped != reported) { reported = dropped; emit_dropped(g, dropped); }
+
+    if (c->commit_at && n >= c->commit_at) {
+      size_t cut = vchunk_commit(c, n);
+      if (cut) {
+        vad_pos       = vad_pos > cut ? vad_pos - cut : 0;
+        last_speech_n = last_speech_n > cut ? last_speech_n - cut : 0;
+        last_n        = last_n > cut ? last_n - cut : 0;
+        continue;                                 /* re-snapshot what is left */
+      }
+    }
 
     /* VAD: RMS of the newest chunk. Above threshold is speech; a long enough
      * gap after speech auto-stops (only when enabled). */
@@ -435,14 +683,16 @@ static void transcribe_thread(void *arg) {
       if (rms > g->vad_threshold) { seen_speech = 1; last_speech_n = n; }
       vad_pos = n;
       if (seen_speech && (long)(n - last_speech_n) >= g->silence_samples) {
-        char *text = NULL;
-        if (n > 0 && whisper_run(g->ctx, snap, n, g->lang, &text) == NULL && text) {
+        char *text = n > 0 ? c->recognize(c, snap, n) : NULL;
+        char *all = vchunk_join(c->committed, text);
+        free(text);
+        if (all && *all) {
           uv_mutex_lock(&g->ev_mtx);
-          free(g->pending_final); g->pending_final = text;
+          free(g->pending_final); g->pending_final = all;
           uv_mutex_unlock(&g->ev_mtx);
           uv_async_send(&g->async);   /* deliver "final"; the UI tears down */
         } else {
-          free(text);
+          free(all);
         }
         g->running = 0;
         vad_done = 1;
@@ -451,9 +701,8 @@ static void transcribe_thread(void *arg) {
     }
 
     if (n >= minn && n >= last_n + step) {
-      char *text = NULL;
-      const char *err = whisper_run(g->ctx, snap, n, g->lang, &text);
-      if (!err && text) emit_partial(g, text);
+      char *text = c->recognize(c, snap, n);
+      if (text) emit_partial(g, vchunk_join(c->committed, text));
       free(text);
       last_n = n;
     }
@@ -462,19 +711,11 @@ static void transcribe_thread(void *arg) {
 
   /* Final pass for the explicit-stop path (VAD already delivered its own). */
   if (!vad_done) {
-    uv_mutex_lock(&g->cap_mtx);
-    size_t n = g->cap_len;
-    if (n) memcpy(snap, g->cap, n * sizeof(float));
-    uv_mutex_unlock(&g->cap_mtx);
-    if (n > 0) {
-      char *text = NULL;
-      if (whisper_run(g->ctx, snap, n, g->lang, &text) == NULL)
-        g->final_text = text;   /* handed to l_stop */
-      else
-        free(text);
-    }
+    size_t n = vchunk_snapshot(c, NULL);
+    char *text = n > 0 ? c->recognize(c, snap, n) : NULL;
+    g->final_text = vchunk_join(c->committed, text);   /* handed to l_stop */
+    free(text);
   }
-  free(snap);
 }
 
 void boggart_voice_shutdown(void);
@@ -542,7 +783,9 @@ static int l_transcribe_wav(lua_State *L) {
 
 /* voice.start(opts) -> true | nil, err
  * Open the mic and begin live transcription. opts (all optional):
- *   on_event = function(kind, text)  -- kind is "partial" (live) or "final"
+ *   on_event = function(kind, text)  -- kind is "partial" (live), "final", or
+ *                                       "notice" (a message for the user, e.g.
+ *                                       audio lost; not transcript text)
  *   model    = path to a ggml model  (default voice.model_path())
  *   language = ISO code like "en"    (default "en"; "" or "auto" for detect)
  * Partials arrive on the main thread as the user speaks; voice.stop returns the
@@ -640,19 +883,26 @@ static int l_start(lua_State *L) {
     else lua_pop(L, 1);
   }
 
-  /* capture buffer (preallocated so the audio callback never allocates) */
-  if (!G.cap) {
-    G.cap = (float *)malloc(VOICE_MAX_SAMPLES * sizeof(float));
-    if (!G.cap) {
-      if (G.cbref != LUA_NOREF) { luaL_unref(L, LUA_REGISTRYINDEX, G.cbref); G.cbref = LUA_NOREF; }
-      lua_pushnil(L); lua_pushstring(L, "voice: out of memory"); return 2;
-    }
+  /* capture buffer and the recogniser's copy, preallocated so the audio
+   * callback never allocates */
+  if (!G.chunk.buf) G.chunk.buf = (float *)malloc(VOICE_MAX_SAMPLES * sizeof(float));
+  if (!G.chunk.snap) G.chunk.snap = (float *)malloc(VOICE_MAX_SAMPLES * sizeof(float));
+  if (!G.chunk.buf || !G.chunk.snap) {
+    if (G.cbref != LUA_NOREF) { luaL_unref(L, LUA_REGISTRYINDEX, G.cbref); G.cbref = LUA_NOREF; }
+    lua_pushnil(L); lua_pushstring(L, "voice: out of memory"); return 2;
   }
-  G.cap_len = 0;
+  G.chunk.cap       = VOICE_MAX_SAMPLES;
+  G.chunk.commit_at = (size_t)VOICE_SAMPLE_RATE * VOICE_COMMIT_SECONDS;
+  G.chunk.lock      = chunk_lock;
+  G.chunk.unlock    = chunk_unlock;
+  G.chunk.recognize = chunk_recognize;
+  G.chunk.ud        = &G;
+  vchunk_reset(&G.chunk);
   free(G.final_text); G.final_text = NULL;
   uv_mutex_lock(&G.ev_mtx);
   free(G.pending_partial); G.pending_partial = NULL;
   free(G.pending_final);   G.pending_final = NULL;
+  free(G.pending_notice);  G.pending_notice = NULL;
   uv_mutex_unlock(&G.ev_mtx);
 
   /* open + start the capture device (16 kHz mono f32; miniaudio resamples) */
@@ -693,9 +943,10 @@ static int l_start(lua_State *L) {
 #endif
 }
 
-/* voice.stop() -> final_text | nil
- * Stop capture, run the final transcription pass, and return the finished text.
- * nil if we were not listening. The warm model stays loaded for the next start. */
+/* voice.stop() -> final_text[, dropped_seconds] | nil
+ * Stop capture, run the final transcription pass, and return the finished text,
+ * plus how many seconds of audio were lost if transcription fell a whole buffer
+ * behind. nil if we were not listening. The warm model stays loaded. */
 static int l_stop(lua_State *L) {
 #ifdef BOGGART_VOICE
   if (!G.running && !G.thread_up) { lua_pushnil(L); return 1; }
@@ -705,10 +956,12 @@ static int l_stop(lua_State *L) {
   if (G.thread_up) { uv_thread_join(&G.thread); G.thread_up = 0; }
   if (G.device_up) { ma_device_uninit(&G.device); G.device_up = 0; }
 
-  /* The final supersedes any last partial still queued. */
+  /* The final supersedes any last partial still queued. A queued notice is
+   * dropped with them; stop() returns the loss in its second value instead. */
   uv_mutex_lock(&G.ev_mtx);
   free(G.pending_partial); G.pending_partial = NULL;
   free(G.pending_final);   G.pending_final = NULL;
+  free(G.pending_notice);  G.pending_notice = NULL;
   uv_mutex_unlock(&G.ev_mtx);
 
   if (G.cbref != LUA_NOREF) { luaL_unref(L, LUA_REGISTRYINDEX, G.cbref); G.cbref = LUA_NOREF; }
@@ -716,6 +969,12 @@ static int l_stop(lua_State *L) {
   char *f = G.final_text; G.final_text = NULL;
   lua_pushstring(L, f ? f : "");
   free(f);
+  size_t dropped = G.chunk.dropped;
+  vchunk_reset(&G.chunk);
+  if (dropped) {
+    lua_pushnumber(L, (double)dropped / VOICE_SAMPLE_RATE);
+    return 2;
+  }
   return 1;
 #else
   (void)L;
@@ -742,6 +1001,7 @@ static const luaL_Reg voice_lib[] = {
   {"start",          l_start},
   {"stop",           l_stop},
   {"listening",      l_listening},
+  {"_chunk_selftest", l_chunk_selftest},
   {NULL, NULL},
 };
 
@@ -760,7 +1020,10 @@ void boggart_voice_shutdown(void) {
     if (G.device_up) { ma_device_uninit(&G.device); G.device_up = 0; }
   }
   if (G.ctx) { whisper_free(G.ctx); G.ctx = NULL; }
-  free(G.cap);             G.cap = NULL; G.cap_len = 0;
+  vchunk_reset(&G.chunk);
+  free(G.chunk.buf);       G.chunk.buf = NULL;
+  free(G.chunk.snap);      G.chunk.snap = NULL;
+  free(G.pending_notice);  G.pending_notice = NULL;
   free(G.final_text);      G.final_text = NULL;
   free(G.pending_partial); G.pending_partial = NULL;
   free(G.pending_final);   G.pending_final = NULL;

@@ -33,6 +33,28 @@ check(type(voice.listening) == "function", "voice.listening is a function")
 check(voice.listening() == false, "voice.listening() is false before any start")
 check(voice.stop() == nil, "voice.stop() returns nil when not listening")
 
+-- ---- long dictation is chunked, not cut off (BVOICE-5) -----------------------
+-- voice._chunk_selftest runs the capture buffer and commit logic the live
+-- path uses, with synthetic speech (0.9 s bursts, 0.3 s gaps) and a fake
+-- recogniser, so it needs no model, mic or BOGGART_VOICE.
+check(type(voice._chunk_selftest) == "function", "voice._chunk_selftest is a function")
+if type(voice._chunk_selftest) == "function" then
+  -- five minutes of speech: nothing dropped, every sample recognised once
+  local r = voice._chunk_selftest{ seconds = 300 }
+  check(r.dropped == 0, "300 s of speech: nothing dropped (" .. tostring(r.dropped) .. ")")
+  check(r.recognized == r.fed, string.format("every sample recognised exactly once (%d of %d)",
+    r.recognized, r.fed))
+  check(r.commits >= 10, "the utterance was committed in chunks (" .. tostring(r.commits) .. ")")
+  check(r.loud_cuts == 0, "every cut landed in a pause (" .. tostring(r.loud_cuts) .. " in speech)")
+  local words = 0
+  for _ in r.text:gmatch("%S+") do words = words + 1 end
+  check(words == r.commits + 1, "the committed chunks and the final tail are all in the text")
+  -- without chunking the buffer still stops at its cap, and the loss is counted
+  local off = voice._chunk_selftest{ seconds = 150, commit_s = 0 }
+  check(off.dropped == off.fed - 120 * 16000,
+    "unchunked: audio past the 120 s buffer is counted as dropped (" .. tostring(off.dropped) .. ")")
+end
+
 -- ---- well-formed results, in any build -------------------------------------
 local built = voice.built()
 check(type(built) == "boolean", "voice.built() returns a boolean")
