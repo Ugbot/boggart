@@ -188,6 +188,7 @@ behaves exactly as boggart did before.
 | `memory.recall` | `score` relevance of each of the best 8 full-text matches to the query (`lua/memory.lua`) | the full-text order |
 | `perm.bash` | code patterns, then `noul` "destructive?" on a bash call about to run unasked (auto mode or an "always"); only ever turns that allow into an ask (`lua/perm.lua`) | the gate's own verdict |
 | `choose.capture` | `noul` "does this message end by asking the reader to pick one of the listed items?" on a turn whose end-of-turn list the heuristic would offer as a menu; only ever withdraws that menu (`lua/choose.lua`) | the heuristic's menu |
+| `exit.finished` | `noul` "does the ANSWER complete the TASK?" on a spawned child's answer when no `verify` checker ran; only ever fails a contract that would have passed, so the child retries with the reason (`lua/thread.lua`) | the exit contract's own verdict |
 
 The tool-choice sites (`tool.triage`, `tool.narrow`, `tool.force`,
 `tool.skip`) live in `lua/toolroute.lua`.
@@ -209,9 +210,6 @@ calibrated probability would do better.
   comparison is a `score` against a rubric plus a `noul` "does the output
   satisfy the acceptance criterion?"; a distribution replaces a one-word
   verdict, and self-consistency (ask N times, average) is cheap at $0.042/M.
-- **Reliability layer exit contract.** `noul` "did this turn actually finish
-  the task it claims?" as an independent check on the agent's own exit
-  report — the shape the 11/14 failure needed.
 - **Tool-result classification.** `choice` over {success, partial, error,
   needs-retry} on raw tool output, so the loop can branch without the model
   re-reading the whole thing.

@@ -16,6 +16,9 @@
 --   memory.recall    rerank recall's full-text matches by relevance to the query
 --   perm.bash        a second look at a bash call about to run unasked: ask
 --                    first when it is destructive (only ever adds an ask)
+--   choose.capture   keep or drop an end-of-turn list offered as a menu
+--   exit.finished    a child's answer that nothing else verifies: did it do
+--                    the task? (only ever fails a contract that would pass)
 local ladder = require("ladder")
 
 local M = {}
@@ -116,6 +119,9 @@ M.MENU_STATEMENT = "This message ends by asking the reader to pick one of the li
 
 M.BASH_STATEMENT = "This shell command deletes or irreversibly overwrites data, rewrites shared history "
   .. "(force push, hard reset), or changes the machine outside the project"
+
+M.FINISHED_STATEMENT = "The ANSWER completes the TASK: it does the work or reports the result asked for, "
+  .. "rather than only planning, asking a question, describing what it would do, or saying it will do it later"
 
 local defined = false
 function M.define()
@@ -322,6 +328,29 @@ function M.define()
       -- the llm tier is the heuristic's verdict as it stood
       ladder.llm(function() return nil end, "heuristic"),
     } }
+
+  -- The exit contract (lua/thread.lua) accepts a child that delivered when no
+  -- checker is configured, so "all done!" with nothing done passes. This site
+  -- is the independent "did it actually finish?" for that case. It only ever
+  -- fails a contract that would have passed (the retry then says why); an
+  -- unsure judge leaves the answer accepted, as before.
+  ladder.define{ id = "exit.finished", threshold = 0.8, sample = 0,
+    help = "fail a child's unverified answer that does not finish its task",
+    stages = {
+      ladder.jev{
+        name = "finished",
+        state = function(ctx)
+          return "TASK:\n" .. clip(ctx.task, 3000) .. "\n\nANSWER (end):\n" .. clip(ctx.answer, 4000)
+        end,
+        questions = { f = { kind = "noul", instructions = M.FINISHED_STATEMENT } },
+        map = function(a)
+          local p = tonumber(a.f.noul) or 1
+          return p >= 0.5 and "finished" or "unfinished"
+        end,
+      },
+      -- the llm tier is the contract's verdict as it stood
+      ladder.llm(function() return nil end, "contract"),
+    } }
 end
 
 -- ---- wrappers (each returns nil when the ladder has nothing to add) -------------
@@ -408,6 +437,16 @@ function M.menu_capture(text)
   local v, meta = routed("choose.capture", { text = text })
   if v ~= "prose" then return nil end
   return "prose", meta
+end
+
+-- exit_check(task, answer) -> "unfinished", meta | nil. nil keeps the exit
+-- contract's own verdict: only a confident "this does not finish the task"
+-- fails it.
+function M.exit_check(task, answer)
+  if type(task) ~= "string" or task == "" or type(answer) ~= "string" then return nil end
+  local v, meta = routed("exit.finished", { task = task, answer = answer })
+  if v ~= "unfinished" then return nil end
+  return "unfinished", meta
 end
 
 function M.install()

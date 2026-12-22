@@ -1,7 +1,8 @@
 -- ladder_sites.lua -- the non-tool ladder sites (lua/ladder_sites.lua), headless:
 -- swarm.supervise (watchdog), coding.verify (verify_cmd), tracker.classify
 -- (tracker_core), story.judge (story.draft), skills.route (skillrouter),
--- memory.recall (memory) and perm.bash (perm). Jev is stubbed at
+-- memory.recall (memory), perm.bash (perm), choose.capture (choose) and
+-- exit.finished (thread's exit contract). Jev is stubbed at
 -- bog.typesafe.ask. Every site must leave behaviour untouched while off.
 for _, t in ipairs{ "trk_projects", "trk_tasks", "trk_criteria", "trk_deps", "trk_tags", "trk_tag_rules", "trk_commits", "trk_issues" } do
   bog.db:run("DROP TABLE IF EXISTS " .. t)
@@ -38,7 +39,7 @@ local function reset()
   ladder.rand = function() return 1 end -- never draw the agreement sample unless a test says so
   kv = {}; script = nil
   for _, id in ipairs({ "swarm.supervise", "coding.verify", "tracker.classify", "story.judge",
-                        "skills.route", "memory.recall", "perm.bash", "choose.capture" }) do
+                        "skills.route", "memory.recall", "perm.bash", "choose.capture", "exit.finished" }) do
     ladder.set_enabled(id, false)
   end
 end
@@ -332,6 +333,84 @@ script = function() asked = asked + 1; return noul_a(0.03)() end
 do
   eq(CH.capture_from_session(session("All done, nothing to choose.")), nil, "no list: nothing to capture")
   eq(asked, 0, "...and the judge is not asked when the heuristic found no menu")
+end
+
+-- ---- exit.finished (BRAIN-49) ---------------------------------------------------------
+-- A child with no checker that answers "I'll get to it" used to pass its exit
+-- contract. Run through the real thread._run on a scripted model: the first
+-- answer only promises, the second does the work.
+pcall(bog.store.open)
+local th = bog.thread or require("thread")
+local function scripted(replies)
+  local n = 0
+  return function(_body, sink)
+    n = n + 1
+    local t = replies[math.min(n, #replies)]
+    sink(t)
+    return { role = "assistant", content = { { type = "text", text = t } },
+             usage = { output_tokens = 6, input_tokens = 20 } }, "end_turn"
+  end, function() return n end
+end
+local AGENT = 880000 + (os.time() % 10000)
+local function child(replies)
+  AGENT = AGENT + 1
+  local stream, turns = scripted(replies)
+  local rec = { id = AGENT, run_id = AGENT, spec_name = "worker", max_attempts = 2,
+    session = { id = AGENT, model = "mock", messages = {}, max_tokens = 100 } }
+  rec.opts = { run_id = AGENT, stream = stream, system = function() return "" end, tools = function() return {} end }
+  local okr, ok, _text, why = pcall(th._run, rec, "Summarise the three open bugs")
+  assert(okr, tostring(ok))
+  return ok, why, turns(), rec
+end
+local PROMISE, WORK = "I'll look into the bugs and report back later.", "The three open bugs are A, B and C."
+local function noul_f(p) return function() return { f = { type = "noul", noul = p } }, { status = 200 } end end
+reset()
+do
+  local ok_, _, turns = child({ PROMISE })
+  ok(ok_ and turns == 1, "off: a promise with no checker passes the contract, as before")
+end
+reset(); ladder.set_enabled("exit.finished", true)
+local verdicts = { 0.03, 0.97 }
+local asked_f = 0
+script = function() asked_f = asked_f + 1; return noul_f(verdicts[asked_f] or 0.97)() end
+do
+  local ok_, _, turns, rec = child({ PROMISE, WORK })
+  ok(ok_, "the retried answer that does the work passes")
+  eq(turns, 2, "a confident 'unfinished' fails the first answer and the child retries")
+  eq(asked_f, 2, "both answers were judged")
+  local nudged = false
+  for _, m in ipairs(rec.session.messages) do
+    local c = type(m.content) == "string" and m.content or bog.json.encode(m.content)
+    if c:find("does not finish the task (exit.finished", 1, true) then nudged = true end
+  end
+  ok(nudged, "the retry tells the child why")
+end
+reset(); ladder.set_enabled("exit.finished", true)
+script = noul_f(0.03)
+do
+  local ok_, why = child({ PROMISE })
+  ok(not ok_ and tostring(why):find("exit.finished", 1, true), "still unfinished after the retry: the child fails, saying why")
+end
+script = noul_f(0.4)
+do
+  local ok_, _, turns = child({ PROMISE })
+  ok(ok_ and turns == 1, "an unsure judge leaves the answer accepted")
+end
+script = nil
+do
+  local ok_, _, turns = child({ PROMISE })
+  ok(ok_ and turns == 1, "no judge: the contract's verdict stands")
+end
+do
+  -- a contract that already fails is never turned into a pass
+  local d, v, why = th.check_exit_contract({ exit_task = "x", answer_text = "y" }, "max_rounds")
+  ok(d == false and v == false and why, "a budget stop still fails without asking")
+end
+asked_f = 0
+script = function() asked_f = asked_f + 1; return noul_f(0.97)() end
+do
+  th.check_exit_contract({ exit_task = "x", answer_text = "y" }, "before")
+  eq(asked_f, 0, "a code answer (no model turn) is not judged")
 end
 
 bog.store.kv_get, bog.store.kv_set = real_get, real_set

@@ -806,14 +806,29 @@ local function check_exit_contract(rec, stop)
     end
     return true, true, nil
   end
+  -- Nothing checked the answer itself. The exit.finished ladder site (off
+  -- unless enabled) may still fail it when it is sure the answer does not do
+  -- the task; a code answer ("before") had no turn to judge or retry.
+  if stop ~= "before" and rec.exit_task then
+    local sites = (bog and bog.ladder_sites) or require("ladder_sites")
+    local v, meta = sites.exit_check(rec.exit_task, rec.answer_text or "")
+    if v == "unfinished" then
+      return true, false, "the answer does not finish the task (exit.finished, "
+        .. tostring(type(meta) == "table" and meta.tier or "ladder") .. ")"
+    end
+  end
   return true, nil, nil
 end
+
+M.check_exit_contract = check_exit_contract
 
 -- The child's turn with its exit contract: up to max_attempts runs, each
 -- failure fed back for the next. -> ok, text, why, stop, delivered, verified
 local function attempts(rec, task)
   local max_attempts = rec.max_attempts or 2
   local text, ok, delivered, verified, why, stop = "", false, true, nil, nil, nil
+  -- what a retry resumes without restating: kept for the "did it finish" check
+  if type(task) == "string" and rec.exit_task == nil then rec.exit_task = task end
   for attempt = 1, max_attempts do
     local buf = {}
     local ran, _msg, _stop
