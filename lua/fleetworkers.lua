@@ -20,6 +20,10 @@ function Mirror:apply(updates,results)
         parent=self.parent.id,cwd=self.parent.cwd,session_id=w.session_id})
       if not ok then return nil,tostring(created)end
       rec=created;rec.worker=true;rec.worker_incarnation=w.incarnation
+      -- the parent's thread (BMUX-57), as a swarm row in the roster carries
+      -- it, so a client can group a team by thread as well as by Fleet id
+      local okr,tid=pcall(require('roster').record_thread,self.parent)
+      if okr and type(tid)=='string'then rec.parent_id=tid end
       self.children[ref]=rec
       local session_id,incarnation=w.session_id,w.incarnation
       self.registry:bind(rec.id,rec.generation,{focus=self.focus,evictable_history=true,

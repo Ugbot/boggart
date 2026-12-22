@@ -20,6 +20,7 @@ function UI:start(host)
   local opts=self.app.opts
   self.client=Fleet.new{socket=opts.socket,token=opts.token,host_id=host,on_change=function()
     if self.source then self.source:update()end;self.app.dirty=true
+    self:auto_team()
   end}
   self.source=Source.new(require('fleet').default,self.client,function(id,gen)return self:focus(id,gen)end)
   self.client:start()
@@ -105,22 +106,30 @@ end
 -- gets a pane of its own beside it, then give focus back to the parent. One
 -- layout command per step, each planned from the snapshot the last one
 -- returned, so a concurrent layout change is planned around, never undone.
-function UI:open_team(row)
+-- opts.auto (auto_team): the parent's pane must already be on screen, and
+-- focus goes back to opts.restore, the pane the user was in, with Fleet left
+-- as it was, because nobody asked for this layout change.
+function UI:open_team(row,opts)
+  opts=opts or {}
   local app=self.app
   local parent,children=self:team(row)
-  if not parent then self:note('No Boggart TUI owns this row');return end
-  if #children==0 then self:note('No live workers to show');return end
+  if not parent then if not opts.auto then self:note('No Boggart TUI owns this row')end;return end
+  if #children==0 then if not opts.auto then self:note('No live workers to show')end;return end
   local id,generation=parent.id,parent.generation;local focused=false;local steps=0
+  local function settle()self.team_busy=nil end
+  self.team_busy=true
   local function step()
-    if self.closed then return end
+    if self.closed then return settle()end
     local current=self.client:find(id)
-    if not current or current.generation~=generation then self:note('Agent runtime expired');return end
+    if not current or current.generation~=generation then settle();self:note('Agent runtime expired');return end
     steps=steps+1
-    if steps>#children+3 then self:note('Team layout did not settle; refresh the layout');return end
+    if steps>#children+3 then settle();self:note('Team layout did not settle; refresh the layout');return end
     local snapshot=app.client:view()
     local w,s,pane=Views.find(snapshot,current,self.client)
     if not pane or snapshot.selected_workspace_id~=w.id or w.selected_surface_id~=s.id then
-      if focused then self:note('Agent presentation unavailable; refresh the layout');return end
+      if focused or opts.auto then
+        settle();if not opts.auto then self:note('Agent presentation unavailable; refresh the layout')end;return
+      end
       focused=true;self:focus(id,generation,step);return
     end
     local _,children_now=self:team(row);local anchor,direction=pane,'right'
@@ -130,16 +139,68 @@ function UI:open_team(row)
       else
         app:command('pane_split',{workspace_id=w.id,surface_id=s.id,pane_id=anchor,direction=direction,
           view={kind='agent',agent_id=child.id,title=child.name}},function(why)
-          if why then self:note(why.message)else step()end
+          if why then settle();self:note(why.message)else step()end
         end);return
       end
     end
-    app:command('pane_focus',{workspace_id=w.id,surface_id=s.id,pane_id=pane},function(why)
+    local back=pane
+    if opts.restore and Views.has_leaf(s.tree,opts.restore)then back=opts.restore end
+    app:command('pane_focus',{workspace_id=w.id,surface_id=s.id,pane_id=back},function(why)
+      settle()
       if why then self:note(why.message);return end
-      self.mode=nil;self:note('Team: '..#(children_now or {})..' workers beside '..current.name)
+      if not opts.auto then self.mode=nil end
+      self:note('Team: '..#(children_now or {})..' workers beside '..current.name)
     end)
   end
   step()
+end
+-- Open a team when a swarm spawns (BMUX-57): a live worker this cTUI has not
+-- seen before, whose Boggart TUI is on screen in the selected surface, gets
+-- its pane without anyone pressing t. Each worker is offered once: a team
+-- pane the user closed without cancelling the worker stays closed. Off with
+-- BOGGART_BMUX_AUTO_TEAM=0.
+function UI:auto_team()
+  if self.closed or not self.client or not self.client.live then return end
+  if os.getenv('BOGGART_BMUX_AUTO_TEAM')=='0' then return end
+  local app=self.app
+  if app.closed or not app.client or app.client.status~='live' or app.client.busy then return end
+  self.team_seen=self.team_seen or {}
+  local fresh
+  for _,r in ipairs(self.client:view().agents)do
+    if r.worker_incarnation~=nil and not ended[r.state] and r.parent~=nil and not self.team_seen[r.id]then
+      fresh=fresh or {};fresh[#fresh+1]=r
+    end
+  end
+  if not fresh or self.team_busy then return end
+  local snapshot=app.client:view()
+  for _,r in ipairs(fresh)do
+    local parent=self.client:find(r.parent)
+    local w,s
+    if parent and parent.terminal_id then w,s=Views.find(snapshot,parent,self.client)end
+    if w and snapshot.selected_workspace_id==w.id and w.selected_surface_id==s.id then
+      for _,other in ipairs(fresh)do if other.parent==r.parent then self.team_seen[other.id]=true end end
+      self:open_team({remote_id=parent.id},{auto=true,restore=s.focused_pane_id})
+      return
+    elseif not parent or w then
+      -- parent gone or shown elsewhere: offering later would surprise
+      self.team_seen[r.id]=true
+    end
+  end
+end
+-- cancel_worker(agent_id, done): Ctrl-B x on a team pane (BMUX-57). The pane
+-- is the worker's only presentation, so closing it ends the worker, the same
+-- stop Fleet x sends. done(why) after the server answered.
+function UI:worker_cancellable(agent_id)
+  local r=self.client and self.client:find(agent_id)
+  if r and r.worker_incarnation~=nil and not ended[r.state] and r.capabilities and r.capabilities.stop then return r end
+end
+function UI:cancel_worker(agent_id,done)
+  local r=self:worker_cancellable(agent_id)
+  if not r then done(nil);return end
+  self.client:command(r.id,r.generation,'stop',nil,function(why)
+    if self.closed then return end
+    done(why)
+  end)
 end
 function UI:_placed(result,target)
   self.pending_launch=nil

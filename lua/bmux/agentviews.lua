@@ -21,6 +21,12 @@ function M.find(snapshot,agent,client)
     if pane then return workspace,surface,pane,view end
   end end
 end
+-- Whether a surface tree still has a leaf with this pane id.
+function M.has_leaf(tree,pane_id)
+  if type(tree)~='table'then return false end
+  if tree.type=='leaf'then return tree.id==pane_id end
+  return M.has_leaf(tree.a,pane_id)or M.has_leaf(tree.b,pane_id)
+end
 -- The pane holding a view of exactly this agent id in one surface tree.
 function M.exact(tree,agent_id)
   if tree.type=='leaf'then

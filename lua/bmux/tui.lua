@@ -242,6 +242,16 @@ function App:_default_action(key)
   elseif key=='u'then if remote then remote:retry()end
   elseif key=='z'then self:command('pane_zoom',self:where{pane_id=pane.remote_id})
   elseif key=='='then self:command('balance',self:where())
+  elseif key=='x'and v and v.kind=='agent'and self.fleet:worker_cancellable(v.agent_id)then
+    -- a team pane (BMUX-57) is its worker's only presentation: closing it
+    -- cancels the worker, after a confirm, as Fleet x does
+    local where=self:where{pane_id=pane.remote_id,view_id=v.id}
+    self:confirm('Close team pane and cancel worker '..Palette.clean(v.title or v.agent_id)..'?',function()
+      self.fleet:cancel_worker(v.agent_id,function(why)
+        if why then self.message='Cancel failed: '..tostring(why.message);self.dirty=true;return end
+        self:command('view_close',where)
+      end)
+    end)
   elseif key=='x'and v then self:command('view_close',self:where{pane_id=pane.remote_id,view_id=v.id})
   elseif key=='n'or key=='p'then
     local leaves=(scene.root.zoomed or scene.root):get_leaves()

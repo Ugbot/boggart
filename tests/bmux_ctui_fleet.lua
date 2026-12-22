@@ -43,7 +43,8 @@ local function start()
   local command='before=$(stty -g); '..q(uv.exepath())..' bmux --socket '..q(socket)
     ..'; status=$?; after=$(stty -g); [ "$before" = "$after" ] || exit 91; exit "$status"'
   child=assert(terminal.open{cmd='/bin/sh',args={'-c',command},cols=110,rows=32,history=32,
-    env={'HOME='..dir..'/home','BOGGART_HOME='..dir..'/home/.boggart'}})
+    -- t opens the team here; bmux_agent_team covers opening it on spawn
+    env={'HOME='..dir..'/home','BOGGART_HOME='..dir..'/home/.boggart','BOGGART_BMUX_AUTO_TEAM=0'}})
   await(function()return screen():find('Bmux |',1,true)and screen():find('live',1,true)end)
 end
 -- A prompt editor closes when the tui gets the command's reply. The next Esc

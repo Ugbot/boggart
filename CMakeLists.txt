@@ -2634,6 +2634,8 @@ list(APPEND BOGGART_BMUX_SUITES bmux_ctui_rejoin)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctui_resize)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctui_sessions)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctui_fleet)
+# BMUX-57: agent-teams mode, swarm rows with parent_id, splits on spawn, close cancels
+list(APPEND BOGGART_BMUX_SUITES bmux_agent_team)
 # BMUX-43..45: the workspace sidebar: one view model, the cTUI end to end
 list(APPEND BOGGART_BMUX_SUITES bmux_workspace_view)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctui_sidebar)
@@ -2731,7 +2733,7 @@ add_test(NAME control_unix_burst
     $<TARGET_FILE:boggart> --eval tests/control_unix_burst.lua
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(control_unix_burst PROPERTIES TIMEOUT 15)
-set_tests_properties(bmux_ctui bmux_ctui_sidebar bmux_ctui_history bmux_palette bmux_ctui_panes bmux_ctui_rejoin bmux_ctui_resize bmux_ctui_sessions bmux_ctui_fleet bmux_ctui_tracker bmux_session_restart bmux_session_transfer PROPERTIES TIMEOUT 60)
+set_tests_properties(bmux_ctui bmux_ctui_sidebar bmux_ctui_history bmux_palette bmux_ctui_panes bmux_ctui_rejoin bmux_ctui_resize bmux_ctui_sessions bmux_ctui_fleet bmux_agent_team bmux_ctui_tracker bmux_session_restart bmux_session_transfer PROPERTIES TIMEOUT 60)
 set_tests_properties(bmux_server_agents PROPERTIES TIMEOUT 60)
 set_tests_properties(fleet_attach_tui PROPERTIES TIMEOUT 90)
 set_tests_properties(bmux_fleet_threads PROPERTIES TIMEOUT 90)

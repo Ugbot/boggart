@@ -138,8 +138,20 @@ Focus goes back to the parent. Pressing **t** again adds only workers that are
 not shown yet. A worker runs inside its parent's process and has no terminal of
 its own, so its pane is a read-only panel of its roster row: name, state,
 activity, model, a pending approval and its error. A worker's transcript is not
-streamed into that panel yet, and closing a team pane (Ctrl-B x) only removes
-the reference; cancel a worker with Fleet `x`.
+streamed into that panel yet.
+
+The team also opens by itself when a swarm spawns: a new live worker whose
+Boggart TUI is on screen in the selected surface gets its pane without a key
+press, and focus stays in the pane you were in. Each worker is offered once, so
+a team pane you closed stays closed. `BOGGART_BMUX_AUTO_TEAM=0` turns this off.
+
+Closing a team pane (Ctrl-B x) cancels its worker, after a `y` confirm: the
+pane is the worker's only presentation, so it is the same stop as Fleet `x`.
+A worker that has already ended closes like any other tab.
+
+In Fleet (`GET /fleet`) a worker row carries `parent`, its Boggart TUI's Fleet
+id, and `parent_id`, that TUI's thread id, the same field a swarm row in the
+roster carries. `tests/bmux_agent_team.lua` covers the whole path.
 
 ### Needs you: rings, jump and OS notifications (BMUX-42)
 
