@@ -30,7 +30,10 @@ function Sidebar:new(workspace)
   -- which changes on every join) and sets app.dirty when there is news
   local app = setmetatable({}, {
     __index = function(_, k)
-      if k == "client" then local s = workspace.session; return s and s.client end
+      local s = workspace.session
+      if k == "client" then return s and s.client end
+      -- the joined server's Fleet client (core/bmuxagents.lua), for agent rows
+      if k == "fleet" then return s and s.agents end
     end,
     __newindex = function(_, k, v) if k == "dirty" and v then core.redraw = true end end,
   })
@@ -93,7 +96,8 @@ function Sidebar:draw()
     if line.selected then
       renderer.draw_rect(self.position.x, y, self.size.x, lh, style.line_highlight or style.selection)
     end
-    local color = (line.kind == "title" and style.text) or (line.kind == "git" and style.accent) or style.dim
+    local color = (line.kind == "title" and style.text) or (line.kind == "git" and style.accent)
+      or (line.kind == "note" and (style.warn or style.accent)) or style.dim
     common.draw_text(style.code_font, color, line.text, "left", x, y, self.size.x - style.padding.x * 2, lh)
     y = y + lh
   end

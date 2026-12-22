@@ -29,6 +29,7 @@ function M.new(opts)
   self.goals=require('bmux.tuigoals').new(self)
   self.workspaces=require('bmux.tuiworkspaces').new(self)
   self.sidebar=opts.sidebar==true
+  self.tabs=opts.tabs==true
   -- editable keybindings (BMUX-53): BOGGART_HOME/bmux/keys.json
   self:reload_keys(false)
   return self
@@ -92,8 +93,14 @@ function App:sidebar_width(w)
 end
 function App:act_sidebar()
   self.sidebar=not self.sidebar;self.scene=nil
-  if not self.sidebar then self.workspaces:suspend()end
+  if not self.sidebar and not self.tabs then self.workspaces:suspend()end
   if self.width then self:arrange(self.width,self.height)end
+end
+-- The horizontal variant (BMUX-43): the same view model as one line of tabs
+-- in the title row, so the panes keep every column.
+function App:act_tabs()
+  self.tabs=not self.tabs
+  if not self.sidebar and not self.tabs then self.workspaces:suspend()end
 end
 function App:arrange(w,h)
   local left=self:sidebar_width(w)
@@ -468,6 +475,12 @@ function App:_input(e)
     if not remote:event('paste',e.text)then self.message='Paste needs input control: Ctrl-B c' end
   elseif e.type=='mouse'then
     local left=self.scene.left or 0
+    if e.my==0 and self.tab_spans then
+      local row=e.button&3==0 and e.button&64==0 and require('bmux.workspaceview').tab_at(self.tab_spans,e.mx)
+      local ws=row and self.client:view()and self.client:view().workspaces[row]
+      if ws then self:command('workspace_select',{workspace_id=ws.id})end
+      return
+    end
     if left>0 and e.mx<left then
       local row=e.button&3==0 and e.button&64==0 and require('bmux.workspaceview').row_at(self.side_lines or {},e.my)
       local ws=row and self.client:view()and self.client:view().workspaces[row]
@@ -518,13 +531,21 @@ function App:draw(canvas)
   -- the outcome of the last action wins over a pane's older, sticky error:
   -- every action clears self.message, so the pane error shows again after
   local remote=self:active();local message=remote and remote.error and remote.error.message
-  local sidebar
+  local sidebar,tabs
+  local WV=require('bmux.workspaceview')
+  if (self.scene.left or 0)>1 or self.tabs then self.workspaces:tick()end
   if (self.scene.left or 0)>1 then
-    self.workspaces:tick()
-    self.side_lines=require('bmux.workspaceview').lines(self.workspaces:model(),self.scene.left-1)
+    self.side_lines=WV.lines(self.workspaces:model(),self.scene.left-1)
     sidebar={lines=self.side_lines}
   end
-  Canvas.draw(canvas,self.scene,self.remotes,{sidebar=sidebar,status=self.status,message=self.message or message,prefix=self.prefix,
+  self.tab_spans=nil
+  if self.tabs then
+    -- a leading space, as the title has; spans shift by it for the click
+    tabs,self.tab_spans=WV.tabs(self.workspaces:model(),math.max(0,w-1))
+    for _,sp in ipairs(self.tab_spans)do sp.from,sp.to=sp.from+1,sp.to+1 end
+    tabs=' '..tabs
+  end
+  Canvas.draw(canvas,self.scene,self.remotes,{sidebar=sidebar,tabs=tabs,status=self.status,message=self.message or message,prefix=self.prefix,
     help=self.help,scroll=self.scroll,find=self.finder,copy=self.copy,detached=self.detached,worker=function(id)return self.fleet:worker(id)end,overlay=self.palette and self.palette.mode and self.palette or self.sessions.mode and self.sessions or self.threads.mode and self.threads or self.tracker.mode and self.tracker or self.goals.mode and self.goals or self.fleet.mode and self.fleet or nil})
   self.dirty=false
 end

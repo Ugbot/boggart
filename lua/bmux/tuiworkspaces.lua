@@ -1,6 +1,7 @@
 -- bmux/tuiworkspaces.lua -- what the cTUI's workspace sidebar knows about
 -- each terminal: its working directory, git state and listening ports
--- (BMUX-43, BMUX-44, BMUX-45). bmux.workspaceview turns it into rows.
+-- (BMUX-43, BMUX-44, BMUX-45), and through the Fleet client what each agent
+-- view runs in and last notified. bmux.workspaceview turns it into rows.
 --
 -- The server owns the terminals; GET /terminals gives each one's pid and
 -- spawn cwd. The client shares the server's machine (the control socket is
@@ -55,9 +56,19 @@ function S:meta(id)
   return { cwd = cwd, git = cwd and self.git:get(cwd), ports = ports, state = rec.state }
 end
 
+-- agent(id) -> the Fleet record for an agent view: app.fleet.client is the
+-- Fleet client both the cTUI and the studio keep for the joined server, and
+-- it redraws on every change, so a new notification shows without a poll
+function S:agent(id)
+  local fleet = self.app.fleet
+  local client = fleet and fleet.client
+  return client and client.find and client:find(id) or nil
+end
+
 function S:model()
   local View = require('bmux.workspaceview')
-  return View.model(self.app.client:view(), function(id) return self:meta(id) end)
+  return View.model(self.app.client:view(), function(id) return self:meta(id) end,
+    function(id) return self:agent(id) end)
 end
 
 -- fetch the terminal list (paged), then scan the process trees

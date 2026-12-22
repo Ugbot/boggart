@@ -5,7 +5,8 @@
 -- listener's port. A file written in the checkout (no output in any pane)
 -- updates the dirty count through gitwatch's file events. A click on another
 -- workspace's line selects it; Ctrl-B b closes the sidebar and the panes get
--- the columns back.
+-- the columns back. Ctrl-B B shows the same rows as one line of tabs in the
+-- title row, and a click on a tab selects its workspace.
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local terminal=require 'terminal';local control=require 'control'
 local Client=require 'terminal.client';local Layout=require 'bmux.client'
@@ -77,6 +78,16 @@ local ok,why=xpcall(function()
   await(function()return has('▸ 1 Checkout')end,'the sidebar follows')
   prefix('b');await(function()return not has('⎇ side/x')end,'Ctrl-B b closes it')
   await(function()return has('LISTENING')end,'the pane is shown again')
+  -- Ctrl-B B: the horizontal variant, one line of tabs in the title row from
+  -- the same view model; the panes keep every column; a click on a tab selects
+  prefix('B')
+  await(function()return has('▸1 Checkout ⎇side/x●   2 Second')end,'Ctrl-B B: workspace tabs with branch and dirty mark')
+  assert(not has('⎇ side/x'),'tabs, not the sidebar')
+  -- " ▸1 Checkout ⎇side/x●  " is 23 cells: column 27 (1-based) is inside "2 Second"
+  child:write('\27[<0;27;1M\27[<0;27;1m')
+  await(function()return layout:view().selected_workspace_id~=w.id end,'a click on a tab selects its workspace')
+  await(function()return has(' 1 Checkout ⎇side/x●  ▸2 Second')end,'the tabs follow')
+  prefix('B');await(function()return not has('⎇side/x')end,'Ctrl-B B hides the tabs')
   prefix('q');await(function()local st=child:process_state();return st.exited and st.eof end,'detach')
 end,debug.traceback)
 if child then child:close()end

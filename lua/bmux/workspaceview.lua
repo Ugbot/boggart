@@ -10,17 +10,25 @@
 -- they are given (every line's display width <= width), which the tests
 -- check over a range of widths.
 --
---   M.model(snapshot, meta) -> { rows = { row... }, selected = index? }
+--   M.model(snapshot, meta[, agent]) -> { rows = { row... }, selected = index? }
 --     meta(terminal_id) -> { cwd=, git=state|false|nil, ports={n...} } | nil
+--     agent(agent_id) -> a Fleet record (bmux.fleetsnapshot) | nil
 --   row = { id=, index=, title=, selected=, panes=, terminals=, cwd=,
 --           branch=?, detached=, dirty=, files=, ahead=, behind=, added=,
---           removed=, ports={n...} }
+--           removed=, ports={n...}, attention=n, note=text? }
+--
+-- An agent view counts as the terminal its Fleet record runs in, so its cwd,
+-- branch and ports show like a plain pane's. attention is how many of the
+-- workspace's agents need you; note is the last OS notification one of them
+-- posted (one that needs you wins), which is what tells two busy workspaces
+-- apart at a glance.
 --
 -- Status is a glyph AND a word or number, never colour alone, so the text
 -- survives a monochrome terminal and copy/paste.
 local M = {}
 
-M.GLYPH = { selected = '▸', branch = '⎇', dirty = '●', ahead = '↑', behind = '↓', ports = '⇄' }
+M.GLYPH = { selected = '▸', branch = '⎇', dirty = '●', ahead = '↑', behind = '↓', ports = '⇄',
+            attention = '!', note = '✉' }
 
 local function dw(s) return (sys and sys.width and sys.width(s)) or #s end
 local function take(s, w)
@@ -58,20 +66,42 @@ local function leaves(node, out)
   return out
 end
 
-local function active_terminal(leaf)
-  for _, v in ipairs(leaf.views or {}) do
-    if v.id == leaf.active_view_id and v.kind == 'terminal' then return v.terminal_id end
+-- the terminal a layout view shows: its own, or for an agent view the one
+-- its Fleet record runs in (nil while the record is unknown)
+local function terminal_of(v, agent)
+  if v.kind == 'terminal' then return v.terminal_id end
+  if v.kind == 'agent' and agent then
+    local rec = agent(v.agent_id)
+    return type(rec) == 'table' and rec.terminal_id or nil
   end
-  for _, v in ipairs(leaf.views or {}) do if v.kind == 'terminal' then return v.terminal_id end end
 end
 
-function M.model(snapshot, meta)
+local function active_terminal(leaf, agent)
+  for _, v in ipairs(leaf.views or {}) do
+    if v.id == leaf.active_view_id then
+      local t = terminal_of(v, agent); if t then return t end
+    end
+  end
+  for _, v in ipairs(leaf.views or {}) do
+    local t = terminal_of(v, agent); if t then return t end
+  end
+end
+
+local function note_text(n)
+  if type(n) ~= 'table' then return nil end
+  local title, body = clean(n.title), clean(n.body)
+  local text = title ~= '' and body ~= '' and (title .. ': ' .. body) or (title ~= '' and title or body)
+  return text ~= '' and text or nil
+end
+
+function M.model(snapshot, meta, agent)
   meta = meta or function() return nil end
   local model = { rows = {} }
   if type(snapshot) ~= 'table' then return model end
   for i, ws in ipairs(snapshot.workspaces or {}) do
     local row = { id = ws.id, index = i, title = clean(ws.title), selected = ws.id == snapshot.selected_workspace_id,
-                  panes = 0, terminals = 0, ports = {} }
+                  panes = 0, terminals = 0, ports = {}, attention = 0 }
+    local urgent_note
     -- the pane the user looks at speaks for the workspace: its surface's
     -- focused pane, else the first terminal anywhere in it
     local lead, first
@@ -80,19 +110,30 @@ function M.model(snapshot, meta)
       for _, leaf in ipairs(leaves(surface.tree, {})) do
         row.panes = row.panes + 1
         for _, v in ipairs(leaf.views or {}) do
-          if v.kind == 'terminal' then
+          local t = terminal_of(v, agent)
+          if t then
             row.terminals = row.terminals + 1
-            local m = meta(v.terminal_id)
+            local m = meta(t)
             for _, p in ipairs(m and m.ports or {}) do ports[p] = true end
           end
+          local rec = v.kind == 'agent' and agent and agent(v.agent_id)
+          if type(rec) == 'table' then
+            local text = note_text(rec.notification)
+            if rec.attention == true then
+              row.attention = row.attention + 1
+              urgent_note = urgent_note or text
+            end
+            row.note = row.note or text
+          end
         end
-        local t = active_terminal(leaf)
+        local t = active_terminal(leaf, agent)
         if t then
           first = first or t
           if surface.id == ws.selected_surface_id and leaf.id == surface.focused_pane_id then lead = t end
         end
       end
     end
+    row.note = urgent_note or row.note
     for p in pairs(ports) do row.ports[#row.ports + 1] = p end
     table.sort(row.ports)
     local m = meta(lead or first)
@@ -142,7 +183,16 @@ function M.ports_text(row)
   return M.GLYPH.ports .. ' ' .. table.concat(p, ' ')
 end
 
--- lines(model, width[, opts]) -> { {text=, row=index, kind='title'|'git'|'cwd'|'ports', selected=} }
+-- the attention line: "! 2 need you: Build done" or "✉ Build done"
+function M.note_text(row)
+  local n = row.attention or 0
+  if n > 0 then
+    return M.GLYPH.attention .. ' ' .. n .. (n == 1 and ' needs you' or ' need you') .. (row.note and (': ' .. row.note) or '')
+  end
+  if row.note then return M.GLYPH.note .. ' ' .. row.note end
+end
+
+-- lines(model, width[, opts]) -> { {text=, row=index, kind='title'|'note'|'git'|'cwd'|'ports', selected=} }
 -- The vertical sidebar: a title line per workspace, then its branch, path
 -- and ports indented under it. opts.home overrides $HOME (tests).
 function M.lines(model, width, opts)
@@ -155,6 +205,8 @@ function M.lines(model, width, opts)
   end
   for _, row in ipairs(model.rows) do
     add((row.selected and M.GLYPH.selected or ' ') .. ' ' .. row.index .. ' ' .. row.title, row, 'title')
+    local n = M.note_text(row)
+    if n then add('   ' .. n, row, 'note') end
     local g = M.git_text(row)
     if g then add('   ' .. g, row, 'git') end
     if row.cwd then
@@ -172,22 +224,41 @@ function M.lines(model, width, opts)
   return out
 end
 
--- tabs(model, width) -> one line: "▸1 Build ⎇main●  2 Docs"; each tab keeps
--- its number and as much title as fits, the selected one is never dropped
+-- tabs(model, width) -> line, spans: one line, "▸1 Build ⎇main● !2  2 Docs";
+-- each tab keeps its number and as much title as fits, the selected one is
+-- never dropped. spans[i] = {row=, from=, to=} are the display cells (0-based,
+-- to exclusive) tab i covers in the line, for a click.
 function M.tabs(model, width)
-  if width <= 0 then return '' end
+  if width <= 0 then return '', {} end
   local items = {}
   for _, row in ipairs(model.rows) do
     local t = (row.selected and M.GLYPH.selected or ' ') .. row.index .. ' ' .. row.title
     if row.branch then t = t .. ' ' .. M.GLYPH.branch .. clean(row.branch) .. (row.dirty and M.GLYPH.dirty or '') end
-    items[#items + 1] = t
+    if (row.attention or 0) > 0 then t = t .. ' ' .. M.GLYPH.attention .. row.attention end
+    items[#items + 1] = { text = t, row = row.index }
   end
-  local line = table.concat(items, '  ')
-  if dw(line) <= width or not model.selected then return take(line, width) end
+  local first = 1
+  local function joined(from)
+    local parts = {}
+    for i = from, #items do parts[#parts + 1] = items[i].text end
+    return table.concat(parts, '  ')
+  end
   -- too wide: start at the selected tab so it stays visible
-  local from = {}
-  for i = model.selected, #items do from[#from + 1] = items[i] end
-  return take(table.concat(from, '  '), width)
+  if dw(joined(1)) > width and model.selected then first = model.selected end
+  local line = take(joined(first), width)
+  local spans, x, limit = {}, 0, dw(line)
+  for i = first, #items do
+    if x >= limit then break end
+    local w = dw(items[i].text)
+    spans[#spans + 1] = { row = items[i].row, from = x, to = math.min(x + w, limit) }
+    x = x + w + 2
+  end
+  return line, spans
+end
+
+-- which workspace a tabs cell belongs to (x is 0-based), nil between tabs
+function M.tab_at(spans, x)
+  for _, s in ipairs(spans or {}) do if x >= s.from and x < s.to then return s.row end end
 end
 
 -- which workspace a sidebar line belongs to (a click on line y, 1-based)

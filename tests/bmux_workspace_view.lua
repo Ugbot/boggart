@@ -85,6 +85,62 @@ local tabs = View.tabs(model, 200)
 ok(tabs:find('▸2 Docs', 1, true) and tabs:find(' 1 Build 🦊 ⎇t/x●', 1, true), "tabs: number, title, branch, dirty: " .. tabs)
 ok(View.tabs(model, 12):find('▸2', 1, true), "a narrow tab bar keeps the selected tab")
 
+-- agents (Fleet records): an agent view counts as the terminal it runs in,
+-- the workspace says how many agents need you and the last notification
+-- (one that needs you wins over one already seen), the tabs say it too, and
+-- a tab maps back to its workspace for a click
+local agents = {
+  ['agent-1'] = { id = 'agent-1', terminal_id = 'term-e', attention = false,
+                  notification = { title = 'Lint', body = 'clean' } },
+  ['agent-2'] = { id = 'agent-2', terminal_id = 'term-f', attention = true,
+                  notification = { title = 'Build done\27[2J', body = '' } },
+}
+meta['term-e'] = { cwd = '/home/u/agents/one', ports = { 9000 }, git = { branch = 'agent/one', dirty = false, files = 0 } }
+local with_agents = {
+  v = 1, host_id = 'h', revision = 4, selected_workspace_id = 'workspace-4',
+  workspaces = {
+    snapshot.workspaces[2],
+    { id = 'workspace-4', title = 'Agents', selected_surface_id = 'surface-4', surfaces = {
+      { id = 'surface-4', title = 'Main', focused_pane_id = 'pane-5', tree = {
+        id = 'split-2', type = 'vsplit', divider = 0.5,
+        a = leaf('pane-5', { { id = 'v5', kind = 'agent', agent_id = 'agent-1' } }, 'v5'),
+        b = leaf('pane-6', { { id = 'v6', kind = 'agent', agent_id = 'agent-2' },
+                             { id = 'v7', kind = 'agent', agent_id = 'gone' } }, 'v6') } } } },
+  } }
+local am = View.model(with_agents, function(id) return meta[id] end, function(id) return agents[id] end)
+local ar = am.rows[2]
+eq(ar.cwd, '/home/u/agents/one', "the focused agent pane speaks for the workspace through its terminal")
+eq(ar.branch, 'agent/one', "and its branch")
+eq(table.concat(ar.ports, ','), '9000', "an agent terminal's ports count")
+eq(ar.terminals, 2, "two agents with terminals, the unknown one has none")
+eq(ar.attention, 1, "one agent needs you")
+eq(ar.note, 'Build done?[2J', "the note of the agent that needs you wins, control bytes cleaned")
+eq(am.rows[1].attention, 0, "no agents, no attention")
+ok(am.rows[1].note == nil, "no agents, no note")
+local al = View.lines(am, 60, { home = HOME })
+local seen_note
+for _, l in ipairs(al) do if l.kind == 'note' then seen_note = l end end
+ok(seen_note and seen_note.text == '   ! 1 needs you: Build done?[2J' and seen_note.row == 2,
+  "the attention line, glyph and number: " .. tostring(seen_note and seen_note.text))
+agents['agent-2'].attention = false
+local quiet = View.model(with_agents, function(id) return meta[id] end, function(id) return agents[id] end).rows[2]
+eq(quiet.attention, 0, "seen: nobody needs you")
+eq(View.note_text(quiet), '✉ Lint: clean', "the last notification is still shown, as a note")
+agents['agent-2'].attention = true
+local tline, spans = View.tabs(am, 200)
+ok(tline:find('▸2 Agents ⎇agent/one !1', 1, true), "the tab says how many need you: " .. tline)
+eq(#spans, 2, "a span per tab")
+eq(View.tab_at(spans, 0), 1, "the first cell is the first tab")
+eq(View.tab_at(spans, spans[2].from + 1), 2, "a cell inside the second tab")
+eq(View.tab_at(spans, spans[1].to), nil, "the gap between tabs belongs to none")
+for w = 0, 40 do
+  local t, sp = View.tabs(am, w)
+  for _, s in ipairs(sp) do ok(s.to <= View.display_width(t), "spans stay inside the line at width " .. w) end
+  for _, l in ipairs(View.lines(am, w, { home = HOME })) do
+    ok(View.display_width(l.text) <= w, "agent lines fit width " .. w)
+  end
+end
+
 local none = View.lines(View.model(nil), 30)
 eq(#none, 1, "no snapshot: one hint line")
 io.write(string.format("bmux_workspace_view: %d passed, %d failed\n", passed, failed))

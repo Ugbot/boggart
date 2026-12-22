@@ -76,6 +76,9 @@ function M.draw(tc,scene,remotes,state)
   if w<1 or h<1 then tc.flush();return end
   local title=' Bmux | '..(scene.workspace and scene.workspace.title..' / '..scene.surface.title or 'No workspace')
   title=title..' | '..state.status..(scene.narrow and ' | focused pane' or '')
+  -- horizontal workspace tabs (BMUX-43, Ctrl-B B) take the title row: the
+  -- tabs already name the workspace, and the status stays after them
+  if state.tabs then title=state.tabs..' | '..state.status end
   label(tc,0,0,title,w,'93ddfa',nil,1)
   -- the workspace sidebar (BMUX-43): bmux.workspaceview's lines, a rule after
   local side=state.sidebar
@@ -84,7 +87,7 @@ function M.draw(tc,scene,remotes,state)
     for i=1,math.max(0,h-3)do
       local l=side.lines[i]
       if l then
-        local fg=l.kind=='title'and(l.selected and '93ddfa'or 'e1e1e6')or l.kind=='git'and '7fb77e'or l.kind=='ports'and 'ffd43b'or '6b6b72'
+        local fg=l.kind=='title'and(l.selected and '93ddfa'or 'e1e1e6')or l.kind=='git'and '7fb77e'or l.kind=='ports'and 'ffd43b'or l.kind=='note'and 'ff8787'or '6b6b72'
         label(tc,0,i,l.text,sw,fg,l.selected and '202028'or nil,l.kind=='title'and l.selected and 1 or 0)
       end
       tc.puts(sw,i,'│','3a3a44',nil,attrs[0])
