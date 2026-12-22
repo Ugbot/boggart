@@ -165,8 +165,10 @@ end
 do
   local rec = root_like("tool after deadline")
   local ran = false
+  -- both declare an effect: smart mode asks about a tool that declares none
+  -- (BSWARM-27), and this run has nobody to answer
   bog.tools.register("sleeper", {
-    description = "sleeps", input_schema = { type = "object", properties = {} },
+    description = "sleeps", input_schema = { type = "object", properties = {} }, effect = "pure",
     -- measured on the monotonic clock: a uv timer alone can fire early when
     -- the loop's cached time is stale
     run = function()
@@ -176,7 +178,7 @@ do
     end,
   })
   bog.tools.register("marker", {
-    description = "marks", input_schema = { type = "object", properties = {} },
+    description = "marks", input_schema = { type = "object", properties = {} }, effect = "pure",
     run = function() ran = true; return "ran" end,
   })
   rec.session.deadline_at = limits.now_ms() + 300
