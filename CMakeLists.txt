@@ -1464,6 +1464,9 @@ list(APPEND BOGGART_LUA_SUITES mcp)
 list(APPEND BOGGART_LUA_SUITES mcp_reconnect)
 list(APPEND BOGGART_LUA_SUITES mcp_instructions)
 list(APPEND BOGGART_LUA_SUITES mcp_sse)
+# BBONE-127: MCP tool results carry structuredContent; failures are typed
+# {kind, message, status, data} with the "Tool error:" text unchanged
+list(APPEND BOGGART_LUA_SUITES mcp_tool_result)
 list(APPEND BOGGART_LUA_SUITES ltui)
 list(APPEND BOGGART_LUA_SUITES sysfs)
 list(APPEND BOGGART_LUA_SUITES bus)

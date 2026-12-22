@@ -30,6 +30,7 @@
 -- refuses), so `--allow bash` lists bash but does not make it run. A refusal
 -- is an isError result that says so.
 local json = require("json")
+local TR = require("toolresult")
 local M = {}
 
 M.LEGACY = "2025-11-25"
@@ -156,7 +157,22 @@ function M.drive(fn, deadline_s)
   return true, pack[2], pack[3]
 end
 
--- tools/call -> an MCP CallToolResult table.
+-- A call that raised or did not finish. The error may already be typed
+-- ("Tool error: [kind] ..."); a deadline is a timeout; anything else is the
+-- tool's own code failing.
+local function failed(err, data)
+  local text = tostring(err)
+  if not TR.is_error(text) then
+    local kind = text:find("^timed out after") and "timeout" or TR.UNTAGGED
+    text = TR.error_text(kind, text)
+  end
+  return TR.mcp(text, data)
+end
+
+-- tools/call -> an MCP CallToolResult table. The content text is what it has
+-- always been (a model reads it); structuredContent carries the same answer
+-- typed: the tool's JSON on success, { kind, message, status, data } on
+-- failure (lua/toolresult.lua).
 function M.call_tool(ctx, name, args, notify)
   if type(name) ~= "string" or name == "" then
     return nil, { code = E_PARAMS, message = "tools/call needs params.name" }
@@ -169,6 +185,7 @@ function M.call_tool(ctx, name, args, notify)
   -- runs inline (the tools here are bounded by their own timeouts) and must
   -- not start a second scheduler run. Over stdio it runs on the scheduler with
   -- the call deadline; a tool that drives the scheduler itself runs direct.
+  local data = { tool = name }
   local inline = ctx.transport == "http"
   -- Inline on serve's loop a subprocess could only be waited for by turning
   -- the loop from inside its own callback, so a tool that needs one is
@@ -189,13 +206,9 @@ function M.call_tool(ctx, name, args, notify)
     if inline then ok, res, err = inline_call(at.run, args, env)
     elseif at.direct then ok, res, err = pcall(at.run, args, env)
     else ok, res, err = M.drive(function() return at.run(args, env) end, ctx.deadline_s) end
-    if not ok then
-      return { content = { { type = "text", text = "Tool error: " .. tostring(res) } }, isError = true }
-    end
-    if res == nil then
-      return { content = { { type = "text", text = "Tool error: " .. tostring(err) } }, isError = true }
-    end
-    return res
+    if not ok then return failed(res, data) end
+    if res == nil then return failed(err, data) end
+    return TR.complete(res, data)
   end
   if not bog.tools.registry[name] then
     return nil, { code = E_PARAMS, message = "tool not available: " .. name }
@@ -206,10 +219,8 @@ function M.call_tool(ctx, name, args, notify)
   local ok, res
   if inline then ok, res = inline_call(run, name, args)
   else ok, res = M.drive(function() return run(name, args) end, ctx.deadline_s) end
-  local text = ok and res or ("Tool error: " .. tostring(res))
-  if type(text) ~= "string" then text = tostring(text) end
-  local is_err = text:sub(1, 11) == "Tool error:"
-  return { content = { { type = "text", text = text } }, isError = is_err }
+  if not ok then return failed(res, data) end
+  return TR.mcp(type(res) == "string" and res or tostring(res), data)
 end
 
 local function reply(id, result) return { jsonrpc = "2.0", id = id, result = result } end

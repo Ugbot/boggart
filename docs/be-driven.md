@@ -75,6 +75,15 @@ this, `boggart mcp` was a one-shot prompt with the text "mcp".
   the gate with nobody to ask, so `--allow bash` lists bash and, with no
   `BOGGART_HEADLESS_POLICY`, every call is refused with an `isError` result
   that says so.
+- **Typed results.** Every `tools/call` result keeps the text a model reads
+  in `content` and adds `structuredContent` (lua/toolresult.lua): the tool's
+  JSON object on success (a JSON array under `result`, plain text under
+  `text`). A failure is `isError: true`, its text still starts
+  `Tool error: [kind]`, and `structuredContent` is
+  `{kind, message, status, data}`: `kind` as the model sees it
+  (`validation_error`, `permission_error`, `not_found`, `timeout`, ...),
+  `status` an HTTP-style number (4xx: fix the call; 5xx: the host or the
+  tool failed), `data.tool` the tool's name.
 - **Deadlines.** Each `tools/call` has `--timeout` seconds (default 300);
   `boggart_run` takes `timeout_s`.
 - Your `mcp_servers.lua` servers are not connected or re-exported.

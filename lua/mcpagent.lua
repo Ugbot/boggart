@@ -30,8 +30,11 @@ local function result(structured, text, is_err)
   return { content = { { type = "text", text = text or json.encode(structured) } },
            structuredContent = structured, isError = is_err and true or false }
 end
-local function tool_error(msg)
-  return { content = { { type = "text", text = "Tool error: " .. tostring(msg) } }, isError = true }
+-- A typed failure: the "Tool error: [kind] message" text a model reads, and
+-- { kind, message, status, data } in structuredContent (lua/toolresult.lua).
+local function tool_error(kind, msg)
+  local TR = require("toolresult")
+  return TR.mcp(TR.error_text(kind, msg))
 end
 
 -- A message's content as one bounded string.
@@ -97,9 +100,9 @@ tool {
     limit = { type = "integer", description = "the last N messages (default 50, at most 500)" } } },
   run = function(a)
     local id = tonumber(a.session_id)
-    if not id then return tool_error("session_id is required") end
+    if not id then return tool_error("validation_error", "session_id is required") end
     local s = bog.store.sess_load(id)
-    if not s then return tool_error("no session " .. tostring(id)) end
+    if not s then return tool_error("not_found", "no session " .. tostring(id)) end
     local msgs = s.messages or {}
     local n = math.min(math.max(tonumber(a.limit) or 50, 1), 500)
     local out = {}
@@ -124,13 +127,13 @@ tool {
     local dir = cwd()
     if a.thread_id ~= nil then
       local id = tostring(a.thread_id)
-      if not id:match("^t_[2-7a-z]+$") or #id > 40 then return tool_error("invalid thread id") end
+      if not id:match("^t_[2-7a-z]+$") or #id > 40 then return tool_error("validation_error", "invalid thread id") end
       local ok, row = pcall(function() return require("threadstore").get(id) end)
-      if not ok or not row then return tool_error("no thread " .. id) end
+      if not ok or not row then return tool_error("not_found", "no thread " .. id) end
       dir = row.cwd or dir
     end
     local status = git(dir, "status --porcelain=v1 --untracked-files=all")
-    if not status then return tool_error("not a git work tree: " .. dir) end
+    if not status then return tool_error("host_capability_error", "not a git work tree: " .. dir) end
     local files = {}
     for line in status:gmatch("[^\n]+") do
       files[#files + 1] = { status = line:sub(1, 2), path = line:sub(4) }
@@ -154,7 +157,7 @@ tool {
     model = { type = "string" },
     timeout_s = { type = "integer", description = "deadline for the whole turn in seconds" } } },
   run = function(a, env)
-    if type(a.prompt) ~= "string" or a.prompt == "" then return tool_error("prompt is required") end
+    if type(a.prompt) ~= "string" or a.prompt == "" then return tool_error("validation_error", "prompt is required") end
     local ctx = env and env.ctx or {}
     local note = env and env.notify or function() end
     if ctx.transport == "http" then
@@ -164,7 +167,7 @@ tool {
       -- push, the job carries thread_id), the same way POST /prompt routes it.
       local C = require("control")
       local sid = a.session_id
-      if sid ~= nil and math.type(sid) ~= "integer" then return tool_error("session_id must be an integer") end
+      if sid ~= nil and math.type(sid) ~= "integer" then return tool_error("validation_error", "session_id must be an integer") end
       if sid ~= nil then
         local okb, row = pcall(require("threadstore").by_session, sid)
         if okb and row then
@@ -173,7 +176,7 @@ tool {
           local okd, b = pcall(json.decode, body or "")
           b = okd and type(b) == "table" and b or {}
           if tonumber(status) == nil or tonumber(status) >= 300 then
-            return tool_error(tostring(b.code or status) .. ": " .. tostring(b.error or "refused"))
+            return tool_error(require("toolresult").kind_for(b.code or status), tostring(b.code or status) .. ": " .. tostring(b.error or "refused"))
           end
           return result({ accepted = true, job_id = b.id, session_id = sid, thread_id = row.id },
             "queued as job " .. tostring(b.id) .. " on thread " .. row.id
@@ -184,11 +187,11 @@ tool {
       return result({ accepted = true, job_id = job, session_id = sid or json.null },
         "queued as job " .. tostring(job) .. "; follow it with boggart_sessions and boggart_transcript")
     end
-    if coroutine.isyieldable() then return tool_error("boggart_run cannot run inside another turn") end
+    if coroutine.isyieldable() then return tool_error("host_capability_error", "boggart_run cannot run inside another turn") end
     local te = require("turnevents")
     if a.session_id ~= nil then
       if not bog.resume_session(tonumber(a.session_id)) then
-        return tool_error("no session " .. tostring(a.session_id))
+        return tool_error("not_found", "no session " .. tostring(a.session_id))
       end
     else
       bog.new_session()
@@ -216,10 +219,10 @@ tool {
   run = function(a, env)
     local ctx = env and env.ctx or {}
     if ctx.transport ~= "http" then
-      return tool_error("only `boggart serve` has an approval inbox; use its /mcp endpoint")
+      return tool_error("host_capability_error", "only `boggart serve` has an approval inbox; use its /mcp endpoint")
     end
     local res, code, why = require("approvals").decide(tostring(a.id or ""), a.decision)
-    if not res then return tool_error(tostring(code) .. ": " .. tostring(why)) end
+    if not res then return tool_error(require("toolresult").kind_for(code), tostring(code) .. ": " .. tostring(why)) end
     return result(res, "decided " .. tostring(a.id))
   end,
 }
