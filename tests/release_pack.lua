@@ -108,6 +108,33 @@ if have_ssh then
   ok(code == 0, "the signature verifies with ssh-keygen -- got " .. out)
 end
 
+-- A tarball changed after packing no longer matches SHA256SUMS. Done on a
+-- copy so the real dist stays installable below.
+local tdist = root .. "/tampered"
+sys.mkdir_p(tdist)
+sh("cp " .. q(dist) .. "/*.tar.gz " .. q(dist .. "/SHA256SUMS") .. " " .. q(tdist))
+local victim = tdist .. "/boggart-v0.9.2-macos-arm64.tar.gz"
+local f = assert(io.open(victim, "ab")); f:write("tamper"); f:close()
+code, out = sh("cd " .. q(tdist) .. " && " .. sumtool .. " SHA256SUMS 2>&1")
+ok(code ~= 0 and out:find("boggart-v0.9.2-macos-arm64.tar.gz: FAILED", 1, true),
+  "a tampered tarball fails " .. sumtool .. " -- got " .. out)
+if have_ssh then
+  code, out = sh("ssh-keygen -Y verify -f " .. q(signers) .. " -I release@example -n boggart-release -s " ..
+    q(dist .. "/boggart-v0.9.2-macos-arm64.tar.gz.sig") .. " < " .. q(victim) .. " 2>&1")
+  ok(code ~= 0, "and its signature no longer verifies -- got " .. out)
+end
+
+-- Archives whose binary was built from a dirty tree are not packed: nothing
+-- could rebuild them from the tag.
+local ddist = root .. "/dirty"
+build_release("v0.9.9", "0.9.9+eeeeeee-dirty", ddist)
+code, out = pack(ddist, "v0.9.9")
+ok(code ~= 0 and out:find("dirty tree", 1, true), "a dirty build is refused -- got " .. out)
+ok(sys.stat(ddist .. "/feed.json") == nil, "and no feed is written")
+code, out = sh("ALLOW_DIRTY=1 DIST=" .. q(ddist) .. " TAG=v0.9.9 HOME=" .. q(home) .. " BOGGART_HOME=" .. q(data) ..
+  " " .. q(real) .. " --eval " .. q(src .. "/tools/release_pack.lua") .. " 2>&1")
+ok(code == 0 and sys.stat(ddist .. "/feed.json") == "file", "ALLOW_DIRTY=1 packs it anyway -- got " .. out)
+
 local okf, feed = pcall(json.decode, read(dist .. "/feed.json") or "")
 ok(okf and feed.format == 1 and feed.channels.stable[1].version == "0.9.2+ccccccc", "feed names the release")
 local rel = okf and feed.channels.stable[1] or { artifacts = {} }

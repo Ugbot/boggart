@@ -94,6 +94,13 @@ function M.feed(o)
       if read(o.dir .. "/" .. n .. ".sig") then a.sig = (o.base_url or "") .. n .. ".sig" end
       local okv, v = pcall(json.decode, read(o.dir .. "/" .. n .. ".version.json") or "")
       if okv and type(v) == "table" and v.version then
+        -- A build from a tree with uncommitted changes cannot be rebuilt
+        -- from its tag, so what users install would match no source. Refuse
+        -- it here, the last step before anything is published.
+        if (v.dirty == true or tostring(v.version):match("%-dirty$")) and not o.allow_dirty then
+          error(n .. ": built from a dirty tree (" .. tostring(v.version) ..
+            "); rebuild from a clean checkout, or set ALLOW_DIRTY=1 for a local test", 0)
+        end
         if not rel.version then rel.version = v.version end
         if not rel.schema_version then rel.schema_version = v.schema_version end
         if v.version ~= rel.version then a.version = v.version end

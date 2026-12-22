@@ -3,6 +3,8 @@
 --
 --   DIST=dist TAG=v0.3.0 REPO=owner/boggart [CHANNEL=stable] [BASE_URL=...]
 --   [NOTES=...] [PREVIOUS_FEED=old-feed.json] [SIGNING_KEY=~/path/to/key]
+--   [ALLOW_DIRTY=1]  (pack archives whose binary says it was built dirty;
+--                     refused by default)
 --   boggart --eval tools/release_pack.lua
 --
 -- Writes into DIST and prints what it wrote. It signs only with a key file
@@ -16,6 +18,6 @@ if prev then local f = io.open(prev, "rb"); if f then previous = f:read("a"); f:
 local written = require("release").pack({
   dir = dir, tag = tag, repo = env("REPO"), channel = env("CHANNEL", "stable"),
   base_url = env("BASE_URL", ""), notes = env("NOTES"), version = env("VERSION"),
-  previous = previous, signing_key = env("SIGNING_KEY"),
+  previous = previous, signing_key = env("SIGNING_KEY"), allow_dirty = env("ALLOW_DIRTY") == "1",
 })
 for _, p in ipairs(written) do io.write(p, "\n") end

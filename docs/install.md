@@ -174,6 +174,11 @@ which writes, beside the archives:
   copy it installed (`auto_updates false`); `boggart update` manages only its
   own prefix.
 
+An archive whose binary reports a dirty build (`"dirty": true` or a
+`-dirty` version suffix in its `<archive>.version.json`) is refused and no
+feed is written: no tag could rebuild it. `ALLOW_DIRTY=1` packs it anyway,
+for a local trial only.
+
 The macOS archives carry `Boggart Studio.app`, made by `tools/make_app.sh`:
 the self-contained studio in `Contents/MacOS`, an `Info.plist` with the
 microphone usage string, and the icon. It is signed with a fixed identifier
