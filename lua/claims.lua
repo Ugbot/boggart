@@ -341,6 +341,9 @@ local function shape(path, rows)
     end
   end
   table.sort(e.readers)
+  e.writer_principal = e.writer and M.principal_of(e.writer) or nil
+  e.reader_principals = {}
+  for i, a in ipairs(e.readers) do e.reader_principals[i] = M.principal_of(a) or false end
   return e
 end
 
@@ -351,6 +354,15 @@ function M.holder(path)
   local rows = atomic(c, function() return rows_for(c, path, M.now()) end)
   if #rows == 0 then return nil end
   return shape(path, rows)
+end
+
+-- The principal behind a claim's holder (BTEAM-8): holders are agent ids,
+-- which are session ids in a swarm, so the person or agent that answers for an
+-- edit is one lookup away. nil when the holder is not a session ("main") or
+-- nothing is recorded.
+function M.principal_of(agent)
+  local ok, id = pcall(function() return require("principals").of_session(agent) end)
+  return ok and id or nil
 end
 
 -- list(filter) -> { {path, writer, readers, ticket, holders} }, every live claim
@@ -390,6 +402,8 @@ function M.lines(rows)
       local s = h.mode .. ":" .. h.holder
       if h.ticket then s = s .. "[" .. h.ticket .. "]" end
       if h.pid and not (h.pid == o.pid and h.host == o.host) then s = s .. "(pid " .. h.pid .. ")" end
+      local who = M.principal_of(h.holder)
+      if who then s = s .. " (" .. who .. ")" end
       parts[#parts + 1] = s
     end
     out[#out + 1] = string.format("%-40s %s", r.path, table.concat(parts, "  "))

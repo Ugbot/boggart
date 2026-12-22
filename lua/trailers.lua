@@ -24,6 +24,8 @@ M.KEYS = {
   thread   = "Boggart-Thread",
   agent    = "Boggart-Agent",
   session  = "Boggart-Session",
+  -- the agent principal a commit is authored as (lua/ship.lua, BTEAM-10)
+  principal = "Boggart-Principal",
 }
 
 -- A trailer value is one line: a newline in an id would forge a second trailer.

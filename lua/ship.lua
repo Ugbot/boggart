@@ -283,7 +283,16 @@ end
 --   Boggart-Agent: <agent_id>      when agent_id is set
 --   Boggart-Session: <session_id>  when session_id is set
 -- followed by any extra single-line "Key: value" strings in `trailers`.
--- Author and committer are never touched: they stay the repository's identity.
+--
+-- Authorship (BTEAM-10): when the commit is an agent principal's -- o.principal,
+-- else the principal bound to agent_id on the `agent` surface, else the
+-- principal of the agent's or the session's row (lua/principals.lua) -- the
+-- agent is the author (--author) and the human who sponsors it is added as
+--   Co-Authored-By: <sponsor name> <sponsor email>
+--   Boggart-Principal: agent:<name>
+-- so `git log` says which agent wrote it and who answers for it without
+-- boggart. The committer stays the repository's identity, and a human
+-- principal's commit is left exactly as the repository would make it.
 -- A git that rejects --trailer (older than 2.32) gets the same lines as a
 -- trailer block appended to the message instead (result.trailer_fallback).
 --
@@ -332,6 +341,24 @@ function M.resolve_thread(cwd, session_id)
   return nil
 end
 
+-- commit_identity(cwd, o) -> principals.commit_identity(...) | nil: the agent
+-- this commit is authored as, if any. Nothing is looked up without an open
+-- store, and a failed lookup leaves the commit as the repository would make it.
+function M.commit_identity(cwd, o)
+  if not (bog and bog.db) then return nil end
+  local okp, P = pcall(require, "principals")
+  if not okp then return nil end
+  local ok, who = pcall(function()
+    local id = o.principal and P.normalize(o.principal, "agent")
+      or (o.agent_id ~= nil and P.resolve("agent", o.agent_id))
+      or P.of_session(o.agent_id) or P.of_session(o.session_id)
+    if P.kind_of(id) ~= "agent" then return nil end
+    local email = g(cwd, { "config", "user.email" })
+    return P.commit_identity(id, type(email) == "string" and email:match("^%s*(.-)%s*$") or nil)
+  end)
+  return ok and who or nil
+end
+
 function M.commit(o)
   o = o or {}
   local cwd = o.cwd or "."
@@ -366,6 +393,11 @@ function M.commit(o)
     trace.thread_id = M.resolve_thread(cwd, o.session_id)
   end
   local lines = trailers.for_commit(trace)
+  local who = M.commit_identity(cwd, o)
+  if who then
+    if who.coauthor then lines[#lines + 1] = trailers.KEYS.coauthor .. ": " .. who.coauthor end
+    lines[#lines + 1] = trailers.KEYS.principal .. ": " .. who.principal
+  end
   local seen = {}
   for _, l in ipairs(lines) do seen[l] = true end
   for _, t in ipairs(type(o.trailers) == "table" and o.trailers or {}) do
@@ -375,6 +407,7 @@ function M.commit(o)
     end
   end
   local commit = { "commit", "-m", message }
+  if who then commit[#commit + 1] = "--author=" .. who.author end
   for _, a in ipairs(trailers.argv(lines)) do commit[#commit + 1] = a end
 
   if o.plan then
@@ -397,13 +430,16 @@ function M.commit(o)
   if out ~= nil and code ~= 0 and #lines > 0 and unknown_trailer_flag(out) then
     -- git < 2.32: no --trailer. Same lines, as a block at the message's end.
     fallback = true
-    out, code, why = g(cwd, { "commit", "-m", trailers.append_block(message, lines) }, net_timeout(o))
+    local again = { "commit", "-m", trailers.append_block(message, lines) }
+    if who then again[#again + 1] = "--author=" .. who.author end
+    out, code, why = g(cwd, again, net_timeout(o))
   end
   if out == nil then return nil, "git commit failed: " .. tostring(why) end
   if code ~= 0 then return nil, out ~= "" and out or "git commit failed" end
   local sha = g(cwd, { "rev-parse", "HEAD" })
   return { sha = sha, files = commit_files(cwd), branch = branch, output = out,
-           trailers = lines, thread_id = trace.thread_id, trailer_fallback = fallback or nil }
+           trailers = lines, thread_id = trace.thread_id, trailer_fallback = fallback or nil,
+           author = who and who.author or nil, principal = who and who.principal or nil }
 end
 
 -- ---- push: the destination is resolved, never compared as typed -----------

@@ -262,6 +262,37 @@ CREATE TABLE IF NOT EXISTS skills (
   projects TEXT,                -- JSON list; NULL/empty = every project
   updated INTEGER
 );
+
+-- Principals: who did something (lua/principals.lua). A principal is a person
+-- or an agent; the id carries the kind ("human:ana", "agent:reviewer") so a
+-- bare id in a column or a trailer already says which it is.
+CREATE TABLE IF NOT EXISTS principals (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,           -- human | agent
+  name TEXT,
+  email TEXT,                   -- what a commit authored by it carries
+  created INTEGER, updated INTEGER
+);
+
+-- How a surface's own identity maps to a principal: the OS user on this
+-- machine, a serve token, a Fleet agent id, an account on a chat or forge.
+-- One external identity names one principal; a principal may have many.
+CREATE TABLE IF NOT EXISTS surface_bindings (
+  surface TEXT NOT NULL,        -- local | token | agent | github | ...
+  external_id TEXT NOT NULL,
+  principal_id TEXT NOT NULL,
+  created INTEGER,
+  PRIMARY KEY (surface, external_id)
+);
+CREATE INDEX IF NOT EXISTS surface_bindings_principal ON surface_bindings(principal_id);
+
+-- The human answerable for an agent. Exactly one per agent: accountability
+-- that is shared between several people ends up held by none of them.
+CREATE TABLE IF NOT EXISTS sponsorships (
+  agent_id TEXT PRIMARY KEY,
+  sponsor_id TEXT NOT NULL,
+  created INTEGER
+);
 ]]
 
 -- Add a column to an existing table if a prior DB predates it (CREATE TABLE
@@ -569,6 +600,14 @@ function M.open()
   -- A digest of a turn's transcript anchor (BMUX-141): revert refuses to cut
   -- a conversation that was compacted since. NULL on older rows (no check).
   ensure_column(bog.db, "thread_turns", "msg_hash", "TEXT")
+  -- Attribution (lua/principals.lua): the principal that started a session,
+  -- last wrote a memory, or produced a record (a permission decision among
+  -- them). NULL on older rows: who made them was never recorded, and guessing
+  -- would be worse than saying so. The journal has no column of its own: the C
+  -- writer owns its inserts, and a message's sender is its from_id session, so
+  -- journal reads join sessions.principal instead.
+  ensure_column(bog.db, "sessions", "principal", "TEXT")
+  ensure_column(bog.db, "records", "principal", "TEXT")
   -- Drop the old column-level UNIQUE(title) on stores that predate projects.
   -- SQLite cannot alter a constraint away, so the table is rebuilt once --
   -- guarded by a meta flag, and by keeping every row and id so the FTS content
@@ -602,6 +641,8 @@ function M.open()
   end
   bog.db:exec("CREATE UNIQUE INDEX IF NOT EXISTS memory_title_project "
     .. "ON memory(title, COALESCE(project,''))")
+  -- after the rebuild above, which recreates memory with the columns it knew
+  ensure_column(bog.db, "memory", "principal", "TEXT")
   bog.db:run("INSERT OR REPLACE INTO meta(key,value) VALUES('schema_version',?)",
     { tostring(M.SCHEMA_VERSION) })
   require('evidence_retention').ensure(bog.db)
@@ -671,6 +712,13 @@ function M.open()
 end
 
 local function now() return os.time() end
+
+-- The principal behind a write (lua/principals.lua), or '' when it cannot be
+-- told: attribution never fails the write it describes.
+local function acting_principal()
+  local ok, id = pcall(function() return require("principals").acting() end)
+  return ok and type(id) == "string" and id or ""
+end
 
 -- ---- key/value -------------------------------------------------------------
 -- These now delegate to the C data API (bog.repo). The SQL that used to live
@@ -839,25 +887,28 @@ M.proj_or_global = proj_or_global
 -- index over (title, COALESCE(project,'')), and naming that as a conflict
 -- target is both fiddly and easy to get subtly wrong. Two plain statements say
 -- what is meant.
+-- principal is the last writer's: a memory is a statement someone stands
+-- behind now, not a record of who first had the idea.
 function M.mem_put(title, body, project)
   local p = proj_or_global(project)
+  local who = acting_principal()
   local upd
   if p then
-    upd = bog.db:run("UPDATE memory SET body=?, updated=? WHERE title=? AND project=?",
-      { body or "", now(), title, p })
+    upd = bog.db:run("UPDATE memory SET body=?, updated=?, principal=NULLIF(?,'') WHERE title=? AND project=?",
+      { body or "", now(), who, title, p })
   else
-    upd = bog.db:run("UPDATE memory SET body=?, updated=? WHERE title=? AND project IS NULL",
-      { body or "", now(), title })
+    upd = bog.db:run("UPDATE memory SET body=?, updated=?, principal=NULLIF(?,'') WHERE title=? AND project IS NULL",
+      { body or "", now(), who, title })
   end
   if (upd.changes or 0) > 0 then return upd end
   if p then
     return bog.db:run(
-      "INSERT INTO memory(title,body,created,updated,project) VALUES(?,?,?,?,?)",
-      { title, body or "", now(), now(), p })
+      "INSERT INTO memory(title,body,created,updated,project,principal) VALUES(?,?,?,?,?,NULLIF(?,''))",
+      { title, body or "", now(), now(), p, who })
   end
   return bog.db:run(
-    "INSERT INTO memory(title,body,created,updated,project) VALUES(?,?,?,?,NULL)",
-    { title, body or "", now(), now() })
+    "INSERT INTO memory(title,body,created,updated,project,principal) VALUES(?,?,?,?,NULL,NULLIF(?,''))",
+    { title, body or "", now(), now(), who })
 end
 
 function M.mem_get(title, project)
@@ -1109,6 +1160,9 @@ function M.sess_create(title, model, project)
       { title or "", model or "", now(), now() })
   end
   assert(r,why or 'session_insert_failed')
+  -- who started it (BTEAM-8): a separate statement so the id-allocating
+  -- INSERTs above stay as they are
+  bog.db:run("UPDATE sessions SET principal=NULLIF(?,'') WHERE id=?", { acting_principal(), r.rowid })
   fts_index_session(r.rowid, { title = title or "", messages = {} })
   return r.rowid
 end
@@ -1186,11 +1240,11 @@ function M.sess_list_in(project, limit)
   local p = proj_or_global(project)
   if p then
     return bog.db:query(
-      "SELECT id,title,model,updated,project FROM sessions WHERE project=? "
+      "SELECT id,title,model,updated,project,principal FROM sessions WHERE project=? "
       .. "ORDER BY updated DESC, id DESC LIMIT ?", { p, limit or 20 })
   end
   return bog.db:query(
-    "SELECT id,title,model,updated,project FROM sessions WHERE project IS NULL "
+    "SELECT id,title,model,updated,project,principal FROM sessions WHERE project IS NULL "
     .. "ORDER BY updated DESC, id DESC LIMIT ?", { limit or 20 })
 end
 
@@ -1208,12 +1262,12 @@ function M.sess_list(limit, project)
   local p = proj_or_global(project)
   if p then
     return bog.db:query(
-      "SELECT id,title,model,updated,project FROM sessions "
+      "SELECT id,title,model,updated,project,principal FROM sessions "
       .. "WHERE (project=? OR project IS NULL) "
       .. "ORDER BY (project IS NULL), updated DESC, id DESC LIMIT ?", { p, limit or 20 })
   end
   return bog.db:query(
-    "SELECT id,title,model,updated,project FROM sessions WHERE project IS NULL "
+    "SELECT id,title,model,updated,project,principal FROM sessions WHERE project IS NULL "
     .. "ORDER BY updated DESC, id DESC LIMIT ?", { limit or 20 })
 end
 
@@ -1353,7 +1407,27 @@ function M.session_owner(sid)
   return nil
 end
 
--- opts: { parent_id?, title?, model?, spec? (table), status? }
+-- The principal of an agent's session (BTEAM-8): opts.principal, else a named
+-- agent (spec.agent) becomes agent:<name>, answered for by whoever started its
+-- parent; an unnamed child works as its parent's principal; a root as the
+-- acting one. '' when nothing can be told.
+function M.agent_principal(opts)
+  local ok, id = pcall(function()
+    local P = require("principals")
+    if opts.principal then return P.normalize(opts.principal) end
+    local parent = opts.parent_id and P.of_session(opts.parent_id) or nil
+    local spec = type(opts.spec) == "table" and opts.spec or {}
+    if type(spec.agent) == "string" and spec.agent ~= "" then
+      local sponsor = parent
+      if P.kind_of(sponsor) ~= "human" then sponsor = parent and P.sponsor_of(parent) or nil end
+      return P.agent(spec.agent, sponsor)
+    end
+    return parent or P.acting()
+  end)
+  return ok and type(id) == "string" and id or ""
+end
+
+-- opts: { parent_id?, title?, model?, spec? (table), status?, principal? }
 function M.thread_create(opts)
   opts = opts or {}
   local scope=opts.project or require('project').current()
@@ -1372,6 +1446,8 @@ function M.thread_create(opts)
     .. "VALUES((SELECT COALESCE(MAX(id),0)+1 FROM (SELECT id FROM sessions UNION ALL SELECT id FROM retention_session_ids)),?,?,?,?, '[]', NULLIF(?,0), ?, '[]', NULLIF(?,''),NULLIF(?, 'global'),NULLIF(?,-1),NULLIF(?,''),NULLIF(?,''))",
     { opts.title or '', opts.model or '', now(), now(), opts.parent_id or 0,
       status, opts.spec and json.encode(opts.spec) or '',scope or 'global', pid or -1, host or '', started or '' }))
+  bog.db:run("UPDATE sessions SET principal=NULLIF(?,'') WHERE id=?",
+    { M.agent_principal(opts), r.rowid })
   fts_index_session(r.rowid, { title = opts.title or "", messages = {} })
   return r.rowid
 end
@@ -1493,15 +1569,17 @@ end
 function M.journal_list(limit)
   flush_journal()
   return bog.db:query(
-    "SELECT id,ts,from_id,to_id,topic,kind,payload,processed_at FROM journal ORDER BY id DESC LIMIT ?",
+    "SELECT j.id,j.ts,j.from_id,j.to_id,j.topic,j.kind,j.payload,j.processed_at,s.principal "
+    .. "FROM journal j LEFT JOIN sessions s ON s.id=j.from_id ORDER BY j.id DESC LIMIT ?",
     { limit or 50 })
 end
 
 function M.journal_for(id, limit)
   flush_journal()
   return bog.db:query(
-    "SELECT id,ts,from_id,to_id,topic,kind,payload,processed_at FROM journal "
-    .. "WHERE from_id=? OR to_id=? ORDER BY id DESC LIMIT ?", { id, id, limit or 50 })
+    "SELECT j.id,j.ts,j.from_id,j.to_id,j.topic,j.kind,j.payload,j.processed_at,s.principal "
+    .. "FROM journal j LEFT JOIN sessions s ON s.id=j.from_id "
+    .. "WHERE j.from_id=? OR j.to_id=? ORDER BY j.id DESC LIMIT ?", { id, id, limit or 50 })
 end
 
 -- ---- records (the append-only envelope: telemetry spans + decisions) --------
@@ -1513,19 +1591,23 @@ function M.record_append(kind, f)
   -- No interior nils in the params array: a nil hole makes Lua's `#` (and so the
   -- C binder's luaL_len) miscount and bind the row wrong. Absent parent_id -> 0
   -- ("no parent"), absent payload -> "" -- a dense 6-element array binds cleanly.
+  -- principal (BTEAM-8): the caller's, else the producing agent session's,
+  -- else whoever is acting -- so a permission decision names who it was for.
   return bog.db:run(
-    "INSERT INTO records(ts,run_id,agent_id,parent_id,kind,payload) VALUES(?,?,?,?,?,?)",
+    "INSERT INTO records(ts,run_id,agent_id,parent_id,kind,payload,principal) VALUES(?,?,?,?,?,?,"
+    .. "COALESCE(NULLIF(?,''),(SELECT principal FROM sessions WHERE id=?),NULLIF(?,'')))",
     { now(), f.run_id or 0, f.agent_id or 0, f.parent_id or 0, kind,
-      f.payload ~= nil and json.encode(f.payload) or "" })
+      f.payload ~= nil and json.encode(f.payload) or "",
+      f.principal or "", tonumber(f.agent_id) or 0, acting_principal() })
 end
 
 function M.records_for(run_id, limit)
-  return bog.db:query("SELECT id,ts,run_id,agent_id,parent_id,kind,payload FROM records "
+  return bog.db:query("SELECT id,ts,run_id,agent_id,parent_id,kind,payload,principal FROM records "
     .. "WHERE run_id=? ORDER BY id LIMIT ?", { run_id, limit or 100000 })
 end
 
 function M.records_recent(limit)
-  return bog.db:query("SELECT id,ts,run_id,agent_id,parent_id,kind,payload FROM records "
+  return bog.db:query("SELECT id,ts,run_id,agent_id,parent_id,kind,payload,principal FROM records "
     .. "ORDER BY id DESC LIMIT ?", { limit or 200 })
 end
 
