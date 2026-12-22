@@ -142,7 +142,9 @@ function keymap.on_key_released(k,event)
     keymap.modkeys[mk] = false
   end
   local av=require('core').active_view
-  if av and av.raw_keys and av.on_key_released then av:on_key_released(k,event) end
+  -- Any view that tracks key-up gets it: the terminal for raw keys, the chat
+  -- composer for push-to-talk.
+  if av and av.on_key_released then av:on_key_released(k,event) end
 end
 function keymap.clear_modifiers()
   for key in pairs(keymap.modkeys) do keymap.modkeys[key]=nil end

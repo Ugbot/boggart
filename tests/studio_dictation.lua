@@ -86,8 +86,111 @@ local ok,err=xpcall(function()
   assert(not listening and view.voice==nil,'sending closes the mic')
   assert(input()=='','the composer is cleared like a typed send')
 
+  -- a notice (audio lost, BVOICE-5) is shown to the user, never typed into
+  -- the composer; voice.stop()'s loss count is not repeated after it
+  local real_stop=voice.stop
+  local lost
+  voice.stop=function()listening=false;return final_text,lost end
+  start('',1,1)
+  emit('partial',' one two')
+  local n0=#view.entries
+  emit('notice','voice: transcription fell behind; 2.0 s of audio was not transcribed')
+  assert(input()=='one two',input())
+  assert(#view.entries==n0+1 and view.entries[#view.entries].text:find('fell behind',1,true),'notice shown')
+  final_text=' one two three';lost=2.0
+  view:voice_stop_apply()
+  assert(input()=='one two three',input())
+  assert(#view.entries==n0+1,'the loss is not reported twice')
+  -- a loss known only at stop is reported then
+  view:set_input('')
+  start('',1,1)
+  final_text=' four';lost=1.5
+  view:voice_stop_apply()
+  assert(view.entries[#view.entries].text:find('1.5 s',1,true),'loss reported at stop')
+  voice.stop=real_stop;lost=nil;view:set_input('')
+
+  -- push-to-talk (BVOICE-10): with /voice ptt on, holding space dictates at
+  -- the caret and the key-up applies the final, through the real keymap path
+  local core=require('core');local keymap=require('core.keymap')
+  local saved_active=core.active_view;core.active_view=view
+  local starts=0
+  local real_start=voice.start
+  voice.start=function(opts)starts=starts+1;return real_start(opts)end
+  view:set_input('say  now');view.cy,view.cx=1,5;view.sel_anchor=nil
+  keymap.on_key_pressed('space')
+  assert(not listening,'ptt off: space is just a key')
+  view:voice_command('ptt');assert(view.ptt,'ptt on')
+  local handled,suppress=keymap.on_key_pressed('space')
+  assert(handled and suppress~=false,'space is claimed so its text event is dropped')
+  assert(listening and view.ptt_rec,'holding space opens the mic')
+  emit('partial',' hello')
+  assert(keymap.on_key_pressed('space'),'key repeat is swallowed')
+  assert(starts==1,'key repeat does not restart capture')
+  assert(input()=='say hello now',input())
+  final_text=' hello there'
+  keymap.on_key_released('space')
+  assert(not listening and view.voice==nil and not view.ptt_rec,'releasing space closes the mic')
+  assert(input()=='say hello there now',input())
+  -- a release lost to another window still closes the mic
+  keymap.on_key_pressed('space');assert(listening,'held again')
+  view:on_window_focus(false)
+  assert(not listening and not view.ptt_rec,'losing focus counts as release')
+  view:voice_command('ptt');assert(not view.ptt,'ptt off again')
+  voice.start=real_start;core.active_view=saved_active
+
+  -- /voice download (BVOICE-11) runs a background job and keeps one line of
+  -- progress current; the outcome replaces it. The fetch itself is tested in
+  -- tests/voice_download.lua, so here the job is scripted.
+  local saved_dl=package.loaded['voice_download']
+  local have_model=false
+  local real_available=voice.available
+  voice.available=function()return have_model end
+  local script,started
+  package.loaded['voice_download']={start=function(opts)
+    started=opts.path
+    local job={path=opts.path,bytes=0,total=100}
+    function job:step()
+      local nxt=table.remove(script,1)
+      if nxt=='done' then have_model=true end
+      if type(nxt)=='number' then self.bytes=nxt;return 'running' end
+      if nxt=='done' then return 'done' end
+      return 'error',nxt
+    end
+    function job:progress()return self.bytes..'%'end
+    function job:cancel()script={'cancelled'}end
+    return job
+  end}
+  local function last()return view.entries[#view.entries]end
+  script={10,60,'done'}
+  view:voice_command('download')
+  assert(started=='fake.bin','the model goes to voice.model_path()')
+  local line=last();local n=#view.entries
+  assert(line.text:find('downloading',1,true),line.text)
+  assert(view:voice_download_tick() and line.text:find('10%',1,true),line.text)
+  view:voice_command('download')
+  assert(last().text:find('already downloading',1,true),'a second download is refused while one runs')
+  assert(view:voice_download_tick() and line.text:find('60%',1,true),line.text)
+  assert(view:voice_download_tick()==false,'the job ends')
+  assert(line.text:find('model ready',1,true) and line.role=='system',line.text)
+  assert(view.voice_dl==nil,'the job is released')
+  assert(voice.available(),'voice is available with no restart')
+  view:voice_command('download')
+  assert(last().text:find('already at',1,true),'nothing to fetch once the model is there')
+  -- a failure is reported in the same line, as an error
+  have_model=false;script={5,'download failed: HTTP 404'}
+  view:voice_command('download');line=last()
+  assert(view:voice_download_tick());assert(view:voice_download_tick()==false)
+  assert(line.role=='error' and line.text:find('404',1,true),line.text)
+  -- cancel
+  script={5,5,5}
+  view:voice_command('download');line=last()
+  view:voice_command('download cancel')
+  assert(view:voice_download_tick()==false and line.text:find('cancelled',1,true),line.text)
+  assert(#view.entries>=n,'entries kept')
+  package.loaded['voice_download']=saved_dl;voice.available=real_available
+
   rawset(_G,'voice',saved_voice);modes.enabled=original
-  print('Studio dictation: caret insert, partials in place, typing before/after/inside, newline, final, send')
+  print('Studio dictation: caret insert, partials in place, typing before/after/inside, newline, final, send, push-to-talk, download')
 end,debug.traceback)
 if not ok then io.stderr:write(tostring(err),'\n');rawset(_G,'STUDIO_BOOT_FAILED',true)end
 require('core').quit(true)

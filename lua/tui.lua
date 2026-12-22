@@ -558,9 +558,14 @@ end
 -- Stop capture, apply the authoritative final transcript over the dictated span,
 -- and forget the span (leaving plain, editable text). Safe to call when idle.
 local function voice_stop_apply(st)
-  local final = voice.stop()
-  if st.voice and st.voice.active then
-    st.box:replace_span(st.voice.start, st.voice.len, (final or ""):gsub("^%s+", ""))
+  local final, lost = voice.stop()
+  local v = st.voice
+  if v and v.active then
+    st.box:replace_span(v.start, v.len, (final or ""):gsub("^%s+", ""))
+  end
+  -- Audio the recogniser could not keep up with is gone; say so once.
+  if lost and not (v and v.lost_said) then
+    voice_note(st, "system", string.format("voice: %.1f s of audio was not transcribed", lost))
   end
   st.voice = nil
 end
@@ -580,6 +585,12 @@ local function toggle_voice(st)
   st.voice = { active = true, start = st.box.cursor, len = 0 }
   local ok, err = voice.start{ on_event = function(kind, text)
     if not (st.voice and st.voice.active) then return end
+    if kind == "notice" then                -- a message for the user, not transcript
+      st.voice.lost_said = true
+      voice_note(st, "system", text)
+      draw(st)
+      return
+    end
     -- whisper prepends a space to each segment; drop it so dictation composes
     -- with the user's own spacing instead of doubling it.
     local clean = (text or ""):gsub("^%s+", "")
@@ -635,7 +646,50 @@ local function ptt_key(st, ev)
   return true
 end
 
--- /voice [toggle|start|stop|ptt|status|download]
+-- /voice download: fetch the model in the background (lua/voice_download.lua).
+-- The transfer rides the main uv loop with everything else; a timer moves the
+-- bytes to disk and keeps one progress line current, so typing never waits.
+local function voice_download(st)
+  if st.voice_dl then
+    voice_note(st, "system", "voice: already downloading (" .. st.voice_dl:progress()
+      .. "); `/voice download cancel` stops it")
+    return
+  end
+  if not (voice and voice.built and voice.built()) then
+    voice_note(st, "system", "voice input is not built (configure with -DBOGGART_VOICE=ON)")
+    return
+  end
+  local p = voice.model_path()
+  if not p then voice_note(st, "error", "voice: no model path (set BOGGART_WHISPER_MODEL or HOME)"); return end
+  if voice.available() then voice_note(st, "system", "voice: the model is already at " .. p); return end
+  local job, err = require("voice_download").start{ path = p }
+  if not job then voice_note(st, "error", "voice: " .. tostring(err)); return end
+  st.voice_dl = job
+  local line = { role = "system", text = "voice: downloading the whisper model to " .. p }
+  st.entries[#st.entries + 1] = line
+  st.dirty = true
+  local timer = uv.new_timer()
+  timer:start(100, 100, function()
+    local s, e = job:step()
+    if s == "running" then
+      local text = "voice: downloading the whisper model \u{2014} " .. job:progress()
+      if line.text == text then return end
+      line.text = text
+    else
+      timer:stop(); timer:close()
+      st.voice_dl = nil
+      if s == "done" then
+        line.text = "voice: model ready at " .. p .. " \u{2014} dictation is available now"
+      else
+        line.role, line.text = "error", "voice: " .. tostring(e)
+      end
+    end
+    st.dirty = true
+    draw(st)
+  end)
+end
+
+-- /voice [toggle|start|stop|ptt|status|download [cancel]]
 local function voice_command(st, rest)
   rest = (rest or ""):gsub("^%s+", ""):gsub("%s+$", "")
   if rest == "" or rest == "toggle" then toggle_voice(st)
@@ -664,13 +718,11 @@ local function voice_command(st, rest)
       msg = "voice: built, but no model at " .. (voice.model_path() or "?")
     end
     voice_note(st, "system", msg)
-  elseif rest == "download" then
-    local p = voice.model_path() or "~/.boggart/models/ggml-base.en.bin"
-    voice_note(st, "system", "voice needs a whisper model at\n  " .. p ..
-      "\ndownload one with, e.g.:\n  mkdir -p \"$(dirname '" .. p .. "')\" && curl -L -o '" .. p ..
-      "' \\\n    https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin")
+  elseif rest == "download" then voice_download(st)
+  elseif rest == "download cancel" then
+    if st.voice_dl then st.voice_dl:cancel() else voice_note(st, "system", "voice: no download running") end
   else
-    voice_note(st, "system", "usage: /voice [toggle|start|stop|ptt|status|download]")
+    voice_note(st, "system", "usage: /voice [toggle|start|stop|ptt|status|download [cancel]]")
   end
 end
 
@@ -697,7 +749,7 @@ local function slash(st, line)
     st.dirty = true
     return
   end
-  -- /voice [toggle|start|stop|status|download] -- dictation, same as Ctrl-V.
+  -- /voice [toggle|start|stop|ptt|status|download] -- dictation, same as Ctrl-V.
   if cmd == "voice" then
     voice_command(st, line:match("^/%S+%s*(.*)$"))
     return

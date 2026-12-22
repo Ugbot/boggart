@@ -1209,8 +1209,13 @@ end
 -- leaving plain editable text. Safe to call when idle.
 function AgentView:voice_stop_apply()
   if voice and voice.listening and voice.listening() then
-    local final = voice.stop()
-    if self.voice then self:voice_replace_span((final or ""):gsub("^%s+", "")) end
+    local final, lost = voice.stop()
+    local v = self.voice
+    if v then self:voice_replace_span((final or ""):gsub("^%s+", "")) end
+    -- Audio the recogniser could not keep up with is gone; say so once.
+    if lost and not (v and v.lost_said) then
+      self:push("system", string.format("voice: %.1f s of audio was not transcribed", lost))
+    end
   end
   self.voice = nil
 end
@@ -1223,7 +1228,7 @@ function AgentView:voice_toggle()
   if voice.listening() then self:voice_stop_apply(); return end
   if not voice.available() then
     self:push("system", "no whisper model at " .. (voice.model_path() or "?")
-      .. " -- download one, or set BOGGART_WHISPER_MODEL")
+      .. " -- run `/voice download` or set BOGGART_WHISPER_MODEL")
     core.redraw = true; return
   end
   self:set_edit_mode("insert")               -- dictating is composing
@@ -1232,6 +1237,11 @@ function AgentView:voice_toggle()
   local view = self
   local ok, err = voice.start{ on_event = function(kind, text)
     if not (view.voice and view.voice.active) then return end
+    if kind == "notice" then                -- a message for the user, not transcript
+      view.voice.lost_said = true
+      view:push("system", text)
+      return
+    end
     -- whisper prepends a space per segment; drop it so dictation composes with
     -- the user's own spacing instead of doubling it.
     view:voice_replace_span((text or ""):gsub("^%s+", ""))
@@ -1261,13 +1271,116 @@ function AgentView:voice_toggle()
   core.redraw = true
 end
 
--- /voice [toggle|start|stop|status|download] -- same surface as the cTUI.
+-- Push-to-talk: with /voice ptt on, holding space dictates and releasing it
+-- applies the final transcript at the caret, the same gesture as the cTUI's.
+-- The cTUI has to guess the release from a gap in key repeat; the studio gets
+-- a real key-up, so the mic closes the moment the key comes up.
+function AgentView:ptt_press()
+  if self.ptt_rec then return true end       -- key repeat while held
+  if not (voice and voice.built and voice.built() and voice.available()) then
+    self:push("system", "ptt: voice not ready (`/voice status`)")
+    self.ptt = nil
+    core.redraw = true
+    return true
+  end
+  if not voice.listening() then self:voice_toggle() end
+  if self.voice then self.ptt_rec = true end -- else the mic failed; voice_toggle said why
+  core.redraw = true
+  return true
+end
+
+function AgentView:ptt_release()
+  if not self.ptt_rec then return end
+  self.ptt_rec = nil
+  self:voice_stop_apply()
+  core.redraw = true
+end
+
+function AgentView:on_key_released(key)
+  if self.ptt_rec and key == "space" then self:ptt_release() end
+end
+
+-- A key-up that happens while another window has focus never arrives here, so
+-- losing focus counts as letting go; otherwise the mic would stay open.
+function AgentView:on_window_focus(focused)
+  if not focused and self.ptt_rec then self:ptt_release() end
+end
+
+-- /voice download: fetch the whisper model in the background. The composer
+-- and the agent keep running; one transcript line shows the progress and is
+-- replaced by the outcome. voice.available() looks at the file each time, so
+-- dictation works as soon as the model lands, with no restart.
+function AgentView:voice_download()
+  if self.voice_dl then
+    self:push("system", "voice: already downloading (" .. self.voice_dl:progress()
+      .. "); `/voice download cancel` stops it")
+    return
+  end
+  if not (voice and voice.built and voice.built()) then
+    self:push("system", "voice input is not built (configure with -DBOGGART_VOICE=ON)")
+    return
+  end
+  local path = voice.model_path()
+  if not path then
+    self:push("error", "voice: no model path (set BOGGART_WHISPER_MODEL or HOME)")
+    return
+  end
+  if voice.available() then
+    self:push("system", "voice: the model is already at " .. path)
+    return
+  end
+  local job, err = require("voice_download").start{ path = path }
+  if not job then self:push("error", "voice: " .. tostring(err)); return end
+  self.voice_dl = job
+  self.voice_dl_line = self:push("system", "voice: downloading the whisper model to " .. path)
+  local view = self
+  core.add_thread(function()
+    while view:voice_download_tick() do coroutine.yield(0.1) end
+  end)
+end
+
+-- One step of the download; false once it has finished either way.
+function AgentView:voice_download_tick()
+  local job = self.voice_dl
+  if not job then return false end
+  -- Drive the transfer even when no agent turn is pumping the loop.
+  if http and http.pump then pcall(http.pump, 0) end
+  local st, err = job:step()
+  local line = self.voice_dl_line
+  if st == "running" then
+    local text = "voice: downloading the whisper model \u{2014} " .. job:progress()
+    if line.text ~= text then line.text = text; core.redraw = true end
+    return true
+  end
+  self.voice_dl, self.voice_dl_line = nil, nil
+  if st == "done" then
+    line.text = "voice: model ready at " .. job.path .. " \u{2014} dictation is available now"
+  else
+    line.role, line.text = "error", "voice: " .. tostring(err)
+  end
+  core.redraw = true
+  return false
+end
+
+-- /voice [toggle|start|stop|ptt|status|download] -- same surface as the cTUI.
 function AgentView:voice_command(rest)
   rest = (rest or ""):gsub("^%s+", ""):gsub("%s+$", "")
   local function listening() return voice and voice.listening and voice.listening() end
   if rest == "" or rest == "toggle" then self:voice_toggle()
   elseif rest == "start" then if not listening() then self:voice_toggle() end
   elseif rest == "stop" then self:voice_stop_apply()
+  elseif rest == "ptt" then
+    if self.ptt then
+      self:ptt_release()
+      self.ptt = nil
+      self:push("system", "push-to-talk off")
+    elseif not (voice and voice.built and voice.built()) then
+      self:push("system", "voice input is not built (configure with -DBOGGART_VOICE=ON)")
+    else
+      self.ptt = true
+      self:push("system", "push-to-talk on: hold space to talk, release to insert. Space no "
+        .. "longer types; `/voice ptt` again to turn it off.")
+    end
   elseif rest == "status" then
     local msg
     if not (voice and voice.built and voice.built()) then
@@ -1278,12 +1391,11 @@ function AgentView:voice_command(rest)
       msg = "voice: built, but no model at " .. (voice.model_path() or "?")
     end
     self:push("system", msg)
-  elseif rest == "download" then
-    local p = (voice and voice.model_path and voice.model_path()) or "~/.boggart/models/ggml-base.en.bin"
-    self:push("system", "voice needs a whisper model at " .. p ..
-      " -- download ggml-base.en.bin there (Hugging Face: ggerganov/whisper.cpp)")
+  elseif rest == "download" then self:voice_download()
+  elseif rest == "download cancel" then
+    if self.voice_dl then self.voice_dl:cancel() else self:push("system", "voice: no download running") end
   else
-    self:push("system", "usage: /voice [toggle|start|stop|status|download]")
+    self:push("system", "usage: /voice [toggle|start|stop|ptt|status|download [cancel]]")
   end
   core.redraw = true
 end
@@ -1727,6 +1839,10 @@ function AgentView:on_key_pressed(key)
     if key == "r" or key == "n" or key == "escape" then self:decide("reject"); return true end
     return true
   end
+
+  -- Push-to-talk owns space. Claiming the stroke also stops the keypress's
+  -- text event, so the space is not typed into the composer.
+  if self.ptt and key == "space" then return self:ptt_press() end
 
   -- A pending choose menu takes letter keys and Escape the way the approval gate
   -- above takes yes/no -- but only when the composer is a viewport, not a
@@ -2970,7 +3086,7 @@ function AgentView:composer_items()
     items[#items + 1] = {
       -- "Dictate", not "speak": Read aloud sits beside it, and two buttons
       -- both reading as "speak" left it a coin-toss which one talks.
-      label = on and "\u{25CF} rec" or "\u{1F3A4} Dictate",
+      label = on and "\u{25CF} rec" or (self.ptt and "\u{1F3A4} Hold space" or "\u{1F3A4} Dictate"),
       command = "agent:voice-toggle",
       tone = on and (style.warn or style.accent) or nil,
     }
