@@ -1,8 +1,9 @@
 // extension.js -- Boggart in VS Code. The editor is an ACP client of
 // `boggart acp` (docs/acp.md, docs/vscode.md): it starts the agent as a child
-// process in the workspace folder, shows the session's chat in a webview,
-// opens every proposed change in a diff editor, and routes approvals to a
-// pick list. Everything protocol-shaped is in acp.js and session.js; this
+// process in the workspace folder, shows the session's chat in a webview
+// (a sidebar view, or an editor panel), opens every proposed change in a diff
+// editor, routes approvals to a pick list, and lists the workspace's earlier
+// sessions (boggart threads, made here or by any other client) to load one. Everything protocol-shaped is in acp.js and session.js; this
 // file is only the VS Code side of it.
 'use strict';
 
@@ -11,6 +12,7 @@ const { AcpClient } = require('./acp');
 const { SessionModel, permissionItems, permissionOutcome, permissionTitle } = require('./session');
 
 const DIFF_SCHEME = 'boggart-diff';
+const VIEW_ID = 'boggart.chatView';
 
 // Text behind boggart-diff: URIs, keyed by the URI's path. A proposed change
 // is shown before it is on disk, so both sides come from here.
@@ -47,9 +49,26 @@ class Agent {
   onChange(fn) { this.listeners.add(fn); return { dispose: () => this.listeners.delete(fn) }; }
   changed() { for (const fn of this.listeners) fn(this.model); }
 
-  // Start (or attach to the running) agent and a session in the workspace.
+  // Start the agent (once) and a session in the workspace, unless one is open.
   ensure() {
     if (this.ready) return this.ready;
+    const started = this.start();
+    this.ready = (async () => {
+      await started;
+      if (this.model) return this.model;
+      const s = await this.client.newSession(this.cwd());
+      this.model = new SessionModel(s.sessionId);
+      this.model.mode = s.modes && s.modes.currentModeId;
+      this.changed();
+      return this.model;
+    })();
+    this.ready.catch((e) => { this.output.appendLine(String(e && e.message || e)); this.ready = null; });
+    return this.ready;
+  }
+
+  // The agent process, initialized; no session yet.
+  start() {
+    if (this.started) return this.started;
     const cwd = this.cwd();
     if (!cwd) return Promise.reject(new Error('Boggart needs a folder open: a session works in a directory.'));
     const client = new AcpClient({ command: this.config().get('path') || 'boggart',
@@ -59,18 +78,51 @@ class Agent {
     client.onReadTextFile = (params) => this.readTextFile(params);
     client.on('stderr', (t) => this.output.append(t));
     client.on('update', (params) => { if (this.model && this.model.apply(params)) this.changed(); });
-    client.on('exit', () => { this.ready = null; this.client = null; this.busy = false; this.changed(); });
+    client.on('exit', () => {
+      this.ready = null; this.started = null; this.client = null; this.model = null; this.busy = false; this.changed();
+    });
     client.start();
-    this.ready = (async () => {
-      await client.initialize();
-      const s = await client.newSession(cwd);
-      this.model = new SessionModel(s.sessionId);
-      this.model.mode = s.modes && s.modes.currentModeId;
+    this.started = client.initialize();
+    this.started.catch((e) => { this.output.appendLine(String(e && e.message || e)); this.started = null; });
+    return this.started;
+  }
+
+  // listSessions() -> [{sessionId, title, cwd, updatedAt}], newest first:
+  // the workspace's threads, every page of session/list
+  async listSessions() {
+    await this.start();
+    const out = [];
+    let cursor;
+    for (let page = 0; page < 20; page++) {
+      const r = await this.client.listSessions(this.cwd(), cursor);
+      for (const s of (r && r.sessions) || []) out.push(s);
+      cursor = r && r.nextCursor;
+      if (!cursor) break;
+    }
+    out.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    return out;
+  }
+
+  // loadSession(id): make it the chat's session. The agent replays the
+  // transcript as session/update notifications before it answers, so the
+  // model is in place first to fold them in.
+  async loadSession(sessionId) {
+    await this.start();
+    if (this.busy) throw new Error('a turn is running: cancel it before switching sessions');
+    const prev = this.model;
+    this.model = new SessionModel(sessionId);
+    this.changed();
+    try {
+      const s = await this.client.loadSession(sessionId, this.cwd());
+      this.model.mode = s && s.modes && s.modes.currentModeId;
+    } catch (e) {
+      this.model = prev;
       this.changed();
-      return this.model;
-    })();
-    this.ready.catch((e) => { this.output.appendLine(String(e && e.message || e)); this.ready = null; });
-    return this.ready;
+      throw e;
+    }
+    this.ready = Promise.resolve(this.model);
+    this.changed();
+    return this.model;
   }
 
   async newSession() {
@@ -101,6 +153,7 @@ class Agent {
   stop() {
     if (this.client) this.client.stop();
     this.ready = null;
+    this.started = null;
   }
 
   // An unsaved buffer is what the user is looking at: the agent reads that.
@@ -184,29 +237,53 @@ vscode.postMessage({type:'ready'});
 </script></body></html>`;
 }
 
+// The chat in every webview showing it: the sidebar view (boggart.chatView)
+// and, on request, an editor panel. Each gets the same state.
 class ChatPanel {
   constructor(agent) {
     this.agent = agent;
     this.panel = null;
+    this.view = null;
+    this.webviews = new Set();
+    agent.onChange(() => this.post());
   }
 
-  show() {
+  attach(webview, onDispose) {
+    webview.options = { enableScripts: true };
+    webview.html = chatHtml(webview);
+    this.webviews.add(webview);
+    webview.onDidReceiveMessage((m) => this.receive(m));
+    onDispose(() => this.webviews.delete(webview));
+  }
+
+  // WebviewViewProvider: VS Code calls this when the sidebar view first shows
+  resolveWebviewView(view) {
+    this.view = view;
+    this.attach(view.webview, (fn) => view.onDidDispose(() => { this.view = null; fn(); }));
+  }
+
+  // show(): the sidebar view (focusing it makes VS Code resolve it), or the
+  // editor panel when one is open
+  async show() {
+    if (this.panel) { this.panel.reveal(); return; }
+    if (this.view) { if (this.view.show) this.view.show(true); return; }
+    await vscode.commands.executeCommand(VIEW_ID + '.focus');
+  }
+
+  openInEditor() {
     if (this.panel) { this.panel.reveal(); return this.panel; }
     const p = vscode.window.createWebviewPanel('boggart.chat', 'Boggart', vscode.ViewColumn.Beside,
       { enableScripts: true, retainContextWhenHidden: true });
     this.panel = p;
-    p.webview.html = chatHtml(p.webview);
-    const sub = this.agent.onChange(() => this.post());
-    p.onDidDispose(() => { sub.dispose(); this.panel = null; });
-    p.webview.onDidReceiveMessage((m) => this.receive(m));
+    this.attach(p.webview, (fn) => p.onDidDispose(() => { this.panel = null; fn(); }));
     return p;
   }
 
   post() {
-    if (!this.panel) return;
     const model = this.agent.model;
-    this.panel.webview.postMessage({ type: 'state', busy: this.agent.busy,
-                                     entries: model ? model.entries : [] });
+    const msg = { type: 'state', busy: this.agent.busy, entries: model ? model.entries : [],
+                  sessionId: model ? model.sessionId : null };
+    for (const w of this.webviews) w.postMessage(msg);
   }
 
   async receive(m) {
@@ -238,12 +315,24 @@ function activate(context) {
   context.subscriptions.push(
     output,
     vscode.workspace.registerTextDocumentContentProvider(DIFF_SCHEME, agent.diffDocs),
-    vscode.commands.registerCommand('boggart.open', run(async () => { chat.show(); await agent.ensure(); })),
-    vscode.commands.registerCommand('boggart.newSession', run(async () => { chat.show(); await agent.newSession(); })),
+    vscode.window.registerWebviewViewProvider(VIEW_ID, chat, { webviewOptions: { retainContextWhenHidden: true } }),
+    vscode.commands.registerCommand('boggart.open', run(async () => { await chat.show(); await agent.ensure(); })),
+    vscode.commands.registerCommand('boggart.openInEditor', run(async () => { chat.openInEditor(); await agent.ensure(); })),
+    vscode.commands.registerCommand('boggart.newSession', run(async () => { await chat.show(); await agent.newSession(); })),
+    vscode.commands.registerCommand('boggart.openSession', run(async () => {
+      const list = await agent.listSessions();
+      if (!list.length) { vscode.window.showInformationMessage('Boggart has no earlier session in this folder.'); return undefined; }
+      const picked = await vscode.window.showQuickPick(list.map((s) => ({
+        label: s.title || s.sessionId, description: s.updatedAt || '', detail: s.cwd || '', sessionId: s.sessionId,
+      })), { placeHolder: 'Open a Boggart session' });
+      if (!picked) return undefined;
+      await chat.show();
+      return agent.loadSession(picked.sessionId);
+    })),
     vscode.commands.registerCommand('boggart.prompt', run(async (text) => {
       const t = typeof text === 'string' ? text : await vscode.window.showInputBox({ prompt: 'Ask Boggart' });
       if (!t) return undefined;
-      chat.show();
+      await chat.show();
       return agent.prompt(t);
     })),
     vscode.commands.registerCommand('boggart.promptSelection', run(async () => {
@@ -252,7 +341,7 @@ function activate(context) {
       const q = await vscode.window.showInputBox({ prompt: 'Ask Boggart about the selection' });
       if (!q) return undefined;
       const sel = ed.document.getText(ed.selection);
-      chat.show();
+      await chat.show();
       return agent.prompt(q, [{ type: 'resource', resource: { uri: ed.document.uri.toString(),
         mimeType: 'text/plain', text: sel || ed.document.getText() } }]);
     })),

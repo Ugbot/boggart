@@ -139,7 +139,12 @@ class AcpClient extends EventEmitter {
 
   newSession(cwd) { return this.request('session/new', { cwd, mcpServers: [] }); }
   loadSession(sessionId, cwd) { return this.request('session/load', { sessionId, cwd, mcpServers: [] }); }
-  listSessions(cwd) { return this.request('session/list', cwd ? { cwd } : {}); }
+  listSessions(cwd, cursor) {
+    const p = {};
+    if (cwd) p.cwd = cwd;
+    if (cursor) p.cursor = cursor;
+    return this.request('session/list', p);
+  }
   setMode(sessionId, modeId) { return this.request('session/set_mode', { sessionId, modeId }); }
 
   // prompt(sessionId, text, extra?) -> {stopReason}. `extra` is more

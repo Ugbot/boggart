@@ -11,7 +11,10 @@
 //   3. against `boggart acp`: a prompt starts the agent in the workspace
 //      folder and streams the answer into the chat view; a write opens its
 //      diff and asks; picking Allow writes the file, dismissing the pick
-//      list leaves no file; the change stays openable from the chat.
+//      list leaves no file; the change stays openable from the chat;
+//   4. the chat is a sidebar view (resolved when focused), also openable as
+//      an editor panel, both sent the same state; Open Session lists the
+//      folder's sessions and loads one, its transcript replayed into the chat.
 //
 // Needs node; the third part needs BOGGART_TEST_BIN, python3 and git, and is
 // skipped without them (exit 77 when nothing else ran is not possible: parts
@@ -57,6 +60,7 @@ function fakeVscode(state) {
       showErrorMessage: (m) => state.errors.push(m),
       showInformationMessage: (m) => state.infos.push(m),
       activeTextEditor: undefined,
+      registerWebviewViewProvider: (id, provider) => { state.viewProviders[id] = provider; return { dispose() {} }; },
       createWebviewPanel: (id, title) => {
         const recv = new Emitter(), disposed = new Emitter();
         const panel = {
@@ -72,7 +76,22 @@ function fakeVscode(state) {
     },
     commands: {
       registerCommand: (name, fn) => { state.commands[name] = fn; return { dispose() {} }; },
-      executeCommand: async (name, ...args) => { state.executed.push({ name, args }); },
+      executeCommand: async (name, ...args) => {
+        state.executed.push({ name, args });
+        // what VS Code does on <view>.focus: resolve the view the first time
+        const m = /^(.*)\.focus$/.exec(name);
+        const prov = m && state.viewProviders[m[1]];
+        if (prov && !state.views.length) {
+          const recv = new Emitter(), disposed = new Emitter();
+          const view = { id: m[1], shown: 0, show() { this.shown += 1; }, onDidDispose: (fn) => disposed.event(fn),
+            webview: { cspSource: 'vscode-resource:', html: '', posted: [],
+              postMessage(x) { this.posted.push(x); return Promise.resolve(true); },
+              onDidReceiveMessage: (fn) => recv.event(fn) },
+            send: (x) => recv.fire(x) };
+          state.views.push(view);
+          prov.resolveWebviewView(view);
+        }
+      },
     },
   };
   return vscode;
@@ -87,7 +106,8 @@ function withVscode(state, fn) {
 
 function newState(folder, config) {
   return { folder, config: config || {}, providers: {}, commands: {}, executed: [], picks: [], pickAnswers: [],
-           inputs: [], errors: [], infos: [], out: [], panels: [] };
+           inputs: [], errors: [], infos: [], out: [], panels: [],
+           viewProviders: {}, views: [] };
 }
 
 async function main() {
@@ -127,6 +147,11 @@ async function main() {
     const pkg = JSON.parse(fs.readFileSync(path.join(HERE, '..', 'package.json'), 'utf8'));
     for (const c of pkg.contributes.commands) ck(typeof st.commands[c.command] === 'function', 'registers ' + c.command);
     ck(st.providers['boggart-diff'] !== undefined, 'registers the diff document provider');
+    const views = (pkg.contributes.views || {}).boggart || [];
+    ck(views.some((v) => v.id === 'boggart.chatView' && v.type === 'webview'), 'contributes the sidebar chat view');
+    ck((pkg.contributes.viewsContainers.activitybar || []).some((c) => c.id === 'boggart'
+       && fs.existsSync(path.join(HERE, '..', c.icon))), 'in an activity bar container with its icon');
+    ck(st.viewProviders['boggart.chatView'] !== undefined, 'registers the sidebar view provider');
     await st.commands['boggart.open']();
     ck(st.errors.some((e) => /folder open/.test(e)), 'with no folder open it says so rather than starting');
     ck(api && api.agent, 'activate returns the agent');
@@ -203,7 +228,9 @@ async function endToEnd(BIN) {
     ck(r1 && r1.stopReason === 'end_turn', 'the prompt ends end_turn: ' + JSON.stringify(r1));
     ck(agent.model && agent.model.sessionId.startsWith('t_'), 'a session (a boggart thread) in the workspace');
     ck(agent.model.agentText().includes('hello from boggart'), 'the answer streams into the chat: ' + agent.model.agentText());
-    const panel = st.panels[0];
+    ck(st.panels.length === 0, 'no editor panel was opened for it');
+    const panel = st.views[0];
+    ck(panel && panel.id === 'boggart.chatView', 'the chat opened in the sidebar view');
     ck(panel && panel.webview.html.includes('Content-Security-Policy'), 'the chat view is a webview with a CSP');
     const lastState = () => panel.webview.posted.filter((x) => x.type === 'state').pop();
     ck(lastState() && lastState().entries.some((e) => e.role === 'agent' && e.text.includes('hello')),
@@ -242,6 +269,33 @@ async function endToEnd(BIN) {
     ck(st.executed[st.executed.length - 1].name === 'vscode.diff', 'a click in the chat reopens the diff');
     await st.commands['boggart.showDiff']();
     ck(st.executed[st.executed.length - 1].name === 'vscode.diff', 'Show Last Change opens the newest diff');
+
+    // ---- 4. the editor panel, and sessions --------------------------------------------------
+    await st.commands['boggart.openInEditor']();
+    const ed = st.panels[0];
+    ck(ed && ed.webview.html.includes('Content-Security-Policy'), 'Open Chat in Editor opens a panel');
+    ed.send({ type: 'ready' });
+    await waitFor(() => ed.webview.posted.some((x) => x.type === 'state'), 5000, 'the panel state');
+    ck(ed.webview.posted.filter((x) => x.type === 'state').pop().entries.length === lastState().entries.length,
+       'the panel shows the same chat as the sidebar');
+
+    const first = agent.model.sessionId;
+    await st.commands['boggart.newSession']();
+    ck(agent.model.sessionId !== first && agent.model.entries.length === 0, 'New Session starts an empty chat');
+    ck(lastState().sessionId === agent.model.sessionId, 'and the views follow it');
+    st.pickAnswers.push((items) => items.find((i) => i.sessionId === first));
+    const loaded = await st.commands['boggart.openSession']();
+    const listed = st.picks[st.picks.length - 1];
+    ck(listed && listed.items.length >= 2 && listed.items.some((i) => i.sessionId === first),
+       'Open Session lists the folder\'s sessions: ' + JSON.stringify(listed && listed.items.map((i) => i.sessionId)));
+    ck(loaded && agent.model.sessionId === first, 'picking one loads it');
+    ck(agent.model.agentText().includes('hello from boggart') && agent.model.entries.some((e) => e.role === 'user'),
+       'its transcript is replayed into the chat: ' + agent.model.agentText().slice(0, 200));
+    ck(lastState().sessionId === first && lastState().entries.length > 0, 'and the sidebar shows it');
+    const r4 = st.picks.length;
+    st.pickAnswers.push(() => undefined);
+    await st.commands['boggart.openSession']();
+    ck(st.picks.length === r4 + 1 && agent.model.sessionId === first, 'dismissing the list keeps the session');
     ck(st.errors.length === 0, 'no errors shown: ' + st.errors.join('; '));
   } finally {
     agent.stop();
