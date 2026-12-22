@@ -40,7 +40,7 @@ local want = { help = true, tools = true, auth = true, doctor = true, mcp = true
   memory = true, sessions = true, resume = true, reload = true, reset = true,
   trust = true, model = true, models = true, project = true, endpoint = true, effort = true, agents = true, kpis = true, fork = true, export = true, turns = true, image = true, revert = true,
   trace = true, judge = true, ladder = true, harden = true, station = true, tracker = true, story = true, perf = true,
-  ["until"] = true, react = true, new = true, clear = true, compact = true,
+  ["until"] = true, react = true, goal = true, new = true, clear = true, compact = true,
   cost = true, usage = true, copy = true, speak = true, imagine = true, websearch = true, egress = true, mode = true, dispatch = true, autoskills = true,
   status = true, diff = true, commit = true, push = true, sync = true, quit = true, wq = true }
 for _, c in ipairs(C.commands) do

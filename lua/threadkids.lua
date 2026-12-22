@@ -44,6 +44,14 @@ end
 function M.parent_thread_for(parent_agent)
   local k = parent_agent ~= nil and M.by_agent[parent_agent]
   if k then return k.thread_id end
+  -- A spawn while a persisted goal runs is that goal's worker (BSWARM-15):
+  -- the goal row sits under the bound thread, so the work stays reachable
+  -- from the thread and is attributable to the goal.
+  local gs = package.loaded.goalstore
+  if type(gs) == "table" and type(gs.active) == "function" then
+    local okg, gid = pcall(gs.active)
+    if okg and type(gid) == "string" then return gid end
+  end
   local tops = package.loaded.threadops
   if type(tops) == "table" and type(tops.current) == "function" then
     local ok, id = pcall(tops.current)
@@ -262,10 +270,20 @@ function M.view(row)
 end
 
 -- children(thread_id) -> views, oldest first
+-- A goal row under the thread is not a child itself; its workers are listed
+-- with the thread's own children, each naming its goal_id, so a thread view
+-- does not lose work a goal spawned.
 function M.children(tid)
   local out = {}
   for _, r in ipairs(TS().list({ parent_thread = tid })) do
-    if type(r.meta) == "table" and type(r.meta.child) == "table" then out[#out + 1] = M.view(r) end
+    if type(r.meta) == "table" and type(r.meta.child) == "table" then
+      out[#out + 1] = M.view(r)
+    elseif type(r.meta) == "table" and type(r.meta.goal) == "table" then
+      for _, w in ipairs(M.children(r.id)) do
+        w.goal_id = w.goal_id or r.id
+        out[#out + 1] = w
+      end
+    end
   end
   return out
 end

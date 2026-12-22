@@ -1069,15 +1069,29 @@ local function handle_command(line)
                      deadline_s = deadline_s, budget_usd = budget_usd,
                      on_text = function(t) io.write(t); io.flush() end }
       if shell and shell ~= "" then spec.done = { shell = shell } end
+      -- Stored, so a crash or an unmet goal can be reopened with /goal
+      -- (BSWARM-13).
+      spec.persist = true
       local r = drive(function() return bog.goal.run(spec) end)
       local why = r.stop == "deadline" and "not met -- deadline passed"
         or r.stop == "budget_usd" and "not met -- USD budget spent"
         or "not met -- budget spent"
-      io.write(string.format("\n[goal %s after %d/%d turn(s)]\n",
-        r.met and "met" or why, r.turns, r.budget))
+      io.write(string.format("\n[goal %s after %d/%d turn(s)]%s\n",
+        r.met and "met" or why, r.turns, r.budget,
+        r.goal_id and ("  /goal status " .. r.goal_id) or ""))
       if not r.met and r.detail then io.write(tostring(r.detail):sub(1, 300), "\n") end
       bog.save_session()
     end
+  elseif cmd == "goal" then
+    -- /goal [status|resume|replan] <id>: reopen a stored goal (BSWARM-13/15).
+    -- Resume and replan are always this explicit act; nothing resumes a goal
+    -- on its own.
+    local r = require("goalstore").command(rest, function(spec)
+      spec.on_text = function(t) io.write(t); io.flush() end
+      return drive(function() return bog.goal.run(spec) end)
+    end)
+    io.write(r, "\n")
+    if bog.save_session then pcall(bog.save_session) end
   elseif cmd == "status" or cmd == "diff" or cmd == "commit"
       or cmd == "push" or cmd == "sync" then
     -- Common git tasks as slash commands: run git directly, and only fall back

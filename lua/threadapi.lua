@@ -1246,6 +1246,8 @@ local function routes(C)
       local keep
       if hits and not hits[r.id] then keep = false
       elseif not with_kids and K().is_child(r) then keep = false
+      -- a stored goal is listed by GET /goals, with its workers under it
+      elseif not with_kids and type(meta.goal) == "table" then keep = false
       elseif filter.state then keep = true
       elseif v == "archived" then keep = r.state == "archived" or r.state == "landed" or r.state == "moved"
       elseif v == "all" then keep = r.state ~= "removed"
@@ -1914,6 +1916,29 @@ local function routes(C)
     return ok({ api = M.API, thread_id = row.id, children = arr(kids), running = running })
   end, "the child threads a turn of this thread spawned, with their state (running, done, idle, interrupted), "
     .. "outcome, branch and diff stat")
+
+  -- ---- goals (BSWARM-13/15): a stored goal, its workers, what they wait on
+  -- and their review evidence; /goals/locate/<thread> goes back from a worker
+  -- (or an attention item's thread) to its goal ----
+  R("GET", "/goals", function()
+    return ok({ api = M.API, goals = arr(require("goalstore").list()) })
+  end, "every stored goal: id, title, status (running, interrupted, met, unmet, stopped, replanning), turns")
+
+  R("GET", "/goals/locate/([^/]+)", function(_, raw)
+    local at = require("goalstore").locate(raw)
+    if not at then return err(404, "not_found", "no goal above thread " .. tostring(raw)) end
+    local w = at.worker and require("goalstore").review(at.goal_id, at.worker) or nil
+    return ok({ api = M.API, goal_id = at.goal_id, worker = at.worker, review = w })
+  end, "the goal a worker thread serves, and that worker's review evidence")
+
+  R("GET", "/goals/([^/]+)", function(_, raw)
+    local s, why = require("goalstore").status(raw)
+    if not s then return err(404, "not_found", tostring(why)) end
+    s.workers, s.attention, s.uncertain = arr(s.workers), arr(s.attention), arr(s.uncertain)
+    s.effects, s.transitions, s.artifacts = arr(s.effects), arr(s.transitions), arr(s.artifacts)
+    return ok({ api = M.API, goal = s })
+  end, "one stored goal: transitions, workers with terminal state, attention and review evidence, "
+    .. "uncertain effects, artifacts")
 
   R("POST", "/threads/([^/]+)/cancel", function(req, raw)
     local row, e1, e2, e3 = load(raw)

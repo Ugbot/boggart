@@ -231,6 +231,9 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | POST | `/threads/:id/queue/:qid/send-now` | | 202 (steered into the running turn, or started as the next turn) |
 | POST | `/threads/:id/cancel` | `{turn?}` | 202 `{accepted, turn}`; on a child thread 202 `{accepted, thread_id, child}` |
 | GET | `/threads/:id/children` | | 200 `{api, thread_id, children, running}` |
+| GET | `/goals` | | 200 `{api, goals:[{id, title, status, turns}]}` |
+| GET | `/goals/:id` | | 200 `{api, goal:{id, task, status, turns, max_turns, detail, plan, transitions, workers, attention, uncertain, effects, artifacts}}`; 404 unknown |
+| GET | `/goals/locate/:thread` | | 200 `{api, goal_id, worker, review}`: the goal above a worker thread and that worker's review evidence; 404 when none |
 | GET | `/threads/:id/events` | `?since=<seq>` | SSE stream |
 | GET | `/threads/:id/events/log` | `?since=<seq>` | 200 `{api, thread_id, epoch, last_seq, gap, events}` |
 | GET | `/threads/events` | `?since=<seq>` | SSE stream, every thread |
@@ -669,6 +672,33 @@ of them) gets a worktree unless the call says `worktree = false`.
 
 Events on the parent's log: `thread:child_started` and `thread:child_ended`,
 `{thread_id, child}`.
+
+### Goals (BSWARM-13, BSWARM-15)
+
+A goal run with `/until` or `/react` is stored (`lua/goalstore.lua`) as a
+thread row with a `goal` object in its meta, under the thread its turn is
+bound to. Sub-agents spawned while it runs are its workers: child threads whose
+`parent_thread` is the goal, listed by `GET /threads/:id/children` of the
+enclosing thread too, each with a `goal_id`. Goal rows stay out of `GET
+/threads` unless the query has `?children=1`.
+
+`GET /goals/:id` is everything needed to navigate a goal: `status` (`running`,
+`met`, `unmet`, `stopped`, `replanning`, or `interrupted` when it is running
+and no live process drives it), every status change in `transitions`
+(`{from, to, at, why}`, also emitted as `goal:transition`), each worker with
+its terminal state, its `attention` (pending approvals and questions, each
+naming `goal_id` and `worker`) and its review `evidence` (branch, commit,
+diff stat, uncommitted edits), the goal-wide `attention` list, `artifacts`
+(files written, worker commits) and `uncertain` effects. An effect is any
+non-read-only tool call, recorded when it starts and settled when its result
+comes back; one still open when the goal was interrupted is uncertain: it may
+or may not have happened. `GET /goals/locate/<thread>` goes back from a worker,
+or the thread an attention item names, to its goal and that worker's evidence.
+
+Resuming and replanning are explicit (`/goal resume <id> [rerun N...] [turns
+N]`, `/goal replan <id> [step; step]`). A resumed goal keeps its turn count, is
+told which effects are uncertain, and the identical call (same tool, same
+input) is refused unless the person chose that effect with `rerun N`.
 
 ### Approvals
 

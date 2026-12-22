@@ -1599,6 +1599,8 @@ list(APPEND BOGGART_LUA_SUITES skillrouter)
 list(APPEND BOGGART_LUA_SUITES complete)
 list(APPEND BOGGART_LUA_SUITES termrender)
 list(APPEND BOGGART_LUA_SUITES goal)
+# BSWARM-13/15: a stored goal resumes, replans and navigates to its workers
+list(APPEND BOGGART_LUA_SUITES goal_resume)
 list(APPEND BOGGART_LUA_SUITES loop)
 list(APPEND BOGGART_LUA_SUITES tui_input)
 list(APPEND BOGGART_LUA_SUITES tui_agents)

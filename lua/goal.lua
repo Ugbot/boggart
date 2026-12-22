@@ -148,8 +148,14 @@ end
 --   budget_usd = number,                      -- optional estimated-USD limit
 --   session   = table,                        -- the session the limits go on
 --                                             -- (default: the active one)
+--   persist   = boolean,                      -- keep the goal in the store
+--                                             -- (lua/goalstore.lua) so it can
+--                                             -- be reopened, resumed or replanned
+--   goal_id   = string,                       -- continue a stored goal (from
+--                                             -- goalstore.resume / .spec)
+--   turns_done, resume_note, last_detail      -- set by goalstore.spec
 -- }
--- returns { met, turns, detail, budget, stop }
+-- returns { met, turns, detail, budget, stop, goal_id }
 --   stop is nil when the goal was met or its turns ran out, "deadline" or
 --   "budget_usd" when a limit ended it.
 --
@@ -176,7 +182,11 @@ function M.run(spec)
   local model_judged = (check == nil)
 
   local react = spec.react and true or false
-  local turns, met, detail, stop = 0, false, nil, nil
+  -- A resumed goal keeps the turns it already spent: the budget is the whole
+  -- goal's, not each process's.
+  local turns, met, detail, stop = math.max(0, math.floor(tonumber(spec.turns_done) or 0)), false, nil, nil
+  local first_turn = turns + 1
+  detail = spec.last_detail
 
   -- Limits on the session for this goal only, restored on every way out.
   local L = require("limits")
@@ -189,6 +199,26 @@ function M.run(spec)
   end
   if sess and tonumber(spec.budget_usd) then
     restore[#restore + 1] = L.limit_usd(sess, tonumber(spec.budget_usd))
+  end
+  -- A persisted goal records its turns, effects and workers as it goes, so a
+  -- crash part way leaves a goal a human can reopen (BSWARM-13). If the run
+  -- unwinds with an error the goal stays "running" with no driver, which every
+  -- reader sees as interrupted.
+  local GS, goal_id
+  if spec.goal_id or spec.persist then
+    GS = require("goalstore")
+    goal_id = spec.goal_id
+    if not goal_id then
+      local okg, id = pcall(GS.open, { task = spec.task, done = spec.done, max_turns = max,
+        react = react, plan = spec.plan })
+      goal_id = okg and id or nil
+    end
+    if goal_id then
+      local s = goal_session(spec)
+      restore[#restore + 1] = GS.attach(goal_id, type(s) == "table" and s.id or nil)
+    else
+      GS = nil
+    end
   end
   local _restore <close> = setmetatable({}, { __close = function()
     for i = #restore, 1, -1 do restore[i]() end
@@ -211,9 +241,17 @@ function M.run(spec)
       break
     end
     turns = turns + 1
-    local text = (turns == 1)
-      and first_prompt(spec.task, model_judged, react)
-      or continue_prompt(spec.task, detail, turns, max, model_judged, react)
+    local text
+    if turns == 1 then
+      text = first_prompt(spec.task, model_judged, react)
+    else
+      text = continue_prompt(spec.task, detail, turns, max, model_judged, react)
+    end
+    -- The first turn after a resume carries what the store knows that the
+    -- model does not: the plan, and which side effects are uncertain.
+    if turns == first_turn and spec.resume_note then
+      text = text .. "\n\n" .. spec.resume_note
+    end
 
     local saw_sentinel = false
     runner(text, function(chunk)
@@ -228,10 +266,13 @@ function M.run(spec)
     else
       met = saw_sentinel
     end
+    if GS then pcall(GS.turn, goal_id, turns, detail) end
   end
 
   if not met and not stop then stop = limit_hit() end
-  return { met = met, turns = turns, detail = detail, budget = max, stop = stop }
+  local r = { met = met, turns = turns, detail = detail, budget = max, stop = stop, goal_id = goal_id }
+  if GS then pcall(GS.finish, goal_id, r) end
+  return r
 end
 
 -- ReAct: the same supervisor, with Thought → Action → Observation prompts.
