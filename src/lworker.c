@@ -106,7 +106,9 @@
  * never calls recv()/stopped() is caught by a count hook installed on the
  * worker's OWN thread before it runs the source: every WK_HOOK_COUNT VM
  * instructions it trywaits kill_sem, and on success raises a Lua error that
- * unwinds the source's pcall (ok=0). This sidesteps the liveness gate the v1
+ * unwinds the source's pcall (ok=0), raising again after every instruction
+ * until it has (wk_raise_kill), so a pcall inside the source cannot swallow
+ * it. This sidesteps the liveness gate the v1
  * comment worried about: lua_sethook is only ever called on the worker's own
  * state -- the main thread merely bog_sem_post(kill_sem), the same happens-before
  * edge everything else here rides, so no thread touches another's lua_State and
@@ -300,6 +302,8 @@ struct worker {
   lua_Integer ticks;
   int stopped;               /* worker-local latch of stop_sem */
   int killed;                /* worker-local latch: the safepoint hook fired */
+  int dying;                 /* worker-local: a kill is unwinding; re-raise at
+                              * every safepoint until the outer pcall returns */
   int paused;                /* worker-local: set while blocked in the pause gate */
   int ok;                    /* 1 = source completed, 0 = error */
   int result_kind;           /* WKS_STR / WKS_NUM / -1 = nil */
@@ -530,6 +534,22 @@ static int wl_stopped(lua_State *L) {
 
 static void wk_capture_result(lua_State *L, worker *h, int ok);
 
+/* VM instructions between safepoints. Large enough that the per-check
+ * uv_sem_trywait is lost in the noise of real compute (~one trywait per
+ * sub-millisecond of Lua), small enough that a kill lands promptly. */
+#define WK_HOOK_COUNT 100000
+
+static void wk_safepoint_hook(lua_State *L, lua_Debug *ar);
+
+/* The outermost pcall has returned: the kill has unwound everything it had
+ * to. The Lua that runs after (the onstop hook, teardown) must not be cut. */
+static void wk_unwound(worker *h) {
+  h->dying = 0;
+  /* back to the normal cadence (wk_raise_kill set every instruction) */
+  if (h->L && lua_gethook(h->L) == wk_safepoint_hook && lua_gethookcount(h->L) != WK_HOOK_COUNT)
+    lua_sethook(h->L, wk_safepoint_hook, LUA_MASKCOUNT, WK_HOOK_COUNT);
+}
+
 static void tick_cb(uv_timer_t *t) {
   worker *h = (worker *)t->data;
   if (wk_check_stop(h)) { uv_timer_stop(t); uv_stop(luv_loop(h->L)); return; }
@@ -539,7 +559,9 @@ static void tick_cb(uv_timer_t *t) {
   int mh = lua_gettop(L);
   lua_rawgeti(L, LUA_REGISTRYINDEX, h->tickref);
   lua_pushinteger(L, h->ticks);
-  if (lua_pcall(L, 1, 0, mh) != LUA_OK) {
+  int trc = lua_pcall(L, 1, 0, mh);
+  wk_unwound(h);
+  if (trc != LUA_OK) {
     /* A failing tick ends the actor: ticking on into the same error forever
      * would hide it. The error becomes the worker's result (ok=0). */
     free(h->result_str);
@@ -633,7 +655,9 @@ static void in_async_cb(uv_async_t *a) {
     lua_rawgeti(L, LUA_REGISTRYINDEX, h->wcbref);
     slot_push_value(L, &s);
     free(s.str);
-    if (lua_pcall(L, 1, 0, mh) != LUA_OK) {
+    int mrc = lua_pcall(L, 1, 0, mh);
+    wk_unwound(h);
+    if (mrc != LUA_OK) {
       fprintf(stderr, "worker onmessage error: %s\n", lua_tostring(L, -1));
       lua_pop(L, 1);
     }
@@ -726,10 +750,21 @@ static void wk_capture_result(lua_State *L, worker *h, int ok) {
   }
 }
 
-/* VM instructions between safepoints. Large enough that the per-check
- * uv_sem_trywait is lost in the noise of real compute (~one trywait per
- * sub-millisecond of Lua), small enough that a kill lands promptly. */
-#define WK_HOOK_COUNT 100000
+/* Raise the kill. It is an ordinary Lua error, so a pcall inside the source
+ * catches it; raised once, a pcall around a pure-Lua loop swallowed the kill,
+ * the loop ran on, and kill()'s join waited the whole spin out. A safepoint
+ * every WK_HOOK_COUNT instructions does not fix that: nearly all of them land
+ * inside the next pcall again. So a kill stays raised: this thread and the
+ * state's main thread check on every instruction, and the first one run after
+ * a pcall swallows the error raises it again, until the outermost pcall (the
+ * source, a tick, an onmessage dispatch) returns and wk_unwound ends it. */
+static void wk_raise_kill(lua_State *L, worker *h) {
+  h->dying = 1;
+  if (lua_gethook(L) == wk_safepoint_hook) lua_sethook(L, wk_safepoint_hook, LUA_MASKCOUNT, 1);
+  if (h->L != L && lua_gethook(h->L) == wk_safepoint_hook)
+    lua_sethook(h->L, wk_safepoint_hook, LUA_MASKCOUNT, 1);
+  luaL_error(L, "worker killed at safepoint");
+}
 
 /* The safepoint. Installed on the worker's own state before it runs the source,
  * so it only ever fires on that thread -- the main thread signals by posting
@@ -742,9 +777,15 @@ static void wk_safepoint_hook(lua_State *L, lua_Debug *ar) {
   (void)ar;
   worker *h = *(worker **)lua_getextraspace(L);
   if (!h) return;
+  if (h->dying) wk_raise_kill(L, h);
+  /* a thread left on the per-instruction count after the kill unwound (not
+   * when a composed Lua hook called us through wk_safepoint_fn: that hook
+   * stays installed) */
+  if (lua_gethook(L) == wk_safepoint_hook && lua_gethookcount(L) != WK_HOOK_COUNT)
+    lua_sethook(L, wk_safepoint_hook, LUA_MASKCOUNT, WK_HOOK_COUNT);
   if (bog_sem_trywait(&h->kill_sem) == 0) {
     h->killed = 1;
-    luaL_error(L, "worker killed at safepoint"); /* unwinds the source pcall */
+    wk_raise_kill(L, h); /* unwinds the source pcall */
   }
   if (bog_sem_trywait(&h->pause_sem) == 0) {
     h->paused = 1;
@@ -753,7 +794,7 @@ static void wk_safepoint_hook(lua_State *L, lua_Debug *ar) {
     /* a kill delivered while parked takes effect the moment we wake */
     if (bog_sem_trywait(&h->kill_sem) == 0) {
       h->killed = 1;
-      luaL_error(L, "worker killed at safepoint");
+      wk_raise_kill(L, h);
     }
   }
 }
@@ -887,10 +928,10 @@ static void worker_main(void *arg) {
     int base = lua_gettop(L);
     if (luaL_loadbuffer(L, h->source, h->srclen, "@worker") != LUA_OK) {
       wk_capture_result(L, h, 0);
-    } else if (lua_pcall(L, 0, 1, base) != LUA_OK) {
-      wk_capture_result(L, h, 0);
     } else {
-      wk_capture_result(L, h, 1);
+      int src = lua_pcall(L, 0, 1, base);
+      wk_unwound(h);
+      wk_capture_result(L, h, src == LUA_OK);
     }
     lua_settop(L, 0);
   }

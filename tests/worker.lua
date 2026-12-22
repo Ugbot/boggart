@@ -257,6 +257,28 @@ do
   ok(worker.status(w) == "joined", "killed spin: the worker is joined, not wedged")
 end
 
+-- A kill stays raised until the source has unwound. The raise is a Lua error,
+-- and a pcall around a pure-Lua loop (a tool wrapper, a retry loop) catches
+-- it; if the hook raised only once, the loop went on and join() waited out the
+-- whole spin. Here the spin would take about 20 s; a kill must end it at once.
+do
+  local w = worker.spawn([[
+    local t0 = os.clock()
+    while os.clock() - t0 < 20 do
+      pcall(function() local x = 0; while x < 2e7 do x = x + 1 end end)
+    end
+    return "survived"
+  ]])
+  local uv = require("uv")
+  local t0 = uv.hrtime()
+  worker.kill(w)
+  local okc, res = worker.join(w)
+  local ms = (uv.hrtime() - t0) / 1e6
+  ok(okc == false and res ~= "survived", "a pcall around the spin does not swallow the kill (got: "
+    .. tostring(res):sub(1, 40) .. ")")
+  ok(ms < 5000, string.format("the kill's join returns at once, not after the spin (%.0f ms)", ms))
+end
+
 -- A worker that finishes on its own is unaffected by a late kill().
 do
   local w = worker.spawn([[ return 21 * 2 ]])
