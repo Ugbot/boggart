@@ -43,7 +43,10 @@ local function sh(cmd) local p = io.popen(cmd .. " 2>&1"); local s = p:read("a")
 local function sleep(s) os.execute("sleep " .. s) end
 
 local cwd = (io.popen("pwd"):read("l"))
-local root = string.format("/tmp/t15-rv-%d", math.random(1, 1e8))
+-- under TMPDIR (ctest gives each suite its own), not /tmp: logs and repos of
+-- parallel runs stay apart and go with the build tree
+local tmp = os.getenv("TMPDIR"); if not tmp or tmp == "" then tmp = "/tmp" end
+local root = string.format("%s/t15-rv-%d", (tmp:gsub("/+$", "")), math.random(1, 1e8))
 sys.mkdir_p(root .. "/home"); sys.mkdir_p(root .. "/bh")
 os.execute(string.format("chmod 700 %q %q %q", root, root .. "/home", root .. "/bh"))
 local out, reqlog = root .. "/serve.log", root .. "/requests.jsonl"
@@ -188,6 +191,11 @@ local result_ok, err = xpcall(function()
   eq(s, 202, "turn 4 accepted")
   ck(wait_for(function() local t = thread(id); return t and type(t.active_turn) == "table" and t.active_turn.state == "running" end, 200),
     "turn 4 is running")
+  -- and its model call is out: a turn on a worker actor reports running a
+  -- moment before it asks the model, and a cancel in that gap ends it with
+  -- the hang step unasked, so the turn after the revert would get the hang
+  ck(wait_for(function() return (read_file(reqlog) or ""):find("hang here", 1, true) end, 300),
+    "turn 4 asked the model")
   s, b = http("POST", "/threads/" .. id .. "/revert", { turn = 1 })
   eq(s, 409, "revert while a turn runs -> 409")
   eq(type(b) == "table" and b.code, "turn_active", "with code turn_active")
@@ -367,6 +375,7 @@ srv:close()
 if not result_ok then fails = fails + 1; io.write("  FAIL: error: ", tostring(err), "\n") end
 
 if fails == 0 then
+  pcall(sys.rmtree, root)   -- a failure keeps it: the logs are named below
   io.write("ok  serve_threads_revert: per-turn checkpoints, turn diffs and revert over HTTP\n")
   os.exit(0)
 end

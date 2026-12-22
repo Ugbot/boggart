@@ -170,8 +170,10 @@ local function fixture_stop()
 end
 
 local serve
+-- A deadline only bounds a failure; a passing run returns as soon as fn
+-- does, so it is set for a loaded machine (ctest -j8 beside other builds).
 local function await(fn, label, seconds)
-  local deadline = uv.hrtime() + (seconds or 15) * 1e9
+  local deadline = uv.hrtime() + (seconds or 60) * 1e9
   repeat uv.run("nowait"); if fn() then return true end; uv.sleep(5) until uv.hrtime() > deadline
   error((label or "deadline") .. (serve and ("\n" .. oneline(serve:result().out)) or ""))
 end
@@ -182,11 +184,15 @@ local function serve_start(cwd)
   await(function()
     local s = uv.fs_lstat(SOCK); return s and s.type == "socket" and s.mode & 63 == 0
   end, "serve socket")
-  local client = Native.new({ socket = SOCK })
+  -- The client's own 5 s deadline is for an interactive surface. Here it
+  -- only made a slow answer under a loaded machine a failure: DELETE runs a
+  -- checkpoint commit, worktree removal and ref drops as git processes, and
+  -- at load ~127 that alone passed 5 s. What is checked is the answer.
+  local client = Native.new({ socket = SOCK, timeout_ms = 60000 })
   local function request(method, path, body)
     local done, why, value, status = false
     client:request(method, path, body, function(e, v, st) done, why, value, status = true, e, v, st end)
-    await(function() return done end, method .. " " .. path)
+    await(function() return done end, method .. " " .. path, 65)
     return value, why, status
   end
   await(function() local v = request("GET", "/health"); return v and v.ok end, "serve /health")
@@ -229,7 +235,7 @@ local function wait_turn(label)
   await(function()
     t = get_thread()
     return t and (t.active_turn == nil or t.active_turn == json.null) and (t.pending_approvals or 0) == 0
-  end, label, 30)
+  end, label, 60)
   return t
 end
 local function wait_op(op, label)
