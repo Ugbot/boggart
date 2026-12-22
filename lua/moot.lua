@@ -34,7 +34,7 @@ local M = {}
 M.VERSION = 1
 M.PRIVATE = "_private"
 M.KINDS = { skill = true, role = true, agent = true, mcp = true, handoff = true, memory = true, note = true,
-            project = true }
+            project = true, review = true }
 M.MAX_BYTES = 1024 * 1024
 M.CACHE_S = 2
 

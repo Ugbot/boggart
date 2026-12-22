@@ -10,6 +10,10 @@
 --             event COMMENT on the fetched head, line comments only on added
 --             lines, the off-diff findings in the body (#5756); the artifact
 --             renders to exactly what was posted (#115)
+--   team      --team eng writes the same artifact as a moot `review` into the
+--             repository's .boggart/team/eng/; a second reviewer in eng reads
+--             it from the binding and it renders to exactly what was posted;
+--             someone outside eng cannot read it (#115)
 --   cleanup   no review worktree or fetched ref is left after a run, a model
 --             failure, unparseable output or an error thrown mid-review (#5757)
 --   usage     --help prints the verb's own usage, from the real binary too
@@ -169,12 +173,40 @@ F.finish(xpcall(function()
   end
   leftovers("post")
 
+  -- ---- the moot review artifact (#115) --------------------------------------------------------
+  out, code = P.main({ "7", "--team", "bad team" })
+  eq(code, 2, "a --team that is not a team name is a usage error")
+  out, code = P.main({ "7", "--team", "eng", "--json" })
+  eq(code, 0, "post with --team exits 0: " .. tostring(out))
+  local rt = json.decode(out)
+  eq(lines(D .. "/review.log"), 2, "still one POST for the run")
+  eq(rt.moot_id, "o-r-pr7-" .. head:sub(1, 12), "the team artifact is named for the PR head")
+  local moot, Acc = require("moot"), require("access")
+  Acc.join("human:rev2", "eng"); Acc.join("human:outsider", "ops")
+  moot.invalidate()
+  local troot = repo .. "/.boggart/team"
+  ok(sys.stat(troot .. "/eng/review/" .. rt.moot_id) == "dir", "written into the eng folder of the repository")
+  local second = moot.get("review", rt.moot_id, { root = troot, principal = "human:rev2" })
+  ok(second ~= nil and second.body and second.body.kind == "boggart.review", "a second reviewer in eng reads it")
+  local posted2 = json.decode(read(D .. "/review.2.json") or "null")
+  local seen2 = second and P.render(second.body) or { comments = {} }
+  eq(seen2.body, posted2.body, "the team artifact renders the posted body")
+  eq(#seen2.comments, #posted2.comments, "and the posted line comments")
+  for i, c in ipairs(seen2.comments) do
+    local pc = posted2.comments[i]
+    eq(c.path .. ":" .. c.line .. c.body, pc.path .. ":" .. pc.line .. pc.body, "team comment " .. i .. " identical")
+  end
+  eq(#(second and second.body.findings or {}), #rt.findings, "the same findings")
+  eq(moot.get("review", rt.moot_id, { root = troot, principal = "human:outsider" }), nil,
+    "someone outside eng cannot read it")
+  leftovers("team")
+
   -- no findings is still one review, with an empty comment list
   answer = '{"summary": "fine", "findings": []}'
   out, code = P.main({ "7" })
   eq(code, 0, "an empty review exits 0")
-  eq(lines(D .. "/review.log"), 2, "an empty review is still one POST")
-  local p2 = read(D .. "/review.2.json") or ""
+  eq(lines(D .. "/review.log"), 3, "an empty review is still one POST")
+  local p2 = read(D .. "/review.3.json") or ""
   ok(p2:find('"comments":[]', 1, true) ~= nil, "comments is a JSON list: " .. p2:sub(1, 200))
 
   -- ---- cleanup on failure (#5757) ------------------------------------------------------------
@@ -195,7 +227,7 @@ F.finish(xpcall(function()
   ok(res == nil and tostring(why):find("forced", 1, true) ~= nil, "a thrown error is an error result")
   ok(wt ~= nil and sys.stat(wt) == nil, "the worktree it made is gone")
   leftovers("thrown error")
-  eq(lines(D .. "/review.log"), 2, "no review POSTed on any failure")
+  eq(lines(D .. "/review.log"), 3, "no review POSTed on any failure")
 
   write(D .. "/view.exit", "1")
   out, code = P.main({ "7" })

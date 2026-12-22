@@ -10,6 +10,7 @@ boggart review 123                 # review PR 123 of the current clone and post
 boggart review 123 --dry-run       # review and print; post nothing
 boggart review <url> --json        # print the review artifact as JSON
 boggart review 123 --model strong  # a model or preset other than the current one
+boggart review 123 --team eng      # also share the review with team eng (see below)
 ```
 
 It needs `gh` signed in (or `GH_TOKEN` set) and a clone of the repository as
@@ -43,6 +44,11 @@ the current directory. `BOGGART_GH` names another gh binary.
    and each finding carries its `placement` (`line` or `body`). The review
    that is posted is rendered from the artifact, so someone reading the
    artifact sees the same findings as the PR.
+   With `--team TEAM` the same artifact is also written as a moot `review`
+   artifact, id `<owner>-<repo>-pr<N>-<sha12>`, into the caller's
+   `.boggart/team/TEAM/review/` ([moot](moot.md); `_private` keeps it to its
+   author). Committed and pulled, it lets a teammate read exactly the findings
+   the PR shows; `boggart team artifacts` lists it.
 8. One `POST repos/<owner>/<repo>/pulls/N/reviews` with event `COMMENT` on the
    reviewed commit. A bot review never approves or requests changes.
 

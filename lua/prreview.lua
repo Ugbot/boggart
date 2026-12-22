@@ -19,6 +19,9 @@
 --   6. the review artifact (ARTIFACT_KIND) is written first, and the review
 --      posted is rendered from it, so a second reader of the artifact sees the
 --      same findings the PR shows
+--      With --team, the same artifact is also written as a moot `review`
+--      artifact into the repository's team binding (docs/moot.md), so a
+--      teammate who pulls reads exactly the findings the PR shows
 --   7. one POST .../pulls/N/reviews with event COMMENT (never APPROVE or
 --      REQUEST_CHANGES: a bot does not gate a merge), unless --dry-run
 -- The worktree and the fetched refs are removed on every exit, an error
@@ -47,6 +50,9 @@ options:
   --out FILE         where the review artifact goes
                      (default: <data dir>/reviews/<repo>-pr<N>-<sha>.json)
   --remote NAME      the remote the PR's refs are fetched from (default: origin)
+  --team TEAM        also write the review as a moot artifact into the
+                     repository's .boggart/team/TEAM/review/ (TEAM may be
+                     _private), for teammates to read after a pull
   --max-findings N   most findings kept, by severity (default 30)
   -h, --help         this text
 
@@ -97,6 +103,7 @@ function M.parse(args)
     elseif a == "--model" then o.model, err = value(a)
     elseif a == "--out" then o.out, err = value(a)
     elseif a == "--remote" then o.remote, err = value(a)
+    elseif a == "--team" then o.team, err = value(a)
     elseif a == "--max-findings" then
       local v; v, err = value(a)
       if v then
@@ -111,6 +118,7 @@ function M.parse(args)
   end
   -- the remote goes into a git argv: never an option, never a refspec
   if not o.remote:match("^[%w][%w._-]*$") then return nil, "not a remote name: " .. one_line(o.remote) end
+  if o.team and not require("moot").valid_scope(o.team) then return nil, "not a team name: " .. one_line(o.team) end
   return o
 end
 
@@ -354,6 +362,23 @@ local function artifact_path(o, pr)
   return string.format("%s/reviews/%s-pr%d-%s.json", data_dir(), slug, pr.number, (pr.head_sha or "head"):sub(1, 12))
 end
 
+-- The moot id of a review: one per PR head, so a re-review of the same
+-- commit is a new version of one artifact and a push makes a new one.
+function M.moot_id(a)
+  local slug = ((a.pr.owner and (a.pr.owner .. "-") or "") .. (a.pr.repo or "repo")):gsub("[^%w._-]", "_")
+  return string.format("%s-pr%d-%s", slug, a.pr.number, (a.pr.head_sha or "head"):sub(1, 12))
+end
+
+-- share(artifact, repo, team) -> moot art, path | nil, err. The binding is
+-- the caller's checkout (where git carries it), not the review worktree,
+-- which is gone by the time anyone reads it.
+local function share(a, repo, team)
+  local moot = require("moot")
+  local env = os.getenv("BOGGART_TEAM_DIR")
+  local root = moot.root_override or (env and env ~= "" and env) or (repo .. "/.boggart/team")
+  return moot.write({ kind = "review", id = M.moot_id(a), body = a, scope = team }, { root = root })
+end
+
 local function write_file(path, text)
   local dir = path:match("^(.*)/[^/]*$")
   if dir and dir ~= "" then sys.mkdir_p(dir) end
@@ -444,6 +469,11 @@ function M.review(o)
     local okw, ew2 = write_file(path, json.encode(artifact))
     if not okw then return nil, ew2 end
     local inf = { artifact_path = path, posted = false }
+    if o.team then
+      local mart, mpath = share(artifact, repo, o.team)
+      if not mart then return nil, "the team artifact was not written: " .. tostring(mpath) end
+      inf.moot_id, inf.moot_ref, inf.moot_path = mart.id, require("moot").ref(mart), mpath
+    end
     if o.dry_run then return artifact, inf end
 
     local payload = scratch .. "/review.json"
@@ -476,6 +506,7 @@ function M.main(args)
     local r = {}
     for k, v in pairs(a) do r[k] = v end
     r.artifact_path, r.posted, r.review_url = info.artifact_path, info.posted, info.url
+    r.moot_id, r.moot_ref = info.moot_id, info.moot_ref
     return json.encode(r), 0
   end
   local nline = 0
@@ -487,6 +518,7 @@ function M.main(args)
       f.line and (":" .. f.line) or "", f.title)
   end
   b[#b + 1] = "artifact: " .. info.artifact_path
+  if info.moot_path then b[#b + 1] = "team artifact: review/" .. info.moot_id .. " (" .. info.moot_path .. ")" end
   b[#b + 1] = info.posted and ("posted: " .. tostring(info.url or "(no URL returned)")) or "dry run: nothing posted"
   return table.concat(b, "\n"), 0
 end
