@@ -17,7 +17,9 @@
  * PATH -- which any worktree workflow already assumes. Each call runs git
  * synchronously on a private, short-lived loop, so a headless run pays nothing
  * until a git op is actually used and there is no interaction with the agent's
- * own uv loop.
+ * own uv loop. That private loop runs on whichever thread does the op: the
+ * caller's for git.run(...), a libuv pool thread for git.start("run", ...),
+ * which lua/work.lua uses so an actor's git does not stop the shared loop.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,6 +30,7 @@
 #include "uv.h"
 #include "lua.h"
 #include "lauxlib.h"
+#include "lwork.h"
 
 /* ---- a growable byte buffer the read callbacks append into ---------------- */
 
@@ -303,30 +306,6 @@ static const char *repo_dir(lua_State *L, int idx) {
   return luaL_optstring(L, idx, ".");
 }
 
-/* git.run(dir, {args...}) -> output, exit_code | nil, err
- * The escape hatch: any git subcommand, argv-safe (no shell). Compound ops
- * below are built on git_exec directly, with policy baked in. */
-static int l_run(lua_State *L) {
-  const char *dir = repo_dir(L, 1);
-  luaL_checktype(L, 2, LUA_TTABLE);
-  int n = (int)luaL_len(L, 2);
-  if (n < 1) return luaL_error(L, "git.run needs at least one argument");
-  /* argv = "git", <args...>, NULL */
-  char **argv = (char **)calloc((size_t)n + 2, sizeof(char *));
-  argv[0] = "git";
-  for (int i = 1; i <= n; i++) {
-    lua_geti(L, 2, i);
-    argv[i] = (char *)luaL_checkstring(L, -1);
-    lua_pop(L, 1);
-  }
-  argv[n + 1] = NULL;
-  /* Keep the Lua strings alive across the call: they are on the stack via the
-   * table, which we do not pop, so the pointers remain valid. */
-  int nres = run_and_push(L, dir, argv, NULL);
-  free(argv);
-  return nres;
-}
-
 /* git.is_repo(dir) -> bool */
 static int l_is_repo(lua_State *L) {
   const char *dir = repo_dir(L, 1);
@@ -474,86 +453,6 @@ static int snapshot_tree(const char *dir, char tree[80], char *err, size_t errle
   return 0;
 }
 
-/* git.snapshot(dir) -> tree | nil, err
- * The working tree (tracked + untracked, minus ignored) as a tree object: no
- * ref written, the user's index untouched. */
-static int l_snapshot(lua_State *L) {
-  const char *dir = repo_dir(L, 1);
-  char tree[80], err[1024];
-  if (snapshot_tree(dir, tree, err, sizeof err) != 0) {
-    lua_pushnil(L); lua_pushstring(L, err); return 2;
-  }
-  lua_pushstring(L, tree);
-  return 1;
-}
-
-/* git.checkpoint(dir, refname) -> sha | nil, err
- * Snapshot the whole working tree (INCLUDING untracked files) to a hidden ref
- * under refs/boggart/, touching nothing else. Done through a throwaway index so
- * new files are captured, unlike `git stash create`. */
-static int l_checkpoint(lua_State *L) {
-  const char *dir = repo_dir(L, 1);
-  const char *refname = luaL_checkstring(L, 2);
-  if (strncmp(refname, "refs/boggart/", 13) != 0)
-    return luaL_error(L, "checkpoint ref must live under refs/boggart/");
-
-  gbuf out; long code = -1; memset(&out, 0, sizeof out);
-
-  /* 1-2. the working tree as a tree object, via a throwaway index */
-  char tree[80], err[1024];
-  if (snapshot_tree(dir, tree, err, sizeof err) != 0) {
-    lua_pushnil(L); lua_pushfstring(L, "checkpoint %s", err); return 2;
-  }
-
-  /* 3. commit that tree with HEAD as parent (best-effort parent) */
-  char head[80] = "";
-  { char *a[] = { "git", "rev-parse", "HEAD", NULL };
-    memset(&out, 0, sizeof out);
-    if (git_exec(dir, a, NULL, &out, &code) == 0 && code == 0) {
-      chomp(&out); snprintf(head, sizeof head, "%s", out.data ? out.data : ""); }
-    free(out.data); }
-
-  char commit[80];
-  { char *with_parent[] = { "git", "commit-tree", tree, "-p", head, "-m", "boggart checkpoint", NULL };
-    char *no_parent[]   = { "git", "commit-tree", tree, "-m", "boggart checkpoint", NULL };
-    char **a = head[0] ? with_parent : no_parent;
-    memset(&out, 0, sizeof out);
-    if (git_exec(dir, a, NULL, &out, &code) != 0 || code != 0) {
-      lua_pushnil(L); lua_pushfstring(L, "checkpoint commit-tree failed: %s", out.data ? out.data : "");
-      free(out.data); return 2; }
-    chomp(&out);
-    snprintf(commit, sizeof commit, "%s", out.data ? out.data : "");
-    free(out.data); }
-
-  /* 4. point the hidden ref at it */
-  { char *a[] = { "git", "update-ref", (char *)refname, commit, NULL };
-    memset(&out, 0, sizeof out);
-    if (git_exec(dir, a, NULL, &out, &code) != 0 || code != 0) {
-      lua_pushnil(L); lua_pushfstring(L, "checkpoint update-ref failed: %s", out.data ? out.data : "");
-      free(out.data); return 2; }
-    free(out.data); }
-
-  lua_pushstring(L, commit);
-  return 1;
-}
-
-/* git.restore(dir, sha_or_ref) -> true | nil, err
- * Reset the working tree and index to a checkpoint, without moving HEAD or the
- * branch -- an undo, not a history rewrite. */
-static int l_restore(lua_State *L) {
-  const char *dir = repo_dir(L, 1);
-  const char *src = luaL_checkstring(L, 2);
-  char *argv[] = { "git", "restore", "--source", (char *)src, "--worktree", "--staged", "--", ".", NULL };
-  gbuf out; long code = -1; memset(&out, 0, sizeof out);
-  if (git_exec(dir, argv, NULL, &out, &code) != 0 || code != 0) {
-    lua_pushnil(L); lua_pushfstring(L, "restore failed: %s", out.data ? out.data : "");
-    free(out.data); return 2;
-  }
-  free(out.data);
-  lua_pushboolean(L, 1);
-  return 1;
-}
-
 /* The base side of a diff: `ref` as given, except that an unborn HEAD (a repo
  * with no commits yet) diffs against the empty tree instead of failing. */
 static void diff_base(const char *dir, const char *ref, char *base, size_t len) {
@@ -576,110 +475,168 @@ static void diff_base(const char *dir, const char *ref, char *base, size_t len) 
   free(out.data);
 }
 
+/* ---- the ops that can leave the loop thread (BSWARM-48) -------------------
+ *
+ * git.run, snapshot, checkpoint, restore, diff and diff_stat are each split in
+ * three: the arguments are copied out of Lua into a gitjob, the git work runs
+ * with no Lua at all, and the results are pushed afterwards. Called directly
+ * (git.run(...)) the three run back to back on the caller's thread, exactly as
+ * before. Through git.start(op, ...) the middle part runs on libuv's
+ * threadpool (src/lwork.c) and the caller gets a job; lua/work.lua makes an
+ * actor's git calls do that and yield, so a slow git no longer stops every
+ * other agent, the TUI and the serve. git_exec's private loop is per call, so
+ * two jobs on two pool threads never share one. */
+
+enum { GJ_RUN, GJ_SNAPSHOT, GJ_CHECKPOINT, GJ_RESTORE, GJ_DIFF };
 enum { DIFF_PATCH, DIFF_NAME_STATUS, DIFF_NUMSTAT };
 
-/* Shared body of git.diff / git.diff_stat: (dir, ref?, paths?) at stack 1..3.
- * Two-tree diff: <ref> versus a snapshot tree of the working tree, so new
- * (untracked) files show as added and a checkpoint that captured untracked
- * files does not report them as deleted. Leaves (text, code) or (nil, err) on
- * the stack; for DIFF_NUMSTAT leaves the raw -z output for the caller. */
-static int diff_common(lua_State *L, int mode, gbuf *raw) {
-  const char *dir = repo_dir(L, 1);
-  const char *ref = luaL_optstring(L, 2, "HEAD");
-  if (ref[0] == '\0') ref = "HEAD";
-  if (ref[0] == '-') {
-    lua_pushnil(L);
-    lua_pushfstring(L, "diff: '%s' is not a ref", ref);
-    return 2;
-  }
-  int npaths = 0;
-  if (lua_istable(L, 3)) npaths = (int)luaL_len(L, 3);
-  else if (!lua_isnoneornil(L, 3)) luaL_checktype(L, 3, LUA_TTABLE);
+typedef struct {
+  int op, mode;          /* mode: DIFF_* for GJ_DIFF */
+  char *dir, *ref;       /* ref: checkpoint ref, restore source, diff base */
+  char **args; int nargs;/* run: git's arguments; diff: pathspecs */
+  int failed;            /* msg holds the reason */
+  gbuf msg;
+  int rc; long code;     /* git_exec's return and git's exit code */
+  gbuf out;
+  char sha[80];          /* snapshot tree / checkpoint commit */
+} gitjob;
 
-  char tree[80], errmsg[1024];
-  if (snapshot_tree(dir, tree, errmsg, sizeof errmsg) != 0) {
-    lua_pushnil(L); lua_pushstring(L, errmsg); return 2;
-  }
-  char base[256];
-  diff_base(dir, ref, base, sizeof base);
-
-  char **argv = (char **)calloc((size_t)npaths + 12, sizeof(char *));
-  int n = 0;
-  argv[n++] = "git"; argv[n++] = "--no-pager"; argv[n++] = "diff";
-  argv[n++] = "--no-ext-diff"; argv[n++] = "--no-renames";
-  if (mode == DIFF_NAME_STATUS) argv[n++] = "--name-status";
-  if (mode == DIFF_NUMSTAT) { argv[n++] = "--numstat"; argv[n++] = "-z"; }
-  argv[n++] = base; argv[n++] = tree;
-  if (npaths > 0) {
-    argv[n++] = "--";
-    for (int i = 1; i <= npaths; i++) {
-      lua_geti(L, 3, i);
-      argv[n++] = (char *)luaL_checkstring(L, -1);  /* kept alive by the table */
-      lua_pop(L, 1);
-    }
-  }
-  argv[n] = NULL;
-
-  if (mode == DIFF_NUMSTAT) {
-    long code = -1;
-    memset(raw, 0, sizeof *raw);
-    int r = git_exec(dir, argv, NULL, raw, &code);
-    free(argv);
-    if (r != 0 || code != 0) {
-      lua_pushnil(L);
-      lua_pushfstring(L, "diff failed: %s", raw->data ? raw->data : "");
-      free(raw->data); raw->data = NULL;
-      return 2;
-    }
-    return 0;
-  }
-  int nres = run_and_push(L, dir, argv, NULL);
-  free(argv);
-  /* A bad ref is an error, not a diff: run_and_push returns (text, code). */
-  if (nres == 2 && lua_isinteger(L, -1) && lua_tointeger(L, -1) != 0) {
-    const char *msg = lua_tostring(L, -2);
-    lua_pushnil(L);
-    lua_pushfstring(L, "diff failed: %s", msg ? msg : "");
-    return 2;
-  }
-  return nres;
+static char *dupstr(const char *s) {
+  size_t n = strlen(s) + 1;
+  char *d = (char *)malloc(n);
+  if (d) memcpy(d, s, n);
+  return d;
 }
 
-/* git.diff(dir, ref?, paths?) -> text, 0 | nil, err
- * The working tree (INCLUDING untracked files) versus ref (default HEAD; an
- * unborn HEAD is the empty tree). Never writes the user's index. paths is an
- * optional list of pathspecs. */
-static int l_diff(lua_State *L) {
-  return diff_common(L, DIFF_PATCH, NULL);
+static void gj_fail(gitjob *j, const char *fmt, const char *a) {
+  char buf[1400];
+  snprintf(buf, sizeof buf, fmt, a ? a : "");
+  j->failed = 1;
+  gbuf_append(&j->msg, buf, strlen(buf));
 }
 
-/* git.diff_stat(dir, ref?, opts?) -> text | {files, added, removed} | nil, err
- * Default: `--name-status` lines ("M\ta.txt", "A\tnew.txt", ...).
- * opts.numstat = true: a table { files = { {path, added, removed, binary} },
- * added = total, removed = total }. opts.paths narrows like git.diff's paths. */
-static int l_diff_stat(lua_State *L) {
-  int numstat = 0;
-  lua_settop(L, 3);
-  if (lua_istable(L, 3)) {
-    lua_getfield(L, 3, "numstat");
-    numstat = lua_toboolean(L, -1);
+static void gitjob_free(void *p) {
+  gitjob *j = (gitjob *)p;
+  free(j->dir); free(j->ref);
+  for (int i = 0; i < j->nargs; i++) free(j->args[i]);
+  free(j->args);
+  free(j->msg.data); free(j->out.data);
+  free(j);
+}
+
+/* Copy the Lua list of strings at idx into j->args. A bad element frees the
+ * job before raising, as nothing else owns it yet. */
+static void gj_args(lua_State *L, gitjob *j, int idx, int n) {
+  j->args = (char **)calloc((size_t)n + 1, sizeof(char *));
+  if (!j->args) { gitjob_free(j); luaL_error(L, "git: out of memory"); return; }
+  for (int i = 1; i <= n; i++) {
+    lua_geti(L, idx, i);
+    const char *a = lua_tostring(L, -1);
+    if (!a) { gitjob_free(j); luaL_error(L, "git: argument %d is not a string", i); return; }
+    j->args[j->nargs++] = dupstr(a);
     lua_pop(L, 1);
-    lua_getfield(L, 3, "paths");
-    lua_replace(L, 3);            /* paths (or nil) takes the opts slot */
   }
-  if (!numstat) return diff_common(L, DIFF_NAME_STATUS, NULL);
+}
 
-  gbuf raw;
-  int nres = diff_common(L, DIFF_NUMSTAT, &raw);
-  if (nres) return nres;
+static gitjob *gj_new(lua_State *L, int op, int dir_idx) {
+  const char *dir = repo_dir(L, dir_idx);
+  gitjob *j = (gitjob *)calloc(1, sizeof *j);
+  if (!j) { luaL_error(L, "git: out of memory"); return NULL; }
+  j->op = op;
+  j->code = -1;
+  j->dir = dupstr(dir);
+  return j;
+}
+
+static void gitjob_run(void *p) {
+  gitjob *j = (gitjob *)p;
+  if (j->failed) return;   /* refused while the arguments were read */
+  char err[1024];
+  switch (j->op) {
+  case GJ_RUN: {
+    char **argv = (char **)calloc((size_t)j->nargs + 2, sizeof(char *));
+    if (!argv) { j->rc = UV_ENOMEM; return; }
+    argv[0] = "git";
+    for (int i = 0; i < j->nargs; i++) argv[i + 1] = j->args[i];
+    j->rc = git_exec(j->dir, argv, NULL, &j->out, &j->code);
+    free(argv);
+    return; }
+  case GJ_SNAPSHOT:
+    if (snapshot_tree(j->dir, j->sha, err, sizeof err) != 0) gj_fail(j, "%s", err);
+    return;
+  case GJ_RESTORE: {
+    char *argv[] = { "git", "restore", "--source", j->ref, "--worktree", "--staged", "--", ".", NULL };
+    gbuf out; long code = -1; memset(&out, 0, sizeof out);
+    if (git_exec(j->dir, argv, NULL, &out, &code) != 0 || code != 0) gj_fail(j, "restore failed: %s", out.data);
+    free(out.data);
+    return; }
+  case GJ_CHECKPOINT: {
+    gbuf out; long code = -1;
+    /* 1-2. the working tree as a tree object, via a throwaway index */
+    char tree[80];
+    if (snapshot_tree(j->dir, tree, err, sizeof err) != 0) { gj_fail(j, "checkpoint %s", err); return; }
+    /* 3. commit that tree with HEAD as parent (best-effort parent) */
+    char head[80] = "";
+    { char *a[] = { "git", "rev-parse", "HEAD", NULL };
+      memset(&out, 0, sizeof out);
+      if (git_exec(j->dir, a, NULL, &out, &code) == 0 && code == 0) {
+        chomp(&out); snprintf(head, sizeof head, "%s", out.data ? out.data : ""); }
+      free(out.data); }
+    char commit[80];
+    { char *with_parent[] = { "git", "commit-tree", tree, "-p", head, "-m", "boggart checkpoint", NULL };
+      char *no_parent[]   = { "git", "commit-tree", tree, "-m", "boggart checkpoint", NULL };
+      char **a = head[0] ? with_parent : no_parent;
+      memset(&out, 0, sizeof out);
+      if (git_exec(j->dir, a, NULL, &out, &code) != 0 || code != 0) {
+        gj_fail(j, "checkpoint commit-tree failed: %s", out.data); free(out.data); return; }
+      chomp(&out);
+      snprintf(commit, sizeof commit, "%s", out.data ? out.data : "");
+      free(out.data); }
+    /* 4. point the hidden ref at it */
+    { char *a[] = { "git", "update-ref", j->ref, commit, NULL };
+      memset(&out, 0, sizeof out);
+      if (git_exec(j->dir, a, NULL, &out, &code) != 0 || code != 0) {
+        gj_fail(j, "checkpoint update-ref failed: %s", out.data); free(out.data); return; }
+      free(out.data); }
+    snprintf(j->sha, sizeof j->sha, "%s", commit);
+    return; }
+  case GJ_DIFF: {
+    /* Two-tree diff: ref versus a snapshot tree of the working tree, so new
+     * (untracked) files show as added and a checkpoint that captured
+     * untracked files does not report them as deleted. */
+    char tree[80];
+    if (snapshot_tree(j->dir, tree, err, sizeof err) != 0) { gj_fail(j, "%s", err); return; }
+    char base[256];
+    diff_base(j->dir, j->ref, base, sizeof base);
+    char **argv = (char **)calloc((size_t)j->nargs + 12, sizeof(char *));
+    if (!argv) { j->rc = UV_ENOMEM; return; }
+    int n = 0;
+    argv[n++] = "git"; argv[n++] = "--no-pager"; argv[n++] = "diff";
+    argv[n++] = "--no-ext-diff"; argv[n++] = "--no-renames";
+    if (j->mode == DIFF_NAME_STATUS) argv[n++] = "--name-status";
+    if (j->mode == DIFF_NUMSTAT) { argv[n++] = "--numstat"; argv[n++] = "-z"; }
+    argv[n++] = base; argv[n++] = tree;
+    if (j->nargs > 0) {
+      argv[n++] = "--";
+      for (int i = 0; i < j->nargs; i++) argv[n++] = j->args[i];
+    }
+    argv[n] = NULL;
+    j->rc = git_exec(j->dir, argv, NULL, &j->out, &j->code);
+    free(argv);
+    return; }
+  }
+}
+
+/* git.diff_stat's numstat table from git's -z records:
+ * "<added>\t<removed>\t<path>\0" (no renames: --no-renames). */
+static void push_numstat(lua_State *L, const gbuf *raw) {
   lua_newtable(L);                /* result */
   lua_newtable(L);                /* files */
   lua_Integer tadd = 0, trem = 0;
   int nf = 0;
-  /* -z records: "<added>\t<removed>\t<path>\0" (no renames: --no-renames) */
   size_t i = 0;
-  while (raw.data && i < raw.len) {
-    const char *rec = raw.data + i;
+  while (raw->data && i < raw->len) {
+    const char *rec = raw->data + i;
     size_t rl = strlen(rec);
     i += rl + 1;
     const char *t1 = strchr(rec, '\t');
@@ -696,11 +653,146 @@ static int l_diff_stat(lua_State *L) {
     lua_rawseti(L, -2, ++nf);
     tadd += a; trem += d;
   }
-  free(raw.data);
   lua_setfield(L, -2, "files");
   lua_pushinteger(L, tadd); lua_setfield(L, -2, "added");
   lua_pushinteger(L, trem); lua_setfield(L, -2, "removed");
-  return 1;
+}
+
+static int gitjob_push(lua_State *L, void *p) {
+  gitjob *j = (gitjob *)p;
+  if (j->failed) {
+    lua_pushnil(L);
+    lua_pushlstring(L, j->msg.data ? j->msg.data : "", j->msg.len);
+    return 2;
+  }
+  if (j->op == GJ_SNAPSHOT || j->op == GJ_CHECKPOINT) { lua_pushstring(L, j->sha); return 1; }
+  if (j->op == GJ_RESTORE) { lua_pushboolean(L, 1); return 1; }
+  if (j->op == GJ_DIFF && j->mode == DIFF_NUMSTAT) {
+    if (j->rc != 0 || j->code != 0) {
+      lua_pushnil(L);
+      lua_pushfstring(L, "diff failed: %s", j->out.data ? j->out.data : "");
+      return 2;
+    }
+    push_numstat(L, &j->out);
+    return 1;
+  }
+  /* git.run's shape; a patch or name-status diff too, except that there a
+   * non-zero exit (a bad ref) is an error, not a diff */
+  if (j->rc != 0) {
+    lua_pushnil(L);
+    lua_pushfstring(L, "could not run git: %s", j->out.data ? j->out.data : "spawn failed");
+    return 2;
+  }
+  chomp(&j->out);
+  if (j->op == GJ_DIFF && j->code != 0) {
+    lua_pushnil(L);
+    lua_pushfstring(L, "diff failed: %s", j->out.data ? j->out.data : "");
+    return 2;
+  }
+  lua_pushlstring(L, j->out.data ? j->out.data : "", j->out.len);
+  lua_pushinteger(L, j->code);
+  return 2;
+}
+
+static int gj_call(lua_State *L, gitjob *j, int async) {
+  return bogjob_call(L, async, j, gitjob_run, gitjob_push, gitjob_free);
+}
+
+/* git.run(dir, {args...}) -> output, exit_code | nil, err
+ * The escape hatch: any git subcommand, argv-safe (no shell). Compound ops
+ * below are built on git_exec directly, with policy baked in. */
+static int op_run(lua_State *L, int async) {
+  luaL_checktype(L, 2, LUA_TTABLE);
+  int n = (int)luaL_len(L, 2);
+  if (n < 1) return luaL_error(L, "git.run needs at least one argument");
+  gitjob *j = gj_new(L, GJ_RUN, 1);
+  gj_args(L, j, 2, n);
+  return gj_call(L, j, async);
+}
+
+/* git.snapshot(dir) -> tree | nil, err
+ * The working tree (tracked + untracked, minus ignored) as a tree object: no
+ * ref written, the user's index untouched. */
+static int op_snapshot(lua_State *L, int async) {
+  return gj_call(L, gj_new(L, GJ_SNAPSHOT, 1), async);
+}
+
+/* git.checkpoint(dir, refname) -> sha | nil, err
+ * Snapshot the whole working tree (INCLUDING untracked files) to a hidden ref
+ * under refs/boggart/, touching nothing else. Done through a throwaway index so
+ * new files are captured too. */
+static int op_checkpoint(lua_State *L, int async) {
+  const char *refname = luaL_checkstring(L, 2);
+  if (strncmp(refname, "refs/boggart/", 13) != 0)
+    return luaL_error(L, "checkpoint ref must live under refs/boggart/");
+  gitjob *j = gj_new(L, GJ_CHECKPOINT, 1);
+  j->ref = dupstr(refname);
+  return gj_call(L, j, async);
+}
+
+/* git.restore(dir, sha_or_ref) -> true | nil, err
+ * Reset the working tree and index to a checkpoint, without moving HEAD or the
+ * branch -- an undo, not a history rewrite. */
+static int op_restore(lua_State *L, int async) {
+  const char *src = luaL_checkstring(L, 2);
+  gitjob *j = gj_new(L, GJ_RESTORE, 1);
+  j->ref = dupstr(src);
+  return gj_call(L, j, async);
+}
+
+/* Shared argument reading of git.diff / git.diff_stat: (dir, ref?, paths?). */
+static int op_diff_mode(lua_State *L, int mode, int async) {
+  const char *ref = luaL_optstring(L, 2, "HEAD");
+  if (ref[0] == '\0') ref = "HEAD";
+  int npaths = 0;
+  if (lua_istable(L, 3)) npaths = (int)luaL_len(L, 3);
+  else if (!lua_isnoneornil(L, 3)) luaL_checktype(L, 3, LUA_TTABLE);
+  gitjob *j = gj_new(L, GJ_DIFF, 1);
+  j->mode = mode;
+  j->ref = dupstr(ref);
+  if (ref[0] == '-') gj_fail(j, "diff: '%s' is not a ref", ref);
+  else if (npaths > 0) gj_args(L, j, 3, npaths);
+  return gj_call(L, j, async);
+}
+
+/* git.diff(dir, ref?, paths?) -> text, 0 | nil, err
+ * The working tree (INCLUDING untracked files) versus ref (default HEAD; an
+ * unborn HEAD is the empty tree). Never writes the user's index. paths is an
+ * optional list of pathspecs. */
+static int op_diff(lua_State *L, int async) { return op_diff_mode(L, DIFF_PATCH, async); }
+
+/* git.diff_stat(dir, ref?, opts?) -> text | {files, added, removed} | nil, err
+ * Default: `--name-status` lines ("M\ta.txt", "A\tnew.txt", ...).
+ * opts.numstat = true: a table { files = { {path, added, removed, binary} },
+ * added = total, removed = total }. opts.paths narrows like git.diff's paths. */
+static int op_diff_stat(lua_State *L, int async) {
+  int numstat = 0;
+  lua_settop(L, 3);
+  if (lua_istable(L, 3)) {
+    lua_getfield(L, 3, "numstat");
+    numstat = lua_toboolean(L, -1);
+    lua_pop(L, 1);
+    lua_getfield(L, 3, "paths");
+    lua_replace(L, 3);            /* paths (or nil) takes the opts slot */
+  }
+  return op_diff_mode(L, numstat ? DIFF_NUMSTAT : DIFF_NAME_STATUS, async);
+}
+
+static int l_run(lua_State *L)        { return op_run(L, 0); }
+static int l_snapshot(lua_State *L)   { return op_snapshot(L, 0); }
+static int l_checkpoint(lua_State *L) { return op_checkpoint(L, 0); }
+static int l_restore(lua_State *L)    { return op_restore(L, 0); }
+static int l_diff(lua_State *L)       { return op_diff(L, 0); }
+static int l_diff_stat(lua_State *L)  { return op_diff_stat(L, 0); }
+
+/* git.start(op, ...) -> job: the op's work on the threadpool. Same arguments
+ * and, from job:result(), the same results as git.<op>(...). */
+static int l_start(lua_State *L) {
+  static const char *const names[] = { "run", "snapshot", "checkpoint", "restore", "diff", "diff_stat", NULL };
+  static int (*const ops[])(lua_State *, int) = { op_run, op_snapshot, op_checkpoint, op_restore, op_diff, op_diff_stat };
+  int i = luaL_checkoption(L, 1, NULL, names);
+  lua_remove(L, 1);
+  return ops[i](L, 1);
 }
 
 /* Exit code of one git invocation, or -1 if git could not be run. */
@@ -789,6 +881,7 @@ static const luaL_Reg git_lib[] = {
   { "worktree_add",    l_worktree_add },
   { "worktree_remove", l_worktree_remove },
   { "worktree_list",   l_worktree_list },
+  { "start",           l_start },
   { NULL, NULL },
 };
 

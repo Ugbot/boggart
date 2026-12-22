@@ -63,9 +63,10 @@ end
 -- cleanup, the auto cleanup, a revert) the call is a proc child through
 -- run_git, so it yields while git runs and is killed at its deadline, and the
 -- serve loop keeps serving (every wait has a deadline: ben-2026-11-25-1,
--- BMUX-237). Anywhere else it is the C git.run, as before: a route handler
--- in a loop callback cannot yield, and code on a turn's coroutine relies on
--- running without a yield in between (end_turn's checkpoint, bind).
+-- BMUX-237). Anywhere else it is the C git.run: inline in a route handler (a
+-- loop callback cannot yield), on the threadpool from a scheduler actor
+-- (lua/work.lua), and inline again inside work.atomic, which a turn's
+-- begin/end use because they must not let another turn in between.
 -- A git that did not finish comes back as (reason, -1).
 local offloop = setmetatable({}, { __mode = "k" })
 

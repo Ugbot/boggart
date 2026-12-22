@@ -22,9 +22,11 @@ local strict = require("strict")
 if package.loaded.fileview and sys then sys.view = package.loaded.fileview.open end
 -- sys.work(kind, ...): file reads, writes and hashes on libuv's threadpool,
 -- awaited by an actor without stopping the loop (lua/work.lua, src/lwork.c).
+-- The git capability's slow ops go to the pool the same way on an actor.
 if sys then
   local work = require("work")
   sys.work = work.run
+  if type(_G.git) == "table" then work.wrap_git(_G.git) end
 end
 
 -- ---- app context ----------------------------------------------------------

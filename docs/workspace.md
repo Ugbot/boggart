@@ -77,6 +77,12 @@ line:
   `--name-status` lines, or with `{numstat = true}` a table
   `{ files = { {path, added, removed, binary} }, added, removed }`. Refs that
   start with `-` are refused.
+- Called from a scheduler actor, `git.run`, `snapshot`, `checkpoint`,
+  `restore`, `diff` and `diff_stat` run on libuv's threadpool and the actor
+  yields until git is done (`git.start`, `lua/work.lua`), so a slow git no
+  longer stops the other agents, the TUI and the serve. The top level, a serve
+  route handler and anything inside `work.atomic` still run git inline. The
+  results and errors are the same either way (`tests/lgit_async.lua`).
 - Policy in C: checkpoints only ever write hidden refs under `refs/boggart/`,
   never HEAD/branches/index; a checkpoint goes through a throwaway index so
   untracked files are captured (`git stash create` drops them, §4); worktrees are

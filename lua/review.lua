@@ -25,10 +25,11 @@
 -- Empty lists are plain {} (lua/json.lua encodes those as {}).
 --
 -- Every git call goes through the `git` C capability (src/lgit.c) as an argv
--- list -- never a shell string. lgit runs git synchronously on its own private
--- loop; inside an offloop actor (ship.offloop: the serve's thread routes run
--- there, BMUX-237) each call is a proc child with a deadline instead, so the
--- serve loop keeps serving while git works.
+-- list -- never a shell string. On a scheduler actor lgit runs it on libuv's
+-- threadpool and the actor yields (lua/work.lua), so other agents and the UI
+-- keep running; inside an offloop actor (ship.offloop: the serve's thread
+-- routes run there, BMUX-237) each call is a proc child with a deadline
+-- instead. Anywhere else (a route handler, the top level) it runs inline.
 local M = {}
 
 M.DEFAULT_MAX_BYTES = 262144

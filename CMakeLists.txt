@@ -1720,6 +1720,8 @@ list(APPEND BOGGART_LUA_SUITES hash_c)
 list(APPEND BOGGART_LUA_SUITES fileview)
 # BSWARM-49/72: sys.work -- file reads, writes and hashes on the threadpool
 list(APPEND BOGGART_LUA_SUITES sys_work)
+# BSWARM-48: git ops on the threadpool when called from an actor
+list(APPEND BOGGART_LUA_SUITES lgit_async)
 list(APPEND BOGGART_LUA_SUITES termbench)
 list(APPEND BOGGART_LUA_SUITES terminal)
 list(APPEND BOGGART_LUA_SUITES terminal_input_route)

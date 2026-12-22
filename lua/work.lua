@@ -2,9 +2,10 @@
 --
 -- The scheduler sleeps in one uv.run, so a synchronous file read, a hash of a
 -- large file or a git run on that thread stops every agent, the TUI and the
--- serve until it returns. The C side (src/lwork.c) can run such work on
--- libuv's threadpool as a job; this module decides when to, and waits for it
--- the way the scheduler understands: yield("io", job) until it is done.
+-- serve until it returns. The C side (src/lwork.c, and git's ops in
+-- src/lgit.c) can run such work on libuv's threadpool as a job; this module
+-- decides when to, and waits for it the way the scheduler understands:
+-- yield("io", job) until it is done.
 --
 --   sys.work(kind, ...)        read_file | write_file | sha256_file |
 --                              json_decode_file; see src/lwork.c
@@ -74,6 +75,28 @@ function M.run(kind, ...)
     return v
   end
   return c_work(kind, ...)
+end
+
+-- The git capability's ops that can run on the pool (src/lgit.c git.start).
+-- On an actor each becomes start + await; anywhere else it is the C call as
+-- it always was. Same arguments, same results, same errors.
+M.GIT_OPS = { "run", "snapshot", "checkpoint", "restore", "diff", "diff_stat" }
+
+function M.wrap_git(g)
+  if type(g) ~= "table" or type(g.start) ~= "function" or g._sync then return end
+  local sync = {}
+  for _, op in ipairs(M.GIT_OPS) do
+    local f = g[op]
+    if type(f) == "function" then
+      sync[op] = f
+      g[op] = function(...)
+        if M.offloop_ok() then return M.await(g.start(op, ...)) end
+        return f(...)
+      end
+    end
+  end
+  -- the C calls, for a caller that must not yield whatever it runs on
+  g._sync = sync
 end
 
 return M

@@ -483,7 +483,14 @@ end
 -- The serve loop brackets each queued turn with these. begin_turn binds the
 -- job's session (when it names one) and marks the thread running; end_turn
 -- takes the turn's checkpoint (refs/boggart/<id>/turn-N) and marks it idle.
+-- Both run with no off-loop yields (work.atomic): they flip `busy` and
+-- `current` around git and store calls, and another turn beginning while an
+-- end_turn's checkpoint waited would be marked idle under it.
 function M.begin_turn(sid, opts)
+  return require("work").atomic(M._begin_turn, sid, opts)
+end
+
+function M._begin_turn(sid, opts)
   opts = opts or {}
   if opts.thread ~= nil then
     -- a job from the /threads API names its thread: bind it (its session is
@@ -504,6 +511,10 @@ function M.begin_turn(sid, opts)
 end
 
 function M.end_turn()
+  return require("work").atomic(M._end_turn)
+end
+
+function M._end_turn()
   if not busy then return end
   busy = false
   if not current then return end
