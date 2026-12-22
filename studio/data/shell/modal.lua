@@ -69,13 +69,22 @@ local function scroll(view, lines)
   core.redraw = true
 end
 
--- Ctrl-w window map (nvim). j/k = down/up across splits, s/v = split, q = close.
+-- Ctrl-w window map (nvim). j/k = down/up across splits, s/v = split, q = close,
+-- = equalises the splits. o (and z) zoom the pane: nvim's "only" closes the
+-- others, this hides them and gives them back on the next o.
 local WIN = {
   h = "root:switch-to-left",  j = "root:switch-to-down",
   k = "root:switch-to-up",    l = "root:switch-to-right",
   s = "root:split-down",      v = "root:split-right",
   q = "root:close",           c = "root:close",
   w = "root:switch-to-right",
+  ["="] = "root:balance",     o = "root:zoom",   z = "root:zoom",
+}
+-- Ctrl-w H/J/K/L move the pane itself (plugins/panes.lua swaps it with the
+-- neighbour), where the lowercase letters only move focus.
+local WIN_SHIFT = {
+  h = "root:move-pane-left",  j = "root:move-pane-down",
+  k = "root:move-pane-up",    l = "root:move-pane-right",
 }
 
 function modal.leader_open()
@@ -129,7 +138,8 @@ function modal.intercept(k)
 
   if modal.pending == "window" then
     modal.pending = nil
-    local cmd = WIN[k]; if cmd then command.perform(cmd) end
+    local cmd = (stroke == "shift+" .. k and WIN_SHIFT[k]) or WIN[k]
+    if cmd then command.perform(cmd) end
     return true
   elseif modal.pending == "g" then
     modal.pending = nil

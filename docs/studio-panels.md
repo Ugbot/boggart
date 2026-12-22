@@ -108,6 +108,15 @@ The model is sound. The work is filling gaps, not replacing it.
   dock is never split into and never navigated onto (`root:switch-to-*` checks
   `get_locked_size()`). Nothing here changes that contract.
 
+**Built (BSTUD-74).** `RootView:open_view_in` is in `core/rootview.lua`;
+`root:move-pane-{dir}`, `root:balance`, `root:zoom`, `root:next-pane` and
+`root:previous-pane` are in `plugins/panes.lua`. `move-pane` swaps the pane's
+tabs with the neighbour rather than restructuring the tree, so the shape stays
+stable. Keys: `Ctrl-w H/J/K/L` move the pane, `Ctrl-w =` balances,
+`Ctrl-w o` (or `z`) toggles zoom, and `Ctrl-Alt-arrows/n/p/w/z/b` give the
+same commands without the prefix. `tests/studio_bmux_tree.lua` and
+`tests/studio_layout.lua` cover them.
+
 ### Workspace switches keep split geometry
 
 `shell.switch` used to flatten all content leaves into one tab strip on an

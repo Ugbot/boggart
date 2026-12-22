@@ -64,6 +64,21 @@ local ok,err=xpcall(function()
   frame();assert(#leaves()==1)
   shell.switch('edit');frame()
 
+  -- ---- BSTUD-74: the Ctrl-w window gestures reach the pane commands -----------
+  local modal=require 'shell.modal';local keymap=require 'core.keymap'
+  local function ctrl_w(key,shift)
+    modal.pending='window';keymap.modkeys.shift=shift or nil
+    local took=modal.intercept(key);keymap.modkeys.shift=nil;frame();return took
+  end
+  top=content();core.set_active_view(va)
+  assert(ctrl_w('l',true) and root:get_node_for_view(va)~=top.a,'Ctrl-w L moves the pane right')
+  assert(root:get_node_for_view(va)==top.b.a or root:get_node_for_view(va)==top.b.b)
+  assert(ctrl_w('h',true) and root:get_node_for_view(va)==top.a,'Ctrl-w H moves it back')
+  assert(ctrl_w('=') and top.divider==0.5 and top.b.divider==0.5,'Ctrl-w = balances every split')
+  assert(ctrl_w('o') and #leaves()==1 and core.active_view==va,'Ctrl-w o zooms the pane')
+  assert(ctrl_w('o') and #leaves()==3,'and o again gives the others back')
+  top.divider=0.3
+
   -- ---- BSTUD-77: per-project persistence --------------------------------------
   assert(proj.current()=='global')
   assert(layout.save('global'),'the first save writes')

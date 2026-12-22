@@ -21,6 +21,9 @@ local SECTIONS = {
     { "Ctrl-w h/j/k/l", "focus pane left / down / up / right" },
     { "Ctrl-w s / v",   "split down / right" },
     { "Ctrl-w q",       "close pane" },
+    { "Ctrl-w H/J/K/L", "move pane left / down / up / right" },
+    { "Ctrl-w =",       "balance splits" },
+    { "Ctrl-w o",       "zoom pane (again to restore)" },
   } },
   { "Workspaces", {
     { "gt / gT",         "next / previous workspace" },

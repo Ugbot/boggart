@@ -59,8 +59,8 @@ command.add(unlocked, {
     end
   end,
 
-  -- Spec names (docs/studio-panels.md): a later modal.lua binds Ctrl-w z / = to
-  -- these exact names, so do not rename them.
+  -- Spec names (docs/studio-panels.md): shell/modal.lua binds Ctrl-w o/z and =
+  -- to these exact names, so do not rename them.
   ["root:zoom"] = function()
     active_node():get_content_root(root()):toggle_zoom()
   end,
@@ -93,13 +93,9 @@ end
 -- Keymap. lite's engine (core/keymap.lua) binds a single stroke straight to a
 -- command list -- there is no native multi-key sequence. The one prefix this
 -- codebase has is shell/modal.lua's hand-rolled Ctrl-w "pending" state
--- machine, and it already claims h/j/k/l/s/v/q/c/w for switch-to-*,
--- split-down, split-right and close (its private WIN table, out of this
--- plugin's ownership) -- so Ctrl-w s/v/c already reach split-down,
--- split-right and close today. There is no free letter left in WIN for zoom
--- or for the pane-scoped commands added here, and WIN is not extensible from
--- outside modal.lua, so those get direct single-stroke bindings instead
--- (the spec's documented fallback: "else use ctrl+alt+arrows").
+-- machine, which maps Ctrl-w H/J/K/L, = and o/z to the commands above. These
+-- direct single-stroke bindings are the prefix-free way to the same commands
+-- (and the only one where the modal spine is not installed).
 keymap.add {
   ["ctrl+alt+left"]  = "root:switch-to-left",
   ["ctrl+alt+right"] = "root:switch-to-right",
