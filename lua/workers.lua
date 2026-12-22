@@ -122,7 +122,8 @@ end
     -- Scheduler-aware: a uv timer drains the outbound queue while this actor
     -- parks on a latch, so a map from inside a turn yields the scheduler instead
     -- of blocking it. The timer wakes us (sets .decision) once the batch is in.
-    local latch = { decision = nil }
+    -- labelled so a watchdog report says "worker", not a bare latch
+    local latch = { decision = nil, wait_kind = "worker" }
     local timer = uv.new_timer()
     timer:start(1, 2, function()
       while collect_one() do end

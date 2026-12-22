@@ -18,9 +18,12 @@ So:
 - **It can hang with no signal.** A `"block"`-parked actor whose wake never comes,
   an `"io"` wait a wedged server never answers, a loop/worker that stalls — all
   freeze the turn, and the *control plane is on the same loop*, so you can't even
-  observe or kill it. `watchdog.lua` catches exactly one class (the 151:1
-  think:output stall); every wait added since (block-latches, the loop's inline
-  sub-turns and parallel pool) has no liveness check.
+  observe or kill it. `watchdog.lua` first caught exactly one class (the 151:1
+  think:output stall). It now also reports a parked wait (latch, worker batch,
+  io, proc) with no progress past its kind's threshold (`agent:stalled`, naming
+  the agent and the wait kind), and a Lua spin on the loop: the scheduler's
+  count-hook probe reports it from inside the spin (`agent:spin`) and, if
+  `spin_kill_ms` is set, unwinds the agent with a cancellation error.
 - **It's hard to observe.** Observability is real but siloed and incomplete: the
   studio's `SwarmView` tails the bus, the TUI has an activity strip, the CLI has
   the dash — three windows, no single structured stream. Worse, the new

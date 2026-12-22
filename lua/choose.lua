@@ -353,6 +353,8 @@ local function wait_for_decision(rec)
     -- keyed on rec.decision, so the actor sleeps instead of busy-yielding every
     -- frame; the old spin counter that forced a cancel after ~6000 frames is
     -- gone with it -- an unanswered prompt now just waits, cheaply.
+    -- a person answers this one: the watchdog must not call it a stall
+    rec.wait_kind = rec.wait_kind or "decision"
     while rec.decision == nil do coroutine.yield("block", rec) end
     bog.choice = nil
     return true

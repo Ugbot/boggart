@@ -63,6 +63,77 @@ local function remove(a, reason, detail)
   events.emit("swarm:actor_stopped", { id = a.id, reason = reason or "done", detail = detail })
 end
 
+-- ---- liveness bookkeeping (read by lua/watchdog.lua) -------------------------
+-- A parked actor is only "stalled" if it stays in the SAME wait without news,
+-- so each actor carries when its current wait began (wait_since) and when it
+-- last reported progress (progress_at). An io actor is resumed on every sweep
+-- whether or not bytes arrived, so a resume alone is not progress; the code
+-- that actually consumes data says so through M.progress().
+local function now_ms() return uv.hrtime() / 1e6 end
+M.now_ms = now_ms
+
+-- What a parked actor is waiting on, as a word a report can name. A block
+-- record may label itself (wait_kind = "worker", "decision", ...); an
+-- unlabelled one is a plain latch.
+local function wait_label(status, arg)
+  if status == "blocked" then
+    return (type(arg) == "table" and type(arg.wait_kind) == "string") and arg.wait_kind or "latch"
+  end
+  return status
+end
+
+function M.wait_of(a)
+  if a.status == "recv" or a.status == "io" or a.status == "proc" or a.status == "blocked" then
+    local quiet = math.max(a.wait_since or 0, a.progress_at or 0)
+    return a.wait_label, now_ms() - quiet
+  end
+  return nil
+end
+
+-- The running actor (or `id`) made progress: data arrived on its stream, a
+-- chunk of output came back. Resets the stall clock without ending the wait.
+function M.progress(id)
+  local a = M.by_id[id or current_id]
+  if a then a.progress_at = now_ms(); a.stall_reported = nil end
+end
+
+-- Kill hooks: called with the id of every actor dropped by M.kill, before it
+-- goes. A killed coroutine is never unwound (see M.kill), so anything holding
+-- an external resource on its behalf -- an in-flight capability call that has
+-- a cancel callback -- learns about the kill here or never.
+local kill_hooks = {}
+function M.on_kill(fn) kill_hooks[#kill_hooks + 1] = fn; return fn end
+
+-- Spin probe. Every agent shares this loop, so an agent spinning in Lua holds
+-- everyone, timers included: the watchdog's timer cannot fire to notice. The
+-- probe is a count hook on the resumed coroutine that looks at the clock every
+-- SPIN_COUNT instructions. Past spin_ms it reports once (on_spin); past
+-- spin_kill_ms it raises a cancellation error, which unwinds the agent the
+-- same way a crash would. Both are off (nil) until the watchdog arms them.
+M.spin_ms, M.spin_kill_ms, M.on_spin = nil, nil, nil
+local SPIN_COUNT = 100000
+-- The probe reads the resume in progress from here, not from its closure: a
+-- coroutine created during a resume inherits the hook (lua_newthread copies
+-- it) and may next run in a later resume, or outside the scheduler entirely.
+local probing -- { a = actor, t0 = ms } while a probed resume runs
+local function spin_hook()
+  local p = probing
+  if not p then return end
+  local a, held = p.a, now_ms() - p.t0
+  if M.spin_ms and held >= M.spin_ms and not a.spin_reported then
+    a.spin_reported = held
+    if M.on_spin then pcall(M.on_spin, a.id, held, true) end
+  end
+  if M.spin_kill_ms and held >= M.spin_kill_ms then
+    probing = nil -- one kill per resume, even if the error is caught
+    -- a table error: sched reports it as a diagnosed condition, not a
+    -- crash, and `cancelled` tells in-flight work why it is unwinding
+    error({ boggart_error = true, cancelled = true, reason = "spin",
+            message = string.format("watchdog: killed agent %s spinning for %.0f ms",
+              tostring(a.id), held) }, 0)
+  end
+end
+
 local function resume(a)
   current_id = a.id
   -- The acting agent's identity, for anything that asks "who am I" without a
@@ -74,9 +145,31 @@ local function resume(a)
   -- Time each resume: a run that holds the shared loop for long is recorded
   -- with the agent that did it (lua/looplag.lua, /perf).
   local t0 = uv.hrtime()
+  -- Only install the probe on a coroutine nobody else is hooking (a budget or
+  -- sandbox hook owns its coroutine), and only take it off if it is still ours.
+  local probe = (M.spin_ms or M.spin_kill_ms) and true or false
+  local outer = probing -- a nested sched.run inside a resume restores it
+  if probe then
+    a.spin_reported = nil
+    probing = { a = a, t0 = t0 / 1e6 }
+    local h = debug.gethook(a.co)
+    if h == nil then debug.sethook(a.co, spin_hook, "", SPIN_COUNT) end
+  end
   local ok, kind, arg = coroutine.resume(a.co)
+  if probe then
+    probing = outer
+    if coroutine.status(a.co) ~= "dead" and debug.gethook(a.co) == spin_hook then
+      debug.sethook(a.co)
+    end
+  end
   local held = (uv.hrtime() - t0) / 1e6
   if held >= looplag.THRESHOLD_MS then looplag.note("agent " .. tostring(a.id), held) end
+  -- A spin the hook could not see (inside C, or no probe installed) is still
+  -- reported once it returns, so the agent that held the loop is named.
+  if M.spin_ms and held >= M.spin_ms and not a.spin_reported and M.on_spin then
+    a.spin_reported = held
+    pcall(M.on_spin, a.id, held, false)
+  end
   current_id = nil
   if bog then bog.current_agent = nil end
   if not ok then
@@ -114,6 +207,15 @@ local function resume(a)
   elseif kind == "proc" then a.status, a.req, a.wait = "proc", arg, nil
   elseif kind == "block" then a.status, a.req, a.wait = "blocked", nil, arg
   else a.status, a.req, a.wait = "runnable", nil, nil end
+  -- Same wait as before (an io actor re-parking on the same request) keeps
+  -- its clock; a new wait starts a fresh one.
+  if a.status == "runnable" then
+    a.wait_since, a.wait_obj, a.wait_label, a.wait_status, a.stall_reported = nil, nil, nil, nil, nil
+  elseif a.wait_label == nil or a.status ~= a.wait_status or arg ~= a.wait_obj then
+    a.wait_status, a.wait_obj = a.status, arg
+    a.wait_label = wait_label(a.status, arg)
+    a.wait_since, a.stall_reported = now_ms(), nil
+  end
 end
 
 -- Stop resuming one actor without discarding it. Its coroutine keeps whatever
@@ -136,6 +238,7 @@ end
 function M.kill(id)
   local a = M.by_id[id]
   if not a then return false end
+  for _, fn in ipairs(kill_hooks) do pcall(fn, id) end
   remove(a, "killed")
   return true
 end

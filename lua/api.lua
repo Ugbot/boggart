@@ -1471,7 +1471,11 @@ local function stream_async_once(body, on_text, w, on_think, rt, model)
   while true do
     coroutine.yield("io", req) -- scheduler pumps curl_multi and resumes us
     local chunk = req:take()
-    if chunk ~= "" then raw[#raw + 1] = chunk; dec.feed(chunk) end
+    if chunk ~= "" then
+      raw[#raw + 1] = chunk; dec.feed(chunk)
+      -- a streaming reply is alive, however long it runs (lua/watchdog.lua)
+      if bog and bog.sched and bog.sched.progress then bog.sched.progress() end
+    end
     local st, extra = req:status()
     if st == "done" then status = extra; break
     elseif st == "error" then err = extra; break end
