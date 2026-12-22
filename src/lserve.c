@@ -1270,7 +1270,8 @@ static int bind_socket(Server *s) {
   (void)s;return UV_ENOSYS;
 #else
   struct sockaddr_un address={0};size_t length=strlen(s->socket_path);
-  if(!length || length>=sizeof address.sun_path || s->socket_path[0]!='/')return UV_EINVAL;
+  /* +1: the socket is first bound at "<path>~" (see below), which must fit too. */
+  if(!length || length+1>=sizeof address.sun_path || s->socket_path[0]!='/')return UV_EINVAL;
   char parent[sizeof s->socket_path];memcpy(parent,s->socket_path,length+1);
   char *slash=strrchr(parent,'/');if(!slash || slash==parent)return UV_EACCES;*slash=0;
   struct stat info;
@@ -1291,16 +1292,31 @@ static int bind_socket(Server *s) {
       || current.st_dev!=info.st_dev || current.st_ino!=info.st_ino)return UV_EEXIST;
     if(unlink(s->socket_path)<0)return uv_translate_sys_error(errno);
   } else if(errno!=ENOENT)return uv_translate_sys_error(errno);
+  /* bind() creates the inode with the umask's mode, and chmod can only follow
+   * it. A process killed between the two left a 0755 socket at the real path,
+   * which the recovery above (rightly) refuses forever. So bind at a side name,
+   * make it 0600 there, and only then link it into place: the real path never
+   * holds anything but a private socket, and link() fails rather than replace
+   * whatever appeared meanwhile. The side name is ours under the lock; one left
+   * by such a crash is a stale socket of our own, never a file or link. */
+  char side[sizeof address.sun_path];memcpy(side,s->socket_path,length);side[length]='~';side[length+1]=0;
+  if(!lstat(side,&info)) {
+    if(!S_ISSOCK(info.st_mode) || info.st_uid!=geteuid())return UV_EEXIST;
+    if(unlink(side)<0)return uv_translate_sys_error(errno);
+  } else if(errno!=ENOENT)return uv_translate_sys_error(errno);
+  struct sockaddr_un side_address={0};side_address.sun_family=AF_UNIX;memcpy(side_address.sun_path,side,length+2);
   int fd=socket(AF_UNIX,SOCK_STREAM,0);if(fd<0)return uv_translate_sys_error(errno);
-  int error=0;
-  if(fcntl(fd,F_SETFD,FD_CLOEXEC)<0 || bind(fd,(struct sockaddr *)&address,sizeof address)<0)error=uv_translate_sys_error(errno);
+  int error=0,bound=0;
+  if(fcntl(fd,F_SETFD,FD_CLOEXEC)<0 || bind(fd,(struct sockaddr *)&side_address,sizeof side_address)<0)error=uv_translate_sys_error(errno);
+  else if((bound=1),chmod(side,0600)<0)error=uv_translate_sys_error(errno);
+  else if(link(side,s->socket_path)<0)error=uv_translate_sys_error(errno);
   else if(lstat(s->socket_path,&info)<0)error=uv_translate_sys_error(errno);
   else if(!S_ISSOCK(info.st_mode) || info.st_uid!=geteuid())error=UV_EACCES;
   else {
     s->socket_dev=(uint64_t)info.st_dev;s->socket_ino=(uint64_t)info.st_ino;
-    if(chmod(s->socket_path,0600)<0)error=uv_translate_sys_error(errno);
-    else error=uv_pipe_open(&s->io.pipe,fd);
+    error=uv_pipe_open(&s->io.pipe,fd);
   }
+  if(bound)unlink(side);
   if(error)close(fd);
   /* Opening an already-bound fd leaves libuv's pipe_fname unset. Boggart owns
    * inode-checked unlink; uv_pipe_bind would unlink replacement paths on close. */

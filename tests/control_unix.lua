@@ -51,12 +51,24 @@ assert(uv.fs_lstat(lock_path).type=='link');assert(uv.fs_unlink(lock_path))
 
 -- SIGKILL cannot unlink its socket. A private stale inode is recoverable,
 -- while the live/file/link collision checks above retain their guarantees.
-local stale=proc.start('BOGGART_TEST_SOCKET='..quote(path)..' '..quote(uv.exepath())..' --eval tests/fixtures/control_stale.lua',10)
-local until_stale=uv.hrtime()+3e9
+-- The kill lands as soon as the path shows up, which is the moment a crash
+-- between bind and chmod would leave a 0755 socket nobody may recover: the
+-- path must only ever appear already private. (Startup is slow under a loaded
+-- ctest run, hence the long wait.)
+local stale=proc.start('BOGGART_TEST_SOCKET='..quote(path)..' '..quote(uv.exepath())..' --eval tests/fixtures/control_stale.lua',15)
+local until_stale=uv.hrtime()+12e9
 repeat uv.run('nowait');if uv.fs_lstat(path)then break end;uv.sleep(1)until uv.hrtime()>until_stale
-assert(uv.fs_lstat(path));stale:kill('sigkill');stale:wait()
+local first=assert(uv.fs_lstat(path));stale:kill('sigkill');stale:wait()
+assert(first.mode%512==384,'the socket path is never visible before it is 0600')
 assert(uv.fs_lstat(path),'crash leaves the owned socket inode')
+-- A crash can also leave the bind side name behind; it is a stale socket of
+-- ours and must not block the next listen.
+assert(os.rename(path,path..'~'))
 server=assert(serve.listen{socket=path,handler=handler});server:stop();uv.run('nowait')
+assert(not uv.fs_lstat(path..'~'),'a stale side-name socket is recovered')
+file=assert(io.open(path..'~','w'));file:write('user file');file:close()
+assert(not serve.listen{socket=path,handler=handler},'a file at the side name is refused')
+file=assert(io.open(path..'~'));assert(file:read('*a')=='user file');file:close();assert(uv.fs_unlink(path..'~'))
 
 local function await(check)
   local deadline=uv.hrtime()+2e9
