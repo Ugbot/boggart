@@ -1100,6 +1100,24 @@ function M.after_submit(a)
   a:set_mode(vimmode.starts_normal() and "normal" or "insert")
 end
 
+-- A surface that runs some keys through a grammar of its own (DocView keeps
+-- dot-repeat, visual-block, multi-cursor and its ex line in
+-- studio/data/core/vim.lua) still owes a live q{reg} recording every key the
+-- user typed, or the macro would replay with holes in it. It hands those keys
+-- here; they are recorded exactly as M.key would have, and not dispatched.
+-- No-op unless recording, and during a replay (the keys are already a macro).
+function M.record(a, ev)
+  local vp = a._vp
+  if not (vp and vp.rec) or vp.replaying or not ev or ev.type ~= "key" then return end
+  local copy = {}
+  for k, v in pairs(ev) do copy[k] = v end
+  vp.rec.evs[#vp.rec.evs + 1] = copy
+end
+
+-- The same surface also moves the caret with its own G / gg / search, which
+-- must land on the shared jumplist for Ctrl-O and '' to come back from them.
+function M.push_jump(a) push_jump(a) end
+
 -- Is q{reg} recording? Returns the register name or nil, for a mode chip.
 function M.recording(a)
   local rec = a._vp and a._vp.rec

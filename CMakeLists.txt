@@ -1680,6 +1680,8 @@ list(APPEND BOGGART_LUA_SUITES grapheme_edit)
 list(APPEND BOGGART_LUA_SUITES vim)
 # BMUX-326: macros, marks and the jumplist in the shared grammar (lua/vim.lua)
 list(APPEND BOGGART_LUA_SUITES vim_core)
+# BMUX-331: the studio editor (DocView) on lua/vim.lua through core/vimdoc.lua
+list(APPEND BOGGART_LUA_SUITES vim_docview)
 # BMUX-216: the keybindings overlay file for the studio and bmux
 list(APPEND BOGGART_LUA_SUITES keyfile)
 list(APPEND BOGGART_LUA_SUITES luatool)

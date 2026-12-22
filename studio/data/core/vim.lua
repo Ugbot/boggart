@@ -15,6 +15,17 @@
 --
 -- State lives on each real DocView (dv.vim). CommandView extends DocView but is
 -- deliberately excluded (getmetatable ~= DocView) so ':' and '/' still type.
+--
+-- The shared grammar (lua/vim.lua, docs/vim-unify.md P3). The editor reaches
+-- it through a buffer adapter over Doc (core/vimdoc.lua), and it owns what the
+-- composers and the cTUI already have and this file never did: macros
+-- (q{reg}, @{reg}, @@), marks (m{a-z}, '{a-z}, `{a-z}, '', ``) and the
+-- jumplist (Ctrl-O / Ctrl-I). Every other key is still dispatched here, and is
+-- handed to the shared recorder too, so a macro replays the whole of what was
+-- typed -- through this file's own input path (the adapter's feed), so a
+-- recorded >>, ~ or . means what it meant when it was recorded. The rest of
+-- this grammar moves onto lua/vim.lua as that core gains the editor-only
+-- commands.
 
 local core = require "core"
 local config = require "core.config"
@@ -25,6 +36,8 @@ local search = require "core.doc.search"
 local DocView = require "core.docview"
 local style = require "core.style"
 local vimmode = require "vimmode"
+local shared = require "vim"
+local vimdoc = require "core.vimdoc"
 
 local M = {}
 
@@ -70,6 +83,22 @@ local function vstate(dv)
   return dv.vim
 end
 M.state = vstate
+
+-- The view's shared-grammar adapter (core/vimdoc.lua), created on first use.
+local feed -- forward: replays a macro event through this file's input path
+function M.adapter(dv)
+  local a = vimdoc.get(dv, M)
+  a.feed = a.feed or feed
+  return a
+end
+
+-- Hand a key the user typed to a live q{reg} recording. Not while dot-repeat
+-- replays its own keys: those were recorded once already, as the ".".
+local function macro_record(dv, ev)
+  if M.replaying or not rawget(dv, "_vimdoc") then return end
+  ev.type = "key"
+  shared.record(dv._vimdoc, ev)
+end
 
 -- The modal spine (shell/modal.lua) asks every focused view whether it is a
 -- text input right now. A DocView answers through vim: in normal mode it is a
@@ -1162,9 +1191,28 @@ end
 
 -- Fed one input character at a time from DocView:on_text_input while in a
 -- non-insert mode. Wraps `dispatch` with dot-repeat keystroke recording.
+-- Keys the shared grammar owns, at the start of a normal-mode command.
+local SHARED_KEYS = { q = true, ["@"] = true, m = true, ["'"] = true, ["`"] = true }
+local SHARED_AWAIT = { q = true, ["@"] = true, m = true, ["'"] = true, ["`"] = true }
+
 function M.on_char(dv, ch)
   local v = vstate(dv)
   if not v then return end
+
+  local a = M.adapter(dv)
+  local spend = a._vs and a._vs.await
+  if SHARED_AWAIT[spend] or (SHARED_KEYS[ch] and v.mode == "normal" and not v.op
+      and not v.await and not v.gpend and not v.reg) then
+    -- A count typed before @ belongs to the replay (3@a).
+    if ch == "@" and not spend and v.count ~= "" then
+      a._vs = a._vs or {}
+      a._vs.count = tonumber(v.count)
+    end
+    reset(v)
+    shared.key(a, { type = "key", key = "char", char = ch }) -- records it too
+    return
+  end
+  macro_record(dv, { key = "char", char = ch })
 
   if not M.replaying then
     if not M.rec_active and idle_normal(v) and ch ~= "." then
@@ -1214,6 +1262,10 @@ function M.dot_repeat(dv)
   M.replaying = false
 end
 
+-- Motions that leave a spot worth coming back to with Ctrl-O or '' (vim's
+-- "jump" motions).
+local JUMPS = { G = true, gg = true, ["%"] = true, ["{"] = true, ["}"] = true }
+
 -- Resolve a motion by name and either apply the pending operator over it, or
 -- move / extend the selection.
 function M.dispatch_motion(dv, name)
@@ -1232,6 +1284,7 @@ function M.dispatch_motion(dv, name)
   local l, c = doc:get_selection()
   local tl, tc, kind = M.motion(dv, name, count, nil, l, c, had_count(v))
   if not tl then reset(v); return end
+  if not v.op and JUMPS[name] then shared.push_jump(M.adapter(dv)) end
   if v.op then
     M.do_operator(dv, v.op, l, c, tl, tc, kind, v)
   elseif v.mode == "vblock" then
@@ -1279,6 +1332,7 @@ end
 
 function M.escape(dv)
   local v = vstate(dv)
+  macro_record(dv, { key = "esc" })
   if v.mode == "insert" then
     M.leave_insert(dv)
   elseif v.mode == "visual" or v.mode == "vline" or v.mode == "vblock" then
@@ -1417,6 +1471,7 @@ function M.run_ex(dv, str)
   if cmd == "" then
     return
   elseif cmd == "goto" then
+    shared.push_jump(M.adapter(dv))
     doc:set_selection(l2, 1); pcall(dv.scroll_to_line, dv, l2, true)
   elseif cmd == "w" or cmd == "write" then
     command.perform("doc:save")
@@ -1497,7 +1552,10 @@ function M.search_next(dv, opposite)
   else
     nl, nc = search.find(doc, l, c + 1, M.search_text, { wrap = true })
   end
-  if nl then doc:set_selection(nl, nc); pcall(dv.scroll_to_line, dv, nl, true) end
+  if nl then
+    shared.push_jump(M.adapter(dv))
+    doc:set_selection(nl, nc); pcall(dv.scroll_to_line, dv, nl, true)
+  end
 end
 
 function M.do_search(dv, text, reverse)
@@ -1554,6 +1612,8 @@ function core.vim_status(dv)
     items[#items + 1] = " " .. #v.cursors .. " cursors"
   end
   if pend ~= "" then items[#items + 1] = style.dim; items[#items + 1] = " " .. pend end
+  local rec = rawget(dv, "_vimdoc") and shared.recording(dv._vimdoc)
+  if rec then items[#items + 1] = style.accent; items[#items + 1] = " recording @" .. rec end
   return items
 end
 
@@ -1594,7 +1654,9 @@ function DocView:on_text_input(text)
       M.on_char(self, text)
       return
     end
-    -- typing in insert mode: fold it into any active dot-repeat recording...
+    -- typing in insert mode: into a live macro recording...
+    if v then macro_record(self, { key = "char", char = text }) end
+    -- ...any active dot-repeat recording...
     if v and M.rec_active and not M.replaying then
       M.rec = M.rec .. text
       M.rec_is_change = true
@@ -1642,7 +1704,17 @@ command.add(editing_cmd, {
   end,
   ["vim:tab"] = function() end,
   ["vim:shift-tab"] = function() end,
-  ["vim:redo"] = function() command.perform("doc:redo") end,
+  ["vim:redo"] = function()
+    macro_record(core.active_view, { key = "ctrl", char = "r" })
+    command.perform("doc:redo")
+  end,
+  -- The jumplist lives in the shared grammar; it records these keys itself.
+  ["vim:jump-older"] = function()
+    shared.key(M.adapter(core.active_view), { type = "key", key = "ctrl", char = "o" })
+  end,
+  ["vim:jump-newer"] = function()
+    shared.key(M.adapter(core.active_view), { type = "key", key = "ctrl", char = "i" })
+  end,
   ["vim:half-page-down"] = function()
     local dv = core.active_view; local doc = dv.doc
     local min, max = dv:get_visible_line_range()
@@ -1669,6 +1741,51 @@ command.add(editing_cmd, {
   end,
   ["vim:clear-cursors"] = function() M.clear_cursors(core.active_view) end,
 })
+
+-- Insert-mode Backspace / Delete / Enter / Tab run lite's own doc commands and
+-- never reach on_text_input, so a live recording would miss them. These sit in
+-- front only while recording in insert mode: note the key, then do exactly
+-- what the default binding does.
+local INSERT_DOC_CMD = { backspace = "doc:backspace", delete = "doc:delete",
+                         enter = "doc:newline", tab = "doc:indent" }
+local function recording_insert()
+  if not editing() then return false end
+  local dv = core.active_view
+  local a = rawget(dv, "_vimdoc")
+  return dv.vim.mode == "insert" and a ~= nil and shared.recording(a) ~= nil
+end
+local rec_cmds = {}
+for key, cmd in pairs(INSERT_DOC_CMD) do
+  rec_cmds["vim:record-" .. key] = function()
+    macro_record(core.active_view, { key = key })
+    command.perform(cmd)
+  end
+end
+command.add(recording_insert, rec_cmds)
+
+-- Macro replay (the shared grammar's a:feed): each recorded key goes back
+-- through the path the keyboard took, so this file's commands mean the same
+-- on replay as they did when typed.
+local NORMAL_CMD = { backspace = "vim:backspace", delete = "vim:delete",
+                     enter = "vim:return", tab = "vim:tab" }
+local CTRL_CMD = { r = "vim:redo", o = "vim:jump-older", i = "vim:jump-newer" }
+feed = function(a, ev)
+  local dv = a.dv
+  local v = vstate(dv)
+  if not v then return end
+  if ev.key == "char" then
+    if v.mode == "insert" then dv:on_text_input(ev.char) else M.on_char(dv, ev.char) end
+  elseif ev.key == "esc" or ev.key == "escape" then
+    M.escape(dv)
+  elseif ev.key == "ctrl" then
+    local c = CTRL_CMD[(ev.char or ""):lower()]
+    if c then command.perform(c) end
+  elseif v.mode == "insert" and INSERT_DOC_CMD[ev.key] then
+    command.perform(INSERT_DOC_CMD[ev.key])
+  elseif NORMAL_CMD[ev.key] then
+    command.perform(NORMAL_CMD[ev.key])
+  end
+end
 
 -- The non-vim entry aliases into the same machinery: the replay engine is
 -- the multi-cursor engine, so spawning cursors turns vim on and says so.
@@ -1720,6 +1837,17 @@ keymap.add {
   ["ctrl+u"] = "vim:half-page-up",
   ["ctrl+v"] = "vim:visual-block",
   ["ctrl+n"] = "vim:add-cursor-next-match",
+  ["ctrl+o"] = "vim:jump-older",
+  ["ctrl+i"] = "vim:jump-newer",
+}
+
+keymap.add {
+  ["backspace"] = "vim:record-backspace",
+  ["shift+backspace"] = "vim:record-backspace",
+  ["delete"] = "vim:record-delete",
+  ["return"] = "vim:record-enter",
+  ["keypad enter"] = "vim:record-enter",
+  ["tab"] = "vim:record-tab",
 }
 
 
