@@ -46,6 +46,41 @@ check(ack.acknowledged==0 and #ack.unresolved==1,'adapter failure remains durabl
 ack=retention.reconcile(function(job)return {id=job.id,acknowledged=true} end)
 check(ack.acknowledged==1 and #ack.unresolved==0,'specific acknowledgement reconciles')
 check(retention.delete_scope('project-a').external_status=='acknowledged','ack persists on idempotent deletion')
+-- BSWARM-101: a configured external index is drained by deletion itself.
+-- The fixture index is a Lua table: entries keyed by scope.
+local index={['project-c']={'c1','c2'},['project-d']={'d1'},['project-e']={'e1'}}
+local function outbox_status(id) return assert(db:query('SELECT status FROM retention_outbox WHERE id=?',{id}))[1].status end
+local index_down=true
+retention.configure{db=db,external_index=function(job)
+  if index_down then error('fixture index unreachable') end
+  index[job.scope]=nil
+  return {id=job.id,acknowledged=true}
+end}
+assert(append('owned-c','project-c','c'))
+local down=assert(retention.delete_scope('project-c'))
+check(down.external_status=='pending' and index['project-c'],'an unreachable index leaves the job pending')
+index_down=false
+local swept=retention.sweep()
+check(index['project-c']==nil and outbox_status(down.id)=='acknowledged' and swept.external.acknowledged==1,
+  'sweep retries the pending job through the configured index')
+assert(append('owned-d','project-d','d'))
+local reached=assert(retention.delete_scope('project-d'))
+check(index['project-d']==nil and reached.external_status=='acknowledged' and outbox_status(reached.id)=='acknowledged',
+  'deletion reaches the external index and marks the outbox row')
+check(not pcall(retention.external_index,'yes'),'an external index is a function or false')
+-- A host with no external index says so; its jobs are skipped, not pending.
+retention.external_index(nil)
+assert(append('owned-e','project-e','e'))
+local waiting=assert(retention.delete_scope('project-e'))
+check(waiting.external_status=='pending','an undeclared index stays fail-closed')
+retention.external_index(false)
+swept=retention.sweep()
+check(outbox_status(waiting.id)=='skipped' and swept.external.skipped==1 and swept.external.totals.skipped==1
+  and #swept.unresolved==0,'declared no index: earlier pending jobs are reported skipped')
+assert(append('owned-f','project-f','f'))
+check(retention.delete_scope('project-f').external_status=='skipped','declared no index: new deletions are skipped')
+check(index['project-e']~=nil,'skipping never claims the entries were removed anywhere')
+retention.external_index(nil)
 -- R1: durable capture gaps cannot become complete after evidence reload/restart.
 local gap_path=os.tmpname();local gap_db=assert(dbmod.open(gap_path))
 evidence.configure{db=gap_db};retention.configure{db=gap_db}

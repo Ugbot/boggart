@@ -22,7 +22,8 @@ acknowledged job stays acknowledged. Tombstones are permanent: create a new scop
 identifier for later work instead of reusing a deleted name.
 
 `sweep(now)` applies explicitly configured absolute scope expiry times, returns
-`deleted_scopes`, aggregate per-table `counts`, and `unresolved` external jobs.
+`deleted_scopes`, aggregate per-table `counts`, `unresolved` external jobs and
+`external` (`acknowledged` and `skipped` this sweep, `totals` per outbox status).
 Scopes without an expiry are retained. This is scope expiration, not an inferred
 age policy for individual events. `pending()` reads durable pending jobs.
 
@@ -183,26 +184,44 @@ values; destroy or expire previously exported files separately.
 
 ## External index reconciliation
 
-Gestalt's index deletion protocol is not yet integrated. Local deletion therefore
-returns `external_status='pending'`, even when no daemon is available. Supply a
-trusted adapter when the real protocol and its index coverage have been validated:
+Each deletion writes one outbox job per scope. It leaves `pending` in one of two
+ways, both decided by the trusted host; the core module has no protocol, action
+name or network call of its own.
+
+An external index adapter, configured once per process:
 
 ```lua
-local result = retention.reconcile(function(job)
+retention.configure {db = bog.db, external_index = function(job)
   -- Perform the real external deletion using job.scope and job.id.
   -- Return only after all participating external entries are confirmed removed.
   return {id = job.id, acknowledged = true}
-end)
+end}
 ```
 
-The example defines the adapter contract, not a working daemon implementation.
-A bare `true`, wrong ID, exception, or unconfirmed request leaves the job pending.
+With an adapter configured, `delete_scope` calls it right after the local
+deletion commits (never inside the write transaction) and reports the outcome
+as `external_status`; `sweep` retries every job still pending. On a receipt the
+row becomes `acknowledged`. A bare `true`, wrong ID, exception, or unconfirmed
+request leaves the job pending for the next sweep. `reconcile(adapter)` drains
+pending jobs through an adapter passed directly; `reconcile()` uses the
+configured one.
+
 Adapters must be idempotent on `job.id`: a crash after remote deletion but before
 local acknowledgement causes a retry. Their receipt acknowledges all external
 indexes represented by that adapter, not just that a request was accepted. An
 adapter can multiplex targets; it must wait for all of them before acknowledging.
-Pending jobs survive restart and are included in sweep results. There is no
-invented Gestalt action name and no network call in the core retention module.
+
+A host whose entries are in no external index declares that with
+`external_index = false` (or `retention.external_index(false)`). New deletions
+are then recorded as `skipped`, and sweeps and `reconcile()` mark any job still
+pending as `skipped`: the declaration covers the whole store, so make it only
+when no index has ever held its entries. `skipped` says nothing was removed
+elsewhere; it is not an acknowledgement.
+
+Until the host declares either, jobs stay `pending`, even when no index exists:
+an unknown index fails closed. `retention.external_index(nil)` returns to that
+state. The declaration is process-local; pending jobs survive restart and are
+included in sweep results.
 
 ## Deployment and physical copies
 

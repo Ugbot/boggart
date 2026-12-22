@@ -1,9 +1,13 @@
 -- Trusted-host retention boundary. Scope names are ownership, never authority.
 -- All adapters sharing a store use these durable tombstones. No daemon protocol
--- is assumed: external deletion remains pending until a trusted adapter acks it.
+-- is assumed: external deletion remains pending until a trusted adapter acks it,
+-- or the host declares that no external index holds this store's entries.
 local M={}
 local json=require('json')
 local configured
+-- nil: unknown (fail closed, jobs stay pending); false: no external index;
+-- a function: the host's adapter. Process-local: a function cannot be stored.
+local external_index
 local function checked(v) assert(v~=nil and v~=false,'retention_storage_failed');return v end
 local function rows(db,sql,args) return checked(db:query(sql,args)) end
 local function scope_name(scope)
@@ -72,7 +76,21 @@ function M.ensure(db)
   return db
 end
 local function connection() return M.ensure(assert(configured or (bog and bog.db),'retention_database_required')) end
-function M.configure(options) configured=assert(options.db);M.ensure(configured);return true end
+local function valid_index(v)
+  assert(v==false or type(v)=='function','retention_external_index_invalid')
+  return v
+end
+function M.configure(options)
+  configured=assert(options.db);M.ensure(configured)
+  if options.external_index~=nil then external_index=valid_index(options.external_index) end
+  return true
+end
+-- external_index(adapter|false|nil): declare how outbox jobs leave 'pending'.
+-- nil returns to the unknown state; it does not touch rows already resolved.
+function M.external_index(v)
+  if v~=nil then valid_index(v) end
+  external_index=v;return true
+end
 function M.assert_scope(db,scope)
   if scope==nil then return end -- explicit legacy/unscoped compatibility lane
   scope_name(scope)
@@ -241,30 +259,60 @@ function M.delete_scope(scope)
     remove('memory',"COALESCE(project,'global')=?",{scope})
     return result
   end)
+  -- Local deletion is committed; the external side is attempted after it so
+  -- an adapter's network call never holds the write transaction open.
+  if external_index~=nil and manifest.external_status=='pending' then
+    M.reconcile(nil,manifest.id)
+    manifest.external_status=rows(db,'SELECT status FROM retention_outbox WHERE id=?',{manifest.id})[1].status
+  end
   return manifest
 end
-function M.reconcile(adapter)
-  assert(type(adapter)=='function','retention_adapter_required')
-  local acknowledged=0
+-- reconcile(adapter?, only_id?) -> {acknowledged, skipped, unresolved}
+-- With no adapter argument the configured external index is used. A host that
+-- declared external_index=false has no index to clean, so its pending jobs are
+-- marked 'skipped' rather than left waiting for an adapter that will never come.
+function M.reconcile(adapter,only_id)
+  if adapter==nil then adapter=external_index end
+  assert(adapter==false or type(adapter)=='function','retention_adapter_required')
+  local acknowledged,skipped=0,0
   for _,job in ipairs(M.pending()) do
-    -- The adapter owns protocol and remote authentication. A bare true is not
-    -- proof: acknowledge this exact durable deletion identifier explicitly.
     local id=job.id
-    local ok,receipt=pcall(adapter,job)
-    if ok and type(receipt)=='table' and receipt.acknowledged==true and receipt.id==id then
-      checked(connection():run("UPDATE retention_outbox SET status='acknowledged' WHERE id=? AND status='pending'",{id}))
-      acknowledged=acknowledged+1
+    if only_id==nil or only_id==id then
+      if adapter==false then
+        checked(connection():run("UPDATE retention_outbox SET status='skipped' WHERE id=? AND status='pending'",{id}))
+        skipped=skipped+1
+      else
+        -- The adapter owns protocol and remote authentication. A bare true is not
+        -- proof: acknowledge this exact durable deletion identifier explicitly.
+        local ok,receipt=pcall(adapter,job)
+        if ok and type(receipt)=='table' and receipt.acknowledged==true and receipt.id==id then
+          checked(connection():run("UPDATE retention_outbox SET status='acknowledged' WHERE id=? AND status='pending'",{id}))
+          acknowledged=acknowledged+1
+        end
+      end
     end
   end
-  return {acknowledged=acknowledged,unresolved=M.pending()}
+  return {acknowledged=acknowledged,skipped=skipped,unresolved=M.pending()}
 end
 function M.sweep(now)
   now=now or os.time();assert(type(now)=='number' and now==now and now<math.huge,'retention_time_required')
-  local result={deleted_scopes=0,counts={},unresolved={}}
+  local result={deleted_scopes=0,counts={},unresolved={},external={acknowledged=0,skipped=0}}
   for _,r in ipairs(rows(connection(),'SELECT scope FROM retention_scopes WHERE deleted_at IS NULL AND expires_at<=?',{now})) do
     local m=M.delete_scope(r.scope);result.deleted_scopes=result.deleted_scopes+1
+    if m.external_status=='acknowledged' or m.external_status=='skipped' then
+      result.external[m.external_status]=result.external[m.external_status]+1
+    end
     for name,n in pairs(m.counts) do result.counts[name]=(result.counts[name] or 0)+n end
   end
+  -- Jobs left from earlier sweeps or a failed adapter call are retried here.
+  if external_index~=nil then
+    local r=M.reconcile()
+    result.external.acknowledged=result.external.acknowledged+r.acknowledged
+    result.external.skipped=result.external.skipped+r.skipped
+  end
+  local outcomes=rows(connection(),"SELECT status,COUNT(*) AS n FROM retention_outbox GROUP BY status")
+  result.external.totals={}
+  for _,r in ipairs(outcomes) do result.external.totals[r.status]=r.n end
   result.unresolved=M.pending();return result
 end
 function M.export_run(id,profile)
