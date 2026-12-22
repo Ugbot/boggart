@@ -13,7 +13,13 @@
 >   (optionally) runs it, writing effects back to the blackboard. Nothing invokes
 >   it unless the model chooses the `goap` tool.
 >
-> Both are covered by `tests/plan.lua` and `tests/goap.lua`. This document remains
+> - **HTN** (`lua/htn.lua` + `lua/workitems.lua`; `define_htn` / `htn` /
+>   `take_work` / `work_done` / `work_failed` / `work_items`): compound tasks with
+>   ordered methods, backtracking decomposition, a replan loop that excludes a
+>   failed method and replans from the current state, and unordered subtasks run
+>   as claimable work items any worker may take.
+>
+> All three are covered by `tests/plan.lua`, `tests/goap.lua` and `tests/htn.lua`. This document remains
 > the fuller design for *if and when* planning needs to drop below the Lua line —
 > for performance, or for a raised atom cap, arenas, and unified HTN+GOAP in C.
 > The Lua version exists to tell us whether that is ever worth building. Read the
@@ -317,7 +323,10 @@ pair, and `ninja core-parity` fails the build if only one side gets it:
    per-domain planners keeping real vocabularies well under it. Bigger is cheap
    (bitset words) but widens the world-state struct copied per A* node — 256 is a
    good default. Confirm.
-2. **HTN ordering.** Total-order (SHOP-style, ordered subtasks) first — simpler,
+2. **HTN ordering.** (The Lua HTN plans total-order but lets a method mark its
+   subtasks `unordered`; those are planned in listed order and executed in any
+   order as work items, on the author's word that they are independent.)
+   Total-order (SHOP-style, ordered subtasks) first — simpler,
    deterministic, TigerStyle-friendly; partial-order decomposition deferred.
    Confirm that is enough for the orchestration cases you have in mind.
 3. **Action granularity & who may plan.** Primitives dispatch to tool / skill /

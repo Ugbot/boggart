@@ -2330,6 +2330,9 @@ M.EFFECTS = {
   -- compiled tasks and goal planning: running one makes gated tool calls
   run_plan = "mediated", define_task = "record", tasks = "read",
   goap = "mediated", define_action = "record", blackboard = "record",
+  htn = "mediated", define_htn = "record",
+  -- the HTN work board: taking or reporting an item only changes the board
+  take_work = "record", work_done = "record", work_failed = "record", work_items = "read",
   -- the shared edit blackboard
   claim = "record", release = "record", claims = "read",
   -- handing work to another principal, and answering a handoff
@@ -3507,6 +3510,14 @@ for name, def in pairs(require("plan").tools) do M.register(name, def) end
 -- states a goal world-state; A* over declared actions finds the tool ordering.
 -- See lua/goap.lua and lua/blackboard.lua.
 for name, def in pairs(require("goap").tools) do M.register(name, def) end
+
+-- HTN tools: compound tasks with alternative methods, planned with
+-- backtracking and run with a replan loop (define_htn/htn), and the shared work
+-- board an unordered method's subtasks are posted to, which any agent may take
+-- from (take_work/work_done/work_failed/work_items). See lua/htn.lua and
+-- lua/workitems.lua.
+for name, def in pairs(require("htn").tools) do M.register(name, def) end
+for name, def in pairs(require("workitems").tools) do M.register(name, def) end
 
 -- claims tools: the shared edit blackboard (claim/release/claims) so concurrent
 -- agents coordinate on files instead of colliding. See lua/claims.lua.

@@ -1655,6 +1655,8 @@ list(APPEND BOGGART_LUA_SUITES lifecycle)
 list(APPEND BOGGART_LUA_SUITES presets_mode)
 list(APPEND BOGGART_LUA_SUITES plan)
 list(APPEND BOGGART_LUA_SUITES goap)
+# BSWARM-81/82: HTN methods, backtracking, replan, unordered work items
+list(APPEND BOGGART_LUA_SUITES htn)
 list(APPEND BOGGART_LUA_SUITES plansup)
 list(APPEND BOGGART_LUA_SUITES claims)
 list(APPEND BOGGART_LUA_SUITES principals)

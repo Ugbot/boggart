@@ -50,6 +50,11 @@ whole.
 - **GOAP search + per-agent blackboard** — `lua/goap.lua` + `lua/blackboard.lua`:
   an **opt-in** planner; state a goal world-state, A* over declared actions finds
   the tool ordering from the blackboard. **Built, tested (20/20).**
+- **HTN methods, backtracking, replan, work items** — `lua/htn.lua` +
+  `lua/workitems.lua`: alternative methods with preconditions, backtracking
+  decomposition, replan from the current state on a failed step, and unordered
+  subtasks posted as work items that parallel workers claim. **Built, tested
+  (`tests/htn.lua`).**
 - **The C planner** — `planner.md`: the from-scratch HTN+GOAP core with arenas
   and TigerStyle discipline, unified over one world-state. **The destination if
   and when planning must drop below the Lua line** (performance, GOAP search at

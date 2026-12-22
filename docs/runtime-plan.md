@@ -18,7 +18,7 @@ the middle three.
 |---|---|---|
 | libuv loop + real worker threads | **done** | `src/lworker.c` — N threads, N loops, N interpreters |
 | **Blackboard** — shared coordination state | to build | C |
-| **HTN** — decompose a goal into a task network | to build | Lua over a C store |
+| **HTN** — decompose a goal into a task network | partial (Lua) | `lua/htn.lua` + `lua/workitems.lua`; the C store is still to build |
 | **Event gateway** — outside world triggers a plan | to build | C transport, Lua policy |
 | skills / tool-packs — the domain opinion | exists | `lua/skills/*` |
 | approval grades + subprocess jail — safety | partial | studio gate + one C hole |
@@ -106,6 +106,20 @@ methods plus their tools.
 Kept in Lua because a plan is data the agent should be able to write, inspect and
 rewrite — the same argument as tools and recipes — over a C-side work-item store
 (the blackboard) that Lua cannot corrupt.
+
+**Built so far (BSWARM-81/82).** `lua/htn.lua` has compound tasks with ordered
+methods (`pre`, `order`, subtasks that are tasks, GOAP actions, inline tools or
+`achieve` goals), SHOP-style planning with full backtracking under an expansion
+budget, and a replan loop: a failed step bans the method that chose it and the
+planner runs again from the current world state, bounded by `LIMITS.replans`.
+Unordered subtasks are posted as one group to `lua/workitems.lua`; any worker
+takes from it (the executor itself, an in-process `htn.work_once` loop, or a
+model through `take_work` / `work_done` / `work_failed`), each item goes to one
+worker under a lease, and the parent continues only when the whole group is
+done. A failed item fails the parent and replans. Tools: `define_htn`, `htn`.
+Not yet built: the store is a Lua table, so it is shared by one process's
+coroutines (a swarm), not across processes; `bb.take_work` in C is still the
+plan above. Covered by `tests/htn.lua`.
 
 ---
 
