@@ -16,9 +16,14 @@
 --     the text is queued as a prompt there through the serve's one door
 --     (control.enqueue_prompt). Replies in a thread the bot was summoned
 --     into keep the conversation going without another mention.
---   * progress. The thread hears when the turn starts and gets the answer
---     (or the failure) when it ends; a handoff that points at the thread's
---     session is posted there too.
+--   * progress. The thread hears when the turn starts, a line per tool call
+--     (at most TOOL_POSTS a turn), and the answer (or the failure) when it
+--     ends; a handoff that points at the thread's session is posted there too.
+--   * approvals. A Slack turn parks its gated calls (the serve's park path,
+--     as a /threads turn does) and asks in the thread. "approve [id]" and
+--     "reject [id] [reason]" answer it, and only from the person whose
+--     message started the turn: the ask is theirs, as a terminal's is the
+--     person at it. An unanswered ask expires on the serve's park deadline.
 --   * handoff accept. In a thread, "accept [id] [note]" and "decline [id]
 --     <reason>" answer a handoff (lua/handoff.lua) as the sender's
 --     principal, so only the addressee can take it, as everywhere else.
@@ -41,6 +46,8 @@ M.MAX_POST = 3500           -- characters of an answer posted back
 M.API = "https://slack.com/api/"
 M.now = os.time
 M.seen_max = 512            -- event ids remembered, against Slack's retries
+M.TOOL_POSTS = 15           -- tool lines posted per turn; past it, one "more" line
+M.TOOL_BRIEF = 120          -- characters of a tool's argument shown
 
 -- transport(method, args) -> response table | nil, why. Replaceable: tests
 -- (and an embedder with its own client) swap it; the default posts to the
@@ -119,9 +126,12 @@ end
 -- A thread's session is kept in kv so a summons after a restart continues
 -- the same conversation. Jobs in flight are this process's only.
 
-local jobs = {}             -- job id -> { channel, thread_ts, user }
+local jobs = {}             -- job id -> { channel, thread_ts, user, sid, seq, running, tools }
+local asks = {}             -- request id -> { channel, thread_ts, user, tool }
 local seen, seen_order = {}, {}
+local job_seq = 0
 M._jobs = jobs
+M._asks = asks
 
 local function kv_get(k) local st = bog and bog.store; return st and st.kv_get and st.kv_get(k) or nil end
 local function kv_set(k, v) local st = bog and bog.store; if st and st.kv_set then st.kv_set(k, v) end end
@@ -198,6 +208,42 @@ local function handoff_command(text)
   return { verb = verb, id = id, text = id and after or rest }
 end
 
+-- An approval answer, or nil when the text is something else.
+--   approve [<id>]            the one ask waiting in this thread, or that one
+--   reject|deny [<id>] [reason]
+local function approval_command(text)
+  local verb, rest = text:match("^(%a+)%s*(.-)%s*$")
+  verb = verb and verb:lower()
+  if verb == "deny" then verb = "reject" end
+  if verb ~= "approve" and verb ~= "reject" then return nil end
+  local id, after = rest:match("^(perm:[%w%-]+)%s*(.-)$")
+  return { verb = verb, id = id, text = id and after or rest }
+end
+
+local function answer_approval(cmd, who, channel, root)
+  local id = cmd.id
+  if not id then
+    local here = {}
+    for rid, a in pairs(asks) do
+      if a.channel == channel and a.thread_ts == root then here[#here + 1] = rid end
+    end
+    if #here == 0 then return "nothing is waiting for approval in this thread" end
+    if #here > 1 then
+      table.sort(here)
+      return "more than one call is waiting: name it (" .. table.concat(here, ", ") .. ")"
+    end
+    id = here[1]
+  end
+  local a = asks[id]
+  if not a or a.channel ~= channel or a.thread_ts ~= root then return "no call " .. id .. " waits in this thread" end
+  if a.user ~= who then return "only " .. tostring(a.user) .. ", who started this turn, can answer " .. id end
+  local ok, why = require("perm").resolve(id, cmd.verb)
+  if not ok then asks[id] = nil; return "cannot: " .. tostring(why) end
+  asks[id] = nil
+  return string.format("%s %s (%s) by %s", cmd.verb == "approve" and "approved" or "rejected", id,
+    tostring(a.tool), who)
+end
+
 local function answer_handoff(cmd, who, sid)
   local H = require("handoff")
   local id = cmd.id
@@ -227,9 +273,13 @@ end
 -- control.enqueue_prompt, so a Slack prompt is the same job any other is.
 function M.enqueue(text, sid)
   local control = package.loaded.control
-  if control and control.enqueue_prompt then return control.enqueue_prompt(text, "slack", { sid = sid }) end
+  -- approvals = "park": a gated call waits for an answer in the thread
+  -- instead of the serve's headless policy deciding it
+  if control and control.enqueue_prompt then
+    return control.enqueue_prompt(text, "slack", { sid = sid, approvals = "park" })
+  end
   local id = "slack-" .. tostring(M.now()) .. "-" .. tostring(math.random(1e6))
-  bog.events.emit("serve:prompt", { id = id, text = text, source = "slack", sid = tostring(sid) })
+  bog.events.emit("serve:prompt", { id = id, text = text, source = "slack", sid = tostring(sid), approvals = "park" })
   return id
 end
 
@@ -255,6 +305,11 @@ function M.on_event(team, ev, bot_user)
     return "refused: unbound user"
   end
   local text = strip_mentions(ev.text)
+  local acmd = approval_command(text)
+  if acmd then
+    M.post(channel, root, answer_approval(acmd, who, channel, root))
+    return "approval " .. acmd.verb
+  end
   local cmd = handoff_command(text)
   if cmd then
     M.post(channel, root, answer_handoff(cmd, who, sid))
@@ -268,7 +323,8 @@ function M.on_event(team, ev, bot_user)
     return "error"
   end
   local id = M.enqueue("[from " .. who .. " in Slack] " .. text, nsid)
-  jobs[id] = { channel = channel, thread_ts = root, user = who, sid = nsid }
+  job_seq = job_seq + 1
+  jobs[id] = { channel = channel, thread_ts = root, user = who, sid = nsid, seq = job_seq }
   return "queued " .. tostring(id)
 end
 
@@ -301,17 +357,78 @@ end
 
 -- ---- progress: the serve's events back into the thread ---------------------------------
 
+-- the running Slack job on a session, the newest when more than one
+local function job_on(session)
+  local sid = math.tointeger(tonumber(session))
+  if not sid then return nil end
+  local best
+  for _, j in pairs(jobs) do
+    if j.sid == sid and j.running and (not best or j.seq > best.seq) then best = j end
+  end
+  return best
+end
+M.job_on = job_on
+
+-- brief(name, input) -> one line naming what a tool call works on
+function M.brief(name, input)
+  local arg
+  if type(input) == "table" then
+    for _, k in ipairs({ "command", "file_path", "path", "pattern", "query", "url", "description" }) do
+      if type(input[k]) == "string" and input[k]:find("%S") then arg = input[k]; break end
+    end
+  end
+  local line = "`" .. tostring(name):gsub("`", "'") .. "`"
+  if arg then
+    arg = arg:gsub("[%c]+", " ")
+    -- a command line can carry a token: the same redaction the PR loop uses
+    local okr, red = pcall(function() return require("threadpr").redact(arg) end)
+    arg = okr and red or arg
+    if #arg > M.TOOL_BRIEF then arg = arg:sub(1, M.TOOL_BRIEF) .. "..." end
+    line = line .. " " .. arg:gsub("`", "'")
+  end
+  return line
+end
+
 local subs = {}
 function M.subscribe()
   if #subs > 0 then return end
   subs[#subs + 1] = bog.events.on("serve:running", function(_, ev)
     local j = ev and jobs[ev.id]
-    if j then M.post(j.channel, j.thread_ts, "on it") end
+    if j then j.running, j.tools = true, 0; M.post(j.channel, j.thread_ts, "on it") end
   end, { desc = "slack: say a summoned turn started", source = "slack.lua" })
+  subs[#subs + 1] = bog.events.on("tool:before", function(_, ev)
+    local j = ev and job_on(ev.session)
+    if not j or os.getenv("BOGGART_SLACK_TOOL_PROGRESS") == "0" then return end
+    j.tools = (j.tools or 0) + 1
+    if j.tools <= M.TOOL_POSTS then
+      M.post(j.channel, j.thread_ts, M.brief(ev.name, ev.input))
+    elseif j.tools == M.TOOL_POSTS + 1 then
+      M.post(j.channel, j.thread_ts, "(more tool calls; the rest are in the session)")
+    end
+  end, { desc = "slack: a line per tool call of a summoned turn", source = "slack.lua" })
+  subs[#subs + 1] = bog.events.on("permission:ask", function(_, ev)
+    local j = ev and type(ev.request_id) == "string" and job_on(ev.session)
+    if not j then return end
+    asks[ev.request_id] = { channel = j.channel, thread_ts = j.thread_ts, user = j.user, tool = ev.tool }
+    local why = type(ev.why) == "string" and ev.why ~= "" and (" (" .. ev.why .. ")") or ""
+    M.post(j.channel, j.thread_ts, string.format("approval needed: %s%s\n%s\n%s, reply `approve %s` or "
+      .. "`reject %s <reason>`.", M.brief(ev.tool, ev.input), why,
+      type(ev.summary) == "string" and ev.summary:sub(1, 500) or "", j.user, ev.request_id, ev.request_id))
+  end, { desc = "slack: ask a summoned turn's approval in its thread", source = "slack.lua" })
+  subs[#subs + 1] = bog.events.on("permission:resolved", function(_, ev)
+    local a = ev and asks[ev.request_id]
+    if not a then return end
+    asks[ev.request_id] = nil
+    -- answered elsewhere (the inbox, a client) or expired: the thread hears it
+    M.post(a.channel, a.thread_ts, string.format("%s: %s", tostring(ev.request_id), tostring(ev.decision)))
+  end, { desc = "slack: close an approval asked in a thread", source = "slack.lua" })
   subs[#subs + 1] = bog.events.on("serve:done", function(_, ev)
     local j = ev and jobs[ev.id]
     if not j then return end
     jobs[ev.id] = nil
+    for rid, a in pairs(asks) do
+      if a.channel == j.channel and a.thread_ts == j.thread_ts and a.user == j.user then asks[rid] = nil end
+    end
     local text
     if ev.cancelled then text = "cancelled"
     elseif ev.ok then

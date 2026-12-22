@@ -48,16 +48,26 @@
 - **Unknown people.** A message from an unbound Slack user runs nothing. The
   thread is told how to get bound. Anyone in a workspace can type at a bot,
   so unknown users are never run as the serve's owner.
-- **Progress.** The thread hears "on it" when the turn starts, then gets
-  the answer (or the failure) when the turn ends. A handoff created on the
-  thread's session is posted in the thread.
+- **Progress.** The thread hears "on it" when the turn starts, a line per
+  tool call naming the tool and what it works on (secrets redacted; at most
+  15 a turn, then one "more" line; `BOGGART_SLACK_TOOL_PROGRESS=0` turns
+  these lines off), then the answer (or the failure) when the turn ends. A
+  handoff created on the thread's session is posted in the thread.
+- **Approvals.** A Slack turn parks its gated calls instead of leaving them
+  to the serve's headless policy, and asks in the thread with the tool, its
+  argument, the reason and the request id. `approve [<id>]` and
+  `reject [<id>] [reason]` (or `deny`) answer it. Only the person whose
+  message started the turn can answer, since anyone in the channel can type
+  in the thread. The id can be left out when one call is waiting. An ask
+  answered elsewhere (the serve's approval inbox) is closed in the thread,
+  and one nobody answers expires on the serve's park deadline
+  (`BOGGART_SERVE_PARK_TIMEOUT`).
 - **Handoff accept.** In the thread, `accept [<id>] [note]` and
   `decline [<id>] <reason>` answer a handoff ([handoff](team.md)) as the
   sender's principal. As everywhere else, only the addressee can take it.
 
 ## Not yet
 
-Approvals are not asked in Slack: a gated call in a Slack turn resolves
-through the serve's headless policy. Tool-by-tool progress, Slack's
-interactive buttons, and other chat services (Telegram, DingTalk) are not
-built yet.
+Approvals are answered by typing in the thread. Slack's interactive buttons
+(which need the app's interactivity URL) and other chat services (Telegram,
+DingTalk) are not built yet.

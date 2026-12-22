@@ -17,6 +17,11 @@
 --   5. handoff: one offered on the thread's session is posted there;
 --      "accept" from someone else is refused; from the addressee it is
 --      accepted as their principal.
+--   6. tool progress and approvals: a running Slack turn posts a line per
+--      tool call (secrets redacted, capped per turn), nothing for other
+--      sessions; its gated calls are parked and asked in the thread, and
+--      only the person who started the turn can approve or reject them; an
+--      ask answered elsewhere is closed in the thread.
 if package.config:sub(1, 1) == "\\" then return 0 end
 local json = require("json")
 local proc = require("proc")
@@ -110,6 +115,7 @@ eq(c, 200, "a bound user's mention")
 eq(#queued, 1, "queues one prompt")
 local job = queued[1] or {}
 eq(job.source, "slack", "from the slack surface")
+eq(job.approvals, "park", "its gated calls are parked, to be asked in the thread")
 ck(tostring(job.text):find("summarise the release notes", 1, true), "with the text, mention stripped")
 ck(not tostring(job.text):find("<@UBOT>", 1, true), "no mention markup in the prompt")
 ck(tostring(job.text):find("human:ana", 1, true), "saying who asked")
@@ -173,6 +179,58 @@ deliver(event({ type = "message", channel = "C1", user = "UBO", ts = "201.5", th
                 text = "decline " .. row2.id .. " no time this week" }))
 eq(H.get(row2.id).state, "declined", "a decline by id")
 eq(H.get(row2.id).reason, "no time this week", "with its reason")
+
+-- ---- 6. tool progress and approvals --------------------------------------------------------
+local perm = require("perm")
+local job3 = queued[3]
+local sid3 = tonumber(job3.sid)
+bog.events.emit("serve:running", { id = job3.id, text = job3.text, source = "slack" })
+local p0 = #posts
+bog.events.emit("tool:before", { session = sid3, name = "bash",
+  input = { command = "curl -H 'Authorization: Bearer sk-live-123' https://x" } })
+eq(#posts, p0 + 1, "a tool call of a running Slack turn is posted")
+eq(last_post().thread_ts, "400.1", "in its thread")
+ck(last_post().text:find("`bash` curl", 1, true), "naming the tool and its command: " .. tostring(last_post().text))
+ck(not last_post().text:find("sk-live-123", 1, true), "with the token redacted")
+bog.events.emit("tool:before", { session = 999999, name = "bash", input = { command = "ls" } })
+eq(#posts, p0 + 1, "a tool call in some other session is not posted")
+SL.TOOL_POSTS = 2
+for i = 1, 4 do bog.events.emit("tool:before", { session = sid3, name = "read", input = { file_path = "f" .. i } }) end
+eq(#posts, p0 + 3, "past TOOL_POSTS a turn, one 'more' line and then quiet")
+ck(last_post().text:find("more tool calls", 1, true), "the 'more' line")
+
+local rec = { name = "bash", summary = "delete the build directory", input = { command = "rm -rf build" },
+              session = sid3, why = "writes outside the workspace" }
+local rid = perm.track(rec)
+ck(last_post().text:find("approval needed", 1, true) and last_post().text:find(rid, 1, true),
+   "a parked call is asked in the thread: " .. tostring(last_post().text))
+eq(last_post().thread_ts, "400.1", "the thread of the turn that asked")
+c, b = deliver(event({ type = "message", channel = "C1", user = "UBO", ts = "400.5", thread_ts = "400.1", text = "approve" }))
+ck(type(b) == "table" and tostring(b.did):find("approval approve"), "bo's approve is read as an answer")
+ck(last_post().text:find("only human:ana", 1, true), "but the ask is ana's: " .. tostring(last_post().text))
+eq(rec.decision, nil, "still waiting")
+local qn = #queued
+deliver(event({ type = "message", channel = "C1", user = "UANA", ts = "400.6", thread_ts = "400.1", text = "approve" }))
+eq(rec.decision, "approve", "ana approves the one waiting call without naming it")
+ck(last_post().text:find("^approved " .. rid:gsub("%p", "%%%0")), "and the thread hears it")
+eq(#queued, qn, "an approval is not also a prompt")
+perm.settle(rec)
+
+local r2 = { name = "write", summary = "a", input = { file_path = "/etc/x" }, session = sid3 }
+local r3 = { name = "write", summary = "b", input = { file_path = "/etc/y" }, session = sid3 }
+local id2, id3 = perm.track(r2), perm.track(r3)
+deliver(event({ type = "message", channel = "C1", user = "UANA", ts = "400.7", thread_ts = "400.1", text = "approve" }))
+ck(last_post().text:find("more than one", 1, true), "two waiting calls: the answer must name one")
+eq(r2.decision, nil, "neither is decided")
+deliver(event({ type = "message", channel = "C1", user = "UANA", ts = "400.8", thread_ts = "400.1",
+                text = "reject " .. id2 .. " not that file" }))
+eq(r2.decision, "reject", "a reject by id")
+eq(r3.decision, nil, "the other still waits")
+perm.settle(r2)
+assert(perm.resolve(id3, "approve"))
+perm.settle(r3)
+ck(last_post().text:find(id3 .. ": approve", 1, true), "an ask answered elsewhere is closed in the thread")
+eq(SL._asks[id3], nil, "and forgotten")
 
 C.stop()
 io.write(string.format("slack: %d checks, %d failed\n", count, fails))
