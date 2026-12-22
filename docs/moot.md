@@ -43,7 +43,31 @@ One JSON object per version:
 | `merged` | other versions this one also replaces: how a conflict is settled |
 | `deleted` | `true` makes this version a tombstone, which has no body |
 | `body` | the content, an object. Its shape is the kind's |
-| `sig` | reserved for a signature over the rest; carried, not yet checked (signed skill-packs are separate work) |
+| `sig` | the author's signature over the rest, `p256:<public key hex>:<signature hex>` ([signatures](#signatures)); absent when unsigned |
+
+### Signatures
+
+A version is signed by its author (`from`) when the build has ECDSA (all but
+Windows): P-256 over SHA-256 of `boggart-moot/1\n` and the version's JSON
+without `sig`, keys sorted. The key is the principal's signing key, the same
+one [signed skill packs](extensions.md) use, kept sealed in the credential
+store; `sig` carries the public key and the signature.
+
+At read, and when a hub takes a push:
+
+- a `sig` that does not verify (the version changed after signing) is
+  refused, and the file is reported like any malformed one;
+- a `sig` that verifies with a key other than the one recorded for its
+  author (kv `signing_key:<principal>`) is refused: it claims an author it
+  cannot prove;
+- a good `sig` by a key nobody recorded is read, as `signed` rather than
+  `trusted`;
+- a version without `sig` is read as `unsigned`, so files from older writers
+  still load. Setting kv `team.require_signed` to `1` refuses unsigned
+  versions from any author whose key is recorded.
+
+`boggart team artifacts` marks unsigned versions and keys not recorded;
+`--json` has a `signed` field (`trusted`, `signed` or `unsigned`).
 
 A version's **ref** is `<hlc>-<site>`. Refs order versions: by clock, then
 by site, which settles a tie the same way on every machine.
@@ -146,7 +170,8 @@ and agent specs.
   signed artifacts. Handoffs do load: a handoff created with a team is
   written here and read back into each machine's handoff table
   ([between machines](team.md#between-machines)).
-- Signatures (`sig`) are not checked, and tool bodies cannot travel.
+- Tool bodies cannot travel: what a signed version may run is the trust
+  tiers' decision (BTEAM-19).
 - A serve can be a hub for these artifacts over HTTP: push and pull by
   watermark, with the same files and the same rule
   ([the hub](team.md#the-hub)).

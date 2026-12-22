@@ -113,6 +113,10 @@ local function check(scope, art)
   strip_nulls(art)
   local why = moot.validate(art)
   if why then return why end
+  -- Refused here as well as at read, so a forged version never reaches the
+  -- hub's disk or another member's pull.
+  local signed, serr = moot.check_sig(art)
+  if not signed then return serr end
   if not moot.valid_scope(scope) then return "not a team name: '" .. tostring(scope) .. "'" end
   local okj, enc = pcall(json.encode, art)
   if not okj or #enc > moot.MAX_BYTES then return "larger than " .. moot.MAX_BYTES .. " bytes" end

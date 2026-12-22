@@ -22,6 +22,17 @@
 -- past every hlc this site has read, so an edit made after pulling someone's
 -- version always sorts after it even when the two clocks disagree.
 --
+-- Signatures: a version written here is signed by its author (`from`) with
+-- the principal's P-256 key (the one signed skill-packs use, src/lauth.c),
+-- when this build has ECDSA. sig is "p256:<public key hex>:<signature hex>"
+-- over "boggart-moot/1\n" .. the canonical JSON of every other field. At read
+-- a version whose sig does not verify, or that is signed with a key other
+-- than the one recorded for its author, is ignored like any malformed file:
+-- it claims an author it cannot prove. An unsigned version (an older writer,
+-- a build without ECDSA) is still read, and reported unsigned; setting kv
+-- team.require_signed refuses unsigned versions from any author whose key is
+-- recorded, which closes forgery by leaving the signature off.
+--
 -- Who sees what is lua/access.lua's rule; read() and everything built on it
 -- (the skill loader, `boggart team artifacts`) serve only what the principal
 -- may see. Bodies are data (JSON), never code: a team skill carries
@@ -137,6 +148,65 @@ function M.validate(a)
   return nil
 end
 
+-- ---- signatures --------------------------------------------------------------------
+
+M.SIG_PREFIX = "p256:"
+
+local function auth_c() return rawget(_G, "auth") end
+function M.can_sign() local a = auth_c(); return a ~= nil and a.sign ~= nil and a.verify ~= nil end
+
+-- The bytes a sig covers. Encoded, decoded and encoded again so the signer
+-- and every reader hash the same text: json sorts keys, and a number that
+-- does not survive a round trip unchanged (a long float) is settled by the
+-- first one, which is what readers decode.
+function M.sig_message(a)
+  local t = {}
+  for k, x in pairs(a) do if k ~= "sig" then t[k] = x end end
+  return "boggart-moot/1\n" .. json.encode(json.decode(json.encode(t)))
+end
+
+local function kv(k)
+  local st = store()
+  if not st then return nil end
+  local ok, v = pcall(st.kv_get, k)
+  return ok and v or nil
+end
+
+-- check_sig(a) -> status | nil, why. status: "unsigned", "signed" (a good
+-- signature by a key nobody recorded for the author) or "trusted" (by the
+-- key recorded for the author, lua/skillpack.lua's signing_key:<principal>).
+function M.check_sig(a)
+  local SP = require("skillpack")
+  local known = SP.key_of(a.from)
+  if a.sig == nil then
+    local strict = kv("team.require_signed")
+    if known and (strict == "1" or strict == "true" or strict == "yes") then return nil, "unsigned, and " .. a.from .. " signs" end
+    return "unsigned"
+  end
+  local key, sig = a.sig:match("^p256:(04%x+):(%x+)$")
+  if not key or #key ~= 130 or #sig ~= 128 then return nil, "sig is not p256:<key>:<signature>" end
+  key = key:lower()
+  local au = auth_c()
+  -- A build without ECDSA cannot tell a good signature from a forged one;
+  -- it reads the version as unsigned rather than vouching for it.
+  if not (au and au.verify) then return "unsigned" end
+  local good = au.verify(key, M.sig_message(a), sig)
+  if not good then return nil, "the signature does not verify" end
+  if known and known ~= key then return nil, "signed as " .. a.from .. " with a key that is not theirs" end
+  return known and "trusted" or "signed"
+end
+
+-- sign(a) -> sig | nil, err: a's author signs it. The author's key is made on
+-- first use and recorded as theirs.
+function M.sign(a)
+  local SP = require("skillpack")
+  local key, kerr = SP.my_key(a.from)
+  if not key then return nil, kerr end
+  local sig, serr = auth_c().sign(a.from, M.sig_message(a))
+  if not sig then return nil, serr end
+  return M.SIG_PREFIX .. key .. ":" .. sig
+end
+
 -- ---- the binding ------------------------------------------------------------------
 
 function M.root(opts)
@@ -192,8 +262,13 @@ function M.scan(root)
                   if not why and M.ref(a) ~= name then why = "file name is not its hlc-site" end
                 end
               end
+              local signed
+              if not why then
+                local st, serr = M.check_sig(art)
+                if st then signed = st else why = serr end
+              end
               if why then errors[#errors + 1] = { path = path, error = why }
-              else versions[#versions + 1] = { art = art, scope = scope, path = path } end
+              else versions[#versions + 1] = { art = art, scope = scope, path = path, signed = signed } end
             end
           end
         end
@@ -251,7 +326,7 @@ function M.merge(versions)
         local a = win.art
         out[key] = { kind = a.kind, id = a.id, from = a.from, to = a.to, owner = a.from, body = a.body,
                      version = M.ref(a), teams = teams, private = private, conflicts = conflicts,
-                     versions = #vs, path = win.path }
+                     versions = #vs, path = win.path, signed = win.signed }
       end
     end
   end
@@ -314,6 +389,11 @@ function M.write(w, opts)
   art.hlc = M.hlc_now(opts.wall_ms)
   local why = M.validate(art)
   if why then return nil, why end
+  if opts.sign ~= false and M.can_sign() then
+    local sig, serr = M.sign(art)
+    if not sig then return nil, "could not sign as " .. art.from .. ": " .. tostring(serr) end
+    art.sig = sig
+  end
   local dir = table.concat({ root, scope, w.kind, w.id }, "/")
   sys.mkdir_p(dir)
   local path = dir .. "/" .. M.ref(art) .. ".json"
@@ -437,8 +517,9 @@ end
 -- ---- CLI (boggart team artifacts|share|move; lua/access.lua parses) ---------------
 
 local function row(m)
-  return string.format("%-8s %-28s %-24s %s%s", m.kind, m.id,
+  return string.format("%-8s %-28s %-24s %s%s%s", m.kind, m.id,
     #m.teams > 0 and table.concat(m.teams, ",") or "(private)", m.from,
+    m.signed == "unsigned" and "  unsigned" or (m.signed == "signed" and "  (key not recorded)" or ""),
     #m.conflicts > 0 and ("  conflicts: " .. #m.conflicts) or "")
 end
 
@@ -449,7 +530,7 @@ function M.cli(verb, rest, flags)
     if flags.json then
       local out = {}
       for i, m in ipairs(list) do
-        out[i] = { kind = m.kind, id = m.id, from = m.from, version = m.version,
+        out[i] = { kind = m.kind, id = m.id, from = m.from, version = m.version, signed = m.signed,
                    teams = #m.teams > 0 and m.teams or json.array,
                    conflicts = #m.conflicts > 0 and m.conflicts or json.array }
       end

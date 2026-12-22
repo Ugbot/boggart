@@ -20,6 +20,11 @@
 --      name comes first; a team role is not changed through `boggart role`;
 --      a body with a member it cannot read is no role at all; a stored role
 --      is shared with `boggart team share role`.
+--   7. signatures: a version is signed by its author; one whose body was
+--      changed after signing, or that names ana but carries someone else's
+--      key, is ignored at read and refused by a hub; an unsigned version
+--      reads as unsigned, and team.require_signed refuses it from an author
+--      whose key is recorded.
 if package.config:sub(1, 1) == "\\" then return 0 end
 local json = require("json")
 
@@ -249,6 +254,65 @@ local shared = M.get("role", "localrole", { root = M.root_override, principal = 
 eq(shared and table.concat(shared.body.members, ","), "tool:grep,tool:read", "the role's members are its body")
 eq(shared and shared.body.model, "m1", "and its model")
 M.root_override = nil
+
+-- ---- 7. signatures -------------------------------------------------------------------
+if M.can_sign() then
+  local util = require("util")
+  local sroot = base .. "/signed/.boggart/team"
+  local so = { root = sroot, site = "5151", principal = "human:ana" }
+  local sa, spath = M.write({ kind = "note", id = "plan", body = { text = "ship friday", n = 0.1 }, scope = "eng" }, so)
+  ck(sa and type(sa.sig) == "string" and sa.sig:sub(1, 5) == "p256:", "a version is written signed")
+  M.invalidate()
+  local sm = M.get("note", "plan", so)
+  eq(sm and sm.signed, "trusted", "and reads as signed by the key recorded for ana")
+
+  -- the body changed after signing
+  local raw = util.read_file(spath)
+  assert(util.write_file(spath, (raw:gsub("ship friday", "ship never"))))
+  M.invalidate()
+  local _, serrs = M.all({ root = sroot })
+  eq(M.get("note", "plan", so), nil, "a version edited after signing is not read")
+  ck(serrs[1] and serrs[1].error:find("does not verify", 1, true), "and is reported: " .. tostring(serrs[1] and serrs[1].error))
+  assert(util.write_file(spath, raw))
+
+  -- mallory writes as ana, signing with her own key
+  local SP = require("skillpack")
+  local mkey = SP.my_key("human:mallory")
+  local forged = { v = 1, kind = "note", id = "plan", from = "human:ana", hlc = M.hlc_now(), site = "6666",
+                   prev = M.ref(sa), body = { text = "wire the money" } }
+  forged.sig = "p256:" .. mkey .. ":" .. auth.sign("human:mallory", M.sig_message(forged))
+  local fdir = sroot .. "/eng/note/plan"
+  assert(util.write_file(fdir .. "/" .. M.ref(forged) .. ".json", json.encode(forged)))
+  M.invalidate()
+  local pm = M.get("note", "plan", so)
+  eq(pm and pm.body.text, "ship friday", "a version claiming ana with another key is not read")
+  local hub = require("teamhub").accept("human:ana", { { scope = "eng", art = forged } }, base .. "/hubroot")
+  eq(hub and hub.accepted, 0, "nor accepted by a hub")
+  ck(hub and hub.rejected[1] and hub.rejected[1].error:find("not theirs", 1, true), "the hub says why")
+
+  -- a good signature by a key nobody recorded
+  local za = M.write({ kind = "note", id = "zed", body = { text = "hi" }, scope = "eng" },
+                     { root = sroot, site = "7777", principal = "human:zed" })
+  ck(za and za.sig, "zed signs too")
+  bog.store.kv_set("signing_key:human:zed", "")
+  M.invalidate()
+  eq(M.get("note", "zed", so) and M.get("note", "zed", so).signed, "signed", "with no key recorded it reads as signed, not trusted")
+
+  -- unsigned
+  local ua = M.write({ kind = "note", id = "old", body = { text = "before keys" }, scope = "eng" },
+                     { root = sroot, site = "8888", principal = "human:ana", sign = false })
+  eq(ua and ua.sig, nil, "sign = false writes unsigned")
+  M.invalidate()
+  eq(M.get("note", "old", so) and M.get("note", "old", so).signed, "unsigned", "an unsigned version reads as unsigned")
+  bog.store.kv_set("team.require_signed", "1")
+  M.invalidate()
+  eq(M.get("note", "old", so), nil, "team.require_signed refuses it: ana signs")
+  ck(M.get("note", "plan", so) ~= nil, "her signed versions still read")
+  bog.store.kv_set("team.require_signed", "")
+  M.invalidate()
+else
+  io.write("SKIP 7: this build has no ECDSA; versions are unsigned here\n")
+end
 
 if fails > 0 then io.write("FAIL moot: ", fails, " of ", count, " check(s)\n"); os.exit(1) end
 print("moot: " .. count .. " checks passed")
