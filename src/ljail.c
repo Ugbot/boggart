@@ -14,6 +14,10 @@
  *                               these variables from ours; otherwise all of it
  *   fallback     "refuse" | "none"  what to do where there is no backend
  *                               (default "refuse": exit 125, nothing runs)
+ *   ports        [1..65535...]  with network "loopback": the only TCP ports
+ *                               (Seatbelt: localhost:<port>; Landlock: the port)
+ *   read_roots   [abs path...]  Linux only: the only trees it may read or run
+ *                               from (write_roots are readable too)
  *
  * A field that is not one of these, or a value of the wrong type, is exit 2
  * and the program is never started: a typo in a policy must not quietly turn
@@ -34,9 +38,28 @@
  * no reason anyone can see. What this jail is for is keeping a command's
  * effects inside the workspace, which is about writes and the network.
  *
- * Elsewhere there is no backend yet (Linux Landlock is the next one); the
- * jail refuses unless the profile says fallback "none".
+ * Linux: Landlock for the filesystem and seccomp for the network, after
+ * PR_SET_NO_NEW_PRIVS (both need it, and it keeps a setuid program from
+ * shedding them). The limits are the kernel's, and are stated rather than
+ * papered over:
+ *   - Landlock is an allow-list: it cannot take one path away from a tree it
+ *     allows. read_deny is therefore not enforced there; a profile that must
+ *     hold reads gives read_roots, the only trees the program may read.
+ *   - network "deny" is a seccomp filter: socket() for AF_INET, AF_INET6 and
+ *     AF_PACKET fails with EACCES (as does io_uring, which can open sockets
+ *     without socket()). AF_UNIX is untouched: those are files.
+ *   - network "loopback" needs Landlock ABI 4 (TCP port rules) and a list of
+ *     ports. Landlock matches ports, not addresses, so it means "TCP to these
+ *     ports"; UDP and raw IP are refused by the seccomp filter. Without ABI 4
+ *     or ports it is exit 2: a loopback that silently allowed everything, or
+ *     nothing, would be a different policy from the one asked for.
+ *
+ * Elsewhere (Windows, or a Linux kernel without Landlock) there is no backend;
+ * the jail refuses unless the profile says fallback "none".
  */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE /* O_PATH */
+#endif
 #include "ljail.h"
 
 #include <errno.h>
@@ -56,19 +79,49 @@
 
 #if defined(__APPLE__)
 #include <sandbox.h>
-#define JAIL_BACKEND "seatbelt"
-#else
-#define JAIL_BACKEND NULL
+#elif defined(__linux__)
+#include <fcntl.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/prctl.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/socket.h>
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
 #endif
 
 int luaopen_boggart_json(lua_State *L);
 
-const char *boggart_jail_backend(void) { return JAIL_BACKEND; }
+#if defined(__linux__)
+static int landlock_abi(void);
+#endif
+
+const char *boggart_jail_backend(void) {
+#if defined(__APPLE__)
+  return "seatbelt";
+#elif defined(__linux__)
+  return landlock_abi() >= 1 ? "landlock" : NULL;
+#else
+  return NULL;
+#endif
+}
+
+int boggart_jail_abi(void) {
+#if defined(__linux__)
+  int v = landlock_abi();
+  return v > 0 ? v : 0;
+#else
+  return 0;
+#endif
+}
 
 #define JAIL_EXIT_USAGE 2    /* bad arguments or profile: nothing ran */
 #define JAIL_EXIT_REFUSED 125 /* no sandbox could be applied: nothing ran */
 #define JAIL_EXIT_NOEXEC 127 /* sandboxed, but the program could not start */
 
+#if defined(__APPLE__)
 /* ---- a growable string ----------------------------------------------------- */
 typedef struct { char *p; size_t n, cap; } sbuf;
 
@@ -96,6 +149,8 @@ static void sb_quoted(sbuf *b, const char *s) {
   sb_puts(b, "\"");
 }
 
+#endif
+
 /* ---- the profile ----------------------------------------------------------- */
 #define MAX_LIST 256
 
@@ -103,6 +158,8 @@ typedef struct {
   const char *write_roots[MAX_LIST]; int n_write;
   const char *read_deny[MAX_LIST];   int n_deny;
   const char *env_allow[MAX_LIST];   int n_env; int has_env;
+  const char *read_roots[MAX_LIST];  int n_read; int has_read;
+  int ports[MAX_LIST];               int n_ports;
   const char *network;   /* allow | loopback | deny */
   const char *fallback;  /* refuse | none */
   int tmp;
@@ -134,6 +191,27 @@ static int read_list(lua_State *L, const char *field, const char **out, int *n) 
     }
     out[(*n)++] = lua_tostring(L, -1); /* the decoded table keeps it alive */
     lua_pop(L, 1);
+  }
+  return 0;
+}
+
+/* ports: a list of integers 1..65535. */
+static int read_ports(lua_State *L, profile *p) {
+  if (!lua_istable(L, -1)) return fail(JAIL_EXIT_USAGE, "profile field 'ports' must be a list of port numbers%s", "");
+  lua_Integer len = (lua_Integer)lua_rawlen(L, -1);
+  if (len > MAX_LIST) return fail(JAIL_EXIT_USAGE, "profile field 'ports' has too many entries%s", "");
+  lua_pushnil(L);
+  while (lua_next(L, -2)) {
+    lua_pop(L, 1);
+    if (!lua_isinteger(L, -1)) { lua_pop(L, 1); return fail(JAIL_EXIT_USAGE, "profile field 'ports' must be a list of port numbers%s", ""); }
+  }
+  for (lua_Integer i = 1; i <= len; i++) {
+    lua_rawgeti(L, -1, i);
+    int isnum = 0;
+    lua_Integer v = lua_tointegerx(L, -1, &isnum);
+    lua_pop(L, 1);
+    if (!isnum || v < 1 || v > 65535) return fail(JAIL_EXIT_USAGE, "profile field 'ports' must be a list of port numbers 1..65535%s", "");
+    p->ports[p->n_ports++] = (int)v;
   }
   return 0;
 }
@@ -171,6 +249,13 @@ static int parse_profile(lua_State *L, const char *json, profile *p) {
         if (p->write_roots[i][0] != '/') rc = fail(JAIL_EXIT_USAGE, "write root '%s' is not an absolute path", p->write_roots[i]);
     } else if (!strcmp(k, "read_deny")) rc = read_list(L, k, p->read_deny, &p->n_deny);
     else if (!strcmp(k, "env_allow")) { rc = read_list(L, k, p->env_allow, &p->n_env); p->has_env = 1; }
+    else if (!strcmp(k, "read_roots")) {
+      rc = read_list(L, k, p->read_roots, &p->n_read);
+      p->has_read = 1;
+      for (int i = 0; !rc && i < p->n_read; i++)
+        if (p->read_roots[i][0] != '/') rc = fail(JAIL_EXIT_USAGE, "read root '%s' is not an absolute path", p->read_roots[i]);
+    }
+    else if (!strcmp(k, "ports")) rc = read_ports(L, p);
     else if (!strcmp(k, "network")) rc = read_word(L, k, &p->network, NETWORK);
     else if (!strcmp(k, "fallback")) rc = read_word(L, k, &p->fallback, FALLBACK);
     else if (!strcmp(k, "tmp")) {
@@ -183,6 +268,7 @@ static int parse_profile(lua_State *L, const char *json, profile *p) {
   return 0; /* the decoded table stays on the stack: it owns the strings */
 }
 
+#if defined(__APPLE__)
 /* ---- SBPL generation ------------------------------------------------------- */
 
 /* Seatbelt matches the resolved path, so a root named through a link
@@ -283,13 +369,31 @@ static char *build_sbpl(const profile *p) {
    * write rules above already decide which of those can be created. */
   if (strcmp(p->network, "allow") != 0) {
     sb_puts(&b, "(deny network-outbound (remote ip))\n(deny network-inbound (local ip))\n(deny network-bind (local ip))\n");
-    if (!strcmp(p->network, "loopback"))
-      sb_puts(&b, "(allow network-outbound (remote ip \"localhost:*\"))\n"
-                  "(allow network-inbound (local ip \"localhost:*\"))\n"
-                  "(allow network-bind (local ip \"localhost:*\"))\n");
+    if (!strcmp(p->network, "loopback")) {
+      if (p->n_ports == 0) {
+        sb_puts(&b, "(allow network-outbound (remote ip \"localhost:*\"))\n"
+                    "(allow network-inbound (local ip \"localhost:*\"))\n"
+                    "(allow network-bind (local ip \"localhost:*\"))\n");
+      } else {
+        /* the same three rules, narrowed to the listed ports */
+        static const char *const OP[] = { "network-outbound", "network-inbound", "network-bind" };
+        static const char *const ADDR[] = { "remote ip", "local ip", "local ip" };
+        for (int r = 0; r < 3; r++) {
+          sb_puts(&b, "(allow ");
+          sb_puts(&b, OP[r]);
+          for (int i = 0; i < p->n_ports; i++) {
+            char one[64];
+            snprintf(one, sizeof one, " (%s \"localhost:%d\")", ADDR[r], p->ports[i]);
+            sb_puts(&b, one);
+          }
+          sb_puts(&b, ")\n");
+        }
+      }
+    }
   }
   return b.p;
 }
+#endif
 
 /* ---- running it ------------------------------------------------------------ */
 
@@ -334,6 +438,218 @@ static int usage(void) {
   return JAIL_EXIT_USAGE;
 }
 
+/* ---- Linux: Landlock + seccomp ---------------------------------------------- */
+#if defined(__linux__)
+/* The Landlock ABI is spelled out here rather than taken from
+ * <linux/landlock.h>: a build host's headers can be older than the kernel the
+ * binary runs on, and the syscall numbers and structs are fixed by the kernel's
+ * ABI (444..446 on every architecture). */
+#define LL_CREATE_RULESET 444
+#define LL_ADD_RULE 445
+#define LL_RESTRICT_SELF 446
+#define LL_CREATE_RULESET_VERSION (1U << 0)
+#define LL_RULE_PATH_BENEATH 1
+#define LL_RULE_NET_PORT 2
+
+#define LL_FS_EXECUTE (1ULL << 0)
+#define LL_FS_WRITE_FILE (1ULL << 1)
+#define LL_FS_READ_FILE (1ULL << 2)
+#define LL_FS_READ_DIR (1ULL << 3)
+#define LL_FS_REMOVE_DIR (1ULL << 4)
+#define LL_FS_REMOVE_FILE (1ULL << 5)
+#define LL_FS_MAKE_CHAR (1ULL << 6)
+#define LL_FS_MAKE_DIR (1ULL << 7)
+#define LL_FS_MAKE_REG (1ULL << 8)
+#define LL_FS_MAKE_SOCK (1ULL << 9)
+#define LL_FS_MAKE_FIFO (1ULL << 10)
+#define LL_FS_MAKE_BLOCK (1ULL << 11)
+#define LL_FS_MAKE_SYM (1ULL << 12)
+#define LL_FS_REFER (1ULL << 13)    /* ABI 2 */
+#define LL_FS_TRUNCATE (1ULL << 14) /* ABI 3 */
+#define LL_NET_BIND_TCP (1ULL << 0)    /* ABI 4 */
+#define LL_NET_CONNECT_TCP (1ULL << 1) /* ABI 4 */
+
+struct ll_ruleset_attr { uint64_t handled_access_fs; uint64_t handled_access_net; };
+struct ll_path_beneath { uint64_t allowed_access; int32_t parent_fd; } __attribute__((packed));
+struct ll_net_port { uint64_t allowed_access; uint64_t port; };
+
+static int landlock_abi(void) {
+  static int cached = -2;
+  if (cached == -2) {
+    long v = syscall(LL_CREATE_RULESET, NULL, 0, LL_CREATE_RULESET_VERSION);
+    cached = v < 0 ? 0 : (int)v;
+  }
+  return cached;
+}
+
+/* The rights that apply to a file, as opposed to a directory: a rule on a
+ * file that names a directory right is EINVAL. */
+#define LL_FILE_RIGHTS (LL_FS_EXECUTE | LL_FS_WRITE_FILE | LL_FS_READ_FILE | LL_FS_TRUNCATE)
+
+typedef struct { int fd; uint64_t write, read; } ll_ctx;
+
+/* One path_beneath rule. A path that does not exist is skipped: nothing can
+ * be written under a directory that is not there, and its parent is not
+ * writable unless it is itself a root. */
+static int ll_allow(ll_ctx *c, const char *path, uint64_t access) {
+  int pfd = open(path, O_PATH | O_CLOEXEC);
+  if (pfd < 0) return 0;
+  /* a right the ruleset does not handle is EINVAL; it is unrestricted anyway */
+  access &= c->write | c->read;
+  struct stat st;
+  if (fstat(pfd, &st) == 0 && !S_ISDIR(st.st_mode)) access &= LL_FILE_RIGHTS;
+  struct ll_path_beneath pb = { .allowed_access = access, .parent_fd = pfd };
+  long rc = access ? syscall(LL_ADD_RULE, c->fd, LL_RULE_PATH_BENEATH, &pb, 0) : 0;
+  int e = errno;
+  close(pfd);
+  if (rc != 0) { fprintf(stderr, "jail: landlock rule for %s: %s\n", path, strerror(e)); return JAIL_EXIT_REFUSED; }
+  return 0;
+}
+
+/* The temp and cache dirs a build writes to, as on macOS: $TMPDIR, /tmp,
+ * /var/tmp, /dev/shm and the XDG cache dir (compilers, ccache, go). */
+static int ll_allow_tmp(ll_ctx *c, uint64_t access) {
+  int rc = 0;
+  const char *t = getenv("TMPDIR");
+  if (t && t[0] == '/') rc |= ll_allow(c, t, access);
+  rc |= ll_allow(c, "/tmp", access);
+  rc |= ll_allow(c, "/var/tmp", access);
+  rc |= ll_allow(c, "/dev/shm", access);
+  char cache[PATH_MAX];
+  const char *x = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
+  if (x && x[0] == '/') rc |= ll_allow(c, x, access);
+  else if (home && home[0] == '/' && snprintf(cache, sizeof cache, "%s/.cache", home) < (int)sizeof cache)
+    rc |= ll_allow(c, cache, access);
+  return rc ? JAIL_EXIT_REFUSED : 0;
+}
+
+#if defined(__x86_64__)
+#define JAIL_AUDIT_ARCH AUDIT_ARCH_X86_64
+#elif defined(__aarch64__)
+#define JAIL_AUDIT_ARCH AUDIT_ARCH_AARCH64
+#endif
+#ifndef __NR_io_uring_setup
+#define __NR_io_uring_setup 425
+#endif
+
+/* deny: socket(AF_INET | AF_INET6 | AF_PACKET) is EACCES. loopback: an IP
+ * socket that is not a stream (UDP, raw) is EACCES; TCP is left to Landlock's
+ * port rules. In both, io_uring_setup is EACCES, since io_uring can open a
+ * socket without calling socket(). Another architecture's syscall table (x32,
+ * a 32-bit binary) would read the numbers differently, so it is killed. */
+static int install_net_filter(const char *network) {
+#if defined(JAIL_AUDIT_ARCH) && defined(__NR_socket)
+  int loopback = !strcmp(network, "loopback");
+  const unsigned deny = SECCOMP_RET_ERRNO | (EACCES & SECCOMP_RET_DATA);
+  struct sock_filter f[] = {
+    /* 0 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
+    /* 1 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, JAIL_AUDIT_ARCH, 1, 0),
+    /* 2 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
+    /* 3 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+#if defined(__x86_64__)
+    /* 4 */ BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 0x40000000u, 0, 1), /* x32 */
+#else
+    /* 4 */ BPF_STMT(BPF_JMP | BPF_JA, 1),
+#endif
+    /* 5 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
+    /* 6 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_io_uring_setup, 10, 0), /* -> 17 deny */
+    /* 7 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_socket, 1, 0),
+    /* 8 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    /* 9 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])), /* low word: LE only */
+    /* 10 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AF_INET, 3, 0),     /* -> 14 */
+    /* 11 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AF_INET6, 2, 0),    /* -> 14 */
+    /* 12 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AF_PACKET, 4, 0),   /* -> 17 deny */
+    /* 13 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    /* 14 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1])),
+    /* 15 */ BPF_STMT(BPF_ALU | BPF_AND | BPF_K, 0xf), /* the type without SOCK_NONBLOCK/CLOEXEC */
+    /* 16 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SOCK_STREAM, (unsigned char)(loopback ? 1 : 0), 0),
+    /* 17 */ BPF_STMT(BPF_RET | BPF_K, deny),
+    /* 18 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+  };
+  struct sock_fprog prog = { .len = (unsigned short)(sizeof f / sizeof f[0]), .filter = f };
+  if (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog, 0, 0) != 0) {
+    fprintf(stderr, "jail: the network filter could not be applied: %s\n", strerror(errno));
+    return JAIL_EXIT_REFUSED;
+  }
+  return 0;
+#else
+  (void)network;
+  fputs("jail: network deny/loopback needs a seccomp filter this architecture's build does not have\n", stderr);
+  return JAIL_EXIT_REFUSED;
+#endif
+}
+
+/* Checks that need no kernel change; exit 2 (a policy this backend cannot
+ * state) before anything is applied. */
+static int landlock_check(const profile *p) {
+  if (!strcmp(p->network, "loopback") && (landlock_abi() < 4 || p->n_ports == 0))
+    return fail(JAIL_EXIT_USAGE, "loopback needs landlock abi>=4 and ports%s", "");
+  return 0;
+}
+
+static void landlock_print(const profile *p) {
+  int abi = landlock_abi();
+  printf("backend landlock abi %d\n", abi);
+  for (int i = 0; i < p->n_write; i++) printf("write %s\n", p->write_roots[i]);
+  if (p->tmp) puts("write (temp dirs: $TMPDIR /tmp /var/tmp /dev/shm $XDG_CACHE_HOME)");
+  if (p->has_read) for (int i = 0; i < p->n_read; i++) printf("read %s\n", p->read_roots[i]);
+  else puts("read (everywhere)");
+  if (p->n_deny > 0 && !p->has_read)
+    puts("read_deny not enforced: landlock is an allow-list; give read_roots to hold reads");
+  printf("network %s", p->network);
+  if (!strcmp(p->network, "loopback")) for (int i = 0; i < p->n_ports; i++) printf(" %d", p->ports[i]);
+  putchar('\n');
+}
+
+static int landlock_apply(const profile *p) {
+  int abi = landlock_abi();
+  uint64_t write = LL_FS_WRITE_FILE | LL_FS_REMOVE_DIR | LL_FS_REMOVE_FILE | LL_FS_MAKE_CHAR | LL_FS_MAKE_DIR |
+                   LL_FS_MAKE_REG | LL_FS_MAKE_SOCK | LL_FS_MAKE_FIFO | LL_FS_MAKE_BLOCK | LL_FS_MAKE_SYM;
+  if (abi >= 2) write |= LL_FS_REFER;
+  if (abi >= 3) write |= LL_FS_TRUNCATE;
+  uint64_t read = p->has_read ? (LL_FS_READ_FILE | LL_FS_READ_DIR | LL_FS_EXECUTE) : 0;
+  int net_rules = !strcmp(p->network, "loopback");
+
+  struct ll_ruleset_attr attr = { .handled_access_fs = write | read,
+                                  .handled_access_net = net_rules ? (LL_NET_BIND_TCP | LL_NET_CONNECT_TCP) : 0 };
+  /* an ABI below 4 rejects the larger struct: pass only what it knows */
+  size_t attr_size = net_rules ? sizeof attr : sizeof attr.handled_access_fs;
+
+  if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
+    fprintf(stderr, "jail: PR_SET_NO_NEW_PRIVS: %s\n", strerror(errno));
+    return JAIL_EXIT_REFUSED;
+  }
+  ll_ctx c = { .fd = (int)syscall(LL_CREATE_RULESET, &attr, attr_size, 0), .write = write, .read = read };
+  if (c.fd < 0) { fprintf(stderr, "jail: landlock ruleset: %s\n", strerror(errno)); return JAIL_EXIT_REFUSED; }
+
+  int rc = 0;
+  for (int i = 0; !rc && i < p->n_write; i++) rc = ll_allow(&c, p->write_roots[i], write | read);
+  for (int i = 0; !rc && i < p->n_read; i++) rc = ll_allow(&c, p->read_roots[i], read);
+  if (!rc && p->tmp) rc = ll_allow_tmp(&c, write | read);
+  /* the devices every shell writes to, and a terminal */
+  static const char *const DEVS[] = { "/dev/null", "/dev/zero", "/dev/full", "/dev/tty", "/dev/pts", NULL };
+  for (int i = 0; !rc && DEVS[i]; i++) rc = ll_allow(&c, DEVS[i], LL_FS_WRITE_FILE | LL_FS_READ_FILE | (abi >= 3 ? LL_FS_TRUNCATE : 0));
+  /* with read_roots, the rest of /dev and /proc stay readable: a dynamic
+   * loader, a shell and getcwd need /proc/self, and /dev/urandom */
+  if (!rc && p->has_read) { rc = ll_allow(&c, "/proc", LL_FS_READ_FILE | LL_FS_READ_DIR); }
+  if (!rc && p->has_read) { rc = ll_allow(&c, "/dev", LL_FS_READ_FILE | LL_FS_READ_DIR); }
+  for (int i = 0; !rc && net_rules && i < p->n_ports; i++) {
+    struct ll_net_port np = { .allowed_access = LL_NET_BIND_TCP | LL_NET_CONNECT_TCP, .port = (uint64_t)p->ports[i] };
+    if (syscall(LL_ADD_RULE, c.fd, LL_RULE_NET_PORT, &np, 0) != 0) {
+      fprintf(stderr, "jail: landlock port %d: %s\n", p->ports[i], strerror(errno));
+      rc = JAIL_EXIT_REFUSED;
+    }
+  }
+  if (!rc && syscall(LL_RESTRICT_SELF, c.fd, 0) != 0) {
+    fprintf(stderr, "jail: landlock could not be applied: %s\n", strerror(errno));
+    rc = JAIL_EXIT_REFUSED;
+  }
+  close(c.fd);
+  if (!rc && strcmp(p->network, "allow") != 0) rc = install_net_filter(p->network);
+  return rc;
+}
+#endif
+
 int boggart_jail_main(int argc, char **argv) {
   const char *json = NULL;
   int print = 0, i = 0;
@@ -353,7 +669,7 @@ int boggart_jail_main(int argc, char **argv) {
   int rc = parse_profile(L, json, &p);
   if (rc) { lua_close(L); return rc; }
 
-  if (!JAIL_BACKEND) {
+  if (!boggart_jail_backend()) {
     if (print) { lua_close(L); return fail(JAIL_EXIT_REFUSED, "no sandbox backend on this platform%s", ""); }
     if (strcmp(p.fallback, "none") != 0) {
       lua_close(L);
@@ -364,6 +680,14 @@ int boggart_jail_main(int argc, char **argv) {
     return run(argv + i); /* L is not closed: restrict_env points into it */
   }
 
+#if defined(__APPLE__)
+  if (p.has_read) {
+    lua_close(L);
+    /* Seatbelt profiles here start from allow-default; read_deny is how reads
+     * are held on macOS. Accepting read_roots and ignoring it would be a
+     * weaker policy than the one written. */
+    return fail(JAIL_EXIT_USAGE, "read_roots is a Landlock (Linux) field; on macOS use read_deny%s", "");
+  }
   char *sbpl = build_sbpl(&p);
   if (print) {
     fputs(sbpl, stdout);
@@ -371,7 +695,6 @@ int boggart_jail_main(int argc, char **argv) {
     lua_close(L);
     return 0;
   }
-#if defined(__APPLE__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
   /* sandbox_init is marked deprecated but is what sandbox-exec(1) itself
@@ -385,8 +708,14 @@ int boggart_jail_main(int argc, char **argv) {
     return JAIL_EXIT_REFUSED;
   }
 #pragma clang diagnostic pop
-#endif
   free(sbpl);
+#elif defined(__linux__)
+  rc = landlock_check(&p);
+  if (rc) { lua_close(L); return rc; }
+  if (print) { landlock_print(&p); lua_close(L); return 0; }
+  rc = landlock_apply(&p);
+  if (rc) { lua_close(L); return rc; }
+#endif
   if (p.has_env) restrict_env(&p);
   return run(argv + i);
 }

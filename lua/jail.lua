@@ -23,8 +23,11 @@
 -- Modes: off; workspace-write (the workspace, its git metadata and the temp
 -- dirs are writable, nothing else); read-only (nothing is). An explicit mode
 -- other than off on a platform without a backend is refused, never silently
--- run unsandboxed. The backend question is sys.caps().jail, so this file has
--- no OS branches: Linux (Landlock) arrives by the C side answering it.
+-- run unsandboxed. The backend question is sys.caps().jail ("seatbelt" or
+-- "landlock"). The one place they differ for this file is loopback: Landlock
+-- can only hold TCP to a list of ports (BOGGART_SANDBOX_PORTS, set{ports=}),
+-- so on Linux the default network is deny unless ports are given, and an
+-- explicit loopback without ports is refused before anything runs.
 local M = {}
 
 M.MODES = { off = true, ["workspace-write"] = true, ["read-only"] = true }
@@ -39,7 +42,7 @@ function M.backend()
   return ok and type(caps) == "table" and caps.jail or nil
 end
 
--- set{ mode=, network=, write_roots= } for the rest of this process; nil clears.
+-- set{ mode=, network=, write_roots=, ports= } for the rest of this process; nil clears.
 function M.set(t) M.override = t end
 
 local function split_paths(s)
@@ -64,14 +67,32 @@ function M.settings()
   if not M.MODES[mode] then
     return nil, string.format("sandbox: unknown mode %q from %s (off, workspace-write or read-only)", tostring(mode), source)
   end
-  network = network or "loopback"
+  local ports = {}
+  for _, p in ipairs(o.ports or {}) do ports[#ports + 1] = math.tointeger(p) end
+  for p in tostring(os.getenv("BOGGART_SANDBOX_PORTS") or ""):gmatch("[^,%s]+") do
+    local n = math.tointeger(tonumber(p))
+    if not n or n < 1 or n > 65535 then
+      return nil, string.format("sandbox: BOGGART_SANDBOX_PORTS has %q, not a port number", p)
+    end
+    ports[#ports + 1] = n
+  end
+  local landlock = M.backend() == "landlock"
+  if not network then
+    -- Landlock holds TCP by port, not address: a loopback with no ports
+    -- cannot be stated there, and deny is the nearest policy that is no wider.
+    network = (landlock and #ports == 0) and "deny" or "loopback"
+  end
   if not M.NETWORKS[network] then
     return nil, string.format("sandbox: unknown network policy %q (allow, loopback or deny)", tostring(network))
+  end
+  if landlock and network == "loopback" and #ports == 0 and mode ~= "off" then
+    return nil, "sandbox: network loopback on Linux needs the TCP ports it may use "
+      .. "(BOGGART_SANDBOX_PORTS=8080,5432); Landlock checks ports, not addresses"
   end
   local roots = {}
   for _, r in ipairs(o.write_roots or {}) do roots[#roots + 1] = r end
   for _, r in ipairs(split_paths(os.getenv("BOGGART_SANDBOX_WRITE"))) do roots[#roots + 1] = r end
-  return { mode = mode, network = network, write_roots = roots, source = source }
+  return { mode = mode, network = network, write_roots = roots, ports = ports, source = source }
 end
 
 local function read_first_line(path)
@@ -120,12 +141,14 @@ function M.profile(s, root)
   local perm = package.loaded.perm or require("perm")
   local deny = {}
   for i, g in ipairs(perm.SECRETS or {}) do deny[i] = g end
-  return {
+  local prof = {
     write_roots = writes,
     tmp = s.mode == "workspace-write",
     read_deny = deny,
     network = s.network,
   }
+  if s.network == "loopback" and s.ports and #s.ports > 0 then prof.ports = s.ports end
+  return prof
 end
 
 local function exe()
@@ -176,9 +199,12 @@ function M.in_temp(path)
   return false
 end
 
--- What a Seatbelt (or Landlock) denial looks like to the program: EPERM.
+-- What a denial looks like to the program: EPERM from Seatbelt, EACCES from
+-- Landlock and the Linux network filter.
 function M.denied(out)
-  return type(out) == "string" and out:find("Operation not permitted", 1, true) ~= nil
+  if type(out) ~= "string" then return false end
+  if out:find("Operation not permitted", 1, true) then return true end
+  return M.backend() == "landlock" and out:find("Permission denied", 1, true) ~= nil
 end
 
 -- The line a tool result carries when the jail refused something, so the
@@ -186,9 +212,10 @@ end
 function M.explain(info)
   local where = info.mode == "read-only" and "nothing may be written"
     or ("writes are limited to " .. tostring(info.root or "the workspace") .. " and the temp dir")
-  return string.format("sandbox (%s, network %s) refused an operation: %s; "
-    .. "reads of credential files and network beyond the policy are refused too.",
-    info.mode, info.network, where)
+  local reads = M.backend() == "landlock" and "network beyond the policy is refused too."
+    or "reads of credential files and network beyond the policy are refused too."
+  return string.format("sandbox (%s, network %s) refused an operation: %s; %s",
+    info.mode, info.network, where, reads)
 end
 
 return M

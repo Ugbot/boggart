@@ -223,6 +223,12 @@ do
   ok(text:find("api key", 1, true) ~= nil, "doctor reports the credential state")
   ok(text:find("endpoint", 1, true) ~= nil, "...and the endpoint")
   ok(text:find("mcp servers", 1, true) ~= nil, "doctor reports MCP servers")
+  -- BSWARM-33: which jail backend this machine has, by name
+  local jl = text:match("\njail: ([^\n]+)")
+  local want = sys.caps().jail
+  ok(jl ~= nil and (want == "landlock" and jl:match("^landlock abi %d+$")
+    or want and jl == want or (not want and jl == "unavailable")),
+    "doctor prints a 'jail:' line naming the backend (got " .. tostring(jl) .. ")")
   ok(text:find("overlay files", 1, true) ~= nil, "...and overlay files")
   ok(text:find("free of", 1, true) ~= nil, "...and disk space")
   ok(type(good) == "boolean", "doctor returns a verdict the caller can branch on")

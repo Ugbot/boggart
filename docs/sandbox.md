@@ -36,7 +36,10 @@ cache dirs compilers keep their caches in. `BOGGART_SANDBOX_WRITE` adds more
 (`:`-separated).
 
 In every mode but `off`, the credential files `perm.SECRETS` names (`.env`,
-`.ssh/`, `.aws/credentials`, `.netrc`, private keys) cannot be read or written.
+`.ssh/`, `.aws/credentials`, `.netrc`, private keys) cannot be read or written
+on macOS. On Linux they cannot be written (they are outside the write roots
+unless they sit in the workspace) but Landlock cannot hide them from reads:
+see [Platforms](#platforms).
 
 That list is paths only, so a key printed by a command, kept in a file nobody
 listed, or returned by an MCP server is caught by content instead:
@@ -54,10 +57,14 @@ Network (`--sandbox-network`, `BOGGART_SANDBOX_NETWORK`):
 
 | policy | IP traffic |
 |---|---|
-| `loopback` (default) | localhost only |
-| `deny` | none |
+| `loopback` (default on macOS) | localhost only; with `BOGGART_SANDBOX_PORTS` only those ports |
+| `deny` (default on Linux) | none |
 | `allow` | any |
 
+On Linux, `loopback` needs the TCP ports it may use, in
+`BOGGART_SANDBOX_PORTS` (`8080,5432`) or `jail.set{ ports = }`: Landlock
+checks the port, not the address. Without ports the default there is `deny`,
+and an explicit `loopback` is refused before anything runs.
 Unix-domain sockets are not network here: they are files, and the write rules
 decide which can be created.
 
@@ -102,20 +109,27 @@ the program and everything it starts, and not the agent process. The profile:
 | `network` | `allow` \| `loopback` \| `deny` | `deny` |
 | `env_allow` | variable names: the program's whole environment | all of ours |
 | `fallback` | `refuse` \| `none`: what to do with no backend | `refuse` |
+| `ports` | TCP ports `loopback` allows (1..65535) | any on macOS; required on Linux |
+| `read_roots` | Linux only: the trees it may read and run from | everywhere |
 
 Exit codes: 2 for a bad invocation or profile (an unknown field is
 `jail: unknown profile field '<name>'`: a typo in a policy must not become a
 weaker policy), 125 when no sandbox could be applied, 127 when the program
 could not start. In each case nothing ran. Otherwise the exit code is the
-program's. `--print` shows the generated policy.
+program's. `--print` shows the generated policy (SBPL on macOS, the rule
+list on Linux).
 
 ## Platforms
 
 | OS | backend | `sys.caps().jail` |
 |---|---|---|
 | macOS | Seatbelt (`sandbox_init` with a generated SBPL profile) | `"seatbelt"` |
-| Linux | none yet (Landlock is next) | absent |
+| Linux 5.13+ | Landlock (files) + seccomp (network), after `PR_SET_NO_NEW_PRIVS` | `"landlock"`, with `jail_abi` |
+| Linux without Landlock | none | absent |
 | Windows | none | absent |
+
+`boggart doctor` prints a `jail:` line: `seatbelt`, `landlock abi N`, or
+`unavailable`.
 
 The Seatbelt profile starts from `allow default` and takes away writes,
 secret reads and IP networking. A `deny default` profile would have to list
@@ -124,9 +138,32 @@ first one it missed would be a build failing for no visible reason. The jail
 is about keeping a command's effects inside the workspace, which is about
 writes and the network.
 
+On Linux the limits are the kernel's, and the jail states them rather than
+papering over them:
+
+- Landlock is an allow-list. It cannot take one path out of a tree it allows,
+  so `read_deny` is not enforced; `--print` says so. A profile that must hold
+  reads gives `read_roots` (and must list the system trees a program needs:
+  `/usr`, `/lib`, `/etc`...). `/proc` and `/dev` stay readable with it.
+- Writes: the write roots, `$TMPDIR`, `/tmp`, `/var/tmp`, `/dev/shm`, the XDG
+  cache dir, and `/dev/null`, `/dev/zero`, `/dev/full`, `/dev/tty`,
+  `/dev/pts`. A refused write is `EACCES` ("Permission denied").
+- `deny`: a seccomp filter makes `socket()` for `AF_INET`, `AF_INET6` and
+  `AF_PACKET` fail with `EACCES`, and `io_uring_setup` too, since io_uring can
+  open sockets without `socket()`. `AF_UNIX` is untouched. A syscall from
+  another architecture's table (x32, 32-bit) kills the program: the filter
+  reads numbers for the native table only.
+- `loopback`: Landlock ABI 4 port rules (bind and connect) for the listed
+  ports, plus the seccomp filter refusing non-stream IP sockets (UDP, raw).
+  Landlock matches ports, not addresses: a listed port is reachable on any
+  host. Without ABI 4 or without ports it is exit 2, `jail: loopback needs
+  landlock abi>=4 and ports`.
+- Inside a container whose own seccomp profile hides the Landlock syscalls,
+  there is no backend, and the jail refuses as on any platform without one.
+
 ## Not covered yet
 
-- Linux (Landlock + seccomp) and Windows backends.
+- A Windows backend.
 - MCP stdio servers, spawned foreign agents and Fleet children are not
   jailed: they are started by trusted code through `proc`.
 - A per-session or per-thread mode (today the mode is per process).

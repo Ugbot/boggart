@@ -15,8 +15,8 @@ local json = require("json")
 
 local bin = os.getenv("BOGGART_TEST_BIN")
 local backend = sys.caps().jail
-if not (bin and bin ~= "" and backend) then
-  io.write("jail_macos: skipped (needs BOGGART_TEST_BIN and a jail backend; this build has ",
+if not (bin and bin ~= "" and backend == "seatbelt") then
+  io.write("jail_macos: skipped (needs BOGGART_TEST_BIN and the seatbelt backend; this build has ",
     tostring(backend or "none"), ")\n")
   os.exit(77)
 end
@@ -122,6 +122,26 @@ local pr = require("proc").run({ argv = { bin, "jail", "--profile", '{"network":
 ck(pr.code == 0 and pr.out:find("(deny network-outbound (remote ip))", 1, true)
    and pr.out:find('(allow network-outbound (remote ip "localhost:*"))', 1, true),
    "loopback: deny IP, then allow localhost [" .. oneline(pr.out) .. "]")
+
+-- ports narrow loopback to localhost:<port>, for each of the three rules
+pr = require("proc").run({ argv = { bin, "jail", "--profile", '{"network":"loopback","ports":[8080,5432]}', "--print" } })
+ck(pr.code == 0 and pr.out:find('(allow network-outbound (remote ip "localhost:8080") (remote ip "localhost:5432"))', 1, true)
+   and pr.out:find('(allow network-bind (local ip "localhost:8080")', 1, true)
+   and not pr.out:find("localhost:*", 1, true),
+   "loopback + ports: only those ports on localhost [" .. oneline(pr.out) .. "]")
+local listener2 = uv.new_tcp()
+assert(uv.tcp_bind(listener2, "127.0.0.1", 0))
+local other = uv.tcp_getsockname(listener2).port
+uv.listen(listener2, 4, function() end)
+out, code = jail({ network = "loopback", ports = { other + 1 == 65536 and 1 or other + 1 } },
+  { "/usr/bin/curl", "-sS", "-m", "5", "http://127.0.0.1:" .. tostring(other) .. "/" })
+ck(code ~= 0, "loopback + ports: a localhost port not listed is refused [" .. oneline(out) .. "]")
+uv.close(listener2)
+out, code = jail('{"network":"loopback","ports":[0]}', { "/usr/bin/true" })
+ck(code == 2, "a port outside 1..65535 is exit 2")
+-- read_roots is Landlock's field: Seatbelt says so rather than ignore it
+out, code = jail({ read_roots = { work } }, { "/usr/bin/true" })
+ck(code == 2 and out:find("read_roots", 1, true), "read_roots on macOS is exit 2, naming it [" .. oneline(out) .. "]")
 
 -- ---- env_allow ---------------------------------------------------------------
 out, code = jail({ env_allow = { "PATH", "JAIL_KEEP" } }, { "/usr/bin/env" })

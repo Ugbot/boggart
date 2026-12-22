@@ -256,6 +256,16 @@ function M.doctor()
     kv("schema", b.schema_version)
   end
 
+  -- The OS jail for commands (lua/jail.lua): what this machine can hold a
+  -- command to, said once so a refused --sandbox is not a mystery.
+  do
+    local okc, caps = pcall(sys.caps)
+    caps = okc and type(caps) == "table" and caps or {}
+    if caps.jail == "landlock" then line("jail: landlock abi " .. tostring(caps.jail_abi or "?"))
+    elseif caps.jail then line("jail: " .. tostring(caps.jail))
+    else line("jail: unavailable") end
+  end
+
   -- data directory ----------------------------------------------------------
   local p, perr = M.paths()
   head("data directory")

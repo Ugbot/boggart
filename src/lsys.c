@@ -494,6 +494,8 @@ static int l_caps(lua_State *L) {
    * per-platform spelling. These two are the same everywhere that has them. */
   /* The OS sandbox `boggart jail` can apply here (src/ljail.c), or absent. */
   if (boggart_jail_backend()) { lua_pushstring(L, boggart_jail_backend()); lua_setfield(L, -2, "jail"); }
+  /* Landlock's ABI decides what a Linux jail can hold (TCP ports from 4). */
+  if (boggart_jail_abi() > 0) { lua_pushinteger(L, boggart_jail_abi()); lua_setfield(L, -2, "jail_abi"); }
   lua_pushinteger(L, 15); lua_setfield(L, -2, "SIGTERM");
   lua_pushinteger(L, 9);  lua_setfield(L, -2, "SIGKILL");
   return 1;

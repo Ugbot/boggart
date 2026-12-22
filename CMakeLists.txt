@@ -1175,10 +1175,10 @@ set_tests_properties(ctui_cards PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOU
 # ctui_paste_attach: a paste over 32 KiB in the real cTUI's composer is a file attachment chip (BMUX-219)
 add_test(NAME ctui_paste_attach COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/ctui_paste_attach $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/ctui_paste_attach.lua)
 set_tests_properties(ctui_paste_attach PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
-# The OS jail (BSWARM-32/34): `boggart jail` itself, then the bash tool and
+# The OS jail (BSWARM-32/33/34): `boggart jail` itself (Seatbelt, Landlock), then the bash tool and
 # generated sys.exec inside it. Both re-exec the binary; both skip (77) where
 # the build has no jail backend.
-foreach(suite jail_macos exec_jail)
+foreach(suite jail_macos jail_linux exec_jail)
   add_test(NAME ${suite} COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/${suite} BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/${suite}.lua)
   set_tests_properties(${suite} PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
 endforeach()
