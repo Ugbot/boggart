@@ -30,6 +30,21 @@ end
 local tag = string.format("%d_%d", os.time(), math.random(1e6))
 local function nm(base) return base .. "_" .. tag end
 
+-- Project-scope saves land in that HOME too. Earlier runs' frobnicate tools
+-- outrank this run's in tools.search once about ten have piled up, pushing it
+-- off the first page, so clear what earlier (or crashed) runs left behind.
+-- Loading tools already registered those files, so drop the entries as well.
+do
+  local dir = tools.tools_dir("project")
+  for _, f in ipairs(sys.listdir(dir) or {}) do
+    local stale = f:match("^(frobnicate_[%d_]+)%.lua$") or f:match("^(pinned_[%d_]+)%.lua$")
+    if stale then
+      os.remove(dir .. "/" .. f)
+      tools.registry[stale] = nil
+    end
+  end
+end
+
 -- ---- BBONE-136: save a function reference with the locals it reaches --------
 do
   local name = nm("greet")
