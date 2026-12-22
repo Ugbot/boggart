@@ -24,6 +24,10 @@
 --     "reject [id] [reason]" answer it, and only from the person whose
 --     message started the turn: the ask is theirs, as a terminal's is the
 --     person at it. An unanswered ask expires on the serve's park deadline.
+--     The ask also carries Approve / Reject buttons; a click comes back to
+--     the same hook as an interactivity delivery (block_actions) and is
+--     answered under the same rule. Once answered, anywhere, the buttons
+--     are taken off the message so a late click has nothing to press.
 --   * handoff accept. In a thread, "accept [id] [note]" and "decline [id]
 --     <reason>" answer a handoff (lua/handoff.lua) as the sender's
 --     principal, so only the addressee can take it, as everywhere else.
@@ -115,11 +119,35 @@ function M.call(method, args)
   return (M.transport or default_transport)(method, args)
 end
 
--- post(channel, thread_ts, text) -> response | nil, why
-function M.post(channel, thread_ts, text)
+-- post(channel, thread_ts, text[, blocks]) -> response | nil, why. Slack
+-- shows the blocks when there are any; text is the notification and the
+-- fallback for clients that cannot draw them.
+function M.post(channel, thread_ts, text, blocks)
   text = tostring(text or "")
   if #text > M.MAX_POST then text = text:sub(1, M.MAX_POST) .. "\n... (cut; the rest is in the session)" end
-  return M.call("chat.postMessage", { channel = channel, thread_ts = thread_ts, text = text })
+  return M.call("chat.postMessage", { channel = channel, thread_ts = thread_ts, text = text, blocks = blocks })
+end
+
+-- A section of text and a row of buttons. A section's text is capped by
+-- Slack at 3000 characters.
+local function button_blocks(text, buttons)
+  local els = {}
+  for _, b in ipairs(buttons) do
+    els[#els + 1] = { type = "button", text = { type = "plain_text", text = b.label }, style = b.style,
+                      action_id = b.action, value = b.value }
+  end
+  return {
+    { type = "section", text = { type = "mrkdwn", text = text:sub(1, 2900) } },
+    { type = "actions", elements = els },
+  }
+end
+
+-- settle_message(channel, ts, text): replace a message that carried buttons
+-- with one that says how it ended, so nothing is left to click.
+function M.settle_message(channel, ts, text)
+  if not (channel and ts) then return nil end
+  return M.call("chat.update", { channel = channel, ts = ts, text = text,
+    blocks = { { type = "section", text = { type = "mrkdwn", text = tostring(text):sub(1, 2900) } } } })
 end
 
 -- ---- state: Slack threads <-> sessions, queued jobs ---------------------------------------
@@ -237,11 +265,15 @@ local function answer_approval(cmd, who, channel, root)
   local a = asks[id]
   if not a or a.channel ~= channel or a.thread_ts ~= root then return "no call " .. id .. " waits in this thread" end
   if a.user ~= who then return "only " .. tostring(a.user) .. ", who started this turn, can answer " .. id end
-  local ok, why = require("perm").resolve(id, cmd.verb)
-  if not ok then asks[id] = nil; return "cannot: " .. tostring(why) end
+  -- forgotten before resolving: the permission:resolved it fires is this
+  -- answer, not one from elsewhere to be announced again
   asks[id] = nil
-  return string.format("%s %s (%s) by %s", cmd.verb == "approve" and "approved" or "rejected", id,
+  local ok, why = require("perm").resolve(id, cmd.verb)
+  if not ok then M.settle_message(a.channel, a.msg_ts, id .. ": " .. tostring(why)); return "cannot: " .. tostring(why) end
+  local said = string.format("%s %s (%s) by %s", cmd.verb == "approve" and "approved" or "rejected", id,
     tostring(a.tool), who)
+  M.settle_message(a.channel, a.msg_ts, said)
+  return said
 end
 
 local function answer_handoff(cmd, who, sid)
@@ -328,9 +360,68 @@ function M.on_event(team, ev, bot_user)
   return "queued " .. tostring(id)
 end
 
+-- ---- interactivity: button clicks ----------------------------------------------------
+
+local function form_decode(s)
+  return (s:gsub("%+", " "):gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+end
+
+-- The interactivity payload is a form body, payload=<url-encoded JSON>.
+local function form_payload(raw)
+  if type(raw) ~= "string" then return nil end
+  for pair in raw:gmatch("[^&]+") do
+    local k, v = pair:match("^([^=]*)=(.*)$")
+    if k == "payload" then
+      local okj, t = pcall(json.decode, form_decode(v))
+      return okj and type(t) == "table" and t or nil
+    end
+  end
+end
+
+local ACTIONS = { boggart_approve = "approve", boggart_reject = "reject", boggart_accept = "accept" }
+
+-- on_action(payload) -> what was done. A click is answered as the clicker's
+-- principal under the rules typing follows: the binding names them, an
+-- approval is only the turn starter's, a handoff only its addressee's.
+function M.on_action(p)
+  if type(p) ~= "table" or p.type ~= "block_actions" or type(p.actions) ~= "table" then return "ignored" end
+  local act = p.actions[1]
+  local verb = type(act) == "table" and ACTIONS[act.action_id]
+  if not verb or type(act.value) ~= "string" then return "ignored" end
+  local team = type(p.team) == "table" and type(p.team.id) == "string" and p.team.id or "T"
+  local user = type(p.user) == "table" and p.user.id
+  local channel = (type(p.channel) == "table" and p.channel.id)
+    or (type(p.container) == "table" and p.container.channel_id)
+  local msg = type(p.message) == "table" and p.message or {}
+  local root = (type(p.container) == "table" and p.container.thread_ts) or msg.thread_ts or msg.ts
+  if type(user) ~= "string" or type(channel) ~= "string" or type(root) ~= "string" then return "ignored" end
+  local who = M.user_principal(team, user)
+  if not who then
+    M.post(channel, root, "I don't know who you are here yet. Someone who runs this boggart can bind you: "
+      .. "principals.bind(\"slack\", \"" .. team .. ":" .. user .. "\", \"human:<you>\")")
+    return "refused: unbound user"
+  end
+  if verb == "accept" then
+    local said = answer_handoff({ verb = "accept", id = act.value, text = "" }, who, M.session_of(team, channel, root))
+    M.post(channel, root, said)
+    -- only a taken handoff loses its button: a refused click leaves it for
+    -- the addressee
+    if said:match("^accepted ") then M.settle_message(channel, msg.ts, said) end
+    return "handoff accept"
+  end
+  M.post(channel, root, answer_approval({ verb = verb, id = act.value, text = "" }, who, channel, root))
+  return "approval " .. verb
+end
+
 -- handle(req) -> status, body, headers: the whole of POST /hooks/slack once
--- the delivery is verified.
+-- the delivery is verified. The app's Events API and its interactivity
+-- request URL can both point here: a form body is a button click.
 function M.handle(req)
+  local action = type(req.body) == "string" and req.body:match("^payload=") and form_payload(req.body)
+  if action then
+    local okd, did = pcall(M.on_action, action)
+    return 200, json.encode({ ok = okd, did = okd and did or tostring(did) }), { content_type = "application/json" }
+  end
   local okj, body = pcall(json.decode, req.body or "")
   if not okj or type(body) ~= "table" then
     return 400, json.encode({ error = "body must be a JSON object" }), { content_type = "application/json" }
@@ -409,25 +500,37 @@ function M.subscribe()
   subs[#subs + 1] = bog.events.on("permission:ask", function(_, ev)
     local j = ev and type(ev.request_id) == "string" and job_on(ev.session)
     if not j then return end
-    asks[ev.request_id] = { channel = j.channel, thread_ts = j.thread_ts, user = j.user, tool = ev.tool }
+    local a = { channel = j.channel, thread_ts = j.thread_ts, user = j.user, tool = ev.tool }
+    asks[ev.request_id] = a
     local why = type(ev.why) == "string" and ev.why ~= "" and (" (" .. ev.why .. ")") or ""
-    M.post(j.channel, j.thread_ts, string.format("approval needed: %s%s\n%s\n%s, reply `approve %s` or "
+    local text = string.format("approval needed: %s%s\n%s\n%s, press a button or reply `approve %s` or "
       .. "`reject %s <reason>`.", M.brief(ev.tool, ev.input), why,
-      type(ev.summary) == "string" and ev.summary:sub(1, 500) or "", j.user, ev.request_id, ev.request_id))
+      type(ev.summary) == "string" and ev.summary:sub(1, 500) or "", j.user, ev.request_id, ev.request_id)
+    local r = M.post(j.channel, j.thread_ts, text, button_blocks(text, {
+      { label = "Approve", style = "primary", action = "boggart_approve", value = ev.request_id },
+      { label = "Reject", style = "danger", action = "boggart_reject", value = ev.request_id },
+    }))
+    -- the message's ts is what chat.update needs to take the buttons off
+    a.msg_ts = type(r) == "table" and r.ts or nil
   end, { desc = "slack: ask a summoned turn's approval in its thread", source = "slack.lua" })
   subs[#subs + 1] = bog.events.on("permission:resolved", function(_, ev)
     local a = ev and asks[ev.request_id]
     if not a then return end
     asks[ev.request_id] = nil
     -- answered elsewhere (the inbox, a client) or expired: the thread hears it
-    M.post(a.channel, a.thread_ts, string.format("%s: %s", tostring(ev.request_id), tostring(ev.decision)))
+    local said = string.format("%s: %s", tostring(ev.request_id), tostring(ev.decision))
+    M.settle_message(a.channel, a.msg_ts, said)
+    M.post(a.channel, a.thread_ts, said)
   end, { desc = "slack: close an approval asked in a thread", source = "slack.lua" })
   subs[#subs + 1] = bog.events.on("serve:done", function(_, ev)
     local j = ev and jobs[ev.id]
     if not j then return end
     jobs[ev.id] = nil
     for rid, a in pairs(asks) do
-      if a.channel == j.channel and a.thread_ts == j.thread_ts and a.user == j.user then asks[rid] = nil end
+      if a.channel == j.channel and a.thread_ts == j.thread_ts and a.user == j.user then
+        asks[rid] = nil
+        M.settle_message(a.channel, a.msg_ts, rid .. ": the turn ended")
+      end
     end
     local text
     if ev.cancelled then text = "cancelled"
@@ -442,8 +545,11 @@ function M.subscribe()
     row = okh and row or nil
     local t = row and row.session_id and M.thread_of_session(row.session_id)
     if not t then return end
-    M.post(t.channel, t.thread_ts, string.format("%s handed this to %s: %s\nReply `accept` to take it, "
-      .. "or `decline <reason>`. (%s)", row.from_principal, row.to_principal or "anyone", row.title, row.id))
+    local text = string.format("%s handed this to %s: %s\nPress Accept or reply `accept` to take it, "
+      .. "or `decline <reason>`. (%s)", row.from_principal, row.to_principal or "anyone", row.title, row.id)
+    M.post(t.channel, t.thread_ts, text, button_blocks(text, {
+      { label = "Accept", style = "primary", action = "boggart_accept", value = row.id },
+    }))
   end, { desc = "slack: offer a handoff in its thread", source = "slack.lua" })
 end
 

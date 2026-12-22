@@ -22,6 +22,12 @@
 --      sessions; its gated calls are parked and asked in the thread, and
 --      only the person who started the turn can approve or reject them; an
 --      ask answered elsewhere is closed in the thread.
+--   7. buttons: the ask carries Approve / Reject buttons and a handoff an
+--      Accept button; a signed interactivity delivery (form body,
+--      payload=<json>) answers under the same rules as typing (only the
+--      turn starter approves, only the addressee accepts, an unbound
+--      clicker is refused, an unsigned click is refused), and an answered
+--      ask's buttons are taken off its message with chat.update.
 if package.config:sub(1, 1) == "\\" then return 0 end
 local json = require("json")
 local proc = require("proc")
@@ -44,7 +50,8 @@ local hash = require("hash_c")
 local SECRET = "test-signing-secret"
 local posts = {}
 SL.transport = function(method, args)
-  posts[#posts + 1] = { method = method, channel = args.channel, thread_ts = args.thread_ts, text = args.text }
+  posts[#posts + 1] = { method = method, channel = args.channel, thread_ts = args.thread_ts, text = args.text,
+                        ts = args.ts, blocks = args.blocks }
   return { ok = true, ts = "9" .. #posts }
 end
 local queued = {}
@@ -63,7 +70,7 @@ local function deliver(body, opts)
   local sig = opts.sig or ("v0=" .. hash.hmac_sha256(opts.secret or SECRET, "v0:" .. ts .. ":" .. raw))
   local path = os.tmpname()
   local f = io.open(path, "w"); f:write(raw); f:close()
-  local res = proc.run("curl -sS --max-time 5 -X POST -H 'content-type: application/json'"
+  local res = proc.run("curl -sS --max-time 5 -X POST -H " .. shq("content-type: " .. (opts.ctype or "application/json"))
     .. " -H " .. shq("X-Slack-Request-Timestamp: " .. ts) .. " -H " .. shq("X-Slack-Signature: " .. sig)
     .. " --data-binary @" .. shq(path) .. " -w '\\n%{http_code}' " .. shq(base .. "/hooks/slack"), 10)
   os.remove(path)
@@ -231,6 +238,73 @@ assert(perm.resolve(id3, "approve"))
 perm.settle(r3)
 ck(last_post().text:find(id3 .. ": approve", 1, true), "an ask answered elsewhere is closed in the thread")
 eq(SL._asks[id3], nil, "and forgotten")
+
+-- ---- 7. buttons ----------------------------------------------------------------------------
+local function buttons(post)
+  local out = {}
+  for _, blk in ipairs(post and post.blocks or {}) do
+    if blk.type == "actions" then
+      for _, e in ipairs(blk.elements or {}) do out[e.action_id] = e.value end
+    end
+  end
+  return out
+end
+local function urlenc(s) return (s:gsub("[^%w%-_%.~]", function(ch) return string.format("%%%02X", ch:byte()) end)) end
+local function click(user, action_id, value, msg_ts, opts)
+  local payload = { type = "block_actions", team = { id = "T1" }, user = { id = user }, channel = { id = "C1" },
+    container = { type = "message", channel_id = "C1", message_ts = msg_ts, thread_ts = "400.1" },
+    message = { ts = msg_ts, thread_ts = "400.1" },
+    actions = { { action_id = action_id, value = value, type = "button" } } }
+  opts = opts or {}
+  opts.ctype = "application/x-www-form-urlencoded"
+  return deliver("payload=" .. urlenc(json.encode(payload)), opts)
+end
+
+local r4 = { name = "bash", summary = "push", input = { command = "git push" }, session = sid3 }
+local id4 = perm.track(r4)
+local ask_post = last_post()
+local bt = buttons(ask_post)
+eq(bt.boggart_approve, id4, "the ask carries an Approve button for its id")
+eq(bt.boggart_reject, id4, "and a Reject button")
+local ask_ts = "9" .. #posts      -- what the transport answered for that post
+c = click("UANA", "boggart_approve", id4, ask_ts, { secret = "wrong" })
+eq(c, 401, "an unsigned click is refused")
+eq(r4.decision, nil, "and decides nothing")
+c, b = click("UBO", "boggart_approve", id4, ask_ts)
+eq(c, 200, "a signed click is let in")
+ck(type(b) == "table" and tostring(b.did):find("approval approve"), "bo's click is read as an approval: "
+   .. tostring(type(b) == "table" and b.did))
+ck(last_post().text:find("only human:ana", 1, true), "but the ask is ana's")
+eq(r4.decision, nil, "still waiting")
+c, b = click("UZED", "boggart_approve", id4, ask_ts)
+ck(type(b) == "table" and tostring(b.did):find("unbound"), "an unbound clicker is refused")
+eq(r4.decision, nil, "still waiting after the unbound click")
+local qn2 = #queued
+c, b = click("UANA", "boggart_reject", id4, ask_ts)
+eq(r4.decision, "reject", "ana's Reject click rejects it")
+eq(#queued, qn2, "a click is not a prompt")
+local upd
+for i = #posts, 1, -1 do if posts[i].method == "chat.update" then upd = posts[i]; break end end
+ck(upd and upd.ts == ask_ts and upd.channel == "C1", "the ask's message is updated")
+ck(upd and next(buttons(upd)) == nil and tostring(upd.text):find("rejected", 1, true),
+   "to say how it ended, with no buttons left")
+ck(last_post().text:find("^rejected " .. id4:gsub("%p", "%%%0")), "and the thread hears it")
+perm.settle(r4)
+c, b = click("UANA", "boggart_approve", id4, ask_ts)
+ck(last_post().text:find("no call", 1, true), "a late click on a settled ask decides nothing")
+
+local row3 = assert(H.create({ to = "human:bo", from = "human:ana", title = "third", session_id = sid3 }))
+local ho_post = last_post()
+eq(buttons(ho_post).boggart_accept, row3.id, "a handoff offer carries an Accept button")
+local ho_ts = "9" .. #posts
+click("UANA", "boggart_accept", row3.id, ho_ts)
+eq(H.get(row3.id).state, "open", "ana's click cannot take bo's handoff")
+click("UBO", "boggart_accept", row3.id, ho_ts)
+eq(H.get(row3.id).state, "accepted", "bo's click accepts it")
+eq(H.get(row3.id).decided_by, "human:bo", "as bo's principal")
+upd = posts[#posts - 1].method == "chat.update" and posts[#posts - 1] or posts[#posts]
+ck(upd.method == "chat.update" and upd.ts == ho_ts and next(buttons(upd)) == nil,
+   "the offer's button is taken off once accepted")
 
 C.stop()
 io.write(string.format("slack: %d checks, %d failed\n", count, fails))
