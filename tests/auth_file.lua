@@ -9,14 +9,17 @@ local path = auth.path and auth.path() or (bog.userdir .. "/auth")
 auth.clear()
 ok(auth.set("api_key", "sk-deepseek-test-key-0123456789abcdef", "deepseek"), "store a key")
 local function file() local f = io.open(path, "rb"); local s = f and f:read("a") or ""; if f then f:close() end; return s end
-ok(file():find("key.deepseek=sk-deepseek-test-key", 1, true) ~= nil, "it is in the file")
+-- sealed (BBONE-148): the record is there, the value is not in the clear
+ok(file():find("key.deepseek=", 1, true) ~= nil, "it is in the file")
+ok(file():find("sk-deepseek-test-key", 1, true) == nil, "sealed, not in the clear")
 -- "another process" adds a key after this one last read the file
 local f = assert(io.open(path, "ab")); f:write("key.anthropic=sk-ant-test-key-abcdefghijklmnopqrstuvwxyz\n"); f:close()
 -- this process changes something unrelated (a /model switch)
 ok(auth.set("model", "some-model"), "an unrelated change")
 local s = file()
-ok(s:find("key.anthropic=sk-ant-test-key", 1, true) ~= nil, "the other process's key survives an unrelated write")
-ok(s:find("key.deepseek=sk-deepseek-test-key", 1, true) ~= nil, "and so does ours")
+ok(s:find("key.anthropic=", 1, true) ~= nil and auth.masked("anthropic") ~= "(unset)",
+  "the other process's key survives an unrelated write")
+ok(s:find("key.deepseek=", 1, true) ~= nil and auth.masked("deepseek") ~= "(unset)", "and so does ours")
 ok(s:find("model=some-model", 1, true) ~= nil, "and the change is made")
 -- readers see a key another process added, without a restart
 f = assert(io.open(path, "ab")); f:write("key.openai=sk-openai-test-key-abcdefghijklmnop\n"); f:close()

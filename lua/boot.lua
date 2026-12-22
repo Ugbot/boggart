@@ -533,6 +533,12 @@ local function handle_command(line)
       io.write(string.format("  url    %s\n", auth.base_url() or "(unset)"))
       io.write(string.format("  model  %s\n", auth.model() or "(unset)"))
       io.write(string.format("  wire   %s\n", auth.wire() or "anthropic (default)"))
+      if auth.storage then
+        local st = auth.storage()
+        io.write(string.format("  store  %s%s\n", st.format,
+          st.locked and ("  LOCKED: " .. tostring(st.reason))
+          or (st.format == "encrypted" and ("  (key: " .. st.key .. ")") or "")))
+      end
       io.write("environment overrides anything stored here.\n")
       io.write("  /auth key <k> | /auth key <provider> <k> | /auth url <u> | /auth model <m> | /auth wire <openai|anthropic|responses> | /auth clear [what]\n")
     elseif what == "clear" then

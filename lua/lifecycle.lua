@@ -347,6 +347,24 @@ function M.doctor()
   -- when there are several would answer a question nobody asked. The provider
   -- is derived from the endpoint, so this is the key that would actually be
   -- sent by the next request.
+  -- BBONE-148: whether the values in that file are sealed, where the key is,
+  -- and -- the case that needs a person -- a store locked by a lost key.
+  if auth.storage then
+    local st = auth.storage()
+    if st.format == "encrypted" then
+      kv("store", "sealed (AES-256-GCM), key in " .. st.key)
+    elseif st.format ~= "none" then
+      kv("store", st.format .. " (values in the clear)")
+      if st.format == "legacy" and st.crypto then
+        warn("The credential file is not sealed yet; it will be on the next start or /auth write.")
+      end
+    end
+    if st.locked then
+      problem("The credential store is locked: " .. tostring(st.reason) .. ".\n" ..
+        "  No stored key is used until the master key (" .. st.key .. ") is back.\n" ..
+        "  If it is gone for good, `/auth clear` starts over (every stored key is lost).")
+    end
+  end
   local masked, source, provider = auth.masked()
   kv("provider", tostring(provider) .. "  (from the endpoint)")
   if masked == "(unset)" then

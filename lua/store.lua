@@ -610,6 +610,11 @@ function M.open()
   -- registry is simply absent and credentials resolve exactly as they did
   -- before the catalog existed -- see boggart_auth_header_for in src/lauth.c.
   if auth and auth.bind_store then pcall(auth.bind_store, bog.db) end
+  -- BBONE-148: a credential file written before sealing existed is sealed on
+  -- the first start that sees it, not left plaintext until the next /auth.
+  -- A no-op for every other state; a failure leaves the file as it was and
+  -- `boggart doctor` reports the store.
+  if auth and auth.migrate then pcall(auth.migrate) end
   -- Seed the model catalog the first time its tables are empty. Idempotent and
   -- quiet: a user who has curated their own catalog is never re-seeded over.
   pcall(function() require("catalog").seed_if_empty() end)

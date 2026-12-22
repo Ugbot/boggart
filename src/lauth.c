@@ -28,6 +28,18 @@
  * Storage is a plain file, not the SQLite store: the store is what the `sql`
  * tool reads, and keeping the secret out of it is most of the exercise. The
  * file is created 0600 inside a 0700 directory.
+ *
+ * The secret values in that file are sealed with AES-256-GCM (BBONE-148). A
+ * copy of the file -- a backup, a dotfiles commit, a `cat` pasted into an
+ * issue, a model reading it with the read tool -- no longer carries usable
+ * keys. The master key lives OUTSIDE the file: in a key file beside it
+ * (auth.key, 0600, or $BOGGART_AUTH_KEYFILE) or, on macOS when chosen, in the
+ * login Keychain. Each value's record name ("key.anthropic") is the GCM
+ * associated data, so a sealed value moved to another record fails to open
+ * rather than authenticating as a different provider's key. A missing key or
+ * a value that fails to open locks the store: nothing sealed is used, and no
+ * write is allowed that would replace the sealed values with a file the old
+ * key can no longer recover. See "the sealed store" below.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,6 +51,19 @@
 #include "bogassert.h"
 #include "bogpaths.h"
 #include "ldb.h"      /* boggart_db_handle: the providers table is the slot registry */
+
+/* mbedTLS is built for every target but Windows (see CMakeLists.txt), where
+ * the file stays as it was. */
+#if !defined(_WIN32)
+#define AUTH_CRYPTO 1
+#include "mbedtls/gcm.h"
+#include "mbedtls/base64.h"
+#include "mbedtls/platform_util.h"
+#endif
+#if defined(AUTH_CRYPTO) && defined(__APPLE__)
+#define AUTH_KEYCHAIN 1
+#include <Security/Security.h>
+#endif
 
 /* One lock for all credential state (BOG-6). Sub-agents make HTTP requests on
  * pool threads, and every request asks this file for its header -- while the
@@ -238,6 +263,57 @@ static void auth_path(void) {
   snprintf(g_path, sizeof(g_path), "%s/auth", dir);
 }
 
+/* ---- the sealed store (BBONE-148) -----------------------------------------
+ *
+ * File layout, one record per line as before:
+ *
+ *   store=encrypted            how secret values are kept (see below)
+ *   keystore=file              where the master key lives: file | keychain
+ *   key.anthropic=enc1:<b64>   base64(nonce[12] || ciphertext || tag[16])
+ *   secret.GH_TOKEN=enc1:<b64>
+ *   base_url=...               configuration, never sealed
+ *
+ * `store` has three states. No line at all is a file written before sealing
+ * existed (or by a build without it): its values are plaintext and the next
+ * write, or auth.migrate() at start-up, seals them. `store=encrypted` is the
+ * normal state. `store=plaintext` is the reverse migration, chosen explicitly
+ * with auth.migrate("plaintext") -- kept on purpose so that going back to a
+ * build that predates sealing, or inspecting the file by hand, stays possible
+ * and is not undone behind the user's back on the next start.
+ *
+ * Plaintext values are always accepted on read, whatever the state: another
+ * process appending a key the old way must not lose it. They are sealed by the
+ * next write.
+ *
+ * Fail closed: if any value is sealed and the master key cannot be found, or a
+ * value fails to authenticate (wrong key, edited ciphertext, a value moved to
+ * another record), the store is LOCKED. No secret from the file is used, not
+ * even the ones that did open -- a half-trusted file is not trusted -- and
+ * every write except a full auth.clear() is refused, because writing would
+ * replace sealed values this process cannot read with nothing. auth.storage()
+ * says why. */
+
+#define AUTH_ENC_PREFIX "enc1:"
+#define AUTH_NONCE 12
+#define AUTH_TAG 16
+#define AUTH_MKEY 32
+/* Room for a sealed AUTH_MAX-byte value: base64 of value + nonce + tag. */
+#define AUTH_SEALED_MAX (8 + 4 * ((AUTH_MAX + AUTH_NONCE + AUTH_TAG + 2) / 3) + 1)
+
+enum { STORE_LEGACY = 0, STORE_ENCRYPTED = 1, STORE_PLAINTEXT = 2 };
+static int g_store_mode = STORE_LEGACY;
+static char g_keystore[16];          /* from the file: "file" | "keychain" | "" */
+static int g_locked = 0;
+static char g_lock_reason[512];
+static int g_sealed_records = 0;     /* sealed values seen on the last load */
+static int g_plain_records = 0;      /* plaintext secret values seen on the last load */
+static char g_save_err[512];         /* why the last auth_save refused, for Lua */
+
+static int is_secret_record(const char *k) {
+  return strcmp(k, "api_key") == 0 || (strncmp(k, "key.", 4) == 0 && k[4])
+      || strncmp(k, "secret.", 7) == 0;
+}
+
 static void set_field(const char *k, const char *v) {
   if (strcmp(k, "api_key") == 0) {
     char *slot = key_slot(boggart_auth_provider(), 1);
@@ -253,36 +329,384 @@ static void set_field(const char *k, const char *v) {
   else if (strcmp(k, "base_url") == 0) snprintf(g_base_url, AUTH_MAX, "%s", v);
   else if (strcmp(k, "model") == 0) snprintf(g_model, AUTH_MAX, "%s", v);
   else if (strcmp(k, "wire") == 0) snprintf(g_wire, AUTH_MAX, "%s", v);
+  else if (strcmp(k, "store") == 0) {
+    g_store_mode = strcmp(v, "encrypted") == 0 ? STORE_ENCRYPTED
+                 : strcmp(v, "plaintext") == 0 ? STORE_PLAINTEXT : STORE_LEGACY;
+  }
+  else if (strcmp(k, "keystore") == 0) snprintf(g_keystore, sizeof(g_keystore), "%s", v);
 }
+
+static void wipe_secrets(void) {
+#if defined(AUTH_CRYPTO)
+  mbedtls_platform_zeroize(g_keys, sizeof(g_keys));
+  mbedtls_platform_zeroize(g_secrets, sizeof(g_secrets));
+#else
+  memset(g_keys, 0, sizeof(g_keys));
+  memset(g_secrets, 0, sizeof(g_secrets));
+#endif
+}
+
+static void lock_store(const char *why) {
+  if (!g_locked) snprintf(g_lock_reason, sizeof(g_lock_reason), "%s", why);
+  g_locked = 1;
+}
+
+/* The key store in force: what the file names, else what the environment
+ * asks for (that only matters when a store is first sealed or re-sealed),
+ * else the key file. The Keychain is not the default on macOS because its
+ * access list is tied to the signature of the binary that created the item:
+ * a locally built boggart is re-signed on every build, and each rebuild would
+ * meet a Keychain prompt -- or, with no one at the screen, a locked store. */
+static const char *keystore_name(void) {
+  if (g_keystore[0]) return g_keystore;
+  const char *e = getenv("BOGGART_AUTH_KEYSTORE");
+  if (e && strcmp(e, "keychain") == 0) return "keychain";
+  return "file";
+}
+
+static void key_file_path(char *out, size_t n) {
+  const char *e = getenv("BOGGART_AUTH_KEYFILE");
+  if (e && *e) snprintf(out, n, "%s", e);
+  else snprintf(out, n, "%s.key", g_path);
+}
+
+#if defined(AUTH_CRYPTO)
+static int hexval(int c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+/* -> 0 and the key, or -1 (absent or malformed) with why in err. */
+static int key_file_read(const char *path, unsigned char key[AUTH_MKEY], char *err, size_t errn) {
+  FILE *f = fopen(path, "rb");
+  if (!f) { snprintf(err, errn, "the key file %s is missing", path); return -1; }
+  char buf[2 * AUTH_MKEY + 8];
+  size_t got = fread(buf, 1, sizeof(buf) - 1, f);
+  fclose(f);
+  buf[got] = '\0';
+  int ok = got >= 2 * AUTH_MKEY;
+  for (int i = 0; ok && i < AUTH_MKEY; i++) {
+    int hi = hexval(buf[2 * i]), lo = hexval(buf[2 * i + 1]);
+    if (hi < 0 || lo < 0) ok = 0;
+    else key[i] = (unsigned char)(hi << 4 | lo);
+  }
+  mbedtls_platform_zeroize(buf, sizeof(buf));
+  if (!ok) { snprintf(err, errn, "the key file %s is not a 256-bit hex key", path); return -1; }
+  return 0;
+}
+
+/* Publish a new key file without ever exposing a partial one: write a 0600
+ * temp file, then hard-link it into place. link() fails if the name exists, so
+ * when two processes seal a legacy file at the same moment exactly one key
+ * wins and the other reads it back. */
+static int key_file_create(const char *path, unsigned char key[AUTH_MKEY], char *err, size_t errn) {
+  char dir[4096];
+  snprintf(dir, sizeof(dir), "%s", path);
+  char *slash = strrchr(dir, '/');
+  if (slash) { *slash = '\0'; boggart_mkdir_p(dir); }
+  unsigned char fresh[AUTH_MKEY];
+  if (uv_random(NULL, NULL, fresh, sizeof(fresh), 0, NULL) != 0) {
+    snprintf(err, errn, "no system randomness for a new key");
+    return -1;
+  }
+  char hex[2 * AUTH_MKEY + 2];
+  for (int i = 0; i < AUTH_MKEY; i++) snprintf(hex + 2 * i, 3, "%02x", fresh[i]);
+  hex[2 * AUTH_MKEY] = '\n'; hex[2 * AUTH_MKEY + 1] = '\0';
+  mbedtls_platform_zeroize(fresh, sizeof(fresh));
+  char tmp[4200];
+  snprintf(tmp, sizeof(tmp), "%s.tmp.%d", path, (int)uv_os_getpid());
+  uv_fs_t req;
+  int fd = uv_fs_open(NULL, &req, tmp, UV_FS_O_WRONLY | UV_FS_O_CREAT | UV_FS_O_TRUNC, 0600, NULL);
+  uv_fs_req_cleanup(&req);
+  if (fd < 0) {
+    mbedtls_platform_zeroize(hex, sizeof(hex));
+    snprintf(err, errn, "cannot create the key file %s: %s", path, uv_strerror(fd));
+    return -1;
+  }
+  uv_buf_t b = uv_buf_init(hex, (unsigned int)strlen(hex));
+  int wr = uv_fs_write(NULL, &req, (uv_file)fd, &b, 1, 0, NULL);
+  uv_fs_req_cleanup(&req);
+  uv_fs_close(NULL, &req, (uv_file)fd, NULL);
+  uv_fs_req_cleanup(&req);
+  mbedtls_platform_zeroize(hex, sizeof(hex));
+  if (wr != (int)(2 * AUTH_MKEY + 1)) {
+    remove(tmp);
+    snprintf(err, errn, "cannot write the key file %s", path);
+    return -1;
+  }
+  uv_fs_link(NULL, &req, tmp, path, NULL);   /* loses to an existing key: fine */
+  uv_fs_req_cleanup(&req);
+  remove(tmp);
+  return key_file_read(path, key, err, errn);
+}
+
+#if defined(AUTH_KEYCHAIN)
+/* One generic-password item per credential file: the account is the file's
+ * path, so two BOGGART_HOMEs do not share (or overwrite) a key. */
+static CFMutableDictionaryRef kc_query(void) {
+  CFMutableDictionaryRef q = CFDictionaryCreateMutable(NULL, 0,
+    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+  CFStringRef acct = CFStringCreateWithCString(NULL, g_path, kCFStringEncodingUTF8);
+  CFDictionarySetValue(q, kSecClass, kSecClassGenericPassword);
+  CFDictionarySetValue(q, kSecAttrService, CFSTR("boggart-auth"));
+  CFDictionarySetValue(q, kSecAttrAccount, acct);
+  CFRelease(acct);
+  return q;
+}
+
+/* Never show a dialog. This runs on whatever thread asked for a header, often
+ * with no one at the screen (a headless run, ssh, a pool thread), and a locked
+ * login keychain otherwise blocks the call on an unlock prompt indefinitely.
+ * The login keychain is a file keychain, which only honours this process-wide
+ * switch -- deprecated, but still the one that works -- restored after each
+ * call. */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+static Boolean kc_ui_off(void) {
+  Boolean was = true;
+  SecKeychainGetUserInteractionAllowed(&was);
+  SecKeychainSetUserInteractionAllowed(false);
+  return was;
+}
+static void kc_ui_restore(Boolean was) { SecKeychainSetUserInteractionAllowed(was); }
+#pragma clang diagnostic pop
+
+static const char *kc_why(OSStatus st) {
+  if (st == errSecItemNotFound) return "no key for this store in the Keychain";
+  if (st == errSecInteractionNotAllowed || st == errSecAuthFailed)
+    return "the Keychain is locked or wants a prompt, and boggart never prompts";
+  return "the Keychain refused";
+}
+
+static int kc_read(unsigned char key[AUTH_MKEY], char *err, size_t errn) {
+  CFMutableDictionaryRef q = kc_query();
+  CFDictionarySetValue(q, kSecReturnData, kCFBooleanTrue);
+  CFDictionarySetValue(q, kSecMatchLimit, kSecMatchLimitOne);
+  CFTypeRef out = NULL;
+  Boolean ui = kc_ui_off();
+  OSStatus st = SecItemCopyMatching(q, &out);
+  kc_ui_restore(ui);
+  CFRelease(q);
+  if (st != errSecSuccess || !out) {
+    snprintf(err, errn, "%s (status %d)", kc_why(st), (int)st);
+    return -1;
+  }
+  int ok = CFGetTypeID(out) == CFDataGetTypeID() && CFDataGetLength((CFDataRef)out) == AUTH_MKEY;
+  if (ok) memcpy(key, CFDataGetBytePtr((CFDataRef)out), AUTH_MKEY);
+  CFRelease(out);
+  if (!ok) { snprintf(err, errn, "the Keychain item for this store is not a 256-bit key"); return -1; }
+  return 0;
+}
+
+static int kc_create(unsigned char key[AUTH_MKEY], char *err, size_t errn) {
+  unsigned char fresh[AUTH_MKEY];
+  if (uv_random(NULL, NULL, fresh, sizeof(fresh), 0, NULL) != 0) {
+    snprintf(err, errn, "no system randomness for a new key");
+    return -1;
+  }
+  CFMutableDictionaryRef q = kc_query();
+  CFDataRef data = CFDataCreate(NULL, fresh, AUTH_MKEY);
+  mbedtls_platform_zeroize(fresh, sizeof(fresh));
+  CFDictionarySetValue(q, kSecValueData, data);
+  CFDictionarySetValue(q, kSecAttrLabel, CFSTR("boggart credential store key"));
+  Boolean ui = kc_ui_off();
+  OSStatus st = SecItemAdd(q, NULL);
+  kc_ui_restore(ui);
+  CFRelease(data);
+  CFRelease(q);
+  /* A duplicate is another process that sealed first: use its key. */
+  if (st != errSecSuccess && st != errSecDuplicateItem) {
+    snprintf(err, errn, "cannot add the key to the Keychain: %s (status %d)", kc_why(st), (int)st);
+    return -1;
+  }
+  return kc_read(key, err, errn);
+}
+#endif
+
+/* The master key for the key store in force. With create, a missing key is
+ * made -- callers pass create only when nothing sealed under an older key
+ * would be orphaned by it. */
+static int master_key(unsigned char key[AUTH_MKEY], int create, char *err, size_t errn) {
+  const char *ks = keystore_name();
+  if (strcmp(ks, "keychain") == 0) {
+#if defined(AUTH_KEYCHAIN)
+    if (kc_read(key, err, errn) == 0) return 0;
+    return create ? kc_create(key, err, errn) : -1;
+#else
+    snprintf(err, errn, "the store's key is in a Keychain, which this platform does not have");
+    return -1;
+#endif
+  }
+  if (strcmp(ks, "file") != 0) {
+    snprintf(err, errn, "unknown key store '%s'", ks);
+    return -1;
+  }
+  char kp[4200];
+  key_file_path(kp, sizeof(kp));
+  if (key_file_read(kp, key, err, errn) == 0) return 0;
+  if (!create) return -1;
+  /* Exists but unreadable is not "missing": never replace a key we could not
+   * read, or the values sealed under it are gone for good. */
+  FILE *f = fopen(kp, "rb");
+  if (f) { fclose(f); return -1; }
+  return key_file_create(kp, key, err, errn);
+}
+
+/* AAD: the record's name, so a sealed value only opens as the record it was
+ * written for. Versioned with the prefix. */
+static void record_aad(const char *rec, char *out, size_t n) {
+  snprintf(out, n, "boggart-auth/1:%s", rec);
+}
+
+/* "enc1:<b64>" for value under record rec. -> 0, or -1. */
+static int seal(const unsigned char key[AUTH_MKEY], const char *rec, const char *val,
+                char *out, size_t outn) {
+  size_t vlen = strlen(val);
+  if (vlen >= AUTH_MAX) return -1;
+  unsigned char raw[AUTH_NONCE + AUTH_MAX + AUTH_TAG];
+  if (uv_random(NULL, NULL, raw, AUTH_NONCE, 0, NULL) != 0) return -1;
+  char aad[128];
+  record_aad(rec, aad, sizeof(aad));
+  mbedtls_gcm_context g;
+  mbedtls_gcm_init(&g);
+  int rc = mbedtls_gcm_setkey(&g, MBEDTLS_CIPHER_ID_AES, key, AUTH_MKEY * 8);
+  if (rc == 0) {
+    rc = mbedtls_gcm_crypt_and_tag(&g, MBEDTLS_GCM_ENCRYPT, vlen, raw, AUTH_NONCE,
+           (const unsigned char *)aad, strlen(aad), (const unsigned char *)val,
+           raw + AUTH_NONCE, AUTH_TAG, raw + AUTH_NONCE + vlen);
+  }
+  mbedtls_gcm_free(&g);
+  size_t plen = strlen(AUTH_ENC_PREFIX), olen = 0;
+  if (rc == 0 && outn > plen) {
+    memcpy(out, AUTH_ENC_PREFIX, plen);
+    rc = mbedtls_base64_encode((unsigned char *)out + plen, outn - plen, &olen,
+                               raw, AUTH_NONCE + vlen + AUTH_TAG);
+  } else rc = -1;
+  mbedtls_platform_zeroize(raw, sizeof(raw));
+  return rc == 0 ? 0 : -1;
+}
+
+/* Open b64 (after the prefix) for record rec into out. -> 0, or -1 when it
+ * does not authenticate. */
+static int unseal(const unsigned char key[AUTH_MKEY], const char *rec, const char *b64,
+                  char *out, size_t outn) {
+  unsigned char raw[AUTH_NONCE + AUTH_MAX + AUTH_TAG];
+  size_t rlen = 0;
+  if (mbedtls_base64_decode(raw, sizeof(raw), &rlen, (const unsigned char *)b64, strlen(b64)) != 0
+      || rlen < AUTH_NONCE + AUTH_TAG) return -1;
+  size_t clen = rlen - AUTH_NONCE - AUTH_TAG;
+  if (clen >= outn) return -1;
+  char aad[128];
+  record_aad(rec, aad, sizeof(aad));
+  mbedtls_gcm_context g;
+  mbedtls_gcm_init(&g);
+  int rc = mbedtls_gcm_setkey(&g, MBEDTLS_CIPHER_ID_AES, key, AUTH_MKEY * 8);
+  if (rc == 0) {
+    rc = mbedtls_gcm_auth_decrypt(&g, clen, raw, AUTH_NONCE,
+           (const unsigned char *)aad, strlen(aad), raw + AUTH_NONCE + clen, AUTH_TAG,
+           raw + AUTH_NONCE, (unsigned char *)out);
+  }
+  mbedtls_gcm_free(&g);
+  mbedtls_platform_zeroize(raw, sizeof(raw));
+  if (rc != 0) { mbedtls_platform_zeroize(out, outn); return -1; }
+  out[clen] = '\0';
+  /* A value is one line with no NUL; anything else did not come from seal(). */
+  if (strlen(out) != clen || strpbrk(out, "\r\n")) { mbedtls_platform_zeroize(out, outn); return -1; }
+  return 0;
+}
+#endif /* AUTH_CRYPTO */
 
 static void auth_load(void) {
   auth_path();
   BOG_ASSERT(g_path[0] != '\0', "the credential path was never resolved");
   double mt = -1; int64_t sz = -1;
   int exists = auth_stat(&mt, &sz);
-  /* Unchanged since we read it: the copy in memory is current. */
-  if (g_loaded && mt == g_file_mtime && sz == g_file_size) return;
+  /* Unchanged since we read it: the copy in memory is current. A locked store
+   * is always re-read, so restoring the key file unlocks it without a restart. */
+  if (g_loaded && !g_locked && mt == g_file_mtime && sz == g_file_size) return;
   g_loaded = 1;
   g_file_mtime = exists ? mt : -1;
   g_file_size = exists ? sz : -1;
   auth_reset();
+  g_store_mode = STORE_LEGACY;
+  g_keystore[0] = '\0';
+  g_locked = 0; g_lock_reason[0] = '\0';
+  g_sealed_records = g_plain_records = 0;
   if (!exists) return;
   FILE *f = fopen(g_path, "rb");
   if (!f) return;
-  char line[AUTH_MAX * 2];
+  /* Static: a sealed line is longer than the old buffer, and this runs under
+   * the lock, so one buffer is never shared by two loads. */
+  static char line[AUTH_SEALED_MAX + 256];
+  static char clear[AUTH_MAX];
+  /* Pass 1: the store's mode and key store, wherever their lines are. */
   while (fgets(line, sizeof(line), f)) {
     char *nl = strpbrk(line, "\r\n");
     if (nl) *nl = '\0';
     char *eq = strchr(line, '=');
     if (!eq) continue;
     *eq = '\0';
-    set_field(line, eq + 1);
+    if (strcmp(line, "store") == 0 || strcmp(line, "keystore") == 0) set_field(line, eq + 1);
+    else if (strncmp(eq + 1, AUTH_ENC_PREFIX, strlen(AUTH_ENC_PREFIX)) == 0) g_sealed_records++;
   }
+#if defined(AUTH_CRYPTO)
+  unsigned char key[AUTH_MKEY];
+  int have_key = 0;
+  if (g_sealed_records > 0) {
+    char err[400];
+    if (master_key(key, 0, err, sizeof(err)) == 0) have_key = 1;
+    else lock_store(err);
+  }
+#else
+  if (g_sealed_records > 0)
+    lock_store("the file holds sealed values and this build has no AES-GCM");
+#endif
+  /* Pass 2: the records. */
+  rewind(f);
+  while (fgets(line, sizeof(line), f)) {
+    char *nl = strpbrk(line, "\r\n");
+    if (nl) *nl = '\0';
+    char *eq = strchr(line, '=');
+    if (!eq) continue;
+    *eq = '\0';
+    const char *v = eq + 1;
+    if (strcmp(line, "store") == 0 || strcmp(line, "keystore") == 0) continue;
+    if (strncmp(v, AUTH_ENC_PREFIX, strlen(AUTH_ENC_PREFIX)) == 0) {
+#if defined(AUTH_CRYPTO)
+      if (!have_key) continue;
+      if (unseal(key, line, v + strlen(AUTH_ENC_PREFIX), clear, sizeof(clear)) != 0) {
+        char why[400];
+        snprintf(why, sizeof(why), "the sealed value for %.64s does not open with this key"
+                 " (wrong key, edited file, or a value moved between records)", line);
+        lock_store(why);
+        continue;
+      }
+      set_field(line, clear);
+      mbedtls_platform_zeroize(clear, sizeof(clear));
+#endif
+      continue;
+    }
+    if (is_secret_record(line) && *v) g_plain_records++;
+    set_field(line, v);
+  }
+#if defined(AUTH_CRYPTO)
+  if (have_key) mbedtls_platform_zeroize(key, sizeof(key));
+  mbedtls_platform_zeroize(line, sizeof(line));
+#endif
   fclose(f);
+  if (g_locked) wipe_secrets();
 }
 
-static void auth_save(void) {
+/* -> 0, or -1 with the reason in g_save_err (nothing is written then). */
+static int auth_save(void) {
+  g_save_err[0] = '\0';
   auth_path();
+  if (g_locked) {
+    snprintf(g_save_err, sizeof(g_save_err), "the credential store is locked: %s", g_lock_reason);
+    return -1;
+  }
   /* Create the directory first; 0700 so the file below is not merely 0600 in a
    * directory anyone can list. */
   char dir[4096];
@@ -294,36 +718,99 @@ static void auth_save(void) {
      * that may both be missing on a new account. */
     boggart_mkdir_p(dir);
   }
+#if defined(AUTH_CRYPTO)
+  /* Sealing is the default for every file this build writes, legacy ones
+   * included -- that is the migration. Only an explicit plaintext choice
+   * stays plaintext. */
+  int sealed = g_store_mode != STORE_PLAINTEXT;
+  unsigned char key[AUTH_MKEY];
+  if (sealed) {
+    /* create: a missing key is safe to make here, because the store is not
+     * locked -- every value it will write is in memory, in the clear. */
+    char err[400];
+    if (master_key(key, 1, err, sizeof(err)) != 0) {
+      snprintf(g_save_err, sizeof(g_save_err), "cannot seal the credential store: %s", err);
+      return -1;
+    }
+    g_store_mode = STORE_ENCRYPTED;
+    if (!g_keystore[0]) snprintf(g_keystore, sizeof(g_keystore), "%s", keystore_name());
+  }
+  static char sbuf[AUTH_SEALED_MAX];
+#endif
   /* Write a sibling temp file and rename it over the real one: a reader in
    * another process sees the old file or the new one, never half of either. */
   char tmp[4200];
   snprintf(tmp, sizeof(tmp), "%s.tmp.%d", g_path, (int)uv_os_getpid());
   FILE *f = fopen(tmp, "wb");
-  if (!f) return;
-  for (int i = 0; i < AUTH_MAX_PROVIDERS; i++) {
-    if (g_keys[i].name[0] && g_keys[i].value[0]) {
-      fprintf(f, "key.%s=%s\n", g_keys[i].name, g_keys[i].value);
+  if (!f) {
+    snprintf(g_save_err, sizeof(g_save_err), "cannot write %s", tmp);
+#if defined(AUTH_CRYPTO)
+    if (sealed) mbedtls_platform_zeroize(key, sizeof(key));
+#endif
+    return -1;
+  }
+  int bad = 0;
+#if defined(AUTH_CRYPTO)
+  if (sealed) fprintf(f, "store=encrypted\nkeystore=%s\n", g_keystore);
+  else fprintf(f, "store=plaintext\n");
+#endif
+  char rec[AUTH_SECRET_NAME_MAX + 16];
+  for (int pass = 0; pass < 2; pass++) {
+    int count = pass == 0 ? AUTH_MAX_PROVIDERS : AUTH_MAX_SECRETS;
+    for (int i = 0; i < count; i++) {
+      const char *name = pass == 0 ? g_keys[i].name : g_secrets[i].name;
+      const char *value = pass == 0 ? g_keys[i].value : g_secrets[i].value;
+      if (!name[0] || !value[0]) continue;
+      snprintf(rec, sizeof(rec), "%s%s", pass == 0 ? "key." : "secret.", name);
+#if defined(AUTH_CRYPTO)
+      if (sealed) {
+        if (seal(key, rec, value, sbuf, sizeof(sbuf)) != 0) { bad = 1; continue; }
+        fprintf(f, "%s=%s\n", rec, sbuf);
+        continue;
+      }
+#endif
+      fprintf(f, "%s=%s\n", rec, value);
     }
   }
-  for (int i = 0; i < AUTH_MAX_SECRETS; i++) {
-    if (g_secrets[i].name[0] && g_secrets[i].value[0]) {
-      fprintf(f, "secret.%s=%s\n", g_secrets[i].name, g_secrets[i].value);
-    }
-  }
+#if defined(AUTH_CRYPTO)
+  if (sealed) mbedtls_platform_zeroize(key, sizeof(key));
+  mbedtls_platform_zeroize(sbuf, sizeof(sbuf));
+#endif
   if (g_base_url[0]) fprintf(f, "base_url=%s\n", g_base_url);
   if (g_model[0])    fprintf(f, "model=%s\n", g_model);
   if (g_wire[0])     fprintf(f, "wire=%s\n", g_wire);
-  fclose(f);
+  if (fclose(f) != 0) bad = 1;
   /* Owner-only, always -- before the rename, so the key is never readable by
    * others even for an instant (the process umask is commonly 0644). */
   uv_fs_t req;
   uv_fs_chmod(NULL, &req, tmp, 0600, NULL);
   uv_fs_req_cleanup(&req);
-  if (uv_fs_rename(NULL, &req, tmp, g_path, NULL) < 0) { uv_fs_req_cleanup(&req); remove(tmp); return; }
+  /* A value that failed to seal would be lost by the rename: keep the old file. */
+  if (bad) {
+    remove(tmp);
+    snprintf(g_save_err, sizeof(g_save_err), "could not seal every value; the file is unchanged");
+    return -1;
+  }
+  if (uv_fs_rename(NULL, &req, tmp, g_path, NULL) < 0) {
+    uv_fs_req_cleanup(&req); remove(tmp);
+    snprintf(g_save_err, sizeof(g_save_err), "cannot replace %s", g_path);
+    return -1;
+  }
   uv_fs_req_cleanup(&req);
   /* Our own write is not "someone else changed it". */
   double mt; int64_t sz;
   if (auth_stat(&mt, &sz)) { g_file_mtime = mt; g_file_size = sz; }
+  int n = 0;
+  for (int i = 0; i < AUTH_MAX_PROVIDERS; i++) if (g_keys[i].name[0] && g_keys[i].value[0]) n++;
+  for (int i = 0; i < AUTH_MAX_SECRETS; i++) if (g_secrets[i].name[0] && g_secrets[i].value[0]) n++;
+#if defined(AUTH_CRYPTO)
+  g_sealed_records = sealed ? n : 0;
+  g_plain_records = sealed ? 0 : n;
+#else
+  g_sealed_records = 0;
+  g_plain_records = n;
+#endif
+  return 0;
 }
 
 /* ---- used by lhttp.c ------------------------------------------------------ */
@@ -566,18 +1053,24 @@ static int l_set(lua_State *L) {
   } else {
     set_field(k, v);
   }
-  if (!full) auth_save();
+  char err[sizeof(g_save_err)];
+  err[0] = '\0';
+  if (!full && auth_save() != 0) snprintf(err, sizeof(err), "%s", g_save_err);
   AUTH_UNLOCK();
   if (full) {
     lua_pushnil(L);
     lua_pushliteral(L, "no free credential slot");
     return 2;
   }
+  if (err[0]) { lua_pushnil(L); lua_pushstring(L, err); return 2; }
   lua_pushboolean(L, 1);
   return 1;
 }
 
-/* auth.clear(kind?) -> true. No argument clears everything. */
+/* auth.clear(kind?) -> true | nil, err. No argument clears everything --
+ * including on a locked store, where it is the way out: nothing sealed
+ * survives it, so a new key orphans nothing. Clearing one field of a locked
+ * store is refused like any other write. */
 static int l_clear(lua_State *L) {
   const char *k = luaL_optstring(L, 1, NULL);
   AUTH_LOCK();
@@ -592,10 +1085,15 @@ static int l_clear(lua_State *L) {
       g_secrets[i].name[0] = g_secrets[i].value[0] = '\0';
     }
     g_base_url[0] = g_model[0] = g_wire[0] = '\0';
+    g_locked = 0;
+    g_lock_reason[0] = '\0';
   }
   else set_field(k, "");
-  auth_save();
+  char err[sizeof(g_save_err)];
+  err[0] = '\0';
+  if (auth_save() != 0) snprintf(err, sizeof(err), "%s", g_save_err);
   AUTH_UNLOCK();
+  if (err[0]) { lua_pushnil(L); lua_pushstring(L, err); return 2; }
   lua_pushboolean(L, 1);
   return 1;
 }
@@ -759,9 +1257,12 @@ static int l_set_secret(lua_State *L) {
     if (!dst) full = 1;
     else snprintf(dst, AUTH_MAX, "%s", v);
   }
-  if (!full) auth_save();
+  char err[sizeof(g_save_err)];
+  err[0] = '\0';
+  if (!full && auth_save() != 0) snprintf(err, sizeof(err), "%s", g_save_err);
   AUTH_UNLOCK();
   if (full) { lua_pushnil(L); lua_pushliteral(L, "no free secret slot"); return 2; }
+  if (err[0]) { lua_pushnil(L); lua_pushstring(L, err); return 2; }
   lua_pushboolean(L, 1);
   return 1;
 }
@@ -798,7 +1299,108 @@ static int l_secret_names(lua_State *L) {
   return 1;
 }
 
+/* ---- the sealed store, from Lua (BBONE-148) -------------------------------- */
+
+/* auth.storage() -> { format, crypto, keystore, key, locked, reason,
+ * sealed_records, plaintext_records }. Describes the file; never a value.
+ *   format: "none" (no file) | "legacy" (written before sealing) |
+ *           "encrypted" | "plaintext" (chosen with auth.migrate) */
+static int l_storage(lua_State *L) {
+  char reason[sizeof(g_lock_reason)], ks[16], key[4200];
+  const char *format;
+  int locked, sealed, plain;
+  AUTH_LOCK();
+  auth_load();
+  format = g_file_size < 0 ? "none"
+         : g_store_mode == STORE_ENCRYPTED ? "encrypted"
+         : g_store_mode == STORE_PLAINTEXT ? "plaintext" : "legacy";
+  locked = g_locked;
+  snprintf(reason, sizeof(reason), "%s", g_lock_reason);
+  snprintf(ks, sizeof(ks), "%s", keystore_name());
+  if (strcmp(ks, "keychain") == 0) snprintf(key, sizeof(key), "Keychain: boggart-auth / %s", g_path);
+  else key_file_path(key, sizeof(key));
+  sealed = g_sealed_records;
+  plain = g_plain_records;
+  AUTH_UNLOCK();
+  lua_createtable(L, 0, 8);
+  lua_pushstring(L, format); lua_setfield(L, -2, "format");
+#if defined(AUTH_CRYPTO)
+  lua_pushboolean(L, 1);
+#else
+  lua_pushboolean(L, 0);
+#endif
+  lua_setfield(L, -2, "crypto");
+  lua_pushstring(L, ks); lua_setfield(L, -2, "keystore");
+  lua_pushstring(L, key); lua_setfield(L, -2, "key");
+  lua_pushboolean(L, locked); lua_setfield(L, -2, "locked");
+  if (locked) { lua_pushstring(L, reason); lua_setfield(L, -2, "reason"); }
+  lua_pushinteger(L, sealed); lua_setfield(L, -2, "sealed_records");
+  lua_pushinteger(L, plain); lua_setfield(L, -2, "plaintext_records");
+  return 1;
+}
+
+/* auth.migrate([to [, keystore]]) -> true, "migrated" | "unchanged" | nil, err
+ *
+ *   auth.migrate()                     seal a legacy file; anything else is left
+ *                                      alone (start-up calls this)
+ *   auth.migrate("encrypted")          seal, including a file chosen plaintext
+ *   auth.migrate("encrypted", "keychain" | "file")
+ *                                      re-seal under a new key in that store
+ *   auth.migrate("plaintext")          the reverse: write every value in the
+ *                                      clear and keep it that way
+ *
+ * Every direction needs the values open in memory, so a locked store refuses
+ * them all: a migration must never be the write that loses a sealed key. */
+static int l_migrate(lua_State *L) {
+  const char *to = luaL_optstring(L, 1, NULL);
+  const char *ks = luaL_optstring(L, 2, NULL);
+  if (to && strcmp(to, "encrypted") != 0 && strcmp(to, "plaintext") != 0)
+    return luaL_error(L, "auth.migrate: 'encrypted' or 'plaintext', not '%s'", to);
+  if (ks && strcmp(ks, "file") != 0 && strcmp(ks, "keychain") != 0)
+    return luaL_error(L, "auth.migrate: key store is 'file' or 'keychain', not '%s'", ks);
+  char err[sizeof(g_save_err)];
+  err[0] = '\0';
+  int changed = 0;
+  AUTH_LOCK();
+  g_loaded = 0;
+  auth_load();
+#if !defined(AUTH_CRYPTO)
+  if (to && strcmp(to, "encrypted") == 0)
+    snprintf(err, sizeof(err), "this build has no AES-GCM; the store stays plaintext");
+#endif
+#if !defined(AUTH_KEYCHAIN)
+  if (!err[0] && ks && strcmp(ks, "keychain") == 0)
+    snprintf(err, sizeof(err), "this platform has no Keychain; use the key file");
+#endif
+  if (!err[0] && g_locked)
+    snprintf(err, sizeof(err), "the credential store is locked: %s", g_lock_reason);
+  if (!err[0]) {
+    if (!to) {
+#if defined(AUTH_CRYPTO)
+      /* Only a legacy file with something worth sealing. */
+      if (g_file_size >= 0 && g_store_mode == STORE_LEGACY && g_plain_records > 0) changed = 1;
+#endif
+    } else if (strcmp(to, "plaintext") == 0) {
+      changed = g_store_mode != STORE_PLAINTEXT || g_sealed_records > 0;
+      g_store_mode = STORE_PLAINTEXT;
+    } else {
+      changed = g_store_mode != STORE_ENCRYPTED || g_plain_records > 0
+             || (ks && strcmp(ks, keystore_name()) != 0);
+      g_store_mode = STORE_ENCRYPTED;
+      if (ks) snprintf(g_keystore, sizeof(g_keystore), "%s", ks);
+    }
+    if (changed && auth_save() != 0) snprintf(err, sizeof(err), "%s", g_save_err);
+  }
+  AUTH_UNLOCK();
+  if (err[0]) { lua_pushnil(L); lua_pushstring(L, err); return 2; }
+  lua_pushboolean(L, 1);
+  lua_pushstring(L, changed ? "migrated" : "unchanged");
+  return 2;
+}
+
 static const luaL_Reg auth_lib[] = {
+  {"storage", l_storage},
+  {"migrate", l_migrate},
   {"set_secret", l_set_secret},
   {"has_secret", l_has_secret},
   {"secret_names", l_secret_names},

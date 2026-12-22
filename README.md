@@ -285,6 +285,21 @@ are gone, and boggart says so rather than pretending it recovered them. Nothing
 is ever deleted. A store written by a *newer* boggart is refused, untouched,
 with an explanation.
 
+The API keys and named secrets in `auth` are sealed with AES-256-GCM, each bound
+to its record name, so a copy of the file carries no usable key. The master key
+is kept apart from it: in `auth.key` beside it (0600; `$BOGGART_AUTH_KEYFILE`
+moves it), or on macOS in the login Keychain if you ask for that with
+`auth.migrate("encrypted", "keychain")` or `BOGGART_AUTH_KEYSTORE=keychain`
+when the store is first sealed. It is not the macOS default because a locally
+built binary is re-signed on every build, and the Keychain would prompt each
+time. A file written by an older boggart is sealed on the first start that
+sees it; `auth.migrate("plaintext")` reverses that and keeps it that way. If
+the master key is lost, or a sealed value has been edited or moved to another
+record, the store **locks**: no stored key is used, writes are refused, and
+`boggart doctor` says why. Put the key back to unlock it, or `/auth clear` to
+start over. This protects copies of the file, not a running session: an agent
+with a shell can read the key file as easily as the store.
+
 `boggart doctor` reports all of it — which directory and why, whether it is
 writable, database size/integrity/schema, whether a credential is set **and
 where it came from** (`ANTHROPIC_API_KEY` in the environment silently beats the

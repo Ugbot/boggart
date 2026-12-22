@@ -373,7 +373,8 @@ local function auth_headers(rt)
           .. "  export ANTHROPIC_API_KEY=sk-...\n"
           .. "  export ANTHROPIC_BASE_URL=http://127.0.0.1:8000\n"
           .. "  ant auth login                   sign in with the Anthropic CLI\n"
-          .. "\nStored settings live in ~/.boggart/boggart.db (chmod 0600, not encrypted).",
+          .. "\nStored settings live in " .. ((auth and auth.path and auth.path()) or "the auth file")
+          .. " (chmod 0600; keys sealed with AES-256-GCM, master key kept apart -- see `boggart doctor`).",
       })
     end
   end
