@@ -9,18 +9,27 @@
  * because no renderer reads those formats; PNG/JPEG/GIF stay as file bytes,
  * of which only the header is read, for the size.
  *
- * Supported: kitty a=t/T/p/d/q with direct (t=d) transmission, f=24/32/100,
- * chunking (m=1), c/r sizing, z, C=1 and q; sixel with raster attributes, RGB
- * and HLS colour registers and repeats; iTerm2 File= with inline=1 and
- * width/height in cells, px, % or auto. Not supported, answered with an error
- * where the protocol has one: kitty file, temp-file and shared-memory media,
- * zlib compression (o=z), animation and Unicode placeholders; iTerm2
- * MultipartFile.
+ * Supported: kitty a=t/T/p/d/q with direct, file, temp-file and
+ * shared-memory (t=d/f/t/s) transmission, zlib compression (o=z),
+ * f=24/32/100, chunking (m=1), c/r sizing, z, C=1 and q; sixel with raster
+ * attributes, RGB and HLS colour registers and repeats; iTerm2 File= and
+ * MultipartFile/FilePart/FileEnd with inline=1 and width/height in cells, px,
+ * % or auto. Not supported, answered with an error where the protocol has one:
+ * kitty animation and Unicode placeholders.
  */
 #include "bterm_internal.h"
+#include "binflate.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 /* One image may be 64 MiB decoded (a 4096x4096 RGBA frame); all images of a
  * terminal 256 MiB, past which the oldest go. A program can send endless
@@ -46,10 +55,10 @@ typedef struct {
   uint32_t display_width, display_height, cell_width, cell_height; int32_t z;
 } bt_placement;
 typedef struct {
-  char a, t, o, d; uint32_t f, s, v, i, p, c, r, m, q, C; int32_t z;
+  char a, t, o, d; uint32_t f, s, v, i, p, c, r, m, q, C, S, O; int32_t z;
 } bt_kitty;
 enum { APC_IDLE, APC_FIRST, APC_CONTROL, APC_PAYLOAD, APC_IGNORE };
-enum { ITERM_IDLE, ITERM_ARGS, ITERM_DATA, ITERM_IGNORE };
+enum { ITERM_IDLE, ITERM_ARGS, ITERM_DATA, ITERM_END, ITERM_IGNORE };
 enum { SIXEL_DATA, SIXEL_REPEAT, SIXEL_COLOR, SIXEL_RASTER };
 typedef struct {
   uint8_t *pixels; uint32_t capacity_w, capacity_h, used_w, used_h, raster_w, raster_h;
@@ -63,7 +72,7 @@ struct bt_images {
   int apc; char control[1024]; size_t control_length;
   bt_kitty command; bool chunking; bt_bytes payload; bt_base64 decoder;
   /* iTerm2: a File= OSC, possibly longer than the parser's buffer */
-  int iterm; bool iterm_streaming; char args[2048]; size_t args_length;
+  int iterm; bool iterm_streaming, multipart, multipart_ready; char args[2048]; size_t args_length;
   bt_bytes file; bt_base64 file_decoder;
   bt_sixel sixel;
 };
@@ -326,7 +335,7 @@ static void kitty_reply(bterm *t, const bt_kitty *k, const char *message) {
   if (n > 0 && (size_t)n < sizeof reply) bt_reply(t, reply, (size_t)n);
 }
 static void kitty_parse(bt_kitty *k, const char *s, size_t n) {
-  *k = (bt_kitty){'t', 'd', 0, 'a', 32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+  *k = (bt_kitty){.a = 't', .t = 'd', .d = 'a', .f = 32};
   for (size_t i = 0; i < n;) {
     size_t end = i; while (end < n && s[end] != ',') end++;
     if (end - i >= 3 && s[i + 1] == '=') {
@@ -346,6 +355,7 @@ static void kitty_parse(bt_kitty *k, const char *s, size_t n) {
         case 'p': k->p = u; break;      case 'c': k->c = u; break;
         case 'r': k->r = u; break;      case 'm': k->m = u; break;
         case 'q': k->q = u; break;      case 'C': k->C = u; break;
+        case 'S': k->S = u; break;      case 'O': k->O = u; break;
         case 'z': if (numeric) k->z = (int32_t)(negative ? (number > 2147483648LL ? INT32_MIN : -number) : (number > INT32_MAX ? INT32_MAX : number)); break;
         default: break;
       }
@@ -353,13 +363,109 @@ static void kitty_parse(bt_kitty *k, const char *s, size_t n) {
     i = end + 1;
   }
 }
+/* Kitty t=f/t=t/t=s: the payload names a file, a temporary file or a POSIX
+ * shared-memory object holding the data, so a local client need not base64
+ * the whole image through the pty. Replaces the payload with the bytes it
+ * names (from O, S of them, or to the end); returns NULL or the error reply.
+ * The rules are kitty's: regular files only, nothing under /proc, /sys or
+ * /dev, a temporary file only inside a temp directory and with
+ * "tty-graphics-protocol" in its name, and temporary files and shared memory
+ * are removed once read. Like kitty, an application can make the terminal
+ * read any file the user can; it only ever reaches the screen, never the
+ * application, which learns no more than whether the image loaded. */
+#ifdef _WIN32
+static const char *kitty_media(const bt_kitty *k, bt_bytes *p) {
+  (void)k; (void)p; return "EINVAL:only direct transmission (t=d) is supported";
+}
+#else
+static const char *media_range(const bt_kitty *k, const uint8_t *source, size_t size, int fd, bt_bytes *p) {
+  if (k->O > size) return "EINVAL:offset past the end of the data";
+  size_t want = size - k->O;
+  if (k->S) {
+    if (k->S > want) return "ENODATA:insufficient image data";
+    want = k->S;
+  }
+  if (want > BT_IMAGE_MAX) return "EFBIG:image too large";
+  uint8_t *data = malloc(want ? want : 1);
+  if (!data) return "ENOMEM:out of memory";
+  if (source) memcpy(data, source + k->O, want);
+  else for (size_t got = 0; got < want;) {
+    ssize_t n = pread(fd, data + got, want - got, (off_t)(k->O + got));
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) { free(data); return "ENODATA:insufficient image data"; }
+    got += (size_t)n;
+  }
+  bytes_reset(p, BT_IMAGE_MAX);
+  p->data = data; p->length = p->capacity = want;
+  return NULL;
+}
+static bool inside(const char *path, const char *directory) {
+  char real[PATH_MAX];
+  if (!directory || !*directory || !realpath(directory, real)) return false;
+  size_t n = strlen(real);
+  while (n > 1 && real[n - 1] == '/') n--;
+  return !strncmp(path, real, n) && path[n] == '/';
+}
+static bool temporary(const char *path) {
+  const char *base = strrchr(path, '/');
+  if (!strstr(base ? base + 1 : path, "tty-graphics-protocol")) return false;
+  return inside(path, getenv("TMPDIR")) || inside(path, "/tmp") || inside(path, "/var/tmp") || inside(path, "/dev/shm");
+}
+static const char *kitty_media(const bt_kitty *k, bt_bytes *p) {
+  if (k->t != 'f' && k->t != 't' && k->t != 's') return "EINVAL:unknown transmission medium";
+  char name[PATH_MAX];
+  if (!p->length || p->length >= sizeof name || memchr(p->data, 0, p->length)) return "EINVAL:bad file name";
+  memcpy(name, p->data, p->length); name[p->length] = 0;
+  if (k->t == 's') {
+    int fd = shm_open(name, O_RDONLY, 0);
+    if (fd < 0) return "ENOENT:no such shared memory object";
+    struct stat st; const char *error = NULL;
+    if (fstat(fd, &st) || st.st_size <= 0) error = "ENODATA:empty shared memory object";
+    else {
+      void *map = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_SHARED, fd, 0);
+      if (map == MAP_FAILED) error = "EBADF:cannot map shared memory";
+      else { error = media_range(k, map, (size_t)st.st_size, -1, p); munmap(map, (size_t)st.st_size); }
+    }
+    close(fd); shm_unlink(name);
+    return error;
+  }
+  char real[PATH_MAX];
+  if (name[0] != '/') return "EINVAL:the path must be absolute";
+  if (!realpath(name, real)) return "ENOENT:no such file";
+  if (inside(real, "/proc") || inside(real, "/sys") || inside(real, "/dev")) return "EPERM:not a regular file";
+  if (k->t == 't' && !temporary(real)) return "EPERM:not a temporary file";
+  /* stat before open: opening a FIFO would block the terminal */
+  struct stat st;
+  if (stat(real, &st) || !S_ISREG(st.st_mode)) return "EPERM:not a regular file";
+  int fd = open(real, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+  if (fd < 0) return "EBADF:cannot open the file";
+  const char *error = NULL;
+  if (fstat(fd, &st) || !S_ISREG(st.st_mode)) error = "EPERM:not a regular file";
+  else error = media_range(k, NULL, (size_t)st.st_size, fd, p);
+  close(fd);
+  if (k->t == 't') unlink(real);
+  return error;
+}
+#endif
 /* Turn the payload into a stored image. Returns its serial, or 0 after
  * replying with the reason. */
 static uint64_t kitty_load(bterm *t, const bt_kitty *k, bool keep) {
   bt_images *im = t->images; bt_bytes *p = &im->payload;
-  if (k->t != 'd') { kitty_reply(t, k, "EINVAL:only direct transmission (t=d) is supported"); return 0; }
-  if (k->o) { kitty_reply(t, k, "EINVAL:compression is not supported"); return 0; }
   if (p->overflow) { kitty_reply(t, k, "EFBIG:image too large"); return 0; }
+  if (k->t != 'd') {
+    const char *error = kitty_media(k, p);
+    if (error) { kitty_reply(t, k, error); return 0; }
+  }
+  if (k->o && k->o != 'z') { kitty_reply(t, k, "EINVAL:unknown compression"); return 0; }
+  if (k->o == 'z') {
+    uint8_t *plain; size_t plain_length;
+    binflate_status r = binflate_zlib(p->data, p->length, BT_IMAGE_MAX, &plain, &plain_length);
+    if (r == BINFLATE_NOMEM) { t->failed = true; return 0; }
+    if (r == BINFLATE_TOO_BIG) { kitty_reply(t, k, "EFBIG:image too large"); return 0; }
+    if (r != BINFLATE_OK) { kitty_reply(t, k, "EINVAL:bad zlib data"); return 0; }
+    bytes_reset(p, BT_IMAGE_MAX);
+    p->data = plain; p->length = p->capacity = plain_length;
+  }
   uint32_t w = k->s, h = k->v; bterm_image_format format = BTERM_IMAGE_RGBA;
   uint8_t *data; size_t size;
   if (k->f == 100) {
@@ -369,7 +475,11 @@ static uint64_t kitty_load(bterm *t, const bt_kitty *k, bool keep) {
   } else if (k->f == 24 || k->f == 32) {
     unsigned depth = k->f / 8;
     if (!sane(w, h) || (uint64_t)w * h * 4 > BT_IMAGE_MAX) { kitty_reply(t, k, "EINVAL:bad image size"); return 0; }
-    if ((uint64_t)w * h * depth != p->length) { kitty_reply(t, k, "ENODATA:insufficient image data"); return 0; }
+    /* A file or shared-memory object may be longer than the image (macOS
+     * rounds shared memory to whole pages), and kitty reads only the front. */
+    uint64_t need = (uint64_t)w * h * depth;
+    if (need > p->length || (k->t == 'd' && need != p->length)) { kitty_reply(t, k, "ENODATA:insufficient image data"); return 0; }
+    p->length = (size_t)need;
     size = (size_t)w * h * 4;
     if (depth == 4) { data = p->data; p->data = NULL; p->length = p->capacity = 0; }
     else {
@@ -523,29 +633,74 @@ static void iterm_show(bterm *t) {
   uint64_t serial = store(t, 0, format, w, h, data, size);
   if (serial) place(t, serial, 0, dw, dh, 0, 0, 0, CURSOR_AFTER);
 }
+/* iTerm2 sends a large file either as one File= OSC or, since 3.5, as
+ * MultipartFile=<args>, any number of FilePart=<base64> and a FileEnd, so no
+ * single OSC need be huge. The parts accumulate into the same buffer. */
+enum { OSC_NONE, OSC_FILE, OSC_MULTIPART, OSC_PART, OSC_END };
+static int iterm_kind(const uint8_t *data, size_t length) {
+  static const struct { const char *prefix; int kind; } kinds[] = {
+    {"1337;File=", OSC_FILE}, {"1337;MultipartFile=", OSC_MULTIPART},
+    {"1337;FilePart=", OSC_PART}, {"1337;FileEnd", OSC_END}};
+  for (size_t i = 0; i < sizeof kinds / sizeof kinds[0]; i++) {
+    size_t n = strlen(kinds[i].prefix);
+    if (length >= n && !memcmp(data, kinds[i].prefix, n)) {
+      if (kinds[i].kind == OSC_END && length != n) return OSC_NONE;
+      return kinds[i].kind;
+    }
+  }
+  return OSC_NONE;
+}
 static void iterm_put(bterm *t, uint8_t byte) {
   bt_images *im = t->images;
   if (im->iterm == ITERM_ARGS) {
-    if (byte == ':') { im->iterm = ITERM_DATA; im->file_decoder = (bt_base64){0, 0}; bytes_reset(&im->file, BT_IMAGE_MAX); }
+    if (byte == ':' && !im->multipart) { im->iterm = ITERM_DATA; im->file_decoder = (bt_base64){0, 0}; bytes_reset(&im->file, BT_IMAGE_MAX); }
     else if (im->args_length < sizeof im->args) im->args[im->args_length++] = (char)byte;
     else im->iterm = ITERM_IGNORE;
   } else if (im->iterm == ITERM_DATA) base64_put(&im->file_decoder, &im->file, byte);
 }
+static void iterm_cancel(bt_images *im) {
+  im->iterm = ITERM_IDLE; im->multipart = false; bytes_reset(&im->file, BT_IMAGE_MAX);
+}
 static void iterm_begin(bterm *t, const uint8_t *data, size_t length) {
-  bt_images *im = t->images;
-  im->iterm = ITERM_ARGS; im->args_length = 0;
-  for (size_t i = sizeof FILE_PREFIX - 1; i < length; i++) iterm_put(t, data[i]);
+  bt_images *im = t->images; int kind = iterm_kind(data, length);
+  size_t skip = 0;
+  switch (kind) {
+    case OSC_FILE: case OSC_MULTIPART:
+      /* a new file abandons any multipart one left unfinished */
+      iterm_cancel(im); im->multipart = kind == OSC_MULTIPART;
+      im->iterm = ITERM_ARGS; im->args_length = 0;
+      skip = kind == OSC_FILE ? sizeof "1337;File=" - 1 : sizeof "1337;MultipartFile=" - 1;
+      break;
+    case OSC_PART:
+      im->iterm = im->multipart && im->multipart_ready ? ITERM_DATA : ITERM_IGNORE;
+      skip = sizeof "1337;FilePart=" - 1;
+      break;
+    case OSC_END: im->iterm = ITERM_END; return;
+    default: im->iterm = ITERM_IGNORE; return;
+  }
+  for (size_t i = skip; i < length; i++) iterm_put(t, data[i]);
 }
 static void iterm_finish(bterm *t) {
   bt_images *im = t->images;
-  if (im->iterm == ITERM_DATA) iterm_show(t);
-  im->iterm = ITERM_IDLE; bytes_reset(&im->file, BT_IMAGE_MAX);
-}
-static bool is_file(const uint8_t *data, size_t length) {
-  return length >= sizeof FILE_PREFIX - 1 && !memcmp(data, FILE_PREFIX, sizeof FILE_PREFIX - 1);
+  switch (im->iterm) {
+    case ITERM_DATA:
+      if (im->multipart) break; /* a part: wait for the rest */
+      iterm_show(t); iterm_cancel(im); break;
+    case ITERM_ARGS:
+      if (im->multipart) {
+        im->multipart_ready = true; im->file_decoder = (bt_base64){0, 0}; bytes_reset(&im->file, BT_IMAGE_MAX);
+      } else iterm_cancel(im);
+      break;
+    case ITERM_END:
+      if (im->multipart && im->multipart_ready) iterm_show(t);
+      iterm_cancel(im); break;
+    default: break;
+  }
+  if (!im->multipart) im->multipart_ready = false;
+  im->iterm = ITERM_IDLE;
 }
 bool bt_osc_image(bterm *t, const uint8_t *data, size_t length) {
-  if (!is_file(data, length)) return false;
+  if (!iterm_kind(data, length)) return false;
   if (images(t)) { iterm_begin(t, data, length); iterm_finish(t); }
   return true;
 }
@@ -555,8 +710,7 @@ void bt_osc_long_put(bterm *t, const lvt_event *e) {
   if (!im->iterm_streaming) {
     /* the first byte past the parser's buffer: the buffer says what this is */
     im->iterm_streaming = true;
-    if (is_file(e->data, e->length)) iterm_begin(t, e->data, e->length);
-    else im->iterm = ITERM_IGNORE;
+    iterm_begin(t, e->data, e->length);
   }
   iterm_put(t, (uint8_t)e->codepoint);
 }
@@ -564,7 +718,7 @@ void bt_osc_long_end(bterm *t, const lvt_event *e) {
   bt_images *im = t->images;
   if (!im) return;
   im->iterm_streaming = false;
-  if (e->final == 0x18 || e->final == 0x1a) { im->iterm = ITERM_IDLE; bytes_reset(&im->file, BT_IMAGE_MAX); return; }
+  if (e->final == 0x18 || e->final == 0x1a) { iterm_cancel(im); im->multipart_ready = false; return; }
   iterm_finish(t);
 }
 

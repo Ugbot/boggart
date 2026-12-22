@@ -46,8 +46,8 @@ do -- kitty: transmit and display raw RGB, reply, cursor after the image
   t:feed(kitty("a=p,i=99")); check(t:replies() == ESC .. "_Gi=99;ENOENT:no such image" .. ST, "placing a missing image is ENOENT")
   t:feed(kitty("a=p,i=99,q=2")); check(t:replies() == "", "q=2 silences errors")
   t:feed(kitty("a=T,f=24,s=1,v=1,i=6,q=1", "AAAA")); check(t:replies() == "", "q=1 silences OK")
-  t:feed(kitty("a=T,t=f,i=7", b64.encode("/tmp/x.png"))); check(t:replies():find("EINVAL", 1, true), "file transmission refused")
-  t:feed(kitty("a=T,o=z,f=24,s=1,v=1,i=8", "AAAA")); check(t:replies():find("EINVAL:compression", 1, true), "compression refused")
+  t:feed(kitty("a=T,t=f,i=7", b64.encode("/nonexistent/boggart/x.png"))); check(t:replies():find("ENOENT", 1, true), "a missing file is ENOENT")
+  t:feed(kitty("a=T,o=z,f=24,s=1,v=1,i=8", "AAAA")); check(t:replies():find("EINVAL:bad zlib data", 1, true), "corrupt zlib refused")
   t:feed(kitty("a=T,f=24,s=2,v=2,i=9", "AAAA")); check(t:replies():find("ENODATA", 1, true), "short pixel data refused")
   t:feed(kitty("a=T,f=24,s=1,v=1", "AAAA")); check(t:replies() == "", "an anonymous image gets no reply")
   check(#t:images() == 3, "anonymous and quiet images are placed too")
@@ -176,6 +176,108 @@ do -- kitty quota: the oldest images go first, unplaced before placed
   for i = 1, 5 do t:feed(kitty("a=t,f=32,s=4096,v=4096,i=" .. i, frame)) end
   t:replies(); t:feed(kitty("a=p,i=1,C=1")); check(t:replies():find("ENOENT", 1, true), "oldest unplaced image evicted past the quota")
   t:feed(kitty("a=p,i=5,C=1")); check(t:replies() == ESC .. "_Gi=5;OK" .. ST, "newest kept")
+end
+
+-- zlib (RFC 1950) streams for o=z: one stored block built here, the others
+-- made by zlib itself (fixed and dynamic Huffman blocks).
+local function adler32(s)
+  local a, b = 1, 0
+  for i = 1, #s do a = (a + s:byte(i)) % 65521; b = (b + a) % 65521 end
+  return b << 16 | a
+end
+local function zstored(s)
+  return "\x78\x01\x01" .. string.pack("<I2<I2", #s, ~#s & 0xffff) .. s .. string.pack(">I4", adler32(s))
+end
+local Z_FIXED = "eNr7z8DA8J8BAAf+Af8=" -- 2x1 RGB: red, green
+local Z_DYNAMIC = "eNoNyzFrFTgAwPGc1trWZxtKlXdaHhEfWIqFnIh2eGB0KAVRctBB6hL0BgWRLEJvkSCCi2AmB3HIIuiWQZwD+gGCnyD3DfIN/pfhN/6EEMhBDXowgx3c4IcwxCENeShDHdrQByHHl3+g5Cm0PI2RS1h5BieX8fIsQa4Q5SpJrpHlOYqcUOV5mlynyw2EGl+dQqkltFrGqBWsWsOpCV6tE5Qkqk2S2iKrixQ1papLNLVNVzOEHl+fRulltF7F6AlWb+D0Jl5fIOgpUV8m6RlZX6HoOVVfo+ldut5DmPHNEsqsoM0EYyTWbOHMFG+2CUYRzZxkdsjmOsVoqrlJM/t0s0DY8e0ZlF1D2w2M3cLaP3F2hrdXCXaHaPdI9gbZ3qbYBdXepdkDur2PcOO7ZZSboN0mxk2xboZzc7zbJThNdLdIbkF29yjukOoe0twR3R0j/Pj+LMqvo/0FjN/G+qs4v4v3fxH8PtHfIfkDsn9A8UdU/5jmn9D9c0QYP6yggkSHKSYobNjBBY0P+4RgiOGQFCw5PKIERw3PaMHTwwkijh9XUXETHS9j4hwb93DxFj7eIcRDYvybFI/J8SklvqDGV7T4mh7fIdL4aQ2VttBphkk72HQDlxb4dEBIlpiOSekfcnpJSSfU9IaW3tPTR0QeP59D5YvofAWTr2PzbVy+h88PCPkRMT8l5Zfk/C8lv6XmD7T8iZ6/IMr4ZYIqU3SZY4rGlgWuHOLLEaE4YnlBKifk8pZSIrV8ppWv9PIdUcev51H1Erpew9Sb2HoXVx/i62NCfUasr0j1Dbl+oNTP1PqNVn/Q609EG7+to9o2uu1i2j62HeDaEb49ITRPbK9J7T25faK0r9T2g9Z+0dtvRB+/b6D6DN33MH2B7fdx/RjfnxP6CbG/I/WP5P6F0r9T+09a/03v//E/gFYnXw=="
+local function gradient()
+  local out = {}
+  for y = 0, 15 do for x = 0, 15 do out[#out + 1] = string.char(x * 16, y * 16, (x * y) % 256, 255) end end
+  return table.concat(out)
+end
+
+do -- kitty o=z: compressed pixels and PNG, in every block type
+  local t <close> = terminal.new(20, 5, 10); t:cell_size(10, 20)
+  t:feed(kitty("a=T,o=z,f=24,s=2,v=1,i=1", Z_FIXED))
+  check(t:replies() == ESC .. "_Gi=1;OK" .. ST, "fixed-Huffman zlib accepted")
+  local g = only(t); local data = t:image_data(g.serial)
+  check(same(pixel(data, 2, 0, 0), {255, 0, 0, 255}) and same(pixel(data, 2, 1, 0), {0, 255, 0, 255}), "fixed block inflates to the pixels")
+  t:feed(kitty("a=T,o=z,f=32,s=16,v=16,i=2,m=1", Z_DYNAMIC:sub(1, 400)) .. kitty("m=0", Z_DYNAMIC:sub(401)))
+  check(t:replies() == ESC .. "_Gi=2;OK" .. ST, "chunked dynamic-Huffman zlib accepted")
+  check(t:image_data(t:images()[2].serial) == gradient(), "dynamic block inflates exactly")
+  t:feed(kitty("a=T,o=z,f=100,i=3", b64.encode(zstored(PNG))))
+  check(t:replies() == ESC .. "_Gi=3;OK" .. ST and t:image_data(t:images()[3].serial) == PNG, "stored block, PNG inside")
+  local bad = zstored(PNG); bad = bad:sub(1, -2) .. string.char((bad:byte(-1) + 1) % 256)
+  t:feed(kitty("a=T,o=z,f=100,i=4", b64.encode(bad)))
+  check(t:replies():find("EINVAL:bad zlib data", 1, true), "a wrong Adler-32 is refused")
+  t:feed(kitty("a=T,o=z,f=24,s=2,v=1,i=5", b64.encode(zstored("\1\2\3")))); check(t:replies():find("ENODATA", 1, true), "inflated size is still checked")
+  t:feed(kitty("a=T,o=x,f=24,s=1,v=1,i=6", "AAAA")); check(t:replies():find("EINVAL:unknown compression", 1, true), "unknown o refused")
+  check(#t:images() == 3, "only the good images are placed")
+end
+
+do -- kitty t=f and t=t: images read from files
+  local t <close> = terminal.new(20, 5, 10); t:cell_size(10, 20)
+  local path = os.tmpname()
+  local f = assert(io.open(path, "wb")); f:write("junk" .. "\255\0\0\0\255\0" .. "tail"); f:close()
+  t:feed(kitty("a=T,t=f,f=24,s=2,v=1,O=4,S=6,i=1", b64.encode(path)))
+  check(t:replies() == ESC .. "_Gi=1;OK" .. ST, "t=f with O/S accepted")
+  local data = t:image_data(only(t).serial)
+  check(same(pixel(data, 2, 0, 0), {255, 0, 0, 255}) and same(pixel(data, 2, 1, 0), {0, 255, 0, 255}), "pixels from the file's range")
+  check(io.open(path, "rb") ~= nil, "t=f leaves the file alone")
+  f = assert(io.open(path, "wb")); f:write(PNG); f:close()
+  t:feed(kitty("a=T,t=f,f=100,i=2", b64.encode(path))); t:replies()
+  check(t:image_data(t:images()[2].serial) == PNG, "t=f without S reads the whole file")
+  t:feed(kitty("a=T,t=f,f=100,O=99999,i=3", b64.encode(path))); check(t:replies():find("EINVAL", 1, true), "offset past the end refused")
+  t:feed(kitty("a=T,t=f,f=100,S=99999,i=3", b64.encode(path))); check(t:replies():find("ENODATA", 1, true), "size past the end refused")
+  t:feed(kitty("a=T,t=f,f=100,i=3", b64.encode("relative.png"))); check(t:replies():find("EINVAL", 1, true), "relative paths refused")
+  t:feed(kitty("a=T,t=f,f=100,i=3", b64.encode("/tmp"))); check(t:replies():find("EPERM", 1, true), "directories refused")
+  t:feed(kitty("a=T,t=f,f=100,i=3", b64.encode("/dev/null"))); check(t:replies():find("EPERM", 1, true), "devices refused")
+  -- t=t: the same file, but deleted once read, and only a real temp file
+  t:feed(kitty("a=T,t=t,f=100,i=3", b64.encode(path)))
+  check(t:replies():find("EPERM", 1, true) and io.open(path, "rb") ~= nil, "t=t without the protocol's name refused, file kept")
+  os.remove(path)
+  local temp = "/tmp/tty-graphics-protocol-boggart-" .. tostring(os.time()) .. "-" .. tostring(math.random(1 << 30))
+  f = assert(io.open(temp, "wb")); f:write(PNG); f:close()
+  t:feed(kitty("a=T,t=t,f=100,i=4", b64.encode(temp)))
+  check(t:replies() == ESC .. "_Gi=4;OK" .. ST and t:image_data(t:images()[3].serial) == PNG, "t=t reads a temp file")
+  check(io.open(temp, "rb") == nil, "and deletes it")
+  t:feed(kitty("a=T,t=x,f=100,i=5", b64.encode(temp))); check(t:replies():find("EINVAL", 1, true), "unknown media refused")
+end
+
+do -- iTerm2 multipart files: MultipartFile, FilePart..., FileEnd
+  local t <close> = terminal.new(20, 5, 10); t:cell_size(10, 20)
+  local big = png_header(40, 20, 9000)
+  local encoded = b64.encode(big)
+  t:feed(ESC .. "]1337;MultipartFile=name=eC5wbmc=;size=" .. #big .. ";inline=1\7")
+  check(#t:images() == 0, "nothing shown before the parts")
+  -- odd-sized parts split base64 quanta; one is past the OSC buffer
+  local cuts = {1, 1001, 1002, 8000, #encoded + 1}
+  for i = 1, #cuts - 1 do t:feed(ESC .. "]1337;FilePart=" .. encoded:sub(cuts[i], cuts[i + 1] - 1) .. "\7") end
+  check(#t:images() == 0, "nothing shown before FileEnd")
+  t:feed(ESC .. "]1337;FileEnd\7")
+  local g = only(t)
+  check(g.format == "png" and g.width == 40 and g.height == 20 and t:image_data(g.serial) == big, "parts join into the file")
+  local s = t:state(); check(s.row == 1 and s.col == 5, "cursor after the image as for File=")
+  t:feed(ESC .. "]1337;FilePart=" .. b64.encode(PNG) .. "\7" .. ESC .. "]1337;FileEnd\7")
+  check(#t:images() == 1, "parts without a MultipartFile are ignored")
+  t:feed(ESC .. "]1337;MultipartFile=inline=1\7" .. ESC .. "]1337;FilePart=" .. b64.encode(PNG):sub(1, 8) .. "\7")
+  t:feed(ESC .. "]1337;File=inline=1:" .. b64.encode(PNG) .. "\7" .. ESC .. "]1337;FileEnd\7")
+  check(#t:images() == 2 and t:image_data(t:images()[2].serial) == PNG, "a File= abandons an unfinished multipart file")
+  t:feed(ESC .. "]1337;MultipartFile=inline=0\7" .. ESC .. "]1337;FilePart=" .. b64.encode(PNG) .. "\7" .. ESC .. "]1337;FileEnd\7")
+  check(#t:images() == 2, "multipart inline=0 is a download, not shown")
+end
+
+do -- XTSMGRAPHICS: sixel colour registers and geometry
+  local t <close> = terminal.new(20, 5, 10)
+  t:feed(ESC .. "[?1;1;0S"); check(t:replies() == ESC .. "[?1;0;256S", "colour registers")
+  t:feed(ESC .. "[?1;4;0S"); check(t:replies() == ESC .. "[?1;0;256S", "maximum colour registers")
+  t:feed(ESC .. "[?1;3;16S"); check(t:replies() == ESC .. "[?1;3;256S", "registers cannot be changed")
+  t:feed(ESC .. "[?2;1;0S"); check(t:replies() == ESC .. "[?2;0;4096;4096S", "geometry without a cell size is the sixel limit")
+  t:cell_size(10, 20)
+  t:feed(ESC .. "[?2;1;0S"); check(t:replies() == ESC .. "[?2;0;200;100S", "geometry is the screen in pixels")
+  t:feed(ESC .. "[?3;1;0S"); check(t:replies() == ESC .. "[?3;1;0S", "ReGIS is an unknown item")
+  t:feed(ESC .. "[?1;9;0S"); check(t:replies() == ESC .. "[?1;2;0S", "unknown action")
+  t:feed(ESC .. "[2S"); check(t:replies() == "", "plain SU is still a scroll")
 end
 
 io.write(string.format("terminal images: %d passed\n", passed))

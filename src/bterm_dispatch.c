@@ -289,6 +289,31 @@ static void window_op(bterm *t, const lvt_event *e) {
     n = snprintf(reply, sizeof reply, "\033[6;%u;%ut", t->cell_height, t->cell_width);
   if (n > 0 && (size_t)n < sizeof reply) bt_reply(t, reply, (size_t)n);
 }
+/* XTSMGRAPHICS (CSI ? Pi ; Pa ; Pv S), which sixel programs ask before
+ * drawing: item 1 is the number of colour registers, 2 the largest sixel
+ * image. Both are fixed here (bterm_image.c's 256 registers and 4096-pixel
+ * side, the latter also capped to the screen when the cell size is known), so
+ * read, reset and read-maximum all answer the same and a set fails with
+ * status 3. Status 1 rejects other items (ReGIS), 2 other actions. */
+static void graphics_attributes(bterm *t, const lvt_event *e) {
+  if (e->nparams < 2) return;
+  unsigned item = e->params[0], action = e->params[1], status = 0;
+  char reply[64]; int n;
+  if (item != 1 && item != 2) status = 1;
+  else if (action < 1 || action > 4) status = 2;
+  else if (action == 3) status = 3;
+  if (status == 1 || status == 2) n = snprintf(reply, sizeof reply, "\033[?%u;%u;0S", item, status);
+  else if (item == 1) n = snprintf(reply, sizeof reply, "\033[?1;%u;256S", status);
+  else {
+    size_t w = 4096, h = 4096;
+    if (t->cell_width && t->cell_height) {
+      if (t->columns * t->cell_width < w) w = t->columns * t->cell_width;
+      if (t->rows * t->cell_height < h) h = t->rows * t->cell_height;
+    }
+    n = snprintf(reply, sizeof reply, "\033[?2;%u;%zu;%zuS", status, w, h);
+  }
+  if (n > 0 && (size_t)n < sizeof reply) bt_reply(t, reply, (size_t)n);
+}
 void bt_csi(bterm *t, const lvt_event *e) {
   if (e->final == 'p' && e->nparams == 1 && !e->separators) {
     if (e->nintermediates == 2 && e->intermediates[0] == '?' && e->intermediates[1] == '$') {
@@ -348,6 +373,7 @@ void bt_csi(bterm *t, const lvt_event *e) {
     if (style <= 6) t->cursor_style = style;
     return;
   }
+  if (e->final == 'S' && prefix == '?' && !e->separators) { graphics_attributes(t, e); return; }
   if (e->nintermediates) return;
   if (e->final == 't') { if (!e->separators) window_op(t, e); return; }
   bt_cursor *c = &bt_active(t)->cursor;

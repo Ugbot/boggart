@@ -648,16 +648,25 @@ its cell size with `terminal:cell_size(w, h)`, which also answers XTWINOPS 14/16
 - **kitty graphics** (APC `G`): actions `t`, `T`, `p`, `d` (`a`/`i`/`c`/`z`,
   uppercase frees data) and `q`; formats 24, 32 and 100 (PNG); direct
   transmission with `m=1` chunking; `c`/`r` sizing, `z`, `C=1` and `q`. Replies
-  go to commands that carry an `i`. File, temp-file and shared-memory media,
-  `o=z` compression, animation and Unicode placeholders are refused with an
-  error.
+  go to commands that carry an `i`. `o=z` data is inflated by the core's own
+  RFC 1950/1951 decoder (`src/binflate.c`; the CLI links no zlib). File
+  (`t=f`), temp-file (`t=t`) and POSIX shared-memory (`t=s`) media are read
+  with `O`/`S` offsets, under kitty's rules: absolute paths to regular files
+  only, nothing under `/proc`, `/sys` or `/dev`, a temp file only inside a temp
+  directory with `tty-graphics-protocol` in its name, and temp files and
+  shared memory removed once read. Animation and Unicode placeholders are
+  refused with an error.
 - **sixel** (DCS `q`): raster attributes, RGB and HLS colour registers, the
   VT340 default palette and repeats. Undrawn pixels are transparent. The cursor
-  ends on the row below the image, at its left column.
+  ends on the row below the image, at its left column. XTSMGRAPHICS
+  (`CSI ? Pi ; Pa ; Pv S`) reports 256 colour registers and the largest image
+  (4096 pixels a side, capped to the screen once the cell size is known);
+  setting either answers failure, as both are fixed.
 - **iTerm2** (OSC `1337;File=`): `inline=1` PNG, JPEG or GIF with `width` and
   `height` in cells, `px`, `%` or `auto` and `preserveAspectRatio`; an image
   wider than the screen is shrunk to fit. Files far beyond the OSC buffer stream
-  through (`osc_stream`). `MultipartFile` is not supported.
+  through (`osc_stream`). iTerm2 3.5's `MultipartFile=` / `FilePart=` /
+  `FileEnd` sequence assembles the parts (each of any length) into one file.
 
 RGBA pixels are stored decoded; PNG/JPEG/GIF stay as the file bytes (the core
 reads only the header for the size) and the renderer decodes them. One image is
