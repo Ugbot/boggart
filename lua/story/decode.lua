@@ -12,6 +12,12 @@
 --     reject them); then span repair -- any paragraph still breaking an
 --     error-level rule is regenerated alone, with that rule's message and its
 --     section of the guide, changing as little as possible.
+--
+-- Tics (the slop pack and the book's accepted bans: warnings, mostly
+-- multi-word) cannot be forbidden outright without forbidding ordinary words,
+-- so on a local model they get FTPO's idea applied at inference time instead
+-- of by training: a SOFT negative bias on the one token where the model
+-- commits to the tic ("a testament to" -> "testament"), see M.tic_pivots.
 local lint = require("story.lint")
 local M = {}
 
@@ -40,6 +46,80 @@ function M.hard_words(rules)
   return out
 end
 
+-- Words too common to bias even softly: they carry ordinary prose.
+M.COMMON = {}
+for w in ([[about after again air all also any around away back before being below between both
+  came come could down each even every eyes face felt first from get go going good got hand hands head
+  help her here him his just know last left like little long look looked made make many more most much must
+  never new now off old once one only other out over own right same saw see seemed still such take than
+  them then thing think thought through time too turned two under until upon very want way well went
+  while who why will with without word words would year years yet]]):gmatch("%a+") do M.COMMON[w] = true end
+
+-- The tics: phrases from non-error existence rules of the slop data (the
+-- built-in pack and the book's own accepted bans). Regex tokens are skipped:
+-- a pattern has no single commit word. -> { {phrase, rule, book = bool} }
+function M.tics(rules)
+  local out, seen = {}, {}
+  for _, r in ipairs(rules or {}) do
+    if r.type == "existence" and r.level ~= "error" and tostring(r.id or ""):find("^Slop%.") then
+      for _, t in ipairs(r.tokens or {}) do
+        if t:sub(1, 1) ~= "~" and not seen[t] then
+          seen[t] = true
+          out[#out + 1] = { phrase = t, rule = r.id, book = r.id == "Slop.Book" }
+        end
+      end
+    end
+  end
+  return out
+end
+
+-- The commit word of a tic: the rarest-looking content word (not a stop or
+-- common word, no apostrophe), longest first, so "jaw tightened" biases
+-- "tightened" and leaves "jaw" alone. A word the author's own exemplars use is
+-- never biased: suppressing the author's vocabulary would pull the draft away
+-- from the voice it is meant to keep. -> word | nil
+function M.pivot(phrase, author_words)
+  local stop = require("story.slop").STOP
+  local best
+  for w in tostring(phrase):lower():gmatch("[%a']+") do
+    if not stop[w] and not M.COMMON[w] and not w:find("'", 1, true) and #w >= 4
+       and not (author_words and author_words[w]) then
+      if not best or #w > #best then best = w end
+    end
+  end
+  return best
+end
+
+-- -> { {word, bias, phrase} } for the tics in `rules`, at most `max`, book
+-- bans first (they are measured against this author, the pack is generic).
+function M.tic_pivots(rules, strength, author_texts, max)
+  local author_words
+  if author_texts and #author_texts > 0 then
+    author_words = {}
+    for _, t in ipairs(author_texts) do
+      for w in tostring(t):lower():gmatch("[%a']+") do author_words[w] = true end
+    end
+  end
+  local ts = M.tics(rules)
+  table.sort(ts, function(a, b)
+    if a.book ~= b.book then return a.book end
+    return a.phrase < b.phrase
+  end)
+  local out, seen = {}, {}
+  for _, t in ipairs(ts) do
+    local w = M.pivot(t.phrase, author_words)
+    if w and not seen[w] then
+      seen[w] = true
+      -- a book's own measured tic is pushed harder than a generic pack entry
+      out[#out + 1] = { word = w, bias = t.book and strength * 1.5 or strength, phrase = t.phrase }
+      if #out >= (max or 200) then break end
+    end
+  end
+  return out
+end
+
+M.TIC_BIAS = -4  -- soft: halves the odds several times over, never forbids
+
 -- -> the `sampler` table for a request, or nil (not local / nothing set)
 function M.sampler(E, rt, rules)
   if not (E and (M.is_local(rt) or (E.decode and E.decode.force))) then return nil end
@@ -47,16 +127,32 @@ function M.sampler(E, rt, rules)
   for _, k in ipairs(M.SAMPLER_KEYS) do
     if E.decode[k] ~= nil then s[k] = E.decode[k]; any = true end
   end
+  local bias = {}
   if E.decode.ban_words ~= false then
-    local bias = {}
     for _, w in ipairs(M.hard_words(rules)) do
       bias[#bias + 1] = { w, false }
       bias[#bias + 1] = { " " .. w, false }
       local cap = w:sub(1, 1):upper() .. w:sub(2)
       bias[#bias + 1] = { " " .. cap, false }
     end
-    if #bias > 0 then s.logit_bias = bias; any = true end
   end
+  -- tics: soft bias on each commit word (decode.tic_bias = false turns it off,
+  -- a number sets the strength; decode.tic_max caps how many)
+  local strength = E.decode.tic_bias
+  if strength ~= false then
+    strength = tonumber(strength) or M.TIC_BIAS
+    local texts = {}
+    for _, x in ipairs(E.exemplars or {}) do if x.text then texts[#texts + 1] = x.text end end
+    local hard = {}
+    for _, pr in ipairs(bias) do hard[pr[1]] = true end
+    for _, p in ipairs(M.tic_pivots(rules, strength, texts, E.decode.tic_max)) do
+      local cap = p.word:sub(1, 1):upper() .. p.word:sub(2)
+      for _, k in ipairs({ p.word, " " .. p.word, " " .. cap }) do
+        if not hard[k] then bias[#bias + 1] = { k, p.bias } end
+      end
+    end
+  end
+  if #bias > 0 then s.logit_bias = bias; any = true end
   return any and s or nil
 end
 

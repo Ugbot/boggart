@@ -222,6 +222,51 @@ local ob = api._body_for_wire("openai", { model = "m", messages = { { role = "us
 ok(ob.min_p == 0.03 and ob.logit_bias, "the OpenAI wire forwards the sampler")
 local ab = api._body_for_wire("anthropic", { model = "m", messages = { { role = "user", content = "x" } }, sampler = sl })
 ok(ab.sampler == nil and ab.min_p == nil, "the Anthropic wire strips it")
+-- tics (FTPO at inference time): a soft bias on each slop phrase's commit word
+local soft = {}
+for _, pr in ipairs(sl.logit_bias or {}) do if type(pr[2]) == "number" then soft[pr[1]] = pr[2] end end
+ok(soft[" testament"] and soft[" testament"] < 0, "a pack tic's commit word gets a soft negative bias")
+ok(soft[" tightened"] and soft[" tightened"] < soft[" testament"], "a book's own measured tic is pushed harder")
+ok(soft[" jaw"] == nil and soft[" a"] == nil and soft[" wave"] ~= nil, "only the commit word, never a common one")
+ok(soft[" software"] == nil and bias[" software"] == false, "a hard ban stays hard")
+ok(dec.pivot("the music changed", { music = true, changed = true }) == nil, "a word the author's exemplars use is never biased")
+ok(dec.pivot("couldn't help but") == nil, "a tic with no distinctive word is left to the checker")
+local E_off = setmetatable({ decode = { tic_bias = false } }, { __index = E })
+local sl_off = dec.sampler(E_off, { url = "http://localhost:8080/v1", wire = "openai" }, brules) or {}
+local n_soft = 0
+for _, pr in ipairs(sl_off.logit_bias or {}) do if type(pr[2]) == "number" then n_soft = n_soft + 1 end end
+ok(n_soft == 0, "decode.tic_bias = false turns it off")
+-- the fixture: a fake local server whose favourite sentence loses its slot to
+-- the runner-up when the request's bias outweighs the margin between them
+local slots = {
+  { "His jaw tightened.", "He said nothing." },
+  { "It was a testament to her patience.", "It said a lot about her patience." },
+  { "A wave of relief went through him.", "He let the breath go." },
+  { "The silence stretched.", "Nobody spoke." },
+  { "Vera filed the card and waited.", "Vera stamped the card." },
+}
+local function fake_server(sampler)
+  local b = {}
+  for _, pr in ipairs(sampler and sampler.logit_bias or {}) do if type(pr[2]) == "number" then b[pr[1]] = pr[2] end end
+  local out = {}
+  for _, s2 in ipairs(slots) do
+    local pen = 0
+    for w in s2[1]:gmatch("%a+") do pen = pen + (b[" " .. w] or 0) end
+    out[#out + 1] = pen <= -2 and s2[2] or s2[1]
+  end
+  return table.concat(out, " ")
+end
+local function slop_hits(text)
+  local n = 0
+  for _, fd in ipairs(lint.check(text, brules).findings) do if tostring(fd.id):find("^Slop%.") then n = n + 1 end end
+  return n
+end
+local before_n = slop_hits(fake_server(nil))
+local after_text = fake_server(sl)
+local after_n = slop_hits(after_text)
+ok(before_n >= 4 and after_n == 0, string.format("the slop detector drops on the fixture: %d -> %d", before_n, after_n))
+has(after_text, "Vera filed the card and waited.", "and clean prose is left alone")
+has(sc.call{ noun = "style", action = "decode", book = B, model = "x" }, "tics softly biased", "style decode lists the tics")
 -- backtracking and repair with a fake model
 local seen = {}
 local function fake(user)

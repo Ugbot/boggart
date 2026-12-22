@@ -288,6 +288,22 @@ no model.
 - **With 1M+ tokens of the author's prose:** a LoRA on continuation pairs.
 - **Otherwise:** FTPO-style tic suppression on a local model, trained on the
   checker's own findings and the author's picks.
+
+  Built first at inference time, without training (`lua/story/decode.lua`,
+  `tests/story_style.lua`). FTPO's idea is to push down the one token where
+  the model commits to a tic. On a local model the sampler's `logit_bias`
+  gets a soft negative bias (default -4, `decode.tic_bias = <n>`, `false` to
+  turn it off) on that commit word of each tic. The tics are the slop pack's
+  phrases and the book's accepted bans that are not error level. The commit
+  word is the longest content word that is not a stop or common word, so
+  "jaw tightened" biases "tightened" and leaves "jaw" alone. A book's own
+  measured tics are pushed 1.5 times harder than generic pack entries. A word
+  the author's exemplars use is never biased, and `decode.tic_max` (default
+  200) keeps the list far below the ~2,000 patterns where banning breaks
+  down. Error-level single words stay hard bans. API wires get no tic bias:
+  OpenAI and DeepSeek take token ids only, and boggart has no tokenizer for
+  them. `story style decode` lists the biased words. The trained FTPO
+  adapter is still to come.
 - **Not built on OpenAI or Anthropic fine-tuning.** OpenAI is winding it
   down, and Anthropic has none for current models.
 - Only the author's own writing is used.
@@ -333,7 +349,7 @@ A **set** is a named variation of the style, such as `third-past`,
 | S3 | Slop pack, with data-grown proposals. |
 | S4 | Decoding: the llama.cpp backtracking loop and sampler settings; check-and-regenerate the span on API models. |
 | S5 | Candidates plus ranking, with author picks and edits logged. |
-| S6 | Local fine-tuning: LoRA or FTPO. |
+| S6 | Local fine-tuning: LoRA or FTPO. Inference-time FTPO (soft bias on tic commit words) is built; the trained adapter is not. |
 
 ## Sources (selected)
 

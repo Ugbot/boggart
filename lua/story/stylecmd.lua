@@ -356,6 +356,16 @@ local function decode_show(a)
   out[#out + 1] = "sampler: " .. (s and json.encode(s) or "none")
   local hw = dec.hard_words(rules)
   out[#out + 1] = "error-level bans backtracked on every backend: " .. (#hw > 0 and table.concat(hw, ", ") or "none")
+  if St.decode.tic_bias == false then
+    out[#out + 1] = "tics softly biased (local models): off (decode.tic_bias = false)"
+  else
+    local texts = {}
+    for _, x in ipairs(St.exemplars or {}) do if x.text then texts[#texts + 1] = x.text end end
+    local ps = dec.tic_pivots(rules, tonumber(St.decode.tic_bias) or dec.TIC_BIAS, texts, St.decode.tic_max)
+    local ws = {}
+    for _, p in ipairs(ps) do ws[#ws + 1] = string.format("%s %g (%s)", p.word, p.bias, p.phrase) end
+    out[#out + 1] = string.format("tics softly biased (local models): %d%s", #ws, #ws > 0 and (": " .. table.concat(ws, ", ")) or "")
+  end
   return table.concat(out, "\n")
 end
 
