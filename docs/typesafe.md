@@ -184,6 +184,9 @@ behaves exactly as boggart did before.
 | `coding.verify` | `choice` {code_bug, build_error, environment, flaky} on a red verification run | no failure class |
 | `tracker.classify` | `choice` kind + `score` priority for a task created without them | the tracker defaults |
 | `story.judge` | `score` 1..10 prose rubric | the caller's own model rating |
+| `skills.route` | `choice` over the top BM25 skill hits plus "(none)", for an auto-routed turn (`lua/skillrouter.lua`) | BM25's pick |
+| `memory.recall` | `score` relevance of each of the best 8 full-text matches to the query (`lua/memory.lua`) | the full-text order |
+| `perm.bash` | code patterns, then `noul` "destructive?" on a bash call about to run unasked (auto mode or an "always"); only ever turns that allow into an ask (`lua/perm.lua`) | the gate's own verdict |
 
 The tool-choice sites (`tool.triage`, `tool.narrow`, `tool.force`,
 `tool.skip`) live in `lua/toolroute.lua`.
@@ -195,10 +198,6 @@ calibrated probability would do better.
 - **`lua/route.lua` — intent routing.** "Which role/model should take this
   turn?" is a `choice` over the role catalog with a confidence to gate on;
   low confidence falls through to the default role instead of guessing.
-- **`lua/skillrouter.lua` — skill selection.** A `choice` over skill names
-  with their descriptions as the rubric (structured criteria, straight from
-  the skill frontmatter). TypeSafe's own cookbook has this exact pattern
-  (`cookbooks/skill_suggestion`).
 - **`lua/choose.lua` — the model picker / fallback chain.** A `score` of
   "how much does this task need a frontier model?" to pick a rung on a
   cost/capability ladder before a token is spent.
@@ -206,15 +205,9 @@ calibrated probability would do better.
   `score` against a rubric plus a `noul` "does the output satisfy the
   acceptance criterion?"; a distribution replaces a one-word verdict, and
   self-consistency (ask N times, average) is cheap at $0.042/M.
-- **`lua/perm.lua` — tool-call guardrails.** A `noul` "is this bash command
-  destructive / does it leave the workspace?" on the exact argv, gating the
-  prompt rather than replacing it. The `llm_guardrails` cookbook is this.
 - **Reliability layer exit contract.** `noul` "did this turn actually finish
   the task it claims?" as an independent check on the agent's own exit
   report — the shape the 11/14 failure needed.
-- **`lua/memory.lua` / recall.** `score` relevance of each candidate memory
-  to the current prompt (a rerank, `cookbooks/rerank_typesafe`) before
-  they are spliced into context.
 - **Tool-result classification.** `choice` over {success, partial, error,
   needs-retry} on raw tool output, so the loop can branch without the model
   re-reading the whole thing.

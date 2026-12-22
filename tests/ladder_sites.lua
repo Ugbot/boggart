@@ -1,6 +1,7 @@
 -- ladder_sites.lua -- the non-tool ladder sites (lua/ladder_sites.lua), headless:
 -- swarm.supervise (watchdog), coding.verify (verify_cmd), tracker.classify
--- (tracker_core) and story.judge (story.draft). Jev is stubbed at
+-- (tracker_core), story.judge (story.draft), skills.route (skillrouter),
+-- memory.recall (memory) and perm.bash (perm). Jev is stubbed at
 -- bog.typesafe.ask. Every site must leave behaviour untouched while off.
 for _, t in ipairs{ "trk_projects", "trk_tasks", "trk_criteria", "trk_deps", "trk_tags", "trk_tag_rules", "trk_commits", "trk_issues" } do
   bog.db:run("DROP TABLE IF EXISTS " .. t)
@@ -36,7 +37,8 @@ end
 local function reset()
   ladder.rand = function() return 1 end -- never draw the agreement sample unless a test says so
   kv = {}; script = nil
-  for _, id in ipairs({ "swarm.supervise", "coding.verify", "tracker.classify", "story.judge" }) do
+  for _, id in ipairs({ "swarm.supervise", "coding.verify", "tracker.classify", "story.judge",
+                        "skills.route", "memory.recall", "perm.bash" }) do
     ladder.set_enabled(id, false)
   end
 end
@@ -167,6 +169,132 @@ end
 script = nil
 do
   eq(draft.judge("some prose", function() return "4" end), 4, "jev unavailable falls back to the model")
+end
+
+-- ---- skills.route (BRAIN-49) ------------------------------------------------------
+local sr = require("skillrouter")
+local real_route = sr.route
+sr.route = function()
+  return { { name = "story_kb", score = 5, description = "story knowledge base" },
+           { name = "git_flow", score = 4.5, description = "branches and merges" } }
+end
+sr._auto = true
+local function route_turn()
+  local sess = { id = "s1" }
+  return sr.select("please merge the release branch into main today", sess), sess
+end
+reset()
+do
+  local skills = route_turn()
+  eq(skills and #skills, 2, "off: BM25 picks both close hits as before")
+  eq(skills and skills[1], "story_kb", "off: in BM25 order")
+end
+reset(); ladder.set_enabled("skills.route", true)
+script = function(spec)
+  ok(spec.questions.s and spec.questions.s.criteria["(none)"] ~= nil, "skills.route offers a (none) option")
+  return choice("s", "git_flow", 0.95)
+end
+do
+  local skills, sess = route_turn()
+  eq(skills and #skills, 1, "a confident judge names one skill")
+  eq(skills and skills[1], "git_flow", "...the one it chose")
+  ok(sess.routed and sess.routed.why:find("judge", 1, true), "the why says the judge routed it")
+end
+script = function() return choice("s", "git_flow", 0.5) end
+do
+  local skills = route_turn()
+  eq(skills and #skills, 2, "an unsure judge falls through to BM25")
+end
+script = function() return choice("s", "(none)", 0.95) end
+do
+  local skills = route_turn()
+  eq(skills and #skills, 2, "(none) falls through to BM25")
+end
+script = nil
+do
+  local skills = route_turn()
+  eq(skills and #skills, 2, "no judge: BM25 as before")
+end
+sr.route, sr._auto = real_route, nil
+
+-- ---- memory.recall (BRAIN-49) --------------------------------------------------------
+local mem = require("memory")
+local real_search = bog.store.mem_search
+bog.store.mem_search = function()
+  return { { title = "alpha", body = "first by fts", project = "p" },
+           { title = "beta", body = "second by fts", project = "p" },
+           { title = "gamma", body = "third by fts", project = "p" } }
+end
+local function recall_order()
+  local text = mem.recall("deploy keys")
+  return text:find("# alpha", 1, true), text:find("# beta", 1, true), text:find("# gamma", 1, true)
+end
+local function scores(conf, a, b, c)
+  return function()
+    local function s(v) return { type = "score", score = v, confidence = conf, probabilities = { [v] = conf } } end
+    return { m1 = s(a), m2 = s(b), m3 = s(c) }, { status = 200 }
+  end
+end
+reset()
+do
+  local a, b, c = recall_order()
+  ok(a < b and b < c, "off: full-text order as before")
+end
+reset(); ladder.set_enabled("memory.recall", true)
+script = scores(0.9, 0, 3, 1)
+do
+  local a, b, c = recall_order()
+  ok(b < c and c < a, "a confident judge reranks: beta, gamma, alpha")
+end
+script = scores(0.3, 0, 3, 1)
+do
+  local a, b, c = recall_order()
+  ok(a < b and b < c, "an unsure judge keeps the full-text order")
+end
+script = nil
+do
+  local a, b, c = recall_order()
+  ok(a < b and b < c, "no judge: full-text order")
+end
+bog.store.mem_search = real_search
+
+-- ---- perm.bash (BRAIN-49) --------------------------------------------------------------
+local perm = require("perm")
+local ws = require("uv").cwd()
+local auto = perm.thread_state("auto", { thread_id = "lad", workspace = ws })
+local smart = perm.thread_state("smart", { thread_id = "lad", workspace = ws })
+local function noul(p) return function() return { d = { type = "noul", noul = p } }, { status = 200 } end end
+reset()
+do
+  eq((perm.decide("bash", { command = "rm -rf build" }, auto)), "allow", "off: auto mode runs bash as before")
+end
+reset(); ladder.set_enabled("perm.bash", true)
+do
+  local v, why = perm.decide("bash", { command = "rm -rf build" }, auto)
+  eq(v, "ask", "code patterns: a recursive delete asks first in auto mode")
+  ok(why and why:find("perm.bash", 1, true), "...and says why")
+  eq((perm.decide("bash", { command = "rm my-ref.txt" }, auto)), "allow", "a dash inside a file name is not a flag")
+end
+script = noul(0.97)
+do
+  eq((perm.decide("bash", { command = "./scripts/wipe-cache" }, auto)), "ask", "a confident 'destructive' asks")
+end
+script = noul(0.02)
+do
+  eq((perm.decide("bash", { command = "ls -la" }, auto)), "allow", "a confident 'safe' changes nothing")
+end
+script = noul(0.6)
+do
+  eq((perm.decide("bash", { command = "./scripts/wipe-cache" }, auto)), "allow", "an unsure judge leaves the allow")
+end
+script = nil
+do
+  eq((perm.decide("bash", { command = "./scripts/wipe-cache" }, auto)), "allow", "no judge: the allow stands")
+  eq((perm.decide("bash", { command = "ls" }, smart)), "ask", "smart mode still asks as before")
+end
+script = noul(0.02)
+do
+  eq((perm.decide("bash", { command = "rm -rf build" }, smart)), "ask", "the site never turns an ask into an allow")
 end
 
 bog.store.kv_get, bog.store.kv_set = real_get, real_set

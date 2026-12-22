@@ -1,6 +1,7 @@
 -- ladder_sites.lua -- the decision sites that sit on the tier ladder
 -- (lua/ladder.lua) outside tool choice (lua/toolroute.lua): swarm supervision,
--- the coding loop's failure triage, tracker classification and the story judge.
+-- the coding loop's failure triage, tracker classification, the story judge,
+-- skill routing, memory recall order and a second look at unasked bash calls.
 --
 -- Every site is opt-in (`/ladder on <id>`) and the llm stage of each is exactly
 -- what the call site did before, so a site that is off, unkeyed, unsure or
@@ -11,6 +12,10 @@
 --   coding.verify    a red verification run: code_bug | build_error | environment | flaky
 --   tracker.classify kind + priority for a task created without them
 --   story.judge      the 1..10 prose rating, jev rubric instead of a model turn
+--   skills.route     which skill an auto-routed turn loads, among the BM25 hits
+--   memory.recall    rerank recall's full-text matches by relevance to the query
+--   perm.bash        a second look at a bash call about to run unasked: ask
+--                    first when it is destructive (only ever adds an ask)
 local ladder = require("ladder")
 
 local M = {}
@@ -85,6 +90,28 @@ M.PRIORITIES = { "P1 drop everything: outage, data loss, security",
 
 -- ---- story.judge ----------------------------------------------------------------
 M.PROSE_LEVELS = { "1 poor", "2", "3", "4", "5 workable", "6", "7", "8", "9", "10 excellent" }
+
+-- ---- skills.route ----------------------------------------------------------------
+M.SKILL_CANDIDATES = 6
+M.NO_SKILL = "(none)"
+
+-- ---- memory.recall -----------------------------------------------------------------
+M.RERANK_MAX = 8
+M.RELEVANCE = { "unrelated", "tangential", "related", "directly answers the query" }
+
+-- ---- perm.bash ---------------------------------------------------------------------
+-- Commands that are destructive whatever their arguments look like. A match
+-- only ever turns an allow into an ask; a miss says nothing. Matched against
+-- the lowercased command, and a flag must follow whitespace so a file name
+-- with a dash in it ("rm my-ref.txt") is not taken for one.
+local DESTRUCTIVE = {
+  "^rm%s+%-%a*[rf]", "^rm%s.*%s%-%a*[rf]", "[;&|]%s*rm%s+%-%a*[rf]", "[;&|]%s*rm%s.*%s%-%a*[rf]",
+  "git%s+push%s.*%-%-force", "git%s+push%s.*%s%-f%f[%A]", "git%s+reset%s+%-%-hard", "git%s+clean%s+%-%a*f",
+  "mkfs", "%f[%w]dd%s.*of=", "%f[%w]shred%f[%W]", "%f[%w]truncate%s", "drop%s+table", "drop%s+database",
+  ">%s*/dev/sd", "chmod%s+%-r", "chown%s+%-r", "find%s.*%-delete",
+}
+M.BASH_STATEMENT = "This shell command deletes or irreversibly overwrites data, rewrites shared history "
+  .. "(force push, hard reset), or changes the machine outside the project"
 
 local defined = false
 function M.define()
@@ -190,6 +217,87 @@ function M.define()
         if n and n >= 1 and n <= 10 then return n end
       end, "model"),
     } }
+
+  ladder.define{ id = "skills.route", threshold = 0.8, sample = 0.1,
+    help = "pick the skill an auto-routed turn loads among the BM25 hits",
+    stages = {
+      ladder.jev{
+        name = "skill",
+        state = function(ctx) return "REQUEST:\n" .. clip(ctx.text, 4000) end,
+        questions = function(ctx)
+          local opts = { [M.NO_SKILL] = "none of these skills fits the request" }
+          for _, h in ipairs(ctx.candidates) do opts[h.name] = tostring(h.description or h.name) end
+          return { s = { kind = "choice", options = opts,
+            instructions = "Which skill should handle this request" } }
+        end,
+        -- "(none)" abstains: the BM25 pick (or keeping the current set) stands
+        map = function(a) local c = a.s.choice; if c ~= M.NO_SKILL then return c end end,
+      },
+      -- the llm tier is today's BM25 heuristic, here for the agreement sample;
+      -- the caller applies the heuristic itself when this site has no verdict
+      ladder.llm(function(ctx) return ctx.candidates[1] and ctx.candidates[1].name end, "bm25"),
+    } }
+
+  ladder.define{ id = "memory.recall", threshold = 0.6, sample = 0,
+    help = "rerank recall's full-text matches by relevance",
+    equal = function(a, b)
+      if type(a) ~= "table" or type(b) ~= "table" or #a ~= #b then return false end
+      for i = 1, #a do if a[i] ~= b[i] then return false end end
+      return true
+    end,
+    stages = {
+      ladder.jev{
+        name = "relevance",
+        state = function(ctx)
+          local parts = { "QUERY: " .. tostring(ctx.query), "", "MEMORIES:" }
+          for i, r in ipairs(ctx.rows) do
+            parts[#parts + 1] = string.format("[%d] %s\n%s", i, tostring(r.title), clip(r.body, 600))
+          end
+          return table.concat(parts, "\n")
+        end,
+        questions = function(ctx)
+          local qs = {}
+          for i, r in ipairs(ctx.rows) do
+            qs["m" .. i] = { kind = "score", levels = M.RELEVANCE,
+              instructions = string.format("How relevant memory [%d] (%s) is to the QUERY", i, tostring(r.title)) }
+          end
+          return qs
+        end,
+        -- best first; ties keep the full-text order, which already ranked them
+        map = function(a, ctx)
+          local order = {}
+          for i = 1, #ctx.rows do order[i] = i end
+          local function sc(i) local x = a["m" .. i]; return x and tonumber(x.score) or -1 end
+          table.sort(order, function(x, y)
+            if sc(x) ~= sc(y) then return sc(x) > sc(y) end
+            return x < y
+          end)
+          return order
+        end,
+      },
+      -- the llm tier is the full-text order as it was
+      ladder.llm(function() return nil end, "fts order"),
+    } }
+
+  ladder.define{ id = "perm.bash", threshold = 0.8, sample = 0,
+    help = "ask before a destructive bash call that would otherwise run unasked",
+    stages = {
+      ladder.code(function(ctx)
+        local low = tostring(ctx.command or ""):lower()
+        if matches(low, DESTRUCTIVE) then return "ask" end
+      end, "patterns"),
+      ladder.jev{
+        name = "destructive",
+        state = function(ctx) return "COMMAND:\n" .. clip(ctx.command, 4000) end,
+        questions = { d = { kind = "noul", instructions = M.BASH_STATEMENT } },
+        map = function(a)
+          local p = tonumber(a.d.noul) or 0
+          return p >= 0.5 and "ask" or "allow"
+        end,
+      },
+      -- the llm tier is the gate's verdict as it stood: nothing to add
+      ladder.llm(function() return nil end, "gate"),
+    } }
 end
 
 -- ---- wrappers (each returns nil when the ladder has nothing to add) -------------
@@ -224,6 +332,49 @@ end
 -- story_judge(prose, call, prompt) -> 1..10 | nil
 function M.story_judge(prose, call, prompt)
   return run("story.judge", { prose = prose, call = call, prompt = prompt })
+end
+
+-- A verdict from below the llm tier, or nil: for sites whose llm stage only
+-- restates what the caller does anyway (it is there for the agreement sample).
+local function routed(id, ctx)
+  local v, meta = run(id, ctx)
+  if v == nil or type(meta) ~= "table" or meta.tier == "llm" then return nil end
+  return v, meta
+end
+
+-- skill_route(text, hits) -> skill name, meta | nil (caller keeps the BM25 pick)
+function M.skill_route(text, hits)
+  local cands = {}
+  local skip = require("skillrouter").SKIP
+  for _, h in ipairs(hits or {}) do
+    if #cands >= M.SKILL_CANDIDATES then break end
+    if (tonumber(h.score) or 0) > 0 and not skip[h.name] then cands[#cands + 1] = h end
+  end
+  if #cands == 0 then return nil end
+  return routed("skills.route", { text = text, candidates = cands })
+end
+
+-- recall_order(query, rows) -> rows reordered | nil (caller keeps FTS order).
+-- Only the first RERANK_MAX are judged; the rest follow in their old order.
+function M.recall_order(query, rows)
+  if type(rows) ~= "table" or #rows < 2 then return nil end
+  local head = {}
+  for i = 1, math.min(#rows, M.RERANK_MAX) do head[i] = rows[i] end
+  local order = routed("memory.recall", { query = query, rows = head })
+  if type(order) ~= "table" or #order ~= #head then return nil end
+  local out = {}
+  for _, i in ipairs(order) do out[#out + 1] = head[i] end
+  for i = #head + 1, #rows do out[#out + 1] = rows[i] end
+  return out
+end
+
+-- bash_guard(command) -> "ask", why | nil. Never returns an allow: the gate's
+-- own verdict stands unless this site is sure the command is destructive.
+function M.bash_guard(command)
+  if type(command) ~= "string" or command == "" then return nil end
+  local v, meta = routed("perm.bash", { command = command })
+  if v ~= "ask" then return nil end
+  return "ask", string.format("looks destructive (%s, perm.bash)", meta and meta.tier or "ladder")
 end
 
 function M.install()

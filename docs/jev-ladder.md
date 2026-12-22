@@ -41,6 +41,9 @@ sure enough wins and everything else falls through.
 | `coding.verify`   | code > jev > none              | name why a verification run failed (code_bug/build_error/environment/flaky) |
 | `tracker.classify`| code > jev > defaults          | kind and priority for tasks created without them           |
 | `story.judge`     | jev > model                    | the 1..10 prose rating from a Jev rubric instead of a model turn (off by default territory: turn on deliberately) |
+| `skills.route`    | jev > bm25                     | an auto-routed turn loads the one skill Jev names among the BM25 hits; "(none)" or unsure keeps BM25's pick |
+| `memory.recall`   | jev > fts order                | rerank recall's best 8 full-text matches by a relevance score |
+| `perm.bash`       | code > jev > gate              | a bash call about to run unasked (auto mode, an "always") asks first when it looks destructive; never turns an ask into an allow. Headless, that ask is settled by the headless policy like any other |
 
 Tool choice shares one ranked Jev question per model round between narrow/force/skip
 (`lua/toolroute.lua`); candidates are pre-selected by local term overlap and an explicit
@@ -102,7 +105,7 @@ Nothing is compiled whose effects the traces do not fully determine (the compile
 ## Files
 
 `lua/ladder.lua` core, settings, memo · `lua/toolroute.lua` tool sites · `lua/ladder_sites.lua`
-swarm/coding/tracker/story sites · `lua/harden.lua` `/harden` + workflow side ·
+swarm/coding/tracker/story/skills/memory/perm sites · `lua/harden.lua` `/harden` + workflow side ·
 `lua/judge.lua` `jev_only` · `lua/telemetry.lua` `ladder` records ·
 `lua/api.lua` router hook, `tool_choice`, unforced retry, skip execution ·
 tests: `tests/ladder.lua`, `toolroute.lua`, `ladder_sites.lua`, `harden.lua`.

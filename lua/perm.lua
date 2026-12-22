@@ -1714,6 +1714,17 @@ function decide_one(name, input, st, effect)
     verdict = M.policy_for(name, st, input or {}, effect)
     why = nil
   end
+  -- A bash call about to run unasked (auto mode, or an "always" for bash) gets
+  -- a second look from the perm.bash ladder site, opt-in: it can only turn
+  -- this allow into an ask, never the reverse. A rule names its commands, so
+  -- a rule's allow is left alone.
+  if name == "bash" and verdict == "allow" and rule == nil and type(input) == "table" then
+    local sites = type(bog) == "table" and bog.ladder_sites
+    if sites and sites.bash_guard then
+      local okg, gv, gwhy = pcall(sites.bash_guard, input.command)
+      if okg and gv == "ask" then verdict, why = "ask", gwhy end
+    end
+  end
 
   -- an agent narrows what it inherited, never widens it
   local agent = st.agent_rules and M.rule_for(name, input, st.agent_rules)

@@ -50,6 +50,11 @@ M.RECALL_BYTES = 12000
 
 function M.recall(query)
   local rows = bog.store.mem_search(query, here())
+  -- The memory.recall ladder site (opt-in) reranks the best matches by
+  -- relevance; with it off or unsure the full-text order stands.
+  local sites = bog.ladder_sites
+  local reordered = sites and sites.recall_order and sites.recall_order(query, rows)
+  if reordered then rows = reordered end
   local parts, used, rest = {}, 0, {}
   for _, r in ipairs(rows) do
     local head = "# " .. r.title

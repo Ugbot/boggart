@@ -226,7 +226,20 @@ function M.select(text, sess)
     local ok, res = pcall(M.route, table.concat(M.route_words(text), " "), M.MAX * 3)
     if ok and type(res) == "table" then hits = res end
   end
-  local skills, why = M.pick(text, current, hits)
+  local skills, why
+  -- The skills.route ladder site (lua/ladder_sites.lua, opt-in) may name the
+  -- one skill among the hits; unsure, off or unkeyed, BM25's pick stands.
+  local judged = #hits > 0 and rawget(_G, "bog") and bog.ladder_sites and bog.ladder_sites.skill_route
+    and bog.ladder_sites.skill_route(text, hits)
+  if judged then
+    if current and member(current, judged) then
+      skills, why = current, "judge picked " .. judged .. ", already loaded: kept"
+    else
+      skills, why = { judged }, "routed by judge: " .. judged
+    end
+  else
+    skills, why = M.pick(text, current, hits)
+  end
   if skills ~= current then
     sess.routed = { skills = skills, why = why, text = text:sub(1, 200) }
     local okev, events = pcall(require, "events")
