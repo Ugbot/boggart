@@ -617,6 +617,18 @@ function LibraryView:workflow_disable(e)
     require("learning.inspect").disable(e.registry, e.id, e.active.version, "disabled from the Library"))
 end
 
+-- Production qualification (BRAIN-52): runs a plan the host registered for
+-- this workflow; Studio only names it, as the control route does.
+function LibraryView:workflow_qualify(e, version, plan)
+  local record, why = require("learning.inspect").qualify(e.registry, e.id, version, plan)
+  if record and not record.qualified then
+    local r = record.reasons and record.reasons[1]
+    why = { code = "not qualified" .. (r and (": " .. tostring(r.code)) or "") }
+    record = nil
+  end
+  self:workflow_result(e, "qualify v" .. version .. " (" .. plan .. ")", record and { action = "qualified" }, why)
+end
+
 function LibraryView:workflow_rollback(e, target)
   self:workflow_result(e, "roll back", require("learning.inspect").rollback(e.registry, e.id, target))
 end
@@ -1356,9 +1368,22 @@ function LibraryView:draw()
     if compare_pair(s) then
       acts[#acts + 1] = { label = self.compare == e.key and "Show source" or "Compare versions", id = "wf-compare" }
     end
+    -- The newest evaluated version can be qualified by any plan the host
+    -- registered; a version past evaluation keeps the record it was activated on.
+    local evaluated
+    for _, v in ipairs(s.versions) do if v.state == "evaluated" then evaluated = v end end
+    local quals = {}
+    if evaluated then
+      for i, plan in ipairs(s.plans or {}) do
+        quals[i] = plan
+        acts[#acts + 1] = { label = "Qualify v" .. evaluated.version .. " (" .. plan .. ")", id = "wf-qualify-" .. i }
+      end
+    end
     if #acts > 0 then
       buttons(acts, function(id)
-        if id == "wf-disable" then self:workflow_disable(e)
+        local qi = tonumber(id:match("^wf%-qualify%-(%d+)$"))
+        if qi then self:workflow_qualify(e, evaluated.version, quals[qi])
+        elseif id == "wf-disable" then self:workflow_disable(e)
         elseif id == "wf-rollback" then self:workflow_rollback(e)
         else self:workflow_compare(e) end
       end)

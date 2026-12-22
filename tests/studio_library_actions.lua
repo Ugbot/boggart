@@ -106,6 +106,16 @@ local ok,err=xpcall(function()
   assert(not blocked and why.code=='version_blocked','disabled: no new run admits it')
   assert(not (view.notice and view.notice.bad),'disable reported as done: '..tostring(view.notice and view.notice.text))
 
+  -- BRAIN-52: an evaluated version is qualified by a plan the host registered.
+  local c3=fixture.candidate(false);c3.source=c3.source..'\n-- version 3';c3.source_hash=require('workflow').hash(c3.source)
+  assert(r:register('followup','3',c3));assert(r:evaluate('followup','3',fixture.dataset(false),fixture.policy()))
+  require('learning.inspect').register_plan('library-bench','followup','bench',function()return (fixture.qualification(false))end)
+  view.last_refresh=0;view:refresh();view:select('library-bench/followup');frame()
+  press('wf-qualify-1')
+  assert(not (view.notice and view.notice.bad),'qualify reported as done: '..tostring(view.notice and view.notice.text))
+  assert(r:get('followup','3').host_qualification.qualified==true,'the record is stored on v3 through the registry')
+  require('learning.inspect').unregister_plan('library-bench','followup','bench')
+
   pcall(db.close,db);os.remove(path)
   -- Only the files this run made.
   for _,r in ipairs(require('toolrevisions').list(dir,name))do os.remove(r.path)end

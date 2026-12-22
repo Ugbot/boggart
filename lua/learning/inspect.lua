@@ -146,12 +146,14 @@ function M.summary(r,id)
  local audit=r:audit(id) or {}
  local s={project=r.project,id=id,mode=r:mode(id),
   head={version=head.version,previous=head.previous~='' and head.previous or nil,generation=head.generation,percent=head.percent},
-  versions={},runs={},history={}}
+  versions={},runs={},history={},plans=M.plans(r.project,id)}
  for _,v in ipairs(versions)do
   s.versions[#s.versions+1]={version=v.version,state=v.state,active=v.version==head.version,
    source_hash=v.candidate.source_hash,compiler=v.candidate.manifest and v.candidate.manifest.compiler,
    capabilities=v.candidate.manifest and v.candidate.manifest.capabilities,costs=M.costs(v.report),
-   breakdown=M.breakdown(v.report),examples=M.examples(v.report)}
+   breakdown=M.breakdown(v.report),examples=M.examples(v.report),
+   qualification=v.host_qualification and {qualified=v.host_qualification.qualified==true,
+    record_hash=v.host_qualification_hash,plan=v.host_qualification.plan,reasons=v.host_qualification.reasons} or nil}
  end
  -- Why it ran: each run is pinned to a version at admission; the activation
  -- that made that version current says on what evidence and authority.
@@ -196,6 +198,40 @@ function M.rollback(r,id,target,opts)
  return r:rollback(id,target,o)
 end
 
+-- Production qualification (BRAIN-52). A plan is host code: its doubles are
+-- functions and its authority is an invoke context, so neither a client nor
+-- Studio can send one. The host registers plans by name, per project and
+-- workflow, and a caller only names which to run. The record lands on the
+-- version through registry:qualify, which keeps its own state checks (only an
+-- evaluated version, never after activation), and a failed record is stored
+-- too: activation keeps refusing until a passing one replaces it.
+local plans={}
+local function plan_key(project,id)return tostring(project)..'\0'..tostring(id)end
+-- factory(version, registry) -> plan (see learning/qualify.lua for its shape)
+function M.register_plan(project,id,name,factory)
+ assert(type(project)=='string' and type(id)=='string' and type(name)=='string' and name:match('^[%w_%-%.]+$'),'qualification plan needs project, workflow and a name')
+ assert(type(factory)=='function','qualification plan factory must be a function')
+ local k=plan_key(project,id);plans[k]=plans[k] or {}
+ plans[k][name]=factory
+ return true
+end
+function M.unregister_plan(project,id,name)
+ local p=plans[plan_key(project,id)];if p then p[name]=nil end
+end
+function M.plans(project,id)
+ local out={};for name in pairs(plans[plan_key(project,id)] or {})do out[#out+1]=name end
+ table.sort(out);return out
+end
+function M.qualify(r,id,version,name)
+ if type(version)~='string' then return nil,{code='version_required'}end
+ local p=plans[plan_key(r.project,id)]
+ local factory=p and p[name]
+ if not factory then return nil,{code='qualification_plan_unavailable'}end
+ local okp,plan=pcall(factory,version,r)
+ if not okp or type(plan)~='table' then return nil,{code='qualification_plan_invalid'}end
+ return r:qualify(id,version,plan)
+end
+
 local function num(v)
  if v==nil then return '?' end
  if math.type(v)=='integer' or v==math.floor(v) then return string.format('%d',v) end
@@ -214,6 +250,8 @@ function M.render(s)
   add('  v%s %-11s %s  total=%s %s  saved=%s  verified=%d failed=%d uncertain=%d%s',v.version,v.state,c.verdict,
    num(c.total_cost),c.unit or '',c.saved and num(c.saved) or 'n/a',c.outcomes.verified,c.outcomes.failed,c.outcomes.uncertain,
    v.active and '  <- active' or '')
+  local q=v.qualification
+  if q then add('    qualification %s (%s)',q.qualified and 'passed' or 'failed',q.plan and q.plan.id or '?') end
  end
  for _,v in ipairs(s.versions)do
   if v.active and v.breakdown then

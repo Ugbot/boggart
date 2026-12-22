@@ -244,6 +244,9 @@ function M.mode_changing(req)
   -- mode=auto lets promotions activate unreviewed. Both widen; disabling and
   -- review/off only narrow.
   if method == "POST" and path:match("^/learning/[^/]+/[^/]+/rollback$") then return true end
+  -- Qualifying runs the candidate with the host's authority and real read
+  -- adapters, and its record is what lets the version be activated: a widening.
+  if method == "POST" and path:match("^/learning/[^/]+/[^/]+/qualify$") then return true end
   if method == "POST" and path:match("^/learning/[^/]+/[^/]+/mode$") then return body_table(req).mode == "auto" end
   -- Trusting a repository's project command (BMUX-53) lets that text run
   -- again without asking: the same lasting widening.
@@ -990,6 +993,18 @@ M.route("POST", "/learning/([%w_%-%.]+)/([%w_%-%.]+)/rollback", function(req,pro
   local b=body_table(req)
   return learning_result(require("learning.inspect").rollback(r,id,b.version))
 end,"roll back to a version (default: the previous one)")
+M.route("POST", "/learning/([%w_%-%.]+)/([%w_%-%.]+)/qualify", function(req,project,id)
+  local r,e=learning(project);if not r then return e end
+  local b=body_table(req)
+  if type(b.version)~="string" then return err(400,"version required") end
+  if type(b.plan)~="string" then return err(400,"plan required: one of the host's registered qualification plans") end
+  local record,why=require("learning.inspect").qualify(r,id,b.version,b.plan)
+  if not record then
+    local code=why and why.code or "refused"
+    return err(code=="qualification_plan_unavailable" and 404 or 409,code)
+  end
+  return ok({qualification=record})
+end,"run a host-registered production qualification plan on a version: {version, plan}")
 
 -- ---- threads: the shared thread contract (docs/serve-threads-api.md) ------
 require("threadapi").install(M)

@@ -157,6 +157,26 @@ present; it does not prove behavior on other inputs, that a double matches its
 real adapter, or that a later process has the same adapters. The record is
 host-trusted storage like the rest of the ledger.
 
+### Running a qualification from the control API or Studio
+
+A plan is host code (its doubles are functions, its authority an invoke
+context), so a client never sends one. The host registers plans by name:
+
+```lua
+require('learning.inspect').register_plan('my-project', 'followup', 'nightly',
+  function(version, registry) return plan_for(version) end)
+```
+
+`POST /learning/<project>/<workflow>/qualify {"version": "...", "plan": "nightly"}`
+then runs it through `registry:qualify` and answers the record (an unregistered
+plan is 404 `qualification_plan_unavailable`; a refused qualification, such as
+`qualification_immutable` for an activated version, is 409). Any other body
+fields are ignored. Scoped clients are refused, as for rollback: the record is
+what lets a version be activated. In Studio's Library, a workflow with registered
+plans shows a "Qualify vN (plan)" button for its newest evaluated version. The
+`/learning/<project>/<workflow>` summary lists `plans` and each version's
+`qualification` (passed or failed, the plan, the record hash and reasons).
+
 ## Controls, lifecycle and rollout
 
 `control(nil, mode)` sets the project mode; `control(id, mode)` sets its workflow

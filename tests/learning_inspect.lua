@@ -141,6 +141,42 @@ check(S.mode_changing({method='POST',path='/learning/process-bench/followup/roll
 check(S.mode_changing({method='POST',path='/learning/process-bench/followup/mode',body='{"mode":"auto"}'}),'mode=auto widens')
 check(not S.mode_changing({method='POST',path='/learning/process-bench/followup/mode',body='{"mode":"off"}'}),'mode=off narrows')
 check(not S.mode_changing({method='POST',path='/learning/process-bench/followup/disable',body='{"version":"2"}'}),'disable narrows')
+check(S.mode_changing({method='POST',path='/learning/process-bench/qualbench/qualify',body='{}'}),'qualify widens: scoped clients refused')
+
+-- BRAIN-52: production qualification from the route, by a host-registered plan.
+do
+ assert(r:register('qualbench','1',fixture.candidate(false)))
+ local rep=assert(r:evaluate('qualbench','1',fixture.dataset(false),fixture.policy()))
+ local _,why=r:activate('qualbench','1',rep,{expected_generation=0})
+ check(why and why.code=='production_qualification_missing','an unqualified version cannot be activated')
+ st,body=call('POST','/learning/process-bench/qualbench/qualify',{version='1',plan='bench'})
+ check(st==404 and body:find('qualification_plan_unavailable',1,true),'an unregistered plan is a 404: '..tostring(body))
+ check(call('POST','/learning/process-bench/qualbench/qualify',{plan='bench'})==400,'a version is required')
+ -- a plan whose case expects the wrong outcome: the failed record is kept and still refuses
+ I.register_plan('process-bench','qualbench','strict',function()
+  local plan=fixture.qualification(false);plan.cases[1].expect.calls={'bench.other'};return plan end)
+ st,body=call('POST','/learning/process-bench/qualbench/qualify',{version='1',plan='strict'})
+ check(st==200 and json.decode(body).qualification.qualified==false,'a failing plan returns its record: '..body)
+ _,why=r:activate('qualbench','1',rep,{expected_generation=0})
+ check(why and why.code=='production_qualification_failed','a failed record still refuses activation: '..tostring(why and why.code))
+ I.register_plan('process-bench','qualbench','bench',function(version,reg)
+  check(version=='1' and reg==r,'the factory is told the version and registry')
+  return (fixture.qualification(false)) end)
+ check(table.concat(I.plans('process-bench','qualbench'),',')=='bench,strict','plans are listed by name')
+ st,body=call('POST','/learning/process-bench/qualbench/qualify',{version='1',plan='bench',
+  authority='forged',doubles={['bench.send']='forged'}})
+ local rec=json.decode(body).qualification
+ check(st==200 and rec.qualified==true,'a registered plan qualifies the version: '..body)
+ -- the real bench.send in this suite raises if dispatched; the record shows the double took the write
+ check(rec.capabilities['bench.send'].double.id=='recording-send' and rec.cases[1].calls[1].double==true,'the write went to the plan double, not the real adapter: '..body)
+ local qs=I.summary(r,'qualbench')
+ check(qs.versions[1].qualification and qs.versions[1].qualification.qualified==true and qs.plans[1]=='bench','the summary shows the record and the plans')
+ check(I.render(qs):find('qualification passed',1,true),'and so does the text form')
+ check(r:activate('qualbench','1',rep,{expected_generation=0}),'the qualified version activates')
+ st,body=call('POST','/learning/process-bench/qualbench/qualify',{version='1',plan='bench'})
+ check(st==409 and body:find('qualification_immutable',1,true),'an active version keeps the record it was activated on: '..body)
+ I.unregister_plan('process-bench','qualbench','strict')
+end
 
 st,body=call('POST','/learning/process-bench/followup/rollback',{})
 check(st==200 and json.decode(body).action=='rollback','roll back to the previous version: '..body)
