@@ -28,7 +28,21 @@ function M.external(view,rec)
         end}
     end
   end
+  M.worker_pane(view,rec,items)
   return items
+end
+-- A running worker can be pinned in its own pane (core.workerview, BSTUD-98).
+-- Not a registry capability: the pane only reads the record, so any worker
+-- Fleet can show, it can pin.
+function M.worker_pane(view,rec,items)
+  local WorkerView=require 'core.workerview'
+  if not WorkerView.can_open(rec)then return end
+  local id,generation=rec.id,rec.generation
+  items[#items+1]={key=require('json').encode{id,generation,'worker_pane'},label='Open pane',action=function()
+    if view.selected~=id then view:note('agent selection changed',true);return end
+    local _,err=WorkerView.open(id)
+    if err then view:note(err,true)end
+  end}
 end
 function M.approvals(view,rec,pend)
   local items={}
@@ -51,6 +65,7 @@ function M.actor(view,rec,actor)
       else view:note('agent pause state changed',true)end
     end}
   end
+  M.worker_pane(view,rec,items)
   return items
 end
 return M

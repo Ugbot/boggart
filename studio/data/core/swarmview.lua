@@ -284,6 +284,9 @@ local function state_word(s)
   return e and e[1] or s, style[(e and e[2]) or "text"] or style.text
 end
 
+-- Shared with core.workerview, so a worker pane says what its Fleet row says.
+SwarmView.state_word = state_word
+
 function SwarmView:records()
   return require("core.fleetagents").registry:records()
 end
@@ -933,6 +936,12 @@ function SwarmView.current() return instance end
 
 command.add(nil, {
   ["swarm:open"] = function() SwarmView.open() end,
+  -- Pin the selected worker in its own pane (core.workerview, BSTUD-98).
+  ["fleet:open-worker-pane"] = function()
+    local rec = instance and instance:selected_record()
+    local _, err = require("core.workerview").open(rec and rec.id)
+    if err then core.log("no running worker selected in Fleet") end
+  end,
   ["swarm:start"] = function() SwarmView.open():ask_task() end,
   ["swarm:stop"] = function()
     if instance and instance:live() then instance:stop()

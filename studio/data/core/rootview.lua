@@ -479,9 +479,21 @@ function RootView:on_text_input(...)
 end
 
 
+-- Work a view wants done to the tree from inside its own update(), such as
+-- closing itself. Node:update is walking the tree then, and closing consumes
+-- the node being walked, so it runs once the walk is over, before layout.
+function RootView:defer_update(fn)
+  self.deferred_updates = self.deferred_updates or {}
+  self.deferred_updates[#self.deferred_updates + 1] = fn
+end
+
+
 function RootView:update()
   copy_position_and_size(self.root_node, self)
   self.root_node:update()
+  local pending = self.deferred_updates
+  self.deferred_updates = nil
+  for _, fn in ipairs(pending or {}) do core.try(fn) end
   self.root_node:update_layout()
 end
 

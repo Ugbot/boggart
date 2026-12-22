@@ -272,10 +272,24 @@ worker session/model and native parent session. **Focus pane** opens the owning
 TUI; **Cancel worker** stops only that worker, preserving its coordinator and
 other workers. Finished rows remain inspectable within bounded Fleet history.
 Losing the control channel marks live workers unreachable and removes Cancel;
-closing the owning pane retires their controls. They share the TUI's terminal;
-dedicated worker panes remain future work. Hooks for agents started manually in
-shells and rich foreign-provider adapters remain subsequent stages.
+closing the owning pane retires their controls. They share the TUI's terminal.
+Hooks for agents started manually in shells and rich foreign-provider adapters
+remain subsequent stages.
 See [channel ownership and protocol](bmux-agent-channel.md).
+
+### Worker panes
+
+**Open pane** on a running worker's Fleet row (or `fleet:open-worker-pane` for
+the selected row) pins that worker in its own pane beside the roster. The first
+pane splits beside Fleet; later ones stack under the newest worker pane, one
+pane per worker. Fleet keeps the keyboard. The pane shows the worker's status
+and, for a sub-agent of the window's own scheduler, its live transcript, the
+same text Fleet's detail pane streams from `lua/dash.lua`. A worker inside a
+Boggart TUI keeps its transcript in that process, and the control channel
+reports only state and activity, so its pane shows a timeline of those. When
+the worker ends the pane closes itself, and the finished record stays in Fleet's
+history. `core.workerview` owns the pane; `tests/studio_worker_panes.lua`
+covers both kinds of worker, live output, stacking and closing.
 
 `lua/fleet.lua` owns bounded metadata, adapter capabilities and generation checks;
 `core.fleetagents` connects native PTYs and cached scheduler records to that
