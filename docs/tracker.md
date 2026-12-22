@@ -78,6 +78,12 @@ The names and parameters are LLM Station's `tracker` tool's, so a skill or a
 model uses one vocabulary whichever store answers. Errors are returned as
 `Error: …` strings, never raised.
 
+`task create` first asks the installed context provider, if there is one
+(`lua/context_hook.lua`, docs/agent-planning.md), what is already known about
+the title, and appends the ids it cites to the description, whichever backend
+stores the ticket. A provider that fails records an "unreachable" line and the
+ticket is still created.
+
 ### Sync with a peer tracker
 
 `import` copies a project once. `sync` keeps it in step afterwards with the

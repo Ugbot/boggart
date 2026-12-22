@@ -2005,6 +2005,8 @@ list(APPEND BOGGART_LUA_SUITES qualify)
 list(APPEND BOGGART_LUA_SUITES stepcore wasm_core)
 # BBONE-71: the Gestalt client is off unless GESTALT_URL is set
 list(APPEND BOGGART_LUA_SUITES gestalt_optin)
+# BBONE-48: plan_new and tracker create consult an installed context provider
+list(APPEND BOGGART_LUA_SUITES context_hook)
 foreach(suite IN LISTS BOGGART_LUA_SUITES)
   set(_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/${suite})
   if(WIN32)

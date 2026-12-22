@@ -97,6 +97,27 @@ fleet table with stuck flags, claims. Panels run in a restricted environment
 and the studio hot-reloads it on change. `draw_panel` can be used to put it on
 screen; `panel_refresh` keeps it current.
 
+## Context before planning: the context provider hook
+
+A plan written without looking at what is already known repeats earlier work
+or contradicts an earlier decision. `lua/context_hook.lua` holds one optional
+provider, installed by an extension, pack or init file:
+
+```lua
+require("context_hook").set_provider("my-kb", function(req)
+  -- req = { topic, kind = "plan"|"task", timeout = 5 }
+  return { { id = "rec:1", title = "Use the queue", status = "decided" } }
+end)
+```
+
+`plan_new` asks it about the goal and `tracker task create` about the title
+(and description), then appends up to five cited ids (with status and title)
+to the plan's `context` (so every step agent sees them) or the ticket's
+description. A provider that errors, raises or answers after its 5 s budget
+never blocks the write: the plan or ticket is recorded with a
+`Context: <name> unreachable (...)` line instead. With no provider installed
+nothing changes. Core names no knowledge base; the provider is the boundary.
+
 ## Durability: the actor_stopped handler
 
 `~/.boggart/lua/events/plansup.lua` subscribes to `swarm:actor_stopped`
@@ -109,6 +130,8 @@ never calls `plan_report` — supervision reads reality, not intentions.
 
 - `lua/plansup.lua` — schema, plan lifecycle, fleet/supervise reads, panel
   generator, `M.tools` (registered by `lua/tools.lua`, same pattern as claims)
+- `lua/context_hook.lua` — the optional context provider plan_new and
+  tracker create consult (`tests/context_hook.lua`)
 - `lua/skills/planner.lua`, `lua/skills/supervisor.lua` — the two ways of working
 - `lua/agents/planner.lua` — the standard agent (added to `agents.lua` list)
 - `~/.boggart/lua/events/plansup.lua` — the durable event handler

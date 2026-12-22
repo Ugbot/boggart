@@ -1408,6 +1408,20 @@ function M.call(a)
   if a.noun == "claim" then return M.native(a) end
   -- sync is between the native store and a peer, so it always starts here
   if a.noun == "sync" then return M.native(a) end
+  -- A new ticket is checked against what is already known before it is
+  -- written (lua/context_hook.lua); the citations land in its description,
+  -- whichever backend stores it. A no-op with no provider installed.
+  if a.noun == "task" and a.action == "create" and type(a.title) == "string" and a.title ~= "" then
+    local topic = a.title
+    if type(a.description) == "string" and a.description ~= "" then topic = topic .. "\n" .. a.description end
+    local desc, note = require("context_hook").annotate(a.description, topic, "task")
+    if note then
+      local b = {}
+      for k, v in pairs(a) do b[k] = v end
+      b.description = desc
+      a = b
+    end
+  end
   local b = (a.backend and M.BACKENDS[a.backend]) and a.backend or M.backend()
   if b == "station" then return M.station(a) end
   if b == "mcp" then return M.mcp(a) end

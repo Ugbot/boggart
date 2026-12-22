@@ -759,9 +759,15 @@ M.tools = {
         local ok, root = pcall(function() return require("tools").project_root() end)
         project = ok and root or ""
       end
-      local id = M.new_plan(bog.db, a.goal, { context = a.context, project = project })
-      return string.format("plan #%d created: %s\nadd steps with plan_step, then plan_audit, then plan_wave.",
+      -- The goal is the topic: an installed context provider (lua/context_hook.lua)
+      -- is asked what is already known, and its citations ride in the plan's
+      -- context so every step agent plans against them too.
+      local context, note = require("context_hook").annotate(a.context, a.goal, "plan")
+      local id = M.new_plan(bog.db, a.goal, { context = context, project = project })
+      local out = string.format("plan #%d created: %s\nadd steps with plan_step, then plan_audit, then plan_wave.",
         id, a.goal)
+      if note then out = out .. "\n" .. note end
+      return out
     end,
   },
 
