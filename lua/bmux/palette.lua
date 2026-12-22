@@ -19,6 +19,7 @@ M.ACTIONS = {
   { id = 'tracker', key = 'K', text = 'Tracker: projects, tickets, criteria (read-only)' },
   { id = 'fleet', key = 'f', text = 'Fleet: focus, prompt, interrupt, approvals' },
   { id = 'agent', key = 'a', text = 'Launch a server agent' },
+  { id = 'attention_next', key = 'A', text = 'Jump to the next agent that needs you (bell, notification, ask)' },
   { id = 'sessions', key = 'e', text = 'Sessions: status, export/import, saved sessions' },
   { id = 'find', key = '/', text = "Find in the pane's history" },
   { id = 'prompt_prev', key = '{', text = 'Jump to the previous shell prompt (OSC 133 marks)' },

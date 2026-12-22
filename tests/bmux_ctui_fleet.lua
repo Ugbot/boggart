@@ -202,6 +202,25 @@ local ok,why=xpcall(function()
   end,'Fleet Focus on an empty host creates a workspace and shows the runtime')
   detach()
 
+  -- An OSC 9 from a background pane (BMUX-42): the server flags it, Fleet
+  -- marks its row, ! selects the first agent needing you, Ctrl-B A brings its
+  -- pane forward, and having it in front of you marks it read.
+  local ringer=good(function(cb)fleet:launch({provider='custom',name='Ringer',cmd='/bin/sh',
+    args={'-c',"printf '\\033]9;build finished\\007RINGER'; IFS= read -r line"},cols=80,rows=24,history=128},cb)end)
+  await(function()local r=fleet:find(ringer.agent_id);return r and r.attention end,'OSC 9 from a background pane needs you')
+  start();open_fleet()
+  local ring_marker
+  for i,r in ipairs(fleet:view().agents)do if r.id==ringer.agent_id then ring_marker='! R'..i..' Ringer |'end end
+  await(function()return screen():find(ring_marker,1,true)and screen():find('! Next needing you',1,true)end,'Fleet marks the unread row')
+  assert(not screen():find('> '..ring_marker,1,true),'the ringing row starts unselected')
+  write('!');await(function()return screen():find('> '..ring_marker,1,true)end,'! selects the agent that needs you')
+  assert(fleet:find(ringer.agent_id).attention,'selecting is not reading')
+  esc();await(function()return not screen():find('Bmux | Fleet',1,true)end)
+  prefix('A');await(function()return screen():find('RINGER',1,true)and screen():find('Ringer [read-only]',1,true)end,'Ctrl-B A shows the pane')
+  await(function()return not fleet:find(ringer.agent_id).attention end,'the pane in front of you is read')
+  open_fleet();write('!');await(function()return screen():find('No agent needs you',1,true)end)
+  esc();detach()
+
   -- Fleet diff and commit run by the server in the agent's cwd (BMUX-158):
   -- d opens a diff view of the agent's uncommitted work, c commits it with
   -- a Boggart-Agent trailer after the person confirms; no model is asked.

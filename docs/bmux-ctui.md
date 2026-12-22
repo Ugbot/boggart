@@ -18,6 +18,7 @@ Press **Ctrl-B**, release it, then a command:
 | --- | --- |
 | `T` | Open Threads: sidebar, turn, diff, approvals, commit/push/PR |
 | `f` | Open server Fleet |
+| `A` | Jump to the next agent that needs you: opens Fleet on it and brings its pane forward |
 | `K` | Open the tracker pane (read-only): projects, tickets, one ticket with its criteria |
 | `a` | Launch a server agent |
 | `e` | Sessions: status, checkpoint files, saved-session inspection |
@@ -87,10 +88,27 @@ provider's published capabilities:
 | `d` | Diff the agent's uncommitted work in its cwd (j/k scroll, `q` back) |
 | `c` | Commit everything in the agent's cwd: a message, then `y` (Boggart-Agent trailer) |
 | `P` | Push the agent's branch to origin after `y` (never main or the default branch) |
+| `!` | Select the next agent that needs you (rows marked `!`), wrapping |
 | `n` | Open the server launcher |
 | `R` | Refresh/reconnect Fleet observation |
 | `u` | Explicitly retry the exact pending agent command |
 | Escape / `q` | Close Fleet |
+
+### Needs you: rings, jump and OS notifications (BMUX-42)
+
+An agent needs you when its provider reports a finished turn or an approval
+ask, or when its pane rings the bell or sends an OSC 9/777 notification. Fleet
+marks the row `!` and shows the notification text under the list. `!` in Fleet
+selects the next such row; **Ctrl-B A** goes straight to it and shows its pane.
+The server (`lua/bmux/attention.lua`) counts an agent as read once its view is
+the focused pane of the selected surface while a client is attached, and it
+never flags or notifies for the pane already in front of you.
+
+The server also sends an OS notification on each needs-you edge
+(`lua/notifier.lua`): "<agent> needs you" with the reason. One per agent per 30
+seconds at most, none for the focused pane. It uses `osascript` on macOS and
+`notify-send` where that is on `PATH`; `BOGGART_NOTIFY=off` turns it off (ctest
+sets this for every test). Studio's approval announcement uses the same sink.
 
 Worker Focus reveals its owning TUI. Ordinary foreign executables expose process
 observations and Stop; Bmux does not infer prompt/approval semantics from text.

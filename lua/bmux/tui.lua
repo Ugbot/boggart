@@ -41,6 +41,11 @@ function App:reload_keys(force)
   elseif force then self.message='Config reloaded' end
   self.dirty=true
 end
+-- Ctrl-B A: straight to the next agent that needs you (BMUX-42). Fleet opens
+-- on it; its pane comes forward when it has one.
+function App:act_attention_next()
+  self.fleet:open('fleet');self.fleet:jump_attention(true)
+end
 function App:run_action(id)
   if id=='reload_config' then self:reload_keys(true);return end
   if self['act_'..id]then self.message=nil;self['act_'..id](self);return end

@@ -3420,21 +3420,11 @@ local function ask_summary(rec)
   return (rec.name or "tool") .. (what ~= "" and (": " .. what) or "")
 end
 
--- macOS notification, spawned with a real argv (no shell, and the text travels
--- as `on run argv` arguments, so nothing in a command line needs escaping).
+-- The OS notification goes through the shared notifier (lua/notifier.lua):
+-- the same sinks, argv-only spawning and BOGGART_NOTIFY=off as the server's
+-- needs-you notifications.
 local function notify(title, body)
-  local plat = rawget(_G, "PLATFORM") or ""
-  if plat ~= "macOS" and plat ~= "Mac OS X" then return end
-  local okuv, uv = pcall(require, "uv")
-  if not okuv then return end
-  pcall(function()
-    local h = uv.spawn("/usr/bin/osascript", {
-      args = { "-e", "on run argv", "-e",
-               "display notification (item 2 of argv) with title (item 1 of argv)",
-               "-e", "end run", title, body },
-    }, function() end)
-    if h then uv.unref(h) end
-  end)
+  pcall(function() require("notifier").notify(title, body) end)
 end
 
 function AgentView:announce_pending(rec)

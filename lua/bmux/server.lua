@@ -5,6 +5,8 @@ function M.options(terminals,server)
   return {changed=function(snapshot)
     local channel='layout:'..snapshot.host_id
     if server:clients(channel)>0 then server:broadcast('message',json.encode(snapshot),channel) end
+    -- a focus change can put an agent that needs you in front of you (BMUX-42)
+    if M.on_changed then pcall(M.on_changed,snapshot) end
   end,resolve=function(view)
     if view.kind=='terminal' then
       local entry,why=terminals:find(view.terminal_id,view.generation)

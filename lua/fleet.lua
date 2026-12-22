@@ -125,6 +125,14 @@ function Registry:control(id, generation, action, payload)
   if action=='focus' and result then rec.attention=false;rec.attention_seen=rec.reported_at end
   return result,why
 end
+-- The person has looked at this agent (BMUX-42): clear its attention without
+-- a focus capability, as when its view becomes the focused pane. The same
+-- reported event cannot raise it again (see update above).
+function Registry:seen(id)
+  local rec=self.agents[id]
+  if not rec or rec.attention~=true then return false end
+  rec.attention=false;rec.attention_seen=rec.reported_at;self:_changed();return true
+end
 function Registry:poll(id)
   local function refresh(id)
     local rec,owner=self.agents[id],self.owners[id]

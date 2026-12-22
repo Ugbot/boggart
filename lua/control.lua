@@ -1244,6 +1244,9 @@ function M.start(opts)
   M.fleet=require('bmux.agents').new(terminals,srv,M.layout.host_id,{executable=opts.agent_executable,max_clients=opts.agent_clients})
   -- the serve session and the scheduler's actors on the same roster (BMUX-161)
   require('roster').install(M,M.fleet.registry)
+  -- OS notifications when an agent starts needing you, and attention cleared
+  -- once its pane is in front of you (BMUX-42); BOGGART_NOTIFY=off silences
+  M.attention=require('bmux.attention').install(M,{sink=opts.notify_sink or require('notifier').default_sink()})
   if opts.session then M.journal=require('bmux.journal').new(M,opts.session)end
   M.starting=false
   M.cancelled, M.running_job = {}, nil
@@ -1308,6 +1311,7 @@ function M.stop()
   if host_file then os.remove(host_file); host_file = nil end
   if M.journal then M.journal:close();M.journal=nil end
   deferred.revoke(client_binding)
+  if M.attention then M.attention:close();M.attention=nil end
   if M.fleet then pcall(require('roster').uninstall,M.fleet.registry);M.fleet:close();M.fleet=nil end
   if M.panes then M.panes:close();M.panes=nil end
   if M.terminals then M.terminals:shutdown();M.terminals=nil end

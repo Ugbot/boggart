@@ -137,9 +137,33 @@ function UI:send(row,action,payload)
   end)
   return request
 end
+-- The next row that needs you (a bell, an OSC notification, a provider's
+-- Stop or approval ask: BMUX-42), after the selection and wrapping, so
+-- pressing the key again walks every one of them.
+function UI:next_attention()
+  local rows=self:rows();local count=#rows
+  local from=0
+  for i,row in ipairs(rows)do if row.remote_id==self.selected_id then from=i end end
+  for step=1,count do
+    local i=(from-1+step)%count+1
+    if rows[i].attention then return i,rows[i]end
+  end
+end
+-- select it; with focus, also show its pane, which marks it read on the
+-- server (lua/bmux/attention.lua)
+function UI:jump_attention(focus)
+  local i,row=self:next_attention()
+  if not row then self:note('No agent needs you');return end
+  self.index=i;self.selected_id=row.remote_id;self.app.dirty=true
+  if focus and row.capabilities.focus then self:focus(row.remote_id,row.generation)end
+  return row
+end
 function UI:actions(row)
   local out={{key='n',text='New agent',run=function()self:open('launch')end},
     {key='R',text='Refresh',run=function()self:refresh()end}}
+  if self:next_attention()then
+    out[#out+1]={key='!',text='Next needing you',run=function()self:jump_attention(false)end}
+  end
   if self.client and self.client.pending and not self.client.busy then
     out[#out+1]={key='u',text='Retry pending',run=function()self:retry()end}
   end
@@ -280,6 +304,7 @@ function UI:input(e)
   if e.char=='u'and self.client and self.client.pending then self:retry();return end
   if self.mode=='launch'then
     if e.key=='enter'then self:choose(profiles[self.index])end
+  elseif e.char=='!'then self:jump_attention(false)
   else
     for _,item in ipairs(self:actions(self:selected()))do
       if item.key==(e.key=='enter'and 'Enter'or e.char)then item.run();return end
