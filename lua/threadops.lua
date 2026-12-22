@@ -1301,6 +1301,9 @@ function M.revert(id, n, opts)
       end
       if okl and stored then
         pcall(bog.store.sess_save, sid, (live and S.title) or stored.title, (live and S.model) or stored.model, msgs)
+        -- the session log too: left longer than the cut blob, a resume would
+        -- take it as the newer transcript and bring the reverted turns back
+        if bog.sessionlog then pcall(bog.sessionlog.sync, sid, sid, msgs) end
       end
     end
 

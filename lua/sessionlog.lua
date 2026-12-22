@@ -8,7 +8,9 @@
 -- resume is trustworthy or it fails loudly.
 --
 -- Additive: the existing sessions.messages blob checkpoint is unchanged; entries
--- are written alongside it. The reducer/branch machinery grows from here.
+-- are written alongside it by M.sync at every turn checkpoint (bog.save_session
+-- and the agent checkpoint in thread.lua), so the log keeps up with the turn
+-- instead of being written only by /fork.
 local M = {}
 
 local function decode(s)
@@ -19,15 +21,19 @@ end
 
 -- Append one transcript entry (a message) to a run's log. Order is the record
 -- id (monotonic). Returns the record result.
+local function session_scope(run_id)
+  if not (bog and bog.db) then return nil end
+  local tables=bog.db:query("SELECT name FROM sqlite_master WHERE type='table' AND name='sessions'")
+  if tables and #tables>0 then
+    local sessions=bog.db:query('SELECT project FROM sessions WHERE id=?',{run_id})
+    if sessions and sessions[1] then return sessions[1].project or 'global' end
+  end
+  return nil
+end
+
 function M.append(run_id, agent_id, role, content, scope)
   local evidence=require("evidence")
-  if scope==nil and bog and bog.db then
-    local tables=bog.db:query("SELECT name FROM sqlite_master WHERE type='table' AND name='sessions'")
-    if tables and #tables>0 then
-      local sessions=bog.db:query('SELECT project FROM sessions WHERE id=?',{run_id})
-      if sessions and sessions[1] then scope=sessions[1].project or 'global' end
-    end
-  end
+  if scope==nil then scope=session_scope(run_id) end
   local payload=evidence.redact({role=role,content=content})
   local event,why=evidence.append{run_id=run_id,scope=scope,kind="session.entry",payload=payload,provenance={observation="transcript_append",agent_id=agent_id}}
   if not event and why~="evidence_disabled" then return nil,why end
@@ -55,7 +61,11 @@ function M.replay(run_id)
   local rows = bog.store.records_for(run_id) or {}
   local msgs, last_id = {}, nil
   for _, r in ipairs(rows) do
-    if r.kind == "entry" then
+    if r.kind == "entry_reset" then
+      -- the transcript was rewritten (compaction, repair): what follows is
+      -- the whole new transcript, so everything before it is superseded
+      msgs = {}
+    elseif r.kind == "entry" then
       local p = decode(r.payload)
       if type(p.role) ~= "string" or p.role == "" then
         return nil, "corrupt entry " .. tostring(r.id) .. ": missing role"
@@ -73,6 +83,83 @@ function M.replay(run_id)
     end
   end
   return msgs
+end
+
+-- count(run_id) -> the number of entries replay would return, without
+-- decoding them: the entries after the last reset.
+function M.count(run_id)
+  local r = bog.db:query("SELECT COUNT(*) AS n FROM records WHERE run_id=? AND kind='entry' AND id > "
+    .. "COALESCE((SELECT MAX(id) FROM records WHERE run_id=? AND kind='entry_reset'),0)", { run_id, run_id })
+  return (r and r[1] and tonumber(r[1].n)) or 0
+end
+
+-- What this process last wrote for a run: n entries, the last being the
+-- message table `last`. Comparing table identity is how sync notices the
+-- transcript was rewritten under it (compaction builds new tables, a repair
+-- inserts one mid-array) without re-encoding anything.
+local synced = {}
+
+local function has_pending(m)
+  if type(m) ~= "table" or type(m.content) ~= "table" then return false end
+  for _, b in ipairs(m.content) do
+    if type(b) == "table" and b.type == "tool_result" and b.pending then return true end
+  end
+  return false
+end
+
+local function is_tool_results(m)
+  if type(m) ~= "table" or m.role ~= "user" or type(m.content) ~= "table" then return false end
+  for _, b in ipairs(m.content) do
+    if type(b) == "table" and b.type == "tool_result" then return true end
+  end
+  return false
+end
+
+-- sync(run_id, agent_id, messages) -> appended | nil, why. Called at each turn
+-- checkpoint. Appends only the messages past the high-water mark, so a
+-- checkpoint costs the new messages, not the transcript. Entries are never
+-- edited, so a message still being written is held back: one with an
+-- in-flight (pending) tool result, and the trailing tool-results message,
+-- which gains a block per tool and is finalised in place (api.run_tool_round).
+-- If the transcript was rewritten under the log, an entry_reset record is
+-- written and the whole settled transcript follows it.
+function M.sync(run_id, agent_id, messages)
+  if not (run_id and type(messages) == "table" and bog and bog.db and bog.store) then return 0 end
+  local total = #messages
+  local st = synced[run_id]
+  local n
+  if st then
+    n = st.n
+    if n > total or (n > 0 and messages[n] ~= st.last) then n = nil end
+  else
+    -- a new process (or a resumed session): trust the stored count unless
+    -- the log is longer than what we hold, which only a rewrite explains
+    n = M.count(run_id)
+    if n > total then n = nil end
+  end
+  if n == nil then
+    synced[run_id] = nil
+    local ok, why = bog.store.record_append("entry_reset", { run_id = run_id, agent_id = agent_id })
+    if not ok then return nil, why or "reset_failed" end
+    n = 0
+  end
+  local k = total
+  for i = n + 1, total do
+    if has_pending(messages[i]) then k = i - 1; break end
+  end
+  if k == total and k > n and is_tool_results(messages[k]) then k = k - 1 end
+  local scope = (k > n) and session_scope(run_id) or nil
+  for i = n + 1, k do
+    local m = messages[i]
+    local ok, why = M.append(run_id, agent_id, m.role, m.content, scope)
+    if not ok then
+      synced[run_id] = { n = i - 1, last = messages[i - 1] }
+      return nil, why
+    end
+  end
+  local top = math.max(n, k)
+  synced[run_id] = { n = top, last = messages[top] }
+  return math.max(0, k - n)
 end
 
 -- for_resume(run_id, blob) -> messages, source, why. What a resume starts

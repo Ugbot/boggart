@@ -1748,6 +1748,8 @@ list(APPEND BOGGART_LUA_SUITES runstore_budget)
 list(APPEND BOGGART_LUA_SUITES waitpoint)
 list(APPEND BOGGART_LUA_SUITES imports)
 list(APPEND BOGGART_LUA_SUITES evidence_retention)
+# BSWARM-40: the event-sourced session log written at every turn checkpoint
+list(APPEND BOGGART_LUA_SUITES sessionlog)
 # BBONE-114: per-invocation args/results log, 30-day retention, training export
 list(APPEND BOGGART_LUA_SUITES invocation_log)
 # BBONE-156: code-mode exec tasks record goal, outcome and feedback

@@ -296,13 +296,22 @@ function M.reconcile(adapter,only_id)
 end
 function M.sweep(now)
   now=now or os.time();assert(type(now)=='number' and now==now and now<math.huge,'retention_time_required')
-  local result={deleted_scopes=0,counts={},unresolved={},external={acknowledged=0,skipped=0}}
-  for _,r in ipairs(rows(connection(),'SELECT scope FROM retention_scopes WHERE deleted_at IS NULL AND expires_at<=?',{now})) do
-    local m=M.delete_scope(r.scope);result.deleted_scopes=result.deleted_scopes+1
-    if m.external_status=='acknowledged' or m.external_status=='skipped' then
-      result.external[m.external_status]=result.external[m.external_status]+1
+  local result={deleted_scopes=0,counts={},unresolved={},external={acknowledged=0,skipped=0},deferred={}}
+  local db=connection()
+  for _,r in ipairs(rows(db,'SELECT scope FROM retention_scopes WHERE deleted_at IS NULL AND expires_at<=?',{now})) do
+    -- Expiry waits for a thread that has not finished (running, parked or
+    -- cut off): its session log is what a resume replays, so deleting it
+    -- would turn a resumable thread into a lost one. The next sweep after it
+    -- ends deletes the scope. An explicit delete_scope is not deferred.
+    local live=exists(db,'sessions') and rows(db,"SELECT id FROM sessions WHERE COALESCE(project,'global')=? "
+      .."AND status IN ('running','waiting','interrupted') LIMIT 1",{r.scope})[1]
+    if live then result.deferred[#result.deferred+1]=r.scope else
+      local m=M.delete_scope(r.scope);result.deleted_scopes=result.deleted_scopes+1
+      if m.external_status=='acknowledged' or m.external_status=='skipped' then
+        result.external[m.external_status]=result.external[m.external_status]+1
+      end
+      for name,n in pairs(m.counts) do result.counts[name]=(result.counts[name] or 0)+n end
     end
-    for name,n in pairs(m.counts) do result.counts[name]=(result.counts[name] or 0)+n end
   end
   -- Jobs left from earlier sweeps or a failed adapter call are retried here.
   if external_index~=nil then

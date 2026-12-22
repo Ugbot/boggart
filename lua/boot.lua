@@ -273,6 +273,9 @@ function bog.save_session()
   if not S.messages or #S.messages == 0 then return end
   if not bog.ensure_session(S) then return end
   bog.store.sess_save(S.id, S.title, S.model, S.messages)
+  -- the event-sourced log keeps pace with the blob: only the new messages
+  -- are appended (sessionlog.sync), and a failure never fails the save
+  if bog.sessionlog then pcall(bog.sessionlog.sync, S.id, S.id, S.messages) end
   bog.events.emit("session:saved", { id = S.id, count = #S.messages })
 end
 -- Re-baseline the active conversation's history for new provenance (see

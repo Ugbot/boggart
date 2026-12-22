@@ -25,7 +25,11 @@ identifier for later work instead of reusing a deleted name.
 `deleted_scopes`, aggregate per-table `counts`, `unresolved` external jobs and
 `external` (`acknowledged` and `skipped` this sweep, `totals` per outbox status).
 Scopes without an expiry are retained. This is scope expiration, not an inferred
-age policy for individual events. `pending()` reads durable pending jobs.
+age policy for individual events. An expired scope that still owns an unfinished
+thread (session status `running`, `waiting` or `interrupted`) is not deleted: it
+is listed in `deferred` and deleted by the first sweep after the thread ends, so
+the session log a resume replays is never expired out from under it. An explicit
+`delete_scope` is not deferred. `pending()` reads durable pending jobs.
 
 ## What deletion covers
 

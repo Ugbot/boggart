@@ -37,6 +37,7 @@ function M.run_turn(coord, text)
   end
   M.report_fleet(coord)
   bog.store.thread_save(coord.id, { messages = coord.session.messages, status = "idle" })
+  if bog.sessionlog then pcall(bog.sessionlog.sync, coord.id, coord.id, coord.session.messages) end
 end
 
 -- Computed fleet verdict: count the coordinator's children by recorded status,

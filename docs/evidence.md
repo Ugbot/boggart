@@ -105,6 +105,10 @@ Capture happens directly at the emitter before asynchronous observer delivery:
   legacy entry persistence. The evidence observation and legacy insert are separate
   transactions, not an atomic transcript checkpoint; legacy failures retain their
   existing return behavior. Batch/fork helpers now propagate append failures.
+  Entries are appended at every turn checkpoint (`sessionlog.sync`): only the
+  messages past the log's high-water mark, holding back a tool-results message
+  until its results are final; a rewritten transcript (compaction) writes an
+  `entry_reset` record and the settled transcript after it.
   Historical entries are unchanged. Live trace output is redacted before its
   bounded preview, which remains a preview rather than source evidence.
 

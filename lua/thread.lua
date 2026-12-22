@@ -237,6 +237,8 @@ function M.agent_opts(rec)
     checkpoint = function()
       pcall(bog.store.thread_save, rec.id,
         { messages = rec.session.messages, status = "running" })
+      -- and its event-sourced log, appended past its high-water mark
+      if bog.sessionlog then pcall(bog.sessionlog.sync, rec.id, rec.id, rec.session.messages) end
       rec.marked_running = true
     end,
   }
@@ -959,6 +961,7 @@ function M._run(rec, task)
       { delivered = delivered, verified = verified, reason = why, stop = stop })
   end
   bog.store.thread_save(rec.id, { messages = rec.session.messages, status = status })
+  if bog.sessionlog then pcall(bog.sessionlog.sync, rec.id, rec.id, rec.session.messages) end
   -- a child thread's row (BMUX-206): how it ended, and for a worktree child
   -- its commit, branch and diff stat (BMUX-148)
   -- a foreign child's tokens and the USD its CLI reported go on the row too
