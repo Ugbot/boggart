@@ -25,6 +25,7 @@ M.TOTAL_MAX = 4 * 1024 * 1024   -- bytes of attachments on one prompt
 M.INLINE_MAX = 64 * 1024        -- bytes of one text file put into the prompt
 M.INLINE_TOTAL = 128 * 1024     -- bytes of text put into one prompt
 M.NAME_MAX = 80
+M.UNOWNED_KEEP_S = 7 * 86400    -- a composer paste no thread owns is kept this long (BMUX-312)
 
 local function valid_id(id) return type(id) == "string" and #id <= 40 and id:match("^t_[2-7a-z]+$") ~= nil end
 
@@ -172,6 +173,33 @@ function M.purge(id)
     end
   end
   os.remove(dir)
+  return n
+end
+
+-- remove(stored): delete the files a store()/store_at() call wrote, for a
+-- prompt that stored them and then was not sent (BMUX-312).
+function M.remove(stored)
+  local n = 0
+  for _, a in ipairs(type(stored) == "table" and stored or {}) do
+    if type(a) == "table" and type(a.path) == "string" and os.remove(a.path) then n = n + 1 end
+  end
+  return n
+end
+
+-- prune(dir, max_age_s, now?) -> files removed. For a directory no thread
+-- owns (the Studio composer's pastes): drop what store_at() wrote more than
+-- max_age_s ago. The age is the stamp store_at() put at the front of the
+-- name, so a file this module did not name is never touched, and no stat is
+-- needed. Like purge, a link is removed, never followed.
+function M.prune(dir, max_age_s, now)
+  now = now or os.time()
+  local names = type(dir) == "string" and sys.listdir(dir) or nil
+  if type(names) ~= "table" then return 0 end
+  local n = 0
+  for _, name in ipairs(names) do
+    local stamp = tonumber(name:match("^(%d+)%-%d+%-[^/]+$") or "")
+    if stamp and now - stamp >= max_age_s and os.remove(dir .. "/" .. name) then n = n + 1 end
+  end
   return n
 end
 

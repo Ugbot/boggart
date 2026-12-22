@@ -79,6 +79,8 @@ end
 
 function AgentView:new()
   AgentView.super.new(self)
+  -- once per process: sent pastes past their keep time (BMUX-312)
+  if not AgentView._pastes_pruned then AgentView._pastes_pruned = true; AgentView.prune_pastes() end
   require("core.titlestatus").track(self)
   self.scrollable = true
   self.entries = {}
@@ -524,31 +526,59 @@ function AgentView:attachment_items()
   return out
 end
 
+-- Where sent pastes are kept, and for how long. The transcript keeps a
+-- paste's first INLINE_MAX bytes; the file is only for the model to read the
+-- rest during the conversation, so after STUDIO_KEEP_S it goes. Nothing
+-- prunes these by thread: they belong to no thread (BMUX-312).
+AgentView.STUDIO_KEEP_S = require("threadattach").UNOWNED_KEEP_S
+function AgentView.paste_dir() return (bog and bog.userdir or ".") .. "/attachments/studio" end
+
+function AgentView.prune_pastes(now)
+  local okp, n = pcall(require("threadattach").prune, AgentView.paste_dir(), AgentView.STUDIO_KEEP_S, now)
+  return okp and n or 0
+end
+
 -- prompt_with_attachments(text) -> the prompt carrying them, the transcript
--- line | nil, why. Stores the files; the chips clear once stored.
+-- line, the stored files | nil, why. Stores the files; the chips clear once
+-- stored, and come back if the prompt is not sent (restore_attachments).
 function AgentView:prompt_with_attachments(text)
   local list = self.attachments or {}
   if #list == 0 then return text, text end
   local A = require("threadattach")
+  AgentView.prune_pastes()
   local items = {}
   for _, a in ipairs(list) do items[#items + 1] = { name = A.safe_name(a.name), data = a.data } end
-  local stored, why = A.store_at((bog and bog.userdir or ".") .. "/attachments/studio", items,
-    (bog and bog.userdir or ".") .. "/attachments")
+  local stored, why = A.store_at(AgentView.paste_dir(), items, (bog and bog.userdir or ".") .. "/attachments")
   if not stored then return nil, why end
+  self.sent_chips = list
   self.attachments = {}
   local names = {}
   for _, a in ipairs(stored) do names[#names + 1] = a.name .. " (" .. kib(a.bytes) .. ")" end
   return A.text(text, stored, nil, "[Attached files: pasted into the composer, stored outside the project]"),
-    text .. "\n[attached: " .. table.concat(names, ", ") .. "]"
+    text .. "\n[attached: " .. table.concat(names, ", ") .. "]", stored
+end
+
+-- A prompt stored its attachments and then was not sent (a turn already
+-- running, no harness): delete the files it wrote and put the chips back,
+-- so the paste is neither lost nor left behind on disk.
+function AgentView:restore_attachments(stored)
+  require("threadattach").remove(stored)
+  if self.sent_chips then
+    for _, a in ipairs(self.sent_chips) do table.insert(self.attachments, a) end
+  end
+  self.sent_chips = nil
+  core.redraw = true
 end
 
 -- submit(text, shown?): shown is what the transcript and history keep when
 -- the prompt carries attachments
+-- Returns true once the turn is started; the caller undoes anything it did
+-- for a prompt that was never sent.
 function AgentView:submit(text, shown)
-  if self.busy or text == "" then return end
+  if self.busy or text == "" then return false end
   if not bog or not bog.api then
     self:push("error", "the agent harness is not available in this build")
-    return
+    return false
   end
   -- Options belong to the reply they answered; once anything is sent they
   -- are history, not buttons.
@@ -720,6 +750,7 @@ function AgentView:submit(text, shown)
     self.turn_id = nil
     self.co = coroutine.create(fn)
   end
+  return true
 end
 
 -- One path for "send this", whether it came from the return key or the button.
@@ -835,12 +866,16 @@ function AgentView:send()
       self:push("error", mention.miss_text(n))
     end
   end
-  local full, shown = self:prompt_with_attachments(p.text)
+  local full, shown, stored = self:prompt_with_attachments(p.text)
   if not full then
     self:push("error", "could not store the attachments: " .. tostring(shown))
     return
   end
-  self:submit(full, shown)
+  if self:submit(full, shown) then
+    self.sent_chips = nil
+  elseif stored then
+    self:restore_attachments(stored)
+  end
 end
 
 -- Put `text` in the composer and send it, so recipes, automations and the

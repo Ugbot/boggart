@@ -2,6 +2,8 @@
 -- composer becomes a file attachment chip instead of inline text. Sent, the
 -- file is stored 0700 under $BOGGART_HOME/attachments/studio and the prompt
 -- carries its path and text; the transcript shows the chip, not 40 KB.
+-- BMUX-312: a prompt that stores its paste and is then not sent deletes the
+-- file and gets its chip back; sent pastes past STUDIO_KEEP_S are pruned.
 local ok,err=xpcall(function()
   local core=require 'core'; local AgentView=require 'core.agentview'
   local view=AgentView();view.entries={};view.edit_mode='insert'
@@ -35,7 +37,7 @@ local ok,err=xpcall(function()
 
   -- send with no text: the prompt carries the file
   local sent,shown
-  view.submit=function(_,text,s)sent,shown=text,s end
+  view.submit=function(_,text,s)sent,shown=text,s;return true end
   view:set_input('');view:send()
   assert(sent,'sent with only an attachment')
   assert(shown:find('See the attached paste.',1,true)==1 and shown:find('[attached: paste-2.txt (42 KiB)]',1,true),'the transcript shows the chip: '..shown)
@@ -52,6 +54,28 @@ local ok,err=xpcall(function()
   -- typed text and a chip together
   paste(big);view:set_input('please summarise');view:send()
   assert(shown:find('please summarise',1,true)==1 and sent:find('please summarise',1,true)==1,'typed text leads the prompt')
+
+  -- not sent (the harness refused): the stored file is deleted, the chip returns
+  local refused_path
+  view.submit=function(_,text)refused_path=text:match('at (/[^\n]-attachments/studio/[^\n:]+):');return false end
+  paste(big);view:set_input('');view:send()
+  assert(refused_path,'the refused prompt had stored its paste')
+  assert(io.open(refused_path,'rb')==nil,'an unsent prompt leaves no attachment file behind')
+  assert(#view.attachments==1 and view.attachments[1].data==big,'and the chip is back in the composer')
+  view.attachments={}
+
+  -- prune: a sent paste older than STUDIO_KEEP_S goes, a fresh one and a file
+  -- the store did not name stay
+  local now=os.time()
+  local old=dir..'/'..(now-AgentView.STUDIO_KEEP_S-10)..'-1-paste-9.txt'
+  local foreign=dir..'/notes.txt'
+  for _,fp in ipairs{old,foreign}do local w=assert(io.open(fp,'wb'));w:write('x');w:close()end
+  local n=AgentView.prune_pastes(now)
+  assert(n>=1,'prune removed something: '..tostring(n))
+  assert(io.open(old,'rb')==nil,'a paste past its keep time is removed')
+  local keep=io.open(path,'rb');assert(keep,'a fresh paste is kept');keep:close()
+  local fo=io.open(foreign,'rb');assert(fo,'a file the store did not name is never touched');fo:close()
+  os.remove(foreign)
   system.get_clipboard=saved_clip
   print('Studio paste attach: over 32 KiB is a chip, removable, stored 0700 and sent with its path and text')
 end,debug.traceback)

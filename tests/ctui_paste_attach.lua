@@ -23,6 +23,25 @@ do
   assert(full == 'plain' and shown == 'plain', 'no attachments: the prompt as typed')
 end
 
+-- BMUX-312: these pastes belong to no thread, so take() ages them out itself
+do
+  local saved = bog.userdir
+  local home = assert(uv.fs_mkdtemp('/tmp/t15-ctui-prune-XXXXXX'))
+  bog.userdir = home
+  local A = require 'threadattach'
+  assert(sys.mkdir_p(home .. '/attachments/tui'))
+  local old = home .. '/attachments/tui/' .. (os.time() - A.UNOWNED_KEEP_S - 10) .. '-1-paste-1.txt'
+  local w = assert(io.open(old, 'wb')); w:write('old'); w:close()
+  local st = { entries = {} }
+  P.paste(st, string.rep('d', 32769))
+  local full = P.take(st, 'hi')
+  local fresh = full:match('at (/[^\n]-attachments/tui/[^\n:]+):')
+  assert(io.open(old, 'rb') == nil, 'a paste past UNOWNED_KEEP_S is pruned on the next send')
+  local fh = assert(io.open(fresh, 'rb'), 'the paste just sent is kept'); fh:close()
+  os.remove(fresh); os.remove(home .. '/attachments/tui'); os.remove(home .. '/attachments'); os.remove(home)
+  bog.userdir = saved
+end
+
 local dir = assert(uv.fs_mkdtemp('/tmp/t15-ctui-paste-XXXXXX'))
 assert(uv.fs_mkdir(dir .. '/home', 448)); assert(uv.fs_mkdir(dir .. '/work', 448))
 local function q(s) return "'" .. s:gsub("'", "'\\''") .. "'" end

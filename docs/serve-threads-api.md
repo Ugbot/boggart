@@ -553,7 +553,12 @@ text, in bmux (`p`), in Studio's agent panel and in the cTUI (`boggart
 --tui`): the cTUI shows it as a chip row above the prompt (`[paste-1.txt 42
 KiB]`; Backspace on an empty prompt drops the last), stores it under
 `$BOGGART_HOME/attachments/tui` (0700) on send and puts its path and text in
-the prompt; the transcript keeps the chip name, not the paste.
+the prompt; the transcript keeps the chip name, not the paste. Studio keeps
+its pastes under `$BOGGART_HOME/attachments/studio` the same way. Those two
+directories belong to no thread, so no archive purges them: a stored paste is
+deleted after 7 days (`threadattach.UNOWNED_KEEP_S`), checked on the next
+paste sent and when Studio starts, and a prompt that stored its paste but was
+not sent deletes the file at once and puts the chip back (BMUX-312).
 
 ### References in a prompt (BMUX-220)
 
