@@ -755,7 +755,8 @@ function M.doctor()
     if e.ok then
       local okx, extm = pcall(require, "ext")
       local owns = okx and extm.summary and extm.summary(e.name)
-      kv(e.name, (e.unloaded and "unloaded" or "loaded") .. " (" .. where .. ")" ..
+      kv(e.name, (e.unloaded and "unloaded" or "loaded") ..
+        (e.pack and (" pack " .. e.pack .. " " .. tostring(e.version)) or "") .. " (" .. where .. ")" ..
         (owns and not e.unloaded and (": " .. owns) or ""))
     else
       kv(e.name, "FAILED (" .. where .. "): " .. tostring(e.error))

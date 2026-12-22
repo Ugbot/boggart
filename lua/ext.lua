@@ -318,12 +318,131 @@ local function make_ctx(e, owned)
   }
 end
 
+-- ---- packs ---------------------------------------------------------------------
+-- A pack is a directory of Lua with a manifest, versioned as a unit:
+--
+--   <dir>/pack.lua   return { name = "codemode", version = "0.1.0",
+--                             core = "0.2.0",        -- oldest core it runs on
+--                             entry = "init",        -- <dir>/init.lua (default)
+--                             description = "..." }
+--   <dir>/init.lua   an extension, as above; ctx.pack = { dir, manifest, require }
+--
+-- Named like any extension, as "pack:<name>" (found in BOGGART_PACK_PATH, then
+-- <BOGGART_HOME>/packs) or as the pack directory's path. The manifest is data:
+-- it is run with no globals, so a pack is checked before any of its code runs,
+-- and one that needs a newer core is refused with both versions named rather
+-- than failing somewhere inside its init.
+
+local function pack_dirs(env, userdir)
+  local out = {}
+  -- ':'-separated like PATH; ';' on Windows, where ':' is in every drive path.
+  local sep = package.config:sub(1, 1) == "\\" and "[^;]+" or "[^:;]+"
+  for d in tostring(env("BOGGART_PACK_PATH") or ""):gmatch(sep) do out[#out + 1] = d end
+  userdir = userdir or (rawget(_G, "bog") and bog.userdir)
+  if userdir then out[#out + 1] = userdir .. "/packs" end
+  return out
+end
+
+-- Which entries are packs: "pack:<name>", or a path to a directory.
+local function pack_name(name)
+  local n = name:match("^pack:([%w_%-]+)$")
+  if n then return n end
+  if is_path(name) and sys and sys.stat and sys.stat(name) == "dir" then return name end
+end
+M.pack_name = pack_name
+
+-- Compare dotted versions numerically ("0.10.0" > "0.9.1"); a suffix after
+-- the numbers (+commit, -rc1) is ignored, since compatibility is about the
+-- release, not the build.
+function M.version_cmp(a, b)
+  local function parts(v)
+    local t = {}
+    for n in tostring(v):match("^[%d%.]*"):gmatch("%d+") do t[#t + 1] = tonumber(n) end
+    return t
+  end
+  local x, y = parts(a), parts(b)
+  for i = 1, math.max(#x, #y) do
+    local p, q = x[i] or 0, y[i] or 0
+    if p ~= q then return p < q and -1 or 1 end
+  end
+  return 0
+end
+
+-- find_pack(name, opts) -> dir, manifest | nil, err
+function M.find_pack(name, opts)
+  opts = opts or {}
+  local env = opts.env or os.getenv
+  local dir
+  if name:match("^pack:") then
+    local short = name:sub(6)
+    for _, d in ipairs(pack_dirs(env, opts.userdir)) do
+      if sys.stat(d .. "/" .. short .. "/pack.lua") == "file" then dir = d .. "/" .. short; break end
+    end
+    if not dir then
+      return nil, "no pack '" .. short .. "' in " .. table.concat(pack_dirs(env, opts.userdir), ", ")
+    end
+  else
+    dir = name:gsub("[/\\]+$", "")
+  end
+  local chunk, err = loadfile(dir .. "/pack.lua", "t", {})
+  if not chunk then return nil, "pack manifest: " .. tostring(err) end
+  local ok, m = pcall(chunk)
+  if not ok then return nil, "pack manifest: " .. tostring(m) end
+  if type(m) ~= "table" then return nil, dir .. "/pack.lua must return a table" end
+  if type(m.name) ~= "string" or not m.name:match("^[%w_%-]+$") then
+    return nil, dir .. "/pack.lua: name must be one word"
+  end
+  if type(m.version) ~= "string" or not m.version:match("^%d") then
+    return nil, dir .. "/pack.lua: version must be a version string such as \"0.1.0\""
+  end
+  if name:match("^pack:") and m.name ~= name:sub(6) then
+    return nil, dir .. "/pack.lua: name '" .. m.name .. "' does not match its directory"
+  end
+  local core = opts.core or (rawget(_G, "bog") and bog.version) or (rawget(_G, "boggart") or {}).version
+  if m.core ~= nil and core and M.version_cmp(core, m.core) < 0 then
+    return nil, string.format("pack %s %s needs core %s or newer; this is %s", m.name, m.version,
+      tostring(m.core), tostring(core))
+  end
+  m.entry = m.entry or "init"
+  if type(m.entry) ~= "string" or not m.entry:match("^[%w_%-/]+$") then
+    return nil, dir .. "/pack.lua: entry must be a module name inside the pack"
+  end
+  return dir, m
+end
+
+-- A pack's own modules: ctx.pack.require("util") loads <dir>/util.lua once per
+-- load of the pack, so a reload reads them again and two packs' "util" are
+-- not the same module.
+local function pack_require(dir)
+  local cache = {}
+  return function(mod)
+    if cache[mod] ~= nil then return cache[mod] end
+    if not tostring(mod):match("^[%w_%-%.]+$") then error("pack require: bad module name " .. tostring(mod), 2) end
+    local chunk, err = loadfile(dir .. "/" .. mod:gsub("%.", "/") .. ".lua")
+    if not chunk then error(err, 2) end
+    local v = chunk(mod)
+    if v == nil then v = true end
+    cache[mod] = v
+    return v
+  end
+end
+
 -- Load one entry. Returns ok, err; on success e.mod and e.owned are set. A
 -- failed init has what it registered so far disposed, so a half-initialised
 -- extension does not leave handlers behind.
 local function load_one(bog, e)
-  local mod
-  if is_path(e.name) then
+  local mod, pack
+  if pack_name(e.name) then
+    local dir, m = M.find_pack(e.name, { env = e.env })
+    if not dir then return false, m end
+    e.path, e.version, e.pack = dir, m.version, m.name
+    pack = { dir = dir, manifest = m, require = pack_require(dir) }
+    local chunk, err = loadfile(dir .. "/" .. m.entry .. ".lua")
+    if not chunk then return false, err end
+    local ok, res = xpcall(chunk, debug.traceback, m.name)
+    if not ok then return false, res end
+    mod = res
+  elseif is_path(e.name) then
     e.path = e.path or e.name
     local chunk, err = loadfile(e.name)
     if not chunk then return false, err end
@@ -336,26 +455,28 @@ local function load_one(bog, e)
     mod = res
   end
   local init = (type(mod) == "function" and mod) or (type(mod) == "table" and type(mod.init) == "function" and mod.init)
-  if type(mod) == "table" then e.version = mod.version end
+  if type(mod) == "table" and not pack then e.version = mod.version end
   generations[e.name] = (generations[e.name] or 0) + 1
   e.generation = generations[e.name]
   local owned = {}
   if init then
     local before = snapshot()
-    local ok, err = xpcall(init, debug.traceback, bog, make_ctx(e, owned))
+    local ctx = make_ctx(e, owned)
+    ctx.pack = pack
+    local ok, err = xpcall(init, debug.traceback, bog, ctx)
     collect(before, owned)
     if not ok then
       dispose_all(owned)
       return false, err
     end
   end
-  e.mod, e.owned = mod, owned
+  e.mod, e.owned, e.packctx = mod, owned, pack
   return true
 end
 
 local function record_of(e, ok, err)
   local rec = { name = e.name, source = e.source, path = e.path, version = e.version, ok = ok,
-                generation = e.generation }
+                generation = e.generation, pack = e.pack }
   if not ok then
     rec.error = first_line(err)
     rec.trace = tostring(err)
@@ -382,6 +503,7 @@ function M.load(bog, opts)
     if not opts.quiet and not n:match("^disabled") then io.stderr:write("boggart: ", n, "\n") end
   end
   for _, e in ipairs(list) do
+    e.env = opts.env
     local ok, err = load_one(bog, e)
     local rec = record_of(e, ok, err)
     if ok then M.live[e.name] = e end
@@ -438,7 +560,7 @@ function M.unload(name, bog)
     if not ok then errs[#errs + 1] = tostring(err) end
   end
   for _, x in ipairs(dispose_all(e.owned)) do errs[#errs + 1] = x end
-  if not is_path(name) then package.loaded[name] = nil end
+  if not is_path(name) and not pack_name(name) then package.loaded[name] = nil end
   if bog and bog.extensions then
     for _, r in ipairs(bog.extensions) do
       if r.name == name then r.unloaded = true end
@@ -458,7 +580,8 @@ function M.reload(name, bog)
   local old = M.live[name]
   if not old then return false, "extension " .. tostring(name) .. " is not loaded" end
   local uok, uerr = M.unload(name, bog)
-  local e = { name = old.name, source = old.source, path = old.path }
+  local e = { name = old.name, source = old.source, path = old.path, env = old.env }
+  if pack_name(name) then e.path = nil end -- found again: the pack may have moved
   local ok, err = load_one(bog, e)
   if ok then
     M.live[name] = e
@@ -467,7 +590,7 @@ function M.reload(name, bog)
     return true
   end
   -- Retain the previous generation.
-  local back = { name = old.name, source = old.source, path = old.path }
+  local back = { name = old.name, source = old.source, path = old.path, env = old.env }
   local init = (type(old.mod) == "function" and old.mod)
     or (type(old.mod) == "table" and type(old.mod.init) == "function" and old.mod.init)
   generations[name] = (generations[name] or 0) + 1
@@ -475,14 +598,16 @@ function M.reload(name, bog)
   local owned = {}
   if init then
     local before = snapshot()
-    local rok = xpcall(init, debug.traceback, bog, make_ctx(back, owned))
+    local ctx = make_ctx(back, owned)
+    ctx.pack = old.packctx
+    local rok = xpcall(init, debug.traceback, bog, ctx)
     collect(before, owned)
     if not rok then dispose_all(owned); owned = nil end
   end
   if owned then
-    back.mod, back.owned = old.mod, owned
+    back.mod, back.owned, back.packctx, back.pack = old.mod, owned, old.packctx, old.pack
     M.live[name] = back
-    if not is_path(name) then package.loaded[name] = old.mod end
+    if not is_path(name) and not pack_name(name) then package.loaded[name] = old.mod end
   end
   return false, "reload failed, kept the previous version: " .. first_line(err)
 end

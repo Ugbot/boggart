@@ -246,6 +246,32 @@ anything they register while loading counts as the extension's. An init with
 external effects (a file written, a server started) has to clean them up in
 `dispose` or `ctx.own`; no registry can undo them.
 
+### Packs: a versioned directory of extension code
+
+A pack is a directory with a manifest, loaded as one extension:
+
+    <dir>/pack.lua    return { name = "demo", version = "1.2.0",
+                               core = "0.2.0",      -- oldest core it runs on
+                               entry = "init",      -- <dir>/init.lua (the default)
+                               description = "..." }
+    <dir>/init.lua    an extension, as above
+
+Name it wherever an extension is named, as `pack:<name>` or as the pack
+directory's path. `pack:<name>` is looked for in each directory of
+`BOGGART_PACK_PATH` (`:`-separated; `;` on Windows), then in
+`<BOGGART_HOME>/packs`. Packs are never loaded just for being there.
+
+- `pack.lua` is data. It runs with no globals, before any of the pack's code,
+  and its `name` must match its directory for `pack:<name>`.
+- A pack whose `core` is newer than the running boggart is refused with both
+  versions named (`pack demo 1.2.0 needs core 0.3.0 or newer; this is
+  0.2.0`), and none of its code runs.
+- The init gets `ctx.pack`: `dir`, `manifest`, and `require(mod)` for the
+  pack's own modules (`<dir>/<mod>.lua`), read again on every reload and
+  separate from other packs' modules of the same name.
+- The record and doctor show the pack's version. A pack unloads and reloads
+  like any extension.
+
 ### Stale overlays
 
 `boggart init` copies the built-in modules into `<BOGGART_HOME>/lua` and
