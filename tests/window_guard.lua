@@ -10,6 +10,10 @@
 -- (chars/4 of the whole body) and records any that would not fit.
 -- Run: boggart --eval tests/window_guard.lua
 bog.store.open()
+-- The strict endpoint below stands for the session's own model and window.
+-- Keep compaction summaries on it, not on the seeded utility model
+-- (route.utility_for), whose larger window this endpoint would not honour.
+require("catalog").bind_role("utility", "none")
 local json = require("json")
 local api = bog.api
 
