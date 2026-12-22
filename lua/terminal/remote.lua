@@ -53,7 +53,7 @@ function Remote:_signals(view)
   end
 end
 function Remote:_publish(view)
-  if self.image then self.image:apply(view) end -- publish native cells before pane state
+  if self.native_image then self.native_image:apply(view) end -- publish native cells before pane state
   self:_signals(view)
   local s=self.session
   if self.wants_control and not self.busy and s and not s.controller then -- lease taken by another reader
@@ -107,7 +107,7 @@ function Remote:_attach(tail)
 end
 function Remote.new(opts,changed,image)
   local self=setmetatable({id=opts.id,generation=opts.generation,tail_rows=opts.tail or 32,
-    image=image,changed=changed,admission=opts.admission,epoch=0,revision=0,cols=opts.cols or 80,rows=opts.rows or 24,
+    native_image=image,changed=changed,admission=opts.admission,epoch=0,revision=0,cols=opts.cols or 80,rows=opts.rows or 24,
     pending_events={},lost_events=0,clipboard_seen=0},Remote)
   self.client=Client.new(opts);self:_clear_queue();self:_attach();return self
 end
@@ -289,7 +289,7 @@ function Remote:reconnect()
 end
 function Remote:close()
   if self.closed then return end
-  self.closed=true;self.epoch=self.epoch+1;self:_stop_renew();self:_clear_queue();if self.image then self.image:close()end
+  self.closed=true;self.epoch=self.epoch+1;self:_stop_renew();self:_clear_queue();if self.native_image then self.native_image:close()end
   if self.session then self.session:detach(function()self.client:close()end)else self.client:close()end
   if self.attach_ticket then local ticket=self.attach_ticket;self.attach_ticket=nil;ticket:finish()end
 end

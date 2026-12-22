@@ -75,7 +75,7 @@ application.add_thread(function()
     text(record.id);await(function()return #core.command_view.suggestions==1 and core.command_view.suggestions[1].record end)
     key('Return');await(function()view=core.active_view;return view:is(View) and view.remote and view.remote:status()=='read-only' and view.state end)
     assert(local_count()==before,'first attached Bmux entry does not spawn a local shell')
-    assert(view.owns_terminal and view.render_context and view.remote.image and view.history_rows>0)
+    assert(view.owns_terminal and view.render_context and view.remote.native_image and view.history_rows>0)
     assert(view.remote:process_state().pid==record.pid);local pid=record.pid
     local found=false;for _,r in ipairs(ws.toolbar.hits)do if r.item.command=='terminal:attach'then found=true end end;assert(found,'visible Attach toolbar action')
     await(function()return uv.fs_stat(input)end);local baseline=#read(input)

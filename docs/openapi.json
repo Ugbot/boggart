@@ -139,6 +139,72 @@
         ]
       }
     },
+    "/browser": {
+      "get": {
+        "operationId": "get_browser",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "browser sessions open in this process (BMUX-50)",
+        "tags": [
+          "browser"
+        ]
+      }
+    },
+    "/browser/{browser_id}/{verb}": {
+      "post": {
+        "operationId": "post_browser_browser_id_verb",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "browser_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "verb",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "drive a browser session: open|navigate|snapshot|click|fill|type|press|eval|console|network|screenshot|close; body = the tool's arguments ({url}, {ref}, {ref, text}, {key}, {js}, {interactive}, {clear}, {path}, {remote})",
+        "tags": [
+          "browser"
+        ]
+      }
+    },
     "/cancel": {
       "post": {
         "operationId": "post_cancel",

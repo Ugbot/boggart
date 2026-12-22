@@ -87,7 +87,7 @@ function TerminalView:new(opts)
   if self.terminal then
     self.render_theme={foreground=COLORS.foreground or style.text,background=COLORS.background or style.background,palette=PALETTE,
       ligatures=config.terminal_ligatures==true}
-    self.render_source=self.remote and self.remote.image or self.terminal
+    self.render_source=self.remote and self.remote.native_image or self.terminal
     self.render_context=renderer.new_terminal(self.font,self.render_source,self.render_theme)
     self.input=Input.new(self.terminal,function(bytes) return self:send(bytes) end,system.get_clipboard,
       self.remote and function(kind,value)

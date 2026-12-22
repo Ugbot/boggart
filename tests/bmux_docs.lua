@@ -120,12 +120,13 @@ for _, word in ipairs({ "overline", "blink", "curly", "underline colour" }) do
   ok(ctui:lower():find(word, 1, true), "bmux-ctui.md names the dropped attribute: " .. word)
 end
 
--- Inline images (kitty, sixel, iTerm2) are drawn only by a local Studio pane:
--- the attachment protocol does not carry them and the cTUI canvas has no
+-- Inline images (kitty, sixel, iTerm2) reach Studio panes, attached ones too
+-- (BMUX-330: the attachment stream carries them); the cTUI canvas has no
 -- image path.
 local tview = read("studio/data/core/terminalview.lua") or ""
-ok(tview:find("if self.remote or not t or not t.images then return end", 1, true),
-  "code: Studio skips images on an attached (remote) pane")
+ok(tview:find("if not t or not t.images then return end", 1, true)
+  and not tview:find("if self.remote or not t or not t.images", 1, true),
+  "code: Studio draws images on an attached (remote) pane too")
 ok(not canvas:find("images", 1, true), "code: the cTUI canvas never reads images")
 ok(ctui:find("Inline images", 1, true) and ctui:lower():find("not drawn", 1, true),
   "bmux-ctui.md says inline images are not drawn in the cTUI")
@@ -133,8 +134,8 @@ local image = read("docs/bmux-terminal-image.md") or ""
 ok(image:lower():find("not inline graphics", 1, true),
   "bmux-terminal-image.md says its 'image' is a cell replica, not inline graphics")
 local core = read("docs/terminal-core.md") or ""
-ok(core:find("Images are not yet carried to attached (remote) panes", 1, true),
-  "terminal-core.md says images stop at the local pane")
+ok(core:find("Attached panes get images over the attachment stream", 1, true),
+  "terminal-core.md says attached panes get images")
 
 -- Manual agents: both Studio panes and server panes get the pane context.
 local manual = read("docs/bmux-manual-agents.md") or ""
