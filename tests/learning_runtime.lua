@@ -89,9 +89,10 @@ if res and res.status == "registered" then
   eq(v.candidate.manifest.activation_eligible, false, "the candidate is inactive")
   eq(reg:head("lr-digest").version, nil, "nothing is activated")
   ok(not reg:resolve("lr-digest", { run_id = "after-learning" }), "nothing resolves to the candidate")
-  -- activation needs a host runtime qualification: the default refuses
+  -- activation needs a host qualification: with no registry:qualify record
+  -- the production gate refuses before the host's runtime check is asked
   local act, why = reg:activate("lr-digest", res.candidate_version, v.report, { expected_generation = 0 })
-  ok(act == nil and why and why.code == "runtime_unqualified", "activation refused without host qualification: "
+  ok(act == nil and why and why.code == "production_qualification_missing", "activation refused without host qualification: "
     .. tostring(why and why.code))
 end
 

@@ -110,8 +110,10 @@ recorded runs, a zero-delay timer starts the pipeline over the most recent windo
 
 Each attempt is recorded in `learning_proposals`, with its stage and refusal code
 when it fails, and emitted as `learning:proposal`. `/learn` lists runs and
-proposals. Nothing here activates, routes to or executes a candidate. The
-default runtime qualification refuses, so `activate` answers
+proposals. Nothing here activates, routes to or executes a candidate. A
+candidate with no `registry:qualify` record is refused as
+`production_qualification_missing` (see Production host qualification below),
+and past that the default runtime qualification refuses, so `activate` answers
 `runtime_unqualified` until a host passes `enable{qualification=...}` with a real
 check. `session.learning` routing (docs/learning-routing.md) is still a host
 configuration that the switch does not set.
