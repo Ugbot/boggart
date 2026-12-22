@@ -17,5 +17,18 @@ edit in place.
 - `ctest_flaky/`: one test that fails on its first run in a build dir and passes
   after, for the refusal of ctest's own `--repeat` in a suite's `cmd`.
 - `tap13/`: written by hand to the TAP 13 specification.
+- `go-1.26.5/` (BTEST-15): `go test -json -count=1` on `go_project/`
+  (`./...`: mixed.jsonl, exit 1; `./empty`: zero.jsonl, exit 0;
+  `-run 'TestAdd|TestTable' ./calc`: pass.jsonl, exit 0) and on
+  `go_buildfail/` (buildfail.jsonl, exit 1). Recorded, with the `Time` field
+  removed from each event (the adapter does not read it).
+- `nextest-0.9/`, `vitest-3/`, `jest-junit-16/`, `busted-2/` (BTEST-15):
+  written by hand to the report shape each tool documents for that version
+  (nextest's JUnit with `<flakyFailure>` for retries; Vitest's junit
+  reporter; jest-junit's defaults, classname = name = "{describe} {test}";
+  busted's json output handler, one object on the last line). They were
+  not recorded from a run: the tools were not installed where they were
+  written. Replace each with a recorded report, in a directory named for
+  the exact version, when one is.
 
 Host names in the pytest reports are replaced with `fixture-host`.

@@ -12,13 +12,18 @@
 --              machine report) or "exit_only" (the exit code and nothing else)
 --   report     where parse() reads from: "junit" (the step's $TEST_REPORT),
 --              "log" (the step's spooled output) or nil (nothing: exit code only)
+--   report_file  for "junit": the report's path under the step's report/
+--              dir when the tool does not write $TEST_REPORT itself
+--              (nextest writes under its store dir); default junit.xml
 --   needs_cmd  true when the suite must declare cmd (the plan checks it)
 --   env_allow  parent variables the tool needs, added to the step's allow-list
 --   env        variables set for the tool; the suite's own env overrides them
 --   argv(suite, ctx) -> argv, nil, note | nil, err
 --              the command, forcing machine output. ctx.vars are the token
 --              values, ctx.report the absolute $TEST_REPORT path, ctx.env the
---              child environment. At trust=parsed the adapter owns the whole
+--              child environment, ctx.report_dir the dir holding it and
+--              ctx.write(name, text) -> path writes a file there (a config
+--              that names the report path). At trust=parsed the adapter owns the whole
 --              command line: args (in cmd or args) that would undo a forced
 --              flag, rerun tests or pull options from elsewhere (presets,
 --              scripts, response files) are refused; anything else it cannot
@@ -67,7 +72,7 @@ function M.names()
   return t
 end
 
-for _, n in ipairs({ "exit", "ctest", "pytest", "tap" }) do
+for _, n in ipairs({ "exit", "ctest", "pytest", "tap", "go", "nextest", "cargo", "vitest", "jest", "busted" }) do
   M.register(require("testrun.adapters." .. n))
 end
 

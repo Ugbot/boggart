@@ -2,7 +2,8 @@
 --
 -- Built so far: the child environment (testrun.env), the manifest, running
 -- a plan hermetically (testrun.sched), reading each suite's result through
--- its adapter (testrun.adapters: exit, ctest, pytest, tap) and the verdict
+-- its adapter (testrun.adapters: exit, ctest, pytest, tap, go, nextest, cargo,
+-- vitest, jest, busted) and the verdict
 -- (testrun.verdict, testrun.report):
 --
 --   local testrun = require("testrun")

@@ -1788,6 +1788,9 @@ list(APPEND BOGGART_LUA_SUITES testrun_exec_slow)
 list(APPEND BOGGART_LUA_SUITES testrun_adapters)
 list(APPEND BOGGART_LUA_SUITES testrun_adapter_ctest)
 list(APPEND BOGGART_LUA_SUITES testrun_adapter_pytest)
+# BTEST-15: adapters wave 2 (go, nextest, cargo, vitest, jest, busted); the real go run
+list(APPEND BOGGART_LUA_SUITES testrun_adapters_wave2)
+list(APPEND BOGGART_LUA_SUITES testrun_adapter_go)
 list(APPEND BOGGART_LUA_SUITES testrun_verdict)
 # BTEST-30: every manifest field is enforced or stamped unenforced in the verdict
 list(APPEND BOGGART_LUA_SUITES testrun_enforce)
@@ -2649,7 +2652,7 @@ boggart_finish_lua_suites(
   TESTS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/tests
   HELPERS ${CMAKE_CURRENT_SOURCE_DIR}/tests/HELPERS.txt
   HOMES ${CMAKE_CURRENT_BINARY_DIR}/testhome
-  LIVE provider_claude_loader testrun_adapter_pytest
+  LIVE provider_claude_loader testrun_adapter_pytest testrun_adapter_go
   GATE bench_control_unix proc stream_timeouts retry_after
   SLOW testrun_exec_slow)
 # testrun_exec_slow waits out a real 60 s timeout and a 125 s suite (BTEST-5).
@@ -2673,3 +2676,10 @@ if(BOGGART_TEST_PYTHON3)
     ENVIRONMENT "BOGGART_TEST_PYTHON=${BOGGART_TEST_PYTHON3};BOGGART_TEST_PYTEST_PATH=${_pytest_path}")
 endif()
 set_tests_properties(testrun_adapter_pytest PROPERTIES TIMEOUT 300)
+# The go adapter runs a real go test on tests/fixtures/testrun/go_project; it
+# exits 77 when no go is installed (BTEST-15).
+find_program(BOGGART_TEST_GO_BIN NAMES go)
+if(BOGGART_TEST_GO_BIN)
+  set_property(TEST testrun_adapter_go APPEND PROPERTY ENVIRONMENT "BOGGART_TEST_GO=${BOGGART_TEST_GO_BIN}")
+endif()
+set_tests_properties(testrun_adapter_go PROPERTIES TIMEOUT 300)

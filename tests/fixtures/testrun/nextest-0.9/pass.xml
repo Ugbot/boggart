@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="2" failures="0" errors="0" time="0.020">
+    <testsuite name="fixture" tests="2" disabled="0" errors="0" failures="0">
+        <testcase name="tests::adds" classname="fixture" time="0.004">
+        </testcase>
+        <testcase name="tests::table::zero" classname="fixture" time="0.003">
+        </testcase>
+    </testsuite>
+</testsuites>

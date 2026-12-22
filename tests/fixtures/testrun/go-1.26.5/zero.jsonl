@@ -1,0 +1,3 @@
+{"Action":"start","Package":"example.com/fixture/empty"}
+{"Action":"output","Package":"example.com/fixture/empty","Output":"?   \texample.com/fixture/empty\t[no test files]\n"}
+{"Action":"skip","Package":"example.com/fixture/empty","Elapsed":0.004}

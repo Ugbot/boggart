@@ -428,6 +428,35 @@ has `argv(suite, ctx)`, which builds the command and forces machine-readable out
 | `ctest` | `cmd` (default `ctest`) `--no-tests=error --output-junit $TEST_REPORT` + `args` | the JUnit report | `parsed` |
 | `pytest` | `cmd` (default `python3 -m pytest`) `-p no:cacheprovider -p no:rerunfailures -p no:flaky --junitxml=$TEST_REPORT` + `args` | the JUnit report | `parsed` |
 | `tap` | `cmd` + `args` as written | the TAP stream in the step's output | `parsed` |
+| `go` | `go test -json -count=1` + `cmd`'s flags + `args` (default `./...`) | the test2json events in the step's output | `parsed` |
+| `nextest` | `cmd` (default `cargo nextest run`) `--config-file <report>/nextest.toml --profile default --retries 0 --no-fail-fast` + `args` | the JUnit report, at `report/nextest/default/junit.xml` | `parsed` |
+| `cargo` | `cmd` (default `cargo test`) + `args` | the exit code, like `exit` | `exit_only` |
+| `vitest` | `cmd` (default `npx vitest run`) `--reporter=junit --outputFile=$TEST_REPORT --retry=0` + `args` | the JUnit report | `parsed` |
+| `jest` | `cmd` (default `npx jest`) `--ci --reporters=default --reporters=jest-junit` + `args`, with `JEST_JUNIT_OUTPUT_FILE=$TEST_REPORT` | the JUnit report (needs `jest-junit` in the project) | `parsed` |
+| `busted` | `cmd` (default `busted`) `-o json` + `args` | the json handler's object, the last line of the step's output that decodes to one | `parsed` |
+
+Wave 2 (`go` to `busted`) in brief; each adapter file's header has the details and the tool version its fixtures
+come from (`tests/fixtures/testrun/README.md`: go's are recorded, the others written to each tool's documented
+report shape until a recorded one replaces them):
+
+- **go**: one record per test and subtest, id `<package>::<test>`. `-count=1` turns the test cache off. A test
+  with no outcome is `error`; a package that failed outside any test is one `error` record, `<pkg>::(build)` when
+  the test binary did not compile. `-count`, `-failfast`, `-exec`, `-toolexec`, `-c`, `-o`, `-list`, `-args` are
+  refused; `GOFLAGS` in the environment lowers trust to `exit_only`. A package with no test files is not a test.
+- **nextest** takes its JUnit path from a config file, so the adapter writes one per step (retries 0, the store
+  dir under `report/`) and passes it with `--config-file`, which replaces the project's `.config/nextest.toml`.
+  Exit 101 (the build failed) is one `error` record, exit 4 `no_tests`. `<flakyFailure>`/`<rerunFailure>` entries
+  are `error`. `--config-file`, `--tool-config-file`, `--profile`/`-P`, `--retries` and the archive options are
+  refused; `NEXTEST_PROFILE`/`NEXTEST_TOOL_CONFIG_FILE` lower trust.
+- **cargo**: stable `cargo test` has no per-test machine output (libtest's JSON needs `-Z unstable-options`), so
+  it is `exit_only` and a profile with `require_trust = "parsed"` gets an inconclusive pass. Use `nextest`.
+- **vitest** and **jest** read JUnit; `--retry=0` beats a config's `test.retry`, but a retry set inside a test
+  file (Vitest's `{ retry }`, Jest's `retryTimes`) does not show in either report. Watch mode, `--changed`,
+  `--onlyFailures`, snapshot updates (`-u`), other configs and shards are refused.
+- **busted**: successes, failures, errors and pendings become pass, fail, error and skip; a spec file that does
+  not load is an `error` record named after it. `-o`, `--repeat`, `--run` and `--config-file` are refused.
+
+An adapter's own environment values (jest's `JEST_JUNIT_OUTPUT_FILE`) take the same tokens as a suite's `env`.
 
 **Trust.** Every suite result is stamped with the weakest trust that applies, strongest first: `parsed` (per-test
 records from a machine report), `exit_only` (the exit code and nothing else), `shell` (the command was a string

@@ -173,7 +173,20 @@ end
 local function argv_for(kind, step, vars, report, env)
   if kind == "suite" then
     local ad = M.adapters[step.adapter]
-    if ad then return ad.argv(step, { vars = vars, report = report, env = env }) end
+    if ad then
+      -- report_dir and write() let an adapter whose tool takes its report
+      -- path from a config file (nextest) write that file next to the report.
+      local report_dir = report:match("^(.*)[/\\][^/\\]+$") or "."
+      local function write(name, text)
+        local path = report_dir .. "/" .. name
+        local f, ferr = io.open(path, "wb")
+        if not f then return nil, tostring(ferr) end
+        f:write(text)
+        f:close()
+        return path
+      end
+      return ad.argv(step, { vars = vars, report = report, report_dir = report_dir, write = write, env = env })
+    end
     return nil, string.format("adapter '%s' is not available yet", tostring(step.adapter))
   end
   if step.argv then
@@ -232,7 +245,9 @@ local function step_env(ctx, kind, step, run)
 
   local set, reserved = {}, {}
   local ad = kind == "suite" and M.adapters[step.adapter] or nil
-  for k, v in pairs(ad and ad.env or {}) do set[k] = v end
+  -- Expanded like the suite's own env, so an adapter can point a tool at
+  -- $TEST_REPORT through a variable (jest-junit's JEST_JUNIT_OUTPUT_FILE).
+  for k, v in pairs(ad and ad.env or {}) do set[k] = dsl.expand(tostring(v), vars) end
   for k, v in pairs(step.env or {}) do
     if M.RESERVED[k] then reserved[#reserved + 1] = k else set[k] = dsl.expand(tostring(v), vars) end
   end
@@ -352,7 +367,9 @@ function M.read_results(r, step, res)
   if not (r.status == "pass" or r.status == "fail" or (r.status == "skip" and not ad.report)) then return end
   local text, rerr
   if ad.report == "junit" then
-    text, rerr = slurp(r.run.report .. "/junit.xml", require("testrun.junit").MAX_BYTES)
+    -- report_file: where under report/ the tool writes it (nextest writes
+    -- under its store dir); $TEST_REPORT itself by default.
+    text, rerr = slurp(r.run.report .. "/" .. (ad.report_file or "junit.xml"), require("testrun.junit").MAX_BYTES)
   elseif ad.report == "log" then
     text, rerr = slurp(r.log, (r.out_bytes or 0) + M.OUT_CAP + 4096)
   end

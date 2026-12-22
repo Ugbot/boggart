@@ -1,0 +1,33 @@
+{"Action":"start","Package":"example.com/fixture/calc"}
+{"Action":"start","Package":"example.com/fixture/empty"}
+{"Action":"output","Package":"example.com/fixture/empty","Output":"?   \texample.com/fixture/empty\t[no test files]\n"}
+{"Action":"skip","Package":"example.com/fixture/empty","Elapsed":0}
+{"Action":"run","Package":"example.com/fixture/calc","Test":"TestAdd"}
+{"Action":"output","Package":"example.com/fixture/calc","Test":"TestAdd","Output":"=== RUN   TestAdd\n"}
+{"Action":"output","Package":"example.com/fixture/calc","Test":"TestAdd","Output":"--- PASS: TestAdd (0.00s)\n"}
+{"Action":"pass","Package":"example.com/fixture/calc","Test":"TestAdd","Elapsed":0}
+{"Action":"run","Package":"example.com/fixture/calc","Test":"TestBroken"}
+{"Action":"output","Package":"example.com/fixture/calc","Test":"TestBroken","Output":"=== RUN   TestBroken\n"}
+{"Action":"output","Package":"example.com/fixture/calc","Test":"TestBroken","Output":"    calc_test.go:12: Add(1, 1) = 2, want 3\n"}
+{"Action":"output","Package":"example.com/fixture/calc","Test":"TestBroken","Output":"--- FAIL: TestBroken (0.00s)\n"}
+{"Action":"fail","Package":"example.com/fixture/calc","Test":"TestBroken","Elapsed":0}
+{"Action":"run","Package":"example.com/fixture/calc","Test":"TestSkipped"}
+{"Action":"output","Package":"example.com/fixture/calc","Test":"TestSkipped","Output":"=== RUN   TestSkipped\n"}
+{"Action":"output","Package":"example.com/fixture/calc","Test":"TestSkipped","Output":"    calc_test.go:16: not on this host\n"}
+{"Action":"output","Package":"example.com/fixture/calc","Test":"TestSkipped","Output":"--- SKIP: TestSkipped (0.00s)\n"}
+{"Action":"skip","Package":"example.com/fixture/calc","Test":"TestSkipped","Elapsed":0}
+{"Action":"run","Package":"example.com/fixture/calc","Test":"TestTable"}
+{"Action":"output","Package":"example.com/fixture/calc","Test":"TestTable","Output":"=== RUN   TestTable\n"}
+{"Action":"run","Package":"example.com/fixture/calc","Test":"TestTable/zero"}
+{"Action":"output","Package":"example.com/fixture/calc","Test":"TestTable/zero","Output":"=== RUN   TestTable/zero\n"}
+{"Action":"output","Package":"example.com/fixture/calc","Test":"TestTable/zero","Output":"--- PASS: TestTable/zero (0.00s)\n"}
+{"Action":"pass","Package":"example.com/fixture/calc","Test":"TestTable/zero","Elapsed":0}
+{"Action":"run","Package":"example.com/fixture/calc","Test":"TestTable/one"}
+{"Action":"output","Package":"example.com/fixture/calc","Test":"TestTable/one","Output":"=== RUN   TestTable/one\n"}
+{"Action":"output","Package":"example.com/fixture/calc","Test":"TestTable/one","Output":"--- PASS: TestTable/one (0.00s)\n"}
+{"Action":"pass","Package":"example.com/fixture/calc","Test":"TestTable/one","Elapsed":0}
+{"Action":"output","Package":"example.com/fixture/calc","Test":"TestTable","Output":"--- PASS: TestTable (0.00s)\n"}
+{"Action":"pass","Package":"example.com/fixture/calc","Test":"TestTable","Elapsed":0}
+{"Action":"output","Package":"example.com/fixture/calc","Output":"FAIL\n"}
+{"Action":"output","Package":"example.com/fixture/calc","Output":"FAIL\texample.com/fixture/calc\t0.218s\n"}
+{"Action":"fail","Package":"example.com/fixture/calc","Elapsed":0.218}

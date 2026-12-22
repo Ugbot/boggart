@@ -51,7 +51,7 @@ for _, n in ipairs({ "exit", "ctest", "pytest", "tap" }) do
   local a = adapters.get(n)
   ok(a and type(a.argv) == "function" and type(a.parse) == "function", n .. ": registered with argv and parse")
 end
-ok(adapters.get("nextest") == nil, "an adapter not built yet is not registered")
+ok(adapters.get("rspec") == nil, "an adapter not built yet is not registered")
 ok(adapters.weakest("parsed", "shell") == "shell", "weakest(parsed, shell) = shell")
 ok(adapters.weakest("exit_only", nil) == "exit_only", "weakest(exit_only, nil) = exit_only")
 ok(adapters.weakest("parsed", "inferred") == "inferred", "inferred is the weakest trust")

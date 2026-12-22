@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="1" failures="0" errors="0" time="0.050">
+    <testsuite name="fixture" tests="1" disabled="0" errors="0" failures="0">
+        <testcase name="tests::sometimes" classname="fixture" time="0.010">
+            <flakyFailure type="test failure" timestamp="2026-12-22T02:50:00.010+00:00" time="0.005">thread &apos;tests::sometimes&apos; panicked</flakyFailure>
+        </testcase>
+    </testsuite>
+</testsuites>

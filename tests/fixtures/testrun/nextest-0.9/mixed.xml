@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="4" failures="1" errors="0" uuid="5b3c3e8e-6a4f-4a59-9b7b-0d1b1f0a0c11" timestamp="2026-12-22T02:50:00.000+00:00" time="0.412">
+    <testsuite name="fixture" tests="3" disabled="0" errors="0" failures="1">
+        <testcase name="tests::adds" classname="fixture" timestamp="2026-12-22T02:50:00.010+00:00" time="0.004">
+        </testcase>
+        <testcase name="tests::broken" classname="fixture" timestamp="2026-12-22T02:50:00.011+00:00" time="0.006">
+            <failure type="test failure">thread &apos;tests::broken&apos; panicked at src/lib.rs:12:9:
+assertion `left == right` failed
+  left: 2
+ right: 3</failure>
+            <system-out></system-out>
+            <system-err>thread &apos;tests::broken&apos; panicked at src/lib.rs:12:9</system-err>
+        </testcase>
+        <testcase name="tests::table::zero" classname="fixture" timestamp="2026-12-22T02:50:00.012+00:00" time="0.003">
+        </testcase>
+    </testsuite>
+    <testsuite name="fixture::integration" tests="1" disabled="0" errors="0" failures="0">
+        <testcase name="round_trip" classname="fixture::integration" timestamp="2026-12-22T02:50:00.020+00:00" time="0.011">
+        </testcase>
+    </testsuite>
+</testsuites>
