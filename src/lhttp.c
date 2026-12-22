@@ -234,7 +234,7 @@ static int l_http_request(lua_State *L) {
  *   req:take()              -> new bytes since last take ("" if none)
  *   req:status()            -> "running" | "done", status_code | "error", msg
  *   req:info()              -> { content_type, redirect_url, primary_ip,
- *                                truncated, bytes, retry_after } (before close)
+ *                                content_length, truncated, bytes, retry_after } (before close)
  *                              retry_after: seconds the server's Retry-After
  *                              header asked for (delta or HTTP-date), absent
  *                              when it sent none. Rate-limited callers wait at
@@ -248,6 +248,9 @@ static int l_http_request(lua_State *L) {
  *                      otherwise non-public address, http/https only, no proxy.
  *   proxy = "..."      "" ignores the proxy environment variables; a URL is
  *                      used as the proxy. Absent: curl's default (the env).
+ * And one for fetching a known file (lua/voice_download.lua):
+ *   follow = true      follow up to 5 redirects in curl. Off by default, because
+ *                      lua/web.lua must vet each hop's address itself.
  *
  * Unlike the blocking path, the write callback touches no Lua state (the
  * scheduler, not curl, drives Lua), and the body is copied into curl
@@ -650,6 +653,12 @@ static int l_http_begin(lua_State *L) {
   if (lua_type(L, -1) == LUA_TSTRING)
     curl_easy_setopt(r->easy, CURLOPT_PROXY, lua_tostring(L, -1)); /* curl copies */
   lua_pop(L, 1);
+  lua_getfield(L, 1, "follow");
+  if (lua_toboolean(L, -1)) {
+    curl_easy_setopt(r->easy, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(r->easy, CURLOPT_MAXREDIRS, 5L);
+  }
+  lua_pop(L, 1);
   lua_getfield(L, 1, "public_only");
   if (lua_toboolean(L, -1)) {
     curl_easy_setopt(r->easy, CURLOPT_OPENSOCKETFUNCTION, opensocket_public);
@@ -747,6 +756,12 @@ static int l_req_info(lua_State *L) {
     curl_off_t ra = 0;
     if (curl_easy_getinfo(r->easy, CURLINFO_RETRY_AFTER, &ra) == CURLE_OK && ra > 0) {
       lua_pushinteger(L, (lua_Integer)ra); lua_setfield(L, -2, "retry_after");
+    }
+    /* The final response's Content-Length, once its headers are in; absent
+     * while unknown (curl reports -1), so a progress display can tell. */
+    curl_off_t cl = -1;
+    if (curl_easy_getinfo(r->easy, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &cl) == CURLE_OK && cl >= 0) {
+      lua_pushinteger(L, (lua_Integer)cl); lua_setfield(L, -2, "content_length");
     }
   }
   lua_pushboolean(L, r->truncated); lua_setfield(L, -2, "truncated");

@@ -1,4 +1,4 @@
-# A local HTTP server for tests/web.lua: binds an ephemeral port on 127.0.0.1,
+# A local HTTP server for tests/web.lua and tests/voice_download.lua: binds an ephemeral port on 127.0.0.1,
 # prints it, and serves until GET /quit (or 60 s, so a failed test never
 # leaves it behind).
 #   /page        an HTML page with script, style, entities, lists and links
@@ -8,6 +8,9 @@
 #   /brave       Brave-shaped search JSON; echoes the X-Subscription-Token seen
 #   /searx/search  SearXNG-shaped search JSON
 #   /echo        the request's headers, as text (tests/egress.lua)
+#   /model       a 3 MiB file that starts with ggml's magic, like a whisper model
+#   /model-moved 302 to /model
+#   /model-short announces 3 MiB, sends 1 KiB and hangs up
 import http.server, json, os, socketserver, sys, threading, urllib.parse
 
 PAGE = b"""<!DOCTYPE html>
@@ -23,6 +26,8 @@ PAGE = b"""<!DOCTYPE html>
 <noscript>NOSCRIPT-SHOULD-VANISH</noscript>
 <script type="text/javascript">document.write("ALSO-GONE")</script>
 </body></html>"""
+
+MODEL = b"lmgg" + bytes(range(256)) * (3 * 1024 * 1024 // 256)
 
 BIG = b"<html><body>" + b"".join(b"<p>line %07d of a long page</p>\n" % i for i in range(3 * 1024 * 1024 // 32)) + b"</body></html>"
 
@@ -58,6 +63,18 @@ class H(http.server.BaseHTTPRequestHandler):
                 self.send(200, "text/plain", b"arrived after redirects")
             else:
                 self.send(302, "text/plain", b"", {"Location": "/redir/%d" % (k - 1)})
+        elif u.path == "/model":
+            self.send(200, "application/octet-stream", MODEL)
+        elif u.path == "/model-moved":
+            self.send(302, "text/plain", b"", {"Location": "/model"})
+        elif u.path == "/model-short":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(MODEL)))
+            self.end_headers()
+            self.wfile.write(MODEL[:1024])
+            self.wfile.flush()
+            self.close_connection = True
         elif u.path == "/bin":
             self.send(200, "application/octet-stream", bytes(range(256)) * 4)
         elif u.path == "/brave":
