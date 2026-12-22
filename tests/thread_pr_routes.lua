@@ -84,7 +84,12 @@ sh(G .. "add -A"); sh(G .. "commit -q -m init")
 sh(G .. "remote add origin " .. q(origin)); sh(G .. "push -q -u origin main"); sh(G .. "remote set-head origin main")
 
 local reqlog = root .. "/requests.jsonl"
-write_file(root .. "/script.json", json.encode({ { text = "looking at the lint failure" } }))
+-- the commit's message and the PR's title and body are written by the model
+-- when the caller gives none (BMUX-193): the first two replies
+write_file(root .. "/script.json", json.encode({
+  { text = "Add b so the thing is fixed" },
+  { text = "Fix the thing by adding b\n\nThe thing needed a b file; this adds one." },
+  { text = "looking at the lint failure" } }))
 local srv = io.popen(string.format("python3 %q %q 150 %q",
   cwd .. "/tests/fixtures/http/messages_server.py", reqlog, root .. "/script.json"), "r")
 local mport = tonumber(srv:read("l"))
@@ -169,10 +174,13 @@ local result_ok, err = xpcall(function()
   eq(s, 201, "POST /threads")
   local A = type(b) == "table" and b.thread or {}
   write_file(A.cwd .. "/b.txt", "b\n")
-  s, b = http("POST", "/threads/" .. A.id .. "/commit", { message = "add b", confirm = true })
+  -- no message: the model writes it from the diff (BMUX-193 #6209)
+  s, b = http("POST", "/threads/" .. A.id .. "/commit", { confirm = true })
   eq(s, 202, "commit accepted")
   local op = s == 202 and wait_op(A.id, b.op)
-  eq(op and op.state, "done", "commit done")
+  eq(op and op.state, "done", "commit done [" .. oneline(op and op.error) .. "]")
+  eq(git(A.cwd, "log -1 --format=%s"), "Add b so the thing is fixed", "#6209 the commit subject is the model's")
+  ck((read_file(reqlog) or ""):find("b.txt", 1, true), "#6209 the model was shown the diff")
   local head = git(A.cwd, "rev-parse HEAD")
   local function view(o)
     o = o or {}
@@ -188,6 +196,12 @@ local result_ok, err = xpcall(function()
   eq(s, 202, "POST /pr accepted")
   op = s == 202 and wait_op(A.id, b.op)
   eq(op and op.state, "done", "PR opened [" .. oneline(op and op.error) .. "]")
+  -- no title or body: the model's go to gh (BMUX-193 #6210)
+  local create = (read_file(D .. "/calls.log") or ""):match("pr create[^\n]*\n?[^\n]*") or ""
+  ck(create:find("--title Fix the thing by adding b --body", 1, true),
+    "#6210 gh pr create got the generated title [" .. oneline(create) .. "]")
+  ck(create:find("The thing needed a b file; this adds one.", 1, true), "#6210 and the generated body")
+  eq(op and type(op.result) == "table" and op.result.title, "Fix the thing by adding b", "the op names the title")
 
   -- ---- the poll reads the PR without being asked (BMUX-46) ----
   local pr = wait_for(function()

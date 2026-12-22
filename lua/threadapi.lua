@@ -2808,7 +2808,8 @@ local function routes(C)
     if not row then return e1, e2, e3 end
     local b = body_table(req)
     if not b then return err(400, "bad_request", "body must be a JSON object") end
-    if type(b.message) ~= "string" then return err(400, "bad_request", "a commit needs a `message`") end
+    -- no message: the utility model writes one from the diff (BMUX-193)
+    if b.message ~= nil and type(b.message) ~= "string" then return err(400, "bad_request", "`message` must be a string") end
     if b.repo ~= nil and type(b.repo) ~= "string" then return err(400, "bad_request", "`repo` must be a name") end
     -- the guards read git (branch, default branch): off the loop (BMUX-237)
     return held_offloop(req, row, "commit", function(held)
@@ -2816,7 +2817,8 @@ local function routes(C)
         return T().commit(row.id, b.message, { confirmed = b.confirm == true, on_done = on_done, repo = b.repo })
       end, { held = held })
     end)
-  end, "commit everything in the worktree with a Boggart-Thread trailer: {message, confirm?, repo?} -> 202 {op}; "
+  end, "commit everything in the worktree with a Boggart-Thread trailer: {message?, confirm?, repo?} -> 202 {op}; "
+    .. "with no message the utility model writes one from the diff (result.generated names it); "
     .. "a multi-repo thread commits `repo`, or every repository with changes (result.repos, partial when one failed)")
 
   R("POST", "/threads/([^/]+)/push", function(req, raw)
@@ -2851,7 +2853,7 @@ local function routes(C)
       end, { held = held })
     end)
   end, "push the thread's branch and open a pull request with gh: {title?, body?, base?, remote?, confirm?, repo?} "
-    .. "-> 202 {op}; a multi-repo thread opens one per repository with commits, or in `repo` (result.repos, partial "
+    .. "-> 202 {op}; a missing title or body is written by the utility model from the branch's commits; a multi-repo thread opens one per repository with commits, or in `repo` (result.repos, partial "
     .. "when one failed)")
 
   -- ---- the PR after it is opened (BMUX-46, BMUX-199, BMUX-201) ----

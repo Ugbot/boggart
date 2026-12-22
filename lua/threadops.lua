@@ -1951,13 +1951,30 @@ run_verb = function(id, kind, opts, work)
   return r, c, w
 end
 
--- commit(id, message, {confirmed, on_done}) -> {sha, branch, files, message} | nil, code, why
+-- write_commit_message(cwd) -> message, generated | nil, why: the utility
+-- model's message for the worktree's change, else one made from the file
+-- list (a model that is down never blocks a commit). Runs inside the verb's
+-- work, so the model call yields there and not on a caller's stack.
+function M.write_commit_message(cwd)
+  local TMSG = require("threadmsg")
+  local msg, meta = TMSG.commit_message(cwd)
+  if msg then return msg, (type(meta) == "table" and meta.model) or "model" end
+  if meta == "nothing to commit" then return nil, "nothing to commit" end
+  if bog and bog.log then pcall(bog.log, "threadops: commit message by fallback: " .. tostring(meta)) end
+  return TMSG.fallback_commit(cwd), "fallback"
+end
+
+-- commit(id, message?, {confirmed, on_done}) -> {sha, branch, files, message, generated?} | nil, code, why
 -- Stages everything in the worktree (untracked included) and commits it with a
--- `Boggart-Thread: <id>` trailer, which review.commits_for_thread finds.
+-- `Boggart-Thread: <id>` trailer, which review.commits_for_thread finds. With
+-- no message the utility model writes one from the diff (lua/threadmsg.lua,
+-- BMUX-193); `generated` then names the model, or "fallback" when none
+-- answered and the subject was made from the file list.
 function M.commit(id, message, opts)
   opts = opts or {}
-  if type(message) ~= "string" or not message:find("%S") then return nil, "bad_request", "a commit message is required" end
-  if #message > 16384 then return nil, "bad_request", "commit message too long" end
+  if message ~= nil and type(message) ~= "string" then return nil, "bad_request", "the commit message must be a string" end
+  if message ~= nil and not message:find("%S") then message = nil end
+  if message and #message > 16384 then return nil, "bad_request", "commit message too long" end
   local row, code, why = usable(id, true)
   if not row then return nil, code, why end
   if ts().multi_repo(row) then return M.commit_repos(row, message, opts) end
@@ -1973,7 +1990,12 @@ function M.commit(id, message, opts)
     "git commit -m <message>  # thread " .. row.id .. " on " .. branch }, opts.confirmed)
   if not okg then return nil, gcode, gwhy end
   return run_verb(row.id, "commit", opts, function()
-    local r, err = require("ship").commit{ cwd = row.cwd, message = message:gsub("%s+$", ""),
+    local msg, generated = message, nil
+    if not msg then
+      msg, generated = M.write_commit_message(row.cwd)
+      if not msg then return nil, "conflict", generated end
+    end
+    local r, err = require("ship").commit{ cwd = row.cwd, message = (msg:gsub("%s+$", "")),
       thread_id = row.id }
     if not r then
       err = tostring(err)
@@ -1981,7 +2003,7 @@ function M.commit(id, message, opts)
     end
     emit("thread:commit", { id = row.id, sha = r.sha, branch = r.branch, files = #(r.files or {}) })
     changed(ts().get(row.id))
-    return { sha = r.sha, branch = r.branch, files = r.files or {}, message = message }
+    return { sha = r.sha, branch = r.branch, files = r.files or {}, message = msg, generated = generated }
   end)
 end
 
@@ -2019,11 +2041,15 @@ function M.commit_repos(row, message, opts)
     local repos, committed, failed, files = {}, {}, {}, {}
     local first
     for _, c in ipairs(checked) do
-      local r, err = require("ship").commit{ cwd = c.e.cwd, message = message:gsub("%s+$", ""), thread_id = row.id }
+      -- no message: each repository's own change gets its own (BMUX-193)
+      local msg = message
+      if not msg then msg = M.write_commit_message(c.e.cwd) or "Update files" end
+      local r, err = require("ship").commit{ cwd = c.e.cwd, message = (msg:gsub("%s+$", "")), thread_id = row.id }
       if r then
         first = first or r
         committed[#committed + 1] = c.e.name
-        repos[#repos + 1] = { name = c.e.name, sha = r.sha, branch = r.branch, files = r.files or {} }
+        repos[#repos + 1] = { name = c.e.name, sha = r.sha, branch = r.branch, files = r.files or {},
+          message = message == nil and msg or nil }
         for _, f in ipairs(r.files or {}) do files[#files + 1] = c.e.name .. "/" .. tostring(f) end
         emit("thread:commit", { id = row.id, repo = c.e.name, sha = r.sha, branch = r.branch, files = #(r.files or {}) })
       elseif tostring(err) == "nothing to commit" then
@@ -2171,22 +2197,47 @@ local function pr_create(row, branch, remote, opts)
   if not count or (tonumber(count) or 0) < 1 then
     return nil, "conflict", "nothing to propose: " .. branch .. " has no commits since " .. tostring(since):sub(1, 12)
   end
-  local title = opts.title
-  if not title or not title:find("%S") then
-    title = git_out(row.cwd, { "log", "--reverse", "--format=%s", since .. "..HEAD" })
-    title = title and title:match("^[^\n]+") or row.title or branch
-  end
-  local body = opts.body
-  if not body or not body:find("%S") then
-    local stat = git_out(row.cwd, { "diff", "--stat", since .. "..HEAD" }) or ""
-    body = (row.title and (row.title .. "\n\n") or "") .. (stat ~= "" and ("```\n" .. stat .. "\n```\n\n") or "")
-      .. "Boggart-Thread: " .. row.id
-  end
-  -- a thread started from an issue (or a ticket linked to one) closes it
   local fixes = require("threadsource").fixes_line(row.meta)
-  if fixes and not require("threadsource").closes(body, fixes:match("%d+")) then
-    if #body + #fixes + 2 > 65536 then return nil, "bad_request", "body too long" end
-    body = body:gsub("%s+$", "") .. "\n\n" .. fixes
+  local given_title = opts.title and opts.title:find("%S") and opts.title or nil
+  local given_body = opts.body and opts.body:find("%S") and opts.body or nil
+  if given_body and fixes and not require("threadsource").closes(given_body, fixes:match("%d+"))
+    and #given_body + #fixes + 2 > 65536 then
+    return nil, "bad_request", "body too long"
+  end
+  -- texts() -> title, body, generated: what the caller gave; what it left
+  -- out the utility model writes from the branch's commits and diff
+  -- (lua/threadmsg.lua, BMUX-193), else the first commit subject and the
+  -- stat. Called inside the verb's work: the model call yields there.
+  local function texts()
+    local title, body, generated = given_title, given_body, nil
+    if not title or not body then
+      local t, meta = require("threadmsg").pr_text(row.cwd, since, { title = title, thread_title = row.title })
+      if t then
+        title = title or t.title
+        if not body and t.body ~= "" then body = t.body .. "\n\nBoggart-Thread: " .. row.id end
+        generated = type(meta) == "table" and meta.model or "model"
+      elseif bog and bog.log then
+        pcall(bog.log, "threadops: pr text by fallback: " .. tostring(meta))
+      end
+    end
+    if not title then
+      title = git_out(row.cwd, { "log", "--reverse", "--format=%s", since .. "..HEAD" })
+      title = title and title:match("^[^\n]+") or row.title or branch
+      generated = generated or "fallback"
+    end
+    if not body then
+      local stat = git_out(row.cwd, { "diff", "--stat", since .. "..HEAD" }) or ""
+      body = (row.title and (row.title .. "\n\n") or "") .. (stat ~= "" and ("```\n" .. stat .. "\n```\n\n") or "")
+        .. "Boggart-Thread: " .. row.id
+      generated = generated or "fallback"
+    end
+    if #title > 256 then title = title:sub(1, 256) end
+    if #body > 60000 then body = body:sub(1, 60000) end
+    -- a thread started from an issue (or a ticket linked to one) closes it
+    if fixes and not require("threadsource").closes(body, fixes:match("%d+")) then
+      body = body:gsub("%s+$", "") .. "\n\n" .. fixes
+    end
+    return title, body, generated
   end
   local gh = M.gh_bin()
   local okg, gcode, gwhy = gate({ "git push -u " .. remote .. " " .. branch,
@@ -2198,6 +2249,7 @@ local function pr_create(row, branch, remote, opts)
     local p, perr = require("ship").push{ cwd = row.cwd, remote = remote, branch = branch,
       thread_id = row.id, timeout_s = M.PUSH_TIMEOUT, tag = "threadops:push:" .. row.id }
     if not p then return nil, "internal", "git push: " .. tostring(perr) end
+    local title, body, generated = texts()
     local okp, r = pcall(require("proc").run, { argv = { gh, "pr", "create", "--head", branch,
       "--base", base, "--title", title, "--body", body }, cwd = row.cwd,
       env = require("ship").net_env(row.cwd), timeout_s = M.PR_TIMEOUT, tag = "threadops:push:" .. row.id })
@@ -2211,7 +2263,8 @@ local function pr_create(row, branch, remote, opts)
       head = branch, base = base, at = os.time(), repo = opts.repo_name }
     M.link_pr(row.id, link)
     emit("thread:pr", { id = row.id, url = url, number = link.number, repo = opts.repo_name })
-    return { url = url, number = link.number, head = branch, base = base, sha = p.pushed_sha, title = title }
+    return { url = url, number = link.number, head = branch, base = base, sha = p.pushed_sha, title = title,
+      generated = generated }
   end
 end
 

@@ -48,6 +48,11 @@ return function(name)
   assert(sys.mkdir_p(tmp))
   F.real = assert(uv.fs_realpath(tmp))
 
+  -- no model in these tests: a commit or PR without its text falls back to
+  -- the message made from the diff (lua/threadmsg.lua); a test that wants
+  -- the model's text replaces chat_impl itself
+  require("threadmsg").chat_impl = function() error("no model in the thread tests") end
+
   bog.userdir = F.real .. "/home"
   assert(sys.mkdir_p(bog.userdir))
   if bog.db then bog.db:close() end

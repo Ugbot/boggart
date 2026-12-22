@@ -75,7 +75,7 @@ and `list` do not print `?`.
 | `answer <id> KEY\|TEXT` | `POST /threads/:id/answer` | a lone letter picks that option, anything longer answers in your own words. `--question ID` names the question when there are several. Exit 3 when none is open |
 | `approvals <id>` | `GET /threads/:id/approvals` | |
 | `approve <id> [request]`, `deny <id> [request]` | `POST /threads/:id/approvals/:rid` | without a request id, acts on the only pending ask |
-| `commit <id> -m MESSAGE` | `POST /threads/:id/commit` + `GET .../ops/:op` | waits for the op (at most `BOGGART_THREAD_OP_WAIT` seconds, default 900). `--yes` sends `confirm: true` |
+| `commit <id> [-m MESSAGE]` | `POST /threads/:id/commit` + `GET .../ops/:op` | waits for the op (at most `BOGGART_THREAD_OP_WAIT` seconds, default 900). `--yes` sends `confirm: true`. Without `-m` the utility model writes the message from the diff |
 | `push <id> [--remote R]` | `POST /threads/:id/push` + `GET .../ops/:op` | waits for the op. `--yes` as for commit |
 | `turns <id>` | `GET /threads/:id/turns` | the per-turn checkpoints: turn, checkpoint sha, message anchor. Turn 0 is the thread's start |
 | `revert <id> --turn N` | `POST /threads/:id/revert` | files and conversation back to the end of turn N together. Asks first on a terminal unless `--yes`; with no terminal (a pipe, a script, `--json`) it needs `--yes` and is refused (exit 4) without it. Unpushed commits in the way refuse it (exit 5) unless `--force`; edits no turn made refuse it unless `--discard-foreign` (a separate yes: `--force` does not cover them). A thread that is running (a turn or a run job) or leased by another live process refuses it (exit 5) whatever `--force` says. The state before the revert is kept at the `pre-revert` ref it prints |

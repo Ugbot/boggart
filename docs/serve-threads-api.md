@@ -270,7 +270,7 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | GET | `/threads/:id/files/<path>` | `?max_bytes=` | 200 `{api, path, patch, truncated, thread_id}` |
 | GET | `/threads/:id/approvals` | | 200 `{api, thread_id, approvals:[ask]}` |
 | POST | `/threads/:id/approvals/:request_id` | `{decision: "approve"\|"deny"}` | 200 `{api, request_id, decision}` |
-| POST | `/threads/:id/commit` | `{message, confirm?}` | 202 `{accepted, op}` |
+| POST | `/threads/:id/commit` | `{message?, confirm?}` | 202 `{accepted, op}` |
 | POST | `/threads/:id/push` | `{remote?, confirm?}` | 202 `{accepted, op}` |
 | POST | `/threads/:id/pr` | `{title?, body?, base?, remote?, confirm?}` | 202 `{accepted, op}` |
 | GET | `/threads/:id/pr` | `?refresh=1` | 200 `{api, thread_id, pr, prs, watch, poll}` |
@@ -915,6 +915,13 @@ the route answers `202 {op}` and the result arrives as:
   (`{thread_id, op, result}`), or `thread:op_failed` (`{thread_id, op, kind,
   code, error}`).
 
+A commit with no `message` gets one from the `utility` route's model (the
+cheap bookkeeping seat, else the session's model; lua/threadmsg.lua): a
+subject of at most 72 characters written from the worktree's diff in the
+style of the repository's recent subjects, and an optional body. When no
+model answers, the subject is made from the changed files ("Update a.txt").
+`result.generated` names the model, or `fallback`.
+
 Every commit carries the trailer `Boggart-Thread: <id>`. A push is never
 forced and sets the upstream.
 
@@ -932,12 +939,16 @@ closed, the push environment (no prompts) and a 60 s timeout:
 - `base` defaults to the remote's default branch. Head and base must differ.
 - There must be commits since `base_sha`, else `409 conflict` ("nothing to
   propose").
-- `title` defaults to the subject of the first commit since `base_sha`;
-  `body` to the thread's title, the diff stat and `Boggart-Thread: <id>`.
+- A missing `title` or `body` is written by the `utility` route's model
+  (lua/threadmsg.lua) from the branch's commits, diff and the repository's
+  pull request template, with `Boggart-Thread: <id>` after the body. When no
+  model answers, `title` falls back to the subject of the first commit since
+  `base_sha`, and `body` to the thread's title, the diff stat and the
+  trailer. `result.generated` names the model, or `fallback`.
 - perm is asked about `git push -u <remote> <branch>`, `git push <remote>
   <branch>` and `gh pr create --head <branch> --base <base>`, with the same
   `403` / `428` answers as push.
-- The op's `result` is `{url, number, head, base, sha, title}`. The link is
+- The op's `result` is `{url, number, head, base, sha, title, generated?}`. The link is
   added to the thread's `prs` and the thread emits `thread:pr_opened`.
 
 ### After the pull request

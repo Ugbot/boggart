@@ -58,6 +58,9 @@ sh(G .. "push -q origin main")
 sh(G .. "remote set-head origin main")
 
 local T = require("threadops")
+-- no model here unless a test scripts one (lua/threadmsg.lua)
+local TMSG = require("threadmsg")
+TMSG.chat_impl = function() error("no model in this test") end
 local ts = require("threadstore")
 local perm = require("perm")
 T.set_home(real)
@@ -128,8 +131,8 @@ local result_ok, err = xpcall(function()
   -- ---- commit: perm and the guard ---------------------------------------------
   local st = perm.state()
   st.mode = "smart"
-  local _, ccode = T.commit(t.id, "")
-  eq(ccode, "bad_request", "commit needs a message")
+  local _, ccode = T.commit(t.id, 42)
+  eq(ccode, "bad_request", "a commit message must be a string")
   local _, acode, awhy = T.commit(t.id, "Add b")
   eq(acode, "confirm_required", "smart mode asks: commit needs confirmation (" .. tostring(awhy) .. ")")
   perm.rules = { bash = { ["git commit*"] = "deny" } }
@@ -153,6 +156,42 @@ local result_ok, err = xpcall(function()
   st.mode = "auto"
   do local f = assert(io.open(t.cwd .. "/c.txt", "w")); f:write("c\n"); f:close() end
   ok(T.commit(t.id, "Add c") ~= nil, "auto mode commits without confirmation")
+
+  -- ---- no message: the utility model writes it from the diff (BMUX-193) ----------
+  do
+    local R = require("route")
+    local util = { name = "utility", model = "util-model-x", url = "http://127.0.0.1:1", wire = "anthropic" }
+    local real_utility = R.utility
+    R.utility = function() return util end
+    local seen
+    TMSG.chat_impl = function(system, user, route)
+      seen = { system = system, user = user, route = route }
+      return "\"Add the greeting file so the demo prints hello to everyone who runs it today\"\n\nThe demo had nothing to say."
+    end
+    do local f = assert(io.open(t.cwd .. "/hello.txt", "w")); f:write("hello world\n"); f:close() end
+    local g = assert(T.commit(t.id, nil))
+    ok(seen ~= nil, "#6209 the model was asked")
+    eq(seen and seen.route, util, "#6209 the request went to the utility route")
+    ok(seen and seen.user:find("hello.txt", 1, true) and seen.user:find("+hello world", 1, true),
+      "#6209 the model saw the diff (names and patch)")
+    ok(seen and seen.user:find("Add c", 1, true), "the repository's recent subjects are its style")
+    eq(g.generated, "util-model-x", "the result names the model")
+    local subj = sh("git -C " .. q(t.cwd) .. " log -1 --format=%s")
+    ok(#subj > 0 and #subj <= 72, "#6209 the subject is 1..72 chars [" .. subj .. "]")
+    ok(subj:find("^Add the greeting file") and not subj:find('"'), "#6209 the subject is the model's, quotes dropped")
+    ok(sh("git -C " .. q(t.cwd) .. " log -1 --format=%b"):find("The demo had nothing to say.", 1, true),
+      "the model's body is kept")
+    -- the model down: the commit still happens, its subject made from the files
+    TMSG.chat_impl = function() error("connection refused") end
+    do local f = assert(io.open(t.cwd .. "/bye.txt", "w")); f:write("bye\n"); f:close() end
+    local fb = assert(T.commit(t.id, ""))
+    eq(fb.generated, "fallback", "no model: the fallback message")
+    eq(sh("git -C " .. q(t.cwd) .. " log -1 --format=%s"), "Update bye.txt", "the fallback names the file")
+    local _, ncode = T.commit(t.id, nil)
+    eq(ncode, "conflict", "nothing to commit, with or without a message")
+    R.utility = real_utility
+    TMSG.chat_impl = function() error("no model in this test") end
+  end
 
   -- the default-branch guard: an unmanaged thread on main in the repo itself
   local raw = assert(ts.create({ title = "on main", repo = repo, cwd = repo, branch = "main", base = "main",

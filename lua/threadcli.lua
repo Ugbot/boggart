@@ -111,7 +111,8 @@ commands:
   approvals <id>            pending approval asks
   approve <id> [request]    approve an ask (the only pending one by default)
   deny <id> [request]       deny an ask
-  commit <id> -m MESSAGE    commit the worktree (Boggart-Thread trailer)
+  commit <id> [-m MESSAGE]  commit the worktree (Boggart-Thread trailer);
+                            without -m the model writes the message
   push <id> [--remote R]    push the thread's branch (never the default branch)
                             (commit, push and pr in a multi-repo thread act on
                             every repository, or --repo NAME; one line per
@@ -1743,7 +1744,8 @@ function C.commit(ctx, pos)
   local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
   local msg = ctx.o.message
   if not msg and pos[2] then msg = table.concat(pos, " ", 2) end
-  if not msg or not msg:find("%S") then errw("boggart thread commit: -m MESSAGE is required\n"); return M.EXIT.usage end
+  -- no message: the serve's utility model writes one from the diff (BMUX-193)
+  if msg and not msg:find("%S") then msg = nil end
   return run_op(ctx, id, "commit", { message = msg, repo = ctx.o.repo })
 end
 
