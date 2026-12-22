@@ -391,6 +391,18 @@ if(BOGGART_VOICE)
 
   set(VOICE_LIBS whisper miniaudio_vendor)
   set(VOICE_DEFS BOGGART_VOICE=1)
+
+  # System audio (voice.start{source="system"}) on macOS: a Core Audio process
+  # tap, which is an Objective-C API. Built for any deployment target; the
+  # code checks for macOS 14.2 at run time. Windows uses miniaudio's loopback.
+  if(APPLE)
+    add_library(voice_systap STATIC src/voice_systap_mac.m)
+    target_compile_options(voice_systap PRIVATE -fobjc-arc)
+    target_link_libraries(voice_systap PRIVATE boggart_warnings PUBLIC
+      "-framework CoreAudio" "-framework Foundation")
+    list(APPEND VOICE_LIBS voice_systap)
+    list(APPEND VOICE_DEFS BOGGART_SYSTAP=1)
+  endif()
 endif()
 
 # ---- ZeroMQ: libzmq (default OFF) ------------------------------------------

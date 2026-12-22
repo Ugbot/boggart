@@ -2,7 +2,7 @@
 --
 -- The cTUI and the studio each start dictation (voice.start) and each have a
 -- /voice command, so the choices a user makes about it -- which microphone,
--- which language -- live here, stored once for the machine (a microphone
+-- whether to hear the mic or what the speakers play, which language -- live here, stored once for the machine (a microphone
 -- belongs to the machine, not to a project). Every voice.start reads them
 -- afresh, so a change applies to the next dictation with no restart.
 --
@@ -14,7 +14,7 @@ local json = require("json")
 local M = {}
 
 local KEY = "voice:prefs"
-M.DEFAULTS = { device = nil, language = nil }
+M.DEFAULTS = { device = nil, language = nil, source = nil }
 
 function M.settings()
   local s = {}
@@ -43,6 +43,7 @@ function M.start_opts(opts)
   local s = M.settings()
   if opts.device == nil and s.device then opts.device = s.device end
   if opts.language == nil and s.language then opts.language = s.language end
+  if opts.source == nil and s.source then opts.source = s.source end
   return opts
 end
 
@@ -85,6 +86,34 @@ function M.set_language(code)
   return "voice: language " .. code
 end
 
+-- What voice.start listens to: "mic" (the default) or "system", the audio
+-- the speakers play, for transcribing a call or a video. Refused, with
+-- voice.sources()' reason, where this build or machine cannot capture it,
+-- so the next dictation does not fail on a setting that could never work.
+local function source_info(name)
+  local list = voice.sources and voice.sources() or {}
+  for _, s in ipairs(list) do if s.name == name then return s end end
+end
+
+function M.set_source(want)
+  want = tostring(want or ""):gsub("^%s+", ""):gsub("%s+$", ""):lower()
+  if want == "" or want == "default" or want == "mic" then
+    M.set("source", nil)
+    return "voice: listening to the microphone"
+  end
+  if want ~= "system" then return nil, "a source is mic or system" end
+  if not built() then return nil, "voice input is not built (configure with -DBOGGART_VOICE=ON)" end
+  local info = source_info("system")
+  if not info then return nil, "this build cannot capture system audio" end
+  if not info.available then return nil, info.why or "system audio capture is not available here" end
+  M.set("source", "system")
+  return "voice: listening to system audio (what the speakers play)"
+end
+
+local function source_label(s)
+  return (s.source == "system") and "system audio" or "microphone"
+end
+
 -- The device list, for /voice devices.
 function M.devices_text()
   if not built() then return "voice: not built (configure with -DBOGGART_VOICE=ON)" end
@@ -109,6 +138,7 @@ function M.status_text()
   else
     lines[1] = "voice: built, but no model at " .. (voice.model_path() or "?")
   end
+  lines[#lines + 1] = "  source " .. source_label(s)
   lines[#lines + 1] = "  microphone " .. (s.device or os.getenv("BOGGART_VOICE_DEVICE") or "system default")
   lines[#lines + 1] = "  language " .. (s.language or os.getenv("BOGGART_WHISPER_LANG") or "en")
   return table.concat(lines, "\n")
@@ -116,7 +146,7 @@ end
 
 -- The /voice subcommands that are settings, shared by both front ends.
 -- Returns the text to show, or nil when `rest` is not one of these.
-M.USAGE = "/voice [toggle|start|stop|ptt|status|devices|device <name|n|default>|language <code|auto|default>|download [cancel]]"
+M.USAGE = "/voice [toggle|start|stop|ptt|status|devices|device <name|n|default>|source <mic|system>|language <code|auto|default>|download [cancel]]"
 
 function M.command(rest)
   rest = tostring(rest or ""):gsub("^%s+", ""):gsub("%s+$", "")
@@ -126,6 +156,11 @@ function M.command(rest)
   if sub == "device" then
     if arg == "" then return "voice: microphone " .. (M.settings().device or "system default") end
     local msg, err = M.set_device(arg)
+    return msg or ("voice: " .. tostring(err):gsub("^voice: ", ""))
+  end
+  if sub == "source" then
+    if arg == "" then return "voice: listening to the " .. source_label(M.settings()) end
+    local msg, err = M.set_source(arg)
     return msg or ("voice: " .. tostring(err):gsub("^voice: ", ""))
   end
   if sub == "language" then
@@ -166,6 +201,13 @@ function M.settings_fields()
       hint = "a device name, part of one, or its number in /voice devices",
       set = M.set_device,
       clear = function() return M.set_device("default") end,
+    })
+    add({
+      key = "voice_source", label = "Dictation source",
+      value = (s.source == "system") and "system" or "mic",
+      hint = "mic, or system to transcribe what the speakers play (a call, a video)",
+      set = M.set_source,
+      clear = function() return M.set_source("mic") end,
     })
     add({
       key = "voice_language", label = "Dictation language",

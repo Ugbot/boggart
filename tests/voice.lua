@@ -110,6 +110,50 @@ if type(voice.devices) == "function" then
   end
 end
 
+-- ---- system audio as a source (BVOICE-1) ------------------------------------
+-- voice.start{source="system"} transcribes what the speakers play. Opening it
+-- needs a permission prompt on macOS, so nothing here starts a capture: the
+-- source list, the refusals, and the resampler that turns the output device's
+-- 44.1/48 kHz stereo into whisper's 16 kHz mono are all checked without one.
+check(type(voice.sources) == "function", "voice.sources is a function")
+if type(voice.sources) == "function" then
+  local list = voice.sources()
+  local by = {}
+  for i, s in ipairs(list) do
+    check(type(s.name) == "string" and type(s.available) == "boolean",
+      "source " .. i .. " has a name and an available flag")
+    check(s.available or type(s.why) == "string", "an unavailable source says why: " .. tostring(s.name))
+    by[s.name] = s
+  end
+  check(by.mic ~= nil and by.system ~= nil, "the sources are mic and system")
+  if by.mic then check(by.mic.available == voice.built(), "mic is available exactly when voice is built") end
+  if by.system and not voice.built() then
+    check(by.system.available == false, "system audio is unavailable when voice is not built")
+  end
+  -- refusals that never reach a device, in any build
+  local ok, err = voice.start{ source = "speakers" }
+  check(ok == nil and tostring(err):find("unknown source", 1, true), "an unknown source is named: " .. tostring(err))
+  if by.system and not by.system.available then
+    ok, err = voice.start{ source = "system" }
+    check(ok == nil and err == by.system.why, "system audio refused with the reason sources() gave: " .. tostring(err))
+  end
+  check(not voice.listening(), "a refused source leaves nothing listening")
+end
+
+check(type(voice._resample_selftest) == "function", "voice._resample_selftest is a function")
+if type(voice._resample_selftest) == "function" then
+  for _, c in ipairs{ { 48000, 2 }, { 44100, 2 }, { 44100, 1 }, { 96000, 6 }, { 16000, 2 } } do
+    local rate, ch = c[1], c[2]
+    local r = voice._resample_selftest{ rate = rate, channels = ch, seconds = 3, freq = 440 }
+    local tag = string.format("%d Hz x%d", rate, ch)
+    -- irregular block sizes: a sample lost or repeated at a block edge
+    -- changes the count, a misplaced one the error
+    check(r.out == r.expected, tag .. ": every 16 kHz sample made once (" .. r.out .. " of " .. r.expected .. ")")
+    check(math.abs(r.out - 3 * 16000) <= 1, tag .. ": 3 s in is 3 s out (" .. r.out .. ")")
+    check(r.max_err < 1e-3, tag .. ": the waveform survives (max error " .. r.max_err .. ")")
+  end
+end
+
 -- ---- well-formed results, in any build -------------------------------------
 local built = voice.built()
 check(type(built) == "boolean", "voice.built() returns a boolean")

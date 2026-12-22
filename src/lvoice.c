@@ -31,6 +31,7 @@
  */
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 #include <math.h>
 #include <ctype.h>
@@ -530,7 +531,156 @@ static int l_pick_device(lua_State *L) {
   lua_pushinteger(L, i + 1);
   return 1;
 }
+/* ---- capture sources (always compiled) --------------------------------------
+ * voice.start{source=...} records the microphone ("mic", the default) or what
+ * the speakers play ("system"): a call, a video, a meeting in the browser.
+ * System audio has no device to pick: it is a tap on the output mix
+ * (src/voice_systap_mac.m on macOS 14.2+) or WASAPI loopback on Windows. */
+enum { VOICE_SRC_MIC = 0, VOICE_SRC_SYSTEM = 1 };
 
+static int voice_parse_source(const char *s) {
+  if (!s || !*s || strcmp(s, "mic") == 0) return VOICE_SRC_MIC;
+  if (strcmp(s, "system") == 0) return VOICE_SRC_SYSTEM;
+  return -1;
+}
+
+#if defined(BOGGART_VOICE) && defined(BOGGART_SYSTAP)
+#include "voice_systap.h"
+#endif
+
+/* NULL when system audio can be captured in this build on this machine,
+ * else why not. Permission is not known until capture starts. */
+static const char *voice_system_unsupported(void) {
+#if !defined(BOGGART_VOICE)
+  return "voice support not built (configure with -DBOGGART_VOICE=ON)";
+#elif defined(BOGGART_SYSTAP)
+  return boggart_systap_unsupported();
+#elif defined(_WIN32)
+  return NULL;
+#else
+  return "system audio capture is not supported on this platform yet (macOS 14.2+ and Windows only)";
+#endif
+}
+
+/* ---- streaming resampler (always compiled) ----------------------------------
+ * The microphone is opened at 16 kHz mono and miniaudio converts, but system
+ * audio arrives at the output device's own rate (44.1 or 48 kHz, stereo) in
+ * blocks of whatever size Core Audio chooses. This turns it into whisper's
+ * 16 kHz mono on the IO thread: down-mix by averaging channels, then linear
+ * interpolation, carrying the last frame and the fractional position across
+ * blocks so block boundaries leave no clicks or gaps. Never allocates. */
+typedef struct {
+  double step;      /* input frames per output sample */
+  double pos;       /* next output's position, in frames from the block start */
+  float  prev;      /* the previous block's last mono frame (position -1) */
+} vresamp;
+
+static void vresamp_init(vresamp *r, double in_rate) {
+  r->step = in_rate / (double)VOICE_SAMPLE_RATE;
+  r->pos = 0.0;
+  r->prev = 0.0f;
+}
+
+static float vresamp_frame(const vresamp *r, const float *in, uint32_t ch, long i) {
+  if (i < 0) return r->prev;
+  const float *f = in + (size_t)i * ch;
+  float s = 0.0f;
+  for (uint32_t c = 0; c < ch; c++) s += f[c];
+  return ch > 1 ? s / (float)ch : s;
+}
+
+/* Convert `frames` interleaved frames; writes at most `cap` samples to out
+ * and returns how many. An output sample needs the frame after it, so one
+ * that falls in the last frame waits for the next block. */
+static size_t vresamp_push(vresamp *r, const float *in, uint32_t frames, uint32_t ch,
+                           float *out, size_t cap) {
+  if (frames == 0 || ch == 0) return 0;
+  size_t n = 0;
+  while (n < cap && r->pos < (double)(frames - 1)) {
+    double fl = floor(r->pos);
+    long i0 = (long)fl;
+    float a = vresamp_frame(r, in, ch, i0), b = vresamp_frame(r, in, ch, i0 + 1);
+    out[n++] = a + (float)(r->pos - fl) * (b - a);
+    r->pos += r->step;
+  }
+  r->pos -= (double)frames;
+  r->prev = vresamp_frame(r, in, ch, (long)frames - 1);
+  return n;
+}
+
+/* voice._resample_selftest{rate=, channels=, seconds=, freq=}
+ * Streams a sine (the same on every channel) through vresamp in irregular
+ * blocks of 1..1024 frames, as Core Audio delivers them, and compares the
+ * output to the same sine sampled at 16 kHz. Returns { fed, out, expected,
+ * max_err }: out == expected says nothing was lost or doubled at a block
+ * boundary, and max_err that the waveform survived. */
+static int l_resample_selftest(lua_State *L) {
+  luaL_checktype(L, 1, LUA_TTABLE);
+  lua_getfield(L, 1, "rate");     double rate    = luaL_optnumber(L, -1, 48000); lua_pop(L, 1);
+  lua_getfield(L, 1, "channels"); lua_Integer ch = luaL_optinteger(L, -1, 2);    lua_pop(L, 1);
+  lua_getfield(L, 1, "seconds");  double seconds = luaL_optnumber(L, -1, 2);     lua_pop(L, 1);
+  lua_getfield(L, 1, "freq");     double freq    = luaL_optnumber(L, -1, 440);   lua_pop(L, 1);
+  if (rate < 8000 || rate > 192000 || ch < 1 || ch > 8 || seconds <= 0 || seconds > 60)
+    return luaL_error(L, "bad selftest arguments");
+
+  vresamp r;
+  vresamp_init(&r, rate);
+  const double tau = 2.0 * 3.14159265358979323846;
+  const size_t total = (size_t)(seconds * rate);
+  float in[1024 * 8], out[4096];
+  size_t fed = 0, made = 0;
+  double max_err = 0.0;
+  unsigned lcg = 12345u;
+  while (fed < total) {
+    lcg = lcg * 1103515245u + 12345u;
+    size_t n = 1 + (lcg >> 16) % 1024;
+    if (n > total - fed) n = total - fed;
+    for (size_t i = 0; i < n; i++) {
+      float v = (float)(0.5 * sin(tau * freq * (double)(fed + i) / rate));
+      for (lua_Integer c = 0; c < ch; c++) in[i * (size_t)ch + (size_t)c] = v;
+    }
+    size_t got = vresamp_push(&r, in, (uint32_t)n, (uint32_t)ch, out, sizeof out / sizeof out[0]);
+    for (size_t k = 0; k < got; k++) {
+      double want = 0.5 * sin(tau * freq * (double)(made + k) / VOICE_SAMPLE_RATE);
+      double e = fabs((double)out[k] - want);
+      if (e > max_err) max_err = e;
+    }
+    made += got;
+    fed += n;
+  }
+  /* outputs at k*step for every k with k*step < total-1 */
+  double step = rate / (double)VOICE_SAMPLE_RATE;
+  size_t expected = total > 1 ? (size_t)ceil((double)(total - 1) / step) : 0;
+
+  lua_createtable(L, 0, 4);
+  lua_pushinteger(L, (lua_Integer)fed);      lua_setfield(L, -2, "fed");
+  lua_pushinteger(L, (lua_Integer)made);     lua_setfield(L, -2, "out");
+  lua_pushinteger(L, (lua_Integer)expected); lua_setfield(L, -2, "expected");
+  lua_pushnumber(L, max_err);                lua_setfield(L, -2, "max_err");
+  return 1;
+}
+
+/* voice.sources() -> { {name=, available=bool, why=string|nil}, ... }
+ * What voice.start{source=...} accepts and whether each can work here. */
+static int l_sources(lua_State *L) {
+  lua_createtable(L, 2, 0);
+  lua_createtable(L, 0, 3);
+  lua_pushstring(L, "mic"); lua_setfield(L, -2, "name");
+#ifdef BOGGART_VOICE
+  lua_pushboolean(L, 1); lua_setfield(L, -2, "available");
+#else
+  lua_pushboolean(L, 0); lua_setfield(L, -2, "available");
+  lua_pushstring(L, "voice support not built (configure with -DBOGGART_VOICE=ON)"); lua_setfield(L, -2, "why");
+#endif
+  lua_rawseti(L, -2, 1);
+  const char *why = voice_system_unsupported();
+  lua_createtable(L, 0, 3);
+  lua_pushstring(L, "system"); lua_setfield(L, -2, "name");
+  lua_pushboolean(L, why == NULL); lua_setfield(L, -2, "available");
+  if (why) { lua_pushstring(L, why); lua_setfield(L, -2, "why"); }
+  lua_rawseti(L, -2, 2);
+  return 1;
+}
 
 #ifdef BOGGART_VOICE
 
@@ -757,6 +907,15 @@ typedef struct {
   ma_device_id dev_id;
   uv_mutex_t  cap_mtx;
 
+  /* system audio (source="system"): on macOS a process tap whose IO thread
+   * resamples into chunk; on Windows a miniaudio loopback device. sys_heard
+   * turns 1 at the first non-zero sample, because a tap macOS has not been
+   * allowed to read delivers exact zeros instead of failing. */
+  int         source;
+  int         sys_up;
+  vresamp     rs;
+  volatile int sys_heard;
+
   /* transcription thread */
   uv_thread_t thread;
   int         thread_up;
@@ -795,14 +954,56 @@ static int chunk_recognize(vchunk *c, const float *pcm, size_t n, vseg *segs, in
 /* miniaudio capture callback -- its own high-priority thread. Append the f32
  * mono frames to the pending audio; never allocates. Frames that do not fit
  * are counted in chunk.dropped, which the transcription thread reports. */
+static void note_heard(vstate *g, const float *pcm, size_t n) {
+  if (g->sys_heard) return;
+  for (size_t i = 0; i < n; i++) if (pcm[i] != 0.0f) { g->sys_heard = 1; return; }
+}
+
 static void capture_cb(ma_device *dev, void *out, const void *in, ma_uint32 frames) {
   (void)out;
   vstate *g = (vstate *)dev->pUserData;
   const float *src = (const float *)in;
   if (!src || !g->chunk.buf) return;
+  if (g->source == VOICE_SRC_SYSTEM) note_heard(g, src, frames);
   uv_mutex_lock(&g->cap_mtx);
   vchunk_append(&g->chunk, src, frames);
   uv_mutex_unlock(&g->cap_mtx);
+}
+
+#ifdef BOGGART_SYSTAP
+/* The macOS tap's IO thread: system audio at the output rate, interleaved.
+ * Resampled in blocks small enough that one block's output always fits. */
+static void systap_cb(void *ud, const float *pcm, uint32_t frames, uint32_t ch, double rate) {
+  vstate *g = (vstate *)ud;
+  if (!pcm || !g->chunk.buf || rate < 4000) return;
+  /* the IO thread starts before boggart_systap_start returns, so the rate is
+   * taken from the stream itself rather than handed over afterwards */
+  if (g->rs.step != rate / VOICE_SAMPLE_RATE) vresamp_init(&g->rs, rate);
+  float out[4096];   /* 1024 frames at >= 4 kHz in never make more */
+  while (frames) {
+    uint32_t n = frames > 1024 ? 1024 : frames;
+    size_t got = vresamp_push(&g->rs, pcm, n, ch, out, sizeof out / sizeof out[0]);
+    note_heard(g, out, got);
+    uv_mutex_lock(&g->cap_mtx);
+    vchunk_append(&g->chunk, out, got);
+    uv_mutex_unlock(&g->cap_mtx);
+    pcm += (size_t)n * ch;
+    frames -= n;
+  }
+}
+#endif
+
+/* Stop audio arriving, whichever source is open. After it returns no
+ * callback touches chunk; capture_close releases the device. */
+static void capture_halt(vstate *g) {
+#ifdef BOGGART_SYSTAP
+  if (g->sys_up) { boggart_systap_stop(); g->sys_up = 0; }
+#endif
+  if (g->device_up) ma_device_stop(&g->device);
+}
+
+static void capture_close(vstate *g) {
+  if (g->device_up) { ma_device_uninit(&g->device); g->device_up = 0; }
 }
 
 /* Post the latest partial to the main thread (coalescing: a still-undelivered
@@ -818,17 +1019,21 @@ static void emit_partial(vstate *g, char *text) {
 
 /* Tell the front end audio was lost. Coalesced like partials: the latest
  * total is the one worth showing. */
-static void emit_dropped(vstate *g, size_t dropped) {
-  char msg[160];
-  snprintf(msg, sizeof msg,
-           "voice: transcription fell behind; %.1f s of audio was not transcribed",
-           (double)dropped / VOICE_SAMPLE_RATE);
+static void emit_notice(vstate *g, const char *msg) {
   char *dup = strdup(msg);
   uv_mutex_lock(&g->ev_mtx);
   free(g->pending_notice);
   g->pending_notice = dup;
   uv_mutex_unlock(&g->ev_mtx);
   uv_async_send(&g->async);
+}
+
+static void emit_dropped(vstate *g, size_t dropped) {
+  char msg[160];
+  snprintf(msg, sizeof msg,
+           "voice: transcription fell behind; %.1f s of audio was not transcribed",
+           (double)dropped / VOICE_SAMPLE_RATE);
+  emit_notice(g, msg);
 }
 
 /* The async callback, on the main loop: drain the pending partial/final and
@@ -878,12 +1083,27 @@ static void transcribe_thread(void *arg) {
    * remember when speech was last heard, and end after a quiet gap. Positions
    * are in the pending buffer, so a commit shifts them down. */
   size_t vad_pos = 0, last_speech_n = 0;
-  int seen_speech = 0, vad_done = 0;
+  int seen_speech = 0, vad_done = 0, told_silent = 0;
+  /* Exact zeros for this long from system audio is a tap macOS has not been
+   * allowed to read (or nothing playing at all); either way the user should
+   * hear about it rather than wait for text that will not come. */
+  const size_t silent_after = (size_t)VOICE_SAMPLE_RATE * 5;
 
   while (g->running) {
     size_t dropped = 0;
     size_t n = vchunk_snapshot(c, &dropped);
     if (dropped != reported) { reported = dropped; emit_dropped(g, dropped); }
+    if (g->source == VOICE_SRC_SYSTEM && !told_silent && !g->sys_heard &&
+        c->base + n + dropped >= silent_after) {
+      told_silent = 1;
+#ifdef __APPLE__
+      emit_notice(g, "voice: system audio has been silent for 5 s. If something is playing, "
+                     "allow recording under System Settings > Privacy & Security > "
+                     "Screen & System Audio Recording, then start again");
+#else
+      emit_notice(g, "voice: system audio has been silent for 5 s; is anything playing?");
+#endif
+    }
 
     if (c->commit_at && n >= c->commit_at) {
       size_t cut = vchunk_commit(c, n);
@@ -1036,24 +1256,47 @@ static int l_transcribe_wav(lua_State *L) {
  *   device   = input device: exact name, 1-based index into voice.devices(),
  *              or a unique part of a name (default $BOGGART_VOICE_DEVICE,
  *              else the system default). No match is nil, err.
+ *   source   = "mic" (default) or "system": what the speakers play, for
+ *              transcribing a call or video. voice.sources() says whether
+ *              this machine can; device does not apply to it. On macOS the
+ *              first use asks for the system audio recording permission.
  * Partials arrive on the main thread as the user speaks; voice.stop returns the
  * finished text. The input box stays editable throughout. */
 static int l_start(lua_State *L) {
+  int has_opts = lua_istable(L, 1);
+  /* the source is checked in every build, so a typo is named as one rather
+   * than reported as missing voice support */
+  int source = VOICE_SRC_MIC;
+  if (has_opts) {
+    lua_getfield(L, 1, "source");
+    if (!lua_isnil(L, -1)) {
+      const char *s = lua_isstring(L, -1) ? lua_tostring(L, -1) : "?";
+      source = voice_parse_source(s);
+      if (source < 0) {
+        lua_pushnil(L);
+        lua_pushfstring(L, "voice: unknown source '%s' (mic or system)", s);
+        return 2;
+      }
+    }
+    lua_pop(L, 1);
+  }
+  if (source == VOICE_SRC_SYSTEM) {
+    const char *why = voice_system_unsupported();
+    if (why) { lua_pushnil(L); lua_pushstring(L, why); return 2; }
+  }
 #ifdef BOGGART_VOICE
   if (G.running) { lua_pushnil(L); lua_pushstring(L, "already listening"); return 2; }
-
-  int has_opts = lua_istable(L, 1);
 
   /* input device: opts.device, else $BOGGART_VOICE_DEVICE, else the system
    * default. Resolved before anything is loaded, so a wrong name fails fast
    * and says so instead of quietly recording from the default mic. */
   char want[256] = "";
-  if (has_opts) {
+  if (has_opts && source == VOICE_SRC_MIC) {
     lua_getfield(L, 1, "device");
     if (lua_isstring(L, -1)) snprintf(want, sizeof want, "%s", lua_tostring(L, -1));
     lua_pop(L, 1);
   }
-  if (!want[0]) {
+  if (!want[0] && source == VOICE_SRC_MIC) {
     const char *env = getenv("BOGGART_VOICE_DEVICE");
     if (env && *env) snprintf(want, sizeof want, "%s", env);
   }
@@ -1182,8 +1425,26 @@ static int l_start(lua_State *L) {
   free(G.pending_notice);  G.pending_notice = NULL;
   uv_mutex_unlock(&G.ev_mtx);
 
-  /* open + start the capture device (16 kHz mono f32; miniaudio resamples) */
-  ma_device_config cfg = ma_device_config_init(ma_device_type_capture);
+  G.source = source;
+  G.sys_heard = 0;
+#ifdef BOGGART_SYSTAP
+  if (source == VOICE_SRC_SYSTEM) {
+    /* systap_cb sets the resampler up from the first block's rate */
+    G.rs.step = 0.0;
+    const char *serr = boggart_systap_start(systap_cb, &G);
+    if (serr) {
+      if (G.cbref != LUA_NOREF) { luaL_unref(L, LUA_REGISTRYINDEX, G.cbref); G.cbref = LUA_NOREF; }
+      lua_pushnil(L); lua_pushfstring(L, "voice: %s", serr); return 2;
+    }
+    G.sys_up = 1;
+  } else
+#endif
+  {
+  /* open + start the capture device (16 kHz mono f32; miniaudio resamples).
+   * System audio elsewhere is WASAPI loopback: the same capture path, with
+   * miniaudio reading the default output instead of an input. */
+  ma_device_config cfg = ma_device_config_init(
+      source == VOICE_SRC_SYSTEM ? ma_device_type_loopback : ma_device_type_capture);
   cfg.capture.format   = ma_format_f32;
   cfg.capture.channels = VOICE_CHANNELS;
   cfg.sampleRate       = VOICE_SAMPLE_RATE;
@@ -1192,7 +1453,10 @@ static int l_start(lua_State *L) {
   if (use_dev) cfg.capture.pDeviceID = &G.dev_id;
   if (ma_device_init(use_dev ? &G.mactx : NULL, &cfg, &G.device) != MA_SUCCESS) {
     if (G.cbref != LUA_NOREF) { luaL_unref(L, LUA_REGISTRYINDEX, G.cbref); G.cbref = LUA_NOREF; }
-    lua_pushnil(L); lua_pushstring(L, "no microphone available (or permission denied)"); return 2;
+    lua_pushnil(L);
+    lua_pushstring(L, source == VOICE_SRC_SYSTEM ? "voice: could not open system audio loopback"
+                                                 : "no microphone available (or permission denied)");
+    return 2;
   }
   G.device_up = 1;
   if (ma_device_start(&G.device) != MA_SUCCESS) {
@@ -1200,11 +1464,12 @@ static int l_start(lua_State *L) {
     if (G.cbref != LUA_NOREF) { luaL_unref(L, LUA_REGISTRYINDEX, G.cbref); G.cbref = LUA_NOREF; }
     lua_pushnil(L); lua_pushstring(L, "could not start microphone capture"); return 2;
   }
+  }
 
   /* spin the transcription thread */
   G.running = 1;
   if (uv_thread_create(&G.thread, transcribe_thread, &G) != 0) {
-    ma_device_stop(&G.device); ma_device_uninit(&G.device); G.device_up = 0;
+    capture_halt(&G); capture_close(&G);
     G.running = 0;
     if (G.cbref != LUA_NOREF) { luaL_unref(L, LUA_REGISTRYINDEX, G.cbref); G.cbref = LUA_NOREF; }
     lua_pushnil(L); lua_pushstring(L, "voice: could not start transcription thread"); return 2;
@@ -1229,10 +1494,10 @@ static int l_stop(lua_State *L) {
 #ifdef BOGGART_VOICE
   if (!G.running && !G.thread_up) { lua_pushnil(L); return 1; }
 
-  if (G.device_up) ma_device_stop(&G.device);
+  capture_halt(&G);
   G.running = 0;                    /* the thread finishes with a final pass */
   if (G.thread_up) { uv_thread_join(&G.thread); G.thread_up = 0; }
-  if (G.device_up) { ma_device_uninit(&G.device); G.device_up = 0; }
+  capture_close(&G);
 
   /* The final supersedes any last partial still queued. A queued notice is
    * dropped with them; stop() returns the loss in its second value instead. */
@@ -1305,6 +1570,8 @@ static const luaL_Reg voice_lib[] = {
   {"devices",        l_devices},
   {"_chunk_selftest", l_chunk_selftest},
   {"_pick_device",   l_pick_device},
+  {"sources",        l_sources},
+  {"_resample_selftest", l_resample_selftest},
   {NULL, NULL},
 };
 
@@ -1317,10 +1584,10 @@ static const luaL_Reg voice_lib[] = {
 void boggart_voice_shutdown(void) {
 #ifdef BOGGART_VOICE
   if (G.running || G.thread_up) {
-    if (G.device_up) ma_device_stop(&G.device);
+    capture_halt(&G);
     G.running = 0;
     if (G.thread_up) { uv_thread_join(&G.thread); G.thread_up = 0; }
-    if (G.device_up) { ma_device_uninit(&G.device); G.device_up = 0; }
+    capture_close(&G);
   }
   if (G.ctx) { whisper_free(G.ctx); G.ctx = NULL; }
   if (G.mactx_up) { ma_context_uninit(&G.mactx); G.mactx_up = 0; }

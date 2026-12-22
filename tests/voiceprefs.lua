@@ -13,6 +13,7 @@ end
 local real_voice = rawget(_G, "voice")
 local pick = real_voice._pick_device          -- the real matcher, in any build
 local started
+local system_why            -- nil: system audio can be captured here
 rawset(_G, "voice", {
   built = function() return true end,
   available = function() return true end,
@@ -23,6 +24,10 @@ rawset(_G, "voice", {
              { name = "USB Mic", default = false } }
   end,
   _pick_device = pick,
+  sources = function()
+    return { { name = "mic", available = true },
+             { name = "system", available = system_why == nil, why = system_why } }
+  end,
   start = function(opts) started = opts; return true end,
 })
 
@@ -64,6 +69,24 @@ has(prefs.command("status"), "microphone system default", "status names the micr
 check(prefs.command("toggle") == nil, "the front end's own subcommands are left to it")
 has(prefs.USAGE, "devices", "usage mentions devices")
 
+-- ---- the source: microphone or system audio (BVOICE-1) ----------------------------
+check(prefs.start_opts({}).source == nil, "unset: voice.start gets no source, so the mic opens")
+has(prefs.command("source"), "microphone", "/voice source shows the microphone at first")
+has(prefs.command("source system"), "system audio", "system audio can be chosen")
+check(prefs.settings().source == "system", "and is stored")
+check(prefs.start_opts({}).source == "system", "the next dictation listens to system audio")
+check(prefs.start_opts({ source = "mic" }).source == "mic", "a caller's own source wins")
+has(prefs.command("status"), "source system audio", "status names the source")
+has(prefs.command("source speakers"), "mic or system", "an unknown source is refused")
+check(prefs.settings().source == "system", "and the source is unchanged")
+has(prefs.command("source mic"), "microphone", "mic goes back to the microphone")
+check(prefs.start_opts({}).source == nil, "and voice.start is back to the mic")
+system_why = "system audio capture needs macOS 14.2 or later"
+has(prefs.command("source system"), "macOS 14.2", "where it cannot work, the reason is given")
+check(prefs.settings().source == nil, "and nothing is stored")
+system_why = nil
+has(prefs.USAGE, "source <mic|system>", "usage mentions the source")
+
 -- ---- the Settings screen ---------------------------------------------------------
 local function field(key)
   for _, f in ipairs(prefs.settings_fields()) do if f.key == key then return f end end
@@ -80,6 +103,12 @@ local bad, why = dev.set("nope")
 check(bad == nil and type(why) == "string", "an unknown microphone is refused with a reason")
 dev.clear()
 check(field("voice_device").value == "system default", "clear goes back to the default")
+local src = field("voice_source")
+check(src and src.value == "mic", "the source field shows mic")
+has(select(1, src.set("system")), "system audio", "the source field chooses system audio")
+check(field("voice_source").value == "system", "and shows it after")
+src.clear()
+check(prefs.start_opts({}).source == nil, "clear goes back to the mic")
 
 local sp = require("speak")
 local proj = require("project")
@@ -121,4 +150,4 @@ check(m == nil and tostring(e):find("not built", 1, true), "choosing a device wi
 rawset(_G, "voice", real_voice)
 if bog.store and bog.store.kv_set then bog.store.kv_set("voice:prefs", "") end
 if fails > 0 then io.write(string.format("FAILED: %d assertion(s)\n", fails)); os.exit(1) end
-io.write("ok  voiceprefs: microphone, language, settings fields\n")
+io.write("ok  voiceprefs: microphone, source, language, settings fields\n")

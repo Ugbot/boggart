@@ -764,6 +764,13 @@ function M.doctor()
     local okp, prefs = pcall(require, "voiceprefs")
     local dev = okp and prefs.settings().device or os.getenv("BOGGART_VOICE_DEVICE")
     kv("microphone", dev or "system default (choose with /voice device)")
+    if voice.sources then
+      for _, src in ipairs(voice.sources()) do
+        if src.name == "system" then
+          kv("system audio", src.available and "available (/voice source system)" or tostring(src.why))
+        end
+      end
+    end
   end
 
   -- extensions (lua/ext.lua) ------------------------------------------------
