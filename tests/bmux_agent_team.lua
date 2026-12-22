@@ -1,7 +1,8 @@
 -- tests/bmux_agent_team.lua -- agent-teams mode end to end (BMUX-57): a Boggart
 -- TUI on screen spawns a swarm; Fleet lists each worker under its parent (Fleet
 -- id and thread id) within 2 s, the cTUI opens one split per live worker
--- without a key press, and Ctrl-B x on a worker's split cancels that worker.
+-- without a key press, each split shows the end of its worker's transcript,
+-- and Ctrl-B x on a worker's split cancels that worker.
 -- The server, the TUI, its scheduler and the cTUI are real; only the model is
 -- the deterministic fixture (tests/fixtures/agent_control_tui.lua).
 if package.config:sub(1,1)=='\\'then return 0 end
@@ -99,6 +100,17 @@ local ok,why=xpcall(function()
     local s=screen();local a=s:find('[worker | running]',1,true)
     return a and s:find('[worker | running]',a+1,true)
   end,'each worker split shows its state')
+  -- the held worker streams its transcript tail into its row and its pane
+  local held
+  await(function()
+    for _,w in ipairs(team)do local r=fleet:find(w.id)
+      if r and r.tail and r.tail[#r.tail]=='[tool] read'then held=r end end
+    return held~=nil
+  end,'a worker row carries its transcript tail')
+  assert(held.tail[1]=='> fixture worker hold'and held.tail[2]=='FIXTURE_TAIL reading'and held.tail[3]=='FIXTURE_TAIL step 2',
+    table.concat(held.tail,' | '))
+  await(function()local s=screen();return s:find('FIXTURE_TAIL step 2',1,true)and s:find('[tool] read',1,true)end,
+    'the team pane shows the tail')
 
   -- Ctrl-B x on a worker split: confirm, the worker is cancelled, the split goes
   prefix('n')

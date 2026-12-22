@@ -36,7 +36,8 @@ latest control result. Server-owned rows and their workers include
 client presentation action, so the server advertises no Focus capability.
 
 Draft contents, transcripts, argv/env, execution objects, IPC and attachment
-secrets are excluded. Labels are bounded valid UTF-8 with display controls
+secrets are excluded, except a worker's bounded transcript `tail` (its last
+few display-safe lines, for its team pane; see [the cTUI](bmux-ctui.md)). Labels are bounded valid UTF-8 with display controls
 removed. A snapshot exceeding 1024 rows or the 4 MiB encoding budget is refused;
 existing native connection/backpressure limits still apply. Changes coalesce
 through an unreferenced async handle; there is no Fleet polling timer.

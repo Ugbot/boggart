@@ -31,7 +31,7 @@ function Mirror:apply(updates,results)
     end
     if ended[rec.state] and w.state~=rec.state then return nil,'worker reported activity after its terminal state'end
     self.registry:update(rec.id,rec.generation,{state=w.state,model=w.model,activity=w.activity,
-      parent_session_id=w.parent_session_id,error=w.error})
+      parent_session_id=w.parent_session_id,error=w.error,tail=w.tail or false})
     if not ended[w.state]then rec.capabilities.stop=w.can_stop end
   end
   for _,result in ipairs(results or {})do

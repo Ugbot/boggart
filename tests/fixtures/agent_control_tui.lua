@@ -25,6 +25,9 @@ bog.api.run_on=function(session,text,sink,opts)
     bog.thread.spawn{agent='coder',parent_id=session.id,task='fixture nested done'}
     while true do coroutine.yield('approve')end
   elseif text=='fixture worker hold' then
+    -- what a team pane's transcript tail shows (BMUX-57)
+    session.messages[#session.messages+1]={role='assistant',content={{type='text',text='FIXTURE_TAIL reading\nFIXTURE_TAIL step 2'},
+      {type='tool_use',id='t1',name='read',input={}}}}
     while true do coroutine.yield('approve')end
   elseif text=='fixture worker fail' then error('fixture worker failure')
   elseif text=='approval' then

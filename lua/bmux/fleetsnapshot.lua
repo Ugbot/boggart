@@ -32,6 +32,11 @@ local function record(r)
     if n.body~=nil then out.notification.body=text(n.body,1024,true)end
   end
   if r.attention~=nil then need(type(r.attention)=='boolean','invalid Fleet attention');out.attention=r.attention end
+  -- a worker's transcript tail (BMUX-57)
+  if r.tail~=nil then
+    local t=array(r.tail);need(#t<=8,'Fleet tail limit exceeded');out.tail={}
+    for i,line in ipairs(t)do out.tail[i]=text(line,256,true)end
+  end
   if r.cost_usd~=nil then
     need(type(r.cost_usd)=='number'and r.cost_usd==r.cost_usd and r.cost_usd>=0 and r.cost_usd<1e9,'invalid Fleet cost');out.cost_usd=r.cost_usd
   end

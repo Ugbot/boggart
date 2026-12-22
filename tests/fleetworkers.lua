@@ -83,5 +83,25 @@ assert(bounded:apply{update(1,1,'running')})
 assert(not bounded:apply{update(2,2,'running')},'live capacity failure is explicit')
 assert(bounded:apply{update(1,1,'exited')})
 assert(not bounded:apply{update(1,1,'running')},'terminal incarnation cannot reactivate')
+-- The transcript tail (BMUX-57): newest last, roles marked, tools named,
+-- display-safe and bounded, and the validator the host applies agrees.
+do
+  local tail=Source.tail{{role='user',content='do the thing'},
+    {role='assistant',content={{type='text',text='first\n\nsecond\27[31m'},{type='tool_use',name='bash'}}},
+    {role='user',content={{type='tool_result',content='x'}}},{role='assistant',content=('é'):rep(200)}}
+  assert(#tail==6 and tail[1]=='> do the thing'and tail[2]=='first'and tail[3]=='second [31m'and tail[4]=='[tool] bash'
+    and tail[5]=='[tool done]'and tail[6]:sub(1,2)=='é'and #tail[6]==160 and utf8.len(tail[6]),table.concat(tail,'|'))
+  local many={};for i=1,40 do many[i]={role='assistant',content='line '..i}end
+  tail=Source.tail(many);assert(#tail==Source.TAIL_LINES and tail[#tail]=='line 40'and tail[1]=='line 35')
+  assert(#Source.tail(nil)==0 and #Source.tail{{role='assistant'}}==0)
+  local AC=require 'agentcontrol'
+  assert(AC.tail(nil)and AC.tail(tail)and not AC.tail{'a\27b'}and not AC.tail{1}and not AC.tail{('x'):rep(257)})
+  local reg=Fleet.new{prefix='tail',max_records=4};local par=reg:register{provider='boggart',name='P',session_id=1}
+  local m=Mirror.new(reg,par,{command=function()return true end},nil)
+  assert(m:apply{{session_id=2,incarnation=1,state='running',name='W',model='m',activity='running',parent_session_id=1,
+    error=false,can_stop=true,tail={'> task','working'}}})
+  local w;for _,rec in ipairs(reg:records())do if rec.session_id==2 then w=rec end end
+  assert(w.tail[2]=='working','the mirror keeps the tail on the row')
+end
 print('Fleet workers: transient/failure lifecycle, nested parent, reused-session guards, live-slot cleanup, one bounded roster, routing and loss/close pass')
 return 0

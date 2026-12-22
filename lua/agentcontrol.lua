@@ -11,6 +11,20 @@ local function worker_valid(w)
     and type(w.activity)=='string' and #w.activity<=128 and type(w.can_stop)=='boolean'
     and (w.error==false or type(w.error)=='string' and #w.error<=512)
     and (w.can_stop==false or w.state=='running' or w.state=='paused' or w.state=='waiting_for_approval')
+    and M.tail(w.tail)
+end
+-- a worker's transcript tail (BMUX-57): absent, or at most 8 display-safe
+-- lines of at most 256 bytes; the TUI sends 6 of 160
+function M.tail(t)
+  if t==nil then return true end
+  if type(t)~='table' or getmetatable(t)~=nil or #t>8 then return false end
+  local n=0
+  for k,v in pairs(t)do
+    n=n+1
+    if type(k)~='number' or k%1~=0 or k<1 or k>#t or type(v)~='string' or #v>256 or v:find('[%z\1-\31\127]')
+      or not utf8.len(v)then return false end
+  end
+  return n==#t
 end
 -- an estimated spend in USD (BMUX-338): finite, not negative, bounded
 function M.usd(v)return type(v)=='number'and v==v and v>=0 and v<1e9 end

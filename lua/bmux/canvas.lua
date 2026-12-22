@@ -132,6 +132,10 @@ function M.draw(tc,scene,remotes,state)
           {'model '..(worker.model or '?')..(owner and ' | worker of '..owner or ''),'6b6b72'}}
         if worker.request then lines[#lines+1]={'Asks: '..(worker.request.summary or worker.request.name or 'approval'),'ffd43b'}end
         if worker.error then lines[#lines+1]={worker.error,'ff8787'}end
+        -- the end of its transcript (BMUX-57), newest last, above the hint
+        local tail=worker.tail or {}
+        local room=math.max(0,p.h-1-#lines-1)
+        for i=math.max(1,#tail-room+1),#tail do lines[#lines+1]={tail[i],'c8c8d0'}end
         lines[#lines+1]={'Read-only. Ctrl-B f: Enter shows the parent, x cancels the worker','6b6b72'}
         for i,line in ipairs(lines)do if i<p.h then label(tc,p.x,p.y+i,line[1],p.w,line[2])end end
       elseif p.h>1 and detached then label(tc,p.x,p.y+1,'Detached: the terminal keeps running. Ctrl-B D reattaches',p.w,'6b6b72')

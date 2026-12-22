@@ -103,6 +103,10 @@ function Host:_record(rec)
     out.notification={title=safe(rec.notification.title,256),body=safe(rec.notification.body,1024)}
   end
   if rec.attention==true then out.attention=true end
+  -- a worker's transcript tail (BMUX-57), for its team pane
+  if type(rec.tail)=='table'and #rec.tail>0 and require('agentcontrol').tail(rec.tail)then
+    out.tail={};for i,line in ipairs(rec.tail)do out.tail[i]=line end
+  end
   -- the row's estimated spend so far, sub-agents included (BMUX-338)
   if require('agentcontrol').usd(rec.cost_usd)then out.cost_usd=rec.cost_usd end
   -- found in a pane's foreground, not registered (BMUX-337)

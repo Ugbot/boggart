@@ -157,8 +157,10 @@ pane split beside it, the first to the right and the rest stacked below it.
 Focus goes back to the parent. Pressing **t** again adds only workers that are
 not shown yet. A worker runs inside its parent's process and has no terminal of
 its own, so its pane is a read-only panel of its roster row: name, state,
-activity, model, a pending approval and its error. A worker's transcript is not
-streamed into that panel yet.
+activity, model, a pending approval and its error, then the end of its
+transcript: its last six lines (task and prompts as `> ...`, its text, and
+`[tool] NAME` for each tool call), newest last, updated as the worker works
+and kept after it ends.
 
 The team also opens by itself when a swarm spawns: a new live worker whose
 Boggart TUI is on screen in the selected surface gets its pane without a key
@@ -171,7 +173,9 @@ A worker that has already ended closes like any other tab.
 
 In Fleet (`GET /fleet`) a worker row carries `parent`, its Boggart TUI's Fleet
 id, and `parent_id`, that TUI's thread id, the same field a swarm row in the
-roster carries. `tests/bmux_agent_team.lua` covers the whole path.
+roster carries, and `tail`, the transcript lines above (at most 8 lines of 256
+bytes, display-safe; the TUI sends 6 of 160). `tests/bmux_agent_team.lua`
+covers the whole path; `tests/fleetworkers.lua` the tail's shape and bounds.
 
 ### Needs you: rings, jump and OS notifications (BMUX-42)
 

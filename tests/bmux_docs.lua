@@ -145,8 +145,10 @@ ok(read("lua/bmux/panes.lua") and manual:find("## In a server pane", 1, true),
 local readme = read("README.md") or ""
 ok(readme:find("docs/bmux-ssh.md", 1, true) and read("docs/bmux-ssh.md"),
   "README links the ssh workspace doc")
-ok(ctui:find("A worker's transcript is not\nstreamed", 1, true),
-  "bmux-ctui.md states the agent-team panel limit")
+-- the team panel streams the worker's transcript tail (BMUX-57): the doc
+-- says so and the TUI side that sends it exists
+ok(ctui:find("then the end of its\ntranscript", 1, true) and (read("lua/tui/fleetworkers.lua") or ""):find("function M.tail", 1, true),
+  "bmux-ctui.md describes the agent-team transcript tail, which lua/tui/fleetworkers.lua sends")
 
 io.write(string.format("bmux_docs: %d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)
