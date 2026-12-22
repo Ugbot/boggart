@@ -18,12 +18,17 @@ local function ok(cond, name)
   else failed = failed + 1; io.write("FAIL: ", name, "\n") end
 end
 
-local real_now, real_cnow = bb.now, claims.now
+-- Time is frozen at the start and moved only by at(): the lease and TTL
+-- checks compare exact seconds left, and a real second boundary crossed
+-- between a take and the read that reports it (a slow run under load) would
+-- take one off them.
+local T0 = os.time()
 local function at(dt)
-  bb.now = function() return real_now() + dt end
-  claims.now = function() return real_cnow() + dt end
+  bb.now = function() return T0 + dt end
+  claims.now = bb.now
 end
-local function back() bb.now, claims.now = real_now, real_cnow end
+local function back() at(0) end
+back()
 
 -- ---- facts: versions and compare-and-set ------------------------------------
 local v = bb.put("build.green", true)

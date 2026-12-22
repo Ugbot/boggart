@@ -1731,6 +1731,8 @@ list(APPEND BOGGART_LUA_SUITES plansup)
 list(APPEND BOGGART_LUA_SUITES claims)
 # BSWARM-74: the shared blackboard (versioned facts, TTL claims, work items)
 list(APPEND BOGGART_LUA_SUITES bb)
+# BTEST-36: bb.lua again under a clock that ticks a second per read (a loaded run)
+list(APPEND BOGGART_LUA_SUITES bb_slow_clock)
 list(APPEND BOGGART_LUA_SUITES principals)
 list(APPEND BOGGART_LUA_SUITES handoff)
 # BTEAM-33: the Slack surface: signed deliveries, bot identity, summons, progress, handoff accept
