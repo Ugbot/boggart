@@ -149,7 +149,20 @@ full control routes separate: registrar median 10.125µs/p99 16.75µs versus ful
 policy-scoped health median 574.542µs/p99 2952.084µs. These measure 1,000 warmed
 same-process libuv connection/response round trips, excluding process startup
 and Studio frame scheduling. The full control route still misses the provisional
-100µs target; BMUX-36/11 remain open. BMUX-39 still needs the broader hot verbs
+100µs target; BMUX-36/11 remain open.
+
+Where the full route's time goes (2026-12-22, `tests/bench_control_unix.lua`,
+which now also reports process CPU and evidence records per request): every
+control route runs as an invocation, and each `/health` writes three durable
+evidence records (invocation start, admission, terminal), each its own
+committed SQLite transaction. Profiling `evidence.begin` + `evidence.finish`
+alone gave about 400µs CPU per pair, of which the two COMMITs were about 150µs
+and secret redaction (13 passes) about 70µs; the registrar route, which writes
+no evidence, costs about 16µs CPU. Trimming queries and redaction passes cannot
+reach 100µs while three commits stay on the path. Meeting the target needs a
+decision on how read-only control routes are recorded (for example one record
+written after a pure read, or none for liveness probes), which is a change to
+the evidence contract rather than to the socket. BMUX-39 still needs the broader hot verbs
 and shell completion. Additional provider hooks, foreign semantic controls, and
 server-owned persistent/reconnectable terminals remain separate roadmap work.
 Commands reached through the installed wrappers or explicit wrapping register
