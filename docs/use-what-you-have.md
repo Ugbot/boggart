@@ -169,7 +169,8 @@ which commands run. A name a native skill already has is listed as `claude:<name
 ## Export: a role in the same formats
 
 `boggart export --role ROLE [--dir DIR] [--json]` (lua/portable.lua) writes a
-role (an agent spec such as `coder` or `researcher`, or one of your own under
+role (a role bundle from `boggart role list`, see [roles](roles.md), else an
+agent spec such as `coder` or `researcher`, or one of your own under
 `~/.boggart/lua/agents/`) in the formats Claude Code and AGENTS.md agents read:
 
 - each of its skills as `DIR/.claude/skills/<name>/SKILL.md`: the description,
@@ -182,7 +183,8 @@ role (an agent spec such as `coder` or `researcher`, or one of your own under
 - the role as a section of `DIR/AGENTS.md`, between
   `<!-- boggart:role ROLE -->` markers, so a second export replaces it and
   the rest of the file is kept.
-- only the MCP servers its skills grant (`mcp__<server>__*`) in
+- only the MCP servers its skills grant (`mcp__<server>__*`), and a role
+  bundle's `mcp:` members, in
   `DIR/.mcp.json`, merged into any servers already there. No secret value is
   written: every env and header value becomes a `${VAR}` reference (one the
   source already wrote as a reference keeps its name, any other is named

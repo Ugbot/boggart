@@ -251,6 +251,7 @@ end
 -- turn's skills are picked from it by BM25, plus files+shell and a few meta
 -- tools, so a story request carries only the writing skills.
 function M.session_agent(sess, skills, text)
+  if skills == nil and sess.role then return M.role_agent(sess) end
   local routed
   if skills == nil and not (sess.skills and #sess.skills > 0) and bog.skillrouter
      and bog.skillrouter.select then
@@ -292,6 +293,67 @@ function M.session_agent(sess, skills, text)
   rec.opts = M.agent_opts(rec)
   sess.agent = rec
   M.live_recs[rec.id] = rec
+  return rec
+end
+
+-- The session's own agent when the session runs as a role (BTEAM-69,
+-- lua/roles.lua): the role's skills and nothing routed, and an allow set that
+-- is the role's whole set, so the role bounds what is offered and, through
+-- the invocation context, what can be dispatched. A role deleted since it was
+-- chosen fails the turn rather than quietly widening to every tool.
+function M.role_agent(sess)
+  local R = require("roles")
+  local role = R.get(sess.role)
+  if not role then
+    error("role '" .. tostring(sess.role) .. "' no longer exists (/role off, or boggart role list)", 0)
+  end
+  local skills, allow, prefix = R.resolve(role)
+  local instructions, _, unknown = bog.skills.resolve(skills)
+  if #unknown > 0 then
+    error("role '" .. role.name .. "' names unknown skill(s): " .. table.concat(unknown, ", "), 0)
+  end
+  if prefix and prefix ~= "" then
+    instructions = prefix .. (instructions ~= "" and ("\n\n" .. instructions) or "")
+  end
+  sess.routed = nil
+  if M.live < 1 then M.live = 1 end
+  local rec = {
+    id = sess.id, skills = skills, allow = allow, instructions = instructions,
+    may_spawn = not M.at_capacity(), session = sess, routed = false, root = true,
+    role = role.name, role_version = role.version,
+    perm_base = type(sess.perm_base) == "table" and deep_copy(sess.perm_base) or nil,
+  }
+  rec.opts = M.agent_opts(rec)
+  sess.agent = rec
+  M.live_recs[rec.id] = rec
+  return rec
+end
+
+-- The REPL and -p keep their own run_tool (approval prompts, the result
+-- collector) and take the rest from the session's agent record. A role
+-- session must still refuse what its role does not hold, and must not run
+-- at all when its record cannot be built (an unknown role would otherwise
+-- fall back to every tool). -> rec | nil
+function M.adopt_session_agent(opts, S, text, st)
+  local okrec, rec = pcall(M.session_agent, S, nil, text)
+  if not okrec then
+    if S and S.role then error(rec, 0) end
+    return nil
+  end
+  if not (rec and rec.opts) then return rec end
+  if opts.system == nil then opts.system = rec.opts.system end
+  if opts.checkpoint == nil then opts.checkpoint = rec.opts.checkpoint end
+  if (st and st.mode) ~= "chat" and rec.opts.tools then opts.tools = rec.opts.tools end
+  if rec.role and opts.run_tool then
+    local inner = opts.run_tool
+    opts.run_tool = function(name, input)
+      if not bog.tools.allowed(rec.allow, name) then
+        return "Tool error: [permission_error] '" .. tostring(name) .. "' is not in role '"
+          .. rec.role .. "'"
+      end
+      return inner(name, input)
+    end
+  end
   return rec
 end
 

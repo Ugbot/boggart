@@ -3454,8 +3454,10 @@ function M.run_turn(user_text, on_text)
   -- its tools. A record left from another conversation (before /new) names
   -- that conversation's row, so it is not reused either.
   if bog.ensure_session then pcall(bog.ensure_session, sess) end
+  -- A record built under another role (or none) is rebuilt: /role takes
+  -- effect on the next turn.
   local opts = sess.agent and sess.agent.id ~= nil and sess.agent.id == sess.id
-    and sess.agent.opts or nil
+    and sess.agent.role == sess.role and sess.agent.opts or nil
   -- With skill auto-routing on, the agent is rebuilt for every new turn: its
   -- skills (and so its tools and prompt) follow what this turn asks for.
   local reroute = user_text ~= nil and bog.skillrouter and bog.skillrouter.auto_enabled

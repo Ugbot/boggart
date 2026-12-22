@@ -23,6 +23,7 @@
 --   usage       { input, output, cached } tokens this turn
 --   session_id  the stored session (`boggart --resume <id>`), or null
 --   thread_id   the /threads thread the turn ran on, or null
+--   role        the role bundle the session ran as (--role, lua/roles.lua), or null
 --   cwd         where the turn ran
 --   diff        { files = [paths the turn wrote or edited, and paths whose git
 --                 status changed during the turn; a file already dirty before
@@ -138,7 +139,7 @@ function M.collector(o)
     c.files[#c.files + 1] = path
   end
   -- The result object. f: { ok, stop, error, usage, session_id, thread_id, cwd,
-  -- cancelled, exit_code }.
+  -- role, cancelled, exit_code }.
   function c.finish(f)
     f = f or {}
     local json = require("json")
@@ -177,6 +178,7 @@ function M.collector(o)
       usage = f.usage or { input = 0, output = 0, cached = 0 },
       session_id = f.session_id or json.null,
       thread_id = f.thread_id or json.null,
+      role = f.role or json.null,
       cwd = f.cwd or json.null,
       diff = { files = arr(files) },
       refused = arr(refused),
@@ -221,10 +223,19 @@ function M.run(S, text, c, o)
 
   local tool_names = {}
   pcall(function()
-    for _, t in ipairs(bog.tools.offered(S) or {}) do tool_names[#tool_names + 1] = t.name end
+    -- A role session is offered its role's set, not the registry (BTEAM-69).
+    local list
+    local role = S.role and require("roles").get(S.role)
+    if role then
+      local _, allow = require("roles").resolve(role)
+      list = bog.tools.schemas_for(allow)
+    else
+      list = bog.tools.offered(S)
+    end
+    for _, t in ipairs(list or {}) do tool_names[#tool_names + 1] = t.name end
   end)
   local info = { session_id = S.id or json.null, cwd = cwd, model = S.model,
-                 version = bog.version, tools = arr(tool_names) }
+                 version = bog.version, tools = arr(tool_names), role = S.role or json.null }
   for k, v in pairs(o.system_info or {}) do info[k] = v end
   c.system(info)
 
@@ -250,12 +261,14 @@ function M.run(S, text, c, o)
     return res
   end
   opts.on_tool = function(name, input) c.tool_call(name, input) end
-  if bog.thread and bog.thread.session_agent then
-    local okrec, rec = pcall(bog.thread.session_agent, S, nil, text)
-    if okrec and rec and rec.opts then
-      if opts.system == nil then opts.system = rec.opts.system end
-      if opts.checkpoint == nil then opts.checkpoint = rec.opts.checkpoint end
-      if st.mode ~= "chat" and rec.opts.tools then opts.tools = rec.opts.tools end
+  if bog.thread and bog.thread.adopt_session_agent then
+    -- Only a role session raises here (its role is gone): the result says so
+    -- and the turn does not run with every tool.
+    local okadopt, aerr = pcall(bog.thread.adopt_session_agent, opts, S, text, st)
+    if not okadopt then
+      for _, h in ipairs(handles) do pcall(ev.off, h) end
+      return c.finish({ ok = false, error = tostring(aerr), session_id = S.id, thread_id = o.thread_id,
+        cwd = cwd, role = S.role, exit_code = 1 })
     end
   end
   if opts.checkpoint == nil then opts.checkpoint = function() pcall(bog.save_session) end end
@@ -329,7 +342,7 @@ function M.run(S, text, c, o)
   return c.finish({
     ok = err_text == nil, stop = stop, error = err_text,
     usage = usage_delta(u0, usage_of(S)),
-    session_id = S.id, thread_id = o.thread_id, cwd = cwd,
+    session_id = S.id, thread_id = o.thread_id, cwd = cwd, role = S.role,
     exit_code = exit_code,
   })
 end

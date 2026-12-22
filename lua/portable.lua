@@ -27,7 +27,7 @@ local M = {}
 M.USAGE = [[
 usage: boggart export --role ROLE [--dir DIR] [--json]
 
-  Writes the role's skills as DIR/.claude/skills/<name>/SKILL.md, the role
+  ROLE is a role bundle (boggart role list) or an agent spec. Writes the role's skills as DIR/.claude/skills/<name>/SKILL.md, the role
   as a section of DIR/AGENTS.md (replacing that role's section if there is
   one) and the MCP servers its skills grant to DIR/.mcp.json (other servers
   already in that file are kept). Secrets are written as ${VAR} references,
@@ -287,7 +287,8 @@ function M.export(o)
   if type(role) ~= "string" or not role:match("^[%w_%-]+$") then
     return nil, "a role name (letters, digits, _ and -) is required"
   end
-  local spec = o.spec or require("agents").load(role)
+  -- A role bundle (lua/roles.lua) first, then an agent spec of that name.
+  local spec = o.spec or require("roles").as_spec(role) or require("agents").load(role)
   if type(spec) ~= "table" then return nil, "no role named '" .. role .. "'" end
   local dir = o.dir or "."
   local S = require("skills")
@@ -319,6 +320,8 @@ function M.export(o)
   -- configuration is theirs, not the role's.
   local _, allow = S.resolve(exported)
   local wanted = M.servers_of(allow)
+  -- and the servers a role bundle holds outright (mcp:<server> members)
+  for _, srv in ipairs(type(spec.mcp) == "table" and spec.mcp or {}) do wanted[srv] = true end
   if next(wanted) then
     local C = require("mcpconfig")
     local mo = o.mcp or {}

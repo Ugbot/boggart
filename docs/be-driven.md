@@ -26,6 +26,7 @@ default, for people), `json` or `stream-json`. Anything else exits 2.
 | `usage` | `{input, output, cached}` tokens for this turn |
 | `session_id` | the stored session (`boggart --resume <id>`) |
 | `thread_id` | the `/threads` thread, or null |
+| `role` | the role bundle the run used (`--role`), or null |
 | `cwd` | where the turn ran |
 | `diff.files` | paths the turn wrote or edited, plus paths whose `git status` changed during the turn (a file already dirty before the turn and left in the same state is not listed) |
 | `refused` | `[{tool, reason}]`, every gated call refused for want of an approver |
@@ -37,12 +38,16 @@ default, for people), `json` or `stream-json`. Anything else exits 2.
 Fields are added over time, never renamed or removed.
 
 `stream-json` prints NDJSON as the turn runs: `system` (subtype `init`:
-session, cwd, model, version, tools) first, then `text_delta`, `tool_call`,
+session, cwd, model, version, tools, role) first, then `text_delta`, `tool_call`,
 `tool_result` (bounded preview) and `approval_refused` lines, and the
 `result` object last.
 
 Exit codes: 0 ok, 1 failed, 2 bad flags, 3 refused under
 `BOGGART_HEADLESS_POLICY=inbox` (only `boggart serve` has an inbox).
+
+`--role ROLE` runs the turn as a role bundle (see [roles](roles.md)): only
+the role's tools are offered, a call to any other is refused and listed in
+`refused[]`, and an unknown role exits 2 before any request.
 
 Gated tools (write, edit, bash, commit, push, integrate) follow
 `BOGGART_PERM_MODE` and `BOGGART_HEADLESS_POLICY` exactly as a text run does.

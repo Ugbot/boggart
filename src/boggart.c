@@ -271,6 +271,9 @@ static void configure(lua_State *L, int argc, char **argv) {
      * AGENTS.md section and a .mcp.json (lua/portable.lua, BTEAM-71). Its
      * flags are the verb's. */
     else if (strcmp(argv[i], "export") == 0) { mode = "export"; consumed = ++i; i = argc; }
+    /* `boggart role list|show|create|add|remove|set|delete` -- role bundles
+     * over the catalog (lua/roles.lua, BTEAM-69). Its flags are the verb's. */
+    else if (strcmp(argv[i], "role") == 0) { mode = "role"; consumed = ++i; i = argc; }
     /* `boggart auth github` -- a GitHub token into the credential store,
      * read from stdin (lua/githubauth.lua, BTEAM-55). Its flags are its own. */
     else if (strcmp(argv[i], "auth") == 0) { mode = "authcli"; consumed = ++i; i = argc; }
@@ -326,6 +329,11 @@ static void configure(lua_State *L, int argc, char **argv) {
        * the word on; lua/turnevents.lua decides whether it is one. */
       lua_pushstring(L, argv[++i]);
       lua_setfield(L, -2, "output_format");
+    } else if (strcmp(a, "--role") == 0 && i + 1 < argc) {
+      /* Run the session as a role bundle (BTEAM-69): a raw word on
+       * boggart.role; lua/roles.lua says whether there is one. */
+      lua_pushstring(L, argv[++i]);
+      lua_setfield(L, -2, "role");
     } else if (strcmp(a, "--tui") == 0) {
       tui = 1;
     } else if (strcmp(a, "--safe") == 0) {

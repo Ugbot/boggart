@@ -190,6 +190,7 @@ M.commands = {
                        args = { "auto", "smart", "manual", "chat" } },
   { name = "dispatch", help = "optional auto-routing: hand different-enough requests to a specialist",
                        args = { "on", "off" } },
+  { name = "role",     help = "run this conversation as a role bundle: /role NAME | off (boggart role list)" },
   { name = "autoskills", help = "pick each turn's skills by what it asks (BM25 over the skills)",
                        args = { "on", "off" } },
   -- common git tasks: run directly, fall back to the model on failure
@@ -227,7 +228,7 @@ M.GROUPS = {
   { title = "what it may do",
     names = { "mode", "trust", "tools", "websearch", "egress" } },
   { title = "running work",
-    names = { "until", "react", "goal", "agents", "dispatch", "autoskills", "kpis", "trace", "judge", "ladder", "harden", "station", "tracker", "story", "perf" } },
+    names = { "until", "react", "goal", "agents", "dispatch", "autoskills", "role", "kpis", "trace", "judge", "ladder", "harden", "station", "tracker", "story", "perf" } },
   { title = "git",
     names = { "status", "diff", "commit", "push", "sync" } },
   { title = "the harness itself",

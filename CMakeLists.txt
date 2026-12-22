@@ -1151,6 +1151,11 @@ set_tests_properties(github_auth PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SO
 # claim, device grant, and no token in any output or file.
 add_test(NAME mcp_oauth COMMAND ${CMAKE_COMMAND} -E env BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/mcp_oauth.lua)
 set_tests_properties(mcp_oauth PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 180 SKIP_RETURN_CODE 77)
+# BTEAM-69: role bundles -- a bitset over a stable catalog index; a session
+# run as a role (-p --role, /role) is offered and may dispatch only the
+# role's set; the JSON result names the role (real binary, stand-in API).
+add_test(NAME roles_bundles COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/roles_bundles BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/roles_bundles BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/roles_bundles.lua)
+set_tests_properties(roles_bundles PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
 # BMUX-136: a turn that arrives over `boggart serve` is checkpointed, titled
 # and kept across restarts (real binary on a unix socket, stand-in model API).
 add_test(NAME serve_persist COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/serve_persist BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/serve_persist.lua)

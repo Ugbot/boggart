@@ -1191,6 +1191,10 @@ local function handle_command(line)
     if rest == "on" or rest == "off" then bog.dispatch.set(rest == "on") end
     io.write("auto-dispatch = ", bog.dispatch.enabled() and "on" or "off",
       "   (/dispatch on | /dispatch off)\n")
+  elseif cmd == "role" then
+    -- /role [NAME|off] (lua/roles.lua, BTEAM-69): run this conversation as a
+    -- role bundle; the next turn is offered only the role's set.
+    io.write(require("roles").command(bog.active_session and bog.active_session() or bog.session, rest), "\n")
   elseif cmd == "autoskills" then
     -- /autoskills [on|off] -- pick each turn's skills by BM25 over its text
     -- when the session has none set (lua/skillrouter.lua). Persists.
@@ -1501,12 +1505,14 @@ local function run_one_turn(text)
     flush_render()           -- emit the round's prose before its tool marker
     bog.log_tool(name, input)
   end
-  if bog.thread and bog.thread.session_agent then
-    local okrec, rec = pcall(bog.thread.session_agent, S, nil, text)
-    if okrec and rec and rec.opts then
-      if opts.system == nil then opts.system = rec.opts.system end
-      if opts.checkpoint == nil then opts.checkpoint = rec.opts.checkpoint end
-      if st.mode ~= "chat" and rec.opts.tools then opts.tools = rec.opts.tools end
+  if bog.thread and bog.thread.adopt_session_agent then
+    -- Only a role session raises here (its role is gone): the turn does not
+    -- run rather than run with every tool.
+    local okadopt, aerr = pcall(bog.thread.adopt_session_agent, opts, S, text, st)
+    if not okadopt then
+      io.stderr:write("boggart: ", tostring(aerr), "\n")
+      last_turn_failed = true
+      return
     end
   end
   -- No agent record (no store, or it failed): still checkpoint the session.
@@ -1842,7 +1848,7 @@ if bog.store.state and bog.store.state.first_run
    and bog.mode ~= "tracker" and bog.mode ~= "test" and bog.mode ~= "story" and bog.mode ~= "models" and bog.mode ~= "sessions" and bog.mode ~= "bmux"
    and bog.mode ~= "thread" and bog.mode ~= "mcp" and bog.mode ~= "connect" and bog.mode ~= "acp"
    and bog.mode ~= "servetokens" and bog.mode ~= "service" and bog.mode ~= "mcpconfig"
-   and bog.mode ~= "hooks" and bog.mode ~= "export" and bog.mode ~= "authcli" and bog.mode ~= "extension" then
+   and bog.mode ~= "hooks" and bog.mode ~= "export" and bog.mode ~= "role" and bog.mode ~= "authcli" and bog.mode ~= "extension" then
   io.stderr:write(bog.lifecycle.welcome(), "\n")
 end
 
@@ -1908,8 +1914,8 @@ local SCRIPTED_MCP = { tracker = true, story = true, models = true, config = tru
   extension = not (bog.extension_mode and bog.modes.get(bog.extension_mode).mcp) }
 if bog.mode ~= "eval" and bog.mode ~= "embedded" and bog.mode ~= "bmux" and bog.mode ~= "mcp"
    and bog.mode ~= "connect" and bog.mode ~= "servetokens" and bog.mode ~= "service"
-   and bog.mode ~= "hooks" and bog.mode ~= "mcpconfig" and bog.mode ~= "export" and bog.mode ~= "authcli"
-   and bog.mode ~= "test" then
+   and bog.mode ~= "hooks" and bog.mode ~= "mcpconfig" and bog.mode ~= "export" and bog.mode ~= "role"
+   and bog.mode ~= "authcli" and bog.mode ~= "test" then
   if not SCRIPTED_MCP[bog.mode] then bog.try(bog.mcphost.load) end
   -- Best-effort: if a local LLM Station is installed, expose its deterministic
   -- code-intelligence tools over MCP. Dormant (a no-op) when it is not.
@@ -2016,6 +2022,20 @@ end
 if bog.mode == "headless" or bog.mode == "oneshot" or bog.mode == "swarm" or bog.mode == "repl" then
   local okf, err = require("runflags").setup(bog.session, boggart, os.getenv)
   if not okf then
+    io.stderr:write("boggart: ", tostring(err), "\n")
+    require("turnevents").early_failure(output_format, err, 2)
+    return 2
+  end
+end
+
+-- --role NAME (BTEAM-69): the session runs as a role bundle, offered and
+-- allowed only the role's skills, tools and MCP servers (lua/roles.lua). An
+-- unknown role stops the run before any request, as a bad flag does; the
+-- role's model applies unless --model named one.
+if boggart.role and (bog.mode == "headless" or bog.mode == "oneshot" or bog.mode == "repl") then
+  local S = bog.active_session and bog.active_session() or bog.session
+  local okr, err = require("roles").use(S, boggart.role, { keep_model = boggart.model ~= nil, mirror = true })
+  if not okr then
     io.stderr:write("boggart: ", tostring(err), "\n")
     require("turnevents").early_failure(output_format, err, 2)
     return 2
@@ -2249,6 +2269,15 @@ elseif bog.mode == "export" then
   -- in the formats other agents read. Exit 1 on an error, 2 on a usage error.
   local okc, out, code = pcall(function() return require("portable").main(boggart.args or {}) end)
   if not okc then out, code = "export: " .. tostring(out), 1 end
+  local w = (code or 0) == 0 and io.stdout or io.stderr
+  w:write(out or "", "\n")
+  w:flush()
+  os.exit(code or 0)
+elseif bog.mode == "role" then
+  -- `boggart role list|show|create|add|remove|set|delete` (lua/roles.lua,
+  -- BTEAM-69). Exit 1 on an error, 2 on a usage error.
+  local okc, out, code = pcall(function() return require("roles").main(boggart.args or {}) end)
+  if not okc then out, code = "role: " .. tostring(out), 1 end
   local w = (code or 0) == 0 and io.stdout or io.stderr
   w:write(out or "", "\n")
   w:flush()
