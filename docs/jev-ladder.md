@@ -44,6 +44,7 @@ sure enough wins and everything else falls through.
 | `skills.route`    | jev > bm25                     | an auto-routed turn loads the one skill Jev names among the BM25 hits; "(none)" or unsure keeps BM25's pick |
 | `memory.recall`   | jev > fts order                | rerank recall's best 8 full-text matches by a relevance score |
 | `perm.bash`       | code > jev > gate              | a bash call about to run unasked (auto mode, an "always") asks first when it looks destructive; never turns an ask into an allow. Headless, that ask is settled by the headless policy like any other |
+| `choose.capture`  | jev > heuristic                | an end-of-turn list the heuristic would offer as a pick-one menu is withdrawn when the judge is sure it is not a question (a summary, a plan); never invents a menu |
 
 Tool choice shares one ranked Jev question per model round between narrow/force/skip
 (`lua/toolroute.lua`); candidates are pre-selected by local term overlap and an explicit

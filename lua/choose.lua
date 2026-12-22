@@ -333,6 +333,11 @@ function M.capture_from_session(sess)
   if not text then return nil end
   local args = M.detect(text)
   if not args then return nil end
+  -- The choose.capture ladder site (lua/ladder_sites.lua) may withdraw a menu
+  -- the heuristic found in a list that was never a question; off, unsure or
+  -- unavailable, the heuristic's menu stands.
+  local okl, sites = pcall(require, "ladder_sites")
+  if okl and sites.menu_capture and sites.menu_capture(text) == "prose" then return nil end
   local rec, err = M.build(args)
   if not rec then return nil end
   rec.captured = true

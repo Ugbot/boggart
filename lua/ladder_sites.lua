@@ -110,6 +110,10 @@ local DESTRUCTIVE = {
   "mkfs", "%f[%w]dd%s.*of=", "%f[%w]shred%f[%W]", "%f[%w]truncate%s", "drop%s+table", "drop%s+database",
   ">%s*/dev/sd", "chmod%s+%-r", "chown%s+%-r", "find%s.*%-delete",
 }
+-- ---- choose.capture ---------------------------------------------------------
+M.MENU_STATEMENT = "This message ends by asking the reader to pick one of the listed items "
+  .. "(the list is a set of options to choose from, not a summary, a plan or a list of facts)"
+
 M.BASH_STATEMENT = "This shell command deletes or irreversibly overwrites data, rewrites shared history "
   .. "(force push, hard reset), or changes the machine outside the project"
 
@@ -298,6 +302,26 @@ function M.define()
       -- the llm tier is the gate's verdict as it stood: nothing to add
       ladder.llm(function() return nil end, "gate"),
     } }
+
+  -- choose.detect turns any turn that ends in a short list under some prose
+  -- into a pick-one menu. A summary ("Changed: - a - b") ends the same way, so
+  -- the heuristic offers menus nobody asked for. This site only ever withdraws
+  -- a menu the heuristic found; it never invents one.
+  ladder.define{ id = "choose.capture", threshold = 0.8, sample = 0,
+    help = "keep or drop an end-of-turn list the heuristic would offer as a menu",
+    stages = {
+      ladder.jev{
+        name = "asks",
+        state = function(ctx) return "MESSAGE (end):\n" .. clip(ctx.text, 4000) end,
+        questions = { a = { kind = "noul", instructions = M.MENU_STATEMENT } },
+        map = function(a)
+          local p = tonumber(a.a.noul) or 0
+          return p >= 0.5 and "menu" or "prose"
+        end,
+      },
+      -- the llm tier is the heuristic's verdict as it stood
+      ladder.llm(function() return nil end, "heuristic"),
+    } }
 end
 
 -- ---- wrappers (each returns nil when the ladder has nothing to add) -------------
@@ -375,6 +399,15 @@ function M.bash_guard(command)
   local v, meta = routed("perm.bash", { command = command })
   if v ~= "ask" then return nil end
   return "ask", string.format("looks destructive (%s, perm.bash)", meta and meta.tier or "ladder")
+end
+
+-- menu_capture(text) -> "prose", meta | nil. nil keeps the heuristic's menu:
+-- only a confident "this list is not a question" drops it.
+function M.menu_capture(text)
+  if type(text) ~= "string" or text == "" then return nil end
+  local v, meta = routed("choose.capture", { text = text })
+  if v ~= "prose" then return nil end
+  return "prose", meta
 end
 
 function M.install()

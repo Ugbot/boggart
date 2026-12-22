@@ -38,7 +38,7 @@ local function reset()
   ladder.rand = function() return 1 end -- never draw the agreement sample unless a test says so
   kv = {}; script = nil
   for _, id in ipairs({ "swarm.supervise", "coding.verify", "tracker.classify", "story.judge",
-                        "skills.route", "memory.recall", "perm.bash" }) do
+                        "skills.route", "memory.recall", "perm.bash", "choose.capture" }) do
     ladder.set_enabled(id, false)
   end
 end
@@ -295,6 +295,43 @@ end
 script = noul(0.02)
 do
   eq((perm.decide("bash", { command = "rm -rf build" }, smart)), "ask", "the site never turns an ask into an allow")
+end
+
+-- ---- choose.capture (BRAIN-49) --------------------------------------------------------
+local CH = require("choose")
+local function session(text)
+  return { messages = { { role = "user", content = "go" }, { role = "assistant", content = text } } }
+end
+local summary = "Done. Changed:\n\n- lua/a.lua\n- lua/b.lua\n"
+local question = "Which should I do next?\n\n1. Ship it\n2. Write more tests\n"
+local function noul_a(p) return function() return { a = { type = "noul", noul = p } }, { status = 200 } end end
+reset()
+do
+  ok(CH.capture_from_session(session(summary)) ~= nil, "off: the heuristic offers a summary list as a menu, as before")
+end
+reset(); ladder.set_enabled("choose.capture", true)
+script = noul_a(0.03)
+do
+  eq(CH.capture_from_session(session(summary)), nil, "a confident 'not a question' drops the menu")
+end
+script = noul_a(0.97)
+do
+  local rec = CH.capture_from_session(session(question))
+  ok(rec and #rec.options == 2, "a confident 'asks to pick' keeps the menu")
+end
+script = noul_a(0.4)
+do
+  ok(CH.capture_from_session(session(summary)) ~= nil, "an unsure judge keeps the heuristic's menu")
+end
+script = nil
+do
+  ok(CH.capture_from_session(session(summary)) ~= nil, "no judge: the heuristic's menu stands")
+end
+local asked = 0
+script = function() asked = asked + 1; return noul_a(0.03)() end
+do
+  eq(CH.capture_from_session(session("All done, nothing to choose.")), nil, "no list: nothing to capture")
+  eq(asked, 0, "...and the judge is not asked when the heuristic found no menu")
 end
 
 bog.store.kv_get, bog.store.kv_set = real_get, real_set

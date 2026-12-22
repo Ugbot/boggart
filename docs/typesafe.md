@@ -187,6 +187,7 @@ behaves exactly as boggart did before.
 | `skills.route` | `choice` over the top BM25 skill hits plus "(none)", for an auto-routed turn (`lua/skillrouter.lua`) | BM25's pick |
 | `memory.recall` | `score` relevance of each of the best 8 full-text matches to the query (`lua/memory.lua`) | the full-text order |
 | `perm.bash` | code patterns, then `noul` "destructive?" on a bash call about to run unasked (auto mode or an "always"); only ever turns that allow into an ask (`lua/perm.lua`) | the gate's own verdict |
+| `choose.capture` | `noul` "does this message end by asking the reader to pick one of the listed items?" on a turn whose end-of-turn list the heuristic would offer as a menu; only ever withdraws that menu (`lua/choose.lua`) | the heuristic's menu |
 
 The tool-choice sites (`tool.triage`, `tool.narrow`, `tool.force`,
 `tool.skip`) live in `lua/toolroute.lua`.
@@ -198,13 +199,16 @@ calibrated probability would do better.
 - **`lua/route.lua` — intent routing.** "Which role/model should take this
   turn?" is a `choice` over the role catalog with a confidence to gate on;
   low confidence falls through to the default role instead of guessing.
-- **`lua/choose.lua` — the model picker / fallback chain.** A `score` of
+- **The model picker / fallback chain** (`lua/choose.lua` is the pick-one
+  menu, whose prose capture is now the `choose.capture` site above; the model
+  picker this meant has no single home yet). A `score` of
   "how much does this task need a frontier model?" to pick a rung on a
   cost/capability ladder before a token is spent.
-- **`lua/gold.lua` — verification and judging.** Gold-standard comparison is a
-  `score` against a rubric plus a `noul` "does the output satisfy the
-  acceptance criterion?"; a distribution replaces a one-word verdict, and
-  self-consistency (ask N times, average) is cheap at $0.042/M.
+- **Verification and judging** (named `lua/gold.lua` in earlier drafts, but
+  that file is the standard helper library, not a verifier). Gold-standard
+  comparison is a `score` against a rubric plus a `noul` "does the output
+  satisfy the acceptance criterion?"; a distribution replaces a one-word
+  verdict, and self-consistency (ask N times, average) is cheap at $0.042/M.
 - **Reliability layer exit contract.** `noul` "did this turn actually finish
   the task it claims?" as an independent check on the agent's own exit
   report — the shape the 11/14 failure needed.
