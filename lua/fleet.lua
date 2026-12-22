@@ -165,6 +165,17 @@ function Registry:retire(id, generation, state, error)
   self.owners[id]=nil;rec.capabilities={};rec.retired=true;rec.attention=false;rec.t_end=rec.t_end or os.time()
   self:_changed();return rec
 end
+-- remove(id, generation): drop a record with no history to keep. An attached
+-- agent (BMUX-162, lua/manualfleet.lua) is a view of a process the server
+-- does not own; once it has gone there is nothing to relaunch or inspect, so
+-- it leaves the roster instead of lingering as a stopped row.
+function Registry:remove(id, generation)
+  local rec=self.agents[id]
+  if not rec or rec.generation~=generation then return nil,"stale agent runtime" end
+  for i,other in ipairs(self.order)do if other==id then table.remove(self.order,i);break end end
+  self.agents[id],self.owners[id]=nil,nil
+  self:_changed();return true
+end
 function Registry:control(id, generation, action, payload)
   local rec,owner=self:get(id)
   if not rec or rec.generation~=generation then return nil,"stale agent runtime" end

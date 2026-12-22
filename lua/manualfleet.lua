@@ -1,4 +1,13 @@
 -- Pane-scoped registration for native shell wrappers. PIDs are metadata only.
+--
+-- Attached agents (BMUX-162): a Boggart TUI started by hand in a pane (not
+-- launched by Fleet, so it has no inherited agent channel) registers here as
+-- provider "attached" and speaks the same agent-control frames as a launched
+-- TUI (lua/agentcontrol.lua), carried in /bmux/agents/sync request bodies and
+-- replies instead of a pipe. The pane socket only answers requests, so the TUI
+-- syncs on a short clock; that sync is also its heartbeat. A row whose TUI
+-- exits, says goodbye, stops syncing, or whose pane closes leaves the roster:
+-- the server never owned the process, so there is no history worth keeping.
 local json=require 'json'
 local M={};local Service={};Service.__index=Service
 local ended={exited=true,failed=true,stopped=true}
@@ -7,10 +16,53 @@ local function label(value,limit)
 end
 local function integer(value,low,high)return type(value)=='number' and value%1==0 and value>=low and value<=high end
 local function alive(pane)local ok,running=pcall(pane.alive);return ok and running end
+-- signal 0 asks only whether the pid exists; no pid is not proof of death
+local function process_alive(pid)
+  if not pid then return true end
+  local ok,r,why=pcall(require('uv').kill,pid,0)
+  if not ok then return true end
+  return r~=nil or not tostring(why):find('ESRCH',1,true)
+end
 local function answer(code,value)return code,json.encode(value),{content_type='application/json'}end
+-- An attached TUI is gone when its process is (checked on every sweep, so its
+-- row leaves within the sweep period), when it says goodbye, when its pane
+-- closes, or, as a backstop for a pid this server cannot see, after
+-- ATTACH_TTL seconds without a sync. The TTL is generous because a TUI busy
+-- in a long synchronous step must not lose its row.
+M.ATTACH_TTL=10
+M.FRAMES_MAX=64       -- frames in one sync, either way
 function M.new(opts)
   return setmetatable({registry=assert(opts.registry),clock=assert(opts.clock),token=serve.token,
-    verify=serve.verify_token,panes={},entries={},ttl=opts.ttl or 4,changed=opts.changed,on_stop=opts.on_stop},Service)
+    verify=serve.verify_token,panes={},entries={},ttl=opts.ttl or 4,attach_ttl=opts.attach_ttl or M.ATTACH_TTL,
+    process_alive=opts.process_alive or process_alive,
+    changed=opts.changed,on_stop=opts.on_stop},Service)
+end
+-- The agent-control channel of an attached TUI: agentcontrol reads and writes
+-- it like the pipe a launched TUI has; sync moves the bytes.
+local function relay()
+  local ch={inbox={},outbox={},rev=0,closed=false,received=0}
+  function ch.send(self,bytes)
+    if self.closed then return nil,'agent control channel closed' end
+    if #self.outbox>=M.FRAMES_MAX then return nil,'agent control outbox full' end
+    self.outbox[#self.outbox+1]=bytes;return true
+  end
+  function ch.receive(self)return table.remove(self.inbox,1)end
+  function ch.close(self)if not self.closed then self.closed=true;self.rev=self.rev+1 end end
+  function ch.revision(self)return self.rev end
+  function ch.state(self)return {closed=self.closed,received_frames=self.received}end
+  function ch.watch()end
+  return ch
+end
+function Service:_changed()if self.changed then self.changed()end end
+-- detach(entry): the attached row leaves the roster
+function Service:_detach(entry)
+  if entry.finished then return end
+  entry.finished=true;entry.lease=false;entry.event_token=false
+  if entry.channel then entry.channel:close()end
+  local rec=entry.rec
+  self.entries[rec.id]=nil
+  if self.registry.agents[rec.id]==rec then self.registry:remove(rec.id,rec.generation)end
+  self:_changed()
 end
 function Service:pane(opts)
   local count=0;for _ in pairs(self.panes)do count=count+1 end;assert(count<512,'pane registration capacity reached')
@@ -30,7 +82,8 @@ function Service:revoke(id)
   self.panes[id]=nil
   for _,entry in pairs(self.entries)do if entry.pane==id then
     local rec=entry.rec
-    if not entry.managed and self.registry.agents[rec.id]==rec then
+    if entry.attached then self:_detach(entry)
+    elseif not entry.managed and self.registry.agents[rec.id]==rec then
       self.registry:update(rec.id,rec.generation,{activity=ended[rec.state] and rec.activity or 'registration retired; owning pane closed; process state unknown'})
       self.registry:retire(rec.id,rec.generation,ended[rec.state] and rec.state or 'unreachable')
     end
@@ -42,6 +95,8 @@ function Service:expire()
   local now=self.clock()
   for id,entry in pairs(self.entries)do
     if self.registry.agents[id]~=entry.rec then self.entries[id]=nil
+    elseif entry.attached then
+      if now-entry.last>self.attach_ttl or not self.process_alive(entry.pid)then self:_detach(entry)end
     elseif not entry.managed and not entry.finished and now-entry.last>self.ttl and entry.rec.state~='unreachable' then
       entry.events:invalidate('wrapper heartbeat expired')
       self.registry:update(id,entry.rec.generation,{state='unreachable',activity='wrapper heartbeat expired; process state unknown',attention=false,reported_event=false})
@@ -84,7 +139,14 @@ function Service:handle(req)
     self.registry:update(rec.id,rec.generation,{state='starting',activity='starting wrapped process'})
     return answer(201,{agent_id=rec.id,lease=entry.lease,event_token=entry.event_token})
   end
+  if req.path=='/bmux/agents/attach' then return self:_attach(pane,body)end
   local entry=type(body.agent_id)=='string' and self.entries[body.agent_id]
+  if req.path=='/bmux/agents/sync' or req.path=='/bmux/agents/detach' then
+    if not entry or not entry.attached or entry.finished or entry.pane~=pane.id or not label(body.lease,128)
+      or not self.verify(entry.lease,body.lease)then return answer(403,{error='invalid attachment lease'})end
+    if req.path=='/bmux/agents/detach' then self:_detach(entry);return answer(200,{ok=true})end
+    return self:_sync(entry,body)
+  end
   if req.path=='/bmux/agents/notify' then
     if not entry or entry.finished or entry.rec.retired or entry.pane~=pane.id or body.provider~=entry.rec.provider
       or not label(body.event_token,128) or not self.verify(entry.event_token,body.event_token)then return answer(403,{error='invalid event capability'})end
@@ -120,5 +182,48 @@ function Service:handle(req)
   else return answer(404,{error='unknown route'})end
   self.registry:update(entry.rec.id,entry.rec.generation,fields)
   return answer(200,{ok=true,agent_id=entry.rec.id})
+end
+function Service:_attach(pane,body)
+  if not label(body.name,256) or body.cwd~=nil and not label(body.cwd,4096)
+    or body.pid~=nil and not integer(body.pid,0,2147483647)then return answer(400,{error='invalid agent metadata'})end
+  self:expire()
+  local created,rec=pcall(self.registry.register,self.registry,{provider='attached',name=body.name,cwd=body.cwd or pane.cwd})
+  if not created then return answer(503,{error='Fleet capacity reached'})end
+  rec.source='attached';rec.attached=true;rec.pane_id=pane.id
+  if pane.terminal then rec.terminal_id=pane.terminal.id;rec.terminal_generation=pane.terminal.generation end
+  local entry={pane=pane.id,rec=rec,attached=true,lease=self.token(24),last=self.clock(),channel=relay(),
+    pid=body.pid and body.pid>0 and body.pid or nil,
+    events=require('providerevents').new('attached')}
+  entry.control=require('agentcontrol').new(entry.channel,rec.id,rec.generation)
+  self.entries[rec.id]=entry
+  local function command(action)return function(_,payload)return entry.control:command(action,payload)end end
+  self.registry:bind(rec.id,rec.generation,{focus=pane.focus,evictable_history=true,
+    prompt=command('prompt'),interrupt=command('interrupt'),approve=command('approve')})
+  self.registry:update(rec.id,rec.generation,{state='starting',activity='attached; waiting for its first state',
+    pid=body.pid and body.pid>0 and body.pid or nil})
+  return answer(201,{agent_id=rec.id,generation=rec.generation,lease=entry.lease})
+end
+-- sync: the TUI's frames in, the server's frames out, and the heartbeat
+function Service:_sync(entry,body)
+  local frames=body.frames or {}
+  if type(frames)~='table' or #frames>M.FRAMES_MAX then return answer(400,{error='invalid frames'})end
+  for _,f in ipairs(frames)do if type(f)~='string' or #f>65536 then return answer(400,{error='invalid frame'})end end
+  entry.last=self.clock()
+  local ch=entry.channel
+  for _,f in ipairs(frames)do ch.inbox[#ch.inbox+1]=f;ch.received=ch.received+1 end
+  local fields=entry.control:poll()
+  if entry.control.error then
+    local why=entry.control.error;self:_detach(entry)
+    return answer(409,{error=tostring(why)})
+  end
+  local rec=entry.rec
+  if fields then
+    -- a hand-started TUI's sub-agents are on its own scheduler, not this server's
+    fields.workers,fields.worker_results=nil,nil
+    self.registry:update(rec.id,rec.generation,fields)
+    self:_changed()
+  end
+  local out=ch.outbox;ch.outbox={}
+  return answer(200,{frames=#out>0 and out or json.array})
 end
 return M

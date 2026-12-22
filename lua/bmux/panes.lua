@@ -51,10 +51,11 @@ function M.new(opts)
   -- provider CLIs started in a pane without the wrapper (BMUX-337)
   self.discover=require('bmux.discover').new{registry=self.service.registry,service=self.service,
     owned=opts.owned,changed=opts.changed}
-  -- One sweep for every pane: wrapper heartbeats, dead shells and unwrapped
-  -- agents in the foreground. No per-pane timer.
+  -- One sweep for every pane: wrapper heartbeats, attached TUIs that stopped
+  -- syncing (gone within 2 s, BMUX-162), dead shells and unwrapped agents in
+  -- the foreground. No per-pane timer.
   self.timer=uv.new_timer()
-  self.timer:start(1000,1000,function()if self.server then self:sweep()end end)
+  self.timer:start(500,500,function()if self.server then self:sweep()end end)
   self.timer:unref()
   return self
 end

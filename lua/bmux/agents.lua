@@ -124,6 +124,14 @@ function Host:_record(rec)
   elseif owner and owner.entry then
     out.terminal_id=owner.entry.id;out.terminal_generation=owner.entry.generation
     for _,action in ipairs{'stop','prompt','interrupt','approve'}do out.capabilities[action]=rec.capabilities[action]==true end
+  elseif rec.attached and not rec.retired then
+    -- a TUI started by hand in a pane (BMUX-162, lua/manualfleet.lua): its
+    -- pane to focus, and the control its agent channel reports
+    if type(rec.terminal_id)=='string' and Shape.integer(rec.terminal_generation,1)then
+      out.terminal_id=rec.terminal_id;out.terminal_generation=rec.terminal_generation
+    end
+    for _,action in ipairs{'prompt','interrupt','approve'}do out.capabilities[action]=rec.capabilities[action]==true end
+    if not Shape.integer(out.input_revision,0)then out.capabilities.prompt=false end
   elseif rec.manual and type(rec.terminal_id)=='string' and Shape.integer(rec.terminal_generation,1) and not rec.retired then
     -- a wrapped agent in a server pane (BMUX-179): clients focus its terminal;
     -- no control capability comes with it
@@ -402,9 +410,12 @@ function Host:_command(b)
     local out,why=self:_resume(rec,s);if not out then return nil,why end
     self:_changed();return out
   end
-  local s=self:_session(rec);if not s or not (s.entry or s.structured) then return fail(403,'agent execution is not owned by this server')end
-  if s.structured and b.action=='approve'and not s.structured:can_approve()then return fail(409,'unsupported by provider')end
-  if s.entry then self:_refresh(s)end
+  local s=self:_session(rec)
+  -- an attached TUI is not this server's process, but it offered its control
+  if not rec.attached and (not s or not (s.entry or s.structured)) then return fail(403,'agent execution is not owned by this server')end
+  if rec.attached and b.action=='stop'then return fail(409,'unsupported by an attached agent')end
+  if s and s.structured and b.action=='approve'and not s.structured:can_approve()then return fail(409,'unsupported by provider')end
+  if s and s.entry then self:_refresh(s)end
   if b.action=='prompt'and rec.input_revision~=b.input_revision then return fail(409,'agent input revision changed')end
   if b.action=='approve'and (type(rec.request)~='table'or rec.request.id~=b.request_id)then return fail(409,'approval request changed')end
   local accepted,id=self.registry:control(rec.id,b.generation,b.action,{text=b.text,input_revision=b.input_revision,request_id=b.request_id,decision=b.decision})

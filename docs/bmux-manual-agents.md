@@ -239,6 +239,32 @@ provider wrappers (the PATH shims) are a Studio feature and are not installed
 in server panes; use `boggart ctl run` explicitly, or install a persistent set
 once with `boggart ctl hooks setup` (below).
 
+## A Boggart TUI started by hand (BMUX-162)
+
+A `boggart --tui` that Fleet launched has its own agent channel. One a person
+starts in a pane (a server pane or a Studio pane) has none, so it joins
+through the pane socket instead (`lua/tui/fleetattach.lua`,
+`lua/manualfleet.lua`): it registers as provider `attached` (source
+`attached`, with the pane's terminal id and its pid) and then syncs every
+0.3 s, sending its agent-control frames (state, approval request, command
+results) and taking the server's (bind, prompt, interrupt, approve) in the
+reply. These are the frames a launched TUI exchanges over its channel, so a
+Fleet prompt, interrupt or approval passes the same checks in the TUI's
+bridge: the input revision, an empty draft, no open dialog, the approval id.
+The server cannot stop the process, which it does not own.
+
+The row leaves the roster, with no history kept, when the TUI quits (it says
+goodbye), when its process is gone (checked every 0.5 s, so within a second),
+when its pane closes, or after 10 s without a sync. `boggart config set
+bmux.join off` (or `BOGGART_BMUX_JOIN=0` in its environment) keeps a TUI out
+of Fleet. Routes on the pane socket, all with `pane` and `pane_token`:
+`/bmux/agents/attach {name, cwd?, pid?}` -> `201 {agent_id, generation,
+lease}`; `/bmux/agents/sync {agent_id, lease, frames}` -> `{frames}`;
+`/bmux/agents/detach {agent_id, lease}`.
+
+Studio's in-process agent view does not run through a pane, so it does not
+join this way yet.
+
 ## Persistent wrappers (BMUX-47)
 
 ```sh

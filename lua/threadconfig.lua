@@ -84,6 +84,11 @@ M.KEYS = {
     user_only = true, help = "comma-separated teams you are in; MCP servers tagged for other teams stay off" },
   ["skills.import_claude"] = { valid = function(v) return v == "on" or v == "off" end, default = "on",
     user_only = true, help = "on: offer Claude Code skills (~/.claude/skills, project .claude/skills, plugins)" },
+  -- A TUI started by hand in a bmux pane joins that server's Fleet as an
+  -- attached agent (BMUX-162, lua/tui/fleetattach.lua) unless this is off.
+  ["bmux.join"] = { valid = function(v) return v == "on" or v == "off" or v == "true" or v == "false" end,
+    default = "on", user_only = true,
+    help = "on: a TUI started by hand in a bmux pane shows in that server's Fleet and takes its prompts" },
   ["mcp.connect_timeout_s"] = { valid = function(v)
       local n = tonumber(v); return n ~= nil and n > 0 and n <= 600 end, default = 5, number = true,
     user_only = true, help = "deadline in seconds for one MCP server's connect" },

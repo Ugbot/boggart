@@ -1183,7 +1183,9 @@ function M.run()
   -- uv.run("once") until the next keypress wakes us (stdin is on the loop). No
   -- poll timeout, no spin -- the process is asleep between keystrokes.
   local ok, err = pcall(function()
-    st.bridge = require('tui.agentbridge').attach(st)
+    -- a launched TUI has its agent channel; one started by hand in a bmux
+    -- pane joins that server's Fleet as an attached agent (BMUX-162)
+    st.bridge = require('tui.agentbridge').attach(st) or require('tui.fleetattach').attach(st)
     draw(st)
     local quit = false
     while not quit do

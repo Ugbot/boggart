@@ -105,7 +105,7 @@ inactive when its named session is started explicitly and joined again.
 session, Codex, Claude Code or a custom executable with quoted literal arguments.
 Profiles run in the server's working directory. An empty host gets its first
 workspace automatically. **Ctrl-B f** opens Fleet, showing the server's common
-roster across providers, including workers and foreign processes.
+roster across providers, including workers, foreign processes and Boggart TUIs started by hand in a pane (provider `attached`, BMUX-162; see bmux-manual-agents.md).
 
 Use Up/Down or j/k to select a row. Pointer clicks select rows and activate the
 displayed actions; the wheel changes selection. Available actions follow the
