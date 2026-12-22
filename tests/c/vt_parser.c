@@ -13,6 +13,16 @@ typedef struct {
 } saved_event;
 typedef struct { saved_event events[64]; size_t count; } log_events;
 
+/* osc_stream: what arrives for an OSC longer than the parser's buffer. */
+typedef struct { size_t puts, ends, prefix; uint8_t last, final; bool prefix_ok; } stream_log;
+static void stream(void *context, const lvt_event *event) {
+  stream_log *log = context;
+  if (event->type == LVT_OSC_PUT) {
+    if (!log->puts++) log->prefix_ok = event->length == LVT_OSC_CAPACITY && event->data[0] == '1' && event->data[LVT_OSC_CAPACITY - 1] == 'a';
+    log->prefix = event->length; log->last = (uint8_t)event->codepoint;
+  } else if (event->type == LVT_OSC_END) { log->ends++; log->final = event->final; }
+  else CHECK(event->type == LVT_PRINT || event->type == LVT_ESC || event->type == LVT_EXECUTE);
+}
 static void record(void *context, const lvt_event *event) {
   log_events *log = context;
   CHECK(log->count < 64);
@@ -101,6 +111,16 @@ int main(void) {
   for (unsigned i = 0; i <= LVT_OSC_CAPACITY; i++) text(&p, &log, "a");
   text(&p, &log, "\007X");
   CHECK(log.count == 1 && log.events[0].codepoint == 'X');
+  /* With osc_stream (BMUX-330) the same string is delivered, not dropped:
+   * the buffer as a prefix, every later byte, and the terminator. */
+  for (int cancel = 0; cancel < 2; cancel++) {
+    stream_log sl = {0}; lvt_init(&p); p.osc_stream = true;
+    lvt_feed(&p, (const uint8_t *)"\033]1", 3, stream, &sl);
+    for (unsigned i = 1; i < LVT_OSC_CAPACITY + 10; i++) lvt_feed(&p, (const uint8_t *)(i == LVT_OSC_CAPACITY + 9 ? "z" : "a"), 1, stream, &sl);
+    lvt_feed(&p, (const uint8_t *)(cancel ? "\030" : "\007"), 1, stream, &sl);
+    CHECK(sl.puts == 10 && sl.prefix_ok && sl.prefix == LVT_OSC_CAPACITY && sl.last == 'z');
+    CHECK(sl.ends == 1 && sl.final == (cancel ? 0x18 : 0x07) && p.state == LVT_GROUND);
+  }
 
   const unsigned char utf[] = { 'A', 0xc3, 0xa9, 0xe6, 0x97, 0xa5, 0xf0, 0x9f, 0x92, 0xbb };
   start(&p, &full);

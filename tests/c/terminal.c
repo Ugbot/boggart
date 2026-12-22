@@ -129,7 +129,7 @@ static void alternate_and_replies(void) {
   feed(t, "\033[?47h"); row_text(t, 2, "3     "); feed(t, "\033[?1047l\033[?47h"); row_text(t, 2, "      ");
   feed(t, "\033[?47l\033[?1048h\033[H\033[?1048l"); CHECK(bterm_state(t).x == 2 && bterm_state(t).y == 1);
   feed(t, "\033[c\033[>c\033[5n\033[6n\033[?6n\033[2;3r\033[?6h\033[6n");
-  const char *expected = "\033[?1;2c\033[>0;1;0c\033[0n\033[2;3R\033[?2;3R\033[1;1R";
+  const char *expected = "\033[?62;4;22c\033[>0;1;0c\033[0n\033[2;3R\033[?2;3R\033[1;1R";
   CHECK(r.length == strlen(expected) && !memcmp(r.bytes, expected, r.length));
   feed(t, "\033[?1;25;1004;2004h\033=\033[5 q");
   CHECK((bterm_state(t).modes & (BT_APP_CURSOR | BT_CURSOR_VISIBLE | BT_FOCUS | BT_BRACKETED_PASTE | BT_APP_KEYPAD))
@@ -352,9 +352,11 @@ static void dcs_requests(void) {
   feed(t, "\033P+q544e;436F;6E6F6E65;524742\033\\");
   replied(&r, "\033P1+r544E=787465726D2D323536636F6C6F72\033\\\033P1+r436F=323536\033\\\033P1+r524742\033\\");
   feed(t, "\033P+qzz;\033\\\033P1000p%begin\033\\\033Pq#0;2;0;0;0#0~~\033\\"); replied(&r, "");
-  /* APC (kitty graphics, glyph protocol) is consumed: no cells, no reply. */
-  feed(t, "\033[H\033_Ga=q,i=1;AAAA\033\\X\033_ignored\x07still\033\\");
-  CHECK(cell(t, 0, 0) == 'X' && cell(t, 0, 1) == 0); replied(&r, "");
+  /* APC: a kitty graphics query is answered (BMUX-330) and leaves no cells;
+   * any other APC string is consumed unanswered. */
+  feed(t, "\033[H\033_Ga=q,i=1,s=1,v=1,f=24;AAAA\033\\X\033_ignored\x07still\033\\");
+  CHECK(cell(t, 0, 0) == 'X' && cell(t, 0, 1) == 0); replied(&r, "\033_Gi=1;OK\033\\");
+  feed(t, "\033_Ga=q,i=2;AAAA\033\\"); replied(&r, "\033_Gi=2;EINVAL:bad image size\033\\");
   bterm_destroy(t);
 }
 int main(void) {

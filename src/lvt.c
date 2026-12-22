@@ -2,7 +2,7 @@
  * Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors
  * SPDX-License-Identifier: MIT; see THIRD_PARTY/ghostty-LICENSE.
  * Adaptation: ordered raw OSC events with bounded payload storage; typed OSC
- * dispatch is a separate layer. UTF-8 decoding uses scalar range checks rather
+ * dispatch is a separate layer. Over-long OSC strings can stream (osc_stream). UTF-8 decoding uses scalar range checks rather
  * than copying the upstream decoder's third-party DFA tables.
  */
 #include "lvt.h"
@@ -56,7 +56,10 @@ static void action(lvt_parser *p, lvt_action a, uint8_t c, lvt_event *e) {
     case LVT_A_APC_PUT: e->type = LVT_APC_PUT; e->codepoint = c; break;
     case LVT_A_OSC_PUT:
       if (p->osc_length < LVT_OSC_CAPACITY) p->osc[p->osc_length++] = c;
-      else p->osc_overflow = true;
+      else {
+        p->osc_overflow = true;
+        if (p->osc_stream) { e->type = LVT_OSC_PUT; e->codepoint = c; e->data = p->osc; e->length = p->osc_length; }
+      }
       break;
     default: break;
   }
@@ -71,7 +74,7 @@ void lvt_next(lvt_parser *p, uint8_t c, lvt_event events[3]) {
         if (c != 0x18 && c != 0x1a && !p->osc_overflow && p->osc_length) {
           events[0].type = LVT_OSC; events[0].data = p->osc;
           events[0].length = p->osc_length; events[0].final = c;
-        }
+        } else if (p->osc_overflow && p->osc_stream) { events[0].type = LVT_OSC_END; events[0].final = c; }
         break;
       case LVT_DCS_PASSTHROUGH: events[0].type = LVT_DCS_UNHOOK; break;
       case LVT_SOS_PM_APC_STRING: events[0].type = LVT_APC_END; break;

@@ -93,6 +93,7 @@ function TerminalView:new(opts)
         if accepted and (kind=='key' or kind=='paste')then self:scroll_to_bottom()end
         return accepted
       end)
+    self:report_cell_size()
     self.terminal:focus(false); self:sync(true)
   end
 end
@@ -102,7 +103,7 @@ function TerminalView:try_close(close)
   if self.manual_pane then require('core.manualagents').revoke(self)end
   if self.terminal and self.owns_terminal then self.terminal:close() end
   if self.render_context then getmetatable(self.render_context).__close(self.render_context)end
-  self.terminal=nil; self.input=nil; self.render_context=nil; self.render_source=nil; self.selection=nil; close()
+  self.terminal=nil; self.input=nil; self.render_context=nil; self.render_source=nil; self.selection=nil; self.image_cache=nil; close()
 end
 function TerminalView:send(bytes)
   if self.dead or not self.terminal or #bytes==0 or self.remote and not self.remote:can_control()then return false end
@@ -175,6 +176,7 @@ function TerminalView:resize_to_fit()
   -- New/hidden views have no layout yet. Keep the initial PTY geometry until
   -- they do: a transient 1x1 resize can put applications into a startup pager.
   if self.size.x<=0 or self:body_height()<=0 then return end
+  self:report_cell_size()
   local cols=common.clamp(math.floor(self.size.x/self.cw),1,4096)
   local rows=common.clamp(math.floor(self:body_height()/self.lh),1,4096)
   if self.remote then self.remote:resize(cols,rows);return end
@@ -185,6 +187,17 @@ function TerminalView:resize_to_fit()
   if cols~=self.cols then self.selection=nil;self.selecting=false end
   if self.terminal then self.terminal:resize(cols,rows) end
   self.cols,self.rows=cols,rows; self:sync(true)
+end
+-- The terminal sizes inline images in cells of this many pixels, and answers
+-- XTWINOPS pixel queries with it (image tools size their output from those).
+-- An attached pane's cells are the server's business.
+function TerminalView:report_cell_size()
+  local t=self.terminal
+  if self.remote or not t or not t.cell_size then return end
+  local w,h=math.max(1,math.floor(self.cw+0.5)),math.max(1,math.floor(self.lh+0.5))
+  if w~=self.reported_cw or h~=self.reported_lh then
+    self.reported_cw,self.reported_lh=w,h; pcall(t.cell_size,t,w,h)
+  end
 end
 function TerminalView:header_height()return self.remote_header and self.remote_header:height(self.size.x) or 0 end
 function TerminalView:body_height()return math.max(0,self.size.y-self:header_height())end
@@ -567,6 +580,38 @@ function TerminalView:visible_row(index)
   if index<=self.history_rows then return self.terminal:row(index,true) end
   return self.terminal:row(index-self.history_rows)
 end
+-- Inline images (kitty graphics, sixel, iTerm2; BMUX-330) are drawn over the
+-- cells they were placed on, scaled from the cell size they were placed with
+-- to the current one, so zoom keeps them in step with the text. Decoded
+-- images are cached by serial, which changes whenever the pixels do; ones no
+-- longer placed are let go. PNG/JPEG/GIF are decoded at the drawn size, since
+-- draw_image uploads the whole image every frame.
+function TerminalView:draw_images(ox,oy,first,last)
+  local t=self.terminal
+  if self.remote or not t or not t.images then return end
+  local list=t:images()
+  if #list==0 then self.image_cache=nil;return end
+  local cache,seen=self.image_cache or {},{}
+  for _,g in ipairs(list) do
+    local w=math.max(1,math.floor(g.display_width*self.cw/math.max(1,g.cell_width)+0.5))
+    local h=math.max(1,math.floor(g.display_height*self.lh/math.max(1,g.cell_height)+0.5))
+    local line=self.history_rows+g.row
+    local key=g.serial..'@'..w..'x'..h
+    seen[key]=true
+    if line<=last and line+math.ceil(h/self.lh)>first then
+      local img=cache[key]
+      if img==nil then
+        local data=t:image_data(g.serial); local ok,decoded=false,nil
+        if data and g.format=='rgba' then ok,decoded=pcall(renderer.image_from_rgba,data,g.width,g.height)
+        elseif data then ok,decoded=pcall(renderer.image_from_bytes,data,w,h) end
+        img=ok and decoded or false; cache[key]=img
+      end
+      if img then renderer.draw_image(img,ox+(g.col-1)*self.cw,oy+(line-1)*self.lh,w,h) end
+    end
+  end
+  for key in pairs(cache) do if not seen[key] then cache[key]=nil end end
+  self.image_cache=cache
+end
 function TerminalView:draw()
   self:draw_background(COLORS.background or style.background); core.push_clip_rect(self.position.x,self.position.y,self.size.x,self.size.y)
   local header=self:header_height()
@@ -580,6 +625,7 @@ function TerminalView:draw()
     self.render_theme.foreground=COLORS.foreground or style.text
     self.render_theme.background=COLORS.background or style.background
     self.render_context:draw(ox,oy,self.cw,self.lh,first,last)
+    self:draw_images(ox,oy,first,last)
     self:draw_selection(ox,oy,first,last)
     local state=self.state; local cursor=state and self.history_rows+state.row
     if state and (state.modes&terminal.CURSOR_VISIBLE)~=0 and not self.dead and cursor>=first and cursor<=last then

@@ -23,7 +23,12 @@ typedef struct { lvt_state state; lvt_action action; } lvt_effect;
 typedef enum {
   LVT_NONE, LVT_PRINT, LVT_EXECUTE, LVT_CSI, LVT_ESC, LVT_OSC,
   LVT_DCS_HOOK, LVT_DCS_PUT, LVT_DCS_UNHOOK,
-  LVT_APC_START, LVT_APC_PUT, LVT_APC_END
+  LVT_APC_START, LVT_APC_PUT, LVT_APC_END,
+  /* Only with osc_stream set: an OSC string longer than LVT_OSC_CAPACITY.
+   * Each byte past the buffer arrives as LVT_OSC_PUT (codepoint), with the
+   * full buffered prefix in data/length; LVT_OSC_END (final = terminator,
+   * 0x18/0x1a when cancelled) closes it instead of an LVT_OSC. */
+  LVT_OSC_PUT, LVT_OSC_END
 } lvt_event_type;
 
 #define LVT_MAX_INTERMEDIATES 4
@@ -46,6 +51,9 @@ typedef struct {
   uint8_t osc[LVT_OSC_CAPACITY];
   size_t osc_length;
   bool osc_overflow;
+  /* Set by a consumer that takes payloads too large to buffer (inline image
+   * files). Off by default: an over-long OSC is then dropped whole. */
+  bool osc_stream;
   uint32_t utf8_acc;
   uint8_t utf8_need, utf8_low, utf8_high;
 } lvt_parser;

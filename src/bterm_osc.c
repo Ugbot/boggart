@@ -110,6 +110,7 @@ static void shell_mark(bterm *t, const bosc_command *c) {
 }
 void bt_osc(bterm *t, const lvt_event *event) {
   uint8_t scratch[BOSC_MAX_PAYLOAD]; bosc_command c;
+  if (bt_osc_image(t, event->data, event->length)) return;
   if (!bosc_parse(event->data, event->length, event->final == 7, scratch, &c)) return;
   if (c.type == BOSC_HYPERLINK) {
     bt_set_link(t, (llink_value){ (const char *)c.value.link.id.data, (const char *)c.value.link.uri.data,

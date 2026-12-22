@@ -62,7 +62,7 @@ static void wipe(bterm *t, size_t y, bool selective) {
 /* selective: DECSED (CSI ? J), which leaves DECSCA-protected cells alone. */
 static void display_erase(bterm *t, unsigned p, bool selective) {
   bt_cursor c = bt_active(t)->cursor;
-  if (p == 3) { lpage_clear_history(t->buffers[0].screen); return; }
+  if (p == 3) { lpage_clear_history(t->buffers[0].screen); bt_images_clear_history(t); return; }
   if (p > 2) return;
   if (p == 0) {
     if (c.y == 0 && c.x == 0) p = 2;
@@ -183,19 +183,22 @@ static void xtgettcap(bterm *t) {
 }
 void bt_dcs_hook(bterm *t, const lvt_event *e) {
   t->dcs = BT_DCS_NONE; t->dcs_length = 0; t->dcs_overflow = false;
+  if (!e->nintermediates && e->final == 'q') { t->dcs = BT_DCS_SIXEL; bt_sixel_start(t, e); return; }
   if (e->nintermediates != 1 || e->final != 'q') return;
   if (e->intermediates[0] == '$') t->dcs = BT_DCS_DECRQSS;
   else if (e->intermediates[0] == '+') t->dcs = BT_DCS_XTGETTCAP;
 }
 void bt_dcs_put(bterm *t, uint8_t byte) {
   if (t->dcs == BT_DCS_NONE) return;
+  if (t->dcs == BT_DCS_SIXEL) { bt_sixel_put(t, byte); return; }
   /* DECRQSS requests are at most two bytes; Ghostty drops a longer one. */
   size_t limit = t->dcs == BT_DCS_DECRQSS ? 2 : BT_DCS_CAPACITY;
   if (t->dcs_length >= limit) { t->dcs_overflow = true; return; }
   t->dcs_data[t->dcs_length++] = byte;
 }
 void bt_dcs_unhook(bterm *t) {
-  if (!t->dcs_overflow) {
+  if (t->dcs == BT_DCS_SIXEL) bt_sixel_end(t);
+  else if (!t->dcs_overflow) {
     if (t->dcs == BT_DCS_DECRQSS) decrqss(t);
     else if (t->dcs == BT_DCS_XTGETTCAP) xtgettcap(t);
   }
@@ -205,7 +208,8 @@ static void device_reply(bterm *t, const lvt_event *e, uint8_t prefix) {
   unsigned p = e->nparams ? e->params[0] : 0;
   if (e->final == 'c') {
     if (p) return;
-    if (!prefix) bt_reply(t, "\033[?1;2c", 7);
+    /* VT220 with sixel (4) and ANSI colour (22): image tools look for the 4. */
+    if (!prefix) bt_reply(t, "\033[?62;4;22c", 11);
     else if (prefix == '>') bt_reply(t, "\033[>0;1;0c", 9);
   } else if (p == 5 && !prefix) bt_reply(t, "\033[0n", 4);
   else if (p == 6 && (!prefix || prefix == '?')) {

@@ -99,7 +99,7 @@ Legend: ✅ have · ◐ partial · ❌ absent · — not applicable.
 | Repo index / code search | ✅ `code_index` / `code_search`, **+ LLM Station** (BM25, AST, call graphs) | ✅ | ◐ | ✅ | ◐ | ✅ Wiki/DeepWiki |
 | **LSP** | ✅ **via LLM Station** (`mcp__llm-station__*`, auto-detected) | ✅ (2026-02-03) | ◐ plugin | ✅ | ❌ | ✅ |
 | **Web search / fetch** | ✅ `web_fetch` (text, links, private-address guard) + `web_search` (Brave / SearXNG / any JSON API, `/websearch`) | ✅ | ✅ | ✅ | ◐ | ✅ + MCP search |
-| Image input / display | ✅ images on every wire (`read`, `/image`, attachments); Studio pastes, drops and previews them and shows thumbnails in the chat | ✅ in-terminal | ✅ | ◐ | ◐ | ✅ |
+| Image input / display | ✅ images on every wire (`read`, `/image`, attachments); Studio pastes, drops and previews them and shows thumbnails in the chat; terminal panes show kitty, sixel and iTerm2 inline images | ✅ in-terminal | ✅ | ◐ | ◐ | ✅ |
 | Voice input | ✅ opt-in (whisper) | ❌ | ❌ | ❌ | ❌ | ◐ |
 | Session export | ✅ md/json (`/export`, `boggart sessions export`) | ✅ md/jsonl/html | ✅ | ✅ + share links | ✅ JSONL | ✅ API |
 | Mid-turn steering | ◐ Ctrl-C / pause / kill | ✅ inject mid-stream | ✅ | ✅ | ✅ | ✅ |

@@ -66,6 +66,7 @@ void bt_erase(bterm *t, size_t y, size_t x, size_t n) {
 void bt_wipe_row(bterm *t, size_t y) {
   bt_erase(t, y, 0, t->columns);
   lpage_mark(bt_active(t)->screen, y, LP_MARK_NONE);
+  bt_images_wipe_row(t, y);
 }
 bool bt_erase_protects(bterm *t, bool selective) {
   return selective || bt_active(t)->protect_mode == BT_PROTECT_ISO;
@@ -116,6 +117,7 @@ void bt_scroll(bterm *t, size_t top, size_t bottom, int amount, bool history) {
   lpage_screen *s = bt_active(t)->screen;
   require(t, lpage_scroll(s, top, bottom, amount, history && !t->active, id));
   lstyle_release(lpage_styles(s), id);
+  bt_images_scroll(t, top, bottom, amount, history);
 }
 void bt_edit(bterm *t, size_t n, bool insert) {
   bt_buffer *b = bt_active(t);
@@ -408,9 +410,13 @@ static void event(void *context, const lvt_event *e) {
     case LVT_DCS_HOOK: bt_dcs_hook(t, e); break;
     case LVT_DCS_PUT: bt_dcs_put(t, (uint8_t)e->codepoint); break;
     case LVT_DCS_UNHOOK: bt_dcs_unhook(t); break;
-    /* APC strings (kitty graphics, the glyph protocol) are consumed whole and
-     * dropped: the parser keeps them off the grid, and an unanswered kitty
-     * query is how a client learns graphics are unsupported. */
+    /* APC: kitty graphics. Other APC strings (the glyph protocol) are
+     * consumed unanswered, which is how their clients learn they are off. */
+    case LVT_APC_START: bt_apc_start(t); break;
+    case LVT_APC_PUT: bt_apc_put(t, (uint8_t)e->codepoint); break;
+    case LVT_APC_END: bt_apc_end(t); break;
+    case LVT_OSC_PUT: bt_osc_long_put(t, e); break;
+    case LVT_OSC_END: bt_osc_long_end(t, e); break;
     default: break;
   }
 }
@@ -424,10 +430,11 @@ bterm *bterm_create(size_t columns, size_t rows, size_t history_limit, bterm_rep
   t->ignore_keypad_numlock = t->alt_prefix = true;
   t->focused = true; bt_charset_default(&t->charset);
   for (size_t x = 8; x < columns; x += 8) t->tabs[x] = true;
-  lvt_init(&t->parser); return t;
+  /* iTerm2 inline images are OSC strings far longer than the parser buffers. */
+  lvt_init(&t->parser); t->parser.osc_stream = true; return t;
 }
 void bterm_destroy(bterm *t) {
-  if (t) { lpage_destroy(t->buffers[0].screen); lpage_destroy(t->buffers[1].screen); free(t->notifications); free(t); }
+  if (t) { lpage_destroy(t->buffers[0].screen); lpage_destroy(t->buffers[1].screen); free(t->notifications); bt_images_free(t); free(t); }
 }
 bool bterm_feed(bterm *t, const uint8_t *bytes, size_t length) {
   if (t->failed) return false;
@@ -436,6 +443,7 @@ bool bterm_feed(bterm *t, const uint8_t *bytes, size_t length) {
 bool bterm_finish(bterm *t) { if (t->failed) return false; lvt_finish(&t->parser, event, t); return !t->failed; }
 void bterm_clear_history(bterm *t) {
   if (t->buffers[0].screen) lpage_clear_history(t->buffers[0].screen);
+  bt_images_clear_history(t);
 }
 bool bterm_reset(bterm *t) {
   free(t->notifications); t->notifications = NULL;
@@ -463,7 +471,8 @@ bool bterm_reset(bterm *t) {
   bt_charset_default(&t->charset); t->protect = false; t->dcs = BT_DCS_NONE; t->dcs_length = 0;
   memset(t->tabs, 0, sizeof t->tabs);
   for (size_t x = 8; x < t->columns; x += 8) t->tabs[x] = true;
-  lvt_init(&t->parser); return !t->failed;
+  bt_images_reset(t);
+  lvt_init(&t->parser); t->parser.osc_stream = true; return !t->failed;
 }
 bterm_status bterm_state(const bterm *t) {
   const bt_cursor *c = &t->buffers[t->active].cursor;
@@ -488,8 +497,10 @@ bool bterm_resize_guarded(bterm *t,size_t columns,size_t rows,bool (*check)(void
     for (unsigned i=0;i<2;i++) lpage_resize_abort(plans[i]);
     return false;
   }
+  int64_t moved[2]={0,0};
   for (unsigned i=0;i<2;i++) if (plans[i]) {
     bt_buffer *b=&t->buffers[i]; lpage_position p=lpage_resize_cursor(plans[i]);
+    moved[i]=(int64_t)p.y-(int64_t)b->cursor.y;
     b->cursor=(bt_cursor){p.x,p.y,p.pending_wrap};
     if (b->saved.valid) {
       p=lpage_resize_saved(plans[i]); b->saved.cursor=(bt_cursor){p.x,p.y,p.pending_wrap};
@@ -502,6 +513,8 @@ bool bterm_resize_guarded(bterm *t,size_t columns,size_t rows,bool (*check)(void
   }
   t->columns=columns; t->rows=rows; t->top=0; t->bottom=rows-1; t->left=0; t->right=columns-1;
   t->mouse_motion.valid=false; t->mouse_cell_width=t->mouse_cell_height=0;
+  /* Images ride with their text, which moved as the cursor row did. */
+  for (unsigned i=0;i<2;i++) bt_images_shift(t,i,moved[i]);
   return true;
 }
 bool bterm_resize(bterm *t,size_t columns,size_t rows) { return bterm_resize_guarded(t,columns,rows,NULL,NULL); }

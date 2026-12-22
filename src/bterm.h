@@ -119,6 +119,34 @@ bterm_status bterm_state(const bterm *terminal);
 const lpage_screen *bterm_screen(const bterm *terminal);
 const lpage_style *bterm_style(const bterm *terminal, uint32_t id);
 const llink_value *bterm_link(const bterm *terminal, uint32_t id);
+/* Inline images (kitty graphics, sixel, iTerm2 OSC 1337 File). The terminal
+ * keeps each image's pixels or file bytes and where it was placed; a renderer
+ * draws them over the grid. RGBA is 8-bit straight alpha, row-major; PNG, JPEG
+ * and GIF are the file bytes the application sent, left for the renderer to
+ * decode. */
+typedef enum { BTERM_IMAGE_RGBA = 1, BTERM_IMAGE_PNG, BTERM_IMAGE_JPEG, BTERM_IMAGE_GIF } bterm_image_format;
+typedef struct {
+  /* serial names the stored pixels: it changes whenever they do, so a
+   * renderer can cache its decoded texture under it. */
+  uint64_t serial;
+  uint32_t id, placement;   /* kitty image/placement ids; 0 when anonymous */
+  bterm_image_format format;
+  uint32_t width, height;   /* source pixels */
+  const uint8_t *data; size_t size;
+  /* Anchor cell: row is relative to the top of the active screen and is
+   * negative once the image has scrolled into history (row -1 is the newest
+   * history row). columns x rows is the footprint the cursor moved over. */
+  int64_t row; size_t column, columns, rows;
+  /* Drawn size in pixels of a cell_width x cell_height cell: a renderer whose
+   * cells are another size scales by its own cell over this one. */
+  uint32_t display_width, display_height, cell_width, cell_height;
+  int32_t z;
+} bterm_image;
+/* Placements on the active screen, oldest first. Fills up to capacity and
+ * returns the total. Data borrows expire on the next feed/reset/resize. */
+size_t bterm_images(const bterm *terminal, bterm_image *images, size_t capacity);
+/* Bumped by every image or placement change, so a host can skip work. */
+uint64_t bterm_images_generation(const bterm *terminal);
 /* Diagnostic stream state, borrowed until the next feed/reset. */
 const lvt_parser *bterm_parser(const bterm *terminal);
 void bterm_ack_damage(bterm *terminal);

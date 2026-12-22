@@ -30,9 +30,10 @@ typedef struct {
   uint8_t protect_mode; /* BT_PROTECT_*, never reset by EPA (see bt_erase_cells) */
 } bt_buffer;
 /* DCS requests this terminal answers; anything else is consumed unanswered. */
-enum { BT_DCS_NONE, BT_DCS_DECRQSS, BT_DCS_XTGETTCAP };
+enum { BT_DCS_NONE, BT_DCS_DECRQSS, BT_DCS_XTGETTCAP, BT_DCS_SIXEL };
 #define BT_DCS_CAPACITY 1024
 typedef struct bt_notifications bt_notifications;
+typedef struct bt_images bt_images;
 struct bterm {
   lvt_parser parser;
   bt_buffer buffers[2];
@@ -61,6 +62,7 @@ struct bterm {
   uint8_t dcs, dcs_data[BT_DCS_CAPACITY];
   size_t dcs_length;
   bool dcs_overflow;
+  bt_images *images; /* allocated by the first image sequence */
 };
 static inline bt_buffer *bt_active(bterm *t) { return &t->buffers[t->active]; }
 void bt_set_pen(bterm *t, lpage_style pen);
@@ -96,4 +98,23 @@ void bt_csi(bterm *t, const lvt_event *event);
 void bt_sgr(bterm *t, const lvt_event *event);
 void bt_osc(bterm *t, const lvt_event *event);
 void bt_emit(bterm *t, const bosc_command *command);
+/* Inline images, bterm_image.c. */
+void bt_apc_start(bterm *t);
+void bt_apc_put(bterm *t, uint8_t byte);
+void bt_apc_end(bterm *t);
+/* An OSC that may be an iTerm2 image: a whole one, or one too long to buffer
+ * arriving byte by byte (lvt osc_stream). */
+bool bt_osc_image(bterm *t, const uint8_t *data, size_t length);
+void bt_osc_long_put(bterm *t, const lvt_event *event);
+void bt_osc_long_end(bterm *t, const lvt_event *event);
+void bt_sixel_start(bterm *t, const lvt_event *event);
+void bt_sixel_put(bterm *t, uint8_t byte);
+void bt_sixel_end(bterm *t);
+/* Placements follow the rows they sit on. */
+void bt_images_scroll(bterm *t, size_t top, size_t bottom, int amount, bool history);
+void bt_images_wipe_row(bterm *t, size_t row);
+void bt_images_clear_history(bterm *t);
+void bt_images_shift(bterm *t, unsigned buffer, int64_t rows);
+void bt_images_reset(bterm *t);
+void bt_images_free(bterm *t);
 #endif

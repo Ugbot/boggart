@@ -34,7 +34,10 @@ excess parameters suppress dispatch. Cancellation/restart and DCS/APC lifetime
 events are preserved.
 
 OSC events carry up to 4096 raw payload bytes. Overflow drops the entire
-command; CAN/SUB cancel it. This deliberately separates the mechanism from
+command; CAN/SUB cancel it. A consumer that sets `osc_stream` (the terminal
+does, for iTerm2 inline images) instead gets each byte past the buffer as
+`LVT_OSC_PUT`, with the buffered prefix attached, and `LVT_OSC_END` carrying the
+terminator (0x18/0x1a when cancelled). This deliberately separates the mechanism from
 typed OSC handling (BMUX-17). The callback must not treat an OSC event as proof
 that a command is valid. Title, cwd, hyperlinks, notifications and shell marks
 need their own validation and dispatch. Grid semantics and Ghostty differential
@@ -191,8 +194,9 @@ position and other modes stay. DECSCA (`CSI 1 " q`) and SPA/EPA (`ESC V`/`ESC
 W`) write protected cells. DECSED/DECSEL (`CSI ? J`/`CSI ? K`) skip them, and
 after SPA so do ED, EL and ECH until a DECSCA or reset. DCS answers DECRQSS
 (`m`, ` q`, `r`, and `s` with DECLRMM; anything else gets `ESC P 0 $ r`) and
-XTGETTCAP for `TN`, `Co`, `colors` and `RGB`; other DCS strings, and every APC
-string (kitty graphics is not implemented), are consumed without a reply. Live PTY
+XTGETTCAP for `TN`, `Co`, `colors` and `RGB`; DCS `q` is sixel (below); other
+DCS strings, and APC strings other than kitty graphics, are consumed without a
+reply. DA1 answers `CSI ? 62 ; 4 ; 22 c`: the 4 announces sixel. Live PTY
 consumers are not yet implemented. The pinned Ghostty differential suite is
 BMUX-23. Keep BMUX-16 open until vim, htop, less and tmux rendering is verified
 through the integrated terminal; these C tests do not satisfy that app gate.
@@ -629,3 +633,34 @@ recycles. `tests/terminal_graphemes.lua` checks complete UTF-8 text, links, JSON
 copies, mode queries, fragmentation, and finalizers closing/mutating the terminal
 inside row/snapshot allocation. Studio's existing terminal view and scalar
 width/prefix renderer still require integration before BMUX-19 can close.
+
+## Inline images (BMUX-330)
+
+`src/bterm_image.c` takes three image protocols and keeps, per screen, what was
+sent and where it was placed; `bterm_images()` lists the active screen's
+placements and Studio's terminal pane draws them over the cells
+(`TerminalView:draw_images`). Lua sees `terminal:images()` (metadata and a
+generation) and `terminal:image_data(serial)` (the bytes), and the host reports
+its cell size with `terminal:cell_size(w, h)`, which also answers XTWINOPS 14/16.
+
+- **kitty graphics** (APC `G`): actions `t`, `T`, `p`, `d` (`a`/`i`/`c`/`z`,
+  uppercase frees data) and `q`; formats 24, 32 and 100 (PNG); direct
+  transmission with `m=1` chunking; `c`/`r` sizing, `z`, `C=1` and `q`. Replies
+  go to commands that carry an `i`. File, temp-file and shared-memory media,
+  `o=z` compression, animation and Unicode placeholders are refused with an
+  error.
+- **sixel** (DCS `q`): raster attributes, RGB and HLS colour registers, the
+  VT340 default palette and repeats. Undrawn pixels are transparent. The cursor
+  ends on the row below the image, at its left column.
+- **iTerm2** (OSC `1337;File=`): `inline=1` PNG, JPEG or GIF with `width` and
+  `height` in cells, `px`, `%` or `auto` and `preserveAspectRatio`; an image
+  wider than the screen is shrunk to fit. Files far beyond the OSC buffer stream
+  through (`osc_stream`). `MultipartFile` is not supported.
+
+RGBA pixels are stored decoded; PNG/JPEG/GIF stay as the file bytes (the core
+reads only the header for the size) and the renderer decodes them. One image is
+capped at 64 MiB and a terminal's images at 256 MiB, past which the oldest go,
+unplaced ones first. Placements move with their rows when the screen scrolls,
+into history and out of it with the row they sit on, and with the cursor row on
+resize. ED 2/ED 3, the rows 1049 wipes, and RIS drop them; a scroll region drops
+the ones it pushes out. Images are not yet carried to attached (remote) panes.

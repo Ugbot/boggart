@@ -810,6 +810,56 @@ static int l_events(lua_State *L) {
   }
   lua_pushinteger(L,(lua_Integer)dropped_count); return 2;
 }
+/* images() -> {placement...}, generation. Metadata only: the bytes come from
+ * image_data(serial), so a renderer that cached a texture copies nothing. The
+ * placements are copied into a rooted userdata before any table is built,
+ * since a finalizer run by allocation may feed or close the terminal. */
+static int l_images(lua_State *L) {
+  terminal *t=check(L); size_t n=bterm_images(t->term,NULL,0);
+  bterm_image *copy=lua_newuserdatauv(L,(n ? n : 1)*sizeof *copy,0);
+  t=check(L); size_t now=bterm_images(t->term,copy,n); if (now<n) n=now;
+  uint64_t generation=bterm_images_generation(t->term);
+  static const char *formats[]={"","rgba","png","jpeg","gif"};
+  lua_createtable(L,(int)n,0);
+  for (size_t i=0;i<n;i++) {
+    const bterm_image *g=&copy[i];
+    lua_createtable(L,0,16);
+    integer(L,"serial",(lua_Integer)g->serial); integer(L,"id",g->id); integer(L,"placement",g->placement);
+    lua_pushstring(L,formats[g->format]); lua_setfield(L,-2,"format");
+    integer(L,"width",g->width); integer(L,"height",g->height); integer(L,"size",(lua_Integer)g->size);
+    integer(L,"row",(lua_Integer)g->row+1); integer(L,"col",(lua_Integer)g->column+1);
+    integer(L,"columns",(lua_Integer)g->columns); integer(L,"rows",(lua_Integer)g->rows);
+    integer(L,"display_width",g->display_width); integer(L,"display_height",g->display_height);
+    integer(L,"cell_width",g->cell_width); integer(L,"cell_height",g->cell_height); integer(L,"z",g->z);
+    lua_rawseti(L,-2,(lua_Integer)i+1);
+  }
+  lua_remove(L,-2); lua_pushinteger(L,(lua_Integer)generation); return 2;
+}
+static bool image_by_serial(bterm *term,uint64_t serial,bterm_image *out) {
+  size_t n=bterm_images(term,NULL,0);
+  bterm_image *all=n ? malloc(n*sizeof *all) : NULL;
+  if (n && !all) return false;
+  n=bterm_images(term,all,n); bool found=false;
+  for (size_t i=0;i<n && !found;i++) if (all[i].serial==serial) { *out=all[i]; found=true; }
+  free(all); return found;
+}
+/* image_data(serial) -> bytes | nil. The buffer is allocated first and the
+ * image looked up again after, so a finalizer that dropped it yields nil. */
+static int l_image_data(lua_State *L) {
+  lua_Integer serial=luaL_checkinteger(L,2); bterm_image g;
+  if (!image_by_serial(check(L)->term,(uint64_t)serial,&g)) { lua_pushnil(L); return 1; }
+  size_t size=g.size; luaL_Buffer b; char *dst=luaL_buffinitsize(L,&b,size);
+  if (!image_by_serial(check(L)->term,(uint64_t)serial,&g) || g.size!=size) { lua_pushnil(L); return 1; }
+  memcpy(dst,g.data,size); luaL_pushresultsize(&b,size); return 1;
+}
+/* cell_size(width, height): the host's cell in pixels, for image footprints
+ * and XTWINOPS pixel reports. */
+static int l_cell_size(lua_State *L) {
+  lua_Integer w=luaL_checkinteger(L,2),h=luaL_checkinteger(L,3);
+  luaL_argcheck(L,w>=0 && w<=4096,2,"cell width must be in 0..4096");
+  luaL_argcheck(L,h>=0 && h<=4096,3,"cell height must be in 0..4096");
+  bterm_set_cell_size(check(L)->term,(uint32_t)w,(uint32_t)h); return 0;
+}
 static int l_source(lua_State *L) {
   lua_createtable(L, 0, 1);
   lua_createtable(L, (int)(sizeof terminal_source_files / sizeof terminal_source_files[0]), 0);
@@ -829,6 +879,7 @@ int luaopen_boggart_terminal(lua_State *L) {
     {"geometry",l_geometry}, {"process_revision",l_process_revision},
     {"watch",l_watch},{"watch_state",l_watch_state},
     {"width",l_width}, {"take",l_take},
+    {"images",l_images}, {"image_data",l_image_data}, {"cell_size",l_cell_size},
     {"clipboard_reply", l_clipboard_reply}, {"usage", l_usage}, {"close", l_close}, {"__gc", l_close}, {"__close", l_close}, {NULL, NULL} };
   luaL_newmetatable(L, TERMINAL_MT); luaL_setfuncs(L, methods, 0); boggart_terminal_input_methods(L); lua_pushvalue(L, -1); lua_setfield(L, -2, "__index"); lua_pop(L, 1);
   lua_newtable(L); lua_pushcfunction(L, l_new); lua_setfield(L, -2, "new");
