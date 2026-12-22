@@ -12,6 +12,10 @@
 --   * a missing deliverable fails the child after one resumed retry
 --   * the deadline and the output-token budget kill the stub's process group
 --   * an unknown backend is refused with the exact tool error
+--   * the child's environment carries none of the serve's endpoint, keys or
+--     BOGGART_* names (BSWARM-65); BOGGART_FOREIGN_ENV_KEEP passes one on purpose
+--   * Claude's own USD cap stops with stop budget_usd, not token_budget, and
+--     the cost it reported is on the child row; codex refuses budget_usd
 --   * the pure policy: chat refuses, plan/manual are read-only, no allow list
 -- (smart mode, where an edit-capable foreign spawn asks first, is
 -- tests/spawn_foreign_ask.lua; this one runs the thread in auto)
@@ -39,6 +43,26 @@ do
   ck(FA.is_bypass("--dangerously-skip-permissions") and FA.is_bypass("bypassPermissions")
     and FA.is_bypass("--dangerously-bypass-approvals-and-sandbox") and FA.is_bypass("danger-full-access"),
     "bypass flags are recognised")
+  -- the child env: the serve's endpoint and keys stay behind (BSWARM-65)
+  local parent = { PATH = "/bin", HOME = "/h", GITHUB_TOKEN = "g", ANTHROPIC_BASE_URL = "http://local",
+    ANTHROPIC_API_KEY = "k", ANTHROPIC_AUTH_TOKEN = "t", OPENAI_API_KEY = "o", OPENAI_BASE_URL = "u",
+    DEEPSEEK_API_KEY = "d", BOGGART_SERVE_TOKEN = "s", BOGGART_HOME = "/b", CLAUDE_CONFIG_DIR = "/c" }
+  local e, gone = FA.child_env(parent, "")
+  eq(e.PATH, "/bin", "PATH passes"); eq(e.HOME, "/h", "HOME passes (the CLI's own login)")
+  eq(e.CLAUDE_CONFIG_DIR, "/c", "the CLI's own config passes")
+  eq(e.GITHUB_TOKEN, "g", "an unrelated name passes")
+  for _, n in ipairs({ "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY",
+      "OPENAI_BASE_URL", "DEEPSEEK_API_KEY", "BOGGART_SERVE_TOKEN", "BOGGART_HOME" }) do
+    eq(e[n], nil, n .. " is not passed to a foreign child")
+  end
+  eq(#gone, 8, "the dropped names are reported")
+  local e2 = FA.child_env(parent, "anthropic_api_key, BOGGART_HOME")
+  eq(e2.ANTHROPIC_API_KEY, "k", "BOGGART_FOREIGN_ENV_KEEP passes a named key on purpose")
+  eq(e2.BOGGART_HOME, "/b", "...and any other named variable")
+  eq(e2.ANTHROPIC_BASE_URL, nil, "...but nothing it does not name")
+  local real = FA.child_env()
+  ck(type(real) == "table" and real.PATH ~= nil, "the real environment is read")
+
   for _, b in ipairs({ "claude", "codex" }) do
     for _, mode in ipairs({ "plan", "smart", "edits", "auto" }) do
       local argv = FA.argv(b, { prompt = "x", cwd = "/tmp", policy = FA.policy(mode, true),
@@ -71,6 +95,10 @@ F.start_model({ routes = {
     { tool_use = { id = "toolu_f7", name = "spawn", input = { task = "XR only look", name = "xr",
       backend = "codex", perms = deny_all } } },
     { tool_use = { id = "toolu_f8", name = "spawn", input = { task = "BOGUS", backend = "gemini" } } },
+    { tool_use = { id = "toolu_f10", name = "spawn", input = { task = "CU USD", name = "cu",
+      backend = "claude", budget_usd = 0.05 } } },
+    { tool_use = { id = "toolu_f11", name = "spawn", input = { task = "XU only look", name = "xu",
+      backend = "codex", budget_usd = 1 } } },
     { await_spawned = { id = "toolu_f9", timeout_s = 120 } },
     { text = "parent foreign done" } } },
 } })
@@ -127,8 +155,10 @@ F.finish(xpcall(function()
   end
   ck(verdict ~= nil, "await returned to the parent")
   verdict = verdict or ""
-  ck(verdict:find("4 of 7 agents succeeded, 3 failed", 1, true) ~= nil,
-    "await counts four delivered and three failed [" .. F.oneline((verdict:match("VERDICT[^\\]*") or "")) .. "]")
+  ck(reqs:find("budget_usd is not supported for backend codex", 1, true) ~= nil,
+    "a codex budget_usd is refused: nothing would enforce it")
+  ck(verdict:find("4 of 8 agents succeeded, 4 failed", 1, true) ~= nil,
+    "await counts four delivered and four failed [" .. F.oneline((verdict:match("VERDICT[^\\]*") or "")) .. "]")
   ck(verdict:find("claude stub done (acceptEdits)", 1, true) ~= nil, "cw's answer came back")
   ck(verdict:find("codex stub done (workspace-write)", 1, true) ~= nil, "xw's answer came back")
   ck(verdict:find("backend claude, session sess-", 1, true) ~= nil, "the provider session is reported")
@@ -137,9 +167,12 @@ F.finish(xpcall(function()
   ck(verdict:find("stopped at its deadline: timeout", 1, true) ~= nil, "the hung child was stopped at its deadline")
   ck(verdict:find("stopped by budget: token_budget", 1, true) ~= nil, "the burning child was stopped by its budget")
   ck(verdict:find("missing deliverable: missing.txt", 1, true) ~= nil, "the missing deliverable failed its child")
+  ck(verdict:find("stopped by budget: budget_usd", 1, true) ~= nil,
+    "Claude's USD cap is reported as budget_usd, not token_budget")
+  ck(verdict:find("$0.0700", 1, true) ~= nil, "the USD the capped child spent is reported")
 
   local kids = children(P.id)
-  eq(#kids, 7, "seven child threads")
+  eq(#kids, 8, "eight child threads")
   local cw, cr, cn, ch, cb, xw, xr = by_name(kids, "cw"), by_name(kids, "cr"), by_name(kids, "cn"),
     by_name(kids, "ch"), by_name(kids, "cb"), by_name(kids, "xw"), by_name(kids, "xr")
   ck(cw and cr and cn and ch and cb and xw and xr, "every child is listed")
@@ -150,6 +183,17 @@ F.finish(xpcall(function()
   eq(cn.outcome, "failed", "cn failed its contract")
   eq(ch.outcome, "failed", "ch failed at its deadline")
   eq(cb.outcome, "failed", "cb failed at its budget")
+  eq(cb.stop, "token_budget", "cb's row says it was the token budget")
+  local cu = by_name(kids, "cu")
+  ck(cu ~= nil, "cu is listed")
+  if cu then
+    eq(cu.outcome, "failed", "cu failed at its USD cap")
+    eq(cu.stop, "budget_usd", "cu's row names the USD cap")
+    eq(cu.cost_usd, 0.07, "cu's row carries the cost Claude reported")
+  end
+  eq(cw.cost_usd, 0.0012, "cw's row carries its cost")
+  eq(#calls_for("CU USD"), 1, "a child stopped at its USD cap is not retried")
+  eq(#calls_for("XU only"), 0, "the refused codex child never ran")
   ck(cw.worktree and cw.branch and cw.commit, "cw worked in its own worktree and its change is committed")
   eq(F.git(F.repo, "show " .. F.q(cw.branch .. ":hello.txt")), "hello", "hello.txt is on cw's branch")
   eq(F.git(F.repo, "show " .. F.q(xw.branch .. ":c.txt")), "hello", "c.txt is on xw's branch")
@@ -178,6 +222,15 @@ F.finish(xpcall(function()
     "codex argv has exec --json -C <wt> -s workspace-write")
   local x2 = calls_for("XR only")[1]
   ck(x2 and has(x2.argv, "-s", "read-only"), "read-only perms -> codex -s read-only")
+  local nleak = 0
+  for _, c in ipairs(stub_calls()) do
+    if c.argv then
+      nleak = nleak + 1
+      eq(#(c.leaked or {}), 0, c.tool .. " got none of the serve's endpoint, keys or BOGGART_* names ["
+        .. table.concat(c.leaked or {}, " ") .. "]")
+    end
+  end
+  ck(nleak > 0, "the stubs logged their environment")
   for _, c in ipairs(stub_calls()) do
     for _, a in ipairs(c.argv) do
       ck(not (a:find("dangerously", 1, true) or a:find("bypassPermissions", 1, true)

@@ -72,7 +72,7 @@ defs.spawn = {
       backend = { type = "string", enum = { "boggart", "claude", "codex" }, description = "who runs the child: boggart (default, a Boggart agent), claude (Claude Code headless) or codex (codex exec). A foreign agent runs in the child's worktree (or your thread's checkout) with its own tools, outside the per-call approval Boggart's tools get. It is read-only (claude plan, codex -s read-only) when your mode is below smart or perms make it read-only (perms={edit={[\"*\"]=\"deny\"},bash={[\"*\"]=\"deny\"}}); otherwise it can edit and run commands in its directory, and below auto mode the spawn itself waits for a person's approval first. perms never grant it anything, and no permission-bypass flag is ever used. deliverables, verify, budget and timeout_s hold it to the same exit contract. Not with fork, agent or skills." },
       deadline_s = { type = "number", description = "wall-clock deadline for this child, in seconds. Past it the child stops (an in-flight model call is abandoned) and is reported failed with stop 'deadline'. Never more than YOUR remaining time: a child under a deadline gets at most what its parent has left, asked for or not." },
       timeout_s = { type = "number", description = "a foreign backend's deadline in seconds (default 1800, or deadline_s): past it the agent is killed and reported failed" },
-      budget_usd = { type = "number", description = "the most this child and everything it spawns may spend, in estimated USD from the pricing table. Checked before each model call; over it the child stops with stop 'budget_usd' and is reported failed. A model with no price is refused unless budget_usd_unpriced = 'allow'. backend claude: passed as --max-budget-usd." },
+      budget_usd = { type = "number", description = "the most this child and everything it spawns may spend, in estimated USD from the pricing table. Checked before each model call; over it the child stops with stop 'budget_usd' and is reported failed. A model with no price is refused unless budget_usd_unpriced = 'allow'. backend claude: passed as --max-budget-usd, which Claude Code checks only after each request, so it is a stop condition and not a hard cap: one request can overshoot it, and a single Claude Code request often costs more than $0.05 by itself. Give a claude child at least $0.50; the cost it reports comes back in await and on its child thread. backend codex: refused, as codex reports no cost to hold it to." },
       budget_usd_unpriced = { type = "string", enum = { "allow" }, description = "'allow' runs a budget_usd child on a model the pricing table does not know, estimating it at the default rate" },
     },
     required = { "task" },
@@ -101,6 +101,12 @@ defs.spawn = {
       end)
       local pol, why = FA.policy(okm and mode or "smart", M.edit_capable(a))
       if not pol then return "Tool error: [validation_error] " .. why end
+      if a.backend == "codex" and a.budget_usd ~= nil then
+        -- codex exec reports tokens, not dollars, and takes no USD cap: a
+        -- budget_usd here would be a limit nothing enforces
+        return "Tool error: [validation_error] budget_usd is not supported for backend codex: "
+          .. "it reports no cost to hold the child to. Use budget (output tokens) or timeout_s."
+      end
       local okd, dir = pcall(function() return require("tools").bash_dir() end)
       foreign = { backend = a.backend, policy = pol, cwd = okd and dir or nil, model = a.model,
         timeout_s = FA.timeout(a.timeout_s or a.deadline_s), budget_usd = tonumber(a.budget_usd) }

@@ -666,7 +666,10 @@ function M._run(rec, task)
   bog.store.thread_save(rec.id, { messages = rec.session.messages, status = status })
   -- a child thread's row (BMUX-206): how it ended, and for a worktree child
   -- its commit, branch and diff stat (BMUX-148)
-  local okk, kinfo = pcall(function() return require("threadkids").finished(rec.id, ok and "ok" or "failed", why) end)
+  -- a foreign child's tokens and the USD its CLI reported go on the row too
+  -- (BSWARM-65), so the cost is not only in the one await that read it
+  local okk, kinfo = pcall(function() return require("threadkids").finished(rec.id, ok and "ok" or "failed", why,
+    rec.foreign and { usage = rec.foreign.usage, stop = stop } or nil) end)
   if not okk then
     bog.log("child thread not settled: " .. tostring(kinfo)); kinfo = nil
   end

@@ -56,8 +56,15 @@ function S:_spawn(argv)
   local stdin=self.provider=='claude' and uv.new_pipe(false) or nil
   local args={};for i=2,#argv do args[#args+1]=argv[i]end
   local parser=FA.parser(self.provider);local pending=''
+  -- the serve's endpoint and keys stay behind (FA.child_env, BSWARM-65)
+  local envmap=FA.child_env()
+  if not envmap then
+    for _,h in ipairs{stdin,out,err}do if h then pcall(uv.close,h)end end
+    return nil,'cannot read the environment to scrub it'
+  end
+  local env={};for k,v in pairs(envmap)do env[#env+1]=k..'='..v end;table.sort(env)
   local handle,pid
-  handle,pid=uv.spawn(argv[1],{args=args,cwd=self.cwd,stdio={stdin,out,err},detached=true},function(code,signal)
+  handle,pid=uv.spawn(argv[1],{args=args,cwd=self.cwd,env=env,stdio={stdin,out,err},detached=true},function(code,signal)
     for _,h in ipairs{stdin,out,err,handle}do if h and not uv.is_closing(h)then pcall(uv.close,h)end end
     if self.handle==handle then self.handle,self.pid,self.stdin=nil,nil,nil end
     local caps=sys.caps();if caps.process_groups then pcall(sys.kill_tree,pid,caps.SIGKILL)end

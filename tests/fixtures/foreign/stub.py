@@ -8,6 +8,10 @@
 #                  $FOREIGN_STUB_LOG.pids) and never finish
 #   BURN           report 50000 output tokens, then hang
 #   FAIL           report an error result and exit 1
+#   USD            (claude) stop at --max-budget-usd: error_max_budget_usd
+#                  with total_cost_usd 0.07, exit 1
+# The log line also lists "leaked": the provider endpoint/key and BOGGART_*
+# names in its environment, which the spawn must have dropped (BSWARM-65).
 #   SLOW           (structured Fleet sessions) take 30 s, for an interrupt
 # With --input-format stream-json (claude) it reads one user message per
 # stdin line and answers each, logging {"prompt": ...}. SIGINT is logged as
@@ -19,10 +23,12 @@ kind = sys.argv[1]
 argv = sys.argv[2:]
 prompt = argv[-1] if argv else ""
 log = os.environ.get("FOREIGN_STUB_LOG")
+leaked = sorted(n for n in os.environ
+                if n.upper().startswith(("ANTHROPIC_", "OPENAI_", "BOGGART_")) or n.upper().endswith("_API_KEY"))
 if log:
     with open(log, "a") as f:
         f.write(json.dumps({"tool": kind, "argv": argv, "cwd": os.getcwd(), "pid": os.getpid(),
-                            "home": os.environ.get("HOME")}) + "\n")
+                            "home": os.environ.get("HOME"), "leaked": leaked}) + "\n")
 
 
 def out(o):
@@ -120,6 +126,12 @@ if kind == "claude":
             "usage": {"input_tokens": 10, "output_tokens": 7}}})
     if "FAIL" in prompt:
         out({"type": "result", "subtype": "error_during_execution", "is_error": True, "session_id": sid})
+        sys.exit(1)
+    if "USD" in prompt:
+        out({"type": "assistant", "session_id": sid, "message": {
+            "content": [{"type": "text", "text": "spending"}], "usage": {"input_tokens": 10, "output_tokens": 3}}})
+        out({"type": "result", "subtype": "error_max_budget_usd", "is_error": True, "session_id": sid,
+             "total_cost_usd": 0.07, "usage": {"input_tokens": 40, "output_tokens": 3}})
         sys.exit(1)
     answer = "claude stub done (%s)%s" % (mode, " resumed" if resumed else "")
     out({"type": "assistant", "session_id": sid, "message": {

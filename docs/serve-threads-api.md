@@ -600,7 +600,9 @@ its parent agent's child thread), its `sid` the agent's conversation, and a
 on the thread object. `GET /threads/:id/children` lists them oldest first,
 each `{id, title, state, parent_thread, name, agent, agent_id, task, outcome,
 error, live, worktree, cwd, branch, commit, commits, diff_stat, uncommitted,
-started, ended, sid}`; `state` is `running` while the agent runs, `done` when it
+started, ended, sid, backend, usage, stop, cost_usd}` (the last four for a
+foreign child: its tokens `{input, output, cost_usd}`, how it stopped, and the
+USD its CLI reported); `state` is `running` while the agent runs, `done` when it
 ended, `idle` for a worktree child stopped with uncommitted edits, and
 `interrupted` for a row whose agent is not alive in this serve (it died
 mid-turn). `outcome` is `ok`, `failed`, `cancelled` (its parent's turn, or the
@@ -633,6 +635,20 @@ with stop `budget_usd`. A model with no price is refused, naming it, unless the
 spawn passes `budget_usd_unpriced = "allow"`. Both are estimates of the same
 kind `/cost` shows, not a bill. For a foreign backend `deadline_s` sets its
 process deadline and `budget_usd` is passed to claude as `--max-budget-usd`.
+Claude Code checks that only after each request, so it is a stop condition, not
+a hard cap: one request can overshoot it, and a single request often costs more
+than $0.05 on its own (give a claude child at least $0.50). A claude child that
+hits it ends with stop `budget_usd` (not `token_budget`, which is Boggart's
+output-token `budget`) and is not retried; the cost Claude reported is in
+`await` and on the child's row. Codex reports no cost, so `budget_usd` with
+`backend = "codex"` is refused.
+
+A foreign child does not inherit the serve's model endpoint or keys: its
+environment is the serve's minus `ANTHROPIC_*`, `OPENAI_*`, every `*_API_KEY`
+and every `BOGGART_*` name, so Claude Code and Codex use their own login and
+never follow a local or custom endpoint the serve runs on. Name any of them in
+`BOGGART_FOREIGN_ENV_KEEP` (comma or space separated) to pass it on purpose,
+for a CLI that logs in by an API key in the environment.
 
 `spawn{worktree = true}` gives the child a managed worktree and branch of its
 own, cut from the parent's HEAD (the parent's uncommitted edits are not in

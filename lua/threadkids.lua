@@ -180,10 +180,11 @@ local function settle_tree(kid, row, outcome)
   return info
 end
 
--- finished(agent_id, outcome, why) -> info | nil. outcome: ok | failed |
+-- finished(agent_id, outcome, why, extra) -> info | nil. outcome: ok | failed |
 -- cancelled | stopped. Called once per child, from thread._run (ok/failed)
--- or the actor-stopped handler (cancelled/stopped).
-function M.finished(agent_id, outcome, why)
+-- or the actor-stopped handler (cancelled/stopped). extra: a foreign child's
+-- { usage = {input, output, cost_usd}, stop }, kept on the row.
+function M.finished(agent_id, outcome, why, extra)
   local kid = M.by_agent[agent_id]
   if not kid or kid.ended then return nil end
   kid.ended = true
@@ -202,6 +203,10 @@ function M.finished(agent_id, outcome, why)
   meta.child = meta.child or {}
   meta.child.outcome, meta.child.ended = outcome, os.time()
   meta.child.error = why and tostring(why):sub(1, 2000) or nil
+  if type(extra) == "table" then
+    meta.child.usage = type(extra.usage) == "table" and extra.usage or nil
+    meta.child.stop = extra.stop
+  end
   for k, v in pairs(info) do meta.child[k] = v end
   local state = row.state
   if state == "running" then state = (kid.workdir and info.uncommitted) and "idle" or "done" end
@@ -251,7 +256,8 @@ function M.view(row)
     error = c.error, live = live, worktree = row.managed == true or nil, cwd = row.cwd,
     branch = row.managed and row.branch or nil, commit = c.commit, commits = c.commits,
     diff_stat = c.diff_stat, uncommitted = c.uncommitted, started = c.started, ended = c.ended,
-    backend = c.backend,
+    backend = c.backend, usage = c.usage, stop = c.stop,
+    cost_usd = type(c.usage) == "table" and tonumber(c.usage.cost_usd) or nil,
     sid = row.session_id ~= nil and tostring(row.session_id) or nil }
 end
 

@@ -18,6 +18,10 @@
 --   * every run has a deadline (timeout_s, default BOGGART_FOREIGN_TIMEOUT or
 --     1800 s) and an output-token budget; either one kills the child's
 --     process group (proc.start runs it in its own group).
+--   * the child does not inherit the serve's model endpoint or keys
+--     (child_env): ANTHROPIC_*, OPENAI_*, *_API_KEY and BOGGART_* are dropped,
+--     so the CLI uses its own login and never follows Boggart's endpoint;
+--     BOGGART_FOREIGN_ENV_KEEP names any the user wants passed on purpose.
 --   * the run streams: each event becomes a thread:child_progress event and
 --     the child thread's transcript; the final answer, usage and cost go to
 --     the parent through the ordinary result message.
@@ -50,6 +54,57 @@ function M.exe(backend)
   local v = os.getenv(backend == "claude" and "BOGGART_CLAUDE_BIN" or "BOGGART_CODEX_BIN")
   if v and v ~= "" then return v end
   return backend
+end
+
+-- ---- the child's environment ----------------------------------------------
+-- A foreign CLI reads the same variables Boggart does: Claude Code follows
+-- ANTHROPIC_BASE_URL and sends ANTHROPIC_API_KEY, Codex reads OPENAI_*. A
+-- serve pointed at a local or custom endpoint would send its Claude Code child
+-- there too, with the serve's key, instead of the child's own login. And a
+-- BOGGART_* name (the serve's token, socket, home) would hand the child the
+-- keys to the serve that spawned it.
+M.DROP_PREFIXES = { "ANTHROPIC_", "OPENAI_", "BOGGART_" }
+
+local function dropped(up)
+  for _, pre in ipairs(M.DROP_PREFIXES) do
+    if up:sub(1, #pre) == pre then return true end
+  end
+  -- Boggart reads <PROVIDER>_API_KEY for any provider (src/lauth.c)
+  return up:sub(-8) == "_API_KEY"
+end
+
+-- keep_list(s) -> set of upper-cased names from a comma/space separated list
+local function keep_list(s)
+  local set = {}
+  for name in tostring(s or ""):gmatch("[^,%s]+") do set[name:upper()] = true end
+  return set
+end
+
+-- child_env(parent, keep) -> env (name -> value), dropped names (sorted)
+--   parent  name -> value (default: this process's environment)
+--   keep    comma/space separated names passed even though they would be
+--           dropped (default: BOGGART_FOREIGN_ENV_KEEP), for a user whose
+--           foreign CLI logs in by an API key in the environment
+-- Everything else passes: the CLI needs HOME for its own login, PATH, and
+-- whatever the user's toolchain reads.
+function M.child_env(parent, keep)
+  if parent == nil then
+    local okuv, uv = pcall(require, "uv")
+    local ok, t = false, nil
+    if okuv and uv.os_environ then ok, t = pcall(uv.os_environ) end
+    if not (ok and type(t) == "table") then return nil, nil end
+    parent = t
+  end
+  local keepset = keep_list(keep == nil and os.getenv("BOGGART_FOREIGN_ENV_KEEP") or keep)
+  local env, gone = {}, {}
+  for name, v in pairs(parent) do
+    if type(name) == "string" and type(v) == "string" then
+      local up = name:upper()
+      if dropped(up) and not keepset[up] then gone[#gone + 1] = name else env[name] = v end
+    end
+  end
+  table.sort(gone)
+  return env, gone
 end
 
 -- RANK of the modes, lowest first.
@@ -254,7 +309,8 @@ end
 -- token_budget the output-token budget). A second attempt (the exit
 -- contract's retry) resumes the provider session with the failure as its
 -- prompt. stop is nil on a clean end, "token_budget" or "timeout" when the
--- run was killed, "error" when the agent reported one.
+-- run was killed, "budget_usd" when Claude stopped itself at --max-budget-usd,
+-- "error" when the agent reported one.
 function M.run(rec, task)
   local fo = rec.foreign
   local proc = require("proc")
@@ -286,7 +342,12 @@ function M.run(rec, task)
     child_thread = rec.child_thread, backend = fo.backend, kind = "prompt", text = prompt:sub(1, 2000) })
   rec.session.messages[#rec.session.messages + 1] = { role = "user", content = prompt }
 
-  local h = proc.start{ argv = argv, cwd = cwd, timeout_s = deadline, grace_s = 2,
+  local env, gone = M.child_env()
+  if env == nil then error("foreign agent: cannot read the environment to scrub it", 0) end
+  if gone and #gone > 0 and bog and bog.log then
+    bog.log("foreign agent " .. tostring(rec.id) .. ": not passed to the child: " .. table.concat(gone, " "))
+  end
+  local h = proc.start{ argv = argv, cwd = cwd, env = env, timeout_s = deadline, grace_s = 2,
     tag = "foreign:" .. tostring(rec.id) }
   rec.foreign_proc = h
   local consumed, pending, stop = 0, "", nil
@@ -324,7 +385,8 @@ function M.run(rec, task)
   rec.foreign_proc = nil
   local res = h:result()
   if res.timed_out and not stop then stop = "timeout" end
-  if st.budget and not stop then stop = "token_budget" end
+  -- Claude's own USD cap, not Boggart's token budget: named for what ran out
+  if st.budget and not stop then stop = "budget_usd" end
   if st.session_id then fo.session_id = st.session_id end
   local text = st.text or table.concat(st.parts, "\n")
   if not stop and (st.error or not st.finished or res.code ~= 0) then
