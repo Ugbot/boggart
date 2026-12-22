@@ -69,7 +69,20 @@ end,1.6)
 assert(not early and not why and info,'a slow live listener is re-probed, not reported as failed')
 assert(not state.spawned and not spawned(),'a slow live listener never gets a second daemon')
 
--- 4. A socket nobody will ever serve (a crashed daemon) still gets a daemon.
+-- 4. Listening, with a probe's connect still in the backlog when the listener
+-- goes away (a daemon restarting its listener; case 3 under load, when
+-- raw:close() came before the turn that would have accepted). The probe reads
+-- end-of-file with no response at all: a listener coming up, not a foreign
+-- server, so it is re-probed rather than refused.
+early,why,info,state=starting('backlog',function(raw,paths)
+  assert(uv.fs_chmod(paths.socket,384))
+  assert(raw:listen(8,function()end)) -- never accepted
+end,0.6)
+assert(not early and not why and info,
+  'a connection dropped unanswered by a starting listener is re-probed: '..tostring(why and why.message))
+assert(not state.spawned and not spawned(),'a dropped connection never gets a second daemon')
+
+-- 5. A socket nobody will ever serve (a crashed daemon) still gets a daemon.
 local path,paths=project('stale')
 local raw=uv.new_pipe(false);assert(raw:bind(paths.socket));assert(uv.fs_chmod(paths.socket,384))
 Local.ensure(function()end)

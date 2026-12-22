@@ -152,6 +152,12 @@ function M.request(opts,callback)
           if op.done then return end
           if error then op:finish({kind='transport',message='control socket read failed'})
           elseif data then guarded(op,op.parser.feed,op.parser,data)
+          elseif not op.parser.headers and op.parser.buffer=='' then
+            -- Closed without a byte of reply: the connection was dropped (a
+            -- connect left in the backlog of a listener that closed), not a
+            -- malformed answer, so callers that re-probe a starting server
+            -- see the same kind as a refused connect.
+            op:finish({kind='transport',message='control socket closed before a response'})
           else guarded(op,op.parser.eof,op.parser)end
         end))
         local body=opts.body or ''
