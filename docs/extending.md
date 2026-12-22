@@ -352,7 +352,10 @@ Generic places an extension can attach without patching core files:
   return quickly: the prompt waits on them.
 - **Session end**: `require("sessionend").register(name, fn)` runs
   `fn(session_id, reason)` once when a session is over: a headless, `-p` or
-  json run finished (`headless`), the TUI or REPL exited (`tui`, `repl`), or
+  json run finished (`headless`), the TUI or REPL exited (`tui`, `repl`), the
+  studio quit (`studio`), `/new` or the studio's New chat started a fresh
+  conversation (`new`), `/resume` or the studio's session picker opened
+  another one (`switch`, the session left behind ends), or
   a serve thread was archived, removed or landed (`thread_archived`,
   `thread_removed`, `thread_landed`; run as a background actor, not in the
   request). Use it for work due at the end of a conversation, such as flushing

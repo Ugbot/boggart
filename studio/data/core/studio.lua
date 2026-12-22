@@ -255,7 +255,7 @@ function studio.open_session(id)
     return
   end
   bog.save_session()
-  if not bog.resume_session(id) then
+  if not require("sessionend").switch(id, bog.resume_session) then
     core.error("could not load session %d", id)
     return
   end
@@ -1095,6 +1095,7 @@ command.add(nil, {
 
   -- ---- sessions -----------------------------------------------------------
   ["agent:new-session"] = function()
+    pcall(function() require("sessionend").leave("new") end)
     bog.new_session()
     local v = studio.open_agent()
     v.entries = {}
@@ -1103,7 +1104,7 @@ command.add(nil, {
 
   ["agent:resume-session"] = function()
     session_picker("Resume session:", function(id)
-      if bog.resume_session(id) then
+      if require("sessionend").switch(id, bog.resume_session) then
         local v = studio.open_agent()
         v:repaint(bog.session.messages)
         v:push("system", string.format("resumed session %d (%d messages, model %s)",

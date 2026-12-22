@@ -8,6 +8,8 @@
 --   * session:end is emitted after the finishers
 --   * reopen (resume, unarchive) lets the session end again
 --   * a serve thread archived/removed/landed ends its session, as an actor
+--   * /new ends the session it leaves; /resume to another session ends the
+--     old one, and a failed /resume ends nothing
 --   * end to end: a -p run's session reaches an extension's finisher once,
 --     with reason "headless" (needs BOGGART_TEST_BIN, python3, POSIX shell)
 -- Run: BOGGART_TEST_BIN=$PWD/boggart boggart --eval tests/session_end.lua
@@ -94,6 +96,41 @@ do
   package.loaded.threadstore = real_ts
 end
 
+-- ---- /new and /resume (REPL, TUI and studio share handle_command) -----------------
+do
+  local got = {}
+  se.register("t_cmd", function(id, reason) got[#got + 1] = tostring(id) .. ":" .. reason end)
+  local function quiet(line)
+    local w = io.write; io.write = function() end
+    local ok, r = pcall(bog.handle_command, line)
+    io.write = w
+    assert(ok, r)
+  end
+  bog.new_session()
+  local S = bog.active_session(); S.title = "first"
+  local a = bog.ensure_session(S); bog.save_session()
+  ck(a ~= nil, "a session row was made")
+  quiet("/new")
+  eq(got[1], tostring(a) .. ":new", "/new ends the session it leaves")
+  eq(bog.active_session().id, nil, "and a fresh one is current")
+
+  quiet("/new")
+  eq(#got, 1, "/new on a session with no row ends nothing")
+
+  S = bog.active_session(); S.title = "second"
+  local b = bog.ensure_session(S); bog.save_session()
+  quiet("/resume 999999999")
+  eq(#got, 1, "a /resume that fails ends nothing")
+  eq(bog.active_session().id, b, "and the session on screen stays")
+  quiet("/resume " .. tostring(b))
+  eq(#got, 1, "resuming the session already open ends nothing")
+  quiet("/resume " .. tostring(a))
+  eq(got[2], tostring(b) .. ":switch", "/resume to another session ends the one left behind")
+  eq(bog.active_session().id, a, "and the resumed one is current")
+  ck(not se.ended(a), "the resumed session is open again, so it can end again")
+  se.unregister("t_cmd")
+end
+
 -- ---- end to end: a -p run calls an extension's finisher once ---------------------
 local bin = os.getenv("BOGGART_TEST_BIN")
 local posix = package.config:sub(1, 1) == "/"
@@ -142,4 +179,4 @@ if fails > 0 then
   io.write(string.format("session_end: %d failure(s)\n", fails))
   os.exit(1)
 end
-print("session_end: once per session, isolation, yielding, event, reopen, serve threads and -p run pass")
+print("session_end: once per session, isolation, yielding, event, reopen, serve threads, /new, /resume and -p run pass")

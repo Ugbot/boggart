@@ -530,7 +530,7 @@ local function handle_command(line)
     io.write("(`/resume <id>` opens one and switches to its project)\n")
   elseif cmd == "resume" then
     local id = tonumber(rest)
-    if id and bog.resume_session(id) then
+    if id and require("sessionend").switch(id, bog.resume_session) then
       io.write("resumed session ", id, " (", tostring(#bog.active_session().messages), " messages)\n")
     else
       io.write("no such session: ", tostring(rest), "\n")
@@ -1282,6 +1282,7 @@ local function handle_command(line)
       io.write("  this session: ", table.concat(r.skills, ", "), "  (", tostring(r.why), ")\n")
     end
   elseif cmd == "new" then
+    require("sessionend").leave("new")
     bog.new_session()
     if bog.clear_ui then pcall(bog.clear_ui) end
     io.write("started a new session.\n")

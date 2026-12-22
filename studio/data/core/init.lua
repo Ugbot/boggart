@@ -1180,6 +1180,10 @@ function core.run()
     local elapsed = system.get_time() - core.frame_start
     system.wait_event(math.max(0, 1 / config.fps - elapsed))
   end
+  -- Quitting the app ends the conversation on screen, as the TUI's and REPL's
+  -- exits do (lua/sessionend.lua). Guarded: a failing finisher must not turn
+  -- a clean quit into a crash, and the editor can run without bog.
+  if rawget(_G, "bog") then pcall(function() require("sessionend").leave("studio") end) end
 end
 
 

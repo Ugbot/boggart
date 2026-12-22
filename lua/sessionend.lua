@@ -10,6 +10,11 @@
 --   reason "repl"       the scrolling REPL exited (EOF or /exit)
 --   reason "thread_archived" | "thread_removed" | "thread_landed"
 --                       a serve thread closed; its session ends with it
+--   reason "new"        /new (REPL, TUI, studio) or the studio's "New chat"
+--                       left the conversation for a fresh one
+--   reason "switch"     /resume or the studio's session picker opened another
+--                       session; the one left behind ends
+--   reason "studio"     the studio app quit
 --
 --   sessionend.register(name, fn)  fn(session_id, reason) -> any; replaces a
 --                                  finisher of the same name, keeps its place
@@ -19,6 +24,9 @@
 --                                  nil, why when there is nothing to end
 --   sessionend.reopen(id)          the session continues (resumed, unarchived),
 --                                  so its next end runs the finishers again
+--   sessionend.leave(reason)       finish the current session, if it has a row
+--   sessionend.switch(id, open)    open(id) another session; when it opened and
+--                                  the current one changed, the old one ends
 --
 -- Finishers are not event handlers on purpose: an event handler must not block
 -- or yield, and a finisher's job is usually I/O. They run in the caller, each
@@ -92,6 +100,24 @@ end
 function M.current_id()
   local S = bog.active_session and bog.active_session() or bog.session
   return S and S.id
+end
+
+-- A person leaving the conversation in front of them (/new, quitting the
+-- studio). Called before the session is replaced, while current_id still
+-- names it.
+function M.leave(reason)
+  return M.finish(M.current_id(), reason)
+end
+
+-- Opening another session ends the one left behind, but only once the open
+-- worked: a mistyped /resume id must not end the conversation still on screen.
+-- Not hooked into bog.resume_session itself, because serve swaps the process
+-- session between threads for every turn and those sessions are not over.
+function M.switch(to_id, open)
+  local from = M.current_id()
+  local opened = open(to_id)
+  if opened and from ~= nil and from ~= M.current_id() then M.finish(from, "switch") end
+  return opened
 end
 
 -- Serve threads: archiving, removing or landing a thread ends its session.
