@@ -1849,6 +1849,15 @@ if bog.mode == "headless" or bog.mode == "oneshot" or bog.mode == "swarm" or bog
   end
 end
 
+-- A plain REPL or headless session checkpoints the working tree at every turn
+-- end (lua/gittools.lua, BPROJ-24), as a thread does under serve, so "undo the
+-- last change" works without the model having called `checkpoint`. Not in
+-- swarm/serve/embedded: serve's thread turns have their own, and the others
+-- drive many sessions whose turns are not the user's.
+if bog.mode == "headless" or bog.mode == "oneshot" or bog.mode == "repl" then
+  pcall(require("gittools").install_auto_checkpoint)
+end
+
 if bog.mode == "embedded" then
   -- Embedded in boggart-studio: the harness is wired and the store is open;
   -- the editor drives it from here. No REPL, no dispatch, no reading stdin.

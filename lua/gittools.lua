@@ -31,6 +31,214 @@ local function task_branch(path)
   return "boggart/" .. name
 end
 
+-- ---- per-turn checkpoints for plain sessions (BPROJ-24) ----------------------
+-- A thread's turns are checkpointed by threadops (refs/boggart/<thread>/turn-N,
+-- with a thread_turns row). A plain REPL or headless session has no thread, so
+-- without this its turns had no undo point unless the model remembered to call
+-- `checkpoint`. Each top-level turn end in a git work tree writes
+-- refs/boggart/sessions/<sid>/turn-<n>. The refs ARE the record: they survive a
+-- restart, need no store schema, and `history` and `restore` read them like any
+-- other checkpoint.
+
+M.SESSION_PREFIX = "refs/boggart/sessions/"
+-- Turn refs kept per session. Older ones are deleted as new ones land, so a
+-- long session does not grow the ref namespace without bound; their commits
+-- become unreachable and git's own gc collects them.
+M.SESSION_KEEP = 200
+
+local function trim(s) return (tostring(s or ""):gsub("%s+$", "")) end
+
+local function rev(cwd, what)
+  local out, code = git.run(cwd, { "rev-parse", "--verify", "-q", what })
+  if out and code == 0 then return trim(out) end
+  return nil
+end
+
+-- The session's existing turn numbers, highest last.
+local function session_turns(cwd, prefix)
+  local out, code = git.run(cwd, { "for-each-ref", "--format=%(refname)", prefix })
+  local ns = {}
+  if out and code == 0 then
+    for ref in out:gmatch("[^\n]+") do
+      local n = tonumber(ref:match("/turn%-(%d+)$"))
+      if n then ns[#ns + 1] = math.tointeger(n) end
+    end
+  end
+  table.sort(ns)
+  return ns
+end
+
+-- checkpoint_session_turn(cwd, sid) -> {n, sha, ref, reused} | nil, why
+-- Never raises. A turn that changed nothing (same tree, same HEAD) points its
+-- ref at the previous turn's commit, so a no-op turn has an empty diff rather
+-- than a new commit with the same tree -- the rule threadops uses too.
+function M.checkpoint_session_turn(cwd, sid)
+  if not have_git() then return nil, "no git" end
+  if sid == nil then return nil, "no session" end
+  cwd = cwd or repo()
+  local okr, is = pcall(git.is_repo, cwd)
+  if not (okr and is) then return nil, "not a git work tree" end
+  local prefix = M.SESSION_PREFIX .. sanitize(tostring(sid)) .. "/"
+  local ns = session_turns(cwd, prefix)
+  local last = ns[#ns]
+  local n = (last or 0) + 1
+  local ref = prefix .. "turn-" .. n
+  local sha, reused
+  if last then
+    local last_ref = prefix .. "turn-" .. last
+    local tree = git.snapshot(cwd)
+    if tree and trim(tree) == rev(cwd, last_ref .. "^{tree}")
+      and rev(cwd, "HEAD") == rev(cwd, last_ref .. "^1") then
+      local prev = rev(cwd, last_ref)
+      local _, code = git.run(cwd, { "update-ref", ref, prev })
+      if prev and code == 0 then sha, reused = prev, true end
+    end
+  end
+  if not sha then
+    local okc, cp, err = pcall(git.checkpoint, cwd, ref)
+    if not okc or not cp then return nil, tostring(okc and err or cp) end
+    sha = trim(cp)
+  end
+  -- prune: keep the newest SESSION_KEEP turns
+  local drop = #ns + 1 - M.SESSION_KEEP
+  for i = 1, drop do pcall(git.run, cwd, { "update-ref", "-d", prefix .. "turn-" .. ns[i] }) end
+  return { n = n, sha = sha, ref = ref, reused = reused }
+end
+
+-- Whether BOGGART_AUTO_CHECKPOINT turns the per-turn checkpoint off.
+function M.auto_checkpoint_enabled()
+  local v = os.getenv("BOGGART_AUTO_CHECKPOINT")
+  return not (v == "0" or v == "off" or v == "false")
+end
+
+-- on_turn_end(data) -> the checkpoint record | nil, why. The turn:end handler,
+-- split out so it can be driven directly.
+function M.on_turn_end(d)
+  if not M.auto_checkpoint_enabled() then return nil, "disabled" end
+  -- a thread turn under serve is checkpointed by threadops.end_turn
+  local tops = package.loaded.threadops
+  if type(tops) == "table" and tops.busy and tops.busy() then return nil, "thread turn" end
+  -- only the session the user is talking to: a spawned agent's turns run on
+  -- their own sessions, and checkpointing every one of them would snapshot the
+  -- tree many times per user turn
+  local S = bog and bog.active_session and bog.active_session()
+  local sid = d and d.session
+  if not (S and S.id ~= nil and sid ~= nil and tostring(S.id) == tostring(sid)) then
+    return nil, "not the active session"
+  end
+  local cp, why = M.checkpoint_session_turn(repo(), sid)
+  if cp and bog.events and bog.events.emit then
+    pcall(bog.events.emit, "session:checkpoint",
+      { session = sid, turn = cp.n, sha = cp.sha, ref = cp.ref, reused = cp.reused })
+  end
+  return cp, why
+end
+
+-- install_auto_checkpoint() -- subscribe on_turn_end to turn:end. Idempotent:
+-- event handlers outlive a module reload, so the previous handle is dropped
+-- first rather than checkpointing twice per turn.
+function M.install_auto_checkpoint()
+  local ev = bog and bog.events
+  if not (ev and ev.on) then return nil end
+  if bog.__auto_checkpoint then pcall(ev.off, bog.__auto_checkpoint) end
+  bog.__auto_checkpoint = ev.on("turn:end", function(_, d)
+    local ok, cp, why = pcall(M.on_turn_end, d)
+    if not ok and bog.log then bog.log("auto-checkpoint failed: " .. tostring(cp)) end
+    return cp, why
+  end, { desc = "checkpoint the working tree at each top-level turn end", source = "gittools" })
+  return bog.__auto_checkpoint
+end
+
+-- ---- history (BPROJ-25) --------------------------------------------------------
+M.HISTORY_DEFAULT = 20
+M.HISTORY_MAX = 100
+M.HISTORY_FILES = 20   -- files listed per entry before "+N more"
+
+-- Which series a checkpoint ref belongs to, and its turn number if it has one.
+local function series_of(ref)
+  local rest = ref:sub(#"refs/boggart/" + 1)
+  local sid, n = rest:match("^sessions/([^/]+)/turn%-(%d+)$")
+  if sid then return "session " .. sid, tonumber(n), "sessions/" .. sid end
+  local tid, tn = rest:match("^([^/]+)/turn%-(%d+)$")
+  if tid then return "thread " .. tid, tonumber(tn), tid end
+  local label = rest:match("^checkpoints/(.+)$")
+  if label then return "checkpoint " .. label, nil, "checkpoints" end
+  return rest, nil, rest:match("^(.*)/[^/]*$") or rest
+end
+
+-- history(opts) -> entries | nil, why. opts: cwd, session, path, limit.
+-- Entries newest first: { ref, sha, time, series, turn, files = {...}, more }.
+-- files are what changed against the previous entry of the same series (a
+-- session's previous turn, say); the oldest of a series is compared with the
+-- commit it was taken on, so it lists what was uncommitted at that point.
+function M.history(opts)
+  opts = opts or {}
+  if not have_git() then return nil, "git capability unavailable" end
+  local cwd = opts.cwd or repo()
+  local okr, is = pcall(git.is_repo, cwd)
+  if not (okr and is) then return nil, "not a git work tree" end
+  local limit = math.tointeger(tonumber(opts.limit) or M.HISTORY_DEFAULT) or M.HISTORY_DEFAULT
+  limit = math.max(1, math.min(M.HISTORY_MAX, limit))
+  local scope = "refs/boggart/"
+  if opts.session ~= nil and opts.session ~= "" then
+    scope = M.SESSION_PREFIX .. sanitize(tostring(opts.session)) .. "/"
+  end
+  local out, code = git.run(cwd, { "for-each-ref", "--sort=-creatordate",
+    "--format=%(refname)%09%(objectname)%09%(creatordate:unix)", scope })
+  if not out or code ~= 0 then return nil, trim(out or code) end
+  local all = {}
+  for line in out:gmatch("[^\n]+") do
+    local ref, sha, t = line:match("^(%S+)\t(%x+)\t(%d+)$")
+    if ref then
+      local series, turn, key = series_of(ref)
+      all[#all + 1] = { ref = ref, sha = sha, time = tonumber(t), series = series, turn = turn, key = key }
+    end
+  end
+  -- creatordate ties (several turns in one second) are broken by turn number
+  table.sort(all, function(a, b)
+    if a.time ~= b.time then return a.time > b.time end
+    if a.key == b.key and a.turn and b.turn then return a.turn > b.turn end
+    return a.ref > b.ref
+  end)
+  -- the entry before each one in its own series (the list is newest first)
+  local prev_in = {}
+  for i = #all, 1, -1 do
+    local e = all[i]
+    e.prev = prev_in[e.key]
+    prev_in[e.key] = e.sha
+  end
+  local path = opts.path
+  if type(path) == "string" then path = path:gsub("^%./", ""):gsub("/+$", "") end
+  if path == "" then path = nil end
+  local res = {}
+  -- bound the git calls too: a path filter over a long history stops after
+  -- scanning a few pages' worth of entries
+  local scanned, scan_max = 0, limit * 5
+  for _, e in ipairs(all) do
+    if #res >= limit or scanned >= scan_max then break end
+    scanned = scanned + 1
+    local base = e.prev
+    if not base then base = rev(cwd, e.sha .. "^1") end
+    local args
+    if base then args = { "diff", "--name-only", "--no-renames", base, e.sha }
+    else args = { "show", "--name-only", "--format=", e.sha } end
+    if path then args[#args + 1] = "--"; args[#args + 1] = path end
+    local names = git.run(cwd, args) or ""
+    local files = {}
+    for f in names:gmatch("[^\n]+") do files[#files + 1] = f end
+    if not path or #files > 0 then
+      local more = 0
+      if #files > M.HISTORY_FILES then
+        more = #files - M.HISTORY_FILES
+        for i = #files, M.HISTORY_FILES + 1, -1 do files[i] = nil end
+      end
+      res[#res + 1] = { ref = e.ref, sha = e.sha, time = e.time, series = e.series,
+        turn = e.turn, files = files, more = more }
+    end
+  end
+  return res
+end
+
 M.tools = {
   checkpoint = {
     description = "Snapshot the whole working tree (including new files) to a hidden "
@@ -61,6 +269,40 @@ M.tools = {
       local ok, err = git.restore(repo(), a.sha)
       if not ok then return "Tool error: [host_capability_error] " .. tostring(err) end
       return "restored working tree to " .. a.sha:sub(1, 12)
+    end,
+  },
+
+  history = {
+    description = "List checkpoints, newest first: the per-turn ones taken automatically "
+      .. "(this session's and threads'), and ones made with `checkpoint`. Each entry gives "
+      .. "the sha (pass it to `restore` or `git_diff ref=`), when it was taken, its turn, and "
+      .. "the files that changed since the previous checkpoint in its series. path=<file> "
+      .. "keeps only checkpoints that changed it; session=<id> keeps one session's turns.",
+    input_schema = { type = "object",
+      properties = {
+        path = { type = "string", description = "only checkpoints that changed this file or directory" },
+        session = { type = "string", description = "only this session's per-turn checkpoints" },
+        limit = { type = "integer", description = "entries to return (default 20, max 100)" },
+      } },
+    run = function(a)
+      if not have_git() then return "Tool error: [host_capability_error] git capability unavailable" end
+      if a.path ~= nil and type(a.path) ~= "string" then
+        return "Tool error: [validation_error] 'path' must be a string"
+      end
+      local rows, err = M.history({ path = a.path, session = a.session, limit = a.limit })
+      if not rows then return "Tool error: [host_capability_error] " .. tostring(err) end
+      if #rows == 0 then
+        return a.path and ("(no checkpoint changed " .. a.path .. ")") or "(no checkpoints)"
+      end
+      local out = {}
+      for _, r in ipairs(rows) do
+        local when = os.date("%Y-%m-%d %H:%M:%S", r.time or 0)
+        local files = #r.files > 0 and table.concat(r.files, ", ") or "(no changes)"
+        if r.more > 0 then files = files .. string.format(" (+%d more)", r.more) end
+        out[#out + 1] = string.format("%s  %s  %s%s  %s", r.sha:sub(1, 12), when, r.series,
+          r.turn and (" turn " .. r.turn) or "", files)
+      end
+      return table.concat(out, "\n")
     end,
   },
 

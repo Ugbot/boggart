@@ -36,6 +36,9 @@ Checkpoints (undo), via the `checkpoint` / `restore` / `git_diff` tools:
   nothing else -- not HEAD, not your branch, not the index -- and returns a sha.
 - To undo, `restore sha=<sha>` resets the working tree to that checkpoint without
   rewriting history. `git_diff ref=<sha>` shows what changed since.
+- Every turn end is checkpointed for you as well. `history` lists checkpoints
+  newest first with the files each one changed; `history path=<file>` finds the
+  ones that touched a file, so "put it back how it was" is history, then restore.
 - Checkpoints live under refs/boggart/ and are invisible to `git branch`, so they
   never clutter the user's history.
 
@@ -44,7 +47,7 @@ HEAD, or force-push as part of this skill; commit on the worktree's task branch.
 manage; the user's commits are theirs.
 ]],
   tools = {
-    "checkpoint", "restore", "git_diff", "worktree",
+    "checkpoint", "restore", "git_diff", "history", "worktree",
     "read", "write", "edit", "bash", "list",
     "claim", "release", "claims",
     "spawn", "await", "send",

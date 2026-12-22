@@ -104,7 +104,7 @@ line:
 Above that line, in Lua:
 
 - **Model-facing tools** (`lua/gittools.lua`): `checkpoint`, `restore`,
-  `git_diff`, `worktree` — thin wrappers so the model, which calls tools not C
+  `git_diff`, `history`, `worktree` — thin wrappers so the model, which calls tools not C
   functions, can use the capability. Thin on purpose: the policy is in C.
 - **`skills/git_worktree.lua`** — the *workflow*: the coordinator↦child pattern
   (a worktree per child; work isolated; always remove on completion or failure so
@@ -137,7 +137,8 @@ borrowing from t3code, generalised so it does not require git.
   (`file:write`/`file:edit` events carry the paths), so the manifest is nearly
   free.
 
-Both surface as the same `checkpoint`/`restore`/`history`/`diff` tools. The
+Both surface as the same `checkpoint`/`restore`/`history`/`diff` tools (the
+git backend's are built: `checkpoint`, `restore`, `history`, `git_diff`). The
 non-coder types "undo the last change" or "what changed since this morning" and
 never learns that one backend is git and the other is a blob store.
 
@@ -192,8 +193,19 @@ being git-first, simply do not offer.
   `tests/claims.lua`). Git checkpoint/worktree plumbing verified against a real
   repo (§4); the tool wrappers tested with a stubbed capability. The C module and
   in-binary suites need the CLI to build to run end-to-end (no libcurl-dev here).
-- **Next:** auto-claim on `edit`/`write`; wire `release_all` to
-  `swarm:actor_stopped`; a per-turn auto-checkpoint on `turn:end`.
+- **Built since:** auto-claim on `write`/`edit`/`multi_edit`/`apply_patch`
+  (`claim_note` in `lua/tools.lua`): the edit takes the caller's write claim,
+  and when another agent holds the file it either lands with a note (`warn`,
+  the default) or is refused untouched (`refuse`, set with
+  `BOGGART_CLAIMS=refuse` or `claims.MODE`). `release_all` runs when an actor
+  stops (`lua/sched.lua`). A plain REPL or headless session checkpoints the
+  tree at every top-level `turn:end` to
+  `refs/boggart/sessions/<sid>/turn-<n>` (`lua/gittools.lua`; a no-op turn
+  reuses the previous commit, the newest 200 are kept, and
+  `BOGGART_AUTO_CHECKPOINT=0` turns it off); thread turns under serve keep
+  their own checkpoints (`lua/threadops.lua`). The `history` tool lists every
+  checkpoint under `refs/boggart/` newest first, with the files each changed
+  since the previous one in its series, filtered by `path` or `session`.
 - **Then (git-free backend):** the snapshot store (touched-file manifests,
   content-addressed) behind the same tools; backend auto-detection in a
   `workspace` capability.

@@ -41,7 +41,7 @@ M.CORE = {
   read = true, write = true, edit = true, bash = true, list = true, lua = true,
   code_search = true, symbol_search = true, find_references = true,
   remember = true, recall = true,
-  checkpoint = true, restore = true, git_diff = true,
+  checkpoint = true, restore = true, git_diff = true, history = true,
   choose = true, define_tool = true, reload = true,
   spawn = true, await = true, send = true, publish = true, subscribe = true,
   inbox = true, threads = true,

@@ -2192,7 +2192,7 @@ M.EFFECTS = {
   -- making pictures calls a paid API and writes files
   generate_image = "write",
   -- git
-  checkpoint = "write", restore = "destructive", git_diff = "read", worktree = "write",
+  checkpoint = "write", restore = "destructive", git_diff = "read", history = "read", worktree = "write",
   -- memory
   remember = "record", recall = "read", forget = "record",
   -- compiled tasks and goal planning: running one makes gated tool calls
