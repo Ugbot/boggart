@@ -96,11 +96,13 @@ local function kinds_of(fs)
   return by
 end
 
--- The detectors that run on the model alone (orphan-link needs chapter files).
+-- The detectors that run on the model alone: orphan-link and extraction read
+-- the anchor store beside a book's chapter files, which the fixture has none of.
+local NEEDS_FILES = { ["orphan-link"] = true, extraction = true }
 local function detect(book)
   local det = require("story.detect")
   local ks = {}
-  for _, k in ipairs(det.ORDER) do if k ~= "orphan-link" then ks[#ks + 1] = k end end
+  for _, k in ipairs(det.ORDER) do if not NEEDS_FILES[k] then ks[#ks + 1] = k end end
   return assert(det.run({ name = book }, table.concat(ks, ",")))
 end
 
