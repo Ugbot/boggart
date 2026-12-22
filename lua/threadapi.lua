@@ -35,6 +35,7 @@ M.COMMENTS_MAX = 100          -- pending review comments per thread
 M.REPLAY_MAX = 4 * 1024 * 1024 -- bytes of replay sent in a stream's first frame
 M.AUTO_CLEANUP_INTERVAL_S = 300 -- how often the serve looks for landed threads (auto cleanup on)
 M.QUEUE_MAX = 20              -- follow-ups held per thread while a turn runs (BMUX-196)
+M.AUTO_SETTLE_IDLE_S = 7 * 86400 -- an untouched thread settles after this long (BMUX-191; 0: never)
 
 local control                 -- set by install()
 local function T() return require("threadops") end
@@ -759,6 +760,34 @@ local function set_interrupted(tid, reason, turn_id, extra)
 end
 M.set_interrupted = set_interrupted
 
+-- ---- auto-settle (BMUX-191) ------------------------------------------------------
+-- A settled thread drops out of ?view=active. Besides PATCH {settled}, the
+-- serve settles a thread itself when its pull request merges and when nobody
+-- has touched it for auto_settle_idle_s(). An auto settle records why
+-- (meta.settled_by), so a new turn in the thread can undo it: work that comes
+-- back belongs in the active view. A person's own settle is never undone here.
+local function auto_settle(id, reason)
+  local row = TS().get(id)
+  if not row then return nil end
+  local meta = type(row.meta) == "table" and row.meta or {}
+  if meta.settled == true then return nil end
+  meta.settled, meta.settled_by, meta.settled_at = true, reason, os.time()
+  local new = TS().set(id, { meta = meta })
+  if not new then return nil end
+  bog.events.emit("thread:settled", { thread_id = id, auto = true, reason = reason })
+  bog.events.emit("thread:updated", { thread = T().public(new) })
+  return new
+end
+
+local function auto_unsettle(id)
+  local row = TS().get(id)
+  local meta = row and type(row.meta) == "table" and row.meta or nil
+  if not (meta and meta.settled == true and meta.settled_by) then return end
+  meta.settled, meta.settled_by, meta.settled_at = nil, nil, nil
+  local new = TS().set(id, { meta = meta })
+  if new then bog.events.emit("thread:updated", { thread = T().public(new) }) end
+end
+
 local function on_running(_, ev)
   if type(ev) ~= "table" then return end
   running_job = ev.id
@@ -766,6 +795,7 @@ local function on_running(_, ev)
   if not t then return end
   t.state, t.started_at = "running", os.time()
   set_interrupted(t.thread_id, nil)
+  pcall(auto_unsettle, t.thread_id)
   bog.events.emit("thread:turn_start", { thread_id = t.thread_id, turn = turn_view(t) })
 end
 
@@ -969,6 +999,8 @@ local function apply_status(id, st, prev)
     bog.events.emit("thread:updated", { thread = T().public(new) })
     if st.state == "merged" and not (type(prev) == "table" and prev.state == "merged") then
       pr_event("thread:pr_merged", id, { number = st.number, url = st.url, sha = st.head_sha or json.null })
+      -- a merged PR is the thread's work done: out of the active view
+      pcall(auto_settle, id, "pr_merged")
       pcall(M.auto_tick)
     end
   end
@@ -3017,6 +3049,49 @@ function M.auto_tick()
 end
 
 function M.auto_busy() return auto_running ~= nil end
+
+-- auto_settle_idle_s() -> seconds a thread may sit untouched before the serve
+-- settles it; 0 turns the idle settle off. BOGGART_THREADS_AUTO_SETTLE_IDLE_S
+-- wins, else kv config.threads.auto_settle_idle_s, else AUTO_SETTLE_IDLE_S.
+-- Read at every tick, so it can change without a restart.
+function M.auto_settle_idle_s()
+  local v = tonumber(os.getenv("BOGGART_THREADS_AUTO_SETTLE_IDLE_S") or "")
+  if not v then
+    local okk, kv = pcall(function() return bog.store.kv_get("config.threads.auto_settle_idle_s") end)
+    v = okk and tonumber(kv) or nil
+  end
+  v = v or M.AUTO_SETTLE_IDLE_S
+  return v > 0 and v or 0
+end
+
+-- auto_settle_tick(now?) -> ids settled. A thread settles when it has been
+-- idle past auto_settle_idle_s() and nothing in it is waiting on a person:
+-- no turn, op or queued follow-up, no parked approval or question, no
+-- interrupted turn to resume. Pinned threads never settle on their own, and
+-- archived, removed and moved ones are already out of the active view.
+function M.auto_settle_tick(now)
+  local limit = M.auto_settle_idle_s()
+  if limit <= 0 then return {} end
+  now = now or os.time()
+  local okl, rows = pcall(TS().list, {})
+  local out = {}
+  for _, r in ipairs(okl and rows or {}) do
+    local meta = type(r.meta) == "table" and r.meta or {}
+    local id = r.id
+    local last = math.max(tonumber(r.updated) or 0, last_activity[id] or 0)
+    if r.state ~= "removed" and r.state ~= "archived" and r.state ~= "moved" and r.state ~= "running"
+        and meta.settled ~= true and meta.pinned ~= true and type(meta.interrupted) ~= "table"
+        and not active[id] and not op_of[id] and #(followups[id] or {}) == 0
+        and now - last >= limit then
+      local okp, pend = pcall(pending_for, r)
+      local okq, qs = pcall(function() return Q().list({ thread_id = id }) end)
+      if (okp and #pend == 0) and (okq and #qs == 0) and auto_settle(id, "idle") then
+        out[#out + 1] = id
+      end
+    end
+  end
+  return out
+end
 -- auto_timer_on() -> bool: this serve runs the auto cleanup timer
 function M.auto_timer_on() return auto_timer ~= nil end
 
@@ -3032,7 +3107,7 @@ function M.start_auto_cleanup()
   local uv = require("uv")
   auto_timer = uv.new_timer()
   -- closed by M.stop (control.stop), so it never outlives the serve
-  uv.timer_start(auto_timer, ms, ms, function() pcall(M.auto_tick) end)
+  uv.timer_start(auto_timer, ms, ms, function() pcall(M.auto_tick); pcall(M.auto_settle_tick) end)
 end
 
 function M.stop_auto_cleanup()

@@ -1785,6 +1785,7 @@ list(APPEND BOGGART_LUA_SUITES perm_providers)
 list(APPEND BOGGART_LUA_SUITES multi_edit)
 list(APPEND BOGGART_LUA_SUITES apply_patch)
 list(APPEND BOGGART_LUA_SUITES threads_store)
+list(APPEND BOGGART_LUA_SUITES thread_auto_settle)
 # BMUX-210: thread search over title, branch, PR number and message text (FTS5)
 list(APPEND BOGGART_LUA_SUITES threads_search)
 # BBENCH-29: images on the anthropic, openai and responses wires; read returns

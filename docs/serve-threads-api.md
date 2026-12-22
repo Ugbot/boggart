@@ -970,8 +970,8 @@ all, a 30 s first interval that doubles while nothing changes (capped at
 closed PR is no longer polled; one that has not changed for 24 h expires
 (every wait has a deadline). A change sends `thread:pr_status` (`{thread_id,
 pr, failing, was}`) and `thread:updated`; a merge sends `thread:pr_merged`
-once and hands the thread to the landed lifecycle (the auto cleanup, when it
-is on). `?refresh=1`, a new PR and a watch turned on poll at once.
+once, settles the thread (see Metadata) and hands it to the landed lifecycle
+(the auto cleanup, when it is on). `?refresh=1`, a new PR and a watch turned on poll at once.
 `BOGGART_PR_POLL=0` turns the poll off; `BOGGART_PR_POLL_TICK_S` and
 `BOGGART_PR_POLL_MIN_S` set the tick and the first interval. A CLI command's
 in-process serve does not poll.
@@ -1207,6 +1207,19 @@ PATCH accepts exactly `title` (1 to 200 characters), `pinned`, `settled` and
 the row's `meta`. `archived: true` moves the thread to state `archived`: it is
 refused while a turn or op is active, and if this process holds the thread
 bound, it is unbound. `archived: false` returns it to `idle`.
+
+The serve also settles a thread on its own (BMUX-191). A PR that turns merged
+settles it (`meta.settled_by = "pr_merged"`). A thread nobody has touched for
+seven days settles too (`settled_by = "idle"`), unless it is pinned, archived,
+interrupted, or has a turn, op, queued follow-up, parked approval or open
+question. Either sends `thread:settled` (`{thread_id, auto: true, reason}`)
+and `thread:updated`. A new turn in an auto-settled thread unsettles it; a
+settle a person made through PATCH is left alone. The idle limit is
+`BOGGART_THREADS_AUTO_SETTLE_IDLE_S`, else kv
+`config.threads.auto_settle_idle_s`, in seconds; `0` turns the idle settle
+off. The sweep runs on the auto cleanup timer
+(`BOGGART_THREADS_AUTO_CLEANUP_INTERVAL_S`), whether or not cleanup itself is
+on.
 
 DELETE (BMUX-139) goes through `threadstore.remove`. It refuses while a turn
 or op is active (`turn_active`, `busy`), while another live process holds the
@@ -1599,6 +1612,7 @@ is running.
   `thread:pr_opened`, `thread:op_failed`
 - the PR: `thread:pr_status`, `thread:pr_merged`, `thread:merged`,
   `thread:pr_watch`, `thread:pr_fix_sent`
+- `thread:settled` when the serve settles a thread itself (BMUX-191)
 - checkpoints: `thread:checkpoint` (`{thread_id, turn, sha, reused?}`) at each
   turn end, `thread:reverted` (the revert result) after a revert
 
