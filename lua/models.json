@@ -32,7 +32,8 @@
       "url": "https://api.anthropic.com",
       "wire": "anthropic", "auth": "x-api-key",
       "key_slot": "anthropic", "env": "ANTHROPIC_API_KEY",
-      "catalog_url": "https://api.anthropic.com/v1/models"
+      "catalog_url": "https://api.anthropic.com/v1/models",
+      "cache_control": true
     },
     "openai": {
       "label": "OpenAI",

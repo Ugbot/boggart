@@ -82,6 +82,7 @@ local function on_configured_endpoint(dest, cur)
   for k, v in pairs(dest) do out[k] = v end
   out.url, out.wire = cur.url, cur.wire
   out.auth, out.key_slot, out.headers, out.provider = nil, nil, nil, nil
+  out.cache_control = nil  -- the catalog's provider is not where this goes
   out.name = "model"
   return out
 end
@@ -133,6 +134,7 @@ function M.resolve_chain(spec)
       wire  = spec.wire  or cur.wire,
       auth  = spec.auth, key_slot = spec.key_slot, headers = spec.headers,
       name  = spec.name  or "inline", reasoning_echo = spec.reasoning_echo,
+      cache_control = spec.cache_control,
     } }
   end
 
@@ -192,7 +194,7 @@ function M.resolve_chain(spec)
     if p then
       return { { model = rest, url = p.url, wire = p.wire, auth = p.auth,
                  key_slot = p.key_slot or p.name, headers = p.headers,
-                 provider = p.name, name = prefix } }
+                 provider = p.name, name = prefix, cache_control = p.cache_control } }
     end
   end
 

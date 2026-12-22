@@ -30,7 +30,12 @@ M.SOURCES = { seed = true, import = true, refresh = true, user = true }
 -- sends a model's earlier reasoning back to it unless the model's row says
 -- false (a route that rejects unknown message fields). Same shape as
 -- `effort = false` withholding reasoning_effort.
-local FLAGS = { "tools", "vision", "effort", "reasoning_echo" }
+--
+-- `cache_control` is a PROVIDER flag: whether its anthropic-wire endpoint
+-- honours Anthropic's cache_control. Absent means only claude-* model ids get
+-- it (lua/api.lua wants_cache_control). Set it true only after a cache_read
+-- has been seen from that provider; false stops it even for Claude ids.
+local FLAGS = { "tools", "vision", "effort", "reasoning_echo", "cache_control" }
 
 local function to_bool(v)
   if v == nil then return nil end
@@ -79,7 +84,7 @@ function M.destination(id)
   return {
     model = id, url = p.url, wire = p.wire, auth = p.auth,
     key_slot = p.key_slot or p.name, headers = p.headers,
-    provider = p.name, name = p.name,
+    provider = p.name, name = p.name, cache_control = p.cache_control,
     context = m.context, tools = m.tools, vision = m.vision, effort = m.effort,
     reasoning_echo = m.reasoning_echo, max_output = m.max_output,
   }
@@ -158,6 +163,7 @@ function M.import(t, source)
       local row = {
         name = name, label = p.label, url = p.url, wire = p.wire, auth = p.auth,
         key_slot = p.key_slot or name, env = p.env, catalog_url = p.catalog_url,
+        cache_control = p.cache_control,
         source = p.source or source,
       }
       if type(p.headers) == "table" then row.headers = json.encode(p.headers) end
@@ -207,6 +213,7 @@ function M.export()
   for _, p in ipairs(M.providers()) do
     local e = { label = p.label, url = p.url, wire = p.wire, auth = p.auth,
                 key_slot = p.key_slot, env = p.env, catalog_url = p.catalog_url,
+                cache_control = p.cache_control,
                 headers = p.headers, source = p.source }
     out.providers[p.name] = e
   end

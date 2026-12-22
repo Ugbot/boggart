@@ -969,7 +969,7 @@ M._openai_decoder = new_openai_decoder -- test hook (tests/openai_reasoning.lua)
 -- event stream (response.output_text.delta, response.function_call_arguments.
 -- delta, response.completed, ...). We translate to/from the same Anthropic block
 -- shape as the other wires, so the agent loop is unchanged.
-local function to_responses_body(body)
+local function to_responses_body(body, opts)
   local input = {}
   for _, m in ipairs(body.messages or {}) do
     if type(m.content) == "string" then
@@ -1019,6 +1019,10 @@ local function to_responses_body(body)
     max_output_tokens = body.max_tokens,
     stream = body.stream and true or false, store = false,
   }
+  -- OpenAI routes a request to a cache shard by prefix hash; requests sharing
+  -- prompt_cache_key land together, so a session's turns keep hitting the
+  -- cache instead of being scattered across machines that never saw the prefix.
+  if opts and opts.cache_key then out.prompt_cache_key = opts.cache_key end
   local instructions = text_of(body.system)
   if instructions ~= "" then out.instructions = instructions end
   if body.reasoning_effort then
@@ -1185,7 +1189,18 @@ function M.rejects_forced_tool(model)
   return false
 end
 
-local function to_anthropic_body(body)
+-- Does this destination honour Anthropic's cache_control? `flag` is the route's
+-- answer from the catalog (a provider's cache_control column, or a spelled-out
+-- route): true or false decides. With no answer, only a real Claude model gets
+-- it: an arbitrary anthropic-wire server may reject the field or ignore it, and
+-- a provider is flagged only once a cache_read has been seen from it.
+local function wants_cache_control(model, flag)
+  if flag ~= nil then return flag == true end
+  return type(model) == "string" and model:match("^claude%-") ~= nil
+end
+M._wants_cache_control = wants_cache_control
+
+local function to_anthropic_body(body, opts)
   local out = {}
   for k, v in pairs(body) do out[k] = v end
   out.sampler = nil -- OpenAI-wire extras (see to_openai_body); Anthropic rejects unknown fields
@@ -1239,10 +1254,11 @@ local function to_anthropic_body(body)
   -- advance a breakpoint to the last cacheable message each turn, so the growing
   -- prefix (tools + system + history) is cached and each turn reads the prior
   -- turn's cache (~0.1x input) instead of re-paying for the whole transcript. It
-  -- coexists with the head breakpoint on the DISCIPLINE block (prompt.lua). Real
-  -- Claude models only: ds4/deepseek ignores cache_control, and the OpenAI wire
-  -- never sees it (its builder flattens system blocks to a string).
-  if type(out.model) == "string" and out.model:match("^claude%-") then
+  -- coexists with the head breakpoint on the DISCIPLINE block (prompt.lua).
+  -- Claude models, plus any provider the catalog flags (wants_cache_control);
+  -- the OpenAI wire never sees it (its builder flattens system blocks to a
+  -- string).
+  if wants_cache_control(out.model, opts and opts.cache_control) then
     out.cache_control = { type = "ephemeral" }
   end
 
@@ -1422,9 +1438,26 @@ function M._body_for_wire(w, body, rt)
     nb.messages = images.strip(body.messages)
     body = nb
   end
-  return (w == "responses" and to_responses_body(body))
+  return (w == "responses" and to_responses_body(body, { cache_key = M.prompt_cache_key(body) }))
     or (w == "openai" and to_openai_body(body, { reasoning_echo = rt and rt.reasoning_echo }))
-    or to_anthropic_body(body)
+    or to_anthropic_body(body, { cache_control = rt and rt.cache_control })
+end
+
+-- The Responses wire's prompt_cache_key: one per (session, system prompt,
+-- toolset). The session keeps two conversations from contending for one shard;
+-- the system and tool digests change the key when the cached prefix itself
+-- changes, since a stale key would pin turns to a shard holding a prefix they
+-- no longer share. `session` defaults to the one bound to this coroutine.
+function M.prompt_cache_key(body, session)
+  local sha = require("hash_c").sha256
+  if session == nil then session = events.session_id() end
+  local names = {}
+  for _, t in ipairs(type(body.tools) == "table" and body.tools or {}) do
+    names[#names + 1] = tostring(t.name) .. "\0" .. tostring(t.description or "")
+  end
+  table.sort(names)
+  local parts = { tostring(session or ""), sha(text_of(body.system)), sha(table.concat(names, "\1")) }
+  return "bog-" .. sha(table.concat(parts, "\0")):sub(1, 40)
 end
 
 -- ---- accounting ------------------------------------------------------------

@@ -150,6 +150,63 @@ do
   ok(o.cache_control == nil and r.cache_control == nil, "openai/responses bodies never carry cache_control")
 end
 
+-- ---- prompt caching beyond Claude ids (BBENCH-33) ---------------------------
+-- A provider the catalog flags cache_control = true gets it for any model; an
+-- unflagged one keeps the Claude-only rule; false withholds it even from Claude.
+do
+  local kimi = { model = "kimi-k2", max_tokens = 100, messages = { { role = "user", content = "hi" } } }
+  local flagged = api._body_for_wire("anthropic", kimi, { wire = "anthropic", cache_control = true })
+  ok(type(flagged.cache_control) == "table" and flagged.cache_control.type == "ephemeral",
+     "anthropic: a flagged provider's kimi-k2 gets cache_control")
+  local unflagged = api._body_for_wire("anthropic", kimi, { wire = "anthropic" })
+  ok(unflagged.cache_control == nil, "anthropic: an unflagged provider's kimi-k2 does not")
+  local off = api._body_for_wire("anthropic", base{}, { wire = "anthropic", cache_control = false })
+  ok(off.cache_control == nil, "anthropic: cache_control = false withholds it from a Claude model too")
+end
+-- The flag travels catalog -> route: a catalogued provider's column reaches the
+-- route a model id resolves to.
+if bog.store and bog.store.open then
+  pcall(bog.store.open)
+  local catalog = require("catalog")
+  catalog.import({
+    providers = { ["wire-cache"] = { url = "https://cache.example.test/anthropic", wire = "anthropic",
+                                     cache_control = true },
+                  ["wire-nocache"] = { url = "https://nocache.example.test/anthropic", wire = "anthropic" } },
+    models = { ["wire-kimi-k2"] = { provider = "wire-cache" }, ["wire-other"] = { provider = "wire-nocache" } },
+  }, "test")
+  local d = catalog.destination("wire-kimi-k2")
+  eq(d and d.cache_control, true, "catalog: a provider's cache_control reaches its destination")
+  local d2 = catalog.destination("wire-other")
+  eq(d2 and d2.cache_control, nil, "catalog: an unflagged provider's destination has none")
+  local seedp = catalog.provider("anthropic")
+  if seedp then eq(seedp.cache_control, true, "catalog: the seeded anthropic provider is flagged") end
+end
+
+-- ---- Responses: prompt_cache_key per session, system prompt and toolset ------
+do
+  local tools = { { name = "read", description = "r", input_schema = { type = "object" } } }
+  local function body(sys, t)
+    return { model = "gpt-5.6-sol", max_tokens = 100, system = sys, tools = t,
+             messages = { { role = "user", content = "hi" } } }
+  end
+  local k1 = api.prompt_cache_key(body("sys", tools), 101)
+  local k1b = api.prompt_cache_key(body("sys", tools), 101)
+  local k2 = api.prompt_cache_key(body("sys", tools), 102)
+  local tools2 = { tools[1], { name = "write", description = "w", input_schema = { type = "object" } } }
+  local k3 = api.prompt_cache_key(body("sys", tools2), 101)
+  local k4 = api.prompt_cache_key(body("other system", tools), 101)
+  ok(type(k1) == "string" and #k1 > 0 and #k1 <= 64, "responses: a prompt_cache_key of a sane length")
+  eq(k1, k1b, "responses: the key is stable within a session")
+  ok(k1 ~= k2, "responses: different sessions get different keys")
+  ok(k1 ~= k3, "responses: a different toolset gets a different key")
+  ok(k1 ~= k4, "responses: a different system prompt gets a different key")
+  local out = api._body_for_wire("responses", body("sys", tools))
+  ok(type(out.prompt_cache_key) == "string" and out.prompt_cache_key ~= "",
+     "responses: the body carries prompt_cache_key")
+  local oai = api._body_for_wire("openai", body("sys", tools))
+  ok(oai.prompt_cache_key == nil, "openai chat: no prompt_cache_key there")
+end
+
 -- ---- cost math: cache read @0.1x, write @1.25x, fresh input @1x --------------
 -- M.cost returns nil for a local endpoint, so stub status() to a cloud Claude.
 do

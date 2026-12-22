@@ -202,6 +202,7 @@ CREATE TABLE IF NOT EXISTS providers (
   env TEXT,                     -- environment variable holding a key
   headers TEXT,                 -- JSON object of extra request headers
   catalog_url TEXT,             -- where `models refresh` reads a live list
+  cache_control INTEGER,        -- 1/0: honours Anthropic cache_control; NULL = only claude-*
   source TEXT,                  -- seed | import | refresh | user
   updated INTEGER
 );
@@ -562,6 +563,9 @@ function M.open()
   -- Whether the OpenAI wire sends a model's earlier reasoning back to it.
   -- NULL (every existing row) means yes, the default.
   ensure_column(bog.db, "models", "reasoning_echo", "INTEGER")
+  -- Whether a provider's anthropic-wire endpoint honours cache_control. NULL
+  -- (every existing row) keeps the old rule: Claude model ids only.
+  ensure_column(bog.db, "providers", "cache_control", "INTEGER")
   -- A digest of a turn's transcript anchor (BMUX-141): revert refuses to cut
   -- a conversation that was compacted since. NULL on older rows (no check).
   ensure_column(bog.db, "thread_turns", "msg_hash", "TEXT")

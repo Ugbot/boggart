@@ -435,24 +435,30 @@ static int sq_model_put(lua_State *L) {
   return 1;
 }
 
-/* r:provider_put{ name=, url=, wire=, auth=, key_slot=, ... } -> true */
+/* r:provider_put{ name=, url=, wire=, auth=, key_slot=, ... } -> true
+ *
+ * cache_control is COALESCEd on conflict like models.reasoning_echo: it is set
+ * by hand once a provider is seen to cache, and an import that does not carry
+ * it must not erase that. */
 static int sq_provider_put(lua_State *L) {
   RepoSqlite *r = check_sqlite(L);
   luaL_checktype(L, 2, LUA_TTABLE);
   const char *sql =
     "INSERT INTO providers(name,label,url,wire,auth,key_slot,env,headers,"
-    "catalog_url,source,updated) "
+    "catalog_url,cache_control,source,updated) "
     "VALUES(:name,:label,:url,:wire,:auth,:key_slot,:env,:headers,"
-    ":catalog_url,:source,:updated) "
+    ":catalog_url,:cache_control,:source,:updated) "
     "ON CONFLICT(name) DO UPDATE SET label=excluded.label, url=excluded.url, "
     "wire=excluded.wire, auth=excluded.auth, key_slot=excluded.key_slot, "
     "env=excluded.env, headers=excluded.headers, catalog_url=excluded.catalog_url, "
+    "cache_control=COALESCE(excluded.cache_control, providers.cache_control), "
     "source=excluded.source, updated=excluded.updated";
   sqlite3_stmt *st = NULL;
   if (sqlite3_prepare_v2(r->h, sql, -1, &st, NULL) != SQLITE_OK)
     return rfail(L, r->h, "provider_put prepare");
   static const char *cols[] = { "name", "label", "url", "wire", "auth", "key_slot",
-                                "env", "headers", "catalog_url", "source", NULL };
+                                "env", "headers", "catalog_url", "cache_control",
+                                "source", NULL };
   for (int i = 0; cols[i]; i++) {
     char param[24];
     snprintf(param, sizeof(param), ":%s", cols[i]);
