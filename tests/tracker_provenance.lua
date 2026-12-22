@@ -12,6 +12,8 @@
 --     source=runner and the sha256 of verdict.json, and a ref that matches no
 --     collected test is inconclusive and recorded as nothing;
 --   * the run's merged.junit.xml is read by tracker_file.record_junit;
+--   * the test_run tool with criterion=N records like prove, so a strict close
+--     accepts it; without one it is `boggart test`;
 --   * export/import carry source and verdict_digest.
 -- POSIX only (sh, printf): Windows skips.
 -- Run: boggart --eval tests/tracker_provenance.lua
@@ -161,6 +163,31 @@ text, code = cli.run{ "prove", "PRV-3", "root=" .. proj }
 ok(code == 1 and text:find("fail", 1, true), "cli prove: exit 1 on a failing criterion -- got: " .. tostring(text))
 text, code = cli.run{ "prove" }
 ok(code == 1 and text:find("needs a task key", 1, true), "cli prove: no key is an error")
+
+-- ---- 3b. the test_run tool ----------------------------------------------------------------
+
+local trt = require("testrun.tool")
+trt.register()
+ok(bog.tools.registry.test_run ~= nil, "test_run is registered")
+ok(bog.tools.declared_effect("test_run") == "exec", "test_run is an exec tool: it asks like bash")
+T{ noun = "task", action = "create", project = "PRV", title = "Tool-proved" }        -- PRV-4
+T{ noun = "criteria", action = "add", key = "PRV-4", text = "adds", test_ref = "unit::adds" }
+local tid = tonumber(T{ noun = "criteria", action = "list", key = "PRV-4" }:match("#(%d+)"))
+local ropts = { run_opts = { base = runs, evidence = false } }
+out = trt.run({ criterion = tid, root = proj }, ropts)
+has(out, "status: pass (exit 0)", "test_run{criterion=N}: the criterion passes")
+local trow = q("SELECT * FROM trk_criteria WHERE id = ?", { tid })[1]
+ok(trow.last_result == "pass" and trow.source == "runner" and #(trow.verdict_digest or "") == 64,
+  "test_run{criterion=N}: recorded with source=runner and the verdict digest")
+out = T{ noun = "status", key = "PRV-4", status = "done" }
+ok(out:find("^Status") and not out:find("warnings"), "test_run{criterion=N}: the strict close succeeds -- got: " .. out)
+iserr(trt.run({ criterion = tid, root = proj, suites = "other" }, ropts), "test_run: criterion refuses a suite selection")
+iserr(trt.run({ criterion = 999999, root = proj }, ropts), "test_run: an unknown criterion is an error")
+-- without a criterion it is `boggart test`: the verdict, and nothing recorded
+out = trt.run({ root = proj, suites = "unit" }, ropts)
+has(out, "status: fail (exit 1)", "test_run: a failing suite is a fail")
+has(trt.run({ root = proj, list = true }, ropts), "suite other", "test_run list: the plan")
+ok(sys.stat(proj .. "/other-ran") == nil, "test_run list: runs nothing")
 
 -- ---- 4. export / import carry provenance ----------------------------------------------------
 

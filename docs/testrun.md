@@ -20,6 +20,8 @@ Built so far:
   inconclusive or infra, the `verdict.json` record (schema 1), `merged.junit.xml`, `testlog.jsonl`, one evidence
   row and a bounded summary;
 - `boggart test` (`lua/testrun/cli.lua`): the runner from a shell or CI step, with the verdict as the exit code;
+- the `test_run` agent tool (`lua/testrun/tool.lua`): the same runner for a model, and `test_run{criterion=N}`,
+  which proves one tracker criterion;
 - inferred manifests (`lua/testrun/infer.lua`): a manifest guessed for a project that declares none, and
   `boggart test --init`, which writes it out as a draft.
 
@@ -823,6 +825,18 @@ this command: `boggart "test the parser"` is still a prompt. No agent session, M
 Without `--json` the output is the bounded summary. The exit code is the overall status: 0 pass, 1 fail,
 2 inconclusive, 3 infra. A usage error, a broken manifest, no manifest and nothing to infer one from, and a plan error are 2: nothing was proven
 either way.
+
+## The `test_run` tool
+
+`test_run` gives an agent the runner `boggart test` is. It takes `profile`, `suites` and `labels` (comma-separated),
+`mode`, `jobs`, `list` and `root`, and returns `status: <status> (exit N)` and the bounded summary. With
+`criterion = N` it runs that tracker criterion's `test_ref` the way `boggart tracker prove criterion=N` does
+(docs/tracker.md) and records the result with `source = runner` and the sha256 of the verdict.json it came from, so
+a strict close accepts it. `criterion` picks its own tests, so it refuses `suites`, `labels` and `list`.
+
+The tool runs whatever the checkout's manifest declares, so its effect is `exec`: smart mode asks before each call,
+as it does for `bash`, and headless runs follow `BOGGART_HEADLESS_POLICY`. Not built yet: a permission class that
+lets the manifest's own argv run without an ask, the exit contract reading `verdict.status`, and a remote backend.
 
 ## Limits
 

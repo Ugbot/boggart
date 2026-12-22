@@ -36,7 +36,7 @@ priority 1–5 and a status: `open`, `in_progress`, `blocked`, `in_review`,
 
   | Source | Written by | Closes a strict task |
   |---|---|---|
-  | `runner` | `boggart tracker prove` (Boggart's test runner) | yes |
+  | `runner` | `boggart tracker prove`, the `test_run{criterion=N}` tool (Boggart's test runner) | yes |
   | `ci` | `boggart tracker record-junit` | yes |
   | `human` | `boggart tracker criteria record ...` at a terminal | yes |
   | `agent` | the `tracker` tool (whatever source a model passes) | no: shown as `[agent]`, and the close names it |
@@ -326,8 +326,6 @@ jobs:
 
 ## Not done yet
 
-- A `test_run` agent tool taking `criterion=N`: `prove` is the CLI and
-  `require("tracker_prove").run{ criterion = N }` the call such a tool makes.
 - `prove` narrows a run to suites, not to the single tests a ref names.
 
 - Sync is run by hand (`tracker sync`); nothing schedules it. It does not

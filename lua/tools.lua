@@ -2507,6 +2507,8 @@ M.EFFECTS = {
   await = "read", inbox = "read", threads = "read",
   -- opt-in modules that register themselves when enabled
   tracker = "record", judge = "read", story = "write",
+  -- the test runner runs the commands the checkout's manifest declares
+  test_run = "exec",
   gestalt_schema = "read", gestalt_lineage = "read", gestalt_query = "write", gestalt_graph = "write",
 }
 -- The descriptor's closed effect class (capability.lua, policy.lua) for each
