@@ -190,6 +190,27 @@ function shell.switch(name)
   core.redraw = true
 end
 
+-- Replace the CURRENT workspace's content with a live shape (tabs are views):
+-- how a loaded per-project layout reaches the window. Whatever the window held
+-- is collapsed away; the caller has already decided which views to carry over.
+function shell.replace_content(shape)
+  local layout = require "shell.layout"
+  local root = core.root_view.root_node
+  local node = primary()
+  if not node then return end
+  node:get_content_root(root):unzoom()
+  collapse_content_leaves(root)
+  node = primary()
+  if not node then return end
+  node.views = {}
+  layout.build(node, shape)
+  node = primary()
+  if node and node.active_view then core.set_active_view(node.active_view) end
+  if shell.current_ws and shell.current_ws.enter then pcall(shell.current_ws.enter) end
+  pcall(function() root:update_layout() end)
+  core.redraw = true
+end
+
 -- A menu title opens that menu's grouped chooser (fuzzy-filterable, with key
 -- hints) from the shared registry. The chooser is also what leader/which-key
 -- uses; anchored dropdowns are the P6 visual pass.
@@ -340,6 +361,18 @@ function shell.attach()
   core.try(function() require("core.menu").install() end)
 
   shell.switch("agent")
+  -- The project's saved layout, now the docks are attached; then keep saving
+  -- it. Before the welcome screen, which must stay on top on a first run.
+  -- Not for a scripted run: test suites keep their HOME between runs and must
+  -- start from the same window every time (tests/studio_layout.lua drives
+  -- load/install itself).
+  if not os.getenv("BOGGART_STUDIO_SCRIPT") then
+    core.try(function()
+      local layout = require "shell.layout"
+      layout.load()
+      layout.install()
+    end)
+  end
   core.try(function() require("core.welcomeview").maybe_open() end)
   -- The shell suppresses studio.attach, which is otherwise the only MCP start.
   core.try(studio.start_mcp)

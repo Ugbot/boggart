@@ -498,8 +498,8 @@ end
 -- Exposed so the shell can put an empty leaf back to the splash placeholder when
 -- a workspace has no views (studio/data/shell isolates views per workspace).
 RootView.EmptyView = EmptyView
--- shared with core/agentpanes.lua so a pulled file opens as the same view
--- class a person opening it would get
+-- Exposed so a pulled file (core/agentpanes.lua) and a saved layout
+-- (studio/data/shell/layout.lua) open as the same view class open_doc would choose.
 RootView.view_class_for = view_class_for
 
 return RootView

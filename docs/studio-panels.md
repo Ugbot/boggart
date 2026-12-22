@@ -118,7 +118,7 @@ come back. The focused pane is focused again. A zoomed layout is unzoomed
 first, so the full split comes back. BMUX keeps its own live Node subtree
 (zoom included), as before. Persistence (section 5) maps the same shape to
 plain data rather than adding a second serializer. `tests/studio_layout.lua`
-covers it.
+covers both.
 
 ## 3. Embedded terminal
 
@@ -381,6 +381,28 @@ Rules:
 
 `global` is a project too, so a user who never names a project still gets their
 layout back.
+
+**Built (BSTUD-77).** `shell/layout.lua` implements this with these choices:
+
+- The layout lives in the key/value store under `studio.layout.<project>`
+  rather than as a column on the project row, so the projects table and its
+  manifest are unchanged. Entries carry a `version`; a garbled or foreign entry
+  is ignored.
+- Every workspace except BMUX is saved, each as its own shape. BMUX keeps its
+  live tree and its restore stays with the BMUX layout work.
+- Saved tabs are `{ view = "doc", path = ... }` (editor or Markdown preview,
+  reopened in the class `open_doc` would choose) and `{ view = "agent" }`
+  (the one conversation view). Other views are not saved.
+- Save is a change check every two seconds (one write per burst of edits), on
+  quit, and on leaving a project. Load happens at launch, before the welcome
+  screen, and on entering a project.
+- On a project switch the new project's layout replaces the window. A project
+  with nothing saved gets an empty window. Views a layout cannot bring back,
+  and buffers with unsaved edits, are never dropped: they move to the first
+  pane of the new layout, unless that layout already shows the same buffer.
+- Scripted runs (`BOGGART_STUDIO_SCRIPT`) skip the launch load and the save
+  hooks, so test suites start from the same window every time.
+  `tests/studio_layout.lua` installs them itself.
 
 ## 6. Driving it with the agent
 
