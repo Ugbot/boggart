@@ -2462,6 +2462,17 @@ if(NOT WIN32)
       python3 tests/acp_sessions_e2e.py
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(acp_sessions PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+  # the VS Code extension (BTEAM-82, editors/vscode): a stand-in vscode
+  # module, the real `boggart acp`: chat, diff before approval, allow/deny
+  find_program(BOGGART_NODE node)
+  if(BOGGART_NODE)
+    add_test(NAME vscode_extension
+      COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
+        BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+        ${BOGGART_NODE} editors/vscode/test/run.js
+      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    set_tests_properties(vscode_extension PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+  endif()
   # the bmux thread client over serve --socket: diff, commit, PR through a
   # fake gh, protected-branch refusal, remove with discard (BMUX-158, BTEAM-54)
   add_test(NAME bmux_threads_client

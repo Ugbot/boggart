@@ -158,7 +158,7 @@ Legend: ✅ have · ◐ partial · ❌ absent · — not applicable.
 | TUI | ✅ | ✅ | ◐ | ✅ | ✅ CLI |
 | Desktop | ✅ studio | ✅ (2026-08-06) | ✅ web-first | ✅ | ✅ Devin Desktop |
 | Web / mobile | ❌ | ✅ | ✅ | ✅ | ✅ |
-| IDE extension | ❌ | ✅ VS Code, Zed, JetBrains | ◐ | ✅ | ✅ |
+| IDE extension | ◐ VS Code ([vscode.md](vscode.md)); Zed through ACP; JetBrains open | ✅ VS Code, Zed, JetBrains | ◐ | ✅ | ✅ |
 | **Control server** (HTTP + SSE + OpenAPI + SDK) | ◐ serve + OpenAPI, minimal SDK | ◐ | ✅ | ✅ **the design to copy** | ✅ API v3 + PATs |
 | **ACP** (editor interop standard) | ✅ `boggart acp` (`lua/acp.lua`) | ◐ | ✅ `acp` profile | ◐ | — |
 | CI / GitHub Action | ◐ headless | ✅ | ✅ headless profile | ✅ | ✅ |

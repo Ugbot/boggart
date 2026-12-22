@@ -24,6 +24,8 @@ default is the one `boggart` would use.
 }
 ```
 
+**VS Code**: the extension in `editors/vscode` ([vscode.md](vscode.md)).
+
 **t3code**: Settings, Providers, Show more, Local ACP command. Set the
 executable to `boggart`, add one argument row `acp`, and pick a display name
 (t3code `docs/user/providers-acp.md`).

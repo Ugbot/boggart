@@ -1,0 +1,34 @@
+{
+  "name": "boggart",
+  "displayName": "Boggart",
+  "description": "Boggart in VS Code: chat, diffs and approvals over the Agent Client Protocol (boggart acp).",
+  "version": "0.1.0",
+  "publisher": "boggart",
+  "license": "SEE LICENSE IN ../../LICENSE",
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["AI", "Chat"],
+  "main": "./src/extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "commands": [
+      { "command": "boggart.open", "title": "Boggart: Open Chat" },
+      { "command": "boggart.newSession", "title": "Boggart: New Session" },
+      { "command": "boggart.prompt", "title": "Boggart: Send Prompt" },
+      { "command": "boggart.promptSelection", "title": "Boggart: Ask About Selection" },
+      { "command": "boggart.cancel", "title": "Boggart: Cancel Turn" },
+      { "command": "boggart.showDiff", "title": "Boggart: Show Last Change" },
+      { "command": "boggart.stop", "title": "Boggart: Stop Agent" }
+    ],
+    "configuration": {
+      "title": "Boggart",
+      "properties": {
+        "boggart.path": { "type": "string", "default": "boggart", "description": "The boggart executable." },
+        "boggart.args": { "type": "array", "items": { "type": "string" }, "default": [], "description": "Extra arguments after `acp` (for example [\"--model\", \"claude-sonnet-4-5\"])." },
+        "boggart.showDiffBeforeApproval": { "type": "boolean", "default": true, "description": "Open the proposed change in a diff editor while asking to approve a write or edit." }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node test/run.js"
+  }
+}
