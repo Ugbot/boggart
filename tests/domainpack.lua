@@ -126,6 +126,46 @@ do
   eq(DP.list("shop")[1].name, "orders", "the pack is listed for its project")
 end
 
+-- ===== a verifier is a code check on a unit run ============================
+-- A stored skill cannot hold a verify function, so the pack's verifier tool
+-- runs in code on the unit's answer: a bad answer fails the run with the
+-- verifier's reason, a good one passes, and the model is told it runs.
+do
+  local m = {
+    name = "pricing",
+    verifiers = {
+      quotes_a_price = { description = "the answer must quote a price",
+        body = "if tostring(args.output):match('%$%d+') then return 'ok' end "
+          .. "return 'no price quoted in: ' .. tostring(args.output)" },
+    },
+    skills = { quote = { instructions = "Quote a price for the task.", verify = "quotes_a_price" } },
+  }
+  assert(DP.install(m, { project = "shop" }))
+  local sn = DP.skill_name("pricing", "quote")
+  local sk = skills.load(sn)
+  eq(type(sk.verify) == "table" and sk.verify.code, true, "the stored skill marks its verify as a code check")
+
+  local node, any = skills.unit({ sn }, function() return "it comes to $12" end)
+  ok(any, "a unit of the skill has a lifecycle to run")
+  local out = node:result({ task = "price a mug" })
+  eq(out.status, "success", "an answer the verifier accepts passes")
+  ok(out.verification and out.verification.ok, "and is marked verified")
+
+  node = skills.unit({ sn }, function() return "it is quite cheap" end)
+  out = node:result({ task = "price a mug" })
+  eq(out.status, "failed", "an answer the verifier rejects fails the unit")
+  ok(tostring(out.error):find("no price quoted in: it is quite cheap", 1, true),
+     "with the verifier's reason: " .. tostring(out.error))
+
+  local instr = skills.resolve({ sn })
+  ok(instr:find("also runs in code", 1, true), "the model is told the check runs in code")
+
+  eq(skills.tool_verdict("ok"), true, "ok passes")
+  eq(skills.tool_verdict({ ok = true }), true, "{ ok = true } passes")
+  eq((skills.tool_verdict("total must be positive")), false, "any other text fails")
+  assert(DP.uninstall("pricing", { project = "shop" }))
+end
+
 -- ===== reinstall replaces ===================================================
 do
   local m = manifest()

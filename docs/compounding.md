@@ -118,15 +118,21 @@ manifest, compiling every body, before it writes anything. It then puts:
   `skill__domain_<pack>__<tool>`, and the vocabulary is the carrier's
   instructions;
 - each skill in as `<pack>_<skill>` over those tools. Its `verify` names one
-  of the pack's verifiers, and its instructions end with the vocabulary.
+  of the pack's verifiers, and its instructions end with the vocabulary. The
+  verifier is a code check as well as a tool the model is told to run: the
+  skill stores `verify = { tool, code = true }`, and a unit run of it
+  (`spawn{skills=}`) calls the verifier with `{ output, task, path }` on the
+  answer. It passes only by answering `ok` (or `{ ok = true }`); any other
+  answer is the reason the run fails (`skills.tool_verdict`).
 
 Every skill is keyed to the project, so other projects do not list it.
 Installing again replaces the pack. `export` returns the manifest, and
 installing that manifest in another project shares the skills: each project
 keys them, and they are deleted only when the last project uninstalls the
-pack. Still open: verifiers are tools the model is told to run, not code
-gates on a unit run (a stored skill cannot carry a verify function yet), and
-packs are not yet published through moot (docs/team.md).
+pack. Still open: packs are not published through moot (docs/team.md). Moot
+bodies are data only until signed skill-packs with trust tiers exist, and a
+pack carries tool bodies; `export` and `install` of the manifest are the hook
+that sharing will use.
 
 Once a domain is modeled, the three loops turn inside it: its skills compile
 their slices to code (deepen), its memory accrues and decays (know), its

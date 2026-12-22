@@ -235,6 +235,11 @@ function M.validate(s)
     if type(v) == "table" and v.nudge ~= nil and type(v.nudge) ~= "string" then
       return "verify.nudge must be a string"
     end
+    -- code = true: the tool is also run in code on the answer of a unit run
+    -- of this skill (skills.unit), not only offered to the model to run
+    if type(v) == "table" and v.code ~= nil and type(v.code) ~= "boolean" then
+      return "verify.code must be true or false"
+    end
     -- The named tool must be one the skill actually carries, so the agent can
     -- call it: either a provided tool or something in the granted tools list.
     local known = type(s.provides) == "table" and s.provides[vtool] ~= nil
@@ -456,6 +461,10 @@ function M.resolve(names, opts)
           or ("Before you report this skill's work as done, run `" .. vtool
               .. "` on your output and FIX everything it flags; re-run until it "
               .. "passes. Never claim success on an unverified result.")
+        if type(v) == "table" and v.code then
+          nudge = nudge .. " The same check also runs in code on your answer before it "
+            .. "is accepted; a failure fails the run."
+        end
         instr[#instr + 1] = "### Verify \u{2014} " .. n .. "\n" .. nudge
       end
     end
@@ -739,7 +748,8 @@ function M.to_lua(name, skill, origin)
     parts[#parts + 1] = "  verify = " .. string.format("%q", vf) .. ","
   elseif type(vf) == "table" and type(vf.tool) == "string" then
     parts[#parts + 1] = "  verify = { tool = " .. string.format("%q", vf.tool)
-      .. (vf.nudge and (", nudge = " .. string.format("%q", vf.nudge)) or "") .. " },"
+      .. (vf.nudge and (", nudge = " .. string.format("%q", vf.nudge)) or "")
+      .. (vf.code and ", code = true" or "") .. " },"
   end
   -- provides: emitted as PURE DATA -- `body` as a quoted string, schema via
   -- util.serialize. A `run` function is not serializable, so a saved/round-tripped
@@ -1066,6 +1076,54 @@ local function verify_component(name, fn)
   }
 end
 
+-- A verify TOOL marked code = true, run as a verifier on a unit's answer.
+-- A stored skill cannot hold a verify function (it is pure data), so a skill
+-- whose check is a sandboxed tool body (a domain-pack verifier, a provided
+-- checker) gets the same code check this way. The tool is called with
+-- { output = the answer as text, task, path = the file the unit saved last }.
+-- Its verdict is strict: a plain string passes only when it says ok/pass,
+-- so a verifier that answers "total must be positive" fails the run with
+-- that reason instead of passing because it printed something.
+local PASS_WORDS = { ok = true, pass = true, passed = true, ["true"] = true }
+function M.tool_verdict(out)
+  if out == true then return true end
+  if type(out) == "table" then return require("verify_cmd").judge(out) end
+  if type(out) ~= "string" then return false, "the verifier answered nothing" end
+  local word = out:match("^%s*(.-)%s*$"):lower():gsub("[%.!]$", "")
+  if PASS_WORDS[word] then return true end
+  if out:match("^%[exit=") then return require("verify_cmd").judge(out) end
+  return false, out:sub(1, 300)
+end
+
+local function verify_tool_component(name, sk)
+  local v = sk.verify
+  local vtool = type(v) == "table" and v.tool
+  if not (vtool and v.code) then return nil end
+  -- a provided tool is registered under the skill's namespace
+  if type(sk.provides) == "table" and sk.provides[vtool] then
+    vtool = "skill__" .. name .. "__" .. vtool
+  end
+  return {
+    name = "verify_tool",
+    verify = function(ctx, res)
+      local text = res
+      if type(text) ~= "string" then
+        local okj, enc = pcall(require("json").encode, res)
+        text = okj and enc or tostring(res)
+      end
+      local args = { output = text, task = ctx.args and ctx.args.task, path = ctx.saved_path }
+      local value, err = require("invoke").call(nil, vtool, args,
+        { registry = rawget(_G, "bog") and bog.tools or require("tools") })
+      if err then
+        return "skill '" .. name .. "': " .. vtool .. ": " .. tostring(err.message or err.code)
+      end
+      local passed, why = M.tool_verdict(value)
+      if passed then return true end
+      return "skill '" .. name .. "': " .. tostring(why)
+    end,
+  }
+end
+
 -- as_callable(name) -> a Callable GameObject for the skill: its before/run/
 -- finally become the main component, and any `components` list on the skill is
 -- attached in order. Nil for an unknown skill. This is how a skill runs as
@@ -1082,6 +1140,8 @@ function M.as_callable(name)
     prefer = sk.prefer })
   for _, c in ipairs(sk.components or {}) do node:attach(c) end
   if type(sk.verify) == "function" then node:attach(verify_component(name, sk.verify)) end
+  local vt = verify_tool_component(name, sk)
+  if vt then node:attach(vt) end
   return node
 end
 
@@ -1112,6 +1172,8 @@ function M.unit(names, body)
         node:attach(copy); any = true
       end
       if type(sk.verify) == "function" then node:attach(verify_component(n, sk.verify)); any = true end
+      local vt = verify_tool_component(n, sk)
+      if vt then node:attach(vt); any = true end
     end
   end
   node:attach({ name = "body", run = body })

@@ -18,7 +18,11 @@
 --     define_tool, carried by one skill `domain_<name>` so they are granted as
 --     a set (skill__domain_<name>__<tool>)
 --   * skills -> `<name>_<skill>` skills over those tools; `verify` names a
---     verifier, so the domain's own check is the skill's check
+--     verifier, so the domain's own check is the skill's check. The model is
+--     told to run it, and a unit run of the skill (spawn{skills=}) runs it in
+--     code on the answer: called with { output, task, path }, it passes by
+--     answering "ok" (or { ok = true }); anything else is the failure reason
+--     and fails the run (skills.tool_verdict)
 --   * every skill is keyed to the project: other projects do not list them
 -- Everything is checked before anything is written, so a manifest with one
 -- bad body installs nothing. Installing a pack again replaces it.
@@ -284,7 +288,9 @@ function M.install(m, opts)
     local oks, serr = skills.save(qual, {
       description = s.description or (m.name .. ": " .. sn),
       instructions = s.instructions .. (voc ~= "" and ("\n\nVocabulary of the " .. m.name .. " domain:\n" .. voc) or ""),
-      tools = tools, verify = s.verify and M.tool_name(m.name, s.verify) or nil,
+      -- code = true: on a unit run of the skill (spawn{skills=}) the verifier
+      -- runs in code on the answer, as well as being offered to the model
+      tools = tools, verify = s.verify and { tool = M.tool_name(m.name, s.verify), code = true } or nil,
       invocation = "model",
     }, "domainpack:" .. m.name, "db")
     if not oks then return rollback("skill " .. qual .. ": " .. tostring(serr)) end
