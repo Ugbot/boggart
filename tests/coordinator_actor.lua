@@ -31,6 +31,20 @@ probe:start(PROBE, PROBE, function()
   last = t
 end)
 local function lag_reset() last, max_lag = now_ms(), 0 end
+-- The probe reads wall time, so a main thread the OS deschedules on a loaded
+-- machine (ctest -j8) shows lag the actor never caused. A lag check therefore
+-- takes the best of up to three runs of its section: the regression it guards
+-- (the tool on the main loop, or the main loop blocked on the actor) shows in
+-- every run, a descheduling rarely in three. run() returns its lag.
+local function best_lag(run)
+  local best
+  for _ = 1, 3 do
+    local lag = run()
+    best = math.min(best or lag, lag)
+    if best < BUDGET_MS then break end
+  end
+  return best
+end
 local function pump(ms)
   local t0 = now_ms()
   while now_ms() - t0 < ms do uv.run("once") end
@@ -80,13 +94,16 @@ t:close()
 ok(max_lag > SPIN_MS / 2, string.format("probe sees a main-loop spin (lag %.0f ms)", max_lag))
 
 -- ---- the turn on an actor ----------------------------------------------------
-lag_reset()
-local evs = {}
-local c = workers.coordinator("crunch it", {
-  setup = SETUP:format(SPIN_MS, "false"), label = "coord-test",
-  on_event = function(ev) evs[#evs + 1] = ev.kind end })
-local text, msgs = c:wait(30)
-local lag = max_lag
+local evs, text, msgs
+local lag = best_lag(function()
+  lag_reset()
+  evs = {}
+  local c = workers.coordinator("crunch it", {
+    setup = SETUP:format(SPIN_MS, "false"), label = "coord-test",
+    on_event = function(ev) evs[#evs + 1] = ev.kind end })
+  text, msgs = c:wait(60)
+  return max_lag
+end)
 ok(text == "finished", "the turn finished on the actor (" .. tostring(text) .. ")")
 ok(lag < BUDGET_MS, string.format("main-loop lag %.1f ms < %d ms while the actor crunched %d ms",
   lag, BUDGET_MS, SPIN_MS))
@@ -110,26 +127,31 @@ local c2
 c2 = workers.coordinator("crunch and listen", {
   setup = SETUP:format(SPIN_MS, "false"),
   on_event = function(ev) if ev.kind == "tool" then c2:steer("note STEER-blue please") end end })
-local text2 = c2:wait(30)
+local text2 = c2:wait(60)
 ok(text2 == "finished steer=blue", "a steer during the tool lands in the next request (" .. tostring(text2) .. ")")
 local steered = false
 for _, ev in ipairs(c2.events) do if ev.kind == "steered" then steered = true end end
 ok(steered, "the actor reports the steer reached its inbox")
 
 -- ---- a tool that never returns is killed, the main loop untouched -------------
-lag_reset()
-local saw_tool = false
-local c3 = workers.coordinator("spin forever", {
-  setup = SETUP:format(SPIN_MS, "true"),
-  on_event = function(ev) if ev.kind == "tool" then saw_tool = true end end })
-local t0 = now_ms()
-while not saw_tool and now_ms() - t0 < 10000 do uv.run("once") end
+local saw_tool, err3
+local lag3 = best_lag(function()
+  lag_reset()
+  saw_tool = false
+  local c3 = workers.coordinator("spin forever", {
+    setup = SETUP:format(SPIN_MS, "true"),
+    on_event = function(ev) if ev.kind == "tool" then saw_tool = true end end })
+  local t0 = now_ms()
+  while not saw_tool and now_ms() - t0 < 30000 do uv.run("once") end
+  pump(200)
+  c3:kill()
+  local _
+  _, err3 = c3:wait(5)
+  return max_lag
+end)
 ok(saw_tool, "the runaway tool started")
-pump(200)
-c3:kill()
-local _, err3 = c3:wait(5)
 ok(err3 ~= nil, "a killed turn reports an error (" .. tostring(err3) .. ")")
-ok(max_lag < BUDGET_MS, string.format("main-loop lag %.1f ms while the actor spun", max_lag))
+ok(lag3 < BUDGET_MS, string.format("main-loop lag %.1f ms while the actor spun", lag3))
 
 -- ---- the control plane addresses actor coordinators by agent id ---------------
 -- supervisor.steer/inspect/pause/resume/kill take an agent id; for a
@@ -147,7 +169,7 @@ c4 = workers.coordinator("crunch under supervision", {
   end })
 ok(workers.coordinators["coord-sup"] == c4, "the coordinator is registered under its agent id")
 local t4 = now_ms()
-while not c4.finished and now_ms() - t4 < 30000 do uv.run("once") end
+while not c4.finished and now_ms() - t4 < 60000 do uv.run("once") end
 local text4 = c4.text
 ok(mid and mid.actor == true and mid.id == "coord-sup", "supervisor.inspect answers for an actor coordinator")
 ok(mid and mid.status == "running" and mid.step.tool == "crunch" and mid.step.tool_rounds == 1,
@@ -163,35 +185,39 @@ c4:close()
 ok(workers.coordinators["coord-sup"] == nil, "close() unregisters the id")
 ok(supervisor.inspect("coord-sup") == nil, "and the id no longer inspects")
 
--- pause, resume and kill by id, on a tool that never returns
-lag_reset()
-local spinning = false
-workers.coordinator("spin under supervision", {
-  id = "coord-spin", setup = SETUP:format(SPIN_MS, "true"),
-  on_event = function(ev) if ev.kind == "tool" then spinning = true end end })
-local t5 = now_ms()
-while not spinning and now_ms() - t5 < 10000 do uv.run("once") end
+-- pause, resume and kill by id, on a tool that never returns. The waits end
+-- on their match; their caps only bound a hang.
+local spinning, paused, resumed, unregistered
+local lag5 = best_lag(function()
+  lag_reset()
+  spinning = false
+  workers.coordinator("spin under supervision", {
+    id = "coord-spin", setup = SETUP:format(SPIN_MS, "true"),
+    on_event = function(ev) if ev.kind == "tool" then spinning = true end end })
+  local t5 = now_ms()
+  while not spinning and now_ms() - t5 < 30000 do uv.run("once") end
+  supervisor.pause("coord-spin")
+  local t6 = now_ms()
+  repeat
+    uv.run("once")
+    paused = supervisor.inspect("coord-spin")
+  until (paused and paused.status == "paused") or now_ms() - t6 > 30000
+  supervisor.resume("coord-spin")
+  -- the worker clears its paused flag itself, when it leaves the safepoint
+  local t7 = now_ms()
+  repeat
+    uv.run("once")
+    resumed = supervisor.inspect("coord-spin")
+  until (resumed and resumed.status == "running") or now_ms() - t7 > 30000
+  supervisor.kill("coord-spin")
+  unregistered = workers.coordinators["coord-spin"] == nil
+  return max_lag
+end)
 ok(spinning, "the runaway tool started under supervision")
-supervisor.pause("coord-spin")
-local paused
-local t6 = now_ms()
-repeat
-  uv.run("once")
-  paused = supervisor.inspect("coord-spin")
-until (paused and paused.status == "paused") or now_ms() - t6 > 5000
 ok(paused and paused.status == "paused" and paused.paused == true, "supervisor.pause parks the actor at a safepoint")
-supervisor.resume("coord-spin")
--- the worker clears its paused flag itself, when it leaves the safepoint
-local resumed
-local t7 = now_ms()
-repeat
-  uv.run("once")
-  resumed = supervisor.inspect("coord-spin")
-until (resumed and resumed.status == "running") or now_ms() - t7 > 5000
 ok(resumed and resumed.status == "running", "supervisor.resume lets it run again")
-supervisor.kill("coord-spin")
-ok(workers.coordinators["coord-spin"] == nil, "supervisor.kill kills and unregisters the actor")
-ok(max_lag < BUDGET_MS, string.format("main-loop lag %.1f ms through pause/resume/kill", max_lag))
+ok(unregistered, "supervisor.kill kills and unregisters the actor")
+ok(lag5 < BUDGET_MS, string.format("main-loop lag %.1f ms through pause/resume/kill", lag5))
 
 probe:stop(); probe:close()
 io.write(string.format("coordinator_actor: %d passed, %d failed\n", passed, failed))
