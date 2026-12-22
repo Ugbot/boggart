@@ -42,6 +42,9 @@
 --   config.ladder.master            on|off   (default on)
 --   config.ladder.<id>.enabled      on|off   (default: the site's `default`, else off)
 --   config.ladder.<id>.threshold    0..1     (default 0.85)
+--   config.ladder.<id>.threshold.<backend>   0..1, the jev stage's threshold
+--                                   when that judge backend (hosted|local)
+--                                   answered; set by hand or by calibrate()
 --   config.ladder.<id>.sample       0..1     (default 0.05)
 --   config.harden.master            on|off   (default on)
 --   config.ladder.<id>.harden       on|off   (default on for sites that define `key`)
@@ -49,6 +52,7 @@
 local M = {}
 
 M.DEFAULTS = { threshold = 0.85, sample = 0.05 }
+M.JEV_BACKENDS = { "hosted", "local" } -- lua/judge.lua jev_backends, for display
 M.TIERS = { code = 1, ["local"] = 2, jev = 3, llm = 4 }
 
 local sites, order = {}, {}
@@ -103,9 +107,36 @@ function M.set_enabled(id, on)
   return on
 end
 
-function M.threshold(id)
+-- threshold(id, backend?) -> 0..1. A jev answer is held to the threshold of
+-- the backend that gave it: a local model's token probabilities are not
+-- System One's confidences, so one number cannot serve both. Most specific
+-- first: the per-backend setting (hand-set or calibrated), the site-wide
+-- setting, the site's own per-backend default (`thresholds = { local = .. }`),
+-- the site's default, the global default. With nothing per-backend set this is
+-- exactly the old lookup, so the hosted backend's thresholds do not move.
+function M.threshold(id, backend)
   local s = sites[id]
-  return unit(kv_get(key(id, "threshold")), s and s.threshold or M.DEFAULTS.threshold)
+  if backend then
+    local v = unit(kv_get(key(id, "threshold." .. backend)), nil)
+    if v then return v end
+  end
+  local v = unit(kv_get(key(id, "threshold")), nil)
+  if v then return v end
+  if backend and s and type(s.thresholds) == "table" then
+    v = unit(s.thresholds[backend], nil)
+    if v then return v end
+  end
+  return s and s.threshold or M.DEFAULTS.threshold
+end
+
+function M.set_threshold(id, v, backend)
+  if not sites[id] then return nil, "unknown site: " .. tostring(id) end
+  if backend == nil then return M.set_number(id, "threshold", v) end
+  if not tostring(backend):match("^[%w_]+$") then return nil, "bad backend name: " .. tostring(backend) end
+  local n = tonumber(v)
+  if not n or n < 0 or n > 1 then return nil, "threshold must be a number in 0..1" end
+  kv_set(key(id, "threshold." .. backend), tostring(n))
+  return n
 end
 
 function M.sample(id)
@@ -346,10 +377,13 @@ function M.run(id, ctx, opts)
       row.outcome, row.error = "error", tostring(verdict)
       return nil
     end
-    if type(info) == "table" then row.info = info.error or info.skipped end
+    if type(info) == "table" then
+      row.info = info.error or info.skipped
+      row.backend = type(info.meta) == "table" and info.meta.backend or nil
+    end
     if verdict == nil then row.outcome = "abstain"; return nil end
     row.confidence = conf
-    return verdict, conf
+    return verdict, conf, row.backend
   end
 
   -- Off: the caller's old behaviour, the llm stage alone.
@@ -392,11 +426,12 @@ function M.run(id, ctx, opts)
 
   for _, st in ipairs(site.stages) do
     if not (st.tier == "jev" and jev_off()) then
-      local v, c = try(st)
+      local v, c, backend = try(st)
       if v ~= nil then
         local routed = st.tier == "code" or st.tier == "local" or st.tier == "jev"
-        if st.tier == "llm" or c == nil or c >= threshold then
-          meta.tier, meta.confidence = st.tier, c
+        local need = (st.tier == "jev" and backend) and M.threshold(id, backend) or threshold
+        if st.tier == "llm" or c == nil or c >= need then
+          meta.tier, meta.confidence, meta.backend = st.tier, c, backend
           meta.escalated = #meta.tried > 1 and st.tier == "llm"
           if routed then
             -- the thermometer: also ask the llm, compare, keep the routed verdict
@@ -425,6 +460,82 @@ function M.run(id, ctx, opts)
   return nil, meta
 end
 
+-- ---- calibration -------------------------------------------------------------
+-- calibrate(samples, opts) -> threshold, stats | nil, why
+-- samples = { { confidence = c, correct = bool }, ... }. The threshold is the
+-- lowest confidence at which the answers at or above it are right at least
+-- `target` of the time (default 0.9), over at least `min_n` (default 5) of
+-- them. Lowest, because every point of threshold given up sends more
+-- decisions to the costlier tier; the precision floor is what keeps it honest.
+M.CALIBRATE = { target = 0.9, min_n = 5 }
+
+function M.calibrate(samples, opts)
+  opts = opts or {}
+  local target = tonumber(opts.target) or M.CALIBRATE.target
+  local min_n = tonumber(opts.min_n) or M.CALIBRATE.min_n
+  local xs = {}
+  for _, s in ipairs(samples or {}) do
+    if type(s) == "table" and type(s.confidence) == "number" then xs[#xs + 1] = s end
+  end
+  if #xs < min_n then return nil, string.format("need at least %d samples, have %d", min_n, #xs) end
+  table.sort(xs, function(a, b) return a.confidence > b.confidence end)
+  -- walk down from the most confident, keeping the running precision; the
+  -- answer is the lowest cut whose suffix still meets the target
+  local best, right, n = nil, 0, 0
+  local i = 1
+  while i <= #xs do
+    local c = xs[i].confidence
+    -- equal confidences stand or fall together: a cut cannot split them
+    while i <= #xs and xs[i].confidence == c do
+      n = n + 1
+      if xs[i].correct then right = right + 1 end
+      i = i + 1
+    end
+    if n >= min_n and right / n >= target then best = { threshold = c, n = n, precision = right / n } end
+  end
+  if not best then
+    return nil, string.format("no threshold reaches %.0f%% precision over %d samples", target * 100, #xs)
+  end
+  best.samples, best.target = #xs, target
+  return best.threshold, best
+end
+
+-- calibrate_site(id, cases, opts) -> result | nil, why
+-- cases = { { ctx = <the site's ctx>, expect = <the right verdict> }, ... }.
+-- Runs the site's jev stage on each labelled case, scores it against `expect`
+-- (the site's own `equal`), and, unless opts.apply == false, stores the result
+-- as config.ladder.<id>.threshold.<backend> for the backend that answered.
+-- Cases the jev stage abstains on or fails are counted, not scored.
+function M.calibrate_site(id, cases, opts)
+  opts = opts or {}
+  local site = sites[id]
+  if not site then return nil, "unknown site: " .. tostring(id) end
+  local stage
+  for _, st in ipairs(site.stages) do if st.tier == "jev" then stage = st; break end end
+  if not stage then return nil, id .. " has no jev stage to calibrate" end
+  local samples, backend, abstained = {}, nil, 0
+  for _, case in ipairs(cases or {}) do
+    local ok, v, c, info = pcall(stage.run, case.ctx or {})
+    local b = ok and type(info) == "table" and type(info.meta) == "table" and info.meta.backend or nil
+    if b then
+      if backend and b ~= backend then return nil, "cases were answered by more than one backend" end
+      backend = b
+    end
+    if ok and v ~= nil and type(c) == "number" then
+      samples[#samples + 1] = { confidence = c, correct = same(site, v, case.expect) }
+    else
+      abstained = abstained + 1
+    end
+  end
+  backend = opts.backend or backend
+  if not backend then return nil, "no jev backend answered any case" end
+  local t, stats = M.calibrate(samples, opts)
+  if not t then return nil, stats end
+  stats.backend, stats.site, stats.abstained = backend, id, abstained
+  if opts.apply ~= false then M.set_threshold(id, t, backend) end
+  return stats
+end
+
 -- ---- status ----------------------------------------------------------------
 function M.status()
   local rows = {}
@@ -432,9 +543,15 @@ function M.status()
     local s = sites[id]
     local tiers = {}
     for _, st in ipairs(s.stages) do tiers[#tiers + 1] = st.tier end
+    -- only the per-backend thresholds that differ from the site's own
+    local by = {}
+    for _, b in ipairs(M.JEV_BACKENDS) do
+      local t = M.threshold(id, b)
+      if t ~= M.threshold(id) then by[b] = t end
+    end
     rows[#rows + 1] = {
       id = id, enabled = M.enabled(id), threshold = M.threshold(id), sample = M.sample(id),
-      stages = tiers, help = s.help,
+      stages = tiers, help = s.help, thresholds = by,
     }
   end
   return { master = M.master(), sites = rows }
@@ -445,11 +562,35 @@ function M.describe()
   local out = { "ladder: master=" .. (s.master and "on" or "off") }
   if #s.sites == 0 then out[#out + 1] = "  (no sites defined)" end
   for _, r in ipairs(s.sites) do
-    out[#out + 1] = string.format("  %-22s %-3s  %-18s  threshold=%.2f sample=%.2f%s",
-      r.id, r.enabled and "on" or "off", table.concat(r.stages, ">"), r.threshold, r.sample,
-      r.help and ("  " .. r.help) or "")
+    local extra = {}
+    for _, b in ipairs(M.JEV_BACKENDS) do
+      if r.thresholds[b] then extra[#extra + 1] = string.format(" %s=%.2f", b, r.thresholds[b]) end
+    end
+    out[#out + 1] = string.format("  %-22s %-3s  %-18s  threshold=%.2f%s sample=%.2f%s",
+      r.id, r.enabled and "on" or "off", table.concat(r.stages, ">"), r.threshold, table.concat(extra),
+      r.sample, r.help and ("  " .. r.help) or "")
   end
   return table.concat(out, "\n")
+end
+
+function M.read_cases(path)
+  if not path or path == "" then return nil, "calibrate needs a cases file" end
+  local f, e = io.open(path, "r")
+  if not f then return nil, tostring(e) end
+  local j, cases, n = json_ok(), {}, 0
+  for line in f:lines() do
+    n = n + 1
+    if line:match("%S") then
+      local ok, d = pcall(j.decode, line)
+      if not ok or type(d) ~= "table" or type(d.ctx) ~= "table" then
+        f:close()
+        return nil, string.format("%s:%d: want {\"ctx\":{...},\"expect\":...}", path, n)
+      end
+      cases[#cases + 1] = d
+    end
+  end
+  f:close()
+  return cases
 end
 
 -- /ladder                      show sites
@@ -464,11 +605,25 @@ function M.command(rest)
     if b == "" then M.set_master(a == "on"); return M.describe() end
     local ok, e = M.set_enabled(b, a == "on")
     return ok ~= nil and M.describe() or ("ladder: " .. e)
-  elseif a == "threshold" or a == "sample" then
+  elseif a == "threshold" then
+    -- /ladder threshold <site> <0..1> [backend]
+    local d = rest:match("^%S+%s+%S+%s+%S+%s+(%S+)")
+    local v, e = M.set_threshold(b, c, d)
+    return v and M.describe() or ("ladder: " .. e)
+  elseif a == "sample" then
     local v, e = M.set_number(b, a, c)
     return v and M.describe() or ("ladder: " .. e)
+  elseif a == "calibrate" then
+    -- /ladder calibrate <site> <cases.jsonl>: one {"ctx":{...},"expect":...} per line
+    local cases, e = M.read_cases(c)
+    if not cases then return "ladder: " .. e end
+    local r, why = M.calibrate_site(b, cases)
+    if not r then return "ladder: calibrate: " .. tostring(why) end
+    return string.format("ladder: %s threshold for %s = %.3f (precision %.2f over %d of %d samples, %d abstained)",
+      r.site, r.backend, r.threshold, r.precision, r.n, r.samples, r.abstained)
   end
-  return "usage: /ladder [on|off [<site>]] | /ladder threshold|sample <site> <0..1>"
+  return "usage: /ladder [on|off [<site>]] | /ladder threshold <site> <0..1> [backend]"
+    .. " | /ladder sample <site> <0..1> | /ladder calibrate <site> <cases.jsonl>"
 end
 
 return M

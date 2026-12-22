@@ -194,5 +194,91 @@ ok(ladder.command("off t.site"):find("t.site", 1, true), "off <site> works")
 eq(ladder.enabled("t.site"), false, "command disabled the site")
 ok(ladder.command("bogus"):find("usage"), "unknown subcommand prints usage")
 
+-- ---- per-backend thresholds and calibration (BRAIN-51) -------------------------
+reset(); define()
+do
+  eq(ladder.threshold("t.site", "local"), 0.85, "no per-backend setting: the site threshold")
+  eq(ladder.threshold("t.site", "hosted"), 0.85, "...for hosted too (defaults unchanged)")
+  ladder.set_number("t.site", "threshold", 0.7)
+  eq(ladder.threshold("t.site", "local"), 0.7, "falls back to the site-wide setting")
+  ladder.set_threshold("t.site", 0.95, "local")
+  eq(ladder.threshold("t.site", "local"), 0.95, "a per-backend setting wins for that backend")
+  eq(ladder.threshold("t.site", "hosted"), 0.7, "...and leaves the other backend alone")
+  eq(ladder.threshold("t.site"), 0.7, "...and the site threshold")
+  ok(ladder.set_threshold("t.site", 2, "local") == nil, "out of range refused")
+  ok(ladder.set_threshold("t.site", 0.5, "bad name") == nil, "bad backend name refused")
+end
+reset()
+ladder.define{ id = "t.bk", thresholds = { ["local"] = 0.99 }, stages = {
+  ladder.jev{ state = "s", questions = { q = { kind = "choice", instructions = "which", options = { a = "A", b = "B" } } },
+              map = function(a) return a.q.choice end },
+  ladder.llm(function() llm_calls = llm_calls + 1; return llm_value end) } }
+do
+  eq(ladder.threshold("t.bk", "local"), 0.99, "a site's own per-backend default")
+  eq(ladder.threshold("t.bk", "hosted"), 0.85, "...not applied to another backend")
+  -- the hosted backend answers at 0.9: above hosted's 0.85, so jev wins
+  ladder.set_enabled("t.bk", true)
+  jev_script = answer("a", 0.9)
+  local v, m = ladder.run("t.bk", {})
+  eq(v, "a", "hosted answer held to the hosted threshold")
+  eq(m.backend, "hosted", "meta.backend names who answered")
+  -- the same 0.9 from a backend held to 0.95 falls through
+  ladder.set_threshold("t.bk", 0.95, "hosted")
+  v, m = ladder.run("t.bk", {})
+  eq(v, llm_value, "a per-backend threshold above the confidence falls through")
+end
+
+-- calibrate: the lowest cut whose answers above it are right >= target
+do
+  local S = {}
+  local function add(c, right) S[#S + 1] = { confidence = c, correct = right } end
+  for _ = 1, 6 do add(0.95, true) end
+  add(0.8, true); add(0.8, true); add(0.75, false); add(0.6, false); add(0.5, false)
+  local t, st = ladder.calibrate(S, { target = 0.9, min_n = 5 })
+  eq(t, 0.8, "calibrated threshold: 8/8 right at >= 0.8, 8/9 below target at 0.75")
+  eq(st.n, 8, "...over 8 samples")
+  t = ladder.calibrate(S, { target = 0.85, min_n = 5 })
+  eq(t, 0.75, "a looser target takes the lower cut (8/9 = 0.89)")
+  local none, why = ladder.calibrate({ { confidence = 0.9, correct = false } }, { min_n = 1 })
+  ok(none == nil and why:find("no threshold"), "no cut reaches the target: nil + why")
+  none, why = ladder.calibrate({}, {})
+  ok(none == nil and why:find("at least"), "too few samples: nil + why")
+end
+
+-- calibrate_site: run the jev stage over labelled cases, store per backend
+reset(); define()
+do
+  jev_script = function(spec)
+    local s = spec.state
+    local pick = s:find("^a") and "a" or "b"
+    local conf = tonumber(s:match("(%d%.%d+)"))
+    return { q = { type = "choice", choice = pick, confidence = conf, probabilities = { [pick] = conf } } }, {}
+  end
+  local cases = {}
+  for i = 1, 6 do cases[#cases + 1] = { ctx = { text = "a 0.9" .. i }, expect = "a" } end
+  cases[#cases + 1] = { ctx = { text = "b 0.50" }, expect = "a" } -- wrong at low confidence
+  local r, why = ladder.calibrate_site("t.site", cases, { target = 0.9, min_n = 5 })
+  ok(r ~= nil, "calibrate_site ran: " .. tostring(why))
+  eq(r and r.backend, "hosted", "the answering backend is recorded")
+  eq(kv["config.ladder.t.site.threshold.hosted"], tostring(r and r.threshold), "stored per backend")
+  ok(r and r.threshold > 0.5 and r.threshold <= 0.91, "the cut sits above the wrong answer")
+  eq(kv["config.ladder.t.site.threshold"], nil, "the site-wide threshold is untouched")
+  local r2 = ladder.calibrate_site("t.site", cases, { apply = false, min_n = 5 })
+  ok(r2 ~= nil, "apply=false still reports")
+  ok(select(2, ladder.calibrate_site("nope", cases)) ~= nil, "unknown site refused")
+  -- the command reads a JSONL file of cases
+  local path = os.tmpname()
+  local f = io.open(path, "w")
+  local json = require("json")
+  for _, c in ipairs(cases) do f:write(json.encode(c), "\n") end
+  f:close()
+  kv["config.ladder.t.site.threshold.hosted"] = nil
+  local out = ladder.command("calibrate t.site " .. path)
+  ok(out:find("threshold for hosted", 1, true), "/ladder calibrate reports: " .. out)
+  ok(kv["config.ladder.t.site.threshold.hosted"] ~= nil, "/ladder calibrate stores")
+  os.remove(path)
+  ok(ladder.command("threshold t.site 0.9 local"):find("local=0.90", 1, true), "/ladder threshold <site> <v> <backend>")
+end
+
 io.write(string.format("ladder: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end

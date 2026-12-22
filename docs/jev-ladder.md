@@ -51,11 +51,24 @@ Tool choice shares one ranked Jev question per model round between narrow/force/
 ```
 /ladder                              list sites and their state
 /ladder on|off [<site>]              master or one site
-/ladder threshold|sample <site> <0..1>
+/ladder threshold <site> <0..1> [backend]
+/ladder sample <site> <0..1>
+/ladder calibrate <site> <cases.jsonl>
 ```
 
 `config.ladder.master`, `config.ladder.<id>.enabled|threshold|sample`
 (defaults: on, off, 0.85 [per-site default overrides], 0.05 [0.1 for non-tool sites]).
+
+**Per-backend thresholds.** A jev answer is held to the threshold of the backend that gave it
+(`meta.backend`: `hosted` or `local`), because a local model's token probabilities are not
+System One's confidences. Lookup, most specific first: `config.ladder.<id>.threshold.<backend>`,
+`config.ladder.<id>.threshold`, the site's own `thresholds = { <backend> = .. }`, the site's
+`threshold`, 0.85. With nothing per-backend set the old thresholds apply unchanged.
+
+**Calibration.** `/ladder calibrate <site> <file>` runs the site's jev stage over labelled cases
+(one `{"ctx": {...}, "expect": <verdict>}` per line), and stores, for the backend that answered,
+the lowest threshold at which the answers at or above it are right at least 90% of the time over
+at least 5 of them (`ladder.calibrate(samples, {target, min_n})`, `ladder.calibrate_site`).
 
 ## Hardening
 

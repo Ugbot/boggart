@@ -15,7 +15,11 @@ OpenAI-compatible chat server on your machine that returns token log-probabiliti
 
 Settings: `config.judge.local_url`, `config.judge.local_model`, `config.judge.jev_backend`
 (`BOGGART_JUDGE_LOCAL_URL` / `BOGGART_JUDGE_LOCAL_MODEL` win over the kv values).
-`meta.backend` on every jev answer says which backend answered.
+`meta.backend` on every jev answer says which backend answered, and the ladder holds it to that
+backend's threshold. Calibrate a local judge before trusting it at the default thresholds:
+`/ladder calibrate <site> <cases.jsonl>` sets `config.ladder.<site>.threshold.local` from a
+labelled set (see [jev-ladder.md](jev-ladder.md#settings-kv-shared-by-tui-and-studio)). No
+calibrated numbers for a particular local model are recorded here yet.
 
 How it answers: each typed question becomes a one-token prompt whose answers are
 single-character labels (`A`..`Z` for up to 26 options, `Y`/`N` for a noul, `0`..`9` for score
