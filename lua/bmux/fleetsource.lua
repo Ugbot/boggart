@@ -9,7 +9,8 @@ function M.new(registry,client,focus,changed)
     if self.closed or not self.focus then return nil,'server presentation is disconnected'end
     return self.focus(rec.remote_id,rec.generation)
   end
-  for _,action in ipairs{'prompt','interrupt','approve','stop'}do
+  -- resume: a saved agent the server brought back after a restart (BMUX-335)
+  for _,action in ipairs{'prompt','interrupt','approve','stop','resume'}do
     owner[action]=function(rec,payload)return self:send(rec,action,payload)end
   end
   registry:set_source(self.name,function()return self.rows end,owner)
@@ -33,7 +34,7 @@ function Source:update()
     row.t0=since;row.tools=0;row.lines={};row.partial=''
     row.parent=wire.parent and key(snapshot.host_id,wire.parent)or nil
     row.capabilities={focus=self.client.live and wire.terminal_id~=nil and self.focus~=nil or false}
-    for _,action in ipairs{'prompt','interrupt','approve','stop'}do
+    for _,action in ipairs{'prompt','interrupt','approve','stop','resume'}do
       row.capabilities[action]=self.client:can_command()and wire.capabilities[action]or false
     end
     if wire.request then row.request={id=wire.request.id,kind=wire.request.kind,name=wire.request.name,summary=wire.request.summary}end

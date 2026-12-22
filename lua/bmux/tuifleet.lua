@@ -244,7 +244,8 @@ function UI:actions(row)
     return true
   end
   for _,entry in ipairs{{'focus','Enter','Focus pane'},{'prompt','p','Send prompt'},
-    {'interrupt','i','Interrupt'},{'approve','a','Approve'},{'approve','r','Reject'},{'stop','x',row.worker and 'Cancel worker'or 'Stop'}}do
+    {'interrupt','i','Interrupt'},{'approve','a','Approve'},{'approve','r','Reject'},{'stop','x',row.worker and 'Cancel worker'or 'Stop'},
+    {'resume','e','Resume'}}do
     local action,key,text=table.unpack(entry);local request=row.request and row.request.id
     if row.capabilities[action]and(action~='approve'or request)then
       out[#out+1]={key=key,text=text,run=function()

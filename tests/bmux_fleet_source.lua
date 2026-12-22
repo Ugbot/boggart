@@ -48,6 +48,17 @@ local ok,why=xpcall(function()
   assert(current~=row and current.id==row.id and current.generation==2)
   assert(not registry:control(row.id,row.generation,'stop')and client.sequence==sequence,'a stale action cannot transfer to a replaced runtime')
   assert(registry.owners[launched.agent_id]==owner,'a new view generation never replaces the actual execution owner')
+  -- a saved agent's resume (BMUX-335) is offered and routed to the server
+  replacement=json.decode(json.encode(client:view()));replacement.revision=replacement.revision+1
+  for _,r in ipairs(replacement.agents)do if r.id==launched.agent_id then
+    r.generation=3;r.state='stopped';r.capabilities={resume=true};r.terminal_id=nil;r.terminal_generation=nil
+  end end
+  assert(client:_accept(replacement));source:update()
+  local saved=source:find(launched.agent_id)
+  assert(saved.capabilities.resume==true and not saved.capabilities.stop,'a saved row offers resume')
+  assert(registry:control(saved.id,3,'resume'),'resume goes to the server')
+  assert(client.pending and client.pending.body.action=='resume'and client.pending.body.agent_id==launched.agent_id,'one resume command sent')
+  await(function()return not client.pending end)
   source:close();assert(not registry:get(row.id)and registry:get(local_agent.id)==local_agent)
   client:close()
 end,debug.traceback)
