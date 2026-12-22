@@ -88,7 +88,7 @@ freeze), or the loop driven by a bounded paint quantum (the throughput throttle)
    `uv.run("once")`. The between-turns prompt is the same loop with no actors.
    Verified live: same 600-word task completes in ~16.6s (parity with the one-shot),
    the agent clock ticks during a turn, and a mid-stream Ctrl-C interrupts in ~0.15s.
-   *(`sched.frame` deleted; `dash.lua` and the SDL studio still to convert.)*
+   *(`sched.frame` deleted; `dash.lua` since retired; the SDL studio still to convert.)*
 4. ✅ **stdin on uv** — termctl `tc.attach()` puts fd 0 on the loop as a `uv_poll`;
    `tc.poll` in attached mode only parses buffered bytes. This is what makes step 3's
    single `uv.run` sleep correct: a keypress wakes it instantly. A heartbeat

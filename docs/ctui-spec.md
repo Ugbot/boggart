@@ -2,8 +2,9 @@
 
 `boggart --tui` (chat) becomes a full-screen terminal app built on `termctl`
 (src/termctl.c, B0). This spec fixes the interfaces between its pieces so they
-can be built in parallel and still fit. The ltui swarm dashboard is **not**
-retired; the cTUI coexists with it.
+can be built in parallel and still fit. The ltui swarm dashboard it once
+coexisted with was retired in favour of it (cli-plan B4, BMUX-329); `boggart
+swarm --tui` now opens this cTUI.
 
 ## The hard constraints
 
@@ -17,7 +18,7 @@ retired; the cTUI coexists with it.
    Same markdown/code/diff logic, two outputs -- the studio↔CLI parity rule.
 3. **Scheduler owns the frame.** The cTUI paints one frame per scheduler
    iteration (poll once, paint once) -- never its own blocking loop -- so an
-   in-flight agent HTTP request never stalls. This is dash.lua's rule.
+   in-flight agent HTTP request never stalls. (The retired dash.lua's rule.)
 
 ## Contract A -- `tc`, the Lua binding for termctl (src/ltermctl.c)
 

@@ -284,7 +284,7 @@ the selected row) pins that worker in its own pane beside the roster. The first
 pane splits beside Fleet; later ones stack under the newest worker pane, one
 pane per worker. Fleet keeps the keyboard. The pane shows the worker's status
 and, for a sub-agent of the window's own scheduler, its live transcript, the
-same text Fleet's detail pane streams from `lua/dash.lua`. A worker inside a
+same text Fleet's detail pane streams from `lua/swarmfeed.lua`. A worker inside a
 Boggart TUI keeps its transcript in that process, and the control channel
 reports only state and activity, so its pane shows a timeline of those. When
 the worker ends the pane closes itself, and the finished record stays in Fleet's

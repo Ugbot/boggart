@@ -17,9 +17,10 @@
 -- actor, and sched.run's should_stop hook polls input and paints exactly one
 -- frame per scheduler iteration -- the scheduler keeps the loop, the cTUI never
 -- takes it, so every sub-agent the coordinator spawns keeps making progress
--- while you watch. This is dash.lua's rule, applied to the cell grid: the chat
--- is the coordinator, and a lone chat is simply a swarm whose fanout stayed at
--- one.
+-- while you watch. The chat is the coordinator, and a lone chat is simply a
+-- swarm whose fanout stayed at one -- which is why `boggart swarm --tui` opens
+-- this same screen (opts.coord / opts.prompt below) rather than a dashboard of
+-- its own.
 local M = {}
 
 local Input = require("tui.input")
@@ -1084,7 +1085,14 @@ function M.idle_point()
   return true
 end
 
-function M.run()
+-- opts (all optional):
+--   coord   an existing coordinator to adopt instead of building one -- the
+--           swarm REPL's /tui hands over its own, so the full screen continues
+--           that conversation and the REPL resumes it on exit.
+--   prompt  a task to run as the first turn, as soon as the screen is up:
+--           `boggart swarm --tui "task"` watches its fan-out here.
+function M.run(opts)
+  opts = opts or {}
   if not (tc and tc.init and tc.init()) then return false end
 
   -- Put stdin on the uv loop: from here a keypress is a uv callback like an http
@@ -1109,6 +1117,7 @@ function M.run()
   end
   local ok0, coord = pcall(function()
     setup_swarm()
+    if opts.coord then return opts.coord end
     return bog.thread.new_agent{ agent = "coordinator", title = "coordinator",
       model = bog.session.model, resume_id = resume_id }
   end)
@@ -1187,8 +1196,7 @@ function M.run()
   -- draw() paints in one place, and only the coordinator's: a sub-agent's calls
   -- belong to the pane (dropped here, not printed, so they cannot corrupt
   -- anything either). A tool call also closes the open assistant run, so the
-  -- transcript reads as clean prose segments. Restored on exit (dash.lua does the
-  -- same for ltui).
+  -- transcript reads as clean prose segments. Restored on exit.
   local saved_log_tool, saved_log = bog.log_tool, bog.log
   local function is_coord()
     local cur = bog.sched and bog.sched.current()
@@ -1219,6 +1227,12 @@ function M.run()
     -- pane joins that server's Fleet as an attached agent (BMUX-162)
     st.bridge = require('tui.agentbridge').attach(st) or require('tui.fleetattach').attach(st)
     draw(st)
+    if type(opts.prompt) == "string" and opts.prompt:match("%S") then
+      local reply = run_turn(st, opts.prompt)
+      while reply do reply = run_turn(st, reply) end
+      gate.sync(st)
+      draw(st)
+    end
     local quit = false
     while not quit do
       local ev = tc.poll(0)

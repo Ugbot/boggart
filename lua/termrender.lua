@@ -115,7 +115,7 @@ end
 --
 -- The authoritative width tables (Unicode East-Asian-Width + emoji, Markus
 -- Kuhn's wcwidth rules) live in C as sys.width / sys.wtake (see src/lsys.c and
--- src/utf8width.h) -- the SAME helpers dash.lua and the C renderer measure with,
+-- src/utf8width.h) -- the SAME helpers lua/swarmfeed.lua and the C renderer measure with,
 -- so every surface agrees. We bind them if present and keep a pure codepoint
 -- fallback (utf8.len) so the module still loads and renders Latin text correctly
 -- in a bare Lua harness where the C `sys` library is absent.

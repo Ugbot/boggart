@@ -118,9 +118,11 @@ fleet or work without the GUI.
   scheduler iteration** (non-blocking input poll + one paint), driven from
   `sched.lua`'s hook, so no agent's in-flight HTTP ever stalls. One frame per
   scheduler turn, never the other way round.
-- **B4 Retire `ltui`.** Once B reaches parity with the swarm dashboard, drop the
-  224K of vendored `ltui` Lua and `dash.lua`. Until then they coexist and keep
-  working.
+- **B4 Retire `ltui`.** Done (BMUX-329, tagged `before-removal/2026-12-22/ltui`):
+  the vendored `ltui` Lua, its curses binding, PDCurses and the ncurses build
+  are gone. `dash.lua`'s record model lives on as `lua/swarmfeed.lua` (the
+  studio's swarm views read it); `boggart swarm --tui` and the swarm REPL's
+  `/tui` hand the coordinator to the cTUI.
 
 ---
 

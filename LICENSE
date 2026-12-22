@@ -102,10 +102,8 @@ remains under its own licence and permits this use:
   SQLite                 public domain  src/vendor/sqlite/
   libuv                  MIT            src/vendor/libuv/
   luv                    Apache-2.0     src/vendor/luv/
-  ltui                   Apache-2.0     src/vendor/ltui/
   isocline               MIT            src/vendor/isocline/
   cJSON                  MIT            src/vendor/cjson/
-  PDCurses               public domain  src/vendor/pdcurses/  (Windows)
   stb_truetype           public domain / MIT   studio/src/lib/stb/
   miniaudio              public domain / MIT   src/vendor/miniaudio/
   libcurl                curl (MIT-like)       fetched at configure time
@@ -113,7 +111,6 @@ remains under its own licence and permits this use:
   SDL3                   zlib                  fetched at configure time
   FreeType               FTL or GPL-2.0        fetched at configure time
   whisper.cpp            MIT                   fetched, opt-in (BOGGART_VOICE)
-  ncurses                MIT-X11               fetched (Unix CLI)
 
   rxi/lite               MIT            see studio/LICENSE-lite
   rough.js / rough-lua   MIT            see studio/LICENSE-rough

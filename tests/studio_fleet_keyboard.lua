@@ -90,7 +90,7 @@ local ok,err=xpcall(function()
   show(foreign);activate('Stop');assert(foreign.state=='stopped' and fview.terminal==nil)
 
   -- Legacy in-process actors use the same action list, with incarnation checks.
-  local dash=require 'dash';local internal=dash.touch(900123);internal.kind='Keyboard actor'
+  local feed=require 'swarmfeed';local internal=feed.touch(900123);internal.kind='Keyboard actor'
   local actor=bog.sched.add(internal.id,coroutine.create(function()while true do coroutine.yield('approve')end end))
   show(internal);activate('Pause');assert(actor.paused)
   activate('Resume');assert(not actor.paused)

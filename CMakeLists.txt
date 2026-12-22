@@ -7,9 +7,9 @@
 # invocations keep working. Everything else stays in the build dir.
 #
 # Every third-party library is built from source and linked statically.
-# Native Windows (MSVC / clang-cl -- never MinGW) uses Schannel + PDCurses;
-# macOS/Linux use mbedTLS + a pinned ncurses. libc and OS frameworks stay
-# dynamic because they are the platform. See the curl / curses blocks.
+# Native Windows (MSVC / clang-cl -- never MinGW) uses Schannel; macOS/Linux
+# use mbedTLS. libc and OS frameworks stay dynamic because they are the
+# platform. See the curl block.
 cmake_minimum_required(VERSION 3.24)
 project(boggart C)
 
@@ -28,7 +28,7 @@ include(cmake/BuildIdentity.cmake)
 # inherit them. `MSVC` is also true for clang-cl, which is what we want here:
 # both take cl-style flags for these.
 #
-#   /utf-8  the sources are UTF-8 (lhttp.c and ltui/curses.c have non-ASCII in
+#   /utf-8  the sources are UTF-8 (lhttp.c, for one, has non-ASCII in
 #           comments). Without it MSVC decodes them in the system ANSI code
 #           page and emits C4819 on every such file.
 #   _CRT_*  mute the "use strcpy_s instead" deprecation flood, which would
@@ -305,96 +305,6 @@ set(LIBUV_BUILD_SHARED OFF CACHE BOOL "" FORCE)
 set(LIBUV_BUILD_TESTS  OFF CACHE BOOL "" FORCE)
 set(LIBUV_BUILD_BENCH  OFF CACHE BOOL "" FORCE)
 add_subdirectory(${VENDOR}/libuv ${CMAKE_CURRENT_BINARY_DIR}/libuv EXCLUDE_FROM_ALL)
-
-# ---- ltui terminal UI (Apache-2.0, tboox) ----------------------------------
-# ltui is mostly Lua: its 37 modules live in lua/ltui/ and ride the normal bake
-# step, so they are embedded in the binary AND overlay-mutable under
-# ~/.boggart/lua/ like every other module -- the agent can rewrite its own
-# dashboard. Only the curses binding is C.
-#
-# Backend: bundled PDCurses on Windows (no system curses there), ncurses 6.5
-# fetched and linked statically elsewhere -- same "one file" rule as curl.
-# curses.c defines LUA_COMPAT_5_1/5_3/ALL itself before including luaconf.h,
-# so the luaL_checkint family resolves without a build flag; the one genuine
-# 5.4 incompatibility (lua_strlen) is patched in place.
-if(WIN32)
-  # The vendored PDCurses is 3.4 (2008), which predates the wincon/wingui/vt
-  # split -- `win32/` is the only platform backend in the tree and therefore
-  # the right one. (It is the Win32 *console* port; the wincon/vt variants only
-  # exist from PDCurses 3.9 on.) `pdcurses/` is the platform-independent core
-  # and includes panel.c, so no separate panel library is needed.
-  #
-  # PDC_WIDE matches src/vendor/pdcurses/xmake.lua, which is how ltui itself
-  # builds this copy. It is not cosmetic: it switches PDCurses to the
-  # WriteConsoleOutputW path so a chtype's character field is a Unicode code
-  # point rather than an ANSI-code-page byte, which is what ltui's box-drawing
-  # needs. It must be PUBLIC because curses.h changes typedefs and prototypes
-  # (cchar_t, the wide entry points) on it -- a mismatch between the library
-  # and ltui/curses.c would be an ABI mismatch, not a warning.
-  #
-  # PDC_FORCE_UTF8 additionally makes PDC_mbstowcs/PDC_wcstombs decode UTF-8
-  # directly instead of going through the C locale. boggart hands PDCurses Lua
-  # strings, which are UTF-8, and the Windows console's ANSI code page is not;
-  # without this every non-ASCII glyph is mojibake. It has no effect unless
-  # PDC_WIDE is also set (see pdcurses/util.c).
-  #
-  # CHTYPE_LONG is *not* passed: curses.h defines it itself (line 37).
-  file(GLOB PDCURSES_CORE CONFIGURE_DEPENDS ${VENDOR}/pdcurses/pdcurses/*.c)
-  file(GLOB PDCURSES_PLAT CONFIGURE_DEPENDS ${VENDOR}/pdcurses/win32/*.c)
-  add_library(curses_backend STATIC ${PDCURSES_CORE} ${PDCURSES_PLAT})
-  target_include_directories(curses_backend PUBLIC ${VENDOR}/pdcurses)
-  target_compile_definitions(curses_backend PUBLIC PDC_WIDE PDC_FORCE_UTF8)
-  target_link_libraries(curses_backend PRIVATE boggart_quiet)
-  # pdcclip.c uses the clipboard API; the console/keyboard code needs kernel32.
-  # Both are in CMake's MSVC default library list, but say so explicitly so a
-  # trimmed CMAKE_C_STANDARD_LIBRARIES does not break the link silently.
-  target_link_libraries(curses_backend PUBLIC user32 advapi32)
-else()
-  # Autotools, not CMake: ncurses has no official CMake build. ExternalProject
-  # configures a static wide library into the build dir; ninja waits on the
-  # archives via BUILD_BYPRODUCTS. --without-shared is the whole point.
-  set(BOGGART_NCURSES_VERSION 6.5)
-  set(BOGGART_NCURSES_SHA256 136d91bc269a9a5785e5f9e980bc76ab57428f604ce3e5a5a90cebc767971cc6)
-  set(NCURSES_PREFIX ${CMAKE_CURRENT_BINARY_DIR}/ncurses)
-  file(MAKE_DIRECTORY ${NCURSES_PREFIX}/include ${NCURSES_PREFIX}/include/ncursesw)
-  include(ExternalProject)
-  ExternalProject_Add(ncurses_ep
-    URL https://ftp.gnu.org/gnu/ncurses/ncurses-${BOGGART_NCURSES_VERSION}.tar.gz
-    URL_HASH SHA256=${BOGGART_NCURSES_SHA256}
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-    CONFIGURE_COMMAND <SOURCE_DIR>/configure
-      --prefix=${NCURSES_PREFIX}
-      --without-shared --with-normal --enable-widec
-      --with-termlib --enable-ext-colors
-      --without-ada --without-tests --without-progs
-      --without-cxx --without-cxx-binding --without-manpages
-      --disable-db-install
-    BUILD_COMMAND make -j
-    INSTALL_COMMAND make install
-    BUILD_BYPRODUCTS
-      ${NCURSES_PREFIX}/lib/libncursesw.a
-      ${NCURSES_PREFIX}/lib/libtinfow.a)
-  add_library(curses_backend STATIC IMPORTED GLOBAL)
-  add_dependencies(curses_backend ncurses_ep)
-  set_target_properties(curses_backend PROPERTIES
-    IMPORTED_LOCATION ${NCURSES_PREFIX}/lib/libncursesw.a
-    INTERFACE_LINK_LIBRARIES ${NCURSES_PREFIX}/lib/libtinfow.a
-    INTERFACE_COMPILE_DEFINITIONS _XOPEN_SOURCE_EXTENDED)
-  set_property(TARGET curses_backend PROPERTY INTERFACE_INCLUDE_DIRECTORIES
-    ${NCURSES_PREFIX}/include
-    ${NCURSES_PREFIX}/include/ncursesw)
-endif()
-
-add_library(ltui_curses STATIC ${VENDOR}/ltui/curses.c)
-# Headers only from Lua: this is a static lib, so the Lua symbols resolve at
-# the executable link. Linking lua_vendor here just makes ld warn about a
-# duplicate archive.
-target_include_directories(ltui_curses PRIVATE ${LUA_SRC})
-target_link_libraries(ltui_curses PRIVATE curses_backend boggart_quiet)
-if(TARGET ncurses_ep)
-  add_dependencies(ltui_curses ncurses_ep)
-endif()
-set_property(TARGET ltui_curses PROPERTY C_STANDARD 99)
 
 # ---- luv: libuv bindings for Lua (Apache-2.0, luvit) -----------------------
 # Rather than hand-writing C bindings for the slice of libuv we happen to need,
@@ -681,7 +591,7 @@ target_include_directories(boggart_core PUBLIC src include)
 # Warnings stay PRIVATE: out-of-tree sources are not held to our flags.
 target_link_libraries(boggart_core PRIVATE boggart_warnings)
 target_link_libraries(boggart_core PUBLIC
-  lua_vendor mining_parser_vendor sqlite_vendor cjson_vendor ltui_curses luv_lua uv_a
+  lua_vendor mining_parser_vendor sqlite_vendor cjson_vendor luv_lua uv_a
   isocline_vendor CURL::libcurl ${VOICE_LIBS} ${STATION_LIBS})
 target_compile_definitions(boggart_core PRIVATE ${VOICE_DEFS} ${STATION_DEFS})
 # dlopen for native extensions (src/bext.c); empty where libc has it.
@@ -1701,7 +1611,7 @@ list(APPEND BOGGART_LUA_SUITES mcp_tool_result)
 # BSWARM-80: the client's roots, sampling (behind an approval) and elicitation
 list(APPEND BOGGART_LUA_SUITES mcp_resources_prompts)
 list(APPEND BOGGART_LUA_SUITES mcp_client_requests)
-list(APPEND BOGGART_LUA_SUITES ltui)
+list(APPEND BOGGART_LUA_SUITES swarmfeed)
 list(APPEND BOGGART_LUA_SUITES sysfs)
 list(APPEND BOGGART_LUA_SUITES bus)
 list(APPEND BOGGART_LUA_SUITES fabric)

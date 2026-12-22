@@ -127,7 +127,7 @@ jobs:
       # changes -- a Docker run without it fails only the mcp suite, which
       # reads like an MCP bug rather than a missing interpreter.
       #
-      # curl, ncurses and SDL are fetched and built statically by CMake.
+      # curl and SDL are fetched and built statically by CMake.
       # The -dev packages below are SDL's video backends, not our runtime.
       - name: Install deps (linux)
         if: runner.os == 'Linux'
@@ -175,7 +175,7 @@ jobs:
           arch: x64
 
       # ---- the dependency cache --------------------------------------------
-      # SDL3, libcurl and (on Unix) mbedTLS/ncurses are built from source: about
+      # SDL3, libcurl and (on Unix) mbedTLS are built from source: about
       # four hundred translation units that are pinned by version and SHA256
       # and therefore produce the same objects every time. Rebuilding them on
       # every push is most of what this workflow costs.

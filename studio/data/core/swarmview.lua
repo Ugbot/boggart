@@ -3,14 +3,13 @@
 -- The swarm is real and has always been headless: `boggart swarm` builds a
 -- coordinator, the coordinator spawns sub-agents, they message each other over
 -- the fabric bus (src/lswarm.c on src/lbus.c), and everything crossing it is journalled to
--- SQLite. The only view of it was lua/dash.lua, a curses dashboard for the
--- terminal. This is that information in the window, plus the two things a
--- terminal dashboard cannot reasonably offer: buttons, and a swarm you can
--- start without leaving the app.
+-- SQLite. In a terminal the cTUI's agents pane (lua/tui.lua) shows it. This is
+-- that information in the window, plus the two things a terminal pane cannot
+-- reasonably offer: buttons, and a swarm you can start without leaving the app.
 --
 -- THE EDITOR OWNS THE LOOP -- and here it owns it in the harder direction.
--- lua/dash.lua could leave the loop with the scheduler and paint one frame
--- from its should_stop hook. lite owns the process, so the inversion runs the
+-- The cTUI can leave the loop with the scheduler and paint one frame from its
+-- should_stop hook. lite owns the process, so the inversion runs the
 -- other way: update() calls bog.sched.step(false) once per frame, which
 -- advances every actor by one slice, polls curl and libuv without waiting on
 -- either, and returns. That non-blocking half of the scheduler is why
@@ -19,13 +18,11 @@
 -- second behind it.
 --
 -- OBSERVATION, NOT PLUMBING. The shared Fleet registry combines native agent
--- processes with lua/dash.lua's existing scheduler records. dash learns
+-- processes with lua/swarmfeed.lua's scheduler records. The engine learns
 -- what each agent is doing by wrapping three bog.* entry points and
--- attributing every chunk to whichever actor's coroutine is running; that
--- mechanism exists, is tested (tests/ltui.lua), and writing a second one would
--- guarantee the two views eventually disagreed about the same swarm. What is
--- not reused is dash's curses half: requiring it does not load ltui, and
--- nothing here touches its ltui plumbing or its stdout replay.
+-- attributing every chunk to whichever actor's coroutine is running, into one
+-- record store (tested in tests/swarmfeed.lua); a second store would guarantee
+-- the views eventually disagreed about the same swarm.
 local core = require "core"
 local common = require "core.common"
 local command = require "core.command"
@@ -35,7 +32,7 @@ local View = require "core.view"
 local widgets = require "core.widgets"
 local actions = require "core.fleetactions"
 
-local dash = require "dash"
+local feed = require "swarmfeed"
 
 local SwarmView = View:extend()
 
@@ -50,8 +47,8 @@ local WIDE_COLS    = 96    -- roster gets its full column set above this width
 local SPLIT_COLS   = 116   -- ...and the lower pane splits into two columns
 local TRANSCRIPT_LINES = 400
 
--- The scheduler's yield kinds, in words. lua/dash.lua maps them to the
--- three-letter forms a terminal row has space for; a window has space for the
+-- The scheduler's yield kinds, in words. swarmfeed.status_word maps them to
+-- the short forms a terminal row has space for; a window has space for the
 -- sentence, and "io" meaning "parked on an HTTP request" is not guessable.
 --
 -- "waiting on approval" is now a state a sub-agent can really be in. The swarm
@@ -123,7 +120,7 @@ end
 -- does not build a coordinator, install the observation wrappers, or step the
 -- scheduler -- stepping from here as well would double the scheduler's rate,
 -- which is the one bug a second frame loop over one engine is guaranteed to
--- introduce. It reads the dash records the studio's wrappers populate and
+-- introduce. It reads the swarmfeed records the studio's wrappers populate and
 -- offers the per-agent controls the scheduler already supports (pause, kill).
 
 function SwarmView:note(text, bad)
@@ -235,16 +232,16 @@ function SwarmView:update()
   local studio = core.studio
   if studio and studio.swarm_ok then
     -- Cheap: it walks the actor list, and its own store poll is already limited
-    -- to once a wall second (dash.observe's _polled guard). A new actor's kind
+    -- to once a wall second (feed.observe's _polled guard). A new actor's kind
     -- and model only exist in its thread row, though, so when the roster grows
     -- we clear that guard and let it read once now -- otherwise a freshly
     -- spawned agent sits there as an anonymous "agent  ?" for up to a second,
     -- which is exactly the second you are watching it.
-    if #dash.order ~= self._seen_n then
-      self._seen_n = #dash.order
-      dash._polled = nil
+    if #feed.order ~= self._seen_n then
+      self._seen_n = #feed.order
+      feed._polled = nil
     end
-    pcall(dash.observe, os.time())
+    pcall(feed.observe, os.time())
     -- The journal only exists once the bus is attached (first spawn); refresh
     -- calls swarm.flush, so gate it on the engine being up.
     if studio.engine then self:refresh() end
@@ -267,7 +264,7 @@ function SwarmView:state_of(rec)
   if self:pending_for(rec.id) then return "approve" end
   local a = bog.sched and bog.sched.by_id and bog.sched.by_id[rec.id]
   if a and a.paused then return "paused" end
-  return dash.status_word(rec)
+  return feed.status_word(rec)
 end
 
 -- The outstanding approval request for one agent, or nil. bog.approvals is set
@@ -298,7 +295,7 @@ function SwarmView:selected_record()
 end
 
 -- What a dead agent said, from the store. Live agents never come through here:
--- their output is in dash's record, streamed. This is for the ones that
+-- their output is in swarmfeed's record, streamed. This is for the ones that
 -- finished (lua/thread._run persists the transcript on the way out) and for
 -- anything left over from an earlier run.
 function SwarmView:transcript(id)
@@ -310,12 +307,12 @@ function SwarmView:transcript(id)
     for _, m in ipairs(t.messages or {}) do
       local c = m.content
       if type(c) == "string" then
-        for _, l in ipairs(dash.lines_of(dash.strip(c))) do out[#out + 1] = l end
+        for _, l in ipairs(feed.lines_of(feed.strip(c))) do out[#out + 1] = l end
       elseif type(c) == "table" then
         for _, b in ipairs(c) do
           if type(b) == "table" then
             if b.type == "text" and (b.text or ""):match("%S") then
-              for _, l in ipairs(dash.lines_of(dash.strip(b.text))) do out[#out + 1] = l end
+              for _, l in ipairs(feed.lines_of(feed.strip(b.text))) do out[#out + 1] = l end
             elseif b.type == "tool_use" then
               out[#out + 1] = "> " .. tostring(b.name or "?")
             end
@@ -438,12 +435,12 @@ end
 -- ---------------------------------------------------------------------------
 --
 -- Laid out in character columns, because style.code_font is monospace and
--- every pane here is a table. Same limitation lua/dash.lua has for the same
--- reason: a multi-byte character measures as its byte length, which is exact
+-- every pane here is a table. Same limitation the terminal panes have for the
+-- same reason: a multi-byte character measures as its byte length, which is exact
 -- for the ASCII this renders and slightly narrow for anything else.
 
 local function cell(font, charw, x, y, col, text, colour, width)
-  if width then text = dash.clip(text, width) end
+  if width then text = feed.clip(text, width) end
   renderer.draw_text(font, text, x + col * charw, y, colour or style.text)
 end
 
@@ -541,8 +538,8 @@ function SwarmView:draw_roster(font, charw, x, y, lh, voff, cols, rows)
          ((wide and C.model or C.act) - C.state) - 1)
     if wide then
       cell(font, charw, x, y + voff, C.model, rec.model or "?", quiet, 17)
-      cell(font, charw, x, y + voff, C.time, dash.mmss(el), quiet, 6)
-      cell(font, charw, x, y + voff, C.out, dash.human(rec.bytes), quiet, 6)
+      cell(font, charw, x, y + voff, C.time, feed.mmss(el), quiet, 6)
+      cell(font, charw, x, y + voff, C.out, feed.human(rec.bytes), quiet, 6)
     end
     -- A row waiting on approval says so where its activity would be, in warn,
     -- so the request is legible from the index without opening the detail pane.
@@ -553,7 +550,7 @@ function SwarmView:draw_roster(font, charw, x, y, lh, voff, cols, rows)
         "approve? " .. pend.name .. " " .. (pend.summary or ""):gsub("%s+", " "),
         style.warn, cols - C.act)
     else
-      local activity=rec.activity==rec.state and word or rec.activity or dash.activity(rec)
+      local activity=rec.activity==rec.state and word or rec.activity or feed.activity(rec)
       cell(font, charw, x, y + voff, C.act, (rec.attention and '! ' or '')..activity, rec.attention and style.warn or style.text, cols - C.act)
     end
     local id = rec.id
@@ -596,7 +593,7 @@ function SwarmView:draw_claims(font, charw, x, y, lh, voff, cols, max_rows)
       who = who .. (who ~= "" and " " or "") .. "read:" .. table.concat(r.readers, ",")
     end
     -- path first (what), then who -- the file is the thing two agents collide on.
-    cell(font, charw, x, y + voff, 0, dash.strip(r.path):gsub("%s+", " "),
+    cell(font, charw, x, y + voff, 0, feed.strip(r.path):gsub("%s+", " "),
       style.text, math.max(8, cols - 18))
     cell(font, charw, x, y + voff, math.max(10, cols - 17), who, style.accent, 17)
     y = y + lh
@@ -630,7 +627,7 @@ function SwarmView:draw_journal(font, charw, x, y, lh, voff, cols, rows)
           tostring(m.text or ""))
       end
     end
-    text = dash.strip(text):gsub("%s+", " ")
+    text = feed.strip(text):gsub("%s+", " ")
     -- A row still waiting to be marked processed is a message in flight; dim
     -- is for the ones the receiving agent has already consumed.
     local colour = r.processed_at and style.dim or style.text
@@ -675,7 +672,7 @@ function SwarmView:draw_detail(font, charw, x, y, lh, voff, cols, rows)
   local word = select(1, state_word(self:state_of(rec)))
   cell(font, charw, x, y + voff, 0, string.format(
     "AGENT %d  %s  %s%s  %s out  %d tool call%s", rec.id, rec.kind or "agent", word,
-    rec.parent and ("  parent " .. rec.parent) or "", dash.human(rec.bytes),
+    rec.parent and ("  parent " .. rec.parent) or "", feed.human(rec.bytes),
     rec.tools or 0, (rec.tools or 0) == 1 and "" or "s"), style.dim, cols)
   y = y + lh
 
@@ -723,14 +720,14 @@ function SwarmView:draw_detail(font, charw, x, y, lh, voff, cols, rows)
   if #src == 0 and (rec.partial or "") == "" then src = self:transcript(rec.id) end
   -- Only the last few source lines can survive the tail once wrapped, so wrap
   -- those rather than the whole scrollback.
-  local tail = dash.tail(src, rows * 2 + 4)
+  local tail = feed.tail(src, rows * 2 + 4)
   if rec.partial and rec.partial ~= "" then tail[#tail + 1] = rec.partial end
   local wrapped = {}
   for _, line in ipairs(tail) do
-    for _, piece in ipairs(dash.wrap(line, cols)) do wrapped[#wrapped + 1] = piece end
+    for _, piece in ipairs(feed.wrap(line, cols)) do wrapped[#wrapped + 1] = piece end
   end
   if #wrapped == 0 then wrapped = { "(nothing yet)" } end
-  for _, line in ipairs(dash.tail(wrapped, rows)) do
+  for _, line in ipairs(feed.tail(wrapped, rows)) do
     local colour = style.text
     if line:sub(1, 2) == "> " then colour = style.keyword
     elseif line:sub(1, 2) == "* " then colour = style.dim end
@@ -752,9 +749,9 @@ local TALLY = {
 local ALWAYS = { run = true, io = true, mail = true, done = true, err = true }
 
 function SwarmView:draw_totals(font, charw, x, y, cols)
-  local t = dash.totals(self:records())
+  local t = feed.totals(self:records())
   -- The states are counted from the same state_of() the roster rows use, so
-  -- the bar and the rows cannot disagree. dash.totals counts only the five it
+  -- the bar and the rows cannot disagree. feed.totals counts only the five it
   -- has words for, which is why a stopped swarm read "3 done, 1 crashed" under
   -- four rows that all said "stopped".
   local n = {}
@@ -793,8 +790,8 @@ function SwarmView:draw_totals(font, charw, x, y, cols)
   if k and k.think_output_ratio and k.think_output_ratio > 12 then
     parts[#parts + 1] = { string.format("think:out %.0f", k.think_output_ratio), style.error }
   end
-  parts[#parts + 1] = { dash.human(t.bytes) .. " out", style.dim }
-  parts[#parts + 1] = { dash.mmss(self.t0
+  parts[#parts + 1] = { feed.human(t.bytes) .. " out", style.dim }
+  parts[#parts + 1] = { feed.mmss(self.t0
     and ((self:live() and os.time() or self.last_poll) - self.t0) or 0), style.dim }
   local col = 0
   for _, p in ipairs(parts) do
@@ -841,7 +838,7 @@ function SwarmView:draw()
   if names then
     endx = endx + pad
     local room = math.floor((self.position.x + self.size.x - pad - endx) / charw)
-    renderer.draw_text(font, dash.clip("spawns: " .. names, room), endx,
+    renderer.draw_text(font, feed.clip("spawns: " .. names, room), endx,
       top + vpad + (bh - font:get_height()) / 2, style.dim)
   end
 

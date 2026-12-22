@@ -2,6 +2,10 @@
 -- wires the swarm tools, and drives the cooperative scheduler either as a
 -- one-shot orchestration (`boggart swarm "task"`) or an interactive coordinator
 -- REPL (`boggart swarm`). Everything crossing the bus is journalled to SQLite.
+--
+-- `--tui` (or /tui from the REPL) hands the coordinator to the full-screen cTUI
+-- (lua/tui.lua), whose agents pane is the live view of the fan-out. The cTUI
+-- keeps the scheduler-owns-the-loop rule: one frame per scheduler turn.
 local M = {}
 local util = require("util")
 local COL = util.palette(util.color_ok(1))   -- off when piped or under NO_COLOR
@@ -17,14 +21,7 @@ function M.run_turn(coord, text)
     bog.api.run_on(coord.session, text, function(s) io.write(s); io.flush() end, coord.opts)
   end)
   bog.sched.add(coord.id, co)
-  -- ---- --tui: opt-in ltui dashboard (lua/dash.lua) -------------------------
-  -- bog.dash is set only when --tui was asked for. dash.start returns the opts
-  -- for sched.run, whose should_stop hook paints one frame per scheduler
-  -- iteration -- the scheduler keeps the loop, ltui never gets it.
-  local live = bog.dash and bog.dash.start(coord)
-  local ok, err = pcall(bog.sched.run, live)
-  if live then bog.dash.stop() end
-  -- --------------------------------------------------------------------------
+  local ok, err = pcall(bog.sched.run)
   io.write("\n")
   if not ok then
     if type(err) == "table" and err.boggart_error then
@@ -38,11 +35,16 @@ function M.run_turn(coord, text)
     -- explanation once, here, where the user is looking.
     io.write(COL.err, tostring(bog.sched.fatal), COL.reset, "\n")
   end
-  -- Computed fleet verdict: count the coordinator's children by recorded status,
-  -- independent of whatever the coordinator narrated to stdout. A model can call
-  -- a 3-of-14 fan-out "success"; these numbers cannot. (Phase 1's exit contract
-  -- makes "done" mean delivered + verified; today it means the child did not
-  -- crash. In the REPL the count is cumulative across turns.)
+  M.report_fleet(coord)
+  bog.store.thread_save(coord.id, { messages = coord.session.messages, status = "idle" })
+end
+
+-- Computed fleet verdict: count the coordinator's children by recorded status,
+-- independent of whatever the coordinator narrated. A model can call a 3-of-14
+-- fan-out "success"; these numbers cannot. (Phase 1's exit contract makes "done"
+-- mean delivered + verified; today it means the child did not crash. In the
+-- REPL the count is cumulative across turns.)
+function M.fleet_verdict(coord)
   local total, okc, failed = 0, 0, 0
   for _, r in ipairs(bog.store.thread_list(true)) do
     if r.parent_id == coord.id then
@@ -51,6 +53,13 @@ function M.run_turn(coord, text)
       elseif r.status == "error" or r.status == "killed" then failed = failed + 1 end
     end
   end
+  coord._fleet = { total = total, ok = okc, failed = failed }
+  return coord._fleet
+end
+
+function M.report_fleet(coord)
+  local v = M.fleet_verdict(coord)
+  local total, okc, failed = v.total, v.ok, v.failed
   if total > 0 then
     io.write(string.format("%sfleet: %d agent(s) — %d ok, %d failed%s\n",
       failed > 0 and COL.err or COL.dim, total, okc, failed, COL.reset))
@@ -68,8 +77,30 @@ function M.run_turn(coord, text)
       end
     end
   end
-  coord._fleet = { total = total, ok = okc, failed = failed }
-  bog.store.thread_save(coord.id, { messages = coord.session.messages, status = "idle" })
+  return v
+end
+
+-- Whether --tui was asked for: `boggart swarm --tui` (src/boggart.c parses it
+-- into boggart.tui), `boggart swarm -- --tui` (lands in boggart.args), or
+-- BOGGART_TUI=1 for scripts. --plain already cleared boggart.tui in C.
+function M.wants_tui()
+  if boggart.tui then return true end
+  for _, a in ipairs(boggart.args or {}) do
+    if a == "--tui" or a == "-tui" or a == "tui" then return true end
+  end
+  local e = os.getenv("BOGGART_TUI")
+  return e ~= nil and e ~= "" and e ~= "0" and e ~= "false"
+end
+
+-- Hand the coordinator to the full-screen cTUI. Returns false when there is no
+-- terminal it can drive (a pipe, a dumb term, --plain), so the caller carries
+-- on with plain streaming -- the same bow-out `boggart --tui` relies on.
+function M.open_tui(coord, prompt)
+  if not tc or require("util").plain() then return false end
+  local okr, tui = pcall(require, "tui")
+  if not (okr and tui and tui.run{ coord = coord, prompt = prompt }) then return false end
+  bog.swarm_root = coord -- the REPL goes on with this coordinator
+  return true
 end
 
 local function print_help()
@@ -79,7 +110,7 @@ swarm commands:
   /threads        list agents/threads and status
   /journal [n]    show the last n bus messages (default 20)
   /agents         list standard agents you can spawn
-  /tui [on|off]   live swarm dashboard while a task runs (same as --tui)
+  /tui            continue this swarm full-screen (the cTUI); quit it to return
   /model <id>     set the coordinator model
   /quit           exit
 Anything else is a task for the coordinator (it will fan out as needed).
@@ -105,9 +136,10 @@ function M.command(line, coord)
     end
   elseif cmd == "agents" then
     io.write("  ", table.concat(bog.agents.list(), ", "), "\n")
-  elseif cmd == "tui" then -- --tui, toggled from the REPL
-    bog.dash = rest ~= "off" and require("dash") or nil
-    io.write("dashboard ", bog.dash and "on (shown while the next task runs)" or "off", "\n")
+  elseif cmd == "tui" then -- the same coordinator, full-screen, then back here
+    if not M.open_tui(coord) then
+      io.write("no full-screen terminal here (piped, dumb term or --plain)\n")
+    end
   elseif cmd == "model" then
     if rest ~= "" then coord.session.model = rest end
     io.write("model = ", coord.session.model, "\n")
@@ -137,11 +169,6 @@ function M.run()
   -- The runtime is stood up by bog.activate_agents() (the boot dispatch calls it
   -- before us) -- the same activation the REPL and cTUI use.
   --
-  -- --tui only: everything else (REPL, oneshot, --headless) stays plain
-  -- linear streaming to stdout. Requiring dash does not load ltui or curses.
-  local dash = require("dash")
-  if dash.wanted() then bog.dash = dash end
-
   if boggart.resume then
     local n = swarm.redeliver()
     bog.log(string.format("resume: redelivered %d undelivered message(s) from the journal", n))
@@ -151,6 +178,14 @@ function M.run()
   bog.swarm_root = coord
 
   local task = boggart.prompt
+  -- --tui only: everything else (REPL, oneshot, --headless) stays plain linear
+  -- streaming to stdout. The exit code is the same computed fleet verdict.
+  if M.wants_tui() and M.open_tui(coord, task) then
+    local v = M.fleet_verdict(coord)
+    bog.store.thread_set_status(coord.id, "done")
+    if require("tui").exit_code() ~= 0 then return require("tui").exit_code() end
+    return v.failed > 0 and 1 or 0
+  end
   if task and task ~= "" then
     M.run_turn(coord, task)
     -- One-shot exit code reflects the computed fleet verdict: a fan-out where a

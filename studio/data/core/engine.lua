@@ -1,7 +1,7 @@
 -- core/engine.lua -- the swarm ENGINE half of the studio, lifted out of the
 -- studio.lua composition (S3) so the shell and the legacy window share exactly
 -- one lifecycle rather than the god-module carrying both the engine and the
--- chrome. This is the actor layer, the bus/journal, the dash attribution
+-- chrome. This is the actor layer, the bus/journal, the swarmfeed attribution
 -- wrappers, and the always-on scheduler pump.
 --
 -- install(studio) defines the methods on the studio table and leaves their state
@@ -53,9 +53,9 @@ function M.install(studio)
 
   -- The heavy half, stood up the first time a swarm tool actually runs. Attaches
   -- the bus/journal (idempotent; starts the writer thread in src/jwriter.c) and
-  -- installs the dash observation wrappers so the Swarm view sees every agent --
-  -- the chat coordinator included -- through the one attribution mechanism
-  -- lua/dash.lua already has, rather than a second one that would drift from it.
+  -- installs the observation wrappers so the Swarm view sees every agent -- the
+  -- chat coordinator included -- through the one record store (lua/swarmfeed.lua)
+  -- rather than a second one that would drift from it.
   function studio.ensure_engine()
     if studio.engine then return true end
     if not studio.swarm_ok then return false end
@@ -67,7 +67,7 @@ function M.install(studio)
       -- streaming wrapper below will not attribute this turn's text to it.
       local id = bog.sched.current()
       if id then
-        local rec = require("dash").touch(id)
+        local rec = require("swarmfeed").touch(id)
         rec.kind, rec.kind_locked = "coordinator", true
       end
     end)
@@ -75,20 +75,20 @@ function M.install(studio)
     return studio.engine
   end
 
-  -- Attribution, exactly as lua/dash.lua (and the old swarmview) did it: wrap the
+  -- Attribution, as the retired terminal dashboard did it: wrap the
   -- three places output comes from and ask the scheduler whose coroutine is
   -- running. bog.sched.current() is nil outside a resume, so a stray call from
   -- outside a turn attributes to nobody rather than to the wrong agent. Installed
   -- once, for the app's life -- once you are spawning, you are in swarm territory.
   function studio.observe_on()
     if studio._orig_run_on then return end
-    local dash = require "dash"
+    local feed = require "swarmfeed"
 
     studio._orig_run_on = bog.api.run_on
     bog.api.run_on = function(sess, text, on_text, opts)
       return studio._orig_run_on(sess, text, function(s)
         local id = bog.sched.current()
-        if id then dash.feed(id, s); core.redraw = true end
+        if id then feed.feed(id, s); core.redraw = true end
         if on_text then on_text(s) end
       end, opts)
     end
@@ -96,7 +96,7 @@ function M.install(studio)
     studio._orig_log = bog.log
     bog.log = function(msg)
       local id = bog.sched.current()
-      if id then dash.emit(id, "* " .. tostring(msg)) end
+      if id then feed.emit(id, "* " .. tostring(msg)) end
       core.log_quiet("swarm: %s", tostring(msg))
       core.redraw = true
     end
@@ -110,9 +110,9 @@ function M.install(studio)
         local h = input.command or input.path or input.query or input.name or input.task
         if h then hint = ": " .. tostring(h):gsub("%s+", " "):sub(1, 90) end
       end
-      local rec = dash.touch(id)
+      local rec = feed.touch(id)
       rec.tools = (rec.tools or 0) + 1
-      dash.emit(id, "> " .. tostring(name) .. hint)
+      feed.emit(id, "> " .. tostring(name) .. hint)
       core.redraw = true
     end
   end

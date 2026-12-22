@@ -31,14 +31,13 @@ end
 
 -- Run fn with the global guard lifted, then restore it no matter what.
 --
--- This exists for *vendored* Lua that we do not want to fork. ltui's module
--- idiom is `local view = view or object()` in all 32 of its modules -- a read
--- of an undefined global, which strict rightly rejects. Patching every file
--- would make re-vendoring ltui painful, and the guard is here to catch typos
--- in model-written Lua, not to police trusted third-party code.
+-- This exists for *vendored* Lua that we do not want to fork: third-party
+-- modules often read possibly-undefined globals (`local x = x or default`),
+-- which strict rightly rejects. The guard is here to catch typos in
+-- model-written Lua, not to police trusted third-party code.
 --
--- Keep the window as small as possible: require("ltui") pulls in the whole
--- tree eagerly, so one call covers it.
+-- Keep the window as small as possible: wrap the one require that loads the
+-- vendored tree, not the code that uses it.
 function strict.without(fn, ...)
   local mt = getmetatable(_G)
   setmetatable(_G, nil)

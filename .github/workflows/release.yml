@@ -28,7 +28,7 @@ name: release
 #   binary linked against it fails on any machine without Homebrew.
 #
 # What is still dynamic is the platform's own: libc, and on macOS the Cocoa /
-# Metal / Security frameworks. curl, ncurses, SDL, FreeType and mbedTLS are
+# Metal / Security frameworks. curl, SDL, FreeType and mbedTLS are
 # fetched and linked statically.
 #
 # The `static` job adds a fully static Linux CLI (musl, no libc dependency at

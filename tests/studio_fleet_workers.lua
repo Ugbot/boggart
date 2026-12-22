@@ -1,6 +1,6 @@
 local ok,err=xpcall(function()
   local core=require 'core';local shell=require 'shell';local launcher=require 'core.agentlauncher'
-  local registry=require('core.fleetagents').registry;local dash=require 'dash'
+  local registry=require('core.fleetagents').registry;local feed=require 'swarmfeed'
   core.project_dir=system.absolute_path('.')
   local function frame(n)
     for _=1,n or 1 do core.redraw=true;core.frame_start=system.get_time();core.step();registry:poll()end
@@ -14,7 +14,7 @@ local ok,err=xpcall(function()
     args={'--eval',core.project_dir..'/tests/fixtures/agent_control_tui.lua'}}
   await(function()return rec.state=='idle' and rec.capabilities.prompt end)
   local pid,sid=rec.pid,rec.session_id
-  local internal=dash.touch(900099);internal.kind='internal fixture'
+  local internal=feed.touch(900099);internal.kind='internal fixture'
   local foreign,foreign_view=launcher.launch{provider='custom',name='Foreign fixture',cmd='/bin/sh',args={'-c','IFS= read -r line'}}
   local function children()
     local out={};for _,child in ipairs(registry:records())do if child.parent==rec.id and child.worker then out[#out+1]=child end end

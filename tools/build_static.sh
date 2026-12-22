@@ -51,7 +51,7 @@ fi
 # ---- inside the musl environment --------------------------------------------
 out=${out:-/dist}
 if command -v apk >/dev/null 2>&1; then
-  # linux-headers for libuv; perl for ncurses' configure; python3, git and bash
+  # linux-headers for libuv; perl for the fetched libraries' scripts; python3, git and bash
   # for the test suites (--test), which drive real tools.
   apk add --no-cache build-base cmake ninja linux-headers perl python3 git bash file >/dev/null
 fi

@@ -116,7 +116,7 @@ ctest --test-dir build      # fifteen Lua suites, each against a throwaway HOME
 ```
 
 Both binaries are **genuinely self-contained**. The Lua harness, the studio's
-61 Lua files and its three fonts are baked in; SDL3, libcurl, mbedTLS, ncurses
+61 Lua files and its three fonts are baked in; SDL3, libcurl, mbedTLS
 and FreeType are fetched at configure time (pinned by SHA256) and linked
 statically. Copy `boggart` or `boggart-studio` alone into an empty directory
 and it runs: no `data/` beside it, no `SDL3.dll`, no `libcurl.dylib`, no
@@ -134,18 +134,17 @@ ninja -C build ui-bench      # frame-rate invariants: drawing must not scale wit
 ninja -C build core-parity   # the CLI and the studio are one engine
 ```
 
-Requires CMake ≥ 3.24, Ninja, and a C compiler. libcurl, mbedTLS (Unix),
-ncurses (Unix) and SDL3 are fetched and linked statically; on Windows curl
-uses Schannel and the TUI uses vendored PDCurses. Lua 5.5, SQLite, cJSON,
-libuv, luv, ltui and isocline are vendored under `src/vendor/` and built
+Requires CMake ≥ 3.24, Ninja, and a C compiler. libcurl, mbedTLS (Unix)
+and SDL3 are fetched and linked statically; on Windows curl uses Schannel.
+Lua 5.5, SQLite, cJSON, libuv, luv and isocline are vendored under `src/vendor/` and built
 statically. The binary is written to the source root so the invocations
 below work as documented; everything else stays in `build/`.
 
 On Apple silicon the build re-signs the binary ad-hoc after linking — a stale
 linker signature is what makes macOS `SIGKILL` a freshly built arm64 exe.
 
-There is no longer a plain-`make` fallback: the build now pulls in libuv, luv,
-ltui/PDCurses and isocline, all with their own flag sets, and maintaining a
+There is no longer a plain-`make` fallback: the build now pulls in libuv, luv
+and isocline, all with their own flag sets, and maintaining a
 second description of that by hand was a standing source of drift.
 
 ## Use
@@ -161,7 +160,7 @@ login`) and boggart will use that token.
 echo "task" | ./boggart --headless   # scriptable: prompt on stdin, reply on stdout
 ./boggart swarm           # swarm coordinator that fans out to sub-agents
 ./boggart swarm "task"    # one-shot multi-agent orchestration
-./boggart swarm --tui     # swarm + the full-screen ltui dashboard
+./boggart swarm --tui     # swarm, watched full-screen in the cTUI
 ./boggart swarm --resume  # redeliver unprocessed journalled messages and continue
 ./boggart init            # copy the default Lua into the data dir to edit
 ./boggart --reset [file]  # revert an overlay file (or all) to the baked-in default
@@ -579,7 +578,7 @@ src/            C core: boggart.c (main), lhttp.c (curl: blocking + async multi)
                 lsys.c (os), ldb.c (SQLite), lswarm.c (bus+journal),
                 lmcp.c (MCP client: stdio + Streamable HTTP + SSE), embedded.c (generated)
 src/vendor/     vendored Lua 5.5 + sqlite (FTS5) + cJSON + libuv + luv
-                + ltui/PDCurses + isocline
+                + isocline
 studio/         boggart-studio, the desktop app: an SDL window whose main
   src/            surface is the conversation, with an editor behind it.
   data/shell/     DEFAULT window: menu bar + AGENT/EDIT/FLEET workspaces
@@ -619,13 +618,11 @@ docs/images/    the screenshots above, rendered by the app itself
 - SQLite — public domain, amalgamation vendored in `src/vendor/sqlite/`.
 - libuv — MIT, vendored in `src/vendor/libuv/` (event loop, processes, fs).
 - luv — Apache-2.0 (© the luvit authors), libuv bindings for Lua.
-- ltui — Apache-2.0 (© tboox), terminal UI; PDCurses (public domain) on Windows.
 - isocline — MIT (© Daan Leijen), the line editor; replaced linenoise, which
   had no Windows port.
 - cJSON — MIT (© Dave Gamble), vendored in `src/vendor/`.
 - libcurl — MIT/curl, fetched at configure time (pinned by SHA256) and linked
   statically. TLS is Schannel on Windows and mbedTLS (Apache-2.0) elsewhere.
-- ncurses — MIT-X11, fetched and linked statically into the CLI on Unix.
 - SDL3 — zlib, fetched at configure time (pinned by SHA256) and linked
   statically, so `boggart-studio` has no runtime SDL dependency at all.
 - libpng 1.6.59 and zlib 1.3.2 — libpng/zlib licenses, pinned and linked
@@ -664,7 +661,7 @@ revoked.
 Two notes on the parameters, because both were deliberate:
 
 - The **Change License is GPL-3.0-or-later, not the GPL-2.0 the BSL template
-  suggests.** boggart links Apache-2.0 work (luv, ltui, mbedTLS) and FreeType,
+  suggests.** boggart links Apache-2.0 work (luv, mbedTLS) and FreeType,
   neither of which is GPL-2.0-compatible, so a v2 conversion would arrive
   already broken. BSL's covenant asks for "GPL 2.0 or any later version", which
   v3 satisfies.

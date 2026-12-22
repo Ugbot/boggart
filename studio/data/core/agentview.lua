@@ -1,7 +1,7 @@
 -- agentview.lua -- the agent panel.
 --
 -- A lite View that talks to boggart. The integration rests on one inversion,
--- the same one lua/dash.lua uses for the terminal dashboard: the editor owns
+-- the same one the cTUI (lua/tui.lua) uses in the terminal: the editor owns
 -- the frame loop and pumps the agent, never the other way round. lite calls
 -- update() ~60 times a second; each call turns the agent's coroutine a little
 -- and returns immediately. Nothing here blocks, so a model thinking for thirty

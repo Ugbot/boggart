@@ -953,7 +953,7 @@ static int l_add_history(lua_State *L) {
  * three bytes and two columns, and Lua can compute the first two of those and
  * not the third. The shared Unicode table lives in bunicode_data.h, which is
  * why this is here rather than in the harness -- both the studio's renderer
- * and lua/dash.lua's line arithmetic have to agree, and a table transcribed
+ * and lua/swarmfeed.lua's line arithmetic have to agree, and a table transcribed
  * into Lua would be a second copy to keep in step.
  *
  * See utf8width.h for what this does not answer: no grapheme clustering, so a

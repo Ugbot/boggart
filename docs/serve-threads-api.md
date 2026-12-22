@@ -1439,8 +1439,7 @@ Measured on Boggart itself (Release, Ninja, `-j6`, two cold/warm pairs on
 one machine): the build step falls from 64-76 s to 42-47 s (890 of 890
 compiles served from the cache), but `cmake` configure (84-115 s: dependency
 downloads and sub-project configures) is not cached, so a whole bootstrap
-went from about 165 s to 130-157 s. ccache does not shorten configure or the
-ncurses autotools build.
+went from about 165 s to 130-157 s. ccache does not shorten configure.
 
 ### Models and fork (BMUX-204, BMUX-205)
 

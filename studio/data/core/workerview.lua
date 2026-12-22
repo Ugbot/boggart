@@ -10,7 +10,7 @@
 -- It reads the same records Fleet does (core.fleetagents' registry), so a
 -- pane and the roster cannot disagree about a worker. Two kinds of record:
 --
---   internal  a sub-agent of this window's own scheduler. lua/dash.lua
+--   internal  a sub-agent of this window's own scheduler. lua/swarmfeed.lua
 --             streams what it says into rec.lines, which the pane shows.
 --   external  a worker of a Boggart TUI in a BMUX pane. Its transcript lives in
 --             that process; the control channel reports only state and
@@ -24,7 +24,7 @@ local core = require "core"
 local config = require "core.config"
 local style = require "core.style"
 local View = require "core.view"
-local dash = require "dash"
+local feed = require "swarmfeed"
 
 local WorkerView = View:extend()
 
@@ -68,9 +68,9 @@ function WorkerView:status(rec)
   end
   local fleet = package.loaded["core.swarmview"]
   local current = fleet and fleet.current and fleet.current()
-  local word = current and current:state_of(rec) or dash.status_word(rec)
+  local word = current and current:state_of(rec) or feed.status_word(rec)
   -- An internal worker has ended when the scheduler has dropped its actor
-  -- after having run it. dash.observe records exactly that (t_end).
+  -- after having run it. feed.observe records exactly that (t_end).
   return { ended = rec.seen_sched == true and not rec.sched, state = word }
 end
 
@@ -106,11 +106,11 @@ end
 
 function WorkerView:update()
   local rec = self:record()
-  -- Internal records are only refreshed by whoever calls dash.observe; Fleet
+  -- Internal records are only refreshed by whoever calls feed.observe; Fleet
   -- does, but only while its view is in the live tree. The pane must see its
   -- own worker end with Fleet on another workspace, so it observes too. The
   -- store half is already limited to once a wall second inside observe.
-  if rec and rec.fleet_origin ~= "external" then pcall(dash.observe, os.time()) end
+  if rec and rec.fleet_origin ~= "external" then pcall(feed.observe, os.time()) end
   if rec and rec.fleet_origin == "external" then self:note_transition(rec) end
   local s = self:status(rec)
   if s.ended then
@@ -144,7 +144,7 @@ function WorkerView:header(rec, s)
   else
     out[1] = string.format("AGENT %s  %s  %s", tostring(rec.id), tostring(rec.kind or "agent"), tostring(s.state))
     out[2] = string.format("model: %s  %s out  %d tool call%s%s", tostring(rec.model or "?"),
-      dash.human(rec.bytes or 0), rec.tools or 0, (rec.tools or 0) == 1 and "" or "s",
+      feed.human(rec.bytes or 0), rec.tools or 0, (rec.tools or 0) == 1 and "" or "s",
       rec.parent and ("  parent " .. tostring(rec.parent)) or "")
   end
   return out
@@ -160,12 +160,12 @@ function WorkerView:visible_rows(cols, rows)
   local okf, fleet = pcall(require, "core.swarmview")
   if okf then s.state = fleet.state_word(s.state) end
   local out = {}
-  for _, l in ipairs(self:header(rec, s)) do out[#out + 1] = { text = dash.clip(l, cols), header = true } end
+  for _, l in ipairs(self:header(rec, s)) do out[#out + 1] = { text = feed.clip(l, cols), header = true } end
   local body = math.max(1, rows - #out)
   local src = self:lines(rec)
   local wrapped = {}
-  for _, line in ipairs(dash.tail(src, (body + self.back) * 2 + 4)) do
-    for _, piece in ipairs(dash.wrap(line, cols)) do wrapped[#wrapped + 1] = piece end
+  for _, line in ipairs(feed.tail(src, (body + self.back) * 2 + 4)) do
+    for _, piece in ipairs(feed.wrap(line, cols)) do wrapped[#wrapped + 1] = piece end
   end
   if #wrapped == 0 then wrapped = { "(nothing yet)" } end
   local back = math.min(self.back, math.max(0, #wrapped - body))

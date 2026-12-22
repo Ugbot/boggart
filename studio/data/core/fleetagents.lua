@@ -4,8 +4,8 @@ local registry=require('fleet').default
 local TerminalView=require 'core.terminalview'
 local M={ registry=registry }
 registry:set_source('boggart',function()
-  local dash=require 'dash'; local out={}
-  for _,id in ipairs(dash.order)do local rec=dash.agents[id];if rec then out[#out+1]=rec end end
+  local feed=require 'swarmfeed'; local out={}
+  for _,id in ipairs(feed.order)do local rec=feed.agents[id];if rec then out[#out+1]=rec end end
   return out
 end)
 

@@ -2,7 +2,7 @@
 local ok,err=xpcall(function()
   local core=require 'core';local shell=require 'shell';local launcher=require 'core.agentlauncher'
   require('core.config').bmux_server=false -- this fixture tests the local agent Fleet
-  local registry=require('core.fleetagents').registry;local dash=require 'dash'
+  local registry=require('core.fleetagents').registry;local feed=require 'swarmfeed'
   local function frame(n)
     for _=1,n or 2 do core.redraw=true;core.frame_start=system.get_time();core.step();registry:poll()end
   end
@@ -63,7 +63,7 @@ local ok,err=xpcall(function()
   until_true(function()return text(view):find('FOREIGN_READY',1,true)end)
   assert(foreign.state=='alive' and foreign.capabilities.focus and foreign.capabilities.stop)
   assert(not foreign.capabilities.approve and not registry:control(foreign.id,foreign.generation,'approve'),'no invented provider approvals')
-  local internal=dash.touch(900001);internal.kind='internal fixture'
+  local internal=feed.touch(900001);internal.kind='internal fixture'
   shell.switch('fleet');frame(3)
   local fleet=require('core.swarmview').ensure();fleet.selected=foreign.id;frame(3)
   local found_internal,found_foreign=false,false

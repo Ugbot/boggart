@@ -69,7 +69,6 @@ int luaopen_boggart_typesafe(lua_State *L); /* src/ltypesafe.c: TypeSafe System 
 void boggart_voice_shutdown(void); /* src/lvoice.c: free the warm whisper ctx before exit */
 lua_State *boggart_newstate(void);       /* src/lmem.c: counts real bytes */
 void boggart_open_mem(lua_State *L);
-int luaopen_ltui_lcurses(lua_State *L); /* vendored ltui curses binding */
 int luaopen_luv(lua_State *L);          /* vendored luv: libuv bindings for Lua */
 int luaopen_boggart_extension(lua_State *L); /* src/lextension.c: native extensions */
 /* Generated from BOGGART_EXTRA_MODULES (CMakeLists.txt): out-of-tree C
@@ -459,14 +458,8 @@ static void register_boggart(lua_State *L, int argc, char **argv) {
   luaL_requiref(L, "typesafe_core", luaopen_boggart_typesafe, 0); /* package.loaded name differs so require("typesafe") reaches lua/typesafe.lua */
   lua_setglobal(L, "typesafe");
 
-  /* ltui's curses binding, as package.preload["ltui.lcurses"] rather than an
-   * eager require: opening it allocates metatables and calls setlocale, which
-   * no headless or one-shot run should pay for. lua/ltui/curses.lua requires
-   * it by that exact name, so the TUI pulls it in on demand. */
   lua_getglobal(L, "package");
   lua_getfield(L, -1, "preload");
-  lua_pushcfunction(L, luaopen_ltui_lcurses);
-  lua_setfield(L, -2, "ltui.lcurses");
   /* luv, as require("uv"). Preload rather than a global: opening it creates a
    * uv_loop_t for this lua_State, which a headless one-shot run has no use
    * for. Everything asynchronous -- spawn, pipes, timers, async wakeups --
@@ -511,7 +504,7 @@ static void print_core_help(void) {
         "  boggart --tui              full-screen chat: transcript + agents pane\n"
         "  boggart \"<prompt>\"         one-shot\n"
         "  boggart --headless         read the prompt from stdin\n"
-        "  boggart swarm \"<task>\"     swarm mode (coordinator; --tui adds a dashboard)\n"
+        "  boggart swarm \"<task>\"     swarm mode (coordinator; --tui watches it full-screen)\n"
         "  boggart serve              run as a service: control plane + webhooks\n"
         "                             (boggart serve --help)\n"
         "  boggart thread <command>   threads on their own worktrees: list, new,\n"
@@ -562,7 +555,7 @@ static void print_core_help(void) {
         "      --resume [id]          resume a saved session (bare: the newest); with -p or\n"
         "                             --headless the prompt continues it (unknown id: exit 2)\n"
         "      --eval <file.lua>      run a Lua file in the harness\n"
-        "      --tui                  full-screen UI (chat cTUI; swarm dashboard with swarm)\n"
+        "      --tui                  full-screen UI (the cTUI: transcript + agents pane)\n"
         "      --no-color             no colour (as NO_COLOR=1)\n"
         "      --plain                no colour, spinner, status row or full-screen UI,\n"
         "                             even on a terminal (as BOGGART_PLAIN=1)\n"

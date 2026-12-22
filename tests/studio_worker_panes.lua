@@ -1,12 +1,12 @@
 -- BSTUD-98: a worker opens in its own pane beside Fleet, shows its live
 -- transcript and status, and the pane closes when the worker ends. Both kinds
 -- of worker Fleet lists: a sub-agent of this window's scheduler (transcript
--- streamed through lua/dash.lua) and a worker reported by a Boggart TUI over
+-- streamed through lua/swarmfeed.lua) and a worker reported by a Boggart TUI over
 -- its control channel (state timeline only; its text stays in that process).
 local ok,err=xpcall(function()
   local core=require 'core';local shell=require 'shell'
   local fleetagents=require 'core.fleetagents';local registry=fleetagents.registry
-  local dash=require 'dash';local WorkerView=require 'core.workerview'
+  local feed=require 'swarmfeed';local WorkerView=require 'core.workerview'
   local actions=require 'core.fleetactions'
   local function frame(n)
     for _=1,n or 1 do
@@ -18,13 +18,13 @@ local ok,err=xpcall(function()
   local fleet=require('core.swarmview').ensure();shell.switch('fleet');frame(2)
   local before=leaves()
 
-  -- an internal worker: a real scheduler actor whose output dash attributes
+  -- an internal worker: a real scheduler actor whose output swarmfeed attributes
   local id=900123;local done=false
-  dash.touch(id).kind='scout'
+  feed.touch(id).kind='scout'
   bog.sched.add(id,coroutine.create(function()
     while not done do coroutine.yield()end
   end))
-  dash.feed(id,'reading the tree\n> grep\nfound three ')
+  feed.feed(id,'reading the tree\n> grep\nfound three ')
   frame(2)
   local rec=registry:get(id);assert(rec and rec.sched,'the actor is live in Fleet')
   assert(WorkerView.can_open(rec),'a running worker can have a pane')
@@ -49,7 +49,7 @@ local ok,err=xpcall(function()
   assert(s:find('reading the tree',1,true) and s:find('> grep',1,true) and s:find('found three',1,true),'transcript tail incl. partial: '..s)
   assert(pane:get_name():find('%*$'),'tab marks a running worker')
   -- live: new output appears without reopening
-  dash.feed(id,'files\n');frame(2)
+  feed.feed(id,'files\n');frame(2)
   assert(text(pane):find('found three files',1,true),'live output reaches the pane')
   if os.getenv('BMUX_RENDER_DIR')then assert(system.save_screenshot(os.getenv('BMUX_RENDER_DIR')..'/worker-pane.bmp'))end
 
