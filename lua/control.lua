@@ -262,7 +262,13 @@ local function dispatch(req)
         -- token may change a permission mode.
         local scope = req.scope
         if scope ~= nil then
-          if scope == "pair" then
+          -- a signed webhook (BTEAM-12) proved only that it knows one hook's
+          -- secret: it may deliver to /hooks and nothing else
+          if scope == "hook" then
+            if not (req.method == "POST" and req.path:match("^/hooks/[^/]+$")) then
+              return err(403, "a signed webhook can only deliver to POST /hooks/<name>")
+            end
+          elseif scope == "pair" then
             if not (req.method == "POST" and req.path == "/pair") then
               return err(403, "a pairing code can only be redeemed (POST /pair)")
             end
@@ -657,12 +663,86 @@ end, "redeem a one-time pairing code (as the bearer) for a scoped token: {label?
 -- into an ordinary boggart event, which `on_event` handlers and the automation
 -- table can act on. Coding agents call this a webhook; a business process calls
 -- it the start of a flow. Same door.
+--
+-- Signed hooks (BTEAM-12). A hook with a secret only accepts a body signed
+-- with it, GitHub's way: X-Hub-Signature-256: sha256=<hex HMAC-SHA256 of the
+-- raw body>. A wrong or missing signature is refused before any event fires,
+-- bearer or not, because the secret is the hook's own contract with its
+-- sender. A signed request needs no bearer at all (a GitHub webhook cannot
+-- send one): lserve.c asks M.hook_signed and lets it through as scope "hook".
+-- The secret, first found wins:
+--   $BOGGART_HOME/serve/hooks/<name>.secret   that hook only
+--   BOGGART_HOOK_SECRET_FILE                  a file, every hook
+--   BOGGART_HOOK_SECRET                       every hook
+-- A file keeps the secret off command lines and out of unit files.
+local function read_secret(path)
+  local f = path and io.open(path, "r")
+  if not f then return nil end
+  local t = f:read("a"); f:close()
+  t = t and t:match("^%s*(.-)%s*$")
+  return t ~= "" and t or nil
+end
+
+function M.hook_secret(name)
+  if M.hook_secrets and M.hook_secrets[name] then return M.hook_secrets[name] end
+  local s = bog.userdir and read_secret(bog.userdir .. "/serve/hooks/" .. name .. ".secret")
+  if s then return s end
+  local fpath = os.getenv("BOGGART_HOOK_SECRET_FILE")
+  s = fpath and fpath ~= "" and read_secret(fpath)
+  if s then return s end
+  s = os.getenv("BOGGART_HOOK_SECRET")
+  return s ~= nil and s ~= "" and s or nil
+end
+
+-- -> true when the body carries a valid signature for this secret
+function M.hook_signature_ok(req, secret)
+  local sig = req.headers and req.headers["x-hub-signature-256"]
+  local hex = type(sig) == "string" and sig:match("^sha256=(%x+)$")
+  if not hex or #hex ~= 64 then return false end
+  local h = require("hash_c")
+  return h.equal(hex:lower(), h.hmac_sha256(secret, req.body or ""))
+end
+
+-- lserve.c's signed_hook: may this bearer-less POST /hooks/<name> in?
+function M.hook_signed(req)
+  local name = type(req.path) == "string" and req.path:match("^/hooks/([%w_%-%.]+)$")
+  local secret = name and M.hook_secret(name)
+  return secret ~= nil and M.hook_signature_ok(req, secret)
+end
+
+-- GitHub names the event in X-GitHub-Event; it becomes hook:github.<event>
+-- with the fields a trigger usually keys on lifted out of the payload.
+local function github_event(req, body, name, verified)
+  local ev = req.headers and req.headers["x-github-event"]
+  if type(ev) ~= "string" or not ev:match("^[%w_%-%.]+$") or #ev > 64 then return nil end
+  local function field(t, k) return type(t) == "table" and type(t[k]) ~= "table" and t[k] or nil end
+  return "hook:github." .. ev, {
+    name = name, event = ev, verified = verified,
+    delivery = req.headers["x-github-delivery"],
+    action = field(body, "action"), ref = field(body, "ref"),
+    repository = field(body.repository, "full_name"),
+    sender = field(body.sender, "login"),
+    body = body, remote = req.remote,
+  }
+end
+
 M.route("POST", "/hooks/([%w_%-%.]+)", function(req, name)
+  local secret = M.hook_secret(name)
+  if secret and not M.hook_signature_ok(req, secret) then
+    return err(401, "hook:" .. name .. " needs a valid X-Hub-Signature-256")
+  end
+  if req.scope == "hook" and not secret then return err(401, "unsigned hook") end
   local body = body_table(req)
   bog.events.emit("hook:" .. name, deferred.attach({ name = name, body = body, raw = req.body,
-                                     remote = req.remote },client_binding))
-  return ok({ delivered = "hook:" .. name })
-end, "deliver an external event as hook:<name>")
+                                     remote = req.remote, verified = secret ~= nil },client_binding))
+  local delivered = { "hook:" .. name }
+  local gname, gev = github_event(req, body, name, secret ~= nil)
+  if gname then
+    bog.events.emit(gname, deferred.attach(gev, client_binding))
+    delivered[2] = gname
+  end
+  return ok({ delivered = "hook:" .. name, events = delivered })
+end, "deliver an external event as hook:<name> (and hook:github.<event> for a GitHub delivery); a hook with a secret needs X-Hub-Signature-256")
 
 -- ---- triggers: schedules and event bindings -------------------------------
 --
@@ -873,6 +953,7 @@ function M.start(opts)
     token = serve.token(24)   -- C: real entropy, not math.random
   end
 
+  M.hook_secrets = opts.hook_secrets
   local capabilities=opts.capabilities or {"*"}
   local policy,policy_error=require("policy").compile{{id="control-client",revision=1,
     capabilities={allow=capabilities}}}
@@ -893,6 +974,10 @@ function M.start(opts)
       local okv, id, scope = pcall(require("servetokens").verify, bearer)
       if okv and id then return id, scope end
       return nil
+    end or nil,
+    signed_hook = token and function(req)
+      local okv, yes = pcall(M.hook_signed, req)
+      return okv and yes == true
     end or nil,
     handler = function(req)
       if M.starting or M.stopping then return 503,json.encode{error='server session is starting or stopping'},{content_type='application/json'}end

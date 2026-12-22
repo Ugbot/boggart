@@ -42,6 +42,11 @@
  *     token: it answers the id and scope of a scoped, revocable token
  *     (lua/servetokens.lua, BMUX-217), which reach the handler as req.token_id
  *     and req.scope; anything else is a 401 here, before any route.
+ *     signed_hook (optional, BTEAM-12): fn(req) -> true. Asked only for a
+ *     POST /hooks/<name> that carries no valid bearer; a true answer lets it
+ *     through as req.scope "hook" (a signed webhook, verified by its HMAC).
+ *     req.headers holds the request's headers by lowercased name, minus
+ *     Authorization, Proxy-Authorization and Cookie.
  *   srv:port()                  the bound port (0 asks the OS to choose)
  *   srv:broadcast(event, data)  push one SSE frame to every attached stream
  *   srv:clients()               how many streams are attached
@@ -164,6 +169,7 @@ struct Server {
   lua_State *L;
   int        handler_ref;
   int        verify_ref; /* Lua fn(bearer) -> id, scope for scoped tokens (BMUX-217) */
+  int        signed_ref; /* Lua fn(req) -> true for a signed webhook (BTEAM-12) */
   char      *token;      /* NULL = no auth (loopback only) */
   size_t     token_len;
   char       host[128];
@@ -430,6 +436,7 @@ typedef struct {
   char *host, *origin;
   char *auth;         /* the Authorization header value, or NULL */
   char *upgrade, *connection, *ws_key, *ws_version;  /* WebSocket handshake */
+  char *raw_headers;  /* the header lines, already validated, for req.headers */
   int   headers_start;
 } Req;
 
@@ -519,6 +526,8 @@ static int parse_request(Conn *c, Req *out, size_t *consumed) {
     p=eol+2;
   }
   if (!out->host) return -1;
+  out->raw_headers=dup_range(line_end+2,hdr_end);
+  if (!out->raw_headers) return -1;
 
   size_t head_bytes = (size_t)(hdr_end - buf) + 4;
   if (c->len < head_bytes + content_len) return 0;   /* body still arriving */
@@ -532,7 +541,7 @@ static int parse_request(Conn *c, Req *out, size_t *consumed) {
 
 static void req_free(Req *r) {
   free(r->method); free(r->path); free(r->query); free(r->body); free(r->auth); free(r->host); free(r->origin);
-  free(r->upgrade); free(r->connection); free(r->ws_key); free(r->ws_version);
+  free(r->upgrade); free(r->connection); free(r->ws_key); free(r->ws_version); free(r->raw_headers);
   memset(r, 0, sizeof(*r));
 }
 
@@ -840,6 +849,41 @@ static void ws_upgrade(Conn *c, const char *accept, int ref, const char *token_i
 
 /* ---- dispatch into Lua ---------------------------------------------------- */
 
+/* req.headers: lowercased name -> value, so a route can read what a sender
+ * puts in its own headers (a webhook signature, Last-Event-ID). Credentials
+ * are left out: a request table is copied into invocation records and events,
+ * and the bearer is checked here, never by Lua. A repeated header is joined
+ * with ", " (RFC 9110), so a doubled signature fails to verify rather than
+ * one copy being picked. The cap bounds the table a peer can make us build. */
+#define MAX_REQ_HEADERS 100
+static void push_headers(lua_State *L, Req *r) {
+  lua_newtable(L);
+  int n=0;
+  for (const char *p=r->raw_headers; p && *p && n<MAX_REQ_HEADERS; n++) {
+    const char *eol=strstr(p,"\r\n"); if(!eol) eol=p+strlen(p);
+    const char *colon=memchr(p,':',(size_t)(eol-p));
+    if (colon) {
+      char name[64]; size_t nl=(size_t)(colon-p);
+      if (nl>0 && nl<sizeof name) {
+        for (size_t i=0;i<nl;i++) name[i]=(p[i]>='A'&&p[i]<='Z') ? (char)(p[i]+32) : p[i];
+        name[nl]=0;
+        const char *v=colon+1,*end=eol;
+        trim_lead(&v);
+        while (end>v && (end[-1]==' ' || end[-1]=='\t')) end--;
+        if (strcmp(name,"authorization") && strcmp(name,"proxy-authorization") && strcmp(name,"cookie")) {
+          lua_getfield(L,-1,name);
+          if (lua_isstring(L,-1)) {
+            lua_pushliteral(L,", "); lua_pushlstring(L,v,(size_t)(end-v)); lua_concat(L,3);
+          } else { lua_pop(L,1); lua_pushlstring(L,v,(size_t)(end-v)); }
+          lua_setfield(L,-2,name);
+        }
+      }
+    }
+    p=*eol ? eol+2 : eol;
+  }
+  lua_setfield(L,-2,"headers");
+}
+
 static void push_request(lua_State *L, Conn *c, Req *r, int authenticated) {
   lua_newtable(L);
   lua_pushboolean(L, authenticated); lua_setfield(L, -2, "authenticated");
@@ -850,6 +894,7 @@ static void push_request(lua_State *L, Conn *c, Req *r, int authenticated) {
   lua_pushstring(L, r->path ? r->path : "/");       lua_setfield(L, -2, "path");
   if (r->query) { lua_pushstring(L, r->query); lua_setfield(L, -2, "query"); }
   if (r->body)  { lua_pushlstring(L, r->body, r->body_len); lua_setfield(L, -2, "body"); }
+  push_headers(L, r);
 
   /* the peer, so a Lua policy can tell a loopback caller from any other */
   struct sockaddr_storage ss;
@@ -965,6 +1010,22 @@ static void handle_request(Conn *c, Req *r) {
           if (il>0 && il<sizeof scoped_id && sl>0 && sl<sizeof scoped_scope) {
             memcpy(scoped_id,id,il+1);memcpy(scoped_scope,sc,sl+1);scoped_ok=1;
           }
+        }
+        lua_settop(L,vtop);
+      }
+      /* A webhook sender (GitHub, a CI service) cannot hold a bearer; it
+       * signs the body instead. Only POST /hooks/<name> may try this, and
+       * only when Lua installed a verifier: it answers true for a request
+       * whose signature matches that hook's configured secret. Such a
+       * request reaches Lua as scope "hook", which dispatch confines to the
+       * one hook route. */
+      if (!scoped_ok && s->signed_ref!=LUA_NOREF && r->method && r->path && !strcmp(r->method,"POST")
+          && !strncmp(r->path,"/hooks/",7) && r->path[7]) {
+        int vtop=lua_gettop(L);
+        lua_rawgeti(L,LUA_REGISTRYINDEX,s->signed_ref);
+        push_request(L,c,r,0);
+        if (lua_pcall(L,1,1,0)==LUA_OK && lua_toboolean(L,-1)==1 && lua_type(L,-1)==LUA_TBOOLEAN) {
+          memcpy(scoped_id,"hook",5);memcpy(scoped_scope,"hook",5);scoped_ok=1;
         }
         lua_settop(L,vtop);
       }
@@ -1301,6 +1362,9 @@ static int l_listen(lua_State *L) {
   lua_getfield(L, 1, "verify");
   if (!lua_isnil(L,-1) && !lua_isfunction(L,-1)) return luaL_error(L,"serve.listen: verify must be a function");
   int verify_index=lua_isfunction(L,-1) ? lua_gettop(L) : 0;
+  lua_getfield(L, 1, "signed_hook");
+  if (!lua_isnil(L,-1) && !lua_isfunction(L,-1)) return luaL_error(L,"serve.listen: signed_hook must be a function");
+  int signed_index=lua_isfunction(L,-1) ? lua_gettop(L) : 0;
 
   /* the loop, materialised the same way every other module does it */
   lua_getglobal(L, "require");
@@ -1319,12 +1383,13 @@ static int l_listen(lua_State *L) {
   luaL_setmetatable(L,SERVER_MT);
   Server *s=calloc(1,sizeof *s);if(!s)return luaL_error(L,"server allocation failed");
   owner->native=s;s->lock_fd=-1;lua_rawgeti(L,LUA_REGISTRYINDEX,LUA_RIDX_MAINTHREAD);s->L=lua_tothread(L,-1);lua_pop(L,1);
-  s->handler_ref=LUA_NOREF;s->verify_ref=LUA_NOREF;s->loop=loop;s->body_limit=(size_t)body_limit;s->ws_max=(size_t)ws_max;
+  s->handler_ref=LUA_NOREF;s->verify_ref=LUA_NOREF;s->signed_ref=LUA_NOREF;s->loop=loop;s->body_limit=(size_t)body_limit;s->ws_max=(size_t)ws_max;
   s->unix_socket=pathbuf[0]!=0;memcpy(s->socket_path,pathbuf,strlen(pathbuf)+1);
   s->next=servers;servers=s;
   lua_pushvalue(L,handler_index);s->handler_ref=luaL_ref(L,LUA_REGISTRYINDEX);
   s->verify_ref=LUA_NOREF;
   if(verify_index){lua_pushvalue(L,verify_index);s->verify_ref=luaL_ref(L,LUA_REGISTRYINDEX);}
+  if(signed_index){lua_pushvalue(L,signed_index);s->signed_ref=luaL_ref(L,LUA_REGISTRYINDEX);}
   lua_pushboolean(L,1);lua_rawsetp(L,LUA_REGISTRYINDEX,&server_started);
   snprintf(s->host,sizeof(s->host),"%s",hostbuf);
   if (tokbuf[0]) {
@@ -1427,6 +1492,7 @@ static void stop_server(Server *s,lua_State *L) {
   if(s->initialized && !uv_is_closing((uv_handle_t *)server_stream(s)))uv_close((uv_handle_t *)server_stream(s),on_server_closed);
   if(s->handler_ref!=LUA_NOREF){luaL_unref(L,LUA_REGISTRYINDEX,s->handler_ref);s->handler_ref=LUA_NOREF;}
   if(s->verify_ref!=LUA_NOREF){luaL_unref(L,LUA_REGISTRYINDEX,s->verify_ref);s->verify_ref=LUA_NOREF;}
+  if(s->signed_ref!=LUA_NOREF){luaL_unref(L,LUA_REGISTRYINDEX,s->signed_ref);s->signed_ref=LUA_NOREF;}
   free(s->token);s->token=NULL;
 }
 

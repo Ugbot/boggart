@@ -165,6 +165,53 @@ eq(status("/health","-H 'Authorization: Bearer "..tok.."' -H 'Origin: http://evi
 eq(status("/health","-H 'Authorization: Bearer "..tok.."' -H 'Host: evil.invalid'"),403,"wrong host status")
 eq(status("/health","-H 'Authorization: Bearer "..tok.."' -H 'Origin: "..base.."'"),200,"same origin configured client")
 eq(status("/health","-H 'Authorization: Bearer "..tok.."' -H 'Authorization: Bearer "..tok.."'"),400,"duplicate authorization refused")
+
+-- ---- signed webhooks (BTEAM-12) -------------------------------------------
+-- RFC 4231 case 2: the HMAC primitive the signature check stands on
+local H = require("hash_c")
+eq(H.hmac_sha256("Jefe", "what do ya want for nothing?"),
+  "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843", "HMAC-SHA256 matches RFC 4231")
+eq(H.hmac_sha256(string.rep("\170", 131), "Test Using Larger Than Block-Size Key - Hash Key First"),
+  "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54", "a key over one block is hashed first")
+ok(H.equal("abc", "abc") and not H.equal("abc", "abd") and not H.equal("abc", "ab"), "constant-time equal")
+
+local hookdir = bog.userdir .. "/serve/hooks"
+sys.mkdir_p(hookdir)
+local sf = assert(io.open(hookdir .. "/gh.secret", "w")); sf:write("s3cret-hook\n"); sf:close()
+local payload = '{"action":"opened","ref":"refs/heads/main","repository":{"full_name":"o/r"},"sender":{"login":"u"}}'
+local bodyfile = os.tmpname()
+local bf = assert(io.open(bodyfile, "w")); bf:write(payload); bf:close()
+local good = "sha256=" .. H.hmac_sha256("s3cret-hook", payload)
+local fired_hook, fired_gh = 0, nil
+local h1 = bog.events.on("hook:gh", function() fired_hook = fired_hook + 1 end)
+local h2 = bog.events.on("hook:github.*", function(n, d) fired_gh = { name = n, d = d } end)
+local function hook_post(path, headers)
+  local r = proc.run(string.format("curl -sS --max-time 5 -X POST --data-binary @%s %s -w '\n%%{http_code}' '%s%s'",
+    bodyfile, headers, base, path), 10)
+  local out = r.out or ""
+  return tonumber(out:match("(%d+)%s*$")), out
+end
+local bearer = "-H 'Authorization: Bearer " .. tok .. "'"
+eq(hook_post("/hooks/gh", bearer), 401, "a hook with a secret refuses a missing signature, bearer or not")
+eq(hook_post("/hooks/gh", "-H 'X-Hub-Signature-256: sha256=" .. string.rep("0", 64) .. "'"), 401,
+  "and a wrong signature")
+eq(hook_post("/hooks/gh", bearer .. " -H 'X-Hub-Signature-256: " .. good .. "' -H 'X-Hub-Signature-256: " .. good .. "'"), 401,
+  "and a doubled signature header")
+eq(fired_hook, 0, "no event fires for a refused delivery")
+eq(fired_gh, nil, "nor a github event")
+local st = hook_post("/hooks/gh", "-H 'X-Hub-Signature-256: " .. good .. "' -H 'X-GitHub-Event: pull_request' -H 'X-GitHub-Delivery: d-1'")
+eq(st, 200, "a correctly signed delivery needs no bearer")
+eq(fired_hook, 1, "it fires hook:<name>")
+eq(fired_gh and fired_gh.name, "hook:github.pull_request", "and hook:github.<event>")
+local gd = fired_gh and fired_gh.d or {}
+ok(gd.repository == "o/r" and gd.action == "opened" and gd.sender == "u" and gd.delivery == "d-1"
+  and gd.verified == true and gd.body and gd.body.ref == "refs/heads/main", "with the parsed payload")
+eq(hook_post("/hooks/other", "-H 'X-Hub-Signature-256: " .. good .. "'"), 401,
+  "a signature only opens the hook whose secret made it")
+eq(status("/health", "-H 'X-Hub-Signature-256: " .. good .. "'"), 401, "and opens no other route")
+eq(hook_post("/hooks/plain", bearer), 200, "a hook with no secret still takes the bearer alone")
+bog.events.off(h1); bog.events.off(h2)
+os.remove(bodyfile); os.remove(hookdir .. "/gh.secret")
 S.stop()
 
 -- ---- C: a wildcard bind is reachable by its real names --------------------

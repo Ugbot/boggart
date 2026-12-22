@@ -8,6 +8,8 @@
  *
  *   hash_c.sha256(s) -> 64 hex chars
  *   hash_c.sha256_portable(s) -> the same, always via the portable code (tests)
+ *   hash_c.hmac_sha256(key, msg) -> 64 hex chars (RFC 2104)
+ *   hash_c.equal(a, b) -> boolean, constant time for equal lengths
  */
 #include <stdint.h>
 #include <string.h>
@@ -95,6 +97,54 @@ static int l_sha256(lua_State *L) {
   return 1;
 }
 
+static void sha256_raw(const unsigned char *s, size_t n, unsigned char d[32]) {
+#if defined(__APPLE__)
+  CC_SHA256_CTX ctx;
+  CC_SHA256_Init(&ctx);
+  while (n > 0) {
+    CC_LONG take = (CC_LONG)(n > 0x40000000u ? 0x40000000u : n);
+    CC_SHA256_Update(&ctx, s, take);
+    s += take; n -= take;
+  }
+  CC_SHA256_Final(d, &ctx);
+#else
+  sha256_portable(s, n, d);
+#endif
+}
+
+/* HMAC-SHA256 (RFC 2104) -> lowercase hex. Webhook senders sign the body
+ * with it (BTEAM-12); in C so the inner digest of a large body is not a
+ * Lua string concatenation of the whole payload per call. */
+static int l_hmac_sha256(lua_State *L) {
+  size_t kn, n;
+  const unsigned char *key = (const unsigned char *)luaL_checklstring(L, 1, &kn);
+  const unsigned char *msg = (const unsigned char *)luaL_checklstring(L, 2, &n);
+  unsigned char k[64] = {0}, d[32];
+  if (kn > 64) sha256_raw(key, kn, k); else memcpy(k, key, kn);
+  unsigned char *buf = (unsigned char *)lua_newuserdatauv(L, 64 + (n > 32 ? n : 32), 0);
+  for (int i = 0; i < 64; i++) buf[i] = k[i] ^ 0x36;
+  memcpy(buf + 64, msg, n);
+  sha256_raw(buf, 64 + n, d);
+  for (int i = 0; i < 64; i++) buf[i] = k[i] ^ 0x5c;
+  memcpy(buf + 64, d, 32);
+  sha256_raw(buf, 96, d);
+  push_hex(L, d);
+  return 1;
+}
+
+/* equal(a, b): constant-time in the length of the inputs, so comparing a
+ * presented signature does not leak how many leading bytes were right. */
+static int l_equal(lua_State *L) {
+  size_t an, bn;
+  const unsigned char *a = (const unsigned char *)luaL_checklstring(L, 1, &an);
+  const unsigned char *b = (const unsigned char *)luaL_checklstring(L, 2, &bn);
+  unsigned char diff = an != bn;
+  size_t n = an < bn ? an : bn;
+  for (size_t i = 0; i < n; i++) diff |= a[i] ^ b[i];
+  lua_pushboolean(L, diff == 0);
+  return 1;
+}
+
 static int l_sha256_portable(lua_State *L) {
   size_t n;
   const unsigned char *s = (const unsigned char *)luaL_checklstring(L, 1, &n);
@@ -105,7 +155,8 @@ static int l_sha256_portable(lua_State *L) {
 }
 
 int luaopen_boggart_hash(lua_State *L) {
-  static const luaL_Reg f[] = { { "sha256", l_sha256 }, { "sha256_portable", l_sha256_portable }, { NULL, NULL } };
+  static const luaL_Reg f[] = { { "sha256", l_sha256 }, { "sha256_portable", l_sha256_portable },
+    { "hmac_sha256", l_hmac_sha256 }, { "equal", l_equal }, { NULL, NULL } };
   luaL_newlib(L, f);
   return 1;
 }

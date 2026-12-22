@@ -182,7 +182,7 @@ Plus the two rules that must not be Lua:
 | `GET /agents`, `POST /cancel` | the live fleet; stop it |
 | `POST /prompt` | queue a turn (async — watch `/events`); `thread` runs it in a thread |
 | `/threads…` | the thread loop every client shares: open, prompt, approve, cancel, diff, commit, push, archive, remove; contract in [serve-threads-api.md](serve-threads-api.md) (threads/1) |
-| `POST /hooks/<name>` | **an outside event becomes `hook:<name>`** |
+| `POST /hooks/<name>` | **an outside event becomes `hook:<name>`**; a GitHub delivery also becomes `hook:github.<event>` |
 | `GET,POST,DELETE /triggers…` | schedules and event bindings |
 | `GET /events` | SSE: every event on the bus, live |
 
@@ -209,6 +209,22 @@ authenticated}` follows. `serve:stopping {url}` fires when stop begins, while
 routes, streams and the token still exist; `serve:stopped {}` after the
 listener closes. `serve:revoked {binding}` fires once per serving session when
 the control client's authority is revoked.
+
+**Signed webhooks.** A hook with a secret accepts only a body signed with it,
+GitHub's way: `X-Hub-Signature-256: sha256=<hex HMAC-SHA256 of the raw body>`.
+A missing, wrong or doubled signature is a 401 and no event fires. Because a
+webhook sender cannot hold a bearer token, a correctly signed `POST
+/hooks/<name>` needs none: C asks the Lua verifier and lets it in with scope
+`hook`, which reaches that route and no other. The secret is read, first found
+wins, from `$BOGGART_HOME/serve/hooks/<name>.secret` (that hook only),
+`BOGGART_HOOK_SECRET_FILE` or `BOGGART_HOOK_SECRET` (every hook). A hook with
+no secret behaves as before: the bearer alone admits it.
+
+When the request carries `X-GitHub-Event`, `hook:github.<event>` is emitted
+too, with `{ name, event, action, ref, repository, sender, delivery, verified,
+body }` (`repository` is `full_name`, `sender` is the login). So `{ on =
+"hook:github.pull_request" }` binds a trigger to every PR a repository's
+webhook reports.
 
 ### 3.4 `boggart serve` — the daemon
 
