@@ -150,7 +150,9 @@ end
 if BIN and BIN ~= "" and has_python() then
   local H2 = HOME .. "/h2"
   local R2 = H2 .. "/repo"
-  local M2 = H2 .. "/spawned"
+  -- The marker sits inside the repo: a stdio server runs in the OS jail, which
+  -- lets it write only to its workspace, so a marker elsewhere is never made.
+  local M2 = R2 .. "/spawned"
   sys.mkdir_p(R2 .. "/.git")
   write(R2 .. "/.mcp.json", json.encode({ mcpServers = { hmock = {
     command = "sh", args = { "-c", "touch " .. M2 .. "; exec python3 " .. SRC .. "/tests/mock_mcp.py" } } } }))
