@@ -14,7 +14,7 @@ BOGGART_MEMORY=local ./boggart --headless < task.txt
 
 | value | memory |
 |---|---|
-| `summary` | the prose-summary compaction (the default) |
+| `summary` | the prose-summary compaction (the default). A conversation too big for one summary request, even with its largest parts cut, is summarised in up to `COMPACT_MAX_CHUNKS` (8) chunks split between steps, and the chunk summaries merged; only past that are the oldest messages left out, logged as a warning and counted in `usage.compact_dropped`. `context:compacted` carries `chunks` and `dropped` |
 | `local` | graph memory on the minimal SQLite backend: one graph per conversation in the local store, text search ranked by recency, no cross-session reads |
 | `<name>` | graph memory on a backend an extension registered as `<name>` (`register_backend`), or a module `ctxgraph.backends.<name>` on the Lua path, e.g. `example` |
 

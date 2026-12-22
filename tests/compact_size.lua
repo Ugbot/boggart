@@ -4,7 +4,9 @@
 -- the window (a resumed session, one huge tool result) or a utility model with
 -- a smaller window than the session's had its summary request refused. The
 -- request is now made to fit: the largest parts cut to a head, then, if need
--- be, the oldest messages left out (the request itself kept as text). The
+-- be, summarised in chunks whose summaries are merged (BBENCH-31), and only
+-- past api.COMPACT_MAX_CHUNKS the oldest messages left out (the request itself
+-- kept as text). The
 -- transcript is never edited to make the request fit.
 -- Run: boggart --eval tests/compact_size.lua
 bog.store.open()
@@ -111,12 +113,39 @@ do
   local s = { id = 993, model = "cs-uncatalogued", context_limit = 200000,
               messages = conv("Write the migration.", 40, string.rep("migration log line\n", 200)) }
   calls = 0
+  local bodies = {}
+  local inner = strict(16000)
+  local ok, err = pcall(api.compact, s, { stream = function(b, ...) bodies[#bodies + 1] = b; return inner(b, ...) end,
+                                          compact_route = "cs-small-utility",
+                                          system = function() return "" end })
+  -- too big for one request even with its parts cut: summarised in chunks,
+  -- then one request merges the chunk summaries
+  ck(ok and calls >= 3, "compacts through a 16k utility model in chunks (" .. tostring(err) .. ", "
+     .. calls .. " calls)")
+  for k, b in ipairs(bodies) do valid(b, "utility request " .. k) end
+  ck(bodies[1] and json.encode(bodies[1].messages):find("Write the migration", 1, true),
+     "the request text is in the first chunk")
+  for _, b in ipairs(bodies) do
+    ck(not json.encode(b.messages):find("earlier messages left out", 1, true), "no messages were left out")
+  end
+  ck(not (s.usage and s.usage.compact_dropped), "nothing counted as dropped")
+end
+
+-- ---- past COMPACT_MAX_CHUNKS: the oldest left out, with a counted warning ---------------
+do
+  local s = { id = 996, model = "cs-uncatalogued", context_limit = 200000,
+              messages = conv("Write the migration.", 40, string.rep("migration log line\n", 200)) }
+  local saved = api.COMPACT_MAX_CHUNKS
+  api.COMPACT_MAX_CHUNKS = 1
+  calls = 0
   local ok, err = pcall(api.compact, s, { stream = strict(16000), compact_route = "cs-small-utility",
                                           system = function() return "" end })
-  ck(ok and calls == 1, "compacts through a 16k utility model (" .. tostring(err) .. ")")
-  valid(seen, "utility")
+  api.COMPACT_MAX_CHUNKS = saved
+  ck(ok and calls == 1, "over the chunk cap: one request (" .. tostring(err) .. ")")
+  valid(seen, "capped")
   ck(seen and json.encode(seen.messages):find("Write the migration", 1, true), "the request text is kept")
   ck(seen and json.encode(seen.messages):find("earlier messages left out", 1, true), "the request says messages were left out")
+  ck(s.usage and (s.usage.compact_dropped or 0) > 0, "the left-out messages are counted")
 end
 
 -- ---- a request that fits is sent whole --------------------------------------------------

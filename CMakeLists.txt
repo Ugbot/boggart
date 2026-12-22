@@ -1443,6 +1443,8 @@ list(APPEND BOGGART_LUA_SUITES context_catalog)
 list(APPEND BOGGART_LUA_SUITES usage_accounting)
 list(APPEND BOGGART_LUA_SUITES compact_call)
 list(APPEND BOGGART_LUA_SUITES compact_size)
+# BBENCH-31: an oversize compaction is summarised in chunks, nothing dropped
+list(APPEND BOGGART_LUA_SUITES compact_chunked)
 list(APPEND BOGGART_LUA_SUITES window_guard)
 list(APPEND BOGGART_LUA_SUITES ctxgraph_ingest)
 list(APPEND BOGGART_LUA_SUITES ctxgraph_compact)

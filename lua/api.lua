@@ -1613,26 +1613,39 @@ M.COMPACT_REPLY = 4096
 M.COMPACT_EFFORT = "low"
 -- When the conversation is too big for one summary request, its largest
 -- parts are cut to this many bytes in the request (the transcript itself is
--- untouched), and if that is not enough the oldest messages are left out.
+-- untouched). If that is not enough it is summarised in chunks (below), and
+-- only past COMPACT_MAX_CHUNKS are the oldest messages left out.
 M.COMPACT_HEAD = 2000
+-- The most summary requests one oversize conversation is split into (plus one
+-- request to merge their summaries). Each is a model call on the summary
+-- route; past this the cost of a compaction stops being bookkeeping, and the
+-- oldest messages are left out instead, with a warning and a count.
+M.COMPACT_MAX_CHUNKS = 8
 local COMPACT_OMITTED = "[%d earlier messages left out: the conversation was larger than the "
   .. "summary model's context window.]"
+local CHUNK_OPENER = "[Part %d of a conversation being compacted. The parts before it are "
+  .. "summarised separately; it continues below.]"
+local CHUNK_PROMPT = [[
+Internal boggart context-compaction request. This is not a user request.
+The conversation was too long for one request, so it is summarised in parts.
+Write a durable task-state summary of THIS part only, in at most %d words:
+the user's goals and preferences, files inspected or edited, commands run and
+key results, decisions and rejected approaches, known bugs, pending next steps,
+and any identifiers, names or values a later step may need. Do not invent
+facts, do not include raw file contents, and do not call tools. Output only
+the summary.
+]]
+local MERGE_OPENER = "[Summaries of the %d consecutive parts of a conversation, oldest first.]"
 
--- The conversation `msgs`, made to fit a summary request of at most `budget`
--- tokens alongside the system prompt `sys`. Returns the list to send (the
--- original when it fits, otherwise a copy: sess.messages is never edited),
--- the number of parts cut and of messages left out; nil when nothing fits.
---
--- First the largest parts (tool results, text, tool inputs) are cut to a
--- head, biggest first, until it fits: what is left still shows what each
--- step did. If it still does not fit -- many messages, none of them large --
--- the oldest are left out: the first message (the request, or an earlier
--- compaction's summary) is kept as text, shortened if need be, then as many
--- recent messages as fit, starting at an assistant message so no tool call is
--- separated from its result.
-local function fit_for_summary(msgs, sys, budget)
+-- The conversation `msgs` with its largest parts cut to a head, biggest
+-- first, until a summary request of it fits `budget` tokens alongside the
+-- system prompt `sys` (what is left still shows what each step did). Returns
+-- the list (the original when it fits as it is, otherwise a copy:
+-- sess.messages is never edited), the number of parts cut, and whether it now
+-- fits.
+local function shrink_for_summary(msgs, sys, budget)
   local function est(l) return window.request_tokens(l, sys) end
-  if est(msgs) <= budget then return msgs, 0, 0 end
+  if est(msgs) <= budget then return msgs, 0, true end
   local out = {}
   for i, m in ipairs(msgs) do out[i] = m end
   local cut = 0
@@ -1645,8 +1658,17 @@ local function fit_for_summary(msgs, sys, budget)
     content = content - before + window.tokens(out[part.i])
     cut = cut + 1
   end
-  if est(out) <= budget then return out, cut, 0 end
+  return out, cut, est(out) <= budget
+end
 
+-- The last resort for a conversation that fits neither one request nor
+-- COMPACT_MAX_CHUNKS of them: the first message (the request, or an earlier
+-- compaction's summary) is kept as text, shortened if need be, then as many
+-- recent messages as fit, starting at an assistant message so no tool call is
+-- separated from its result. Returns the list and the number of messages left
+-- out; nil when nothing fits.
+local function drop_for_summary(out, sys, budget)
+  local function est(l) return window.request_tokens(l, sys) end
   local text = out[1] and msg_text(out[1]) or ""
   local share = math.floor(budget * 0.25) * 4
   if #text > share then text = window.head(text, share) .. "\n[... cut to fit the summary request ...]" end
@@ -1663,7 +1685,76 @@ local function fit_for_summary(msgs, sys, budget)
   local fitted = { opener(start - 2) }
   for i = start, #out do fitted[#fitted + 1] = out[i] end
   if est(fitted) > budget then return nil end
-  return fitted, cut, start - 2
+  return fitted, start - 2
+end
+
+-- The (already shrunk) conversation `out` split into consecutive chunks, each
+-- a valid request of at most `budget` tokens: the first starts with the
+-- conversation's first message, every later one with a CHUNK_OPENER user
+-- message. A chunk only ever ends just before an assistant message -- a tool
+-- result sits in the user message right after the call, so no chunk holds a
+-- call without its result or a result without its call (window.tail_start
+-- has the same rule). Returns the chunks, or nil plus the count it would
+-- have needed (math.huge when one step alone does not fit) when that is more
+-- than `max`.
+local function chunks_for_summary(out, sys, budget, max)
+  local function est(l) return window.request_tokens(l, sys) end
+  -- the steps: message runs that each start at an assistant message
+  local steps, cur = {}, {}
+  for i, m in ipairs(out) do
+    if i > 1 and m.role == "assistant" and #cur > 0 then steps[#steps + 1] = cur; cur = {} end
+    cur[#cur + 1] = m
+  end
+  if #cur > 0 then steps[#steps + 1] = cur end
+
+  local chunks, chunk, has_step = {}, {}, false
+  local function open(k)
+    chunk, has_step = {}, false
+    if k > 1 then chunk[1] = { role = "user", content = string.format(CHUNK_OPENER, k) } end
+  end
+  open(1)
+  for _, step in ipairs(steps) do
+    local trial = {}
+    for i, m in ipairs(chunk) do trial[i] = m end
+    for _, m in ipairs(step) do trial[#trial + 1] = m end
+    if est(trial) <= budget then
+      chunk, has_step = trial, true
+    else
+      if not has_step then return nil, math.huge end
+      chunks[#chunks + 1] = chunk
+      if #chunks >= max then return nil, #chunks + 1 end
+      open(#chunks + 1)
+      for _, m in ipairs(step) do chunk[#chunk + 1] = m end
+      has_step = true
+      if est(chunk) > budget then return nil, math.huge end
+    end
+  end
+  if has_step then chunks[#chunks + 1] = chunk end
+  return chunks
+end
+
+-- `msgs` with `prompt` as the final user turn. When the list already ends on
+-- a user message (an agent turn always does: the tool results), the prompt
+-- joins THAT message rather than following it, so the request never has two
+-- user messages in a row. The Messages API tolerates that, but servers behind
+-- the same wire that apply a strict chat template refuse it, and on the
+-- OpenAI wire the tool results still come first and the prompt last either way.
+local function with_prompt(msgs, prompt)
+  local copy = {}
+  for i = 1, #msgs - 1 do copy[i] = msgs[i] end
+  local last = msgs[#msgs]
+  if last and last.role == "user" and type(last.content) == "string" then
+    copy[#copy + 1] = { role = "user", content = last.content .. "\n\n" .. prompt }
+  elseif last and last.role == "user" and type(last.content) == "table" then
+    local blocks = {}
+    for i, b in ipairs(last.content) do blocks[i] = b end
+    blocks[#blocks + 1] = { type = "text", text = prompt }
+    copy[#copy + 1] = { role = "user", content = blocks }
+  else
+    copy[#copy + 1] = last
+    copy[#copy + 1] = { role = "user", content = prompt }
+  end
+  return copy
 end
 local COMPACT_CONTINUES = "[Recent conversation continues below.]"
 
@@ -2293,68 +2384,109 @@ function M.compact(sess, opts)
   -- no summary request to fit to a window either.
   local cg = require("ctxgraph")
   local graph = cg.enabled(sess)
-  local summary
+  local summary, n_chunks, n_dropped
   if not graph then
-    -- The summary request: the whole conversation, then the compaction prompt as
-    -- the final user turn. When the conversation already ends on a user message
-    -- (an agent turn always does: the tool results), the prompt joins THAT
-    -- message rather than following it, so the request never has two user
-    -- messages in a row. The Messages API tolerates that, but servers behind the
-    -- same wire that apply a strict chat template refuse it, and on the OpenAI
-    -- wire the tool results still come first and the prompt last either way.
+    -- The summary request: the whole conversation, then the compaction prompt
+    -- as the final user turn (with_prompt says how it joins the last message).
     --
     -- The request has to fit the summary route's window, with room for at
     -- least a short summary: a conversation already over the window (resumed,
     -- or grown by one huge tool result) or a utility model with a smaller
-    -- window than the session's would otherwise be refused right here.
+    -- window than the session's would otherwise be refused right here. The
+    -- largest parts are cut first; a conversation still too big is summarised
+    -- in chunks and the chunk summaries merged, so its oldest messages --
+    -- usually the task itself -- reach the summary too. Only a conversation
+    -- needing more than COMPACT_MAX_CHUNKS requests loses its oldest messages.
     local sys = system()
     local limit = M.context_limit(sess, route)
     local want = math.min(M.COMPACT_REPLY, M.reply_limit(sess, route))
     local prompt_cost = window.request_tokens({ { role = "user", content = COMPACT_PROMPT } })
     local budget = limit - window.reply_safety(limit) - math.min(want, window.REPLY_MIN) - prompt_cost
-    local base, n_cut, n_left = fit_for_summary(sess.messages, sys, budget)
-    if not base then
+    local effort = sess.compact_effort or (sess.effort and M.COMPACT_EFFORT) or nil
+    if route.effort == false then effort = nil end
+    local model = route.model or sess.model
+    local function too_small()
       fail(M.ERR.context_window, string.format(
         "cannot compact: even a shortened summary request does not fit the %d-token context "
         .. "window of %s (the system prompt alone is about %d tokens)",
         limit, tostring(route.model or sess.model), window.request_tokens({}, sys)))
     end
-    if n_cut > 0 or n_left > 0 then
+    -- One summary call: a model call like any other, so one span:turn record,
+    -- marked as compaction, and its tokens on sess.usage. Not the
+    -- conversation's measured size, though (that is reset below), and not one
+    -- of its turns.
+    local function summarise(msgs, reply)
+      local est = window.request_tokens(msgs, sys)
+      local msg, stop = stream({ model = model,
+        max_tokens = window.reply_tokens(reply, limit, est),
+        reasoning_effort = effort, system = sys, messages = msgs, stream = true }, nil)
+      record_call(bog.telemetry, { run_id = opts.run_id or sess.id, agent_id = sess.id,
+                                   parent_id = opts.parent_id or sess.parent_id },
+                  model, msg, stop, nil, { compaction = true, provider = call_provider(route) })
+      add_usage(sess, msg, stop)
+      msg.usage, msg.cut = nil, nil
+      return msg_text(msg)
+    end
+
+    if budget <= 0 then too_small() end
+    local base, n_cut, fits = shrink_for_summary(sess.messages, sys, budget)
+    local chunks, needed
+    if not fits then
+      -- The chunk prompt is longer than COMPACT_PROMPT; its requests get
+      -- that much less room.
+      local chunk_budget = budget - math.max(0,
+        window.request_tokens({ { role = "user", content = string.format(CHUNK_PROMPT, 99999) } }) - prompt_cost)
+      chunks, needed = chunks_for_summary(base, sys, chunk_budget, M.COMPACT_MAX_CHUNKS)
+    end
+    if fits then
+      if n_cut > 0 then
+        bog.log(string.format("compaction: the conversation is larger than the summary model's "
+          .. "%d-token window; %d large part(s) cut in the request", limit, n_cut))
+      end
+      summary = summarise(with_prompt(base, COMPACT_PROMPT), want)
+    elseif chunks then
+      n_chunks = #chunks
       bog.log(string.format("compaction: the conversation is larger than the summary model's "
-        .. "%d-token window; %d large part(s) cut, %d earlier message(s) left out of the request",
-        limit, n_cut, n_left))
-    end
-    local copy = {}
-    for i = 1, #base - 1 do copy[i] = base[i] end
-    local last = base[#base]
-    if last and last.role == "user" and type(last.content) == "string" then
-      copy[#copy + 1] = { role = "user", content = last.content .. "\n\n" .. COMPACT_PROMPT }
-    elseif last and last.role == "user" and type(last.content) == "table" then
-      local blocks = {}
-      for i, b in ipairs(last.content) do blocks[i] = b end
-      blocks[#blocks + 1] = { type = "text", text = COMPACT_PROMPT }
-      copy[#copy + 1] = { role = "user", content = blocks }
+        .. "%d-token window; %d large part(s) cut, summarising it in %d chunks",
+        limit, n_cut, #chunks))
+      -- Every chunk summary has to fit in the one merge request, so each is
+      -- asked for its share of that request's room.
+      local reply = math.max(256, math.min(want, math.floor(budget / #chunks)))
+      local parts = {}
+      for k, chunk in ipairs(chunks) do
+        local text = summarise(with_prompt(chunk, string.format(CHUNK_PROMPT, math.floor(reply * 0.7))), reply)
+        parts[k] = text
+      end
+      -- A model can write past the length it was asked for: cut each part to
+      -- its share rather than send a merge request over the window.
+      local function merge_msgs(texts)
+        local out = { string.format(MERGE_OPENER, #texts) }
+        for k, t in ipairs(texts) do out[#out + 1] = string.format("\n## Part %d\n%s", k, t) end
+        return { { role = "user", content = table.concat(out, "\n") .. "\n\n" .. COMPACT_PROMPT } }
+      end
+      local merge = merge_msgs(parts)
+      if window.request_tokens(merge, sys) > budget + prompt_cost then
+        local share = math.floor(budget * 3 / #parts)
+        for k, t in ipairs(parts) do
+          if #t > share then parts[k] = window.head(t, share) .. "\n[... part summary cut ...]" end
+        end
+        merge = merge_msgs(parts)
+      end
+      if window.request_tokens(merge, sys) > budget + prompt_cost then too_small() end
+      summary = summarise(merge, want)
     else
-      copy[#copy + 1] = last
-      copy[#copy + 1] = { role = "user", content = COMPACT_PROMPT }
+      local fitted, n_left = drop_for_summary(base, sys, budget)
+      if not fitted then too_small() end
+      -- A counted warning: a summary that silently forgot the start of the
+      -- work is the failure this whole path exists to avoid.
+      n_dropped = n_left
+      sess.usage = sess.usage or { input = 0, output = 0, cached = 0, cache_write = 0, turns = 0 }
+      sess.usage.compact_dropped = (sess.usage.compact_dropped or 0) + n_left
+      bog.log(string.format("compaction WARNING: the conversation needs %s summary requests of the "
+        .. "%d-token window (at most %d); %d large part(s) cut, %d earlier message(s) left out",
+        needed == math.huge and "more" or tostring(needed), limit, M.COMPACT_MAX_CHUNKS, n_cut, n_left))
+      summary = summarise(with_prompt(fitted, COMPACT_PROMPT), want)
     end
-    local est = window.request_tokens(copy, sys)
-    local effort = sess.compact_effort or (sess.effort and M.COMPACT_EFFORT) or nil
-    if route.effort == false then effort = nil end
-    local model = route.model or sess.model
-    local msg, stop = stream({ model = model,
-      max_tokens = window.reply_tokens(want, limit, est),
-      reasoning_effort = effort, system = sys, messages = copy, stream = true }, nil)
-    -- A model call like any other: one span:turn record, marked as compaction,
-    -- and its tokens on sess.usage. Not the conversation's measured size,
-    -- though (that is reset below), and not one of its turns.
-    local tel = bog.telemetry
-    record_call(tel, { run_id = opts.run_id or sess.id, agent_id = sess.id,
-                       parent_id = opts.parent_id or sess.parent_id },
-                model, msg, stop, nil, { compaction = true, provider = call_provider(route) })
-    add_usage(sess, msg, stop)
-    msg.usage, msg.cut = nil, nil
-    summary = msg_text(msg)
   end
 
   -- What survives verbatim: the most recent messages, up to a token budget,
@@ -2419,7 +2551,8 @@ function M.compact(sess, opts)
   -- message, and shipping it on the event would put a few thousand tokens on
   -- the bus every time.
   events.emit("context:compacted", { session = sess.id, before = total, after = after,
-    mode = graph and "graph" or "summary", outline_bytes = gstats and gstats.outline_bytes or nil })
+    mode = graph and "graph" or "summary", outline_bytes = gstats and gstats.outline_bytes or nil,
+    chunks = n_chunks, dropped = n_dropped })
   return true
 end
 
