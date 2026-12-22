@@ -219,6 +219,7 @@ local function hostname()
   local ok, h = pcall(uv.os_gethostname)
   return ok and h or "localhost"
 end
+M.hostname = hostname
 
 function M.pid_alive(pid)
   pid = math.tointeger(pid)

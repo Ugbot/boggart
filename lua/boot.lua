@@ -1915,6 +1915,17 @@ elseif bog.mode == "serve" then
   local restored = triggers.load()
   triggers.start()
   if restored > 0 then io.write("triggers: " .. restored .. " restored\n") end
+  -- Sessions a dead process left 'running' (BSWARM-39): the store reaped them
+  -- at open; reap again here for an owner that died since, and say how many,
+  -- so a crash before this start is visible rather than silent.
+  do
+    local okr, n = pcall(bog.store.reap_orphans)
+    local total = (bog.store.reaped_on_open or 0) + (okr and n or 0)
+    bog.store.reaped_on_open = 0
+    if total > 0 then
+      io.write(string.format("%d interrupted thread%s\n", total, total == 1 and "" or "s"))
+    end
+  end
   io.flush()
 
   -- The job loop (lua/serveloop.lua): inbound prompts and workflow occasions
