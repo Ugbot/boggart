@@ -187,9 +187,13 @@ end
 -- BOGGART_HOME, not the temp dir (writable inside the jail), and
 -- GIT_CEILING_DIRECTORIES keeps the source checkout around the build tree
 -- from becoming the workspace.
-if sys.caps().jail then
+local jail_home = (os.getenv("BOGGART_HOME") or cwd) .. "/jail-scenarios-" .. tostring(sys.pid())
+if sys.caps().jail and require("jail").in_temp(jail_home) then
+  -- a temp dir is writable inside the jail, so the escape would land by design
+  io.write("headless: jail scenarios skipped (build tree under a temp dir: ", jail_home, ")\n")
+elseif sys.caps().jail then
   local saved_root = root
-  root = (os.getenv("BOGGART_HOME") or cwd) .. "/jail-scenarios-" .. tostring(sys.pid())
+  root = jail_home
   sys.mkdir_p(root)
   local ESCAPE = { { tool_use = { id = "toolu_j1", name = "bash", input = { command = "echo x > ../escape" } } },
                    { text = "tried" } }

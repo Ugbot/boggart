@@ -157,6 +157,25 @@ function M.wrap(spec, root)
   return out, { mode = s.mode, network = s.network, root = root }
 end
 
+-- in_temp(path) -> true when path is under a temp dir workspace-write always
+-- leaves writable (TMPDIR, /tmp, macOS's per-user /var/folders dirs). A write
+-- there is never refused, so a check that "outside the workspace" fails is
+-- meaningless for such a path: the jail tests ask this to skip, not to fail,
+-- when their build tree sits in a temp dir.
+function M.in_temp(path)
+  path = tostring(path or "")
+  local function under(dir)
+    dir = dir:gsub("/+$", "")
+    return dir ~= "" and (path == dir or path:sub(1, #dir + 1) == dir .. "/")
+  end
+  local t = os.getenv("TMPDIR")
+  if t and t ~= "" and (under(t) or under("/private" .. t)) then return true end
+  for _, d in ipairs({ "/tmp", "/private/tmp", "/var/folders", "/private/var/folders" }) do
+    if under(d) then return true end
+  end
+  return false
+end
+
 -- What a Seatbelt (or Landlock) denial looks like to the program: EPERM.
 function M.denied(out)
   return type(out) == "string" and out:find("Operation not permitted", 1, true) ~= nil

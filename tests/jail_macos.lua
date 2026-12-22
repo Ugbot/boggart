@@ -28,6 +28,11 @@ end
 local function oneline(s) return (tostring(s or ""):gsub("\n", " | "):sub(1, 300)) end
 
 local base = (os.getenv("BOGGART_HOME") or sys.cwd()) .. "/jail-" .. tostring(sys.pid())
+if require("jail").in_temp(base) then
+  io.write("jail_macos: skipped (the build tree is under a temp dir, which the jail leaves writable: ",
+    base, ")\n")
+  os.exit(77)
+end
 local work, outside = base .. "/work", base .. "/outside"
 sys.rmtree(base)
 sys.mkdir_p(work); sys.mkdir_p(outside)

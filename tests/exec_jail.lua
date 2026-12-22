@@ -67,6 +67,12 @@ do
   jail.set(nil)
 end
 
+-- which paths the jail always leaves writable, so a test can tell a meaningless
+-- escape check from a failed one
+ck(jail.in_temp("/tmp/x") and jail.in_temp("/private/tmp/a/b") and jail.in_temp("/private/var/folders/q/T/z"),
+  "in_temp: /tmp and the per-user temp dirs are temp")
+ck(not jail.in_temp("/tmpfoo/x") and not jail.in_temp("/home/u/work"), "in_temp: a look-alike or a home dir is not")
+
 if not jail.backend() then
   -- what an explicit request does where there is no jail: refuse, never run bare
   jail.set({ mode = "workspace-write" })
@@ -78,6 +84,13 @@ if not jail.backend() then
 end
 
 local base = (os.getenv("BOGGART_HOME") or sys.cwd()) .. "/exec-jail-" .. tostring(sys.pid())
+if jail.in_temp(base) then
+  -- an escape into a temp dir is allowed by design, so the escape checks
+  -- below could only fail here
+  io.write(string.format("exec_jail: %d passed, %d failed; the jailed runs skipped (build tree under a temp dir: %s)\n",
+    passes, fails, base))
+  os.exit(fails == 0 and 77 or 1)
+end
 local work = base .. "/work"
 sys.rmtree(base)
 sys.mkdir_p(work)
