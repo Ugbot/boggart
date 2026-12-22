@@ -44,6 +44,7 @@ M.ACTIONS = {
   { id = 'focus_up', key = 'k', text = 'Focus the pane above' },
   { id = 'focus_right', key = 'l', text = 'Focus the pane to the right' },
   { id = 'workspace_next', key = 'w', text = 'Next workspace' },
+  { id = 'sidebar', key = 'b', text = 'Workspace sidebar: branch, dirty, ports per workspace' },
   { id = 'workspace_new', key = 'W', text = 'New workspace' },
   { id = 'surface_next', key = 's', text = 'Next surface' },
   { id = 'surface_new', key = 'S', text = 'New surface' },

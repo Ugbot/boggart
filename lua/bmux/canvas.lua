@@ -17,8 +17,11 @@ local function color(value)
   if n>=232 then local v=8+(n-232)*10;return string.format('%02x%02x%02x',v,v,v)end
   n=n-16;return string.format('%02x%02x%02x',cube[n//36+1],cube[n//6%6+1],cube[n%6+1])
 end
-function M.layout(snapshot,w,h)
-  local scene={width=w,height=h,leaves={},nodes={},narrow=false}
+-- left: columns kept free on the left for the workspace sidebar (BMUX-43)
+function M.layout(snapshot,w,h,left)
+  left=math.max(0,math.min(left or 0,w-1))
+  local scene={width=w,height=h,leaves={},nodes={},narrow=false,left=left}
+  local pw=w-left
   if not snapshot then return scene end
   for _,workspace in ipairs(snapshot.workspaces)do
     if workspace.id==snapshot.selected_workspace_id then
@@ -29,9 +32,9 @@ function M.layout(snapshot,w,h)
   if not scene.surface then return scene end
   scene.root,scene.selected,scene.nodes=Snapshot.project(snapshot.host_id,scene.surface,Class,function(v)return v end)
   if scene.root.zoomed then
-    scene.root.zoomed.position={x=0,y=1};scene.root.zoomed.size={x=w,y=math.max(0,h-3)};scene.root.zoomed:update_layout()
+    scene.root.zoomed.position={x=left,y=1};scene.root.zoomed.size={x=pw,y=math.max(0,h-3)};scene.root.zoomed:update_layout()
   end
-  scene.root.position={x=0,y=1};scene.root.size={x=w,y=math.max(0,h-3)};scene.root:update_layout()
+  scene.root.position={x=left,y=1};scene.root.size={x=pw,y=math.max(0,h-3)};scene.root:update_layout()
   local leaves=scene.root:get_leaves()
   for _,leaf in ipairs(leaves)do if leaf.size.x<20 or leaf.size.y<4 then scene.narrow=true end end
   scene.focused=scene.nodes[scene.surface.focused_pane_id]
@@ -41,7 +44,7 @@ function M.layout(snapshot,w,h)
   end
   for _,leaf in ipairs(leaves)do
     local x,y,c,r=leaf.position.x,leaf.position.y,leaf.size.x,leaf.size.y
-    if scene.narrow then x,y,c,r=0,1,w,math.max(0,h-3)end
+    if scene.narrow then x,y,c,r=left,1,pw,math.max(0,h-3)end
     scene.leaves[#scene.leaves+1]={node=leaf,view=leaf.active_view,x=x,y=y,w=c,h=r}
   end
   return scene
@@ -74,6 +77,19 @@ function M.draw(tc,scene,remotes,state)
   local title=' Bmux | '..(scene.workspace and scene.workspace.title..' / '..scene.surface.title or 'No workspace')
   title=title..' | '..state.status..(scene.narrow and ' | focused pane' or '')
   label(tc,0,0,title,w,'93ddfa',nil,1)
+  -- the workspace sidebar (BMUX-43): bmux.workspaceview's lines, a rule after
+  local side=state.sidebar
+  if side and scene.left and scene.left>1 then
+    local sw=scene.left-1
+    for i=1,math.max(0,h-3)do
+      local l=side.lines[i]
+      if l then
+        local fg=l.kind=='title'and(l.selected and '93ddfa'or 'e1e1e6')or l.kind=='git'and '7fb77e'or l.kind=='ports'and 'ffd43b'or '6b6b72'
+        label(tc,0,i,l.text,sw,fg,l.selected and '202028'or nil,l.kind=='title'and l.selected and 1 or 0)
+      end
+      tc.puts(sw,i,'│','3a3a44',nil,attrs[0])
+    end
+  end
   for _,p in ipairs(scene.leaves)do
     if p.w>0 and p.h>0 then
       local v=p.view;local remote=v and remotes[v.id];local focused=p.node.remote_id==scene.surface.focused_pane_id
@@ -141,6 +157,7 @@ function M.draw(tc,scene,remotes,state)
       't new terminal   % split right   " split down   x close tab reference',
       'n/p next/previous pane   h/j/k/l directional focus   [/] previous/next tab',
       'z zoom   = balance   w/s next workspace/surface   W/S create workspace/surface',
+      'b workspace sidebar: each workspace\'s branch, dirty files, ahead/behind, path, listening ports; click selects',
       'c take control   ! explicit takeover   v read-only   r refresh/reconnect',
       'u retry uncertain terminal command   PageUp/PageDown local history',
       '/ find in the pane\'s history (older than the tail: on the server): Enter, n older, N newer, / edit, Escape',

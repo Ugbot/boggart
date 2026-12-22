@@ -26,6 +26,8 @@ function M.new(opts)
   self.sessions=require('bmux.tuisessions').new(self)
   self.threads=require('bmux.tuithreads').new(self)
   self.tracker=require('bmux.tuitracker').new(self)
+  self.workspaces=require('bmux.tuiworkspaces').new(self)
+  self.sidebar=opts.sidebar==true
   -- editable keybindings (BMUX-53): BOGGART_HOME/bmux/keys.json
   self:reload_keys(false)
   return self
@@ -79,9 +81,21 @@ end
 function App:start()self.client:start(function(why)
   if why then self.message=describe(why)else self.fleet:start(self.client.host_id)end;self.dirty=true
 end)end
+-- Columns the workspace sidebar takes, its rule included (BMUX-43): a third
+-- of the screen up to 32, none when closed or too narrow to leave panes room.
+function App:sidebar_width(w)
+  if not self.sidebar or w<40 then return 0 end
+  return math.min(32,w//3)
+end
+function App:act_sidebar()
+  self.sidebar=not self.sidebar;self.scene=nil
+  if not self.sidebar then self.workspaces:suspend()end
+  if self.width then self:arrange(self.width,self.height)end
+end
 function App:arrange(w,h)
-  if not self.scene or self.layout_revision~=self.client.revision or w~=self.width or h~=self.height then
-    self.scene=Canvas.layout(self.client:view(),w,h)
+  local left=self:sidebar_width(w)
+  if not self.scene or self.layout_revision~=self.client.revision or w~=self.width or h~=self.height or left~=self.scene.left then
+    self.scene=Canvas.layout(self.client:view(),w,h,left)
     self.layout_revision,self.width,self.height=self.client.revision,w,h
   end
   local wanted={};local count=0
@@ -438,6 +452,13 @@ function App:_input(e)
   elseif e.type=='paste'and remote then
     if not remote:event('paste',e.text)then self.message='Paste needs input control: Ctrl-B c' end
   elseif e.type=='mouse'then
+    local left=self.scene.left or 0
+    if left>0 and e.mx<left then
+      local row=e.button&3==0 and e.button&64==0 and require('bmux.workspaceview').row_at(self.side_lines or {},e.my)
+      local ws=row and self.client:view()and self.client:view().workspaces[row]
+      if ws then self:command('workspace_select',{workspace_id=ws.id})end
+      return
+    end
     for _,p in ipairs(self.scene.leaves)do
       if e.mx>=p.x and e.mx<p.x+p.w and e.my>=p.y and e.my<p.y+p.h then
         if p.node.remote_id~=self.scene.surface.focused_pane_id then self:focus(p.node);return end
@@ -482,7 +503,13 @@ function App:draw(canvas)
   -- the outcome of the last action wins over a pane's older, sticky error:
   -- every action clears self.message, so the pane error shows again after
   local remote=self:active();local message=remote and remote.error and remote.error.message
-  Canvas.draw(canvas,self.scene,self.remotes,{status=self.status,message=self.message or message,prefix=self.prefix,
+  local sidebar
+  if (self.scene.left or 0)>1 then
+    self.workspaces:tick()
+    self.side_lines=require('bmux.workspaceview').lines(self.workspaces:model(),self.scene.left-1)
+    sidebar={lines=self.side_lines}
+  end
+  Canvas.draw(canvas,self.scene,self.remotes,{sidebar=sidebar,status=self.status,message=self.message or message,prefix=self.prefix,
     help=self.help,scroll=self.scroll,find=self.finder,copy=self.copy,detached=self.detached,worker=function(id)return self.fleet:worker(id)end,overlay=self.palette and self.palette.mode and self.palette or self.sessions.mode and self.sessions or self.threads.mode and self.threads or self.tracker.mode and self.tracker or self.fleet.mode and self.fleet or nil})
   self.dirty=false
 end
@@ -619,6 +646,7 @@ function App:close()
   self.sessions:close()
   self.threads:close()
   self.tracker:close()
+  self.workspaces:close()
   for _,remote in pairs(self.remotes)do remote:close()end;self.remotes={};self.client:close()
 end
 function M.run(opts)

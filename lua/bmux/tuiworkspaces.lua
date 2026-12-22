@@ -1,0 +1,129 @@
+-- bmux/tuiworkspaces.lua -- what the cTUI's workspace sidebar knows about
+-- each terminal: its working directory, git state and listening ports
+-- (BMUX-43, BMUX-44, BMUX-45). bmux.workspaceview turns it into rows.
+--
+-- The server owns the terminals; GET /terminals gives each one's pid and
+-- spawn cwd. The client shares the server's machine (the control socket is
+-- local), so it reads the rest from the kernel: sys.proc_tree gives the
+-- shell's current cwd (after `cd`) and the TCP ports its process tree listens
+-- on, gitwatch the git state of that cwd. A pid this client cannot see
+-- (another pid namespace) keeps the spawn cwd and shows no ports.
+--
+-- Nothing here runs on a timer of its own. A refresh is asked for when the
+-- sidebar draws, which happens when a pane has output, the layout changes or
+-- git reports a change; it is rate-limited (REFRESH_MS), so a flooding pane
+-- costs one process-table walk a second, and 100 idle panes cost nothing.
+local uv = require('uv')
+local GitWatch = require('gitwatch')
+local M = {}
+M.REFRESH_MS = 1000
+M.PAGE = 64
+M.MAX_PAGES = 8
+
+local S = {}
+S.__index = S
+
+function M.new(app, opts)
+  opts = opts or {}
+  local self = setmetatable({ app = app, opts = opts, records = {}, procs = {} }, S)
+  self:_git()
+  return self
+end
+
+function S:_git()
+  self.git = GitWatch.new{ poll_ms = self.opts.poll_ms,
+    on_change = function() if not self.closed then self.app.dirty = true end end }
+end
+
+-- the sidebar closed: drop every watch and the poll fallback with it, so a
+-- closed sidebar costs nothing; opening it again reads everything afresh
+function S:suspend()
+  if self.closed then return end
+  self.git:close(); self:_git()
+  self.records, self.procs, self.last, self.revision = {}, {}, nil, nil
+  self.fetching, self.epoch = false, (self.epoch or 0) + 1
+end
+
+-- meta(terminal_id) for bmux.workspaceview
+function S:meta(id)
+  local rec = self.records[id]
+  if not rec then return nil end
+  local proc = rec.pid and self.procs[rec.pid]
+  local cwd = proc and proc.cwd or rec.cwd
+  local ports = {}
+  for _, l in ipairs(proc and proc.listen or {}) do ports[#ports + 1] = l.port end
+  return { cwd = cwd, git = cwd and self.git:get(cwd), ports = ports, state = rec.state }
+end
+
+function S:model()
+  local View = require('bmux.workspaceview')
+  return View.model(self.app.client:view(), function(id) return self:meta(id) end)
+end
+
+-- fetch the terminal list (paged), then scan the process trees
+function S:_fetch(offset, acc, pages)
+  local transport = self.app.client and self.app.client.transport
+  if not transport then self.fetching = false; return end
+  local epoch = self.epoch
+  transport:request('GET', '/terminals?offset=' .. offset .. '&limit=' .. M.PAGE, nil, function(why, page)
+    if self.closed or self.epoch ~= epoch then return end
+    if why or type(page) ~= 'table' then self.fetching = false; return end
+    for _, rec in ipairs(page.terminals or {}) do if type(rec) == 'table' and rec.id then acc[rec.id] = rec end end
+    local nxt = page.next_offset
+    if type(nxt) == 'number' and pages < M.MAX_PAGES then self:_fetch(nxt, acc, pages + 1); return end
+    self.fetching = false
+    self.records = acc
+    self:_scan()
+    -- the draw this asks for must not schedule another look, or the
+    -- sidebar would poll itself once a second forever
+    self.drawn_own = true
+    self.app.dirty = true
+  end)
+end
+
+function S:_scan()
+  local pids, seen = {}, {}
+  for _, rec in pairs(self.records) do
+    if math.type(rec.pid) == 'integer' and rec.state == 'alive' and not seen[rec.pid] then
+      seen[rec.pid] = true; pids[#pids + 1] = rec.pid
+    end
+  end
+  self.procs = (sys.proc_tree and #pids > 0) and sys.proc_tree(pids) or {}
+  -- stop watching repos no terminal sits in any more
+  local live = {}
+  for id in pairs(self.records) do local m = self:meta(id); if m and m.cwd then live[m.cwd] = true end end
+  for _, cwd in ipairs(self.git:tracked()) do if not live[cwd] then self.git:forget(cwd) end end
+end
+
+-- called from the draw while the sidebar is open
+function S:tick()
+  if self.closed or self.fetching then return end
+  if self.drawn_own then self.drawn_own = false; return end
+  local now = uv.now()
+  local revision = self.app.client and self.app.client.revision
+  if self.last and now - self.last < M.REFRESH_MS and revision == self.revision then
+    -- the trailing edge: one later look, so the last burst's result shows
+    -- even when nothing draws after it
+    if not self.trailing then
+      self.trailing = uv.new_timer()
+      uv.timer_start(self.trailing, M.REFRESH_MS - (now - self.last), 0, function()
+        uv.close(self.trailing); self.trailing = nil
+        if not self.closed then self.app.dirty = true end
+      end)
+    end
+    return
+  end
+  if self.app.client.status ~= 'live' then return end
+  self.last, self.revision, self.fetching = now, revision, true
+  self:_fetch(0, {}, 1)
+end
+
+function S:close()
+  if self.closed then return end
+  self.closed = true
+  if self.trailing and not uv.is_closing(self.trailing) then uv.close(self.trailing) end
+  self.trailing = nil
+  self.git:close()
+end
+
+return M

@@ -31,6 +31,7 @@ Press **Ctrl-B**, release it, then a command:
 | `x` | Close the tab reference; keep its server process |
 | `w` / `s` | Next workspace / surface |
 | `W` / `S` | Create workspace / surface |
+| `b` | Toggle the workspace sidebar (BMUX-43): every workspace with its branch, dirty file count, ahead/behind, diff size, path and listening ports; a click on a line selects that workspace. See [Workspace sidebar](#workspace-sidebar) |
 | `c` | Request input control |
 | `!` | Explicitly take control from another client |
 | `v` | Release control and reattach read-only |
@@ -58,6 +59,38 @@ otherwise they scroll local history. The active controller resizes the PTY to
 its pane; observers clip without changing server geometry. Narrow windows show
 the focused pane and retain the canonical split tree for navigation and later
 expansion.
+
+## Workspace sidebar
+
+**Ctrl-B b** opens a column on the left listing every workspace (BMUX-43..45):
+
+```
+▸ 1 Checkout
+   ⎇ side/x ● 2 ↑1 +12 -3
+   ~/src/app
+   ⇄ :3000 :5173
+  2 Docs
+```
+
+`▸` marks the selected workspace; `⎇` the branch (a detached head shows its
+short sha and says "(detached)"), `● n` the files git reports changed or
+untracked, `↑`/`↓` commits ahead of / behind the upstream, `+a -r` the lines
+changed against HEAD, `⇄` the TCP ports the workspace's processes listen on.
+The focused pane speaks for its workspace's path and git state; ports are
+every terminal's in the workspace. A long path keeps its end.
+
+Where it comes from: the server's terminal list gives each pane's shell pid.
+`sys.proc_tree` (src/lproctree.c) reads that shell's current directory, its
+descendants and their listening sockets from the kernel (libproc on macOS,
+`/proc` on Linux; no `lsof`). `lua/gitwatch.lua` reads `git status` and
+`git diff --numstat HEAD` for each repository once, on libuv's threadpool, and
+again when its git directory, common directory or working tree changes (file
+events), with a 5 s poll only as a fallback for what the platform's watch
+misses. The process scan runs when the sidebar draws (a pane's output, a
+layout change, a git change), at most once a second, so idle panes cost
+nothing; closing the sidebar drops every watch. The rows come from one view
+model, `lua/bmux/workspaceview.lua`, which also draws a one-line horizontal
+tab variant (`tabs`), so another front end can draw the same rows.
 
 **Ctrl-B e** opens the [session controls](bmux-session-transfer.md). Export to a
 new private file, import a regular checkpoint file as a new inactive saved
