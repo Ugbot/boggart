@@ -60,8 +60,16 @@ Lifecycle per invocation: every component's `before` (attach order) → the firs
 short-circuits the body but still proceeds through verification and cleanup;
 `{ set = {...} }` threads facts into the ctx.
 
+A component (or skill) marked `prefer = true` has a soft `before`: it is the
+code path tried first, and when it declines (no `done`), raises, or its `done`
+value fails the node's verifiers, the invocation carries on to the body (the
+model) instead of failing. Each fallback is in `outcome.fallbacks` as
+`{ component, reason = "declined"|"error"|"unverified", error }`. A preferred
+answer that passes is not verified a second time. Without `prefer`, a `before`
+that raises fails the call, as before.
+
 `result` (also exposed as `invoke_result`) returns
-`{ status, value, error, verification, cleanup_error }`, with status `success`
+`{ status, value, error, verification, cleanup_error, fallbacks }`, with status `success`
 or `failed` and `verification.ok` when a verifier ran. On success, `invoke`
 and call syntax keep the existing API and return `value`. On failure they raise;
 when cleanup also failed, the raised message includes both the primary and

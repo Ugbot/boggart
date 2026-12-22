@@ -29,6 +29,61 @@ do
   ok(n(5) == 5 and ran_body, "before nil falls through to the body")
 end
 
+-- ---- a hard before is unchanged: an error fails the call (BSWARM-88) --------
+do
+  local ran = false
+  local n = callable.new({
+    before = function() error("broken slice", 0) end,
+    run = function(a) ran = true; return a end,
+  })
+  local r = n:result(1)
+  ok(r.status == "failed" and tostring(r.error):find("broken slice", 1, true) ~= nil,
+     "a hard before that raises fails the invocation")
+  ok(not ran, "a hard before that raises never reaches the body")
+  ok(#r.fallbacks == 0, "a hard before records no fallback")
+end
+
+-- ---- prefer: code first, the model when the code will not do (BSWARM-88) ----
+do
+  local model_calls = 0
+  local function node(before, verify)
+    local n = callable.new({
+      name = "shape", prefer = true, before = before,
+      run = function(a) model_calls = model_calls + 1; return "model:" .. tostring(a) end,
+    })
+    if verify then n:attach({ name = "verify", verify = verify }) end
+    return n
+  end
+  -- answers: the model is never called
+  local n = node(function(ctx) if ctx.args == 1 then return { done = "code" } end end)
+  local r = n:result(1)
+  ok(r.status == "success" and r.value == "code" and model_calls == 0, "prefer that answers skips the model")
+  -- declines: the model runs and the turn succeeds
+  r = n:result(2)
+  ok(r.status == "success" and r.value == "model:2" and model_calls == 1, "prefer that declines falls to the model")
+  ok(r.fallbacks[1] and r.fallbacks[1].reason == "declined", "the decline is noted")
+  -- raises: the model runs, the call does not fail
+  n = node(function() error("slice blew up", 0) end)
+  r = n:result(3)
+  ok(r.status == "success" and r.value == "model:3" and model_calls == 2, "prefer that raises falls to the model")
+  ok(r.fallbacks[1] and r.fallbacks[1].reason == "error"
+     and r.fallbacks[1].error:find("slice blew up", 1, true) ~= nil, "the error is noted")
+  ok(n(4) == "model:4", "invoke on a raising prefer returns the model's answer")
+  -- answers wrongly: the verifier rejects it, the model answers, verify runs once
+  local checks = 0
+  n = node(function() return { done = "bad" } end,
+           function(_, v) checks = checks + 1; return v ~= "bad" or "code answer rejected" end)
+  r = n:result(5)
+  ok(r.status == "success" and r.value == "model:5", "prefer whose answer fails verify falls to the model")
+  ok(r.fallbacks[1] and r.fallbacks[1].reason == "unverified", "the rejected answer is noted")
+  checks = 0
+  n = node(function() return { done = "good" } end, function() checks = checks + 1; return true end)
+  r = n:result(6)
+  ok(r.status == "success" and r.value == "good" and r.verification and r.verification.ok,
+     "a verified preferred answer is taken")
+  ok(checks == 1, "a preferred answer is verified once, not twice (got " .. checks .. ")")
+end
+
 -- ---- before { set } threads facts into ctx ----------------------------------
 do
   local n = callable.new({

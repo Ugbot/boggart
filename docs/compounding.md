@@ -148,8 +148,9 @@ self-driving flywheel:
   built.
 - **Prefer-with-fallback as the default shape.** Conversions should land as
   `first(code, eval)`, so a compiled slice that does not fit degrades to the
-  model instead of failing. Today a `before` short-circuit is hard (done, or the
-  model) rather than soft (code, else the model).
+  model instead of failing. Built: a `before` marked `prefer = true` is soft
+  (code, else the model when it declines, raises or fails verify); see
+  docs/callables.md. What remains is making it the default for new conversions.
 - **The unit-invocation wiring** (BCALL-1) so the lifecycle actually runs where a
   skill is a unit — the swarm — and the zero-model-turn win lands.
 - **Recall good enough to displace re-derivation.** Memory only cuts calls if the

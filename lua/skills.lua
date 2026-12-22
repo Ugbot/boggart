@@ -156,6 +156,11 @@ function M.validate(s)
       return "'" .. h .. "' must be a function"
     end
   end
+  -- prefer: the before is a soft code path; the model still runs when it
+  -- declines, errors or answers something the skill's verify rejects
+  if s.prefer ~= nil and type(s.prefer) ~= "boolean" then
+    return "'prefer' must be true or false"
+  end
   if s.components ~= nil and type(s.components) ~= "table" then
     return "'components' must be a list of component tables"
   end
@@ -1042,7 +1047,8 @@ function M.as_callable(name)
   local callable = require("callable")
   local node = callable.new({ name = name })
   node:attach(unit_scope({ [name] = true }))
-  node:attach({ name = name, before = sk.before, run = sk.run, finally = sk.finally })
+  node:attach({ name = name, before = sk.before, run = sk.run, finally = sk.finally,
+    prefer = sk.prefer })
   for _, c in ipairs(sk.components or {}) do node:attach(c) end
   if type(sk.verify) == "function" then node:attach(verify_component(name, sk.verify)) end
   return node

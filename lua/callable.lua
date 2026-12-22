@@ -11,6 +11,12 @@
 --                      return { done = value } to short-circuit the whole
 --                      invocation (the model is never called), or
 --                      { set = {...} } to thread facts into ctx.
+--                      A component marked prefer = true is soft: its before
+--                      is the code path tried first, and when it declines
+--                      (no done), raises, or its done value fails the node's
+--                      verifiers, the invocation carries on to the body (the
+--                      model) instead of failing. first(code, eval) as a
+--                      lifecycle; each fallback is noted in outcome.fallbacks.
 --   run(ctx)           the body. The first component with a run produces the
 --                      value; a model-backed skill's run IS the model turn.
 --   finally(ctx, res)  teardown/verify, in REVERSE order, ALWAYS runs (the
@@ -45,7 +51,7 @@ function M.new(spec)
     node:attach({
       name = spec.name or "main",
       before = spec.before, run = spec.run,
-      finally = spec.finally, model = spec.model,
+      finally = spec.finally, model = spec.model, prefer = spec.prefer,
     })
   end
   return node
@@ -99,10 +105,44 @@ function methods:result(input)
   local ctx = as_ctx(input)
   ctx.node = self
 
+  -- The node's verifiers over `value`: nil when all pass, else why not.
+  local function verify_all(value)
+    for _, c in ipairs(self.components) do
+      if c.verify then
+        local vok, verdict = pcall(c.verify, ctx, value)
+        if not vok or verdict ~= true then
+          return vok and
+            (type(verdict) == "string" and verdict or "check returned " .. tostring(verdict))
+            or tostring(verdict)
+        end
+      end
+    end
+  end
+
+  local fallbacks = {}
+  -- -> shorted, value, verified. A prefer component's answer is checked here,
+  -- before it is trusted, so a code path that answers wrongly degrades to the
+  -- model rather than failing the call; verified says not to check it again.
   local function phase_before()
     for _, c in ipairs(self.components) do
       if c.before then
-        local pre = c.before(ctx)
+        local pre
+        if c.prefer then
+          local bok, r = pcall(c.before, ctx)
+          if not bok then
+            fallbacks[#fallbacks + 1] = { component = c.name, reason = "error", error = tostring(r) }
+          elseif type(r) == "table" and r.done ~= nil then
+            local why = verify_all(r.done)
+            if not why then return true, r.done, true end
+            fallbacks[#fallbacks + 1] = { component = c.name, reason = "unverified", error = why }
+            r = { set = r.set }
+          else
+            fallbacks[#fallbacks + 1] = { component = c.name, reason = "declined" }
+          end
+          pre = bok and r or nil
+        else
+          pre = c.before(ctx)
+        end
         if type(pre) == "table" then
           if pre.done ~= nil then return true, pre.done end   -- short-circuit
           if type(pre.set) == "table" then
@@ -121,9 +161,10 @@ function methods:result(input)
     return ctx.args   -- a node with only lifecycle passes its input through
   end
 
+  local preverified = false
   local ok, res = pcall(function()
-    local shorted, value = phase_before()
-    if shorted then return value end
+    local shorted, value, verified = phase_before()
+    if shorted then preverified = verified == true; return value end
     return phase_run()
   end)
 
@@ -133,11 +174,18 @@ function methods:result(input)
     error = ok and nil or res,
     verification = nil,
     cleanup_error = nil,
+    fallbacks = fallbacks,
   }
 
   -- Verifiers run only after a body result exists. A false result and a thrown
   -- error are both failed verification; neither can be repaired by cleanup.
-  if ok then
+  -- A preferred answer was verified before it was taken: a verifier may run
+  -- tests, so it is not run twice.
+  if ok and preverified then
+    for _, c in ipairs(self.components) do
+      if c.verify then outcome.verification = { ok = true }; break end
+    end
+  elseif ok then
     for _, c in ipairs(self.components) do
       if c.verify then
         local vok, verdict = pcall(c.verify, ctx, outcome.value)
