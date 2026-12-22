@@ -107,9 +107,32 @@ local ok, err = xpcall(function()
   v:set_view('bible'); frame()
   assert(text(v):find('Irina', 1, true) and not text(v):find('Osk', 1, true), 'the accepted one is canon: ' .. text(v))
 
+  -- span edits are reviewed in the Edits tab: a diff per edit, apply and discard on each pending one
+  sys.mkdir_p(B .. '/chapters')
+  local cf = assert(io.open(B .. '/chapters/01.md', 'w'))
+  cf:write('# One\n\nThe corridor smelled of rust.\n\nNobody spoke.\n'); cf:close()
+  sc.tool.run{ book = B, noun = 'draft', action = 'redo', path = 'chapters/01.md', span = 'A2', text = 'Nobody said a word.' }
+  sc.tool.run{ book = B, noun = 'draft', action = 'redo', path = 'chapters/01.md', span = 'A1', text = 'It smelled of rain.' }
+  v:set_view('edits'); frame()
+  assert(text(v):find('2 pending', 1, true), 'two pending edits: ' .. text(v))
+  assert(text(v):find('+ Nobody said a word.', 1, true), 'each with its diff')
+  local function ebutton(id, apply)
+    for _, h in ipairs(v.hits) do if h.edit == id and h.apply == apply then return h end end
+  end
+  local ap = ebutton('ED1', true)
+  assert(ap and ebutton('ED1', false) and ebutton('ED2', true), 'each pending edit has apply and discard')
+  v:on_mouse_pressed('left', math.floor(ap.x + ap.w / 2), math.floor(ap.y + ap.h / 2), 1); frame()
+  assert(text(v):find('» ED1 (redo): applied to chapters/01.md', 1, true), 'the click applies it, and says so: ' .. text(v))
+  local cr = assert(io.open(B .. '/chapters/01.md')); local body = cr:read('a'); cr:close()
+  assert(body:find('Nobody said a word.', 1, true) and not body:find('Nobody spoke.', 1, true), 'the manuscript changed: ' .. body)
+  local dc = ebutton('ED2', false)
+  v:on_mouse_pressed('left', math.floor(dc.x + dc.w / 2), math.floor(dc.y + dc.h / 2), 1); frame()
+  assert(text(v):find('» ED2: discarded', 1, true), 'the other is discarded: ' .. text(v))
+  assert(text(v):find('0 pending', 1, true) and not ebutton('ED2', true), 'nothing left to decide')
+
   -- opening again reuses the tab
   assert(SV.open() == v, 'one Story tab')
-  print('Studio story: bible, character as of t, timeline, scenes, context, findings and proposals decided inline pass')
+  print('Studio story: bible, character as of t, timeline, scenes, context, findings, proposals and edits decided inline pass')
 end, debug.traceback)
 if not ok then io.stderr:write(tostring(err), '\n'); rawset(_G, 'STUDIO_BOOT_FAILED', true) end
 require('core').quit(true)

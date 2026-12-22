@@ -5,7 +5,7 @@
 --
 --   /story                 the books: chapters, words (of target)
 --   /story chapters [book] the chapter navigator
---   /story bible|char|timeline|scenes|findings|proposals   the story model's views (M6)
+--   /story bible|char|timeline|scenes|findings|proposals|edits   the story model's views (M6)
 --   /story context <scene|beat>   what the drafter would see for a scene, tier by tier
 --   @t is a story time, a scene (@S3) or a chapter (@ch7: the end of chapter 7)
 --   /story <noun> <action> key=value ...   any `story` tool call
@@ -314,6 +314,36 @@ function M.proposals_model(spec)
   return { name = b.name, title = b.m.title or b.name, groups = groups, count = n }
 end
 
+-- Span edits (story/edit.lua): what each would change, as a diff, live ones
+-- first -- pending (waiting for the author's apply), then stale (the span
+-- changed since the run) and rejected (with why) -- then the decided ones,
+-- newest first, so the list reads as a review queue with its history below.
+M.EDIT_ORDER = { pending = 1, stale = 2, rejected = 3, applied = 4, discarded = 5 }
+function M.edits_model(spec)
+  local b, e = sb.resolve(spec)
+  if not b then return nil, e end
+  local ed = require("story.edit")
+  local rows, counts = {}, {}
+  for k, r in ipairs(ed.edits(b)) do
+    counts[r.status] = (counts[r.status] or 0) + 1
+    local span = r.span or {}
+    rows[#rows + 1] = { id = r.id, op = r.op, status = r.status, path = r.path, k = k,
+      span = (span[1] or "?") .. (#span > 1 and ("-" .. span[#span]) or ""),
+      insert = r.mode == "insert" or nil, before = r.before or {}, after = r.after or {},
+      before_words = sb.word_count(table.concat(r.before or {}, "\n\n")),
+      after_words = sb.word_count(table.concat(r.after or {}, "\n\n")),
+      events = r.events or {}, why = r.why, ids = r.ids }
+  end
+  table.sort(rows, function(x, y)
+    local ox, oy = M.EDIT_ORDER[x.status] or 9, M.EDIT_ORDER[y.status] or 9
+    if ox ~= oy then return ox < oy end
+    if ox <= 3 then return x.k < y.k end
+    return x.k > y.k
+  end)
+  return { name = b.name, title = b.m.title or b.name, rows = rows, pending = counts.pending or 0,
+           stale = counts.stale or 0, rejected = counts.rejected or 0, applied = counts.applied or 0 }
+end
+
 -- The context inspector for a scene (or the scene of a beat): every item the
 -- drafter could be given, by tier, with why it is there, what it costs and
 -- whether it was kept, dropped over its tier's budget, or withheld.
@@ -450,6 +480,35 @@ function M.render_proposals(m, width)
   return fit(table.concat(out, "\n"), width)
 end
 
+M.EDIT_GLYPH = { pending = "◐", stale = "!", rejected = "✗", applied = "✓", discarded = "·" }
+function M.render_edits(m, width)
+  local out = { m.title .. "  — edits",
+    string.format("%d pending, %d stale, %d rejected, %d applied", m.pending, m.stale, m.rejected, m.applied) }
+  for _, r in ipairs(m.rows) do
+    out[#out + 1] = ""
+    local size = r.insert and string.format("+%d words after %s", r.after_words, r.span)
+      or string.format("%d -> %d words", r.before_words, r.after_words)
+    out[#out + 1] = string.format("%s %s  %s %s  %s %s  %s", M.EDIT_GLYPH[r.status] or "?", r.id, r.status, r.op,
+      r.path, r.span, size)
+    if #r.events > 0 then out[#out + 1] = "    keeps " .. table.concat(r.events, ", ") end
+    for _, w in ipairs(r.why or {}) do out[#out + 1] = "    why: " .. w end
+    -- the diff only where there is still a decision to make
+    if r.status == "pending" or r.status == "stale" then
+      if not r.insert then for _, p in ipairs(r.before) do out[#out + 1] = "    - " .. p end end
+      for _, p in ipairs(r.after) do out[#out + 1] = "    + " .. p end
+      if r.status == "pending" then
+        out[#out + 1] = "    apply: /story edit apply id=" .. r.id .. "   discard: /story edit discard id=" .. r.id
+      else
+        out[#out + 1] = "    the span changed since the run: run it again, or /story edit discard id=" .. r.id
+      end
+    elseif r.status == "applied" and r.ids then
+      out[#out + 1] = "    anchors now " .. table.concat(r.ids, ",")
+    end
+  end
+  if #m.rows == 0 then out[#out + 1] = "No edits. /story edit run op=expand n=7 span=A3-A4, or /story draft redo n=7 span=A3 text=..." end
+  return fit(table.concat(out, "\n"), width)
+end
+
 function M.render_context(m, width)
   local sc = m.scene
   local out = { string.format("%s  — context for %s%s%s", m.title, sc.id, sc.title and ("  " .. sc.title) or "",
@@ -483,9 +542,10 @@ M.VIEWS = {
   scenes    = { model = function(book) return M.scenes_model(book) end, render = M.render_scenes },
   findings  = { model = function(book) return M.findings_model(book) end, render = M.render_findings },
   proposals = { model = function(book) return M.proposals_model(book) end, render = M.render_proposals },
+  edits     = { model = function(book) return M.edits_model(book) end, render = M.render_edits },
   context   = { model = function(book, ref) return M.context_model(book, ref) end, render = M.render_context },
 }
-M.VIEW_ORDER = { "books", "chapters", "bible", "timeline", "scenes", "findings", "proposals", "char", "context" }
+M.VIEW_ORDER = { "books", "chapters", "bible", "timeline", "scenes", "findings", "proposals", "edits", "char", "context" }
 
 -- -> text | nil, err: one view, rendered.
 function M.render_view(name, book, arg, at, width)
@@ -531,7 +591,7 @@ M.HELP = table.concat({
   "                                (@S3 as of a scene, @ch7 as of the end of a chapter)",
   "/story char <name> [@t]         one character: state, relations, knows / does NOT know, history",
   "/story context <S1|B4>          what the drafter would see for a scene: tiers, reasons, costs, fates",
-  "/story timeline|scenes|findings|proposals [book]",
+  "/story timeline|scenes|findings|proposals|edits [book]",
   "/story <noun> <action> k=v ...  any story tool call, e.g.",
   "    /story book init path=~/novel      /story book check_layout",
   "    /story search query=\"red door\"    /story character get name=vera",
@@ -541,7 +601,8 @@ M.HELP = table.concat({
   "    /story pass run name=tighten n=7   /story pass apply id=PS1",
   "    /story dialogue check              /story dialogue lines name=vera",
   "    /story anchor list n=7             /story edit run op=expand n=7 span=A3-A4",
-  "    /story edit apply id=ED1           /story detect run    /story detect fix key=two-holders:E3",
+  "    /story edit apply id=ED1           /story edit discard id=ED1   /story draft redo n=7 span=A3 text=\"...\"",
+  "    /story detect run                  /story detect fix key=two-holders:E3",
   "    /story bench run suite=detect|prose|slop|degrade|all|judge [compare=\"beat=a.md;para=b.md\"]",
   "    /story extract run n=7             /story extract import   /story proposal accept group=ch07",
 }, "\n")

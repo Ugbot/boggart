@@ -11,7 +11,10 @@
 -- the scenes. Everything is also a click: a name in the bible opens its
 -- character, a scene opens its context (what the drafter would see), and each
 -- pending proposal has accept and reject -- the person at the window is the
--- author, so a click decides it as /story proposal accept would.
+-- author, so a click decides it as /story proposal accept would. The edits
+-- view is the review queue for span edits and redos (story/edit.lua): each
+-- shows its diff, and a pending one has apply and discard (a stale one,
+-- discard), decided as /story edit apply|discard would.
 local core = require "core"
 local common = require "core.common"
 local style = require "core.style"
@@ -29,7 +32,7 @@ M.LAST_BOOK_KEY = "studio.story.book"
 -- on a timer slow enough to stay out of the way, and at once when asked.
 local REFRESH_S = 3.0
 M.TABS = { { "books", "Books" }, { "chapters", "Chapters" }, { "bible", "Bible" }, { "timeline", "Timeline" },
-           { "scenes", "Scenes" }, { "findings", "Findings" }, { "proposals", "Proposals" } }
+           { "scenes", "Scenes" }, { "findings", "Findings" }, { "proposals", "Proposals" }, { "edits", "Edits" } }
 
 local function kv_get(k) return bog and bog.store and bog.store.kv_get and bog.store.kv_get(k) end
 local function kv_set(k, v) if bog and bog.store and bog.store.kv_set then pcall(bog.store.kv_set, k, v) end end
@@ -82,7 +85,7 @@ function StoryView:refresh(force)
   local lines = {}
   for l in ((text or ("story: " .. tostring(err))) .. "\n"):gmatch("(.-)\n") do lines[#lines + 1] = l end
   -- what the last accept/reject said, above the list it changed
-  if self.flash and name == "proposals" then
+  if self.flash and (name == "proposals" or name == "edits") then
     local fl = {}
     for l in (self.flash .. "\n"):gmatch("(.-)\n") do if l ~= "" then fl[#fl + 1] = "» " .. l end end
     for k = #fl, 1, -1 do table.insert(lines, 2, fl[k]) end
@@ -91,7 +94,7 @@ function StoryView:refresh(force)
   -- bible rows ("  Vera  (vera)  aka ...") open their character when clicked;
   -- scene rows ("  S1  The Red Door  pos ...") open the scene's context;
   -- proposal rows ("  Q3 (in plan)  ...") get accept and reject
-  self.entity_at, self.scene_at, self.proposal_at = {}, {}, {}
+  self.entity_at, self.scene_at, self.proposal_at, self.edit_at = {}, {}, {}, {}
   for i, l in ipairs(lines) do
     if name == "bible" then
       local id = l:match("^  %S.-  %(([%w_%-]+)%)")
@@ -102,6 +105,10 @@ function StoryView:refresh(force)
     elseif name == "proposals" then
       local id = l:match("^  (Q%d+)%f[^%w]")
       if id then self.proposal_at[i] = id end
+    elseif name == "edits" then
+      -- "◐ ED3  pending expand  chapters/01.md A2  ...": the glyph, the id, the status
+      local id, status = l:match("^%S+ (ED%d+)  (%a+) ")
+      if id and (status == "pending" or status == "stale") then self.edit_at[i] = { id = id, status = status } end
     end
   end
 end
@@ -118,8 +125,20 @@ function StoryView:decide(id, accept)
   return self.flash
 end
 
+-- Apply or discard one span edit: the author's call, made with a click.
+function StoryView:decide_edit(id, apply)
+  local b = self:resolve_book()
+  if not b then return end
+  local ok, res = pcall(require("story.core").call, { noun = "edit", action = apply and "apply" or "discard",
+    id = id, book = b.root, _author = true })
+  self.flash = ok and tostring(res) or ("story: " .. tostring(res))
+  self:refresh(true)
+  core.redraw = true
+  return self.flash
+end
+
 function StoryView:set_view(name)
-  if name ~= "proposals" then self.flash = nil end
+  if name ~= self.view_name then self.flash = nil end
   self.view_name = name
   self.scroll_y = 0
   self:refresh(true)
@@ -287,6 +306,22 @@ function StoryView:draw()
         self.hits[#self.hits].scene = sid
       end
       local qid = self.proposal_at and self.proposal_at[i]
+      local erow = self.edit_at and self.edit_at[i]
+      if erow then
+        local bf = style.font
+        local pad = style.padding.x
+        local rx = x + w
+        local btns = erow.status == "pending" and { { "discard", false }, { "apply", true } } or { { "discard", false } }
+        for _, btn in ipairs(btns) do
+          local bw = bf:get_width(btn[1]) + pad
+          rx = rx - bw - pad / 2
+          renderer.draw_rect(rx, ly, bw, lh, btn[2] and (style.selection or style.background3) or (style.background3 or style.background2))
+          common.draw_text(bf, btn[2] and style.accent or style.dim, btn[1], "center", rx, ly, bw, lh)
+          local apply, eid = btn[2], erow.id
+          hit(self, rx, ly, bw, lh, function() self:decide_edit(eid, apply) end)
+          self.hits[#self.hits].edit, self.hits[#self.hits].apply = eid, apply
+        end
+      end
       if qid then
         -- two buttons at the row's right end; drawn over the text, hit first
         local bf = style.font

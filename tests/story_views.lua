@@ -106,6 +106,35 @@ has(cmd("context show scene=S1"), "Context for S1", "context show still reaches 
 local cm = assert(sv.context_model(B, "S1"))
 ok(cm.kept >= 1 and #cm.tiers == 6, "the model: six tiers and what was kept")
 
+-- ---- the edits view: span edits and redos as a review queue (BSTORY-2, M6 for M5) ----------------------------
+has(cmd("edits"), "No edits.", "no edits yet")
+sys.mkdir_p(B .. "/chapters")
+local cf = io.open(B .. "/chapters/01.md", "w")
+cf:write("# One\n\nThe corridor smelled of rust.\n\nVera found the red door.\n\nNobody spoke.\n"); cf:close()
+local CP = "chapters/01.md"
+has(Mdl{ noun = "draft", action = "redo", path = CP, span = "A3", text = "Nobody said a word." }, "Pending as ED1", "a model redo")
+has(Mdl{ noun = "draft", action = "redo", path = CP, span = "A1", text = "The corridor smelled of rust and rain." },
+  "Pending as ED2", "another")
+A{ noun = "rule", action = "add", body = "No portals in this book.", test = "forbid portal", severity = "error" }
+has(Mdl{ noun = "draft", action = "redo", path = CP, span = "A2", text = "She found a portal." }, "REJECTED", "a rejected one")
+A{ noun = "edit", action = "apply", id = "ED2" }
+local em = assert(sv.edits_model(B))
+ok(em.pending == 1 and em.applied == 1 and em.rejected == 1, "the counts by status")
+ok(em.rows[1].id == "ED1" and em.rows[#em.rows].id == "ED2", "pending first, decided last")
+local ev = cmd("edits")
+has(ev, "1 pending, 0 stale, 1 rejected, 1 applied", "the edits view counts them")
+has(ev, "◐ ED1  pending redo  chapters/01.md A3  2 -> 4 words", "a pending edit: glyph, status, op, span, size")
+has(ev, "    - Nobody spoke.", "with what it replaces")
+has(ev, "    + Nobody said a word.", "and what it writes")
+has(ev, "apply: /story edit apply id=ED1", "and how to decide it")
+has(ev, "✗ ED3  rejected redo", "a rejected edit")
+has(ev, "why: breaks rule", "says why")
+has(ev, "✓ ED2  applied redo", "an applied one")
+has(ev, "anchors now A1", "with where it landed")
+hasnt(ev, "- The corridor smelled of rust.\n", "no diff for what is decided")
+A{ noun = "edit", action = "discard", id = "ED1" }
+has(cmd("edits"), "0 pending", "a discarded edit leaves the queue")
+
 -- ---- one table of views for both surfaces ------------------------------------------------------------
 for _, name in ipairs(sv.VIEW_ORDER) do ok(sv.VIEWS[name] ~= nil, "view " .. name .. " is registered") end
 local narrow = assert(sv.render_view("bible", B, nil, nil, 40))
