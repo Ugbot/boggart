@@ -73,9 +73,9 @@ recapture the fixture and update the record in the same change.
 
 ## State on 2026-12-22
 
-218 cases: 93 conformance, 5 sessions, 120 fuzz. 143 match the oracle exactly,
+218 cases: 93 conformance, 5 sessions, 120 fuzz. 151 match the oracle exactly,
 including every conformance case and all five recorded sessions (vim twice,
-less, tmux, htop). 75 diverge and are recorded, all of them fuzz streams.
+less, tmux, htop). 67 diverge and are recorded, all of them fuzz streams.
 
 This suite's first run found, and that change fixed, two rules where the
 native core kept a row's soft wrap and Ghostty drops it: an erase to the right
@@ -95,16 +95,20 @@ A second pass fixed six more, which cleared the four conformance entries and
 | `CSI <n> u` restores the cursor whatever its parameters (SCORC) | fuzz |
 | A print over the top row's continuation does not clear the spacer head of the row already in scrollback | fuzz |
 
+A third pass gave the spacer head left at the right edge, when a wide
+character (or a cluster that widens) wraps, the open hyperlink, as Ghostty
+does. Eight fuzz streams now match; two moved on to a later divergence (one
+of them DEL).
+
 Causes identified so far for the remaining divergences (not all classified):
 
 | Cause | Example case |
 | --- | --- |
 | DEL (0x7f) in ground state: Ghostty prints it as a cell, native ignores it (as xterm does); matching it is a decision, not a fix | many fuzz streams |
-| The spacer head left at the right edge when a wide character wraps: Ghostty gives it the active hyperlink, native leaves it unlinked | fuzz |
 
 ## Not done yet
 
-- **Zero divergence.** The P1 gate requires an empty record; 75 entries remain.
+- **Zero divergence.** The P1 gate requires an empty record; 67 entries remain.
 - **vttest and esctest.** Neither is run. vttest is interactive and needs a
   terminal that answers its reports, and esctest drives a live terminal over a
   PTY. Running either against the core needs a PTY host that answers DA, DSR and

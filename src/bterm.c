@@ -220,9 +220,11 @@ static void wrap_row(bterm *t) {
   if (!bt_side_margins(t) || b->cursor.x + 1 == t->columns) lpage_wrap(b->screen, b->cursor.y, true);
 }
 /* What fills the last cell before a wide glyph wraps: a spacer head at the
- * screen edge (the page joins it to the next row), a plain blank at a margin. */
-static lpage_cell spacer(const bterm *t, size_t x, uint32_t style) {
-  return (lpage_cell){0, style, 0, 1, x + 1 == t->columns ? LP_CELL_WIDE_HEAD : 0, 0};
+ * screen edge (the page joins it to the next row), a plain blank at a margin.
+ * A fresh print writes it with the cursor's pen and open hyperlink, as Ghostty
+ * does, so a link spans the cell the wrap skipped. */
+static lpage_cell spacer(const bterm *t, size_t x, uint32_t style, uint32_t link) {
+  return (lpage_cell){0, style, link, 1, x + 1 == t->columns ? LP_CELL_WIDE_HEAD : 0, 0};
 }
 static bool append_cluster(bterm *t, uint32_t cp) {
   size_t x; const lpage_cell *previous = previous_cell(t,&x,false);
@@ -244,7 +246,7 @@ static bool append_cluster(bterm *t, uint32_t cp) {
     lpage_cell held=*previous;
     if (!lpage_retain_cell(b->screen,held)) { t->failed=true; return true; }
     wrap_row(t);
-    require(t,lpage_put(b->screen,c->y,x,spacer(t,x,held.style)));
+    require(t,lpage_put(b->screen,c->y,x,spacer(t,x,held.style,b->hyperlink_id)));
     if (!t->failed) {
       bt_index(t,false); bt_carriage_return(t); x=c->x; held.width=2;
       if (!t->failed) require(t,lpage_put(b->screen,c->y,x,held));
@@ -282,7 +284,7 @@ void bt_print(bterm *t, uint32_t cp) {
   if (width==2 && c->x+1==limit) {
     if (!(t->modes & BT_AUTOWRAP)) return;
     wrap_row(t);
-    require(t,lpage_put(b->screen,c->y,c->x,spacer(t,c->x,id)));
+    require(t,lpage_put(b->screen,c->y,c->x,spacer(t,c->x,id,b->hyperlink_id)));
     if (t->failed) return;
     bt_index(t,false); bt_carriage_return(t);
   }
