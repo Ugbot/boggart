@@ -144,8 +144,13 @@ self-driving flywheel:
   its own conversion. The data exists; the policy that reads it does not.
 - **The equivalence check.** Replacing a model step with code should be verified
   — run both on real inputs, confirm the code matches the model's behaviour,
-  then trust the code. Safe compilation is a protocol, not a hope, and it is not
-  built.
+  then trust the code. Built as `lua/equivalence.lua`: a ledger records each
+  model step's inputs and answers per task shape, and `promote(shape, code)`
+  replays the recorded inputs through the candidate and replaces the model step
+  only when every answer matches (at least three samples). A mismatch keeps the
+  model and stores the failing inputs with expected and actual answers. The
+  promoted step runs as `prefer` code over the model. Nothing yet drafts the
+  candidates; that is the compile trigger above.
 - **Prefer-with-fallback as the default shape.** Conversions should land as
   `first(code, eval)`, so a compiled slice that does not fit degrades to the
   model instead of failing. Built: a `before` marked `prefer = true` is soft
