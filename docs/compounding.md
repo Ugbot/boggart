@@ -139,9 +139,19 @@ gradient (a skill migrates prose to code slice by slice), the measurement data
 Missing — and these are what make it a passive possibility rather than a
 self-driving flywheel:
 
-- **The compile trigger.** Nothing acts on the measurement. A capability called
-  often, with identifiable deterministic slices, should prompt (or auto-draft)
-  its own conversion. The data exists; the policy that reads it does not.
+- **The compile trigger.** Built as `lua/costledger.lua` (BCALL-3). Every model
+  call made for a task shape carries `task_shape` on its `span:turn` record,
+  and every finished run of a shape appends a `shape:run` record (code or
+  model answered). A shape is a child spawned to carry out skills
+  (`spawn{skills=}` is `skills:a+b`) or an equivalence step. After each run
+  the trigger checks the shape: run at least three times, still reaching the
+  model, at least three recorded inputs, and no input the model answered two
+  ways. A shape that qualifies is announced once (`compile:candidate` event,
+  `/ledger`). If an extension has set `costledger.drafter`, the trigger asks it
+  for code (a function, or Lua source run with no host access and a bounded
+  instruction count) and promotes it through the equivalence check. The
+  promoted code then answers the next unit run ahead of the model. A model
+  drafter is not built in: writing the code is an extension's choice.
 - **The equivalence check.** Replacing a model step with code should be verified
   — run both on real inputs, confirm the code matches the model's behaviour,
   then trust the code. Built as `lua/equivalence.lua`: a ledger records each
@@ -149,8 +159,9 @@ self-driving flywheel:
   replays the recorded inputs through the candidate and replaces the model step
   only when every answer matches (at least three samples). A mismatch keeps the
   model and stores the failing inputs with expected and actual answers. The
-  promoted step runs as `prefer` code over the model. Nothing yet drafts the
-  candidates; that is the compile trigger above.
+  promoted step runs as `prefer` code over the model. A spawned skill unit
+  records its passed model answers as samples (input `{task}`, output the
+  answer), so the trigger above has something to check against.
 - **Prefer-with-fallback as the default shape.** Conversions should land as
   `first(code, eval)`, so a compiled slice that does not fit degrades to the
   model instead of failing. Built: a `before` marked `prefer = true` is soft
@@ -170,11 +181,13 @@ up.** Cost per repeated task falls; reach grows. If that curve is visible in the
 telemetry, the flywheel is turning. If it is not measured, this is a nice
 architecture and an unproven promise.
 
-So the next thing worth building is not another feature. It is the
-instrumentation that makes the curve observable — a cost ledger per task-shape,
-attributing model calls and tokens — and the trigger that reads it and proposes
-the next slice to compile, verified against the model. Make the flywheel
-measurable, then make it self-driving.
+The instrumentation is the cost ledger (`lua/costledger.lua`, `/ledger
+[24h|7d|30d|all]`). For each task shape it shows runs, how many code answered,
+model calls and tokens, calls per run, the last run against the one before,
+and the trend from the earlier half of the runs to the later half. A per-day
+curve shows calls per run against shapes handled. The flywheel counts as
+turning when more shapes are getting cheaper than dearer and the number of
+shapes handled is not shrinking.
 
 ## How the pieces line up under this frame
 
@@ -187,5 +200,5 @@ measurable, then make it self-driving.
   the widen axis lives here (a domain is a project with an executable model).
 - **BCALL** — the compile loop's remaining wiring (lifecycle in the swarm,
   verified conversions).
-- The gap above — the compile *trigger* and the cost *ledger* — is the piece
-  that turns three loops that *can* turn into three loops that *do*.
+- `lua/costledger.lua` — the compile *trigger* and the cost *ledger*: the
+  piece that turns three loops that *can* turn into three loops that *do*.

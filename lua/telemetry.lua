@@ -41,6 +41,11 @@ end
 function M.turn(ctx, d) emit("span:turn", ctx, d) end
 -- One tool invocation: { name, ok, ms }.
 function M.tool(ctx, d) emit("span:tool", ctx, d) end
+-- One finished run of a task shape, and one compile attempt for a shape
+-- (lua/costledger.lua): { shape, via = "code"|"model", ok, calls? } and
+-- { shape, ok, total, matched, reason }.
+function M.shape_run(ctx, d) emit("shape:run", ctx, d) end
+function M.shape_compile(ctx, d) emit("shape:compile", ctx, d) end
 -- A permission decision at the moment it was made: { tool, policy, decision }.
 function M.decision(ctx, d) emit("decision", ctx, d) end
 -- One ladder decision (lua/ladder.lua): { site, tier, escalated, confidence, ms,

@@ -44,6 +44,7 @@ end
 function M.kv_store()
   local s = rawget(_G, "bog") and bog.store
   if not (s and s.kv_get and s.kv_set) then return nil end
+  if s.is_open and not s.is_open() then return nil end
   return { get = function(k) return s.kv_get(k) end, set = function(k, v) return s.kv_set(k, v) end }
 end
 
@@ -86,7 +87,14 @@ function Ledger:record(shape, input, output)
   if not ein or not eout then return nil, "input and output must be JSON values to be replayed" end
   local rec = self:load(shape)
   for i = #rec.samples, 1, -1 do
-    if rec.samples[i].input == ein then table.remove(rec.samples, i) end
+    if rec.samples[i].input == ein then
+      -- The same input asked again is the evidence a step is deterministic:
+      -- an answer that changes means no code can match the model on it, and
+      -- the compile trigger (lua/costledger.lua) leaves the shape alone.
+      rec.repeats = (tonumber(rec.repeats) or 0) + 1
+      if rec.samples[i].output ~= eout then rec.conflicts = (tonumber(rec.conflicts) or 0) + 1 end
+      table.remove(rec.samples, i)
+    end
   end
   rec.samples[#rec.samples + 1] = { input = ein, output = eout }
   while #rec.samples > self.max_samples do table.remove(rec.samples, 1) end
@@ -101,6 +109,18 @@ function Ledger:samples(shape)
     out[#out + 1] = { input = json.decode(s.input), output = json.decode(s.output) }
   end
   return out
+end
+
+-- stats(shape) -> { samples, repeats, conflicts, failures, promoted }:
+-- how much evidence the shape has and whether it looks deterministic.
+-- promoted is this process's (code is a function); promoted_before says a
+-- candidate passed once, in this or an earlier process.
+function Ledger:stats(shape)
+  local rec = shape_ok(shape) and self:load(shape) or { samples = {}, failures = {} }
+  return { samples = #rec.samples, repeats = tonumber(rec.repeats) or 0,
+           conflicts = tonumber(rec.conflicts) or 0, failures = #rec.failures,
+           promoted = self.promoted[shape] ~= nil,
+           promoted_before = type(rec.promoted) == "table" }
 end
 
 -- failures(shape) -> the inputs the last rejected candidate got wrong
@@ -174,6 +194,9 @@ function Ledger:promoted_code(shape) return self.promoted[shape] end
 -- step(shape, model) -> a Callable for the step. Until a candidate is
 -- promoted it is the model, recording each answer as a sample; once promoted
 -- the code runs first and the model answers whatever the code will not.
+--
+-- Each invocation is one run of the shape in the cost ledger
+-- (lua/costledger.lua): answered by code, or by one model step.
 function Ledger:step(shape, model)
   local callable = require("callable")
   local m = callable.coerce(model)
@@ -185,15 +208,41 @@ function Ledger:step(shape, model)
       local code = ledger.promoted[shape]
       if not code then return nil end
       local v = code(ctx.args)
-      if v ~= nil then return { done = v } end
+      if v ~= nil then ctx.__eq_via = "code"; return { done = v } end
     end,
-    run = function(args)
+    run = function(args, ctx)
+      if ctx then ctx.__eq_via = "model" end
       local ein = encode(args)
       local out = m(args)
       if ein then ledger:record(shape, json.decode(ein), out) end
       return out
     end,
+    finally = function(ctx, _, err)
+      local via = ctx and ctx.__eq_via
+      if via then
+        pcall(require("costledger").run, nil, shape,
+          { via = via, ok = err == nil, calls = via == "model" and 1 or 0 })
+      end
+    end,
   })
 end
+
+-- shared() -> the process's ledger over the key-value store (in memory when
+-- no store is open): the one spawned skill units record into and the compile
+-- trigger reads, so a promotion there changes how the next unit runs.
+local shared
+function M.shared()
+  if not shared then
+    -- resolved on each access: a store opened after the ledger was made is
+    -- used from then on, and memory holds what came before it
+    local mem = memory_store()
+    shared = M.new({ store = {
+      get = function(k) local kv = M.kv_store(); if kv then return kv.get(k) end return mem.get(k) end,
+      set = function(k, v) local kv = M.kv_store(); if kv then return kv.set(k, v) end return mem.set(k, v) end,
+    } })
+  end
+  return shared
+end
+function M._reset_shared() shared = nil end
 
 return M

@@ -616,6 +616,12 @@ function M.new_agent(p)
                 token_budget = tonumber(p.budget) or M.default_token_budget,
                 effort = p.effort or inherited.effort or M.default_effort },
   }
+  -- A unit child is one run of the task shape its skills name; its model
+  -- calls are counted against that shape (lua/costledger.lua).
+  if rec.unit_skills then
+    rec.task_shape = require("costledger").shape_of(rec.unit_skills)
+    rec.session.task_shape = rec.task_shape
+  end
   if fork_parent then
     require("fork").adopt(rec, fork_parent, p, M.default_token_budget)
   else
@@ -869,6 +875,18 @@ local function unit_attempts(rec, task)
     if not turn[1] then error(turn[3] or "the agent failed", 0) end
     return turn[2]
   end)
+  -- Code compiled for this shape and promoted (lua/costledger.lua) answers
+  -- ahead of the model as a prefer before: an answer it declines, raises on
+  -- or that fails a skill's verify still reaches the model.
+  local shape, eq = rec.task_shape, require("equivalence").shared()
+  if shape and eq:promoted_code(shape) then
+    node:attach({ name = "compiled", prefer = true, before = function(ctx)
+      local code = eq:promoted_code(shape)
+      local v = code and code({ task = ctx.args and ctx.args.task })
+      if v ~= nil then return { done = v } end
+    end })
+    any = true
+  end
   if not any then return attempts(rec, task) end
   local args = { task = task, dir = rec.workdir, deliverables = rec.deliverables,
     path = rec.deliverables and rec.deliverables[1] or nil }
@@ -901,6 +919,24 @@ local function unit_attempts(rec, task)
   return false, text, why or tostring(out.error), stop, delivered, verified
 end
 
+-- One finished run of a unit child's task shape: in the cost ledger, and,
+-- when the model answered and the answer passed, as a recorded sample code
+-- compiled for the shape must later match. Then the compile trigger looks
+-- at the shape. Accounting never fails the child.
+local function shape_ran(rec, task, ok, text, stop)
+  local okr, err = pcall(function()
+    local cl = require("costledger")
+    local via = stop == "before" and "code" or "model"
+    cl.run({ run_id = rec.run_id or rec.id, agent_id = rec.id, parent_id = rec.parent_id },
+      rec.task_shape, { via = via, ok = ok })
+    if ok and via == "model" and type(task) == "string" and type(text) == "string" then
+      require("equivalence").shared():record(rec.task_shape, { task = task }, text)
+    end
+    cl.notice(rec.task_shape)
+  end)
+  if not okr then bog.log("cost ledger: " .. tostring(err)) end
+end
+
 -- The coroutine body for a spawned child: run its task, enforce the exit
 -- contract (with one bounded retry that feeds the failure back), persist the
 -- honest status, record the exit for telemetry, and report to the parent. `ok`
@@ -912,6 +948,8 @@ function M._run(rec, task)
   else
     ok, text, why, stop, delivered, verified = attempts(rec, task)
   end
+
+  if rec.task_shape then shape_ran(rec, task, ok, text, stop) end
 
   local status = ok and "done" or "error"
   if not ok and why then text = text .. "\n[exit-contract] " .. why end

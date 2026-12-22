@@ -2556,7 +2556,8 @@ function M.compact(sess, opts)
         reasoning_effort = effort, system = sys, messages = msgs, stream = true }, nil)
       record_call(bog.telemetry, { run_id = opts.run_id or sess.id, agent_id = sess.id,
                                    parent_id = opts.parent_id or sess.parent_id },
-                  model, msg, stop, nil, { compaction = true, provider = call_provider(route) })
+                  model, msg, stop, nil, { compaction = true, provider = call_provider(route),
+                                              task_shape = sess.task_shape })
       add_usage(sess, msg, stop)
       msg.usage, msg.cut = nil, nil
       return msg_text(msg)
@@ -3418,7 +3419,10 @@ function M.run_on(sess, user_text, on_text, opts)
     -- One turn span: model / TTFB / tokens / tool-calls / think-vs-output.
     -- Emitted before usage is scrubbed off msg, counted from the blocks the
     -- model produced this round.
-    record_call(tel, tctx, sess.model, msg, stop, ttfb_ms, { provider = call_provider(route) })
+    -- task_shape attributes the call to the repeated work it serves
+    -- (lua/costledger.lua): calls per run of a shape is the flywheel's metric.
+    record_call(tel, tctx, sess.model, msg, stop, ttfb_ms,
+                { provider = call_provider(route), task_shape = sess.task_shape })
     -- Live progress counters the watchdog reads: turns taken vs tool rounds run.
     sess._turns = (sess._turns or 0) + 1
     -- Account before the message joins the transcript: `usage` and `cut` are

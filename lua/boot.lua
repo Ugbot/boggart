@@ -1284,6 +1284,12 @@ local function handle_command(line)
     local range = rest:match("^(%S+)")
     local s, why = U.summary({ range = range })
     io.write(s and U.render(s) or ("usage: " .. tostring(why)), "\n")
+  elseif cmd == "ledger" then
+    -- model calls per task shape and the shapes ready to compile (BCALL-3)
+    local CL = require("costledger")
+    local l, why = CL.ledger({ range = rest:match("^(%S+)") })
+    if not l then io.write("ledger: ", tostring(why), "\n")
+    else io.write(CL.render(l, CL.candidates({ ledger = l })), "\n") end
   elseif cmd == "copy" then
     local text = require("take").last_assistant()
     if text == "" then io.write("nothing to copy.\n")
