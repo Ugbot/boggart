@@ -6,7 +6,9 @@ local function label(s,n)return text(s,n)and not s:find('[\1-\31\127]')end
 local function object(t)return type(t)=='table'and getmetatable(t)==nil end
 local function only(t,keys)for k in pairs(t)do if not keys[k]then return false end end;return true end
 local envelope={host_id=true,client_id=true,command_seq=true}
-local launch={provider=true,name=true,cmd=true,args=true,cwd=true,cols=true,rows=true,history=true,resume_id=true,structured=true,mode=true}
+local launch={provider=true,name=true,cmd=true,args=true,cwd=true,cols=true,rows=true,history=true,resume_id=true,structured=true,mode=true,
+  worktree=true,model=true,effort=true,thread_id=true,title=true}
+local worktree_keys={base=true,branch=true,repo=true}
 local actions={prompt={text=true,input_revision=true},interrupt={},approve={request_id=true,decision=true},stop={}}
 for k in pairs(envelope)do launch[k]=true end
 function M.validate(route,b)
@@ -16,12 +18,29 @@ function M.validate(route,b)
       or b.cmd~=nil and not text(b.cmd,4096)or b.cwd~=nil and not text(b.cwd,4096)
       or b.resume_id~=nil and not (M.integer(b.resume_id)or label(b.resume_id,128))then return nil,'invalid agent launch options'end
     if b.resume_id~=nil and (b.provider~='boggart'or b.args~=nil)then return nil,'resume requires a Boggart default profile'end
+    -- the thread an agent works in (BMUX-142): a new managed worktree or an
+    -- existing thread, never both, and its directory is the thread's
+    if b.worktree~=nil then
+      local w=b.worktree
+      if not object(w)or not only(w,worktree_keys)or w.base~=nil and not label(w.base,256)
+        or w.branch~=nil and not label(w.branch,256)or w.repo~=nil and not (label(w.repo,4096)and w.repo:sub(1,1)=='/')then
+        return nil,'worktree is {base?, branch?, repo?} with repo an absolute path'end
+    end
+    if b.thread_id~=nil and not (label(b.thread_id,128)and b.thread_id:match('^[%w_-]+$'))then return nil,'invalid thread id'end
+    if b.worktree~=nil and b.thread_id~=nil then return nil,'launch takes a worktree or a thread_id, not both'end
+    if (b.worktree~=nil or b.thread_id~=nil)and b.cwd~=nil then return nil,"a thread launch works in the thread's directory; drop cwd"end
+    if b.thread_id~=nil and b.resume_id~=nil then return nil,"a thread launch resumes the thread's session; drop resume_id"end
+    if b.title~=nil and (not label(b.title,256)or b.worktree==nil)then return nil,'title names a new worktree thread'end
+    if b.model~=nil and not label(b.model,256)then return nil,'invalid model'end
+    if b.effort~=nil and not (label(b.effort,32)and b.effort:match('^[%w_-]+$'))then return nil,'invalid effort'end
+    if (b.model~=nil or b.effort~=nil)and (b.provider~='boggart'or b.args~=nil)then return nil,'model and effort need a Boggart default profile'end
     -- a structured foreign agent (BMUX-182): claude or codex through its JSON
     -- interface, no terminal and no literal argv
     if b.structured~=nil or b.mode~=nil then
       if b.structured~=true then return nil,'structured must be true'end
       if b.provider~='claude'and b.provider~='codex'then return nil,'structured agents are claude or codex'end
       if b.args~=nil or b.resume_id~=nil then return nil,'a structured agent takes no literal arguments'end
+      if b.worktree~=nil or b.thread_id~=nil then return nil,'a structured agent takes no thread yet'end
       if b.mode~=nil and b.mode~='read-only'and b.mode~='edit'then return nil,'mode must be read-only or edit'end
       return true
     end

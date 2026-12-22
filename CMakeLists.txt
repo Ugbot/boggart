@@ -2318,6 +2318,9 @@ list(APPEND BOGGART_BMUX_SUITES bmux_thread_followups)
 list(APPEND BOGGART_BMUX_SUITES bmux_thread_repos)
 list(APPEND BOGGART_BMUX_SUITES bmux_threadview)
 list(APPEND BOGGART_BMUX_SUITES bmux_server_agents)
+# bmux_fleet_threads: Fleet launch in a worktree or thread, its lease and session,
+# agent ids kept across a restart and the thread:<id> alias (BMUX-142/143)
+list(APPEND BOGGART_BMUX_SUITES bmux_fleet_threads)
 list(APPEND BOGGART_BMUX_SUITES bmux_server_ctl)
 # bmux_ctl_terminal: ctl send-text/send-keys/read-screen/wait-for and completion (BMUX-38)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctl_terminal)
@@ -2393,6 +2396,7 @@ add_test(NAME control_unix_burst
 set_tests_properties(control_unix_burst PROPERTIES TIMEOUT 15)
 set_tests_properties(bmux_ctui bmux_ctui_history bmux_palette bmux_ctui_panes bmux_ctui_rejoin bmux_ctui_resize bmux_ctui_sessions bmux_ctui_fleet bmux_ctui_tracker bmux_session_restart bmux_session_transfer PROPERTIES TIMEOUT 60)
 set_tests_properties(bmux_server_agents PROPERTIES TIMEOUT 60)
+set_tests_properties(bmux_fleet_threads PROPERTIES TIMEOUT 90)
 # BMUX-182: structured Fleet rows for foreign Claude Code / Codex (stand-in
 # CLIs, the test's own HOME): prompt, interrupt, approve refused 409.
 if(NOT WIN32)

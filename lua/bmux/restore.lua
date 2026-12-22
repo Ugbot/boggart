@@ -29,8 +29,14 @@ function M.apply(control,doc)
     end end
     for _,a in ipairs(doc.agents)do
       local t=a.terminal_id and saved[a.terminal_id];local entry,rec
+      -- the agent keeps its id at the next generation (BMUX-143): a client's
+      -- old generation is stale, its id still names this agent
+      local identity={id=tostring(a.id),generation=a.generation+1}
+      a.identity=identity
       if a.launch=='boggart'and t and directory(t.cwd)and bog.store.thread_load(a.resume_id)then
-        local r,why=fleet:_launch{provider='boggart',name=a.name,resume_id=a.resume_id,cwd=t.cwd,cols=t.cols,rows=t.rows,history=t.history}
+        local thread=a.thread_id and require('threadstore').get(a.thread_id)
+        local r,why=fleet:_launch{provider='boggart',name=a.name,resume_id=a.resume_id,cwd=t.cwd,cols=t.cols,rows=t.rows,history=t.history,
+          thread_id=thread and thread.state~='removed'and a.thread_id or nil,identity=identity}
         if not r then entry=preview(t,why.message);rec=fleet:saved(a,entry,why.message)
         else
           local s=fleet.sessions[r.agent_id];entry,rec=s.entry,s.rec

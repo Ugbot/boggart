@@ -46,9 +46,48 @@ function Registry:get(id)
     for _,rec in ipairs(source())do if rec.id==id then return rec,self.source_owners[name]end end
   end
 end
+-- Identity across restarts (BMUX-143): ids are "external:<prefix>:<serial>".
+-- persist(key) keeps the prefix and the serial high-water mark in the store
+-- under key (one per endpoint or saved session), so a restarted server mints
+-- ids in the same space without reusing one a client may still hold, and a
+-- restored agent can keep the id it had (register's identity).
+function Registry:_save()
+  local store = self.identity_key and bog and bog.store
+  if not store then return end
+  pcall(store.kv_set, self.identity_key, require("json").encode({ v = 1, prefix = self.prefix, serial = self.serial }))
+end
+function Registry:persist(key)
+  assert(type(key) == "string" and #key > 0 and #key <= 4096, "invalid Fleet identity key")
+  local store = bog and bog.store
+  if not (store and store.kv_get) then return nil, "store unavailable" end
+  local okg, raw = pcall(store.kv_get, key)
+  local okd, saved = pcall(require("json").decode, okg and raw or "")
+  if okd and type(saved) == "table" and type(saved.prefix) == "string" and saved.prefix:match("^[%w]+$")
+    and #saved.prefix <= 64 and math.tointeger(saved.serial) and saved.serial >= 0 then
+    -- the larger serial: this process may already have minted ids
+    self.prefix, self.serial = saved.prefix, math.max(self.serial, saved.serial)
+  end
+  self.identity_key = key
+  self:_save()
+  return true
+end
 function Registry:register(opts)
   opts = opts or {}
   local provider, name = label(opts.provider, "custom"), label(opts.name, "agent")
+  -- a restored agent keeps its id at the next generation (BMUX-143). Never
+  -- two runtimes under one id: a live holder makes the restore mint afresh;
+  -- an ended record of that id gives its place up.
+  local ident = opts.identity
+  if ident then
+    assert(type(ident.id) == "string" and #ident.id > 0 and #ident.id <= 256
+      and math.tointeger(ident.generation) and ident.generation >= 1, "invalid restored identity")
+    local old = self.agents[ident.id]
+    if old and not (ended[old.state] or old.retired) then ident = nil
+    elseif old then
+      for i, other in ipairs(self.order) do if other == ident.id then table.remove(self.order, i); break end end
+      self.agents[ident.id], self.owners[ident.id] = nil, nil
+    end
+  end
   if #self.order >= self.max_records then
     for i,id in ipairs(self.order) do
       local owner=self.owners[id]
@@ -58,10 +97,21 @@ function Registry:register(opts)
     end
     assert(#self.order < self.max_records, "Fleet capacity reached")
   end
-  self.serial = self.serial + 1
-  local id = "external:" .. self.prefix .. ":" .. self.serial
-  local rec = { id=id, short_id="E"..self.serial, generation=1, fleet_origin="external",
+  local id, serial, generation
+  if ident then
+    id, generation = ident.id, ident.generation
+    local p, n = id:match("^external:([%w]+):(%d+)$")
+    serial = n and tonumber(n)
+    if p == self.prefix and serial and serial > self.serial then self.serial = serial; self:_save() end
+  else
+    self.serial = self.serial + 1
+    serial, generation = self.serial, 1
+    id = "external:" .. self.prefix .. ":" .. serial
+    self:_save()
+  end
+  local rec = { id=id, short_id="E"..tostring(serial or "?"), generation=generation, fleet_origin="external",
     provider=provider, name=name, kind=name, cwd=opts.cwd,
+    thread_id=opts.thread_id, branch=opts.branch, model=opts.model,
     session_id=opts.session_id, parent=opts.parent, state="starting",
     activity="starting process", capabilities={}, bytes=0, tools=0,
     t0=os.time(), lines={}, partial="" }

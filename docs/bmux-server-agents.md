@@ -57,7 +57,8 @@ launched. `lua/roster.lua` adds registry sources beside the Fleet records:
 Every row carries `source` (`fleet`, `serve`, `swarm` or the registered name),
 `thread_id` (the threadstore thread the agent works in, from its session; a
 session that is not a thread is `session:<id>`, so a journal-restored relaunch
-of the same session keeps it under a new agent id) and, for a child,
+of the same session keeps it; an agent launched in a thread carries that
+thread) and, for a child,
 `parent_id`: the parent's thread id (a child thread's `parent_thread`). The
 server's own records come first, then the sources' rows. Source rows advertise
 no capabilities. `GET /agents` lists the swarm rows under the same ids
@@ -107,7 +108,26 @@ returns its existing agent/terminal identities with `reused=true`. Acceptance is
 separate from successful process startup: failed native launches retain their
 failed Fleet/terminal records for inspection.
 
-Controls add `agent_id`, `generation`, `action` and these action fields:
+**Threads (BMUX-142).** A launch can work in a thread instead of a `cwd`:
+`worktree: {base?, branch?, repo?}` opens a new managed thread (as `POST
+/threads` does; `repo` an absolute path, default the server's directory;
+`title` names it), `thread_id` names an existing one. Either one with `cwd`, or
+both together, is 400. The agent runs in the thread's worktree and its row
+carries `thread_id`, `branch` and `model` (the one asked for, else the
+thread's effective model, until the agent reports its own). The launch receipt
+adds `thread_id`, `branch` and `cwd`. `model` and `effort` reach a Boggart
+default profile as `--model` and `--effort`; they are refused with literal
+`args` or a foreign provider. A Boggart default profile on a thread that has a
+session resumes it (`--resume`). The agent holds the thread's lease for its
+pid while it runs (renewed every 10 s, 30 s time to live) and drops it when it
+ends; a thread leased by another live process is 409. The first session the
+agent reports becomes the thread's `session_id`. A second launch on a thread
+whose agent is live here returns that agent with `reused=true`. A launch that
+made its worktree discards it again when the process cannot be started.
+
+Controls add `agent_id`, `generation`, `action` and these action fields.
+`agent_id` may also be `thread:<thread id>`: that thread's newest agent on
+this server (BMUX-143), the same agent across relaunches and restarts.
 
 | Action | Required fields | Meaning |
 | --- | --- | --- |
@@ -147,6 +167,16 @@ Connections can reuse their existing client identity/sequence after reconnect.
 Receipts and native runtimes are not persisted across server restart; the new
 host ID invalidates old requests. The [SQLite journal](bmux-journal.md) can reopen
 ordinary Boggart profiles on their saved session IDs with fresh runtime owners.
+
+**Stable agent ids (BMUX-143).** Agent ids are `external:<prefix>:<serial>`.
+For a saved session, a socket or a fixed TCP port, the prefix and the serial
+high-water mark are kept in the store (`bmux.fleet.identity.v1:<session|socket|
+tcp:host:port>`), so a restarted server mints new ids past every id it gave
+out before; a server on an ephemeral port keeps a random prefix. An agent the
+journal restores keeps its id at `generation + 1` (a request naming the old
+generation is 409 `stale agent runtime`), and so does a later launch on the
+same thread once its agent here has ended. The saved checkpoint records each
+agent's `thread_id`.
 
 See [server-agent plan](superpowers/plans/2026-10-16-bmux-server-agents.md) and
 [verification](benchmarks/2026-10-16-server-agents-verification.md). Rich foreign

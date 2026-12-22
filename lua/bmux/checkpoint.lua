@@ -27,7 +27,7 @@ local function absolute(s)
 end
 local function unique(set,id)need(not set[id],'duplicate checkpoint identity');set[id]=true end
 local terminal_keys={id=true,generation=true,cwd=true,cols=true,rows=true,history=true,launch=true,program=true,lines=true}
-local agent_keys={id=true,generation=true,provider=true,name=true,terminal_id=true,terminal_generation=true,launch=true,resume_id=true}
+local agent_keys={id=true,generation=true,provider=true,name=true,terminal_id=true,terminal_generation=true,launch=true,resume_id=true,thread_id=true}
 local function validate(input)
   object(input,{v=true,layout=true,terminals=true,agents=true});need(input.v==1,'unsupported checkpoint version')
   local layout,why=Snapshot.validate(input.layout);need(layout,why and why.message)
@@ -56,7 +56,8 @@ local function validate(input)
     need(plain(a.provider,128)and plain(a.name,256),'invalid saved agent label')
     need(a.launch=='boggart'or a.launch=='saved','invalid agent restart recipe')
     need(a.resume_id==nil or integer(a.resume_id,1),'invalid saved agent resume identity')
-    local copy={id=a.id,generation=a.generation,provider=a.provider,name=a.name,launch=a.launch,resume_id=a.resume_id}
+    need(a.thread_id==nil or plain(a.thread_id,128)and a.thread_id:match('^[%w_-]+$'),'invalid saved agent thread')
+    local copy={id=a.id,generation=a.generation,provider=a.provider,name=a.name,launch=a.launch,resume_id=a.resume_id,thread_id=a.thread_id}
     if a.terminal_id~=nil then
       local t=terminals[a.terminal_id]
       need(t and a.terminal_generation==t.generation,'dangling saved agent terminal')

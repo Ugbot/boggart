@@ -1242,6 +1242,14 @@ function M.start(opts)
   M.server, client_token = srv, token
   require('terminal.push').new(terminals,srv,(opts.terminal_limits or {}).push)
   M.fleet=require('bmux.agents').new(terminals,srv,M.layout.host_id,{executable=opts.agent_executable,max_clients=opts.agent_clients})
+  -- agent ids stay in one space per saved session or endpoint across restarts
+  -- (BMUX-143), before the journal restores agents under their old ids. An
+  -- ephemeral port names no endpoint: two such servers would share a space
+  -- and mint the same ids, so they keep a random prefix.
+  local identity=opts.session and 'session:'..opts.session or opts.socket and 'socket:'..opts.socket
+    or port~=0 and ('tcp:'..host..':'..port)or nil
+  if identity then pcall(M.fleet.registry.persist,M.fleet.registry,'bmux.fleet.identity.v1:'..identity)
+  else M.fleet.registry.identity_key=nil end
   -- the serve session and the scheduler's actors on the same roster (BMUX-161)
   require('roster').install(M,M.fleet.registry)
   -- OS notifications when an agent starts needing you, and attention cleared

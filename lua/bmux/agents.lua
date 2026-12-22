@@ -3,6 +3,24 @@ local uv=require 'uv';local json=require 'json';local Shape=require 'bmux.agentc
 local M={};local Host={};Host.__index=Host
 local ended={exited=true,failed=true,stopped=true}
 local function fail(status,message)return nil,{status=status,message=message}end
+-- a thread agent's lease (BMUX-142): held for the agent's pid, renewed well
+-- inside its time to live, dropped the moment the agent ends
+M.LEASE_TTL=30
+local thread_status={bad_request=400,not_found=404,conflict=409,forbidden=403}
+local function directory(path)local info=path and uv.fs_stat(path);return info and info.type=='directory'end
+-- argv(b, thread) -> the arguments a launch runs with. Literal args win; a
+-- Boggart default profile gets --tui, the model and effort asked for, and
+-- the session to resume: the one asked for, else the thread's.
+function M.argv(b,thread)
+  if b.args~=nil then return b.args end
+  if b.provider~='boggart'then return {}end
+  local args={'--tui'}
+  if b.model then args[#args+1]='--model';args[#args+1]=b.model end
+  if b.effort then args[#args+1]='--effort';args[#args+1]=b.effort end
+  local resume=b.resume_id or thread and thread.session_id
+  if resume then args[#args+1]='--resume';args[#args+1]=tostring(resume)end
+  return args
+end
 local function safe(value,limit)
   if type(value)~='string'then return nil end
   if not utf8.len(value)then return '(invalid UTF-8)'end
@@ -20,6 +38,10 @@ function M.new(terminals,server,host_id,opts)
     executable=opts.executable or uv.exepath(),channel='fleet:'..host_id,
     receipts=require('bmux.receipts').new(opts.max_clients)},Host)
   self.async=uv.new_async(function()self:_broadcast()end);self.async:unref()
+  -- an idle agent sends nothing, so its thread lease is renewed on a clock
+  self.lease_timer=uv.new_timer();self.lease_timer:unref()
+  local every=math.max(1,math.floor(M.LEASE_TTL*1000/3))
+  self.lease_timer:start(every,every,function()self:_renew_leases()end)
   self.registry:watch(self.channel,function()self:_changed()end)
   return self
 end
@@ -29,11 +51,47 @@ function Host:_changed()
   if self.server:clients(self.channel)>0 then self.async:send()end
 end
 function Host:_session(rec)return self.sessions[rec.id]or self.sessions[rec.parent]end
+function Host:_release_lease(s)
+  if s.lease_pid then pcall(require('threadstore').release,s.thread_id,s.lease_pid);s.lease_pid=nil end
+end
+function Host:_renew_leases()
+  if self.closed then return end
+  for _,s in pairs(self.sessions)do
+    if s.lease_pid then pcall(require('threadstore').lease,s.thread_id,s.lease_pid,M.LEASE_TTL)end
+  end
+end
+-- The thread a launch works in (BMUX-142): a new managed worktree, or an
+-- existing thread that is still open and still has its directory.
+function Host:_thread(b)
+  local TS=require('threadstore')
+  if b.worktree then
+    local w=b.worktree
+    local row,code,why=require('threadops').open{repo=w.repo or uv.cwd(),base=w.base,branch=w.branch,
+      title=b.title or b.name or b.provider,model=b.model}
+    if not row then return fail(thread_status[code]or 500,tostring(why or code))end
+    return TS.get(row.id),true
+  end
+  local row=TS.get(b.thread_id)
+  if not row then return fail(404,'unknown thread')end
+  if row.state=='removed'or row.state=='archived'then return fail(409,'thread is '..row.state)end
+  if not directory(row.cwd)then return fail(409,"the thread's directory is gone")end
+  return row
+end
+-- A thread's live agent on this server, newest first: the target of the
+-- stable alias thread:<id> (BMUX-143), which outlives agent ids and restarts.
+function Host:_by_thread(tid)
+  local found
+  for _,id in ipairs(self.registry.order)do
+    local rec=self.registry.agents[id]
+    if rec and rec.thread_id==tid and (not found or ended[found.state]or not ended[rec.state])then found=rec end
+  end
+  return found
+end
 function Host:_record(rec)
   local out={id=rec.id,generation=rec.generation or 1,provider=safe(rec.provider,128)or 'boggart',
     name=safe(rec.name or rec.kind,256)or 'agent',state=safe(rec.state,128)or 'unknown',
     activity=safe(rec.activity,256)or '',capabilities={}}
-  for _,k in ipairs{'cwd','model','error'}do if type(rec[k])=='string'then out[k]=safe(rec[k],k=='cwd'and 4096 or 1024)end end
+  for _,k in ipairs{'cwd','model','error','branch'}do if type(rec[k])=='string'then out[k]=safe(rec[k],k=='cwd'and 4096 or 1024)end end
   for _,k in ipairs{'pid','exit_status','term_signal','bytes','session_id','input_revision','draft_bytes','worker_incarnation'}do
     if Shape.integer(rec[k],k=='exit_status'and -1 or 0)then out[k]=rec[k]end
   end
@@ -129,7 +187,7 @@ end
 function Host:_prune()
   for id,s in pairs(self.sessions)do if self.registry.agents[id]~=s.rec then
     if s.structured and not s.structured.closed then s.structured:stop()end
-    self:_release_observation(s);if s.workers then s.workers:close('owning Fleet row retired',true)end;self.sessions[id]=nil
+    self:_release_observation(s);self:_release_lease(s);if s.workers then s.workers:close('owning Fleet row retired',true)end;self.sessions[id]=nil
   end end
 end
 function Host:_refresh(s)
@@ -174,9 +232,16 @@ function Host:_refresh(s)
     end
   end
   self.registry:update(s.rec.id,s.rec.generation,fields)
+  -- the session the agent runs is its thread's (BMUX-142): sessions are made
+  -- lazily inside the TUI, so the row learns it from the agent's report
+  if s.thread_id and Shape.integer(fields.session_id)and fields.session_id~=s.bound_session then
+    local TS=require('threadstore');local row=TS.get(s.thread_id)
+    if row and row.session_id~=fields.session_id then pcall(TS.set,s.thread_id,{session_id=fields.session_id})end
+    s.bound_session=fields.session_id
+  end
   if ended[fields.state]then
     if s.workers then s.workers:close('owning TUI '..fields.state)end
-    self:_release_observation(s)
+    self:_release_observation(s);self:_release_lease(s)
   end
   self:_changed()
 end
@@ -207,25 +272,59 @@ end
 function Host:_launch(b)
   self:_prune()
   if b.structured then return self:_launch_structured(b)end
+  local function live(s)return s.entry and not s.entry.frozen and not ended[s.rec.state]and not s.entry.closed end
   if b.resume_id then for _,s in pairs(self.sessions)do
-    if s.entry and not s.entry.frozen and s.rec.provider=='boggart'and tostring(s.rec.session_id)==tostring(b.resume_id)and not ended[s.rec.state]and not s.entry.closed then
+    if live(s)and s.rec.provider=='boggart'and tostring(s.rec.session_id)==tostring(b.resume_id)then
       return {agent_id=s.rec.id,generation=s.rec.generation,terminal_id=s.entry.id,terminal_generation=s.entry.generation,reused=true}
+    end
+  end end
+  -- one live agent per thread: a second launch on it is the first agent
+  if b.thread_id then for _,s in pairs(self.sessions)do
+    if live(s)and s.thread_id==b.thread_id then
+      return {agent_id=s.rec.id,generation=s.rec.generation,terminal_id=s.entry.id,terminal_generation=s.entry.generation,
+        thread_id=s.thread_id,reused=true}
     end
   end end
   local command=b.cmd or self.executable
   local executable_name=command:match('([^/\\]+)$')
   if b.provider=='boggart'and not b.cmd and executable_name~='boggart'and executable_name~='boggart.exe'then return fail(503,'Boggart CLI path must be configured on this host')end
-  local args=b.args
-  if args==nil then
-    args=b.provider=='boggart'and {'--tui'}or {}
-    if b.resume_id then args[#args+1]='--resume';args[#args+1]=tostring(b.resume_id)end
+  local thread,created
+  if b.worktree or b.thread_id then
+    local why;thread,why=self:_thread(b);if not thread then return nil,why end
+    created=why==true
+    local other=require('threadstore').lease_other(thread.id)
+    if other then return fail(409,('thread %s is leased by pid %s on %s'):format(thread.id,tostring(other.owner_pid),tostring(other.owner_host)))end
   end
-  local registered,rec=pcall(self.registry.register,self.registry,{provider=b.provider,name=b.name or b.provider,cwd=b.cwd or uv.cwd(),session_id=b.resume_id})
-  if not registered then return fail(503,'Fleet capacity reached')end
-  local record,why=self.terminals:open({cmd=command,args=args,cwd=b.cwd,cols=b.cols,rows=b.rows,history=b.history},{control=b.provider=='boggart'})
-  if not record then self.registry:retire(rec.id,1,'failed',why.message);return nil,why end
+  -- a launch that made its worktree takes it back when nothing ran in it
+  local function undo()if created then pcall(require('threadstore').discard,thread.id)end end
+  local cwd=thread and thread.cwd or b.cwd
+  local args=M.argv(b,thread)
+  local model=b.model
+  if not model and thread then
+    local okm,em=pcall(function()return require('threadmodel').effective(thread)end)
+    model=okm and type(em)=='string'and em or nil
+  end
+  local session_id=b.resume_id or thread and thread.session_id
+  -- the thread's agent is one identity (BMUX-143): relaunching on a thread
+  -- whose agent here has ended keeps that agent's id, one generation on
+  local identity=b.identity
+  if not identity and b.thread_id then
+    local prior=self:_by_thread(b.thread_id)
+    if prior and (ended[prior.state]or prior.retired)then identity={id=prior.id,generation=prior.generation+1}end
+  end
+  local registered,rec=pcall(self.registry.register,self.registry,{provider=b.provider,name=b.name or b.title or b.provider,
+    cwd=cwd or uv.cwd(),session_id=session_id,thread_id=thread and thread.id,branch=thread and thread.branch,model=model,
+    identity=identity})
+  if not registered then undo();return fail(503,'Fleet capacity reached')end
+  local record,why=self.terminals:open({cmd=command,args=args,cwd=cwd,cols=b.cols,rows=b.rows,history=b.history},{control=b.provider=='boggart'})
+  if not record then self.registry:retire(rec.id,rec.generation,'failed',why.message);undo();return nil,why end
   local entry=assert(self.terminals:find(record.id,record.generation))
   local s={rec=rec,entry=entry,restore_boggart=b.provider=='boggart'and b.cmd==nil and b.args==nil};self.sessions[rec.id]=s
+  if thread then
+    s.thread_id=thread.id
+    local pid=self.terminals:status(entry).pid
+    if pid and require('threadstore').lease(thread.id,pid,M.LEASE_TTL)then s.lease_pid=pid end
+  end
   if entry.term and b.provider=='boggart'then
     local channel=entry.term:channel()
     if channel then s.control=require('agentcontrol').new(channel,rec.id,rec.generation)
@@ -242,10 +341,13 @@ function Host:_launch(b)
     if s.control then s.control.channel:watch(function()self:_refresh(s)end)end
   end
   self:_refresh(s)
-  return {agent_id=rec.id,generation=rec.generation,terminal_id=entry.id,terminal_generation=entry.generation}
+  return {agent_id=rec.id,generation=rec.generation,terminal_id=entry.id,terminal_generation=entry.generation,
+    thread_id=thread and thread.id,branch=thread and thread.branch,cwd=thread and thread.cwd}
 end
 function Host:_command(b)
-  local rec=self.registry.agents[b.agent_id]
+  local tid=b.agent_id:match('^thread:(.+)$')
+  local rec
+  if tid then rec=self:_by_thread(tid)else rec=self.registry.agents[b.agent_id]end
   if not rec then return fail(404,'unknown Fleet agent')end
   if rec.generation~=b.generation then return fail(409,'stale agent runtime')end
   local s=self:_session(rec);if not s or not (s.entry or s.structured) then return fail(403,'agent execution is not owned by this server')end
@@ -264,7 +366,8 @@ function Host:rebind(host_id)
   self.registry:watch(self.channel,function()self:_changed()end);self:_changed()
 end
 function Host:saved(record,entry,why)
-  local rec=self.registry:register{provider=record.provider,name=record.name,cwd=entry and entry.cwd,session_id=record.resume_id}
+  local rec=self.registry:register{provider=record.provider,name=record.name,cwd=entry and entry.cwd,session_id=record.resume_id,
+    thread_id=record.thread_id,identity=record.identity}
   self.sessions[rec.id]={rec=rec,entry=entry}
   self.registry:update(rec.id,rec.generation,{state='stopped',activity='saved agent; process is inactive',error=why or 'Launch explicitly to start this saved agent'})
   return rec
@@ -281,8 +384,9 @@ end
 function Host:close()
   if self.closed then return end;self.closed=true
   self.registry:watch(self.channel,nil);self.async:close();self.server:close_streams(self.channel)
+  self.lease_timer:stop();self.lease_timer:close()
   for _,s in pairs(self.sessions)do
-    self:_release_observation(s)
+    self:_release_observation(s);self:_release_lease(s)
     if s.structured and not s.structured.closed then s.structured:stop()end
     if s.workers then s.workers:close('server stopped',true)end
     if self.registry.agents[s.rec.id]==s.rec then self.registry:retire(s.rec.id,s.rec.generation,ended[s.rec.state]and s.rec.state or 'stopped')end

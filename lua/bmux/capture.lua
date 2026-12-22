@@ -67,6 +67,8 @@ function M.collect(control,cache)
     local a={id=id,generation=rec and rec.generation or 1,provider=clean(rec and rec.provider or 'unknown',128),
       name=clean(rec and(rec.name or rec.kind)or 'Saved agent',256),launch='saved'}
     if rec and type(rec.session_id)=='number'and rec.session_id>0 then a.resume_id=rec.session_id end
+    -- the thread it works in (BMUX-142), so a restart keeps the thread:<id> alias
+    if rec and type(rec.thread_id)=='string'and rec.thread_id:match('^[%w_-]+$')and #rec.thread_id<=128 then a.thread_id=rec.thread_id end
     if s and s.entry then
       local entry=s.entry;local t=terminal(entry.id,entry.generation,entry);t.launch='saved'
       a.terminal_id,a.terminal_generation=entry.id,entry.generation
