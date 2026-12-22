@@ -163,6 +163,10 @@ dot segment gets `400`, never a file or another route.
   to the agent. See [After the pull request](#after-the-pull-request).
 - `last_activity` is the newer of the row's `updated` and the thread's newest
   event.
+- `leased` is `{pid, host}` while a live process holds the thread's owner
+  lease (this serve while the thread is bound, or another process), else
+  `null`. A client must not open a second driver on `sid` while it is set:
+  Studio's Resume picker marks such a thread `[in use]` and refuses it.
 - `task_key` is the tracker ticket the thread started from, `issue` the GitHub
   issue it works on (its own, or the ticket's linked issue); both are absent
   otherwise. See [Starting from a PR, an issue or a ticket](#starting-from-a-pr-an-issue-or-a-ticket).
@@ -1121,6 +1125,15 @@ executed". A new prompt to an interrupted thread gets the same answers. A
 session whose entry log is ahead of its stored transcript is resumed from the
 log; a log the strict reducer refuses falls back to the stored transcript with
 one logged line. The REPL's `/resume` lists interrupted sessions first.
+
+A session row marked `running` records its owner (`owner_pid`, `owner_host`
+and the process's start time). When the store opens, and again when a serve
+starts, a `running` row whose owner on this host no longer runs (or whose pid
+now names another process) becomes `interrupted` with `interrupted_at`, and
+the serve prints `N interrupted thread(s)`. Rows owned on another host, rows
+with no recorded owner and rows in any other state are left alone.
+`store.thread_list()` lists only `running` and `idle` rows, so a reaped row
+leaves it; `thread_list(true)` shows it as `interrupted`.
 
 `POST /threads/:id/resume` picks a thread back up after a restart or from the
 archive: an archived thread is unarchived, then its session is resumed, its

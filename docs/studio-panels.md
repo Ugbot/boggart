@@ -235,7 +235,10 @@ exit/failure status. **Focus pane** switches to the original Bmux pane, includin
 a pane hidden by zoom. **Stop** closes its native PTY without switching away
 from Fleet. Closing a Bmux agent tab retires its controls; natural exit preserves
 the native screen for inspection. Known live resumed Boggart sessions are focused
-instead of launched twice.
+instead of launched twice. A session another process drives (a serve that has
+its thread bound, a running agent elsewhere) is not resumed: the launcher, and
+the server-mode Resume picker, which marks such threads `[in use]`, refuse it
+and point at the Threads view.
 
 Process liveness and agent activity are separate: external rows say
 **alive / unknown** until a runtime integration supplies semantic status. The

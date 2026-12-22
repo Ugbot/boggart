@@ -50,6 +50,14 @@ function M.boggart(resume_id)
         agents.registry:control(rec.id,rec.generation,'focus');return rec
       end
     end
+    -- No pane of ours drives it; another process may (a serve with the
+    -- thread bound, a TUI elsewhere). Two drivers would interleave turns on
+    -- one transcript, so that is refused (BSTUD-87).
+    local okc,owner=pcall(function()return bog.store.session_owner(resume_id)end)
+    if okc and owner then
+      core.error('Resume %s: %s',tostring(resume_id),owner.why)
+      return nil,owner.why
+    end
   end
   return M.launch({provider='boggart',name='Boggart TUI',cmd=M.boggart_command(),args=args},{session_id=resume_id})
 end

@@ -379,6 +379,11 @@ local function view(row)
   local intr = type(meta.interrupted) == "table" and meta.interrupted or nil
   p.interrupted = intr and { reason = intr.reason, at = intr.at, turn = intr.turn } or json.null
   p.last_activity = math.max(tonumber(row.updated) or 0, last_activity[row.id] or 0)
+  -- who holds the thread's owner lease (this serve while the thread is bound,
+  -- or another process): a client must not open a second driver on its
+  -- session while one is live (BSTUD-87)
+  local okl, held = pcall(TS().lease_live, row.id)
+  p.leased = (okl and held) and { pid = row.owner_pid, host = row.owner_host } or json.null
   -- the thread's own server terminals (BMUX-203)
   p.terminals = arr(TT().list(row.id))
   return p

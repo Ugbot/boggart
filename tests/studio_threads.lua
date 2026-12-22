@@ -55,6 +55,24 @@ application.add_thread(function()
     assert(sid and found, 'the resume picker offers the thread session ' .. tostring(sid) .. ' ' .. json.encode(choices))
     F.key('Escape'); F.tick()
 
+    -- BSTUD-87: the serve ran alpha's turn and holds its owner lease, so the
+    -- picker marks it in use and picking it opens no second driver
+    local api_row = F.thread(row.id)
+    assert(type(api_row.leased) == 'table' and api_row.leased.pid, 'GET /threads says who holds the lease ' .. json.encode(api_row))
+    local pick
+    for _, c in ipairs(choices) do if c.sid == sid then pick = c end end
+    assert(pick.busy and pick.text:find('[in use]', 1, true), 'the leased thread is marked in use ' .. json.encode(pick))
+    local launched = false
+    local real_launch = joined.agents.launch
+    joined.agents.launch = function() launched = true end
+    local okr, why = joined.agents:resume_thread(pick)
+    joined.agents.launch = real_launch
+    assert(not okr and why and not launched, 'resuming a leased thread is refused, nothing is launched')
+    -- a free thread still launches
+    joined.agents.launch = function() launched = true end
+    assert(joined.agents:resume_thread({ sid = sid, name = 'alpha' }) and launched, 'a free pick launches')
+    joined.agents.launch = real_launch
+
     -- #5657 (2): Remove on a dirty thread asks before discard=1
     tv = require('core.threadsview').open(row.id)
     local cwd = F.thread(row.id).cwd

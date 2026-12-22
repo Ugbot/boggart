@@ -120,6 +120,26 @@ function Agents:choose()
     else self:launch(pick)end
   end)
 end
+-- busy_reason(row) -> text | nil: why a TUI must not be opened on the
+-- thread's session (BSTUD-87). A running or queued turn, or a live owner
+-- lease (the serve has the thread bound, or another process took it), means
+-- a driver already exists; a second one would interleave turns on one
+-- transcript. Such a thread is driven through the Threads view instead.
+function M.busy_reason(r)
+  if r.turn=='running' or r.turn=='queued' then return 'its turn is '..r.turn end
+  if r.state=='running' then return 'it is running' end
+  if r.leased then return type(r.leased)=='number' and ('pid '..r.leased..' holds it') or 'another process holds it' end
+end
+-- resume_thread(pick) -> true | nil, why: opens a Boggart TUI on the picked
+-- thread's session unless it is busy; a busy one is refused, not launched.
+function Agents:resume_thread(pick)
+  if pick.busy then
+    core.error('Resume %s: %s; open it in the Threads view',pick.name or pick.sid,pick.busy)
+    return nil,pick.busy
+  end
+  self:launch{provider='boggart',name=pick.name,resume_id=pick.sid,cwd=pick.cwd}
+  return true
+end
 -- Resume picks a thread's session from GET /threads (BSTUD-81); a typed id
 -- stays for a session no thread names. The list is read off the frame.
 function Agents:resume_picker(done)
@@ -130,7 +150,9 @@ function Agents:resume_picker(done)
     local choices={}
     for _,r in ipairs(why and {} or tstore.rows)do
       local sid=type(r.sid)=='string' and r.sid:match('^[%w_%-]+$') and #r.sid<=80 and r.sid
-      if sid then choices[#choices+1]={text=tstore.clean(r.title..'  '..r.branch..'  '..r.state),sid=sid,name=r.title,cwd=type(r.cwd)=='string' and r.cwd or nil}end
+      local busy=sid and M.busy_reason(r)
+      if sid then choices[#choices+1]={text=tstore.clean(r.title..'  '..r.branch..'  '..r.state..(busy and '  [in use]' or '')),
+        sid=sid,name=r.title,cwd=type(r.cwd)=='string' and r.cwd or nil,busy=busy}end
     end
     if #choices==0 then
       if why then core.error('Threads: %s',tstore.problem(why))end
@@ -138,7 +160,7 @@ function Agents:resume_picker(done)
     end
     choices[#choices+1]={text='Type a session ID',typed=true}
     require('shell.modal').chooser('Resume thread',choices,function(pick)
-      if pick.typed then typed()else self:launch{provider='boggart',name=pick.name,resume_id=pick.sid,cwd=pick.cwd}end
+      if pick.typed then typed()else self:resume_thread(pick)end
     end)
     if done then done(choices)end
   end)
