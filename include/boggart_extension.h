@@ -99,7 +99,7 @@ typedef struct boggart_ext_plugin {
   uint32_t flags;       /* BOGGART_EXT_FLAG_* */
   const char *const *ops; /* static, NULL-terminated list of operation names */
   void *state;          /* the plugin's own, passed back to call and shutdown */
-  /* Run one operation. On return *out/*out_len are a host->alloc buffer (or
+  /* Run one operation. On return *out and *out_len are a host->alloc buffer (or
    * NULL/0) owned by the host from then on. */
   int (*call)(void *state, const char *op, size_t op_len,
               const uint8_t *in, size_t in_len,
