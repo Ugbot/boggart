@@ -8,7 +8,16 @@
 --
 --   M.client()        the client for the joined server, or nil (not joined)
 --   M.refresh(cb)     GET /threads now; cb(problem|nil)
---   M.tick()          called from update(): re-read every POLL seconds
+--   M.tick()          called from update(): keeps the event feed open and
+--                     re-reads when it cannot
+--   M.listen(o, fn)   fn(event) for every thread event while o lives
+--   M.feed            the feed's state: "connecting", "live", "disconnected"
+--
+-- The rows follow the serve's all-threads SSE feed (GET /threads/events, the
+-- one the cTUI watches): a thread event re-reads GET /threads, so a change
+-- shows as it happens and nothing is fetched while nothing changes. Polling
+-- every POLL seconds is only the fallback while the feed is down, and a slow
+-- RESYNC re-read covers anything an event does not name.
 --   M.rows, M.error   the last answer (rows cleaned of control bytes)
 --   M.find(id)        one row
 --   M.touch(id)       a thread was focused: it becomes the most recent
@@ -19,7 +28,10 @@ local View = require "bmux.threadview"
 local M = { rows = {}, error = nil, stamp = -math.huge, revision = 0, mru = {} }
 M.MRU_MAX = 64
 M.POLL = 2.0
+M.RESYNC = 30.0
+M.RETRY = 5.0
 M.TIMEOUT_MS = 10000
+M.listeners = setmetatable({}, { __mode = "k" })
 
 function M.clean(s) return View.clean_text(tostring(s or "")):sub(1, 400) end
 
@@ -35,7 +47,7 @@ function M.client()
   if M._for ~= s then
     if M._client then M._client:close() end
     M._client, M._for, M.rows, M.error = nil, nil, {}, nil
-    M.stamp = -math.huge
+    M.stamp, M.feed, M.watch_stamp, M.again = -math.huge, nil, -math.huge, nil
     if s then
       M._client = require("bmux.threadclient").new { socket = s.socket, token = s.token, timeout_ms = M.TIMEOUT_MS }
       M._for = s
@@ -58,6 +70,8 @@ function M.refresh(cb)
   end
   if M.loading then
     if cb then M.waiters = M.waiters or {}; M.waiters[#M.waiters + 1] = cb end
+    -- an event during a read may describe a change that read missed
+    M.again = true
     return
   end
   M.loading = true
@@ -75,13 +89,49 @@ function M.refresh(cb)
     local waiters = M.waiters; M.waiters = nil
     if cb then cb(why) end
     for _, w in ipairs(waiters or {}) do w(why) end
+    if M.again then M.again = nil; M.refresh() end
     core.redraw = true
   end, nil, nil, true)
 end
 
+-- Events that change what a row shows without a thread:* name (the cTUI
+-- re-reads on the same set, lua/bmux/tuithreads.lua).
+local REFRESH = { ["permission:ask"] = true, ["permission:resolved"] = true, ["tool:result"] = true,
+  ["file:write"] = true, ["file:edit"] = true, ["question:asked"] = true, ["question:answered"] = true,
+  ["question:expired"] = true, ["question:resolved"] = true }
+
+function M.listen(owner, fn) M.listeners[owner] = fn end
+
+local function on_event(e)
+  local name = type(e) == "table" and tostring(e.event or "") or ""
+  if name:find("^thread:") or REFRESH[name] then M.refresh() end
+  for _, fn in pairs(M.listeners) do pcall(fn, e) end
+end
+
+-- A client with no feed to offer (a stand-in) is simply polled.
+local function watch(c)
+  if c.feed or c.closed or not c.watch then return end
+  M.feed, M.watch_stamp = "connecting", system.get_time()
+  c:watch {
+    on_event = function(e) if c == M._client then on_event(e) end end,
+    -- the server restarted or the replay had a gap: what we hold may be stale
+    on_reset = function() if c == M._client then M.refresh() end end,
+    on_status = function(status)
+      if c ~= M._client then return end
+      M.feed = status
+      core.redraw = true
+    end,
+  }
+end
+
 function M.tick()
-  if not M.client() then return end
-  if not M.loading and system.get_time() - M.stamp > M.POLL then M.refresh() end
+  local c = M.client()
+  if not c then return end
+  local now = system.get_time()
+  if not c.feed and not c.closed and now - (M.watch_stamp or -math.huge) > M.RETRY then watch(c) end
+  if M.loading then return end
+  local every = c.feed and M.RESYNC or M.POLL
+  if now - M.stamp > every then M.refresh() end
 end
 
 function M.find(id)

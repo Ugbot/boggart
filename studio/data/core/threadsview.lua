@@ -28,7 +28,8 @@
 -- (lua/bmux/threadclient.lua) and every line is shaped by
 -- lua/bmux/threadview.lua, so the two surfaces show the same thing. Nothing
 -- runs git here and nothing blocks a frame: requests are answered by
--- callbacks, and an op is followed by polling it until a deadline. Text from
+-- callbacks, rows follow the serve's thread event feed (core/threadstore.lua),
+-- and an op is followed by polling it until a deadline. Text from
 -- the server (titles, paths, diff lines, errors) is stripped of control bytes
 -- before it is drawn. Anything that throws work away asks first.
 local core = require "core"
@@ -57,6 +58,8 @@ function ThreadsView:new()
   self.queues = {}     -- [id] = {items, loading, error, stamp} (BMUX-196)
   self.asks = {}       -- [id] = {items, loading, error, stamp} (BMUX-206)
   self.ops = {}
+  -- the shown queue and asks follow the event feed too (BSTUD-86)
+  store.listen(self, function(e) self:on_thread_event(e) end)
   store.refresh()
 end
 
@@ -91,16 +94,33 @@ function ThreadsView:set_tab(tab)
   core.redraw = true
 end
 
+-- A thread event re-reads what the shown tab holds: the queue drains as
+-- turns end, asks come and go with the turns (a child thread's included, so
+-- any approval event counts, whoever's it is).
+function ThreadsView:on_thread_event(e)
+  local id = self.selected_id
+  if not id or type(e) ~= "table" then return end
+  local name = tostring(e.event or "")
+  if self.tab == "queue" and e.thread_id == id and name:find("^thread:") then
+    local q = self.queues[id]
+    if q and not q.loading then self:load_queue(id) end
+  elseif self.tab == "asks" and (name:find("^permission:") or name:find("^approval:")
+      or name:find("^thread:approval") or name:find("^question:")) then
+    local a = self.asks[id]
+    if a and not a.loading then self:load_asks(id) end
+  end
+end
+
 function ThreadsView:update()
   store.tick()
   if self.selected_id == nil and store.rows[1] then self:select(store.rows[1].id) end
-  -- the queue drains as turns end: re-read it while it is shown
-  if self.tab == "queue" and self.selected_id then
+  -- without a live feed nothing says when they change: re-read the shown
+  -- queue and asks every POLL seconds instead
+  if store.feed ~= "live" and self.tab == "queue" and self.selected_id then
     local q = self.queues[self.selected_id]
     if q and not q.loading and system.get_time() - (q.stamp or 0) > store.POLL then self:load_queue(self.selected_id) end
   end
-  -- asks come and go with the turns: re-read them while they are shown
-  if self.tab == "asks" and self.selected_id then
+  if store.feed ~= "live" and self.tab == "asks" and self.selected_id then
     local a = self.asks[self.selected_id]
     if a and not a.loading and system.get_time() - (a.stamp or 0) > store.POLL then self:load_asks(self.selected_id) end
   end

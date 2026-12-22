@@ -3,6 +3,7 @@
 --         the sidebar's Threads section
 --   #5657 the server-mode Resume picker lists GET /threads; Remove on a dirty
 --         thread asks before it sends discard=1, and No keeps the work
+--   BSTUD-86 the rows follow the serve's thread event feed (SSE), not polling
 -- Also: a hostile title is drawn without its control bytes.
 local application = require 'core'
 if package.config:sub(1, 1) == '\\' then application.quit(true); return end
@@ -97,6 +98,17 @@ application.add_thread(function()
     F.click_rect(yes_no('Yes'))
     F.await(function() return F.thread(row.id).state == 'removed' end, 'removed after discard')
     assert(F.git(F.repo, 'rev-parse --verify -q refs/boggart/' .. row.id .. '/final') ~= '', 'the final checkpoint keeps the work')
-    print('studio_threads: Fleet New thread -> POST /threads -> sidebar; resume picker from GET /threads; dirty remove asks before discard')
+
+    -- BSTUD-86: the rows follow the serve's SSE feed, not a 2 s poll. With
+    -- polling and the slow resync pushed out of reach, a thread made behind
+    -- Studio's back (straight at the API) still shows, because its
+    -- thread:created event re-reads the list.
+    F.await(function() return store.feed == 'live' end, 'the thread event feed is live')
+    local poll, resync = store.POLL, store.RESYNC
+    store.POLL, store.RESYNC = 1e9, 1e9
+    local live = F.ok('POST', '/threads', { title = 'by event', repo = F.repo }).thread
+    F.await(function() return store.find(live.id) end, 'a thread made elsewhere arrives by event', 10)
+    store.POLL, store.RESYNC = poll, resync
+    print('studio_threads: Fleet New thread -> POST /threads -> sidebar; resume picker from GET /threads; dirty remove asks before discard; rows follow the event feed')
   end)
 end)
