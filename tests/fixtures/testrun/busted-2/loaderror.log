@@ -1,0 +1,1 @@
+{"pendings":[],"successes":[],"failures":[],"errors":[{"message":"spec/bad_spec.lua:1: unexpected symbol near 'x'","trace":{"short_src":"spec/bad_spec.lua","currentline":1},"isError":true}],"duration":0.001}
