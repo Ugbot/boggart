@@ -32,8 +32,29 @@ function Remote:_renew_later()
     self.timer=nil;timer:close();self.renew_due=true;self:_pump()
   end);timer:unref()
 end
+-- The server's folded OSC state (lua/terminal/signals.lua) becomes the same
+-- typed events a local terminal's events() returns, so a view handles both
+-- alike. The first image after an attach carries state, not history: its
+-- title is shown, but bells and notifications rung before it are not.
+local MAX_EVENTS=256
+function Remote:_signals(view)
+  local s=view.signals;if not s then return end
+  local seen=self.signals_seen;self.signals_seen=s
+  local out=self.pending_events
+  local function add(event)if #out<MAX_EVENTS then out[#out+1]=event else self.lost_events=self.lost_events+1 end end
+  if s.title and(not seen or s.title~=seen.title)then add{type='title',text=s.title}end
+  if seen and s.bells>seen.bells then add{type='bell'}end
+  if seen and s.notifications>seen.notifications and s.notification then
+    local n=s.notification;add{type='notification',title=n.title,body=n.body,urgency=n.urgency}
+  end
+  if s.clipboard and s.clipboard.seq>self.clipboard_seen then
+    self.clipboard_seen=s.clipboard.seq
+    add{type='clipboard',selection=s.clipboard.selection,text=s.clipboard.text,query=false}
+  end
+end
 function Remote:_publish(view)
   if self.image then self.image:apply(view) end -- publish native cells before pane state
+  self:_signals(view)
   local s=self.session
   if self.wants_control and not self.busy and s and not s.controller then -- lease taken by another reader
     self.wants_control=false;self.refused=nil;self:_stop_renew();self:_clear_queue()
@@ -50,7 +71,7 @@ function Remote:_attach(tail)
     if self.session then self.session:close();self.session=nil end
     local ticket=self.attach_ticket;self.attach_ticket=nil;ticket:finish()
   end
-  self.epoch=self.epoch+1;local epoch=self.epoch
+  self.epoch=self.epoch+1;local epoch=self.epoch;self.signals_seen=nil
   self.wants_control=false;self.conflict=false;self.error=nil;self.refused=nil;self:_stop_renew();self:_clear_queue()
   local requested=tail or self.tail_rows
   local function start(ticket)
@@ -86,7 +107,8 @@ function Remote:_attach(tail)
 end
 function Remote.new(opts,changed,image)
   local self=setmetatable({id=opts.id,generation=opts.generation,tail_rows=opts.tail or 32,
-    image=image,changed=changed,admission=opts.admission,epoch=0,revision=0,cols=opts.cols or 80,rows=opts.rows or 24},Remote)
+    image=image,changed=changed,admission=opts.admission,epoch=0,revision=0,cols=opts.cols or 80,rows=opts.rows or 24,
+    pending_events={},lost_events=0,clipboard_seen=0},Remote)
   self.client=Client.new(opts);self:_clear_queue();self:_attach();return self
 end
 function Remote:status()
@@ -286,7 +308,10 @@ function Remote:process_state()
 end
 function Remote:damage()return {}end
 function Remote:ack_damage()end
-function Remote:events()return {},0 end
+function Remote:events()
+  local events,lost=self.pending_events,self.lost_events
+  self.pending_events={};self.lost_events=0;return events,lost
+end
 function Remote:focus()return ''end -- real focus is dispatched as a semantic event
 function Remote:input_state()return self.snapshot and self.snapshot.input_state or {mouse_mode='none'}end
 return Remote

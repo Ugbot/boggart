@@ -9,6 +9,10 @@ local View=require 'core.view'
 local terminal=require 'terminal'
 local Input=require 'core.terminalinput'
 local Selection=require 'core.terminalselection'
+local config=require 'core.config'
+local Clipboard=require 'terminal.clipboard'
+local ViewSignals=require 'terminal.viewsignals'
+local pane_serial=0
 local TerminalView=View:extend()
 local PALETTE={
   [0]={common.color '#3f3f46'},[8]={common.color '#6b6b72'},
@@ -45,6 +49,10 @@ function TerminalView:new(opts)
   self.mouse_buttons={}; self.custom_title=opts.title
   local cmd=opts.cmd or os.getenv('SHELL') or '/bin/sh'; self.title=opts.title or cmd:match('([^/]+)$') or 'terminal'
   self.owns_terminal=opts.terminal==nil; self.terminal=opts.terminal
+  -- OSC 52 (BMUX-319): config.terminal_clipboard, off|write|read-write.
+  -- An attached pane's reads stay denied on the server; writes reach here.
+  self.clipboard=Clipboard.policy(config.terminal_clipboard)
+  pane_serial=pane_serial+1; self.pane_id='studio-'..pane_serial
   if opts.attachment then
     assert(not opts.terminal,'choose a local terminal or remote attachment')
     self.remote=require('core.terminalremote').new(opts.attachment,function()
@@ -67,6 +75,7 @@ function TerminalView:new(opts)
     local env=opts.bmux_context and require('core.manualagents').attach(self,opts.cwd,opts.fleet_agent) or opts.env
     local t,err=terminal.open{cmd=cmd,args=opts.args,cwd=opts.cwd,env=env,control=opts.control,cols=self.cols,rows=self.rows,history=opts.history or 2000}
     self.terminal=t; if not t then self.dead=true; self.spawn_error=err end
+    if t then pcall(t.clipboard_policy,t,self.clipboard.read,self.clipboard.write)end
     if not t and self.manual_pane then require('core.manualagents').revoke(self)end
   end
   self.send_override=opts.send
@@ -199,12 +208,10 @@ function TerminalView:sync(force)
   local process=self.terminal:process_state()
   if process then self.dead=process.exited and process.eof; if process.error then self.spawn_error=process.error end end
   local events,dropped=self.terminal:events(); self.dropped_events=(self.dropped_events or 0)+dropped
-  for _,event in ipairs(events) do
-    if event.type=='title' and not self.custom_title then self.title=event.text
-    elseif event.type=='cwd' then self.cwd=event.text
-    elseif event.type=='bell' then self.bell=true
-    elseif event.type=='notification' then self.notification=event end
-  end
+  -- An attached pane's server already published its events on the bus.
+  ViewSignals.apply(self,self.terminal,events,{clipboard=self.clipboard,
+    set_clipboard=system.set_clipboard,get_clipboard=system.get_clipboard,
+    pane_id=not self.remote and self.owns_terminal and self.pane_id or nil})
   if force or geometry_changed or #damaged>0 or process then core.redraw=true end
   if was_bottom or (state.alternate and geometry_changed) then self:scroll_to_bottom() end
 end

@@ -61,6 +61,28 @@ local function input_state(input)
   for _,key in ipairs{'backarrow','ignore_keypad_numlock','alt_prefix','modify_other_keys_2','bracketed_paste','focus_reporting','focused'}do out[key]=boolean(input[key])end
   return out
 end
+-- OSC titles, bell/notification counters and a one-shot OSC 52 write
+-- (lua/terminal/signals.lua). Counters must not run backwards within a
+-- reader: that would replay bells the view already rang.
+local function signals(s,previous)
+  object(s)
+  local out={seq=number(s.seq,0,MAX),bells=number(s.bells,0,MAX),notifications=number(s.notifications,0,MAX)}
+  if s.title~=nil then out.title=text(s.title,4096)end
+  if s.notification~=nil then
+    local n=object(s.notification);out.notification={}
+    if n.title~=nil then out.notification.title=text(n.title,4096)end
+    if n.body~=nil then out.notification.body=text(n.body,4096)end
+    if n.urgency~=nil then out.notification.urgency=number(n.urgency,0,2)end
+  end
+  if s.clipboard~=nil then
+    local c=object(s.clipboard)
+    out.clipboard={seq=number(c.seq,1,MAX),selection=text(c.selection,64),text=text(c.text,65536)}
+  end
+  if previous then
+    need(out.seq>=previous.seq and out.bells>=previous.bells and out.notifications>=previous.notifications,'terminal signals ran backwards')
+  end
+  return out
+end
 function M.new(id,generation)
   identifier(id);number(generation,1,MAX)
   return setmetatable({id=id,generation=generation,view={cursor=0}},Replica)
@@ -104,6 +126,7 @@ function Replica:validate(frame)
   out.process=process(frame.process,self.id,self.generation,cols,rows)
   if frame.input_state~=nil then out.input_state=input_state(frame.input_state)
   else need(self.view.input_state==nil,'input mode state missing')end
+  if frame.signals~=nil then out.signals=signals(frame.signals,self.view.signals)end
   if frame.lease~=nil then object(frame.lease);out.lease={serial=number(frame.lease.serial,0,MAX),held=boolean(frame.lease.held)}end
   need(out.scrollback.total<=out.process.history,'history exceeds capacity')
   return out,true

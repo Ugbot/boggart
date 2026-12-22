@@ -1,5 +1,5 @@
 -- Server-owned PTYs. Client connections never own or release these objects.
-local terminal=require 'terminal';local uv=require 'uv'
+local terminal=require 'terminal';local uv=require 'uv';local Signals=require 'terminal.signals'
 local M={};local Registry={};Registry.__index=Registry
 local ended={exited=true,failed=true,stopped=true}
 local function failure(status,message)return nil,{status=status,message=message}end
@@ -24,8 +24,10 @@ function M.new(opts)
   if opts==nil then opts={}end
   local count,cells=opts.max_records or 256,opts.max_cells or 32*1024*1024
   assert(integer(count,1,4096) and integer(cells,1,128*1024*1024),'invalid terminal registry limits')
+  -- opts.clipboard: off|write|read-write (lua/terminal/clipboard.lua).
+  local clipboard=require('terminal.clipboard').policy(opts.clipboard)
   local registry=setmetatable({prefix=serve.token(12),serial=0,entries={},order={},used=0,
-    max_records=count,max_cells=cells,closed=false,listeners={},listener_errors={}},Registry)
+    max_records=count,max_cells=cells,closed=false,listeners={},listener_errors={},clipboard=clipboard},Registry)
   registry.attachments=require('terminal.attachments').new(registry,opts.attachments)
   return registry
 end
@@ -81,7 +83,13 @@ function Registry:find(id,generation)
   return entry
 end
 -- Trusted in-process observers share a single native readiness callback.
+-- A live pane keeps that callback even with no observer: its OSC events are
+-- drained on every change (lua/terminal/signals.lua), so the terminal.* bus
+-- hears them as they happen and the bounded native queue never drops them
+-- while nobody is watching. It is a readiness callback, not a poll.
+local function drains(entry)return entry.term and not entry.frozen end
 function Registry:_notify(entry,event)
+  if event~='released'and drains(entry)then pcall(Signals.drain,entry)end
   local listeners={}
   for key,callback in pairs(entry.observers or {})do listeners[#listeners+1]={key,callback}end
   for _,listener in ipairs(listeners)do
@@ -93,8 +101,10 @@ function Registry:_notify(entry,event)
       end
     end
   end
-  if entry.term and not next(entry.observers)then entry.term:watch(nil)end
+  if entry.term and not drains(entry)and not next(entry.observers)then entry.term:watch(nil)end
 end
+-- signals(entry) -> the pane's folded OSC state (lua/terminal/signals.lua).
+function Registry:signals(entry)return Signals.drain(entry)end
 function Registry:observing(entry,key)return entry.observers and entry.observers[key]~=nil or false end
 function Registry:observe(entry,key,callback)
   assert(self.entries[entry.id]==entry,'unknown terminal observer owner')
@@ -102,7 +112,7 @@ function Registry:observe(entry,key,callback)
   entry.observers=entry.observers or {};entry.observer_errors=entry.observer_errors or {}
   if callback==nil then
     entry.observers[key]=nil
-    if entry.term and not next(entry.observers)then entry.term:watch(nil)end
+    if entry.term and not drains(entry)and not next(entry.observers)then entry.term:watch(nil)end
     return true
   end
   assert(type(callback)=='function','invalid terminal observer callback')
@@ -180,6 +190,11 @@ function Registry:open(opts,bootstrap)
   local called,term,why=pcall(terminal.open,{cmd=cmd,cwd=cwd,args=args,env=env,cols=cols,rows=rows,history=history,
     control=bootstrap and bootstrap.control or false})
   if called and term then entry.term=term
+    -- Only writes: a query would need the viewer's clipboard, which lives
+    -- with the client, not this server (lua/terminal/signals.lua).
+    pcall(term.clipboard_policy,term,false,self.clipboard.write)
+    entry.observers={};entry.observer_errors={}
+    term:watch(function()self:_notify(entry,'changed')end)
   else
     entry.state='failed';entry.error=tostring(called and why or term);self.used=self.used-entry.cost;entry.cost=0
     self:_context_ended(entry)

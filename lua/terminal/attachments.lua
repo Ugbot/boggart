@@ -1,5 +1,5 @@
 -- Independent readers and one explicit, renewable input/resize controller.
-local uv=require 'uv';local json=require 'json'
+local uv=require 'uv';local json=require 'json';local Signals=require 'terminal.signals'
 local M={};local Host={};Host.__index=Host
 local function fail(status,message)return nil,{status=status,message=message}end
 local function integer(n,low,high)return type(n)=='number' and n%1==0 and n>=low and n<=high end
@@ -45,12 +45,14 @@ end
 local function stamp(host,entry,tail)
   local versions=entry.term:row_versions(window(entry,tail));local state=entry.term:state();local process=host.registry:status(entry)
   local input=entry.term:input_state()
-  return json.encode{versions,state,process,input},versions,state,process,input
+  -- A title or bell changes no cell, yet the view must still hear of it.
+  local signals=host.registry:signals(entry)
+  return json.encode{versions,state,process,input,signals.seq},versions,state,process,input,signals
 end
 function Host:capture(reader,initial)
   local entry=reader.entry
   if not entry.term then return fail(409,'terminal grid is closed')end
-  local signature,versions,state,process,input=stamp(self,entry,reader.tail)
+  local signature,versions,state,process,input,signals=stamp(self,entry,reader.tail)
   -- Whether this reader holds the lease is part of what it has seen, so a
   -- takeover reaches the previous controller now, not at its next renewal.
   local owner=entry.controller;local lease={serial=entry.lease_serial or 0,held=owner~=nil and owner.reader==reader.id}
@@ -71,15 +73,21 @@ function Host:capture(reader,initial)
     history={first=first,total=versions.history,rows=array(rows)}
   end
   if stamp(self,entry,reader.tail)~=signature then return fail(409,'terminal changed during capture; retry')end
+  -- OSC 52 text goes to whoever is typing into the pane, or to every viewer
+  -- when nobody holds input; each write is sent once, never replayed to a
+  -- later attach (BMUX-319).
+  local clipboard=signals.clipboards>reader.clipboards and (not owner or lease.held)
   local frame={v=1,id=entry.id,generation=entry.generation,attachment_id=reader.id,
     after=reader.cursor,cursor=reader.cursor+1,kind=full and 'snapshot' or 'delta',
-    cols=versions.cols,rows=versions.rows,state=state,process=process,input_state=input,scrollback=history,lease=lease}
+    cols=versions.cols,rows=versions.rows,state=state,process=process,input_state=input,scrollback=history,lease=lease,
+    signals=Signals.wire(signals,clipboard)}
   if full then frame.screen=array(screen)else frame.changes=array(changes)end
   if initial then frame.attachment_token=reader.token;frame.reader_seconds=self.ttl end
   local encoded=json.encode(frame)
   if #encoded>self.max_frame or self.bytes+#encoded-#reader.frame>self.max_bytes then return fail(503,'attachment frame capacity reached')end
   self.bytes=self.bytes+#encoded-#reader.frame
   reader.frame=encoded;reader.cursor=frame.cursor;reader.signature=seen;reader.versions=versions;reader.alternate=state.alternate
+  reader.clipboards=signals.clipboards
   return encoded
 end
 function Host:attach(entry,opts)
@@ -90,7 +98,7 @@ function Host:attach(entry,opts)
   if self.count>=self.max_readers then return fail(503,'attachment capacity reached')end
   if entry.cols*entry.rows>CELLS then return fail(413,'attachment cell limit exceeded')end
   local reader={entry=entry,generation=entry.generation,id=serve.token(12),token=serve.token(24),tail=tail,
-    expires=self.clock()+self.ttl,cursor=0,frame=''}
+    expires=self.clock()+self.ttl,cursor=0,frame='',clipboards=self.registry:signals(entry).clipboards}
   local controlled=entry.controlled;entry.controlled=true
   local frame,why=self:capture(reader,true);if not frame then entry.controlled=controlled;return nil,why end
   self.readers[reader.id]=reader;self.count=self.count+1

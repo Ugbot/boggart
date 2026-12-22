@@ -347,13 +347,16 @@ function UI:draw(tc,w,h)
   local first=math.max(1,self.index-capacity+1)
   for i=first,math.min(#self:rows(),first+capacity-1)do
     local rec=self:rows()[i];local row_y=i-first+1;local index=i
-    label(tc,0,row_y,(rec==row and '> 'or '  ')..rec.short_id..' '..rec.name..' | '..rec.state,w,rec==row)
+    -- '!' marks an unseen bell or notification; the pane's OSC title follows
+    label(tc,0,row_y,(rec==row and '> 'or '  ')..(rec.attention and '! 'or '')..rec.short_id..' '..rec.name..' | '..rec.state
+      ..(rec.title and rec.title~=''and ' | '..rec.title or ''),w,rec==row)
     self.hits[#self.hits+1]={x=0,y=row_y,w=w,run=function()self.index=index;self.selected_id=rec.remote_id end}
   end
   if not row then label(tc,0,1,'No agents. Press n to launch one.',w)end
   local bottom=math.max(2,h-3-action_count)
   if row then
-    label(tc,0,bottom-1,(row.request and row.request.summary or row.activity or '')..' | '..row.provider,w)
+    local note=row.attention and row.notification and (row.notification.title or row.notification.body)
+    label(tc,0,bottom-1,(row.request and row.request.summary or note or row.activity or '')..' | '..row.provider,w)
     local result=row.control_result
     label(tc,0,h-2,row.error or result and not result.accepted and result.error or ('PID '..tostring(row.pid or '?')..' | session '..tostring(row.session_id or '?')),w)
   end

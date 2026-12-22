@@ -46,7 +46,7 @@ clock=100;host:expire();assert(host.count==2,'connected streams retain read life
 local credentials=options(a);credentials.control_token=owner.control_token;credentials.command_seq=1
 assert(not registry:write(one.id,1,'expired\n',credentials),'passive streaming never renews execution authority')
 assert(host:detach(other,options(b)));await(function()return second.closed end)
-assert(not other.term:watch_state().active and registry:get(two.id).state=='alive')
+assert(not registry:observing(other,'attachments') and registry:get(two.id).state=='alive')
 host.max_frame=1;entry.term:feed('\27[3;1HOVERSIZED')
 await(function()return client.closed end)
 assert(host.count==0 and host.bytes==0 and registry:get(one.id).state=='alive','capture failure closes/resyncs viewer without killing PTY')

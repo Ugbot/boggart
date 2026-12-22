@@ -301,8 +301,34 @@ the bridge checks policy generation again before every clipboard publication,
 since an earlier subscriber may revoke it. Deferred consumers must recheck host
 permission before applying a clipboard side effect. `clipboard_policy()` with
 no arguments reads policy/generation; `clipboard_reply(selection, bel, text)`
-returns false for denied/invalid responses. No OS clipboard integration is
-claimed by these APIs.
+returns false for denied/invalid responses. These APIs touch no OS clipboard
+themselves; the hosts below do.
+
+### Hosts (BMUX-318, BMUX-319, BMUX-40)
+
+A server pane drains its queue in exactly one place, `lua/terminal/signals.lua`,
+from a registry observer installed when the pane opens, so events are drained
+and published on `terminal.<type>` whether or not anyone is watching. The
+drain folds them into `entry.signals`: latest title and cwd URI, bell and
+notification counters, the last notification and the last OSC 52 write.
+Everything else reads that state instead of calling `events()` itself: the
+checkpoint journal takes the cwd, attachment frames carry a `signals` object
+(title, counters, last notification, and the OSC 52 text once, to the
+controlling reader or to every reader when nobody controls input), and the
+Fleet row of an agent's pane gets `title`, `bells`, `notifications`,
+`notification` and `attention`. An attached view (`terminal.remote`) turns the
+frame back into ordinary typed events; its first image shows the title but
+does not replay older bells, notifications or clipboard writes.
+
+OSC 52 policy comes from `lua/terminal/clipboard.lua`: `off`, `write` (the
+default) or `read-write`, taken from `$BOGGART_TERMINAL_CLIPBOARD`, then the
+host setting (Studio's `config.terminal_clipboard`), then `terminal_clipboard`
+in `config.json`. An unknown value means `off`. Server panes only ever enable
+writes: a query would need the viewer's clipboard, which no reply path
+carries back. Studio's local panes answer queries under `read-write` and set
+the system clipboard under `write`, through `lua/terminal/viewsignals.lua`,
+which also publishes a local pane's events on the bus under its `studio-N`
+identity. `tests/terminal_signals.lua` covers all of this.
 
 OSC 8 also changes the active cursor's link. `src/llink.c/h` owns copied key/URI
 strings in a pool per screen. An explicit ID interns the (ID, URI) pair; each

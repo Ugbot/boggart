@@ -23,6 +23,15 @@ local function record(r)
   for _,k in ipairs{'pid','exit_status','term_signal','bytes','session_id','input_revision','draft_bytes','worker_incarnation'}do
     if r[k]~=nil then need(int(r[k],k=='exit_status'and -1 or 0),'invalid Fleet number');out[k]=r[k]end
   end
+  -- the pane's OSC title, bell/notification counts and last notification (BMUX-318)
+  if r.title~=nil then out.title=text(r.title,256,true)end
+  for _,k in ipairs{'bells','notifications'}do if r[k]~=nil then need(int(r[k],0),'invalid Fleet signal count');out[k]=r[k]end end
+  if r.notification~=nil then
+    local n=object(r.notification);out.notification={}
+    if n.title~=nil then out.notification.title=text(n.title,256,true)end
+    if n.body~=nil then out.notification.body=text(n.body,1024,true)end
+  end
+  if r.attention~=nil then need(type(r.attention)=='boolean','invalid Fleet attention');out.attention=r.attention end
   if r.parent~=nil then out.parent=identity(r.parent);need(out.parent~=out.id,'self-parented Fleet record')end
   -- a structured foreign agent (BMUX-182) executes through the server's
   -- adapter, not a terminal; its provider session is the provider's string id

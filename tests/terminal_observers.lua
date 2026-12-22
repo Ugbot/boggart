@@ -64,7 +64,8 @@ local ok,why=xpcall(function()
   local admitted,capacity=registry:observe(owner,'overflow',function()end)
   assert(not admitted and capacity.status==503)
   for i=1,8 do registry:observe(owner,'slot'..i,nil)end
-  assert(not owner.term:watch_state().active,'last unsubscribe releases native observation')
+  -- the registry's own signal drain (lua/terminal/signals.lua) stays
+  assert(owner.term:watch_state().active and not next(owner.observers),'last unsubscribe leaves only the signal drain')
   local shutdown
   registry:observe(owner,'shutdown',function(_,event)
     if event=='released'then

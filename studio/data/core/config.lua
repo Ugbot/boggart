@@ -28,5 +28,9 @@ config.line_wrap = false
 -- config.vim_mode is retired; vim:toggle and :set vim go through vimmode.
 
 config.large_file_mb = 8   -- files larger than this open read-only as lazy views (BOG-25)
+-- OSC 52 in terminal panes: "off", "write" or "read-write". Left nil, the
+-- choice falls to $BOGGART_TERMINAL_CLIPBOARD, then "terminal_clipboard" in
+-- config.json, then "write" (lua/terminal/clipboard.lua).
+config.terminal_clipboard = nil
 
 return config

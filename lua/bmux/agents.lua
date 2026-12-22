@@ -38,6 +38,13 @@ function Host:_record(rec)
     if Shape.integer(rec[k],k=='exit_status'and -1 or 0)then out[k]=rec[k]end
   end
   if type(rec.parent)=='string'or type(rec.parent)=='number'then out.parent=rec.parent end
+  -- the pane's OSC signals (BMUX-318), for a remote roster
+  if type(rec.title)=='string'then out.title=safe(rec.title,256)end
+  for _,k in ipairs{'bells','notifications'}do if Shape.integer(rec[k],0)then out[k]=rec[k]end end
+  if type(rec.notification)=='table'then
+    out.notification={title=safe(rec.notification.title,256),body=safe(rec.notification.body,1024)}
+  end
+  if rec.attention==true then out.attention=true end
   -- the one roster (BMUX-161, lua/roster.lua): which source the row is from,
   -- the thread it works in (stable across a relaunch of the same session) and
   -- its parent's thread
@@ -151,6 +158,21 @@ function Host:_refresh(s)
   fields.activity=ended[fields.state]and 'process '..fields.state or fields.activity
     or (s.control and s.control.status and fields.state or 'process alive; agent activity unknown')
   if p.error then fields.error=p.error end
+  -- The pane's OSC title, bells and notifications (BMUX-318). A new bell or
+  -- notification asks for attention the way a provider hook does; focusing
+  -- the row clears it (lua/fleet.lua).
+  if s.entry.term then
+    local signals=self.terminals:signals(s.entry)
+    fields.title=signals.title;fields.bells=signals.bells;fields.notifications=signals.notifications
+    if signals.notification then
+      local n=signals.notification;fields.notification={title=n.title,body=n.body,urgency=n.urgency}
+    end
+    local rec=s.rec
+    if signals.bells>(rec.bells or 0)or signals.notifications>(rec.notifications or 0)then
+      fields.attention=true;fields.reported_event=signals.notifications>(rec.notifications or 0)and 'notification'or 'bell'
+      fields.reported_at='signal:'..signals.seq
+    end
+  end
   self.registry:update(s.rec.id,s.rec.generation,fields)
   if ended[fields.state]then
     if s.workers then s.workers:close('owning TUI '..fields.state)end

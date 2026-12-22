@@ -1,5 +1,5 @@
 -- Native text and trusted owner metadata -> one validated checkpoint document.
-local uv=require 'uv';local C=require 'bmux.checkpoint';local M={}
+local uv=require 'uv';local C=require 'bmux.checkpoint';local Signals=require 'terminal.signals';local M={}
 local ended={exited=true,failed=true,stopped=true}
 -- Restore prints one status line under the saved text. It is not history:
 -- capture drops it, or every restart would save and replay another copy.
@@ -21,17 +21,20 @@ local function clean(s,n)
   s=s:gsub('[%z\1-\31\127]',' '):gsub('\194[\128-\159]',' ')
   if #s>n then s=s:sub(1,(utf8.offset(s,0,n+1)or n+1)-1)end;return s
 end
+-- The terminal's events are drained once, in lua/terminal/signals.lua; this
+-- reads the latest OSC 7 it folded. Draining here as well would steal the
+-- titles, bells and notifications other consumers wait for.
 function M.metadata(entry)
   if not entry.term or entry.frozen then return end
-  local events=entry.term:events()
-  for _,event in ipairs(events)do if event.type=='cwd'then
-    local host,path=event.text:match('^file://([^/]*)(/.*)$')
-    if path and(host==''or host=='localhost'or host==uv.os_gethostname())then
-      path=path:gsub('%%(%x%x)',function(hex)return string.char(tonumber(hex,16))end)
-      local info=clean(path,4096)==path and uv.fs_stat(path)
-      if info and info.type=='directory'then entry.cwd=path end
-    end
-  end end
+  local uri=Signals.drain(entry).cwd
+  if not uri or uri==entry.cwd_uri then return end
+  entry.cwd_uri=uri
+  local host,path=uri:match('^file://([^/]*)(/.*)$')
+  if path and(host==''or host=='localhost'or host==uv.os_gethostname())then
+    path=path:gsub('%%(%x%x)',function(hex)return string.char(tonumber(hex,16))end)
+    local info=clean(path,4096)==path and uv.fs_stat(path)
+    if info and info.type=='directory'then entry.cwd=path end
+  end
 end
 function M.collect(control,cache)
   local doc={v=1,layout=control.layout:snapshot(),terminals={},agents={}}
