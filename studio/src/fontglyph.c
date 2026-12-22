@@ -72,6 +72,11 @@
  * one ever asked for, and the other two atlases are never built. */
 #define SUBPIXEL_BITMAPS REN_GLYPH_PHASES
 
+/* Each phase is kept twice, once per blend polarity -- see coverage_curve.
+ * Slot = phase + SUBPIXEL_BITMAPS * polarity; light text is polarity 0, so
+ * measurement, which never draws, touches only the slots light text uses. */
+#define GLYPH_SLOTS REN_GLYPH_SLOTS
+
 /* Primary plus every fallback face, where a .ttc contributes one face per
  * subfont. Bounded because the chain is consulted linearly and a face past
  * the twentieth is not adding coverage. */
@@ -102,7 +107,7 @@ typedef struct {
   Glyph glyphs[256];
 } GlyphSet;
 
-typedef struct { GlyphSet *phase[SUBPIXEL_BITMAPS]; FontAtlas *atlas[SUBPIXEL_BITMAPS]; } Block;
+typedef struct { GlyphSet *phase[GLYPH_SLOTS]; FontAtlas *atlas[GLYPH_SLOTS]; } Block;
 
 /* One font file (or one subfont of a collection) at this RenFont's size.
  * The face reads directly out of memory owned elsewhere: font->data for the
@@ -578,7 +583,61 @@ static int pack_block(GlyphSet *set, const RawGlyph *raw, int pw, int ph) {
 }
 
 
-static GlyphSet* bake_glyphset(RenFont *font, int block, int phase) {
+/* Gamma-correct glyph blending, done in the coverage.
+ *
+ * Coverage is a fraction of a pixel, and fractions of light add in linear
+ * space. SDL's blend mixes the sRGB-encoded bytes instead, so a pixel half
+ * covered by white text on black comes out at byte 128 -- 22% of the light --
+ * where the physically right answer is 50%, byte 188. That is the thin, grey,
+ * slightly muddy look of antialiased text composited naively, and it is the
+ * opposite error for dark text on light, which comes out too heavy.
+ *
+ * The fixed-function blend cannot read the destination, so the correction
+ * cannot be applied at the blend. It is applied to the coverage instead,
+ * solved so the ordinary sRGB blend lands on the linear-space result: for
+ * light ink on a dark ground a' = srgb(a), for dark ink on a light ground
+ * a' = 1 - srgb(1 - a). Each is exact at its extreme (white on black, black
+ * on white) and close in between, and text is almost always near one or the
+ * other; ink is classed by its own luminance (ren_glyph_slot), so the ground
+ * is never needed. Intrinsic-colour emoji are pictures, not coverage, and are
+ * left alone. */
+static uint8_t coverage_curve[2][256];
+static float srgb_linear[256];   /* byte -> linear light, for classing ink */
+
+static void coverage_curves_init(void) {
+  if (coverage_curve[0][255]) { return; }
+  for (int i = 0; i < 256; i++) {
+    double c = (double) i / 255.0;
+    srgb_linear[i] = (float) (c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4));
+  }
+  for (int i = 0; i < 256; i++) {
+    double a = (double) i / 255.0;
+    double e = a <= 0.0031308 ? 12.92 * a : 1.055 * pow(a, 1.0 / 2.4) - 0.055;
+    coverage_curve[0][i] = (uint8_t) lround(e * 255.0);
+  }
+  for (int i = 0; i < 256; i++) {
+    coverage_curve[1][i] = (uint8_t) (255 - coverage_curve[0][255 - i]);
+  }
+}
+
+static uint8_t coverage_at(int slot, unsigned cov) {
+  coverage_curves_init();
+  return coverage_curve[slot / SUBPIXEL_BITMAPS][cov > 255 ? 255 : cov];
+}
+
+int ren_glyph_slot(int phase, RenColor ink) {
+  if (phase < 0) { phase = 0; }
+  if (phase >= SUBPIXEL_BITMAPS) { phase = SUBPIXEL_BITMAPS - 1; }
+  /* Relative luminance of the ink against the L* = 50 midpoint (Y = 0.18):
+   * brighter than mid-grey is read on a darker ground, and the reverse. */
+  coverage_curves_init();
+  float y = 0.2126f * srgb_linear[ink.r] + 0.7152f * srgb_linear[ink.g]
+          + 0.0722f * srgb_linear[ink.b];
+  return phase + (y < 0.18f ? SUBPIXEL_BITMAPS : 0);
+}
+
+static GlyphSet* bake_glyphset(RenFont *font, int block, int slot) {
+  int phase = slot % SUBPIXEL_BITMAPS;
   GlyphSet *set = calloc(1, sizeof(GlyphSet));if(!set)return NULL;
   RawGlyph raw[256]={0};
 
@@ -672,7 +731,7 @@ static GlyphSet* bake_glyphset(RenFont *font, int block, int phase) {
           unsigned cov = r->lcd
             ? ((unsigned) src[c * 3] + src[c * 3 + 1] + src[c * 3 + 2]) / 3u
             : src[c];
-          dst[c] = (RenColor) { .r = 255, .g = 255, .b = 255, .a = (uint8_t) cov };
+          dst[c] = (RenColor) { .r = 255, .g = 255, .b = 255, .a = coverage_at(slot, cov) };
         }
       }
     }
@@ -1145,7 +1204,7 @@ void ren_free_font(RenFont *font) {
     Block *table = font->planes[p];
     if (!table) { continue; }
     for (int b = 0; b < BLOCKS_PER_PLANE; b++) {
-      for (int s = 0; s < SUBPIXEL_BITMAPS; s++) {
+      for (int s = 0; s < GLYPH_SLOTS; s++) {
         GlyphSet *set = table[b].phase[s];
         if (!set) { continue; }
         if (set->texture && !set->shared_texture) {
@@ -1154,7 +1213,7 @@ void ren_free_font(RenFont *font) {
         if (set->image) { ren_free_image(set->image); }
         free(set);
       }
-      for(int s=0;s<SUBPIXEL_BITMAPS;s++)fontatlas_destroy(table[b].atlas[s]);
+      for(int s=0;s<GLYPH_SLOTS;s++)fontatlas_destroy(table[b].atlas[s]);
     }
     free(table);
   }
@@ -1194,7 +1253,7 @@ void ren_set_font_tab_width(RenFont *font, int n) {
   font->tab_advance = n;
   Block *table = font->planes[0];
   if (!table) { return; }
-  for (int s = 0; s < SUBPIXEL_BITMAPS; s++) {
+  for (int s = 0; s < GLYPH_SLOTS; s++) {
     if (table[0].phase[s]) { table[0].phase[s]->glyphs['\t'].xadvance = (float) n; }
   }
 }
@@ -1284,7 +1343,7 @@ RenFontMetrics ren_font_metrics(const RenFont *font) {
 }
 
 RenGlyph ren_font_glyph(RenFont *font, unsigned codepoint, int phase) {
-  assert(phase >= 0 && phase < REN_GLYPH_PHASES);
+  assert(phase >= 0 && phase < GLYPH_SLOTS);
   if (codepoint > 0x10FFFFu) { codepoint = 0xFFFDu; }
   GlyphSet *set = get_glyphset(font, codepoint, phase);
   const Glyph *g = &set->glyphs[codepoint & 255];
@@ -1306,12 +1365,12 @@ const RenCluster *ren_font_cluster(RenFont *font,const char *text,size_t length)
   return fontcluster_layout(font->clusters,font,text,length);
 }
 bool ren_font_glyph_id(RenFont *font,unsigned face_index,uint32_t id,int phase,RenGlyph *out) {
-  if(face_index>=(unsigned)font->nfaces || !id || phase<0 || phase>=SUBPIXEL_BITMAPS || !out)return false;
+  if(face_index>=(unsigned)font->nfaces || !id || phase<0 || phase>=GLYPH_SLOTS || !out)return false;
   if(!font->ids)font->ids=glyphcache_create(font_renderer,flush_glyphs);
   if(!font->ids)return false;
-  uint64_t key=((uint64_t)face_index<<34)|((uint64_t)id<<2)|(unsigned)phase;
+  uint64_t key=((uint64_t)face_index<<35)|((uint64_t)id<<3)|(unsigned)phase;
   if(glyphcache_find(font->ids,key,out))return true;
-  RawGlyph raw;int status=render_glyph(font,font->faces[face_index].face,id,phase,&raw);
+  RawGlyph raw;int status=render_glyph(font,font->faces[face_index].face,id,phase%SUBPIXEL_BITMAPS,&raw);
   if(status<0)return false;
   if(raw.w>1022 || raw.h>1022){free(raw.bits);return false;}
   size_t pixels=(size_t)raw.w*(size_t)raw.h;
@@ -1323,7 +1382,7 @@ bool ren_font_glyph_id(RenFont *font,unsigned face_index,uint32_t id,int phase,R
       if(raw.colored)image.pixels[i]=color_pixel(raw.bits+i*4);
       else {
         unsigned coverage=raw.lcd ? ((unsigned)raw.bits[i*3]+raw.bits[i*3+1]+raw.bits[i*3+2])/3 : raw.bits[i];
-        image.pixels[i]=(RenColor){.r=255,.g=255,.b=255,.a=(uint8_t)coverage};
+        image.pixels[i]=(RenColor){.r=255,.g=255,.b=255,.a=coverage_at(phase,coverage)};
       }
     }
   }

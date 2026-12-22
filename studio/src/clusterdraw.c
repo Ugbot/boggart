@@ -21,7 +21,10 @@ static bool layout(RenFont *font,const char *text,size_t length,int advance,
   const RenCluster *cluster=NULL;RenGlyph ascii={0};
   bool fast=length==1 && (uint8_t)text[0]>=32 && (uint8_t)text[0]<127;
   unsigned count=1;float intrinsic;
-  if(fast){ascii=ren_font_glyph(font,(uint8_t)text[0],0);intrinsic=(float)advance;}
+  /* Bounds never draw, so they share light ink's slots rather than baking
+   * the dark ones for nothing; ink extents are the same in both. */
+  int dark=paint ? ren_glyph_slot(0,color) : 0;
+  if(fast){ascii=ren_font_glyph(font,(uint8_t)text[0],dark);intrinsic=(float)advance;}
   else {
     cluster=ren_font_cluster(font,text,length);if(!cluster)return false;
     if(cluster->missing) {
@@ -40,7 +43,7 @@ static bool layout(RenFont *font,const char *text,size_t length,int advance,
       px=cluster->run.glyphs[i].x*scale;py=cluster->run.glyphs[i].y;
       int origin=(int)floorf(px);int phase=(int)((px-(float)origin)*REN_GLYPH_PHASES);
       if(phase<0)phase=0;if(phase>=REN_GLYPH_PHASES)phase=REN_GLYPH_PHASES-1;
-      if(!ren_font_glyph_id(font,cluster->face,cluster->run.glyphs[i].id,phase,&glyph))return false;
+      if(!ren_font_glyph_id(font,cluster->face,cluster->run.glyphs[i].id,phase+dark,&glyph))return false;
       px=(float)origin+shift;
     }
     int w=glyph.x1-glyph.x0,h=glyph.y1-glyph.y0;

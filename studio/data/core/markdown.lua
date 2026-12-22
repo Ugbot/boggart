@@ -24,17 +24,10 @@ local M = {}
 
 -- Fenced-code language -> a syntax table, or nil (no highlighter). Forward
 -- declared as a local so M.layout can reach it without a global.
-local EXT = {
-  lua = "lua", c = "c", h = "h", cpp = "cpp", cc = "cpp", ["c++"] = "cpp",
-  py = "py", python = "py", js = "js", javascript = "js", jsx = "js",
-  ts = "js", json = "json", sh = "sh", bash = "sh", zsh = "sh", shell = "sh",
-  html = "html", xml = "xml", css = "css", md = "md", markdown = "md",
-}
 local function syntax_get_for(lang)
-  if not lang or lang == "" then return nil end
-  local ext = EXT[lang:lower()] or lang:lower():match("^%w+$")
-  if not ext then return nil end
-  local syn = syntax.get("code." .. ext)
+  local file = syntax.fence_file(lang)
+  if not file then return nil end
+  local syn = syntax.get(file)
   if syn and syn.patterns and #syn.patterns > 0 then return syn end
   return nil
 end

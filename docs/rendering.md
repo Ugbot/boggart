@@ -46,10 +46,16 @@ rxi rejected as "huge dependencies," and which would break boggart's
 single-self-contained-binary property (`otool -L` shows system frameworks).
 Get most of the perceived win *without* that:
 
-- **Gamma-correct (linear-space) alpha blending** in the glyph blit. The current
-  path blends coverage in sRGB, which makes antialiased text look thin/muddy;
-  compositing in linear space is a small, contained change with a large
-  perceived-quality gain, and **no new dependency**. Do this first (Phase 1).
+- **Gamma-correct (linear-space) alpha blending** in the glyph blit — **done**.
+  SDL's fixed-function blend mixes sRGB bytes and cannot read the destination,
+  so the correction lives in the stored coverage (`fontglyph.c`,
+  `coverage_curve`): light ink gets `a' = srgb(a)`, dark ink
+  `a' = 1 - srgb(1 - a)`, each solved so the ordinary sRGB blend lands on the
+  linear-light result. Exact for white-on-black and black-on-white, close in
+  between; ink is classed by its own luminance (`ren_glyph_slot`, L* 50), so
+  each glyph is baked at most twice per phase and no background is needed.
+  Colour emoji are untouched. `tests/studio_text_blend.lua` checks that the
+  two polarities are linear complements pixel for pixel.
 - **Subpixel (LCD) rendering on stb**: rasterise glyphs at 3× horizontal
   oversampling and run an FIR filter to produce R/G/B coverage — stb supports the
   oversampling; the filter is ours. Optional, behind a setting, still no FreeType.
@@ -57,12 +63,14 @@ Get most of the perceived win *without* that:
   goal — but as a deliberate binary-size decision, the same call we made against
   libgit2, not a default.
 
-### 3. Subsyntax highlighting — code inside the transcript
-The transcript is markdown with fenced code blocks: a **subsyntax** problem, which
-is exactly what lite-xl added to its tokenizer. Borrow the subsyntax mechanism
-into `studio/data/core/tokenizer.lua` so a ```lua block inside a markdown message
-is highlighted as Lua. Pure Lua-layer borrow; high visual payoff for a chat-first
-UI.
+### 3. Subsyntax highlighting — code inside the transcript — **done**
+The transcript renderer (`markdown.lua`) already highlights a fenced block by
+its info string. The editor's tokenizer now has lite-xl's subsyntax too: a pair
+may name the language of its body (`syntax = ".lua"`, or a function of the
+opening text), and `language_md.lua` uses it so a ```lua block in a `.md` file
+is tokenized as Lua, multi-line strings and comments included. The open-block
+state is a string so the highlighter's `~=` comparison still holds; both paths
+share `syntax.fence_file` for info-string to language.
 
 ### 4. Multi-cursor — the editor behind the chat
 lite-xl's multi-cursor editing, borrowed into `docview.lua`/`doc/init.lua`.
@@ -104,14 +112,13 @@ transcript length, and frames still assert what they show.
 
 ## Phasing (value ÷ risk)
 
-1. **Gamma-correct blending** — small, contained, no dependency, immediately
-   nicer text. Lands on the current software renderer.
+1. **Gamma-correct blending** — done (coverage-side, see §2).
 2. **libuv-unified event loop** — the idle-CPU + streaming-responsiveness win;
    no renderer change required, so it can precede the GPU rewrite.
 3. **GPU retained renderer + glyph atlas** — the big visual/perf lift behind the
    unchanged `ren_*` API; keep `rencache`, keep `ui-bench` green.
-4. **Subpixel oversampling; subsyntax highlighting; multi-cursor** — polish and
-   editor-feel, each independent.
+4. **Subpixel oversampling; multi-cursor** — polish and editor-feel, each
+   independent. (Subsyntax highlighting is done, §3.)
 
 ## Notes
 

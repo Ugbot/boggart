@@ -418,7 +418,7 @@ int ren_draw_text(RenFont *font, const char *text, int x, int y, RenColor color)
     if (phase < 0) { phase = 0; }
     if (phase >= REN_GLYPH_PHASES) { phase = REN_GLYPH_PHASES - 1; }
 
-    RenGlyph glyph = ren_font_glyph(font, codepoint, phase);
+    RenGlyph glyph = ren_font_glyph(font, codepoint, ren_glyph_slot(phase, color));
     const RenGlyph *g = &glyph;
     int gw = g->x1 - g->x0;
     int gh = g->y1 - g->y0;

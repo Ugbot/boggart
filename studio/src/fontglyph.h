@@ -7,6 +7,12 @@
  * quad before another lookup can migrate an atlas. Migration/free flush pending
  * geometry before changing UVs or destroying textures. Main-thread only. */
 #define REN_GLYPH_PHASES 3
+/* A glyph lookup names a slot: its subpixel phase, plus REN_GLYPH_PHASES when
+ * the ink is dark. Coverage is stored gamma-corrected for one blend polarity
+ * (see fontglyph.c), so light and dark ink of the same glyph are different
+ * bitmaps. ren_glyph_slot picks the slot for an ink colour. */
+#define REN_GLYPH_SLOTS (REN_GLYPH_PHASES * 2)
+int ren_glyph_slot(int phase, RenColor ink);
 typedef struct {
   SDL_Texture *texture;
   int tw, th;
