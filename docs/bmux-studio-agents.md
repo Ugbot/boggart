@@ -22,7 +22,8 @@ Agent views attach to the published native terminal and initially observe
 read-only. **Take control** in the terminal header enables ordinary terminal
 input. A structured prompt cannot overwrite a human draft. Approval controls
 carry the observed request identity, so an old button cannot approve a newer
-request. Focus and mode changes preserve the terminal attachment and renderer.
+request. Every pending ask across agents, local and joined, is also
+listed in the **Inbox** tab ([approvals.md](approvals.md)). Focus and mode changes preserve the terminal attachment and renderer.
 
 Closing an agent view removes its layout reference. Disconnecting removes the
 imported Fleet rows and restores the preserved local layout. Both leave server

@@ -455,6 +455,12 @@ function SwarmView:toolbar_items()
   else
     items[#items + 1] = { key='toolbar:new-agent',label = "New agent", action = function() require("core.agentlauncher").choose() end }
   end
+  -- every pending approval across agents, this Studio's and the joined
+  -- serve's, in one place (BMUX-164)
+  local iv=package.loaded['core.inboxview'];local open_inbox=iv and iv.instance
+  local pending=open_inbox and #open_inbox:items() or (bog.approvals and bog.approvals.list and #bog.approvals.list()) or 0
+  items[#items+1]={key='toolbar:inbox',label=pending>0 and ('Inbox ('..pending..')') or 'Inbox',
+    action=function()require('core.inboxview').open()end}
   if self:live() then
     items[#items + 1] = { key='toolbar:stop',label = "Stop", tone = style.warn,
                           action = function() self:stop() end }

@@ -4,6 +4,13 @@ One list of every gated tool call a person must answer, one shape, one door
 (BMUX-163). `boggart serve` holds it; every surface (bmux Threads and its
 inbox, `boggart thread`, the console, Studio, a script with curl) is a client.
 
+Studio's **Inbox** tab (`inbox:open`, or **Inbox** on the Fleet toolbar,
+BMUX-164) shows the joined serve's list together with Studio's own local
+sub-agents' parked asks, oldest first. The selected item shows why it asks and
+the hunk it would write; **Allow** and **Deny** answer one call, **Always**
+appears only where the item lists it and asks first, and **Open** goes to the
+item's thread or its agent's Fleet row.
+
 ## Routes
 
 `GET /approvals` lists every pending ask, oldest first. `?thread=<id>` narrows

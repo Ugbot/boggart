@@ -675,6 +675,8 @@ function core.init()
     core.studio = core.try(require, "core.studio") and require "core.studio" or nil
     core.try(require, "core.workflows")
     core.try(require, "core.trackerview")
+    -- inbox:open, the cross-agent approval inbox (BMUX-164)
+    core.try(require, "core.inboxview")
     local function attach_legacy()
       if core.studio then core.try(core.studio.attach_legacy) end
     end

@@ -1,0 +1,127 @@
+-- studio_inbox: the cross-agent approval Inbox in Studio (BMUX-164). Two
+-- structured Claude Code stand-ins (tests/fixtures/foreign, BMUX-334) run on
+-- a real `boggart serve`, each asking to Edit a.txt, so GET /approvals holds
+-- two Fleet items from different agents; a local swarm-gate ask is added on
+-- Studio's side. The Inbox lists all three oldest first, the selected item's
+-- detail draws the edit's first '+' line, Deny on one serve item resolves it
+-- (GET /approvals then has 1, and the agent got a deny), Allow on the local
+-- one goes through the local gate, and Allow on the last empties the inbox.
+local application = require 'core'
+if package.config:sub(1, 1) == '\\' then application.quit(true); return end
+application.add_thread(function()
+  local json = require 'json'
+  local F = dofile('tests/studio_threads_fixture.lua')('studio_inbox', {
+    script = { { text = 'ok' } },
+    before_serve = function(F) F.stub_log = F.root .. '/stub.jsonl'; F.env = F.env .. ' FOREIGN_STUB_LOG=' .. F.q(F.stub_log) end,
+  })
+  F.run(function()
+    local IV = require 'core.inboxview'
+    local function stub_lines()
+      local out = {}
+      for l in (F.read(F.stub_log) or ''):gmatch('[^\n]+') do local ok, v = pcall(json.decode, l); if ok then out[#out + 1] = v end end
+      return out
+    end
+    local function serve_inbox() return F.ok('GET', '/approvals').approvals end
+
+    -- two agents, each with one live ask
+    local host = F.ok('GET', '/fleet').host_id
+    local seq = 0
+    local function fleet(path, body)
+      seq = seq + 1
+      body.host_id, body.client_id, body.command_seq = host, 'inbox', seq
+      return F.ok('POST', path, body)
+    end
+    local agents = {}
+    for i = 1, 2 do
+      local L = fleet('/fleet/launch', { provider = 'claude', structured = true, cwd = F.repo, name = 'asker' .. i,
+        cmd = F.cwd .. '/tests/fixtures/foreign/claude' })
+      agents[i] = L.agent_id
+      local row
+      F.await(function()
+        for _, r in ipairs(F.ok('GET', '/fleet').agents or {}) do if r.id == L.agent_id and r.capabilities.prompt then row = r end end
+        return row
+      end, 'agent ' .. i .. ' ready')
+      fleet('/fleet/commands', { agent_id = row.id, generation = row.generation, action = 'prompt',
+        text = 'ASK a.txt', input_revision = row.input_revision })
+      F.await(function() return #serve_inbox() == i end, 'ask ' .. i .. ' in GET /approvals')
+    end
+
+    -- a local sub-agent's parked ask, on Studio's own gate
+    local gate = bog.approvals
+    local local_rec = { agent_id = 'w7', name = 'bash', summary = 'make test', ts = 1 }
+    local local_decided
+    bog.approvals = {
+      get = function(id) return id == 'w7' and local_rec.decision == nil and local_rec or nil end,
+      list = function() return local_rec.decision == nil and { local_rec } or {} end,
+      decide = function(id, d) if id == 'w7' then local_rec.decision = d; local_decided = d end end,
+    }
+
+    local v = IV.open()
+    F.await(function() return #v:items() == 3 end, 'the Inbox lists both agents\' asks and the local one')
+    local items = v:items()
+    assert(items[1].source == 'studio', 'oldest first: the local ask (ts 1) leads')
+    local who = {}
+    for _, it in ipairs(items) do if it.source == 'fleet' then who[it.agent_id] = true end end
+    assert(who[agents[1]] and who[agents[2]], 'one item per agent')
+    assert(IV.who(items[1]) == 'local agent w7', 'labelled: ' .. IV.who(items[1]))
+
+    -- select the first agent's ask: the detail draws its hunk
+    local target
+    for _, it in ipairs(items) do if it.agent_id == agents[1] then target = it end end
+    local row_hit
+    F.await(function()
+      for _, h in ipairs(v.hits) do if h.item.label == 'item' and h.item.ask == target.id then row_hit = h end end
+      return row_hit
+    end, 'the item row is drawn')
+    F.click_rect(row_hit)
+    F.await(function() return v.selected_id == target.id end, 'the row selects its item')
+    local first_plus
+    F.await(function()
+      first_plus = nil
+      for _, l in ipairs(v.detail_shown or {}) do if l[1] == 'add' then first_plus = l[2]; break end end
+      return first_plus
+    end, 'the detail draws the diff')
+    assert(first_plus == '+ TWO 1', 'the first + line: ' .. tostring(first_plus))
+    local shown = {}
+    for _, l in ipairs(v.detail_shown) do shown[#shown + 1] = l[2] end
+    assert(table.concat(shown, '\n'):find('a.txt', 1, true), 'the detail names the file')
+
+    local function button(label, id)
+      return F.await(function()
+        for _, h in ipairs(v.hits) do if h.item.label == label and h.item.ask == id then return h end end
+      end, label .. ' for ' .. id)
+    end
+    -- the serve's Fleet items take allow or deny only
+    for _, h in ipairs(v.hits) do assert(not (h.item.label == 'Always' and h.item.ask == target.id), 'no Always for a Fleet agent') end
+
+    -- Deny resolves one: GET /approvals has 1, and the agent heard deny
+    F.click_rect(button('Deny', target.id))
+    F.await(function() return #serve_inbox() == 1 end, 'GET /approvals has 1 after Deny')
+    F.await(function()
+      for _, l in ipairs(stub_lines()) do
+        if l.control_response and l.control_response.response.behavior == 'deny' then return true end
+      end
+    end, 'the agent was told deny')
+    F.await(function() return v.message and v.message.text:find('Denied Edit for agent asker1', 1, true) end, 'deny reported')
+    F.await(function() return #v:items() == 2 end, 'two left')
+
+    -- Allow on the local ask goes through the local gate
+    F.click_rect(button('Allow', 'studio:w7'))
+    assert(local_decided == 'approve', 'the local gate got approve: ' .. tostring(local_decided))
+    F.await(function() return #v:items() == 1 end, 'one left')
+
+    -- Allow the other agent's ask
+    local last = v:items()[1]
+    assert(last.agent_id == agents[2], 'the second agent\'s ask is what remains')
+    F.click_rect(button('Allow', last.id))
+    F.await(function() return #serve_inbox() == 0 end, 'GET /approvals is empty')
+    F.await(function()
+      for _, l in ipairs(stub_lines()) do
+        if l.control_response and l.control_response.response.behavior == 'allow' then return true end
+      end
+    end, 'the agent was told allow')
+    F.await(function() return #v:items() == 0 end, 'Nothing needs you')
+    bog.approvals = gate
+    print('studio_inbox: asks from two agents and a local one in one Inbox; diff detail; Deny and Allow resolve them')
+  end)
+end)
