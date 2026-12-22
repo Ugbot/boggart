@@ -350,6 +350,21 @@ Generic places an extension can attach without patching core files:
 - **TUI safe point**: `tui:idle` fires when the full-screen TUI is between
   turns and about to wait for input, never while a turn runs. Handlers must
   return quickly: the prompt waits on them.
+- **cTUI Fleet sections**: `require("bmux.tuifleet").add_section{name,
+  rows, order, title, key, label, on_key}` adds a block of rows under the
+  agent list in the bmux cTUI Fleet pane, without wrapping `tuifleet.new`.
+  `rows(ctx)` runs on every draw and returns strings or `{text, color, run}`
+  (a click on a row with `run` calls `run(ctx)`); keep it cheap and
+  non-blocking, and call `tuifleet.invalidate()` when its data changes so
+  open panes redraw. `ctx` is `{ui, app, client, row, note}`, `row` being the
+  selected agent row or nil. An optional one-character `key` (not one Fleet
+  already uses) is listed with the actions as `label` and calls
+  `on_key(ctx)`. Sections draw by `order` (default 0), then name; the agents
+  keep at least half the list area. The registry is the module's, so a
+  section survives the modal being rebuilt on reconnect. A section that
+  raises shows one failure line. `tuifleet.remove_section(name)` undoes it;
+  `tuifleet.sections()` lists the names. `tests/bmux_fleet_sections.lua`
+  holds this.
 - **Session end**: `require("sessionend").register(name, fn)` runs
   `fn(session_id, reason)` once when a session is over: a headless, `-p` or
   json run finished (`headless`), the TUI or REPL exited (`tui`, `repl`), the

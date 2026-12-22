@@ -373,6 +373,8 @@ projection. `bmux.tui` routes commands and bounded pending input. The shared
 and exact uncertainty retry; Studio supplies its image adapter to that module.
 `bmux.tuifleet` supplies modal Fleet presentation through `bmux.fleetclient` and
 mounts remote records in the common registry through `bmux.fleetsource`.
+Extensions add their own rows to the Fleet pane with `tuifleet.add_section`
+(see [extending.md](extending.md), core hooks).
 `bmux.agentviews` shares existing-runtime pane lookup with Studio. Fleet painting
 skips the obscured terminal frame and preserves the grapheme under the caret.
 

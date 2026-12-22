@@ -2797,6 +2797,8 @@ list(APPEND BOGGART_BMUX_SUITES terminal_pacer)
 list(APPEND BOGGART_BMUX_SUITES terminal_flood)
 # terminal_burst: a stalled or slow viewer keeps its stream through a burst (BMUX-313)
 list(APPEND BOGGART_BMUX_SUITES terminal_burst)
+# bmux_fleet_sections: extensions add cTUI Fleet sections through a registry (BMUX-340)
+list(APPEND BOGGART_BMUX_SUITES bmux_fleet_sections)
 foreach(suite IN LISTS BOGGART_BMUX_SUITES)
   add_test(NAME ${suite}
     COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/${suite}

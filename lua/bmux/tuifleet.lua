@@ -10,7 +10,73 @@ local profiles={{text='Boggart TUI',provider='boggart',name='Boggart TUI'},
 local function label(tc,x,y,text,width,selected)
   if width>0 then tc.puts(x,y,sys.cell_take(text,width),selected and '93ddfa'or 'e1e1e6',nil,selected and {bold=true}or nil)end
 end
-function M.new(app)return setmetatable({app=app,index=1},UI)end
+-- Fleet sections (BMUX-340): extra blocks of rows drawn under the agent list,
+-- registered by extensions so they need not wrap M.new. The registry is the
+-- module's, not a modal's, because bmux.tui makes a new modal on every
+-- reconnect and a section must survive that.
+local sections={};local open_uis=setmetatable({},{__mode='k'})
+-- keys the modal already answers in Fleet mode; a section taking one would
+-- either never fire or shadow a built-in action
+local reserved={j=1,k=1,q=1,y=1,u=1,['!']=1,n=1,R=1,t=1,Enter=1,p=1,i=1,a=1,r=1,x=1,e=1,d=1,c=1,P=1}
+local function ordered()
+  local out={};for _,s in pairs(sections)do out[#out+1]=s end
+  table.sort(out,function(a,b)if a.order~=b.order then return a.order<b.order end;return a.name<b.name end)
+  return out
+end
+-- add_section{name, rows=fn(ctx), order=0, title=name, key=char, label=text,
+-- on_key=fn(ctx)}. rows returns a list of strings or {text,color,run} and is
+-- called on every draw, so it must be cheap and must not block. ctx is
+-- {ui, app, client, row (the selected agent row or nil), note=fn(text)}.
+-- A name already registered is replaced.
+function M.add_section(spec)
+  assert(type(spec)=='table','add_section: spec table required')
+  assert(type(spec.name)=='string'and spec.name~='','add_section: name required')
+  assert(type(spec.rows)=='function','add_section: rows must be a function')
+  assert(spec.order==nil or type(spec.order)=='number','add_section: order must be a number')
+  if spec.key~=nil then
+    assert(type(spec.key)=='string'and #spec.key==1,'add_section: key must be one character')
+    assert(not reserved[spec.key],'add_section: key '..spec.key..' is a built-in Fleet key')
+    assert(type(spec.on_key)=='function','add_section: on_key required with key')
+    for name,s in pairs(sections)do
+      assert(name==spec.name or s.key~=spec.key,'add_section: key '..spec.key..' already taken by '..name)
+    end
+  end
+  sections[spec.name]={name=spec.name,order=spec.order or 0,title=spec.title or spec.name,rows=spec.rows,
+    key=spec.key,label=spec.label or spec.title or spec.name,on_key=spec.on_key}
+  M.invalidate()
+end
+function M.remove_section(name)
+  local had=sections[name]~=nil;sections[name]=nil
+  if had then M.invalidate()end;return had
+end
+function M.sections()
+  local out={};for i,s in ipairs(ordered())do out[i]=s.name end;return out
+end
+-- Sections whose data changed outside a fleet event call this to get redrawn.
+function M.invalidate()
+  for ui in pairs(open_uis)do if not ui.closed then ui.app.dirty=true end end
+end
+function M.new(app)local ui=setmetatable({app=app,index=1},UI);open_uis[ui]=true;return ui end
+function UI:section_ctx(row)
+  return {ui=self,app=self.app,client=self.client,row=row,note=function(text)self:note(text)end}
+end
+-- Each section's lines (title first), with a raising section reduced to one
+-- line naming it, so one broken extension cannot take the Fleet pane down.
+function UI:section_lines(row)
+  local out={}
+  for _,s in ipairs(ordered())do
+    local ok,rows=pcall(s.rows,self:section_ctx(row))
+    out[#out+1]={text=s.title..(s.key and ' ('..s.key..')'or ''),color='93ddfa',bold=true}
+    if not ok then out[#out+1]={text='  section failed: '..tostring(rows),color='ff8787'}
+    elseif type(rows)=='table'then
+      for _,r in ipairs(rows)do
+        if type(r)=='string'then out[#out+1]={text='  '..r}
+        elseif type(r)=='table'then out[#out+1]={text='  '..tostring(r.text or ''),color=r.color,run=r.run}end
+      end
+    end
+  end
+  return out
+end
 function UI:note(text)self.message=text;self.app.message=text;self.app.dirty=true end
 function UI:failure(why)
   self:note(why.message..(self.client.pending and '; Escape closes editor, u retries the exact command'or ''))
@@ -293,6 +359,14 @@ function UI:actions(row)
   if self.client and self.client.pending and not self.client.busy then
     out[#out+1]={key='u',text='Retry pending',run=function()self:retry()end}
   end
+  for _,s in ipairs(ordered())do
+    if s.key then
+      out[#out+1]={key=s.key,text=s.label,run=function()
+        local ok,why=pcall(s.on_key,self:section_ctx(row))
+        if not ok then self:note(s.name..' failed: '..tostring(why))end
+      end}
+    end
+  end
   if not row then return out end
   local _,team=self:team(row)
   if team and #team>0 and self.client.live then
@@ -500,6 +574,23 @@ function UI:draw(tc,w,h)
     action_rows[#action_rows+1]={x=x,y=y,text=text,width=width,run=item.run};x=x+width
   end
   local action_count=y+1;local capacity=math.max(1,h-5-action_count)
+  -- Sections share the list area with the agents: the agents keep at least
+  -- half of it (one line when empty), the sections take what is left.
+  local extra=self:section_lines(row);local agent_lines=math.max(1,#self:rows())
+  local room=math.min(#extra,math.max(0,capacity-math.min(agent_lines,math.max(1,math.ceil(capacity/2)))))
+  capacity=capacity-room
+  local sy=1+math.min(agent_lines,capacity)
+  for i=1,room do
+    local l=extra[i];local yy=sy+i-1
+    if w>0 then tc.puts(0,yy,sys.cell_take(l.text,w),l.color or 'e1e1e6',nil,l.bold and {bold=true}or nil)end
+    if l.run then
+      local run=l.run
+      self.hits[#self.hits+1]={x=0,y=yy,w=w,run=function()
+        local ok,why=pcall(run,self:section_ctx(row))
+        if not ok then self:note('section failed: '..tostring(why))end
+      end}
+    end
+  end
   local first=math.max(1,self.index-capacity+1)
   for i=first,math.min(#self:rows(),first+capacity-1)do
     local rec=self:rows()[i];local row_y=i-first+1;local index=i
@@ -527,6 +618,7 @@ function UI:draw(tc,w,h)
 end
 function UI:close()
   if self.closed then return end;self.closed=true
+  open_uis[self]=nil
   if self.source then self.source:close()end
   if self.client then self.client:close()end
 end
