@@ -11,4 +11,7 @@ int bctl_request(const char *socket,const char *method,const char *path,cJSON *b
 /* Terminal verbs over the serve socket; returns -1 when verb is not one of them. */
 int bctl_terminal_verb(const char *socket,const char *verb,int argc,char **argv,int i);
 void bctl_terminal_usage(void);
+/* Layout and launch verbs over the serve socket (BMUX-37); -1 when verb is not one of them. */
+int bctl_layout_verb(const char *socket,const char *verb,int argc,char **argv,int i);
+void bctl_layout_usage(void);
 #endif

@@ -249,7 +249,7 @@ static int usage(void) {
         "       boggart ctl [--socket PATH] notify --provider NAME [JSON] < hook.json\n"
         "       boggart ctl [--socket PATH] run [--best-effort] [--provider NAME] [--name LABEL] -- COMMAND [ARG...]\n"
         "       boggart ctl hooks setup|remove [--dir DIR]   agent wrappers for shells Studio did not start\n",stderr);
-  bctl_terminal_usage();return 2;
+  bctl_terminal_usage();bctl_layout_usage();return 2;
 }
 static int run_command(wrapper *w,int argc,char **argv,int i) {
   const char *provider="custom",*name=NULL;int best_effort=0;
@@ -278,7 +278,9 @@ int boggart_ctl_main(int argc,char **argv) {
   /* Terminal verbs talk to the serve that owns the terminals, not the pane
    * socket: --socket names that serve for them. */
   if(curl_global_init(CURL_GLOBAL_DEFAULT)!=CURLE_OK)return 1;
-  int terminal=bctl_terminal_verb(serve,verb,argc,argv,i);curl_global_cleanup();
+  int terminal=bctl_terminal_verb(serve,verb,argc,argv,i);
+  if(terminal<0)terminal=bctl_layout_verb(serve,verb,argc,argv,i);
+  curl_global_cleanup();
   if(terminal>=0)return terminal;
   if(!strcmp(verb,"run"))return run_command(&w,argc,argv,i);
   if(!strcmp(verb,"notify"))return notify(&w,argc,argv,i);

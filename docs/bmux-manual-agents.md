@@ -370,3 +370,47 @@ value at start, or `--since N`. `send-text`/`send-keys --wait-prompt` read the
 counter before sending, so a command that finishes before the first poll still
 counts. The shell must emit OSC 133 marks (shell integration, or a prompt that
 includes `\e]133;A\a`).
+
+## Building layouts and launching agents from a script (BMUX-37)
+
+The same serve socket edits the workspace > surface > pane hierarchy that
+Studio and the cTUI show ([the layout host](bmux-layout-host.md)), and launches
+agents into it through the server's Fleet
+([server agents](bmux-server-agents.md)). Verb names follow cmux's where they
+were free.
+
+```sh
+boggart ctl tree                            # one line per workspace, surface, pane and view
+boggart ctl tree --json                     # the exact GET /layout snapshot
+boggart ctl new-workspace --title build     # prints the new workspace id
+boggart ctl new-split right                 # prints the new pane id
+boggart ctl launch -p 2 --name tests -- /bin/sh   # JSON: agent_id, terminal_id, pane_id, ...
+boggart ctl launch --split down --provider boggart  # a Boggart TUI beside the focused pane
+boggart ctl attach -p 1 --terminal ID       # show an existing terminal (or --agent ID)
+boggart ctl new-surface --title logs        # prints the new surface id
+boggart ctl focus-pane -p 1                 # zoom-pane, swap-pane TARGET, balance
+boggart ctl rename-workspace build-2        # rename-surface, rename-view [--view V]
+boggart ctl close-view -p 3                 # close-surface, close-workspace
+```
+
+Scope options are `-w WORKSPACE`, `-s SURFACE` and `-p PANE`; each defaults to
+the selected workspace, its selected surface and that surface's focused pane.
+`select-workspace`, `select-surface` and `focus-pane` must name their target.
+Each edit reads the snapshot, resolves the scope and sends one command with the
+snapshot's `host_id` and `revision`. A stale revision (409) changed nothing on
+the host, so the command is rebuilt against a fresh snapshot and sent again, at
+most four times; any other failure is reported and never retried.
+
+`launch` sends `POST /fleet/launch` (a command after `--` makes a `custom`
+agent unless `--provider` says otherwise; none launches a Boggart TUI) and then
+shows the agent's view in the scoped pane, or in a new split with `--split
+DIR`; `--no-view` only launches. The pane is checked before anything starts.
+Closing a view drops the reference only: the agent and its terminal keep
+running until stopped. The launched terminal is a server pane, so
+`boggart ctl run` and `ctl notify` inside it report to the same Fleet.
+
+`tests/bmux_ctl_layout.lua` is the no-GUI gate script: it creates a workspace,
+splits it, launches an agent, sends input, reads the screen, waits for a
+prompt and has a hook in the agent's pane report a notify that the Fleet shows
+as attention, all over the socket; then it exercises the remaining verbs and
+their refusals.
