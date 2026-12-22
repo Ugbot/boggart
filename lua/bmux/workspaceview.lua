@@ -11,11 +11,13 @@
 -- check over a range of widths.
 --
 --   M.model(snapshot, meta[, agent]) -> { rows = { row... }, selected = index? }
---     meta(terminal_id) -> { cwd=, git=state|false|nil, ports={n...} } | nil
+--     meta(terminal_id) -> { cwd=, git=state|false|nil, ports={n...}, pr=? } | nil
+--       pr: the pull request of the thread working in that checkout
+--       (M.thread_pr over GET /threads, a bmux.threadview pr_of table)
 --     agent(agent_id) -> a Fleet record (bmux.fleetsnapshot) | nil
 --   row = { id=, index=, title=, selected=, panes=, terminals=, cwd=,
 --           branch=?, detached=, dirty=, files=, ahead=, behind=, added=,
---           removed=, ports={n...}, attention=n, note=text? }
+--           removed=, ports={n...}, pr=?, attention=n, note=text? }
 --
 -- An agent view counts as the terminal its Fleet record runs in, so its cwd,
 -- branch and ports show like a plain pane's. attention is how many of the
@@ -147,6 +149,7 @@ function M.model(snapshot, meta, agent)
         row.ahead, row.behind = g.ahead or 0, g.behind or 0
         row.added, row.removed = g.added or 0, g.removed or 0
       end
+      if type(m.pr) == 'table' and math.type(m.pr.number) == 'integer' then row.pr = m.pr end
     end
     if row.selected then model.selected = i end
     model.rows[#model.rows + 1] = row
@@ -176,6 +179,33 @@ function M.git_text(row)
   return table.concat(parts, ' ')
 end
 
+-- thread_pr(threads, cwd, branch) -> the pull request shown for a pane in
+-- cwd on branch: that of the thread whose worktree holds cwd (the deepest,
+-- when worktrees nest), only while the checkout is still on the thread's
+-- branch, since a pane that switched away is no longer that PR's work.
+-- threads are bmux.threadview rows ({cwd=, branch=, pr=}).
+function M.thread_pr(threads, cwd, branch)
+  if type(cwd) ~= 'string' or cwd == '' then return nil end
+  local best, depth
+  for _, t in ipairs(type(threads) == 'table' and threads or {}) do
+    local root = type(t) == 'table' and type(t.cwd) == 'string' and t.cwd:gsub('/+$', '') or nil
+    if root and root ~= '' and t.pr and (cwd == root or cwd:sub(1, #root + 1) == root .. '/')
+      and (not branch or not t.branch or t.branch == '' or t.branch == branch)
+      and (not depth or #root > depth) then
+      best, depth = t.pr, #root
+    end
+  end
+  return best
+end
+
+-- the pull request line: "PR #7 ok", "PR #7 x2" (two checks failing),
+-- "PR #7 merged": bmux.threadview's badge, so the thread list and the
+-- sidebar say the same thing about one PR
+function M.pr_text(row)
+  if not row.pr then return nil end
+  return 'PR ' .. require('bmux.threadview').pr_badge(row.pr)
+end
+
 function M.ports_text(row)
   if #row.ports == 0 then return nil end
   local p = {}
@@ -192,9 +222,9 @@ function M.note_text(row)
   if row.note then return M.GLYPH.note .. ' ' .. row.note end
 end
 
--- lines(model, width[, opts]) -> { {text=, row=index, kind='title'|'note'|'git'|'cwd'|'ports', selected=} }
--- The vertical sidebar: a title line per workspace, then its branch, path
--- and ports indented under it. opts.home overrides $HOME (tests).
+-- lines(model, width[, opts]) -> { {text=, row=index, kind='title'|'note'|'git'|'pr'|'cwd'|'ports', selected=} }
+-- The vertical sidebar: a title line per workspace, then its branch, pull
+-- request, path and ports indented under it. opts.home overrides $HOME (tests).
 function M.lines(model, width, opts)
   opts = opts or {}
   local out = {}
@@ -209,6 +239,8 @@ function M.lines(model, width, opts)
     if n then add('   ' .. n, row, 'note') end
     local g = M.git_text(row)
     if g then add('   ' .. g, row, 'git') end
+    local pr = M.pr_text(row)
+    if pr then add('   ' .. pr, row, 'pr') end
     if row.cwd then
       local p = M.short_path(row.cwd, opts.home)
       if dw(p) + 3 <= width then add('   ' .. p, row, 'cwd')

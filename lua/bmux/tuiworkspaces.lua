@@ -7,7 +7,8 @@
 -- spawn cwd. The client shares the server's machine (the control socket is
 -- local), so it reads the rest from the kernel: sys.proc_tree gives the
 -- shell's current cwd (after `cd`) and the TCP ports its process tree listens
--- on, gitwatch the git state of that cwd. A pid this client cannot see
+-- on, gitwatch the git state of that cwd, GET /threads the pull request of
+-- the thread whose worktree that is. A pid this client cannot see
 -- (another pid namespace) keeps the spawn cwd and shows no ports.
 --
 -- Nothing here runs on a timer of its own. A refresh is asked for when the
@@ -41,7 +42,7 @@ end
 function S:suspend()
   if self.closed then return end
   self.git:close(); self:_git()
-  self.records, self.procs, self.last, self.revision = {}, {}, nil, nil
+  self.records, self.procs, self.last, self.revision, self.threads = {}, {}, nil, nil, nil
   self.fetching, self.epoch = false, (self.epoch or 0) + 1
 end
 
@@ -53,7 +54,9 @@ function S:meta(id)
   local cwd = proc and proc.cwd or rec.cwd
   local ports = {}
   for _, l in ipairs(proc and proc.listen or {}) do ports[#ports + 1] = l.port end
-  return { cwd = cwd, git = cwd and self.git:get(cwd), ports = ports, state = rec.state }
+  local g = cwd and self.git:get(cwd)
+  local pr = cwd and require('bmux.workspaceview').thread_pr(self.threads, cwd, type(g) == 'table' and g.branch or nil)
+  return { cwd = cwd, git = g, ports = ports, state = rec.state, pr = pr }
 end
 
 -- agent(id) -> the Fleet record for an agent view: app.fleet.client is the
@@ -82,13 +85,27 @@ function S:_fetch(offset, acc, pages)
     for _, rec in ipairs(page.terminals or {}) do if type(rec) == 'table' and rec.id then acc[rec.id] = rec end end
     local nxt = page.next_offset
     if type(nxt) == 'number' and pages < M.MAX_PAGES then self:_fetch(nxt, acc, pages + 1); return end
-    self.fetching = false
-    self.records = acc
-    self:_scan()
-    -- the draw this asks for must not schedule another look, or the
-    -- sidebar would poll itself once a second forever
-    self.drawn_own = true
-    self.app.dirty = true
+    self:_threads(epoch, function()
+      self.fetching = false
+      self.records = acc
+      self:_scan()
+      -- the draw this asks for must not schedule another look, or the
+      -- sidebar would poll itself once a second forever
+      self.drawn_own = true
+      self.app.dirty = true
+    end)
+  end)
+end
+
+-- the threads and their pull requests, in the same look (one draw for
+-- both); a server without threads, or an error, leaves the PR field empty
+function S:_threads(epoch, done)
+  local transport = self.app.client and self.app.client.transport
+  transport:request('GET', '/threads?view=active', nil, function(why, list)
+    if self.closed or self.epoch ~= epoch then return end
+    local threads = not why and type(list) == 'table' and (list.threads or list) or nil
+    self.threads = type(threads) == 'table' and require('bmux.threadview').rows(threads) or {}
+    done()
   end)
 end
 

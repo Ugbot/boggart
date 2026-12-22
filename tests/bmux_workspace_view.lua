@@ -5,7 +5,8 @@
 -- a workspace with no terminal has none of these. The vertical sidebar and
 -- the horizontal tabs fit every width from 0 to 80 (the tracker_view rule:
 -- no line wider than asked), keep the end of a long path, and map a line
--- back to its workspace for a click.
+-- back to its workspace for a click. A row's pull request is the one of the
+-- thread whose worktree holds its focused pane's cwd (GET /threads).
 local passed, failed = 0, 0
 local function ok(c, n) if c then passed = passed + 1 else failed = failed + 1; io.write("FAIL: ", n, "\n") end end
 local function eq(a, b, n) ok(a == b, n .. " (" .. tostring(a) .. " ~= " .. tostring(b) .. ")") end
@@ -139,6 +140,72 @@ for w = 0, 40 do
   for _, l in ipairs(View.lines(am, w, { home = HOME })) do
     ok(View.display_width(l.text) <= w, "agent lines fit width " .. w)
   end
+end
+
+-- the pull request (BMUX-43): a pane's PR is that of the thread whose
+-- worktree holds its cwd, the deepest when worktrees nest, and only while
+-- the checkout is still on the thread's branch
+local TV = require('bmux.threadview')
+local threads = TV.rows({
+  { id = 't_aaaa', title = 'App', cwd = '/home/u/src/app', branch = 't/x',
+    pr = { number = 7, state = 'open', checks = { state = 'failure', failed = 2 } } },
+  { id = 't_bbbb', title = 'Nested', cwd = '/home/u/src/app/web/', branch = 't/x',
+    pr = { number = 9, state = 'open', checks = { state = 'success', passed = 3 } } },
+  { id = 't_cccc', title = 'No PR', cwd = '/home/u/src/other', branch = 'main' },
+  { id = 't_dddd', title = 'Merged', cwd = '/home/u/src/done', branch = 'd',
+    prs = { { number = 4, url = 'https://example.invalid/pr/4', state = 'merged' } } },
+})
+eq((View.thread_pr(threads, '/home/u/src/app/web/x', 't/x') or {}).number, 9, "the deepest worktree holding the cwd")
+eq((View.thread_pr(threads, '/home/u/src/app', 't/x') or {}).number, 7, "the worktree itself")
+eq(View.thread_pr(threads, '/home/u/src/app', 'main'), nil, "a checkout switched off the thread's branch is not its PR")
+eq((View.thread_pr(threads, '/home/u/src/app', nil) or {}).number, 7, "branch not read yet: the worktree decides")
+eq(View.thread_pr(threads, '/home/u/src/application', 't/x'), nil, "a sibling directory with a shared prefix is not inside")
+eq(View.thread_pr(threads, '/home/u/src/other', 'main'), nil, "a thread without a PR gives none")
+eq((View.thread_pr(threads, '/home/u/src/done', 'd') or {}).number, 4, "the PR link the thread keeps")
+eq(View.thread_pr(nil, '/home/u/src/app', 't/x'), nil, "no threads, no PR")
+meta['term-b'].pr = View.thread_pr(threads, meta['term-b'].cwd, meta['term-b'].git.branch)
+meta['term-d'].pr = View.thread_pr(threads, '/home/u/src/done', 'd')
+local pm = View.model(snapshot, function(id) return meta[id] end)
+eq(pm.rows[1].pr.number, 9, "the row carries its focused pane's PR")
+eq(View.pr_text(pm.rows[1]), 'PR #9 ok', "checks passing, said in words")
+eq(View.pr_text(pm.rows[2]), 'PR #4 merged', "a merged PR says so")
+eq(View.pr_text(pm.rows[3]), nil, "no PR, no line")
+local prl
+for _, l in ipairs(View.lines(pm, 40, { home = HOME })) do if l.kind == 'pr' and l.row == 1 then prl = l.text end end
+eq(prl, '   PR #9 ok', "the PR line sits under the branch")
+for w = 0, 40 do
+  for _, l in ipairs(View.lines(pm, w, { home = HOME })) do ok(View.display_width(l.text) <= w, "PR lines fit width " .. w) end
+end
+meta['term-b'].pr = { number = 7, state = 'open', checks = { state = 'failure', failed = 2 } }
+eq(View.pr_text(View.model(snapshot, function(id) return meta[id] end).rows[1]), 'PR #7 x2', "failing checks: x and how many")
+
+-- the metadata source (bmux.tuiworkspaces) reads GET /threads in the same
+-- look as the terminal list and gives each terminal its thread's PR
+do
+  local Meta = require('bmux.tuiworkspaces')
+  local asked = {}
+  local transport = { request = function(_, method, path, _, cb)
+    asked[#asked + 1] = method .. ' ' .. path
+    if path:find('^/terminals') then
+      cb(nil, { terminals = { { id = 'term-x', state = 'exited', cwd = '/nonexistent/wt/sub' } } })
+    elseif path:find('^/threads') then
+      cb(nil, { threads = { { id = 't_eeee', title = 'W', cwd = '/nonexistent/wt', branch = 'w',
+        pr = { number = 12, state = 'open', checks = { state = 'pending', pending = 1 } } } } })
+    end
+  end }
+  local app = { client = { transport = transport, status = 'live', revision = 1, view = function()
+    return { selected_workspace_id = 'w1', workspaces = { { id = 'w1', title = 'W', selected_surface_id = 's1', surfaces = {
+      { id = 's1', focused_pane_id = 'p1', tree = leaf('p1', { term('v1', 'term-x') }, 'v1') } } } } }
+  end } }
+  local src = Meta.new(app, { poll_ms = 0 })
+  src:tick()
+  ok(asked[2] == 'GET /threads?view=active', "the threads are read with the terminals: " .. table.concat(asked, ', '))
+  local row = src:model().rows[1]
+  eq(row.pr and row.pr.number, 12, "the terminal's thread PR reaches the row")
+  eq(View.pr_text(row), 'PR #12 ..', "pending checks")
+  src:suspend()
+  eq(src.threads, nil, "suspended, the threads are dropped with the rest")
+  src:close()
 end
 
 local none = View.lines(View.model(nil), 30)

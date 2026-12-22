@@ -68,6 +68,7 @@ expansion.
 ▸ 1 Checkout
    ! 1 needs you: Build done
    ⎇ side/x ● 2 ↑1 +12 -3
+   PR #7 ok
    ~/src/app
    ⇄ :3000 :5173
   2 Docs
@@ -76,7 +77,10 @@ expansion.
 `▸` marks the selected workspace; `⎇` the branch (a detached head shows its
 short sha and says "(detached)"), `● n` the files git reports changed or
 untracked, `↑`/`↓` commits ahead of / behind the upstream, `+a -r` the lines
-changed against HEAD, `⇄` the TCP ports the workspace's processes listen on.
+changed against HEAD, `PR #n` the pull request of the thread whose worktree
+the pane sits in, while it is still on the thread's branch (`ok`, `x2` for two
+failing checks, `..` pending, `merged`, `closed`: the thread list's badge),
+`⇄` the TCP ports the workspace's processes listen on.
 The focused pane speaks for its workspace's path and git state; ports are
 every terminal's in the workspace. A long path keeps its end. An agent pane
 counts as the terminal its Fleet record runs in; `! n` says how many of the
@@ -91,7 +95,8 @@ descendants and their listening sockets from the kernel (libproc on macOS,
 `git diff --numstat HEAD` for each repository once, on libuv's threadpool, and
 again when its git directory, common directory or working tree changes (file
 events), with a 5 s poll only as a fallback for what the platform's watch
-misses. A branch switch shows within about 10 ms: on a change in the git
+misses. The thread list (`GET /threads?view=active`) is read in the same look
+as the terminal list, for the PR field. A branch switch shows within about 10 ms: on a change in the git
 directory it reads `HEAD` itself before the `git status` that follows
 (`tests/gitwatch.lua` holds it under 100 ms). The process scan runs when the sidebar draws (a pane's output, a
 layout change, a git change), at most once a second, so idle panes cost
