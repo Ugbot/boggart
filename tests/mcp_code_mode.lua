@@ -336,7 +336,9 @@ do
   put("l3", line(3, "exec", { program = "return tools.call('_sleep', { ms = 20000 })", intent = "held",
                               wait_ms = 20000 }))
   put("l4", json.encode({ jsonrpc = "2.0", method = "notifications/cancelled", params = { requestId = 3 } }) .. "\n")
-  local cmd = string.format("cd %q && (cat l1; sleep 1.5; cat l2; cat l3; sleep 0.5; cat l4; sleep 0.5) | "
+  -- The first run waits for the pool's first worker to boot (BBONE-120), so
+  -- the gaps leave room for a slow boot on a loaded machine.
+  local cmd = string.format("cd %q && (cat l1; sleep 4; cat l2; cat l3; sleep 1.5; cat l4; sleep 1) | "
     .. "env -u BOGGART_HEADLESS_POLICY %q --eval child.lua 2>/dev/null", dir, uv.exepath())
   local t0 = uv.hrtime()
   local p = io.popen(cmd)
@@ -353,7 +355,7 @@ do
   eq(sc(2).status, "done", "stdio: the run finished while nobody was calling")
   eq(sc(2).output, "six", "stdio: with its output")
   eq(sc(3).status, "cancelled", "stdio: notifications/cancelled reached the held exec")
-  ok(took < 10, "stdio: the held exec answered at the cancel, not its wait_ms (" .. string.format("%.1f", took) .. " s)")
+  ok(took < 16, "stdio: the held exec answered at the cancel, not its wait_ms (" .. string.format("%.1f", took) .. " s)")
   for _, n in ipairs({ "child.lua", "l1", "l2", "l3", "l4" }) do os.remove(dir .. "/" .. n) end
   os.remove(dir)
 end

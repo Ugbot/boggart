@@ -1083,9 +1083,10 @@ local function deliver(run,name,r)
   end
   return r
 end
-local function scoped_tool_call(name, args)
-  local run=run_scopes[coroutine.running()]
-  if not run then return M.run(name,args) end
+-- budgeted_call(run, name, args): one tools.call charged to `run`. The
+-- executor pool (lua/execpool.lua) charges a pooled program's calls here, in
+-- this process, with the same run object, so a worker cannot spend past them.
+local function budgeted_call(run, name, args)
   if run.inflight>=run.fanout then
     return deliver(run,name,M.err(M.ERR.resource,"tools.call fan-out cap: %d calls are already in flight in this run; "
       .."finish those before starting more",run.fanout))
@@ -1118,6 +1119,11 @@ local function scoped_tool_call(name, args)
   end
   return deliver(run,name,r)
 end
+local function scoped_tool_call(name, args)
+  local run=run_scopes[coroutine.running()]
+  if not run then return M.run(name,args) end
+  return budgeted_call(run,name,args)
+end
 -- A fresh budget for one program run; `limits` may lower (or, for trusted
 -- callers, raise) any field of M.LIMITS it names.
 -- pins: the saved tools (model-authored bodies) as they stood when the run
@@ -1148,7 +1154,7 @@ M.new_run=new_run
 M.program_reports=M.program_reports or {}
 function M.open_report(token,opts)
   opts=opts or {}
-  local rep={declared_only=opts.declared_only and true or false,
+  local rep={declared_only=opts.declared_only and true or false,pool=opts.pool and true or false,
     results=require("resultshape").recorder(),refused={}}
   M.program_reports[token]=rep
   return rep
@@ -2270,12 +2276,18 @@ function M.restrict_coroutine(co,memory_kb)
 end
 -- A running-time clock: wall-clock elapsed, minus the time the program spent
 -- yielded out of its protected resume (see M.LIMITS on why waits do not count).
+-- M.waited_ns: time this process spent blocked outside any program, waiting
+-- on another process to answer for it (an exec worker waiting on its parent
+-- for a tool call, lua/execworker.lua). Such a wait does not yield, so the
+-- protected resume cannot see it; every clock running across it skips it.
+M.waited_ns=M.waited_ns or 0
+function M.note_wait(ns) M.waited_ns=M.waited_ns+ns end
 local function run_clock(wall_ms)
   local hrtime=require("uv").hrtime
-  return {wall_ms=wall_ms,start=hrtime(),paused=0,now=hrtime}
+  return {wall_ms=wall_ms,start=hrtime(),paused=0,now=hrtime,waited0=M.waited_ns}
 end
 local function clock_expired(clock)
-  return clock and (clock.now()-clock.start-clock.paused) > clock.wall_ms*1e6
+  return clock and (clock.now()-clock.start-clock.paused-(M.waited_ns-(clock.waited0 or 0))) > clock.wall_ms*1e6
 end
 -- The deadline a program runs under: the host default, shortened (never
 -- lengthened or removed) by a caller's request.
@@ -3034,11 +3046,57 @@ M.register("list", {
 -- Runs in the same capable-but-
 -- isolated sandbox generated tools use (it cannot clobber harness globals) and
 -- is bounded by an instruction budget so a runaway loop cannot wedge the turn.
+-- The parent's half of a pooled program (BBONE-120, lua/execpool.lua): the
+-- program runs in a `boggart exec-worker` child, and each crossing it makes
+-- comes back here to be admitted. A tools.call is charged to this run's
+-- budget and passes this run's report (budgeted_call), on this coroutine, so
+-- it meets the authority the lua call itself was admitted under -- the
+-- code-mode floor included. A sys.* or registry crossing is an invoke.call
+-- like the in-process one. While a crossing runs, this coroutine is scoped to
+-- the run, so saved tools resolve to the run's pins and a nested lua program
+-- goes to the pool too, not into this process.
+local pooled_runs=setmetatable({}, {__mode="k"})
+local function pooled_lua(code, a, rep)
+  local pool=require("execpool")
+  local run=new_run()
+  run.report=rep
+  pooled_runs[run]=true
+  local function admit(msg)
+    if msg.string then
+      local ok,r=pcall(budgeted_call,run,msg.name,msg.args)
+      -- a declared-success failure (deliver) is raised in the program, there
+      if not ok then return {t="reply",raise=tostring(r)} end
+      return {t="reply",result=r}
+    end
+    local result,err=require("invoke").call(nil,msg.name,msg.args)
+    return {t="reply",result=result,err=err}
+  end
+  local text,why=pool.run({code=code,timeout_ms=M.deadline_ms(a.timeout_ms)},function(msg)
+    local co=coroutine.running()
+    local prev=run_scopes[co]
+    run_scopes[co]=run
+    local ok,reply=pcall(admit,msg)
+    run_scopes[co]=prev
+    if not ok then return {t="reply",err={code=M.ERR.runtime,message=tostring(reply),retryable=false}} end
+    return reply
+  end)
+  if not text then return M.err(M.ERR.capability,"lua: exec worker: %s",tostring(why)) end
+  return text
+end
+local function in_pooled_run()
+  local run=run_scopes[coroutine.running()]
+  return run~=nil and pooled_runs[run]==true
+end
+
 local function tool_lua(a)
   local code = type(a) == "table" and a.code or nil
   if type(code) ~= "string" or code == "" or #code>1024*1024 then
     return "Tool error: lua expects { code = \"<lua source>\" }"
   end
+  -- A host that asked for the pool (mcpcode, through its report), or a lua
+  -- call made from a pooled program: run it in a worker process.
+  local rep = type(a._report) == "string" and M.program_reports[a._report] or nil
+  if (rep and rep.pool) or in_pooled_run() then return pooled_lua(code, a, rep) end
   local out,output_bytes = {},0
   local sources = {}
   local env = tool_env(sources)
@@ -3878,12 +3936,17 @@ for name, def in pairs(require("skills").tools) do M.register(name, def) end
 -- discover which skills fit a task before granting them. See lua/skillrouter.lua.
 for name, def in pairs(require("skillrouter").tools) do M.register(name, def) end
 
+-- An exec worker (lua/execworker.lua, BBONE-120) runs only the lua tool's own
+-- body; every tool a program calls is the parent's. So its boot skips the
+-- tool files and skills, which are most of what a boot costs in a full home.
+local exec_worker = (rawget(_G, "boggart") or {}).subcommand == "exec-worker"
+
 -- model/user-defined tool files
-load_user_tools()
+if not exec_worker then load_user_tools() end
 
 -- skill-provided tools (a skill's `provides`): compiled into the registry after
 -- the tool files so they survive /reload the same way. See M.materialize_skills.
-M.materialize_skills()
+if not exec_worker then M.materialize_skills() end
 
 -- get(name) -> a Callable wrapping this tool, so any Lua invokes a tool the
 -- way the model does (registry -> run), and tools compose into pipelines.

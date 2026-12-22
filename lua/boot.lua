@@ -1928,6 +1928,14 @@ if bog.mode == "worker" then
   return 0
 end
 
+-- `boggart exec-worker` (lua/execworker.lua, BBONE-120): a child of the
+-- code-mode executor pool. It runs programs and holds no authority: every
+-- effect goes back to its parent. So it stops here -- no extensions, no
+-- store, no MCP servers -- and its stdout is frames from the first byte.
+if boggart.subcommand == "exec-worker" then
+  return require("execworker").main()
+end
+
 -- Session end (lua/sessionend.lua): subscribed before extensions load, so an
 -- extension's init can register a finisher and have serve threads honour it.
 pcall(function() require("sessionend").install() end)

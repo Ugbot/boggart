@@ -471,6 +471,9 @@ function M.stdio_main(args)
     out:flush()
   end
   local ctx = M.context(o)
+  -- a worker booting while the client says hello, so the first exec does not
+  -- wait for one (lua/execpool.lua)
+  if ctx.code_mode then require("mcpcode").prewarm() end
   return require("turnevents").with_protocol_stdout(function()
     if not M.serve_loop(ctx, send) then
       -- stdin is a file (a script, a test): nothing arrives later, so a

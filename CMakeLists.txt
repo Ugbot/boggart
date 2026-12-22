@@ -1769,6 +1769,9 @@ list(APPEND BOGGART_LUA_SUITES sandbox_escape)
 # mcp_code_mode: `boggart mcp --profile code` exec/wait/cancel/end_task/show_required_actions,
 # declared successes, result shapes, notifications/cancelled, runs between calls (BBONE-108)
 list(APPEND BOGGART_LUA_SUITES mcp_code_mode)
+# exec_pool: code-mode programs run in pooled `boggart exec-worker` children;
+# crossings admitted in the parent, deadline kills, crash and parent-loss (BBONE-120)
+list(APPEND BOGGART_LUA_SUITES exec_pool)
 list(APPEND BOGGART_LUA_SUITES llmstation)
 list(APPEND BOGGART_LUA_SUITES zplugin)
 list(APPEND BOGGART_LUA_SUITES dispatch)

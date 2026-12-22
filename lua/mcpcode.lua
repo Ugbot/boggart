@@ -17,6 +17,13 @@
 -- a long run finishes on its own and wait only collects it (BBONE-124).
 -- run_timeout_ms is wall-clock, from exec.
 --
+-- Where the program runs (BBONE-120): in a pooled child process, `boggart
+-- exec-worker` (lua/execpool.lua, lua/execworker.lua), not in this one. The
+-- run's actor here holds the lua tool call and answers the worker's frames:
+-- each crossing the program makes is admitted in this process, under the
+-- floor and budgets below. Stopping a run kills its actor, and the pool kills
+-- the worker with it, so a program wedged in C dies at its deadline too.
+--
 -- Declared successes only: inside a run, tools.call returns a tool's answer
 -- only when the tool succeeded; a failure is raised into the program as its
 -- typed "Tool error: [kind] ..." (lua/tools.lua deliver). A program that does
@@ -53,6 +60,23 @@ M.MAX_PAGE_BYTES = 64 * 1024
 M.KEEP_DONE = 64                 -- finished runs kept for wait before the oldest go
 
 M.NAMES = { "exec", "wait", "cancel", "end_task", "show_required_actions" }
+
+-- Where a program runs (BBONE-120): in a pooled `boggart exec-worker` child
+-- (lua/execpool.lua), so a sandbox hole or a crash costs that child and not
+-- this server. Its tool calls still come back here to be admitted. The pool
+-- is the default; BOGGART_EXEC_POOL=0 runs programs in this process, as they
+-- ran before the pool, for a host that cannot start children. A pool that
+-- fails to start a worker fails the run: it never falls back on its own.
+M.POOL = nil -- true/false overrides the environment (tests)
+function M.use_pool()
+  if M.POOL ~= nil then return M.POOL end
+  local v = os.getenv("BOGGART_EXEC_POOL")
+  return not (v == "0" or v == "off" or v == "false")
+end
+-- Start the pool's warm worker now, when the pool is in use.
+function M.prewarm()
+  if M.use_pool() then pcall(function() require("execpool").refill() end) end
+end
 
 -- Kept under 2 KB: clients truncate or drop longer server instructions.
 M.INSTRUCTIONS = table.concat({
@@ -319,7 +343,7 @@ local function start(ctx, st, a)
   -- The program's report (lua/tools.lua open_report): declared successes
   -- only, its results logged for shapes, its refusals noted.
   run.report_token = "exec:" .. id .. ":" .. tostring(run)
-  require("tools").open_report(run.report_token, { declared_only = true })
+  require("tools").open_report(run.report_token, { declared_only = true, pool = M.use_pool() })
   -- The code-mode floor (BBONE-119) rides in the run's authority, so every
   -- call the program makes -- through a coroutine or a nested lua run too --
   -- is refused a shell, an agent start or a full-authority skill body before
@@ -635,6 +659,7 @@ function M.shutdown(ctx)
     local run = st.runs[id]
     if run then stop(run, "cancelled", { kind = "cancelled", status = 499, message = "server shut down" }) end
   end
+  if package.loaded["execpool"] then require("execpool").shutdown() end
 end
 
 return M

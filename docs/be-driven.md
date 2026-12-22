@@ -137,6 +137,28 @@ code mode, and `tools.search` does not list those tools. The floor holds inside
 coroutines and nested `lua` runs too (`invoke.code_mode_context`,
 `tools.code_mode_refusal`).
 
+The program does not run in the server process (BBONE-120). It runs in a
+pooled child, `boggart exec-worker` (lua/execpool.lua, lua/execworker.lua),
+under the `lua` tool's own sandbox and budgets. The child holds no authority.
+Each crossing the program makes (`tools.call`, `sys.*`, `tools.search`,
+`tools.describe`) comes back to the server as a frame. The server admits it
+there, under the floor, the headless rules and the run's budgets, so a
+worker cannot spend past them. Waiting on such a call does not count against
+the program's running time. A run stopped for any reason (its
+`run_timeout_ms`, `cancel`, `end_task`, shutdown) has its worker killed, so a
+program spinning in the child dies at its deadline, and the server stays free
+to serve other runs while it spins. A worker that dies fails only its own run,
+with a `host_capability_error`. The pool replaces it. A worker that finished
+cleanly serves the next run. One that hit a budget is retired. Workers exit
+when the server goes away, because their stdin closes. The pool keeps one
+worker warm and holds at most 16 (`BOGGART_EXEC_POOL_MAX`).
+`BOGGART_EXEC_POOL=0` runs programs in the server process, as they ran
+before the pool, for a host that cannot start children. If the pool cannot
+start a worker, the run fails; it does not fall back to the server process.
+Still in the server process: the body of a saved (model-authored) tool that
+a program calls, and the tools themselves. A pooled program's calls run one
+at a time, because the worker waits for each answer.
+
 | tool | what |
 |---|---|
 | `exec` | `program` (at most 64 KiB), `intent` (required), `goal`, `task_id`, `run_timeout_ms` (wall clock, at most 900000, default 300000), `wait_ms` (at most 30000, default 10000), `page_bytes` (at most 65536, default 16384). Answers with a run: `status` is `running`, `done`, `failed`, `cancelled` or `timeout`, plus `run_id`, `task_id`, `elapsed_ms` and one page of output |

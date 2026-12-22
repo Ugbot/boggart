@@ -327,6 +327,11 @@ function M.call(context, name, args, options)
   if loaded_tools and loaded_tools.check_restricted then
     loaded_tools.check_restricted();loaded_tools.restricted_arguments(args)
   end
+  -- In a `boggart exec-worker` running a program (lua/execworker.lua,
+  -- BBONE-120) every effect goes to the parent process, which admits it under
+  -- the run's authority and budgets. Nothing is decided or run here: this
+  -- process holds no authority of its own.
+  if M.forward then return M.forward(name, args, options) end
   -- A tool call shows this process is still at work, so its file claims keep
   -- their leases (lua/claims.lua); throttled there, and a no-op holding none.
   local claims=package.loaded.claims
