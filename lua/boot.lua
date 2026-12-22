@@ -2300,6 +2300,16 @@ elseif bog.mode == "serve" then
   local restored = triggers.load()
   triggers.start()
   if restored > 0 then io.write("triggers: " .. restored .. " restored\n") end
+  -- Declared workflow bindings (lua/workflow_bindings.lua) are rebound here,
+  -- once the learning registries and the control client's authority exist;
+  -- one that cannot be stays unavailable and is named rather than skipped.
+  do
+    local okb, wb = pcall(function() return require("workflow_bindings").restore() end)
+    if okb and #wb.bound > 0 then io.write("workflow bindings: " .. #wb.bound .. " restored\n") end
+    if okb then
+      for _, u in ipairs(wb.unavailable) do io.write("workflow binding " .. u.id .. " unavailable: " .. tostring(u.code) .. "\n") end
+    end
+  end
   -- Sessions a dead process left 'running' (BSWARM-39): the store reaped them
   -- at open; reap again here for an owner that died since, and say how many,
   -- so a crash before this start is visible rather than silent.

@@ -1830,6 +1830,8 @@ list(APPEND BOGGART_LUA_SUITES learning_inspect)
 list(APPEND BOGGART_LUA_SUITES workflow_slack)
 list(APPEND BOGGART_LUA_SUITES workflow_novel)
 list(APPEND BOGGART_LUA_SUITES workflow_triggers)
+# BRAIN-35: declared workflow bindings, rebound by the host at start
+list(APPEND BOGGART_LUA_SUITES workflow_bindings)
 # BSWARM-73: cron, RRULE and weekday trigger schedules
 list(APPEND BOGGART_LUA_SUITES workflow_schedules)
 # BSWARM-99: DST from TZif footer rules; bundled rules where no zoneinfo exists

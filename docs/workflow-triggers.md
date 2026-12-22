@@ -23,6 +23,31 @@ triggers.bind {
 local handle, why = triggers.run('followups', 'named')
 ```
 
+## Declaring a binding without writing Lua
+
+`lua/workflow_bindings.lua` is the user-facing way in. A declaration carries names
+and timing only: `id`, `workflow`, `project`, a `schedule` and/or an `on` hook,
+`timezone`, `misfire`, `overlap`, `lease`, `deadline_s` and plain `context` values
+(the workflow's inputs, never a provider). The host binds it against the learning
+registry open for `project` and the declaring client's own live authority, so a
+narrow token can only declare a binding that runs as narrowly as the token.
+
+```
+POST   /workflows          {"workflow":"followup","project":"my-project",
+                            "schedule":{"at":"09:00"},"timezone":"Europe/London",
+                            "context":{"args":{"recipient":"ops"}}}
+DELETE /workflows/<id>     forget it: paused now, not rebound at the next start
+GET    /workflows          live bindings plus the stored declarations
+```
+
+A declaration is stored only once it binds, so a malformed schedule or a project
+with no open registry is refused (`learning_registry_unavailable`,
+`schedule_*`, `binding_*`) and leaves nothing behind. `boggart serve` rebinds every
+stored declaration at start; one whose registry or authority binding is missing
+stays unavailable and is named on stdout, never bound with something broader.
+Fields a client adds beyond these (a registry, an authority, a provider) are
+dropped. Tests: `tests/workflow_bindings.lua`.
+
 `context_provider` is a map of ordinary concrete values, provider functions or
 provider tables; each value retains the context runtime's provenance/cache
 contract. Preview never invokes these providers. Reconnecting a binding keeps

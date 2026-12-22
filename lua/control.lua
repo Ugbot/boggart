@@ -889,8 +889,28 @@ end, "delete a trigger")
 -- a registry, a provider closure or an authority object.
 M.route("GET", "/workflows", function()
   local w=require("triggers").workflows
-  return ok({workflows=w and w:status() or {}})
-end,"host workflow bindings and durable occurrence status")
+  return ok({workflows=w and w:status() or {},declared=require("workflow_bindings").list()})
+end,"host workflow bindings, their declarations and durable occurrence status")
+-- Declaring a binding (BRAIN-35): names and timing only. The host supplies the
+-- project's open learning registry and this client's own live authority, so a
+-- narrow token can only declare a binding that runs as narrowly as it could.
+M.route("POST", "/workflows", function(req)
+  if not client_binding then return err(503,"workflow bindings unavailable") end
+  local b=body_table(req)
+  b.authority_binding=client_binding
+  local d,why=require("workflow_bindings").declare(b)
+  if not d then
+    local code=why and why.code or "binding_invalid"
+    return err(code=="learning_registry_unavailable" and 404 or 400,code)
+  end
+  return ok({declared=d},201)
+end,"declare a workflow binding: {id?, workflow, project, schedule?={every}|{at, weekdays?}|{cron}|{rrule}, "
+  .."timezone?, on?=\"hook:x\", misfire?, overlap?, lease?, deadline_s?, context?={plain inputs}}; runs with this client's authority")
+M.route("DELETE", "/workflows/([%w_%-%.]+)", function(req,name)
+  local okv,why=require("workflow_bindings").forget(name)
+  if not okv then return err(404,why and why.code or "binding_missing") end
+  return ok({forgotten=name})
+end,"forget a declared workflow binding; it is paused and not rebound at the next start")
 M.route("POST", "/workflows/([%w_%-%.]+)/run", function(req,name)
   local w=require("triggers").workflows
   if not w then return err(503,"workflow bindings unavailable") end
